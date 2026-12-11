@@ -115,7 +115,12 @@ pub(in crate::multivariate_layout) fn compile_actual_vs_predicted_plot(
         &x_axis,
         &y_axis,
         &DiagScatterStyle {
-            base_marker: diag_circle_marker(if has_both { obs_color.with_alpha(150) } else { obs_color }, if has_both { 3.8 } else { 4.8 }, 0.45),
+            base_marker: diag_circle_marker(
+                &graph.spec,
+                if has_both { obs_color.with_alpha(150) } else { obs_color },
+                if has_both { 3.8 } else { 4.8 },
+                0.45,
+            ),
             x_summary_label: "Predicted",
             y_summary_label: "Observed",
         },

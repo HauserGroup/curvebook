@@ -992,7 +992,7 @@ fn r1_s11_12_bracket_pointer_drag_resolves_real_category_slots() -> TestRes {
         800.0,
         |ui, meta, (ap, vw, ints, rect)| {
             let tokens = Tokens::for_mode(ap.theme.mode);
-            let ctx = CanvasViewContext { tokens: &tokens, enabled: true, is_secondary_split: false };
+            let ctx = CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: false };
             *rect = render_canvas_view(ui, ap, vw, ctx, meta, ints).paper_rect_pt;
         },
     );

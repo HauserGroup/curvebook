@@ -504,10 +504,13 @@ main {
   padding: .6rem 1.2rem;
   border: 1px solid transparent;
   border-radius: 3px;
+  font-family: inherit;
   font-size: .92rem;
   font-weight: 700;
+  line-height: 1.3;
   text-decoration: none;
   text-align: center;
+  cursor: pointer;
 }
 .button.primary {
   background: var(--accent);
@@ -587,7 +590,8 @@ main {
   gap: .75rem;
   margin: 0 0 .65rem;
 }
-.cite-popover-header h2 {
+.cite-popover-header h2,
+.cite-popover-header h3 {
   margin: 0;
   font-size: 1rem;
   font-weight: 700;
@@ -634,6 +638,10 @@ main {
 .cite-copy-plain:hover,
 .cite-copy-plain:focus-visible {
   border-color: var(--border-strong);
+}
+.cite-copy-cmd {
+  font-family: var(--font-mono);
+  font-size: .86rem;
 }
 .overview section .cite-hint,
 .cite-hint {
@@ -694,6 +702,9 @@ main {
     .cite-trigger {
       anchor-name: --cite-trigger;
     }
+    .homebrew-trigger {
+      anchor-name: --homebrew-trigger;
+    }
     .cite-popover {
       inset: auto;
       margin: .45rem 0 0;
@@ -701,6 +712,9 @@ main {
       position-area: block-end span-inline-end;
       position-try-fallbacks: flip-block, flip-inline;
       max-height: min(calc(100dvh - 2rem), calc(100% - .75rem));
+    }
+    .cite-popover.homebrew-popover {
+      position-anchor: --homebrew-trigger;
     }
   }
 }
@@ -865,6 +879,46 @@ main {
   border-radius: 2px;
   padding: .1rem .45rem;
   font-size: .72rem;
+}
+.home-canvas .beta-note {
+  position: relative;
+  margin: .35rem 0 1.45rem;
+  padding: .9rem 1.15rem .85rem;
+  max-width: 66ch;
+  background: #fdfaf0;
+  border: 1px solid #dfd8c4;
+  border-radius: 2px;
+  box-shadow: 0 2px 6px rgba(16, 15, 15, .05), 0 1px 0 rgba(255, 255, 255, .85) inset;
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-size: .95rem;
+  line-height: 1.55;
+  color: #2b2a27;
+  transform: rotate(-0.4deg);
+}
+.home-canvas .beta-note::before {
+  content: "";
+  position: absolute;
+  top: -8px;
+  left: 50%;
+  width: 60px;
+  height: 15px;
+  transform: translateX(-50%) rotate(1.1deg);
+  background: rgba(236, 229, 206, .78);
+  border: 1px solid rgba(194, 189, 179, .55);
+  box-shadow: 0 1px 2px rgba(16, 15, 15, .04);
+  pointer-events: none;
+}
+.home-canvas .beta-note strong {
+  font-style: normal;
+  font-weight: 700;
+  color: var(--title);
+}
+.home-canvas .beta-note a {
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, Tahoma, sans-serif;
+  font-style: normal;
+  font-weight: 600;
+  font-size: .88rem;
 }
 
 .capability-list {
@@ -1160,7 +1214,7 @@ main {
   min-width: 0;
 }
 .platform-card h3 { margin: 0 0 .35rem; font-size: 1rem; line-height: 1.3; color: var(--title); }
-.platform-downloads { display: flex; flex-wrap: wrap; gap: .5rem; margin: .5rem 0 .75rem; }
+.platform-downloads { display: flex; flex-direction: column; align-items: stretch; gap: .5rem; margin: .5rem 0 .75rem; }
 .platform-downloads .button { min-height: 40px; padding: .45rem .9rem; font-size: .88rem; }
 .platform-card p {
   margin: 0;
@@ -1172,24 +1226,6 @@ main {
   margin-top: .5rem;
   font-size: .82rem;
   color: var(--muted);
-}
-.platform-cmd {
-  margin: .55rem 0 0;
-  padding: .45rem .65rem;
-  background: var(--paper);
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  font-size: .78rem;
-  line-height: 1.4;
-  overflow-x: auto;
-}
-.platform-cmd code {
-  background: transparent;
-  border: 0;
-  padding: 0;
-  font-size: inherit;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 .download-footnote,
 .overview section .download-footnote {

@@ -5,7 +5,7 @@
 | Channel | Signing & trust | Status |
 |---|---|---|
 | **Microsoft Store MSIX** ([`9PJ2H7W5LDWJ`](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ), `x64`) | Signed by Microsoft after Partner Center certification; no Azure subscription or CA certificate required. | **Live & recommended** (`#252`, `R8.9`) |
-| **Standalone `.msi` installers** (`x64`, `arm64`) | Ship **unsigned** on GitHub Releases, covered by `SHA256SUMS.txt` and Sigstore attestations ([verifying downloads](../reference/get-started.md#verifying-downloads)). | Secondary download; SmartScreen **More info → Run anyway** (may be blocked by Smart App Control or managed PCs) |
+| **Standalone `.msi` installers** (`x64`, `arm64`) | Authenticode-signed with RFC 3161 timestamps via Certum Cloud (`R8.11`) on GitHub Releases from `v0.1.0-beta.4` onward, covered by `SHA256SUMS.txt` and Sigstore attestations ([verifying downloads](../reference/get-started.md#verifying-downloads)). | Secondary download (`#290`, `#300`, `R8.11`); Microsoft Store remains recommended for automatic updates and managed PCs |
 
 ## Microsoft Store MSIX workflow
 
@@ -42,7 +42,7 @@ Operational notes:
 - `jsign-tool` builds `jsign.jar` in an unprivileged `ubuntu-24.04` job (zero secrets) from a pinned `ebourg/jsign` commit, pinned SHA-256 Temurin JDK, and pinned SHA-512 Apache Maven, and verifies its exact reproducible SHA-256 digest. `windows-sign` never runs Maven or downloads from Maven Central; it re-verifies the pinned `jsign.jar` SHA-256 fail-closed before passing `CERTUM_TOTP_SECRET` via `env:` (with derived `$seed` and `email|$seed` explicitly masked via `::add-mask::`).
 - `windows-sign` sets `max-parallel: 1` because Certum accepts each 30-second TOTP code only once; `x64` and `arm64` therefore never authenticate concurrently. `package.ps1` shares a temporary Jsign OAuth token cache across the `.exe` and `.msi` signing calls within each architecture job and deletes that cache directory in `finally`.
 - Every signed `curvebook.exe`, `curvebook-cli.exe`, and `.msi` is verified immediately in `windows-sign` via both `signtool.exe verify /pa /v` and `Get-AuthenticodeSignature` (requiring `Status == Valid` and an RFC 3161 `TimeStamperCertificate`), and verified again after MSI installation on clean `windows-latest` / `windows-11-arm` VMs via `packaging/windows/smoke-test.ps1 -RequireSigned`.
-- Once the first signed release is verified on clean Windows 11 `x64`/`arm64` machines ([`R10.24`](../ROADMAP.md#r1024-windows--linux-desktop-gui-smoke-qa-10-gate)), update [`releasing.md`](releasing.md) and [`get-started.md`](../reference/get-started.md) to reflect signed `.msi` status.
+- Verified on clean Windows 11 `x64` and `arm64` machines with `v0.1.0-beta.4` (2026-12-11): both signed `.msi` installers ran cleanly without SmartScreen blocks and displayed the Certum Open Source Developer publisher. [`releasing.md`](releasing.md), [`get-started.md`](../reference/get-started.md), and [`troubleshooting.md`](../reference/troubleshooting.md) reflect signed `.msi` status.
 
 ## References
 

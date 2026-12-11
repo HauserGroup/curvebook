@@ -456,13 +456,14 @@ fn emit_discrete_pmf_points(
     let stem_stroke = stroke_with_dash(color, spike_w, LineDashStyle::Solid);
     let backdrop_w = crate::clamp_f64_safe(min_dx_pt * 0.44, 2.0, 12.0);
     let marker_size = crate::clamp_f64_safe(min_dx_pt * 0.34, 2.8, if is_shaded_highlight { 5.4 } else { 4.8 });
+    let (pmf_stroke_color, pmf_stroke_width) = if target.legacy_v1 { (Rgba8::WHITE, 0.5) } else { (color, 0.0) };
     let marker = MarkerStyle {
         shape: MarkerShape::Circle,
         fill_mode: MarkerFillMode::Filled,
         size_pt: marker_size,
         fill_color: color,
-        stroke_color: Rgba8::WHITE,
-        stroke_width_pt: 0.5,
+        stroke_color: pmf_stroke_color,
+        stroke_width_pt: pmf_stroke_width,
     };
 
     for sp in pts {
@@ -556,13 +557,14 @@ fn emit_discrete_cdf_step(
             clip: Some(target.clip),
         });
     }
+    let (cdf_stroke_color, cdf_stroke_width) = if target.legacy_v1 { (Rgba8::WHITE, 0.45) } else { (color, 0.0) };
     let marker = MarkerStyle {
         shape: MarkerShape::Circle,
         fill_mode: MarkerFillMode::Filled,
         size_pt: 4.2,
         fill_color: color,
-        stroke_color: Rgba8::WHITE,
-        stroke_width_pt: 0.45,
+        stroke_color: cdf_stroke_color,
+        stroke_width_pt: cdf_stroke_width,
     };
     for &pt in &mapped {
         emit_marker(primitives, pt, &marker, Some(target.clip));

@@ -3329,15 +3329,12 @@ fn r10_23_portfolio_gallery_f6_visible_pane_cycling_and_quick_stats_footer() -> 
     ensure(!has_wid(&h.driver, "status.section.gallery"), "footer Gallery chip must be removed")?;
     h_clicks(&mut h, &["menu.view", "menu.ui.gallery.toggle"])?;
     assert!(h.app().nav.gallery.open);
-    assert_ws(
-        &h.driver,
-        "gallery.close gallery.filter.all gallery.filter.data gallery.filter.info gallery.filter.results gallery.filter.graphs gallery.filter.layouts",
-    )?;
-    h.click("gallery.filter.graphs")?;
+    assert_ws(&h.driver, "gallery.close gallery.filter")?;
+    h_clicks(&mut h, &["gallery.filter", "gallery.filter.graphs"])?;
     assert_eq!(h.app().nav.gallery.filter_folder, Some(SheetFolderKind::Graphs));
     assert_widgets(&h.driver, &["gallery.card.graph-0"])?;
     ensure(!has_wid(&h.driver, "gallery.card.layout-1"), "layout-1 must be filtered out")?;
-    h.click("gallery.filter.all")?;
+    h_clicks(&mut h, &["gallery.filter", "gallery.filter.all"])?;
     let ds0_center = h.widget_center("gallery.card.ds-0")?;
     for _ in 0..4 {
         if has_wid(&h.driver, "gallery.card.layout-1") {

@@ -156,6 +156,7 @@ pub(super) fn handle_result_table_keyboard_nav(
         }
     };
 
+    state.discontiguous_cells = None;
     if extend {
         if state.selection_anchor.as_ref().is_none_or(|(sid, t, _, _)| sid != rs_id || *t != active_tab_idx) {
             let fallback_anchor = current.map_or((new_raw, new_col), |(r, c)| (r, c.min(max_col)));

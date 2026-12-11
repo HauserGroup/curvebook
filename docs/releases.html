@@ -99,16 +99,63 @@
           <nav class="toc" aria-label="On this page">
             <p class="toc-title">On this page</p>
             <ul>
-              <li><a href="#v0-1-0-beta-3">v0.1.0-beta.3 (Current release)</a></li>
-              <li><a href="#v0-1-0-beta-1">v0.1.0-beta.1 (Previous release)</a></li>
+              <li><a href="#v0-1-0-beta-4">v0.1.0-beta.4 (Current release)</a></li>
+              <li><a href="#v0-1-0-beta-3">v0.1.0-beta.3 (Previous release)</a></li>
+              <li><a href="#v0-1-0-beta-1">v0.1.0-beta.1 (Earlier release)</a></li>
             </ul>
           </nav>
         </section>
 
         <hr>
 
+        <section id="v0-1-0-beta-4" aria-labelledby="beta-4-title" tabindex="-1">
+          <p class="eyebrow">Current release · 2026-12-11</p>
+          <h2 id="beta-4-title">CurveBook Beta v0.1.0-beta.4</h2>
+          <p>This release adds offline Word and PowerPoint export, unified publication figure styling, cross-platform Liberation Sans export typography with full Unicode PDF support, an upgraded local MCP server, signed Windows <code>.msi</code> installers, and FUSE-free Linux archives.</p>
+
+          <h3>Highlights</h3>
+          <ul>
+            <li><strong>Word (<code>.docx</code>) and PowerPoint (<code>.pptx</code>) export:</strong> Export publication figures, tables, and layouts directly to <code>.docx</code> and <code>.pptx</code> files offline without external office software or converters.</li>
+            <li><strong>Unified figure styling &amp; 4-group Apply Graph Style:</strong> New figures share a consistent publication visual design, and Apply Graph Style lets you copy Typography, Palette &amp; Fills, Geometry &amp; Strokes, and Axes &amp; Grid independently across graphs while preserving existing projects unchanged.</li>
+            <li><strong>Upgraded local MCP server:</strong> Built-in guided workflow prompts, <code>graph://</code> rendered figure resources, structured tool outputs, live progress/log updates, and argument completions for AI assistants.</li>
+            <li><strong>Interactive graph annotation editing:</strong> Move, resize, and edit text inline directly on graph annotations on the canvas.</li>
+            <li><strong>Exact <em>p</em>-values by default:</strong> Analyses and comparison brackets foreground exact <em>p</em>-values, with opt-in significance stars when desired.</li>
+            <li><strong>Actionable error messages &amp; one-click Copy:</strong> Error diagnostics explain concrete next steps with a one-click Copy button on alerts.</li>
+          </ul>
+
+          <h3>Improvements &amp; platform packaging</h3>
+          <ul>
+            <li><strong>Consistent figure typography &amp; Unicode PDFs:</strong> Every release bundles Liberation Sans 2.1.5 (SIL OFL 1.1) with embedded Unicode Type0 PDF fonts so Greek letters, math symbols, and figures render identically across macOS, Windows, Linux, and FreeBSD.</li>
+            <li><strong>Signed Windows <code>.msi</code> installers:</strong> Standalone Windows <code>x64</code> and <code>arm64</code> <code>.msi</code> installers and bundled executables are now Authenticode-signed with RFC 3161 timestamps, alongside the Microsoft Store package.</li>
+            <li><strong>Simpler Linux installs without FUSE:</strong> Linux ships as self-contained <code>.tar.gz</code> archives (<code>x86_64</code> and <code>aarch64</code>) bundling both <code>curvebook</code> and <code>curvebook-cli</code> with zero-root <code>install.sh</code> and <code>uninstall.sh</code> scripts.</li>
+            <li><strong>Calmer analysis &amp; export dialogs:</strong> Parameter and export modals use progressive disclosure to keep common choices front and center.</li>
+            <li><strong>Exact Welch <em>t</em>-test power &amp; expanded verification:</strong> Unequal-variance Welch power calculations use the exact Jan &amp; Shieh (2011) method, backed by expanded independent R/Python reference oracles.</li>
+            <li><strong>Faster workflows &amp; stronger safeguards:</strong> Faster project saves, linear large-project recalculation, crisper default outlines, hardened streaming ZIP I/O, and stricter workspace isolation and resource budgets.</li>
+          </ul>
+
+          <h3>Fixes</h3>
+          <ul>
+            <li><strong>Windows desktop startup &amp; graphics fallback:</strong> Windows desktop launches default to DirectX 12 to avoid Intel Vulkan driver crashes and report clearer diagnostics if GPU initialization fails.</li>
+            <li><strong>Model comparisons, <code>.xlsx</code> caches &amp; save state:</strong> Extra sum-of-squares <em>F</em>-tests and likelihood-ratio tests verify model nesting explicitly, <code>.xlsx</code> imports warn on empty numeric formula caches, and failed atomic batches preserve unsaved-changes state accurately.</li>
+            <li><strong>macOS Home toolbar group:</strong> The Home toolbar group displays consistently in the macOS top chrome.</li>
+          </ul>
+
+          <h3>Known issues</h3>
+          <ul>
+            <li><strong>Draft translations:</strong> Interface languages other than English, Spanish, and Danish carry a Draft label until native scientific review finishes.</li>
+            <li><strong>FreeBSD scope:</strong> The FreeBSD archive includes the command-line tool and MCP server without the desktop GUI.</li>
+          </ul>
+
+          <div class="action-row">
+            <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-beta.4">View v0.1.0-beta.4 assets on GitHub <span aria-hidden="true">↗</span></a>
+            <a class="button secondary" href="manual/latest/get-started.html#verifying-downloads">Install and verify downloads <span aria-hidden="true">→</span></a>
+          </div>
+        </section>
+
+        <hr>
+
         <section id="v0-1-0-beta-3" aria-labelledby="beta-3-title" tabindex="-1">
-          <p class="eyebrow">Current release · 2026-12-08</p>
+          <p class="eyebrow">Previous release · 2026-12-08</p>
           <h2 id="beta-3-title">CurveBook Beta v0.1.0-beta.3</h2>
           <p>This release brings a calmer desktop workspace, 10 built-in workflow examples with matching tutorials, modern statistical and plotting methods, and native-reviewed Spanish and Danish translations.</p>
 

@@ -210,9 +210,13 @@ pub(super) fn render_gallery_card(
     }
 
     let synchronous_raster = views.canvas_view.synchronous_raster;
+    let thumb_inset = if matches!(card.folder, SheetFolderKind::Graphs | SheetFolderKind::Layouts) { 2.0 } else { tokens.metrics.space_sm };
     let thumb_rect = Rect::from_min_max(
-        pos2(card_rect.left() + tokens.metrics.space_sm, card_rect.top() + tokens.metrics.space_xs),
-        pos2(card_rect.right() - tokens.metrics.space_sm, card_rect.bottom() - 34.0),
+        pos2(
+            card_rect.left() + thumb_inset,
+            card_rect.top() + if matches!(card.folder, SheetFolderKind::Graphs | SheetFolderKind::Layouts) { 2.0 } else { tokens.metrics.space_xs },
+        ),
+        pos2(card_rect.right() - thumb_inset, card_rect.bottom() - 34.0),
     );
     paint_gallery_thumbnail(ui, app, doc, card, thumb_rect, tokens, synchronous_raster);
     let draw = GalleryCardDrawCtx { locale, card, card_rect, tokens };
@@ -285,17 +289,6 @@ pub(super) fn render_gallery_card(
         } else {
             open_gallery_sheet(&card.sheet_id, views, intents);
         }
-    }
-}
-
-fn truncate_thumb_text(s: &str, max_chars: usize) -> String {
-    let trimmed = s.trim();
-    if trimmed.chars().count() <= max_chars {
-        trimmed.to_owned()
-    } else {
-        let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
-        out.push('…');
-        out
     }
 }
 
@@ -383,13 +376,16 @@ fn paint_gallery_thumbnail(
         return;
     }
     let painter = ui.painter().with_clip_rect(rect);
-    painter.rect(rect, CornerRadius::same(2), tokens.surface_bg, Stroke::new(0.8, tokens.border), StrokeKind::Inside);
+    let is_visual_sheet = matches!(card.folder, SheetFolderKind::Graphs | SheetFolderKind::Layouts);
+    if !is_visual_sheet {
+        painter.rect(rect, CornerRadius::same(2), tokens.surface_bg, Stroke::new(0.8, tokens.border), StrokeKind::Inside);
+    }
     let mut scene_warn = false;
 
     match card.folder {
         SheetFolderKind::Graphs | SheetFolderKind::Layouts => {
             if card.is_uninitialized {
-                painter.rect_filled(rect.shrink(2.0), CornerRadius::same(2), tokens.surface_recessed);
+                painter.rect_filled(rect, CornerRadius::same(2), tokens.surface_recessed);
                 painter.text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
@@ -398,14 +394,8 @@ fn paint_gallery_thumbnail(
                     tokens.text_muted,
                 );
             } else {
-                scene_warn = crate::egui_shell::canvas_view::render_gallery_scene_thumbnail(
-                    ui,
-                    app,
-                    &card.sheet_id,
-                    rect.shrink(2.0),
-                    tokens,
-                    synchronous_raster,
-                );
+                scene_warn =
+                    crate::egui_shell::canvas_view::render_gallery_scene_thumbnail(ui, app, &card.sheet_id, rect, tokens, synchronous_raster);
             }
         }
         SheetFolderKind::Data => {
@@ -414,10 +404,11 @@ fn paint_gallery_thumbnail(
                 let cols = ds.archetype.column_count();
                 let headers = data_sheet_preview_headers(&ds.archetype);
                 let col_n = headers.len().clamp_or_lo(1, 3);
-                let header_h = 13.0_f32;
+                let header_h = 15.0_f32;
+                let footer_h = 15.0_f32;
                 let hdr_rect = Rect::from_min_max(rect.min, pos2(rect.right(), (rect.top() + header_h).min(rect.bottom())));
                 painter.rect_filled(hdr_rect, CornerRadius::ZERO, tokens.header_bg);
-                let col_w = (rect.width() / (col_n as f32)).max(18.0);
+                let col_w = (rect.width() / (col_n as f32)).max(24.0);
                 let paint_cell_line = |col_left: f32, y_center: f32, y_top: f32, y_bottom: f32, text: String, color: Color32| {
                     let col_clip = Rect::from_min_max(pos2(col_left, y_top), pos2((col_left + col_w).min(rect.right()), y_bottom)).intersect(rect);
                     let max_w = (col_clip.width() - 6.0).max(4.0);
@@ -434,10 +425,11 @@ fn paint_gallery_thumbnail(
                     let col_left = rect.left() + (c_idx as f32) * col_w;
                     paint_cell_line(col_left, hdr_rect.center().y, hdr_rect.top(), hdr_rect.bottom(), hdr.trim().to_owned(), tokens.text_strong);
                 }
-                let row_h = 10.0_f32;
-                for r_idx in 0..rows.min(3) {
+                let row_h = 13.0_f32;
+                let rows_bottom = (rect.bottom() - footer_h).max(hdr_rect.bottom());
+                for r_idx in 0..rows.min(4) {
                     let y0 = hdr_rect.bottom() + (r_idx as f32) * row_h;
-                    if y0 + row_h > rect.bottom() - 9.0 {
+                    if y0 + row_h > rows_bottom {
                         break;
                     }
                     painter.line_segment([pos2(rect.left() + 2.0, y0), pos2(rect.right() - 2.0, y0)], Stroke::new(0.6, tokens.divider));
@@ -447,23 +439,31 @@ fn paint_gallery_thumbnail(
                         paint_cell_line(col_left, y0 + row_h * 0.5, y0, y0 + row_h, cell_txt.trim().to_owned(), tokens.text_primary);
                     }
                 }
-                painter.text(
-                    pos2(rect.left() + 5.0, rect.bottom() - 2.0),
-                    egui::Align2::LEFT_BOTTOM,
+                let footer_rect = Rect::from_min_max(pos2(rect.left(), rows_bottom), rect.max);
+                painter.rect_filled(footer_rect, CornerRadius::ZERO, tokens.surface_bg);
+                painter.line_segment([pos2(rect.left() + 2.0, rows_bottom), pos2(rect.right() - 2.0, rows_bottom)], Stroke::new(0.6, tokens.divider));
+                paint_ellipsized_card_line(
+                    &painter,
+                    footer_rect,
+                    pos2(rect.left() + 5.0, rows_bottom + 2.0),
+                    (rect.width() - 10.0).max(16.0),
                     format!("{rows} × {cols}"),
-                    FontId::proportional(tokens.metrics.font_ui_small_pt),
+                    tokens.metrics.font_ui_small_pt,
                     tokens.text_muted,
                 );
             }
         }
         SheetFolderKind::Results => {
             if let Some(rs) = doc.result_sheet(&card.sheet_id) {
-                let kind_title = truncate_thumb_text(&rs.analysis.kind.derive_auto_title(), 26);
-                painter.text(
-                    pos2(rect.left() + 6.0, rect.top() + 5.0),
-                    egui::Align2::LEFT_TOP,
-                    kind_title,
-                    FontId::proportional(tokens.metrics.font_ui_small_pt),
+                let left_pad = 24.0_f32;
+                let title_max_w = (rect.width() - left_pad - 8.0).max(20.0);
+                paint_ellipsized_card_line(
+                    &painter,
+                    rect,
+                    pos2(rect.left() + left_pad, rect.top() + 6.0),
+                    title_max_w,
+                    rs.analysis.kind.derive_auto_title(),
+                    tokens.metrics.font_ui_small_pt,
                     tokens.text_strong,
                 );
 
@@ -483,10 +483,10 @@ fn paint_gallery_thumbnail(
                     }
                 };
                 let badge_r = Rect::from_min_max(
-                    pos2(rect.left() + 6.0, rect.top() + 17.0),
-                    pos2((rect.left() + 64.0).min(rect.right() - 6.0), rect.top() + 29.0),
+                    pos2(rect.left() + 6.0, rect.top() + 24.0),
+                    pos2((rect.left() + 72.0).min(rect.right() - 6.0), (rect.top() + 38.0).min(rect.bottom() - 4.0)),
                 );
-                if badge_r.is_positive() {
+                if badge_r.height() >= 10.0 && badge_r.width() >= 20.0 {
                     painter.rect(badge_r, CornerRadius::same(3), tokens.surface_recessed, Stroke::new(0.8, status_col), StrokeKind::Inside);
                     painter.text(
                         badge_r.center(),
@@ -509,47 +509,61 @@ fn paint_gallery_thumbnail(
                 } else {
                     String::from(status_lbl)
                 };
-                painter.text(
-                    pos2(rect.left() + 6.0, (rect.top() + 32.0).min(rect.bottom() - 8.0)),
-                    egui::Align2::LEFT_TOP,
-                    truncate_thumb_text(&headline, 26),
-                    FontId::proportional(tokens.metrics.font_ui_small_pt),
-                    tokens.text_primary,
-                );
+                let headline_y = rect.top() + 44.0;
+                if headline_y + 12.0 <= rect.bottom() {
+                    paint_ellipsized_card_line(
+                        &painter,
+                        rect,
+                        pos2(rect.left() + 6.0, headline_y),
+                        (rect.width() - 12.0).max(16.0),
+                        headline,
+                        tokens.metrics.font_ui_small_pt,
+                        tokens.text_primary,
+                    );
+                }
             }
         }
         SheetFolderKind::Info => {
             if let Some(info) = doc.info_sheet(&card.sheet_id) {
-                let mut y = rect.top() + 5.0;
-                for c in info
+                let mut y = rect.top() + 6.0;
+                let line_h = 13.0_f32;
+                let max_line_w = (rect.width() - 12.0).max(16.0);
+                for (idx, c) in info
                     .constants
                     .iter()
                     .filter(|c| !c.value.display_text().is_empty())
                     .chain(info.constants.iter().filter(|c| c.value.display_text().is_empty()))
-                    .take(2)
+                    .take(3)
+                    .enumerate()
                 {
-                    if y > rect.bottom() - 12.0 {
+                    if y + line_h > rect.bottom() - 4.0 {
                         break;
                     }
                     let val_txt = c.value.display_text();
                     let line = if val_txt.is_empty() { format!("{}: —", c.name) } else { format!("{}: {val_txt}", c.name) };
-                    painter.text(
-                        pos2(rect.left() + 6.0, y),
-                        egui::Align2::LEFT_TOP,
-                        truncate_thumb_text(&line, 26),
-                        FontId::proportional(tokens.metrics.font_ui_small_pt),
+                    let x_left = if idx == 0 { rect.left() + 24.0 } else { rect.left() + 6.0 };
+                    let row_max_w = (rect.right() - x_left - 6.0).max(16.0);
+                    paint_ellipsized_card_line(
+                        &painter,
+                        rect,
+                        pos2(x_left, y),
+                        row_max_w,
+                        line,
+                        tokens.metrics.font_ui_small_pt,
                         tokens.text_primary,
                     );
-                    y += 10.5;
+                    y += line_h;
                 }
                 if let Some(note_line) = info.notes_markdown.lines().map(str::trim).find(|l| !l.is_empty())
-                    && y <= rect.bottom() - 8.0
+                    && y + line_h <= rect.bottom() - 2.0
                 {
-                    painter.text(
-                        pos2(rect.left() + 6.0, y + 1.0),
-                        egui::Align2::LEFT_TOP,
-                        truncate_thumb_text(note_line, 28),
-                        FontId::proportional(tokens.metrics.font_ui_small_pt),
+                    paint_ellipsized_card_line(
+                        &painter,
+                        rect,
+                        pos2(rect.left() + 6.0, y),
+                        max_line_w,
+                        note_line.to_owned(),
+                        tokens.metrics.font_ui_small_pt,
                         tokens.text_muted,
                     );
                 }

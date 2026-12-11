@@ -805,7 +805,7 @@ fn render_single_pane_mode(ui: &mut egui::Ui, app: &UiApp, target: SinglePaneTar
                 app,
                 sheet_id,
                 canvas_state,
-                CanvasViewContext { tokens: ctx_in.tokens, enabled, is_secondary_split: slot == SplitPaneSlot::Secondary },
+                CanvasViewContext { tokens: ctx_in.tokens, enabled, pane_focused, is_secondary_split: slot == SplitPaneSlot::Secondary },
                 meta,
                 intents,
             );

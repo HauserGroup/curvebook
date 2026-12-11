@@ -358,6 +358,9 @@ pub fn render_import_or_convert_modal(
     modal_resp.response.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Dialog, true, title_for_ak.clone()));
 
     let capture = finalize_egui_modal_response(ctx, &modal_resp, ModalCaptureSpec { widget_id, title, z_dialog: ZLayer::ModalDialog }, meta);
+    if !is_wizard {
+        let _ = super::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, &modal_resp, intents);
+    }
     ImportWizardFrameReport {
         modal_open: true,
         dialog_rect_pt: capture.dialog_rect_pt,
@@ -480,19 +483,8 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
 fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, is_wizard: bool, is_reshape: bool) {
     let tokens = cx.tokens;
     ui.horizontal(|footer| {
-        let cancel_lbl = tr(tokens.locale, "btn.cancel");
-        let (cancel_resp, cancel_clicked) =
-            crate::egui_shell::ui_kit::secondary_button(footer, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new(cancel_lbl));
-        if let Some(r) = cancel_resp.as_ref() {
-            FormCtx::modal(footer, cx.tokens, cx.meta).record_modal(r, "modal.cancel", "button", cancel_lbl, None, true);
-        }
-        if cancel_clicked {
-            if is_wizard {
-                cx.intents.push(UiIntent::CloseImportWizard);
-                cx.wiz_dirty = false;
-            } else {
-                cx.intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-            }
+        if is_reshape {
+            let _ = footer.label(RichText::new("Single atomic commit").size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
         }
 
         footer.with_layout(Layout::right_to_left(Align::Center), |rhs| {
@@ -542,8 +534,21 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, is_wizard: boo
                     cx.wiz.to_mut().stage = cx.state.active_step.sync_backend_stage();
                     cx.wiz_dirty = true;
                 }
-            } else if is_reshape {
-                let _ = rhs.label(RichText::new("Single atomic commit").size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
+            }
+
+            let cancel_lbl = tr(tokens.locale, "btn.cancel");
+            let (cancel_resp, cancel_clicked) =
+                crate::egui_shell::ui_kit::secondary_button(rhs, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new(cancel_lbl));
+            if let Some(r) = cancel_resp.as_ref() {
+                FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal(r, "modal.cancel", "button", cancel_lbl, None, true);
+            }
+            if cancel_clicked {
+                if is_wizard {
+                    cx.intents.push(UiIntent::CloseImportWizard);
+                    cx.wiz_dirty = false;
+                } else {
+                    cx.intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+                }
             }
         });
     });

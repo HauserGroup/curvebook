@@ -993,6 +993,13 @@ fn complete_linear_regression_equation(session: &mut Session) -> Result<(), Engi
         }),
     )?;
     session.execute(
+        "graph.setSpec",
+        json!({
+            "sheet_id": "graph-1",
+            "legend": { "visible": false },
+        }),
+    )?;
+    session.execute(
         "graph.addAnnotation",
         json!({
             "sheet_id": "graph-1",
@@ -1000,8 +1007,8 @@ fn complete_linear_regression_equation(session: &mut Session) -> Result<(), Engi
             "result_sheet_id": result_sheet_id,
             "data_set_index": 0,
             "mode": "substituted",
-            "bounds_pt": [68.0, 26.0, 170.0, 32.0],
-            "font_size_pt": 10.0,
+            "bounds_pt": [56.0, 38.0, 130.0, 24.0],
+            "font_size_pt": 7.5,
             "bordered": true,
         }),
     )?;

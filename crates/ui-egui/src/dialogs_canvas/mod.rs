@@ -185,6 +185,23 @@ pub enum ActiveDialog {
     ExportDocx,
 }
 
+impl ActiveDialog {
+    /// Whether this modal may dismiss on a clean (unchanged) backdrop click (`#33`).
+    ///
+    /// Confirmation and destructive dialogs never dismiss on outside click.
+    #[must_use]
+    pub const fn allows_clean_backdrop_dismiss(&self) -> bool {
+        !matches!(
+            self,
+            Self::None
+                | Self::ImportProjectMode { .. }
+                | Self::ExportAllTablesExistingFiles { .. }
+                | Self::PzfxExportConfirm { .. }
+                | Self::ArchiveExportConfirm { .. }
+        )
+    }
+}
+
 /// Editable draft state for the `Checkpoints` modal (`R15-GUI-31`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CheckpointsDialogState {
@@ -470,6 +487,62 @@ impl Default for CanvasDialogState {
 }
 
 impl CanvasDialogState {
+    /// Stable hash of the active modal's draft fields, used to detect whether a user has made
+    /// edits before permitting a clean backdrop-click dismissal (`#33`).
+    #[must_use]
+    pub fn active_dialog_fingerprint(&self) -> Option<u64> {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        if matches!(self.active_dialog, ActiveDialog::None) {
+            return None;
+        }
+        let mut hasher = DefaultHasher::new();
+        format!("{:?}", self.active_dialog).hash(&mut hasher);
+        match &self.active_dialog {
+            ActiveDialog::AnalyzeSheet { .. } => format!("{:?}", self.analyze).hash(&mut hasher),
+            ActiveDialog::EditAnalysisParameters { .. } => format!("{:?}", self.edit_params).hash(&mut hasher),
+            ActiveDialog::ChangeDataAnalyzed { .. } => format!("{:?}", self.change_data).hash(&mut hasher),
+            ActiveDialog::ConstantHookPicker { .. } => format!("{:?}", self.hook_picker).hash(&mut hasher),
+            ActiveDialog::ChangeGraphType { .. } => format!("{:?}", self.change_graph_type).hash(&mut hasher),
+            ActiveDialog::PairwiseComparisons { .. } => format!("{:?}", self.pairwise).hash(&mut hasher),
+            ActiveDialog::BubblePlotInspector { .. } => format!("{:?}", self.bubble_plot).hash(&mut hasher),
+            ActiveDialog::ApplyStyleFrom { .. } => format!("{:?}", self.apply_style).hash(&mut hasher),
+            ActiveDialog::PageLayoutComposer { .. } => format!("{:?}", self.page_layout).hash(&mut hasher),
+            ActiveDialog::ExportFigure { .. } => format!("{:?}", self.export_figure).hash(&mut hasher),
+            ActiveDialog::ConvertArchetype { .. } => format!("{:?}", self.convert_archetype).hash(&mut hasher),
+            ActiveDialog::ExcludeWithReason { .. } => format!("{:?}", self.exclude_with_reason).hash(&mut hasher),
+            ActiveDialog::FormatSelectedPoints { .. } => format!("{:?}", self.format_points).hash(&mut hasher),
+            ActiveDialog::PowerAndSampleSize => format!("{:?}", self.power_wizard).hash(&mut hasher),
+            ActiveDialog::Print { .. } => format!("{:?}", self.print).hash(&mut hasher),
+            ActiveDialog::RandomizeGroups => format!("{:?}", self.randomize_groups).hash(&mut hasher),
+            ActiveDialog::RandomSampleRows { .. } => format!("{:?}", self.random_sample_rows).hash(&mut hasher),
+            ActiveDialog::SimulateDistributions => format!("{:?}", self.simulate_distributions).hash(&mut hasher),
+            ActiveDialog::InsertModelEquation { .. } => format!("{:?}", self.insert_model_equation).hash(&mut hasher),
+            ActiveDialog::CreateGraph { .. } => format!("{:?}", self.create_graph).hash(&mut hasher),
+            ActiveDialog::EqualizeScaling { .. } => format!("{:?}", self.equalize_scaling).hash(&mut hasher),
+            ActiveDialog::FormatEmbeddedTable { .. } => format!("{:?}", self.format_embedded_table).hash(&mut hasher),
+            ActiveDialog::FormatImage { .. } => format!("{:?}", self.format_image).hash(&mut hasher),
+            ActiveDialog::Checkpoints => format!("{:?}", self.checkpoints).hash(&mut hasher),
+            ActiveDialog::CsvExportOptions(_) => format!("{:?}", self.csv_export).hash(&mut hasher),
+            ActiveDialog::ExportPptx => format!("{:?}", self.export_pptx).hash(&mut hasher),
+            ActiveDialog::ExportDocx => format!("{:?}", self.export_docx).hash(&mut hasher),
+            ActiveDialog::About
+            | ActiveDialog::Cite
+            | ActiveDialog::ImportWarnings
+            | ActiveDialog::CommandPalette
+            | ActiveDialog::ResultViewer { .. }
+            | ActiveDialog::DuplicateAnalysisPrompt { .. }
+            | ActiveDialog::ImportReshape
+            | ActiveDialog::ImportDataPreview
+            | ActiveDialog::ImportProjectMode { .. }
+            | ActiveDialog::ExportAllTablesExistingFiles { .. }
+            | ActiveDialog::PzfxExportConfirm { .. }
+            | ActiveDialog::ArchiveExportConfirm { .. }
+            | ActiveDialog::None => {}
+        }
+        Some(hasher.finish())
+    }
     /// Publish a new per-window status notice, replacing any prior notice for this window (`R10.58`).
     pub fn publish_notice(
         &mut self,

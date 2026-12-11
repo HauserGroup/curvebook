@@ -197,31 +197,47 @@
           <div class="section-head">
             <h2 id="downloads-title">Get CurveBook <span class="badge-beta">Beta</span></h2>
           </div>
+          <p class="beta-note"><strong>We know it’s Beta.</strong> Turns out it’s easier to get nonlinear curve fitting to match R to six decimal places than to make a tooltip display properly. The math works but the interface is still catching up. Spot something wonky? <a href="https://github.com/HauserGroup/curvebook/issues/new/choose">Report it on GitHub</a>.</p>
           <div class="platform-grid is-instrument" role="region" aria-label="Downloads by operating system">
             <article class="platform-card">
               <h3>macOS</h3>
               <div class="platform-downloads">
-                <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/download/v0.1.0-beta.3/curvebook-0.1.0-beta.3-macos-universal.dmg">Download for Mac</a>
+                <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/download/v0.1.0-beta.4/curvebook-0.1.0-beta.4-macos-universal.dmg">Download for Mac</a>
+                <button type="button" class="button secondary homebrew-trigger" popovertarget="homebrew-popover" aria-haspopup="dialog" aria-controls="homebrew-popover">Install with Homebrew</button>
               </div>
-              <p>Open the <code>.dmg</code> and drag CurveBook to Applications, or install with Homebrew:</p>
-              <pre class="platform-cmd"><code>brew install --cask hausergroup/tap/curvebook</code></pre>
+              <p>Signed and notarized universal installer for Apple Silicon and Intel. Drag CurveBook to Applications.</p>
             </article>
             <article class="platform-card">
               <h3>Windows</h3>
               <div class="platform-downloads">
                 <a class="button primary" href="https://apps.microsoft.com/detail/9PJ2H7W5LDWJ">Download from Microsoft Store</a>
+                <a class="button secondary" href="https://github.com/HauserGroup/curvebook/releases/download/v0.1.0-beta.4/curvebook-0.1.0-beta.4-windows-x64.msi">Download Installer (.msi)</a>
               </div>
               <p><strong>Recommended for Windows 10 and 11.</strong></p>
-              <p class="platform-note">Standalone <code>.msi</code> installers cannot be code-signed and may be blocked by Windows. Use the Microsoft Store instead (<a href="https://github.com/HauserGroup/curvebook/releases/download/v0.1.0-beta.3/curvebook-0.1.0-beta.3-windows-x64.msi">unsigned x64 .msi</a> · <a href="https://github.com/HauserGroup/curvebook/releases/download/v0.1.0-beta.3/curvebook-0.1.0-beta.3-windows-arm64.msi">unsigned Arm64 .msi</a>).</p>
+              <p class="platform-note">Signed standalone installers for x64 and <a href="https://github.com/HauserGroup/curvebook/releases/download/v0.1.0-beta.4/curvebook-0.1.0-beta.4-windows-arm64.msi">Arm64 (.msi)</a>.</p>
             </article>
             <article class="platform-card">
               <h3>Linux</h3>
               <div class="platform-downloads">
-                <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/download/v0.1.0-beta.3/curvebook-0.1.0-beta.3-linux-x86_64.AppImage">Download for Linux</a>
-                <a class="button secondary" href="https://github.com/HauserGroup/curvebook/releases/download/v0.1.0-beta.3/curvebook-0.1.0-beta.3-linux-aarch64.AppImage">Linux on Arm</a>
+                <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/download/v0.1.0-beta.4/curvebook-0.1.0-beta.4-linux-x86_64.tar.gz">Download for Linux</a>
+                <a class="button secondary" href="https://github.com/HauserGroup/curvebook/releases/download/v0.1.0-beta.4/curvebook-0.1.0-beta.4-linux-aarch64.tar.gz">Linux on Arm</a>
               </div>
-              <p>Portable AppImage for x86_64 and ARM64 (<a href="linux.html">Linux guide</a>).</p>
+              <p>Self-contained desktop and CLI archive with local installer for x86_64 and ARM64 (<a href="linux.html">Linux guide</a>).</p>
             </article>
+          </div>
+          <div id="homebrew-popover" class="cite-popover homebrew-popover" popover role="dialog" aria-labelledby="homebrew-popover-title" aria-describedby="homebrew-popover-hint">
+            <div class="cite-popover-header">
+              <h3 id="homebrew-popover-title">Install with Homebrew</h3>
+              <button type="button" class="cite-close" popovertarget="homebrew-popover" popovertargetaction="hide" aria-label="Close Homebrew command dialog">×</button>
+            </div>
+            <p class="cite-copy cite-copy-plain cite-copy-cmd" tabindex="0">brew install --cask hausergroup/tap/curvebook</p>
+            <p id="homebrew-popover-hint" class="cite-hint">Click the command above to select it, then paste it into Terminal. Installs CurveBook and adds curvebook-cli to your PATH.</p>
+            <div class="cite-popover-footer">
+              <p class="cite-links">
+                <a href="manual/latest/get-started.html#install-macos">macOS install guide</a>
+                <a href="https://github.com/HauserGroup/homebrew-tap">Homebrew tap <span aria-hidden="true">↗</span></a>
+              </p>
+            </div>
           </div>
           <div class="download-actions">
             <a class="button secondary" href="https://github.com/HauserGroup/curvebook/releases">All GitHub Releases <span aria-hidden="true">↗</span></a>
