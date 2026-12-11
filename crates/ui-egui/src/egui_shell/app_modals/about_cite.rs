@@ -124,7 +124,7 @@ fn paint_mini_sigmoid_doodle(painter: &egui::Painter, rect: egui::Rect, tokens: 
         [tokens.icon_ink_purple, tokens.icon_ink_orange, tokens.icon_ink_blue]
     };
     for (idx, (t, resid)) in data_pts.iter().enumerate() {
-        let y_norm = (sigmoid(*t) + *resid).max(0.0).min(1.0);
+        let y_norm = curvebook_math::SafeClamp::clamp_or_lo(sigmoid(*t) + *resid, 0.0, 1.0);
         let center = map_pt(*t, y_norm);
         let col = dot_palette[idx % dot_palette.len()];
         let err_half = 2.2;
@@ -235,7 +235,7 @@ pub(crate) fn render_about_modal(
                     let rem_w = ui.available_width();
                     if rem_w >= 64.0 {
                         let (rem_rect, _) = ui.allocate_exact_size(egui::Vec2::new(rem_w, sig_row_h), egui::Sense::hover());
-                        let doodle_w = (rem_w - tokens.metrics.space_md).min(88.0).max(52.0);
+                        let doodle_w = curvebook_math::SafeClamp::clamp_or_lo(rem_w - tokens.metrics.space_md, 52.0, 88.0);
                         let doodle_rect = egui::Rect::from_min_size(
                             egui::pos2(rem_rect.left(), rem_rect.center().y - 10.0),
                             egui::vec2(doodle_w, 20.0),
@@ -341,6 +341,7 @@ pub(crate) fn render_about_modal(
     modal_resp.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Dialog, true, title));
     let capture =
         finalize_egui_modal_response(ctx, &modal_resp, ModalCaptureSpec { widget_id: "dialog.about", title, z_dialog: ZLayer::ModalDialog }, meta);
+    let _ = crate::egui_shell::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, &modal_resp, intents);
     report_from_capture(capture)
 }
 
@@ -380,13 +381,14 @@ fn render_cite_copy_block(ui: &mut Ui, app: &UiApp, spec: CiteCopyBlock<'_>, tok
         }
     });
     ui.add_space(4.0);
+    let is_hc = tokens.mode == crate::theme::UiThemeMode::HighContrast;
     egui::Frame::NONE
-        .fill(tokens.surface_bg)
-        .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider))
-        .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
-        .inner_margin(egui::Margin::same(6))
+        .fill(tokens.surface_recessed)
+        .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, if is_hc { tokens.border } else { tokens.card_edge }))
+        .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_lg))
+        .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
-            let edit_w = (spec.body_w - 16.0).max(80.0);
+            let edit_w = (spec.body_w - 20.0).max(80.0);
             let mut readonly_text = spec.content;
             let font = if spec.monospace {
                 egui::FontId::monospace(tokens.metrics.font_ui_small_pt)
@@ -398,7 +400,7 @@ fn render_cite_copy_block(ui: &mut Ui, app: &UiApp, spec: CiteCopyBlock<'_>, tok
                     .id_salt(spec.text_widget_id)
                     .font(font)
                     .text_color(tokens.text_primary)
-                    .background_color(tokens.surface_bg)
+                    .background_color(tokens.surface_recessed)
                     .frame(egui::Frame::NONE)
                     .desired_width(edit_w)
                     .desired_rows(spec.desired_rows),
@@ -542,5 +544,8 @@ pub(super) fn render_cite_modal(
     modal_resp.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Dialog, true, title));
     let capture =
         finalize_egui_modal_response(ctx, &modal_resp, ModalCaptureSpec { widget_id: "dialog.cite", title, z_dialog: ZLayer::ModalDialog }, meta);
+    if crate::egui_shell::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, &modal_resp, intents) {
+        clear_copy_flags(ctx);
+    }
     report_from_capture(capture)
 }

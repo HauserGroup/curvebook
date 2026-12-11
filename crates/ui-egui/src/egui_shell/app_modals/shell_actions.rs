@@ -357,7 +357,7 @@ pub(crate) fn render_shell_action_modal(
         ShellActionModal::RecodeLevels { .. } => ("dialog.table.recode_levels", String::from("Recode Levels"), 480.0),
         ShellActionModal::InsertColumnOrRows { .. } => ("dialog.table.insert_col_rows", String::from("Insert Column or Rows"), 440.0),
         ShellActionModal::UserManual { .. } => ("dialog.help.manual", String::from("CurveBook User Manual"), 640.0),
-        ShellActionModal::HelpLinks => ("dialog.help", String::from("Help"), 420.0),
+        ShellActionModal::HelpLinks => ("dialog.help", String::from("Help & Feedback"), 440.0),
     };
     let title: &str = &title_owned;
     let (inner_w, max_h, body_w) = modal_bounds(ctx, preferred_w);
@@ -435,11 +435,11 @@ pub(crate) fn render_shell_action_modal(
                         mv_role_idx,
                     ),
                     ShellActionModal::UserManual { section } => {
-                        render_user_manual_body(ui, tokens, meta, section);
+                        render_user_manual_body(ui, app, tokens, body_w, meta, section, intents);
                         false
                     }
                     ShellActionModal::HelpLinks => {
-                        render_help_links_body(ui, tokens, body_w, meta, intents);
+                        render_help_links_body(ui, app, tokens, body_w, meta, intents);
                         false
                     }
                 };
@@ -891,7 +891,103 @@ fn render_insert_body(
     }
 }
 
-fn render_user_manual_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, section: &mut usize) {
+fn format_env_info() -> String {
+    let ver = env!("CARGO_PKG_VERSION");
+    let sha = option_env!("CURVEBOOK_BUILD_SHA").unwrap_or("dev");
+    format!("CurveBook {ver} ({sha})\nOS: {} ({})", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn render_feedback_section(ui: &mut egui::Ui, app: &UiApp, tokens: &Tokens, body_w: f32, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
+    let is_hc = tokens.mode == crate::theme::UiThemeMode::HighContrast;
+    let card_stroke = egui::Stroke::new(tokens.metrics.stroke_thin_pt, if is_hc { tokens.border } else { tokens.card_edge });
+    ui.label(egui::RichText::new("Feedback & Support").font(crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
+    ui.add_space(4.0);
+    egui::Frame::new()
+        .fill(tokens.surface_recessed)
+        .stroke(card_stroke)
+        .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_lg))
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width((body_w - 24.0).max(160.0));
+            ui_kit::wrapped_prose(
+                ui,
+                egui::RichText::new("Found a bug, numerical edge case, or missing workflow? Open an issue on GitHub or email Jakob directly.")
+                    .size(tokens.metrics.font_ui_small_pt)
+                    .color(tokens.text_muted),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if app_button(
+                    ui,
+                    meta,
+                    AppBtn {
+                        widget_id: "dialog.help.github_issues",
+                        label: "GitHub Issues ↗",
+                        command_id: None,
+                        selected: false,
+                        enabled: true,
+                        disabled_reason: None,
+                    },
+                    tokens,
+                )
+                .clicked()
+                {
+                    intents.push(UiIntent::OpenGitHubIssues);
+                }
+                if app_button(
+                    ui,
+                    meta,
+                    AppBtn {
+                        widget_id: "dialog.help.email",
+                        label: "Email jakob@curvebook.org",
+                        command_id: None,
+                        selected: false,
+                        enabled: true,
+                        disabled_reason: None,
+                    },
+                    tokens,
+                )
+                .clicked()
+                {
+                    intents.push(UiIntent::OpenHelpEmail);
+                }
+                let copied_id = egui::Id::unique(("egui_shell_app_modal", "dialog.help.env_copied"));
+                let copied = ui.ctx().data(|d| d.get_temp::<bool>(copied_id).unwrap_or(false));
+                let copy_lbl = if copied { "Copied Env Info" } else { "Copy Env Info" };
+                if app_button(
+                    ui,
+                    meta,
+                    AppBtn {
+                        widget_id: "dialog.help.copy_env",
+                        label: copy_lbl,
+                        command_id: None,
+                        selected: false,
+                        enabled: true,
+                        disabled_reason: None,
+                    },
+                    tokens,
+                )
+                .clicked()
+                    && !ui.ctx().will_discard()
+                {
+                    let status = app
+                        .write_clipboard_text(&format_env_info())
+                        .unwrap_or_else(|err| crate::os_integration::OsAdapterStatus::unavailable("os-pasteboard", err));
+                    ui.ctx().data_mut(|d| d.insert_temp(copied_id, status.available));
+                }
+            });
+        });
+}
+
+fn render_user_manual_body(
+    ui: &mut Ui,
+    app: &UiApp,
+    tokens: &Tokens,
+    body_w: f32,
+    meta: &mut FrameInspectMeta,
+    section: &mut usize,
+    intents: &mut PendingUiIntents,
+) {
     const SECTIONS: [(&str, &str); 5] = [
         (
             "1. Tables & Archetypes",
@@ -944,38 +1040,34 @@ fn render_user_manual_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspect
     ui.label(egui::RichText::new(heading).strong().size(tokens.metrics.font_ui_section_pt));
     ui.add_space(4.0);
     ui.label(egui::RichText::new(body).color(tokens.text_primary));
+    ui.add_space(12.0);
+    render_feedback_section(ui, app, tokens, body_w, meta, intents);
 }
 
-fn render_help_links_body(ui: &mut egui::Ui, tokens: &Tokens, body_w: f32, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
-    let entries = [
-        (
-            "dialog.help.website",
-            crate::egui_shell::icons::IconId::Globe,
-            Some(crate::egui_shell::icons::ToolbarIconInk::Cyan),
-            "CurveBook Manual ↗",
-            "curvebook.org/manual/latest/index.html",
-            crate::os_integration::MANUAL_WEBSITE_URL,
-            UiIntent::OpenManualWebsite,
-        ),
-        (
-            "dialog.help.github_issues",
-            crate::egui_shell::icons::IconId::GithubLogo,
-            None,
-            "GitHub Issues ↗",
-            "github.com/HauserGroup/curvebook/issues",
-            crate::os_integration::GITHUB_ISSUES_URL,
-            UiIntent::OpenGitHubIssues,
-        ),
-    ];
+fn render_help_links_body(ui: &mut egui::Ui, app: &UiApp, tokens: &Tokens, body_w: f32, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
+    let entries = [(
+        "dialog.help.website",
+        crate::egui_shell::icons::IconId::Globe,
+        Some(crate::egui_shell::icons::ToolbarIconInk::Cyan),
+        "CurveBook Manual ↗",
+        "curvebook.org/manual/latest/index.html",
+        crate::os_integration::MANUAL_WEBSITE_URL,
+        UiIntent::OpenManualWebsite,
+    )];
 
     ui.spacing_mut().item_spacing.y = 8.0;
+    let is_hc = tokens.mode == crate::theme::UiThemeMode::HighContrast;
     for (wid, icon_id, ink, title, url_short, full_url, intent) in entries {
         let card_h = 52.0_f32;
         let (rect, mut resp) = ui.allocate_exact_size(egui::Vec2::new(body_w, card_h), egui::Sense::click());
         resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         let hovered = resp.hovered();
         let bg = if hovered { tokens.hover_bg } else { tokens.surface_recessed };
-        let stroke = if resp.has_focus() { egui::Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring) } else { egui::Stroke::NONE };
+        let stroke = if resp.has_focus() {
+            egui::Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
+        } else {
+            egui::Stroke::new(tokens.metrics.stroke_thin_pt, if is_hc { tokens.border } else { tokens.card_edge })
+        };
         ui_kit::paint_rect_snapped(ui.painter(), rect, egui::CornerRadius::same(tokens.metrics.radius_lg), bg, stroke, egui::StrokeKind::Inside);
 
         let icon_center = egui::Pos2::new(rect.left() + 24.0, rect.center().y);
@@ -1039,6 +1131,9 @@ fn render_help_links_body(ui: &mut egui::Ui, tokens: &Tokens, body_w: f32, meta:
             intents.push(intent);
         }
     }
+
+    ui.add_space(4.0);
+    render_feedback_section(ui, app, tokens, body_w, meta, intents);
 }
 
 fn emit_shell_action_commit(dialog: &ShellActionModal, intents: &mut PendingUiIntents) {

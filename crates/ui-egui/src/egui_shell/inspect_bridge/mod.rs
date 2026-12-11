@@ -192,6 +192,47 @@ pub fn finalize_egui_modal_response<T>(
     ModalCaptureReport { dialog_rect_pt: Some(dlg_rect), outside_click_captured, outside_wheel_captured }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct CleanModalSnapshot {
+    dialog: ActiveDialog,
+    fingerprint: u64,
+}
+
+/// Snapshot the initial `ActiveDialog` state on open and dismiss on a backdrop click iff the
+/// dialog is unchanged, permits clean dismissal (not a confirmation/destructive prompt), and no
+/// child dropdown/popup is currently open (`#33`).
+pub fn maybe_dismiss_clean_modal_on_backdrop<T>(
+    ctx: &egui::Context,
+    app: &UiApp,
+    modal_resp: &egui::ModalResponse<T>,
+    intents: &mut super::PendingUiIntents,
+) -> bool {
+    let key = egui::Id::unique("cb_clean_modal_snapshot_v1");
+    let active = &app.canvas_dialogs.active_dialog;
+    let Some(cur_fp) = app.canvas_dialogs.active_dialog_fingerprint() else {
+        ctx.data_mut(|d| d.remove::<CleanModalSnapshot>(key));
+        return false;
+    };
+    let initial_fp = ctx.data_mut(|d| {
+        let entry = d.get_temp_mut_or_insert_with(key, || CleanModalSnapshot { dialog: active.clone(), fingerprint: cur_fp });
+        if entry.dialog != *active {
+            entry.dialog = active.clone();
+            entry.fingerprint = cur_fp;
+        }
+        entry.fingerprint
+    });
+    if modal_resp.backdrop_response.clicked()
+        && active.allows_clean_backdrop_dismiss()
+        && cur_fp == initial_fp
+        && !egui::Popup::is_any_open(ctx)
+    {
+        ctx.data_mut(|d| d.remove::<CleanModalSnapshot>(key));
+        intents.push(super::UiIntent::DialogButtonAction { action: String::from("cancel") });
+        return true;
+    }
+    false
+}
+
 /// Arbitration decision resolved once per frame by [`HybridCoexistenceArbiter`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HybridCoexistenceDecision {

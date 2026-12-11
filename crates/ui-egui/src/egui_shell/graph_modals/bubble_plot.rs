@@ -21,16 +21,22 @@ fn is_numeric_column(bp: &BubblePlotInspectorState, idx: usize) -> bool {
     bp.available_columns.get(idx).is_some_and(|c| matches!(c.role, VariableRole::Continuous | VariableRole::Calculated))
 }
 
-/// Cycle the color column across available columns, adapting `Categorical` vs `Continuous` to the
-/// target column's [`VariableRole`] and guarding empty column lists (`AUD-10-54`).
-pub(super) fn cycle_bubble_color_column(draft: &mut BubblePlotInspectorState) -> bool {
+/// Cycle the color column forward or backward across available columns, adapting `Categorical`
+/// vs `Continuous` to the target column's [`VariableRole`] and guarding empty column lists (`AUD-10-54`).
+fn step_bubble_color_column(draft: &mut BubblePlotInspectorState, forward: bool) -> bool {
     let n_cols = draft.available_columns.len();
     if n_cols == 0 {
         return false;
     }
     let next_col = match &draft.color_channel {
-        ColorChannelMapping::Constant(_) => 0,
-        ColorChannelMapping::Categorical { column, .. } | ColorChannelMapping::Continuous { column, .. } => (column + 1) % n_cols,
+        ColorChannelMapping::Constant(_) => if forward { 0 } else { n_cols - 1 },
+        ColorChannelMapping::Categorical { column, .. } | ColorChannelMapping::Continuous { column, .. } => {
+            if forward {
+                (column + 1) % n_cols
+            } else {
+                (column + n_cols - 1) % n_cols
+            }
+        }
     };
     if is_numeric_column(draft, next_col) {
         match &draft.color_channel {
@@ -47,6 +53,11 @@ pub(super) fn cycle_bubble_color_column(draft: &mut BubblePlotInspectorState) ->
         draft.set_color_categorical(next_col, palette);
     }
     true
+}
+
+/// Cycle the color column forward across available columns (`AUD-10-54`).
+pub(super) fn cycle_bubble_color_column(draft: &mut BubblePlotInspectorState) -> bool {
+    step_bubble_color_column(draft, true)
 }
 
 pub(super) fn render_bubble_plot_body(ui: &mut Ui, state: &mut GraphModalEguiState, gctx: &mut GraphModalCtx<'_>) {
@@ -136,8 +147,27 @@ fn render_bubble_mode_and_axes(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft:
             ui,
             gctx.meta,
             ButtonEntry {
+                widget_id: "bubble.x_prev",
+                label: "Prev X",
+                command_id: None,
+                selected: false,
+                enabled: col_count > 1,
+                disabled_reason: (col_count <= 1).then_some("Need at least 2 columns to cycle X"),
+            },
+            gctx.tokens,
+        )
+        .clicked()
+            && col_count > 1
+        {
+            draft.x_column = (draft.x_column + col_count - 1) % col_count;
+            *dirty = true;
+        }
+        if record_button(
+            ui,
+            gctx.meta,
+            ButtonEntry {
                 widget_id: "bubble.x_next",
-                label: "Cycle X",
+                label: "Next X",
                 command_id: None,
                 selected: false,
                 enabled: col_count > 1,
@@ -155,8 +185,27 @@ fn render_bubble_mode_and_axes(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft:
             ui,
             gctx.meta,
             ButtonEntry {
+                widget_id: "bubble.y_prev",
+                label: "Prev Y",
+                command_id: None,
+                selected: false,
+                enabled: col_count > 1,
+                disabled_reason: (col_count <= 1).then_some("Need at least 2 columns to cycle Y"),
+            },
+            gctx.tokens,
+        )
+        .clicked()
+            && col_count > 1
+        {
+            draft.y_column = (draft.y_column + col_count - 1) % col_count;
+            *dirty = true;
+        }
+        if record_button(
+            ui,
+            gctx.meta,
+            ButtonEntry {
                 widget_id: "bubble.y_next",
-                label: "Cycle Y",
+                label: "Next Y",
                 command_id: None,
                 selected: false,
                 enabled: col_count > 1,
@@ -266,8 +315,27 @@ fn render_bubble_color_controls(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft
             ui,
             gctx.meta,
             ButtonEntry {
+                widget_id: "bubble.color_col_prev",
+                label: "Prev Color Col",
+                command_id: None,
+                selected: false,
+                enabled: can_cycle,
+                disabled_reason: (!can_cycle).then_some("No additional columns available for color channel"),
+            },
+            gctx.tokens,
+        )
+        .clicked()
+            && can_cycle
+            && step_bubble_color_column(draft, false)
+        {
+            *dirty = true;
+        }
+        if record_button(
+            ui,
+            gctx.meta,
+            ButtonEntry {
                 widget_id: "bubble.color_col_next",
-                label: "Cycle Color Col",
+                label: "Next Color Col",
                 command_id: None,
                 selected: false,
                 enabled: can_cycle,
@@ -327,8 +395,27 @@ fn render_bubble_size_controls(
                 ui,
                 gctx.meta,
                 ButtonEntry {
+                    widget_id: "bubble.size_col_prev",
+                    label: "Prev Size Col",
+                    command_id: None,
+                    selected: false,
+                    enabled: col_count > 1,
+                    disabled_reason: (col_count <= 1).then_some("Need at least 2 columns to cycle size channel"),
+                },
+                gctx.tokens,
+            )
+            .clicked()
+                && col_count > 1
+            {
+                draft.set_size_variable((column + col_count - 1) % col_count, min_radius_pt, max_radius_pt);
+                *dirty = true;
+            }
+            if record_button(
+                ui,
+                gctx.meta,
+                ButtonEntry {
                     widget_id: "bubble.size_col_next",
-                    label: "Cycle Size Col",
+                    label: "Next Size Col",
                     command_id: None,
                     selected: false,
                     enabled: col_count > 1,
@@ -407,8 +494,31 @@ fn render_bubble_label_and_overlays(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, d
             ui,
             gctx.meta,
             ButtonEntry {
+                widget_id: "bubble.label_col_prev",
+                label: "Prev Label Col",
+                command_id: None,
+                selected: false,
+                enabled: col_count > 0,
+                disabled_reason: (col_count == 0).then_some("No columns available for point labels"),
+            },
+            gctx.tokens,
+        )
+        .clicked()
+            && col_count > 0
+        {
+            draft.label_column = match draft.label_column {
+                None => Some(col_count - 1),
+                Some(0) => None,
+                Some(c) => Some(c - 1),
+            };
+            *dirty = true;
+        }
+        if record_button(
+            ui,
+            gctx.meta,
+            ButtonEntry {
                 widget_id: "bubble.label_col_next",
-                label: "Cycle Label Col",
+                label: "Next Label Col",
                 command_id: None,
                 selected: draft.label_column.is_some(),
                 enabled: col_count > 0,
