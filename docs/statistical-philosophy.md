@@ -176,6 +176,12 @@ Specific harmful practices CurveBook aims to make harder (`SPA1`–`SPA28`) are 
 
 ---
 
+### SP9 (retired)
+
+Retired 2026-12-11. Its mixed-model requirement moved to `SP3.7`; the ID is not reused.
+
+---
+
 ### SP10 Explain once, then get out of the way
 
 **Position.** CurveBook's users are capable scientists who know their experiments better than software does. CurveBook surfaces what they may want to act on—once and briefly—and puts routine caveats in the details drawer rather than interrupting the result sheet.

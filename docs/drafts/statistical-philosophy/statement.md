@@ -5,7 +5,7 @@
 >
 > - **Do not cite, link to, or follow anything here.** Agents and contributors: treat this file as a maintainer's working draft only.
 > - **Several claims below are not yet true of the shipped app.** See [Where we fall short](#where-we-fall-short).
-> - The `SP`/`SPD` IDs point to the working notes in [`statistical-philosophy.md`](statistical-philosophy.md), which is itself a draft.
+> - The `SP`/`SPD` IDs point to the working notes in [`statistical-philosophy.md`](../../statistical-philosophy.md), which is itself a draft.
 > - Remove the IDs, crate names, and this banner before any version is published (Tier 1 pages carry none of them).
 
 ---
@@ -38,7 +38,7 @@ If you check normality on a sample and then choose the test from the answer, the
 
 Six wells from one treated dish tell you about that dish, with more precision. They don't give you *n* = 6. Whatever you independently assigned to a treatment sets *n*. Pooling technical readings across runs produces confidence the experiment never earned.
 
-→ `SP3.4`, `SP3.6`, `SP9.3`
+→ `SP3.4`, `SP3.6`, `SP3.7`
 
 ### 5. We build for the bench.
 
@@ -66,9 +66,9 @@ Outlier tools point at candidates. They never delete anything. Software can't te
 
 ### 9. Every assumption in view. Every result a record.
 
-A CurveBook result depends on your data and the choices you can see, and nothing else. It has no hidden tuning, no buried assumptions, and no surprises when you reopen last year's project. Saved files keep what actually ran, and the methods report describes what actually ran. When an extra quantity answers a question a *P* value can't, it appears with its assumptions printed beside it.
+A CurveBook result depends on your data and the choices you can see, and nothing else. It has no hidden tuning, no buried assumptions, and no surprises when you reopen last year's project. Saved files keep what actually ran, and the methods report describes what actually ran.
 
-→ `SP8.1`, `SP4.3`, `SP9`
+→ `SP8.1`, `SP4.3`, `SP4.1`
 
 ### 10. Explain once, then get out of the way.
 
@@ -111,7 +111,7 @@ Some of this isn't true yet. In places, CurveBook still defaults to SD bars, to 
 ## Draft notes (remove before publishing)
 
 - **This version** blends the earlier punchy statement with a plainer, first-person voice. It deliberately avoids naming statistical schools; tenet 9 describes behaviour instead.
-- **Tenet 9 vs. `SP9`:** the statement says "with its assumptions printed beside it", while `SP9.2` requires a complement to show its prior. Align the wording in one place or the other before publishing.
+- **Tenet 9** deliberately says nothing about extra quantities beside the *P* value; the in-app tooltip explains the one that ships.
 - **Checked against the code (December 2026):** no effect-size magnitude labels, no observed-power output (`achieved_power` is power at the rounded-up planned *n*; see `SPD8`), and no minimum-*P* cutpoint search exist, so those lines hold today.
 - **Tenet 6** depends on `SP6.5`/`SP6.6`, which are still provisional; confirm the wording before publishing.
 - **Open:** whether the published version keeps the "Where we fall short" table (recommended) or only the paragraph above it.
