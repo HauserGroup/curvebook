@@ -22,15 +22,15 @@ use curvebook_doc::{
     AnalysisKind, BaselineOperation, DataSheet, DerivedColumnFormula, NormalizeAnchor, SimulationNoise, TableKind, TransformAnalysisSpec,
 };
 use curvebook_math::SafeClamp;
-use egui::{Context, Key, Modifiers, RichText, Ui};
+use egui::{Context, Key, Modifiers, RichText, Ui, Vec2};
 use serde_json::{Value, json};
 
 use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
 use crate::i18n::{normalize_locale, tr};
-use crate::inspect::ZLayer;
 
-use super::inspect_bridge::{ModalCaptureSpec, finalize_egui_modal_response};
+use super::inspect_bridge::ModalCaptureReport;
+use super::ui_kit::{ModalScrollMode, ModalShellSpec, show_modal_shell};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
 
 use extract::{render_extract_and_rearrange_body, resolve_extract_selected_cols, supports_mv_role_pivot};
@@ -45,7 +45,7 @@ use transform_values::{apply_math_patch, build_linear_scale_for_k, parse_math_sl
 use transpose::render_transpose_body;
 
 pub use exclude_reason::render_exclude_with_reason_modal;
-pub use state::{ConstantKOp, GroupedSubcolRoleMode, MvFilterPredicateRow, TransformModalFrameReport, TransformModalKind, TransformModalsEguiState};
+pub use state::{ConstantKOp, GroupedSubcolRoleMode, MvFilterPredicateRow, TransformModalKind, TransformModalsEguiState};
 
 fn trigger_transform_ok(
     app: &UiApp,
@@ -94,7 +94,7 @@ pub fn render_transform_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> TransformModalFrameReport {
+) -> ModalCaptureReport {
     let from_edit = is_transform_edit_dialog_active(app);
     if !from_edit {
         state.synced_edit_sheet_id = None;
@@ -105,7 +105,7 @@ pub fn render_transform_modal(
         state.synced_standalone_key = None;
         state.hook_picker_open = false;
         state.validation_error = None;
-        return TransformModalFrameReport::default();
+        return ModalCaptureReport::default();
     }
     if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
         if state.hook_picker_open {
@@ -137,58 +137,65 @@ pub fn render_transform_modal(
 
     let wants_kb_before = ctx.egui_wants_keyboard_input();
     let source_sheet = resolve_source_sheet(app, state, from_edit);
-    let modal_resp = egui::Modal::new(egui::Id::unique("egui_shell_transform_modal")).backdrop_color(tokens.scrim).show(ctx, |ui| {
-        super::ui_kit::apply_platform_scroll_style(ui, tokens);
-        let inner_w = (dlg_w - 24.0).max(280.0);
-        ui.set_width(inner_w);
-        ui.set_min_width(inner_w);
-        ui.set_max_width(inner_w);
-        ui.set_max_height(dlg_h);
+    let inner_w = (dlg_w - 24.0).max(280.0);
+    let body_h = (dlg_h - 92.0).max(110.0);
 
-        ui.label(RichText::new(title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
-        ui.add_space(4.0);
-        widgets::divider(ui);
+    let mut spec = ModalShellSpec::new(egui::Id::unique("egui_shell_transform_modal"), "dialog.transform", title);
+    spec.scroll_id_salt = Some(egui::Id::unique("transform_modal_scroll"));
+    spec.min_size = Vec2::new(inner_w, 0.0);
+    spec.max_size = Vec2::new(inner_w, dlg_h);
+    spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: 18.0, always_visible: false };
+    spec.scroll_max_height = Some(body_h);
+    spec.fill_scroll_height = true;
 
-        let mut modal_cx = TransformModalCtx { app, ds: source_sheet, state, from_edit, tokens, meta, intents };
-        let body_h = (dlg_h - 92.0).max(110.0);
-        egui::ScrollArea::vertical().id_salt("transform_modal_scroll").max_width(inner_w).max_height(body_h).auto_shrink([false, false]).show(
-            ui,
-            |body| {
-                body.set_max_width((inner_w - 18.0).max(200.0));
-                match effective_kind {
-                    TransformModalKind::TransformValues => render_transform_values_body(body, &mut modal_cx),
-                    TransformModalKind::Normalize => render_normalize_body(body, &mut modal_cx),
-                    TransformModalKind::RemoveBaseline => render_remove_baseline_body(body, &mut modal_cx),
-                    TransformModalKind::MvFilterAndTransform => render_mv_filter_transform_body(body, &mut modal_cx),
-                    TransformModalKind::Transpose => render_transpose_body(body, &mut modal_cx),
-                    TransformModalKind::PruneRows => render_prune_rows_body(body, &mut modal_cx),
-                    TransformModalKind::ExtractAndRearrange => render_extract_and_rearrange_body(body, &mut modal_cx),
-                    TransformModalKind::Simulate => render_simulate_body(body, &mut modal_cx),
-                    TransformModalKind::RandomSample => render_random_sample_body(body, &mut modal_cx),
-                }
+    let mut shared = (state, intents);
+    let out = show_modal_shell(
+        ctx,
+        tokens,
+        meta,
+        spec,
+        &mut shared,
+        |ui, _, _| {
+            widgets::divider(ui);
+        },
+        |body, _w, _h, meta, (state, intents)| {
+            let mut modal_cx = TransformModalCtx { app, ds: source_sheet, state, from_edit, tokens, meta, intents };
+            match effective_kind {
+                TransformModalKind::TransformValues => render_transform_values_body(body, &mut modal_cx),
+                TransformModalKind::Normalize => render_normalize_body(body, &mut modal_cx),
+                TransformModalKind::RemoveBaseline => render_remove_baseline_body(body, &mut modal_cx),
+                TransformModalKind::MvFilterAndTransform => render_mv_filter_transform_body(body, &mut modal_cx),
+                TransformModalKind::Transpose => render_transpose_body(body, &mut modal_cx),
+                TransformModalKind::PruneRows => render_prune_rows_body(body, &mut modal_cx),
+                TransformModalKind::ExtractAndRearrange => render_extract_and_rearrange_body(body, &mut modal_cx),
+                TransformModalKind::Simulate => render_simulate_body(body, &mut modal_cx),
+                TransformModalKind::RandomSample => render_random_sample_body(body, &mut modal_cx),
+            }
 
-                if modal_cx.state.hook_picker_open {
-                    body.add_space(6.0);
-                    render_inline_hook_picker(body, modal_cx.app, modal_cx.state, modal_cx.tokens, modal_cx.meta);
-                }
+            if modal_cx.state.hook_picker_open {
+                body.add_space(6.0);
+                render_inline_hook_picker(body, modal_cx.app, modal_cx.state, modal_cx.tokens, modal_cx.meta);
+            }
 
-                if let Some(err) = &modal_cx.state.validation_error {
-                    body.add_space(4.0);
-                    body.add(
-                        egui::Label::new(RichText::new(err).color(modal_cx.tokens.link_red).size(modal_cx.tokens.metrics.font_ui_small_pt))
-                            .wrap()
-                            .selectable(true),
-                    );
-                }
-            },
-        );
+            if let Some(err) = &modal_cx.state.validation_error {
+                body.add_space(4.0);
+                body.add(
+                    egui::Label::new(RichText::new(err).color(modal_cx.tokens.link_red).size(modal_cx.tokens.metrics.font_ui_small_pt))
+                        .wrap()
+                        .selectable(true),
+                );
+            }
+        },
+        |ui, meta, (state, intents)| {
+            ui.add_space(6.0);
+            widgets::divider(ui);
+            ui.add_space(4.0);
+            let mut modal_cx = TransformModalCtx { app, ds: source_sheet, state, from_edit, tokens, meta, intents };
+            render_transform_footer(ui, &mut modal_cx, effective_kind);
+        },
+    );
 
-        ui.add_space(6.0);
-        widgets::divider(ui);
-        ui.add_space(4.0);
-        render_transform_footer(ui, &mut modal_cx, effective_kind);
-    });
-
+    let (state, intents) = shared;
     if !wants_kb_before
         && !ctx.egui_wants_keyboard_input()
         && !state.hook_picker_open
@@ -198,21 +205,7 @@ pub fn render_transform_modal(
         trigger_transform_ok(app, source_sheet, from_edit, effective_kind, state, intents);
     }
 
-    let title_for_ak = title.to_owned();
-    modal_resp.response.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Dialog, true, title_for_ak.clone()));
-
-    let capture = finalize_egui_modal_response(
-        ctx,
-        &modal_resp,
-        ModalCaptureSpec { widget_id: "dialog.transform", title, z_dialog: ZLayer::ModalDialog },
-        meta,
-    );
-    TransformModalFrameReport {
-        modal_open: true,
-        dialog_rect_pt: capture.dialog_rect_pt,
-        outside_click_captured: capture.outside_click_captured,
-        outside_wheel_captured: capture.outside_wheel_captured,
-    }
+    out.capture
 }
 
 fn resolve_effective_modal_kind(draft_kind: Option<&AnalysisKind>, open_kind: Option<TransformModalKind>) -> TransformModalKind {

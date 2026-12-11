@@ -1,7 +1,6 @@
 //! State types and enums for transform and exclusion-with-reason modals.
 
 use curvebook_doc::{ErrorPropagationMode, ExtractRoleBindings, MathTransformPreset, PharmacologyTransformPreset, SheetId, TableKind};
-use egui::Rect;
 use serde_json::Value;
 
 /// Specific data-reshaping / transformation dialog open natively in `egui`.
@@ -199,13 +198,4 @@ impl Default for TransformModalsEguiState {
             extract_preview_cache: None,
         }
     }
-}
-
-/// Frame geometry and modal capture report emitted by transform modals.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct TransformModalFrameReport {
-    pub modal_open: bool,
-    pub dialog_rect_pt: Option<Rect>,
-    pub outside_click_captured: bool,
-    pub outside_wheel_captured: bool,
 }

@@ -7,10 +7,11 @@ use crate::UiApp;
 use crate::i18n::{normalize_locale, tr};
 
 use super::super::form_ctx::FormCtx;
+use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, modal_bounds, report_from_capture};
-use super::{AppModalFrameReport, AppModalsEguiState};
+use super::AppModalsEguiState;
+use super::helpers::{AppBtn, app_button, modal_bounds};
 
 pub(super) fn render_checkpoints_modal(
     ctx: &Context,
@@ -19,7 +20,7 @@ pub(super) fn render_checkpoints_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     let locale = normalize_locale(&app.locale);
     let title = tr(locale, "cmd.project.listCheckpoints");
     let (inner_w, max_h, body_w) = modal_bounds(ctx, 500.0);
@@ -237,5 +238,5 @@ pub(super) fn render_checkpoints_modal(
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
 
-    report_from_capture(capture)
+    capture
 }
