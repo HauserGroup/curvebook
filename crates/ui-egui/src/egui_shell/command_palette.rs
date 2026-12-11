@@ -29,21 +29,53 @@ use crate::search_engine::{
 };
 use crate::tr;
 
-/// Cheeky pop-culture empty-state headline shown when a search returns zero results.
-pub(crate) const SEARCH_EMPTY_HEADLINE: &str = "These aren't the results you're looking for.";
+/// Ten Monty Python-inspired empty-state quips rotated deterministically per normalized query.
+pub(crate) const SEARCH_EMPTY_QUIPS: [&str; 10] = [
+    "Zero results? Luxury. In my day we got negative results.",
+    "Always look on the bright side: zero results, zero false positives.",
+    "The search engine responsible has been sacked.",
+    "None shall match.",
+    "Amongst our results are such diverse elements as\u{2026} none.",
+    "No, sir. We don't have that one. Never have, in fact.",
+    "Is this the right room for a result? I'm afraid not.",
+    "No results. Bring us\u{2026} a shrubbery. Or a shorter search term.",
+    "Not even a wafer-thin result.",
+    "It's only a model\u{2026} and we didn't find that one either.",
+];
 
-/// Muted explanatory sub-line shown below [`SEARCH_EMPTY_HEADLINE`].
-pub(crate) const SEARCH_EMPTY_SUBTITLE: &str = "No matching sheets, analyses, or commands.";
+/// Muted explanatory sub-line shown below the empty-state quip.
+pub(crate) const SEARCH_EMPTY_SUBTITLE: &str = "No matching results. Try rephrasing or a shorter term.";
+
+/// Deterministically select one of [`SEARCH_EMPTY_QUIPS`] using a 64-bit FNV-1a hash over the
+/// normalized query so the quip never flickers across frames and is reproducible across runs.
+#[must_use]
+pub(crate) fn select_empty_search_quip(query: &str) -> &'static str {
+    let norm = crate::search_match::normalize_text(query);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in norm.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let idx = (hash as usize) % SEARCH_EMPTY_QUIPS.len();
+    SEARCH_EMPTY_QUIPS.get(idx).copied().unwrap_or("None shall match.")
+}
 
 /// Render the branded zero-results empty state for both the `Cmd/Ctrl+K` Command Palette
 /// (`compact = false`, vertically centered) and the Top-Chrome Quick Search dropdown (`compact = true`).
-pub(crate) fn render_search_empty_state(ui: &mut egui::Ui, tokens: &Tokens, compact: bool) {
+pub(crate) fn render_search_empty_state(ui: &mut egui::Ui, tokens: &Tokens, query: &str, compact: bool) {
+    render_search_empty_state_with_quip(ui, tokens, select_empty_search_quip(query), compact);
+}
+
+fn render_search_empty_state_with_quip(ui: &mut egui::Ui, tokens: &Tokens, quip: &str, compact: bool) {
     let avail = ui.available_size();
-    let tight = compact || avail.y < 110.0;
+    let tight = compact || avail.y < 120.0;
     let mark_size = if tight { super::brand::TOOLBAR_MARK_SIZE } else { super::brand::WELCOME_MARK_SIZE };
     let gap_logo = if tight { 6.0 } else { 8.0 };
     let gap_text = if tight { 2.0 } else { 4.0 };
-    let est_content_h = mark_size.y + gap_logo + tokens.metrics.font_ui_body_pt + 4.0 + gap_text + tokens.metrics.font_ui_small_pt + 4.0;
+    let headline_lines = if avail.x < 420.0 { 2.0 } else { 1.0 };
+    let est_content_h =
+        mark_size.y + gap_logo + (tokens.metrics.font_ui_body_pt + 4.0) * headline_lines + gap_text + tokens.metrics.font_ui_small_pt + 4.0;
 
     ui.vertical_centered(|ui| {
         let top_pad = if compact { 4.0 } else { ((avail.y - est_content_h) * 0.42).max(4.0) };
@@ -51,7 +83,7 @@ pub(crate) fn render_search_empty_state(ui: &mut egui::Ui, tokens: &Tokens, comp
         let (mark_rect, _) = ui.allocate_exact_size(mark_size, Sense::hover());
         super::brand::paint_mark(ui, mark_rect);
         ui.add_space(gap_logo);
-        ui.add(egui::Label::new(egui::RichText::new(SEARCH_EMPTY_HEADLINE).size(tokens.metrics.font_ui_body_pt).color(tokens.text_primary)).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(quip).size(tokens.metrics.font_ui_body_pt).color(tokens.text_primary)).wrap());
         ui.add_space(gap_text);
         ui.add(egui::Label::new(egui::RichText::new(SEARCH_EMPTY_SUBTITLE).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted)).wrap());
         if compact {
@@ -267,7 +299,7 @@ pub fn render_command_palette(
             ui.allocate_ui(Vec2::new(ui.available_width(), list_h), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if items.is_empty() {
-                    render_search_empty_state(ui, tokens, false);
+                    render_search_empty_state(ui, tokens, &query, false);
                 } else {
                     let saved_scroll = super::ui_kit::apply_muted_scroll_visuals(ui, tokens);
                     egui::ScrollArea::vertical().id_salt("egui_shell.palette.scroll").auto_shrink([false, false]).show_rows(
@@ -1282,21 +1314,43 @@ mod unified_search_integration_tests {
     }
 
     #[test]
+    fn select_empty_search_quip_is_deterministic_and_rotates_across_queries() {
+        let q1 = select_empty_search_quip("zzzzzz");
+        assert_eq!(q1, select_empty_search_quip("zzzzzz"));
+        assert_eq!(q1, select_empty_search_quip("  ZZZZZZ  "));
+        assert!(SEARCH_EMPTY_QUIPS.contains(&q1));
+
+        let mut seen = std::collections::HashSet::new();
+        for probe in ["zzzzzz", "qwerty", "blarg", "xyzzy", "foo bar", "shrubbery", "ni!", "camelot", "spam", "ex-parrot", "waffle", "monty"] {
+            seen.insert(select_empty_search_quip(probe));
+        }
+        assert!(seen.len() >= 4, "expected rotation across multiple quips, got only {}", seen.len());
+    }
+
+    #[test]
     fn search_empty_state_renders_brand_mark_and_copy_without_clipping() -> Result<(), String> {
         let (mut app, _) = app_with_populated_data_sheet()?;
         app.canvas_dialogs.active_dialog = ActiveDialog::CommandPalette;
         app.canvas_dialogs.command_palette.query = String::from("zzzzzz");
+        let expected_quip = select_empty_search_quip("zzzzzz");
         let recents = SearchRecents::new();
         let ctx = egui::Context::default();
         crate::egui_shell::fonts::install_egui_fonts(&ctx);
 
-        fn walk_empty_shapes(shapes: &[egui::Shape], dialog_rect: Rect, found_headline: &mut bool, found_subtitle: &mut bool, found_mark: &mut bool) {
+        fn walk_empty_shapes(
+            shapes: &[egui::Shape],
+            dialog_rect: Rect,
+            expected_headline: &str,
+            found_headline: &mut bool,
+            found_subtitle: &mut bool,
+            found_mark: &mut bool,
+        ) {
             for shape in shapes {
                 match shape {
                     egui::Shape::Text(t) => {
                         let txt = t.galley.text();
                         let bounds = t.visual_bounding_rect();
-                        if txt.contains(SEARCH_EMPTY_HEADLINE) {
+                        if txt.contains(expected_headline) {
                             assert!(dialog_rect.expand(2.0).contains_rect(bounds), "headline clipped: {bounds:?} vs {dialog_rect:?}");
                             *found_headline = true;
                         }
@@ -1311,7 +1365,7 @@ mod unified_search_integration_tests {
                             *found_mark = true;
                         }
                     }
-                    egui::Shape::Vec(v) => walk_empty_shapes(v, dialog_rect, found_headline, found_subtitle, found_mark),
+                    egui::Shape::Vec(v) => walk_empty_shapes(v, dialog_rect, expected_headline, found_headline, found_subtitle, found_mark),
                     _ => {}
                 }
             }
@@ -1335,29 +1389,47 @@ mod unified_search_integration_tests {
             let dialog_rect = report.dialog_rect_pt.ok_or_else(|| String::from("missing dialog_rect_pt"))?;
             let (mut found_headline, mut found_subtitle, mut found_mark) = (false, false, false);
             for clipped in &out.shapes {
-                walk_empty_shapes(std::slice::from_ref(&clipped.shape), dialog_rect, &mut found_headline, &mut found_subtitle, &mut found_mark);
+                walk_empty_shapes(
+                    std::slice::from_ref(&clipped.shape),
+                    dialog_rect,
+                    expected_quip,
+                    &mut found_headline,
+                    &mut found_subtitle,
+                    &mut found_mark,
+                );
             }
             assert!(found_headline, "expected empty headline in Command Palette ({viewport:?}, dark={dark})");
             assert!(found_subtitle, "expected empty subtitle in Command Palette ({viewport:?}, dark={dark})");
             assert!(found_mark, "expected CurveBook brand mark in Command Palette ({viewport:?}, dark={dark})");
         }
 
-        // Also verify compact dropdown empty state fits inside a narrow 340x116 popover.
+        // Also verify the longest quip fits cleanly in both Cmd+K list area and compact 340x132 dropdown.
+        let longest_quip = SEARCH_EMPTY_QUIPS.iter().copied().max_by_key(|q| q.len()).unwrap_or(SEARCH_EMPTY_QUIPS[0]);
         let tokens = Tokens::default();
-        let pop_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(340.0, 116.0));
-        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(pop_rect), ..Default::default() }, |ui| {
-            ui.allocate_ui(pop_rect.size(), |ui| {
-                render_search_empty_state(ui, &tokens, true);
+        for (rect, compact) in
+            [(Rect::from_min_size(Pos2::ZERO, Vec2::new(560.0, 220.0)), false), (Rect::from_min_size(Pos2::ZERO, Vec2::new(340.0, 132.0)), true)]
+        {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+                ui.allocate_ui(rect.size(), |ui| {
+                    render_search_empty_state_with_quip(ui, &tokens, longest_quip, compact);
+                });
             });
-        });
-        out.textures_delta.clear();
-        let (mut found_headline, mut found_subtitle, mut found_mark) = (false, false, false);
-        for clipped in &out.shapes {
-            walk_empty_shapes(std::slice::from_ref(&clipped.shape), pop_rect, &mut found_headline, &mut found_subtitle, &mut found_mark);
+            out.textures_delta.clear();
+            let (mut found_headline, mut found_subtitle, mut found_mark) = (false, false, false);
+            for clipped in &out.shapes {
+                walk_empty_shapes(
+                    std::slice::from_ref(&clipped.shape),
+                    rect,
+                    longest_quip,
+                    &mut found_headline,
+                    &mut found_subtitle,
+                    &mut found_mark,
+                );
+            }
+            assert!(found_headline, "expected longest quip in rect {rect:?} (compact={compact})");
+            assert!(found_subtitle, "expected subtitle in rect {rect:?} (compact={compact})");
+            assert!(found_mark, "expected brand mark in rect {rect:?} (compact={compact})");
         }
-        assert!(found_headline, "expected empty headline in compact dropdown");
-        assert!(found_subtitle, "expected empty subtitle in compact dropdown");
-        assert!(found_mark, "expected CurveBook brand mark in compact dropdown");
         Ok(())
     }
 }

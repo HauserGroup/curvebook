@@ -10,8 +10,8 @@ use serde_json::json;
 use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, SplitWorkspaceState};
 use crate::egui_shell::command_palette::{
-    SEARCH_EMPTY_HEADLINE, SEARCH_EMPTY_SUBTITLE, commit_unified_search_item, paint_inline_ghost_completion, paint_unified_search_row_content,
-    render_search_empty_state,
+    SEARCH_EMPTY_SUBTITLE, commit_unified_search_item, paint_inline_ghost_completion, paint_unified_search_row_content, render_search_empty_state,
+    select_empty_search_quip,
 };
 use crate::egui_shell::top_bar_fit::SearchVisibility;
 use crate::egui_shell::ui_kit::{InteractiveChromeSpec, LinkButtonSpec, TooltipSpec, link_button, paint_interactive_chrome_with_focus, show_tooltip};
@@ -357,7 +357,8 @@ pub(super) fn render_inline_search_dropdown(
         let small_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
         let mut max_w = f.layout_no_wrap(footer_label.clone(), small_font.clone(), tokens.text_primary).size().x.ceil() + 24.0;
         if items.is_empty() {
-            let head_w = f.layout_no_wrap(SEARCH_EMPTY_HEADLINE.to_owned(), title_font.clone(), tokens.text_primary).size().x.ceil() + 24.0;
+            let quip = select_empty_search_quip(&state.search_query);
+            let head_w = f.layout_no_wrap(quip.to_owned(), title_font.clone(), tokens.text_primary).size().x.ceil() + 24.0;
             let sub_w = f.layout_no_wrap(SEARCH_EMPTY_SUBTITLE.to_owned(), small_font.clone(), tokens.text_muted).size().x.ceil() + 24.0;
             max_w = max_w.max(head_w).max(sub_w);
         } else {
@@ -387,7 +388,7 @@ pub(super) fn render_inline_search_dropdown(
     let inner_w = (popup_w - 14.0).max(120.0);
     let desired_y = (anchor.bottom() + 4.0).clamp_or_lo(screen.top() + 4.0, (screen.bottom() - 84.0).max(screen.top() + 4.0));
     let avail_below = (screen.bottom() - desired_y - 4.0).max(80.0);
-    let est_h = (if items.is_empty() { 116.0 } else { (items.len() as f32) * 32.0 + 44.0 }).min(avail_below);
+    let est_h = (if items.is_empty() { 132.0 } else { (items.len() as f32) * 32.0 + 44.0 }).min(avail_below);
     let max_list_h = (avail_below - 48.0).max(48.0);
     let desired_x = (anchor.right() - popup_w).clamp_or_lo(screen.left() + 4.0, (screen.right() - popup_w - 4.0).max(screen.left() + 4.0));
 
@@ -406,7 +407,7 @@ pub(super) fn render_inline_search_dropdown(
                 ui.set_max_width(inner_w);
                 ui.spacing_mut().item_spacing.y = 2.0;
                 if items.is_empty() {
-                    render_search_empty_state(ui, tokens, true);
+                    render_search_empty_state(ui, tokens, &state.search_query, true);
                 } else {
                     crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, tokens);
                     egui::ScrollArea::vertical().id_salt("toolbar.search_scroll").max_height(max_list_h).auto_shrink([false, true]).show(ui, |ui| {
