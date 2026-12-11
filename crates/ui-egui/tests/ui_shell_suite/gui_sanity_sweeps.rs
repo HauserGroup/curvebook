@@ -503,3 +503,328 @@ fn preset_and_toggle_round_trips_leave_no_ghost_state() -> TestRes {
     }
     Ok(())
 }
+
+#[test]
+fn modal_chrome_and_footer_audit() -> TestRes {
+    let base = ShellFixture::rich_workspace_app();
+    let doc = base.document().clone();
+    let ds_id = SheetId::try_new("ds-xy").map_err(|e| e.to_string())?;
+    let gs_id = SheetId::try_new("gs-xy").map_err(|e| e.to_string())?;
+    let rs_id = SheetId::try_new("rs-anova").map_err(|e| e.to_string())?;
+    let ls_id = SheetId::try_new("ls-fig").map_err(|e| e.to_string())?;
+
+    let mut modals: Vec<(&str, UiApp)> = Vec::new();
+    let push_modal = |list: &mut Vec<(&'static str, UiApp)>, name: &'static str, mut app: UiApp, f: &dyn Fn(&mut UiApp)| {
+        f(&mut app);
+        list.push((name, app));
+    };
+
+    push_modal(&mut modals, "about", base.clone(), &|a| {
+        a.canvas_dialogs.active_dialog = ActiveDialog::About;
+    });
+    push_modal(&mut modals, "cite", base.clone(), &|a| {
+        a.canvas_dialogs.active_dialog = ActiveDialog::Cite;
+    });
+    push_modal(&mut modals, "print", base.clone(), &|a| {
+        a.open_print_dialog_for(Some(&gs_id));
+    });
+    push_modal(&mut modals, "export_figure", base.clone(), &|a| {
+        a.canvas_dialogs.open_export_figure_for_doc(&doc, &gs_id);
+    });
+    push_modal(&mut modals, "format_selected_points", base.clone(), &|a| {
+        let _ = a.canvas_dialogs.open_format_selected_points(&doc, &gs_id, vec![(0, 0)]);
+    });
+    push_modal(&mut modals, "exclude_with_reason", base.clone(), &|a| {
+        a.canvas_dialogs.open_exclude_with_reason(ds_id.clone(), vec![curvebook_tools::GridCellCoord::new(0, 0, 0)]);
+    });
+    push_modal(&mut modals, "convert_archetype", base.clone(), &|a| {
+        let _ = a.canvas_dialogs.open_convert_archetype(&doc, &ds_id);
+    });
+    push_modal(&mut modals, "analyze_dialog", base.clone(), &|a| {
+        let _ = a.canvas_dialogs.open_analyze_dialog(&doc, &ds_id);
+    });
+    push_modal(&mut modals, "edit_parameters", base.clone(), &|a| {
+        let _ = a.canvas_dialogs.open_edit_parameters(&doc, &rs_id);
+    });
+    push_modal(&mut modals, "power_wizard", base.clone(), &|a| {
+        a.canvas_dialogs.open_power_wizard();
+    });
+    push_modal(&mut modals, "pairwise_comparisons", base.clone(), &|a| {
+        let _ = a.canvas_dialogs.open_pairwise_comparisons(&doc, &gs_id);
+    });
+    push_modal(&mut modals, "page_layout_composer", base.clone(), &|a| {
+        let _ = a.canvas_dialogs.open_page_layout_composer(&doc, &ls_id);
+    });
+    push_modal(&mut modals, "apply_style_from", base.clone(), &|a| {
+        let _ = a.canvas_dialogs.open_apply_style_from(&doc, &gs_id);
+    });
+    push_modal(&mut modals, "simulate_distributions", base.clone(), &|a| {
+        a.canvas_dialogs.open_simulate_distributions();
+    });
+
+    let mut issues = Vec::new();
+    for (name, app) in modals {
+        let mut drv = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+        let dlg_rect = drv.state().dialog_rect_pt;
+        let modal_buttons: Vec<_> = drv
+            .frame_meta()
+            .entries
+            .iter()
+            .filter(|e| e.role.eq_ignore_ascii_case("button") && e.z_layer == curvebook_ui_egui::inspect::ZLayer::ModalDialog && e.clipped_rect.is_positive())
+            .cloned()
+            .collect();
+
+        if let Some(dr) = dlg_rect {
+            let mid_x = dr.center().x;
+            let cancel_btn = modal_buttons.iter().find(|b| b.label.eq_ignore_ascii_case("cancel") || b.widget_id == "modal.cancel");
+            let has_ok = modal_buttons.iter().any(|b| b.label.eq_ignore_ascii_case("ok") || b.widget_id == "modal.ok");
+            let apply_btn = modal_buttons.iter().find(|b| b.label.eq_ignore_ascii_case("apply"));
+
+            if let Some(c) = cancel_btn {
+                if c.clipped_rect.right() < mid_x {
+                    issues.push(format!("[{name}] I5.1: `Cancel` ({}) is left-aligned (right={:.1} < modal mid_x={:.1})", c.widget_id, c.clipped_rect.right(), mid_x));
+                }
+            }
+            if let Some(a) = apply_btn {
+                if !has_ok {
+                    issues.push(format!("[{name}] I5.3: primary button is labeled `Apply` ({}) with no separate `OK`/commit button", a.widget_id));
+                }
+            }
+        } else {
+            issues.push(format!("[{name}] modal rendered with no dialog_rect_pt"));
+        }
+
+        // Check Esc dismissal
+        let _ = drv.press_key("Escape", KeyModifiers::default());
+        if drv.state().app.canvas_dialogs.active_dialog != ActiveDialog::None {
+            issues.push(format!("[{name}] pressing Esc did not close modal (remained {:?})", drv.state().app.canvas_dialogs.active_dialog));
+        }
+    }
+
+    if !issues.is_empty() {
+        return Err(format!("modal chrome/footer audit issues ({}):\n{}", issues.len(), issues.join("\n")));
+    }
+    Ok(())
+}
+
+#[test]
+fn bundled_examples_rendered_scene_preflight() -> TestRes {
+    let mut issues = Vec::new();
+    for spec in EXAMPLE_PROJECTS {
+        let session = match build_example_session_with_mode(spec.id, ExampleOpenMode::CompleteProject) {
+            Ok(s) => s,
+            Err(err) => {
+                issues.push(format!("[{}] build failed: {err}", spec.slug));
+                continue;
+            }
+        };
+        let sheet_ids: Vec<(String, SheetId)> = session
+            .document()
+            .graph_sheets
+            .iter()
+            .map(|g| (format!("graph:{}", g.title), g.id.clone()))
+            .chain(session.document().layout_sheets.iter().map(|l| (format!("layout:{}", l.title), l.id.clone())))
+            .collect();
+        for (label, sid) in sheet_ids {
+            match session.render_sheet_scene(&sid) {
+                Ok(scene) => {
+                    for w in &scene.warnings {
+                        issues.push(format!("[{} / {label}] scene warning {}: {}", spec.slug, w.code, w.message));
+                    }
+                    for pf in curvebook_chart::preflight_check_scene(&scene) {
+                        if !pf.severity.eq_ignore_ascii_case("info") {
+                            issues.push(format!("[{} / {label}] preflight [{}] {}: {}", spec.slug, pf.severity, pf.code, pf.message));
+                        }
+                    }
+                }
+                Err(err) => issues.push(format!("[{} / {label}] render_sheet_scene failed: {err}", spec.slug)),
+            }
+        }
+    }
+    if !issues.is_empty() {
+        return Err(format!("bundled example scene preflight issues ({}):\n{}", issues.len(), issues.join("\n")));
+    }
+    Ok(())
+}
+
+#[test]
+fn cross_region_duplicate_labels() -> TestRes {
+    use curvebook_ui_egui::egui_shell::driver::classify_entry_region;
+    use std::collections::BTreeMap;
+
+    let mut dupes = Vec::new();
+    let mut surfaces = canonical_surfaces()?;
+    // Also add Split View (Data + Graph)
+    let mut split_app = ShellFixture::rich_workspace_app();
+    let _ = split_app.execute_command("sheet.select", json!({ "sheet_id": "ds-xy" }));
+    split_app.split.enabled = true;
+    split_app.split.secondary_sheet_id = SheetId::try_new("gs-xy").ok();
+    surfaces.push(("split_data_graph", split_app));
+
+    for (surface, app) in surfaces {
+        if surface.starts_with("modal_") {
+            continue;
+        }
+        let drv = make_shell_driver(app, ViewportMetrics::new(1440.0, 900.0, 1.0));
+        let vp = drv.viewport_rect();
+        let mut by_label: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        for n in &drv.frame_meta().entries {
+            if !n.role.eq_ignore_ascii_case("button") || !n.clipped_rect.is_positive() || !vp.contains(n.clipped_rect.center()) {
+                continue;
+            }
+            let lbl = n.label.trim();
+            if lbl.len() < 2 || matches!(lbl, "×" | "+" | "−" | "⋯" | "«" | "»" | "<" | ">" | "X" | "Y") {
+                continue;
+            }
+            let region = format!("{:?}", classify_entry_region(n));
+            by_label.entry(lbl.to_owned()).or_default().push((region, n.widget_id.clone()));
+        }
+        for (lbl, hits) in by_label {
+            if hits.len() > 1 {
+                let desc: Vec<String> = hits.iter().map(|(r, w)| format!("{r}:{w}")).collect();
+                dupes.push(format!("[{surface}] duplicate label `{lbl}` -> {}", desc.join(", ")));
+            }
+        }
+    }
+    if !dupes.is_empty() {
+        return Err(format!("duplicate visible button labels ({}):\n{}", dupes.len(), dupes.join("\n")));
+    }
+    Ok(())
+}
+
+#[test]
+fn disabled_controls_have_human_reason() -> TestRes {
+    let mut missing = Vec::new();
+    for (surface, app) in canonical_surfaces()? {
+        let drv = make_shell_driver(app, ViewportMetrics::new(1440.0, 900.0, 1.0));
+        let vp = drv.viewport_rect();
+        for n in &drv.frame_meta().entries {
+            if n.enabled || !n.clipped_rect.is_positive() || !vp.contains(n.clipped_rect.center()) {
+                continue;
+            }
+            let role_lc = n.role.to_ascii_lowercase();
+            if !matches!(role_lc.as_str(), "button" | "checkbox" | "switch" | "radio" | "tab") {
+                continue;
+            }
+            let reason = n.disabled_reason.as_deref().map(str::trim).unwrap_or("");
+            if reason.is_empty() {
+                missing.push(format!("[{surface}] disabled {} `{}` (`{}`) has no disabled_reason", n.role, n.widget_id, n.label));
+            }
+        }
+    }
+    if !missing.is_empty() {
+        return Err(format!("disabled controls lacking disabled_reason ({}):\n{}", missing.len(), missing.join("\n")));
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_manipulation_undo_audit() -> TestRes {
+    let mut issues = Vec::new();
+    let base = ShellFixture::rich_workspace_app();
+
+    // 1. Toggle an Inspector switch on Graph -> Ctrl+Z
+    {
+        let mut app = base.clone();
+        app.execute_command("sheet.select", json!({ "sheet_id": "gs-xy" })).map_err(|e| e.to_string())?;
+        let tokens = curvebook_ui_egui::egui_shell::Tokens::from_theme_spec(&app.theme, &app.locale);
+        let mut drv = crate::common::make_shell_driver_with_state(
+            ShellTestState::new(app).with_commit_all().with_merge_passes(),
+            ViewportMetrics::new(1440.0, 900.0, 1.0),
+            tokens,
+        );
+        let _ = drv.click_widget_id("toolbar.pane_inspector");
+        let _ = crate::helpers::inspector_click(&mut drv, "inspector.graph.tab.legends");
+        let doc_before = drv.state().app.document().clone();
+        if drv.click_widget_id("inspector.graph.legend_visible").is_ok() {
+            let doc_after = drv.state().app.document().clone();
+            if !doc_content_equal(&doc_before, &doc_after) {
+                let _ = drv.press_key("Z", KeyModifiers { ctrl: true, ..Default::default() });
+                if !doc_content_equal(&doc_before, drv.state().app.document()) {
+                    issues.push(String::from("[inspector] toggle `inspector.graph.legend_visible` was NOT reverted by Ctrl+Z"));
+                }
+            }
+        }
+    }
+
+    // 2. Edit a Data Grid cell via keyboard -> Enter -> Ctrl+Z
+    {
+        let mut app = base.clone();
+        app.execute_command("sheet.select", json!({ "sheet_id": "ds-xy" })).map_err(|e| e.to_string())?;
+        let tokens = curvebook_ui_egui::egui_shell::Tokens::from_theme_spec(&app.theme, &app.locale);
+        let mut drv = crate::common::make_shell_driver_with_state(
+            ShellTestState::new(app).with_commit_all().with_merge_passes(),
+            ViewportMetrics::new(1440.0, 900.0, 1.0),
+            tokens,
+        );
+        let doc_before = drv.state().app.document().clone();
+        if let Some(cell) = drv.frame_meta().entries.iter().find(|e| e.widget_id.starts_with("grid.cell.") && e.clipped_rect.is_positive()).cloned() {
+            let _ = drv.click_at(cell.clipped_rect.center());
+            let _ = drv.type_text("999.5");
+            let _ = drv.press_key("Enter", KeyModifiers::default());
+            let doc_after = drv.state().app.document().clone();
+            if doc_content_equal(&doc_before, &doc_after) {
+                issues.push(format!("[data_grid] typing into `{}` + Enter did not mutate document", cell.widget_id));
+            } else {
+                let _ = drv.press_key("Z", KeyModifiers { ctrl: true, ..Default::default() });
+                if !doc_content_equal(&doc_before, drv.state().app.document()) {
+                    issues.push(format!("[data_grid] cell edit on `{}` was NOT reverted by Ctrl+Z", cell.widget_id));
+                }
+            }
+        }
+    }
+
+    // 3. Drag a Layout panel -> Ctrl+Z
+    {
+        let mut app = base;
+        app.execute_command("sheet.select", json!({ "sheet_id": "ls-fig" })).map_err(|e| e.to_string())?;
+        let tokens = curvebook_ui_egui::egui_shell::Tokens::from_theme_spec(&app.theme, &app.locale);
+        let mut drv = crate::common::make_shell_driver_with_state(
+            ShellTestState::new(app).with_commit_all().with_merge_passes(),
+            ViewportMetrics::new(1440.0, 900.0, 1.0),
+            tokens,
+        );
+        let doc_before = drv.state().app.document().clone();
+        if let Some(canvas_rect) = drv.state().canvas_rect_pt {
+            let start = Pos2::new(canvas_rect.left() + 140.0, canvas_rect.top() + 140.0);
+            let end = Pos2::new(start.x + 60.0, start.y + 40.0);
+            let _ = drv.drag(start, end);
+            let doc_after = drv.state().app.document().clone();
+            if !doc_content_equal(&doc_before, &doc_after) {
+                let _ = drv.press_key("Z", KeyModifiers { ctrl: true, ..Default::default() });
+                if !doc_content_equal(&doc_before, drv.state().app.document()) {
+                    issues.push(String::from("[layout_canvas] dragging a layout panel was NOT reverted by Ctrl+Z"));
+                }
+            }
+        }
+    }
+
+    if !issues.is_empty() {
+        return Err(format!("direct-manipulation Ctrl+Z issues ({}):\n{}", issues.len(), issues.join("\n")));
+    }
+    Ok(())
+}
+
+#[test]
+fn truncation_collision_sweep() -> TestRes {
+    let mut issues = Vec::new();
+    for (surface, app) in canonical_surfaces()? {
+        for (cfg, w, h) in [("1024x700", 1024.0, 700.0), ("1280x800", 1280.0, 800.0)] {
+            let drv = make_shell_driver(app.clone(), ViewportMetrics::new(w, h, 1.0));
+            let vp = drv.viewport_rect();
+            for n in &drv.frame_meta().entries {
+                if !n.ellipsized || !n.clipped_rect.is_positive() || !vp.contains(n.clipped_rect.center()) {
+                    continue;
+                }
+                let role_lc = n.role.to_ascii_lowercase();
+                if matches!(role_lc.as_str(), "tab" | "button" | "radio") {
+                    issues.push(format!("[{surface}/{cfg}] ellipsized {} `{}`: `{}`", n.role, n.widget_id, n.label));
+                }
+            }
+        }
+    }
+    if !issues.is_empty() {
+        return Err(format!("truncated interactive tabs/buttons ({}):\n{}", issues.len(), issues.join("\n")));
+    }
+    Ok(())
+}
