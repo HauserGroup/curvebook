@@ -17,15 +17,21 @@
 
 mod moments;
 mod outliers;
+mod robust_spread;
 mod sheet;
 mod wilcoxon;
 
 pub use moments::{
-    DescriptiveSummary, MedianCi, NormalityBatteryResult, NormalityTestOutcome, PooledSummaryResult, PreferredDistribution, anderson_darling,
-    dagostino_pearson_k2, exact_binomial_median_ci, lilliefors_ks, normality_battery, qq_expected_quantiles, shapiro_wilk, summarize_column,
-    summarize_pre_summarized_points,
+    DescriptiveSummary, MedianCi, NormalityBatteryResult, NormalityTestOutcome, PooledSummaryResult, PreferredDistribution, TrimmedMeanSummary,
+    anderson_darling, dagostino_pearson_k2, exact_binomial_median_ci, lilliefors_ks, normality_battery, qq_expected_quantiles, shapiro_wilk,
+    summarize_column, summarize_column_with_options, summarize_pre_summarized_points, summarize_trimmed_mean, trimmed_count_per_tail,
+    validate_trim_proportion,
 };
 pub use outliers::{GrubbsResult, OutlierFlag, RoutResult, grubbs_outliers, rout_outliers};
+pub use robust_spread::{
+    MAD_NORMAL_CONSISTENCY_FACTOR, MAX_ROBUST_SPREAD_SAMPLE_SIZE, QN_NORMAL_CONSISTENCY_FACTOR, RobustSpreadSummary, SN_NORMAL_CONSISTENCY_FACTOR,
+    mad_scaled, mad_unscaled, qn_finite_sample_factor, qn_scale, robust_spread_summary, sn_finite_sample_factor, sn_scale,
+};
 pub(crate) use sheet::extract_indexed_series_for_descriptive;
 pub use sheet::{extract_series_for_descriptive, run_descriptive_analysis, run_outlier_analysis};
 pub use wilcoxon::{

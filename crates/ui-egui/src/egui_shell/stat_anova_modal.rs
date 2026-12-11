@@ -228,6 +228,7 @@ pub fn resolve_one_way_anova_banner(app: &UiApp) -> String {
             },
             OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true } => "Lognormal RM one-way ANOVA + Greenhouse\u{2013}Geisser",
             OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false } => "Lognormal RM one-way ANOVA (Sphericity assumed)",
+            OneWayMethod::TrimmedMeansAnova => "Trimmed-means one-way ANOVA",
         };
         if matches!(a.method, OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })
             && !reml_active
@@ -1296,6 +1297,9 @@ fn render_method_reference_card(form: &mut FormCtx<'_>, locale: &str, state: &mu
             OneWayMethod::LognormalWelchBf => "Lognormal Welch / Brown\u{2013}Forsythe ANOVA compares natural-log-transformed positive groups without assuming equal log-scale variances.",
             OneWayMethod::LognormalRepeatedMeasures { .. } => {
                 "Lognormal repeated-measures ANOVA analyzes natural-log-transformed positive matched subjects and back-transforms geometric mean ratios."
+            }
+            OneWayMethod::TrimmedMeansAnova => {
+                "Heteroscedastic one-way ANOVA on trimmed means compares trimmed population means across independent groups using Winsorized variances (Wilcox, 2017)."
             }
         };
         modal_clipped_text(&mut card, "edit.method_ref.body", "label", summary, tokens.metrics.font_ui_body_pt, tokens.text_primary, false);

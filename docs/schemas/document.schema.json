@@ -1343,6 +1343,27 @@
           "minimum": 0.0,
           "type": "number"
         },
+        "assumed_effect_source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "assumed_true_effect": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "assumed_true_effect_range": {
+          "items": {
+            "type": "number"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "chi_square_df": {
           "minimum": 2.2250738585072014e-308,
           "type": "number"

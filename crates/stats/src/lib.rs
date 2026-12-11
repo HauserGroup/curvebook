@@ -49,6 +49,7 @@ pub mod multivariate;
 pub mod power;
 pub mod pvalue_stack;
 pub mod regression;
+pub mod retrodesign;
 pub mod roc;
 pub mod simple_logistic;
 pub mod survival;
@@ -65,6 +66,10 @@ pub use power::{
     CorrelationPowerMethod, OneSidedDirection, PowerAnalysisRequest, PowerAnalysisResult, PowerCurvePoint, PowerEffectSpec, PowerSolveTarget,
     PowerTestFamily, SensitivityCell, SurvivalPowerMethod, TailMode, TwoProportionsMethod, compute_power_curve, compute_sensitivity_table,
     solve_power,
+};
+pub use retrodesign::{
+    DEFAULT_RANGE_SWEEP_POINTS, DesignAnalysisOutcome, DesignAnalysisSummary, DesignCurvePoint, MAX_RANGE_SWEEP_POINTS, RetrodesignPoint,
+    design_analysis_supports_family, retrodesign, retrodesign_range,
 };
 
 /// Error returned by cooperatively cancellable statistical dispatch entry points such as

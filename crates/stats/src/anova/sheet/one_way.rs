@@ -25,7 +25,9 @@ use crate::anova::factorial::{
     build_xtx_pinv_and_proj, columns_to_matrix, kronecker_term_columns, plan_factorial_design_subsets, sum_contrast_vectors,
 };
 use crate::anova::nonparametric::{friedman_test, kruskal_wallis_test};
-use crate::anova::one_way::{ordinary_one_way_anova, ordinary_one_way_from_summary, rm_one_way_anova, unequal_variance_one_way_anova};
+use crate::anova::one_way::{
+    ordinary_one_way_anova, ordinary_one_way_from_summary, rm_one_way_anova, trimmed_means_one_way_anova, unequal_variance_one_way_anova,
+};
 use crate::anova::posthoc::{
     ContrastEstimate, ContrastFamilyEval, NamedSliceContrast, RemlContrastModel, collect_factor_pairs, compare_contrast_family,
     compare_independent_contrast_family, factorial_design_vector, mark_pair_significance, push_pairwise_outputs_with_footnote, zero_se_pair,
@@ -312,6 +314,79 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
             append_welch_multiplicity(&mut out, &group_inputs, &base, &anova_spec.multiplicity, p_fmt, confidence)?;
             augment_pairwise_tabs_with_lognormal_ratios(&mut out, confidence);
             append_one_way_checklist(&mut out, &base, &group_inputs, &raw_slices_owned, true, confidence.alpha());
+        }
+        OneWayMethod::TrimmedMeansAnova => {
+            if raw_slices_owned.is_empty() {
+                return Err(StatsError::RequiresRawReplicates);
+            }
+            let slice_refs: Vec<&[f64]> = raw_slices_owned.iter().map(Vec::as_slice).collect();
+            let tr = trimmed_means_one_way_anova(&slice_refs, anova_spec.trim_proportion)?;
+            let trim_pct = tr.trim_proportion * 100.0;
+            push_scalar(&mut out, "TrimmedAnovaF", None, tr.f_statistic);
+            push_scalar(&mut out, "DFn", None, tr.df1);
+            push_scalar(&mut out, "DFd", None, tr.df2);
+            push_scalar(&mut out, "P value", None, tr.p_value);
+            push_scalar(&mut out, "TrimProportion", None, tr.trim_proportion);
+            push_scalar(&mut out, "GrandWeightedTrimmedMean", None, tr.grand_weighted_trimmed_mean);
+
+            let trimmed_counts_desc: String = group_inputs
+                .iter()
+                .zip(tr.groups.iter())
+                .map(|(gi, gs)| format!("{}: {} per tail (h = {}/{})", gi.label, gs.trimmed_per_tail, gs.effective_n, gs.n))
+                .collect::<Vec<_>>()
+                .join("; ");
+
+            let omnibus_tab = TabBuilder::new("trimmed-means-anova", "Trimmed-means one-way ANOVA", ResultTabKind::AnovaTable)
+                .headers(["F_t statistic", "DFn", "DFd", "P value", "Trimming proportion"])
+                .row(
+                    "Heteroscedastic trimmed-means ANOVA",
+                    [
+                        num_cell(tr.f_statistic),
+                        num_cell(tr.df1),
+                        num_cell(tr.df2),
+                        p_cell_at_alpha(tr.p_value, p_fmt, confidence.alpha()),
+                        num_cell(tr.trim_proportion),
+                    ],
+                )
+                .footnote(format!(
+                    "Wilcox (2017, §7.1) heteroscedastic one-way ANOVA on trimmed means compares population trimmed means (not arithmetic means) with {trim_pct:.1}% trimmed from each tail ({trimmed_counts_desc})."
+                ))
+                .build();
+            out.tabs.push(omnibus_tab);
+
+            let mut grp_tab = TabBuilder::new("trimmed-group-summaries", "Group Trimmed-Mean Summaries", ResultTabKind::DescriptiveSummary)
+                .headers(["N", "Trimmed per tail", "Effective N (h)", "Trimmed mean", "Winsorized SD", "SE of trimmed mean"]);
+            for (gi, gs) in group_inputs.iter().zip(tr.groups.iter()) {
+                grp_tab.push_row(
+                    gi.label.clone(),
+                    [
+                        count_cell(gs.n),
+                        count_cell(gs.trimmed_per_tail),
+                        count_cell(gs.effective_n),
+                        num_cell(gs.trimmed_mean),
+                        num_cell(gs.winsorized_sd),
+                        num_cell(gs.trimmed_se),
+                    ],
+                );
+                let ds_idx = Some(gi.index);
+                push_scalar(&mut out, "N", ds_idx, gs.n as f64);
+                push_scalar(&mut out, "TrimmedPerTail", ds_idx, gs.trimmed_per_tail as f64);
+                push_scalar(&mut out, "TrimmedEffectiveN", ds_idx, gs.effective_n as f64);
+                push_scalar(&mut out, "TrimmedMean", ds_idx, gs.trimmed_mean);
+                push_scalar(&mut out, "WinsorizedSD", ds_idx, gs.winsorized_sd);
+                push_scalar(&mut out, "TrimmedMeanSE", ds_idx, gs.trimmed_se);
+            }
+            out.tabs.push(grp_tab.build());
+
+            out.checklist.push(checklist_item(
+                "Heteroscedastic trimmed-means omnibus test",
+                ChecklistStatus::Info,
+                Some(format!("F_t = {:.4}, df = ({:.0}, {:.2}), {trim_pct:.1}%/tail", tr.f_statistic, tr.df1, tr.df2)),
+                format!(
+                    "Compares population trimmed means (not arithmetic means) across {} groups without assuming equal variances (Wilcox 2017, §7.1; trimmed per tail: {trimmed_counts_desc}).",
+                    tr.groups.len()
+                ),
+            ));
         }
         OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } | OneWayMethod::Friedman => {}
     }
@@ -1435,7 +1510,7 @@ pub(in crate::anova) fn extract_one_way_inputs(
     if let TableArchetype::Column(col_tab) = &sheet.archetype
         && col_tab.subcolumn_mode.supports_parametric_moments()
     {
-        if matches!(method, OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelchBf) {
+        if matches!(method, OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelchBf | OneWayMethod::TrimmedMeansAnova) {
             return Err(StatsError::RequiresRawReplicates);
         }
         let indices = try_resolve_selected_indices(selected, col_tab.data_sets.len())?;
@@ -1500,7 +1575,7 @@ pub(in crate::anova) fn extract_one_way_inputs(
         cols.iter().map(|c| c.values.clone()).collect()
     };
     let paired: Vec<(&str, &[f64])> = cols.iter().zip(raw_slices.iter()).map(|(c, v)| (c.label.as_str(), v.as_slice())).collect();
-    if matches!(method, OneWayMethod::KruskalWallis) {
+    if matches!(method, OneWayMethod::KruskalWallis | OneWayMethod::TrimmedMeansAnova) {
         if cols.len() < 2 {
             return Err(StatsError::InsufficientSampleSize { context: "ANOVA groups", required: 2, actual: cols.len() });
         }

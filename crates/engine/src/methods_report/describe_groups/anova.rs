@@ -104,6 +104,29 @@ pub(in crate::methods_report) fn describe_one_way_anova(s: &OneWayAnovaSpec, res
                 }
             }
         }
+        OneWayMethod::TrimmedMeansAnova => {
+            let up_to_date = res.is_computed_up_to_date();
+            let trim_prop = if up_to_date {
+                res.scalars.iter().find(|sc| sc.key == "TrimProportion").map_or(s.trim_proportion, |sc| sc.value)
+            } else {
+                s.trim_proportion
+            };
+            let trim_pct = format_exact_float(trim_prop * 100.0);
+            let counts: Vec<String> = if up_to_date {
+                res.scalars
+                    .iter()
+                    .filter(|sc| sc.key == "TrimmedPerTail")
+                    .enumerate()
+                    .map(|(i, sc)| format!("group {}: {} per tail", i + 1, sc.value.round() as usize))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let counts_clause = if counts.is_empty() { String::new() } else { format!(" ({} trimmed)", counts.join(", ")) };
+            vec![plain(format!(
+                "Trimmed population means (not arithmetic means) across independent groups were compared using Wilcox's (2017) heteroscedastic one-way ANOVA on trimmed means with Winsorized variances and Welch-type degrees of freedom using {trim_pct}% trimming per tail{counts_clause}."
+            ))]
+        }
     };
 
     match s.method {
@@ -122,7 +145,8 @@ pub(in crate::methods_report) fn describe_one_way_anova(s: &OneWayAnovaSpec, res
         | OneWayMethod::BrownForsytheAndWelch
         | OneWayMethod::LognormalWelchBf
         | OneWayMethod::KruskalWallis
-        | OneWayMethod::Friedman => {}
+        | OneWayMethod::Friedman
+        | OneWayMethod::TrimmedMeansAnova => {}
     }
 
     append_one_way_posthoc_runs(&mut runs, s, res, source_ds);
@@ -224,6 +248,7 @@ fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res
                 runs.push(plain(" Post-hoc pairwise comparisons were not computed for the Friedman rank test."));
             }
         }
+        OneWayMethod::TrimmedMeansAnova => {}
     }
 }
 

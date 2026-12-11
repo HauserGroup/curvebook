@@ -63,10 +63,17 @@ pub struct DescriptiveMetricVisibility {
     /// Show the arithmetic Sum row.
     #[serde(default = "default_true")]
     pub sum: bool,
+    /// Show opt-in robust spread rows describing data dispersion (unscaled MAD, consistency-scaled MAD, Rousseeuw–Croux S_n and Q_n; off by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub robust_spread: bool,
+    /// Show Trimmed Mean, Winsorized SD, SE of Trimmed Mean, and count trimmed per tail (opt-in; default `false`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trimmed_mean: bool,
 }
 
 impl DescriptiveMetricVisibility {
-    /// Visibility preset with every descriptive statistic group enabled.
+    /// Visibility preset with all 12 standard descriptive statistic groups enabled and opt-in
+    /// groups (`robust_spread`, `trimmed_mean`) disabled to match [`Default::default`].
     #[must_use]
     pub const fn all() -> Self {
         Self {
@@ -82,6 +89,8 @@ impl DescriptiveMetricVisibility {
             quadratic_mean: true,
             skewness_kurtosis: true,
             sum: true,
+            robust_spread: false,
+            trimmed_mean: false,
         }
     }
 
@@ -179,6 +188,29 @@ impl Default for BootstrapCiSpec {
     }
 }
 
+/// Sample quantile estimator used for quartiles, median, and custom percentiles in [`DescriptiveSpec`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum QuantileEstimator {
+    /// Linearly interpolated order-statistic quantile (`p(n + 1)` position; Hyndman & Fan 1996, Definition 6; default).
+    #[default]
+    #[serde(alias = "hyndman_fan_type6", alias = "type6", alias = "type_6")]
+    HyndmanFanType6,
+    /// Smooth regularized-incomplete-beta weighted order-statistic quantile estimator (Harrell & Davis 1982).
+    #[serde(alias = "harrell_davis", alias = "hd")]
+    HarrellDavis,
+}
+
+/// Default two-sided trimming proportion (`0.20`, i.e. 20% trimmed from each tail; Wilcox 2017).
+pub const DEFAULT_TRIM_PROPORTION: f64 = 0.20;
+
+pub(crate) const fn default_trim_proportion() -> f64 {
+    DEFAULT_TRIM_PROPORTION
+}
+
+pub(crate) fn is_default_trim_proportion(v: &f64) -> bool {
+    v.to_bits() == DEFAULT_TRIM_PROPORTION.to_bits()
+}
+
 /// Column descriptive statistics, normality/lognormality battery, and optional one-sample location test specification.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -209,6 +241,12 @@ pub struct DescriptiveSpec {
     /// Optional deterministic bootstrap confidence interval specification for the sample median (Percentile or BCa; `None` omits bootstrap median CIs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bootstrap_ci: Option<BootstrapCiSpec>,
+    /// Sample quantile estimator for median, quartiles, and custom percentiles (`HyndmanFanType6` default or `HarrellDavis`).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub quantile_estimator: QuantileEstimator,
+    /// Proportion trimmed from each tail in `[0.0, 0.5)` when `visible_metrics.trimmed_mean` is `true` (default `0.20`, i.e. 20% per tail; Tukey & McLaughlin 1963; Wilcox 2017).
+    #[serde(default = "default_trim_proportion", skip_serializing_if = "is_default_trim_proportion")]
+    pub trim_proportion: f64,
 }
 
 impl Default for DescriptiveSpec {
@@ -224,6 +262,8 @@ impl Default for DescriptiveSpec {
             significant_digits: None,
             save_as_default: false,
             bootstrap_ci: None,
+            quantile_estimator: QuantileEstimator::HyndmanFanType6,
+            trim_proportion: DEFAULT_TRIM_PROPORTION,
         }
     }
 }
@@ -285,6 +325,27 @@ pub enum TwoGroupMethod {
     },
     /// Unpaired Welch unequal-variance *t*-test on natural-log-transformed strictly positive observations (`ln(Y)`), reporting the geometric mean ratio and back-transformed CI.
     LognormalWelchT,
+    /// Doksum (1974) decile shift function comparing two independent groups across deciles `0.1..=0.9`
+    /// using Harrell–Davis (1982) quantiles with simultaneous bootstrap confidence intervals.
+    ShiftFunction,
+    /// Unpaired Yuen trimmed-mean *t*-test with Welch-type degrees of freedom and Winsorized variances (Yuen 1974; Wilcox 2017).
+    #[serde(alias = "yuen_t", alias = "yuen", alias = "yuen_test")]
+    YuenT,
+    /// Paired Yuen trimmed-mean comparison targeting either the trimmed mean of within-pair differences or the difference of marginal trimmed means (Wilcox 2017).
+    #[serde(alias = "paired_yuen_t", alias = "paired_yuen", alias = "yuen_paired")]
+    PairedYuenT,
+}
+
+/// Target population estimand for paired trimmed-mean comparisons ([`TwoGroupMethod::PairedYuenT`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum PairedTrimmedEstimand {
+    /// Trimmed mean of within-pair differences `d_i = x_i - y_i` (Tukey & McLaughlin 1963; Wilcox 2017; default).
+    #[default]
+    #[serde(alias = "within_pair_differences", alias = "within_pair", alias = "differences")]
+    WithinPairDifferences,
+    /// Difference between marginal trimmed means `mu_t(X) - mu_t(Y)` using Winsorized covariance / whole-pair resampling (Wilcox 2017, §5.9).
+    #[serde(alias = "marginal_trimmed_means", alias = "marginal")]
+    MarginalTrimmedMeans,
 }
 
 /// Scale unit for TOST equivalence bounds (`EquivalenceSpec`).
@@ -406,6 +467,12 @@ pub struct TwoGroupSpec {
     /// *t*-tests and nonparametric tests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bayes_factor: Option<BayesFactorSpec>,
+    /// Proportion trimmed from each tail in `[0.0, 0.5)` for [`TwoGroupMethod::YuenT`] and [`TwoGroupMethod::PairedYuenT`] (default `0.20`; Yuen 1974; Wilcox 2017).
+    #[serde(default = "default_trim_proportion", skip_serializing_if = "is_default_trim_proportion")]
+    pub trim_proportion: f64,
+    /// Target population estimand for [`TwoGroupMethod::PairedYuenT`] (default [`PairedTrimmedEstimand::WithinPairDifferences`]).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub paired_trimmed_estimand: PairedTrimmedEstimand,
 }
 
 impl Default for TwoGroupSpec {
@@ -423,6 +490,8 @@ impl Default for TwoGroupSpec {
             equivalence: None,
             bootstrap_ci: None,
             bayes_factor: None,
+            trim_proportion: DEFAULT_TRIM_PROPORTION,
+            paired_trimmed_estimand: PairedTrimmedEstimand::default(),
         }
     }
 }

@@ -468,6 +468,9 @@ impl PowerWizardState {
             target_events: req.target_events,
             event_prob_group1: req.event_prob_group1,
             event_prob_group2: req.event_prob_group2,
+            assumed_true_effect: None,
+            assumed_true_effect_range: None,
+            assumed_effect_source: None,
         }
     }
 

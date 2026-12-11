@@ -44,6 +44,26 @@ fn two_group_tail_text(s: &TwoGroupSpec) -> String {
             AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: geometric mean ratio A / B > 1, ln A - ln B > 0)"),
             AlternativeHypothesis::Less => String::from("one-sided (pre-specified alternative: geometric mean ratio A / B < 1, ln A - ln B < 0)"),
         },
+        TwoGroupMethod::YuenT => match alt {
+            AlternativeHypothesis::TwoSided => String::from("two-sided"),
+            AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: trimmed_mean(A) - trimmed_mean(B) > 0)"),
+            AlternativeHypothesis::Less => String::from("one-sided (pre-specified alternative: trimmed_mean(A) - trimmed_mean(B) < 0)"),
+        },
+        TwoGroupMethod::PairedYuenT => match (s.paired_trimmed_estimand, alt) {
+            (_, AlternativeHypothesis::TwoSided) => String::from("two-sided"),
+            (curvebook_doc::PairedTrimmedEstimand::WithinPairDifferences, AlternativeHypothesis::Greater) => {
+                String::from("one-sided (pre-specified alternative: trimmed mean of within-pair differences (A - B) > 0)")
+            }
+            (curvebook_doc::PairedTrimmedEstimand::WithinPairDifferences, AlternativeHypothesis::Less) => {
+                String::from("one-sided (pre-specified alternative: trimmed mean of within-pair differences (A - B) < 0)")
+            }
+            (curvebook_doc::PairedTrimmedEstimand::MarginalTrimmedMeans, AlternativeHypothesis::Greater) => {
+                String::from("one-sided (pre-specified alternative: difference of marginal trimmed means (trimmed_mean(A) - trimmed_mean(B)) > 0)")
+            }
+            (curvebook_doc::PairedTrimmedEstimand::MarginalTrimmedMeans, AlternativeHypothesis::Less) => {
+                String::from("one-sided (pre-specified alternative: difference of marginal trimmed means (trimmed_mean(A) - trimmed_mean(B)) < 0)")
+            }
+        },
         TwoGroupMethod::PairedT => match alt {
             AlternativeHypothesis::TwoSided => String::from("two-sided"),
             AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: mean paired difference (A - B) > 0)"),
@@ -82,7 +102,66 @@ fn two_group_tail_text(s: &TwoGroupSpec) -> String {
             AlternativeHypothesis::Greater => format!("one-sided (pre-specified alternative: median > {})", format_exact_float(hypothetical)),
             AlternativeHypothesis::Less => format!("one-sided (pre-specified alternative: median < {})", format_exact_float(hypothetical)),
         },
+        TwoGroupMethod::ShiftFunction => String::from("two-sided (simultaneous across deciles 0.1 to 0.9)"),
     }
+}
+
+fn describe_yuen_unpaired(s: &TwoGroupSpec, res: &ResultSheet) -> String {
+    let up_to_date = res.is_computed_up_to_date();
+    let trim_prop = if up_to_date {
+        res.scalars.iter().find(|sc| sc.key == "TrimProportion").map_or(s.trim_proportion, |sc| sc.value)
+    } else {
+        s.trim_proportion
+    };
+    let trim_pct = format_exact_float(trim_prop * 100.0);
+    let trim_counts: Vec<usize> = if up_to_date {
+        res.scalars.iter().filter(|sc| sc.key == "TrimmedPerTail").map(|sc| sc.value.round() as usize).collect()
+    } else {
+        Vec::new()
+    };
+    let counts_clause = if let [g_a, g_b, ..] = trim_counts.as_slice() {
+        format!(" ({g_a} value(s) trimmed from each tail in group A and {g_b} value(s) from each tail in group B)")
+    } else {
+        String::new()
+    };
+    format!(
+        "Yuen's unpaired trimmed-mean t-test with Welch-type degrees of freedom and Winsorized variances (Yuen, 1974; Wilcox, 2017) compared trimmed population means (not arithmetic means) using {trim_pct}% trimming per tail{counts_clause}."
+    )
+}
+
+fn describe_yuen_paired(s: &TwoGroupSpec, res: &ResultSheet) -> String {
+    let up_to_date = res.is_computed_up_to_date();
+    let trim_prop = if up_to_date {
+        res.scalars.iter().find(|sc| sc.key == "TrimProportion").map_or(s.trim_proportion, |sc| sc.value)
+    } else {
+        s.trim_proportion
+    };
+    let trim_pct = format_exact_float(trim_prop * 100.0);
+    let estimand = if up_to_date {
+        match res.scalars.iter().find(|sc| sc.key == "PairedTrimmedEstimandCode").map(|sc| sc.value.round() as i64) {
+            Some(1) => curvebook_doc::PairedTrimmedEstimand::MarginalTrimmedMeans,
+            Some(0) => curvebook_doc::PairedTrimmedEstimand::WithinPairDifferences,
+            _ => s.paired_trimmed_estimand,
+        }
+    } else {
+        s.paired_trimmed_estimand
+    };
+    let estimand_desc = match estimand {
+        curvebook_doc::PairedTrimmedEstimand::WithinPairDifferences => "the trimmed mean of within-pair differences",
+        curvebook_doc::PairedTrimmedEstimand::MarginalTrimmedMeans => "the difference between marginal trimmed population means",
+    };
+    let counts_clause = if up_to_date && let Some(g) = res.scalars.iter().find(|sc| sc.key == "TrimmedPerTail").map(|sc| sc.value.round() as usize) {
+        if let Some(n_pairs) = res.scalars.iter().find(|sc| sc.key == "NPairs").map(|sc| sc.value.round() as usize) {
+            format!(" ({g} value(s) trimmed from each tail out of {n_pairs} pairs)")
+        } else {
+            format!(" ({g} value(s) trimmed from each tail)")
+        }
+    } else {
+        String::new()
+    };
+    format!(
+        "A paired Yuen trimmed-mean t-test (Wilcox, 2017) compared trimmed population parameters (not arithmetic means), targeting {estimand_desc} with {trim_pct}% trimming per tail{counts_clause}."
+    )
 }
 
 pub(in crate::methods_report) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
@@ -170,9 +249,40 @@ pub(in crate::methods_report) fn describe_two_group(s: &TwoGroupSpec, res: &Resu
         TwoGroupMethod::LognormalWelchT => String::from(
             "An unpaired Welch lognormal t-test was performed on natural-logarithm-transformed observations with Welch-Satterthwaite degrees of freedom, reporting the back-transformed geometric mean ratio and confidence interval.",
         ),
+        TwoGroupMethod::ShiftFunction => {
+            let default_boot = s.bootstrap_ci.unwrap_or_default();
+            let b_count = if res.is_computed_up_to_date() {
+                res.scalars.iter().find(|sc| sc.key == "BootstrapResamples").map_or(default_boot.resamples, |sc| sc.value as u32)
+            } else {
+                default_boot.resamples
+            };
+            let seed = if res.is_computed_up_to_date() {
+                res.scalars.iter().find(|sc| sc.key == "BootstrapSeed").map_or(default_boot.seed, |sc| sc.value as u64)
+            } else {
+                default_boot.seed
+            };
+            let crit_clause = if res.is_computed_up_to_date() {
+                res.scalars
+                    .iter()
+                    .find(|sc| sc.key == "SimultaneousCriticalValue")
+                    .map_or_else(String::new, |sc| format!(", critical value c_sim = {:.4}", sc.value))
+            } else {
+                String::new()
+            };
+            let pct = res.analysis.confidence_level.percent();
+            format!(
+                "Doksum's (1974) decile shift function compared the two independent groups across deciles 0.1 through 0.9 using Harrell-Davis (1982) quantiles, with {pct}% simultaneous confidence bands calibrated across all nine deciles via a deterministic studentized sup-t bootstrap (B = {b_count} resamples, seed = {seed}{crit_clause}; Doksum & Sievers, 1976; Wilcox, 1995; Montiel Olea & Plagborg-Møller, 2019)."
+            )
+        }
+        TwoGroupMethod::YuenT => describe_yuen_unpaired(s, res),
+        TwoGroupMethod::PairedYuenT => describe_yuen_paired(s, res),
     };
 
-    let mut runs = vec![plain(format!("Hypothesis testing was {tail_text}. {method_desc}"))];
+    let mut runs = if s.method == TwoGroupMethod::ShiftFunction {
+        vec![plain(method_desc)]
+    } else {
+        vec![plain(format!("Hypothesis testing was {tail_text}. {method_desc}"))]
+    };
     match s.method {
         TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT if s.compute_effect_sizes => {
             runs.push(plain(" Standardized effect size indices (Cohen's d, Hedges' g, Glass's delta, and R^2) were computed."));
@@ -224,19 +334,31 @@ pub(in crate::methods_report) fn describe_two_group(s: &TwoGroupSpec, res: &Resu
         && !is_pre_summarized
         && (!up_to_date || res.tabs.iter().any(|t| t.id == "bootstrap-ci"))
     {
-        let method_name = match boot.method {
-            curvebook_doc::BootstrapCiMethod::Bca => "bias-corrected and accelerated (BCa)",
-            curvebook_doc::BootstrapCiMethod::Percentile => "percentile",
-        };
-        let scale_desc = if matches!(s.method, TwoGroupMethod::RatioPairedT | TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT) {
-            " on the primary natural-logarithm scale (reporting log-scale Hedges' g / g_z and back-transformed ratio CIs via exp)"
+        if matches!(s.method, TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT) {
+            let resampling_desc = match s.method {
+                TwoGroupMethod::PairedYuenT => "resampling whole matched pairs",
+                _ => "resampling independently within each group",
+            };
+            runs.push(plain(format!(
+                " A studentized bootstrap-t confidence interval with Hyndman-Fan Type-6 quantiles (B = {} resamples, seed = {}; Hesterberg, 2015; Wilcox, 2017) was computed by {resampling_desc}.",
+                boot.resamples, boot.seed
+            )));
         } else {
-            ""
-        };
-        runs.push(plain(format!(
-            " Nonparametric {method_name} bootstrap confidence intervals (B = {} resamples, seed = {}; Efron, 1987; Efron & Tibshirani, 1993) were computed{scale_desc} for location differences and standardized/dominance effect sizes.",
-            boot.resamples, boot.seed
-        )));
+            let method_name = match boot.method {
+                curvebook_doc::BootstrapCiMethod::Bca => "bias-corrected and accelerated (BCa)",
+                curvebook_doc::BootstrapCiMethod::Percentile => "percentile",
+            };
+            let scale_desc =
+                if matches!(s.method, TwoGroupMethod::RatioPairedT | TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT) {
+                    " on the primary natural-logarithm scale (reporting log-scale Hedges' g / g_z and back-transformed ratio CIs via exp)"
+                } else {
+                    ""
+                };
+            runs.push(plain(format!(
+                " Nonparametric {method_name} bootstrap confidence intervals (B = {} resamples, seed = {}; Efron, 1987; Efron & Tibshirani, 1993) were computed{scale_desc} for location differences and standardized/dominance effect sizes.",
+                boot.resamples, boot.seed
+            )));
+        }
     }
     if let Some(bf) = s.bayes_factor
         && curvebook_stats::two_group::two_group_method_supports_jzs_bayes_factor(s.method)
