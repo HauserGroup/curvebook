@@ -27,16 +27,16 @@ Find the heading that matches what you see. Each entry names the likely cause an
 
 ### Windows shows "Windows protected your PC" {#windows-smartscreen}
 
-**Cause:** Defender SmartScreen warns about standalone Windows `.msi` installers (x64 and ARM64) because they cannot be code-signed.
+**Cause:** Standalone Windows `.msi` installers (x64 and ARM64) are Authenticode-signed from `v0.1.0-beta.4` onward, but SmartScreen can still prompt on a freshly published release until download reputation builds (earlier Beta releases shipped unsigned).
 
 **Fix:**
 
 1. Install the Microsoft-signed package from the [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ) (recommended), or
-2. Verify the `.msi` installer against `SHA256SUMS.txt` and with `gh attestation verify` ([Verifying downloads step by step](#verify-download-steps)), then click **More info** and **Run anyway**.
+2. Verify the `.msi` installer's Authenticode signature, `SHA256SUMS.txt` hash, and `gh attestation verify` result ([Verifying downloads step by step](#verify-download-steps)), then click **More info** and **Run anyway**.
 
 ### Smart App Control blocks the installer {#windows-smart-app-control}
 
-**Cause:** In enforcement mode, Windows 11 Smart App Control blocks unsigned `.msi` installers and offers no override. Standalone `.msi` installers cannot be code-signed.
+**Cause:** In enforcement mode, Windows 11 Smart App Control can block freshly signed `.msi` installers before reputation is established (and blocked unsigned installers prior to `v0.1.0-beta.4`).
 
 **Fix:** Install CurveBook from the [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ) instead. Microsoft signs the Store package on publication.
 
@@ -286,7 +286,7 @@ Every validation, format, policy, solver, and I/O failure reports a stable `snak
 ## Known issues and Beta scope {#known-issues}
 
 - Supported interfaces and verification: CurveBook supports the native desktop GUI (`curvebook`) alongside `curvebook-cli` and `curvebook-cli mcp`. For Beta, automated desktop interface suites verify workflows that use widgets, menus, dialogs, and the canvas. Recorded manual walkthroughs across operating systems are part of release verification for 1.0. FreeBSD (x86_64) is a Tier 2, CLI-only package with no desktop GUI.
-- Windows packages and signing: Beta does not include 32-bit Windows (x86) builds or portable `.zip` archives. Use the [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ) on Windows: standalone x64 and ARM64 `.msi` installers cannot be code-signed, so SmartScreen warns about them and Windows 11 Smart App Control blocks them in enforcement mode. If you must use a standalone `.msi`, verify the checksums and build attestations before clicking **More info** and **Run anyway** in SmartScreen. If you have an Alpha 32-bit copy, uninstall it manually before installing a 64-bit copy.
+- Windows packages and signing: Beta does not include 32-bit Windows (x86) builds or portable `.zip` archives. The [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ) package is recommended for automatic updates; standalone x64 and ARM64 `.msi` installers are Authenticode-signed with RFC 3161 timestamps from `v0.1.0-beta.4` onward (SmartScreen may still briefly prompt on newly published releases while reputation builds). If you have an Alpha 32-bit copy, uninstall it manually before installing a 64-bit copy.
 - Draft translations: Until native-speaker scientific review is finished, unreviewed non-English Beta interface languages show a `[Draft]` label in **View › Set UI Locale** (English, Spanish, and Danish are human-reviewed). The 12 active Beta draft languages are German (`de`), French (`fr`), Italian (`it`), Dutch (`nl`), Polish (`pl`), Portuguese (`pt-BR`), Russian (`ru`), Turkish (`tr`), Japanese (`ja`), Korean (`ko`), Simplified Chinese (`zh-CN`), and Traditional Chinese (`zh-TW`).
 - Right-to-left interface languages: Full right-to-left mirroring of the desktop layout (for Arabic, Hebrew, Persian, and Urdu) is unscheduled and unlikely. CurveBook hides right-to-left languages in the language picker, and falls back to English if an existing preferences file requests one. Mathematical axes and formulas stay left-to-right.
 - A browser version of CurveBook is unscheduled.

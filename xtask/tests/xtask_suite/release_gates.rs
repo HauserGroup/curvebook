@@ -923,9 +923,10 @@ fn linux_ofl_font_staging_prefers_inter_variable_and_fails_closed_when_required(
     write_file(lic_dir.join("OFL-Inter.txt"), b"SIL Open Font License 1.1\nCopyright (c) The Inter Project Authors\n")?;
     let mcpb_out = fx.path.join("mcpb-out");
     fs::create_dir_all(&mcpb_out).map_err(|e| e.to_string())?;
+    let version = env!("CARGO_PKG_VERSION");
     let mcpb_ok = Command::new("python3")
         .arg(root.join("packaging/mcpb/package.py"))
-        .args(["--platform", "linux", "--arch", "aarch64", "--version", "0.1.0-beta.3", "--binary"])
+        .args(["--platform", "linux", "--arch", "aarch64", "--version", version, "--binary"])
         .arg(&fake_cli)
         .arg("--output-dir")
         .arg(&mcpb_out)
@@ -934,7 +935,7 @@ fn linux_ofl_font_staging_prefers_inter_variable_and_fails_closed_when_required(
         .output()
         .map_err(|e| format!("run packaging/mcpb/package.py: {e}"))?;
     assert!(mcpb_ok.status.success(), "mcpb package.py failed:\n{}", String::from_utf8_lossy(&mcpb_ok.stderr));
-    let mcpb_path = mcpb_out.join("curvebook-0.1.0-beta.3-linux-aarch64.mcpb");
+    let mcpb_path = mcpb_out.join(format!("curvebook-{version}-linux-aarch64.mcpb"));
     let mcpb_bytes = fs::read(&mcpb_path).map_err(|e| e.to_string())?;
     let archive = rawzip::ZipArchive::from_slice(&mcpb_bytes).map_err(|e| format!("parse mcpb zip: {e}"))?;
     let mut has_ofl = false;
@@ -953,7 +954,7 @@ fn linux_ofl_font_staging_prefers_inter_variable_and_fails_closed_when_required(
     fs::create_dir_all(&empty_lic_dir).map_err(|e| e.to_string())?;
     let mcpb_fail = Command::new("python3")
         .arg(root.join("packaging/mcpb/package.py"))
-        .args(["--platform", "linux", "--arch", "aarch64", "--version", "0.1.0-beta.3", "--binary"])
+        .args(["--platform", "linux", "--arch", "aarch64", "--version", version, "--binary"])
         .arg(&fake_cli)
         .arg("--output-dir")
         .arg(&mcpb_out)

@@ -135,7 +135,7 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             title: Some(String::from("Save Project or Export Data File")),
             // Keep relative manual URL here because `xtask brands` rejects `.prism` + `https://` in one string.
             description: String::from(concat!(
-                "Atomically save the active document as a native `.curvebook` archive, `.curvebook.d` unpacked directory, `.cbtemplate` template, or data-only `.pzfx` / `.prism` file. Prefer `save_file` for persisting projects/templates; prefer `export` for figures (SVG/PDF/EMF/PNG/TIFF/JPG) or tabular/JSON sheet exports. Exporting `.pzfx` or `.prism` never mutates session `file_path` or dirty state. Docs: manual/v",
+                "Atomically save the active document as a native `.curvebook` archive, `.curvebook.d` unpacked directory, `.cbtemplate` template, or data-only `.pzfx` / `.prism` file. Prefer `save_file` for persisting projects/templates; prefer `export` for figures (SVG/PDF/EMF/PNG/TIFF/JPG) or tabular/JSON sheet exports. Refuses read-only or externally modified files unless `overwrite: true`; omit `path` to save in place for native formats (`path` is required for `.pzfx`/`.prism`). Exporting `.pzfx` or `.prism` never mutates session `file_path` or dirty state. Docs: manual/v",
                 env!("CARGO_PKG_VERSION_MAJOR"),
                 ".",
                 env!("CARGO_PKG_VERSION_MINOR"),
@@ -224,7 +224,7 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             name: String::from("command_run"),
             title: Some(String::from("Run Engine or UI Command")),
             description: String::from(concat!(
-                "Execute a single engine command (or live UI command when attached via `--control`) without enabling a full toolset. Use `command_list(command_id=..., include_schemas=true)` to inspect exact parameter fields; prefer `command_batch` for multi-step mutations or atomic rollback, and `enable_toolset` when repeatedly calling many commands in one group. Docs: https://curvebook.org/manual/v",
+                "Execute a single engine command (or live UI command when attached via `--control`) without enabling a full toolset. Use `command_list(command_id=..., include_schemas=true)` to inspect exact parameter fields; prefer `command_batch` for multi-step mutations or atomic rollback, and `enable_toolset` when repeatedly calling many commands in one group. Side effects depend on `command_id` (may mutate session state, UI state, or disk); returns `mutated`, `dirty`, `payload`, and `warnings`. Docs: https://curvebook.org/manual/v",
                 env!("CARGO_PKG_VERSION_MAJOR"),
                 ".",
                 env!("CARGO_PKG_VERSION_MINOR"),
@@ -265,7 +265,7 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             name: String::from("command_batch"),
             title: Some(String::from("Run Command Batch")),
             description: String::from(concat!(
-                "Execute up to 1,000 commands sequentially in one round-trip. Prefer over `command_run` for multi-step mutations (such as creating a table, populating cells, and running an analysis). Commands run in array order and stop at the first failure; `atomic: true` rolls back all in-memory session mutations on failure, while prior filesystem writes cannot be unlinked and report `filesystem_side_effects_persisted: true` with `rolled_back: false`. Docs: https://curvebook.org/manual/v",
+                "Execute up to 1,000 `{ command_id, params? }` steps sequentially in one round-trip. Prefer over `command_run` for multi-step mutations (such as creating a table, populating cells, and running an analysis). Steps run in array order and stop at the first failure: by default (`atomic: false`) earlier mutations remain applied; `atomic: true` rolls back in-memory session mutations on failure, while prior filesystem writes cannot be unlinked and report `filesystem_side_effects_persisted: true` with `rolled_back: false`. Docs: https://curvebook.org/manual/v",
                 env!("CARGO_PKG_VERSION_MAJOR"),
                 ".",
                 env!("CARGO_PKG_VERSION_MINOR"),
@@ -326,7 +326,7 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             name: String::from("render_preview"),
             title: Some(String::from("Render Graph or Layout Preview")),
             description: String::from(concat!(
-                "Read-only inline PNG preview of a GraphSheet or LayoutSheet with pixel/point dimensions, primitive count, and figure warnings. Prefer over `export` for quick visual inspection without touching disk; defaults to 144 DPI and auto-sizes pixels from the graph or layout canvas unless `width_px`/`height_px` are specified. Docs: https://curvebook.org/manual/v",
+                "Read-only inline PNG preview of a GraphSheet or LayoutSheet with pixel/point dimensions, primitive count, and figure warnings. Prefer over `export` for quick visual inspection without touching disk; defaults `sheet_id` to the active or first graph/layout, `dpi` to 144, and auto-sizes pixels from the canvas unless `width_px`/`height_px` are specified. Docs: https://curvebook.org/manual/v",
                 env!("CARGO_PKG_VERSION_MAJOR"),
                 ".",
                 env!("CARGO_PKG_VERSION_MINOR"),
@@ -367,7 +367,7 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             title: Some(String::from("Export Sheet or Project")),
             // Keep relative manual URL here because `xtask brands` rejects `.prism` + `https://` in one string.
             description: String::from(concat!(
-                "Export a sheet or project to svg, pdf, emf, png, tiff, jpg, csv, tsv, json, pptx, docx, data-only pzfx, or data-only .prism. Prefer `render_preview` for quick read-only PNG inspection and `save_file` for native `.curvebook`/`.curvebook.d`/`.cbtemplate` projects; use `export` to write figure/data/document files to disk or produce vector/tabular formats. When `output_path`/`path` is omitted, returns inline content (text for SVG/CSV/TSV/JSON, image block for PNG/JPG, base64 JSON for PDF/EMF/TIFF/PPTX/DOCX/.prism, XML JSON for .pzfx). Docs: manual/v",
+                "Export a sheet or project to svg, pdf, emf, png, tiff, jpg, csv, tsv, json, pptx, docx, data-only pzfx, or data-only .prism. Prefer `render_preview` for quick read-only PNG inspection and `save_file` for native `.curvebook`/`.curvebook.d`/`.cbtemplate` projects. Passing `output_path` (or alias `path`) atomically overwrites any existing file on disk without mutating session `file_path` or dirty state; omitting it returns inline content (text for SVG/CSV/TSV/JSON, image block for PNG/JPG, base64 JSON for PDF/EMF/TIFF/PPTX/DOCX/.prism, XML JSON for .pzfx). Defaults `sheet_id` to the active/first matching sheet (or whole project for `.pzfx`/`.prism`/`all_graphs`); format-specific raster, PDF, SVG, and CSV/tidy options are optional. Docs: manual/v",
                 env!("CARGO_PKG_VERSION_MAJOR"),
                 ".",
                 env!("CARGO_PKG_VERSION_MINOR"),

@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-CurveBook is currently in Beta prerelease (`0.1.0-beta.3` / `0.1.0-beta.*`). Security fixes go to the `main` branch only and ship in the next release; earlier prerelease tags (including `0.1.0-alpha.*`) do not receive backports.
+CurveBook is currently in Beta prerelease (`0.1.0-beta.4` / `0.1.0-beta.*`). Security fixes go to the `main` branch only and ship in the next release; earlier prerelease tags (including `0.1.0-alpha.*`) do not receive backports.
 
 ## Reporting a vulnerability
 

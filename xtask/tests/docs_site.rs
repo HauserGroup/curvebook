@@ -296,7 +296,7 @@ fn docs_site_release_snapshot_pages_stage_and_negative_gates() -> Result<(), Str
     let cite_ref = curvebook_doc::CURVEBOOK_CITATION.plain_text_reference(None);
     let cite_bib = curvebook_doc::CURVEBOOK_CITATION.bibtex(None);
     let get_started_stub = format!(
-        "# Get Started\n\n<!-- Audience: Tier 1 Scientist Guide (how-to) -->\n\nSee [MCP](../mcp-for-beginners.md).\n\n## Linux {{#install-linux}}\n\nNotes.\n\n## FreeBSD {{#install-freebsd}}\n\nNotes.\n\n## Verify {{#verifying-downloads}}\n\nChecksums.\n\n## Cite {{#how-to-cite}}\n\nSee CITATION.cff.\n\n> {cite_ref}\n\n```bibtex\n{cite_bib}\n```\n"
+        "# Get Started\n\n<!-- Audience: Tier 1 Scientist Guide (how-to) -->\n\nSee [MCP](../mcp-for-beginners.md).\n\n## macOS {{#install-macos}}\n\nNotes.\n\n## Linux {{#install-linux}}\n\nNotes.\n\n## FreeBSD {{#install-freebsd}}\n\nNotes.\n\n## Verify {{#verifying-downloads}}\n\nChecksums.\n\n## Cite {{#how-to-cite}}\n\nSee CITATION.cff.\n\n> {cite_ref}\n\n```bibtex\n{cite_bib}\n```\n"
     );
     for (name, body) in [
         ("get-started", get_started_stub.as_str()),

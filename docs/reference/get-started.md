@@ -13,11 +13,11 @@ Go to [CurveBook Releases](https://github.com/HauserGroup/curvebook/releases) fo
 | Your computer | Recommended download |
 |---|---|
 | **Mac** (macOS 11 or later) | `curvebook-<version>-macos-universal.dmg` |
-| **Windows 10 or 11** | [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ) (signed by Microsoft) |
+| **Windows 10 or 11** | [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ) (recommended) or signed `.msi` installer |
 | **Linux** (most PCs) | `curvebook-<version>-linux-x86_64.tar.gz` |
 | **Linux on ARM** | `curvebook-<version>-linux-aarch64.tar.gz` |
 
-`<version>` is the release number. On Windows, use the Microsoft Store: standalone `.msi` installers on GitHub Releases cannot be code-signed and may be blocked by Windows. You can ignore other release files such as **Source code**.
+`<version>` is the release number. On Windows, the Microsoft Store is recommended for automatic updates; signed standalone `.msi` installers for x64 and ARM64 are also on GitHub Releases. You can ignore other release files such as **Source code**.
 
 ---
 
@@ -39,15 +39,15 @@ The Mac app is signed and checked by Apple, so it opens without warnings.
 
 ### Windows {#install-windows}
 
-Install CurveBook from the [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ). Microsoft signs Store packages, so they install without security warnings.
+Install CurveBook from the [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ) (recommended for automatic updates and managed PCs).
 
-Standalone `.msi` installers cannot be code-signed. Windows Defender SmartScreen warns about them, and Windows 11 Smart App Control blocks them completely. Use the Microsoft Store unless you specifically need an unsigned `.msi`:
+Or use a signed standalone `.msi` installer (`x64` or `arm64`) from [CurveBook Releases](https://github.com/HauserGroup/curvebook/releases):
 
 1. Double-click the downloaded `.msi` file.
-2. If Windows shows *"Windows protected your PC"*, click **More info**, then **Run anyway**.
-3. Follow the installer. Then open **CurveBook** from the Start menu.
+2. Follow the installer steps.
+3. Open **CurveBook** from the Start menu.
 
-If Windows blocks the `.msi` installer completely, install from the [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ) or see [Windows security prompts](troubleshooting.md#windows-smartscreen).
+On brand-new releases, Windows Defender SmartScreen may still prompt while download reputation builds. If Windows warns or blocks the installer, install from the [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ) or see [Windows security prompts](troubleshooting.md#windows-smartscreen).
 
 ### Linux {#install-linux}
 
@@ -76,7 +76,7 @@ Continue with [Your first curve fit](desktop-gui.md) to walk through the rest of
 
 ## Checking your download (optional) {#verifying-downloads}
 
-Each release includes a list of checksums. With it, you can confirm that your file downloaded completely and really came from CurveBook. This is especially important if you use an unsigned Windows `.msi` installer instead of the Microsoft Store. The [step-by-step commands](troubleshooting.md#verify-download-steps) take a few minutes.
+Each release includes a list of checksums. With it, you can confirm that your file downloaded completely and really came from CurveBook. The [step-by-step commands](troubleshooting.md#verify-download-steps) take a few minutes.
 
 If a check fails, do not install the file. Download it again, and [report the problem](privacy-security.md#security-reporting) if it keeps failing.
 

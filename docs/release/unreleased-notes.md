@@ -4,36 +4,21 @@
 
 ## Action needed
 
-*(None yet since `v0.1.0-beta.3`.)*
+*(None yet since `v0.1.0-beta.4`.)*
 
 ## Highlights
 
-- **Word (`.docx`) and PowerPoint (`.pptx`) export.** You can now export publication figures, tables, and layouts directly to `.docx` and `.pptx` files offline without external office software or converters. (#263)
-- **Upgraded local MCP server for AI assistants.** You can now use built-in guided workflow prompts, inspect rendered figures via `graph://` image resources, receive structured tool outputs and live progress/log updates, and get argument completions when driving CurveBook from MCP clients. (#262)
-- **Interactive graph annotation editing.** You can now move, resize, and edit text inline directly on graph annotations on the canvas instead of configuring every adjustment through a dialog. (#239)
-- **Exact *p*-values by default, with opt-in significance stars.** Analyses and comparison brackets now foreground exact *p*-values rather than assuming a default *p* < 0.05 cutoff, while letting you opt in to significance stars when desired. (#237)
-- **Actionable error messages and one-click copy.** Error diagnostics across the desktop app and command-line tool now explain concrete next steps, and status-bar, import-preview, and inline modal alerts include a one-click **Copy** button.
+*(None yet since `v0.1.0-beta.4`.)*
 
 ## Improvements
 
-- **Consistent figure typography across operating systems.** Every release now bundles **Liberation Sans 2.1.5** (SIL Open Font License 1.1; Regular, Bold, Italic, and Bold Italic) as the default figure export font, so PDF, outlined or font-embedded SVG, and PNG/TIFF exports render identically on macOS, Windows, Linux, and FreeBSD while leaving native interface fonts unchanged. Re-exporting an older project produces a one-time change from host-dependent figure fonts to Liberation Sans.
-- **Simpler Linux installs without FUSE.** Linux releases now ship as self-contained `.tar.gz` archives (`x86_64` and `aarch64`) with both `curvebook` and `curvebook-cli` plus zero-root `install.sh` and `uninstall.sh` scripts, removing the FUSE v2 (`libfuse2`) dependency required by older AppImages.
-- **Exact Welch *t*-test power calculations.** Sample-size and statistical power calculations for unequal-variance Welch *t*-tests now use the exact Jan & Shieh (2011) method rather than an approximation. (#279)
-- **Stronger workspace isolation and resource safeguards.** Headless CLI and MCP `--workdir` sessions harden symlink containment and external-link authorization, local control tokens enforce tighter OS permissions, and parsers, archives, formula evaluation, and solvers enforce strict memory and work budgets with responsive cancellation. (#265, #272, #276)
-- **Cleaner desktop toolbar layout and faster large-project recalculation.** Top-bar anchor buttons use consistent, clearly labelled cells, and dependency-graph updates scale linearly for large multi-sheet projects. (#280)
-- **Faster saving, recalculation, rendering, and matrix math.** Project saves, live dependency updates, figure rasterization, text/vector export, the UI frame loop, and QR/SVD linear-algebra routines run faster with lower memory churn. (#241)
-- **Crisper default graph outlines and whiskers.** Bars, boxes, symbols, and whiskers now use black outlines by default across graph styles for clean publication contrast.
-- **Consistent Project Navigator alignment.** The Family header and rows align cleanly with the rest of the Navigator sections.
-- **Hardened archive I/O.** Project and external ZIP archives now use a dedicated streaming ZIP reader and writer. (#247)
+*(None yet since `v0.1.0-beta.4`.)*
 
 ## Fixes
 
-- **Windows desktop startup and graphics fallback.** Windows desktop launches now select a compatible graphics adapter more reliably and report clearer runtime diagnostics when GPU initialization fails. (#278)
-- **Model comparison nesting checks, `.xlsx` formula caches, and save state.** Extra sum-of-squares *F*-tests and likelihood-ratio tests now verify model nesting explicitly, `.xlsx` imports warn on empty numeric formula caches alongside propagated archive loader warnings, and failed atomic batches preserve unsaved-changes state accurately. (#280)
-- **macOS Home toolbar group.** The Home toolbar group now displays consistently in the macOS top chrome. (#244)
+*(None yet since `v0.1.0-beta.4`.)*
 
 ## Known issues
 
-- **Unsigned Windows Beta `.msi` installers:** The standalone Windows `x64` and `arm64` `.msi` installers ship unsigned during Beta, so Microsoft Defender SmartScreen shows an unknown-publisher warning (and Windows 11 Smart App Control blocks unsigned installers in enforcement mode). Workaround: install from the [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ), or verify `SHA256SUMS.txt` and the GitHub build attestation and select **More info → Run anyway** in SmartScreen. See [Troubleshooting](https://curvebook.org/manual/latest/troubleshooting.html#known-issues).
 - **Draft translations:** Interface translations other than English, Spanish, and Danish carry a `[Draft]` label in **View › Set UI Locale** until native-speaker scientific review is complete. Workaround: switch back to English, Spanish, or Danish if a label looks unclear. See [Troubleshooting](https://curvebook.org/manual/latest/troubleshooting.html#known-issues).
 - **FreeBSD scope:** The FreeBSD `x86_64` archive provides `curvebook-cli` and the MCP server without the desktop GUI. Workaround: none yet (Tier 2 CLI-only target). See [Troubleshooting](https://curvebook.org/manual/latest/troubleshooting.html#known-issues).
