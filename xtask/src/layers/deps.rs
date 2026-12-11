@@ -47,6 +47,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("testkit", Class::Testkit),
     ("curvebook", Class::Exempt),
     ("cli", Class::Exempt),
+    ("interop-corpus", Class::Exempt),
     ("xtask", Class::Exempt),
 ];
 pub const INTRA_LAYER_ORDER: &[&[&str]] =

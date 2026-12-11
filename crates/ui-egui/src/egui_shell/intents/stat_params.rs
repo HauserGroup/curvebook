@@ -31,7 +31,6 @@ pub(super) fn apply_analyze_picker_intent(app: &mut UiApp, intent: AnalyzePicker
         AnalyzePickerIntent::ClearSearch => {
             app.interaction.text_field_buffers.remove("analyze.search");
             app.canvas_dialogs.analyze.search_query.clear();
-            app.interaction.scroll_offsets.offsets.insert(String::from("scroll.analyze.entries"), [0.0, 0.0]);
         }
         AnalyzePickerIntent::SetShowAll { show_all } => {
             app.canvas_dialogs.analyze.show_all_analyses = show_all;
@@ -49,7 +48,6 @@ pub(super) fn apply_analyze_picker_intent(app: &mut UiApp, intent: AnalyzePicker
         }
         AnalyzePickerIntent::SetMvRoleFilter { filter } => {
             app.canvas_dialogs.analyze.role_filter = filter;
-            app.interaction.scroll_offsets.offsets.insert(String::from("scroll.analyze.mv_vars"), [0.0, 0.0]);
         }
         AnalyzePickerIntent::ToggleMvVar { col } => app.canvas_dialogs.analyze.toggle_variable(col),
         AnalyzePickerIntent::SetOutlierMethod { method } => app.canvas_dialogs.analyze.outlier_method = method,

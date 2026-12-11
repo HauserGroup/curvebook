@@ -178,23 +178,15 @@ pub(super) fn render_results_interpret_studio(
             widget_id: "inspector.results.tab.assumptions",
             label: tr(locale, "results.assumptions"),
             tooltip: "",
-            tooltip_title: None,
             selected: cur_tab_idx == 0,
             enabled: ctx_in.enabled,
-            role: "tab",
-            command_id: None,
-            disabled_reason: None,
         },
         StudioSegmentItem {
             widget_id: "inspector.results.tab.methods",
             label: tr(locale, "results.methods"),
             tooltip: "",
-            tooltip_title: None,
             selected: cur_tab_idx == 1,
             enabled: ctx_in.enabled,
-            role: "tab",
-            command_id: None,
-            disabled_reason: None,
         },
     ];
     if let Some(hit) = studio_segmented_bar(ui, tokens, meta, &tab_items) {

@@ -221,17 +221,22 @@ fn scan_lock_for_banned_crates(lock_text: &str, violations: &mut Vec<TelemetryVi
             version.clear();
         }
     };
-    for (idx, raw) in lock_text.lines().enumerate() {
-        let line = raw.trim();
-        if line == "[[package]]" || line.starts_with('[') {
-            flush(&mut name, &mut version, name_line);
-            in_pkg = line == "[[package]]";
-        } else if in_pkg && let Some((k, v)) = line.split_once('=') {
-            match k.trim() {
-                "name" => (name, name_line) = (unquote_scalar(v).to_owned(), idx + 1),
-                "version" => version = unquote_scalar(v).to_owned(),
-                _ => {}
+    for entry in parse_toml_entries(lock_text) {
+        match entry {
+            TomlEntry::Section { path, .. } => {
+                flush(&mut name, &mut version, name_line);
+                in_pkg = path.as_slice() == ["package"];
             }
+            TomlEntry::Leaf { line, path, value } if in_pkg && path.first().map(String::as_str) == Some("package") => {
+                if let (Some(key), Some(val)) = (path.get(1).map(String::as_str), value.as_str()) {
+                    match key {
+                        "name" => (name, name_line) = (val.to_owned(), line),
+                        "version" => version = val.to_owned(),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
         }
     }
     flush(&mut name, &mut version, name_line);

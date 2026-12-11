@@ -216,8 +216,8 @@ fn scan_html_tags(rel_path: &str, html: &str, facts: &mut PageFacts) -> Result<(
     let prefix = format!("{rel_path}: ");
     walk_html_events(html, HtmlWalkMode::Strict, &["title", "textarea"], |ev| {
         match ev {
-            HtmlEvent::Text(text) if code_depth == 0 => check_unrendered_markup(rel_path, text)?,
-            HtmlEvent::Text(_) => {}
+            HtmlEvent::Text { text, .. } if code_depth == 0 => check_unrendered_markup(rel_path, text)?,
+            HtmlEvent::Text { .. } | HtmlEvent::Comment { .. } | HtmlEvent::Cdata { .. } => {}
             HtmlEvent::Tag { trimmed, tag_lower, is_close, self_closing, .. } => {
                 if is_close {
                     if matches!(tag_lower, "code" | "pre") {
@@ -234,7 +234,7 @@ fn scan_html_tags(rel_path: &str, html: &str, facts: &mut PageFacts) -> Result<(
                     process_tag_attrs(rel_path, tag_lower, &parse_html_tag_attributes(trimmed), facts)?;
                 }
             }
-            HtmlEvent::RawText { tag_lower: "title", body } => facts.titles.push(unescape_html_attr(body.trim())),
+            HtmlEvent::RawText { tag_lower: "title", body, .. } => facts.titles.push(unescape_html_attr(body.trim())),
             HtmlEvent::RawText { .. } => {}
         }
         Ok(std::ops::ControlFlow::Continue(()))
@@ -1059,7 +1059,7 @@ fn compute_html_readability_stats(raw: &str) -> HtmlReadabilityStats {
     };
     let _ = walk_html_events(raw, HtmlWalkMode::Lenient, &["script", "style"], |ev| {
         match ev {
-            HtmlEvent::Text(text) => {
+            HtmlEvent::Text { text, .. } => {
                 repo_internal_path = repo_internal_path.or_else(|| find_repo_internal_path(text));
                 let trimmed = text.trim();
                 if !trimmed.is_empty() {
@@ -1104,7 +1104,7 @@ fn compute_html_readability_stats(raw: &str) -> HtmlReadabilityStats {
                     }
                 }
             }
-            HtmlEvent::RawText { .. } => {}
+            HtmlEvent::RawText { .. } | HtmlEvent::Comment { .. } | HtmlEvent::Cdata { .. } => {}
         }
         Ok(std::ops::ControlFlow::Continue(()))
     });

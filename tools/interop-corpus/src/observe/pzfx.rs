@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 
 use super::CvDiagnosticStats;
-use crate::interop_corpus::{MAX_XML_DEPTH, bump_count, bump_key};
+use crate::{MAX_XML_DEPTH, bump_count, bump_key};
 
 /// Structural observation of a single `.pzfx` XML file (zero content/titles/filenames).
 #[derive(Debug, Clone, Default)]
@@ -62,7 +62,7 @@ pub struct PzfxObservation {
 }
 
 impl PzfxObservation {
-    pub(in crate::interop_corpus) fn to_ledger_json(&self) -> Value {
+    pub(crate) fn to_ledger_json(&self) -> Value {
         json!({
             "file_id": self.file_id,
             "observed_at": self.observed_at,
@@ -128,7 +128,7 @@ pub fn observe_pzfx_bytes(bytes: &[u8], file_id: &str, observed_at: &str, source
 }
 
 fn decode_xml_for_observation(bytes: &[u8]) -> (String, String) {
-    if let Some((label, text)) = crate::text_decode::decode_utf_with_label(bytes) {
+    if let Some((label, text)) = xtask::text_decode::decode_utf_with_label(bytes) {
         return (String::from(label), text);
     }
     if let Ok(s) = std::str::from_utf8(bytes) {
@@ -148,7 +148,7 @@ fn xml_declared_encoding(bytes: &[u8]) -> Option<String> {
     curvebook_format::xml::extract_xml_decl_encoding(trimmed).map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty())
 }
 
-pub(in crate::interop_corpus) fn decode_cp1252_for_observation(bytes: &[u8]) -> String {
+pub(crate) fn decode_cp1252_for_observation(bytes: &[u8]) -> String {
     curvebook_format::xml::decode_windows_1252_lossy(bytes)
 }
 

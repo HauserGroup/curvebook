@@ -8,10 +8,10 @@ use std::path::Path;
 use crate::rust_lex::{ExtractedLiteral, RustLexer, count_newlines};
 pub use crate::scan_util::DistScanStats;
 use crate::scan_util::{
-    MAX_DIST_SCAN_BYTES, TomlEntry, archive_leaf_name, decode_text_or_skip, extract_html_tag_name, find_html_comment_end,
-    find_html_raw_close_tag_start, find_html_tag_close, inflate_gzip_bounded, inflate_zlib_bounded, is_zip_container, lower_ext, norm_rel,
-    parse_html_tag_attributes, parse_toml_entries, path_contains_dir, run_repo_and_dist_gate, visit_ascii_graphic_runs,
-    visit_ascii_runs_with_nul_fallback, visit_zip_comments, words_has,
+    HtmlEvent, HtmlWalkMode, MAX_DIST_SCAN_BYTES, TomlEntry, archive_leaf_name, decode_text_or_skip, extract_html_tag_name, inflate_gzip_bounded,
+    inflate_zlib_bounded, is_zip_container, line_of, line_starts, lower_ext, norm_rel, parse_html_tag_attributes, parse_toml_entries,
+    path_contains_dir, run_repo_and_dist_gate, visit_ascii_graphic_runs, visit_ascii_runs_with_nul_fallback, visit_zip_comments, walk_html_events,
+    words_has,
 };
 use crate::text_decode::{decode_utf8_or_utf16, decode_utf16, decode_xml_html_entities};
 
@@ -90,7 +90,7 @@ const SELF_SCANNER_PATHS: &str =
     "xtask/src/brands.rs xtask/src/cleanroom.rs xtask/src/assets.rs xtask/src/bundle.rs xtask/src/layers/mod.rs xtask/src/layers/deps.rs";
 const ROADMAP_R24_ANCHOR: &str = "r24-clean-room-prism--pzfx-project-import-with-authoritative-cell-budget";
 const PLAN_PRISM_SCOPE: &str = "plan/prism";
-const INTEROP_CORPUS_ALLOWLIST_FILE: &str = "xtask/src/interop_corpus/mod.rs";
+const INTEROP_CORPUS_ALLOWLIST_FILE: &str = "tools/interop-corpus/src/lib.rs";
 const INTEROP_CORPUS_DEFAULT_DIR: &str = "corpus/third-party-prism";
 const PZFX_EXPORT_ALLOWLIST_FILE: &str = "crates/format/src/pzfx/export.rs";
 const PZFX_VENDOR_ROOT_ELEMENT: &str = "GraphPadPrismFile";
@@ -181,8 +181,7 @@ pub(crate) fn is_plan_prism_path(path: &str) -> bool {
 pub(crate) fn is_corpus_path(path: &str) -> bool {
     path_contains_dir(&norm_rel(path), "corpus")
 }
-#[cfg(feature = "interop-corpus")]
-pub(crate) fn contains_vendor_brand_word(text: &str) -> bool {
+pub fn contains_vendor_brand_word(text: &str) -> bool {
     let (mut found, mut parts, mut subs) = (false, Vec::new(), Vec::new());
     collect_word_matches(text, &BRAND_WORDS, PrismPolicy::Strict, &mut parts, &mut subs, |_, _| found = true);
     found
@@ -1294,7 +1293,7 @@ fn is_canonical_format_rust_ident(path: &str, ident: &str) -> bool {
     const REQUIRED: &str = "zip pzfx bytes import export open report manifest file path sess host res sum opened inspect container archive cleanroom synthetic merge budget json csv bad nan legacy renamed tpl batch huge test c_prism";
     if path.starts_with("crates/ui-egui/src/")
         || (!["crates/format/", "crates/engine/", "crates/mcp/", "apps/"].iter().any(|p| path.starts_with(p))
-            && !path.starts_with("xtask/src/interop_corpus/"))
+            && !path.starts_with("tools/interop-corpus/"))
     {
         return false;
     }
@@ -1868,8 +1867,8 @@ fn scan_markup_metadata_checked(source: &str, doc: &str, is_html: bool, depth: u
     if depth > MAX_SVG_DATA_URI_DEPTH {
         return Err(format!("cannot scan {source}: nested SVG data:image/ URI depth exceeded (max {MAX_SVG_DATA_URI_DEPTH})"));
     }
-    let (mut out, mut line, mut pos, mut elem_depth, mut title_depth, mut text_start) = (Vec::new(), 1usize, 0usize, 0usize, 0usize, 1usize);
-    let (mut raw_close, mut buf, is_gen_docs) = (None::<&'static str>, String::new(), is_html && is_generated_docs_html_path(source));
+    let (starts, mut out, mut elem_depth, mut title_depth, mut text_start) = (line_starts(doc), Vec::new(), 0usize, 0usize, 1usize);
+    let (mut buf, is_gen_docs) = (String::new(), is_html && is_generated_docs_html_path(source));
     let mut homepage_phrase_used = [0usize; HOMEPAGE_ALLOWED_PHRASES.len()];
     let mut comparison_text_used = [0usize; COMPARISON_ALLOWED_TEXT_PHRASES.len()];
     let mut comparison_meta_used = [0usize; COMPARISON_ALLOWED_META_PHRASES.len()];
@@ -1910,53 +1909,37 @@ fn scan_markup_metadata_checked(source: &str, doc: &str, is_html: bool, depth: u
         }
         Ok(())
     };
-    while let Some(rest) = doc.get(pos..).filter(|s| !s.is_empty()) {
-        if let Some(tag) = raw_close {
-            let cp = find_html_raw_close_tag_start(doc, pos, tag);
-            flush(line, doc.get(pos..cp.unwrap_or(doc.len())).unwrap_or(""), false, false, true, &mut out)?;
-            let end = cp.map_or(doc.len(), |ts| doc.get(ts..).and_then(|s| s.find('>')).map_or(doc.len(), |g| ts + g + 1));
-            (line, pos, raw_close) = (line + count_newlines(doc.get(pos..end).unwrap_or("").as_bytes()), end, None);
-        } else if let Some(after) = rest.strip_prefix("<!--") {
-            let end_rel = find_html_comment_end(after).unwrap_or(after.len());
-            flush(line, after.get(..end_rel).unwrap_or(after).trim_end_matches("-->"), false, false, true, &mut out)?;
-            let end = pos + 4 + end_rel;
-            (line, pos) = (line + count_newlines(doc.get(pos..end).unwrap_or(rest).as_bytes()), end);
-        } else if !is_html && let Some(after) = rest.strip_prefix("<![CDATA[") {
-            let (body, end) = after.find("]]>").map_or((after, doc.len()), |r| (after.get(..r).unwrap_or(""), pos + 12 + r));
-            if buf.is_empty() {
-                text_start = line;
+    let raw_tags: &[&str] = if is_html { &["script", "style"] } else { &[] };
+    walk_html_events(doc, HtmlWalkMode::Lenient, raw_tags, |ev| {
+        match ev {
+            HtmlEvent::Text { start, text } | HtmlEvent::Cdata { start, body: text } => {
+                if buf.is_empty() {
+                    text_start = line_of(&starts, start);
+                }
+                buf.push_str(text);
             }
-            buf.push_str(body);
-            (line, pos) = (line + count_newlines(doc.get(pos..end).unwrap_or(rest).as_bytes()), end);
-        } else if rest.starts_with('<')
-            && let Some(gt_rel) = find_html_tag_close(rest.get(1..).unwrap_or(""))
-        {
-            flush(text_start, &buf, elem_depth == 0, title_depth > 0 && elem_depth == title_depth, is_html || elem_depth > 0, &mut out)?;
-            buf.clear();
-            let (tag_end, trimmed) = (pos + gt_rel + 2, rest.get(1..1 + gt_rel).unwrap_or("").trim());
-            let (is_close, self_closing) = (trimmed.starts_with('/'), !trimmed.starts_with('/') && trimmed.ends_with('/'));
-            let ctx = MarkupDataUriCtx { path: source, line_no: line, depth, fail_hard };
-            let local = scan_markup_tag_attrs(ctx, trimmed, is_html, is_gen_docs, &mut comparison_meta_used, &mut out)?;
-            if is_html && !is_close && !self_closing && matches!(local.as_str(), "script" | "style") {
-                raw_close = Some(if local == "script" { "script" } else { "style" });
-            } else if matches!(local.as_str(), "title" | "desc") || (is_html && local == "metadata") {
-                let delta = usize::from(!self_closing || is_html);
-                elem_depth = if is_close { elem_depth.saturating_sub(1) } else { elem_depth + delta };
-                if is_html && local == "title" {
-                    title_depth = if is_close { title_depth.saturating_sub(1) } else { title_depth + delta };
+            HtmlEvent::Comment { start, body } => {
+                flush(line_of(&starts, start), body, false, false, true, &mut out)?;
+            }
+            HtmlEvent::RawText { start, body, .. } => {
+                flush(line_of(&starts, start), body, false, false, true, &mut out)?;
+            }
+            HtmlEvent::Tag { start, trimmed, is_close, self_closing, .. } => {
+                flush(text_start, &buf, elem_depth == 0, title_depth > 0 && elem_depth == title_depth, is_html || elem_depth > 0, &mut out)?;
+                buf.clear();
+                let ctx = MarkupDataUriCtx { path: source, line_no: line_of(&starts, start), depth, fail_hard };
+                let local = scan_markup_tag_attrs(ctx, trimmed, is_html, is_gen_docs, &mut comparison_meta_used, &mut out)?;
+                if matches!(local.as_str(), "title" | "desc") || (is_html && local == "metadata") {
+                    let delta = usize::from(!self_closing || is_html);
+                    elem_depth = if is_close { elem_depth.saturating_sub(1) } else { elem_depth + delta };
+                    if is_html && local == "title" {
+                        title_depth = if is_close { title_depth.saturating_sub(1) } else { title_depth + delta };
+                    }
                 }
             }
-            (line, pos) = (line + count_newlines(doc.get(pos..tag_end).unwrap_or("").as_bytes()), tag_end);
-        } else {
-            let next_lt = rest.find('<').map_or(doc.len(), |r| pos + if r == 0 { rest.chars().next().map_or(1, char::len_utf8) } else { r });
-            if buf.is_empty() {
-                text_start = line;
-            }
-            let chunk = doc.get(pos..next_lt).unwrap_or("");
-            buf.push_str(chunk);
-            (line, pos) = (line + count_newlines(chunk.as_bytes()), next_lt);
         }
-    }
+        Ok(std::ops::ControlFlow::Continue(()))
+    })?;
     flush(text_start, &buf, elem_depth == 0, title_depth > 0 && elem_depth == title_depth, is_html || elem_depth > 0, &mut out)?;
     if is_html
         && norm_rel(source) == COMPARISON_HTML_PATH
@@ -2449,12 +2432,12 @@ mod tests {
     fn interop_corpus_allowlist_and_corpus_bundle_gate() {
         let mut ok_hits = Vec::new();
         super::scan_file_checked(
-            "xtask/src/interop_corpus/mod.rs",
+            "tools/interop-corpus/src/lib.rs",
             "pub(crate) const DEFAULT_CORPUS_DIR: &str = \"corpus/third-party-prism\";\n",
             &mut ok_hits,
         )
         .unwrap();
-        assert!(ok_hits.is_empty(), "exact default corpus dir constant must be allowed in interop_corpus/mod.rs: {ok_hits:?}");
+        assert!(ok_hits.is_empty(), "exact default corpus dir constant must be allowed in interop-corpus/src/lib.rs: {ok_hits:?}");
 
         let mut other_file_hits = Vec::new();
         super::scan_file_checked("xtask/src/other.rs", "const DIR: &str = \"corpus/third-party-prism\";\n", &mut other_file_hits).unwrap();
@@ -2462,12 +2445,12 @@ mod tests {
 
         let mut extra_hits = Vec::new();
         super::scan_file_checked(
-            "xtask/src/interop_corpus/mod.rs",
+            "tools/interop-corpus/src/lib.rs",
             "const BAD1: &str = \"corpus/third-party-prism/sub\";\nconst BAD2: &str = \"Prism\";\n",
             &mut extra_hits,
         )
         .unwrap();
-        assert_eq!(extra_hits.len(), 2, "non-exact tokens in interop_corpus/mod.rs must still fail: {extra_hits:?}");
+        assert_eq!(extra_hits.len(), 2, "non-exact tokens in interop-corpus/src/lib.rs must still fail: {extra_hits:?}");
 
         assert!(super::is_corpus_path("corpus"));
         assert!(super::is_corpus_path("corpus/sample.pzfx"));

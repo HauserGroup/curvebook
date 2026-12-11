@@ -896,6 +896,7 @@ dependencies = [
  "curvebook-math",
  "curvebook-palette",
  "curvebook-platform",
+ "curvebook-testkit",
  "flate2",
  "image",
  "proptest",
@@ -903,6 +904,20 @@ dependencies = [
  "rawzip",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "curvebook-interop-corpus"
+version = "0.1.0-beta.4"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-engine",
+ "curvebook-format",
+ "curvebook-palette",
+ "curvebook-platform",
+ "rawzip",
+ "serde_json",
+ "xtask",
 ]
 
 [[package]]

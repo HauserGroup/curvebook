@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 
-use crate::interop_corpus::{MIN_CONFORMANCE_FILES, MIN_CONFORMANCE_SOURCES};
+use crate::{MIN_CONFORMANCE_FILES, MIN_CONFORMANCE_SOURCES};
 
 /// corpus files (§6.3 item 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

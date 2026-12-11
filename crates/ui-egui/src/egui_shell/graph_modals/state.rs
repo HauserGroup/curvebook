@@ -2,7 +2,6 @@
 
 use curvebook_chart::ChartScene;
 use curvebook_doc::{ErrorBarMetric, GraphKind, GraphSpec, SheetId, SummaryMeasure, SurvivalDisplayMetric};
-use egui::Rect;
 
 use crate::dialogs_canvas::{ActiveDialog, GraphTypeOption};
 
@@ -163,15 +162,6 @@ impl GraphModalEguiState {
             reset_scrub_spinner(spinner);
         }
     }
-}
-
-/// Frame geometry and modal capture report emitted by `graph_modals`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct GraphModalFrameReport {
-    pub modal_open: bool,
-    pub dialog_rect_pt: Option<Rect>,
-    pub outside_click_captured: bool,
-    pub outside_wheel_captured: bool,
 }
 
 /// Return `true` when `app.canvas_dialogs.active_dialog` belongs to `graph_modals`.

@@ -15,15 +15,15 @@ mod pairwise;
 mod selected_points;
 mod state;
 
-use egui::scroll_area::ScrollBarVisibility;
-use egui::{Context, Ui};
+use egui::{Context, Ui, Vec2};
 
 use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
 use crate::i18n::{normalize_locale, tr};
 use crate::inspect::ZLayer;
 
-use super::inspect_bridge::{ModalCaptureSpec, finalize_egui_modal_response};
+use super::inspect_bridge::ModalCaptureReport;
+use super::ui_kit::{ModalScrollMode, ModalShellSpec, show_modal_shell};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 use apply_style::render_apply_style_body;
@@ -38,7 +38,7 @@ use selected_points::render_format_selected_points_body;
 
 pub(super) use change_graph_type::{active_graph_type_option_id, paint_graph_type_thumbnail};
 pub(super) use helpers::{LengthSpinnerSpec, render_length_spinner_pt};
-pub use state::{GraphModalEguiState, GraphModalFrameReport, GraphTypeFamily, is_graph_modal_active};
+pub use state::{GraphModalEguiState, GraphTypeFamily, is_graph_modal_active};
 
 /// Reset all transient graph-modal drafts, spinners, and preview caches on dialog close.
 pub(super) fn reset_graph_modal_on_close(state: &mut GraphModalEguiState) {
@@ -111,7 +111,7 @@ pub fn render_graph_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> GraphModalFrameReport {
+) -> ModalCaptureReport {
     sync_transient_sheet_state(app, state);
     let locale = normalize_locale(&app.locale);
     let (widget_id, title, preferred_w) = match &app.canvas_dialogs.active_dialog {
@@ -126,7 +126,7 @@ pub fn render_graph_modal(
         ActiveDialog::EqualizeScaling { .. } => ("dialog.equalize_scaling", tr(locale, "cmd.ui.layout.equalizeScaling.open"), 500.0_f32),
         ActiveDialog::FormatEmbeddedTable { .. } => ("dialog.format_embedded_table", tr(locale, "cmd.ui.embeddedTable.format.open"), 520.0_f32),
         ActiveDialog::FormatImage { .. } => ("dialog.format_image", tr(locale, "cmd.ui.image.format.open"), 540.0_f32),
-        _ => return GraphModalFrameReport::default(),
+        _ => return ModalCaptureReport::default(),
     };
 
     let screen = ctx.content_rect();
@@ -137,52 +137,44 @@ pub fn render_graph_modal(
 
     let spinner_editing_before = state.any_spinner_editing();
     let wants_kb_before = ctx.egui_wants_keyboard_input();
-    let modal_resp = egui::Modal::new(egui::Id::unique(("egui_shell_graph_modal", widget_id))).backdrop_color(tokens.scrim).show(ctx, |ui| {
-        ui.set_min_width(inner_w);
-        ui.set_max_width(inner_w);
-        ui.set_max_height(max_h);
-        super::ui_kit::apply_platform_scroll_style(ui, tokens);
+    let footer_h = if inner_w < 460.0 { 68.0 } else { 42.0 };
+    let body_h = (max_h - 46.0 - footer_h).max(110.0);
 
-        ui.horizontal_wrapped(|ui| {
-            ui.set_max_width(inner_w);
-            ui.label(egui::RichText::new(title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
-        });
-        ui.add_space(4.0);
+    let mut spec = ModalShellSpec::new(egui::Id::unique(("egui_shell_graph_modal", widget_id)), widget_id, title);
+    spec.scroll_id_salt = Some(egui::Id::unique(("graph_modal.scroll", widget_id)));
+    spec.min_size = Vec2::new(inner_w, 0.0);
+    spec.max_size = Vec2::new(inner_w, max_h);
+    spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: (inner_w - body_w).max(0.0), always_visible: true };
+    spec.scroll_max_height = Some(body_h);
 
-        let mut gctx = GraphModalCtx { app, tokens, locale, meta, intents, body_w };
-        let footer_h = if inner_w < 460.0 { 68.0 } else { 42.0 };
-        let body_h = (max_h - 46.0 - footer_h).max(110.0);
+    let mut shared = (state, intents);
+    let out = show_modal_shell(
+        ctx,
+        tokens,
+        meta,
+        spec,
+        &mut shared,
+        |_, _, _| {},
+        |ui, _w, _h, meta, (state, intents)| {
+            let mut gctx = GraphModalCtx { app, tokens, locale, meta, intents, body_w };
+            render_dialog_scroll_body(ui, state, &mut gctx);
+        },
+        |ui, meta, (state, intents)| {
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(4.0);
+            let mut gctx = GraphModalCtx { app, tokens, locale, meta, intents, body_w };
+            render_dialog_footer(ui, state, &mut gctx);
+        },
+    );
 
-        egui::ScrollArea::vertical()
-            .id_salt(("graph_modal.scroll", widget_id))
-            .max_height(body_h)
-            .auto_shrink([false, true])
-            .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
-            .show(ui, |ui| {
-                ui.set_width(body_w);
-                ui.set_max_width(body_w);
-                render_dialog_scroll_body(ui, state, &mut gctx);
-            });
-
-        ui.add_space(6.0);
-        ui.separator();
-        ui.add_space(4.0);
-        render_dialog_footer(ui, state, &mut gctx);
-    });
-
-    modal_resp.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Dialog, true, title));
-    let capture = finalize_egui_modal_response(ctx, &modal_resp, ModalCaptureSpec { widget_id, title, z_dialog: ZLayer::ModalDialog }, meta);
-    if state.page_callout_draft.is_empty() && super::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, &modal_resp, intents) {
+    let (state, intents) = shared;
+    if state.page_callout_draft.is_empty() && super::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, intents) {
         reset_graph_modal_on_close(state);
     }
     let mut gctx = GraphModalCtx { app, tokens, locale, meta, intents, body_w };
     handle_post_modal_keys(ctx, &mut gctx, state, spinner_editing_before, wants_kb_before);
-    GraphModalFrameReport {
-        modal_open: true,
-        dialog_rect_pt: capture.dialog_rect_pt,
-        outside_click_captured: capture.outside_click_captured,
-        outside_wheel_captured: capture.outside_wheel_captured,
-    }
+    out.capture
 }
 
 fn render_dialog_scroll_body(ui: &mut Ui, state: &mut GraphModalEguiState, gctx: &mut GraphModalCtx<'_>) {

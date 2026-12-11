@@ -17,7 +17,7 @@ mod unsaved_find;
 
 use curvebook_palette::CanvasPreviewFilter;
 use curvebook_render::TiffCompression;
-use egui::{Context, Rect};
+use egui::Context;
 
 use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
@@ -25,6 +25,7 @@ use crate::menus::shortcuts::ShortcutRegistry;
 use crate::theme::UiThemeMode;
 use crate::workspace_nav::NavigatorNestingMode;
 
+use super::inspect_bridge::ModalCaptureReport;
 use super::unit_spinners::{ScrubUnitFieldState, ScrubUnitKind};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens};
 
@@ -335,15 +336,6 @@ impl AppModalsEguiState {
     }
 }
 
-/// Frame geometry and modal capture report emitted by `app_modals`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct AppModalFrameReport {
-    pub modal_open: bool,
-    pub dialog_rect_pt: Option<Rect>,
-    pub outside_click_captured: bool,
-    pub outside_wheel_captured: bool,
-}
-
 /// Render whichever application-level modal (`UnsavedChanges`, `Preferences`,
 /// `FindAndReplace`, `ExportFigure`, `Print`, or `About`) is currently active.
 pub fn render_app_modal(
@@ -354,7 +346,7 @@ pub fn render_app_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     match UiApp::active_app_modal_kind(state, host_unsaved_close) {
         Some(crate::ActiveModalKind::WriteConflict) => {
             if let Some(prompt) = state.write_conflict_prompt.as_ref() {
@@ -401,7 +393,7 @@ pub fn render_app_modal(
         }
         ActiveDialog::PzfxExportConfirm { preflight } => render_data_only_export_confirm_modal(ctx, app, preflight, false, tokens, meta, intents),
         ActiveDialog::ArchiveExportConfirm { preflight } => render_data_only_export_confirm_modal(ctx, app, preflight, true, tokens, meta, intents),
-        _ => AppModalFrameReport::default(),
+        _ => ModalCaptureReport::default(),
     }
 }
 

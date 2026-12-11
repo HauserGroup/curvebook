@@ -9,17 +9,17 @@ mod wizard_stages;
 use std::borrow::Cow;
 
 use curvebook_math::SafeClamp;
-use egui::{Align, Context, Key, Layout, Modifiers, Rect, RichText, Ui};
+use egui::{Align, Context, Key, Layout, Modifiers, RichText, Ui, Vec2};
 
 use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
 use crate::grid_view::{ImportReshapeMode, ImportWizardStage};
 use crate::i18n::tr;
 use crate::import_state::{ImportState, canonical_encoding_id, encoding_display_label};
-use crate::inspect::ZLayer;
 
 use super::form_ctx::FormCtx;
-use super::inspect_bridge::{ModalCaptureSpec, finalize_egui_modal_response};
+use super::inspect_bridge::ModalCaptureReport;
+use super::ui_kit::{ModalShellSpec, show_modal_shell};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
 
 pub(crate) use plate_reshape::default_plate_roles;
@@ -229,15 +229,6 @@ pub struct ImportWizardEguiState {
     pub pending_commit: Option<PendingImportWizardCommit>,
 }
 
-/// Frame geometry and modal capture report emitted by `render_import_or_convert_modal`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ImportWizardFrameReport {
-    pub modal_open: bool,
-    pub dialog_rect_pt: Option<Rect>,
-    pub outside_click_captured: bool,
-    pub outside_wheel_captured: bool,
-}
-
 pub(super) struct ImportModalCtx<'a> {
     pub(super) app: &'a UiApp,
     pub(super) state: &'a mut ImportWizardEguiState,
@@ -263,7 +254,7 @@ pub fn render_import_or_convert_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> ImportWizardFrameReport {
+) -> ModalCaptureReport {
     let is_wizard = app.grid.import.open;
     let is_reshape = matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ImportReshape);
     let is_convert = matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ConvertArchetype { .. });
@@ -275,7 +266,7 @@ pub fn render_import_or_convert_modal(
         state.unstack_error = None;
         state.parse_error = None;
         state.pending_commit = None;
-        return ImportWizardFrameReport::default();
+        return ModalCaptureReport::default();
     }
     if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
         if is_wizard {
@@ -285,7 +276,7 @@ pub fn render_import_or_convert_modal(
         }
     }
 
-    let (wiz, mut wiz_dirty) = if !is_wizard {
+    let (wiz, wiz_dirty) = if !is_wizard {
         (Cow::Borrowed(&app.grid.import), false)
     } else if !state.initialized_for_open {
         let (w, d) = sync_drafts_from_app(app, state);
@@ -310,63 +301,63 @@ pub fn render_import_or_convert_modal(
     let dlg_h = (vp.height() - 24.0).clamp_or_lo(240.0, max_h);
 
     let wants_kb_before = ctx.egui_wants_keyboard_input();
-    let modal_resp = egui::Modal::new(egui::Id::unique(("egui_shell_import_modal", widget_id))).backdrop_color(tokens.scrim).show(ctx, |ui| {
-        super::ui_kit::apply_platform_scroll_style(ui, tokens);
-        let inner_w = (dlg_w - 24.0).max(280.0);
-        ui.set_width(inner_w);
-        ui.set_min_width(inner_w);
-        ui.set_max_width(inner_w);
-        ui.set_max_height(dlg_h);
+    let inner_w = (dlg_w - 24.0).max(280.0);
+    let mut spec = ModalShellSpec::new(egui::Id::unique(("egui_shell_import_modal", widget_id)), widget_id, title);
+    spec.min_size = Vec2::new(inner_w, 0.0);
+    spec.max_size = Vec2::new(inner_w, dlg_h);
 
-        ui.label(RichText::new(title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
-        ui.add_space(4.0);
-
-        let mut modal_cx = ImportModalCtx { app, state, wiz, wiz_dirty, tokens, meta, intents };
-        if is_convert {
-            convert_modal::render_convert_archetype_body(ui, &mut modal_cx, dlg_h - 88.0);
-        } else if is_reshape {
-            plate_reshape::render_import_reshape_body(ui, &mut modal_cx, inner_w, dlg_h - 88.0);
-        } else {
-            wizard_stages::render_five_stage_wizard_body(ui, &mut modal_cx, inner_w, dlg_h - 88.0);
-        }
-
-        ui.add_space(6.0);
-        widgets::divider(ui);
-        ui.add_space(4.0);
-        render_wizard_footer(ui, &mut modal_cx, is_wizard, is_reshape);
-        if !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
-            if is_wizard {
-                let idx = ImportWizardStep::ALL.iter().position(|s| *s == modal_cx.state.active_step).unwrap_or(0);
-                if idx + 1 < ImportWizardStep::ALL.len() {
-                    modal_cx.state.active_step = ImportWizardStep::ALL[idx + 1];
-                    modal_cx.wiz.to_mut().stage = modal_cx.state.active_step.sync_backend_stage();
-                    modal_cx.wiz_dirty = true;
-                } else if modal_cx.state.unstack_error.is_none() && modal_cx.state.parse_error.is_none() {
-                    wizard_stages::commit_wizard_import(&mut modal_cx);
-                }
+    let mut shared = (state, Some(wiz), wiz_dirty, intents);
+    let out = show_modal_shell(
+        ctx,
+        tokens,
+        meta,
+        spec,
+        &mut shared,
+        |_, _, _| {},
+        |ui, _w, _h, meta, (state, wiz_opt, wiz_dirty_ref, intents)| {
+            ui.set_width(inner_w);
+            let Some(wiz) = wiz_opt.take() else {
+                return;
+            };
+            let mut modal_cx = ImportModalCtx { app, state, wiz, wiz_dirty: *wiz_dirty_ref, tokens, meta, intents };
+            if is_convert {
+                convert_modal::render_convert_archetype_body(ui, &mut modal_cx, dlg_h - 88.0);
+            } else if is_reshape {
+                plate_reshape::render_import_reshape_body(ui, &mut modal_cx, inner_w, dlg_h - 88.0);
             } else {
-                modal_cx.intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+                wizard_stages::render_five_stage_wizard_body(ui, &mut modal_cx, inner_w, dlg_h - 88.0);
             }
-        }
-        wiz_dirty = modal_cx.wiz_dirty;
-        if wiz_dirty && is_wizard {
-            modal_cx.intents.push(UiIntent::UpdateImportWizard(Box::new(modal_cx.wiz.into_owned())));
-        }
-    });
 
-    let title_for_ak = title.to_owned();
-    modal_resp.response.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Dialog, true, title_for_ak.clone()));
+            ui.add_space(6.0);
+            widgets::divider(ui);
+            ui.add_space(4.0);
+            render_wizard_footer(ui, &mut modal_cx, is_wizard, is_reshape);
+            if !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                if is_wizard {
+                    let idx = ImportWizardStep::ALL.iter().position(|s| *s == modal_cx.state.active_step).unwrap_or(0);
+                    if idx + 1 < ImportWizardStep::ALL.len() {
+                        modal_cx.state.active_step = ImportWizardStep::ALL[idx + 1];
+                        modal_cx.wiz.to_mut().stage = modal_cx.state.active_step.sync_backend_stage();
+                        modal_cx.wiz_dirty = true;
+                    } else if modal_cx.state.unstack_error.is_none() && modal_cx.state.parse_error.is_none() {
+                        wizard_stages::commit_wizard_import(&mut modal_cx);
+                    }
+                } else {
+                    modal_cx.intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+                }
+            }
+            *wiz_dirty_ref = modal_cx.wiz_dirty;
+            if *wiz_dirty_ref && is_wizard {
+                modal_cx.intents.push(UiIntent::UpdateImportWizard(Box::new(modal_cx.wiz.into_owned())));
+            }
+        },
+        |_, _, _| {},
+    );
 
-    let capture = finalize_egui_modal_response(ctx, &modal_resp, ModalCaptureSpec { widget_id, title, z_dialog: ZLayer::ModalDialog }, meta);
     if !is_wizard {
-        let _ = super::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, &modal_resp, intents);
+        let _ = super::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, shared.3);
     }
-    ImportWizardFrameReport {
-        modal_open: true,
-        dialog_rect_pt: capture.dialog_rect_pt,
-        outside_click_captured: capture.outside_click_captured,
-        outside_wheel_captured: capture.outside_wheel_captured,
-    }
+    out.capture
 }
 
 fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (ImportState, bool) {

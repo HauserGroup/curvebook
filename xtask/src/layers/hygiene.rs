@@ -36,8 +36,9 @@ pub(super) fn check_source_hygiene_cached(root: &Path, cache: &mut WorkspaceRsCa
         let in_ui_path = rel.starts_with("crates/ui-egui/src/");
         let exempt_by_path = rel.starts_with("crates/platform/src/")
             || rel.starts_with("xtask/")
+            || rel.starts_with("tools/")
             || rel.starts_with("tests/")
-            || matches!(rel.split('/').collect::<Vec<_>>().as_slice(), ["crates" | "apps", _, "tests", ..]);
+            || matches!(rel.split('/').collect::<Vec<_>>().as_slice(), ["crates" | "apps" | "tools", _, "tests", ..]);
         if exempt_by_path && !in_ui_path {
             continue;
         }

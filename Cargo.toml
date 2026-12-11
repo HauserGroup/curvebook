@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/*", "xtask"]
+members = ["crates/*", "apps/*", "tools/*", "xtask"]
 exclude = ["fuzz"]
 default-members = ["crates/*", "apps/curvebook", "apps/curvebook-cli", "xtask"]
 

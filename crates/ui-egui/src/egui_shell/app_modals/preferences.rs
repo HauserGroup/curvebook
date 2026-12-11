@@ -14,11 +14,12 @@ use crate::theme::UiThemeMode;
 use crate::workspace_nav::NavigatorNestingMode;
 
 use super::super::form_ctx::FormCtx;
+use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, SettingsRowSpec, settings_card, settings_row, settings_row_divider, show_scrolled_modal};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer, report_from_capture};
-use super::{AppModalFrameReport, AppModalsEguiState, PreferencesCategory};
+use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
+use super::{AppModalsEguiState, PreferencesCategory};
 
 #[derive(Clone, Copy)]
 struct PrefsTabCtx<'a> {
@@ -48,7 +49,7 @@ pub(super) fn render_preferences_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     if state.preferences.staged_shortcuts.is_none() {
         state.preferences.staged_shortcuts = Some(app.shortcuts.clone());
     }
@@ -186,7 +187,7 @@ pub(super) fn render_preferences_modal(
         intents.push(UiIntent::ClosePreferences { save: true });
     }
 
-    report_from_capture(capture)
+    capture
 }
 
 fn render_prefs_general(

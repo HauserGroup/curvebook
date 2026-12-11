@@ -4,9 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use curvebook_platform::write_atomic;
-
-use crate::scan_util::normalize_newlines;
+use crate::scan_util::sync_generated_file;
 
 const USAGE: &str = "usage: cargo xtask schemas [--check]";
 
@@ -37,40 +35,23 @@ pub fn run(root: &Path, check: bool) -> Result<(), String> {
         serde_json::from_slice(&raw).map_err(|e| format!("parse gen_schemas JSON output: {e}"))?
     };
     let dir = root.join("docs/schemas");
-
-    if check {
-        return check_schemas(&dir, &schemas);
+    if !check {
+        fs::create_dir_all(&dir).map_err(|e| format!("create_dir_all {}: {e}", dir.display()))?;
     }
-
-    fs::create_dir_all(&dir).map_err(|e| format!("create_dir_all {}: {e}", dir.display()))?;
     let mut expected_names = BTreeSet::new();
     for (name, schema) in &schemas {
         let file_name = schema_file_name(name);
         let path = dir.join(&file_name);
         let rendered = render_schema_json(schema)?;
-        write_atomic(&path, rendered.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
+        sync_generated_file(&path, &rendered, check, "schemas")?;
         expected_names.insert(file_name);
     }
     check_no_unexpected_schema_files(&dir, &expected_names)?;
-    println!("schemas: regenerated {} file(s) in {}", schemas.len(), dir.display());
-    Ok(())
-}
-
-fn check_schemas(dir: &Path, schemas: &BTreeMap<String, serde_json::Value>) -> Result<(), String> {
-    let mut expected_names = BTreeSet::new();
-    for (name, schema) in schemas {
-        let file_name = schema_file_name(name);
-        let path = dir.join(&file_name);
-        expected_names.insert(file_name);
-        let existing =
-            fs::read_to_string(&path).map_err(|e| format!("schemas: `{}` could not be read ({e}); run `cargo xtask schemas`", path.display()))?;
-        let rendered = render_schema_json(schema)?;
-        if normalize_newlines(&existing) != normalize_newlines(&rendered) {
-            return Err(format!("schemas: `{}` is out of sync with curvebook_format::schemas; run `cargo xtask schemas`", path.display()));
-        }
+    if check {
+        println!("schemas: {} file(s) in {} match curvebook_format::schemas", schemas.len(), dir.display());
+    } else {
+        println!("schemas: regenerated {} file(s) in {}", schemas.len(), dir.display());
     }
-    check_no_unexpected_schema_files(dir, &expected_names)?;
-    println!("schemas: {} file(s) in {} match curvebook_format::schemas", schemas.len(), dir.display());
     Ok(())
 }
 

@@ -17,8 +17,6 @@ mod design_tokens;
 #[cfg(feature = "docs-site")]
 mod docs_site;
 mod ico;
-#[cfg(feature = "interop-corpus")]
-pub mod interop_corpus;
 mod layers;
 mod licenses;
 mod msix;
@@ -26,18 +24,18 @@ mod pages_site;
 mod pending;
 mod release_scan;
 mod rust_lex;
-mod scan_util;
+pub mod scan_util;
 mod schemas;
 mod screenshots;
 mod secrets;
 mod stats;
 mod status;
 mod telemetry;
-mod text_decode;
+pub mod text_decode;
 mod ui_commands;
 mod version;
 mod workflows;
-mod zip_read;
+pub mod zip_read;
 
 use std::ffi::{OsStr, OsString};
 #[cfg(not(feature = "docs-site"))]
@@ -77,8 +75,6 @@ commands:
   pages-stage [--manual-dir <dir>] (<dir> | --list | --check)
                         copy only the published Pages site files into <dir> (or list / verify them)
   corpus [--fetch]      run offline corpus & NIST StRD suites (optionally fetch corpus/nist-strd)
-  interop-corpus [--strict] [--observe] [--corpus <dir>] [--ledger-dir <dir>] [--structural-only]
-                        verify & observe external .pzfx/.prism interop corpus (aggregate stats only; requires `--features interop-corpus`)
   coverage [-p <crate>] write a local cargo-llvm-cov lcov + HTML report (diagnostic; no threshold)
   bundle                build release binaries and assemble dist/CurveBook.app
   msix --arch <arch> --package-version <A.B.C.0>  package Windows binaries for Microsoft Store
@@ -136,7 +132,6 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         "docs-site" => cmd_docs_site(&root, rest),
         "pages-stage" => pages_site::run(&root, rest),
         "corpus" => corpus::run(&root, rest),
-        "interop-corpus" => cmd_interop_corpus(&root, rest),
         "coverage" => coverage::run(&root, rest),
         "bundle" => run_no_args("bundle", rest, || bundle::run(&root)),
         "msix" => msix::run(&root, rest),
@@ -183,18 +178,6 @@ fn cmd_docs_site(root: &Path, rest: &[String]) -> Result<(), String> {
 #[cfg(not(feature = "docs-site"))]
 fn cmd_docs_site(_root: &Path, _rest: &[String]) -> Result<(), String> {
     Err(String::from("`docs-site` requires `--features docs-site` (for example `cargo run -p xtask --features docs-site -- docs-site`)"))
-}
-
-#[cfg(feature = "interop-corpus")]
-fn cmd_interop_corpus(root: &Path, rest: &[String]) -> Result<(), String> {
-    interop_corpus::run(root, rest)
-}
-
-#[cfg(not(feature = "interop-corpus"))]
-fn cmd_interop_corpus(_root: &Path, _rest: &[String]) -> Result<(), String> {
-    Err(String::from(
-        "`interop-corpus` requires `--features interop-corpus` (for example `cargo run -p xtask --features interop-corpus -- interop-corpus`)",
-    ))
 }
 
 pub(crate) fn resolve_target_dir_from_env(root: &Path) -> PathBuf {
@@ -451,7 +434,7 @@ fn has_cargo_nextest() -> bool {
     cargo_command().args(["nextest", "--version"]).output().is_ok_and(|o| o.status.success())
 }
 
-pub(crate) fn dev_tool_command(program: &str) -> curvebook_platform::process::ProcessCommand {
+pub fn dev_tool_command(program: &str) -> curvebook_platform::process::ProcessCommand {
     const FORWARD_ENV_KEYS: &str = "PATH PATHEXT CARGO CARGO_HOME CARGO_TARGET_DIR CARGO_NET_OFFLINE RUSTUP_HOME RUSTUP_TOOLCHAIN RUSTC RUSTC_WRAPPER RUSTFMT RUSTFLAGS RUSTDOCFLAGS LLVM_COV LLVM_PROFDATA CC CXX AR SDKROOT DEVELOPER_DIR MACOSX_DEPLOYMENT_TARGET CI GITHUB_ACTIONS HTTPS_PROXY HTTP_PROXY NO_PROXY SSL_CERT_FILE SSL_CERT_DIR";
     let mut cmd = curvebook_platform::process::ProcessCommand::new(program);
     for key in FORWARD_ENV_KEYS.split_ascii_whitespace() {
