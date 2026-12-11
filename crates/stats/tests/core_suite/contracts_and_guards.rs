@@ -983,11 +983,11 @@ fn opt_in_significance_gating_and_non_dichotomous_checklist_prose() {
     let p_schoen = scalar(&cox_95, "Global Schoenfeld P");
     assert!(p_schoen.is_finite() && p_schoen > 0.01 && p_schoen < 0.05, "expected Schoenfeld P in (0.01, 0.05), got {p_schoen}");
     let cox_99 = run_kind_conf(&cox_sh, cox_kind, 99.0).unwrap();
-    let ph_pass = cox_99.checklist.iter().find(|c| c.assumption.contains("Schoenfeld")).unwrap();
+    let ph_info = cox_99.checklist.iter().find(|c| c.assumption.contains("Schoenfeld")).unwrap();
     let ph_warn = cox_95.checklist.iter().find(|c| c.assumption.contains("Schoenfeld")).unwrap();
-    assert_eq!(ph_pass.status, ChecklistStatus::Pass);
-    assert!(ph_pass.explanation.contains("weak evidence against proportional hazards"));
-    assert!(!ph_pass.explanation.contains("satisfied"));
+    assert_eq!(ph_info.status, ChecklistStatus::Info);
+    assert!(ph_info.explanation.starts_with("No violation detected by the global Schoenfeld test"));
+    assert!(!ph_info.explanation.contains("satisfied"));
     assert_eq!(ph_warn.status, ChecklistStatus::Warn);
     assert!(ph_warn.explanation.contains("time-varying hazard ratios"));
     assert!(!ph_warn.explanation.contains("P < 0.05"));

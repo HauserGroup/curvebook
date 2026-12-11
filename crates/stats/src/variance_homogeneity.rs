@@ -166,12 +166,12 @@ pub fn run_levene_analysis(sheet: &DataSheet, spec: &AnalysisSpec, lt: &LeveneTe
 
     res.checklist.push(checklist_item(
         "Homogeneity of variances",
-        if reject { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
+        if reject { ChecklistStatus::Warn } else { ChecklistStatus::Info },
         Some(format!("F({}, {}) = {:.4}, P = {:.4}", out.test.df_between, out.test.df_within, out.test.f_statistic, out.test.p_value)),
         if reject {
-            "The group variances differ at the chosen alpha; prefer methods that do not assume equal variances (for example Welch or Brown-Forsythe ANOVA)."
+            "The variance test indicates differences in group spread at the chosen alpha."
         } else {
-            "No evidence that the group variances differ at the chosen alpha. A non-significant result does not prove the variances are equal."
+            "No violation detected by the variance test at the chosen alpha. Small samples can give this check low power."
         },
     ));
     let min_n = out.groups.iter().map(|g| g.n).min().unwrap_or(0);
