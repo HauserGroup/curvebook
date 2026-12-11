@@ -41,3 +41,10 @@ threads-required = "num-test-threads"
 [[profile.ci.overrides]]
 filter = '(package(=curvebook-engine) & (test(/(^|::)s07_05_doc_constructors_and_create_data_reject_oversized_cell_products_without_oom$/) | test(/(^|::)fa_sec11_03_extract_result_tab_enforces_max_project_cells$/) | test(/(^|::)fa_sec12_02_project_cell_budget_enforced_across_import_replace_and_generators$/) | test(/(^|::)g12_undo_cell_budget_evicts_oldest_and_keeps_oversized_newest$/))) | (package(=curvebook-doc) & test(/(^|::)fa_sec02_04_project_and_image_asset_deserialize_enforce_budgets$/)) | (package(=curvebook-format) & (test(/(^|::)issue_80_project_at_import_limit_saves_and_reopens_and_over_limit_refused_up_front$/) | test(/multi_entry_cumulative_project_cell_budget_enforcement$/)))'
 threads-required = "num-test-threads"
+
+# Single source of truth for release-mode performance budget gates shared by
+# ci.yml (release-performance), release-perf.yml (perf-label PR trigger), and release.yml.
+[profile.release-perf]
+inherits = "ci"
+test-threads = 1
+default-filter = '(package(=curvebook-fit) & binary(=perf_96_and_fit_parity)) | (package(=curvebook-tools) & binary(=spike_s1_grid_perf)) | (package(=curvebook-cli) & binary(=pdf17_and_perf_gate) & test(=perf_gate_passes_100k_mv_and_96_curve_budgets)) | (package(=curvebook-ui-egui) & kind(=lib) & test(/one_million_row_/)) | (package(=curvebook-ui-egui) & binary(=r10_perf_suite) & (test(/^grid_perf_s1::spike_s1/) | test(=perf_gates::r10_22_b1_cold_startup_under_3s_budget) | test(=perf_gates::r10_22_b2_mv_categorical_summary_10k_rows_20plus_levels_latency) | test(=perf_gates::r10_22_one_million_cell_virtualized_grid_frame_budget) | test(=perf_gates::quick_stats_50k_cells_perf_budget)))'

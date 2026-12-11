@@ -21,10 +21,14 @@ base commit), executes the full build, all 6 stages (`lint`, `doctests`,
 consuming `build` artifacts), and emits concise stage and
 release-benchmark summaries to `$GITHUB_STEP_SUMMARY`. `release-performance`
 runs on every non-docs `push` to `main` and `workflow_dispatch`, and on pull
-requests labeled `perf` or touching performance/manifest/CI files (`Cargo.toml`,
-`Cargo.lock`, `rust-toolchain.toml`, `.github/workflows/ci.yml`,
-`.github/actions/ci-setup/`, or `*perf*` paths); debug `CI / performance` still
-runs on every non-docs pull request using the archived test binaries.
+requests already carrying the `perf` label or touching performance/manifest/CI files (`Cargo.toml`,
+`Cargo.lock`, `rust-toolchain.toml`, `.config/nextest.toml`, `.github/workflows/ci.yml`,
+`.github/actions/ci-setup/`, `.github/actions/run-release-perf/`, or `*perf*` paths), using the
+shared `[profile.release-perf]` profile in `.config/nextest.toml`. Adding the `perf` label to an
+open pull request triggers `.github/workflows/release-perf.yml` directly instead of subscribing
+`ci.yml` to `labeled`/`unlabeled`, so unrelated label toggles (`bug`, `renders`, `docs`) never
+cancel a running CI pipeline; debug `CI / performance` still runs on every non-docs pull request
+using the archived test binaries.
 
 | Stage | Checks |
 |---|---|
@@ -50,11 +54,11 @@ when that job ends, using a `shared-key` in `.github/actions/ci-setup/action.yml
 so compiling stages (`lint`, `doctests`, `features`, `policy`), `docs-policy`, `pages`,
 and `search` restore the same `Swatinem/rust-cache` entry instead of
 cold-compiling dependencies per job name. Archive-consuming `checks` jobs
-(`tests (1/4..4/4)`, `performance`) pass `restore-cache: 'false'` so
-they do not concurrently download the multi-GB `ci-build` cache after `build`
+(`tests (1/4..4/4)` using `count:1/4..4/4` round-robin sharding, and `performance`) pass `restore-cache: 'false'` and `install-linker: 'false'` so
+they do not concurrently download the multi-GB `ci-build` cache or install `clang`/`lld` after `build`
 finishes, and every `ci-setup` / `actions/cache/*` step sets a per-step
 `timeout-minutes` ceiling (`10` / `5`) so transient cache-service TCP stalls
-fail fast instead of hitting the 40-minute job limit. The setup action also installs `clang` and `lld` on Linux for faster
+fail fast instead of hitting the 40-minute job limit. Shared composite actions under `.github/actions/` (`rust-toolchain` reading `rust-toolchain.toml`, `apt-install`, `setup-wix`, and `run-release-perf`) eliminate duplicated setup and toolchain pins across workflows, and `cargo xtask workflows` rejects hardcoded Rust toolchain versions. Heavy packaging workflows (`flatpak.yml`, `windows-store.yml`, `freebsd`, `windows-arm64`) exclude `Cargo.lock`-only and Dependabot PRs from 40+ minute packaging builds while keeping fast metadata/license checks and manual `workflow_dispatch` runs intact. The setup action also installs `clang` and `lld` on Linux for faster
 linking. Later test failures therefore do not discard the completed build cache.
 Only the build job writes that shared debug cache (`ci-build`, on `main` pushes), and the
 parallel `release-performance` job reads and (on `main`) writes a separate
@@ -171,6 +175,7 @@ Three non-blocking weekly (`schedule`, Sundays) and `workflow_dispatch` workflow
 - [`.github/workflows/fuzz.yml`](../.github/workflows/fuzz.yml) runs `cargo-fuzz` (libFuzzer on nightly) against the standalone `fuzz/` crate (excluded from the root workspace in `Cargo.toml`) for `open_archive`, `import_pzfx`, `import_foreign_archive` (`.prism` files via `FormatRegistry`), `import_xlsx`, `import_csv`, `parse_xml`, and `fit_dsl`, caching only minimized per-target corpora and failing with uploaded crash artifacts if any target panics, hangs (`-timeout=5`), or exceeds `-rss_limit_mb=2048`.
 - [`.github/workflows/coverage.yml`](../.github/workflows/coverage.yml) runs `cargo-llvm-cov` on the core headless crates (`math`, `stats`, `fit`, `transform`, `format`, `doc`, `engine`), publishing an informational crate summary to `$GITHUB_STEP_SUMMARY` and an HTML report artifact (14-day retention) with no percentage gate.
 - [`.github/workflows/mutants.yml`](../.github/workflows/mutants.yml) runs diff-scoped `cargo-mutants` (`--in-diff`) over the last 7 days of changes in `crates/{math,stats,fit,transform}/src`, publishing an informational caught/missed/timeout summary and artifact (14-day retention).
+- [`.github/workflows/cross-os-check.yml`](../.github/workflows/cross-os-check.yml) runs nightly (`schedule`, 03:30 UTC) and on `workflow_dispatch` on `macos-latest` and `windows-latest` (`cargo check --locked --workspace --all-targets` plus `cargo test --locked -p curvebook-platform --lib`, without writing build caches) so platform-specific `#[cfg(...)]` regressions are caught before release tags.
 
 ## Local verification policy
 
