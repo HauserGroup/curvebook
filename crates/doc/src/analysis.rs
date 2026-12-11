@@ -183,6 +183,7 @@ impl AnalysisKind {
                 TwoGroupMethod::PairedSignTest => String::from("Sign test"),
                 TwoGroupMethod::OneSampleRatioT { .. } => String::from("One-sample ratio t test"),
                 TwoGroupMethod::LognormalWelchT => String::from("Lognormal Welch's t test"),
+                TwoGroupMethod::ShiftFunction => String::from("Shift function (Doksum)"),
             },
             Self::BlandAltman(_) => String::from("Bland-Altman method comparison"),
             Self::MultipleRowTTests(s) => match (s.nonparametric, s.paired, s.lognormal_mode) {

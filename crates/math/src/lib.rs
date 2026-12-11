@@ -55,7 +55,9 @@ pub use linalg::{
 };
 pub use normality::{NormalityResult, anderson_darling, average_ranks, dagostino_pearson, shapiro_wilk};
 pub use pvalue::{ConfidenceLevel, PValueFormat};
-pub use quantile::{quantile_type6_sorted, quantile_type7_sorted, sorted_finite};
+pub use quantile::{
+    harrell_davis_dot_sorted, harrell_davis_weights, quantile_harrell_davis_sorted, quantile_type6_sorted, quantile_type7_sorted, sorted_finite,
+};
 pub use rng::DeterministicRng;
 pub use rout::{RoutCoreResult, compute_rsdr, rout_detect_outliers_core};
 pub use special::with_math_work_budget;

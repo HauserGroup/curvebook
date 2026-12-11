@@ -576,6 +576,7 @@ pub const ALL_ANALYSIS_DESCRIPTORS: [AnalysisKindDescriptor; AnalysisKindId::COU
             "significant_digits",
             "save_as_default",
             "bootstrap_ci",
+            "quantile_estimator",
         ],
         supports_multiplicity: false,
         supports_info_hooks: false,
@@ -647,6 +648,8 @@ pub const ALL_ANALYSIS_DESCRIPTORS: [AnalysisKindDescriptor; AnalysisKindId::COU
             "one_sample_wilcoxon",
             "one_sample_ratio_t",
             "lognormal_welch_t",
+            "shift_function",
+            "doksum_shift_function",
         ],
         accepts_equation_id_shorthand: false,
         canonical_param_keys: &[

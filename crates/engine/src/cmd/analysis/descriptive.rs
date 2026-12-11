@@ -71,8 +71,10 @@ pub(crate) struct AnalysisStatsExtrasSchema {
     normality_only: Option<bool>,
     /// Emit normal and lognormal Q-Q coordinate tabs.
     emit_qq_tabs: Option<bool>,
-    /// Per-metric visibility toggles for Descriptive Statistics (`min_max_range`, `quartiles`, `mean_sd_sem`, `ci_of_mean`, `ci_of_sd`, `ci_of_median`, `cv_percent`, `geometric_mean`, `harmonic_mean`, `quadratic_mean`, `skewness_kurtosis`, `sum`).
+    /// Per-metric visibility toggles for Descriptive Statistics (`min_max_range`, `quartiles`, `mean_sd_sem`, `ci_of_mean`, `ci_of_sd`, `ci_of_median`, `cv_percent`, `geometric_mean`, `harmonic_mean`, `quadratic_mean`, `skewness_kurtosis`, `sum`, `robust_spread`).
     visible_metrics: Option<Value>,
+    /// Sample quantile estimator for Descriptive Statistics (`hyndman_fan_type6` default or `harrell_davis`).
+    quantile_estimator: Option<String>,
     /// Displayed significant-digit precision (1..=15) for Descriptive Statistics tables.
     #[schemars(range(min = 1, max = 15))]
     significant_digits: Option<u8>,
@@ -119,7 +121,7 @@ pub(crate) struct AnalysisStatsExtrasSchema {
 pub(crate) struct StatsRunSchema {
     #[serde(flatten)]
     base: AnalysisBaseSchema,
-    /// Statistical test shorthand (e.g. `unpaired_t`, `welch_t`, `paired_t`, `ratio_paired_t`, `one_sample_ratio_t`, `lognormal_t`, `lognormal_welch_t`, `mann_whitney`, `wilcoxon`, `one_sample_t`, `one_way_anova`, `welch_anova`, `rm_one_way_anova`, `lognormal_one_way_anova`, `lognormal_welch_anova`, `lognormal_rm_anova`, `kruskal_wallis`, `friedman`, `ancova`, `two_way_anova`, `three_way_anova`, `nested_t`, `nested_anova`, `descriptive`, `normality`, `frequency_distribution`, `rout`, `grubbs`, `levene`, `multiple_row_t_tests`, `contingency`, `fisher_exact`, `barnard_exact`, `cmh`, `kaplan_meier`, `cox_ph`, `competing_risks`, `roc`, `bland_altman`, `passing_bablok`, `pvalue_stack`, `power`, `monte_carlo`, `pca`, `correlation`, `kendall`, `clustering`, `manova`) or typed AnalysisKind object.
+    /// Statistical test shorthand (e.g. `unpaired_t`, `welch_t`, `paired_t`, `ratio_paired_t`, `one_sample_ratio_t`, `lognormal_t`, `lognormal_welch_t`, `mann_whitney`, `wilcoxon`, `shift_function`, `one_sample_t`, `one_way_anova`, `welch_anova`, `rm_one_way_anova`, `lognormal_one_way_anova`, `lognormal_welch_anova`, `lognormal_rm_anova`, `kruskal_wallis`, `friedman`, `ancova`, `two_way_anova`, `three_way_anova`, `nested_t`, `nested_anova`, `descriptive`, `normality`, `frequency_distribution`, `rout`, `grubbs`, `levene`, `multiple_row_t_tests`, `contingency`, `fisher_exact`, `barnard_exact`, `cmh`, `kaplan_meier`, `cox_ph`, `competing_risks`, `roc`, `bland_altman`, `passing_bablok`, `pvalue_stack`, `power`, `monte_carlo`, `pca`, `correlation`, `kendall`, `clustering`, `manova`) or typed AnalysisKind object.
     #[serde(default)]
     #[schemars(schema_with = "analysis_kind_schema")]
     kind: Option<Value>,
@@ -667,6 +669,7 @@ pub(super) fn resolve_descriptive_shorthand(name: &str) -> Option<AnalysisKind> 
 pub(super) fn apply_descriptive_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<(), EngineError> {
     match kind {
         AnalysisKind::DescriptiveStats(spec) => {
+            apply_enum_field(norm, "quantile_estimator", &mut spec.quantile_estimator, "DescriptiveStats `quantile_estimator`")?;
             if let Some(boot) = spec.bootstrap_ci {
                 validate_bootstrap_ci_spec(boot)?;
             }

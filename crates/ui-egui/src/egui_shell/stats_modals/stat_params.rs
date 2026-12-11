@@ -263,7 +263,7 @@ fn resolve_two_group_banner(t: &curvebook_doc::TwoGroupSpec, alpha: f64, is_pre_
             curvebook_doc::analysis::AlternativeHypothesis::Greater => "one-sided Greater (median > hypothetical)",
             curvebook_doc::analysis::AlternativeHypothesis::Less => "one-sided Less (median < hypothetical)",
         },
-        TwoGroupMethod::KolmogorovSmirnov => "two-sided",
+        TwoGroupMethod::KolmogorovSmirnov | TwoGroupMethod::ShiftFunction => "two-sided",
         TwoGroupMethod::UnpairedT
         | TwoGroupMethod::WelchT
         | TwoGroupMethod::PairedT
@@ -299,6 +299,7 @@ fn resolve_two_group_banner(t: &curvebook_doc::TwoGroupSpec, alpha: f64, is_pre_
         TwoGroupMethod::PairedSignTest => "Paired binomial sign test",
         TwoGroupMethod::OneSampleRatioT { .. } => "One-sample ratio t-test",
         TwoGroupMethod::LognormalWelchT => "Lognormal Welch t-test",
+        TwoGroupMethod::ShiftFunction => "Doksum shift function (deciles)",
     };
     let tost_suffix = if t.equivalence.is_some() && curvebook_stats::two_group::two_group_method_supports_tost(t.method) { " + TOST" } else { "" };
     let boot = match t.bootstrap_ci {

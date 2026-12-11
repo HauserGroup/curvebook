@@ -69,6 +69,7 @@ use super::parametric::{
     two_group_method_supports_bootstrap_ci, two_group_method_supports_tost, unpaired_t_test, unpaired_t_test_from_summary_with_alternative,
     unpaired_t_test_with_alternative, welch_t_test, welch_t_test_from_summary_with_alternative, welch_t_test_with_alternative,
 };
+use super::shift_function::{ShiftFunctionResult, doksum_shift_function};
 use crate::CancellableStatsError;
 use crate::bootstrap::{bootstrap_two_group_paired_with_distributions, bootstrap_two_group_unpaired_with_distributions, validate_bootstrap_spec};
 use crate::column::{
@@ -555,6 +556,11 @@ fn run_two_group_analysis_inner(
                 populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
                 append_unpaired_normality_checklist(&mut res.checklist, &lvl_a.values, &lvl_b.values, true, conf.alpha());
             }
+            TwoGroupMethod::ShiftFunction => {
+                let boot_spec = tg.bootstrap_ci.unwrap_or_default();
+                let out = doksum_shift_function(&lvl_a.values, &lvl_b.values, conf, boot_spec)?;
+                populate_shift_function_sheet(&mut res, pair, &out, conf);
+            }
             TwoGroupMethod::PairedT
             | TwoGroupMethod::RatioPairedT
             | TwoGroupMethod::WilcoxonSignedRank
@@ -566,7 +572,9 @@ fn run_two_group_analysis_inner(
         res.observation_accounting = Some(accounting);
         append_listwise_filtered_checklist_and_footnote(&mut res, "Two-group comparison", skipped_missing, lvl_a.values.len() + lvl_b.values.len());
         append_ignored_text_checklist_and_footnote(&mut res, "two-group comparison", &ignored_non_numeric);
-        if let Some(boot_spec) = tg.bootstrap_ci {
+        if tg.method != TwoGroupMethod::ShiftFunction
+            && let Some(boot_spec) = tg.bootstrap_ci
+        {
             append_two_group_bootstrap_tab(&mut res, pair, &lvl_a.values, &lvl_b.values, false, is_lognormal, boot_spec, conf)?;
         }
         return Ok(res);
@@ -691,9 +699,18 @@ fn run_two_group_analysis_inner(
             res.observation_accounting = Some(unpaired_accounting());
             append_ignored_text_checklist_and_footnote(&mut res, "lognormal Welch t test", &unpaired_ignored());
         }
+        TwoGroupMethod::ShiftFunction => {
+            let boot_spec = tg.bootstrap_ci.unwrap_or_default();
+            let out = doksum_shift_function(&ca.values, &cb.values, conf, boot_spec)?;
+            populate_shift_function_sheet(&mut res, pair, &out, conf);
+            res.observation_accounting = Some(unpaired_accounting());
+            append_ignored_text_checklist_and_footnote(&mut res, "Doksum shift function", &unpaired_ignored());
+        }
         TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. } => {}
     }
-    if let Some(boot_spec) = tg.bootstrap_ci {
+    if tg.method != TwoGroupMethod::ShiftFunction
+        && let Some(boot_spec) = tg.bootstrap_ci
+    {
         if let Some((px, py)) = paired_bootstrap_data {
             append_two_group_bootstrap_tab(&mut res, pair, &px, &py, true, is_lognormal, boot_spec, conf)?;
         } else {
@@ -2726,6 +2743,72 @@ fn populate_ks_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, out: &TwoSa
         ChecklistStatus::Pass,
         Some(format!("D = {:.4}", out.d_statistic)),
         "Sensitive to differences in location, spread, and distributional shape.",
+    ));
+}
+
+fn populate_shift_function_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, out: &ShiftFunctionResult, conf: ConfidenceLevel) {
+    let GroupPairMeta { lbl_a, lbl_b, .. } = pair;
+    let pct = conf.percent();
+    let mut tab = TabBuilder::new("shift-function", "Doksum Shift Function (Deciles)", ResultTabKind::MainSummary).headers([
+        "Decile (q)",
+        &format!("{lbl_a} Quantile (HD)"),
+        &format!("{lbl_b} Quantile (HD)"),
+        &format!("Difference ({lbl_a} - {lbl_b})"),
+        "Bootstrap SE",
+        &format!("{pct}% Simultaneous CI Lower"),
+        &format!("{pct}% Simultaneous CI Upper"),
+        "Excludes Zero (Simultaneous)",
+    ]);
+
+    let mut n_excluding_zero = 0_usize;
+    for (idx, d) in out.deciles.iter().enumerate() {
+        let decile_pct = (idx + 1) * 10;
+        if d.excludes_zero {
+            n_excluding_zero += 1;
+        }
+        tab.push_row(
+            format!("{decile_pct}th percentile"),
+            [
+                num_cell(d.quantile),
+                num_cell(d.group_a_quantile),
+                num_cell(d.group_b_quantile),
+                num_cell(d.difference),
+                num_cell(d.bootstrap_se),
+                num_cell(d.ci_lower),
+                num_cell(d.ci_upper),
+                ResultCell::Boolean(d.excludes_zero),
+            ],
+        );
+        push_scalar(res, format!("ShiftD{decile_pct}"), None, d.difference);
+    }
+
+    tab.push_footnote(format!(
+        "Doksum (1974) decile shift function comparing {lbl_a} (n = {}) minus {lbl_b} (n = {}) across deciles 0.1..=0.9 using Harrell-Davis (1982) quantiles. {pct}% simultaneous confidence band calibrated via deterministic studentized sup-t bootstrap across all 9 deciles (B = {}, seed = {}, critical value c_sim = {:.4}; Wilcox 1995; Montiel Olea & Plagborg-Møller 2019).",
+        out.n_a, out.n_b, out.resamples, out.seed, out.simultaneous_critical_value
+    ));
+    res.tabs.push(tab.build());
+
+    if let Some(med) = out.deciles.get(4) {
+        push_scalar(res, "ShiftMedian", None, med.difference);
+        push_scalar(res, "ShiftMedianSimCiLower", None, med.ci_lower);
+        push_scalar(res, "ShiftMedianSimCiUpper", None, med.ci_upper);
+    }
+    push_scalar(res, "SimultaneousCriticalValue", None, out.simultaneous_critical_value);
+    push_scalar(res, "BootstrapResamples", None, f64::from(out.resamples));
+    if out.seed <= BootstrapCiSpec::MAX_SEED {
+        push_scalar(res, "BootstrapSeed", None, out.seed as f64);
+    }
+    push_scalar(res, "N_A", None, out.n_a as f64);
+    push_scalar(res, "N_B", None, out.n_b as f64);
+
+    res.checklist.push(checklist_item(
+        "Doksum decile shift function",
+        ChecklistStatus::Pass,
+        Some(format!("{n_excluding_zero} / 9 deciles exclude zero")),
+        format!(
+            "Harrell-Davis decile differences computed with {pct}% simultaneous sup-t bootstrap confidence band (B = {}, seed = {}).",
+            out.resamples, out.seed
+        ),
     ));
 }
 

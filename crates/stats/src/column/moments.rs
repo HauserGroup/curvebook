@@ -34,8 +34,9 @@
 //! - Stephens, M. A. (1986). Tests based on EDF statistics. In R. B. D'Agostino & M. A. Stephens
 //!   (Eds.), *Goodness-of-Fit Techniques*, Ch. 4, pp. 97-193. Marcel Dekker.
 
-use curvebook_doc::SummarizedPoint;
+use curvebook_doc::{QuantileEstimator, SummarizedPoint};
 use curvebook_math::dist::{chi2_isf, chi2_ppf, lilliefors_d_from_sorted, lilliefors_p_value, norm_ppf};
+use curvebook_math::quantile::quantile_harrell_davis_sorted;
 use curvebook_math::special::inc_beta::reg_beta;
 use curvebook_math::sum::{NeumaierSum, SummaryMoments, lag1_autocorrelation};
 use curvebook_math::{ConfidenceLevel, MathError, SafeClamp};
@@ -44,6 +45,8 @@ use serde::{Deserialize, Serialize};
 use crate::bootstrap::BootstrapCiResult;
 use crate::common::{quantile_type6_sorted, quartiles_hinge, sorted_finite, t_crit_two_sided, validate_finite_slice};
 use crate::error::StatsError;
+
+use super::robust_spread::{RobustSpreadSummary, robust_spread_summary_from_sorted};
 
 // ============================================================================
 // Exact Binomial Median Confidence Interval
@@ -162,6 +165,18 @@ pub struct DescriptiveSummary {
     /// Reason why `median_bootstrap_ci` could not be computed when requested (`None` when not requested or succeeded).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub median_bootstrap_ci_error: Option<String>,
+    /// Sample quantile estimator used for `q1`, `median`, `q3`, and custom percentiles (`HyndmanFanType6` or `HarrellDavis`).
+    #[serde(default)]
+    pub quantile_estimator: QuantileEstimator,
+    /// Optional deterministic nonparametric bootstrap confidence interval for `q1` (populated when `bootstrap_ci` is enabled with `HarrellDavis`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub q1_bootstrap_ci: Option<BootstrapCiResult>,
+    /// Optional deterministic nonparametric bootstrap confidence interval for `q3` (populated when `bootstrap_ci` is enabled with `HarrellDavis`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub q3_bootstrap_ci: Option<BootstrapCiResult>,
+    /// Robust measures of univariate data dispersion (unscaled MAD, consistency-scaled MAD, Rousseeuw–Croux `S_n`, and `Q_n`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub robust_spread: Option<RobustSpreadSummary>,
     /// Percent coefficient of variation `100 * sd / |mean|` (`None` when `n < 2` or `mean == 0.0`).
     pub cv_percent: Option<f64>,
     /// Geometric mean $\exp(\frac{1}{n}\sum \ln x_i)$ (`None` if any value is `<= 0.0`).
@@ -217,6 +232,20 @@ pub fn summarize_column(
     confidence: ConfidenceLevel,
     custom_upper_percentile: Option<f64>,
 ) -> Result<DescriptiveSummary, StatsError> {
+    summarize_column_with_options(label, values, excluded_count, confidence, custom_upper_percentile, QuantileEstimator::HyndmanFanType6)
+}
+
+/// Compute comprehensive descriptive statistics on raw finite observations with an explicit
+/// [`QuantileEstimator`] (`HyndmanFanType6` or `HarrellDavis`; Hyndman & Fan 1996; Harrell & Davis
+/// 1982) and robust data-spread measures (Hampel 1974; Rousseeuw & Croux 1993).
+pub fn summarize_column_with_options(
+    label: impl Into<String>,
+    values: &[f64],
+    excluded_count: usize,
+    confidence: ConfidenceLevel,
+    custom_upper_percentile: Option<f64>,
+    quantile_estimator: QuantileEstimator,
+) -> Result<DescriptiveSummary, StatsError> {
     validate_finite_slice(values)?;
     let label = label.into();
     let n = values.len();
@@ -224,10 +253,18 @@ pub fn summarize_column(
     let min = sorted[0];
     let max = sorted[n - 1];
     let range = max - min;
-    let (q1, median, q3) = quartiles_hinge(&sorted).ok_or(StatsError::EmptyInput)?;
+    let (q1, median, q3) = match quantile_estimator {
+        QuantileEstimator::HyndmanFanType6 => quartiles_hinge(&sorted).ok_or(StatsError::EmptyInput)?,
+        QuantileEstimator::HarrellDavis => (
+            quantile_harrell_davis_sorted(&sorted, 0.25)?,
+            quantile_harrell_davis_sorted(&sorted, 0.5)?,
+            quantile_harrell_davis_sorted(&sorted, 0.75)?,
+        ),
+    };
     let iqr = q3 - q1;
 
-    let (custom_lower_percentile, custom_upper_percentile) = compute_custom_percentiles(&sorted, custom_upper_percentile)?;
+    let (custom_lower_percentile, custom_upper_percentile) = compute_custom_percentiles(&sorted, custom_upper_percentile, quantile_estimator)?;
+    let robust_spread = robust_spread_summary_from_sorted(&sorted).ok();
 
     let moments = SummaryMoments::from_slice(values)?;
     let sd = moments.sample_sd().ok();
@@ -269,6 +306,10 @@ pub fn summarize_column(
         median_ci,
         median_bootstrap_ci: None,
         median_bootstrap_ci_error: None,
+        quantile_estimator,
+        q1_bootstrap_ci: None,
+        q3_bootstrap_ci: None,
+        robust_spread,
         cv_percent,
         geometric_mean,
         geometric_sd_factor,
@@ -286,7 +327,11 @@ pub fn summarize_column(
 type OptionalCiPair = (Option<(f64, f64)>, Option<(f64, f64)>);
 type OptionalMeanCi = (Option<f64>, Option<(f64, f64)>);
 
-fn compute_custom_percentiles(sorted: &[f64], custom_upper: Option<f64>) -> Result<OptionalCiPair, StatsError> {
+fn compute_custom_percentiles(
+    sorted: &[f64],
+    custom_upper: Option<f64>,
+    quantile_estimator: QuantileEstimator,
+) -> Result<OptionalCiPair, StatsError> {
     let Some(p_hi) = custom_upper else {
         return Ok((None, None));
     };
@@ -294,8 +339,14 @@ fn compute_custom_percentiles(sorted: &[f64], custom_upper: Option<f64>) -> Resu
         return Err(StatsError::InvalidParameter { name: "custom_upper_percentile", value: p_hi });
     }
     let p_lo = ((100.0 - p_hi) * 1e6).round() / 1e6;
-    let v_lo = quantile_type6_sorted(sorted, p_lo / 100.0).map(|v| (p_lo, v));
-    let v_hi = quantile_type6_sorted(sorted, p_hi / 100.0).map(|v| (p_hi, v));
+    let (v_lo, v_hi) = match quantile_estimator {
+        QuantileEstimator::HyndmanFanType6 => {
+            (quantile_type6_sorted(sorted, p_lo / 100.0).map(|v| (p_lo, v)), quantile_type6_sorted(sorted, p_hi / 100.0).map(|v| (p_hi, v)))
+        }
+        QuantileEstimator::HarrellDavis => {
+            (Some((p_lo, quantile_harrell_davis_sorted(sorted, p_lo / 100.0)?)), Some((p_hi, quantile_harrell_davis_sorted(sorted, p_hi / 100.0)?)))
+        }
+    };
     Ok((v_lo, v_hi))
 }
 

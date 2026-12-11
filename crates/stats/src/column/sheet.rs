@@ -15,14 +15,14 @@
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BootstrapCiMethod, BootstrapCiSpec, ChecklistItem, ChecklistStatus, DataSheet, DescriptiveMetricVisibility,
-    DescriptiveSpec, OutlierSpec, PValueFormat, ResultCell, ResultSheet, ResultTab, ResultTabKind, SubcolumnAggregation, SubcolumnMode,
-    SummarizedPoint, SummaryPointError, TableArchetype, VariableRole,
+    DescriptiveSpec, OutlierSpec, PValueFormat, QuantileEstimator, ResultCell, ResultSheet, ResultTab, ResultTabKind, SubcolumnAggregation,
+    SubcolumnMode, SummarizedPoint, SummaryPointError, TableArchetype, VariableRole,
 };
 use curvebook_math::dist::student_t_two_sided_p;
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 use curvebook_math::{ConfidenceLevel, normalize_zero};
 
-use crate::bootstrap::{bootstrap_one_sample_median, validate_bootstrap_spec};
+use crate::bootstrap::{bootstrap_one_sample_harrell_davis_quantile, bootstrap_one_sample_median, validate_bootstrap_spec};
 use crate::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, checklist_item, count_cell, enforce_summary_mode_matrix, init_result_sheet,
     is_ignored_non_numeric_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_opt_scalar, push_scalar, quartiles_hinge,
@@ -31,7 +31,7 @@ use crate::common::{
 use crate::error::StatsError;
 
 use super::moments::{
-    DescriptiveSummary, NormalityBatteryResult, NormalityTestOutcome, normality_battery, qq_expected_quantiles, summarize_column,
+    DescriptiveSummary, NormalityBatteryResult, NormalityTestOutcome, normality_battery, qq_expected_quantiles, summarize_column_with_options,
     summarize_pre_summarized_points,
 };
 use super::outliers::{grubbs_outliers, rout_outliers};
@@ -498,19 +498,36 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
 
     let mut summaries = Vec::with_capacity(raw_series.len());
     for series in &raw_series {
-        let mut s = summarize_column(&series.label, &series.values, series.excluded_count, conf, desc.custom_upper_percentile)?;
+        let mut s = summarize_column_with_options(
+            &series.label,
+            &series.values,
+            series.excluded_count,
+            conf,
+            desc.custom_upper_percentile,
+            desc.quantile_estimator,
+        )?;
         if !desc.normality_only
             && let Some(boot_spec) = desc.bootstrap_ci
         {
-            match bootstrap_one_sample_median(&series.values, conf, boot_spec) {
-                Ok(ci) => s.median_bootstrap_ci = Some(ci),
-                Err(err) => s.median_bootstrap_ci_error = Some(err.to_string()),
+            match desc.quantile_estimator {
+                QuantileEstimator::HyndmanFanType6 => match bootstrap_one_sample_median(&series.values, conf, boot_spec) {
+                    Ok(ci) => s.median_bootstrap_ci = Some(ci),
+                    Err(err) => s.median_bootstrap_ci_error = Some(err.to_string()),
+                },
+                QuantileEstimator::HarrellDavis => {
+                    match bootstrap_one_sample_harrell_davis_quantile(&series.values, 0.5, conf, boot_spec) {
+                        Ok(ci) => s.median_bootstrap_ci = Some(ci),
+                        Err(err) => s.median_bootstrap_ci_error = Some(err.to_string()),
+                    }
+                    s.q1_bootstrap_ci = bootstrap_one_sample_harrell_davis_quantile(&series.values, 0.25, conf, boot_spec).ok();
+                    s.q3_bootstrap_ci = bootstrap_one_sample_harrell_davis_quantile(&series.values, 0.75, conf, boot_spec).ok();
+                }
             }
         }
         summaries.push(s);
     }
     if !desc.normality_only {
-        res.tabs.push(build_descriptive_tab(&summaries, conf, &desc.visible_metrics, desc.bootstrap_ci));
+        res.tabs.push(build_descriptive_tab(&summaries, conf, &desc.visible_metrics, desc.bootstrap_ci, desc.quantile_estimator));
     }
 
     for (series, s) in raw_series.iter().zip(&summaries) {
@@ -519,12 +536,31 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
         if !desc.normality_only {
             push_scalar(&mut res, "Mean", ds_idx, s.mean);
             push_scalar(&mut res, "Median", ds_idx, s.median);
+            push_scalar(&mut res, "Q1", ds_idx, s.q1);
+            push_scalar(&mut res, "Q3", ds_idx, s.q3);
+            push_scalar(&mut res, "IQR", ds_idx, s.iqr);
             push_opt_scalar(&mut res, "SD", ds_idx, s.sd);
             push_opt_scalar(&mut res, "SEM", ds_idx, s.sem);
+            if desc.visible_metrics.robust_spread
+                && let Some(rs) = s.robust_spread
+            {
+                push_scalar(&mut res, "MadUnscaled", ds_idx, rs.mad_unscaled);
+                push_scalar(&mut res, "MadScaled", ds_idx, rs.mad_scaled);
+                push_opt_scalar(&mut res, "RobustSn", ds_idx, rs.sn);
+                push_opt_scalar(&mut res, "RobustQn", ds_idx, rs.qn);
+            }
             if let Some(boot) = s.median_bootstrap_ci {
                 push_scalar(&mut res, "BootstrapMedianLower", ds_idx, boot.lower);
                 push_scalar(&mut res, "BootstrapMedianUpper", ds_idx, boot.upper);
                 push_scalar(&mut res, "BootstrapMedianSe", ds_idx, boot.bootstrap_se);
+            }
+            if let Some(q1_b) = s.q1_bootstrap_ci {
+                push_scalar(&mut res, "BootstrapQ1Lower", ds_idx, q1_b.lower);
+                push_scalar(&mut res, "BootstrapQ1Upper", ds_idx, q1_b.upper);
+            }
+            if let Some(q3_b) = s.q3_bootstrap_ci {
+                push_scalar(&mut res, "BootstrapQ3Lower", ds_idx, q3_b.lower);
+                push_scalar(&mut res, "BootstrapQ3Upper", ds_idx, q3_b.upper);
             }
             if let Some(boot_spec) = desc.bootstrap_ci {
                 push_scalar(&mut res, "BootstrapResamples", ds_idx, f64::from(boot_spec.resamples));
@@ -878,6 +914,18 @@ fn append_summary_mode_omitted_options_warnings(res: &mut ResultSheet, desc: &De
             tab.footnotes.push(String::from(msg));
         }
     }
+    if desc.visible_metrics.robust_spread || desc.quantile_estimator == QuantileEstimator::HarrellDavis {
+        let msg = "Robust spread estimators (MAD, Sn, Qn) and Harrell-Davis quantiles require raw replicate observations and were omitted for pre-summarized input.";
+        res.checklist.push(checklist_item(
+            "Robust spread / Harrell-Davis quantiles skipped",
+            ChecklistStatus::Warn,
+            Some(String::from("Pre-summarized input")),
+            msg,
+        ));
+        if let Some(tab) = res.tabs.first_mut() {
+            tab.footnotes.push(String::from(msg));
+        }
+    }
 }
 
 fn populate_pooled_descriptive_sheet(
@@ -1220,6 +1268,7 @@ fn build_descriptive_tab(
     conf: ConfidenceLevel,
     visible: &DescriptiveMetricVisibility,
     bootstrap_ci: Option<BootstrapCiSpec>,
+    quantile_estimator: QuantileEstimator,
 ) -> ResultTab {
     let custom_pair = summaries.iter().find_map(|s| match (s.custom_lower_percentile, s.custom_upper_percentile) {
         (Some((p_lo, _)), Some((p_hi, _))) => Some((p_lo, p_hi)),
@@ -1244,6 +1293,12 @@ fn build_descriptive_tab(
     if visible.quartiles {
         tab.push_row("IQR", summaries.iter().map(|s| num_cell(s.iqr)));
     }
+    if visible.robust_spread {
+        tab.push_row("MAD (unscaled, data spread)", summaries.iter().map(|s| opt_num_cell(s.robust_spread.map(|r| r.mad_unscaled))))
+            .push_row("MAD (scaled to σ, data spread)", summaries.iter().map(|s| opt_num_cell(s.robust_spread.map(|r| r.mad_scaled))))
+            .push_row("Rousseeuw–Croux Sn (data spread)", summaries.iter().map(|s| opt_num_cell(s.robust_spread.and_then(|r| r.sn))))
+            .push_row("Rousseeuw–Croux Qn (data spread)", summaries.iter().map(|s| opt_num_cell(s.robust_spread.and_then(|r| r.qn))));
+    }
     if visible.mean_sd_sem {
         tab.push_row("Mean", summaries.iter().map(|s| num_cell(s.mean))).push_row("Std. Deviation", summaries.iter().map(|s| opt_num_cell(s.sd)));
     }
@@ -1265,21 +1320,35 @@ fn build_descriptive_tab(
             BootstrapCiMethod::Bca => "BCa",
             BootstrapCiMethod::Percentile => "Percentile",
         };
+        let quant_suffix = match quantile_estimator {
+            QuantileEstimator::HyndmanFanType6 => String::from(method_label),
+            QuantileEstimator::HarrellDavis => format!("Harrell-Davis, {method_label}"),
+        };
         tab.push_row(
-            format!("{pct}% Bootstrap CI of Median ({method_label})"),
+            format!("{pct}% Bootstrap CI of Median ({quant_suffix})"),
             summaries.iter().map(|s| match (&s.median_bootstrap_ci, &s.median_bootstrap_ci_error) {
                 (Some(b), _) => opt_ci_cell(Some((b.lower, b.upper))),
                 (None, Some(reason)) => text_cell(format!("N/A ({reason})")),
                 (None, None) => opt_ci_cell(None),
             }),
         )
-        .push_row("Bootstrap SE of Median", summaries.iter().map(|s| opt_num_cell(s.median_bootstrap_ci.map(|b| b.bootstrap_se))))
-        .push_row("Bootstrap resamples (B)", summaries.iter().map(|_| count_cell(boot_spec.resamples as usize)))
-        .push_row("Bootstrap seed", summaries.iter().map(|_| text_cell(boot_spec.seed.to_string())))
-        .push_footnote(format!(
-            "{pct}% Bootstrap CI of Median uses deterministic nonparametric resampling ({method_label}, B = {}, seed = {}; Efron 1987; Efron & Tibshirani 1993).",
-            boot_spec.resamples, boot_spec.seed
-        ));
+        .push_row("Bootstrap SE of Median", summaries.iter().map(|s| opt_num_cell(s.median_bootstrap_ci.map(|b| b.bootstrap_se))));
+        if quantile_estimator == QuantileEstimator::HarrellDavis && visible.quartiles {
+            tab.push_row(
+                format!("{pct}% Bootstrap CI of 25% Percentile ({quant_suffix})"),
+                summaries.iter().map(|s| opt_ci_cell(s.q1_bootstrap_ci.map(|b| (b.lower, b.upper)))),
+            )
+            .push_row(
+                format!("{pct}% Bootstrap CI of 75% Percentile ({quant_suffix})"),
+                summaries.iter().map(|s| opt_ci_cell(s.q3_bootstrap_ci.map(|b| (b.lower, b.upper)))),
+            );
+        }
+        tab.push_row("Bootstrap resamples (B)", summaries.iter().map(|_| count_cell(boot_spec.resamples as usize)))
+            .push_row("Bootstrap seed", summaries.iter().map(|_| text_cell(boot_spec.seed.to_string())))
+            .push_footnote(format!(
+                "{pct}% Bootstrap CI of Median uses deterministic nonparametric resampling ({quant_suffix}, B = {}, seed = {}; Efron 1987; Efron & Tibshirani 1993).",
+                boot_spec.resamples, boot_spec.seed
+            ));
         for s in summaries {
             if let Some(ref reason) = s.median_bootstrap_ci_error {
                 tab.push_footnote(format!("{}: Bootstrap CI of median unavailable ({reason}).", s.label));
@@ -1317,11 +1386,27 @@ fn build_descriptive_tab(
         tab.push_row("Sum", summaries.iter().map(|s| num_cell(s.sum)));
     }
     if let Some((p_lo, p_hi)) = custom_pair {
-        tab.push_row(format!("{p_lo}% Percentile (Type 6)"), summaries.iter().map(|s| opt_num_cell(s.custom_lower_percentile.map(|(_, v)| v))))
-            .push_row(format!("{p_hi}% Percentile (Type 6)"), summaries.iter().map(|s| opt_num_cell(s.custom_upper_percentile.map(|(_, v)| v))))
-            .push_footnote(format!(
+        let est_tag = match quantile_estimator {
+            QuantileEstimator::HyndmanFanType6 => "Type 6",
+            QuantileEstimator::HarrellDavis => "Harrell-Davis",
+        };
+        tab.push_row(format!("{p_lo}% Percentile ({est_tag})"), summaries.iter().map(|s| opt_num_cell(s.custom_lower_percentile.map(|(_, v)| v))))
+            .push_row(format!("{p_hi}% Percentile ({est_tag})"), summaries.iter().map(|s| opt_num_cell(s.custom_upper_percentile.map(|(_, v)| v))));
+        if quantile_estimator == QuantileEstimator::HyndmanFanType6 {
+            tab.push_footnote(format!(
                 "Standard quartiles (25%, Median, 75%) and custom percentiles ({p_lo}%, {p_hi}%) use Hyndman & Fan (1996) Type 6 (p(n + 1) linear interpolation)."
             ));
+        }
+    }
+    if quantile_estimator == QuantileEstimator::HarrellDavis {
+        tab.push_footnote(
+            "Quartiles (25% Percentile, Median, 75% Percentile) and any custom percentiles use the Harrell-Davis (1982) regularized-incomplete-beta weighted order-statistic quantile estimator.",
+        );
+    }
+    if visible.robust_spread {
+        tab.push_footnote(
+            "Robust spread estimators (unscaled MAD, consistency-scaled MAD = 1.4826 * MAD [Hampel 1974], and Rousseeuw & Croux [1993] Sn and Qn with finite-sample corrections) describe the spread of the data in original units, not the precision (standard error) of a location estimate.",
+        );
     }
     if visible.ci_of_sd {
         tab.push_footnote(format!(

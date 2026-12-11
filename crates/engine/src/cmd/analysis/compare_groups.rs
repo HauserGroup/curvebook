@@ -344,6 +344,7 @@ pub(super) fn resolve_two_group_or_anova_shorthand(name: &str, params: &Value) -
         "one_sample_t" => two_group_kind(TwoGroupMethod::OneSampleT { hypothetical: hyp }),
         "one_sample_wilcoxon" => two_group_kind(TwoGroupMethod::OneSampleWilcoxon { hypothetical: hyp }),
         "one_sample_ratio_t" => two_group_kind(TwoGroupMethod::OneSampleRatioT { hypothetical: hyp_opt.unwrap_or(1.0) }),
+        "shift_function" | "doksum_shift_function" => two_group_kind(TwoGroupMethod::ShiftFunction),
         "one_way_anova" | "anova" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::OrdinaryAnova)),
         "welch_anova" | "brown_forsythe" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::BrownForsytheAndWelch)),
         "rm_one_way_anova" | "repeated_measures_anova" => {

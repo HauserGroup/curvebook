@@ -28,6 +28,7 @@
 
 use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec, EstimationEffectSize};
 use curvebook_math::dist::{norm_cdf, norm_ppf};
+use curvebook_math::quantile::{harrell_davis_dot_sorted, harrell_davis_weights};
 use curvebook_math::rng::DeterministicRng;
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 use curvebook_math::{ConfidenceLevel, SafeClamp};
@@ -1061,6 +1062,83 @@ pub fn bootstrap_one_sample_median(values: &[f64], confidence: ConfidenceLevel, 
         let jack = jackknife_one_sample_medians(vals);
         bca_one_sample_acceleration_partial(&jack)
     })
+}
+
+/// Exact `O(n log n)` leave-one-out jackknife vector for the Harrell–Davis (1982) quantile
+/// estimator at probability `p`, computed via prefix/suffix weighted sums over sorted values.
+fn jackknife_one_sample_harrell_davis(values: &[f64], p: f64) -> Result<Vec<f64>, StatsError> {
+    let n = values.len();
+    if n < 2 {
+        return Err(StatsError::InsufficientSampleSize { context: "Harrell-Davis jackknife", required: 2, actual: n });
+    }
+    let sorted = sorted_finite(values);
+    let first = sorted[0];
+    let last = sorted[n - 1];
+    if first == last {
+        return Ok(vec![first; n]);
+    }
+    let w_nm1 = harrell_davis_weights(n - 1, p)?;
+    let span = last - first;
+    let use_anchor = span.is_finite();
+    let anchor = if use_anchor { sorted[n / 2] } else { 0.0 };
+
+    // prefix[k] = sum_{j < k} w_nm1[j] * (sorted[j] - anchor)
+    let mut prefix = vec![0.0_f64; n];
+    let mut acc_pre = NeumaierSum::new();
+    for k in 0..(n - 1) {
+        let term = if use_anchor { sorted[k] - anchor } else { sorted[k] };
+        acc_pre.add(w_nm1[k] * term);
+        prefix[k + 1] = acc_pre.total();
+    }
+
+    // suffix[k] = sum_{j >= k} w_nm1[j - 1] * (sorted[j] - anchor) for k in 1..=n
+    let mut suffix = vec![0.0_f64; n + 1];
+    let mut acc_suf = NeumaierSum::new();
+    for k in (1..n).rev() {
+        let term = if use_anchor { sorted[k] - anchor } else { sorted[k] };
+        acc_suf.add(w_nm1[k - 1] * term);
+        suffix[k] = acc_suf.total();
+    }
+
+    let mut jack = Vec::with_capacity(n);
+    for i in 0..n {
+        let sum = prefix[i] + suffix[i + 1];
+        let est = if use_anchor { anchor + sum } else { sum };
+        jack.push(est.clamp_or_lo(first, last));
+    }
+    Ok(jack)
+}
+
+/// Fast one-sample bootstrap CI for the Harrell–Davis (1982) quantile estimator at probability
+/// `p in [0.0, 1.0]`, precomputing the beta weight vector once and using an exact `O(n log n)`
+/// prefix/suffix BCa jackknife (safe up to [`MAX_BOOTSTRAP_SAMPLE_SIZE`]).
+///
+/// Reference: Harrell, F. E., & Davis, C. E. (1982). A new distribution-free quantile estimator.
+/// *Biometrika*, 69(3), 635-640. `doi:10.1093/biomet/69.3.635`.
+pub fn bootstrap_one_sample_harrell_davis_quantile(
+    values: &[f64],
+    p: f64,
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+) -> Result<BootstrapCiResult, StatsError> {
+    validate_finite_slice(values)?;
+    if !p.is_finite() || !(0.0..=1.0).contains(&p) {
+        return Err(StatsError::InvalidParameter { name: "p", value: p });
+    }
+    let weights = harrell_davis_weights(values.len(), p)?;
+    bootstrap_ci_one_sample_impl(
+        values,
+        confidence,
+        spec,
+        |buf| {
+            buf.sort_by(f64::total_cmp);
+            Ok(harrell_davis_dot_sorted(buf, &weights)?)
+        },
+        |vals| {
+            let jack = jackknife_one_sample_harrell_davis(vals, p)?;
+            bca_one_sample_acceleration_partial(&jack)
+        },
+    )
 }
 
 fn paired_hedges_gz_from_diffs(diffs: &[f64]) -> Result<f64, StatsError> {

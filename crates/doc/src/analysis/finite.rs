@@ -63,7 +63,8 @@ fn kind_first_non_finite_float(kind: &AnalysisKind) -> Option<String> {
                 | TwoGroupMethod::BrunnerMunzel
                 | TwoGroupMethod::WilcoxonSignedRank
                 | TwoGroupMethod::KolmogorovSmirnov
-                | TwoGroupMethod::PairedSignTest => None,
+                | TwoGroupMethod::PairedSignTest
+                | TwoGroupMethod::ShiftFunction => None,
             };
             method_err
                 .or_else(|| {

@@ -343,3 +343,59 @@ fn show_significance_stars_defaults_false_and_toggles_via_commands() {
     assert!(!session.document().result_sheet(&SheetId::new("t_default")).expect("t_default").analysis.show_significance_stars);
     assert!(collect_stars(&session, "t_default").iter().all(String::is_empty));
 }
+
+#[test]
+fn robust_spread_harrell_davis_and_shift_function_wire_and_report_honestly() {
+    use crate::methods_report::{ReportFormat, generate_methods_report};
+
+    let mut session = session_with_col_data();
+
+    // 1. Descriptive stats with robust spread + Harrell-Davis quantiles + bootstrap CI.
+    session
+        .execute(
+            "stats.run",
+            json!({
+                "source_sheet_id": "col1",
+                "sheet_id": "desc_robust",
+                "kind": "descriptive",
+                "quantile_estimator": "harrell_davis",
+                "visible_metrics": { "robust_spread": true },
+                "bootstrap_ci": { "method": "bca", "resamples": 300, "seed": 11 }
+            }),
+        )
+        .expect("descriptive robust spread + Harrell-Davis");
+    let desc_res = session.document().result_sheet(&SheetId::new("desc_robust")).expect("desc_robust");
+    assert!(desc_res.scalars.iter().any(|s| s.key == "MadUnscaled"));
+    assert!(desc_res.scalars.iter().any(|s| s.key == "MadScaled"));
+    assert!(desc_res.scalars.iter().any(|s| s.key == "RobustSn"));
+    assert!(desc_res.scalars.iter().any(|s| s.key == "RobustQn"));
+    assert!(desc_res.scalars.iter().any(|s| s.key == "BootstrapQ1Lower"));
+
+    // 2. Doksum shift function via shorthand.
+    session
+        .execute(
+            "stats.run",
+            json!({
+                "source_sheet_id": "col1",
+                "sheet_id": "sf_res",
+                "kind": "shift_function",
+                "bootstrap_ci": { "method": "percentile", "resamples": 300, "seed": 17 }
+            }),
+        )
+        .expect("doksum shift_function");
+    let sf_res = session.document().result_sheet(&SheetId::new("sf_res")).expect("sf_res");
+    assert!(sf_res.tabs.iter().any(|t| t.id == "shift-function"));
+    assert!(sf_res.scalars.iter().any(|s| s.key == "ShiftD50"));
+    assert!(sf_res.scalars.iter().any(|s| s.key == "SimultaneousCriticalValue"));
+
+    // 3. Methods report prose reflects executed robust spread, Harrell-Davis, and shift function.
+    let desc_md = generate_methods_report(session.document(), &SheetId::new("desc_robust"), ReportFormat::Markdown).expect("desc methods report");
+    assert!(desc_md.contains("Harrell-Davis"), "methods report should mention Harrell-Davis: {desc_md}");
+    assert!(
+        desc_md.contains("spread of observations rather than the sampling precision"),
+        "methods report should distinguish data spread from precision: {desc_md}"
+    );
+    let sf_md = generate_methods_report(session.document(), &SheetId::new("sf_res"), ReportFormat::Markdown).expect("sf methods report");
+    assert!(sf_md.contains("Doksum's (1974) decile shift function"), "methods report should describe Doksum shift function: {sf_md}");
+    assert!(sf_md.contains("seed = 17"), "methods report should record executed bootstrap seed: {sf_md}");
+}

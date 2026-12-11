@@ -441,7 +441,8 @@ impl SummaryModeProcedure {
             | TwoGroupMethod::PairedSignTest
             | TwoGroupMethod::KolmogorovSmirnov
             | TwoGroupMethod::OneSampleWilcoxon { .. }
-            | TwoGroupMethod::OneSampleRatioT { .. } => Self::TwoGroupRawOnly,
+            | TwoGroupMethod::OneSampleRatioT { .. }
+            | TwoGroupMethod::ShiftFunction => Self::TwoGroupRawOnly,
         })
     }
 

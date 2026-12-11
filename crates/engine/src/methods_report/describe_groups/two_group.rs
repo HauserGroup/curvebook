@@ -82,6 +82,7 @@ fn two_group_tail_text(s: &TwoGroupSpec) -> String {
             AlternativeHypothesis::Greater => format!("one-sided (pre-specified alternative: median > {})", format_exact_float(hypothetical)),
             AlternativeHypothesis::Less => format!("one-sided (pre-specified alternative: median < {})", format_exact_float(hypothetical)),
         },
+        TwoGroupMethod::ShiftFunction => String::from("two-sided (simultaneous across deciles 0.1 to 0.9)"),
     }
 }
 
@@ -170,9 +171,38 @@ pub(in crate::methods_report) fn describe_two_group(s: &TwoGroupSpec, res: &Resu
         TwoGroupMethod::LognormalWelchT => String::from(
             "An unpaired Welch lognormal t-test was performed on natural-logarithm-transformed observations with Welch-Satterthwaite degrees of freedom, reporting the back-transformed geometric mean ratio and confidence interval.",
         ),
+        TwoGroupMethod::ShiftFunction => {
+            let default_boot = s.bootstrap_ci.unwrap_or_default();
+            let b_count = if res.is_computed_up_to_date() {
+                res.scalars.iter().find(|sc| sc.key == "BootstrapResamples").map_or(default_boot.resamples, |sc| sc.value as u32)
+            } else {
+                default_boot.resamples
+            };
+            let seed = if res.is_computed_up_to_date() {
+                res.scalars.iter().find(|sc| sc.key == "BootstrapSeed").map_or(default_boot.seed, |sc| sc.value as u64)
+            } else {
+                default_boot.seed
+            };
+            let crit_clause = if res.is_computed_up_to_date() {
+                res.scalars
+                    .iter()
+                    .find(|sc| sc.key == "SimultaneousCriticalValue")
+                    .map_or_else(String::new, |sc| format!(", critical value c_sim = {:.4}", sc.value))
+            } else {
+                String::new()
+            };
+            let pct = res.analysis.confidence_level.percent();
+            format!(
+                "Doksum's (1974) decile shift function compared the two independent groups across deciles 0.1 through 0.9 using Harrell-Davis (1982) quantiles, with {pct}% simultaneous confidence bands calibrated across all nine deciles via a deterministic studentized sup-t bootstrap (B = {b_count} resamples, seed = {seed}{crit_clause}; Doksum & Sievers, 1976; Wilcox, 1995; Montiel Olea & Plagborg-Møller, 2019)."
+            )
+        }
     };
 
-    let mut runs = vec![plain(format!("Hypothesis testing was {tail_text}. {method_desc}"))];
+    let mut runs = if s.method == TwoGroupMethod::ShiftFunction {
+        vec![plain(method_desc)]
+    } else {
+        vec![plain(format!("Hypothesis testing was {tail_text}. {method_desc}"))]
+    };
     match s.method {
         TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT if s.compute_effect_sizes => {
             runs.push(plain(" Standardized effect size indices (Cohen's d, Hedges' g, Glass's delta, and R^2) were computed."));

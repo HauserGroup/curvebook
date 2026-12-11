@@ -102,6 +102,7 @@ mod multiple_row;
 mod nonparametric;
 mod parametric;
 mod sheet;
+mod shift_function;
 mod variance;
 
 #[cfg(test)]
@@ -134,5 +135,6 @@ pub use parametric::{
     welch_t_test_with_alternative,
 };
 pub use sheet::{run_bland_altman_analysis, run_multiple_row_t_tests_analysis, run_two_group_analysis, run_two_group_analysis_cancellable};
+pub use shift_function::{SHIFT_FUNCTION_DECILES, ShiftFunctionDecile, ShiftFunctionResult, doksum_shift_function};
 pub(crate) use variance::levene_variance_core;
 pub use variance::{LeveneTestResult, VarianceFTestResult, f_test_variances, levene_variance_test};

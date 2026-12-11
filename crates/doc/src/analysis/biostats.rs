@@ -63,10 +63,14 @@ pub struct DescriptiveMetricVisibility {
     /// Show the arithmetic Sum row.
     #[serde(default = "default_true")]
     pub sum: bool,
+    /// Show opt-in robust spread rows describing data dispersion (unscaled MAD, consistency-scaled MAD, Rousseeuw–Croux S_n and Q_n; off by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub robust_spread: bool,
 }
 
 impl DescriptiveMetricVisibility {
-    /// Visibility preset with every descriptive statistic group enabled.
+    /// Visibility preset with all 12 standard descriptive statistic groups enabled and opt-in
+    /// groups (`robust_spread`) disabled to match [`Default::default`].
     #[must_use]
     pub const fn all() -> Self {
         Self {
@@ -82,6 +86,7 @@ impl DescriptiveMetricVisibility {
             quadratic_mean: true,
             skewness_kurtosis: true,
             sum: true,
+            robust_spread: false,
         }
     }
 
@@ -179,6 +184,18 @@ impl Default for BootstrapCiSpec {
     }
 }
 
+/// Sample quantile estimator used for quartiles, median, and custom percentiles in [`DescriptiveSpec`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum QuantileEstimator {
+    /// Linearly interpolated order-statistic quantile (`p(n + 1)` position; Hyndman & Fan 1996, Definition 6; default).
+    #[default]
+    #[serde(alias = "hyndman_fan_type6", alias = "type6", alias = "type_6")]
+    HyndmanFanType6,
+    /// Smooth regularized-incomplete-beta weighted order-statistic quantile estimator (Harrell & Davis 1982).
+    #[serde(alias = "harrell_davis", alias = "hd")]
+    HarrellDavis,
+}
+
 /// Column descriptive statistics, normality/lognormality battery, and optional one-sample location test specification.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -209,6 +226,9 @@ pub struct DescriptiveSpec {
     /// Optional deterministic bootstrap confidence interval specification for the sample median (Percentile or BCa; `None` omits bootstrap median CIs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bootstrap_ci: Option<BootstrapCiSpec>,
+    /// Sample quantile estimator for median, quartiles, and custom percentiles (`HyndmanFanType6` default or `HarrellDavis`).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub quantile_estimator: QuantileEstimator,
 }
 
 impl Default for DescriptiveSpec {
@@ -224,6 +244,7 @@ impl Default for DescriptiveSpec {
             significant_digits: None,
             save_as_default: false,
             bootstrap_ci: None,
+            quantile_estimator: QuantileEstimator::HyndmanFanType6,
         }
     }
 }
@@ -285,6 +306,9 @@ pub enum TwoGroupMethod {
     },
     /// Unpaired Welch unequal-variance *t*-test on natural-log-transformed strictly positive observations (`ln(Y)`), reporting the geometric mean ratio and back-transformed CI.
     LognormalWelchT,
+    /// Doksum (1974) decile shift function comparing two independent groups across deciles `0.1..=0.9`
+    /// using Harrell–Davis (1982) quantiles with simultaneous bootstrap confidence intervals.
+    ShiftFunction,
 }
 
 /// Scale unit for TOST equivalence bounds (`EquivalenceSpec`).

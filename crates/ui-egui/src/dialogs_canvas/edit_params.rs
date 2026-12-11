@@ -68,7 +68,7 @@ impl TwoGroupSubmethodMemory {
             TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT => {
                 self.saved_two_group_param_paired = method;
             }
-            TwoGroupMethod::MannWhitneyU | TwoGroupMethod::BrunnerMunzel | TwoGroupMethod::KolmogorovSmirnov => {
+            TwoGroupMethod::MannWhitneyU | TwoGroupMethod::BrunnerMunzel | TwoGroupMethod::KolmogorovSmirnov | TwoGroupMethod::ShiftFunction => {
                 self.saved_two_group_nonparam_unpaired = method;
             }
             TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest => {

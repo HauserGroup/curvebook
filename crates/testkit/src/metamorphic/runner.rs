@@ -799,7 +799,8 @@ fn two_group_exact_dual_null(method: TwoGroupMethod) -> Option<f64> {
         | TwoGroupMethod::WilcoxonSignedRank
         | TwoGroupMethod::KolmogorovSmirnov
         | TwoGroupMethod::OneSampleWilcoxon { .. }
-        | TwoGroupMethod::PairedSignTest => None,
+        | TwoGroupMethod::PairedSignTest
+        | TwoGroupMethod::ShiftFunction => None,
     }
 }
 

@@ -314,10 +314,32 @@ fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Optio
         SubcolumnAggregation::PerSubcolumn => "individual replicate subcolumns",
         SubcolumnAggregation::PooledGrandSample => "pooled replicate observations",
     };
+    let quant_note = match s.quantile_estimator {
+        curvebook_doc::QuantileEstimator::HyndmanFanType6 => String::new(),
+        curvebook_doc::QuantileEstimator::HarrellDavis => String::from(
+            " Quartiles (25th, 50th, and 75th percentiles) were computed with the Harrell-Davis (1982) regularized-incomplete-beta weighted order-statistic quantile estimator.",
+        ),
+    };
     let pct_note = s.custom_upper_percentile.map_or_else(String::new, |p_hi| {
         let p_lo = ((100.0 - p_hi) * 1e6).round() / 1e6;
-        format!(" Custom symmetric percentiles ({p_lo}% and {p_hi}%) were computed via Hyndman-Fan Type 6 linear interpolation matching standard quartiles.")
+        match s.quantile_estimator {
+            curvebook_doc::QuantileEstimator::HyndmanFanType6 => format!(
+                " Custom symmetric percentiles ({p_lo}% and {p_hi}%) were computed via Hyndman-Fan Type 6 linear interpolation matching standard quartiles."
+            ),
+            curvebook_doc::QuantileEstimator::HarrellDavis => format!(
+                " Custom symmetric percentiles ({p_lo}% and {p_hi}%) were computed via the Harrell-Davis (1982) quantile estimator matching standard quartiles."
+            ),
+        }
     });
+    let robust_spread_note = if s.visible_metrics.robust_spread
+        && (!res.is_computed_up_to_date() || res.scalars.iter().any(|sc| sc.key == "MadUnscaled"))
+    {
+        String::from(
+            " Robust measures of data dispersion (unscaled MAD, consistency-scaled MAD = 1.4826 * MAD [Hampel, 1974], and Rousseeuw & Croux [1993] S_n and Q_n with finite-sample corrections) were reported to describe the spread of observations rather than the sampling precision of a location estimate.",
+        )
+    } else {
+        String::new()
+    };
     let hidden_count = s.visible_metrics.hidden_count();
     let vis_note =
         if hidden_count > 0 { format!(" A customized metric subset was displayed ({hidden_count} metric group(s) hidden).") } else { String::new() };
@@ -331,21 +353,31 @@ fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Optio
             curvebook_doc::BootstrapCiMethod::Bca => "bias-corrected and accelerated (BCa)",
             curvebook_doc::BootstrapCiMethod::Percentile => "percentile",
         };
+        let target_label = match s.quantile_estimator {
+            curvebook_doc::QuantileEstimator::HyndmanFanType6 => "the sample median",
+            curvebook_doc::QuantileEstimator::HarrellDavis => {
+                if !res.is_computed_up_to_date() || res.scalars.iter().any(|sc| sc.key == "BootstrapQ1Lower") {
+                    "the Harrell-Davis median and quartiles"
+                } else {
+                    "the Harrell-Davis median"
+                }
+            }
+        };
         let computed = !res.is_computed_up_to_date() || res.scalars.iter().any(|sc| sc.key == "BootstrapMedianLower");
         if computed {
             format!(
-                " Nonparametric {method_name} bootstrap confidence intervals for the sample median were computed (B = {} resamples, seed = {}; Efron, 1987; Efron & Tibshirani, 1993).",
+                " Nonparametric {method_name} bootstrap confidence intervals for {target_label} were computed (B = {} resamples, seed = {}; Efron, 1987; Efron & Tibshirani, 1993).",
                 boot.resamples, boot.seed
             )
         } else {
             format!(
-                " Nonparametric {method_name} bootstrap confidence intervals for the sample median were requested (B = {} resamples, seed = {}) but could not be computed for the observed data.",
+                " Nonparametric {method_name} bootstrap confidence intervals for {target_label} were requested (B = {} resamples, seed = {}) but could not be computed for the observed data.",
                 boot.resamples, boot.seed
             )
         }
     });
     plain_para(format!(
-        "Descriptive statistics (mean, SD, SEM, median, IQR, range, geometric mean, and confidence intervals) summarized {agg}.{pct_note}{norm}{qq_note}{hypo}{boot_note}{sig_note}{vis_note}"
+        "Descriptive statistics (mean, SD, SEM, median, IQR, range, geometric mean, and confidence intervals) summarized {agg}.{quant_note}{pct_note}{robust_spread_note}{norm}{qq_note}{hypo}{boot_note}{sig_note}{vis_note}"
     ))
 }
 

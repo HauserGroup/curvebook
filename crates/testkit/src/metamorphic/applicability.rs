@@ -157,11 +157,12 @@ pub const fn two_group_sub_method_key(method: TwoGroupMethod) -> &'static str {
         TwoGroupMethod::PairedSignTest => "paired_sign_test",
         TwoGroupMethod::OneSampleRatioT { .. } => "one_sample_ratio_t",
         TwoGroupMethod::LognormalWelchT => "lognormal_welch_t",
+        TwoGroupMethod::ShiftFunction => "shift_function",
     }
 }
 
 /// Complete list of representative [`TwoGroupMethod`] variants for exhaustiveness checks.
-pub const ALL_TWO_GROUP_METHODS: [TwoGroupMethod; 14] = [
+pub const ALL_TWO_GROUP_METHODS: [TwoGroupMethod; 15] = [
     TwoGroupMethod::UnpairedT,
     TwoGroupMethod::WelchT,
     TwoGroupMethod::PairedT,
@@ -176,6 +177,7 @@ pub const ALL_TWO_GROUP_METHODS: [TwoGroupMethod; 14] = [
     TwoGroupMethod::PairedSignTest,
     TwoGroupMethod::OneSampleRatioT { hypothetical: 10.0 },
     TwoGroupMethod::LognormalWelchT,
+    TwoGroupMethod::ShiftFunction,
 ];
 
 /// Exhaustive canonical sub-method key for every [`OneWayMethod`] variant.
@@ -303,6 +305,7 @@ pub const APPLICABILITY_TABLE: &[ApplicabilityRow] = &[
     row(AnalysisKindId::TwoGroupComparison, "one_sample_wilcoxon", APP, APP, NA_NO_X, APP, NA_ONE_GRP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N),
     row(AnalysisKindId::TwoGroupComparison, "paired_sign_test", APP, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N),
     row(AnalysisKindId::TwoGroupComparison, "one_sample_ratio_t", NA_POS_Y, APP, NA_NO_X, APP, NA_ONE_GRP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N),
+    row(AnalysisKindId::TwoGroupComparison, "shift_function", APP, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N),
     // --- OneWayAnova (all 8 OneWayMethod variants + AR(1) REML scenario) ---
     row(AnalysisKindId::OneWayAnova, "ordinary_anova", APP, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, APP),
     row(AnalysisKindId::OneWayAnova, "brown_forsythe_and_welch", APP, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, APP),
