@@ -607,6 +607,20 @@ pub fn format_shortcut_for_platform(combo: &str) -> String {
     format_shortcut_for_os(combo, cfg!(target_os = "macos"))
 }
 
+/// Format a canonical shortcut string for display on a target OS and UI locale
+/// (e.g., `"Strg+K"` in German on Windows/Linux, `"⌘K"` on macOS).
+#[must_use]
+pub fn format_shortcut_for_os_locale(combo: &str, is_macos: bool, locale: &str) -> String {
+    let formatted = format_shortcut_for_os(combo, is_macos);
+    if !is_macos && crate::i18n::normalize_locale(locale) == "de" { formatted.replace("Ctrl+", "Strg+") } else { formatted }
+}
+
+/// Format a canonical shortcut string for display on the current host platform and UI locale.
+#[must_use]
+pub fn format_shortcut_for_platform_locale(combo: &str, locale: &str) -> String {
+    format_shortcut_for_os_locale(combo, cfg!(target_os = "macos"), locale)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

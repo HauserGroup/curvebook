@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
+use crate::error::UiError;
 use crate::grid_view::parse_localized_number_input;
 use crate::workspace_nav::{ActiveWorkspacePane, build_set_info_constant_command, build_set_info_notes_command};
 
@@ -626,7 +627,7 @@ pub struct UiEventOutcome {
     pub command_result: Option<Value>,
 }
 
-fn dispatch_ui_event_inner(app: &mut UiApp, event: UiInputEvent, metrics: ViewportMetrics) -> Result<UiEventOutcome, String> {
+fn dispatch_ui_event_inner(app: &mut UiApp, event: UiInputEvent, metrics: ViewportMetrics) -> Result<UiEventOutcome, UiError> {
     let outcome = match event {
         UiInputEvent::PointerDown { x, y, button, .. } => {
             app.interaction.last_logical_pos = Some([x, y]);
@@ -672,8 +673,8 @@ fn dispatch_ui_event_inner(app: &mut UiApp, event: UiInputEvent, metrics: Viewpo
 /// Dispatch an interactive [`UiInputEvent`] against `app` under `metrics` (`G6`, `M7`).
 ///
 /// # Errors
-/// Returns a descriptive error string if a triggered engine or UI command fails.
-pub fn dispatch_ui_event(app: &mut UiApp, event: UiInputEvent, metrics: ViewportMetrics) -> Result<UiEventOutcome, String> {
+/// Returns [`UiError`] if a triggered engine or UI command fails.
+pub fn dispatch_ui_event(app: &mut UiApp, event: UiInputEvent, metrics: ViewportMetrics) -> Result<UiEventOutcome, UiError> {
     dispatch_ui_event_inner(app, event, metrics)
 }
 
@@ -721,7 +722,7 @@ fn clear_context_menu_state(app: &mut UiApp) {
 /// Dispatch a mouse-wheel or trackpad scroll event across data sheets and graph/layout canvases.
 ///
 /// # Errors
-/// Returns an error string only if a triggered state refresh fails.
+/// Returns [`UiError`] only if a triggered state refresh fails.
 pub fn dispatch_mouse_wheel(
     app: &mut UiApp,
     metrics: ViewportMetrics,
@@ -730,7 +731,7 @@ pub fn dispatch_mouse_wheel(
     delta_x: f64,
     delta_y: f64,
     modifiers: KeyModifiers,
-) -> Result<UiEventOutcome, String> {
+) -> Result<UiEventOutcome, UiError> {
     if !delta_x.is_finite() || !delta_y.is_finite() {
         return Ok(UiEventOutcome { handled: false, action: String::from("mouse_wheel_invalid"), ..Default::default() });
     }
@@ -754,9 +755,9 @@ pub fn dispatch_mouse_wheel(
     Ok(UiEventOutcome { handled: false, action: String::from("mouse_wheel_ignored"), ..Default::default() })
 }
 
-fn execute_engine_value(app: &mut UiApp, command_id: &str, params: Value) -> Result<Value, String> {
-    let outcome = app.execute_command(command_id, params).map_err(|err| err.to_string())?;
-    serde_json::to_value(outcome).map_err(|err| format!("failed to serialize command outcome: {err}"))
+fn execute_engine_value(app: &mut UiApp, command_id: &str, params: Value) -> Result<Value, UiError> {
+    let outcome = app.execute_command(command_id, params)?;
+    Ok(serde_json::to_value(outcome)?)
 }
 
 fn handle_wheel_zoom(app: &mut UiApp, metrics: ViewportMetrics, logical_pos: [f64; 2], delta_y: f64) -> UiEventOutcome {
@@ -968,7 +969,7 @@ fn parse_f64_list_text(raw: &str, preset: &crate::i18n::LocalePreset) -> Option<
     Some(out)
 }
 
-fn parse_math_preset_str(raw: &str) -> Result<Option<curvebook_doc::MathTransformPreset>, String> {
+fn parse_math_preset_str(raw: &str) -> Result<Option<curvebook_doc::MathTransformPreset>, UiError> {
     use curvebook_doc::MathTransformPreset;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -991,7 +992,7 @@ fn parse_math_preset_str(raw: &str) -> Result<Option<curvebook_doc::MathTransfor
         (_, "logit" | "logitx" | "logity") => MathTransformPreset::Logit,
         (_, "probit" | "probitx" | "probity") => MathTransformPreset::Probit,
         (_, "arcsinsqrt" | "arcsinsqrtx" | "arcsinsqrty") => MathTransformPreset::ArcsinSqrt,
-        _ => return Err(format!("unknown math transform preset `{raw}`")),
+        _ => return Err(UiError::InvalidParam(format!("unknown math transform preset `{raw}`"))),
     };
     Ok(Some(preset))
 }
@@ -1000,7 +1001,7 @@ fn apply_transform_formula_str(
     raw: &str,
     x_slot: &mut Option<curvebook_doc::MathTransformPreset>,
     y_slot: &mut Option<curvebook_doc::MathTransformPreset>,
-) -> Result<(), String> {
+) -> Result<(), UiError> {
     for part in raw.split(';').map(str::trim).filter(|s| !s.is_empty()) {
         if let Some((lhs, rhs)) = part.split_once('=') {
             let axis = lhs.trim().to_ascii_lowercase();
@@ -1008,7 +1009,7 @@ fn apply_transform_formula_str(
             match axis.as_str() {
                 "x" | "x_transform" => *x_slot = parsed,
                 "y" | "y_transform" => *y_slot = parsed,
-                _ => return Err(format!("unsupported transform formula target `{lhs}`")),
+                _ => return Err(UiError::InvalidParam(format!("unsupported transform formula target `{lhs}`"))),
             }
         } else {
             *y_slot = parse_math_preset_str(part)?;
@@ -1493,13 +1494,13 @@ pub(crate) fn resolve_figure_sheet_for_shortcut(app: &UiApp) -> Option<SheetId> 
     doc.active_sheet_id.as_ref().filter(|id| is_figure(id)).cloned()
 }
 
-fn copy_figure_sheet_bundle(app: &mut UiApp, sheet_id: &SheetId, _metrics: ViewportMetrics) -> Result<UiEventOutcome, String> {
+fn copy_figure_sheet_bundle(app: &mut UiApp, sheet_id: &SheetId, _metrics: ViewportMetrics) -> Result<UiEventOutcome, UiError> {
     copy_figure_sheet_bundle_dpi(app, sheet_id, crate::os_integration::FIGURE_CLIPBOARD_DPI)
 }
 
-pub(crate) fn copy_figure_sheet_bundle_dpi(app: &mut UiApp, sheet_id: &SheetId, dpi: u16) -> Result<UiEventOutcome, String> {
+pub(crate) fn copy_figure_sheet_bundle_dpi(app: &mut UiApp, sheet_id: &SheetId, dpi: u16) -> Result<UiEventOutcome, UiError> {
     let effective_dpi = dpi.max(72);
-    let bundle = crate::os_integration::ClipboardBundle::from_sheet(app.session(), sheet_id, effective_dpi)?;
+    let bundle = crate::os_integration::ClipboardBundle::from_sheet(app.session(), sheet_id, effective_dpi).map_err(UiError::Clipboard)?;
     let flavors = bundle.available_flavors();
     let pdf_bytes = bundle.pdf_bytes.len();
     let svg_bytes = bundle.svg.len();
@@ -1536,7 +1537,7 @@ pub(crate) fn copy_figure_sheet_bundle_dpi(app: &mut UiApp, sheet_id: &SheetId, 
         }
         Err(err) => {
             if let Some(obj) = payload.as_object_mut() {
-                obj.insert(String::from("os_clipboard"), json!({ "available": false, "error": err }));
+                obj.insert(String::from("os_clipboard"), json!({ "available": false, "error": err.to_string() }));
             }
             Ok(UiEventOutcome {
                 handled: true,
@@ -1548,7 +1549,7 @@ pub(crate) fn copy_figure_sheet_bundle_dpi(app: &mut UiApp, sheet_id: &SheetId, 
     }
 }
 
-fn try_handle_workspace_copy_shortcut(app: &mut UiApp, metrics: ViewportMetrics) -> Result<Option<UiEventOutcome>, String> {
+fn try_handle_workspace_copy_shortcut(app: &mut UiApp, metrics: ViewportMetrics) -> Result<Option<UiEventOutcome>, UiError> {
     if app.inline_editor.active {
         return Ok(None);
     }
@@ -1578,7 +1579,7 @@ fn read_clipboard_text_for_paste(app: &UiApp) -> Option<String> {
     app.interaction.last_clipboard_text.clone().filter(|t| !t.is_empty())
 }
 
-fn try_handle_workspace_paste_shortcut(app: &mut UiApp) -> Result<Option<UiEventOutcome>, String> {
+fn try_handle_workspace_paste_shortcut(app: &mut UiApp) -> Result<Option<UiEventOutcome>, UiError> {
     if app.nav.welcome.open || app.nav.gallery.open {
         return Ok(None);
     }
@@ -1589,7 +1590,7 @@ fn try_handle_workspace_paste_shortcut(app: &mut UiApp) -> Result<Option<UiEvent
         return Ok(None);
     };
     if let Some((x_row, x_subcol)) = app.grid.active_x_cell_for_sheet(&ds_id) {
-        let res = crate::grid_view::paste_text_into_active_x_cell(app, &ds_id, x_row, x_subcol, &clip).map_err(|e| e.to_string())?;
+        let res = crate::grid_view::paste_text_into_active_x_cell(app, &ds_id, x_row, x_subcol, &clip)?;
         app.grid.refresh_selection_stats(app.session.document());
         return Ok(Some(UiEventOutcome {
             handled: true,
@@ -1610,7 +1611,7 @@ fn try_handle_workspace_paste_shortcut(app: &mut UiApp) -> Result<Option<UiEvent
     }))
 }
 
-fn toggle_exclude_active_grid_cells(app: &mut UiApp) -> Result<Option<UiEventOutcome>, String> {
+fn toggle_exclude_active_grid_cells(app: &mut UiApp) -> Result<Option<UiEventOutcome>, UiError> {
     let doc = app.document().clone();
     let Some(sid) = doc.active_sheet_id.as_ref() else {
         return Ok(None);
@@ -1630,9 +1631,9 @@ fn toggle_exclude_active_grid_cells(app: &mut UiApp) -> Result<Option<UiEventOut
         let intents = std::mem::take(&mut app.grid.tool.pending_intents);
         app.execute_atomic_group(|a| {
             for intent in intents {
-                a.execute_command(&intent.command_id, intent.params).map_err(|e| e.to_string())?;
+                a.execute_command(&intent.command_id, intent.params)?;
             }
-            Ok::<(), String>(())
+            Ok::<(), UiError>(())
         })?;
         app.grid.refresh_selection_stats(app.session.document());
         return Ok(Some(UiEventOutcome {
@@ -1648,8 +1649,7 @@ fn toggle_exclude_active_grid_cells(app: &mut UiApp) -> Result<Option<UiEventOut
         app.execute_command(
             "table.excludeCells",
             json!({ "sheet_id": ds.id.as_str(), "target": "x", "excluded": next_excl, "row": row, "subcol": subcol }),
-        )
-        .map_err(|e| e.to_string())?;
+        )?;
         return Ok(Some(UiEventOutcome {
             handled: true,
             action: String::from("shortcut:grid.toggle_exclude_x"),
@@ -1661,8 +1661,7 @@ fn toggle_exclude_active_grid_cells(app: &mut UiApp) -> Result<Option<UiEventOut
         let cur_excl = ds.cell(CellCoord::from(c)).is_some_and(|cell| cell.excluded);
         let next_excl = !cur_excl;
         let single = SheetCellRange::new(CellCoord::from(c), CellCoord::from(c));
-        app.execute_command("table.excludeCells", json!({ "sheet_id": ds.id.as_str(), "excluded": next_excl, "range": single }))
-            .map_err(|e| e.to_string())?;
+        app.execute_command("table.excludeCells", json!({ "sheet_id": ds.id.as_str(), "excluded": next_excl, "range": single }))?;
         app.grid.refresh_selection_stats(app.session.document());
         return Ok(Some(UiEventOutcome {
             handled: true,
@@ -1674,7 +1673,7 @@ fn toggle_exclude_active_grid_cells(app: &mut UiApp) -> Result<Option<UiEventOut
     Ok(None)
 }
 
-fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifiers: KeyModifiers) -> Result<UiEventOutcome, String> {
+fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifiers: KeyModifiers) -> Result<UiEventOutcome, UiError> {
     let trimmed = key.trim();
     let is_space = key == " " || trimmed.eq_ignore_ascii_case("space");
     let modal_open = app.canvas_dialogs.active_dialog != ActiveDialog::None;
@@ -1779,7 +1778,7 @@ fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifie
         && !text_focused
         && app.document().active_sheet_id.as_ref().is_some_and(|sid| app.document().data_sheet(sid).is_some())
     {
-        let outcome = crate::grid_view::handle_grid_key_down(app, trimmed, modifiers)?;
+        let outcome = crate::grid_view::handle_grid_key_down(app, trimmed, modifiers).map_err(UiError::InvalidParam)?;
         if outcome.handled {
             return Ok(outcome);
         }
@@ -1816,7 +1815,8 @@ fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifie
                     crate::control_io::host_routing::HostDialogOpener::ImportWizardPaste,
                     target_id.as_ref().map(SheetId::as_str),
                     None,
-                )?;
+                )
+                .map_err(UiError::DialogBlocked)?;
                 return Ok(UiEventOutcome {
                     handled: true,
                     action: String::from("shortcut:table.paste"),
@@ -1840,11 +1840,9 @@ fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifie
     }
 
     if secondary_ctrl_y_redo_allowed_for_os(cfg!(target_os = "macos"), app, text_focused, modifiers, trimmed) {
-        let outcome = app
-            .execute_typed(curvebook_engine::EngineCommand::EditRedo(curvebook_engine::cmd::edit::EmptyEditParams {}))
-            .map_err(|err| err.to_string())?;
+        let outcome = app.execute_typed(curvebook_engine::EngineCommand::EditRedo(curvebook_engine::cmd::edit::EmptyEditParams {}))?;
         clear_inspector_axis_buffers(app);
-        let result = serde_json::to_value(outcome).map_err(|err| format!("failed to serialize command outcome: {err}"))?;
+        let result = serde_json::to_value(outcome)?;
         return Ok(UiEventOutcome {
             handled: true,
             action: String::from("shortcut:edit.redo"),
@@ -1875,7 +1873,7 @@ fn handle_modal_key_down(
     trimmed: &str,
     is_space: bool,
     modifiers: KeyModifiers,
-) -> Result<UiEventOutcome, String> {
+) -> Result<UiEventOutcome, UiError> {
     if matches!(trimmed, "Escape" | "Esc") {
         clear_context_menu_state(app);
         if app.interaction.open_menu.take().is_some() {
@@ -1929,7 +1927,8 @@ fn handle_modal_key_down(
                 command_id: Some(cmd_id.to_owned()),
                 command_result: Some(outcome.payload),
             })
-        })?;
+        })
+        .map_err(UiError::DialogBlocked)?;
         if app.canvas_dialogs.active_dialog == ActiveDialog::None {
             clear_context_menu_state(app);
         }
@@ -1946,7 +1945,7 @@ fn handle_modal_key_down(
     Ok(UiEventOutcome { handled: false, action: String::from("modal.key_blocked"), ..Default::default() })
 }
 
-fn handle_inline_editor_key(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifiers: KeyModifiers) -> Result<UiEventOutcome, String> {
+fn handle_inline_editor_key(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifiers: KeyModifiers) -> Result<UiEventOutcome, UiError> {
     match key {
         "Enter" | "Return" => commit_inline_edit(app),
         "Escape" | "Esc" => Ok(cancel_inline_edit(app)),
@@ -1968,10 +1967,10 @@ fn handle_textbox_key(
     fid: &str,
     key: &str,
     modifiers: KeyModifiers,
-) -> Result<Option<UiEventOutcome>, String> {
+) -> Result<Option<UiEventOutcome>, UiError> {
     if matches!(fid, "formula_bar.input" | "mv_formula.name.input") && !modifiers.ctrl && !modifiers.meta && !modifiers.alt {
         if matches!(key, "Enter" | "Return") && fid == "formula_bar.input" {
-            let res = crate::grid_view::commit_formula_bar(app).map_err(|e| e.to_string())?;
+            let res = crate::grid_view::commit_formula_bar(app)?;
             return Ok(Some(UiEventOutcome {
                 handled: true,
                 action: String::from("formula_bar.committed"),
@@ -2124,7 +2123,7 @@ pub fn build_shortcut_candidates(key: &str, modifiers: KeyModifiers) -> Vec<Stri
     out
 }
 
-pub(crate) fn commit_inline_edit_if_active(app: &mut UiApp) -> Result<bool, String> {
+pub(crate) fn commit_inline_edit_if_active(app: &mut UiApp) -> Result<bool, UiError> {
     if !app.inline_editor.active {
         return Ok(false);
     }
@@ -2132,7 +2131,7 @@ pub(crate) fn commit_inline_edit_if_active(app: &mut UiApp) -> Result<bool, Stri
     Ok(true)
 }
 
-fn commit_inline_edit(app: &mut UiApp) -> Result<UiEventOutcome, String> {
+fn commit_inline_edit(app: &mut UiApp) -> Result<UiEventOutcome, UiError> {
     let mut editor = std::mem::take(&mut app.inline_editor);
     let intent = editor.take_commit_intent(app);
     app.inline_editor = editor;

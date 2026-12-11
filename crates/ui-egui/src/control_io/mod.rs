@@ -140,6 +140,15 @@ impl From<EngineError> for ControlCallError {
     }
 }
 
+impl From<crate::UiError> for ControlCallError {
+    fn from(err: crate::UiError) -> Self {
+        match err {
+            crate::UiError::Engine(engine_err) => Self::from(engine_err),
+            other => Self { message: other.to_string(), detail: None },
+        }
+    }
+}
+
 pub(super) fn engine_error_detail(err: &EngineError) -> Value {
     serde_json::to_value(err).unwrap_or_else(|_| {
         json!({
@@ -153,6 +162,6 @@ pub(super) fn engine_error_detail(err: &EngineError) -> Value {
     })
 }
 
-pub(super) fn map_ui_err(res: Result<Value, String>) -> Result<Value, ControlCallError> {
-    res.map_err(ControlCallError::from)
+pub(super) fn map_ui_err<E: Into<ControlCallError>>(res: Result<Value, E>) -> Result<Value, ControlCallError> {
+    res.map_err(Into::into)
 }

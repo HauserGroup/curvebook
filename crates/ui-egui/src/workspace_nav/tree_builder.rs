@@ -670,14 +670,14 @@ fn append_nested_results(
     }
 }
 
-pub(super) fn matches_search(entry: &NavigatorEntry, needle_lower: &str) -> bool {
-    if needle_lower.is_empty() {
+pub(super) fn matches_search(entry: &NavigatorEntry, query: &str) -> bool {
+    if query.trim().is_empty() {
         return true;
     }
-    entry.title.to_lowercase().contains(needle_lower)
-        || entry.sheet_id.as_str().to_lowercase().contains(needle_lower)
-        || entry.archetype_label.as_deref().is_some_and(|lbl| lbl.to_lowercase().contains(needle_lower))
-        || entry.subtitle.as_deref().is_some_and(|sub| sub.to_lowercase().contains(needle_lower))
+    crate::search_match::matches_filter(
+        query,
+        &[entry.title.as_str(), entry.sheet_id.as_str(), entry.archetype_label.as_deref().unwrap_or(""), entry.subtitle.as_deref().unwrap_or("")],
+    )
 }
 
 pub(super) fn build_folders(entries: &[NavigatorEntry], mode: NavigatorNestingMode, collapsed: &[SheetSection]) -> Vec<NavigatorFolder> {

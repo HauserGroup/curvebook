@@ -230,8 +230,11 @@ fn extract_clipped_continuous_region(main_src: &[CurveSamplePoint], lo: f64, hi:
     if main_src.len() < 2 || lo > hi {
         return Vec::new();
     }
-    let first_x = main_src[0].x;
-    let last_x = main_src[main_src.len() - 1].x;
+    let (Some(first), Some(last)) = (main_src.first(), main_src.last()) else {
+        return Vec::new();
+    };
+    let first_x = first.x;
+    let last_x = last.x;
     let eff_lo = lo.max(first_x);
     let eff_hi = hi.min(last_x);
     if eff_hi < eff_lo - 1e-12 {
@@ -304,9 +307,11 @@ fn emit_continuous_tail_polygon(
             let mut active_y_seg: Option<usize> = None;
 
             let flush_poly = |prims: &mut Vec<ScenePrimitive>, pts: &mut Vec<PointPt>| {
-                if pts.len() >= 2 {
+                if let Some(first) = pts.first()
+                    && pts.len() >= 2
+                {
                     let mut cmds = Vec::with_capacity(pts.len() + 4);
-                    cmds.push(PathCmd::MoveTo(PointPt::new(pts[0].x, base_py)));
+                    cmds.push(PathCmd::MoveTo(PointPt::new(first.x, base_py)));
                     for &p in pts.iter() {
                         cmds.push(PathCmd::LineTo(p));
                     }
@@ -406,7 +411,14 @@ fn emit_continuous_curve_stroke(primitives: &mut Vec<ScenePrimitive>, src: &[Cur
 fn min_mapped_x_spacing_pt(pts: &[CurveSamplePoint], x_axis: &SegmentedAxis) -> f64 {
     let mut xs: Vec<f64> = pts.iter().filter_map(|p| x_axis.map_value(p.x).map(|(_, px)| px)).collect();
     xs.sort_by(f64::total_cmp);
-    let min_dx = xs.windows(2).map(|w| (w[1] - w[0]).abs()).filter(|d| *d > 1e-3).fold(f64::INFINITY, f64::min);
+    let min_dx = xs
+        .windows(2)
+        .filter_map(|w| match w {
+            [a, b] => Some((b - a).abs()),
+            _ => None,
+        })
+        .filter(|d| *d > 1e-3)
+        .fold(f64::INFINITY, f64::min);
     if min_dx.is_finite() { min_dx } else { 18.0 }
 }
 
@@ -522,11 +534,12 @@ fn emit_discrete_cdf_step(
         return;
     }
     if is_shaded {
-        if mapped.len() >= 2
+        if let Some(first) = mapped.first()
+            && mapped.len() >= 2
             && let Some(step_path) = build_connecting_path(&mapped, LineConnectionKind::Staircase)
         {
             let mut cmds = Vec::with_capacity(step_path.commands.len() + 3);
-            cmds.push(PathCmd::MoveTo(PointPt::new(mapped[0].x, base_py)));
+            cmds.push(PathCmd::MoveTo(PointPt::new(first.x, base_py)));
             for cmd in step_path.commands {
                 match cmd {
                     PathCmd::MoveTo(pt) => cmds.push(PathCmd::LineTo(pt)),

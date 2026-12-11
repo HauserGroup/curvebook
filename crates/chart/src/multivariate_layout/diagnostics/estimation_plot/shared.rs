@@ -111,8 +111,10 @@ fn lookup_result_sheet_bootstrap(q: &BootstrapQuery<'_>) -> Option<BootstrapDist
         return None;
     }
 
-    let (res_a, res_b) =
-        if rs.analysis.selected_data_sets.len() >= 2 { (rs.analysis.selected_data_sets[0], rs.analysis.selected_data_sets[1]) } else { (0, 1) };
+    let (res_a, res_b) = match rs.analysis.selected_data_sets.as_slice() {
+        [a, b, ..] => (*a, *b),
+        _ => (0, 1),
+    };
     let negate = match (q.ctrl_col, q.test_col) {
         (Some(c), Some(t)) if (t, c) == (res_a, res_b) => false,
         (Some(c), Some(t)) if (c, t) == (res_a, res_b) => true,
@@ -236,7 +238,10 @@ pub(super) fn effective_paired_lines(graph: &GraphSheet) -> bool {
 pub(super) fn compute_beeswarm_x_offsets(mapped: &[(usize, f64, &ObsPoint)], min_sep_pt: f64, max_half_w: f64) -> Vec<f64> {
     let n = mapped.len();
     let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| mapped[a].1.total_cmp(&mapped[b].1).then_with(|| a.cmp(&b)));
+    order.sort_by(|&a, &b| match (mapped.get(a), mapped.get(b)) {
+        (Some(ma), Some(mb)) => ma.1.total_cmp(&mb.1).then_with(|| a.cmp(&b)),
+        _ => a.cmp(&b),
+    });
     let mut offsets = vec![0.0_f64; n];
     let mut placed: Vec<(f64, f64)> = Vec::with_capacity(n);
     let mut active_start = 0_usize;
@@ -244,7 +249,7 @@ pub(super) fn compute_beeswarm_x_offsets(mapped: &[(usize, f64, &ObsPoint)], min
     let sep2 = min_sep_pt * min_sep_pt;
 
     for idx in order {
-        let py = mapped[idx].1;
+        let Some(&(_, py, _)) = mapped.get(idx) else { continue };
         if min_sep_pt > 0.0 {
             while let Some(&(_, oy)) = placed.get(active_start) {
                 if py - oy >= min_sep_pt {
@@ -258,19 +263,20 @@ pub(super) fn compute_beeswarm_x_offsets(mapped: &[(usize, f64, &ObsPoint)], min
         let mut chosen = 0.0_f64;
         let mut ring = 0_usize;
         loop {
-            let candidates: [f64; 2] = if ring == 0 {
-                [0.0, 0.0]
+            let candidates_arr: [f64; 2];
+            let candidates: &[f64] = if ring == 0 {
+                &[0.0]
             } else {
                 let mag = (ring as f64) * step;
                 if mag > max_half_w {
                     chosen = if idx % 2 == 0 { max_half_w } else { -max_half_w };
                     break;
                 }
-                if idx % 2 == 0 { [mag, -mag] } else { [-mag, mag] }
+                candidates_arr = if idx % 2 == 0 { [mag, -mag] } else { [-mag, mag] };
+                &candidates_arr
             };
-            let count = if ring == 0 { 1 } else { 2 };
             let mut found = false;
-            for &cand in &candidates[..count] {
+            for &cand in candidates {
                 let collides = active_placed.iter().any(|&(ox, oy)| {
                     let dx = cand - ox;
                     let dy = py - oy;
@@ -291,7 +297,9 @@ pub(super) fn compute_beeswarm_x_offsets(mapped: &[(usize, f64, &ObsPoint)], min
                 break;
             }
         }
-        offsets[idx] = chosen;
+        if let Some(slot) = offsets.get_mut(idx) {
+            *slot = chosen;
+        }
         placed.push((chosen, py));
     }
     offsets

@@ -2055,14 +2055,14 @@ fn vws_enforces_entry_byte_and_count_caps() {
     let mut folder = VirtualWorkspaceFolder::new("caps.curvebook.d");
 
     let err = folder.write_file("big.bin", vec![b'a'; max_entry + 1]).expect_err("entry > 64 MiB must fail");
-    assert!(err.contains("per-entry byte limit"), "unexpected error: {err}");
+    assert!(err.to_string().contains("per-entry byte limit"), "unexpected error: {err}");
 
     let chunk = vec![b'x'; 32 * 1024 * 1024];
     for idx in 0..4 {
         folder.write_file(&format!("part_{idx}.bin"), chunk.clone()).expect("4 x 32 MiB fits within 128 MiB");
     }
     let total_err = folder.write_file("part_4.bin", vec![b'z']).expect_err("> 128 MiB total must fail");
-    assert!(total_err.contains("total byte budget"), "unexpected error: {total_err}");
+    assert!(total_err.to_string().contains("total byte budget"), "unexpected error: {total_err}");
 
     folder.write_file("part_3.bin", vec![b'y'; 16]).expect("shrinking overwrite succeeds");
     folder.write_file("extra.txt", b"ok".to_vec()).expect("small write after shrink succeeds");
@@ -2071,7 +2071,7 @@ fn vws_enforces_entry_byte_and_count_caps() {
     for idx in 0..=limits.max_entries {
         too_many.files.insert(format!("items/f_{idx}.txt"), b"x".to_vec());
     }
-    assert!(too_many.open_unpacked_snapshot().expect_err("> 4096 entries must fail").contains("maximum entry count"));
+    assert!(too_many.open_unpacked_snapshot().expect_err("> 4096 entries must fail").to_string().contains("maximum entry count"));
 }
 
 #[test]
@@ -2087,7 +2087,7 @@ fn vws_validates_manifest_crc_schema_and_declared_sheets() -> Result<(), Box<dyn
     // 1. Missing or malformed manifest rejected
     let mut missing = folder.clone();
     missing.files.remove("manifest.json");
-    assert!(missing.open_unpacked_snapshot().expect_err("missing manifest").contains("manifest.json"));
+    assert!(missing.open_unpacked_snapshot().expect_err("missing manifest").to_string().contains("manifest.json"));
     for bad in [&b"not-json"[..], &b"[]"[..]] {
         let mut f = folder.clone();
         f.write_file("manifest.json", bad.to_vec())?;
@@ -2101,12 +2101,12 @@ fn vws_validates_manifest_crc_schema_and_declared_sheets() -> Result<(), Box<dyn
     let mut tampered_doc = crc_folder.clone();
     let doc_text = String::from_utf8(tampered_doc.read_file("document.json").ok_or("missing doc")?.to_vec())?;
     tampered_doc.write_file("document.json", format!("{doc_text} ").into_bytes())?;
-    assert!(tampered_doc.open_unpacked_snapshot().expect_err("tampered doc").contains("CRC-32 mismatch"));
+    assert!(tampered_doc.open_unpacked_snapshot().expect_err("tampered doc").to_string().contains("CRC-32 mismatch"));
 
     let sheet_key = crc_folder.list_files().into_iter().find(|p| p.starts_with("sheets/")).ok_or("missing sheet csv")?;
     let mut tampered_csv = crc_folder.clone();
     tampered_csv.write_file(&sheet_key, b"X,Y\n999,888\n".to_vec())?;
-    assert!(tampered_csv.open_unpacked_snapshot().expect_err("tampered csv").contains("CRC-32 mismatch"));
+    assert!(tampered_csv.open_unpacked_snapshot().expect_err("tampered csv").to_string().contains("CRC-32 mismatch"));
 
     // 3. Schema version, legacy magic, forged sheets/title, and missing declared sheet CSV rejected
     assert_manifest_mutation_rejected(&folder, |m| m["schema_version"] = json!(CURRENT_SCHEMA_VERSION + 1))?;

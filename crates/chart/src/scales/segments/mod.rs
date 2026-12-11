@@ -368,7 +368,11 @@ impl ResolvedAxis {
             if let Some(first) = self.segments.first() {
                 diag.record_domain_rejection(first.scale, value);
             }
-        } else if self.segments.windows(2).any(|w| value > w[0].domain_min.max(w[0].domain_max) && value < w[1].domain_min.min(w[1].domain_max)) {
+        } else if self
+            .segments
+            .windows(2)
+            .any(|w| matches!(w, [a, b] if value > a.domain_min.max(a.domain_max) && value < b.domain_min.min(b.domain_max)))
+        {
             diag.break_gap_skipped += 1;
         } else {
             diag.out_of_segment_skipped += 1;

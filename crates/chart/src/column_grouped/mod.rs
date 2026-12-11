@@ -29,8 +29,9 @@ use items::{ItemRenderFlags, render_before_after_connectors_oriented, render_sin
 
 use crate::scene::{ChartError, ChartScene, ChartWarning, SourceCellId};
 use crate::xy::{
-    LegendItem, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, configure_plot_rect_for_y_ticks, estimate_y_preview_span,
-    preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome, render_legend_and_annotations, resolve_data_sheet, summarize_subcells,
+    LegendItem, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, configure_plot_rect_for_y_ticks,
+    configure_plot_rect_for_y_ticks_with_bottom, estimate_categorical_x_extra_bottom_pt, estimate_y_preview_span, preview_y_ticks_for_axis,
+    primary_info_sheet_id, render_cartesian_chrome, render_legend_and_annotations, resolve_data_sheet, summarize_subcells,
 };
 
 #[derive(Debug, Clone)]
@@ -145,7 +146,21 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
         })
         .collect();
     let resolved_cld = resolve_cld_overlay(graph, doc, &slot_metas, &mut scene.warnings);
-    let bracket_margin_pt = if active_bracket_est > 0 { ((active_bracket_est.min(4) as f64) * 16.0).min(64.0) } else { 0.0 };
+    let style = crate::resolve_figure_style(doc, &graph.spec);
+    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let bracket_margin_pt = if active_bracket_est == 0 {
+        0.0
+    } else if legacy_v1 {
+        ((active_bracket_est.min(4) as f64) * 16.0).min(64.0)
+    } else {
+        let raw: f64 = match active_bracket_est {
+            1 => 14.0,
+            2 => 24.0,
+            3 => 36.0,
+            _ => 50.0,
+        };
+        raw.min((scene.height_pt * 0.22).max(28.0))
+    };
     let cld_margin_pt = if resolved_cld.is_some() { cld_reserved_top_margin_pt(&graph.spec) } else { 0.0 };
     let legend_items = primary_opt.map(|primary| build_legend_items(graph, primary)).unwrap_or_default();
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
@@ -171,7 +186,11 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
     }
 
     let include_zero_y = items.iter().any(|it| matches!(it.gdo, GraphicalDataObject::BarWithReplicates { .. }));
-    let bracket_headroom = if active_bracket_est > 0 { (0.14 + 0.04 * (active_bracket_est.saturating_sub(1).min(3) as f64)).min(0.26) } else { 0.05 };
+    let bracket_headroom = if active_bracket_est > 0 {
+        if legacy_v1 { (0.14 + 0.04 * (active_bracket_est.saturating_sub(1).min(3) as f64)).min(0.26) } else { 0.06 }
+    } else {
+        0.05
+    };
     let headroom =
         if resolved_cld.is_some() { if active_bracket_est > 0 { (bracket_headroom + 0.05).min(0.30) } else { 0.12 } } else { bracket_headroom };
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, bracket_margin_pt + cld_margin_pt);
@@ -188,6 +207,21 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
         &y_preview_ticks,
         typography,
     );
+    let cat_x_extra_bottom = estimate_categorical_x_extra_bottom_pt(graph, doc, scene.plot_rect_pt.width, &tick_positions, typography);
+    if cat_x_extra_bottom > 0.0 {
+        configure_plot_rect_for_y_ticks_with_bottom(
+            graph,
+            Some(doc),
+            scene,
+            has_y2,
+            bracket_margin_pt + cld_margin_pt,
+            cat_x_extra_bottom,
+            legend_reserve,
+            None,
+            &y_preview_ticks,
+            typography,
+        );
+    }
     let r = scene.plot_rect_pt;
     let x_axis = SegmentedAxis::build(&graph.spec.x_axis, r.x, r.right(), &x_vals, false, 0.0);
     let y_axis = SegmentedAxis::build(&graph.spec.y_axis, r.bottom(), r.y, &y_vals, include_zero_y, headroom);
@@ -309,22 +343,24 @@ fn prepare_superimposed_items(items: &mut Vec<CategorySlotItem>) {
     x_order.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
     let mut start = 0_usize;
-    while start < x_order.len() {
-        let anchor_x = x_order[start].0;
+    while let Some(&(anchor_x, _)) = x_order.get(start) {
         let mut end = start + 1;
-        while end < x_order.len() && (x_order[end].0 - anchor_x).abs() < 1e-6 {
+        while x_order.get(end).is_some_and(|&(x, _)| (x - anchor_x).abs() < 1e-6) {
             end += 1;
         }
-        if end - start > 1 {
-            let cluster = &mut x_order[start..end];
-            if cluster.windows(2).any(|w| w[0].1 > w[1].1) {
+        if end - start > 1
+            && let Some(cluster) = x_order.get_mut(start..end)
+        {
+            if cluster.windows(2).any(|w| matches!(w, [a, b] if a.1 > b.1)) {
                 cluster.sort_unstable_by_key(|&(_, pos)| pos);
             }
             for (rank_at_x, &(_, pos)) in cluster.iter().enumerate().skip(1) {
-                if matches!(items[pos].gdo, GraphicalDataObject::BarWithReplicates { .. } | GraphicalDataObject::FloatingBar { .. }) {
+                if let Some(item) = items.get_mut(pos)
+                    && matches!(item.gdo, GraphicalDataObject::BarWithReplicates { .. } | GraphicalDataObject::FloatingBar { .. })
+                {
                     let narrow = (1.0 - 0.12 * (rank_at_x as f64).min(4.0)).max(0.35);
-                    items[pos].slot_width_data *= narrow;
-                    if let Some(ref mut w_pt) = items[pos].bar_width_override_pt {
+                    item.slot_width_data *= narrow;
+                    if let Some(ref mut w_pt) = item.bar_width_override_pt {
                         *w_pt *= narrow;
                     }
                 }
@@ -548,11 +584,17 @@ fn extract_column_presummarized(
         let (lower, upper) = if let Some(eb) = err_spec {
             match eb.metric {
                 ErrorBarMetric::Sd => {
-                    let sd = pooled.sd.unwrap_or_else(|| if points.len() == 1 { points[0].sd } else { 0.0 });
+                    let sd = pooled.sd.unwrap_or(match points.as_slice() {
+                        [only] => only.sd,
+                        _ => 0.0,
+                    });
                     (center - sd, center + sd)
                 }
                 ErrorBarMetric::Sem => {
-                    let sem = pooled.sem.unwrap_or_else(|| if points.len() == 1 { points[0].sd / points[0].n.sqrt() } else { 0.0 });
+                    let sem = pooled.sem.unwrap_or_else(|| match points.as_slice() {
+                        [only] => only.sd / only.n.sqrt(),
+                        _ => 0.0,
+                    });
                     (center - sem, center + sem)
                 }
                 ErrorBarMetric::ConfidenceInterval95 => {
@@ -815,7 +857,7 @@ fn extract_grouped_items(
     match arrangement {
         GroupedArrangement::Interleaved => {
             for (r, &cx) in numeric_rows.iter().enumerate().take(nrows) {
-                let step = if r + 1 < nrows { (numeric_rows[r + 1] - cx).abs().max(0.5) } else { 1.0 };
+                let step = if r + 1 < nrows { numeric_rows.get(r + 1).map_or(1.0, |&next_x| (next_x - cx).abs().max(0.5)) } else { 1.0 };
                 let cluster_w = step * 0.76;
                 let slot_w = cluster_w / (ncols as f64);
                 let row_label = grouped_row_tick_label(table, cat_axis, r);
@@ -1078,13 +1120,15 @@ fn record_stack_extents(center: f64, lo: f64, hi: f64, sg: usize, pos: &mut Vec<
         neg.resize(sg + 1, 0.0);
     }
     if center >= 0.0 {
-        pos[sg] += center;
-        target.push(pos[sg]);
-        target.push(pos[sg] + (hi - center).max(0.0));
-    } else {
-        neg[sg] += center;
-        target.push(neg[sg]);
-        target.push(neg[sg] - (center - lo).max(0.0));
+        if let Some(p) = pos.get_mut(sg) {
+            *p += center;
+            target.push(*p);
+            target.push(*p + (hi - center).max(0.0));
+        }
+    } else if let Some(n) = neg.get_mut(sg) {
+        *n += center;
+        target.push(*n);
+        target.push(*n - (center - lo).max(0.0));
     }
 }
 

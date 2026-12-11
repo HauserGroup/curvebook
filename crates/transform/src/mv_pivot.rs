@@ -219,8 +219,9 @@ pub fn resolve_mv_pivot_plan(
             if let Some(rtc) = row_title_col
                 && (rtc == group_col || rtc == response_col)
             {
+                let title = mv.variables.get(rtc).map_or("", |v| v.title.as_str());
                 return Err(TransformError::InvalidSpec {
-                    message: format!("row_title_column `{}` cannot be the same as `group` or `response`", mv.variables[rtc].title),
+                    message: format!("row_title_column `{title}` cannot be the same as `group` or `response`"),
                 });
             }
             Ok(MvPivotPlan::Column { group_col, response_col, subject_col, row_title_col })
@@ -383,25 +384,24 @@ fn resolve_column_ref(mv: &MultipleVariablesTable, role_name: &str, col_ref: &Ex
                 return Err(TransformError::InvalidSpec { message: format!("role `{role_name}` variable name must not be empty") });
             }
             let exact: Vec<usize> = mv.variables.iter().enumerate().filter(|(_, v)| v.title.trim() == needle).map(|(i, _)| i).collect();
-            if exact.len() == 1 {
-                return Ok(exact[0]);
-            }
-            if exact.len() > 1 {
-                return Err(TransformError::InvalidSpec {
-                    message: format!("ambiguous variable name `{needle}` for role `{role_name}` (matches {} columns)", exact.len()),
-                });
+            match exact.as_slice() {
+                [only] => return Ok(*only),
+                [] => {}
+                many => {
+                    return Err(TransformError::InvalidSpec {
+                        message: format!("ambiguous variable name `{needle}` for role `{role_name}` (matches {} columns)", many.len()),
+                    });
+                }
             }
             let ci: Vec<usize> =
                 mv.variables.iter().enumerate().filter(|(_, v)| v.title.trim().eq_ignore_ascii_case(needle)).map(|(i, _)| i).collect();
-            if ci.len() == 1 {
-                return Ok(ci[0]);
+            match ci.as_slice() {
+                [only] => Ok(*only),
+                [] => Err(TransformError::InvalidSpec { message: format!("variable `{needle}` bound to role `{role_name}` was not found") }),
+                many => Err(TransformError::InvalidSpec {
+                    message: format!("ambiguous variable name `{needle}` for role `{role_name}` (matches {} columns)", many.len()),
+                }),
             }
-            if ci.len() > 1 {
-                return Err(TransformError::InvalidSpec {
-                    message: format!("ambiguous variable name `{needle}` for role `{role_name}` (matches {} columns)", ci.len()),
-                });
-            }
-            Err(TransformError::InvalidSpec { message: format!("variable `{needle}` bound to role `{role_name}` was not found") })
         }
     }
 }
@@ -770,8 +770,29 @@ fn prepare_xy_pivot(
 ) -> Result<PreparedXyPivot, TransformError> {
     let rows = mv_row_count(mv);
     let bound_cols: Vec<usize> = [Some(x_col), Some(response_col), group_col, replicate_col].into_iter().flatten().collect();
+    let x_var = mv
+        .variables
+        .get(x_col)
+        .ok_or_else(|| TransformError::InvalidSpec { message: format!("x_col index {x_col} exceeds variable count {}", mv.variables.len()) })?;
+    let resp_var = mv.variables.get(response_col).ok_or_else(|| TransformError::InvalidSpec {
+        message: format!("response_col index {response_col} exceeds variable count {}", mv.variables.len()),
+    })?;
+    let group_var = group_col
+        .map(|gc| {
+            mv.variables
+                .get(gc)
+                .ok_or_else(|| TransformError::InvalidSpec { message: format!("group_col index {gc} exceeds variable count {}", mv.variables.len()) })
+        })
+        .transpose()?;
+    let rep_var = replicate_col
+        .map(|rc| {
+            mv.variables.get(rc).ok_or_else(|| TransformError::InvalidSpec {
+                message: format!("replicate_col index {rc} exceeds variable count {}", mv.variables.len()),
+            })
+        })
+        .transpose()?;
 
-    let rep_is_cat = replicate_col.is_some_and(|rc| is_categorical_or_text_replicate(&mv.variables[rc]));
+    let rep_is_cat = rep_var.is_some_and(is_categorical_or_text_replicate);
 
     struct RawXyObs {
         old_r: usize,
@@ -801,13 +822,13 @@ fn prepare_xy_pivot(
     let mut skipped_bad_cat_rep = 0_usize;
     let mut bad_num_rep = 0_usize;
 
-    let single_group_title = non_empty_or(&mv.variables[response_col].title, "Y");
+    let single_group_title = non_empty_or(&resp_var.title, "Y");
 
     for r in 0..rows {
-        let x_cell = mv.variables[x_col].cells.get(r);
+        let x_cell = x_var.cells.get(r);
         let xv_opt = x_cell.and_then(|c| c.value.finite_f64());
-        let g_tok_opt = match group_col {
-            Some(gc) => mv_cell_level_token(mv.variables[gc].cells.get(r)),
+        let g_tok_opt = match group_var {
+            Some(gv) => mv_cell_level_token(gv.cells.get(r)),
             None => Some(single_group_title.clone()),
         };
 
@@ -836,8 +857,8 @@ fn prepare_xy_pivot(
 
         let mut rep_tok = None;
         let mut rep_num = None;
-        if let Some(rc) = replicate_col {
-            let rep_cell = mv.variables[rc].cells.get(r);
+        if let Some(rv) = rep_var {
+            let rep_cell = rv.cells.get(r);
             if rep_is_cat {
                 let Some(rt) = mv_cell_level_token(rep_cell) else {
                     let skipped = count_mv_row_occupied(mv, bound_cols.iter().copied(), r);
@@ -886,10 +907,8 @@ fn prepare_xy_pivot(
         warnings.push(format!("Dropped {skipped_x_or_group} cell(s) from rows with missing/non-numeric X or excluded group labels"));
     }
     if skipped_bad_response > 0 {
-        warnings.push(format!(
-            "Skipped {skipped_bad_response} row(s) with non-numeric or non-finite (NaN/Inf) response values in `{}`",
-            mv.variables[response_col].title
-        ));
+        warnings
+            .push(format!("Skipped {skipped_bad_response} row(s) with non-numeric or non-finite (NaN/Inf) response values in `{}`", resp_var.title));
     }
     if skipped_bad_cat_rep > 0 {
         warnings.push(format!("Skipped {skipped_bad_cat_rep} row(s) with missing or excluded replicate labels"));
@@ -902,14 +921,14 @@ fn prepare_xy_pivot(
         return Err(TransformError::InvalidInput { message: String::from("no valid (X, Response) rows available to pivot into XY") });
     }
 
-    let ordered_groups = match group_col {
-        Some(gc) => ordered_active_levels(&mv.variables[gc], &active_groups),
+    let ordered_groups = match group_var {
+        Some(gv) => ordered_active_levels(gv, &active_groups),
         None => vec![single_group_title.clone()],
     };
     let group_idx_by_tok: BTreeMap<&str, usize> = ordered_groups.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
 
-    let ordered_cat_reps = match replicate_col {
-        Some(rc) if rep_is_cat => ordered_active_levels(&mv.variables[rc], &active_cat_reps),
+    let ordered_cat_reps = match rep_var {
+        Some(rv) if rep_is_cat => ordered_active_levels(rv, &active_cat_reps),
         _ => Vec::new(),
     };
     let cat_rep_idx_by_tok: BTreeMap<&str, usize> = ordered_cat_reps.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
@@ -928,10 +947,12 @@ fn prepare_xy_pivot(
     }
 
     let mut order: Vec<usize> = (0..x_keys.len()).collect();
-    order.sort_by(|&a, &b| x_keys[a].total_cmp(&x_keys[b]));
+    order.sort_by(|&a, &b| x_keys.get(a).copied().unwrap_or(f64::NAN).total_cmp(&x_keys.get(b).copied().unwrap_or(f64::NAN)));
     let mut remap_x = vec![0_usize; x_keys.len()];
     for (new_idx, &old_idx) in order.iter().enumerate() {
-        remap_x[old_idx] = new_idx;
+        if let Some(slot) = remap_x.get_mut(old_idx) {
+            *slot = new_idx;
+        }
     }
 
     let n_rows = order.len();
@@ -952,8 +973,8 @@ fn prepare_xy_pivot(
     }
     validate_subcolumns(max_reps)?;
 
-    let dataset_titles: Vec<String> = match group_col {
-        Some(gc) => ordered_groups.iter().map(|g| format_level_label(&mv.variables[gc].title, g, options.include_variable_name_prefixes)).collect(),
+    let dataset_titles: Vec<String> = match group_var {
+        Some(gv) => ordered_groups.iter().map(|g| format_level_label(&gv.title, g, options.include_variable_name_prefixes)).collect(),
         None => ordered_groups,
     };
     validate_title_slice(&dataset_titles)?;
@@ -961,7 +982,7 @@ fn prepare_xy_pivot(
     validate_title_slice(&subcolumn_titles)?;
     validate_cell_budget(n_rows, n_cols, max_reps, 1, "MultipleVariables XY pivot")?;
 
-    let sorted_x_keys = order.iter().map(|&old_idx| x_keys[old_idx]).collect();
+    let sorted_x_keys = order.iter().filter_map(|&old_idx| x_keys.get(old_idx).copied()).collect();
     let sorted_x_excluded = order.iter().map(|&old_idx| x_any_excluded.contains(&old_idx) && !x_any_active.contains(&old_idx)).collect();
 
     Ok(PreparedXyPivot {
@@ -969,7 +990,7 @@ fn prepare_xy_pivot(
         max_reps,
         dataset_titles,
         subcolumn_titles,
-        x_title: non_empty_or(&mv.variables[x_col].title, "X"),
+        x_title: non_empty_or(&x_var.title, "X"),
         sorted_x_keys,
         sorted_x_excluded,
         remap_x,
@@ -999,17 +1020,19 @@ fn execute_xy_pivot(
     for (new_r, (&xv, &x_excl)) in prep.sorted_x_keys.iter().zip(prep.sorted_x_excluded.iter()).enumerate() {
         set_x_cell(&mut xy, new_r, 0, Cell { value: CellValue::Number(xv), excluded: x_excl });
     }
-    for (gi, title) in prep.dataset_titles.into_iter().enumerate() {
-        xy.data_sets[gi].title = title;
+    for (ds, title) in xy.data_sets.iter_mut().zip(prep.dataset_titles) {
+        ds.title = title;
         if !prep.subcolumn_titles.is_empty() {
-            xy.data_sets[gi].subcolumn_titles = prep.subcolumn_titles.clone();
+            ds.subcolumn_titles = prep.subcolumn_titles.clone();
         }
     }
 
     let mut coord_map = BTreeMap::new();
     let mut preserved = prep.preserved_header_cells;
     for ((old_xi, gi), assigned) in prep.assigned_buckets {
-        let dst_r = prep.remap_x[old_xi];
+        let Some(&dst_r) = prep.remap_x.get(old_xi) else {
+            continue;
+        };
         let shared_x_excluded = prep.sorted_x_excluded.get(dst_r).copied().unwrap_or(false);
         for (s, old_r, (mut cell, x_excluded)) in assigned {
             let y_was_excluded = cell.excluded;
@@ -1083,13 +1106,27 @@ fn prepare_column_pivot(
     let mut warnings = Vec::new();
     let mut skipped_bad_response = 0_usize;
 
+    let group_var = mv.variables.get(group_col).ok_or_else(|| TransformError::InvalidSpec {
+        message: format!("group_col index {group_col} exceeds variable count {}", mv.variables.len()),
+    })?;
+    let resp_var = mv.variables.get(response_col).ok_or_else(|| TransformError::InvalidSpec {
+        message: format!("response_col index {response_col} exceeds variable count {}", mv.variables.len()),
+    })?;
+    let row_title_var = row_title_col
+        .map(|rtc| {
+            mv.variables.get(rtc).ok_or_else(|| TransformError::InvalidSpec {
+                message: format!("row_title_col index {rtc} exceeds variable count {}", mv.variables.len()),
+            })
+        })
+        .transpose()?;
+
     let Some(sc) = subject_col else {
         let mut active_groups = BTreeSet::new();
         let mut raw_by_group: BTreeMap<String, Vec<(usize, Cell, Option<String>)>> = BTreeMap::new();
         let mut skipped_unstack_cells = 0_usize;
 
         for r in 0..rows {
-            let Some(gk) = mv_cell_level_token(mv.variables[group_col].cells.get(r)) else {
+            let Some(gk) = mv_cell_level_token(group_var.cells.get(r)) else {
                 let skipped = count_mv_row_occupied(mv, [group_col, response_col], r);
                 if skipped > 0 {
                     dropped_cells += skipped;
@@ -1110,7 +1147,7 @@ fn prepare_column_pivot(
                     continue;
                 }
             };
-            let rt = row_title_col.and_then(|rtc| mv_cell_level_token(mv.variables[rtc].cells.get(r)));
+            let rt = row_title_var.and_then(|rtv| mv_cell_level_token(rtv.cells.get(r)));
             active_groups.insert(gk.clone());
             preserved_header_cells += 1;
             raw_by_group.entry(gk).or_default().push((r, cell, rt));
@@ -1122,16 +1159,16 @@ fn prepare_column_pivot(
         if skipped_bad_response > 0 {
             warnings.push(format!(
                 "Skipped {skipped_bad_response} row(s) with non-numeric or non-finite (NaN/Inf) response values in `{}`",
-                mv.variables[response_col].title
+                resp_var.title
             ));
         }
         if active_groups.is_empty() {
             return Err(TransformError::InvalidInput { message: String::from("no group levels found to unstack into Column table") });
         }
 
-        let ordered_groups = ordered_active_levels(&mv.variables[group_col], &active_groups);
+        let ordered_groups = ordered_active_levels(group_var, &active_groups);
         let group_titles: Vec<String> =
-            ordered_groups.iter().map(|g| format_level_label(&mv.variables[group_col].title, g, options.include_variable_name_prefixes)).collect();
+            ordered_groups.iter().map(|g| format_level_label(&group_var.title, g, options.include_variable_name_prefixes)).collect();
         let mut buckets = Vec::with_capacity(ordered_groups.len());
         for g in &ordered_groups {
             buckets.push(raw_by_group.remove(g).unwrap_or_default());
@@ -1153,6 +1190,10 @@ fn prepare_column_pivot(
     };
 
     // Subject-matched Column pivot
+    let subj_var = mv
+        .variables
+        .get(sc)
+        .ok_or_else(|| TransformError::InvalidSpec { message: format!("subject_col index {sc} exceeds variable count {}", mv.variables.len()) })?;
     let bound_cols = [group_col, response_col, sc];
     let mut active_subjects = BTreeMap::new();
     let mut active_groups = BTreeMap::new();
@@ -1161,8 +1202,7 @@ fn prepare_column_pivot(
     let mut skipped_missing_levels = 0_usize;
 
     for r in 0..rows {
-        let (Some(sid), Some(gl)) = (mv_cell_level_token(mv.variables[sc].cells.get(r)), mv_cell_level_token(mv.variables[group_col].cells.get(r)))
-        else {
+        let (Some(sid), Some(gl)) = (mv_cell_level_token(subj_var.cells.get(r)), mv_cell_level_token(group_var.cells.get(r))) else {
             let skipped = count_mv_row_occupied(mv, bound_cols, r);
             if skipped > 0 {
                 dropped_cells += skipped;
@@ -1190,8 +1230,8 @@ fn prepare_column_pivot(
             }
         };
 
-        if let Some(rtc) = row_title_col
-            && let Some(lbl) = mv_cell_level_token(mv.variables[rtc].cells.get(r)).or_else(|| legacy_subjects.then(|| sid.clone()))
+        if let Some(rtv) = row_title_var
+            && let Some(lbl) = mv_cell_level_token(rtv.cells.get(r)).or_else(|| legacy_subjects.then(|| sid.clone()))
         {
             custom_title_by_subj.entry(sid.clone()).or_insert(lbl);
         }
@@ -1205,17 +1245,15 @@ fn prepare_column_pivot(
         warnings.push(format!("Dropped {skipped_missing_levels} cell(s) from rows with missing or excluded subject/group labels"));
     }
     if !legacy_subjects && skipped_bad_response > 0 {
-        warnings.push(format!(
-            "Skipped {skipped_bad_response} row(s) with non-numeric or non-finite (NaN/Inf) response values in `{}`",
-            mv.variables[response_col].title
-        ));
+        warnings
+            .push(format!("Skipped {skipped_bad_response} row(s) with non-numeric or non-finite (NaN/Inf) response values in `{}`", resp_var.title));
     }
     if active_subjects.is_empty() || active_groups.is_empty() {
         return Err(TransformError::InvalidInput { message: String::from("no valid subject-group observations available for rearrangement") });
     }
 
-    let ordered_subjects = ordered_subject_levels(&mv.variables[sc], active_subjects, legacy_subjects);
-    let ordered_groups = ordered_subject_levels(&mv.variables[group_col], active_groups, legacy_subjects);
+    let ordered_subjects = ordered_subject_levels(subj_var, active_subjects, legacy_subjects);
+    let ordered_groups = ordered_subject_levels(group_var, active_groups, legacy_subjects);
     let subject_titles: Vec<String> = ordered_subjects
         .iter()
         .map(|s| {
@@ -1224,7 +1262,7 @@ fn prepare_column_pivot(
         })
         .collect();
     let group_titles: Vec<String> =
-        ordered_groups.iter().map(|g| format_level_label(&mv.variables[group_col].title, g, options.include_variable_name_prefixes)).collect();
+        ordered_groups.iter().map(|g| format_level_label(&group_var.title, g, options.include_variable_name_prefixes)).collect();
 
     validate_data_sets(group_titles.len())?;
     validate_rows(subject_titles.len())?;
@@ -1303,16 +1341,19 @@ fn execute_column_pivot(
                 ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::Single, prep.group_titles.len(), max_rows)?;
             let mut row_titles = vec![String::new(); max_rows];
             for (ci, g_name) in prep.group_titles.into_iter().enumerate() {
-                tbl.data_sets[ci].title = g_name;
+                if let Some(ds) = tbl.data_sets.get_mut(ci) {
+                    ds.title = g_name;
+                }
                 if let Some(bucket) = buckets.get(ci) {
                     for (dst_r, (old_r, cell, rt)) in bucket.iter().enumerate() {
                         if is_occupied(cell) {
                             preserved += 1;
                         }
                         if let Some(lbl) = rt
-                            && row_titles.get(dst_r).is_some_and(String::is_empty)
+                            && let Some(rt_slot) = row_titles.get_mut(dst_r)
+                            && rt_slot.is_empty()
                         {
-                            row_titles[dst_r] = truncate_utf8_to_bytes(lbl, MAX_TITLE_BYTES).to_owned();
+                            *rt_slot = truncate_utf8_to_bytes(lbl, MAX_TITLE_BYTES).to_owned();
                         }
                         set_dataset_cell(&mut tbl.data_sets, ci, dst_r, 0, cell.clone());
                         coord_map.insert(CellCoord::new(*old_r, response_col, 0), CellCoord::new(dst_r, ci, 0));
@@ -1329,8 +1370,8 @@ fn execute_column_pivot(
             let mut tbl = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, prep.group_titles.len(), subject_titles.len())?;
             tbl.row_titles = subject_titles;
             tbl.row_titles_expanded = true;
-            for (g_idx, g_name) in prep.group_titles.into_iter().enumerate() {
-                tbl.data_sets[g_idx].title = g_name;
+            for (ds, g_name) in tbl.data_sets.iter_mut().zip(prep.group_titles) {
+                ds.title = g_name;
             }
             for ((s_idx, g_idx), (cell, src_row_opt)) in averaged_cells {
                 if is_occupied(&cell) {
@@ -1425,12 +1466,24 @@ fn prepare_grouped_subject_pivot(
     let mut active_subjects = BTreeMap::new();
     let mut raw_buckets: SubjectObsMap<(String, String, String)> = BTreeMap::new();
 
+    let subj_var = mv
+        .variables
+        .get(subj_col)
+        .ok_or_else(|| TransformError::InvalidSpec { message: format!("subj_col index {subj_col} exceeds variable count {}", mv.variables.len()) })?;
+    let row_var = mv.variables.get(row_factor_col).ok_or_else(|| TransformError::InvalidSpec {
+        message: format!("row_factor_col index {row_factor_col} exceeds variable count {}", mv.variables.len()),
+    })?;
+    let col_var = mv.variables.get(col_factor_col).ok_or_else(|| TransformError::InvalidSpec {
+        message: format!("col_factor_col index {col_factor_col} exceeds variable count {}", mv.variables.len()),
+    })?;
+    let resp_var = mv.variables.get(response_col).ok_or_else(|| TransformError::InvalidSpec {
+        message: format!("response_col index {response_col} exceeds variable count {}", mv.variables.len()),
+    })?;
+
     for r in 0..rows {
-        let (Some(sid), Some(rl), Some(cl)) = (
-            mv_cell_level_token(mv.variables[subj_col].cells.get(r)),
-            mv_cell_level_token(mv.variables[row_factor_col].cells.get(r)),
-            mv_cell_level_token(mv.variables[col_factor_col].cells.get(r)),
-        ) else {
+        let (Some(sid), Some(rl), Some(cl)) =
+            (mv_cell_level_token(subj_var.cells.get(r)), mv_cell_level_token(row_var.cells.get(r)), mv_cell_level_token(col_var.cells.get(r)))
+        else {
             let skipped = count_mv_row_occupied(mv, bound_cols, r);
             if skipped > 0 {
                 dropped_cells += skipped;
@@ -1468,18 +1521,16 @@ fn prepare_grouped_subject_pivot(
         warnings.push(format!("Dropped {skipped_missing_factors} cell(s) from rows with missing or excluded factor/subject labels"));
     }
     if !legacy_subjects && skipped_bad_response > 0 {
-        warnings.push(format!(
-            "Skipped {skipped_bad_response} row(s) with non-numeric or non-finite (NaN/Inf) response values in `{}`",
-            mv.variables[response_col].title
-        ));
+        warnings
+            .push(format!("Skipped {skipped_bad_response} row(s) with non-numeric or non-finite (NaN/Inf) response values in `{}`", resp_var.title));
     }
     if active_rows.is_empty() || active_cols.is_empty() || active_subjects.is_empty() {
         return Err(TransformError::InvalidInput { message: String::from("no valid grouped subject observations available for rearrangement") });
     }
 
-    let ordered_rows = ordered_subject_levels(&mv.variables[row_factor_col], active_rows, legacy_subjects);
-    let ordered_cols = ordered_subject_levels(&mv.variables[col_factor_col], active_cols, legacy_subjects);
-    let ordered_subjects = ordered_subject_levels(&mv.variables[subj_col], active_subjects, legacy_subjects);
+    let ordered_rows = ordered_subject_levels(row_var, active_rows, legacy_subjects);
+    let ordered_cols = ordered_subject_levels(col_var, active_cols, legacy_subjects);
+    let ordered_subjects = ordered_subject_levels(subj_var, active_subjects, legacy_subjects);
     let max_reps = ordered_subjects.len();
     validate_rows(ordered_rows.len())?;
     validate_data_sets(ordered_cols.len())?;
@@ -1487,9 +1538,9 @@ fn prepare_grouped_subject_pivot(
 
     let row_numeric_spacing = if legacy_subjects { None } else { parse_numeric_row_spacing(&ordered_rows) };
     let row_titles: Vec<String> =
-        ordered_rows.iter().map(|lvl| format_level_label(&mv.variables[row_factor_col].title, lvl, options.include_variable_name_prefixes)).collect();
+        ordered_rows.iter().map(|lvl| format_level_label(&row_var.title, lvl, options.include_variable_name_prefixes)).collect();
     let col_titles: Vec<String> =
-        ordered_cols.iter().map(|lvl| format_level_label(&mv.variables[col_factor_col].title, lvl, options.include_variable_name_prefixes)).collect();
+        ordered_cols.iter().map(|lvl| format_level_label(&col_var.title, lvl, options.include_variable_name_prefixes)).collect();
     let subcolumn_titles: Vec<String> =
         if legacy_subjects { Vec::new() } else { ordered_subjects.iter().map(|s| truncate_utf8_to_bytes(s, MAX_TITLE_BYTES).to_owned()).collect() };
     validate_title_slice(&row_titles)?;
@@ -1532,8 +1583,8 @@ fn prepare_grouped_subject_pivot(
     }
 
     Ok(PreparedGroupedPivot {
-        row_factor_title: mv.variables[row_factor_col].title.clone(),
-        col_factor_title: mv.variables[col_factor_col].title.clone(),
+        row_factor_title: row_var.title.clone(),
+        col_factor_title: col_var.title.clone(),
         row_titles,
         row_numeric_spacing,
         col_titles,
@@ -1566,7 +1617,23 @@ fn prepare_grouped_replicate_pivot(
     let mut warnings = Vec::new();
     let mut skipped_missing_factors = 0_usize;
     let mut skipped_bad_response = 0_usize;
-    let rep_is_cat = rep_col.is_some_and(|rc| is_categorical_or_text_replicate(&mv.variables[rc]));
+    let row_var = mv.variables.get(row_factor_col).ok_or_else(|| TransformError::InvalidSpec {
+        message: format!("row_factor_col index {row_factor_col} exceeds variable count {}", mv.variables.len()),
+    })?;
+    let col_var = mv.variables.get(col_factor_col).ok_or_else(|| TransformError::InvalidSpec {
+        message: format!("col_factor_col index {col_factor_col} exceeds variable count {}", mv.variables.len()),
+    })?;
+    let resp_var = mv.variables.get(response_col).ok_or_else(|| TransformError::InvalidSpec {
+        message: format!("response_col index {response_col} exceeds variable count {}", mv.variables.len()),
+    })?;
+    let rep_var = rep_col
+        .map(|rc| {
+            mv.variables
+                .get(rc)
+                .ok_or_else(|| TransformError::InvalidSpec { message: format!("rep_col index {rc} exceeds variable count {}", mv.variables.len()) })
+        })
+        .transpose()?;
+    let rep_is_cat = rep_var.is_some_and(is_categorical_or_text_replicate);
 
     struct RawGroupedObs {
         old_r: usize,
@@ -1585,9 +1652,7 @@ fn prepare_grouped_replicate_pivot(
     let mut bad_num_rep = 0_usize;
 
     for r in 0..rows {
-        let (Some(rl), Some(cl)) =
-            (mv_cell_level_token(mv.variables[row_factor_col].cells.get(r)), mv_cell_level_token(mv.variables[col_factor_col].cells.get(r)))
-        else {
+        let (Some(rl), Some(cl)) = (mv_cell_level_token(row_var.cells.get(r)), mv_cell_level_token(col_var.cells.get(r))) else {
             let skipped = count_mv_row_occupied(mv, bound_cols.iter().copied(), r);
             if skipped > 0 {
                 dropped_cells += skipped;
@@ -1612,8 +1677,8 @@ fn prepare_grouped_replicate_pivot(
 
         let mut rep_tok = None;
         let mut rep_num = None;
-        if let Some(rc) = rep_col {
-            let rep_cell = mv.variables[rc].cells.get(r);
+        if let Some(rv) = rep_var {
+            let rep_cell = rv.cells.get(r);
             if rep_is_cat {
                 let Some(rt) = mv_cell_level_token(rep_cell) else {
                     let skipped = count_mv_row_occupied(mv, bound_cols.iter().copied(), r);
@@ -1650,10 +1715,8 @@ fn prepare_grouped_replicate_pivot(
         warnings.push(format!("Dropped {skipped_missing_factors} cell(s) from rows with missing or excluded factor levels"));
     }
     if skipped_bad_response > 0 {
-        warnings.push(format!(
-            "Skipped {skipped_bad_response} row(s) with non-numeric or non-finite (NaN/Inf) response values in `{}`",
-            mv.variables[response_col].title
-        ));
+        warnings
+            .push(format!("Skipped {skipped_bad_response} row(s) with non-numeric or non-finite (NaN/Inf) response values in `{}`", resp_var.title));
     }
     if skipped_bad_cat_rep > 0 {
         warnings.push(format!("Skipped {skipped_bad_cat_rep} row(s) with missing or excluded replicate labels"));
@@ -1666,13 +1729,13 @@ fn prepare_grouped_replicate_pivot(
         return Err(TransformError::InvalidInput { message: String::from("no factor levels found to build Grouped table") });
     }
 
-    let ordered_rows = ordered_active_levels(&mv.variables[row_factor_col], &active_rows);
-    let ordered_cols = ordered_active_levels(&mv.variables[col_factor_col], &active_cols);
+    let ordered_rows = ordered_active_levels(row_var, &active_rows);
+    let ordered_cols = ordered_active_levels(col_var, &active_cols);
     let row_idx_by_tok: BTreeMap<&str, usize> = ordered_rows.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
     let col_idx_by_tok: BTreeMap<&str, usize> = ordered_cols.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
 
-    let ordered_cat_reps = match rep_col {
-        Some(rc) if rep_is_cat => ordered_active_levels(&mv.variables[rc], &active_cat_reps),
+    let ordered_cat_reps = match rep_var {
+        Some(rv) if rep_is_cat => ordered_active_levels(rv, &active_cat_reps),
         _ => Vec::new(),
     };
     let cat_rep_idx_by_tok: BTreeMap<&str, usize> = ordered_cat_reps.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
@@ -1708,9 +1771,9 @@ fn prepare_grouped_replicate_pivot(
 
     let row_numeric_spacing = parse_numeric_row_spacing(&ordered_rows);
     let row_titles: Vec<String> =
-        ordered_rows.iter().map(|lvl| format_level_label(&mv.variables[row_factor_col].title, lvl, options.include_variable_name_prefixes)).collect();
+        ordered_rows.iter().map(|lvl| format_level_label(&row_var.title, lvl, options.include_variable_name_prefixes)).collect();
     let col_titles: Vec<String> =
-        ordered_cols.iter().map(|lvl| format_level_label(&mv.variables[col_factor_col].title, lvl, options.include_variable_name_prefixes)).collect();
+        ordered_cols.iter().map(|lvl| format_level_label(&col_var.title, lvl, options.include_variable_name_prefixes)).collect();
     let subcolumn_titles = if rep_is_cat { build_padded_subcolumn_titles(&ordered_cat_reps, max_reps) } else { Vec::new() };
     validate_title_slice(&row_titles)?;
     validate_title_slice(&col_titles)?;
@@ -1718,8 +1781,8 @@ fn prepare_grouped_replicate_pivot(
     validate_cell_budget(row_titles.len(), col_titles.len(), max_reps, 0, "MultipleVariables Grouped pivot")?;
 
     Ok(PreparedGroupedPivot {
-        row_factor_title: mv.variables[row_factor_col].title.clone(),
-        col_factor_title: mv.variables[col_factor_col].title.clone(),
+        row_factor_title: row_var.title.clone(),
+        col_factor_title: col_var.title.clone(),
         row_titles,
         row_numeric_spacing,
         col_titles,
@@ -1752,10 +1815,10 @@ fn execute_grouped_pivot(
     grouped.column_factor_title = prep.col_factor_title;
     grouped.row_numeric_spacing = prep.row_numeric_spacing;
     grouped.row_titles = prep.row_titles;
-    for (ci, title) in prep.col_titles.into_iter().enumerate() {
-        grouped.data_sets[ci].title = title;
+    for (ds, title) in grouped.data_sets.iter_mut().zip(prep.col_titles) {
+        ds.title = title;
         if !prep.subcolumn_titles.is_empty() {
-            grouped.data_sets[ci].subcolumn_titles = prep.subcolumn_titles.clone();
+            ds.subcolumn_titles = prep.subcolumn_titles.clone();
         }
     }
 
@@ -1872,9 +1935,16 @@ fn prepare_contingency_pivot(
     let mut skipped_missing = 0_usize;
     let mut skipped_non_numeric = 0_usize;
 
+    let row_var = mv.variables.get(row_factor_col).ok_or_else(|| TransformError::InvalidSpec {
+        message: format!("row_factor_col index {row_factor_col} exceeds variable count {}", mv.variables.len()),
+    })?;
+    let col_var = mv.variables.get(col_factor_col).ok_or_else(|| TransformError::InvalidSpec {
+        message: format!("col_factor_col index {col_factor_col} exceeds variable count {}", mv.variables.len()),
+    })?;
+
     for r in 0..rows {
-        let row_active = mv_cell_level_token(mv.variables[row_factor_col].cells.get(r));
-        let col_active = mv_cell_level_token(mv.variables[col_factor_col].cells.get(r));
+        let row_active = mv_cell_level_token(row_var.cells.get(r));
+        let col_active = mv_cell_level_token(col_var.cells.get(r));
         let parsed_cnt = match count_col {
             Some(vc) => parse_contingency_count_cell(&mv_cell_at(mv, vc, r), r, vc)?,
             None => ParsedCountCell::Count(1),
@@ -1914,8 +1984,8 @@ fn prepare_contingency_pivot(
         });
     }
 
-    let ordered_rows = ordered_active_levels(&mv.variables[row_factor_col], &active_rows);
-    let ordered_cols = ordered_active_levels(&mv.variables[col_factor_col], &active_cols);
+    let ordered_rows = ordered_active_levels(row_var, &active_rows);
+    let ordered_cols = ordered_active_levels(col_var, &active_cols);
     let row_idx_by_tok: BTreeMap<&str, usize> = ordered_rows.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
     let col_idx_by_tok: BTreeMap<&str, usize> = ordered_cols.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
 
@@ -1934,9 +2004,9 @@ fn prepare_contingency_pivot(
     }
 
     let row_titles: Vec<String> =
-        ordered_rows.iter().map(|lvl| format_level_label(&mv.variables[row_factor_col].title, lvl, options.include_variable_name_prefixes)).collect();
+        ordered_rows.iter().map(|lvl| format_level_label(&row_var.title, lvl, options.include_variable_name_prefixes)).collect();
     let col_titles: Vec<String> =
-        ordered_cols.iter().map(|lvl| format_level_label(&mv.variables[col_factor_col].title, lvl, options.include_variable_name_prefixes)).collect();
+        ordered_cols.iter().map(|lvl| format_level_label(&col_var.title, lvl, options.include_variable_name_prefixes)).collect();
 
     validate_rows(row_titles.len())?;
     validate_data_sets(col_titles.len())?;
@@ -1948,8 +2018,8 @@ fn prepare_contingency_pivot(
     warnings.push(String::from("Cross-tabulated categorical MultipleVariables factors into Contingency counts"));
 
     Ok(PreparedContingencyPivot {
-        row_factor_title: non_empty_or(&mv.variables[row_factor_col].title, "Outcome / Exposure"),
-        col_factor_title: non_empty_or(&mv.variables[col_factor_col].title, "Group"),
+        row_factor_title: non_empty_or(&row_var.title, "Outcome / Exposure"),
+        col_factor_title: non_empty_or(&col_var.title, "Group"),
         row_titles,
         col_titles,
         counts,
@@ -1976,7 +2046,9 @@ fn execute_contingency_pivot(
 
     let mut coord_map = BTreeMap::new();
     for (ci, col_lbl) in prep.col_titles.into_iter().enumerate() {
-        cont.data_sets[ci].title = col_lbl;
+        if let Some(ds) = cont.data_sets.get_mut(ci) {
+            ds.title = col_lbl;
+        }
         for ri in 0..cont.row_count() {
             let val = prep.counts.get(&(ri, ci)).copied().unwrap_or(0);
             #[allow(clippy::cast_precision_loss)]

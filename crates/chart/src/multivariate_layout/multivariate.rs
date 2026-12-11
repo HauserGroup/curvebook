@@ -245,7 +245,7 @@ fn compile_bubble_scatter(
             (MarkerShape::Circle, MarkerFillMode::Open, Rgba8::rgba(fill.r, fill.g, fill.b, 180), UNASSIGNED_STROKE, 1.0)
         } else {
             let s = match pt.color_cat_idx {
-                Some(idx) if !cat_levels.is_empty() => GROUP_SHAPES[idx % GROUP_SHAPES.len()],
+                Some(idx) if !cat_levels.is_empty() => GROUP_SHAPES.get(idx % GROUP_SHAPES.len()).copied().unwrap_or(MarkerShape::Circle),
                 _ => MarkerShape::Circle,
             };
             (s, MarkerFillMode::Filled, Rgba8::rgba(fill.r, fill.g, fill.b, 210), Rgba8::rgba(25, 25, 25, 210), 0.75)
@@ -295,7 +295,7 @@ fn compile_bubble_scatter(
             .enumerate()
             .map(|(idx, lbl)| {
                 let col = cat_palette.color_at(idx);
-                let shape = GROUP_SHAPES[idx % GROUP_SHAPES.len()];
+                let shape = GROUP_SHAPES.get(idx % GROUP_SHAPES.len()).copied().unwrap_or(MarkerShape::Circle);
                 LegendEntry {
                     label: lbl.clone(),
                     color: col,
@@ -434,9 +434,8 @@ fn convex_hull(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
     let cross = |o: (f64, f64), a: (f64, f64), b: (f64, f64)| (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0);
     let mut lower: Vec<(f64, f64)> = Vec::new();
     for &p in &sorted {
-        while lower.len() >= 2 {
-            let n = lower.len();
-            if cross(lower[n - 2], lower[n - 1], p) <= 0.0 {
+        while let [.., a, b] = lower.as_slice() {
+            if cross(*a, *b, p) <= 0.0 {
                 let _ = lower.pop();
             } else {
                 break;
@@ -446,9 +445,8 @@ fn convex_hull(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
     }
     let mut upper: Vec<(f64, f64)> = Vec::new();
     for &p in sorted.iter().rev() {
-        while upper.len() >= 2 {
-            let n = upper.len();
-            if cross(upper[n - 2], upper[n - 1], p) <= 0.0 {
+        while let [.., a, b] = upper.as_slice() {
+            if cross(*a, *b, p) <= 0.0 {
                 let _ = upper.pop();
             } else {
                 break;
@@ -535,14 +533,15 @@ fn resolve_categorical_cld_overlay(
         .collect();
     let cld_slots: Vec<crate::column_grouped::CldSlotMeta<'_>> = levels
         .iter()
+        .zip(&level_means)
         .enumerate()
-        .map(|(i, lvl)| crate::column_grouped::CldSlotMeta {
+        .map(|(i, (lvl, &summary_value))| crate::column_grouped::CldSlotMeta {
             group_key: i,
             match_label: lvl.as_str(),
             alt_label: lvl.as_str(),
             row_label: None,
             col_label: lvl.as_str(),
-            summary_value: level_means[i],
+            summary_value,
             x_pos: i as f64,
         })
         .collect();
@@ -944,13 +943,14 @@ fn compile_categorical_summary(
         } else {
             (slot_w * 0.56).min(38.0)
         };
+        let Some(level_label) = levels.get(idx) else { continue };
         let top_data_val = draw_categorical_summary_slot(
             scene,
             slot,
             &CatSlotDraw {
                 override_idx: &override_idx,
                 override_series_index,
-                level_label: &levels[idx],
+                level_label,
                 gdo,
                 y_error_bars,
                 color,
@@ -964,10 +964,10 @@ fn compile_categorical_summary(
         let top_y_pt = y_axis.map_value(top_data_val).map_or(r.y, |(_, py)| crate::clamp_f64_safe(py, r.y, r.bottom()));
         slot_bounds.push(crate::column_grouped::RenderedSlotBound {
             group_key: idx,
-            label: levels[idx].clone(),
-            alt_label: levels[idx].clone(),
+            label: level_label.clone(),
+            alt_label: level_label.clone(),
             row_label: None,
-            col_label: levels[idx].clone(),
+            col_label: level_label.clone(),
             x_pt: cx,
             top_y_pt,
         });

@@ -197,6 +197,27 @@ impl Tokens {
         let ui_scale = if spec.ui_scale.is_finite() { spec.ui_scale.clamp_or_lo(0.75, 3.0) } else { 1.0 };
         let canonical_locale = i18n::normalize_locale(locale);
         let p = DerivedUiPalette::for_mode(spec.mode);
+        // Guard against callers that mutate `spec.mode` directly without rebuilding the
+        // mode-derived color fields (which otherwise pairs Light chrome backgrounds with
+        // Dark/HighContrast derived tokens, producing white-on-white chrome and black-on-dark
+        // dropdown labels). Fall back to the canonical `UiThemeSpec` for `spec.mode` whenever
+        // `spec`'s colors belong to a different stock preset or invert `spec.mode`'s polarity.
+        let matches_other_stock_mode = UiThemeMode::ALL.into_iter().filter(|&m| m != spec.mode).any(|other_mode| {
+            let other = DerivedUiPalette::for_mode(other_mode);
+            spec.panel_bg == other.panel_bg && spec.surface_bg == other.surface_bg && spec.text_primary == other.text_primary
+        });
+        let polarity_ok = if dark {
+            spec.panel_bg.relative_luminance() < 0.5 && spec.surface_bg.relative_luminance() < 0.5 && spec.text_primary.relative_luminance() > 0.5
+        } else {
+            spec.panel_bg.relative_luminance() >= 0.5 && spec.surface_bg.relative_luminance() >= 0.5 && spec.text_primary.relative_luminance() < 0.5
+        };
+        let normalized_spec;
+        let spec = if !matches_other_stock_mode && polarity_ok {
+            spec
+        } else {
+            normalized_spec = UiThemeSpec { ui_scale, paper_white: spec.paper_white, ..UiThemeSpec::for_mode(spec.mode) };
+            &normalized_spec
+        };
         let border = rgba8_to_color32(spec.border);
         let mk_shadow = |offset_y: i8, blur: u8, alpha: u8| egui::epaint::Shadow {
             offset: [0, offset_y],
@@ -827,5 +848,24 @@ mod tests {
             assert!(!t.to_visuals_for_platform(true).text_options.font_hinting, "macOS hinting must be off for {mode:?}");
             assert!(t.to_visuals_for_platform(false).text_options.font_hinting, "Windows/Linux hinting must be on for {mode:?}");
         }
+    }
+
+    #[test]
+    fn from_theme_spec_normalizes_stale_mode_colors() {
+        for target_mode in [UiThemeMode::Dark, UiThemeMode::HighContrast] {
+            let mut stale = crate::theme::UiThemeSpec::light();
+            stale.mode = target_mode;
+            let tokens = Tokens::from_theme_spec(&stale, "en");
+            let canonical = Tokens::for_mode(target_mode);
+            assert_eq!(tokens.surface_backdrop, canonical.surface_backdrop, "{target_mode:?} surface_backdrop must not stay Light");
+            assert_eq!(tokens.surface_card, canonical.surface_card, "{target_mode:?} surface_card must not stay Light");
+            assert_eq!(tokens.text_primary, canonical.text_primary, "{target_mode:?} text_primary must not stay Light");
+            assert!(tokens.meets_wcag_aa(), "{target_mode:?} normalized tokens must pass WCAG AA");
+        }
+        // Dark -> HighContrast direct mode mutation must also normalize to HighContrast.
+        let mut dark_to_hc = crate::theme::UiThemeSpec::dark();
+        dark_to_hc.mode = UiThemeMode::HighContrast;
+        let hc_tokens = Tokens::from_theme_spec(&dark_to_hc, "en");
+        assert_eq!(hc_tokens.surface_backdrop, Tokens::for_mode(UiThemeMode::HighContrast).surface_backdrop);
     }
 }

@@ -73,30 +73,30 @@ fn normalize_matrix_to_correlation(raw: Vec<Vec<Option<f64>>>, already_correlati
     if !is_square {
         return clamp_corr_matrix(raw);
     }
-    let diag_looks_unit = (0..n).all(|i| raw[i][i].is_none_or(|d| (d - 1.0).abs() <= 1e-4));
+    let diag_looks_unit = raw.iter().enumerate().all(|(i, row)| row.get(i).copied().flatten().is_none_or(|d| (d - 1.0).abs() <= 1e-4));
     let all_in_unit = raw.iter().flatten().flatten().all(|&v| v.abs() <= 1.0 + 1e-4);
     if already_correlation || (diag_looks_unit && all_in_unit) {
         return clamp_corr_matrix(raw);
     }
 
     let mut out = vec![vec![None; n]; n];
-    for i in 0..n {
-        let Some(vii) = raw[i][i].filter(|v| v.is_finite() && *v > 0.0) else {
+    for (i, (raw_row, out_row)) in raw.iter().zip(out.iter_mut()).enumerate() {
+        let Some(vii) = raw_row.get(i).copied().flatten().filter(|v| v.is_finite() && *v > 0.0) else {
             continue;
         };
         let si = vii.sqrt();
-        for j in 0..n {
+        for (j, (raw_cell, out_cell)) in raw_row.iter().zip(out_row.iter_mut()).enumerate() {
             if i == j {
-                out[i][j] = Some(1.0);
+                *out_cell = Some(1.0);
                 continue;
             }
-            let Some(vjj) = raw[j][j].filter(|v| v.is_finite() && *v > 0.0) else {
+            let Some(vjj) = raw.get(j).and_then(|r| r.get(j)).copied().flatten().filter(|v| v.is_finite() && *v > 0.0) else {
                 continue;
             };
-            if let Some(cij) = raw[i][j].filter(|v| v.is_finite()) {
+            if let Some(cij) = raw_cell.filter(|v| v.is_finite()) {
                 let r = cij / (si * vjj.sqrt());
                 if r.is_finite() {
-                    out[i][j] = Some(r.clamp_or_lo(-1.0, 1.0));
+                    *out_cell = Some(r.clamp_or_lo(-1.0, 1.0));
                 }
             }
         }
@@ -248,24 +248,30 @@ fn extract_param_corr_matrix(graph: &GraphSheet, doc: &ProjectDocument, warnings
                     })
                     .collect();
                 let all_in_unit = raw.iter().flatten().flatten().all(|&v| v.abs() <= 1.0 + 1e-4);
-                let has_diag_one = (0..raw.len()).any(|i| raw[i][i].is_some_and(|v| (v - 1.0).abs() <= 1e-4));
-                let diag_ones = has_diag_one && (0..raw.len()).all(|i| raw[i][i].is_none_or(|v| (v - 1.0).abs() <= 1e-4));
+                let has_diag_one = raw.iter().enumerate().any(|(i, row)| row.get(i).copied().flatten().is_some_and(|v| (v - 1.0).abs() <= 1e-4));
+                let diag_ones =
+                    has_diag_one && raw.iter().enumerate().all(|(i, row)| row.get(i).copied().flatten().is_none_or(|v| (v - 1.0).abs() <= 1e-4));
                 if all_in_unit && diag_ones {
                     let col_labels: Vec<String> = num_cols.iter().map(|(_, t)| t.clone()).collect();
-                    let row_labels: Vec<String> = (0..raw.len())
-                        .map(|r| mv.row_titles.get(r).filter(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| col_labels[r].clone()))
+                    let row_labels: Vec<String> = col_labels
+                        .iter()
+                        .enumerate()
+                        .take(raw.len())
+                        .map(|(r, col_lbl)| mv.row_titles.get(r).filter(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| col_lbl.clone()))
                         .collect();
                     return Some(ParamCorrMatrix { row_labels, col_labels, values: normalize_matrix_to_correlation(raw, true) });
                 }
             }
-            if num_cols.len() == 1 {
-                let lbl = num_cols[0].1.clone();
+            if let [(_, only_lbl)] = num_cols.as_slice() {
+                let lbl = only_lbl.clone();
                 return Some(ParamCorrMatrix { row_labels: vec![lbl.clone()], col_labels: vec![lbl], values: vec![vec![Some(1.0)]] });
             }
             let labels: Vec<String> = num_cols.iter().map(|(_, t)| t.clone()).collect();
             let opt_cols: Vec<Vec<Option<f64>>> = num_cols
                 .iter()
-                .map(|(ci, _)| mv.variables[*ci].cells.iter().map(|c| c.active_number().filter(|v| v.is_finite())).collect())
+                .map(|(ci, _)| {
+                    mv.variables.get(*ci).map(|v| v.cells.iter().map(|c| c.active_number().filter(|x| x.is_finite())).collect()).unwrap_or_default()
+                })
                 .collect();
             corr_matrix_from_columns(&labels, &opt_cols)
         }
@@ -273,9 +279,9 @@ fn extract_param_corr_matrix(graph: &GraphSheet, doc: &ProjectDocument, warnings
             if col.data_sets.is_empty() {
                 return None;
             }
-            if col.data_sets.len() == 1 {
-                let lbl = col.data_sets[0].title.clone();
-                let has_finite = col.data_sets[0].cells.iter().any(|s| s.first().and_then(|c| c.active_number()).is_some_and(f64::is_finite));
+            if let [only_ds] = col.data_sets.as_slice() {
+                let lbl = only_ds.title.clone();
+                let has_finite = only_ds.cells.iter().any(|s| s.first().and_then(|c| c.active_number()).is_some_and(f64::is_finite));
                 return has_finite.then(|| ParamCorrMatrix { row_labels: vec![lbl.clone()], col_labels: vec![lbl], values: vec![vec![Some(1.0)]] });
             }
             let labels: Vec<String> = col.data_sets.iter().map(|d| d.title.clone()).collect();

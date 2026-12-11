@@ -288,8 +288,8 @@ fn extract_contingency_matrix(graph: &GraphSheet, doc: &ProjectDocument, warning
             let series_colors = (0..ncols).map(|c| series_color_or_palette(graph, c)).collect();
             let mut counts = vec![vec![0.0; ncols]; nrows];
             for (r, row_counts) in counts.iter_mut().enumerate() {
-                for (c, ds_col) in col.data_sets.iter().enumerate() {
-                    row_counts[c] = ds_col.cells.get(r).and_then(|s| s.first()).and_then(|cell| cell.active_number()).unwrap_or(0.0).max(0.0);
+                for (cell_out, ds_col) in row_counts.iter_mut().zip(&col.data_sets) {
+                    *cell_out = ds_col.cells.get(r).and_then(|s| s.first()).and_then(|cell| cell.active_number()).unwrap_or(0.0).max(0.0);
                 }
             }
             Some(ContingencyMatrix { category_labels, series_labels, series_colors, counts })

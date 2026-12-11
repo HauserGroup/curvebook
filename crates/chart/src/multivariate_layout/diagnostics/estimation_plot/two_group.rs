@@ -609,8 +609,8 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
         }
         mv_group_col = tg.mv_group_column;
         mv_resp_col = tg.mv_response_column;
-        if res.analysis.selected_data_sets.len() >= 2 {
-            preferred_cols = Some((res.analysis.selected_data_sets[0], res.analysis.selected_data_sets[1]));
+        if let [a, b, ..] = res.analysis.selected_data_sets.as_slice() {
+            preferred_cols = Some((*a, *b));
         }
         source_ds = resolve_analysis_source_data_sheet(res, graph, doc);
     } else if has_blocked_matching_result(graph, doc, |r| matches!(r.analysis.kind, AnalysisKind::TwoGroupComparison(_))) {
@@ -699,8 +699,8 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
 
     if diff_ci.is_none() {
         if !warnings.iter().any(|w| w.code == "estimation_bootstrap_degenerate") {
-            let zero_var_groups = obs_a.windows(2).all(|w| (w[0].value - w[1].value).abs() <= 1e-12)
-                && obs_b.windows(2).all(|w| (w[0].value - w[1].value).abs() <= 1e-12);
+            let zero_var_groups = obs_a.windows(2).all(|w| matches!(w, [a, b] if (a.value - b.value).abs() <= 1e-12))
+                && obs_b.windows(2).all(|w| matches!(w, [a, b] if (a.value - b.value).abs() <= 1e-12));
             if zero_var_groups {
                 warnings.push(ChartWarning::new("estimation_bootstrap_degenerate", "zero-variance groups: confidence interval omitted"));
             }

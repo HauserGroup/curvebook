@@ -274,8 +274,8 @@ pub(super) fn interpolate_curve_sample(src: &[CurveSamplePoint], x: f64, use_log
     if idx >= src.len() {
         return Some(*last);
     }
-    let a = src[idx - 1];
-    let b = src[idx];
+    let a = *src.get(idx - 1)?;
+    let b = *src.get(idx)?;
     let w = if use_log_x && a.x > 0.0 && b.x > 0.0 && x > 0.0 {
         let span = b.x.ln() - a.x.ln();
         if span.abs() > 1e-15 { ((x.ln() - a.x.ln()) / span).clamp_or_lo(0.0, 1.0) } else { 0.0 }
@@ -398,9 +398,10 @@ fn emit_band_geometry(
         return;
     }
     if shaded {
+        let [first, rest @ ..] = pairs else { return };
         let mut cmds = Vec::with_capacity(pairs.len() * 2 + 1);
-        cmds.push(PathCmd::MoveTo(pairs[0].1));
-        for &(_, upper) in &pairs[1..] {
+        cmds.push(PathCmd::MoveTo(first.1));
+        for &(_, upper) in rest {
             cmds.push(PathCmd::LineTo(upper));
         }
         for &(lower, _) in pairs.iter().rev() {

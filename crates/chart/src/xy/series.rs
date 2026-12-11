@@ -156,17 +156,21 @@ pub(crate) fn compile_xy_graph_with_options_and_typography(
 
     let mut render_order: Vec<usize> = (0..graph.spec.series.len().min(extracted.len())).collect();
     if matches!(graph.spec.grouped_arrangement, GroupedArrangement::Superimposed) {
-        render_order.sort_by(|&a, &b| {
-            let (ma, la) = series_z_size(&graph.spec.series[a].gdo);
-            let (mb, lb) = series_z_size(&graph.spec.series[b].gdo);
-            mb.total_cmp(&ma).then_with(|| lb.total_cmp(&la)).then_with(|| a.cmp(&b))
+        render_order.sort_by(|&a, &b| match (graph.spec.series.get(a), graph.spec.series.get(b)) {
+            (Some(sa), Some(sb)) => {
+                let (ma, la) = series_z_size(&sa.gdo);
+                let (mb, lb) = series_z_size(&sb.gdo);
+                mb.total_cmp(&ma).then_with(|| lb.total_cmp(&la)).then_with(|| a.cmp(&b))
+            }
+            _ => a.cmp(&b),
         });
     }
     let override_idx = crate::PointOverrideIndex::new(&graph.spec);
     let mut curve_samples_pt: Vec<PointPt> = Vec::new();
     for idx in render_order {
-        let series_spec = &graph.spec.series[idx];
-        let data = &extracted[idx];
+        let (Some(series_spec), Some(data)) = (graph.spec.series.get(idx), extracted.get(idx)) else {
+            continue;
+        };
         let target_y = if series_spec.bind_to_right_y2 { y2_axis.as_ref().unwrap_or(&y_axis) } else { &y_axis };
         render_xy_series(scene, &graph.spec, &override_idx, series_spec, data, &x_axis, target_y);
         if options.fit_summary.enabled
@@ -758,7 +762,9 @@ fn render_xy_series(
                 pt.y_hi,
                 AxisErrorTarget { axis: y_axis, is_vertical: true, spec: eb, default_color: err_default, clip },
             );
-            translate_primitives(&mut scene.primitives[start_idx..], 0.0, dy_pt);
+            if let Some(added) = scene.primitives.get_mut(start_idx..) {
+                translate_primitives(added, 0.0, dy_pt);
+            }
         }
         if let (Some(eb), Some((_, py))) = (&spec.x_error_bars, y_axis.map_value(pt.y_center)) {
             let start_idx = scene.primitives.len();
@@ -770,7 +776,9 @@ fn render_xy_series(
                 pt.x_hi + dx_data,
                 AxisErrorTarget { axis: x_axis, is_vertical: false, spec: eb, default_color: err_default, clip },
             );
-            translate_primitives(&mut scene.primitives[start_idx..], dx_pt, 0.0);
+            if let Some(added) = scene.primitives.get_mut(start_idx..) {
+                translate_primitives(added, dx_pt, 0.0);
+            }
         }
     }
 
@@ -821,7 +829,14 @@ fn render_xy_bars(
     } else {
         let mut xs: Vec<f64> = summary_markers.iter().map(|m| m.0.x).collect();
         xs.sort_by(f64::total_cmp);
-        let min_dx = xs.windows(2).map(|w| (w[1] - w[0]).abs()).filter(|d| *d > 1e-3).fold(f64::INFINITY, f64::min);
+        let min_dx = xs
+            .windows(2)
+            .filter_map(|w| match w {
+                [a, b] => Some((b - a).abs()),
+                _ => None,
+            })
+            .filter(|d| *d > 1e-3)
+            .fold(f64::INFINITY, f64::min);
         if min_dx.is_finite() { crate::clamp_f64_safe(min_dx * 0.65, 4.0, 28.0) } else { 14.0 }
     };
 
@@ -1112,7 +1127,7 @@ fn classify_axis_miss(axis: &SegmentedAxis, val: f64) -> AxisMissKind {
             AxisScale::Linear => "invalid_axis_coordinate",
         };
         AxisMissKind::DomainRejected(code, scale)
-    } else if axis.segments.windows(2).any(|w| val > w[0].domain_min.max(w[0].domain_max) && val < w[1].domain_min.min(w[1].domain_max)) {
+    } else if axis.segments.windows(2).any(|w| matches!(w, [a, b] if val > a.domain_min.max(a.domain_max) && val < b.domain_min.min(b.domain_max))) {
         AxisMissKind::BreakGap
     } else {
         AxisMissKind::OutOfRange
@@ -1457,7 +1472,8 @@ fn append_clipped_spline_run(cell_path: &mut Path2D, last_pt: &mut Option<PointP
 
     // Extreme outlier or domain-incompatible segment: fall back to overflow-safe analytic line clipping.
     for pair in run.windows(2) {
-        if let Some((c0, c1)) = clip_edge_with_pt_offset(pair[0], pair[1], x_seg, y_seg, pt_offset, plot_clip) {
+        let &[p0, p1] = pair else { continue };
+        if let Some((c0, c1)) = clip_edge_with_pt_offset(p0, p1, x_seg, y_seg, pt_offset, plot_clip) {
             append_clipped_segment(cell_path, last_pt, c0, c1);
         } else {
             *last_pt = None;
@@ -1489,7 +1505,8 @@ fn build_clipped_xy_cell_paths(
                 match kind {
                     LineConnectionKind::PointToPoint => {
                         for pair in run.windows(2) {
-                            if let Some((c0, c1)) = clip_edge_with_pt_offset(pair[0], pair[1], x_seg, y_seg, pt_offset, plot_clip) {
+                            let &[p0, p1] = pair else { continue };
+                            if let Some((c0, c1)) = clip_edge_with_pt_offset(p0, p1, x_seg, y_seg, pt_offset, plot_clip) {
                                 append_clipped_segment(&mut run_path, &mut last_pt, c0, c1);
                             } else {
                                 last_pt = None;
@@ -1498,13 +1515,14 @@ fn build_clipped_xy_cell_paths(
                     }
                     LineConnectionKind::Staircase => {
                         for pair in run.windows(2) {
-                            let corner = (pair[1].0, pair[0].1);
-                            if let Some((c0, c1)) = clip_edge_with_pt_offset(pair[0], corner, x_seg, y_seg, pt_offset, plot_clip) {
+                            let &[p0, p1] = pair else { continue };
+                            let corner = (p1.0, p0.1);
+                            if let Some((c0, c1)) = clip_edge_with_pt_offset(p0, corner, x_seg, y_seg, pt_offset, plot_clip) {
                                 append_clipped_segment(&mut run_path, &mut last_pt, c0, c1);
                             } else {
                                 last_pt = None;
                             }
-                            if let Some((c0, c1)) = clip_edge_with_pt_offset(corner, pair[1], x_seg, y_seg, pt_offset, plot_clip) {
+                            if let Some((c0, c1)) = clip_edge_with_pt_offset(corner, p1, x_seg, y_seg, pt_offset, plot_clip) {
                                 append_clipped_segment(&mut run_path, &mut last_pt, c0, c1);
                             } else {
                                 last_pt = None;
@@ -1535,7 +1553,8 @@ fn append_area_polyline(path: &mut Path2D, last_pt: &mut Option<PointPt>, pts: &
         return;
     }
     for pair in pts.windows(2) {
-        append_clipped_segment(path, last_pt, pair[0], pair[1]);
+        let &[p0, p1] = pair else { continue };
+        append_clipped_segment(path, last_pt, p0, p1);
     }
 }
 
@@ -1602,7 +1621,8 @@ fn append_clipped_spline_area_top(
     }
 
     for pair in run.windows(2) {
-        let pts = clip_edge_for_area_top(pair[0], pair[1], x_seg, y_seg);
+        let &[p0, p1] = pair else { continue };
+        let pts = clip_edge_for_area_top(p0, p1, x_seg, y_seg);
         append_area_polyline(cell_path, last_pt, &pts);
     }
 }
@@ -1633,16 +1653,18 @@ fn build_clipped_xy_area_cell_paths(
                 match kind {
                     LineConnectionKind::PointToPoint => {
                         for pair in run.windows(2) {
-                            let pts = clip_edge_for_area_top(pair[0], pair[1], x_seg, y_seg);
+                            let &[p0, p1] = pair else { continue };
+                            let pts = clip_edge_for_area_top(p0, p1, x_seg, y_seg);
                             append_area_polyline(&mut run_path, &mut last_pt, &pts);
                         }
                     }
                     LineConnectionKind::Staircase => {
                         for pair in run.windows(2) {
-                            let corner = (pair[1].0, pair[0].1);
-                            let pts0 = clip_edge_for_area_top(pair[0], corner, x_seg, y_seg);
+                            let &[p0, p1] = pair else { continue };
+                            let corner = (p1.0, p0.1);
+                            let pts0 = clip_edge_for_area_top(p0, corner, x_seg, y_seg);
                             append_area_polyline(&mut run_path, &mut last_pt, &pts0);
-                            let pts1 = clip_edge_for_area_top(corner, pair[1], x_seg, y_seg);
+                            let pts1 = clip_edge_for_area_top(corner, p1, x_seg, y_seg);
                             append_area_polyline(&mut run_path, &mut last_pt, &pts1);
                         }
                     }
@@ -1693,22 +1715,26 @@ fn build_area_polygon_from_path(mut top_path: Path2D, baseline_py: f64) -> Optio
 }
 
 pub(super) fn build_connecting_path(run: &[PointPt], kind: LineConnectionKind) -> Option<Path2D> {
-    if run.len() < 2 {
+    let [first, rest @ ..] = run else {
+        return None;
+    };
+    if rest.is_empty() {
         return None;
     }
     let mut commands = Vec::with_capacity(run.len() * 2);
     match kind {
         LineConnectionKind::PointToPoint => {
-            commands.push(PathCmd::MoveTo(run[0]));
-            for &p in &run[1..] {
+            commands.push(PathCmd::MoveTo(*first));
+            for &p in rest {
                 commands.push(PathCmd::LineTo(p));
             }
         }
         LineConnectionKind::Staircase => {
-            commands.push(PathCmd::MoveTo(run[0]));
+            commands.push(PathCmd::MoveTo(*first));
             for win in run.windows(2) {
-                commands.push(PathCmd::LineTo(PointPt::new(win[1].x, win[0].y)));
-                commands.push(PathCmd::LineTo(win[1]));
+                let &[p0, p1] = win else { continue };
+                commands.push(PathCmd::LineTo(PointPt::new(p1.x, p0.y)));
+                commands.push(PathCmd::LineTo(p1));
             }
         }
         LineConnectionKind::MonotonicCubicSpline => {
@@ -1744,19 +1770,19 @@ fn append_hermite_path(commands: &mut Vec<PathCmd>, pts: &[PointPt], use_akima: 
     if n < 2 {
         return;
     }
-    if n == 2 {
-        commands.push(PathCmd::MoveTo(pts[0]));
-        commands.push(PathCmd::LineTo(pts[1]));
+    if let &[p0, p1] = pts {
+        commands.push(PathCmd::MoveTo(p0));
+        commands.push(PathCmd::LineTo(p1));
         return;
     }
 
-    if pts.windows(2).all(|w| w[1].x > w[0].x + 1e-9) {
+    if pts.windows(2).all(|w| matches!(w, [a, b] if b.x > a.x + 1e-9)) {
         let tangents = compute_spline_slopes_increasing(pts, use_akima);
         emit_cubic_hermite_run(commands, pts, &tangents);
         return;
     }
 
-    if pts.windows(2).all(|w| w[1].x < w[0].x - 1e-9) {
+    if pts.windows(2).all(|w| matches!(w, [a, b] if b.x < a.x - 1e-9)) {
         let rev_pts: Vec<PointPt> = pts.iter().copied().rev().collect();
         let mut tangents = compute_spline_slopes_increasing(&rev_pts, use_akima);
         tangents.reverse();
@@ -1766,12 +1792,12 @@ fn append_hermite_path(commands: &mut Vec<PathCmd>, pts: &[PointPt], use_akima: 
 
     let mut sorted = pts.to_vec();
     sorted.sort_by(|a, b| a.x.total_cmp(&b.x));
-    if sorted.windows(2).all(|w| w[1].x > w[0].x + 1e-9) {
+    if sorted.windows(2).all(|w| matches!(w, [a, b] if b.x > a.x + 1e-9)) {
         let tangents = compute_spline_slopes_increasing(&sorted, use_akima);
         emit_cubic_hermite_run(commands, &sorted, &tangents);
-    } else {
-        commands.push(PathCmd::MoveTo(pts[0]));
-        for &p in &pts[1..] {
+    } else if let [first, rest @ ..] = pts {
+        commands.push(PathCmd::MoveTo(*first));
+        for &p in rest {
             commands.push(PathCmd::LineTo(p));
         }
     }
@@ -1799,38 +1825,53 @@ fn emit_cubic_hermite_run(commands: &mut Vec<PathCmd>, pts: &[PointPt], tangents
 
 fn fritsch_carlson_slopes(pts: &[PointPt]) -> Vec<f64> {
     let n = pts.len();
-    let mut delta = Vec::with_capacity(n - 1);
-    for i in 0..(n - 1) {
-        let dx = (pts[i + 1].x - pts[i].x).max(1e-9);
-        delta.push((pts[i + 1].y - pts[i].y) / dx);
+    if n < 2 {
+        return vec![0.0; n];
     }
+    let delta: Vec<f64> = pts
+        .windows(2)
+        .filter_map(|w| match w {
+            [p0, p1] => {
+                let dx = (p1.x - p0.x).max(1e-9);
+                Some((p1.y - p0.y) / dx)
+            }
+            _ => None,
+        })
+        .collect();
     let mut m = vec![0.0; n];
-    m[0] = delta[0];
-    m[n - 1] = delta[n - 2];
+    if let (Some(first_m), Some(&first_d)) = (m.first_mut(), delta.first()) {
+        *first_m = first_d;
+    }
+    if let (Some(last_m), Some(&last_d)) = (m.last_mut(), delta.last()) {
+        *last_m = last_d;
+    }
     for i in 1..(n - 1) {
-        if delta[i - 1] * delta[i] <= 0.0 {
-            m[i] = 0.0;
-        } else {
-            let h0 = pts[i].x - pts[i - 1].x;
-            let h1 = pts[i + 1].x - pts[i].x;
+        let (Some(&d_prev), Some(&d_cur)) = (delta.get(i - 1), delta.get(i)) else { continue };
+        let Some(slot) = m.get_mut(i) else { continue };
+        if d_prev * d_cur <= 0.0 {
+            *slot = 0.0;
+        } else if let (Some(&p_prev), Some(&p_cur), Some(&p_next)) = (pts.get(i - 1), pts.get(i), pts.get(i + 1)) {
+            let h0 = p_cur.x - p_prev.x;
+            let h1 = p_next.x - p_cur.x;
             let w1 = 2.0 * h1 + h0;
             let w2 = h1 + 2.0 * h0;
-            m[i] = (w1 + w2) / (w1 / delta[i - 1] + w2 / delta[i]);
+            *slot = (w1 + w2) / (w1 / d_prev + w2 / d_cur);
         }
     }
     // Enforce Fritsch-Carlson overshoot cap
     for (i, &d) in delta.iter().enumerate() {
+        let Some([mi, mi1]) = m.get_mut(i..=i + 1) else { continue };
         if d.abs() < 1e-12 {
-            m[i] = 0.0;
-            m[i + 1] = 0.0;
+            *mi = 0.0;
+            *mi1 = 0.0;
         } else {
-            let alpha = m[i] / d;
-            let beta = m[i + 1] / d;
+            let alpha = *mi / d;
+            let beta = *mi1 / d;
             let sq = alpha * alpha + beta * beta;
             if sq > 9.0 {
                 let tau = 3.0 / sq.sqrt();
-                m[i] = tau * alpha * d;
-                m[i + 1] = tau * beta * d;
+                *mi = tau * alpha * d;
+                *mi1 = tau * beta * d;
             }
         }
     }
@@ -1839,29 +1880,47 @@ fn fritsch_carlson_slopes(pts: &[PointPt]) -> Vec<f64> {
 
 fn akima_slopes(pts: &[PointPt]) -> Vec<f64> {
     let n = pts.len();
+    if n < 2 {
+        return vec![0.0; n];
+    }
     let m_len = n - 1;
     let mut s = Vec::with_capacity(m_len + 4);
     s.push(0.0);
     s.push(0.0);
-    for i in 0..m_len {
-        let dx = (pts[i + 1].x - pts[i].x).max(1e-9);
-        s.push((pts[i + 1].y - pts[i].y) / dx);
+    for win in pts.windows(2) {
+        if let &[p0, p1] = win {
+            let dx = (p1.x - p0.x).max(1e-9);
+            s.push((p1.y - p0.y) / dx);
+        }
     }
     s.push(0.0);
     s.push(0.0);
     // Boundary chord extensions per Akima (1970)
-    s[1] = 2.0 * s[2] - s[3.min(m_len + 1)];
-    s[0] = 2.0 * s[1] - s[2];
-    s[m_len + 2] = 2.0 * s[m_len + 1] - s[m_len.max(2)];
-    s[m_len + 3] = 2.0 * s[m_len + 2] - s[m_len + 1];
+    let s_at = |buf: &[f64], idx: usize| buf.get(idx).copied().unwrap_or(0.0);
+    let s1 = 2.0 * s_at(&s, 2) - s_at(&s, 3.min(m_len + 1));
+    if let Some(slot) = s.get_mut(1) {
+        *slot = s1;
+    }
+    let s0 = 2.0 * s1 - s_at(&s, 2);
+    if let Some(slot) = s.first_mut() {
+        *slot = s0;
+    }
+    let sm2 = 2.0 * s_at(&s, m_len + 1) - s_at(&s, m_len.max(2));
+    if let Some(slot) = s.get_mut(m_len + 2) {
+        *slot = sm2;
+    }
+    let sm3 = 2.0 * sm2 - s_at(&s, m_len + 1);
+    if let Some(slot) = s.get_mut(m_len + 3) {
+        *slot = sm3;
+    }
 
     let mut out = vec![0.0; n];
-    for (i, slot) in out.iter_mut().enumerate() {
-        let idx = i + 2;
-        let w1 = (s[idx + 1] - s[idx]).abs();
-        let w2 = (s[idx - 1] - s[idx - 2]).abs();
+    for (slot, win) in out.iter_mut().zip(s.windows(4)) {
+        let &[sm2_v, sm1_v, s0_v, sp1_v] = win else { continue };
+        let w1 = (sp1_v - s0_v).abs();
+        let w2 = (sm1_v - sm2_v).abs();
         let denom = w1 + w2;
-        *slot = if denom > 1e-12 { (w1 * s[idx - 1] + w2 * s[idx]) / denom } else { 0.5 * (s[idx - 1] + s[idx]) };
+        *slot = if denom > 1e-12 { (w1 * sm1_v + w2 * s0_v) / denom } else { 0.5 * (sm1_v + s0_v) };
     }
     out
 }

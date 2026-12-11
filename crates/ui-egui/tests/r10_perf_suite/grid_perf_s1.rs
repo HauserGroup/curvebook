@@ -374,6 +374,8 @@ fn navigator_five_folders_nesting_transitive_bold_badges_and_family_anchor() {
     assert_eq!(data_f.entries.iter().find(|e| e.sheet_id == SheetId::from("r-desc")).expect("r-desc").nesting_depth, 2);
 
     nav.set_search_query("Normalized", session.document());
+    assert_eq!(nav.filtered_entries().iter().map(|e| e.sheet_id.as_str()).collect::<Vec<_>>(), ["r-norm", "r-desc", "g1"]);
+    nav.set_search_query("Normalized Curve", session.document());
     assert_eq!(nav.filtered_entries().iter().map(|e| e.sheet_id.as_str()).collect::<Vec<_>>(), ["g1"]);
     nav.set_search_query("", session.document());
 

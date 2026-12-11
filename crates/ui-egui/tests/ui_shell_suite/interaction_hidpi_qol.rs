@@ -468,7 +468,7 @@ fn g11_emf_clipboard_bundle_and_control_ui_event_dispatch() {
     );
     assert!(bundle.available_flavors().contains(&"emf"));
     if let Err(err) = write_os_clipboard_bundle(&bundle) {
-        assert!(!err.is_empty());
+        assert!(!err.to_string().is_empty());
     }
 
     let reply = call_egui_control(

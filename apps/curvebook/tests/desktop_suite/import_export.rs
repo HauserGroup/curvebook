@@ -1006,8 +1006,10 @@ fn all_tables_export_handles_unicode_long_titles_reserved_names_and_dir_conflict
             .action,
         "native_file_dialog.confirm_existing_files:ui.export.allTablesCsv"
     );
-    let replace_err =
-        rt.dispatch_native_file_command_with_params(wid, "ui.export.allTablesCsv", &json!({ "on_existing": "replace" })).expect_err("dir collision");
+    let replace_err = rt
+        .dispatch_native_file_command_with_params(wid, "ui.export.allTablesCsv", &json!({ "on_existing": "replace" }))
+        .expect_err("dir collision")
+        .to_string();
     assert!(replace_err.contains("directory") && fs::read(&sentinel)? == b"DO_NOT_OVERWRITE" && !conflict_dir.join("table_CON.csv").exists());
 
     rt.window_mut(wid)?.app_mut().nav.welcome.open = false;
@@ -1295,21 +1297,24 @@ fn native_export_rejects_missing_or_incompatible_explicit_sheet_id_before_dialog
 
     let err_missing = rt
         .dispatch_native_file_command_with_params(wid, "graph.exportSvg", &json!({ "sheet_id": "missing-graph" }))
-        .expect_err("explicit missing sheet_id must return an error");
+        .expect_err("explicit missing sheet_id must return an error")
+        .to_string();
     assert!(err_missing.contains("missing-graph") && err_missing.contains("not found"), "unexpected error: {err_missing}");
     assert!(adapter.requests().is_empty(), "file picker must not open on missing sheet_id");
     assert!(!unexpected_out.exists(), "must not write output on error");
 
     let err_wrong_type = rt
         .dispatch_native_file_command_with_params(wid, "graph.exportSvg", &json!({ "sheet_id": "ds-rich" }))
-        .expect_err("explicit data-sheet id on graph.exportSvg must fail instead of falling back");
+        .expect_err("explicit data-sheet id on graph.exportSvg must fail instead of falling back")
+        .to_string();
     assert!(err_wrong_type.contains("ds-rich"), "unexpected error: {err_wrong_type}");
     assert!(adapter.requests().is_empty(), "file picker must not open on wrong-type sheet_id");
     assert!(!unexpected_out.exists());
 
     let err_result_wrong_type = rt
         .dispatch_native_file_command_with_params(wid, "result.generateReport", &json!({ "result_sheet_id": "g-rich" }))
-        .expect_err("explicit graph id on result.generateReport must fail instead of falling back");
+        .expect_err("explicit graph id on result.generateReport must fail instead of falling back")
+        .to_string();
     assert!(err_result_wrong_type.contains("g-rich"), "unexpected error: {err_result_wrong_type}");
     assert!(adapter.requests().is_empty(), "file picker must not open on wrong-type result_sheet_id");
 

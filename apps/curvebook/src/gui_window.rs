@@ -328,7 +328,7 @@ impl CurveBookNativeApp {
                     }
                 }
                 Err(err) => {
-                    open_errors.push(err);
+                    open_errors.push(err.to_string());
                 }
             }
         }
@@ -430,16 +430,16 @@ impl CurveBookNativeApp {
         &mut self,
         window_id: DesktopWindowId,
         severity: NoticeSeverity,
-        message: String,
+        message: impl Into<String>,
         remediation: Option<String>,
         key: Option<NoticeKey>,
     ) {
         if let Ok(win) = self.runtime.window_mut(window_id) {
-            win.app_mut().canvas_dialogs.publish_notice(severity, message, remediation, key);
+            win.app_mut().canvas_dialogs.publish_notice(severity, message.into(), remediation, key);
         }
     }
 
-    pub(crate) fn set_window_status_banner(&mut self, window_id: DesktopWindowId, message: String) {
+    pub(crate) fn set_window_status_banner(&mut self, window_id: DesktopWindowId, message: impl Into<String>) {
         self.set_window_notice(window_id, NoticeSeverity::Error, message, None, None);
     }
 

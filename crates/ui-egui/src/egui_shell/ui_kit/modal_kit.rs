@@ -340,6 +340,10 @@ pub(in crate::egui_shell) struct ModalShellSpec<'a> {
     pub constrain_to_screen: bool,
     /// When `true`, renders the standard modal title (`modal.title`) + right-aligned X close button (`modal.close`).
     pub show_close_x: bool,
+    /// Optional widget ID override for the top-right close button (defaults to `"modal.close"`).
+    pub close_widget_id: Option<&'a str>,
+    /// Optional accessible label/tooltip override for the top-right close button (defaults to `tr("btn.cancel")`).
+    pub close_label: Option<&'a str>,
     /// Optional status banner rendered below the title header with `role: "status"`.
     pub banner: Option<&'a str>,
     pub banner_widget_id: &'a str,
@@ -380,6 +384,8 @@ impl<'a> ModalShellSpec<'a> {
             max_size: Vec2::ZERO,
             constrain_to_screen: false,
             show_close_x: false,
+            close_widget_id: None,
+            close_label: None,
             banner: None,
             banner_widget_id: "modal.banner",
             scroll_mode: ModalScrollMode::None,
@@ -495,24 +501,11 @@ where
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (_, close_alloc) = ui.allocate_exact_size(Vec2::splat(close_side), Sense::click());
-                    let close_lbl = tr(tokens.locale, "btn.cancel");
+                    let close_lbl = spec.close_label.unwrap_or_else(|| tr(tokens.locale, "btn.cancel"));
+                    let close_wid = spec.close_widget_id.unwrap_or("modal.close");
                     let close_resp =
                         super::paint_icon_button_named(ui, close_alloc, crate::egui_shell::icons::IconId::X, close_lbl, close_lbl, false);
-                    record_widget(
-                        ui,
-                        meta,
-                        &close_resp,
-                        "modal.close",
-                        "button",
-                        close_lbl,
-                        None,
-                        None,
-                        true,
-                        None,
-                        ZLayer::ModalDialog,
-                        false,
-                        None,
-                    );
+                    record_widget(ui, meta, &close_resp, close_wid, "button", close_lbl, None, None, true, None, ZLayer::ModalDialog, false, None);
                     if close_resp.clicked() {
                         close_x_clicked = true;
                     }
@@ -662,6 +655,47 @@ where
     B: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
     F: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
 {
+    show_scrolled_modal_inner(ctx, meta, cfg, None, shared, header_extra, body_fn, footer_fn).0
+}
+
+/// Variant of [`show_scrolled_modal`] that renders the standard top-right `×` dismiss icon button
+/// alongside the modal title and returns `(ModalCaptureReport, close_clicked)`.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::egui_shell) fn show_scrolled_modal_with_close<S, H, B, F>(
+    ctx: &Context,
+    meta: &mut FrameInspectMeta,
+    cfg: ScrolledModalCfg<'_>,
+    close_widget_id: &str,
+    close_label: &str,
+    shared: &mut S,
+    header_extra: H,
+    body_fn: B,
+    footer_fn: F,
+) -> (ModalCaptureReport, bool)
+where
+    H: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
+    B: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
+    F: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
+{
+    show_scrolled_modal_inner(ctx, meta, cfg, Some((close_widget_id, close_label)), shared, header_extra, body_fn, footer_fn)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_scrolled_modal_inner<S, H, B, F>(
+    ctx: &Context,
+    meta: &mut FrameInspectMeta,
+    cfg: ScrolledModalCfg<'_>,
+    close_btn: Option<(&str, &str)>,
+    shared: &mut S,
+    header_extra: H,
+    body_fn: B,
+    footer_fn: F,
+) -> (ModalCaptureReport, bool)
+where
+    H: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
+    B: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
+    F: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
+{
     let gutter_pt = (cfg.inner_w - cfg.body_w).max(0.0);
     let mut spec = ModalShellSpec::new(cfg.modal_id, cfg.widget_id, cfg.title);
     spec.scroll_id_salt = Some(egui::Id::unique(cfg.scroll_id));
@@ -673,6 +707,11 @@ where
     spec.use_window_frame = true;
     spec.header_bottom_space = cfg.tokens.metrics.space_md;
     spec.post_header_space = cfg.tokens.metrics.space_lg;
+    if let Some((close_wid, close_lbl)) = close_btn {
+        spec.show_close_x = true;
+        spec.close_widget_id = Some(close_wid);
+        spec.close_label = Some(close_lbl);
+    }
 
     let tokens = cfg.tokens;
     let footer_sep = cfg.footer_separator;
@@ -695,7 +734,7 @@ where
             footer_fn(ui, meta, shared);
         },
     );
-    out.capture
+    (out.capture, out.close_x_clicked)
 }
 
 /// Configuration for [`link_button`] (canonical borderless clickable text link, `R20.14`).

@@ -314,7 +314,9 @@ fn extract_dataset_series(
     let mut scratch = RowStatsScratch::default();
 
     for &col in selected {
-        let ds = &data_sets[col];
+        let Some(ds) = data_sets.get(col) else {
+            continue;
+        };
         let mut rows = Vec::with_capacity(row_count);
         for r in 0..row_count {
             let subcells = ds.cells.get(r).map(Vec::as_slice).unwrap_or(&[]);
