@@ -48,9 +48,7 @@ fn next_arg(args: &[String], idx: &mut usize, flag: &str) -> Result<String, Stri
 }
 
 fn parse_cli(args: &[String]) -> Result<CliCommand, String> {
-    let sub = args.get(1).map(String::as_str).ok_or_else(|| {
-        String::from("expected subcommand `generate` or `compare`")
-    })?;
+    let sub = args.get(1).map(String::as_str).ok_or_else(|| String::from("expected subcommand `generate` or `compare`"))?;
 
     match sub {
         "generate" => {
@@ -189,13 +187,7 @@ fn compare_one_entry(
 
     let (passed, first_diff) = match cmp_result {
         Ok(()) => (true, None),
-        Err(msg) => (
-            false,
-            Some(format!(
-                "[os={os_label} fixture={} mode={}] {msg}",
-                base_entry.fixture, base_entry.mode
-            )),
-        ),
+        Err(msg) => (false, Some(format!("[os={os_label} fixture={} mode={}] {msg}", base_entry.fixture, base_entry.mode))),
     };
 
     EntryComparisonReport {
@@ -247,10 +239,7 @@ pub fn run_compare_with_report(
                 candidate_sha256: String::new(),
                 max_coord_delta: None,
                 max_pixel_delta: None,
-                first_diff: Some(format!(
-                    "[os={os_label} fixture={} mode={}] missing from candidate manifest",
-                    base_entry.fixture, base_entry.mode
-                )),
+                first_diff: Some(format!("[os={os_label} fixture={} mode={}] missing from candidate manifest", base_entry.fixture, base_entry.mode)),
                 notes: Vec::new(),
             }
         };
@@ -347,14 +336,7 @@ fn main() -> ExitCode {
             }
         },
         CliCommand::Compare { baseline, candidate, os_label, require_pdf_tools, report_json, summary_md } => {
-            match run_compare(
-                &baseline,
-                &candidate,
-                &os_label,
-                require_pdf_tools,
-                report_json.as_deref(),
-                summary_md.as_deref(),
-            ) {
+            match run_compare(&baseline, &candidate, &os_label, require_pdf_tools, report_json.as_deref(), summary_md.as_deref()) {
                 Ok(true) => ExitCode::SUCCESS,
                 Ok(false) => ExitCode::FAILURE,
                 Err(e) => {

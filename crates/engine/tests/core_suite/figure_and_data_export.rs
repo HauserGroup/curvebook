@@ -1945,10 +1945,7 @@ mod export_parity_regression {
 
     use crate::common::TempDir;
     use crate::figure_and_data_export::export_parity_cli::{
-        compare_pdf::compare_pdf_files,
-        fixtures::run_generate,
-        manifest::ComparisonMetrics,
-        run_compare_with_report,
+        compare_pdf::compare_pdf_files, fixtures::run_generate, manifest::ComparisonMetrics, run_compare_with_report,
     };
     use curvebook_chart::{ChartScene, PointPt, PositionedText, ScenePrimitive, TextAnchor};
     use curvebook_palette::Rgba8;
@@ -1981,9 +1978,7 @@ mod export_parity_regression {
             num_start += 1;
         }
         let rest = svg.get(num_start..).expect("num_start in bounds");
-        let num_len = rest
-            .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
-            .unwrap_or(rest.len());
+        let num_len = rest.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')).unwrap_or(rest.len());
         let orig: f64 = rest.get(..num_len).expect("num slice").parse().expect("parse svg path x");
         let mutated = format!("{:.3}", orig + delta);
         let prefix = svg.get(..num_start).expect("prefix slice");
@@ -2003,8 +1998,7 @@ mod export_parity_regression {
         assert_eq!(manifest.entries.len(), 15, "expected 15 parity fixture/mode entries");
 
         let self_report =
-            run_compare_with_report(&base_dir, &base_dir, "test-self", false, Some(&report_path), Some(&summary_path))
-                .expect("self-compare");
+            run_compare_with_report(&base_dir, &base_dir, "test-self", false, Some(&report_path), Some(&summary_path)).expect("self-compare");
         assert!(self_report.passed, "self-comparison must pass: {self_report:?}");
         assert_eq!(self_report.passed_entries, 15);
         assert_eq!(self_report.byte_exact_entries, 15);
@@ -2021,11 +2015,7 @@ mod export_parity_regression {
 
         let coord_report = run_compare_with_report(&base_dir, &cand_coord, "test-coord", false, None, None).expect("compare coord");
         assert!(!coord_report.passed, "mutated SVG coordinate must fail");
-        let svg_entry = coord_report
-            .entries
-            .iter()
-            .find(|e| e.fixture == "xy_scientific" && e.mode == "svg_outlined")
-            .expect("svg_outlined entry");
+        let svg_entry = coord_report.entries.iter().find(|e| e.fixture == "xy_scientific" && e.mode == "svg_outlined").expect("svg_outlined entry");
         assert!(!svg_entry.passed);
         let svg_diff = svg_entry.first_diff.as_deref().unwrap_or("");
         assert!(
@@ -2041,18 +2031,12 @@ mod export_parity_regression {
         let p0 = rgba.get_pixel_mut(0, 0);
         p0.0[0] = p0.0[0].wrapping_add(20);
         let mut encoded = Vec::new();
-        image::DynamicImage::ImageRgba8(rgba)
-            .write_to(&mut Cursor::new(&mut encoded), ImageFormat::Png)
-            .expect("encode mutated png");
+        image::DynamicImage::ImageRgba8(rgba).write_to(&mut Cursor::new(&mut encoded), ImageFormat::Png).expect("encode mutated png");
         fs::write(&png_path, encoded).expect("write mutated png");
 
         let px_report = run_compare_with_report(&base_dir, &cand_px, "test-pixel", false, None, None).expect("compare pixel");
         assert!(!px_report.passed, "mutated PNG pixel must fail");
-        let png_entry = px_report
-            .entries
-            .iter()
-            .find(|e| e.fixture == "xy_scientific" && e.mode == "png")
-            .expect("png entry");
+        let png_entry = px_report.entries.iter().find(|e| e.fixture == "xy_scientific" && e.mode == "png").expect("png entry");
         assert!(!png_entry.passed);
         let png_diff = png_entry.first_diff.as_deref().unwrap_or("");
         assert!(
@@ -2080,21 +2064,12 @@ mod export_parity_regression {
         // 4a. Mutate /FontFile2 compressed stream bytes (re-zlib a modified payload).
         let mut font_mut_bytes = pdf_bytes.clone();
         let ff2_marker = b"/Length1 ";
-        let ff2_pos = font_mut_bytes
-            .windows(ff2_marker.len())
-            .position(|w| w == ff2_marker)
-            .expect("probe pdf must contain /FontFile2 /Length1");
+        let ff2_pos = font_mut_bytes.windows(ff2_marker.len()).position(|w| w == ff2_marker).expect("probe pdf must contain /FontFile2 /Length1");
         let stream_kw = b"stream\n";
-        let s_rel = font_mut_bytes[ff2_pos..]
-            .windows(stream_kw.len())
-            .position(|w| w == stream_kw)
-            .expect("FontFile2 stream start");
+        let s_rel = font_mut_bytes[ff2_pos..].windows(stream_kw.len()).position(|w| w == stream_kw).expect("FontFile2 stream start");
         let s_start = ff2_pos + s_rel + stream_kw.len();
         let endstream_kw = b"\nendstream";
-        let e_rel = font_mut_bytes[s_start..]
-            .windows(endstream_kw.len())
-            .position(|w| w == endstream_kw)
-            .expect("FontFile2 endstream");
+        let e_rel = font_mut_bytes[s_start..].windows(endstream_kw.len()).position(|w| w == endstream_kw).expect("FontFile2 endstream");
         let s_end = s_start + e_rel;
         let mut altered_ttf = ttf.clone();
         if let Some(last) = altered_ttf.last_mut() {
@@ -2114,15 +2089,10 @@ mod export_parity_regression {
 
         // 4b. Mutate a glyph CID hex sequence `<0001...>` -> `<0002...>` in the uncompressed content stream.
         let mut cid_mut_bytes = pdf_bytes;
-        let bt_pos = cid_mut_bytes
-            .windows(2)
-            .position(|w| w == b"BT")
-            .expect("probe pdf must contain BT text block");
+        let bt_pos = cid_mut_bytes.windows(2).position(|w| w == b"BT").expect("probe pdf must contain BT text block");
         let cid_needle = b"<0001";
-        let cid_rel = cid_mut_bytes[bt_pos..]
-            .windows(cid_needle.len())
-            .position(|w| w == cid_needle)
-            .expect("probe pdf must contain <0001 CID hex string");
+        let cid_rel =
+            cid_mut_bytes[bt_pos..].windows(cid_needle.len()).position(|w| w == cid_needle).expect("probe pdf must contain <0001 CID hex string");
         let cid_pos = bt_pos + cid_rel;
         cid_mut_bytes[cid_pos..cid_pos + cid_needle.len()].copy_from_slice(b"<0002");
         let cid_mut_path = tmp.path().join("probe_cid_mut.pdf");

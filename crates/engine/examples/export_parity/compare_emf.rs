@@ -72,10 +72,7 @@ fn decode_utf16_nul_terminated(bytes: &[u8]) -> String {
 
 fn extract_font_family(rec: &EmfRecord<'_>) -> Result<String, String> {
     // EMR_EXTCREATEFONTINDIRECTW: 8-byte header + 4-byte handle + 28-byte LOGFONTW fields -> lfFaceName[32] at offset 40..104
-    let slice = rec
-        .data
-        .get(40..104)
-        .ok_or_else(|| format!("EMR_EXTCREATEFONTINDIRECTW too short ({} bytes)", rec.data.len()))?;
+    let slice = rec.data.get(40..104).ok_or_else(|| format!("EMR_EXTCREATEFONTINDIRECTW too short ({} bytes)", rec.data.len()))?;
     Ok(decode_utf16_nul_terminated(slice))
 }
 
@@ -98,28 +95,16 @@ fn extract_exttextoutw(rec: &EmfRecord<'_>) -> Result<(i32, i32, String), String
     Ok((x, y, String::from_utf16_lossy(&units)))
 }
 
-fn check_i32_pair(
-    idx: usize,
-    label: &str,
-    a: i32,
-    b: i32,
-    metrics: &mut ComparisonMetrics,
-) -> Result<(), String> {
+fn check_i32_pair(idx: usize, label: &str, a: i32, b: i32, metrics: &mut ComparisonMetrics) -> Result<(), String> {
     let delta = (i64::from(a) - i64::from(b)).abs();
     metrics.record_coord_delta(delta as f64);
     if delta > EMR_COORD_TOL {
-        return Err(format!(
-            "EMF record[{idx}] {label} coordinate delta {delta} > {EMR_COORD_TOL} (baseline {a} vs candidate {b})"
-        ));
+        return Err(format!("EMF record[{idx}] {label} coordinate delta {delta} > {EMR_COORD_TOL} (baseline {a} vs candidate {b})"));
     }
     Ok(())
 }
 
-pub fn compare_emf_bytes(
-    baseline: &[u8],
-    candidate: &[u8],
-    metrics: &mut ComparisonMetrics,
-) -> Result<(), String> {
+pub fn compare_emf_bytes(baseline: &[u8], candidate: &[u8], metrics: &mut ComparisonMetrics) -> Result<(), String> {
     let base_recs = parse_emf_records(baseline)?;
     let cand_recs = parse_emf_records(candidate)?;
 
@@ -143,9 +128,7 @@ pub fn compare_emf_bytes(
                 let bf = extract_font_family(br)?;
                 let cf = extract_font_family(cr)?;
                 if bf != "Arial" || cf != "Arial" {
-                    return Err(format!(
-                        "EMF record[{idx}] font family must be \"Arial\" (baseline {bf:?}, candidate {cf:?})"
-                    ));
+                    return Err(format!("EMF record[{idx}] font family must be \"Arial\" (baseline {bf:?}, candidate {cf:?})"));
                 }
                 if bf != cf {
                     return Err(format!("EMF record[{idx}] font family differs: baseline {bf:?} vs candidate {cf:?}"));
@@ -196,11 +179,7 @@ pub fn compare_emf_bytes(
     }
 
     if base_recs.len() != cand_recs.len() {
-        return Err(format!(
-            "EMF record count differs: baseline {} vs candidate {}",
-            base_recs.len(),
-            cand_recs.len()
-        ));
+        return Err(format!("EMF record count differs: baseline {} vs candidate {}", base_recs.len(), cand_recs.len()));
     }
 
     Ok(())

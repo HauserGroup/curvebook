@@ -115,11 +115,7 @@ pub fn compare_rgba_images_with_mae(
     metrics: &mut ComparisonMetrics,
 ) -> Result<(), String> {
     if base_rgba.dimensions() != cand_rgba.dimensions() {
-        return Err(format!(
-            "{label}: dimensions differ (baseline {:?} vs candidate {:?})",
-            base_rgba.dimensions(),
-            cand_rgba.dimensions()
-        ));
+        return Err(format!("{label}: dimensions differ (baseline {:?} vs candidate {:?})", base_rgba.dimensions(), cand_rgba.dimensions()));
     }
     let base_raw = base_rgba.as_raw();
     let cand_raw = cand_rgba.as_raw();
@@ -158,12 +154,7 @@ pub fn compare_rgba_images_with_mae(
     Ok(())
 }
 
-pub fn compare_raster_bytes(
-    kind: RasterKind,
-    baseline: &[u8],
-    candidate: &[u8],
-    metrics: &mut ComparisonMetrics,
-) -> Result<(), String> {
+pub fn compare_raster_bytes(kind: RasterKind, baseline: &[u8], candidate: &[u8], metrics: &mut ComparisonMetrics) -> Result<(), String> {
     let base_img = image::load_from_memory(baseline).map_err(|e| format!("failed to decode baseline {kind:?}: {e}"))?;
     let cand_img = image::load_from_memory(candidate).map_err(|e| format!("failed to decode candidate {kind:?}: {e}"))?;
 
@@ -180,11 +171,7 @@ pub fn compare_raster_bytes(
     match kind {
         RasterKind::Png | RasterKind::Tiff => {
             if base_img.color() != cand_img.color() {
-                return Err(format!(
-                    "{kind:?} color type differs: baseline {:?} vs candidate {:?}",
-                    base_img.color(),
-                    cand_img.color()
-                ));
+                return Err(format!("{kind:?} color type differs: baseline {:?} vs candidate {:?}", base_img.color(), cand_img.color()));
             }
             if kind == RasterKind::Png {
                 let b_dpi = extract_png_phys(baseline);
@@ -220,9 +207,7 @@ pub fn compare_raster_bytes(
                     if d > 1 && first_exceed.is_none() {
                         let x = px_idx % w;
                         let y = px_idx / w;
-                        first_exceed = Some(format!(
-                            "{kind:?} pixel ({x},{y}) channel {ch} diff {d} > 1 (baseline {b} vs candidate {c})"
-                        ));
+                        first_exceed = Some(format!("{kind:?} pixel ({x},{y}) channel {ch} diff {d} > 1 (baseline {b} vs candidate {c})"));
                     }
                 }
                 if px_max > 0 {
@@ -239,9 +224,7 @@ pub fn compare_raster_bytes(
             }
             let diff_ratio_pct = (diff_pixels as f64) * 100.0 / (total_pixels as f64);
             if diff_ratio_pct > 0.1 {
-                return Err(format!(
-                    "{kind:?} differing pixels {diff_pixels}/{total_pixels} ({diff_ratio_pct:.4}%) exceeds 0.1% tolerance"
-                ));
+                return Err(format!("{kind:?} differing pixels {diff_pixels}/{total_pixels} ({diff_ratio_pct:.4}%) exceeds 0.1% tolerance"));
             }
             Ok(())
         }
@@ -265,9 +248,7 @@ pub fn compare_raster_bytes(
                     let ch = idx % 3;
                     let x = px_idx % w;
                     let y = px_idx / w;
-                    first_exceed = Some(format!(
-                        "JPEG pixel ({x},{y}) channel {ch} diff {d} > 2 (baseline {b} vs candidate {c})"
-                    ));
+                    first_exceed = Some(format!("JPEG pixel ({x},{y}) channel {ch} diff {d} > 2 (baseline {b} vs candidate {c})"));
                 }
             }
             metrics.record_pixel_delta(max_diff);
