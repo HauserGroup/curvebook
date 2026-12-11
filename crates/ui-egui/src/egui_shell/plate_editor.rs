@@ -245,7 +245,7 @@ fn render_plate_values_subtab(
         ui.label(format!("Expected well count: {expected} (currently {} parsed values)", ir.plate_values.len()));
         let pr = ui_kit::input_border_scope(ui, tokens, |ui| {
             ui.add(
-                egui::TextEdit::multiline(&mut state.plate_values_draft)
+                super::ui_kit::multiline_text_edit(&mut state.plate_values_draft)
                     .hint_text("Paste well numbers")
                     .desired_rows(4)
                     .desired_width((avail_w - 28.0).clamp_or_lo(180.0, 620.0)),
@@ -1104,7 +1104,7 @@ fn render_plate_grids_io_subtab(
             v.label(tr(locale, "plate.label_grid.label"));
             let lg = ui_kit::input_border_scope(v, tokens, |ui| {
                 ui.add(
-                    egui::TextEdit::multiline(&mut state.plate_label_grid_draft)
+                    super::ui_kit::multiline_text_edit(&mut state.plate_label_grid_draft)
                         .hint_text("8×12 or 16×24 labels")
                         .desired_rows(3)
                         .desired_width(half_w),
@@ -1123,7 +1123,7 @@ fn render_plate_grids_io_subtab(
             v.label(tr(locale, "plate.x_grid.label"));
             let xg = ui_kit::input_border_scope(v, tokens, |ui| {
                 ui.add(
-                    egui::TextEdit::multiline(&mut state.plate_x_grid_draft)
+                    super::ui_kit::multiline_text_edit(&mut state.plate_x_grid_draft)
                         .hint_text("Optional 8×12 / 16×24 X values")
                         .desired_rows(3)
                         .desired_width(half_w),

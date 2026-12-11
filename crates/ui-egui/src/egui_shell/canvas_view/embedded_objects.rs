@@ -522,7 +522,7 @@ pub(super) fn render_inline_textbox_editor(
             ui.set_clip_rect(inner);
             ui.add_sized(
                 inner.size(),
-                egui::TextEdit::multiline(&mut edit.draft_markdown)
+                crate::egui_shell::ui_kit::multiline_text_edit(&mut edit.draft_markdown)
                     .id(editor_id)
                     .frame(egui::Frame::NONE)
                     .clip_text(true)

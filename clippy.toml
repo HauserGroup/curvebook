@@ -26,5 +26,7 @@ disallowed-methods = [
   { path = "egui::Ui::selectable_label", reason = "V3.6 transparent inactive visuals render unselected selectable_label as borderless floating text; use `FormCtx::modal_radio`, `ui_kit::choice_row`, or bordered `ui_kit` pills instead" },
   { path = "egui::Ui::selectable_value", reason = "V3.6 transparent inactive visuals render unselected selectable_value as borderless floating text; use `FormCtx::modal_radio`, `ui_kit::choice_row`, or bordered `ui_kit` pills instead" },
   { path = "egui::Button::fill", reason = "static `.fill(...)` on egui::Button overrides `visuals.widgets.hovered` and freezes hover highlights; use `ui_kit::egui_button` or `ui_kit::button` instead" },
+  { path = "egui::TextEdit::singleline", reason = "use `ui_kit::singleline_text_edit` inside `ui_kit::input_border_scope` so V3.6 cap-height centering and resting borders are preserved" },
+  { path = "egui::TextEdit::multiline", reason = "use `ui_kit::multiline_text_edit` inside `ui_kit::input_border_scope` so V3.6 resting borders are preserved" },
 ]
 cognitive-complexity-threshold = 30

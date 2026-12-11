@@ -396,7 +396,7 @@ fn render_cite_copy_block(ui: &mut Ui, app: &UiApp, spec: CiteCopyBlock<'_>, tok
                 egui::FontId::proportional(tokens.metrics.font_ui_small_pt)
             };
             let edit_resp = ui.add(
-                egui::TextEdit::multiline(&mut readonly_text)
+                crate::egui_shell::ui_kit::multiline_text_edit(&mut readonly_text)
                     .id_salt(spec.text_widget_id)
                     .font(font)
                     .text_color(tokens.text_primary)
