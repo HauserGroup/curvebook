@@ -23,6 +23,7 @@ use crate::roots::{RootOptions, brent_root};
 use crate::special::gamma::{deviance_bd0, ln_factorial, ln_gamma, stirling_err};
 use crate::special::inc_beta::{ln_beta_kernel, ln_reg_beta_xy, reg_beta_xy};
 use crate::special::inc_gamma::{ln_reg_gamma_p, ln_reg_gamma_q, reg_gamma_p, reg_gamma_q, temme_uniform_pq};
+use crate::special::work_budget::WORK_BUDGET_ALGORITHM;
 
 const MAX_POISSON_TERMS: usize = 4096;
 const POISSON_SUM_MAX_LAM_HALF: f64 = 1_000_000.0;
@@ -93,50 +94,10 @@ fn reg_gamma_eval_safe(a: f64, z: f64, upper: bool) -> Result<f64, MathError> {
     let res = if upper { reg_gamma_q(a, z) } else { reg_gamma_p(a, z) };
     match res {
         Ok(v) => Ok(v),
-        Err(MathError::NotConverged { .. }) if a >= 4096.0 => {
+        Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && a >= 4096.0 => {
             // Delegate to the exact Temme (1979) uniform expansion in `special::inc_gamma`.
             let (p, q) = temme_uniform_pq(a, z);
             Ok(if upper { q } else { p })
-        }
-        Err(e) => Err(e),
-    }
-}
-
-fn reg_beta_eval_safe(x: f64, y: f64, a: f64, b: f64) -> Result<f64, MathError> {
-    match reg_beta_xy(x, y, a, b) {
-        Ok(v) => Ok(v),
-        Err(MathError::NotConverged { .. }) if a >= 1e6 && b >= 1e6 => {
-            let half_a = 0.5 * a;
-            let half_b = 0.5 * b;
-            let half_s = half_a + half_b;
-            let pm = half_a / half_s;
-            let qm = half_b / half_s;
-            let sd = (0.5 * pm * qm / (half_s + 0.5)).sqrt();
-            let diff = (half_b * x - half_a * y) / (half_s * (x + y));
-            Ok(norm_cdf(diff / sd))
-        }
-        Err(e) => Err(e),
-    }
-}
-
-fn ln_reg_beta_eval_safe(x: f64, y: f64, a: f64, b: f64) -> Result<f64, MathError> {
-    match ln_reg_beta_xy(x, y, a, b) {
-        Ok(v) => Ok(v),
-        Err(MathError::NotConverged { .. }) if a >= 1e6 && b >= 1e6 => {
-            let half_a = 0.5 * a;
-            let half_b = 0.5 * b;
-            let half_s = half_a + half_b;
-            let pm = half_a / half_s;
-            let qm = half_b / half_s;
-            let sd = (0.5 * pm * qm / (half_s + 0.5)).sqrt();
-            let diff = (half_b * x - half_a * y) / (half_s * (x + y));
-            let z = diff / sd;
-            if z <= 0.0 {
-                Ok(norm_ln_sf(-z))
-            } else {
-                let sf = norm_sf(z);
-                Ok((-sf).ln_1p())
-            }
         }
         Err(e) => Err(e),
     }
@@ -718,13 +679,13 @@ fn nct_lower_pos_t_log_space_if_underflowing(delta: f64, ctx: &NctSeriesCtx) -> 
         ctx.k0,
         false,
         |k| ln_poisson_pmf_at(k, ctx.lambda_half),
-        |k| ln_reg_beta_eval_safe(ctx.y, ctx.one_minus_y, (k as f64) + 0.5, ctx.b),
+        |k| ln_reg_beta_xy(ctx.y, ctx.one_minus_y, (k as f64) + 0.5, ctx.b),
     )? - std::f64::consts::LN_2;
     let ln_odd = sum_log_mixture_ln(
         ctx.k0,
         false,
         |k| ln_nct_odd_weight(k, ctx.lambda_half),
-        |k| ln_reg_beta_eval_safe(ctx.y, ctx.one_minus_y, (k as f64) + 1.0, ctx.b),
+        |k| ln_reg_beta_xy(ctx.y, ctx.one_minus_y, (k as f64) + 1.0, ctx.b),
     )? - std::f64::consts::LN_2;
     let ln_total = ln_sum_exp3(ln_base, ln_even, ln_odd);
     Ok(Some(if ln_total.is_finite() { ln_total.exp().clamp_or_lo(0.0, 1.0) } else { 0.0 }))
@@ -799,13 +760,13 @@ fn nct_bidirectional_upper_sum(ctx: &NctSeriesCtx) -> Result<f64, MathError> {
             ctx.k0,
             true,
             |k| ln_poisson_pmf_at(k, ctx.lambda_half),
-            |k| ln_reg_beta_eval_safe(ctx.one_minus_y, ctx.y, ctx.b, (k as f64) + 0.5),
+            |k| ln_reg_beta_xy(ctx.one_minus_y, ctx.y, ctx.b, (k as f64) + 0.5),
         )?;
         let ln_odd = sum_log_mixture_ln(
             ctx.k0,
             true,
             |k| ln_nct_odd_weight(k, ctx.lambda_half),
-            |k| ln_reg_beta_eval_safe(ctx.one_minus_y, ctx.y, ctx.b, (k as f64) + 1.0),
+            |k| ln_reg_beta_xy(ctx.one_minus_y, ctx.y, ctx.b, (k as f64) + 1.0),
         )?;
         let ln_total = ln_sum_exp2(ln_even, ln_odd) - std::f64::consts::LN_2;
         return Ok(if ln_total.is_finite() { ln_total.exp().clamp_or_lo(0.0, 1.0) } else { 0.0 });
@@ -978,7 +939,7 @@ fn ncf_eval(f: f64, df1: f64, df2: f64, lambda: f64, upper: bool) -> Result<f64,
         let a_base = 0.5 * df1;
         return poisson_gl_expectation(lam_half, |k| {
             let a = a_base + k;
-            if upper { reg_beta_eval_safe(y, x, b, a) } else { reg_beta_eval_safe(x, y, a, b) }
+            if upper { reg_beta_xy(y, x, b, a) } else { reg_beta_xy(x, y, a, b) }
         });
     }
 
@@ -988,13 +949,13 @@ fn ncf_eval(f: f64, df1: f64, df2: f64, lambda: f64, upper: bool) -> Result<f64,
 
     let a_base = 0.5 * df1;
     let a0 = a_base + k0_f;
-    let i0 = if upper { reg_beta_eval_safe(y, x, b, a0)? } else { reg_beta_eval_safe(x, y, a0, b)? };
+    let i0 = if upper { reg_beta_xy(y, x, b, a0)? } else { reg_beta_xy(x, y, a0, b)? };
     let g0 = (ln_beta_kernel(x, y, a0, b)? - a0.ln()).exp();
 
     if p_k0 == 0.0 || i0 < 1e-20 || (i0 < 0.5 && g0 == 0.0) {
         return sum_poisson_mixture_log_space(lam_half, k0, upper, |k| {
             let ak = a_base + (k as f64);
-            if upper { ln_reg_beta_eval_safe(y, x, b, ak) } else { ln_reg_beta_eval_safe(x, y, ak, b) }
+            if upper { ln_reg_beta_xy(y, x, b, ak) } else { ln_reg_beta_xy(x, y, ak, b) }
         });
     }
 

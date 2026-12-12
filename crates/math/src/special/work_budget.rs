@@ -176,6 +176,25 @@ mod tests {
     }
 
     #[test]
+    fn work_budget_abort_is_not_masked_by_distribution_fallbacks() {
+        use crate::dist::{chi2_isf, chi2_ppf, f_isf, f_ppf, student_t_two_sided_isf};
+        // Budget of 1 step: any metered kernel aborts; the typed budget error must reach the caller
+        // instead of a closed-form tail fallback or a rewritten NotConverged.
+        let results = [
+            ("chi2_ppf", with_math_work_budget(1, || chi2_ppf(1e-300, 0.01))),
+            ("chi2_isf", with_math_work_budget(1, || chi2_isf(1.0 - 1e-16, 0.01))),
+            ("f_ppf", with_math_work_budget(1, || f_ppf(1e-300, 0.5, 0.5))),
+            ("f_isf", with_math_work_budget(1, || f_isf(1e-300, 0.5, 0.5))),
+            ("t2_isf", with_math_work_budget(1, || student_t_two_sided_isf(1e-300, 0.5))),
+        ];
+        for (name, (res, _, hit)) in results {
+            if hit {
+                assert!(matches!(res, Err(MathError::NotConverged { algorithm: WORK_BUDGET_ALGORITHM, .. })), "{name}: {res:?}");
+            }
+        }
+    }
+
+    #[test]
     fn nested_budgets_propagate_work_and_exceeded_flag() {
         // oracle: analytical (additive work conservation across nested scopes)
         let ((inner_work, inner_exc), outer_work, outer_exc) = with_math_work_budget(10_000, || {
