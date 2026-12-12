@@ -217,7 +217,7 @@ fn commit_wizard(app: &mut UiApp) -> Result<Value, EngineError> {
         };
         let outcome = app.execute_command("table.importXlsx", params)?;
         app.egui_views.import_wizard.wizard.pending_commit = None;
-        app.grid.import.open = false;
+        app.grid.import.close_wizard();
         return Ok(
             json!({ "action": "ok", "command_id": "table.importXlsx", "closed": true, "mutated": outcome.mutated, "payload": outcome.payload }),
         );
@@ -231,7 +231,7 @@ fn commit_wizard(app: &mut UiApp) -> Result<Value, EngineError> {
         };
         let outcome = app.execute_command("table.importCsv", params)?;
         app.egui_views.import_wizard.wizard.pending_commit = None;
-        app.grid.import.open = false;
+        app.grid.import.close_wizard();
         return Ok(
             json!({ "action": "ok", "command_id": "table.importCsv", "closed": true, "mutated": outcome.mutated, "payload": outcome.payload }),
         );
@@ -332,6 +332,6 @@ fn commit_wizard(app: &mut UiApp) -> Result<Value, EngineError> {
     })?;
 
     app.egui_views.import_wizard.wizard.pending_commit = None;
-    app.grid.import.open = false;
+    app.grid.import.close_wizard();
     Ok(json!({ "action": "ok", "command_id": result.0, "closed": true, "mutated": result.1.mutated, "payload": result.1.payload }))
 }

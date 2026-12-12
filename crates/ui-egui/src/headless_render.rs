@@ -80,6 +80,52 @@ impl PartialEq for ScreenshotEguiSlot {
     }
 }
 
+/// Per-canvas screenshot-only flags saved before a screenshot pass and restored afterwards, so the
+/// rest of `egui_views` is never cloned or clobbered.
+struct ScreenshotViewFlags {
+    primary: CanvasFlags,
+    secondary: CanvasFlags,
+}
+
+struct CanvasFlags {
+    synchronous_raster: bool,
+    cached_texture: Option<egui::TextureId>,
+    last_effective_scale: f32,
+    last_fit_scale: f32,
+    defer_synchronous_raster: bool,
+}
+
+impl CanvasFlags {
+    fn capture(v: &egui_shell::canvas_view::CanvasViewEguiState) -> Self {
+        Self {
+            synchronous_raster: v.synchronous_raster,
+            cached_texture: v.slot.cached_texture,
+            last_effective_scale: v.last_effective_scale,
+            last_fit_scale: v.last_fit_scale,
+            defer_synchronous_raster: v.defer_synchronous_raster,
+        }
+    }
+
+    fn restore(&self, v: &mut egui_shell::canvas_view::CanvasViewEguiState) {
+        v.synchronous_raster = self.synchronous_raster;
+        v.slot.cached_texture = self.cached_texture;
+        v.last_effective_scale = self.last_effective_scale;
+        v.last_fit_scale = self.last_fit_scale;
+        v.defer_synchronous_raster = self.defer_synchronous_raster;
+    }
+}
+
+impl ScreenshotViewFlags {
+    fn capture(views: &egui_shell::EguiShellViewState) -> Self {
+        Self { primary: CanvasFlags::capture(&views.canvas_view), secondary: CanvasFlags::capture(&views.center_stage.secondary_canvas_view) }
+    }
+
+    fn restore(&self, views: &mut egui_shell::EguiShellViewState) {
+        self.primary.restore(&mut views.canvas_view);
+        self.secondary.restore(&mut views.center_stage.secondary_canvas_view);
+    }
+}
+
 impl UiApp {
     /// Drive an offscreen `egui` frame until `!ctx.will_discard()` settles, executing queued
     /// [`egui_shell::PendingUiIntents`] strictly once after settlement.
@@ -112,11 +158,24 @@ impl UiApp {
         let h_pt = metrics.logical_height.max(1.0) as f32;
         #[allow(clippy::cast_possible_truncation)]
         let ppp = metrics.clamped_scale_factor() as f32;
-        if let Ok((_, mut output, meta, _stamp)) = self.run_settled_egui_shell_frame([w_pt, h_pt], ppp, None, |ui, app_ref, meta, intents| {
+        // Reuse the persistent headless context (warm fonts/icon textures) instead of building a fresh one per call.
+        let (ctx, base_time) = self.headless_egui.inner.lock().ok().and_then(|g| g.as_ref().map(|(c, t)| (c.clone(), *t))).unwrap_or_else(|| {
+            let ctx = egui::Context::default();
+            egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+            (ctx, 0.0)
+        });
+        ctx.enable_accesskit();
+        let run = run_settled_egui_on_ctx(&ctx, self, [w_pt, h_pt], ppp, base_time, None, |ui, app_ref, meta, intents| {
             let mut views = std::mem::take(&mut app_ref.egui_views);
             let _ = egui_shell::inspect_bridge::render_egui_shell_frame(ui, app_ref, &mut views, meta, intents);
             app_ref.egui_views = views;
-        }) {
+        });
+        if let Ok((mut output, meta, stamp)) = run {
+            #[allow(clippy::cast_precision_loss)]
+            let next_time = base_time + (stamp.frame_seq.max(1) as f64) / 60.0;
+            if let Ok(mut guard) = self.headless_egui.inner.lock() {
+                *guard = Some((ctx, next_time));
+            }
             output.textures_delta.clear();
             egui_shell::inspect_bridge::build_ui_tree_snapshot_from_egui(
                 self,
@@ -177,7 +236,7 @@ impl UiApp {
         #[allow(clippy::cast_precision_loss)]
         let h_pt = (target.height_px.max(1) as f32) / ppp;
         let mut regions = egui_shell::rasterizer::EguiScreenshotRegions::default();
-        let saved_views = self.egui_views.clone();
+        let saved_flags = ScreenshotViewFlags::capture(&self.egui_views);
         self.egui_views.canvas_view.synchronous_raster = true;
         self.egui_views.canvas_view.slot.cached_texture = None;
         self.egui_views.center_stage.secondary_canvas_view.synchronous_raster = true;
@@ -212,20 +271,23 @@ impl UiApp {
         cache.last_fit_scale = self.egui_views.canvas_view.last_fit_scale;
         cache.secondary_effective_scale = self.egui_views.center_stage.secondary_canvas_view.last_effective_scale;
         cache.secondary_fit_scale = self.egui_views.center_stage.secondary_canvas_view.last_fit_scale;
-        self.egui_views = saved_views;
-        let (mut output, _meta, stamp) = run_res.map_err(|err| RenderError::InvalidTarget { message: err.to_string() })?;
-        let tokens = egui_shell::Tokens::from_theme_spec(&self.theme, &self.locale);
-        let rendered = render_fn(&mut cache.rasterizer, &cache.ctx, &mut output, regions, tokens.surface_bg)?;
-        if !has_env_fonts {
+        saved_flags.restore(&mut self.egui_views);
+        let result = run_res.map_err(|err| RenderError::InvalidTarget { message: err.to_string() }).and_then(|(mut output, _meta, stamp)| {
+            let tokens = egui_shell::Tokens::from_theme_spec(&self.theme, &self.locale);
+            let rendered = render_fn(&mut cache.rasterizer, &cache.ctx, &mut output, regions, tokens.surface_bg)?;
             #[allow(clippy::cast_precision_loss)]
             let delta_t = (stamp.frame_seq.max(1) as f64) * (1.0 / 60.0);
             cache.time_sec += delta_t;
+            Ok(rendered)
+        });
+        // Always return the warm cache, including after a render error, so font atlas and textures survive.
+        if !has_env_fonts {
             cache.last_viewport = viewport_key;
             if let Ok(mut guard) = self.screenshot_egui.inner.lock() {
                 *guard = Some(cache);
             }
         }
-        Ok(rendered)
+        result
     }
 
     /// Render a settled `egui` shell frame into a straight-RGBA [`RasterImage`] cropped to `region`.
@@ -438,4 +500,23 @@ fn run_settled_egui_on_ctx(
         }
     }
     Err(EngineError::with_code(curvebook_doc::ErrorCode::InternalError, "egui shell layout pass exceeded maximum discard retries without settling"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn issue_cb875_screenshot_cache_survives_render_fn_error() {
+        if std::env::var_os("CURVEBOOK_FONTS_DIR").is_some_and(|v| !v.is_empty()) {
+            return;
+        }
+        let mut app = UiApp::new();
+        let target = RenderTargetSpec { width_px: 320, height_px: 240, dpi: 96 };
+        let res: Result<(), RenderError> =
+            app.with_screenshot_output(target, |_, _, _, _, _| Err(RenderError::InvalidTarget { message: String::from("forced") }));
+        assert!(res.is_err());
+        let warm = app.screenshot_egui.inner.lock().map(|g| g.is_some()).unwrap_or(false);
+        assert!(warm, "warm screenshot cache must be restored after a render_fn error");
+    }
 }

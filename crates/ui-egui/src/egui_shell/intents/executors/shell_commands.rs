@@ -190,9 +190,9 @@ pub(crate) fn execute_split_toggle(app: &mut UiApp, req: SplitToggleRequest) -> 
         app.split.secondary_sheet_id = Some(s_id);
     }
 
-    let doc = app.session.document().clone();
+    let doc = app.session.document();
     let (primary, secondary) = if app.split.enabled {
-        let (p, s) = app.split.materialize_sheets(&doc);
+        let (p, s) = app.split.materialize_sheets(doc);
         let is_data_graph_pair =
             p.as_ref().is_some_and(|id| doc.data_sheet(id).is_some()) && s.as_ref().is_some_and(|id| doc.graph_sheet(id).is_some());
         if !is_swap && (auto_pin_graph_opt == Some(true) || (!was_enabled && is_data_graph_pair && auto_pin_graph_opt != Some(false))) {
@@ -210,12 +210,12 @@ pub(crate) fn execute_split_toggle(app: &mut UiApp, req: SplitToggleRequest) -> 
             app.split.inspector_target_sheet_id = doc.active_sheet_id.clone();
         }
         if !is_swap {
-            app.split.sync_pin_invariants(&doc);
+            app.split.sync_pin_invariants(doc);
         }
         (p, s)
     } else {
-        app.split.sync_pin_invariants(&doc);
-        app.split.resolve_sheets(&doc)
+        app.split.sync_pin_invariants(doc);
+        app.split.resolve_sheets(doc)
     };
 
     Ok(SplitToggleOutcome {
@@ -223,7 +223,7 @@ pub(crate) fn execute_split_toggle(app: &mut UiApp, req: SplitToggleRequest) -> 
         ratio: app.split.ratio,
         primary_sheet_id: primary,
         secondary_sheet_id: secondary,
-        inspector_target_sheet_id: app.split.effective_inspector_target(&doc).cloned(),
+        inspector_target_sheet_id: app.split.effective_inspector_target(doc).cloned(),
         inspector_pinned: app.split.inspector_pinned,
     })
 }
@@ -293,7 +293,7 @@ pub(crate) fn execute_family_toggle(app: &mut UiApp) -> bool {
 }
 
 pub(crate) fn execute_family_select_in_navigator(app: &mut UiApp, explicit_sheet: Option<SheetId>) -> Result<FamilySelectOutcome, String> {
-    let doc = app.document().clone();
+    let doc = app.session.document().clone();
     let (target_opt, _) = resolve_family_command_sheet(&doc, explicit_sheet)?;
     let Some(target_id) = target_opt.or_else(|| doc.data_sheets.first().map(|s| s.id.clone())) else {
         return Ok(FamilySelectOutcome::Empty { navigator_open: app.nav.navigator_open });
@@ -344,12 +344,12 @@ pub(crate) fn execute_family_select_in_navigator(app: &mut UiApp, explicit_sheet
 }
 
 pub(crate) fn execute_family_go_to_source(app: &mut UiApp, explicit_sheet: Option<SheetId>) -> Result<FamilyGoToSourceOutcome, String> {
-    let doc = app.document().clone();
-    let (sheet_opt, explicit) = resolve_family_command_sheet(&doc, explicit_sheet)?;
+    let doc = app.session.document();
+    let (sheet_opt, explicit) = resolve_family_command_sheet(doc, explicit_sheet)?;
     let Some(sheet_id) = sheet_opt else {
         return Ok(FamilyGoToSourceOutcome::NoActiveSheet);
     };
-    let Some(source_id) = resolve_source_sheet_for(&doc, &sheet_id) else {
+    let Some(source_id) = resolve_source_sheet_for(doc, &sheet_id) else {
         if explicit {
             return Err(format!("sheet `{}` has no upstream source sheet", sheet_id.as_str()));
         }
@@ -368,12 +368,12 @@ pub(crate) fn execute_family_go_to_downstream(
     explicit_sheet: Option<SheetId>,
     target_override: Option<SheetId>,
 ) -> Result<FamilyGoToDownstreamOutcome, String> {
-    let doc = app.document().clone();
-    let (sheet_opt, explicit) = resolve_family_command_sheet(&doc, explicit_sheet)?;
+    let doc = app.session.document();
+    let (sheet_opt, explicit) = resolve_family_command_sheet(doc, explicit_sheet)?;
     let Some(sheet_id) = sheet_opt else {
         return Ok(FamilyGoToDownstreamOutcome::NoActiveSheet);
     };
-    let downstream = collect_downstream_sheets_in_nav_order(&doc, &sheet_id);
+    let downstream = collect_downstream_sheets_in_nav_order(doc, &sheet_id);
     let downstream_count = downstream.len();
     let target = match target_override {
         Some(t) => {

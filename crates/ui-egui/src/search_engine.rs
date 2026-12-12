@@ -216,6 +216,55 @@ impl UnifiedSearchAction {
     }
 }
 
+/// Memoizes [`query_unified`] across frames (`CB-868`).
+///
+/// Keyed by `(query, max_rows, mutation_seq, active sheet, locale, recents)`; any change recomputes.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UnifiedQueryCache {
+    key: Option<UnifiedQueryKey>,
+    items: Vec<UnifiedSearchItem>,
+    /// Number of times the underlying [`query_unified`] ran (observability for tests).
+    pub(crate) computations: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct UnifiedQueryKey {
+    query: String,
+    max_rows: usize,
+    mutation_seq: u64,
+    active_sheet: Option<String>,
+    locale: String,
+    recents: SearchRecents,
+}
+
+impl UnifiedQueryCache {
+    /// Return cached results when the key is unchanged, otherwise run [`query_unified`] and cache it.
+    pub fn query(&mut self, app: &UiApp, raw_query: &str, max_rows: usize, recents: &SearchRecents) -> &[UnifiedSearchItem] {
+        let active_sheet = app.document().active_sheet_id.as_ref().map(|id| id.as_str().to_owned());
+        let fresh = self.key.as_ref().is_some_and(|k| {
+            k.max_rows == max_rows
+                && k.mutation_seq == app.mutation_seq()
+                && k.query == raw_query
+                && k.active_sheet == active_sheet
+                && k.locale == app.locale
+                && k.recents == *recents
+        });
+        if !fresh {
+            self.items = query_unified(app, raw_query, max_rows, recents);
+            self.computations += 1;
+            self.key = Some(UnifiedQueryKey {
+                query: raw_query.to_owned(),
+                max_rows,
+                mutation_seq: app.mutation_seq(),
+                active_sheet,
+                locale: app.locale.to_string(),
+                recents: recents.clone(),
+            });
+        }
+        &self.items
+    }
+}
+
 /// Single ranked search result returned by [`query_unified`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnifiedSearchItem {
@@ -1086,5 +1135,21 @@ mod tests {
         assert!(zh_hits.iter().any(|i| matches!(i.action, UnifiedSearchAction::OpenAnalysis { catalog_id: "stats.one_way_anova" })));
         let mixed_hits = query_unified(&app, "=单因素 ANOVA", 20, &recents);
         assert!(mixed_hits.iter().any(|i| matches!(i.action, UnifiedSearchAction::OpenAnalysis { catalog_id: "stats.one_way_anova" })));
+    }
+
+    #[test]
+    fn issue_cb868_unified_query_cache_recomputes_only_when_inputs_change() {
+        let mut app = make_test_app_with_rich_doc();
+        let recents = SearchRecents::new();
+        let mut cache = UnifiedQueryCache::default();
+        let first = cache.query(&app, "Enzyme", 10, &recents).to_vec();
+        let again = cache.query(&app, "Enzyme", 10, &recents).to_vec();
+        assert_eq!(first, again);
+        assert_eq!(cache.computations, 1, "identical frame inputs must hit the cache");
+        let _ = cache.query(&app, "Enzym", 10, &recents);
+        assert_eq!(cache.computations, 2, "a changed query must recompute");
+        app.locale = String::from("de");
+        let _ = cache.query(&app, "Enzym", 10, &recents);
+        assert_eq!(cache.computations, 3, "a changed locale must recompute");
     }
 }

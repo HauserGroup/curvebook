@@ -1358,8 +1358,7 @@ fn sync_focused_text_field(app: &mut UiApp, fid: &str) {
     match fid {
         "palette.query" => app.canvas_dialogs.command_palette.query = text,
         "formula_bar.input" => {
-            let doc = app.document().clone();
-            app.grid.formula_bar.set_input(&text, None, &doc);
+            app.grid.formula_bar.set_input(&text, None, app.session.document());
         }
         "analyze.search" => app.canvas_dialogs.analyze.search_query = text,
         "navigator.search_input" => app.nav.search_query = text,
@@ -1612,7 +1611,8 @@ fn try_handle_workspace_paste_shortcut(app: &mut UiApp) -> Result<Option<UiEvent
 }
 
 fn toggle_exclude_active_grid_cells(app: &mut UiApp) -> Result<Option<UiEventOutcome>, UiError> {
-    let doc = app.document().clone();
+    // Clone only the active data sheet, not the whole project document.
+    let doc = app.session.document();
     let Some(sid) = doc.active_sheet_id.as_ref() else {
         return Ok(None);
     };
@@ -1701,8 +1701,7 @@ fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifie
         && !modifiers.alt
     {
         if trimmed.eq_ignore_ascii_case("tab") {
-            let doc = app.document().clone();
-            let accepted = app.grid.formula_bar.accept_completion(&doc);
+            let accepted = app.grid.formula_bar.accept_completion(app.session.document());
             return Ok(UiEventOutcome {
                 handled: true,
                 action: String::from("formula_bar.tab_complete"),

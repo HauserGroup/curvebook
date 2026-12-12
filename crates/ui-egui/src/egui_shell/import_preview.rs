@@ -43,7 +43,7 @@ pub struct ImportPreviewEguiState {
     pub values_per_row_draft: String,
     pub link_id_draft: String,
     pub cached_snapshot_revision: u64,
-    pub cached_snapshot: Option<SpreadsheetPreviewSnapshot>,
+    pub cached_snapshot: Option<std::sync::Arc<SpreadsheetPreviewSnapshot>>,
     pub numeric_errors: std::collections::BTreeMap<&'static str, String>,
 }
 
@@ -100,25 +100,45 @@ impl ImportPreviewEguiState {
         }
     }
 
-    fn preview_for(&mut self, st: &ImportState) -> SpreadsheetPreviewSnapshot {
+    fn preview_for(&mut self, st: &ImportState) -> std::sync::Arc<SpreadsheetPreviewSnapshot> {
         if self.cached_snapshot_revision == st.revision
             && let Some(ref snap) = self.cached_snapshot
         {
-            return snap.clone();
+            return std::sync::Arc::clone(snap);
         }
-        let snap = st.compute_preview();
+        let snap = std::sync::Arc::new(st.compute_preview());
         self.cached_snapshot_revision = st.revision;
-        self.cached_snapshot = Some(snap.clone());
+        self.cached_snapshot = Some(std::sync::Arc::clone(&snap));
         snap
+    }
+}
+
+/// Borrowed view of `app.grid.import` that deep-clones (raw file buffers included) only on first mutation.
+struct BorrowedImportState<'a> {
+    base: &'a ImportState,
+    owned: Option<ImportState>,
+}
+
+impl std::ops::Deref for BorrowedImportState<'_> {
+    type Target = ImportState;
+    fn deref(&self) -> &ImportState {
+        self.owned.as_ref().unwrap_or(self.base)
+    }
+}
+
+impl std::ops::DerefMut for BorrowedImportState<'_> {
+    fn deref_mut(&mut self) -> &mut ImportState {
+        let base = self.base;
+        self.owned.get_or_insert_with(|| base.clone())
     }
 }
 
 struct PreviewModalShared<'a> {
     app: &'a UiApp,
     ui_state: &'a mut ImportPreviewEguiState,
-    st: ImportState,
+    st: BorrowedImportState<'a>,
     dirty: bool,
-    snapshot: SpreadsheetPreviewSnapshot,
+    snapshot: std::sync::Arc<SpreadsheetPreviewSnapshot>,
     tokens: &'a Tokens,
     locale: &'static str,
     body_w: f32,
@@ -143,7 +163,7 @@ pub fn render_import_data_preview_modal(
 
     let locale = normalize_locale(&app.locale);
     let title = tr(locale, "import_preview.title");
-    let st = app.grid.import.clone();
+    let st = BorrowedImportState { base: &app.grid.import, owned: None };
     if !ui_state.initialized_for_open || ui_state.synced_revision != st.revision {
         ui_state.sync_drafts_from_state(&st);
         ui_state.initialized_for_open = true;
@@ -189,7 +209,8 @@ pub fn render_import_data_preview_modal(
         shared.st.touch();
         shared.ui_state.cached_snapshot = None;
         shared.ui_state.synced_revision = shared.st.revision;
-        shared.intents.push(UiIntent::UpdateImportDataPreview(Box::new(shared.st.clone())));
+        let next = shared.st.owned.clone().unwrap_or_else(|| shared.st.base.clone());
+        shared.intents.push(UiIntent::UpdateImportDataPreview(Box::new(next)));
     }
 
     let can_commit = shared.st.has_loaded_source()

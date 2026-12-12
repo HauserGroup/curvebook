@@ -201,3 +201,12 @@ fn transpose_with_col_window_row_match_or_decimate_gates_live_link_for_parity() 
     std_match_and_decimate.row_filter.decimate_every_k = Some(2);
     assert!(!std_match_and_decimate.supports_live_link());
 }
+
+#[test]
+fn issue_cb886_close_wizard_releases_raw_buffers() {
+    let mut st = ImportState { raw_text: "a,b\n1,2\n".repeat(1000), raw_bytes_cache: vec![1_u8; 4096], open: true, ..ImportState::default() };
+    st.close_wizard();
+    assert!(!st.open);
+    assert!(st.raw_text.is_empty());
+    assert!(st.raw_bytes_cache.is_empty());
+}

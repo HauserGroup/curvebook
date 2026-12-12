@@ -18,7 +18,7 @@ use crate::egui_shell::ui_kit::{InteractiveChromeSpec, LinkButtonSpec, TooltipSp
 use crate::egui_shell::{ActionRank, FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::inspect::ZLayer;
 use crate::menus::{command_disabled_reason_for_app, command_tooltip, format_shortcut_for_platform};
-use crate::search_engine::{SearchRecents, UnifiedSearchAction, compute_ghost_completion, query_unified};
+use crate::search_engine::{SearchRecents, UnifiedSearchAction, compute_ghost_completion};
 use crate::tr;
 
 use super::icons::{CommandPaletteIconSpec, SplitIconSpec, render_command_palette_icon_button, render_split_icon_button};
@@ -187,7 +187,7 @@ fn render_inline_search_capsule(
                     state.search_selected_index = 0;
                 }
                 if enabled && !state.search_query.is_empty() && (edit_resp.has_focus() || state.search_dropdown_open) {
-                    let top_hits = query_unified(app, &state.search_query, 1, search_recents);
+                    let top_hits = state.query_cache.query(app, &state.search_query, 1, search_recents).to_vec();
                     if let Some(suffix) = compute_ghost_completion(&state.search_query, top_hits.first()) {
                         paint_inline_ghost_completion(ui, &edit_resp, &state.search_query, &suffix, tokens);
                     }
@@ -301,7 +301,7 @@ fn consume_inline_search_keys(
         ctx.memory_mut(|m| m.surrender_focus(search_input_id));
         return;
     }
-    let items = query_unified(app, &state.search_query, 10, search_recents);
+    let items = state.query_cache.query(app, &state.search_query, 10, search_recents).to_vec();
     if !items.is_empty() && state.search_selected_index >= items.len() {
         state.search_selected_index = items.len() - 1;
     }
@@ -341,7 +341,7 @@ pub(super) fn render_inline_search_dropdown(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let items = query_unified(input.app, &state.search_query, 10, input.search_recents);
+    let items = state.query_cache.query(input.app, &state.search_query, 10, input.search_recents).to_vec();
     if items.is_empty() {
         state.search_selected_index = 0;
     } else if state.search_selected_index >= items.len() {

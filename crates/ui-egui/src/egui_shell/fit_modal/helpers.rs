@@ -226,7 +226,7 @@ fn check_draft_numeric_alerts(
         }
     }
     if state.custom_dsl_enabled
-        && let Err(err) = CompiledDslModel::compile("custom", &state.custom_equation_draft)
+        && let Err(err) = super::cached_dsl_compile(&state.dsl_compile_cache, &state.custom_equation_draft)
     {
         record_blocking(format!("DSL equation alert: {err}"));
     }

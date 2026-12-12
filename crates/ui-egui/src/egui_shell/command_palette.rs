@@ -25,7 +25,6 @@ use crate::inspect::ZLayer;
 use crate::menus::format_shortcut_for_platform;
 use crate::search_engine::{
     SearchRecents, SearchScopeFilter, UnifiedSearchAction, UnifiedSearchItem, UnifiedSearchKind, compute_ghost_completion, parse_scoped_query,
-    query_unified,
 };
 use crate::tr;
 
@@ -96,8 +95,9 @@ fn render_search_empty_state_with_quip(ui: &mut egui::Ui, tokens: &Tokens, quip:
 ///
 /// Search text (`query`) and selection (`selected_index`) live solely on
 /// [`crate::dialogs_canvas::CommandPaletteState`] (`app.canvas_dialogs.command_palette`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct CommandPaletteEguiState {
+    pub(crate) query_cache: crate::search_engine::UnifiedQueryCache,
     pub hovered_index: Option<usize>,
     pub just_opened: bool,
 }
@@ -211,7 +211,7 @@ pub fn render_command_palette(
         state.hovered_index = None;
     }
 
-    let mut items = query_unified(app, &query, 24, recents);
+    let mut items = state.query_cache.query(app, &query, 24, recents).to_vec();
     report.match_count = items.len();
     clamp_palette_selection(&mut selected_index, state, items.len());
 
@@ -221,7 +221,7 @@ pub fn render_command_palette(
     let key_nav = consume_palette_keys(ctx, app, &mut query, &mut selected_index, &items, ghost_suffix.as_deref(), query_focused, intents);
     if key_nav.accepted_ghost {
         push_palette_query_patch(&query, intents);
-        items = query_unified(app, &query, 24, recents);
+        items = state.query_cache.query(app, &query, 24, recents).to_vec();
         report.match_count = items.len();
         clamp_palette_selection(&mut selected_index, state, items.len());
     }
@@ -259,7 +259,7 @@ pub fn render_command_palette(
             }
             if query != prev_query {
                 push_palette_query_patch(&query, intents);
-                items = query_unified(app, &query, 24, recents);
+                items = state.query_cache.query(app, &query, 24, recents).to_vec();
                 report.match_count = items.len();
                 selected_index = items.iter().position(|r| r.enabled).unwrap_or(0);
             }
@@ -286,7 +286,7 @@ pub fn render_command_palette(
             ui.add_space(4.0);
             if render_palette_scope_pills(ui, &mut query, tokens, meta) {
                 push_palette_query_patch(&query, intents);
-                items = query_unified(app, &query, 24, recents);
+                items = state.query_cache.query(app, &query, 24, recents).to_vec();
                 report.match_count = items.len();
                 selected_index = items.iter().position(|r| r.enabled).unwrap_or(0);
                 query_resp.request_focus();
@@ -1294,7 +1294,7 @@ mod unified_search_integration_tests {
         let mut app = UiApp::new();
         let before_doc = app.document().clone();
         let recents = SearchRecents::new();
-        let hits = query_unified(&app, "robin hood", 10, &recents);
+        let hits = crate::search_engine::query_unified(&app, "robin hood", 10, &recents);
         let egg_item = hits.first().expect("robin hood hit");
 
         let mut intents = PendingUiIntents::new();

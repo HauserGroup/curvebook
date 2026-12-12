@@ -1149,11 +1149,11 @@ fn finish_incremental_engine_side_effects(app: &mut UiApp, command_id: &str, pre
         && let Some(active_id) = app.session.document().active_sheet_id.clone()
     {
         app.sync_split_after_sheet_select(prev_active_id);
-        let doc = app.session.document().clone();
-        app.canvas_dialogs.on_sheet_selected_with_auto_modal(&doc, &active_id, false);
+        let doc = app.session.document();
+        app.canvas_dialogs.on_sheet_selected_with_auto_modal(doc, &active_id, false);
     } else if command_id == "sheet.delete" {
-        let doc = app.session.document().clone();
-        app.split.sync_pin_invariants(&doc);
+        let doc = app.session.document();
+        app.split.sync_pin_invariants(doc);
     }
 }
 

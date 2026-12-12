@@ -55,8 +55,8 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
             }
         }
         UiIntent::SetFormulaBarInput { text } => {
-            let doc = app.document().clone();
-            app.grid.formula_bar.set_input(text, None, &doc);
+            let doc = app.session.document();
+            app.grid.formula_bar.set_input(text, None, doc);
             app.focus_widget_id = Some(String::from("formula_bar.input"));
         }
         UiIntent::CommitFormulaBar => {
@@ -67,8 +67,8 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
             crate::grid_view::cancel_formula_bar(app);
         }
         UiIntent::AcceptFormulaBarCompletion => {
-            let doc = app.document().clone();
-            if app.grid.formula_bar.accept_completion(&doc) {
+            let doc = app.session.document();
+            if app.grid.formula_bar.accept_completion(doc) {
                 app.focus_widget_id = Some(String::from("formula_bar.input"));
             }
         }
@@ -91,13 +91,13 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
             app.split.set_ratio(ratio);
         }
         UiIntent::ToggleInspectorPin => {
-            let doc = app.session.document().clone();
+            let doc = app.session.document();
             if app.split.enabled {
                 if app.split.inspector_pinned {
                     app.split.inspector_pinned = false;
                     app.split.inspector_target_sheet_id = doc.active_sheet_id.clone();
                 } else {
-                    let target = app.split.effective_inspector_target(&doc).cloned();
+                    let target = app.split.effective_inspector_target(doc).cloned();
                     app.split.inspector_target_sheet_id = target;
                     app.split.inspector_pinned = app.split.inspector_target_sheet_id.is_some();
                     if app.split.inspector_pinned {
@@ -111,11 +111,11 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
             }
         }
         UiIntent::SwitchInspectorTarget { sheet_id } => {
-            let doc = app.session.document().clone();
+            let doc = app.session.document();
             if doc.sheet_section(&sheet_id).is_some() {
                 app.split.inspector_target_sheet_id = Some(sheet_id);
                 if app.split.enabled {
-                    app.split.sync_pin_invariants(&doc);
+                    app.split.sync_pin_invariants(doc);
                 }
             }
         }
@@ -135,8 +135,8 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
             }
         }
         UiIntent::OpenCheckpointsDialog => {
-            let doc = app.session.document().clone();
-            app.canvas_dialogs.open_checkpoints(&doc);
+            let doc = app.session.document();
+            app.canvas_dialogs.open_checkpoints(doc);
         }
         UiIntent::SetLauncherOpen { open } => {
             app.egui_views.launcher_open = open;
