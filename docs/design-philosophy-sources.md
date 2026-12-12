@@ -4,20 +4,19 @@ These are working notes for the [CurveBook Design Philosophy](design-philosophy.
 
 ## Triage a reading
 
-1. **Read and locate the claim.** Record the version and link. Summarise the relevant argument, study or example in two or three sentences. Give the page, section or figure so someone else can check it. For a study, say what was measured and under what conditions.
-2. **State the implication for CurveBook.** Name the choice and say whether the reading sharpens, challenges or extends it. Label what the authors state, what a figure or example demonstrates and what we infer for CurveBook. Give the limits that matter to the choice. If the rationale is craft judgment or convention, record it as such.
-3. **Choose the lightest verdict that fits.** Give each distinct proposal its own verdict and name the existing principle or destination, where there is one.
-4. **Give the proposal a case.** For a consequential choice, name a task or example that could expose a mistake in our interpretation. Walk through the task or compare plausible variants at final size. Record what you observed alongside what remains open.
+- **Sources first:** Record the passage here before writing the rule or decision it supports. Cite only sources listed as read; page/chapter locators and worked figures live here rather than cluttering the main file (keep main-text citations to at most ~3 key sources per rule).
+- **Triage each paper:** Start with a 2–3 sentence summary, then pick the lightest verdict: (0) adds nothing new (record only in `Versions read`); (1) strengthens an existing rule, decision, or `SPA` entry; (2) adds a rule or `SPA` entry; (3) belongs elsewhere (`figure-design.md`, `interface-design.md`, `ROADMAP.md`, or `docs/reference/`); or (4) adds a foundation. Note whether the paper sharpens, challenges, or extends a position, and wait for maintainer approval before editing.
 
-| Verdict | Disposition |
-|---|---|
-| **0 · Record the reading** | Keep the citation and a brief note when it adds no new claim or choice. |
-| **1 · Revisit an existing position** | Strengthen, qualify or challenge a position or its rationale. Link the specific principle, spec rule or decision. |
-| **2 · Propose a position** | Record a new position, the trade-off it resolves and the case it needs to handle. |
-| **3 · Route to its owner** | Send a specific rule, example or research question to the relevant [design spec](design-philosophy.md#8-where-the-rules-live-today), manual or roadmap. |
-| **4 · Propose a foundation** | Name an idea that could change how CurveBook makes decisions across several kinds of work. Show what it changes in more than one case. |
+**How to read the claim tables.**
+- **Locator** is the page in the version read (journal pagination where there is one), plus the source's own section, figure, or table.
+- **Claim** is a paraphrase, never a quotation, so the notes stay in CurveBook's own words. Check the wording against the source before relying on it.
+- **Kind** says how the item uses the source:
+  - **stated**: the source says it;
+  - **figure**: a number read from the source's figure or worked example;
+  - **ours**: CurveBook's own application or extension of the source, which the source does not itself say.
+- The PDFs are kept locally and are not committed; the DOI and locator identify each passage.
 
-## First readings
+## Versions read
 
 ### Weissgerber et al. (2015)
 
