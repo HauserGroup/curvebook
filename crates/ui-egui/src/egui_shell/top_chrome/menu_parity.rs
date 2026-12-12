@@ -471,6 +471,10 @@ fn record_menu_popup_response(ui: &egui::Ui, resp: &egui::Response, meta: &mut F
     );
 }
 
+fn nodes_have_checkable_action(app: &UiApp, nodes: &[InWindowMenuNode]) -> bool {
+    nodes.iter().any(|node| matches!(node, InWindowMenuNode::Action(item) if is_menu_action_checked(app, &item.command_id).is_some()))
+}
+
 fn render_section_menu_nodes(
     ui: &mut egui::Ui,
     mctx: MenuRenderCtx<'_>,
@@ -478,17 +482,19 @@ fn render_section_menu_nodes(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let reserve_check_gutter = nodes_have_checkable_action(mctx.app, nodes);
     for node in nodes {
         match node {
-            InWindowMenuNode::Action(item) => render_menu_leaf_item(ui, mctx, item, meta, intents),
+            InWindowMenuNode::Action(item) => render_menu_leaf_item(ui, mctx, item, reserve_check_gutter, meta, intents),
             InWindowMenuNode::Separator => {
                 ui.separator();
             }
             InWindowMenuNode::Submenu { id, title, children } => {
                 let sub_enabled = submenu_has_enabled_action(children);
+                let sub_title = if reserve_check_gutter { format!("    {title}") } else { title.clone() };
                 let sub = ui
                     .add_enabled_ui(sub_enabled, |ui| {
-                        ui.menu_button(title, |ui| {
+                        ui.menu_button(sub_title, |ui| {
                             apply_menu_popup_style(ui, mctx.tokens);
                             render_section_menu_nodes(ui, mctx, children, meta, intents);
                         })
@@ -509,6 +515,7 @@ fn render_menu_leaf_item(
     ui: &mut egui::Ui,
     mctx: MenuRenderCtx<'_>,
     item: &InWindowMenuItemParity,
+    reserve_check_gutter: bool,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
@@ -516,10 +523,11 @@ fn render_menu_leaf_item(
     let plat_shortcut = (!item.shortcut.is_empty()).then(|| format_shortcut_for_platform(&item.shortcut));
     let summary = (!item.summary.trim().is_empty()).then_some(item.summary.as_str());
     let disabled_reason = (!item.enabled).then(|| command_disabled_reason_for_app(mctx.app, &item.command_id));
+    let sub_trigger_label = if reserve_check_gutter { format!("    {}", item.label) } else { item.label.clone() };
     if let Some(variants) = submenu_variants_for_command(&item.command_id) {
         let sub = ui
             .add_enabled_ui(item.enabled, |ui| {
-                ui.menu_button(&item.label, |ui| {
+                ui.menu_button(&sub_trigger_label, |ui| {
                     apply_menu_popup_style(ui, mctx.tokens);
                     for &(v_fallback, variant) in variants {
                         let v_label = localized_submenu_variant_label(mctx.app.locale.as_str(), &item.command_id, variant, v_fallback);
@@ -598,7 +606,7 @@ fn render_menu_leaf_item(
         const LOCALE_SCROLL_MAX_H_PT: f32 = LOCALE_VISIBLE_ROWS * LOCALE_ROW_HEIGHT_PT + (LOCALE_VISIBLE_ROWS - 1.0) * LOCALE_ROW_GAP_PT;
         let sub = ui
             .add_enabled_ui(item.enabled, |ui| {
-                ui.menu_button(&item.label, |ui| {
+                ui.menu_button(&sub_trigger_label, |ui| {
                     apply_menu_popup_style(ui, mctx.tokens);
                     let scroll_out =
                         egui::ScrollArea::vertical().id_salt("popup.menu.ui.locale.set").max_height(LOCALE_SCROLL_MAX_H_PT).show(ui, |ui| {
@@ -674,7 +682,13 @@ fn render_menu_leaf_item(
     }
 
     let is_checked = is_menu_action_checked(mctx.app, &item.command_id);
-    let display_label = if is_checked == Some(true) { format!("✓ {}", item.label) } else { item.label.clone() };
+    let display_label = if is_checked == Some(true) {
+        format!("✓ {}", item.label)
+    } else if reserve_check_gutter {
+        format!("    {}", item.label)
+    } else {
+        item.label.clone()
+    };
     let mut btn = egui_button(ui, display_label, ButtonRole::Ghost, false);
     if let Some(sc) = plat_shortcut.as_deref() {
         btn = btn.shortcut_text(shortcut_rich_text(mctx.tokens, sc, item.enabled));

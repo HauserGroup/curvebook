@@ -392,7 +392,8 @@ fn render_gallery_context_menu(
         ActionMenuItem::menu_item("gallery.ctx.delete", tr(locale, "cmd.sheet.delete"))
             .command_id(Some("sheet.delete"))
             .enabled(!menu.is_frozen)
-            .disabled_reason(frozen_reason),
+            .disabled_reason(frozen_reason)
+            .text_color((!menu.is_frozen).then_some(tokens.error)),
     ));
     actions.push(Some(GalCtxAction::Delete));
 
