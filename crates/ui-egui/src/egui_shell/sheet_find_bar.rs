@@ -752,7 +752,7 @@ fn render_toggle_pill(
     resp.widget_info(move || WidgetInfo::selected(egui::Role::Button, true, is_active, ak_label.clone()));
     record_find_widget(ui, meta, &resp, FindWidgetMeta { widget_id, role: "button", label, value: Some(json!(is_active)), enabled: true });
     let clicked = resp.clicked();
-    let _ = resp.on_hover_text(tooltip);
+    let _ = super::ui_kit::show_tooltip(&resp, tokens, super::ui_kit::TooltipSpec::new(tooltip));
     if clicked {
         *active = !*active;
     }
@@ -790,8 +790,7 @@ fn render_find_bar_controls(
             query_resp.request_focus();
             state.request_focus = false;
         }
-        let q_val = state.query.clone();
-        query_resp.widget_info(move || WidgetInfo::labeled(egui::Role::TextInput, true, q_val.clone()));
+        query_resp.widget_info(|| WidgetInfo::labeled(egui::Role::TextInput, true, "Find in sheet"));
         record_find_widget(
             ui,
             meta,
@@ -835,7 +834,7 @@ fn render_find_bar_controls(
         if prev_resp.clicked() {
             state.step_prev(match_count);
         }
-        let _ = prev_resp.on_hover_text("Previous match (Shift+Enter)");
+        let _ = super::ui_kit::show_tooltip(&prev_resp, tokens, super::ui_kit::TooltipSpec::new("Previous match (Shift+Enter)"));
 
         let next_resp = ui.add_enabled(
             has_matches,
@@ -852,7 +851,7 @@ fn render_find_bar_controls(
         if next_resp.clicked() {
             state.step_next(match_count);
         }
-        let _ = next_resp.on_hover_text("Next match (Enter)");
+        let _ = super::ui_kit::show_tooltip(&next_resp, tokens, super::ui_kit::TooltipSpec::new("Next match (Enter)"));
 
         if render_toggle_pill(ui, "sheet_find.match_case", "Aa", "Match case", &mut state.match_case, tokens, meta) {
             out.query_or_toggle_changed = true;

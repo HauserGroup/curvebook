@@ -676,7 +676,8 @@ fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInsp
             ui.label("Target column:");
             let prev_target = *selected_target;
             let cur_lbl = choices.get(*selected_target).map_or("All Columns", String::as_str).to_owned();
-            let _ = crate::egui_shell::widgets::dropdown("dialog.table.decimal_format.col", cur_lbl).emphasized_border(true).show_ui(ui, |ui| {
+            let dd_value = cur_lbl.clone();
+            let dd = crate::egui_shell::widgets::dropdown("dialog.table.decimal_format.col", cur_lbl).emphasized_border(true).show_ui(ui, |ui| {
                 for (i, ch) in choices.iter().enumerate() {
                     if ui
                         .add(crate::egui_shell::ui_kit::egui_button(ui, ch, crate::egui_shell::ui_kit::ButtonRole::Toggle, *selected_target == i))
@@ -686,6 +687,14 @@ fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInsp
                     }
                 }
             });
+            FormCtx::modal(ui, tokens, meta).record_modal(
+                &dd.response,
+                "dialog.table.decimal_format.col",
+                "combobox",
+                "Target column",
+                Some(dd_value),
+                true,
+            );
             if *selected_target != prev_target {
                 let next_dec = target_decimals.get(*selected_target).copied().flatten();
                 *automatic = next_dec.is_none();
@@ -804,7 +813,8 @@ fn render_recode_levels_body(ui: &mut Ui, doc: &ProjectDocument, tokens: &Tokens
     let prev_pos = *selected_col_pos;
     ui.label("Variable column:");
     let cur_lbl = columns.get(*selected_col_pos).map_or("", |(_, l)| l.as_str()).to_owned();
-    let _ = crate::egui_shell::widgets::dropdown("dialog.table.recode_levels.col", cur_lbl).emphasized_border(true).show_ui(ui, |ui| {
+    let dd_value = cur_lbl.clone();
+    let dd = crate::egui_shell::widgets::dropdown("dialog.table.recode_levels.col", cur_lbl).emphasized_border(true).show_ui(ui, |ui| {
         for (i, (_, lbl)) in columns.iter().enumerate() {
             if ui
                 .add(crate::egui_shell::ui_kit::egui_button(ui, lbl, crate::egui_shell::ui_kit::ButtonRole::Toggle, *selected_col_pos == i))
@@ -814,6 +824,14 @@ fn render_recode_levels_body(ui: &mut Ui, doc: &ProjectDocument, tokens: &Tokens
             }
         }
     });
+    FormCtx::modal(ui, tokens, meta).record_modal(
+        &dd.response,
+        "dialog.table.recode_levels.col",
+        "combobox",
+        "Variable column",
+        Some(dd_value),
+        true,
+    );
     if *selected_col_pos != prev_pos
         && let Some((col_idx, _)) = columns.get(*selected_col_pos)
     {

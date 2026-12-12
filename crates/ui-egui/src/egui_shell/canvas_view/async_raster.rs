@@ -283,9 +283,49 @@ pub(super) struct RasterRequestKey {
     filter_slug: String,
 }
 
+fn compiled_scene_cache_id(sheet_id: &SheetId) -> Id {
+    Id::unique(("egui_shell.compiled_scene", sheet_id.as_str()))
+}
+
+fn gallery_thumb_meta_id(sheet_id: &SheetId) -> Id {
+    Id::unique(("egui_shell.gallery_thumb_meta", sheet_id.as_str()))
+}
+
+fn gallery_thumb_tex_tag(sheet_id: &SheetId) -> String {
+    format!("gallery_thumb_{}", sheet_id.as_str())
+}
+
+/// Sheets that currently own entries in the per-context scene / thumbnail caches.
+#[derive(Clone, Default)]
+struct SceneCacheRegistry {
+    sheets: Vec<SheetId>,
+}
+
+/// On a scene-cache miss (document mutation), drop cached scenes, thumbnail metadata and GPU
+/// textures for sheets that no longer exist, then register `current` as a cache owner.
+fn prune_stale_sheet_caches(ctx: &egui::Context, app: &UiApp, current: &SheetId) {
+    let registry_id = Id::unique("egui_shell.scene_cache_registry");
+    let mut registry: SceneCacheRegistry = ctx.data(|d| d.get_temp(registry_id)).unwrap_or_default();
+    let doc = app.document();
+    let (live, stale): (Vec<SheetId>, Vec<SheetId>) =
+        registry.sheets.drain(..).partition(|sid| doc.graph_sheet(sid).is_some() || doc.layout_sheet(sid).is_some());
+    registry.sheets = live;
+    if !registry.sheets.contains(current) {
+        registry.sheets.push(current.clone());
+    }
+    ctx.data_mut(|d| {
+        for sid in &stale {
+            d.remove::<CachedCompiledScene>(compiled_scene_cache_id(sid));
+            d.remove::<GalleryThumbSlotMeta>(gallery_thumb_meta_id(sid));
+            d.remove::<egui::TextureHandle>(Id::unique(("egui_shell.canvas_tex", gallery_thumb_tex_tag(sid).as_str())));
+        }
+        d.insert_temp(registry_id, registry);
+    });
+}
+
 pub(super) fn resolve_cached_scene_entry(ctx: &egui::Context, app: &UiApp, sheet_id: &SheetId) -> Option<CachedCompiledScene> {
     let seq = app.mutation_seq();
-    let cache_id = Id::unique(("egui_shell.compiled_scene", sheet_id.as_str()));
+    let cache_id = compiled_scene_cache_id(sheet_id);
     let cached: Option<CachedCompiledScene> = ctx.data(|d| d.get_temp(cache_id));
     if let Some(entry) = cached
         && entry.mutation_seq == seq
@@ -293,6 +333,7 @@ pub(super) fn resolve_cached_scene_entry(ctx: &egui::Context, app: &UiApp, sheet
         return Some(entry);
     }
 
+    prune_stale_sheet_caches(ctx, app, sheet_id);
     let compiled = app.session().render_sheet_scene(sheet_id).ok().map(Arc::new)?;
     let point_index = PlottedPointSpatialIndex::build(&compiled.plotted_points);
     let entry = CachedCompiledScene { mutation_seq: seq, scene: compiled, point_index };
@@ -509,8 +550,8 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
     let dpi = 96u16;
     let seq = app.mutation_seq();
     let filter_slug = app.preview_filter.as_str().to_owned();
-    let meta_id = Id::unique(("egui_shell.gallery_thumb_meta", sheet_id.as_str()));
-    let tex_slot_tag = format!("gallery_thumb_{}", sheet_id.as_str());
+    let meta_id = gallery_thumb_meta_id(sheet_id);
+    let tex_slot_tag = gallery_thumb_tex_tag(sheet_id);
 
     let cached: Option<GalleryThumbSlotMeta> = ui.ctx().data(|d| d.get_temp(meta_id));
     if let Some(ref entry) = cached
@@ -520,7 +561,7 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
         && entry.filter_slug == filter_slug
     {
         if !entry.failed {
-            painter.image(entry.tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
+            painter.image(entry.tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         } else {
             paint_chart_scene_vector_preview(&painter, &scene, paper_rect);
         }
@@ -543,8 +584,14 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
             ui.ctx().data_mut(|d| {
                 d.insert_temp(meta_id, GalleryThumbSlotMeta { mutation_seq: seq, width_px, height_px, filter_slug, tex_id, failed: false });
             });
-            painter.image(tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
+            painter.image(tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         } else {
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    meta_id,
+                    GalleryThumbSlotMeta { mutation_seq: seq, width_px, height_px, filter_slug, tex_id: egui::TextureId::default(), failed: true },
+                );
+            });
             paint_chart_scene_vector_preview(&painter, &scene, paper_rect);
         }
         painter.rect_stroke(paper_rect, CornerRadius::same(2), Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border), StrokeKind::Inside);
@@ -561,7 +608,7 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
                     ui.ctx().data_mut(|d| {
                         d.insert_temp(meta_id, GalleryThumbSlotMeta { mutation_seq: seq, width_px, height_px, filter_slug, tex_id, failed: false });
                     });
-                    painter.image(tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
+                    painter.image(tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                 } else {
                     let dummy = cached.as_ref().map(|e| e.tex_id).unwrap_or_default();
                     ui.ctx().data_mut(|d| {
@@ -585,7 +632,7 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
     if let Some(ref prev) = cached
         && !prev.failed
     {
-        painter.image(prev.tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
+        painter.image(prev.tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
     } else {
         paint_chart_scene_vector_preview(&painter, &scene, paper_rect);
     }

@@ -8,8 +8,8 @@ use serde_json::json;
 use crate::UiApp;
 use crate::egui_shell::inspect_bridge::ModalCaptureReport;
 use crate::egui_shell::ui_kit::{ActionMenuEntry, ActionMenuItem, ActionMenuSpec, action_menu_popup};
-use crate::egui_shell::ui_kit::{ModalShellSpec, show_modal_shell};
-use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, doc_sheet_title};
+use crate::egui_shell::ui_kit::{ButtonRole, ButtonSpec, ModalShellSpec, button, secondary_button, show_modal_shell};
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, doc_sheet_title};
 use crate::inspect::ZLayer;
 use crate::tr;
 
@@ -446,7 +446,7 @@ pub(crate) fn render_navigator_delete_confirm_modal(
         spec,
         &mut shared,
         |_, _, _| {},
-        |ui, _w, _h, meta, (close_ref, exec_ref)| {
+        |ui, _w, _h, _meta, _shared| {
             if is_multi {
                 ui.add(egui::Label::new(format!("Are you sure you want to delete these {} sheets?", confirm.titles.len())).wrap());
                 for item_title in confirm.titles.iter().take(6) {
@@ -477,61 +477,39 @@ pub(crate) fn render_navigator_delete_confirm_modal(
                     egui::Label::new(egui::RichText::new("No downstream dependent sheets rely on this selection.").color(tokens.text_muted)).wrap(),
                 );
             }
-            ui.add_space(10.0);
-            ui.separator();
-            ui.add_space(tokens.metrics.space_sm);
+        },
+        |ui, meta, (close_ref, exec_ref)| {
             ui.horizontal(|ui| {
-                let cancel_btn = ui.button(cancel_lbl);
-                let cancel_vis = cancel_btn.rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect);
-                if cancel_vis.is_positive() {
-                    meta.record_response(
-                        ui,
-                        &cancel_btn,
-                        FrameInspectEntryInput {
-                            widget_id: "nav.delete_confirm.cancel",
-                            role: "button",
-                            label: cancel_lbl,
-                            command_id: None,
-                            value: None,
-                            enabled: true,
-                            disabled_reason: None,
-                            z_layer: ZLayer::ModalDialog,
-                            ellipsized: false,
-                            full_label: None,
-                        },
-                    );
-                }
-                if cancel_btn.clicked() {
+                ui.spacing_mut().item_spacing.x = tokens.metrics.space_sm;
+                let (_, cancel_clicked) = secondary_button(
+                    ui,
+                    tokens,
+                    Some(&mut *meta),
+                    ButtonSpec { widget_id: "nav.delete_confirm.cancel", z_layer: ZLayer::ModalDialog, ..ButtonSpec::new(cancel_lbl) },
+                );
+                if cancel_clicked {
                     **close_ref = true;
                 }
-
-                let del_btn = ui.button(egui::RichText::new(delete_lbl).color(tokens.link_red).strong());
-                let del_vis = del_btn.rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect);
-                if del_vis.is_positive() {
-                    meta.record_response(
-                        ui,
-                        &del_btn,
-                        FrameInspectEntryInput {
-                            widget_id: "nav.delete_confirm.confirm",
-                            role: "button",
-                            label: delete_lbl,
-                            command_id: Some("sheet.delete"),
-                            value: Some(json!({ "sheet_id": confirm.sheet_id.as_str(), "count": confirm.sheet_ids.len(), "cascade": true })),
-                            enabled: true,
-                            disabled_reason: None,
-                            z_layer: ZLayer::ModalDialog,
-                            ellipsized: false,
-                            full_label: None,
-                        },
-                    );
-                }
-                if del_btn.clicked() {
+                let (_, delete_clicked) = button(
+                    ui,
+                    tokens,
+                    Some(&mut *meta),
+                    ButtonRole::DestructiveSecondary,
+                    ButtonSpec {
+                        widget_id: "nav.delete_confirm.confirm",
+                        command_id: Some("sheet.delete"),
+                        value: Some(json!({ "sheet_id": confirm.sheet_id.as_str(), "count": confirm.sheet_ids.len(), "cascade": true })),
+                        strong_text: true,
+                        z_layer: ZLayer::ModalDialog,
+                        ..ButtonSpec::new(delete_lbl)
+                    },
+                );
+                if delete_clicked {
                     **exec_ref = true;
                     **close_ref = true;
                 }
             });
         },
-        |_, _, _| {},
     );
     let capture = out.capture;
 
