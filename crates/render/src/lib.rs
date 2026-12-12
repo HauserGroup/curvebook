@@ -24,7 +24,7 @@ pub use jpg::{DEFAULT_JPEG_QUALITY, convert_raster_to_grayscale, encode_jpeg, sr
 pub use png::encode_png;
 pub use rasterizer::{
     DEFAULT_CAPPED_RASTER_HEIGHT_PX, DEFAULT_CAPPED_RASTER_WIDTH_PX, MAX_CAPPED_RASTER_DIM_PX, MAX_RASTER_DIM_PX, MAX_RASTER_PIXELS,
-    MIN_CAPPED_RASTER_DIM_PX, RasterImage, RenderError, RenderOptions, RgbaPixmap, apply_canvas_preview_filter, render_scene,
+    MIN_CAPPED_RASTER_DIM_PX, RasterImage, RenderError, RenderOptions, RgbaPixmap, apply_canvas_preview_filter, render_scene, render_scene_viewport,
     render_scene_with_options, render_scene_with_options_and_typography,
 };
 pub use tiff::{TiffCompression, encode_tiff};

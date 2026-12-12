@@ -455,7 +455,14 @@ pub fn render_canvas_view_for_sheet(
         composite_async_scene_texture(
             ui,
             app,
-            CompositeSceneSpec { scene: sc, sheet_id: target_id, paper_rect: snapped_paper, slot_tag, painter: &clipped_painter },
+            CompositeSceneSpec {
+                scene: sc,
+                sheet_id: target_id,
+                paper_rect: snapped_paper,
+                viewport_rect: mat_rect,
+                slot_tag,
+                painter: &clipped_painter,
+            },
             state,
         );
     }

@@ -9,14 +9,21 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use curvebook_chart::ChartScene;
+use curvebook_math::SafeClamp;
 use curvebook_palette::CanvasPreviewFilter;
 
-use crate::{RasterImage, RenderError, RenderOptions, RenderTargetSpec, apply_canvas_preview_filter, render_scene_with_options};
+use crate::{
+    RasterImage, RenderError, RenderOptions, RenderTargetSpec, apply_canvas_preview_filter, render_scene_viewport, render_scene_with_options,
+};
 
 /// Default byte budget for [`FrameCache`] (`64 MiB`).
 pub const DEFAULT_FRAME_CACHE_BUDGET_BYTES: usize = 64 << 20;
 
-/// Cache key uniquely identifying a rasterized frame configuration.
+/// Quantization factor for viewport scale in [`FrameCacheKey::with_viewport`] (1/16384 step).
+const SCALE_QUANT_STEPS: f64 = 16_384.0;
+
+/// Cache key uniquely identifying a rasterized frame configuration, including quantized
+/// viewport transform `(scale_bits, tx_px, ty_px)` for zoomed/panned canvas renders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FrameCacheKey {
     pub scene_fingerprint: u64,
@@ -24,13 +31,58 @@ pub struct FrameCacheKey {
     pub height_px: u32,
     pub dpi: u16,
     pub preview_filter: CanvasPreviewFilter,
+    pub scale_bits: u64,
+    pub tx_px: i32,
+    pub ty_px: i32,
 }
 
 impl FrameCacheKey {
-    /// Construct a cache key from a scene fingerprint, target specification, and preview filter.
+    /// Construct a full-scene cache key (identity viewport transform) from a scene fingerprint,
+    /// target specification, and preview filter.
     #[must_use]
     pub const fn new(scene_fingerprint: u64, target: RenderTargetSpec, preview_filter: CanvasPreviewFilter) -> Self {
-        Self { scene_fingerprint, width_px: target.width_px, height_px: target.height_px, dpi: target.dpi, preview_filter }
+        Self {
+            scene_fingerprint,
+            width_px: target.width_px,
+            height_px: target.height_px,
+            dpi: target.dpi,
+            preview_filter,
+            scale_bits: 0,
+            tx_px: 0,
+            ty_px: 0,
+        }
+    }
+
+    /// Construct a viewport cache key with quantized `(scale_bits, tx_px, ty_px)`.
+    #[must_use]
+    pub fn with_viewport(
+        scene_fingerprint: u64,
+        target: RenderTargetSpec,
+        preview_filter: CanvasPreviewFilter,
+        scale: f64,
+        offset_px: [f64; 2],
+    ) -> Self {
+        let quant_scale = if scale.is_finite() && scale > 0.0 {
+            let q = (scale * SCALE_QUANT_STEPS).round() / SCALE_QUANT_STEPS;
+            if q == 0.0 { 0.0_f64.to_bits() } else { q.to_bits() }
+        } else {
+            0
+        };
+        let [tx_px, ty_px] = offset_px;
+        #[allow(clippy::cast_possible_truncation)]
+        let qx = if tx_px.is_finite() { tx_px.round().clamp_or_lo(f64::from(i32::MIN), f64::from(i32::MAX)) as i32 } else { 0 };
+        #[allow(clippy::cast_possible_truncation)]
+        let qy = if ty_px.is_finite() { ty_px.round().clamp_or_lo(f64::from(i32::MIN), f64::from(i32::MAX)) as i32 } else { 0 };
+        Self {
+            scene_fingerprint,
+            width_px: target.width_px,
+            height_px: target.height_px,
+            dpi: target.dpi,
+            preview_filter,
+            scale_bits: quant_scale,
+            tx_px: qx,
+            ty_px: qy,
+        }
     }
 }
 
@@ -133,6 +185,36 @@ impl FrameCache {
         if preview_filter != CanvasPreviewFilter::Normal {
             apply_canvas_preview_filter(&mut rendered, preview_filter);
         }
+        let shared = Arc::new(rendered);
+        let _ = self.insert(key, Arc::clone(&shared));
+        Ok(shared)
+    }
+
+    /// Return the cached viewport frame for `(scene_fingerprint, width_px, height_px, view_affine,
+    /// preview_filter)`, or rasterize via [`render_scene_viewport`] and cache when it fits within
+    /// [`Self::budget_bytes`].
+    ///
+    /// # Errors
+    /// Propagates [`RenderError`] from [`render_scene_viewport`].
+    pub fn get_or_render_viewport(
+        &mut self,
+        scene: &ChartScene,
+        scene_fingerprint: u64,
+        width_px: u32,
+        height_px: u32,
+        view_affine: [f64; 6],
+        preview_filter: CanvasPreviewFilter,
+    ) -> Result<Arc<RasterImage>, RenderError> {
+        let det = (view_affine[0] * view_affine[3] - view_affine[1] * view_affine[2]).abs();
+        let scale = if det.is_finite() && det > 0.0 { det.sqrt() } else { 0.0 };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let dpi = if scale > 0.0 { (scale * 72.0).round().clamp_or_lo(1.0, f64::from(u16::MAX)) as u16 } else { 72 };
+        let target = RenderTargetSpec { width_px, height_px, dpi };
+        let key = FrameCacheKey::with_viewport(scene_fingerprint, target, preview_filter, scale, [view_affine[4], view_affine[5]]);
+        if let Some(hit) = self.get(&key) {
+            return Ok(hit);
+        }
+        let rendered = render_scene_viewport(scene, width_px, height_px, view_affine, preview_filter)?;
         let shared = Arc::new(rendered);
         let _ = self.insert(key, Arc::clone(&shared));
         Ok(shared)
@@ -279,5 +361,34 @@ mod tests {
         cache.clear();
         assert!(cache.is_empty());
         assert_eq!(cache.used_bytes(), 0);
+    }
+
+    #[test]
+    fn quantized_viewport_key_eviction_and_coalescing() {
+        // Each 10x10 viewport frame is 400 bytes; budget holds 2 frames (800 bytes).
+        let mut cache = FrameCache::new(800);
+        let t144 = RenderTargetSpec { width_px: 10, height_px: 10, dpi: 144 };
+        let t288 = RenderTargetSpec { width_px: 10, height_px: 10, dpi: 288 };
+        let k_a = FrameCacheKey::with_viewport(7, t144, CanvasPreviewFilter::Normal, 2.0, [-12.0, -24.0]);
+        let k_a_jitter = FrameCacheKey::with_viewport(7, t144, CanvasPreviewFilter::Normal, 2.0 + 1e-7, [-12.2, -23.8]);
+        assert_eq!(k_a, k_a_jitter, "sub-quantization jitter must coalesce to identical key");
+
+        let k_b = FrameCacheKey::with_viewport(7, t144, CanvasPreviewFilter::Normal, 2.0, [-20.0, -24.0]);
+        let k_c = FrameCacheKey::with_viewport(7, t288, CanvasPreviewFilter::Normal, 4.0, [-20.0, -24.0]);
+        assert_ne!(k_a, k_b);
+        assert_ne!(k_b, k_c);
+
+        assert!(cache.insert(k_a, make_frame(10, 10, Rgba8::WHITE)));
+        assert!(cache.insert(k_b, make_frame(10, 10, Rgba8::BLACK)));
+        assert_eq!(cache.used_bytes(), 800);
+
+        // Touch k_a via jittered key so k_b becomes LRU.
+        assert!(cache.get(&k_a_jitter).is_some());
+        assert!(cache.insert(k_c, make_frame(10, 10, Rgba8::rgb(10, 20, 30))));
+        assert_eq!(cache.used_bytes(), 800);
+        assert_eq!(cache.evictions(), 1);
+        assert!(cache.contains_key(&k_a));
+        assert!(!cache.contains_key(&k_b), "LRU viewport key k_b must be evicted");
+        assert!(cache.contains_key(&k_c));
     }
 }

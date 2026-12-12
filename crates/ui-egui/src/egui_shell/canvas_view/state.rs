@@ -82,6 +82,8 @@ pub struct CanvasSceneRenderSlot {
     pub last_height_px: u32,
     pub last_dpi: u16,
     pub last_filter_slug: String,
+    pub last_view_affine_bits: [u64; 6],
+    pub last_rendered_doc_rect: Option<[f64; 4]>,
     pub rendering_in_flight: bool,
     pub layout_return_breadcrumb: Option<SheetId>,
 }

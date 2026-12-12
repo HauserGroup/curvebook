@@ -6,8 +6,9 @@ mod tests;
 mod vello_backend;
 
 pub(crate) use self::image::render_raster_image_with_bounds;
+pub use self::vello_backend::render_scene_viewport;
 
-use curvebook_chart::{ChartScene, RectPt};
+use curvebook_chart::ChartScene;
 use curvebook_math::SafeClamp;
 use curvebook_palette::{CanvasPreviewFilter, Rgba8, simulate_preview_filter};
 use curvebook_text::{ExportFallbackEvent, ExportTypography};
@@ -477,20 +478,6 @@ impl ClipRectPx {
 
     pub(crate) fn from_canvas(width_px: u32, height_px: u32) -> Self {
         Self { min_x: 0.0, min_y: 0.0, max_x: f64::from(width_px), max_y: f64::from(height_px) }
-    }
-
-    pub(super) fn from_rect_pt(rect: RectPt, sx: f64, sy: f64) -> Option<Self> {
-        if !rect.x.is_finite() || !rect.y.is_finite() || !rect.width.is_finite() || !rect.height.is_finite() {
-            return None;
-        }
-        let min_x = rect.x * sx;
-        let min_y = rect.y * sy;
-        let max_x = (rect.x + rect.width.max(0.0)) * sx;
-        let max_y = (rect.y + rect.height.max(0.0)) * sy;
-        if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
-            return None;
-        }
-        Some(Self { min_x, min_y, max_x, max_y })
     }
 
     pub(super) fn intersect(self, other: Self) -> Self {

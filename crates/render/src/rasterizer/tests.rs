@@ -1,9 +1,11 @@
 use super::vello_backend::advance_dash_state;
-use super::{ChartScene, MAX_CAPPED_RASTER_DIM_PX, MAX_RASTER_PIXELS, RenderTargetSpec, render_scene};
+use super::{
+    ChartScene, MAX_CAPPED_RASTER_DIM_PX, MAX_RASTER_DIM_PX, MAX_RASTER_PIXELS, RenderError, RenderTargetSpec, render_scene, render_scene_viewport,
+};
 use curvebook_chart::{
     FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor,
 };
-use curvebook_palette::{LineDashStyle, Rgba8};
+use curvebook_palette::{CanvasPreviewFilter, LineDashStyle, Rgba8};
 use curvebook_text::RichText;
 
 const CIRCLE_KAPPA: f64 = 0.552_284_749_830_793_6;
@@ -402,4 +404,91 @@ fn extreme_font_size_descender_and_rotated_glyphs_do_not_overflow() {
     }
     let img = render_scene(&scene, RenderTargetSpec { width_px: 64, height_px: 64, dpi: 96 }).expect("extreme font render");
     assert_eq!(img.rgba.len(), 64 * 64 * 4);
+}
+
+#[test]
+fn viewport_render_matches_cropped_full_scene_render() {
+    let mut scene = ChartScene::new("vp-parity", "ViewportParity", 100.0, 75.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(15.0, 12.0, 60.0, 40.0)),
+        fill: Some(FillPaint::solid(Rgba8::rgba(20, 110, 190, 180))),
+        stroke: Some(StrokePaint::solid(Rgba8::rgb(10, 20, 30), 1.5)),
+        clip: None,
+    });
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(10.0, 35.0), PointPt::new(90.0, 55.0)),
+        fill: None,
+        stroke: Some(StrokePaint {
+            color: Rgba8::rgb(180, 30, 30),
+            width_pt: 2.0,
+            dash: LineDashStyle::Dashed,
+            cap: LineCap::Butt,
+            join: LineJoin::Miter,
+        }),
+        clip: Some(RectPt::new(20.0, 20.0, 60.0, 40.0)),
+    });
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("VP 400%"),
+        anchor_pt: PointPt::new(35.0, 38.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 8.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    // Full-scene render at 400% (4 px/pt -> 400 x 300 px).
+    let full = render_scene(&scene, RenderTargetSpec { width_px: 400, height_px: 300, dpi: 288 }).expect("full render");
+
+    // Viewport render of the [120..280, 80..200] sub-region at identical 4 px/pt scale.
+    let (ox, oy, vw, vh) = (120u32, 80u32, 160u32, 120u32);
+    let view_affine = [4.0, 0.0, 0.0, 4.0, -f64::from(ox), -f64::from(oy)];
+    let vp = render_scene_viewport(&scene, vw, vh, view_affine, CanvasPreviewFilter::Normal).expect("viewport render");
+
+    let mut max_channel_diff = 0u8;
+    let mut off_by_one_pixels = 0usize;
+    for y in 0..vh {
+        let full_row_start = (((oy + y) as usize) * 400 + (ox as usize)) * 4;
+        let vp_row_start = ((y as usize) * (vw as usize)) * 4;
+        let row_bytes = (vw as usize) * 4;
+        let full_row = full.rgba.get(full_row_start..full_row_start + row_bytes).expect("full row");
+        let vp_row = vp.rgba.get(vp_row_start..vp_row_start + row_bytes).expect("vp row");
+        for (a, b) in full_row.as_chunks::<4>().0.iter().zip(vp_row.as_chunks::<4>().0.iter()) {
+            if a != b {
+                off_by_one_pixels += 1;
+                for (&ca, &cb) in a.iter().zip(b.iter()) {
+                    max_channel_diff = max_channel_diff.max(ca.abs_diff(cb));
+                }
+            }
+        }
+    }
+    assert!(
+        max_channel_diff <= 1 && off_by_one_pixels <= 4,
+        "viewport render drifted from cropped full-scene render: max_channel_diff={max_channel_diff}, diff_pixels={off_by_one_pixels}"
+    );
+}
+
+#[test]
+fn viewport_render_at_1600_percent_zoom_stays_within_memory_budget() {
+    // 480x360 pt scene at 1600% zoom would be 7680x5760 = 44M pixels if rendered whole,
+    // but viewport rendering allocates only the visible 800x600 buffer (1.92 MB).
+    let mut scene = ChartScene::new("vp-1600", "Zoom1600", 480.0, 360.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(100.0, 80.0, 200.0, 150.0)),
+        fill: Some(FillPaint::solid(Rgba8::rgb(24, 120, 200))),
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+        clip: None,
+    });
+    let view_affine = [16.0, 0.0, 0.0, 16.0, -1_500.0, -1_200.0];
+    let img_a = render_scene_viewport(&scene, 800, 600, view_affine, CanvasPreviewFilter::Normal).expect("1600% viewport a");
+    let img_b = render_scene_viewport(&scene, 800, 600, view_affine, CanvasPreviewFilter::Normal).expect("1600% viewport b");
+    assert_eq!(img_a.rgba.len(), 800 * 600 * 4);
+    assert_eq!(img_a.rgba, img_b.rgba, "1600% viewport render must be deterministic");
+    let blue_pixels = img_a.rgba.as_chunks::<4>().0.iter().filter(|px| px[2] > 180 && px[0] < 60).count();
+    assert!(blue_pixels > 10_000, "expected zoomed-in rect ink inside 1600% viewport, got {blue_pixels}");
+
+    // Oversized viewport targets must still be rejected cleanly without OOM.
+    let err_dim = render_scene_viewport(&scene, MAX_RASTER_DIM_PX + 1, 64, view_affine, CanvasPreviewFilter::Normal);
+    assert!(matches!(err_dim, Err(RenderError::InvalidTarget { .. })));
+    let err_budget = render_scene_viewport(&scene, 10_000, 10_000, view_affine, CanvasPreviewFilter::Normal);
+    assert!(matches!(err_budget, Err(RenderError::InvalidTarget { .. })));
 }
