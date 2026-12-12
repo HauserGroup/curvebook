@@ -34,6 +34,7 @@ commit aea2a25570596e6d4832ce07811374c16693cc43):
 
 - crates/text/src/edit.rs -> crates/text/src/edit.rs
 - crates/tools/src/text.rs -> crates/tools/src/text_edit.rs
+- crates/ui-egui/src/type_editing.rs -> crates/ui-egui/src/egui_shell/canvas_view/graph_overlays.rs
 
 Upstream permission and copyright notice (MIT OR Apache-2.0):
 Copyright (c) 2026 VectorCraft contributors (upstream repository linked above).

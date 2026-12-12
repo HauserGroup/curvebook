@@ -13,7 +13,9 @@ use curvebook_fit::tex_format::{
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
 use curvebook_text::StyleToggle;
-use curvebook_tools::{AxisKind, GridCellCoord, InlineTextKey, InlineTextModifiers, InlineTextOutcome, InlineTextSession, InlineTextTarget};
+use curvebook_tools::{
+    AxisKind, GridCellCoord, ImeEvent, InlineTextKey, InlineTextModifiers, InlineTextOutcome, InlineTextSession, InlineTextTarget,
+};
 use egui::{Color32, CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use serde_json::json;
 
@@ -198,6 +200,7 @@ pub(super) fn render_graph_hud_overlays(
             if let Some((text_target, initial_markup)) = resolve_graph_canvas_text_double_click(scene, gs, scene_pt, sx) {
                 state.editing_textbox = None;
                 state.image_gesture = None;
+                state.inline_symbol_popover_open = false;
                 state.inline_text_session = Some(InlineTextSession::start(text_target, initial_markup));
                 ui.ctx().request_repaint();
             } else if let Some(dbl_intent) = resolve_graph_canvas_double_click(scene, point_index, gs, scene_pt, sx) {
@@ -712,7 +715,84 @@ fn inline_target_screen_rect(ov: &CanvasOverlayCtx<'_>, scene: &ChartScene, targ
     Rect::from_min_size(pos2(left, top), vec2(w, h)).intersect(ov.mat_rect)
 }
 
-fn render_inline_canvas_text_editor(
+/// Scientific quick-insert symbols exposed in the inline canvas text popover (`symbol`, `widget_slug`, `a11y_label`).
+pub(super) const SCIENTIFIC_QUICK_SYMBOLS: &[(&str, &str, &str)] = &[
+    ("μ", "mu", "Insert μ (micro)"),
+    ("α", "alpha", "Insert α (alpha)"),
+    ("β", "beta", "Insert β (beta)"),
+    ("γ", "gamma", "Insert γ (gamma)"),
+    ("Δ", "delta", "Insert Δ (Delta)"),
+    ("±", "plus_minus", "Insert ± (plus-minus)"),
+    ("°", "degree", "Insert ° (degree)"),
+    ("≤", "leq", "Insert ≤ (less than or equal)"),
+    ("≥", "geq", "Insert ≥ (greater than or equal)"),
+    ("×", "times", "Insert × (multiplication)"),
+    ("χ", "chi", "Insert χ (chi)"),
+    ("²", "sup2", "Insert ² (squared)"),
+    ("³", "sup3", "Insert ³ (cubed)"),
+];
+
+fn route_inline_ime_and_clipboard_events(ui: &egui::Ui, session: &mut InlineTextSession) -> bool {
+    let mut handled_ime_or_paste = false;
+    let mut ime_events: Vec<ImeEvent> = Vec::new();
+    let mut paste_texts: Vec<String> = Vec::new();
+    let mut saw_copy = false;
+    let mut saw_cut = false;
+
+    ui.input_mut(|i| {
+        i.events.retain(|ev| match ev {
+            egui::Event::Ime(ime) => {
+                #[allow(deprecated)]
+                let mapped = match ime {
+                    egui::ImeEvent::Enabled => Some(ImeEvent::Enabled),
+                    egui::ImeEvent::Preedit { text, .. } => Some(ImeEvent::Preedit(text.clone())),
+                    egui::ImeEvent::Commit(s) => Some(ImeEvent::Commit(s.clone())),
+                    egui::ImeEvent::Disabled => Some(ImeEvent::Disabled),
+                    egui::ImeEvent::DeleteSurrounding { .. } => None,
+                };
+                if let Some(ev) = mapped {
+                    ime_events.push(ev);
+                    false
+                } else {
+                    true
+                }
+            }
+            egui::Event::Paste(text) => {
+                paste_texts.push(text.clone());
+                false
+            }
+            egui::Event::Copy => {
+                saw_copy = true;
+                false
+            }
+            egui::Event::Cut => {
+                saw_cut = true;
+                false
+            }
+            _ => true,
+        });
+    });
+
+    for ev in ime_events {
+        session.handle_ime(ev);
+        handled_ime_or_paste = true;
+    }
+    if saw_copy && let Some(sel) = session.copy_selected_text() {
+        ui.ctx().copy_text(sel);
+        handled_ime_or_paste = true;
+    }
+    if saw_cut && let Some(cut) = session.cut_selected_text() {
+        ui.ctx().copy_text(cut);
+        handled_ime_or_paste = true;
+    }
+    for text in paste_texts {
+        session.paste_plain_text(&text);
+        handled_ime_or_paste = true;
+    }
+    handled_ime_or_paste
+}
+
+pub(super) fn render_inline_canvas_text_editor(
     ui: &mut egui::Ui,
     ov: &CanvasOverlayCtx<'_>,
     gs: &GraphSheet,
@@ -722,6 +802,7 @@ fn render_inline_canvas_text_editor(
     intents: &mut PendingUiIntents,
 ) {
     let Some(session) = state.inline_text_session.as_mut() else {
+        state.inline_symbol_popover_open = false;
         return;
     };
     if session.target.sheet_id() != &gs.id {
@@ -731,6 +812,7 @@ fn render_inline_canvas_text_editor(
     let edit_rect = inline_target_screen_rect(ov, scene, &session.target);
     if !edit_rect.is_positive() {
         state.inline_text_session = None;
+        state.inline_symbol_popover_open = false;
         return;
     }
 
@@ -739,27 +821,42 @@ fn render_inline_canvas_text_editor(
     let has_focus = ui.memory(|m| m.has_focus(editor_id));
 
     let mut outcome = InlineTextOutcome::Continue;
-    if !was_just_opened && has_focus {
+    let mut routed_ime_or_clipboard = false;
+    if !was_just_opened && (has_focus || state.inline_symbol_popover_open) {
+        routed_ime_or_clipboard = route_inline_ime_and_clipboard_events(ui, session);
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            outcome = session.handle_key(InlineTextKey::Escape, InlineTextModifiers::default());
+            if state.inline_symbol_popover_open {
+                state.inline_symbol_popover_open = false;
+            } else {
+                outcome = session.handle_key(InlineTextKey::Escape, InlineTextModifiers::default());
+            }
         } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
             outcome = session.handle_key(InlineTextKey::Enter, InlineTextModifiers::default());
         } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)) {
             outcome = session.handle_key(InlineTextKey::Enter, InlineTextModifiers { command: true, ..Default::default() });
+        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
+            outcome = session.handle_key(InlineTextKey::Char('a'), InlineTextModifiers { command: true, ..Default::default() });
         } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
             outcome = session.handle_key(InlineTextKey::Char('b'), InlineTextModifiers { command: true, ..Default::default() });
         } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I)) {
             outcome = session.handle_key(InlineTextKey::Char('i'), InlineTextModifiers { command: true, ..Default::default() });
-        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Period)) {
-            outcome = session.handle_key(InlineTextKey::Char('.'), InlineTextModifiers { command: true, shift: true, alt: false });
-        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Comma)) {
-            outcome = session.handle_key(InlineTextKey::Char(','), InlineTextModifiers { command: true, shift: true, alt: false });
+        } else if ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Equals)
+                || i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Plus)
+                || i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Period)
+        }) {
+            outcome = session.handle_key(InlineTextKey::Char('='), InlineTextModifiers { command: true, shift: true, alt: false });
+        } else if ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::COMMAND, egui::Key::Equals)
+                || i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Comma)
+        }) {
+            outcome = session.handle_key(InlineTextKey::Char('='), InlineTextModifiers { command: true, shift: false, alt: false });
         }
     }
 
-    // Floating bordered ui_kit formatting strip (B, I, x², x₂) above the inline editor (or below if near top).
+    // Floating bordered ui_kit formatting strip (B, I, x², x₂, Ω) above the inline editor (or below if near top).
     let strip_h = 28.0_f32;
-    let strip_w = 136.0_f32.min((ov.mat_rect.width() - 8.0).max(96.0));
+    let strip_w = 172.0_f32.min((ov.mat_rect.width() - 8.0).max(112.0));
     let strip_y = if edit_rect.top() - strip_h - 4.0 >= ov.mat_rect.top() + 2.0 {
         edit_rect.top() - strip_h - 4.0
     } else {
@@ -819,9 +916,101 @@ fn render_inline_canvas_text_editor(
                                 strip_interacted = true;
                             }
                         }
+
+                        // Scientific symbol quick-insert popover trigger (Ω)
+                        let sym_open = state.inline_symbol_popover_open;
+                        let sym_btn = ui.add(crate::egui_shell::ui_kit::egui_button(
+                            ui,
+                            egui::RichText::new("Ω").size(ov.tokens.metrics.font_ui_body_pt),
+                            crate::egui_shell::ui_kit::ButtonRole::Toggle,
+                            sym_open,
+                        ));
+                        sym_btn.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, sym_open, "Insert Scientific Symbol"));
+                        meta.record_response(
+                            ui,
+                            &sym_btn,
+                            FrameInspectEntryInput {
+                                widget_id: "canvas.inline_text.symbols",
+                                role: "button",
+                                label: "Insert Scientific Symbol",
+                                command_id: None,
+                                value: Some(json!({ "open": sym_open })),
+                                enabled: true,
+                                disabled_reason: None,
+                                z_layer: ZLayer::FloatingOverlay,
+                                ellipsized: false,
+                                full_label: None,
+                            },
+                        );
+                        if sym_btn.clicked() {
+                            state.inline_symbol_popover_open = !state.inline_symbol_popover_open;
+                            strip_interacted = true;
+                        } else if sym_btn.hovered() || sym_btn.is_pointer_button_down_on() {
+                            strip_interacted = true;
+                        }
                     });
                 });
         });
+    }
+
+    // Compact bordered ui_kit scientific symbol quick-insert popover
+    if state.inline_symbol_popover_open {
+        let pop_w = 228.0_f32.min((ov.mat_rect.width() - 8.0).max(120.0));
+        let pop_h = 58.0_f32;
+        let pop_y = if strip_rect.top() - pop_h - 4.0 >= ov.mat_rect.top() + 2.0 {
+            strip_rect.top() - pop_h - 4.0
+        } else {
+            (edit_rect.bottom() + 4.0).min((ov.mat_rect.bottom() - pop_h - 2.0).max(ov.mat_rect.top() + 2.0))
+        };
+        let pop_x = strip_rect.left().clamp_or_lo(ov.mat_rect.left() + 4.0, (ov.mat_rect.right() - pop_w - 4.0).max(ov.mat_rect.left() + 4.0));
+        let pop_rect = Rect::from_min_size(pos2(pop_x, pop_y), vec2(pop_w, pop_h)).intersect(ov.mat_rect);
+        if pop_rect.is_positive() {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(pop_rect), |ui| {
+                egui::Frame::new()
+                    .fill(ov.tokens.surface_card)
+                    .stroke(Stroke::new(ov.tokens.metrics.stroke_thin_pt, ov.tokens.border))
+                    .corner_radius(CornerRadius::same(ov.tokens.metrics.radius_md))
+                    .inner_margin(egui::Margin::symmetric(5, 4))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
+                            for &(glyph, slug, a11y_label) in SCIENTIFIC_QUICK_SYMBOLS {
+                                let btn = ui.add(crate::egui_shell::ui_kit::egui_button(
+                                    ui,
+                                    egui::RichText::new(glyph).size(ov.tokens.metrics.font_ui_body_pt),
+                                    crate::egui_shell::ui_kit::ButtonRole::Secondary,
+                                    false,
+                                ));
+                                btn.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, a11y_label));
+                                let wid = format!("canvas.inline_text.symbol.{slug}");
+                                meta.record_response(
+                                    ui,
+                                    &btn,
+                                    FrameInspectEntryInput {
+                                        widget_id: &wid,
+                                        role: "button",
+                                        label: a11y_label,
+                                        command_id: None,
+                                        value: Some(json!({ "symbol": glyph })),
+                                        enabled: true,
+                                        disabled_reason: None,
+                                        z_layer: ZLayer::FloatingOverlay,
+                                        ellipsized: false,
+                                        full_label: None,
+                                    },
+                                );
+                                if btn.clicked() {
+                                    session.insert_text(glyph);
+                                    state.inline_symbol_popover_open = false;
+                                    strip_interacted = true;
+                                } else if btn.hovered() || btn.is_pointer_button_down_on() {
+                                    strip_interacted = true;
+                                }
+                            }
+                        });
+                    });
+            });
+        }
     }
 
     ov.painter.rect_filled(edit_rect, CornerRadius::same(2), ov.tokens.input_bg);
@@ -829,14 +1018,15 @@ fn render_inline_canvas_text_editor(
 
     let pad_x = ov.tokens.metrics.space_xs;
     let inner = edit_rect.shrink2(vec2(pad_x, pad_x * 0.5));
-    let mut plain_buf = session.plain_text();
+    let composing = session.preedit_text.as_deref().is_some_and(|s| !s.is_empty());
+    let mut display_buf = session.display_plain_text();
     let output = ui
         .scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
             ui.set_clip_rect(inner);
             let widget = if session.multiline {
-                crate::egui_shell::ui_kit::multiline_text_edit(&mut plain_buf)
+                crate::egui_shell::ui_kit::multiline_text_edit(&mut display_buf)
             } else {
-                crate::egui_shell::ui_kit::singleline_text_edit(&mut plain_buf)
+                crate::egui_shell::ui_kit::singleline_text_edit(&mut display_buf)
             }
             .id(editor_id)
             .frame(egui::Frame::NONE)
@@ -847,10 +1037,10 @@ fn render_inline_canvas_text_editor(
         })
         .inner;
 
-    if output.response.changed() {
-        session.sync_plain_text(&plain_buf);
+    if !composing && output.response.changed() {
+        session.sync_plain_text(&display_buf);
     }
-    if let Some(cc_range) = output.state.cursor.char_range() {
+    if !composing && let Some(cc_range) = output.state.cursor.char_range() {
         session.set_selection_chars(cc_range.secondary.index.into(), cc_range.primary.index.into());
     }
 
@@ -864,7 +1054,7 @@ fn render_inline_canvas_text_editor(
             role: "textbox",
             label: a11y_label,
             command_id: None,
-            value: Some(json!({ "markup": session.serialized_markup() })),
+            value: Some(json!({ "markup": session.serialized_markup(), "composing": composing })),
             enabled: true,
             disabled_reason: None,
             z_layer: ZLayer::FloatingOverlay,
@@ -873,7 +1063,7 @@ fn render_inline_canvas_text_editor(
         },
     );
 
-    if session.needs_focus || strip_interacted {
+    if session.needs_focus || strip_interacted || routed_ime_or_clipboard {
         output.response.request_focus();
         session.needs_focus = false;
         ui.ctx().request_repaint();
@@ -883,10 +1073,12 @@ fn render_inline_canvas_text_editor(
         InlineTextOutcome::Cancel => {
             ui.memory_mut(|m| m.surrender_focus(editor_id));
             state.inline_text_session = None;
+            state.inline_symbol_popover_open = false;
             ui.ctx().request_repaint();
         }
         InlineTextOutcome::Commit => {
             ui.memory_mut(|m| m.surrender_focus(editor_id));
+            state.inline_symbol_popover_open = false;
             if let Some(finished) = state.inline_text_session.take()
                 && let Some(intent) = finished.commit_intent(Some(gs))
             {
@@ -895,7 +1087,7 @@ fn render_inline_canvas_text_editor(
             ui.ctx().request_repaint();
         }
         InlineTextOutcome::Continue => {
-            if !was_just_opened && !strip_interacted && output.response.lost_focus() {
+            if !was_just_opened && !strip_interacted && !state.inline_symbol_popover_open && output.response.lost_focus() {
                 if let Some(finished) = state.inline_text_session.take()
                     && let Some(intent) = finished.commit_intent(Some(gs))
                 {

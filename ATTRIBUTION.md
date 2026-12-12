@@ -270,6 +270,7 @@ CurveBook also adapts permissively licensed (`MIT OR Apache-2.0`) rich-text edit
 
 - `crates/text/src/edit.rs` -> [`crates/text/src/edit.rs`](crates/text/src/edit.rs) (MIT OR Apache-2.0)
 - `crates/tools/src/text.rs` -> [`crates/tools/src/text_edit.rs`](crates/tools/src/text_edit.rs) (MIT OR Apache-2.0)
+- `crates/ui-egui/src/type_editing.rs` -> [`crates/ui-egui/src/egui_shell/canvas_view/graph_overlays.rs`](crates/ui-egui/src/egui_shell/canvas_view/graph_overlays.rs) (MIT OR Apache-2.0)
 
 The website search Worker for `search.curvebook.org` (`R12.18`) vendors one unmodified file of the MiniSearch library. It runs only on Cloudflare and is not part of the CurveBook application:
 

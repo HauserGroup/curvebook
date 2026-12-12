@@ -90,6 +90,19 @@ pub enum InlineTextOutcome {
     Cancel,
 }
 
+/// Platform-agnostic Input Method Editor (IME) composition event.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ImeEvent {
+    /// OS IME composition engine activated for this editor.
+    Enabled,
+    /// Active uncommitted composition string (empty clears the current preedit).
+    Preedit(String),
+    /// Finalized composition string to insert into the rich text at the caret.
+    Commit(String),
+    /// OS IME composition engine deactivated; discards any uncommitted preedit.
+    Disabled,
+}
+
 /// Active headless rich-text editing session for an on-canvas text element.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InlineTextSession {
@@ -104,6 +117,8 @@ pub struct InlineTextSession {
     pub goal_col: Option<usize>,
     /// Style toggled on a collapsed caret to be applied to the next inserted characters.
     pub pending_style: Option<SpanStyle>,
+    /// Active uncommitted IME composition text (rendered inline without mutating `rich`).
+    pub preedit_text: Option<String>,
     /// Whether `Shift+Enter` inserts a newline rather than committing.
     pub multiline: bool,
     /// Hint for host UI layers to request keyboard focus on the first frame after opening.
@@ -120,7 +135,18 @@ impl InlineTextSession {
         normalize(&mut rich);
         let len = rich_len(&rich);
         let multiline = target.allows_multiline();
-        Self { target, original_markup, rich, caret: len, anchor: 0, goal_col: None, pending_style: None, multiline, needs_focus: true }
+        Self {
+            target,
+            original_markup,
+            rich,
+            caret: len,
+            anchor: 0,
+            goal_col: None,
+            pending_style: None,
+            preedit_text: None,
+            multiline,
+            needs_focus: true,
+        }
     }
 
     /// Begin an inline editing session with a collapsed caret at `caret_byte` (clamped to a char
@@ -155,6 +181,81 @@ impl InlineTextSession {
     #[must_use]
     pub fn plain_text(&self) -> String {
         self.rich.plain_text()
+    }
+
+    /// Plain text with any active IME `preedit_text` spliced inline at the current selection/caret
+    /// for visual display without mutating `self.rich` or `RichSpan` offsets.
+    #[must_use]
+    pub fn display_plain_text(&self) -> String {
+        let plain = self.plain_text();
+        let Some(pre) = self.preedit_text.as_deref().filter(|s| !s.is_empty()) else {
+            return plain;
+        };
+        let (a, b) = self.selection();
+        let lo = floor_char(&plain, a);
+        let hi = floor_char(&plain, b).max(lo);
+        let mut out = String::with_capacity(plain.len().saturating_add(pre.len()));
+        out.push_str(plain.get(..lo).unwrap_or(""));
+        out.push_str(pre);
+        out.push_str(plain.get(hi..).unwrap_or(""));
+        out
+    }
+
+    /// Handle an OS IME composition event (`Enabled`, `Preedit`, `Commit`, `Disabled`) without
+    /// prematurely committing or corrupting [`curvebook_text::RichSpan`] byte offsets.
+    pub fn handle_ime(&mut self, event: ImeEvent) {
+        match event {
+            ImeEvent::Enabled => {}
+            ImeEvent::Preedit(text) => {
+                if text.is_empty() {
+                    self.preedit_text = None;
+                } else {
+                    self.preedit_text = Some(text);
+                }
+            }
+            ImeEvent::Commit(text) => {
+                self.preedit_text = None;
+                if !text.is_empty() {
+                    self.insert_text(&text);
+                }
+            }
+            ImeEvent::Disabled => {
+                self.preedit_text = None;
+            }
+        }
+    }
+
+    /// Copy the currently selected plain text, or `None` when the caret is collapsed.
+    #[must_use]
+    pub fn copy_selected_text(&self) -> Option<String> {
+        let (a, b) = self.selection();
+        if a >= b {
+            return None;
+        }
+        let plain = self.plain_text();
+        let lo = floor_char(&plain, a);
+        let hi = floor_char(&plain, b).max(lo);
+        (lo < hi).then(|| plain.get(lo..hi).unwrap_or("").to_owned())
+    }
+
+    /// Cut the currently selected plain text, deleting the selection and returning the cut text.
+    pub fn cut_selected_text(&mut self) -> Option<String> {
+        let copied = self.copy_selected_text()?;
+        let (a, b) = self.selection();
+        self.preedit_text = None;
+        self.pending_style = None;
+        let next = replace_range(&mut self.rich, a, b, "");
+        self.caret = next;
+        self.anchor = next;
+        self.goal_col = None;
+        Some(copied)
+    }
+
+    /// Paste plain text `s` at the current selection/caret, inheriting the active span style and
+    /// discarding any uncommitted IME preedit.
+    pub fn paste_plain_text(&mut self, s: &str) {
+        self.preedit_text = None;
+        self.insert_text(s);
     }
 
     /// Losslessly serialized CurveBook inline markup for the current rich text.

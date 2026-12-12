@@ -3,7 +3,7 @@
 
 use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, GraphAnnotation, GraphSheet, RectPt as DocRectPt, SheetId, TableArchetype};
 use curvebook_text::{SpanScript, SpanSlope, SpanWeight, StyleToggle, parse_markup};
-use curvebook_tools::{AxisKind, InlineTextKey, InlineTextModifiers, InlineTextOutcome, InlineTextSession, InlineTextTarget};
+use curvebook_tools::{AxisKind, ImeEvent, InlineTextKey, InlineTextModifiers, InlineTextOutcome, InlineTextSession, InlineTextTarget};
 
 fn sample_graph_sheet() -> Result<GraphSheet, Box<dyn std::error::Error>> {
     let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4)?;
@@ -129,4 +129,64 @@ fn escape_cancels_and_graph_title_and_textbox_emit_expected_intents() -> Result<
     assert_eq!(reparsed.spans.first().map(|s| s.weight), Some(SpanWeight::Bold));
     assert_eq!(reparsed.spans.get(1).map(|s| s.script), Some(SpanScript::Subscript));
     Ok(())
+}
+
+#[test]
+fn ime_preedit_commit_and_cancel_preserve_rich_span_offsets() {
+    let target = InlineTextTarget::GraphTitle { sheet_id: SheetId::new("g-1") };
+    let mut session = InlineTextSession::start_at_caret(target, "<b>IC<sub>50</sub></b> (nM)", 2);
+    let spans_before = session.rich.spans.clone();
+
+    // IME Enabled + Preedit does not mutate rich spans or corrupt byte offsets
+    session.handle_ime(ImeEvent::Enabled);
+    session.handle_ime(ImeEvent::Preedit(String::from("に")));
+    assert_eq!(session.preedit_text.as_deref(), Some("に"));
+    assert_eq!(session.rich.spans, spans_before);
+    assert_eq!(session.display_plain_text(), "ICに50 (nM)");
+
+    // Updating preedit replaces previous composition string cleanly
+    session.handle_ime(ImeEvent::Preedit(String::from("日本")));
+    assert_eq!(session.display_plain_text(), "IC日本50 (nM)");
+    assert_eq!(session.rich.spans, spans_before);
+
+    // Commit inserts composition at caret inheriting bold style and clears preedit
+    session.handle_ime(ImeEvent::Commit(String::from("日本")));
+    assert!(session.preedit_text.is_none());
+    assert_eq!(session.plain_text(), "IC日本50 (nM)");
+    assert_eq!(session.rich.spans.first().map(|s| s.weight), Some(SpanWeight::Bold));
+
+    // Preedit followed by Disabled cancels without mutating text
+    let text_before_cancel = session.plain_text();
+    session.handle_ime(ImeEvent::Preedit(String::from("仮")));
+    assert_eq!(session.preedit_text.as_deref(), Some("仮"));
+    session.handle_ime(ImeEvent::Disabled);
+    assert!(session.preedit_text.is_none());
+    assert_eq!(session.plain_text(), text_before_cancel);
+}
+
+#[test]
+fn copy_cut_paste_and_equals_script_shortcuts_work() {
+    let target = InlineTextTarget::AxisTitle { sheet_id: SheetId::new("g-1"), axis: AxisKind::Y };
+    let mut session = InlineTextSession::start(target, "Response (%)");
+
+    // Copy selected word
+    session.click(2, 2, false);
+    assert_eq!(session.copy_selected_text().as_deref(), Some("Response"));
+
+    // Cut selected word
+    assert_eq!(session.cut_selected_text().as_deref(), Some("Response"));
+    assert_eq!(session.plain_text(), " (%)");
+
+    // Paste plain text with control characters stripped
+    session.paste_plain_text("Signal\x07 Value");
+    assert_eq!(session.plain_text(), "Signal Value (%)");
+
+    // Cmd+Shift+= toggles superscript, Cmd+= toggles subscript
+    session.click(1, 2, false);
+    let cmd_shift = InlineTextModifiers { command: true, shift: true, alt: false };
+    let cmd_only = InlineTextModifiers { command: true, shift: false, alt: false };
+    assert_eq!(session.handle_key(InlineTextKey::Char('='), cmd_shift), InlineTextOutcome::Continue);
+    assert!(session.has_style(StyleToggle::Superscript));
+    assert_eq!(session.handle_key(InlineTextKey::Char('='), cmd_only), InlineTextOutcome::Continue);
+    assert!(session.has_style(StyleToggle::Subscript));
 }

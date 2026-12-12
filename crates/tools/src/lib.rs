@@ -18,7 +18,7 @@ pub use canvas::{
     RulerTick, ToolCommandIntent, build_ruler_ticks,
 };
 pub use grid::{GridCellCoord, GridToolState, GridViewportSpec, GridVisibleWindow, SelectionQuickStats};
-pub use text_edit::{InlineTextKey, InlineTextModifiers, InlineTextOutcome, InlineTextSession, InlineTextTarget};
+pub use text_edit::{ImeEvent, InlineTextKey, InlineTextModifiers, InlineTextOutcome, InlineTextSession, InlineTextTarget};
 
 /// Logical cursor shapes requested by interactive tools. Every variant is documented in
 /// `crates/tools/src/cursors.toml` (checked by `cursor_enum_matches_cursors_toml` test).

@@ -438,3 +438,121 @@ fn spatial_index_hit_test_matches_linear_scan_including_ties() {
         }
     }
 }
+
+#[test]
+fn typing_scope_suppresses_app_shortcuts_while_inline_canvas_text_active() {
+    use crate::interaction::{KeyModifiers, ViewportMetrics, handle_key_down};
+    use curvebook_doc::SheetId;
+    use curvebook_tools::{InlineTextSession, InlineTextTarget};
+
+    let mut app = UiApp::new();
+    let metrics = ViewportMetrics::default();
+    let nav_before = app.nav.navigator_open;
+
+    // Activate an inline canvas text session on the primary canvas view.
+    app.egui_views.canvas_view.inline_text_session =
+        Some(InlineTextSession::start(InlineTextTarget::GraphTitle { sheet_id: SheetId::new("g-1") }, "Dose Response"));
+    assert!(crate::egui_shell::inspect_bridge::is_inline_canvas_text_editing(&app.egui_views));
+
+    // Cmd+B (normally ui.navigator.toggle) and Cmd+= (zoom) must be suppressed in typing scope.
+    let cmd = KeyModifiers { meta: true, ctrl: false, shift: false, alt: false };
+    let out_b = handle_key_down(&mut app, metrics, "b", cmd).ok();
+    assert_eq!(out_b.as_ref().map(|o| o.action.as_str()), Some("inline_canvas_text.typing_scope"));
+    assert_eq!(app.nav.navigator_open, nav_before);
+
+    let out_eq = handle_key_down(&mut app, metrics, "=", cmd).ok();
+    assert_eq!(out_eq.as_ref().map(|o| o.action.as_str()), Some("inline_canvas_text.typing_scope"));
+
+    // Clearing the session exits typing scope.
+    app.egui_views.canvas_view.inline_text_session = None;
+    assert!(!crate::egui_shell::inspect_bridge::is_inline_canvas_text_editing(&app.egui_views));
+}
+
+#[test]
+fn inline_text_formatting_strip_and_symbol_popover_have_accesskit_metadata() {
+    use curvebook_chart::{ChartScene, RectPt, TextHitKind, TextHitTarget};
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, GraphSheet, SheetId, TableArchetype};
+    use curvebook_tools::{InlineTextSession, InlineTextTarget};
+
+    use super::graph_overlays::{SCIENTIFIC_QUICK_SYMBOLS, render_inline_canvas_text_editor};
+    use super::state::CanvasOverlayCtx;
+    use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
+    use crate::inspect::ZLayer;
+
+    let Ok(col) = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4) else {
+        return;
+    };
+    let Ok(ds) = DataSheet::new("d-1", "Assay", TableArchetype::Column(col)) else {
+        return;
+    };
+    let Ok(mut gs) = GraphSheet::new_uninitialized_for_data(SheetId::new("g-1"), &ds) else {
+        return;
+    };
+    gs.spec.title = String::from("IC50 Curve");
+
+    let mut scene = ChartScene::new("g-1", "Graph 1", 400.0, 300.0, None);
+    scene.text_hit_targets.push(TextHitTarget {
+        kind: TextHitKind::GraphTitle,
+        bounds_pt: RectPt::new(140.0, 120.0, 120.0, 18.0),
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+    });
+
+    let app = UiApp::new();
+    let tokens = Tokens::for_mode(crate::theme::UiThemeMode::Light);
+    let mut state = CanvasViewEguiState {
+        inline_text_session: Some(InlineTextSession::start(InlineTextTarget::GraphTitle { sheet_id: gs.id.clone() }, &gs.spec.title)),
+        inline_symbol_popover_open: true,
+        ..Default::default()
+    };
+
+    let ctx = egui::Context::default();
+    let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+    let mut meta = FrameInspectMeta::new();
+    meta.viewport_rect = viewport;
+    let mut intents = PendingUiIntents::default();
+
+    let raw = egui::RawInput { screen_rect: Some(viewport), ..Default::default() };
+    let mut full_output = ctx.run_ui(raw, |ui| {
+        let painter = ui.painter().clone();
+        let ov = CanvasOverlayCtx {
+            app: &app,
+            painter: &painter,
+            mat_rect: viewport,
+            paper_rect: egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(400.0, 300.0)),
+            sx: 1.0,
+            sy: 1.0,
+            tokens: &tokens,
+            enabled: true,
+            is_secondary_split: false,
+        };
+        render_inline_canvas_text_editor(ui, &ov, &gs, &scene, &mut state, &mut meta, &mut intents);
+    });
+    full_output.textures_delta.clear();
+
+    let required_ids = [
+        "canvas.inline_text.editor",
+        "canvas.inline_text.bold",
+        "canvas.inline_text.italic",
+        "canvas.inline_text.superscript",
+        "canvas.inline_text.subscript",
+        "canvas.inline_text.symbols",
+    ];
+    for wid in required_ids {
+        let node = meta.entries.iter().find(|n| n.widget_id == wid);
+        assert!(node.is_some(), "missing inspect/AccessKit entry for `{wid}`");
+        if let Some(n) = node {
+            assert!(!n.label.trim().is_empty(), "empty label for `{wid}`");
+            assert_eq!(n.z_layer, ZLayer::FloatingOverlay);
+        }
+    }
+    for &(_glyph, slug, expected_label) in SCIENTIFIC_QUICK_SYMBOLS {
+        let wid = format!("canvas.inline_text.symbol.{slug}");
+        let node = meta.entries.iter().find(|n| n.widget_id == wid);
+        assert!(node.is_some(), "missing symbol popover entry for `{wid}`");
+        if let Some(n) = node {
+            assert_eq!(n.label, expected_label);
+            assert_eq!(n.z_layer, ZLayer::FloatingOverlay);
+        }
+    }
+}
