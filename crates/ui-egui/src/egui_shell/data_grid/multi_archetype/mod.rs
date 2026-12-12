@@ -306,6 +306,18 @@ fn render_multi_gutter_body(
                     && !blocked
                     && let Some(pos) = resp.interact_pointer_pos()
                 {
+                    let row_already_selected =
+                        app.grid.selection_belongs_to(&ds.id) && app.grid.selected_coords_for_sheet(&ds.id).iter().any(|c| c.row == row);
+                    if !row_already_selected && geom.col_count > 0 {
+                        fstate.aux.clear_x_selection();
+                        fstate.intents.push(UiIntent::SelectGridCell { sheet_id: Some(ds.id.clone()), coord: GridCellCoord::new(row, 0, 0) });
+                        fstate.intents.push(UiIntent::ExtendGridSelection {
+                            sheet_id: Some(ds.id.clone()),
+                            coord: GridCellCoord::new(row, last_col, last_sub),
+                        });
+                        set_grid_focus_active(gui, true);
+                        gui.ctx().request_repaint();
+                    }
                     fstate.state.context_menu = Some(ContextMenuState { pos, kind: GridContextMenuKind::RowCell { row, cell: None } });
                 }
             }

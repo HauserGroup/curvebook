@@ -362,7 +362,7 @@ impl Tokens {
         visuals.window_fill = self.surface_card;
         visuals.extreme_bg_color = self.input_bg;
         visuals.faint_bg_color = self.header_bg;
-        visuals.window_stroke = Stroke::new(thin, if high_contrast { self.border } else { self.card_edge });
+        visuals.window_stroke = Stroke::new(thin, if high_contrast || matches!(self.mode, UiThemeMode::Dark) { self.border } else { self.card_edge });
         visuals.window_corner_radius = CornerRadius::same(self.metrics.radius_lg);
         visuals.popup_shadow = self.elevation_float.ambient;
         visuals.selection.bg_fill = self.active_bg;

@@ -129,10 +129,10 @@ pub(in crate::egui_shell) const fn card_edge_color(tokens: &Tokens) -> Color32 {
     if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.border } else { tokens.card_edge }
 }
 
-/// Resolve the Tier-2 floating surface border (`card_edge` lighter rim in `Dark`, `border` in `Light`/`HighContrast`, `V3.3`).
+/// Resolve the Tier-2 floating surface border (`border` crisp neutral rim across all themes, `V3.3`).
 #[must_use]
 pub(in crate::egui_shell) const fn float_edge_color(tokens: &Tokens) -> Color32 {
-    if matches!(tokens.mode, crate::theme::UiThemeMode::Dark) { tokens.card_edge } else { tokens.border }
+    tokens.border
 }
 
 #[must_use]
