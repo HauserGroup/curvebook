@@ -326,7 +326,7 @@ Persistent `36 pt` 4-step bar (`1. Experiment Design -> 2. Effect Size -> 3. Alp
 Colour, surface tiers, contrast, and figure palettes are specified solely in [`../design-language.md`](../design-language.md) (§2, §3, §10).
 
 ### 9.3 Attributed Upstream Adaptation & Clean-Room Rewrite Boundaries
-Per [`../clean-room.md`](../clean-room.md#attributed-vectorcraft-gui-source-reuse), exact provenance lives in [`../../ATTRIBUTION.md`](../../ATTRIBUTION.md) and [`../../NOTICE`](../../NOTICE):
+Per [`../clean-room.md`](../clean-room.md#attributed-vectorcraft-source-reuse), exact provenance lives in [`../../ATTRIBUTION.md`](../../ATTRIBUTION.md) and [`../../NOTICE`](../../NOTICE):
 - **Direct Pure-`egui` Adaptations:** standalone `egui 0.37` widget primitives (`toggles`, `buttons`, `labels`, `panel_chrome`, `wheel_stream`), responsive top-bar fitting (`fit_right_group`), and AccessKit scrollbar non-overlap gate.
 - **Clean-Room CurveBook Rewrites:** scrubbable unit spinners (`mm`/`in`/`pt`) over `Session::execute`, `GeometryStamp` screenshot sync, CJK `Event::Ime` composition, and conflict-checked shortcut rebinding over `UI_COMMANDS` + `preferences.json`.
 

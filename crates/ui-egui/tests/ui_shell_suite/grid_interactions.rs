@@ -1108,8 +1108,7 @@ fn assert_r10_32_xy_sort_and_guards(driver: &mut EguiHumanPathDriver<'_, ShellTe
     );
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     driver.click_widget_id("menu.edit")?;
-    driver.hover_widget_id("menu.edit.sort_rows")?;
-    assert!(!wid_enabled(driver, "menu.ui.table.sortRowsAsc")?);
+    assert!(!wid_enabled(driver, "menu.edit.sort_rows")?);
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     exec(&mut driver.state_mut().app, "sheet.unfreeze", json!({ "sheet_id": "ds-sort-xy" }))?;
     let mut doc_linked = driver.state().app.document().clone();
@@ -1127,8 +1126,7 @@ fn assert_r10_32_xy_sort_and_guards(driver: &mut EguiHumanPathDriver<'_, ShellTe
     assert!(!asc_linked.enabled && asc_linked.disabled_reason.as_deref().is_some_and(|r| r.to_lowercase().contains("linked")));
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     driver.click_widget_id("menu.edit")?;
-    driver.hover_widget_id("menu.edit.sort_rows")?;
-    assert!(!wid_enabled(driver, "menu.ui.table.sortRowsAsc")?);
+    assert!(!wid_enabled(driver, "menu.edit.sort_rows")?);
     Ok(())
 }
 

@@ -83,6 +83,13 @@ fn migrate_v11_to_v12(value: &mut serde_json::Value) -> Result<(), FormatError> 
             }
         }
     }
+    if let Some(layout_sheets) = value.get_mut("layout_sheets").and_then(serde_json::Value::as_array_mut) {
+        for ls in layout_sheets {
+            if let Some(spec) = ls.get_mut("spec").and_then(serde_json::Value::as_object_mut) {
+                spec.entry(String::from("style_profile")).or_insert_with(|| serde_json::Value::String(String::from("LegacyV1")));
+            }
+        }
+    }
     Ok(())
 }
 

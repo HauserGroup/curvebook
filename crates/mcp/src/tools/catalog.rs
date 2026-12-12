@@ -35,7 +35,7 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             name: String::from("doc_inspect"),
             title: Some(String::from("Inspect Project or Sheet")),
             description: String::from(concat!(
-                "Read-only inspection of the active project or a single sheet. Prefer over `sheet://`/`result://` resources when you need a filtered project overview, bounded cell/tab previews, or a live-attach desktop snapshot; returns project metadata, sheet inventories, variables/hooks, or single-sheet details. Docs: https://curvebook.org/manual/v",
+                "Read-only inspection of the active project or a single sheet; never mutates project or dirty state. Call without `sheet_id` first to discover sheet IDs and metadata, then pass `sheet_id` for sheet details or bounded cell/tab previews. Prefer over `sheet://`/`result://` resources for filtered overviews, bounded previews, or live-attach desktop snapshots. Docs: https://curvebook.org/manual/v",
                 env!("CARGO_PKG_VERSION_MAJOR"),
                 ".",
                 env!("CARGO_PKG_VERSION_MINOR"),
@@ -44,12 +44,12 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "sheet_id": { "type": "string", "description": "Optional specific sheet ID to inspect; omit for a full project overview." },
-                    "include_cells": { "type": "boolean", "description": "Include preview cell contents, result tabs/checklist, or full graph/layout spec when inspecting a single sheet (default: false)." },
-                    "detail": { "type": "string", "enum": ["compact", "standard", "full"], "description": "Detail level: 'compact' omits large scalar arrays and specs, 'standard' (default) returns bounded summaries, 'full' includes full specs and null metadata." },
-                    "sections": { "type": "array", "items": { "type": "string", "enum": ["data", "info", "analyses", "graphs", "layouts", "variables", "hooks"] }, "description": "Optional project overview sections to return (valid only when `sheet_id` is omitted; defaults to all sections)." },
-                    "tab_id": { "type": "string", "description": "Filter single ResultSheet inspection to one ResultTab ID (implies `include_cells: true`)." },
-                    "max_rows": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Maximum CSV preview rows or ResultTab rows returned when inspecting a single sheet with cells/tabs (1..=100, default: 100)." },
+                    "sheet_id": { "type": "string", "description": "Specific sheet ID to inspect (obtain from an overview call with `sheet_id` omitted); omit for a project overview." },
+                    "include_cells": { "type": "boolean", "description": "Include CSV cell preview, ResultSheet tabs/checklist, or full graph/layout spec when `sheet_id` is set (default: false)." },
+                    "detail": { "type": "string", "enum": ["compact", "standard", "full"], "description": "Response verbosity: 'compact' omits large scalar arrays/specs, 'standard' (default) returns bounded summaries, 'full' includes full specs and null metadata." },
+                    "sections": { "type": "array", "items": { "type": "string", "enum": ["data", "info", "analyses", "graphs", "layouts", "variables", "hooks"] }, "description": "Project overview sections to include (valid only when `sheet_id` is omitted; defaults to all sections)." },
+                    "tab_id": { "type": "string", "description": "Filter a single ResultSheet inspection to one ResultTab ID (obtain from inspecting that ResultSheet with `include_cells: true`; implies `include_cells: true`)." },
+                    "max_rows": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Maximum CSV preview rows or ResultTab rows returned per single-sheet inspection (1..=100, default: 100)." },
                     "max_scalars": { "type": "integer", "minimum": 1, "maximum": 2048, "description": "Maximum scalar entries returned per ResultSheet (1..=2048, default: 2048)." }
                 },
                 "additionalProperties": false
@@ -81,7 +81,7 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             title: Some(String::from("Open or Import File")),
             // Keep relative manual URL here because `xtask brands` rejects `.prism` + `https://` in one string.
             description: String::from(concat!(
-                "Open a native project/template (.curvebook, .curvebook.d, .cbtemplate) or import external data (.prism, .pzfx, .xlsx, .csv, .tsv) into the session. Replaces the active project by default (pass `append: true` to merge sheets into the current project, or `list_sheets: true` on `.xlsx` to inspect tabs without mutating state). Prefer `command_run` (`table.importPlateMap` / `table.importTidyLong`) for specialized plate or tidy-long reshaping. Docs: manual/v",
+                "Open a native project/template (`.curvebook`, `.curvebook.d`, `.cbtemplate`) or import external data (`.prism`, `.pzfx`, `.xlsx`, `.csv`, `.tsv`) into the session. Replaces the active project and discards unsaved in-memory edits by default (pass `append: true` to merge sheets and mark the project dirty, or `list_sheets: true` on `.xlsx` to inspect tabs read-only). Prefer `command_run` (`table.importPlateMap` / `table.importTidyLong`) for plate or tidy-long reshaping; returns `{ opened, format, path, sheet_id/sheets, warnings }`. Docs: manual/v",
                 env!("CARGO_PKG_VERSION_MAJOR"),
                 ".",
                 env!("CARGO_PKG_VERSION_MINOR"),
@@ -93,15 +93,15 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                 "properties": {
                     "path": { "type": "string", "description": "Filesystem path to open or import (confined to `--workdir` when sandboxed)." },
                     "format": { "type": "string", "enum": ["curvebook", "curvebook.d", "cbtemplate", "prism", "pzfx", "xlsx", "csv", "tsv"], "description": "Optional format override; inferred from the file extension when omitted." },
-                    "target_kind": { "type": "string", "enum": ["xy", "column", "grouped", "contingency", "survival", "parts_of_whole", "multiple_variables", "nested"], "description": "Target table archetype when importing tabular CSV/TSV/XLSX data (default: 'xy' for CSV/TSV, auto-inferred for XLSX)." },
-                    "subcolumn_mode": { "type": "string", "description": "Optional subcolumn layout for imported tables: 'single' (default), 'replicates:<1..=256>', 'mean_sd', 'mean_sem', 'mean_sd_n', 'mean_sem_n', 'mean_cv_n', 'mean_low_high', 'upper_lower_limits', or 'median_iqr'." },
-                    "delimiter": { "type": "string", "description": "Optional single-character delimiter override for delimited text (omit to auto-detect comma, tab, semicolon, and European decimal comma)." },
-                    "sheet_id": { "type": "string", "description": "Optional sheet ID assigned when importing delimited CSV/TSV data (defaults to a sanitized filename stem)." },
-                    "title": { "type": "string", "description": "Optional title override for an imported sheet or instantiated `.cbtemplate`." },
-                    "append": { "type": "boolean", "description": "When importing CSV, TSV, XLSX, CurveBook project/template (.curvebook, .curvebook.d, .cbtemplate), .pzfx files, or .prism files, append/merge sheets into the active project instead of replacing it (default: false)." },
-                    "sheets": { "type": "array", "items": { "type": "string" }, "description": "Optional `.xlsx` worksheet names to import (defaults to all visible sheets)." },
-                    "sheet_indices": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "description": "Optional zero-based `.xlsx` worksheet indices to import." },
-                    "list_sheets": { "type": "boolean", "description": "When true for `.xlsx`, list workbook sheet names/indices without mutating the session (default: false)." },
+                    "target_kind": { "type": "string", "enum": ["xy", "column", "grouped", "contingency", "survival", "parts_of_whole", "multiple_variables", "nested"], "description": "Target table archetype for CSV/TSV/XLSX imports (default: 'xy' for CSV/TSV, auto-inferred for XLSX)." },
+                    "subcolumn_mode": { "type": "string", "description": "Subcolumn layout for imported tables: 'single' (default), 'replicates:<1..=256>', 'mean_sd', 'mean_sem', 'mean_sd_n', 'mean_sem_n', 'mean_cv_n', 'mean_low_high', 'upper_lower_limits', or 'median_iqr'." },
+                    "delimiter": { "type": "string", "description": "Single-character delimiter override for CSV/TSV only (omit to auto-detect comma, tab, semicolon, and European decimal comma)." },
+                    "sheet_id": { "type": "string", "description": "Sheet ID to assign for CSV/TSV imports only (defaults to a sanitized filename stem)." },
+                    "title": { "type": "string", "description": "Title override for an imported sheet or instantiated `.cbtemplate`." },
+                    "append": { "type": "boolean", "description": "Merge imported CSV, TSV, XLSX, CurveBook project/template (`.curvebook`, `.curvebook.d`, `.cbtemplate`), `.pzfx`, or `.prism` sheets into the active project instead of replacing it (default: false)." },
+                    "sheets": { "type": "array", "items": { "type": "string" }, "description": "`.xlsx` worksheet names to import (discover via `list_sheets: true`; defaults to all visible sheets)." },
+                    "sheet_indices": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "description": "Zero-based `.xlsx` worksheet indices to import (discover via `list_sheets: true`)." },
+                    "list_sheets": { "type": "boolean", "description": "When true on `.xlsx`, return workbook sheet names and indices without mutating session state (default: false)." },
                     "has_header": { "type": "boolean", "description": "Treat top row(s) of `.xlsx` sheets as column headers (default: true)." },
                     "header_rows": { "type": "integer", "minimum": 0, "maximum": 16, "description": "Number of header rows to combine per `.xlsx` sheet (0..=16; default: 1 when `has_header` is true, 0 otherwise)." },
                     "has_row_titles": { "type": "boolean", "description": "Treat the first column of each `.xlsx` sheet as row titles (default: false)." }
@@ -135,7 +135,7 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             title: Some(String::from("Save Project or Export Data File")),
             // Keep relative manual URL here because `xtask brands` rejects `.prism` + `https://` in one string.
             description: String::from(concat!(
-                "Atomically save the active document as a native `.curvebook` archive, `.curvebook.d` unpacked directory, `.cbtemplate` template, or data-only `.pzfx` / `.prism` file. Prefer `save_file` for persisting projects/templates; prefer `export` for figures (SVG/PDF/EMF/PNG/TIFF/JPG) or tabular/JSON sheet exports. Refuses read-only or externally modified files unless `overwrite: true`; omit `path` to save in place for native formats (`path` is required for `.pzfx`/`.prism`). Exporting `.pzfx` or `.prism` never mutates session `file_path` or dirty state. Docs: manual/v",
+                "Atomically save the active project as a native `.curvebook` archive, `.curvebook.d` directory, `.cbtemplate` template, or data-only `.pzfx`/`.prism` file. Prefer `save_file` for persisting projects/templates; prefer `export` for figures (SVG/PDF/EMF/PNG/TIFF/JPG) or tabular/JSON sheet exports. Refuses read-only or externally modified files unless `overwrite: true`; omit `path` to save in place for native formats (`path` is required for `.pzfx`/`.prism`). Native saves update `file_path` and clear `dirty`, whereas `.cbtemplate`/`.pzfx`/`.prism` writes leave session state unchanged; returns `{ saved, format, path, bytes_written, warnings }`. Docs: manual/v",
                 env!("CARGO_PKG_VERSION_MAJOR"),
                 ".",
                 env!("CARGO_PKG_VERSION_MINOR"),
@@ -144,10 +144,10 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Destination file path (atomically writes target; refuses read-only or externally modified files unless `overwrite` is true; defaults to current project path for native formats, required for .pzfx and .prism)." },
-                    "format": { "type": "string", "enum": ["curvebook", "curvebook.d", "cbtemplate", "pzfx", "prism"], "description": "Optional output format override; inferred from `path` extension when omitted." },
-                    "experimental": { "type": "boolean", "description": "Optional legacy flag retained for backwards compatibility (default: false; no longer required for .prism export)." },
-                    "overwrite": { "type": "boolean", "description": "Explicitly overwrite the target project file even if it was modified externally since it was opened or last saved (default: false)." }
+                    "path": { "type": "string", "description": "Destination path (confined to `--workdir` when sandboxed; atomically writes target and refuses read-only or externally modified files unless `overwrite: true`; defaults to current project path for native formats, required for `.pzfx`/`.prism`)." },
+                    "format": { "type": "string", "enum": ["curvebook", "curvebook.d", "cbtemplate", "pzfx", "prism"], "description": "Output format override; inferred from `path` extension when omitted." },
+                    "experimental": { "type": "boolean", "description": "Deprecated no-op flag retained for backwards compatibility (default: false; not required for `.prism` export)." },
+                    "overwrite": { "type": "boolean", "description": "Overwrite the target file even if modified externally since last opened or saved (default: false)." }
                 },
                 "additionalProperties": false
             }),
@@ -171,7 +171,7 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             name: String::from("command_list"),
             title: Some(String::from("List Engine and UI Commands")),
             description: String::from(concat!(
-                "Discover available headless engine commands and desktop UI commands (marked `\"ui\": true`) before calling `command_run` or `command_batch`. Returns compact summaries by default; pass `command_id` (or `include_schemas: true`) to fetch compacted parameter JSON Schemas. Prefer `list_toolsets` to inspect or toggle progressive per-command MCP tool groups. Docs: https://curvebook.org/manual/v",
+                "Read-only catalog search for headless engine commands and desktop UI commands (`\"ui\": true`) before calling `command_run` or `command_batch`; never mutates state. Filter by `group` or `filter` to keep results compact, then call with exact `command_id` to retrieve that command's compacted parameter JSON Schema. Returns `{ count, mode, live_attached, commands }` (`available: false` on UI commands in headless mode). Prefer `list_toolsets` to inspect or toggle progressive per-command MCP tool groups. Docs: https://curvebook.org/manual/v",
                 env!("CARGO_PKG_VERSION_MAJOR"),
                 ".",
                 env!("CARGO_PKG_VERSION_MINOR"),
@@ -180,12 +180,12 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "filter": { "type": "string", "description": "Case-insensitive substring filter across id, mcp_tool, label, menu_path, and summary." },
-                    "group": { "type": "string", "enum": group_enum_json(), "description": "Optional engine CommandGroup filter (excludes UI-only commands when set)." },
-                    "command_id": { "type": "string", "description": "Optional exact command ID (or mcp_tool name) to inspect with its parameter schema." },
-                    "include_schemas": { "type": "boolean", "description": "Include compacted parameter JSON schemas (default: false for lists, true when `command_id` or `detail: 'full'` is supplied)." },
-                    "detail": { "type": "string", "enum": ["summary", "full"], "description": "'summary' (default) omits empty metadata and schemas; 'full' includes schemas, effects, menu paths, and beginner notes." },
-                    "include_ui": { "type": "boolean", "description": "Include UI-only commands from `ui_catalog` (default: true)." },
+                    "filter": { "type": "string", "description": "Case-insensitive substring matched against `id`, `mcp_tool`, `label`, `menu_path`, and `summary`." },
+                    "group": { "type": "string", "enum": group_enum_json(), "description": "Filter to one engine `CommandGroup` (excludes UI-only commands; combining with `ui_only: true` returns an empty list)." },
+                    "command_id": { "type": "string", "description": "Exact command ID (e.g. `fit.run`) or `mcp_tool` name (e.g. `fit_run`) to inspect with its parameter schema." },
+                    "include_schemas": { "type": "boolean", "description": "Include compacted parameter JSON Schemas (default: false for list queries, true when `command_id` or `detail: 'full'` is set)." },
+                    "detail": { "type": "string", "enum": ["summary", "full"], "description": "'summary' (default) returns compact entries; 'full' adds schemas, effects, menu paths, shortcuts, and headless reachability." },
+                    "include_ui": { "type": "boolean", "description": "Include UI-only desktop commands from `ui_catalog` (default: true; ignored when `group` is set)." },
                     "ui_only": { "type": "boolean", "description": "Return only UI-only desktop commands (default: false)." }
                 },
                 "additionalProperties": false
@@ -224,7 +224,7 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             name: String::from("command_run"),
             title: Some(String::from("Run Engine or UI Command")),
             description: String::from(concat!(
-                "Execute a single engine command (or live UI command when attached via `--control`) without enabling a full toolset. Use `command_list(command_id=..., include_schemas=true)` to inspect exact parameter fields; prefer `command_batch` for multi-step mutations or atomic rollback, and `enable_toolset` when repeatedly calling many commands in one group. Side effects depend on `command_id` (may mutate session state, UI state, or disk); returns `mutated`, `dirty`, `payload`, and `warnings`. Docs: https://curvebook.org/manual/v",
+                "Execute one engine command (or live UI command when attached via `--control`) without enabling a full toolset. Call `command_list(command_id=..., include_schemas=true)` first to verify exact parameter keys; prefer `command_batch` for multi-step mutations or atomic rollback, and `enable_toolset` when calling many commands in one group. Side effects depend on `command_id` (may mutate project, UI, or disk); returns `{ command_id, mutated, dirty, payload, warnings }` or structured `isError: true` with error code and hint. Docs: https://curvebook.org/manual/v",
                 env!("CARGO_PKG_VERSION_MAJOR"),
                 ".",
                 env!("CARGO_PKG_VERSION_MINOR"),
@@ -234,8 +234,8 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                 "type": "object",
                 "required": ["command_id"],
                 "properties": {
-                    "command_id": { "type": "string", "description": "Catalog command identifier (e.g. `sheet.createData`, `table.excludeCellsWithReason`, `stats.run`, `fit.run`, `graph.setAxes`)." },
-                    "params": { "type": "object", "description": "Command parameter payload object (default: `{}`; inspect exact keys via `command_list` with `command_id`)." }
+                    "command_id": { "type": "string", "description": "Catalog command ID obtained from `command_list` (e.g. `sheet.createData`, `stats.run`, `fit.run`, `graph.setAxes`; UI-only IDs require live desktop attach)." },
+                    "params": { "type": "object", "description": "JSON parameter object matching the command's schema from `command_list(command_id=...)` (default: `{}`; unknown keys are rejected)." }
                 },
                 "additionalProperties": false
             }),
@@ -265,7 +265,7 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             name: String::from("command_batch"),
             title: Some(String::from("Run Command Batch")),
             description: String::from(concat!(
-                "Execute up to 1,000 `{ command_id, params? }` steps sequentially in one round-trip. Prefer over `command_run` for multi-step mutations (such as creating a table, populating cells, and running an analysis). Steps run in array order and stop at the first failure: by default (`atomic: false`) earlier mutations remain applied; `atomic: true` rolls back in-memory session mutations on failure, while prior filesystem writes cannot be unlinked and report `filesystem_side_effects_persisted: true` with `rolled_back: false`. Docs: https://curvebook.org/manual/v",
+                "Execute up to 1,000 `{ command_id, params? }` steps sequentially in one round-trip. Prefer over `command_run` for multi-step workflows (e.g. creating a table, populating cells, and running an analysis). Steps run in order and halt on the first failure: `atomic: false` (default) keeps earlier mutations; `atomic: true` rolls back in-memory session mutations on failure, while prior disk writes cannot be unlinked and report `filesystem_side_effects_persisted: true` with `rolled_back: false`. Returns `{ atomic, count, results }`. Docs: https://curvebook.org/manual/v",
                 env!("CARGO_PKG_VERSION_MAJOR"),
                 ".",
                 env!("CARGO_PKG_VERSION_MINOR"),
@@ -277,17 +277,19 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                 "properties": {
                     "commands": {
                         "type": "array",
-                        "description": "Ordered list of command steps to execute sequentially (maximum 1,000 items).",
+                        "maxItems": 1000,
+                        "description": "Ordered command steps executed sequentially (maximum 1,000 items).",
                         "items": {
                             "type": "object",
                             "required": ["command_id"],
                             "properties": {
-                                "command_id": { "type": "string", "description": "Catalog command identifier to execute at this step." },
-                                "params": { "type": "object", "description": "Optional JSON parameter payload for this command step (default: `{}`)." }
-                            }
+                                "command_id": { "type": "string", "description": "Catalog command ID obtained from `command_list`." },
+                                "params": { "type": "object", "description": "JSON parameter object matching `command_list(command_id=...)` (default: `{}`)." }
+                            },
+                            "additionalProperties": false
                         }
                     },
-                    "atomic": { "type": "boolean", "description": "Roll back in-memory session mutations if any command in the batch fails (default: false; filesystem writes cannot be unlinked and report `filesystem_side_effects_persisted: true` with `rolled_back: false`)." }
+                    "atomic": { "type": "boolean", "description": "Roll back in-memory session mutations if any step fails (default: false; prior filesystem writes cannot be unlinked and report `filesystem_side_effects_persisted: true` with `rolled_back: false`)." }
                 },
                 "additionalProperties": false
             }),
@@ -326,7 +328,7 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             name: String::from("render_preview"),
             title: Some(String::from("Render Graph or Layout Preview")),
             description: String::from(concat!(
-                "Read-only inline PNG preview of a GraphSheet or LayoutSheet with pixel/point dimensions, primitive count, and figure warnings. Prefer over `export` for quick visual inspection without touching disk; defaults `sheet_id` to the active or first graph/layout, `dpi` to 144, and auto-sizes pixels from the canvas unless `width_px`/`height_px` are specified. Docs: https://curvebook.org/manual/v",
+                "Read-only inline PNG preview of a GraphSheet or LayoutSheet; never writes to disk or mutates project state. Prefer over `export` for quick visual inspection (and over `ui_screenshot` for headless figure rendering). Defaults `sheet_id` to the active or first graph/layout (errors if the project has none), `dpi` to 144, and auto-sizes pixels from canvas dimensions; returns an inline `image/png` block plus `{ sheet_id, width_px, height_px, dpi, primitives_count, warnings }`. Docs: https://curvebook.org/manual/v",
                 env!("CARGO_PKG_VERSION_MAJOR"),
                 ".",
                 env!("CARGO_PKG_VERSION_MINOR"),
@@ -335,10 +337,10 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "sheet_id": { "type": "string", "description": "GraphSheet or LayoutSheet ID (defaults to active or first graph/layout)." },
-                    "width_px": { "type": "integer", "minimum": 1, "maximum": 8192, "description": "Optional output width in pixels (1..=8192; auto-sized from graph/layout canvas and DPI when omitted)." },
-                    "height_px": { "type": "integer", "minimum": 1, "maximum": 8192, "description": "Optional output height in pixels (1..=8192; auto-sized from graph/layout canvas and DPI when omitted)." },
-                    "dpi": { "type": "integer", "minimum": 18, "maximum": 2400, "description": "Rasterization resolution in dots per inch (18..=2400, default: 144)." }
+                    "sheet_id": { "type": "string", "description": "GraphSheet or LayoutSheet ID (obtain via `doc_inspect(sections=[\"graphs\", \"layouts\"])`; defaults to active or first graph/layout)." },
+                    "width_px": { "type": "integer", "minimum": 1, "maximum": 8192, "description": "Output width in pixels (1..=8192; auto-sized from canvas and DPI when omitted)." },
+                    "height_px": { "type": "integer", "minimum": 1, "maximum": 8192, "description": "Output height in pixels (1..=8192; auto-sized from canvas and DPI when omitted)." },
+                    "dpi": { "type": "integer", "minimum": 18, "maximum": 2400, "description": "Rasterization resolution in DPI (18..=2400, default: 144)." }
                 },
                 "additionalProperties": false
             }),
@@ -367,7 +369,7 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             title: Some(String::from("Export Sheet or Project")),
             // Keep relative manual URL here because `xtask brands` rejects `.prism` + `https://` in one string.
             description: String::from(concat!(
-                "Export a sheet or project to svg, pdf, emf, png, tiff, jpg, csv, tsv, json, pptx, docx, data-only pzfx, or data-only .prism. Prefer `render_preview` for quick read-only PNG inspection and `save_file` for native `.curvebook`/`.curvebook.d`/`.cbtemplate` projects. Passing `output_path` (or alias `path`) atomically overwrites any existing file on disk without mutating session `file_path` or dirty state; omitting it returns inline content (text for SVG/CSV/TSV/JSON, image block for PNG/JPG, base64 JSON for PDF/EMF/TIFF/PPTX/DOCX/.prism, XML JSON for .pzfx). Defaults `sheet_id` to the active/first matching sheet (or whole project for `.pzfx`/`.prism`/`all_graphs`); format-specific raster, PDF, SVG, and CSV/tidy options are optional. Docs: manual/v",
+                "Export a sheet or project to svg, pdf, emf, png, tiff, jpg, csv, tsv, json, pptx, docx, data-only pzfx, or data-only .prism. Prefer `render_preview` for quick read-only PNG inspection and `save_file` for native `.curvebook`/`.curvebook.d`/`.cbtemplate` projects. Passing `output_path` (or alias `path`, confined to `--workdir`) atomically overwrites the target without mutating session `file_path` or `dirty`; omitting it returns inline content (text for SVG/CSV/TSV/JSON, image block for PNG/JPG, base64 JSON for PDF/EMF/TIFF/PPTX/DOCX/.prism, XML JSON for `.pzfx`). Defaults `sheet_id` to the active/first matching sheet (or whole project for `.pzfx`/`.prism`/`all_graphs`). Docs: manual/v",
                 env!("CARGO_PKG_VERSION_MAJOR"),
                 ".",
                 env!("CARGO_PKG_VERSION_MINOR"),
@@ -378,13 +380,13 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                 "required": ["format"],
                 "properties": {
                     "format": { "type": "string", "enum": ["svg", "pdf", "emf", "png", "tiff", "jpg", "csv", "tsv", "json", "pptx", "docx", "pzfx", "prism"], "description": "Target export format." },
-                    "sheet_id": { "type": "string", "description": "Optional target sheet ID (defaults to active/first matching sheet, or whole project for `.pzfx`/`.prism` exports and `all_graphs`)." },
-                    "output_path": { "type": "string", "description": "Optional destination path (atomically overwrites any existing file; omit to return export payload inline)." },
-                    "path": { "type": "string", "description": "Alias for `output_path` (atomically overwrites any existing file)." },
-                    "experimental": { "type": "boolean", "description": "Optional legacy flag retained for backwards compatibility (default: false; no longer required for .prism export)." },
-                    "width_px": { "type": "integer", "minimum": 1, "maximum": 8192, "description": "Optional raster width in pixels for `png`, `tiff`, or `jpg` (1..=8192; auto-sized from canvas and DPI when omitted)." },
-                    "height_px": { "type": "integer", "minimum": 1, "maximum": 8192, "description": "Optional raster height in pixels for `png`, `tiff`, or `jpg` (1..=8192; auto-sized from canvas and DPI when omitted)." },
-                    "dpi": { "type": "integer", "minimum": 18, "maximum": 2400, "description": "Rasterization resolution in DPI for `png`, `tiff`, `jpg`, `pptx`, or `docx` (18..=2400, default: 144)." },
+                    "sheet_id": { "type": "string", "description": "Target sheet ID (obtain via `doc_inspect`; defaults to active/first matching sheet, or whole project for `.pzfx`/`.prism` and `all_graphs`)." },
+                    "output_path": { "type": "string", "description": "Destination file path confined to `--workdir` (atomically overwrites any existing file; omit to return payload inline)." },
+                    "path": { "type": "string", "description": "Alias for `output_path` (confined to `--workdir`; atomically overwrites any existing file)." },
+                    "experimental": { "type": "boolean", "description": "Deprecated no-op flag retained for backwards compatibility (default: false; not required for `.prism` export)." },
+                    "width_px": { "type": "integer", "minimum": 1, "maximum": 8192, "description": "Raster width in pixels for `png`, `tiff`, or `jpg` (1..=8192; auto-sized from canvas and DPI when omitted)." },
+                    "height_px": { "type": "integer", "minimum": 1, "maximum": 8192, "description": "Raster height in pixels for `png`, `tiff`, or `jpg` (1..=8192; auto-sized from canvas and DPI when omitted)." },
+                    "dpi": { "type": "integer", "minimum": 18, "maximum": 2400, "description": "Rasterization DPI for `png`, `tiff`, `jpg`, `pptx`, or `docx` (18..=2400, default: 144)." },
                     "tiff_compression": { "type": "string", "enum": ["none", "deflate", "lzw"], "description": "Compression codec for `tiff` exports (default: 'lzw')." },
                     "transparent_bg": { "type": "boolean", "description": "Use a transparent canvas background for `svg`, `png`, or `tiff` exports (default: false)." },
                     "grayscale": { "type": "boolean", "description": "Convert raster output (`png`, `tiff`, `jpg`) to grayscale (default: false)." },
@@ -392,7 +394,7 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                     "pdf_color_space": { "type": "string", "enum": ["srgb", "cmyk", "grayscale"], "description": "Color space for `pdf` exports (default: 'srgb')." },
                     "pdf_version": { "type": "string", "enum": ["1.4", "1.7"], "description": "PDF specification version for `pdf` exports (default: '1.7')." },
                     "pdf_outline_text": { "type": "boolean", "description": "Convert PDF text spans into vector glyph outline paths (default: false)." },
-                    "ttf_font": { "type": "string", "description": "Optional path to a TrueType (`.ttf`) font file for PDF font embedding." },
+                    "ttf_font": { "type": "string", "description": "Path to a TrueType (`.ttf`) font file for PDF font embedding (confined to `--workdir` when sandboxed)." },
                     "all_graphs": { "type": "boolean", "description": "Export every graph sheet as a multi-page `pdf` (default: false)." },
                     "svg_precision": { "type": "integer", "minimum": 1, "maximum": 8, "description": "Decimal coordinate precision for `svg` output (1..=8, default: 2)." },
                     "svg_outline_text": { "type": "boolean", "description": "Convert SVG text spans into vector glyph outline paths (default: false)." },
@@ -403,9 +405,9 @@ fn build_core_tools() -> Vec<ToolDefinition> {
                     },
                     "tab_id": {
                         "type": "string",
-                        "description": "Specific ResultSheet tab ID to export via CSV/TSV (defaults `tidy` to false when supplied)."
+                        "description": "Specific ResultSheet tab ID to export via CSV/TSV (obtain via `doc_inspect(sheet_id=..., include_cells=true)`; defaults `tidy` to false when supplied)."
                     },
-                    "csv_delimiter": { "type": "string", "description": "Optional single-character delimiter override for `csv`/`tsv` exports (default: ',' for csv, '\\t' for tsv)." }
+                    "csv_delimiter": { "type": "string", "description": "Single-character delimiter override for `csv`/`tsv` exports (default: ',' for csv, '\\t' for tsv)." }
                 },
                 "additionalProperties": false
             }),
@@ -434,7 +436,7 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             name: String::from("list_toolsets"),
             title: Some(String::from("List Progressive Toolsets")),
             description: String::from(concat!(
-                "Inspect available `CommandGroup` toolsets, their enabled status, and per-command MCP tools before calling `enable_toolset`. Pass `include_tools: false` for a compact group inventory; prefer `command_list` to search individual command IDs or fetch parameter schemas. Docs: https://curvebook.org/manual/v",
+                "Read-only inventory of `CommandGroup` toolsets, their enabled status, and per-command MCP tools before calling `enable_toolset`; never mutates session state. Pass `include_tools: false` for a compact group list; prefer `command_list` to search commands by keyword or fetch parameter JSON Schemas. Returns `{ toolsets, gui_toolset, enabled_groups, total_engine_commands }`. Docs: https://curvebook.org/manual/v",
                 env!("CARGO_PKG_VERSION_MAJOR"),
                 ".",
                 env!("CARGO_PKG_VERSION_MINOR"),
@@ -443,9 +445,9 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "group": { "type": "string", "enum": group_enum_json(), "description": "Optional single CommandGroup filter (omit to list all groups)." },
-                    "include_tools": { "type": "boolean", "description": "Include per-command tool entries inside each group (default: true)." },
-                    "detail": { "type": "string", "enum": ["compact", "full"], "description": "'compact' (default) omits redundant annotations/labels; 'full' includes full labels, descriptions, and annotations." }
+                    "group": { "type": "string", "enum": group_enum_json(), "description": "Filter to one engine `CommandGroup` (omits `gui_toolset.tools` when set; omit to list all groups)." },
+                    "include_tools": { "type": "boolean", "description": "Include per-command tool entries inside each group (default: true; set false for compact group names/counts)." },
+                    "detail": { "type": "string", "enum": ["compact", "full"], "description": "'compact' (default) returns names, IDs, and summaries; 'full' adds labels and behavioral annotations." }
                 },
                 "additionalProperties": false
             }),
@@ -466,7 +468,7 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             name: String::from("enable_toolset"),
             title: Some(String::from("Enable or Disable Toolsets")),
             description: String::from(concat!(
-                "Enable or disable progressive per-command MCP toolsets (use after `list_toolsets` when you want typed first-class tools in `tools/list`; prefer `command_run` for one-off calls). Supply `group`, `groups`, or both (the sets are unioned); `'all'` targets every engine `CommandGroup` and `'gui'` toggles the 7 interactive desktop GUI tools. Emits `notifications/tools/list_changed` whenever the active set changes. Docs: https://curvebook.org/manual/v",
+                "Idempotently enable or disable progressive per-command MCP toolsets exposed in `tools/list` (call after `list_toolsets` when you want typed first-class tools; prefer `command_run` for one-off calls). Requires `group`, non-empty `groups`, or both (unioned): `'all'` targets every engine `CommandGroup` and `'gui'` toggles the 7 desktop GUI tools. Mutates only session tool exposure (never the project), emits `notifications/tools/list_changed` only when the active set changes, and returns `{ changed, enabled, requested_groups, enabled_groups }`. Docs: https://curvebook.org/manual/v",
                 env!("CARGO_PKG_VERSION_MAJOR"),
                 ".",
                 env!("CARGO_PKG_VERSION_MINOR"),
@@ -475,9 +477,9 @@ fn build_core_tools() -> Vec<ToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "group": { "type": "string", "enum": group_enum, "description": "Single CommandGroup, 'gui', or 'all' to toggle (may be combined with `groups`, which are unioned)." },
-                    "groups": { "type": "array", "items": { "type": "string", "enum": groups_item_enum }, "description": "Multiple CommandGroups (or 'gui') to toggle (unioned with `group` if both are supplied)." },
-                    "enabled": { "type": "boolean", "description": "Enable (true, default) or disable (false) the requested toolset(s)." }
+                    "group": { "type": "string", "enum": group_enum, "description": "Single `CommandGroup` (from `list_toolsets`), `'gui'`, or `'all'` to toggle; unioned with `groups` if both are set (at least one of `group` or `groups` is required)." },
+                    "groups": { "type": "array", "items": { "type": "string", "enum": groups_item_enum }, "description": "Multiple `CommandGroup` names (or `'gui'`) to toggle; unioned with `group` if both are set (at least one of `group` or `groups` is required)." },
+                    "enabled": { "type": "boolean", "description": "Enable (`true`, default) or disable (`false`) the requested toolset(s)." }
                 },
                 "additionalProperties": false
             }),

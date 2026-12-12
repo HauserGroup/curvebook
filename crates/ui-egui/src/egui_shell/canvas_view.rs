@@ -76,6 +76,8 @@ pub struct CanvasViewEguiState {
     pub graph_context_menu: Option<(SheetId, Option<usize>, Pos2, [f64; 2])>,
     /// Active move / corner-resize / rotation / endpoint gesture on a graph or layout embedded object.
     pub image_gesture: Option<ImageTransformGestureState>,
+    /// Active drag gesture for a placed direct line-end series label (`F5.8`).
+    pub direct_label_drag: Option<state::DirectLabelDragState>,
     /// Active inline text editor for a double-clicked `GraphAnnotation::TextBox`.
     pub editing_textbox: Option<InlineTextBoxEditState>,
     /// Active rich inline text session for a double-clicked graph title, axis title, or text box.
@@ -127,6 +129,7 @@ impl Default for CanvasViewEguiState {
             selected_graph_annotation: None,
             graph_context_menu: None,
             image_gesture: None,
+            direct_label_drag: None,
             editing_textbox: None,
             inline_text_session: None,
             inline_symbol_popover_open: false,
@@ -461,7 +464,14 @@ pub fn render_canvas_view_for_sheet(
         composite_async_scene_texture(
             ui,
             app,
-            CompositeSceneSpec { scene: sc, sheet_id: target_id, paper_rect: snapped_paper, slot_tag, painter: &clipped_painter },
+            CompositeSceneSpec {
+                scene: sc,
+                sheet_id: target_id,
+                paper_rect: snapped_paper,
+                viewport_rect: mat_rect,
+                slot_tag,
+                painter: &clipped_painter,
+            },
             state,
         );
     }

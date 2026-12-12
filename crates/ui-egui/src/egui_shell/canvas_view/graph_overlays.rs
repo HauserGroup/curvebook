@@ -257,9 +257,12 @@ pub(super) fn render_graph_hud_overlays(
 fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled: bool, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
     let GraphOverlayCtx { gs, doc, mat_rect, tokens, .. } = *ov;
     let brackets_lbl = crate::i18n::tr(tokens.locale, "inspector.annotations.pw.brackets");
+    let has_custom_brackets = gs.spec.comparisons.iter().any(|b| matches!(b.label_mode, curvebook_doc::BracketLabelMode::Custom(_)));
     let mode_lbl = match (gs.spec.comparisons.is_empty(), gs.spec.compact_letter_display.is_some()) {
+        (false, true) if has_custom_brackets => format!("{brackets_lbl} ({}, Typed text (custom)) + Letters", gs.spec.comparisons.len()),
         (false, true) => format!("{brackets_lbl} ({}) + Letters", gs.spec.comparisons.len()),
         (true, true) => String::from("Letters Active"),
+        (false, false) if has_custom_brackets => format!("{brackets_lbl} ({}, Typed text (custom))", gs.spec.comparisons.len()),
         (false, false) => format!("{brackets_lbl} ({})", gs.spec.comparisons.len()),
         (true, false) => String::from("Pairwise / Letters"),
     };
