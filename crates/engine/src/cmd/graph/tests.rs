@@ -20,7 +20,7 @@ fn session_with_xy() -> Session {
 
 #[test]
 fn registry_contains_all_graph_commands() {
-    assert_eq!(specs().len(), 21);
+    assert_eq!(specs().len(), 23);
     for spec in specs() {
         assert_eq!(spec.group, CommandGroup::Graph);
         assert!(!spec.summary.is_empty());

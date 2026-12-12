@@ -595,6 +595,7 @@ pub fn strip_project_data_for_template(doc: &ProjectDocument) -> Result<ProjectD
         }
     }
     let _ = out.clear_dangling_selection_ids();
+    out.prune_dangling_axis_link_members();
 
     let mut referenced_assets: HashSet<String> = HashSet::new();
     for graph in &out.graph_sheets {

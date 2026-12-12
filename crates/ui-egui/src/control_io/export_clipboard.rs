@@ -545,6 +545,8 @@ fn map_scene_geometry(
         primitives,
         warnings: scene.warnings.clone(),
         plotted_points,
+        resolved_x_domain: scene.resolved_x_domain,
+        resolved_y_domain: scene.resolved_y_domain,
         custom_bracket_labels: scene.custom_bracket_labels.clone(),
         direct_labels: scene
             .direct_labels

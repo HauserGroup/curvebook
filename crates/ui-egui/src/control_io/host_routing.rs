@@ -923,6 +923,8 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
         }
         "graph.dismissAdvisory" => json!({ "sheet_id": graph_str, "code": "advisory_overplotting" }),
         "graph.setDirectLabelOffset" => json!({ "sheet_id": graph_str, "series_index": 0, "offset_pt": [0.0, 0.0] }),
+        "graph.linkAxes" => json!({ "axis": "y", "sheet_ids": [graph_str] }),
+        "graph.unlinkAxes" => json!({ "sheet_id": graph_str, "axis": "y" }),
         "graph.addAnnotation" => json!({ "sheet_id": graph_str, "text": "Annotation", "x_pt": 72.0, "y_pt": 72.0 }),
         "graph.applyStyleFrom" => json!({
             "target_sheet_id": graph_str,
@@ -1558,6 +1560,14 @@ fn resolve_analysis_export_graph_layout_info_route(doc: &ProjectDocument, base_c
         "graph.setDirectLabelOffset" => {
             let id = resolve_graph_sheet_id(doc).ok_or_else(|| String::from("no graph sheet available for `graph.setDirectLabelOffset`"))?;
             HostCommandRoute::engine("graph.setDirectLabelOffset", json!({ "sheet_id": id.as_str(), "series_index": 0, "offset_pt": [0.0, 0.0] }))
+        }
+        "graph.linkAxes" => {
+            let id = resolve_graph_sheet_id(doc).ok_or_else(|| String::from("no graph sheet available for `graph.linkAxes`"))?;
+            HostCommandRoute::engine("graph.linkAxes", json!({ "axis": "y", "sheet_ids": [id.as_str()] }))
+        }
+        "graph.unlinkAxes" => {
+            let id = resolve_graph_sheet_id(doc).ok_or_else(|| String::from("no graph sheet available for `graph.unlinkAxes`"))?;
+            HostCommandRoute::engine("graph.unlinkAxes", json!({ "sheet_id": id.as_str(), "axis": "y" }))
         }
         "edit.pasteResultTable" => {
             let src = resolve_result_sheet_id(doc).ok_or_else(|| String::from("no result sheet available for `edit.pasteResultTable`"))?;

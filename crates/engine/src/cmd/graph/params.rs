@@ -201,8 +201,52 @@ pub struct GraphSetAxesParams {
     #[schemars(length(min = 1))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub axis: Option<String>,
+    /// When `true`, propagate scale transform or axis-break changes to all members of any active
+    /// `AxisLinkGroup` on the edited axis (`F5.3`). When `false`/omitted, changing transform or
+    /// breaks on a linked axis fails with a typed error until unlinked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub propagate_to_link_group: Option<bool>,
     #[serde(flatten)]
     pub axis_fields: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphLinkAxesParams {
+    /// Continuous axis slot to link (`x` or `y`). Required when creating a new group; validated when joining `group_id`.
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<String>,
+    /// Graph sheet IDs to include in the axis link group.
+    #[schemars(length(min = 1))]
+    pub sheet_ids: Vec<String>,
+    /// Optional explicit link group identifier (joins an existing group if already present, or creates a new one).
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    /// Optional human-readable name for a newly created (or renamed) axis link group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Optional explicit `[min, max]` manual limits applied to the group and all members.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_limits: Option<[f64; 2]>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphUnlinkAxesParams {
+    /// Graph sheet ID to remove from its axis link group(s). If omitted, dissolves `group_id`.
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_id: Option<String>,
+    /// Optional axis slot (`x` or `y`) when unlinking a graph; omits to unlink both slots.
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<String>,
+    /// Optional specific axis link group ID to leave or dissolve.
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
