@@ -265,9 +265,9 @@ fn extreme_scale_trimmed_mean_anova_and_subnormal_guards() {
 
 #[test]
 fn two_group_bootstrap_and_shift_function_respect_cancellation() {
-    use std::sync::atomic::AtomicBool;
     use curvebook_stats::CancellableStatsError;
     use curvebook_stats::two_group::run_two_group_analysis_cancellable;
+    use std::sync::atomic::AtomicBool;
 
     let a = [12.1, 13.4, 14.0, 15.2, 16.5, 18.1, 20.4, 23.0, 28.5, 35.0];
     let b = [10.0, 10.5, 11.2, 11.8, 12.4, 13.1, 14.0, 15.2, 16.8, 19.0];

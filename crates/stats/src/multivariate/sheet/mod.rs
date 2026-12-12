@@ -188,9 +188,27 @@ fn run_multivariate_analysis_inner(
         }
         MultivariateSpec::Pca { standardize, parallel_analysis_seed, pcr_outcome_column, retention_rule, emit_extra_matrices } => {
             if let Some(outcome_col) = *pcr_outcome_column {
-                return run_pcr_branch(sheet, spec, *standardize, *parallel_analysis_seed, outcome_col, *retention_rule, *emit_extra_matrices, cancelled);
+                return run_pcr_branch(
+                    sheet,
+                    spec,
+                    *standardize,
+                    *parallel_analysis_seed,
+                    outcome_col,
+                    *retention_rule,
+                    *emit_extra_matrices,
+                    cancelled,
+                );
             }
-            run_unsupervised_pca_branch(&mut out, sheet, spec, *standardize, *parallel_analysis_seed, *retention_rule, *emit_extra_matrices, cancelled)?;
+            run_unsupervised_pca_branch(
+                &mut out,
+                sheet,
+                spec,
+                *standardize,
+                *parallel_analysis_seed,
+                *retention_rule,
+                *emit_extra_matrices,
+                cancelled,
+            )?;
         }
         MultivariateSpec::Clustering {
             k_means_k,

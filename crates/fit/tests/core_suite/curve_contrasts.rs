@@ -328,8 +328,8 @@ fn result_sheet_leads_curve_comparison_with_parameter_difference_and_ci() {
 
 #[test]
 fn curve_contrasts_cancellation_and_all_pairs_cap() {
-    use std::sync::atomic::AtomicBool;
     use curvebook_fit::{DataPoint, DatasetSeries, SolverConfig, compute_curve_parameter_contrasts_cancellable, get_builtin_model};
+    use std::sync::atomic::AtomicBool;
 
     let model = get_builtin_model("exponential_growth").expect("exponential_growth");
     let ds = |idx: usize, scale: f64| DatasetSeries {

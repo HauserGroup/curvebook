@@ -588,7 +588,18 @@ fn run_two_group_analysis_inner(
         if tg.method != TwoGroupMethod::ShiftFunction
             && let Some(boot_spec) = tg.bootstrap_ci
         {
-            append_selected_two_group_bootstrap_tab(&mut res, pair, &lvl_a.values, &lvl_b.values, false, is_lognormal, tg, boot_spec, conf, cancelled)?;
+            append_selected_two_group_bootstrap_tab(
+                &mut res,
+                pair,
+                &lvl_a.values,
+                &lvl_b.values,
+                false,
+                is_lognormal,
+                tg,
+                boot_spec,
+                conf,
+                cancelled,
+            )?;
         }
         return Ok(res);
     }

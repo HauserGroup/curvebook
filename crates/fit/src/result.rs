@@ -43,8 +43,7 @@ use crate::linear::{
 use crate::solver::{
     ContrastCiMethod, CurveParameterContrastReport, FittedDatasetResult, FittedParameterSummary, HorizontalLineComparisonReport, InterpolatedUnknown,
     ModelComparisonOutcome, NonlinearFitResult, SolverConfig, compare_models_question_cancellable, compare_vs_horizontal_line,
-    compute_curve_parameter_contrasts_cancellable,
-    evaluate_fit_flags, fit_nonlinear, fit_nonlinear_cancellable, ordered_nested_roles,
+    compute_curve_parameter_contrasts_cancellable, evaluate_fit_flags, fit_nonlinear, fit_nonlinear_cancellable, ordered_nested_roles,
 };
 use crate::types::{
     DataPoint, DatasetSeries, ExtractedFitData, HookContext, collapse_datasets_to_row_means, enforce_summary_mode_matrix, extract_fit_data,
@@ -676,15 +675,8 @@ pub fn execute_nonlinear_analysis_cancellable(
             }
             _ => (config.clone(), None),
         };
-        match compute_curve_parameter_contrasts_cancellable(
-            model.as_ref(),
-            &datasets,
-            hooks,
-            &contrast_cfg,
-            &contrast_spec,
-            target_params,
-            cancelled,
-        ) {
+        match compute_curve_parameter_contrasts_cancellable(model.as_ref(), &datasets, hooks, &contrast_cfg, &contrast_spec, target_params, cancelled)
+        {
             Ok(report) => {
                 append_parameter_contrasts_tab(&mut result, &report, spec.p_value_format);
                 contrast_report = Some(report);
@@ -3969,11 +3961,8 @@ fn append_auc_scalars_and_tab(
         let overlay_unconverged = overlay.is_some_and(|ov| !ov.converged);
         let fitted_auc = overlay.filter(|ov| ov.converged).and_then(|ov| {
             if let Some((model, fit, custom_bounds)) = nl_auc
-                && let Some((ds_local_idx, ds_res)) = fit
-                    .datasets
-                    .iter()
-                    .enumerate()
-                    .find(|(_, fd)| fd.data_set_index == ds.data_set_index && fd.is_converged_or_ambiguous())
+                && let Some((ds_local_idx, ds_res)) =
+                    fit.datasets.iter().enumerate().find(|(_, fd)| fd.data_set_index == ds.data_set_index && fd.is_converged_or_ambiguous())
             {
                 if let Some((mu_x, s_x, ref c_theta)) = ds_res.centered_poly_eval {
                     return compute_centered_poly_auc(mu_x, s_x, c_theta, x_min, x_max);

@@ -873,10 +873,10 @@ fn spearman_asymmetric_ties_roc_zero_se_and_clustering_scale_invariance() {
 
 #[test]
 fn cancellation_for_clustering_mice_pca_and_fisher_rxc() {
-    use std::sync::atomic::AtomicBool;
     use curvebook_stats::CancellableStatsError;
     use curvebook_stats::categorical::fisher_exact_rxc_cancellable;
     use curvebook_stats::multivariate::{MultipleImputationConfig, mice_predictive_mean_matching_cancellable, pca_analysis_cancellable};
+    use std::sync::atomic::AtomicBool;
 
     let cancel = AtomicBool::new(true);
     let counts = vec![vec![5_u64, 3, 2], vec![2, 6, 4], vec![1, 2, 7]];
@@ -887,6 +887,13 @@ fn cancellation_for_clustering_mice_pca_and_fisher_rxc() {
     assert!(matches!(pca_analysis_cancellable(&mat, &labels, true, Some(7), Some(&cancel)), Err(CancellableStatsError::Cancelled)));
 
     let cols = vec![vec![Some(1.0), Some(2.0), None, Some(4.0)], vec![Some(2.0), None, Some(6.0), Some(8.0)]];
-    let cfg = MultipleImputationConfig { imputations_m: 3, max_iters: 2, seed: 7, response_col: None, predictor_cols: Vec::new(), confidence: ConfidenceLevel::DEFAULT_95 };
+    let cfg = MultipleImputationConfig {
+        imputations_m: 3,
+        max_iters: 2,
+        seed: 7,
+        response_col: None,
+        predictor_cols: Vec::new(),
+        confidence: ConfidenceLevel::DEFAULT_95,
+    };
     assert!(matches!(mice_predictive_mean_matching_cancellable(&labels, &cols, &cfg, Some(&cancel)), Err(CancellableStatsError::Cancelled)));
 }

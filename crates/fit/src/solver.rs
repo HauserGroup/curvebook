@@ -76,13 +76,11 @@ mod results;
 pub use comparison::{
     HorizontalLineClassification, HorizontalLineComparisonReport, HorizontalLineDatasetDiagnostic, HorizontalLineModel,
     ModelComparisonQuestionResult, SynchronizedComparisonRequest, compare_models, compare_models_checked, compare_models_question,
-    compare_models_question_cancellable,
-    compare_models_synchronized, compare_vs_horizontal_line, ordered_nested_roles,
+    compare_models_question_cancellable, compare_models_synchronized, compare_vs_horizontal_line, ordered_nested_roles,
 };
 pub use contrasts::{
     ContrastCiMethod, CurveParameterContrastReport, ParameterContrastEntry, adjust_contrast_p_values, compute_curve_parameter_contrasts,
-    compute_curve_parameter_contrasts_cancellable,
-    is_log10_potency_parameter,
+    compute_curve_parameter_contrasts_cancellable, is_log10_potency_parameter,
 };
 pub use fit::{fit_nonlinear, fit_nonlinear_cancellable};
 pub use identifiability::{

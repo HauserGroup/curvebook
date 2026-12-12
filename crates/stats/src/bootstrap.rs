@@ -191,11 +191,8 @@ fn slice_min_max(xs: &[f64]) -> Option<(f64, f64)> {
 
 fn accumulate_centered_jackknife_moments(xs: &[f64], anchor: f64, span: f64, scale_factor: f64) -> Result<(f64, f64), StatsError> {
     let inv_span = 1.0 / span;
-    let centered: Vec<f64> = if inv_span.is_finite() {
-        xs.iter().map(|&v| (v - anchor) * inv_span).collect()
-    } else {
-        xs.iter().map(|&v| (v - anchor) / span).collect()
-    };
+    let centered: Vec<f64> =
+        if inv_span.is_finite() { xs.iter().map(|&v| (v - anchor) * inv_span).collect() } else { xs.iter().map(|&v| (v - anchor) / span).collect() };
     let mean = SummaryMoments::from_slice(&centered)?.mean;
     let mut sum_sq = NeumaierSum::new();
     let mut sum_cu = NeumaierSum::new();
@@ -598,11 +595,7 @@ where
     let min_valid = min_valid_bootstrap_replicates(b);
     if replicates.len() < min_valid {
         return Err(last_err
-            .unwrap_or(StatsError::InsufficientSampleSize {
-                context: "valid bootstrap replicates",
-                required: min_valid,
-                actual: replicates.len(),
-            })
+            .unwrap_or(StatsError::InsufficientSampleSize { context: "valid bootstrap replicates", required: min_valid, actual: replicates.len() })
             .into());
     }
 
@@ -704,11 +697,7 @@ where
     let min_valid = min_valid_bootstrap_replicates(b);
     if replicates.len() < min_valid {
         return Err(last_err
-            .unwrap_or(StatsError::InsufficientSampleSize {
-                context: "valid bootstrap replicates",
-                required: min_valid,
-                actual: replicates.len(),
-            })
+            .unwrap_or(StatsError::InsufficientSampleSize { context: "valid bootstrap replicates", required: min_valid, actual: replicates.len() })
             .into());
     }
 

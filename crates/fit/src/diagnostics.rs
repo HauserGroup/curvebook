@@ -846,7 +846,8 @@ where
         let se_k = cov_diag.standard_errors.get(k).copied().unwrap_or(f64::NAN);
         let base_step = if se_k.is_finite() && se_k > 0.0 { step_crit * se_k } else { 0.1 * theta_hat[k].abs().max(1e-12) };
         let (lb, ub) = bounds.get(k).copied().unwrap_or((None, None));
-        let lo_ctx = ProfileRayCtx { k, dir: -1.0, theta_hat, ss_min, ss_crit, base_step, box_limit: lb, cov: &cov_diag.covariance_matrix, cancelled };
+        let lo_ctx =
+            ProfileRayCtx { k, dir: -1.0, theta_hat, ss_min, ss_crit, base_step, box_limit: lb, cov: &cov_diag.covariance_matrix, cancelled };
         let hi_ctx = ProfileRayCtx { k, dir: 1.0, theta_hat, ss_min, ss_crit, base_step, box_limit: ub, cov: &cov_diag.covariance_matrix, cancelled };
         let lo = trace_profile_endpoint(&lo_ctx, &mut profile_solve);
         let hi = trace_profile_endpoint(&hi_ctx, &mut profile_solve);

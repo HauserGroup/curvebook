@@ -17,9 +17,9 @@ use crate::diagnostics::{compare_models_aicc, compare_models_f_test, compare_mod
 use crate::error::{FitError, FitStatus};
 use crate::library::{NestingRelation, ParametricModel, builtin_nesting_relation, get_builtin_model};
 use crate::solver::fit::{fit_nonlinear, fit_nonlinear_cancellable};
-use crate::solver::layout::check_fit_abort;
 use crate::solver::identifiability::is_fit_well_defined;
 use crate::solver::inference::{compare_poisson_aicc, information_criteria_from_poisson_ll};
+use crate::solver::layout::check_fit_abort;
 use crate::solver::results::{InferenceAvailability, ModelComparisonOutcome, ModelComparisonResult, NonlinearFitResult, SolverConfig};
 use crate::types::{
     DataPoint, DatasetSeries, EquationCategory, HookContext, collapse_datasets_to_row_means, collapse_datasets_to_row_means_preserving_n,
