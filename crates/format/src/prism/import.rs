@@ -7,11 +7,10 @@ use std::collections::{BTreeMap, HashSet};
 use serde_json::Value;
 
 use curvebook_doc::{
-    Cell, CellValue, ColumnDesignHint, ColumnTable, ConstantValue, ContingencyTable, DataSetColumn, DataSheet, FloatingNote, GroupedTable,
-    InfoConstant, InfoSheet, LinkSource, MAX_DATA_SETS, MAX_FLOATING_NOTES_PER_SHEET, MAX_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSET_BYTES,
-    MAX_PROJECT_IMAGE_ASSETS, MAX_ROWS, MAX_SHEET_CELLS, MAX_SUBCOLUMNS, MultipleVariablesTable, NestedGroupColumn, NestedTable, PartsOfWholeTable,
-    ProjectDocument, RectPt, SequenceProgression, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, ValidationMode, VariableColumn,
-    VariableRole, XColumnMode, XyTable, is_valid_asset_id, remap_document_sheet_references,
+    Cell, CellValue, ConstantValue, DataSheet, FloatingNote, InfoConstant, InfoSheet, LinkSource, MAX_DATA_SETS, MAX_FLOATING_NOTES_PER_SHEET,
+    MAX_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_ROWS, MAX_SHEET_CELLS, MAX_SUBCOLUMNS, ProjectDocument,
+    RectPt, SequenceProgression, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, ValidationMode, VariableRole, XColumnMode,
+    default_column_label, is_valid_asset_id, remap_document_sheet_references,
 };
 
 use crate::archive::{
@@ -22,6 +21,10 @@ use crate::archive::{
 use crate::csv::{CsvOptions, import_csv_to_datasheet_with_budget, parse_cell_token, parse_delimited_records};
 use crate::error::{BoundedImportWarnings, FormatError, ImportReport, ImportWarning, ImportWarningKind};
 use crate::image_asset::validate_image_asset_parts;
+use crate::import_common::{
+    NormalizedDatasetColumn, NormalizedInfoSheetInput, NormalizedTableInput, build_info_sheet, build_table_archetype_from_normalized,
+    link_info_to_data_sheet,
+};
 use crate::prism::analyses::{AnalysisImportContext, ExternalDataSetPositions, import_external_analyses};
 use crate::prism::graphs::{GraphImportContext, import_external_graphs};
 use crate::prism::layouts::import_external_layouts;
@@ -983,97 +986,64 @@ fn build_external_archetype(inp: &ExternalBuildInput<'_>, warnings: &mut Vec<Imp
     }
     let hide_rt = inp.sheet_meta.flags.iter().any(|f| f.eq_ignore_ascii_case("HIDE_ROW_TITLES"));
     let row_titles_expanded = any_row_title && !hide_rt;
-
     let ds_count = inp.y_sets.len().max(1);
 
-    match inp.plan.kind {
-        TableKind::Xy => {
-            let mut xy = XyTable::new_with_x_mode(x_mode.clone(), inp.plan.subcolumn_mode, ds_count, row_count)?;
-            if let Some(x_title) = inp.x_set.and_then(|s| s.title_markup.as_deref()) {
-                xy.x_title = clamp_title(x_title, inp.sheet_uid, warnings);
-            }
-            xy.x_display_decimals = inp.x_set.and_then(|s| s.replicates.first()).and_then(|r| r.decimals_length);
-            xy.row_titles = row_titles;
-            xy.row_titles_expanded = row_titles_expanded;
-            populate_xy_x_cells(&mut xy, inp, rt_cols, x_csv_cols, warnings);
-            populate_dataset_columns(&mut xy.data_sets, inp, y_start, warnings);
-            Ok(TableArchetype::Xy(xy))
+    let x_title = match inp.plan.kind {
+        TableKind::Xy | TableKind::Survival => inp.x_set.and_then(|s| s.title_markup.as_deref()).map(|t| clamp_title(t, inp.sheet_uid, warnings)),
+        _ => None,
+    };
+    let x_display_decimals =
+        if inp.plan.kind == TableKind::Xy { inp.x_set.and_then(|s| s.replicates.first()).and_then(|r| r.decimals_length) } else { None };
+    let row_factor_title = match inp.plan.kind {
+        TableKind::Grouped | TableKind::Contingency => {
+            inp.row_titles_set.and_then(|s| s.title_markup.as_deref()).map(|t| clamp_title(t, inp.sheet_uid, warnings))
         }
-        TableKind::Column => {
-            let design_hint =
-                if inp.plan.subcolumn_mode.is_pre_summarized() { ColumnDesignHint::PrecomputedError } else { ColumnDesignHint::UnpairedReplicates };
-            let mut col = ColumnTable::new_with_subcolumns(design_hint, inp.plan.subcolumn_mode, ds_count, row_count)?;
-            col.row_titles = row_titles;
-            col.row_titles_expanded = row_titles_expanded;
-            populate_dataset_columns(&mut col.data_sets, inp, y_start, warnings);
-            Ok(TableArchetype::Column(col))
-        }
-        TableKind::Grouped => {
-            let mut grp = GroupedTable::new(inp.plan.subcolumn_mode, ds_count, row_count)?;
-            if let Some(rt_title) = inp.row_titles_set.and_then(|s| s.title_markup.as_deref()) {
-                grp.row_factor_title = clamp_title(rt_title, inp.sheet_uid, warnings);
-            }
-            grp.row_titles = row_titles;
-            populate_dataset_columns(&mut grp.data_sets, inp, y_start, warnings);
-            Ok(TableArchetype::Grouped(grp))
-        }
-        TableKind::Contingency => {
-            let mut cont = ContingencyTable::new(ds_count, row_count)?;
-            if let Some(rt_title) = inp.row_titles_set.and_then(|s| s.title_markup.as_deref()) {
-                cont.row_factor_title = clamp_title(rt_title, inp.sheet_uid, warnings);
-            }
-            cont.row_titles = row_titles;
-            populate_dataset_columns(&mut cont.data_sets, inp, y_start, warnings);
-            Ok(TableArchetype::Contingency(cont))
-        }
-        TableKind::Survival => {
-            let mut surv = SurvivalTable::new(ds_count, row_count)?;
-            if let Some(x_title) = inp.x_set.and_then(|s| s.title_markup.as_deref()) {
-                surv.time_title = clamp_title(x_title, inp.sheet_uid, warnings);
-            }
-            surv.row_titles = row_titles;
-            surv.row_titles_expanded = row_titles_expanded;
-            populate_survival_times(&mut surv, inp, rt_cols, x_csv_cols, x_mode);
-            populate_dataset_columns(&mut surv.cohorts, inp, y_start, warnings);
-            apply_survival_censored_flags(&mut surv, inp.y_sets);
-            Ok(TableArchetype::Survival(surv))
-        }
-        TableKind::PartsOfWhole => {
-            let mut pow = PartsOfWholeTable::new(ds_count, row_count)?;
-            pow.slice_labels = row_titles;
-            populate_dataset_columns(&mut pow.data_sets, inp, y_start, warnings);
-            Ok(TableArchetype::PartsOfWhole(pow))
-        }
-        TableKind::MultipleVariables => {
-            let mut mv = MultipleVariablesTable::new(ds_count, row_count)?;
-            mv.row_titles = row_titles;
-            mv.row_titles_expanded = row_titles_expanded;
-            populate_mv_variables(&mut mv.variables, inp, y_start, warnings);
-            Ok(TableArchetype::MultipleVariables(mv))
-        }
-        TableKind::Nested => {
-            let units = inp.plan.subcolumn_mode.subcolumn_count().max(1);
-            let mut nested = NestedTable::new(ds_count, units, row_count)?;
-            nested.row_titles = row_titles;
-            nested.row_titles_expanded = row_titles_expanded;
-            populate_nested_groups(&mut nested.groups, inp, y_start, warnings);
-            Ok(TableArchetype::Nested(nested))
-        }
+        _ => None,
+    };
+    let x_subcolumns = match inp.plan.kind {
+        TableKind::Xy => extract_xy_x_subcolumns(inp, rt_cols, x_csv_cols, warnings),
+        TableKind::Survival => extract_survival_time_subcolumns(inp, row_count, rt_cols, x_csv_cols, x_mode),
+        _ => Vec::new(),
+    };
+    let datasets = match inp.plan.kind {
+        TableKind::MultipleVariables => extract_mv_normalized_datasets(ds_count, inp, y_start, warnings),
+        TableKind::Nested => extract_nested_normalized_datasets(ds_count, inp, y_start, warnings),
+        _ => extract_standard_normalized_datasets(ds_count, inp, y_start, warnings),
+    };
+
+    let mut arch = build_table_archetype_from_normalized(NormalizedTableInput {
+        kind: inp.plan.kind,
+        subcolumn_mode: inp.plan.subcolumn_mode,
+        row_count,
+        x_mode: x_mode.clone(),
+        x_title,
+        x_display_decimals,
+        x_subcolumn_titles: Vec::new(),
+        x_subcolumns,
+        row_titles,
+        row_titles_expanded,
+        row_factor_title,
+        datasets,
+    })?;
+    if let TableArchetype::Survival(ref mut surv) = arch {
+        apply_survival_censored_flags(surv, inp.y_sets);
     }
+    Ok(arch)
 }
 
-fn populate_xy_x_cells(xy: &mut XyTable, inp: &ExternalBuildInput<'_>, rt_cols: usize, x_csv_cols: usize, warnings: &mut Vec<ImportWarning>) {
+fn extract_xy_x_subcolumns(inp: &ExternalBuildInput<'_>, rt_cols: usize, x_csv_cols: usize, warnings: &mut Vec<ImportWarning>) -> Vec<Vec<Cell>> {
     if x_csv_cols == 0 {
-        return;
+        return Vec::new();
     }
-    let expected_x_subs = xy.x_mode.subcolumn_count();
-    let elapsed_unit = match &xy.x_mode {
+    let expected_x_subs = inp.x_mode.subcolumn_count();
+    let elapsed_unit = match &inp.x_mode {
         XColumnMode::DateOrElapsedTime { unit_label } => Some(unit_label.as_str()),
         _ => None,
     };
+    let mut subcolumns = vec![Vec::with_capacity(inp.records.len()); expected_x_subs];
     let mut dropped_date_se = false;
     for (r, rec) in inp.records.iter().enumerate() {
-        for s in 0..expected_x_subs {
+        for (s, subcol) in subcolumns.iter_mut().enumerate() {
             let raw = rec.get(rt_cols + s).map(String::as_str).unwrap_or("");
             let mut cell = parse_cell_token(raw, inp.csv_opts);
             if let Some(unit_label) = elapsed_unit
@@ -1085,9 +1055,7 @@ fn populate_xy_x_cells(xy: &mut XyTable, inp: &ExternalBuildInput<'_>, rt_cols: 
             if inp.x_set.and_then(|xs| xs.replicates.get(s)).is_some_and(|rep| rep.excluded_rows.contains(&r)) {
                 cell.excluded = true;
             }
-            if let Some(slot) = xy.x_cells.get_mut(r).and_then(|row| row.get_mut(s)) {
-                *slot = cell;
-            }
+            subcol.push(cell);
         }
         if x_csv_cols > expected_x_subs && rec.get(rt_cols + expected_x_subs).is_some_and(|tok| !tok.trim().is_empty()) {
             dropped_date_se = true;
@@ -1100,32 +1068,40 @@ fn populate_xy_x_cells(xy: &mut XyTable, inp: &ExternalBuildInput<'_>, rt_cols: 
             format!("secondary date_se error column on `{}` is not represented in DateOrElapsedTime mode", inp.sheet_uid),
         ));
     }
+    subcolumns
 }
 
 #[allow(clippy::cast_precision_loss)]
-fn populate_survival_times(surv: &mut SurvivalTable, inp: &ExternalBuildInput<'_>, rt_cols: usize, x_csv_cols: usize, x_mode: &XColumnMode) {
+fn extract_survival_time_subcolumns(
+    inp: &ExternalBuildInput<'_>,
+    row_count: usize,
+    rt_cols: usize,
+    x_csv_cols: usize,
+    x_mode: &XColumnMode,
+) -> Vec<Vec<Cell>> {
     if let XColumnMode::GeneratedSequence { start, step, .. } = x_mode {
-        for (r, slot) in surv.times.iter_mut().enumerate() {
+        let mut times = vec![Cell::empty(); row_count];
+        for (r, slot) in times.iter_mut().enumerate() {
             let val = start + (r as f64) * step;
             if val.is_finite() {
                 *slot = Cell::number(val);
             }
         }
-        return;
+        return vec![times];
     }
     if x_csv_cols == 0 {
-        return;
+        return Vec::new();
     }
+    let mut times = Vec::with_capacity(inp.records.len());
     for (r, rec) in inp.records.iter().enumerate() {
         let raw = rec.get(rt_cols).map(String::as_str).unwrap_or("");
         let mut cell = parse_cell_token(raw, inp.csv_opts);
         if inp.x_set.and_then(|xs| xs.replicates.first()).is_some_and(|rep| rep.excluded_rows.contains(&r)) {
             cell.excluded = true;
         }
-        if let Some(slot) = surv.times.get_mut(r) {
-            *slot = cell;
-        }
+        times.push(cell);
     }
+    vec![times]
 }
 
 fn apply_survival_censored_flags(surv: &mut SurvivalTable, y_sets: &[ExternalDataSetJson]) {
@@ -1150,22 +1126,27 @@ fn apply_survival_censored_flags(surv: &mut SurvivalTable, y_sets: &[ExternalDat
     }
 }
 
-fn populate_dataset_columns(columns: &mut [DataSetColumn], inp: &ExternalBuildInput<'_>, y_start: usize, warnings: &mut Vec<ImportWarning>) {
+fn extract_standard_normalized_datasets(
+    ds_count: usize,
+    inp: &ExternalBuildInput<'_>,
+    y_start: usize,
+    warnings: &mut Vec<ImportWarning>,
+) -> Vec<NormalizedDatasetColumn> {
     let target_subs = inp.plan.subcolumn_mode.subcolumn_count();
     let stride = inp.plan.csv_stride;
     let is_text_mode =
         inp.sheet_meta.table.data_format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("text") || f.eq_ignore_ascii_case("text_replicates"));
 
+    let mut out = Vec::with_capacity(ds_count);
     let mut csv_col_base = y_start;
-    for (col_idx, ds_col) in columns.iter_mut().enumerate() {
+    for col_idx in 0..ds_count {
         let ds_meta = inp.y_sets.get(col_idx);
-        if let Some(title) = ds_meta.and_then(|m| m.title_markup.as_deref()) {
-            ds_col.title = clamp_title(title, inp.sheet_uid, warnings);
-        }
-        ds_col.display_decimals = ds_meta.and_then(|m| m.replicates.first()).and_then(|r| r.decimals_length);
-        if let Some(raw_sub_titles) = inp.subcol_titles.and_then(|st| st.titles_for_column(col_idx, target_subs)) {
-            ds_col.subcolumn_titles = raw_sub_titles.into_iter().map(|t| clamp_title(&t, inp.sheet_uid, warnings)).collect();
-        }
+        let title = ds_meta.and_then(|m| m.title_markup.as_deref()).map(|t| clamp_title(t, inp.sheet_uid, warnings));
+        let display_decimals = ds_meta.and_then(|m| m.replicates.first()).and_then(|r| r.decimals_length);
+        let subcolumn_titles = inp
+            .subcol_titles
+            .and_then(|st| st.titles_for_column(col_idx, target_subs))
+            .map(|raw| raw.into_iter().map(|t| clamp_title(&t, inp.sheet_uid, warnings)).collect());
 
         let ds_reps = ds_meta.map_or(0, |m| m.replicates.len());
         let ds_width = if ds_reps > 0 { ds_reps } else { stride };
@@ -1176,102 +1157,139 @@ fn populate_dataset_columns(columns: &mut [DataSetColumn], inp: &ExternalBuildIn
         };
         let use_dup_2 = matches!(inp.plan.offset_mapping, OffsetSubcolMapping::PlusMinusPerDataset) && !use_swap_3;
 
+        let subcol_count = if use_swap_3 || use_dup_2 { 3 } else { ds_width.min(target_subs) };
+        let mut subcolumns = vec![Vec::with_capacity(inp.records.len()); subcol_count];
+
         for (r, rec) in inp.records.iter().enumerate() {
             if use_swap_3 {
                 // `.prism` `[0: Y, 1: +Err, 2: -Err]` -> CurveBook `[0: Mean, 1: -Err, 2: +Err]`
                 let c_mean = parse_dataset_cell(rec, csv_col_base, r, 0, ds_meta, false, inp.csv_opts);
                 let c_plus = parse_dataset_cell(rec, csv_col_base + 1, r, 1, ds_meta, false, inp.csv_opts);
                 let c_minus = parse_dataset_cell(rec, csv_col_base + 2, r, 2, ds_meta, false, inp.csv_opts);
-                if let Some(slot) = ds_col.cell_mut(r, 0) {
-                    *slot = c_mean;
+                if let Some(s0) = subcolumns.get_mut(0) {
+                    s0.push(c_mean);
                 }
-                if let Some(slot) = ds_col.cell_mut(r, 1) {
-                    *slot = c_minus;
+                if let Some(s1) = subcolumns.get_mut(1) {
+                    s1.push(c_minus);
                 }
-                if let Some(slot) = ds_col.cell_mut(r, 2) {
-                    *slot = c_plus;
+                if let Some(s2) = subcolumns.get_mut(2) {
+                    s2.push(c_plus);
                 }
             } else if use_dup_2 {
                 let c_mean = parse_dataset_cell(rec, csv_col_base, r, 0, ds_meta, false, inp.csv_opts);
                 let c_err = parse_dataset_cell(rec, csv_col_base + 1, r, 1, ds_meta, false, inp.csv_opts);
-                if let Some(slot) = ds_col.cell_mut(r, 0) {
-                    *slot = c_mean;
+                if let Some(s0) = subcolumns.get_mut(0) {
+                    s0.push(c_mean);
                 }
-                if let Some(slot) = ds_col.cell_mut(r, 1) {
-                    *slot = c_err.clone();
+                if let Some(s1) = subcolumns.get_mut(1) {
+                    s1.push(c_err.clone());
                 }
-                if let Some(slot) = ds_col.cell_mut(r, 2) {
-                    *slot = c_err;
+                if let Some(s2) = subcolumns.get_mut(2) {
+                    s2.push(c_err);
                 }
             } else {
-                for s in 0..ds_width.min(target_subs) {
+                for (s, subcol) in subcolumns.iter_mut().enumerate() {
                     let cell = parse_dataset_cell(rec, csv_col_base + s, r, s, ds_meta, is_text_mode, inp.csv_opts);
-                    if let Some(slot) = ds_col.cell_mut(r, s) {
-                        *slot = cell;
-                    }
+                    subcol.push(cell);
                 }
             }
         }
         csv_col_base = csv_col_base.saturating_add(ds_width);
+        out.push(NormalizedDatasetColumn {
+            title,
+            display_decimals,
+            subcolumn_titles,
+            subcolumns,
+            mv_role: None,
+            mv_role_locked: false,
+            nested_units: None,
+        });
     }
+    out
 }
 
-fn populate_mv_variables(variables: &mut [VariableColumn], inp: &ExternalBuildInput<'_>, y_start: usize, warnings: &mut Vec<ImportWarning>) {
+fn extract_mv_normalized_datasets(
+    ds_count: usize,
+    inp: &ExternalBuildInput<'_>,
+    y_start: usize,
+    warnings: &mut Vec<ImportWarning>,
+) -> Vec<NormalizedDatasetColumn> {
+    let mut out = Vec::with_capacity(ds_count);
     let mut csv_col_base = y_start;
-    for (col_idx, var) in variables.iter_mut().enumerate() {
+    for col_idx in 0..ds_count {
         let ds_meta = inp.y_sets.get(col_idx);
-        if let Some(title) = ds_meta.and_then(|m| m.title_markup.as_deref()) {
-            var.title = clamp_title(title, inp.sheet_uid, warnings);
-        }
-        var.display_decimals = ds_meta.and_then(|m| m.replicates.first()).and_then(|r| r.decimals_length);
+        let title = ds_meta.and_then(|m| m.title_markup.as_deref()).map(|t| clamp_title(t, inp.sheet_uid, warnings));
+        let display_decimals = ds_meta.and_then(|m| m.replicates.first()).and_then(|r| r.decimals_length);
         let current_type = ds_meta.and_then(|m| m.current_type.as_deref()).map(str::trim);
         let is_string_col = current_type.is_some_and(|ct| ct.eq_ignore_ascii_case("label"))
             || ds_meta.and_then(|m| m.replicates.first()).and_then(|r| r.value_type.as_deref()).is_some_and(|vt| vt.eq_ignore_ascii_case("string"));
+        let mut cells = Vec::with_capacity(inp.records.len());
         for (r, rec) in inp.records.iter().enumerate() {
-            let cell = parse_dataset_cell(rec, csv_col_base, r, 0, ds_meta, is_string_col, inp.csv_opts);
-            if let Some(slot) = var.cells.get_mut(r) {
-                *slot = cell;
-            }
+            cells.push(parse_dataset_cell(rec, csv_col_base, r, 0, ds_meta, is_string_col, inp.csv_opts));
         }
-        var.refresh_inferred_role();
-        if let Some(ct) = current_type {
+        let mv_role = current_type.and_then(|ct| {
             if ct.eq_ignore_ascii_case("categorical") {
-                var.role = VariableRole::Categorical;
+                Some(VariableRole::Categorical)
             } else if ct.eq_ignore_ascii_case("label") {
-                var.role = VariableRole::Label;
+                Some(VariableRole::Label)
+            } else {
+                None
             }
-        }
+        });
         let ds_width = ds_meta.map_or(1, |m| m.replicates.len().max(1));
         csv_col_base = csv_col_base.saturating_add(ds_width);
+        out.push(NormalizedDatasetColumn {
+            title,
+            display_decimals,
+            subcolumn_titles: None,
+            subcolumns: vec![cells],
+            mv_role,
+            mv_role_locked: false,
+            nested_units: None,
+        });
     }
+    out
 }
 
-fn populate_nested_groups(groups: &mut [NestedGroupColumn], inp: &ExternalBuildInput<'_>, y_start: usize, warnings: &mut Vec<ImportWarning>) {
+fn extract_nested_normalized_datasets(
+    ds_count: usize,
+    inp: &ExternalBuildInput<'_>,
+    y_start: usize,
+    warnings: &mut Vec<ImportWarning>,
+) -> Vec<NormalizedDatasetColumn> {
     let units = inp.plan.subcolumn_mode.subcolumn_count().max(1);
+    let mut out = Vec::with_capacity(ds_count);
     let mut csv_col_base = y_start;
-    for (col_idx, grp) in groups.iter_mut().enumerate() {
+    for col_idx in 0..ds_count {
         let ds_meta = inp.y_sets.get(col_idx);
-        if let Some(title) = ds_meta.and_then(|m| m.title_markup.as_deref()) {
-            grp.title = clamp_title(title, inp.sheet_uid, warnings);
-        }
-        if let Some(raw_sub_titles) = inp.subcol_titles.and_then(|st| st.titles_for_column(col_idx, units)) {
-            grp.subcolumn_titles = raw_sub_titles
-                .into_iter()
+        let title = ds_meta.and_then(|m| m.title_markup.as_deref()).map(|t| clamp_title(t, inp.sheet_uid, warnings));
+        let effective_title = title.clone().unwrap_or_else(|| default_column_label(col_idx));
+        let subcolumn_titles = inp.subcol_titles.and_then(|st| st.titles_for_column(col_idx, units)).map(|raw| {
+            raw.into_iter()
                 .enumerate()
-                .map(|(u, t)| if t.trim().is_empty() { format!("{}:{}", grp.title, u + 1) } else { clamp_title(&t, inp.sheet_uid, warnings) })
-                .collect();
-        }
+                .map(|(u, t)| if t.trim().is_empty() { format!("{effective_title}:{}", u + 1) } else { clamp_title(&t, inp.sheet_uid, warnings) })
+                .collect()
+        });
         let ds_width = ds_meta.map_or(units, |m| if m.replicates.is_empty() { units } else { m.replicates.len() });
+        let subcol_count = ds_width.min(units);
+        let mut subcolumns = vec![Vec::with_capacity(inp.records.len()); subcol_count];
         for (r, rec) in inp.records.iter().enumerate() {
-            for s in 0..ds_width.min(units) {
-                let cell = parse_dataset_cell(rec, csv_col_base + s, r, s, ds_meta, false, inp.csv_opts);
-                if let Some(slot) = grp.cells.get_mut(r).and_then(|row| row.get_mut(s)) {
-                    *slot = cell;
-                }
+            for (s, subcol) in subcolumns.iter_mut().enumerate() {
+                subcol.push(parse_dataset_cell(rec, csv_col_base + s, r, s, ds_meta, false, inp.csv_opts));
             }
         }
         csv_col_base = csv_col_base.saturating_add(ds_width);
+        out.push(NormalizedDatasetColumn {
+            title,
+            display_decimals: None,
+            subcolumn_titles,
+            subcolumns,
+            mv_role: None,
+            mv_role_locked: false,
+            nested_units: Some(units),
+        });
     }
+    out
 }
 
 fn parse_dataset_cell(
@@ -1357,9 +1375,8 @@ fn import_external_info_sheets(
         let sid = warnings.with_scratch(|buf| allocate_valid_unique_sheet_id(Some(info_uid), "info", idx + 1, used_ids, buf));
         let title = warnings.with_scratch(|buf| clamp_title(&raw_title, sid.as_str(), buf));
 
-        let mut sheet = InfoSheet::new_preseeded(sid.clone(), title)?;
-        sheet.constants.clear();
-        sheet.color_tag = attr.and_then(|a| a.highlight_color).or(info_meta.highlight_color);
+        let color_tag = attr.and_then(|a| a.highlight_color).or(info_meta.highlight_color);
+        let mut constants = Vec::with_capacity(info_meta.constants.len() + 1);
 
         let has_exp_date_const = info_meta.constants.iter().any(|(k, _)| k.eq_ignore_ascii_case("Experiment Date"));
         if !has_exp_date_const && let Some(raw_date) = info_meta.experiment_date {
@@ -1367,27 +1384,31 @@ fn import_external_info_sheets(
                 Some(iso) => ConstantValue::Date(iso),
                 None => ConstantValue::Text(raw_date),
             };
-            sheet.constants.push(InfoConstant::new("Experiment Date", cval, None)?);
+            constants.push((String::from("Experiment Date"), cval, None));
         }
 
         for (raw_name, raw_val) in info_meta.constants {
             let cname = warnings.with_scratch(|buf| clamp_title(&raw_name, sid.as_str(), buf));
             let cval = parse_info_string_value(&raw_val);
-            sheet.constants.push(InfoConstant::new(cname, cval, None)?);
+            constants.push((cname, cval, None));
         }
 
-        if let Some(notes) = info_meta.notes_text {
-            sheet.notes_markdown = notes;
-        }
+        let mut sheet = build_info_sheet(NormalizedInfoSheetInput {
+            id: sid,
+            title,
+            color_tag,
+            constants,
+            notes_markdown: info_meta.notes_text,
+            floating_notes: Vec::new(),
+        })?;
 
         if let Some(ref linked_uid) = info_meta.linked_data_sheet_id
             && let Some(mapped_ds_id) = data_uid_to_sheet_id.get(linked_uid)
         {
-            sheet.linked_data_sheets.push(mapped_ds_id.clone());
-            if let Some(ds) = doc.data_sheets.iter_mut().find(|d| d.id == *mapped_ds_id)
-                && ds.info_sheet_id.is_none()
-            {
-                ds.info_sheet_id = Some(sheet.id.clone());
+            if let Some(ds) = doc.data_sheets.iter_mut().find(|d| d.id == *mapped_ds_id) {
+                link_info_to_data_sheet(&mut sheet, ds, false);
+            } else {
+                sheet.linked_data_sheets.push(mapped_ds_id.clone());
             }
         }
 

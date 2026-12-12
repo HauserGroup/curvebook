@@ -37,6 +37,7 @@ mod workspace_prefs;
 pub use curvebook_chart::{ChartScene, PointPt, PreflightIssue, SourceCellId};
 use curvebook_doc::{ProjectDocument, SheetId, SheetSection, TableKind};
 use curvebook_engine::{CommandOutcome, EngineError, Session};
+pub use curvebook_format::VirtualWorkspaceFolder;
 pub use curvebook_palette::CanvasPreviewFilter;
 pub use curvebook_render::{RasterImage, RenderError, RenderTargetSpec};
 use curvebook_tools::{Cursor, GridCellCoord, GridVisibleWindow};
@@ -76,7 +77,7 @@ pub use inspect::{ImportWarningsSnapshot, ParityReport, ParityViolation, Screens
 pub use inspect::{inspect_ui_tree, inspect_ui_tree_for_metrics};
 pub use interaction::{
     CanvasDragTarget, InlineEditorState, InlineEditorTarget, InteractionControllerState, KeyModifiers, LayoutResizeHandle, PointerButton,
-    UiEventOutcome, UiInputEvent, ViewportMetrics, VirtualWorkspaceFolder, build_shortcut_candidates, dispatch_mouse_wheel, dispatch_ui_event,
+    UiEventOutcome, UiInputEvent, ViewportMetrics, build_shortcut_candidates, dispatch_mouse_wheel, dispatch_ui_event,
 };
 pub use menus::{
     ActionRank, CommandTooltip, CuratedMenuNode, CuratedMenuSection, DESKTOP_HOST_ROUTED_COMMANDS, HeadlessReach, MenuSectionTooltips,
@@ -1718,7 +1719,7 @@ impl UiApp {
     /// # Errors
     /// Returns [`UiError`] if serialization fails.
     pub fn save_to_virtual_workspace(&mut self, file_name: &str) -> Result<usize, UiError> {
-        self.virtual_workspace.save_project_archive(file_name, self.session.document())
+        self.virtual_workspace.save_project_archive(file_name, self.session.document()).map_err(UiError::VirtualWorkspace)
     }
 
     /// Load a `.curvebook` archive from [`Self::virtual_workspace`] into the active [`Session`] (`QOL-10`).
@@ -1726,7 +1727,7 @@ impl UiApp {
     /// # Errors
     /// Returns [`UiError`] if the entry is missing or fails validation.
     pub fn load_from_virtual_workspace(&mut self, file_name: &str) -> Result<(), UiError> {
-        let doc = self.virtual_workspace.open_project_archive(file_name)?;
+        let doc = self.virtual_workspace.open_project_archive(file_name).map_err(UiError::VirtualWorkspace)?;
         if let Some(tracker) = self.batch_undo_log.as_mut() {
             tracker.capture_fallback_baseline_before(&self.session, true);
         }

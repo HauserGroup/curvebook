@@ -66,9 +66,7 @@ pub fn scan(root: &Path, files: &[String]) -> Vec<CleanroomHit> {
         } else if is_corpus_path(path) {
             push_hit(&mut hits, path, 1, "committed corpus/ directory");
         } else if let Ok(bytes) = std::fs::read(root.join(path)) {
-            if let Ok(r) = crate::release_scan::scan_bytes_for(path, &bytes, 0, (false, true, false), false) {
-                hits.extend(r.cleanroom_hits);
-            }
+            scan_bytes_with_visitor(path, &bytes, false, &mut hits);
         } else {
             push_hit(&mut hits, path, 1, "unreadable file");
         }
@@ -78,7 +76,9 @@ pub fn scan(root: &Path, files: &[String]) -> Vec<CleanroomHit> {
 
 #[must_use]
 pub(crate) fn scan_compliance_bytes(display_path: &str, bytes: &[u8]) -> Vec<CleanroomHit> {
-    crate::release_scan::scan_bytes_for(display_path, bytes, 0, (false, true, true), false).map_or_else(|_| Vec::new(), |r| r.cleanroom_hits)
+    let mut hits = Vec::new();
+    scan_bytes_with_visitor(display_path, bytes, true, &mut hits);
+    hits
 }
 
 #[cfg(test)]
@@ -95,10 +95,61 @@ pub(crate) fn check_dist_forbidden_dir(display_path: &str, rel: &str, archived: 
     kind.is_some()
 }
 
+struct CleanroomDistVisitor<'a> {
+    allow_packaged: bool,
+    hits: &'a mut Vec<CleanroomHit>,
+}
+
+impl crate::dist_walker::DistScanVisitor for CleanroomDistVisitor<'_> {
+    type FileToken = ();
+
+    fn on_file_head(&mut self, rel: &str) -> Option<()> {
+        (!check_dist_forbidden_dir(rel, rel, false, self.hits)).then_some(())
+    }
+
+    fn on_read_error(&mut self, rel: &str, _token: &(), _err: String) -> Result<(), String> {
+        push_hit(self.hits, rel, 1, "unreadable or oversized file");
+        Ok(())
+    }
+
+    fn on_leaf_bytes(&mut self, _display: &str, _bytes: &[u8], _depth: usize, _is_zip: bool, _token: &()) -> Result<Option<()>, String> {
+        Ok(Some(()))
+    }
+
+    fn on_zip_error(&mut self, display: &str, bytes: &[u8], _token: &(), _zip_token: &Option<()>, err: ZipOpenError) -> Result<(), String> {
+        handle_zip_error(display, bytes, self.allow_packaged, &err, self.hits);
+        Ok(())
+    }
+
+    fn on_non_zip_bytes(&mut self, display: &str, bytes: &[u8], depth: usize, _token: &()) -> Result<(), String> {
+        scan_non_zip_bytes(display, bytes, depth, self.allow_packaged, self.hits);
+        Ok(())
+    }
+
+    fn on_zip_comments(&mut self, display: &str, zip: &crate::zip_read::ZipArchive, _token: &()) {
+        crate::scan_util::visit_zip_comments(display, zip, |cp, cm| scan_text_bytes(cp, cm, self.allow_packaged, self.hits));
+    }
+
+    fn on_zip_entry_head(&mut self, entry_display: &str, entry_name: &str, _parent_token: &()) -> Option<()> {
+        if check_dist_forbidden_dir(entry_display, entry_name, true, self.hits) {
+            return None;
+        }
+        scan_text(entry_display, entry_name, self.allow_packaged, self.hits, &mut HashSet::new());
+        Some(())
+    }
+}
+
+fn scan_bytes_with_visitor(display_path: &str, bytes: &[u8], allow_packaged: bool, hits: &mut Vec<CleanroomHit>) {
+    let mut visitor = CleanroomDistVisitor { allow_packaged, hits };
+    let mut stats = crate::scan_util::DistScanStats::default();
+    let _ = crate::dist_walker::walk_bytes(display_path, bytes, 0, (), &mut visitor, &mut stats);
+}
+
 pub fn scan_dist_artefacts_with_stats(dist_dir: &Path) -> Result<(usize, usize, Vec<CleanroomHit>), String> {
-    let cfg = crate::release_scan::CombinedDistConfig { run_cleanroom: true, ..Default::default() };
-    let res = crate::release_scan::scan_dist_tree_combined(None, dist_dir, &cfg, |_| true)?;
-    Ok((res.stats.files, res.stats.archive_entries, res.cleanroom_hits))
+    let mut hits = Vec::new();
+    let mut visitor = CleanroomDistVisitor { allow_packaged: true, hits: &mut hits };
+    let stats = crate::dist_walker::walk_dist_tree(dist_dir, |_| true, &mut visitor)?;
+    Ok((stats.files, stats.archive_entries, hits))
 }
 
 fn should_skip(path: &str) -> bool {

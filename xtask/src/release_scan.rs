@@ -8,9 +8,10 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+use crate::dist_walker::{DistScanVisitor, format_zip_open_err, walk_dist_tree};
 use crate::scan_util::{
-    DistScanStats, MAX_DIST_SCAN_BYTES, ScratchDir, ZipOpenError, ensure_non_symlink_regular_file, has_ext_ci, is_zip_container, open_zip_at_depth,
-    read_dir_paths_sorted, read_non_symlink_regular_bytes, rel_slash, visit_zip_comments, walk_dist_entries, walk_tree_entries,
+    DistScanStats, ScratchDir, ZipOpenError, ensure_non_symlink_regular_file, has_ext_ci, read_dir_paths_sorted, read_non_symlink_regular_bytes,
+    rel_slash, visit_zip_comments, walk_tree_entries,
 };
 use crate::zip_read::{ZipArchive, ZipLimits};
 use curvebook_platform::process::ProcessCommand;
@@ -766,28 +767,149 @@ pub(crate) struct CombinedDistResult {
     pub secret_hits: Vec<crate::secrets::SecretHit>,
 }
 
-fn format_brands_zip_err(display: &str, err: ZipOpenError) -> String {
-    match err {
-        ZipOpenError::MaxDepth => format!("{display}: nested archive depth exceeded (max depth 2)"),
-        ZipOpenError::Invalid(e) => format!("cannot inspect archive `{display}`: {e}"),
+#[derive(Clone, Copy)]
+struct CombinedToken {
+    brands: bool,
+    cleanroom: bool,
+    assets: bool,
+    secrets_text: bool,
+    allow_pkg: bool,
+}
+
+struct CombinedDistVisitor<'a> {
+    catalog: Option<&'a crate::assets::RepoAssetCatalog>,
+    cfg: &'a CombinedDistConfig<'a>,
+    res: CombinedDistResult,
+}
+
+impl CombinedDistVisitor<'_> {
+    fn brand_display(&self, rel: &str) -> String {
+        self.cfg.brand_display_prefix.map_or_else(|| rel.to_owned(), |p| format!("{p}/{rel}"))
     }
 }
 
-pub(crate) fn scan_bytes_for(
-    display: &str,
-    bytes: &[u8],
-    depth: usize,
-    (brands, cleanroom, allow_pkg): (bool, bool, bool),
-    zip_only: bool,
-) -> Result<CombinedDistResult, String> {
-    let mut res = CombinedDistResult::default();
-    if zip_only {
-        let zip = open_zip_at_depth(bytes, depth).map_err(|e| format_brands_zip_err(display, e))?;
-        scan_combined_zip_children(None, (display, display), &zip, depth, (brands, cleanroom, false, allow_pkg), &mut res)?;
-    } else {
-        scan_combined_bytes(None, (display, display), bytes, depth, (brands, cleanroom, false, allow_pkg), &mut res)?;
+impl DistScanVisitor for CombinedDistVisitor<'_> {
+    type FileToken = CombinedToken;
+
+    fn on_file_head(&mut self, rel: &str) -> Option<CombinedToken> {
+        let bd = self.brand_display(rel);
+        let brands = self.cfg.run_brands && crate::brands::scan_dist_file_head(&bd, rel, self.cfg.strict_dist_brands, &mut self.res.brand_hits);
+        let cleanroom = self.cfg.run_cleanroom && !crate::cleanroom::check_dist_forbidden_dir(rel, rel, false, &mut self.res.cleanroom_hits);
+        let assets = self.catalog.is_some() && !crate::assets::check_dist_forbidden_dir(rel, rel, &mut self.res.asset_violations);
+        let secrets_text = self.cfg.scan_secrets_text && has_ext_ci(Path::new(rel), &["html", "htm", "css", "json", "txt", "xml", "md"]);
+        (brands || cleanroom || assets || secrets_text).then_some(CombinedToken { brands, cleanroom, assets, secrets_text, allow_pkg: true })
     }
-    Ok(res)
+
+    fn on_read_error(&mut self, rel: &str, token: &CombinedToken, err: String) -> Result<(), String> {
+        if !token.brands && !token.assets && !token.secrets_text {
+            crate::cleanroom::push_hit(&mut self.res.cleanroom_hits, rel, 1, "unreadable or oversized file");
+            Ok(())
+        } else {
+            Err(format!("read file `{rel}`: {err}"))
+        }
+    }
+
+    fn on_top_level_bytes(&mut self, rel: &str, full: &Path, bytes: &[u8], token: &CombinedToken) -> Result<(), String> {
+        if token.secrets_text {
+            let text = std::str::from_utf8(bytes).map_err(|e| format!("read {}: {e}", full.display()))?;
+            crate::secrets::scan_text(rel, text, &mut self.res.secret_hits);
+        }
+        Ok(())
+    }
+
+    fn on_leaf_bytes(
+        &mut self,
+        display: &str,
+        bytes: &[u8],
+        _depth: usize,
+        is_zip: bool,
+        token: &CombinedToken,
+    ) -> Result<Option<CombinedToken>, String> {
+        if token.brands {
+            let bd = self.brand_display(display);
+            crate::brands::scan_dist_leaf_bytes(&bd, bytes, is_zip, &mut self.res.brand_hits)?;
+        }
+        let a_zip = token.assets
+            && self.catalog.is_some_and(|c| {
+                crate::assets::scan_dist_leaf_bytes(c, display, bytes, &mut self.res.checked_assets, &mut self.res.asset_violations)
+            });
+        Ok(Some(CombinedToken { assets: a_zip, secrets_text: false, ..*token }))
+    }
+
+    fn on_zip_error(
+        &mut self,
+        display: &str,
+        bytes: &[u8],
+        token: &CombinedToken,
+        zip_token: &Option<CombinedToken>,
+        err: ZipOpenError,
+    ) -> Result<(), String> {
+        if token.brands {
+            let bd = self.brand_display(display);
+            return Err(format_zip_open_err(&bd, err));
+        }
+        if token.cleanroom {
+            crate::cleanroom::handle_zip_error(display, bytes, token.allow_pkg, &err, &mut self.res.cleanroom_hits);
+        }
+        if zip_token.is_some_and(|zt| zt.assets) {
+            crate::assets::handle_dist_zip_error(display, &err, &mut self.res.asset_violations);
+        }
+        Ok(())
+    }
+
+    fn on_non_zip_bytes(&mut self, display: &str, bytes: &[u8], depth: usize, token: &CombinedToken) -> Result<(), String> {
+        if token.cleanroom {
+            crate::cleanroom::scan_non_zip_bytes(display, bytes, depth, token.allow_pkg, &mut self.res.cleanroom_hits);
+        }
+        Ok(())
+    }
+
+    fn extra_zip_token(&self, display: &str, token: &CombinedToken, zip_token: &Option<CombinedToken>) -> Option<CombinedToken> {
+        (zip_token.is_some_and(|zt| zt.assets) && crate::assets::is_extra_zip_ext(display)).then_some(CombinedToken {
+            brands: false,
+            cleanroom: false,
+            assets: true,
+            secrets_text: false,
+            allow_pkg: token.allow_pkg,
+        })
+    }
+
+    fn on_extra_zip_error(&mut self, display: &str, err: ZipOpenError) -> Result<(), String> {
+        crate::assets::handle_dist_zip_error(display, &err, &mut self.res.asset_violations);
+        Ok(())
+    }
+
+    fn on_zip_comments(&mut self, display: &str, zip: &ZipArchive, token: &CombinedToken) {
+        if token.brands {
+            let bd = self.brand_display(display);
+            crate::brands::scan_dist_zip_comments(&bd, zip, &mut self.res.brand_hits);
+        }
+        if token.cleanroom {
+            visit_zip_comments(display, zip, |cp, cm| crate::cleanroom::scan_text_bytes(cp, cm, token.allow_pkg, &mut self.res.cleanroom_hits));
+        }
+    }
+
+    fn count_archive_entry(&self, token: &CombinedToken) -> bool {
+        token.brands || token.cleanroom
+    }
+
+    fn on_zip_entry_head(&mut self, entry_display: &str, entry_name: &str, parent_token: &CombinedToken) -> Option<CombinedToken> {
+        let be = self.brand_display(entry_display);
+        let brands = parent_token.brands && crate::brands::scan_dist_file_head(&be, entry_name, true, &mut self.res.brand_hits);
+        let cleanroom =
+            parent_token.cleanroom && !crate::cleanroom::check_dist_forbidden_dir(entry_display, entry_name, true, &mut self.res.cleanroom_hits);
+        let assets = parent_token.assets && !crate::assets::check_dist_forbidden_dir(entry_name, entry_display, &mut self.res.asset_violations);
+        if cleanroom {
+            crate::cleanroom::scan_text(
+                entry_display,
+                entry_name,
+                parent_token.allow_pkg,
+                &mut self.res.cleanroom_hits,
+                &mut std::collections::HashSet::new(),
+            );
+        }
+        (brands || cleanroom || assets).then_some(CombinedToken { brands, cleanroom, assets, secrets_text: false, allow_pkg: parent_token.allow_pkg })
+    }
 }
 
 pub(crate) fn scan_dist_tree_combined(
@@ -796,109 +918,11 @@ pub(crate) fn scan_dist_tree_combined(
     cfg: &CombinedDistConfig<'_>,
     include_rel: impl Fn(&str) -> bool,
 ) -> Result<CombinedDistResult, String> {
-    let mut res = CombinedDistResult::default();
-    walk_dist_entries(dist_dir, |rel, full| {
-        if !include_rel(rel) {
-            return Ok(());
-        }
-        res.stats.files += 1;
-        let bd = cfg.brand_display_prefix.map_or_else(|| rel.to_owned(), |p| format!("{p}/{rel}"));
-        let b_ok = cfg.run_brands && crate::brands::scan_dist_file_head(&bd, rel, cfg.strict_dist_brands, &mut res.brand_hits);
-        let c_ok = cfg.run_cleanroom && !crate::cleanroom::check_dist_forbidden_dir(rel, rel, false, &mut res.cleanroom_hits);
-        let a_ok = catalog.is_some() && !crate::assets::check_dist_forbidden_dir(rel, rel, &mut res.asset_violations);
-        let s_ok = cfg.scan_secrets_text && has_ext_ci(Path::new(rel), &["html", "htm", "css", "json", "txt", "xml", "md"]);
-        if !(b_ok || c_ok || a_ok || s_ok) {
-            return Ok(());
-        }
-        let bytes = match curvebook_platform::fs::read_regular_file_bytes(full, MAX_DIST_SCAN_BYTES) {
-            Ok(b) => b,
-            Err(_) if !b_ok && !a_ok && !s_ok => {
-                crate::cleanroom::push_hit(&mut res.cleanroom_hits, rel, 1, "unreadable or oversized file");
-                return Ok(());
-            }
-            Err(e) => return Err(format!("read file `{rel}`: {e}")),
-        };
-        if s_ok {
-            let text = std::str::from_utf8(&bytes).map_err(|e| format!("read {}: {e}", full.display()))?;
-            crate::secrets::scan_text(rel, text, &mut res.secret_hits);
-        }
-        scan_combined_bytes(catalog, (&bd, rel), &bytes, 0, (b_ok, c_ok, a_ok, true), &mut res)
-    })?;
-    res.asset_violations.sort();
-    res.asset_violations.dedup();
-    Ok(res)
-}
-
-fn scan_combined_zip_children(
-    catalog: Option<&crate::assets::RepoAssetCatalog>,
-    (bd, rd): (&str, &str),
-    zip: &ZipArchive,
-    depth: usize,
-    (b_ok, c_ok, a_ok, allow_pkg): (bool, bool, bool, bool),
-    res: &mut CombinedDistResult,
-) -> Result<(), String> {
-    if b_ok {
-        crate::brands::scan_dist_zip_comments(bd, zip, &mut res.brand_hits);
-    }
-    if c_ok {
-        visit_zip_comments(rd, zip, |cp, cm| crate::cleanroom::scan_text_bytes(cp, cm, allow_pkg, &mut res.cleanroom_hits));
-    }
-    for (name, entry_bytes) in zip.iter() {
-        res.stats.archive_entries += usize::from(b_ok || c_ok);
-        let be = format!("{bd}!{name}");
-        let re = if bd == rd { be.clone() } else { format!("{rd}!{name}") };
-        let cb = b_ok && crate::brands::scan_dist_file_head(&be, name, true, &mut res.brand_hits);
-        let cc = c_ok && !crate::cleanroom::check_dist_forbidden_dir(&re, name, true, &mut res.cleanroom_hits);
-        let ca = a_ok && !crate::assets::check_dist_forbidden_dir(name, &re, &mut res.asset_violations);
-        if cc {
-            crate::cleanroom::scan_text(&re, name, allow_pkg, &mut res.cleanroom_hits, &mut std::collections::HashSet::new());
-        }
-        if cb || cc || ca {
-            scan_combined_bytes(catalog, (&be, &re), entry_bytes, depth + 1, (cb, cc, ca, allow_pkg), res)?;
-        }
-    }
-    Ok(())
-}
-
-fn scan_combined_bytes(
-    catalog: Option<&crate::assets::RepoAssetCatalog>,
-    (bd, rd): (&str, &str),
-    bytes: &[u8],
-    depth: usize,
-    (b_ok, c_ok, a_ok, allow_pkg): (bool, bool, bool, bool),
-    res: &mut CombinedDistResult,
-) -> Result<(), String> {
-    let is_zip = is_zip_container(rd, bytes, &[]);
-    if b_ok {
-        crate::brands::scan_dist_leaf_bytes(bd, bytes, is_zip, &mut res.brand_hits)?;
-    }
-    let a_zip =
-        a_ok && catalog.is_some_and(|c| crate::assets::scan_dist_leaf_bytes(c, rd, bytes, &mut res.checked_assets, &mut res.asset_violations));
-    if is_zip {
-        match open_zip_at_depth(bytes, depth) {
-            Ok(zip) => scan_combined_zip_children(catalog, (bd, rd), &zip, depth, (b_ok, c_ok, a_zip, allow_pkg), res)?,
-            Err(err) if b_ok => return Err(format_brands_zip_err(bd, err)),
-            Err(err) => {
-                if c_ok {
-                    crate::cleanroom::handle_zip_error(rd, bytes, allow_pkg, &err, &mut res.cleanroom_hits);
-                }
-                if a_zip {
-                    crate::assets::handle_dist_zip_error(rd, &err, &mut res.asset_violations);
-                }
-            }
-        }
-        return Ok(());
-    }
-    if c_ok {
-        crate::cleanroom::scan_non_zip_bytes(rd, bytes, depth, allow_pkg, &mut res.cleanroom_hits);
-    }
-    if a_zip && crate::assets::is_extra_zip_ext(rd) {
-        match open_zip_at_depth(bytes, depth) {
-            Ok(zip) => scan_combined_zip_children(catalog, (bd, rd), &zip, depth, (false, false, true, allow_pkg), res)?,
-            Err(err) => crate::assets::handle_dist_zip_error(rd, &err, &mut res.asset_violations),
-        }
-    }
-    Ok(())
+    let mut visitor = CombinedDistVisitor { catalog, cfg, res: CombinedDistResult::default() };
+    visitor.res.stats = walk_dist_tree(dist_dir, include_rel, &mut visitor)?;
+    visitor.res.asset_violations.sort();
+    visitor.res.asset_violations.dedup();
+    Ok(visitor.res)
 }
 
 fn scan_unpacked_tree(

@@ -14,6 +14,7 @@ mod contributors;
 mod corpus;
 mod coverage;
 mod design_tokens;
+mod dist_walker;
 #[cfg(feature = "docs-site")]
 mod docs_site;
 mod ico;
@@ -34,6 +35,7 @@ mod telemetry;
 pub mod text_decode;
 mod ui_commands;
 mod version;
+mod workflow_security;
 mod workflows;
 pub mod zip_read;
 
