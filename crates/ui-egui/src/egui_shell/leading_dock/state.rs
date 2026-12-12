@@ -1,6 +1,6 @@
 //! Navigator filter chips, tree/row specs, visible-node collection, and keyboard navigation state.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use curvebook_doc::{ProjectDocument, SheetId, SheetSection};
 use egui::{Key, Modifiers, Pos2, Rect, Response};
@@ -11,7 +11,6 @@ use crate::egui_shell::{PendingUiIntents, Tokens, UiIntent, doc_sheet_title};
 use crate::tr;
 use crate::workspace_nav::{NavigatorEntry, NavigatorNestingMode};
 
-use super::tree_rows::collect_data_sheet_children;
 use super::{LeadingDockContext, LeadingDockEguiState};
 
 /// Quick kind filter chip in the Navigator filter header (`§4.1`).
@@ -257,22 +256,33 @@ pub(super) struct VisibleNavNode {
     pub(super) first_child: Option<NavigatorTreeNode>,
 }
 
-pub(super) fn collect_visible_nav_nodes(app: &UiApp, state: &LeadingDockEguiState) -> Vec<VisibleNavNode> {
+pub(super) fn collect_visible_nav_nodes(ctx: Option<&egui::Context>, app: &UiApp, state: &LeadingDockEguiState) -> Vec<VisibleNavNode> {
     let q = state.search_draft.trim().to_lowercase();
     let mut nodes = Vec::new();
     if app.nav.nesting_mode == NavigatorNestingMode::NestedResultsUnderData {
         let doc = app.document();
-        let entry_map: BTreeMap<SheetId, (usize, &NavigatorEntry)> =
-            app.nav.folders.iter().flat_map(|f| f.entries.iter().enumerate()).map(|(i, e)| (e.sheet_id.clone(), (i, e))).collect();
+        let adj_arc = ctx.map(|c| super::tree_rows::cached_nested_nav_adjacency(c, app));
+        let adj_owned = if adj_arc.is_none() { Some(super::tree_rows::CachedNestedNavAdjacency::build(app)) } else { None };
+        let Some(adj) = adj_arc.as_deref().or(adj_owned.as_ref()) else {
+            return nodes;
+        };
         let mut placed = BTreeSet::new();
         if state.kind_chip.matches_section(SheetSection::Data) || state.kind_chip == NavigatorKindChip::All {
-            for ds in &doc.data_sheets {
-                let Some((_, data_entry)) = entry_map.get(&ds.id) else {
+            for (ds_idx, ds) in doc.data_sheets.iter().enumerate() {
+                let Some((df_idx, de_idx)) = adj.data_entry_pos.get(ds_idx).copied().flatten() else {
                     continue;
                 };
-                let children = collect_data_sheet_children(doc, &ds.id, &entry_map);
-                let matching_children: Vec<(&NavigatorEntry, usize)> =
-                    children.into_iter().filter(|(e, _)| state.kind_chip.matches_section(e.section) && entry_matches_query(e, &q)).collect();
+                let Some(data_entry) = app.nav.folders.get(df_idx).and_then(|f| f.entries.get(de_idx)) else {
+                    continue;
+                };
+                let matching_children: Vec<&NavigatorEntry> = adj
+                    .children_by_data
+                    .get(ds_idx)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|&(f_idx, e_idx, _depth)| app.nav.folders.get(f_idx).and_then(|f| f.entries.get(e_idx)))
+                    .filter(|e| state.kind_chip.matches_section(e.section) && entry_matches_query(e, &q))
+                    .collect();
                 let parent_matches = state.kind_chip.matches_section(SheetSection::Data) && entry_matches_query(data_entry, &q);
                 if !parent_matches && matching_children.is_empty() {
                     continue;
@@ -280,7 +290,7 @@ pub(super) fn collect_visible_nav_nodes(app: &UiApp, state: &LeadingDockEguiStat
                 placed.insert(ds.id.clone());
                 let has_children = !matching_children.is_empty();
                 let collapsed = app.nav.is_nested_parent_collapsed(&ds.id);
-                let first_child = matching_children.first().map(|(c, _)| NavigatorTreeNode::Sheet(c.sheet_id.clone()));
+                let first_child = matching_children.first().map(|c| NavigatorTreeNode::Sheet(c.sheet_id.clone()));
                 nodes.push(VisibleNavNode {
                     node: NavigatorTreeNode::Sheet(ds.id.clone()),
                     parent: None,
@@ -288,11 +298,11 @@ pub(super) fn collect_visible_nav_nodes(app: &UiApp, state: &LeadingDockEguiStat
                     collapsed,
                     first_child,
                 });
-                for (child, _) in &matching_children {
+                for child in &matching_children {
                     placed.insert(child.sheet_id.clone());
                 }
                 if !collapsed {
-                    for (child, _) in matching_children {
+                    for child in matching_children {
                         nodes.push(VisibleNavNode {
                             node: NavigatorTreeNode::Sheet(child.sheet_id.clone()),
                             parent: Some(NavigatorTreeNode::Sheet(ds.id.clone())),
@@ -349,7 +359,7 @@ pub(super) fn collect_visible_nav_nodes(app: &UiApp, state: &LeadingDockEguiStat
 /// `SeparateFolders` vs `NestedResultsUnderData`, collapsed folders/parents, kind chip, and search).
 #[must_use]
 pub fn collect_visible_sheet_ids(app: &UiApp, state: &LeadingDockEguiState) -> Vec<SheetId> {
-    collect_visible_nav_nodes(app, state)
+    collect_visible_nav_nodes(None, app, state)
         .into_iter()
         .filter_map(|n| match n.node {
             NavigatorTreeNode::Sheet(id) => Some(id),

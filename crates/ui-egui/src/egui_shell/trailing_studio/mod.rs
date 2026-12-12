@@ -1145,8 +1145,10 @@ pub(crate) fn render_trailing_studio_with_cache(
     // Sole timer owner & context/visibility/OS-focus flush for buffered small edits (`R17.10`, `#125`, `R17.11`).
     let any_enter_eligible = state.queued_pending_edits.iter().any(|p| p.is_stepper || p.flush_failed_once)
         || state.pending_edit.as_ref().is_some_and(|p| p.is_stepper || p.flush_failed_once);
-    let enter_pressed =
-        any_enter_eligible && !ui.ctx().egui_wants_keyboard_input() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    let enter_pressed = ctx_in.enabled
+        && any_enter_eligible
+        && !ui.ctx().egui_wants_keyboard_input()
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     let eval_pending = |pending: &mut PendingStudioEdit| -> (bool, f64) {
         if pending.reset_timer_on_next_frame {
             pending.last_input_time = now;

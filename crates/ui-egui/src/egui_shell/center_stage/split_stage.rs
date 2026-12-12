@@ -706,10 +706,10 @@ fn resolve_split_header_badge(
                 && (last_active_data_sheet_id == Some(sid)
                     || (last_active_data_sheet_id.is_none() && !other_sheet_id.is_some_and(|oid| doc.data_sheet(oid).is_some()))));
         let coord = if data_sheet_owns_grid {
-            if let Some((xr, xs)) = app.grid.active_x_cell {
+            if let Some((xr, xs)) = app.grid.active_x_cell_for_sheet(sid) {
                 Some(format!("R{}X{}", xr + 1, xs + 1))
             } else {
-                app.grid.tool.active.map(|c| format!("R{}C{}", c.row + 1, c.col + 1))
+                app.grid.active_cell_for_sheet(sid).map(|c| format!("R{}C{}", c.row + 1, c.col + 1))
             }
         } else {
             app.brushed_cell.as_ref().filter(|b| &b.sheet_id == sid).map(|b| format!("R{}C{}", b.row + 1, b.col + 1))

@@ -633,6 +633,7 @@ struct DimStepperResult {
     drag_stopped: bool,
     editing: bool,
     lost_focus: bool,
+    cancelled: bool,
 }
 
 #[derive(Clone, Default)]
@@ -645,6 +646,7 @@ struct DimTextDraft {
 fn render_panel_dim_drag_row(
     ui: &mut egui::Ui,
     tokens: &crate::egui_shell::Tokens,
+    locale_preset: &crate::i18n::LocalePreset,
     meta: &mut FrameInspectMeta,
     vis_clip: egui::Rect,
     short_label: &str,
@@ -684,7 +686,7 @@ fn render_panel_dim_drag_row(
         }
 
         let existing_draft = ui.ctx().data(|d| d.get_temp::<DimTextDraft>(draft_key));
-        let (dragged, drag_stopped, editing, lost_focus) = if let Some(mut draft) = existing_draft
+        let (dragged, drag_stopped, editing, lost_focus, cancelled) = if let Some(mut draft) = existing_draft
             && enabled
         {
             let edit_id = egui::Id::unique(("page_layout.dim_stepper.edit", widget_id));
@@ -727,11 +729,12 @@ fn render_panel_dim_drag_row(
                     None,
                 );
             }
-            let parsed = draft.text.trim().trim_end_matches("pt").trim().parse::<f64>().ok().filter(|v| v.is_finite());
+            let raw_num = draft.text.trim().trim_end_matches("pt").trim();
+            let parsed = crate::grid_view::parse_localized_number_input(raw_num, locale_preset).filter(|v| v.is_finite());
             if escape_pressed {
                 ui.memory_mut(|m| m.surrender_focus(edit_id));
                 ui.ctx().data_mut(|d| d.remove_temp::<DimTextDraft>(draft_key));
-                (false, false, false, true)
+                (false, false, false, false, true)
             } else if enter_pressed || (!was_just_opened && resp.lost_focus()) {
                 if let Some(v) = parsed {
                     *value = v.clamp_or_lo(24.0, 2000.0);
@@ -739,13 +742,13 @@ fn render_panel_dim_drag_row(
                 }
                 ui.memory_mut(|m| m.surrender_focus(edit_id));
                 ui.ctx().data_mut(|d| d.remove_temp::<DimTextDraft>(draft_key));
-                (false, false, false, true)
+                (false, false, false, true, false)
             } else {
                 if let Some(v) = parsed {
                     *value = v.clamp_or_lo(24.0, 2000.0);
                 }
                 ui.ctx().data_mut(|d| d.insert_temp(draft_key, draft));
-                (false, false, true, false)
+                (false, false, true, false, false)
             }
         } else {
             let (box_rect, resp) = ui.allocate_exact_size(spin_size, if enabled { egui::Sense::click_and_drag() } else { egui::Sense::hover() });
@@ -810,7 +813,7 @@ fn render_panel_dim_drag_row(
                     ui.ctx().request_repaint();
                 }
             }
-            (is_dragged, is_drag_stopped, started_edit, false)
+            (is_dragged, is_drag_stopped, started_edit, false, false)
         };
 
         let inc_resp = render_stepper_cap_button(ui, tokens, meta, vis_clip, &inc_wid, "+", a11y_label, step_btn_size, inc_enabled);
@@ -820,7 +823,7 @@ fn render_panel_dim_drag_row(
             changed = true;
         }
 
-        Some(DimStepperResult { changed, dragged, drag_stopped, editing, lost_focus })
+        Some(DimStepperResult { changed, dragged, drag_stopped, editing, lost_focus, cancelled })
     })
     .inner
 }
@@ -937,6 +940,7 @@ fn render_selected_panel_bounds_controls(
             let w_res = render_panel_dim_drag_row(
                 ui,
                 ctx_in.tokens,
+                &app.locale_preset,
                 meta,
                 vis_clip,
                 "W",
@@ -950,6 +954,7 @@ fn render_selected_panel_bounds_controls(
             let h_res = render_panel_dim_drag_row(
                 ui,
                 ctx_in.tokens,
+                &app.locale_preset,
                 meta,
                 vis_clip,
                 "H",
@@ -988,10 +993,12 @@ fn render_selected_panel_bounds_controls(
             || (was_dragging_h && !h_dragging)
             || h_sized.as_ref().is_some_and(|r| r.lost_focus)
             || (was_editing_h && !h_editing));
+    let w_cancelled = enabled && w_sized.as_ref().is_some_and(|r| r.cancelled);
+    let h_cancelled = enabled && h_sized.as_ref().is_some_and(|r| r.cancelled);
     let instant_w = enabled && w_sized.as_ref().is_some_and(|r| r.changed) && !w_dragging && !w_editing;
     let instant_h = enabled && h_sized.as_ref().is_some_and(|r| r.changed) && !h_dragging && !h_editing;
 
-    if escape_pressed && (w_finished || h_finished) {
+    if w_cancelled || h_cancelled || (escape_pressed && (w_finished || h_finished)) {
         set_studio_panel_size_preview(ui.ctx(), None);
         if !will_discard {
             state.panel_size_draft = None;

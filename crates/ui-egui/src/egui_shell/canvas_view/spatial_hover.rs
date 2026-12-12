@@ -371,7 +371,12 @@ pub(super) fn rect_pt_contains(r: RectPt, pt: PointPt) -> bool {
     pt.x >= r.x && pt.x <= r.right() && pt.y >= r.y && pt.y <= r.bottom()
 }
 
-pub(super) fn detect_colorbar_region(scene: &ChartScene) -> Option<ColorbarRegion> {
+pub(super) fn parse_scene_tick_number(raw: &str, preset: &crate::i18n::LocalePreset) -> Option<f64> {
+    let normalized = raw.trim().replace('\u{2212}', "-");
+    crate::grid_view::parse_localized_number_input(&normalized, preset).filter(|v| v.is_finite())
+}
+
+pub(super) fn detect_colorbar_region(scene: &ChartScene, locale_preset: &crate::i18n::LocalePreset) -> Option<ColorbarRegion> {
     let mut bar_rects: Vec<(RectPt, Rgba8)> = Vec::new();
     for prim in &scene.primitives {
         let ScenePrimitive::Path { path, fill: Some(fill), stroke: None, .. } = prim else {
@@ -401,8 +406,7 @@ pub(super) fn detect_colorbar_region(scene: &ChartScene) -> Option<ColorbarRegio
             && t.anchor_pt.x >= bar_rect.right() - 2.0
             && t.anchor_pt.y >= bar_rect.y - 8.0
             && t.anchor_pt.y <= bar_rect.bottom() + 8.0
-            && let Ok(v) = t.rich.plain_text().trim().parse::<f64>()
-            && v.is_finite()
+            && let Some(v) = parse_scene_tick_number(&t.rich.plain_text(), locale_preset)
         {
             nums.push((t.anchor_pt.y, v));
         }

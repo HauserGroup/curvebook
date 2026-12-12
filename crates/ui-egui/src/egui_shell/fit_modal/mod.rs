@@ -182,6 +182,7 @@ pub struct FitModalEguiState {
     pub saved_default_spec: Option<AnalysisSpec>,
     pub output_advanced_open: bool,
     pub weight_advanced_open: bool,
+    pub inline_hook_param: Option<String>,
     pub(crate) dose_response_x_scale_cache: DoseResponseXScaleCache,
 }
 
@@ -201,6 +202,7 @@ pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.constant_drafts.clear();
     state.output_advanced_open = false;
     state.weight_advanced_open = false;
+    state.inline_hook_param = None;
     state.dose_response_x_scale_cache = None;
 }
 

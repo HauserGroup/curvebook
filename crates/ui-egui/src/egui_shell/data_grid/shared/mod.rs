@@ -326,6 +326,7 @@ pub(super) struct MultiGridCtx<'a> {
     pub(super) tokens: &'a Tokens,
     pub(super) metrics: LayoutMetrics,
     pub(super) blocked: bool,
+    pub(super) modal_blocked: bool,
     pub(super) pane_focused: bool,
     pub(super) pane_salt: &'static str,
     pub(super) locale: &'a str,

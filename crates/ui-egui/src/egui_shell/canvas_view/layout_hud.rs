@@ -833,9 +833,11 @@ fn render_layout_panel_resize_handle(
 
     let wid = format!("canvas.layout_panel.{sel_idx}.resize_se");
     let interact_rect = if se_visible { se_vis } else { se_rect };
-    let h_resp = ui
-        .interact(interact_rect, Id::unique(("layout_panel_resize_se", ov.is_secondary_split, ls.id.as_str(), sel_idx)), Sense::click_and_drag())
-        .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+    let sense = if ov.enabled { Sense::click_and_drag() } else { Sense::hover() };
+    let mut h_resp = ui.interact(interact_rect, Id::unique(("layout_panel_resize_se", ov.is_secondary_split, ls.id.as_str(), sel_idx)), sense);
+    if ov.enabled {
+        h_resp = h_resp.on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+    }
     h_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ov.enabled, "Resize Panel Corner (SE)"));
     if se_visible {
         let fill = if h_resp.hovered() || resizing_this { ov.tokens.accent } else { ov.tokens.surface_bg };
@@ -858,7 +860,7 @@ fn render_layout_panel_resize_handle(
         );
     }
 
-    if h_resp.drag_started() {
+    if ov.enabled && h_resp.drag_started() {
         let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(se_rect.center());
         let sc = ov.screen_to_scene(ptr);
         let base_bounds = layout_item_bounds_doc(item);
@@ -872,7 +874,8 @@ fn render_layout_panel_resize_handle(
             resizing_corner: true,
         });
     }
-    if h_resp.dragged()
+    if ov.enabled
+        && h_resp.dragged()
         && let Some(drag) = state.layout_drag.as_mut()
         && drag.sheet_id == ls.id
         && drag.item_index == sel_idx
@@ -899,7 +902,8 @@ fn render_layout_panel_resize_handle(
         drag.current_bounds_pt = DocRectPt::new(drag.initial_bounds_pt.x, drag.initial_bounds_pt.y, new_w, new_h);
         state.last_snap_readout = Some(format!("Size: W={new_w:.1} pt, H={new_h:.1} pt (0.1 pt)"));
     }
-    if h_resp.drag_stopped()
+    if ov.enabled
+        && h_resp.drag_stopped()
         && state.layout_drag.as_ref().is_some_and(|d| d.sheet_id == ls.id && d.item_index == sel_idx && d.resizing_corner)
         && let Some(drag) = state.layout_drag.take()
     {
@@ -1077,6 +1081,12 @@ fn render_layout_inline_callout_editor(
     if edit.sheet_id != ls.id || edit.annotation_index != panel_idx {
         return false;
     }
+    let editor_id = Id::unique(("layout_callout_editor", ov.is_secondary_split, ls.id.as_str(), panel_idx));
+    if !ov.enabled {
+        ui.memory_mut(|m| m.surrender_focus(editor_id));
+        edit.needs_focus = true;
+        return false;
+    }
     let w = panel_rect.width().max(120.0).min(ov.mat_rect.width().max(24.0));
     let h = panel_rect.height().max(26.0).min(ov.mat_rect.height().max(20.0));
     let x = panel_rect.left().clamp_or_lo(ov.mat_rect.left(), (ov.mat_rect.right() - w).max(ov.mat_rect.left()));
@@ -1090,7 +1100,6 @@ fn render_layout_inline_callout_editor(
     ov.painter.rect_filled(edit_rect, CornerRadius::same(2), ov.tokens.input_bg);
     ov.painter.rect_stroke(edit_rect, CornerRadius::same(2), Stroke::new(1.5, ov.tokens.accent), StrokeKind::Inside);
 
-    let editor_id = Id::unique(("layout_callout_editor", ov.is_secondary_split, ls.id.as_str(), panel_idx));
     let was_just_opened = edit.needs_focus;
     let undo_unmodified =
         !was_just_opened && edit.draft_markdown == edit.original_markdown && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z));

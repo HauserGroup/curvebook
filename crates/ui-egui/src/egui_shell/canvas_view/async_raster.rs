@@ -193,10 +193,12 @@ impl AsyncRasterWorkerHandle {
                 job_guard: PendingJobGuard::acquire(&self.owner.pending_jobs),
             };
             if tx.send(request).is_ok() {
-                if let Some(entry) = guard.last_submitted.iter_mut().find(|(sk, _)| *sk == slot_key) {
-                    entry.1 = req_key;
-                } else {
-                    guard.last_submitted.push((slot_key, req_key));
+                if let Some(pos) = guard.last_submitted.iter().position(|(sk, _)| *sk == slot_key) {
+                    guard.last_submitted.remove(pos);
+                }
+                guard.last_submitted.push((slot_key, req_key));
+                while guard.last_submitted.len() > MAX_WORKER_RESULTS {
+                    guard.last_submitted.remove(0);
                 }
                 guard.submitted_count = guard.submitted_count.saturating_add(1);
                 return AsyncRasterPoll::InFlight;
@@ -260,10 +262,12 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
         if let Ok(mut guard) = results.write_or_recover() {
             guard.rendered_count = guard.rendered_count.saturating_add(1);
             if !superseded {
-                if let Some(slot) = guard.completed.iter_mut().find(|(sk, _, _)| *sk == job.slot_key) {
-                    *slot = (job.slot_key, job.req_key, rendered);
-                } else {
-                    guard.completed.push((job.slot_key, job.req_key, rendered));
+                if let Some(pos) = guard.completed.iter().position(|(sk, _, _)| *sk == job.slot_key) {
+                    guard.completed.remove(pos);
+                }
+                guard.completed.push((job.slot_key, job.req_key, rendered));
+                while guard.completed.len() > MAX_WORKER_RESULTS {
+                    guard.completed.remove(0);
                 }
             }
         }
@@ -283,13 +287,43 @@ pub(super) struct RasterRequestKey {
     filter_slug: String,
 }
 
+const MAX_WORKER_RESULTS: usize = 32;
+const MAX_COMPILED_SCENE_CACHE: usize = 32;
+const MAX_GALLERY_THUMB_CACHE: usize = 48;
+
+#[derive(Clone, Default)]
+struct CompiledSceneLruCache {
+    entries: Vec<(SheetId, CachedCompiledScene)>,
+}
+
+impl CompiledSceneLruCache {
+    fn get_and_touch(&mut self, sheet_id: &SheetId, seq: u64) -> Option<CachedCompiledScene> {
+        let pos = self.entries.iter().position(|(sid, _)| sid == sheet_id)?;
+        if self.entries[pos].1.mutation_seq != seq {
+            return None;
+        }
+        let item = self.entries.remove(pos);
+        let entry = item.1.clone();
+        self.entries.push(item);
+        Some(entry)
+    }
+
+    fn insert(&mut self, sheet_id: SheetId, entry: CachedCompiledScene) {
+        if let Some(pos) = self.entries.iter().position(|(sid, _)| *sid == sheet_id) {
+            self.entries.remove(pos);
+        }
+        self.entries.push((sheet_id, entry));
+        while self.entries.len() > MAX_COMPILED_SCENE_CACHE {
+            self.entries.remove(0);
+        }
+    }
+}
+
 pub(super) fn resolve_cached_scene_entry(ctx: &egui::Context, app: &UiApp, sheet_id: &SheetId) -> Option<CachedCompiledScene> {
     let seq = app.mutation_seq();
-    let cache_id = Id::unique(("egui_shell.compiled_scene", sheet_id.as_str()));
-    let cached: Option<CachedCompiledScene> = ctx.data(|d| d.get_temp(cache_id));
-    if let Some(entry) = cached
-        && entry.mutation_seq == seq
-    {
+    let cache_id = Id::unique("egui_shell.compiled_scene_lru");
+    let hit = ctx.data_mut(|d| d.get_temp_mut_or_default::<CompiledSceneLruCache>(cache_id).get_and_touch(sheet_id, seq));
+    if let Some(entry) = hit {
         return Some(entry);
     }
 
@@ -297,7 +331,7 @@ pub(super) fn resolve_cached_scene_entry(ctx: &egui::Context, app: &UiApp, sheet
     let point_index = PlottedPointSpatialIndex::build(&compiled.plotted_points);
     let entry = CachedCompiledScene { mutation_seq: seq, scene: compiled, point_index };
     ctx.data_mut(|d| {
-        d.insert_temp(cache_id, entry.clone());
+        d.get_temp_mut_or_default::<CompiledSceneLruCache>(cache_id).insert(sheet_id.clone(), entry.clone());
     });
     Some(entry)
 }
@@ -474,6 +508,74 @@ struct GalleryThumbSlotMeta {
     failed: bool,
 }
 
+#[derive(Clone, Default)]
+struct GalleryThumbLruCache {
+    entries: Vec<(SheetId, GalleryThumbSlotMeta, Option<egui::TextureHandle>)>,
+}
+
+impl GalleryThumbLruCache {
+    fn get_and_touch(&mut self, sheet_id: &SheetId, seq: u64, width_px: u32, height_px: u32, filter_slug: &str) -> Option<GalleryThumbSlotMeta> {
+        let pos = self.entries.iter().position(|(sid, _, _)| sid == sheet_id)?;
+        let meta = &self.entries[pos].1;
+        if meta.mutation_seq != seq || meta.width_px != width_px || meta.height_px != height_px || meta.filter_slug != filter_slug {
+            return None;
+        }
+        let item = self.entries.remove(pos);
+        let out = item.1.clone();
+        self.entries.push(item);
+        Some(out)
+    }
+
+    fn take_existing_handle(&mut self, sheet_id: &SheetId) -> Option<egui::TextureHandle> {
+        self.entries.iter().position(|(sid, _, _)| sid == sheet_id).and_then(|pos| self.entries.remove(pos).2)
+    }
+
+    fn insert_handle(&mut self, sheet_id: SheetId, meta: GalleryThumbSlotMeta, tex: egui::TextureHandle) {
+        if let Some(pos) = self.entries.iter().position(|(sid, _, _)| sid == &sheet_id) {
+            self.entries.remove(pos);
+        }
+        self.entries.push((sheet_id, meta, Some(tex)));
+        while self.entries.len() > MAX_GALLERY_THUMB_CACHE {
+            self.entries.remove(0);
+        }
+    }
+
+    fn mark_failed(&mut self, sheet_id: &SheetId, seq: u64, width_px: u32, height_px: u32, filter_slug: String) {
+        let existing = self.entries.iter().position(|(sid, _, _)| sid == sheet_id).map(|pos| self.entries.remove(pos));
+        let (prev_tex_id, prev_handle) = existing.map_or((egui::TextureId::default(), None), |(_, m, h)| (m.tex_id, h));
+        let meta = GalleryThumbSlotMeta { mutation_seq: seq, width_px, height_px, filter_slug, tex_id: prev_tex_id, failed: true };
+        self.entries.push((sheet_id.clone(), meta, prev_handle));
+        while self.entries.len() > MAX_GALLERY_THUMB_CACHE {
+            self.entries.remove(0);
+        }
+    }
+}
+
+fn upload_gallery_thumb_lru(ctx: &egui::Context, cache_id: Id, req_key: &RasterRequestKey, color_img: egui::ColorImage) -> egui::TextureId {
+    let sheet_id = &req_key.sheet_id;
+    let existing = ctx.data_mut(|d| d.get_temp_mut_or_default::<GalleryThumbLruCache>(cache_id).take_existing_handle(sheet_id));
+    let tex = match existing {
+        Some(mut handle) => {
+            handle.set(color_img, egui::TextureOptions::LINEAR);
+            handle
+        }
+        None => ctx.load_texture(format!("canvas_scene_gallery_thumb_{}", sheet_id.as_str()), color_img, egui::TextureOptions::LINEAR),
+    };
+    let tex_id = tex.id();
+    let meta = GalleryThumbSlotMeta {
+        mutation_seq: req_key.mutation_seq,
+        width_px: req_key.width_px,
+        height_px: req_key.height_px,
+        filter_slug: req_key.filter_slug.clone(),
+        tex_id,
+        failed: false,
+    };
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<GalleryThumbLruCache>(cache_id).insert_handle(sheet_id.clone(), meta, tex);
+    });
+    tex_id
+}
+
 fn fit_scene_into_thumb_rect(bounds: Rect, scene_w: f64, scene_h: f64) -> Rect {
     let w = (scene_w.max(1.0)) as f32;
     let h = (scene_h.max(1.0)) as f32;
@@ -509,16 +611,12 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
     let dpi = 96u16;
     let seq = app.mutation_seq();
     let filter_slug = app.preview_filter.as_str().to_owned();
-    let meta_id = Id::unique(("egui_shell.gallery_thumb_meta", sheet_id.as_str()));
-    let tex_slot_tag = format!("gallery_thumb_{}", sheet_id.as_str());
+    let gallery_cache_id = Id::unique("egui_shell.gallery_thumb_lru");
 
-    let cached: Option<GalleryThumbSlotMeta> = ui.ctx().data(|d| d.get_temp(meta_id));
-    if let Some(ref entry) = cached
-        && entry.mutation_seq == seq
-        && entry.width_px == width_px
-        && entry.height_px == height_px
-        && entry.filter_slug == filter_slug
-    {
+    let cached = ui.ctx().data_mut(|d| {
+        d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_cache_id).get_and_touch(sheet_id, seq, width_px, height_px, &filter_slug)
+    });
+    if let Some(ref entry) = cached {
         if !entry.failed {
             painter.image(entry.tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
         } else {
@@ -539,10 +637,7 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
         }
         if let Some(raster) = rendered {
             let color_img = raster_to_color_image(&scene, &raster);
-            let tex_id = upload_canvas_texture(ui.ctx(), &tex_slot_tag, color_img);
-            ui.ctx().data_mut(|d| {
-                d.insert_temp(meta_id, GalleryThumbSlotMeta { mutation_seq: seq, width_px, height_px, filter_slug, tex_id, failed: false });
-            });
+            let tex_id = upload_gallery_thumb_lru(ui.ctx(), gallery_cache_id, &req_key, color_img);
             painter.image(tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
         } else {
             paint_chart_scene_vector_preview(&painter, &scene, paper_rect);
@@ -553,21 +648,20 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
 
     if let Some(worker) = worker {
         let slot_key = (String::from("gallery_thumb"), sheet_id.clone());
-        match worker.poll_or_submit(slot_key, req_key, &scene, app.preview_filter, ui.ctx()) {
+        match worker.poll_or_submit(slot_key, req_key.clone(), &scene, app.preview_filter, ui.ctx()) {
             AsyncRasterPoll::Ready(maybe_img) => {
                 if let Some(raster) = maybe_img {
                     let color_img = raster_to_color_image(&scene, &raster);
-                    let tex_id = upload_canvas_texture(ui.ctx(), &tex_slot_tag, color_img);
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(meta_id, GalleryThumbSlotMeta { mutation_seq: seq, width_px, height_px, filter_slug, tex_id, failed: false });
-                    });
+                    let tex_id = upload_gallery_thumb_lru(ui.ctx(), gallery_cache_id, &req_key, color_img);
                     painter.image(tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
                 } else {
-                    let dummy = cached.as_ref().map(|e| e.tex_id).unwrap_or_default();
                     ui.ctx().data_mut(|d| {
-                        d.insert_temp(
-                            meta_id,
-                            GalleryThumbSlotMeta { mutation_seq: seq, width_px, height_px, filter_slug, tex_id: dummy, failed: true },
+                        d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_cache_id).mark_failed(
+                            sheet_id,
+                            seq,
+                            width_px,
+                            height_px,
+                            filter_slug,
                         );
                     });
                     paint_chart_scene_vector_preview(&painter, &scene, paper_rect);

@@ -26,11 +26,21 @@ use crate::control_io::dispatch_ui_command_as_ui;
 
 fn created_sheet_id_from_outcome(command_id: &str, payload: &serde_json::Value) -> Option<SheetId> {
     let keys: &[&str] = match command_id {
-        "sheet.createData" | "sheet.createLayout" | "sheet.createInfo" => &["sheet_id", "new_sheet_id"],
-        "sheet.duplicate" | "sheet.duplicateFamily" => &["new_sheet_id", "sheet_id"],
+        "sheet.createData" | "layout.create" => &["sheet_id", "new_sheet_id", "layout_sheet_id"],
+        "sheet.duplicate" | "sheet.duplicateFamily" | "sheet.clonePipeline" | "sheet.extractResultTab" => {
+            &["new_sheet_id", "sheet_id", "result_sheet_id"]
+        }
         "graph.create" => &["graph_sheet_id", "sheet_id"],
         "analysis.run" => &["result_sheet_id", "output_sheet_id", "sheet_id"],
-        cmd if cmd.starts_with("transform.") || cmd.starts_with("simulate.") => &["result_sheet_id", "output_sheet_id", "new_sheet_id", "sheet_id"],
+        "table.simulateXy"
+        | "table.simulateDistributions"
+        | "table.randomizeGroups"
+        | "table.randomSampleRows"
+        | "table.importPlateMap"
+        | "table.importTidyLong"
+        | "table.importCsv"
+        | "table.importXlsx" => &["sheet_id", "new_sheet_id", "output_sheet_id", "result_sheet_id"],
+        cmd if cmd.starts_with("transform.") => &["result_sheet_id", "output_sheet_id", "new_sheet_id", "sheet_id"],
         _ => return None,
     };
     for key in keys {
@@ -52,6 +62,9 @@ fn finish_engine_intent_side_effects(
 ) {
     if matches!(command_id, "edit.undo" | "edit.redo" | "sheet.select") {
         crate::interaction::clear_inspector_axis_buffers(app);
+    }
+    if matches!(command_id, "project.new" | "file.new" | "project.open" | "project.restoreCheckpoint" | "edit.undo" | "edit.redo") {
+        app.egui_views.info_view.reset_project_drafts();
     }
     if command_id == "sheet.select"
         && let Some(active_id) = app.session.document().active_sheet_id.clone()

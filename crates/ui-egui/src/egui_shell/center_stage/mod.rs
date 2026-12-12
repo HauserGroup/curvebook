@@ -869,10 +869,11 @@ fn render_mv_formula_bar_if_active(
 
     let te_id = Id::unique("formula_bar.input");
     let was_focused = ui.ctx().memory(|m| m.focused() == Some(te_id));
-    let enter_pressed = was_focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
-    let esc_pressed = (was_focused || app.focus_widget_id.as_deref() == Some("formula_bar.input"))
+    let enter_pressed = input_enabled && was_focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+    let esc_pressed = input_enabled
+        && (was_focused || app.focus_widget_id.as_deref() == Some("formula_bar.input"))
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
-    let tab_pressed = was_focused && !fb.completions.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab));
+    let tab_pressed = input_enabled && was_focused && !fb.completions.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab));
 
     egui::Frame::NONE.fill(tokens.surface_backdrop).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |bar| {
         bar.horizontal(|row| {

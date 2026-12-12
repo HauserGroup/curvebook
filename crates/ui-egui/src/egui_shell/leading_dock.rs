@@ -708,7 +708,7 @@ fn render_navigator_pane(
     );
     ui.add_space(tokens.metrics.space_xs);
 
-    let visible_nodes = collect_visible_nav_nodes(app, state);
+    let visible_nodes = collect_visible_nav_nodes(Some(ui.ctx()), app, state);
     let visible_ids: Vec<SheetId> = visible_nodes
         .iter()
         .filter_map(|n| match &n.node {

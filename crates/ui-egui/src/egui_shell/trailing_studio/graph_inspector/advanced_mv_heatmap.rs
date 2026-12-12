@@ -420,6 +420,36 @@ fn collect_mv_variable_names(doc: &ProjectDocument, gs: &GraphSheet) -> Vec<Stri
     }
 }
 
+fn cached_mv_levels(
+    cache: &mut Option<(super::MvLevelsCacheKey, (Vec<String>, bool))>,
+    doc: &ProjectDocument,
+    mutation_seq: u64,
+    gs: &GraphSheet,
+    enc: &MultivariateGraphEncoding,
+) -> (Vec<String>, bool) {
+    let (color_column, color_level_order_override) = match &enc.color {
+        ColorChannelMapping::Categorical { column, level_order_override, .. } => (Some(*column), level_order_override.clone()),
+        _ => (None, None),
+    };
+    let key = super::MvLevelsCacheKey {
+        graph_sheet_id: gs.id.clone(),
+        mutation_seq,
+        x_column: enc.x_column,
+        x_is_categorical_mode: matches!(enc.plot_mode, MultivariatePlotMode::CategoricalSummary { .. }),
+        x_level_order_override: enc.x_level_order_override.clone(),
+        color_column,
+        color_level_order_override,
+    };
+    if let Some((cached_key, cached_val)) = cache.as_ref()
+        && *cached_key == key
+    {
+        return cached_val.clone();
+    }
+    let val = collect_mv_levels(doc, gs, enc);
+    *cache = Some((key, val.clone()));
+    val
+}
+
 fn collect_mv_levels(doc: &ProjectDocument, gs: &GraphSheet, enc: &MultivariateGraphEncoding) -> (Vec<String>, bool) {
     let Some(ds) = doc
         .data_sheet(&gs.spec.primary_source_sheet_id)
@@ -640,7 +670,7 @@ pub(super) fn render_mv_advanced(
     }
 
     // Categorical Level Ordering
-    let (mut levels, level_is_x) = collect_mv_levels(doc, gs, &enc);
+    let (mut levels, level_is_x) = cached_mv_levels(&mut state.graph_inspector.mv_levels_cache, doc, app.mutation_seq(), gs, &enc);
     if !levels.is_empty() {
         let sel_level = state
             .graph_inspector

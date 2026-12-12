@@ -92,6 +92,15 @@ fn render_search_empty_state_with_quip(ui: &mut egui::Ui, tokens: &Tokens, quip:
     });
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PaletteQueryCacheKey {
+    query: String,
+    mutation_seq: u64,
+    locale: String,
+    active_sheet_id: Option<SheetId>,
+    recents: SearchRecents,
+}
+
 /// Persistent `egui_shell` state for the `Cmd/Ctrl+K` Command Palette overlay.
 ///
 /// Search text (`query`) and selection (`selected_index`) live solely on
@@ -100,6 +109,31 @@ fn render_search_empty_state_with_quip(ui: &mut egui::Ui, tokens: &Tokens, quip:
 pub struct CommandPaletteEguiState {
     pub hovered_index: Option<usize>,
     pub just_opened: bool,
+    query_cache: Option<(PaletteQueryCacheKey, Arc<Vec<UnifiedSearchItem>>)>,
+}
+
+fn cached_query_unified(state: &mut CommandPaletteEguiState, app: &UiApp, query: &str, recents: &SearchRecents) -> Arc<Vec<UnifiedSearchItem>> {
+    let mutation_seq = app.mutation_seq();
+    let active_sheet_id = app.document().active_sheet_id.as_ref();
+    if let Some((key, items)) = state.query_cache.as_ref()
+        && key.query == query
+        && key.mutation_seq == mutation_seq
+        && key.locale == app.locale
+        && key.active_sheet_id.as_ref() == active_sheet_id
+        && &key.recents == recents
+    {
+        return Arc::clone(items);
+    }
+    let items = Arc::new(query_unified(app, query, 24, recents));
+    let key = PaletteQueryCacheKey {
+        query: query.to_owned(),
+        mutation_seq,
+        locale: app.locale.clone(),
+        active_sheet_id: active_sheet_id.cloned(),
+        recents: recents.clone(),
+    };
+    state.query_cache = Some((key, Arc::clone(&items)));
+    items
 }
 
 /// Per-frame layout & backdrop capture report emitted by [`render_command_palette`].
@@ -211,7 +245,7 @@ pub fn render_command_palette(
         state.hovered_index = None;
     }
 
-    let mut items = query_unified(app, &query, 24, recents);
+    let mut items = cached_query_unified(state, app, &query, recents);
     report.match_count = items.len();
     clamp_palette_selection(&mut selected_index, state, items.len());
 
@@ -221,7 +255,7 @@ pub fn render_command_palette(
     let key_nav = consume_palette_keys(ctx, app, &mut query, &mut selected_index, &items, ghost_suffix.as_deref(), query_focused, intents);
     if key_nav.accepted_ghost {
         push_palette_query_patch(&query, intents);
-        items = query_unified(app, &query, 24, recents);
+        items = cached_query_unified(state, app, &query, recents);
         report.match_count = items.len();
         clamp_palette_selection(&mut selected_index, state, items.len());
     }
@@ -259,7 +293,7 @@ pub fn render_command_palette(
             }
             if query != prev_query {
                 push_palette_query_patch(&query, intents);
-                items = query_unified(app, &query, 24, recents);
+                items = cached_query_unified(state, app, &query, recents);
                 report.match_count = items.len();
                 selected_index = items.iter().position(|r| r.enabled).unwrap_or(0);
             }
@@ -286,7 +320,7 @@ pub fn render_command_palette(
             ui.add_space(4.0);
             if render_palette_scope_pills(ui, &mut query, tokens, meta) {
                 push_palette_query_patch(&query, intents);
-                items = query_unified(app, &query, 24, recents);
+                items = cached_query_unified(state, app, &query, recents);
                 report.match_count = items.len();
                 selected_index = items.iter().position(|r| r.enabled).unwrap_or(0);
                 query_resp.request_focus();

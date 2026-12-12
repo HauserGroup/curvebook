@@ -140,6 +140,19 @@ impl InfoViewEguiState {
             self.notes_focus_seen = false;
         }
     }
+
+    /// Clear transient note and constant-editing drafts when the underlying project or history
+    /// changes (`project.new`, `project.open`, `project.restoreCheckpoint`, `edit.undo`, `edit.redo`).
+    pub(crate) fn reset_project_drafts(&mut self) {
+        self.notes_draft = None;
+        self.notes_dirty = false;
+        self.notes_focus_seen = false;
+        self.editing_key = None;
+        self.editing_sheet_id = None;
+        self.editing_value.clear();
+        self.editing_units.clear();
+        self.editing_focus_seen = false;
+    }
 }
 
 /// Per-frame region report returned by [`render_info_view`].

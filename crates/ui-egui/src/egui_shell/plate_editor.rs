@@ -1236,7 +1236,7 @@ fn format_plate_selection_summary(geom: PlateGeometry, rect: Option<(usize, usiz
 }
 
 fn parse_plate_f64(raw: &str, preset: &LocalePreset) -> Option<f64> {
-    parse_localized_number_input(raw.trim(), preset).or_else(|| raw.trim().replace(',', ".").parse::<f64>().ok()).filter(|v| v.is_finite())
+    parse_localized_number_input(raw.trim(), preset).filter(|v| v.is_finite())
 }
 
 /// Convert a [`TableKind`] into the transform crate's [`curvebook_transform::TargetArchetypeKind`].

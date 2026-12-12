@@ -24,8 +24,8 @@ use crate::inspect::ZLayer;
 use super::context_menus::render_graph_context_menu;
 use super::embedded_objects::render_graph_embedded_objects;
 use super::spatial_hover::{
-    PlottedPointSpatialIndex, detect_colorbar_region, format_canvas_point_xy, hit_test_point_indexed, hover_row_title, rect_pt_contains,
-    resolve_graph_canvas_double_click, sample_colorbar_readout, update_canvas_hover_dwell,
+    PlottedPointSpatialIndex, detect_colorbar_region, format_canvas_point_xy, hit_test_point_indexed, hover_row_title, parse_scene_tick_number,
+    rect_pt_contains, resolve_graph_canvas_double_click, sample_colorbar_readout, update_canvas_hover_dwell,
 };
 use super::state::{CanvasHoverReadout, CanvasOverlayCtx};
 use super::{CanvasViewContext, CanvasViewEguiState, CanvasViewFrameReport};
@@ -48,6 +48,7 @@ pub(super) struct GraphOverlayCtx<'a> {
     pub(super) scene: &'a ChartScene,
     pub(super) paper_rect: Rect,
     pub(super) tokens: &'a Tokens,
+    pub(super) locale_preset: &'a crate::i18n::LocalePreset,
 }
 
 pub(super) fn render_graph_hud_overlays(
@@ -113,7 +114,7 @@ pub(super) fn render_graph_hud_overlays(
                 || i.pointer.is_decidedly_dragging()
         });
     let pointer_pos = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos())).filter(|p| paper_rect.contains(*p));
-    let colorbar_opt = detect_colorbar_region(scene);
+    let colorbar_opt = detect_colorbar_region(scene, &app.locale_preset);
 
     let mut dwell_target: Option<(SheetId, Option<usize>)> = None;
     let mut floating_tip: Option<(Pos2, String, String)> = None;
@@ -219,7 +220,7 @@ pub(super) fn render_graph_hud_overlays(
         );
     }
 
-    let ov = GraphOverlayCtx { gs, doc, scene, paper_rect, tokens };
+    let ov = GraphOverlayCtx { gs, doc, scene, paper_rect, tokens, locale_preset: &app.locale_preset };
 
     // 3. Pairwise Significance Brackets & Compact Letter Display (CLD) HUD
     let has_pairwise_results = doc.result_sheets.iter().any(|r| !r.pairwise_comparisons.is_empty());
@@ -308,14 +309,34 @@ fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled:
                         ..LinkButtonSpec::new("canvas.pairwise_cld_recommend", "Switch to Letters", ZLayer::FloatingOverlay)
                     },
                 );
-                if cld_btn.clicked()
-                    && enabled
-                    && let Some(rs_id) = doc.result_sheets.iter().find(|r| !r.pairwise_comparisons.is_empty()).map(|r| &r.id)
-                {
-                    intents.push_engine(
-                        "graph.setCompactLetterDisplay",
-                        json!({ "sheet_id": gs.id.as_str(), "result_sheet_id": rs_id.as_str(), "enabled": true }),
-                    );
+                if cld_btn.clicked() && enabled {
+                    let rs_id = gs
+                        .spec
+                        .comparisons
+                        .first()
+                        .map(|b| &b.result_sheet_id)
+                        .filter(|id| doc.result_sheet(id).is_some_and(|r| !r.pairwise_comparisons.is_empty()))
+                        .or_else(|| {
+                            doc.result_sheets
+                                .iter()
+                                .find(|r| {
+                                    !r.pairwise_comparisons.is_empty()
+                                        && r.analysis.source_sheet_id.as_ref() == Some(&gs.spec.primary_source_sheet_id)
+                                })
+                                .map(|r| &r.id)
+                        })
+                        .or_else(|| doc.result_sheets.iter().find(|r| !r.pairwise_comparisons.is_empty()).map(|r| &r.id));
+                    if let Some(rs_id) = rs_id {
+                        intents.push_engine(
+                            "graph.setCompactLetterDisplay",
+                            json!({
+                                "sheet_id": gs.id.as_str(),
+                                "result_sheet_id": rs_id.as_str(),
+                                "enabled": true,
+                                "pairwise_display_mode": "compact_letter_display_only",
+                            }),
+                        );
+                    }
                 }
             }
         });
@@ -340,8 +361,8 @@ fn render_km_number_at_risk_track(
     state: &mut CanvasViewEguiState,
     meta: &mut FrameInspectMeta,
 ) -> Option<Rect> {
-    let GraphOverlayCtx { gs, doc, scene, paper_rect, tokens, .. } = *ov;
-    let ticks = extract_x_axis_ticks_pt(gs, scene);
+    let GraphOverlayCtx { gs, doc, scene, paper_rect, tokens, locale_preset } = *ov;
+    let ticks = extract_x_axis_ticks_pt(gs, scene, locale_preset);
     if ticks.is_empty() {
         state.km_at_risk_rows = 0;
         return None;
@@ -386,7 +407,7 @@ fn render_km_number_at_risk_track(
     Some(track_rect)
 }
 
-fn extract_x_axis_ticks_pt(gs: &GraphSheet, scene: &ChartScene) -> Vec<(f64, f64)> {
+fn extract_x_axis_ticks_pt(gs: &GraphSheet, scene: &ChartScene, locale_preset: &crate::i18n::LocalePreset) -> Vec<(f64, f64)> {
     let plot_r = scene.plot_rect_pt;
     let mut ticks = Vec::new();
     for prim in &scene.primitives {
@@ -394,8 +415,7 @@ fn extract_x_axis_ticks_pt(gs: &GraphSheet, scene: &ChartScene) -> Vec<(f64, f64
             && (t.anchor_pt.y - (plot_r.bottom() + 10.0)).abs() <= 14.0
             && t.anchor_pt.x >= plot_r.x - 4.0
             && t.anchor_pt.x <= plot_r.right() + 4.0
-            && let Ok(val) = t.rich.plain_text().trim().parse::<f64>()
-            && val.is_finite()
+            && let Some(val) = parse_scene_tick_number(&t.rich.plain_text(), locale_preset)
         {
             ticks.push((val, t.anchor_pt.x));
         }

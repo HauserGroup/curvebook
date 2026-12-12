@@ -136,6 +136,7 @@ pub(super) fn render_multi_archetype_grid(
         tokens,
         metrics: render_ctx.metrics,
         blocked,
+        modal_blocked: render_ctx.modal_blocked,
         pane_focused: render_ctx.pane_focused,
         pane_salt: render_ctx.pane_salt,
         locale: tokens.locale,
@@ -286,7 +287,13 @@ fn render_multi_gutter_body(
                     fstate.aux.clear_x_selection();
                     let shift_held = gui.input(|i| i.modifiers.shift);
                     if shift_held {
-                        let anchor_row = app.grid.tool.anchor.map_or(row, |a| a.row).min(geom.row_count.saturating_sub(1));
+                        let anchor_row = app
+                            .grid
+                            .selection_belongs_to(&ds.id)
+                            .then_some(app.grid.tool.anchor)
+                            .flatten()
+                            .map_or(row, |a| a.row)
+                            .min(geom.row_count.saturating_sub(1));
                         fstate.intents.push(UiIntent::SelectGridCell { sheet_id: Some(ds.id.clone()), coord: GridCellCoord::new(anchor_row, 0, 0) });
                         fstate.intents.push(UiIntent::ExtendGridSelection {
                             sheet_id: Some(ds.id.clone()),

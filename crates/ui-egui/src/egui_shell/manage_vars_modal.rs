@@ -53,6 +53,15 @@ impl ManageVarsFilter {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RecodePreviewCacheEntry {
+    sheet_id: SheetId,
+    mutation_seq: u64,
+    col: usize,
+    mappings: Vec<(String, String)>,
+    result: Option<(usize, usize)>,
+}
+
 /// Persistent transient UI state for `render_manage_vars_modal`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ManageVarsModalEguiState {
@@ -74,6 +83,8 @@ pub struct ManageVarsModalEguiState {
     pub session_undo_depth: Option<usize>,
     pub session_mutation_seq: Option<u64>,
     pub staged_title_unit_drafts: std::collections::BTreeMap<(SheetId, usize), (String, String)>,
+    ordered_levels_cache: Option<(SheetId, u64, usize, std::sync::Arc<Vec<CategoricalLevelSummary>>)>,
+    recode_preview_cache: Option<RecodePreviewCacheEntry>,
 }
 
 #[derive(Clone, Copy)]
@@ -81,7 +92,76 @@ struct ManageVarsSheetCtx<'a> {
     ds: &'a DataSheet,
     mv: &'a MultipleVariablesTable,
     col: usize,
+    mutation_seq: u64,
     tokens: &'a Tokens,
+}
+
+fn cached_ordered_levels(
+    state: &mut ManageVarsModalEguiState,
+    sheet: ManageVarsSheetCtx<'_>,
+    var: &VariableColumn,
+) -> std::sync::Arc<Vec<CategoricalLevelSummary>> {
+    if let Some((sid, seq, c, lvls)) = state.ordered_levels_cache.as_ref()
+        && *sid == sheet.ds.id
+        && *seq == sheet.mutation_seq
+        && *c == sheet.col
+    {
+        return std::sync::Arc::clone(lvls);
+    }
+    let lvls = std::sync::Arc::new(var.ordered_levels());
+    state.ordered_levels_cache = Some((sheet.ds.id.clone(), sheet.mutation_seq, sheet.col, std::sync::Arc::clone(&lvls)));
+    lvls
+}
+
+fn preview_recode_from_levels(levels: &[CategoricalLevelSummary], mappings: &[(String, String)]) -> (usize, usize) {
+    let mut map: std::collections::HashMap<&str, &str> = std::collections::HashMap::with_capacity(mappings.len());
+    for (from, to) in mappings {
+        let from_t = from.trim();
+        let to_t = to.trim();
+        if from_t != to_t {
+            map.entry(from_t).or_insert(to_t);
+        }
+    }
+    let mut changed = 0usize;
+    let mut resulting: std::collections::HashSet<&str> = std::collections::HashSet::with_capacity(levels.len());
+    for lvl in levels {
+        if let Some(&to_t) = map.get(lvl.level.as_str()) {
+            changed += lvl.included_count + lvl.excluded_count;
+            if !to_t.is_empty() {
+                resulting.insert(to_t);
+            }
+        } else if !lvl.level.is_empty() {
+            resulting.insert(lvl.level.as_str());
+        }
+    }
+    (changed, resulting.len())
+}
+
+fn cached_recode_preview(
+    state: &mut ManageVarsModalEguiState,
+    sheet: ManageVarsSheetCtx<'_>,
+    mappings: &[(String, String)],
+) -> Option<(usize, usize)> {
+    if let Some(cached) = state.recode_preview_cache.as_ref()
+        && cached.sheet_id == sheet.ds.id
+        && cached.mutation_seq == sheet.mutation_seq
+        && cached.col == sheet.col
+        && cached.mappings.as_slice() == mappings
+    {
+        return cached.result;
+    }
+    let res = sheet.mv.variables.get(sheet.col).map(|var| {
+        let lvls = cached_ordered_levels(state, sheet, var);
+        preview_recode_from_levels(&lvls, mappings)
+    });
+    state.recode_preview_cache = Some(RecodePreviewCacheEntry {
+        sheet_id: sheet.ds.id.clone(),
+        mutation_seq: sheet.mutation_seq,
+        col: sheet.col,
+        mappings: mappings.to_vec(),
+        result: res,
+    });
+    res
 }
 
 fn compute_manage_vars_revert_steps(app: &UiApp, state: &mut ManageVarsModalEguiState) -> usize {
@@ -292,7 +372,7 @@ pub fn render_manage_vars_modal(
                     }
                 }
 
-                let sheet = ManageVarsSheetCtx { ds, mv, col: sel_col, tokens };
+                let sheet = ManageVarsSheetCtx { ds, mv, col: sel_col, mutation_seq: app.mutation_seq(), tokens };
                 let compact = inner_w < 540.0;
                 if compact {
                     egui::ScrollArea::vertical()
@@ -394,7 +474,7 @@ fn render_master_pane(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let ManageVarsSheetCtx { ds, mv, col: sel_col, tokens } = sheet;
+    let ManageVarsSheetCtx { ds, mv, col: sel_col, tokens, .. } = sheet;
     ui.label(RichText::new("Variables").strong().color(tokens.text_primary));
     let sr = super::ui_kit::input_border_scope(ui, tokens, |ui| {
         ui.add(super::ui_kit::singleline_text_edit(&mut state.search_query).hint_text("Search variables").desired_width(avail_w))
@@ -690,7 +770,7 @@ fn render_detail_level_ordering_section(
     });
 
     ui.add_space(if tight_h { tokens.metrics.space_xxs } else { tokens.metrics.space_xs });
-    let live_levels = var.ordered_levels();
+    let live_levels = cached_ordered_levels(state, sheet, var);
     render_levels_inspector(ui, sheet, &live_levels, state, meta, intents);
 }
 
@@ -765,8 +845,8 @@ fn render_detail_bulk_recode_section(
             String::from("No staged recodes")
         } else {
             let summary = vd.recode_mappings.iter().map(|(f, t)| format!("{f} -> {t}")).collect::<Vec<_>>().join(", ");
-            match vd.preview_recode(ds) {
-                Some((n, lvls)) => format!("{summary} ({n} cells, {} levels)", lvls.len()),
+            match cached_recode_preview(state, sheet, &vd.recode_mappings) {
+                Some((n, lvl_count)) => format!("{summary} ({n} cells, {lvl_count} levels)"),
                 None => summary,
             }
         };
@@ -826,126 +906,144 @@ fn render_levels_inspector(
         return;
     }
 
-    let mut row_rects: Vec<Rect> = Vec::with_capacity(levels.len());
+    let mut row_rects: Vec<(usize, Rect)> = Vec::new();
     let mut commit_reorder: Option<(usize, usize)> = None;
+    const LEVEL_ROW_H: f32 = 30.0;
 
-    for (idx, item) in levels.iter().enumerate() {
-        if ui.cursor().top() > ui.clip_rect().bottom() + 1.0 {
-            ui.allocate_space(vec2(ui.available_width().max(1.0), 30.0));
-            continue;
-        }
-        let is_selected = state.selected_level.as_deref() == Some(item.level.as_str());
-        if is_selected && state.synced_level_key.as_deref() != Some(item.level.as_str()) {
+    egui::ScrollArea::vertical().id_salt(("mv_vars_levels_scroll", ds.id.as_str(), col)).max_height(220.0).auto_shrink([false, true]).show_rows(
+        ui,
+        LEVEL_ROW_H,
+        levels.len(),
+        |ui, row_range| {
+            for idx in row_range {
+                let Some(item) = levels.get(idx) else {
+                    continue;
+                };
+                let is_selected = state.selected_level.as_deref() == Some(item.level.as_str());
+                if is_selected && state.synced_level_key.as_deref() != Some(item.level.as_str()) {
+                    state.synced_level_key = Some(item.level.clone());
+                    state.rename_draft = item.level.clone();
+                    state.level_merge_target_draft.clear();
+                }
+                let frame_fill = if is_selected { tokens.accent.linear_multiply(0.14) } else { tokens.panel_bg };
+                let resp_frame = egui::Frame::new()
+                    .fill(frame_fill)
+                    .stroke(Stroke::new(1.0, if idx == 0 { tokens.accent } else { tokens.border }))
+                    .corner_radius(4.0)
+                    .inner_margin(vec2(6.0, 3.0))
+                    .show(ui, |row| {
+                        row.horizontal(|h| {
+                            let drag_lbl = "::";
+                            let dr = h.add_enabled(
+                                !ds.frozen,
+                                egui::Label::new(RichText::new(drag_lbl).color(tokens.text_muted)).sense(egui::Sense::drag()),
+                            );
+                            if dr.drag_started() {
+                                state.dragging_level = Some(idx);
+                                state.selected_level = Some(item.level.clone());
+                            }
+
+                            let title_lbl = if idx == 0 { format!("{} [Ref]", item.level) } else { item.level.clone() };
+                            let lvl_r = choice_pill(h, tokens, &title_lbl, is_selected, true);
+                            FormCtx::modal(h, tokens, meta).record_modal_button(&lvl_r, &format!("mv_formula.vars.level.{idx}"), &title_lbl, true);
+                            if lvl_r.clicked() {
+                                state.selected_level = Some(item.level.clone());
+                                state.synced_level_key = Some(item.level.clone());
+                                state.rename_draft = item.level.clone();
+                            }
+
+                            h.label(
+                                RichText::new(format!("{} incl / {} excl", item.included_count, item.excluded_count))
+                                    .size(tokens.metrics.font_ui_small_pt)
+                                    .color(tokens.text_muted),
+                            );
+
+                            let up_r = choice_pill(h, tokens, "Up", false, !ds.frozen && idx > 0);
+                            FormCtx::modal(h, tokens, meta).record_modal_button(
+                                &up_r,
+                                &format!("mv_formula.vars.level_up.{idx}"),
+                                "Move Level Up",
+                                !ds.frozen && idx > 0,
+                            );
+                            if up_r.clicked() {
+                                commit_reorder = Some((idx, idx.saturating_sub(1)));
+                            }
+
+                            let dn_r = choice_pill(h, tokens, "Dn", false, !ds.frozen && idx + 1 < levels.len());
+                            FormCtx::modal(h, tokens, meta).record_modal_button(
+                                &dn_r,
+                                &format!("mv_formula.vars.level_dn.{idx}"),
+                                "Move Level Down",
+                                !ds.frozen && idx + 1 < levels.len(),
+                            );
+                            if dn_r.clicked() {
+                                commit_reorder = Some((idx, idx + 1));
+                            }
+
+                            let ref_r = choice_pill(h, tokens, "Pin Ref", idx == 0, !ds.frozen);
+                            FormCtx::modal(h, tokens, meta).record_modal_button(
+                                &ref_r,
+                                &format!("mv_formula.vars.level_ref.{idx}"),
+                                "Pin Ref",
+                                !ds.frozen,
+                            );
+                            if ref_r.clicked() {
+                                intents.push(UiIntent::ApplyManageVarOrder {
+                                    sheet_id: ds.id.clone(),
+                                    column: col,
+                                    order: LevelOrderSpec { order: LevelOrderKind::Explicit(explicit_names.clone()), reversed: false },
+                                    reference_level: Some(item.level.clone()),
+                                });
+                            }
+                        });
+                    });
+                row_rects.push((idx, resp_frame.response.rect));
+            }
+        },
+    );
+
+    if let Some(idx) = sel_idx
+        && let Some(item) = levels.get(idx)
+    {
+        if state.synced_level_key.as_deref() != Some(item.level.as_str()) {
             state.synced_level_key = Some(item.level.clone());
             state.rename_draft = item.level.clone();
             state.level_merge_target_draft.clear();
         }
-        let frame_fill = if is_selected { tokens.accent.linear_multiply(0.14) } else { tokens.panel_bg };
-        let resp_frame = egui::Frame::new()
-            .fill(frame_fill)
-            .stroke(Stroke::new(1.0, if idx == 0 { tokens.accent } else { tokens.border }))
-            .corner_radius(4.0)
-            .inner_margin(vec2(6.0, 3.0))
-            .show(ui, |row| {
-                row.horizontal_wrapped(|h| {
-                    let drag_lbl = "::";
-                    let dr = h.add_enabled(!ds.frozen, egui::Label::new(RichText::new(drag_lbl).color(tokens.text_muted)).sense(egui::Sense::drag()));
-                    if dr.drag_started() {
-                        state.dragging_level = Some(idx);
-                        state.selected_level = Some(item.level.clone());
-                    }
-
-                    let title_lbl = if idx == 0 { format!("{} [Ref]", item.level) } else { item.level.clone() };
-                    let lvl_r = choice_pill(h, tokens, &title_lbl, is_selected, true);
-                    FormCtx::modal(h, tokens, meta).record_modal_button(&lvl_r, &format!("mv_formula.vars.level.{idx}"), &title_lbl, true);
-                    if lvl_r.clicked() {
-                        state.selected_level = Some(item.level.clone());
-                        state.synced_level_key = Some(item.level.clone());
-                        state.rename_draft = item.level.clone();
-                    }
-
-                    h.label(
-                        RichText::new(format!("{} incl / {} excl", item.included_count, item.excluded_count))
-                            .size(tokens.metrics.font_ui_small_pt)
-                            .color(tokens.text_muted),
-                    );
-
-                    let up_r = choice_pill(h, tokens, "Up", false, !ds.frozen && idx > 0);
-                    FormCtx::modal(h, tokens, meta).record_modal_button(
-                        &up_r,
-                        &format!("mv_formula.vars.level_up.{idx}"),
-                        "Move Level Up",
-                        !ds.frozen && idx > 0,
-                    );
-                    if up_r.clicked() {
-                        commit_reorder = Some((idx, idx.saturating_sub(1)));
-                    }
-
-                    let dn_r = choice_pill(h, tokens, "Dn", false, !ds.frozen && idx + 1 < levels.len());
-                    FormCtx::modal(h, tokens, meta).record_modal_button(
-                        &dn_r,
-                        &format!("mv_formula.vars.level_dn.{idx}"),
-                        "Move Level Down",
-                        !ds.frozen && idx + 1 < levels.len(),
-                    );
-                    if dn_r.clicked() {
-                        commit_reorder = Some((idx, idx + 1));
-                    }
-
-                    let ref_r = choice_pill(h, tokens, "Pin Ref", idx == 0, !ds.frozen);
-                    FormCtx::modal(h, tokens, meta).record_modal_button(&ref_r, &format!("mv_formula.vars.level_ref.{idx}"), "Pin Ref", !ds.frozen);
-                    if ref_r.clicked() {
-                        intents.push(UiIntent::ApplyManageVarOrder {
-                            sheet_id: ds.id.clone(),
-                            column: col,
-                            order: LevelOrderSpec { order: LevelOrderKind::Explicit(explicit_names.clone()), reversed: false },
-                            reference_level: Some(item.level.clone()),
-                        });
-                    }
-                });
-
-                if is_selected {
-                    row.horizontal_wrapped(|edit_row| {
-                        edit_row.label("Rename/Merge to:");
-                        let er = super::ui_kit::input_border_scope(edit_row, tokens, |ui| {
-                            ui.add_enabled(
-                                !ds.frozen,
-                                super::ui_kit::singleline_text_edit(&mut state.rename_draft).hint_text("New level name").desired_width(105.0),
-                            )
-                        });
-                        FormCtx::modal(edit_row, tokens, meta).record_modal(
-                            &er,
-                            &format!("mv_formula.vars.level_rename.{idx}"),
-                            "textbox",
-                            "Inline Level Rename",
-                            Some(state.rename_draft.clone()),
-                            !ds.frozen,
-                        );
-                        let mr_lbl = tr(tokens.locale, "mv.vars.apply_rename_merge");
-                        let trimmed = state.rename_draft.trim();
-                        let can_recode = !ds.frozen && !trimmed.is_empty() && trimmed != item.level;
-                        let mr = edit_row.add_enabled(
-                            can_recode,
-                            crate::egui_shell::ui_kit::egui_button(edit_row, mr_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
-                        );
-                        FormCtx::modal(edit_row, tokens, meta).record_modal_button(
-                            &mr,
-                            &format!("mv_formula.vars.level_merge.{idx}"),
-                            mr_lbl,
-                            can_recode,
-                        );
-                        if mr.clicked() || (er.lost_focus() && er.ctx.input(|i| i.key_pressed(egui::Key::Enter)) && can_recode) {
-                            intents.push_engine(
-                                "table.recodeLevels",
-                                json!({ "sheet_id": ds.id.as_str(), "col": col, "mappings": [{ "from": item.level, "to": trimmed }] }),
-                            );
-                            state.selected_level = Some(trimmed.to_owned());
-                            state.synced_level_key = None;
-                        }
-                    });
-                }
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|edit_row| {
+            edit_row.label("Rename/Merge to:");
+            let er = super::ui_kit::input_border_scope(edit_row, tokens, |ui| {
+                ui.add_enabled(
+                    !ds.frozen,
+                    super::ui_kit::singleline_text_edit(&mut state.rename_draft).hint_text("New level name").desired_width(105.0),
+                )
             });
-        row_rects.push(resp_frame.response.rect);
+            FormCtx::modal(edit_row, tokens, meta).record_modal(
+                &er,
+                &format!("mv_formula.vars.level_rename.{idx}"),
+                "textbox",
+                "Inline Level Rename",
+                Some(state.rename_draft.clone()),
+                !ds.frozen,
+            );
+            let mr_lbl = tr(tokens.locale, "mv.vars.apply_rename_merge");
+            let trimmed = state.rename_draft.trim();
+            let can_recode = !ds.frozen && !trimmed.is_empty() && trimmed != item.level;
+            let mr = edit_row.add_enabled(
+                can_recode,
+                crate::egui_shell::ui_kit::egui_button(edit_row, mr_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+            );
+            FormCtx::modal(edit_row, tokens, meta).record_modal_button(&mr, &format!("mv_formula.vars.level_merge.{idx}"), mr_lbl, can_recode);
+            if mr.clicked() || (er.lost_focus() && er.ctx.input(|i| i.key_pressed(egui::Key::Enter)) && can_recode) {
+                intents.push_engine(
+                    "table.recodeLevels",
+                    json!({ "sheet_id": ds.id.as_str(), "col": col, "mappings": [{ "from": item.level, "to": trimmed }] }),
+                );
+                state.selected_level = Some(trimmed.to_owned());
+                state.synced_level_key = None;
+            }
+        });
     }
 
     // Complete pointer drag-to-reorder on pointer release.
@@ -953,7 +1051,7 @@ fn render_levels_inspector(
         && ui.input(|i| i.pointer.any_released())
     {
         if let Some(pos) = ui.input(|i| i.pointer.interact_pos())
-            && let Some(dst) = row_rects.iter().position(|r| r.contains(pos))
+            && let Some(&(dst, _)) = row_rects.iter().find(|(_, r)| r.contains(pos))
             && dst != drag_src
         {
             commit_reorder = Some((drag_src, dst));
