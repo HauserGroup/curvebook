@@ -160,6 +160,7 @@ fn render_scene_with_affine(
     let mut clip_stack = vec![canvas_clip];
     let mut active_vello_clip: Option<ClipRectPx> = None;
     let mut scratch_bez = BezPath::new();
+    let mut circle_batch = OpaqueCircleBatch::default();
 
     let start_idx = usize::from(skip_first_bg);
     for prim in scene.primitives.iter().skip(start_idx) {
@@ -168,12 +169,23 @@ fn render_scene_with_affine(
             ScenePrimitive::Path { path, fill, stroke, clip } => {
                 let effective_clip = resolve_effective_clip(active_clip, *clip, view);
                 if !effective_clip.is_empty() && !path.is_empty() {
-                    sync_vello_clip(&mut ctx, &mut active_vello_clip, effective_clip, canvas_clip);
-                    draw_path(&mut ctx, path, *fill, *stroke, view, stroke_scale, effective_clip, &mut scratch_bez);
+                    if let Some((fp_col, sp_col, center, r_px, width_px)) =
+                        match_opaque_filled_stroked_circle(path, *fill, *stroke, view, stroke_scale)
+                    {
+                        if !circle_batch.can_append(fp_col, sp_col, effective_clip) {
+                            circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
+                        }
+                        circle_batch.push(fp_col, sp_col, effective_clip, center, r_px, width_px);
+                    } else {
+                        circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
+                        sync_vello_clip(&mut ctx, &mut active_vello_clip, effective_clip, canvas_clip);
+                        draw_path(&mut ctx, path, *fill, *stroke, view, stroke_scale, effective_clip, &mut scratch_bez);
+                    }
                 }
             }
             ScenePrimitive::Text(text) => {
                 if !active_clip.is_empty() {
+                    circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
                     sync_vello_clip(&mut ctx, &mut active_vello_clip, active_clip, canvas_clip);
                     draw_text(&mut ctx, text, view, typography, fallbacks.as_deref_mut());
                 }
@@ -181,6 +193,7 @@ fn render_scene_with_affine(
             ScenePrimitive::RasterImage(raster) => {
                 let effective_clip = resolve_effective_clip(active_clip, raster.clip, view);
                 if !effective_clip.is_empty() {
+                    circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
                     sync_vello_clip(&mut ctx, &mut active_vello_clip, effective_clip, canvas_clip);
                     draw_raster_image(&mut ctx, raster, view);
                 }
@@ -200,6 +213,7 @@ fn render_scene_with_affine(
         }
     }
 
+    circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
     if active_vello_clip.is_some() {
         ctx.pop_clip_path();
     }
@@ -215,12 +229,9 @@ fn render_scene_with_affine(
     };
     ctx.render_with(&mut pixmap, &mut resources, raster_settings);
 
-    let mut rgba = Vec::new();
-    rgba.try_reserve_exact(byte_len).map_err(|err| RenderError::InvalidTarget {
-        message: format!("failed to reserve {byte_len} bytes for raster image ({width_px}x{height_px}): {err}"),
-    })?;
-    for &px in pixmap.data() {
-        rgba.extend_from_slice(&unpremultiply_pixel(px));
+    let mut rgba = vec![0u8; byte_len];
+    for (dst, &px) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(pixmap.data()) {
+        *dst = unpremultiply_pixel(px);
     }
 
     Ok(RasterImage { width_px, height_px, dpi, rgba })
@@ -603,18 +614,143 @@ fn try_extract_circle_px(path: &Path2D, view: Affine) -> Option<(Point, f64)> {
     Some((Point::new(cx, cy), 0.5 * (rx + ry)))
 }
 
-fn fill_circle_into(center: Point, r: f64, out: &mut BezPath) {
-    const KAPPA: f64 = 0.552_284_749_830_793_6;
-    out.truncate(0);
-    let k = r * KAPPA;
+fn append_circle_to(center: Point, r: f64, out: &mut BezPath) {
     let cx = center.x;
     let cy = center.y;
+    if r <= 2.4 {
+        // 6-gon: max chord error at r=2.4 px is 0.32 px, fast path for dense tiny scatter dots.
+        const S60: f64 = 0.866_025_403_784_438_6;
+        let hx = r * 0.5;
+        let hy = r * S60;
+        out.move_to(Point::new(cx + r, cy));
+        out.line_to(Point::new(cx + hx, cy + hy));
+        out.line_to(Point::new(cx - hx, cy + hy));
+        out.line_to(Point::new(cx - r, cy));
+        out.line_to(Point::new(cx - hx, cy - hy));
+        out.line_to(Point::new(cx + hx, cy - hy));
+        out.close_path();
+        return;
+    }
+    if r <= 4.0 {
+        // 8-gon: max chord error at r=3.5 px is 0.26 px, skipping cubic flattening for tiny scatter dots.
+        const S: f64 = std::f64::consts::FRAC_1_SQRT_2;
+        let d = r * S;
+        out.move_to(Point::new(cx + r, cy));
+        out.line_to(Point::new(cx + d, cy + d));
+        out.line_to(Point::new(cx, cy + r));
+        out.line_to(Point::new(cx - d, cy + d));
+        out.line_to(Point::new(cx - r, cy));
+        out.line_to(Point::new(cx - d, cy - d));
+        out.line_to(Point::new(cx, cy - r));
+        out.line_to(Point::new(cx + d, cy - d));
+        out.close_path();
+        return;
+    }
+    if r <= 7.0 {
+        // 12-gon: max chord error at r=7.0 px is 0.24 px.
+        const C30: f64 = 0.866_025_403_784_438_6;
+        let a = r * C30;
+        let b = r * 0.5;
+        out.move_to(Point::new(cx + r, cy));
+        out.line_to(Point::new(cx + a, cy + b));
+        out.line_to(Point::new(cx + b, cy + a));
+        out.line_to(Point::new(cx, cy + r));
+        out.line_to(Point::new(cx - b, cy + a));
+        out.line_to(Point::new(cx - a, cy + b));
+        out.line_to(Point::new(cx - r, cy));
+        out.line_to(Point::new(cx - a, cy - b));
+        out.line_to(Point::new(cx - b, cy - a));
+        out.line_to(Point::new(cx, cy - r));
+        out.line_to(Point::new(cx + b, cy - a));
+        out.line_to(Point::new(cx + a, cy - b));
+        out.close_path();
+        return;
+    }
+    const KAPPA: f64 = 0.552_284_749_830_793_6;
+    let k = r * KAPPA;
     out.move_to(Point::new(cx + r, cy));
     out.curve_to(Point::new(cx + r, cy + k), Point::new(cx + k, cy + r), Point::new(cx, cy + r));
     out.curve_to(Point::new(cx - k, cy + r), Point::new(cx - r, cy + k), Point::new(cx - r, cy));
     out.curve_to(Point::new(cx - r, cy - k), Point::new(cx - k, cy - r), Point::new(cx, cy - r));
     out.curve_to(Point::new(cx + k, cy - r), Point::new(cx + r, cy - k), Point::new(cx + r, cy));
     out.close_path();
+}
+
+fn match_opaque_filled_stroked_circle(
+    path: &Path2D,
+    fill: Option<FillPaint>,
+    stroke: Option<StrokePaint>,
+    view: Affine,
+    stroke_scale: f64,
+) -> Option<(Rgba8, Rgba8, Point, f64, f64)> {
+    let (Some(fp), Some(sp)) = (fill, stroke) else {
+        return None;
+    };
+    if fp.color.a != u8::MAX || sp.color.a != u8::MAX || !sp.width_pt.is_finite() || sp.width_pt <= 0.0 || !sp.dash.dash_multipliers().is_empty() {
+        return None;
+    }
+    let (center, r_px) = try_extract_circle_px(path, view)?;
+    let width_px = (sp.width_pt * stroke_scale).max(0.5);
+    Some((fp.color, sp.color, center, r_px, width_px))
+}
+
+#[derive(Default)]
+struct OpaqueCircleBatch {
+    key: Option<(Rgba8, Rgba8, ClipRectPx)>,
+    outer: BezPath,
+    inner: BezPath,
+    seen_half_px: std::collections::HashSet<(i32, i32)>,
+}
+
+impl OpaqueCircleBatch {
+    fn can_append(&self, fill_color: Rgba8, stroke_color: Rgba8, clip: ClipRectPx) -> bool {
+        match self.key {
+            None => true,
+            Some((fc, sc, cl)) => fc == fill_color && sc == stroke_color && clip_rect_eq(cl, clip),
+        }
+    }
+
+    fn push(&mut self, fill_color: Rgba8, stroke_color: Rgba8, clip: ClipRectPx, center: Point, r_px: f64, width_px: f64) {
+        self.key = Some((fill_color, stroke_color, clip));
+        if r_px <= 5.0 {
+            #[allow(clippy::cast_possible_truncation)]
+            let qx = (center.x * 2.0).round().clamp_or_lo(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+            #[allow(clippy::cast_possible_truncation)]
+            let qy = (center.y * 2.0).round().clamp_or_lo(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+            if !self.seen_half_px.insert((qx, qy)) {
+                return;
+            }
+        }
+        let half_w = 0.5 * width_px;
+        append_circle_to(center, r_px + half_w, &mut self.outer);
+        if fill_color != stroke_color {
+            let inner_r = r_px - half_w;
+            if inner_r > 0.05 {
+                append_circle_to(center, inner_r, &mut self.inner);
+            }
+        }
+    }
+
+    fn flush(&mut self, ctx: &mut RenderContext, active_vello_clip: &mut Option<ClipRectPx>, canvas_clip: ClipRectPx) {
+        let Some((fill_color, stroke_color, clip)) = self.key.take() else {
+            return;
+        };
+        self.seen_half_px.clear();
+        if self.outer.is_empty() {
+            return;
+        }
+        sync_vello_clip(ctx, active_vello_clip, clip, canvas_clip);
+        ctx.set_transform(Affine::IDENTITY);
+        ctx.set_fill_rule(Fill::NonZero);
+        ctx.set_paint(rgba8_to_vello_color(stroke_color));
+        ctx.fill_path(&self.outer);
+        if !self.inner.is_empty() {
+            ctx.set_paint(rgba8_to_vello_color(fill_color));
+            ctx.fill_path(&self.inner);
+        }
+        self.outer.truncate(0);
+        self.inner.truncate(0);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -635,31 +771,6 @@ fn draw_path(
     }
 
     ctx.set_transform(Affine::IDENTITY);
-
-    // Fast exact path for opaque filled+stroked circles: replace expensive cubic stroke expansion
-    // with two concentric filled circles (outer = r + w/2 in stroke color, inner = r - w/2 in fill color).
-    if let (Some(fp), Some(sp)) = (fill, stroke)
-        && fp.color.a == u8::MAX
-        && sp.color.a == u8::MAX
-        && sp.width_pt.is_finite()
-        && sp.width_pt > 0.0
-        && sp.dash.dash_multipliers().is_empty()
-        && let Some((center, r_px)) = try_extract_circle_px(path, view)
-    {
-        let width_px = (sp.width_pt * stroke_scale).max(0.5);
-        let half_w = 0.5 * width_px;
-        ctx.set_fill_rule(Fill::NonZero);
-        fill_circle_into(center, r_px + half_w, scratch_bez);
-        ctx.set_paint(rgba8_to_vello_color(sp.color));
-        ctx.fill_path(scratch_bez);
-        let inner_r = r_px - half_w;
-        if inner_r > 0.05 {
-            fill_circle_into(center, inner_r, scratch_bez);
-            ctx.set_paint(rgba8_to_vello_color(fp.color));
-            ctx.fill_path(scratch_bez);
-        }
-        return;
-    }
 
     let snapped_w_opt = stroke.and_then(|sp| {
         if sp.color.a == 0 || !sp.width_pt.is_finite() || sp.width_pt <= 0.0 || !sp.dash.dash_multipliers().is_empty() {
