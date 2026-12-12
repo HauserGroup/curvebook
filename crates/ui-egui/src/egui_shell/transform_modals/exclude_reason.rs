@@ -28,7 +28,7 @@ pub fn render_exclude_with_reason_modal(
         state.synced_exclude_tag.clear();
         return ModalCaptureReport::default();
     }
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
 
@@ -242,10 +242,11 @@ pub fn render_exclude_with_reason_modal(
     let (state, intents) = shared;
     let _ = super::super::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, intents);
     let can_ok = !state.exclude_reason_draft.trim().is_empty() && !app.canvas_dialogs.exclude_with_reason.coords.is_empty();
-    let cmd_enter = ctx.input_mut(|i| {
-        i.consume_key(Modifiers::COMMAND, Key::Enter) || i.consume_key(Modifiers::CTRL, Key::Enter) || i.consume_key(Modifiers::MAC_CMD, Key::Enter)
-    });
-    let plain_enter = !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+    let cmd_enter = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::COMMAND, Key::Enter)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::Enter)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::MAC_CMD, Key::Enter);
+    let plain_enter =
+        crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, !wants_kb_before && !ctx.egui_wants_keyboard_input(), Modifiers::NONE, Key::Enter);
     if can_ok && (cmd_enter || plain_enter) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }

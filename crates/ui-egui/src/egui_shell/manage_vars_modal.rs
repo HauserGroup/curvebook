@@ -284,7 +284,7 @@ pub fn render_manage_vars_modal(
     if state.session_mutation_seq.is_none() {
         state.session_mutation_seq = Some(app.mutation_seq());
     }
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Escape) {
         let steps = compute_manage_vars_revert_steps(app, state);
         state.staged_title_unit_drafts.clear();
         intents.push(UiIntent::CancelManageVariables { revert_steps: steps });
@@ -459,7 +459,10 @@ pub fn render_manage_vars_modal(
     );
 
     let (state, intents) = shared;
-    if !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+    if !wants_kb_before
+        && !ctx.egui_wants_keyboard_input()
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Enter)
+    {
         stage_active_manage_var_title_draft(app, mv_ctx, state);
         intents.push(UiIntent::DialogButtonAction { action: String::from("__manage_vars_ok") });
     }

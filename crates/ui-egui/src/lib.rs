@@ -1423,17 +1423,14 @@ impl UiApp {
         }
     }
 
-    fn reset_info_view_draft_state(&mut self) {
-        let info = &mut self.egui_views.info_view;
-        info.notes_draft = None;
-        info.notes_dirty = false;
-        info.notes_focus_seen = false;
-        info.editing_key = None;
-        info.editing_sheet_id = None;
-        info.editing_value.clear();
-        info.editing_units.clear();
-        info.editing_focus_seen = false;
-        info.ref_index_cache = None;
+    /// Reset transient editor/modal drafts and reconcile split-pane pin invariants after a
+    /// project switch, checkpoint restore, or undo/redo history jump.
+    pub(crate) fn reset_ephemeral_project_state(&mut self) {
+        self.egui_views.info_view.reset_project_drafts();
+        self.inline_editor = InlineEditorState::default();
+        self.grid.tool.editing_buffer = None;
+        egui_shell::fit_modal::reset_session_drafts(&mut self.egui_views.fit_modal);
+        self.split.sync_pin_invariants(self.session.document());
     }
 
     fn finish_ui_command_execution(
@@ -1446,8 +1443,8 @@ impl UiApp {
         if let Some(path) = recorded_path {
             self.record_recent_file(path);
         }
-        if matches!(command_id, "project.new" | "project.open" | "project.restoreCheckpoint" | "edit.undo" | "edit.redo") {
-            self.reset_info_view_draft_state();
+        if matches!(command_id, "project.new" | "file.new" | "project.open" | "project.restoreCheckpoint" | "edit.undo" | "edit.redo") {
+            self.reset_ephemeral_project_state();
         }
         self.surface_figure_export_warnings(command_id, &outcome.warnings);
         self.surface_pzfx_export_status(command_id, &outcome);
@@ -1529,8 +1526,8 @@ impl UiApp {
         let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
             session.execute_with_caller(command_id, params, curvebook_engine::Caller::Control, &cancelled)
         })?;
-        if matches!(command_id, "project.new" | "project.open" | "project.restoreCheckpoint" | "edit.undo" | "edit.redo") {
-            self.reset_info_view_draft_state();
+        if matches!(command_id, "project.new" | "file.new" | "project.open" | "project.restoreCheckpoint" | "edit.undo" | "edit.redo") {
+            self.reset_ephemeral_project_state();
         }
         if command_id == "sheet.select" {
             self.sync_split_after_sheet_select(prev_active.as_ref());

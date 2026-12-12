@@ -647,7 +647,7 @@ fn handle_multi_data_cell_interactions(
             fstate.intents.push(UiIntent::ToggleGridCell { sheet_id: Some(ds.id.clone()), coord });
         } else if drag_outcome.click_already_selected_data != Some(coord)
             && !(app.grid.active_cell_for_sheet(&ds.id) == Some(coord)
-                && app.grid.tool.anchor == Some(coord)
+                && app.grid.anchor_cell_for_sheet(&ds.id) == Some(coord)
                 && app.grid.selected_coords_for_sheet(&ds.id).len() <= 1
                 && app.grid.active_x_cell_for_sheet(&ds.id).is_none())
         {

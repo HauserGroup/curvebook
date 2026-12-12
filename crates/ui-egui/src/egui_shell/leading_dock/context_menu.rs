@@ -416,7 +416,7 @@ pub(crate) fn render_navigator_delete_confirm_modal(
         }
     }
 
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         state.delete_confirm = None;
         return ModalCaptureReport::default();
     }
@@ -531,7 +531,7 @@ pub(crate) fn render_navigator_delete_confirm_modal(
     );
     let capture = out.capture;
 
-    if !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+    if !ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter) {
         execute_delete = true;
         close_confirm = true;
     }

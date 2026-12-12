@@ -88,7 +88,7 @@ fn handle_post_modal_keys(
     spinner_editing_before: bool,
     wants_kb_before: bool,
 ) {
-    if !spinner_editing_before && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+    if !spinner_editing_before && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Escape) {
         reset_graph_modal_on_close(state);
         gctx.intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         return;
@@ -97,7 +97,7 @@ fn handle_post_modal_keys(
     if !wants_kb_before
         && !ctx.egui_wants_keyboard_input()
         && evaluate_graph_modal_button(gctx.app, state, "ok").0
-        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Enter)
     {
         gctx.intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }

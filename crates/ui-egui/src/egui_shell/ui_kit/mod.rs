@@ -214,6 +214,24 @@ pub(crate) fn multiline_text_edit<'t>(text: &'t mut dyn egui::TextBuffer) -> egu
     egui::TextEdit::multiline(text)
 }
 
+/// Consume a key press from `ui`'s context only when both `enabled` and `ui.is_enabled()` hold.
+///
+/// Background widgets render before modals and can steal `Escape`/`Enter` if `ui.is_enabled()`
+/// or the caller's enablement predicate is unchecked.
+#[must_use]
+pub(crate) fn consume_key_if(ui: &Ui, enabled: bool, modifiers: egui::Modifiers, key: egui::Key) -> bool {
+    consume_key_if_ctx(ui.ctx(), enabled && ui.is_enabled(), modifiers, key)
+}
+
+/// Consume a key press from `ctx` only when `enabled` holds.
+///
+/// Prefer [`consume_key_if`] whenever an `&egui::Ui` is available so `ui.is_enabled()` is checked.
+#[must_use]
+#[allow(clippy::disallowed_methods)]
+pub(crate) fn consume_key_if_ctx(ctx: &Context, enabled: bool, modifiers: egui::Modifiers, key: egui::Key) -> bool {
+    enabled && ctx.input_mut(|i| i.consume_key(modifiers, key))
+}
+
 /// [`Sense`] for hand-painted static text: hover, plus drag-to-select when the style allows
 /// selectable labels (matching `egui::Label`, which never takes keyboard focus for selection).
 #[must_use]

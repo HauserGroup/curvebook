@@ -426,13 +426,13 @@ fn consume_palette_keys(
 ) -> PaletteKeyNavResult {
     let mut moved = false;
     let mut accepted_ghost = false;
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::SetPaletteOpen { open: false });
         return PaletteKeyNavResult { moved, accepted_ghost };
     }
     if let Some(suffix) = ghost_suffix
         && !suffix.is_empty()
-        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab))
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Tab)
     {
         query.push_str(suffix);
         accepted_ghost = true;
@@ -440,21 +440,21 @@ fn consume_palette_keys(
     }
     let home_end_nav_allowed = !query_focused || query.is_empty();
     if !items.is_empty() {
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown)) {
+        if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::ArrowDown) {
             *selected_index = (*selected_index + 1) % items.len();
             moved = true;
-        } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp)) {
+        } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::ArrowUp) {
             *selected_index = if *selected_index == 0 { items.len() - 1 } else { *selected_index - 1 };
             moved = true;
-        } else if home_end_nav_allowed && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Home)) {
+        } else if home_end_nav_allowed && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Home) {
             *selected_index = 0;
             moved = true;
-        } else if home_end_nav_allowed && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::End)) {
+        } else if home_end_nav_allowed && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::End) {
             *selected_index = items.len() - 1;
             moved = true;
         }
     }
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
         && let Some(item) = items.get(*selected_index)
         && item.enabled
     {

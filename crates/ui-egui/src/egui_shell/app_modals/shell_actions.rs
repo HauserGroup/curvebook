@@ -361,7 +361,7 @@ pub(crate) fn render_shell_action_modal(
     let title: &str = &title_owned;
     let (inner_w, max_h, body_w) = modal_bounds(ctx, preferred_w);
 
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::CloseShellActionModal);
         return ModalCaptureReport::default();
     }
@@ -522,10 +522,10 @@ pub(crate) fn render_shell_action_modal(
             );
             if !is_manual && can_commit_val && **keep_ref && !**close_ref {
                 let enter_pressed = if **enter_ref {
-                    let _ = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+                    let _ = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter);
                     true
                 } else {
-                    !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
+                    !ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
                 };
                 if enter_pressed {
                     emit_shell_action_commit(dialog_ref, intents);

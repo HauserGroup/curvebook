@@ -123,8 +123,9 @@ fn render_floating_note_inline_editor(
     let editor_focused = area_ui.ctx().memory(|m| m.focused() == Some(editor_id));
     let save_shortcut = can_mutate
         && editor_focused
-        && area_ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Enter) || i.consume_key(egui::Modifiers::CTRL, Key::Enter));
-    let cancel_shortcut = enabled && editor_focused && area_ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+        && (crate::egui_shell::ui_kit::consume_key_if(area_ui, true, egui::Modifiers::COMMAND, Key::Enter)
+            || crate::egui_shell::ui_kit::consume_key_if(area_ui, true, egui::Modifiers::CTRL, Key::Enter));
+    let cancel_shortcut = enabled && editor_focused && crate::egui_shell::ui_kit::consume_key_if(area_ui, true, egui::Modifiers::NONE, Key::Escape);
 
     let mut draft_text = views
         .center_stage

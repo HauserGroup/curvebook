@@ -1148,7 +1148,7 @@ pub(crate) fn render_trailing_studio_with_cache(
     let enter_pressed = ctx_in.enabled
         && any_enter_eligible
         && !ui.ctx().egui_wants_keyboard_input()
-        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Enter);
     let eval_pending = |pending: &mut PendingStudioEdit| -> (bool, f64) {
         if pending.reset_timer_on_next_frame {
             pending.last_input_time = now;

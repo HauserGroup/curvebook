@@ -299,7 +299,7 @@ fn render_band_slot(
     }
 
     let (resp, clicked) = render_band_item_button_sized(ui, tokens, meta, act, selected, false, has_indicator, size, icon_pt);
-    let alt_down = resp.has_focus() && act.enabled && ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown));
+    let alt_down = resp.has_focus() && act.enabled && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::ALT, egui::Key::ArrowDown);
 
     if item.opens_split_menu {
         anchors.split = Some(resp.rect);

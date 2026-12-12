@@ -150,7 +150,7 @@ pub fn render_import_data_preview_modal(
     }
     let snapshot = ui_state.preview_for(&st);
 
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::CloseImportDataPreview);
     }
 
@@ -199,7 +199,11 @@ pub fn render_import_data_preview_modal(
 
     let can_commit =
         has_loaded_source && shared.snapshot.error.is_none() && shared.snapshot.table.is_some() && shared.ui_state.numeric_errors.is_empty();
-    if can_commit && !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+    if can_commit
+        && !wants_kb_before
+        && !ctx.egui_wants_keyboard_input()
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
+    {
         shared.intents.push(UiIntent::CommitImportDataPreview);
     }
 

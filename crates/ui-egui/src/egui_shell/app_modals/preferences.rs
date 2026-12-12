@@ -67,7 +67,7 @@ pub(super) fn render_preferences_modal(
     let title = tr(locale, "prefs.title");
     let (inner_w, max_h, body_w) = modal_bounds(ctx, 720.0);
 
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         if state.preferences.shortcut_capture_armed {
             state.preferences.shortcut_capture_armed = false;
         } else {
@@ -180,7 +180,7 @@ pub(super) fn render_preferences_modal(
 
     if !state.preferences.shortcut_capture_armed
         && !ctx.egui_wants_keyboard_input()
-        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
     {
         state.preferences.shortcut_capture_armed = false;
         intents.push(UiIntent::UpdatePreferencesDraft(Box::new(state.preferences.clone())));

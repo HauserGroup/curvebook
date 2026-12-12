@@ -458,17 +458,21 @@ pub fn render_fit_modal(
         },
     );
 
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     } else if !wants_kb_before
         && !ctx.egui_wants_keyboard_input()
         && blocking_error.is_none()
-        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
     {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-    } else if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Tab) || i.consume_key(Modifiers::CTRL, Key::PageDown)) {
+    } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::Tab)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageDown)
+    {
         step_fit_tab(&tabs, state, 1, intents);
-    } else if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) || i.consume_key(Modifiers::CTRL, Key::PageUp)) {
+    } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageUp)
+    {
         step_fit_tab(&tabs, state, -1, intents);
     }
 

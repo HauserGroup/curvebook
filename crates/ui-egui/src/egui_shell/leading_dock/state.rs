@@ -441,10 +441,10 @@ pub(super) fn handle_navigator_keyboard(
     {
         return;
     }
-    let down = ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown));
-    let up = ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp));
-    let right = ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight));
-    let left = ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft));
+    let down = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::ArrowDown);
+    let up = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::ArrowUp);
+    let right = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::ArrowRight);
+    let left = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::ArrowLeft);
     if !down && !up && !right && !left {
         return;
     }

@@ -349,7 +349,7 @@ pub(super) fn render_split_band_button(
         );
     }
 
-    let alt_down = any_focus && trigger.enabled && ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown));
+    let alt_down = any_focus && trigger.enabled && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::ALT, egui::Key::ArrowDown);
     let main_clicked = act.enabled && left_resp.clicked();
     let trig_activated = (trigger.enabled && right_resp.clicked()) || alt_down;
     (main_clicked, outer_rect, trig_activated)
@@ -550,7 +550,7 @@ pub(super) fn render_anchor_split_button(
     let top_resp = wire_anchor_control_meta(ui, top_resp, top_rect, act, selected, tokens, meta);
     let bot_resp = wire_anchor_control_meta(ui, bot_resp, bot_rect, trigger, trig_open, tokens, meta);
 
-    let alt_down = any_focus && trigger.enabled && ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown));
+    let alt_down = any_focus && trigger.enabled && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::ALT, egui::Key::ArrowDown);
     let main_clicked = act.enabled && top_resp.clicked();
     let trig_activated = (trigger.enabled && bot_resp.clicked()) || alt_down;
     (main_clicked, outer_rect, trig_activated)

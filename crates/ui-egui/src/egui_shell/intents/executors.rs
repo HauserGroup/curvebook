@@ -64,7 +64,7 @@ fn finish_engine_intent_side_effects(
         crate::interaction::clear_inspector_axis_buffers(app);
     }
     if matches!(command_id, "project.new" | "file.new" | "project.open" | "project.restoreCheckpoint" | "edit.undo" | "edit.redo") {
-        app.egui_views.info_view.reset_project_drafts();
+        app.reset_ephemeral_project_state();
     }
     if command_id == "sheet.select"
         && let Some(active_id) = app.session.document().active_sheet_id.clone()

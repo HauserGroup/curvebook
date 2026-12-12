@@ -322,7 +322,7 @@ fn handle_leading_dock_shortcuts(
         && app.shortcuts.active_combo("sheet.rename").is_none_or(str::is_empty)
         && !has_registered_shortcut(app, on_result_sheet, Key::F2, Modifiers::NONE);
     if f2_fallback_allowed
-        && ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::F2))
+        && crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::F2)
         && let Some(active_id) = app.document().active_sheet_id.clone()
     {
         begin_inline_rename(app, state, active_id);

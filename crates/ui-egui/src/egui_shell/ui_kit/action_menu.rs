@@ -637,7 +637,7 @@ pub(crate) fn action_menu_popup(
         }
     }
 
-    let esc_pressed = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let esc_pressed = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Escape);
     let outside_clicked = spec.allow_outside_dismiss
         && match spec.anchor {
             ActionMenuAnchor::Trigger(anchor) | ActionMenuAnchor::TriggerAbove(anchor) => ctx.input(|i| {

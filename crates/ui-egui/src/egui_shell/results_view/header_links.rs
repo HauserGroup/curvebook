@@ -844,7 +844,7 @@ pub(in crate::egui_shell) fn render_horizontal_line_comparison_popup(
         d.insert_temp(open_pass_id, cur_pass);
         true
     });
-    let esc_pressed = !ui.ctx().egui_wants_keyboard_input() && ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    let esc_pressed = !ui.ctx().egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::Escape);
     let outside_clicked = !opened_this_pass && area_resp.response.clicked_elsewhere();
     if close_clicked || esc_pressed || outside_clicked {
         state.compare_horizontal_open_sheet = None;
