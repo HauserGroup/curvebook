@@ -271,6 +271,7 @@ fn r1_s06_06_axis_graph_and_layout_validate_reject_nonfinite_floats() -> Result<
         offset: curvebook_doc::SeriesOffsetSpec::default(),
         bar_width_override_pt: None,
         show_raw_data: true,
+        direct_label_offset_pt: None,
     });
     assert!(g.spec.validate().is_err());
 

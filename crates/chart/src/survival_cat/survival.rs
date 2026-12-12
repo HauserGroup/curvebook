@@ -138,9 +138,19 @@ pub(super) fn compile_survival(
 
     let r = scene.plot_rect_pt;
     let mut legend_entries = Vec::with_capacity(cohorts.len());
-    for cohort in &cohorts {
+    let mut direct_candidates = Vec::with_capacity(cohorts.len());
+    for (idx, cohort) in cohorts.iter().enumerate() {
         let cohort_scale = km_cohort_y_scale(&graph.spec, cohort.display_metric);
         draw_single_km_cohort(scene, cohort, &x_axis, &y_axis, cohort_scale, legacy_v1);
+        if let Some(end_pt) = km_cohort_right_end_pt(cohort, &x_axis, &y_axis, cohort_scale) {
+            direct_candidates.push(crate::scales::direct_labels::DirectLabelCandidate {
+                series_index: idx,
+                label: cohort.label.clone(),
+                end_pt,
+                color: cohort.color,
+                user_offset_pt: graph.spec.series.get(idx).and_then(|s| s.direct_label_offset_pt),
+            });
+        }
         legend_entries.push(LegendEntry {
             label: cohort.label.clone(),
             color: cohort.color,
@@ -153,8 +163,26 @@ pub(super) fn compile_survival(
     if show_nar {
         draw_number_at_risk_table(scene, r, &cohorts, &x_axis, &style);
     }
-    draw_legend_entries(scene, &graph.spec, &legend_entries, doc, typography);
+    let direct_placed = direct_candidates.len() == cohorts.len()
+        && crate::scales::direct_labels::try_place_and_render_direct_labels(scene, &graph.spec, doc, info_id, &style, &direct_candidates, typography);
+    if !direct_placed {
+        draw_legend_entries(scene, &graph.spec, &legend_entries, doc, typography);
+    }
     Ok(())
+}
+
+fn km_cohort_right_end_pt(cohort: &KmCurveData, x_axis: &SegmentedAxis, y_axis: &SegmentedAxis, scale_pct: f64) -> Option<PointPt> {
+    let last_step = cohort.steps.last()?;
+    let max_cens = cohort.censored_times.iter().map(|&(t, _, _)| t).filter(|t| t.is_finite()).max_by(f64::total_cmp);
+    let tail_t = max_cens.map_or(last_step.time, |mc| mc.max(last_step.time));
+    let tail_y = transform_km_value(last_step.survival, cohort.display_metric, scale_pct);
+    if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(tail_t), y_axis.map_value(tail_y)) {
+        return Some(PointPt::new(px, py));
+    }
+    if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(last_step.time), y_axis.map_value(tail_y)) {
+        return Some(PointPt::new(px, py));
+    }
+    None
 }
 
 fn survival_y_scale_factor(spec: &GraphSpec) -> f64 {

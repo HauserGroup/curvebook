@@ -408,7 +408,7 @@ fn full_project_document_covers_all_eight_archetypes_specs_results_graphs_layout
         markdown: String::from("EC50 = {{result:res-sim:EC50}}"),
         bordered: true,
     });
-    gsheet.spec.legend = LegendSpec { visible: true, position_pt: Some((220.0, 30.0)), bordered: true };
+    gsheet.spec.legend = LegendSpec { visible: true, position_pt: Some((220.0, 30.0)), bordered: true, ..LegendSpec::default() };
     proj.add_graph_sheet(gsheet).unwrap();
 
     // LayoutSheet

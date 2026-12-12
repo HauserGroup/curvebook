@@ -2,6 +2,7 @@
 //! discontinuous multi-segment axes, frame presets, thresholds, legends, and annotations.
 
 mod annotations;
+pub(crate) mod direct_labels;
 pub(crate) mod label_layout;
 mod mapping;
 mod segments;

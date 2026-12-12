@@ -218,12 +218,12 @@ Implement the honest-default and integrity rules that touch data mapping, linked
 - [ ] Colour-map lightness (`F4.10`, `F4.11`): extend the palette lightness test to every sequential map step by step, add a mirrored-lightness test for diverging maps, and label PuOr as unbalanced and Berlin as dark-centre in the inspector picker (closes `FD18`).
 
 ### R24.7 Direct series labels & advisory warnings
-Owner: open · Status: todo · Was: figure design review 2026-12-10 ([`figure-design.md`](figure-design.md)) · Depends on: [`R24.4`](#r244-shared-figure-style-legacy-migration--style-copy) · Gate: post-Beta (non-blocking)
+Owner: open · Status: done · Was: figure design review 2026-12-10 ([`figure-design.md`](figure-design.md)) · Depends on: [`R24.4`](#r244-shared-figure-style-legacy-migration--style-copy) · Gate: post-Beta (non-blocking)
 
 Add direct line-end series labelling and dismissible advisory design warnings (every `FD` row in [`figure-design.md` §10](figure-design.md#10-known-deviations) closed by `R24.7`).
 
-- [ ] Add direct series labels at line ends for graphs with two to four line or curve series: nudge colliding labels apart vertically before falling back to the legend, and keep placed direct labels movable on the canvas (closes `FD7`).
-- [ ] Add the advisory `ChartWarning` checks (more than `8` colour-coded categories or exceeding the active palette's distinct colour count, `3+` simultaneous non-positional encodings, overplotting, alphabetical ordering, angle encodings, one-sided diverging colour maps, box plots with `n < 5`, and bar charts on log or broken value axes; Krzywinski & Altman, 2014), shown apart from error warnings and dismissible per graph (closes `FD11`).
+- [x] Add direct series labels at line ends for graphs with two to four line or curve series: nudge colliding labels apart vertically before falling back to the legend, and keep placed direct labels movable on the canvas (closes `FD7`).
+- [x] Add the advisory `ChartWarning` checks (more than `8` colour-coded categories or exceeding the active palette's distinct colour count, `3+` simultaneous non-positional encodings, overplotting, alphabetical ordering, angle encodings, one-sided diverging colour maps, box plots with `n < 5`, and bar charts on log or broken value axes; Krzywinski & Altman, 2014), shown apart from error warnings and dismissible per graph (closes `FD11`).
 
 ### Flow cytometry standard files (nice to have at some point)
 

@@ -76,6 +76,8 @@ pub struct CanvasViewEguiState {
     pub graph_context_menu: Option<(SheetId, Option<usize>, Pos2, [f64; 2])>,
     /// Active move / corner-resize / rotation / endpoint gesture on a graph or layout embedded object.
     pub image_gesture: Option<ImageTransformGestureState>,
+    /// Active drag gesture for a placed direct line-end series label (`F5.8`).
+    pub direct_label_drag: Option<state::DirectLabelDragState>,
     /// Active inline text editor for a double-clicked `GraphAnnotation::TextBox`.
     pub editing_textbox: Option<InlineTextBoxEditState>,
     /// Last rendered active canvas sheet and paper rect/scene dimensions (for accurate footer cursor coords).
@@ -123,6 +125,7 @@ impl Default for CanvasViewEguiState {
             selected_graph_annotation: None,
             graph_context_menu: None,
             image_gesture: None,
+            direct_label_drag: None,
             editing_textbox: None,
             last_active_paper_sheet_id: None,
             last_paper_rect_pt: None,

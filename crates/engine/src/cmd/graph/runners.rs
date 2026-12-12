@@ -21,9 +21,10 @@ use super::helpers::{
     parse_rgba8, resize_graph_spec, resolve_graph_create_source_sheet, resolve_source_data_sheet, validate_graph_spec_in_doc,
 };
 use super::params::{
-    ApplyCanvasPresetParams, GraphApplyStyleFromParams, GraphCreateParams, GraphFormatSelectedPointsParams, GraphInitializeParams,
-    GraphInsertImageParams, GraphSetAdditionalTicksParams, GraphSetAxesParams, GraphSetKindParams, GraphSetSeriesParams, GraphSetSpecParams,
-    GraphUpdateFigureStyleParams, GraphUpdateImageParams, PreflightCheckParams,
+    ApplyCanvasPresetParams, GraphApplyStyleFromParams, GraphCreateParams, GraphDismissAdvisoryParams, GraphFormatSelectedPointsParams,
+    GraphInitializeParams, GraphInsertImageParams, GraphRestoreAdvisoriesParams, GraphSetAdditionalTicksParams, GraphSetAxesParams,
+    GraphSetDirectLabelOffsetParams, GraphSetKindParams, GraphSetSeriesParams, GraphSetSpecParams, GraphUpdateFigureStyleParams,
+    GraphUpdateImageParams, PreflightCheckParams,
 };
 use crate::cmd::Ctx;
 use crate::cmd::analysis::{merge_json_struct, strip_keys};
@@ -1408,4 +1409,108 @@ pub(crate) fn exec_graph_update_image(ctx: &mut Ctx<'_>, params: GraphUpdateImag
         }))
     })?;
     Ok(CommandOutcome::mutated("graph.updateImage", format!("updated embedded image on graph `{graph_id}`"), updated_summary))
+}
+
+pub(crate) fn exec_graph_dismiss_advisory(ctx: &mut Ctx<'_>, params: GraphDismissAdvisoryParams) -> Result<CommandOutcome, EngineError> {
+    let graph_id = parse_sheet_id(&params.sheet_id)?;
+    let code = params.code.trim().to_owned();
+    if code.is_empty() || code.len() > 128 {
+        return Err(bad_input_ptr("/code", "advisory `code` must be non-empty and <= 128 bytes"));
+    }
+    let (mutated, dismissed) = mutate_graph_sheet(&mut ctx.session.doc, &graph_id, false, true, |_doc, spec| {
+        if spec.dismissed_advisories.iter().any(|c| c == &code) {
+            return Ok((false, spec.dismissed_advisories.clone()));
+        }
+        if spec.dismissed_advisories.len() >= 64 {
+            return Err(EngineError::with_code(
+                ErrorCode::ResourceLimit,
+                format!("graph `{graph_id}` already has the maximum of 64 dismissed advisories"),
+            ));
+        }
+        spec.dismissed_advisories.push(code.clone());
+        Ok((true, spec.dismissed_advisories.clone()))
+    })?;
+    Ok(CommandOutcome {
+        command_id: String::from("graph.dismissAdvisory"),
+        mutated,
+        message: if mutated {
+            format!("dismissed advisory `{code}` on graph `{graph_id}`")
+        } else {
+            format!("advisory `{code}` was already dismissed on graph `{graph_id}`")
+        },
+        payload: json!({
+            "sheet_id": graph_id.as_str(),
+            "code": code,
+            "dismissed_advisories": dismissed,
+        }),
+        warnings: Vec::new(),
+    })
+}
+
+pub(crate) fn exec_graph_restore_advisories(ctx: &mut Ctx<'_>, params: GraphRestoreAdvisoriesParams) -> Result<CommandOutcome, EngineError> {
+    let graph_id = parse_sheet_id(&params.sheet_id)?;
+    let filter_code = match params.code {
+        Some(raw) => {
+            let trimmed = raw.trim().to_owned();
+            if trimmed.is_empty() || trimmed.len() > 128 {
+                return Err(bad_input_ptr("/code", "advisory `code` must be non-empty and <= 128 bytes"));
+            }
+            Some(trimmed)
+        }
+        None => None,
+    };
+    let (restored_count, dismissed) = mutate_graph_sheet(&mut ctx.session.doc, &graph_id, false, true, |_doc, spec| {
+        let before = spec.dismissed_advisories.len();
+        if let Some(target) = &filter_code {
+            spec.dismissed_advisories.retain(|c| c != target);
+        } else {
+            spec.dismissed_advisories.clear();
+        }
+        let removed = before.saturating_sub(spec.dismissed_advisories.len());
+        Ok((removed, spec.dismissed_advisories.clone()))
+    })?;
+    Ok(CommandOutcome {
+        command_id: String::from("graph.restoreAdvisories"),
+        mutated: restored_count > 0,
+        message: format!("restored {restored_count} advisory warning(s) on graph `{graph_id}`"),
+        payload: json!({
+            "sheet_id": graph_id.as_str(),
+            "restored_count": restored_count,
+            "dismissed_advisories": dismissed,
+        }),
+        warnings: Vec::new(),
+    })
+}
+
+pub(crate) fn exec_graph_set_direct_label_offset(ctx: &mut Ctx<'_>, params: GraphSetDirectLabelOffsetParams) -> Result<CommandOutcome, EngineError> {
+    let graph_id = parse_sheet_id(&params.sheet_id)?;
+    if let Some([dx, dy]) = params.offset_pt
+        && (!dx.is_finite() || !dy.is_finite())
+    {
+        return Err(bad_input_ptr("/offset_pt", "`offset_pt` coordinates must be finite"));
+    }
+    let next_offset = params.offset_pt.map(|[dx, dy]| (dx, dy));
+    let mutated = mutate_graph_sheet(&mut ctx.session.doc, &graph_id, false, true, |_doc, spec| {
+        let series_len = spec.series.len();
+        let Some(series) = spec.series.get_mut(params.series_index) else {
+            return Err(bad_input_ptr(
+                "/series_index",
+                format!("`series_index` {} out of bounds ({series_len} series) on `{graph_id}`", params.series_index),
+            ));
+        };
+        let changed = series.direct_label_offset_pt != next_offset;
+        series.direct_label_offset_pt = next_offset;
+        Ok(changed)
+    })?;
+    Ok(CommandOutcome {
+        command_id: String::from("graph.setDirectLabelOffset"),
+        mutated,
+        message: format!("updated direct label offset for series {} on graph `{graph_id}`", params.series_index),
+        payload: json!({
+            "sheet_id": graph_id.as_str(),
+            "series_index": params.series_index,
+            "offset_pt": params.offset_pt,
+        }),
+        warnings: Vec::new(),
+    })
 }

@@ -187,8 +187,19 @@ pub(crate) fn compile_xy_graph_with_options_and_typography(
     }
 
     let legend_items = build_xy_legend_items(&graph.spec, &extracted);
+    let style = crate::resolve_figure_style(doc, &graph.spec);
+    let direct_placed = if !has_y2 {
+        collect_xy_direct_label_candidates(&graph.spec, &extracted, legend_items.len(), &x_axis, &y_axis, y2_axis.as_ref()).is_some_and(
+            |candidates| {
+                crate::scales::direct_labels::try_place_and_render_direct_labels(scene, &graph.spec, doc, info_id, &style, &candidates, typography)
+            },
+        )
+    } else {
+        false
+    };
 
-    let legend_bounds = render_legend_and_annotations_with_offset(scene, graph, doc, &legend_items, 0.0, typography)?;
+    let effective_legend_items: &[LegendItem] = if direct_placed { &[] } else { &legend_items };
+    let legend_bounds = render_legend_and_annotations_with_offset(scene, graph, doc, effective_legend_items, 0.0, typography)?;
     if options.fit_summary.enabled {
         let entries = crate::fit_summary::extract_fit_summary_entries(graph, doc, options.fit_summary.max_metrics_per_series);
         let legend_bottom_y = legend_bounds.filter(|lb| lb.x > scene.plot_rect_pt.right()).map(RectPt::bottom);
@@ -218,6 +229,77 @@ fn xy_series_shows_in_legend(spec: &SeriesSpec, data: &ExtractedXySeries) -> boo
     let draws_anything = spec.show_raw_data || data.fitted_overlay.is_some() || data.direct_distribution.is_some();
     let explicit_empty = spec.legend_label.as_ref().is_some_and(|s| s.trim().is_empty());
     draws_anything && !explicit_empty && !data.label.trim().is_empty()
+}
+
+fn collect_xy_direct_label_candidates(
+    spec: &GraphSpec,
+    extracted: &[ExtractedXySeries],
+    total_legend_items: usize,
+    x_axis: &SegmentedAxis,
+    y_axis: &SegmentedAxis,
+    y2_axis: Option<&SegmentedAxis>,
+) -> Option<Vec<crate::scales::direct_labels::DirectLabelCandidate>> {
+    let mut candidates = Vec::new();
+    for (series_spec, data) in spec.series.iter().zip(extracted.iter()) {
+        if !xy_series_shows_in_legend(series_spec, data) {
+            continue;
+        }
+        let has_line = series_spec.show_raw_data && matches!(series_spec.gdo, GraphicalDataObject::ScatterAndLine { line: Some(_), .. });
+        let has_curve = data.fitted_overlay.as_ref().is_some_and(|ov| ov.curve.converged) || data.direct_distribution.is_some();
+        if !has_line && !has_curve {
+            return None;
+        }
+
+        let target_y = if series_spec.bind_to_right_y2 { y2_axis.unwrap_or(y_axis) } else { y_axis };
+        let dx_data = series_data_x_offset(series_spec);
+        let (dx_pt, dy_pt) = series_pt_offset(series_spec);
+        let mut best_end: Option<PointPt> = None;
+        let map_end = |x_val: f64, y_val: f64, cur: &mut Option<PointPt>| {
+            if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(x_val + dx_data), target_y.map_value(y_val)) {
+                let pt = PointPt::new(px + dx_pt, py + dy_pt);
+                if pt.x.is_finite() && pt.y.is_finite() && cur.is_none_or(|c| pt.x >= c.x) {
+                    *cur = Some(pt);
+                }
+            }
+        };
+
+        if let Some(ov) = &data.fitted_overlay
+            && ov.curve.converged
+        {
+            for cp in &ov.curve.points {
+                map_end(cp.x, cp.y, &mut best_end);
+            }
+        }
+        if best_end.is_none()
+            && let Some((_, pts)) = &data.direct_distribution
+        {
+            for cp in pts {
+                map_end(cp.x, cp.y, &mut best_end);
+            }
+        }
+        if best_end.is_none() && series_spec.show_raw_data {
+            for pt in &data.points {
+                map_end(pt.x_center, pt.y_center, &mut best_end);
+            }
+        }
+
+        let end_pt = best_end?;
+        let color = match &series_spec.gdo {
+            GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => l.color,
+            _ => crate::fit_summary::resolved_series_curve_color(series_spec, data.default_color),
+        };
+        candidates.push(crate::scales::direct_labels::DirectLabelCandidate {
+            series_index: data.series_index,
+            label: data.label.clone(),
+            end_pt,
+            color,
+            user_offset_pt: series_spec.direct_label_offset_pt,
+        });
+    }
+    if candidates.len() != total_legend_items {
+        return None;
+    }
+    Some(candidates)
 }
 
 fn collect_xy_legend_labels(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> Vec<String> {
