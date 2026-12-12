@@ -154,7 +154,7 @@ fn multi_hop_data_transform_fit_and_downstream_graph_reactivity() {
         markdown: String::from("LogEC50={{result:res-fit:LogEC50}} | {{info:AssayTag}}"),
         bordered: true,
     });
-    gsheet.spec.legend = LegendSpec { visible: true, position_pt: Some((180.0, 20.0)), bordered: true };
+    gsheet.spec.legend = LegendSpec { visible: true, position_pt: Some((180.0, 20.0)), bordered: true, ..LegendSpec::default() };
     gsheet.floating_notes.push(FloatingNote::new("g-note-1", RectPt::new(20.0, 200.0, 120.0, 40.0), "Do not reset on recalc"));
     gsheet.color_tag = Some(Rgba8::rgb(10, 90, 160));
     let (expected_spec, expected_notes, expected_tag) = (gsheet.spec.clone(), gsheet.floating_notes.clone(), gsheet.color_tag);

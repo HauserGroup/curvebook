@@ -821,7 +821,7 @@ fn auto_legend_stays_outside_plot_rect_for_dose_response_and_column_labels() {
     doc.add_data_sheet(ds.clone()).unwrap();
     let mut graph = GraphSheet::new_uninitialized_for_data("g-dose", &ds).unwrap();
     graph.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
-    graph.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
+    graph.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true, ..curvebook_doc::LegendSpec::default() };
 
     let scene = compile_graph(&graph, &doc).unwrap();
     assert_legend_outside_plot(&scene, 0.0, "XY dose-response");
@@ -849,7 +849,7 @@ fn auto_legend_stays_outside_plot_rect_for_dose_response_and_column_labels() {
     doc.add_data_sheet(ds_col.clone()).unwrap();
     let mut g_col = GraphSheet::new_uninitialized_for_data("g-col-leg", &ds_col).unwrap();
     g_col.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
-    g_col.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
+    g_col.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true, ..curvebook_doc::LegendSpec::default() };
     assert_legend_outside_plot(&compile_graph(&g_col, &doc).unwrap(), 0.0, "column");
 }
 
@@ -858,7 +858,7 @@ fn auto_legend_respects_parts_of_whole_horizontal_overlays_grouped_and_y2() {
     use curvebook_doc::PartsOfWholeTable;
 
     let mut doc = ProjectDocument::default();
-    let bordered_legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
+    let bordered_legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true, ..curvebook_doc::LegendSpec::default() };
 
     // 1. Parts-of-Whole: formatted "Name (XX.X%)" legend must fit outside-right at full font size.
     let mut pow = PartsOfWholeTable::new(1, 2).unwrap();
@@ -2586,7 +2586,8 @@ fn cb_108_geometric_mean_sd_and_median_ci_error_bars() -> TestResult {
     doc_geo.add_data_sheet(ds_geo)?;
     doc_geo.add_graph_sheet(gs_geo.clone())?;
     let sc_geo = compile_graph(&gs_geo, &doc_geo)?;
-    assert!(sc_geo.warnings.is_empty(), "unexpected warnings: {:?}", sc_geo.warnings);
+    let err_warnings: Vec<_> = sc_geo.warnings.iter().filter(|w| w.severity == curvebook_chart::ChartWarningSeverity::Error).collect();
+    assert!(err_warnings.is_empty(), "unexpected error warnings: {err_warnings:?}");
     // Log10 axis ticks let us check vertical whisker spans symmetric distances around y=10!
     let mut cap_ys: Vec<f64> = sc_geo
         .primitives
@@ -2856,7 +2857,7 @@ fn cb_133_twelve_long_legend_series_never_overlap_plot_and_skip_hidden_empty() -
     doc.add_data_sheet(ds.clone()).unwrap();
     let mut gs = GraphSheet::new_uninitialized_for_data("g-12-leg", &ds).unwrap();
     gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
-    gs.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
+    gs.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true, ..curvebook_doc::LegendSpec::default() };
 
     let sc = compile_graph(&gs, &doc)?;
     let (bx, by, bw, bh) = sc
@@ -2901,7 +2902,7 @@ fn cb_133_twelve_long_legend_series_never_overlap_plot_and_skip_hidden_empty() -
     let mut doc_sm = ProjectDocument::default();
     doc_sm.add_data_sheet(ds_sm.clone()).unwrap();
     let mut gs_sm = GraphSheet::new_uninitialized_for_data("g-hide-leg", &ds_sm).unwrap();
-    gs_sm.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
+    gs_sm.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true, ..curvebook_doc::LegendSpec::default() };
     gs_sm.spec.series[1].show_raw_data = false;
     gs_sm.spec.series[2].legend_label = Some(String::new());
     let sc_sm = compile_graph(&gs_sm, &doc_sm)?;

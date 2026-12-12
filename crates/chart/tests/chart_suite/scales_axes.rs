@@ -668,7 +668,7 @@ fn thresholds_shaded_zones_legends_and_all_graph_annotations_compile() {
     });
 
     // Legend
-    graph.spec.legend = LegendSpec { visible: true, position_pt: None, bordered: true };
+    graph.spec.legend = LegendSpec { visible: true, position_pt: None, bordered: true, ..LegendSpec::default() };
 
     // All GraphAnnotation variants
     graph.spec.annotations = vec![
@@ -778,13 +778,13 @@ fn thresholds_shaded_zones_legends_and_all_graph_annotations_compile() {
     let entries = legend_entries_from_graph_spec(&graph.spec, &doc);
     assert_eq!(entries.len(), 2);
     let mut s_noleg = ChartScene::new("noleg", "NoLeg", 360.0, 260.0, None);
-    render_legend(&LegendSpec { visible: false, position_pt: None, bordered: true }, &entries, &doc, None, &mut s_noleg);
+    render_legend(&LegendSpec { visible: false, position_pt: None, bordered: true, ..LegendSpec::default() }, &entries, &doc, None, &mut s_noleg);
     assert!(s_noleg.primitives.is_empty());
 
     // Custom LegendEntry variants
     let mut s_leg = ChartScene::new("leg", "Leg", 360.0, 260.0, None);
     render_legend(
-        &LegendSpec { visible: true, position_pt: Some((20.0, 20.0)), bordered: true },
+        &LegendSpec { visible: true, position_pt: Some((20.0, 20.0)), bordered: true, ..LegendSpec::default() },
         &[LegendEntry {
             label: String::from("Group A"),
             swatch_color: Rgba8::rgb(0x00, 0x72, 0xB2),

@@ -663,3 +663,39 @@ pub struct GraphUpdateImageParams {
     #[schemars(with = "Option<ImageBorderParams>")]
     pub border: Option<Option<Value>>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphDismissAdvisoryParams {
+    /// Target GraphSheet ID.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Advisory warning code to dismiss for this graph (for example `"advisory_angle_encoding"`).
+    #[schemars(length(min = 1, max = 128))]
+    pub code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphRestoreAdvisoriesParams {
+    /// Target GraphSheet ID.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Optional specific advisory code to restore; omit or pass `null` to restore all dismissed advisories.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 128))]
+    pub code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphSetDirectLabelOffsetParams {
+    /// Target GraphSheet ID.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Zero-based index into `GraphSpec::series`.
+    pub series_index: usize,
+    /// User-dragged `[dx_pt, dy_pt]` offset in points relative to the automatic anchor, or `null` to reset to automatic placement.
+    #[serde(default)]
+    pub offset_pt: Option<[f64; 2]>,
+}

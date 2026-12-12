@@ -30,16 +30,18 @@ pub(crate) use overlays::{
 };
 pub use params::{
     AdditionalTickParam, ApplyCanvasPresetParams, GraphAddAnnotationParams, GraphAddComparisonBracketsParams, GraphApplyStyleFromParams,
-    GraphCreateParams, GraphFormatSelectedPointsParams, GraphInitializeParams, GraphInsertImageParams, GraphSetAdditionalTicksParams,
-    GraphSetAxesParams, GraphSetCompactLetterDisplayParams, GraphSetKindParams, GraphSetRegressionOverlayParams, GraphSetSeriesParams,
-    GraphSetSpecParams, GraphUpdateFigureStyleParams, GraphUpdateImageParams, PointCoordParam, PointStyleOverrideParam, PreflightCheckParams,
+    GraphCreateParams, GraphDismissAdvisoryParams, GraphFormatSelectedPointsParams, GraphInitializeParams, GraphInsertImageParams,
+    GraphRestoreAdvisoriesParams, GraphSetAdditionalTicksParams, GraphSetAxesParams, GraphSetCompactLetterDisplayParams,
+    GraphSetDirectLabelOffsetParams, GraphSetKindParams, GraphSetRegressionOverlayParams, GraphSetSeriesParams, GraphSetSpecParams,
+    GraphUpdateFigureStyleParams, GraphUpdateImageParams, PointCoordParam, PointStyleOverrideParam, PreflightCheckParams,
 };
 pub(super) use params::{GraphAddAnnotationSchema, GraphSetSpecSchema};
 pub(super) use runners::{GraphImageInsertArgs, insert_image_on_graph};
 pub(crate) use runners::{
-    exec_graph_apply_canvas_preset, exec_graph_apply_style_from, exec_graph_create, exec_graph_format_selected_points, exec_graph_initialize,
-    exec_graph_insert_image, exec_graph_preflight_check, exec_graph_set_additional_ticks, exec_graph_set_axes, exec_graph_set_kind,
-    exec_graph_set_series, exec_graph_set_spec, exec_graph_update_figure_style, exec_graph_update_image,
+    exec_graph_apply_canvas_preset, exec_graph_apply_style_from, exec_graph_create, exec_graph_dismiss_advisory, exec_graph_format_selected_points,
+    exec_graph_initialize, exec_graph_insert_image, exec_graph_preflight_check, exec_graph_restore_advisories, exec_graph_set_additional_ticks,
+    exec_graph_set_axes, exec_graph_set_direct_label_offset, exec_graph_set_kind, exec_graph_set_series, exec_graph_set_spec,
+    exec_graph_update_figure_style, exec_graph_update_image,
 };
 
 use super::CommandSpec;
