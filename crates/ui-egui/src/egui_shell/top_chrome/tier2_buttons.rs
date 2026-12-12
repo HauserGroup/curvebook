@@ -369,7 +369,6 @@ fn paint_anchor_icon(painter: &egui::Painter, tokens: &Tokens, top_rect: Rect, a
 
 /// Wire AccessKit metadata, hover tooltip, and ranked frame-inspect registration for a toolbar
 /// anchor or split-anchor control (`CB-654`).
-#[allow(clippy::too_many_arguments)]
 fn wire_anchor_control_meta(
     ui: &egui::Ui,
     resp: egui::Response,
@@ -557,7 +556,6 @@ pub(super) fn render_anchor_split_button(
 }
 
 /// Large two-row (`>= 60 × 76 pt`) labelled anchor button (`Analyze`; `R31.7`, `V8.1`, `D17`).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_anchor_button(
     ui: &mut egui::Ui,
     tokens: &Tokens,

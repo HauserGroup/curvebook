@@ -44,9 +44,9 @@ pub(super) fn render_simulate_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
             ("gaussian", "Gaussian"),
             ("sine", "Sine"),
         ] {
-            let sel = state.sim_equation_id_draft.trim().eq_ignore_ascii_case(eq_id);
+            let sel = state.simulate.equation_id_draft.trim().eq_ignore_ascii_case(eq_id);
             if modal_radio_pill(row, tokens, meta, &format!("edit.transform.simulate.equation.{eq_id}"), lbl, sel) {
-                state.sim_equation_id_draft = eq_id.to_owned();
+                state.simulate.equation_id_draft = eq_id.to_owned();
                 changed = true;
             }
         }
@@ -60,7 +60,7 @@ pub(super) fn render_simulate_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
             meta,
             "edit.transform.simulate.equation_id",
             "Equation ID",
-            &mut state.sim_equation_id_draft,
+            &mut state.simulate.equation_id_draft,
             Some("hill_4pl"),
             180.0,
         )
@@ -70,11 +70,11 @@ pub(super) fn render_simulate_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
     ui.add_space(4.0);
     ui.horizontal_wrapped(|row| {
         for (prefix, wid, lbl, buf, w) in [
-            ("X min:", "edit.transform.simulate.x_min", "X Min", &mut state.sim_x_min_draft, 64.0),
-            ("X max:", "edit.transform.simulate.x_max", "X Max", &mut state.sim_x_max_draft, 64.0),
-            ("Rows:", "edit.transform.simulate.row_count", "Row Count", &mut state.sim_row_count_draft, 56.0),
-            ("Replicates:", "edit.transform.simulate.replicates", "Replicates", &mut state.sim_replicates_draft, 48.0),
-            ("Seed:", "edit.transform.simulate.seed", "RNG Seed", &mut state.sim_seed_draft, 64.0),
+            ("X min:", "edit.transform.simulate.x_min", "X Min", &mut state.simulate.x_min_draft, 64.0),
+            ("X max:", "edit.transform.simulate.x_max", "X Max", &mut state.simulate.x_max_draft, 64.0),
+            ("Rows:", "edit.transform.simulate.row_count", "Row Count", &mut state.simulate.row_count_draft, 56.0),
+            ("Replicates:", "edit.transform.simulate.replicates", "Replicates", &mut state.simulate.replicates_draft, 48.0),
+            ("Seed:", "edit.transform.simulate.seed", "RNG Seed", &mut state.simulate.seed_draft, 64.0),
         ] {
             row.label(prefix);
             changed |= modal_text_field(row, meta, wid, lbl, buf, None, w).changed();
@@ -89,7 +89,7 @@ pub(super) fn render_simulate_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
             meta,
             "edit.transform.simulate.params",
             "Parameters",
-            &mut state.sim_params_draft,
+            &mut state.simulate.params_draft,
             Some("Bottom=0, Top=100, LogEC50=-6, HillSlope=1"),
             280.0,
         )
@@ -102,15 +102,15 @@ pub(super) fn render_simulate_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
         for (idx, slug, lbl) in
             [(0usize, "none", "None"), (1, "gaussian", "Gaussian (SD)"), (2, "relative_cv", "Relative (%CV)"), (3, "poisson", "Poisson")]
         {
-            if modal_radio_pill(row, tokens, meta, &format!("edit.transform.simulate.noise.{slug}"), lbl, state.sim_noise_kind == idx) {
-                state.sim_noise_kind = idx;
+            if modal_radio_pill(row, tokens, meta, &format!("edit.transform.simulate.noise.{slug}"), lbl, state.simulate.noise_kind == idx) {
+                state.simulate.noise_kind = idx;
                 changed = true;
             }
         }
-        if matches!(state.sim_noise_kind, 1 | 2) {
-            row.label(if state.sim_noise_kind == 1 { "SD:" } else { "CV (%):" });
+        if matches!(state.simulate.noise_kind, 1 | 2) {
+            row.label(if state.simulate.noise_kind == 1 { "SD:" } else { "CV (%):" });
             changed |=
-                modal_text_field(row, meta, "edit.transform.simulate.noise_param", "Noise Level", &mut state.sim_noise_param_draft, None, 64.0)
+                modal_text_field(row, meta, "edit.transform.simulate.noise_param", "Noise Level", &mut state.simulate.noise_param_draft, None, 64.0)
                     .changed();
         }
     });
@@ -132,29 +132,31 @@ pub(super) fn validate_and_build_simulate_spec(
     state: &TransformModalsEguiState,
     preset: &crate::i18n::LocalePreset,
 ) -> Result<TransformAnalysisSpec, String> {
-    let eq = state.sim_equation_id_draft.trim();
+    let eq = state.simulate.equation_id_draft.trim();
     if eq.is_empty() {
         return Err(String::from("Enter a simulation equation ID or expression."));
     }
-    let seed = state.sim_seed_draft.trim().parse::<u64>().map_err(|_| String::from("Simulation seed must be a non-negative integer."))?;
+    let seed = state.simulate.seed_draft.trim().parse::<u64>().map_err(|_| String::from("Simulation seed must be a non-negative integer."))?;
     let row_count = state
-        .sim_row_count_draft
+        .simulate
+        .row_count_draft
         .trim()
         .parse::<usize>()
         .ok()
         .filter(|&n| (1..=MAX_ROWS).contains(&n))
         .ok_or_else(|| format!("Row count must be between 1 and {MAX_ROWS}."))?;
     let replicates = state
-        .sim_replicates_draft
+        .simulate
+        .replicates_draft
         .trim()
         .parse::<usize>()
         .ok()
         .filter(|&n| (1..=MAX_SUBCOLUMNS).contains(&n))
         .ok_or_else(|| format!("Replicates must be between 1 and {MAX_SUBCOLUMNS}."))?;
-    let x_min = parse_localized_number_input(state.sim_x_min_draft.trim(), preset)
+    let x_min = parse_localized_number_input(state.simulate.x_min_draft.trim(), preset)
         .filter(|v| v.is_finite())
         .ok_or_else(|| String::from("X min must be a finite number."))?;
-    let x_max = parse_localized_number_input(state.sim_x_max_draft.trim(), preset)
+    let x_max = parse_localized_number_input(state.simulate.x_max_draft.trim(), preset)
         .filter(|v| v.is_finite())
         .ok_or_else(|| String::from("X max must be a finite number."))?;
     if row_count > 1 && x_min >= x_max {
@@ -163,16 +165,16 @@ pub(super) fn validate_and_build_simulate_spec(
     if x_min > x_max {
         return Err(String::from("X min must not exceed X max."));
     }
-    let parameters = parse_simulate_parameters(&state.sim_params_draft, preset)?;
-    let noise = match state.sim_noise_kind {
+    let parameters = parse_simulate_parameters(&state.simulate.params_draft, preset)?;
+    let noise = match state.simulate.noise_kind {
         1 => {
-            let sd = parse_localized_number_input(state.sim_noise_param_draft.trim(), preset)
+            let sd = parse_localized_number_input(state.simulate.noise_param_draft.trim(), preset)
                 .filter(|v| v.is_finite() && *v >= 0.0)
                 .ok_or_else(|| String::from("Gaussian SD must be finite and >= 0."))?;
             SimulationNoise::Gaussian { sd }
         }
         2 => {
-            let cv_percent = parse_localized_number_input(state.sim_noise_param_draft.trim(), preset)
+            let cv_percent = parse_localized_number_input(state.simulate.noise_param_draft.trim(), preset)
                 .filter(|v| v.is_finite() && *v >= 0.0)
                 .ok_or_else(|| String::from("Relative %CV must be finite and >= 0."))?;
             SimulationNoise::RelativePercent { cv_percent }

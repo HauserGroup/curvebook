@@ -466,7 +466,7 @@ pub(super) fn render_cite_modal(
     spec.render_default_title = false;
     spec.header_bottom_space = 0.0;
     spec.post_header_space = 4.0;
-    spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: (inner_w - body_w).max(0.0), always_visible: true };
+    spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: (inner_w - body_w).max(0.0), always_visible: false };
     spec.scroll_max_height = Some((max_h - 84.0).max(120.0));
 
     let out = show_modal_shell(

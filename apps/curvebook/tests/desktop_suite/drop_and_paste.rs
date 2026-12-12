@@ -97,9 +97,9 @@ impl ScriptedOsClipboard {
 }
 
 impl OsClipboardAdapter for ScriptedOsClipboard {
-    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, String> {
+    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
         if let Some(err) = self.fail_write {
-            return Err(err.to_owned());
+            return Err(curvebook_ui_egui::UiError::Clipboard(err.to_owned()));
         }
         if !self.available {
             return Ok(OsAdapterStatus::unavailable("mock", "no clipboard daemon"));
@@ -110,7 +110,7 @@ impl OsClipboardAdapter for ScriptedOsClipboard {
         }
         Ok(Self::status(OsAdapterAvailability::Submitted, None))
     }
-    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
+    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
         if !self.available {
             return Ok(OsAdapterStatus::unavailable("mock", "no clipboard daemon"));
         }
@@ -122,9 +122,9 @@ impl OsClipboardAdapter for ScriptedOsClipboard {
         }
         Ok(Self::status(OsAdapterAvailability::Submitted, None))
     }
-    fn read_text(&self) -> Result<OsAdapterStatus, String> {
+    fn read_text(&self) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
         if let Some(err) = self.fail_read {
-            return Err(err.to_owned());
+            return Err(curvebook_ui_egui::UiError::Clipboard(err.to_owned()));
         }
         if !self.available {
             return Ok(OsAdapterStatus::unavailable("mock", "no clipboard daemon"));
@@ -136,13 +136,13 @@ impl OsClipboardAdapter for ScriptedOsClipboard {
 #[derive(Debug)]
 struct SharedClip(Arc<ScriptedOsClipboard>);
 impl OsClipboardAdapter for SharedClip {
-    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, String> {
+    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
         self.0.write_text(text)
     }
-    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
+    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
         self.0.write_bundle(bundle)
     }
-    fn read_text(&self) -> Result<OsAdapterStatus, String> {
+    fn read_text(&self) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
         self.0.read_text()
     }
 }
@@ -206,7 +206,7 @@ fn desktop_drag_and_drop_supports_all_project_and_table_formats_and_hover_overla
 
     let bad_path = tmp.child("notes.json");
     fs::write(&bad_path, "{}")?;
-    let err = h.app.runtime_mut().dispatch(DesktopHostEvent::FileDropped { window_id: w1, path: bad_path }).unwrap_err();
+    let err = h.app.runtime_mut().dispatch(DesktopHostEvent::FileDropped { window_id: w1, path: bad_path }).unwrap_err().to_string();
     assert!(err.contains(".xlsx") && err.contains(".tsv"));
     Ok(())
 }
@@ -573,7 +573,7 @@ fn import_with_open_modal_never_replaces_document_or_pending_prompt() -> Result<
         rt.dispatch_native_file_command(wid, "project.open").unwrap_err(),
         rt.dispatch_native_file_command_with_params(wid, "project.open", &json!({ "path": saved.to_string_lossy() })).unwrap_err(),
     ] {
-        assert!(err.contains("dialog is open") && adapter.requests().is_empty() && intact(&rt)? && rt.window_count() == 1);
+        assert!(err.to_string().contains("dialog is open") && adapter.requests().is_empty() && intact(&rt)? && rt.window_count() == 1);
     }
 
     let mut h = NativeHarness::new(CurveBookNativeApp::new(rt, wid, None));
@@ -685,7 +685,7 @@ fn plain_directory_drop_reports_unsupported_directory_instead_of_manifest_error(
     fs::create_dir_all(&plain_dir)?;
     let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
     let wid = rt.open_window(None, ViewportMetrics::new(1280.0, 800.0, 2.0))?;
-    let err = rt.dispatch(DesktopHostEvent::FileDropped { window_id: wid, path: plain_dir }).expect_err("plain dir");
+    let err = rt.dispatch(DesktopHostEvent::FileDropped { window_id: wid, path: plain_dir }).expect_err("plain dir").to_string();
     assert!(err.contains("unsupported directory") && !err.contains("failed to open unpacked"));
 
     let unpacked_dir = dir.child("valid.curvebook.d");

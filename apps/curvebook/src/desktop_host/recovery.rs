@@ -15,7 +15,7 @@ use curvebook_format::{
 };
 use curvebook_math::SafeClamp;
 
-use super::DesktopWindowId;
+use super::{DesktopHostError, DesktopWindowId};
 
 /// Type-erased [`JournalBackend`] owned by [`super::DesktopWindowSession`] so production windows
 /// use [`DirectoryJournalBackend`] while tests can inject custom or failing backends (`R17.11`).
@@ -139,14 +139,14 @@ fn lease_renewal_timestamp<B: JournalBackend>(journal: &CrashRecoveryJournal<B>)
     if journal.lease().acquired_epoch_ms >= WALL_CLOCK_EPOCH_MIN_MS { current_epoch_ms() } else { journal.lease().acquired_epoch_ms }
 }
 
-pub(super) fn maybe_renew_journal_lease_checked<B: JournalBackend>(journal: &mut CrashRecoveryJournal<B>) -> Result<(), String> {
+pub(super) fn maybe_renew_journal_lease_checked<B: JournalBackend>(journal: &mut CrashRecoveryJournal<B>) -> Result<(), DesktopHostError> {
     if journal.lease().acquired_epoch_ms < WALL_CLOCK_EPOCH_MIN_MS {
         return Ok(());
     }
     let now_ms = current_epoch_ms();
     let interval_ms = (journal.lease().ttl_ms / 4).clamp_or_lo(1, RECOVERY_LEASE_MAX_RENEW_INTERVAL_MS);
     if now_ms.saturating_sub(journal.lease().acquired_epoch_ms) >= interval_ms {
-        journal.renew_lease(now_ms).map_err(|err| format!("failed to renew recovery lease: {err}"))?;
+        journal.renew_lease(now_ms).map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to renew recovery lease: {err}")))?;
     }
     Ok(())
 }
@@ -229,9 +229,9 @@ pub fn open_dir_with_policy_safe_recovery(
     ttl_ms: u64,
     now_epoch_ms: u64,
     path_policy: &ExternalPathPolicy,
-) -> Result<(Session, CrashRecoveryJournal<DirectoryJournalBackend>, RecoveryReport), String> {
+) -> Result<(Session, CrashRecoveryJournal<DirectoryJournalBackend>, RecoveryReport), DesktopHostError> {
     Session::open_dir_with_recovery_and_policy(dir, owner_id, ttl_ms, now_epoch_ms, path_policy.clone(), false)
-        .map_err(|err| format!("failed to open recovery journal in `{}`: {err}", dir.display()))
+        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to open recovery journal in `{}`: {err}", dir.display())))
 }
 
 /// Attach a crash-recovery journal to an already-loaded `session` without replaying any untrusted
@@ -257,7 +257,7 @@ pub fn open_fresh_journal_for_seeded_session(
     ttl_ms: u64,
     now_epoch_ms: u64,
     session: &Session,
-) -> Result<(PathBuf, CrashRecoveryJournal<DirectoryJournalBackend>), String> {
+) -> Result<(PathBuf, CrashRecoveryJournal<DirectoryJournalBackend>), DesktopHostError> {
     let (candidate_dir_owned, journal, report) = match Session::open_dir_journal_lease_only(candidate_dir, owner_id, ttl_ms, now_epoch_ms) {
         Ok((journal, report)) => (candidate_dir.to_path_buf(), journal, report),
         Err(err) => {
@@ -265,8 +265,10 @@ pub fn open_fresh_journal_for_seeded_session(
                 eprintln!("curvebook recovery warning: failed to open recovery journal in `{}`: {err}", candidate_dir.display());
             }
             let fresh_dir = allocate_fresh_isolated_journal_dir(root, window_id, now_epoch_ms)?;
-            let (fresh_journal, fresh_report) = Session::open_dir_journal_lease_only(&fresh_dir, owner_id, ttl_ms, now_epoch_ms)
-                .map_err(|iso_err| format!("failed to open isolated recovery journal in `{}`: {iso_err}", fresh_dir.display()))?;
+            let (fresh_journal, fresh_report) =
+                Session::open_dir_journal_lease_only(&fresh_dir, owner_id, ttl_ms, now_epoch_ms).map_err(|iso_err| {
+                    DesktopHostError::RecoveryJournal(format!("failed to open isolated recovery journal in `{}`: {iso_err}", fresh_dir.display()))
+                })?;
             (fresh_dir, fresh_journal, fresh_report)
         }
     };
@@ -280,7 +282,7 @@ pub fn open_fresh_journal_for_seeded_session(
         }
         let fresh_dir = allocate_fresh_isolated_journal_dir(root, window_id, now_epoch_ms)?;
         let (fresh_journal, _) = Session::open_dir_journal_lease_only(&fresh_dir, owner_id, ttl_ms, now_epoch_ms)
-            .map_err(|err| format!("failed to open fresh recovery journal in `{}`: {err}", fresh_dir.display()))?;
+            .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to open fresh recovery journal in `{}`: {err}", fresh_dir.display())))?;
         (fresh_dir, fresh_journal)
     } else {
         (candidate_dir_owned, journal)
@@ -288,7 +290,7 @@ pub fn open_fresh_journal_for_seeded_session(
 
     if let Err(err) = session.checkpoint_journal(&mut final_journal) {
         abort_journal_lease_best_effort(final_journal);
-        return Err(format!("failed to seed recovery snapshot in `{}`: {err}", final_dir.display()));
+        return Err(DesktopHostError::RecoveryJournal(format!("failed to seed recovery snapshot in `{}`: {err}", final_dir.display())));
     }
     if let Some(file_path) = session.file_path() {
         let _ = final_journal.set_document_path(Some(canonicalize_document_path_string(file_path)), now_epoch_ms);
@@ -296,20 +298,22 @@ pub fn open_fresh_journal_for_seeded_session(
     Ok((final_dir, final_journal))
 }
 
-pub(super) fn validate_path_with_policy(policy: &ExternalPathPolicy, path: &Path) -> Result<PathBuf, String> {
+pub(super) fn validate_path_with_policy(policy: &ExternalPathPolicy, path: &Path) -> Result<PathBuf, DesktopHostError> {
     let raw = path.to_string_lossy();
     if raw.trim().is_empty() {
-        return Err(format!("{}: path must not be empty", ErrorCode::BadInput.as_str()));
+        return Err(DesktopHostError::PathPolicy(format!("{}: path must not be empty", ErrorCode::BadInput.as_str())));
     }
     if raw.contains('\0') {
-        return Err(format!("{}: path must not contain NUL bytes", ErrorCode::BadInput.as_str()));
+        return Err(DesktopHostError::PathPolicy(format!("{}: path must not contain NUL bytes", ErrorCode::BadInput.as_str())));
     }
     match policy {
         ExternalPathPolicy::Unconstrained => Ok(path.to_path_buf()),
-        ExternalPathPolicy::Workdir(guard) => guard.resolve(raw.as_ref()).map_err(|err| err.to_string()),
-        ExternalPathPolicy::RejectExternal => {
-            Err(format!("{}: external filesystem access to `{}` is disabled by policy", ErrorCode::PathEscape.as_str(), path.display()))
-        }
+        ExternalPathPolicy::Workdir(guard) => guard.resolve(raw.as_ref()).map_err(|err| DesktopHostError::PathPolicy(err.to_string())),
+        ExternalPathPolicy::RejectExternal => Err(DesktopHostError::PathPolicy(format!(
+            "{}: external filesystem access to `{}` is disabled by policy",
+            ErrorCode::PathEscape.as_str(),
+            path.display()
+        ))),
     }
 }
 
@@ -378,7 +382,7 @@ pub fn find_stale_recovery_dirs(recovery_root: &Path, now_epoch_ms: u64) -> Vec<
 ///
 /// # Errors
 /// Returns an error if creating the chosen directory fails.
-pub fn allocate_fresh_isolated_journal_dir(root: &Path, window_id: DesktopWindowId, now_epoch_ms: u64) -> Result<PathBuf, String> {
+pub fn allocate_fresh_isolated_journal_dir(root: &Path, window_id: DesktopWindowId, now_epoch_ms: u64) -> Result<PathBuf, DesktopHostError> {
     let chosen = loop {
         let seq = allocate_instance_seq();
         let candidate = root.join(format!("instance-{}-s{}-win-{}", std::process::id(), seq, window_id.0));
@@ -386,7 +390,7 @@ pub fn allocate_fresh_isolated_journal_dir(root: &Path, window_id: DesktopWindow
             break candidate;
         }
     };
-    std::fs::create_dir_all(&chosen).map_err(|err| format!("failed to create recovery dir `{}`: {err}", chosen.display()))?;
+    std::fs::create_dir_all(&chosen).map_err(|err| DesktopHostError::io(format!("failed to create recovery dir `{}`", chosen.display()), err))?;
     Ok(chosen)
 }
 
@@ -399,7 +403,12 @@ fn dir_occupies_journal(candidate: &Path, now_epoch_ms: u64) -> bool {
 ///
 /// # Errors
 /// Returns an error if creating the directory fails.
-pub fn claim_isolated_journal_dir(root: &Path, new_instance: bool, window_id: DesktopWindowId, now_epoch_ms: u64) -> Result<PathBuf, String> {
+pub fn claim_isolated_journal_dir(
+    root: &Path,
+    new_instance: bool,
+    window_id: DesktopWindowId,
+    now_epoch_ms: u64,
+) -> Result<PathBuf, DesktopHostError> {
     let base_candidate = if new_instance {
         root.join(format!("instance-{}-win-{}", std::process::id(), window_id.0))
     } else if window_id.0 == 1 {
@@ -409,7 +418,8 @@ pub fn claim_isolated_journal_dir(root: &Path, new_instance: bool, window_id: De
     };
 
     if !new_instance || !dir_occupies_journal(&base_candidate, now_epoch_ms) {
-        std::fs::create_dir_all(&base_candidate).map_err(|err| format!("failed to create recovery dir `{}`: {err}", base_candidate.display()))?;
+        std::fs::create_dir_all(&base_candidate)
+            .map_err(|err| DesktopHostError::io(format!("failed to create recovery dir `{}`", base_candidate.display()), err))?;
         return Ok(base_candidate);
     }
     allocate_fresh_isolated_journal_dir(root, window_id, now_epoch_ms)

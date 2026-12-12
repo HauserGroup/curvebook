@@ -18,7 +18,7 @@ pub(super) fn render_prune_rows_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>
     let mut draft_spec = app.canvas_dialogs.edit_params.draft.clone();
     let (every_k, mut avg_win) = match draft_spec.as_ref().map(|d| &d.kind) {
         Some(AnalysisKind::Transform(TransformAnalysisSpec::PruneRows { every_k_rows, average_window })) => ((*every_k_rows).max(1), *average_window),
-        _ => (state.prune_every_k_rows.max(1), state.prune_average_window),
+        _ => (state.transpose_prune.prune_every_k_rows.max(1), state.transpose_prune.prune_average_window),
     };
 
     let push_prune = |k: usize, avg: bool, draft_spec: &mut Option<AnalysisSpec>, intents: &mut PendingUiIntents| {
@@ -37,18 +37,25 @@ pub(super) fn render_prune_rows_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>
         FormCtx::modal(row, tokens, meta).record_modal(&minus, "edit.transform.prune.every_k.minus", "button", "-", None, can_dec);
         if minus.clicked() {
             let next_k = every_k.saturating_sub(1).max(1);
-            state.prune_every_k_rows = next_k;
-            state.prune_every_k_draft = next_k.to_string();
+            state.transpose_prune.prune_every_k_rows = next_k;
+            state.transpose_prune.prune_every_k_draft = next_k.to_string();
             state.validation_error = None;
             push_prune(next_k, avg_win, &mut draft_spec, intents);
         }
 
-        let k_edit =
-            modal_text_field(row, meta, "edit.transform.prune.every_k_rows", "Keep every K rows", &mut state.prune_every_k_draft, Some("2"), 56.0);
+        let k_edit = modal_text_field(
+            row,
+            meta,
+            "edit.transform.prune.every_k_rows",
+            "Keep every K rows",
+            &mut state.transpose_prune.prune_every_k_draft,
+            Some("2"),
+            56.0,
+        );
         if k_edit.changed() {
-            match state.prune_every_k_draft.trim().parse::<usize>() {
+            match state.transpose_prune.prune_every_k_draft.trim().parse::<usize>() {
                 Ok(k) if (1..=1000).contains(&k) => {
-                    state.prune_every_k_rows = k;
+                    state.transpose_prune.prune_every_k_rows = k;
                     state.validation_error = None;
                     push_prune(k, avg_win, &mut draft_spec, intents);
                 }
@@ -64,8 +71,8 @@ pub(super) fn render_prune_rows_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>
         FormCtx::modal(row, tokens, meta).record_modal(&plus, "edit.transform.prune.every_k.plus", "button", "+", None, can_inc);
         if plus.clicked() {
             let next_k = (every_k + 1).min(1000);
-            state.prune_every_k_rows = next_k;
-            state.prune_every_k_draft = next_k.to_string();
+            state.transpose_prune.prune_every_k_rows = next_k;
+            state.transpose_prune.prune_every_k_draft = next_k.to_string();
             state.validation_error = None;
             push_prune(next_k, avg_win, &mut draft_spec, intents);
         }
@@ -75,7 +82,7 @@ pub(super) fn render_prune_rows_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>
     let avg_chk =
         modal_checkbox(ui, meta, "edit.transform.prune.average_window", "Average each K-row block", &mut avg_win, &ControlEnablement::enabled());
     if avg_chk.changed() {
-        state.prune_average_window = avg_win;
-        push_prune(state.prune_every_k_rows.max(1), avg_win, &mut draft_spec, intents);
+        state.transpose_prune.prune_average_window = avg_win;
+        push_prune(state.transpose_prune.prune_every_k_rows.max(1), avg_win, &mut draft_spec, intents);
     }
 }

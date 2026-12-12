@@ -197,6 +197,27 @@ impl Tokens {
         let ui_scale = if spec.ui_scale.is_finite() { spec.ui_scale.clamp_or_lo(0.75, 3.0) } else { 1.0 };
         let canonical_locale = i18n::normalize_locale(locale);
         let p = DerivedUiPalette::for_mode(spec.mode);
+        // Guard against callers that mutate `spec.mode` directly without rebuilding the
+        // mode-derived color fields (which otherwise pairs Light chrome backgrounds with
+        // Dark/HighContrast derived tokens, producing white-on-white chrome and black-on-dark
+        // dropdown labels). Fall back to the canonical `UiThemeSpec` for `spec.mode` whenever
+        // `spec`'s colors belong to a different stock preset or invert `spec.mode`'s polarity.
+        let matches_other_stock_mode = UiThemeMode::ALL.into_iter().filter(|&m| m != spec.mode).any(|other_mode| {
+            let other = DerivedUiPalette::for_mode(other_mode);
+            spec.panel_bg == other.panel_bg && spec.surface_bg == other.surface_bg && spec.text_primary == other.text_primary
+        });
+        let polarity_ok = if dark {
+            spec.panel_bg.relative_luminance() < 0.5 && spec.surface_bg.relative_luminance() < 0.5 && spec.text_primary.relative_luminance() > 0.5
+        } else {
+            spec.panel_bg.relative_luminance() >= 0.5 && spec.surface_bg.relative_luminance() >= 0.5 && spec.text_primary.relative_luminance() < 0.5
+        };
+        let normalized_spec;
+        let spec = if !matches_other_stock_mode && polarity_ok {
+            spec
+        } else {
+            normalized_spec = UiThemeSpec { ui_scale, paper_white: spec.paper_white, ..UiThemeSpec::for_mode(spec.mode) };
+            &normalized_spec
+        };
         let border = rgba8_to_color32(spec.border);
         let mk_shadow = |offset_y: i8, blur: u8, alpha: u8| egui::epaint::Shadow {
             offset: [0, offset_y],
@@ -402,19 +423,37 @@ impl Tokens {
 
     /// Platform-native thin scrollbar specification (`V4.9`).
     ///
-    /// On macOS, scrollbars are thin overlay bars shown while scrolling or hovering; on Windows
-    /// and Linux, they are thin and always visible. Uses `foreground_color = true` so scrollbars
-    /// remain legible while `visuals.widgets.inactive.bg_fill` is transparent (V3.6).
+    /// Uses `floating = true` on all platforms so `egui` applies subtle handle/track opacity
+    /// over `foreground_color = true` (`text_primary`) while preserving `V3.6` transparent
+    /// `inactive.bg_fill` and allocating a non-overlapping gutter via `floating_allocated_width`.
+    /// On macOS, dormant scrollbars fade to `0.0` (overlay style); on Windows and Linux, dormant
+    /// scrollbars stay visible as a subtle soft thumb (`0.25` in Light/Dark, `0.65` in HighContrast).
     #[must_use]
     pub fn platform_scroll_style_for(&self, is_macos: bool) -> egui::style::ScrollStyle {
-        let mut scroll = if is_macos { egui::style::ScrollStyle::floating() } else { egui::style::ScrollStyle::solid() };
-        scroll.floating = is_macos;
+        let mut scroll = egui::style::ScrollStyle::floating();
+        scroll.floating = true;
         scroll.bar_width = self.metrics.scroll_bar_thickness;
+        scroll.floating_width = if is_macos { 4.0 } else { (self.metrics.scroll_bar_thickness - 1.0).max(4.0) };
         scroll.bar_inner_margin = 2.0;
         scroll.bar_outer_margin = 2.0;
-        // egui uses the full bar width for hit testing, even when the floating bar is thin.
+        // Allocate the full gutter width so desktop scrollbars never overlap adjacent content.
         scroll.floating_allocated_width = scroll.bar_width + scroll.bar_inner_margin + scroll.bar_outer_margin;
         scroll.foreground_color = true;
+        if matches!(self.mode, UiThemeMode::HighContrast) {
+            scroll.dormant_handle_opacity = if is_macos { 0.0 } else { 0.65 };
+            scroll.active_handle_opacity = 0.85;
+            scroll.interact_handle_opacity = 1.0;
+            scroll.dormant_background_opacity = if is_macos { 0.0 } else { 0.25 };
+            scroll.active_background_opacity = 0.45;
+            scroll.interact_background_opacity = 0.65;
+        } else {
+            scroll.dormant_handle_opacity = if is_macos { 0.0 } else { 0.25 };
+            scroll.active_handle_opacity = 0.42;
+            scroll.interact_handle_opacity = 0.62;
+            scroll.dormant_background_opacity = 0.0;
+            scroll.active_background_opacity = 0.15;
+            scroll.interact_background_opacity = 0.30;
+        }
         scroll
     }
 
@@ -809,13 +848,19 @@ mod tests {
         let mac = t.platform_scroll_style_for(true);
         assert!(mac.floating);
         assert!(mac.foreground_color);
+        assert_eq!(mac.dormant_handle_opacity, 0.0);
         assert_eq!(mac.bar_width, t.metrics.scroll_bar_thickness);
         assert_eq!(mac.allocated_width(), mac.bar_width + mac.bar_inner_margin + mac.bar_outer_margin);
 
         let desktop = t.platform_scroll_style_for(false);
-        assert!(!desktop.floating);
+        assert!(desktop.floating, "desktop scrollbars use floating opacity to avoid solid-black thumbs");
         assert!(desktop.foreground_color);
+        assert!(desktop.dormant_handle_opacity > 0.0 && desktop.dormant_handle_opacity < 0.5);
         assert_eq!(desktop.bar_width, t.metrics.scroll_bar_thickness);
+        assert_eq!(desktop.allocated_width(), desktop.bar_width + desktop.bar_inner_margin + desktop.bar_outer_margin);
+
+        let hc_desktop = Tokens::for_mode(UiThemeMode::HighContrast).platform_scroll_style_for(false);
+        assert!(hc_desktop.dormant_handle_opacity >= 0.6);
     }
 
     #[test]
@@ -827,5 +872,24 @@ mod tests {
             assert!(!t.to_visuals_for_platform(true).text_options.font_hinting, "macOS hinting must be off for {mode:?}");
             assert!(t.to_visuals_for_platform(false).text_options.font_hinting, "Windows/Linux hinting must be on for {mode:?}");
         }
+    }
+
+    #[test]
+    fn from_theme_spec_normalizes_stale_mode_colors() {
+        for target_mode in [UiThemeMode::Dark, UiThemeMode::HighContrast] {
+            let mut stale = crate::theme::UiThemeSpec::light();
+            stale.mode = target_mode;
+            let tokens = Tokens::from_theme_spec(&stale, "en");
+            let canonical = Tokens::for_mode(target_mode);
+            assert_eq!(tokens.surface_backdrop, canonical.surface_backdrop, "{target_mode:?} surface_backdrop must not stay Light");
+            assert_eq!(tokens.surface_card, canonical.surface_card, "{target_mode:?} surface_card must not stay Light");
+            assert_eq!(tokens.text_primary, canonical.text_primary, "{target_mode:?} text_primary must not stay Light");
+            assert!(tokens.meets_wcag_aa(), "{target_mode:?} normalized tokens must pass WCAG AA");
+        }
+        // Dark -> HighContrast direct mode mutation must also normalize to HighContrast.
+        let mut dark_to_hc = crate::theme::UiThemeSpec::dark();
+        dark_to_hc.mode = UiThemeMode::HighContrast;
+        let hc_tokens = Tokens::from_theme_spec(&dark_to_hc, "en");
+        assert_eq!(hc_tokens.surface_backdrop, Tokens::for_mode(UiThemeMode::HighContrast).surface_backdrop);
     }
 }

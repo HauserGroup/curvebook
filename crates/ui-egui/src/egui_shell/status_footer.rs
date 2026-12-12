@@ -698,8 +698,9 @@ fn summarize_sheet_links(app: &UiApp, focused_sheet_id: Option<&SheetId>, tokens
         };
         if let Some(src_id) = rs.analysis.source_sheet_id.as_ref() {
             let src_title = doc_sheet_title(doc, src_id).unwrap_or_else(|| src_id.as_str()).to_owned();
+            let badge_text = if src_title == rs.title() { String::from("Source data") } else { src_title.clone() };
             return Some(LinkHealthSummary {
-                badge_text: src_title.clone(),
+                badge_text,
                 tooltip: format!("Upstream source: {src_title} ({status_tag})"),
                 accent,
                 broken: matches!(rs.status, ResultStatus::Failed { .. }),
@@ -719,8 +720,15 @@ fn summarize_sheet_links(app: &UiApp, focused_sheet_id: Option<&SheetId>, tokens
         let src_title = doc_sheet_title(doc, src_id).unwrap_or_else(|| src_id.as_str()).to_owned();
         let missing = doc.sheet_section(src_id).is_none();
         let accent = if missing { tokens.link_red } else { tokens.link_blue };
+        let badge_text = if missing {
+            format!("Broken: {src_title}")
+        } else if src_title == gs.title {
+            String::from("Source data")
+        } else {
+            src_title.clone()
+        };
         return Some(LinkHealthSummary {
-            badge_text: if missing { format!("Broken: {src_title}") } else { src_title.clone() },
+            badge_text,
             tooltip: format!("Primary source: {src_title}{}", if missing { " (missing)" } else { "" }),
             accent,
             broken: missing,
@@ -805,6 +813,8 @@ fn build_data_links_summary(doc: &ProjectDocument, ds: &DataSheet, tokens: &Toke
             format!("Conflict: {first}")
         } else if has_broken {
             format!("Broken: {first}")
+        } else if first == ds.title {
+            String::from("Linked source")
         } else {
             first.to_owned()
         }
@@ -1436,7 +1446,7 @@ fn required_footer_eff_w(state: FooterCollapseState, inp: &FooterCollapseInputs)
 
     let mut right = 0.0_f32;
     if inp.show_zoom {
-        right += if state.zoom_menu_only { 100.0 } else { 158.0 };
+        right += if state.zoom_menu_only { 140.0 } else { 198.0 };
     }
     let show_preview = inp.show_preview_filter && !matches!(state.preview_filter, PreviewFilterCollapse::Hidden);
     let has_view_toggles = (inp.show_rulers && !state.hide_rulers) || show_preview;
@@ -1444,7 +1454,7 @@ fn required_footer_eff_w(state: FooterCollapseState, inp: &FooterCollapseInputs)
         right += 9.0;
     }
     if inp.show_rulers && !state.hide_rulers {
-        right += 74.0;
+        right += 92.0;
     }
     if show_preview {
         right += match state.preview_filter {
@@ -1517,9 +1527,9 @@ fn trailing_controls_budget_pt(tokens: &Tokens, flags: FooterTrailingFlags, prev
         let zoom_eff = if flags.collapse.ultra_narrow {
             52.0
         } else if flags.collapse.zoom_menu_only {
-            90.0
+            130.0
         } else {
-            146.0
+            186.0
         };
         w += zoom_eff * s;
     }
@@ -1529,7 +1539,7 @@ fn trailing_controls_budget_pt(tokens: &Tokens, flags: FooterTrailingFlags, prev
         w += 9.0 * s;
     }
     if flags.show_rulers && !flags.collapse.hide_rulers {
-        w += 74.0 * s;
+        w += 92.0 * s;
     }
     w += match flags.collapse.preview_filter {
         PreviewFilterCollapse::IconAndLabel => (preview_eff_w + 4.0) * s,
@@ -1829,8 +1839,9 @@ fn render_footer_center_readout(
             let fit_tag = if focused_view.fit_zoom_active { "Fit" } else { "Manual" };
             format!("{w_pt:.0} × {h_pt:.0} pt · {fit_tag}")
         } else {
-            let title = doc_sheet_title(doc, sid).unwrap_or_else(|| sid.as_str());
-            title.to_owned()
+            // The active sheet title is already displayed in `status.sheet_switcher`; avoid
+            // duplicating it in the center telemetry slot on Result/Info sheets.
+            String::new()
         }
     } else {
         String::from(tr_or_fallback(locale, "w6.view.status.ready", "Ready"))
@@ -1887,7 +1898,7 @@ fn render_footer_trailing_controls(
                         icon: None,
                         a11y_label: None,
                         tooltip: tr_or_fallback(&app.locale, "status.gallery.zoom_fit.tip", "Fit gallery cards to stage width"),
-                        max_w: 44.0,
+                        max_w: 84.0,
                         min_w: 36.0,
                         monospace: false,
                         selected: false,
@@ -2002,7 +2013,7 @@ fn render_footer_trailing_controls(
                         icon: None,
                         a11y_label: None,
                         tooltip: "Fit canvas to viewport (ui.zoom.fitSheet)",
-                        max_w: 44.0,
+                        max_w: 84.0,
                         min_w: 36.0,
                         monospace: false,
                         selected: flags.fit_zoom_active,
@@ -2113,15 +2124,16 @@ fn render_footer_trailing_controls(
         // 9. Rulers toggle (`ui.rulers.toggle`, graph and layout only)
         if flags.show_rulers && !flags.collapse.hide_rulers {
             let rulers_on = app.canvas_dialogs.rulers_visible;
+            let rulers_lbl = tr(&app.locale, "toolbar.rulers");
             if draw_footer_chip(
                 ui,
                 ctx_in.tokens,
                 FooterChipSpec {
-                    label: "Rulers",
+                    label: rulers_lbl,
                     icon: Some(IconId::Ruler),
-                    a11y_label: Some("Rulers"),
+                    a11y_label: Some(rulers_lbl),
                     tooltip: "Toggle page rulers & margin guides",
-                    max_w: 70.0,
+                    max_w: 88.0,
                     min_w: 26.0,
                     monospace: false,
                     selected: rulers_on,

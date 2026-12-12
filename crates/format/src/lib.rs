@@ -12,6 +12,7 @@ pub mod csv;
 pub mod error;
 pub mod export;
 pub mod image_asset;
+pub(crate) mod import_common;
 pub mod ooxml;
 pub mod plate;
 pub mod preamble;
@@ -22,6 +23,7 @@ pub mod registry;
 pub(crate) mod richtext;
 pub mod schemas;
 pub mod versioned;
+pub mod virtual_workspace;
 pub mod xlsx;
 pub mod xml;
 pub mod zip;
@@ -103,6 +105,7 @@ pub use versioned::{
     normalize_batch_manifest_v1, normalize_batch_manifest_v1_with_warnings, normalize_command_params_in_place, parse_preferences_json,
     save_preferences_file, upgrade, validate_batch_manifest_version,
 };
+pub use virtual_workspace::VirtualWorkspaceFolder;
 pub use xlsx::{XlsxImportOptions, XlsxSheetInfo, import_xlsx_bytes, import_xlsx_bytes_with_options, list_xlsx_sheets};
 pub use xml::{
     MAX_XML_BYTES, MAX_XML_DEPTH, MAX_XML_DOM_BYTES, MAX_XML_NODES, MAX_XML_OPAQUE_BYTES, ParsedXml, SkippedOpaqueElement, XmlElement, XmlEncoding,

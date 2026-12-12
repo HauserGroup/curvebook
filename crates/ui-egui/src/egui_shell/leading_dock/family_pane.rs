@@ -242,11 +242,12 @@ pub(super) fn render_family_pane(
                     }
 
                     if show_sub && let Some(sub) = node.subtitle.as_deref() {
+                        let sub_localized = super::tree_rows::localize_nav_subtitle(&app.locale, sub);
                         let sub_max_w = (rect.right() - text_x - 4.0).max(16.0);
                         let sub_fg = if node.is_active { tokens.selected_accent_text().linear_multiply(0.88) } else { tokens.text_muted };
                         let (sub_galley, _) = crate::egui_shell::ui_kit::elided_galley(
                             ui.painter(),
-                            sub,
+                            &sub_localized,
                             FontId::proportional(tokens.metrics.font_ui_small_pt),
                             sub_fg,
                             sub_max_w,

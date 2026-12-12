@@ -277,37 +277,42 @@ struct EdgeRasterContext<'a> {
     texture: Option<&'a TextureSurface>,
 }
 
-fn edge_fn(a: [f32; 2], b: [f32; 2], p: [f32; 2]) -> f32 {
-    (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+fn edge_fn_f64(a: [f32; 2], b: [f32; 2], p: [f64; 2]) -> f64 {
+    (f64::from(b[0]) - f64::from(a[0])) * (p[1] - f64::from(a[1])) - (f64::from(b[1]) - f64::from(a[1])) * (p[0] - f64::from(a[0]))
 }
 
 #[inline]
-fn clip_scanline_span(x0: i32, x1: i32, w: [f32; 3], dw_dx: [f32; 3]) -> Option<(i32, i32)> {
-    const EDGE_EPS: f32 = -1e-4;
-    let mut lo = 0.0_f32;
-    #[allow(clippy::cast_precision_loss)]
-    let mut hi = (x1 - x0 - 1) as f32;
-    for (wi, dw) in [(w[0], dw_dx[0]), (w[1], dw_dx[1]), (w[2], dw_dx[2])] {
+fn is_top_left_edge(a: [f32; 2], b: [f32; 2]) -> bool {
+    b[1] < a[1] || (b[1] == a[1] && b[0] > a[0])
+}
+
+#[inline]
+fn clip_scanline_span(x0: i32, x1: i32, w: [f64; 3], dw_dx: [f64; 3], top_left: [bool; 3]) -> Option<(i32, i32)> {
+    let mut lo = 0_i32;
+    let mut hi = x1 - x0 - 1;
+    for ((wi, dw), is_tl) in [(w[0], dw_dx[0]), (w[1], dw_dx[1]), (w[2], dw_dx[2])].into_iter().zip(top_left) {
         if dw > 1e-12 {
-            let bound = (EDGE_EPS - wi) / dw;
-            if bound > lo {
-                lo = bound;
+            // Left edge (`is_tl == true`): require `wi + t * dw >= 0` -> `t >= -wi / dw`.
+            let bound = -wi / dw;
+            #[allow(clippy::cast_possible_truncation)]
+            let t_min = if is_tl { bound.ceil() as i32 } else { (bound.floor() as i32) + 1 };
+            if t_min > lo {
+                lo = t_min;
             }
         } else if dw < -1e-12 {
-            let bound = (EDGE_EPS - wi) / dw;
-            if bound < hi {
-                hi = bound;
+            // Right edge (`is_tl == false`): require `wi + t * dw > 0` -> `t < -wi / dw`.
+            let bound = -wi / dw;
+            #[allow(clippy::cast_possible_truncation)]
+            let t_max = if is_tl { bound.floor() as i32 } else { (bound.ceil() as i32) - 1 };
+            if t_max < hi {
+                hi = t_max;
             }
-        } else if wi < EDGE_EPS {
+        } else if (is_tl && wi < 0.0) || (!is_tl && wi <= 0.0) {
             return None;
         }
     }
-    #[allow(clippy::cast_possible_truncation)]
-    let sx0 = x0 + (lo.ceil() as i32);
-    #[allow(clippy::cast_possible_truncation)]
-    let sx1 = x0 + (hi.floor() as i32) + 1;
-    let sx0 = sx0.max(x0);
-    let sx1 = sx1.min(x1);
+    let sx0 = x0 + lo;
+    let sx1 = x0 + hi + 1;
     (sx0 < sx1).then_some((sx0, sx1))
 }
 
@@ -560,10 +565,16 @@ fn rasterize_axis_aligned_tinted_tex_span(span: &mut [[u8; 4]], tex: &TextureSur
 }
 
 fn rasterize_triangle(buf: &mut [[u8; 4]], ctx: EdgeRasterContext<'_>, tri: [TriangleVertex; 3]) {
-    let [tv0, tv1, tv2] = tri;
-    let area = edge_fn(tv0.pos_px, tv1.pos_px, tv2.pos_px);
+    let [tv0, mut tv1, mut tv2] = tri;
+    let mut area = edge_fn_f64(tv0.pos_px, tv1.pos_px, [f64::from(tv2.pos_px[0]), f64::from(tv2.pos_px[1])]);
     if area.abs() < 1e-6 || !area.is_finite() {
         return;
+    }
+    // Canonicalize to clockwise screen winding (`area > 0`) so top-left edge ownership is
+    // identical across adjacent triangles sharing a diagonal edge (zero double-blended seams).
+    if area < 0.0 {
+        std::mem::swap(&mut tv1, &mut tv2);
+        area = -area;
     }
     let inv_area = 1.0 / area;
 
@@ -585,19 +596,20 @@ fn rasterize_triangle(buf: &mut [[u8; 4]], ctx: EdgeRasterContext<'_>, tri: [Tri
         return;
     }
 
-    // Linear edge-function increments per pixel in X and Y.
-    let dw0_dx = -(tv2.pos_px[1] - tv1.pos_px[1]) * inv_area;
-    let dw1_dx = -(tv0.pos_px[1] - tv2.pos_px[1]) * inv_area;
-    let dw2_dx = -(tv1.pos_px[1] - tv0.pos_px[1]) * inv_area;
-    let dw0_dy = (tv2.pos_px[0] - tv1.pos_px[0]) * inv_area;
-    let dw1_dy = (tv0.pos_px[0] - tv2.pos_px[0]) * inv_area;
-    let dw2_dy = (tv1.pos_px[0] - tv0.pos_px[0]) * inv_area;
+    let top_left = [is_top_left_edge(tv1.pos_px, tv2.pos_px), is_top_left_edge(tv2.pos_px, tv0.pos_px), is_top_left_edge(tv0.pos_px, tv1.pos_px)];
 
-    #[allow(clippy::cast_precision_loss)]
-    let start_p = [x0 as f32 + 0.5, y0 as f32 + 0.5];
-    let mut w0_row = edge_fn(tv1.pos_px, tv2.pos_px, start_p) * inv_area;
-    let mut w1_row = edge_fn(tv2.pos_px, tv0.pos_px, start_p) * inv_area;
-    let mut w2_row = edge_fn(tv0.pos_px, tv1.pos_px, start_p) * inv_area;
+    // Linear edge-function increments per pixel in X and Y (`f64` avoids scanline drift).
+    let dw0_dx = -(f64::from(tv2.pos_px[1]) - f64::from(tv1.pos_px[1])) * inv_area;
+    let dw1_dx = -(f64::from(tv0.pos_px[1]) - f64::from(tv2.pos_px[1])) * inv_area;
+    let dw2_dx = -(f64::from(tv1.pos_px[1]) - f64::from(tv0.pos_px[1])) * inv_area;
+    let dw0_dy = (f64::from(tv2.pos_px[0]) - f64::from(tv1.pos_px[0])) * inv_area;
+    let dw1_dy = (f64::from(tv0.pos_px[0]) - f64::from(tv2.pos_px[0])) * inv_area;
+    let dw2_dy = (f64::from(tv1.pos_px[0]) - f64::from(tv0.pos_px[0])) * inv_area;
+
+    let start_p = [f64::from(x0) + 0.5, f64::from(y0) + 0.5];
+    let mut w0_row = edge_fn_f64(tv1.pos_px, tv2.pos_px, start_p) * inv_area;
+    let mut w1_row = edge_fn_f64(tv2.pos_px, tv0.pos_px, start_p) * inv_area;
+    let mut w2_row = edge_fn_f64(tv0.pos_px, tv1.pos_px, start_p) * inv_area;
 
     let const_color = tv0.color_pm == tv1.color_pm && tv1.color_pm == tv2.color_pm;
     let const_uv = ctx.texture.is_none() || (tv0.uv == tv1.uv && tv1.uv == tv2.uv);
@@ -612,7 +624,7 @@ fn rasterize_triangle(buf: &mut [[u8; 4]], ctx: EdgeRasterContext<'_>, tri: [Tri
         let opaque = src[3] == 255;
         let inv_a = 255 - src[3];
         for py in y0..y1 {
-            if let Some((sx0, sx1)) = clip_scanline_span(x0, x1, [w0_row, w1_row, w2_row], [dw0_dx, dw1_dx, dw2_dx])
+            if let Some((sx0, sx1)) = clip_scanline_span(x0, x1, [w0_row, w1_row, w2_row], [dw0_dx, dw1_dx, dw2_dx], top_left)
                 && let (Ok(uy), Ok(ux0), Ok(ux1)) = (usize::try_from(py), usize::try_from(sx0), usize::try_from(sx1))
             {
                 let row_offset = uy * ctx.fb_w;
@@ -636,27 +648,32 @@ fn rasterize_triangle(buf: &mut [[u8; 4]], ctx: EdgeRasterContext<'_>, tri: [Tri
         return;
     }
 
+    #[allow(clippy::cast_possible_truncation)]
+    let (dw0_dx_f, dw1_dx_f, dw2_dx_f) = (dw0_dx as f32, dw1_dx as f32, dw2_dx as f32);
+
     // Fast path 2: textured triangle with constant vertex color (canvas quads, font glyphs).
     if const_color && let Some(tex) = ctx.texture {
         let vc = tv0.color_pm;
         let white_tint = vc == [1.0, 1.0, 1.0, 1.0];
         let tint_u8 = pm_f32_to_u8(vc);
-        let du_dx = dw0_dx * tv0.uv[0] + dw1_dx * tv1.uv[0] + dw2_dx * tv2.uv[0];
-        let dv_dx = dw0_dx * tv0.uv[1] + dw1_dx * tv1.uv[1] + dw2_dx * tv2.uv[1];
+        let du_dx = dw0_dx_f * tv0.uv[0] + dw1_dx_f * tv1.uv[0] + dw2_dx_f * tv2.uv[0];
+        let dv_dx = dw0_dx_f * tv0.uv[1] + dw1_dx_f * tv1.uv[1] + dw2_dx_f * tv2.uv[1];
         let axis_aligned_clamp = dv_dx.abs() < 1e-6
             && matches!(tex.options.wrap_mode, egui::TextureWrapMode::ClampToEdge)
             && tex.width > 0
             && tex.height > 0
             && !tex.pixels.is_empty();
         for py in y0..y1 {
-            if let Some((sx0, sx1)) = clip_scanline_span(x0, x1, [w0_row, w1_row, w2_row], [dw0_dx, dw1_dx, dw2_dx])
+            if let Some((sx0, sx1)) = clip_scanline_span(x0, x1, [w0_row, w1_row, w2_row], [dw0_dx, dw1_dx, dw2_dx], top_left)
                 && let (Ok(uy), Ok(ux0), Ok(ux1)) = (usize::try_from(py), usize::try_from(sx0), usize::try_from(sx1))
             {
-                #[allow(clippy::cast_precision_loss)]
-                let dx_start = (sx0 - x0) as f32;
-                let w0 = (w0_row + dx_start * dw0_dx).max(0.0);
-                let w1 = (w1_row + dx_start * dw1_dx).max(0.0);
-                let w2 = (w2_row + dx_start * dw2_dx).max(0.0);
+                let dx_start = f64::from(sx0 - x0);
+                #[allow(clippy::cast_possible_truncation)]
+                let w0 = (w0_row + dx_start * dw0_dx).max(0.0) as f32;
+                #[allow(clippy::cast_possible_truncation)]
+                let w1 = (w1_row + dx_start * dw1_dx).max(0.0) as f32;
+                #[allow(clippy::cast_possible_truncation)]
+                let w2 = (w2_row + dx_start * dw2_dx).max(0.0) as f32;
                 let sum = (w0 + w1 + w2).max(1e-6);
                 let inv_sum = 1.0 / sum;
                 let mut u = (w0 * tv0.uv[0] + w1 * tv1.uv[0] + w2 * tv2.uv[0]) * inv_sum;
@@ -718,19 +735,21 @@ fn rasterize_triangle(buf: &mut [[u8; 4]], ctx: EdgeRasterContext<'_>, tri: [Tri
             tv2.color_pm[2] * tex_pm[2] * 255.0,
             tv2.color_pm[3] * tex_pm[3] * 255.0,
         ];
-        let dr_dx = dw0_dx * c0[0] + dw1_dx * c1[0] + dw2_dx * c2[0];
-        let dg_dx = dw0_dx * c0[1] + dw1_dx * c1[1] + dw2_dx * c2[1];
-        let db_dx = dw0_dx * c0[2] + dw1_dx * c1[2] + dw2_dx * c2[2];
-        let da_dx = dw0_dx * c0[3] + dw1_dx * c1[3] + dw2_dx * c2[3];
+        let dr_dx = dw0_dx_f * c0[0] + dw1_dx_f * c1[0] + dw2_dx_f * c2[0];
+        let dg_dx = dw0_dx_f * c0[1] + dw1_dx_f * c1[1] + dw2_dx_f * c2[1];
+        let db_dx = dw0_dx_f * c0[2] + dw1_dx_f * c1[2] + dw2_dx_f * c2[2];
+        let da_dx = dw0_dx_f * c0[3] + dw1_dx_f * c1[3] + dw2_dx_f * c2[3];
         for py in y0..y1 {
-            if let Some((sx0, sx1)) = clip_scanline_span(x0, x1, [w0_row, w1_row, w2_row], [dw0_dx, dw1_dx, dw2_dx])
+            if let Some((sx0, sx1)) = clip_scanline_span(x0, x1, [w0_row, w1_row, w2_row], [dw0_dx, dw1_dx, dw2_dx], top_left)
                 && let (Ok(uy), Ok(ux0), Ok(ux1)) = (usize::try_from(py), usize::try_from(sx0), usize::try_from(sx1))
             {
-                #[allow(clippy::cast_precision_loss)]
-                let dx_start = (sx0 - x0) as f32;
-                let w0 = (w0_row + dx_start * dw0_dx).max(0.0);
-                let w1 = (w1_row + dx_start * dw1_dx).max(0.0);
-                let w2 = (w2_row + dx_start * dw2_dx).max(0.0);
+                let dx_start = f64::from(sx0 - x0);
+                #[allow(clippy::cast_possible_truncation)]
+                let w0 = (w0_row + dx_start * dw0_dx).max(0.0) as f32;
+                #[allow(clippy::cast_possible_truncation)]
+                let w1 = (w1_row + dx_start * dw1_dx).max(0.0) as f32;
+                #[allow(clippy::cast_possible_truncation)]
+                let w2 = (w2_row + dx_start * dw2_dx).max(0.0) as f32;
                 let inv_sum = 1.0 / (w0 + w1 + w2).max(1e-6);
                 let b0 = w0 * inv_sum;
                 let b1 = w1 * inv_sum;
@@ -770,14 +789,16 @@ fn rasterize_triangle(buf: &mut [[u8; 4]], ctx: EdgeRasterContext<'_>, tri: [Tri
 
     // General path: per-vertex color interpolation with varying UV.
     for py in y0..y1 {
-        if let Some((sx0, sx1)) = clip_scanline_span(x0, x1, [w0_row, w1_row, w2_row], [dw0_dx, dw1_dx, dw2_dx])
+        if let Some((sx0, sx1)) = clip_scanline_span(x0, x1, [w0_row, w1_row, w2_row], [dw0_dx, dw1_dx, dw2_dx], top_left)
             && let (Ok(uy), Ok(ux0), Ok(ux1)) = (usize::try_from(py), usize::try_from(sx0), usize::try_from(sx1))
         {
-            #[allow(clippy::cast_precision_loss)]
-            let dx_start = (sx0 - x0) as f32;
-            let mut w0 = w0_row + dx_start * dw0_dx;
-            let mut w1 = w1_row + dx_start * dw1_dx;
-            let mut w2 = w2_row + dx_start * dw2_dx;
+            let dx_start = f64::from(sx0 - x0);
+            #[allow(clippy::cast_possible_truncation)]
+            let mut w0 = (w0_row + dx_start * dw0_dx) as f32;
+            #[allow(clippy::cast_possible_truncation)]
+            let mut w1 = (w1_row + dx_start * dw1_dx) as f32;
+            #[allow(clippy::cast_possible_truncation)]
+            let mut w2 = (w2_row + dx_start * dw2_dx) as f32;
             let row_offset = uy * ctx.fb_w;
             if let Some(span) = buf.get_mut(row_offset + ux0..row_offset + ux1) {
                 for dst in span {
@@ -800,9 +821,9 @@ fn rasterize_triangle(buf: &mut [[u8; 4]], ctx: EdgeRasterContext<'_>, tri: [Tri
                     let vert_a = b0 * tv0.color_pm[3] + b1 * tv1.color_pm[3] + b2 * tv2.color_pm[3];
                     let src = pm_f32_to_u8([vert_r * tex_pm[0], vert_g * tex_pm[1], vert_b * tex_pm[2], vert_a * tex_pm[3]]);
                     blend_pm_over_u8(dst, src);
-                    w0 += dw0_dx;
-                    w1 += dw1_dx;
-                    w2 += dw2_dx;
+                    w0 += dw0_dx_f;
+                    w1 += dw1_dx_f;
+                    w2 += dw2_dx_f;
                 }
             }
         }
@@ -1188,5 +1209,27 @@ mod tests {
         free_delta.free.insert(tex_id);
         rast.consume_textures_free(&mut free_delta);
         assert_eq!(rast.texture_count(), 0);
+    }
+
+    #[test]
+    fn translucent_quad_has_zero_diagonal_seam_or_gap_pixels() {
+        let rast = EguiSoftwareRasterizer::new();
+        let (w, h) = (320u32, 200u32);
+        let mut mesh = egui::epaint::Mesh::default();
+        mesh.add_colored_rect(
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(w as f32, h as f32)),
+            egui::Color32::from_rgba_unmultiplied(16, 16, 16, 128),
+        );
+        let clipped = [egui::ClippedPrimitive { clip_rect: egui::Rect::EVERYTHING, primitive: egui::epaint::Primitive::Mesh(mesh) }];
+        let img = rast
+            .rasterize_tessellated(&clipped, RenderTargetSpec { width_px: w, height_px: h, dpi: 96 }, 1.0, egui::Color32::WHITE)
+            .expect("translucent quad rasterization");
+        let expected = &img.rgba[0..4];
+        assert!(expected[0] > 100 && expected[0] < 200, "scrim should blend midway over white, got {expected:?}");
+        let (pixels, rem) = img.rgba.as_chunks::<4>();
+        assert!(rem.is_empty(), "RGBA buffer length must be a multiple of 4");
+        for (i, px) in pixels.iter().enumerate() {
+            assert_eq!(px.as_slice(), expected, "pixel {i} diverged from uniform scrim blend (diagonal seam or gap)");
+        }
     }
 }

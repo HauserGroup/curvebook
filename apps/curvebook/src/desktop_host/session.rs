@@ -16,6 +16,7 @@ use curvebook_ui_egui::interaction::ViewportMetrics;
 use curvebook_ui_egui::{ControlAuth, ControlPostRequestContext, UiApp, normalize_beta_gui_locale, serve_control_stream_with_quit_and_hook};
 use serde_json::Value;
 
+use super::DesktopHostError;
 use super::recovery::{
     BoxedJournalBackend, abort_journal_lease_best_effort, maybe_renew_journal_lease_checked, maybe_renew_journal_lease_periodically,
     sync_journal_document_path,
@@ -70,9 +71,10 @@ fn checkpoint_session_into_journal(
     journal: &mut CrashRecoveryJournal<BoxedJournalBackend>,
     recovery_warnings: &mut Vec<JournalRecoveryWarning>,
     context: &str,
-) -> Result<(), String> {
-    let snapshot_bytes = curvebook_format::save_project_bytes(session.document()).map_err(|err| format!("failed to {context}: {err}"))?;
-    let outcome = journal.checkpoint(&snapshot_bytes).map_err(|err| format!("failed to {context}: {err}"))?;
+) -> Result<(), DesktopHostError> {
+    let snapshot_bytes = curvebook_format::save_project_bytes(session.document())
+        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to {context}: {err}")))?;
+    let outcome = journal.checkpoint(&snapshot_bytes).map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to {context}: {err}")))?;
     if !outcome.warnings.is_empty() {
         for warning in &outcome.warnings {
             eprintln!("curvebook recovery checkpoint warning: {}", warning.message);
@@ -88,7 +90,7 @@ fn apply_control_journal_steps(
     dirty_commands: &mut Vec<String>,
     recovery_warnings: &mut Vec<JournalRecoveryWarning>,
     ctx: &ControlPostRequestContext<'_>,
-) -> Result<(), String> {
+) -> Result<(), DesktopHostError> {
     let mut next_dirty_commands = dirty_commands.clone();
     let mut recorded_any_step = false;
     let mut requires_final_checkpoint = false;
@@ -148,9 +150,9 @@ fn apply_control_journal_steps(
         } else {
             for step in ctx.steps {
                 if step.mutated {
-                    app.session()
-                        .record_outcome_to_journal(journal, &step.command_id, &step.params, true)
-                        .map_err(|err| format!("failed to record control WAL entry `{}`: {err}", step.command_id))?;
+                    app.session().record_outcome_to_journal(journal, &step.command_id, &step.params, true).map_err(|err| {
+                        DesktopHostError::RecoveryJournal(format!("failed to record control WAL entry `{}`: {err}", step.command_id))
+                    })?;
                 }
             }
             record_pending_cleanup_warning(journal, recovery_warnings);
@@ -169,9 +171,9 @@ pub(super) fn is_auth_handshake_line(trimmed: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn strip_first_control_response_line(bytes: &[u8]) -> Result<Vec<u8>, String> {
+fn strip_first_control_response_line(bytes: &[u8]) -> Result<Vec<u8>, DesktopHostError> {
     let Some(nl_pos) = bytes.iter().position(|&b| b == b'\n') else {
-        return Err(String::from("missing reauth response delimiter"));
+        return Err(DesktopHostError::InvalidInput(String::from("missing reauth response delimiter")));
     };
     Ok(bytes.get(nl_pos + 1..).unwrap_or_default().to_vec())
 }
@@ -213,7 +215,7 @@ fn dispatch_live_control_frame_with_hook<F>(
     auth: &ControlAuth,
     conn_authenticated: bool,
     on_post_request: &mut F,
-) -> Result<LiveControlFrameOutput, String>
+) -> Result<LiveControlFrameOutput, DesktopHostError>
 where
     F: FnMut(&UiApp, &ControlPostRequestContext<'_>) -> Result<(), String>,
 {
@@ -223,7 +225,7 @@ where
     }
 
     let prepended_reauth = conn_authenticated && kind == ControlFrameKind::Command;
-    let reauth_line = if prepended_reauth { Some(build_control_reauth_line(auth)?) } else { None };
+    let reauth_line = if prepended_reauth { Some(build_control_reauth_line(auth).map_err(DesktopHostError::InvalidInput)?) } else { None };
     let mut out_bytes = Vec::new();
     let mut last_saved_path: Option<PathBuf> = None;
     let mut clean_after_save = false;
@@ -264,7 +266,7 @@ where
                 serve_control_stream_with_quit_and_hook(app, &mut reader, &mut out_bytes, auth, &mut combined_hook)
             }
         })
-        .map_err(|err| format!("control dispatch I/O error: {err}"))?;
+        .map_err(|err| DesktopHostError::io("control dispatch I/O error", err))?;
     if journal_hook_ok && let Some(saved_path) = last_saved_path {
         let final_path = win.app().session().file_path().map(Path::to_path_buf).unwrap_or(saved_path);
         win.app_mut().session_mut().set_file_path(Some(final_path), clean_after_save);
@@ -289,12 +291,12 @@ where
     Ok(LiveControlFrameOutput { response_bytes, quit, close_connection, auth_succeeded })
 }
 
-pub(super) fn configure_app_overrides(app: &mut UiApp, cfg: &DesktopHostConfig) -> Result<(), String> {
+pub(super) fn configure_app_overrides(app: &mut UiApp, cfg: &DesktopHostConfig) -> Result<(), DesktopHostError> {
     if let Some(locale) = cfg.locale_override.as_deref() {
         let _ = app.set_locale(normalize_beta_gui_locale(locale));
     }
     if let Some(theme_raw) = cfg.theme_override.as_deref() {
-        let mode = parse_theme_mode(theme_raw)?;
+        let mode = parse_theme_mode(theme_raw).map_err(DesktopHostError::InvalidInput)?;
         app.set_theme_mode(mode);
     }
     app.session_mut().set_path_policy(cfg.path_policy.clone());
@@ -514,8 +516,8 @@ impl DesktopWindowSession {
     ///
     /// # Errors
     /// Returns an error if lease renewal, command execution, or WAL journaling fails.
-    pub fn execute_and_journal(&mut self, command_id: &str, params: Value) -> Result<CommandOutcome, String> {
-        self.execute_and_journal_engine(command_id, params).map_err(|err| err.to_string())
+    pub fn execute_and_journal(&mut self, command_id: &str, params: Value) -> Result<CommandOutcome, DesktopHostError> {
+        Ok(self.execute_and_journal_engine(command_id, params)?)
     }
 
     fn execute_journaled_with(
@@ -527,11 +529,11 @@ impl DesktopWindowSession {
             && let Some(journal) = &mut self.recovery_journal
         {
             maybe_renew_journal_lease_checked(journal)
-                .map_err(|msg| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, msg))?;
+                .map_err(|err| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, err.to_string()))?;
         }
         let outcome = exec(&mut self.app, self.recovery_journal.as_mut())?;
         self.finish_desktop_command_bookkeeping(command_id, outcome)
-            .map_err(|msg| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, msg))
+            .map_err(|err| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, err.to_string()))
     }
 
     pub(crate) fn execute_and_journal_engine(&mut self, command_id: &str, params: Value) -> Result<CommandOutcome, curvebook_engine::EngineError> {
@@ -543,9 +545,9 @@ impl DesktopWindowSession {
     /// undo/redo history, `mutation_seq`, recent files, and `dirty_commands` (`R17.11`).
     ///
     /// # Errors
-    /// Returns an error if lease renewal, command serialization, execution, or WAL journaling fails.
-    pub fn execute_typed_and_journal(&mut self, cmd: curvebook_engine::EngineCommand) -> Result<CommandOutcome, String> {
-        self.execute_typed_and_journal_engine(cmd).map_err(|err| err.to_string())
+    /// Returns [`DesktopHostError`] if lease renewal, command serialization, execution, or WAL journaling fails.
+    pub fn execute_typed_and_journal(&mut self, cmd: curvebook_engine::EngineCommand) -> Result<CommandOutcome, DesktopHostError> {
+        Ok(self.execute_typed_and_journal_engine(cmd)?)
     }
 
     pub(crate) fn execute_typed_and_journal_engine(
@@ -562,7 +564,7 @@ impl DesktopWindowSession {
         }
     }
 
-    fn finish_desktop_command_bookkeeping(&mut self, command_id: &str, outcome: CommandOutcome) -> Result<CommandOutcome, String> {
+    fn finish_desktop_command_bookkeeping(&mut self, command_id: &str, outcome: CommandOutcome) -> Result<CommandOutcome, DesktopHostError> {
         if outcome.mutated {
             if self.app.session().is_dirty() {
                 self.dirty_commands.push(command_id.to_owned());
@@ -601,7 +603,7 @@ impl DesktopWindowSession {
         let dirty_commands = &mut self.dirty_commands;
         let recovery_warnings = &mut self.recovery_warnings;
         let mut on_post_request = |app_ref: &UiApp, hook_ctx: &ControlPostRequestContext<'_>| {
-            apply_control_journal_steps(app_ref, recovery_journal, dirty_commands, recovery_warnings, hook_ctx)
+            apply_control_journal_steps(app_ref, recovery_journal, dirty_commands, recovery_warnings, hook_ctx).map_err(String::from)
         };
         runner(app, &mut on_post_request)
     }
@@ -632,7 +634,7 @@ impl DesktopWindowSession {
         auth: &ControlAuth,
         conn_authenticated: bool,
         mut on_post_request: F,
-    ) -> Result<LiveControlFrameOutput, String>
+    ) -> Result<LiveControlFrameOutput, DesktopHostError>
     where
         F: FnMut(&UiApp, &ControlPostRequestContext<'_>) -> Result<(), String>,
     {
@@ -642,8 +644,8 @@ impl DesktopWindowSession {
     /// Persist a full `.curvebook` recovery snapshot and truncate replayed WAL entries.
     ///
     /// # Errors
-    /// Returns an error if writing or publishing the snapshot fails before recovery recognizes it.
-    pub fn checkpoint_recovery_journal(&mut self) -> Result<(), String> {
+    /// Returns [`DesktopHostError`] if writing or publishing the snapshot fails before recovery recognizes it.
+    pub fn checkpoint_recovery_journal(&mut self) -> Result<(), DesktopHostError> {
         let file_path = self.app.session().file_path().map(Path::to_path_buf);
         let session = self.app.session();
         if let Some(journal) = &mut self.recovery_journal {
@@ -657,7 +659,7 @@ impl DesktopWindowSession {
     fn with_rollback_checkpoint<T, E>(
         &mut self,
         run: impl FnOnce(&mut UiApp) -> Result<(T, Option<String>), E>,
-        map_journal_err: impl FnOnce(String) -> E,
+        map_journal_err: impl FnOnce(DesktopHostError) -> E,
     ) -> Result<T, E> {
         let app_snap = self.recovery_journal.is_some().then(|| self.app.snapshot_for_rollback());
         let prev_dirty_commands = self.dirty_commands.clone();
@@ -676,7 +678,7 @@ impl DesktopWindowSession {
         Ok(out)
     }
 
-    pub(crate) fn commit_ui_intent_batch(&mut self, intents: &mut PendingUiIntents) -> Result<UiIntentBatchResult, String> {
+    pub(crate) fn commit_ui_intent_batch(&mut self, intents: &mut PendingUiIntents) -> Result<UiIntentBatchResult, DesktopHostError> {
         if !intents.may_mutate_session() {
             return Ok(intents.commit_all_if_settled(&mut self.app, false));
         }
@@ -687,7 +689,9 @@ impl DesktopWindowSession {
                     let _ = journal.retry_pending_cleanup();
                 }
             }
-            let committed = intents.commit_single_replayable_with_journal(&mut self.app, &mut self.recovery_journal)?;
+            let committed = intents
+                .commit_single_replayable_with_journal(&mut self.app, &mut self.recovery_journal)
+                .map_err(DesktopHostError::RecoveryJournal)?;
             if let Some(command_id) = committed.mutated_command_id {
                 if self.app.session().is_dirty() {
                     self.dirty_commands.push(command_id);
@@ -728,7 +732,7 @@ impl DesktopWindowSession {
                 app.sync_views();
                 Ok((out, Some(method.to_owned())))
             },
-            |err| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, err),
+            |err| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, err.to_string()),
         )
     }
 
@@ -750,7 +754,7 @@ impl DesktopWindowSession {
         prev_redo: usize,
         prev_dirty: bool,
         prev_mutation_seq: u64,
-    ) -> Result<(), String> {
+    ) -> Result<(), DesktopHostError> {
         if let Some(journal) = &mut self.recovery_journal {
             maybe_renew_journal_lease_periodically(journal);
             if journal.has_pending_journal_cleanup() {
@@ -784,7 +788,7 @@ impl DesktopWindowSession {
     ///
     /// # Errors
     /// Returns an error if the software `egui` rasterizer fails.
-    pub fn render_frame(&mut self) -> Result<DesktopFrameOutput, String> {
+    pub fn render_frame(&mut self) -> Result<DesktopFrameOutput, DesktopHostError> {
         if let Some(journal) = &mut self.recovery_journal {
             maybe_renew_journal_lease_periodically(journal);
             if journal.has_pending_journal_cleanup() {
@@ -796,7 +800,7 @@ impl DesktopWindowSession {
         let raster = self
             .app
             .render_egui_shell_rgba(target, curvebook_ui_egui::ScreenshotRegionTarget::FullWindow)
-            .map_err(|err| format!("egui rasterize failed: {err}"))?;
+            .map_err(|err| DesktopHostError::InvalidInput(format!("egui rasterize failed: {err}")))?;
         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
         #[allow(clippy::cast_possible_truncation)]
         let scale_factor = self.viewport.clamped_scale_factor() as f32;
@@ -814,10 +818,13 @@ impl DesktopWindowSession {
         Ok(output)
     }
 
-    pub(super) fn close_journal_cleanly(&mut self) -> Result<(), String> {
+    pub(super) fn close_journal_cleanly(&mut self) -> Result<(), DesktopHostError> {
         if let Some(journal) = self.recovery_journal.take() {
-            let _backend =
-                self.app.session_mut().close_journal_cleanly(journal).map_err(|err| format!("failed to close recovery journal cleanly: {err}"))?;
+            let _backend = self
+                .app
+                .session_mut()
+                .close_journal_cleanly(journal)
+                .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to close recovery journal cleanly: {err}")))?;
         }
         Ok(())
     }

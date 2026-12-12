@@ -17,6 +17,8 @@ use self::windows::write_os_clipboard_bundle_platform;
 
 use curvebook_doc::MAX_IMAGE_ASSET_BYTES;
 
+use crate::error::UiError;
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use super::{CandidateOutcome, ProcessBounds, StageDirGuard, run_candidate};
 use super::{OsAdapterAvailability, OsAdapterStatus, OsCommandCandidate, run_first_available_candidate};
@@ -32,15 +34,15 @@ pub trait PlatformClipboardAdapter: std::fmt::Debug + Send + Sync {
     /// Write UTF-8 plain/TSV text to the platform clipboard.
     ///
     /// # Errors
-    /// Returns a descriptive error string when the clipboard backend fails unexpectedly.
-    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, String>;
+    /// Returns [`UiError`] when the clipboard backend fails unexpectedly.
+    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, UiError>;
 
     /// Write a slide/document-friendly multi-flavor [`ClipboardBundle`] (`%PDF-1.7`, `TIFF`, `SVG`,
     /// `<img>`-backed `HTML`, `PNG`, `EMF`, omitting raw `<svg>` XML plain-text) to the platform clipboard.
     ///
     /// # Errors
-    /// Returns a descriptive error string when the bundle is empty or the clipboard backend fails.
-    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String>;
+    /// Returns [`UiError`] when the bundle is empty or the clipboard backend fails.
+    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, UiError>;
 
     /// Clipboard flavors this adapter consumes when writing a figure bundle (`CB-472`).
     ///
@@ -53,16 +55,16 @@ pub trait PlatformClipboardAdapter: std::fmt::Debug + Send + Sync {
     /// Read plain UTF-8 text from the platform clipboard, if supported by the adapter.
     ///
     /// # Errors
-    /// Returns a descriptive error string when the clipboard backend fails unexpectedly.
-    fn read_text(&self) -> Result<OsAdapterStatus, String> {
+    /// Returns [`UiError`] when the clipboard backend fails unexpectedly.
+    fn read_text(&self) -> Result<OsAdapterStatus, UiError> {
         Ok(OsAdapterStatus::unavailable("platform-clipboard", "clipboard read unsupported on this adapter"))
     }
 
     /// Read PNG/JPEG/TIFF raster image bytes from the platform clipboard, if present.
     ///
     /// # Errors
-    /// Returns a descriptive error string when reading clipboard image data fails unexpectedly.
-    fn read_image_bytes(&self) -> Result<Option<Vec<u8>>, String> {
+    /// Returns [`UiError`] when reading clipboard image data fails unexpectedly.
+    fn read_image_bytes(&self) -> Result<Option<Vec<u8>>, UiError> {
         Ok(None)
     }
 }
@@ -72,11 +74,11 @@ pub trait PlatformClipboardAdapter: std::fmt::Debug + Send + Sync {
 pub struct SystemPlatformClipboardAdapter;
 
 impl PlatformClipboardAdapter for SystemPlatformClipboardAdapter {
-    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, String> {
+    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, UiError> {
         write_os_pasteboard(text)
     }
 
-    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
+    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, UiError> {
         write_os_clipboard_bundle(bundle)
     }
 
@@ -84,11 +86,11 @@ impl PlatformClipboardAdapter for SystemPlatformClipboardAdapter {
         ClipboardFlavors::platform_default()
     }
 
-    fn read_text(&self) -> Result<OsAdapterStatus, String> {
+    fn read_text(&self) -> Result<OsAdapterStatus, UiError> {
         read_os_pasteboard()
     }
 
-    fn read_image_bytes(&self) -> Result<Option<Vec<u8>>, String> {
+    fn read_image_bytes(&self) -> Result<Option<Vec<u8>>, UiError> {
         read_os_clipboard_image_bytes()
     }
 }
@@ -192,8 +194,8 @@ impl StubPlatformClipboardAdapter {
 
 #[cfg(any(test, feature = "test-support"))]
 impl PlatformClipboardAdapter for StubPlatformClipboardAdapter {
-    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, String> {
-        let mut guard = self.inner.write_or_recover().map_err(|err| err.to_string())?;
+    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, UiError> {
+        let mut guard = self.inner.write_or_recover().map_err(|err| UiError::Clipboard(err.to_string()))?;
         guard.image_bytes = None;
         guard.texts.push(text.to_owned());
         if guard.available {
@@ -203,12 +205,12 @@ impl PlatformClipboardAdapter for StubPlatformClipboardAdapter {
         }
     }
 
-    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
+    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, UiError> {
         let flavors = bundle.available_flavors();
         if flavors.is_empty() {
-            return Err(String::from("cannot write empty clipboard bundle to pasteboard"));
+            return Err(UiError::Clipboard(String::from("cannot write empty clipboard bundle to pasteboard")));
         }
-        let mut guard = self.inner.write_or_recover().map_err(|err| err.to_string())?;
+        let mut guard = self.inner.write_or_recover().map_err(|err| UiError::Clipboard(err.to_string()))?;
         guard.bundles.push(bundle.clone());
         if guard.available {
             Ok(OsAdapterStatus::submitted("stub-pasteboard", format!("captured {} pasteboard flavors ({})", flavors.len(), flavors.join(", "))))
@@ -217,8 +219,8 @@ impl PlatformClipboardAdapter for StubPlatformClipboardAdapter {
         }
     }
 
-    fn read_text(&self) -> Result<OsAdapterStatus, String> {
-        let guard = self.inner.read_or_recover().map_err(|err| err.to_string())?;
+    fn read_text(&self) -> Result<OsAdapterStatus, UiError> {
+        let guard = self.inner.read_or_recover().map_err(|err| UiError::Clipboard(err.to_string()))?;
         if !guard.available {
             return Ok(OsAdapterStatus::unavailable("stub-pasteboard", "stubbed pasteboard marked unavailable"));
         }
@@ -227,8 +229,8 @@ impl PlatformClipboardAdapter for StubPlatformClipboardAdapter {
         Ok(OsAdapterStatus::submitted("stub-pasteboard", format!("read {len} UTF-8 bytes")).with_text(text))
     }
 
-    fn read_image_bytes(&self) -> Result<Option<Vec<u8>>, String> {
-        let guard = self.inner.read_or_recover().map_err(|err| err.to_string())?;
+    fn read_image_bytes(&self) -> Result<Option<Vec<u8>>, UiError> {
+        let guard = self.inner.read_or_recover().map_err(|err| UiError::Clipboard(err.to_string()))?;
         if !guard.available {
             return Ok(None);
         }
@@ -244,8 +246,8 @@ impl PlatformClipboardAdapter for StubPlatformClipboardAdapter {
 /// without panicking.
 ///
 /// # Errors
-/// Returns a structured error string if spawning or executing an available clipboard adapter fails.
-pub fn write_os_pasteboard(text: &str) -> Result<OsAdapterStatus, String> {
+/// Returns [`UiError`] if spawning or executing an available clipboard adapter fails.
+pub fn write_os_pasteboard(text: &str) -> Result<OsAdapterStatus, UiError> {
     let candidates = os_pasteboard_write_candidates();
     if candidates.is_empty() {
         return Ok(OsAdapterStatus::unavailable("os-pasteboard", "no desktop clipboard display session is active in this environment"));
@@ -259,30 +261,30 @@ pub fn write_os_pasteboard(text: &str) -> Result<OsAdapterStatus, String> {
 /// paste rendered graphics cleanly instead of raw SVG source text (`R10.42`).
 ///
 /// # Errors
-/// Returns an error if `bundle` has no populated flavors or writing to the OS pasteboard fails.
-pub fn write_os_clipboard_bundle(bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
+/// Returns [`UiError`] if `bundle` has no populated flavors or writing to the OS pasteboard fails.
+pub fn write_os_clipboard_bundle(bundle: &ClipboardBundle) -> Result<OsAdapterStatus, UiError> {
     let flavors = bundle.available_flavors();
     if flavors.is_empty() {
-        return Err(String::from("cannot write empty clipboard bundle to OS pasteboard"));
+        return Err(UiError::Clipboard(String::from("cannot write empty clipboard bundle to OS pasteboard")));
     }
-    write_os_clipboard_bundle_platform(bundle, &flavors)
+    write_os_clipboard_bundle_platform(bundle, &flavors).map_err(UiError::Clipboard)
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-fn stage_optional_file(dir: &std::path::Path, filename: &str, bytes: &[u8]) -> Result<String, String> {
+fn stage_optional_file(dir: &std::path::Path, filename: &str, bytes: &[u8]) -> Result<String, UiError> {
     if bytes.is_empty() {
         return Ok(String::new());
     }
     let path = dir.join(filename);
-    curvebook_platform::write_atomic(&path, bytes).map_err(|err| format!("failed to stage '{filename}': {err}"))?;
+    curvebook_platform::write_atomic(&path, bytes).map_err(|err| UiError::io(format!("failed to stage '{filename}'"), err))?;
     Ok(path.to_string_lossy().into_owned())
 }
 
 /// Read binary `%PDF-` bytes from the host OS clipboard when a PDF representation is available.
 ///
 /// # Errors
-/// Returns a descriptive error string when the clipboard lacks PDF data or the host OS backend is unavailable.
-pub fn read_os_clipboard_pdf_bytes() -> Result<Vec<u8>, String> {
+/// Returns [`UiError`] when the clipboard lacks PDF data or the host OS backend is unavailable.
+pub fn read_os_clipboard_pdf_bytes() -> Result<Vec<u8>, UiError> {
     #[cfg(target_os = "macos")]
     {
         const JXA_READ_PDF: &str = "\
@@ -295,7 +297,7 @@ function run(argv) {
   if (!data || data.isNil() || Number(data.length) === 0) return 'EMPTY';
   return data.writeToFileAtomically($(outPath), true) ? String(data.length) : 'ERR';
 }";
-        let stage_dir = StageDirGuard::create("pb-read-pdf")?;
+        let stage_dir = StageDirGuard::create("pb-read-pdf").map_err(UiError::Clipboard)?;
         let out_path = stage_dir.path().join("read.pdf");
         let candidate = OsCommandCandidate {
             program: String::from("/usr/bin/osascript"),
@@ -307,21 +309,21 @@ function run(argv) {
                 out_path.to_string_lossy().into_owned(),
             ],
         };
-        let CandidateOutcome::Completed(output) = run_candidate(&candidate, None, ProcessBounds::default())? else {
-            return Err(String::from("macOS osascript clipboard reader is unavailable"));
+        let CandidateOutcome::Completed(output) = run_candidate(&candidate, None, ProcessBounds::default()).map_err(UiError::Clipboard)? else {
+            return Err(UiError::Clipboard(String::from("macOS osascript clipboard reader is unavailable")));
         };
         let marker = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         if marker == "EMPTY" {
-            return Err(String::from("OS pasteboard does not contain a `com.adobe.pdf` entry"));
+            return Err(UiError::Clipboard(String::from("OS pasteboard does not contain a `com.adobe.pdf` entry")));
         }
         if marker == "ERR" {
-            return Err(String::from("failed to write pasteboard PDF bytes to staging file"));
+            return Err(UiError::Clipboard(String::from("failed to write pasteboard PDF bytes to staging file")));
         }
         const MAX_PASTEBOARD_PDF_BYTES: usize = 128 * 1024 * 1024;
         let bytes = curvebook_platform::fs::read_regular_file_bytes(&out_path, MAX_PASTEBOARD_PDF_BYTES)
-            .map_err(|err| format!("failed to read staged pasteboard PDF: {err}"))?;
+            .map_err(|err| UiError::io("failed to read staged pasteboard PDF", err))?;
         if bytes.is_empty() {
-            return Err(String::from("staged pasteboard `com.adobe.pdf` entry was empty"));
+            return Err(UiError::Clipboard(String::from("staged pasteboard `com.adobe.pdf` entry was empty")));
         }
         Ok(bytes)
     }
@@ -341,20 +343,20 @@ function run(argv) {
                 return Ok(output.stdout);
             }
         }
-        Err(String::from("OS clipboard does not contain `application/pdf` data or no display session is active"))
+        Err(UiError::Clipboard(String::from("OS clipboard does not contain `application/pdf` data or no display session is active")))
     }
     #[cfg(target_os = "windows")]
     {
-        Err(String::from("reading binary PDF clipboard entries is not supported on Windows without a host PDF consumer"))
+        Err(UiError::Clipboard(String::from("reading binary PDF clipboard entries is not supported on Windows without a host PDF consumer")))
     }
 }
 
 /// Read PNG, JPEG, or TIFF raster image bytes from the host OS clipboard when available (`WF-57`).
 ///
 /// # Errors
-/// Returns a descriptive error string only when a host clipboard backend errors unexpectedly;
+/// Returns [`UiError`] only when a host clipboard backend errors unexpectedly;
 /// returns `Ok(None)` when the clipboard holds no raster image or no display session is active.
-pub fn read_os_clipboard_image_bytes() -> Result<Option<Vec<u8>>, String> {
+pub fn read_os_clipboard_image_bytes() -> Result<Option<Vec<u8>>, UiError> {
     #[cfg(target_os = "macos")]
     {
         const JXA_READ_IMG: &str = "\
@@ -372,7 +374,7 @@ function run(argv) {
   }
   return 'EMPTY';
 }";
-        let stage_dir = StageDirGuard::create("pb-read-img")?;
+        let stage_dir = StageDirGuard::create("pb-read-img").map_err(UiError::Clipboard)?;
         let out_path = stage_dir.path().join("clipboard-image.bin");
         let candidate = OsCommandCandidate {
             program: String::from("/usr/bin/osascript"),
@@ -392,7 +394,7 @@ function run(argv) {
             return Ok(None);
         }
         let bytes = curvebook_platform::fs::read_regular_file_bytes(&out_path, MAX_IMAGE_ASSET_BYTES)
-            .map_err(|err| format!("failed to read staged pasteboard image: {err}"))?;
+            .map_err(|err| UiError::io("failed to read staged pasteboard image", err))?;
         Ok((!bytes.is_empty()).then_some(bytes))
     }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -416,7 +418,7 @@ function run(argv) {
     }
     #[cfg(target_os = "windows")]
     {
-        let stage_dir = StageDirGuard::create("pb-read-img")?;
+        let stage_dir = StageDirGuard::create("pb-read-img").map_err(UiError::Clipboard)?;
         let out_path = stage_dir.path().join("clipboard-image.png");
         let script = format!(
             "Add-Type -AssemblyName System.Windows.Forms; $img = [System.Windows.Forms.Clipboard]::GetImage(); if ($null -ne $img) {{ $img.Save('{}', [System.Drawing.Imaging.ImageFormat]::Png); 'OK' }} else {{ 'EMPTY' }}",
@@ -431,7 +433,7 @@ function run(argv) {
             return Ok(None);
         }
         let bytes = curvebook_platform::fs::read_regular_file_bytes(&out_path, MAX_IMAGE_ASSET_BYTES)
-            .map_err(|err| format!("failed to read staged pasteboard image: {err}"))?;
+            .map_err(|err| UiError::io("failed to read staged pasteboard image", err))?;
         Ok((!bytes.is_empty()).then_some(bytes))
     }
 }
@@ -439,13 +441,13 @@ function run(argv) {
 /// Read UTF-8 plain-text payload from the host OS clipboard.
 ///
 /// # Errors
-/// Returns a descriptive error string if the OS clipboard adapter is unavailable or holds no UTF-8 text.
-pub fn read_os_clipboard_text() -> Result<String, String> {
+/// Returns [`UiError`] if the OS clipboard adapter is unavailable or holds no UTF-8 text.
+pub fn read_os_clipboard_text() -> Result<String, UiError> {
     let status = read_os_pasteboard()?;
     if status.availability != OsAdapterAvailability::Read {
-        return Err(status.detail);
+        return Err(UiError::Clipboard(status.detail));
     }
-    status.text.ok_or_else(|| String::from("OS clipboard returned no UTF-8 text payload"))
+    status.text.ok_or_else(|| UiError::Clipboard(String::from("OS clipboard returned no UTF-8 text payload")))
 }
 
 /// Read UTF-8 text from the host OS clipboard using platform tools (`pbpaste` on macOS,
@@ -456,9 +458,9 @@ pub fn read_os_clipboard_text() -> Result<String, String> {
 /// without panicking.
 ///
 /// # Errors
-/// Returns a structured error string if an available clipboard adapter fails or returns non-UTF-8
+/// Returns [`UiError`] if an available clipboard adapter fails or returns non-UTF-8
 /// output.
-pub fn read_os_pasteboard() -> Result<OsAdapterStatus, String> {
+pub fn read_os_pasteboard() -> Result<OsAdapterStatus, UiError> {
     let candidates = os_pasteboard_read_candidates();
     if candidates.is_empty() {
         return Ok(OsAdapterStatus::unavailable("os-pasteboard", "no desktop clipboard display session is active in this environment"));
@@ -472,7 +474,7 @@ pub(super) fn write_os_clipboard_bundle_with(
     bundle: &ClipboardBundle,
     primary_text: &str,
     flavors: &[&str],
-) -> Result<OsAdapterStatus, String> {
+) -> Result<OsAdapterStatus, UiError> {
     let _ = bundle;
     if primary_text.is_empty() {
         return Ok(OsAdapterStatus::unavailable(
@@ -487,20 +489,22 @@ pub(super) fn write_os_clipboard_bundle_with(
     Ok(status)
 }
 
-pub(super) fn write_os_pasteboard_with(candidates: &[OsCommandCandidate], text: &str) -> Result<OsAdapterStatus, String> {
+pub(super) fn write_os_pasteboard_with(candidates: &[OsCommandCandidate], text: &str) -> Result<OsAdapterStatus, UiError> {
     run_first_available_candidate(candidates, Some(text.as_bytes()), false, "no OS clipboard adapter binary found on PATH", |candidate, output| {
         let detail = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         let detail = if detail.is_empty() { format!("wrote {} bytes to OS pasteboard", text.len()) } else { detail };
         Ok(OsAdapterStatus::submitted(candidate.program.clone(), detail))
     })
+    .map_err(UiError::Clipboard)
 }
 
-pub(super) fn read_os_pasteboard_with(candidates: &[OsCommandCandidate]) -> Result<OsAdapterStatus, String> {
+pub(super) fn read_os_pasteboard_with(candidates: &[OsCommandCandidate]) -> Result<OsAdapterStatus, UiError> {
     run_first_available_candidate(candidates, None, true, "no OS clipboard adapter binary found on PATH", |candidate, output| {
         let text = String::from_utf8(output.stdout).map_err(|err| format!("OS pasteboard returned non-UTF-8 text: {err}"))?;
         let detail = format!("read {} bytes from OS pasteboard", text.len());
         Ok(OsAdapterStatus::read_ok(candidate.program.clone(), detail, Some(text)))
     })
+    .map_err(UiError::Clipboard)
 }
 
 pub(super) fn os_pasteboard_write_candidates() -> Vec<OsCommandCandidate> {
