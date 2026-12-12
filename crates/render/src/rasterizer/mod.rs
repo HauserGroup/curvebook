@@ -1,34 +1,20 @@
 //! Deterministic software rasterizer converting [`curvebook_chart::ChartScene`] into RGBA pixels.
 
-mod flatten;
 mod image;
-mod scanline;
-mod stamps;
-mod stroke;
 #[cfg(test)]
 mod tests;
-mod text;
+mod vello_backend;
 
-pub(crate) use self::image::{render_raster_image, render_raster_image_with_bounds};
+pub(crate) use self::image::render_raster_image_with_bounds;
+pub use self::vello_backend::render_scene_viewport;
 
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
-
-use curvebook_chart::{ChartScene, FillPaint, FillRule, Path2D, RectPt, ScenePrimitive, StrokePaint};
+use curvebook_chart::ChartScene;
 use curvebook_math::SafeClamp;
 use curvebook_palette::{CanvasPreviewFilter, Rgba8, simulate_preview_filter};
 use curvebook_text::{ExportFallbackEvent, ExportTypography};
 use serde::{Deserialize, Serialize};
 
 use crate::RenderTargetSpec;
-
-use self::flatten::flatten_path_into;
-use self::scanline::{PolyEdge, ScanTarget, fill_rect_fast, fill_subpaths_target, try_extract_axis_aligned_rect};
-use self::stamps::{MarkerStampCache, try_extract_axis_aligned_ellipse, try_rasterize_ellipse_path, try_rasterize_small_poly_stamp};
-#[cfg(test)]
-use self::stroke::advance_dash_state;
-use self::stroke::{StrokePiece, snap_ortho_center_px, snap_ortho_stroke_width_px, stroke_subpaths_target};
-use self::text::render_text;
 
 /// Maximum supported raster width or height in pixels (`16384 x 16384`).
 pub const MAX_RASTER_DIM_PX: u32 = 16_384;
@@ -50,22 +36,6 @@ pub const DEFAULT_CAPPED_RASTER_HEIGHT_PX: u32 = 640;
 
 /// Alias for uncompressed RGBA pixel buffers compatible with canvas preview filters.
 pub type RgbaPixmap = RasterImage;
-
-const BEZIER_FLATNESS_TOL_PX: f64 = 0.15;
-const MAX_BEZIER_DEPTH: u8 = 12;
-const MAX_FLATTENED_PATH_POINTS: usize = 524_288;
-const MITER_LIMIT: f64 = 4.0;
-const MAX_DASH_SEGMENTS: usize = 65_536;
-const SUBPIXEL_OFFSETS: [f64; 4] = [0.125, 0.375, 0.625, 0.875];
-const CIRCLE_KAPPA: f64 = 0.552_284_749_830_793_6;
-const STAMP_PHASE_STEPS: f64 = 8.0;
-const STAMP_DIM_STEPS: f64 = 64.0;
-const MAX_STAMP_RADIUS_PX: f64 = 24.0;
-const MAX_SMALL_POLY_EXTENT_PX: f64 = 32.0;
-const MAX_CACHED_ELLIPSE_MASKS: usize = 256;
-const MAX_CACHED_POLY_MASKS: usize = 512;
-const MAX_CACHED_GLYPH_MASKS: usize = 1_024;
-const MAX_CACHED_BAKED_STAMPS: usize = 1_024;
 
 /// Uncompressed RGBA pixel buffer paired with resolution and physical DPI metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -346,7 +316,7 @@ impl RasterImage {
 }
 
 #[inline]
-fn blend_pixel_slice(px: &mut [u8], src: Rgba8, cov: f64) {
+pub(super) fn blend_pixel_slice(px: &mut [u8], src: Rgba8, cov: f64) {
     let [dst_r, dst_g, dst_b, dst_a, ..] = px else {
         return;
     };
@@ -465,81 +435,12 @@ pub fn render_scene_with_options_and_typography(
     target: RenderTargetSpec,
     options: RenderOptions,
     typography: &ExportTypography,
-    mut fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+    fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
 ) -> Result<RasterImage, RenderError> {
-    if !scene.width_pt.is_finite() || !scene.height_pt.is_finite() || scene.width_pt <= 0.0 || scene.height_pt <= 0.0 {
-        return Err(RenderError::InvalidTarget { message: String::from("scene dimensions must be finite and positive") });
-    }
-    let sx = f64::from(target.width_px) / scene.width_pt;
-    let sy = f64::from(target.height_px) / scene.height_pt;
-    if !sx.is_finite() || !sy.is_finite() || sx <= 0.0 || sy <= 0.0 {
-        return Err(RenderError::InvalidTarget { message: String::from("scene scale factors must be finite and positive") });
-    }
-    let stroke_scale = (sx * sy).sqrt();
-
-    let (initial_bg, skip_first_bg) = if options.transparent_bg {
-        let skip = scene.background.is_some_and(|bg| scene.has_matching_full_bg_rect(bg));
-        (Rgba8::TRANSPARENT, skip)
-    } else {
-        let bg = initial_background_fill(scene);
-        let skip = bg.a == u8::MAX && scene.has_matching_full_bg_rect(bg);
-        (bg, skip)
-    };
-    let canvas_opaque = initial_bg.a == u8::MAX;
-    let mut img = RasterImage::new(target.width_px, target.height_px, target.dpi, initial_bg)?;
-    let canvas_clip = ClipRectPx::from_canvas(target.width_px, target.height_px);
-    let mut clip_stack = vec![canvas_clip];
-    let mut scratch = RasterScratch::new(canvas_opaque);
-
-    let start_idx = usize::from(skip_first_bg);
-    for prim in scene.primitives.iter().skip(start_idx) {
-        let active_clip = clip_stack.last().copied().unwrap_or(canvas_clip);
-        match prim {
-            ScenePrimitive::Path { path, fill, stroke, clip } => {
-                let effective_clip = match clip.and_then(|r| ClipRectPx::from_rect_pt(r, sx, sy)) {
-                    Some(local) => active_clip.intersect(local),
-                    None if clip.is_some() => ClipRectPx::empty(),
-                    None => active_clip,
-                };
-                if !effective_clip.is_empty() && !path.is_empty() {
-                    let env = PathStyleEnv { sx, sy, stroke_scale, clip: effective_clip };
-                    rasterize_path(&mut img, path, *fill, *stroke, env, &mut scratch);
-                }
-            }
-            ScenePrimitive::Text(text) => {
-                if !active_clip.is_empty() {
-                    render_text(&mut img, text, (sx, sy), active_clip, typography, fallbacks.as_deref_mut(), &mut scratch);
-                }
-            }
-            ScenePrimitive::RasterImage(raster) => {
-                let effective_clip = match raster.clip.and_then(|r| ClipRectPx::from_rect_pt(r, sx, sy)) {
-                    Some(local) => active_clip.intersect(local),
-                    None if raster.clip.is_some() => ClipRectPx::empty(),
-                    None => active_clip,
-                };
-                if !effective_clip.is_empty() {
-                    render_raster_image(&mut img, raster, sx, sy, effective_clip);
-                }
-            }
-            ScenePrimitive::PushClip { rect } => {
-                let next = match ClipRectPx::from_rect_pt(*rect, sx, sy) {
-                    Some(local) => active_clip.intersect(local),
-                    None => ClipRectPx::empty(),
-                };
-                clip_stack.push(next);
-            }
-            ScenePrimitive::PopClip => {
-                if clip_stack.len() > 1 {
-                    let _ = clip_stack.pop();
-                }
-            }
-        }
-    }
-
-    Ok(img)
+    vello_backend::render_scene_vello(scene, target, options, typography, fallbacks)
 }
 
-fn initial_background_fill(scene: &ChartScene) -> Rgba8 {
+pub(super) fn initial_background_fill(scene: &ChartScene) -> Rgba8 {
     let Some(bg) = scene.background else {
         return Rgba8::TRANSPARENT;
     };
@@ -555,7 +456,7 @@ fn initial_background_fill(scene: &ChartScene) -> Rgba8 {
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn clamp_u8(val: f64) -> u8 {
+pub(super) fn clamp_u8(val: f64) -> u8 {
     if !val.is_finite() {
         return 0;
     }
@@ -563,37 +464,15 @@ fn clamp_u8(val: f64) -> u8 {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct PointPx {
-    x: f64,
-    y: f64,
-}
-
-impl PointPx {
-    fn new(x: f64, y: f64) -> Self {
-        Self { x, y }
-    }
-
-    fn is_finite(self) -> bool {
-        self.x.is_finite() && self.y.is_finite()
-    }
-
-    fn dist_sq(self, other: Self) -> f64 {
-        let dx = self.x - other.x;
-        let dy = self.y - other.y;
-        dx * dx + dy * dy
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
 pub(crate) struct ClipRectPx {
-    min_x: f64,
-    min_y: f64,
-    max_x: f64,
-    max_y: f64,
+    pub(super) min_x: f64,
+    pub(super) min_y: f64,
+    pub(super) max_x: f64,
+    pub(super) max_y: f64,
 }
 
 impl ClipRectPx {
-    fn empty() -> Self {
+    pub(super) fn empty() -> Self {
         Self { min_x: 0.0, min_y: 0.0, max_x: 0.0, max_y: 0.0 }
     }
 
@@ -601,21 +480,7 @@ impl ClipRectPx {
         Self { min_x: 0.0, min_y: 0.0, max_x: f64::from(width_px), max_y: f64::from(height_px) }
     }
 
-    fn from_rect_pt(rect: RectPt, sx: f64, sy: f64) -> Option<Self> {
-        if !rect.x.is_finite() || !rect.y.is_finite() || !rect.width.is_finite() || !rect.height.is_finite() {
-            return None;
-        }
-        let min_x = rect.x * sx;
-        let min_y = rect.y * sy;
-        let max_x = (rect.x + rect.width.max(0.0)) * sx;
-        let max_y = (rect.y + rect.height.max(0.0)) * sy;
-        if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
-            return None;
-        }
-        Some(Self { min_x, min_y, max_x, max_y })
-    }
-
-    fn intersect(self, other: Self) -> Self {
+    pub(super) fn intersect(self, other: Self) -> Self {
         let min_x = self.min_x.max(other.min_x);
         let min_y = self.min_y.max(other.min_y);
         let max_x = self.max_x.min(other.max_x);
@@ -623,7 +488,7 @@ impl ClipRectPx {
         if max_x <= min_x || max_y <= min_y { Self::empty() } else { Self { min_x, min_y, max_x, max_y } }
     }
 
-    fn is_empty(self) -> bool {
+    pub(super) fn is_empty(self) -> bool {
         !self.min_x.is_finite()
             || !self.max_x.is_finite()
             || !self.min_y.is_finite()
@@ -632,217 +497,8 @@ impl ClipRectPx {
             || self.max_y <= self.min_y
     }
 
-    fn expand(self, margin: f64) -> Self {
+    pub(super) fn expand(self, margin: f64) -> Self {
         let m = if margin.is_finite() { margin.max(0.0) } else { 0.0 };
         Self { min_x: self.min_x - m, min_y: self.min_y - m, max_x: self.max_x + m, max_y: self.max_y + m }
     }
-}
-
-struct Subpath {
-    points: Vec<PointPx>,
-    closed: bool,
-    has_segment: bool,
-}
-
-#[derive(Default)]
-struct FastHasher(u64);
-
-impl Hasher for FastHasher {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
-        }
-    }
-
-    #[inline]
-    fn write_u64(&mut self, i: u64) {
-        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-
-    #[inline]
-    fn write_u32(&mut self, i: u32) {
-        self.write_u64(u64::from(i));
-    }
-
-    #[inline]
-    fn write_i32(&mut self, i: i32) {
-        self.write_u64(u64::from(i.cast_unsigned()));
-    }
-
-    #[inline]
-    fn write_u16(&mut self, i: u16) {
-        self.write_u64(u64::from(i));
-    }
-
-    #[inline]
-    fn write_i16(&mut self, i: i16) {
-        self.write_u64(u64::from(i.cast_unsigned()));
-    }
-
-    #[inline]
-    fn write_u8(&mut self, i: u8) {
-        self.write_u64(u64::from(i));
-    }
-
-    #[inline]
-    fn write_usize(&mut self, i: usize) {
-        self.write_u64(i as u64);
-    }
-}
-
-type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
-
-#[derive(Default)]
-struct ScanScratch {
-    edges: Vec<PolyEdge>,
-    row_cov: Vec<u8>,
-    crossings: Vec<(f64, i32)>,
-    active: Vec<usize>,
-    clean_points: Vec<PointPx>,
-    dirs: Vec<PointPx>,
-    pieces: Vec<StrokePiece>,
-    row_masks: Vec<u16>,
-    dash_pattern: Vec<f64>,
-    dash_pts: Vec<PointPx>,
-}
-
-struct RasterScratch {
-    canvas_opaque: bool,
-    subpaths: Vec<Subpath>,
-    vec_pool: Vec<Vec<PointPx>>,
-    scan: ScanScratch,
-    stamps: MarkerStampCache,
-}
-
-impl RasterScratch {
-    fn new(canvas_opaque: bool) -> Self {
-        Self {
-            canvas_opaque,
-            subpaths: Vec::with_capacity(8),
-            vec_pool: Vec::with_capacity(8),
-            scan: ScanScratch::default(),
-            stamps: MarkerStampCache::default(),
-        }
-    }
-}
-
-#[inline]
-fn take_point_vec(pool: &mut Vec<Vec<PointPx>>, first: PointPx) -> Vec<PointPx> {
-    let mut v = pool.pop().unwrap_or_else(|| Vec::with_capacity(16));
-    v.clear();
-    v.push(first);
-    v
-}
-
-#[inline]
-fn reclaim_subpaths(subpaths: &mut Vec<Subpath>, pool: &mut Vec<Vec<PointPx>>) {
-    for mut sub in subpaths.drain(..) {
-        if pool.len() < 16 {
-            sub.points.clear();
-            pool.push(sub.points);
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct PathStyleEnv {
-    sx: f64,
-    sy: f64,
-    stroke_scale: f64,
-    clip: ClipRectPx,
-}
-
-fn rasterize_path(
-    img: &mut RasterImage,
-    path: &Path2D,
-    fill: Option<FillPaint>,
-    stroke: Option<StrokePaint>,
-    env: PathStyleEnv,
-    scratch: &mut RasterScratch,
-) {
-    let needs_fill = fill.is_some_and(|f| f.color.a > 0);
-    let needs_stroke = stroke.is_some_and(|s| s.color.a > 0 && s.width_pt.is_finite() && s.width_pt > 0.0);
-    if !needs_fill && !needs_stroke {
-        return;
-    }
-
-    let fill_color = fill.filter(|_| needs_fill).map(|f| f.color);
-    let fill_rule = fill.map_or(FillRule::NonZero, |f| f.fill_rule);
-    let stroke_paint = stroke.filter(|_| needs_stroke);
-
-    if let Some(ellipse) = try_extract_axis_aligned_ellipse(path, env.sx, env.sy)
-        && try_rasterize_ellipse_path(img, ellipse, fill_color, stroke_paint, env, scratch)
-    {
-        return;
-    }
-
-    if let Some(rect) = try_extract_axis_aligned_rect(path, env.sx, env.sy) {
-        let aligned_rect = if let Some(sp) = stroke_paint {
-            let w_px = snap_ortho_stroke_width_px(sp.width_pt * env.stroke_scale);
-            let min_x = snap_ortho_center_px(rect.0, w_px);
-            let min_y = snap_ortho_center_px(rect.1, w_px);
-            let max_x = snap_ortho_center_px(rect.2, w_px);
-            let max_y = snap_ortho_center_px(rect.3, w_px);
-            if max_x > min_x && max_y > min_y { (min_x, min_y, max_x, max_y) } else { rect }
-        } else {
-            rect
-        };
-        if let Some(color) = fill_color {
-            fill_rect_fast(img, aligned_rect, color, env.clip, scratch.canvas_opaque);
-        }
-        if let Some(sp) = stroke_paint {
-            let sub = [Subpath {
-                points: vec![
-                    PointPx::new(aligned_rect.0, aligned_rect.1),
-                    PointPx::new(aligned_rect.2, aligned_rect.1),
-                    PointPx::new(aligned_rect.2, aligned_rect.3),
-                    PointPx::new(aligned_rect.0, aligned_rect.3),
-                ],
-                closed: true,
-                has_segment: true,
-            }];
-            stroke_subpaths_target(ScanTarget::Image { img, color: sp.color }, &sub, &sp, env.stroke_scale, env.clip, true, &mut scratch.scan);
-        }
-        return;
-    }
-
-    if fill_rule == FillRule::NonZero && try_rasterize_small_poly_stamp(img, path, fill_color, stroke_paint, env, scratch) {
-        return;
-    }
-
-    let cull_bounds = {
-        let pad = stroke_paint.map_or(2.0, |sp| {
-            let sr = 0.5 * (sp.width_pt * env.stroke_scale).max(0.5);
-            (MITER_LIMIT * sr).max(sr * 2.0) + 4.0
-        });
-        let expanded =
-            ClipRectPx { min_x: env.clip.min_x - pad, min_y: env.clip.min_y - pad, max_x: env.clip.max_x + pad, max_y: env.clip.max_y + pad };
-        (expanded.min_x.is_finite() && expanded.min_y.is_finite() && expanded.max_x.is_finite() && expanded.max_y.is_finite()).then_some(expanded)
-    };
-
-    flatten_path_into(path, env.sx, env.sy, cull_bounds, &mut scratch.subpaths, &mut scratch.vec_pool);
-    if scratch.subpaths.is_empty() {
-        return;
-    }
-
-    if let Some(color) = fill_color {
-        fill_subpaths_target(ScanTarget::Image { img, color }, &scratch.subpaths, fill_rule, env.clip, &mut scratch.scan);
-    }
-    if let Some(sp) = stroke_paint {
-        stroke_subpaths_target(
-            ScanTarget::Image { img, color: sp.color },
-            &scratch.subpaths,
-            &sp,
-            env.stroke_scale,
-            env.clip,
-            true,
-            &mut scratch.scan,
-        );
-    }
-    reclaim_subpaths(&mut scratch.subpaths, &mut scratch.vec_pool);
 }

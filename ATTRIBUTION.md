@@ -266,6 +266,13 @@ Per [`docs/clean-room.md`](docs/clean-room.md#attributed-vectorcraft-source-reus
 - `crates/ui-egui/src/widgets/wheel_stream.rs` -> [`crates/ui-egui/src/egui_shell/widgets.rs`](crates/ui-egui/src/egui_shell/widgets.rs) (MIT OR Apache-2.0)
 - `crates/ui-egui/src/chrome.rs` (`fit_right_group`) -> [`crates/ui-egui/src/egui_shell/top_bar_fit.rs`](crates/ui-egui/src/egui_shell/top_bar_fit.rs) (MIT OR Apache-2.0)
 
+CurveBook also adapts bounded byte-budget LRU frame-cache and single-threaded `vello_cpu` rendering setup patterns from `https://github.com/storytold/vectorcraft` at commit `aea2a25570596e6d4832ce07811374c16693cc43`:
+
+- `crates/render/src/lru.rs` -> [`crates/render/src/cache.rs`](crates/render/src/cache.rs) (MIT OR Apache-2.0)
+- `crates/render/src/lib.rs` (`single_threaded_context` / `vello_cpu` backend pattern) -> [`crates/render/src/rasterizer/vello_backend.rs`](crates/render/src/rasterizer/vello_backend.rs) (MIT OR Apache-2.0)
+- `crates/ui-egui/src/render_worker.rs` (sync fast-path / background worker coalescing pattern) -> [`crates/ui-egui/src/egui_shell/canvas_view/async_raster.rs`](crates/ui-egui/src/egui_shell/canvas_view/async_raster.rs) (MIT OR Apache-2.0)
+- `crates/ui-egui/src/canvas/raster.rs` (pure-pan pixel reuse & frame reprojection logic) -> [`crates/ui-egui/src/egui_shell/canvas_view/async_raster.rs`](crates/ui-egui/src/egui_shell/canvas_view/async_raster.rs) (MIT OR Apache-2.0)
+
 The website search Worker for `search.curvebook.org` (`R12.18`) vendors one unmodified file of the MiniSearch library. It runs only on Cloudflare and is not part of the CurveBook application:
 
 - `minisearch` 7.2.0, `dist/es/index.js` from the npm package `minisearch-7.2.0.tgz` (Copyright 2022 Luca Ongaro, `https://github.com/lucaong/minisearch`) -> [`site/search-worker/worker/vendor/minisearch.mjs`](site/search-worker/worker/vendor/minisearch.mjs) (MIT; licence text in [`site/search-worker/worker/vendor/LICENSE.txt`](site/search-worker/worker/vendor/LICENSE.txt))
