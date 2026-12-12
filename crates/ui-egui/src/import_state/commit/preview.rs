@@ -353,7 +353,7 @@ fn apply_filter_and_placement_to_grid(
 
     let pat = state.filter_pattern.trim().to_ascii_lowercase();
     let effective_col_count = grid.iter().map(Vec::len).max().unwrap_or(0).max(headers.len());
-    let pred = parse_simple_row_predicate(&state.exclude_predicate, &headers, effective_col_count)?;
+    let pred = parse_simple_row_predicate(&state.exclude_predicate, &headers, effective_col_count, preset)?;
     for row in &mut grid {
         let row_matches_pred = pred.as_ref().is_some_and(|p| p.matches_row(row));
         for cell in row.iter_mut() {
@@ -450,7 +450,7 @@ fn parse_excel_column_label(label: &str) -> Option<usize> {
     acc.checked_sub(1)
 }
 
-fn parse_simple_row_predicate(raw: &str, headers: &[String], col_count: usize) -> Result<Option<SimpleRowPred>, String> {
+fn parse_simple_row_predicate(raw: &str, headers: &[String], col_count: usize, preset: &LocalePreset) -> Result<Option<SimpleRowPred>, String> {
     let s = raw.trim();
     if s.is_empty() {
         return Ok(None);
@@ -458,12 +458,11 @@ fn parse_simple_row_predicate(raw: &str, headers: &[String], col_count: usize) -
     let Some((op, lhs, rhs)) = ["<=", ">=", "==", "!=", "<", ">"].into_iter().find_map(|op| s.split_once(op).map(|(l, r)| (op, l, r))) else {
         return Err(format!("invalid exclude predicate `{s}`: expected `<column> <op> <number>` with op in <, <=, >, >=, ==, !="));
     };
-    let threshold = rhs
-        .trim()
-        .parse::<f64>()
-        .ok()
+    let rhs_trimmed = rhs.trim();
+    let threshold = crate::grid_view::parse_localized_number_input(rhs_trimmed, preset)
+        .or_else(|| rhs_trimmed.parse::<f64>().ok())
         .filter(|v| v.is_finite())
-        .ok_or_else(|| format!("invalid numeric threshold `{}` in exclude predicate `{s}`", rhs.trim()))?;
+        .ok_or_else(|| format!("invalid numeric threshold `{rhs_trimmed}` in exclude predicate `{s}`"))?;
     let l = lhs.trim();
     if l.is_empty() || l == "*" || l.eq_ignore_ascii_case("any") {
         return Ok(Some(SimpleRowPred { col_idx: None, op, threshold }));
@@ -486,4 +485,22 @@ fn parse_simple_row_predicate(raw: &str, headers: &[String], col_count: usize) -
         return Err(format!("exclude predicate column `{unquoted}` not found in headers or column range (0..{col_count})"));
     }
     Err(format!("unknown exclude predicate column `{l}`"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cb761_parse_simple_row_predicate_accepts_localized_decimal_comma() {
+        let de = LocalePreset::comma_semicolon("de");
+        let headers = vec![String::from("A"), String::from("B")];
+        let pred = parse_simple_row_predicate("A < 1,5", &headers, 2, &de).unwrap().unwrap();
+        assert!((pred.threshold - 1.5).abs() < 1e-12);
+        assert!(pred.matches_row(&[Cell::number(1.0), Cell::number(10.0)]));
+        assert!(!pred.matches_row(&[Cell::number(2.5), Cell::number(20.0)]));
+
+        let canonical = parse_simple_row_predicate("A >= 1.5", &headers, 2, &de).unwrap().unwrap();
+        assert!((canonical.threshold - 1.5).abs() < 1e-12);
+    }
 }

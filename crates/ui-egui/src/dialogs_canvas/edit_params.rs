@@ -125,7 +125,14 @@ impl TwoGroupSubmethodMemory {
 }
 
 pub(super) const fn two_group_is_paired(method: TwoGroupMethod) -> bool {
-    matches!(method, TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest)
+    matches!(
+        method,
+        TwoGroupMethod::PairedT
+            | TwoGroupMethod::RatioPairedT
+            | TwoGroupMethod::WilcoxonSignedRank
+            | TwoGroupMethod::PairedSignTest
+            | TwoGroupMethod::PairedYuenT
+    )
 }
 
 pub(super) const fn two_group_is_gaussian(method: TwoGroupMethod) -> bool {
@@ -137,6 +144,7 @@ pub(super) const fn two_group_is_gaussian(method: TwoGroupMethod) -> bool {
             | TwoGroupMethod::KolmogorovSmirnov
             | TwoGroupMethod::OneSampleWilcoxon { .. }
             | TwoGroupMethod::PairedSignTest
+            | TwoGroupMethod::ShiftFunction
     )
 }
 

@@ -658,18 +658,17 @@ pub(crate) fn build_brush_point_params(app: &UiApp, clear_when_missing: bool) ->
     let doc = app.document();
     if clear_when_missing {
         let data_id = first_data_sheet_id(doc);
-        return match (data_id, app.grid.tool.active) {
-            (Some(id), Some(c)) => json!({ "sheet_id": id.as_str(), "row": c.row, "col": c.col, "subcol": c.subcol }),
-            _ => json!({ "clear": true }),
+        return match data_id.and_then(|id| app.grid.active_cell_for_sheet(&id).map(|c| (id, c))) {
+            Some((id, c)) => json!({ "sheet_id": id.as_str(), "row": c.row, "col": c.col, "subcol": c.subcol }),
+            None => json!({ "clear": true }),
         };
     }
-    match (resolve_data_sheet_id(doc), app.grid.tool.active, app.brushed_cell.as_ref()) {
+    let data_id = resolve_data_sheet_id(doc);
+    let active_for_sheet = data_id.as_ref().and_then(|id| app.grid.active_cell_for_sheet(id));
+    match (data_id, active_for_sheet, app.brushed_cell.as_ref()) {
         (Some(id), Some(c), _) => json!({ "sheet_id": id.as_str(), "row": c.row, "col": c.col, "subcol": c.subcol }),
         (_, None, Some(b)) => json!({ "sheet_id": b.sheet_id.as_str(), "row": b.row, "col": b.col, "subcol": b.subcol }),
-        (Some(id), None, None) => match app.grid.active_cell_for_sheet(&id) {
-            Some(c) => json!({ "sheet_id": id.as_str(), "row": c.row, "col": c.col, "subcol": c.subcol }),
-            None => json!({ "sheet_id": id.as_str(), "row": 0, "col": 0, "subcol": 0 }),
-        },
+        (Some(id), None, None) => json!({ "sheet_id": id.as_str(), "row": 0, "col": 0, "subcol": 0 }),
         (None, _, _) => json!({}),
     }
 }
@@ -1462,10 +1461,11 @@ fn build_table_context_params(app: &UiApp, doc: &ProjectDocument, cmd: &str) -> 
 
     let bounds = app.grid.selection_bounds_for_sheet(&id);
     let fallback_col = first_editable_col_idx(ds).min(total_cols - 1);
-    let active = app.grid.tool.active.unwrap_or_default();
+    let active = app.grid.active_cell_for_sheet(&id).unwrap_or_default();
     let row = active.row.min(total_rows - 1);
     let col = if active.col < total_cols { active.col } else { fallback_col };
-    let subcol = active.subcol;
+    let max_subcol = crate::grid_view::data_set_subcolumn_count(&ds.archetype, col).saturating_sub(1);
+    let subcol = active.subcol.min(max_subcol);
 
     match cmd {
         "table.duplicateColumn" => Ok(json!({ "sheet_id": id.as_str(), "col": col })),
@@ -1617,7 +1617,7 @@ pub fn open_host_dialog(app: &mut UiApp, opener: HostDialogOpener, target_sheet_
             let TableArchetype::MultipleVariables(mv) = &ds.archetype else {
                 return Err(format!("sheet `{sid}` is not a MultipleVariables table"));
             };
-            let col = app.grid.tool.active.map_or(0, |c| c.col).min(mv.variables.len().saturating_sub(1));
+            let col = app.grid.active_cell_for_sheet(&sid).map_or(0, |c| c.col).min(mv.variables.len().saturating_sub(1));
             app.grid.variables_dialog.open_for_column(ds, col);
             Ok(json!({ "dialog": "VariablesDialog", "sheet_id": sid.as_str(), "column": col }))
         }
@@ -1658,7 +1658,7 @@ pub fn open_host_dialog(app: &mut UiApp, opener: HostDialogOpener, target_sheet_
                 .or_else(|| resolve_info_sheet_id(&doc))
                 .or_else(|| resolve_any_sheet_id(&doc))
                 .ok_or_else(|| String::from("no info or target sheet available for constant picker"))?;
-            app.canvas_dialogs.open_hook_picker(&doc, &iid, None);
+            app.canvas_dialogs.open_hook_picker_with_locale(&doc, &iid, None, &app.locale_preset);
             Ok(json!({ "dialog": "ConstantHookPicker", "target_sheet_id": iid.as_str() }))
         }
         HostDialogOpener::Checkpoints => {

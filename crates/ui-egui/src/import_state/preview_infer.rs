@@ -230,8 +230,8 @@ fn subcolumn_suffix(mode: SubcolumnMode, explicit_titles: &[String], sub_idx: us
         SubcolumnMode::MeanSdN => ["Mean", "SD", "N"].get(sub_idx).copied().unwrap_or("Y").to_owned(),
         SubcolumnMode::MeanSemN => ["Mean", "SEM", "N"].get(sub_idx).copied().unwrap_or("Y").to_owned(),
         SubcolumnMode::MeanCvN => ["Mean", "%CV", "N"].get(sub_idx).copied().unwrap_or("Y").to_owned(),
-        SubcolumnMode::MeanLowHigh => ["Mean", "+Err", "-Err"].get(sub_idx).copied().unwrap_or("Y").to_owned(),
-        SubcolumnMode::UpperLowerLimits => ["Mean", "Upper", "Lower"].get(sub_idx).copied().unwrap_or("Y").to_owned(),
+        SubcolumnMode::MeanLowHigh => ["Mean", "-Err", "+Err"].get(sub_idx).copied().unwrap_or("Y").to_owned(),
+        SubcolumnMode::UpperLowerLimits => ["Mean", "Lower", "Upper"].get(sub_idx).copied().unwrap_or("Y").to_owned(),
         SubcolumnMode::MedianIqr => ["Median", "Q1", "Q3"].get(sub_idx).copied().unwrap_or("Y").to_owned(),
     }
 }

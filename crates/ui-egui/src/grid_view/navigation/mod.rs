@@ -52,6 +52,8 @@ pub enum GridClipboardTarget {
     Range(SheetCellRange),
     /// Exact deduplicated discontiguous cells sorted in reading order.
     Cells(Vec<CellCoord>),
+    /// Active single X/Time column cell on an `Xy` or `Survival` table (`CB-827`).
+    XCell { row: usize, subcol: usize },
     /// No explicit cell selection: copy falls back to whole-sheet TSV, and cut is a no-op.
     WholeSheetFallback,
 }
@@ -63,10 +65,12 @@ impl GridClipboardTarget {
     ///   `MAX_MATERIALIZED_SELECTION_COORDS`).
     /// - Discontiguous selections emit a single `cells` payload listing only selected coordinates
     ///   so unselected cells inside the enclosing bounding box remain untouched.
+    /// - Single X/Time cells return empty here; callers use [`Self::clear_x_cell_request`] to emit
+    ///   `table.setXCells`.
     #[must_use]
     pub fn clear_cells_requests(&self, sheet: &DataSheet) -> Vec<Value> {
         match self {
-            Self::WholeSheetFallback => Vec::new(),
+            Self::WholeSheetFallback | Self::XCell { .. } => Vec::new(),
             Self::Cells(coords) => {
                 if coords.is_empty() {
                     return Vec::new();
@@ -75,6 +79,18 @@ impl GridClipboardTarget {
                 vec![json!({ "sheet_id": sheet.id.as_str(), "cells": cells_json })]
             }
             Self::Range(range) => range_clear_cells_requests(sheet, *range),
+        }
+    }
+
+    /// Build a `table.setXCells` parameter payload clearing the targeted X/Time cell on Cut (`CB-827`).
+    #[must_use]
+    pub fn clear_x_cell_request(&self, sheet: &DataSheet) -> Option<Value> {
+        match self {
+            Self::XCell { row, subcol } => Some(json!({
+                "sheet_id": sheet.id.as_str(),
+                "edits": [{ "row": row, "subcol": subcol, "value": Value::Null }],
+            })),
+            _ => None,
         }
     }
 }
@@ -91,6 +107,12 @@ impl GridClipboardSelectionPlan {
     #[must_use]
     pub fn clear_cells_requests(&self, sheet: &DataSheet) -> Vec<Value> {
         self.target.clear_cells_requests(sheet)
+    }
+
+    /// Build a `table.setXCells` parameter payload when cutting a selected X/Time cell (`CB-827`).
+    #[must_use]
+    pub fn clear_x_cell_request(&self, sheet: &DataSheet) -> Option<Value> {
+        self.target.clear_x_cell_request(sheet)
     }
 }
 
@@ -490,6 +512,12 @@ impl GridViewState {
                 CellCoord::new(end_row, end_col, end_sub),
             ));
         }
+        if let Some((row, subcol)) = self.active_x_cell_for_sheet(&sheet.id)
+            && matches!(sheet.archetype, curvebook_doc::TableArchetype::Xy(_) | curvebook_doc::TableArchetype::Survival(_))
+            && row < total_rows
+        {
+            return GridClipboardTarget::XCell { row, subcol };
+        }
         GridClipboardTarget::WholeSheetFallback
     }
 
@@ -503,6 +531,10 @@ impl GridViewState {
         let tsv = match &target {
             GridClipboardTarget::Range(range) => ClipboardBundle::tsv_from_datasheet_range(sheet, *range, decimal_separator),
             GridClipboardTarget::Cells(coords) => format_discontiguous_cells_tsv(sheet, coords, decimal_separator),
+            GridClipboardTarget::XCell { row, subcol } => {
+                let opts = CsvOptions { decimal_separator, ..CsvOptions::tsv() };
+                sheet.x_or_time_cell(*row, *subcol).map_or_else(String::new, |cell| format_cell_token(cell, &opts))
+            }
             GridClipboardTarget::WholeSheetFallback => ClipboardBundle::tsv_from_datasheet(sheet, decimal_separator)?,
         };
         Ok(GridClipboardSelectionPlan { tsv, target })

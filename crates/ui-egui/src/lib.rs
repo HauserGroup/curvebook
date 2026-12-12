@@ -1423,6 +1423,19 @@ impl UiApp {
         }
     }
 
+    fn reset_info_view_draft_state(&mut self) {
+        let info = &mut self.egui_views.info_view;
+        info.notes_draft = None;
+        info.notes_dirty = false;
+        info.notes_focus_seen = false;
+        info.editing_key = None;
+        info.editing_sheet_id = None;
+        info.editing_value.clear();
+        info.editing_units.clear();
+        info.editing_focus_seen = false;
+        info.ref_index_cache = None;
+    }
+
     fn finish_ui_command_execution(
         &mut self,
         command_id: &str,
@@ -1432,6 +1445,9 @@ impl UiApp {
     ) -> CommandOutcome {
         if let Some(path) = recorded_path {
             self.record_recent_file(path);
+        }
+        if matches!(command_id, "project.new" | "project.open" | "project.restoreCheckpoint" | "edit.undo" | "edit.redo") {
+            self.reset_info_view_draft_state();
         }
         self.surface_figure_export_warnings(command_id, &outcome.warnings);
         self.surface_pzfx_export_status(command_id, &outcome);
@@ -1486,6 +1502,17 @@ impl UiApp {
             self.canvas_dialogs.publish_notice(NoticeSeverity::Error, notice.to_owned(), None, key);
             return;
         }
+        if let Some(failed) = outcome.payload.get("failed_result_sheets").and_then(serde_json::Value::as_array)
+            && let Some(first) = failed.first()
+            && let Some(sid) = first.get("sheet_id").and_then(serde_json::Value::as_str)
+        {
+            let title = first.get("title").and_then(serde_json::Value::as_str).unwrap_or(sid);
+            let msg = first.get("message").and_then(serde_json::Value::as_str).filter(|m| !m.trim().is_empty()).unwrap_or("analysis failed");
+            let summary =
+                if failed.len() > 1 { format!("{title}: {msg} (+{} more failed analyses)", failed.len() - 1) } else { format!("{title}: {msg}") };
+            self.canvas_dialogs.publish_notice(NoticeSeverity::Error, summary, None, Some(NoticeKey::AnalysisSheet(sid.to_owned())));
+            return;
+        }
         if matches!(
             command_id,
             "analysis.run" | "analysis.add" | "fit.run" | "stats.run" | "transform.run" | "analysis.updateParams" | "analysis.retargetData"
@@ -1502,6 +1529,9 @@ impl UiApp {
         let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
             session.execute_with_caller(command_id, params, curvebook_engine::Caller::Control, &cancelled)
         })?;
+        if matches!(command_id, "project.new" | "project.open" | "project.restoreCheckpoint" | "edit.undo" | "edit.redo") {
+            self.reset_info_view_draft_state();
+        }
         if command_id == "sheet.select" {
             self.sync_split_after_sheet_select(prev_active.as_ref());
         } else if command_id == "sheet.delete" {
@@ -1814,8 +1844,19 @@ impl UiApp {
     pub fn sync_views(&mut self) {
         self.grid.import.path_policy = self.session.path_policy().clone();
         self.nav.sync_from_document(self.session.document());
+        self.split.sync_pin_invariants(self.session.document());
         self.grid.refresh_selection_stats(self.session.document());
         self.egui_views.sync_kind_mru_with_document(self.session.document());
+        if let Some(NoticeKey::AnalysisSheet(sid)) = self.canvas_dialogs.active_notice().and_then(|n| n.key.as_ref()).cloned() {
+            let still_failed = self
+                .session
+                .document()
+                .result_sheet(&SheetId::new(sid.as_str()))
+                .is_some_and(|rs| matches!(rs.status, curvebook_doc::ResultStatus::Failed { .. }));
+            if !still_failed {
+                self.canvas_dialogs.clear_notice_if_key(&NoticeKey::AnalysisSheet(sid));
+            }
+        }
     }
 
     /// Visible row/column slice when the active sheet is a data table.

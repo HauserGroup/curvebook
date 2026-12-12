@@ -1,7 +1,13 @@
 //! `MultipleVariables` role header strip & `Variables...` column-role, level-recoding, and
 //! level-ordering editor model.
 
-use curvebook_doc::{CategoricalLevelSummary, DataSheet, LevelOrderSpec, SheetId, TableArchetype, VariableRole, VariableSource};
+use std::borrow::Cow;
+use std::cmp::Ordering;
+use std::collections::HashMap;
+
+use curvebook_doc::{
+    CategoricalLevelSummary, CellValue, DataSheet, LevelOrderKind, LevelOrderSpec, SheetId, TableArchetype, VariableRole, VariableSource,
+};
 use curvebook_palette::Rgba8;
 use curvebook_tools::ToolCommandIntent;
 use serde::{Deserialize, Serialize};
@@ -95,16 +101,97 @@ impl VariablesDialogState {
         }
     }
 
-    /// Preview recoding impact without mutating `sheet`, returning `(changed_cells, resulting_levels)`.
+    /// Preview recoding impact without mutating `sheet` or cloning `VariableColumn`, returning
+    /// `(changed_cells, resulting_levels)`.
     #[must_use]
     pub fn preview_recode(&self, sheet: &DataSheet) -> Option<(usize, Vec<CategoricalLevelSummary>)> {
         let TableArchetype::MultipleVariables(mv) = &sheet.archetype else {
             return None;
         };
         let col_idx = self.selected_column?;
-        let mut preview_col = mv.variables.get(col_idx)?.clone();
-        let edited = preview_col.recode_levels(&self.recode_mappings);
-        let levels = preview_col.ordered_levels_with(&self.level_order);
+        let col = mv.variables.get(col_idx)?;
+
+        let mut map: HashMap<&str, &str> = HashMap::with_capacity(self.recode_mappings.len());
+        for (from, to) in &self.recode_mappings {
+            let from_trimmed = from.trim();
+            let to_trimmed = to.trim();
+            if from_trimmed != to_trimmed {
+                map.entry(from_trimmed).or_insert(to_trimmed);
+            }
+        }
+        let mut effective_order = self.level_order.clone();
+        if !self.recode_mappings.is_empty() {
+            effective_order.recode_levels(&self.recode_mappings);
+        }
+
+        let mut edited = 0usize;
+        let mut entries: Vec<(usize, CategoricalLevelSummary)> = Vec::new();
+        let mut index_by_level: HashMap<String, usize> = HashMap::new();
+        for cell in &col.cells {
+            let Some(raw_tok) = preview_cell_categorical_token(&cell.value) else {
+                continue;
+            };
+            let effective_tok: Cow<'_, str> = if let Some(&replacement) = map.get(raw_tok.as_ref()) {
+                edited += 1;
+                if replacement.is_empty() {
+                    continue;
+                }
+                Cow::Borrowed(replacement)
+            } else {
+                raw_tok
+            };
+            if let Some(&idx) = index_by_level.get(effective_tok.as_ref())
+                && let Some((_, existing)) = entries.get_mut(idx)
+            {
+                if cell.excluded {
+                    existing.excluded_count += 1;
+                } else {
+                    existing.included_count += 1;
+                }
+            } else {
+                let rank = entries.len();
+                let owned = effective_tok.into_owned();
+                index_by_level.insert(owned.clone(), rank);
+                entries.push((
+                    rank,
+                    CategoricalLevelSummary { level: owned, included_count: usize::from(!cell.excluded), excluded_count: usize::from(cell.excluded) },
+                ));
+            }
+        }
+
+        match &effective_order.order {
+            LevelOrderKind::EntryOrder => {}
+            LevelOrderKind::Alphabetical => {
+                entries.sort_by(|(ra, a), (rb, b)| preview_natural_case_insensitive_cmp(&a.level, &b.level).then_with(|| ra.cmp(rb)));
+            }
+            LevelOrderKind::FrequencyDescending => {
+                entries.sort_by(|(ra, a), (rb, b)| b.included_count.cmp(&a.included_count).then_with(|| ra.cmp(rb)));
+            }
+            LevelOrderKind::FrequencyAscending => {
+                entries.sort_by(|(ra, a), (rb, b)| a.included_count.cmp(&b.included_count).then_with(|| ra.cmp(rb)));
+            }
+            LevelOrderKind::Explicit(order_list) => {
+                let mut rank_by_level: HashMap<&str, usize> = HashMap::with_capacity(order_list.len());
+                for (pos, level) in order_list.iter().enumerate() {
+                    rank_by_level.entry(level.trim()).or_insert(pos);
+                }
+                entries.sort_by(|(ra, a), (rb, b)| {
+                    let pa = rank_by_level.get(a.level.as_str()).copied();
+                    let pb = rank_by_level.get(b.level.as_str()).copied();
+                    match (pa, pb) {
+                        (Some(ia), Some(ib)) => ia.cmp(&ib),
+                        (Some(_), None) => Ordering::Less,
+                        (None, Some(_)) => Ordering::Greater,
+                        (None, None) => ra.cmp(rb),
+                    }
+                });
+            }
+        }
+
+        let mut levels: Vec<CategoricalLevelSummary> = entries.into_iter().map(|(_, s)| s).collect();
+        if effective_order.reversed {
+            levels.reverse();
+        }
         Some((edited, levels))
     }
 
@@ -191,5 +278,54 @@ pub(super) fn build_variable_role_header(col_index: usize, var: &curvebook_doc::
         formula,
         badge_text: role_short_label(var.role, var.role_inferred),
         badge_color,
+    }
+}
+
+fn preview_cell_categorical_token(val: &CellValue) -> Option<Cow<'_, str>> {
+    match val {
+        CellValue::Empty => None,
+        CellValue::Text(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then_some(Cow::Borrowed(trimmed))
+        }
+        CellValue::Number(v) if v.is_finite() => Some(Cow::Owned(format!("{v}"))),
+        CellValue::Number(_) => None,
+    }
+}
+
+fn preview_take_digit_prefix<'a>(rest: &mut &'a str) -> &'a str {
+    let end = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let digits = rest.get(..end).unwrap_or("");
+    *rest = rest.get(end..).unwrap_or("");
+    digits
+}
+
+fn preview_natural_case_insensitive_cmp(a: &str, b: &str) -> Ordering {
+    let mut ra = a;
+    let mut rb = b;
+    loop {
+        match (ra.chars().next(), rb.chars().next()) {
+            (None, None) => return a.cmp(b),
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(ca), Some(cb)) if ca.is_ascii_digit() && cb.is_ascii_digit() => {
+                let na = preview_take_digit_prefix(&mut ra);
+                let nb = preview_take_digit_prefix(&mut rb);
+                let sa = na.trim_start_matches('0');
+                let sb = nb.trim_start_matches('0');
+                let ord = sa.len().cmp(&sb.len()).then_with(|| sa.cmp(sb)).then_with(|| na.len().cmp(&nb.len()));
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some(ca), Some(cb)) => {
+                ra = ra.get(ca.len_utf8()..).unwrap_or("");
+                rb = rb.get(cb.len_utf8()..).unwrap_or("");
+                let ord = ca.to_ascii_lowercase().cmp(&cb.to_ascii_lowercase());
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
     }
 }

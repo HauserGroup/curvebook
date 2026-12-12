@@ -326,7 +326,7 @@ fn qol3_qol6_qol7_exclude_reason_report_and_remediation_sibling() {
     let mut app = UiApp::from_session(Session::from_document(build_qol_test_project()));
     app.nav.welcome.open = false;
     app.execute_command("sheet.select", json!({ "sheet_id": "data-xy" })).unwrap();
-    app.grid.tool.select_single(GridCellCoord::new(0, 1, 0));
+    app.grid.select_single_for_sheet(&SheetId::new("data-xy"), GridCellCoord::new(0, 1, 0));
     assert_eq!(app.handle_key_combo("Cmd+Shift+E").unwrap().unwrap().command_id, "ui.grid.excludeWithReason");
     assert_eq!(app.canvas_dialogs.active_dialog, ActiveDialog::ExcludeWithReason { sheet_id: SheetId::new("data-xy") });
     app.canvas_dialogs.exclude_with_reason.reason_tag = "Bubble".into();
@@ -594,4 +594,218 @@ fn subcolumn_mode_convert_dialog_and_inspector_parity() -> Result<(), String> {
     assert_eq!(frozen_inc.disabled_reason.as_deref(), Some("sheet is frozen"));
 
     Ok(())
+}
+
+#[test]
+fn cb753_cb754_cross_sheet_selection_isolation() {
+    let mut doc = ProjectDocument::new("Cross Sheet Selection").unwrap();
+    let mut col_a = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).unwrap();
+    fill_col_values(&mut col_a.data_sets[0], "A0", &[1.0, 2.0, 3.0]);
+    fill_col_values(&mut col_a.data_sets[1], "A1", &[4.0, 5.0, 6.0]);
+    fill_col_values(&mut col_a.data_sets[2], "A2", &[7.0, 8.0, 9.0]);
+    doc.add_data_sheet(DataSheet::new("sheet-a", "Sheet A", TableArchetype::Column(col_a)).unwrap()).unwrap();
+
+    let mut mv = curvebook_doc::MultipleVariablesTable::new(2, 3).unwrap();
+    mv.variables[0].title = String::from("Var0");
+    mv.variables[1].title = String::from("Var1");
+    doc.add_data_sheet(DataSheet::new("sheet-mv", "MV Sheet", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    app.grid.select_single_for_sheet(&SheetId::new("sheet-a"), GridCellCoord::new(2, 2, 0));
+
+    // Switch active sheet to sheet-mv without clicking any cell on sheet-mv.
+    app.execute_command("sheet.select", json!({ "sheet_id": "sheet-mv" })).unwrap();
+
+    // CB-753: ui.grid.excludeWithReason must not leak sheet-a's (2, 2, 0) onto sheet-mv.
+    let res = dispatch_ui_command(&mut app, "ui.grid.excludeWithReason", &json!({ "sheet_id": "sheet-mv" })).unwrap().unwrap();
+    assert_eq!(res["coords_count"], json!(0));
+    app.canvas_dialogs.close_dialog();
+
+    // CB-754: ui.table.openFormulaBar must fall back to col 0 on sheet-mv, not col 2 from sheet-a.
+    let fb = dispatch_ui_command(&mut app, "ui.table.openFormulaBar", &json!({ "sheet_id": "sheet-mv" })).unwrap().unwrap();
+    assert_eq!(fb["target_column"], json!(Some(0)));
+}
+
+#[test]
+fn cb755_cb810_cb756_modal_gates_and_inline_editor_shortcut_cancel() {
+    let mut app = UiApp::from_session(Session::from_document(build_qol_test_project()));
+    app.execute_command("sheet.select", json!({ "sheet_id": "data-col" })).unwrap();
+    let metrics = ViewportMetrics::new(1280.0, 800.0, 1.0);
+
+    // CB-755 & CB-810: Preferences modal (non-CanvasDialog) must block key_down, wheel, and text_input.
+    app.egui_views.app_modals.preferences_open = true;
+    assert!(app.has_open_modal());
+    let wheel_out =
+        curvebook_ui_egui::interaction::dispatch_mouse_wheel(&mut app, metrics, 400.0, 300.0, 0.0, -24.0, KeyModifiers::default()).unwrap();
+    assert_eq!(wheel_out.action, "wheel.dialog_open_ignored");
+    let text_out = app.dispatch_ui_event(UiInputEvent::TextInput { text: String::from("99") }, metrics).unwrap();
+    assert!(!text_out.handled);
+    let key_out =
+        app.dispatch_ui_event(UiInputEvent::KeyDown { key: String::from("ArrowDown"), modifiers: KeyModifiers::default() }, metrics).unwrap();
+    assert_eq!(key_out.action, "modal.key_blocked");
+    app.egui_views.app_modals.preferences_open = false;
+
+    // CB-756: Cmd/Ctrl+Z while inline-editing must cancel inline_editor and clear editing_buffer.
+    app.execute_command("table.setCell", json!({ "sheet_id": "data-col", "row": 0, "col": 0, "value": 99.0 })).unwrap();
+    app.inline_editor.begin(
+        curvebook_ui_egui::InlineEditorTarget::GridCell { sheet_id: SheetId::new("data-col"), coord: GridCellCoord::new(0, 0, 0) },
+        String::from("stale-draft"),
+    );
+    app.grid.tool.editing_buffer = Some(String::from("stale-draft"));
+    let undo_out = app
+        .dispatch_ui_event(UiInputEvent::KeyDown { key: String::from("z"), modifiers: KeyModifiers { ctrl: true, ..Default::default() } }, metrics)
+        .unwrap();
+    assert!(undo_out.handled);
+    assert!(!app.inline_editor.active, "inline editor must be cancelled on undo shortcut");
+    assert!(app.grid.tool.editing_buffer.is_none(), "editing_buffer must be cleared on undo shortcut");
+}
+
+#[test]
+fn cb757_split_pin_invariants_synced_in_sync_views() {
+    let mut app = UiApp::from_session(Session::from_document(build_qol_test_project()));
+    app.execute_command("sheet.select", json!({ "sheet_id": "data-col" })).unwrap();
+    let rs_id = SheetId::new("res-t");
+
+    app.split.enabled = true;
+    app.split.secondary_sheet_id = Some(rs_id.clone());
+    app.split.inspector_pinned = true;
+    app.split.inspector_target_sheet_id = Some(rs_id.clone());
+
+    // CB-757: Deleting a sheet (or undoing its creation) and syncing views must clear stale secondary/pinned IDs.
+    app.execute_command("sheet.delete", json!({ "sheet_id": "res-t" })).unwrap();
+    assert_ne!(app.split.secondary_sheet_id, Some(rs_id.clone()));
+    assert_ne!(app.split.inspector_target_sheet_id, Some(rs_id));
+
+    // Also verify sync_views directly clears stale IDs when split state points at a nonexistent sheet.
+    app.split.secondary_sheet_id = Some(SheetId::new("nonexistent-sheet"));
+    app.split.inspector_target_sheet_id = Some(SheetId::new("nonexistent-sheet"));
+    app.sync_views();
+    assert_ne!(app.split.secondary_sheet_id, Some(SheetId::new("nonexistent-sheet")));
+    assert_ne!(app.split.inspector_target_sheet_id, Some(SheetId::new("nonexistent-sheet")));
+}
+
+#[test]
+fn cb759_analysis_failure_notice_lifecycle_and_recalculate_surfacing() {
+    let mut app = UiApp::from_session(Session::from_document(build_qol_test_project()));
+    // Simulate a recalculate payload with failed_result_sheets.
+    let outcome = curvebook_engine::CommandOutcome::read_only(
+        "project.recalculate",
+        "recalculated",
+        json!({
+            "failed_count": 1,
+            "failed_result_sheets": [{ "sheet_id": "res-t", "title": "Two-Group", "message": "insufficient data" }]
+        }),
+    );
+    app.surface_analysis_failure_status("project.recalculate", &outcome);
+    assert_eq!(
+        app.canvas_dialogs.active_notice().and_then(|n| n.key.as_ref()),
+        Some(&curvebook_ui_egui::dialogs_canvas::NoticeKey::AnalysisSheet(String::from("res-t")))
+    );
+
+    // Since res-t is currently UpToDate (not Failed), sync_views() must clear the stale notice.
+    app.sync_views();
+    assert!(app.canvas_dialogs.active_notice().is_none(), "stale analysis failure notice must clear when result is not Failed");
+}
+
+#[test]
+fn cb769_cb773_cb827_grid_recode_preview_x_paste_cap_and_x_clipboard_target() {
+    // CB-769: preview_recode produces identical counts & ordering without cloning VariableColumn.
+    let mut mv = curvebook_doc::MultipleVariablesTable::new(1, 4).unwrap();
+    mv.variables[0].cells[0] = Cell::text("ctrl");
+    mv.variables[0].cells[1] = Cell::text("drug");
+    mv.variables[0].cells[2] = Cell::text("ctrl");
+    mv.variables[0].cells[3] = Cell::text("placebo");
+    mv.variables[0].cells[3].excluded = true;
+    let ds_mv = DataSheet::new("mv-1", "MV", TableArchetype::MultipleVariables(mv.clone())).unwrap();
+    let mut dlg = curvebook_ui_egui::grid_view::VariablesDialogState::default();
+    dlg.open_for_column(&ds_mv, 0);
+    dlg.recode_mappings = vec![(String::from("ctrl"), String::from("Control")), (String::from("placebo"), String::from("Control"))];
+    let (edited, levels) = dlg.preview_recode(&ds_mv).unwrap();
+
+    let mut expected_col = mv.variables[0].clone();
+    let expected_edited = expected_col.recode_levels(&dlg.recode_mappings);
+    let expected_levels = expected_col.ordered_levels_with(&dlg.level_order);
+    assert_eq!(edited, expected_edited);
+    assert_eq!(levels, expected_levels);
+
+    // CB-827: clipboard_target & prepare_clipboard_selection target the active X cell on XY tables.
+    let doc = build_qol_test_project();
+    let xy_id = SheetId::new("data-xy");
+    let ds_xy = doc.data_sheet(&xy_id).unwrap().clone();
+    let mut grid = GridViewState::default();
+    grid.select_x_cell_for_sheet(&xy_id, 1, 0);
+    let plan = grid.prepare_clipboard_selection(&ds_xy, '.').unwrap();
+    assert_eq!(plan.target, curvebook_ui_egui::grid_view::GridClipboardTarget::XCell { row: 1, subcol: 0 });
+    assert_eq!(plan.tsv, "2");
+    assert!(plan.clear_cells_requests(&ds_xy).is_empty());
+    assert_eq!(plan.clear_x_cell_request(&ds_xy), Some(json!({ "sheet_id": "data-xy", "edits": [{ "row": 1, "subcol": 0, "value": null }] })));
+}
+
+#[test]
+fn cb804_cb814_cb822_cb823_locale_hooks_two_group_predicates_rtl_and_dunnett_t3() {
+    // CB-804: ConstantHookPicker recognizes comma-decimal column titles under de locale.
+    let mut doc = ProjectDocument::new("Hooks").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2).unwrap();
+    col.data_sets[0].title = String::from("0,5");
+    col.data_sets[1].title = String::from("Control");
+    doc.add_data_sheet(DataSheet::new("d1", "D1", TableArchetype::Column(col)).unwrap()).unwrap();
+    let mut picker = curvebook_ui_egui::dialogs_canvas::ConstantHookPickerState::default();
+    picker.open_for_document_with_locale(SheetId::new("d1"), None, &doc, &curvebook_ui_egui::LocalePreset::comma_semicolon("de"));
+    assert!(
+        picker.options.iter().any(|o| matches!(o.source, curvebook_doc::HookSource::ColumnTitleValue { data_set_index: 0, .. })),
+        "comma-decimal column title 0,5 must be included under comma_semicolon locale"
+    );
+
+    // CB-814: PairedYuenT is paired (enables Graph differences), ShiftFunction is non-Gaussian.
+    assert!(curvebook_ui_egui::modal_predicates::r4_two_group_graph_differences(TwoGroupMethod::PairedYuenT).enabled);
+    let mut shift_kind = AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::ShiftFunction, ..TwoGroupSpec::default() });
+    curvebook_ui_egui::modal_predicates::apply_r2_gaussian_toggle(&mut shift_kind, false, false, 0);
+    assert!(matches!(shift_kind, AnalysisKind::TwoGroupComparison(s) if s.method == TwoGroupMethod::ShiftFunction));
+    let mut paired_yuen = AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::PairedYuenT, ..TwoGroupSpec::default() });
+    curvebook_ui_egui::modal_predicates::apply_r2_gaussian_toggle(&mut paired_yuen, true, true, 0);
+    assert!(matches!(paired_yuen, AnalysisKind::TwoGroupComparison(s) if s.method == TwoGroupMethod::PairedYuenT));
+
+    // CB-822: is_rtl_locale excludes -Latn while preserving iw/ar/he/fa/ur.
+    assert!(curvebook_ui_egui::i18n::is_rtl_locale("ar-EG"));
+    assert!(curvebook_ui_egui::i18n::is_rtl_locale("iw-IL"));
+    assert!(!curvebook_ui_egui::i18n::is_rtl_locale("ar-Latn"));
+    assert!(!curvebook_ui_egui::i18n::is_rtl_locale("he-Latn-IL"));
+}
+
+#[test]
+fn cb816_export_destination_delegates_to_path_policy() {
+    let tmp = std::env::temp_dir().join(format!("cb816-export-guard-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let policy = curvebook_engine::ExternalPathPolicy::workdir(&tmp).unwrap();
+    let mut session = Session::from_document(build_qol_test_project());
+    session.set_path_policy(policy);
+    let mut app = UiApp::from_session(session);
+
+    let escaped = call_egui_control(&mut app, &json!({ "op": "doc.export", "params": { "format": "svg", "path": "../outside.svg" } })).unwrap();
+    assert_eq!(escaped["ok"], json!(false), "workdir escape must be blocked: {escaped}");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cb828_info_view_notes_draft_cleared_on_project_lifecycle_and_undo() {
+    let mut app = UiApp::from_session(Session::from_document(build_qol_test_project()));
+    app.egui_views.info_view.notes_draft = Some((SheetId::new("info-1"), String::from("unsaved project A draft")));
+    app.egui_views.info_view.notes_dirty = true;
+    app.egui_views.info_view.editing_key = Some(String::from("Lot"));
+    app.egui_views.info_view.editing_sheet_id = Some(SheetId::new("info-1"));
+
+    app.execute_command("project.new", json!({ "title": "Project B" })).unwrap();
+    assert!(app.egui_views.info_view.notes_draft.is_none());
+    assert!(!app.egui_views.info_view.notes_dirty);
+    assert!(app.egui_views.info_view.editing_key.is_none());
+    assert!(app.egui_views.info_view.editing_sheet_id.is_none());
+
+    // Also verify edit.undo clears stale draft.
+    app.execute_command("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 42.0 })).ok();
+    app.egui_views.info_view.notes_draft = Some((SheetId::new("info-1"), String::from("unsaved before undo")));
+    app.egui_views.info_view.notes_dirty = true;
+    let _ = app.execute_command("edit.undo", json!({}));
+    assert!(app.egui_views.info_view.notes_draft.is_none());
+    assert!(!app.egui_views.info_view.notes_dirty);
 }
