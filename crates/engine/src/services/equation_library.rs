@@ -10,17 +10,11 @@
 
 use std::fmt::Write as _;
 use std::io::ErrorKind;
-#[cfg(unix)]
-use std::io::Read as _;
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use curvebook_doc::ErrorCode;
 use curvebook_fit::{CompiledDslModel, EquationCategory, ParametricModel, get_builtin_model};
-#[cfg(not(unix))]
-use curvebook_platform::fs::read_regular_file_bytes_if_exists;
-use curvebook_platform::fs::write_atomic;
+use curvebook_platform::fs::{read_regular_file_bytes_no_symlink_if_exists, write_atomic};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -265,7 +259,7 @@ impl UserEquationLibrary {
                 }
                 guard.read_regular_file_bytes_if_exists(raw, MAX_USER_EQUATION_LIBRARY_BYTES)?
             }
-            ExternalPathPolicy::Unconstrained => read_store_bytes_no_symlink(&path)?,
+            ExternalPathPolicy::Unconstrained => read_regular_file_bytes_no_symlink_if_exists(&path, MAX_USER_EQUATION_LIBRARY_BYTES)?,
             ExternalPathPolicy::RejectExternal => {
                 return Err(EngineError::with_code(
                     ErrorCode::PathEscape,
@@ -502,118 +496,6 @@ fn reject_symlink_store_file(path: &Path) -> Result<(), EngineError> {
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
         Err(err) => Err(EngineError::with_code(ErrorCode::IoError, format!("failed inspecting user equation library `{}`: {err}", path.display()))),
     }
-}
-
-#[cfg(unix)]
-const fn unix_store_open_flags() -> i32 {
-    unix_store_open_flags_for(std::env::consts::OS, std::env::consts::ARCH)
-}
-
-/// Target-exact `O_NONBLOCK | O_NOFOLLOW` flags verified against platform `fcntl.h` / Linux UAPI headers:
-/// - macOS / iOS / BSDs: `O_NONBLOCK` (`0x0004`) | `O_NOFOLLOW` (`0x0100`).
-/// - Linux `asm-generic` (`x86`, `x86_64`, `riscv32`, `riscv64`, `s390x`, `loongarch64`):
-///   `O_NONBLOCK` (`00004000` = `0x0800`) | `O_NOFOLLOW` (`00400000` = `0x0002_0000`).
-/// - Linux `arm` / `arm64` (`aarch64`) / `powerpc` / `powerpc64`:
-///   `O_NONBLOCK` (`00004000` = `0x0800`) | `O_NOFOLLOW` (`0100000` = `0x8000`; `0x0001_0000` is `O_DIRECT`/`O_LARGEFILE`).
-/// - Linux `mips` / `mips64`:
-///   `O_NONBLOCK` (`0x0080`) | `O_NOFOLLOW` (`0x0002_0000`).
-/// - Linux `sparc` / `sparc64`:
-///   `O_NONBLOCK` (`0x4000`) | `O_NOFOLLOW` (`0x0002_0000`).
-#[cfg(unix)]
-const fn unix_store_open_flags_for(target_os: &str, target_arch: &str) -> i32 {
-    match target_os.as_bytes() {
-        b"macos" | b"ios" | b"freebsd" | b"openbsd" | b"netbsd" | b"dragonfly" => 0x0004 | 0x0100,
-        b"linux" | b"android" => match target_arch.as_bytes() {
-            b"x86" | b"x86_64" | b"riscv32" | b"riscv64" | b"s390x" | b"loongarch64" => 0x0800 | 0x0002_0000,
-            b"arm" | b"aarch64" | b"powerpc" | b"powerpc64" => 0x0800 | 0x8000,
-            b"mips" | b"mips64" => 0x0080 | 0x0002_0000,
-            b"sparc" | b"sparc64" => 0x4000 | 0x0002_0000,
-            _ => 0,
-        },
-        _ => 0,
-    }
-}
-
-#[cfg(unix)]
-fn is_unix_eloop(err: &std::io::Error) -> bool {
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
-    {
-        err.raw_os_error() == Some(62)
-    }
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        err.raw_os_error() == Some(40)
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-        target_os = "linux",
-        target_os = "android"
-    )))]
-    {
-        let _ = err;
-        false
-    }
-}
-
-#[cfg(unix)]
-fn read_store_bytes_no_symlink(path: &Path) -> Result<Option<Vec<u8>>, EngineError> {
-    reject_symlink_store_file(path)?;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
-    let flags = unix_store_open_flags();
-    if flags != 0 {
-        opts.custom_flags(flags);
-    }
-    let file = match opts.open(path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(err) if is_unix_eloop(&err) => {
-            return Err(EngineError::with_code(
-                ErrorCode::PathEscape,
-                format!("refusing to follow symlinked user equation library `{}`", path.display()),
-            )
-            .with_remediation("Replace the symlink with a regular `user_equations.json` file inside the allowed directory."));
-        }
-        Err(err) => {
-            return Err(EngineError::with_code(ErrorCode::IoError, format!("failed opening user equation library `{}`: {err}", path.display())));
-        }
-    };
-    let meta = file
-        .metadata()
-        .map_err(|err| EngineError::with_code(ErrorCode::IoError, format!("failed inspecting user equation library `{}`: {err}", path.display())))?;
-    if !meta.file_type().is_file() {
-        return Err(EngineError::with_code(ErrorCode::BadInput, format!("user equation library `{}` must be a regular file", path.display())));
-    }
-    let max_u64 = u64::try_from(MAX_USER_EQUATION_LIBRARY_BYTES).unwrap_or(u64::MAX);
-    if meta.len() > max_u64 {
-        return Err(EngineError::with_code(
-            ErrorCode::ResourceLimit,
-            format!("user equation library `{}` exceeds maximum size ({MAX_USER_EQUATION_LIBRARY_BYTES} bytes)", path.display()),
-        ));
-    }
-    let reserve = usize::try_from(meta.len()).unwrap_or(0).min(MAX_USER_EQUATION_LIBRARY_BYTES);
-    let mut bytes = Vec::with_capacity(reserve);
-    file.take(max_u64.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|err| EngineError::with_code(ErrorCode::IoError, format!("failed reading user equation library `{}`: {err}", path.display())))?;
-    if bytes.len() > MAX_USER_EQUATION_LIBRARY_BYTES {
-        return Err(EngineError::with_code(
-            ErrorCode::ResourceLimit,
-            format!("user equation library `{}` exceeds maximum size ({MAX_USER_EQUATION_LIBRARY_BYTES} bytes)", path.display()),
-        ));
-    }
-    Ok(Some(bytes))
-}
-
-#[cfg(not(unix))]
-fn read_store_bytes_no_symlink(path: &Path) -> Result<Option<Vec<u8>>, EngineError> {
-    reject_symlink_store_file(path)?;
-    Ok(read_regular_file_bytes_if_exists(path, MAX_USER_EQUATION_LIBRARY_BYTES)?)
 }
 
 /// Normalize a user equation ID into canonical lowercase snake_case.
@@ -1339,39 +1221,7 @@ Ratio = \\
 
     #[cfg(unix)]
     #[test]
-    fn unix_store_open_flags_pin_platform_nonblock_and_nofollow_constants() {
-        assert_eq!(unix_store_open_flags(), unix_store_open_flags_for(std::env::consts::OS, std::env::consts::ARCH));
-
-        for bsd_os in ["macos", "ios", "freebsd", "openbsd", "netbsd", "dragonfly"] {
-            assert_eq!(unix_store_open_flags_for(bsd_os, "aarch64"), 0x0004 | 0x0100, "os={bsd_os}");
-            assert_eq!(unix_store_open_flags_for(bsd_os, "x86_64"), 0x0004 | 0x0100, "os={bsd_os}");
-        }
-
-        for linux_os in ["linux", "android"] {
-            for arch in ["x86", "x86_64", "riscv32", "riscv64", "s390x", "loongarch64"] {
-                assert_eq!(unix_store_open_flags_for(linux_os, arch), 0x0800 | 0x0002_0000, "os={linux_os} arch={arch}");
-            }
-            for arch in ["arm", "aarch64", "powerpc", "powerpc64"] {
-                let flags = unix_store_open_flags_for(linux_os, arch);
-                assert_eq!(flags, 0x0800 | 0x8000, "os={linux_os} arch={arch} must use O_NOFOLLOW=0100000 (0x8000)");
-                assert_eq!(
-                    flags & 0x0001_0000,
-                    0,
-                    "os={linux_os} arch={arch} must not set bit 0x0001_0000 (O_DIRECT/O_LARGEFILE) instead of O_NOFOLLOW"
-                );
-            }
-            for arch in ["mips", "mips64"] {
-                assert_eq!(unix_store_open_flags_for(linux_os, arch), 0x0080 | 0x0002_0000, "os={linux_os} arch={arch}");
-            }
-            for arch in ["sparc", "sparc64"] {
-                assert_eq!(unix_store_open_flags_for(linux_os, arch), 0x4000 | 0x0002_0000, "os={linux_os} arch={arch}");
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn read_store_bytes_no_symlink_enforces_o_nofollow_directly() {
+    fn read_store_bytes_no_symlink_delegates_to_platform_o_nofollow() {
         use std::os::unix::fs::symlink;
 
         let root = std::env::temp_dir().join(format!("curvebook-eqlib-nofollow-{}", std::process::id()));
@@ -1382,9 +1232,11 @@ Ratio = \\
         let link = root.join("link.json");
         symlink(&target, &link).expect("create symlink");
 
-        let direct_bytes = read_store_bytes_no_symlink(&target).expect("regular file read succeeds");
+        let direct_bytes =
+            read_regular_file_bytes_no_symlink_if_exists(&target, MAX_USER_EQUATION_LIBRARY_BYTES).expect("regular file read succeeds");
         assert!(direct_bytes.is_some());
-        let err = read_store_bytes_no_symlink(&link).expect_err("O_NOFOLLOW must reject symlink directly");
+        let err: EngineError =
+            read_regular_file_bytes_no_symlink_if_exists(&link, MAX_USER_EQUATION_LIBRARY_BYTES).expect_err("O_NOFOLLOW must reject symlink").into();
         assert_eq!(err.code, ErrorCode::PathEscape);
 
         let _ = std::fs::remove_dir_all(&root);

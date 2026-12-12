@@ -1,7 +1,7 @@
 //! Native `.curvebook` and `.cbtemplate` ZIP archive serialization, deserialization,
 //! schema migration, dimension/float validation, and circular dependency guards.
 
-mod io;
+pub(crate) mod io;
 mod migration;
 mod streaming;
 mod unpacked;

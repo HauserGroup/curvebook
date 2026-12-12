@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::create_delete::{document_used_cells, next_unique_id_with_reserved, next_unique_sheet_id_hyphen, projected_cloned_sheet_cells};
+use super::create_delete::{next_unique_id_with_reserved, next_unique_sheet_id_hyphen, projected_cloned_sheet_cells};
 use crate::cmd::Ctx;
 use crate::cmd::helpers::{
     bad_input, link_data_sheet_to_info, parse_sheet_id, remap_analysis_hooks, remap_graph_spec_references, remap_layout_spec_references,
@@ -65,7 +65,7 @@ pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetPara
 
     match section {
         SheetSection::Data => {
-            let existing_cells = document_used_cells(&ctx.session.doc);
+            let existing_cells = ctx.session.doc.total_allocated_cells()?;
             let src = ctx
                 .session
                 .doc
@@ -353,7 +353,7 @@ fn clone_family_into_doc(
 ) -> Result<CommandOutcome, EngineError> {
     let raw_id = parse_sheet_id(req.raw_sheet_id)?;
     let root_data_id = resolve_family_root_data_id(doc, &raw_id)?;
-    let existing_cells = document_used_cells(doc);
+    let existing_cells = doc.total_allocated_cells()?;
     let src_ds = {
         let src_ref = doc
             .data_sheet(&root_data_id)

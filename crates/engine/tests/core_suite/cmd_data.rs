@@ -475,7 +475,7 @@ fn table_csv_prism_pzfx_imports_and_export() {
     );
     assert_eq!(cell_num(&session, "csv-1", 1, 0, 0), Some(25.4));
 
-    let export = ok_cmd(&mut session, "table.exportCsv", json!({ "sheet_id": "csv-1", "path": csv_path.to_str() }));
+    let export = ok_cmd(&mut session, "table.exportCsv", json!({ "sheet_id": "csv-1", "path": csv_path.to_str(), "return_bytes": true }));
     assert!(!export.mutated);
     assert!(export.payload["csv"].as_str().expect("csv string").contains("25.4"));
 

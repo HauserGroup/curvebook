@@ -582,6 +582,9 @@ pub(super) fn validate_descriptive_spec_semantics(spec: &AnalysisSpec) -> Result
             }
         }
         AnalysisKind::PValueStack(ps) => {
+            if !ps.threshold.is_finite() || ps.threshold <= 0.0 || ps.threshold >= 1.0 {
+                return Err(bad_input("`threshold` (`alpha` / `Q`) must be a finite number strictly in (0, 1)"));
+            }
             if let Some(col) = ps.column
                 && !spec.selected_data_sets.is_empty()
                 && spec.selected_data_sets.as_slice() != [col]
@@ -590,6 +593,29 @@ pub(super) fn validate_descriptive_spec_semantics(spec: &AnalysisSpec) -> Result
                     "`PValueStack` `column` ({col}) conflicts with `selected_data_sets` ({:?}); specify only one or match the single selected column",
                     spec.selected_data_sets
                 )));
+            }
+        }
+        AnalysisKind::PowerAnalysis(pa) => {
+            if let Some(ref info_id) = pa.info_sheet_id {
+                let _ = SheetId::try_new(info_id.as_str())?;
+            }
+            if let Some(d) = pa.assumed_true_effect
+                && !d.is_finite()
+            {
+                return Err(bad_input("`assumed_true_effect` must be a finite number"));
+            }
+            if let Some([lo, hi]) = pa.assumed_true_effect_range {
+                if !lo.is_finite() || !hi.is_finite() {
+                    return Err(bad_input("`assumed_true_effect_range` bounds must be finite numbers"));
+                }
+                if lo > hi {
+                    return Err(bad_input("`assumed_true_effect_range` must satisfy min <= max"));
+                }
+            }
+            if let Some(ref src) = pa.assumed_effect_source
+                && src.len() > 512
+            {
+                return Err(bad_input("`assumed_effect_source` must be at most 512 bytes"));
             }
         }
         _ => {}
@@ -681,15 +707,9 @@ pub(super) fn apply_descriptive_overrides(kind: &mut AnalysisKind, norm: &Value)
             if let Some(tp) = opt_f64_checked(norm, "trim_proportion")? {
                 spec.trim_proportion = tp;
             }
-            if let Some(boot) = spec.bootstrap_ci {
-                validate_bootstrap_ci_spec(boot)?;
-            }
         }
         AnalysisKind::PValueStack(spec) => {
             apply_enum_field(norm, "method", &mut spec.method, "P-value stack `method`")?;
-            if !spec.threshold.is_finite() || spec.threshold <= 0.0 || spec.threshold >= 1.0 {
-                return Err(bad_input("`threshold` (`alpha` / `Q`) must be a finite number strictly in (0, 1)"));
-            }
         }
         AnalysisKind::RowStatistics(spec) => {
             apply_enum_field(norm, "summary", &mut spec.summary, "RowStatistics `summary`")?;
@@ -707,27 +727,6 @@ pub(super) fn apply_descriptive_overrides(kind: &mut AnalysisKind, norm: &Value)
             }
             if let Some(eff) = opt_f64_checked(norm, "effect_size")? {
                 spec.effect = PowerEffectSpec::Standardized(eff);
-            }
-            if let Some(ref info_id) = spec.info_sheet_id {
-                let _ = SheetId::try_new(info_id.as_str())?;
-            }
-            if let Some(d) = spec.assumed_true_effect
-                && !d.is_finite()
-            {
-                return Err(bad_input("`assumed_true_effect` must be a finite number"));
-            }
-            if let Some([lo, hi]) = spec.assumed_true_effect_range {
-                if !lo.is_finite() || !hi.is_finite() {
-                    return Err(bad_input("`assumed_true_effect_range` bounds must be finite numbers"));
-                }
-                if lo > hi {
-                    return Err(bad_input("`assumed_true_effect_range` must satisfy min <= max"));
-                }
-            }
-            if let Some(ref src) = spec.assumed_effect_source
-                && src.len() > 512
-            {
-                return Err(bad_input("`assumed_effect_source` must be at most 512 bytes"));
             }
         }
         AnalysisKind::FrequencyDistribution(spec) => {

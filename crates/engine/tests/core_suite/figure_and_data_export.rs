@@ -2103,4 +2103,37 @@ mod export_parity_regression {
             .expect_err("mutated glyph CID must fail");
         assert!(cid_err.contains("glyph CID differs"), "expected glyph CID error, got: {cid_err}");
     }
+
+    #[test]
+    fn table_export_csv_enforces_mcp_inline_budget_and_return_bytes() {
+        use curvebook_doc::ErrorCode;
+        use curvebook_engine::{Caller, Session};
+        use serde_json::json;
+        use std::sync::atomic::AtomicBool;
+
+        let big_cell = "A".repeat(10_000);
+        let mut csv = String::from("T\n");
+        for _ in 0..700 {
+            csv.push_str(&big_cell);
+            csv.push('\n');
+        }
+        let mut session = Session::new();
+        session
+            .execute("table.importCsv", json!({ "sheet_id": "big", "csv": csv, "archetype": "column", "has_header": true }))
+            .expect("import big csv");
+        let cancelled = AtomicBool::new(false);
+
+        let mcp_err = session
+            .execute_with_caller("table.exportCsv", json!({ "sheet_id": "big" }), Caller::Mcp, &cancelled)
+            .expect_err("MCP inline CSV above the inline budget must fail");
+        assert_eq!(mcp_err.code, ErrorCode::ResourceLimit);
+
+        let out_csv = std::env::temp_dir().join(format!("cb-export-csv-{}.csv", std::process::id()));
+        let file_out = session
+            .execute_with_caller("table.exportCsv", json!({ "sheet_id": "big", "path": out_csv.to_string_lossy() }), Caller::Mcp, &cancelled)
+            .expect("file-only CSV export must default return_bytes to false");
+        assert!(file_out.payload.get("csv").is_none());
+        assert!(out_csv.exists());
+        let _ = std::fs::remove_file(&out_csv);
+    }
 }

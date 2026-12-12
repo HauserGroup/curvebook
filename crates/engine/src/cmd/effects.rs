@@ -25,6 +25,12 @@ impl Effects {
     pub const IDEMPOTENT: Self = Self(1 << 6);
     /// Supports `preview_only: true` for side-effect-free impact inspection without mutating the document.
     pub const SUPPORTS_PREVIEW_ONLY: Self = Self(1 << 7);
+    /// May create, delete, replace, or restore named project checkpoints (`CB-831`).
+    pub const MODIFIES_CHECKPOINTS: Self = Self(1 << 8);
+    /// May add, replace, or clear embedded project image assets (`CB-831`).
+    pub const MODIFIES_IMAGE_ASSETS: Self = Self(1 << 9);
+    /// Requires a full WAL snapshot checkpoint rather than command-record replay across crash recovery (`CB-831`).
+    pub const REQUIRES_WAL_CHECKPOINT: Self = Self(1 << 10);
 
     const KNOWN_MASK: u16 = Self::MUTATES_DOCUMENT.0
         | Self::READS_FILESYSTEM.0
@@ -33,7 +39,10 @@ impl Effects {
         | Self::CHANGES_UI_STATE.0
         | Self::MAY_DISCARD_DATA.0
         | Self::IDEMPOTENT.0
-        | Self::SUPPORTS_PREVIEW_ONLY.0;
+        | Self::SUPPORTS_PREVIEW_ONLY.0
+        | Self::MODIFIES_CHECKPOINTS.0
+        | Self::MODIFIES_IMAGE_ASSETS.0
+        | Self::REQUIRES_WAL_CHECKPOINT.0;
 
     /// Construct [`Effects`] from a raw bit representation.
     #[must_use]
@@ -96,6 +105,9 @@ impl Effects {
             (Self::MAY_DISCARD_DATA, "MAY_DISCARD_DATA"),
             (Self::IDEMPOTENT, "IDEMPOTENT"),
             (Self::SUPPORTS_PREVIEW_ONLY, "SUPPORTS_PREVIEW_ONLY"),
+            (Self::MODIFIES_CHECKPOINTS, "MODIFIES_CHECKPOINTS"),
+            (Self::MODIFIES_IMAGE_ASSETS, "MODIFIES_IMAGE_ASSETS"),
+            (Self::REQUIRES_WAL_CHECKPOINT, "REQUIRES_WAL_CHECKPOINT"),
         ];
         for (flag, name) in table {
             if self.contains(flag) {

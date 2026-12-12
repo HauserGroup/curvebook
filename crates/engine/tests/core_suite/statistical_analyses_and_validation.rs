@@ -1692,3 +1692,85 @@ fn cb073_cb146_cb147_contingency_nnt_pvalue_stack_and_row_tests() {
     );
     assert_bad_input(&mut session, "analysis.updateParams", json!({ "sheet_id": "r-mrt-ok", "params": { "lognormal_mode": "ratio_paired" } }));
 }
+
+#[test]
+fn raw_analysis_spec_enforces_all_semantic_validation_rules() {
+    let xy = xy_sheet("d-xy", "XY", "X", &[1.0, 2.0, 3.0, 4.0], &[("Y", &[2.0, 4.0, 6.0, 8.0])]);
+    let p_col = col_sheet("d-p", "P", &[("P1", &[0.01, 0.05, 0.2])]);
+    let mut session = session_with("CB-852 Raw Spec Validation", vec![xy, p_col]);
+
+    let cases: [(&str, serde_json::Value); 7] = [
+        (
+            "stats.run",
+            json!({
+                "spec": {
+                    "id": "r-pv-bad",
+                    "source_sheet_id": "d-p",
+                    "kind": { "PValueStack": { "threshold": 2.0 } }
+                }
+            }),
+        ),
+        (
+            "stats.run",
+            json!({
+                "spec": {
+                    "id": "r-pow-bad-info",
+                    "source_sheet_id": "d-p",
+                    "kind": { "PowerAnalysis": { "info_sheet_id": "bad id with spaces" } }
+                }
+            }),
+        ),
+        (
+            "stats.run",
+            json!({
+                "spec": {
+                    "id": "r-pow-bad-range",
+                    "source_sheet_id": "d-p",
+                    "kind": { "PowerAnalysis": { "assumed_true_effect_range": [2.0, 1.0] } }
+                }
+            }),
+        ),
+        (
+            "transform.run",
+            json!({
+                "spec": {
+                    "id": "r-prune-bad",
+                    "source_sheet_id": "d-xy",
+                    "kind": { "Transform": { "PruneRows": { "every_k_rows": 0 } } }
+                }
+            }),
+        ),
+        (
+            "transform.run",
+            json!({
+                "spec": {
+                    "id": "r-sample-bad",
+                    "source_sheet_id": "d-xy",
+                    "kind": { "Transform": { "RandomSample": { "sample_size": 0 } } }
+                }
+            }),
+        ),
+        (
+            "transform.run",
+            json!({
+                "spec": {
+                    "id": "r-sim-bad",
+                    "source_sheet_id": "d-xy",
+                    "kind": { "Transform": { "Simulate": { "equation_id": "line", "row_count": 0, "replicates": 1 } } }
+                }
+            }),
+        ),
+        (
+            "fit.run",
+            json!({
+                "spec": {
+                    "id": "r-nl-bad",
+                    "source_sheet_id": "d-xy",
+                    "kind": { "NonlinearRegression": { "equation_id": "one_phase_decay", "max_iters": 0 } }
+                }
+            }),
+        ),
+    ];
+
+    assert_bad_inputs(&mut session, &cases);
+}

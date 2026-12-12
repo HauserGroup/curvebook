@@ -3155,3 +3155,38 @@ fn graph_dismiss_restore_advisories_and_direct_label_offset_are_undoable() {
     assert!(session.execute("graph.setDirectLabelOffset", json!({ "sheet_id": "g-xy", "series_index": 99, "offset_pt": [1.0, 2.0] })).is_err());
     assert!(session.execute("graph.dismissAdvisory", json!({ "sheet_id": "g-xy", "code": "   " })).is_err());
 }
+
+#[test]
+fn graph_link_axes_rejects_manual_limits_on_broken_axis_and_format_selected_points_rejects_unknown_mode() {
+    let mut session = Session::new();
+    ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "d1", "title": "XY1", "kind": "xy", "cols": 1, "rows": 4 }));
+    ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "d2", "title": "XY2", "kind": "xy", "cols": 1, "rows": 4 }));
+    ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "d1", "title": "G1" }));
+    ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g2", "data_sheet_id": "d2", "title": "G2" }));
+
+    // CB-853: Broken Y-axis on both graphs + manual_limits must fail with BadInput at /manual_limits.
+    let broken_y = json!({
+        "segments": [
+            { "scale": "linear", "max": 5.0, "length_share": 0.5 },
+            { "scale": "linear", "min": 20.0, "length_share": 0.5 }
+        ]
+    });
+    ok_cmd(&mut session, "graph.setAxes", json!({ "sheet_id": "g1", "y_axis": broken_y }));
+    ok_cmd(&mut session, "graph.setAxes", json!({ "sheet_id": "g2", "y_axis": broken_y }));
+
+    let link_err = session
+        .execute("graph.linkAxes", json!({ "axis": "y", "sheet_ids": ["g1", "g2"], "manual_limits": [0.0, 30.0] }))
+        .expect_err("manual_limits on broken axis must be rejected");
+    assert_eq!(link_err.code, ErrorCode::BadInput);
+    assert_eq!(link_err.details.as_ref().and_then(|d| d.get("pointer")).and_then(|v| v.as_str()), Some("/manual_limits"));
+
+    // CB-854: Unknown mode in graph.formatSelectedPoints must fail with BadInput at /mode.
+    let mode_err = session
+        .execute(
+            "graph.formatSelectedPoints",
+            json!({ "sheet_id": "g1", "mode": "delete", "points": [{ "series_index": 0, "point_index": 0 }], "color": "#FF0000" }),
+        )
+        .expect_err("unknown mode must be rejected");
+    assert_eq!(mode_err.code, ErrorCode::BadInput);
+    assert_eq!(mode_err.details.as_ref().and_then(|d| d.get("pointer")).and_then(|v| v.as_str()), Some("/mode"));
+}

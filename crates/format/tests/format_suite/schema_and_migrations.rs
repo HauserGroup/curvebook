@@ -1943,3 +1943,69 @@ fn schema_v11_to_v12_multi_family_and_layout_scene_equivalence() -> TestResult {
     assert_scene_near("reopened layout", &pre_layout, &reopen_layout);
     Ok(())
 }
+
+#[test]
+fn virtual_workspace_enforces_bounded_json_windows_paths_and_newer_schema_overwrite_guard() -> TestResult {
+    use curvebook_format::VirtualWorkspaceFolder;
+
+    // CB-795: Windows drive prefix rejected with typed FormatError::UnsafePath.
+    assert!(matches!(VirtualWorkspaceFolder::normalize_rel_path("C:secret.json"), Err(FormatError::UnsafePath { .. })));
+    assert!(matches!(VirtualWorkspaceFolder::normalize_rel_path("../escape.json"), Err(FormatError::UnsafePath { .. })));
+
+    // CB-795: Save over a newer-schema virtual snapshot fails closed with UnsupportedSchemaVersion.
+    let doc = sample_column_project("Current Doc");
+    let mut future_folder = VirtualWorkspaceFolder::new("future.curvebook.d");
+    let future_ver = CURRENT_SCHEMA_VERSION + 2;
+    future_folder.write_text("manifest.json", &format!(r#"{{"format":"curvebook-archive","schema_version":{future_ver}}}"#))?;
+    assert!(matches!(
+        future_folder.save_unpacked_snapshot(&doc),
+        Err(FormatError::UnsupportedSchemaVersion { version, .. }) if version == future_ver
+    ));
+
+    // CB-795: Deeply nested / oversized JSON in virtual snapshot hits bounded JSON parser rather than unbounded DOM.
+    let mut folder = VirtualWorkspaceFolder::new("deep.curvebook.d");
+    folder.save_unpacked_snapshot(&doc)?;
+    let depth = 5000;
+    let mut deep_json = String::with_capacity(depth * 2 + 16);
+    for _ in 0..depth {
+        deep_json.push('[');
+    }
+    for _ in 0..depth {
+        deep_json.push(']');
+    }
+    let deep_bytes = deep_json.into_bytes();
+    let deep_crc = crc32fast::hash(&deep_bytes);
+    folder.write_file("document.json", deep_bytes)?;
+    let mut manifest: serde_json::Value = serde_json::from_slice(folder.read_file("manifest.json").ok_or("missing manifest")?)?;
+    manifest["document_crc32"] = json!(deep_crc);
+    folder.write_file("manifest.json", serde_json::to_vec(&manifest)?)?;
+    assert!(folder.open_unpacked_snapshot().is_err(), "deep JSON must be rejected by bounded JSON parser");
+
+    Ok(())
+}
+
+#[test]
+fn overwrite_guard_fails_closed_on_encrypted_zip_and_typed_zip64_and_lease_contention() -> TestResult {
+    use curvebook_format::recovery::is_lease_contention_error;
+
+    // CB-796: Encrypted ZIP (general purpose bit 0 = 0x0001 -> FormatError::UnsupportedFormat) fails closed.
+    let mut enc_entry = RawZipEntry::stored(b"manifest.json", br#"{"format":"curvebook-archive","schema_version":99}"#);
+    enc_entry.flags = 0x0001;
+    let enc_zip = build_raw_zip(&[enc_entry], b"");
+    assert!(
+        matches!(curvebook_format::ensure_existing_archive_not_newer_bytes(&enc_zip), Err(FormatError::UnsupportedFormat { .. })),
+        "encrypted ZIP must fail closed with UnsupportedFormat"
+    );
+
+    // CB-796: ZIP64 sentinel archive fails closed with typed FormatError::UnsupportedZip64.
+    let zip64_bytes = synthesize_zip64_sentinel_bytes();
+    assert!(
+        matches!(curvebook_format::ensure_existing_archive_not_newer_bytes(&zip64_bytes), Err(FormatError::UnsupportedZip64 { .. })),
+        "ZIP64 sentinel archive must fail closed with UnsupportedZip64"
+    );
+
+    // CB-796: is_lease_contention_error matches typed FormatError::LeaseContention, not arbitrary Io prose.
+    assert!(is_lease_contention_error(&FormatError::LeaseContention { reason: String::from("held") }));
+    assert!(!is_lease_contention_error(&FormatError::Io(String::from("is actively held by another writer"))));
+    Ok(())
+}

@@ -618,4 +618,41 @@ mod cell_and_payload_budgets {
         assert_eq!(session.document().total_cell_text_bytes()?, expected);
         Ok(())
     }
+
+    #[test]
+    fn sheet_creation_and_duplication_count_result_sheet_analyzable_data_cells() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::{
+            AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, ErrorCode, MAX_PROJECT_CELLS, ProjectDocument,
+            ResultSheet, ResultStatus, TableArchetype,
+        };
+
+        let mut doc = ProjectDocument::new("Budget With Analyzable Data").unwrap();
+        let base_ds =
+            DataSheet::new("d-src", "Source", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap()))?;
+        doc.add_data_sheet(base_ds)?;
+
+        // Split the budget across two result sheets (each below MAX_SHEET_CELLS) so only
+        // `ResultSheet::analyzable_data` holds nearly all of MAX_PROJECT_CELLS.
+        let big_cols = 500;
+        let big_rows = (MAX_PROJECT_CELLS - 4) / (2 * big_cols);
+        for (rid, did) in [("r1", "rs-data-1"), ("r2", "rs-data-2")] {
+            let analyzable = DataSheet::new(
+                did,
+                "Analyzable",
+                TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, big_cols, big_rows).unwrap()),
+            )?;
+            let mut rs = ResultSheet::new(AnalysisSpec::new(rid, "d-src", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))?)?;
+            rs.status = ResultStatus::UpToDate;
+            rs.analyzable_data = Some(analyzable);
+            doc.add_result_sheet(rs)?;
+        }
+
+        let remaining = MAX_PROJECT_CELLS.saturating_sub(doc.total_allocated_cells()?);
+        let mut session = Session::from_document(doc);
+        let err = session
+            .execute("sheet.createData", json!({ "kind": "column", "cols": 1, "rows": remaining + 1 }))
+            .expect_err("sheet.createData must count ResultSheet::analyzable_data against MAX_PROJECT_CELLS");
+        assert_eq!(err.code, ErrorCode::ResourceLimit);
+        Ok(())
+    }
 }
