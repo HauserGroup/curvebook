@@ -670,19 +670,26 @@ where
     let mut lo = (0.99 * lo_base).max(0.0);
     let mut hi = 1.02 * hi_base + 0.1;
 
+    let mut lo_ok = false;
     for _ in 0..MAX_BRACKET_STEPS {
-        if eval_sf(lo)? >= alpha || lo == 0.0 {
+        if eval_sf(lo)? >= alpha {
+            lo_ok = true;
+            break;
+        }
+        if lo == 0.0 {
             break;
         }
         lo *= 0.5;
     }
+    let mut hi_ok = false;
     for _ in 0..MAX_BRACKET_STEPS {
         if eval_sf(hi)? <= alpha {
+            hi_ok = true;
             break;
         }
         hi *= 1.5;
     }
-    if eval_sf(lo)? < alpha || eval_sf(hi)? > alpha {
+    if !(lo_ok || eval_sf(lo)? >= alpha) || !(hi_ok || eval_sf(hi)? <= alpha) {
         return Err(MathError::NotConverged { algorithm: "max_studentized_range_isf", iterations: MAX_BRACKET_STEPS });
     }
 

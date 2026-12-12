@@ -4,6 +4,7 @@
 //! non-regular files (directories, FIFOs, sockets, device nodes) via non-blocking metadata checks
 //! before reading, and guards stored `ExternalDelimitedFile` links during recalculation.
 
+use std::cell::OnceCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -430,7 +431,7 @@ impl ExternalPathPolicy {
         validate_raw_path(raw_path, "output path")?;
         match self {
             Self::RejectExternal => Err(reject_external_err(raw_path)),
-            Self::Workdir(guard) => ensure_existing_archive_not_newer_confined(guard, raw_path),
+            Self::Workdir(guard) => ensure_existing_archive_not_newer_confined(guard, raw_path, &OnceCell::new()),
             Self::Unconstrained => ensure_existing_archive_not_newer(Path::new(raw_path)).map_err(EngineError::from),
         }
     }
@@ -478,9 +479,9 @@ impl ExternalPathPolicy {
             Self::Workdir(guard) => {
                 let rel = guard.relative_path(raw_path)?;
                 let display_resolved = guard.canonical_root().join(&rel);
-                guard_non_project_write_target_confined(guard, raw_path, &display_resolved, kind, active_project_path)
+                guard_non_project_write_target_confined(guard, raw_path, &display_resolved, kind, active_project_path, &OnceCell::new())
             }
-            Self::Unconstrained => guard_non_project_write_target(Path::new(raw_path), raw_path, kind, active_project_path),
+            Self::Unconstrained => guard_non_project_write_target(Path::new(raw_path), raw_path, kind, active_project_path, &OnceCell::new()),
         }
     }
 
@@ -540,11 +541,12 @@ impl ExternalPathPolicy {
             Self::Workdir(workdir_guard) => {
                 let rel = workdir_guard.relative_path(raw_path)?;
                 let display_resolved = workdir_guard.canonical_root().join(&rel);
+                let existing = ExistingArchiveBytes::new();
                 if matches!(kind, WriteTargetKind::ProjectArchive | WriteTargetKind::TemplateArchive | WriteTargetKind::Export(_)) {
-                    guard_non_project_write_target_confined(workdir_guard, raw_path, &display_resolved, kind, guard.active_project_path)?;
+                    guard_non_project_write_target_confined(workdir_guard, raw_path, &display_resolved, kind, guard.active_project_path, &existing)?;
                 }
                 if matches!(kind, WriteTargetKind::ProjectArchive | WriteTargetKind::TemplateArchive) {
-                    ensure_existing_archive_not_newer_confined(workdir_guard, raw_path)?;
+                    ensure_existing_archive_not_newer_confined(workdir_guard, raw_path, &existing)?;
                 }
                 let expected_fingerprint = if kind == WriteTargetKind::ProjectArchive
                     && !guard.allow_overwrite_conflict
@@ -559,11 +561,12 @@ impl ExternalPathPolicy {
             }
             Self::Unconstrained => {
                 let resolved = PathBuf::from(raw_path);
+                let existing = ExistingArchiveBytes::new();
                 if matches!(kind, WriteTargetKind::ProjectArchive | WriteTargetKind::TemplateArchive | WriteTargetKind::Export(_)) {
-                    guard_non_project_write_target(&resolved, raw_path, kind, guard.active_project_path)?;
+                    guard_non_project_write_target(&resolved, raw_path, kind, guard.active_project_path, &existing)?;
                 }
                 if matches!(kind, WriteTargetKind::ProjectArchive | WriteTargetKind::TemplateArchive) {
-                    ensure_existing_archive_not_newer(&resolved)?;
+                    ensure_existing_archive_not_newer_unconstrained(&resolved, &existing)?;
                 }
                 let expected_fingerprint = if kind == WriteTargetKind::ProjectArchive
                     && !guard.allow_overwrite_conflict
@@ -968,14 +971,25 @@ fn cross_format_overwrite_err(display_path: &str, message: String, kind: WriteTa
         .with_details(details)
 }
 
-fn ensure_existing_archive_not_newer_confined(guard: &WorkdirGuard, raw_path: &str) -> Result<(), EngineError> {
-    let bytes = match guard.read_regular_file_bytes_if_exists(raw_path, MAX_ARCHIVE_FILE_BYTES) {
+/// Existing archive target bytes (or the read error), loaded at most once per guarded save.
+type ExistingArchiveBytes = OnceCell<Result<Option<Vec<u8>>, PlatformError>>;
+
+fn ensure_existing_archive_not_newer_confined(guard: &WorkdirGuard, raw_path: &str, cell: &ExistingArchiveBytes) -> Result<(), EngineError> {
+    let bytes = match cell.get_or_init(|| guard.read_regular_file_bytes_if_exists(raw_path, MAX_ARCHIVE_FILE_BYTES)) {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return Ok(()),
-        Err(err @ PlatformError::PathEscape { .. }) => return Err(EngineError::from(err)),
-        Err(err) => return Err(map_write_platform_err(err, raw_path)),
+        Err(err @ PlatformError::PathEscape { .. }) => return Err(EngineError::from(err.clone())),
+        Err(err) => return Err(map_write_platform_err(err.clone(), raw_path)),
     };
-    ensure_existing_archive_not_newer_bytes(&bytes).map_err(EngineError::from)
+    ensure_existing_archive_not_newer_bytes(bytes).map_err(EngineError::from)
+}
+
+fn ensure_existing_archive_not_newer_unconstrained(path: &Path, cell: &ExistingArchiveBytes) -> Result<(), FormatError> {
+    match cell.get_or_init(|| curvebook_platform::fs::read_regular_file_bytes_if_exists(path, MAX_ARCHIVE_FILE_BYTES)) {
+        Ok(Some(bytes)) => ensure_existing_archive_not_newer_bytes(bytes),
+        Ok(None) => Ok(()),
+        Err(err) => Err(FormatError::from(err.clone())),
+    }
 }
 
 fn guard_non_project_write_target_confined(
@@ -984,6 +998,7 @@ fn guard_non_project_write_target_confined(
     display_resolved: &Path,
     kind: WriteTargetKind,
     active_project_path: Option<&Path>,
+    existing: &ExistingArchiveBytes,
 ) -> Result<(), EngineError> {
     let label = kind.label();
     if matches!(kind, WriteTargetKind::TemplateArchive | WriteTargetKind::Export(_)) {
@@ -1026,7 +1041,7 @@ fn guard_non_project_write_target_confined(
             active_project_path,
         ));
     }
-    if let Some(existing_kind) = inspect_existing_native_archive_kind_confined(guard, raw_path)? {
+    if let Some(existing_kind) = inspect_existing_native_archive_kind_confined(guard, raw_path, existing)? {
         let forbidden = match kind {
             WriteTargetKind::ProjectArchive => existing_kind == ArchiveKind::Template,
             WriteTargetKind::TemplateArchive => existing_kind == ArchiveKind::Project,
@@ -1045,19 +1060,23 @@ fn guard_non_project_write_target_confined(
     Ok(())
 }
 
-fn inspect_existing_native_archive_kind_confined(guard: &WorkdirGuard, raw_path: &str) -> Result<Option<ArchiveKind>, EngineError> {
-    let bytes = match guard.read_regular_file_bytes_if_exists(raw_path, MAX_ARCHIVE_FILE_BYTES) {
+fn inspect_existing_native_archive_kind_confined(
+    guard: &WorkdirGuard,
+    raw_path: &str,
+    cell: &ExistingArchiveBytes,
+) -> Result<Option<ArchiveKind>, EngineError> {
+    let bytes = match cell.get_or_init(|| guard.read_regular_file_bytes_if_exists(raw_path, MAX_ARCHIVE_FILE_BYTES)) {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return Ok(None),
-        Err(err @ PlatformError::PathEscape { .. }) => return Err(EngineError::from(err)),
+        Err(err @ PlatformError::PathEscape { .. }) => return Err(EngineError::from(err.clone())),
         Err(_) => return Ok(None),
     };
-    match ensure_existing_archive_not_newer_bytes(&bytes) {
+    match ensure_existing_archive_not_newer_bytes(bytes) {
         Ok(()) => {}
         Err(err @ FormatError::UnsupportedSchemaVersion { .. }) => return Err(EngineError::from(err)),
         Err(_) => return Ok(None),
     }
-    let Ok(archive) = ZipArchive::from_bytes_with_limits(&bytes, native_archive_zip_limits()) else {
+    let Ok(archive) = ZipArchive::from_bytes_with_limits(bytes, native_archive_zip_limits()) else {
         return Ok(None);
     };
     let Some(manifest_bytes) = archive.get("manifest.json") else {
@@ -1071,6 +1090,7 @@ fn guard_non_project_write_target(
     display_path: &str,
     kind: WriteTargetKind,
     active_project_path: Option<&Path>,
+    existing: &ExistingArchiveBytes,
 ) -> Result<(), EngineError> {
     let label = kind.label();
     if matches!(kind, WriteTargetKind::TemplateArchive | WriteTargetKind::Export(_)) {
@@ -1108,7 +1128,7 @@ fn guard_non_project_write_target(
             active_project_path,
         ));
     }
-    if let Some(existing_kind) = inspect_existing_native_archive_kind(resolved)? {
+    if let Some(existing_kind) = inspect_existing_native_archive_kind(resolved, existing)? {
         let forbidden = match kind {
             WriteTargetKind::ProjectArchive => existing_kind == ArchiveKind::Template,
             WriteTargetKind::TemplateArchive => existing_kind == ArchiveKind::Project,
@@ -1127,16 +1147,16 @@ fn guard_non_project_write_target(
     Ok(())
 }
 
-fn inspect_existing_native_archive_kind(path: &Path) -> Result<Option<ArchiveKind>, EngineError> {
-    match ensure_existing_archive_not_newer(path) {
+fn inspect_existing_native_archive_kind(path: &Path, cell: &ExistingArchiveBytes) -> Result<Option<ArchiveKind>, EngineError> {
+    match ensure_existing_archive_not_newer_unconstrained(path, cell) {
         Ok(()) => {}
         Err(err @ FormatError::UnsupportedSchemaVersion { .. }) => return Err(EngineError::from(err)),
         Err(_) => return Ok(None),
     }
-    let Ok(Some(bytes)) = curvebook_platform::fs::read_regular_file_bytes_if_exists(path, MAX_ARCHIVE_FILE_BYTES) else {
+    let Some(Ok(Some(bytes))) = cell.get() else {
         return Ok(None);
     };
-    let Ok(archive) = ZipArchive::from_bytes_with_limits(&bytes, native_archive_zip_limits()) else {
+    let Ok(archive) = ZipArchive::from_bytes_with_limits(bytes, native_archive_zip_limits()) else {
         return Ok(None);
     };
     let Some(manifest_bytes) = archive.get("manifest.json") else {

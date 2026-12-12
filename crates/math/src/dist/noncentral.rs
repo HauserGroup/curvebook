@@ -644,6 +644,26 @@ fn nct_positive_t_large_delta_quad(t: f64, df: f64, delta: f64, upper: bool) -> 
     Ok(total.clamp_or_lo(0.0, 1.0))
 }
 
+/// Recurrence seed terms at `k0`, shared by the log-space underflow check and the lower series.
+#[derive(Clone, Copy)]
+struct NctSeed {
+    ix_even0: f64,
+    ix_odd0: f64,
+    term_even0: f64,
+    term_odd0: f64,
+}
+
+fn nct_seed(ctx: &NctSeriesCtx) -> Result<NctSeed, MathError> {
+    let a_even0 = (ctx.k0 as f64) + 0.5;
+    let a_odd0 = (ctx.k0 as f64) + 1.0;
+    Ok(NctSeed {
+        ix_even0: reg_beta_xy(ctx.y, ctx.one_minus_y, a_even0, ctx.b)?,
+        ix_odd0: reg_beta_xy(ctx.y, ctx.one_minus_y, a_odd0, ctx.b)?,
+        term_even0: (ln_beta_kernel(ctx.y, ctx.one_minus_y, a_even0, ctx.b)? - a_even0.ln()).exp(),
+        term_odd0: (ln_beta_kernel(ctx.y, ctx.one_minus_y, a_odd0, ctx.b)? - a_odd0.ln()).exp(),
+    })
+}
+
 #[derive(Clone, Copy)]
 struct NctSeriesCtx {
     k0: usize,
@@ -685,27 +705,23 @@ fn nct_positive_t_eval(t: f64, df: f64, delta: f64, upper: bool) -> Result<f64, 
         return Ok(nct_bidirectional_upper_sum(&ctx)?.clamp_or_lo(0.0, 1.0));
     }
 
-    if let Some(cdf_val) = nct_lower_pos_t_log_space_if_underflowing(delta, &ctx)? {
+    let seed = nct_seed(&ctx)?;
+    if let Some(cdf_val) = nct_lower_pos_t_log_space_if_underflowing(delta, &ctx, &seed)? {
         return Ok(if upper { (1.0 - cdf_val).clamp_or_lo(0.0, 1.0) } else { cdf_val });
     }
 
-    let series_half = nct_bidirectional_lower_sum(&ctx)?;
+    let series_half = nct_bidirectional_lower_sum(&ctx, &seed)?;
     let cdf_val = (norm_sf(delta) + 0.5 * series_half).clamp_or_lo(0.0, 1.0);
     Ok(if upper { (1.0 - cdf_val).clamp_or_lo(0.0, 1.0) } else { cdf_val })
 }
 
 /// Log-space Poisson-weighted incomplete-beta mixture for `P(T_{df, delta} <= t)` when `t > 0`,
 /// `delta > 0`, and the recurrence seed at `k0 = floor(delta^2 / 2)` is tiny or underflows `f64`.
-fn nct_lower_pos_t_log_space_if_underflowing(delta: f64, ctx: &NctSeriesCtx) -> Result<Option<f64>, MathError> {
+fn nct_lower_pos_t_log_space_if_underflowing(delta: f64, ctx: &NctSeriesCtx, seed: &NctSeed) -> Result<Option<f64>, MathError> {
     if delta <= 0.0 {
         return Ok(None);
     }
-    let a_even0 = (ctx.k0 as f64) + 0.5;
-    let a_odd0 = (ctx.k0 as f64) + 1.0;
-    let ix_even0 = reg_beta_xy(ctx.y, ctx.one_minus_y, a_even0, ctx.b)?;
-    let ix_odd0 = reg_beta_xy(ctx.y, ctx.one_minus_y, a_odd0, ctx.b)?;
-    let term_even0 = (ln_beta_kernel(ctx.y, ctx.one_minus_y, a_even0, ctx.b)? - a_even0.ln()).exp();
-    let term_odd0 = (ln_beta_kernel(ctx.y, ctx.one_minus_y, a_odd0, ctx.b)? - a_odd0.ln()).exp();
+    let NctSeed { ix_even0, ix_odd0, term_even0, term_odd0 } = *seed;
 
     let needs_log_space =
         ctx.p_k0 == 0.0 || ix_even0 < 1e-20 || ix_odd0 < 1e-20 || (ix_even0 < 0.5 && term_even0 == 0.0) || (ix_odd0 < 0.5 && term_odd0 == 0.0);
@@ -730,13 +746,8 @@ fn nct_lower_pos_t_log_space_if_underflowing(delta: f64, ctx: &NctSeriesCtx) -> 
     Ok(Some(if ln_total.is_finite() { ln_total.exp().clamp_or_lo(0.0, 1.0) } else { 0.0 }))
 }
 
-fn nct_bidirectional_lower_sum(ctx: &NctSeriesCtx) -> Result<f64, MathError> {
-    let a_even0 = (ctx.k0 as f64) + 0.5;
-    let a_odd0 = (ctx.k0 as f64) + 1.0;
-    let ix_even0 = reg_beta_xy(ctx.y, ctx.one_minus_y, a_even0, ctx.b)?;
-    let ix_odd0 = reg_beta_xy(ctx.y, ctx.one_minus_y, a_odd0, ctx.b)?;
-    let term_even0 = (ln_beta_kernel(ctx.y, ctx.one_minus_y, a_even0, ctx.b)? - a_even0.ln()).exp();
-    let term_odd0 = (ln_beta_kernel(ctx.y, ctx.one_minus_y, a_odd0, ctx.b)? - a_odd0.ln()).exp();
+fn nct_bidirectional_lower_sum(ctx: &NctSeriesCtx, seed: &NctSeed) -> Result<f64, MathError> {
+    let NctSeed { ix_even0, ix_odd0, term_even0, term_odd0 } = *seed;
 
     let mut total = ctx.p_k0 * ix_even0 + ctx.q_k0 * ix_odd0;
 

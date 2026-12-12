@@ -1,7 +1,7 @@
 //! Four-stage [`ImportLinkSpec`] data import, filtering, reshaping, placement, and
 //! circular-link detection pipeline (`docs/implementation/data-tables-and-transforms.md` §6).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use curvebook_doc::{
     BaselineOperation, Cell, CellCoord, CellValue, CiBound, DataSetColumn, DataSheet, DelimitedField, DelimitedScanError, DelimitedScanOptions,
@@ -984,9 +984,46 @@ fn apply_grid_baseline(grid: &mut [Vec<Cell>], base_col: usize, op: BaselineOper
     Ok(())
 }
 
+/// Header/label lookup tables built once per grid so each row's variable resolution is `O(1)`.
+/// Lookup order and first-match semantics mirror a linear scan: exact header text, then
+/// ASCII-case-insensitive header text, then ASCII-case-insensitive default column label.
+struct ImportColumnIndex {
+    exact: HashMap<String, usize>,
+    folded: HashMap<String, usize>,
+    labels: HashMap<String, usize>,
+}
+
+impl ImportColumnIndex {
+    fn new(header_row: &[Cell], col_labels: &[String]) -> Self {
+        let mut exact = HashMap::new();
+        let mut folded = HashMap::new();
+        for (pos, cell) in header_row.iter().enumerate() {
+            if let Some(text) = cell.active_text() {
+                let t = text.trim();
+                exact.entry(t.to_owned()).or_insert(pos);
+                folded.entry(t.to_ascii_lowercase()).or_insert(pos);
+            }
+        }
+        let mut labels = HashMap::new();
+        for (pos, lbl) in col_labels.iter().enumerate() {
+            labels.entry(lbl.to_ascii_lowercase()).or_insert(pos);
+        }
+        Self { exact, folded, labels }
+    }
+
+    fn resolve(&self, name: &str) -> Option<usize> {
+        let needle = name.trim();
+        self.exact
+            .get(needle)
+            .or_else(|| self.folded.get(&needle.to_ascii_lowercase()))
+            .or_else(|| self.labels.get(&needle.to_ascii_lowercase()))
+            .copied()
+    }
+}
+
 struct ImportRowEnv<'a> {
     row: &'a [Cell],
-    header_row: &'a [Cell],
+    index: &'a ImportColumnIndex,
     col_labels: &'a [String],
     scalars: ScalarEnv<'a>,
 }
@@ -997,14 +1034,7 @@ impl crate::formula::FormulaContext for ImportRowEnv<'_> {
     }
 
     fn resolve_column_index(&self, name: &str) -> Option<usize> {
-        let needle = name.trim();
-        if let Some(pos) = self.header_row.iter().position(|c| c.active_text().is_some_and(|t| t.trim() == needle)) {
-            return Some(pos);
-        }
-        if let Some(pos) = self.header_row.iter().position(|c| c.active_text().is_some_and(|t| t.trim().eq_ignore_ascii_case(needle))) {
-            return Some(pos);
-        }
-        self.col_labels.iter().position(|lbl| lbl.eq_ignore_ascii_case(needle))
+        self.index.resolve(name)
     }
 
     fn column_count(&self) -> usize {
@@ -1040,11 +1070,12 @@ fn apply_row_exclusion_predicate(
     }
     let col_count = grid.iter().map(Vec::len).max().unwrap_or(0).max(header_row.len());
     let col_labels: Vec<String> = (0..col_count).map(default_column_label).collect();
+    let index = ImportColumnIndex::new(header_row, &col_labels);
     for (r, row) in grid.iter_mut().enumerate() {
         #[allow(clippy::cast_precision_loss)]
         let scalars = ScalarEnv::new(vec![("$row", (r + 1) as f64), ("$index", r as f64)], info_sheet);
         let excluded = {
-            let env = ImportRowEnv { row, header_row, col_labels: &col_labels, scalars };
+            let env = ImportRowEnv { row, index: &index, col_labels: &col_labels, scalars };
             eval_scalar_expr(&expr, &env)?.as_bool() == Some(true)
         };
         if excluded {

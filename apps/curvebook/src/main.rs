@@ -46,8 +46,8 @@ use control_server::{resolve_control_token_dir_with_env, run_authenticated_contr
 #[cfg(all(test, unix))]
 use paths_and_prefs::current_unix_uid;
 use paths_and_prefs::{
-    AppPaths, MAX_FONT_FILE_BYTES, configure_window_preferences, load_validated_ttf_font, persist_all_window_preferences,
-    persist_window_preferences_best_effort, resolve_app_paths_with_env,
+    AppPaths, configure_window_preferences, load_validated_ttf_font, persist_all_window_preferences, persist_window_preferences_best_effort,
+    resolve_app_paths_with_env,
 };
 #[cfg(test)]
 use paths_and_prefs::{load_shortcut_preferences, portable_app_paths, resolve_app_paths, save_shortcut_preferences, should_persist_preferences};
@@ -269,7 +269,7 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
         curvebook::startup_log::init_startup_log(app_paths.data_dir.join("startup.log"));
     }
     let control_token_dir = if cfg.control_port.is_some() { Some(resolve_control_token_dir_with_env(&env_get)?) } else { None };
-    let _validated_font = cfg.ttf_font.as_deref().map(load_validated_ttf_font).transpose()?;
+    let validated_font = cfg.ttf_font.as_deref().map(load_validated_ttf_font).transpose()?;
 
     let launch_window = should_launch_window(cfg);
     let enable_recovery = !no_prefs && (app_paths.portable || !cfg.headless_once);
@@ -369,14 +369,8 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
     }
 
     if launch_window {
-        let extra_ttf_bytes = cfg
-            .ttf_font
-            .as_deref()
-            .map(|path| {
-                curvebook_platform::fs::read_regular_file_bytes(path, MAX_FONT_FILE_BYTES)
-                    .map_err(|err| format!("failed to read `--ttf-font` `{}`: {err}", path.display()))
-            })
-            .transpose()?;
+        // Reuse the bytes validated at startup instead of re-reading (and re-trusting) the path.
+        let extra_ttf_bytes = validated_font.map(|(bytes, _info)| bytes);
         let cleanup_paths = app_paths.clone();
         let cleanup = Box::new(move |rt: &mut DesktopHostRuntime| -> Result<(), String> {
             persist_all_window_preferences(rt, &cleanup_paths, no_prefs);

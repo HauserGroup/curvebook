@@ -394,7 +394,14 @@ pub fn oklab_even_steps(start: Rgba8, end: Rgba8, steps: usize) -> Vec<Rgba8> {
         return vec![start];
     }
     let denom = (n - 1) as f64;
-    (0..n).map(|idx| lerp_oklab(start, end, idx as f64 / denom)).collect()
+    let (a, b) = (start.to_oklab(), end.to_oklab());
+    (0..n)
+        .map(|idx| {
+            let t = sanitize_unit(idx as f64 / denom);
+            Oklab { l: a.l + (b.l - a.l) * t, a: a.a + (b.a - a.a) * t, b: a.b + (b.b - a.b) * t, alpha: a.alpha + (b.alpha - a.alpha) * t }
+                .to_rgba8()
+        })
+        .collect()
 }
 
 ///IEC 61966-2-1 sRGB to linear-light transfer function.

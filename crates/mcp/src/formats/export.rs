@@ -27,6 +27,19 @@ use crate::tools::{
     optional_u32_bounded, required_non_empty_str,
 };
 
+/// Reject a PNG preview whose raw size would overflow the inline MCP response budget (`CB-934`).
+fn preview_over_inline_budget(raw_png_bytes: usize) -> Option<ToolCallResult> {
+    if raw_png_bytes <= MAX_INLINE_EXPORT_BYTES {
+        return None;
+    }
+    let payload = StructuredErrorPayload::new(
+        ErrorCode::ResourceLimit,
+        format!("render_preview PNG ({raw_png_bytes} bytes) exceeds maximum inline budget of {MAX_INLINE_EXPORT_BYTES} bytes"),
+    )
+    .with_remediation("Lower `dpi`, `width_px`, or `height_px`, or use the `export` tool with `output_path` to write the figure to disk.");
+    Some(errors::result_from_payload(&payload))
+}
+
 /// Handle `render_preview`: compile GraphSheet/LayoutSheet and rasterize PNG preview with metadata.
 pub(crate) fn handle_render_preview(state: &mut McpServerState, args: &Map<String, Value>) -> Result<ToolCallResult, ToolCallError> {
     if let Some(cancelled) = check_not_cancelled(state, "render_preview") {
@@ -55,6 +68,9 @@ pub(crate) fn handle_render_preview(state: &mut McpServerState, args: &Map<Strin
         let Some(b64) = remote.get("data_base64").and_then(Value::as_str).map(str::to_owned) else {
             return Ok(errors::result_from_code(ErrorCode::InternalError, "live render.preview response missing data_base64"));
         };
+        if let Some(too_large) = preview_over_inline_budget(b64.trim().len().div_ceil(4) * 3) {
+            return Ok(too_large);
+        }
         if let Some(obj) = remote.as_object_mut() {
             obj.remove("data_base64");
             obj.remove("encoding");
@@ -91,6 +107,9 @@ pub(crate) fn handle_render_preview(state: &mut McpServerState, args: &Map<Strin
             Ok(art) => art,
             Err(err) => return Ok(errors::result_from_engine_error(&err)),
         };
+        if let Some(too_large) = preview_over_inline_budget(artifact.bytes.len()) {
+            return Ok(too_large);
+        }
         let raster = artifact.raster.unwrap_or(RasterMetadata { width_px: 0, height_px: 0, dpi });
 
         let metadata = json!({
