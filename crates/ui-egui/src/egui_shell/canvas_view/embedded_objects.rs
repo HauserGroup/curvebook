@@ -21,6 +21,7 @@ use super::state::{
     active_gesture_rotation, bbox_cursor_to_egui, bbox_handle_screen_pos, bbox_handles_for_screen_rect, doc_rect_to_screen,
     focused_pane_sheet_and_slot, line_bounds_doc, paint_line_or_arrow_preview, scene_tuple_to_screen,
 };
+use super::task_bar::render_graph_task_bar;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum EmbeddedAnnKind {
@@ -230,6 +231,7 @@ fn handle_graph_annotation_body_drag(
                 g.initial_bounds_pt.height,
             );
             let siblings = collect_graph_sibling_rects(gs, scene, ann_idx);
+            let user_guides = state.user_guides.get(&gs.id).map_or(&[][..], Vec::as_slice);
             let snap_out = if crate::egui_shell::trailing_studio::studio_snap_enabled(ui.ctx()) {
                 solve_snap_guides(&SnapSolveInput {
                     candidate: raw_cand,
@@ -237,6 +239,7 @@ fn handle_graph_annotation_body_drag(
                     page_margin_pt: None,
                     siblings: &siblings,
                     plot_origins: &[],
+                    user_guides,
                     snap_to_grid: ov.app.canvas_dialogs.canvas.snap_to_grid,
                     grid_pt: ov.app.canvas_dialogs.canvas.snap_grid_pt,
                     tolerance_pt: ov.app.canvas_dialogs.canvas.snap_tolerance_pt.max(2.0),
@@ -522,6 +525,8 @@ pub(super) fn render_graph_embedded_objects(
     }
 
     finalize_clipped_graph_gesture_if_released(ui, gs, scene, state, intents);
+
+    render_graph_task_bar(ui, ov, gs, state, meta, intents);
 
     if pointer_in_handle || resize_or_rot_active {
         claimed_click = true;
@@ -936,7 +941,8 @@ pub(super) fn render_selected_image_handles(
             && g.kind == ImageGestureKind::ResizeHandle(handle)
         {
             if let Some(pos) = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos())) {
-                let guides = update_bbox_resize_gesture(ui, ov, g, pos, handle, snap_page_bounds, &snap_siblings);
+                let user_guides = state.user_guides.get(sheet_id).map_or(&[][..], Vec::as_slice);
+                let guides = update_bbox_resize_gesture(ui, ov, g, pos, handle, snap_page_bounds, &snap_siblings, user_guides);
                 if is_layout {
                     state.active_snap_guides = guides;
                 } else {
@@ -1163,6 +1169,7 @@ pub(super) fn render_selected_line_handles(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn update_bbox_resize_gesture(
     ui: &egui::Ui,
     ov: &CanvasOverlayCtx<'_>,
@@ -1171,6 +1178,7 @@ fn update_bbox_resize_gesture(
     handle: BboxHandle,
     page_bounds: Option<RectPt>,
     siblings: &[RectPt],
+    user_guides: &[curvebook_tools::guides::UserGuide],
 ) -> Vec<SnapGuide> {
     let sc = ov.screen_to_scene(pos);
     let init_rect: RectPt = g.initial_bounds_pt.into();
@@ -1194,6 +1202,7 @@ fn update_bbox_resize_gesture(
             page_margin_pt: None,
             siblings,
             plot_origins: &[],
+            user_guides,
             snap_to_grid: ov.app.canvas_dialogs.canvas.snap_to_grid,
             grid_pt: ov.app.canvas_dialogs.canvas.snap_grid_pt,
             tolerance_pt: ov.app.canvas_dialogs.canvas.snap_tolerance_pt.max(2.0),

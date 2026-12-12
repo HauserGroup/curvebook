@@ -35,6 +35,12 @@ smart alignment guide solving, and live gesture readout formatting from VectorCr
 - crates/tools/src/bbox.rs -> crates/tools/src/bbox.rs
 - crates/tools/src/guides.rs (and crates/tools/src/guides/) -> crates/tools/src/guides.rs
 - crates/tools/src/readout.rs -> crates/tools/src/readout.rs
+- crates/ui-egui/src/canvas/bar_place.rs -> crates/ui-egui/src/egui_shell/canvas_view/task_bar.rs
+- crates/ui-egui/src/canvas/task_bar.rs -> crates/ui-egui/src/egui_shell/canvas_view/task_bar.rs
+- crates/ui-egui/src/canvas/rulers.rs -> crates/ui-egui/src/egui_shell/canvas_view/layout_hud.rs
+- crates/ui-egui/src/canvas/tests_edge_scroll.rs -> crates/tools/src/canvas.rs & crates/ui-egui/src/egui_shell/canvas_view.rs
+- crates/ui-egui/src/canvas/drops.rs -> crates/ui-egui/src/egui_shell/canvas_view.rs
+- crates/ui-egui/src/fields.rs -> crates/tools/src/unit_expr.rs & crates/ui-egui/src/egui_shell/unit_spinners.rs
 
 Upstream permission and copyright notice (MIT OR Apache-2.0):
 Copyright (c) 2026 VectorCraft contributors (upstream repository linked above).

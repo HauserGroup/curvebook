@@ -29,6 +29,14 @@ pub enum SnapSource {
     SiblingCenter,
     PlotOrigin,
     EqualGap,
+    UserGuide,
+}
+
+/// Session-only user-placed ruler guide line in document points.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct UserGuide {
+    pub orientation: SnapOrientation,
+    pub pos_pt: f64,
 }
 
 /// Visual guide line rendered while snapping objects on a graph or publication layout canvas.
@@ -54,6 +62,8 @@ pub struct SnapSolveInput<'a> {
     pub siblings: &'a [RectPt],
     /// Optional plot-frame origins to align against.
     pub plot_origins: &'a [PointPt],
+    /// Session-only user-placed ruler guides to snap against.
+    pub user_guides: &'a [UserGuide],
     /// Whether to fall back to grid snapping when no alignment or equal-gap target matches.
     pub snap_to_grid: bool,
     /// Grid spacing in points (ignored if `<= 0.5` or non-finite).
@@ -109,6 +119,7 @@ pub fn solve_snap_guides(input: &SnapSolveInput<'_>) -> SnapSolveOutput {
     collect_page_lines(input.page_bounds, input.page_margin_pt, &mut x_lines, &mut y_lines);
     collect_sibling_lines(input.siblings, cand, input.page_bounds, &mut x_lines, &mut y_lines);
     collect_plot_origin_lines(input.plot_origins, input.page_bounds, &mut x_lines, &mut y_lines);
+    collect_user_guide_lines(input.user_guides, cand, input.page_bounds, &mut x_lines, &mut y_lines);
 
     match input.resize_handle {
         Some(handle) => solve_resize_snap(input, handle, &x_lines, &y_lines),
@@ -377,6 +388,29 @@ fn collect_plot_origin_lines(plot_origins: &[PointPt], page_bounds: Option<RectP
     }
 }
 
+fn collect_user_guide_lines(
+    user_guides: &[UserGuide],
+    cand: RectPt,
+    page_bounds: Option<RectPt>,
+    x_lines: &mut Vec<SnapLine>,
+    y_lines: &mut Vec<SnapLine>,
+) {
+    let (x0, x1, y0, y1) = default_spans(cand, page_bounds);
+    for &guide in user_guides {
+        if !guide.pos_pt.is_finite() {
+            continue;
+        }
+        match guide.orientation {
+            SnapOrientation::Vertical => {
+                x_lines.push(SnapLine { coord: guide.pos_pt, span_start: y0, span_end: y1, source: SnapSource::UserGuide });
+            }
+            SnapOrientation::Horizontal => {
+                y_lines.push(SnapLine { coord: guide.pos_pt, span_start: x0, span_end: x1, source: SnapSource::UserGuide });
+            }
+        }
+    }
+}
+
 /// Detect horizontal equal-gap snapping among siblings that share a vertical band with `cand`.
 fn find_equal_gap_x(cand: RectPt, siblings: &[RectPt], tol: f64) -> Option<EqualGapCandidate> {
     let mut row: Vec<RectPt> = siblings.iter().copied().filter(|s| ranges_overlap(cand.y, cand.bottom(), s.y, s.bottom())).collect();
@@ -590,6 +624,7 @@ mod tests {
             page_margin_pt: None,
             siblings: &siblings,
             plot_origins: &[],
+            user_guides: &[],
             snap_to_grid: false,
             grid_pt: 6.0,
             tolerance_pt: 5.0,
@@ -610,6 +645,7 @@ mod tests {
             page_margin_pt: None,
             siblings: &siblings,
             plot_origins: &[],
+            user_guides: &[],
             snap_to_grid: false,
             grid_pt: 6.0,
             tolerance_pt: 5.0,

@@ -437,6 +437,7 @@ impl CanvasToolState {
             page_margin_pt: Some(DEFAULT_PAGE_MARGIN_PT),
             siblings: &siblings,
             plot_origins: if layout.align_plot_origins { plot_origins_pt } else { &[] },
+            user_guides: &[],
             snap_to_grid: self.snap_to_grid,
             grid_pt: self.snap_grid_pt,
             tolerance_pt: self.snap_tolerance_pt.max(0.0),
@@ -1021,6 +1022,62 @@ fn point_to_segment_distance(pt: PointPt, a: PointPt, b: PointPt) -> f64 {
     let t = (((pt.x - a.x) * abx + (pt.y - a.y) * aby) / len_sq).clamp_or_lo(0.0, 1.0);
     let proj = PointPt::new(a.x + t * abx, a.y + t * aby);
     distance(pt, proj)
+}
+
+/// Compute a clamped viewport pan delta `(dx_px, dy_px)` when dragging near the edge of `viewport`.
+///
+/// Dragging near the right/bottom edge yields negative pan deltas (shifting content left/up to reveal
+/// more right/bottom canvas); dragging near the left/top edge yields positive pan deltas. Velocity
+/// ramps linearly across `edge_zone_px` up to `max_step_px` and is clamped so `current_pan_px + delta`
+/// stays within `[-max_pan_abs_px, max_pan_abs_px]`.
+#[must_use]
+pub fn compute_edge_scroll_delta(
+    viewport: RectPt,
+    pointer_px: PointPt,
+    current_pan_px: [f64; 2],
+    edge_zone_px: f64,
+    max_step_px: f64,
+    max_pan_abs_px: f64,
+) -> [f64; 2] {
+    if !viewport.x.is_finite()
+        || !viewport.y.is_finite()
+        || !viewport.width.is_finite()
+        || !viewport.height.is_finite()
+        || viewport.width <= 0.0
+        || viewport.height <= 0.0
+        || !pointer_px.x.is_finite()
+        || !pointer_px.y.is_finite()
+        || !current_pan_px[0].is_finite()
+        || !current_pan_px[1].is_finite()
+        || !edge_zone_px.is_finite()
+        || edge_zone_px <= 0.0
+        || !max_step_px.is_finite()
+        || max_step_px <= 0.0
+        || !max_pan_abs_px.is_finite()
+        || max_pan_abs_px <= 0.0
+    {
+        return [0.0, 0.0];
+    }
+
+    let axis_step = |pos: f64, min_edge: f64, max_edge: f64, cur_pan: f64| -> f64 {
+        let raw = if pos < min_edge + edge_zone_px {
+            let depth = ((min_edge + edge_zone_px) - pos).clamp_or_lo(0.0, edge_zone_px);
+            max_step_px * (depth / edge_zone_px)
+        } else if pos > max_edge - edge_zone_px {
+            let depth = (pos - (max_edge - edge_zone_px)).clamp_or_lo(0.0, edge_zone_px);
+            -max_step_px * (depth / edge_zone_px)
+        } else {
+            0.0
+        };
+        let clamped_pan = (cur_pan + raw).clamp_or_lo(-max_pan_abs_px, max_pan_abs_px);
+        let delta = (clamped_pan - cur_pan).clamp_or_lo(-max_step_px, max_step_px);
+        if delta.abs() < 1e-9 { 0.0 } else { delta }
+    };
+
+    [
+        axis_step(pointer_px.x, viewport.x, viewport.right(), current_pan_px[0]),
+        axis_step(pointer_px.y, viewport.y, viewport.bottom(), current_pan_px[1]),
+    ]
 }
 
 const fn default_inertia_zoom() -> f64 {

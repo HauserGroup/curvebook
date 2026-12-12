@@ -72,6 +72,15 @@ pub struct LayoutPanelDragState {
     pub resize_handle: Option<BboxHandle>,
 }
 
+/// Active session-only ruler drag-out guide gesture.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActiveUserGuideDrag {
+    pub sheet_id: SheetId,
+    pub orientation: curvebook_tools::guides::SnapOrientation,
+    pub existing_index: Option<usize>,
+    pub pos_pt: f64,
+}
+
 /// Cached scene raster/async status slot inside [`CanvasViewEguiState`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CanvasSceneRenderSlot {

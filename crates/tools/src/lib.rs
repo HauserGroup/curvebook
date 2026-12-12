@@ -12,6 +12,7 @@ pub mod canvas;
 pub mod grid;
 pub mod guides;
 pub mod readout;
+pub mod unit_expr;
 
 use serde::{Deserialize, Serialize};
 
@@ -21,11 +22,12 @@ pub use bbox::{
 };
 pub use canvas::{
     CanvasToolMode, CanvasToolState, JournalWidthPreset, MAX_ZOOM, MIN_ZOOM, NavigatorDragState, PanZoomInertiaState, PhysicalUnit, RulerTick,
-    ToolCommandIntent, build_ruler_ticks,
+    ToolCommandIntent, build_ruler_ticks, compute_edge_scroll_delta,
 };
 pub use grid::{GridCellCoord, GridToolState, GridViewportSpec, GridVisibleWindow, SelectionQuickStats};
-pub use guides::{SnapGuide, SnapOrientation, SnapSolveInput, SnapSolveOutput, SnapSource, solve_snap_guides};
+pub use guides::{SnapGuide, SnapOrientation, SnapSolveInput, SnapSolveOutput, SnapSource, UserGuide, solve_snap_guides};
 pub use readout::GestureReadout;
+pub use unit_expr::{DecimalLocale, DimensionUnit, UnitExprError, UnitExprOptions, eval_dimension_pt};
 
 /// Logical cursor shapes requested by interactive tools. Every variant is documented in
 /// `crates/tools/src/cursors.toml` (checked by `cursor_enum_matches_cursors_toml` test).

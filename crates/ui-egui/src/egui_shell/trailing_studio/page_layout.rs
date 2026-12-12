@@ -728,7 +728,21 @@ fn render_panel_dim_drag_row(
                     None,
                 );
             }
-            let parsed = draft.text.trim().trim_end_matches("pt").trim().parse::<f64>().ok().filter(|v| v.is_finite());
+            let dec_locale = if crate::i18n::LocalePreset::for_locale(tokens.locale).decimal_separator == ',' {
+                curvebook_tools::unit_expr::DecimalLocale::CommaSemicolon
+            } else {
+                curvebook_tools::unit_expr::DecimalLocale::DotComma
+            };
+            let parsed = curvebook_tools::unit_expr::eval_dimension_pt(
+                &draft.text,
+                curvebook_tools::unit_expr::UnitExprOptions {
+                    locale: dec_locale,
+                    default_unit: curvebook_tools::unit_expr::DimensionUnit::Points,
+                    dpi: 96.0,
+                },
+            )
+            .ok()
+            .filter(|v| v.is_finite());
             if escape_pressed {
                 ui.memory_mut(|m| m.surrender_focus(edit_id));
                 ui.ctx().data_mut(|d| d.remove_temp::<DimTextDraft>(draft_key));
