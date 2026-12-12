@@ -33,7 +33,7 @@ use crate::anova::results::{
     VarianceHomogeneityResult,
 };
 use crate::column::{summarize_trimmed_mean, validate_trim_proportion};
-use crate::common::validate_finite_slice;
+use crate::common::{validate_finite_slice, welch_satterthwaite_terms};
 use crate::error::StatsError;
 use crate::multiplicity::GroupComparisonInput;
 
@@ -266,8 +266,11 @@ pub fn unequal_variance_one_way_anova(groups: &[GroupComparisonInput]) -> Result
     let mut total_n = 0.0_f64;
     let mut ssb_num = 0.0_f64;
     let mut bf_denom = 0.0_f64;
-    let mut bf_satt_denom = 0.0_f64;
+    let mut bf_terms = Vec::with_capacity(k);
 
+    // Work in units of the largest SD so squared SDs, weights, and Satterthwaite terms stay finite
+    // for any finite scale; `W`, `F*`, and both `df2` values are scale invariant.
+    let s_max = groups.iter().map(|g| g.sd).filter(|s| s.is_finite()).fold(0.0_f64, f64::max);
     for g in groups {
         if !g.n.is_finite() || g.n < 2.0 || g.n.fract() != 0.0 {
             return Err(StatsError::InvalidParameter { name: "group_n", value: g.n });
@@ -275,30 +278,31 @@ pub fn unequal_variance_one_way_anova(groups: &[GroupComparisonInput]) -> Result
         if !g.mean.is_finite() || !g.sd.is_finite() || g.sd <= 0.0 {
             return Err(StatsError::InvalidParameter { name: "group_sd", value: g.sd });
         }
-        let v = g.sd * g.sd;
-        let w = g.n / v;
+        let sd_s = g.sd / s_max;
+        let w = g.n / (sd_s * sd_s);
         weights.push(w);
         w_sum += w;
         w_mean_sum += w * g.mean;
         total_n += g.n;
     }
     let grand_mean: f64 = groups.iter().map(|g| g.n * g.mean).sum::<f64>() / total_n;
+    let inv_s = 1.0 / s_max;
     let x_bar_w = w_mean_sum / w_sum;
 
     let mut welch_num = 0.0_f64;
     let mut lambda_sum = 0.0_f64;
     for (g, &w) in groups.iter().zip(weights.iter()) {
-        let dm_w = g.mean - x_bar_w;
+        let dm_w = (g.mean - x_bar_w) * inv_s;
         welch_num += w * dm_w * dm_w;
         let frac = 1.0 - w / w_sum;
         lambda_sum += (frac * frac) / (g.n - 1.0);
 
-        let dm = g.mean - grand_mean;
+        let dm = (g.mean - grand_mean) * inv_s;
         ssb_num += g.n * dm * dm;
-        let v = g.sd * g.sd;
-        let term = (1.0 - g.n / total_n) * v;
+        let sd_s = g.sd / s_max;
+        let term = (1.0 - g.n / total_n) * sd_s * sd_s;
         bf_denom += term;
-        bf_satt_denom += (term * term) / (g.n - 1.0);
+        bf_terms.push((term, g.n - 1.0));
     }
 
     let welch_df1 = kf - 1.0;
@@ -308,7 +312,7 @@ pub fn unequal_variance_one_way_anova(groups: &[GroupComparisonInput]) -> Result
     let welch_p = f_sf(welch_w, welch_df1, welch_df2)?;
 
     let bf_f_star = if bf_denom > 0.0 { ssb_num / bf_denom } else { 0.0 };
-    let bf_df2 = if bf_satt_denom > 0.0 { (bf_denom * bf_denom) / bf_satt_denom } else { 1.0 };
+    let bf_df2 = if bf_denom > 0.0 { welch_satterthwaite_terms(&bf_terms).1 } else { 1.0 };
     let bf_p = f_sf(bf_f_star, welch_df1, bf_df2)?;
 
     Ok(UnequalVarianceAnovaResult {

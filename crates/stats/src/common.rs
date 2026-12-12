@@ -16,8 +16,8 @@ use std::collections::HashSet;
 
 use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{
-    AnalysisSpec, Cell, CellValue, CiBound, DataSheet, ObservationAccounting, PairedObservationAccounting, ResultCell, ResultScalarEntry,
-    ResultSheet, ResultStatus, ResultTab, ResultTabKind, SubcolumnMode, TableArchetype, VariableRole,
+    AnalysisSpec, Cell, CiBound, DataSheet, ObservationAccounting, PairedObservationAccounting, ResultCell, ResultScalarEntry, ResultSheet,
+    ResultStatus, ResultTab, ResultTabKind, SubcolumnMode, TableArchetype, VariableRole,
 };
 pub use curvebook_doc::{
     KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, bool_cell, checklist_item,
@@ -143,12 +143,6 @@ pub(crate) fn push_opt_scalar(sheet: &mut ResultSheet, key: impl Into<String>, d
     }
 }
 
-/// Resolve selected dataset column indices (`empty` in `AnalysisSpec::selected_data_sets` means all).
-#[must_use]
-pub fn resolve_selected_indices(selected: &[usize], total: usize) -> Vec<usize> {
-    if selected.is_empty() { (0..total).collect() } else { selected.iter().copied().filter(|&i| i < total).collect() }
-}
-
 /// Resolve selected dataset column indices (`empty` in `selected` means all `0..total`),
 /// rejecting out-of-range indices with [`StatsError::MissingColumn`] and duplicate indices with
 /// [`StatsError::InvalidParameter`].
@@ -157,11 +151,12 @@ pub fn try_resolve_selected_indices(selected: &[usize], total: usize) -> Result<
         return Ok((0..total).collect());
     }
     let mut resolved = Vec::with_capacity(selected.len());
+    let mut seen = HashSet::with_capacity(selected.len());
     for &idx in selected {
         if idx >= total {
             return Err(StatsError::MissingColumn { index: idx });
         }
-        if resolved.contains(&idx) {
+        if !seen.insert(idx) {
             return Err(StatsError::InvalidParameter { name: "selected_data_sets", value: idx as f64 });
         }
         resolved.push(idx);
@@ -271,6 +266,9 @@ pub fn extract_paired_values_with_report(sheet: &DataSheet, col_a: usize, col_b:
             _ => None,
         }
     };
+    if !matches!(sheet.archetype, TableArchetype::Column(_) | TableArchetype::MultipleVariables(_)) {
+        return Err(StatsError::IncompatibleTable { analysis: "paired values extraction", actual: sheet.archetype.kind() });
+    }
     let rows = sheet.archetype.row_count();
     let cols = sheet.archetype.column_count();
     if col_a >= cols {
@@ -433,6 +431,10 @@ pub fn apply_significance_star_policy(sheet: &mut ResultSheet, show_significance
     }
 }
 
+fn is_nan_bound(bound: &CiBound) -> bool {
+    matches!(bound, CiBound::Finite(v) if v.is_nan())
+}
+
 /// Defense-in-depth sanitizer ensuring a produced `ResultSheet` never emits non-finite floats
 /// into scalars, tabs, pairwise records, or curve overlays (`R1-X2-09`).
 pub fn sanitize_result_sheet_floats(sheet: &mut ResultSheet) -> Result<(), StatsError> {
@@ -444,6 +446,9 @@ pub fn sanitize_result_sheet_floats(sheet: &mut ResultSheet) -> Result<(), Stats
                 match cell {
                     ResultCell::Number { value, .. } if !value.is_finite() => *cell = ResultCell::Empty,
                     ResultCell::PValue { raw, .. } if !raw.is_finite() => *cell = ResultCell::Empty,
+                    ResultCell::ConfidenceInterval { lower, upper } if is_nan_bound(&*lower) || is_nan_bound(&*upper) => {
+                        *cell = ResultCell::Empty;
+                    }
                     ResultCell::ConfidenceInterval { lower, upper } => {
                         if let CiBound::Finite(v) = lower
                             && !v.is_finite()
@@ -894,36 +899,53 @@ pub(crate) fn exact_two_group_rank_sum_p(
 
 /// Validate that every selected dataset index is within `0..total` and contains no duplicates.
 pub(crate) fn validate_selected_data_sets(selected: &[usize], total: usize) -> Result<(), StatsError> {
-    let mut seen = HashSet::with_capacity(selected.len());
-    for &idx in selected {
-        if idx >= total {
-            return Err(StatsError::MissingColumn { index: idx });
-        }
-        if !seen.insert(idx) {
-            return Err(StatsError::InvalidParameter { name: "selected_data_sets", value: idx as f64 });
-        }
-    }
-    Ok(())
+    try_resolve_selected_indices(selected, total).map(|_| ())
 }
 
-/// Extract a canonical categorical level token from a [`Cell`], returning `None` for excluded,
-/// empty, or non-finite cells and normalizing `-0.0` / near-integer numeric labels.
-pub(crate) fn mv_cell_token(cell: &Cell) -> Option<String> {
-    if cell.excluded {
+/// Scale-safe Welch–Satterthwaite combination (Satterthwaite 1946; Welch 1947) of independent variance
+/// components `(v_i, df_i)` (each `v_i` the variance of one mean-like term). Terms are rescaled by their
+/// maximum before squaring so the `df` ratio neither overflows nor underflows across the finite `f64` range.
+///
+/// Returns `(se, df)` with `se = sqrt(sum v_i)` and `df = (sum v_i)^2 / sum (v_i^2 / df_i)` (`df_i` and
+/// the result clamped to `>= 1`). Negative or non-finite terms count as zero; when every term is zero the
+/// result is `(0.0, max df_i)`.
+pub(crate) fn welch_satterthwaite_terms(terms: &[(f64, f64)]) -> (f64, f64) {
+    scaled_satterthwaite(terms).unwrap_or_else(|| (0.0, terms.iter().map(|&(_, df)| df).fold(0.0_f64, f64::max).max(1.0)))
+}
+
+fn scaled_satterthwaite(terms: &[(f64, f64)]) -> Option<(f64, f64)> {
+    let clean = |v: f64| if v.is_finite() && v > 0.0 { v } else { 0.0 };
+    let v_max = terms.iter().map(|&(v, _)| clean(v)).fold(0.0_f64, f64::max);
+    if v_max <= 0.0 {
         return None;
     }
-    match &cell.value {
-        CellValue::Text(s) => {
-            let trimmed = s.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_owned())
-        }
-        CellValue::Number(v) if v.is_finite() => {
-            let vn = normalize_zero(*v);
-            let rounded = vn.round();
-            if (vn - rounded).abs() <= 1e-12 && rounded.abs() < 1e15 { Some(format!("{}", rounded as i64)) } else { Some(format!("{vn}")) }
-        }
-        CellValue::Empty | CellValue::Number(_) => None,
+    let u_sum: f64 = terms.iter().map(|&(v, _)| clean(v) / v_max).sum();
+    let denom: f64 = terms
+        .iter()
+        .filter_map(|&(v, df)| {
+            let u = clean(v) / v_max;
+            (u > 0.0).then(|| (u * u) / df.max(1.0))
+        })
+        .sum();
+    let df = if denom > 0.0 { ((u_sum * u_sum) / denom).max(1.0) } else { 1.0 };
+    Some((v_max.sqrt() * u_sum.sqrt(), df))
+}
+
+/// Overflow- and underflow-safe Welch standard error and Welch–Satterthwaite `df` for two groups from
+/// sample SDs and sizes; scales by `max(sd_a, sd_b)` before squaring. `None` when both SDs are zero.
+pub(crate) fn welch_se_and_df_from_sds(sd_a: f64, na: f64, sd_b: f64, nb: f64) -> Option<(f64, f64)> {
+    let s_max = sd_a.max(sd_b);
+    if s_max <= 0.0 || !s_max.is_finite() {
+        return None;
     }
+    let (sa, sb) = (sd_a / s_max, sd_b / s_max);
+    let (se, df) = scaled_satterthwaite(&[((sa * sa) / na, na - 1.0), ((sb * sb) / nb, nb - 1.0)])?;
+    Some((s_max * se, df))
+}
+
+/// Owned canonical categorical level token of a [`Cell`] (see `Cell::categorical_token`).
+pub(crate) fn mv_cell_token(cell: &Cell) -> Option<String> {
+    cell.categorical_token().map(std::borrow::Cow::into_owned)
 }
 
 /// Advance sorted combination `idx` (strictly increasing indices in `0..n`) to the next

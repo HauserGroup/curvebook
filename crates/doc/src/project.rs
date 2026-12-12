@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::SheetSection;
-use crate::analysis::{AnalysisKind, ParameterScope};
+
 use crate::archetypes::{DataSetColumn, TableArchetype, XColumnMode};
 use crate::cell::{Cell, CellValue};
 use crate::error::{CURRENT_SCHEMA_VERSION, DocError, MAX_PROJECT_CELL_TEXT_BYTES, MAX_SHEETS_PER_PROJECT, validate_title};
@@ -402,6 +402,9 @@ impl ProjectDocument {
         }
         for asset in &self.image_assets {
             asset.validate()?;
+        }
+        if let Some(style) = &self.figure_style {
+            style.validate()?;
         }
         self.validate_axis_link_groups()?;
         Ok(())
@@ -801,6 +804,16 @@ impl ProjectDocument {
                 return Some(format!("{}.{field}", layout.id));
             }
         }
+        if let Some(field) = self.figure_style.as_ref().and_then(FigureStyle::first_non_finite_float) {
+            return Some(field.to_string());
+        }
+        for group in &self.axis_link_groups {
+            if let Some((lo, hi)) = group.manual_limits
+                && (!lo.is_finite() || !hi.is_finite())
+            {
+                return Some(format!("axis_link_groups.{}.manual_limits", group.id));
+            }
+        }
         None
     }
 }
@@ -854,6 +867,7 @@ impl ProjectDocument {
         if let Some(style) = &doc.figure_style {
             style.validate().map_err(serde::de::Error::custom)?;
         }
+        doc.validate_axis_link_groups().map_err(serde::de::Error::custom)?;
         if mode == crate::error::ValidationMode::Normalize {
             crate::error::validate_title_with_mode(&mut doc.title, "project title", mode, warnings).map_err(serde::de::Error::custom)?;
         }
@@ -1401,28 +1415,20 @@ fn first_non_finite_result_tabs_and_curves(res: &ResultSheet) -> Option<String> 
     None
 }
 
-fn first_non_finite_nonlinear_bounds(kind: &AnalysisKind, sheet_id: &SheetId) -> Option<String> {
-    let AnalysisKind::NonlinearRegression(fit) = kind else {
-        return None;
-    };
-    for (idx, rule) in fit.parameter_rules.iter().enumerate() {
-        if let ParameterScope::PerDatasetConstant(pairs) = &rule.scope {
-            for (ds_idx, val) in pairs {
-                if !val.is_finite() {
-                    return Some(format!("{sheet_id}.parameter_rules[{idx}].per_dataset[{ds_idx}]"));
-                }
-            }
+fn first_non_finite_bootstrap_float(res: &ResultSheet) -> Option<String> {
+    for (idx, d) in res.bootstrap_distributions.iter().enumerate() {
+        let scalars = [d.estimate, d.lower, d.upper, d.bootstrap_se, d.confidence_percent, d.support_min, d.support_max];
+        if scalars.iter().any(|v| !v.is_finite()) || d.density_points.iter().any(|(x, y)| !x.is_finite() || !y.is_finite()) {
+            return Some(format!("{}.bootstrap_distributions[{idx}]", res.id));
         }
     }
-    let bounds = [fit.plot_x_min, fit.plot_x_max]
-        .into_iter()
-        .chain(fit.x_range_filter.into_iter().flat_map(|(a, b)| [a, b]))
-        .chain(fit.y_range_filter.into_iter().flat_map(|(a, b)| [a, b]))
-        .flatten();
-    bounds.into_iter().any(|v| !v.is_finite()).then(|| format!("{sheet_id}.nonlinear_fit_bounds"))
+    None
 }
 
 fn first_non_finite_result_float(res: &ResultSheet) -> Option<String> {
+    if let Some(loc) = first_non_finite_bootstrap_float(res) {
+        return Some(loc);
+    }
     for (idx, s) in res.scalars.iter().enumerate() {
         if !s.value.is_finite() {
             return Some(format!("{}.scalars[{idx}]", res.id));
@@ -1440,7 +1446,7 @@ fn first_non_finite_result_float(res: &ResultSheet) -> Option<String> {
     if let Some(field) = res.analysis.first_non_finite_float() {
         return Some(format!("{}.{field}", res.id.as_str()));
     }
-    first_non_finite_nonlinear_bounds(&res.analysis.kind, &res.id).or_else(|| first_non_finite_notes_float(&res.floating_notes, res.id.as_str()))
+    first_non_finite_notes_float(&res.floating_notes, res.id.as_str())
 }
 
 fn cell_text_len(cell: &Cell) -> usize {

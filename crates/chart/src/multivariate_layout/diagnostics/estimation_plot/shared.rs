@@ -232,7 +232,7 @@ pub(super) struct ObsPoint {
 }
 
 pub(super) fn effective_paired_lines(graph: &GraphSheet) -> bool {
-    graph.spec.estimation.paired_lines || graph.spec.estimation_paired_lines
+    graph.spec.estimation.paired_lines
 }
 
 pub(super) fn group_geom_mean_ci(vals: &[f64], confidence: ConfidenceLevel) -> Option<(f64, f64, f64)> {

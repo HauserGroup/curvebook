@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, ci_cell, count_cell,
-    init_result_sheet, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason,
+    init_result_sheet, is_ignored_non_numeric_cell, mv_cell_token, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason,
     sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices,
 };
 use crate::error::StatsError;
@@ -684,24 +684,6 @@ fn title_matches_any(title: &str, hints: &[&str]) -> bool {
     hints.iter().any(|h| lower.contains(h))
 }
 
-fn mv_cell_group_token(col: &VariableColumn, row: usize) -> Option<String> {
-    let cell = col.cells.get(row)?;
-    if cell.excluded || cell.is_empty() {
-        return None;
-    }
-    match &cell.value {
-        curvebook_doc::CellValue::Text(s) => {
-            let t = s.trim();
-            (!t.is_empty()).then(|| t.to_owned())
-        }
-        curvebook_doc::CellValue::Number(v) if v.is_finite() => {
-            let vn = if *v == 0.0 { 0.0 } else { *v };
-            if vn.fract().abs() < 1e-12 { Some(format!("{vn:.0}")) } else { Some(format!("{vn}")) }
-        }
-        _ => None,
-    }
-}
-
 struct CrGroup {
     source_index: usize,
     label: String,
@@ -914,7 +896,7 @@ fn extract_cr_mv_groups(mv: &curvebook_doc::MultipleVariablesTable, cr_spec: &Co
         }
 
         let g_opt = match group_col {
-            Some(gc) => mv_cell_group_token(&mv.variables[gc], row),
+            Some(gc) => mv.variables[gc].cells.get(row).and_then(mv_cell_token),
             None => Some(String::from("All subjects")),
         };
         let t_opt = t_cell.and_then(Cell::active_number);

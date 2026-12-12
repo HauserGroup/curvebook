@@ -29,6 +29,7 @@ use curvebook_math::sum::SummaryMoments;
 use crate::anova::factorial::{FactorialObservations, OlsPostHocModel};
 use crate::anova::results::FactorialAnovaResult;
 use crate::anova::rm_two_way::{RmBalancedPostHocModel, RmThreeWayPostHocModel};
+use crate::common::{welch_satterthwaite_terms, welch_se_and_df_from_sds};
 use crate::error::StatsError;
 use crate::multiplicity::{
     ContrastDetailFields, MultiplicityProcedure, PairwiseComparisonDetail, build_multiplicity_tab_with_options, try_adjust_p_values, zero_se_stat_p,
@@ -114,31 +115,14 @@ pub(in crate::anova) fn is_vec_estimable(row_proj: &DenseMatrix, v: &[f64]) -> R
     Ok(err_sq <= 1e-12 * norm_sq.max(1.0))
 }
 
-pub(in crate::anova) fn satterthwaite_two_term_df(t1_ms: f64, df1: f64, t2_ms: f64, df2: f64) -> f64 {
-    let num = t1_ms + t2_ms;
-    let den = (t1_ms * t1_ms) / df1.max(1.0) + (t2_ms * t2_ms) / df2.max(1.0);
-    if den > 0.0 { (num * num / den).max(1.0) } else { df1.max(df2).max(1.0) }
-}
-
-pub(in crate::anova) fn welch_stats_from_weighted_terms(terms: &[(f64, f64)]) -> (f64, f64) {
-    let v_sum: f64 = terms.iter().map(|&(v, _)| v.max(0.0)).sum();
-    if v_sum <= 0.0 {
-        let df_fallback = terms.iter().map(|&(_, df)| df).fold(0.0_f64, f64::max).max(1.0);
-        return (0.0, df_fallback);
-    }
-    let denom: f64 = terms.iter().filter(|&&(v, _)| v > 0.0).map(|&(v, df)| (v * v) / df.max(1.0)).sum();
-    let df = if denom > 0.0 { (v_sum * v_sum / denom).max(1.0) } else { 1.0 };
-    (v_sum.sqrt(), df)
-}
-
 pub(in crate::anova) fn welch_two_slice_stats(a: &[f64], b: &[f64]) -> Result<(f64, f64, f64), StatsError> {
     let ma = SummaryMoments::from_slice(a)?;
     let mb = SummaryMoments::from_slice(b)?;
-    let va = if a.len() >= 2 { (ma.css / ((a.len() - 1) as f64)).max(0.0) / (a.len() as f64) } else { 0.0 };
-    let vb = if b.len() >= 2 { (mb.css / ((b.len() - 1) as f64)).max(0.0) / (b.len() as f64) } else { 0.0 };
+    let sd_a = if a.len() >= 2 { ma.sample_sd()? } else { 0.0 };
+    let sd_b = if b.len() >= 2 { mb.sample_sd()? } else { 0.0 };
     let dfa = (a.len().saturating_sub(1)).max(1) as f64;
     let dfb = (b.len().saturating_sub(1)).max(1) as f64;
-    let (se, df) = welch_stats_from_weighted_terms(&[(va, dfa), (vb, dfb)]);
+    let (se, df) = welch_se_and_df_from_sds(sd_a, a.len() as f64, sd_b, b.len() as f64).unwrap_or((0.0, dfa.max(dfb)));
     Ok((ma.mean - mb.mean, se, df))
 }
 
@@ -379,7 +363,7 @@ impl OlsPostHocModel {
                     terms.push((weight * st.var_unbiased, (st.count - 1) as f64));
                 }
             }
-            let (se, df) = welch_stats_from_weighted_terms(&terms);
+            let (se, df) = welch_satterthwaite_terms(&terms);
             return Ok(Some(ContrastEstimate { diff, se, df, ctrl_var_pair: None, cov_vectors: None }));
         }
 
@@ -538,7 +522,7 @@ impl RmBalancedPostHocModel {
         if pooled_fallback_var > 0.0 {
             terms.push((pooled_fallback_var, self.err_ab_df));
         }
-        let (se, raw_df) = welch_stats_from_weighted_terms(&terms);
+        let (se, raw_df) = welch_satterthwaite_terms(&terms);
         let df = if pooled_fallback_var > 0.0 { raw_df.min(self.err_ab_df) } else { raw_df };
         Ok(Some(ContrastEstimate { diff, se, df, ctrl_var_pair: None, cov_vectors: None }))
     }
@@ -574,7 +558,7 @@ impl RmBalancedPostHocModel {
                     (self.err_b_ms, self.err_b_df, self.a_count as f64)
                 };
                 let ms_num = err_t_ms + (n_other - 1.0) * self.err_ab_ms;
-                let df = satterthwaite_two_term_df(err_t_ms, err_t_df, (n_other - 1.0) * self.err_ab_ms, self.err_ab_df);
+                let df = welch_satterthwaite_terms(&[(err_t_ms, err_t_df), ((n_other - 1.0) * self.err_ab_ms, self.err_ab_df)]).1;
                 (ms_num / n_other, df)
             };
             let v_a = (ms_pool / n_a).max(0.0);
@@ -623,19 +607,19 @@ impl RmBalancedPostHocModel {
                 RepeatedMeasuresDesign::ColumnFactorMatched => {
                     let t1 = self.err_a_ms;
                     let t2 = (bf - 1.0) * self.err_ab_ms;
-                    ((t1 + t2) / bf, satterthwaite_two_term_df(t1, self.err_a_df, t2, self.err_ab_df))
+                    ((t1 + t2) / bf, welch_satterthwaite_terms(&[(t1, self.err_a_df), (t2, self.err_ab_df)]).1)
                 }
                 RepeatedMeasuresDesign::RowFactorMatched => {
                     let t1 = self.err_b_ms;
                     let t2 = (af - 1.0) * self.err_ab_ms;
-                    ((t1 + t2) / af, satterthwaite_two_term_df(t1, self.err_b_df, t2, self.err_ab_df))
+                    ((t1 + t2) / af, welch_satterthwaite_terms(&[(t1, self.err_b_df), (t2, self.err_ab_df)]).1)
                 }
                 RepeatedMeasuresDesign::BothFactorsMatched | RepeatedMeasuresDesign::None => {
                     // Var(Ybar_{ra,ca} - Ybar_{rb,cb}) = (2/S) * ((1/b)*MS_SA + (1/a)*MS_SB + (1 - 1/a - 1/b)*MS_SAB).
                     let w_a = (1.0 / bf) * self.err_a_ms;
                     let w_b = (1.0 / af) * self.err_b_ms;
                     let w_ab = (1.0 - 1.0 / af - 1.0 / bf).max(0.0) * self.err_ab_ms;
-                    let (_, df_sat) = welch_stats_from_weighted_terms(&[(w_a, self.err_a_df), (w_b, self.err_b_df), (w_ab, self.err_ab_df)]);
+                    let (_, df_sat) = welch_satterthwaite_terms(&[(w_a, self.err_a_df), (w_b, self.err_b_df), (w_ab, self.err_ab_df)]);
                     (w_a + w_b + w_ab, df_sat)
                 }
             };
@@ -765,7 +749,7 @@ impl RmThreeWayPostHocModel {
                     }
                 }
             }
-            let (se, df) = welch_stats_from_weighted_terms(&terms);
+            let (se, df) = welch_satterthwaite_terms(&terms);
             return Ok(Some(ContrastEstimate { diff, se, df, ctrl_var_pair: None, cov_vectors: Some((c_vec, cov_c)) }));
         }
 
@@ -821,7 +805,7 @@ impl RmThreeWayPostHocModel {
             let v_b = if s_count >= 2 { (mom.css / df_s).max(0.0) / sf } else { 0.0 };
             terms.push((v_b, df_s));
         }
-        let (se, df) = welch_stats_from_weighted_terms(&terms);
+        let (se, df) = welch_satterthwaite_terms(&terms);
         Ok(Some(ContrastEstimate { diff, se, df, ctrl_var_pair: None, cov_vectors: None }))
     }
 

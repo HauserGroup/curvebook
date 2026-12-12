@@ -673,7 +673,7 @@ fn resolve_parts_of_whole_series_index(pow: &curvebook_doc::PartsOfWholeTable, s
     }
 }
 
-fn validate_integer_count(v: f64, name: &'static str) -> Result<u64, StatsError> {
+pub(super) fn validate_integer_count(v: f64, name: &'static str) -> Result<u64, StatsError> {
     const TWO_POW_64: f64 = 18_446_744_073_709_551_616.0;
     if !v.is_finite() || v < 0.0 || v.fract() != 0.0 || v >= TWO_POW_64 {
         return Err(StatsError::InvalidParameter { name, value: v });

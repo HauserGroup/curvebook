@@ -106,7 +106,7 @@ fn estimation_plot_paired_mode_renders_slope_lines_and_handles_mv_and_empty() {
     let ds = two_group_column_sheet("col-paired", ColumnDesignHint::PairedRepeatedMeasures, &a, &b);
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-paired"), &ds).expect("gs");
     gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
-    gs.spec.estimation_paired_lines = true;
+    gs.spec.estimation.paired_lines = true;
 
     let mut doc = ProjectDocument::default();
     doc.add_data_sheet(ds.clone()).expect("add ds");
@@ -190,7 +190,7 @@ fn estimation_plot_grouped_paired_aligns_coordinates_and_skips_incomplete_pairs(
     let ds = DataSheet::new(SheetId::new("grp-est-paired"), "Grouped Paired", TableArchetype::Grouped(gt)).expect("ds");
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-grp-paired"), &ds).expect("gs");
     gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
-    gs.spec.estimation_paired_lines = true;
+    gs.spec.estimation.paired_lines = true;
 
     let mut doc = ProjectDocument::default();
     doc.add_data_sheet(ds).expect("add ds");
@@ -255,7 +255,7 @@ fn run_estimation_with_method(
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-r24"), ds).expect("gs");
     gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
     gs.spec.primary_source_sheet_id = SheetId::new("res-r24");
-    gs.spec.estimation_paired_lines = paired_lines;
+    gs.spec.estimation.paired_lines = paired_lines;
     if let Some(segs) = y_scale_opt {
         gs.spec.y_axis.segments = segs;
     }
@@ -407,7 +407,7 @@ fn estimation_plot_verifies_ci_geometry_pairing_precedence_method_estimators_and
     doc_unlinked.add_data_sheet(ds.clone()).expect("add ds");
     let mut gs_unlinked = GraphSheet::new_uninitialized_for_data(SheetId::new("g-unlinked"), &ds).expect("gs");
     gs_unlinked.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
-    gs_unlinked.spec.estimation_paired_lines = false;
+    gs_unlinked.spec.estimation.paired_lines = false;
     let sc_unlinked = compile_graph(&gs_unlinked, &doc_unlinked).expect("compile unlinked");
     assert!(
         !sc_unlinked.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("Paired"))),
@@ -457,7 +457,7 @@ fn estimation_plot_verifies_ci_geometry_pairing_precedence_method_estimators_and
     let ds_mv = DataSheet::new(SheetId::new("mv-unequal"), "MV Paired", TableArchetype::MultipleVariables(mv)).expect("ds_mv");
     let mut gs_mv = GraphSheet::new_uninitialized_for_data(SheetId::new("g-mv-unequal"), &ds_mv).expect("gs_mv");
     gs_mv.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
-    gs_mv.spec.estimation_paired_lines = true;
+    gs_mv.spec.estimation.paired_lines = true;
     let mut doc_mv = ProjectDocument::default();
     doc_mv.add_data_sheet(ds_mv).expect("add mv");
     let sc_mv = compile_graph(&gs_mv, &doc_mv).expect("compile mv unequal");
@@ -751,7 +751,7 @@ fn cb_065_cb_136_cb_137_cb_138_cb_161_estimation_direction_methods_pairing_and_l
     gs_pair.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
     gs_pair.spec.estimation.comparison_mode = EstimationComparisonMode::PairedRepeated;
     gs_pair.spec.estimation.show_bootstrap_curve = false;
-    gs_pair.spec.estimation_paired_lines = false;
+    gs_pair.spec.estimation.paired_lines = false;
     let mut doc_pair = ProjectDocument::default();
     doc_pair.add_data_sheet(ds_pair).unwrap();
     doc_pair.add_graph_sheet(gs_pair.clone()).unwrap();
