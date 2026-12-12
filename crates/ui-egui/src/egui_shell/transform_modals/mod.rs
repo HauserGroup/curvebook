@@ -18,9 +18,7 @@ mod transpose;
 #[cfg(test)]
 mod tests;
 
-use curvebook_doc::{
-    AnalysisKind, BaselineOperation, DataSheet, DerivedColumnFormula, NormalizeAnchor, SimulationNoise, TableKind, TransformAnalysisSpec,
-};
+use curvebook_doc::{AnalysisKind, DataSheet, DerivedColumnFormula, NormalizeAnchor, SimulationNoise, TableKind, TransformAnalysisSpec};
 use curvebook_math::SafeClamp;
 use egui::{Context, Key, Modifiers, RichText, Ui, Vec2};
 use serde_json::{Value, json};
@@ -309,14 +307,7 @@ fn sync_transform_edit_state(app: &UiApp, state: &mut TransformModalsEguiState) 
         }
         Some(AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { baseline_columns, operation, .. })) => {
             state.baseline.cols = if baseline_columns.is_empty() { vec![0] } else { baseline_columns.clone() };
-            state.baseline.op = match operation {
-                BaselineOperation::Ratio => 1,
-                BaselineOperation::PercentChange => 2,
-                BaselineOperation::FractionalChange => 3,
-                BaselineOperation::Add => 4,
-                BaselineOperation::Multiply => 5,
-                BaselineOperation::Difference => 0,
-            };
+            state.baseline.op = *operation;
         }
         Some(AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, output_percent, per_data_set })) => {
             state.normalize.zero_idx = match zero_anchor {
@@ -597,12 +588,7 @@ fn build_standalone_transform_params(
             "source_sheet_id": ds.id.as_str(),
             "kind": "remove_baseline",
             "baseline_columns": if state.baseline.cols.is_empty() { vec![0] } else { state.baseline.cols.clone() },
-            "operation": match state.baseline.op {
-                1 => "ratio",
-                2 => "percent_change",
-                3 => "fractional_change",
-                _ => "difference",
-            },
+            "operation": serde_json::to_value(state.baseline.op).map_err(|err| format!("Failed to encode baseline operation: {err}"))?,
         })),
         TransformModalKind::MvFilterAndTransform | TransformModalKind::ExtractAndRearrange => {
             let is_extract = kind == TransformModalKind::ExtractAndRearrange;

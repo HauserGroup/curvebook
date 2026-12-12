@@ -392,3 +392,31 @@ fn extract_preview_applies_filter_derived_response_and_complete_rows() {
     let complete = evaluate_extract_preview_and_validation(source, &doc, None, &state, TableKind::Xy).unwrap().unwrap();
     assert_eq!((complete.row_count, complete.dataset_names_sample), (1, vec!["Adjusted".to_owned()]));
 }
+
+#[test]
+fn issue_cb911_standalone_remove_baseline_keeps_add_and_multiply() {
+    use curvebook_doc::{BaselineOperation, ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, TableArchetype};
+
+    use super::{TransformModalKind, build_standalone_transform_params};
+    use crate::UiApp;
+
+    let mut doc = ProjectDocument::new("Baseline").unwrap();
+    let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
+    doc.add_data_sheet(DataSheet::new("ds-1", "Data", TableArchetype::Column(col)).unwrap()).unwrap();
+    let app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let ds = app.document().data_sheets[0].clone();
+    for op in [
+        BaselineOperation::Difference,
+        BaselineOperation::Ratio,
+        BaselineOperation::PercentChange,
+        BaselineOperation::FractionalChange,
+        BaselineOperation::Add,
+        BaselineOperation::Multiply,
+    ] {
+        let mut state = TransformModalsEguiState::default();
+        state.baseline.op = op;
+        let params = build_standalone_transform_params(&app, &ds, TransformModalKind::RemoveBaseline, &state).unwrap();
+        let parsed: BaselineOperation = serde_json::from_value(params["operation"].clone()).unwrap();
+        assert_eq!(parsed, op, "operation {op:?} must round-trip, got {params}");
+    }
+}

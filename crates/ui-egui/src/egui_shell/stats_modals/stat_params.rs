@@ -617,18 +617,15 @@ pub fn render_stat_params_modal(
     // Single source of truth (`AUD-10-55`): delegate One-Way ANOVA directly to `stat_anova_modal`
     // rather than duplicating ANOVA controls inside `render_stat_options_tab`.
     if matches!(spec.kind, AnalysisKind::OneWayAnova(_)) {
-        let mut anova_state = crate::egui_shell::stat_anova_modal::AnovaModalEguiState {
-            active_tab: crate::egui_shell::stat_anova_modal::AnovaModalTab::from_slug(&state.active_tab).unwrap_or_default(),
-            open_session_sheet_id: state.open_session_sheet_id.clone(),
-            show_method_reference: state.show_method_reference,
-            custom_title_draft: state.custom_title_draft.clone(),
-            ..Default::default()
-        };
-        let rep = crate::egui_shell::stat_anova_modal::render_one_way_anova_modal(ctx, app, &mut anova_state, tokens, meta, intents);
-        state.active_tab = anova_state.active_tab.slug().to_owned();
-        state.open_session_sheet_id = anova_state.open_session_sheet_id;
-        state.show_method_reference = anova_state.show_method_reference;
-        state.custom_title_draft = anova_state.custom_title_draft;
+        state.anova.active_tab = crate::egui_shell::stat_anova_modal::AnovaModalTab::from_slug(&state.active_tab).unwrap_or_default();
+        state.anova.open_session_sheet_id = state.open_session_sheet_id.clone();
+        state.anova.show_method_reference = state.show_method_reference;
+        state.anova.custom_title_draft = state.custom_title_draft.clone();
+        let rep = crate::egui_shell::stat_anova_modal::render_one_way_anova_modal(ctx, app, &mut state.anova, tokens, meta, intents);
+        state.active_tab = state.anova.active_tab.slug().to_owned();
+        state.open_session_sheet_id = state.anova.open_session_sheet_id.clone();
+        state.show_method_reference = state.anova.show_method_reference;
+        state.custom_title_draft = state.anova.custom_title_draft.clone();
         state.last_resolved_banner.clone_from(&rep.resolved_test_banner);
         return rep;
     }

@@ -837,7 +837,7 @@ fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, in
     }
 
     form.ui.add_space(6.0);
-    let (rows, cols, _) = source_table_shape(rc.doc, Some(rc.result_sheet_id));
+    let (rows, cols, _) = source_table_shape(rc.doc, rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref()).or(Some(rc.result_sheet_id)));
     let info = if reml_active {
         format!(
             "Mixed-Effects REML active ({:?}): {rows} rows x {cols} groups (classical sphericity & Tukey/Dunnett/Games\u{2013}Howell disabled)",

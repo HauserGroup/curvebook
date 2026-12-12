@@ -1522,8 +1522,8 @@ fn fa_sec18_07_fit_modal_constant_dsl_r2_validation_and_untruncated_scroll() -> 
     driver.click_widget_id("fit.output.advanced_toggle")?;
     set_textbox(&mut driver, "fit.diagnostics.r2.input", "1.75")?;
     assert!(has_widget(&driver, "fit.alert.0"));
-    driver.click_widget_id("modal.ok")?;
-    assert!(driver.state().last_intent_error.as_deref().is_some_and(|e| e.contains("R² threshold")));
+    // CB-908: an out-of-range R² threshold blocks OK instead of committing and failing in the engine.
+    assert!(!widget_enabled(&driver, "modal.ok")?);
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
 
     driver.state_mut().last_intent_error = None;
