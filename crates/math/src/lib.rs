@@ -328,6 +328,7 @@ mod tests {
         assert_eq!(zero_se_z_and_p(2.5, 0.0), (f64::INFINITY, 0.0));
         assert_eq!(zero_se_z_and_p(-2.5, 0.0), (f64::NEG_INFINITY, 0.0));
 
+        // oracle: Abramowitz & Stegun Table 26.1 / R `qnorm(0.975) == 1.959963984540054`, two-sided `p == 0.05`.
         let (z, p) = zero_se_z_and_p(1.959_963_984_540_054, 1.0);
         assert!((z - 1.959_963_984_540_054).abs() < 1e-12);
         assert!((p - 0.05).abs() < 1e-12);
