@@ -1062,6 +1062,7 @@ dependencies = [
  "curvebook-math",
  "curvebook-palette",
  "curvebook-text",
+ "proptest",
  "serde",
  "serde_json",
 ]

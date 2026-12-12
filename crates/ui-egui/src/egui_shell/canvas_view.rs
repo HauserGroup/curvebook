@@ -8,14 +8,17 @@ mod graph_overlays;
 mod layout_hud;
 mod spatial_hover;
 mod state;
+mod task_bar;
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
 
+use curvebook_chart::{PointPt, RectPt};
 use curvebook_doc::{GraphSheet, LayoutSheet, ProjectDocument, SheetId};
 use curvebook_math::SafeClamp;
-use curvebook_tools::canvas::{MAX_ZOOM, MIN_ZOOM, SnapGuide};
+use curvebook_tools::canvas::{MAX_ZOOM, MIN_ZOOM, SnapGuide, compute_edge_scroll_delta};
+use curvebook_tools::guides::UserGuide;
 use egui::{CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use serde_json::json;
 
@@ -29,13 +32,14 @@ pub(super) use async_raster::{paint_chart_scene_vector_preview, render_gallery_s
 pub use graph_overlays::resolve_live_equation_tex;
 pub use layout_hud::compute_ruler_ticks;
 pub use state::{
-    CanvasHoverReadout, CanvasPerSheetViewportState, CanvasSceneRenderSlot, ImageGestureKind, ImageTransformGestureState, InlineTextBoxEditState,
-    LayoutPanelDragState,
+    ActiveUserGuideDrag, CanvasHoverReadout, CanvasPerSheetViewportState, CanvasSceneRenderSlot, ImageGestureKind, ImageTransformGestureState,
+    InlineTextBoxEditState, LayoutPanelDragState,
 };
 pub(crate) use state::{
     apply_focused_manual_zoom, apply_focused_pinch_zoom, apply_pane_pinch_zoom, focused_canvas_view, focused_pane_sheet_and_slot,
     reset_focused_zoom_to_fit, step_focused_manual_zoom,
 };
+pub use task_bar::{KeyedPlace, TaskBarPlace};
 
 use async_raster::{AsyncRasterWorkerHandle, CompositeSceneSpec, composite_async_scene_texture, resolve_cached_scene_entry};
 #[cfg(test)]
@@ -43,7 +47,7 @@ use async_raster::{AsyncRasterWorkerOwner, RasterWorkerResults};
 #[cfg(test)]
 use graph_overlays::build_km_risk_rows;
 use graph_overlays::{GraphHudInput, render_graph_hud_overlays};
-use layout_hud::{CanvasRulersSpec, LayoutHudInput, render_canvas_rulers, render_layout_hud_overlays};
+use layout_hud::{CanvasRulersSpec, LayoutHudInput, paint_and_interact_user_guides, render_canvas_rulers, render_layout_hud_overlays};
 #[cfg(test)]
 use spatial_hover::{PlottedPointSpatialIndex, hit_test_point_indexed};
 use state::paint_canvas_grid_overlay;
@@ -109,6 +113,12 @@ pub struct CanvasViewEguiState {
     pub hover_dwell_started_sec: Option<f64>,
     /// Whether the `450 ms` canvas point/colorbar hover card is currently open (`R20.21`).
     pub hover_dwell_card_open: bool,
+    /// Session-only user-placed ruler guides keyed per sheet (never persisted to `.curvebook`).
+    pub user_guides: BTreeMap<SheetId, Vec<UserGuide>>,
+    /// Active drag-out or reposition gesture for a session-only ruler guide.
+    pub dragging_user_guide: Option<ActiveUserGuideDrag>,
+    /// Remembered per-sheet drag offset for the contextual floating task bar.
+    pub task_bar_place: KeyedPlace,
 }
 
 impl Default for CanvasViewEguiState {
@@ -146,6 +156,9 @@ impl Default for CanvasViewEguiState {
             hover_dwell_key: None,
             hover_dwell_started_sec: None,
             hover_dwell_card_open: false,
+            user_guides: BTreeMap::new(),
+            dragging_user_guide: None,
+            task_bar_place: KeyedPlace::default(),
         }
     }
 }
@@ -432,16 +445,21 @@ pub fn render_canvas_view_for_sheet(
         render_canvas_rulers(
             ui,
             CanvasRulersSpec {
+                sheet_id: target_id,
                 mat_rect,
                 top_r: tr_r,
                 left_r: lr_r,
                 paper_rect,
+                scene_w_pt,
+                scene_h_pt,
                 eff_scale,
                 unit: app.canvas_dialogs.ruler_unit,
                 dpi: ruler_dpi,
                 enabled: ctx_in.enabled,
+                is_secondary_split: ctx_in.is_secondary_split,
                 tokens,
             },
+            state,
             meta,
         );
     }
@@ -482,6 +500,18 @@ pub fn render_canvas_view_for_sheet(
         report.grid_overlay_shown = true;
     }
 
+    paint_and_interact_user_guides(
+        ui,
+        &clipped_painter,
+        target_id,
+        mat_rect,
+        paper_rect,
+        (scene_w_pt, scene_h_pt),
+        (ctx_in.enabled, ctx_in.is_secondary_split),
+        tokens,
+        state,
+    );
+
     if let Some(gs) = gs_opt
         && let Some(ref sc) = scene
     {
@@ -512,6 +542,26 @@ pub fn render_canvas_view_for_sheet(
             intents,
             &mut report,
         );
+    }
+
+    // Edge-scrolling during active layout/annotation drag when pointer is held near a canvas edge.
+    if ctx_in.enabled
+        && (state.layout_drag.is_some() || state.image_gesture.is_some())
+        && let Some(ptr) = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()))
+    {
+        let vp = RectPt::new(f64::from(mat_rect.left()), f64::from(mat_rect.top()), f64::from(mat_rect.width()), f64::from(mat_rect.height()));
+        let delta =
+            compute_edge_scroll_delta(vp, PointPt::new(f64::from(ptr.x), f64::from(ptr.y)), [f64::from(pan.x), f64::from(pan.y)], 28.0, 12.0, 2000.0);
+        if delta[0].abs() > 1e-4 || delta[1].abs() > 1e-4 {
+            #[allow(clippy::cast_possible_truncation)]
+            intents.push(UiIntent::CanvasPanDelta { secondary: ctx_in.is_secondary_split, delta_x: delta[0] as f32, delta_y: delta[1] as f32 });
+            ui.ctx().request_repaint();
+        }
+    }
+
+    // Canvas image drag-and-drop: embed PNG/JPEG/TIFF at drop scene coordinates via Session::execute.
+    if ctx_in.enabled {
+        handle_canvas_image_drop(ui, &clipped_painter, target_id, ls_opt.is_some(), mat_rect, paper_rect, (scene_w_pt, scene_h_pt), tokens, intents);
     }
 
     // Pan gesture when dragging empty canvas with middle-mouse or Pan tool
@@ -563,6 +613,58 @@ pub fn render_canvas_view_for_sheet(
 
     report.hover_readout = state.hover_readout.clone();
     report
+}
+
+fn is_supported_image_extension(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "tif" | "tiff"))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_canvas_image_drop(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    sheet_id: &SheetId,
+    is_layout: bool,
+    mat_rect: Rect,
+    paper_rect: Rect,
+    scene_size_pt: (f32, f32),
+    tokens: &Tokens,
+    intents: &mut PendingUiIntents,
+) {
+    let pointer_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()));
+    let over_canvas = pointer_pos.is_some_and(|p| mat_rect.contains(p));
+    let hovering_image = over_canvas
+        && ui.input(|i| {
+            i.raw.hovered_files.iter().any(|f| f.path.as_deref().is_some_and(is_supported_image_extension) || f.mime.starts_with("image/"))
+        });
+    if hovering_image {
+        painter.rect_stroke(mat_rect.shrink(2.0), CornerRadius::ZERO, Stroke::new(2.0, tokens.accent), StrokeKind::Inside);
+    }
+
+    let dropped = ui.input(|i| i.raw.dropped_files.clone());
+    if dropped.is_empty() || !over_canvas {
+        return;
+    }
+    let sx = (paper_rect.width() / scene_size_pt.0.max(1.0)).max(1e-4);
+    let sy = (paper_rect.height() / scene_size_pt.1.max(1.0)).max(1e-4);
+    let anchor = pointer_pos.unwrap_or(paper_rect.center());
+    let drop_x = f64::from((anchor.x - paper_rect.left()) / sx).clamp_or_lo(0.0, f64::from(scene_size_pt.0));
+    let drop_y = f64::from((anchor.y - paper_rect.top()) / sy).clamp_or_lo(0.0, f64::from(scene_size_pt.1));
+    let cmd = if is_layout { "layout.insertImage" } else { "graph.insertImage" };
+
+    for (offset_idx, file) in dropped.iter().enumerate() {
+        let shift = (offset_idx as f64) * 14.0;
+        let bounds = [drop_x + shift, drop_y + shift, 180.0, 120.0];
+        let path = file.path();
+        if is_supported_image_extension(path)
+            && let Some(path_str) = path.to_str()
+        {
+            // Path confinement (`WorkdirGuard`) and `MAX_IMAGE_ASSET_BYTES` are enforced by `Session::execute`.
+            intents.push_engine(cmd, json!({ "sheet_id": sheet_id.as_str(), "path": path_str, "bounds_pt": bounds }));
+        }
+    }
 }
 
 fn sync_canvas_sheet_viewport_state(

@@ -454,6 +454,64 @@ fn spatial_index_hit_test_matches_linear_scan_including_ties() {
 }
 
 #[test]
+fn task_bar_placement_clamps_to_viewport_and_avoids_overlapping_anchor() {
+    use super::task_bar::{KeyedPlace, TaskBarPlace, compute_task_bar_rect};
+    use curvebook_doc::SheetId;
+
+    let viewport = Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0));
+    let bar_size = vec2(220.0, 30.0);
+
+    // 1. Anchor in middle: bar sits below anchor with no overlap and inside viewport.
+    let mid_anchor = Rect::from_min_size(pos2(200.0, 150.0), vec2(120.0, 80.0));
+    let mid_bar = compute_task_bar_rect(mid_anchor, bar_size, viewport, egui::Vec2::ZERO);
+    assert!(viewport.contains_rect(mid_bar), "mid bar must stay inside viewport: {mid_bar:?}");
+    assert!(!mid_bar.intersects(mid_anchor), "mid bar must not overlap anchor: {mid_bar:?}");
+    assert!(mid_bar.top() >= mid_anchor.bottom());
+
+    // 2. Anchor near bottom edge: bar flips above anchor instead of overlapping.
+    let bottom_anchor = Rect::from_min_size(pos2(200.0, 320.0), vec2(120.0, 70.0));
+    let bottom_bar = compute_task_bar_rect(bottom_anchor, bar_size, viewport, egui::Vec2::ZERO);
+    assert!(viewport.contains_rect(bottom_bar), "bottom bar must stay inside viewport: {bottom_bar:?}");
+    assert!(!bottom_bar.intersects(bottom_anchor), "bottom bar must flip above anchor: {bottom_bar:?}");
+    assert!(bottom_bar.bottom() <= bottom_anchor.top());
+
+    // 3. Large user drag offset still clamps inside viewport.
+    let offset_bar = compute_task_bar_rect(mid_anchor, bar_size, viewport, vec2(999.0, -999.0));
+    assert!(viewport.contains_rect(offset_bar), "offset bar must clamp to viewport: {offset_bar:?}");
+
+    // 4. KeyedPlace scopes unpinned offset per sheet and preserves pinned offset globally.
+    let s1 = SheetId::from("sheet-1");
+    let s2 = SheetId::from("sheet-2");
+    let mut place = KeyedPlace::default();
+    place.set(s1.clone(), true, TaskBarPlace { offset_px: [24.0, -12.0], pinned: false });
+    assert_eq!(place.for_key(&s1, true).offset_px, [24.0, -12.0]);
+    assert_eq!(place.for_key(&s2, true).offset_px, [0.0, 0.0]);
+    place.set(s1.clone(), true, TaskBarPlace { offset_px: [24.0, -12.0], pinned: true });
+    assert_eq!(place.for_key(&s2, false).offset_px, [24.0, -12.0]);
+}
+
+#[test]
+fn unit_spinners_evaluate_locale_safe_dimension_expressions() {
+    use crate::egui_shell::unit_spinners::{ScrubUnitKind, parse_scrub_text_input};
+    use crate::i18n::LocalePreset;
+
+    let en = LocalePreset::period_comma("en");
+    let de = LocalePreset::comma_semicolon("de");
+
+    let (v_en, _) = parse_scrub_text_input("180 / 2", ScrubUnitKind::Points, &en).expect("180 / 2");
+    assert!((v_en - 90.0).abs() < 1e-6);
+
+    let (v_de, u_de) = parse_scrub_text_input("3,5 in", ScrubUnitKind::Points, &de).expect("3,5 in");
+    assert!((u_de.unwrap_or(ScrubUnitKind::Points).convert(v_de, ScrubUnitKind::Points) - 252.0).abs() < 1e-6);
+
+    let (v_expr_de, u_expr_de) = parse_scrub_text_input("3,5 in + 0,5 in", ScrubUnitKind::Points, &de).expect("3,5 in + 0,5 in");
+    assert!((u_expr_de.unwrap_or(ScrubUnitKind::Points).convert(v_expr_de, ScrubUnitKind::Points) - 288.0).abs() < 1e-6);
+
+    let (v_mm, u_mm) = parse_scrub_text_input("25,4 mm * 2", ScrubUnitKind::Inches, &de).expect("25,4 mm * 2");
+    assert!((u_mm.unwrap_or(ScrubUnitKind::Inches).convert(v_mm, ScrubUnitKind::Inches) - 2.0).abs() < 1e-6);
+}
+
+#[test]
 fn typing_scope_suppresses_app_shortcuts_while_inline_canvas_text_active() {
     use crate::interaction::{KeyModifiers, ViewportMetrics, handle_key_down};
     use curvebook_doc::SheetId;

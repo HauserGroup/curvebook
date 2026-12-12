@@ -3,7 +3,10 @@
 use curvebook_chart::{ChartScene, PointPt, RectPt};
 use curvebook_doc::{LayoutItem, LayoutSheet, RectPt as DocRectPt, SheetId};
 use curvebook_math::SafeClamp;
+use curvebook_tools::bbox::{ResizeOptions, resize_rect_for_drag};
 use curvebook_tools::canvas::{PhysicalUnit, SnapGuide, SnapOrientation, SnapSource};
+use curvebook_tools::guides::{SnapSolveInput, UserGuide, solve_snap_guides};
+use curvebook_tools::readout::GestureReadout;
 use egui::{Color32, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use serde_json::json;
 
@@ -13,9 +16,13 @@ use crate::inspect::ZLayer;
 
 use super::async_raster::resolve_cached_scene;
 use super::context_menus::render_layout_context_menu_popup;
-use super::embedded_objects::{RectHandleCommit, SelectedImageTarget, image_handle_rects, render_selected_image_handles};
+use super::embedded_objects::{CANVAS_HANDLE_SIZE, RectHandleCommit, SelectedImageTarget, image_handle_rects, render_selected_image_handles};
 use super::spatial_hover::paint_hover_hud_card;
-use super::state::{CanvasOverlayCtx, ImageGestureKind, InlineTextBoxEditState, LayoutPanelDragState, active_gesture_bounds, doc_rect_to_screen};
+use super::state::{
+    ActiveUserGuideDrag, CanvasOverlayCtx, ImageGestureKind, InlineTextBoxEditState, LayoutPanelDragState, active_gesture_bounds,
+    bbox_cursor_to_egui, bbox_handle_screen_pos, bbox_handles_for_screen_rect, doc_rect_to_screen,
+};
+use super::task_bar::render_layout_task_bar;
 use super::{CanvasViewContext, CanvasViewEguiState, CanvasViewFrameReport, RULER_THICKNESS_PT};
 
 pub(super) struct LayoutHudInput<'a> {
@@ -149,7 +156,7 @@ pub(super) fn render_layout_hud_overlays(
         }
 
         let selected = state.selected_panel_index == Some(idx);
-        let suppress_drag = selected && (pointer_in_img_handle || resize_or_rot_active || pointer_in_panel_resize || panel_resize_active);
+        let suppress_drag = pointer_in_img_handle || resize_or_rot_active || pointer_in_panel_resize || panel_resize_active;
         let sense = if ctx_in.enabled && !suppress_drag { Sense::click_and_drag() } else { Sense::hover() };
         let p_resp = ui.interact(r, Id::unique(("layout_panel", ctx_in.is_secondary_split, ls.id.as_str(), idx)), sense);
 
@@ -270,13 +277,13 @@ pub(super) fn render_layout_hud_overlays(
                     start_scene_pt: [scene_pt.x, scene_pt.y],
                     initial_bounds_pt: bounds,
                     current_bounds_pt: bounds,
-                    resizing_corner: false,
+                    resize_handle: None,
                 });
             }
             if p_resp.dragged()
                 && let Some(drag) = state.layout_drag.as_mut()
                 && drag.item_index == idx
-                && !drag.resizing_corner
+                && drag.resize_handle.is_none()
             {
                 let ptr = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos())).unwrap_or(r.center());
                 let scene_pt =
@@ -286,21 +293,20 @@ pub(super) fn render_layout_hud_overlays(
                 let raw_x = round_tenth_pt(drag.initial_bounds_pt.x + dx);
                 let raw_y = round_tenth_pt(drag.initial_bounds_pt.y + dy);
                 let cand = curvebook_chart::RectPt::new(raw_x, raw_y, drag.initial_bounds_pt.width, drag.initial_bounds_pt.height);
+                let user_guides = state.user_guides.get(&ls.id).map_or(&[][..], Vec::as_slice);
                 let (snapped, guides) = if crate::egui_shell::trailing_studio::studio_snap_enabled(ui.ctx()) {
-                    snap_panel_with_tenth_precision(app, ls, idx, cand, &plot_origins)
+                    snap_panel_with_tenth_precision(app, ls, idx, cand, &plot_origins, user_guides)
                 } else {
                     (cand, Vec::new())
                 };
                 drag.current_bounds_pt = DocRectPt::new(snapped.x, snapped.y, snapped.width, snapped.height);
                 state.active_snap_guides = guides;
-                state.last_snap_readout = if crate::egui_shell::trailing_studio::studio_snap_enabled(ui.ctx()) {
-                    Some(format!("Snap: X={:.1} pt, Y={:.1} pt (0.1 pt)", snapped.x, snapped.y))
-                } else {
-                    None
-                };
+                let readout = format!("{} · 0.1 pt", GestureReadout::from_move(drag.initial_bounds_pt.into(), snapped).format_compact());
+                state.last_snap_readout = Some(readout.clone());
+                paint_hover_hud_card(painter, ptr + vec2(12.0, -18.0), &readout, tokens);
             }
             if p_resp.drag_stopped()
-                && state.layout_drag.as_ref().is_some_and(|d| d.item_index == idx && !d.resizing_corner)
+                && state.layout_drag.as_ref().is_some_and(|d| d.item_index == idx && d.resize_handle.is_none())
                 && let Some(drag) = state.layout_drag.take()
             {
                 if drag.current_bounds_pt != drag.initial_bounds_pt {
@@ -330,6 +336,9 @@ pub(super) fn render_layout_hud_overlays(
     handle_layout_canvas_deselect_and_delete(ui, ls, canvas_resp, ctx_in, suppress_deselect, state, intents);
 
     if let Some((sel_idx, init_bounds, rot_deg, lock_aspect)) = selected_img {
+        let page = ls.spec.page_size_pt();
+        let siblings: Vec<RectPt> =
+            ls.spec.items.iter().enumerate().filter(|(idx, _)| *idx != sel_idx).map(|(_, it)| layout_item_bounds_doc(it).into()).collect();
         render_selected_image_handles(
             ui,
             &ov,
@@ -338,6 +347,8 @@ pub(super) fn render_layout_hud_overlays(
                 target_idx: sel_idx,
                 init_bounds,
                 commit: RectHandleCommit::Image { is_layout: true, init_rot_deg: rot_deg, lock_aspect },
+                snap_page_bounds: Some(RectPt::new(0.0, 0.0, page.width, page.height)),
+                snap_siblings: siblings,
             },
             state,
             meta,
@@ -346,10 +357,12 @@ pub(super) fn render_layout_hud_overlays(
     } else if ctx_in.enabled
         && let Some(sel_idx) = selected_non_img_idx
     {
-        render_layout_panel_resize_handle(ui, &ov, ls, state, sel_idx, meta, intents);
+        render_layout_panel_resize_handles(ui, &ov, ls, state, sel_idx, meta, intents);
     }
 
     paint_layout_snap_guides(painter, app, paper_rect, sx, sy, tokens, state, report);
+
+    render_layout_task_bar(ui, &ov, ls, state, meta, intents);
 
     render_layout_context_menu_popup(ui, &ov, ls, state, meta, intents);
 }
@@ -368,7 +381,11 @@ fn paint_layout_snap_guides(
     let guides_to_draw = if !state.active_snap_guides.is_empty() { &state.active_snap_guides } else { &app.canvas_dialogs.canvas.active_snap_guides };
     report.snap_guide_count = guides_to_draw.len();
     for guide in guides_to_draw {
-        let col = if guide.source == SnapSource::PlotOrigin { tokens.error } else { tokens.accent };
+        let col = match guide.source {
+            SnapSource::PlotOrigin => tokens.error,
+            SnapSource::EqualGap => tokens.warning,
+            _ => tokens.accent,
+        };
         match guide.orientation {
             SnapOrientation::Vertical => {
                 let x = paper_rect.left() + (guide.position_pt as f32) * sx;
@@ -460,6 +477,7 @@ fn snap_panel_with_tenth_precision(
     moving_index: usize,
     candidate: RectPt,
     plot_origins: &[(usize, PointPt)],
+    user_guides: &[UserGuide],
 ) -> (RectPt, Vec<SnapGuide>) {
     let sibling_origins: Vec<PointPt> = plot_origins
         .iter()
@@ -471,8 +489,23 @@ fn snap_panel_with_tenth_precision(
             })
         })
         .collect();
-    let snap = app.canvas_dialogs.canvas.compute_layout_snap(&ls.spec, Some(moving_index), candidate, &sibling_origins);
-    let mut snapped = snap.snapped_bounds_pt;
+    let page = ls.spec.page_size_pt();
+    let siblings: Vec<RectPt> =
+        ls.spec.items.iter().enumerate().filter(|(idx, _)| *idx != moving_index).map(|(_, it)| layout_item_bounds_doc(it).into()).collect();
+    let snap = solve_snap_guides(&SnapSolveInput {
+        candidate,
+        page_bounds: Some(RectPt::new(0.0, 0.0, page.width, page.height)),
+        page_margin_pt: Some(36.0),
+        siblings: &siblings,
+        plot_origins: if ls.spec.align_plot_origins { &sibling_origins } else { &[] },
+        user_guides,
+        snap_to_grid: app.canvas_dialogs.canvas.snap_to_grid,
+        grid_pt: app.canvas_dialogs.canvas.snap_grid_pt,
+        tolerance_pt: app.canvas_dialogs.canvas.snap_tolerance_pt.max(0.0),
+        resize_handle: None,
+        min_span_pt: 16.0,
+    });
+    let mut snapped = snap.snapped_rect;
     let mut guides = snap.guides;
 
     // 0.1 pt plot-axis frame alignment against sibling plot frames
@@ -576,19 +609,37 @@ impl RulerDisplayUnit {
 }
 
 pub(super) struct CanvasRulersSpec<'a> {
+    pub(super) sheet_id: &'a SheetId,
     pub(super) mat_rect: Rect,
     pub(super) top_r: Rect,
     pub(super) left_r: Rect,
     pub(super) paper_rect: Rect,
+    pub(super) scene_w_pt: f32,
+    pub(super) scene_h_pt: f32,
     pub(super) eff_scale: f32,
     pub(super) unit: PhysicalUnit,
     pub(super) dpi: f32,
     pub(super) enabled: bool,
+    pub(super) is_secondary_split: bool,
     pub(super) tokens: &'a Tokens,
 }
 
-pub(super) fn render_canvas_rulers(ui: &mut egui::Ui, spec: CanvasRulersSpec<'_>, meta: &mut FrameInspectMeta) {
-    let CanvasRulersSpec { mat_rect, top_r, left_r, paper_rect, eff_scale, unit, dpi, enabled, tokens } = spec;
+pub(super) fn render_canvas_rulers(ui: &mut egui::Ui, spec: CanvasRulersSpec<'_>, state: &mut CanvasViewEguiState, meta: &mut FrameInspectMeta) {
+    let CanvasRulersSpec {
+        sheet_id,
+        mat_rect,
+        top_r,
+        left_r,
+        paper_rect,
+        scene_w_pt,
+        scene_h_pt,
+        eff_scale,
+        unit,
+        dpi,
+        enabled,
+        is_secondary_split,
+        tokens,
+    } = spec;
     let outer_clip = ui.painter().clip_rect();
     let corner = Rect::from_min_size(pos2(left_r.left(), top_r.top()), vec2(RULER_THICKNESS_PT, RULER_THICKNESS_PT));
     let corner_clip = outer_clip.intersect(corner);
@@ -703,6 +754,167 @@ pub(super) fn render_canvas_rulers(ui: &mut egui::Ui, spec: CanvasRulersSpec<'_>
             }
         }
     }
+
+    // Ruler drag-out session guides: drag from top ruler for Horizontal guide, left ruler for Vertical guide.
+    if enabled {
+        let sx = (paper_rect.width() / scene_w_pt.max(1.0)).max(1e-4);
+        let sy = (paper_rect.height() / scene_h_pt.max(1.0)).max(1e-4);
+        for (strip_r, orient, slug) in [(top_r, SnapOrientation::Horizontal, "top"), (left_r, SnapOrientation::Vertical, "left")] {
+            let strip_resp = ui
+                .interact(strip_r, Id::unique(("canvas_ruler_drag", is_secondary_split, sheet_id.as_str(), slug)), Sense::drag())
+                .on_hover_cursor(match orient {
+                    SnapOrientation::Horizontal => egui::CursorIcon::ResizeVertical,
+                    SnapOrientation::Vertical => egui::CursorIcon::ResizeHorizontal,
+                });
+            if strip_resp.drag_started_by(egui::PointerButton::Primary) {
+                let ptr = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos())).unwrap_or(strip_r.center());
+                let pos_pt = match orient {
+                    SnapOrientation::Horizontal => f64::from((ptr.y - paper_rect.top()) / sy),
+                    SnapOrientation::Vertical => f64::from((ptr.x - paper_rect.left()) / sx),
+                };
+                state.dragging_user_guide = Some(ActiveUserGuideDrag {
+                    sheet_id: sheet_id.clone(),
+                    orientation: orient,
+                    existing_index: None,
+                    pos_pt: round_tenth_pt(pos_pt),
+                });
+            }
+            if strip_resp.dragged_by(egui::PointerButton::Primary)
+                && let Some(drag) = state.dragging_user_guide.as_mut()
+                && drag.sheet_id == *sheet_id
+                && drag.existing_index.is_none()
+                && drag.orientation == orient
+                && let Some(ptr) = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()))
+            {
+                let pos_pt = match orient {
+                    SnapOrientation::Horizontal => f64::from((ptr.y - paper_rect.top()) / sy),
+                    SnapOrientation::Vertical => f64::from((ptr.x - paper_rect.left()) / sx),
+                };
+                drag.pos_pt = round_tenth_pt(pos_pt);
+            }
+            if strip_resp.drag_stopped_by(egui::PointerButton::Primary)
+                && state
+                    .dragging_user_guide
+                    .as_ref()
+                    .is_some_and(|d| d.sheet_id == *sheet_id && d.existing_index.is_none() && d.orientation == orient)
+                && let Some(drag) = state.dragging_user_guide.take()
+            {
+                let ptr = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()));
+                let in_canvas = ptr.is_some_and(|p| mat_rect.contains(p));
+                if in_canvas {
+                    state.user_guides.entry(sheet_id.clone()).or_default().push(UserGuide { orientation: drag.orientation, pos_pt: drag.pos_pt });
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_and_interact_user_guides(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    sheet_id: &SheetId,
+    mat_rect: Rect,
+    paper_rect: Rect,
+    scene_size_pt: (f32, f32),
+    flags: (bool, bool),
+    tokens: &Tokens,
+    state: &mut CanvasViewEguiState,
+) {
+    let (enabled, is_secondary_split) = flags;
+    let sx = (paper_rect.width() / scene_size_pt.0.max(1.0)).max(1e-4);
+    let sy = (paper_rect.height() / scene_size_pt.1.max(1.0)).max(1e-4);
+    let guide_col = tokens.accent_strong;
+    let guides_snapshot = state.user_guides.get(sheet_id).cloned().unwrap_or_default();
+    let mut remove_idx: Option<usize> = None;
+    let mut update_entry: Option<(usize, f64)> = None;
+
+    for (idx, guide) in guides_snapshot.iter().enumerate() {
+        let active_pos = state
+            .dragging_user_guide
+            .as_ref()
+            .filter(|d| d.sheet_id == *sheet_id && d.existing_index == Some(idx))
+            .map_or(guide.pos_pt, |d| d.pos_pt);
+        let hit_rect = match guide.orientation {
+            SnapOrientation::Vertical => {
+                let x = paper_rect.left() + (active_pos as f32) * sx;
+                painter.line_segment([pos2(x, mat_rect.top()), pos2(x, mat_rect.bottom())], Stroke::new(1.0, guide_col));
+                Rect::from_center_size(pos2(x, mat_rect.center().y), vec2(8.0, mat_rect.height()))
+            }
+            SnapOrientation::Horizontal => {
+                let y = paper_rect.top() + (active_pos as f32) * sy;
+                painter.line_segment([pos2(mat_rect.left(), y), pos2(mat_rect.right(), y)], Stroke::new(1.0, guide_col));
+                Rect::from_center_size(pos2(mat_rect.center().x, y), vec2(mat_rect.width(), 8.0))
+            }
+        };
+        if !enabled {
+            continue;
+        }
+        let g_resp = ui
+            .interact(hit_rect.intersect(mat_rect), Id::unique(("canvas_user_guide", is_secondary_split, sheet_id.as_str(), idx)), Sense::drag())
+            .on_hover_cursor(match guide.orientation {
+                SnapOrientation::Vertical => egui::CursorIcon::ResizeHorizontal,
+                SnapOrientation::Horizontal => egui::CursorIcon::ResizeVertical,
+            });
+        if g_resp.drag_started_by(egui::PointerButton::Primary) {
+            state.dragging_user_guide = Some(ActiveUserGuideDrag {
+                sheet_id: sheet_id.clone(),
+                orientation: guide.orientation,
+                existing_index: Some(idx),
+                pos_pt: guide.pos_pt,
+            });
+        }
+        if g_resp.dragged_by(egui::PointerButton::Primary)
+            && let Some(drag) = state.dragging_user_guide.as_mut()
+            && drag.sheet_id == *sheet_id
+            && drag.existing_index == Some(idx)
+            && let Some(ptr) = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()))
+        {
+            drag.pos_pt = round_tenth_pt(match guide.orientation {
+                SnapOrientation::Vertical => f64::from((ptr.x - paper_rect.left()) / sx),
+                SnapOrientation::Horizontal => f64::from((ptr.y - paper_rect.top()) / sy),
+            });
+        }
+        if g_resp.drag_stopped_by(egui::PointerButton::Primary)
+            && state.dragging_user_guide.as_ref().is_some_and(|d| d.sheet_id == *sheet_id && d.existing_index == Some(idx))
+            && let Some(drag) = state.dragging_user_guide.take()
+        {
+            let ptr = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()));
+            if ptr.is_some_and(|p| mat_rect.contains(p)) {
+                update_entry = Some((idx, drag.pos_pt));
+            } else {
+                remove_idx = Some(idx);
+            }
+        }
+    }
+
+    if let Some((idx, pos_pt)) = update_entry
+        && let Some(list) = state.user_guides.get_mut(sheet_id)
+        && let Some(entry) = list.get_mut(idx)
+    {
+        entry.pos_pt = pos_pt;
+    } else if let Some(idx) = remove_idx
+        && let Some(list) = state.user_guides.get_mut(sheet_id)
+        && idx < list.len()
+    {
+        list.remove(idx);
+    }
+
+    if let Some(drag) = state.dragging_user_guide.as_ref()
+        && drag.sheet_id == *sheet_id
+        && drag.existing_index.is_none()
+    {
+        match drag.orientation {
+            SnapOrientation::Vertical => {
+                let x = paper_rect.left() + (drag.pos_pt as f32) * sx;
+                painter.line_segment([pos2(x, mat_rect.top()), pos2(x, mat_rect.bottom())], Stroke::new(1.25, tokens.accent));
+            }
+            SnapOrientation::Horizontal => {
+                let y = paper_rect.top() + (drag.pos_pt as f32) * sy;
+                painter.line_segment([pos2(mat_rect.left(), y), pos2(mat_rect.right(), y)], Stroke::new(1.25, tokens.accent));
+            }
+        }
+    }
 }
 
 /// Compute `(screen_px, physical_unit_label_value)` ruler ticks across `[visible_min_px, visible_max_px]`
@@ -779,7 +991,7 @@ fn selected_non_image_panel_state(
     ptr_pos: Option<Pos2>,
     selected_is_image: bool,
 ) -> (Option<usize>, bool, bool) {
-    let panel_resize_active = state.layout_drag.as_ref().is_some_and(|d| d.sheet_id == ls.id && d.resizing_corner);
+    let panel_resize_active = state.layout_drag.as_ref().is_some_and(|d| d.sheet_id == ls.id && d.resize_handle.is_some());
     if selected_is_image {
         return (None, false, panel_resize_active);
     }
@@ -795,12 +1007,13 @@ fn selected_non_image_panel_state(
         .filter(|d| d.sheet_id == ls.id && d.item_index == sel_idx)
         .map_or_else(|| layout_item_bounds_doc(item), |d| d.current_bounds_pt);
     let sel_r = doc_rect_to_screen(paper_rect, sx, sy, b);
-    let se_rect = Rect::from_center_size(sel_r.right_bottom(), vec2(10.0, 10.0));
-    let ptr_in_handle = ptr_pos.is_some_and(|p| se_rect.contains(p));
+    let ptr_in_handle = ptr_pos.is_some_and(|p| {
+        bbox_handles_for_screen_rect(sel_r).iter().any(|&h| Rect::from_center_size(bbox_handle_screen_pos(sel_r, h), CANVAS_HANDLE_SIZE).contains(p))
+    });
     (Some(sel_idx), ptr_in_handle, panel_resize_active)
 }
 
-fn render_layout_panel_resize_handle(
+fn render_layout_panel_resize_handles(
     ui: &mut egui::Ui,
     ov: &CanvasOverlayCtx<'_>,
     ls: &LayoutSheet,
@@ -819,99 +1032,140 @@ fn render_layout_panel_resize_handle(
         .map_or_else(|| layout_item_bounds_doc(item), |d| d.current_bounds_pt);
     let sel_r = doc_rect_to_screen(ov.paper_rect, ov.sx, ov.sy, bounds);
     let clip_all = ov.mat_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect);
-    let se_rect = Rect::from_center_size(sel_r.right_bottom(), vec2(10.0, 10.0));
-    let resizing_this = state.layout_drag.as_ref().is_some_and(|d| d.sheet_id == ls.id && d.item_index == sel_idx && d.resizing_corner);
-    let se_vis = se_rect.intersect(clip_all);
-    let se_visible = se_vis.width() >= 4.0 && se_vis.height() >= 4.0;
-    if !resizing_this && !se_visible {
-        return;
-    }
+    let resizing_this = state.layout_drag.as_ref().is_some_and(|d| d.sheet_id == ls.id && d.item_index == sel_idx && d.resize_handle.is_some());
 
     if resizing_this {
         ov.painter.rect_stroke(sel_r, CornerRadius::ZERO, Stroke::new(1.5, ov.tokens.accent), StrokeKind::Outside);
     }
 
-    let wid = format!("canvas.layout_panel.{sel_idx}.resize_se");
-    let interact_rect = if se_visible { se_vis } else { se_rect };
-    let h_resp = ui
-        .interact(interact_rect, Id::unique(("layout_panel_resize_se", ov.is_secondary_split, ls.id.as_str(), sel_idx)), Sense::click_and_drag())
-        .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
-    h_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ov.enabled, "Resize Panel Corner (SE)"));
-    if se_visible {
-        let fill = if h_resp.hovered() || resizing_this { ov.tokens.accent } else { ov.tokens.surface_bg };
-        ov.painter.rect(se_rect, CornerRadius::same(2), fill, Stroke::new(1.5, ov.tokens.accent), StrokeKind::Middle);
-        meta.record_response(
-            ui,
-            &h_resp,
-            FrameInspectEntryInput {
-                widget_id: &wid,
-                role: "button",
-                label: "Resize Panel Corner (SE)",
-                command_id: Some("layout.setSpec"),
-                value: Some(json!({ "bounds_pt": [bounds.x, bounds.y, bounds.width, bounds.height] })),
-                enabled: ov.enabled,
-                disabled_reason: None,
-                z_layer: ZLayer::FloatingOverlay,
-                ellipsized: false,
-                full_label: None,
-            },
-        );
-    }
+    let page = ls.spec.page_size_pt();
+    let page_bounds = RectPt::new(0.0, 0.0, page.width, page.height);
+    let siblings: Vec<RectPt> =
+        ls.spec.items.iter().enumerate().filter(|(idx, _)| *idx != sel_idx).map(|(_, it)| layout_item_bounds_doc(it).into()).collect();
 
-    if h_resp.drag_started() {
-        let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(se_rect.center());
-        let sc = ov.screen_to_scene(ptr);
-        let base_bounds = layout_item_bounds_doc(item);
-        state.selected_panel_index = Some(sel_idx);
-        state.layout_drag = Some(LayoutPanelDragState {
-            sheet_id: ls.id.clone(),
-            item_index: sel_idx,
-            start_scene_pt: [sc.x, sc.y],
-            initial_bounds_pt: base_bounds,
-            current_bounds_pt: base_bounds,
-            resizing_corner: true,
-        });
-    }
-    if h_resp.dragged()
-        && let Some(drag) = state.layout_drag.as_mut()
-        && drag.sheet_id == ls.id
-        && drag.item_index == sel_idx
-        && drag.resizing_corner
-    {
-        let ptr = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos())).unwrap_or(se_rect.center());
-        let sc = ov.screen_to_scene(ptr);
-        let raw_w = (drag.initial_bounds_pt.width + (sc.x - drag.start_scene_pt[0])).max(16.0);
-        let raw_h = (drag.initial_bounds_pt.height + (sc.y - drag.start_scene_pt[1])).max(16.0);
-        let preserve_aspect = matches!(item, LayoutItem::LiveGraph { .. }) && !ui.input(|i| i.modifiers.shift);
-        let (new_w, new_h) = if preserve_aspect && drag.initial_bounds_pt.width > 1e-4 && drag.initial_bounds_pt.height > 1e-4 {
-            let aspect = drag.initial_bounds_pt.width / drag.initial_bounds_pt.height;
-            let scale_w = raw_w / drag.initial_bounds_pt.width;
-            let scale_h = raw_h / drag.initial_bounds_pt.height;
-            let scale = scale_w.min(scale_h);
-            let min_scale = (16.0 / drag.initial_bounds_pt.width).max(16.0 / drag.initial_bounds_pt.height);
-            let s = scale.max(min_scale);
-            let w = round_tenth_pt((drag.initial_bounds_pt.width * s).max(16.0));
-            let h = round_tenth_pt((w / aspect).max(16.0));
-            (w, h)
-        } else {
-            (round_tenth_pt(raw_w), round_tenth_pt(raw_h))
-        };
-        drag.current_bounds_pt = DocRectPt::new(drag.initial_bounds_pt.x, drag.initial_bounds_pt.y, new_w, new_h);
-        state.last_snap_readout = Some(format!("Size: W={new_w:.1} pt, H={new_h:.1} pt (0.1 pt)"));
-    }
-    if h_resp.drag_stopped()
-        && state.layout_drag.as_ref().is_some_and(|d| d.sheet_id == ls.id && d.item_index == sel_idx && d.resizing_corner)
-        && let Some(drag) = state.layout_drag.take()
-    {
-        if drag.current_bounds_pt != drag.initial_bounds_pt {
-            let mut updated_items = ls.spec.items.clone();
-            if let Some(target_item) = updated_items.get_mut(sel_idx) {
-                set_layout_item_bounds_doc(target_item, drag.current_bounds_pt);
-                intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": updated_items } }));
-            }
+    for &handle in bbox_handles_for_screen_rect(sel_r) {
+        let slug = handle.slug();
+        let h_center = bbox_handle_screen_pos(sel_r, handle);
+        let h_rect = Rect::from_center_size(h_center, CANVAS_HANDLE_SIZE);
+        let h_vis = h_rect.intersect(clip_all);
+        let h_visible = h_vis.width() >= 4.0 && h_vis.height() >= 4.0;
+        let active_this =
+            state.layout_drag.as_ref().is_some_and(|d| d.sheet_id == ls.id && d.item_index == sel_idx && d.resize_handle == Some(handle));
+        if !active_this && !h_visible {
+            continue;
         }
-        state.active_snap_guides.clear();
-        state.last_snap_readout = None;
+
+        let wid = format!("canvas.layout_panel.{sel_idx}.resize_{slug}");
+        let label = format!("Resize Panel ({})", handle.label());
+        let ak_label = label.clone();
+        let interact_rect = if h_visible { h_vis } else { h_rect };
+        let h_resp = ui
+            .interact(
+                interact_rect,
+                Id::unique(("layout_panel_resize", ov.is_secondary_split, ls.id.as_str(), sel_idx, slug)),
+                Sense::click_and_drag(),
+            )
+            .on_hover_cursor(bbox_cursor_to_egui(handle.cursor()));
+        let enabled = ov.enabled;
+        h_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_label.clone()));
+        if h_visible {
+            let fill = if h_resp.hovered() || active_this { ov.tokens.accent } else { ov.tokens.surface_bg };
+            ov.painter.rect(h_rect, CornerRadius::same(2), fill, Stroke::new(1.5, ov.tokens.accent), StrokeKind::Middle);
+            meta.record_response(
+                ui,
+                &h_resp,
+                FrameInspectEntryInput {
+                    widget_id: &wid,
+                    role: "button",
+                    label: &label,
+                    command_id: Some("layout.setSpec"),
+                    value: Some(json!({ "bounds_pt": [bounds.x, bounds.y, bounds.width, bounds.height] })),
+                    enabled: ov.enabled,
+                    disabled_reason: None,
+                    z_layer: ZLayer::FloatingOverlay,
+                    ellipsized: false,
+                    full_label: None,
+                },
+            );
+        }
+
+        if h_resp.drag_started() {
+            let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(h_rect.center());
+            let sc = ov.screen_to_scene(ptr);
+            let base_bounds = layout_item_bounds_doc(item);
+            state.selected_panel_index = Some(sel_idx);
+            state.layout_drag = Some(LayoutPanelDragState {
+                sheet_id: ls.id.clone(),
+                item_index: sel_idx,
+                start_scene_pt: [sc.x, sc.y],
+                initial_bounds_pt: base_bounds,
+                current_bounds_pt: base_bounds,
+                resize_handle: Some(handle),
+            });
+        }
+        if (h_resp.dragged() || h_resp.drag_stopped())
+            && let Some(drag) = state.layout_drag.as_mut()
+            && drag.sheet_id == ls.id
+            && drag.item_index == sel_idx
+            && drag.resize_handle == Some(handle)
+        {
+            let ptr = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos())).unwrap_or(h_rect.center());
+            let sc = ov.screen_to_scene(ptr);
+            let init_rect: RectPt = drag.initial_bounds_pt.into();
+            let start_handle = handle.pos(init_rect);
+            let target_pt = PointPt::new(start_handle.x + (sc.x - drag.start_scene_pt[0]), start_handle.y + (sc.y - drag.start_scene_pt[1]));
+            let (shift_held, alt_held) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
+            let proportional = if matches!(item, LayoutItem::LiveGraph { .. }) && handle.is_corner() { !shift_held } else { shift_held };
+
+            let mut resized = resize_rect_for_drag(
+                init_rect,
+                handle,
+                target_pt,
+                ResizeOptions { proportional, from_center: alt_held, min_width_pt: 16.0, min_height_pt: 16.0 },
+            );
+            if !proportional && !alt_held && crate::egui_shell::trailing_studio::studio_snap_enabled(ui.ctx()) {
+                let user_guides = state.user_guides.get(&ls.id).map_or(&[][..], Vec::as_slice);
+                let out = solve_snap_guides(&SnapSolveInput {
+                    candidate: resized,
+                    page_bounds: Some(page_bounds),
+                    page_margin_pt: Some(36.0),
+                    siblings: &siblings,
+                    plot_origins: &[],
+                    user_guides,
+                    snap_to_grid: ov.app.canvas_dialogs.canvas.snap_to_grid,
+                    grid_pt: ov.app.canvas_dialogs.canvas.snap_grid_pt,
+                    tolerance_pt: ov.app.canvas_dialogs.canvas.snap_tolerance_pt.max(2.0),
+                    resize_handle: Some(handle),
+                    min_span_pt: 16.0,
+                });
+                resized = out.snapped_rect;
+                state.active_snap_guides = out.guides;
+            } else {
+                state.active_snap_guides.clear();
+            }
+
+            let next_x = if (resized.x - init_rect.x).abs() < 1e-9 { drag.initial_bounds_pt.x } else { round_tenth_pt(resized.x) };
+            let next_y = if (resized.y - init_rect.y).abs() < 1e-9 { drag.initial_bounds_pt.y } else { round_tenth_pt(resized.y) };
+            let next_bounds = DocRectPt::new(next_x, next_y, round_tenth_pt(resized.width), round_tenth_pt(resized.height));
+            drag.current_bounds_pt = next_bounds;
+            let readout = GestureReadout::from_resize(next_bounds.into()).format_compact();
+            state.last_snap_readout = Some(readout.clone());
+            paint_hover_hud_card(ov.painter, ptr + vec2(12.0, -18.0), &readout, ov.tokens);
+        }
+        if h_resp.drag_stopped()
+            && state.layout_drag.as_ref().is_some_and(|d| d.sheet_id == ls.id && d.item_index == sel_idx && d.resize_handle == Some(handle))
+            && let Some(drag) = state.layout_drag.take()
+        {
+            if drag.current_bounds_pt != drag.initial_bounds_pt {
+                let mut updated_items = ls.spec.items.clone();
+                if let Some(target_item) = updated_items.get_mut(sel_idx) {
+                    set_layout_item_bounds_doc(target_item, drag.current_bounds_pt);
+                    intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": updated_items } }));
+                }
+            }
+            state.active_snap_guides.clear();
+            state.last_snap_readout = None;
+        }
     }
 }
 
