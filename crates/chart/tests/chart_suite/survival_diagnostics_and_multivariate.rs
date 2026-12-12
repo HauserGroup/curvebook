@@ -1756,3 +1756,204 @@ fn heatmap_tiles_match_colorbar_across_small_and_wide_numeric_domains() -> TestR
     );
     Ok(())
 }
+
+#[test]
+fn bubble_size_scale_all_five_f5_1_cases_and_size_guide() -> TestResult {
+    use curvebook_chart::scales::{BubbleMarkKind, BubbleSizeScale, NO_SIZE_STROKE_COLOR, ZERO_DOT_RADIUS_PT};
+    use curvebook_doc::{ColorChannelMapping, FigureStyleProfile, MultivariateGraphEncoding, MultivariatePlotMode, SizeChannelMapping};
+
+    // 1. Unit-level mapping invariants across all 5 F5.1 cases.
+    let scale = BubbleSizeScale::from_values([Some(100.0), Some(25.0), Some(-25.0), Some(0.0), Some(0.1), None], 3.0, 12.0);
+    assert_eq!(scale.map(Some(100.0)), BubbleMarkKind::Positive { radius_pt: 12.0, clamped_to_min: false });
+    assert_eq!(scale.map(Some(25.0)), BubbleMarkKind::Positive { radius_pt: 6.0, clamped_to_min: false });
+    assert_eq!(scale.map(Some(-25.0)), BubbleMarkKind::Negative { radius_pt: 6.0, clamped_to_min: false });
+    assert_eq!(scale.map(Some(0.0)), BubbleMarkKind::Zero { radius_pt: ZERO_DOT_RADIUS_PT });
+    assert_eq!(scale.map(Some(0.1)), BubbleMarkKind::Positive { radius_pt: 3.0, clamped_to_min: true });
+    assert!(matches!(scale.map(None), BubbleMarkKind::Missing { .. }));
+    assert!(scale.has_positive && scale.has_negative && scale.has_zero && scale.has_clamped_small);
+    assert_eq!(scale.missing_count, 1);
+    assert!((scale.min_threshold_value() - 6.25).abs() < 1e-9);
+
+    // 2. Compiled scene with positive, negative, zero, tiny clamped, missing, and excluded size values.
+    let mut mv = MultipleVariablesTable::new(3, 6)?;
+    mv.variables[0].title = String::from("X");
+    mv.variables[1].title = String::from("Y");
+    mv.variables[2].title = String::from("Effect");
+    let rows = [
+        (1.0, 1.0, Cell::number(100.0)),
+        (2.0, 2.0, Cell::number(-25.0)),
+        (3.0, 3.0, Cell::number(0.0)),
+        (4.0, 4.0, Cell::number(0.1)),
+        (5.0, 5.0, Cell::empty()),
+        (6.0, 6.0, Cell::excluded_number(50.0)),
+    ];
+    for (r, (x, y, s)) in rows.into_iter().enumerate() {
+        mv.variables[0].cells[r] = Cell::number(x);
+        mv.variables[1].cells[r] = Cell::number(y);
+        mv.variables[2].cells[r] = s;
+    }
+    let ds = DataSheet::new(SheetId::new("mv-bub-f51"), "BubF51", TableArchetype::MultipleVariables(mv))?;
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-bub-f51"), &ds)?;
+    gs.spec.multivariate = Some(MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::BubbleScatter,
+        x_column: 0,
+        y_column: 1,
+        color: ColorChannelMapping::Constant(Rgba8::rgb(0, 114, 178)),
+        size: SizeChannelMapping::Variable { column: 2, min_radius_pt: 3.0, max_radius_pt: 12.0 },
+        label_column: None,
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    });
+    let scene = compile_graph(&gs, &doc)?;
+    assert!(all_points_finite(&scene));
+
+    // Missing + excluded = 2 missing size values -> ChartWarning with count 2.
+    assert!(
+        scene.warnings.iter().any(|w| w.code == "missing_bubble_size" && w.message.contains("2 observation(s)")),
+        "expected missing_bubble_size warning with count 2: {:?}",
+        scene.warnings
+    );
+
+    // Bubble size guide emits title, signed + / - entries, threshold "≤ ...", "0", and "No size".
+    let texts = plain_texts(&scene);
+    assert!(texts.iter().any(|t| t == "Effect"), "size guide must show column title: {texts:?}");
+    assert!(texts.iter().any(|t| t.starts_with('+')), "signed guide must show + entry: {texts:?}");
+    assert!(texts.iter().any(|t| t.starts_with('\u{2212}')), "signed guide must show − entry: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains('\u{2264}')), "clamped guide must state ≤ threshold: {texts:?}");
+    assert!(texts.iter().any(|t| t == "0"), "guide must show 0 entry: {texts:?}");
+    assert!(texts.iter().any(|t| t == "No size"), "guide must show No size entry: {texts:?}");
+
+    // Negative bubble rendered as open marker (fill: None, stroked with series color) inside plot_rect.
+    let open_neg_bubbles = scene
+        .primitives
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ScenePrimitive::Path { fill: None, stroke: Some(s), clip: Some(c), .. }
+                    if s.color == Rgba8::rgba(0, 114, 178, 235) && *c == scene.plot_rect_pt
+            )
+        })
+        .count();
+    assert_eq!(open_neg_bubbles, 1, "negative bubble must render as open stroked marker");
+
+    // Two missing/excluded size points rendered as no-size cross markers (NO_SIZE_STROKE_COLOR).
+    let no_size_marks = scene
+        .primitives
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ScenePrimitive::Path { fill: None, stroke: Some(s), clip: Some(c), .. }
+                    if s.color == NO_SIZE_STROKE_COLOR && *c == scene.plot_rect_pt
+            )
+        })
+        .count();
+    assert_eq!(no_size_marks, 2, "missing and excluded size points must draw distinct no-size markers");
+
+    // 3. All-zero dataset draws zero dots (never midpoint bubbles).
+    let mut mv_zero = MultipleVariablesTable::new(3, 3)?;
+    for r in 0..3 {
+        mv_zero.variables[0].cells[r] = Cell::number((r + 1) as f64);
+        mv_zero.variables[1].cells[r] = Cell::number((r + 2) as f64);
+        mv_zero.variables[2].cells[r] = Cell::number(0.0);
+    }
+    let ds_zero = DataSheet::new(SheetId::new("mv-bub-zero"), "BubZero", TableArchetype::MultipleVariables(mv_zero))?;
+    let mut doc_zero = ProjectDocument::default();
+    doc_zero.add_data_sheet(ds_zero.clone())?;
+    let mut gs_zero = gs.clone();
+    gs_zero.spec.primary_source_sheet_id = ds_zero.id;
+    let scene_zero = compile_graph(&gs_zero, &doc_zero)?;
+    assert_eq!(scene_zero.plotted_points.len(), 3);
+    assert!(
+        scene_zero.plotted_points.iter().all(|p| (p.radius_pt - 3.0).abs() < 1e-6),
+        "all-zero bubbles must use zero dot (clamped meta hit radius 3.0, never midpoint 7.5): {:?}",
+        scene_zero.plotted_points
+    );
+
+    // 4. LegacyV1 preserves legacy sizing (no missing_bubble_size warning, no size guide).
+    let mut gs_legacy = gs.clone();
+    gs_legacy.spec.figure_style.profile = FigureStyleProfile::LegacyV1;
+    let scene_legacy = compile_graph(&gs_legacy, &doc)?;
+    assert!(!scene_legacy.warnings.iter().any(|w| w.code == "missing_bubble_size"));
+    assert!(!plain_texts(&scene_legacy).iter().any(|t| t == "No size"));
+    Ok(())
+}
+
+#[test]
+fn excluded_points_render_as_open_grey_marks_across_families_f4_3() -> TestResult {
+    use curvebook_chart::EXCLUDED_POINT_STROKE_COLOR;
+    use curvebook_doc::FigureStyleProfile;
+
+    let count_excluded_marks = |scene: &ChartScene| -> usize {
+        scene
+            .primitives
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p,
+                    ScenePrimitive::Path { fill: None, stroke: Some(s), clip: Some(c), .. }
+                        if s.color == EXCLUDED_POINT_STROKE_COLOR && *c == scene.plot_rect_pt
+                )
+            })
+            .count()
+    };
+
+    // 1. Column table: excluded value stays out of summary bar/dots and draws as open grey mark.
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 4)?;
+    col.data_sets[0].title = String::from("GroupA");
+    col.data_sets[0].cells[0][0] = Cell::number(10.0);
+    col.data_sets[0].cells[1][0] = Cell::number(12.0);
+    col.data_sets[0].cells[2][0] = Cell::number(14.0);
+    col.data_sets[0].cells[3][0] = Cell::excluded_number(11.0);
+    let ds_col = DataSheet::new(SheetId::new("col-f43"), "ColF43", TableArchetype::Column(col))?;
+    let mut doc_col = ProjectDocument::default();
+    doc_col.add_data_sheet(ds_col.clone())?;
+    let gs_col = GraphSheet::new_uninitialized_for_data(SheetId::new("g-col-f43"), &ds_col)?;
+    let sc_col = compile_graph(&gs_col, &doc_col)?;
+    assert_eq!(count_excluded_marks(&sc_col), 1, "Column UnifiedV1 must draw 1 open grey excluded mark");
+
+    let mut gs_col_hide = gs_col.clone();
+    gs_col_hide.spec.hide_excluded_points = true;
+    assert_eq!(count_excluded_marks(&compile_graph(&gs_col_hide, &doc_col)?), 0, "hide_excluded_points suppresses mark");
+
+    let mut gs_col_leg = gs_col;
+    gs_col_leg.spec.figure_style.profile = FigureStyleProfile::LegacyV1;
+    assert_eq!(count_excluded_marks(&compile_graph(&gs_col_leg, &doc_col)?), 0, "LegacyV1 omits excluded mark (F2.11)");
+
+    // 2. Grouped table: excluded replicate draws as open grey mark.
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 1, 1)?;
+    grp.data_sets[0].cells[0] = vec![Cell::number(10.0), Cell::number(14.0), Cell::excluded_number(12.0)];
+    let ds_grp = DataSheet::new(SheetId::new("grp-f43"), "GrpF43", TableArchetype::Grouped(grp))?;
+    let mut doc_grp = ProjectDocument::default();
+    doc_grp.add_data_sheet(ds_grp.clone())?;
+    let gs_grp = GraphSheet::new_uninitialized_for_data(SheetId::new("g-grp-f43"), &ds_grp)?;
+    assert_eq!(count_excluded_marks(&compile_graph(&gs_grp, &doc_grp)?), 1, "Grouped UnifiedV1 must draw 1 open grey excluded mark");
+
+    // 3. Survival table: excluded time observation draws as open grey mark without entering KM curve.
+    let mut surv = SurvivalTable::new(1, 4)?;
+    surv.cohorts[0].title = String::from("Arm1");
+    surv.times[0] = Cell::number(2.0);
+    surv.times[1] = Cell::number(5.0);
+    surv.times[2] = Cell::excluded_number(3.0);
+    surv.times[3] = Cell::number(8.0);
+    for r in 0..4 {
+        surv.cohorts[0].cells[r][0] = Cell::number(1.0);
+    }
+    let ds_surv = DataSheet::new(SheetId::new("surv-f43"), "SurvF43", TableArchetype::Survival(surv))?;
+    let mut doc_surv = ProjectDocument::default();
+    doc_surv.add_data_sheet(ds_surv.clone())?;
+    let gs_surv = GraphSheet::new_uninitialized_for_data(SheetId::new("g-surv-f43"), &ds_surv)?;
+    let sc_surv = compile_graph(&gs_surv, &doc_surv)?;
+    assert_eq!(count_excluded_marks(&sc_surv), 1, "Survival UnifiedV1 must draw 1 open grey excluded mark");
+
+    // 4. Histogram: excluded value stays out of bins and draws as open grey mark on baseline.
+    let mut gs_hist = GraphSheet::new_uninitialized_for_data(SheetId::new("g-hist-f43"), &ds_col)?;
+    gs_hist.spec.kind = GraphKind::Histogram;
+    let sc_hist = compile_graph(&gs_hist, &doc_col)?;
+    assert_eq!(count_excluded_marks(&sc_hist), 1, "Histogram UnifiedV1 must draw 1 open grey excluded mark");
+    Ok(())
+}

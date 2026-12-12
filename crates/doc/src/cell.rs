@@ -100,6 +100,12 @@ impl Cell {
         if self.excluded { None } else { self.value.finite_f64() }
     }
 
+    /// Return `Some(x)` iff `self.excluded` and `self.value` is a finite `f64`.
+    #[must_use]
+    pub fn excluded_number_value(&self) -> Option<f64> {
+        if self.excluded { self.value.finite_f64() } else { None }
+    }
+
     /// Return `Some(&str)` iff `!self.excluded` and `self.value` is non-empty text.
     #[must_use]
     pub fn active_text(&self) -> Option<&str> {

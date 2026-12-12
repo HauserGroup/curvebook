@@ -1034,6 +1034,7 @@ fn prune_deleted_sheets(doc: &mut ProjectDocument, to_delete: &HashSet<SheetId>)
     doc.info_sheets.retain(|info| !to_delete.contains(&info.id));
     doc.result_sheets.retain(|rs| !to_delete.contains(&rs.id));
     doc.graph_sheets.retain(|gs| !to_delete.contains(&gs.id));
+    doc.prune_dangling_axis_link_members();
     doc.layout_sheets.retain(|ls| !to_delete.contains(&ls.id));
 
     for ds in &mut doc.data_sheets {

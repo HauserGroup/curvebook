@@ -123,74 +123,164 @@ pub(super) fn render_row_context_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>
         None
     };
 
-    let header_title = format!("Row {} Actions", row + 1);
+    let header_title = match cell_ctx {
+        Some(c) if c.is_x => format!("Row {} · X", row + 1),
+        Some(c) => {
+            let col_lbl = u32::try_from(c.col)
+                .ok()
+                .filter(|&i| i < 26)
+                .and_then(|i| char::from_u32(u32::from(b'A') + i))
+                .map_or_else(|| format!("Col {}", c.col + 1), |ch| format!("Col {ch}"));
+            format!("Row {} · {col_lbl}", row + 1)
+        }
+        None => format!("Row {} Actions", row + 1),
+    };
     let paste_transpose_lbl = tr(mctx.locale, "grid.ctx.paste_transpose");
-    type GridCtxItemTuple<'a> = (&'a str, &'a str, Option<&'a str>, bool, Option<&'a str>);
-    let mut items: Vec<GridCtxItemTuple<'_>> = vec![
-        (
-            "grid.ctx.style_points",
-            "Style Selected Points on Graph",
-            Some("ui.formatPoints.open"),
-            has_graph,
-            (!has_graph).then_some("No graph linked to this data table yet."),
-        ),
-        (
-            "grid.ctx.show_row_titles",
-            "Show Row Titles on Graph",
-            Some("graph.addAnnotation"),
-            has_graph,
-            (!has_graph).then_some("No graph linked to this data table yet."),
-        ),
-        (
-            "grid.ctx.reset_style",
-            "Reset to Dataset Style",
-            Some("graph.formatSelectedPoints"),
-            has_graph && !row_override_points.is_empty(),
-            if !has_graph {
+    let exclude_sc = crate::menus::format_shortcut_for_platform("Cmd+E");
+    let cut_sc = crate::menus::format_shortcut_for_platform("Cmd+X");
+    let copy_sc = crate::menus::format_shortcut_for_platform("Cmd+C");
+    let paste_sc = crate::menus::format_shortcut_for_platform("Cmd+V");
+
+    let mut entries: Vec<ActionMenuEntry<'_>> = Vec::with_capacity(18);
+    let mut entry_wids: Vec<Option<(&'static str, bool)>> = Vec::with_capacity(18);
+    let push_sep = |entries: &mut Vec<ActionMenuEntry<'_>>, wids: &mut Vec<Option<(&'static str, bool)>>| {
+        entries.push(ActionMenuEntry::Separator);
+        wids.push(None);
+    };
+    fn push_item<'a>(
+        entries: &mut Vec<ActionMenuEntry<'a>>,
+        wids: &mut Vec<Option<(&'static str, bool)>>,
+        wid: &'static str,
+        item: ActionMenuItem<'a>,
+    ) {
+        wids.push(Some((wid, item.enabled)));
+        entries.push(ActionMenuEntry::Item(item));
+    }
+
+    entries.push(ActionMenuEntry::Header(&header_title));
+    entry_wids.push(None);
+    push_sep(&mut entries, &mut entry_wids);
+
+    // Group 1: Graph point styling
+    push_item(
+        &mut entries,
+        &mut entry_wids,
+        "grid.ctx.style_points",
+        ActionMenuItem::menu_item("grid.ctx.style_points", "Style Selected Points on Graph")
+            .command_id(Some("ui.formatPoints.open"))
+            .enabled(has_graph)
+            .disabled_reason((!has_graph).then_some("No graph linked to this data table yet.")),
+    );
+    push_item(
+        &mut entries,
+        &mut entry_wids,
+        "grid.ctx.show_row_titles",
+        ActionMenuItem::menu_item("grid.ctx.show_row_titles", "Show Row Titles on Graph")
+            .command_id(Some("graph.addAnnotation"))
+            .enabled(has_graph)
+            .disabled_reason((!has_graph).then_some("No graph linked to this data table yet.")),
+    );
+    push_item(
+        &mut entries,
+        &mut entry_wids,
+        "grid.ctx.reset_style",
+        ActionMenuItem::menu_item("grid.ctx.reset_style", "Reset to Dataset Style")
+            .command_id(Some("graph.formatSelectedPoints"))
+            .enabled(has_graph && !row_override_points.is_empty())
+            .disabled_reason(if !has_graph {
                 Some("No graph linked to this data table yet.")
             } else if row_override_points.is_empty() {
                 Some("No per-point style overrides exist on this row.")
             } else {
                 None
-            },
-        ),
-        (
-            "grid.ctx.exclude",
-            "Exclude Selected (Cmd/Ctrl+E)",
-            Some("table.excludeCells"),
-            !ds.frozen,
-            ds.frozen.then_some("Data sheet is frozen (read-only)."),
-        ),
-        (
-            "grid.ctx.exclude_reason",
-            "Exclude with Reason",
-            Some("ui.grid.excludeWithReason"),
-            !ds.frozen,
-            ds.frozen.then_some("Data sheet is frozen (read-only)."),
-        ),
-        ("grid.ctx.cut", "Cut Selection", Some("edit.cut"), !ds.frozen, ds.frozen.then_some("Data sheet is frozen (read-only).")),
-        ("grid.ctx.copy", "Copy Selection", Some("edit.copy"), true, None),
-        ("grid.ctx.paste", "Paste Here", Some("edit.paste"), !ds.frozen, ds.frozen.then_some("Data sheet is frozen (read-only).")),
-        ("grid.ctx.paste_transpose", paste_transpose_lbl, Some("table.pasteTranspose"), !ds.frozen && !paste_transpose_on_x, paste_transpose_reason),
-        ("grid.ctx.duplicate_column", "Duplicate Column", Some("table.paste"), dup_enabled, dup_disabled_reason),
-    ];
-    if let Some(ref unlink_lbl) = mv_unlink_label {
-        items.push((
-            "grid.ctx.unlink_calculated",
-            unlink_lbl.as_str(),
-            Some("table.unlinkCalculatedVariable"),
-            !ds.frozen,
-            ds.frozen.then_some("Data sheet is frozen (read-only)."),
-        ));
-    }
+            }),
+    );
 
-    let mut entries = Vec::with_capacity(items.len() + 2);
-    entries.push(ActionMenuEntry::Header(&header_title));
-    entries.push(ActionMenuEntry::Separator);
-    for &(wid, label, command_id, enabled, disabled_reason) in &items {
-        entries.push(ActionMenuEntry::Item(
-            ActionMenuItem::menu_item(wid, label).command_id(command_id).enabled(enabled).disabled_reason(disabled_reason),
-        ));
+    // Group 2: Exclusions
+    push_sep(&mut entries, &mut entry_wids);
+    push_item(
+        &mut entries,
+        &mut entry_wids,
+        "grid.ctx.exclude",
+        ActionMenuItem::menu_item("grid.ctx.exclude", "Exclude Selected")
+            .command_id(Some("table.excludeCells"))
+            .shortcut(Some(&exclude_sc))
+            .enabled(!ds.frozen)
+            .disabled_reason(ds.frozen.then_some("Data sheet is frozen (read-only).")),
+    );
+    push_item(
+        &mut entries,
+        &mut entry_wids,
+        "grid.ctx.exclude_reason",
+        ActionMenuItem::menu_item("grid.ctx.exclude_reason", "Exclude with Reason")
+            .command_id(Some("ui.grid.excludeWithReason"))
+            .enabled(!ds.frozen)
+            .disabled_reason(ds.frozen.then_some("Data sheet is frozen (read-only).")),
+    );
+
+    // Group 3: Clipboard
+    push_sep(&mut entries, &mut entry_wids);
+    push_item(
+        &mut entries,
+        &mut entry_wids,
+        "grid.ctx.cut",
+        ActionMenuItem::menu_item("grid.ctx.cut", "Cut Selection")
+            .command_id(Some("edit.cut"))
+            .shortcut(Some(&cut_sc))
+            .enabled(!ds.frozen)
+            .disabled_reason(ds.frozen.then_some("Data sheet is frozen (read-only).")),
+    );
+    push_item(
+        &mut entries,
+        &mut entry_wids,
+        "grid.ctx.copy",
+        ActionMenuItem::menu_item("grid.ctx.copy", "Copy Selection").command_id(Some("edit.copy")).shortcut(Some(&copy_sc)),
+    );
+    push_item(
+        &mut entries,
+        &mut entry_wids,
+        "grid.ctx.paste",
+        ActionMenuItem::menu_item("grid.ctx.paste", "Paste Here")
+            .command_id(Some("edit.paste"))
+            .shortcut(Some(&paste_sc))
+            .enabled(!ds.frozen)
+            .disabled_reason(ds.frozen.then_some("Data sheet is frozen (read-only).")),
+    );
+    push_item(
+        &mut entries,
+        &mut entry_wids,
+        "grid.ctx.paste_transpose",
+        ActionMenuItem::menu_item("grid.ctx.paste_transpose", paste_transpose_lbl)
+            .command_id(Some("table.pasteTranspose"))
+            .enabled(!ds.frozen && !paste_transpose_on_x)
+            .disabled_reason(paste_transpose_reason),
+    );
+
+    // Group 4: Column structure (only when targeting a cell or calculated variable)
+    if cell_ctx.is_some() || mv_unlink_label.is_some() {
+        push_sep(&mut entries, &mut entry_wids);
+        if cell_ctx.is_some() {
+            push_item(
+                &mut entries,
+                &mut entry_wids,
+                "grid.ctx.duplicate_column",
+                ActionMenuItem::menu_item("grid.ctx.duplicate_column", "Duplicate Column")
+                    .command_id(Some("table.paste"))
+                    .enabled(dup_enabled)
+                    .disabled_reason(dup_disabled_reason),
+            );
+        }
+        if let Some(ref unlink_lbl) = mv_unlink_label {
+            push_item(
+                &mut entries,
+                &mut entry_wids,
+                "grid.ctx.unlink_calculated",
+                ActionMenuItem::menu_item("grid.ctx.unlink_calculated", unlink_lbl.as_str())
+                    .command_id(Some("table.unlinkCalculatedVariable"))
+                    .enabled(!ds.frozen)
+                    .disabled_reason(ds.frozen.then_some("Data sheet is frozen (read-only).")),
+            );
+        }
     }
 
     let out = action_menu_popup(
@@ -202,8 +292,7 @@ pub(super) fn render_row_context_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>
     );
 
     if let Some(hit) = out.clicked_entry
-        && let Some(item_idx) = hit.checked_sub(2)
-        && let Some((wid, _, _, enabled, _)) = items.get(item_idx)
+        && let Some(Some((wid, enabled))) = entry_wids.get(hit)
         && *enabled
     {
         linked_guard_to_open = dispatch_row_context_menu_click(
@@ -418,8 +507,7 @@ pub(super) fn render_col_header_context_menu_popup(
         ActionMenuEntry::Item(
             ActionMenuItem::menu_item("grid.col_hdr.toggle_row_titles", row_titles_lbl)
                 .command_id(Some("ui.view.rowTitles.toggle"))
-                .icon(Some(super::super::super::ui_kit::ActionMenuIcon::Check(row_titles_shown)))
-                .selected(row_titles_shown),
+                .icon(Some(super::super::super::ui_kit::ActionMenuIcon::Check(row_titles_shown))),
         ),
     ];
 

@@ -58,6 +58,7 @@ pub(super) struct ResolvedBracket {
     pub(super) x_hi: f64,
     pub(super) style: BracketStyle,
     pub(super) label: RichText,
+    pub(super) is_custom_label: bool,
     pub(super) stroke_width_pt: f64,
     pub(super) font_size_pt: f64,
     pub(super) step_pt: f64,
@@ -528,6 +529,40 @@ pub(super) fn render_cld_labels_oriented(
     }
 }
 
+fn render_horizontal_pairwise_brackets(
+    scene: &mut ChartScene,
+    bounds: &[RenderedSlotBound],
+    resolved: Vec<ResolvedBracket>,
+    max_bar_x: f64,
+    typography: &ExportTypography,
+) {
+    let mut placed: Vec<(f64, f64, f64)> = Vec::with_capacity(resolved.len());
+    for br in resolved {
+        let metrics = measure_text_pt_with_typography(&br.label, br.font_size_pt, typography, None);
+        let data_right_x =
+            bounds.iter().filter(|b| b.x_pt >= br.x_lo - 1.0 && b.x_pt <= br.x_hi + 1.0).map(|b| b.top_y_pt).fold(scene.plot_rect_pt.x, f64::max);
+        let label_w = metrics.width_pt.max(br.font_size_pt);
+        let min_step = br.step_pt.max(label_w + 8.0);
+        let mut bar_x = (data_right_x + 8.0).max(scene.plot_rect_pt.x + 8.0);
+        for &(p0, p1, p_right) in &placed {
+            if p1 >= br.x_lo - 2.0 && p0 <= br.x_hi + 2.0 {
+                bar_x = bar_x.max(p_right + min_step);
+            }
+        }
+        bar_x = crate::clamp_f64_safe(bar_x, scene.plot_rect_pt.x + 8.0, (max_bar_x - label_w).max(scene.plot_rect_pt.x + 8.0));
+        emit_horizontal_bracket_geometry(&mut scene.primitives, &br, bar_x);
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: br.label,
+            anchor_pt: PointPt::new(bar_x + 4.0, 0.5 * (br.x_lo + br.x_hi) + br.font_size_pt * 0.35),
+            anchor: TextAnchor::Start,
+            font_size_pt: br.font_size_pt,
+            rotation_deg: 0.0,
+            color: Rgba8::BLACK,
+        }));
+        placed.push((br.x_lo, br.x_hi, bar_x + label_w + 4.0));
+    }
+}
+
 pub(super) fn render_pairwise_brackets_oriented(
     scene: &mut ChartScene,
     graph: &GraphSheet,
@@ -543,6 +578,11 @@ pub(super) fn render_pairwise_brackets_oriented(
     if resolved.is_empty() {
         return;
     }
+    for br in &resolved {
+        if br.is_custom_label {
+            scene.custom_bracket_labels.push(br.label.plain_text());
+        }
+    }
 
     // Sort shortest spans first so wider comparison brackets auto-stack cleanly beyond inner ones.
     resolved.sort_by(|a, b| {
@@ -555,31 +595,7 @@ pub(super) fn render_pairwise_brackets_oriented(
     let max_bar_x = (scene.width_pt - 14.0).max(scene.plot_rect_pt.x + 12.0);
 
     if is_horizontal {
-        let mut placed: Vec<(f64, f64, f64)> = Vec::with_capacity(resolved.len());
-        for br in resolved {
-            let metrics = measure_text_pt_with_typography(&br.label, br.font_size_pt, typography, None);
-            let data_right_x =
-                bounds.iter().filter(|b| b.x_pt >= br.x_lo - 1.0 && b.x_pt <= br.x_hi + 1.0).map(|b| b.top_y_pt).fold(scene.plot_rect_pt.x, f64::max);
-            let label_w = metrics.width_pt.max(br.font_size_pt);
-            let min_step = br.step_pt.max(label_w + 8.0);
-            let mut bar_x = (data_right_x + 8.0).max(scene.plot_rect_pt.x + 8.0);
-            for &(p0, p1, p_right) in &placed {
-                if p1 >= br.x_lo - 2.0 && p0 <= br.x_hi + 2.0 {
-                    bar_x = bar_x.max(p_right + min_step);
-                }
-            }
-            bar_x = crate::clamp_f64_safe(bar_x, scene.plot_rect_pt.x + 8.0, (max_bar_x - label_w).max(scene.plot_rect_pt.x + 8.0));
-            emit_horizontal_bracket_geometry(&mut scene.primitives, &br, bar_x);
-            scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                rich: br.label,
-                anchor_pt: PointPt::new(bar_x + 4.0, 0.5 * (br.x_lo + br.x_hi) + br.font_size_pt * 0.35),
-                anchor: TextAnchor::Start,
-                font_size_pt: br.font_size_pt,
-                rotation_deg: 0.0,
-                color: Rgba8::BLACK,
-            }));
-            placed.push((br.x_lo, br.x_hi, bar_x + label_w + 4.0));
-        }
+        render_horizontal_pairwise_brackets(scene, bounds, resolved, max_bar_x, typography);
         return;
     }
 
@@ -1023,6 +1039,7 @@ pub(super) fn resolve_brackets(
             x_hi: slot_a.x_pt.max(slot_b.x_pt),
             style: spec.style,
             label,
+            is_custom_label: matches!(spec.label_mode, BracketLabelMode::Custom(_)),
             stroke_width_pt: if spec.stroke_width_pt > 0.0 { spec.stroke_width_pt } else { resolved_style.axis_pt },
             font_size_pt: if spec.font_size_pt > 0.0 { spec.font_size_pt } else { resolved_style.annotation_pt },
             step_pt: if spec.bracket_step_pt > 0.0 { spec.bracket_step_pt } else { 14.0 },

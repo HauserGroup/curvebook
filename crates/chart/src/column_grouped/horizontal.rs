@@ -163,6 +163,24 @@ pub(super) fn compile_horizontal_column_or_grouped(
         }
     }
 
+    if crate::should_draw_excluded_points(&graph.spec) {
+        let style = crate::resolve_figure_style(doc, &graph.spec);
+        let excl_marker = crate::excluded_point_marker_style(style.marker_diameter_pt);
+        for item in &items {
+            if item.excluded_values.is_empty() {
+                continue;
+            }
+            let Some((_, y_pt)) = y_axis.map_value(item.x_pos) else {
+                continue;
+            };
+            for &val in &item.excluded_values {
+                if let Some((_, x_pt)) = x_axis.map_value(val) {
+                    crate::markers::emit_marker(&mut scene.primitives, crate::scene::PointPt::new(x_pt, y_pt), &excl_marker, Some(r));
+                }
+            }
+        }
+    }
+
     if let Some(cld) = &resolved_cld {
         render_cld_labels_oriented(scene, graph, cld, &mut horiz_bounds, true, typography);
     }
