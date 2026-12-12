@@ -1311,3 +1311,37 @@ fn anderson_darling_extreme_tail_uses_exact_norm_ln_sf() {
     // Either way, res_big.statistic is strictly larger than the 1e-16-clamped value.
     assert!(res_big.statistic.is_finite() && res_big.statistic > 380.0, "n=1000 stat={}", res_big.statistic);
 }
+
+#[test]
+fn extreme_scale_regimes_smoke_moments_helpers_and_normality() {
+    use curvebook_math::normality::shapiro_wilk;
+    use curvebook_math::sum::SummaryMoments;
+    use curvebook_math::{opposite_signs, scale_div, zero_se_z_and_p};
+    use curvebook_testkit::{EXTREME_SCALE_REGIMES, extreme_span_samples};
+
+    let unit_sample = extreme_span_samples(1.0);
+    let unit_sw = shapiro_wilk(&unit_sample).expect("unit shapiro_wilk");
+
+    for &scale in EXTREME_SCALE_REGIMES {
+        let inv = 1.0 / scale;
+        assert!((scale_div(scale, scale, inv) - 1.0).abs() <= 1e-12, "scale_div(s, s) failed at {scale:e}");
+        assert_eq!(scale_div(0.0, scale, inv), 0.0, "scale_div(0, s) must not be NaN at {scale:e}");
+        assert!(opposite_signs(-scale, scale), "opposite_signs failed at {scale:e}");
+        assert!(!opposite_signs(scale, scale), "same sign must be false at {scale:e}");
+
+        let (z0, p0) = zero_se_z_and_p(0.0, 0.0);
+        assert_eq!((z0, p0), (0.0, 1.0));
+        let (z_pos, p_pos) = zero_se_z_and_p(scale, 0.0);
+        assert_eq!((z_pos, p_pos), (f64::INFINITY, 0.0));
+
+        let sample = extreme_span_samples(scale);
+        let mom = SummaryMoments::from_slice(&sample).expect("SummaryMoments at extreme scale");
+        assert!(mom.mean.is_finite() && mom.mean.abs() <= 1e-12 * scale.max(1e-320), "scale={scale:e} mean={}", mom.mean);
+        let sd = mom.sample_sd().expect("sample_sd");
+        assert!(sd.is_finite() && sd > 0.0, "scale={scale:e} sd={sd:e}");
+
+        let sw = shapiro_wilk(&sample).expect("shapiro_wilk at extreme scale");
+        assert!(sw.statistic.is_finite() && sw.p_value.is_finite(), "scale={scale:e} sw={sw:?}");
+        assert!((sw.statistic - unit_sw.statistic).abs() < 1e-10, "scale={scale:e}: W={} vs unit W={}", sw.statistic, unit_sw.statistic);
+    }
+}

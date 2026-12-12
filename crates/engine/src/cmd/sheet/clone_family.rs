@@ -540,18 +540,8 @@ fn remap_result_sheet(
         }
     }
     if clear_results {
+        res.clear_computed_outputs();
         res.status = ResultStatus::Dirty;
-        res.analyzable_data = None;
-        res.tabs.clear();
-        res.scalars.clear();
-        res.pairwise_comparisons.clear();
-        res.fitted_curves.clear();
-        res.bootstrap_distributions.clear();
-        res.eliminated_outliers.clear();
-        res.checklist.clear();
-        res.cell_details.clear();
-        res.observation_accounting = None;
-        res.p_value_method = None;
     } else if let Some(analyzable) = &mut res.analyzable_data {
         analyzable.id = res.id.clone();
     }

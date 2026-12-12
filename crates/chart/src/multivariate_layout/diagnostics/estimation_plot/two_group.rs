@@ -607,14 +607,7 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
         linked_boot_spec = tg.bootstrap_ci;
         trim_proportion = tg.trim_proportion;
         paired_trimmed_estimand = tg.paired_trimmed_estimand;
-        let method_paired = matches!(
-            tg.method,
-            TwoGroupMethod::PairedT
-                | TwoGroupMethod::RatioPairedT
-                | TwoGroupMethod::WilcoxonSignedRank
-                | TwoGroupMethod::PairedSignTest
-                | TwoGroupMethod::PairedYuenT
-        );
+        let method_paired = tg.method.is_paired();
         stat_paired = Some(method_paired);
         if !method_paired && (want_paired_lines || comp_mode == EstimationComparisonMode::PairedRepeated) {
             warnings.push(ChartWarning::new(

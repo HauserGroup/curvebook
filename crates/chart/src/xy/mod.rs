@@ -544,7 +544,7 @@ fn summarize_pre_summarized(
             Err(err) => {
                 warnings.push(ChartWarning::new("invalid_pre_summarized_point", err.to_string()));
                 let center = center_only?;
-                if matches!(eb.metric, ErrorBarMetric::InterquartileRange | ErrorBarMetric::Range) {
+                if !mode.supports_error_bar_metric(eb.metric) {
                     if !warnings.iter().any(|w| w.code == "incompatible_summary_error_bar") {
                         warnings.push(ChartWarning::new(
                             "incompatible_summary_error_bar",
@@ -579,13 +579,7 @@ fn summarize_pre_summarized(
             (center, center, center)
         });
     }
-    let incompatible_metric = match mode {
-        SubcolumnMode::MeanSd => !matches!(eb.metric, ErrorBarMetric::Sd | ErrorBarMetric::ExplicitSubcolumns),
-        SubcolumnMode::MeanSem => !matches!(eb.metric, ErrorBarMetric::Sem | ErrorBarMetric::ExplicitSubcolumns),
-        SubcolumnMode::MedianIqr => !matches!(eb.metric, ErrorBarMetric::InterquartileRange | ErrorBarMetric::ExplicitSubcolumns),
-        _ => false,
-    };
-    if incompatible_metric {
+    if !mode.supports_error_bar_metric(eb.metric) {
         return center_only.map(|center| {
             if !warnings.iter().any(|w| w.code == "incompatible_summary_error_bar") {
                 warnings.push(ChartWarning::new(

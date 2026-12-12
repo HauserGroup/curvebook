@@ -102,14 +102,7 @@ fn lookup_result_sheet_bootstrap(q: &BootstrapQuery<'_>) -> Option<BootstrapDist
     let AnalysisKind::TwoGroupComparison(tg) = &rs.analysis.kind else {
         return None;
     };
-    let res_paired = matches!(
-        tg.method,
-        TwoGroupMethod::PairedT
-            | TwoGroupMethod::RatioPairedT
-            | TwoGroupMethod::WilcoxonSignedRank
-            | TwoGroupMethod::PairedSignTest
-            | TwoGroupMethod::PairedYuenT
-    );
+    let res_paired = tg.method.is_paired();
     let res_is_lognormal = matches!(tg.method, TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT | TwoGroupMethod::RatioPairedT);
     if res_paired != q.paired || res_is_lognormal != q.is_lognormal {
         return None;

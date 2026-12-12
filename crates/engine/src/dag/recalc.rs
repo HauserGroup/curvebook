@@ -315,17 +315,7 @@ fn evaluate_data_sheet_node(
 }
 
 pub(crate) fn clear_failed_result_sheet(target: &mut ResultSheet, code: ErrorCode, message: String) {
-    target.analyzable_data = None;
-    target.tabs.clear();
-    target.scalars.clear();
-    target.pairwise_comparisons.clear();
-    target.fitted_curves.clear();
-    target.bootstrap_distributions.clear();
-    target.eliminated_outliers.clear();
-    target.checklist.clear();
-    target.cell_details.clear();
-    target.observation_accounting = None;
-    target.p_value_method = None;
+    target.clear_computed_outputs();
     // Preserve user-authored annotations (`floating_notes`, `color_tag`) across transient recomputation failures.
     target.status = ResultStatus::Failed { code, message };
 }
