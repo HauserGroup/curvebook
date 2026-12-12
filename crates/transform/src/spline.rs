@@ -160,7 +160,7 @@ impl FittedCurveModel {
                     return last.eval(*x_max) + right_slope * (x - *x_max);
                 }
                 let idx = pieces.partition_point(|p| p.x1 < x).min(pieces.len().saturating_sub(1));
-                pieces[idx].eval(x)
+                pieces.get(idx).map_or(f64::NAN, |p| p.eval(x))
             }
             Self::Lowess { xs, ys, rob_weights, q, fitted_y } => {
                 if fitted_y.len() == xs.len()
@@ -296,42 +296,44 @@ pub fn fit_akima_subspline(points: &[(f64, f64)]) -> Result<FittedCurveModel, Tr
     }
     let xs: Vec<f64> = knots.iter().map(|k| k.0).collect();
     let ys: Vec<f64> = knots.iter().map(|k| k.1).collect();
-    if m == 2 {
-        return build_linear_cubic_piece(xs[0], ys[0], xs[1], ys[1]);
+    if let (&[x0, x1], &[y0, y1]) = (xs.as_slice(), ys.as_slice()) {
+        return build_linear_cubic_piece(x0, y0, x1, y1);
     }
 
     let n_seg = m - 1;
     let mut sec = vec![0.0_f64; n_seg + 4];
-    for i in 0..n_seg {
-        let h = xs[i + 1] - xs[i];
+    for ((xw, yw), sec_slot) in xs.windows(2).zip(ys.windows(2)).zip(sec.iter_mut().skip(2)) {
+        let (&[x0, x1], &[y0, y1]) = (xw, yw) else { continue };
+        let h = x1 - x0;
         if !h.is_finite() || h <= 0.0 {
             return Err(TransformError::InvalidInput { message: String::from("Akima knots must be strictly increasing with finite spacing") });
         }
-        let s = (ys[i + 1] - ys[i]) / h;
+        let s = (y1 - y0) / h;
         if !s.is_finite() {
             return Err(TransformError::InvalidInput { message: String::from("Akima secant slope overflowed to non-finite value") });
         }
-        sec[i + 2] = s;
+        *sec_slot = s;
     }
     // Boundary chord extensions per Akima (1970) Eq. (5)-(6).
-    sec[1] = 2.0 * sec[2] - sec[3];
-    sec[0] = 2.0 * sec[1] - sec[2];
-    sec[n_seg + 2] = 2.0 * sec[n_seg + 1] - sec[n_seg];
-    sec[n_seg + 3] = 2.0 * sec[n_seg + 2] - sec[n_seg + 1];
+    if let [s0, s1, s2, s3, ..] = sec.as_mut_slice() {
+        *s1 = 2.0 * *s2 - *s3;
+        *s0 = 2.0 * *s1 - *s2;
+    }
+    if let [.., sm2, sm1, sp1, sp2] = sec.as_mut_slice() {
+        *sp1 = 2.0 * *sm1 - *sm2;
+        *sp2 = 2.0 * *sp1 - *sm1;
+    }
     if sec.iter().any(|v| !v.is_finite()) {
         return Err(TransformError::InvalidInput { message: String::from("Akima boundary secant extension overflowed to non-finite value") });
     }
 
-    let mut slopes = vec![0.0_f64; m];
-    for i in 0..m {
-        let d_m2 = sec[i];
-        let d_m1 = sec[i + 1];
-        let d_0 = sec[i + 2];
-        let d_p1 = sec[i + 3];
+    let mut slopes = Vec::with_capacity(m);
+    for w in sec.windows(4) {
+        let &[d_m2, d_m1, d_0, d_p1] = w else { continue };
         let w1 = (d_p1 - d_0).abs();
         let w2 = (d_m1 - d_m2).abs();
         let denom = w1 + w2;
-        slopes[i] = if denom > 0.0 && denom.is_finite() {
+        let slope = if denom > 0.0 && denom.is_finite() {
             (w1 / denom) * d_m1 + (w2 / denom) * d_0
         } else if !denom.is_finite() {
             let scale = w1.max(w2);
@@ -346,21 +348,22 @@ pub fn fit_akima_subspline(points: &[(f64, f64)]) -> Result<FittedCurveModel, Tr
         } else {
             0.5 * d_m1 + 0.5 * d_0
         };
+        slopes.push(slope);
     }
 
     let mut pieces = Vec::with_capacity(n_seg);
-    for i in 0..n_seg {
-        let h = xs[i + 1] - xs[i];
-        let delta = sec[i + 2];
-        let t0 = slopes[i];
-        let t1 = slopes[i + 1];
+    for (((xw, &y0), &delta), sw) in xs.windows(2).zip(ys.iter()).zip(sec.iter().skip(2)).zip(slopes.windows(2)) {
+        let (&[x0, x1], &[t0, t1]) = (xw, sw) else { continue };
+        let h = x1 - x0;
         let c = (3.0 * delta - 2.0 * t0 - t1) / h;
         let d = ((t0 + t1 - 2.0 * delta) / h) / h;
-        pieces.push(CubicPiece { x0: xs[i], x1: xs[i + 1], a: ys[i], b: t0, c, d });
+        pieces.push(CubicPiece { x0, x1, a: y0, b: t0, c, d });
     }
-    let left_slope = slopes[0];
-    let right_slope = slopes[m - 1];
-    validate_piecewise_cubic(pieces, left_slope, right_slope, xs[0], xs[m - 1])
+    let left_slope = slopes.first().copied().unwrap_or(0.0);
+    let right_slope = slopes.last().copied().unwrap_or(0.0);
+    let x_min = xs.first().copied().unwrap_or(0.0);
+    let x_max = xs.last().copied().unwrap_or(x_min);
+    validate_piecewise_cubic(pieces, left_slope, right_slope, x_min, x_max)
 }
 
 /// Fit a Reinsch (1967) penalized cubic smoothing spline minimizing
@@ -377,8 +380,8 @@ pub fn fit_smoothing_spline(points: &[(f64, f64)], weights: Option<&[f64]>, targ
     let ys: Vec<f64> = knots.iter().map(|k| k.1).collect();
     let ws: Vec<f64> = knots.iter().map(|k| k.2).collect();
 
-    if m == 2 {
-        let model = build_linear_cubic_piece(xs[0], ys[0], xs[1], ys[1])?;
+    if let (&[x0, x1], &[y0, y1]) = (xs.as_slice(), ys.as_slice()) {
+        let model = build_linear_cubic_piece(x0, y0, x1, y1)?;
         return Ok(SmoothingSplineFit { model, effective_df: 2.0, lambda: 0.0, weighted_rss: 0.0 });
     }
 
@@ -413,14 +416,16 @@ pub fn fit_smoothing_spline(points: &[(f64, f64)], weights: Option<&[f64]>, targ
 }
 
 fn fit_smoothing_linear_limit(xs: &[f64], ys: &[f64], ws: &[f64]) -> Result<SmoothingSplineFit, TransformError> {
-    let m = xs.len();
     let (intercept, slope) = weighted_ols_line(xs, ys, ws)?;
     let fitted: Vec<f64> = xs.iter().map(|&x| intercept + slope * x).collect();
     if fitted.iter().any(|v| !v.is_finite()) {
         return Err(TransformError::InvalidInput { message: String::from("smoothing spline linear limit overflowed to non-finite values") });
     }
     let rss = weighted_rss(ys, &fitted, ws);
-    let model = build_linear_cubic_piece(xs[0], fitted[0], xs[m - 1], fitted[m - 1])?;
+    let (Some(&x0), Some(&xn), Some(&f0), Some(&fn_val)) = (xs.first(), xs.last(), fitted.first(), fitted.last()) else {
+        return Err(TransformError::InvalidInput { message: String::from("smoothing spline requires at least 2 distinct finite X values") });
+    };
+    let model = build_linear_cubic_piece(x0, f0, xn, fn_val)?;
     Ok(SmoothingSplineFit { model, effective_df: 2.0, lambda: f64::INFINITY, weighted_rss: rss })
 }
 
@@ -451,7 +456,10 @@ fn fit_lowess_curve_cancellable(
     }
     let xs: Vec<f64> = sorted.iter().map(|p| p.0).collect();
     let ys: Vec<f64> = sorted.drain(..).map(|p| p.1).collect();
-    if (xs[n - 1] - xs[0]).abs() <= 0.0 {
+    let (Some(&x_first), Some(&x_last)) = (xs.first(), xs.last()) else {
+        return Err(TransformError::InvalidInput { message: String::from("LOWESS requires at least 2 finite observations") });
+    };
+    if (x_last - x_first).abs() <= 0.0 {
         return Err(TransformError::InvalidInput { message: String::from("LOWESS requires at least 2 distinct X values") });
     }
 
@@ -470,9 +478,10 @@ pub fn fit_point_to_point(points: &[(f64, f64)]) -> Result<FittedCurveModel, Tra
     }
     let xs: Vec<f64> = knots.iter().map(|k| k.0).collect();
     let ys: Vec<f64> = knots.iter().map(|k| k.1).collect();
-    for i in 0..xs.len() - 1 {
-        let h = xs[i + 1] - xs[i];
-        if !h.is_finite() || h <= 0.0 || !((ys[i + 1] - ys[i]) / h).is_finite() {
+    for (xw, yw) in xs.windows(2).zip(ys.windows(2)) {
+        let (&[x0, x1], &[y0, y1]) = (xw, yw) else { continue };
+        let h = x1 - x0;
+        if !h.is_finite() || h <= 0.0 || !((y1 - y0) / h).is_finite() {
             return Err(TransformError::InvalidInput { message: String::from("point-to-point curve segment slope overflowed to non-finite value") });
         }
     }
@@ -545,7 +554,7 @@ pub fn execute_spline_lowess_cancellable(
 
     for &ds_idx in &active_cols {
         check_cancelled(cancelled)?;
-        let ds_title = xy.data_sets[ds_idx].title.clone();
+        let ds_title = xy.data_sets.get(ds_idx).map_or_else(String::new, |ds| ds.title.clone());
         let extracted = extract_xy_observations_and_unknowns(xy, ds_idx)?;
         let obs = extracted.obs;
         let forward_unknowns = extracted.forward_unknowns;
@@ -807,7 +816,9 @@ fn y_cells_are_blank_unknown(subcells: &[Cell]) -> bool {
 }
 
 fn extract_xy_observations_and_unknowns(xy: &XyTable, ds_idx: usize) -> Result<ExtractedXySeries, TransformError> {
-    let ds = &xy.data_sets[ds_idx];
+    let Some(ds) = xy.data_sets.get(ds_idx) else {
+        return Err(TransformError::InvalidInput { message: format!("dataset index {ds_idx} out of bounds") });
+    };
     let mut obs = Vec::new();
     let mut forward_unknowns = Vec::new();
     let mut inverse_unknowns = Vec::new();
@@ -1075,16 +1086,16 @@ fn collapse_distinct_knots(points: &[(f64, f64)]) -> Result<Vec<(f64, f64)>, Tra
     let sorted = validate_and_sort_points(points)?;
     let mut knots = Vec::with_capacity(sorted.len());
     let mut i = 0_usize;
-    while i < sorted.len() {
-        let x_k = sorted[i].0;
+    while let Some(&first_pt) = sorted.get(i) {
+        let x_k = first_pt.0;
         let mut j = i + 1;
-        while j < sorted.len() && sorted[j].0 == x_k {
+        while sorted.get(j).is_some_and(|p| p.0 == x_k) {
             j += 1;
         }
         if j - i == 1 {
-            knots.push(sorted[i]);
-        } else {
-            let ys: Vec<f64> = sorted[i..j].iter().map(|p| p.1).collect();
+            knots.push(first_pt);
+        } else if let Some(slice) = sorted.get(i..j) {
+            let ys: Vec<f64> = slice.iter().map(|p| p.1).collect();
             knots.push((x_k, sum::mean(&ys)?));
         }
         i = j;
@@ -1103,7 +1114,7 @@ fn collapse_weighted_knots(points: &[(f64, f64)], weights: Option<&[f64]>) -> Re
         if !x_raw.is_finite() || !y.is_finite() {
             return Err(TransformError::InvalidInput { message: String::from("curve points must have finite x and y") });
         }
-        let w = weights.map_or(1.0, |ws| ws[idx]);
+        let w = weights.and_then(|ws| ws.get(idx).copied()).unwrap_or(1.0);
         if !w.is_finite() || w <= 0.0 {
             return Err(TransformError::InvalidInput { message: format!("smoothing spline weight must be finite and > 0, got {w}") });
         }
@@ -1114,18 +1125,18 @@ fn collapse_weighted_knots(points: &[(f64, f64)], weights: Option<&[f64]>) -> Re
 
     let mut knots = Vec::with_capacity(items.len());
     let mut i = 0_usize;
-    while i < items.len() {
-        let x_k = items[i].0;
+    while let Some(&first_item) = items.get(i) {
+        let x_k = first_item.0;
         let mut j = i + 1;
-        while j < items.len() && items[j].0 == x_k {
+        while items.get(j).is_some_and(|it| it.0 == x_k) {
             j += 1;
         }
         if j - i == 1 {
-            knots.push(items[i]);
-        } else {
+            knots.push(first_item);
+        } else if let Some(slice) = items.get(i..j) {
             let mut w_acc = sum::NeumaierSum::new();
             let mut wy_acc = sum::NeumaierSum::new();
-            for &(_, y, w) in &items[i..j] {
+            for &(_, y, w) in slice {
                 w_acc.add(w);
                 wy_acc.add(w * y);
             }
@@ -1177,18 +1188,19 @@ fn build_natural_cubic_from_knots(xs: &[f64], ys: &[f64]) -> Result<FittedCurveM
     if m < 2 {
         return Err(TransformError::InvalidInput { message: String::from("natural cubic spline requires at least 2 distinct knots") });
     }
-    if m == 2 {
-        return build_linear_cubic_piece(xs[0], ys[0], xs[1], ys[1]);
+    if let (&[x0, x1], &[y0, y1]) = (xs, ys) {
+        return build_linear_cubic_piece(x0, y0, x1, y1);
     }
     let n_seg = m - 1;
     let mut h = Vec::with_capacity(n_seg);
     let mut delta = Vec::with_capacity(n_seg);
-    for i in 0..n_seg {
-        let hi = xs[i + 1] - xs[i];
+    for (xw, yw) in xs.windows(2).zip(ys.windows(2)) {
+        let (&[x0, x1], &[y0, y1]) = (xw, yw) else { continue };
+        let hi = x1 - x0;
         if !hi.is_finite() || hi <= 0.0 {
             return Err(TransformError::InvalidInput { message: String::from("spline knots must be strictly increasing") });
         }
-        let d = (ys[i + 1] - ys[i]) / hi;
+        let d = (y1 - y0) / hi;
         if !d.is_finite() {
             return Err(TransformError::InvalidInput { message: String::from("spline secant slope overflowed to non-finite value") });
         }
@@ -1202,12 +1214,13 @@ fn build_natural_cubic_from_knots(xs: &[f64], ys: &[f64]) -> Result<FittedCurveM
     let mut sub = Vec::with_capacity(k.saturating_sub(1));
     let mut sup = Vec::with_capacity(k.saturating_sub(1));
     let mut rhs = Vec::with_capacity(k);
-    for j in 0..k {
-        diag.push(2.0 * (h[j] + h[j + 1]));
-        rhs.push(6.0 * (delta[j + 1] - delta[j]));
+    for (j, (hw, dw)) in h.windows(2).zip(delta.windows(2)).enumerate() {
+        let (&[h0, h1], &[d0, d1]) = (hw, dw) else { continue };
+        diag.push(2.0 * (h0 + h1));
+        rhs.push(6.0 * (d1 - d0));
         if j + 1 < k {
-            sup.push(h[j + 1]);
-            sub.push(h[j + 1]);
+            sup.push(h1);
+            sub.push(h1);
         }
     }
     let interior_m = solve_tridiagonal(&sub, &diag, &sup, &rhs)?;
@@ -1216,64 +1229,70 @@ fn build_natural_cubic_from_knots(xs: &[f64], ys: &[f64]) -> Result<FittedCurveM
 
 fn build_cubic_from_values_and_second_derivs(xs: &[f64], vals: &[f64], interior_m: &[f64]) -> Result<FittedCurveModel, TransformError> {
     let m = xs.len();
-    let n_seg = m - 1;
+    let n_seg = m.saturating_sub(1);
     let mut full_m = Vec::with_capacity(m);
     full_m.push(0.0);
     full_m.extend_from_slice(interior_m);
     full_m.push(0.0);
 
     let mut pieces = Vec::with_capacity(n_seg);
-    for i in 0..n_seg {
-        let hi = xs[i + 1] - xs[i];
+    for ((xw, vw), mw) in xs.windows(2).zip(vals.windows(2)).zip(full_m.windows(2)) {
+        let (&[x0, x1], &[v0, v1], &[m0, m1]) = (xw, vw, mw) else { continue };
+        let hi = x1 - x0;
         if !hi.is_finite() || hi <= 0.0 {
             return Err(TransformError::InvalidInput { message: String::from("spline knots must be strictly increasing") });
         }
-        let m0 = full_m[i];
-        let m1 = full_m[i + 1];
-        let delta = (vals[i + 1] - vals[i]) / hi;
+        let delta = (v1 - v0) / hi;
         let b = delta - (hi / 6.0) * (2.0 * m0 + m1);
         let c = 0.5 * m0;
         let d = (m1 - m0) / (6.0 * hi);
-        pieces.push(CubicPiece { x0: xs[i], x1: xs[i + 1], a: vals[i], b, c, d });
+        pieces.push(CubicPiece { x0, x1, a: v0, b, c, d });
     }
-    let left_slope = pieces[0].b;
-    let right_slope = pieces[n_seg - 1].deriv(xs[m - 1]);
-    validate_piecewise_cubic(pieces, left_slope, right_slope, xs[0], xs[m - 1])
+    let (Some(first_piece), Some(last_piece), Some(&x_min), Some(&x_max)) = (pieces.first(), pieces.last(), xs.first(), xs.last()) else {
+        return Err(TransformError::InvalidInput { message: String::from("spline requires at least 2 distinct knots") });
+    };
+    let left_slope = first_piece.b;
+    let right_slope = last_piece.deriv(x_max);
+    validate_piecewise_cubic(pieces, left_slope, right_slope, x_min, x_max)
 }
 
 fn solve_tridiagonal(sub: &[f64], diag: &[f64], sup: &[f64], rhs: &[f64]) -> Result<Vec<f64>, TransformError> {
     let n = diag.len();
-    if n == 0 {
+    let (Some(&d0), Some(&r0)) = (diag.first(), rhs.first()) else {
         return Ok(Vec::new());
-    }
-    let mut c_prime = vec![0.0_f64; n];
-    let mut d_prime = vec![0.0_f64; n];
+    };
+    let mut c_prime = Vec::with_capacity(n);
+    let mut d_prime = Vec::with_capacity(n);
 
-    let mut denom = diag[0];
+    let mut denom = d0;
     if !denom.is_finite() || denom.abs() <= f64::MIN_POSITIVE {
         return Err(TransformError::InvalidInput { message: String::from("singular tridiagonal spline system") });
     }
-    if n > 1 {
-        c_prime[0] = sup[0] / denom;
-    }
-    d_prime[0] = rhs[0] / denom;
+    let mut prev_c = if let Some(&s0) = sup.first() { s0 / denom } else { 0.0 };
+    let mut prev_d = r0 / denom;
+    c_prime.push(prev_c);
+    d_prime.push(prev_d);
 
-    for i in 1..n {
-        let a_i = sub[i - 1];
-        denom = diag[i] - a_i * c_prime[i - 1];
+    for (idx, (&a_i, (&diag_i, &rhs_i))) in sub.iter().zip(diag.iter().skip(1).zip(rhs.iter().skip(1))).enumerate() {
+        let i = idx + 1;
+        denom = diag_i - a_i * prev_c;
         if !denom.is_finite() || denom.abs() <= f64::MIN_POSITIVE {
             return Err(TransformError::InvalidInput { message: String::from("singular tridiagonal spline system") });
         }
-        if i + 1 < n {
-            c_prime[i] = sup[i] / denom;
-        }
-        d_prime[i] = (rhs[i] - a_i * d_prime[i - 1]) / denom;
+        prev_c = if let Some(&sup_i) = sup.get(i) { sup_i / denom } else { 0.0 };
+        prev_d = (rhs_i - a_i * prev_d) / denom;
+        c_prime.push(prev_c);
+        d_prime.push(prev_d);
     }
 
     let mut x = vec![0.0_f64; n];
-    x[n - 1] = d_prime[n - 1];
-    for i in (0..n - 1).rev() {
-        x[i] = d_prime[i] - c_prime[i] * x[i + 1];
+    let mut next_x = d_prime.last().copied().unwrap_or(0.0);
+    if let Some(last_x) = x.last_mut() {
+        *last_x = next_x;
+    }
+    for ((x_slot, &dp), &cp) in x.iter_mut().zip(d_prime.iter()).zip(c_prime.iter()).take(n - 1).rev() {
+        next_x = dp - cp * next_x;
+        *x_slot = next_x;
     }
     if x.iter().any(|v| !v.is_finite()) {
         return Err(TransformError::InvalidInput { message: String::from("tridiagonal spline solve produced non-finite values") });
@@ -1308,8 +1327,9 @@ impl ReinschSystem {
         let m = xs.len();
         let k = m - 2;
         let mut h = Vec::with_capacity(m - 1);
-        for i in 0..m - 1 {
-            let hi = xs[i + 1] - xs[i];
+        for xw in xs.windows(2) {
+            let &[x0, x1] = xw else { continue };
+            let hi = x1 - x0;
             if hi <= 0.0 {
                 return Err(TransformError::InvalidInput { message: String::from("smoothing spline knots must be strictly increasing") });
             }
@@ -1324,29 +1344,32 @@ impl ReinschSystem {
         let mut r_sup1 = Vec::with_capacity(k.saturating_sub(1));
         let mut qt_y = Vec::with_capacity(k);
 
-        for j in 0..k {
-            let inv_h0 = 1.0 / h[j];
-            let inv_h1 = 1.0 / h[j + 1];
+        for (j, (hw, yw)) in h.windows(2).zip(ys.windows(3)).enumerate() {
+            let (&[h0, h1], &[y0, y1, y2]) = (hw, yw) else { continue };
+            let inv_h0 = 1.0 / h0;
+            let inv_h1 = 1.0 / h1;
             q0.push(inv_h0);
             q1.push(-(inv_h0 + inv_h1));
             q2.push(inv_h1);
-            r_diag.push((h[j] + h[j + 1]) / 3.0);
+            r_diag.push((h0 + h1) / 3.0);
             if j + 1 < k {
-                r_sup1.push(h[j + 1] / 6.0);
+                r_sup1.push(h1 / 6.0);
             }
-            qt_y.push(inv_h0 * ys[j] - (inv_h0 + inv_h1) * ys[j + 1] + inv_h1 * ys[j + 2]);
+            qt_y.push(inv_h0 * y0 - (inv_h0 + inv_h1) * y1 + inv_h1 * y2);
         }
 
         let mut b_diag = Vec::with_capacity(k);
         let mut b_sup1 = Vec::with_capacity(k.saturating_sub(1));
         let mut b_sup2 = Vec::with_capacity(k.saturating_sub(2));
         for j in 0..k {
-            b_diag.push(q0[j] * q0[j] * inv_w[j] + q1[j] * q1[j] * inv_w[j + 1] + q2[j] * q2[j] * inv_w[j + 2]);
-            if j + 1 < k {
-                b_sup1.push(q1[j] * q0[j + 1] * inv_w[j + 1] + q2[j] * q1[j + 1] * inv_w[j + 2]);
+            let (Some(&q0_j), Some(&q1_j), Some(&q2_j)) = (q0.get(j), q1.get(j), q2.get(j)) else { continue };
+            let (Some(&iw0), Some(&iw1), Some(&iw2)) = (inv_w.get(j), inv_w.get(j + 1), inv_w.get(j + 2)) else { continue };
+            b_diag.push(q0_j * q0_j * iw0 + q1_j * q1_j * iw1 + q2_j * q2_j * iw2);
+            if let (Some(&q0_j1), Some(&q1_j1)) = (q0.get(j + 1), q1.get(j + 1)) {
+                b_sup1.push(q1_j * q0_j1 * iw1 + q2_j * q1_j1 * iw2);
             }
-            if j + 2 < k {
-                b_sup2.push(q2[j] * q0[j + 2] * inv_w[j + 2]);
+            if let Some(&q0_j2) = q0.get(j + 2) {
+                b_sup2.push(q2_j * q0_j2 * iw2);
             }
         }
 
@@ -1373,29 +1396,41 @@ impl ReinschSystem {
         let mut f = vec![0.0_f64; k.saturating_sub(2)];
 
         for i in 0..k {
-            let a_ii = self.r_diag[i] + lambda * self.b_diag[i];
+            let a_ii = self.r_diag.get(i).copied().unwrap_or(0.0) + lambda * self.b_diag.get(i).copied().unwrap_or(0.0);
             let mut val = a_ii;
-            if i >= 1 {
-                val -= e[i - 1] * e[i - 1] * d[i - 1];
+            if let Some(im1) = i.checked_sub(1)
+                && let (Some(&e_prev), Some(&d_prev)) = (e.get(im1), d.get(im1))
+            {
+                val -= e_prev * e_prev * d_prev;
             }
-            if i >= 2 {
-                val -= f[i - 2] * f[i - 2] * d[i - 2];
+            if let Some(im2) = i.checked_sub(2)
+                && let (Some(&f_prev), Some(&d_prev)) = (f.get(im2), d.get(im2))
+            {
+                val -= f_prev * f_prev * d_prev;
             }
             if !val.is_finite() || val <= 0.0 {
                 return Err(TransformError::InvalidInput { message: String::from("smoothing spline normal equations are not positive definite") });
             }
-            d[i] = val;
-
-            if i + 1 < k {
-                let mut a_i1 = self.r_sup1[i] + lambda * self.b_sup1[i];
-                if i >= 1 {
-                    a_i1 -= f[i - 1] * e[i - 1] * d[i - 1];
-                }
-                e[i] = a_i1 / d[i];
+            if let Some(slot) = d.get_mut(i) {
+                *slot = val;
             }
-            if i + 2 < k {
-                let a_i2 = lambda * self.b_sup2[i];
-                f[i] = a_i2 / d[i];
+
+            if let (Some(&r_s1), Some(&b_s1)) = (self.r_sup1.get(i), self.b_sup1.get(i)) {
+                let mut a_i1 = r_s1 + lambda * b_s1;
+                if let Some(im1) = i.checked_sub(1)
+                    && let (Some(&f_prev), Some(&e_prev), Some(&d_prev)) = (f.get(im1), e.get(im1), d.get(im1))
+                {
+                    a_i1 -= f_prev * e_prev * d_prev;
+                }
+                if let Some(slot) = e.get_mut(i) {
+                    *slot = a_i1 / val;
+                }
+            }
+            if let Some(&b_s2) = self.b_sup2.get(i) {
+                let a_i2 = lambda * b_s2;
+                if let Some(slot) = f.get_mut(i) {
+                    *slot = a_i2 / val;
+                }
             }
         }
         Ok(BandedLdlt { d, e, f })
@@ -1411,38 +1446,46 @@ impl ReinschSystem {
         let mut z2 = vec![0.0_f64; k.saturating_sub(2)];
 
         for i in (0..k).rev() {
+            let ei = e.get(i).copied().unwrap_or(0.0);
+            let fi = f.get(i).copied().unwrap_or(0.0);
             let mut val2 = 0.0;
             if i + 2 < k {
-                val2 = -e[i] * z1[i + 1] - f[i] * z0[i + 2];
-                z2[i] = val2;
+                val2 = -ei * z1.get(i + 1).copied().unwrap_or(0.0) - fi * z0.get(i + 2).copied().unwrap_or(0.0);
+                if let Some(slot) = z2.get_mut(i) {
+                    *slot = val2;
+                }
             }
             let mut val1 = 0.0;
             if i + 1 < k {
-                val1 = -e[i] * z0[i + 1];
+                val1 = -ei * z0.get(i + 1).copied().unwrap_or(0.0);
                 if i + 2 < k {
-                    val1 -= f[i] * z1[i + 1];
+                    val1 -= fi * z1.get(i + 1).copied().unwrap_or(0.0);
                 }
-                z1[i] = val1;
+                if let Some(slot) = z1.get_mut(i) {
+                    *slot = val1;
+                }
             }
-            let mut val0 = 1.0 / d[i];
+            let mut val0 = 1.0 / d.get(i).copied().unwrap_or(1.0);
             if i + 1 < k {
-                val0 -= e[i] * val1;
+                val0 -= ei * val1;
             }
             if i + 2 < k {
-                val0 -= f[i] * val2;
+                val0 -= fi * val2;
             }
-            z0[i] = val0;
+            if let Some(slot) = z0.get_mut(i) {
+                *slot = val0;
+            }
         }
 
         let mut tr = sum::NeumaierSum::new();
-        for i in 0..k {
-            tr.add(z0[i] * self.b_diag[i]);
-            if i + 1 < k {
-                tr.add(2.0 * z1[i] * self.b_sup1[i]);
-            }
-            if i + 2 < k {
-                tr.add(2.0 * z2[i] * self.b_sup2[i]);
-            }
+        for (&z0_i, &b0_i) in z0.iter().zip(self.b_diag.iter()) {
+            tr.add(z0_i * b0_i);
+        }
+        for (&z1_i, &b1_i) in z1.iter().zip(self.b_sup1.iter()) {
+            tr.add(2.0 * z1_i * b1_i);
+        }
+        for (&z2_i, &b2_i) in z2.iter().zip(self.b_sup2.iter()) {
+            tr.add(2.0 * z2_i * b2_i);
         }
         let df = (self.m as f64) - lambda * tr.total();
         Ok(df.clamp_or_lo(2.0, self.m as f64))
@@ -1536,39 +1579,42 @@ impl ReinschSystem {
         // Forward substitution: L z = Q^T y.
         let mut z = self.qt_y.clone();
         for i in 0..k {
-            if i + 1 < k {
-                z[i + 1] -= e[i] * z[i];
+            let zi = z.get(i).copied().unwrap_or(0.0);
+            if let (Some(&ei), Some(z_next)) = (e.get(i), z.get_mut(i + 1)) {
+                *z_next -= ei * zi;
             }
-            if i + 2 < k {
-                z[i + 2] -= f[i] * z[i];
+            if let (Some(&fi), Some(z_next2)) = (f.get(i), z.get_mut(i + 2)) {
+                *z_next2 -= fi * zi;
             }
         }
         // Diagonal scaling: D y' = z.
-        for i in 0..k {
-            z[i] /= d[i];
+        for (zi, &di) in z.iter_mut().zip(d.iter()) {
+            *zi /= di;
         }
         // Backward substitution: L^T gamma = y'.
         for i in (0..k).rev() {
-            if i + 1 < k {
-                z[i] -= e[i] * z[i + 1];
+            let mut zi = z.get(i).copied().unwrap_or(0.0);
+            if let (Some(&ei), Some(&z_next)) = (e.get(i), z.get(i + 1)) {
+                zi -= ei * z_next;
             }
-            if i + 2 < k {
-                z[i] -= f[i] * z[i + 2];
+            if let (Some(&fi), Some(&z_next2)) = (f.get(i), z.get(i + 2)) {
+                zi -= fi * z_next2;
+            }
+            if let Some(slot) = z.get_mut(i) {
+                *slot = zi;
             }
         }
 
         // Compute g = y - lambda * W^{-1} Q gamma.
         let mut q_gamma = vec![0.0_f64; self.m];
-        for j in 0..k {
-            let gj = z[j];
-            q_gamma[j] += self.q0[j] * gj;
-            q_gamma[j + 1] += self.q1[j] * gj;
-            q_gamma[j + 2] += self.q2[j] * gj;
+        for (j, ((&gj, &q0_j), (&q1_j, &q2_j))) in z.iter().zip(self.q0.iter()).zip(self.q1.iter().zip(self.q2.iter())).enumerate() {
+            if let Some([qg0, qg1, qg2]) = q_gamma.get_mut(j..j + 3) {
+                *qg0 += q0_j * gj;
+                *qg1 += q1_j * gj;
+                *qg2 += q2_j * gj;
+            }
         }
-        let mut g = Vec::with_capacity(self.m);
-        for i in 0..self.m {
-            g.push(self.ys[i] - lambda * self.inv_w[i] * q_gamma[i]);
-        }
+        let g = self.ys.iter().zip(self.inv_w.iter()).zip(q_gamma.iter()).map(|((&yi, &iwi), &qgi)| yi - lambda * iwi * qgi).collect();
         Ok((g, z))
     }
 }
@@ -1645,53 +1691,61 @@ fn lowess_pass_sorted(
 ) -> Result<(), TransformError> {
     let n = xs.len();
     if n <= LOWESS_EXACT_MAX_N || n.saturating_mul(q) <= LOWESS_EXACT_WORK_LIMIT {
-        for i in 0..n {
+        let mut prev_x: Option<f64> = None;
+        let mut prev_fit = f64::NAN;
+        for (i, (&xi, fit_slot)) in xs.iter().zip(fitted_y.iter_mut()).enumerate() {
             if i.is_multiple_of(CANCEL_POLL_STRIDE) {
                 check_cancelled(cancelled)?;
             }
-            if i > 0 && xs[i] == xs[i - 1] {
-                fitted_y[i] = fitted_y[i - 1];
-            } else {
-                fitted_y[i] = eval_lowess_sorted_at(xs, ys, rob_weights, q, xs[i]);
-            }
+            let val = if prev_x == Some(xi) { prev_fit } else { eval_lowess_sorted_at(xs, ys, rob_weights, q, xi) };
+            *fit_slot = val;
+            prev_x = Some(xi);
+            prev_fit = val;
         }
         return Ok(());
     }
 
     // Cleveland (1979) delta-anchor linear interpolation for large series (`n * q > 500_000`).
-    let x_span = (xs[n - 1] - xs[0]).abs();
+    let (Some(&x_first), Some(&x_last)) = (xs.first(), xs.last()) else {
+        return Ok(());
+    };
+    let x_span = (x_last - x_first).abs();
     let delta = if x_span.is_finite() { 0.005 * x_span } else { 0.0 };
     let max_idx_step = (n / LOWESS_ANCHOR_TARGET).max(1);
 
     let mut last = 0_usize;
-    fitted_y[0] = eval_lowess_sorted_at(xs, ys, rob_weights, q, xs[0]);
+    let mut y_last = eval_lowess_sorted_at(xs, ys, rob_weights, q, x_first);
+    if let Some(f0) = fitted_y.first_mut() {
+        *f0 = y_last;
+    }
     while last + 1 < n {
         check_cancelled(cancelled)?;
         let limit_idx = (last + max_idx_step).min(n - 1);
-        let target_x = xs[last] + delta;
+        let x0 = xs.get(last).copied().unwrap_or(x_first);
+        let target_x = x0 + delta;
         let mut next = last + 1;
-        while next < limit_idx && xs[next + 1] <= target_x {
+        while next < limit_idx && xs.get(next + 1).is_some_and(|&x| x <= target_x) {
             next += 1;
         }
-        if xs[next] == xs[last] {
-            fitted_y[next] = fitted_y[last];
-        } else {
-            fitted_y[next] = eval_lowess_sorted_at(xs, ys, rob_weights, q, xs[next]);
+        let x1 = xs.get(next).copied().unwrap_or(x0);
+        let y1 = if x1 == x0 { y_last } else { eval_lowess_sorted_at(xs, ys, rob_weights, q, x1) };
+        if let Some(f_next) = fitted_y.get_mut(next) {
+            *f_next = y1;
         }
-        let x0 = xs[last];
-        let x1 = xs[next];
-        let y0 = fitted_y[last];
-        let y1 = fitted_y[next];
+        let y0 = y_last;
         let dx = x1 - x0;
-        for k in (last + 1)..next {
-            fitted_y[k] = if dx > 0.0 && dx.is_finite() {
-                let t = ((xs[k] - x0) / dx).clamp_or_lo(0.0, 1.0);
-                y0 + t * (y1 - y0)
-            } else {
-                y0
-            };
+        if let (Some(xs_mid), Some(fy_mid)) = (xs.get(last + 1..next), fitted_y.get_mut(last + 1..next)) {
+            for (&xk, fk) in xs_mid.iter().zip(fy_mid.iter_mut()) {
+                *fk = if dx > 0.0 && dx.is_finite() {
+                    let t = ((xk - x0) / dx).clamp_or_lo(0.0, 1.0);
+                    y0 + t * (y1 - y0)
+                } else {
+                    y0
+                };
+            }
         }
         last = next;
+        y_last = y1;
     }
     Ok(())
 }
@@ -1709,8 +1763,8 @@ fn lowess_window_bounds(xs: &[f64], x_target: f64, q_eff: usize) -> (usize, usiz
             lo = n.saturating_sub(q_eff);
             break;
         }
-        let dl = (x_target - xs[lo - 1]).abs();
-        let dr = (xs[hi] - x_target).abs();
+        let dl = (x_target - xs.get(lo - 1).copied().unwrap_or(x_target)).abs();
+        let dr = (xs.get(hi).copied().unwrap_or(x_target) - x_target).abs();
         if dl <= dr {
             lo -= 1;
         } else {
@@ -1726,21 +1780,24 @@ fn lowess_window_bounds(xs: &[f64], x_target: f64, q_eff: usize) -> (usize, usiz
 /// degrades cleanly to the weighted local mean `y_bar` at rank 1, and returns `None` when total
 /// weight is zero so the caller can apply pure-tricube or unweighted fallbacks without collapsing to `0.0`.
 fn lowess_local_linear_pass(xs: &[f64], ys: &[f64], rob_weights: Option<&[f64]>, lo: usize, hi: usize, x_target: f64, max_d: f64) -> Option<f64> {
-    let y_ref = if ys[lo].abs() < 1e300 && ys[lo..hi].iter().all(|&y| (y - ys[lo]).is_finite()) { ys[lo] } else { 0.0 };
+    let (xs_win, ys_win) = (xs.get(lo..hi)?, ys.get(lo..hi)?);
+    let rw_win = rob_weights.and_then(|r| r.get(lo..hi));
+    let y0 = *ys_win.first()?;
+    let y_ref = if y0.abs() < 1e300 && ys_win.iter().all(|&y| (y - y0).is_finite()) { y0 } else { 0.0 };
 
     let mut w_sum = sum::NeumaierSum::new();
     let mut wu_sum = sum::NeumaierSum::new();
     let mut wdy_sum = sum::NeumaierSum::new();
-    for j in lo..hi {
-        let u = (xs[j] - x_target) / max_d;
+    for (idx, (&xj, &yj)) in xs_win.iter().zip(ys_win.iter()).enumerate() {
+        let u = (xj - x_target) / max_d;
         let abs_u = u.abs().min(1.0);
         let tricube = (1.0 - abs_u * abs_u * abs_u).powi(3);
-        let rw = rob_weights.map_or(1.0, |r| r[j].max(0.0));
+        let rw = rw_win.and_then(|r| r.get(idx).copied()).map_or(1.0, |v| v.max(0.0));
         let w = (tricube * rw).max(0.0);
         if w > 0.0 {
             w_sum.add(w);
             wu_sum.add(w * u);
-            wdy_sum.add(w * (ys[j] - y_ref));
+            wdy_sum.add(w * (yj - y_ref));
         }
     }
 
@@ -1757,15 +1814,15 @@ fn lowess_local_linear_pass(xs: &[f64], ys: &[f64], rob_weights: Option<&[f64]>,
 
     let mut s_uu = sum::NeumaierSum::new();
     let mut s_uy = sum::NeumaierSum::new();
-    for j in lo..hi {
-        let u = (xs[j] - x_target) / max_d;
+    for (idx, (&xj, &yj)) in xs_win.iter().zip(ys_win.iter()).enumerate() {
+        let u = (xj - x_target) / max_d;
         let abs_u = u.abs().min(1.0);
         let tricube = (1.0 - abs_u * abs_u * abs_u).powi(3);
-        let rw = rob_weights.map_or(1.0, |r| r[j].max(0.0));
+        let rw = rw_win.and_then(|r| r.get(idx).copied()).map_or(1.0, |v| v.max(0.0));
         let w = (tricube * rw).max(0.0);
         if w > 0.0 {
             let du = u - u_bar;
-            let ddy = (ys[j] - y_ref) - dy_bar;
+            let ddy = (yj - y_ref) - dy_bar;
             s_uu.add(w * du * du);
             s_uy.add(w * du * ddy);
         }
@@ -1783,13 +1840,16 @@ fn lowess_local_linear_pass(xs: &[f64], ys: &[f64], rob_weights: Option<&[f64]>,
 }
 
 fn lowess_fallback_mean(ys: &[f64], rob_weights: &[f64], lo: usize, hi: usize) -> f64 {
+    let (Some(ys_win), Some(rw_win)) = (ys.get(lo..hi), rob_weights.get(lo..hi)) else {
+        return f64::NAN;
+    };
     let mut w_sum = sum::NeumaierSum::new();
     let mut wy_sum = sum::NeumaierSum::new();
-    for j in lo..hi {
-        let rw = rob_weights[j].max(0.0);
+    for (&yj, &rj) in ys_win.iter().zip(rw_win.iter()) {
+        let rw = rj.max(0.0);
         if rw > 0.0 {
             w_sum.add(rw);
-            wy_sum.add(rw * ys[j]);
+            wy_sum.add(rw * yj);
         }
     }
     let tw = w_sum.total();
@@ -1799,7 +1859,7 @@ fn lowess_fallback_mean(ys: &[f64], rob_weights: &[f64], lo: usize, hi: usize) -
             return weighted;
         }
     }
-    sum::mean(&ys[lo..hi]).ok().filter(|v| v.is_finite()).unwrap_or(ys[lo])
+    sum::mean(ys_win).ok().filter(|v| v.is_finite()).unwrap_or_else(|| ys_win.first().copied().unwrap_or(f64::NAN))
 }
 
 pub(crate) fn eval_lowess_sorted_at(xs: &[f64], ys: &[f64], rob_weights: &[f64], q: usize, x_target: f64) -> f64 {
@@ -1809,7 +1869,10 @@ pub(crate) fn eval_lowess_sorted_at(xs: &[f64], ys: &[f64], rob_weights: &[f64],
     }
     let q_eff = q.clamp_or_lo(1, n);
     let (lo, hi) = lowess_window_bounds(xs, x_target, q_eff);
-    let max_d = (x_target - xs[lo]).abs().max((xs[hi - 1] - x_target).abs());
+    let (Some(&x_lo), Some(&x_hi)) = (xs.get(lo), hi.checked_sub(1).and_then(|i| xs.get(i))) else {
+        return f64::NAN;
+    };
+    let max_d = (x_target - x_lo).abs().max((x_hi - x_target).abs());
     if !max_d.is_finite() {
         return lowess_fallback_mean(ys, rob_weights, lo, hi);
     }
@@ -1833,21 +1896,23 @@ fn eval_sorted_linear_interp(xs: &[f64], ys: &[f64], x: f64) -> f64 {
     }
     let hi = xs.partition_point(|&xk| xk < x);
     if hi == 0 {
-        return ys[0];
+        return ys.first().copied().unwrap_or(f64::NAN);
     }
     if hi >= n {
-        return ys[n - 1];
+        return ys.last().copied().unwrap_or(f64::NAN);
     }
-    if xs[hi] == x {
-        return ys[hi];
+    let (Some(&x_lo), Some(&x_hi), Some(&y_lo), Some(&y_hi)) = (xs.get(hi - 1), xs.get(hi), ys.get(hi - 1), ys.get(hi)) else {
+        return f64::NAN;
+    };
+    if x_hi == x {
+        return y_hi;
     }
-    let lo = hi - 1;
-    let dx = xs[hi] - xs[lo];
+    let dx = x_hi - x_lo;
     if dx > 0.0 && dx.is_finite() {
-        let t = ((x - xs[lo]) / dx).clamp_or_lo(0.0, 1.0);
-        ys[lo] + t * (ys[hi] - ys[lo])
+        let t = ((x - x_lo) / dx).clamp_or_lo(0.0, 1.0);
+        y_lo + t * (y_hi - y_lo)
     } else {
-        ys[lo]
+        y_lo
     }
 }
 
@@ -1857,13 +1922,16 @@ fn tied_weighted_mean(xs: &[f64], ys: &[f64], rob_weights: &[f64], x_target: f64
     if eq_lo >= eq_hi {
         return f64::NAN;
     }
+    let (Some(ys_win), Some(rw_win)) = (ys.get(eq_lo..eq_hi), rob_weights.get(eq_lo..eq_hi)) else {
+        return f64::NAN;
+    };
     let mut w_sum = sum::NeumaierSum::new();
     let mut wy_sum = sum::NeumaierSum::new();
-    for j in eq_lo..eq_hi {
-        let w = rob_weights[j].max(0.0);
+    for (&yj, &rj) in ys_win.iter().zip(rw_win.iter()) {
+        let w = rj.max(0.0);
         if w > 0.0 {
             w_sum.add(w);
-            wy_sum.add(w * ys[j]);
+            wy_sum.add(w * yj);
         }
     }
     let tw = w_sum.total();
@@ -1873,15 +1941,22 @@ fn tied_weighted_mean(xs: &[f64], ys: &[f64], rob_weights: &[f64], x_target: f64
             return weighted;
         }
     }
-    sum::mean(&ys[eq_lo..eq_hi]).unwrap_or(f64::NAN)
+    sum::mean(ys_win).unwrap_or(f64::NAN)
 }
 
 fn update_bisquare_weights(ys: &[f64], fitted: &[f64], rob_weights: &mut [f64]) {
     let abs_res: Vec<f64> = ys.iter().zip(fitted.iter()).map(|(y, f)| (y - f).abs()).collect();
+    if abs_res.is_empty() {
+        return;
+    }
     let mut sorted = abs_res.clone();
     sorted.sort_by(f64::total_cmp);
     let mid = sorted.len() / 2;
-    let mad = if sorted.len().is_multiple_of(2) { 0.5 * (sorted[mid - 1] + sorted[mid]) } else { sorted[mid] };
+    let mad = if sorted.len().is_multiple_of(2) {
+        0.5 * (sorted.get(mid - 1).copied().unwrap_or(0.0) + sorted.get(mid).copied().unwrap_or(0.0))
+    } else {
+        sorted.get(mid).copied().unwrap_or(0.0)
+    };
     let scale = 6.0 * mad;
     if scale <= 0.0 {
         rob_weights.fill(1.0);
@@ -1898,17 +1973,24 @@ fn eval_piecewise_linear(xs: &[f64], ys: &[f64], x: f64) -> f64 {
     if n < 2 {
         return ys.first().copied().unwrap_or(f64::NAN);
     }
-    if x <= xs[0] {
-        let slope = (ys[1] - ys[0]) / (xs[1] - xs[0]);
-        return ys[0] + slope * (x - xs[0]);
+    if let (&[x0, x1, ..], &[y0, y1, ..]) = (xs, ys)
+        && x <= x0
+    {
+        let slope = (y1 - y0) / (x1 - x0);
+        return y0 + slope * (x - x0);
     }
-    if x >= xs[n - 1] {
-        let slope = (ys[n - 1] - ys[n - 2]) / (xs[n - 1] - xs[n - 2]);
-        return ys[n - 1] + slope * (x - xs[n - 1]);
+    if let (&[.., x_prev, x_last], &[.., y_prev, y_last]) = (xs, ys)
+        && x >= x_last
+    {
+        let slope = (y_last - y_prev) / (x_last - x_prev);
+        return y_last + slope * (x - x_last);
     }
     let idx = xs.partition_point(|&xk| xk < x).saturating_sub(1).min(n - 2);
-    let t = (x - xs[idx]) / (xs[idx + 1] - xs[idx]);
-    ys[idx] + t * (ys[idx + 1] - ys[idx])
+    let (Some(&x0), Some(&x1), Some(&y0), Some(&y1)) = (xs.get(idx), xs.get(idx + 1), ys.get(idx), ys.get(idx + 1)) else {
+        return f64::NAN;
+    };
+    let t = (x - x0) / (x1 - x0);
+    y0 + t * (y1 - y0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1935,16 +2017,18 @@ fn solve_linear_tail_root(x_anchor: f64, y_anchor: f64, slope: f64, y_target: f6
 }
 
 fn solve_piecewise_linear_roots(xs: &[f64], ys: &[f64], y_target: f64, x_lo: f64, x_hi: f64, x_scale: f64, out: &mut Vec<f64>) {
-    let n = xs.len();
-    if n < 2 {
+    if xs.len() < 2 {
         return;
     }
-    if x_lo < xs[0] && xs[1] > xs[0] {
-        let left_slope = (ys[1] - ys[0]) / (xs[1] - xs[0]);
-        solve_linear_tail_root(xs[0], ys[0], left_slope, y_target, x_lo, x_hi.min(xs[0]), x_scale, out);
+    if let (&[x0, x1, ..], &[y0, y1, ..]) = (xs, ys)
+        && x_lo < x0
+        && x1 > x0
+    {
+        let left_slope = (y1 - y0) / (x1 - x0);
+        solve_linear_tail_root(x0, y0, left_slope, y_target, x_lo, x_hi.min(x0), x_scale, out);
     }
-    for i in 0..n - 1 {
-        let (xa, xb) = (xs[i], xs[i + 1]);
+    for xw in xs.windows(2) {
+        let &[xa, xb] = xw else { continue };
         let seg_lo = xa.max(x_lo);
         let seg_hi = xb.min(x_hi);
         if seg_hi < seg_lo || xb <= xa {
@@ -1973,9 +2057,12 @@ fn solve_piecewise_linear_roots(xs: &[f64], ys: &[f64], y_target: f64, x_lo: f64
             }
         }
     }
-    if x_hi > xs[n - 1] && xs[n - 1] > xs[n - 2] {
-        let right_slope = (ys[n - 1] - ys[n - 2]) / (xs[n - 1] - xs[n - 2]);
-        solve_linear_tail_root(xs[n - 1], ys[n - 1], right_slope, y_target, x_lo.max(xs[n - 1]), x_hi, x_scale, out);
+    if let (&[.., x_prev, x_last], &[.., y_prev, y_last]) = (xs, ys)
+        && x_hi > x_last
+        && x_last > x_prev
+    {
+        let right_slope = (y_last - y_prev) / (x_last - x_prev);
+        solve_linear_tail_root(x_last, y_last, right_slope, y_target, x_lo.max(x_last), x_hi, x_scale, out);
     }
 }
 
@@ -2029,7 +2116,7 @@ fn solve_cubic_piece_roots(piece: &CubicPiece, y_target: f64, seg_lo: f64, seg_h
 
     let piece_y_scale = piece.a.abs().max(piece.eval(piece.x1).abs()).max(y_target.abs());
     for pair in breaks.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
+        let &[a, b] = pair else { continue };
         let ya = piece.eval(a);
         let yb = piece.eval(b);
         let local_y_scale = piece_y_scale.max(ya.abs()).max(yb.abs());

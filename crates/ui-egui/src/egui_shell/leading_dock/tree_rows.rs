@@ -896,6 +896,7 @@ fn render_navigator_row(
     paint_row_badges(ui.painter(), rect, line1_y, entry, tokens, &app.locale);
 
     if show_two_line && let Some(sub) = entry.subtitle.as_deref() {
+        let sub_localized = localize_nav_subtitle(&app.locale, sub);
         let sub_max_w = (rect.right() - x_cur - tokens.metrics.space_sm).max(20.0);
         let sub_fg = if !enabled {
             tokens.text_disabled
@@ -906,7 +907,7 @@ fn render_navigator_row(
         };
         let (sub_galley, _) = crate::egui_shell::ui_kit::elided_galley(
             ui.painter(),
-            sub,
+            &sub_localized,
             FontId::proportional(tokens.metrics.font_ui_small_pt),
             sub_fg,
             sub_max_w,
@@ -1123,6 +1124,70 @@ pub(super) fn render_clipped_label(
     );
 }
 
+fn localize_graph_kind_segment<'a>(locale: &str, kind: &'a str) -> &'a str {
+    let norm = crate::i18n::normalize_locale(locale);
+    if norm == "en" {
+        return kind;
+    }
+    match kind {
+        "Column" => tr(locale, "table.column"),
+        "Grouped" => tr(locale, "table.grouped"),
+        "Contingency" => tr(locale, "table.contingency"),
+        "Parts of Whole" => tr(locale, "table.parts_of_whole"),
+        "Survival" => tr(locale, "table.survival"),
+        "Bar" => match norm {
+            "de" => "Balken",
+            "es" | "pt-BR" => "Barras",
+            "fr" => "Barres",
+            "ja" => "棒",
+            "ko" => "막대",
+            "zh-CN" => "柱状",
+            "zh-TW" => "長條",
+            "it" => "Barre",
+            "nl" => "Staven",
+            "pl" => "Słupki",
+            "ru" => "Столбцы",
+            "tr" => "Çubuk",
+            "da" => "Søjler",
+            "ar" => "أعمدة",
+            "he" => "עמודות",
+            _ => kind,
+        },
+        "Histogram" if norm == "de" => "Histogramm",
+        "Box Plot" if norm == "de" => "Boxplot",
+        "Dot Plot" if norm == "de" => "Punktdiagramm",
+        "Floating Bar" if norm == "de" => "Schwebende Balken",
+        "Before\u{2013}After" if norm == "de" => "Vorher\u{2013}Nachher",
+        _ => kind,
+    }
+}
+
+pub(super) fn localize_nav_subtitle<'a>(locale: &str, sub: &'a str) -> std::borrow::Cow<'a, str> {
+    if let Some(rest) = sub.strip_prefix("From ") {
+        return std::borrow::Cow::Owned(format!("{} {rest}", tr(locale, "nav.origin_badge_prefix")));
+    }
+    let (prefix, tail) = match sub.rsplit_once(" \u{00B7} ") {
+        Some((src, rest)) => (Some(src), rest),
+        None => (None, sub),
+    };
+    let (kind_raw, analysis_suffix) = match tail.split_once(" + ") {
+        Some((k, a)) => (k, Some(a)),
+        None => (tail, None),
+    };
+    let kind_loc = localize_graph_kind_segment(locale, kind_raw);
+    if kind_loc == kind_raw {
+        return std::borrow::Cow::Borrowed(sub);
+    }
+    let localized_tail = match analysis_suffix {
+        Some(a) => format!("{kind_loc} + {a}"),
+        None => kind_loc.to_owned(),
+    };
+    match prefix {
+        Some(src) => std::borrow::Cow::Owned(format!("{src} \u{00B7} {localized_tail}")),
+        None => std::borrow::Cow::Owned(localized_tail),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -1209,5 +1274,17 @@ mod tests {
         assert_eq!(super::resolve_result_data_owner(&id_r2, &data_idx, &sources, &mut memo, &mut visiting), Some(0));
         assert_eq!(super::resolve_result_data_owner(&id_cyc_a, &data_idx, &sources, &mut memo, &mut visiting), None);
         Ok(())
+    }
+
+    #[test]
+    fn localize_nav_subtitle_translates_german_graph_kinds_and_preserves_english() {
+        assert_eq!(super::localize_nav_subtitle("de", "Bar + One-Way ANOVA"), "Balken + One-Way ANOVA");
+        assert_eq!(
+            super::localize_nav_subtitle("de", "Cytokine Dose Screen \u{00B7} Bar + One-Way ANOVA"),
+            "Cytokine Dose Screen \u{00B7} Balken + One-Way ANOVA"
+        );
+        assert_eq!(super::localize_nav_subtitle("de", "Bar"), "Balken");
+        assert_eq!(super::localize_nav_subtitle("en", "Bar + One-Way ANOVA"), "Bar + One-Way ANOVA");
+        assert_eq!(super::localize_nav_subtitle("de", "From Cohort A"), "Aus Cohort A");
     }
 }

@@ -3464,7 +3464,7 @@ fn r10_28_wf04_import_reshape_tidy_long_clipboard_and_empty_doc_import_wizard() 
         (TableKind::Grouped, ',')
     );
     assert!(driver.state().app.grid.import_reshape.tidy_csv.contains("Ctrl,R1,0,10.5"));
-    assert_eq!(driver.state().views.import_wizard.reshape_tidy_csv_draft, driver.state().app.grid.import_reshape.tidy_csv);
+    assert_eq!(driver.state().views.import_wizard.tidy.tidy_csv_draft, driver.state().app.grid.import_reshape.tidy_csv);
 
     for (wid, val) in [
         ("import_paste.input.x_col", "X"),
@@ -3644,7 +3644,7 @@ fn r10_28_wf61_normalize_defaults_checkboxes_and_create_graph() -> TestRes {
     let mut app = UiApp::from_session(Session::from_document(doc));
     app.egui_views.transform_modals.open_kind = Some(TransformModalKind::Normalize);
     app.egui_views.transform_modals.target_sheet_id = Some(ds_id.clone());
-    assert!(app.egui_views.transform_modals.norm_percent && app.egui_views.transform_modals.norm_per_dataset);
+    assert!(app.egui_views.transform_modals.normalize.percent && app.egui_views.transform_modals.normalize.per_dataset);
     let mut driver = ShellFixture::driver_at(app, 1280.0, 820.0);
     assert_widgets(&driver, &["edit.transform.norm_percent", "edit.transform.norm_per_dataset", "edit.transform.normalize.create_graph"])?;
     click_all(&mut driver, &["edit.transform.normalize.create_graph", "modal.ok"])?;
@@ -3879,9 +3879,9 @@ fn gwf_19_transform_modals_transpose_prune_and_select_and_transform() -> TestRes
             && r.response == Some(curvebook_doc::ExtractColumnRef::Name(String::from("Response")))
     ));
     open_edit_params_driver(&mut driver, &ext_rs.id)?;
-    assert!(driver.state().views.transform_modals.extract_include_prefixes);
-    assert_eq!(driver.state().views.transform_modals.extract_roles.group, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Arm"))));
-    assert_eq!(driver.state().views.transform_modals.extract_roles.response, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Response"))));
+    assert!(driver.state().views.transform_modals.extract.include_prefixes);
+    assert_eq!(driver.state().views.transform_modals.extract.roles.group, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Arm"))));
+    assert_eq!(driver.state().views.transform_modals.extract.roles.response, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Response"))));
     click_all(&mut driver, &["edit.tab.data_arrangement", "modal.cancel"])?;
 
     // 5. Engine string shorthand `select_and_transform` parses `target_archetype` & `derived_columns`.

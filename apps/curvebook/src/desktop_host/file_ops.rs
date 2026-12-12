@@ -16,7 +16,7 @@ use curvebook_ui_egui::control_io::host_routing::{
 use curvebook_ui_egui::os_integration::{NativeFileDialogKind, NativeFileDialogRequest};
 use serde_json::{Value, json};
 
-use super::DesktopWindowSession;
+use super::{DesktopHostError, DesktopWindowSession};
 
 pub(super) fn has_unpacked_dir_suffix(path: &Path) -> bool {
     path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.to_ascii_lowercase().ends_with(".curvebook.d"))
@@ -128,36 +128,47 @@ pub(super) fn open_import_mode_prompt_if_needed(win: &mut DesktopWindowSession, 
     }
 }
 
-pub(super) fn classify_and_load_path(path: &Path) -> Result<LoadedPathPayload, String> {
+pub(super) fn classify_and_load_path(path: &Path) -> Result<LoadedPathPayload, DesktopHostError> {
     let registry = FormatRegistry::default_registry();
     let importer = if is_unpacked_project_target(path) { registry.importer_by_format("curvebook.d") } else { registry.importer_for_path(path) };
     let Some(importer) = importer else {
         if path.is_dir() {
-            return Err(format!(
-                "unsupported directory `{}`: expected a `.curvebook.d` unpacked project bundle containing `manifest.json`",
-                path.display()
-            ));
+            return Err(DesktopHostError::UnsupportedFile {
+                path: path.to_path_buf(),
+                reason: format!(
+                    "unsupported directory `{}`: expected a `.curvebook.d` unpacked project bundle containing `manifest.json`",
+                    path.display()
+                ),
+            });
         }
         let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
         if ext.is_empty() {
-            return Err(format!(
-                "file `{}` has no file extension; expected .curvebook, .curvebook.d, .cbtemplate, .prism, .pzfx, .xlsx, .csv, or .tsv",
-                path.display()
-            ));
+            return Err(DesktopHostError::UnsupportedFile {
+                path: path.to_path_buf(),
+                reason: format!(
+                    "file `{}` has no file extension; expected .curvebook, .curvebook.d, .cbtemplate, .prism, .pzfx, .xlsx, .csv, or .tsv",
+                    path.display()
+                ),
+            });
         }
-        return Err(format!(
-            "unsupported file extension `.{ext}` for `{}`; expected .curvebook, .curvebook.d, .cbtemplate, .prism, .pzfx, .xlsx, .csv, or .tsv",
-            path.display()
-        ));
+        return Err(DesktopHostError::UnsupportedFile {
+            path: path.to_path_buf(),
+            reason: format!(
+                "unsupported file extension `.{ext}` for `{}`; expected .curvebook, .curvebook.d, .cbtemplate, .prism, .pzfx, .xlsx, .csv, or .tsv",
+                path.display()
+            ),
+        });
     };
 
     let desc = importer.descriptor();
     match desc.kind {
         FormatKind::ProjectDir | FormatKind::Archive => {
-            let payload =
-                importer.import_path(path, &ImportOptions::default()).map_err(|err| format!("failed to open `{}`: {err}", path.display()))?;
-            let (mut doc, mut import_warnings) =
-                payload.into_document_and_warnings().ok_or_else(|| format!("archive `{}` did not decode a project document", path.display()))?;
+            let payload = importer
+                .import_path(path, &ImportOptions::default())
+                .map_err(|err| DesktopHostError::InvalidInput(format!("failed to open `{}`: {err}", path.display())))?;
+            let (mut doc, mut import_warnings) = payload
+                .into_document_and_warnings()
+                .ok_or_else(|| DesktopHostError::InvalidInput(format!("archive `{}` did not decode a project document", path.display())))?;
             import_warnings.extend(
                 curvebook_engine::normalize_loaded_document(&mut doc)
                     .into_iter()
@@ -173,9 +184,9 @@ pub(super) fn classify_and_load_path(path: &Path) -> Result<LoadedPathPayload, S
         }
         FormatKind::Template => {
             let bytes = curvebook_platform::fs::read_regular_file_bytes(path, MAX_ARCHIVE_FILE_BYTES)
-                .map_err(|err| format!("failed to read `{}`: {err}", path.display()))?;
+                .map_err(|err| DesktopHostError::InvalidInput(format!("failed to read `{}`: {err}", path.display())))?;
             let (mut doc, loader_warnings) = instantiate_template_bytes_with_warnings(&bytes, None)
-                .map_err(|err| format!("failed to instantiate template `{}`: {err}", path.display()))?;
+                .map_err(|err| DesktopHostError::InvalidInput(format!("failed to instantiate template `{}`: {err}", path.display())))?;
             let mut import_warnings: Vec<curvebook_format::ImportWarning> = loader_warnings
                 .into_iter()
                 .map(|msg| curvebook_format::ImportWarning::new(curvebook_format::ImportWarningKind::CoercedValue, "project", msg))
@@ -194,14 +205,15 @@ pub(super) fn classify_and_load_path(path: &Path) -> Result<LoadedPathPayload, S
             })
         }
         FormatKind::ForeignProject => {
-            let payload =
-                importer.import_path(path, &ImportOptions::default()).map_err(|err| format!("failed to import `{}`: {err}", path.display()))?;
+            let payload = importer
+                .import_path(path, &ImportOptions::default())
+                .map_err(|err| DesktopHostError::InvalidInput(format!("failed to import `{}`: {err}", path.display())))?;
             let (doc, import_warnings) = match payload {
                 curvebook_format::ImportPayload::Report(report) => curvebook_engine::services::finalize_import_report(report)
-                    .map_err(|err| format!("failed to finalize imported `{}`: {err}", path.display()))?,
+                    .map_err(|err| DesktopHostError::InvalidInput(format!("failed to finalize imported `{}`: {err}", path.display())))?,
                 curvebook_format::ImportPayload::Document(doc) => (doc, Vec::new()),
                 curvebook_format::ImportPayload::DataSheet(_) => {
-                    return Err(format!("file `{}` did not yield a project document", path.display()));
+                    return Err(DesktopHostError::InvalidInput(format!("file `{}` did not yield a project document", path.display())));
                 }
             };
             let import_command_id = interchange_import_command_for_extension(path);
@@ -211,9 +223,10 @@ pub(super) fn classify_and_load_path(path: &Path) -> Result<LoadedPathPayload, S
             let is_tsv = path.extension().and_then(|e| e.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("tsv"));
             Ok(LoadedPathPayload::DelimitedTable { importer_id: desc.id, title: file_stem_title(path), is_tsv })
         }
-        FormatKind::ResultTable | FormatKind::FigureVector | FormatKind::FigureRaster => {
-            Err(format!("format `{}` cannot be opened directly as a CurveBook project", desc.id))
-        }
+        FormatKind::ResultTable | FormatKind::FigureVector | FormatKind::FigureRaster => Err(DesktopHostError::UnsupportedFile {
+            path: path.to_path_buf(),
+            reason: format!("format `{}` cannot be opened directly as a CurveBook project", desc.id),
+        }),
     }
 }
 
@@ -247,7 +260,7 @@ struct PrimaryStartupProject {
 /// # Errors
 /// Returns an error if multiple project files are passed, or if any path has an unsupported format
 /// or fails to parse.
-pub fn open_document_from_files_with_warnings(files: &[PathBuf]) -> Result<(Session, Option<StartupImportWarnings>), String> {
+pub fn open_document_from_files_with_warnings(files: &[PathBuf]) -> Result<(Session, Option<StartupImportWarnings>), DesktopHostError> {
     if files.is_empty() {
         return Ok((Session::new(), None));
     }
@@ -260,11 +273,11 @@ pub fn open_document_from_files_with_warnings(files: &[PathBuf]) -> Result<(Sess
         match classify_and_load_path(path)? {
             LoadedPathPayload::Project { doc, archive_path, clean_archive, import_warnings, import_command_id } => {
                 if let Some(first) = &primary_project {
-                    return Err(format!(
+                    return Err(DesktopHostError::InvalidInput(format!(
                         "cannot open multiple project files together (`{}` and `{}`); pass at most one project file and optional .csv/.tsv files",
                         first.source_path.display(),
                         path.display()
-                    ));
+                    )));
                 }
                 let startup_warnings = (!import_warnings.is_empty()).then(|| StartupImportWarnings {
                     path: path.clone(),
@@ -290,7 +303,9 @@ pub fn open_document_from_files_with_warnings(files: &[PathBuf]) -> Result<(Sess
 
     let merged_delimited = !delimited_files.is_empty();
     for item in delimited_files {
-        let importer = registry.importer_by_format(item.importer_id).ok_or_else(|| format!("missing importer `{}`", item.importer_id))?;
+        let importer = registry
+            .importer_by_format(item.importer_id)
+            .ok_or_else(|| DesktopHostError::InvalidInput(format!("missing importer `{}`", item.importer_id)))?;
         let sheet_id = next_csv_sheet_id(&doc, item.index);
         let opts = ImportOptions {
             sheet_id: sheet_id.clone(),
@@ -300,9 +315,13 @@ pub fn open_document_from_files_with_warnings(files: &[PathBuf]) -> Result<(Sess
             csv: None,
             xlsx: None,
         };
-        let payload = importer.import_path(&item.path, &opts).map_err(|err| format!("failed to import `{}`: {err}", item.path.display()))?;
-        let sheet = payload.into_data_sheet().ok_or_else(|| format!("importer `{}` did not yield a data sheet", item.importer_id))?;
-        doc.add_data_sheet(sheet).map_err(|err| err.to_string())?;
+        let payload = importer
+            .import_path(&item.path, &opts)
+            .map_err(|err| DesktopHostError::InvalidInput(format!("failed to import `{}`: {err}", item.path.display())))?;
+        let sheet = payload
+            .into_data_sheet()
+            .ok_or_else(|| DesktopHostError::InvalidInput(format!("importer `{}` did not yield a data sheet", item.importer_id)))?;
+        doc.add_data_sheet(sheet).map_err(|err| DesktopHostError::InvalidInput(err.to_string()))?;
         if doc.active_sheet_id.is_none() {
             let _ = doc.select_in_navigator(&sheet_id);
         }
@@ -315,7 +334,7 @@ pub fn open_document_from_files_with_warnings(files: &[PathBuf]) -> Result<(Sess
                 include_external_links: Some(false),
                 authorized_external_paths: None,
             }))
-            .map_err(|err| format!("failed to recalculate merged startup project: {err}"))?;
+            .map_err(|err| DesktopHostError::InvalidInput(format!("failed to recalculate merged startup project: {err}")))?;
     }
     let should_mark_dirty = primary_archive_path.is_none() && (merged_delimited || primary_had_project) || !clean_archive || merged_delimited;
     if let Some(path) = primary_archive_path.clone() {
@@ -348,7 +367,7 @@ pub fn open_document_from_files_with_warnings(files: &[PathBuf]) -> Result<(Sess
 /// # Errors
 /// Returns an error if multiple project files are passed, or if any path has an unsupported format
 /// or fails to parse.
-pub fn open_document_from_files(files: &[PathBuf]) -> Result<Session, String> {
+pub fn open_document_from_files(files: &[PathBuf]) -> Result<Session, DesktopHostError> {
     let (session, _) = open_document_from_files_with_warnings(files)?;
     Ok(session)
 }
@@ -627,7 +646,7 @@ pub fn native_import_replaces_project_file_path(command_id: &str) -> bool {
 ///
 /// # Errors
 /// Returns an error string if executing the underlying engine command fails.
-pub fn execute_native_import_at_path(win: &mut DesktopWindowSession, command: &str, path: &Path, merge: bool) -> Result<(), String> {
+pub fn execute_native_import_at_path(win: &mut DesktopWindowSession, command: &str, path: &Path, merge: bool) -> Result<(), DesktopHostError> {
     execute_native_import_at_path_with_params(win, command, path, merge, &json!({}))
 }
 
@@ -637,14 +656,14 @@ pub fn execute_native_import_at_path(win: &mut DesktopWindowSession, command: &s
 /// setting the resolved `path` and `merge` flags (`AUD-06-10`).
 ///
 /// # Errors
-/// Returns an error string if executing the underlying engine command fails.
+/// Returns [`DesktopHostError`] if executing the underlying engine command fails.
 pub fn execute_native_import_at_path_with_params(
     win: &mut DesktopWindowSession,
     command: &str,
     path: &Path,
     merge: bool,
     extra_params: &Value,
-) -> Result<(), String> {
+) -> Result<(), DesktopHostError> {
     let path_str = path.to_string_lossy().into_owned();
     let mut map = extra_params.as_object().cloned().unwrap_or_default();
     map.remove("new_window");
@@ -750,10 +769,10 @@ fn build_bounded_export_stem(base: &str, fallback_id: &str, ext: &str, suffix: u
 const MAX_EXPORT_NAME_SUFFIX_ATTEMPTS: usize = 100_000;
 
 /// Whether anything already occupies `file_name` directly inside `dir` (`CB-621`).
-pub(crate) fn export_entry_is_occupied_in_dir(dir: &curvebook_platform::ConfinedDir, file_name: &str) -> Result<bool, String> {
+pub(crate) fn export_entry_is_occupied_in_dir(dir: &curvebook_platform::ConfinedDir, file_name: &str) -> Result<bool, DesktopHostError> {
     dir.symlink_metadata_if_exists(Path::new(file_name))
         .map(|meta| meta.is_some())
-        .map_err(|err| format!("failed to inspect export target `{file_name}`: {err}"))
+        .map_err(|err| DesktopHostError::PathPolicy(format!("failed to inspect export target `{file_name}`: {err}")))
 }
 
 /// Plan one output file name per data table strictly within `dir` (`CB-444`, `CB-621`, `GAP-07-05`).
@@ -770,7 +789,7 @@ pub(crate) fn plan_all_tables_export_names_in_dir(
     sheets: Vec<(SheetId, String)>,
     ext: &str,
     avoid_existing: bool,
-) -> Result<Vec<(SheetId, String)>, String> {
+) -> Result<Vec<(SheetId, String)>, DesktopHostError> {
     let mut used_stems: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut planned: Vec<(SheetId, String)> = Vec::with_capacity(sheets.len());
     for (sheet_id, title) in sheets {
@@ -778,10 +797,10 @@ pub(crate) fn plan_all_tables_export_names_in_dir(
         let mut suffix = 1usize;
         loop {
             if suffix > MAX_EXPORT_NAME_SUFFIX_ATTEMPTS {
-                return Err(format!(
+                return Err(DesktopHostError::InvalidInput(format!(
                     "unable to find an unused export filename for table `{}` after {MAX_EXPORT_NAME_SUFFIX_ATTEMPTS} attempts",
                     sheet_id.as_str()
-                ));
+                )));
             }
             let candidate = build_bounded_export_stem(&base, sheet_id.as_str(), ext, suffix);
             let file_name = format!("{candidate}.{ext}");
@@ -878,39 +897,45 @@ struct PreparedConfinedExportTarget<'a> {
 fn prepare_confined_export_targets<'a>(
     dir: &curvebook_platform::ConfinedDir,
     entries: &'a [(String, Vec<u8>)],
-) -> Result<Vec<PreparedConfinedExportTarget<'a>>, String> {
+) -> Result<Vec<PreparedConfinedExportTarget<'a>>, DesktopHostError> {
     let mut keys: std::collections::HashSet<String> = std::collections::HashSet::with_capacity(entries.len());
     let mut existing_identities: Vec<curvebook_platform::FileIdentity> = Vec::new();
     let mut prepared = Vec::with_capacity(entries.len());
     for (file_name, bytes) in entries {
         let display_path = dir.display_root().join(file_name);
         if !keys.insert(export_name_collision_key(file_name)) {
-            return Err(format!("cannot export `{}`: another table in this batch uses the same file name", display_path.display()));
+            return Err(DesktopHostError::InvalidInput(format!(
+                "cannot export `{}`: another table in this batch uses the same file name",
+                display_path.display()
+            )));
         }
         let (existed, perms) = match dir.symlink_metadata_if_exists(Path::new(file_name)) {
             Ok(Some(meta)) if meta.is_dir => {
-                return Err(format!("cannot export `{}`: destination path is an existing directory", display_path.display()));
+                return Err(DesktopHostError::PathPolicy(format!(
+                    "cannot export `{}`: destination path is an existing directory",
+                    display_path.display()
+                )));
             }
             Ok(Some(meta)) if meta.is_symlink || !meta.is_file => {
-                return Err(format!(
+                return Err(DesktopHostError::PathPolicy(format!(
                     "cannot export `{}`: destination exists but is not a regular file (for example a link); move it away or choose another folder",
                     display_path.display()
-                ));
+                )));
             }
             Ok(Some(meta)) => {
                 if let Some(id) = meta.identity {
                     if existing_identities.contains(&id) {
-                        return Err(format!(
+                        return Err(DesktopHostError::InvalidInput(format!(
                             "cannot export `{}`: two tables in this batch resolve to the same file on this disk",
                             display_path.display()
-                        ));
+                        )));
                     }
                     existing_identities.push(id);
                 }
                 (true, Some(meta.permissions))
             }
             Ok(None) => (false, None),
-            Err(err) => return Err(format!("cannot inspect export destination `{}`: {err}", display_path.display())),
+            Err(err) => return Err(DesktopHostError::PathPolicy(format!("cannot inspect export destination `{}`: {err}", display_path.display()))),
         };
         prepared.push(PreparedConfinedExportTarget { file_name: file_name.as_str(), display_path, bytes, existed, perms });
     }
@@ -920,7 +945,10 @@ fn prepare_confined_export_targets<'a>(
 /// Keep a rollback copy of `prepared.file_name` strictly inside `dir` without moving it, so the
 /// target never goes missing: an anchored hard link where supported, otherwise a synced sibling
 /// copy written through [`curvebook_platform::ConfinedDir`].
-fn create_confined_export_backup(dir: &curvebook_platform::ConfinedDir, prepared: &PreparedConfinedExportTarget<'_>) -> Result<String, String> {
+fn create_confined_export_backup(
+    dir: &curvebook_platform::ConfinedDir,
+    prepared: &PreparedConfinedExportTarget<'_>,
+) -> Result<String, DesktopHostError> {
     let pid = std::process::id();
     for _ in 0..32 {
         let seq = BATCH_EXPORT_STAGE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -931,12 +959,20 @@ fn create_confined_export_backup(dir: &curvebook_platform::ConfinedDir, prepared
             Err(_) => break,
         }
     }
-    let bytes = dir
-        .read_regular_file_bytes(Path::new(prepared.file_name), MAX_EXPORT_BACKUP_COPY_BYTES)
-        .map_err(|err| format!("cannot keep a backup of `{}` before replacing it: {err}; nothing was exported", prepared.display_path.display()))?;
+    let bytes = dir.read_regular_file_bytes(Path::new(prepared.file_name), MAX_EXPORT_BACKUP_COPY_BYTES).map_err(|err| {
+        DesktopHostError::InvalidInput(format!(
+            "cannot keep a backup of `{}` before replacing it: {err}; nothing was exported",
+            prepared.display_path.display()
+        ))
+    })?;
     dir.write_staged_sibling(std::ffi::OsStr::new(prepared.file_name), "cbbak", &bytes, prepared.perms.clone())
         .map(curvebook_platform::StagedConfinedSibling::into_file_name)
-        .map_err(|err| format!("cannot keep a backup of `{}` before replacing it: {err}; nothing was exported", prepared.display_path.display()))
+        .map_err(|err| {
+            DesktopHostError::InvalidInput(format!(
+                "cannot keep a backup of `{}` before replacing it: {err}; nothing was exported",
+                prepared.display_path.display()
+            ))
+        })
 }
 
 /// Remove rollback backups inside `dir` that are no longer needed, returning a message for each one
@@ -1024,7 +1060,7 @@ fn commit_confined_staged_exports<H: ExportBatchHooks>(
                     );
                 }
                 Ok(false) => {}
-                Err(err) => return (committed, Some(err)),
+                Err(err) => return (committed, Some(err.to_string())),
             }
         }
         let Some(stage) = staged.get_mut(idx).and_then(Option::take) else {
@@ -1053,7 +1089,7 @@ fn commit_confined_staged_exports<H: ExportBatchHooks>(
 pub(super) fn write_staged_export_batch_in_dir(
     dir: &curvebook_platform::ConfinedDir,
     entries: &[(String, Vec<u8>)],
-) -> Result<ExportBatchReport, String> {
+) -> Result<ExportBatchReport, DesktopHostError> {
     write_staged_export_batch_in_dir_impl(dir, entries, &mut NoopExportBatchHooks)
 }
 
@@ -1062,7 +1098,7 @@ pub(super) fn write_staged_export_batch_in_dir_with_hook<F>(
     dir: &curvebook_platform::ConfinedDir,
     entries: &[(String, Vec<u8>)],
     hook: F,
-) -> Result<ExportBatchReport, String>
+) -> Result<ExportBatchReport, DesktopHostError>
 where
     F: FnMut(ExportBatchStep<'_>) -> Result<(), String>,
 {
@@ -1073,14 +1109,14 @@ fn write_staged_export_batch_in_dir_impl<H: ExportBatchHooks>(
     dir: &curvebook_platform::ConfinedDir,
     entries: &[(String, Vec<u8>)],
     hooks: &mut H,
-) -> Result<ExportBatchReport, String> {
+) -> Result<ExportBatchReport, DesktopHostError> {
     let prepared = prepare_confined_export_targets(dir, entries)?;
 
     let mut staged: Vec<Option<curvebook_platform::StagedConfinedSibling>> = Vec::with_capacity(prepared.len());
     for entry in &prepared {
         let stage = dir
             .write_staged_sibling(std::ffi::OsStr::new(entry.file_name), "cbexp", entry.bytes, entry.perms.clone())
-            .map_err(|err| format!("failed to stage export `{}`: {err}", entry.display_path.display()))?;
+            .map_err(|err| DesktopHostError::PathPolicy(format!("failed to stage export `{}`: {err}", entry.display_path.display())))?;
         staged.push(Some(stage));
     }
 
@@ -1091,7 +1127,7 @@ fn write_staged_export_batch_in_dir_impl<H: ExportBatchHooks>(
                 Ok(name) => Some(name),
                 Err(err) => {
                     let problems = remove_confined_export_backups(dir, &mut backups);
-                    return Err(join_export_rollback_problems(err, &problems));
+                    return Err(DesktopHostError::InvalidInput(join_export_rollback_problems(err.to_string(), &problems)));
                 }
             }
         } else {
@@ -1104,7 +1140,7 @@ fn write_staged_export_batch_in_dir_impl<H: ExportBatchHooks>(
     drop(staged);
     if let Some(err) = commit_err {
         let problems = rollback_confined_export_batch(dir, &prepared, &committed, &mut backups, hooks);
-        return Err(join_export_rollback_problems(format!("{err}; no table was exported"), &problems));
+        return Err(DesktopHostError::InvalidInput(join_export_rollback_problems(format!("{err}; no table was exported"), &problems)));
     }
 
     let leftover_files = remove_confined_export_backups(dir, &mut backups);
@@ -1119,16 +1155,23 @@ fn write_staged_export_batch_in_dir_impl<H: ExportBatchHooks>(
 /// Opens `dir` as an anchored [`curvebook_platform::ConfinedDir`] and delegates all staging,
 /// backup, commit, rollback, and sync operations to [`write_staged_export_batch_in_dir_with_hook`].
 #[cfg(test)]
-pub(super) fn write_staged_export_batch_with_hook<F>(dir: &Path, entries: &[(PathBuf, Vec<u8>)], hook: F) -> Result<ExportBatchReport, String>
+pub(super) fn write_staged_export_batch_with_hook<F>(
+    dir: &Path,
+    entries: &[(PathBuf, Vec<u8>)],
+    hook: F,
+) -> Result<ExportBatchReport, DesktopHostError>
 where
     F: FnMut(ExportBatchStep<'_>) -> Result<(), String>,
 {
-    let confined =
-        curvebook_platform::ConfinedDir::open_ambient(dir).map_err(|err| format!("cannot open export folder `{}`: {err}", dir.display()))?;
+    let confined = curvebook_platform::ConfinedDir::open_ambient(dir)
+        .map_err(|err| DesktopHostError::PathPolicy(format!("cannot open export folder `{}`: {err}", dir.display())))?;
     let mut named: Vec<(String, Vec<u8>)> = Vec::with_capacity(entries.len());
     for (target, bytes) in entries {
         let Some(name) = target.file_name().and_then(|n| n.to_str()) else {
-            return Err(format!("cannot export `{}`: destination path has no valid UTF-8 file name", target.display()));
+            return Err(DesktopHostError::InvalidInput(format!(
+                "cannot export `{}`: destination path has no valid UTF-8 file name",
+                target.display()
+            )));
         };
         named.push((name.to_owned(), bytes.clone()));
     }
@@ -1144,9 +1187,9 @@ pub(super) fn resolve_native_export_sheet_id_with_hint(
     kind: NativeExportTargetKind,
     hint: Option<&str>,
     command_id: &str,
-) -> Result<SheetId, String> {
+) -> Result<SheetId, DesktopHostError> {
     if let Some(raw) = hint.map(str::trim).filter(|s| !s.is_empty()) {
-        let id = SheetId::try_new(raw).map_err(|_| format!("invalid target sheet id `{raw}` for `{command_id}`"))?;
+        let id = SheetId::try_new(raw).map_err(|_| DesktopHostError::InvalidInput(format!("invalid target sheet id `{raw}` for `{command_id}`")))?;
         let valid = match kind {
             NativeExportTargetKind::Renderable => is_renderable_sheet(doc, &id),
             NativeExportTargetKind::Graph => doc.graph_sheet(&id).is_some(),
@@ -1162,13 +1205,13 @@ pub(super) fn resolve_native_export_sheet_id_with_hint(
             || doc.result_sheet(&id).is_some()
             || doc.graph_sheet(&id).is_some()
             || doc.layout_sheet(&id).is_some();
-        return Err(if exists {
+        return Err(DesktopHostError::InvalidInput(if exists {
             format!("sheet `{raw}` is not a valid target for `{command_id}`")
         } else {
             format!("sheet `{raw}` was not found for `{command_id}`")
-        });
+        }));
     }
-    resolve_native_export_sheet_id(doc, kind).ok_or_else(|| format!("no matching sheet available for `{command_id}`"))
+    resolve_native_export_sheet_id(doc, kind).ok_or_else(|| DesktopHostError::InvalidInput(format!("no matching sheet available for `{command_id}`")))
 }
 
 pub(super) fn resolve_native_export_sheet_id(doc: &ProjectDocument, kind: NativeExportTargetKind) -> Option<SheetId> {
@@ -1274,8 +1317,9 @@ mod tests {
             Ok(_) => panic!("expected extensionless path to fail"),
             Err(err) => err,
         };
-        assert!(err.contains("has no file extension"), "unexpected error: {err}");
-        assert!(!err.contains("`.`"), "must not format empty extension as `.`: {err}");
+        let msg = err.to_string();
+        assert!(msg.contains("has no file extension"), "unexpected error: {msg}");
+        assert!(!msg.contains("`.`"), "must not format empty extension as `.`: {msg}");
     }
 
     #[test]

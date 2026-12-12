@@ -26,14 +26,15 @@ pub(super) fn render_random_sample_body(ui: &mut Ui, cx: &mut TransformModalCtx<
             meta,
             "edit.transform.random_sample.sample_size",
             "Sample Size",
-            &mut state.rand_sample_size_draft,
+            &mut state.random_sample.sample_size_draft,
             Some("5"),
             72.0,
         )
         .changed();
         row.label("RNG seed:");
         changed |=
-            modal_text_field(row, meta, "edit.transform.random_sample.seed", "RNG Seed", &mut state.rand_seed_draft, Some("42"), 80.0).changed();
+            modal_text_field(row, meta, "edit.transform.random_sample.seed", "RNG Seed", &mut state.random_sample.seed_draft, Some("42"), 80.0)
+                .changed();
     });
 
     ui.add_space(6.0);
@@ -45,9 +46,9 @@ pub(super) fn render_random_sample_body(ui: &mut Ui, cx: &mut TransformModalCtx<
             meta,
             "edit.transform.random_sample.stratify.none",
             "None (Simple Random)",
-            state.rand_stratify_col.is_none(),
+            state.random_sample.stratify_col.is_none(),
         ) {
-            state.rand_stratify_col = None;
+            state.random_sample.stratify_col = None;
             changed = true;
         }
         if let Some(sheet) = ds {
@@ -59,9 +60,9 @@ pub(super) fn render_random_sample_body(ui: &mut Ui, cx: &mut TransformModalCtx<
                     meta,
                     &format!("edit.transform.random_sample.stratify.{col}"),
                     &lbl,
-                    state.rand_stratify_col == Some(col),
+                    state.random_sample.stratify_col == Some(col),
                 ) {
-                    state.rand_stratify_col = Some(col);
+                    state.random_sample.stratify_col = Some(col);
                     changed = true;
                 }
             }
@@ -69,7 +70,7 @@ pub(super) fn render_random_sample_body(ui: &mut Ui, cx: &mut TransformModalCtx<
     });
 
     ui.add_space(4.0);
-    let proportional_enablement = if state.rand_stratify_col.is_some() {
+    let proportional_enablement = if state.random_sample.stratify_col.is_some() {
         ControlEnablement::enabled()
     } else {
         ControlEnablement::disabled("Choose a stratification column to allocate samples across strata.")
@@ -79,7 +80,7 @@ pub(super) fn render_random_sample_body(ui: &mut Ui, cx: &mut TransformModalCtx<
         meta,
         "edit.transform.random_sample.proportional",
         "Proportional allocation across strata",
-        &mut state.rand_proportional_allocation,
+        &mut state.random_sample.proportional_allocation,
         &proportional_enablement,
     )
     .changed();
@@ -106,14 +107,15 @@ pub(super) fn validate_and_build_random_sample_spec(
     state: &TransformModalsEguiState,
 ) -> Result<TransformAnalysisSpec, String> {
     let sample_size = state
-        .rand_sample_size_draft
+        .random_sample
+        .sample_size_draft
         .trim()
         .parse::<usize>()
         .ok()
         .filter(|&n| n >= 1)
         .ok_or_else(|| String::from("Sample size must be an integer >= 1."))?;
-    let seed = state.rand_seed_draft.trim().parse::<u64>().map_err(|_| String::from("RNG seed must be a non-negative integer."))?;
-    if let (Some(col), Some(sheet)) = (state.rand_stratify_col, ds)
+    let seed = state.random_sample.seed_draft.trim().parse::<u64>().map_err(|_| String::from("RNG seed must be a non-negative integer."))?;
+    if let (Some(col), Some(sheet)) = (state.random_sample.stratify_col, ds)
         && col >= sheet.archetype.column_count()
     {
         return Err(format!("Stratification column index {col} is out of range for `{}`.", sheet.title));
@@ -121,7 +123,7 @@ pub(super) fn validate_and_build_random_sample_spec(
     Ok(TransformAnalysisSpec::RandomSample {
         seed,
         sample_size,
-        stratify_column: state.rand_stratify_col,
-        proportional_allocation: state.rand_proportional_allocation,
+        stratify_column: state.random_sample.stratify_col,
+        proportional_allocation: state.random_sample.proportional_allocation,
     })
 }

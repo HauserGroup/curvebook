@@ -213,7 +213,15 @@ pub(in crate::egui_shell) fn render_tex_equation_preview(
     let a11y = tex.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, a11y.clone()));
     let resp = resp.on_hover_text(tex);
-    record_widget(ui, meta, &resp, widget_id, "label", tex, None, Some(json!({ "tex": tex })), true, None, ZLayer::ModalDialog, false, None);
+    record_widget(
+        ui,
+        meta,
+        &resp,
+        crate::egui_shell::ui_kit::WidgetMetaSpec {
+            value: Some(json!({ "tex": tex })),
+            ..crate::egui_shell::ui_kit::WidgetMetaSpec::new(widget_id, "label", tex, ZLayer::ModalDialog)
+        },
+    );
 }
 
 fn measure_equation_segments(ui: &Ui, segments: &[EquationSegment], font_size: f32) -> (f32, f32) {

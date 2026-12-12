@@ -40,15 +40,15 @@ fn push_normalize_edit_draft(
         if let Some(z) = zero_override {
             *zero_anchor = z;
         } else if matches!(zero_anchor, NormalizeAnchor::ColumnMin | NormalizeAnchor::FirstRow | NormalizeAnchor::FixedValue(0.0)) {
-            *zero_anchor = normalize_zero_anchor_from_idx(state.norm_zero_idx);
+            *zero_anchor = normalize_zero_anchor_from_idx(state.normalize.zero_idx);
         }
         if let Some(h) = hundred_override {
             *hundred_anchor = h;
         } else if matches!(hundred_anchor, NormalizeAnchor::ColumnMax | NormalizeAnchor::ColumnSum | NormalizeAnchor::LastRow) {
-            *hundred_anchor = normalize_hundred_anchor_from_idx(state.norm_hundred_idx);
+            *hundred_anchor = normalize_hundred_anchor_from_idx(state.normalize.hundred_idx);
         }
-        *output_percent = state.norm_percent;
-        *per_data_set = state.norm_per_dataset;
+        *output_percent = state.normalize.percent;
+        *per_data_set = state.normalize.per_dataset;
         intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec) });
     }
 }
@@ -65,8 +65,16 @@ pub(super) fn render_normalize_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>)
     ui.horizontal_wrapped(|row| {
         row.label("0% Anchor:");
         for (idx, lbl) in [(0usize, "Smallest value"), (1, "First row"), (2, "Fixed 0.0")] {
-            if modal_pill_with_val(row, tokens, meta, &format!("edit.transform.norm_zero.{idx}"), "radio", lbl, (state.norm_zero_idx == idx, false)) {
-                state.norm_zero_idx = idx;
+            if modal_pill_with_val(
+                row,
+                tokens,
+                meta,
+                &format!("edit.transform.norm_zero.{idx}"),
+                "radio",
+                lbl,
+                (state.normalize.zero_idx == idx, false),
+            ) {
+                state.normalize.zero_idx = idx;
                 if from_edit {
                     push_normalize_edit_draft(app, state, Some(normalize_zero_anchor_from_idx(idx)), None, intents);
                 }
@@ -83,9 +91,9 @@ pub(super) fn render_normalize_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>)
                 &format!("edit.transform.norm_hundred.{idx}"),
                 "radio",
                 lbl,
-                (state.norm_hundred_idx == idx, false),
+                (state.normalize.hundred_idx == idx, false),
             ) {
-                state.norm_hundred_idx = idx;
+                state.normalize.hundred_idx = idx;
                 if from_edit {
                     push_normalize_edit_draft(app, state, None, Some(normalize_hundred_anchor_from_idx(idx)), intents);
                 }
@@ -98,7 +106,7 @@ pub(super) fn render_normalize_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>)
             meta,
             "edit.transform.norm_percent",
             "Scale output to 0-100% (unchecked = 0-1 fraction)",
-            &mut state.norm_percent,
+            &mut state.normalize.percent,
             &ControlEnablement::enabled(),
         );
         if pct_resp.changed() && from_edit {
@@ -109,7 +117,7 @@ pub(super) fn render_normalize_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>)
             meta,
             "edit.transform.norm_per_dataset",
             "Normalize each data set independently",
-            &mut state.norm_per_dataset,
+            &mut state.normalize.per_dataset,
             &ControlEnablement::enabled(),
         );
         if ds_resp.changed() && from_edit {

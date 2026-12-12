@@ -10,7 +10,7 @@ use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::FormCtx;
 use super::super::inspect_bridge::ModalCaptureReport;
-use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
+use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal_with_close};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalsEguiState;
@@ -37,8 +37,9 @@ pub(super) fn render_print_modal(
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
 
+    let close_lbl = tr(locale, "btn.close");
     let wants_kb_before = ctx.egui_wants_keyboard_input();
-    let capture = show_scrolled_modal(
+    let (capture, close_clicked) = show_scrolled_modal_with_close(
         ctx,
         meta,
         ScrolledModalCfg {
@@ -53,6 +54,8 @@ pub(super) fn render_print_modal(
             body_max_h: (max_h - 108.0).max(100.0),
             footer_separator: true,
         },
+        "dialog.print.close",
+        close_lbl,
         &mut (&mut *state, &mut *intents),
         |_, _, _| {},
         |ui, meta, (state, intents)| {
@@ -272,7 +275,9 @@ pub(super) fn render_print_modal(
         },
     );
 
-    if !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+    if close_clicked {
+        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+    } else if !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
 

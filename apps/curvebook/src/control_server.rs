@@ -123,13 +123,14 @@ pub(crate) fn run_authenticated_control_server(
     let (mut guards, mut channel) = start_live_window_control_server(port, cfg, app_paths, control_token_dir, no_prefs)?;
     let mut post_hook = channel.post_hook.take();
     while let Ok(req) = channel.request_rx.recv() {
-        let res: Result<LiveControlFrameOutput, String> =
-            win.dispatch_live_control_frame_with_hook(&req.raw_bytes, &req.auth, req.conn_authenticated, |app, hook_ctx| {
+        let res: Result<LiveControlFrameOutput, String> = win
+            .dispatch_live_control_frame_with_hook(&req.raw_bytes, &req.auth, req.conn_authenticated, |app, hook_ctx| {
                 if let Some(ref mut hook) = post_hook {
                     hook(app, hook_ctx)?;
                 }
                 Ok(())
-            });
+            })
+            .map_err(String::from);
         let quit = res.as_ref().is_ok_and(|out| out.quit);
         let _ = req.reply_tx.send(res);
         if quit {

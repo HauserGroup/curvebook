@@ -6,7 +6,6 @@ use curvebook_doc::{
 use curvebook_math::SafeClamp;
 use egui::Ui;
 
-use crate::UiApp;
 use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 
@@ -19,17 +18,17 @@ use super::linear_regression::{
     NumericBounds, NumericInputSpec, render_linear_numeric_input, render_numeric_field_errors, render_optional_numeric_input,
 };
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_curve_calculus_design(
     ui: &mut Ui,
-    app: &UiApp,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     state: &mut StatsModalsEguiState,
     spec: &AnalysisSpec,
     cc: &curvebook_doc::CurveCalculusSpec,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
+    let app = rcx.app;
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     let doc = app.document();
     let locale = tokens.locale;
     let sid = spec.source_sheet_id.as_ref().map_or("", SheetId::as_str);
@@ -310,17 +309,17 @@ pub(super) fn render_spline_lowess_design(
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_area_under_curve_design(
     ui: &mut Ui,
-    app: &UiApp,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     state: &mut StatsModalsEguiState,
     spec: &AnalysisSpec,
     auc: &curvebook_doc::AreaUnderCurveSpec,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
+    let app = rcx.app;
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     let doc = app.document();
     let locale = tokens.locale;
     let sid = spec.source_sheet_id.as_ref().map_or("", SheetId::as_str);

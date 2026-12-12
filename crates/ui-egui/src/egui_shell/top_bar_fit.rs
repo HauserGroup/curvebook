@@ -701,6 +701,27 @@ fn finalize_captioned_narrow_fit(
     }
 }
 
+fn reexpand_visible_collapsible_groups(
+    input: &CaptionedToolbarFitInput<'_>,
+    collapse_seq: &[usize],
+    modes: &mut [GroupDisplayMode],
+    search: SearchVisibility,
+    avail: f32,
+) {
+    for target_mode in [GroupDisplayMode::IconOnly, GroupDisplayMode::FullLabelled] {
+        for &keep_idx in collapse_seq.iter().rev() {
+            let prev = modes[keep_idx];
+            if prev == GroupDisplayMode::InMoreMenu || prev == target_mode {
+                continue;
+            }
+            modes[keep_idx] = target_mode;
+            if measure_captioned_band(input, modes, true, search, true) > avail + 0.5 {
+                modes[keep_idx] = prev;
+            }
+        }
+    }
+}
+
 /// Deterministic overflow solver for the captioned-group toolbar band (`R31.3`, `V4.8`, `V8.6`):
 ///
 /// 1. Compact mode (`viewport_h < 560 pt` or `compact_toolbar` pref): single-row group dropdowns
@@ -816,28 +837,22 @@ pub fn fit_captioned_toolbar_groups(input: &CaptionedToolbarFitInput<'_>) -> Cap
         }
     }
 
-    // Stage (e): Merge collapsed groups into one trailing `More ▾` overflow button.
+    // Stage (d): Move collapsible groups into the trailing `More ▾` overflow button one-by-one
+    // in collapse priority order (lowest priority first) so higher-priority groups like File,
+    // Sheet, Clipboard, and Export stay visible whenever horizontal room remains.
     let mut show_more = false;
     for &idx in &collapse_seq {
-        if modes[idx] == GroupDisplayMode::CollapsedDropdown {
-            modes[idx] = GroupDisplayMode::InMoreMenu;
-            show_more = true;
-        }
-    }
-    if show_more {
-        let w = measure_captioned_band(input, &modes, true, search, true);
+        modes[idx] = GroupDisplayMode::InMoreMenu;
+        show_more = true;
+        let w = measure_captioned_band(input, &modes, show_more, search, true);
         if w <= avail + 0.5 {
-            return CaptionedToolbarFit { modes, compact_mode: false, show_more_button: true, search, split_toggle: true, used_width_pt: w };
-        }
-    }
-    for &idx in &collapse_seq {
-        if modes[idx] != GroupDisplayMode::InMoreMenu {
-            modes[idx] = GroupDisplayMode::InMoreMenu;
-            show_more = true;
-            let w = measure_captioned_band(input, &modes, true, search, true);
-            if w <= avail + 0.5 {
-                return CaptionedToolbarFit { modes, compact_mode: false, show_more_button: true, search, split_toggle: true, used_width_pt: w };
-            }
+            // Re-expand surviving visible collapsible groups (highest priority first) from
+            // `CollapsedDropdown` back to `IconOnly` (and `FullLabelled` if room remains) so
+            // high-frequency groups do not stay over-collapsed once lower-priority groups move
+            // into `More ▾`.
+            reexpand_visible_collapsible_groups(input, &collapse_seq, &mut modes, search, avail);
+            let final_w = measure_captioned_band(input, &modes, show_more, search, true);
+            return CaptionedToolbarFit { modes, compact_mode: false, show_more_button: true, search, split_toggle: true, used_width_pt: final_w };
         }
     }
 
@@ -1320,5 +1335,61 @@ mod tests {
         assert!(ultra.show_more_button);
         assert_eq!(ultra.modes[3], GroupDisplayMode::IconOnly);
         assert!(ultra.used_width_pt <= 480.5);
+    }
+
+    #[test]
+    fn captioned_toolbar_fit_moves_groups_into_more_incrementally_at_960px() {
+        use super::{CaptionedGroupId, CaptionedGroupSpec, GroupDisplayMode};
+
+        // Mirrors a 960 px German-locale graph ribbon where all 11 groups as CollapsedDropdown
+        // slightly exceed available width (~900 pt), so only lowest-priority groups should move
+        // into `More ▾` while high-frequency groups (File, Sheet, Clipboard, Export) stay visible.
+        let grp = |id: CaptionedGroupId, full: f32, icon: f32, collapsed: f32| CaptionedGroupSpec {
+            id,
+            full_labelled_w_pt: full,
+            icon_only_w_pt: icon,
+            primary_only_w_pt: if id == CaptionedGroupId::Analysis { full } else { icon },
+            collapsed_dropdown_w_pt: collapsed,
+            compact_dropdown_w_pt: 36.0,
+            compact_icon_dropdown_w_pt: 36.0,
+        };
+        let groups = [
+            grp(CaptionedGroupId::File, 140.0, 76.0, 56.0),
+            grp(CaptionedGroupId::Sheet, 116.0, 116.0, 56.0),
+            grp(CaptionedGroupId::Undo, 76.0, 76.0, 76.0),
+            grp(CaptionedGroupId::Clipboard, 136.0, 96.0, 96.0),
+            grp(CaptionedGroupId::Analysis, 128.0, 76.0, 60.0),
+            grp(CaptionedGroupId::Change, 128.0, 128.0, 60.0),
+            grp(CaptionedGroupId::Draw, 76.0, 76.0, 68.0),
+            grp(CaptionedGroupId::Write, 76.0, 76.0, 72.0),
+            grp(CaptionedGroupId::Text, 116.0, 116.0, 48.0),
+            grp(CaptionedGroupId::Export, 76.0, 76.0, 60.0),
+            grp(CaptionedGroupId::Pane, 76.0, 76.0, 60.0),
+        ];
+
+        let fit = super::fit_captioned_toolbar_groups(&super::CaptionedToolbarFitInput {
+            avail_width_pt: 900.0,
+            compact_mode: false,
+            include_trailing_utility: true,
+            group_sep_w_pt: 12.0,
+            more_btn_w_pt: 36.0,
+            search_field_w_pt: f32::INFINITY,
+            search_icon_w_pt: 116.0,
+            split_w_pt: 0.0,
+            utility_gap_pt: 4.0,
+            groups: &groups,
+        });
+
+        assert!(fit.show_more_button);
+        assert!(fit.used_width_pt <= 900.5, "used width {} exceeded 900 pt", fit.used_width_pt);
+        // High-frequency groups must stay visible rather than being dumped into More together.
+        assert_ne!(fit.modes[0], GroupDisplayMode::InMoreMenu, "File should remain visible at 900 pt");
+        assert_ne!(fit.modes[1], GroupDisplayMode::InMoreMenu, "Sheet should remain visible at 900 pt");
+        assert_ne!(fit.modes[3], GroupDisplayMode::InMoreMenu, "Clipboard should remain visible at 900 pt");
+        assert_ne!(fit.modes[9], GroupDisplayMode::InMoreMenu, "Export should remain visible at 900 pt");
+        // Lowest-priority Pane should be moved into More before high-frequency groups.
+        assert_eq!(fit.modes[10], GroupDisplayMode::InMoreMenu, "Pane should overflow first");
+        // Should utilize most of the available ribbon width instead of leaving a ~40% void.
+        assert!(fit.used_width_pt >= 760.0, "ribbon left too much empty space: used {} / 900 pt", fit.used_width_pt);
     }
 }

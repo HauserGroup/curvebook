@@ -7,13 +7,12 @@ use curvebook_math::SafeClamp;
 use egui::{CornerRadius, FontId, Id, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use serde_json::json;
 
-use crate::UiApp;
 use crate::egui_shell::sheet_find_bar::ResultFindMatchKind;
 use crate::egui_shell::ui_kit::{
     ActionMenuEntry, ActionMenuItem, ActionMenuSpec, TooltipSpec, action_menu_popup, paint_dashed_rect_stroke, show_domain_tooltip, show_tooltip,
     show_tooltip_for_control,
 };
-use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, Tokens, UiIntent};
 use crate::i18n::tr_or_fallback;
 use crate::inspect::ZLayer;
 use crate::tr;
@@ -23,23 +22,24 @@ use super::formatting::{
     format_result_cell_semantic_localized, full_precision_detail_for_cell, hougaard_band_note, is_fdr_or_bky_result_cell, pvalue_s_value_note,
 };
 use super::keyboard_nav::handle_result_table_keyboard_nav;
-use super::state::{CachedResultVisibleRows, ResultTabRenderCtx, ResultVisibleRows, ResultsViewEguiState, collapsed_sections_fingerprint};
+use super::state::{CachedResultVisibleRows, ResultTabTarget, ResultVisibleRows, ResultsViewEguiState, collapsed_sections_fingerprint};
 use super::table_layout::{ResultPointerInput, ResultTableLayout, compute_or_reuse_table_layout, is_numeric_or_ci_cell};
 
-#[allow(clippy::too_many_arguments)]
 fn render_result_table_header(
     ui: &mut egui::Ui,
-    rs_id: &SheetId,
-    active_tab_idx: usize,
-    tab: &ResultTab,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
+    target: ResultTabTarget<'_>,
     visible_rows: &ResultVisibleRows,
-    tokens: &Tokens,
-    enabled: bool,
     ptr: ResultPointerInput,
     layout: ResultTableLayout<'_>,
     state: &mut ResultsViewEguiState,
-    meta: &mut FrameInspectMeta,
 ) {
+    let rs_id = &target.rs.id;
+    let active_tab_idx = target.tab_idx;
+    let tab = target.tab;
+    let enabled = target.enabled;
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
     let hdr_rect = ui.allocate_space(vec2(layout.total_w, layout.row_h)).1;
     let hdr_vis = hdr_rect.intersect(layout.visible_clip);
     if hdr_vis.width() < 4.0 || hdr_vis.height() < 4.0 {
@@ -246,18 +246,18 @@ fn render_result_table_header(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_result_section_row(
     ui: &mut egui::Ui,
-    ctx: &ResultTabRenderCtx<'_>,
-    vis_row_idx: usize,
-    r_idx: usize,
-    row_lbl: &str,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
+    target: ResultTabTarget<'_>,
+    row_info: (usize, usize, &str),
     state: &mut ResultsViewEguiState,
     layout: ResultTableLayout<'_>,
-    meta: &mut FrameInspectMeta,
 ) -> String {
-    let ResultTabRenderCtx { rs, tab, tokens, enabled } = *ctx;
+    let ResultTabTarget { rs, tab, enabled, .. } = target;
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
+    let (vis_row_idx, r_idx, row_lbl) = row_info;
     let sec_key = ResultVisibleRows::section_key(&rs.id, tab, r_idx);
     let is_collapsed = state.collapsed_sections.contains(&sec_key);
     let out_key = sec_key.clone();
@@ -393,12 +393,14 @@ struct ResultDataRowInput<'a> {
 
 fn render_result_data_row(
     ui: &mut egui::Ui,
-    ctx: &ResultTabRenderCtx<'_>,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
+    target: ResultTabTarget<'_>,
     input: ResultDataRowInput<'_>,
     state: &mut ResultsViewEguiState,
-    meta: &mut FrameInspectMeta,
 ) {
-    let ResultTabRenderCtx { rs, tab, tokens, enabled } = *ctx;
+    let ResultTabTarget { rs, tab, enabled, .. } = target;
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
     let ResultDataRowInput { active_tab_idx, vis_row_idx, r_idx, row_lbl, row, visible_rows, is_survival_summary, ptr, layout } = input;
     let row_rect = ui.allocate_space(vec2(layout.total_w, layout.row_h)).1;
     let row_vis = row_rect.intersect(layout.visible_clip);
@@ -503,14 +505,9 @@ fn render_result_data_row(
         paint_result_cell_selection_and_find(
             ui,
             tokens,
-            cell_rect,
-            cell_vis,
-            layout.pane_focused,
-            layout.high_contrast,
-            selected,
-            is_focused_cell,
-            find_match,
-            find_active,
+            (cell_rect, cell_vis),
+            (layout.pane_focused, layout.high_contrast),
+            (selected, is_focused_cell, find_match, find_active),
         );
 
         let cell_ctx = ResultCellPaintCtx { rs, tab, cell, tokens, fmt: &fmt, cell_rect, visible_clip: layout.visible_clip, r_idx, c_idx };
@@ -530,17 +527,7 @@ fn render_result_data_row(
             ui,
             meta,
             &cell_resp,
-            cell_rect,
-            cell_vis,
-            col_hdr,
-            row_lbl,
-            &fmt.text,
-            enabled,
-            selected,
-            vis_row_idx,
-            r_idx,
-            c_idx,
-            elided,
+            ResultCellMetaSpec { cell_rect, cell_vis, col_hdr, row_lbl, text: &fmt.text, enabled, selected, vis_row_idx, r_idx, c_idx, elided },
         );
     }
 }
@@ -557,19 +544,16 @@ fn paint_result_find_overlay(ui: &egui::Ui, tokens: &Tokens, cell_rect: Rect, ce
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn paint_result_cell_selection_and_find(
     ui: &mut egui::Ui,
     tokens: &Tokens,
-    cell_rect: Rect,
-    cell_vis: Rect,
-    pane_focused: bool,
-    high_contrast: bool,
-    selected: bool,
-    is_focused_cell: bool,
-    find_match: bool,
-    find_active: bool,
+    rects: (Rect, Rect),
+    pane_flags: (bool, bool),
+    cell_flags: (bool, bool, bool, bool),
 ) {
+    let (cell_rect, cell_vis) = rects;
+    let (pane_focused, high_contrast) = pane_flags;
+    let (selected, is_focused_cell, find_match, find_active) = cell_flags;
     if !selected && !find_match {
         return;
     }
@@ -690,23 +674,22 @@ fn paint_result_cell_text_and_tooltip(ui: &mut egui::Ui, ctx: &ResultCellPaintCt
     (elided, measured_num_w)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn record_result_cell_meta(
-    ui: &egui::Ui,
-    meta: &mut FrameInspectMeta,
-    cell_resp: &egui::Response,
+struct ResultCellMetaSpec<'a> {
     cell_rect: Rect,
     cell_vis: Rect,
-    col_hdr: &str,
-    row_lbl: &str,
-    text: &str,
+    col_hdr: &'a str,
+    row_lbl: &'a str,
+    text: &'a str,
     enabled: bool,
     selected: bool,
     vis_row_idx: usize,
     r_idx: usize,
     c_idx: usize,
     elided: bool,
-) {
+}
+
+fn record_result_cell_meta(ui: &egui::Ui, meta: &mut FrameInspectMeta, cell_resp: &egui::Response, spec: ResultCellMetaSpec<'_>) {
+    let ResultCellMetaSpec { cell_rect, cell_vis, col_hdr, row_lbl, text, enabled, selected, vis_row_idx, r_idx, c_idx, elided } = spec;
     let ak_cell = format_result_cell_accessible_label(col_hdr, row_lbl, text, r_idx, c_idx);
     cell_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Cell, enabled, ak_cell.clone()));
     ui.ctx().accesskit_node_builder(cell_resp.id, |node| {
@@ -734,21 +717,18 @@ fn record_result_cell_meta(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_result_tab_table(
     ui: &mut egui::Ui,
-    app: &UiApp,
-    ctx: &ResultTabRenderCtx<'_>,
-    active_tab_idx: usize,
-    is_survival_summary: bool,
-    pane_focused: bool,
-    high_contrast: bool,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
+    target: ResultTabTarget<'_>,
+    pane_flags: (bool, bool),
     viewport: Rect,
     state: &mut ResultsViewEguiState,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) -> f32 {
-    let ResultTabRenderCtx { rs, tab, tokens, .. } = *ctx;
+    let ResultTabTarget { rs, tab, tab_idx: active_tab_idx, is_survival_summary, .. } = target;
+    let (pane_focused, high_contrast) = pane_flags;
+    let app = rcx.app;
+    let tokens = rcx.tokens;
     let prev_range = state.selected_range(&rs.id, active_tab_idx);
     let ptr_down = ui.input(|i| i.pointer.primary_down());
     let ptr_released = ui.input(|i| i.pointer.primary_released());
@@ -834,13 +814,13 @@ pub(super) fn render_result_tab_table(
         col_x_offsets: &col_x_offsets,
         row_h,
         total_w,
-        visible_clip: ui.clip_rect().intersect(meta.viewport_rect).intersect(viewport_screen_rect),
+        visible_clip: ui.clip_rect().intersect(rcx.meta.viewport_rect).intersect(viewport_screen_rect),
         pane_focused,
         high_contrast,
     };
 
     let visible_rows = cached_result_visible_rows(ui.ctx(), ui.scope_id(), &rs.id, active_tab_idx, app.mutation_seq(), tab, state);
-    if ctx.enabled && pane_focused && state.context_menu.is_none() && !ui.ctx().egui_wants_keyboard_input() {
+    if target.enabled && pane_focused && state.context_menu.is_none() && !ui.ctx().egui_wants_keyboard_input() {
         let viewport_body_h = (viewport.height() - row_stride).max(row_stride);
         handle_result_table_keyboard_nav(
             ui,
@@ -858,7 +838,7 @@ pub(super) fn render_result_tab_table(
         );
     }
 
-    render_result_table_header(ui, &rs.id, active_tab_idx, tab, &visible_rows, tokens, ctx.enabled, ptr, layout, state, meta);
+    render_result_table_header(ui, rcx, target, &visible_rows, ptr, layout, state);
 
     let body_top = (viewport.min.y - row_stride).max(0.0);
     let body_bot = (viewport.max.y - row_stride).max(0.0);
@@ -875,12 +855,13 @@ pub(super) fn render_result_tab_table(
         let r_idx = vr.raw_row;
         let row_lbl = tab.row_labels.get(r_idx).map_or("", String::as_str);
         if vr.is_section {
-            let _ = render_result_section_row(ui, ctx, vis_row_idx, r_idx, row_lbl, state, layout, meta);
+            let _ = render_result_section_row(ui, rcx, target, (vis_row_idx, r_idx, row_lbl), state, layout);
         } else {
             let row = &tab.rows[r_idx];
             render_result_data_row(
                 ui,
-                ctx,
+                rcx,
+                target,
                 ResultDataRowInput {
                     active_tab_idx,
                     vis_row_idx,
@@ -893,7 +874,6 @@ pub(super) fn render_result_tab_table(
                     layout,
                 },
                 state,
-                meta,
             );
         }
     }
@@ -917,22 +897,23 @@ pub(super) fn render_result_tab_table(
         && *t_f == active_tab_idx
     {
         state.selection_sync_needed = false;
-        intents.push(UiIntent::SyncResultSelection { sheet_id: rs.id.clone(), tab_index: active_tab_idx, anchor: (*ra, *ca), focus: (*rf, *cf) });
+        rcx.intents.push(UiIntent::SyncResultSelection { sheet_id: rs.id.clone(), tab_index: active_tab_idx, anchor: (*ra, *ca), focus: (*rf, *cf) });
     }
 
-    render_result_context_menu(ui, ctx, active_tab_idx, state, meta, intents);
+    render_result_context_menu(ui, rcx, target, state);
     natural_table_width_pt
 }
 
 fn render_result_context_menu(
     ui: &mut egui::Ui,
-    ctx: &ResultTabRenderCtx<'_>,
-    active_tab_idx: usize,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
+    target: ResultTabTarget<'_>,
     state: &mut ResultsViewEguiState,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
-    let ResultTabRenderCtx { rs, tokens, enabled, .. } = *ctx;
+    let ResultTabTarget { rs, tab_idx: active_tab_idx, enabled, .. } = target;
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     if !enabled {
         state.context_menu = None;
         return;
@@ -1013,18 +994,15 @@ fn paint_table_cell_text_no_elide(
 ///
 /// Allows reading a long confidence interval or numeric value completely even inside the
 /// smallest supported horizontal-split Results pane (`~106 pt`) without resizing the pane.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_focused_cell_full_value_readout(
     ui: &mut egui::Ui,
-    rs: &ResultSheet,
-    tab: &ResultTab,
-    active_tab_idx: usize,
-    is_survival_summary: bool,
-    tokens: &Tokens,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
+    target: ResultTabTarget<'_>,
     state: &ResultsViewEguiState,
-    enabled: bool,
-    meta: &mut FrameInspectMeta,
 ) {
+    let ResultTabTarget { rs, tab, tab_idx: active_tab_idx, is_survival_summary, enabled } = target;
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
     let Some((_, _, r_idx, c_idx)) = state.selected_cell.as_ref().filter(|(sid, t, _, _)| sid == &rs.id && *t == active_tab_idx) else {
         return;
     };
@@ -1127,7 +1105,6 @@ pub(super) fn ensure_solid_scrollbar_style(ui: &mut egui::Ui, tokens: &Tokens) {
     crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, tokens);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn cached_result_visible_rows(
     ctx: &egui::Context,
     scope_id: Id,

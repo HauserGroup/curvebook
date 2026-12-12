@@ -27,7 +27,7 @@ use self::scanline::{PolyEdge, ScanTarget, fill_rect_fast, fill_subpaths_target,
 use self::stamps::{MarkerStampCache, try_extract_axis_aligned_ellipse, try_rasterize_ellipse_path, try_rasterize_small_poly_stamp};
 #[cfg(test)]
 use self::stroke::advance_dash_state;
-use self::stroke::{StrokePiece, stroke_subpaths_target};
+use self::stroke::{StrokePiece, snap_ortho_center_px, snap_ortho_stroke_width_px, stroke_subpaths_target};
 use self::text::render_text;
 
 /// Maximum supported raster width or height in pixels (`16384 x 16384`).
@@ -781,6 +781,36 @@ fn rasterize_path(
         return;
     }
 
+    if let Some(rect) = try_extract_axis_aligned_rect(path, env.sx, env.sy) {
+        let aligned_rect = if let Some(sp) = stroke_paint {
+            let w_px = snap_ortho_stroke_width_px(sp.width_pt * env.stroke_scale);
+            let min_x = snap_ortho_center_px(rect.0, w_px);
+            let min_y = snap_ortho_center_px(rect.1, w_px);
+            let max_x = snap_ortho_center_px(rect.2, w_px);
+            let max_y = snap_ortho_center_px(rect.3, w_px);
+            if max_x > min_x && max_y > min_y { (min_x, min_y, max_x, max_y) } else { rect }
+        } else {
+            rect
+        };
+        if let Some(color) = fill_color {
+            fill_rect_fast(img, aligned_rect, color, env.clip, scratch.canvas_opaque);
+        }
+        if let Some(sp) = stroke_paint {
+            let sub = [Subpath {
+                points: vec![
+                    PointPx::new(aligned_rect.0, aligned_rect.1),
+                    PointPx::new(aligned_rect.2, aligned_rect.1),
+                    PointPx::new(aligned_rect.2, aligned_rect.3),
+                    PointPx::new(aligned_rect.0, aligned_rect.3),
+                ],
+                closed: true,
+                has_segment: true,
+            }];
+            stroke_subpaths_target(ScanTarget::Image { img, color: sp.color }, &sub, &sp, env.stroke_scale, env.clip, true, &mut scratch.scan);
+        }
+        return;
+    }
+
     if fill_rule == FillRule::NonZero && try_rasterize_small_poly_stamp(img, path, fill_color, stroke_paint, env, scratch) {
         return;
     }
@@ -795,27 +825,6 @@ fn rasterize_path(
         (expanded.min_x.is_finite() && expanded.min_y.is_finite() && expanded.max_x.is_finite() && expanded.max_y.is_finite()).then_some(expanded)
     };
 
-    if let Some(rect) = try_extract_axis_aligned_rect(path, env.sx, env.sy) {
-        if let Some(color) = fill_color {
-            fill_rect_fast(img, rect, color, env.clip, scratch.canvas_opaque);
-        }
-        if let Some(sp) = stroke_paint {
-            flatten_path_into(path, env.sx, env.sy, cull_bounds, &mut scratch.subpaths, &mut scratch.vec_pool);
-            if !scratch.subpaths.is_empty() {
-                stroke_subpaths_target(
-                    ScanTarget::Image { img, color: sp.color },
-                    &scratch.subpaths,
-                    &sp,
-                    env.stroke_scale,
-                    env.clip,
-                    &mut scratch.scan,
-                );
-            }
-            reclaim_subpaths(&mut scratch.subpaths, &mut scratch.vec_pool);
-        }
-        return;
-    }
-
     flatten_path_into(path, env.sx, env.sy, cull_bounds, &mut scratch.subpaths, &mut scratch.vec_pool);
     if scratch.subpaths.is_empty() {
         return;
@@ -825,7 +834,15 @@ fn rasterize_path(
         fill_subpaths_target(ScanTarget::Image { img, color }, &scratch.subpaths, fill_rule, env.clip, &mut scratch.scan);
     }
     if let Some(sp) = stroke_paint {
-        stroke_subpaths_target(ScanTarget::Image { img, color: sp.color }, &scratch.subpaths, &sp, env.stroke_scale, env.clip, &mut scratch.scan);
+        stroke_subpaths_target(
+            ScanTarget::Image { img, color: sp.color },
+            &scratch.subpaths,
+            &sp,
+            env.stroke_scale,
+            env.clip,
+            true,
+            &mut scratch.scan,
+        );
     }
     reclaim_subpaths(&mut scratch.subpaths, &mut scratch.vec_pool);
 }

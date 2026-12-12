@@ -15,7 +15,7 @@ use crate::grid_view::{
 use crate::i18n::{LocalePreset, tr};
 
 use super::form_ctx::FormCtx;
-use super::import_wizard::{ImportWizardEguiState, PlateAssignRoleKind, PlateDilutionAxis, PlateDilutionScale, PlateSubTab};
+use super::import_wizard::{PlateAssignRoleKind, PlateDilutionAxis, PlateDilutionScale, PlateReshapeDraft, PlateSubTab};
 use super::{FrameInspectMeta, OKABE_ITO_SERIES_PALETTE, PendingUiIntents, Tokens, UiIntent, ui_kit, widgets};
 
 /// Parse a JSON role entry stored in `ImportReshapeState::plate_roles` into a typed [`PlateWellRole`].
@@ -153,7 +153,7 @@ fn role_tooltip(role: &PlateWellRole, well_label: &str) -> String {
 pub(super) fn render_plate_map_reshape_section(
     ui: &mut Ui,
     app: &UiApp,
-    state: &mut ImportWizardEguiState,
+    state: &mut PlateReshapeDraft,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -172,12 +172,12 @@ pub(super) fn render_plate_map_reshape_section(
             (PlateSubTab::Layout, "import_plate.subtab.layout", "plate.tab.layout"),
             (PlateSubTab::GridsIo, "import_plate.subtab.grids_io", "plate.tab.grids_io"),
         ] {
-            let active = state.plate_subtab == tab;
+            let active = state.subtab == tab;
             let lbl = tr(locale, key);
             let r = ui_kit::choice_pill(bar, tokens, lbl, active, true);
             FormCtx::modal(bar, tokens, meta).record_modal(&r, wid, "tab", lbl, Some(active.to_string()), true);
             if r.clicked() {
-                state.plate_subtab = tab;
+                state.subtab = tab;
             }
         }
     });
@@ -193,25 +193,19 @@ pub(super) fn render_plate_map_reshape_section(
         ui.add_space(2.0);
     }
 
-    match state.plate_subtab {
-        PlateSubTab::Values => render_plate_values_subtab(ui, app, state, tokens, meta, intents, avail_w, is_384, expected),
-        PlateSubTab::Layout => render_plate_layout_subtab(ui, app, state, tokens, meta, intents, avail_w, geom),
-        PlateSubTab::GridsIo => render_plate_grids_io_subtab(ui, app, state, tokens, meta, intents, avail_w),
+    let mut rcx = super::ShellRenderCtx::new(app, tokens, meta, intents, crate::inspect::ZLayer::ModalDialog);
+    match state.subtab {
+        PlateSubTab::Values => render_plate_values_subtab(ui, &mut rcx, state, avail_w, expected),
+        PlateSubTab::Layout => render_plate_layout_subtab(ui, &mut rcx, state, avail_w, geom),
+        PlateSubTab::GridsIo => render_plate_grids_io_subtab(ui, rcx.app, state, rcx.tokens, rcx.meta, rcx.intents, avail_w),
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_plate_values_subtab(
-    ui: &mut Ui,
-    app: &UiApp,
-    state: &mut ImportWizardEguiState,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-    avail_w: f32,
-    _is_384: bool,
-    expected: usize,
-) {
+fn render_plate_values_subtab(ui: &mut Ui, rcx: &mut super::ShellRenderCtx<'_>, state: &mut PlateReshapeDraft, avail_w: f32, expected: usize) {
+    let app = rcx.app;
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     let ir = &app.grid.import_reshape;
     let locale = tokens.locale;
 
@@ -245,7 +239,7 @@ fn render_plate_values_subtab(
         ui.label(format!("Expected well count: {expected} (currently {} parsed values)", ir.plate_values.len()));
         let pr = ui_kit::input_border_scope(ui, tokens, |ui| {
             ui.add(
-                super::ui_kit::multiline_text_edit(&mut state.plate_values_draft)
+                super::ui_kit::multiline_text_edit(&mut state.values_draft)
                     .hint_text("Paste well numbers")
                     .desired_rows(4)
                     .desired_width((avail_w - 28.0).clamp_or_lo(180.0, 620.0)),
@@ -256,12 +250,12 @@ fn render_plate_values_subtab(
             "import_paste.input.plate_values",
             "textbox",
             "Plate Values",
-            Some(state.plate_values_draft.clone()),
+            Some(state.values_draft.clone()),
             true,
         );
         if pr.changed() {
             intents.push(UiIntent::SetImportReshapePlateValuesText {
-                text: state.plate_values_draft.clone(),
+                text: state.values_draft.clone(),
                 ensure_default_roles: ir.plate_roles.len() != expected,
             });
         }
@@ -290,7 +284,7 @@ fn render_plate_values_subtab(
                         if cand.is_mv
                             && let Some(ref vc) = first_val_col
                         {
-                            state.plate_source_val_col_draft = vc.clone();
+                            state.source_val_col_draft = vc.clone();
                         }
                         update_ir(ir, intents, |n| {
                             n.plate_source_sheet_id = Some(cand.id.clone());
@@ -350,18 +344,18 @@ fn render_plate_values_subtab(
             ui.horizontal_wrapped(|row| {
                 row.label(tr(locale, "plate.value_column.label"));
                 let ed = ui_kit::input_border_scope(row, tokens, |ui| {
-                    ui.add(ui_kit::singleline_text_edit(&mut state.plate_source_val_col_draft).hint_text("Net Area").desired_width(160.0))
+                    ui.add(ui_kit::singleline_text_edit(&mut state.source_val_col_draft).hint_text("Net Area").desired_width(160.0))
                 });
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &ed,
                     "import_plate.input.source_value_col",
                     "textbox",
                     tr(locale, "plate.value_column.label"),
-                    Some(state.plate_source_val_col_draft.clone()),
+                    Some(state.source_val_col_draft.clone()),
                     true,
                 );
                 if ed.changed() {
-                    update_ir(ir, intents, |n| n.plate_source_value_column = state.plate_source_val_col_draft.clone());
+                    update_ir(ir, intents, |n| n.plate_source_value_column = state.source_val_col_draft.clone());
                 }
             });
         }
@@ -369,17 +363,17 @@ fn render_plate_values_subtab(
             ui.horizontal_wrapped(|row| {
                 row.label(tr(locale, "plate.row_index.label"));
                 let ed = ui_kit::input_border_scope(row, tokens, |ui| {
-                    ui.add(ui_kit::singleline_text_edit(&mut state.plate_source_row_draft).hint_text("0").desired_width(72.0))
+                    ui.add(ui_kit::singleline_text_edit(&mut state.source_row_draft).hint_text("0").desired_width(72.0))
                 });
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &ed,
                     "import_plate.input.reducer_row_index",
                     "textbox",
                     tr(locale, "plate.row_index.label"),
-                    Some(state.plate_source_row_draft.clone()),
+                    Some(state.source_row_draft.clone()),
                     true,
                 );
-                let trimmed = state.plate_source_row_draft.trim();
+                let trimmed = state.source_row_draft.trim();
                 let parsed_row = trimmed.parse::<usize>().ok();
                 if ed.changed() {
                     if let Some(n_row) = parsed_row {
@@ -397,17 +391,17 @@ fn render_plate_values_subtab(
             ui.horizontal_wrapped(|row| {
                 row.label(tr(locale, "auc.x_min"));
                 let e0 = ui_kit::input_border_scope(row, tokens, |ui| {
-                    ui.add(ui_kit::singleline_text_edit(&mut state.plate_source_xmin_draft).hint_text("0").desired_width(76.0))
+                    ui.add(ui_kit::singleline_text_edit(&mut state.source_xmin_draft).hint_text("0").desired_width(76.0))
                 });
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &e0,
                     "import_plate.input.reducer_x_min",
                     "textbox",
                     tr(locale, "auc.x_min"),
-                    Some(state.plate_source_xmin_draft.clone()),
+                    Some(state.source_xmin_draft.clone()),
                     true,
                 );
-                let xmin_trimmed = state.plate_source_xmin_draft.trim();
+                let xmin_trimmed = state.source_xmin_draft.trim();
                 let xmin_parsed = parse_localized_number_input(xmin_trimmed, &app.locale_preset);
                 if e0.changed() {
                     if xmin_trimmed.is_empty() {
@@ -418,17 +412,17 @@ fn render_plate_values_subtab(
                 }
                 row.label(tr(locale, "auc.x_max"));
                 let e1 = ui_kit::input_border_scope(row, tokens, |ui| {
-                    ui.add(ui_kit::singleline_text_edit(&mut state.plate_source_xmax_draft).hint_text("60").desired_width(76.0))
+                    ui.add(ui_kit::singleline_text_edit(&mut state.source_xmax_draft).hint_text("60").desired_width(76.0))
                 });
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &e1,
                     "import_plate.input.reducer_x_max",
                     "textbox",
                     tr(locale, "auc.x_max"),
-                    Some(state.plate_source_xmax_draft.clone()),
+                    Some(state.source_xmax_draft.clone()),
                     true,
                 );
-                let xmax_trimmed = state.plate_source_xmax_draft.trim();
+                let xmax_trimmed = state.source_xmax_draft.trim();
                 let xmax_parsed = parse_localized_number_input(xmax_trimmed, &app.locale_preset);
                 if e1.changed() {
                     if xmax_trimmed.is_empty() {
@@ -463,55 +457,46 @@ fn render_plate_values_subtab(
     });
 }
 
-#[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
-fn render_plate_layout_subtab(
-    ui: &mut Ui,
-    app: &UiApp,
-    state: &mut ImportWizardEguiState,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-    avail_w: f32,
-    geom: PlateGeometry,
-) {
-    let ir = &app.grid.import_reshape;
+#[allow(clippy::cast_precision_loss)]
+fn render_plate_layout_subtab(ui: &mut Ui, rcx: &mut super::ShellRenderCtx<'_>, state: &mut PlateReshapeDraft, avail_w: f32, geom: PlateGeometry) {
+    let ir = &rcx.app.grid.import_reshape;
     let rows = geom.rows();
     let cols = geom.cols();
     let mut roles = materialize_plate_roles(&ir.plate_roles, geom);
 
     // Clamp selection to active geometry
-    if let Some((r, c)) = state.plate_sel_anchor
+    if let Some((r, c)) = state.sel_anchor
         && (r >= rows || c >= cols)
     {
-        state.plate_sel_anchor = Some((0, 0));
-        state.plate_sel_focus = Some((0, 0));
+        state.sel_anchor = Some((0, 0));
+        state.sel_focus = Some((0, 0));
     }
     let sel_rect = selected_plate_rect(state, rows, cols);
     let sel_summary = format_plate_selection_summary(geom, sel_rect);
 
-    render_plate_role_toolbar_section(ui, ir, &sel_summary, sel_rect, geom, &mut roles, state, tokens, meta, intents);
+    render_plate_role_toolbar_section(ui, rcx, &sel_summary, sel_rect, geom, &mut roles, state);
 
-    if state.plate_assign_role == PlateAssignRoleKind::Treatment {
-        render_plate_treatment_and_dilution_section(ui, app, sel_rect, cols, &mut roles, state, tokens, meta, intents);
+    if state.assign_role == PlateAssignRoleKind::Treatment {
+        render_plate_treatment_and_dilution_section(ui, rcx, sel_rect, cols, &mut roles, state);
     }
 
     ui.add_space(6.0);
-    render_plate_interactive_grid_section(ui, geom, sel_rect, &roles, state, tokens, meta, avail_w);
+    render_plate_interactive_grid_section(ui, rcx, geom, sel_rect, &roles, state, avail_w);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_plate_role_toolbar_section(
     ui: &mut Ui,
-    ir: &crate::import_state::ImportReshapeState,
+    rcx: &mut super::ShellRenderCtx<'_>,
     sel_summary: &str,
     sel_rect: Option<(usize, usize, usize, usize)>,
     geom: PlateGeometry,
     roles: &mut [PlateWellRole],
-    state: &mut ImportWizardEguiState,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
+    state: &mut PlateReshapeDraft,
 ) {
+    let ir = &rcx.app.grid.import_reshape;
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     let locale = tokens.locale;
     let rows = geom.rows();
     let cols = geom.cols();
@@ -524,8 +509,8 @@ fn render_plate_role_toolbar_section(
             FormCtx::modal(row, tokens, meta).record_modal(r, "import_plate.sel.all", "button", tr(locale, "plate.sel.all"), None, true);
         }
         if all_clicked {
-            state.plate_sel_anchor = Some((0, 0));
-            state.plate_sel_focus = Some((rows - 1, cols - 1));
+            state.sel_anchor = Some((0, 0));
+            state.sel_focus = Some((rows - 1, cols - 1));
         }
 
         row.separator();
@@ -535,12 +520,12 @@ fn render_plate_role_toolbar_section(
             (PlateAssignRoleKind::PositiveControl, "import_plate.assign.pos_ctrl", "plate.role.positive_control"),
             (PlateAssignRoleKind::Excluded, "import_plate.assign.excluded", "plate.role.excluded"),
         ] {
-            let active = state.plate_assign_role == kind;
+            let active = state.assign_role == kind;
             let lbl = tr(locale, key);
             let r = ui_kit::choice_pill(row, tokens, lbl, active, true);
             FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", lbl, Some(active.to_string()), true);
             if r.clicked() {
-                state.plate_assign_role = kind;
+                state.assign_role = kind;
                 if kind != PlateAssignRoleKind::Treatment
                     && let Some((r0, r1, c0, c1)) = sel_rect
                 {
@@ -562,18 +547,18 @@ fn render_plate_role_toolbar_section(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_plate_treatment_and_dilution_section(
     ui: &mut Ui,
-    app: &UiApp,
+    rcx: &mut super::ShellRenderCtx<'_>,
     sel_rect: Option<(usize, usize, usize, usize)>,
     cols: usize,
     roles: &mut [PlateWellRole],
-    state: &mut ImportWizardEguiState,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
+    state: &mut PlateReshapeDraft,
 ) {
+    let app = rcx.app;
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     let ir = &app.grid.import_reshape;
     let locale = tokens.locale;
 
@@ -581,26 +566,26 @@ fn render_plate_treatment_and_dilution_section(
     ui.horizontal_wrapped(|row| {
         row.label(tr(locale, "plate.group.label"));
         let g_ed = ui_kit::input_border_scope(row, tokens, |ui| {
-            ui.add(ui_kit::singleline_text_edit(&mut state.plate_group_draft).hint_text("Compound A").desired_width(104.0))
+            ui.add(ui_kit::singleline_text_edit(&mut state.group_draft).hint_text("Compound A").desired_width(104.0))
         });
         FormCtx::modal(row, tokens, meta).record_modal(
             &g_ed,
             "import_plate.input.group_name",
             "textbox",
             tr(locale, "plate.group.label"),
-            Some(state.plate_group_draft.clone()),
+            Some(state.group_draft.clone()),
             true,
         );
         row.label(tr(locale, "plate.const_x.label"));
         let x_ed = ui_kit::input_border_scope(row, tokens, |ui| {
-            ui.add(ui_kit::singleline_text_edit(&mut state.plate_const_x_draft).hint_text("0").desired_width(64.0))
+            ui.add(ui_kit::singleline_text_edit(&mut state.const_x_draft).hint_text("0").desired_width(64.0))
         });
         FormCtx::modal(row, tokens, meta).record_modal(
             &x_ed,
             "import_plate.input.const_x",
             "textbox",
             tr(locale, "plate.const_x.label"),
-            Some(state.plate_const_x_draft.clone()),
+            Some(state.const_x_draft.clone()),
             true,
         );
         let (apply_btn, apply_clicked) = ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.apply_role")));
@@ -615,9 +600,9 @@ fn render_plate_treatment_and_dilution_section(
             );
         }
         if apply_clicked && let Some((r0, r1, c0, c1)) = sel_rect {
-            let group = state.plate_group_draft.trim();
+            let group = state.group_draft.trim();
             let group_name = if group.is_empty() { String::from("Sample") } else { group.to_owned() };
-            let x_val = parse_plate_f64(&state.plate_const_x_draft, &app.locale_preset).unwrap_or(0.0);
+            let x_val = parse_plate_f64(&state.const_x_draft, &app.locale_preset).unwrap_or(0.0);
             for rr in r0..=r1 {
                 for cc in c0..=c1 {
                     roles[rr * cols + cc] = PlateWellRole::Treatment { group_name: group_name.clone(), dilution_x: x_val, replicate: 0 };
@@ -636,10 +621,10 @@ fn render_plate_treatment_and_dilution_section(
             (PlateDilutionAxis::AlongCols, "import_plate.dilution.dir.col", "plate.dilution.cols"),
         ] {
             let lbl = tr(locale, key);
-            let r = ui_kit::choice_pill(row, tokens, lbl, state.plate_dilution_axis == axis, true);
-            FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", lbl, Some((state.plate_dilution_axis == axis).to_string()), true);
+            let r = ui_kit::choice_pill(row, tokens, lbl, state.dilution_axis == axis, true);
+            FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", lbl, Some((state.dilution_axis == axis).to_string()), true);
             if r.clicked() {
-                state.plate_dilution_axis = axis;
+                state.dilution_axis = axis;
             }
         }
         for (scale, wid, key) in [
@@ -647,34 +632,34 @@ fn render_plate_treatment_and_dilution_section(
             (PlateDilutionScale::Multiplicative, "import_plate.dilution.mode.mult", "plate.dilution.multiplicative"),
         ] {
             let lbl = tr(locale, key);
-            let r = ui_kit::choice_pill(row, tokens, lbl, state.plate_dilution_scale == scale, true);
-            FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", lbl, Some((state.plate_dilution_scale == scale).to_string()), true);
+            let r = ui_kit::choice_pill(row, tokens, lbl, state.dilution_scale == scale, true);
+            FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", lbl, Some((state.dilution_scale == scale).to_string()), true);
             if r.clicked() {
-                state.plate_dilution_scale = scale;
+                state.dilution_scale = scale;
             }
         }
         row.label(tr(locale, "plate.dilution.start"));
         let s_ed = ui_kit::input_border_scope(row, tokens, |ui| {
-            ui.add(ui_kit::singleline_text_edit(&mut state.plate_dilution_start_draft).hint_text("-6").desired_width(58.0))
+            ui.add(ui_kit::singleline_text_edit(&mut state.dilution_start_draft).hint_text("-6").desired_width(58.0))
         });
         FormCtx::modal(row, tokens, meta).record_modal(
             &s_ed,
             "import_plate.input.dilution_start",
             "textbox",
             tr(locale, "plate.dilution.start"),
-            Some(state.plate_dilution_start_draft.clone()),
+            Some(state.dilution_start_draft.clone()),
             true,
         );
         row.label(tr(locale, "plate.dilution.step"));
         let st_ed = ui_kit::input_border_scope(row, tokens, |ui| {
-            ui.add(ui_kit::singleline_text_edit(&mut state.plate_dilution_step_draft).hint_text("-1").desired_width(58.0))
+            ui.add(ui_kit::singleline_text_edit(&mut state.dilution_step_draft).hint_text("-1").desired_width(58.0))
         });
         FormCtx::modal(row, tokens, meta).record_modal(
             &st_ed,
             "import_plate.input.dilution_step",
             "textbox",
             tr(locale, "plate.dilution.step"),
-            Some(state.plate_dilution_step_draft.clone()),
+            Some(state.dilution_step_draft.clone()),
             true,
         );
         let (fill_btn, fill_clicked) = ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.fill_dilution")));
@@ -690,21 +675,19 @@ fn render_plate_treatment_and_dilution_section(
         }
         if fill_clicked
             && let Some((r0, r1, c0, c1)) = sel_rect
-            && let (Some(start_x), Some(step_x)) = (
-                parse_plate_f64(&state.plate_dilution_start_draft, &app.locale_preset),
-                parse_plate_f64(&state.plate_dilution_step_draft, &app.locale_preset),
-            )
+            && let (Some(start_x), Some(step_x)) =
+                (parse_plate_f64(&state.dilution_start_draft, &app.locale_preset), parse_plate_f64(&state.dilution_step_draft, &app.locale_preset))
         {
-            let group = state.plate_group_draft.trim();
+            let group = state.group_draft.trim();
             let group_name = if group.is_empty() { String::from("Sample") } else { group.to_owned() };
             for rr in r0..=r1 {
                 for cc in c0..=c1 {
-                    let k = match state.plate_dilution_axis {
+                    let k = match state.dilution_axis {
                         PlateDilutionAxis::AlongRows => cc - c0,
                         PlateDilutionAxis::AlongCols => rr - r0,
                     };
                     #[allow(clippy::cast_precision_loss)]
-                    let x_val = match state.plate_dilution_scale {
+                    let x_val = match state.dilution_scale {
                         PlateDilutionScale::Linear => start_x + (k as f64) * step_x,
                         PlateDilutionScale::Multiplicative => {
                             let exp = i32::try_from(k).unwrap_or(i32::MAX);
@@ -722,17 +705,18 @@ fn render_plate_treatment_and_dilution_section(
     });
 }
 
-#[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
+#[allow(clippy::cast_precision_loss)]
 fn render_plate_interactive_grid_section(
     ui: &mut Ui,
+    rcx: &mut super::ShellRenderCtx<'_>,
     geom: PlateGeometry,
     sel_rect: Option<(usize, usize, usize, usize)>,
     roles: &[PlateWellRole],
-    state: &mut ImportWizardEguiState,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
+    state: &mut PlateReshapeDraft,
     avail_w: f32,
 ) {
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
     let rows = geom.rows();
     let cols = geom.cols();
     // 2. Interactive color-coded 8x12 / 16x24 plate grid inside a bounded scroll area.
@@ -746,7 +730,7 @@ fn render_plate_interactive_grid_section(
     let shift_down = ui.input(|i| i.modifiers.shift);
     let ptr_pos = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()));
     if !pointer_down {
-        state.plate_dragging = false;
+        state.dragging = false;
     }
 
     egui::ScrollArea::both()
@@ -778,8 +762,8 @@ fn render_plate_interactive_grid_section(
                     );
                 }
                 if resp.clicked() {
-                    state.plate_sel_anchor = Some((0, c));
-                    state.plate_sel_focus = Some((rows - 1, c));
+                    state.sel_anchor = Some((0, c));
+                    state.sel_focus = Some((rows - 1, c));
                 }
             }
 
@@ -801,8 +785,8 @@ fn render_plate_interactive_grid_section(
                     );
                 }
                 if resp.clicked() {
-                    state.plate_sel_anchor = Some((r, 0));
-                    state.plate_sel_focus = Some((r, cols - 1));
+                    state.sel_anchor = Some((r, 0));
+                    state.sel_focus = Some((r, cols - 1));
                 }
             }
 
@@ -851,25 +835,25 @@ fn render_plate_interactive_grid_section(
                         let _ = resp.clone().on_hover_text(role_tooltip(role, &well_label));
                     }
                     if resp.is_pointer_button_down_on() && grid_ui.input(|i| i.pointer.primary_pressed()) {
-                        if shift_down && state.plate_sel_anchor.is_some() {
-                            state.plate_sel_focus = Some((r, c));
+                        if shift_down && state.sel_anchor.is_some() {
+                            state.sel_focus = Some((r, c));
                         } else {
-                            state.plate_sel_anchor = Some((r, c));
-                            state.plate_sel_focus = Some((r, c));
-                            state.plate_dragging = true;
+                            state.sel_anchor = Some((r, c));
+                            state.sel_focus = Some((r, c));
+                            state.dragging = true;
                         }
-                    } else if state.plate_dragging
+                    } else if state.dragging
                         && pointer_down
                         && let Some(p) = ptr_pos
                         && rect.contains(p)
                     {
-                        state.plate_sel_focus = Some((r, c));
+                        state.sel_focus = Some((r, c));
                     } else if resp.clicked() {
-                        if shift_down && state.plate_sel_anchor.is_some() {
-                            state.plate_sel_focus = Some((r, c));
+                        if shift_down && state.sel_anchor.is_some() {
+                            state.sel_focus = Some((r, c));
                         } else {
-                            state.plate_sel_anchor = Some((r, c));
-                            state.plate_sel_focus = Some((r, c));
+                            state.sel_anchor = Some((r, c));
+                            state.sel_focus = Some((r, c));
                         }
                     }
 
@@ -883,7 +867,7 @@ fn render_plate_interactive_grid_section(
 fn render_plate_grids_io_subtab(
     ui: &mut Ui,
     app: &UiApp,
-    state: &mut ImportWizardEguiState,
+    state: &mut PlateReshapeDraft,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -903,7 +887,7 @@ fn render_plate_grids_io_subtab(
         let path_ed = ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add_enabled(
                 external_allowed,
-                ui_kit::singleline_text_edit(&mut state.plate_cbplate_path_draft)
+                ui_kit::singleline_text_edit(&mut state.cbplate_path_draft)
                     .hint_text("layout.cbplate")
                     .desired_width((avail_w - 280.0).clamp_or_lo(140.0, 340.0)),
             )
@@ -914,12 +898,12 @@ fn render_plate_grids_io_subtab(
             "textbox",
             tr(locale, "plate.cbplate.path"),
             None,
-            Some(Value::String(state.plate_cbplate_path_draft.clone())),
+            Some(Value::String(state.cbplate_path_draft.clone())),
             external_allowed,
             external_disabled_reason,
         );
         if external_allowed && path_ed.changed() {
-            update_ir(ir, intents, |n| n.plate_template_path = state.plate_cbplate_path_draft.clone());
+            update_ir(ir, intents, |n| n.plate_template_path = state.cbplate_path_draft.clone());
         }
         let mut save_spec = ui_kit::ButtonSpec::new(tr(locale, "plate.btn.save_cbplate")).with_enabled(external_allowed);
         save_spec.disabled_reason = external_disabled_reason;
@@ -937,7 +921,7 @@ fn render_plate_grids_io_subtab(
             );
         }
         if save_clicked && external_allowed {
-            intents.push(UiIntent::SavePlateMapFile { path: state.plate_cbplate_path_draft.clone() });
+            intents.push(UiIntent::SavePlateMapFile { path: state.cbplate_path_draft.clone() });
         }
         let mut load_spec = ui_kit::ButtonSpec::new(tr(locale, "plate.btn.load_cbplate")).with_enabled(external_allowed);
         load_spec.disabled_reason = external_disabled_reason;
@@ -955,7 +939,7 @@ fn render_plate_grids_io_subtab(
             );
         }
         if load_clicked && external_allowed {
-            intents.push(UiIntent::LoadPlateMapFile { path: state.plate_cbplate_path_draft.clone() });
+            intents.push(UiIntent::LoadPlateMapFile { path: state.cbplate_path_draft.clone() });
         }
     });
 
@@ -967,33 +951,33 @@ fn render_plate_grids_io_subtab(
     ui.horizontal_wrapped(|row| {
         row.label(tr(locale, "plate.blank_labels.label"));
         let b_ed = ui_kit::input_border_scope(row, tokens, |ui| {
-            ui.add(ui_kit::singleline_text_edit(&mut state.plate_blank_labels_draft).hint_text("Buffer, Blank").desired_width(140.0))
+            ui.add(ui_kit::singleline_text_edit(&mut state.blank_labels_draft).hint_text("Buffer, Blank").desired_width(140.0))
         });
         FormCtx::modal(row, tokens, meta).record_modal(
             &b_ed,
             "import_plate.input.blank_labels",
             "textbox",
             tr(locale, "plate.blank_labels.label"),
-            Some(state.plate_blank_labels_draft.clone()),
+            Some(state.blank_labels_draft.clone()),
             true,
         );
         if b_ed.changed() {
-            update_ir(ir, intents, |n| n.plate_blank_labels = parse_label_csv(&state.plate_blank_labels_draft));
+            update_ir(ir, intents, |n| n.plate_blank_labels = parse_label_csv(&state.blank_labels_draft));
         }
         row.label(tr(locale, "plate.pos_ctrl_labels.label"));
         let p_ed = ui_kit::input_border_scope(row, tokens, |ui| {
-            ui.add(ui_kit::singleline_text_edit(&mut state.plate_pos_ctrl_labels_draft).hint_text("PosCtrl").desired_width(140.0))
+            ui.add(ui_kit::singleline_text_edit(&mut state.pos_ctrl_labels_draft).hint_text("PosCtrl").desired_width(140.0))
         });
         FormCtx::modal(row, tokens, meta).record_modal(
             &p_ed,
             "import_plate.input.pos_ctrl_labels",
             "textbox",
             tr(locale, "plate.pos_ctrl_labels.label"),
-            Some(state.plate_pos_ctrl_labels_draft.clone()),
+            Some(state.pos_ctrl_labels_draft.clone()),
             true,
         );
         if p_ed.changed() {
-            update_ir(ir, intents, |n| n.plate_positive_control_labels = parse_label_csv(&state.plate_pos_ctrl_labels_draft));
+            update_ir(ir, intents, |n| n.plate_positive_control_labels = parse_label_csv(&state.pos_ctrl_labels_draft));
         }
     });
 
@@ -1001,12 +985,12 @@ fn render_plate_grids_io_subtab(
     // Section C: Load Layout / X Sheet into interactive grid
     ui.label(RichText::new(tr(locale, "plate.load_sheet.section")).strong().color(tokens.text_primary));
     let layout_sel_title = state
-        .plate_layout_sheet_draft
+        .layout_sheet_draft
         .as_deref()
         .and_then(|sid| doc.data_sheet(&curvebook_doc::SheetId::new(sid)).map(|d| d.title.clone()))
         .unwrap_or_else(|| tr(locale, "plate.source_sheet.none").to_owned());
     let xgrid_sel_title = state
-        .plate_x_grid_sheet_draft
+        .x_grid_sheet_draft
         .as_deref()
         .and_then(|sid| doc.data_sheet(&curvebook_doc::SheetId::new(sid)).map(|d| d.title.clone()))
         .unwrap_or_else(|| tr(locale, "plate.x_sheet.none").to_owned());
@@ -1018,9 +1002,9 @@ fn render_plate_grids_io_subtab(
             .emphasized_border(true)
             .show_ui(row, |menu| {
                 for ds in &doc.data_sheets {
-                    let sel = state.plate_layout_sheet_draft.as_deref() == Some(ds.id.as_str());
+                    let sel = state.layout_sheet_draft.as_deref() == Some(ds.id.as_str());
                     if menu.add(super::ui_kit::egui_button(menu, &ds.title, super::ui_kit::ButtonRole::Toggle, sel)).clicked() {
-                        state.plate_layout_sheet_draft = Some(ds.id.as_str().to_owned());
+                        state.layout_sheet_draft = Some(ds.id.as_str().to_owned());
                         update_ir(ir, intents, |n| n.plate_layout_sheet_id = Some(ds.id.as_str().to_owned()));
                     }
                 }
@@ -1031,7 +1015,7 @@ fn render_plate_grids_io_subtab(
             "import_plate.layout_sheet",
             "combobox",
             tr(locale, "plate.layout_sheet.label"),
-            state.plate_layout_sheet_draft.clone(),
+            state.layout_sheet_draft.clone(),
             !doc.data_sheets.is_empty(),
         );
 
@@ -1045,17 +1029,17 @@ fn render_plate_grids_io_subtab(
                         menu,
                         tr(locale, "plate.x_sheet.none"),
                         super::ui_kit::ButtonRole::Toggle,
-                        state.plate_x_grid_sheet_draft.is_none(),
+                        state.x_grid_sheet_draft.is_none(),
                     ))
                     .clicked()
                 {
-                    state.plate_x_grid_sheet_draft = None;
+                    state.x_grid_sheet_draft = None;
                     update_ir(ir, intents, |n| n.plate_x_grid_sheet_id = None);
                 }
                 for ds in &doc.data_sheets {
-                    let sel = state.plate_x_grid_sheet_draft.as_deref() == Some(ds.id.as_str());
+                    let sel = state.x_grid_sheet_draft.as_deref() == Some(ds.id.as_str());
                     if menu.add(super::ui_kit::egui_button(menu, &ds.title, super::ui_kit::ButtonRole::Toggle, sel)).clicked() {
-                        state.plate_x_grid_sheet_draft = Some(ds.id.as_str().to_owned());
+                        state.x_grid_sheet_draft = Some(ds.id.as_str().to_owned());
                         update_ir(ir, intents, |n| n.plate_x_grid_sheet_id = Some(ds.id.as_str().to_owned()));
                     }
                 }
@@ -1066,12 +1050,12 @@ fn render_plate_grids_io_subtab(
             "import_plate.x_grid_sheet",
             "combobox",
             tr(locale, "plate.x_sheet.label"),
-            state.plate_x_grid_sheet_draft.clone(),
+            state.x_grid_sheet_draft.clone(),
             !doc.data_sheets.is_empty(),
         );
 
         let (load_sh_btn, load_sh_clicked) = ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.load_sheet")));
-        let has_layout = state.plate_layout_sheet_draft.is_some();
+        let has_layout = state.layout_sheet_draft.is_some();
         if let Some(r) = load_sh_btn.as_ref() {
             FormCtx::modal(row, tokens, meta).record_modal(
                 r,
@@ -1082,12 +1066,12 @@ fn render_plate_grids_io_subtab(
                 has_layout,
             );
         }
-        if load_sh_clicked && let Some(lsid) = &state.plate_layout_sheet_draft {
+        if load_sh_clicked && let Some(lsid) = &state.layout_sheet_draft {
             intents.push(UiIntent::LoadPlateLayoutFromSheet {
                 layout_sheet_id: curvebook_doc::SheetId::new(lsid.as_str()),
-                x_grid_sheet_id: state.plate_x_grid_sheet_draft.as_deref().map(curvebook_doc::SheetId::new),
-                blank_labels: parse_label_csv(&state.plate_blank_labels_draft),
-                positive_control_labels: parse_label_csv(&state.plate_pos_ctrl_labels_draft),
+                x_grid_sheet_id: state.x_grid_sheet_draft.as_deref().map(curvebook_doc::SheetId::new),
+                blank_labels: parse_label_csv(&state.blank_labels_draft),
+                positive_control_labels: parse_label_csv(&state.pos_ctrl_labels_draft),
             });
         }
     });
@@ -1104,7 +1088,7 @@ fn render_plate_grids_io_subtab(
             v.label(tr(locale, "plate.label_grid.label"));
             let lg = ui_kit::input_border_scope(v, tokens, |ui| {
                 ui.add(
-                    super::ui_kit::multiline_text_edit(&mut state.plate_label_grid_draft)
+                    super::ui_kit::multiline_text_edit(&mut state.label_grid_draft)
                         .hint_text("8×12 or 16×24 labels")
                         .desired_rows(3)
                         .desired_width(half_w),
@@ -1115,7 +1099,7 @@ fn render_plate_grids_io_subtab(
                 "import_plate.input.label_grid",
                 "textbox",
                 tr(locale, "plate.label_grid.label"),
-                Some(state.plate_label_grid_draft.clone()),
+                Some(state.label_grid_draft.clone()),
                 true,
             );
         });
@@ -1123,7 +1107,7 @@ fn render_plate_grids_io_subtab(
             v.label(tr(locale, "plate.x_grid.label"));
             let xg = ui_kit::input_border_scope(v, tokens, |ui| {
                 ui.add(
-                    super::ui_kit::multiline_text_edit(&mut state.plate_x_grid_draft)
+                    super::ui_kit::multiline_text_edit(&mut state.x_grid_draft)
                         .hint_text("Optional 8×12 / 16×24 X values")
                         .desired_rows(3)
                         .desired_width(half_w),
@@ -1134,7 +1118,7 @@ fn render_plate_grids_io_subtab(
                 "import_plate.input.x_grid",
                 "textbox",
                 tr(locale, "plate.x_grid.label"),
-                Some(state.plate_x_grid_draft.clone()),
+                Some(state.x_grid_draft.clone()),
                 true,
             );
         });
@@ -1150,15 +1134,15 @@ fn render_plate_grids_io_subtab(
             "button",
             tr(locale, "plate.btn.apply_grids"),
             None,
-            !state.plate_label_grid_draft.trim().is_empty(),
+            !state.label_grid_draft.trim().is_empty(),
         );
     }
-    if apply_grids_clicked && !state.plate_label_grid_draft.trim().is_empty() {
+    if apply_grids_clicked && !state.label_grid_draft.trim().is_empty() {
         intents.push(UiIntent::ApplyPlateGridsText {
-            label_grid_text: state.plate_label_grid_draft.clone(),
-            x_grid_text: state.plate_x_grid_draft.clone(),
-            blank_labels: parse_label_csv(&state.plate_blank_labels_draft),
-            positive_control_labels: parse_label_csv(&state.plate_pos_ctrl_labels_draft),
+            label_grid_text: state.label_grid_draft.clone(),
+            x_grid_text: state.x_grid_draft.clone(),
+            blank_labels: parse_label_csv(&state.blank_labels_draft),
+            positive_control_labels: parse_label_csv(&state.pos_ctrl_labels_draft),
         });
     }
 }
@@ -1215,9 +1199,9 @@ fn mv_numeric_column_titles(ds: &curvebook_doc::DataSheet) -> (bool, Vec<String>
     }
 }
 
-fn selected_plate_rect(state: &ImportWizardEguiState, rows: usize, cols: usize) -> Option<(usize, usize, usize, usize)> {
-    let a = state.plate_sel_anchor?;
-    let f = state.plate_sel_focus.unwrap_or(a);
+fn selected_plate_rect(state: &PlateReshapeDraft, rows: usize, cols: usize) -> Option<(usize, usize, usize, usize)> {
+    let a = state.sel_anchor?;
+    let f = state.sel_focus.unwrap_or(a);
     let r0 = a.0.min(f.0).min(rows.saturating_sub(1));
     let r1 = a.0.max(f.0).min(rows.saturating_sub(1));
     let c0 = a.1.min(f.1).min(cols.saturating_sub(1));

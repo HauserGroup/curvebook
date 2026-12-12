@@ -269,6 +269,9 @@ fn sweep_valid_info_analysis_and_graph_commands(s: &mut Session, covered: &mut B
             ("graph.addAnnotation", json!({ "sheet_id": "gr-1", "kind": "text", "text": "Peak", "x_pt": 180.0, "y_pt": 60.0 })),
             ("graph.applyStyleFrom", json!({ "sheet_id": "gr-col", "donor_sheet_id": "gr-1" })),
             ("graph.updateFigureStyle", json!({ "sheet_id": "gr-col" })),
+            ("graph.dismissAdvisory", json!({ "sheet_id": "gr-col", "code": "advisory_angle_encoding" })),
+            ("graph.restoreAdvisories", json!({ "sheet_id": "gr-col" })),
+            ("graph.setDirectLabelOffset", json!({ "sheet_id": "gr-1", "series_index": 0, "offset_pt": [4.0, -3.0] })),
             ("graph.applyCanvasPreset", json!({ "sheet_id": "gr-col", "preset": "SingleColumn88mm", "resize_mode": "KeepTypographyPt" })),
             ("graph.preflightCheck", json!({ "sheet_id": "gr-col" })),
             (
@@ -540,7 +543,13 @@ fn run_targeted_hostile_cases(base: &Session, command_id: &str) {
             json!({ "sheet_id": "gr-seed", "series_index": 0, "color": "not-a-hex-color" }),
             json!({ "sheet_id": "gr-seed", "series_index": u64::MAX, "color": "#FF0000" }),
         ],
-        "graph.initialize" | "graph.addComparisonBrackets" | "graph.applyStyleFrom" | "graph.updateFigureStyle" => vec![
+        "graph.initialize"
+        | "graph.addComparisonBrackets"
+        | "graph.applyStyleFrom"
+        | "graph.updateFigureStyle"
+        | "graph.dismissAdvisory"
+        | "graph.restoreAdvisories"
+        | "graph.setDirectLabelOffset" => vec![
             json!({ "sheet_id": "gr-seed", "donor_sheet_id": "missing-graph", "result_sheet_id": "missing-res" }),
             json!({ "sheet_id": "missing-graph", "kind": "bad_kind" }),
         ],

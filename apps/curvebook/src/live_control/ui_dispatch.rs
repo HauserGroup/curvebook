@@ -213,12 +213,12 @@ impl CurveBookNativeApp {
         post_hook: &mut Option<LiveControlPostHook>,
     ) -> Result<LiveControlFrameOutput, String> {
         let win_id = self.active_window_id();
-        self.runtime.window_mut(win_id)?.dispatch_live_control_frame_with_hook(raw_bytes, auth, conn_authenticated, |app, hook_ctx| {
+        Ok(self.runtime.window_mut(win_id)?.dispatch_live_control_frame_with_hook(raw_bytes, auth, conn_authenticated, |app, hook_ctx| {
             if let Some(ref mut hook) = *post_hook {
                 hook(app, hook_ctx)?;
             }
             Ok(())
-        })
+        })?)
     }
 
     /// Pop the next queued synthetic `egui` event batch into `raw_input` for headless or live frame stepping.

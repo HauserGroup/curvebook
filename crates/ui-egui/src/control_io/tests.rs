@@ -1174,7 +1174,7 @@ fn v9_edit_params_and_change_data_refuse_imported_result_sheets() -> Result<(), 
 
     let err = dispatch_ui_edit_params_open(&mut app, &json!({ "result_sheet_id": "imp-1" }))
         .expect_err("ui.editParams.open must return a read-only error for imported results");
-    assert!(err.contains("read-only imported snapshot"), "unexpected error message: {err}");
+    assert!(err.to_string().contains("read-only imported snapshot"), "unexpected error message: {err}");
     Ok(())
 }
 
@@ -1404,4 +1404,16 @@ fn read_bounded_control_line_with_eviction_observes_evicted_and_hard_deadline() 
     )?;
     assert_eq!(status, ControlLineReadStatus::IdleTimeout);
     Ok(())
+}
+
+#[test]
+fn ui_error_engine_preserves_structured_control_call_error_detail() {
+    let engine_err = curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::NotFound, "sheet `missing` not found");
+    let call_err = super::ControlCallError::from(crate::UiError::from(engine_err));
+    assert!(call_err.message.contains("missing"));
+    assert_eq!(call_err.detail.as_ref().and_then(|v| v.get("code")).and_then(serde_json::Value::as_str), Some("not_found"));
+
+    let param_err = super::ControlCallError::from(crate::UiError::InvalidParam(String::from("bad dpi")));
+    assert_eq!(param_err.message, "bad dpi");
+    assert!(param_err.detail.is_none());
 }

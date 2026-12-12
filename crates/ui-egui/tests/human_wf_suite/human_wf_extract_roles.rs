@@ -129,10 +129,10 @@ Agonist\t-4\t2\t99.2\tOp2";
     run.select_sheet(&ext_id)?;
     run.open_cmd_t()?;
     ensure(
-        run.state().views.transform_modals.extract_roles.x == Some(ExtractColumnRef::Name(String::from("Concentration")))
-            && run.state().views.transform_modals.extract_roles.response == Some(ExtractColumnRef::Name(String::from("Response")))
-            && run.state().views.transform_modals.extract_roles.group == Some(ExtractColumnRef::Name(String::from("Treatment")))
-            && run.state().views.transform_modals.extract_roles.replicate == Some(ExtractColumnRef::Name(String::from("Repeat"))),
+        run.state().views.transform_modals.extract.roles.x == Some(ExtractColumnRef::Name(String::from("Concentration")))
+            && run.state().views.transform_modals.extract.roles.response == Some(ExtractColumnRef::Name(String::from("Response")))
+            && run.state().views.transform_modals.extract.roles.group == Some(ExtractColumnRef::Name(String::from("Treatment")))
+            && run.state().views.transform_modals.extract.roles.replicate == Some(ExtractColumnRef::Name(String::from("Repeat"))),
         "Cmd+T reopen must restore XY role bindings",
     )?;
     run.click("modal.cancel")?;
@@ -213,7 +213,7 @@ Agonist\t-4\t2\t99.2\tOp2";
     run.select_sheet(&ext_id)?;
     run.open_cmd_t()?;
     ensure(
-        run.state().views.transform_modals.extract_roles.replicate == Some(ExtractColumnRef::Name(String::from("Repeat"))),
+        run.state().views.transform_modals.extract.roles.replicate == Some(ExtractColumnRef::Name(String::from("Repeat"))),
         "reopened .curvebook must preserve replicate role binding",
     )?;
     run.click("modal.cancel")?;
@@ -277,11 +277,11 @@ High\tKO\t32.5";
     run.select_sheet(&ext_id)?;
     run.open_cmd_t()?;
     ensure(
-        run.state().views.transform_modals.extract_include_prefixes
-            && run.state().views.transform_modals.extract_grouped_subcol_mode == GroupedSubcolRoleMode::None
-            && run.state().views.transform_modals.extract_roles.row_factor == Some(ExtractColumnRef::Name(String::from("DoseLevel")))
-            && run.state().views.transform_modals.extract_roles.column_factor == Some(ExtractColumnRef::Name(String::from("Genotype")))
-            && run.state().views.transform_modals.extract_roles.response == Some(ExtractColumnRef::Name(String::from("Viability"))),
+        run.state().views.transform_modals.extract.include_prefixes
+            && run.state().views.transform_modals.extract.grouped_subcol_mode == GroupedSubcolRoleMode::None
+            && run.state().views.transform_modals.extract.roles.row_factor == Some(ExtractColumnRef::Name(String::from("DoseLevel")))
+            && run.state().views.transform_modals.extract.roles.column_factor == Some(ExtractColumnRef::Name(String::from("Genotype")))
+            && run.state().views.transform_modals.extract.roles.response == Some(ExtractColumnRef::Name(String::from("Viability"))),
         "Cmd+T must restore Grouped role bindings and prefix option",
     )?;
     run.click("modal.cancel")?;
@@ -351,7 +351,7 @@ High\tKO\t32.5";
     run.select_sheet(&ext_id)?;
     run.open_cmd_t()?;
     ensure(
-        run.state().views.transform_modals.extract_roles.row_factor == Some(ExtractColumnRef::Name(String::from("DoseLevel"))),
+        run.state().views.transform_modals.extract.roles.row_factor == Some(ExtractColumnRef::Name(String::from("DoseLevel"))),
         "reopened .curvebook must preserve Grouped row_factor binding",
     )?;
     run.click("modal.cancel")?;
@@ -421,9 +421,9 @@ D6\tPeak\t110.0";
     run.select_sheet(&ext_id)?;
     run.open_cmd_t()?;
     ensure(
-        run.state().views.transform_modals.extract_roles.group == Some(ExtractColumnRef::Name(String::from("Condition")))
-            && run.state().views.transform_modals.extract_roles.response == Some(ExtractColumnRef::Name(String::from("Readout")))
-            && run.state().views.transform_modals.extract_roles.subject == Some(ExtractColumnRef::Name(String::from("Donor"))),
+        run.state().views.transform_modals.extract.roles.group == Some(ExtractColumnRef::Name(String::from("Condition")))
+            && run.state().views.transform_modals.extract.roles.response == Some(ExtractColumnRef::Name(String::from("Readout")))
+            && run.state().views.transform_modals.extract.roles.subject == Some(ExtractColumnRef::Name(String::from("Donor"))),
         "Cmd+T must restore Column role bindings including subject",
     )?;
     run.click("modal.cancel")?;
@@ -524,7 +524,7 @@ D6\tPeak\t110.0";
     run.select_sheet(&ext_id)?;
     run.open_cmd_t()?;
     ensure(
-        run.state().views.transform_modals.extract_roles.subject == Some(ExtractColumnRef::Name(String::from("Donor"))),
+        run.state().views.transform_modals.extract.roles.subject == Some(ExtractColumnRef::Name(String::from("Donor"))),
         "reopened .curvebook must preserve subject role binding",
     )?;
     run.click("modal.cancel")?;

@@ -267,7 +267,7 @@ pub fn execute_area_under_curve(source: &DataSheet, analysis: &AnalysisSpec, spe
     let mut succeeded = 0_usize;
 
     for &ds_idx in &active_cols {
-        let title = xy.data_sets[ds_idx].title.clone();
+        let title = xy.data_sets.get(ds_idx).map_or_else(String::new, |ds| ds.title.clone());
         let extracted = match collect_sheet_auc_series(xy, ds_idx) {
             Ok(extracted) => extracted,
             Err(err) => {
@@ -346,7 +346,9 @@ fn collect_sheet_auc_series(xy: &XyTable, data_set: usize) -> Result<ExtractedSh
                 continue;
             };
             if let Some(center) = subcells.first().and_then(Cell::active_number) {
-                active_rows[row] = true;
+                if let Some(flag) = active_rows.get_mut(row) {
+                    *flag = true;
+                }
                 central.push((normalize_zero(x_raw), center, None));
             }
         }
@@ -383,21 +385,19 @@ fn collect_parametric_auc_points(xy: &XyTable, data_set: usize, active_rows: &mu
 
     let mut out = Vec::new();
     let mut i = 0_usize;
-    while i < rows.len() {
-        let x_k = rows[i].0;
+    while let Some(&(x_k, first_pt)) = rows.get(i) {
         let mut j = i + 1;
-        while j < rows.len() && rows[j].0 == x_k {
+        while rows.get(j).is_some_and(|&(x, _)| x == x_k) {
             j += 1;
         }
         if j - i == 1 {
-            let pt = &rows[i].1;
-            let se = (pt.n >= 2.0).then(|| pt.sd / pt.n.sqrt());
-            out.push((x_k, pt.mean, se));
-        } else {
+            let se = (first_pt.n >= 2.0).then(|| first_pt.sd / first_pt.n.sqrt());
+            out.push((x_k, first_pt.mean, se));
+        } else if let Some(group) = rows.get(i..j) {
             let mut n_acc = sum::NeumaierSum::new();
             let mut wmean_acc = sum::NeumaierSum::new();
             let mut ssw_acc = sum::NeumaierSum::new();
-            for &(_, pt) in &rows[i..j] {
+            for &(_, pt) in group {
                 n_acc.add(pt.n);
                 wmean_acc.add(pt.n * pt.mean);
                 ssw_acc.add(pt.ss_within);
@@ -405,7 +405,7 @@ fn collect_parametric_auc_points(xy: &XyTable, data_set: usize, active_rows: &mu
             let n_tot = n_acc.total();
             let mean_p = wmean_acc.total() / n_tot;
             let mut ssb_acc = sum::NeumaierSum::new();
-            for &(_, pt) in &rows[i..j] {
+            for &(_, pt) in group {
                 let d = pt.mean - mean_p;
                 ssb_acc.add(pt.n * d * d);
             }
@@ -449,13 +449,12 @@ fn collect_replicate_auc_points(
 
     let mut out = Vec::new();
     let mut i = 0_usize;
-    while i < obs.len() {
-        let x_k = obs[i].0;
+    while let Some(&(x_k, _)) = obs.get(i) {
         let mut j = i + 1;
-        while j < obs.len() && obs[j].0 == x_k {
+        while obs.get(j).is_some_and(|&(x, _)| x == x_k) {
             j += 1;
         }
-        let ys: Vec<f64> = obs[i..j].iter().map(|&(_, y)| y).collect();
+        let ys: Vec<f64> = obs.get(i..j).unwrap_or_default().iter().map(|&(_, y)| y).collect();
         let mean = sum::mean(&ys)?;
         let se = if ys.len() >= 2 { Some(sum::SummaryMoments::from_slice(&ys)?.sem()?) } else { None };
         out.push((x_k, mean, se));
@@ -507,9 +506,11 @@ struct WindowedAucInternal {
 }
 
 fn resolve_window_bounds(pts: &mut [CurvePoint], x_min: Option<f64>, x_max: Option<f64>) -> Result<(f64, f64), String> {
-    let last_idx = pts.len() - 1;
-    let data_min = pts[0].x;
-    let data_max = pts[last_idx].x;
+    let (Some(first), Some(last)) = (pts.first(), pts.last()) else {
+        return Err(String::from("AUC requires at least 2 distinct finite X points"));
+    };
+    let data_min = first.x;
+    let data_max = last.x;
 
     let start_x = match x_min {
         Some(req_min) => {
@@ -521,8 +522,10 @@ fn resolve_window_bounds(pts: &mut [CurvePoint], x_min: Option<f64>, x_max: Opti
                     format_compact_f64(req_min)
                 ));
             }
-            if data_min > req_min {
-                pts[0].x = normalize_zero(req_min);
+            if data_min > req_min
+                && let Some(p0) = pts.first_mut()
+            {
+                p0.x = normalize_zero(req_min);
             }
             normalize_zero(req_min)
         }
@@ -539,8 +542,10 @@ fn resolve_window_bounds(pts: &mut [CurvePoint], x_min: Option<f64>, x_max: Opti
                     format_compact_f64(req_max)
                 ));
             }
-            if data_max < req_max {
-                pts[last_idx].x = normalize_zero(req_max);
+            if data_max < req_max
+                && let Some(p_last) = pts.last_mut()
+            {
+                p_last.x = normalize_zero(req_max);
             }
             normalize_zero(req_max)
         }
@@ -570,9 +575,8 @@ fn compute_windowed_auc_on_knots(mut pts: Vec<CurvePoint>, opts: &AucWindowOptio
     let mut clipped: Vec<CurvePoint> = Vec::with_capacity(n + 2);
     let mut first_active: Option<(usize, f64, f64)> = None;
 
-    for i in 0..(n - 1) {
-        let p0 = pts[i];
-        let p1 = pts[i + 1];
+    for (i, pair) in pts.windows(2).enumerate() {
+        let &[p0, p1] = pair else { continue };
         let dx = p1.x - p0.x;
         if dx <= 0.0 {
             continue;
@@ -589,10 +593,14 @@ fn compute_windowed_auc_on_knots(mut pts: Vec<CurvePoint>, opts: &AucWindowOptio
         let y_b = if b == p1.x { p1.y } else { (1.0 - t_b) * p0.y + t_b * p1.y };
         let mid = 0.5 * (t_a + t_b);
 
-        weight_acc[i].add(seg_len * (1.0 - mid));
-        weight_acc[i + 1].add(seg_len * mid);
-        contributing[i] = true;
-        contributing[i + 1] = true;
+        if let Some([w0, w1]) = weight_acc.get_mut(i..=i + 1) {
+            w0.add(seg_len * (1.0 - mid));
+            w1.add(seg_len * mid);
+        }
+        if let Some([c0, c1]) = contributing.get_mut(i..=i + 1) {
+            *c0 = true;
+            *c1 = true;
+        }
 
         if first_active.is_none() {
             first_active = Some((i, t_a, y_a));
@@ -608,8 +616,10 @@ fn compute_windowed_auc_on_knots(mut pts: Vec<CurvePoint>, opts: &AucWindowOptio
     let resolved_baseline = match opts.baseline {
         AucBaseline::Fixed { value } => normalize_zero(value),
         AucBaseline::FirstPoint => {
-            weight_acc[k0].add(-span * (1.0 - t0));
-            weight_acc[k0 + 1].add(-span * t0);
+            if let Some([w0, w1]) = weight_acc.get_mut(k0..=k0 + 1) {
+                w0.add(-span * (1.0 - t0));
+                w1.add(-span * t0);
+            }
             normalize_zero(y_start)
         }
     };
@@ -624,13 +634,13 @@ fn compute_windowed_auc_on_knots(mut pts: Vec<CurvePoint>, opts: &AucWindowOptio
     let mut last_contrib_idx = 0_usize;
     let mut var_acc = sum::NeumaierSum::new();
 
-    for (idx, pt) in pts.iter().enumerate() {
-        if !contributing[idx] {
+    for (idx, ((pt, &is_contrib), w_acc)) in pts.iter().zip(contributing.iter()).zip(weight_acc.iter()).enumerate() {
+        if !is_contrib {
             continue;
         }
         first_contrib_idx = first_contrib_idx.min(idx);
         last_contrib_idx = last_contrib_idx.max(idx);
-        let w = normalize_zero(weight_acc[idx].total());
+        let w = normalize_zero(w_acc.total());
         knot_weights.push((pt.x, w));
         match pt.se {
             Some(se) => var_acc.add((w * se) * (w * se)),
@@ -679,16 +689,15 @@ fn compute_windowed_auc_on_knots(mut pts: Vec<CurvePoint>, opts: &AucWindowOptio
 fn collapse_tied_auc_points(pts: &[CurvePoint]) -> Result<Vec<CurvePoint>, TransformError> {
     let mut knots = Vec::with_capacity(pts.len());
     let mut i = 0_usize;
-    while i < pts.len() {
-        let x_k = pts[i].x;
+    while let Some(&first_pt) = pts.get(i) {
+        let x_k = first_pt.x;
         let mut j = i + 1;
-        while j < pts.len() && pts[j].x == x_k {
+        while pts.get(j).is_some_and(|p| p.x == x_k) {
             j += 1;
         }
         if j - i == 1 {
-            knots.push(pts[i]);
-        } else {
-            let slice = &pts[i..j];
+            knots.push(first_pt);
+        } else if let Some(slice) = pts.get(i..j) {
             let ys: Vec<f64> = slice.iter().map(|p| p.y).collect();
             let mean_y = sum::mean(&ys)?;
             let se = if slice.iter().all(|p| p.se.is_some()) {
@@ -738,15 +747,15 @@ fn integrate_segments_and_peaks(pts: &[CurvePoint], baseline: f64) -> (f64, f64,
     let mut pos_acc = sum::NeumaierSum::new();
     let mut neg_acc = sum::NeumaierSum::new();
     let mut peaks = Vec::new();
-    let mut active: Option<ActivePeak> = if pts[0].y > baseline {
-        Some(ActivePeak { start_x: pts[0].x, peak_x: pts[0].x, peak_y: pts[0].y, area_acc: sum::NeumaierSum::new() })
-    } else {
-        None
-    };
+    let mut active: Option<ActivePeak> = pts.first().filter(|p0| p0.y > baseline).map(|p0| ActivePeak {
+        start_x: p0.x,
+        peak_x: p0.x,
+        peak_y: p0.y,
+        area_acc: sum::NeumaierSum::new(),
+    });
 
     for pair in pts.windows(2) {
-        let p0 = pair[0];
-        let p1 = pair[1];
+        let &[p0, p1] = pair else { continue };
         let dx = p1.x - p0.x;
         if dx <= 0.0 {
             continue;
@@ -1105,23 +1114,36 @@ fn build_auc_analyzable_sheet(analysis: &AnalysisSpec, outcomes: &[SeriesAucOutc
     }
 
     let mut row_titles = Vec::with_capacity(row_count);
-    for (row, entry) in outcomes.iter().enumerate() {
-        row_titles.push(entry.title.clone());
-        variables[0].cells[row] = Cell::text(entry.title.clone());
-        if let Ok(eval) = &entry.outcome {
-            let r = &eval.result;
-            #[allow(clippy::cast_precision_loss)]
-            let n_pts = r.n_points as f64;
-            variables[1].cells[row] = Cell::number(r.start_x);
-            variables[2].cells[row] = Cell::number(r.end_x);
-            variables[3].cells[row] = Cell::number(r.span);
-            variables[4].cells[row] = Cell::number(n_pts);
-            variables[5].cells[row] = Cell::number(r.resolved_baseline);
-            variables[6].cells[row] = Cell::number(r.auc.positive_area);
-            variables[7].cells[row] = Cell::number(r.auc.negative_area);
-            variables[8].cells[row] = Cell::number(r.auc.net_area);
-            variables[9].cells[row] = Cell::number(r.auc.total_area);
-            variables[10].cells[row] = r.auc.standard_error.map_or_else(Cell::empty, Cell::number);
+    if let [v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10] = variables.as_mut_slice() {
+        for (row, entry) in outcomes.iter().enumerate() {
+            row_titles.push(entry.title.clone());
+            if let Some(c) = v0.cells.get_mut(row) {
+                *c = Cell::text(entry.title.clone());
+            }
+            if let Ok(eval) = &entry.outcome {
+                let r = &eval.result;
+                #[allow(clippy::cast_precision_loss)]
+                let n_pts = r.n_points as f64;
+                let vals = [
+                    Cell::number(r.start_x),
+                    Cell::number(r.end_x),
+                    Cell::number(r.span),
+                    Cell::number(n_pts),
+                    Cell::number(r.resolved_baseline),
+                    Cell::number(r.auc.positive_area),
+                    Cell::number(r.auc.negative_area),
+                    Cell::number(r.auc.net_area),
+                    Cell::number(r.auc.total_area),
+                    r.auc.standard_error.map_or_else(Cell::empty, Cell::number),
+                ];
+                for (var, val) in
+                    [&mut *v1, &mut *v2, &mut *v3, &mut *v4, &mut *v5, &mut *v6, &mut *v7, &mut *v8, &mut *v9, &mut *v10].into_iter().zip(vals)
+                {
+                    if let Some(c) = var.cells.get_mut(row) {
+                        *c = val;
+                    }
+                }
+            }
         }
     }
 
@@ -1455,15 +1477,16 @@ pub fn savitzky_golay_derivative_cancellable(
 }
 
 fn is_uniform_grid(xs: &[f64]) -> bool {
-    if xs.len() < 3 {
+    let &[x0, x1, _, ..] = xs else {
         return true;
-    }
-    let h0 = xs[1] - xs[0];
+    };
+    let h0 = x1 - x0;
     if !h0.is_finite() || h0 <= 0.0 {
         return false;
     }
     xs.windows(2).all(|w| {
-        let h = w[1] - w[0];
+        let &[a, b] = w else { return false };
+        let h = b - a;
         h.is_finite() && (h - h0).abs() <= 1e-7 * h0.abs()
     })
 }
@@ -1473,8 +1496,8 @@ fn uniform_grid_step(xs: &[f64]) -> Option<f64> {
     if n < 3 {
         return None;
     }
-    let x0 = xs[0];
-    let span = xs[n - 1] - x0;
+    let (&x0, &x_last) = (xs.first()?, xs.last()?);
+    let span = x_last - x0;
     if !span.is_finite() || span <= 0.0 {
         return None;
     }
@@ -1485,14 +1508,16 @@ fn uniform_grid_step(xs: &[f64]) -> Option<f64> {
     }
     let step_tol = 1e-10 * h0;
     let pos_tol = 1e-9 * h0;
-    for i in 1..n {
-        let h = xs[i] - xs[i - 1];
+    for (idx, w) in xs.windows(2).enumerate() {
+        let &[prev, cur] = w else { return None };
+        let i = idx + 1;
+        let h = cur - prev;
         if !h.is_finite() || (h - h0).abs() > step_tol {
             return None;
         }
         #[allow(clippy::cast_precision_loss)]
         let expected_x = x0 + (i as f64) * h0;
-        if (xs[i] - expected_x).abs() > pos_tol {
+        if (cur - expected_x).abs() > pos_tol {
             return None;
         }
     }
@@ -1552,7 +1577,8 @@ fn savitzky_golay(xs: &[f64], ys: &[f64], width: usize, cancelled: Option<&Atomi
         } else if i + half >= n {
             out.push(eval_window_fit(&right_fit, xs, ys, right_range.clone(), i, 0)?);
         } else if uniform {
-            let val = weighted_dot_rescaled(weights, &ys[i - half..=i + half]).unwrap_or(ys[i]);
+            let fallback = ys.get(i).copied().unwrap_or(0.0);
+            let val = ys.get(i - half..=i + half).and_then(|win| weighted_dot_rescaled(weights, win)).unwrap_or(fallback);
             out.push(val);
         } else {
             let start = i - half;
@@ -1695,7 +1721,10 @@ fn savitzky_golay_uniform_local_poly(
     if !diag0.is_finite() || diag0 == 0.0 {
         return Ok(None);
     }
-    z[piv_idx] = 1.0 / diag0;
+    let Some(z_piv) = z.get_mut(piv_idx) else {
+        return Ok(None);
+    };
+    *z_piv = 1.0 / diag0;
     for r in (piv_idx + 1)..p {
         let mut acc = sum::NeumaierSum::new();
         for (k, &zk) in z.iter().enumerate().take(r).skip(piv_idx) {
@@ -1714,7 +1743,9 @@ fn savitzky_golay_uniform_local_poly(
         if !zr.is_finite() {
             return Ok(None);
         }
-        z[r] = zr;
+        if let Some(slot) = z.get_mut(r) {
+            *slot = zr;
+        }
     }
 
     let mut w_raw = Vec::with_capacity(window);
@@ -1734,20 +1765,26 @@ fn savitzky_golay_uniform_local_poly(
     }
 
     let mut scratch = Vec::with_capacity(window);
-    let Some((c_left, y_scale_left)) = solve_qr_rescaled(&pqr, &ys[0..window], &mut scratch) else {
+    let Some(ys_left) = ys.get(0..window) else {
         return Ok(None);
     };
-    let Some((c_right, y_scale_right)) = solve_qr_rescaled(&pqr, &ys[n - window..n], &mut scratch) else {
+    let Some((c_left, y_scale_left)) = solve_qr_rescaled(&pqr, ys_left, &mut scratch) else {
+        return Ok(None);
+    };
+    let Some(ys_right) = ys.get(n - window..n) else {
+        return Ok(None);
+    };
+    let Some((c_right, y_scale_right)) = solve_qr_rescaled(&pqr, ys_right, &mut scratch) else {
         return Ok(None);
     };
 
     let fact = factorial_f64(deriv);
     let mut out = Vec::with_capacity(n);
-    for i in 0..half {
+    for (i, &ti) in ts.iter().enumerate().take(half) {
         if i.is_multiple_of(CANCEL_POLL_STRIDE) {
             check_cancelled(cancelled)?;
         }
-        let Some(v) = eval_poly_deriv(&c_left, ts[i], deriv, scale, y_scale_left) else {
+        let Some(v) = eval_poly_deriv(&c_left, ti, deriv, scale, y_scale_left) else {
             return Ok(None);
         };
         out.push(v);
@@ -1756,7 +1793,7 @@ fn savitzky_golay_uniform_local_poly(
         if (i - half).is_multiple_of(CANCEL_POLL_STRIDE) {
             check_cancelled(cancelled)?;
         }
-        let Some(dot) = weighted_dot_rescaled(&w_raw, &ys[i - half..=i + half]) else {
+        let Some(dot) = ys.get(i - half..=i + half).and_then(|win| weighted_dot_rescaled(&w_raw, win)) else {
             return Ok(None);
         };
         let v = scale_by_inv_power(dot, scale, deriv) * fact;
@@ -1773,7 +1810,10 @@ fn savitzky_golay_uniform_local_poly(
             check_cancelled(cancelled)?;
         }
         let local_idx = i - (n - window);
-        let Some(v) = eval_poly_deriv(&c_right, ts[local_idx], deriv, scale, y_scale_right) else {
+        let Some(&t_local) = ts.get(local_idx) else {
+            return Ok(None);
+        };
+        let Some(v) = eval_poly_deriv(&c_right, t_local, deriv, scale, y_scale_right) else {
             return Ok(None);
         };
         out.push(v);
@@ -1819,11 +1859,12 @@ fn fit_window_poly_into_scratch(
     scratch: &mut WindowPolyScratch,
 ) -> WindowFitRef {
     let m = range.len();
-    if m == 0 {
+    let (Some(xs_win), Some(ys_win)) = (xs.get(range.clone()), ys.get(range)) else {
         return WindowFitRef::Failed;
-    }
-    let x_lo = xs[range.start];
-    let x_hi = xs[range.end - 1];
+    };
+    let (Some(&x_lo), Some(&x_hi)) = (xs_win.first(), xs_win.last()) else {
+        return WindowFitRef::Failed;
+    };
     let x_mid = 0.5 * x_lo + 0.5 * x_hi;
     let half_span = 0.5 * x_hi - 0.5 * x_lo;
     if !x_mid.is_finite() || !half_span.is_finite() {
@@ -1834,9 +1875,9 @@ fn fit_window_poly_into_scratch(
     }
     let p = degree.min(m - 1) + 1;
     scratch.v_data.clear();
-    for idx in range.clone() {
-        let diff = xs[idx] - x_mid;
-        let dt = if diff.is_finite() { diff / half_span } else { (0.5 * xs[idx] - 0.5 * x_mid) / (0.5 * half_span) };
+    for &x_val in xs_win {
+        let diff = x_val - x_mid;
+        let dt = if diff.is_finite() { diff / half_span } else { (0.5 * x_val - 0.5 * x_mid) / (0.5 * half_span) };
         if !dt.is_finite() {
             return WindowFitRef::Failed;
         }
@@ -1849,7 +1890,7 @@ fn fit_window_poly_into_scratch(
     if qr_col_pivoted_into(m, p, &scratch.v_data, &mut scratch.qr).is_err() || scratch.qr.rank() == 0 {
         return WindowFitRef::Failed;
     }
-    let Some(y_scale) = solve_qr_rescaled_into(&mut scratch.qr, &ys[range], &mut scratch.b_buf, &mut scratch.coeffs) else {
+    let Some(y_scale) = solve_qr_rescaled_into(&mut scratch.qr, ys_win, &mut scratch.b_buf, &mut scratch.coeffs) else {
         return WindowFitRef::Failed;
     };
     WindowFitRef::Poly { x_mid, half_span, y_scale }
@@ -1875,7 +1916,10 @@ fn fit_and_eval_window_poly(
     match fit_window_poly_into_scratch(xs, ys, range.clone(), degree, scratch) {
         WindowFitRef::ConstantX => eval_window_fit(&WindowFit::ConstantX, xs, ys, range, target_idx, deriv),
         WindowFitRef::Poly { x_mid, half_span, y_scale } => {
-            eval_poly_window_target(&scratch.coeffs, x_mid, half_span, y_scale, xs[target_idx], ys[target_idx], deriv)
+            let (Some(&x_t), Some(&y_t)) = (xs.get(target_idx), ys.get(target_idx)) else {
+                return Err(TransformError::InvalidInput { message: String::from("Savitzky-Golay target index out of bounds") });
+            };
+            eval_poly_window_target(&scratch.coeffs, x_mid, half_span, y_scale, x_t, y_t, deriv)
         }
         WindowFitRef::Failed => eval_window_fit(&WindowFit::Failed, xs, ys, range, target_idx, deriv),
     }
@@ -1909,20 +1953,21 @@ fn eval_window_fit(
     target_idx: usize,
     deriv: usize,
 ) -> Result<f64, TransformError> {
+    let (Some(&x_t), Some(&y_t)) = (xs.get(target_idx), ys.get(target_idx)) else {
+        return Err(TransformError::InvalidInput { message: String::from("Savitzky-Golay target index out of bounds") });
+    };
     match fit {
         WindowFit::ConstantX => {
             if deriv == 0 {
-                Ok(ys.get(range).and_then(rescaled_mean).unwrap_or(ys[target_idx]))
+                Ok(ys.get(range).and_then(rescaled_mean).unwrap_or(y_t))
             } else {
                 Err(duplicate_x_deriv_error())
             }
         }
-        WindowFit::Poly { coeffs, x_mid, half_span, y_scale } => {
-            eval_poly_window_target(coeffs, *x_mid, *half_span, *y_scale, xs[target_idx], ys[target_idx], deriv)
-        }
+        WindowFit::Poly { coeffs, x_mid, half_span, y_scale } => eval_poly_window_target(coeffs, *x_mid, *half_span, *y_scale, x_t, y_t, deriv),
         WindowFit::Failed => {
             if deriv == 0 {
-                Ok(ys[target_idx])
+                Ok(y_t)
             } else {
                 Err(TransformError::InvalidInput { message: String::from("Savitzky-Golay derivative fit failed on degenerate x coordinates") })
             }
@@ -1964,7 +2009,7 @@ fn eval_poly_deriv(coeffs: &[f64], u: f64, deriv: usize, half_span: f64, y_scale
         return Some(0.0);
     }
     let mut acc = 0.0_f64;
-    for r in (deriv..coeffs.len()).rev() {
+    for (r, &coeff) in coeffs.iter().enumerate().skip(deriv).rev() {
         let mut falling = 1.0_f64;
         for k in 0..deriv {
             #[allow(clippy::cast_precision_loss)]
@@ -1972,7 +2017,7 @@ fn eval_poly_deriv(coeffs: &[f64], u: f64, deriv: usize, half_span: f64, y_scale
                 falling *= (r - k) as f64;
             }
         }
-        acc = acc * u + coeffs[r] * falling;
+        acc = acc * u + coeff * falling;
     }
     let scaled = scale_by_inv_power(acc, half_span, deriv);
     let val = scaled * y_scale;
@@ -2140,8 +2185,10 @@ fn moving_average(ys: &[f64], window: usize, cancelled: Option<&AtomicBool>) -> 
             if cur_end.is_multiple_of(CANCEL_POLL_STRIDE) {
                 check_cancelled(cancelled)?;
             }
-            let v = if scale == 1.0 { ys[cur_end] } else { ys[cur_end] / scale };
-            swag.push(v);
+            if let Some(&y_val) = ys.get(cur_end) {
+                let v = if scale == 1.0 { y_val } else { y_val / scale };
+                swag.push(v);
+            }
             cur_end += 1;
         }
         while cur_start < target_start {
@@ -2150,7 +2197,7 @@ fn moving_average(ys: &[f64], window: usize, cancelled: Option<&AtomicBool>) -> 
         }
         let count = (target_end - target_start) as f64;
         let total = swag.total();
-        let avg = if total.is_finite() { (total / count) * scale } else { sum::mean(&ys[target_start..target_end])? };
+        let avg = if total.is_finite() { (total / count) * scale } else { sum::mean(ys.get(target_start..target_end).unwrap_or_default())? };
         out.push(avg);
     }
     Ok(out)
@@ -2189,23 +2236,23 @@ pub fn differentiate_xy(points: &[(f64, f64)], order: DerivativeOrder) -> Result
     if n < 2 {
         return Err(TransformError::InvalidInput { message: String::from("differentiation requires at least 2 points") });
     }
-    if n == 2 {
-        let dx = pts[1].x - pts[0].x;
+    if let &[p0, p1] = pts.as_slice() {
+        let dx = p1.x - p0.x;
         if dx == 0.0 {
             return Err(TransformError::InvalidInput { message: String::from("duplicate x coordinates in differentiation") });
         }
         let slope = match order {
-            DerivativeOrder::First => (pts[1].y - pts[0].y) / dx,
+            DerivativeOrder::First => (p1.y - p0.y) / dx,
             DerivativeOrder::Second => 0.0,
         };
         if !slope.is_finite() {
             return Err(TransformError::InvalidInput { message: String::from("derivative overflowed to non-finite value") });
         }
-        return Ok(vec![(pts[0].x, slope), (pts[1].x, slope)]);
+        return Ok(vec![(p0.x, slope), (p1.x, slope)]);
     }
 
     let mut out = Vec::with_capacity(n);
-    for i in 0..n {
+    for (i, pt_i) in pts.iter().enumerate() {
         let (i0, i1, i2) = if i == 0 {
             (0, 1, 2)
         } else if i + 1 == n {
@@ -2213,9 +2260,12 @@ pub fn differentiate_xy(points: &[(f64, f64)], order: DerivativeOrder) -> Result
         } else {
             (i - 1, i, i + 1)
         };
-        let (x0, y0) = (pts[i0].x, pts[i0].y);
-        let (x1, y1) = (pts[i1].x, pts[i1].y);
-        let (x2, y2) = (pts[i2].x, pts[i2].y);
+        let (Some(&p0), Some(&p1), Some(&p2)) = (pts.get(i0), pts.get(i1), pts.get(i2)) else {
+            return Err(TransformError::InvalidInput { message: String::from("differentiation requires at least 3 points") });
+        };
+        let (x0, y0) = (p0.x, p0.y);
+        let (x1, y1) = (p1.x, p1.y);
+        let (x2, y2) = (p2.x, p2.y);
         let h1 = x1 - x0;
         let h2 = x2 - x1;
         if h1 <= 0.0 || h2 <= 0.0 {
@@ -2247,7 +2297,7 @@ pub fn differentiate_xy(points: &[(f64, f64)], order: DerivativeOrder) -> Result
         if !val.is_finite() {
             return Err(TransformError::InvalidInput { message: String::from("derivative overflowed to non-finite value") });
         }
-        out.push((pts[i].x, val));
+        out.push((pt_i.x, val));
     }
     Ok(out)
 }
@@ -2262,13 +2312,17 @@ pub fn integrate_xy(points: &[(f64, f64)], baseline: f64) -> Result<Vec<(f64, f6
     }
     let sorted = prepare_sorted_points(&points.iter().map(|&(x, y)| (x, y, None)).collect::<Vec<_>>())?;
     let pts = collapse_tied_auc_points(&sorted)?;
+    let Some(first_pt) = pts.first() else {
+        return Ok(Vec::new());
+    };
     let mut out = Vec::with_capacity(pts.len());
     let mut acc = sum::NeumaierSum::new();
-    out.push((pts[0].x, 0.0));
+    out.push((first_pt.x, 0.0));
     for pair in pts.windows(2) {
-        let dx = pair[1].x - pair[0].x;
-        let y0 = pair[0].y - baseline;
-        let y1 = pair[1].y - baseline;
+        let &[p0, p1] = pair else { continue };
+        let dx = p1.x - p0.x;
+        let y0 = p0.y - baseline;
+        let y1 = p1.y - baseline;
         let avg_y = 0.5 * y0 + 0.5 * y1;
         let seg = dx * avg_y;
         if !dx.is_finite() || !avg_y.is_finite() || !seg.is_finite() {
@@ -2279,7 +2333,7 @@ pub fn integrate_xy(points: &[(f64, f64)], baseline: f64) -> Result<Vec<(f64, f6
         if !total.is_finite() {
             return Err(TransformError::InvalidInput { message: String::from("cumulative integral overflowed to non-finite value") });
         }
-        out.push((pair[1].x, total));
+        out.push((p1.x, total));
     }
     Ok(out)
 }
@@ -2337,8 +2391,7 @@ pub fn execute_curve_calculus_cancellable(
     sheet.status = ResultStatus::UpToDate;
     sheet.tabs.push(summary_tab);
     sheet.tabs.push(values_tab);
-    for (local_idx, &ds_idx) in active_cols.iter().enumerate() {
-        let curve = &series_curves[local_idx];
+    for (&ds_idx, curve) in active_cols.iter().zip(series_curves.iter()) {
         #[allow(clippy::cast_precision_loss)]
         sheet.scalars.push(ResultScalarEntry {
             key: String::from("PointCount"),
@@ -2376,10 +2429,9 @@ fn curve_calculus_op_label(op: CurveCalculusOp) -> String {
 fn build_curve_calculus_summary_tab(xy: &XyTable, active_cols: &[usize], series_curves: &[Vec<(usize, f64, f64)>], op_label: &str) -> ResultTab {
     let mut row_labels = Vec::with_capacity(active_cols.len());
     let mut rows = Vec::with_capacity(active_cols.len());
-    for (local_idx, &ds_idx) in active_cols.iter().enumerate() {
-        let title = xy.data_sets[ds_idx].title.clone();
+    for (&ds_idx, curve) in active_cols.iter().zip(series_curves.iter()) {
+        let title = xy.data_sets.get(ds_idx).map_or_else(String::new, |ds| ds.title.clone());
         row_labels.push(title);
-        let curve = &series_curves[local_idx];
         #[allow(clippy::cast_precision_loss)]
         let n_pts = curve.len() as f64;
         let start_x = curve.first().map(|&(_, x, _)| x);
@@ -2567,7 +2619,7 @@ fn transform_dataset_curve(
             let mut k = 0_usize;
             for (row, x, _) in entries {
                 let x_norm = normalize_zero(x);
-                while k + 1 < collapsed.len() && collapsed[k].0 < x_norm {
+                while k + 1 < collapsed.len() && collapsed.get(k).is_some_and(|&(cx, _)| cx < x_norm) {
                     k += 1;
                 }
                 let Some(&(tx, ty)) = collapsed.get(k) else {

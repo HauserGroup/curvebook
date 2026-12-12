@@ -29,8 +29,9 @@ use items::{ItemRenderFlags, render_before_after_connectors_oriented, render_sin
 
 use crate::scene::{ChartError, ChartScene, ChartWarning, SourceCellId};
 use crate::xy::{
-    LegendItem, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, configure_plot_rect_for_y_ticks, estimate_y_preview_span,
-    preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome, render_legend_and_annotations, resolve_data_sheet, summarize_subcells,
+    LegendItem, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, configure_plot_rect_for_y_ticks,
+    configure_plot_rect_for_y_ticks_with_bottom, estimate_categorical_x_extra_bottom_pt, estimate_y_preview_span, preview_y_ticks_for_axis,
+    primary_info_sheet_id, render_cartesian_chrome, render_legend_and_annotations, resolve_data_sheet, summarize_subcells,
 };
 
 #[derive(Debug, Clone)]
@@ -108,6 +109,33 @@ pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument
     compile_column_or_grouped_graph_with_typography(graph, doc, scene, curvebook_text::ExportTypography::bundled_only())
 }
 
+fn bracket_top_margin_pt(active_bracket_est: usize, legacy_v1: bool, scene_height_pt: f64) -> f64 {
+    if active_bracket_est == 0 {
+        0.0
+    } else if legacy_v1 {
+        ((active_bracket_est.min(4) as f64) * 16.0).min(64.0)
+    } else {
+        let (raw, height_frac): (f64, f64) = match active_bracket_est {
+            1 => (14.0, 0.22),
+            2 => (24.0, 0.22),
+            3 => (36.0, 0.22),
+            4 => (50.0, 0.22),
+            5 => (58.0, 0.28),
+            _ => (74.0, 0.36),
+        };
+        raw.min((scene_height_pt * height_frac).max(28.0))
+    }
+}
+
+fn bracket_headroom_fraction(active_bracket_est: usize, has_cld: bool, legacy_v1: bool) -> f64 {
+    let bracket_headroom = if active_bracket_est > 0 {
+        if legacy_v1 { (0.14 + 0.04 * (active_bracket_est.saturating_sub(1).min(3) as f64)).min(0.26) } else { 0.06 }
+    } else {
+        0.05
+    };
+    if has_cld { if active_bracket_est > 0 { (bracket_headroom + 0.05).min(0.30) } else { 0.12 } } else { bracket_headroom }
+}
+
 pub(crate) fn compile_column_or_grouped_graph_with_typography(
     graph: &GraphSheet,
     doc: &ProjectDocument,
@@ -146,7 +174,9 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
         })
         .collect();
     let resolved_cld = resolve_cld_overlay(graph, doc, &slot_metas, &mut scene.warnings);
-    let bracket_margin_pt = if active_bracket_est > 0 { ((active_bracket_est.min(4) as f64) * 16.0).min(64.0) } else { 0.0 };
+    let style = crate::resolve_figure_style(doc, &graph.spec);
+    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let bracket_margin_pt = bracket_top_margin_pt(active_bracket_est, legacy_v1, scene.height_pt);
     let cld_margin_pt = if resolved_cld.is_some() { cld_reserved_top_margin_pt(&graph.spec) } else { 0.0 };
     let legend_items = primary_opt.map(|primary| build_legend_items(graph, primary)).unwrap_or_default();
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
@@ -172,9 +202,7 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
     }
 
     let include_zero_y = items.iter().any(|it| matches!(it.gdo, GraphicalDataObject::BarWithReplicates { .. }));
-    let bracket_headroom = if active_bracket_est > 0 { (0.14 + 0.04 * (active_bracket_est.saturating_sub(1).min(3) as f64)).min(0.26) } else { 0.05 };
-    let headroom =
-        if resolved_cld.is_some() { if active_bracket_est > 0 { (bracket_headroom + 0.05).min(0.30) } else { 0.12 } } else { bracket_headroom };
+    let headroom = bracket_headroom_fraction(active_bracket_est, resolved_cld.is_some(), legacy_v1);
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, bracket_margin_pt + cld_margin_pt);
     let y_preview_axis = SegmentedAxis::build(&graph.spec.y_axis, y_prev_bot, y_prev_top, &y_vals, include_zero_y, headroom);
     let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis, typography);
@@ -189,6 +217,21 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
         &y_preview_ticks,
         typography,
     );
+    let cat_x_extra_bottom = estimate_categorical_x_extra_bottom_pt(graph, doc, scene.plot_rect_pt.width, &tick_positions, typography);
+    if cat_x_extra_bottom > 0.0 {
+        configure_plot_rect_for_y_ticks_with_bottom(
+            graph,
+            Some(doc),
+            scene,
+            has_y2,
+            bracket_margin_pt + cld_margin_pt,
+            cat_x_extra_bottom,
+            legend_reserve,
+            None,
+            &y_preview_ticks,
+            typography,
+        );
+    }
     let r = scene.plot_rect_pt;
     let x_axis = SegmentedAxis::build(&graph.spec.x_axis, r.x, r.right(), &x_vals, false, 0.0);
     let y_axis = SegmentedAxis::build(&graph.spec.y_axis, r.bottom(), r.y, &y_vals, include_zero_y, headroom);
@@ -860,15 +903,19 @@ fn extract_grouped_items(
         GroupedArrangement::Interleaved => {
             for (r, &cx) in numeric_rows.iter().enumerate().take(nrows) {
                 let step = if r + 1 < nrows { numeric_rows.get(r + 1).map_or(1.0, |&next_x| (next_x - cx).abs().max(0.5)) } else { 1.0 };
-                let cluster_w = step * 0.76;
-                let slot_w = cluster_w / (ncols as f64);
+                let dodged = crate::scales::position::dodge_cluster_slots(
+                    cx,
+                    step,
+                    ncols,
+                    crate::scales::position::INTERLEAVED_CLUSTER_FILL_RATIO,
+                    crate::scales::position::INTERLEAVED_BAR_FILL_RATIO,
+                );
                 let row_label = grouped_row_tick_label(table, cat_axis, r);
                 if matches!(cat_axis.tick_format, TickLabelFormat::Categorical(_)) || table.row_numeric_spacing.is_none() {
                     tick_positions.push((cx, row_label));
                 }
-                for c in 0..ncols {
-                    let slot_x = cx - 0.5 * cluster_w + ((c as f64) + 0.5) * slot_w;
-                    let slot = GroupedSlotPlacement { r, c, x_pos: slot_x, slot_w: slot_w * 0.88, stack_group: None };
+                for (c, d) in dodged.into_iter().enumerate() {
+                    let slot = GroupedSlotPlacement { r, c, x_pos: d.center, slot_w: d.width, stack_group: None };
                     push_grouped_cell(&mut items, graph, sheet_id, table, slot, warnings);
                 }
             }

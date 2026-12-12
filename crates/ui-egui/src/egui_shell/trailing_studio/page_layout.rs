@@ -183,7 +183,7 @@ pub(super) fn render_page_layout_composer_studio(
         curvebook_doc::PhysicalUnit::Inches => "in",
         curvebook_doc::PhysicalUnit::Points => "pt",
     };
-    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("curvebook.trailing_studio.layout_dpi"), state.layout_dpi));
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("curvebook.trailing_studio.layout_dpi"), state.layout.dpi));
 
     ui.label(
         egui::RichText::new(format!("{:.1} × {:.1} {unit_str}", spec.width, spec.height))
@@ -201,10 +201,10 @@ pub(super) fn render_page_layout_composer_studio(
         meta,
         "inspector.layout.section.page",
         tr(locale, "inspector.layout.section.page"),
-        &mut state.layout_section_page_open,
+        &mut state.layout.section_page_open,
         ctx_in.enabled,
     );
-    if state.layout_section_page_open {
+    if state.layout.section_page_open {
         widgets::subheader_name(ui, tr(locale, "inspector.layout.journal_presets"));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
@@ -299,18 +299,18 @@ pub(super) fn render_page_layout_composer_studio(
                     "-",
                     tr(locale, "studio.tip.layout_margin_dec"),
                     28.0,
-                    ctx_in.enabled && state.layout_margin_mm > 2,
+                    ctx_in.enabled && state.layout.margin_mm > 2,
                 )
                 .with_command_id(margin_cmd),
             ) {
-                let prev = state.layout_margin_mm;
-                state.layout_margin_mm = state.layout_margin_mm.saturating_sub(2).max(2);
-                if !spec.items.is_empty() && state.layout_margin_mm != prev {
-                    staged_margin = Some((state.layout_margin_mm, prev));
+                let prev = state.layout.margin_mm;
+                state.layout.margin_mm = state.layout.margin_mm.saturating_sub(2).max(2);
+                if !spec.items.is_empty() && state.layout.margin_mm != prev {
+                    staged_margin = Some((state.layout.margin_mm, prev));
                 }
             }
             ui.label(
-                egui::RichText::new(format!("{} mm", state.layout_margin_mm))
+                egui::RichText::new(format!("{} mm", state.layout.margin_mm))
                     .size(tokens.metrics.font_ui_body_pt)
                     .strong()
                     .color(tokens.text_primary),
@@ -324,14 +324,14 @@ pub(super) fn render_page_layout_composer_studio(
                     "+",
                     tr(locale, "studio.tip.layout_margin_inc"),
                     28.0,
-                    ctx_in.enabled && state.layout_margin_mm < 40,
+                    ctx_in.enabled && state.layout.margin_mm < 40,
                 )
                 .with_command_id(margin_cmd),
             ) {
-                let prev = state.layout_margin_mm;
-                state.layout_margin_mm = (state.layout_margin_mm + 2).min(40);
-                if !spec.items.is_empty() && state.layout_margin_mm != prev {
-                    staged_margin = Some((state.layout_margin_mm, prev));
+                let prev = state.layout.margin_mm;
+                state.layout.margin_mm = (state.layout.margin_mm + 2).min(40);
+                if !spec.items.is_empty() && state.layout.margin_mm != prev {
+                    staged_margin = Some((state.layout.margin_mm, prev));
                 }
             }
         });
@@ -352,8 +352,8 @@ pub(super) fn render_page_layout_composer_studio(
             StudioSegmentedOption::new("inspector.layout.dpi.600", "600 DPI", 600u16).with_tooltip(tr(locale, "studio.tip.layout_dpi_600")),
             StudioSegmentedOption::new("inspector.layout.dpi.1200", "1200 DPI", 1200u16).with_tooltip(tr(locale, "studio.tip.layout_dpi_1200")),
         ];
-        studio_segmented_patch_row(ui, tokens, meta, &dpi_opts, Some(state.layout_dpi), None, ctx_in.enabled, |dpi| {
-            state.layout_dpi = dpi;
+        studio_segmented_patch_row(ui, tokens, meta, &dpi_opts, Some(state.layout.dpi), None, ctx_in.enabled, |dpi| {
+            state.layout.dpi = dpi;
         });
 
         let snap_ctx = ui.ctx().clone();
@@ -361,10 +361,10 @@ pub(super) fn render_page_layout_composer_studio(
             ui,
             tokens,
             meta,
-            &StudioSwitchPatchSpec::new("inspector.layout.snap", tr(locale, "inspector.layout.snap_on"), state.snap_enabled, ctx_in.enabled)
+            &StudioSwitchPatchSpec::new("inspector.layout.snap", tr(locale, "inspector.layout.snap_on"), state.layout.snap_enabled, ctx_in.enabled)
                 .with_tooltip(tr(locale, "studio.tip.layout_snap")),
             |next| {
-                state.snap_enabled = next;
+                state.layout.snap_enabled = next;
                 super::set_studio_snap_enabled(&snap_ctx, next);
             },
         );
@@ -377,10 +377,10 @@ pub(super) fn render_page_layout_composer_studio(
         meta,
         "inspector.layout.section.arrange",
         tr(locale, "inspector.layout.section.arrange"),
-        &mut state.layout_section_arrange_open,
+        &mut state.layout.section_arrange_open,
         ctx_in.enabled,
     );
-    if state.layout_section_arrange_open {
+    if state.layout.section_arrange_open {
         widgets::subheader_name(ui, tr(locale, "inspector.layout.grid"));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
@@ -399,7 +399,7 @@ pub(super) fn render_page_layout_composer_studio(
                     if spec.items.is_empty() {
                         intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "grid_template": [rows, cols] }));
                     } else {
-                        let next_items = grid_preset_items(ui.ctx(), app, ls, (rows, cols), state.layout_margin_mm);
+                        let next_items = grid_preset_items(ui.ctx(), app, ls, (rows, cols), state.layout.margin_mm);
                         intents.push_engine(
                             "layout.setSpec",
                             json!({
@@ -426,7 +426,7 @@ pub(super) fn render_page_layout_composer_studio(
                     .with_command_id(Some("layout.setSpec")),
                 )
             {
-                let next_items = arrange_layout_grid_items_with_doc(Some(app.document()), spec, rows, cols, state.layout_margin_mm);
+                let next_items = arrange_layout_grid_items_with_doc(Some(app.document()), spec, rows, cols, state.layout.margin_mm);
                 intents.push_engine(
                     "layout.setSpec",
                     json!({
@@ -475,7 +475,8 @@ pub(super) fn render_page_layout_composer_studio(
         let can_reorder = ctx_in.enabled && spec.items.len() >= 2;
         let target_panel_idx = ctx_in.selected_panel_index.unwrap_or(0).min(spec.items.len().saturating_sub(1));
 
-        render_selected_panel_bounds_controls(ui, app, ls, target_panel_idx, state, ctx_in, meta, intents);
+        let mut rcx = crate::egui_shell::ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, crate::inspect::ZLayer::Workspace);
+        render_selected_panel_bounds_controls(ui, &mut rcx, ls, target_panel_idx, state, ctx_in);
 
         widgets::subheader_name(ui, tr(locale, "inspector.layout.zorder_scaling"));
         let zorder_disabled = (!can_reorder).then_some(tr(locale, "studio.disabled.need_two_panels"));
@@ -522,7 +523,7 @@ pub(super) fn render_page_layout_composer_studio(
 
     ui.add_space(tokens.metrics.space_xs);
     widgets::divider(ui);
-    let mut insert_open = state.layout_section_insert_open.unwrap_or(ls.spec.items.is_empty());
+    let mut insert_open = state.layout.section_insert_open.unwrap_or(ls.spec.items.is_empty());
     let prev_insert_open = insert_open;
     render_layout_section_header(
         ui,
@@ -534,7 +535,7 @@ pub(super) fn render_page_layout_composer_studio(
         ctx_in.enabled,
     );
     if insert_open != prev_insert_open {
-        state.layout_section_insert_open = Some(insert_open);
+        state.layout.section_insert_open = Some(insert_open);
     }
     if insert_open {
         render_layout_media_controls(ui, app, ls, ctx_in, meta, intents);
@@ -573,7 +574,7 @@ pub(super) fn render_page_layout_composer_studio(
             .with_primary(true)
             .with_command_id(Some("ui.export.figure.open")),
         ) {
-            intents.push_ui("ui.export.figure.open", json!({ "sheet_id": ls.id.as_str(), "dpi": state.layout_dpi }));
+            intents.push_ui("ui.export.figure.open", json!({ "sheet_id": ls.id.as_str(), "dpi": state.layout.dpi }));
         }
     }
 }
@@ -885,17 +886,17 @@ fn render_stepper_cap_button(
     resp
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_selected_panel_bounds_controls(
     ui: &mut egui::Ui,
-    app: &UiApp,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     ls: &LayoutSheet,
     target_panel_idx: usize,
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
+    let app = rcx.app;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     let flush_existing_draft = |state: &mut TrailingStudioEguiState, intents: &mut PendingUiIntents| {
         if let Some((cmd_id, params)) = state.take_panel_size_draft_for_flush(app.document()) {
             intents.push_engine(cmd_id, params);
@@ -921,8 +922,8 @@ fn render_selected_panel_bounds_controls(
     let item_id = item.id();
     let enabled = ctx_in.enabled;
     let will_discard = ui.ctx().will_discard();
-    let matching_draft = state.panel_size_draft.as_ref().filter(|d| enabled && d.sheet_id == ls.id && d.item_id == item_id).cloned();
-    if !will_discard && matching_draft.is_none() && state.panel_size_draft.is_some() {
+    let matching_draft = state.layout.panel_size_draft.as_ref().filter(|d| enabled && d.sheet_id == ls.id && d.item_id == item_id).cloned();
+    if !will_discard && matching_draft.is_none() && state.layout.panel_size_draft.is_some() {
         flush_existing_draft(state, intents);
     }
 
@@ -994,7 +995,7 @@ fn render_selected_panel_bounds_controls(
     if escape_pressed && (w_finished || h_finished) {
         set_studio_panel_size_preview(ui.ctx(), None);
         if !will_discard {
-            state.panel_size_draft = None;
+            state.layout.panel_size_draft = None;
         }
     } else if w_dragging || h_dragging || w_editing || h_editing {
         let next_w = if w_dragging || w_editing || w_sized.as_ref().is_some_and(|r| r.changed) {
@@ -1009,7 +1010,7 @@ fn render_selected_panel_bounds_controls(
         };
         set_studio_panel_size_preview(ui.ctx(), Some((ls.id.clone(), target_panel_idx, next_w, next_h)));
         if !will_discard {
-            state.panel_size_draft = Some(LayoutPanelSizeDraft {
+            state.layout.panel_size_draft = Some(LayoutPanelSizeDraft {
                 sheet_id: ls.id.clone(),
                 item_id: item_id.to_owned(),
                 panel_index: target_panel_idx,
@@ -1026,7 +1027,7 @@ fn render_selected_panel_bounds_controls(
         let commit_h = if h_finished || instant_h { h_clamped } else { matching_draft.as_ref().map_or(bounds.height, |d| d.height_pt) };
         set_studio_panel_size_preview(ui.ctx(), None);
         if !will_discard {
-            state.panel_size_draft = None;
+            state.layout.panel_size_draft = None;
         }
         if (commit_w - bounds.width).abs() > 1e-6 || (commit_h - bounds.height).abs() > 1e-6 {
             let mut next_items = state.overlay_layout_items(ls);
@@ -1041,7 +1042,7 @@ fn render_selected_panel_bounds_controls(
     } else {
         set_studio_panel_size_preview(ui.ctx(), None);
         if !will_discard {
-            state.panel_size_draft = None;
+            state.layout.panel_size_draft = None;
         }
     }
 }

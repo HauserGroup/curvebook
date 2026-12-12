@@ -568,13 +568,16 @@ fn assign_subject_groups(config: &SubjectRandomizationConfig, sum_weights: usize
         AllocationScheme::PermutedBlock { block_sizes } => {
             let mut out = Vec::with_capacity(n);
             let mut block_idx = 0_usize;
+            let Some(&first_block_size) = block_sizes.first() else {
+                return Err(TransformError::InvalidSpec { message: String::from("PermutedBlock requires at least one block size") });
+            };
             while out.len() < n {
                 block_idx += 1;
                 let block_size = if block_sizes.len() == 1 {
-                    block_sizes[0]
+                    first_block_size
                 } else {
                     let picked = rng.gen_index(block_sizes.len()).unwrap_or(0);
-                    block_sizes.get(picked).copied().unwrap_or(block_sizes[0])
+                    block_sizes.get(picked).copied().unwrap_or(first_block_size)
                 };
                 let mult = block_size / sum_weights;
                 let mut block = Vec::new();
@@ -650,12 +653,12 @@ fn hamilton_apportion_impl(total: usize, weights: &[usize], rng: Option<&mut Det
     let mut remainders: Vec<(usize, u128)> = Vec::with_capacity(k);
     let mut assigned = 0_usize;
 
-    for (idx, &w) in weights.iter().enumerate() {
+    for ((idx, &w), slot) in weights.iter().enumerate().zip(alloc.iter_mut()) {
         let num = total_u128 * (w as u128);
         #[allow(clippy::cast_possible_truncation)]
         let base = (num / total_weight) as usize;
         let rem = num % total_weight;
-        alloc[idx] = base;
+        *slot = base;
         assigned += base;
         remainders.push((idx, rem));
     }
@@ -664,20 +667,23 @@ fn hamilton_apportion_impl(total: usize, weights: &[usize], rng: Option<&mut Det
     remainders.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     if let Some(rng) = rng {
         let mut start = 0;
-        while start < remainders.len() {
-            let rem_val = remainders[start].1;
+        while let Some(&(_, rem_val)) = remainders.get(start) {
             let mut end = start + 1;
-            while end < remainders.len() && remainders[end].1 == rem_val {
+            while remainders.get(end).is_some_and(|&(_, r)| r == rem_val) {
                 end += 1;
             }
-            if end - start > 1 {
-                rng.shuffle(&mut remainders[start..end]);
+            if end - start > 1
+                && let Some(tie_slice) = remainders.get_mut(start..end)
+            {
+                rng.shuffle(tie_slice);
             }
             start = end;
         }
     }
     for &(idx, _) in remainders.iter().take(leftover) {
-        alloc[idx] += 1;
+        if let Some(slot) = alloc.get_mut(idx) {
+            *slot += 1;
+        }
     }
     alloc
 }
@@ -751,7 +757,7 @@ fn sample_stratified_indices(source: &DataSheet, col_idx: usize, config: &RowSam
             continue;
         }
         partial_fisher_yates(bucket, take, &mut rng);
-        selected.extend_from_slice(&bucket[..take]);
+        selected.extend(bucket.iter().take(take).copied());
     }
     selected.sort_unstable();
     Ok((selected, eligible_rows))
@@ -777,20 +783,24 @@ fn apportion_stratified_proportional(sample_size: usize, stratum_sizes: &[usize]
         if active.is_empty() || remaining == 0 {
             break;
         }
-        let active_weights: Vec<usize> = active.iter().map(|&idx| stratum_sizes[idx]).collect();
+        let active_weights: Vec<usize> = active.iter().filter_map(|&idx| stratum_sizes.get(idx).copied()).collect();
         let proposal = hamilton_apportion(remaining, &active_weights);
 
         let mut clamped_any = false;
         let mut next_active = Vec::with_capacity(active.len());
 
         for (&stratum_idx, &proposed) in active.iter().zip(proposal.iter()) {
-            let cap = stratum_sizes[stratum_idx];
+            let cap = stratum_sizes.get(stratum_idx).copied().unwrap_or(0);
             if enforce_min_one && proposed == 0 && cap >= 1 {
-                alloc[stratum_idx] = 1;
+                if let Some(slot) = alloc.get_mut(stratum_idx) {
+                    *slot = 1;
+                }
                 remaining = remaining.saturating_sub(1);
                 clamped_any = true;
             } else if proposed > cap {
-                alloc[stratum_idx] = cap;
+                if let Some(slot) = alloc.get_mut(stratum_idx) {
+                    *slot = cap;
+                }
                 remaining = remaining.saturating_sub(cap);
                 clamped_any = true;
             } else {
@@ -800,7 +810,9 @@ fn apportion_stratified_proportional(sample_size: usize, stratum_sizes: &[usize]
 
         if !clamped_any {
             for (&stratum_idx, &proposed) in active.iter().zip(proposal.iter()) {
-                alloc[stratum_idx] = proposed;
+                if let Some(slot) = alloc.get_mut(stratum_idx) {
+                    *slot = proposed;
+                }
             }
             break;
         }
@@ -820,21 +832,26 @@ fn apportion_stratified_equal(sample_size: usize, stratum_sizes: &[usize]) -> Ve
     let mut remaining = sample_size;
 
     while remaining > 0 {
-        let unsaturated: Vec<usize> = (0..s_count).filter(|&i| alloc[i] < stratum_sizes[i]).collect();
+        let unsaturated: Vec<usize> =
+            alloc.iter().zip(stratum_sizes.iter()).enumerate().filter_map(|(i, (&a, &cap))| (a < cap).then_some(i)).collect();
         if unsaturated.is_empty() {
             break;
         }
         let step = remaining / unsaturated.len();
         if step == 0 {
             for &idx in unsaturated.iter().take(remaining) {
-                alloc[idx] += 1;
+                if let Some(slot) = alloc.get_mut(idx) {
+                    *slot += 1;
+                }
             }
             break;
         }
         for idx in unsaturated {
-            let add = step.min(stratum_sizes[idx] - alloc[idx]);
-            alloc[idx] += add;
-            remaining -= add;
+            if let (Some(slot), Some(&cap)) = (alloc.get_mut(idx), stratum_sizes.get(idx)) {
+                let add = step.min(cap.saturating_sub(*slot));
+                *slot += add;
+                remaining -= add;
+            }
         }
     }
     alloc

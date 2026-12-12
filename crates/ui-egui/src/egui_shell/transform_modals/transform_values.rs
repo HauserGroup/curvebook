@@ -66,26 +66,27 @@ pub(super) fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalC
     let intents = &mut *cx.intents;
     let mut draft_spec = app.canvas_dialogs.edit_params.draft.clone();
     if !from_edit {
-        state.selected_k_op = state.standalone_y_preset.as_deref().and_then(ConstantKOp::from_slug);
+        state.values.selected_k_op = state.values.standalone_y_preset.as_deref().and_then(ConstantKOp::from_slug);
     }
-    let active_k_op = state.selected_k_op;
+    let active_k_op = state.values.selected_k_op;
     let (cur_x, cur_y, cur_ep, cur_pharm) = match draft_spec.as_ref().map(|s| &s.kind) {
         Some(AnalysisKind::Transform(TransformAnalysisSpec::Math { x_transform, y_transform, error_propagation, pharmacology_preset, .. }))
             if from_edit =>
         {
-            let eff_y = active_k_op.map(|op| build_linear_scale_for_k(op, &state.constant_k_draft, &app.locale_preset).ok()).unwrap_or(*y_transform);
+            let eff_y =
+                active_k_op.map(|op| build_linear_scale_for_k(op, &state.values.constant_k_draft, &app.locale_preset).ok()).unwrap_or(*y_transform);
             (*x_transform, eff_y, *error_propagation, *pharmacology_preset)
         }
         _ => {
             let eff_y = match active_k_op {
-                Some(op) => build_linear_scale_for_k(op, &state.constant_k_draft, &app.locale_preset).ok(),
-                None => state.standalone_y_preset.as_deref().and_then(parse_math_slug),
+                Some(op) => build_linear_scale_for_k(op, &state.values.constant_k_draft, &app.locale_preset).ok(),
+                None => state.values.standalone_y_preset.as_deref().and_then(parse_math_slug),
             };
             (
-                state.standalone_x_preset.as_deref().and_then(parse_math_slug),
+                state.values.standalone_x_preset.as_deref().and_then(parse_math_slug),
                 eff_y,
-                state.standalone_error_propagation,
-                state.standalone_pharmacology_preset,
+                state.values.standalone_error_propagation,
+                state.values.standalone_pharmacology_preset,
             )
         }
     };
@@ -98,18 +99,18 @@ pub(super) fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalC
             "edit.transform.mode.standard",
             "tab",
             "Standard Functions",
-            (!state.pharmacology_mode && cur_pharm.is_none(), false),
+            (!state.values.pharmacology_mode && cur_pharm.is_none(), false),
         ) {
-            state.pharmacology_mode = false;
-            state.standalone_pharmacology_preset = None;
+            state.values.pharmacology_mode = false;
+            state.values.standalone_pharmacology_preset = None;
             if from_edit {
                 apply_math_pharmacology_patch(draft_spec.as_mut(), None, intents);
             }
         }
-        let pharm_r = choice_pill(row, tokens, "Pharmacology & Kinetics", state.pharmacology_mode || cur_pharm.is_some(), true);
+        let pharm_r = choice_pill(row, tokens, "Pharmacology & Kinetics", state.values.pharmacology_mode || cur_pharm.is_some(), true);
         FormCtx::modal(row, tokens, meta).record_modal(&pharm_r, "edit.transform.mode.pharmacology", "tab", "Pharmacology", None, true);
         if pharm_r.clicked() {
-            state.pharmacology_mode = true;
+            state.values.pharmacology_mode = true;
             if cur_pharm.is_none() {
                 if from_edit {
                     apply_math_patch(
@@ -120,13 +121,13 @@ pub(super) fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalC
                         intents,
                     );
                 } else {
-                    state.standalone_x_preset = Some(String::from("neg_log_m_um"));
+                    state.values.standalone_x_preset = Some(String::from("neg_log_m_um"));
                 }
             }
         }
     });
 
-    if state.pharmacology_mode || cur_pharm.is_some() {
+    if state.values.pharmacology_mode || cur_pharm.is_some() {
         ui.add_space(4.0);
         ui.label(RichText::new(tr(tokens.locale, "transform.pharmacology.kinetics_heading")).strong().color(tokens.text_primary));
         ui.horizontal_wrapped(|row| {
@@ -172,7 +173,7 @@ pub(super) fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalC
                 if from_edit {
                     apply_math_patch(draft_spec.as_mut(), Some(preset_opt), None, None, intents);
                 } else {
-                    state.standalone_x_preset = (slug != "none").then(|| slug.to_owned());
+                    state.values.standalone_x_preset = (slug != "none").then(|| slug.to_owned());
                 }
             }
         }
@@ -186,7 +187,7 @@ pub(super) fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalC
             if from_edit {
                 apply_math_patch(draft_spec.as_mut(), Some(next), None, None, intents);
             } else {
-                state.standalone_x_preset = next.map(math_preset_to_slug);
+                state.values.standalone_x_preset = next.map(math_preset_to_slug);
             }
         }
     });
@@ -215,20 +216,20 @@ pub(super) fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalC
             };
             if modal_radio_pill(row, tokens, meta, &format!("edit.transform.y_transform.{slug}"), lbl, active) {
                 if let Some(k_op) = ConstantKOp::from_slug(slug) {
-                    state.selected_k_op = Some(k_op);
+                    state.values.selected_k_op = Some(k_op);
                     if from_edit {
-                        if let Ok(linear) = build_linear_scale_for_k(k_op, &state.constant_k_draft, &app.locale_preset) {
+                        if let Ok(linear) = build_linear_scale_for_k(k_op, &state.values.constant_k_draft, &app.locale_preset) {
                             apply_math_patch(draft_spec.as_mut(), None, Some(Some(linear)), None, intents);
                         }
                     } else {
-                        state.standalone_y_preset = Some(slug.to_owned());
+                        state.values.standalone_y_preset = Some(slug.to_owned());
                     }
                 } else {
-                    state.selected_k_op = None;
+                    state.values.selected_k_op = None;
                     if from_edit {
                         apply_math_patch(draft_spec.as_mut(), None, Some(preset_opt), None, intents);
                     } else {
-                        state.standalone_y_preset = (slug != "none").then(|| slug.to_owned());
+                        state.values.standalone_y_preset = (slug != "none").then(|| slug.to_owned());
                     }
                 }
             }
@@ -240,11 +241,11 @@ pub(super) fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalC
                 Some(MathTransformPreset::Sqrt) => None,
                 _ => Some(MathTransformPreset::Log10),
             };
-            state.selected_k_op = None;
+            state.values.selected_k_op = None;
             if from_edit {
                 apply_math_patch(draft_spec.as_mut(), None, Some(next), None, intents);
             } else {
-                state.standalone_y_preset = next.map(math_preset_to_slug);
+                state.values.standalone_y_preset = next.map(math_preset_to_slug);
             }
         }
     });
@@ -253,16 +254,16 @@ pub(super) fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalC
     // Constant `K` & Hook Constant (`🔗`).
     ui.horizontal(|row| {
         row.label("Constant K:");
-        let kr = modal_text_field(row, meta, "edit.transform.constant_k", "Constant K", &mut state.constant_k_draft, Some("0.0"), 96.0);
+        let kr = modal_text_field(row, meta, "edit.transform.constant_k", "Constant K", &mut state.values.constant_k_draft, Some("0.0"), 96.0);
         if kr.changed()
             && from_edit
-            && let Some(k_op) = state.selected_k_op
-            && let Ok(linear) = build_linear_scale_for_k(k_op, &state.constant_k_draft, &app.locale_preset)
+            && let Some(k_op) = state.values.selected_k_op
+            && let Ok(linear) = build_linear_scale_for_k(k_op, &state.values.constant_k_draft, &app.locale_preset)
         {
             apply_math_patch(draft_spec.as_mut(), None, Some(Some(linear)), None, intents);
         }
         if modal_secondary_btn(row, meta, "edit.transform.hook_k", "Hook Constant", "Hook Constant") {
-            state.hook_picker_open = !state.hook_picker_open;
+            state.values.hook_picker_open = !state.values.hook_picker_open;
         }
     });
 
@@ -277,7 +278,7 @@ pub(super) fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalC
                 if from_edit {
                     apply_math_patch(draft_spec.as_mut(), None, None, Some(mode), intents);
                 } else {
-                    state.standalone_error_propagation = mode;
+                    state.values.standalone_error_propagation = mode;
                 }
             }
         }
@@ -290,14 +291,14 @@ pub(super) fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalC
             if from_edit {
                 apply_math_patch(draft_spec.as_mut(), None, None, Some(next), intents);
             } else {
-                state.standalone_error_propagation = next;
+                state.values.standalone_error_propagation = next;
             }
         }
     });
 
-    state.validation_error = validate_transform_k(state.selected_k_op, &state.constant_k_draft, &app.locale_preset);
+    state.validation_error = validate_transform_k(state.values.selected_k_op, &state.values.constant_k_draft, &app.locale_preset);
 
-    let y_preview = match (state.selected_k_op, cur_y) {
+    let y_preview = match (state.values.selected_k_op, cur_y) {
         (_, Some(p)) => format!("{p:?}"),
         (Some(_), None) => String::from("Invalid Constant K"),
         (None, None) => String::from("Unchanged"),
@@ -345,9 +346,10 @@ pub(super) fn render_inline_hook_picker(
                         );
                         found += 1;
                         if r.clicked() {
-                            state.constant_k_draft = format_localized_draft_f64(num, &app.locale_preset);
-                            state.hook_picker_open = false;
-                            state.validation_error = validate_transform_k(state.selected_k_op, &state.constant_k_draft, &app.locale_preset);
+                            state.values.constant_k_draft = format_localized_draft_f64(num, &app.locale_preset);
+                            state.values.hook_picker_open = false;
+                            state.validation_error =
+                                validate_transform_k(state.values.selected_k_op, &state.values.constant_k_draft, &app.locale_preset);
                         }
                     }
                 }
@@ -390,13 +392,13 @@ pub(super) fn apply_standalone_pharmacology_preset(
     preset: Option<PharmacologyTransformPreset>,
     from_edit: bool,
 ) {
-    state.standalone_pharmacology_preset = preset;
+    state.values.standalone_pharmacology_preset = preset;
     // Kinetics presets (Lineweaver-Burk, Eadie-Hofstee, Hanes-Woolf, Scatchard) define both axes
     // directly; clear any prior X/Y presets (such as the tab-default `-log10[M]`) so they do not
     // silently stack on top of `1/S` or `V/S` (`N10-5`).
     if preset.is_some() {
-        state.standalone_x_preset = None;
-        state.standalone_y_preset = None;
+        state.values.standalone_x_preset = None;
+        state.values.standalone_y_preset = None;
     }
     if preset == Some(PharmacologyTransformPreset::LineweaverBurk) && !from_edit {
         state.create_new_graph = true;

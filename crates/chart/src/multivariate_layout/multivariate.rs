@@ -16,27 +16,30 @@ use crate::column_grouped::{
     BoxWhiskerRenderCfg, FloatingBarRenderCfg, RawObs, ReplicateDotCtx, ViolinRenderCfg, emit_replicate_dots_oriented, render_box_whisker_obs,
     render_floating_bar_bounds, render_violin_obs,
 };
-use crate::markers::{emit_marker, rotated_ellipse_path};
-use crate::scales::{BubbleMarkKind, BubbleSizeScale, NO_SIZE_STROKE_COLOR, bubble_size_guide_width_pt, draw_bubble_size_guide};
+use crate::markers::{MarkerSizingMode, emit_marker, emit_marker_with_mode, rotated_ellipse_path};
+use crate::scales::label_layout::{LabelRepelConfig, RepelLabelInput, place_repelled_labels};
+use crate::scales::{
+    BubbleMarkKind, BubbleSizeScale, LegendEntry, LegendPlacement, NO_SIZE_STROKE_COLOR, bubble_size_guide_width_pt, draw_bubble_size_guide,
+    draw_colorbar, render_legend_with_placement,
+};
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, PositionedText, RectPt, ScenePrimitive, SourceCellId, TextAnchor,
 };
 use crate::survival_cat::{
-    LegendEntry, PlotMarginConfig, SegmentedFrameSpec, alpha_fill, draw_colorbar, draw_empty_open_frame, draw_legend_entries,
-    layout_and_render_segmented_chrome, normalize_domain_fraction, path_line, path_move, polygon_path, sanitize_range, solid_stroke,
+    PlotMarginConfig, SegmentedFrameSpec, alpha_fill, draw_empty_open_frame, layout_and_render_segmented_chrome, normalize_domain_fraction,
+    path_line, path_move, polygon_path, sanitize_range, solid_stroke,
 };
 use crate::xy::{
     AxisErrorTarget, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, emit_directional_error_bar, format_point_value, is_log_like,
 };
 
-const GROUP_SHAPES: [MarkerShape; 9] = [
+const GROUP_SHAPES: [MarkerShape; 8] = [
     MarkerShape::Circle,
     MarkerShape::Square,
     MarkerShape::TriangleUp,
     MarkerShape::TriangleDown,
     MarkerShape::Diamond,
     MarkerShape::Hexagon,
-    MarkerShape::Star,
     MarkerShape::Plus,
     MarkerShape::Cross,
 ];
@@ -270,6 +273,8 @@ fn compile_bubble_scatter(
 
     let style = crate::resolve_figure_style(doc, &graph.spec);
     let override_idx = crate::PointOverrideIndex::new(&graph.spec);
+    let mut point_obstacles: Vec<PointPt> = Vec::with_capacity(mapped_points.len());
+    let mut pending_labels: Vec<(PointPt, &str, f64)> = Vec::new();
     for &(px, py, pt) in &mapped_points {
         let is_unassigned = is_cat_color && pt.color_cat_idx.is_none();
         let fill = if is_unassigned {
@@ -295,7 +300,8 @@ fn compile_bubble_scatter(
             continue;
         };
         let center_pt = PointPt::new(px, py);
-        emit_marker(&mut scene.primitives, center_pt, &marker, Some(r));
+        point_obstacles.push(center_pt);
+        emit_marker_with_mode(&mut scene.primitives, center_pt, &marker, Some(r), MarkerSizingMode::from_profile(style.profile));
         let series_label = if is_unassigned {
             String::from("Unassigned")
         } else {
@@ -309,15 +315,23 @@ fn compile_bubble_scatter(
             value_summary: format!("X={}, Y={}", format_point_value(pt.x), format_point_value(pt.y)),
         });
         if let Some(lbl) = &pt.label {
-            scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                rich: curvebook_text::RichText::plain(lbl),
-                anchor_pt: PointPt::new((px + radius + 2.5).min(r.right() - 4.0), py - radius * 0.2),
-                anchor: TextAnchor::Start,
-                font_size_pt: style.dense_pt,
-                rotation_deg: 0.0,
-                color: Rgba8::rgb(30, 30, 30),
-            }));
+            if style.profile == curvebook_doc::FigureStyleProfile::LegacyV1 {
+                scene.primitives.push(ScenePrimitive::Text(PositionedText {
+                    rich: curvebook_text::RichText::plain(lbl),
+                    anchor_pt: PointPt::new((px + radius + 2.5).min(r.right() - 4.0), py - radius * 0.2),
+                    anchor: TextAnchor::Start,
+                    font_size_pt: style.dense_pt,
+                    rotation_deg: 0.0,
+                    color: Rgba8::rgb(30, 30, 30),
+                }));
+            } else {
+                pending_labels.push((center_pt, lbl.as_str(), radius));
+            }
         }
+    }
+
+    if !pending_labels.is_empty() {
+        render_repelled_bubble_labels(scene, r, &pending_labels, &point_obstacles, &style, typography);
     }
 
     if draw_excluded {
@@ -334,7 +348,15 @@ fn compile_bubble_scatter(
         guide_x = r.right() + 48.0;
     } else if has_cat_legend {
         let entries = categorical_legend_entries(&cat_levels, cat_palette, is_cat_color && unassigned_color_count > 0);
-        draw_legend_entries(scene, &graph.spec, &entries, doc, typography);
+        let _ = render_legend_with_placement(
+            &graph.spec.legend,
+            &entries,
+            doc,
+            info_id,
+            LegendPlacement { outside_right: true, marker_sizing: MarkerSizingMode::from_profile(style.profile), ..Default::default() },
+            scene,
+            typography,
+        );
         guide_x = r.right() + 10.0;
     }
 
@@ -1067,6 +1089,49 @@ fn bubble_mark_style(
     }
 }
 
+fn render_repelled_bubble_labels(
+    scene: &mut ChartScene,
+    plot_rect: RectPt,
+    pending_labels: &[(PointPt, &str, f64)],
+    point_obstacles: &[PointPt],
+    style: &crate::ResolvedFigureStyle,
+    typography: &curvebook_text::ExportTypography,
+) {
+    let repel_inputs: Vec<RepelLabelInput> = pending_labels
+        .iter()
+        .enumerate()
+        .map(|(idx, &(anchor_pt, lbl, radius))| {
+            let metrics = curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(lbl), style.dense_pt, typography, None);
+            RepelLabelInput {
+                anchor_pt,
+                width_pt: metrics.width_pt.max(6.0),
+                height_pt: (metrics.ascent_pt + metrics.descent_pt).max(style.dense_pt),
+                priority: radius * 10.0 - (idx as f64) * 1e-3,
+            }
+        })
+        .collect();
+    let placements = place_repelled_labels(plot_rect, &repel_inputs, point_obstacles, LabelRepelConfig::default());
+    let leader_stroke = solid_stroke(Rgba8::rgba(80, 86, 96, 185), style.leader_pt, LineDashStyle::Solid);
+    for (&(anchor_pt, lbl, _), placed) in pending_labels.iter().zip(placements.iter()) {
+        if let Some(end_pt) = placed.leader_end_pt {
+            scene.primitives.push(ScenePrimitive::Path {
+                path: Path2D::line(anchor_pt, end_pt),
+                fill: None,
+                stroke: Some(leader_stroke),
+                clip: Some(plot_rect),
+            });
+        }
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: curvebook_text::RichText::plain(lbl),
+            anchor_pt: placed.text_anchor_pt,
+            anchor: TextAnchor::Start,
+            font_size_pt: style.dense_pt,
+            rotation_deg: 0.0,
+            color: Rgba8::rgb(30, 30, 30),
+        }));
+    }
+}
+
 fn draw_excluded_xy_marks(scene: &mut ChartScene, points: &[(f64, f64)], axes: (&SegmentedAxis, &SegmentedAxis), marker_diameter_pt: f64) {
     let (x_axis, y_axis) = axes;
     let clip = scene.plot_rect_pt;
@@ -1085,37 +1150,31 @@ fn categorical_legend_entries(cat_levels: &[String], cat_palette: PaletteId, wit
         .map(|(idx, lbl)| {
             let col = cat_palette.color_at(idx);
             let shape = GROUP_SHAPES.get(idx % GROUP_SHAPES.len()).copied().unwrap_or(MarkerShape::Circle);
-            LegendEntry {
-                label: lbl.clone(),
-                color: col,
-                marker: Some(MarkerStyle {
+            LegendEntry::marker(
+                lbl.clone(),
+                MarkerStyle {
                     shape,
                     fill_color: col,
                     stroke_color: Rgba8::BLACK,
                     stroke_width_pt: 0.6,
                     size_pt: 5.5,
                     fill_mode: MarkerFillMode::Filled,
-                }),
-                dash: None,
-                is_line: false,
-            }
+                },
+            )
         })
         .collect();
     if with_unassigned {
-        entries.push(LegendEntry {
-            label: String::from("Unassigned"),
-            color: UNASSIGNED_COLOR,
-            marker: Some(MarkerStyle {
+        entries.push(LegendEntry::marker(
+            String::from("Unassigned"),
+            MarkerStyle {
                 shape: MarkerShape::Circle,
                 fill_color: UNASSIGNED_COLOR,
                 stroke_color: UNASSIGNED_STROKE,
                 stroke_width_pt: 1.0,
                 size_pt: 5.5,
                 fill_mode: MarkerFillMode::Open,
-            }),
-            dash: None,
-            is_line: false,
-        });
+            },
+        ));
     }
     entries
 }
