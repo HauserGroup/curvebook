@@ -1,0 +1,294 @@
+//! Integration tests for direct line-end series labels (`F5.8` / `FD7`) and
+//! dismissible advisory `ChartWarning`s (`F5.10` / `FD11`).
+
+use curvebook_chart::advisory::{
+    ADVISORY_ALPHABETICAL_ORDER, ADVISORY_ANGLE_ENCODING, ADVISORY_BAR_NONLINEAR_OR_BROKEN_AXIS, ADVISORY_CONJUNCTIVE_ENCODING,
+    ADVISORY_ONE_SIDED_DIVERGING, ADVISORY_OVERPLOTTING, ADVISORY_SMALL_N_BOXPLOT, ADVISORY_TOO_MANY_COLORS,
+};
+use curvebook_chart::{ChartWarningSeverity, compile_graph};
+use curvebook_doc::{
+    AxisSegment, AxisSpec, Cell, ColorChannelMapping, ColumnDesignHint, ColumnTable, ConnectingLineStyle, DataSheet, FigureStyleProfile, GraphSheet,
+    GraphicalDataObject, LegendMode, LineConnectionKind, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode, PartsOfWholeLayout,
+    PartsOfWholeTable, ProjectDocument, SheetId, SizeChannelMapping, SizePt, SubcolumnMode, SurvivalTable, TableArchetype, VariableRole,
+    WhiskerMethod, XyTable,
+};
+use curvebook_math::AxisScale;
+use curvebook_palette::{ColorRamp, ColormapId, LineDashStyle, MarkerFillMode, PaletteId, Rgba8};
+
+fn make_xy_line_doc(n_series: usize, y_offsets: &[f64]) -> (ProjectDocument, GraphSheet) {
+    let mut doc = ProjectDocument::default();
+    let mut xy = XyTable::new(SubcolumnMode::Single, n_series, 5).expect("xy table");
+    for row in 0..5 {
+        xy.x_cells[row][0] = Cell::number((row as f64) * 2.0);
+        for (s_idx, &y_off) in y_offsets.iter().enumerate().take(n_series) {
+            xy.data_sets[s_idx].title = format!("S{}", s_idx + 1);
+            xy.data_sets[s_idx].cells[row][0] = Cell::number(y_off + (row as f64) * 0.5);
+        }
+    }
+    let data = DataSheet::new(SheetId::new("data-xy"), "XY Data", TableArchetype::Xy(xy)).expect("datasheet");
+    let mut graph = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-xy"), &data).expect("graph");
+    for s in &mut graph.spec.series {
+        if let GraphicalDataObject::ScatterAndLine { line, marker, .. } = &mut s.gdo {
+            let color = marker.map_or(Rgba8::BLACK, |m| m.fill_color);
+            *line =
+                Some(ConnectingLineStyle { kind: LineConnectionKind::PointToPoint, color, stroke_width_pt: 1.0, dash_style: LineDashStyle::Solid });
+        }
+    }
+    doc.add_data_sheet(data).expect("add data");
+    doc.add_graph_sheet(graph.clone()).expect("add graph");
+    (doc, graph)
+}
+
+#[test]
+fn direct_labels_place_for_2_to_4_unified_xy_series_and_suppress_legend() {
+    let (doc, graph) = make_xy_line_doc(3, &[10.0, 20.0, 30.0]);
+    let scene = compile_graph(&graph, &doc).expect("compile");
+
+    assert_eq!(scene.direct_labels.len(), 3, "expected 3 direct labels on UnifiedV1 3-series XY graph");
+    assert_eq!(scene.direct_labels[0].label, "S1");
+    assert_eq!(scene.direct_labels[1].label, "S2");
+    assert_eq!(scene.direct_labels[2].label, "S3");
+    for dl in &scene.direct_labels {
+        assert!(dl.bounds_pt.right() <= scene.width_pt, "direct label clipped: {dl:?}");
+    }
+}
+
+#[test]
+fn direct_labels_nudge_vertically_when_endpoints_collide() {
+    let (doc, graph) = make_xy_line_doc(3, &[10.0, 10.0, 10.0]);
+    let scene = compile_graph(&graph, &doc).expect("compile");
+
+    assert_eq!(scene.direct_labels.len(), 3);
+    let mut ys: Vec<f64> = scene.direct_labels.iter().map(|dl| dl.anchor_pt.y).collect();
+    ys.sort_by(f64::total_cmp);
+    assert!(ys[1] - ys[0] >= 10.4, "labels 0 and 1 collided: {ys:?}");
+    assert!(ys[2] - ys[1] >= 10.4, "labels 1 and 2 collided: {ys:?}");
+}
+
+#[test]
+fn direct_labels_fall_back_to_legend_when_canvas_too_short_or_legacy_or_out_of_range() {
+    let (doc, mut short_graph) = make_xy_line_doc(4, &[10.0, 10.0, 10.0, 10.0]);
+    short_graph.spec.canvas_size_pt = SizePt::new(252.0, 60.0);
+    let short_scene = compile_graph(&short_graph, &doc).expect("compile short");
+    assert!(short_scene.direct_labels.is_empty(), "expected fallback to legend on tight vertical space");
+
+    let (doc_leg, mut leg_graph) = make_xy_line_doc(3, &[10.0, 20.0, 30.0]);
+    leg_graph.spec.figure_style.profile = FigureStyleProfile::LegacyV1;
+    let leg_scene = compile_graph(&leg_graph, &doc_leg).expect("compile legacy");
+    assert!(leg_scene.direct_labels.is_empty(), "LegacyV1 must keep legend-only per F2.11");
+
+    let (doc_lo, mut lo_graph) = make_xy_line_doc(3, &[10.0, 20.0, 30.0]);
+    lo_graph.spec.legend.mode = LegendMode::LegendOnly;
+    let lo_scene = compile_graph(&lo_graph, &doc_lo).expect("compile legend-only");
+    assert!(lo_scene.direct_labels.is_empty());
+
+    let (doc_5, graph_5) = make_xy_line_doc(5, &[1.0, 2.0, 3.0, 4.0, 5.0]);
+    let scene_5 = compile_graph(&graph_5, &doc_5).expect("compile 5 series");
+    assert!(scene_5.direct_labels.is_empty());
+}
+
+#[test]
+fn direct_label_user_offset_shifts_anchor_while_preserving_default_anchor() {
+    let (doc, mut graph) = make_xy_line_doc(2, &[10.0, 30.0]);
+    let baseline = compile_graph(&graph, &doc).expect("baseline");
+    assert_eq!(baseline.direct_labels.len(), 2);
+    let orig_anchor = baseline.direct_labels[0].anchor_pt;
+
+    graph.spec.series[0].direct_label_offset_pt = Some((6.0, -8.5));
+    let shifted = compile_graph(&graph, &doc).expect("shifted");
+    assert_eq!(shifted.direct_labels.len(), 2);
+    assert!((shifted.direct_labels[0].default_anchor_pt.x - orig_anchor.x).abs() < 1e-9);
+    assert!((shifted.direct_labels[0].default_anchor_pt.y - orig_anchor.y).abs() < 1e-9);
+    assert!((shifted.direct_labels[0].anchor_pt.x - (orig_anchor.x + 6.0)).abs() < 1e-9);
+    assert!((shifted.direct_labels[0].anchor_pt.y - (orig_anchor.y - 8.5)).abs() < 1e-9);
+}
+
+#[test]
+fn direct_labels_place_on_unified_survival_graph() {
+    let mut doc = ProjectDocument::default();
+    let mut surv = SurvivalTable::new(2, 4).expect("survival table");
+    surv.cohorts[0].title = String::from("Ctrl");
+    surv.cohorts[1].title = String::from("Drug");
+    let times = [1.0, 3.0, 6.0, 10.0];
+    let c0 = [1.0, 1.0, 1.0, 0.0];
+    let c1 = [0.0, 0.0, 1.0, 0.0];
+    for r in 0..4 {
+        surv.times[r] = Cell::number(times[r]);
+        surv.cohorts[0].cells[r][0] = Cell::number(c0[r]);
+        surv.cohorts[1].cells[r][0] = Cell::number(c1[r]);
+    }
+    let data = DataSheet::new(SheetId::new("data-surv"), "Survival", TableArchetype::Survival(surv)).expect("ds");
+    let graph = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-surv"), &data).expect("graph");
+    doc.add_data_sheet(data).expect("add data");
+    doc.add_graph_sheet(graph.clone()).expect("add graph");
+
+    let scene = compile_graph(&graph, &doc).expect("compile survival");
+    assert_eq!(scene.direct_labels.len(), 2, "expected 2 direct labels on UnifiedV1 survival graph");
+    assert_eq!(scene.direct_labels[0].label, "Ctrl");
+    assert_eq!(scene.direct_labels[1].label, "Drug");
+}
+
+#[test]
+fn all_eight_advisory_warnings_trigger_and_can_be_dismissed_per_graph() {
+    // 1. Too many colour-coded categories (> 8 or > palette distinct count).
+    let (doc_colors, graph_colors) = make_xy_line_doc(9, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]);
+    let scene_colors = compile_graph(&graph_colors, &doc_colors).expect("compile colors");
+    let w_colors = scene_colors.warnings.iter().find(|w| w.code == ADVISORY_TOO_MANY_COLORS).expect("too many colors advisory");
+    assert_eq!(w_colors.severity, ChartWarningSeverity::Advisory);
+    assert!(w_colors.suggestion.is_some());
+
+    let mut dismissed_graph = graph_colors.clone();
+    dismissed_graph.spec.dismissed_advisories.push(ADVISORY_TOO_MANY_COLORS.to_owned());
+    let dismissed_scene = compile_graph(&dismissed_graph, &doc_colors).expect("compile dismissed");
+    assert!(!dismissed_scene.warnings.iter().any(|w| w.code == ADVISORY_TOO_MANY_COLORS));
+
+    // 2. Conjunctive encoding (>= 3 simultaneous non-positional encodings: colour + shape + size).
+    let (doc_conj, mut graph_conj) = make_xy_line_doc(2, &[5.0, 15.0]);
+    if let GraphicalDataObject::ScatterAndLine { marker: Some(m), .. } = &mut graph_conj.spec.series[1].gdo {
+        m.size_pt = 9.0;
+    }
+    let scene_conj = compile_graph(&graph_conj, &doc_conj).expect("compile conjunctive");
+    assert!(
+        scene_conj.warnings.iter().any(|w| w.code == ADVISORY_CONJUNCTIVE_ENCODING && w.severity == ChartWarningSeverity::Advisory),
+        "expected conjunctive encoding advisory: {:?}",
+        scene_conj.warnings
+    );
+
+    // 3. Heavy overplotting (40 tightly clustered opaque points).
+    let mut doc_over = ProjectDocument::default();
+    let mut xy_over = XyTable::new(SubcolumnMode::Single, 1, 40).expect("xy");
+    for r in 0..40 {
+        xy_over.x_cells[r][0] = Cell::number(5.0 + (r as f64) * 0.001);
+        xy_over.data_sets[0].cells[r][0] = Cell::number(10.0 + (r as f64) * 0.001);
+    }
+    let ds_over = DataSheet::new(SheetId::new("data-over"), "Over", TableArchetype::Xy(xy_over)).expect("ds");
+    let mut gr_over = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-over"), &ds_over).expect("gr");
+    doc_over.add_data_sheet(ds_over).expect("add");
+    doc_over.add_graph_sheet(gr_over.clone()).expect("add");
+    let sc_over = compile_graph(&gr_over, &doc_over).expect("compile over");
+    assert!(sc_over.warnings.iter().any(|w| w.code == ADVISORY_OVERPLOTTING && w.severity == ChartWarningSeverity::Advisory));
+    if let GraphicalDataObject::ScatterAndLine { marker: Some(m), .. } = &mut gr_over.spec.series[0].gdo {
+        m.fill_mode = MarkerFillMode::Open;
+    }
+    let sc_over_open = compile_graph(&gr_over, &doc_over).expect("compile over open");
+    assert!(!sc_over_open.warnings.iter().any(|w| w.code == ADVISORY_OVERPLOTTING));
+
+    // 4. Alphabetical category order (>= 4 categories).
+    let mut doc_alpha = ProjectDocument::default();
+    let mut col_alpha = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 4, 6).expect("col");
+    let names = ["Apple", "Banana", "Cherry", "Date"];
+    for (c, name) in names.iter().enumerate() {
+        col_alpha.data_sets[c].title = (*name).to_owned();
+        for r in 0..6 {
+            col_alpha.data_sets[c].cells[r][0] = Cell::number(10.0 + (r as f64));
+        }
+    }
+    let ds_alpha = DataSheet::new(SheetId::new("data-alpha"), "Alpha", TableArchetype::Column(col_alpha)).expect("ds");
+    let gr_alpha = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-alpha"), &ds_alpha).expect("gr");
+    doc_alpha.add_data_sheet(ds_alpha).expect("add");
+    doc_alpha.add_graph_sheet(gr_alpha.clone()).expect("add");
+    let sc_alpha = compile_graph(&gr_alpha, &doc_alpha).expect("compile alpha");
+    assert!(sc_alpha.warnings.iter().any(|w| w.code == ADVISORY_ALPHABETICAL_ORDER && w.severity == ChartWarningSeverity::Advisory));
+
+    // 5. Angle encoding (PartsOfWhole Donut vs StackedFractionBar).
+    let mut doc_pow = ProjectDocument::default();
+    let mut pow = PartsOfWholeTable::new(1, 3).expect("pow");
+    for (r, v) in [30.0, 50.0, 20.0].iter().enumerate() {
+        pow.slice_labels[r] = format!("Slice {}", r + 1);
+        pow.data_sets[0].cells[r][0] = Cell::number(*v);
+    }
+    let ds_pow = DataSheet::new(SheetId::new("data-pow"), "PoW", TableArchetype::PartsOfWhole(pow)).expect("ds");
+    let mut gr_pow = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-pow"), &ds_pow).expect("gr");
+    doc_pow.add_data_sheet(ds_pow).expect("add");
+    doc_pow.add_graph_sheet(gr_pow.clone()).expect("add");
+    let sc_pow = compile_graph(&gr_pow, &doc_pow).expect("compile pow");
+    assert!(sc_pow.warnings.iter().any(|w| w.code == ADVISORY_ANGLE_ENCODING && w.severity == ChartWarningSeverity::Advisory));
+    gr_pow.spec.series[0].gdo = GraphicalDataObject::PartsOfWhole { layout: PartsOfWholeLayout::StackedFractionBar, show_center_total: false };
+    let sc_pow_bar = compile_graph(&gr_pow, &doc_pow).expect("compile pow bar");
+    assert!(!sc_pow_bar.warnings.iter().any(|w| w.code == ADVISORY_ANGLE_ENCODING));
+
+    // 6. One-sided diverging colour map.
+    let mut doc_div = ProjectDocument::default();
+    let mut mv_tbl = MultipleVariablesTable::new(3, 4).expect("mv");
+    mv_tbl.variables[0].title = String::from("X");
+    mv_tbl.variables[0].role = VariableRole::Continuous;
+    mv_tbl.variables[0].cells = vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0), Cell::number(4.0)];
+    mv_tbl.variables[1].title = String::from("Y");
+    mv_tbl.variables[1].role = VariableRole::Continuous;
+    mv_tbl.variables[1].cells = vec![Cell::number(2.0), Cell::number(3.0), Cell::number(4.0), Cell::number(5.0)];
+    mv_tbl.variables[2].title = String::from("Z");
+    mv_tbl.variables[2].role = VariableRole::Continuous;
+    mv_tbl.variables[2].cells = vec![Cell::number(1.0), Cell::number(2.0), Cell::number(4.0), Cell::number(8.0)];
+    let ds_div = DataSheet::new(SheetId::new("data-div"), "MV", TableArchetype::MultipleVariables(mv_tbl)).expect("ds");
+    let mut gr_div = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-div"), &ds_div).expect("gr");
+    gr_div.spec.multivariate = Some(MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::BubbleScatter,
+        x_column: 0,
+        y_column: 1,
+        color: ColorChannelMapping::Continuous {
+            column: 2,
+            ramp: ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false },
+            domain_clamp: None,
+        },
+        size: SizeChannelMapping::Constant { radius_pt: 4.0 },
+        label_column: None,
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    });
+    doc_div.add_data_sheet(ds_div).expect("add");
+    doc_div.add_graph_sheet(gr_div.clone()).expect("add");
+    let sc_div = compile_graph(&gr_div, &doc_div).expect("compile div");
+    assert!(sc_div.warnings.iter().any(|w| w.code == ADVISORY_ONE_SIDED_DIVERGING && w.severity == ChartWarningSeverity::Advisory));
+
+    // 7. Box plot with n < 5 (Krzywinski & Altman, 2014).
+    let mut doc_box = ProjectDocument::default();
+    let mut col_box = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).expect("col box");
+    for c in 0..2 {
+        col_box.data_sets[c].title = format!("G{}", c + 1);
+        for r in 0..3 {
+            col_box.data_sets[c].cells[r][0] = Cell::number(5.0 + (r as f64) + (c as f64));
+        }
+    }
+    let ds_box = DataSheet::new(SheetId::new("data-box"), "Box", TableArchetype::Column(col_box)).expect("ds");
+    let mut gr_box = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-box"), &ds_box).expect("gr");
+    for s in &mut gr_box.spec.series {
+        s.gdo = GraphicalDataObject::BoxAndWhisker {
+            whiskers: WhiskerMethod::Tukey1_5Iqr,
+            fill_color: PaletteId::OkabeIto.color_at(0),
+            stroke_color: Rgba8::BLACK,
+            show_outliers: true,
+            show_all_points: false,
+        };
+    }
+    doc_box.add_data_sheet(ds_box).expect("add");
+    doc_box.add_graph_sheet(gr_box.clone()).expect("add");
+    let sc_box = compile_graph(&gr_box, &doc_box).expect("compile box");
+    assert!(sc_box.warnings.iter().any(|w| w.code == ADVISORY_SMALL_N_BOXPLOT && w.severity == ChartWarningSeverity::Advisory));
+
+    // 8. Bar chart on log / broken value axis.
+    let mut doc_bar = ProjectDocument::default();
+    let mut col_bar = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5).expect("col bar");
+    for c in 0..2 {
+        col_bar.data_sets[c].title = format!("B{}", c + 1);
+        for r in 0..5 {
+            col_bar.data_sets[c].cells[r][0] = Cell::number(10.0 + (r as f64) * 5.0);
+        }
+    }
+    let ds_bar = DataSheet::new(SheetId::new("data-bar"), "Bar", TableArchetype::Column(col_bar)).expect("ds");
+    let mut gr_bar = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-bar"), &ds_bar).expect("gr");
+    gr_bar.spec.y_axis = AxisSpec::linear("Response");
+    gr_bar.spec.y_axis.segments[0].scale = AxisScale::Log10;
+    doc_bar.add_data_sheet(ds_bar).expect("add");
+    doc_bar.add_graph_sheet(gr_bar.clone()).expect("add");
+    let sc_bar_log = compile_graph(&gr_bar, &doc_bar).expect("compile bar log");
+    assert!(sc_bar_log.warnings.iter().any(|w| w.code == ADVISORY_BAR_NONLINEAR_OR_BROKEN_AXIS && w.severity == ChartWarningSeverity::Advisory));
+
+    gr_bar.spec.y_axis = AxisSpec::linear("Response");
+    gr_bar.spec.y_axis.segments = vec![
+        AxisSegment { min: Some(0.0), max: Some(15.0), scale: AxisScale::Linear, ..AxisSegment::default() },
+        AxisSegment { min: Some(20.0), max: Some(40.0), scale: AxisScale::Linear, ..AxisSegment::default() },
+    ];
+    let sc_bar_broken = compile_graph(&gr_bar, &doc_bar).expect("compile bar broken");
+    assert!(sc_bar_broken.warnings.iter().any(|w| w.code == ADVISORY_BAR_NONLINEAR_OR_BROKEN_AXIS));
+}

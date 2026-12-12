@@ -24,6 +24,7 @@ use super::{ClipRectPx, RasterImage, RenderError, RenderOptions, apply_canvas_pr
 const MITER_LIMIT: f64 = 4.0;
 const MAX_DASH_SEGMENTS: usize = 65_536;
 const MAX_GLYPH_COORD_PX: f64 = 1.0e6;
+const MAX_CURVE_COORD_PX: f64 = 1.0e6;
 
 #[derive(Debug, Clone, Copy)]
 struct PointPx {
@@ -157,6 +158,8 @@ fn render_scene_with_affine(
 
     let canvas_clip = ClipRectPx::from_canvas(width_px, height_px);
     let mut clip_stack = vec![canvas_clip];
+    let mut active_vello_clip: Option<ClipRectPx> = None;
+    let mut scratch_bez = BezPath::new();
 
     let start_idx = usize::from(skip_first_bg);
     for prim in scene.primitives.iter().skip(start_idx) {
@@ -165,18 +168,21 @@ fn render_scene_with_affine(
             ScenePrimitive::Path { path, fill, stroke, clip } => {
                 let effective_clip = resolve_effective_clip(active_clip, *clip, view);
                 if !effective_clip.is_empty() && !path.is_empty() {
-                    draw_path(&mut ctx, path, *fill, *stroke, view, stroke_scale, effective_clip, canvas_clip);
+                    sync_vello_clip(&mut ctx, &mut active_vello_clip, effective_clip, canvas_clip);
+                    draw_path(&mut ctx, path, *fill, *stroke, view, stroke_scale, effective_clip, &mut scratch_bez);
                 }
             }
             ScenePrimitive::Text(text) => {
                 if !active_clip.is_empty() {
-                    draw_text(&mut ctx, text, view, active_clip, canvas_clip, typography, fallbacks.as_deref_mut());
+                    sync_vello_clip(&mut ctx, &mut active_vello_clip, active_clip, canvas_clip);
+                    draw_text(&mut ctx, text, view, typography, fallbacks.as_deref_mut());
                 }
             }
             ScenePrimitive::RasterImage(raster) => {
                 let effective_clip = resolve_effective_clip(active_clip, raster.clip, view);
                 if !effective_clip.is_empty() {
-                    draw_raster_image(&mut ctx, raster, view, effective_clip, canvas_clip);
+                    sync_vello_clip(&mut ctx, &mut active_vello_clip, effective_clip, canvas_clip);
+                    draw_raster_image(&mut ctx, raster, view);
                 }
             }
             ScenePrimitive::PushClip { rect } => {
@@ -192,6 +198,10 @@ fn render_scene_with_affine(
                 }
             }
         }
+    }
+
+    if active_vello_clip.is_some() {
+        ctx.pop_clip_path();
     }
 
     ctx.flush();
@@ -281,30 +291,55 @@ fn needs_clip_rect(clip: ClipRectPx, canvas_clip: ClipRectPx) -> bool {
     clip.min_x > canvas_clip.min_x || clip.min_y > canvas_clip.min_y || clip.max_x < canvas_clip.max_x || clip.max_y < canvas_clip.max_y
 }
 
-fn push_clip_rect(ctx: &mut RenderContext, clip: ClipRectPx, canvas_clip: ClipRectPx) -> bool {
-    if !needs_clip_rect(clip, canvas_clip) {
-        return false;
-    }
-    let mut rect_path = BezPath::new();
-    rect_path.move_to(Point::new(clip.min_x, clip.min_y));
-    rect_path.line_to(Point::new(clip.max_x, clip.min_y));
-    rect_path.line_to(Point::new(clip.max_x, clip.max_y));
-    rect_path.line_to(Point::new(clip.min_x, clip.max_y));
-    rect_path.close_path();
-    ctx.set_transform(Affine::IDENTITY);
-    ctx.set_fill_rule(Fill::NonZero);
-    ctx.push_clip_path(&rect_path);
-    true
+fn clip_rect_eq(a: ClipRectPx, b: ClipRectPx) -> bool {
+    a.min_x.to_bits() == b.min_x.to_bits()
+        && a.min_y.to_bits() == b.min_y.to_bits()
+        && a.max_x.to_bits() == b.max_x.to_bits()
+        && a.max_y.to_bits() == b.max_y.to_bits()
 }
 
-fn path_to_bezpath_px(path: &Path2D, view: Affine) -> BezPath {
-    let mut bez = BezPath::with_capacity(path.commands.len());
+fn sync_vello_clip(ctx: &mut RenderContext, active: &mut Option<ClipRectPx>, target: ClipRectPx, canvas_clip: ClipRectPx) {
+    let desired = needs_clip_rect(target, canvas_clip).then_some(target);
+    if match (*active, desired) {
+        (None, None) => true,
+        (Some(a), Some(b)) => clip_rect_eq(a, b),
+        _ => false,
+    } {
+        return;
+    }
+    if active.is_some() {
+        ctx.pop_clip_path();
+        *active = None;
+    }
+    if let Some(clip) = desired {
+        let mut rect_path = BezPath::new();
+        rect_path.move_to(Point::new(clip.min_x, clip.min_y));
+        rect_path.line_to(Point::new(clip.max_x, clip.min_y));
+        rect_path.line_to(Point::new(clip.max_x, clip.max_y));
+        rect_path.line_to(Point::new(clip.min_x, clip.max_y));
+        rect_path.close_path();
+        ctx.set_transform(Affine::IDENTITY);
+        ctx.set_fill_rule(Fill::NonZero);
+        ctx.push_clip_path(&rect_path);
+        *active = Some(clip);
+    }
+}
+
+#[inline]
+fn point_within_curve_bound(pt: Point) -> bool {
+    pt.x.abs() <= MAX_CURVE_COORD_PX && pt.y.abs() <= MAX_CURVE_COORD_PX
+}
+
+fn fill_bezpath_px_into(path: &Path2D, view: Affine, bez: &mut BezPath) {
+    bez.truncate(0);
     let mut has_current = false;
+    let mut current_pt = Point::ZERO;
     for cmd in &path.commands {
         match *cmd {
             PathCmd::MoveTo(p) => {
                 if let Some(pt) = map_pt_affine(view, p.x, p.y) {
                     bez.move_to(pt);
+                    current_pt = pt;
                     has_current = true;
                 }
             }
@@ -316,15 +351,22 @@ fn path_to_bezpath_px(path: &Path2D, view: Affine) -> BezPath {
                         bez.move_to(pt);
                         has_current = true;
                     }
+                    current_pt = pt;
                 }
             }
             PathCmd::QuadTo { control, to } => {
                 if let (Some(c), Some(t)) = (map_pt_affine(view, control.x, control.y), map_pt_affine(view, to.x, to.y)) {
                     if !has_current {
                         bez.move_to(c);
+                        current_pt = c;
                         has_current = true;
                     }
-                    bez.quad_to(c, t);
+                    if point_within_curve_bound(current_pt) && point_within_curve_bound(c) && point_within_curve_bound(t) {
+                        bez.quad_to(c, t);
+                    } else if point_within_curve_bound(t) {
+                        bez.line_to(t);
+                    }
+                    current_pt = t;
                 }
             }
             PathCmd::CubicTo { c1, c2, to } => {
@@ -333,9 +375,19 @@ fn path_to_bezpath_px(path: &Path2D, view: Affine) -> BezPath {
                 {
                     if !has_current {
                         bez.move_to(p1);
+                        current_pt = p1;
                         has_current = true;
                     }
-                    bez.curve_to(p1, p2, t);
+                    if point_within_curve_bound(current_pt)
+                        && point_within_curve_bound(p1)
+                        && point_within_curve_bound(p2)
+                        && point_within_curve_bound(t)
+                    {
+                        bez.curve_to(p1, p2, t);
+                    } else if point_within_curve_bound(t) {
+                        bez.line_to(t);
+                    }
+                    current_pt = t;
                 }
             }
             PathCmd::Close => {
@@ -346,7 +398,150 @@ fn path_to_bezpath_px(path: &Path2D, view: Affine) -> BezPath {
             }
         }
     }
-    bez
+}
+
+#[inline]
+fn snap_ortho_stroke_width_px(raw_width_px: f64) -> f64 {
+    raw_width_px.round().max(1.0)
+}
+
+#[inline]
+fn snap_ortho_center_px(c: f64, w_px: f64) -> f64 {
+    if !c.is_finite() {
+        return c;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let w_int = w_px.round().max(1.0) as u32;
+    if w_int % 2 == 1 { c.floor() + 0.5 } else { c.round() }
+}
+
+fn snap_orthogonal_points(pts: &mut [Point], closed: bool, snapped_w: f64, cap: LineCap) {
+    let n = pts.len();
+    if n < 2 {
+        return;
+    }
+    let seg_count = if closed { n } else { n - 1 };
+    let mut touches_h = vec![false; n];
+    let mut touches_v = vec![false; n];
+    for i in 0..seg_count {
+        let j = (i + 1) % n;
+        let (Some(&a), Some(&b)) = (pts.get(i), pts.get(j)) else { continue };
+        let dx = (b.x - a.x).abs();
+        let dy = (b.y - a.y).abs();
+        if dx <= 1e-9 && dy > 1e-9 {
+            if let Some(f) = touches_v.get_mut(i) {
+                *f = true;
+            }
+            if let Some(f) = touches_v.get_mut(j) {
+                *f = true;
+            }
+        } else if dy <= 1e-9 && dx > 1e-9 {
+            if let Some(f) = touches_h.get_mut(i) {
+                *f = true;
+            }
+            if let Some(f) = touches_h.get_mut(j) {
+                *f = true;
+            }
+        }
+    }
+    for i in 0..n {
+        let h = touches_h.get(i).copied().unwrap_or(false);
+        let v = touches_v.get(i).copied().unwrap_or(false);
+        let Some(p) = pts.get_mut(i) else { continue };
+        if v {
+            p.x = snap_ortho_center_px(p.x, snapped_w);
+        } else if h {
+            p.x = match cap {
+                LineCap::Butt => p.x.round(),
+                LineCap::Square => snap_ortho_center_px(p.x, snapped_w),
+                LineCap::Round => p.x,
+            };
+        }
+        if h {
+            p.y = snap_ortho_center_px(p.y, snapped_w);
+        } else if v {
+            p.y = match cap {
+                LineCap::Butt => p.y.round(),
+                LineCap::Square => snap_ortho_center_px(p.y, snapped_w),
+                LineCap::Round => p.y,
+            };
+        }
+    }
+}
+
+/// If `path` consists solely of horizontal and vertical straight segments in pixel space,
+/// populate `out` with a pixel-snapped `BezPath` using `snapped_w` and `cap` (`F2.10`).
+fn try_snap_orthogonal_bezpath_into(path: &Path2D, view: Affine, snapped_w: f64, cap: LineCap, out: &mut BezPath) -> bool {
+    if path_has_curves(path) {
+        return false;
+    }
+    let mut subpaths: Vec<(Vec<Point>, bool)> = Vec::new();
+    let mut cur: Vec<Point> = Vec::new();
+    for cmd in &path.commands {
+        match *cmd {
+            PathCmd::MoveTo(p) => {
+                if !cur.is_empty() {
+                    subpaths.push((std::mem::take(&mut cur), false));
+                }
+                let Some(pt) = map_pt_affine(view, p.x, p.y) else { return false };
+                cur.push(pt);
+            }
+            PathCmd::LineTo(p) => {
+                let Some(pt) = map_pt_affine(view, p.x, p.y) else { return false };
+                cur.push(pt);
+            }
+            PathCmd::Close => {
+                if !cur.is_empty() {
+                    subpaths.push((std::mem::take(&mut cur), true));
+                }
+            }
+            PathCmd::QuadTo { .. } | PathCmd::CubicTo { .. } => return false,
+        }
+    }
+    if !cur.is_empty() {
+        subpaths.push((cur, false));
+    }
+    if subpaths.is_empty() {
+        return false;
+    }
+
+    let mut saw_any_segment = false;
+    for (pts, closed) in &subpaths {
+        if pts.len() < 2 {
+            continue;
+        }
+        let seg_count = if *closed { pts.len() } else { pts.len() - 1 };
+        for i in 0..seg_count {
+            let (Some(&a), Some(&b)) = (pts.get(i), pts.get((i + 1) % pts.len())) else { continue };
+            let dx = (b.x - a.x).abs();
+            let dy = (b.y - a.y).abs();
+            if dx <= 1e-9 && dy <= 1e-9 {
+                continue;
+            }
+            if dx > 1e-9 && dy > 1e-9 {
+                return false;
+            }
+            saw_any_segment = true;
+        }
+    }
+    if !saw_any_segment {
+        return false;
+    }
+
+    out.truncate(0);
+    for (mut pts, closed) in subpaths {
+        snap_orthogonal_points(&mut pts, closed, snapped_w, cap);
+        if let Some((first, rest)) = pts.split_first() {
+            out.move_to(*first);
+            for &p in rest {
+                out.line_to(p);
+            }
+            if closed {
+                out.close_path();
+            }
+        }
+    }
+    true
 }
 
 fn path_has_curves(path: &Path2D) -> bool {
@@ -369,6 +564,59 @@ fn map_join(join: LineJoin) -> Join {
     }
 }
 
+/// Detect a 4-cubic axis-aligned circle emitted by `ellipse_path` / `rotated_ellipse_path`
+/// and return `(center_px, radius_px)` when `view` maps it to a circle (`rx ≈ ry > 0`).
+fn try_extract_circle_px(path: &Path2D, view: Affine) -> Option<(Point, f64)> {
+    if path.commands.len() != 6 {
+        return None;
+    }
+    let [
+        PathCmd::MoveTo(p0),
+        PathCmd::CubicTo { to: p1, .. },
+        PathCmd::CubicTo { to: p2, .. },
+        PathCmd::CubicTo { to: p3, .. },
+        PathCmd::CubicTo { to: p4, .. },
+        PathCmd::Close,
+    ] = path.commands.as_slice()
+    else {
+        return None;
+    };
+    if (p0.x - p4.x).abs() > 1e-6 || (p0.y - p4.y).abs() > 1e-6 {
+        return None;
+    }
+    let q0 = map_pt_affine(view, p0.x, p0.y)?;
+    let q1 = map_pt_affine(view, p1.x, p1.y)?;
+    let q2 = map_pt_affine(view, p2.x, p2.y)?;
+    let q3 = map_pt_affine(view, p3.x, p3.y)?;
+    let cx = 0.5 * (q0.x + q2.x);
+    let cy = 0.5 * (q1.y + q3.y);
+    let rx = 0.5 * (q0.x - q2.x).abs();
+    let ry = 0.5 * (q1.y - q3.y).abs();
+    if rx <= 1e-3 || (rx - ry).abs() > 1e-2 * rx.max(1.0) {
+        return None;
+    }
+    // Verify the four cardinal vertices sit on the circle (rules out rotated or skewed paths).
+    let tol = 1e-2 * rx.max(1.0);
+    if (q0.y - cy).abs() > tol || (q2.y - cy).abs() > tol || (q1.x - cx).abs() > tol || (q3.x - cx).abs() > tol {
+        return None;
+    }
+    Some((Point::new(cx, cy), 0.5 * (rx + ry)))
+}
+
+fn fill_circle_into(center: Point, r: f64, out: &mut BezPath) {
+    const KAPPA: f64 = 0.552_284_749_830_793_6;
+    out.truncate(0);
+    let k = r * KAPPA;
+    let cx = center.x;
+    let cy = center.y;
+    out.move_to(Point::new(cx + r, cy));
+    out.curve_to(Point::new(cx + r, cy + k), Point::new(cx + k, cy + r), Point::new(cx, cy + r));
+    out.curve_to(Point::new(cx - k, cy + r), Point::new(cx - r, cy + k), Point::new(cx - r, cy));
+    out.curve_to(Point::new(cx - r, cy - k), Point::new(cx - k, cy - r), Point::new(cx, cy - r));
+    out.curve_to(Point::new(cx + k, cy - r), Point::new(cx + r, cy - k), Point::new(cx + r, cy));
+    out.close_path();
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_path(
     ctx: &mut RenderContext,
@@ -378,7 +626,7 @@ fn draw_path(
     view: Affine,
     stroke_scale: f64,
     clip: ClipRectPx,
-    canvas_clip: ClipRectPx,
+    scratch_bez: &mut BezPath,
 ) {
     let needs_fill = fill.is_some_and(|f| f.color.a > 0);
     let needs_stroke = stroke.is_some_and(|s| s.color.a > 0 && s.width_pt.is_finite() && s.width_pt > 0.0);
@@ -386,25 +634,60 @@ fn draw_path(
         return;
     }
 
-    let pushed_clip = push_clip_rect(ctx, clip, canvas_clip);
     ctx.set_transform(Affine::IDENTITY);
 
-    let bez = if needs_fill || stroke.is_some_and(|s| s.dash.dash_multipliers().is_empty() || path_has_curves(path)) {
-        Some(path_to_bezpath_px(path, view))
+    // Fast exact path for opaque filled+stroked circles: replace expensive cubic stroke expansion
+    // with two concentric filled circles (outer = r + w/2 in stroke color, inner = r - w/2 in fill color).
+    if let (Some(fp), Some(sp)) = (fill, stroke)
+        && fp.color.a == u8::MAX
+        && sp.color.a == u8::MAX
+        && sp.width_pt.is_finite()
+        && sp.width_pt > 0.0
+        && sp.dash.dash_multipliers().is_empty()
+        && let Some((center, r_px)) = try_extract_circle_px(path, view)
+    {
+        let width_px = (sp.width_pt * stroke_scale).max(0.5);
+        let half_w = 0.5 * width_px;
+        ctx.set_fill_rule(Fill::NonZero);
+        fill_circle_into(center, r_px + half_w, scratch_bez);
+        ctx.set_paint(rgba8_to_vello_color(sp.color));
+        ctx.fill_path(scratch_bez);
+        let inner_r = r_px - half_w;
+        if inner_r > 0.05 {
+            fill_circle_into(center, inner_r, scratch_bez);
+            ctx.set_paint(rgba8_to_vello_color(fp.color));
+            ctx.fill_path(scratch_bez);
+        }
+        return;
+    }
+
+    let snapped_w_opt = stroke.and_then(|sp| {
+        if sp.color.a == 0 || !sp.width_pt.is_finite() || sp.width_pt <= 0.0 || !sp.dash.dash_multipliers().is_empty() {
+            return None;
+        }
+        let snapped_w = snap_ortho_stroke_width_px((sp.width_pt * stroke_scale).max(0.5));
+        try_snap_orthogonal_bezpath_into(path, view, snapped_w, sp.cap, scratch_bez).then_some(snapped_w)
+    });
+
+    let has_bez = if snapped_w_opt.is_some() {
+        true
+    } else if needs_fill || stroke.is_some_and(|s| s.dash.dash_multipliers().is_empty() || path_has_curves(path)) {
+        fill_bezpath_px_into(path, view, scratch_bez);
+        true
     } else {
-        None
+        false
     };
 
     if let Some(fill_paint) = fill
         && fill_paint.color.a > 0
-        && let Some(ref b) = bez
+        && has_bez
     {
         ctx.set_fill_rule(match fill_paint.fill_rule {
             FillRule::NonZero => Fill::NonZero,
             FillRule::EvenOdd => Fill::EvenOdd,
         });
         ctx.set_paint(rgba8_to_vello_color(fill_paint.color));
-        ctx.fill_path(b);
+        ctx.fill_path(scratch_bez);
     }
 
     if let Some(sp) = stroke
@@ -412,15 +695,15 @@ fn draw_path(
         && sp.width_pt.is_finite()
         && sp.width_pt > 0.0
     {
-        let width_px = (sp.width_pt * stroke_scale).max(0.5);
+        let width_px = snapped_w_opt.unwrap_or_else(|| (sp.width_pt * stroke_scale).max(0.5));
         let mults = sp.dash.dash_multipliers();
         let base_stroke = Stroke::new(width_px).with_caps(map_cap(sp.cap)).with_join(map_join(sp.join)).with_miter_limit(MITER_LIMIT);
         ctx.set_paint(rgba8_to_vello_color(sp.color));
 
         if mults.is_empty() {
-            if let Some(ref b) = bez {
+            if has_bez {
                 ctx.set_stroke(base_stroke);
-                ctx.stroke_path(b);
+                ctx.stroke_path(scratch_bez);
             }
         } else if !path_has_curves(path) {
             // Clip straight dashed polylines analytically against the expanded clip rectangle so
@@ -433,15 +716,11 @@ fn draw_path(
                 ctx.set_stroke(base_stroke);
                 ctx.stroke_path(&dashed_bez);
             }
-        } else if let Some(ref b) = bez {
+        } else if has_bez {
             let pattern: Vec<f64> = mults.iter().map(|&m| (m * width_px).max(0.25)).collect();
             ctx.set_stroke(base_stroke.with_dashes(0.0, pattern));
-            ctx.stroke_path(b);
+            ctx.stroke_path(scratch_bez);
         }
-    }
-
-    if pushed_clip {
-        ctx.pop_clip_path();
     }
 }
 
@@ -449,8 +728,6 @@ fn draw_text(
     ctx: &mut RenderContext,
     text: &PositionedText,
     view: Affine,
-    clip: ClipRectPx,
-    canvas_clip: ClipRectPx,
     typography: &ExportTypography,
     mut fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
 ) {
@@ -466,7 +743,6 @@ fn draw_text(
     let angle_deg = if text.rotation_deg.is_finite() { text.rotation_deg } else { 0.0 };
     let (sin_a, cos_a) = angle_deg.to_radians().sin_cos();
 
-    let pushed_clip = push_clip_rect(ctx, clip, canvas_clip);
     ctx.set_transform(Affine::IDENTITY);
     ctx.set_fill_rule(Fill::NonZero);
 
@@ -499,10 +775,6 @@ fn draw_text(
                 ctx.fill_path(&glyph_path);
             }
         }
-    }
-
-    if pushed_clip {
-        ctx.pop_clip_path();
     }
 }
 
@@ -564,7 +836,7 @@ fn build_glyph_bezpath(cmds: &[GlyphOutlineCmd], tx_pt: f64, ty_pt: f64, view: A
     true
 }
 
-fn draw_raster_image(ctx: &mut RenderContext, prim: &SceneRasterImage, view: Affine, clip: ClipRectPx, canvas_clip: ClipRectPx) {
+fn draw_raster_image(ctx: &mut RenderContext, prim: &SceneRasterImage, view: Affine) {
     let (src_w, src_h) = prim.pixel_size;
     let Some(expected_len) = (src_w as usize).checked_mul(src_h as usize).and_then(|p| p.checked_mul(4)) else {
         return;
@@ -607,7 +879,6 @@ fn draw_raster_image(ctx: &mut RenderContext, prim: &SceneRasterImage, view: Aff
     let doc_from_src_px =
         Affine::translate((bounds.x, bounds.y)) * Affine::scale_non_uniform(bounds.width / f64::from(src_w), bounds.height / f64::from(src_h));
 
-    let pushed_clip = push_clip_rect(ctx, clip, canvas_clip);
     ctx.set_transform(world_from_doc);
     ctx.set_paint_transform(doc_from_src_px);
     ctx.set_fill_rule(Fill::NonZero);
@@ -618,9 +889,6 @@ fn draw_raster_image(ctx: &mut RenderContext, prim: &SceneRasterImage, view: Aff
     ctx.fill_rect(&Rect::new(vis.x, vis.y, vis.right(), vis.bottom()));
     ctx.reset_paint_transform();
     ctx.reset_transform();
-    if pushed_clip {
-        ctx.pop_clip_path();
-    }
 }
 
 #[inline]

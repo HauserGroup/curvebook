@@ -614,6 +614,7 @@ pub fn build_add_arrow_callout_intent(sheet_id: &SheetId, start_pt: PointPt, end
         arrowhead,
         dash: LineDashStyle::Solid,
         color: Rgba8::BLACK,
+        width_pt: None,
     };
     build_add_annotation_intent(sheet_id, &annotation)
 }
@@ -1702,6 +1703,7 @@ mod tests {
             primitives: Vec::new(),
             warnings: Vec::new(),
             plotted_points: Vec::new(),
+            direct_labels: Vec::new(),
         }
     }
 

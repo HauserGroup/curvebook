@@ -222,6 +222,7 @@ fn build_rich_valid_project() -> Result<ProjectDocument, FormatError> {
         offset: SeriesOffsetSpec::default(),
         bar_width_override_pt: None,
         show_raw_data: true,
+        direct_label_offset_pt: None,
     });
     gs.spec.comparisons.push(bracket_spec("res-1"));
     gs.spec.annotations.push(GraphAnnotation::LineOrArrow {
@@ -230,6 +231,7 @@ fn build_rich_valid_project() -> Result<ProjectDocument, FormatError> {
         arrowhead: true,
         dash: LineDashStyle::Solid,
         color: Rgba8::BLACK,
+        width_pt: None,
     });
     gs.spec.point_overrides.push(PointStyleOverride {
         series_index: 0,

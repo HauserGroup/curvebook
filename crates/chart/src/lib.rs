@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::indexing_slicing)]
 
+pub mod advisory;
 pub mod column_grouped;
 pub mod equation_box;
 pub mod figure_style;
@@ -29,9 +30,11 @@ pub use fit_summary::{
     PlacementCandidateScore, PlacementEvaluation, PlacementStrategy, evaluate_fit_summary_placement, extract_fit_summary_entries,
     measure_fit_summary_card, render_fit_summary_card,
 };
+pub use markers::{MarkerSizingMode, build_marker_path, build_marker_path_with_mode, emit_marker, emit_marker_with_mode, marker_effective_radius};
 pub use scene::{
-    ChartError, ChartScene, ChartWarning, FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PlottedPointMeta, PointPt, PositionedText,
-    PreflightIssue, RectPt, ScenePrimitive, SceneRasterImage, SourceCellId, StrokePaint, TextAnchor, preflight_check_scene,
+    ChartError, ChartScene, ChartWarning, ChartWarningSeverity, DirectLabelMeta, FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd,
+    PlottedPointMeta, PointPt, PositionedText, PreflightIssue, RectPt, ScenePrimitive, SceneRasterImage, SourceCellId, StrokePaint, TextAnchor,
+    preflight_check_scene, preflight_check_scene_for_raster,
 };
 
 use serde::{Deserialize, Serialize};
@@ -403,6 +406,8 @@ pub fn compile_graph_with_typography(
             ));
         }
     }
+
+    advisory::append_advisory_warnings(graph, doc, &mut scene);
 
     if !graph.spec.title.trim().is_empty() {
         let style = resolve_figure_style(doc, &graph.spec);

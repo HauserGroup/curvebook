@@ -917,9 +917,12 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
         | "graph.setKind"
         | "graph.setSpec"
         | "graph.setSeries"
-        | "graph.updateFigureStyle" => {
+        | "graph.updateFigureStyle"
+        | "graph.restoreAdvisories" => {
             json!({ "sheet_id": graph_str })
         }
+        "graph.dismissAdvisory" => json!({ "sheet_id": graph_str, "code": "advisory_overplotting" }),
+        "graph.setDirectLabelOffset" => json!({ "sheet_id": graph_str, "series_index": 0, "offset_pt": [0.0, 0.0] }),
         "graph.addAnnotation" => json!({ "sheet_id": graph_str, "text": "Annotation", "x_pt": 72.0, "y_pt": 72.0 }),
         "graph.applyStyleFrom" => json!({
             "target_sheet_id": graph_str,
@@ -1544,9 +1547,17 @@ fn resolve_analysis_export_graph_layout_info_route(doc: &ProjectDocument, base_c
             }
         }
         "graph.applyStyleFrom" => HostCommandRoute::dialog(HostDialogOpener::ApplyStyleFrom, resolve_graph_sheet_id(doc), None),
-        "graph.updateFigureStyle" => {
-            let id = resolve_graph_sheet_id(doc).ok_or_else(|| String::from("no graph sheet available for `graph.updateFigureStyle`"))?;
-            HostCommandRoute::engine("graph.updateFigureStyle", json!({ "sheet_id": id.as_str() }))
+        "graph.updateFigureStyle" | "graph.restoreAdvisories" => {
+            let id = resolve_graph_sheet_id(doc).ok_or_else(|| format!("no graph sheet available for `{base_cmd}`"))?;
+            HostCommandRoute::engine(base_cmd, json!({ "sheet_id": id.as_str() }))
+        }
+        "graph.dismissAdvisory" => {
+            let id = resolve_graph_sheet_id(doc).ok_or_else(|| String::from("no graph sheet available for `graph.dismissAdvisory`"))?;
+            HostCommandRoute::engine("graph.dismissAdvisory", json!({ "sheet_id": id.as_str(), "code": "advisory_overplotting" }))
+        }
+        "graph.setDirectLabelOffset" => {
+            let id = resolve_graph_sheet_id(doc).ok_or_else(|| String::from("no graph sheet available for `graph.setDirectLabelOffset`"))?;
+            HostCommandRoute::engine("graph.setDirectLabelOffset", json!({ "sheet_id": id.as_str(), "series_index": 0, "offset_pt": [0.0, 0.0] }))
         }
         "edit.pasteResultTable" => {
             let src = resolve_result_sheet_id(doc).ok_or_else(|| String::from("no result sheet available for `edit.pasteResultTable`"))?;
