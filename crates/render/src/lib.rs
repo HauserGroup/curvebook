@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::indexing_slicing)]
 
+pub mod cache;
 pub mod emf;
 pub mod jpg;
 pub mod png;
@@ -12,6 +13,8 @@ pub mod rasterizer;
 pub mod tiff;
 
 use serde::{Deserialize, Serialize};
+
+pub use cache::{DEFAULT_FRAME_CACHE_BUDGET_BYTES, FrameCache, FrameCacheKey};
 
 pub use emf::{
     MAX_EMF_OUTPUT_BYTES, MAX_EMF_PRIMITIVES, encode_emf, encode_emf_with_raster, encode_emf_with_raster_and_typography, encode_emf_with_typography,

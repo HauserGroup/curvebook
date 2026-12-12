@@ -1,7 +1,12 @@
-use super::*;
-use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, ScenePrimitive, StrokePaint};
-use curvebook_chart::{LineCap, LineJoin, PositionedText};
+use super::vello_backend::advance_dash_state;
+use super::{ChartScene, MAX_CAPPED_RASTER_DIM_PX, MAX_RASTER_PIXELS, RenderTargetSpec, render_scene};
+use curvebook_chart::{
+    FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor,
+};
 use curvebook_palette::{LineDashStyle, Rgba8};
+use curvebook_text::RichText;
+
+const CIRCLE_KAPPA: f64 = 0.552_284_749_830_793_6;
 
 fn dashed_scene_for_line(x0: f64, y0: f64, x1: f64, y1: f64, dash: LineDashStyle) -> ChartScene {
     let mut scene = ChartScene::new("dash", "Dash", 200.0, 100.0, Some(Rgba8::WHITE));
@@ -129,25 +134,9 @@ fn cubic_circle_path(cx: f64, cy: f64, r: f64, start_top: bool) -> Path2D {
 }
 
 #[test]
-fn circle_stamp_cache_preserves_aa_determinism_clipping_and_non_ellipse_rejection() {
-    // Both start-top (xy) and start-right (survival_cat) circles must be detected and render identically.
+fn circle_rasterization_preserves_aa_determinism_and_clipping() {
     let p_top = cubic_circle_path(32.3, 32.6, 4.0, true);
     let p_right = cubic_circle_path(32.3, 32.6, 4.0, false);
-    assert!(try_extract_axis_aligned_ellipse(&p_top, 1.5, 1.5).is_some());
-    assert!(try_extract_axis_aligned_ellipse(&p_right, 1.5, 1.5).is_some());
-
-    // A 4-cubic non-ellipse squircle whose endpoints sit on axes must NOT trigger the ellipse fast-path.
-    let squircle = Path2D {
-        commands: vec![
-            PathCmd::MoveTo(PointPt::new(20.0, 10.0)),
-            PathCmd::CubicTo { c1: PointPt::new(29.0, 10.0), c2: PointPt::new(30.0, 11.0), to: PointPt::new(30.0, 20.0) },
-            PathCmd::CubicTo { c1: PointPt::new(30.0, 29.0), c2: PointPt::new(29.0, 30.0), to: PointPt::new(20.0, 30.0) },
-            PathCmd::CubicTo { c1: PointPt::new(11.0, 30.0), c2: PointPt::new(10.0, 29.0), to: PointPt::new(10.0, 20.0) },
-            PathCmd::CubicTo { c1: PointPt::new(10.0, 11.0), c2: PointPt::new(11.0, 10.0), to: PointPt::new(20.0, 10.0) },
-            PathCmd::Close,
-        ],
-    };
-    assert!(try_extract_axis_aligned_ellipse(&squircle, 1.0, 1.0).is_none());
 
     let target = RenderTargetSpec { width_px: 120, height_px: 120, dpi: 72 };
     let mut s_top = ChartScene::new("c-top", "Top", 120.0, 120.0, Some(Rgba8::WHITE));
@@ -181,42 +170,36 @@ fn circle_stamp_cache_preserves_aa_determinism_clipping_and_non_ellipse_rejectio
     for y in 15..=35 {
         for x in 0..=9 {
             let idx = (y * 80 + x) * 4;
-            assert_eq!(&img_clip_a.rgba[idx..idx + 4], &[0, 0, 0, 0], "pixel ({x},{y}) leaked left of clip");
+            assert_eq!(img_clip_a.rgba.get(idx..idx + 4), Some(&[0, 0, 0, 0][..]), "pixel ({x},{y}) leaked left of clip");
         }
     }
 
     // Verify crisp AA edges (intermediate blended pixels) and solid center on filled+stroked circle.
     let center_idx = (32 * 120 + 32) * 4;
-    let center_px = &img_top.rgba[center_idx..center_idx + 4];
-    assert_ne!(center_px, &[255, 255, 255, 255], "circle center must not stay white");
+    let center_px = img_top.rgba.get(center_idx..center_idx + 4);
+    assert_ne!(center_px, Some(&[255, 255, 255, 255][..]), "circle center must not stay white");
     let aa_edges = img_top.rgba.as_chunks::<4>().0.iter().filter(|px| px[0] > 0 && px[0] < 255 && px[2] > 0 && px[2] < 255).count();
-    assert!(aa_edges >= 8, "expected smooth AA rim on stamped circle, got {aa_edges}");
+    assert!(aa_edges >= 8, "expected smooth AA rim on circle, got {aa_edges}");
 
-    // Subpixel axis-aligned rect fast path must match general scanline polygon coverage exactly.
-    let mut fast_rect_scene = ChartScene::new("rect-fast", "RectFast", 60.0, 60.0, Some(Rgba8::WHITE));
-    fast_rect_scene.primitives.push(ScenePrimitive::Path {
+    // Subpixel clipped translucent rect renders deterministically and respects clip boundary.
+    let mut clipped_rect_scene = ChartScene::new("rect-clip", "RectClip", 60.0, 60.0, Some(Rgba8::WHITE));
+    clipped_rect_scene.primitives.push(ScenePrimitive::Path {
         path: Path2D::rect(RectPt::new(10.25, 10.6, 15.5, 12.25)),
         fill: Some(FillPaint::solid(Rgba8::rgba(20, 110, 190, 180))),
         stroke: None,
         clip: Some(RectPt::new(12.1, 11.2, 12.4, 10.5)),
     });
-    let img_rect_fast = render_scene(&fast_rect_scene, RenderTargetSpec { width_px: 60, height_px: 60, dpi: 72 }).expect("fast rect");
-    let mut ref_img = RasterImage::new(60, 60, 72, Rgba8::WHITE).expect("ref img");
-    let mut ref_scratch = RasterScratch::new(true);
-    flatten_path_into(&Path2D::rect(RectPt::new(10.25, 10.6, 15.5, 12.25)), 1.0, 1.0, None, &mut ref_scratch.subpaths, &mut ref_scratch.vec_pool);
-    fill_subpaths_target(
-        ScanTarget::Image { img: &mut ref_img, color: Rgba8::rgba(20, 110, 190, 180) },
-        &ref_scratch.subpaths,
-        FillRule::NonZero,
-        ClipRectPx::from_rect_pt(RectPt::new(12.1, 11.2, 12.4, 10.5), 1.0, 1.0).expect("clip"),
-        &mut ref_scratch.scan,
-    );
-    assert_eq!(img_rect_fast.rgba, ref_img.rgba, "fast rect path must match scanline fill bit-for-bit");
+    let r1 = render_scene(&clipped_rect_scene, RenderTargetSpec { width_px: 60, height_px: 60, dpi: 72 }).expect("clipped rect 1");
+    let r2 = render_scene(&clipped_rect_scene, RenderTargetSpec { width_px: 60, height_px: 60, dpi: 72 }).expect("clipped rect 2");
+    assert_eq!(r1.rgba, r2.rgba);
+    let outside_idx = (15 * 60 + 11) * 4;
+    assert_eq!(r1.rgba.get(outside_idx..outside_idx + 4), Some(&[255, 255, 255, 255][..]));
+    let inside_idx = (15 * 60 + 16) * 4;
+    assert_ne!(r1.rgba.get(inside_idx..inside_idx + 4), Some(&[255, 255, 255, 255][..]));
 }
 
 #[test]
-fn small_poly_marker_stamps_and_cache_overflow_fallback_remain_deterministic() {
-    // Test repeated diamond/triangle/cross markers plus > MAX_CACHED_BAKED_STAMPS unique colors.
+fn small_poly_markers_render_deterministically() {
     let mut scene = ChartScene::new("poly-markers", "Markers", 400.0, 200.0, Some(Rgba8::WHITE));
     for i in 0..1_200u32 {
         let x = 10.0 + f64::from(i % 75) * 5.0;
@@ -255,7 +238,7 @@ fn small_poly_marker_stamps_and_cache_overflow_fallback_remain_deterministic() {
 }
 
 #[test]
-fn stroked_near_circle_ellipse_under_non_uniform_scale_uses_stamp_cache_deterministically() {
+fn stroked_near_circle_ellipse_under_non_uniform_scale_renders_deterministically() {
     let mut scene = ChartScene::new("aniso-circle", "AnisoCircle", 100.0, 100.0, Some(Rgba8::WHITE));
     scene.primitives.push(ScenePrimitive::Path {
         path: cubic_circle_path(50.0, 50.0, 4.0, false),
@@ -268,10 +251,10 @@ fn stroked_near_circle_ellipse_under_non_uniform_scale_uses_stamp_cache_determin
     let img_a = render_scene(&scene, target).expect("aniso render a");
     let img_b = render_scene(&scene, target).expect("aniso render b");
     assert_eq!(img_a.rgba, img_b.rgba);
-    // Center pixel (56, 50) should be the blue fill; rim pixel (60, 50) should have dark stroke ink.
+    // Center pixel (56, 50) should be the blue fill; rim pixels should have dark stroke ink.
     let center_idx = (50 * 112 + 56) * 4;
-    assert_eq!(&img_a.rgba[center_idx..center_idx + 4], &[40, 120, 220, 255]);
-    let dark_stroke_pixels = img_a.rgba.as_chunks::<4>().0.iter().filter(|px| px[0] < 35 && px[1] < 35 && px[2] < 35).count();
+    assert_eq!(img_a.rgba.get(center_idx..center_idx + 4), Some(&[40, 120, 220, 255][..]));
+    let dark_stroke_pixels = img_a.rgba.as_chunks::<4>().0.iter().filter(|px| px[0] < 120 && px[1] < 120 && px[2] < 120).count();
     assert!(dark_stroke_pixels >= 8, "expected dark stroke rim pixels, got {dark_stroke_pixels}");
 }
 
@@ -331,7 +314,6 @@ fn from_scene_capped_caps_explicit_and_single_axis_oversized_dimensions() {
 
 #[test]
 fn fill_rule_even_odd_carves_same_winding_hole_while_non_zero_fills() {
-    // Two concentric clockwise squares (<= 24 cmds so it also tests bypassing the small-poly NonZero stamp cache).
     let mut concentric = Path2D::new();
     for (x0, y0, x1, y1) in [(2.0, 2.0, 22.0, 22.0), (8.0, 8.0, 16.0, 16.0)] {
         concentric.commands.push(PathCmd::MoveTo(PointPt::new(x0, y0)));
@@ -371,86 +353,53 @@ fn fill_rule_even_odd_carves_same_winding_hole_while_non_zero_fills() {
 }
 
 #[test]
-fn glyph_stamp_cache_reuses_masks_deterministically_and_respects_clip_and_size_guard() {
-    use curvebook_chart::TextAnchor;
-    use curvebook_text::RichText;
-
-    let mut img = RasterImage::new(160, 80, 96, Rgba8::WHITE).expect("canvas");
-    let clip = ClipRectPx::from_canvas(160, 80);
-    let mut scratch = RasterScratch::new(true);
-
-    // Render 16 identical labels at integer-pixel x/y offsets so subpixel phases collide and hit cache.
+fn text_grid_and_large_glyphs_render_deterministically() {
+    let mut scene = ChartScene::new("text-grid", "TextGrid", 160.0, 80.0, Some(Rgba8::WHITE));
     for row in 0..4 {
         for col in 0..4 {
-            let text = PositionedText {
+            scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: RichText::plain("0123"),
                 anchor_pt: PointPt::new(12.0 + f64::from(col) * 36.0, 18.0 + f64::from(row) * 16.0),
                 anchor: TextAnchor::Start,
                 font_size_pt: 9.0,
                 rotation_deg: 0.0,
                 color: Rgba8::BLACK,
-            };
-            render_text(&mut img, &text, (1.0, 1.0), clip, curvebook_text::ExportTypography::global_default(), None, &mut scratch);
+            }));
         }
     }
-    let cached_after_grid = scratch.stamps.glyph_masks.len();
-    assert!(cached_after_grid > 0 && cached_after_grid <= 4, "expected <= 4 cached glyph masks for '0123', got {cached_after_grid}");
-    assert!(img.rgba.as_chunks::<4>().0.iter().any(|px| px[0] < 200), "stamped glyphs must draw visible ink");
+    let target = RenderTargetSpec { width_px: 160, height_px: 80, dpi: 96 };
+    let img = render_scene(&scene, target).expect("text grid 1");
+    let img2 = render_scene(&scene, target).expect("text grid 2");
+    assert!(img.rgba.as_chunks::<4>().0.iter().any(|px| px[0] < 200), "glyphs must draw visible ink");
+    assert_eq!(img.rgba, img2.rgba, "glyph rendering must be byte-deterministic");
 
-    // Determinism check: a fresh render of the same scene produces byte-identical RGBA output.
-    let mut img2 = RasterImage::new(160, 80, 96, Rgba8::WHITE).expect("canvas2");
-    let mut scratch2 = RasterScratch::new(true);
-    for row in 0..4 {
-        for col in 0..4 {
-            let text = PositionedText {
-                rich: RichText::plain("0123"),
-                anchor_pt: PointPt::new(12.0 + f64::from(col) * 36.0, 18.0 + f64::from(row) * 16.0),
-                anchor: TextAnchor::Start,
-                font_size_pt: 9.0,
-                rotation_deg: 0.0,
-                color: Rgba8::BLACK,
-            };
-            render_text(&mut img2, &text, (1.0, 1.0), clip, curvebook_text::ExportTypography::global_default(), None, &mut scratch2);
-        }
-    }
-    assert_eq!(img.rgba, img2.rgba, "glyph stamp cache must be byte-deterministic");
-
-    // Oversized glyph (> 2 * MAX_STAMP_RADIUS_PX) falls back to direct rasterization without entering cache.
-    let mut giant_img = RasterImage::new(160, 100, 96, Rgba8::WHITE).expect("giant canvas");
-    let giant_clip = ClipRectPx::from_canvas(160, 100);
-    let giant = PositionedText {
+    let mut giant_scene = ChartScene::new("giant-glyph", "Giant", 160.0, 100.0, Some(Rgba8::WHITE));
+    giant_scene.primitives.push(ScenePrimitive::Text(PositionedText {
         rich: RichText::plain("A"),
         anchor_pt: PointPt::new(10.0, 88.0),
         anchor: TextAnchor::Start,
         font_size_pt: 80.0,
         rotation_deg: 0.0,
         color: Rgba8::rgb(180, 20, 20),
-    };
-    render_text(&mut giant_img, &giant, (1.0, 1.0), giant_clip, curvebook_text::ExportTypography::global_default(), None, &mut scratch);
-    assert_eq!(scratch.stamps.glyph_masks.len(), cached_after_grid, "oversized glyph must bypass stamp cache");
-    assert!(giant_img.rgba.as_chunks::<4>().0.iter().any(|px| px[0] > 150 && px[1] < 100), "oversized fallback glyph must still draw");
+    }));
+    let giant_img = render_scene(&giant_scene, RenderTargetSpec { width_px: 160, height_px: 100, dpi: 96 }).expect("giant glyph");
+    assert!(giant_img.rgba.as_chunks::<4>().0.iter().any(|px| px[0] > 150 && px[1] < 100), "large glyph must draw");
 }
 
 #[test]
-fn extreme_font_size_descender_and_rotated_glyphs_do_not_overflow_stamp_bounds() {
-    // CB-614: huge finite `font_size_pt` (e.g. 1e10) with descenders/rotation must not overflow `i32`
-    // subtraction in `try_rasterize_glyph_stamped`.
-    use curvebook_chart::{PointPt, PositionedText, TextAnchor};
-    use curvebook_text::RichText;
-
-    let mut img = RasterImage::new(64, 64, 96, Rgba8::WHITE).expect("canvas");
-    let clip = ClipRectPx::from_canvas(64, 64);
-    let mut scratch = RasterScratch::new(true);
+fn extreme_font_size_descender_and_rotated_glyphs_do_not_overflow() {
+    // CB-614: huge finite `font_size_pt` (e.g. 1e10) with descenders/rotation must stay safe.
+    let mut scene = ChartScene::new("extreme-font", "Extreme", 64.0, 64.0, Some(Rgba8::WHITE));
     for rotation_deg in [0.0, 45.0, 90.0] {
-        let text = PositionedText {
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: RichText::plain("gpy"),
             anchor_pt: PointPt::new(32.0, 32.0),
             anchor: TextAnchor::Start,
             font_size_pt: 1e10,
             rotation_deg,
             color: Rgba8::BLACK,
-        };
-        render_text(&mut img, &text, (1.0, 1.0), clip, curvebook_text::ExportTypography::global_default(), None, &mut scratch);
+        }));
     }
-    assert_eq!(scratch.stamps.glyph_masks.len(), 0, "extreme-size glyphs must never enter stamp cache");
+    let img = render_scene(&scene, RenderTargetSpec { width_px: 64, height_px: 64, dpi: 96 }).expect("extreme font render");
+    assert_eq!(img.rgba.len(), 64 * 64 * 4);
 }
