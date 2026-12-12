@@ -30,7 +30,7 @@ Adding or changing a command also means updating its label row in `catalog.tsv`;
 
 ## 3. Placeholders and interpolation
 
-CurveBook's catalog has **no interpolation layer**. `tr` returns a `&'static str` taken verbatim from the entry; there is no `{name}` substitution, plural-rule machinery, or format-argument validation in `i18n.rs`. Consequences for translators and authors:
+`tr` returns a `&'static str` taken verbatim from the catalog. A few call sites substitute named tokens, including `{name}` or `{k}`, `{n}`, and `{names}` in ambiguous-fit banners. Preserve each token verbatim when translating those messages. The lookup layer does not perform substitution or apply plural rules.
 
 - Write each catalog string as a complete, standalone phrase. Do not put placeholder tokens in catalog text expecting them to be filled in.
 - When a message needs a value, keep a complete translated label separate from the formatted value. Do not concatenate translated sentence fragments in an English-specific order. Messages that require grammatical interpolation need a separately designed formatting mechanism before adding placeholder tokens.
@@ -41,7 +41,7 @@ If a future change adds real placeholders, it must add validation to the report 
 
 ## 4. Adding a locale
 
-A locale is a new column in `catalog.tsv` (`build.rs` reads its header row dynamically). In `crates/ui-egui/locales/catalog.tsv`, `crates/ui-egui/build.rs`, and `crates/ui-egui/src/i18n.rs`:
+A locale is a new column in `catalog.tsv`. Update the expected header and column count in `build.rs` as part of the change. In `crates/ui-egui/locales/catalog.tsv`, `crates/ui-egui/build.rs`, and `crates/ui-egui/src/i18n.rs`:
 
 1. Append the tag to `LOCALES` in `i18n.rs` (and to `BETA_ACTIVE_LOCALES` if active in the Beta desktop picker).
 2. Add the new tag column to the `catalog.tsv` header row and supply a non-empty translation for **every** row (including every `cmd.*` entry).

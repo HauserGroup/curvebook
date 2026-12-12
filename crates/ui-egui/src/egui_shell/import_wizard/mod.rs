@@ -305,9 +305,14 @@ pub fn render_import_or_convert_modal(
     };
 
     let (widget_id, title) = if is_convert {
-        ("dialog.convert_archetype", tr(tokens.locale, "cmd.table.convertArchetype"))
+        ("dialog.convert_archetype", tr(tokens.locale, "menu.data.convert_table").trim_end_matches('…'))
     } else if is_reshape {
-        ("dialog.import_reshape", tr(tokens.locale, "w6.view.modal.import_reshape"))
+        let title = if app.grid.import_reshape.mode == ImportReshapeMode::TidyLongPivot {
+            tr(tokens.locale, "import_reshape.tidy_long_title")
+        } else {
+            tr(tokens.locale, "w6.view.modal.import_reshape")
+        };
+        ("dialog.import_reshape", title)
     } else {
         ("dialog.import_paste_special", tr(tokens.locale, "menu.edit.paste_special"))
     };

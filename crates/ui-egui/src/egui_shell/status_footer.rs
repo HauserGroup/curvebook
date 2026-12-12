@@ -1823,11 +1823,12 @@ fn render_footer_center_readout(
         let shown = app.nav.gallery.cards.len();
         let selected = app.nav.gallery.selected_ids.len();
         let prefix = tr_or_fallback(locale, "w5.gallery.status_prefix", "Gallery");
-        let shown_lbl = tr_or_fallback(locale, "status.gallery.shown", "shown");
+        let shown_lbl = crate::i18n::tr(locale, "status.gallery.shown");
         if selected > 0 {
-            format!("{prefix}: {shown} {shown_lbl} · {selected} {}", crate::i18n::tr(locale, "nav.selected_suffix"))
+            let selected_lbl = crate::i18n::tr(locale, "status.gallery.selected");
+            format!("{prefix} · {shown_lbl}: {shown} · {selected_lbl}: {selected}")
         } else {
-            format!("{prefix}: {shown} {shown_lbl}")
+            format!("{prefix} · {shown_lbl}: {shown}")
         }
     } else if is_welcome {
         String::from("Welcome Hub")

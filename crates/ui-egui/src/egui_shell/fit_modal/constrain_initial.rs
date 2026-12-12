@@ -77,7 +77,7 @@ pub(super) fn render_fit_constrain_tab(
             if let ParameterScope::Constant(val) = rule.scope {
                 let mut text = state.constant_drafts.get(p).cloned().unwrap_or_else(|| format_fit_number(val, locale_preset));
                 grp.horizontal(|row| {
-                    row.ui.label("Constant value:");
+                    row.ui.label(crate::i18n::tr(tokens.locale, "fit.constraint.constant_value"));
                     let ed = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
                         ui.add_sized(
                             Vec2::new(90.0, 20.0),
@@ -185,7 +185,8 @@ fn render_param_bound_inputs(
         .clone();
 
     form.horizontal_wrapped(|row| {
-        row.ui.label("Lower bound:");
+        let lower_label = crate::i18n::tr(row.tokens.locale, "two_group.tost.lower");
+        row.ui.label(lower_label);
         let lo_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
             ui.add_sized(
                 Vec2::new(96.0, 20.0),
@@ -196,7 +197,7 @@ fn render_param_bound_inputs(
             &lo_resp,
             &format!("fit.con.lower.{param}"),
             "textbox",
-            &format!("{param} Lower Bound"),
+            &format!("{lower_label} {param}"),
             None,
             Some(serde_json::json!(lo_text)),
             true,
@@ -210,7 +211,8 @@ fn render_param_bound_inputs(
             }
         }
 
-        row.ui.label("Upper bound:");
+        let upper_label = crate::i18n::tr(row.tokens.locale, "two_group.tost.upper");
+        row.ui.label(upper_label);
         let hi_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
             ui.add_sized(
                 Vec2::new(96.0, 20.0),
@@ -221,7 +223,7 @@ fn render_param_bound_inputs(
             &hi_resp,
             &format!("fit.con.upper.{param}"),
             "textbox",
-            &format!("{param} Upper Bound"),
+            &format!("{upper_label} {param}"),
             None,
             Some(serde_json::json!(hi_text)),
             true,

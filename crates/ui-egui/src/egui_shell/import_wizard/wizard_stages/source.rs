@@ -495,29 +495,20 @@ fn render_source_xlsx_controls(
         let count = wiz.xlsx_sheets.len();
         let selected_count = wiz.xlsx_sheets.iter().filter(|s| s.selected).count();
         row.label(RichText::new(format!("Worksheets ({selected_count}/{count} selected):")).strong());
-        let all_btn = row.add_enabled(
-            count > 0,
-            crate::egui_shell::ui_kit::egui_button(row, "Select All", crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
-        );
-        FormCtx::modal(row, tokens, meta).record_modal(&all_btn, "import_wizard.xlsx.select_all", "button", "Select All Worksheets", None, count > 0);
+        let all_label = tr(locale, "gallery.select_all");
+        let none_label = tr(locale, "import.xlsx.deselect_all");
+        let all_btn = row
+            .add_enabled(count > 0, crate::egui_shell::ui_kit::egui_button(row, all_label, crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
+        FormCtx::modal(row, tokens, meta).record_modal(&all_btn, "import_wizard.xlsx.select_all", "button", all_label, None, count > 0);
         if all_btn.clicked() && count > 0 {
             for s in &mut wiz.to_mut().xlsx_sheets {
                 s.selected = true;
             }
             dirty = true;
         }
-        let none_btn = row.add_enabled(
-            count > 0,
-            crate::egui_shell::ui_kit::egui_button(row, "Select None", crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
-        );
-        FormCtx::modal(row, tokens, meta).record_modal(
-            &none_btn,
-            "import_wizard.xlsx.select_none",
-            "button",
-            "Deselect All Worksheets",
-            None,
-            count > 0,
-        );
+        let none_btn = row
+            .add_enabled(count > 0, crate::egui_shell::ui_kit::egui_button(row, none_label, crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
+        FormCtx::modal(row, tokens, meta).record_modal(&none_btn, "import_wizard.xlsx.select_none", "button", none_label, None, count > 0);
         if none_btn.clicked() && count > 0 {
             for s in &mut wiz.to_mut().xlsx_sheets {
                 s.selected = false;
