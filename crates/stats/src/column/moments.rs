@@ -311,32 +311,64 @@ pub(crate) fn summarize_trimmed_mean_sorted(
         let (se, ci) = if h >= 2 { (Some(0.0), Some((trimmed_mean, trimmed_mean))) } else { (None, None) };
         (lo, 0.0, w_var, w_sd, se, ci)
     } else {
-        // Scale by `span = hi - lo` so Winsorized dispersion never underflows at ~1e-200
-        // or overflows at ~8e270.
-        let inv_span = 1.0 / span;
+        // Scale by `span = hi - lo` (or `half_span = 0.5 * hi - 0.5 * lo` when `hi - lo` overflows)
+        // so Winsorized dispersion never underflows at ~1e-200 or overflows at ~1e308 (CB-699).
         let mut u = Vec::with_capacity(n);
-        for (idx, &v) in sorted.iter().enumerate() {
-            if idx < g {
-                u.push(0.0);
-            } else if idx >= n - g {
-                u.push(1.0);
-            } else {
-                u.push((v - lo) * inv_span);
+        if span.is_finite() {
+            let inv_span = 1.0 / span;
+            let use_inv = inv_span.is_finite();
+            for (idx, &v) in sorted.iter().enumerate() {
+                if idx < g {
+                    u.push(0.0);
+                } else if idx >= n - g {
+                    u.push(1.0);
+                } else {
+                    u.push(if use_inv { (v - lo) * inv_span } else { (v - lo) / span });
+                }
+            }
+        } else {
+            let half_lo = 0.5 * lo;
+            let half_span = 0.5 * hi - half_lo;
+            for (idx, &v) in sorted.iter().enumerate() {
+                if idx < g {
+                    u.push(0.0);
+                } else if idx >= n - g {
+                    u.push(1.0);
+                } else {
+                    u.push((0.5 * v - half_lo) / half_span);
+                }
             }
         }
         let um = SummaryMoments::from_slice(&u)?;
         let css_u = um.css.max(0.0);
-        let w_mean = lo + span * um.mean;
-        let w_ssd = css_u * span * span;
-        let (w_var, w_sd) = if n >= 2 {
-            let sd_u = (css_u / ((n - 1) as f64)).sqrt();
-            let sd = span * sd_u;
-            (Some(sd * sd), Some(sd))
+        let (w_mean, w_ssd, w_var, w_sd, se_opt) = if span.is_finite() {
+            let w_mean = lo + span * um.mean;
+            let w_ssd = css_u * span * span;
+            let (w_var, w_sd) = if n >= 2 {
+                let sd_u = (css_u / ((n - 1) as f64)).sqrt();
+                let sd = span * sd_u;
+                (Some(sd * sd), Some(sd))
+            } else {
+                (None, None)
+            };
+            let se_opt = if h >= 2 { Some(span * (css_u / ((h as f64) * ((h - 1) as f64))).sqrt()) } else { None };
+            (w_mean, w_ssd, w_var, w_sd, se_opt)
         } else {
-            (None, None)
+            let half_lo = 0.5 * lo;
+            let half_span = 0.5 * hi - half_lo;
+            let w_mean = 2.0 * (half_lo + half_span * um.mean);
+            let w_ssd = (2.0 * half_span) * (2.0 * half_span) * css_u;
+            let (w_var, w_sd) = if n >= 2 {
+                let sd_u = (css_u / ((n - 1) as f64)).sqrt();
+                let sd = 2.0 * (half_span * sd_u);
+                (Some(sd * sd), Some(sd))
+            } else {
+                (None, None)
+            };
+            let se_opt = if h >= 2 { Some(2.0 * (half_span * (css_u / ((h as f64) * ((h - 1) as f64))).sqrt())) } else { None };
+            (w_mean, w_ssd, w_var, w_sd, se_opt)
         };
-        let (se, ci) = if h >= 2 {
-            let se_val = span * (css_u / ((h as f64) * ((h - 1) as f64))).sqrt();
+        let (se, ci) = if let Some(se_val) = se_opt {
             let t_crit = t_crit_two_sided(confidence, (h - 1) as f64)?;
             let half = t_crit * se_val;
             (Some(se_val), Some((trimmed_mean - half, trimmed_mean + half)))

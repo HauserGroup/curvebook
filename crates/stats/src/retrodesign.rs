@@ -22,8 +22,7 @@
 
 use curvebook_doc::PowerTestFamily;
 use curvebook_math::SafeClamp;
-use curvebook_math::dist::{student_t_ln_pdf, student_t_sf, student_t_two_sided_isf};
-use curvebook_math::quad::{QuadOptions, integrate_adaptive};
+use curvebook_math::dist::{norm_pdf, norm_sf, student_t_ln_pdf, student_t_sf, student_t_two_sided_isf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::StatsError;
@@ -226,92 +225,24 @@ pub fn retrodesign_range(
     Ok(out)
 }
 
-/// Integrate `(t + shift) * f_df(t)` over `[lower, +inf)` using adaptive Gauss-Kronrod quadrature
-/// ([`curvebook_math::quad::integrate_adaptive`]).
+/// Closed-form shifted-tail first-moment integral `int_b^{+inf} (t + shift) * f_df(t) dt`
+/// for `df > 1` (including `df = +inf` normal limit), avoiding quadrature tail truncation when
+/// `1 < df < 1.1` (CB-819).
 ///
-/// Requires `lower + shift >= 0` so the integrand is non-negative everywhere on `[lower, +inf)`.
+/// Uses the exact antiderivative identity
+/// `d/dt [ -(df / (df - 1)) * (1 + t^2 / df) * f_df(t) ] = t * f_df(t)`
+/// evaluated in log-space via [`student_t_ln_pdf`].
 fn integrate_shifted_tail(lower: f64, shift: f64, df: f64) -> Result<f64, StatsError> {
-    let opts = QuadOptions { abs_tol: 1e-14, rel_tol: 1e-11, max_subdivisions: 512 };
-    if lower < 0.0 {
-        let neg_part = if lower >= -20.0 {
-            integrate_adaptive(
-                |t| {
-                    let factor = t + shift;
-                    if factor <= 0.0 {
-                        return 0.0;
-                    }
-                    let Ok(ln_f) = student_t_ln_pdf(t, df) else {
-                        return 0.0;
-                    };
-                    let ln_val = factor.ln() + ln_f;
-                    if !ln_val.is_finite() || ln_val < -745.0 { 0.0 } else { ln_val.exp() }
-                },
-                lower,
-                0.0,
-                opts,
-            )?
-        } else {
-            // Map t in [lower, 0] via u = 1 / (1 - t) in [1 / (1 - lower), 1], dt = du / u^2.
-            let u_lo = 1.0 / (1.0 - lower);
-            integrate_adaptive(
-                |u| {
-                    if u <= 0.0 {
-                        return 0.0;
-                    }
-                    let t = 1.0 - 1.0 / u;
-                    let factor = t + shift;
-                    if !t.is_finite() || !factor.is_finite() || factor <= 0.0 {
-                        return 0.0;
-                    }
-                    let Ok(ln_f) = student_t_ln_pdf(t, df) else {
-                        return 0.0;
-                    };
-                    let ln_val = factor.ln() + ln_f - 2.0 * u.ln();
-                    if !ln_val.is_finite() || ln_val < -745.0 { 0.0 } else { ln_val.exp() }
-                },
-                u_lo,
-                1.0,
-                opts,
-            )?
-        };
-        let pos_part = integrate_shifted_tail_nonneg(0.0, shift, df, opts)?;
-        Ok(neg_part + pos_part)
-    } else {
-        integrate_shifted_tail_nonneg(lower, shift, df, opts)
+    if df.is_infinite() || df >= 1e12 {
+        let t_term = norm_pdf(lower);
+        let sf = norm_sf(lower);
+        return Ok((t_term + shift * sf).max(0.0));
     }
-}
-
-/// Integrate `(t + shift) * f_df(t)` over `[b, +inf)` for `b >= 0` via the power-rational map
-/// `t(w) = b + w^{-k} - 1` on `w in (0, 1]`, choosing `k = max(1, 2 / (df - 1))` so the
-/// transformed integrand vanishes smoothly at `w -> 0+` for every finite `df > 1` as well as
-/// `df = +inf`.
-fn integrate_shifted_tail_nonneg(b: f64, shift: f64, df: f64, opts: QuadOptions) -> Result<f64, StatsError> {
-    let k = if df.is_infinite() || df >= 3.0 { 1.0 } else { (2.0 / (df - 1.0)).clamp_or_lo(1.0, 20.0) };
-    let ln_k = k.ln();
-    let val = integrate_adaptive(
-        |w| {
-            if w <= 0.0 {
-                return 0.0;
-            }
-            let inv_wk = w.powf(-k);
-            if !inv_wk.is_finite() {
-                return 0.0;
-            }
-            let t = b + (inv_wk - 1.0);
-            let factor = t + shift;
-            if !t.is_finite() || !factor.is_finite() || factor <= 0.0 {
-                return 0.0;
-            }
-            let Ok(ln_f) = student_t_ln_pdf(t, df) else {
-                return 0.0;
-            };
-            let ln_jac = ln_k - (k + 1.0) * w.ln();
-            let ln_val = factor.ln() + ln_f + ln_jac;
-            if !ln_val.is_finite() || ln_val < -745.0 { 0.0 } else { ln_val.exp() }
-        },
-        0.0,
-        1.0,
-        opts,
-    )?;
-    Ok(val)
+    let ln_f = student_t_ln_pdf(lower, df)?;
+    let q = lower.abs() / df.sqrt();
+    let ln_one_plus_q2 = if q > 1e8 { 2.0 * q.ln() } else { (q * q).ln_1p() };
+    let ln_t_term = (df / (df - 1.0)).ln() + ln_one_plus_q2 + ln_f;
+    let t_term = if ln_t_term.is_finite() { ln_t_term.exp() } else { 0.0 };
+    let sf = student_t_sf(lower, df)?;
+    Ok((t_term + shift * sf).max(0.0))
 }

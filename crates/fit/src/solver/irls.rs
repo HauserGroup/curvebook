@@ -95,7 +95,11 @@ pub(in crate::solver) fn poisson_deviance_step_halving(input: &PoissonStepHalvin
             }
             None => input.curr_theta.iter().zip(input.trial_theta.iter()).map(|(&a, &b)| a + alpha * (b - a)).collect(),
         };
-        project_theta(&mut blended, input.bounds);
+        if input.active_indices.is_none() {
+            input.layout.project_u_feasible(&mut blended);
+        } else {
+            project_theta(&mut blended, input.bounds);
+        }
         if let Some((w_res, y_hat, ss)) =
             eval_residuals_with_domain_ordered(input.model, input.layout, input.work_obs, &blended, true, input.sweep_order, input.cancelled)
             && let Some(deviance) = poisson_deviance(input.work_obs, &y_hat)

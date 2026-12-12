@@ -2312,7 +2312,6 @@ fn evaluate_cell_pair_family(
     let mult_spec = opts.mult_spec;
     let unequal = is_unequal_variance_method(mult_spec.method);
     let radices: Vec<usize> = obs.factor_levels.iter().map(Vec::len).collect();
-    let ci_alpha = opts.confidence.alpha();
 
     let mut labels_owned: Vec<(usize, usize, String, String, ContrastEstimate)> = Vec::with_capacity(cell_pairs.len());
     for (ca, cb) in cell_pairs {
@@ -2344,23 +2343,34 @@ fn evaluate_cell_pair_family(
         })
         .collect();
 
+    finalize_named_cell_contrasts(obs, &entries, opts, crit_memo)
+}
+
+fn finalize_named_cell_contrasts(
+    obs: &FactorialObservations,
+    entries: &[NamedSliceContrast<'_>],
+    opts: &CellPairFamilyOptions<'_>,
+    crit_memo: &mut CriticalValueMemo,
+) -> Result<Vec<PairwiseComparisonDetail>, StatsError> {
+    let mult_spec = opts.mult_spec;
+    let ci_alpha = opts.confidence.alpha();
     let sig_alpha = mult_spec.effective_significance_alpha(ci_alpha);
     let mut details = if matches!(mult_spec.method, MultiplicityMethod::TukeyHsd | MultiplicityMethod::GamesHowell) {
         let (n_slices, k_means) = opts.tukey_family_hint.unwrap_or_else(|| {
             let mut uniq = BTreeSet::new();
-            for &(ia, ib, _, _, _) in &labels_owned {
-                uniq.insert(ia);
-                uniq.insert(ib);
+            for e in entries {
+                uniq.insert(e.id_a);
+                uniq.insert(e.id_b);
             }
             (1, uniq.len().max(2))
         });
-        eval_tukey_contrast_entries(&entries, n_slices, k_means, sig_alpha, ci_alpha, mult_spec.report_confidence_intervals, crit_memo)?
+        eval_tukey_contrast_entries(entries, n_slices, k_means, sig_alpha, ci_alpha, mult_spec.report_confidence_intervals, crit_memo)?
     } else if mult_spec.method == MultiplicityMethod::Scheffe {
         let (n_slices, k_means) = opts.tukey_family_hint.unwrap_or_else(|| {
             let total_cells: usize = obs.factor_levels.iter().map(Vec::len).product();
             (1, total_cells.max(2))
         });
-        eval_scheffe_contrast_entries(&entries, n_slices, k_means, sig_alpha, ci_alpha, mult_spec.report_confidence_intervals)?
+        eval_scheffe_contrast_entries(entries, n_slices, k_means, sig_alpha, ci_alpha, mult_spec.report_confidence_intervals)?
     } else {
         let proc_req = MultiplicityProcedure::from(mult_spec.method);
         if matches!(proc_req, MultiplicityProcedure::Dunnett { .. } | MultiplicityProcedure::NewmanKeuls | MultiplicityProcedure::Duncan) {
@@ -2368,7 +2378,7 @@ fn evaluate_cell_pair_family(
                 expected: "a multiplicity procedure supported for arbitrary cell-pair subsets (None, TukeyHsd, GamesHowell, Scheffe, Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, TamhaneT2, DunnettT3, FisherLsd, or FDR); use Standard, PerSliceFamilies, TwoFactorFamilies, or SingleGrandFamily for Duncan/NewmanKeuls",
             });
         }
-        compare_independent_contrast_family_with_memo(&entries, proc_req, sig_alpha, ci_alpha, mult_spec.report_confidence_intervals, crit_memo)?
+        compare_independent_contrast_family_with_memo(entries, proc_req, sig_alpha, ci_alpha, mult_spec.report_confidence_intervals, crit_memo)?
     };
     if opts.swap_direction {
         apply_swap_direction(&mut details, MultiplicityProcedure::from(mult_spec.method));
@@ -2557,6 +2567,51 @@ fn evaluate_target_factor_slices(
     Ok((details, n_slices, extra_note))
 }
 
+/// Maximum number of pairwise cell comparisons allowed in a single grand family (CB-786).
+const MAX_GRAND_FAMILY_PAIRS: usize = 50_000;
+
+fn evaluate_cell_pair_family_indexed(
+    obs: &FactorialObservations,
+    post_hoc: &FactorialPostHocContext,
+    all_cells: &[Vec<usize>],
+    pair_indices: &[(usize, usize)],
+    opts: &CellPairFamilyOptions<'_>,
+    crit_memo: &mut CriticalValueMemo,
+) -> Result<Vec<PairwiseComparisonDetail>, StatsError> {
+    if pair_indices.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mult_spec = opts.mult_spec;
+    let unequal = is_unequal_variance_method(mult_spec.method);
+    let radices: Vec<usize> = obs.factor_levels.iter().map(Vec::len).collect();
+    let cell_ids: Vec<usize> = all_cells.iter().map(|c| flatten_cell_index(&radices, c)).collect();
+    let cell_labels: Vec<String> = all_cells.iter().map(|c| format_cell_label(obs, c)).collect();
+
+    let mut evaluated: Vec<(usize, usize, ContrastEstimate)> = Vec::with_capacity(pair_indices.len());
+    for &(ia, ib) in pair_indices {
+        let Some(est) = post_hoc.eval_cell_pair(&all_cells[ia], &all_cells[ib], unequal)? else {
+            continue;
+        };
+        evaluated.push((ia, ib, est));
+    }
+    if evaluated.is_empty() {
+        return Ok(Vec::new());
+    }
+    let entries: Vec<NamedSliceContrast<'_>> = evaluated
+        .iter()
+        .map(|(ia, ib, est)| NamedSliceContrast {
+            id_a: cell_ids[*ia],
+            id_b: cell_ids[*ib],
+            label_a: cell_labels[*ia].as_str(),
+            label_b: cell_labels[*ib].as_str(),
+            diff: est.diff,
+            se: est.se,
+            df: est.df,
+        })
+        .collect();
+    finalize_named_cell_contrasts(obs, &entries, opts, crit_memo)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_single_grand_family_posthoc(
     out: &mut ResultSheet,
@@ -2570,12 +2625,16 @@ fn run_single_grand_family_posthoc(
     let radices: Vec<usize> = obs.factor_levels.iter().map(Vec::len).collect();
     let all_cells = enumerate_cartesian(&radices)?;
     let total_cells = all_cells.len();
+    let n_pairs = total_cells.saturating_mul(total_cells.saturating_sub(1)) / 2;
+    if n_pairs > MAX_GRAND_FAMILY_PAIRS {
+        return Err(StatsError::InvalidParameter { name: "grand_family_pairs", value: n_pairs as f64 });
+    }
     let mut crit_memo = CriticalValueMemo::new();
     let details = if matches!(mult_spec.method, MultiplicityMethod::Duncan | MultiplicityMethod::NewmanKeuls) {
         let unequal = is_unequal_variance_method(mult_spec.method);
         let cell_levels: Vec<(usize, String)> = all_cells.iter().map(|c| (flatten_cell_index(&radices, c), format_cell_label(obs, c))).collect();
         let cell_means: Vec<Option<f64>> = all_cells.iter().map(|c| Some(post_hoc.predict_cell(c))).collect();
-        let mut pairs = Vec::with_capacity(total_cells * total_cells.saturating_sub(1) / 2);
+        let mut pairs = Vec::with_capacity(n_pairs);
         for i in 0..total_cells {
             for j in (i + 1)..total_cells {
                 if let Some(est) = post_hoc.eval_cell_pair(&all_cells[i], &all_cells[j], unequal)? {
@@ -2592,16 +2651,17 @@ fn run_single_grand_family_posthoc(
         }
         det
     } else {
-        let mut all_pairs = Vec::with_capacity(total_cells * total_cells.saturating_sub(1) / 2);
+        let mut pair_indices: Vec<(usize, usize)> = Vec::with_capacity(n_pairs);
         for i in 0..total_cells {
             for j in (i + 1)..total_cells {
-                all_pairs.push((all_cells[i].clone(), all_cells[j].clone()));
+                pair_indices.push((i, j));
             }
         }
-        evaluate_cell_pair_family(
+        evaluate_cell_pair_family_indexed(
             obs,
             post_hoc,
-            &all_pairs,
+            &all_cells,
+            &pair_indices,
             &CellPairFamilyOptions { mult_spec, confidence, swap_direction, tukey_family_hint: Some((1, total_cells)) },
             &mut crit_memo,
         )?

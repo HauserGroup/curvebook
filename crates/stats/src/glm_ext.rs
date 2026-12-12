@@ -1344,6 +1344,7 @@ fn solve_glm_offset_nuisance<E, W>(
     y: &[f64],
     y_scale: f64,
     b_warm: &mut [f64],
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
     mut eval_ll_and_mean: E,
     weight_fn: W,
 ) -> Option<f64>
@@ -1351,6 +1352,9 @@ where
     E: FnMut(&[f64]) -> Option<(f64, Vec<f64>)>,
     W: Fn(f64) -> f64,
 {
+    if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+        return None;
+    }
     let n = y.len();
     let q = b_warm.len();
     let (mut ll_curr, mut means) = eval_ll_and_mean(b_warm)?;
@@ -1360,6 +1364,9 @@ where
     let grad_tol = 1e-7 * (n as f64).max(1.0) * y_scale;
     let conv_grad_tol = 1e-10 * y_scale;
     for _ in 0..80 {
+        if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+            return None;
+        }
         let weights: Vec<f64> = means.iter().map(|&m| weight_fn(m)).collect();
         let (grad, info_mat) = accumulate_glm_grad_and_info(x_rest, y, &means, &weights, None).ok()?;
         let max_grad = grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
@@ -1422,7 +1429,7 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-fn profile_ci_glm(
+fn profile_ci_glm_cancellable(
     x: &DenseMatrix,
     y: &[f64],
     beta_hat: &[f64],
@@ -1430,21 +1437,28 @@ fn profile_ci_glm(
     ll_max: f64,
     thresh: f64,
     step_mult: f64,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
     solve_nuisance: impl Fn(&DenseMatrix, &[f64], &mut [f64]) -> Option<f64>,
-) -> Result<Vec<(f64, f64)>, StatsError> {
+) -> Result<Vec<(f64, f64)>, crate::CancellableStatsError> {
+    if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+        return Err(crate::CancellableStatsError::Cancelled);
+    }
     let n = x.nrows();
     let p = x.ncols();
     if y.len() != n {
-        return Err(StatsError::DimensionMismatch { expected: n, actual: y.len() });
+        return Err(StatsError::DimensionMismatch { expected: n, actual: y.len() }.into());
     }
     if beta_hat.len() != p {
-        return Err(StatsError::DimensionMismatch { expected: p, actual: beta_hat.len() });
+        return Err(StatsError::DimensionMismatch { expected: p, actual: beta_hat.len() }.into());
     }
     if se_hat.len() != p {
-        return Err(StatsError::DimensionMismatch { expected: p, actual: se_hat.len() });
+        return Err(StatsError::DimensionMismatch { expected: p, actual: se_hat.len() }.into());
     }
     let mut out = Vec::with_capacity(p);
     for j in 0..p {
+        if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(crate::CancellableStatsError::Cancelled);
+        }
         let b0 = beta_hat[j];
         let se = se_hat[j];
         if !b0.is_finite() || !se.is_finite() || se <= 0.0 {
@@ -1457,14 +1471,28 @@ fn profile_ci_glm(
         let std_nuis = standardize_profile_nuisance(&x_rest, &col_j, b0, &b_rest_mle)?;
 
         let solve_side = |dir: f64| -> f64 {
+            if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+                return f64::NAN;
+            }
             let mut b_warm = std_nuis.b_warm_std_init.clone();
             solve_profile_ci_bound(b0, se, step_mult, ll_max, thresh, dir, |bj| {
+                if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+                    return None;
+                }
                 let offset: Vec<f64> = std_nuis.col_j_adj.iter().map(|&xj| bj * xj).collect();
                 let ll = solve_nuisance(&std_nuis.z_rest, &offset, &mut b_warm)?;
                 Some(ll - thresh)
             })
         };
-        out.push((solve_side(-1.0), solve_side(1.0)));
+        let lo = solve_side(-1.0);
+        if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(crate::CancellableStatsError::Cancelled);
+        }
+        let hi = solve_side(1.0);
+        if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(crate::CancellableStatsError::Cancelled);
+        }
+        out.push((lo, hi));
     }
     Ok(out)
 }
@@ -1479,10 +1507,35 @@ pub fn profile_ci_logistic(
     ll_max: f64,
     confidence: ConfidenceLevel,
 ) -> Result<Vec<(f64, f64)>, StatsError> {
+    match profile_ci_logistic_cancellable(x, y, beta_hat, se_hat, ll_max, confidence, None) {
+        Ok(v) => Ok(v),
+        Err(crate::CancellableStatsError::Stats(e)) => Err(e),
+        Err(crate::CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "profile_ci_logistic_cancelled" }),
+    }
+}
+
+/// Cooperative-cancellation variant of [`profile_ci_logistic`].
+pub fn profile_ci_logistic_cancellable(
+    x: &DenseMatrix,
+    y: &[f64],
+    beta_hat: &[f64],
+    se_hat: &[f64],
+    ll_max: f64,
+    confidence: ConfidenceLevel,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Vec<(f64, f64)>, crate::CancellableStatsError> {
     let z = norm_two_sided_isf(confidence.alpha())?;
     let thresh = ll_max - 0.5 * z * z;
-    profile_ci_glm(x, y, beta_hat, se_hat, ll_max, thresh, z, |z_rest, offset, b_warm| {
-        solve_glm_offset_nuisance(z_rest, y, 1.0, b_warm, |b| eval_logistic_offset_ll(z_rest, offset, y, b), |p| (p * (1.0 - p)).max(1e-12))
+    profile_ci_glm_cancellable(x, y, beta_hat, se_hat, ll_max, thresh, z, cancelled, |z_rest, offset, b_warm| {
+        solve_glm_offset_nuisance(
+            z_rest,
+            y,
+            1.0,
+            b_warm,
+            cancelled,
+            |b| eval_logistic_offset_ll(z_rest, offset, y, b),
+            |p| (p * (1.0 - p)).max(1e-12),
+        )
     })
 }
 
@@ -1499,6 +1552,25 @@ pub fn profile_ci_poisson(
     quasi_dispersion: Option<(f64, f64)>,
     confidence: ConfidenceLevel,
 ) -> Result<Vec<(f64, f64)>, StatsError> {
+    match profile_ci_poisson_cancellable(x, y, beta_hat, se_hat, ll_max, quasi_dispersion, confidence, None) {
+        Ok(v) => Ok(v),
+        Err(crate::CancellableStatsError::Stats(e)) => Err(e),
+        Err(crate::CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "profile_ci_poisson_cancelled" }),
+    }
+}
+
+/// Cooperative-cancellation variant of [`profile_ci_poisson`].
+#[allow(clippy::too_many_arguments)]
+pub fn profile_ci_poisson_cancellable(
+    x: &DenseMatrix,
+    y: &[f64],
+    beta_hat: &[f64],
+    se_hat: &[f64],
+    ll_max: f64,
+    quasi_dispersion: Option<(f64, f64)>,
+    confidence: ConfidenceLevel,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Vec<(f64, f64)>, crate::CancellableStatsError> {
     let (drop_ll, step_mult) = match quasi_dispersion {
         Some((phi, df_resid)) if phi.is_finite() && phi > 0.0 && df_resid >= 1.0 => {
             let f_crit = f_isf(confidence.alpha(), 1.0, df_resid)?;
@@ -1512,27 +1584,36 @@ pub fn profile_ci_poisson(
     let thresh = ll_max - drop_ll;
     let ln_fact: Vec<f64> = y.iter().map(|&yr| curvebook_math::special::ln_gamma(yr + 1.0).unwrap_or(0.0)).collect();
     let y_scale = y.iter().copied().fold(0.0_f64, f64::max).max(1.0);
-    profile_ci_glm(x, y, beta_hat, se_hat, ll_max, thresh, step_mult, |z_rest, offset, b_warm| {
-        solve_glm_offset_nuisance(z_rest, y, y_scale, b_warm, |b| eval_poisson_offset_ll(z_rest, offset, y, &ln_fact, b), |mu| mu.max(1e-12))
+    profile_ci_glm_cancellable(x, y, beta_hat, se_hat, ll_max, thresh, step_mult, cancelled, |z_rest, offset, b_warm| {
+        solve_glm_offset_nuisance(
+            z_rest,
+            y,
+            y_scale,
+            b_warm,
+            cancelled,
+            |b| eval_poisson_offset_ll(z_rest, offset, y, &ln_fact, b),
+            |mu| mu.max(1e-12),
+        )
     })
 }
 
-fn eval_negbin_offset_ll(
+fn eval_negbin_offset_ll_into(
     x_rest: &DenseMatrix,
     offset: &[f64],
     y: &[f64],
     ln_gamma_const: &[f64],
     theta: f64,
     b_rest: &[f64],
-) -> Option<(f64, Vec<f64>)> {
+    mus: &mut Vec<f64>,
+) -> Option<f64> {
     let n = y.len();
     let q = b_rest.len();
     let mut ll = NeumaierSum::new();
-    let mut mus = Vec::with_capacity(n);
+    mus.clear();
     for r in 0..n {
         let mut eta = offset[r];
-        for j in 0..q {
-            eta += x_rest.get(r, j).unwrap_or(0.0) * b_rest[j];
+        for (j, &bj) in b_rest.iter().enumerate().take(q) {
+            eta += x_rest.get(r, j).unwrap_or(0.0) * bj;
         }
         if !eta.is_finite() || eta > 700.0 || eta < -700.0 {
             return None;
@@ -1549,9 +1630,10 @@ fn eval_negbin_offset_ll(
         ll.add(term);
         mus.push(mu);
     }
-    Some((ll.total(), mus))
+    Some(ll.total())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn solve_negbin_offset_nuisance(
     x_rest: &DenseMatrix,
     offset: &[f64],
@@ -1560,18 +1642,30 @@ fn solve_negbin_offset_nuisance(
     theta: f64,
     y_scale: f64,
     b_warm: &mut [f64],
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
 ) -> Option<f64> {
+    if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+        return None;
+    }
     let n = y.len();
     let q = b_warm.len();
-    let (mut ll_curr, mut means) = eval_negbin_offset_ll(x_rest, offset, y, ln_gamma_const, theta, b_warm)?;
+    let mut means = Vec::with_capacity(n);
+    let mut ll_curr = eval_negbin_offset_ll_into(x_rest, offset, y, ln_gamma_const, theta, b_warm, &mut means)?;
     if q == 0 {
         return Some(ll_curr);
     }
     let grad_tol = 1e-7 * (n as f64).max(1.0) * y_scale;
     let conv_grad_tol = 1e-10 * y_scale;
+    let mut grad = vec![0.0_f64; q];
+    let mut info = vec![0.0_f64; q * q];
+    let mut cand = vec![0.0_f64; q];
+    let mut cand_means = Vec::with_capacity(n);
     for _ in 0..80 {
-        let mut grad = vec![0.0_f64; q];
-        let mut info = vec![0.0_f64; q * q];
+        if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+            return None;
+        }
+        grad.fill(0.0);
+        info.fill(0.0);
         for r in 0..n {
             let mu = means[r].max(1e-12);
             let denom = theta + mu;
@@ -1599,7 +1693,7 @@ fn solve_negbin_offset_nuisance(
         if max_grad < conv_grad_tol {
             return Some(ll_curr);
         }
-        let info_mat = DenseMatrix::from_row_major(q, q, info).ok()?;
+        let info_mat = DenseMatrix::from_row_major(q, q, info.clone()).ok()?;
         let step = if let Ok(chol) = cholesky(&info_mat) {
             chol.solve(&grad).ok()?
         } else {
@@ -1620,14 +1714,16 @@ fn solve_negbin_offset_nuisance(
         let mut scale = if max_eta > 8.0 { 8.0 / max_eta } else { 1.0 };
         let mut accepted = false;
         for _ in 0..24 {
-            let cand: Vec<f64> = b_warm.iter().zip(step.iter()).map(|(&b, &s)| b + scale * s).collect();
-            if let Some((ll_c, m_c)) = eval_negbin_offset_ll(x_rest, offset, y, ln_gamma_const, theta, &cand)
+            for j in 0..q {
+                cand[j] = b_warm[j] + scale * step[j];
+            }
+            if let Some(ll_c) = eval_negbin_offset_ll_into(x_rest, offset, y, ln_gamma_const, theta, &cand, &mut cand_means)
                 && ll_c >= ll_curr - 1e-12
             {
                 let delta = (ll_c - ll_curr).abs();
                 b_warm.copy_from_slice(&cand);
                 ll_curr = ll_c;
-                means = m_c;
+                std::mem::swap(&mut means, &mut cand_means);
                 accepted = true;
                 if delta < 1e-12 && max_eta * scale < 1e-9 {
                     return Some(ll_curr);
@@ -1640,15 +1736,15 @@ fn solve_negbin_offset_nuisance(
             return (max_grad <= grad_tol).then_some(ll_curr);
         }
     }
-    let mut final_grad = vec![0.0_f64; q];
+    grad.fill(0.0);
     for r in 0..n {
         let mu = means[r].max(1e-12);
         let score = (theta / (theta + mu)) * (y[r] - mu);
         for j in 0..q {
-            final_grad[j] += x_rest.get(r, j).unwrap_or(0.0) * score;
+            grad[j] += x_rest.get(r, j).unwrap_or(0.0) * score;
         }
     }
-    let final_max_grad = final_grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    let final_max_grad = grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
     (final_max_grad.is_finite() && final_max_grad <= grad_tol).then_some(ll_curr)
 }
 
@@ -1665,8 +1761,27 @@ pub fn profile_ci_negbin(
     ll_max: f64,
     confidence: ConfidenceLevel,
 ) -> Result<Vec<(f64, f64)>, StatsError> {
+    match profile_ci_negbin_cancellable(x, y, beta_hat, se_hat, theta, ll_max, confidence, None) {
+        Ok(v) => Ok(v),
+        Err(crate::CancellableStatsError::Stats(e)) => Err(e),
+        Err(crate::CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "profile_ci_negbin_cancelled" }),
+    }
+}
+
+/// Cooperative-cancellation variant of [`profile_ci_negbin`].
+#[allow(clippy::too_many_arguments)]
+pub fn profile_ci_negbin_cancellable(
+    x: &DenseMatrix,
+    y: &[f64],
+    beta_hat: &[f64],
+    se_hat: &[f64],
+    theta: f64,
+    ll_max: f64,
+    confidence: ConfidenceLevel,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Vec<(f64, f64)>, crate::CancellableStatsError> {
     if !theta.is_finite() {
-        return profile_ci_poisson(x, y, beta_hat, se_hat, ll_max, None, confidence);
+        return profile_ci_poisson_cancellable(x, y, beta_hat, se_hat, ll_max, None, confidence, cancelled);
     }
     let z = norm_two_sided_isf(confidence.alpha())?;
     let thresh = ll_max - 0.5 * z * z;
@@ -1679,8 +1794,8 @@ pub fn profile_ci_negbin(
         ln_gamma_const.push(lg_yt - ln_gamma_th - lg_y1);
     }
     let y_scale = y.iter().copied().fold(0.0_f64, f64::max).max(1.0);
-    profile_ci_glm(x, y, beta_hat, se_hat, ll_max, thresh, z.max(1.0), |z_rest, offset, b_warm| {
-        solve_negbin_offset_nuisance(z_rest, offset, y, &ln_gamma_const, th, y_scale, b_warm)
+    profile_ci_glm_cancellable(x, y, beta_hat, se_hat, ll_max, thresh, z.max(1.0), cancelled, |z_rest, offset, b_warm| {
+        solve_negbin_offset_nuisance(z_rest, offset, y, &ln_gamma_const, th, y_scale, b_warm, cancelled)
     })
 }
 

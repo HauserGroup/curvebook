@@ -4,16 +4,18 @@
 //! - Bates, D. M. & Watts, D. G. (1988). *Nonlinear Regression Analysis and Its Applications*. Wiley.
 //! - Seber, G. A. F. & Wild, C. J. (1989). *Nonlinear Regression*. Wiley.
 
+use std::sync::atomic::AtomicBool;
+
 use crate::diagnostics::ProfileStep;
 use crate::error::FitStatus;
 use crate::library::ParametricModel;
 use crate::solver::inference::obs_y_ss;
 use crate::solver::irls::{PoissonStepHalvingInput, assign_poisson_irls_weights, poisson_deviance, poisson_deviance_step_halving};
-use crate::solver::layout::{ObsRecord, ParameterLayout, project_theta};
+use crate::solver::layout::{ObsRecord, ParameterLayout, is_cancelled, project_theta};
 use crate::solver::lm::{
     LmDampWorkspace, LmStepContext, LmSubproblemFactor, TrStepOutcome, compute_jacobian_subset_ordered, compute_sweep_order, eval_residuals,
     eval_residuals_with_domain_ordered, project_tr_trial, quadratic_pred_num, scaled_l2_norm, stalled_lm_status, update_lm_diag_and_projected_grad,
-    update_tr_radius_more,
+    update_lm_diag_and_projected_grad_with_layout, update_tr_radius_more,
 };
 
 pub(in crate::solver) struct ReducedLmState {
@@ -32,11 +34,20 @@ pub(in crate::solver) fn run_reduced_lm_with_domain(
     full_bounds: &[(Option<f64>, Option<f64>)],
     max_iters: usize,
     require_positive_mean: bool,
+    cancelled: Option<&AtomicBool>,
 ) -> Option<ReducedLmState> {
+    if is_cancelled(cancelled) {
+        return None;
+    }
     let sub_k = map_indices.len();
+    let use_rel_layout = layout.has_relational && sub_k == layout.k_free() && map_indices.iter().enumerate().all(|(i, &m)| i == m);
     let sub_bounds: Vec<(Option<f64>, Option<f64>)> = map_indices.iter().map(|&i| full_bounds[i]).collect();
     let mut sub_theta: Vec<f64> = map_indices.iter().map(|&i| work[i]).collect();
-    project_theta(&mut sub_theta, &sub_bounds);
+    if use_rel_layout {
+        layout.project_u_feasible(&mut sub_theta);
+    } else {
+        project_theta(&mut sub_theta, &sub_bounds);
+    }
 
     let ftol = 1e-12_f64;
     let xtol = 1e-12_f64;
@@ -54,18 +65,26 @@ pub(in crate::solver) fn run_reduced_lm_with_domain(
     for (&orig, &v) in map_indices.iter().zip(sub_theta.iter()) {
         work[orig] = v;
     }
-    let (mut w_res, mut y_hat, mut ss_curr) = eval_residuals_with_domain_ordered(model, layout, obs, work, require_positive_mean, sweep_ref, None)?;
+    let (mut w_res, mut y_hat, mut ss_curr) =
+        eval_residuals_with_domain_ordered(model, layout, obs, work, require_positive_mean, sweep_ref, cancelled)?;
 
     while iter < max_iters {
+        if is_cancelled(cancelled) {
+            return None;
+        }
         for (&orig, &v) in map_indices.iter().zip(sub_theta.iter()) {
             work[orig] = v;
         }
         // Compute only the active nuisance columns without perturbing held-fixed parameters (`AUD-03-10`).
-        let j_sub = compute_jacobian_subset_ordered(model, layout, obs, work, &y_hat, full_bounds, map_indices, sweep_ref, None)?;
+        let j_sub = compute_jacobian_subset_ordered(model, layout, obs, work, &y_hat, full_bounds, map_indices, sweep_ref, cancelled)?;
         if ss_curr == 0.0 {
             return Some(ReducedLmState { y_hat, ss_curr, converged: true });
         }
-        let max_g_cos = update_lm_diag_and_projected_grad(&j_sub, &w_res, &sub_theta, &sub_bounds, ss_curr, &mut diag);
+        let max_g_cos = if use_rel_layout {
+            update_lm_diag_and_projected_grad_with_layout(layout, &j_sub, &w_res, &sub_theta, &sub_bounds, ss_curr, &mut diag)
+        } else {
+            update_lm_diag_and_projected_grad(&j_sub, &w_res, &sub_theta, &sub_bounds, ss_curr, &mut diag)
+        };
         last_max_g_cos = max_g_cos;
         if max_g_cos <= gtol {
             return Some(ReducedLmState { y_hat, ss_curr, converged: true });
@@ -82,12 +101,16 @@ pub(in crate::solver) fn run_reduced_lm_with_domain(
         let mut accepted = false;
         let mut lam = 0.0_f64;
         for _ in 0..25 {
+            if is_cancelled(cancelled) {
+                return None;
+            }
             let Ok((step, lam_u)) = factor.solve(&diag, delta, lam, &mut lm_ws) else {
                 break;
             };
             lam = lam_u;
             let ctx = LmStepContext { j_mat: &j_sub, w_res: &w_res, diag: &diag, theta: &sub_theta };
-            let Ok((trial, actual_step, p_norm)) = project_tr_trial(&ctx, None, &step, &sub_bounds, delta, &mut lam) else {
+            let rel_layout = use_rel_layout.then_some(layout);
+            let Ok((trial, actual_step, p_norm)) = project_tr_trial(&ctx, rel_layout, &step, &sub_bounds, delta, &mut lam) else {
                 break;
             };
             if iter == 0 && p_norm > 0.0 {
@@ -100,7 +123,7 @@ pub(in crate::solver) fn run_reduced_lm_with_domain(
             for (&orig, &v) in map_indices.iter().zip(trial.iter()) {
                 work[orig] = v;
             }
-            let trial_eval = eval_residuals_with_domain_ordered(model, layout, obs, work, require_positive_mean, sweep_ref, None);
+            let trial_eval = eval_residuals_with_domain_ordered(model, layout, obs, work, require_positive_mean, sweep_ref, cancelled);
             let act_red = match &trial_eval {
                 Some((_, _, ss_t)) if *ss_t < ss_curr => 1.0 - *ss_t / ss_curr,
                 _ => -1.0,
@@ -264,14 +287,27 @@ pub(in crate::solver) fn solve_profile_subproblem(
     fixed_val: f64,
     extra_fixed: &[usize],
     ss_within: f64,
+    cancelled: Option<&AtomicBool>,
 ) -> Option<ProfileStep> {
+    if is_cancelled(cancelled) {
+        return None;
+    }
     let mut target = ProfileTarget::new(layout, seed, fixed_idx, fixed_val, extra_fixed)?;
     if target.map_indices.is_empty() {
         let (_, _, ss) = eval_residuals(model, target.eval_layout.as_ref(), obs, &target.params)?;
         return Some(ProfileStep { objective: ss + ss_within, theta: target.into_full_theta(), converged: true });
     }
-    let state =
-        run_reduced_lm_with_domain(model, target.eval_layout.as_ref(), obs, &mut target.params, &target.map_indices, &target.bounds, 200, false)?;
+    let state = run_reduced_lm_with_domain(
+        model,
+        target.eval_layout.as_ref(),
+        obs,
+        &mut target.params,
+        &target.map_indices,
+        &target.bounds,
+        200,
+        false,
+        cancelled,
+    )?;
     Some(ProfileStep { objective: state.ss_curr + ss_within, theta: target.into_full_theta(), converged: state.converged })
 }
 
@@ -286,11 +322,16 @@ pub(in crate::solver) fn solve_profile_subproblem_poisson(
     fixed_idx: usize,
     fixed_val: f64,
     extra_fixed: &[usize],
+    cancelled: Option<&AtomicBool>,
 ) -> Option<ProfileStep> {
+    if is_cancelled(cancelled) {
+        return None;
+    }
     let mut target = ProfileTarget::new(layout, seed, fixed_idx, fixed_val, extra_fixed)?;
     let sweep_order = compute_sweep_order(obs);
     let sweep_ref = sweep_order.as_deref();
-    let (_, mut curr_y_hat, _) = eval_residuals_with_domain_ordered(model, target.eval_layout.as_ref(), obs, &target.params, true, sweep_ref, None)?;
+    let (_, mut curr_y_hat, _) =
+        eval_residuals_with_domain_ordered(model, target.eval_layout.as_ref(), obs, &target.params, true, sweep_ref, cancelled)?;
     if target.map_indices.is_empty() {
         let dev = poisson_deviance(obs, &curr_y_hat)?;
         return Some(ProfileStep { objective: dev, theta: target.into_full_theta(), converged: true });
@@ -302,13 +343,24 @@ pub(in crate::solver) fn solve_profile_subproblem_poisson(
     let active_indices = target.relational_scatter.is_none().then_some(target.map_indices.as_slice());
 
     for _ in 0..20 {
+        if is_cancelled(cancelled) {
+            return None;
+        }
         if assign_poisson_irls_weights(&mut work_obs, &curr_y_hat).is_err() {
             return None;
         }
         let mut trial = target.params.clone();
-        let Some(state) =
-            run_reduced_lm_with_domain(model, target.eval_layout.as_ref(), &work_obs, &mut trial, &target.map_indices, &target.bounds, 80, true)
-        else {
+        let Some(state) = run_reduced_lm_with_domain(
+            model,
+            target.eval_layout.as_ref(),
+            &work_obs,
+            &mut trial,
+            &target.map_indices,
+            &target.bounds,
+            80,
+            true,
+            cancelled,
+        ) else {
             irls_converged = false;
             break;
         };
@@ -336,7 +388,7 @@ pub(in crate::solver) fn solve_profile_subproblem_poisson(
             bounds: &target.bounds,
             curr_dev,
             sweep_order: sweep_ref,
-            cancelled: None,
+            cancelled,
         };
         if let Some(hit) = poisson_deviance_step_halving(&halving_in) {
             let rel_change = (curr_dev - hit.deviance).abs() / curr_dev.max(1.0);

@@ -412,8 +412,8 @@ fn qn_scale_from_sorted(sorted: &[f64]) -> Result<f64, StatsError> {
                     j += 1;
                 }
                 if j <= i + 1 {
-                    // No pair in row i is < pivot.
-                    left[i] = n;
+                    // No pair in row i is < pivot; keep `left[i]` intact so `left[i] - (i + 1)`
+                    // preserves the exact count of pairs strictly below the active window.
                     right[i] = 0;
                 } else {
                     right[i] = right[i].min(j - 1);

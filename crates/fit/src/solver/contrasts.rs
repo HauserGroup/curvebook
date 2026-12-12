@@ -28,6 +28,8 @@
 //!   57(1), 289–300.
 //! - Finney, D. J. (1978). *Statistical Method in Biological Assay*, 3rd ed. Charles Griffin.
 
+use std::sync::atomic::AtomicBool;
+
 use curvebook_doc::{
     CiBound, CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec, FitMethod, IdentifiabilityMode, OutlierHandling,
     ReplicateFitMode, WeightingScheme,
@@ -44,14 +46,19 @@ use crate::solver::datasets::fit_single_or_shared;
 use crate::solver::inference::obs_y_ss;
 use crate::solver::irls::{PoissonStepHalvingInput, assign_poisson_irls_weights, poisson_deviance, poisson_deviance_step_halving};
 use crate::solver::layout::{
-    ObsRecord, ParamBinding, ParameterLayout, build_observations_with_source, obs_replicate_count, obs_ss_within, project_theta,
-    uses_replicate_summary_moments,
+    ObsRecord, ParamBinding, ParameterLayout, build_observations_with_source, check_fit_abort, is_cancelled, obs_replicate_count, obs_ss_within,
+    project_theta, uses_replicate_summary_moments,
 };
 use crate::solver::lm::{
     LmDampWorkspace, LmStepContext, LmSubproblemFactor, TrStepOutcome, compute_jacobian_subset_ordered, compute_sweep_order, eval_residuals,
     eval_residuals_with_domain_ordered, mat_get, mat_set, project_tr_trial, quadratic_pred_num, scaled_l2_norm, stalled_lm_status,
     update_lm_diag_and_projected_grad, update_tr_radius_more,
 };
+
+/// Maximum number of pairwise contrasts allowed for `AllPairs` before rejecting to avoid OOM/CPU exhaustion.
+const MAX_ALL_PAIRS_CONTRASTS: usize = 2_000;
+/// Maximum number of `(pair, parameter)` contrast profile-likelihood searches before falling back to Wald CIs.
+const MAX_ALL_PAIRS_PROFILE_CONTRASTS: usize = 100;
 use crate::solver::profile::ReducedLmState;
 use crate::solver::results::{NonlinearFitResult, SolverConfig};
 use crate::types::{
@@ -297,6 +304,20 @@ pub fn compute_curve_parameter_contrasts(
     contrast_spec: &CurveParameterContrastSpec,
     target_parameters: Option<&[String]>,
 ) -> Result<CurveParameterContrastReport, FitError> {
+    compute_curve_parameter_contrasts_cancellable(model, datasets, hooks, config, contrast_spec, target_parameters, None)
+}
+
+/// Cancellable variant of [`compute_curve_parameter_contrasts`].
+pub fn compute_curve_parameter_contrasts_cancellable(
+    model: &dyn ParametricModel,
+    datasets: &[DatasetSeries],
+    hooks: &HookContext,
+    config: &SolverConfig,
+    contrast_spec: &CurveParameterContrastSpec,
+    target_parameters: Option<&[String]>,
+    cancelled: Option<&AtomicBool>,
+) -> Result<CurveParameterContrastReport, FitError> {
+    check_fit_abort(cancelled)?;
     if datasets.len() < 2 {
         return Err(FitError::InvalidParameter {
             name: "parameter_contrasts",
@@ -359,7 +380,7 @@ pub fn compute_curve_parameter_contrasts(
     joint_cfg.compute_homoscedasticity = false;
     joint_cfg.interpolate_unknowns = false;
 
-    let joint_fit = fit_single_or_shared(model, active_datasets, &joint_cfg, layout.clone(), obs.clone(), None)?;
+    let joint_fit = fit_single_or_shared(model, active_datasets, &joint_cfg, layout.clone(), obs.clone(), cancelled)?;
     if joint_fit.n_outliers_excluded > 0
         && let Some(rout) = &joint_fit.rout
     {
@@ -404,8 +425,14 @@ pub fn compute_curve_parameter_contrasts(
 
     let alpha = config.confidence.alpha();
     let is_poisson = config.method == FitMethod::PoissonDeviance;
+    let total_contrast_entries = pairs.len().saturating_mul(contrasted_param_indices.len());
     let profile_globally_blocked_reason: Option<&'static str> = if !contrast_spec.prefer_profile_ci {
         Some("Profile-likelihood CIs disabled by specification (prefer_profile_ci = false)")
+    } else if contrast_spec.family == CurveContrastFamily::AllPairs && total_contrast_entries > MAX_ALL_PAIRS_PROFILE_CONTRASTS {
+        warnings.push(format!(
+            "AllPairs parameter contrasts ({total_contrast_entries} entries) exceeded the profile-likelihood budget ({MAX_ALL_PAIRS_PROFILE_CONTRASTS}); using joint-covariance Wald CIs."
+        ));
+        Some("Profile-likelihood contrast CIs exceeded the AllPairs work budget; using joint-covariance Wald CIs")
     } else if layout.has_relational {
         Some("Profile-likelihood contrast CIs fall back to joint-covariance Wald under relational inequality constraints")
     } else if config.uses_predicted_y_weighting() {
@@ -422,6 +449,7 @@ pub fn compute_curve_parameter_contrasts(
         let mut raw_p_values: Vec<Option<f64>> = Vec::with_capacity(family_size_per_parameter);
 
         for &(ds_a, ds_b) in &pairs {
+            check_fit_abort(cancelled)?;
             let slot_a = match layout.bindings[ds_a][p_idx] {
                 ParamBinding::Free(slot) => Some(slot),
                 ParamBinding::Fixed(_) => None,
@@ -465,7 +493,9 @@ pub fn compute_curve_parameter_contrasts(
                 est_b,
                 diff,
                 non_parallel_warning,
+                cancelled,
             });
+            check_fit_abort(cancelled)?;
             raw_p_values.push(entry.p_value_unadjusted);
             param_entries.push(entry);
         }
@@ -498,7 +528,16 @@ fn build_contrast_pairs(datasets: &[DatasetSeries], family: CurveContrastFamily)
     let g = datasets.len();
     match family {
         CurveContrastFamily::AllPairs => {
-            let mut pairs = Vec::with_capacity(g * (g - 1) / 2);
+            let n_pairs = g.saturating_mul(g.saturating_sub(1)) / 2;
+            if n_pairs > MAX_ALL_PAIRS_CONTRASTS {
+                return Err(FitError::InvalidParameter {
+                    name: "parameter_contrasts",
+                    reason: format!(
+                        "AllPairs curve contrasts for {g} datasets require {n_pairs} pairs, exceeding the limit of {MAX_ALL_PAIRS_CONTRASTS}; use VsControl instead"
+                    ),
+                });
+            }
+            let mut pairs = Vec::with_capacity(n_pairs);
             for a in 0..g {
                 for b in (a + 1)..g {
                     pairs.push((a, b));
@@ -586,6 +625,7 @@ struct SingleContrastCtx<'a> {
     est_b: f64,
     diff: f64,
     non_parallel_warning: Option<String>,
+    cancelled: Option<&'a AtomicBool>,
 }
 
 fn compute_single_pair_contrast(ctx: &SingleContrastCtx<'_>) -> ParameterContrastEntry {
@@ -743,6 +783,7 @@ fn compute_single_pair_contrast(ctx: &SingleContrastCtx<'_>) -> ParameterContras
             se,
             crit,
             ctx.extra_fixed,
+            ctx.cancelled,
         );
         match prof_res {
             Ok(ProfileContrastOutcome { lo: CiBound::Finite(p_lo), hi: CiBound::Finite(p_hi), p_value_profile }) => {
@@ -863,6 +904,7 @@ struct ContrastProfileRay<'a> {
     slot_a: usize,
     slot_b: usize,
     var_diff: f64,
+    cancelled: Option<&'a AtomicBool>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -882,7 +924,11 @@ fn compute_contrast_profile_ci(
     se_diff: f64,
     crit: f64,
     extra_fixed: &[usize],
+    cancelled: Option<&AtomicBool>,
 ) -> Result<ProfileContrastOutcome, String> {
+    if is_cancelled(cancelled) {
+        return Err("Cancelled".to_owned());
+    }
     if !ss_min.is_finite() || ss_min < 0.0 {
         return Err("Non-finite minimum objective; fell back to joint-covariance Wald CI".to_owned());
     }
@@ -897,15 +943,18 @@ fn compute_contrast_profile_ci(
     let base_step = (crit * se_diff).max(1e-12 * delta_hat.abs().max(1.0));
     let var_diff = se_diff * se_diff;
     let mut solve_at = |d: f64, seed: &[f64]| -> Option<ProfileStep> {
+        if is_cancelled(cancelled) {
+            return None;
+        }
         if is_poisson {
-            solve_contrast_profile_subproblem_poisson(model, layout, obs, seed, slot_a, slot_b, d, extra_fixed)
+            solve_contrast_profile_subproblem_poisson(model, layout, obs, seed, slot_a, slot_b, d, extra_fixed, cancelled)
         } else {
-            solve_contrast_profile_subproblem(model, layout, obs, seed, slot_a, slot_b, d, extra_fixed, ss_within_total)
+            solve_contrast_profile_subproblem(model, layout, obs, seed, slot_a, slot_b, d, extra_fixed, ss_within_total, cancelled)
         }
     };
 
-    let lo_ray = ContrastProfileRay { dir: -1.0, delta_hat, theta_hat, ss_min, ss_crit, base_step, cov, slot_a, slot_b, var_diff };
-    let hi_ray = ContrastProfileRay { dir: 1.0, delta_hat, theta_hat, ss_min, ss_crit, base_step, cov, slot_a, slot_b, var_diff };
+    let lo_ray = ContrastProfileRay { dir: -1.0, delta_hat, theta_hat, ss_min, ss_crit, base_step, cov, slot_a, slot_b, var_diff, cancelled };
+    let hi_ray = ContrastProfileRay { dir: 1.0, delta_hat, theta_hat, ss_min, ss_crit, base_step, cov, slot_a, slot_b, var_diff, cancelled };
     let lo = trace_contrast_profile_endpoint(&lo_ray, &mut solve_at);
     let hi = trace_contrast_profile_endpoint(&hi_ray, &mut solve_at);
 
@@ -983,6 +1032,9 @@ where
     let mut flat_streak = 0_usize;
 
     for iter in 0..24 {
+        if is_cancelled(ray.cancelled) {
+            return CiBound::Open;
+        }
         let cand = ray.delta_hat + ray.dir * step;
         if !cand.is_finite() {
             return CiBound::Open;
@@ -1149,7 +1201,11 @@ fn run_contrast_reduced_lm(
     sub_bounds: &[(Option<f64>, Option<f64>)],
     max_iters: usize,
     require_positive_mean: bool,
+    cancelled: Option<&AtomicBool>,
 ) -> Option<ReducedLmState> {
+    if is_cancelled(cancelled) {
+        return None;
+    }
     let sub_k = reduced_indices.len();
     let mut sub_theta: Vec<f64> = reduced_indices.iter().map(|&i| work[i]).collect();
     project_theta(&mut sub_theta, sub_bounds);
@@ -1172,9 +1228,13 @@ fn run_contrast_reduced_lm(
         work[orig] = v;
     }
     work[slot_b] = work[slot_a] + delta;
-    let (mut w_res, mut y_hat, mut ss_curr) = eval_residuals_with_domain_ordered(model, layout, obs, work, require_positive_mean, sweep_ref, None)?;
+    let (mut w_res, mut y_hat, mut ss_curr) =
+        eval_residuals_with_domain_ordered(model, layout, obs, work, require_positive_mean, sweep_ref, cancelled)?;
 
     while iter < max_iters {
+        if is_cancelled(cancelled) {
+            return None;
+        }
         for (&orig, &v) in reduced_indices.iter().zip(sub_theta.iter()) {
             work[orig] = v;
         }
@@ -1291,7 +1351,11 @@ fn solve_contrast_profile_subproblem(
     delta: f64,
     extra_fixed: &[usize],
     ss_within: f64,
+    cancelled: Option<&AtomicBool>,
 ) -> Option<ProfileStep> {
+    if is_cancelled(cancelled) {
+        return None;
+    }
     let k = layout.k_free();
     if k < 2 || slot_a >= k || slot_b >= k || slot_a == slot_b || !delta.is_finite() {
         return None;
@@ -1321,6 +1385,7 @@ fn solve_contrast_profile_subproblem(
         &sub_bounds,
         200,
         false,
+        cancelled,
     )?;
     Some(ProfileStep { objective: state.ss_curr + ss_within, theta: work, converged: state.converged })
 }
@@ -1335,7 +1400,11 @@ fn solve_contrast_profile_subproblem_poisson(
     slot_b: usize,
     delta: f64,
     extra_fixed: &[usize],
+    cancelled: Option<&AtomicBool>,
 ) -> Option<ProfileStep> {
+    if is_cancelled(cancelled) {
+        return None;
+    }
     let k = layout.k_free();
     if k < 2 || slot_a >= k || slot_b >= k || slot_a == slot_b || !delta.is_finite() {
         return None;
@@ -1355,12 +1424,15 @@ fn solve_contrast_profile_subproblem_poisson(
 
     let sweep_order = compute_sweep_order(obs);
     let sweep_ref = sweep_order.as_deref();
-    let (_, mut curr_y_hat, _) = eval_residuals_with_domain_ordered(model, layout, obs, &work, true, sweep_ref, None)?;
+    let (_, mut curr_y_hat, _) = eval_residuals_with_domain_ordered(model, layout, obs, &work, true, sweep_ref, cancelled)?;
     let mut work_obs = obs.to_vec();
     let mut curr_dev = poisson_deviance(&work_obs, &curr_y_hat)?;
     let mut irls_converged = false;
 
     for _ in 0..20 {
+        if is_cancelled(cancelled) {
+            return None;
+        }
         if assign_poisson_irls_weights(&mut work_obs, &curr_y_hat).is_err() {
             return None;
         }
@@ -1379,6 +1451,7 @@ fn solve_contrast_profile_subproblem_poisson(
             &sub_bounds,
             80,
             true,
+            cancelled,
         ) else {
             irls_converged = false;
             break;

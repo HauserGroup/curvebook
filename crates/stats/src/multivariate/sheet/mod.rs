@@ -39,8 +39,7 @@ use super::clustering::{
     hierarchical_clustering_from_dist, pairwise_distance_matrix, pairwise_distance_unchecked,
 };
 use super::correlation::correlation_matrix_with_method_cancellable;
-use super::kmeans_consensus::{consensus_optimal_k_with_fits, kmeans_feature_anova, kmeans_with_algorithm};
-use super::mice::mice_predictive_mean_matching;
+use super::kmeans_consensus::{kmeans_feature_anova, kmeans_with_algorithm};
 use super::types::{KMeansResult, MultipleImputationConfig, MultipleImputationResult};
 use crate::CancellableStatsError;
 use crate::common::{
@@ -189,9 +188,9 @@ fn run_multivariate_analysis_inner(
         }
         MultivariateSpec::Pca { standardize, parallel_analysis_seed, pcr_outcome_column, retention_rule, emit_extra_matrices } => {
             if let Some(outcome_col) = *pcr_outcome_column {
-                return Ok(run_pcr_branch(sheet, spec, *standardize, *parallel_analysis_seed, outcome_col, *retention_rule, *emit_extra_matrices)?);
+                return run_pcr_branch(sheet, spec, *standardize, *parallel_analysis_seed, outcome_col, *retention_rule, *emit_extra_matrices, cancelled);
             }
-            run_unsupervised_pca_branch(&mut out, sheet, spec, *standardize, *parallel_analysis_seed, *retention_rule, *emit_extra_matrices)?;
+            run_unsupervised_pca_branch(&mut out, sheet, spec, *standardize, *parallel_analysis_seed, *retention_rule, *emit_extra_matrices, cancelled)?;
         }
         MultivariateSpec::Clustering {
             k_means_k,
@@ -244,11 +243,22 @@ fn run_multivariate_analysis_inner(
             };
 
             let (consensus_res, sweep_results) = if *use_consensus && n >= 4 && k_max >= 2 {
-                let (cons, cons_fits) = consensus_optimal_k_with_fits(&rows, 2, k_max, dist_metric, km_algo, 0xC105_7E57)?;
+                let (cons, cons_fits) = super::kmeans_consensus::consensus_optimal_k_with_fits_cancellable(
+                    &rows,
+                    2,
+                    k_max,
+                    dist_metric,
+                    km_algo,
+                    0xC105_7E57,
+                    cancelled,
+                )?;
                 (Some(cons), cons_fits)
             } else {
                 let mut sr: Vec<KMeansResult> = Vec::new();
                 for k_try in 2..=k_max {
+                    if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+                        return Err(CancellableStatsError::Cancelled);
+                    }
                     if let Ok(res) = kmeans_with_algorithm(&rows, k_try, dist_metric, km_algo, 0xC105_7E57) {
                         sr.push(res);
                     }
@@ -466,7 +476,16 @@ fn run_multivariate_analysis_inner(
             append_ignored_text_checklist_and_footnote(&mut out, "clustering", &extracted.ignored_non_numeric);
         }
         MultivariateSpec::MultipleImputation { imputations_m, max_iters, seed, response_column, predictor_columns } => {
-            run_multiple_imputation_branch(&mut out, sheet, spec, (*imputations_m, *max_iters, *seed), *response_column, predictor_columns, p_fmt)?;
+            run_multiple_imputation_branch(
+                &mut out,
+                sheet,
+                spec,
+                (*imputations_m, *max_iters, *seed),
+                *response_column,
+                predictor_columns,
+                p_fmt,
+                cancelled,
+            )?;
         }
     }
 
@@ -474,6 +493,7 @@ fn run_multivariate_analysis_inner(
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_multiple_imputation_branch(
     out: &mut ResultSheet,
     sheet: &DataSheet,
@@ -482,7 +502,8 @@ fn run_multiple_imputation_branch(
     response_column: Option<usize>,
     predictor_columns: &[usize],
     p_fmt: curvebook_doc::PValueFormat,
-) -> Result<(), StatsError> {
+    cancelled: Option<&AtomicBool>,
+) -> Result<(), CancellableStatsError> {
     let (imputations_m, max_iters, seed) = mice_params;
     let extracted = extract_mi_columns(sheet, &spec.selected_data_sets, response_column, predictor_columns)?;
     let config = MultipleImputationConfig {
@@ -493,7 +514,7 @@ fn run_multiple_imputation_branch(
         predictor_cols: extracted.model_predictor_cols,
         confidence: spec.confidence_level,
     };
-    let res = mice_predictive_mean_matching(&extracted.labels, &extracted.cols, &config)?;
+    let res = super::mice::mice_predictive_mean_matching_cancellable(&extracted.labels, &extracted.cols, &config, cancelled)?;
     populate_mi_result_sheet(out, &res, p_fmt, spec.confidence_level);
     let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Regression, res.n_rows);
     accounting.excluded_cells = extracted.excluded_cells;

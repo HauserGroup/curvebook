@@ -12,6 +12,8 @@
 //! - Marsaglia, G., & Tsang, W. W. (2000). A simple method for generating gamma variables. *ACM
 //!   Transactions on Mathematical Software*, 26(3), 363-372.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::student_t_two_sided_p;
@@ -20,9 +22,18 @@ use curvebook_math::rng::DeterministicRng;
 use curvebook_math::sum::{NeumaierSum, SummaryMoments, pearson_r};
 
 use super::types::{MultipleImputationConfig, MultipleImputationResult, RubinPooledEstimate};
+use crate::CancellableStatsError;
 use crate::common::{t_crit_two_sided, validate_finite_slice};
 use crate::error::StatsError;
 use crate::regression::multiple_linear_regression;
+
+/// Maximum total retained imputed cells (`m * n_rows * p`) allowed in MICE PMM (CB-789).
+const MAX_MICE_RETAINED_CELLS: usize = 5_000_000;
+
+#[inline]
+fn is_cancelled(flag: Option<&AtomicBool>) -> bool {
+    flag.is_some_and(|f| f.load(Ordering::Relaxed))
+}
 
 /// Combine `m` scalar parameter estimates `estimates` (`Q_1..Q_m`) and corresponding
 /// within-imputation variances `variances` (`U_1..U_m`, i.e., `SE_k^2`) via Rubin's (1987)
@@ -155,20 +166,37 @@ pub fn mice_predictive_mean_matching(
     cols: &[Vec<Option<f64>>],
     config: &MultipleImputationConfig,
 ) -> Result<MultipleImputationResult, StatsError> {
+    match mice_predictive_mean_matching_cancellable(labels, cols, config, None) {
+        Ok(res) => Ok(res),
+        Err(CancellableStatsError::Stats(e)) => Err(e),
+        Err(CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "mice_cancelled" }),
+    }
+}
+
+/// Cooperative-cancellation variant of [`mice_predictive_mean_matching`].
+pub fn mice_predictive_mean_matching_cancellable(
+    labels: &[String],
+    cols: &[Vec<Option<f64>>],
+    config: &MultipleImputationConfig,
+    cancelled: Option<&AtomicBool>,
+) -> Result<MultipleImputationResult, CancellableStatsError> {
+    if is_cancelled(cancelled) {
+        return Err(CancellableStatsError::Cancelled);
+    }
     let p = cols.len();
     if p == 0 {
-        return Err(StatsError::EmptyInput);
+        return Err(StatsError::EmptyInput.into());
     }
     if labels.len() != p {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: p, actual: labels.len() }));
+        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: p, actual: labels.len() }).into());
     }
     let n_rows = cols[0].len();
     if n_rows < 3 {
-        return Err(StatsError::InsufficientSampleSize { context: "multiple imputation rows", required: 3, actual: n_rows });
+        return Err(StatsError::InsufficientSampleSize { context: "multiple imputation rows", required: 3, actual: n_rows }.into());
     }
     for col in cols {
         if col.len() != n_rows {
-            return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n_rows, actual: col.len() }));
+            return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n_rows, actual: col.len() }).into());
         }
     }
 
@@ -189,7 +217,7 @@ pub fn mice_predictive_mean_matching(
             }
         }
         if obs.len() < 2 {
-            return Err(StatsError::InsufficientSampleSize { context: "multiple imputation observed cells", required: 2, actual: obs.len() });
+            return Err(StatsError::InsufficientSampleSize { context: "multiple imputation observed cells", required: 2, actual: obs.len() }.into());
         }
         total_missing += mis.len();
         missing_counts.push(mis.len());
@@ -198,13 +226,16 @@ pub fn mice_predictive_mean_matching(
     }
 
     if !(2..=50).contains(&config.imputations_m) {
-        return Err(StatsError::InvalidParameter { name: "imputations_m", value: config.imputations_m as f64 });
+        return Err(StatsError::InvalidParameter { name: "imputations_m", value: config.imputations_m as f64 }.into());
     }
     if !(1..=100).contains(&config.max_iters) {
-        return Err(StatsError::InvalidParameter { name: "max_iters", value: config.max_iters as f64 });
+        return Err(StatsError::InvalidParameter { name: "max_iters", value: config.max_iters as f64 }.into());
     }
     let m = config.imputations_m;
     let max_iters = config.max_iters;
+    if m.checked_mul(n_rows).and_then(|v| v.checked_mul(p)).is_none_or(|cells| cells > MAX_MICE_RETAINED_CELLS) {
+        return Err(StatsError::InvalidParameter { name: "mice_retained_cells", value: (m as f64) * (n_rows as f64) * (p as f64) }.into());
+    }
     let mut rng = DeterministicRng::from_seed(config.seed);
 
     let mut base_rows = vec![vec![0.0_f64; p]; n_rows];
@@ -220,14 +251,26 @@ pub fn mice_predictive_mean_matching(
     let mut imputed_datasets = Vec::with_capacity(m);
     if total_missing == 0 {
         for _ in 0..m {
+            if is_cancelled(cancelled) {
+                return Err(CancellableStatsError::Cancelled);
+            }
             imputed_datasets.push(base_rows.clone());
         }
     } else {
         for _imp_idx in 0..m {
+            if is_cancelled(cancelled) {
+                return Err(CancellableStatsError::Cancelled);
+            }
             let mut work = base_rows.clone();
             initialize_missing_cells(&mut work, &obs_indices, &mis_indices, &mut rng);
             for _iter in 0..max_iters {
+                if is_cancelled(cancelled) {
+                    return Err(CancellableStatsError::Cancelled);
+                }
                 for j in 0..p {
+                    if is_cancelled(cancelled) {
+                        return Err(CancellableStatsError::Cancelled);
+                    }
                     if mis_indices[j].is_empty() {
                         continue;
                     }

@@ -69,12 +69,12 @@ use super::parametric::{
     two_group_method_supports_bootstrap_ci, two_group_method_supports_tost, unpaired_t_test, unpaired_t_test_from_summary_with_alternative,
     unpaired_t_test_with_alternative, welch_t_test, welch_t_test_from_summary_with_alternative, welch_t_test_with_alternative,
 };
-use super::shift_function::{ShiftFunctionResult, doksum_shift_function};
+use super::shift_function::{ShiftFunctionResult, doksum_shift_function_cancellable};
 use super::yuen::{PairedYuenResult, UnpairedYuenResult, yuen_paired_test, yuen_unpaired_test};
 use crate::CancellableStatsError;
 use crate::bootstrap::{
-    bootstrap_two_group_paired_with_distributions, bootstrap_two_group_unpaired_with_distributions, bootstrap_yuen_paired_studentized_t,
-    bootstrap_yuen_unpaired_studentized_t, validate_bootstrap_spec,
+    bootstrap_two_group_paired_with_distributions_cancellable, bootstrap_two_group_unpaired_with_distributions_cancellable,
+    bootstrap_yuen_paired_studentized_t_cancellable, bootstrap_yuen_unpaired_studentized_t_cancellable, validate_bootstrap_spec,
 };
 use crate::column::{
     OneSampleTResult, one_sample_t_test_with_alternative, shapiro_wilk, summarize_pre_summarized_points, wilcoxon_max_achievable_coverage_percent,
@@ -566,7 +566,7 @@ fn run_two_group_analysis_inner(
             }
             TwoGroupMethod::ShiftFunction => {
                 let boot_spec = tg.bootstrap_ci.unwrap_or_default();
-                let out = doksum_shift_function(&lvl_a.values, &lvl_b.values, conf, boot_spec)?;
+                let out = doksum_shift_function_cancellable(&lvl_a.values, &lvl_b.values, conf, boot_spec, cancelled)?;
                 populate_shift_function_sheet(&mut res, pair, &out, conf);
             }
             TwoGroupMethod::YuenT => {
@@ -588,7 +588,7 @@ fn run_two_group_analysis_inner(
         if tg.method != TwoGroupMethod::ShiftFunction
             && let Some(boot_spec) = tg.bootstrap_ci
         {
-            append_selected_two_group_bootstrap_tab(&mut res, pair, &lvl_a.values, &lvl_b.values, false, is_lognormal, tg, boot_spec, conf)?;
+            append_selected_two_group_bootstrap_tab(&mut res, pair, &lvl_a.values, &lvl_b.values, false, is_lognormal, tg, boot_spec, conf, cancelled)?;
         }
         return Ok(res);
     }
@@ -714,7 +714,7 @@ fn run_two_group_analysis_inner(
         }
         TwoGroupMethod::ShiftFunction => {
             let boot_spec = tg.bootstrap_ci.unwrap_or_default();
-            let out = doksum_shift_function(&ca.values, &cb.values, conf, boot_spec)?;
+            let out = doksum_shift_function_cancellable(&ca.values, &cb.values, conf, boot_spec, cancelled)?;
             populate_shift_function_sheet(&mut res, pair, &out, conf);
             res.observation_accounting = Some(unpaired_accounting());
             append_ignored_text_checklist_and_footnote(&mut res, "Doksum shift function", &unpaired_ignored());
@@ -741,7 +741,7 @@ fn run_two_group_analysis_inner(
             Some((px, py)) => (px.as_slice(), py.as_slice(), true),
             None => (ca.values.as_slice(), cb.values.as_slice(), false),
         };
-        append_selected_two_group_bootstrap_tab(&mut res, pair, vals_a, vals_b, is_paired, is_lognormal, tg, boot_spec, conf)?;
+        append_selected_two_group_bootstrap_tab(&mut res, pair, vals_a, vals_b, is_paired, is_lognormal, tg, boot_spec, conf, cancelled)?;
     }
     Ok(res)
 }
@@ -757,13 +757,14 @@ fn append_selected_two_group_bootstrap_tab(
     tg: &TwoGroupSpec,
     boot_spec: BootstrapCiSpec,
     conf: ConfidenceLevel,
-) -> Result<(), StatsError> {
+    cancelled: Option<&AtomicBool>,
+) -> Result<(), CancellableStatsError> {
     match tg.method {
-        TwoGroupMethod::YuenT => append_yuen_bootstrap_tab(res, pair, vals_a, vals_b, tg.trim_proportion, None, boot_spec, conf),
+        TwoGroupMethod::YuenT => append_yuen_bootstrap_tab(res, pair, vals_a, vals_b, tg.trim_proportion, None, boot_spec, conf, cancelled),
         TwoGroupMethod::PairedYuenT => {
-            append_yuen_bootstrap_tab(res, pair, vals_a, vals_b, tg.trim_proportion, Some(tg.paired_trimmed_estimand), boot_spec, conf)
+            append_yuen_bootstrap_tab(res, pair, vals_a, vals_b, tg.trim_proportion, Some(tg.paired_trimmed_estimand), boot_spec, conf, cancelled)
         }
-        _ => append_two_group_bootstrap_tab(res, pair, vals_a, vals_b, paired, is_lognormal, boot_spec, conf),
+        _ => append_two_group_bootstrap_tab(res, pair, vals_a, vals_b, paired, is_lognormal, boot_spec, conf, cancelled),
     }
 }
 
@@ -777,7 +778,8 @@ fn append_two_group_bootstrap_tab(
     is_lognormal: bool,
     boot_spec: BootstrapCiSpec,
     conf: ConfidenceLevel,
-) -> Result<(), StatsError> {
+    cancelled: Option<&AtomicBool>,
+) -> Result<(), CancellableStatsError> {
     let (log_a, log_b);
     let (sample_a, sample_b) = if is_lognormal {
         let param_name = if paired { "ratio_paired_x" } else { "lognormal_x" };
@@ -788,9 +790,9 @@ fn append_two_group_bootstrap_tab(
         (vals_a, vals_b)
     };
     let summary = if paired {
-        bootstrap_two_group_paired_with_distributions(sample_a, sample_b, conf, boot_spec)?
+        bootstrap_two_group_paired_with_distributions_cancellable(sample_a, sample_b, conf, boot_spec, cancelled)?
     } else {
-        bootstrap_two_group_unpaired_with_distributions(sample_a, sample_b, conf, boot_spec)?
+        bootstrap_two_group_unpaired_with_distributions_cancellable(sample_a, sample_b, conf, boot_spec, cancelled)?
     };
     let method_label = match boot_spec.method {
         BootstrapCiMethod::Bca => "BCa (bias-corrected and accelerated)",
@@ -3309,24 +3311,53 @@ fn append_yuen_bootstrap_tab(
     paired_estimand: Option<PairedTrimmedEstimand>,
     boot_spec: BootstrapCiSpec,
     conf: ConfidenceLevel,
-) -> Result<(), StatsError> {
+    cancelled: Option<&AtomicBool>,
+) -> Result<(), CancellableStatsError> {
     let pct = conf.percent();
     let trim_pct = trim_proportion * 100.0;
     let (row_label, resampling_note, outcome) = match paired_estimand {
         None => (
             format!("Trimmed-mean difference ({trim_pct:.0}%/tail): {} - {}", pair.lbl_a, pair.lbl_b),
             "independent within-group resampling",
-            bootstrap_yuen_unpaired_studentized_t(vals_a, vals_b, trim_proportion, conf, boot_spec),
+            match bootstrap_yuen_unpaired_studentized_t_cancellable(vals_a, vals_b, trim_proportion, conf, boot_spec, cancelled) {
+                Ok(b) => Ok(b),
+                Err(CancellableStatsError::Stats(e)) => Err(e),
+                Err(CancellableStatsError::Cancelled) => return Err(CancellableStatsError::Cancelled),
+            },
         ),
         Some(PairedTrimmedEstimand::WithinPairDifferences) => (
             format!("Trimmed mean of within-pair differences ({trim_pct:.0}%/tail): {} - {}", pair.lbl_a, pair.lbl_b),
             "whole-pair resampling (target: trimmed mean of within-pair differences)",
-            bootstrap_yuen_paired_studentized_t(vals_a, vals_b, trim_proportion, PairedTrimmedEstimand::WithinPairDifferences, conf, boot_spec),
+            match bootstrap_yuen_paired_studentized_t_cancellable(
+                vals_a,
+                vals_b,
+                trim_proportion,
+                PairedTrimmedEstimand::WithinPairDifferences,
+                conf,
+                boot_spec,
+                cancelled,
+            ) {
+                Ok(b) => Ok(b),
+                Err(CancellableStatsError::Stats(e)) => Err(e),
+                Err(CancellableStatsError::Cancelled) => return Err(CancellableStatsError::Cancelled),
+            },
         ),
         Some(PairedTrimmedEstimand::MarginalTrimmedMeans) => (
             format!("Difference of marginal trimmed means ({trim_pct:.0}%/tail): {} - {}", pair.lbl_a, pair.lbl_b),
             "whole-pair resampling (target: difference of marginal trimmed means)",
-            bootstrap_yuen_paired_studentized_t(vals_a, vals_b, trim_proportion, PairedTrimmedEstimand::MarginalTrimmedMeans, conf, boot_spec),
+            match bootstrap_yuen_paired_studentized_t_cancellable(
+                vals_a,
+                vals_b,
+                trim_proportion,
+                PairedTrimmedEstimand::MarginalTrimmedMeans,
+                conf,
+                boot_spec,
+                cancelled,
+            ) {
+                Ok(b) => Ok(b),
+                Err(CancellableStatsError::Stats(e)) => Err(e),
+                Err(CancellableStatsError::Cancelled) => return Err(CancellableStatsError::Cancelled),
+            },
         ),
     };
 

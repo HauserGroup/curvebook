@@ -184,3 +184,109 @@ fn two_group_shift_function_result_sheet_emits_decile_table_and_scalars() {
     assert!(res.scalars.iter().any(|s| s.key == "ShiftD90"));
     assert!(res.scalars.iter().any(|s| s.key == "SimultaneousCriticalValue"));
 }
+
+#[test]
+fn qn_scale_large_sample_with_outlier_matches_exact_order_statistic() {
+    // CB-697: n = 400 with an extreme outlier triggers the narrowing loop where a row has no pair < pivot.
+    let mut xs: Vec<f64> = (0..399).map(|i| (i as f64) * 0.1).collect();
+    xs.push(1.0e6);
+    let qn = curvebook_stats::column::qn_scale(&xs).expect("qn_scale");
+    // Compare against brute-force k-th pairwise difference on the same sorted data.
+    let n = xs.len();
+    let mut diffs = Vec::with_capacity(n * (n - 1) / 2);
+    for i in 0..n {
+        for j in (i + 1)..n {
+            diffs.push((xs[j] - xs[i]).abs());
+        }
+    }
+    diffs.sort_by(f64::total_cmp);
+    let h = n / 2 + 1;
+    let k_idx = h * (h - 1) / 2 - 1;
+    let raw_expected = diffs[k_idx];
+    // qn = dn * 2.219144465985076 * raw_expected, dn = n / (n + 3.8) for even n > 12 (Rousseeuw & Croux 1993)
+    let expected = (n as f64 / (n as f64 + 3.8)) * 2.219_144_465_985_076 * raw_expected;
+    assert!((qn - expected).abs() <= 1e-10 * expected, "qn={qn}, expected={expected}");
+}
+
+#[test]
+fn extreme_scale_trimmed_mean_anova_and_subnormal_guards() {
+    use curvebook_math::ConfidenceLevel;
+    use curvebook_stats::anova::{trimmed_means_one_way_anova, unequal_variance_one_way_anova};
+    use curvebook_stats::bootstrap::bca_jackknife_acceleration;
+    use curvebook_stats::column::summarize_trimmed_mean;
+    use curvebook_stats::multiplicity::GroupComparisonInput;
+    use curvebook_stats::two_group::{one_sample_t_test_from_summary, unpaired_t_test_from_summary};
+
+    // CB-698: trimmed_means_one_way_anova with 1e200 spread ratio must not overflow.
+    let g1 = [0.0, 1e-100, 2e-100, 3e-100, 4e-100];
+    let g2 = [0.0, 1e100, 2e100, 3e100, 4e100];
+    let t_res = trimmed_means_one_way_anova(&[&g1[..], &g2[..]], 0.2).expect("trimmed anova");
+    assert!(t_res.f_statistic.is_finite() && t_res.p_value.is_finite());
+
+    // CB-699: summarize_trimmed_mean with span = hi - lo overflow.
+    let wide = [-1e308, 0.0, 1e308];
+    let tm = summarize_trimmed_mean(&wide, 0.0, ConfidenceLevel::DEFAULT_95).expect("wide trimmed mean");
+    assert!(tm.trimmed_mean.is_finite());
+    assert!(tm.trimmed_se.is_some_and(f64::is_finite));
+
+    // CB-797: BCa jackknife acceleration on subnormal values must not produce NaN.
+    let sub = [0.0, 1e-320, 2e-320, 4e-320];
+    let acc = bca_jackknife_acceleration(&sub).expect("subnormal bca accel");
+    assert!(acc.is_finite(), "acc={acc}");
+
+    // CB-800: summary t-tests must reject n > 2^53 instead of silently saturating usize.
+    assert!(unpaired_t_test_from_summary((1.0, 1.0, 1e30), (2.0, 1.0, 10.0), true, ConfidenceLevel::DEFAULT_95).is_err());
+    assert!(one_sample_t_test_from_summary(1.0, 1.0, 1e30, 0.0, true, ConfidenceLevel::DEFAULT_95).is_err());
+
+    // CB-820: unequal_variance_one_way_anova at sd = 1e80 and 1e160 must be scale-invariant and finite.
+    let base = unequal_variance_one_way_anova(&[
+        GroupComparisonInput { index: 0, label: "A".to_owned(), n: 10.0, mean: 1.0, sd: 2.0 },
+        GroupComparisonInput { index: 1, label: "B".to_owned(), n: 12.0, mean: 3.0, sd: 4.0 },
+        GroupComparisonInput { index: 2, label: "C".to_owned(), n: 15.0, mean: 2.0, sd: 1.5 },
+    ])
+    .expect("base welch/bf");
+    for scale in [1e80_f64, 1e160_f64, 1e-200_f64] {
+        let scaled = unequal_variance_one_way_anova(&[
+            GroupComparisonInput { index: 0, label: "A".to_owned(), n: 10.0, mean: 1.0 * scale, sd: 2.0 * scale },
+            GroupComparisonInput { index: 1, label: "B".to_owned(), n: 12.0, mean: 3.0 * scale, sd: 4.0 * scale },
+            GroupComparisonInput { index: 2, label: "C".to_owned(), n: 15.0, mean: 2.0 * scale, sd: 1.5 * scale },
+        ])
+        .expect("scaled welch/bf");
+        assert!((scaled.welch_w - base.welch_w).abs() <= 1e-10 * base.welch_w.max(1.0));
+        assert!((scaled.brown_forsythe_f_star - base.brown_forsythe_f_star).abs() <= 1e-10 * base.brown_forsythe_f_star.max(1.0));
+        assert!((scaled.brown_forsythe_df2 - base.brown_forsythe_df2).abs() <= 1e-10 * base.brown_forsythe_df2.max(1.0));
+    }
+
+    // CB-819: retrodesign at df = 1.001 uses closed-form antiderivative without truncating tail mass.
+    let rd = curvebook_stats::retrodesign::retrodesign(0.5, 1.0, 0.05, 1.001).expect("retrodesign df=1.001");
+    let exag = rd.exaggeration.expect("finite exaggeration");
+    assert!(exag.is_finite() && exag > 100.0, "expected large untruncated exaggeration at df=1.001, got {exag}");
+}
+
+#[test]
+fn two_group_bootstrap_and_shift_function_respect_cancellation() {
+    use std::sync::atomic::AtomicBool;
+    use curvebook_stats::CancellableStatsError;
+    use curvebook_stats::two_group::run_two_group_analysis_cancellable;
+
+    let a = [12.1, 13.4, 14.0, 15.2, 16.5, 18.1, 20.4, 23.0, 28.5, 35.0];
+    let b = [10.0, 10.5, 11.2, 11.8, 12.4, 13.1, 14.0, 15.2, 16.8, 19.0];
+    let ds = make_column_sheet(&[("Treated", &a), ("Control", &b)]);
+    let cancel = AtomicBool::new(true);
+
+    let tg_sf = TwoGroupSpec {
+        method: TwoGroupMethod::ShiftFunction,
+        bootstrap_ci: Some(BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 2_000, seed: 7 }),
+        ..TwoGroupSpec::default()
+    };
+    let spec_sf = AnalysisSpec::new(SheetId::new("res-sf-c"), SheetId::new("data-1"), AnalysisKind::TwoGroupComparison(tg_sf)).unwrap();
+    assert!(matches!(run_two_group_analysis_cancellable(&ds, &spec_sf, &tg_sf, Some(&cancel)), Err(CancellableStatsError::Cancelled)));
+
+    let tg_boot = TwoGroupSpec {
+        method: TwoGroupMethod::UnpairedT,
+        bootstrap_ci: Some(BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 2_000, seed: 7 }),
+        ..TwoGroupSpec::default()
+    };
+    let spec_b = AnalysisSpec::new(SheetId::new("res-b-c"), SheetId::new("data-1"), AnalysisKind::TwoGroupComparison(tg_boot)).unwrap();
+    assert!(matches!(run_two_group_analysis_cancellable(&ds, &spec_b, &tg_boot, Some(&cancel)), Err(CancellableStatsError::Cancelled)));
+}

@@ -627,7 +627,11 @@ fn compute_fit_hougaard(
         return vec![f64::NAN; k_free];
     };
     let sqrt_w_opt: Option<Vec<f64>> = if is_poisson {
-        if lm_out.y_hat.iter().all(|&yh| yh.is_finite() && yh > 0.0) { Some(lm_out.y_hat.iter().map(|&yh| 1.0 / yh.sqrt()).collect()) } else { None }
+        if lm_out.y_hat.iter().all(|&yh| yh.is_finite() && yh > 0.0) {
+            Some(obs.iter().zip(lm_out.y_hat.iter()).map(|(o, &yh)| ((o.rep_n.max(1) as f64) / yh).sqrt()).collect())
+        } else {
+            None
+        }
     } else {
         Some(obs.iter().map(|o| o.sqrt_weight).collect())
     };
@@ -675,6 +679,7 @@ fn reconcile_unstable_uncertainty(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::solver) fn finalize_fit_uncertainty(
     model: &dyn ParametricModel,
     layout: &ParameterLayout,
@@ -683,6 +688,7 @@ pub(in crate::solver) fn finalize_fit_uncertainty(
     df: usize,
     ss_within_total: f64,
     config: &SolverConfig,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<FinalizedUncertainty, FitError> {
     let k_free = layout.k_free();
     if config.method == FitMethod::RobustCauchy {
@@ -765,16 +771,19 @@ pub(in crate::solver) fn finalize_fit_uncertainty(
         FitMethod::RobustCauchy => vec![(CiBound::Open, CiBound::Open); k_free],
         FitMethod::PoissonDeviance => {
             if profile_computed {
-                compute_deviance_profile_likelihood_cis_checked(
+                let cis = compute_deviance_profile_likelihood_cis_checked(
                     &lm_out.theta,
                     lm_out.weighted_ss,
                     &cov,
                     &bounds,
                     config.confidence,
+                    cancelled,
                     |fixed_idx, fixed_val, seed| {
-                        solve_profile_subproblem_poisson(model, layout, obs, seed, fixed_idx, fixed_val, &unstable_from_reduction)
+                        solve_profile_subproblem_poisson(model, layout, obs, seed, fixed_idx, fixed_val, &unstable_from_reduction, cancelled)
                     },
-                )
+                );
+                check_fit_abort(cancelled)?;
+                cis
             } else if has_reduced_stable {
                 let mut cov_tmp = cov.clone();
                 cov_tmp.ambiguous = false;
@@ -791,7 +800,7 @@ pub(in crate::solver) fn finalize_fit_uncertainty(
                     wy2_acc.add(wy * wy);
                 }
                 wy2_acc.add(ss_within_total);
-                compute_profile_likelihood_cis_checked(
+                let cis = compute_profile_likelihood_cis_checked(
                     &lm_out.theta,
                     lm_out.weighted_ss,
                     Some(wy2_acc.total()),
@@ -799,10 +808,13 @@ pub(in crate::solver) fn finalize_fit_uncertainty(
                     &cov,
                     &bounds,
                     config.confidence,
+                    cancelled,
                     |fixed_idx, fixed_val, seed| {
-                        solve_profile_subproblem(model, layout, obs, seed, fixed_idx, fixed_val, &unstable_from_reduction, ss_within_total)
+                        solve_profile_subproblem(model, layout, obs, seed, fixed_idx, fixed_val, &unstable_from_reduction, ss_within_total, cancelled)
                     },
-                )
+                );
+                check_fit_abort(cancelled)?;
+                cis
             } else if has_reduced_stable {
                 let mut cov_tmp = cov.clone();
                 cov_tmp.ambiguous = false;

@@ -833,3 +833,60 @@ fn cb173_kendall_knight_matches_bruteforce_with_ties_scales_and_cancels() {
     let cancel = AtomicBool::new(true);
     assert!(matches!(run_analysis_cancellable(&sh, &spec, Some(&cancel)), Err(CancellableStatsError::Cancelled)));
 }
+
+#[test]
+fn spearman_asymmetric_ties_roc_zero_se_and_clustering_scale_invariance() {
+    use curvebook_doc::{ClusterDistance, ClusterLinkage, RocCiMethod};
+    use curvebook_stats::multivariate::{hierarchical_clustering_with_metrics, pairwise_distance_matrix, spearman_correlation};
+    use curvebook_stats::roc::{compare_roc_unpaired, roc_curve_analysis};
+
+    // CB-713: n=10 asymmetric ties with rho=-1.0 has exact two-sided p = 1/45 and sign invariance.
+    let x = [0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+    let y = [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let sp_neg = spearman_correlation(&x, &y).expect("spearman neg");
+    let sp_pos = spearman_correlation(&x, &x).expect("spearman pos");
+    assert!((sp_neg.p_value - 1.0 / 45.0).abs() < 1e-12, "p_neg={}", sp_neg.p_value);
+    assert!((sp_neg.p_value - sp_pos.p_value).abs() < 1e-12, "sign invariance broken: {} vs {}", sp_neg.p_value, sp_pos.p_value);
+
+    // CB-714: Zero-SE ROC comparison with non-zero auc_diff returns z = +inf, p = 0.0.
+    let r1 = roc_curve_analysis(&[0.0, 0.1, 0.2], &[0.8, 0.9, 1.0], RocCiMethod::DeLong, ConfidenceLevel::DEFAULT_95).expect("roc1");
+    let r2 = roc_curve_analysis(&[0.8, 0.9, 1.0], &[0.0, 0.1, 0.2], RocCiMethod::DeLong, ConfidenceLevel::DEFAULT_95).expect("roc2");
+    let cmp = compare_roc_unpaired(&r1, &r2);
+    assert!(cmp.auc_diff > 0.5 && cmp.z_statistic.is_infinite() && cmp.z_statistic > 0.0 && cmp.p_value == 0.0);
+
+    // CB-818: Cosine and Pearson clustering distances are scale-invariant at 1e-8 and 1e100.
+    for scale in [1e-8_f64, 1e100_f64] {
+        let rows = vec![vec![scale, 0.0], vec![2.0 * scale, 0.0], vec![-scale, 0.0]];
+        let d_cos = pairwise_distance_matrix(&rows, ClusterDistance::Cosine).expect("cosine");
+        assert!(d_cos[0][1].abs() < 1e-12, "scale={scale} parallel cosine={}", d_cos[0][1]);
+        assert!((d_cos[0][2] - 2.0).abs() < 1e-12, "scale={scale} antipodal cosine={}", d_cos[0][2]);
+        let rows_p = vec![vec![1.0 * scale, 2.0 * scale, 3.0 * scale], vec![2.0 * scale, 4.0 * scale, 6.0 * scale]];
+        let d_pear = pairwise_distance_matrix(&rows_p, ClusterDistance::Pearson).expect("pearson");
+        assert!(d_pear[0][1].abs() < 1e-12, "scale={scale} pearson={}", d_pear[0][1]);
+    }
+
+    // CB-799: Lance-Williams Ward/Centroid at 1e160 must not overflow to NaN -> 0.0.
+    let big_rows = vec![vec![0.0, 0.0], vec![1e160, 0.0], vec![0.0, 2e160], vec![3e160, 4e160]];
+    let merges = hierarchical_clustering_with_metrics(&big_rows, ClusterDistance::Euclidean, ClusterLinkage::Ward).expect("ward 1e160");
+    assert!(merges.iter().all(|m| m.distance.is_finite() && m.distance > 1e159), "merges={merges:?}");
+}
+
+#[test]
+fn cancellation_for_clustering_mice_pca_and_fisher_rxc() {
+    use std::sync::atomic::AtomicBool;
+    use curvebook_stats::CancellableStatsError;
+    use curvebook_stats::categorical::fisher_exact_rxc_cancellable;
+    use curvebook_stats::multivariate::{MultipleImputationConfig, mice_predictive_mean_matching_cancellable, pca_analysis_cancellable};
+
+    let cancel = AtomicBool::new(true);
+    let counts = vec![vec![5_u64, 3, 2], vec![2, 6, 4], vec![1, 2, 7]];
+    assert!(matches!(fisher_exact_rxc_cancellable(&counts, Some(&cancel)), Err(CancellableStatsError::Cancelled)));
+
+    let mat = DenseMatrix::from_row_major(5, 2, vec![1.0, 2.0, 2.0, 3.0, 3.0, 5.0, 4.0, 6.0, 5.0, 9.0]).unwrap();
+    let labels = vec!["X1".to_owned(), "X2".to_owned()];
+    assert!(matches!(pca_analysis_cancellable(&mat, &labels, true, Some(7), Some(&cancel)), Err(CancellableStatsError::Cancelled)));
+
+    let cols = vec![vec![Some(1.0), Some(2.0), None, Some(4.0)], vec![Some(2.0), None, Some(6.0), Some(8.0)]];
+    let cfg = MultipleImputationConfig { imputations_m: 3, max_iters: 2, seed: 7, response_col: None, predictor_cols: Vec::new(), confidence: ConfidenceLevel::DEFAULT_95 };
+    assert!(matches!(mice_predictive_mean_matching_cancellable(&labels, &cols, &cfg, Some(&cancel)), Err(CancellableStatsError::Cancelled)));
+}

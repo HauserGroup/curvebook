@@ -7,7 +7,7 @@ use curvebook_math::dist::student_t_two_sided_p;
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::sum::SummaryMoments;
 
-use super::super::pca::{compute_pca_extra_matrices, pca_analysis, select_pca_retained_components};
+use super::super::pca::{compute_pca_extra_matrices, select_pca_retained_components};
 use super::super::types::PcaResult;
 use super::extract::{extract_complete_matrix_rows_with_accounting, extract_raw_optional_columns};
 use crate::common::{
@@ -65,6 +65,7 @@ fn append_pca_extra_matrix_tabs(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run_unsupervised_pca_branch(
     out: &mut ResultSheet,
     sheet: &DataSheet,
@@ -73,14 +74,15 @@ pub(super) fn run_unsupervised_pca_branch(
     parallel_analysis_seed: Option<u64>,
     retention_rule: PcaRetentionRule,
     emit_extra_matrices: bool,
-) -> Result<(), StatsError> {
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<(), crate::CancellableStatsError> {
     let extracted = extract_complete_matrix_rows_with_accounting(sheet, &spec.selected_data_sets)?;
     let (labels, obs_labels, rows) = (extracted.labels, extracted.obs_labels, extracted.rows);
     let n = rows.len();
     let p = labels.len();
     let flat: Vec<f64> = rows.into_iter().flat_map(|r| r.into_iter()).collect();
     let mat = DenseMatrix::from_row_major(n, p, flat)?;
-    let pca = pca_analysis(&mat, &labels, standardize, parallel_analysis_seed)?;
+    let pca = super::super::pca::pca_analysis_cancellable(&mat, &labels, standardize, parallel_analysis_seed, cancelled)?;
     let retained = select_pca_retained_components(&pca, retention_rule)?;
     append_pca_outputs(out, &pca, labels.clone(), retained, retention_rule);
     let pc_labels_all: Vec<String> = (1..=pca.eigenvalues.len()).map(|i| format!("PC{i}")).collect();
@@ -187,6 +189,7 @@ fn validate_pcr_column_indices(sheet: &DataSheet, selected: &[usize], outcome_co
     Ok(pred_indices)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run_pcr_branch(
     sheet: &DataSheet,
     spec: &AnalysisSpec,
@@ -195,7 +198,8 @@ pub(super) fn run_pcr_branch(
     outcome_col: usize,
     retention_rule: PcaRetentionRule,
     emit_extra_matrices: bool,
-) -> Result<ResultSheet, StatsError> {
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<ResultSheet, crate::CancellableStatsError> {
     let pred_indices = validate_pcr_column_indices(sheet, &spec.selected_data_sets, outcome_col)?;
     let p = pred_indices.len();
     let mut combined_cols = pred_indices;
@@ -220,20 +224,20 @@ pub(super) fn run_pcr_branch(
     let y_moments = SummaryMoments::from_slice(&y)?;
     let y_sd = y_moments.sample_sd().unwrap_or(0.0);
     if !y_sd.is_finite() || y_sd <= 0.0 {
-        return Err(StatsError::ZeroVariance { context: "PCR outcome column" });
+        return Err(StatsError::ZeroVariance { context: "PCR outcome column" }.into());
     }
 
     let x_mat = DenseMatrix::from_row_major(n, p, flat_x)?;
-    let pca = pca_analysis(&x_mat, &pred_labels, standardize, parallel_analysis_seed)?;
+    let pca = super::super::pca::pca_analysis_cancellable(&x_mat, &pred_labels, standardize, parallel_analysis_seed, cancelled)?;
 
     let k_avail = pca.loadings.first().map_or(0, Vec::len).min(pca.scores.first().map_or(0, Vec::len));
     if k_avail == 0 {
-        return Err(StatsError::InsufficientSampleSize { context: "PCR components", required: 1, actual: 0 });
+        return Err(StatsError::InsufficientSampleSize { context: "PCR components", required: 1, actual: 0 }.into());
     }
     let k_raw = select_pca_retained_components(&pca, retention_rule)?.max(1);
     let k_ret = k_raw.min(k_avail).min(n.saturating_sub(2)).max(1);
     if n < k_ret + 2 {
-        return Err(StatsError::InsufficientSampleSize { context: "PCR observations", required: k_ret + 2, actual: n });
+        return Err(StatsError::InsufficientSampleSize { context: "PCR observations", required: k_ret + 2, actual: n }.into());
     }
 
     let mut score_data = Vec::with_capacity(n * (k_ret + 1));

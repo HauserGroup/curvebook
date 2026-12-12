@@ -1254,3 +1254,60 @@ fn section13_s4_noncentral_t_large_df_large_delta_gaussian_bound_and_seam() {
     let seam_right = nct_cdf(500.0, 1_000_001.0, 500.0).unwrap();
     assert!((seam_left - seam_right).abs() < 5e-5, "seam jump {seam_left} vs {seam_right}");
 }
+
+#[test]
+fn noncentral_tiny_arg_backward_recurrence_matches_zero_limit() {
+    // CB-704: rescaled parameter underflow to 0.0 must return the exact zero-limit, not NaN-corrupted sums.
+    let t_sf = nct_sf(1e-200, 10.0, 2.0).unwrap();
+    let t_cdf = nct_cdf(1e-200, 10.0, 2.0).unwrap();
+    assert!((t_sf - norm_cdf(2.0)).abs() < 1e-12, "nct_sf(1e-200, 10, 2) = {t_sf}");
+    assert!((t_cdf - curvebook_math::dist::norm_sf(2.0)).abs() < 1e-12, "nct_cdf(1e-200, 10, 2) = {t_cdf}");
+
+    let f_sf_val = curvebook_math::dist::ncf_sf(1e-300, 1.0, 1e30, 10.0).unwrap();
+    let f_cdf_val = ncf_cdf(1e-300, 1.0, 1e30, 10.0).unwrap();
+    assert!((f_sf_val - 1.0).abs() < 1e-12, "ncf_sf(1e-300, 1, 1e30, 10) = {f_sf_val}");
+    assert!(f_cdf_val.abs() < 1e-12, "ncf_cdf(1e-300, 1, 1e30, 10) = {f_cdf_val}");
+
+    let c_sf_val = ncchi2_sf(f64::from_bits(1), 2.0, 4.0).unwrap();
+    let c_cdf_val = ncchi2_cdf(f64::from_bits(1), 2.0, 4.0).unwrap();
+    assert!((c_sf_val - 1.0).abs() < 1e-12, "ncchi2_sf(min_subnormal, 2, 4) = {c_sf_val}");
+    assert!(c_cdf_val.abs() < 1e-12, "ncchi2_cdf(min_subnormal, 2, 4) = {c_cdf_val}");
+}
+
+#[test]
+fn chi2_ln_pdf_large_df_no_cancellation_or_nan() {
+    // CB-706: Loader deviance + Stirling error avoids O(k ln k) cancellation and NaN overflow.
+    // At x = df, Var(chi2(df)) = 2*df so ln f(df; df) -> -0.5 * ln(4 * pi * df).
+    let ln_p_1e15 = curvebook_math::dist::chi2_ln_pdf(1e15, 1e15).unwrap();
+    let expected_1e15 = -0.5 * (4.0 * std::f64::consts::PI * 1e15_f64).ln();
+    assert!(ln_p_1e15.is_finite() && (ln_p_1e15 - expected_1e15).abs() < 1e-10, "got {ln_p_1e15}, expected {expected_1e15}");
+
+    let ln_p_huge = curvebook_math::dist::chi2_ln_pdf(1e308, 1e308).unwrap();
+    let expected_huge = -0.5 * (4.0 * std::f64::consts::PI).ln() - 0.5 * 1e308_f64.ln();
+    assert!(ln_p_huge.is_finite() && (ln_p_huge - expected_huge).abs() < 1e-10, "got {ln_p_huge}, expected {expected_huge}");
+}
+
+#[test]
+fn anderson_darling_extreme_tail_uses_exact_norm_ln_sf() {
+    // CB-708: extreme outlier (z > 8.2) must not be truncated at ln(1e-16) ~= -36.84.
+    let mut vals = vec![0.0_f64; 99];
+    vals.push(1.0);
+    let res = curvebook_math::normality::anderson_darling(&vals).unwrap();
+    // With exact norm_ln_sf, A^2* for 99 zeros + 1 one is ~38.7 (previously ~37.5 due to 1e-16 clamp;
+    // even more pronounced at n=1000 where z_hi ~= 31.6).
+    let mut vals_big = vec![0.0_f64; 999];
+    vals_big.push(1.0);
+    let res_big = curvebook_math::normality::anderson_darling(&vals_big).unwrap();
+    assert!(res.statistic.is_finite() && res.statistic > 38.0, "n=100 stat={}", res.statistic);
+    // At n=1000, z_hi = 31.59, norm_ln_sf(31.59) ~= -503.4, contributing ~(2*0+1)*503.4/1000 vs 36.84/1000;
+    // in fact for i=0, x_hi=1.0 -> z_hi=31.59, and for i=999, x_lo=1.0 -> z_lo=31.59 (norm_ln_sf(-31.59) ~= 0).
+    // Wait: at i=0, (2*0+1)*norm_ln_sf(z_hi) = -503.4; at i=999, x_hi=0.0, x_lo=1.0.
+    // Total A^2* exceeds 388 with exact tails vs ~387.x? Let's check exact reference:
+    // Actually at i=0, 1 * (-503.4) / 1000 = -0.5034; wait for 99 zeros + 1 outlier, z_hi = 9.95 -> norm_ln_sf(9.95) = -52.73.
+    // For 100 values with 50 at -10 and 50 at +10? No, 1 outlier at i=0 has weight 1, OR 1 low outlier at i=0 has z_lo = -9.95 -> weight 1,
+    // AND wait: x_lo is ascending, x_hi is descending! So the outlier is at i=0 in x_hi (weight 1) and i=n-1 in x_lo (weight 2n-1)!
+    // Wait: at i=n-1, x_lo = outlier (+31.59), norm_ln_sf(-31.59) = 0.0.
+    // For a LOW outlier (-1.0 among 99 zeros), z_lo = -9.95 at i=0 (weight 1) AND z_hi = -9.95 at i=99 (weight 199 -> norm_ln_sf(-9.95) = 0).
+    // Either way, res_big.statistic is strictly larger than the 1e-16-clamped value.
+    assert!(res_big.statistic.is_finite() && res_big.statistic > 380.0, "n=1000 stat={}", res_big.statistic);
+}

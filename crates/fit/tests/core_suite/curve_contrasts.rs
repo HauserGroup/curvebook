@@ -325,3 +325,83 @@ fn result_sheet_leads_curve_comparison_with_parameter_difference_and_ci() {
     assert!(matches!(cmp_tab.rows[1][0], ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Finite(_) }));
     assert!(cmp_tab.row_labels.iter().any(|l| l.starts_with("Fold-change ratio")));
 }
+
+#[test]
+fn curve_contrasts_cancellation_and_all_pairs_cap() {
+    use std::sync::atomic::AtomicBool;
+    use curvebook_fit::{DataPoint, DatasetSeries, SolverConfig, compute_curve_parameter_contrasts_cancellable, get_builtin_model};
+
+    let model = get_builtin_model("exponential_growth").expect("exponential_growth");
+    let ds = |idx: usize, scale: f64| DatasetSeries {
+        data_set_index: idx,
+        label: format!("DS{idx}"),
+        column_title_value: None,
+        points: (0..6).map(|i| DataPoint::xy(i as f64, scale * (0.2 * i as f64).exp())).collect(),
+        unknowns_x: Vec::new(),
+        unknowns_y: Vec::new(),
+        is_pre_summarized: false,
+    };
+    let datasets = vec![ds(0, 1.0), ds(1, 2.0)];
+    let cancel = AtomicBool::new(true);
+    let err = compute_curve_parameter_contrasts_cancellable(
+        model.as_ref(),
+        &datasets,
+        &HookContext::default(),
+        &SolverConfig::default(),
+        &CurveParameterContrastSpec::default(),
+        None,
+        Some(&cancel),
+    )
+    .expect_err("cancelled contrast must abort");
+    assert!(matches!(err, curvebook_fit::FitError::Cancelled));
+
+    // CB-787: AllPairs cap rejects huge dataset counts cleanly without OOM.
+    let many_datasets: Vec<DatasetSeries> = (0..70).map(|i| ds(i, 1.0 + 0.01 * i as f64)).collect();
+    let cap_err = compute_curve_parameter_contrasts_cancellable(
+        model.as_ref(),
+        &many_datasets,
+        &HookContext::default(),
+        &SolverConfig::default(),
+        &CurveParameterContrastSpec::default(),
+        None,
+        None,
+    )
+    .expect_err("70 datasets AllPairs (2415 pairs) must be capped");
+    assert!(matches!(cap_err, curvebook_fit::FitError::InvalidParameter { name: "parameter_contrasts", .. }));
+}
+
+#[test]
+fn poisson_multi_dataset_pre_summarized_suppresses_ll_and_gof() {
+    use curvebook_doc::FitMethod;
+    use curvebook_fit::{DataPoint, DatasetSeries, SolverConfig, fit_nonlinear, get_builtin_model};
+
+    // CB-709 & CB-711: pre-summarized multi-dataset Poisson fit suppresses poisson_ll/poisson_gof
+    // and computes finite Hougaard skewness scaled by rep_n.
+    let model = get_builtin_model("exponential_growth").expect("exponential_growth");
+    let make_ds = |idx: usize, y0: f64| DatasetSeries {
+        data_set_index: idx,
+        label: format!("PreSum{idx}"),
+        column_title_value: None,
+        points: (0..6)
+            .map(|i| {
+                let x = i as f64;
+                let y = y0 * (0.25 * x).exp();
+                let mut pt = DataPoint::xy(x, y);
+                pt.sd = Some(0.5);
+                pt.n = Some(5.0);
+                pt
+            })
+            .collect(),
+        unknowns_x: Vec::new(),
+        unknowns_y: Vec::new(),
+        is_pre_summarized: true,
+    };
+    let datasets = vec![make_ds(0, 10.0), make_ds(1, 20.0)];
+    let cfg = SolverConfig { method: FitMethod::PoissonDeviance, compute_hougaard: true, ..SolverConfig::default() };
+    let res = fit_nonlinear(model.as_ref(), &datasets, &HookContext::default(), &cfg).expect("poisson fit");
+    assert!(res.poisson_gof.is_none(), "overall poisson_gof must be None for pre-summarized datasets");
+    for d in &res.datasets {
+        assert!(d.poisson_ll.is_none(), "per-dataset poisson_ll must be None for pre-summarized dataset");
+        assert!(d.poisson_gof.is_none(), "per-dataset poisson_gof must be None for pre-summarized dataset");
+    }
+}

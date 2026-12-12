@@ -49,12 +49,13 @@
 
 use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::{ClusterDistance, KMeansAlgorithm};
 use curvebook_math::dist::f_sf;
 use curvebook_math::linalg::{DenseMatrix, sym_eigen};
 use curvebook_math::rng::DeterministicRng;
-use curvebook_math::sum::{SummaryMoments, pearson_r};
+use curvebook_math::sum::SummaryMoments;
 use serde::{Deserialize, Serialize};
 
 use super::clustering::{
@@ -62,8 +63,14 @@ use super::clustering::{
     pairwise_distance_matrix, pairwise_distance_unchecked, repair_empty_clusters, seed_kmeans_pp_centroids,
 };
 use super::types::KMeansResult;
+use crate::CancellableStatsError;
 use crate::common::validate_finite_slice;
 use crate::error::StatsError;
+
+#[inline]
+fn is_cancelled(flag: Option<&AtomicBool>) -> bool {
+    flag.is_some_and(|f| f.load(Ordering::Relaxed))
+}
 
 /// Maximum number of Monte Carlo reference datasets allowed in [`compute_gap_statistic`].
 const MAX_GAP_REFS: usize = 1_000;
@@ -666,37 +673,101 @@ struct PairwiseDistanceIndices {
     ptbiserial: Option<f64>,
 }
 
-fn compute_pairwise_distance_indices(dist_mat: &[Vec<f64>], assignments: &[usize]) -> PairwiseDistanceIndices {
+/// Precomputed `k`-invariant statistics for [`compute_kmeans_validity_indices`] and
+/// [`consensus_optimal_k_with_fits_cancellable`] (CB-794): avoids cloning and sorting `n*(n-1)/2`
+/// pairwise distances or recomputing `grand_mean`, `t_data`, and `log_det_t` on every `k`.
+struct PrecomputedValidityContext {
+    grand_mean: Vec<f64>,
+    tss: f64,
+    tss_j: Vec<f64>,
+    t_data: Vec<f64>,
+    log_det_t: Option<f64>,
+    dist_prefix: Vec<f64>,
+    dist_pop_sd: f64,
+}
+
+impl PrecomputedValidityContext {
+    fn build(rows: &[Vec<f64>], dist_mat: &[Vec<f64>]) -> Result<Self, StatsError> {
+        let n = rows.len();
+        let p = rows.first().map_or(0, Vec::len);
+        let nf = n as f64;
+        let mut grand_mean = vec![0.0_f64; p];
+        for r in rows {
+            for (dst, &v) in grand_mean.iter_mut().zip(r.iter()) {
+                *dst += v / nf;
+            }
+        }
+        let mut t_data = vec![0.0_f64; p * p];
+        let mut tss = 0.0_f64;
+        let mut tss_j = vec![0.0_f64; p];
+        for r in rows {
+            for a in 0..p {
+                let da = r[a] - grand_mean[a];
+                tss += da * da;
+                tss_j[a] += da * da;
+                for b in a..p {
+                    let db = r[b] - grand_mean[b];
+                    t_data[a * p + b] += da * db;
+                    if a != b {
+                        t_data[b * p + a] += da * db;
+                    }
+                }
+            }
+        }
+        let t_mat = DenseMatrix::from_row_major(p, p, t_data.clone())?;
+        let log_det_t = sym_log_det_only(&t_mat);
+
+        let m_pairs = n * (n - 1) / 2;
+        let mut all_d = Vec::with_capacity(m_pairs);
+        for i in 0..n {
+            for j in (i + 1)..n {
+                all_d.push(dist_mat[i][j]);
+            }
+        }
+        let dist_pop_sd = SummaryMoments::from_slice(&all_d).map_or(0.0, |m| m.population_sd());
+        all_d.sort_by(f64::total_cmp);
+        let mut dist_prefix = Vec::with_capacity(m_pairs + 1);
+        dist_prefix.push(0.0);
+        let mut acc = 0.0_f64;
+        for d in all_d {
+            acc += d;
+            dist_prefix.push(acc);
+        }
+        Ok(Self { grand_mean, tss, tss_j, t_data, log_det_t, dist_prefix, dist_pop_sd })
+    }
+}
+
+fn compute_pairwise_distance_indices_precomputed(
+    dist_mat: &[Vec<f64>],
+    assignments: &[usize],
+    dist_prefix: &[f64],
+    dist_pop_sd: f64,
+) -> PairwiseDistanceIndices {
     let n = assignments.len();
     let m_pairs = n * (n - 1) / 2;
-    let mut all_d = Vec::with_capacity(m_pairs);
-    let mut is_between = Vec::with_capacity(m_pairs);
     let mut nw = 0_usize;
     let mut nb = 0_usize;
     let mut sw = 0.0_f64;
     let mut sb = 0.0_f64;
     for i in 0..n {
+        let ci = assignments[i];
+        let row_i = &dist_mat[i];
         for j in (i + 1)..n {
-            let d_ij = dist_mat[i][j];
-            all_d.push(d_ij);
-            if assignments[i] == assignments[j] {
+            let d_ij = row_i[j];
+            if ci == assignments[j] {
                 nw += 1;
                 sw += d_ij;
-                is_between.push(0.0_f64);
             } else {
                 nb += 1;
                 sb += d_ij;
-                is_between.push(1.0_f64);
             }
         }
     }
     let mean_within = if nw > 0 { finite_opt(sw / (nw as f64)) } else { None };
     let mean_between = if nb > 0 { finite_opt(sb / (nb as f64)) } else { None };
-    let c_index = if nw > 0 && nw < m_pairs {
-        let mut s_sorted = all_d.clone();
-        s_sorted.sort_by(f64::total_cmp);
-        let s_min: f64 = s_sorted.iter().take(nw).sum();
-        let s_max: f64 = s_sorted.iter().rev().take(nw).sum();
+    let c_index = if nw > 0 && nw < m_pairs && dist_prefix.len() == m_pairs + 1 {
+        let s_min = dist_prefix[nw];
+        let s_max = dist_prefix[m_pairs] - dist_prefix[m_pairs - nw];
         if s_max - s_min > 1e-30 { finite_opt((sw - s_min) / (s_max - s_min)) } else { None }
     } else {
         None
@@ -705,7 +776,15 @@ fn compute_pairwise_distance_indices(dist_mat: &[Vec<f64>], assignments: &[usize
         (Some(mw), Some(mb)) if mb > 1e-30 => finite_opt(mw / mb),
         _ => None,
     };
-    let ptbiserial = if nw > 0 && nb > 0 { pearson_r(&all_d, &is_between).ok().and_then(finite_opt) } else { None };
+    // Exact O(1) point-biserial correlation between pairwise distances and binary between-cluster indicator.
+    let ptbiserial = match (mean_within, mean_between) {
+        (Some(mw), Some(mb)) if nw > 0 && nb > 0 && dist_pop_sd > 1e-30 => {
+            let mf = m_pairs as f64;
+            let frac = ((nw as f64) / mf * ((nb as f64) / mf)).sqrt();
+            finite_opt(((mb - mw) / dist_pop_sd * frac).clamp_or_lo(-1.0, 1.0))
+        }
+        _ => None,
+    };
     PairwiseDistanceIndices { mean_within, mean_between, c_index, mcclain, ptbiserial }
 }
 
@@ -729,13 +808,12 @@ struct ScatterDetIndices {
     marriot: Option<f64>,
 }
 
-fn compute_scatter_det_indices(p: usize, kf: f64, w_data: &[f64], t_data: &[f64]) -> Result<ScatterDetIndices, StatsError> {
+fn compute_scatter_det_indices(p: usize, kf: f64, w_data: &[f64], t_data: &[f64], log_det_t: Option<f64>) -> Result<ScatterDetIndices, StatsError> {
     let w_mat = DenseMatrix::from_row_major(p, p, w_data.to_vec())?;
-    let t_mat = DenseMatrix::from_row_major(p, p, t_data.to_vec())?;
     let b_data: Vec<f64> = t_data.iter().zip(w_data.iter()).map(|(&tv, &wv)| tv - wv).collect();
     let b_mat = DenseMatrix::from_row_major(p, p, b_data)?;
     Ok(if let Some((log_det_w, w_inv)) = sym_log_det_and_inv(&w_mat) {
-        let rubin = sym_log_det_only(&t_mat).and_then(|log_det_t| finite_opt((log_det_t - log_det_w).exp()));
+        let rubin = log_det_t.and_then(|ldt| finite_opt((ldt - log_det_w).exp()));
         let wb = w_inv.matmul(&b_mat).ok();
         let friedman = wb.and_then(|m| {
             let tr: f64 = (0..p).map(|i| m.get(i, i).unwrap_or(0.0)).sum();
@@ -783,34 +861,26 @@ pub fn compute_kmeans_validity_indices(
         }
     }
 
-    let nf = n as f64;
+    let ctx = PrecomputedValidityContext::build(rows, dist_mat)?;
+    compute_kmeans_validity_indices_with_ctx(rows, dist_mat, assignments, k, wcss_by_k, &ctx)
+}
+
+fn compute_kmeans_validity_indices_with_ctx(
+    rows: &[Vec<f64>],
+    dist_mat: &[Vec<f64>],
+    assignments: &[usize],
+    k: usize,
+    wcss_by_k: &[(usize, f64)],
+    ctx: &PrecomputedValidityContext,
+) -> Result<KMeansValidityIndices, StatsError> {
+    let n = rows.len();
+    let p = rows.first().map_or(0, Vec::len);
     let kf = k as f64;
     let pf = p as f64;
-
-    let mut grand_mean = vec![0.0_f64; p];
-    for r in rows {
-        for (dst, &v) in grand_mean.iter_mut().zip(r.iter()) {
-            *dst += v / nf;
-        }
-    }
-
-    let mut t_data = vec![0.0_f64; p * p];
-    let mut tss = 0.0_f64;
-    let mut tss_j = vec![0.0_f64; p];
-    for r in rows {
-        for a in 0..p {
-            let da = r[a] - grand_mean[a];
-            tss += da * da;
-            tss_j[a] += da * da;
-            for b in a..p {
-                let db = r[b] - grand_mean[b];
-                t_data[a * p + b] += da * db;
-                if a != b {
-                    t_data[b * p + a] += da * db;
-                }
-            }
-        }
-    }
+    let grand_mean = &ctx.grand_mean;
+    let tss = ctx.tss;
+    let tss_j = &ctx.tss_j;
+    let t_data = &ctx.t_data;
 
     let mut members: Vec<Vec<usize>> = vec![Vec::new(); k];
     for (i, &c) in assignments.iter().enumerate() {
@@ -871,9 +941,9 @@ pub fn compute_kmeans_validity_indices(
     let davies_bouldin = if !any_empty { compute_davies_bouldin(&centroids, &scatters, k) } else { None };
     let dunn = if !any_empty { compute_dunn_index(dist_mat, &members, &diams) } else { None };
     let silhouette = if !any_empty { finite_opt(compute_mean_silhouette_from_dist(dist_mat, assignments, k)) } else { None };
-    let pw = compute_pairwise_distance_indices(dist_mat, assignments);
-    let ratkowsky = if !any_empty { compute_ratkowsky_index(&members, &centroids, &grand_mean, &tss_j, k) } else { None };
-    let det_idx = compute_scatter_det_indices(p, kf, &w_data, &t_data)?;
+    let pw = compute_pairwise_distance_indices_precomputed(dist_mat, assignments, &ctx.dist_prefix, ctx.dist_pop_sd);
+    let ratkowsky = if !any_empty { compute_ratkowsky_index(&members, &centroids, grand_mean, tss_j, k) } else { None };
+    let det_idx = compute_scatter_det_indices(p, kf, &w_data, t_data, ctx.log_det_t)?;
     let (rubin, friedman, marriot) = (det_idx.rubin, det_idx.friedman, det_idx.marriot);
 
     // Neighbor-WCSS indices: Hartigan and Krzanowski-Lai.
@@ -1001,10 +1071,15 @@ fn compute_gap_statistic_with_distance(
     algorithm: KMeansAlgorithm,
     seed: u64,
 ) -> Result<(Vec<GapCurvePoint>, usize), StatsError> {
-    compute_gap_statistic_with_distance_and_fits(rows, k_max, b_refs, distance, algorithm, seed, None)
+    match compute_gap_statistic_with_distance_and_fits_cancellable(rows, k_max, b_refs, distance, algorithm, seed, None, None) {
+        Ok(res) => Ok(res),
+        Err(CancellableStatsError::Stats(e)) => Err(e),
+        Err(CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "gap_statistic_cancelled" }),
+    }
 }
 
-fn compute_gap_statistic_with_distance_and_fits(
+#[allow(clippy::too_many_arguments)]
+fn compute_gap_statistic_with_distance_and_fits_cancellable(
     rows: &[Vec<f64>],
     k_max: usize,
     b_refs: usize,
@@ -1012,31 +1087,39 @@ fn compute_gap_statistic_with_distance_and_fits(
     algorithm: KMeansAlgorithm,
     seed: u64,
     precomputed_fits: Option<&BTreeMap<usize, KMeansResult>>,
-) -> Result<(Vec<GapCurvePoint>, usize), StatsError> {
+    cancelled: Option<&AtomicBool>,
+) -> Result<(Vec<GapCurvePoint>, usize), CancellableStatsError> {
+    if is_cancelled(cancelled) {
+        return Err(CancellableStatsError::Cancelled);
+    }
     let n = rows.len();
     let p = rows.first().map_or(0, Vec::len);
     if n > MAX_CLUSTERING_N {
-        return Err(StatsError::InvalidParameter { name: "clustering_n", value: n as f64 });
+        return Err(StatsError::InvalidParameter { name: "clustering_n", value: n as f64 }.into());
     }
     if n < 3 || p == 0 || k_max < 2 || k_max >= n {
-        return Err(StatsError::InvalidParameter { name: "gap_k_max", value: k_max as f64 });
+        return Err(StatsError::InvalidParameter { name: "gap_k_max", value: k_max as f64 }.into());
     }
     if b_refs > MAX_GAP_REFS {
-        return Err(StatsError::InvalidParameter { name: "gap_b_refs", value: b_refs as f64 });
+        return Err(StatsError::InvalidParameter { name: "gap_b_refs", value: b_refs as f64 }.into());
     }
     let b_count = b_refs.max(10);
-    if b_count.checked_mul(k_max).and_then(|v| v.checked_mul(n)).is_none_or(|w| w > MAX_GAP_WORK) {
-        return Err(StatsError::InvalidParameter { name: "gap_work", value: (b_count as f64) * (k_max as f64) * (n as f64) });
+    // Account for both k-means sweep work (b_count * k_max * n) and O(n^2) k=1 dispersion work (CB-788).
+    let km_work = b_count.checked_mul(k_max).and_then(|v| v.checked_mul(n));
+    let disp_work = b_count.checked_mul(n).and_then(|v| v.checked_mul(n));
+    if km_work.is_none_or(|w| w > MAX_GAP_WORK) || disp_work.is_none_or(|w| w > MAX_GAP_WORK) {
+        let est = (b_count as f64) * ((k_max as f64) * (n as f64)).max((n as f64) * (n as f64));
+        return Err(StatsError::InvalidParameter { name: "gap_work", value: est }.into());
     }
     let mut mins = vec![f64::INFINITY; p];
     let mut maxs = vec![f64::NEG_INFINITY; p];
     for r in rows {
         if r.len() != p {
-            return Err(StatsError::DimensionMismatch { expected: p, actual: r.len() });
+            return Err(StatsError::DimensionMismatch { expected: p, actual: r.len() }.into());
         }
         for (j, &v) in r.iter().enumerate() {
             if !v.is_finite() {
-                return Err(StatsError::InvalidParameter { name: "gap_input", value: v });
+                return Err(StatsError::InvalidParameter { name: "gap_input", value: v }.into());
             }
             mins[j] = mins[j].min(v);
             maxs[j] = maxs[j].max(v);
@@ -1048,10 +1131,13 @@ fn compute_gap_statistic_with_distance_and_fits(
     let all_zero = vec![0_usize; n];
     let w1 = gap_within_dispersion_with_distance(rows, &all_zero, 1, distance);
     if !w1.is_finite() {
-        return Err(StatsError::InvalidParameter { name: "gap_dispersion", value: w1 });
+        return Err(StatsError::InvalidParameter { name: "gap_dispersion", value: w1 }.into());
     }
     obs_log_w.push(w1.max(1e-300).ln());
     for k in 2..=k_max {
+        if is_cancelled(cancelled) {
+            return Err(CancellableStatsError::Cancelled);
+        }
         let wk = if let Some(fit) = precomputed_fits.and_then(|m| m.get(&k)) {
             gap_within_dispersion_with_distance(rows, &fit.assignments, k, distance)
         } else {
@@ -1059,7 +1145,7 @@ fn compute_gap_statistic_with_distance_and_fits(
             gap_within_dispersion_with_distance(rows, &fit.assignments, k, distance)
         };
         if !wk.is_finite() {
-            return Err(StatsError::InvalidParameter { name: "gap_dispersion", value: wk });
+            return Err(StatsError::InvalidParameter { name: "gap_dispersion", value: wk }.into());
         }
         obs_log_w.push(wk.max(1e-300).ln());
     }
@@ -1067,6 +1153,9 @@ fn compute_gap_statistic_with_distance_and_fits(
     let mut rng = DeterministicRng::from_seed(seed ^ 0x6A09_E667_F3BC_C908);
     let mut ref_log_ws = vec![Vec::with_capacity(b_count); k_max];
     for b_idx in 0..b_count {
+        if is_cancelled(cancelled) {
+            return Err(CancellableStatsError::Cancelled);
+        }
         let mut ref_rows = vec![vec![0.0_f64; p]; n];
         for row in &mut ref_rows {
             for j in 0..p {
@@ -1083,6 +1172,9 @@ fn compute_gap_statistic_with_distance_and_fits(
         let rw1 = gap_within_dispersion_with_distance(&ref_rows, &all_zero, 1, distance);
         ref_log_ws[0].push(rw1.max(1e-300).ln());
         for k in 2..=k_max {
+            if is_cancelled(cancelled) {
+                return Err(CancellableStatsError::Cancelled);
+            }
             let sub_seed = seed.wrapping_add(((b_idx + 1) * 131 + k) as u64);
             let rw = kmeans_multistart_core(&ref_rows, k, distance, algorithm, 4, sub_seed, None)
                 .map_or(rw1, |f| gap_within_dispersion_with_distance(&ref_rows, &f.assignments, k, distance));
@@ -1340,26 +1432,46 @@ pub(super) fn consensus_optimal_k_with_fits(
     algorithm: KMeansAlgorithm,
     seed: u64,
 ) -> Result<(ConsensusOptimalKResult, Vec<KMeansResult>), StatsError> {
+    match consensus_optimal_k_with_fits_cancellable(rows, k_min, k_max, distance, algorithm, seed, None) {
+        Ok(res) => Ok(res),
+        Err(CancellableStatsError::Stats(e)) => Err(e),
+        Err(CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "consensus_optimal_k_cancelled" }),
+    }
+}
+
+pub(super) fn consensus_optimal_k_with_fits_cancellable(
+    rows: &[Vec<f64>],
+    k_min: usize,
+    k_max: usize,
+    distance: ClusterDistance,
+    algorithm: KMeansAlgorithm,
+    seed: u64,
+    cancelled: Option<&AtomicBool>,
+) -> Result<(ConsensusOptimalKResult, Vec<KMeansResult>), CancellableStatsError> {
+    if is_cancelled(cancelled) {
+        return Err(CancellableStatsError::Cancelled);
+    }
     let n = rows.len();
     let p = rows.first().map_or(0, Vec::len);
     if n < 4 || p == 0 {
-        return Err(StatsError::InsufficientSampleSize { context: "consensus optimal-k clustering", required: 4, actual: n });
+        return Err(StatsError::InsufficientSampleSize { context: "consensus optimal-k clustering", required: 4, actual: n }.into());
     }
     for r in rows {
         if r.len() != p {
-            return Err(StatsError::DimensionMismatch { expected: p, actual: r.len() });
+            return Err(StatsError::DimensionMismatch { expected: p, actual: r.len() }.into());
         }
     }
     let n_distinct = count_distinct_rows(rows);
     let eff_min = k_min.max(2);
     let eff_max = k_max.min(n - 1).min(n_distinct);
     if eff_min > eff_max {
-        return Err(StatsError::InvalidParameter { name: "k_sweep_max", value: k_max as f64 });
+        return Err(StatsError::InvalidParameter { name: "k_sweep_max", value: k_max as f64 }.into());
     }
 
     let dist_mat = pairwise_distance_matrix(rows, distance)?;
-    let grand_mean: Vec<f64> = (0..p).map(|j| rows.iter().map(|r| r[j]).sum::<f64>() / (n as f64)).collect();
-    let w1: f64 = rows.iter().map(|r| sq_euclidean(r, &grand_mean)).sum();
+    let validity_ctx = PrecomputedValidityContext::build(rows, &dist_mat)?;
+    let grand_mean = &validity_ctx.grand_mean;
+    let w1 = validity_ctx.tss;
 
     // Evaluate neighbors k_min - 1 and k_max + 1 so difference-based criteria (Ball-Hall,
     // Hartigan, Friedman, TraceW, Marriot, Rubin, Frey, Krzanowski-Lai) can vote across the
@@ -1369,6 +1481,9 @@ pub(super) fn consensus_optimal_k_with_fits(
     let mut fits: BTreeMap<usize, KMeansResult> = BTreeMap::new();
     let mut wcss_by_k: Vec<(usize, f64)> = vec![(1, w1)];
     for k in eval_min.max(2)..=eval_max {
+        if is_cancelled(cancelled) {
+            return Err(CancellableStatsError::Cancelled);
+        }
         let fit = kmeans_multistart_core(rows, k, distance, algorithm, 8, seed.wrapping_add((k as u64) * 31), Some(&dist_mat))?;
         let w_euclid = raw_euclidean_wcss(rows, &fit.assignments, k);
         wcss_by_k.push((k, w_euclid));
@@ -1377,13 +1492,16 @@ pub(super) fn consensus_optimal_k_with_fits(
 
     let mut extended_metrics = Vec::with_capacity(eval_max - eval_min + 1);
     if eval_min == 1 {
-        extended_metrics.push(build_k1_validity_indices(rows, &dist_mat, &grand_mean, w1, &wcss_by_k)?);
+        extended_metrics.push(build_k1_validity_indices(rows, &dist_mat, grand_mean, w1, &wcss_by_k)?);
     }
     for k in eval_min.max(2)..=eval_max {
+        if is_cancelled(cancelled) {
+            return Err(CancellableStatsError::Cancelled);
+        }
         let Some(fit) = fits.get(&k) else {
             continue;
         };
-        extended_metrics.push(compute_kmeans_validity_indices(rows, &dist_mat, &fit.assignments, k, &wcss_by_k)?);
+        extended_metrics.push(compute_kmeans_validity_indices_with_ctx(rows, &dist_mat, &fit.assignments, k, &wcss_by_k, &validity_ctx)?);
     }
 
     // Populate Frey & van Groenewoud (1972) index using adjacent mean between/within distances
@@ -1404,7 +1522,8 @@ pub(super) fn consensus_optimal_k_with_fits(
     let metrics_by_k: Vec<KMeansValidityIndices> = extended_metrics.iter().filter(|m| m.k >= eff_min && m.k <= eff_max).cloned().collect();
 
     // Gap statistic (Tibshirani et al. 2001) with deterministic reference draws.
-    let (gap_curve, gap_k_raw) = compute_gap_statistic_with_distance_and_fits(rows, eff_max, 25, distance, algorithm, seed, Some(&fits))?;
+    let (gap_curve, gap_k_raw) =
+        compute_gap_statistic_with_distance_and_fits_cancellable(rows, eff_max, 25, distance, algorithm, seed, Some(&fits), cancelled)?;
     let gap_vote = if gap_k_raw >= eff_min && gap_k_raw <= eff_max {
         ConsensusIndexVote { index_name: String::from("Gap"), voted_k: Some(gap_k_raw), skip_reason: None }
     } else {

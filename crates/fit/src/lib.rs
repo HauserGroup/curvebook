@@ -84,7 +84,8 @@ pub use solver::{
     InterpolatedUnknown, LikelihoodCriteriaAvailability, MAX_FIT_FREE_PARAMETERS, MAX_MODEL_PARAMETERS, MAX_PLOT_ONLY_FREE_PARAMETERS,
     ModelComparisonOutcome, ModelComparisonQuestionResult, ModelComparisonResult, NonlinearFitResult, ParameterContrastEntry, PoissonNonlinearGof,
     SolverConfig, SynchronizedComparisonRequest, adjust_contrast_p_values, assemble_objective_hessian, compare_models, compare_models_checked,
-    compare_models_question, compare_models_synchronized, compare_vs_horizontal_line, compute_curve_parameter_contrasts, evaluate_fit_flags,
+    compare_models_question, compare_models_question_cancellable, compare_models_synchronized, compare_vs_horizontal_line,
+    compute_curve_parameter_contrasts, compute_curve_parameter_contrasts_cancellable, evaluate_fit_flags,
     fit_nonlinear, fit_nonlinear_cancellable, greedy_hessian_reduction, hessian_condition_number, hessian_kappa_threshold, is_fit_well_defined,
     is_log10_potency_parameter, ordered_nested_roles,
 };

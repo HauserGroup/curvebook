@@ -938,6 +938,9 @@ pub fn chi2_ln_pdf(x: f64, df: f64) -> Result<f64, MathError> {
         return Ok(f64::NEG_INFINITY);
     }
     let k = 0.5 * df;
+    if k >= 12.0 {
+        return Ok(-deviance_bd0(k, 0.5 * x) - x.ln() + 0.5 * k.ln() - HALF_LN_2PI - stirling_err(k));
+    }
     Ok((k - 1.0) * x.ln() - 0.5 * x - k * std::f64::consts::LN_2 - ln_gamma(k)?)
 }
 

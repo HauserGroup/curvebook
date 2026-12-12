@@ -733,7 +733,7 @@ pub fn compute_profile_likelihood_cis<F>(
 where
     F: FnMut(usize, f64, &[f64]) -> Option<(f64, Vec<f64>)>,
 {
-    compute_profile_likelihood_cis_checked(theta_hat, ss_min, None, df, cov_diag, bounds, confidence, |k, val, seed| {
+    compute_profile_likelihood_cis_checked(theta_hat, ss_min, None, df, cov_diag, bounds, confidence, None, |k, val, seed| {
         profile_solve(k, val, seed).map(|(objective, theta)| ProfileStep { objective, theta, converged: true })
     })
 }
@@ -747,13 +747,14 @@ pub(crate) fn compute_profile_likelihood_cis_checked<F>(
     cov_diag: &CovarianceDiagnostics,
     bounds: &[(Option<f64>, Option<f64>)],
     confidence: ConfidenceLevel,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
     profile_solve: F,
 ) -> Vec<(CiBound, CiBound)>
 where
     F: FnMut(usize, f64, &[f64]) -> Option<ProfileStep>,
 {
     let p = theta_hat.len();
-    if p == 0 || df == 0 || !ss_min.is_finite() {
+    if p == 0 || df == 0 || !ss_min.is_finite() || cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
         return vec![(CiBound::Open, CiBound::Open); p];
     }
     let is_exact_fit = if ss_min <= f64::MIN_POSITIVE * 1e6 {
@@ -774,7 +775,7 @@ where
     };
     let f_crit = t_crit * t_crit;
     let ss_crit = ss_min * (1.0 + f_crit / (df as f64));
-    trace_all_profile_bounds(theta_hat, ss_min, ss_crit, t_crit, cov_diag, bounds, profile_solve)
+    trace_all_profile_bounds(theta_hat, ss_min, ss_crit, t_crit, cov_diag, bounds, cancelled, profile_solve)
 }
 
 /// Trace Venzon–Moolgavkar asymmetrical profile-deviance confidence intervals for Poisson
@@ -791,7 +792,7 @@ pub fn compute_deviance_profile_likelihood_cis<F>(
 where
     F: FnMut(usize, f64, &[f64]) -> Option<(f64, Vec<f64>)>,
 {
-    compute_deviance_profile_likelihood_cis_checked(theta_hat, dev_min, cov_diag, bounds, confidence, |k, val, seed| {
+    compute_deviance_profile_likelihood_cis_checked(theta_hat, dev_min, cov_diag, bounds, confidence, None, |k, val, seed| {
         profile_solve(k, val, seed).map(|(objective, theta)| ProfileStep { objective, theta, converged: true })
     })
 }
@@ -802,13 +803,14 @@ pub(crate) fn compute_deviance_profile_likelihood_cis_checked<F>(
     cov_diag: &CovarianceDiagnostics,
     bounds: &[(Option<f64>, Option<f64>)],
     confidence: ConfidenceLevel,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
     profile_solve: F,
 ) -> Vec<(CiBound, CiBound)>
 where
     F: FnMut(usize, f64, &[f64]) -> Option<ProfileStep>,
 {
     let p = theta_hat.len();
-    if p == 0 || !dev_min.is_finite() || dev_min < 0.0 {
+    if p == 0 || !dev_min.is_finite() || dev_min < 0.0 || cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
         return vec![(CiBound::Open, CiBound::Open); p];
     }
     let Ok(chi2_crit) = chi2_isf(confidence.alpha(), 1.0) else {
@@ -816,9 +818,10 @@ where
     };
     let z_crit = chi2_crit.sqrt();
     let dev_crit = dev_min + chi2_crit;
-    trace_all_profile_bounds(theta_hat, dev_min, dev_crit, z_crit, cov_diag, bounds, profile_solve)
+    trace_all_profile_bounds(theta_hat, dev_min, dev_crit, z_crit, cov_diag, bounds, cancelled, profile_solve)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn trace_all_profile_bounds<F>(
     theta_hat: &[f64],
     ss_min: f64,
@@ -826,6 +829,7 @@ fn trace_all_profile_bounds<F>(
     step_crit: f64,
     cov_diag: &CovarianceDiagnostics,
     bounds: &[(Option<f64>, Option<f64>)],
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
     mut profile_solve: F,
 ) -> Vec<(CiBound, CiBound)>
 where
@@ -835,11 +839,15 @@ where
     let mut out = Vec::with_capacity(p);
 
     for k in 0..p {
+        if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+            out.resize(p, (CiBound::Open, CiBound::Open));
+            return out;
+        }
         let se_k = cov_diag.standard_errors.get(k).copied().unwrap_or(f64::NAN);
         let base_step = if se_k.is_finite() && se_k > 0.0 { step_crit * se_k } else { 0.1 * theta_hat[k].abs().max(1e-12) };
         let (lb, ub) = bounds.get(k).copied().unwrap_or((None, None));
-        let lo_ctx = ProfileRayCtx { k, dir: -1.0, theta_hat, ss_min, ss_crit, base_step, box_limit: lb, cov: &cov_diag.covariance_matrix };
-        let hi_ctx = ProfileRayCtx { k, dir: 1.0, theta_hat, ss_min, ss_crit, base_step, box_limit: ub, cov: &cov_diag.covariance_matrix };
+        let lo_ctx = ProfileRayCtx { k, dir: -1.0, theta_hat, ss_min, ss_crit, base_step, box_limit: lb, cov: &cov_diag.covariance_matrix, cancelled };
+        let hi_ctx = ProfileRayCtx { k, dir: 1.0, theta_hat, ss_min, ss_crit, base_step, box_limit: ub, cov: &cov_diag.covariance_matrix, cancelled };
         let lo = trace_profile_endpoint(&lo_ctx, &mut profile_solve);
         let hi = trace_profile_endpoint(&hi_ctx, &mut profile_solve);
         out.push((lo, hi));
@@ -856,6 +864,7 @@ struct ProfileRayCtx<'a> {
     base_step: f64,
     box_limit: Option<f64>,
     cov: &'a [Vec<f64>],
+    cancelled: Option<&'a std::sync::atomic::AtomicBool>,
 }
 
 struct ProfileBracket {
@@ -913,6 +922,9 @@ where
     let mut interp_w = Vec::with_capacity(br.w_pos.len());
     let root = brent_root(
         |val| {
+            if ctx.cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+                return f64::NAN;
+            }
             if val == br.x_neg {
                 return br.f_neg;
             }
@@ -982,6 +994,9 @@ where
     let mut flat_streak = 0_usize;
 
     for iter in 0..24 {
+        if ctx.cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+            return CiBound::Open;
+        }
         let (cand, hit_box) = clamp_to_box(ctx.theta_hat[k] + ctx.dir * step, ctx.dir, ctx.box_limit);
         if (cand - prev_val).abs() <= 1e-15 * prev_val.abs().max(ctx.base_step).max(f64::MIN_POSITIVE) && hit_box {
             return CiBound::Open;

@@ -42,7 +42,8 @@ use crate::linear::{
 };
 use crate::solver::{
     ContrastCiMethod, CurveParameterContrastReport, FittedDatasetResult, FittedParameterSummary, HorizontalLineComparisonReport, InterpolatedUnknown,
-    ModelComparisonOutcome, NonlinearFitResult, SolverConfig, compare_models_question, compare_vs_horizontal_line, compute_curve_parameter_contrasts,
+    ModelComparisonOutcome, NonlinearFitResult, SolverConfig, compare_models_question_cancellable, compare_vs_horizontal_line,
+    compute_curve_parameter_contrasts_cancellable,
     evaluate_fit_flags, fit_nonlinear, fit_nonlinear_cancellable, ordered_nested_roles,
 };
 use crate::types::{
@@ -675,11 +676,20 @@ pub fn execute_nonlinear_analysis_cancellable(
             }
             _ => (config.clone(), None),
         };
-        match compute_curve_parameter_contrasts(model.as_ref(), &datasets, hooks, &contrast_cfg, &contrast_spec, target_params) {
+        match compute_curve_parameter_contrasts_cancellable(
+            model.as_ref(),
+            &datasets,
+            hooks,
+            &contrast_cfg,
+            &contrast_spec,
+            target_params,
+            cancelled,
+        ) {
             Ok(report) => {
                 append_parameter_contrasts_tab(&mut result, &report, spec.p_value_format);
                 contrast_report = Some(report);
             }
+            Err(FitError::Cancelled) => return Err(FitError::Cancelled),
             Err(FitError::InvalidParameter { name: "parameter_contrasts", reason }) => {
                 if nl_spec.parameter_contrasts.is_some() {
                     result.checklist.push(ChecklistItem {
@@ -701,7 +711,7 @@ pub fn execute_nonlinear_analysis_cancellable(
 
     if let Some((comp_method, comp_question)) = effective_comp {
         if matches!(fit.status, FitStatus::Converged | FitStatus::Ambiguous) {
-            match compare_models_question(
+            match compare_models_question_cancellable(
                 model.as_ref(),
                 &fit,
                 &datasets,
@@ -711,6 +721,7 @@ pub fn execute_nonlinear_analysis_cancellable(
                 &comp_question,
                 nl_spec.prefer_well_defined_fit,
                 nl_spec.fit_flag_rules.as_ref(),
+                cancelled,
             ) {
                 Ok(comp) => append_comparison_tab(
                     &mut result,
@@ -3958,13 +3969,18 @@ fn append_auc_scalars_and_tab(
         let overlay_unconverged = overlay.is_some_and(|ov| !ov.converged);
         let fitted_auc = overlay.filter(|ov| ov.converged).and_then(|ov| {
             if let Some((model, fit, custom_bounds)) = nl_auc
-                && let Some(ds_res) = fit.datasets.iter().find(|fd| fd.data_set_index == ds.data_set_index && fd.is_converged_or_ambiguous())
+                && let Some((ds_local_idx, ds_res)) = fit
+                    .datasets
+                    .iter()
+                    .enumerate()
+                    .find(|(_, fd)| fd.data_set_index == ds.data_set_index && fd.is_converged_or_ambiguous())
             {
                 if let Some((mu_x, s_x, ref c_theta)) = ds_res.centered_poly_eval {
                     return compute_centered_poly_auc(mu_x, s_x, c_theta, x_min, x_max);
                 }
                 if custom_bounds {
-                    return compute_model_grid_auc(model, &ds_res.params, ds.data_set_index, x_min, x_max, &mut curve_raw_scratch);
+                    let model_ds_idx = if model.uses_sheet_dataset_index() { ds.data_set_index } else { ds_local_idx };
+                    return compute_model_grid_auc(model, &ds_res.params, model_ds_idx, x_min, x_max, &mut curve_raw_scratch);
                 }
             }
             compute_curve_overlay_auc(ov, x_min, x_max, &mut curve_raw_scratch, &mut curve_collapsed_scratch)

@@ -31,7 +31,7 @@ use curvebook_math::dist::chi2_sf;
 use super::binomial::exact_binomial_test;
 use super::contingency::{
     BARNARD_MAX_GRID_CELLS, BARNARD_MAX_TOTAL, ReducedContingencyTable, analyze_reduced_contingency, barnard_exact_2x2, checked_sum_u64,
-    checked_table_margins, fisher_exact_rxc, mcnemar_detailed, reduce_zero_margin_table,
+    checked_table_margins, mcnemar_detailed, reduce_zero_margin_table,
 };
 use super::kappa::{cohens_kappa, fleiss_kappa};
 use super::ratios_nnt::{analyze_2x2_ratios, format_2x2_nnt_with_orientation};
@@ -99,7 +99,8 @@ fn resolve_contingency_primary(
     res: &ContingencyResult,
     barnard_res: Option<&BarnardExactResult>,
     method: ContingencyMethod,
-) -> Result<ContingencyPrimaryOutcome, StatsError> {
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<ContingencyPrimaryOutcome, crate::CancellableStatsError> {
     let n_rows = counts.len();
     let n_cols = counts.first().map_or(0, Vec::len);
     match method {
@@ -125,7 +126,7 @@ fn resolve_contingency_primary(
                 let mc_p = match res.fisher_exact_p {
                     Some(fp) => fp,
                     None => {
-                        let p = fisher_exact_rxc(counts)?;
+                        let p = super::contingency::fisher_exact_rxc_cancellable(counts, cancelled)?;
                         push_scalar(out, "Fisher's exact P", None, p);
                         p
                     }
@@ -156,15 +157,29 @@ fn resolve_contingency_primary(
             Ok(ContingencyPrimaryOutcome::plain("McNemar's test", res.mcnemar_chi2, Some(1.0), mc_p))
         }
         ContingencyMethod::CohenKappa { .. } | ContingencyMethod::FleissKappa | ContingencyMethod::ExactBinomial => {
-            Err(StatsError::IncompatibleTable { analysis: "contingency analysis", actual: sheet.archetype.kind() })
+            Err(StatsError::IncompatibleTable { analysis: "contingency analysis", actual: sheet.archetype.kind() }.into())
         }
     }
 }
 
 /// Execute a [`ContingencySpec`] against a `Contingency`, `PartsOfWhole`, or binary `Column` [`DataSheet`].
 pub fn run_contingency_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cont_spec: &ContingencySpec) -> Result<ResultSheet, StatsError> {
+    match run_contingency_analysis_cancellable(sheet, spec, cont_spec, None) {
+        Ok(res) => Ok(res),
+        Err(crate::CancellableStatsError::Stats(e)) => Err(e),
+        Err(crate::CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "contingency_cancelled" }),
+    }
+}
+
+/// Cooperative-cancellation variant of [`run_contingency_analysis`].
+pub fn run_contingency_analysis_cancellable(
+    sheet: &DataSheet,
+    spec: &AnalysisSpec,
+    cont_spec: &ContingencySpec,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<ResultSheet, crate::CancellableStatsError> {
     enforce_summary_mode_matrix(sheet, &AnalysisKind::Contingency(cont_spec.clone()))?;
-    let mut result = run_contingency_analysis_inner(sheet, spec, cont_spec)?;
+    let mut result = run_contingency_analysis_inner(sheet, spec, cont_spec, cancelled)?;
     sanitize_result_sheet_floats(&mut result)?;
     Ok(result)
 }
@@ -286,21 +301,26 @@ fn append_2x2_ratios_tab(
     Ok(())
 }
 
-fn run_contingency_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, cont_spec: &ContingencySpec) -> Result<ResultSheet, StatsError> {
+fn run_contingency_analysis_inner(
+    sheet: &DataSheet,
+    spec: &AnalysisSpec,
+    cont_spec: &ContingencySpec,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<ResultSheet, crate::CancellableStatsError> {
     let mut out = init_result_sheet(spec)?;
     let confidence = spec.confidence_level;
     let p_fmt = spec.p_value_format;
 
     if matches!(cont_spec.method, ContingencyMethod::ExactBinomial) {
-        return run_exact_binomial_analysis(sheet, spec, cont_spec, out, confidence, p_fmt);
+        return Ok(run_exact_binomial_analysis(sheet, spec, cont_spec, out, confidence, p_fmt)?);
     }
 
     if let TableArchetype::PartsOfWhole(pow) = &sheet.archetype {
-        let incompat = |analysis: &'static str| Err(StatsError::IncompatibleTable { analysis, actual: sheet.archetype.kind() });
+        let incompat = |analysis: &'static str| Err(StatsError::IncompatibleTable { analysis, actual: sheet.archetype.kind() }.into());
         return match cont_spec.method {
-            ContingencyMethod::ExactBinomial => run_exact_binomial_analysis(sheet, spec, cont_spec, out, confidence, p_fmt),
+            ContingencyMethod::ExactBinomial => Ok(run_exact_binomial_analysis(sheet, spec, cont_spec, out, confidence, p_fmt)?),
             ContingencyMethod::PearsonChiSquare { yates_continuity: false } | ContingencyMethod::LikelihoodRatioG2 => {
-                run_parts_of_whole_gof(pow, spec, cont_spec, &mut out, confidence, p_fmt)
+                Ok(run_parts_of_whole_gof(pow, spec, cont_spec, &mut out, confidence, p_fmt)?)
             }
             ContingencyMethod::PearsonChiSquare { yates_continuity: true } => incompat("Yates' continuity-corrected chi-square"),
             ContingencyMethod::FisherExact => incompat("Fisher's exact test"),
@@ -313,12 +333,12 @@ fn run_contingency_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, cont_s
     }
 
     let TableArchetype::Contingency(table) = &sheet.archetype else {
-        return Err(StatsError::IncompatibleTable { analysis: "contingency analysis", actual: sheet.archetype.kind() });
+        return Err(StatsError::IncompatibleTable { analysis: "contingency analysis", actual: sheet.archetype.kind() }.into());
     };
     table.validate_counts()?;
     let selected_cols = try_resolve_selected_indices(&spec.selected_data_sets, table.data_sets.len())?;
     if selected_cols.is_empty() {
-        return Err(StatsError::EmptyInput);
+        return Err(StatsError::EmptyInput.into());
     }
     let n_rows = table.row_count();
     let n_cols = selected_cols.len();
@@ -331,13 +351,13 @@ fn run_contingency_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, cont_s
 
     match cont_spec.method {
         ContingencyMethod::CohenKappa { weighting } => {
-            return run_cohen_kappa_sheet(&counts, weighting, confidence, p_fmt, out);
+            return Ok(run_cohen_kappa_sheet(&counts, weighting, confidence, p_fmt, out)?);
         }
         ContingencyMethod::FleissKappa => {
-            return run_fleiss_kappa_sheet(&counts, confidence, p_fmt, out);
+            return Ok(run_fleiss_kappa_sheet(&counts, confidence, p_fmt, out)?);
         }
         ContingencyMethod::McNemarPaired => {
-            return run_mcnemar_sheet(&counts, cont_spec, confidence, p_fmt, out);
+            return Ok(run_mcnemar_sheet(&counts, cont_spec, confidence, p_fmt, out)?);
         }
         _ => {}
     }
@@ -346,7 +366,7 @@ fn run_contingency_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, cont_s
     let yates = matches!(cont_spec.method, ContingencyMethod::PearsonChiSquare { yates_continuity: true });
     let barnard_res = validate_and_run_barnard_if_requested(&reduced.counts, cont_spec.method)?;
 
-    let res = analyze_reduced_contingency(&reduced, yates, confidence)?;
+    let res = super::contingency::analyze_reduced_contingency_cancellable(&reduced, yates, confidence, cancelled)?;
     push_scalar(&mut out, "Chi-square", None, res.chi_square);
     push_scalar(&mut out, "Chi-square P value", None, res.chi_square_p);
     push_scalar(&mut out, "G-squared", None, res.g_squared);
@@ -360,7 +380,7 @@ fn run_contingency_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, cont_s
         push_scalar(&mut out, "Barnard Z-pooled", None, br.statistic);
     }
 
-    let primary = resolve_contingency_primary(&mut out, sheet, &reduced.counts, &res, barnard_res.as_ref(), cont_spec.method)?;
+    let primary = resolve_contingency_primary(&mut out, sheet, &reduced.counts, &res, barnard_res.as_ref(), cont_spec.method, cancelled)?;
 
     let mut headers = vec![String::from("Statistic"), String::from("df"), String::from("P value")];
     let mut row_main = vec![opt_num_cell(primary.stat), opt_num_cell(primary.df), p_cell_at_alpha(primary.p_value, p_fmt, confidence.alpha())];

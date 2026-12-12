@@ -836,7 +836,7 @@ pub(in crate::solver) fn scan_interval_first_root_and_crossings<F: Fn(f64) -> f6
                 if first_root.is_none() {
                     first_root = Some(prev_x);
                 }
-            } else if prev_y * y <= 0.0
+            } else if (prev_y == 0.0 || y == 0.0 || (prev_y < 0.0) != (y < 0.0))
                 && let Some(root) = verified_brent_root(f, prev_x, x, x_tol, 1e-11, y_tol)
             {
                 sign_flips += 1;
@@ -869,7 +869,7 @@ pub(in crate::solver) fn find_nearest_root<F: Fn(f64) -> f64>(f: F, anchor: f64,
         let y = f(x);
         if prev_y.is_finite()
             && y.is_finite()
-            && prev_y * y <= 0.0
+            && (prev_y == 0.0 || y == 0.0 || (prev_y < 0.0) != (y < 0.0))
             && let Some(root) = verified_brent_root(&f, prev_x, x, x_tol, 1e-10, y_tol)
             && best.is_none_or(|b| (root - anchor).abs() < (b - anchor).abs())
         {

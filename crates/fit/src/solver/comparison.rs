@@ -6,6 +6,7 @@
 //! - Carroll, R. J. & Ruppert, D. (1988). *Transformation and Weighting in Regression*. Chapman & Hall.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{
     FitFlagRules, FitMethod, ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, OutlierHandling, ParameterRule, ParameterScope,
@@ -15,7 +16,8 @@ use curvebook_doc::{
 use crate::diagnostics::{compare_models_aicc, compare_models_f_test, compare_models_lrt, compare_models_lrt_deviance, compute_information_criteria};
 use crate::error::{FitError, FitStatus};
 use crate::library::{NestingRelation, ParametricModel, builtin_nesting_relation, get_builtin_model};
-use crate::solver::fit::fit_nonlinear;
+use crate::solver::fit::{fit_nonlinear, fit_nonlinear_cancellable};
+use crate::solver::layout::check_fit_abort;
 use crate::solver::identifiability::is_fit_well_defined;
 use crate::solver::inference::{compare_poisson_aicc, information_criteria_from_poisson_ll};
 use crate::solver::results::{InferenceAvailability, ModelComparisonOutcome, ModelComparisonResult, NonlinearFitResult, SolverConfig};
@@ -629,6 +631,35 @@ pub fn compare_models_question(
     prefer_well_defined_fit: bool,
     flag_rules: Option<&FitFlagRules>,
 ) -> Result<ModelComparisonQuestionResult, FitError> {
+    compare_models_question_cancellable(
+        primary_model,
+        primary_fit,
+        datasets,
+        hooks,
+        config,
+        method,
+        question,
+        prefer_well_defined_fit,
+        flag_rules,
+        None,
+    )
+}
+
+/// Cancellable variant of [`compare_models_question`].
+#[allow(clippy::too_many_arguments)]
+pub fn compare_models_question_cancellable(
+    primary_model: &dyn ParametricModel,
+    primary_fit: &NonlinearFitResult,
+    datasets: &[DatasetSeries],
+    hooks: &HookContext,
+    config: &SolverConfig,
+    method: ModelComparisonMethod,
+    question: &ModelComparisonQuestion,
+    prefer_well_defined_fit: bool,
+    flag_rules: Option<&FitFlagRules>,
+    cancelled: Option<&AtomicBool>,
+) -> Result<ModelComparisonQuestionResult, FitError> {
+    check_fit_abort(cancelled)?;
     if config.method == FitMethod::PoissonDeviance && method == ModelComparisonMethod::ExtraSumOfSquaresF {
         return Err(FitError::InvalidParameter {
             name: "comparison",
@@ -643,7 +674,7 @@ pub fn compare_models_question(
                 get_builtin_model(alternative_equation_id).ok_or_else(|| FitError::UnknownEquation { id: alternative_equation_id.clone() })?;
             nesting = builtin_nesting_relation(primary_model.id(), alt_model.id());
             let alt_config = filter_config_rules_for_alt_model(config, alt_model.as_ref());
-            let alt_fit = fit_nonlinear(alt_model.as_ref(), datasets, hooks, &alt_config)?;
+            let alt_fit = fit_nonlinear_cancellable(alt_model.as_ref(), datasets, hooks, &alt_config, cancelled)?;
             alt_model_storage = Some(alt_model);
             (primary_fit.equation_name.clone(), primary_fit.clone(), config.clone(), alt_fit.equation_name.clone(), alt_fit, alt_config)
         }
@@ -670,8 +701,8 @@ pub fn compare_models_question(
                 upsert_param_scope(&mut null_config.parameter_rules, name, ParameterScope::SharedGlobal, false);
                 upsert_param_scope(&mut alt_config.parameter_rules, name, ParameterScope::Local, false);
             }
-            let fit_null = fit_nonlinear(primary_model, datasets, hooks, &null_config)?;
-            let fit_alt = fit_nonlinear(primary_model, datasets, hooks, &alt_config)?;
+            let fit_null = fit_nonlinear_cancellable(primary_model, datasets, hooks, &null_config, cancelled)?;
+            let fit_alt = fit_nonlinear_cancellable(primary_model, datasets, hooks, &alt_config, cancelled)?;
             let joined = canonical_names.join(", ");
             (format!("Shared {joined} across datasets"), fit_null, null_config, format!("Separate {joined} per dataset"), fit_alt, alt_config)
         }
@@ -693,8 +724,8 @@ pub fn compare_models_question(
                     upsert_param_scope(&mut alt_config.parameter_rules, pname.as_str(), ParameterScope::Local, false);
                 }
             }
-            let fit_null = fit_nonlinear(primary_model, datasets, hooks, &null_config)?;
-            let fit_alt = fit_nonlinear(primary_model, datasets, hooks, &alt_config)?;
+            let fit_null = fit_nonlinear_cancellable(primary_model, datasets, hooks, &null_config, cancelled)?;
+            let fit_alt = fit_nonlinear_cancellable(primary_model, datasets, hooks, &alt_config, cancelled)?;
             (
                 format!("One global curve for all datasets ({})", primary_model.name()),
                 fit_null,
@@ -724,8 +755,8 @@ pub fn compare_models_question(
                     existing.upper_bound = None;
                 }
             }
-            let fit_null = fit_nonlinear(primary_model, datasets, hooks, &null_config)?;
-            let fit_alt = fit_nonlinear(primary_model, datasets, hooks, &alt_config)?;
+            let fit_null = fit_nonlinear_cancellable(primary_model, datasets, hooks, &null_config, cancelled)?;
+            let fit_alt = fit_nonlinear_cancellable(primary_model, datasets, hooks, &alt_config, cancelled)?;
             (
                 format!("{canonical} = {theoretical_value} (constrained)"),
                 fit_null,
@@ -789,8 +820,8 @@ pub fn compare_models_question(
             let refit_a_cfg = refit_config_without_rout(&cfg_a);
             let refit_b_cfg = refit_config_without_rout(&cfg_b);
             let model_b_ref: &dyn ParametricModel = alt_model_storage.as_deref().unwrap_or(primary_model);
-            model_a_fit = fit_nonlinear(primary_model, &cleaned, hooks, &refit_a_cfg)?;
-            model_b_fit = fit_nonlinear(model_b_ref, &cleaned, hooks, &refit_b_cfg)?;
+            model_a_fit = fit_nonlinear_cancellable(primary_model, &cleaned, hooks, &refit_a_cfg, cancelled)?;
+            model_b_fit = fit_nonlinear_cancellable(model_b_ref, &cleaned, hooks, &refit_b_cfg, cancelled)?;
             model_a_fit.n_outliers_excluded = union.len();
             model_b_fit.n_outliers_excluded = union.len();
             effective_compare_cfg = refit_config_without_rout(config);

@@ -271,34 +271,44 @@ pub fn aalen_johansen_cif(
         i2[j] = cif2;
     }
 
-    // Marubini–Valsecchi (1995) / Aalen–Johansen exact Greenwood variance at each time step.
+    // Marubini–Valsecchi (1995) / Aalen–Johansen exact Greenwood variance via cancellation-free
+    // O(m) non-negative recurrence in delta_k = I_c(k) - I_c(k - 1) >= 0 (CB-793).
     let mut steps = Vec::with_capacity(m);
+    let (mut s2_1, mut s1_1, mut a_1, mut t1_1, mut e_1, mut d_1) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+    let (mut s2_2, mut s1_2, mut a_2, mut t1_2, mut e_2, mut d_2) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
     for k in 0..m {
-        let mut var1 = 0.0_f64;
-        let mut var2 = 0.0_f64;
-        for j in 0..=k {
-            let nj = at_risk[j] as f64;
-            let d1j = d1_vec[j] as f64;
-            let d2j = d2_vec[j] as f64;
-            let dj = d1j + d2j;
-            let sp = s_prev[j];
-            if nj <= 0.0 || dj <= 0.0 {
-                continue;
-            }
-            let diff1 = i1[k] - i1[j];
-            let diff2 = i2[k] - i2[j];
-            let greenwood_factor = if nj > dj { dj / (nj * (nj - dj)) } else { 0.0 };
+        let delta1 = if k > 0 { (i1[k] - i1[k - 1]).max(0.0) } else { 0.0 };
+        let delta2 = if k > 0 { (i2[k] - i2[k - 1]).max(0.0) } else { 0.0 };
 
-            let t1_1 = diff1 * diff1 * greenwood_factor;
-            let t2_1 = sp * sp * d1j * (nj - d1j) / (nj * nj * nj);
-            let t3_1 = -2.0 * diff1 * sp * d1j / (nj * nj);
-            var1 += t1_1 + t2_1 + t3_1;
+        s2_1 += 2.0 * delta1 * s1_1 + delta1 * delta1 * a_1;
+        s1_1 += delta1 * a_1;
+        t1_1 += delta1 * e_1;
 
-            let t1_2 = diff2 * diff2 * greenwood_factor;
-            let t2_2 = sp * sp * d2j * (nj - d2j) / (nj * nj * nj);
-            let t3_2 = -2.0 * diff2 * sp * d2j / (nj * nj);
-            var2 += t1_2 + t2_2 + t3_2;
+        s2_2 += 2.0 * delta2 * s1_2 + delta2 * delta2 * a_2;
+        s1_2 += delta2 * a_2;
+        t1_2 += delta2 * e_2;
+
+        let nj = at_risk[k] as f64;
+        let d1j = d1_vec[k] as f64;
+        let d2j = d2_vec[k] as f64;
+        let dj = d1j + d2j;
+        let sp = s_prev[k];
+        if nj > 0.0 && dj > 0.0 {
+            let g_k = if nj > dj { dj / (nj * (nj - dj)) } else { 0.0 };
+            let inv_n2 = 1.0 / (nj * nj);
+            let inv_n3 = inv_n2 / nj;
+
+            a_1 += g_k;
+            e_1 += sp * d1j * inv_n2;
+            d_1 += sp * sp * d1j * (nj - d1j) * inv_n3;
+
+            a_2 += g_k;
+            e_2 += sp * d2j * inv_n2;
+            d_2 += sp * sp * d2j * (nj - d2j) * inv_n3;
         }
+
+        let var1 = s2_1 + d_1 - 2.0 * t1_1;
+        let var2 = s2_2 + d_2 - 2.0 * t1_2;
         let se1 = var1.max(0.0).sqrt();
         let se2 = var2.max(0.0).sqrt();
         let (ci1_lo, ci1_hi) = cif_pointwise_ci(i1[k], se1, z, log_log_ci);

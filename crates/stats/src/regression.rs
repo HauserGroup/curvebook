@@ -59,7 +59,7 @@ use crate::glm_ext::{
     GlmRowDiagnostics, LinearTermsContext, accumulate_glm_grad_and_info, accumulate_weighted_xtx, build_linear_terms, compute_glm_sandwich_cov,
     compute_hosmer_lemeshow_bins, compute_logistic_diagnostics, compute_negbin_diagnostics, compute_poisson_diagnostics, compute_vifs,
     dense_cov_to_correlation_rows, drop_matrix_columns, multiple_linear_regression_weighted, predict_linear_oos, predict_logistic_oos,
-    predict_poisson_oos, profile_ci_logistic, profile_ci_negbin, profile_ci_poisson, resolve_glm_weights,
+    predict_poisson_oos, profile_ci_logistic_cancellable, profile_ci_negbin_cancellable, profile_ci_poisson_cancellable, resolve_glm_weights,
 };
 use crate::roc::{RocCiMethod, roc_curve_analysis};
 
@@ -803,6 +803,7 @@ pub fn multiple_logistic_regression(
         GlmDispersionMode::Canonical,
         RegressionCiMethod::Wald,
         confidence,
+        None,
     )?;
     Ok(bundle.result)
 }
@@ -816,6 +817,7 @@ struct LogisticFitBundle {
     cox_snell_r2: f64,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn multiple_logistic_regression_with_options(
     x: &DenseMatrix,
     y_binary: &[f64],
@@ -824,6 +826,7 @@ fn multiple_logistic_regression_with_options(
     dispersion_mode: GlmDispersionMode,
     ci_method: RegressionCiMethod,
     confidence: ConfidenceLevel,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<LogisticFitBundle, StatsError> {
     if dispersion_mode == GlmDispersionMode::QuasiPoisson {
         return Err(StatsError::IncompatibleAnalysisSpec { expected: "Poisson GLM family for QuasiPoisson dispersion mode" });
@@ -897,7 +900,11 @@ fn multiple_logistic_regression_with_options(
         &se_effective,
         z_crit,
         ci_method == RegressionCiMethod::ProfileLikelihood && dispersion_mode == GlmDispersionMode::Canonical && converged && !separation_detected,
-        || profile_ci_logistic(x, y_binary, &beta, &se_canonical, ll_unpen, confidence),
+        || match profile_ci_logistic_cancellable(x, y_binary, &beta, &se_canonical, ll_unpen, confidence, cancelled) {
+            Ok(v) => Ok(v),
+            Err(CancellableStatsError::Stats(e)) => Err(e),
+            Err(CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "glm_profile_ci_cancelled" }),
+        },
     )?;
     let terms = build_glm_term_estimates(term_names, &beta, &se_effective, &beta_cis, &vifs, None)?;
 
@@ -982,10 +989,17 @@ fn build_glm_term_estimates(
     let mut terms = Vec::with_capacity(beta.len());
     for j in 0..beta.len() {
         let se = se_effective[j];
-        let stat = if se > 0.0 { beta[j] / se } else { 0.0 };
-        let p_val = match student_t_df {
-            Some(df) => student_t_two_sided_p(stat, df)?,
-            None => norm_two_sided_p(stat),
+        let (stat, p_val) = if se > 0.0 {
+            let stat = beta[j] / se;
+            let p_val = match student_t_df {
+                Some(df) => student_t_two_sided_p(stat, df)?,
+                None => norm_two_sided_p(stat),
+            };
+            (stat, p_val)
+        } else if beta[j].abs() > 0.0 {
+            (beta[j].signum() * f64::INFINITY, 0.0)
+        } else {
+            (0.0, 1.0)
         };
         terms.push(GlmTermEstimate {
             name: term_names[j].clone(),
@@ -1086,6 +1100,7 @@ pub fn multiple_poisson_regression(
         GlmDispersionMode::Canonical,
         RegressionCiMethod::Wald,
         confidence,
+        None,
     )?;
     Ok(bundle.result)
 }
@@ -1180,6 +1195,7 @@ fn run_poisson_irls_loop(z_mat: &DenseMatrix, y_counts: &[f64], mut beta_z: Vec<
     Ok(PoissonIrlsSolution { beta_z, hd_curr, mus, etas, converged })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn multiple_poisson_regression_with_options(
     x: &DenseMatrix,
     y_counts: &[f64],
@@ -1188,6 +1204,7 @@ fn multiple_poisson_regression_with_options(
     dispersion_mode: GlmDispersionMode,
     ci_method: RegressionCiMethod,
     confidence: ConfidenceLevel,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<PoissonFitBundle, StatsError> {
     let n = x.nrows();
     let p = x.ncols();
@@ -1292,7 +1309,11 @@ fn multiple_poisson_regression_with_options(
         ci_method == RegressionCiMethod::ProfileLikelihood && dispersion_mode != GlmDispersionMode::RobustSandwich && converged,
         || {
             let quasi_disp = (dispersion_mode == GlmDispersionMode::QuasiPoisson).then_some((dispersion, df_resid));
-            profile_ci_poisson(x, y_counts, &beta, &se_effective, ll_curr, quasi_disp, confidence)
+            match profile_ci_poisson_cancellable(x, y_counts, &beta, &se_effective, ll_curr, quasi_disp, confidence, cancelled) {
+                Ok(v) => Ok(v),
+                Err(CancellableStatsError::Stats(e)) => Err(e),
+                Err(CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "glm_profile_ci_cancelled" }),
+            }
         },
     )?;
     let terms = build_glm_term_estimates(term_names, &beta, &se_effective, &beta_cis, &vifs, use_student_t.then_some(df_resid.max(1.0)))?;
@@ -1626,6 +1647,42 @@ fn eval_negbin_half_dev(z_mat: &DenseMatrix, y_counts: &[f64], theta: f64, b: &[
     Some((half_dev.total().max(0.0), mu_vec, eta_vec))
 }
 
+fn eval_negbin_half_dev_into(
+    z_mat: &DenseMatrix,
+    y_counts: &[f64],
+    theta: f64,
+    beta_z: &[f64],
+    mu_vec: &mut Vec<f64>,
+    eta_vec: &mut Vec<f64>,
+) -> Option<f64> {
+    let n = y_counts.len();
+    let p = beta_z.len();
+    let mut half_dev = NeumaierSum::new();
+    mu_vec.clear();
+    eta_vec.clear();
+    for (r, &yr) in y_counts.iter().enumerate().take(n) {
+        let mut eta = 0.0_f64;
+        for (j, &bj) in beta_z.iter().enumerate().take(p) {
+            eta += z_mat.get(r, j).unwrap_or(0.0) * bj;
+        }
+        if !eta.is_finite() || eta > 700.0 || eta < -700.0 {
+            return None;
+        }
+        let mu = eta.exp();
+        if !mu.is_finite() {
+            return None;
+        }
+        let contrib = if yr > 0.0 { yr * (yr.ln() - eta) - (yr + theta) * ((yr - mu) / (mu + theta)).ln_1p() } else { theta * (mu / theta).ln_1p() };
+        if !contrib.is_finite() {
+            return None;
+        }
+        half_dev.add(contrib);
+        mu_vec.push(mu);
+        eta_vec.push(eta);
+    }
+    Some(half_dev.total().max(0.0))
+}
+
 fn run_negbin_irls_loop(z_mat: &DenseMatrix, y_counts: &[f64], mut beta_z: Vec<f64>, theta: f64) -> Result<PoissonIrlsSolution, StatsError> {
     let n = y_counts.len();
     let p = beta_z.len();
@@ -1633,9 +1690,15 @@ fn run_negbin_irls_loop(z_mat: &DenseMatrix, y_counts: &[f64], mut beta_z: Vec<f
         eval_negbin_half_dev(z_mat, y_counts, theta, &beta_z).ok_or(StatsError::InvalidParameter { name: "negbin_eta", value: beta_z[0] })?;
     let mut converged = false;
 
+    let mut grad = vec![0.0_f64; p];
+    let mut info = vec![0.0_f64; p * p];
+    let mut cand = vec![0.0_f64; p];
+    let mut mu_cand = Vec::with_capacity(n);
+    let mut eta_cand = Vec::with_capacity(n);
+
     for _iter in 0..80 {
-        let mut grad = vec![0.0_f64; p];
-        let mut info = vec![0.0_f64; p * p];
+        grad.fill(0.0);
+        info.fill(0.0);
         for r in 0..n {
             let mu = mus[r].max(1e-12);
             let denom = theta + mu;
@@ -1656,7 +1719,7 @@ fn run_negbin_irls_loop(z_mat: &DenseMatrix, y_counts: &[f64], mut beta_z: Vec<f
                 info[k * p + j] = info[j * p + k];
             }
         }
-        let info_mat = DenseMatrix::from_row_major(p, p, info)?;
+        let info_mat = DenseMatrix::from_row_major(p, p, info.clone())?;
         let step = if let Ok(chol) = cholesky(&info_mat) {
             chol.solve(&grad)?
         } else {
@@ -1672,15 +1735,17 @@ fn run_negbin_irls_loop(z_mat: &DenseMatrix, y_counts: &[f64], mut beta_z: Vec<f
         let mut accepted = false;
         let hd_tol = 1.0e-10 * hd_curr.abs().max(1.0);
         for _ in 0..24 {
-            let cand: Vec<f64> = (0..p).map(|j| beta_z[j] + scale * step[j]).collect();
-            if let Some((hd_cand, mu_cand, eta_cand)) = eval_negbin_half_dev(z_mat, y_counts, theta, &cand)
+            for j in 0..p {
+                cand[j] = beta_z[j] + scale * step[j];
+            }
+            if let Some(hd_cand) = eval_negbin_half_dev_into(z_mat, y_counts, theta, &cand, &mut mu_cand, &mut eta_cand)
                 && hd_cand <= hd_curr + hd_tol
             {
                 let delta = (hd_cand - hd_curr).abs();
-                beta_z = cand;
+                beta_z.copy_from_slice(&cand);
                 hd_curr = hd_cand;
-                mus = mu_cand;
-                etas = eta_cand;
+                std::mem::swap(&mut mus, &mut mu_cand);
+                std::mem::swap(&mut etas, &mut eta_cand);
                 accepted = true;
                 if delta <= hd_tol && max_step * scale < 1.0e-8 && max_eta_jump * scale < 1.0e-8 {
                     converged = true;
@@ -1727,10 +1792,12 @@ pub fn multiple_negbin_regression(
         GlmDispersionMode::Canonical,
         RegressionCiMethod::Wald,
         confidence,
+        None,
     )?;
     Ok(bundle.result)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn multiple_negbin_regression_with_options(
     x: &DenseMatrix,
     y_counts: &[f64],
@@ -1739,6 +1806,7 @@ fn multiple_negbin_regression_with_options(
     dispersion_mode: GlmDispersionMode,
     ci_method: RegressionCiMethod,
     confidence: ConfidenceLevel,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<NegBinFitBundle, StatsError> {
     if dispersion_mode == GlmDispersionMode::QuasiPoisson {
         return Err(StatsError::IncompatibleAnalysisSpec { expected: "Poisson GLM family for QuasiPoisson dispersion mode" });
@@ -1950,7 +2018,11 @@ fn multiple_negbin_regression_with_options(
         &se_effective,
         z_crit,
         ci_method == RegressionCiMethod::ProfileLikelihood && dispersion_mode != GlmDispersionMode::RobustSandwich,
-        || profile_ci_negbin(x, y_counts, &beta, &se_effective, theta_hat, ll_curr, confidence),
+        || match profile_ci_negbin_cancellable(x, y_counts, &beta, &se_effective, theta_hat, ll_curr, confidence, cancelled) {
+            Ok(v) => Ok(v),
+            Err(CancellableStatsError::Stats(e)) => Err(e),
+            Err(CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "glm_profile_ci_cancelled" }),
+        },
     )?;
     let terms = build_glm_term_estimates(term_names, &beta, &se_effective, &beta_cis, &vifs, None)?;
 
@@ -3982,6 +4054,7 @@ fn populate_logistic_glm_sheet(
     glm_spec: &GlmSpec,
     confidence: ConfidenceLevel,
     p_fmt: PValueFormat,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<(), StatsError> {
     let cutoff = glm_spec.classification_cutoff.unwrap_or(0.5);
     if !cutoff.is_finite() || cutoff <= 0.0 || cutoff >= 1.0 {
@@ -3995,6 +4068,7 @@ fn populate_logistic_glm_sheet(
         glm_spec.dispersion_mode,
         glm_spec.ci_method,
         confidence,
+        cancelled,
     )?;
     let res = &bundle.result;
     push_scalar(out, "Converged", None, if res.converged { 1.0 } else { 0.0 });
@@ -4149,6 +4223,7 @@ fn populate_logistic_glm_sheet(
             glm_spec.dispersion_mode,
             RegressionCiMethod::Wald,
             confidence,
+            cancelled,
         )?;
         let full_df = res.n.saturating_sub(res.terms.len()) as f64;
         let red_df = red_b.result.n.saturating_sub(red_b.result.terms.len()) as f64;
@@ -4218,6 +4293,7 @@ fn populate_poisson_glm_sheet(
     glm_spec: &GlmSpec,
     confidence: ConfidenceLevel,
     p_fmt: PValueFormat,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<(), StatsError> {
     let bundle = multiple_poisson_regression_with_options(
         &design.x_mat,
@@ -4227,6 +4303,7 @@ fn populate_poisson_glm_sheet(
         glm_spec.dispersion_mode,
         glm_spec.ci_method,
         confidence,
+        cancelled,
     )?;
     let res = &bundle.result;
     let mcfadden_r2 = if res.log_lik_null.abs() > 1e-12 && res.log_lik_null.is_finite() && res.log_lik_model.is_finite() {
@@ -4332,6 +4409,7 @@ fn populate_poisson_glm_sheet(
             glm_spec.dispersion_mode,
             RegressionCiMethod::Wald,
             confidence,
+            cancelled,
         )?;
         let (full_aicc, red_aicc, quasi_phi) = if glm_spec.dispersion_mode == GlmDispersionMode::QuasiPoisson {
             // Burnham & Anderson (2002, §2.4): evaluate both models' QAICc at the global (full)
@@ -4409,6 +4487,7 @@ fn populate_negbin_glm_sheet(
     glm_spec: &GlmSpec,
     confidence: ConfidenceLevel,
     p_fmt: PValueFormat,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<(), StatsError> {
     let bundle = multiple_negbin_regression_with_options(
         &design.x_mat,
@@ -4418,6 +4497,7 @@ fn populate_negbin_glm_sheet(
         glm_spec.dispersion_mode,
         glm_spec.ci_method,
         confidence,
+        cancelled,
     )?;
     let res = &bundle.result;
     let mcfadden_r2 = if res.log_lik_null.abs() > 1e-12 && res.log_lik_null.is_finite() && res.log_lik_model.is_finite() {
@@ -4548,6 +4628,7 @@ fn populate_negbin_glm_sheet(
             glm_spec.dispersion_mode,
             RegressionCiMethod::Wald,
             confidence,
+            cancelled,
         )?;
         // Compare full vs reduced NB2 models via 2*(ll_full - ll_red) on Delta df (Venables & Ripley 2002).
         let full_dev = -2.0 * res.log_lik_model;
@@ -4617,6 +4698,23 @@ fn populate_negbin_glm_sheet(
 
 /// Execute a [`GlmSpec`] (`Linear`, `Logistic`, `Poisson`, or `NegativeBinomial`) against a `DataSheet`.
 pub fn run_glm_analysis(sheet: &DataSheet, spec: &AnalysisSpec, glm_spec: &GlmSpec) -> Result<ResultSheet, StatsError> {
+    match run_glm_analysis_cancellable(sheet, spec, glm_spec, None) {
+        Ok(res) => Ok(res),
+        Err(CancellableStatsError::Stats(e)) => Err(e),
+        Err(CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "glm_cancelled" }),
+    }
+}
+
+/// Cooperative-cancellation variant of [`run_glm_analysis`].
+pub fn run_glm_analysis_cancellable(
+    sheet: &DataSheet,
+    spec: &AnalysisSpec,
+    glm_spec: &GlmSpec,
+    cancelled: Option<&AtomicBool>,
+) -> Result<ResultSheet, CancellableStatsError> {
+    if cancelled.is_some_and(|f| f.load(Ordering::Relaxed)) {
+        return Err(CancellableStatsError::Cancelled);
+    }
     enforce_summary_mode_matrix(sheet, &AnalysisKind::GeneralizedLinearModel(glm_spec.clone()))?;
     let mut out = init_result_sheet(spec)?;
     let confidence = spec.confidence_level;
@@ -4627,12 +4725,16 @@ pub fn run_glm_analysis(sheet: &DataSheet, spec: &AnalysisSpec, glm_spec: &GlmSp
     let ignored_non_numeric = std::mem::take(&mut design.ignored_non_numeric);
     let accounting = design.accounting;
 
-    match glm_spec.family {
-        GlmFamily::Linear => populate_linear_glm_sheet(&mut out, design, glm_spec, confidence, p_fmt)?,
-        GlmFamily::Logistic => populate_logistic_glm_sheet(&mut out, design, glm_spec, confidence, p_fmt)?,
-        GlmFamily::Poisson => populate_poisson_glm_sheet(&mut out, design, glm_spec, confidence, p_fmt)?,
-        GlmFamily::NegativeBinomial => populate_negbin_glm_sheet(&mut out, design, glm_spec, confidence, p_fmt)?,
+    let pop_res = match glm_spec.family {
+        GlmFamily::Linear => populate_linear_glm_sheet(&mut out, design, glm_spec, confidence, p_fmt),
+        GlmFamily::Logistic => populate_logistic_glm_sheet(&mut out, design, glm_spec, confidence, p_fmt, cancelled),
+        GlmFamily::Poisson => populate_poisson_glm_sheet(&mut out, design, glm_spec, confidence, p_fmt, cancelled),
+        GlmFamily::NegativeBinomial => populate_negbin_glm_sheet(&mut out, design, glm_spec, confidence, p_fmt, cancelled),
+    };
+    if cancelled.is_some_and(|f| f.load(Ordering::Relaxed)) {
+        return Err(CancellableStatsError::Cancelled);
     }
+    pop_res?;
 
     out.observation_accounting = Some(accounting);
     append_listwise_filtered_checklist_and_footnote(&mut out, "GLM regression", skipped_rows, kept_rows);

@@ -238,19 +238,36 @@ fn winsorized_trimmed_se_from_sorted(sorted: &[f64], g: usize) -> Option<f64> {
     if span <= 0.0 {
         return Some(0.0);
     }
-    let inv_span = 1.0 / span;
     let mut u = Vec::with_capacity(n);
-    for (idx, &v) in sorted.iter().enumerate() {
-        if idx < g {
-            u.push(0.0);
-        } else if idx >= n - g {
-            u.push(1.0);
-        } else {
-            u.push((v - lo) * inv_span);
+    if span.is_finite() {
+        let inv_span = 1.0 / span;
+        let use_inv = inv_span.is_finite();
+        for (idx, &v) in sorted.iter().enumerate() {
+            if idx < g {
+                u.push(0.0);
+            } else if idx >= n - g {
+                u.push(1.0);
+            } else {
+                u.push(if use_inv { (v - lo) * inv_span } else { (v - lo) / span });
+            }
         }
+        let css_u = SummaryMoments::from_slice(&u).ok()?.css.max(0.0);
+        Some(span * (css_u / ((h as f64) * ((h - 1) as f64))).sqrt())
+    } else {
+        let half_lo = 0.5 * lo;
+        let half_span = 0.5 * hi - half_lo;
+        for (idx, &v) in sorted.iter().enumerate() {
+            if idx < g {
+                u.push(0.0);
+            } else if idx >= n - g {
+                u.push(1.0);
+            } else {
+                u.push((0.5 * v - half_lo) / half_span);
+            }
+        }
+        let css_u = SummaryMoments::from_slice(&u).ok()?.css.max(0.0);
+        Some(2.0 * (half_span * (css_u / ((h as f64) * ((h - 1) as f64))).sqrt()))
     }
-    let css_u = SummaryMoments::from_slice(&u).ok()?.css.max(0.0);
-    Some(span * (css_u / ((h as f64) * ((h - 1) as f64))).sqrt())
 }
 
 fn scaled_root_css(values: &[f64]) -> Option<f64> {
@@ -262,16 +279,25 @@ fn scaled_root_css(values: &[f64]) -> Option<f64> {
         hi = hi.max(v);
     }
     let span = hi - lo;
-    if !span.is_finite() {
-        return None;
-    }
     if span <= 0.0 {
         return Some(0.0);
     }
-    let inv_span = 1.0 / span;
-    let u: Vec<f64> = values.iter().map(|&v| (v - lo) * inv_span).collect();
-    let css_u = SummaryMoments::from_slice(&u).ok()?.css.max(0.0);
-    Some(span * css_u.sqrt())
+    if span.is_finite() {
+        let inv_span = 1.0 / span;
+        let u: Vec<f64> = if inv_span.is_finite() {
+            values.iter().map(|&v| (v - lo) * inv_span).collect()
+        } else {
+            values.iter().map(|&v| (v - lo) / span).collect()
+        };
+        let css_u = SummaryMoments::from_slice(&u).ok()?.css.max(0.0);
+        Some(span * css_u.sqrt())
+    } else {
+        let half_lo = 0.5 * lo;
+        let half_span = 0.5 * hi - half_lo;
+        let u: Vec<f64> = values.iter().map(|&v| (0.5 * v - half_lo) / half_span).collect();
+        let css_u = SummaryMoments::from_slice(&u).ok()?.css.max(0.0);
+        Some(2.0 * (half_span * css_u.sqrt()))
+    }
 }
 
 /// Paired Yuen trimmed-mean comparison supporting both within-pair difference trimmed means
