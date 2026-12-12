@@ -88,6 +88,12 @@ pub fn remap_document_sheet_references(doc: &mut ProjectDocument, remap: &BTreeM
     for ls in &mut doc.layout_sheets {
         remap_layout_sheet_references(ls, remap);
     }
+
+    for group in &mut doc.axis_link_groups {
+        for member in &mut group.members {
+            apply_sheet_remap(member, remap);
+        }
+    }
 }
 
 /// Remap all internal [`SheetId`] references and inline template hook tokens inside a [`GraphSpec`].

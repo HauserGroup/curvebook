@@ -14,7 +14,7 @@ use super::{
     format_point_value, is_log_like, preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome,
     render_legend_and_annotations_with_offset, resolve_data_sheet, stroke_with_dash, summarize_subcells,
 };
-use crate::markers::emit_marker;
+use crate::markers::{MarkerSizingMode, emit_marker, emit_marker_with_mode};
 use crate::scales::{
     ResolvedSegment, clip_edge_for_area_top, clip_edge_to_segment_cell, clip_point_segment_for_area_top, clip_point_segment_to_rect, scale_transform,
     segment_cell_rect,
@@ -46,6 +46,7 @@ struct ExtractedXySeries {
     active_x_rows: Vec<(usize, f64)>,
     points: Vec<XyDatum>,
     replicates: Vec<(f64, f64, usize, usize)>,
+    excluded_points: Vec<(f64, f64)>,
     has_x_err: bool,
     has_y_err: bool,
     label: String,
@@ -187,8 +188,19 @@ pub(crate) fn compile_xy_graph_with_options_and_typography(
     }
 
     let legend_items = build_xy_legend_items(&graph.spec, &extracted);
+    let style = crate::resolve_figure_style(doc, &graph.spec);
+    let direct_placed = if !has_y2 {
+        collect_xy_direct_label_candidates(&graph.spec, &extracted, legend_items.len(), &x_axis, &y_axis, y2_axis.as_ref()).is_some_and(
+            |candidates| {
+                crate::scales::direct_labels::try_place_and_render_direct_labels(scene, &graph.spec, doc, info_id, &style, &candidates, typography)
+            },
+        )
+    } else {
+        false
+    };
 
-    let legend_bounds = render_legend_and_annotations_with_offset(scene, graph, doc, &legend_items, 0.0, typography)?;
+    let effective_legend_items: &[LegendItem] = if direct_placed { &[] } else { &legend_items };
+    let legend_bounds = render_legend_and_annotations_with_offset(scene, graph, doc, effective_legend_items, 0.0, typography)?;
     if options.fit_summary.enabled {
         let entries = crate::fit_summary::extract_fit_summary_entries(graph, doc, options.fit_summary.max_metrics_per_series);
         let legend_bottom_y = legend_bounds.filter(|lb| lb.x > scene.plot_rect_pt.right()).map(RectPt::bottom);
@@ -218,6 +230,77 @@ fn xy_series_shows_in_legend(spec: &SeriesSpec, data: &ExtractedXySeries) -> boo
     let draws_anything = spec.show_raw_data || data.fitted_overlay.is_some() || data.direct_distribution.is_some();
     let explicit_empty = spec.legend_label.as_ref().is_some_and(|s| s.trim().is_empty());
     draws_anything && !explicit_empty && !data.label.trim().is_empty()
+}
+
+fn collect_xy_direct_label_candidates(
+    spec: &GraphSpec,
+    extracted: &[ExtractedXySeries],
+    total_legend_items: usize,
+    x_axis: &SegmentedAxis,
+    y_axis: &SegmentedAxis,
+    y2_axis: Option<&SegmentedAxis>,
+) -> Option<Vec<crate::scales::direct_labels::DirectLabelCandidate>> {
+    let mut candidates = Vec::new();
+    for (series_spec, data) in spec.series.iter().zip(extracted.iter()) {
+        if !xy_series_shows_in_legend(series_spec, data) {
+            continue;
+        }
+        let has_line = series_spec.show_raw_data && matches!(series_spec.gdo, GraphicalDataObject::ScatterAndLine { line: Some(_), .. });
+        let has_curve = data.fitted_overlay.as_ref().is_some_and(|ov| ov.curve.converged) || data.direct_distribution.is_some();
+        if !has_line && !has_curve {
+            return None;
+        }
+
+        let target_y = if series_spec.bind_to_right_y2 { y2_axis.unwrap_or(y_axis) } else { y_axis };
+        let dx_data = series_data_x_offset(series_spec);
+        let (dx_pt, dy_pt) = series_pt_offset(series_spec);
+        let mut best_end: Option<PointPt> = None;
+        let map_end = |x_val: f64, y_val: f64, cur: &mut Option<PointPt>| {
+            if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(x_val + dx_data), target_y.map_value(y_val)) {
+                let pt = PointPt::new(px + dx_pt, py + dy_pt);
+                if pt.x.is_finite() && pt.y.is_finite() && cur.is_none_or(|c| pt.x >= c.x) {
+                    *cur = Some(pt);
+                }
+            }
+        };
+
+        if let Some(ov) = &data.fitted_overlay
+            && ov.curve.converged
+        {
+            for cp in &ov.curve.points {
+                map_end(cp.x, cp.y, &mut best_end);
+            }
+        }
+        if best_end.is_none()
+            && let Some((_, pts)) = &data.direct_distribution
+        {
+            for cp in pts {
+                map_end(cp.x, cp.y, &mut best_end);
+            }
+        }
+        if best_end.is_none() && series_spec.show_raw_data {
+            for pt in &data.points {
+                map_end(pt.x_center, pt.y_center, &mut best_end);
+            }
+        }
+
+        let end_pt = best_end?;
+        let color = match &series_spec.gdo {
+            GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => l.color,
+            _ => crate::fit_summary::resolved_series_curve_color(series_spec, data.default_color),
+        };
+        candidates.push(crate::scales::direct_labels::DirectLabelCandidate {
+            series_index: data.series_index,
+            label: data.label.clone(),
+            end_pt,
+            color,
+            user_offset_pt: series_spec.direct_label_offset_pt,
+        });
+    }
+    if candidates.len() != total_legend_items {
+        return None;
+    }
+    Some(candidates)
 }
 
 fn collect_xy_legend_labels(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> Vec<String> {
@@ -336,6 +419,7 @@ fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &m
         let mut active_x_rows = Vec::new();
         let mut points = Vec::new();
         let mut replicates = Vec::new();
+        let mut excluded_points = Vec::new();
         let mut fallback_label = format!("Series {}", idx + 1);
         let has_x_err = series_spec.x_error_bars.is_some();
         let has_y_err = series_spec.y_error_bars.is_some();
@@ -347,7 +431,7 @@ fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &m
             if let Some(ds) = xy.data_sets.get(series_spec.data_set_index) {
                 fallback_label = ds.title.clone();
                 if series_spec.show_raw_data || series_spec.regression_overlay.is_none() {
-                    extract_xy_table_series(xy, series_spec, &mut active_x_rows, &mut points, &mut replicates, warnings);
+                    extract_xy_table_series(xy, series_spec, &mut active_x_rows, &mut points, &mut replicates, &mut excluded_points, warnings);
                 }
             } else if series_spec.show_raw_data || series_spec.regression_overlay.is_none() {
                 warnings.push(ChartWarning::new(
@@ -408,6 +492,7 @@ fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &m
             active_x_rows,
             points,
             replicates,
+            excluded_points,
             has_x_err,
             has_y_err,
             label,
@@ -426,6 +511,7 @@ fn extract_xy_table_series(
     active_x_rows: &mut Vec<(usize, f64)>,
     points: &mut Vec<XyDatum>,
     replicates: &mut Vec<(f64, f64, usize, usize)>,
+    excluded_points: &mut Vec<(f64, f64)>,
     warnings: &mut Vec<ChartWarning>,
 ) {
     let Some(ds) = xy.data_sets.get(series_spec.data_set_index) else {
@@ -449,15 +535,38 @@ fn extract_xy_table_series(
                 GraphicalDataObject::ScatterAndLine { replicate_lines: ReplicateLineMode::IndividualReplicateTrajectories, .. }
                     | GraphicalDataObject::BarWithReplicates { replicate_overlay: Some(_), .. }
             ));
+    let y_presummarized = xy.y_subcolumn_mode.is_pre_summarized();
 
     for row in 0..xy.row_count() {
         let Some((xc, xlo, xhi)) = extract_xy_x_row(xy, row, x_submode, series_spec.x_error_bars.as_ref(), warnings) else {
+            if matches!(xy.x_mode, XColumnMode::Numbers { .. })
+                && let Some(x_excl) = xy.x_cells.get(row).and_then(|c| c.first()).and_then(curvebook_doc::Cell::excluded_number_value)
+                && let Some(subcells) = ds.cells.get(row)
+            {
+                let cells_iter = if y_presummarized { subcells.get(..subcells.len().min(1)).unwrap_or_default() } else { subcells.as_slice() };
+                for cell in cells_iter {
+                    if let Some(yv) = cell.active_number().or_else(|| cell.excluded_number_value()) {
+                        excluded_points.push((x_excl, yv));
+                    }
+                }
+            }
             continue;
         };
         active_x_rows.push((row, xc));
         let Some(subcells) = ds.cells.get(row) else {
             continue;
         };
+        if y_presummarized {
+            if let Some(yv) = subcells.first().and_then(curvebook_doc::Cell::excluded_number_value) {
+                excluded_points.push((xc, yv));
+            }
+        } else {
+            for cell in subcells {
+                if let Some(yv) = cell.excluded_number_value() {
+                    excluded_points.push((xc, yv));
+                }
+            }
+        }
         if keep_replicates {
             for (subcol, cell) in subcells.iter().enumerate() {
                 if let Some(yv) = cell.active_number() {
@@ -672,6 +781,7 @@ fn render_xy_series(
         y_axis,
         (dx_data, dx_pt, dy_pt),
         track_replicates_for_hidden,
+        legacy_v1,
         &mut scene.warnings,
     );
 
@@ -790,6 +900,7 @@ fn render_xy_series(
             x_axis,
             y_axis,
             marker,
+            marker_sizing: MarkerSizingMode::from_profile(graph_spec.figure_style.profile),
             clip,
             use_replicates: !data.replicates.is_empty() && spec.y_error_bars.is_none(),
             dx_data,
@@ -803,6 +914,15 @@ fn render_xy_series(
         }
     }
     emit_rout_outlier_markers(scene, data, &RoutOutlierCtx { x_axis, y_axis, first_series_point, dx_data, dx_pt, dy_pt });
+    if crate::should_draw_excluded_points(graph_spec) && !data.excluded_points.is_empty() {
+        let excl_size = marker_opt.map_or(5.0, |m| m.size_pt);
+        let excl_marker = crate::excluded_point_marker_style(excl_size);
+        for &(ex, ey) in &data.excluded_points {
+            if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(ex + dx_data), y_axis.map_value(ey)) {
+                emit_marker(&mut scene.primitives, PointPt::new(px + dx_pt, py + dy_pt), &excl_marker, Some(clip));
+            }
+        }
+    }
 }
 
 struct XyBarRenderCtx<'a> {
@@ -1053,6 +1173,7 @@ struct XyMarkerCtx<'a> {
     x_axis: &'a SegmentedAxis,
     y_axis: &'a SegmentedAxis,
     marker: MarkerStyle,
+    marker_sizing: MarkerSizingMode,
     clip: RectPt,
     use_replicates: bool,
     dx_data: f64,
@@ -1091,7 +1212,7 @@ fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_mar
                 continue;
             };
             let pt = PointPt::new(px + ctx.dx_pt, py + ctx.dy_pt);
-            emit_marker(&mut scene.primitives, pt, &marker, Some(ctx.clip));
+            emit_marker_with_mode(&mut scene.primitives, pt, &marker, Some(ctx.clip), ctx.marker_sizing);
             push_xy_point_meta(scene, data, pt, marker.size_pt, (row, subcol, rx, ry));
         }
     } else {
@@ -1099,7 +1220,7 @@ fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_mar
             let Some(marker) = ctx.override_idx.resolve_marker_for_cell(data.series_index, row, Some(0), ctx.marker) else {
                 continue;
             };
-            emit_marker(&mut scene.primitives, pt, &marker, Some(ctx.clip));
+            emit_marker_with_mode(&mut scene.primitives, pt, &marker, Some(ctx.clip), ctx.marker_sizing);
             push_xy_point_meta(scene, data, pt, marker.size_pt, (row, 0, vx, vy));
         }
     }
@@ -1289,6 +1410,7 @@ fn collect_xy_runs_and_hidden_warnings(
     y_axis: &SegmentedAxis,
     offsets: (f64, f64, f64),
     track_replicates_for_hidden: bool,
+    legacy_v1: bool,
     warnings: &mut Vec<ChartWarning>,
 ) -> CollectedXyRuns {
     let (dx_data, dx_pt, dy_pt) = offsets;
@@ -1297,10 +1419,11 @@ fn collect_xy_runs_and_hidden_warnings(
     let mut summary_markers: Vec<(PointPt, usize, f64, f64)> = Vec::new();
     let mut hidden_tracker = XyHiddenTracker::default();
 
-    for pt in &data.points {
-        if is_xy_summary_row_hidden(override_idx, spec, data, pt.row) {
-            continue;
-        }
+    let process_point = |pt: &XyDatum,
+                         current_data_run: &mut Vec<(f64, f64)>,
+                         data_runs: &mut Vec<Vec<(f64, f64)>>,
+                         summary_markers: &mut Vec<(PointPt, usize, f64, f64)>,
+                         hidden_tracker: &mut XyHiddenTracker| {
         let shifted_x = pt.x_center + dx_data;
         let x_mapped = x_axis.map_value(shifted_x);
         let y_mapped = y_axis.map_value(pt.y_center);
@@ -1310,11 +1433,11 @@ fn collect_xy_runs_and_hidden_warnings(
             || is_out_of_axis_domain(x_axis, shifted_x)
             || is_out_of_axis_domain(y_axis, pt.y_center)
         {
-            flush_data_run(&mut current_data_run, &mut data_runs);
+            flush_data_run(current_data_run, data_runs);
             if !track_replicates_for_hidden {
                 hidden_tracker.record_miss(x_axis, y_axis, shifted_x, pt.y_center, x_mapped.is_some(), y_mapped.is_some());
             }
-            continue;
+            return;
         }
 
         current_data_run.push((shifted_x, pt.y_center));
@@ -1324,6 +1447,38 @@ fn collect_xy_runs_and_hidden_warnings(
             summary_markers.push((mapped_pt, pt.row, pt.x_center, pt.y_center));
         } else if !track_replicates_for_hidden {
             hidden_tracker.record_miss(x_axis, y_axis, shifted_x, pt.y_center, x_mapped.is_some(), y_mapped.is_some());
+        }
+    };
+
+    if legacy_v1 || data.active_x_rows.is_empty() {
+        for pt in &data.points {
+            if is_xy_summary_row_hidden(override_idx, spec, data, pt.row) {
+                if !legacy_v1 {
+                    flush_data_run(&mut current_data_run, &mut data_runs);
+                }
+                continue;
+            }
+            process_point(pt, &mut current_data_run, &mut data_runs, &mut summary_markers, &mut hidden_tracker);
+        }
+    } else {
+        let mut pt_idx = 0_usize;
+        for &(row, _x) in &data.active_x_rows {
+            while let Some(pt) = data.points.get(pt_idx)
+                && pt.row < row
+            {
+                pt_idx += 1;
+            }
+            let Some(pt) = data.points.get(pt_idx).filter(|pt| pt.row == row) else {
+                // Missing or excluded Y cell at this active X row breaks the connecting line (`F4.9`).
+                flush_data_run(&mut current_data_run, &mut data_runs);
+                continue;
+            };
+            pt_idx += 1;
+            if is_xy_summary_row_hidden(override_idx, spec, data, pt.row) {
+                flush_data_run(&mut current_data_run, &mut data_runs);
+                continue;
+            }
+            process_point(pt, &mut current_data_run, &mut data_runs, &mut summary_markers, &mut hidden_tracker);
         }
     }
     flush_data_run(&mut current_data_run, &mut data_runs);

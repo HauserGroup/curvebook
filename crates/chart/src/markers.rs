@@ -1,10 +1,62 @@
 //! Canonical scientific marker shapes, fill modes, and shared ellipse/polygon geometry.
 
+use curvebook_doc::FigureStyleProfile;
 use curvebook_palette::{MarkerFillMode, MarkerShape, MarkerStyle};
 
 use crate::scene::{FillPaint, Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, StrokePaint};
 
 const ELLIPSE_KAPPA: f64 = 0.552_284_749_830_793_6;
+/// Exact `sqrt(3) / 2` for equal-area equilateral triangle and hexagon geometry (`F2.5`).
+const SQRT_3_OVER_2: f64 = 0.866_025_403_784_438_6;
+/// Legacy `sqrt(3) / 2` literal preserved for `F2.11` scene equivalence.
+const LEGACY_TRIANGLE_HALF_BASE: f64 = 0.866_025;
+/// `sqrt(pi / 4)` so a square of half-side `r * SCALE` has area `pi * r^2`.
+const EQUAL_AREA_SQUARE_SCALE: f64 = 0.886_226_925_452_757_9;
+/// `sqrt(4 * pi / (3 * sqrt(3)))` so an equilateral triangle of circumradius `r * SCALE` has area `pi * r^2`.
+const EQUAL_AREA_TRIANGLE_SCALE: f64 = 1.555_120_301_556_214;
+/// `sqrt(pi / 2)` so a diamond of half-diagonal `r * SCALE` has area `pi * r^2`.
+const EQUAL_AREA_DIAMOND_SCALE: f64 = 1.253_314_137_315_500_1;
+/// `sqrt(2 * pi / (3 * sqrt(3)))` so a regular hexagon of circumradius `r * SCALE` has area `pi * r^2`.
+const EQUAL_AREA_HEXAGON_SCALE: f64 = 1.099_636_110_791_267_8;
+/// `sqrt(pi / (5 * 0.42 * sin(pi / 5)))` so a 5-pointed star (`r_in = 0.42 * r_out`) has area `pi * r^2`.
+const EQUAL_AREA_STAR_SCALE: f64 = 1.595_349_888_564_227_4;
+
+/// Marker polygon sizing mode (`F2.5`, `F2.11`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MarkerSizingMode {
+    /// Scale filled polygon markers so their visual area equals the circle's `π r²` (`UnifiedV1`).
+    #[default]
+    EqualArea,
+    /// Inscribe every shape in `±r` to preserve pre-`R24.5` saved figure geometry (`LegacyV1`).
+    LegacyInscribed,
+}
+
+impl MarkerSizingMode {
+    /// Select the canonical marker sizing mode for a resolved [`FigureStyleProfile`].
+    #[must_use]
+    pub const fn from_profile(profile: FigureStyleProfile) -> Self {
+        match profile {
+            FigureStyleProfile::UnifiedV1 => Self::EqualArea,
+            FigureStyleProfile::LegacyV1 => Self::LegacyInscribed,
+        }
+    }
+}
+
+/// Effective outer radius of `shape` for nominal circle radius `r` under `mode`.
+#[must_use]
+pub fn marker_effective_radius(r: f64, shape: MarkerShape, mode: MarkerSizingMode) -> f64 {
+    match mode {
+        MarkerSizingMode::LegacyInscribed => r,
+        MarkerSizingMode::EqualArea => match shape {
+            MarkerShape::Square => r * EQUAL_AREA_SQUARE_SCALE,
+            MarkerShape::TriangleUp | MarkerShape::TriangleDown => r * EQUAL_AREA_TRIANGLE_SCALE,
+            MarkerShape::Diamond => r * EQUAL_AREA_DIAMOND_SCALE,
+            MarkerShape::Hexagon => r * EQUAL_AREA_HEXAGON_SCALE,
+            MarkerShape::Star => r * EQUAL_AREA_STAR_SCALE,
+            MarkerShape::Circle | MarkerShape::Cross | MarkerShape::Plus | MarkerShape::HorizontalBar | MarkerShape::VerticalBar => r,
+        },
+    }
+}
 
 /// Construct a smooth closed cubic-Bezier ellipse inside `r`.
 #[must_use]
@@ -43,23 +95,35 @@ pub(crate) fn intersect_rects(a: RectPt, b: RectPt) -> RectPt {
 }
 
 /// Build the canonical [`Path2D`] geometry for any of the 11 [`MarkerShape`] variants centered at
-/// `center` with outer radius `radius`.
+/// `center` with nominal circle radius `radius`, using equal-area filled polygon scaling (`F2.5`).
 #[must_use]
 pub fn build_marker_path(center: PointPt, radius: f64, shape: MarkerShape) -> Path2D {
-    let r = radius.max(0.5);
+    build_marker_path_with_mode(center, radius, shape, MarkerSizingMode::EqualArea)
+}
+
+/// Build the canonical [`Path2D`] geometry for any of the 11 [`MarkerShape`] variants centered at
+/// `center` with nominal circle radius `radius` under an explicit [`MarkerSizingMode`] (`F2.5`, `F2.11`).
+#[must_use]
+pub fn build_marker_path_with_mode(center: PointPt, radius: f64, shape: MarkerShape, mode: MarkerSizingMode) -> Path2D {
+    let base_r = radius.max(0.5);
+    let r = marker_effective_radius(base_r, shape, mode);
+    let tri_hb = match mode {
+        MarkerSizingMode::EqualArea => SQRT_3_OVER_2,
+        MarkerSizingMode::LegacyInscribed => LEGACY_TRIANGLE_HALF_BASE,
+    };
     let c = center;
     match shape {
         MarkerShape::Circle => ellipse_path(RectPt::new(c.x - r, c.y - r, 2.0 * r, 2.0 * r)),
         MarkerShape::Square => Path2D::rect(RectPt::new(c.x - r, c.y - r, 2.0 * r, 2.0 * r)),
         MarkerShape::TriangleUp => Path2D::polygon(&[
             PointPt::new(c.x, c.y - r),
-            PointPt::new(c.x + 0.866_025 * r, c.y + 0.5 * r),
-            PointPt::new(c.x - 0.866_025 * r, c.y + 0.5 * r),
+            PointPt::new(c.x + tri_hb * r, c.y + 0.5 * r),
+            PointPt::new(c.x - tri_hb * r, c.y + 0.5 * r),
         ]),
         MarkerShape::TriangleDown => Path2D::polygon(&[
             PointPt::new(c.x, c.y + r),
-            PointPt::new(c.x + 0.866_025 * r, c.y - 0.5 * r),
-            PointPt::new(c.x - 0.866_025 * r, c.y - 0.5 * r),
+            PointPt::new(c.x + tri_hb * r, c.y - 0.5 * r),
+            PointPt::new(c.x - tri_hb * r, c.y - 0.5 * r),
         ]),
         MarkerShape::Diamond => {
             Path2D::polygon(&[PointPt::new(c.x, c.y - r), PointPt::new(c.x + r, c.y), PointPt::new(c.x, c.y + r), PointPt::new(c.x - r, c.y)])
@@ -108,8 +172,21 @@ pub fn build_marker_path(center: PointPt, radius: f64, shape: MarkerShape) -> Pa
 /// Emit any of the 11 [`MarkerShape`]s and 6 [`MarkerFillMode`]s at `center`, preserving and
 /// intersecting any incoming `clip` rectangle for semi-filled markers.
 pub fn emit_marker(primitives: &mut Vec<ScenePrimitive>, center: PointPt, style: &MarkerStyle, clip: Option<RectPt>) {
-    let r = (style.size_pt * 0.5).max(0.5);
-    let path = build_marker_path(center, r, style.shape);
+    emit_marker_with_mode(primitives, center, style, clip, MarkerSizingMode::EqualArea);
+}
+
+/// Emit any of the 11 [`MarkerShape`]s and 6 [`MarkerFillMode`]s at `center` using an explicit
+/// [`MarkerSizingMode`], preserving and intersecting any incoming `clip` rectangle.
+pub fn emit_marker_with_mode(
+    primitives: &mut Vec<ScenePrimitive>,
+    center: PointPt,
+    style: &MarkerStyle,
+    clip: Option<RectPt>,
+    mode: MarkerSizingMode,
+) {
+    let base_r = (style.size_pt * 0.5).max(0.5);
+    let eff_r = marker_effective_radius(base_r, style.shape, mode);
+    let path = build_marker_path_with_mode(center, base_r, style.shape, mode);
     let stroke = (style.stroke_width_pt > 0.0).then(|| StrokePaint::solid(style.stroke_color, style.stroke_width_pt));
 
     if is_open_stroke_shape(style.shape) {
@@ -131,7 +208,7 @@ pub fn emit_marker(primitives: &mut Vec<ScenePrimitive>, center: PointPt, style:
             });
         }
         MarkerFillMode::SemiFilledTop | MarkerFillMode::SemiFilledBottom | MarkerFillMode::SemiFilledLeft | MarkerFillMode::SemiFilledRight => {
-            let half_rect = semi_fill_rect(center, r, style.fill_mode);
+            let half_rect = semi_fill_rect(center, eff_r, style.fill_mode);
             let combined_clip = clip.map_or(half_rect, |c| intersect_rects(c, half_rect));
             primitives.push(ScenePrimitive::Path {
                 path: path.clone(),

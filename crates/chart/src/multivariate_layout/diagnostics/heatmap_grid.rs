@@ -6,8 +6,9 @@ use curvebook_math::SafeClamp;
 use curvebook_palette::{ColorRamp, LineDashStyle, Rgba8};
 use curvebook_text::RichText;
 
+use crate::scales::draw_colorbar;
 use crate::scene::{ChartScene, ChartWarning, FillPaint, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, TextAnchor};
-use crate::survival_cat::{draw_colorbar, normalize_domain_fraction, path_line, path_move, sanitize_range, solid_stroke, text_metrics};
+use crate::survival_cat::{normalize_domain_fraction, path_line, path_move, sanitize_range, solid_stroke, text_metrics};
 
 /// Maximum vector heatmap tiles emitted per compiled scene (`GAP-02-13` OOM DoS guard).
 const MAX_HEATMAP_RENDER_CELLS: usize = 25_000;

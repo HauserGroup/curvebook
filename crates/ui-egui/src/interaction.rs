@@ -1673,7 +1673,7 @@ fn toggle_exclude_active_grid_cells(app: &mut UiApp) -> Result<Option<UiEventOut
     Ok(None)
 }
 
-fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifiers: KeyModifiers) -> Result<UiEventOutcome, UiError> {
+pub(crate) fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifiers: KeyModifiers) -> Result<UiEventOutcome, UiError> {
     let trimmed = key.trim();
     let is_space = key == " " || trimmed.eq_ignore_ascii_case("space");
     let modal_open = app.canvas_dialogs.active_dialog != ActiveDialog::None;
@@ -1717,6 +1717,13 @@ fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifie
 
     if modal_open {
         return handle_modal_key_down(app, metrics, key, trimmed, is_space, modifiers);
+    }
+
+    // Typing-scope arbitration: while an on-canvas inline text session is active, suppress all
+    // single-key, grid, and app-level shortcuts so typing and formatting chords go exclusively to
+    // the inline text editor.
+    if crate::egui_shell::inspect_bridge::is_inline_canvas_text_editing(&app.egui_views) {
+        return Ok(UiEventOutcome { handled: true, action: String::from("inline_canvas_text.typing_scope"), ..Default::default() });
     }
 
     let text_focused = app.focus_widget_id.as_deref().is_some_and(is_text_widget_id);

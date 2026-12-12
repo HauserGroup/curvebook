@@ -100,7 +100,14 @@ fn async_failed_raster_clears_stale_texture_and_stops_polling() {
             composite_async_scene_texture(
                 ui,
                 &app,
-                CompositeSceneSpec { scene: &bad_scene, sheet_id: &bad_id, paper_rect: paper, slot_tag: "main", painter: ui.painter() },
+                CompositeSceneSpec {
+                    scene: &bad_scene,
+                    sheet_id: &bad_id,
+                    paper_rect: paper,
+                    viewport_rect: paper,
+                    slot_tag: "main",
+                    painter: ui.painter(),
+                },
                 &mut state,
             );
         },
@@ -136,7 +143,14 @@ fn async_failed_raster_clears_stale_texture_and_stops_polling() {
                 composite_async_scene_texture(
                     ui,
                     &app,
-                    CompositeSceneSpec { scene: &bad_scene, sheet_id: &bad_id, paper_rect: paper, slot_tag: "main", painter: ui.painter() },
+                    CompositeSceneSpec {
+                        scene: &bad_scene,
+                        sheet_id: &bad_id,
+                        paper_rect: paper,
+                        viewport_rect: paper,
+                        slot_tag: "main",
+                        painter: ui.painter(),
+                    },
                     &mut state,
                 );
             },
@@ -217,7 +231,7 @@ fn revisiting_sheet_after_switch_does_not_wedge_in_flight() {
                     composite_async_scene_texture(
                         ui,
                         &app,
-                        CompositeSceneSpec { scene, sheet_id: sid, paper_rect: paper, slot_tag: "main", painter: ui.painter() },
+                        CompositeSceneSpec { scene, sheet_id: sid, paper_rect: paper, viewport_rect: paper, slot_tag: "main", painter: ui.painter() },
                         st,
                     );
                 },
@@ -495,4 +509,266 @@ fn unit_spinners_evaluate_locale_safe_dimension_expressions() {
 
     let (v_mm, u_mm) = parse_scrub_text_input("25,4 mm * 2", ScrubUnitKind::Inches, &de).expect("25,4 mm * 2");
     assert!((u_mm.unwrap_or(ScrubUnitKind::Inches).convert(v_mm, ScrubUnitKind::Inches) - 2.0).abs() < 1e-6);
+}
+
+#[test]
+fn typing_scope_suppresses_app_shortcuts_while_inline_canvas_text_active() {
+    use crate::interaction::{KeyModifiers, ViewportMetrics, handle_key_down};
+    use curvebook_doc::SheetId;
+    use curvebook_tools::{InlineTextSession, InlineTextTarget};
+
+    let mut app = UiApp::new();
+    let metrics = ViewportMetrics::default();
+    let nav_before = app.nav.navigator_open;
+
+    // Activate an inline canvas text session on the primary canvas view.
+    app.egui_views.canvas_view.inline_text_session =
+        Some(InlineTextSession::start(InlineTextTarget::GraphTitle { sheet_id: SheetId::new("g-1") }, "Dose Response"));
+    assert!(crate::egui_shell::inspect_bridge::is_inline_canvas_text_editing(&app.egui_views));
+
+    // Cmd+B (normally ui.navigator.toggle) and Cmd+= (zoom) must be suppressed in typing scope.
+    let cmd = KeyModifiers { meta: true, ctrl: false, shift: false, alt: false };
+    let out_b = handle_key_down(&mut app, metrics, "b", cmd).ok();
+    assert_eq!(out_b.as_ref().map(|o| o.action.as_str()), Some("inline_canvas_text.typing_scope"));
+    assert_eq!(app.nav.navigator_open, nav_before);
+
+    let out_eq = handle_key_down(&mut app, metrics, "=", cmd).ok();
+    assert_eq!(out_eq.as_ref().map(|o| o.action.as_str()), Some("inline_canvas_text.typing_scope"));
+
+    // Clearing the session exits typing scope.
+    app.egui_views.canvas_view.inline_text_session = None;
+    assert!(!crate::egui_shell::inspect_bridge::is_inline_canvas_text_editing(&app.egui_views));
+}
+
+#[test]
+fn inline_text_formatting_strip_and_symbol_popover_have_accesskit_metadata() {
+    use curvebook_chart::{ChartScene, RectPt, TextHitKind, TextHitTarget};
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, GraphSheet, SheetId, TableArchetype};
+    use curvebook_tools::{InlineTextSession, InlineTextTarget};
+
+    use super::graph_overlays::{SCIENTIFIC_QUICK_SYMBOLS, render_inline_canvas_text_editor};
+    use super::state::CanvasOverlayCtx;
+    use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
+    use crate::inspect::ZLayer;
+
+    let Ok(col) = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4) else {
+        return;
+    };
+    let Ok(ds) = DataSheet::new("d-1", "Assay", TableArchetype::Column(col)) else {
+        return;
+    };
+    let Ok(mut gs) = GraphSheet::new_uninitialized_for_data(SheetId::new("g-1"), &ds) else {
+        return;
+    };
+    gs.spec.title = String::from("IC50 Curve");
+
+    let mut scene = ChartScene::new("g-1", "Graph 1", 400.0, 300.0, None);
+    scene.text_hit_targets.push(TextHitTarget {
+        kind: TextHitKind::GraphTitle,
+        bounds_pt: RectPt::new(140.0, 120.0, 120.0, 18.0),
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+    });
+
+    let app = UiApp::new();
+    let tokens = Tokens::for_mode(crate::theme::UiThemeMode::Light);
+    let mut state = CanvasViewEguiState {
+        inline_text_session: Some(InlineTextSession::start(InlineTextTarget::GraphTitle { sheet_id: gs.id.clone() }, &gs.spec.title)),
+        inline_symbol_popover_open: true,
+        ..Default::default()
+    };
+
+    let ctx = egui::Context::default();
+    let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+    let mut meta = FrameInspectMeta::new();
+    meta.viewport_rect = viewport;
+    let mut intents = PendingUiIntents::default();
+
+    let raw = egui::RawInput { screen_rect: Some(viewport), ..Default::default() };
+    let mut full_output = ctx.run_ui(raw, |ui| {
+        let painter = ui.painter().clone();
+        let ov = CanvasOverlayCtx {
+            app: &app,
+            painter: &painter,
+            mat_rect: viewport,
+            paper_rect: egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(400.0, 300.0)),
+            sx: 1.0,
+            sy: 1.0,
+            tokens: &tokens,
+            enabled: true,
+            is_secondary_split: false,
+        };
+        render_inline_canvas_text_editor(ui, &ov, &gs, &scene, &mut state, &mut meta, &mut intents);
+    });
+    full_output.textures_delta.clear();
+
+    let required_ids = [
+        "canvas.inline_text.editor",
+        "canvas.inline_text.bold",
+        "canvas.inline_text.italic",
+        "canvas.inline_text.superscript",
+        "canvas.inline_text.subscript",
+        "canvas.inline_text.symbols",
+    ];
+    for wid in required_ids {
+        let node = meta.entries.iter().find(|n| n.widget_id == wid);
+        assert!(node.is_some(), "missing inspect/AccessKit entry for `{wid}`");
+        if let Some(n) = node {
+            assert!(!n.label.trim().is_empty(), "empty label for `{wid}`");
+            assert_eq!(n.z_layer, ZLayer::FloatingOverlay);
+        }
+    }
+    for &(_glyph, slug, expected_label) in SCIENTIFIC_QUICK_SYMBOLS {
+        let wid = format!("canvas.inline_text.symbol.{slug}");
+        let node = meta.entries.iter().find(|n| n.widget_id == wid);
+        assert!(node.is_some(), "missing symbol popover entry for `{wid}`");
+        if let Some(n) = node {
+            assert_eq!(n.label, expected_label);
+            assert_eq!(n.z_layer, ZLayer::FloatingOverlay);
+        }
+    }
+}
+
+#[test]
+fn frame_reprojection_tracks_pan_and_zoom_without_blank_frames() {
+    use super::async_raster::reproject_frame_rect;
+
+    // Previous frame covered doc rect [20..80, 10..50] of a 100x60 scene.
+    let prev_doc = [20.0, 10.0, 80.0, 50.0];
+    // At 2x zoom with paper starting at (100, 50), paper_rect is 200x120.
+    let paper = Rect::from_min_size(pos2(100.0, 50.0), vec2(200.0, 120.0));
+    let reproj = reproject_frame_rect(prev_doc, paper, 100.0, 60.0).expect("reprojected rect");
+    assert!((reproj.left() - 140.0).abs() < 1e-3);
+    assert!((reproj.top() - 70.0).abs() < 1e-3);
+    assert!((reproj.right() - 260.0).abs() < 1e-3);
+    assert!((reproj.bottom() - 150.0).abs() < 1e-3);
+
+    // Panning paper by (+30, -15) shifts the reprojected rect by exactly (+30, -15).
+    let panned = paper.translate(vec2(30.0, -15.0));
+    let reproj_panned = reproject_frame_rect(prev_doc, panned, 100.0, 60.0).expect("panned reprojected rect");
+    assert!((reproj_panned.left() - (reproj.left() + 30.0)).abs() < 1e-3);
+    assert!((reproj_panned.top() - (reproj.top() - 15.0)).abs() < 1e-3);
+    assert!((reproj_panned.width() - reproj.width()).abs() < 1e-3);
+    assert!((reproj_panned.height() - reproj.height()).abs() < 1e-3);
+
+    // Invalid scene dimensions return None safely.
+    assert!(reproject_frame_rect(prev_doc, paper, 0.0, 60.0).is_none());
+    assert!(reproject_frame_rect([f64::NAN, 0.0, 10.0, 10.0], paper, 100.0, 60.0).is_none());
+}
+
+#[test]
+fn pure_pan_pixel_reuse_copies_overlap_and_matches_full_viewport_render() {
+    use curvebook_chart::{ChartScene, FillPaint, Path2D, RectPt, ScenePrimitive, StrokePaint};
+    use curvebook_doc::SheetId;
+    use curvebook_palette::{CanvasPreviewFilter, Rgba8};
+    use curvebook_render::render_scene_viewport;
+
+    use super::async_raster::{KeptViewportFrame, ViewportPanRenderReq, exposed_pan_strips, render_viewport_with_pan_reuse, whole_pixel_pan_delta};
+
+    // Scale mismatch or sub-pixel translation must reject pure-pan reuse.
+    assert_eq!(whole_pixel_pan_delta([2.0, 0.0, 0.0, 2.0, -10.0, -20.0], [2.0, 0.0, 0.0, 2.0, -22.0, -14.0]), Some((-12, 6)));
+    assert_eq!(whole_pixel_pan_delta([2.0, 0.0, 0.0, 2.0, -10.0, -20.0], [3.0, 0.0, 0.0, 3.0, -22.0, -14.0]), None);
+    assert_eq!(whole_pixel_pan_delta([2.0, 0.0, 0.0, 2.0, -10.0, -20.0], [2.0, 0.0, 0.0, 2.0, -10.5, -20.0]), None);
+
+    // Exposed strips exceeding 50% of the viewport fall back to full render.
+    assert!(exposed_pan_strips(100, 100, (12, -8)).is_some());
+    assert!(exposed_pan_strips(100, 100, (60, 0)).is_none());
+
+    let mut scene = ChartScene::new("pan-reuse", "PanReuse", 120.0, 90.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(15.0, 10.0, 80.0, 60.0)),
+        fill: Some(FillPaint::solid(Rgba8::rgb(25, 115, 195))),
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.5)),
+        clip: None,
+    });
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(40.0, 25.0, 35.0, 25.0)),
+        fill: Some(FillPaint::solid(Rgba8::rgb(210, 60, 40))),
+        stroke: None,
+        clip: None,
+    });
+
+    let sid = SheetId::new("pan-reuse");
+    let mut kept: Option<KeptViewportFrame> = None;
+
+    // Initial render at 2x zoom, offset (-20, -10) -> populates kept frame (`reused == false`).
+    let aff0 = [2.0, 0.0, 0.0, 2.0, -20.0, -10.0];
+    let (_, reused0) = render_viewport_with_pan_reuse(
+        &mut kept,
+        &ViewportPanRenderReq {
+            sheet_id: &sid,
+            mutation_seq: 1,
+            scene: &scene,
+            width_px: 160,
+            height_px: 120,
+            view_affine: aff0,
+            filter: CanvasPreviewFilter::Normal,
+            may_copy: true,
+        },
+    )
+    .expect("initial viewport render");
+    assert!(!reused0);
+    assert!(kept.is_some());
+
+    // Pure pan by (-16, +10) px -> must reuse overlapping pixels (`reused == true`) and match
+    // a fresh full-viewport render pixel-for-pixel.
+    let aff1 = [2.0, 0.0, 0.0, 2.0, -36.0, 0.0];
+    let (panned_img, reused1) = render_viewport_with_pan_reuse(
+        &mut kept,
+        &ViewportPanRenderReq {
+            sheet_id: &sid,
+            mutation_seq: 1,
+            scene: &scene,
+            width_px: 160,
+            height_px: 120,
+            view_affine: aff1,
+            filter: CanvasPreviewFilter::Normal,
+            may_copy: true,
+        },
+    )
+    .expect("panned viewport render");
+    assert!(reused1, "whole-pixel pan with matching scene/scale must reuse pixels");
+
+    let reference = render_scene_viewport(&scene, 160, 120, aff1, CanvasPreviewFilter::Normal).expect("reference render");
+    assert_eq!(panned_img.rgba, reference.rgba, "pure-pan reused frame must match direct viewport render");
+
+    // Changing mutation_seq must invalidate kept pixels and render whole (`reused == false`).
+    let (_, reused2) = render_viewport_with_pan_reuse(
+        &mut kept,
+        &ViewportPanRenderReq {
+            sheet_id: &sid,
+            mutation_seq: 2,
+            scene: &scene,
+            width_px: 160,
+            height_px: 120,
+            view_affine: [2.0, 0.0, 0.0, 2.0, -40.0, 0.0],
+            filter: CanvasPreviewFilter::Normal,
+            may_copy: true,
+        },
+    )
+    .expect("edited render");
+    assert!(!reused2, "scene revision change must not copy stale pixels");
+}
+
+#[test]
+fn sync_fast_path_respects_primitive_and_pixel_budgets() {
+    use curvebook_chart::{ChartScene, Path2D, PointPt, ScenePrimitive, StrokePaint};
+    use curvebook_palette::Rgba8;
+
+    use super::async_raster::{SYNC_FAST_PATH_MAX_PRIMITIVES, is_light_scene};
+
+    let mut light = ChartScene::new("light", "Light", 200.0, 150.0, Some(Rgba8::WHITE));
+    assert!(is_light_scene(&light, 800, 600));
+    assert!(!is_light_scene(&light, 2000, 2000), "pixel count exceeding budget must use async worker");
+
+    for i in 0..=SYNC_FAST_PATH_MAX_PRIMITIVES {
+        let y = f64::from(i as u32) * 0.5;
+        light.primitives.push(ScenePrimitive::Path {
+            path: Path2D::line(PointPt::new(0.0, y), PointPt::new(100.0, y)),
+            fill: None,
+            stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+            clip: None,
+        });
+    }
+    assert!(!is_light_scene(&light, 400, 300), "heavy primitive count must use async worker");
 }

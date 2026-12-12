@@ -42,6 +42,21 @@ smart alignment guide solving, and live gesture readout formatting from VectorCr
 - crates/ui-egui/src/canvas/drops.rs -> crates/ui-egui/src/egui_shell/canvas_view.rs
 - crates/ui-egui/src/fields.rs -> crates/tools/src/unit_expr.rs & crates/ui-egui/src/egui_shell/unit_spinners.rs
 
+CurveBook also adapts permissively licensed (MIT OR Apache-2.0) rich-text editing and inline
+text-session logic from VectorCraft (https://github.com/storytold/vectorcraft,
+commit aea2a25570596e6d4832ce07811374c16693cc43):
+
+- crates/text/src/edit.rs -> crates/text/src/edit.rs
+- crates/tools/src/text.rs -> crates/tools/src/text_edit.rs
+- crates/ui-egui/src/type_editing.rs -> crates/ui-egui/src/egui_shell/canvas_view/graph_overlays.rs
+
+And from the same upstream repository at commit aea2a25570596e6d4832ce07811374c16693cc43:
+
+- crates/render/src/lru.rs -> crates/render/src/cache.rs
+- crates/render/src/lib.rs (vello_cpu single-threaded backend pattern) -> crates/render/src/rasterizer/vello_backend.rs
+- crates/ui-egui/src/render_worker.rs -> crates/ui-egui/src/egui_shell/canvas_view/async_raster.rs
+- crates/ui-egui/src/canvas/raster.rs -> crates/ui-egui/src/egui_shell/canvas_view/async_raster.rs
+
 Upstream permission and copyright notice (MIT OR Apache-2.0):
 Copyright (c) 2026 VectorCraft contributors (upstream repository linked above).
 Licensed under the MIT License or the Apache License, Version 2.0, at your option
