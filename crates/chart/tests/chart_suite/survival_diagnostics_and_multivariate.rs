@@ -1756,3 +1756,151 @@ fn heatmap_tiles_match_colorbar_across_small_and_wide_numeric_domains() -> TestR
     );
     Ok(())
 }
+
+#[test]
+fn cb_740_km_ci_band_clamps_under_zoomed_y_and_extends_to_trailing_censor() -> TestResult {
+    let mut doc = ProjectDocument::new("CB-740")?;
+    let mut surv = SurvivalTable::new(1, 5)?;
+    // Events at t=1,2,3 (CI dips below 0.5) plus a trailing censor at t=10.
+    let rows = [(1.0, 1.0), (2.0, 1.0), (3.0, 1.0), (5.0, 0.0), (10.0, 0.0)];
+    for (r, &(t, st)) in rows.iter().enumerate() {
+        if let Some(tc) = surv.times.get_mut(r) {
+            *tc = Cell::number(t);
+        }
+        if let Some(sc) = surv.cohorts.first_mut().and_then(|c| c.cells.get_mut(r)).and_then(|row| row.first_mut()) {
+            *sc = Cell::number(st);
+        }
+    }
+    doc.add_data_sheet(DataSheet::new(SheetId::new("surv-740"), "Surv", TableArchetype::Survival(surv))?)?;
+    let ds_ref = doc.data_sheet(&SheetId::new("surv-740")).ok_or("missing surv-740")?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-740"), ds_ref)?;
+    if let Some(seg) = gs.spec.y_axis.segments.first_mut() {
+        seg.min = Some(50.0);
+        seg.max = Some(100.0);
+    }
+    if let Some(s) = gs.spec.series.first_mut()
+        && let GraphicalDataObject::KaplanMeierStep { ref mut show_greenwood_ci, ref mut ci_dashed, .. } = s.gdo
+    {
+        *show_greenwood_ci = true;
+        *ci_dashed = false;
+    }
+    let sc = compile_graph(&gs, &doc)?;
+    let r = sc.plot_rect_pt;
+    // Find the filled semi-transparent CI ribbon polygon and verify it extends to t=10 (near r.right()).
+    let ci_max_x = sc
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, fill: Some(f), stroke: None, .. } if f.color.a > 0 && f.color.a < 255 => path
+                .commands
+                .iter()
+                .filter_map(|c| match *c {
+                    curvebook_chart::PathCmd::MoveTo(pt) | curvebook_chart::PathCmd::LineTo(pt) => Some(pt.x),
+                    _ => None,
+                })
+                .reduce(f64::max),
+            _ => None,
+        })
+        .reduce(f64::max);
+    let max_x = ci_max_x.ok_or("expected KM CI ribbon polygon under zoomed Y=[0.5, 1.0]")?;
+    assert!(max_x >= r.x + 0.85 * r.width, "KM CI ribbon must extend to trailing censor at t=10 (max_x={max_x}, plot_right={})", r.right());
+    Ok(())
+}
+
+#[test]
+fn cb_742_mv_categorical_log_y_ignores_non_positive_values_for_auto_range() -> TestResult {
+    let mut doc = ProjectDocument::new("CB-742")?;
+    let mut mv = MultipleVariablesTable::new(2, 5)?;
+    if let Some(c0) = mv.variables.get_mut(0) {
+        c0.title = String::from("Group");
+        c0.role = VariableRole::Categorical;
+    }
+    if let Some(c1) = mv.variables.get_mut(1) {
+        c1.title = String::from("Conc");
+        c1.role = VariableRole::Continuous;
+    }
+    for (r, &v) in [0.001, 0.1, 10.0, 1000.0, -5.0].iter().enumerate() {
+        if let Some(c) = mv.variables.get_mut(0).and_then(|col| col.cells.get_mut(r)) {
+            *c = Cell::text("A");
+        }
+        if let Some(c) = mv.variables.get_mut(1).and_then(|col| col.cells.get_mut(r)) {
+            *c = Cell::number(v);
+        }
+    }
+    doc.add_data_sheet(DataSheet::new(SheetId::new("mv-742"), "MV", TableArchetype::MultipleVariables(mv))?)?;
+    let ds_ref = doc.data_sheet(&SheetId::new("mv-742")).ok_or("missing mv-742")?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-742"), ds_ref)?;
+    gs.spec.kind = GraphKind::MultipleVariables;
+    gs.spec.multivariate = Some(MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::CategoricalSummary {
+            gdo: GraphicalDataObject::AlignedDotPlot {
+                marker: MarkerStyle::default(),
+                summary: curvebook_doc::SummaryMeasure::Median,
+                show_crossbar: true,
+            },
+            y_error_bars: None,
+        },
+        x_column: 0,
+        y_column: 1,
+        color: ColorChannelMapping::Constant(Rgba8::rgb(0, 114, 178)),
+        size: SizeChannelMapping::Constant { radius_pt: 3.5 },
+        label_column: None,
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    });
+    if let Some(seg) = gs.spec.y_axis.segments.first_mut() {
+        seg.scale = AxisScale::Log10;
+    }
+    let sc = compile_graph(&gs, &doc)?;
+    // All 4 positive observations (0.001, 0.1, 10, 1000) must be plotted; -5.0 must not poison Y range to [10, 10000].
+    assert_eq!(sc.plotted_points.len(), 4, "all 4 positive observations must remain visible on log-Y");
+    Ok(())
+}
+
+#[test]
+fn cb_745_bubble_scatter_missing_continuous_color_renders_as_unassigned() -> TestResult {
+    let mut doc = ProjectDocument::new("CB-745")?;
+    let mut mv = MultipleVariablesTable::new(3, 3)?;
+    for (idx, name) in ["X", "Y", "Color"].iter().enumerate() {
+        if let Some(col) = mv.variables.get_mut(idx) {
+            col.title = String::from(*name);
+            col.role = VariableRole::Continuous;
+        }
+    }
+    let rows = [(1.0, 2.0, Cell::number(10.0)), (2.0, 4.0, Cell::empty()), (3.0, 6.0, Cell::number(20.0))];
+    for (r, (x, y, c)) in rows.into_iter().enumerate() {
+        if let Some(cell) = mv.variables.get_mut(0).and_then(|col| col.cells.get_mut(r)) {
+            *cell = Cell::number(x);
+        }
+        if let Some(cell) = mv.variables.get_mut(1).and_then(|col| col.cells.get_mut(r)) {
+            *cell = Cell::number(y);
+        }
+        if let Some(cell) = mv.variables.get_mut(2).and_then(|col| col.cells.get_mut(r)) {
+            *cell = c;
+        }
+    }
+    doc.add_data_sheet(DataSheet::new(SheetId::new("mv-745"), "MV", TableArchetype::MultipleVariables(mv))?)?;
+    let ds_ref = doc.data_sheet(&SheetId::new("mv-745")).ok_or("missing mv-745")?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-745"), ds_ref)?;
+    gs.spec.kind = GraphKind::MultipleVariables;
+    gs.spec.multivariate = Some(MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::BubbleScatter,
+        x_column: 0,
+        y_column: 1,
+        color: ColorChannelMapping::Continuous {
+            column: 2,
+            ramp: curvebook_palette::ColorRamp::Named { id: curvebook_palette::ColormapId::Viridis, reversed: false },
+            domain_clamp: None,
+        },
+        size: SizeChannelMapping::Constant { radius_pt: 4.5 },
+        label_column: None,
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    });
+    let sc = compile_graph(&gs, &doc)?;
+    let row1 = sc.plotted_points.iter().find(|p| p.source_cell.row == 1).ok_or("missing row 1 plotted point")?;
+    assert!(row1.series_label.contains("Unassigned"), "blank continuous color value must render as Unassigned, got {:?}", row1.series_label);
+    Ok(())
+}

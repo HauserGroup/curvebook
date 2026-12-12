@@ -985,7 +985,6 @@ fn hit_test_axis_breaks(
 fn hit_test_plot_axes(plot_rect: RectPt, has_y2: bool, pt: PointPt, tol: f64) -> Option<CanvasHitTarget> {
     let endpoints = [
         (PointPt::new(plot_rect.x, plot_rect.bottom()), AxisKind::X, AxisEndpointKind::Min),
-        (PointPt::new(plot_rect.right(), plot_rect.bottom()), AxisKind::X, AxisEndpointKind::Max),
         (PointPt::new(plot_rect.x, plot_rect.y), AxisKind::Y, AxisEndpointKind::Max),
     ];
     for (anchor, kind, end) in endpoints {
@@ -993,16 +992,15 @@ fn hit_test_plot_axes(plot_rect: RectPt, has_y2: bool, pt: PointPt, tol: f64) ->
             return Some(CanvasHitTarget::AxisEndpoint { kind, end });
         }
     }
-    if has_y2 {
-        let y2_endpoints = [
-            (PointPt::new(plot_rect.right(), plot_rect.bottom()), AxisEndpointKind::Min),
-            (PointPt::new(plot_rect.right(), plot_rect.y), AxisEndpointKind::Max),
-        ];
-        for (anchor, end) in y2_endpoints {
-            if distance(pt, anchor) <= tol * 1.5 {
-                return Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::Y2, end });
-            }
+    let bottom_right = PointPt::new(plot_rect.right(), plot_rect.bottom());
+    if distance(pt, bottom_right) <= tol * 1.5 {
+        if has_y2 && (plot_rect.bottom() - pt.y) > (plot_rect.right() - pt.x).max(0.0) {
+            return Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::Y2, end: AxisEndpointKind::Min });
         }
+        return Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::X, end: AxisEndpointKind::Max });
+    }
+    if has_y2 && distance(pt, PointPt::new(plot_rect.right(), plot_rect.y)) <= tol * 1.5 {
+        return Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::Y2, end: AxisEndpointKind::Max });
     }
 
     if point_to_segment_distance(pt, PointPt::new(plot_rect.x, plot_rect.bottom()), PointPt::new(plot_rect.right(), plot_rect.bottom())) <= tol {

@@ -485,32 +485,8 @@ fn format_decimal_value_sig(value: f64, sig_frac_digits: usize, min_fixed_exp: i
     assemble_decimal(is_neg, &int_digits, &frac_digits, policy)
 }
 
-fn format_fixed_decimal_dp(value: f64, dp: usize, sig_frac_digits: usize, policy: &LocaleNumberPolicy) -> String {
-    if value == 0.0 {
-        if dp == 0 {
-            return String::from("0");
-        }
-        let mut out = String::with_capacity(dp + 2);
-        out.push('0');
-        out.push(policy.decimal_separator);
-        for _ in 0..dp {
-            out.push('0');
-        }
-        return out;
-    }
-    let is_neg = value.is_sign_negative();
-    let abs = value.abs();
-    let Some((digits, exp)) = decompose_scientific_abs_with_sig(abs, sig_frac_digits) else {
-        return String::from("NaN");
-    };
-    let (int_digits, mut frac_digits) = place_decimal_digits(&digits, exp);
-    while frac_digits.len() < dp {
-        frac_digits.push('0');
-    }
-    if frac_digits.len() > dp {
-        frac_digits.truncate(dp);
-    }
-    assemble_decimal(is_neg, &int_digits, &frac_digits, policy)
+fn format_fixed_decimal_dp(value: f64, dp: usize, _sig_frac_digits: usize, policy: &LocaleNumberPolicy) -> String {
+    format_decimal_fixed(value, dp, policy)
 }
 
 fn place_decimal_digits(digits: &str, exp: i32) -> (String, String) {
@@ -540,11 +516,12 @@ fn place_decimal_digits(digits: &str, exp: i32) -> (String, String) {
 }
 
 fn assemble_decimal(is_neg: bool, int_digits: &str, frac_digits: &str, policy: &LocaleNumberPolicy) -> String {
-    if int_digits == "0" && frac_digits.is_empty() {
+    let is_zero = int_digits == "0" && frac_digits.chars().all(|c| c == '0');
+    if is_zero && frac_digits.is_empty() {
         return String::from("0");
     }
     let mut out = String::with_capacity(int_digits.len() + frac_digits.len() + 8);
-    if is_neg {
+    if is_neg && !is_zero {
         out.push_str(&policy.minus_sign);
     }
     push_grouped_integer(&mut out, int_digits, policy.thousands_separator);
@@ -612,9 +589,9 @@ fn format_scientific_e(value: f64, policy: &LocaleNumberPolicy) -> String {
 }
 
 fn format_scientific_e_dp(value: f64, mantissa_dp: usize, sig_frac_digits: usize, policy: &LocaleNumberPolicy) -> String {
-    let is_neg = value.is_sign_negative();
+    let is_neg = value.is_sign_negative() && value != 0.0;
     let abs = value.abs();
-    let Some((digits, exp)) = decompose_scientific_abs_with_sig(abs, sig_frac_digits) else {
+    let Some((digits, exp)) = decompose_scientific_abs_with_sig(abs, mantissa_dp.min(sig_frac_digits)) else {
         return String::from("NaN");
     };
     let (int_digits, mut frac_digits) = place_decimal_digits(&digits, 0);

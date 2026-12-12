@@ -24,15 +24,18 @@ pub struct BidiRun {
 }
 
 /// Return `true` when BCP-47 locale `code` denotes a right-to-left language
-/// (`"ar"`, `"he"`, `"fa"`, `"ur"`), including region or script subtags such as `"ar-SA"`.
+/// (`"ar"`, `"he"`, `"iw"`, `"fa"`, `"ur"`), including region or script subtags such as `"ar-SA"`.
 #[must_use]
 pub fn is_rtl_locale(code: &str) -> bool {
     let mut parts = code.trim().split(['-', '_']);
     let Some(lang) = parts.next() else {
         return false;
     };
-    let is_rtl_lang =
-        lang.eq_ignore_ascii_case("ar") || lang.eq_ignore_ascii_case("he") || lang.eq_ignore_ascii_case("fa") || lang.eq_ignore_ascii_case("ur");
+    let is_rtl_lang = lang.eq_ignore_ascii_case("ar")
+        || lang.eq_ignore_ascii_case("he")
+        || lang.eq_ignore_ascii_case("iw")
+        || lang.eq_ignore_ascii_case("fa")
+        || lang.eq_ignore_ascii_case("ur");
     if !is_rtl_lang {
         return false;
     }

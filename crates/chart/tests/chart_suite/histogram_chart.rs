@@ -439,3 +439,47 @@ fn histogram_can_turn_off_cumulative_for_result_and_raw_sources() {
     oracles.assert_assertion("histogram_non_cumulative_counts", "percentage_sum", sum_pct);
     assert!(ys_raw.last().copied().unwrap_or(100.0) < 50.0, "last bin must not be 100% cumulative total: {ys_raw:?}");
 }
+
+#[test]
+fn cb_741_zoomed_histogram_skips_offscreen_bins_and_overlay_points() {
+    let mut doc = ProjectDocument::new("CB-741").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 20).unwrap();
+    for r in 0..20 {
+        if let Some(cell) = col.data_sets.first_mut().and_then(|c| c.cells.get_mut(r)).and_then(|row| row.first_mut()) {
+            *cell = Cell::number((r as f64) * 5.0);
+        }
+    }
+    doc.add_data_sheet(DataSheet::new(SheetId::new("col-741"), "Col", TableArchetype::Column(col)).unwrap()).unwrap();
+    let ds_ref = doc.data_sheet(&SheetId::new("col-741")).unwrap();
+
+    for style in [HistogramDisplayStyle::Bars, HistogramDisplayStyle::XyCurve] {
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-741"), ds_ref).unwrap();
+        gs.initialized = true;
+        gs.spec.kind = GraphKind::Histogram;
+        gs.spec.primary_source_sheet_id = SheetId::new("col-741");
+        gs.spec.histogram.display_style = style;
+        gs.spec.histogram.binning_rule = FrequencyBinningRule::ExplicitWidth { width: 10.0 };
+        gs.spec.histogram.show_gaussian_overlay = true;
+        if let Some(seg) = gs.spec.x_axis.segments.first_mut() {
+            seg.min = Some(30.0);
+            seg.max = Some(60.0);
+        }
+        let sc = compile_graph(&gs, &doc).expect("compile zoomed histogram");
+        let r = sc.plot_rect_pt;
+        // No off-screen bin should pile up on the left or right axis edge.
+        assert!(
+            sc.plotted_points.len() <= 5,
+            "{style:?}: zoomed X=[30,60] with bin width 10 must skip off-screen bins, got {} points",
+            sc.plotted_points.len()
+        );
+        for pt in &sc.plotted_points {
+            assert!(
+                pt.center_pt.x > r.x + 1.0 && pt.center_pt.x < r.right() - 1.0,
+                "{style:?}: plotted bin point {:?} must not pile on plot edge [{}, {}]",
+                pt.center_pt,
+                r.x,
+                r.right()
+            );
+        }
+    }
+}

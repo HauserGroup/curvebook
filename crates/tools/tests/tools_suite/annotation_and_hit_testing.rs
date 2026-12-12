@@ -374,3 +374,46 @@ fn r2_s11_16_auto_sized_model_equation_boxes_hit_test_across_bordered_unbordered
     }
     Ok(())
 }
+
+#[test]
+fn cb_752_hit_test_disambiguates_y2_min_vs_x_max_on_dual_y_plot() -> TestResult {
+    use curvebook_doc::AxisSpec;
+    use curvebook_tools::canvas::{AxisEndpointKind, AxisKind};
+
+    let mut doc = ProjectDocument::new("CB-752 Dual Y")?;
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 4)?;
+    for r in 0..4 {
+        xy.set_x_cell(r, Cell::number((r + 1) as f64))?;
+        for c in 0..2 {
+            *xy.data_sets.get_mut(c).and_then(|ds| ds.cells.get_mut(r)).and_then(|row| row.first_mut()).ok_or("missing cell")? =
+                Cell::number(((r + 1) * (c + 1)) as f64);
+        }
+    }
+    doc.add_data_sheet(DataSheet::new(SheetId::new("xy-dual"), "XY", TableArchetype::Xy(xy))?)?;
+    let ds_ref = doc.data_sheet(&SheetId::new("xy-dual")).ok_or("missing xy-dual")?;
+    let mut graph = GraphSheet::new_uninitialized_for_data(SheetId::new("g-dual"), ds_ref)?;
+    graph.spec.y2_axis = Some(AxisSpec::linear("Y2"));
+    if let Some(s1) = graph.spec.series.get_mut(1) {
+        s1.bind_to_right_y2 = true;
+    }
+    let scene = compile_graph(&graph, &doc)?;
+    let r = scene.plot_rect_pt;
+    let tol = 6.0;
+
+    // Approaching bottom-right along the Y2 axis (above plot_rect.bottom()) must select Y2 Min.
+    assert_eq!(
+        hit_test_graph(&scene, &graph.spec, PointPt::new(r.right(), r.bottom() - 4.0), tol),
+        Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::Y2, end: AxisEndpointKind::Min })
+    );
+    // Approaching bottom-right along the X axis (to the left of plot_rect.right()) must select X Max.
+    assert_eq!(
+        hit_test_graph(&scene, &graph.spec, PointPt::new(r.right() - 4.0, r.bottom()), tol),
+        Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::X, end: AxisEndpointKind::Max })
+    );
+    // Exact bottom-right corner continues to select X Max.
+    assert_eq!(
+        hit_test_graph(&scene, &graph.spec, PointPt::new(r.right(), r.bottom()), tol),
+        Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::X, end: AxisEndpointKind::Max })
+    );
+    Ok(())
+}

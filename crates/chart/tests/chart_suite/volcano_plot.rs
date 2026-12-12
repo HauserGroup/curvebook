@@ -300,3 +300,38 @@ fn cb_141_cb_142_volcano_unadjusted_p_title_and_exact_two_fold_classification() 
     // CB-142: Exact two-fold Hit_2x (log2FC ~ 1.0) must be classified Up (Up (1), not Up (0)).
     assert!(texts.iter().any(|t| t == "Up (1)"), "exact 2-fold change with P < 0.05 must classify as Up (1): {texts:?}");
 }
+
+#[test]
+fn cb_784_volcano_pinned_labels_cap_prevents_unbounded_repulsion() {
+    let mut doc = ProjectDocument::new("CB-784").unwrap();
+    let n_rows = 200;
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, n_rows).unwrap();
+    xy.x_title = String::from("log2FC");
+    if let Some(ds0) = xy.data_sets.first_mut() {
+        ds0.title = String::from("-log10(P)");
+    }
+    for r in 0..n_rows {
+        xy.set_x_cell(r, Cell::number(2.0 + (r as f64) * 0.01)).unwrap();
+        if let Some(cell) = xy.data_sets.first_mut().and_then(|ds| ds.cells.get_mut(r)).and_then(|row| row.first_mut()) {
+            *cell = Cell::number(3.0 + (r as f64) * 0.01);
+        }
+        if let Some(rt) = xy.row_titles.get_mut(r) {
+            *rt = String::from("DUP_GENE");
+        }
+    }
+    doc.add_data_sheet(DataSheet::new(SheetId::new("xy-784"), "Volc", TableArchetype::Xy(xy)).unwrap()).unwrap();
+    let ds_ref = doc.data_sheet(&SheetId::new("xy-784")).unwrap();
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-784"), ds_ref).unwrap();
+    gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Volcano);
+    gs.spec.volcano.top_n_labels = 0;
+    gs.spec.volcano.pinned_labels = vec![String::from("DUP_GENE")];
+
+    let sc = compile_graph(&gs, &doc).expect("compile volcano with duplicate pinned labels");
+    assert!(
+        sc.warnings.iter().any(|w| w.code == "volcano_pinned_labels_truncated"),
+        "duplicate pinned labels exceeding cap must emit volcano_pinned_labels_truncated, got {:?}",
+        sc.warnings
+    );
+    let dup_label_count = sc.primitives.iter().filter(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == "DUP_GENE")).count();
+    assert_eq!(dup_label_count, curvebook_doc::MAX_VOLCANO_PINNED_LABELS);
+}

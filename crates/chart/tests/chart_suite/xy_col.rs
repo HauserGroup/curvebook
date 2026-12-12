@@ -3589,3 +3589,93 @@ fn nested_box_and_violin_keep_unit_level_without_mixing_technical_replicates() -
     }
     Ok(())
 }
+
+#[test]
+fn cb_737_pre_summarized_no_n_modes_reject_mismatched_error_bar_metrics() -> TestResult {
+    for (mode, bad_metric, good_metric) in [
+        (SubcolumnMode::MeanSd, ErrorBarMetric::Sem, ErrorBarMetric::Sd),
+        (SubcolumnMode::MeanSem, ErrorBarMetric::Sd, ErrorBarMetric::Sem),
+        (SubcolumnMode::MedianIqr, ErrorBarMetric::Sd, ErrorBarMetric::InterquartileRange),
+    ] {
+        let mut doc = ProjectDocument::new("CB-737")?;
+        let mut xy = XyTable::new(mode, 1, 3)?;
+        for r in 0..3 {
+            xy.set_x_cell(r, Cell::number((r + 1) as f64))?;
+            if let Some(row) = xy.data_sets.first_mut().and_then(|ds| ds.cells.get_mut(r)) {
+                if let Some(c0) = row.get_mut(0) {
+                    *c0 = Cell::number(10.0 + (r as f64) * 2.0);
+                }
+                if let Some(c1) = row.get_mut(1) {
+                    *c1 = Cell::number(if mode == SubcolumnMode::MedianIqr { 8.0 + (r as f64) * 2.0 } else { 1.5 });
+                }
+                if let Some(c2) = row.get_mut(2) {
+                    *c2 = Cell::number(12.0 + (r as f64) * 2.0);
+                }
+            }
+        }
+        doc.add_data_sheet(DataSheet::new(SheetId::new("xy-737"), "XY", TableArchetype::Xy(xy))?)?;
+        let ds_ref = doc.data_sheet(&SheetId::new("xy-737")).ok_or("missing xy-737")?;
+
+        let mut gs_bad = GraphSheet::new_uninitialized_for_data(SheetId::new("g-bad"), ds_ref)?;
+        if let Some(s) = gs_bad.spec.series.first_mut() {
+            s.y_error_bars = Some(ErrorBarSpec { metric: bad_metric, ..ErrorBarSpec::default() });
+        }
+        let sc_bad = compile_graph(&gs_bad, &doc)?;
+        assert!(
+            sc_bad.warnings.iter().any(|w| w.code == "incompatible_summary_error_bar"),
+            "({mode:?}, {bad_metric:?}) must emit incompatible_summary_error_bar, got {:?}",
+            sc_bad.warnings
+        );
+
+        let mut gs_good = GraphSheet::new_uninitialized_for_data(SheetId::new("g-good"), ds_ref)?;
+        if let Some(s) = gs_good.spec.series.first_mut() {
+            s.y_error_bars = Some(ErrorBarSpec { metric: good_metric, ..ErrorBarSpec::default() });
+        }
+        let sc_good = compile_graph(&gs_good, &doc)?;
+        assert!(
+            !sc_good.warnings.iter().any(|w| w.code == "incompatible_summary_error_bar"),
+            "({mode:?}, {good_metric:?}) must be accepted without incompatible_summary_error_bar, got {:?}",
+            sc_good.warnings
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn cb_781_xy_summary_row_hidden_handles_replicates_with_and_without_overrides() -> TestResult {
+    let mut doc = ProjectDocument::new("CB-781")?;
+    let n_rows = 400;
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, n_rows)?;
+    for r in 0..n_rows {
+        xy.set_x_cell(r, Cell::number(r as f64))?;
+        if let Some(row) = xy.data_sets.first_mut().and_then(|ds| ds.cells.get_mut(r)) {
+            for (sc, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number((r as f64) + (sc as f64) * 0.5);
+            }
+        }
+    }
+    doc.add_data_sheet(DataSheet::new(SheetId::new("xy-781"), "XY", TableArchetype::Xy(xy))?)?;
+    let ds_ref = doc.data_sheet(&SheetId::new("xy-781")).ok_or("missing xy-781")?;
+
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-781"), ds_ref)?;
+    if let Some(s) = gs.spec.series.first_mut() {
+        s.y_error_bars = None;
+    }
+    let sc_none = compile_graph(&gs, &doc)?;
+    assert_eq!(sc_none.plotted_points.len(), n_rows * 3);
+
+    // Hide all 3 replicates of row 50 -> binary-search path must hide row 50 only.
+    for sc in 0..3 {
+        gs.spec.point_overrides.push(curvebook_doc::PointStyleOverride {
+            series_index: 0,
+            point_index: 50,
+            subcol: Some(sc),
+            hidden: true,
+            ..curvebook_doc::PointStyleOverride::default()
+        });
+    }
+    let sc_hidden = compile_graph(&gs, &doc)?;
+    assert_eq!(sc_hidden.plotted_points.len(), (n_rows - 1) * 3);
+    assert!(!sc_hidden.plotted_points.iter().any(|p| p.source_cell.row == 50));
+    Ok(())
+}

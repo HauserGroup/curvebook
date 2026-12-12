@@ -926,11 +926,26 @@ fn draw_km_ci_band(
     y_axis: &SegmentedAxis,
     scale_pct: f64,
 ) {
+    let max_cens = cohort.censored_times.iter().map(|&(t, _, _)| t).filter(|t| t.is_finite()).max_by(f64::total_cmp);
+    let y_dom_lo = y_axis.segments.iter().map(|s| s.domain_min.min(s.domain_max)).fold(f64::INFINITY, f64::min);
+    let y_dom_hi = y_axis.segments.iter().map(|s| s.domain_min.max(s.domain_max)).fold(f64::NEG_INFINITY, f64::max);
+
     for seg_x in &x_axis.segments {
         let seg_lo = seg_x.domain_min.min(seg_x.domain_max);
         let seg_hi = seg_x.domain_min.max(seg_x.domain_max);
         let mut upper_pts = Vec::new();
         let mut lower_pts = Vec::new();
+        let map_ci_y = |ci_lo: f64, ci_hi: f64| -> Option<(f64, f64)> {
+            let (lo_v, hi_v) = transform_km_ci(ci_lo, ci_hi, cohort.display_metric, scale_pct);
+            let (lo_b, hi_b) = (lo_v.min(hi_v), lo_v.max(hi_v));
+            if !lo_b.is_finite() || !hi_b.is_finite() || hi_b < y_dom_lo - 1e-12 || lo_b > y_dom_hi + 1e-12 {
+                return None;
+            }
+            let (_, y_hi, _) = y_axis.map_clamped_to_nearest(hi_b);
+            let (_, y_lo, _) = y_axis.map_clamped_to_nearest(lo_b);
+            Some((y_hi, y_lo))
+        };
+
         if cohort.staircase {
             for win in cohort.steps.windows(2) {
                 let (Some(a), Some(b)) = (win.first(), win.get(1)) else { continue };
@@ -942,12 +957,9 @@ fn draw_km_ci_band(
                 let (Some(xa), Some(xb)) = (seg_x.map_strict(t0), seg_x.map_strict(t1)) else {
                     continue;
                 };
-                let (lo_v, hi_v) = transform_km_ci(a.ci_lower, a.ci_upper, cohort.display_metric, scale_pct);
-                if let Some((_, y_hi)) = y_axis.map_value(hi_v) {
+                if let Some((y_hi, y_lo)) = map_ci_y(a.ci_lower, a.ci_upper) {
                     upper_pts.push((xa, y_hi));
                     upper_pts.push((xb, y_hi));
-                }
-                if let Some((_, y_lo)) = y_axis.map_value(lo_v) {
                     lower_pts.push((xa, y_lo));
                     lower_pts.push((xb, y_lo));
                 }
@@ -958,10 +970,35 @@ fn draw_km_ci_band(
                     continue;
                 }
                 let Some(xs) = seg_x.map_strict(st.time) else { continue };
-                let (lo_v, hi_v) = transform_km_ci(st.ci_lower, st.ci_upper, cohort.display_metric, scale_pct);
-                if let (Some((_, y_hi)), Some((_, y_lo))) = (y_axis.map_value(hi_v), y_axis.map_value(lo_v)) {
+                if let Some((y_hi, y_lo)) = map_ci_y(st.ci_lower, st.ci_upper) {
                     upper_pts.push((xs, y_hi));
                     lower_pts.push((xs, y_lo));
+                }
+            }
+        }
+
+        if let Some(last_all) = cohort.steps.last() {
+            let tail_hi = max_cens.map_or(last_all.time, |mc| mc.max(last_all.time));
+            if tail_hi > last_all.time && tail_hi >= seg_lo - 1e-12 && last_all.time <= seg_hi + 1e-12 {
+                let t0 = last_all.time.max(seg_lo);
+                let t1 = tail_hi.min(seg_hi);
+                if t1 > t0
+                    && let (Some(xa), Some(xb)) = (seg_x.map_strict(t0), seg_x.map_strict(t1))
+                    && let Some((y_hi, y_lo)) = map_ci_y(last_all.ci_lower, last_all.ci_upper)
+                {
+                    if cohort.staircase {
+                        upper_pts.push((xa, y_hi));
+                        upper_pts.push((xb, y_hi));
+                        lower_pts.push((xa, y_lo));
+                        lower_pts.push((xb, y_lo));
+                    } else {
+                        if upper_pts.is_empty() {
+                            upper_pts.push((xa, y_hi));
+                            lower_pts.push((xa, y_lo));
+                        }
+                        upper_pts.push((xb, y_hi));
+                        lower_pts.push((xb, y_lo));
+                    }
                 }
             }
         }

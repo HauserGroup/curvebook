@@ -1668,3 +1668,38 @@ fn verify_poppler_subset_qa(pdf_bytes: &[u8]) {
 
     let _ = std::fs::remove_file(&scratch_pdf);
 }
+
+#[test]
+fn cb_782_embedded_truetype_face_reuses_parsed_font_for_many_characters() {
+    let sfnt = build_synthetic_sfnt(
+        "ReuseTest",
+        "ReuseTest-Regular",
+        &[
+            (u16::from(b' '), 300),
+            (u16::from(b'A'), 600),
+            (u16::from(b'B'), 600),
+            (u16::from(b'C'), 600),
+            (0x03B1, 550), // α
+            (0x03B2, 550), // β
+        ],
+        false,
+        false,
+    );
+    let typo = curvebook_text::ExportTypography::from_export_faces(&[("ReuseTest-Regular.ttf", &sfnt)]).without_fallbacks();
+    let long_text = "ABC αβ ".repeat(400);
+    let mut scene = ChartScene::new("cb782-long", "CB-782", 500.0, 120.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain(&long_text),
+        anchor_pt: PointPt::new(12.0, 60.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 8.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let pdf_bytes =
+        curvebook_pdf::render_pdf_with_typography(&scene, &PdfExportOptions::default(), &typo, None).expect("render PDF with embedded TrueType");
+    let parsed = super::parse_pdf_strict(&pdf_bytes, &[b"%PDF-1.7"], true).expect("parse generated PDF");
+    let decoded = parsed.decode_page_text(0);
+    assert!(decoded.contains("ABC αβ"), "decoded PDF text must preserve mapped Unicode glyphs: {decoded}");
+}

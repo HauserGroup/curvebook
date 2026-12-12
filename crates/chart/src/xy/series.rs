@@ -582,11 +582,18 @@ fn collect_xy_domain_values(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -
 }
 
 fn is_xy_summary_row_hidden(override_idx: &crate::PointOverrideIndex<'_>, spec: &SeriesSpec, data: &ExtractedXySeries, row: usize) -> bool {
+    if override_idx.is_empty() {
+        return false;
+    }
     if !data.replicates.is_empty() && spec.y_error_bars.is_none() {
+        let start = data.replicates.partition_point(|&(_, _, rep_row, _)| rep_row < row);
         let mut has_row_rep = false;
         let mut all_reps_hidden = true;
-        for &(_, _, rep_row, subcol) in &data.replicates {
-            if rep_row == row {
+        if let Some(tail) = data.replicates.get(start..) {
+            for &(_, _, rep_row, subcol) in tail {
+                if rep_row != row {
+                    break;
+                }
                 has_row_rep = true;
                 if !override_idx.is_point_hidden(data.series_index, row, Some(subcol)) {
                     all_reps_hidden = false;

@@ -1,11 +1,13 @@
+use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{
     AnalysisKind, AxisScale, AxisSegment, AxisSpec, BootstrapCiSpec, DataSheet, EstimationComparisonMode, EstimationEffectSize, GraphSheet,
-    ProjectDocument, ResultSheet, TwoGroupMethod,
+    PairedTrimmedEstimand, ProjectDocument, ResultSheet, TwoGroupMethod,
 };
 use curvebook_math::{ConfidenceLevel, SafeClamp};
 use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_stats::bootstrap::BootstrapDensityCurve;
-use curvebook_stats::two_group::{lognormal_unpaired_t_test, lognormal_welch_t_test, mann_whitney_u};
+use curvebook_stats::column::summarize_trimmed_mean;
+use curvebook_stats::two_group::{lognormal_unpaired_t_test, lognormal_welch_t_test, mann_whitney_u, yuen_unpaired_test};
 use curvebook_text::{LocaleNumberPolicy, RichText};
 
 use super::super::scatter_common::{diag_circle_marker, emit_empty_diagnostic, emit_vertical_whisker};
@@ -319,7 +321,9 @@ fn emit_group_mean_ci(scene: &mut ChartScene, group: &EstimationGroup, cx: f64, 
 fn effect_anchor_value(data: &EstimationData, v: f64) -> f64 {
     match data.effect_mode {
         EffectMode::GeometricMeanRatio => data.group_a.mean * v,
-        EffectMode::ArithmeticMeanDiff | EffectMode::SampleMedianDiff | EffectMode::HodgesLehmannMedianDiff => data.group_a.mean + v,
+        EffectMode::ArithmeticMeanDiff | EffectMode::SampleMedianDiff | EffectMode::HodgesLehmannMedianDiff | EffectMode::TrimmedMeanDiff => {
+            data.group_a.mean + v
+        }
     }
 }
 
@@ -446,6 +450,12 @@ fn render_floating_difference_axis(
             (EffectMode::HodgesLehmannMedianDiff, false) => {
                 format!("Hodges\u{2013}Lehmann diff. ({} \u{2212} {})", data.group_b.label, data.group_a.label)
             }
+            (EffectMode::TrimmedMeanDiff, true) => {
+                format!("Paired trimmed mean diff. ({} \u{2212} {})", data.group_b.label, data.group_a.label)
+            }
+            (EffectMode::TrimmedMeanDiff, false) => {
+                format!("Trimmed mean difference ({} \u{2212} {})", data.group_b.label, data.group_a.label)
+            }
             (EffectMode::ArithmeticMeanDiff, true) => format!("Paired mean difference ({} \u{2212} {})", data.group_b.label, data.group_a.label),
             (EffectMode::ArithmeticMeanDiff, false) => format!("Mean difference ({} \u{2212} {})", data.group_b.label, data.group_a.label),
         }
@@ -500,6 +510,7 @@ fn render_floating_difference_axis(
     let (prefix, op) = match data.effect_mode {
         EffectMode::GeometricMeanRatio => ("Ratio", "/"),
         EffectMode::SampleMedianDiff | EffectMode::HodgesLehmannMedianDiff => ("\u{0394} med", "\u{2212}"),
+        EffectMode::TrimmedMeanDiff => ("\u{0394} trim", "\u{2212}"),
         EffectMode::ArithmeticMeanDiff => ("\u{0394}", "\u{2212}"),
     };
     let delta_lbl = format!("{prefix} = {} ({} {op} {}{ci_suffix})", format_point_value(data.diff), data.group_b.label, data.group_a.label);
@@ -519,6 +530,7 @@ fn summarize_unpaired_estimation(
     confidence: ConfidenceLevel,
     effect_mode: EffectMode,
     welch: bool,
+    trim_proportion: f64,
 ) -> Option<EstimationStatsTuple> {
     if obs_a.len() < 2 || obs_b.len() < 2 {
         return None;
@@ -549,6 +561,16 @@ fn summarize_unpaired_estimation(
             let res = mann_whitney_u(&vals_b, &vals_a, true, confidence).ok()?;
             Some((ma, loa, hia, mb, lob, hib, res.hodges_lehmann_diff, res.hodges_lehmann_ci))
         }
+        EffectMode::TrimmedMeanDiff => {
+            let tm_a = summarize_trimmed_mean(&vals_a, trim_proportion, confidence).ok()?;
+            let tm_b = summarize_trimmed_mean(&vals_b, trim_proportion, confidence).ok()?;
+            let (loa, hia) = tm_a.trimmed_mean_ci.unwrap_or((tm_a.trimmed_mean, tm_a.trimmed_mean));
+            let (lob, hib) = tm_b.trimmed_mean_ci.unwrap_or((tm_b.trimmed_mean, tm_b.trimmed_mean));
+            match yuen_unpaired_test(&vals_b, &vals_a, trim_proportion, AlternativeHypothesis::TwoSided, confidence) {
+                Ok(res) => Some((tm_a.trimmed_mean, loa, hia, tm_b.trimmed_mean, lob, hib, res.difference, Some(res.ci))),
+                Err(_) => Some((tm_a.trimmed_mean, loa, hia, tm_b.trimmed_mean, lob, hib, tm_b.trimmed_mean - tm_a.trimmed_mean, None)),
+            }
+        }
         EffectMode::ArithmeticMeanDiff => {
             let (ma, loa, hia) = group_mean_ci(&vals_a, confidence)?;
             let (mb, lob, hib) = group_mean_ci(&vals_b, confidence)?;
@@ -566,6 +588,8 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
     let mut stat_paired: Option<bool> = None;
     let mut welch = false;
     let mut effect_mode = EffectMode::ArithmeticMeanDiff;
+    let mut trim_proportion = 0.20_f64;
+    let mut paired_trimmed_estimand = PairedTrimmedEstimand::default();
     let mut preferred_cols: Option<(usize, usize)> = None;
     let mut mv_group_col: Option<usize> = None;
     let mut mv_resp_col: Option<usize> = None;
@@ -581,9 +605,15 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
         confidence = res.analysis.confidence_level;
         linked_method = Some(tg.method);
         linked_boot_spec = tg.bootstrap_ci;
+        trim_proportion = tg.trim_proportion;
+        paired_trimmed_estimand = tg.paired_trimmed_estimand;
         let method_paired = matches!(
             tg.method,
-            TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest
+            TwoGroupMethod::PairedT
+                | TwoGroupMethod::RatioPairedT
+                | TwoGroupMethod::WilcoxonSignedRank
+                | TwoGroupMethod::PairedSignTest
+                | TwoGroupMethod::PairedYuenT
         );
         stat_paired = Some(method_paired);
         if !method_paired && (want_paired_lines || comp_mode == EstimationComparisonMode::PairedRepeated) {
@@ -595,11 +625,17 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
         welch = matches!(tg.method, TwoGroupMethod::WelchT | TwoGroupMethod::LognormalWelchT);
         effect_mode = match tg.method {
             TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT | TwoGroupMethod::RatioPairedT => EffectMode::GeometricMeanRatio,
-            TwoGroupMethod::PairedSignTest => EffectMode::SampleMedianDiff,
+            TwoGroupMethod::PairedSignTest | TwoGroupMethod::ShiftFunction => EffectMode::SampleMedianDiff,
             TwoGroupMethod::MannWhitneyU | TwoGroupMethod::BrunnerMunzel | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::KolmogorovSmirnov => {
                 EffectMode::HodgesLehmannMedianDiff
             }
-            _ => EffectMode::ArithmeticMeanDiff,
+            TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT => EffectMode::TrimmedMeanDiff,
+            TwoGroupMethod::UnpairedT
+            | TwoGroupMethod::WelchT
+            | TwoGroupMethod::PairedT
+            | TwoGroupMethod::OneSampleT { .. }
+            | TwoGroupMethod::OneSampleWilcoxon { .. }
+            | TwoGroupMethod::OneSampleRatioT { .. } => EffectMode::ArithmeticMeanDiff,
         };
         if matches!(tg.method, TwoGroupMethod::KolmogorovSmirnov) {
             warnings.push(ChartWarning::new(
@@ -637,13 +673,14 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
     }
 
     let (center_a, ci_a_lo, ci_a_hi, center_b, ci_b_lo, ci_b_hi, mut diff, mut diff_ci) = if is_paired {
-        summarize_paired_estimation(&paired_links, confidence, effect_mode, linked_method)?
+        summarize_paired_estimation(&paired_links, confidence, effect_mode, linked_method, trim_proportion, paired_trimmed_estimand)?
     } else {
-        summarize_unpaired_estimation(&obs_a, &obs_b, confidence, effect_mode, welch)?
+        summarize_unpaired_estimation(&obs_a, &obs_b, confidence, effect_mode, welch, trim_proportion)?
     };
 
     let use_bootstrap = linked_boot_spec.is_some()
         || linked_res_opt.is_none()
+        || matches!(linked_method, Some(TwoGroupMethod::ShiftFunction))
         || (graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference && effect_mode == EffectMode::SampleMedianDiff);
 
     let mut diff_density: Option<BootstrapDensityCurve> = None;

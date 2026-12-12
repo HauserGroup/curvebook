@@ -463,6 +463,16 @@ pub(crate) fn compile_histogram_graph_with_typography(
     let alpha_u8 = effective_bar_alpha_u8(graph.spec.histogram.bar_alpha, series_count, graph.spec.histogram.multi_series_mode);
     let source_id: SheetId = graph.spec.primary_source_sheet_id.clone();
 
+    let bin_overlaps_x = |edge_low: f64, edge_high: f64| -> bool {
+        let lo = edge_low.min(edge_high);
+        let hi = edge_low.max(edge_high);
+        x_axis.segments.iter().any(|seg| {
+            let seg_lo = seg.domain_min.min(seg.domain_max);
+            let seg_hi = seg.domain_min.max(seg.domain_max);
+            hi > seg_lo && lo < seg_hi
+        })
+    };
+
     match graph.spec.histogram.display_style {
         HistogramDisplayStyle::Bars => {
             let dodged = series_count >= 2 && matches!(graph.spec.histogram.multi_series_mode, HistogramMultiSeriesMode::SideBySide);
@@ -470,13 +480,19 @@ pub(crate) fn compile_histogram_graph_with_typography(
                 let fill = FillPaint::solid(s.color.with_alpha(alpha_u8));
                 let stroke = StrokePaint::solid(s.border_color, style.data_line_pt);
                 for (b_idx, bin) in s.bins.iter().enumerate() {
+                    if !bin_overlaps_x(bin.edge_low, bin.edge_high) {
+                        continue;
+                    }
                     let (_, x0_raw, _) = x_axis.map_clamped_to_nearest(bin.edge_low);
                     let (_, x1_raw, _) = x_axis.map_clamped_to_nearest(bin.edge_high);
                     let (mut bx0, mut bx1) = if x0_raw <= x1_raw { (x0_raw, x1_raw) } else { (x1_raw, x0_raw) };
+                    if (bx1 - bx0) <= 1e-6 {
+                        continue;
+                    }
                     if dodged {
-                        let span = (bx1 - bx0).max(0.5);
+                        let span = bx1 - bx0;
                         let pad = 0.04 * span;
-                        let usable = (span - 2.0 * pad).max(0.5);
+                        let usable = (span - 2.0 * pad).max(0.0);
                         let sub_w = usable / (series_count as f64);
                         bx0 += pad + (s_pos as f64) * sub_w;
                         bx1 = bx0 + sub_w;
@@ -484,8 +500,8 @@ pub(crate) fn compile_histogram_graph_with_typography(
                     let (_, y_val_pt, _) = y_axis.map_clamped_to_nearest(bin.value);
                     let top = y_val_pt.min(y_zero_pt);
                     let height = (y_zero_pt - y_val_pt).abs();
-                    let width = (bx1 - bx0).max(0.5);
-                    if height > 0.05 {
+                    let width = bx1 - bx0;
+                    if width > 0.05 && height > 0.05 {
                         let rect = RectPt::new(bx0, top, width, height);
                         scene.primitives.push(ScenePrimitive::Path {
                             path: Path2D::rect(rect),
@@ -517,7 +533,9 @@ pub(crate) fn compile_histogram_graph_with_typography(
                     stroke_width_pt: 0.6,
                 };
                 for (b_idx, bin) in s.bins.iter().enumerate() {
-                    let (_, cx, _) = x_axis.map_clamped_to_nearest(bin.center);
+                    let Some((_, cx)) = x_axis.map_value(bin.center) else {
+                        continue;
+                    };
                     let (_, cy, _) = y_axis.map_clamped_to_nearest(bin.value);
                     let pt = PointPt::new(cx, cy);
                     poly.push(pt);
@@ -537,12 +555,13 @@ pub(crate) fn compile_histogram_graph_with_typography(
         }
         HistogramDisplayStyle::StepOutline => {
             for s in &data.series {
-                let mut poly = Vec::with_capacity(s.bins.len() * 2 + 2);
-                if let Some(first) = s.bins.first() {
+                let visible_bins: Vec<_> = s.bins.iter().enumerate().filter(|(_, bin)| bin_overlaps_x(bin.edge_low, bin.edge_high)).collect();
+                let mut poly = Vec::with_capacity(visible_bins.len() * 2 + 2);
+                if let Some((_, first)) = visible_bins.first() {
                     let (_, x0, _) = x_axis.map_clamped_to_nearest(first.edge_low);
                     poly.push(PointPt::new(x0, y_zero_pt));
                 }
-                for (b_idx, bin) in s.bins.iter().enumerate() {
+                for &(b_idx, bin) in &visible_bins {
                     let (_, x0, _) = x_axis.map_clamped_to_nearest(bin.edge_low);
                     let (_, x1, _) = x_axis.map_clamped_to_nearest(bin.edge_high);
                     let (_, cy, _) = y_axis.map_clamped_to_nearest(bin.value);
@@ -556,7 +575,7 @@ pub(crate) fn compile_histogram_graph_with_typography(
                         value_summary: format!("bin {} = {}", format_point_value(bin.center), format_point_value(bin.value)),
                     });
                 }
-                if let Some(last) = s.bins.last() {
+                if let Some((_, last)) = visible_bins.last() {
                     let (_, x1, _) = x_axis.map_clamped_to_nearest(last.edge_high);
                     poly.push(PointPt::new(x1, y_zero_pt));
                 }
@@ -574,7 +593,7 @@ pub(crate) fn compile_histogram_graph_with_typography(
                     if !x.is_finite() || !y.is_finite() {
                         return None;
                     }
-                    let (_, px, _) = x_axis.map_clamped_to_nearest(x);
+                    let (_, px) = x_axis.map_value(x)?;
                     let (_, py, _) = y_axis.map_clamped_to_nearest(y);
                     Some(PointPt::new(px, py))
                 })

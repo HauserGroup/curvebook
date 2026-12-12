@@ -4,8 +4,9 @@
 use std::collections::{HashMap, HashSet};
 
 use curvebook_doc::{
-    AnalysisKind, CropInsetsPt, DataSheet, GraphSheet, GraphSpec, ImageMimeKind, LognormalRowTestMode, MAX_VOLCANO_AUTO_LABELS, ProjectDocument,
-    ResultCell, ResultSheet, ResultTab, ResultTabKind, TableArchetype, VolcanoLabelMode, VolcanoLabelRank, VolcanoNsRenderMode,
+    AnalysisKind, CropInsetsPt, DataSheet, GraphSheet, GraphSpec, ImageMimeKind, LognormalRowTestMode, MAX_VOLCANO_AUTO_LABELS,
+    MAX_VOLCANO_PINNED_LABELS, ProjectDocument, ResultCell, ResultSheet, ResultTab, ResultTabKind, TableArchetype, VolcanoLabelMode,
+    VolcanoLabelRank, VolcanoNsRenderMode,
 };
 use curvebook_math::dist::norm_two_sided_isf;
 use curvebook_math::sum::sample_sd;
@@ -543,8 +544,9 @@ fn emit_volcano_labels(
     let mut chosen_indices: Vec<(usize, f64)> = Vec::new();
     let mut seen: HashSet<usize> = HashSet::new();
 
-    // 1. Always collect explicit pinned labels first (even if NS).
+    // 1. Always collect explicit pinned labels first (even if NS), capped to prevent quadratic repulsion.
     if !pinned_exact.is_empty() {
+        let mut pinned_truncated = false;
         for (idx, (pt, mapped)) in pts.iter().zip(mapped_xy).enumerate() {
             if mapped.is_none() {
                 continue;
@@ -552,10 +554,20 @@ fn emit_volcano_labels(
             if let Some(ref lbl) = pt.diag.label {
                 let t = lbl.trim();
                 if (pinned_exact.contains(t) || pinned_lower.contains(&t.to_ascii_lowercase())) && seen.insert(idx) {
+                    if chosen_indices.len() >= MAX_VOLCANO_PINNED_LABELS {
+                        pinned_truncated = true;
+                        break;
+                    }
                     // Give pinned labels highest priority so they remain stable.
                     chosen_indices.push((idx, 1e9 + pt.diag.y));
                 }
             }
+        }
+        if pinned_truncated {
+            scene.warnings.push(ChartWarning::new(
+                "volcano_pinned_labels_truncated",
+                format!("pinned volcano labels exceeded maximum of {MAX_VOLCANO_PINNED_LABELS} matched points; excess matches omitted"),
+            ));
         }
     }
 

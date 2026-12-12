@@ -2280,3 +2280,42 @@ fn dose_response_scene_plot_rect_and_paths_match_pre_r29_2_baseline() -> TestRes
     assert_eq!(y_labels, vec!["0.00", "0.25", "0.50", "0.75", "1.00"]);
     Ok(())
 }
+
+#[test]
+fn cb_739_format_tick_rich_parses_log10_power_of_ten_markup() {
+    use curvebook_chart::scales::format_tick_rich;
+    use curvebook_doc::TickLabelFormat;
+    use curvebook_text::{LocaleNumberPolicy, SpanScript};
+
+    let policy = LocaleNumberPolicy::default();
+    for fmt in [TickLabelFormat::Decimal, TickLabelFormat::Antilog] {
+        let rich = format_tick_rich(1e6, AxisScale::Log10, fmt, &policy);
+        let plain = rich.plain_text();
+        assert!(!plain.contains("^{"), "format_tick_rich({fmt:?}) must parse 10^{{6}} markup, got {plain:?}");
+        assert!(
+            rich.spans.iter().any(|s| s.script == SpanScript::Superscript && s.text == "6"),
+            "format_tick_rich({fmt:?}) must emit superscript '6' span, got {:?}",
+            rich.spans
+        );
+    }
+}
+
+#[test]
+fn cb_743_broken_log_axis_map_error_bar_extends_into_lower_segment() {
+    use curvebook_chart::scales::{AxisOrientation, ResolvedAxis, ScaleDiagnostics};
+
+    let mut axis_spec = AxisSpec::linear("Y");
+    axis_spec.segments = vec![
+        AxisSegment { scale: AxisScale::Log10, min: Some(1.0), max: Some(10.0), length_share: 0.45, ..AxisSegment::default() },
+        AxisSegment { scale: AxisScale::Log10, min: Some(100.0), max: Some(1000.0), length_share: 0.45, ..AxisSegment::default() },
+    ];
+    let mut warnings = Vec::new();
+    let resolved =
+        ResolvedAxis::resolve(&axis_spec, AxisOrientation::Vertical, RectPt::new(0.0, 0.0, 200.0, 200.0), Some((1.0, 1000.0)), &mut warnings);
+    let mut diag = ScaleDiagnostics::default();
+    let eb = resolved.map_error_bar(150.0, -5.0, 200.0, &mut diag).expect("error bar should resolve");
+    assert!(eb.lower_clipped, "negative lower bound on all-log axis must be marked clipped");
+    assert_eq!(eb.spans.len(), 2, "error bar must span both lower [1, 10] and upper [100, 200] segments: {:?}", eb.spans);
+    assert_eq!(eb.spans.first().map(|s| s.segment_index), Some(0));
+    assert_eq!(eb.spans.get(1).map(|s| s.segment_index), Some(1));
+}

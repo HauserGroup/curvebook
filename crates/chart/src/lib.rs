@@ -136,6 +136,13 @@ impl<'a> PointOverrideIndex<'a> {
         Self { empty: false, overrides, series_by_col, has_series: !spec.series.is_empty() }
     }
 
+    /// Return `true` when the graph specification has no per-point style overrides.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.empty
+    }
+
     /// Return `true` when any override exists for `(sheet_id, col, point_index, subcol)`.
     #[inline]
     #[must_use]

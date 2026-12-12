@@ -228,7 +228,7 @@ fn compile_bubble_scatter(
 
     let override_idx = crate::PointOverrideIndex::new(&graph.spec);
     for &(px, py, pt) in &mapped_points {
-        let is_unassigned = is_cat_color && pt.color_cat_idx.is_none();
+        let is_unassigned = (is_cat_color && pt.color_cat_idx.is_none()) || (continuous_ramp.is_some() && pt.color_scalar.is_none());
         let fill = if is_unassigned {
             UNASSIGNED_COLOR
         } else {
@@ -766,8 +766,10 @@ fn build_categorical_slots(
         obs.sort_by(|a, b| a.value.total_cmp(&b.value).then_with(|| a.source.row.cmp(&b.source.row)));
         let raw_vals: Vec<f64> = obs.iter().map(|o| o.value).collect();
         for &v in &raw_vals {
-            data_lo = data_lo.min(v);
-            data_hi = data_hi.max(v);
+            if !is_log_y || v > 0.0 {
+                data_lo = data_lo.min(v);
+                data_hi = data_hi.max(v);
+            }
         }
         let center_opt = summary_for_center.and_then(|s| compute_central_tendency(&raw_vals, s, warnings));
         let err_bounds = if let (Some(center), Some(eb)) = (center_opt, y_error_bars) {

@@ -184,9 +184,13 @@ fn wrap_rich_plain_lines(text: &str, max_w: f64, font_size: f64, typography: &Ex
             cur.push_str(w);
             continue;
         }
+        if lines.len() >= 2 {
+            cur.push(' ');
+            cur.push_str(w);
+            continue;
+        }
         let cand = format!("{cur} {w}");
-        if measure_text_pt_with_typography(&curvebook_text::RichText::plain(&cand), font_size, typography, None).width_pt <= max_w || lines.len() >= 2
-        {
+        if measure_text_pt_with_typography(&curvebook_text::RichText::plain(&cand), font_size, typography, None).width_pt <= max_w {
             cur = cand;
         } else {
             lines.push(cur);

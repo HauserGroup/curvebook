@@ -1415,3 +1415,28 @@ fn multiline_textbox_annotation_and_layout_callout_preserve_inline_formatting_ac
     );
     Ok(())
 }
+
+#[test]
+fn cb_785_long_bottom_legend_label_wraps_without_quadratic_slowdown() -> TestResult {
+    let mut doc = ProjectDocument::new("CB-785")?;
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3)?;
+    for r in 0..3 {
+        xy.set_x_cell(r, Cell::number((r + 1) as f64))?;
+        for c in 0..2 {
+            if let Some(cell) = xy.data_sets.get_mut(c).and_then(|ds| ds.cells.get_mut(r)).and_then(|row| row.first_mut()) {
+                *cell = Cell::number(((r + 1) * (c + 1)) as f64);
+            }
+        }
+    }
+    if let Some(ds0) = xy.data_sets.first_mut() {
+        ds0.title = (0..120).map(|i| format!("token{i}")).collect::<Vec<_>>().join(" ");
+    }
+    doc.add_data_sheet(DataSheet::new(SheetId::new("xy-785"), "XY", TableArchetype::Xy(xy))?)?;
+    let ds_ref = doc.data_sheet(&SheetId::new("xy-785")).ok_or("missing xy-785")?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-785"), ds_ref)?;
+    gs.spec.legend.visible = true;
+    gs.spec.legend.position_pt = None;
+    let scene = compile_graph(&gs, &doc)?;
+    assert!(all_points_finite(&scene));
+    Ok(())
+}

@@ -845,3 +845,62 @@ fn cb_139_zero_variance_estimation_plot_emits_warning_and_omits_interval() {
     assert!((est - 2.0).abs() < 1e-6, "expected effect diff=2.0, got {est}");
     assert!(ci_opt.is_none(), "zero-variance groups must NOT draw a zero-width effect CI whisker");
 }
+
+#[test]
+fn cb_783_estimation_plot_beeswarm_handles_many_tied_values_fast() {
+    let n = 600;
+    let a = vec![10.0_f64; n];
+    let b = vec![14.0_f64; n];
+    let ds = two_group_column_sheet("est-783", ColumnDesignHint::UnpairedReplicates, &a, &b);
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-783"), &ds).unwrap();
+    gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).unwrap();
+    doc.add_graph_sheet(gs.clone()).unwrap();
+    let sc = compile_graph(&gs, &doc).expect("compile estimation plot with 600 tied observations per group");
+    assert_eq!(sc.plotted_points.len(), 2 * n);
+}
+
+#[test]
+fn cb_812_estimation_plot_treats_paired_yuen_t_as_paired_trimmed_mean() {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, EstimationComparisonMode, ResultSheet, ResultStatus, TwoGroupMethod, TwoGroupSpec};
+
+    let a = [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 100.0];
+    let b = [12.0, 13.5, 14.2, 15.1, 16.3, 17.0, 18.4, 19.2, 20.5, 102.0];
+    let ds = two_group_column_sheet("est-812", ColumnDesignHint::PairedRepeatedMeasures, &a, &b);
+
+    let tg = TwoGroupSpec { method: TwoGroupMethod::PairedYuenT, trim_proportion: 0.20, ..TwoGroupSpec::default() };
+    let mut spec = AnalysisSpec::new(SheetId::new("res-812"), SheetId::new("est-812"), AnalysisKind::TwoGroupComparison(tg)).unwrap();
+    spec.selected_data_sets = vec![0, 1];
+    let mut res = ResultSheet::new(spec).unwrap();
+    res.status = ResultStatus::UpToDate;
+
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-812"), &ds).unwrap();
+    gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    gs.spec.estimation.paired_lines = true;
+    gs.spec.estimation.comparison_mode = EstimationComparisonMode::PairedRepeated;
+
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).unwrap();
+    doc.add_result_sheet(res).unwrap();
+    doc.add_graph_sheet(gs.clone()).unwrap();
+
+    let sc = compile_graph(&gs, &doc).expect("compile PairedYuenT estimation plot");
+    assert!(
+        !sc.warnings.iter().any(|w| w.code == "paired_lines_ignored_for_unpaired_test"),
+        "PairedYuenT must be recognized as paired without paired_lines_ignored_for_unpaired_test: {:?}",
+        sc.warnings
+    );
+    let texts: Vec<String> = sc
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|t| t.contains("Paired trimmed mean diff.")),
+        "PairedYuenT estimation plot must label paired trimmed mean difference, got {texts:?}"
+    );
+}

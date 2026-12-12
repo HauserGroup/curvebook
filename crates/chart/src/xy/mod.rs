@@ -579,6 +579,23 @@ fn summarize_pre_summarized(
             (center, center, center)
         });
     }
+    let incompatible_metric = match mode {
+        SubcolumnMode::MeanSd => !matches!(eb.metric, ErrorBarMetric::Sd | ErrorBarMetric::ExplicitSubcolumns),
+        SubcolumnMode::MeanSem => !matches!(eb.metric, ErrorBarMetric::Sem | ErrorBarMetric::ExplicitSubcolumns),
+        SubcolumnMode::MedianIqr => !matches!(eb.metric, ErrorBarMetric::InterquartileRange | ErrorBarMetric::ExplicitSubcolumns),
+        _ => false,
+    };
+    if incompatible_metric {
+        return center_only.map(|center| {
+            if !warnings.iter().any(|w| w.code == "incompatible_summary_error_bar") {
+                warnings.push(ChartWarning::new(
+                    "incompatible_summary_error_bar",
+                    format!("{:?} cannot be derived from pre-summarized ({mode:?}) data; error bar omitted", eb.metric),
+                ));
+            }
+            (center, center, center)
+        });
+    }
     if let Some(b) = explicit {
         return Some((b.center, b.lower, b.upper));
     }
