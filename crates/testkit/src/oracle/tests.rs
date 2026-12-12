@@ -327,3 +327,76 @@ fn all_committed_oracle_case_files_parse_cleanly() {
     }
     assert!(parsed > 0, "expected at least one committed oracle case file in workspace");
 }
+
+#[test]
+fn single_assertion_case_accepts_null_expected_and_rejects_ambiguous_null() {
+    let json = r#"{"cases": [{
+        "id": "null_single",
+        "kind": "exact",
+        "source": "analytical",
+        "expected": null,
+        "comparator": { "kind": "exact" }
+    }]}"#;
+    let cf = CaseFile::from_json_str("null.json", json).expect("single-assertion null case must parse");
+    cf.assert_single("null_single", ActualValue::Null);
+    cf.assert_single("null_single", Option::<f64>::None);
+
+    let ambig = r#"{"cases": [{
+        "id": "ambig_null",
+        "kind": "exact",
+        "source": "analytical",
+        "expected": null,
+        "assertions": [{ "name": "x", "expected": null, "comparator": { "kind": "exact" } }]
+    }]}"#;
+    assert!(matches!(CaseFile::from_json_str("null.json", ambig), Err(OracleError::AmbiguousAssertions { .. })));
+}
+
+#[test]
+fn assert_assertion_bridges_opt_bool_vec_and_empty_float_matrix() {
+    let json = r#"{"cases": [{
+        "id": "bridging",
+        "kind": "exact",
+        "source": "bridging test",
+        "assertions": [
+            { "name": "empty_opt_bool", "expected": [], "comparator": { "kind": "exact" } },
+            { "name": "empty_matrix", "expected": [], "comparator": { "kind": "abs", "tol": 1e-12 } },
+            { "name": "all_null_opt_bool", "expected": [null, null], "comparator": { "kind": "exact" } },
+            { "name": "all_some_opt_bool", "expected": [true, false], "comparator": { "kind": "exact" } }
+        ]
+    }]}"#;
+    let cf = CaseFile::from_json_str("bridge.json", json).expect("valid bridging case");
+    cf.assert_assertion("bridging", "empty_opt_bool", ActualValue::OptBoolVec(Vec::new()));
+    cf.assert_assertion("bridging", "empty_matrix", ActualValue::FloatMatrix(Vec::new()));
+    cf.assert_assertion("bridging", "all_null_opt_bool", ActualValue::OptBoolVec(vec![None, None]));
+    cf.assert_assertion("bridging", "all_some_opt_bool", ActualValue::OptBoolVec(vec![Some(true), Some(false)]));
+}
+
+#[test]
+#[should_panic(expected = "bridge.json :: mismatch :: all_null_opt_bool")]
+fn assert_assertion_all_null_opt_bool_vec_rejects_some_bool() {
+    let json = r#"{"cases": [{
+        "id": "mismatch",
+        "kind": "exact",
+        "source": "bridging test",
+        "assertions": [
+            { "name": "all_null_opt_bool", "expected": [null, null], "comparator": { "kind": "exact" } }
+        ]
+    }]}"#;
+    let cf = CaseFile::from_json_str("bridge.json", json).unwrap();
+    cf.assert_assertion("mismatch", "all_null_opt_bool", ActualValue::OptBoolVec(vec![None, Some(true)]));
+}
+
+#[test]
+#[should_panic(expected = "bridge.json :: mismatch :: all_some_opt_bool")]
+fn assert_assertion_bool_vec_to_opt_bool_vec_rejects_none() {
+    let json = r#"{"cases": [{
+        "id": "mismatch",
+        "kind": "exact",
+        "source": "bridging test",
+        "assertions": [
+            { "name": "all_some_opt_bool", "expected": [true, false], "comparator": { "kind": "exact" } }
+        ]
+    }]}"#;
+    let cf = CaseFile::from_json_str("bridge.json", json).unwrap();
+    cf.assert_assertion("mismatch", "all_some_opt_bool", ActualValue::OptBoolVec(vec![Some(true), None]));
+}

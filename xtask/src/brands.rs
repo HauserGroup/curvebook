@@ -1987,15 +1987,34 @@ fn decode_pdf_string(bytes: &[u8], pos: &mut usize, line: &mut usize) -> Option<
                     b'\\' if *pos < bytes.len() => {
                         let e = bytes[*pos];
                         *pos += 1;
-                        if e == b'\n' {
-                            *line += 1;
-                        } else {
-                            raw.push(match e {
-                                b'n' => b'\n',
-                                b'r' => b'\r',
-                                b't' => b'\t',
-                                o => o,
-                            });
+                        match e {
+                            b'\n' => *line += 1,
+                            b'\r' => {
+                                if bytes.get(*pos) == Some(&b'\n') {
+                                    *pos += 1;
+                                    *line += 1;
+                                }
+                            }
+                            b'0'..=b'7' => {
+                                let mut val = e - b'0';
+                                for _ in 0..2 {
+                                    if let Some(&d) = bytes.get(*pos)
+                                        && (b'0'..=b'7').contains(&d)
+                                    {
+                                        val = val.wrapping_mul(8).wrapping_add(d - b'0');
+                                        *pos += 1;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                raw.push(val);
+                            }
+                            b'n' => raw.push(b'\n'),
+                            b'r' => raw.push(b'\r'),
+                            b't' => raw.push(b'\t'),
+                            b'b' => raw.push(0x08),
+                            b'f' => raw.push(0x0C),
+                            o => raw.push(o),
                         }
                     }
                     b'\n' => {
@@ -2400,6 +2419,15 @@ mod tests {
             check_pdf_metadata("bad.pdf", b"%PDF-1.4\n<< /Creator (Prism) /Title <FEFF00470072006100700068005000610064> >>\n"),
             vec![hit("bad.pdf", 2, "prism"), hit("bad.pdf", 2, "graphpad")]
         );
+        // Octal escapes (\ddd), \b, \f, and \r\n / \r line continuations in PDF literal strings.
+        assert_eq!(
+            check_pdf_metadata("octal.pdf", b"%PDF-1.4\n<< /Creator (\\120\\162\\151\\\r\n\\163\\155) >>\n"),
+            vec![hit("octal.pdf", 2, "prism")]
+        );
+        let mut pos = 0;
+        let mut line = 1;
+        assert_eq!(decode_pdf_string(b"(\\7A\\508\\500\\b\\f\\\rX\\\r\nY)", &mut pos, &mut line), Some("\x07A(8@\x08\x0cXY".to_owned()));
+        assert_eq!(line, 2);
         assert!(
             check_html_metadata("ok.html", "<html><head><title>Open .prism</title></head></html>").is_empty()
                 && !check_html_metadata("bad.html", "<html><head><title>Prism</title><meta name=author content=OriginLab></head></html>").is_empty()

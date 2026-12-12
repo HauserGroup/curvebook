@@ -294,10 +294,24 @@ pub fn assert_assertion(file: &str, case_id: &str, assertion: &Assertion, actual
         (ExpectedValue::OptBoolVec(exp), ActualValue::OptBoolVec(act)) => {
             panic!("{label}: exact optional bool vector mismatch: actual={act:?} != expected={exp:?}");
         }
-        // Empty FloatVec matches empty IntVec / StringVec / BoolVec because JSON `[]` has no element type tag.
+        (ExpectedValue::BoolVec(exp), ActualValue::OptBoolVec(act)) => {
+            let lifted: Vec<Option<bool>> = exp.iter().copied().map(Some).collect();
+            if act != lifted {
+                panic!("{label}: exact optional bool vector mismatch: actual={act:?} != expected={lifted:?}");
+            }
+        }
+        (ExpectedValue::OptFloatVec(exp), ActualValue::OptBoolVec(act)) if exp.iter().all(Option::is_none) => {
+            let lifted: Vec<Option<bool>> = vec![None; exp.len()];
+            if act != lifted {
+                panic!("{label}: exact optional bool vector mismatch: actual={act:?} != expected={lifted:?}");
+            }
+        }
+        // Empty FloatVec matches empty IntVec / StringVec / BoolVec / OptBoolVec / FloatMatrix because JSON `[]` has no element type tag.
         (ExpectedValue::FloatVec(exp), ActualValue::IntVec(act)) if exp.is_empty() && act.is_empty() => {}
         (ExpectedValue::FloatVec(exp), ActualValue::StringVec(act)) if exp.is_empty() && act.is_empty() => {}
         (ExpectedValue::FloatVec(exp), ActualValue::BoolVec(act)) if exp.is_empty() && act.is_empty() => {}
+        (ExpectedValue::FloatVec(exp), ActualValue::OptBoolVec(act)) if exp.is_empty() && act.is_empty() => {}
+        (ExpectedValue::FloatVec(exp), ActualValue::FloatMatrix(act)) if exp.is_empty() && act.is_empty() => {}
         (expected, actual) => {
             panic!("{label}: value type mismatch: expected {expected:?}, got {actual:?}");
         }

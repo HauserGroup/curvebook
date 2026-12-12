@@ -143,3 +143,41 @@ fn scalar_relation_checker_validates_invariant_and_equivariant_relations() {
         .is_ok()
     );
 }
+
+#[test]
+fn one_sample_ratio_t_coherence_uses_hypothetical_not_one() {
+    let make_ratio_sheet = |lo: f64, hi: f64, p_val: f64| {
+        let spec = AnalysisSpec::new(
+            SheetId::new("r_ratio"),
+            SheetId::new("d1"),
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method: TwoGroupMethod::OneSampleRatioT { hypothetical: 10.0 },
+                ..TwoGroupSpec::default()
+            }),
+        )
+        .unwrap_or_else(|e| panic!("AnalysisSpec::new: {e}"));
+        let mut sheet = ResultSheet::new(spec).unwrap_or_else(|e| panic!("ResultSheet::new: {e}"));
+        sheet.status = ResultStatus::UpToDate;
+        sheet.scalars.push(ResultScalarEntry { key: "PValue".to_owned(), data_set_index: None, value: p_val, units: None });
+        sheet.tabs.push(ResultTab {
+            id: "main".to_owned(),
+            title: "Main".to_owned(),
+            kind: ResultTabKind::MainSummary,
+            column_headers: vec!["Value".to_owned()],
+            row_labels: vec!["CI of geometric mean".to_owned()],
+            rows: vec![vec![ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(lo), upper: curvebook_doc::CiBound::Finite(hi) }]],
+            footnotes: Vec::new(),
+        });
+        sheet
+    };
+
+    // CI [8.0, 12.0] contains hypothetical=10.0 (even though it excludes 1.0) and p=0.50 does not reject -> coherent.
+    let coherent = make_ratio_sheet(8.0, 12.0, 0.50);
+    let coherent_violations = check_result_sheet_coherence(&coherent);
+    assert!(!coherent_violations.iter().any(|v| v.code == "ci_pvalue_disagreement"), "unexpected ci_pvalue_disagreement: {coherent_violations:?}");
+
+    // CI [0.5, 2.0] contains 1.0 but excludes hypothetical=10.0 while p=0.50 does not reject -> must flag disagreement.
+    let incoherent = make_ratio_sheet(0.5, 2.0, 0.50);
+    let incoherent_violations = check_result_sheet_coherence(&incoherent);
+    assert!(incoherent_violations.iter().any(|v| v.code == "ci_pvalue_disagreement"), "expected ci_pvalue_disagreement in {incoherent_violations:?}");
+}
