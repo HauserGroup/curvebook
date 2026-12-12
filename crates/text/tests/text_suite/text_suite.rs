@@ -1088,3 +1088,21 @@ fn cb_127_identifiers_keep_literal_underscores_and_chemistry_tokens_parse_cleanl
     assert_eq!(co2.plain_text(), "CO2");
     assert_eq!(co2.spans[1].script, SpanScript::Subscript);
 }
+
+#[test]
+fn issue_cb775_fixed_tick_series_rounds_and_suppresses_negative_zero() {
+    use curvebook_text::number::format_axis_tick_series_with_options;
+    let policy = LocaleNumberPolicy::default();
+    let rounded = format_axis_tick_series_with_options(&[0.1234569, 0.2], AxisScale::Linear, Some(AxisTickFormat::Decimal), None, &policy);
+    assert_eq!(rounded[1], "0.200000");
+    assert_eq!(rounded[0], "0.123457", "must round, not truncate: {rounded:?}");
+    let neg = format_axis_tick_series_with_options(&[-1e-9, 1.0], AxisScale::Linear, Some(AxisTickFormat::Decimal), None, &policy);
+    assert!(neg.iter().all(|s| !s.starts_with('-')), "no negative zero: {neg:?}");
+}
+
+#[test]
+fn issue_cb779_fraction_denominator_does_not_inherit_numerator_style() {
+    let rich = parse_markup(r"\frac{<b>x}{y}");
+    let y = rich.spans.iter().find(|s| s.text.contains('y')).expect("denominator span");
+    assert_eq!(y.weight, SpanWeight::Regular, "unclosed <b> in numerator leaked into denominator: {:?}", rich.spans);
+}

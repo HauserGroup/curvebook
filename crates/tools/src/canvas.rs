@@ -369,7 +369,7 @@ impl CanvasToolState {
             font_size_pt: 9.0,
             bracket_step_pt: step_pt,
         };
-        Some(build_add_comparison_brackets_intent(sheet_id, &[spec]))
+        Some(build_add_comparison_brackets_intent(sheet_id, &spec))
     }
 
     /// Resolve a pairwise comparison `(group_a, group_b)` by mapping drag start and end
@@ -424,7 +424,7 @@ impl CanvasToolState {
                 font_size_pt: 9.0,
                 bracket_step_pt: 12.0,
             };
-            return Some(build_add_comparison_brackets_intent(&graph.id, &[spec]));
+            return Some(build_add_comparison_brackets_intent(&graph.id, &spec));
         }
         self.end_drag(&graph.id, end_pt)
     }
@@ -557,20 +557,18 @@ const fn bracket_style_str(style: BracketStyle) -> &'static str {
 
 /// Build a flat intent for `graph.addComparisonBrackets` matching engine `GraphAddComparisonBracketsParams`.
 #[must_use]
-pub fn build_add_comparison_brackets_intent(sheet_id: &SheetId, brackets: &[PairwiseBracketSpec]) -> ToolCommandIntent {
+pub fn build_add_comparison_brackets_intent(sheet_id: &SheetId, bracket: &PairwiseBracketSpec) -> ToolCommandIntent {
     let mut obj = serde_json::Map::new();
     obj.insert(String::from("sheet_id"), json!(sheet_id.as_str()));
-    if let Some(spec) = brackets.first() {
-        obj.insert(String::from("result_sheet_id"), json!(spec.result_sheet_id.as_str()));
-        obj.insert(String::from("group_a"), json!(spec.group_a));
-        obj.insert(String::from("group_b"), json!(spec.group_b));
-        obj.insert(String::from("style"), json!(bracket_style_str(spec.style)));
-        obj.insert(String::from("label_mode"), serialize_value(&spec.label_mode));
-        obj.insert(String::from("hide_if_non_significant"), json!(spec.hide_if_non_significant));
-        obj.insert(String::from("stroke_width_pt"), json!(spec.stroke_width_pt));
-        obj.insert(String::from("font_size_pt"), json!(spec.font_size_pt));
-        obj.insert(String::from("bracket_step_pt"), json!(spec.bracket_step_pt));
-    }
+    obj.insert(String::from("result_sheet_id"), json!(bracket.result_sheet_id.as_str()));
+    obj.insert(String::from("group_a"), json!(bracket.group_a));
+    obj.insert(String::from("group_b"), json!(bracket.group_b));
+    obj.insert(String::from("style"), json!(bracket_style_str(bracket.style)));
+    obj.insert(String::from("label_mode"), serialize_value(&bracket.label_mode));
+    obj.insert(String::from("hide_if_non_significant"), json!(bracket.hide_if_non_significant));
+    obj.insert(String::from("stroke_width_pt"), json!(bracket.stroke_width_pt));
+    obj.insert(String::from("font_size_pt"), json!(bracket.font_size_pt));
+    obj.insert(String::from("bracket_step_pt"), json!(bracket.bracket_step_pt));
     ToolCommandIntent::new("graph.addComparisonBrackets", Value::Object(obj))
 }
 
@@ -984,9 +982,20 @@ fn hit_test_axis_breaks(
 }
 
 fn hit_test_plot_axes(plot_rect: RectPt, has_y2: bool, pt: PointPt, tol: f64) -> Option<CanvasHitTarget> {
+    // `X::Max` and `Y2::Min` share the bottom-right corner. With a Y2 axis, the pointer's approach
+    // side decides: strictly above the corner (nearer the right spine than the bottom spine) grabs
+    // `Y2::Min`; otherwise `X::Max` owns the corner.
+    let corner = PointPt::new(plot_rect.right(), plot_rect.bottom());
+    let near_corner = distance(pt, corner) <= tol * 1.5;
+    let corner_target = if near_corner && has_y2 && (corner.y - pt.y) > (corner.x - pt.x).max(0.0) {
+        Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::Y2, end: AxisEndpointKind::Min })
+    } else if near_corner {
+        Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::X, end: AxisEndpointKind::Max })
+    } else {
+        None
+    };
     let endpoints = [
         (PointPt::new(plot_rect.x, plot_rect.bottom()), AxisKind::X, AxisEndpointKind::Min),
-        (PointPt::new(plot_rect.right(), plot_rect.bottom()), AxisKind::X, AxisEndpointKind::Max),
         (PointPt::new(plot_rect.x, plot_rect.y), AxisKind::Y, AxisEndpointKind::Max),
     ];
     for (anchor, kind, end) in endpoints {
@@ -994,16 +1003,11 @@ fn hit_test_plot_axes(plot_rect: RectPt, has_y2: bool, pt: PointPt, tol: f64) ->
             return Some(CanvasHitTarget::AxisEndpoint { kind, end });
         }
     }
-    if has_y2 {
-        let y2_endpoints = [
-            (PointPt::new(plot_rect.right(), plot_rect.bottom()), AxisEndpointKind::Min),
-            (PointPt::new(plot_rect.right(), plot_rect.y), AxisEndpointKind::Max),
-        ];
-        for (anchor, end) in y2_endpoints {
-            if distance(pt, anchor) <= tol * 1.5 {
-                return Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::Y2, end });
-            }
-        }
+    if corner_target.is_some() {
+        return corner_target;
+    }
+    if has_y2 && distance(pt, PointPt::new(plot_rect.right(), plot_rect.y)) <= tol * 1.5 {
+        return Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::Y2, end: AxisEndpointKind::Max });
     }
 
     if point_to_segment_distance(pt, PointPt::new(plot_rect.x, plot_rect.bottom()), PointPt::new(plot_rect.right(), plot_rect.bottom())) <= tol {

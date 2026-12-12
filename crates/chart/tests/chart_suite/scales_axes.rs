@@ -2525,3 +2525,27 @@ fn shared_position_adjustments_and_multivariate_repelled_labels_prevent_overlap(
     }
     Ok(())
 }
+
+#[test]
+fn issue_cb791_km_step_path_breaks_across_y_axis_segments() {
+    let obs = [(1.0, 1.0), (2.0, 1.0), (3.0, 1.0), (4.0, 1.0), (5.0, 1.0)];
+    let (doc, mut graph) = surv_single_doc("km-broken-y", &obs);
+    graph.spec.y_axis.segments = vec![
+        AxisSegment { min: Some(0.0), max: Some(0.5), length_share: 1.0, ..AxisSegment::default() },
+        AxisSegment { min: Some(0.5), max: Some(1.0), length_share: 1.0, ..AxisSegment::default() },
+    ];
+    graph.spec.y_axis.gap_width_pt = 20.0;
+    let scene = compile_graph(&graph, &doc).unwrap();
+    let max_moves = scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, fill: None, stroke: Some(_), .. } => {
+                Some(path.commands.iter().filter(|c| matches!(c, PathCmd::MoveTo(_))).count())
+            }
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    assert!(max_moves >= 2, "KM step path must restart across the Y break, got {max_moves} MoveTo in the longest path");
+}

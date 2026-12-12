@@ -464,18 +464,7 @@ impl GlyphOutlineResolver for ExportTypographyResolver<'_, '_> {
         if ch == '\t' {
             return 4.0 * self.resolve_whitespace_advance_em(' ', weight, slope, family);
         }
-        if self.typography.has_primary_face() {
-            if let Some((_, adv)) = self.typography.lookup_primary_char(weight, slope, ch) {
-                return adv;
-            }
-            if let Some((adv, _)) = self.typography.runtime_dir_fonts().advance_em_with_face_name(family, weight, slope, ch) {
-                return adv;
-            }
-            if let Some((adv, _)) = self.typography.host_fonts().advance_em_with_face_name(family, weight, slope, ch) {
-                return adv;
-            }
-        }
-        core14_advance_em(ch, weight, slope)
+        self.typography.resolve_advance_em(family, weight, slope, ch).0
     }
 
     fn build_glyph_commands(&mut self, ch: char, placement: GlyphPlacement, weight: SpanWeight, slope: SpanSlope) -> (Vec<GlyphOutlineCmd>, f64) {

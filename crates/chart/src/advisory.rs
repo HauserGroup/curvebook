@@ -284,7 +284,7 @@ fn check_overplotting(spec: &GraphSpec, scene: &ChartScene) -> Option<ChartWarni
     let mut sampled: Vec<(f64, f64, f64)> = Vec::with_capacity(pts.len().min(2_000));
     let mut total_marker_area = 0.0_f64;
     let mut sum_r = 0.0_f64;
-    for (idx, p) in pts.iter().enumerate() {
+    for (idx, p) in pts.iter().filter(|p| p.center_pt.x.is_finite() && p.center_pt.y.is_finite()).enumerate() {
         let r = if p.radius_pt.is_finite() && p.radius_pt > 0.0 { p.radius_pt } else { 2.5 };
         total_marker_area += std::f64::consts::PI * r * r;
         if idx % stride == 0 {
@@ -312,7 +312,10 @@ fn check_overplotting(spec: &GraphSpec, scene: &ChartScene) -> Option<ChartWarni
         let mut hit = false;
         'cell_scan: for dx in -1..=1 {
             for dy in -1..=1 {
-                let Some(bucket) = grid.get(&(cx + dx, cy + dy)) else {
+                let (Some(nx), Some(ny)) = (cx.checked_add(dx), cy.checked_add(dy)) else {
+                    continue;
+                };
+                let Some(bucket) = grid.get(&(nx, ny)) else {
                     continue;
                 };
                 for &j in bucket {
@@ -686,4 +689,35 @@ fn check_bar_nonlinear_or_broken_axis(spec: &GraphSpec) -> Option<ChartWarning> 
         format!("Bar chart uses a {detail} value axis, distorting visual bar-length ratios"),
         "Use a linear, unbroken value axis for bars or switch to markers/dot plots.",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{Cell, DataSheet, GraphSheet, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, XyTable};
+
+    use super::check_overplotting;
+    use crate::compile_graph;
+
+    #[test]
+    fn issue_cb783_overplotting_ignores_non_finite_and_huge_coordinates() {
+        let mut doc = ProjectDocument::default();
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 40).expect("xy");
+        for r in 0..40 {
+            xy.x_cells[r][0] = Cell::number(5.0 + (r as f64) * 0.001);
+            xy.data_sets[0].cells[r][0] = Cell::number(10.0 + (r as f64) * 0.001);
+        }
+        let ds = DataSheet::new(SheetId::new("d"), "D", TableArchetype::Xy(xy)).expect("ds");
+        let graph = GraphSheet::new_uninitialized_for_data(SheetId::new("g"), &ds).expect("graph");
+        doc.add_data_sheet(ds).expect("add");
+        doc.add_graph_sheet(graph.clone()).expect("add");
+        let mut scene = compile_graph(&graph, &doc).expect("compile");
+        assert!(scene.plotted_points.len() >= 30);
+        for (i, v) in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 1e300, -1e300].into_iter().enumerate() {
+            if let Some(p) = scene.plotted_points.get_mut(i) {
+                p.center_pt.x = v;
+            }
+        }
+        // Must not panic (i32 overflow in neighbour-cell lookup) on non-finite or saturating coordinates.
+        let _ = check_overplotting(&graph.spec, &scene);
+    }
 }

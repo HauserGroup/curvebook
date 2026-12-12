@@ -377,15 +377,22 @@ pub(crate) fn tick_span_offsets(dir: TickDirection, len: f64, outward_sign: f64)
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AdditionalXTickLayout {
+    pub spine_y: f64,
+    pub tick_angle_deg: f64,
+    pub tick_direction: TickDirection,
+    pub show_labels: bool,
+}
+
 pub(crate) fn emit_additional_x_tick_primitives(
     ticks: &[ResolvedAdditionalTick],
-    spine_y: f64,
-    tick_angle_deg: f64,
-    tick_direction: TickDirection,
+    layout: AdditionalXTickLayout,
     tick_stroke: StrokePaint,
     style: &crate::ResolvedFigureStyle,
     primitives: &mut Vec<ScenePrimitive>,
 ) {
+    let AdditionalXTickLayout { spine_y, tick_angle_deg, tick_direction, show_labels } = layout;
     let rot = if tick_angle_deg.is_finite() { tick_angle_deg } else { 0.0 };
     let anchor = if rot.abs() > 10.0 { TextAnchor::End } else { TextAnchor::Middle };
     let span = tick_span_offsets(tick_direction, style.tick_length_pt, 1.0);
@@ -398,7 +405,7 @@ pub(crate) fn emit_additional_x_tick_primitives(
                 clip: None,
             });
         }
-        if let Some(rich) = &tick.label {
+        if show_labels && let Some(rich) = &tick.label {
             primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: rich.clone(),
                 anchor_pt: PointPt::new(tick.coord_pt, spine_y + 13.0),
@@ -420,6 +427,7 @@ pub(crate) struct AdditionalYTickLayout {
     pub tick_direction: TickDirection,
     pub tick_length_pt: f64,
     pub tick_font_pt: f64,
+    pub show_labels: bool,
 }
 
 pub(crate) fn emit_additional_y_tick_primitives(
@@ -441,7 +449,9 @@ pub(crate) fn emit_additional_y_tick_primitives(
                 clip: None,
             });
         }
-        if let Some(rich) = &tick.label {
+        if layout.show_labels
+            && let Some(rich) = &tick.label
+        {
             primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: rich.clone(),
                 anchor_pt: PointPt::new(layout.spine_x + dir * layout.label_offset_pt, tick.coord_pt + 3.0),

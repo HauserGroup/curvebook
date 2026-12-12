@@ -265,3 +265,44 @@ fn helvetica_range_widths_match_core14_when_liberation_sans_or_export_fonts_pres
         }
     }
 }
+
+/// Wrap a single-face SFNT into a one-face TrueType Collection (`ttcf`), rebasing table offsets.
+fn wrap_sfnt_in_ttc(sfnt: &[u8]) -> Vec<u8> {
+    const HEADER: usize = 16;
+    let mut out = Vec::new();
+    out.extend_from_slice(b"ttcf");
+    out.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, HEADER as u8]);
+    let mut body = sfnt.to_vec();
+    let num_tables = usize::from(u16::from_be_bytes([body[4], body[5]]));
+    for i in 0..num_tables {
+        let at = 12 + 16 * i + 8;
+        let off = u32::from_be_bytes([body[at], body[at + 1], body[at + 2], body[at + 3]]) + HEADER as u32;
+        body[at..at + 4].copy_from_slice(&off.to_be_bytes());
+    }
+    out.extend_from_slice(&body);
+    out
+}
+
+#[test]
+fn issue_cb774_with_custom_ttf_accepts_ttc_collection() {
+    let sfnt = build_custom_width_glyf_font("TtcFace", "TtcFace-Regular", &[(0x0041, 640)]);
+    let ttc = wrap_sfnt_in_ttc(&sfnt);
+    let typo = ExportTypography::with_custom_ttf(&ttc).expect("valid .ttc must load").without_fallbacks();
+    assert!(typo.has_primary_face());
+    let w = measure_text_pt_with_typography(&RichText::plain("A"), 10.0, &typo, None).width_pt;
+    assert!((w - 6.4).abs() < 1e-9, "got {w}");
+}
+
+#[test]
+fn issue_cb773_measure_and_outline_share_fallback_without_primary_face() {
+    let host_bytes = build_custom_width_glyf_font("HostFallback", "HostFallback-Regular", &[(0x0020, 300), (0x0041, 800)]);
+    let host_set = SystemFontSet::from_host_sfnt_bytes(&[("HostFallback-Regular.ttf", &host_bytes)]);
+    let typo = ExportTypography::from_export_faces(&[]).with_fallbacks(SystemFontSet::from_sfnt_bytes(&[]), host_set);
+    assert!(!typo.has_primary_face());
+    let rich = RichText::plain("A A");
+    let measured = measure_text_pt_with_typography(&rich, 10.0, &typo, None).width_pt;
+    assert!((measured - (8.0 + 3.0 + 8.0)).abs() < 1e-9, "measured {measured}");
+    let outlines = outline_rich_text_with_typography(&rich, 0.0, 10.0, 10.0, &typo, None);
+    let last = outlines.last().expect("glyphs");
+    assert!((last.origin_x_pt - 11.0).abs() < 1e-9, "outline pen of 2nd A must follow host advances, got {}", last.origin_x_pt);
+}

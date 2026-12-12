@@ -52,6 +52,10 @@ pub const DEFAULT_CAPPED_RASTER_HEIGHT_PX: u32 = 640;
 pub type RgbaPixmap = RasterImage;
 
 const BEZIER_FLATNESS_TOL_PX: f64 = 0.15;
+/// Maximum number of scene primitives [`render_scene_with_options_and_typography`] will rasterize.
+pub const MAX_RASTER_PRIMITIVES: usize = 500_000;
+/// Maximum nested `PushClip` depth accepted by the rasterizer.
+pub const MAX_RASTER_CLIP_DEPTH: usize = 256;
 const MAX_BEZIER_DEPTH: u8 = 12;
 const MAX_FLATTENED_PATH_POINTS: usize = 524_288;
 const MITER_LIMIT: f64 = 4.0;
@@ -476,6 +480,11 @@ pub fn render_scene_with_options_and_typography(
         return Err(RenderError::InvalidTarget { message: String::from("scene scale factors must be finite and positive") });
     }
     let stroke_scale = (sx * sy).sqrt();
+    if scene.primitives.len() > MAX_RASTER_PRIMITIVES {
+        return Err(RenderError::InvalidTarget {
+            message: format!("scene primitive count {} exceeds maximum {MAX_RASTER_PRIMITIVES}", scene.primitives.len()),
+        });
+    }
 
     let (initial_bg, skip_first_bg) = if options.transparent_bg {
         let skip = scene.background.is_some_and(|bg| scene.has_matching_full_bg_rect(bg));
@@ -526,6 +535,9 @@ pub fn render_scene_with_options_and_typography(
                     Some(local) => active_clip.intersect(local),
                     None => ClipRectPx::empty(),
                 };
+                if clip_stack.len() > MAX_RASTER_CLIP_DEPTH {
+                    return Err(RenderError::InvalidTarget { message: format!("clip stack depth exceeds maximum {MAX_RASTER_CLIP_DEPTH}") });
+                }
                 clip_stack.push(next);
             }
             ScenePrimitive::PopClip => {

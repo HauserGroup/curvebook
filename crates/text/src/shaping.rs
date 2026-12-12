@@ -1698,18 +1698,23 @@ impl ExportTypography {
     /// # Errors
     /// Returns [`crate::TextError`] if `bytes` is not a valid SFNT/TrueType font.
     pub fn with_custom_ttf(bytes: &[u8]) -> Result<Self, crate::TextError> {
-        let _validated = TrueTypeFont::parse_checked(bytes)?;
-        let (face_index, font_ref) = if let Ok(collection) = CollectionRef::new(bytes) {
+        let (sfnt_offset, face_index, font_ref) = if let Ok(collection) = CollectionRef::new(bytes) {
+            let ttc = TTCHeader::read(FontData::new(bytes)).map_err(|e| crate::TextError::InvalidSfnt { message: e.to_string() })?;
+            let offset = ttc
+                .table_directory_offsets()
+                .first()
+                .and_then(|off| usize::try_from(off.get()).ok())
+                .ok_or_else(|| crate::TextError::InvalidSfnt { message: String::from("empty TTC header") })?;
             let fr = collection.get(0).map_err(|e| crate::TextError::InvalidSfnt { message: e.to_string() })?;
-            (Some(0u32), fr)
+            (offset, Some(0u32), fr)
         } else {
             let fr = FontRef::new(bytes).map_err(|e| crate::TextError::InvalidSfnt { message: e.to_string() })?;
-            (None, fr)
+            (0, None, fr)
         };
         let meta = inspect_sfnt_face_meta(&font_ref, "custom.ttf");
         let face_name = if meta.family_name.is_empty() { String::from("custom.ttf") } else { meta.family_name };
         let shared = FontBytes::Shared(Arc::new(bytes.to_vec()));
-        let Some(face) = build_loaded_face(&face_name, &shared, 0, face_index, font_ref, FontSourceTier::EnvOverride, false) else {
+        let Some(face) = build_loaded_face(&face_name, &shared, sfnt_offset, face_index, font_ref, FontSourceTier::EnvOverride, false) else {
             return Err(crate::TextError::InvalidSfnt { message: String::from("failed to build export face from custom TTF") });
         };
         Ok(Self {
@@ -1818,6 +1823,28 @@ impl ExportTypography {
             return (face.ascent_em.clamp_or_lo(0.5, 1.2), face.descent_em.clamp_or_lo(0.1, 0.6));
         }
         (0.80, 0.20)
+    }
+
+    /// Single fallback chain for horizontal advances: `primary` -> `runtime_dir_fonts` ->
+    /// `host_fonts` -> core14. Returns the advance (em) and the fallback source that supplied it
+    /// (`None` when the primary face covered `ch`; `Some(CleanroomStrokeOutline)` for core14).
+    pub(crate) fn resolve_advance_em(
+        &self,
+        family: FontFamilyKind,
+        weight: SpanWeight,
+        slope: SpanSlope,
+        ch: char,
+    ) -> (f64, Option<FontFallbackSource>) {
+        if let Some((_, adv)) = self.lookup_primary_char(weight, slope, ch) {
+            return (adv, None);
+        }
+        if let Some((adv, face_name)) = self.runtime_dir_fonts.advance_em_with_face_name(family, weight, slope, ch) {
+            return (adv, Some(FontFallbackSource::RuntimeFontsDir { face_name }));
+        }
+        if let Some((adv, face_name)) = self.host_fonts.advance_em_with_face_name(family, weight, slope, ch) {
+            return (adv, Some(FontFallbackSource::HostSystemFont { face_name }));
+        }
+        (core14_advance_em(ch, weight, slope), Some(FontFallbackSource::CleanroomStrokeOutline))
     }
 
     pub(crate) fn lookup_primary_char(&self, weight: SpanWeight, slope: SpanSlope, ch: char) -> Option<(u16, f64)> {

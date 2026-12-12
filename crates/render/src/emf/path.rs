@@ -27,9 +27,11 @@ impl EmfWriter {
         }
 
         let mut pushed_local_clip = false;
-        if let Some(clip_rect) = clip
-            && rect_is_finite(clip_rect)
-        {
+        if let Some(clip_rect) = clip {
+            if !rect_is_finite(clip_rect) {
+                // A non-finite local clip clips everything away; never fall back to drawing unclipped.
+                return Ok(());
+            }
             self.push_clip(clip_rect)?;
             pushed_local_clip = true;
         }

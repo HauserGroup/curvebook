@@ -20,8 +20,11 @@ use curvebook_text::{ExportTypography, LocaleNumberPolicy, RichText, SpanWeight,
 pub(crate) use series::compile_xy_graph_with_options_and_typography;
 pub use series::{compile_xy_graph, compile_xy_graph_with_options};
 
+/// Horizontal offset of the rotated Y2 axis title from the plot's right edge; stays inside the 48 pt Y2 gutter so it never reaches an outside-right legend.
+const Y2_TITLE_OFFSET_PT: f64 = 34.0;
+
 use crate::scales::{
-    AdditionalYTickLayout, AxisOrientation, DEFAULT_GRID_COLOR, ResolvedAdditionalTick, ResolvedAxis, ResolvedSegment,
+    AdditionalXTickLayout, AdditionalYTickLayout, AxisOrientation, DEFAULT_GRID_COLOR, ResolvedAdditionalTick, ResolvedAxis, ResolvedSegment,
     compute_additional_ticks_for_segments, compute_segment_major_ticks_with_labels, emit_additional_tick_gridline_segments,
     emit_additional_x_tick_primitives, emit_additional_y_tick_primitives, resolve_exact_domain_with_warnings, tick_span_offsets,
 };
@@ -151,6 +154,26 @@ impl SegmentedAxis {
     pub(crate) fn map_clamped_to_nearest(&self, value: f64) -> (usize, f64, bool) {
         if let Some((idx, pt)) = self.map_value(value) {
             return (idx, pt, false);
+        }
+        if value.is_nan() {
+            let first = self.segments.first();
+            return (first.map_or(0, |s| s.segment_index), first.map_or(0.0, |s| s.span_start_pt), true);
+        }
+        if value.is_infinite() {
+            // ±Inf clamps to the outermost segment end on that side.
+            let want_high = value > 0.0;
+            let pick = self.segments.iter().max_by(|a, b| {
+                let key = |s: &ResolvedSegment| if want_high { s.domain_min.max(s.domain_max) } else { -s.domain_min.min(s.domain_max) };
+                key(a).total_cmp(&key(b))
+            });
+            return match pick {
+                Some(seg) => {
+                    let bound = if want_high { seg.domain_min.max(seg.domain_max) } else { seg.domain_min.min(seg.domain_max) };
+                    let (pt, _) = seg.map_clamped(bound);
+                    (seg.segment_index, pt, true)
+                }
+                None => (0, 0.0, true),
+            };
         }
         let mut best_idx = 0;
         let mut best_dist = f64::INFINITY;
@@ -914,9 +937,12 @@ pub(crate) fn render_cartesian_chrome_full(
         let tick_stroke = StrokePaint::solid(Rgba8::BLACK, x_axis.stroke_width_pt.max(0.75));
         emit_additional_x_tick_primitives(
             &x_add,
-            x_spine_y,
-            x_axis.tick_angle_deg,
-            x_axis.tick_direction,
+            AdditionalXTickLayout {
+                spine_y: x_spine_y,
+                tick_angle_deg: x_axis.tick_angle_deg,
+                tick_direction: x_axis.tick_direction,
+                show_labels: !suppression.suppress_x_tick_labels,
+            },
             tick_stroke,
             &style,
             &mut scene.primitives,
@@ -944,6 +970,7 @@ pub(crate) fn render_cartesian_chrome_full(
                 tick_direction: y_axis.tick_direction,
                 tick_length_pt: style.tick_length_pt,
                 tick_font_pt: style.tick_pt,
+                show_labels: !suppression.suppress_y_tick_labels,
             },
             tick_stroke,
             &mut scene.primitives,
@@ -965,6 +992,7 @@ pub(crate) fn render_cartesian_chrome_full(
                     tick_direction: y2.tick_direction,
                     tick_length_pt: style.tick_length_pt,
                     tick_font_pt: style.tick_pt,
+                    show_labels: true,
                 },
                 tick_stroke,
                 &mut scene.primitives,
@@ -1024,7 +1052,7 @@ pub(crate) fn render_cartesian_chrome_full(
         let rich = expand_doc_text(&y2_spec.title, doc, info_id);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich,
-            anchor_pt: PointPt::new((scene.width_pt - 14.0).max(r.right() + 26.0), r.y + 0.5 * r.height),
+            anchor_pt: PointPt::new(r.right() + Y2_TITLE_OFFSET_PT, r.y + 0.5 * r.height),
             anchor: TextAnchor::Middle,
             font_size_pt: style.axis_title_pt,
             rotation_deg: 90.0,
@@ -1860,6 +1888,60 @@ mod tests {
     use curvebook_palette::{MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
 
     use crate::{ScenePrimitive, compile_graph};
+
+    #[test]
+    fn issue_cb790_additional_tick_labels_respect_axis_label_suppression() {
+        use crate::scene::AxisLabelSuppression;
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3).expect("xy");
+        for r in 0..3 {
+            xy.x_cells[r] = vec![Cell::number(r as f64)];
+            xy.data_sets[0].cells[r] = vec![Cell::number(r as f64)];
+        }
+        let ds = DataSheet::new(SheetId::new("d"), "D", TableArchetype::Xy(xy)).expect("sheet");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g"), &ds).expect("graph");
+        gs.spec.x_axis.additional_ticks.push(curvebook_doc::AdditionalTick {
+            value: 0.5,
+            label: Some(String::from("XTHRESH")),
+            draw_gridline: false,
+        });
+        gs.spec.y_axis.additional_ticks.push(curvebook_doc::AdditionalTick {
+            value: 0.5,
+            label: Some(String::from("YTHRESH")),
+            draw_gridline: false,
+        });
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds).expect("add");
+        doc.add_graph_sheet(gs.clone()).expect("add");
+        let texts = |scene: &crate::ChartScene| {
+            scene.primitives.iter().filter_map(|p| if let ScenePrimitive::Text(t) = p { Some(t.rich.plain_text()) } else { None }).collect::<Vec<_>>()
+        };
+        let shown = texts(&compile_graph(&gs, &doc).expect("compile"));
+        assert!(shown.iter().any(|t| t == "XTHRESH") && shown.iter().any(|t| t == "YTHRESH"));
+        let sup = AxisLabelSuppression { suppress_x_tick_labels: true, suppress_y_tick_labels: true, ..AxisLabelSuppression::default() };
+        let hidden = texts(
+            &crate::compile_graph_internal(
+                &gs,
+                &doc,
+                &crate::CompileOptions::default(),
+                curvebook_text::ExportTypography::global_default(),
+                sup,
+                false,
+            )
+            .expect("compile"),
+        );
+        assert!(!hidden.iter().any(|t| t == "XTHRESH" || t == "YTHRESH"), "suppressed additional tick labels leaked: {hidden:?}");
+    }
+
+    #[test]
+    fn issue_cb786_map_clamped_to_nearest_handles_non_finite() {
+        let axis = super::SegmentedAxis::build_exact(&curvebook_doc::AxisSpec::linear("X"), 0.0, 100.0, (0.0, 10.0));
+        let (_, lo_pt, lo_clip) = axis.map_clamped_to_nearest(f64::NEG_INFINITY);
+        let (_, hi_pt, hi_clip) = axis.map_clamped_to_nearest(f64::INFINITY);
+        assert!(lo_clip && hi_clip);
+        assert!(lo_pt.abs() < 1e-9 && (hi_pt - 100.0).abs() < 1e-9, "lo {lo_pt} hi {hi_pt}");
+        let (_, nan_pt, nan_clip) = axis.map_clamped_to_nearest(f64::NAN);
+        assert!(nan_clip && nan_pt.is_finite());
+    }
 
     #[test]
     fn xy_point_overrides_and_superimposed_z_order() {

@@ -3602,3 +3602,33 @@ fn nested_box_and_violin_keep_unit_level_without_mixing_technical_replicates() -
     }
     Ok(())
 }
+
+#[test]
+fn issue_cb785_y2_title_stays_left_of_outside_right_legend() {
+    let mut doc = ProjectDocument::default();
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3).unwrap();
+    xy.data_sets[0].title = String::from("Signal A");
+    xy.data_sets[1].title = String::from("Signal B");
+    for r in 0..3 {
+        xy.x_cells[r] = vec![Cell::number((r + 1) as f64)];
+        xy.data_sets[0].cells[r] = vec![Cell::number((r + 1) as f64 * 10.0)];
+        xy.data_sets[1].cells[r] = vec![Cell::number((r + 1) as f64 * 2.0)];
+    }
+    let ds = DataSheet::new("ds-y2-title", "Dual Y2", TableArchetype::Xy(xy)).unwrap();
+    doc.add_data_sheet(ds.clone()).unwrap();
+    let mut g = GraphSheet::new_uninitialized_for_data("g-y2-title", &ds).unwrap();
+    g.spec.y2_axis = Some(curvebook_doc::AxisSpec::linear("Y2 unit"));
+    g.spec.series[1].bind_to_right_y2 = true;
+    g.spec.legend.visible = true;
+    let scene = compile_graph(&g, &doc).unwrap();
+    let anchor_x = |needle: &str| {
+        scene.primitives.iter().find_map(|p| match p {
+            ScenePrimitive::Text(t) if t.rich.plain_text() == needle => Some(t.anchor_pt.x),
+            _ => None,
+        })
+    };
+    let title_x = anchor_x("Y2 unit").expect("Y2 title");
+    let legend_x = anchor_x("Signal A").expect("legend entry");
+    assert!((title_x - (scene.plot_rect_pt.right() + 34.0)).abs() < 1e-9, "Y2 title must be anchored to plot right edge, got {title_x}");
+    assert!(title_x < legend_x, "Y2 title x {title_x} must stay left of legend text x {legend_x}");
+}

@@ -220,36 +220,17 @@ fn char_advance_em_with_typography(
     if let Some(sym_adv) = symbol_override_advance_em(ch) {
         return sym_adv;
     }
-    if typography.has_primary_face() {
-        if let Some((_, adv)) = typography.lookup_primary_char(weight, slope, ch) {
-            return adv;
-        }
-        if ch.is_whitespace() {
-            return core14_advance_em(ch, weight, slope);
-        }
-        if let Some((adv, face_name)) = typography.runtime_dir_fonts().advance_em_with_face_name(family, weight, slope, ch) {
-            if let Some(events) = fallbacks.as_deref_mut() {
-                record_fallback_event(events, FontFallbackSource::RuntimeFontsDir { face_name }, ch);
-            }
-            return adv;
-        }
-        if let Some((adv, face_name)) = typography.host_fonts().advance_em_with_face_name(family, weight, slope, ch) {
-            if let Some(events) = fallbacks.as_deref_mut() {
-                record_fallback_event(events, FontFallbackSource::HostSystemFont { face_name }, ch);
-            }
-            return adv;
-        }
-        if let Some(events) = fallbacks.as_deref_mut() {
-            record_fallback_event(events, FontFallbackSource::CleanroomStrokeOutline, ch);
-        }
-        return core14_advance_em(ch, weight, slope);
-    }
-    if !ch.is_whitespace()
+    let (adv, source) = typography.resolve_advance_em(family, weight, slope, ch);
+    if let Some(mut source) = source
+        && !ch.is_whitespace()
         && let Some(events) = fallbacks.as_deref_mut()
     {
-        record_fallback_event(events, FontFallbackSource::MissingExportFont, ch);
+        if matches!(source, FontFallbackSource::CleanroomStrokeOutline) && !typography.has_primary_face() {
+            source = FontFallbackSource::MissingExportFont;
+        }
+        record_fallback_event(events, source, ch);
     }
-    core14_advance_em(ch, weight, slope)
+    adv
 }
 
 /// Returns `true` if `ch` is a Unicode non-spacing combining mark (`BidiClass::NSM`) with zero
