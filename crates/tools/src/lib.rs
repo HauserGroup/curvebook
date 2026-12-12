@@ -7,16 +7,25 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::indexing_slicing)]
 
+pub mod bbox;
 pub mod canvas;
 pub mod grid;
+pub mod guides;
+pub mod readout;
 
 use serde::{Deserialize, Serialize};
 
+pub use bbox::{
+    BboxCursor, BboxHandle, DEFAULT_MIN_SPAN_PT, DEFAULT_ROTATION_HANDLE_OFFSET_PT, MIN_EDGE_HANDLE_SPAN_PT, ResizeOptions, hit_handle,
+    in_rotate_zone, normalize_deg_180, resize_rect_for_drag, rotate_deg_for_drag, rotation_handle_pos,
+};
 pub use canvas::{
     CanvasToolMode, CanvasToolState, JournalWidthPreset, MAX_ZOOM, MIN_ZOOM, NavigatorDragState, PanZoomInertiaState, PhysicalUnit, RulerTick,
     ToolCommandIntent, build_ruler_ticks,
 };
 pub use grid::{GridCellCoord, GridToolState, GridViewportSpec, GridVisibleWindow, SelectionQuickStats};
+pub use guides::{SnapGuide, SnapOrientation, SnapSolveInput, SnapSolveOutput, SnapSource, solve_snap_guides};
+pub use readout::GestureReadout;
 
 /// Logical cursor shapes requested by interactive tools. Every variant is documented in
 /// `crates/tools/src/cursors.toml` (checked by `cursor_enum_matches_cursors_toml` test).

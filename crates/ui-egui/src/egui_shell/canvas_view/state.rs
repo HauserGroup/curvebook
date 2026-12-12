@@ -3,6 +3,7 @@
 use curvebook_chart::PointPt;
 use curvebook_doc::{RectPt as DocRectPt, SheetId};
 use curvebook_math::SafeClamp;
+use curvebook_tools::bbox::{BboxCursor, BboxHandle};
 use egui::{Pos2, Rect, Stroke, pos2, vec2};
 use serde_json::json;
 
@@ -15,7 +16,7 @@ use super::CanvasViewEguiState;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageGestureKind {
     Move,
-    ResizeCorner { left: bool, top: bool },
+    ResizeHandle(BboxHandle),
     Rotate,
     MoveLineEndpoint { is_end: bool },
 }
@@ -68,7 +69,7 @@ pub struct LayoutPanelDragState {
     pub start_scene_pt: [f64; 2],
     pub initial_bounds_pt: DocRectPt,
     pub current_bounds_pt: DocRectPt,
-    pub resizing_corner: bool,
+    pub resize_handle: Option<BboxHandle>,
 }
 
 /// Cached scene raster/async status slot inside [`CanvasViewEguiState`].
@@ -281,12 +282,39 @@ pub(super) fn active_gesture_bounds(
         && g.is_layout == is_layout
         && &g.sheet_id == sheet_id
         && g.target_index == target_idx
-        && matches!(g.kind, ImageGestureKind::Move | ImageGestureKind::ResizeCorner { .. })
+        && matches!(g.kind, ImageGestureKind::Move | ImageGestureKind::ResizeHandle(_))
     {
         g.current_bounds_pt
     } else {
         fallback
     }
+}
+
+pub(super) const fn bbox_cursor_to_egui(cursor: BboxCursor) -> egui::CursorIcon {
+    match cursor {
+        BboxCursor::ResizeNwSe => egui::CursorIcon::ResizeNwSe,
+        BboxCursor::ResizeNeSw => egui::CursorIcon::ResizeNeSw,
+        BboxCursor::ResizeHorizontal => egui::CursorIcon::ResizeHorizontal,
+        BboxCursor::ResizeVertical => egui::CursorIcon::ResizeVertical,
+        BboxCursor::Rotate => egui::CursorIcon::Grab,
+    }
+}
+
+pub(super) fn bbox_handle_screen_pos(r: Rect, handle: BboxHandle) -> Pos2 {
+    match handle {
+        BboxHandle::TopLeft => r.left_top(),
+        BboxHandle::Top => pos2(r.center().x, r.top()),
+        BboxHandle::TopRight => r.right_top(),
+        BboxHandle::Right => pos2(r.right(), r.center().y),
+        BboxHandle::BottomRight => r.right_bottom(),
+        BboxHandle::Bottom => pos2(r.center().x, r.bottom()),
+        BboxHandle::BottomLeft => r.left_bottom(),
+        BboxHandle::Left => pos2(r.left(), r.center().y),
+    }
+}
+
+pub(super) fn bbox_handles_for_screen_rect(r: Rect) -> &'static [BboxHandle] {
+    if r.width() >= 24.0 && r.height() >= 24.0 { &BboxHandle::ALL } else { &BboxHandle::CORNERS }
 }
 
 pub(super) fn line_bounds_doc(start_pt: (f64, f64), end_pt: (f64, f64)) -> DocRectPt {
