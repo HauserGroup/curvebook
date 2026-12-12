@@ -71,6 +71,16 @@ pub struct LayoutPanelDragState {
     pub resizing_corner: bool,
 }
 
+/// Active drag gesture for a placed direct line-end series label on `GraphSheet` (`F5.8`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DirectLabelDragState {
+    pub sheet_id: SheetId,
+    pub series_index: usize,
+    pub start_scene_pt: [f64; 2],
+    pub initial_offset_pt: [f64; 2],
+    pub current_offset_pt: [f64; 2],
+}
+
 /// Cached scene raster/async status slot inside [`CanvasViewEguiState`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CanvasSceneRenderSlot {

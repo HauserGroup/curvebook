@@ -1694,6 +1694,7 @@ fn fa_sec11_06_clone_downstream_graphs_covers_annotations_and_inline_hooks() {
             offset: Default::default(),
             bar_width_override_pt: None,
             show_raw_data: true,
+            direct_label_offset_pt: None,
         }];
     });
     add_g("g-unrelated", |g| g.spec.title = "Unrelated {{info:Alpha}}".into());
@@ -3027,4 +3028,52 @@ fn graph_apply_style_from_journal_replay_and_preserved_overrides() {
     );
     assert_eq!(ov_spec.series[0].bar_width_override_pt, Some(18.0));
     assert_eq!(ov_spec.point_overrides.len(), 1);
+}
+
+#[test]
+fn graph_dismiss_restore_advisories_and_direct_label_offset_are_undoable() {
+    let mut session = Session::new();
+    ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "d-xy", "title": "XY", "kind": "xy", "cols": 2, "rows": 4 }));
+    ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g-xy", "data_sheet_id": "d-xy", "title": "XY Graph" }));
+
+    // 1. Dismiss advisory (undoable + idempotent).
+    let d1 = ok_cmd(&mut session, "graph.dismissAdvisory", json!({ "sheet_id": "g-xy", "code": "advisory_angle_encoding" }));
+    assert!(d1.mutated);
+    assert_eq!(gs(&session, "g-xy").spec.dismissed_advisories, vec!["advisory_angle_encoding"]);
+
+    let d1_repeat = ok_cmd(&mut session, "graph.dismissAdvisory", json!({ "sheet_id": "g-xy", "code": "advisory_angle_encoding" }));
+    assert!(!d1_repeat.mutated);
+
+    ok_cmd(&mut session, "graph.dismissAdvisory", json!({ "sheet_id": "g-xy", "code": "advisory_overplotting" }));
+    assert_eq!(gs(&session, "g-xy").spec.dismissed_advisories.len(), 2);
+
+    // Restore single code, then restore all, then undo/redo.
+    let r1 = ok_cmd(&mut session, "graph.restoreAdvisories", json!({ "sheet_id": "g-xy", "code": "advisory_angle_encoding" }));
+    assert!(r1.mutated);
+    assert_eq!(gs(&session, "g-xy").spec.dismissed_advisories, vec!["advisory_overplotting"]);
+
+    let r_all = ok_cmd(&mut session, "graph.restoreAdvisories", json!({ "sheet_id": "g-xy" }));
+    assert!(r_all.mutated);
+    assert!(gs(&session, "g-xy").spec.dismissed_advisories.is_empty());
+
+    ok_cmd(&mut session, "edit.undo", json!({}));
+    assert_eq!(gs(&session, "g-xy").spec.dismissed_advisories, vec!["advisory_overplotting"]);
+
+    // 2. Direct label offset set + reset + undo/redo + validation.
+    let mv = ok_cmd(&mut session, "graph.setDirectLabelOffset", json!({ "sheet_id": "g-xy", "series_index": 0, "offset_pt": [12.5, -6.0] }));
+    assert!(mv.mutated);
+    assert_eq!(gs(&session, "g-xy").spec.series[0].direct_label_offset_pt, Some((12.5, -6.0)));
+
+    ok_cmd(&mut session, "edit.undo", json!({}));
+    assert_eq!(gs(&session, "g-xy").spec.series[0].direct_label_offset_pt, None);
+
+    ok_cmd(&mut session, "edit.redo", json!({}));
+    assert_eq!(gs(&session, "g-xy").spec.series[0].direct_label_offset_pt, Some((12.5, -6.0)));
+
+    let reset = ok_cmd(&mut session, "graph.setDirectLabelOffset", json!({ "sheet_id": "g-xy", "series_index": 0, "offset_pt": null }));
+    assert!(reset.mutated);
+    assert_eq!(gs(&session, "g-xy").spec.series[0].direct_label_offset_pt, None);
+
+    assert!(session.execute("graph.setDirectLabelOffset", json!({ "sheet_id": "g-xy", "series_index": 99, "offset_pt": [1.0, 2.0] })).is_err());
+    assert!(session.execute("graph.dismissAdvisory", json!({ "sheet_id": "g-xy", "code": "   " })).is_err());
 }

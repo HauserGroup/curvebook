@@ -329,18 +329,38 @@ pub enum ScenePrimitive {
     PopClip,
 }
 
+/// Severity tier of a [`ChartWarning`] (`F5.10`, `FD11`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ChartWarningSeverity {
+    /// Data loss, invalid axis bounds, failed/stale upstream result, or rendering error.
+    #[default]
+    Error,
+    /// Non-blocking figure-design suggestion that can be dismissed per graph (`F5.10`).
+    Advisory,
+}
+
 /// Non-fatal compilation warning emitted alongside a compiled scene.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChartWarning {
     pub code: String,
     pub message: String,
+    #[serde(default)]
+    pub severity: ChartWarningSeverity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
 }
 
 impl ChartWarning {
-    /// Construct a structured compiler warning.
+    /// Construct a structured compiler warning (default [`ChartWarningSeverity::Error`]).
     #[must_use]
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self { code: code.into(), message: message.into() }
+        Self { code: code.into(), message: message.into(), severity: ChartWarningSeverity::Error, suggestion: None }
+    }
+
+    /// Construct a dismissible figure-design advisory warning (`F5.10`).
+    #[must_use]
+    pub fn advisory(code: impl Into<String>, message: impl Into<String>, suggestion: impl Into<String>) -> Self {
+        Self { code: code.into(), message: message.into(), severity: ChartWarningSeverity::Advisory, suggestion: Some(suggestion.into()) }
     }
 }
 
@@ -378,6 +398,23 @@ pub struct PlottedPointMeta {
     pub value_summary: String,
 }
 
+/// Interactive metadata for a placed direct line-end series label inside [`ChartScene`] (`F5.8`, `FD7`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DirectLabelMeta {
+    /// Zero-based index into `GraphSpec::series`.
+    pub series_index: usize,
+    /// Rendered plain text label for accessibility and hover inspection.
+    pub label: String,
+    /// Automatic (nudged) text anchor in scene coordinates before any user drag offset.
+    pub default_anchor_pt: PointPt,
+    /// Final rendered text anchor in scene coordinates (including `SeriesSpec::direct_label_offset_pt`).
+    pub anchor_pt: PointPt,
+    /// Axis-aligned bounding box of the rendered direct label in scene coordinates.
+    pub bounds_pt: RectPt,
+    /// Rendered text ink colour (matching the series line/curve colour).
+    pub color: Rgba8,
+}
+
 /// Publication preflight diagnostic finding emitted by [`preflight_check_scene`] (`QOL-8`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreflightIssue {
@@ -399,6 +436,8 @@ pub struct ChartScene {
     pub warnings: Vec<ChartWarning>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plotted_points: Vec<PlottedPointMeta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub direct_labels: Vec<DirectLabelMeta>,
 }
 
 impl ChartScene {
@@ -427,6 +466,7 @@ impl ChartScene {
             primitives,
             warnings: Vec::new(),
             plotted_points: Vec::new(),
+            direct_labels: Vec::new(),
         }
     }
 
@@ -455,6 +495,15 @@ impl ChartScene {
             }
         }
         best.map(|(_, m)| m)
+    }
+
+    /// Hit-test placed direct line-end series labels in scene coordinates (`F5.8`).
+    #[must_use]
+    pub fn hit_test_direct_label(&self, pt: PointPt, padding_pt: f64) -> Option<&DirectLabelMeta> {
+        let pad = if padding_pt.is_finite() { padding_pt.max(0.0) } else { 0.0 };
+        self.direct_labels.iter().rev().find(|dl| {
+            pt.x >= dl.bounds_pt.x - pad && pt.x <= dl.bounds_pt.right() + pad && pt.y >= dl.bounds_pt.y - pad && pt.y <= dl.bounds_pt.bottom() + pad
+        })
     }
 }
 

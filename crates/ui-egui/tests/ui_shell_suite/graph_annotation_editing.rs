@@ -778,3 +778,98 @@ fn inspector_annotation_removal_reconciles_selection_editor_and_split_panes() ->
     ensure(cv.image_gesture.is_none(), "image_gesture must clear on match")?;
     Ok(())
 }
+
+#[test]
+fn advisory_banner_displays_distinct_from_errors_and_dismisses_persistently() -> TestRes {
+    let mut app = curvebook_ui_egui::UiApp::new();
+    exec(&mut app, "sheet.createData", json!({ "sheet_id": "ds-pow", "title": "Proportions", "kind": "parts_of_whole", "cols": 1, "rows": 3 }))?;
+    exec(
+        &mut app,
+        "table.setCells",
+        json!({ "sheet_id": "ds-pow", "edits": [
+            { "row": 0, "col": 0, "subcol": 0, "value": 40.0 },
+            { "row": 1, "col": 0, "subcol": 0, "value": 35.0 },
+            { "row": 2, "col": 0, "subcol": 0, "value": 25.0 }
+        ] }),
+    )?;
+    exec(&mut app, "graph.create", json!({ "sheet_id": "gs-pow", "data_sheet_id": "ds-pow", "title": "Donut" }))?;
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "gs-pow" }))?;
+
+    app.nav.welcome.open = false;
+    app.egui_views.launcher_open = false;
+    app.host_draws_menu_bar = false;
+    app.sync_views();
+    let mut driver = make_commit_driver(app);
+    driver.run_settled();
+
+    ensure(has_widget(&driver, "canvas.advisory_banner"), "expected advisory banner for PartsOfWhole donut graph")?;
+    ensure(!has_widget(&driver, "canvas.clipping_banner"), "advisory banner must render apart from clipping/error banner")?;
+
+    driver.click_widget_id("canvas.advisory_banner.dismiss")?;
+    ensure(driver.state().last_intent_error.is_none(), format!("advisory dismiss error: {:?}", driver.state().last_intent_error))?;
+    driver.run_settled();
+
+    let dismissed =
+        driver.state().app.document().graph_sheet(&SheetId::new("gs-pow")).map(|g| g.spec.dismissed_advisories.clone()).unwrap_or_default();
+    ensure(
+        dismissed.iter().any(|c| c == "advisory_angle_encoding"),
+        format!("expected advisory_angle_encoding in dismissed_advisories, got {dismissed:?}"),
+    )?;
+    ensure(!has_widget(&driver, "canvas.advisory_banner"), "advisory banner must hide after dismissal")?;
+
+    undo_and_settle(&mut driver)?;
+    ensure(has_widget(&driver, "canvas.advisory_banner"), "undo must restore dismissed advisory banner")?;
+    Ok(())
+}
+
+#[test]
+fn direct_series_label_canvas_drag_persists_offset_and_supports_undo() -> TestRes {
+    let mut app = curvebook_ui_egui::UiApp::new();
+    exec(&mut app, "sheet.createData", json!({ "sheet_id": "ds-xy", "title": "XY", "kind": "xy", "cols": 3, "rows": 4 }))?;
+    let mut x_edits = Vec::new();
+    let mut y_edits = Vec::new();
+    for r in 0..4 {
+        x_edits.push(json!({ "row": r, "value": (r as f64) * 2.0 }));
+        for c in 0..3 {
+            y_edits.push(json!({ "row": r, "col": c, "subcol": 0, "value": ((c + 1) * 10) as f64 + (r as f64) }));
+        }
+    }
+    exec(&mut app, "table.setXCells", json!({ "sheet_id": "ds-xy", "edits": x_edits }))?;
+    exec(&mut app, "table.setCells", json!({ "sheet_id": "ds-xy", "edits": y_edits }))?;
+    exec(&mut app, "graph.create", json!({ "sheet_id": "gs-xy", "data_sheet_id": "ds-xy", "title": "Direct Labels" }))?;
+    for idx in 0..3 {
+        exec(
+            &mut app,
+            "graph.setSeries",
+            json!({ "sheet_id": "gs-xy", "series_index": idx, "connecting_line": { "kind": "PointToPoint", "stroke_width_pt": 1.0 } }),
+        )?;
+    }
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "gs-xy" }))?;
+
+    app.nav.welcome.open = false;
+    app.egui_views.launcher_open = false;
+    app.host_draws_menu_bar = false;
+    app.sync_views();
+    let mut driver = make_commit_driver(app);
+    driver.run_settled();
+
+    ensure(has_widget(&driver, "canvas.direct_label.0"), "expected direct label handle for series 0")?;
+    ensure(has_widget(&driver, "canvas.direct_label.1"), "expected direct label handle for series 1")?;
+    ensure(has_widget(&driver, "canvas.direct_label.2"), "expected direct label handle for series 2")?;
+
+    let start = widget_center(&driver, "canvas.direct_label.0")?;
+    driver.drag(start, start + Vec2::new(18.0, -14.0))?;
+    ensure(driver.state().last_intent_error.is_none(), format!("direct label drag error: {:?}", driver.state().last_intent_error))?;
+
+    let gs_id = SheetId::new("gs-xy");
+    let offset = driver.state().app.document().graph_sheet(&gs_id).and_then(|g| g.spec.series.first()).and_then(|s| s.direct_label_offset_pt);
+    ensure(
+        offset.is_some_and(|(dx, dy)| dx > 1.0 && dy < -1.0),
+        format!("expected persisted non-zero direct_label_offset_pt after drag, got {offset:?}"),
+    )?;
+
+    undo_and_settle(&mut driver)?;
+    let undone_offset = driver.state().app.document().graph_sheet(&gs_id).and_then(|g| g.spec.series.first()).and_then(|s| s.direct_label_offset_pt);
+    ensure(undone_offset.is_none(), format!("expected undo to clear direct_label_offset_pt, got {undone_offset:?}"))?;
+    Ok(())
+}

@@ -545,6 +545,17 @@ fn map_scene_geometry(
         primitives,
         warnings: scene.warnings.clone(),
         plotted_points,
+        direct_labels: scene
+            .direct_labels
+            .iter()
+            .map(|dl| {
+                let mut next = dl.clone();
+                next.default_anchor_pt = map_pt(dl.default_anchor_pt);
+                next.anchor_pt = map_pt(dl.anchor_pt);
+                next.bounds_pt = map_rect(dl.bounds_pt);
+                next
+            })
+            .collect(),
     }
 }
 

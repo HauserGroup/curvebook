@@ -333,6 +333,7 @@ fn build_rebuilt_graph_spec(primary_ds: &DataSheet, bindings: &[(SheetId, usize)
             offset: SeriesOffsetSpec::default(),
             bar_width_override_pt: None,
             show_raw_data: true,
+            direct_label_offset_pt: None,
         });
     }
     spec.series = rebuilt_series;

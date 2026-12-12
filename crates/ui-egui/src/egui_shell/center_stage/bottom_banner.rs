@@ -13,9 +13,17 @@ pub(super) struct GraphBannerNotice {
 }
 
 #[derive(Debug, Clone)]
+pub(super) struct GraphAdvisoryNotice {
+    pub(super) code: String,
+    pub(super) message: String,
+    pub(super) suggestion: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 pub(super) enum BottomBannerKind {
     ResultDiagnostic { sheet_id: SheetId, banner: AssumptionDiagnosticBanner },
     GraphClipping { sheet_id: SheetId, count: usize, notices: Vec<GraphBannerNotice>, show_fit_range: bool },
+    GraphAdvisory { sheet_id: SheetId, advisories: Vec<GraphAdvisoryNotice> },
     DataLinkedRegion { sheet_id: SheetId, region_count: usize, upstream_id: Option<SheetId> },
 }
 
@@ -71,9 +79,12 @@ pub(super) fn detect_bottom_banner(
     }
 
     if let Some(gs) = doc.graph_sheet(sheet_id) {
-        let (count, notices, show_fit_range) = collect_graph_clipping_warnings(ctx, app, gs);
+        let (count, notices, advisories, show_fit_range) = collect_graph_clipping_warnings(ctx, app, gs);
         if count > 0 {
             return Some(BottomBannerKind::GraphClipping { sheet_id: sheet_id.clone(), count, notices, show_fit_range });
+        }
+        if !advisories.is_empty() {
+            return Some(BottomBannerKind::GraphAdvisory { sheet_id: sheet_id.clone(), advisories });
         }
     }
 
@@ -105,6 +116,7 @@ pub(super) fn detect_bottom_banner(
 struct CachedGraphClipWarnings {
     mutation_seq: u64,
     notices: Vec<GraphBannerNotice>,
+    advisories: Vec<GraphAdvisoryNotice>,
     show_fit_range: bool,
 }
 
@@ -156,19 +168,32 @@ fn push_unique_notice(notices: &mut Vec<GraphBannerNotice>, code: &str, raw_mess
     notices.push(GraphBannerNotice { code: code.to_owned(), message });
 }
 
-fn collect_graph_clipping_warnings(ctx: &egui::Context, app: &UiApp, gs: &GraphSheet) -> (usize, Vec<GraphBannerNotice>, bool) {
+fn collect_graph_clipping_warnings(
+    ctx: &egui::Context,
+    app: &UiApp,
+    gs: &GraphSheet,
+) -> (usize, Vec<GraphBannerNotice>, Vec<GraphAdvisoryNotice>, bool) {
     let seq = app.mutation_seq();
     let cache_id = egui::Id::unique(("egui_shell.graph_clip_warnings", gs.id.as_str()));
     if let Some(cached) = ctx.data(|d| d.get_temp::<CachedGraphClipWarnings>(cache_id))
         && cached.mutation_seq == seq
     {
-        return (cached.notices.len(), cached.notices, cached.show_fit_range);
+        return (cached.notices.len(), cached.notices, cached.advisories, cached.show_fit_range);
     }
 
     let mut notices = Vec::new();
+    let mut advisories = Vec::new();
     if let Some(scene) = crate::egui_shell::canvas_view::resolve_cached_scene(ctx, app, &gs.id, "canvas") {
         for w in &scene.warnings {
-            push_unique_notice(&mut notices, &w.code, &w.message);
+            match w.severity {
+                curvebook_chart::ChartWarningSeverity::Error => push_unique_notice(&mut notices, &w.code, &w.message),
+                curvebook_chart::ChartWarningSeverity::Advisory => {
+                    let message = humanize_graph_notice(&w.message);
+                    if !message.is_empty() && !advisories.iter().any(|a: &GraphAdvisoryNotice| a.code == w.code) {
+                        advisories.push(GraphAdvisoryNotice { code: w.code.clone(), message, suggestion: w.suggestion.clone() });
+                    }
+                }
+            }
         }
         for pf in preflight_check_scene(&scene) {
             if !pf.severity.eq_ignore_ascii_case("info") {
@@ -181,9 +206,12 @@ fn collect_graph_clipping_warnings(ctx: &egui::Context, app: &UiApp, gs: &GraphS
     }
     let show_fit_range = has_manual_axis_bounds(gs) || notices.iter().any(|n| is_axis_range_or_data_clipping_code(&n.code));
     ctx.data_mut(|d| {
-        d.insert_temp(cache_id, CachedGraphClipWarnings { mutation_seq: seq, notices: notices.clone(), show_fit_range });
+        d.insert_temp(
+            cache_id,
+            CachedGraphClipWarnings { mutation_seq: seq, notices: notices.clone(), advisories: advisories.clone(), show_fit_range },
+        );
     });
-    (notices.len(), notices, show_fit_range)
+    (notices.len(), notices, advisories, show_fit_range)
 }
 
 struct BannerBtnSpec<'a> {
@@ -254,6 +282,7 @@ pub(super) fn render_bottom_banner(
             if warn { (warn_bg, tokens.warning, tokens.text_primary, true) } else { (tokens.active_bg, tokens.accent, tokens.text_primary, false) }
         }
         BottomBannerKind::GraphClipping { .. } => (warn_bg, tokens.warning, tokens.text_primary, true),
+        BottomBannerKind::GraphAdvisory { .. } => (tokens.active_bg, tokens.accent, tokens.text_primary, false),
         BottomBannerKind::DataLinkedRegion { .. } => (tokens.active_bg, tokens.accent, tokens.text_primary, false),
     };
 
@@ -294,6 +323,22 @@ pub(super) fn render_bottom_banner(
                 many => Some(many.iter().map(|n| format!("• {}", n.message)).collect::<Vec<_>>().join("\n")),
             };
             (sheet_id, "canvas.clipping_banner", banner_summary, why)
+        }
+        BottomBannerKind::GraphAdvisory { sheet_id, advisories } => {
+            let banner_summary = match advisories.as_slice() {
+                [single] => format!("{}: {}", tr(locale, "banner.chart_advisory_one"), single.message),
+                many => format!("{} {}", many.len(), tr(locale, "banner.chart_advisory_notices")),
+            };
+            let format_adv = |a: &GraphAdvisoryNotice| match &a.suggestion {
+                Some(s) => format!("{}\n→ {s}", a.message),
+                None => a.message.clone(),
+            };
+            let why = match advisories.as_slice() {
+                [] => None,
+                [single] => Some(format_adv(single)),
+                many => Some(many.iter().map(|a| format!("• {}", format_adv(a))).collect::<Vec<_>>().join("\n")),
+            };
+            (sheet_id, "canvas.advisory_banner", banner_summary, why)
         }
         BottomBannerKind::DataLinkedRegion { sheet_id, region_count, .. } => (
             sheet_id,
@@ -358,10 +403,16 @@ pub(super) fn render_bottom_banner(
             if views.results_view.compare_horizontal_open_sheet.as_ref() == Some(sheet_id) {
                 views.results_view.compare_horizontal_open_sheet = None;
             }
-            if !views.center_stage.dismissed_banner_sheets.contains(sheet_id) {
-                views.center_stage.dismissed_banner_sheets.push(sheet_id.clone());
+            if let BottomBannerKind::GraphAdvisory { sheet_id: adv_sheet, advisories } = kind {
+                if let Some(first) = advisories.first() {
+                    intents.push_engine("graph.dismissAdvisory", json!({ "sheet_id": adv_sheet.as_str(), "code": first.code }));
+                }
+            } else {
+                if !views.center_stage.dismissed_banner_sheets.contains(sheet_id) {
+                    views.center_stage.dismissed_banner_sheets.push(sheet_id.clone());
+                }
+                intents.push(UiIntent::DismissDiagnosticBanner { sheet_id: sheet_id.clone() });
             }
-            intents.push(UiIntent::DismissDiagnosticBanner { sheet_id: sheet_id.clone() });
         }
 
         if why_text.is_some() && !has_interpret_entry {
@@ -473,6 +524,7 @@ pub(super) fn render_bottom_banner(
                     }
                 }
             }
+            BottomBannerKind::GraphAdvisory { .. } => {}
             BottomBannerKind::DataLinkedRegion { sheet_id, upstream_id, .. } => {
                 let unlink_lbl = tr(locale, "banner.unlink_to_edit");
                 if render_banner_action_btn(

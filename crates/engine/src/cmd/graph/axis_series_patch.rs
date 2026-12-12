@@ -580,6 +580,7 @@ pub(super) fn default_series_like(spec: &GraphSpec, data_set_index: usize) -> Se
         offset: curvebook_doc::SeriesOffsetSpec::default(),
         bar_width_override_pt: None,
         show_raw_data: true,
+        direct_label_offset_pt: None,
     }
 }
 

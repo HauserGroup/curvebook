@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 131
+Registered commands: 134
 
 ## Project & Files (`project`)
 
@@ -793,6 +793,14 @@ Registered commands: 131
 - **Beginner note:** Creates a new graph linked to one of your data tables.
 - **Parameters:** `data_sheet_id*` (string), `initialized` (boolean|null), `kind` (any), `one_per_data_set` (boolean|null), `option_id` (string|null), `sheet_id` (string|null), `title` (string|null), `y_axis_title` (string|null)
 
+### `graph.dismissAdvisory` — Dismiss Graph Advisory
+
+- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `Change/Dismiss Graph Advisory`
+- **Summary:** Dismiss a figure-design advisory warning code on a single graph sheet.
+- **Beginner note:** Hides a specific design suggestion on this graph without changing the graph itself.
+- **Parameters:** `code*` (string), `sheet_id*` (string)
+
 ### `graph.formatSelectedPoints` — Format Selected Points
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
@@ -825,6 +833,14 @@ Registered commands: 131
 - **Beginner note:** Audits a graph or layout for publication print issues like tiny fonts or clipped labels.
 - **Parameters:** `sheet_id*` (string)
 
+### `graph.restoreAdvisories` — Restore Graph Advisories
+
+- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `Change/Restore Graph Advisories`
+- **Summary:** Restore one or all previously dismissed figure-design advisory warnings on a graph sheet.
+- **Beginner note:** Brings back dismissed design suggestions for this graph.
+- **Parameters:** `code` (string|null), `sheet_id*` (string)
+
 ### `graph.setAdditionalTicks` — Set Additional Axis Ticks
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
@@ -848,6 +864,14 @@ Registered commands: 131
 - **Summary:** Configure or toggle Piepho (2004) compact letter display significance grouping letters and pairwise display mode on a graph.
 - **Beginner note:** Places shared grouping letters (a, b, ab) above graph groups to summarize all-pairwise statistical comparisons.
 - **Parameters:** `alpha_override` (number|null), `color` (any), `enabled` (boolean|null), `font_size_pt` (number|null), `offset_pt` (number|null), `ordering` (string|null), `pairwise_display_mode` (string|null), `result_sheet_id` (string|null), `sheet_id*` (string), `uppercase` (boolean|null)
+
+### `graph.setDirectLabelOffset` — Move Direct Series Label
+
+- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `Change/Move Direct Series Label`
+- **Summary:** Set or reset the manual canvas offset for a direct line-end series label.
+- **Beginner note:** Repositions a direct line-end series label on the figure canvas.
+- **Parameters:** `offset_pt` (array|null), `series_index*` (integer), `sheet_id*` (string)
 
 ### `graph.setKind` — Change Graph Type
 
