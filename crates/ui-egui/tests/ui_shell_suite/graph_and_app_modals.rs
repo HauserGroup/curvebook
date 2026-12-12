@@ -11,7 +11,7 @@ use crate::common::{
 };
 use crate::helpers::{
     add_init_graph, assert_widgets, build_mv_sheet, call_egui_control, click_all, dbl_click_widget, ensure_inspector_advanced, exec, gui, has_widget,
-    inspector_click, make_human_driver, make_result_tab, make_sync_driver, new_human_app, new_shell_app, open_bubble_plot, open_edit_params_driver,
+    inspector_click, make_result_tab, make_sync_driver, new_human_app, new_shell_app, open_bubble_plot, open_edit_params_driver,
     open_graph_inspector, open_graph_inspector_driver, open_menu_dialog, render_grid_overlay_shown, run_cmd, run_panel_driver, run_sheet_cmd,
     scroll_inspector_to, verify_r13_matrix_and_accesskit, widget_enabled, widget_label, widget_value,
 };
@@ -1400,7 +1400,7 @@ fn add_fit_result(doc: &mut ProjectDocument, id: &str, xy_id: SheetId, eq: &str)
 #[test]
 fn fa_sec18_05_preferences_cancel_and_escape_restore_all_5_categories() -> TestRes {
     let (doc, _, _, _, _, _) = build_rich_project_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     let orig_save = driver.state().app.shortcuts.active_combo("project.save").ok_or("missing project.save")?.to_owned();
 
     let _ = crate::common::push_and_commit_intent(&mut driver, UiIntent::OpenPreferences { category: Some(PreferencesCategory::General) });
@@ -1449,7 +1449,7 @@ fn fa_sec18_05_preferences_cancel_and_escape_restore_all_5_categories() -> TestR
 fn fa_sec18_06_save_as_default_applies_clears_and_diagnostics_note() -> TestRes {
     let (mut doc, col_id, xy_id, _, _, _) = build_rich_project_doc()?;
     let fit_id = add_fit_result(&mut doc, "res-fit-06", xy_id, "michaelis_menten")?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
 
     let mut anova = AnalysisSpec::new("ANOVA", col_id.clone(), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).map_err(|e| e.to_string())?;
     anova.id = SheetId::new("unsaved-anova-06");
@@ -1481,7 +1481,7 @@ fn fa_sec18_06_save_as_default_applies_clears_and_diagnostics_note() -> TestRes 
 fn fa_sec18_07_fit_modal_constant_dsl_r2_validation_and_untruncated_scroll() -> TestRes {
     let (mut doc, _, xy_id, _, _, _) = build_rich_project_doc()?;
     let fit_id = add_fit_result(&mut doc, "res-fit-07", xy_id, "michaelis_menten")?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     open_edit_params_driver(&mut driver, &fit_id)?;
 
     driver.click_widget_id("fit.tab.compare")?;
@@ -1537,7 +1537,7 @@ fn fa_sec18_07_fit_modal_constant_dsl_r2_validation_and_untruncated_scroll() -> 
 #[test]
 fn fa_sec18_08_manage_vars_ok_commits_unapplied_drafts_and_cancel_escape_revert() -> TestRes {
     let (doc, _, _, mv_id, _, _) = build_rich_project_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
 
     let _ = crate::common::push_and_commit_intent(&mut driver, UiIntent::OpenManageVariables { sheet_id: mv_id.clone(), column: Some(1) });
     set_textbox(&mut driver, "mv_formula.vars.title_input", "TreatmentArm")?;
@@ -1569,7 +1569,7 @@ fn fa_sec18_08_manage_vars_ok_commits_unapplied_drafts_and_cancel_escape_revert(
 #[test]
 fn fa_sec18_09_power_studio_stage2_pilot_modes_and_results_subtab_reset() -> TestRes {
     let (doc, _, _, _, _, _) = build_rich_project_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     driver.state_mut().app.canvas_dialogs.open_power_wizard();
     sync_app_to_driver(&mut driver);
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::PowerAndSampleSize);
@@ -1617,7 +1617,7 @@ fn fa_sec18_10_format_axes_minor_ticks_validation_and_per_axis_cache() -> TestRe
     use crate::helpers::{inspector_click, inspector_set_textbox, scroll_inspector_to};
 
     let (doc, _, _, _, g_xy, _) = build_rich_project_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     open_graph_inspector_driver(&mut driver, &g_xy, "axes")?;
     inspector_click(&mut driver, "inspector.graph.axes.target.X")?;
     inspector_click(&mut driver, "inspector.graph.axes.advanced_toggle")?;
@@ -1653,7 +1653,7 @@ fn fa_sec18_10_format_axes_minor_ticks_validation_and_per_axis_cache() -> TestRe
 #[test]
 fn fa_sec18_11_checkpoints_draft_reset_on_create_and_two_step_restore() -> TestRes {
     let (doc, col_id, _, _, _, _) = build_rich_project_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
 
     let _ = crate::common::push_and_commit_intent(&mut driver, UiIntent::OpenCheckpointsDialog);
     set_textbox(&mut driver, "checkpoints.name", "Before Mutation")?;
@@ -1688,7 +1688,7 @@ fn fa_sec18_11_checkpoints_draft_reset_on_create_and_two_step_restore() -> TestR
 #[test]
 fn fa_sec18_12_transform_modals_formula_validation_untruncated_and_hook_gate() -> TestRes {
     let (doc, _, _, mv_id, _, _) = build_rich_project_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
 
     let _ = crate::common::push_and_commit_intent(
         &mut driver,
@@ -1699,17 +1699,23 @@ fn fa_sec18_12_transform_modals_formula_validation_untruncated_and_hook_gate() -
     driver.click_widget_id("edit.transform.add_derived")?;
     assert!(driver.state().views.transform_modals.validation_error.is_some());
     assert_eq!(
-        (driver.state().views.transform_modals.derived_title_draft.as_str(), driver.state().views.transform_modals.formula_draft.as_str()),
+        (
+            driver.state().views.transform_modals.mv_filter.derived_title_draft.as_str(),
+            driver.state().views.transform_modals.mv_filter.formula_draft.as_str()
+        ),
         ("BadCol", "BAD(((")
     );
 
     let tm = &mut driver.state_mut().views.transform_modals;
     tm.validation_error = None;
-    tm.derived_cols = (0..18).map(|i| (format!("D{i}"), String::from("=[Score]"))).collect();
-    tm.filter_rows =
+    tm.mv_filter.derived_cols = (0..18).map(|i| (format!("D{i}"), String::from("=[Score]"))).collect();
+    tm.mv_filter.filter_rows =
         (0..22).map(|_| MvFilterPredicateRow { left_col: 0, op: ">".into(), right_value_or_col: "0".into(), compare_variable: false }).collect();
     driver.run_settled();
-    assert_eq!((driver.state().views.transform_modals.derived_cols.len(), driver.state().views.transform_modals.filter_rows.len()), (18, 22));
+    assert_eq!(
+        (driver.state().views.transform_modals.mv_filter.derived_cols.len(), driver.state().views.transform_modals.mv_filter.filter_rows.len()),
+        (18, 22)
+    );
 
     driver.click_widget_id("edit.tab.select_rows")?;
     assert!(!has_widget(&driver, "edit.transform.hook_open"));
@@ -1719,7 +1725,10 @@ fn fa_sec18_12_transform_modals_formula_validation_untruncated_and_hook_gate() -
         &mut driver,
         UiIntent::OpenTransformModal { sheet_id: mv_id, kind: TransformModalKind::RemoveBaseline },
     );
-    assert!(driver.state().views.transform_modals.derived_title_draft.is_empty() && !driver.state().views.transform_modals.hook_picker_open);
+    assert!(
+        driver.state().views.transform_modals.mv_filter.derived_title_draft.is_empty()
+            && !driver.state().views.transform_modals.values.hook_picker_open
+    );
     Ok(())
 }
 
@@ -1745,7 +1754,7 @@ fn fa_sec18_13_import_wizard_internal_result_sheet_tabular_preview_and_import() 
     )];
     doc.add_result_sheet(rs).map_err(|e| e.to_string())?;
 
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     let _ = crate::common::push_and_commit_intent(
         &mut driver,
         UiIntent::OpenImportWizard { origin: ImportOriginKind::Clipboard, is_live_link: false, target_sheet_id: Some(col_id.clone()) },
@@ -1772,7 +1781,7 @@ fn fa_sec18_14_escape_closes_and_unwinds_all_modal_families() -> TestRes {
     let mut rs = ResultSheet::new(rspec).map_err(|e| e.to_string())?;
     rs.id = SheetId::new("res-esc");
     doc.add_result_sheet(rs).map_err(|e| e.to_string())?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
 
     for dlg in [
         ActiveDialog::ExportFigure { sheet_id: g_xy.clone() },
@@ -1809,10 +1818,10 @@ fn fa_sec18_14_escape_closes_and_unwinds_all_modal_families() -> TestRes {
         &mut driver,
         UiIntent::OpenTransformModal { sheet_id: mv_id, kind: TransformModalKind::MvFilterAndTransform },
     );
-    driver.state_mut().views.transform_modals.hook_picker_open = true;
+    driver.state_mut().views.transform_modals.values.hook_picker_open = true;
     driver.run_settled();
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
-    assert!(!driver.state().views.transform_modals.hook_picker_open && driver.state().views.transform_modals.open_kind.is_some());
+    assert!(!driver.state().views.transform_modals.values.hook_picker_open && driver.state().views.transform_modals.open_kind.is_some());
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     assert!(driver.state().views.transform_modals.open_kind.is_none());
 
@@ -1827,7 +1836,7 @@ fn fa_sec18_14_escape_closes_and_unwinds_all_modal_families() -> TestRes {
 #[test]
 fn print_modal_system_print_dialog_button_stages_pdf_and_reports_status() -> TestRes {
     let (doc, _, _, _, g_xy, _) = build_rich_project_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     driver.state_mut().app.open_print_dialog_for(Some(&g_xy));
     sync_app_to_driver(&mut driver);
 
@@ -1850,7 +1859,7 @@ fn print_modal_system_print_dialog_button_stages_pdf_and_reports_status() -> Tes
 #[test]
 fn fa_sec18_15_anova_assume_sphericity_blocked_unless_geisser_greenhouse() -> TestRes {
     let (doc, col_id, _, _, _, _) = build_rich_project_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     let mut spec = AnalysisSpec::new("ANOVA", col_id, AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).map_err(|e| e.to_string())?;
     spec.id = SheetId::new("res-rm-15");
     open_create_analysis(&mut driver, spec);
@@ -1873,7 +1882,7 @@ fn fa_sec18_16_mv_format_graph_out_of_range_init_and_unclamped_autoscale() -> Te
     use crate::helpers::{inspector_click, inspector_set_textbox};
 
     let (doc, _, _, _, _, g_mv) = build_rich_project_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     open_graph_inspector_driver(&mut driver, &g_mv, "data")?;
     inspector_click(&mut driver, "inspector.graph.data.advanced_toggle")?;
 
@@ -1902,7 +1911,7 @@ fn fa_sec18_17_close_all_clears_stale_state_and_spinner_ids_are_series_keyed() -
     use crate::helpers::{inspector_click, scroll_inspector_to};
 
     let (doc, _, _, _, g_xy, _) = build_rich_project_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     {
         let am = &mut driver.state_mut().views.app_modals;
         am.find_replace_open = true;
@@ -1957,7 +1966,7 @@ fn fa_sec18_18_all_locales_modal_translations_and_partial_helpers_removed() -> T
     }
     for loc in ["de", "ja", "ar"] {
         let (doc, _, _, _, _, _) = build_rich_project_doc()?;
-        let mut driver = make_human_driver(doc);
+        let mut driver = ShellFixture::from_doc(doc).into_human_driver();
         assert_eq!(driver.state_mut().app.set_locale(loc), loc);
         let _ = crate::common::push_and_commit_intent(&mut driver, UiIntent::OpenPreferences { category: Some(PreferencesCategory::General) });
         assert_eq!(widget_label(&driver, "edit.tab.prefs.keyboard_shortcuts")?, tr(loc, "prefs.cat.shortcuts"));
@@ -1968,7 +1977,7 @@ fn fa_sec18_18_all_locales_modal_translations_and_partial_helpers_removed() -> T
 #[test]
 fn fa_sec18_19_two_group_welch_enabled_and_one_sample_controls_round_trip() -> TestRes {
     let (doc, col_id, _, _, _, _) = build_rich_project_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     let mut spec = AnalysisSpec::new("TwoGroup", col_id, AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).map_err(|e| e.to_string())?;
     spec.id = SheetId::new("unsaved-tg-19");
     open_create_analysis(&mut driver, spec);
@@ -2004,7 +2013,7 @@ fn fa_sec18_19_two_group_welch_enabled_and_one_sample_controls_round_trip() -> T
 fn fa_sec18_20_fit_output_pvalue_controls_and_dead_state_removed() -> TestRes {
     let (mut doc, _, xy_id, _, _, _) = build_rich_project_doc()?;
     let fit_id = add_fit_result(&mut doc, "res-fit-20", xy_id, "straight_line")?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     open_edit_params_driver(&mut driver, &fit_id)?;
 
     driver.click_widget_id("fit.tab.output")?;
@@ -2059,14 +2068,14 @@ fn vws_enforces_entry_byte_and_count_caps() {
     let mut folder = VirtualWorkspaceFolder::new("caps.curvebook.d");
 
     let err = folder.write_file("big.bin", vec![b'a'; max_entry + 1]).expect_err("entry > 64 MiB must fail");
-    assert!(err.contains("per-entry byte limit"), "unexpected error: {err}");
+    assert!(err.to_string().contains("per-entry byte limit"), "unexpected error: {err}");
 
     let chunk = vec![b'x'; 32 * 1024 * 1024];
     for idx in 0..4 {
         folder.write_file(&format!("part_{idx}.bin"), chunk.clone()).expect("4 x 32 MiB fits within 128 MiB");
     }
     let total_err = folder.write_file("part_4.bin", vec![b'z']).expect_err("> 128 MiB total must fail");
-    assert!(total_err.contains("total byte budget"), "unexpected error: {total_err}");
+    assert!(total_err.to_string().contains("total byte budget"), "unexpected error: {total_err}");
 
     folder.write_file("part_3.bin", vec![b'y'; 16]).expect("shrinking overwrite succeeds");
     folder.write_file("extra.txt", b"ok".to_vec()).expect("small write after shrink succeeds");
@@ -2075,7 +2084,7 @@ fn vws_enforces_entry_byte_and_count_caps() {
     for idx in 0..=limits.max_entries {
         too_many.files.insert(format!("items/f_{idx}.txt"), b"x".to_vec());
     }
-    assert!(too_many.open_unpacked_snapshot().expect_err("> 4096 entries must fail").contains("maximum entry count"));
+    assert!(too_many.open_unpacked_snapshot().expect_err("> 4096 entries must fail").to_string().contains("maximum entry count"));
 }
 
 #[test]
@@ -2091,7 +2100,7 @@ fn vws_validates_manifest_crc_schema_and_declared_sheets() -> Result<(), Box<dyn
     // 1. Missing or malformed manifest rejected
     let mut missing = folder.clone();
     missing.files.remove("manifest.json");
-    assert!(missing.open_unpacked_snapshot().expect_err("missing manifest").contains("manifest.json"));
+    assert!(missing.open_unpacked_snapshot().expect_err("missing manifest").to_string().contains("manifest.json"));
     for bad in [&b"not-json"[..], &b"[]"[..]] {
         let mut f = folder.clone();
         f.write_file("manifest.json", bad.to_vec())?;
@@ -2105,12 +2114,12 @@ fn vws_validates_manifest_crc_schema_and_declared_sheets() -> Result<(), Box<dyn
     let mut tampered_doc = crc_folder.clone();
     let doc_text = String::from_utf8(tampered_doc.read_file("document.json").ok_or("missing doc")?.to_vec())?;
     tampered_doc.write_file("document.json", format!("{doc_text} ").into_bytes())?;
-    assert!(tampered_doc.open_unpacked_snapshot().expect_err("tampered doc").contains("CRC-32 mismatch"));
+    assert!(tampered_doc.open_unpacked_snapshot().expect_err("tampered doc").to_string().contains("CRC-32 mismatch"));
 
     let sheet_key = crc_folder.list_files().into_iter().find(|p| p.starts_with("sheets/")).ok_or("missing sheet csv")?;
     let mut tampered_csv = crc_folder.clone();
     tampered_csv.write_file(&sheet_key, b"X,Y\n999,888\n".to_vec())?;
-    assert!(tampered_csv.open_unpacked_snapshot().expect_err("tampered csv").contains("CRC-32 mismatch"));
+    assert!(tampered_csv.open_unpacked_snapshot().expect_err("tampered csv").to_string().contains("CRC-32 mismatch"));
 
     // 3. Schema version, legacy magic, forged sheets/title, and missing declared sheet CSV rejected
     assert_manifest_mutation_rejected(&folder, |m| m["schema_version"] = json!(CURRENT_SCHEMA_VERSION + 1))?;
@@ -2623,10 +2632,10 @@ fn build_transform_doc() -> Result<(ProjectDocument, SheetId, SheetId), String> 
 
 #[test]
 fn fa_sec18_02_import_wizard_next_back_stage_sync_and_all_stage_drafts_commit() -> TestRes {
-    let mut driver = make_human_driver(build_import_doc()?);
+    let mut driver = ShellFixture::from_doc(build_import_doc()?).into_human_driver();
     open_default_import_wizard(&mut driver);
     assert_eq!(
-        (driver.state().views.import_wizard.active_step, driver.state().app.grid.import.stage),
+        (driver.state().views.import_wizard.wizard.active_step, driver.state().app.grid.import.stage),
         (ImportWizardStep::Source, ImportWizardStage::Source)
     );
 
@@ -2639,7 +2648,7 @@ fn fa_sec18_02_import_wizard_next_back_stage_sync_and_all_stage_drafts_commit() 
         ("modal.back", ImportWizardStep::FilterAndUnstack, ImportWizardStage::Filter),
     ] {
         driver.click_widget_id(btn)?;
-        assert_eq!((driver.state().views.import_wizard.active_step, driver.state().app.grid.import.stage), (step, stage));
+        assert_eq!((driver.state().views.import_wizard.wizard.active_step, driver.state().app.grid.import.stage), (step, stage));
     }
 
     for wid in ["import_paste.tab.source", "import_paste.delim.comma", "import_paste.encoding.utf16"] {
@@ -2647,7 +2656,7 @@ fn fa_sec18_02_import_wizard_next_back_stage_sync_and_all_stage_drafts_commit() 
     }
     set_textbox(&mut driver, "import_paste.input.missing_tokens", "MISS")?;
     driver.click_widget_id("import_paste.input.csv")?;
-    driver.state_mut().views.import_wizard.raw_source_draft =
+    driver.state_mut().views.import_wizard.wizard.raw_source_draft =
         String::from("\0# Assay: Kinase\n# Temp = 37.5\nKEEP_10,MISS,2.5*\nDROP_99,11,12\nKEEP_20,13,MISS\nKEEP_30,14,15");
     driver.run_settled();
 
@@ -2687,7 +2696,7 @@ fn fa_sec18_02_import_wizard_next_back_stage_sync_and_all_stage_drafts_commit() 
 
 #[test]
 fn fa_sec18_02_save_preset_persists_across_reopen_and_reset_defaults_clears() -> TestRes {
-    let mut driver = make_human_driver(build_import_doc()?);
+    let mut driver = ShellFixture::from_doc(build_import_doc()?).into_human_driver();
     open_default_import_wizard(&mut driver);
     driver.click_widget_id("import_paste.delim.comma")?;
     driver.click_widget_id("import_paste.encoding.latin1")?;
@@ -2699,12 +2708,12 @@ fn fa_sec18_02_save_preset_persists_across_reopen_and_reset_defaults_clears() ->
     driver.click_widget_id("import_paste.tab.notes")?;
     driver.click_widget_id("import_paste.opt.extract_info_metadata")?;
     driver.click_widget_id("import_paste.btn.save_default")?;
-    assert!(driver.state().views.import_wizard.saved_preset.is_some() && driver.state().views.import_wizard.preset_saved_feedback);
+    assert!(driver.state().views.import_wizard.wizard.saved_preset.is_some() && driver.state().views.import_wizard.wizard.preset_saved_feedback);
 
     driver.click_widget_id("modal.cancel")?;
     assert!(!driver.state().app.grid.import.open);
     open_default_import_wizard(&mut driver);
-    let iw = &driver.state().views.import_wizard;
+    let iw = &driver.state().views.import_wizard.wizard;
     assert_eq!(
         (
             driver.state().app.grid.import.delimiter,
@@ -2719,7 +2728,7 @@ fn fa_sec18_02_save_preset_persists_across_reopen_and_reset_defaults_clears() ->
 
     driver.click_widget_id("import_paste.tab.notes")?;
     driver.click_widget_id("import_paste.btn.reset_defaults")?;
-    let iw = &driver.state().views.import_wizard;
+    let iw = &driver.state().views.import_wizard.wizard;
     assert!(iw.saved_preset.is_none());
     assert_eq!(
         (
@@ -2740,7 +2749,7 @@ fn fa_sec18_03_heatmap_modal_loads_existing_preserves_unmodified_and_cancels_cle
     use crate::helpers::{inspector_click, scroll_inspector_to, widget_value};
 
     let (doc, gid) = build_heatmap_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
 
     open_graph_inspector_driver(&mut driver, &gid, "data")?;
     inspector_click(&mut driver, "inspector.graph.data.advanced_toggle")?;
@@ -2791,7 +2800,7 @@ fn fa_sec18_03_heatmap_modal_loads_existing_preserves_unmodified_and_cancels_cle
 #[test]
 fn fa_sec18_04_simulate_xy_standalone_validation_and_edit_params() -> TestRes {
     let (doc, xy_id, _) = build_transform_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     let _ = crate::common::push_and_commit_intent(&mut driver, UiIntent::OpenTransformModal { sheet_id: xy_id, kind: TransformModalKind::Simulate });
     assert_clean_parity(&driver, "Simulate XY modal")?;
     assert!(has_widget(&driver, "edit.transform.simulate.equation.linear") && !has_widget(&driver, "edit.transform.extract.role.x"));
@@ -2844,7 +2853,7 @@ fn fa_sec18_04_simulate_xy_standalone_validation_and_edit_params() -> TestRes {
 
     open_edit_params_driver(&mut driver, &sim_rs_id)?;
     let tm = &driver.state().views.transform_modals;
-    assert_eq!((tm.sim_seed_draft.as_str(), tm.sim_row_count_draft.as_str(), tm.sim_noise_kind), ("777", "21", 1));
+    assert_eq!((tm.simulate.seed_draft.as_str(), tm.simulate.row_count_draft.as_str(), tm.simulate.noise_kind), ("777", "21", 1));
     set_textbox(&mut driver, "edit.transform.simulate.seed", "888")?;
     set_textbox(&mut driver, "edit.transform.simulate.row_count", "11")?;
     driver.click_widget_id("edit.transform.simulate.noise.poisson")?;
@@ -2862,7 +2871,7 @@ fn fa_sec18_04_simulate_xy_standalone_validation_and_edit_params() -> TestRes {
 #[test]
 fn fa_sec18_04_random_sample_and_extract_bindings_round_trip() -> TestRes {
     let (doc, _, mv_id) = build_transform_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
 
     let _ = crate::common::push_and_commit_intent(
         &mut driver,
@@ -2898,7 +2907,12 @@ fn fa_sec18_04_random_sample_and_extract_bindings_round_trip() -> TestRes {
     open_edit_params_driver(&mut driver, &rand_rs_id)?;
     let tm = &driver.state().views.transform_modals;
     assert_eq!(
-        (tm.rand_sample_size_draft.as_str(), tm.rand_seed_draft.as_str(), tm.rand_stratify_col, tm.rand_proportional_allocation),
+        (
+            tm.random_sample.sample_size_draft.as_str(),
+            tm.random_sample.seed_draft.as_str(),
+            tm.random_sample.stratify_col,
+            tm.random_sample.proportional_allocation
+        ),
         ("6", "99", Some(3), false)
     );
     set_textbox(&mut driver, "edit.transform.random_sample.sample_size", "4")?;
@@ -2953,8 +2967,8 @@ fn fa_sec18_04_random_sample_and_extract_bindings_round_trip() -> TestRes {
     select_sheet_and_settle(&mut driver, ext_rs.id.as_str())?;
     driver.state_mut().intents.push_ui("ui.editParams.open", json!({ "sheet_id": ext_rs.id.as_str() }));
     let _ = crate::common::commit_shell_intents(&mut driver);
-    assert_eq!(driver.state().views.transform_modals.extract_roles.x, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Dose"))));
-    assert_eq!(driver.state().views.transform_modals.extract_roles.response, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Response"))));
+    assert_eq!(driver.state().views.transform_modals.extract.roles.x, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Dose"))));
+    assert_eq!(driver.state().views.transform_modals.extract.roles.response, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Response"))));
     driver.click_widget_id("edit.tab.data_arrangement")?;
     assert!(has_widget(&driver, "edit.transform.extract.role.x") && has_widget(&driver, "edit.transform.extract.preview"));
     driver.click_widget_id("modal.cancel")?;
@@ -4550,7 +4564,7 @@ fn extract_from_column_table_can_choose_later_column_as_x() -> TestRes {
         ColumnDesignHint::UnpairedReplicates,
         &[("Response", &[10.0, 20.0]), ("Dose", &[1.0, 2.0])],
     )?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     let _ = crate::common::push_and_commit_intent(
         &mut driver,
         UiIntent::OpenTransformModal { sheet_id: id, kind: TransformModalKind::ExtractAndRearrange },

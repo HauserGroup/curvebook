@@ -271,13 +271,13 @@ fn initialize_negotiates_modern_protocol_revisions_and_advertises_server_info() 
         assert!(result["serverInfo"]["description"].as_str().is_some_and(|s| !s.is_empty()));
     }
 
-    // Unsupported or omitted protocolVersion falls back to the latest supported revision.
+    // Unsupported or omitted protocolVersion falls back to the latest legacy initialize revision.
     for params in [json!({ "protocolVersion": "1999-01-01" }), json!({})] {
         let mut state = McpServerState::new();
         let req = json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": params });
         let resp = super::dispatch_json_value(req, &mut state).expect("fallback initialize response");
         let result = &resp["result"];
-        assert_eq!(result["protocolVersion"], json!(super::MCP_PROTOCOL_VERSION));
+        assert_eq!(result["protocolVersion"], json!(super::LEGACY_INITIALIZE_PROTOCOL_VERSION));
         assert_eq!(result["protocolVersion"], json!("2025-11-25"));
     }
 }
@@ -1022,4 +1022,307 @@ fn write_json_value_and_write_response_reject_oversized_payload_preserving_id() 
     let parsed_huge: Value = serde_json::from_slice(trimmed).expect("valid null-id fallback response");
     assert_eq!(parsed_huge["id"], Value::Null);
     assert_eq!(parsed_huge["error"]["code"], json!(super::ERR_INTERNAL_ERROR));
+}
+
+#[test]
+fn meta_protocol_version_validation_and_stateless_require_initialize_bypass() {
+    let mut strict = McpServerState::new().with_require_initialize(true);
+
+    // Unsupported per-request `_meta` protocolVersion returns `-32022` with `data.{requested, supported}`.
+    let bad = super::dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list",
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "1999-01-01"
+                }
+            }
+        }),
+        &mut strict,
+    )
+    .expect("unsupported version response");
+    assert_eq!(bad["error"]["code"], json!(super::ERR_UNSUPPORTED_PROTOCOL_VERSION));
+    assert_eq!(bad["error"]["data"]["requested"], json!("1999-01-01"));
+    assert_eq!(bad["error"]["data"]["supported"], json!(super::SUPPORTED_PROTOCOL_VERSIONS));
+
+    // Malformed non-string `_meta.io.modelcontextprotocol/protocolVersion` returns `-32602`.
+    let malformed = super::dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": 20260728
+                }
+            }
+        }),
+        &mut strict,
+    )
+    .expect("malformed version response");
+    assert_eq!(malformed["error"]["code"], json!(super::ERR_INVALID_PARAMS));
+
+    // Legacy revision in `_meta` without prior `initialize` still obeys `require_initialize`.
+    let legacy_uninit = super::dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/list",
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2025-11-25"
+                }
+            }
+        }),
+        &mut strict,
+    )
+    .expect("legacy uninit response");
+    assert_eq!(legacy_uninit["error"]["code"], json!(super::ERR_INVALID_REQUEST));
+
+    // Stateless MCP 2.0 (`2026-07-28`) succeeds without calling `initialize`.
+    let stateless = super::dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/list",
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28"
+                }
+            }
+        }),
+        &mut strict,
+    )
+    .expect("stateless tools/list response");
+    assert!(stateless["result"]["tools"].is_array(), "stateless 2026-07-28 request must bypass require_initialize: {stateless}");
+    assert!(!strict.is_initialized(), "stateless request must not mutate legacy initialized state");
+}
+
+#[test]
+fn server_discover_returns_capabilities_versions_and_identity_without_initialize() {
+    let mut strict = McpServerState::new().with_require_initialize(true);
+    let resp = super::dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": "disc-1",
+            "method": "server/discover",
+            "params": {}
+        }),
+        &mut strict,
+    )
+    .expect("server/discover response");
+    let result = &resp["result"];
+    assert_eq!(result["resultType"], json!("complete"));
+    assert_eq!(result["supportedVersions"], json!(super::SUPPORTED_PROTOCOL_VERSIONS));
+    assert_eq!(result["serverInfo"]["name"], json!(super::SERVER_NAME));
+    assert_eq!(result["_meta"][super::META_SERVER_INFO]["name"], json!(super::SERVER_NAME));
+    assert_eq!(result["capabilities"]["extensions"][super::EXT_TASKS]["cancel"], json!(true));
+    assert_eq!(result["cacheScope"], json!("private"));
+    assert!(result["ttlMs"].as_u64().is_some_and(|ttl| ttl > 0));
+    assert!(result["instructions"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(!strict.is_initialized());
+}
+
+#[test]
+fn async_task_lifecycle_completes_commits_session_and_supports_cancel_and_conflict() {
+    let mut state = McpServerState::new();
+
+    // Submit an opt-in async `command_batch` creating a data sheet and running Welch's t-test.
+    let create = super::dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "command_batch",
+                "arguments": {
+                    "atomic": true,
+                    "commands": [
+                        { "command_id": "sheet.createData", "params": { "sheet_id": "async_data", "kind": "Column", "rows": 3, "cols": 2 } },
+                        { "command_id": "table.setTitles", "params": { "sheet_id": "async_data", "titles": ["Ctrl", "Drug"] } },
+                        { "command_id": "table.paste", "params": { "sheet_id": "async_data", "start_row": 0, "start_col": 0, "text": "10\t20\n11\t22\n12\t24" } },
+                        { "command_id": "stats.run", "params": { "source_sheet_id": "async_data", "sheet_id": "async_ttest", "kind": "welch_t" } }
+                    ]
+                },
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {
+                        "extensions": {
+                            "io.modelcontextprotocol/tasks": {}
+                        }
+                    }
+                }
+            }
+        }),
+        &mut state,
+    )
+    .expect("create task response");
+
+    assert_eq!(create["result"]["resultType"], json!("task"), "expected CreateTaskResult: {create}");
+    let task_id = create["result"]["taskId"].as_str().expect("taskId string").to_owned();
+    assert_eq!(create["result"]["status"], json!("working"));
+
+    // Poll `tasks/get` until terminal.
+    let mut final_poll = Value::Null;
+    for _ in 0..200 {
+        let poll = super::dispatch_json_value(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tasks/get",
+                "params": { "taskId": task_id }
+            }),
+            &mut state,
+        )
+        .expect("tasks/get response");
+        if poll["result"]["status"] != json!("working") {
+            final_poll = poll;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(final_poll["result"]["status"], json!("completed"), "expected completed task: {final_poll}");
+    assert_eq!(final_poll["result"]["result"]["isError"], json!(false));
+    assert!(
+        state.session().document().result_sheet(&curvebook_doc::SheetId::new("async_ttest")).is_some(),
+        "completed async task must commit updated session to McpServerState"
+    );
+    let notifs = state.take_pending_notifications();
+    assert!(
+        notifs.iter().any(|n| n.get("method") == Some(&json!("notifications/resources/list_changed"))),
+        "committing an async task that adds sheets must emit notifications/resources/list_changed: {notifs:?}"
+    );
+
+    // Unknown taskId returns `-32602` on both `tasks/get` and `tasks/cancel`.
+    let unknown_get =
+        super::dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 12, "method": "tasks/get", "params": { "taskId": "task-missing" } }), &mut state)
+            .expect("unknown task get");
+    assert_eq!(unknown_get["error"]["code"], json!(super::ERR_INVALID_PARAMS));
+    let unknown_cancel = super::dispatch_json_value(
+        json!({ "jsonrpc": "2.0", "id": 13, "method": "tasks/cancel", "params": { "taskId": "task-missing" } }),
+        &mut state,
+    )
+    .expect("unknown task cancel");
+    assert_eq!(unknown_cancel["error"]["code"], json!(super::ERR_INVALID_PARAMS));
+
+    // Concurrent session mutation while an async task is in flight must produce a Conflict failure
+    // rather than silently clobbering the newer mutation.
+    let create_conflict = super::dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": {
+                "name": "command_run",
+                "arguments": {
+                    "command_id": "stats.run",
+                    "params": { "source_sheet_id": "async_data", "sheet_id": "conflict_ttest", "kind": "welch_t" }
+                },
+                "task": { "ttlMs": 60_000 }
+            }
+        }),
+        &mut state,
+    )
+    .expect("create conflict task");
+    let conflict_id = create_conflict["result"]["taskId"].as_str().expect("conflict taskId").to_owned();
+    // Mutate the session synchronously before polling the task.
+    let _ = super::dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 15,
+            "method": "tools/call",
+            "params": {
+                "name": "command_run",
+                "arguments": {
+                    "command_id": "sheet.createData",
+                    "params": { "sheet_id": "concurrent_sheet", "kind": "Column", "rows": 2, "cols": 1 }
+                }
+            }
+        }),
+        &mut state,
+    )
+    .expect("concurrent mutation");
+
+    let mut conflict_poll = Value::Null;
+    for _ in 0..200 {
+        let poll = super::dispatch_json_value(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 16,
+                "method": "tasks/get",
+                "params": { "taskId": conflict_id }
+            }),
+            &mut state,
+        )
+        .expect("conflict poll");
+        if poll["result"]["status"] != json!("working") {
+            conflict_poll = poll;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(conflict_poll["result"]["status"], json!("failed"), "expected conflict failure: {conflict_poll}");
+    assert_eq!(conflict_poll["result"]["error"]["code"], json!("conflict"));
+    assert!(
+        state.session().document().data_sheet(&curvebook_doc::SheetId::new("concurrent_sheet")).is_some(),
+        "newer synchronous mutation must remain intact after task conflict"
+    );
+
+    // Cooperative `tasks/cancel` acknowledges with `{}` on a known task.
+    let create_cancel = super::dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 17,
+            "method": "tools/call",
+            "params": {
+                "name": "command_batch",
+                "arguments": {
+                    "commands": (0..64).map(|i| json!({
+                        "command_id": "stats.run",
+                        "params": { "source_sheet_id": "async_data", "sheet_id": format!("cancel_t_{i}"), "kind": "welch_t" }
+                    })).collect::<Vec<_>>()
+                },
+                "task": {}
+            }
+        }),
+        &mut state,
+    )
+    .expect("create cancel task");
+    let cancel_id = create_cancel["result"]["taskId"].as_str().expect("cancel taskId").to_owned();
+    let cancel_ack = super::dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 18,
+            "method": "tasks/cancel",
+            "params": { "taskId": cancel_id }
+        }),
+        &mut state,
+    )
+    .expect("cancel ack");
+    assert_eq!(cancel_ack["result"], json!({}));
+
+    let mut cancel_poll = Value::Null;
+    for _ in 0..200 {
+        let poll = super::dispatch_json_value(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 19,
+                "method": "tasks/get",
+                "params": { "taskId": cancel_id }
+            }),
+            &mut state,
+        )
+        .expect("cancel poll");
+        if poll["result"]["status"] != json!("working") {
+            cancel_poll = poll;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        matches!(cancel_poll["result"]["status"].as_str(), Some("cancelled" | "completed")),
+        "cooperative cancel must settle in cancelled or completed: {cancel_poll}"
+    );
 }

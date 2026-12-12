@@ -664,165 +664,32 @@ pub(super) fn studio_series_chip(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut 
     spec.enabled && !spec.selected && resp.clicked()
 }
 
-pub(super) struct StudioPaletteTriggerSpec<'a> {
-    pub(super) widget_id: &'a str,
-    pub(super) label: &'a str,
-    pub(super) value_text: &'a str,
-    pub(super) tooltip: &'a str,
-    pub(super) swatches: [Color32; 4],
-    pub(super) open: bool,
-    pub(super) enabled: bool,
+#[derive(Clone, Copy)]
+enum SwatchPreview {
+    None,
+    Single(Color32),
+    Palette([Color32; 4]),
 }
 
-/// Two-column Inspector Palette dropdown trigger with inline 4-color swatch strip and chevron.
-pub(super) fn studio_palette_menu_trigger(
+struct StudioTriggerShellSpec<'a> {
+    id_salt: &'static str,
+    widget_id: &'a str,
+    label: &'a str,
+    value_text: &'a str,
+    is_mixed: bool,
+    tooltip: &'a str,
+    swatch: SwatchPreview,
+    open: bool,
+    enabled: bool,
+    command_id: Option<&'a str>,
+}
+
+/// Shared two-column Inspector dropdown trigger shell parameterized by [`SwatchPreview`].
+fn studio_trigger_shell(
     ui: &mut egui::Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
-    spec: &StudioPaletteTriggerSpec<'_>,
-) -> (egui::Response, bool) {
-    let m = tokens.metrics;
-    let width = ui.available_width().max(96.0);
-    let height = m.min_hit_target_pt;
-    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
-    let row_top = ui.cursor().top();
-    if !spec.open && (row_top >= vis_clip.bottom() || row_top + height <= vis_clip.top()) {
-        let (_, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-        return (resp, false);
-    }
-
-    let clean_label = spec.label.trim_end_matches([':', '：', ' ']);
-    let combined_label = format!("{clean_label}: {}", spec.value_text);
-    let (label_w, trigger_w) = studio_two_col_widths(width, tokens);
-
-    let (row_rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    let trigger_rect = egui::Rect::from_min_size(Pos2::new(row_rect.right() - trigger_w, row_rect.top()), Vec2::new(trigger_w, height));
-    let resp = ui.interact(
-        trigger_rect,
-        ui.make_persistent_id(("egui_shell.studio_palette_menu_trigger", spec.widget_id)),
-        if spec.enabled { Sense::click() } else { Sense::hover() },
-    );
-
-    if ui.is_rect_visible(row_rect) {
-        let lbl_rect = egui::Rect::from_min_size(row_rect.min, Vec2::new(label_w, height));
-        let lbl_fg = if spec.enabled { tokens.text_muted } else { tokens.text_disabled };
-        let (lbl_galley, _) = crate::egui_shell::ui_kit::elided_galley(
-            ui.painter(),
-            clean_label,
-            egui::FontId::proportional(m.font_ui_body_pt),
-            lbl_fg,
-            label_w,
-            false,
-        );
-        ui.painter().with_clip_rect(lbl_rect).galley(Pos2::new(lbl_rect.left(), lbl_rect.center().y - lbl_galley.size().y * 0.5), lbl_galley, lbl_fg);
-
-        let fill = if !spec.enabled {
-            tokens.panel_bg
-        } else if spec.open {
-            tokens.active_bg
-        } else if resp.hovered() {
-            tokens.hover_bg
-        } else {
-            tokens.input_bg
-        };
-        let border_col = if !spec.enabled {
-            tokens.divider
-        } else if spec.open {
-            tokens.accent
-        } else if resp.hovered() {
-            tokens.border
-        } else if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
-            tokens.input_border
-        } else {
-            tokens.divider
-        };
-        let r = egui::CornerRadius::same(m.radius_md);
-        ui.painter().rect(trigger_rect, r, fill, Stroke::new(m.stroke_thin_pt, border_col), StrokeKind::Inside);
-
-        let strip_cell_w = m.space_xs + 1.0;
-        let strip_h = m.space_md + m.space_xxs;
-        let strip_w = strip_cell_w * 4.0;
-        let strip_min = Pos2::new(trigger_rect.left() + m.space_sm, trigger_rect.center().y - strip_h * 0.5);
-        for (i, &sw) in spec.swatches.iter().enumerate() {
-            let cell = egui::Rect::from_min_size(Pos2::new(strip_min.x + (i as f32) * strip_cell_w, strip_min.y), Vec2::new(strip_cell_w, strip_h));
-            ui.painter().rect_filled(cell, egui::CornerRadius::ZERO, if spec.enabled { sw } else { tokens.text_disabled });
-        }
-        let strip_rect = egui::Rect::from_min_size(strip_min, Vec2::new(strip_w, strip_h));
-        ui.painter().rect_stroke(
-            strip_rect,
-            egui::CornerRadius::same(m.radius_sm),
-            Stroke::new(m.stroke_thin_pt, tokens.divider),
-            StrokeKind::Inside,
-        );
-
-        let chev_x = trigger_rect.right() - m.space_md;
-        let chev_y = trigger_rect.center().y;
-        let chev_col = if spec.enabled { tokens.text_muted } else { tokens.text_disabled };
-        let chev_stroke = Stroke::new(m.stroke_thin_pt * 1.5, chev_col);
-        ui.painter().line_segment([Pos2::new(chev_x - 3.0, chev_y - 1.5), Pos2::new(chev_x, chev_y + 2.0)], chev_stroke);
-        ui.painter().line_segment([Pos2::new(chev_x, chev_y + 2.0), Pos2::new(chev_x + 3.0, chev_y - 1.5)], chev_stroke);
-
-        let cursor_x = strip_rect.right() + m.space_sm;
-        let fg = if spec.enabled { tokens.text_primary } else { tokens.text_disabled };
-        let text_max_w = (chev_x - m.space_sm - cursor_x).max(m.space_xl);
-        let (galley, _) = crate::egui_shell::ui_kit::elided_galley(
-            ui.painter(),
-            spec.value_text,
-            egui::FontId::proportional(m.font_ui_body_pt),
-            fg,
-            text_max_w,
-            false,
-        );
-        ui.painter().with_clip_rect(trigger_rect).galley(Pos2::new(cursor_x, trigger_rect.center().y - galley.size().y * 0.5), galley, fg);
-    }
-
-    let acc_lbl = combined_label.clone();
-    let en = spec.enabled;
-    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::ComboBox, en, acc_lbl.clone()));
-    let resp = if !spec.tooltip.is_empty() {
-        crate::egui_shell::ui_kit::show_tooltip_for_control(
-            &resp,
-            tokens,
-            &combined_label,
-            false,
-            crate::egui_shell::ui_kit::TooltipSpec::new(spec.label).with_summary(spec.tooltip),
-        )
-    } else {
-        resp
-    };
-    FormCtx::workspace(ui, tokens, meta).record_visible(
-        &resp,
-        spec.widget_id,
-        "combobox",
-        &combined_label,
-        Some("graph.setSpec"),
-        Some(json!(spec.value_text)),
-        spec.enabled,
-        (!spec.enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active")),
-    );
-    let clicked = spec.enabled && resp.clicked();
-    (resp, clicked)
-}
-
-pub(super) struct StudioMenuTriggerSpec<'a> {
-    pub(super) widget_id: &'a str,
-    pub(super) label: &'a str,
-    pub(super) value_text: &'a str,
-    pub(super) is_mixed: bool,
-    pub(super) tooltip: &'a str,
-    pub(super) swatch: Option<Color32>,
-    pub(super) open: bool,
-    pub(super) enabled: bool,
-    pub(super) command_id: Option<&'a str>,
-}
-
-/// Two-column Inspector property dropdown row (`24 pt` tall): muted label on the left,
-/// input-styled dropdown trigger with optional color swatch and chevron flush right.
-pub(super) fn studio_menu_trigger(
-    ui: &mut egui::Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    spec: &StudioMenuTriggerSpec<'_>,
+    spec: &StudioTriggerShellSpec<'_>,
 ) -> (egui::Response, bool) {
     let m = tokens.metrics;
     let width = ui.available_width().max(96.0);
@@ -837,13 +704,7 @@ pub(super) fn studio_menu_trigger(
     let clean_label = spec.label.trim_end_matches([':', '：', ' ']);
     let combined_label = format!("{clean_label}: {}", spec.value_text);
     let has_label = !clean_label.is_empty();
-    let (label_w, trigger_w) = if !has_label {
-        (0.0, width)
-    } else {
-        let right = (width * 0.62).clamp_or_lo(m.min_hit_target_pt * 3.5, 160.0);
-        let left = (width - right - m.space_sm).max(m.min_hit_target_pt * 2.0);
-        (left, (width - left - m.space_sm).max(m.min_hit_target_pt * 3.0))
-    };
+    let (label_w, trigger_w) = if !has_label { (0.0, width) } else { studio_two_col_widths(width, tokens) };
 
     let (row_rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     let trigger_rect = if has_label {
@@ -851,11 +712,8 @@ pub(super) fn studio_menu_trigger(
     } else {
         row_rect
     };
-    let resp = ui.interact(
-        trigger_rect,
-        ui.make_persistent_id(("egui_shell.studio_menu_trigger", spec.widget_id)),
-        if spec.enabled { Sense::click() } else { Sense::hover() },
-    );
+    let resp =
+        ui.interact(trigger_rect, ui.make_persistent_id((spec.id_salt, spec.widget_id)), if spec.enabled { Sense::click() } else { Sense::hover() });
 
     if ui.is_rect_visible(row_rect) {
         if has_label {
@@ -900,17 +758,39 @@ pub(super) fn studio_menu_trigger(
         ui.painter().rect(trigger_rect, r, fill, Stroke::new(m.stroke_thin_pt, border_col), StrokeKind::Inside);
 
         let mut cursor_x = trigger_rect.left() + m.space_sm;
-        if let Some(sw) = spec.swatch {
-            let sw_side = m.space_md + m.space_xs;
-            let sw_rect = egui::Rect::from_min_size(Pos2::new(cursor_x, trigger_rect.center().y - sw_side * 0.5), Vec2::splat(sw_side));
-            ui.painter().rect_filled(sw_rect, egui::CornerRadius::same(m.radius_sm), sw);
-            ui.painter().rect_stroke(
-                sw_rect,
-                egui::CornerRadius::same(m.radius_sm),
-                Stroke::new(m.stroke_thin_pt, tokens.border),
-                StrokeKind::Inside,
-            );
-            cursor_x += sw_side + m.space_sm;
+        match spec.swatch {
+            SwatchPreview::None => {}
+            SwatchPreview::Single(sw) => {
+                let sw_side = m.space_md + m.space_xs;
+                let sw_rect = egui::Rect::from_min_size(Pos2::new(cursor_x, trigger_rect.center().y - sw_side * 0.5), Vec2::splat(sw_side));
+                ui.painter().rect_filled(sw_rect, egui::CornerRadius::same(m.radius_sm), sw);
+                ui.painter().rect_stroke(
+                    sw_rect,
+                    egui::CornerRadius::same(m.radius_sm),
+                    Stroke::new(m.stroke_thin_pt, tokens.border),
+                    StrokeKind::Inside,
+                );
+                cursor_x += sw_side + m.space_sm;
+            }
+            SwatchPreview::Palette(swatches) => {
+                let strip_cell_w = m.space_xs + 1.0;
+                let strip_h = m.space_md + m.space_xxs;
+                let strip_w = strip_cell_w * 4.0;
+                let strip_min = Pos2::new(cursor_x, trigger_rect.center().y - strip_h * 0.5);
+                for (i, &sw) in swatches.iter().enumerate() {
+                    let cell =
+                        egui::Rect::from_min_size(Pos2::new(strip_min.x + (i as f32) * strip_cell_w, strip_min.y), Vec2::new(strip_cell_w, strip_h));
+                    ui.painter().rect_filled(cell, egui::CornerRadius::ZERO, if spec.enabled { sw } else { tokens.text_disabled });
+                }
+                let strip_rect = egui::Rect::from_min_size(strip_min, Vec2::new(strip_w, strip_h));
+                ui.painter().rect_stroke(
+                    strip_rect,
+                    egui::CornerRadius::same(m.radius_sm),
+                    Stroke::new(m.stroke_thin_pt, tokens.divider),
+                    StrokeKind::Inside,
+                );
+                cursor_x = strip_rect.right() + m.space_sm;
+            }
         }
 
         let chev_x = trigger_rect.right() - m.space_md;
@@ -920,10 +800,9 @@ pub(super) fn studio_menu_trigger(
         ui.painter().line_segment([Pos2::new(chev_x - 3.0, chev_y - 1.5), Pos2::new(chev_x, chev_y + 2.0)], chev_stroke);
         ui.painter().line_segment([Pos2::new(chev_x, chev_y + 2.0), Pos2::new(chev_x + 3.0, chev_y - 1.5)], chev_stroke);
 
-        let is_mixed = spec.is_mixed;
         let fg = if !spec.enabled {
             tokens.text_disabled
-        } else if is_mixed {
+        } else if spec.is_mixed {
             tokens.text_muted
         } else {
             tokens.text_primary
@@ -966,6 +845,81 @@ pub(super) fn studio_menu_trigger(
     );
     let clicked = spec.enabled && resp.clicked();
     (resp, clicked)
+}
+
+pub(super) struct StudioPaletteTriggerSpec<'a> {
+    pub(super) widget_id: &'a str,
+    pub(super) label: &'a str,
+    pub(super) value_text: &'a str,
+    pub(super) tooltip: &'a str,
+    pub(super) swatches: [Color32; 4],
+    pub(super) open: bool,
+    pub(super) enabled: bool,
+}
+
+/// Two-column Inspector Palette dropdown trigger with inline 4-color swatch strip and chevron.
+pub(super) fn studio_palette_menu_trigger(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: &StudioPaletteTriggerSpec<'_>,
+) -> (egui::Response, bool) {
+    studio_trigger_shell(
+        ui,
+        tokens,
+        meta,
+        &StudioTriggerShellSpec {
+            id_salt: "egui_shell.studio_palette_menu_trigger",
+            widget_id: spec.widget_id,
+            label: spec.label,
+            value_text: spec.value_text,
+            is_mixed: false,
+            tooltip: spec.tooltip,
+            swatch: SwatchPreview::Palette(spec.swatches),
+            open: spec.open,
+            enabled: spec.enabled,
+            command_id: Some("graph.setSpec"),
+        },
+    )
+}
+
+pub(super) struct StudioMenuTriggerSpec<'a> {
+    pub(super) widget_id: &'a str,
+    pub(super) label: &'a str,
+    pub(super) value_text: &'a str,
+    pub(super) is_mixed: bool,
+    pub(super) tooltip: &'a str,
+    pub(super) swatch: Option<Color32>,
+    pub(super) open: bool,
+    pub(super) enabled: bool,
+    pub(super) command_id: Option<&'a str>,
+}
+
+/// Two-column Inspector property dropdown row (`24 pt` tall): muted label on the left,
+/// input-styled dropdown trigger with optional color swatch and chevron flush right.
+pub(super) fn studio_menu_trigger(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: &StudioMenuTriggerSpec<'_>,
+) -> (egui::Response, bool) {
+    studio_trigger_shell(
+        ui,
+        tokens,
+        meta,
+        &StudioTriggerShellSpec {
+            id_salt: "egui_shell.studio_menu_trigger",
+            widget_id: spec.widget_id,
+            label: spec.label,
+            value_text: spec.value_text,
+            is_mixed: spec.is_mixed,
+            tooltip: spec.tooltip,
+            swatch: spec.swatch.map_or(SwatchPreview::None, SwatchPreview::Single),
+            open: spec.open,
+            enabled: spec.enabled,
+            command_id: spec.command_id,
+        },
+    )
 }
 
 pub(super) struct StudioTextInputSpec<'a> {
@@ -1169,15 +1123,11 @@ pub(super) struct StudioSegmentItem<'a> {
     pub(super) widget_id: &'a str,
     pub(super) label: &'a str,
     pub(super) tooltip: &'a str,
-    pub(super) tooltip_title: Option<&'a str>,
     pub(super) selected: bool,
     pub(super) enabled: bool,
-    pub(super) role: &'a str,
-    pub(super) command_id: Option<&'a str>,
-    pub(super) disabled_reason: Option<&'a str>,
 }
 
-/// Recessed segmented control track with elevated active pill, full `FormCtx` + a11y recording.
+/// Recessed segmented control track delegating to [`crate::egui_shell::ui_kit::segmented_control`].
 pub(super) fn studio_segmented_bar(
     ui: &mut egui::Ui,
     tokens: &Tokens,
@@ -1187,97 +1137,18 @@ pub(super) fn studio_segmented_bar(
     if items.is_empty() {
         return None;
     }
-    let m = tokens.metrics;
-    let total_w = ui.available_width().max(64.0);
-    let total_h = m.min_hit_target_pt + 2.0;
-    let pad = 2.0_f32;
-    let gap = 2.0_f32;
-    let (track_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, total_h), Sense::hover());
-    if ui.is_rect_visible(track_rect) {
-        let track_r = egui::CornerRadius::same(m.radius_md);
-        let stroke =
-            if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { Stroke::new(m.stroke_thin_pt, tokens.border) } else { Stroke::NONE };
-        crate::egui_shell::ui_kit::paint_rect_snapped(ui.painter(), track_rect, track_r, tokens.surface_recessed, stroke, StrokeKind::Inside);
-    }
-
-    let n = items.len() as f32;
-    let inner_w = (total_w - pad * 2.0 - gap * (n - 1.0)).max(24.0);
-    let cell_w = inner_w / n;
-    let cell_h = (total_h - pad * 2.0).max(18.0);
-    let cell_r = egui::CornerRadius::same(m.radius_sm.max(4));
-    let mut clicked_idx = None;
-
-    for (idx, item) in items.iter().enumerate() {
-        let left = track_rect.left() + pad + (idx as f32) * (cell_w + gap);
-        let cell_rect = egui::Rect::from_min_size(Pos2::new(left, track_rect.top() + pad), Vec2::new(cell_w, cell_h));
-        let mut resp = ui.interact(
-            cell_rect,
-            ui.make_persistent_id(("egui_shell.studio_segmented_bar", item.widget_id)),
-            if item.enabled { Sense::click() } else { Sense::hover() },
-        );
-        if ui.is_rect_visible(cell_rect) {
-            let (bg, border) = if item.selected {
-                let border_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.accent } else { tokens.divider };
-                (tokens.input_bg, Stroke::new(m.stroke_thin_pt, border_col))
-            } else if item.enabled && resp.hovered() {
-                (tokens.hover_bg, Stroke::NONE)
-            } else {
-                (Color32::TRANSPARENT, Stroke::NONE)
-            };
-            if bg != Color32::TRANSPARENT || border != Stroke::NONE {
-                crate::egui_shell::ui_kit::paint_rect_snapped(ui.painter(), cell_rect, cell_r, bg, border, StrokeKind::Inside);
-            }
-            let fg = if !item.enabled {
-                tokens.text_disabled
-            } else if item.selected {
-                tokens.text_strong
-            } else {
-                tokens.text_muted
-            };
-            let font = egui::FontId::proportional(m.font_ui_small_pt.max(11.5));
-            let (galley, _) = crate::egui_shell::ui_kit::elided_galley(ui.painter(), item.label, font, fg, (cell_w - 6.0).max(8.0), false);
-            ui.painter().with_clip_rect(cell_rect).galley(
-                Pos2::new(cell_rect.center().x - galley.size().x * 0.5, cell_rect.center().y - galley.size().y * 0.5),
-                galley,
-                fg,
-            );
-        }
-        let ak_role = match item.role {
-            "tab" => egui::Role::Tab,
-            "radio" => egui::Role::RadioButton,
-            _ => egui::Role::Button,
-        };
-        let acc_lbl = item.label.to_owned();
-        let en = item.enabled;
-        let sel = item.selected;
-        resp.widget_info(move || egui::WidgetInfo::selected(ak_role, en, sel, acc_lbl.clone()));
-        if !item.tooltip.is_empty() || item.disabled_reason.is_some() {
-            let mut tip = crate::egui_shell::ui_kit::TooltipSpec::new(item.tooltip_title.unwrap_or(item.label));
-            if !item.tooltip.is_empty() && !item.tooltip.eq_ignore_ascii_case(item.label) {
-                tip = tip.with_summary(item.tooltip);
-            }
-            if !item.enabled
-                && let Some(reason) = item.disabled_reason
-            {
-                tip = tip.with_disabled_reason(reason);
-            }
-            resp = crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, tip);
-        }
-        FormCtx::workspace(ui, tokens, meta).record_visible(
-            &resp,
-            item.widget_id,
-            item.role,
-            item.label,
-            item.command_id,
-            Some(json!({ "selected": item.selected })),
-            item.enabled,
-            item.disabled_reason,
-        );
-        if item.enabled && !item.selected && resp.clicked() {
-            clicked_idx = Some(idx);
-        }
-    }
-    clicked_idx
+    let seg_opts: Vec<crate::egui_shell::ui_kit::SegmentedOption<'_>> = items
+        .iter()
+        .map(|item| crate::egui_shell::ui_kit::SegmentedOption {
+            widget_id: item.widget_id,
+            label: item.label,
+            tooltip: (!item.tooltip.is_empty()).then_some(item.tooltip),
+            value: None,
+        })
+        .collect();
+    let selected = items.iter().position(|item| item.selected).unwrap_or(usize::MAX);
+    let enabled = items.iter().all(|item| item.enabled);
+    crate::egui_shell::ui_kit::segmented_control(ui, tokens, meta, &seg_opts, selected, enabled, ZLayer::Workspace)
 }
 
 pub(super) struct StudioStepperSpec<'a> {
@@ -1480,41 +1351,68 @@ pub(super) fn studio_dropdown_menu<P: Copy + PartialEq, T: Copy>(
     show_studio_dropdown_popup(ui.ctx(), tokens, meta, resp.rect, active_popup, popup_tag, trigger.enabled, popup, options)
 }
 
-pub(super) struct StudioSimpleSpinnerSpec<'a> {
-    pub(super) widget_id: &'a str,
+#[derive(Debug, Clone, Copy)]
+pub(super) enum StudioSpinnerKind {
+    LengthPt { allow_unit_switch: bool },
+    Numeric { decimals: usize },
+}
+
+pub(super) struct StudioSpinnerRowSpec<'a> {
+    pub(super) widget_id: &'static str,
     pub(super) label: &'a str,
     pub(super) command_id: Option<&'a str>,
+    pub(super) field: &'static str,
     pub(super) value: f64,
     pub(super) min: f64,
     pub(super) max: f64,
     pub(super) step: f64,
-    pub(super) decimals: usize,
     pub(super) enabled: bool,
+    pub(super) kind: StudioSpinnerKind,
 }
 
-/// Workspace dimensionless numeric spinner with standard modal-active disabled reason.
-pub(super) fn studio_simple_numeric_spinner(
+fn render_studio_spinner_row(
     ui: &mut egui::Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
-    spec: &StudioSimpleSpinnerSpec<'_>,
+    spec: &StudioSpinnerRowSpec<'_>,
     spinner_state: &mut ScrubUnitFieldState,
 ) -> StudioSpinnerOutcome {
-    let cfg = ScrubUnitFieldConfig {
-        command_id: spec.command_id,
-        step_per_pt: spec.step,
-        decimals: spec.decimals,
-        enabled: spec.enabled,
-        disabled_reason: (!spec.enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active")),
-        allow_unit_switch: false,
-        ..ScrubUnitFieldConfig::new(spec.widget_id, spec.label, spec.min, spec.max)
-    };
-    studio_numeric_spinner(ui, tokens, meta, spec.value, spinner_state, cfg)
+    match spec.kind {
+        StudioSpinnerKind::LengthPt { allow_unit_switch } => studio_length_spinner_pt(
+            ui,
+            tokens,
+            meta,
+            &StudioLengthSpinnerSpec {
+                widget_id: spec.widget_id,
+                label: spec.label,
+                command_id: spec.command_id,
+                value_pt: spec.value,
+                min_pt: spec.min,
+                max_pt: spec.max,
+                step_pt: spec.step,
+                enabled: spec.enabled,
+                allow_unit_switch,
+            },
+            spinner_state,
+        ),
+        StudioSpinnerKind::Numeric { decimals } => {
+            let cfg = ScrubUnitFieldConfig {
+                command_id: spec.command_id,
+                step_per_pt: spec.step,
+                decimals,
+                enabled: spec.enabled,
+                disabled_reason: (!spec.enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active")),
+                allow_unit_switch: false,
+                ..ScrubUnitFieldConfig::new(spec.widget_id, spec.label, spec.min, spec.max)
+            };
+            studio_numeric_spinner(ui, tokens, meta, spec.value, spinner_state, cfg)
+        }
+    }
 }
 
 /// Route a [`StudioSpinnerOutcome`] through buffered `stage_pending_edit`, direct commit, or cancel.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn handle_studio_spinner_outcome(
+fn handle_studio_spinner_outcome(
     ui: &egui::Ui,
     app: &UiApp,
     state: &mut TrailingStudioEguiState,
@@ -1537,6 +1435,110 @@ pub(super) fn handle_studio_spinner_outcome(
         }
         StudioSpinnerOutcome::Idle => {}
     }
+}
+
+/// Declarative series spinner row combining spinner rendering, pending-edit staging, and commit routing.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn studio_series_spinner_row(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    state: &mut TrailingStudioEguiState,
+    intents: &mut PendingUiIntents,
+    sheet_id: &SheetId,
+    series_index: usize,
+    apply_all: bool,
+    spec: &StudioSpinnerRowSpec<'_>,
+    spinner_state: impl FnOnce(&mut TrailingStudioEguiState) -> &mut ScrubUnitFieldState,
+    on_commit: impl FnOnce(&mut TrailingStudioEguiState, f64, &mut PendingUiIntents),
+) {
+    let outcome = render_studio_spinner_row(ui, tokens, meta, spec, spinner_state(state));
+    handle_studio_spinner_outcome(
+        ui,
+        app,
+        state,
+        spec.widget_id,
+        outcome,
+        |value| PendingStudioEditOp::GraphSeries {
+            sheet_id: sheet_id.clone(),
+            series_index,
+            apply_all,
+            field: spec.field,
+            value,
+            anchor: spec.value,
+        },
+        on_commit,
+        intents,
+    );
+}
+
+/// Declarative graph-spec spinner row combining spinner rendering, value normalization, pending-edit staging, and commit routing.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn studio_spec_spinner_row(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    state: &mut TrailingStudioEguiState,
+    intents: &mut PendingUiIntents,
+    sheet_id: &SheetId,
+    spec: &StudioSpinnerRowSpec<'_>,
+    spinner_state: impl FnOnce(&mut TrailingStudioEguiState) -> &mut ScrubUnitFieldState,
+    normalize: impl FnOnce(f64) -> f64,
+    on_commit: impl FnOnce(&mut TrailingStudioEguiState, f64, &mut PendingUiIntents),
+) {
+    let outcome = match render_studio_spinner_row(ui, tokens, meta, spec, spinner_state(state)) {
+        StudioSpinnerOutcome::Pending(val) => StudioSpinnerOutcome::Pending(normalize(val)),
+        StudioSpinnerOutcome::Committed(val) => StudioSpinnerOutcome::Committed(normalize(val)),
+        other => other,
+    };
+    handle_studio_spinner_outcome(
+        ui,
+        app,
+        state,
+        spec.widget_id,
+        outcome,
+        |value| PendingStudioEditOp::GraphSpec { sheet_id: sheet_id.clone(), field: spec.field, value, anchor: spec.value },
+        on_commit,
+        intents,
+    );
+}
+
+/// Declarative axis spinner row combining spinner rendering, pending-edit staging, and commit routing.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn studio_axis_spinner_row(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    state: &mut TrailingStudioEguiState,
+    intents: &mut PendingUiIntents,
+    sheet_id: &SheetId,
+    axis_target: u8,
+    segment_index: usize,
+    spec: &StudioSpinnerRowSpec<'_>,
+    spinner_state: impl FnOnce(&mut TrailingStudioEguiState) -> &mut ScrubUnitFieldState,
+    on_commit: impl FnOnce(&mut TrailingStudioEguiState, f64, &mut PendingUiIntents),
+) {
+    let outcome = render_studio_spinner_row(ui, tokens, meta, spec, spinner_state(state));
+    handle_studio_spinner_outcome(
+        ui,
+        app,
+        state,
+        spec.widget_id,
+        outcome,
+        |value| PendingStudioEditOp::GraphAxis {
+            sheet_id: sheet_id.clone(),
+            axis_target,
+            segment_index,
+            field: spec.field,
+            value,
+            anchor: spec.value,
+        },
+        on_commit,
+        intents,
+    );
 }
 
 pub(super) struct StudioSwitchPatchSpec<'a> {

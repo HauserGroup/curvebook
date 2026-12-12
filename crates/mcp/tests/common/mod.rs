@@ -2,11 +2,9 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! Shared test helpers for `crates/mcp` integration suites.
 
-use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, ConstantValue, CurveSamplePoint, DataSheet, FittedCurveOverlay, GraphSheet, InfoSheet, NonlinearFitSpec,
@@ -21,30 +19,22 @@ use serde_json::{Value, json};
 pub type TestResult<T = ()> = Result<T, String>;
 pub type RecordedCalls = Arc<Mutex<Vec<(String, Value)>>>;
 
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
-
 pub struct TempDir {
+    _guard: curvebook_testkit::TempDirGuard,
     pub path: PathBuf,
 }
 
 impl TempDir {
-    fn create(prefix: &str, canonicalize: bool) -> Result<Self, String> {
-        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("cb-mcp-{prefix}-{}-{seq}", std::process::id()));
-        if dir.exists() {
-            let _ = fs::remove_dir_all(&dir);
-        }
-        fs::create_dir_all(&dir).map_err(|err| format!("create temp dir `{}`: {err}", dir.display()))?;
-        let path = if canonicalize { fs::canonicalize(&dir).unwrap_or(dir) } else { dir };
-        Ok(Self { path })
-    }
-
     pub fn new(prefix: &str) -> Result<Self, String> {
-        Self::create(prefix, false)
+        let guard = curvebook_testkit::TempDirGuard::new(prefix).map_err(|err| format!("create temp dir `{prefix}`: {err}"))?;
+        let path = guard.path().to_path_buf();
+        Ok(Self { _guard: guard, path })
     }
 
     pub fn new_canonical(prefix: &str) -> Result<Self, String> {
-        Self::create(prefix, true)
+        let guard = curvebook_testkit::TempDirGuard::new_canonical(prefix).map_err(|err| format!("create temp dir `{prefix}`: {err}"))?;
+        let path = guard.path().to_path_buf();
+        Ok(Self { _guard: guard, path })
     }
 
     pub fn path(&self) -> &Path {
@@ -53,12 +43,6 @@ impl TempDir {
 
     pub fn child(&self, name: &str) -> PathBuf {
         self.path.join(name)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
     }
 }
 

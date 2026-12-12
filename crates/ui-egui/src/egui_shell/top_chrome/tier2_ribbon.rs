@@ -656,7 +656,6 @@ struct TrailingUtilitiesCtx<'a> {
     enabled: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_trailing_utilities_section(
     ui: &mut egui::Ui,
     ctx: TrailingUtilitiesCtx<'_>,

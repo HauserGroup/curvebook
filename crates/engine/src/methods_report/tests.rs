@@ -695,3 +695,89 @@ fn pvalue_stack_report_uses_analysis_threshold_and_preserves_stored_stars() -> R
 
     Ok(())
 }
+
+#[test]
+fn nonlinear_parameter_contrasts_engine_and_methods_report_honesty() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::Session;
+    use curvebook_doc::{SubcolumnMode, XyTable};
+    use serde_json::json;
+
+    let xs = [-9.0, -8.5, -8.0, -7.5, -7.0, -6.5, -6.0, -5.5, -5.0, -4.5];
+    let y_a = [5.2, 6.8, 11.4, 23.1, 46.5, 72.8, 88.2, 95.4, 98.1, 99.3];
+    let y_b = [4.9, 5.4, 7.1, 12.6, 26.4, 51.8, 76.9, 90.3, 96.2, 98.7];
+    let y_c = [5.1, 6.2, 9.5, 19.2, 41.0, 68.1, 85.4, 93.8, 97.6, 99.1];
+
+    let mut xy = XyTable::new(SubcolumnMode::Single, 3, xs.len())?;
+    xy.data_sets[0].title = "Control".to_owned();
+    xy.data_sets[1].title = "Drug B".to_owned();
+    xy.data_sets[2].title = "Drug C".to_owned();
+    for (r, &x) in xs.iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(y_a[r]);
+        xy.data_sets[1].cells[r][0] = Cell::number(y_b[r]);
+        xy.data_sets[2].cells[r][0] = Cell::number(y_c[r]);
+    }
+
+    let mut doc = ProjectDocument::new("Curve Contrasts Methods Report")?;
+    doc.add_data_sheet(DataSheet::new("ds-4pl", "Dose-Response", TableArchetype::Xy(xy))?)?;
+    let mut session = Session::from_document(doc);
+
+    // 1. AllPairs + Holm + prefer_profile_ci = true
+    session.execute(
+        "fit.run",
+        json!({
+            "source_sheet_id": "ds-4pl",
+            "sheet_id": "res-prof",
+            "kind": "log_agonist_vs_response_4pl",
+            "parameter_rules": [
+                { "name": "Bottom", "scope": "SharedGlobal" },
+                { "name": "Top", "scope": "SharedGlobal" },
+                { "name": "HillSlope", "scope": "SharedGlobal" }
+            ],
+            "parameter_contrasts": {
+                "family": "AllPairs",
+                "adjustment": "Holm",
+                "prefer_profile_ci": true
+            }
+        }),
+    )?;
+
+    let full_prof =
+        generate_methods_report_with_scope(session.document(), &SheetId::new("res-prof"), ReportFormat::PlainText, ReportScope::FullReport)?;
+    assert!(full_prof.contains("reparameterized profile-likelihood"), "expected profile-likelihood prose:\n{full_prof}");
+    assert!(full_prof.contains("family size m = 3"), "expected m = 3:\n{full_prof}");
+    assert!(full_prof.contains("Holm-Bonferroni"), "expected Holm-Bonferroni:\n{full_prof}");
+
+    let ms_prof = generate_methods_report_with_scope(session.document(), &SheetId::new("res-prof"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(ms_prof.contains("reparameterized profile-likelihood"), "expected profile-likelihood in manuscript:\n{ms_prof}");
+    assert!(ms_prof.contains("family size m = 3"), "expected m = 3 in manuscript:\n{ms_prof}");
+
+    // 2. VsControl + BenjaminiHochbergFdr + prefer_profile_ci = false -> must report joint-covariance Wald honestly
+    session.execute(
+        "fit.run",
+        json!({
+            "source_sheet_id": "ds-4pl",
+            "sheet_id": "res-wald",
+            "kind": "log_agonist_vs_response_4pl",
+            "parameter_rules": [
+                { "name": "Bottom", "scope": "SharedGlobal" },
+                { "name": "Top", "scope": "SharedGlobal" },
+                { "name": "HillSlope", "scope": "SharedGlobal" }
+            ],
+            "parameter_contrasts": {
+                "family": { "VsControl": { "control_dataset_index": 0 } },
+                "adjustment": "BenjaminiHochbergFdr",
+                "prefer_profile_ci": false
+            }
+        }),
+    )?;
+
+    let full_wald =
+        generate_methods_report_with_scope(session.document(), &SheetId::new("res-wald"), ReportFormat::PlainText, ReportScope::FullReport)?;
+    assert!(full_wald.contains("joint-covariance Wald"), "expected joint-covariance Wald prose:\n{full_wald}");
+    assert!(!full_wald.contains("reparameterized profile-likelihood"), "must not claim profile likelihood when Wald ran:\n{full_wald}");
+    assert!(full_wald.contains("family size m = 2"), "expected m = 2:\n{full_wald}");
+    assert!(full_wald.contains("Benjamini-Hochberg"), "expected BH-FDR:\n{full_wald}");
+
+    Ok(())
+}

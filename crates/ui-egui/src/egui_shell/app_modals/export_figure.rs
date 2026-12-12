@@ -13,11 +13,12 @@ use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::FormCtx;
+use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ButtonRole, ButtonSpec, ButtonWidth, ScrolledModalCfg, button, settings_card, show_scrolled_modal_with_close};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer, report_from_capture};
-use super::{AppModalFrameReport, AppModalsEguiState};
+use super::AppModalsEguiState;
+use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
 
 fn export_toggle_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, entry: AppBtn<'_>) -> bool {
     let role = if entry.selected { ButtonRole::Toggle } else { ButtonRole::Secondary };
@@ -109,7 +110,7 @@ pub(super) fn render_export_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     let locale = normalize_locale(&app.locale);
     let doc = app.document();
     let selected_renderables = gallery_selected_renderable_ids(app);
@@ -224,7 +225,7 @@ pub(super) fn render_export_modal(
         emit_export_figure_commits(app, state, &sheet_id, is_layout, &selected_renderables, intents);
     }
 
-    report_from_capture(capture)
+    capture
 }
 
 pub(crate) fn export_figure_command_and_params(app: &UiApp, is_layout: bool, sheet_id: &SheetId) -> (&'static str, serde_json::Value) {

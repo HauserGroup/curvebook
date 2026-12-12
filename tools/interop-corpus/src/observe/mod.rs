@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use crate::interop_corpus::merge_counts;
+use crate::merge_counts;
 
 pub use archive::{ArchiveObservation, HighLowOffsetProbe, observe_archive_bytes};
 pub(super) use archive::{ObservedArchiveCache, file_name_ci, observe_archive_bytes_with_cache};

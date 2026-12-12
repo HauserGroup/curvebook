@@ -5,17 +5,16 @@ use curvebook_doc::{
 };
 use curvebook_math::SafeClamp;
 use curvebook_text::{EquationSegment, SpanScript, SpanSlope, SpanWeight, parse_equation_segments};
-use egui::{Color32, Context, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, scroll_area::ScrollBarVisibility};
+use egui::{Color32, Context, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::json;
 
-use crate::i18n::tr;
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
 use crate::egui_shell::form_ctx::{CheckItem, FormCtx, SegmentItem, edit_analysis_draft};
-use crate::egui_shell::inspect_bridge::{ModalCaptureReport, ModalCaptureSpec, finalize_egui_modal_response};
+use crate::egui_shell::inspect_bridge::ModalCaptureReport;
 use crate::egui_shell::stat_anova_modal::{ClippedTextSpec, column_titles_for_draft, render_clipped_text};
-use crate::egui_shell::ui_kit::{ButtonRole, ButtonSpec, ButtonWidth, button, paint_icon_button_named, record_widget};
+use crate::egui_shell::ui_kit::{ButtonRole, ButtonSpec, ButtonWidth, ModalScrollMode, ModalShellSpec, button, record_widget, show_modal_shell};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 /// Shared modal chrome configuration for Wave 4 native `egui` dialogs (`R15.4`).
@@ -57,141 +56,44 @@ where
     let inner_h = (modal_h - 24.0).max(180.0);
     let footer_h = cfg.footer_reserve_pt.max(36.0);
 
-    let area = egui::Modal::default_area(Id::unique(("wave4_modal_area", cfg.widget_id))).constrain_to(screen);
-    let frame = egui::Frame::window(&ctx.global_style())
-        .fill(tokens.panel_bg)
-        .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, crate::egui_shell::ui_kit::float_edge_color(tokens)))
-        .shadow(tokens.elevation_modal.ambient)
-        .corner_radius(CornerRadius::same(tokens.metrics.radius_lg))
-        .inner_margin(egui::Margin::same(tokens.metrics.space_lg as i8));
+    let mut spec = ModalShellSpec::new(Id::unique(("wave4_modal", cfg.widget_id)), cfg.widget_id, cfg.title);
+    spec.scroll_id_salt = Some(Id::unique(("wave4_body_scroll", cfg.widget_id)));
+    spec.min_size = Vec2::new(inner_w, inner_h);
+    spec.max_size = Vec2::new(inner_w, inner_h);
+    spec.constrain_to_screen = true;
+    spec.show_close_x = true;
+    spec.banner = cfg.subtitle_or_banner;
+    spec.banner_widget_id = cfg.banner_widget_id;
+    spec.scroll_mode = if cfg.use_body_scroll {
+        ModalScrollMode::Vertical { drag_scroll: false, gutter_pt: 18.0, always_visible: false }
+    } else {
+        ModalScrollMode::None
+    };
+    spec.fill_scroll_height = true;
+    spec.use_window_frame = true;
+    spec.footer_reserve_pt = footer_h;
+    spec.footer_separator = true;
+    spec.post_header_space = 4.0;
 
-    let modal_resp =
-        egui::Modal::new(Id::unique(("wave4_modal", cfg.widget_id))).backdrop_color(tokens.scrim).area(area).frame(frame).show(ctx, |ui| {
-            ui.set_min_size(Vec2::new(inner_w, inner_h));
-            ui.set_max_size(Vec2::new(inner_w, inner_h));
-            crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, tokens);
-
-            // Header strip
-            ui.horizontal(|ui| {
-                ui.set_min_width(inner_w);
-                let close_side = tokens.metrics.min_hit_target_pt;
-                let title_w = (inner_w - close_side - tokens.metrics.space_md).max(80.0);
-                let _ = crate::egui_shell::ui_kit::clipped_label(
-                    ui,
-                    meta,
-                    crate::egui_shell::ui_kit::ClippedLabelSpec {
-                        widget_id: "modal.title",
-                        role: "label",
-                        text: cfg.title,
-                        max_w: title_w,
-                        fixed_width: false,
-                        min_h: close_side,
-                        font: crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens),
-                        color: tokens.text_strong,
-                        z_layer: ZLayer::ModalDialog,
-                        tooltip: None,
-                        record_meta: true,
-                        record_value: true,
-                        skip_offscreen: false,
-                    },
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (_, close_alloc) = ui.allocate_exact_size(Vec2::splat(close_side), Sense::click());
-                    let close_lbl = tr(tokens.locale, "btn.cancel");
-                    let close_resp = paint_icon_button_named(ui, close_alloc, crate::egui_shell::icons::IconId::X, close_lbl, close_lbl, false);
-                    record_widget(
-                        ui,
-                        meta,
-                        &close_resp,
-                        "modal.close",
-                        "button",
-                        close_lbl,
-                        None,
-                        None,
-                        true,
-                        None,
-                        ZLayer::ModalDialog,
-                        false,
-                        None,
-                    );
-                    if close_resp.clicked() {
-                        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                    }
-                });
-            });
-
-            if let Some(banner_text) = cfg.subtitle_or_banner
-                && !banner_text.trim().is_empty()
-            {
-                ui.add_space(4.0);
-                let banner_frame = egui::Frame::NONE
-                    .fill(tokens.surface_recessed)
-                    .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, crate::egui_shell::ui_kit::card_edge_color(tokens)))
-                    .corner_radius(CornerRadius::same(tokens.metrics.radius_sm))
-                    .inner_margin(egui::Margin::symmetric(8, 4));
-                let bw = (inner_w - 16.0).max(120.0);
-                banner_frame.show(ui, |ui| {
-                    ui.set_width(bw);
-                    ui.set_max_width(bw);
-                    render_clipped_text(
-                        ui,
-                        meta,
-                        ClippedTextSpec {
-                            widget_id: cfg.banner_widget_id,
-                            role: "status",
-                            text: banner_text,
-                            font_size: 11.5,
-                            color: tokens.text_strong,
-                            z_layer: ZLayer::ModalDialog,
-                            tooltip: None,
-                            record_meta: true,
-                        },
-                    );
-                });
-            }
-
-            header_extra(ui, state, meta, intents);
-            ui.add_space(4.0);
-
-            let body_h = (ui.available_height() - footer_h - 6.0).max(72.0);
-            if cfg.use_body_scroll {
-                let scroll_w = (inner_w - 18.0).max(160.0);
-                egui::ScrollArea::vertical()
-                    .id_salt(("wave4_body_scroll", cfg.widget_id))
-                    .max_height(body_h)
-                    .min_scrolled_height(body_h)
-                    .auto_shrink([false, false])
-                    .scroll_source(egui::scroll_area::ScrollSource { mouse_wheel: true, scroll_bar: true, ..egui::scroll_area::ScrollSource::NONE })
-                    .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                    .show(ui, |ui| {
-                        ui.set_width(scroll_w);
-                        ui.set_max_width(scroll_w);
-                        body_fn(ui, state, scroll_w, body_h, meta, intents);
-                    });
-            } else {
-                ui.allocate_ui(Vec2::new(inner_w, body_h), |ui| {
-                    ui.set_width(inner_w);
-                    ui.set_max_width(inner_w);
-                    body_fn(ui, state, inner_w, body_h, meta, intents);
-                });
-            }
-
-            ui.add_space(4.0);
-            ui.separator();
+    let mut shared = (state, intents);
+    let out = show_modal_shell(
+        ctx,
+        tokens,
+        meta,
+        spec,
+        &mut shared,
+        |ui, meta, (state, intents)| header_extra(ui, state, meta, intents),
+        |ui, w, h, meta, (state, intents)| body_fn(ui, state, w, h, meta, intents),
+        |ui, meta, (state, intents)| {
             ui.allocate_ui(Vec2::new(inner_w, (footer_h - 6.0).max(28.0)), |ui| {
                 footer_fn(ui, state, meta, intents);
             });
-        });
-
-    let title_for_ak = cfg.title.to_owned();
-    modal_resp.response.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Dialog, true, title_for_ak.clone()));
-
-    finalize_egui_modal_response(
-        ctx,
-        &modal_resp,
-        ModalCaptureSpec { widget_id: cfg.widget_id, title: cfg.title, z_dialog: ZLayer::ModalDialog },
-        meta,
-    )
+        },
+    );
+    if out.close_x_clicked {
+        shared.1.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+    }
+    out.capture
 }
 
 /// Shared modal button renderer supporting primary styling, truncation tooltips, and disabled reasons.
@@ -311,7 +213,15 @@ pub(in crate::egui_shell) fn render_tex_equation_preview(
     let a11y = tex.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, a11y.clone()));
     let resp = resp.on_hover_text(tex);
-    record_widget(ui, meta, &resp, widget_id, "label", tex, None, Some(json!({ "tex": tex })), true, None, ZLayer::ModalDialog, false, None);
+    record_widget(
+        ui,
+        meta,
+        &resp,
+        crate::egui_shell::ui_kit::WidgetMetaSpec {
+            value: Some(json!({ "tex": tex })),
+            ..crate::egui_shell::ui_kit::WidgetMetaSpec::new(widget_id, "label", tex, ZLayer::ModalDialog)
+        },
+    );
 }
 
 fn measure_equation_segments(ui: &Ui, segments: &[EquationSegment], font_size: f32) -> (f32, f32) {

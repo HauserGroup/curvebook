@@ -44,8 +44,8 @@ use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BlandAltmanSpec, BootstrapCiMethod, BootstrapCiSpec, Cell, ChecklistItem, ChecklistStatus, CurveSamplePoint,
     DataSheet, EquivalenceBoundsUnit, FittedCurveOverlay, LognormalRowTestMode, MultipleRowTestsSpec, MultipleVariablesTable, ObservationAccounting,
-    ObservationAccountingKind, PValueFormat, PairwiseComparisonRecord, ResultBootstrapDistribution, ResultCell, ResultSheet, ResultTabKind,
-    TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole, XColumnMode,
+    ObservationAccountingKind, PValueFormat, PairedTrimmedEstimand, PairwiseComparisonRecord, ResultBootstrapDistribution, ResultCell, ResultSheet,
+    ResultTabKind, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole, XColumnMode,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::sum::SummaryMoments;
@@ -69,8 +69,13 @@ use super::parametric::{
     two_group_method_supports_bootstrap_ci, two_group_method_supports_tost, unpaired_t_test, unpaired_t_test_from_summary_with_alternative,
     unpaired_t_test_with_alternative, welch_t_test, welch_t_test_from_summary_with_alternative, welch_t_test_with_alternative,
 };
+use super::shift_function::{ShiftFunctionResult, doksum_shift_function};
+use super::yuen::{PairedYuenResult, UnpairedYuenResult, yuen_paired_test, yuen_unpaired_test};
 use crate::CancellableStatsError;
-use crate::bootstrap::{bootstrap_two_group_paired_with_distributions, bootstrap_two_group_unpaired_with_distributions, validate_bootstrap_spec};
+use crate::bootstrap::{
+    bootstrap_two_group_paired_with_distributions, bootstrap_two_group_unpaired_with_distributions, bootstrap_yuen_paired_studentized_t,
+    bootstrap_yuen_unpaired_studentized_t, validate_bootstrap_spec,
+};
 use crate::column::{
     OneSampleTResult, one_sample_t_test_with_alternative, shapiro_wilk, summarize_pre_summarized_points, wilcoxon_max_achievable_coverage_percent,
 };
@@ -492,7 +497,11 @@ fn run_two_group_analysis_inner(
         let MvTwoGroupExtraction { group_a: lvl_a, group_b: lvl_b, skipped_missing, ignored_non_numeric, accounting } = mv_in;
         if matches!(
             tg.method,
-            TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest
+            TwoGroupMethod::PairedT
+                | TwoGroupMethod::RatioPairedT
+                | TwoGroupMethod::WilcoxonSignedRank
+                | TwoGroupMethod::PairedSignTest
+                | TwoGroupMethod::PairedYuenT
         ) {
             return Err(StatsError::InvalidParameter { name: "paired_method_on_mv_categorical_grouping", value: 0.0 }.into());
         }
@@ -555,10 +564,20 @@ fn run_two_group_analysis_inner(
                 populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
                 append_unpaired_normality_checklist(&mut res.checklist, &lvl_a.values, &lvl_b.values, true, conf.alpha());
             }
+            TwoGroupMethod::ShiftFunction => {
+                let boot_spec = tg.bootstrap_ci.unwrap_or_default();
+                let out = doksum_shift_function(&lvl_a.values, &lvl_b.values, conf, boot_spec)?;
+                populate_shift_function_sheet(&mut res, pair, &out, conf);
+            }
+            TwoGroupMethod::YuenT => {
+                let out = yuen_unpaired_test(&lvl_a.values, &lvl_b.values, tg.trim_proportion, alternative, conf)?;
+                populate_unpaired_yuen_sheet(&mut res, pair, &out, fmt);
+            }
             TwoGroupMethod::PairedT
             | TwoGroupMethod::RatioPairedT
             | TwoGroupMethod::WilcoxonSignedRank
             | TwoGroupMethod::PairedSignTest
+            | TwoGroupMethod::PairedYuenT
             | TwoGroupMethod::OneSampleT { .. }
             | TwoGroupMethod::OneSampleWilcoxon { .. }
             | TwoGroupMethod::OneSampleRatioT { .. } => {}
@@ -566,8 +585,10 @@ fn run_two_group_analysis_inner(
         res.observation_accounting = Some(accounting);
         append_listwise_filtered_checklist_and_footnote(&mut res, "Two-group comparison", skipped_missing, lvl_a.values.len() + lvl_b.values.len());
         append_ignored_text_checklist_and_footnote(&mut res, "two-group comparison", &ignored_non_numeric);
-        if let Some(boot_spec) = tg.bootstrap_ci {
-            append_two_group_bootstrap_tab(&mut res, pair, &lvl_a.values, &lvl_b.values, false, is_lognormal, boot_spec, conf)?;
+        if tg.method != TwoGroupMethod::ShiftFunction
+            && let Some(boot_spec) = tg.bootstrap_ci
+        {
+            append_selected_two_group_bootstrap_tab(&mut res, pair, &lvl_a.values, &lvl_b.values, false, is_lognormal, tg, boot_spec, conf)?;
         }
         return Ok(res);
     }
@@ -691,16 +712,59 @@ fn run_two_group_analysis_inner(
             res.observation_accounting = Some(unpaired_accounting());
             append_ignored_text_checklist_and_footnote(&mut res, "lognormal Welch t test", &unpaired_ignored());
         }
+        TwoGroupMethod::ShiftFunction => {
+            let boot_spec = tg.bootstrap_ci.unwrap_or_default();
+            let out = doksum_shift_function(&ca.values, &cb.values, conf, boot_spec)?;
+            populate_shift_function_sheet(&mut res, pair, &out, conf);
+            res.observation_accounting = Some(unpaired_accounting());
+            append_ignored_text_checklist_and_footnote(&mut res, "Doksum shift function", &unpaired_ignored());
+        }
+        TwoGroupMethod::YuenT => {
+            let out = yuen_unpaired_test(&ca.values, &cb.values, tg.trim_proportion, alternative, conf)?;
+            populate_unpaired_yuen_sheet(&mut res, pair, &out, fmt);
+            res.observation_accounting = Some(unpaired_accounting());
+            append_ignored_text_checklist_and_footnote(&mut res, "Yuen's trimmed-mean t test", &unpaired_ignored());
+        }
+        TwoGroupMethod::PairedYuenT => {
+            let report = extract_paired_values_with_report(sheet, ca.index, cb.index)?;
+            let out = yuen_paired_test(&report.xs, &report.ys, tg.trim_proportion, tg.paired_trimmed_estimand, alternative, conf)?;
+            populate_paired_yuen_sheet(&mut res, pair, &out, fmt);
+            report_paired_extraction(&mut res, "Paired Yuen trimmed-mean t test", &ca.label, &cb.label, &report);
+            paired_bootstrap_data = Some((report.xs, report.ys));
+        }
         TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. } => {}
     }
-    if let Some(boot_spec) = tg.bootstrap_ci {
-        if let Some((px, py)) = paired_bootstrap_data {
-            append_two_group_bootstrap_tab(&mut res, pair, &px, &py, true, is_lognormal, boot_spec, conf)?;
-        } else {
-            append_two_group_bootstrap_tab(&mut res, pair, &ca.values, &cb.values, false, is_lognormal, boot_spec, conf)?;
-        }
+    if tg.method != TwoGroupMethod::ShiftFunction
+        && let Some(boot_spec) = tg.bootstrap_ci
+    {
+        let (vals_a, vals_b, is_paired) = match &paired_bootstrap_data {
+            Some((px, py)) => (px.as_slice(), py.as_slice(), true),
+            None => (ca.values.as_slice(), cb.values.as_slice(), false),
+        };
+        append_selected_two_group_bootstrap_tab(&mut res, pair, vals_a, vals_b, is_paired, is_lognormal, tg, boot_spec, conf)?;
     }
     Ok(res)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_selected_two_group_bootstrap_tab(
+    res: &mut ResultSheet,
+    pair: GroupPairMeta<'_>,
+    vals_a: &[f64],
+    vals_b: &[f64],
+    paired: bool,
+    is_lognormal: bool,
+    tg: &TwoGroupSpec,
+    boot_spec: BootstrapCiSpec,
+    conf: ConfidenceLevel,
+) -> Result<(), StatsError> {
+    match tg.method {
+        TwoGroupMethod::YuenT => append_yuen_bootstrap_tab(res, pair, vals_a, vals_b, tg.trim_proportion, None, boot_spec, conf),
+        TwoGroupMethod::PairedYuenT => {
+            append_yuen_bootstrap_tab(res, pair, vals_a, vals_b, tg.trim_proportion, Some(tg.paired_trimmed_estimand), boot_spec, conf)
+        }
+        _ => append_two_group_bootstrap_tab(res, pair, vals_a, vals_b, paired, is_lognormal, boot_spec, conf),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2240,50 +2304,33 @@ fn append_unpaired_checklist(checklist: &mut Vec<ChecklistItem>, out: &UnpairedT
         ));
     }
     let assumes_equal_var = !matches!(out.method_label, "Welch's t test" | "Lognormal Welch's t test");
-    let f_violated = out.f_test.p_value <= alpha;
     let levene_opt = if has_raw_replicates { out.levene_median.as_ref() } else { None };
-    let levene_violated = levene_opt.is_some_and(|lev| lev.p_value <= alpha);
-    if assumes_equal_var && (f_violated || levene_violated) {
-        let (metric, explanation) = if f_violated {
-            (
-                Some(format!("F = {:.3}, p = {:.4}", out.f_test.f_statistic, out.f_test.p_value)),
-                "F-test indicates unequal group variances (p <= alpha), violating the equal-variance assumption of pooled-variance Student t tests.",
-            )
-        } else if let Some(levene) = levene_opt {
-            (
-                Some(format!("Levene(median) F = {:.3}, p = {:.4}", levene.f_statistic, levene.p_value)),
-                "Brown-Forsythe (Levene median) test suggests unequal group variances at the chosen alpha; inspect group spread plots because pooled-variance Student t-tests assume equal variances.",
-            )
-        } else {
-            (
-                Some(format!("F = {:.3}, p = {:.4}", out.f_test.f_statistic, out.f_test.p_value)),
-                "Variance F-test suggests unequal group variances at the chosen alpha; inspect group spread plots because pooled-variance Student t-tests assume equal variances.",
-            )
-        };
-        checklist.push(checklist_item("Homogeneity of variances", ChecklistStatus::Violated, metric, explanation));
-    } else if let Some(levene) = levene_opt {
-        checklist.push(checklist_item(
-            "Variance homogeneity check",
-            if levene_violated { ChecklistStatus::Info } else { ChecklistStatus::Pass },
-            Some(format!("Levene(median) F = {:.3}, p = {:.4}", levene.f_statistic, levene.p_value)),
-            if levene_violated {
-                "Levene (median) test suggests heterogeneous group variances; Welch's t-test does not assume equal variances."
-            } else {
-                "Levene (median) test shows weak evidence of unequal group variances; a large P value does not prove equal variances, so inspect group spreads visually."
-            },
-        ));
-    } else {
-        checklist.push(checklist_item(
-            "Variance homogeneity check",
-            if f_violated { ChecklistStatus::Info } else { ChecklistStatus::Pass },
-            Some(format!("F = {:.3}, p = {:.4}", out.f_test.f_statistic, out.f_test.p_value)),
-            if f_violated {
-                "Variance F-test suggests unequal group variances at the chosen alpha; Welch's t-test does not assume equal variances."
-            } else {
-                "Variance F-test shows weak evidence of unequal group variances; a large P value does not prove equal variances, so inspect group spreads visually."
-            },
-        ));
-    }
+    let f_rejects = out.f_test.p_value <= alpha;
+    let (diagnostic, statistic, p_value) = match levene_opt {
+        Some(levene) if !assumes_equal_var || !f_rejects => ("Levene (median) test", levene.f_statistic, levene.p_value),
+        _ => ("Variance F-test", out.f_test.f_statistic, out.f_test.p_value),
+    };
+    let (status, explanation) = match (p_value <= alpha, assumes_equal_var) {
+        (true, true) => (
+            ChecklistStatus::Warn,
+            format!(
+                "{diagnostic} suggests unequal group variances. The reported pooled-variance P value and confidence interval rely on equal variances."
+            ),
+        ),
+        (true, false) => {
+            (ChecklistStatus::Info, format!("{diagnostic} suggests unequal group variances. The Welch calculation allows unequal variances."))
+        }
+        (false, _) => (
+            ChecklistStatus::Info,
+            format!("No violation detected by the {diagnostic} at the chosen alpha. Small samples can give this check low power."),
+        ),
+    };
+    checklist.push(checklist_item(
+        "Variance homogeneity check",
+        status,
+        Some(format!("{diagnostic}: F = {statistic:.3}, p = {p_value:.4}")),
+        explanation,
+    ));
     if !has_raw_replicates {
         checklist.push(checklist_item(
             "Pre-summarized input mode",
@@ -2309,12 +2356,12 @@ fn append_unpaired_normality_checklist(checklist: &mut Vec<ChecklistItem>, vals_
         let violated = !worst.passed;
         checklist.push(checklist_item(
             if is_lognormal { "Lognormality of group values" } else { "Normality of group values" },
-            if violated { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
+            if violated { ChecklistStatus::Warn } else { ChecklistStatus::Info },
             Some(format!("min Shapiro-Wilk W = {:.4}, p = {:.4}", worst.statistic, worst.p_value)),
             if violated {
                 "Shapiro-Wilk test suggests at least one group departs from Gaussian normality; inspect group distributions and Normal Q-Q plots."
             } else {
-                "Shapiro-Wilk test shows weak evidence against Gaussian normality; a large P value does not prove normality, so inspect group distributions and Normal Q-Q plots."
+                "No violation detected by Shapiro-Wilk among the groups tested. Small samples can give this check low power."
             },
         ));
     }
@@ -2340,12 +2387,12 @@ fn append_paired_normality_checklist(checklist: &mut Vec<ChecklistItem>, vals_a:
         let violated = !sw.passed;
         checklist.push(checklist_item(
             "Normality of paired differences",
-            if violated { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
+            if violated { ChecklistStatus::Warn } else { ChecklistStatus::Info },
             Some(format!("Shapiro-Wilk W = {:.4}, p = {:.4}", sw.statistic, sw.p_value)),
             if violated {
                 "Shapiro-Wilk test suggests paired differences depart from Gaussian normality; inspect the distribution of differences and a Normal Q-Q plot."
             } else {
-                "Shapiro-Wilk test shows weak evidence against Gaussian normality of paired differences; a large P value does not prove normality, so inspect the distribution of differences and a Normal Q-Q plot."
+                "No violation detected by Shapiro-Wilk for the paired differences. Small samples can give this check low power."
             },
         ));
     }
@@ -2729,6 +2776,72 @@ fn populate_ks_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, out: &TwoSa
     ));
 }
 
+fn populate_shift_function_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, out: &ShiftFunctionResult, conf: ConfidenceLevel) {
+    let GroupPairMeta { lbl_a, lbl_b, .. } = pair;
+    let pct = conf.percent();
+    let mut tab = TabBuilder::new("shift-function", "Doksum Shift Function (Deciles)", ResultTabKind::MainSummary).headers([
+        "Decile (q)",
+        &format!("{lbl_a} Quantile (HD)"),
+        &format!("{lbl_b} Quantile (HD)"),
+        &format!("Difference ({lbl_a} - {lbl_b})"),
+        "Bootstrap SE",
+        &format!("{pct}% Simultaneous CI Lower"),
+        &format!("{pct}% Simultaneous CI Upper"),
+        "Excludes Zero (Simultaneous)",
+    ]);
+
+    let mut n_excluding_zero = 0_usize;
+    for (idx, d) in out.deciles.iter().enumerate() {
+        let decile_pct = (idx + 1) * 10;
+        if d.excludes_zero {
+            n_excluding_zero += 1;
+        }
+        tab.push_row(
+            format!("{decile_pct}th percentile"),
+            [
+                num_cell(d.quantile),
+                num_cell(d.group_a_quantile),
+                num_cell(d.group_b_quantile),
+                num_cell(d.difference),
+                num_cell(d.bootstrap_se),
+                num_cell(d.ci_lower),
+                num_cell(d.ci_upper),
+                ResultCell::Boolean(d.excludes_zero),
+            ],
+        );
+        push_scalar(res, format!("ShiftD{decile_pct}"), None, d.difference);
+    }
+
+    tab.push_footnote(format!(
+        "Doksum (1974) decile shift function comparing {lbl_a} (n = {}) minus {lbl_b} (n = {}) across deciles 0.1..=0.9 using Harrell-Davis (1982) quantiles. {pct}% simultaneous confidence band calibrated via deterministic studentized sup-t bootstrap across all 9 deciles (B = {}, seed = {}, critical value c_sim = {:.4}; Wilcox 1995; Montiel Olea & Plagborg-Møller 2019).",
+        out.n_a, out.n_b, out.resamples, out.seed, out.simultaneous_critical_value
+    ));
+    res.tabs.push(tab.build());
+
+    if let Some(med) = out.deciles.get(4) {
+        push_scalar(res, "ShiftMedian", None, med.difference);
+        push_scalar(res, "ShiftMedianSimCiLower", None, med.ci_lower);
+        push_scalar(res, "ShiftMedianSimCiUpper", None, med.ci_upper);
+    }
+    push_scalar(res, "SimultaneousCriticalValue", None, out.simultaneous_critical_value);
+    push_scalar(res, "BootstrapResamples", None, f64::from(out.resamples));
+    if out.seed <= BootstrapCiSpec::MAX_SEED {
+        push_scalar(res, "BootstrapSeed", None, out.seed as f64);
+    }
+    push_scalar(res, "N_A", None, out.n_a as f64);
+    push_scalar(res, "N_B", None, out.n_b as f64);
+
+    res.checklist.push(checklist_item(
+        "Doksum decile shift function",
+        ChecklistStatus::Pass,
+        Some(format!("{n_excluding_zero} / 9 deciles exclude zero")),
+        format!(
+            "Harrell-Davis decile differences computed with {pct}% simultaneous sup-t bootstrap confidence band (B = {}, seed = {}).",
+            out.resamples, out.seed
+        ),
+    ));
+}
+
 fn populate_one_sample_t_sheet_impl(res: &mut ResultSheet, label: &str, values: Option<&[f64]>, out: &OneSampleTResult, fmt: SheetFormatCtx) {
     let SheetFormatCtx { conf, p_fmt } = fmt;
     let alt_label = one_sample_t_alt_label(out.alternative, false);
@@ -3020,4 +3133,259 @@ fn populate_tost_sheet(res: &mut ResultSheet, header: &str, tost: &TostResult, f
         Some(format!("{} (p_TOST = {:.4})", tost.decision.label(), tost.p_tost)),
         explanation,
     ));
+}
+
+fn populate_unpaired_yuen_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, out: &UnpairedYuenResult, fmt: SheetFormatCtx) {
+    let GroupPairMeta { idx_a, idx_b, lbl_a, lbl_b } = pair;
+    let SheetFormatCtx { conf, p_fmt } = fmt;
+    let alpha = conf.alpha();
+    let pct = conf.percent();
+    let trim_pct = out.trim_proportion * 100.0;
+    let alt_label = match out.alternative {
+        AlternativeHypothesis::TwoSided => "Two-sided (H1: mu_t,A != mu_t,B)",
+        AlternativeHypothesis::Greater => "One-sided: Greater (H1: mu_t,A > mu_t,B)",
+        AlternativeHypothesis::Less => "One-sided: Less (H1: mu_t,A < mu_t,B)",
+    };
+
+    let tab = KvTabBuilder::new("yuen-t", "Yuen's trimmed-mean t test", ResultTabKind::MainSummary, format!("{lbl_a} vs. {lbl_b}"))
+        .p("P value", out.p_value, p_fmt, alpha)
+        .text("Hypothesis alternative", alt_label)
+        .text("Target estimand", "Difference of population trimmed means (mu_t,A - mu_t,B)")
+        .num("Yuen t statistic", out.t_statistic)
+        .num("Welch-type degrees of freedom (df)", out.df)
+        .num("Trimming proportion per tail", out.trim_proportion)
+        .num(format!("Trimmed mean ({lbl_a})"), out.trimmed_mean_a)
+        .num(format!("Trimmed mean ({lbl_b})"), out.trimmed_mean_b)
+        .num("Difference of trimmed means (A - B)", out.difference)
+        .num("SE of trimmed-mean difference", out.se_difference)
+        .ci(format!("{pct}% CI of trimmed-mean difference"), out.ci.0, out.ci.1)
+        .num(format!("Winsorized SD ({lbl_a})"), out.winsorized_sd_a)
+        .num(format!("Winsorized SD ({lbl_b})"), out.winsorized_sd_b)
+        .num(format!("Values trimmed per tail ({lbl_a})"), out.trimmed_per_tail_a as f64)
+        .num(format!("Values trimmed per tail ({lbl_b})"), out.trimmed_per_tail_b as f64)
+        .num(format!("Effective N after trimming ({lbl_a})"), out.effective_n_a as f64)
+        .num(format!("Effective N after trimming ({lbl_b})"), out.effective_n_b as f64)
+        .num(format!("N ({lbl_a})"), out.n_a as f64)
+        .num(format!("N ({lbl_b})"), out.n_b as f64)
+        .footnote(format!(
+            "Yuen's unpaired trimmed-mean t test (Yuen 1974; Wilcox 2017, §5.3) compares population trimmed means (not arithmetic means) with {trim_pct:.1}% trimmed from each tail ({} trimmed per tail in {lbl_a}, effective h = {}; {} trimmed per tail in {lbl_b}, effective h = {}).",
+            out.trimmed_per_tail_a, out.effective_n_a, out.trimmed_per_tail_b, out.effective_n_b
+        ))
+        .build();
+    res.tabs.push(tab);
+    res.p_value_method = Some(curvebook_doc::RuntimePValueMethod::SatterthwaiteT);
+
+    push_scalar(res, "PValue", None, out.p_value);
+    push_scalar(res, "TStatistic", None, out.t_statistic);
+    push_scalar(res, "DF", None, out.df);
+    push_scalar(res, "TrimmedMeanDifference", None, out.difference);
+    push_scalar(res, "SEOfDifference", None, out.se_difference);
+    push_scalar(res, "CILower", None, out.ci.0);
+    push_scalar(res, "CIUpper", None, out.ci.1);
+    push_scalar(res, "TrimProportion", None, out.trim_proportion);
+    push_scalar(res, "TrimmedMean", Some(idx_a), out.trimmed_mean_a);
+    push_scalar(res, "TrimmedMean", Some(idx_b), out.trimmed_mean_b);
+    push_scalar(res, "WinsorizedSD", Some(idx_a), out.winsorized_sd_a);
+    push_scalar(res, "WinsorizedSD", Some(idx_b), out.winsorized_sd_b);
+    push_scalar(res, "TrimmedPerTail", Some(idx_a), out.trimmed_per_tail_a as f64);
+    push_scalar(res, "TrimmedPerTail", Some(idx_b), out.trimmed_per_tail_b as f64);
+    push_scalar(res, "TrimmedEffectiveN", Some(idx_a), out.effective_n_a as f64);
+    push_scalar(res, "TrimmedEffectiveN", Some(idx_b), out.effective_n_b as f64);
+    push_scalar(res, "N", Some(idx_a), out.n_a as f64);
+    push_scalar(res, "N", Some(idx_b), out.n_b as f64);
+
+    res.pairwise_comparisons.push(PairwiseComparisonRecord {
+        group_a: idx_a,
+        group_b: idx_b,
+        label_a: lbl_a.to_owned(),
+        label_b: lbl_b.to_owned(),
+        estimate_diff: Some(out.difference),
+        raw_p_or_q: out.p_value,
+        is_fdr_q: false,
+        significant: out.p_value <= alpha,
+    });
+    res.checklist.push(checklist_item(
+        "Trimmed-mean population estimand",
+        ChecklistStatus::Info,
+        Some(format!(
+            "{trim_pct:.1}%/tail ({} per tail in {lbl_a}, {} per tail in {lbl_b})",
+            out.trimmed_per_tail_a, out.trimmed_per_tail_b
+        )),
+        "Yuen's test compares population trimmed means rather than arithmetic means and accommodates unequal variances via Welch-type degrees of freedom (Yuen 1974).",
+    ));
+}
+
+fn populate_paired_yuen_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, out: &PairedYuenResult, fmt: SheetFormatCtx) {
+    let GroupPairMeta { idx_a, idx_b, lbl_a, lbl_b } = pair;
+    let SheetFormatCtx { conf, p_fmt } = fmt;
+    let alpha = conf.alpha();
+    let pct = conf.percent();
+    let trim_pct = out.trim_proportion * 100.0;
+    let (estimand_label, estimand_code, alt_label) = match out.estimand {
+        PairedTrimmedEstimand::WithinPairDifferences => (
+            "Trimmed mean of within-pair differences (mu_t(A - B))",
+            0.0,
+            match out.alternative {
+                AlternativeHypothesis::TwoSided => "Two-sided (H1: mu_t(A - B) != 0)",
+                AlternativeHypothesis::Greater => "One-sided: Greater (H1: mu_t(A - B) > 0)",
+                AlternativeHypothesis::Less => "One-sided: Less (H1: mu_t(A - B) < 0)",
+            },
+        ),
+        PairedTrimmedEstimand::MarginalTrimmedMeans => (
+            "Difference of marginal population trimmed means (mu_t(A) - mu_t(B))",
+            1.0,
+            match out.alternative {
+                AlternativeHypothesis::TwoSided => "Two-sided (H1: mu_t(A) - mu_t(B) != 0)",
+                AlternativeHypothesis::Greater => "One-sided: Greater (H1: mu_t(A) - mu_t(B) > 0)",
+                AlternativeHypothesis::Less => "One-sided: Less (H1: mu_t(A) - mu_t(B) < 0)",
+            },
+        ),
+    };
+
+    let tab = KvTabBuilder::new("paired-yuen-t", "Paired Yuen trimmed-mean t test", ResultTabKind::MainSummary, format!("{lbl_a} vs. {lbl_b}"))
+        .p("P value", out.p_value, p_fmt, alpha)
+        .text("Hypothesis alternative", alt_label)
+        .text("Target estimand", estimand_label)
+        .num("Paired Yuen t statistic", out.t_statistic)
+        .num("Degrees of freedom (df)", out.df)
+        .num("Trimming proportion per tail", out.trim_proportion)
+        .num("Trimmed-mean contrast estimate", out.estimate)
+        .num("SE of estimate", out.se_estimate)
+        .ci(format!("{pct}% CI of trimmed-mean contrast"), out.ci.0, out.ci.1)
+        .num(format!("Marginal trimmed mean ({lbl_a})"), out.trimmed_mean_a)
+        .num(format!("Marginal trimmed mean ({lbl_b})"), out.trimmed_mean_b)
+        .num("Winsorized SD of paired contrast", out.winsorized_sd_diff)
+        .num("Values trimmed per tail", out.trimmed_per_tail as f64)
+        .num("Effective pairs after trimming (h)", out.effective_n as f64)
+        .num("Number of pairs (n)", out.n_pairs as f64)
+        .footnote(format!(
+            "Paired Yuen trimmed-mean t test (Wilcox 2017, §5.9) targets the {estimand_label} (not arithmetic means) with {trim_pct:.1}% trimmed from each tail ({} trimmed per tail out of {} pairs, effective h = {}, df = {}).",
+            out.trimmed_per_tail, out.n_pairs, out.effective_n, out.df
+        ))
+        .build();
+    res.tabs.push(tab);
+
+    push_scalar(res, "PValue", None, out.p_value);
+    push_scalar(res, "TStatistic", None, out.t_statistic);
+    push_scalar(res, "DF", None, out.df);
+    push_scalar(res, "TrimmedMeanDifference", None, out.estimate);
+    push_scalar(res, "SEOfDifference", None, out.se_estimate);
+    push_scalar(res, "CILower", None, out.ci.0);
+    push_scalar(res, "CIUpper", None, out.ci.1);
+    push_scalar(res, "TrimProportion", None, out.trim_proportion);
+    push_scalar(res, "PairedTrimmedEstimandCode", None, estimand_code);
+    push_scalar(res, "TrimmedMean", Some(idx_a), out.trimmed_mean_a);
+    push_scalar(res, "TrimmedMean", Some(idx_b), out.trimmed_mean_b);
+    push_scalar(res, "WinsorizedSDOfDiff", None, out.winsorized_sd_diff);
+    push_scalar(res, "TrimmedPerTail", None, out.trimmed_per_tail as f64);
+    push_scalar(res, "TrimmedEffectiveN", None, out.effective_n as f64);
+    push_scalar(res, "NPairs", None, out.n_pairs as f64);
+
+    res.pairwise_comparisons.push(PairwiseComparisonRecord {
+        group_a: idx_a,
+        group_b: idx_b,
+        label_a: lbl_a.to_owned(),
+        label_b: lbl_b.to_owned(),
+        estimate_diff: Some(out.estimate),
+        raw_p_or_q: out.p_value,
+        is_fdr_q: false,
+        significant: out.p_value <= alpha,
+    });
+    res.checklist.push(checklist_item(
+        "Paired trimmed-mean estimand",
+        ChecklistStatus::Info,
+        Some(format!("{estimand_label}; {trim_pct:.1}%/tail ({} trimmed per tail)", out.trimmed_per_tail)),
+        "Paired trimmed-mean comparison targets trimmed population parameters rather than arithmetic means; within-pair difference trimmed means and differences of marginal trimmed means are distinct estimands under asymmetry.",
+    ));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_yuen_bootstrap_tab(
+    res: &mut ResultSheet,
+    pair: GroupPairMeta<'_>,
+    vals_a: &[f64],
+    vals_b: &[f64],
+    trim_proportion: f64,
+    paired_estimand: Option<PairedTrimmedEstimand>,
+    boot_spec: BootstrapCiSpec,
+    conf: ConfidenceLevel,
+) -> Result<(), StatsError> {
+    let pct = conf.percent();
+    let trim_pct = trim_proportion * 100.0;
+    let (row_label, resampling_note, outcome) = match paired_estimand {
+        None => (
+            format!("Trimmed-mean difference ({trim_pct:.0}%/tail): {} - {}", pair.lbl_a, pair.lbl_b),
+            "independent within-group resampling",
+            bootstrap_yuen_unpaired_studentized_t(vals_a, vals_b, trim_proportion, conf, boot_spec),
+        ),
+        Some(PairedTrimmedEstimand::WithinPairDifferences) => (
+            format!("Trimmed mean of within-pair differences ({trim_pct:.0}%/tail): {} - {}", pair.lbl_a, pair.lbl_b),
+            "whole-pair resampling (target: trimmed mean of within-pair differences)",
+            bootstrap_yuen_paired_studentized_t(vals_a, vals_b, trim_proportion, PairedTrimmedEstimand::WithinPairDifferences, conf, boot_spec),
+        ),
+        Some(PairedTrimmedEstimand::MarginalTrimmedMeans) => (
+            format!("Difference of marginal trimmed means ({trim_pct:.0}%/tail): {} - {}", pair.lbl_a, pair.lbl_b),
+            "whole-pair resampling (target: difference of marginal trimmed means)",
+            bootstrap_yuen_paired_studentized_t(vals_a, vals_b, trim_proportion, PairedTrimmedEstimand::MarginalTrimmedMeans, conf, boot_spec),
+        ),
+    };
+
+    let mut tab = TabBuilder::new("bootstrap-ci", "Bootstrap Confidence Intervals", ResultTabKind::ParametersAndConfidenceIntervals).headers([
+        "Estimate",
+        "Bootstrap SE",
+        &format!("{pct}% Studentized Bootstrap-t CI"),
+        "Method",
+        "Resamples (B)",
+        "Seed",
+    ]);
+
+    match outcome {
+        Ok(b) => {
+            tab.push_row(
+                row_label,
+                [
+                    num_cell(b.estimate),
+                    num_cell(b.bootstrap_se),
+                    opt_ci_cell(Some((b.lower, b.upper))),
+                    ResultCell::Text(String::from("Studentized bootstrap-t (Type-6 quantiles)")),
+                    count_cell(b.resamples as usize),
+                    ResultCell::Text(b.seed.to_string()),
+                ],
+            );
+            push_scalar(res, "BootstrapTrimmedDiffEstimate", None, b.estimate);
+            push_scalar(res, "BootstrapTrimmedDiffLower", None, b.lower);
+            push_scalar(res, "BootstrapTrimmedDiffUpper", None, b.upper);
+            push_scalar(res, "BootstrapTrimmedDiffSe", None, b.bootstrap_se);
+            push_scalar(res, "BootstrapResamples", None, f64::from(b.resamples));
+            if b.seed <= BootstrapCiSpec::MAX_SEED {
+                push_scalar(res, "BootstrapSeed", None, b.seed as f64);
+            }
+            if b.dropped_resamples > 0 {
+                tab.push_footnote(format!(
+                    "{} degenerate bootstrap resample(s) out of {} (zero Winsorized variance) were omitted.",
+                    b.dropped_resamples, b.resamples
+                ));
+            }
+        }
+        Err(err) => {
+            tab.push_row(
+                row_label,
+                [
+                    opt_num_cell(None),
+                    opt_num_cell(None),
+                    ResultCell::Text(format!("N/A ({err})")),
+                    ResultCell::Text(String::from("Studentized bootstrap-t (Type-6 quantiles)")),
+                    count_cell(boot_spec.resamples as usize),
+                    ResultCell::Text(boot_spec.seed.to_string()),
+                ],
+            );
+            tab.push_footnote(format!("Studentized bootstrap-t CI unavailable: {err}."));
+        }
+    }
+    tab.push_footnote(format!(
+        "Deterministic studentized bootstrap-t CI with Hyndman–Fan Type-6 quantiles using {resampling_note} (B = {}, seed = {}; Hesterberg 2015; Wilcox 2017, §5.3.2 & §5.9.2).",
+        boot_spec.resamples, boot_spec.seed
+    ));
+    res.tabs.push(tab.build());
+    Ok(())
 }

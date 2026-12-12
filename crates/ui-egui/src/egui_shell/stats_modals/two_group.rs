@@ -17,7 +17,7 @@ use crate::modal_predicates::{
 };
 
 use crate::egui_shell::form_ctx::{CheckItem, FormCtx, NumericBounds, NumericFieldSpec, RadioItem, StepperRowSpec, edit_analysis_draft};
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+use crate::egui_shell::{PendingUiIntents, UiIntent};
 
 use super::StatsModalsEguiState;
 use super::helpers::{render_dataset_checklist, render_mv_role_badge, resolve_source_data_sheet};
@@ -94,17 +94,17 @@ fn alternative_selector_labels(method: TwoGroupMethod) -> (&'static str, &'stati
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_two_group_design(
     ui: &mut Ui,
-    app: &UiApp,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     state: &mut StatsModalsEguiState,
     ep: &EditAnalysisParametersState,
     spec: &AnalysisSpec,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
+    let app = rcx.app;
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     let AnalysisKind::TwoGroupComparison(t) = &spec.kind else {
         state.numeric_field_errors.remove(TWO_GROUP_HYP_ERR_KEY);
         state.numeric_field_errors.remove(TWO_GROUP_BM_COUNT_ERR_KEY);
@@ -322,7 +322,7 @@ pub(super) fn render_two_group_design(
         TwoGroupOption::DialogClick(wid) => intents.push(UiIntent::DialogWidgetClick { widget_id: String::from(wid) }),
     });
     render_tost_equivalence_fields(&mut form, app, state, spec, t, locale, intents);
-    render_bayes_factor_controls(&mut form, app, state, spec, t, &bf_en, locale, intents);
+    render_bayes_factor_controls(&mut form, app, state, spec, t, &bf_en, intents);
     render_bootstrap_ci_fields(&mut form, state, spec, supports_boot.then_some(t.bootstrap_ci).flatten(), "edit.tg", locale, |updated| {
         edit_two_group(spec, intents, |tg| tg.bootstrap_ci = updated);
     });
@@ -642,7 +642,6 @@ pub(super) fn clear_bootstrap_ci_state(ctx: &egui::Context, state: &mut StatsMod
 
 /// Shared Bootstrap CI controls (enable checkbox, BCa/Percentile method selector, resample count
 /// `B`, and deterministic RNG seed) used by Descriptive Statistics parameter dialogs.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_bootstrap_ci_controls(
     form: &mut FormCtx<'_>,
     state: &mut StatsModalsEguiState,
@@ -665,7 +664,6 @@ pub(super) fn render_bootstrap_ci_controls(
     render_bootstrap_ci_fields(form, state, spec, current, prefix, locale, on_change);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_bootstrap_ci_fields(
     form: &mut FormCtx<'_>,
     state: &mut StatsModalsEguiState,
@@ -781,7 +779,6 @@ pub(crate) fn format_prior_scale_r(r: f64, locale_preset: &LocalePreset) -> Stri
     localize_decimal_str(raw, locale_preset)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_bayes_factor_controls(
     form: &mut FormCtx<'_>,
     app: &UiApp,
@@ -789,9 +786,9 @@ fn render_bayes_factor_controls(
     spec: &AnalysisSpec,
     t: &TwoGroupSpec,
     bf_en: &ControlEnablement,
-    locale: &str,
     intents: &mut PendingUiIntents,
 ) {
+    let locale = form.tokens.locale;
     let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
     let r_key = Id::unique(("edit_tg_bf_prior_scale", spec.id.as_str(), sid));
     let Some(bf) = t.bayes_factor else {

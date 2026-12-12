@@ -1355,24 +1355,25 @@ fn five_stage_import_wizard_reshape_and_convert_archetype_single_commit() -> Tes
     let mut driver = ShellFixture::all_eight_archetypes().into_driver(1280.0, 800.0);
     open_import_wizard(&mut driver, ImportOriginKind::Clipboard, false, None)?;
     driver.click_widget_id("import_paste.input.csv")?;
-    driver.state_mut().views.import_wizard.raw_source_draft = String::from("Dose,Control,Treated\n1,10*,15\n10,20,NA");
+    driver.state_mut().views.import_wizard.wizard.raw_source_draft = String::from("Dose,Control,Treated\n1,10*,15\n10,20,NA");
     driver.run_settled();
-    assert_eq!(driver.state().views.import_wizard.active_step, ImportWizardStep::Source);
+    assert_eq!(driver.state().views.import_wizard.wizard.active_step, ImportWizardStep::Source);
     assert_clean_parity(&driver, "ImportWizard")?;
     driver.click_widget_id("modal.next")?;
-    assert!(driver.state().views.import_wizard.active_step == ImportWizardStep::Preview && has_wid(&driver, "import_paste.preview.summary"));
+    assert!(driver.state().views.import_wizard.wizard.active_step == ImportWizardStep::Preview && has_wid(&driver, "import_paste.preview.summary"));
     driver.click_widget_id("modal.next")?;
     assert!(
-        driver.state().views.import_wizard.active_step == ImportWizardStep::FilterAndUnstack && wid_enabled(&driver, "import_paste.input.col_start")?
+        driver.state().views.import_wizard.wizard.active_step == ImportWizardStep::FilterAndUnstack
+            && wid_enabled(&driver, "import_paste.input.col_start")?
     );
     driver.click_widget_id("import_paste.opt.unstack")?;
     assert!(!wid_enabled(&driver, "import_paste.input.col_start")?);
     click_all(&mut driver, &["import_paste.opt.unstack", "modal.next"])?;
-    assert_eq!(driver.state().views.import_wizard.active_step, ImportWizardStep::PlacementAndReshape);
+    assert_eq!(driver.state().views.import_wizard.wizard.active_step, ImportWizardStep::PlacementAndReshape);
     click_all(&mut driver, &["import_paste.reshape.plate96", "modal.next"])?;
-    assert_eq!(driver.state().views.import_wizard.active_step, ImportWizardStep::Metadata);
+    assert_eq!(driver.state().views.import_wizard.wizard.active_step, ImportWizardStep::Metadata);
     driver.click_widget_id("modal.back")?;
-    assert_eq!(driver.state().views.import_wizard.active_step, ImportWizardStep::PlacementAndReshape);
+    assert_eq!(driver.state().views.import_wizard.wizard.active_step, ImportWizardStep::PlacementAndReshape);
     click_all(&mut driver, &["import_paste.reshape.none", "modal.next"])?;
     let undo_before = driver.state().app.session().undo_depth();
     driver.click_widget_id("modal.ok")?;
@@ -1401,7 +1402,7 @@ fn transform_baseline_mv_filter_extract_and_exclude_reason_modals() -> TestRes {
         "edit.transform.mode.pharmacology edit.transform.mode.standard edit.transform.x_transform.log10 edit.transform.y_transform.divide_k",
     )?;
     click_all(&mut driver, &["edit.transform.hook_k", "edit.transform.hook_item.0"])?;
-    assert_eq!(driver.state().views.transform_modals.constant_k_draft, "12.5");
+    assert_eq!(driver.state().views.transform_modals.values.constant_k_draft, "12.5");
     driver.click_widget_id("modal.ok")?;
     let transform_rs_id = driver
         .state()
@@ -1701,7 +1702,7 @@ fn aud_10_import_wizard_policy_atomicity_unstack_and_transform_modals() -> TestR
         let mut dru = make_commit_driver(au);
         dru.click_widget_id("import_paste.tab.filter")?;
         if expect_err {
-            assert!(dru.state().views.import_wizard.unstack_error.is_some() && !wid_enabled(&dru, "modal.ok")?);
+            assert!(dru.state().views.import_wizard.wizard.unstack_error.is_some() && !wid_enabled(&dru, "modal.ok")?);
         } else {
             dru.click_widget_id("modal.ok")?;
             let first = dru.state().app.document().data_sheets.first().ok_or("dsu1")?;
@@ -1749,14 +1750,14 @@ fn aud_10_import_wizard_policy_atomicity_unstack_and_transform_modals() -> TestR
     app_de.canvas_dialogs.open_edit_parameters(&app_de.document().clone(), &sim_id);
     let dr_de = make_commit_driver(app_de);
     let tm = &dr_de.state().views.transform_modals;
-    assert!(tm.sim_params_draft.contains(';') && tm.validation_error.is_none() && wid_enabled(&dr_de, "modal.ok")?);
+    assert!(tm.simulate.params_draft.contains(';') && tm.validation_error.is_none() && wid_enabled(&dr_de, "modal.ok")?);
     let (mut app_rb, sid_rb) = seed_column_app(&[("Ctrl", &[1.0, 2.0]), ("Tx", &[3.0, 4.0])], ColumnDesignHint::UnpairedReplicates);
     (app_rb.egui_views.transform_modals.open_kind, app_rb.egui_views.transform_modals.target_sheet_id) =
         (Some(TransformModalKind::RemoveBaseline), Some(sid_rb));
     let mut dr_rb = make_commit_driver(app_rb);
-    let op0 = dr_rb.state().views.transform_modals.baseline_op;
+    let op0 = dr_rb.state().views.transform_modals.baseline.op;
     dr_rb.click_widget_id("edit.transform.baseline_operation")?;
-    assert_eq!(dr_rb.state().views.transform_modals.baseline_op, (op0 + 1) % 4);
+    assert_eq!(dr_rb.state().views.transform_modals.baseline.op, (op0 + 1) % 4);
     let (mut app_ex, sid_ex) = seed_column_app(&[("Ctrl", &[1.0, 2.0])], ColumnDesignHint::UnpairedReplicates);
     let ex = &mut app_ex.canvas_dialogs.exclude_with_reason;
     (ex.sheet_id, ex.coords) = (Some(sid_ex.clone()), vec![CellCoord::new(0, 0, 0).into()]);
@@ -1765,7 +1766,7 @@ fn aud_10_import_wizard_policy_atomicity_unstack_and_transform_modals() -> TestR
     let mut dr_ex = make_commit_driver(app_ex);
     assert!(!wid_enabled(&dr_ex, "modal.ok")?);
     dr_ex.click_widget_id("exclude.preset.0")?;
-    assert!(!dr_ex.state().views.transform_modals.exclude_reason_draft.is_empty() && wid_enabled(&dr_ex, "modal.ok")?);
+    assert!(!dr_ex.state().views.transform_modals.exclude.reason_draft.is_empty() && wid_enabled(&dr_ex, "modal.ok")?);
     Ok(())
 }
 
@@ -2463,11 +2464,11 @@ fn build_contingency_app(rows: usize, cols: usize, id: &str) -> Result<UiApp, St
 struct FailingWriteClipboardAdapter;
 
 impl PlatformClipboardAdapter for FailingWriteClipboardAdapter {
-    fn write_text(&self, _text: &str) -> Result<OsAdapterStatus, String> {
-        Err(String::from("simulated clipboard backend write failure"))
+    fn write_text(&self, _text: &str) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
+        Err(curvebook_ui_egui::UiError::Clipboard(String::from("simulated clipboard backend write failure")))
     }
-    fn write_bundle(&self, _bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
-        Err(String::from("simulated clipboard backend write failure"))
+    fn write_bundle(&self, _bundle: &ClipboardBundle) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
+        Err(curvebook_ui_egui::UiError::Clipboard(String::from("simulated clipboard backend write failure")))
     }
 }
 
@@ -4216,7 +4217,10 @@ fn import_delimited_and_plate_matrix_reject_dense_delimiters_and_bound_preview_r
     app_dense.grid.import.raw_text = dense_commas;
     let mut dr_dense = make_commit_driver(app_dense);
     dr_dense.click_widget_id("import_paste.tab.view")?;
-    assert!(dr_dense.state().views.import_wizard.parse_error.is_some(), "wizard preview must surface parse_error on dense delimiter budget failure");
+    assert!(
+        dr_dense.state().views.import_wizard.wizard.parse_error.is_some(),
+        "wizard preview must surface parse_error on dense delimiter budget failure"
+    );
     assert!(dr_dense.frame_meta().find_by_widget_id("import_paste.preview.error").is_some(), "expected preview error widget");
     assert!(!wid_enabled(&dr_dense, "modal.ok")?, "modal.ok must be disabled when parse_error is present");
 
@@ -4229,7 +4233,7 @@ fn import_delimited_and_plate_matrix_reject_dense_delimiters_and_bound_preview_r
     let mut dr_bad = make_commit_driver(app_bad);
     dr_bad.click_widget_id("modal.ok")?;
     assert!(dr_bad.state().app.grid.import.open, "syntax-invalid CSV must not close wizard on commit");
-    assert!(dr_bad.state().views.import_wizard.parse_error.is_some(), "expected parse_error on syntax-invalid commit");
+    assert!(dr_bad.state().views.import_wizard.wizard.parse_error.is_some(), "expected parse_error on syntax-invalid commit");
     assert!(dr_bad.state().app.document().data_sheets.is_empty(), "failed commit must create no sheet");
 
     // 5. Plate text matrix strictly enforces 64x64 / byte caps and rejects malformed quotes with EngineError.
@@ -4324,7 +4328,7 @@ fn import_wizard_preview_cache_hits_on_steady_frames_and_invalidates_on_edits() 
     driver.click_widget_id("import_paste.tab.source")?;
     driver.click_widget_id("import_paste.encoding.latin1")?;
     assert_eq!(driver.state().app.grid.import.encoding, "latin-1");
-    assert_eq!(driver.state().views.import_wizard.encoding_name, "Latin-1");
+    assert_eq!(driver.state().views.import_wizard.wizard.encoding_name, "Latin-1");
     driver.click_widget_id("import_paste.tab.view")?;
     assert_eq!(wizard_preview_cache_builds(driver.ctx()), builds_after_unstack + 1, "encoding change must invalidate preview cache");
 

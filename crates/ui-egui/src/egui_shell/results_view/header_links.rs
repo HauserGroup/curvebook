@@ -7,7 +7,6 @@ use curvebook_math::SafeClamp;
 use egui::{CornerRadius, FontId, Id, Key, Modifiers, Rect, RichText, Sense, Stroke, pos2, vec2};
 use serde_json::json;
 
-use crate::UiApp;
 use crate::dialogs_canvas::{build_auto_add_brackets_intent, resolve_bracket_target_graphs};
 use crate::egui_shell::ui_kit::{
     ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, StatusBadgeSpec, StatusBadgeTone, TooltipSpec, action_menu_popup,
@@ -173,14 +172,13 @@ struct ResultLinkButtonSpec<'a> {
     locale: &'a str,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_result_link_button(
     ui: &mut egui::Ui,
-    doc: &curvebook_doc::ProjectDocument,
-    tokens: &Tokens,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     spec: ResultLinkButtonSpec<'_>,
-    meta: &mut FrameInspectMeta,
 ) -> (Option<Rect>, bool) {
+    let doc = rcx.app.document();
+    let tokens = rcx.tokens;
     let m = tokens.metrics;
     let rem_w = (spec.left_rect.right() - spec.cursor_x).max(m.min_hit_target_pt);
     let slot_w = spec.natural_w.min(spec.slot_cap_w).min(rem_w).max(m.min_hit_target_pt);
@@ -191,9 +189,8 @@ fn render_result_link_button(
     let mut ellipsized = false;
     ui.scope_builder(egui::UiBuilder::new().max_rect(slot_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
         ui.set_clip_rect(spec.left_rect);
-        let (resp, was_clicked) =
-            ghost_action_button(ui, tokens, meta, spec.widget_id, spec.label, spec.command_id, spec.picker_open, spec.enabled, ZLayer::Workspace);
-        ellipsized = meta.entries.last().is_some_and(|e| e.widget_id == spec.widget_id && e.ellipsized);
+        let (resp, was_clicked) = ghost_action_button(ui, rcx, spec.widget_id, spec.label, spec.command_id, spec.picker_open, spec.enabled);
+        ellipsized = rcx.meta.entries.last().is_some_and(|e| e.widget_id == spec.widget_id && e.ellipsized);
         resp_opt = Some(resp);
         clicked = was_clicked;
     });
@@ -312,22 +309,18 @@ impl<'a> ExcludedSourcePillLayout<'a> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_result_bar_right_action(
     ui: &mut egui::Ui,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     rs: &ResultSheet,
     plot_ready_tab: Option<&ResultTab>,
     can_chain_analyze: bool,
-    right_rect: Rect,
-    right_desired: f32,
-    min_elided_slot: f32,
-    new_graph_lbl: &str,
-    analyze_derived_lbl: &str,
-    tokens: &Tokens,
-    enabled: bool,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
+    layout: (Rect, f32, f32),
+    labels: (&str, &str, bool),
 ) {
+    let (right_rect, right_desired, min_elided_slot) = layout;
+    let (new_graph_lbl, analyze_derived_lbl, enabled) = labels;
+    let tokens = rcx.tokens;
     if right_rect.width() + 0.5 < right_desired.min(min_elided_slot) {
         return;
     }
@@ -352,30 +345,28 @@ fn render_result_bar_right_action(
     let right_inner_rect = Rect::from_min_max(pos2((right_rect.right() - right_inner_w).max(right_rect.left()), right_rect.top()), right_rect.max);
     ui.scope_builder(egui::UiBuilder::new().max_rect(right_inner_rect).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
         ui.set_clip_rect(right_rect);
-        let (_, clicked) = ghost_action_button(ui, tokens, meta, widget_id, label, Some(tip_cmd), false, enabled, ZLayer::Workspace);
+        let (_, clicked) = ghost_action_button(ui, rcx, widget_id, label, Some(tip_cmd), false, enabled);
         if clicked {
             if is_engine {
-                intents.push_engine(cmd_id, payload);
+                rcx.intents.push_engine(cmd_id, payload);
             } else {
-                intents.push_ui(cmd_id, payload);
+                rcx.intents.push_ui(cmd_id, payload);
             }
         }
     });
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_result_links_and_tab_bar(
     ui: &mut egui::Ui,
-    app: &UiApp,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     rs: &ResultSheet,
     plot_ready_tab: Option<&ResultTab>,
     state: &mut ResultsViewEguiState,
     excluded_cache: &mut ExcludedCellCountCache,
-    tokens: &Tokens,
     enabled: bool,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
+    let app = rcx.app;
+    let tokens = rcx.tokens;
     let doc = app.document();
     let locale = app.locale.as_str();
     let (scoped_excluded, whole_source_excluded) = resolve_result_excluded_counts(doc, rs, app.mutation_seq(), excluded_cache);
@@ -447,15 +438,14 @@ pub(super) fn render_result_links_and_tab_bar(
 
         let mut cursor_x = left_rect.left();
         if let Some(pill) = excluded_pill {
-            cursor_x = pill.render(ui, tokens, left_rect, cursor_x, gap, meta);
+            cursor_x = pill.render(ui, tokens, left_rect, cursor_x, gap, rcx.meta);
         }
 
         let rem_for_brackets = (left_rect.right() - cursor_x).max(0.0);
         if !bracket_targets.is_empty() && rem_for_brackets + 0.5 >= brackets_nat.min(min_elided_slot) {
             let (rect_opt, clicked) = render_result_link_button(
                 ui,
-                doc,
-                tokens,
+                rcx,
                 ResultLinkButtonSpec {
                     widget_id: "result.add_brackets_to_graph",
                     label: brackets_lbl,
@@ -470,29 +460,22 @@ pub(super) fn render_result_links_and_tab_bar(
                     enabled,
                     locale,
                 },
-                meta,
             );
             brackets_anchor = rect_opt;
             if clicked {
-                handle_result_brackets_click(doc, rs, &bracket_targets, brackets_open, state, intents);
+                handle_result_brackets_click(doc, rs, &bracket_targets, brackets_open, state, rcx.intents);
             }
         }
     }
 
     render_result_bar_right_action(
         ui,
+        rcx,
         rs,
         plot_ready_tab,
         can_chain_analyze,
-        right_rect,
-        right_desired,
-        min_elided_slot,
-        new_graph_lbl,
-        analyze_derived_lbl,
-        tokens,
-        enabled,
-        meta,
-        intents,
+        (right_rect, right_desired, min_elided_slot),
+        (new_graph_lbl, analyze_derived_lbl, enabled),
     );
 
     if enabled
@@ -500,24 +483,24 @@ pub(super) fn render_result_links_and_tab_bar(
         && bracket_targets.len() > 1
         && let Some(anchor) = brackets_anchor
     {
-        render_result_brackets_chooser_popup(ui.ctx(), doc, rs, &bracket_targets, anchor, tokens, locale, brackets_lbl, state, meta, intents);
+        render_result_brackets_chooser_popup(ui.ctx(), rcx, rs, &bracket_targets, anchor, brackets_lbl, state);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_result_brackets_chooser_popup(
     ctx: &egui::Context,
-    doc: &curvebook_doc::ProjectDocument,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     rs: &ResultSheet,
     bracket_targets: &[SheetId],
     anchor: Rect,
-    tokens: &Tokens,
-    locale: &str,
     brackets_lbl: &str,
     state: &mut ResultsViewEguiState,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
+    let doc = rcx.app.document();
+    let tokens = rcx.tokens;
+    let locale = rcx.app.locale.as_str();
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     let labels = disambiguated_sheet_choice_labels(doc, bracket_targets, locale);
     let wids: Vec<String> = bracket_targets.iter().map(|id| format!("result.add_brackets_to_graph.opt.{}", id.as_str())).collect();
     let entries: Vec<ActionMenuEntry<'_>> = bracket_targets
@@ -557,18 +540,18 @@ pub(super) fn render_result_brackets_chooser_popup(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_result_tabs_overflow_popup(
     ctx: &egui::Context,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     strip_id: Id,
     sheet_id: &str,
-    tokens: &Tokens,
     state: &mut ResultsViewEguiState,
     hidden_tabs: &[(usize, String, String)],
-    active_idx: usize,
-    anchor: Rect,
-    meta: &mut FrameInspectMeta,
+    active_and_anchor: (usize, Rect),
 ) -> Option<usize> {
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
+    let (active_idx, anchor) = active_and_anchor;
     let wids: Vec<String> = hidden_tabs.iter().map(|(_, tab_id, _)| format!("result.tab.overflow.{tab_id}")).collect();
     let entries: Vec<ActionMenuEntry<'_>> = hidden_tabs
         .iter()
@@ -664,17 +647,16 @@ pub(in crate::egui_shell) fn trigger_horizontal_line_comparison(
     state.compare_horizontal_cached = Some(readout);
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(in crate::egui_shell) fn render_horizontal_line_comparison_popup(
     ui: &mut egui::Ui,
     tokens: &Tokens,
     anchor_rect: Rect,
-    above: bool,
+    above_and_enabled: (bool, bool),
     sheet_id: &SheetId,
     state: &mut ResultsViewEguiState,
-    enabled: bool,
     meta: &mut FrameInspectMeta,
 ) {
+    let (above, enabled) = above_and_enabled;
     let open_pass_id = Id::unique(("cmp_horiz_open_pass", sheet_id.as_str()));
     if !enabled || state.compare_horizontal_open_sheet.as_ref() != Some(sheet_id) {
         if state.compare_horizontal_open_sheet.as_ref() != Some(sheet_id) {

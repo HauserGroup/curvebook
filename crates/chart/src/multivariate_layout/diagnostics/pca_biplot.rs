@@ -86,10 +86,12 @@ fn extract_optional_mv_meta(
         TableArchetype::MultipleVariables(mv) => {
             let cat_col = mv.variables.iter().position(|v| v.role == VariableRole::Categorical);
             let num_cols = select_mv_numeric_cols(mv, selected_cols);
+            let Some(&primary_col) = num_cols.first() else {
+                return (vec![None; expected_n], Vec::new(), None);
+            };
             if num_cols.len() < 2 {
                 return (vec![None; expected_n], Vec::new(), None);
             }
-            let primary_col = num_cols[0];
             let mut row_groups = Vec::new();
             let mut group_names = Vec::new();
             let mut row_sources = Vec::new();
@@ -132,10 +134,12 @@ fn extract_optional_mv_meta(
             } else {
                 selected_cols.iter().copied().filter(|&c| c < col.data_sets.len()).collect()
             };
+            let Some(&primary_col) = cols.first() else {
+                return (vec![None; expected_n], Vec::new(), None);
+            };
             if cols.len() < 2 {
                 return (vec![None; expected_n], Vec::new(), None);
             }
-            let primary_col = cols[0];
             let mut row_sources = Vec::new();
             for r in 0..col.row_count() {
                 let complete = cols.iter().all(|&c| {
@@ -169,10 +173,10 @@ fn compute_biplot_from_datasheet(
             if num_cols.len() < 2 {
                 return None;
             }
-            let primary_col = num_cols[0];
+            let primary_col = *num_cols.first()?;
             let label_col = mv.variables.iter().position(|v| v.role == VariableRole::Label);
             let cat_col = mv.variables.iter().position(|v| v.role == VariableRole::Categorical);
-            let v_labels: Vec<String> = num_cols.iter().map(|&c| mv.variables[c].title.clone()).collect();
+            let v_labels: Vec<String> = num_cols.iter().filter_map(|&c| mv.variables.get(c).map(|v| v.title.clone())).collect();
             let mut o_labels = Vec::new();
             let mut mat_rows = Vec::new();
             let mut r_groups = Vec::new();
@@ -220,8 +224,8 @@ fn compute_biplot_from_datasheet(
             if cols.len() < 2 {
                 return None;
             }
-            let primary_col = cols[0];
-            let v_labels: Vec<String> = cols.iter().map(|&c| col.data_sets[c].title.clone()).collect();
+            let primary_col = *cols.first()?;
+            let v_labels: Vec<String> = cols.iter().filter_map(|&c| col.data_sets.get(c).map(|d| d.title.clone())).collect();
             let mut o_labels = Vec::new();
             let mut mat_rows = Vec::new();
             let mut r_sources = Vec::new();

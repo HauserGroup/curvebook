@@ -17,11 +17,11 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, rgba8_to_color32, wi
 use crate::i18n::{format_localized_draft_f64, tr};
 
 use super::super::helpers::{
-    StudioChipOption, StudioChipSpec, StudioRangeFieldSpec, StudioRangePairSpec, StudioSegmentedOption, StudioSimpleSpinnerSpec,
-    StudioSwitchPatchSpec, handle_studio_spinner_outcome, parse_studio_range_pair, studio_chip, studio_chip_wrap_row, studio_range_pair_inputs,
-    studio_segmented_patch_row, studio_simple_numeric_spinner, studio_switch_patch_row,
+    StudioChipOption, StudioChipSpec, StudioRangeFieldSpec, StudioRangePairSpec, StudioSegmentedOption, StudioSpinnerKind, StudioSpinnerRowSpec,
+    StudioSwitchPatchSpec, parse_studio_range_pair, studio_chip, studio_chip_wrap_row, studio_range_pair_inputs, studio_segmented_patch_row,
+    studio_spec_spinner_row, studio_switch_patch_row,
 };
-use super::super::{PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState, clamp_mv_max_radius_pt};
+use super::super::{TrailingStudioContext, TrailingStudioEguiState, clamp_mv_max_radius_pt};
 use super::InspectorMvOorPolicy;
 
 fn colormap_label(locale: &str, cmap: ColormapId) -> &'static str {
@@ -367,41 +367,33 @@ pub(super) fn render_heatmap_advanced(
     );
 
     ui.add_space(gap);
-    let gap_outcome = studio_simple_numeric_spinner(
+    studio_spec_spinner_row(
         ui,
+        app,
         tokens,
         meta,
-        &StudioSimpleSpinnerSpec {
+        state,
+        intents,
+        &gs.id,
+        &StudioSpinnerRowSpec {
             widget_id: "inspector.graph.heatmap.cell_gap",
             label: tr(locale, "inspector.heatmap.tile_gap"),
             command_id: Some("graph.setSpec"),
+            field: "heatmap_cell_gap",
             value: raw_hm_labels.cell_gap_pt,
             min: 0.0,
             max: 12.0,
             step: 0.5,
-            decimals: 1,
             enabled: ctx_in.enabled,
+            kind: StudioSpinnerKind::Numeric { decimals: 1 },
         },
-        &mut state.graph_inspector.heatmap_gap_spinner,
-    );
-    handle_studio_spinner_outcome(
-        ui,
-        app,
-        state,
-        "inspector.graph.heatmap.cell_gap",
-        gap_outcome,
-        |v| PendingStudioEditOp::GraphSpec {
-            sheet_id: gs.id.clone(),
-            field: "heatmap_cell_gap",
-            value: v.clamp_or_lo(0.0, 12.0),
-            anchor: raw_hm_labels.cell_gap_pt,
-        },
+        |st| &mut st.graph_inspector.heatmap_gap_spinner,
+        |v| v.clamp_or_lo(0.0, 12.0),
         |st, v, _| {
             hm_labels = st.overlay_heatmap_labels(&gs.id, hm_labels);
-            hm_labels.cell_gap_pt = v.clamp_or_lo(0.0, 12.0);
+            hm_labels.cell_gap_pt = v;
             hm_labels_dirty = true;
         },
-        intents,
     );
 
     if hm_labels_dirty {
@@ -737,7 +729,8 @@ pub(super) fn render_mv_advanced(
     );
 
     // Symbol Sizing Mode
-    if render_mv_symbol_sizing_controls(ui, app, gs, raw_enc, &mut enc, &var_names, state, ctx_in, meta, intents) {
+    let mut rcx = crate::egui_shell::ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, crate::inspect::ZLayer::Workspace);
+    if render_mv_symbol_sizing_controls(ui, &mut rcx, gs, (raw_enc, &mut enc), &var_names, state, ctx_in) {
         enc_changed = true;
     }
 
@@ -1013,19 +1006,19 @@ fn render_mv_color_channel_controls(
     enc_changed
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_mv_symbol_sizing_controls(
     ui: &mut egui::Ui,
-    app: &UiApp,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     gs: &GraphSheet,
-    raw_enc: &MultivariateGraphEncoding,
-    enc: &mut MultivariateGraphEncoding,
+    encs: (&MultivariateGraphEncoding, &mut MultivariateGraphEncoding),
     var_names: &[String],
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) -> bool {
+    let app = rcx.app;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
+    let (raw_enc, enc) = encs;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
@@ -1068,40 +1061,32 @@ fn render_mv_symbol_sizing_controls(
                 SizeChannelMapping::Constant { radius_pt: r } => r,
                 _ => radius_pt,
             };
-            let outcome = studio_simple_numeric_spinner(
+            studio_spec_spinner_row(
                 ui,
+                app,
                 tokens,
                 meta,
-                &StudioSimpleSpinnerSpec {
+                state,
+                intents,
+                &gs.id,
+                &StudioSpinnerRowSpec {
                     widget_id: "inspector.graph.mv.constant_radius",
                     label: tr(locale, "inspector.mv.radius"),
                     command_id: Some("graph.setSpec"),
+                    field: "mv_constant_radius",
                     value: raw_radius_pt,
                     min: 1.0,
                     max: 24.0,
                     step: 0.5,
-                    decimals: 1,
                     enabled: ctx_in.enabled,
+                    kind: StudioSpinnerKind::Numeric { decimals: 1 },
                 },
-                &mut state.graph_inspector.mv_min_radius_spinner,
-            );
-            handle_studio_spinner_outcome(
-                ui,
-                app,
-                state,
-                "inspector.graph.mv.constant_radius",
-                outcome,
-                |val| PendingStudioEditOp::GraphSpec {
-                    sheet_id: gs.id.clone(),
-                    field: "mv_constant_radius",
-                    value: val.clamp_or_lo(1.0, 24.0),
-                    anchor: raw_radius_pt,
-                },
+                |st| &mut st.graph_inspector.mv_min_radius_spinner,
+                |val| val.clamp_or_lo(1.0, 24.0),
                 |_, val, _| {
-                    enc.size = SizeChannelMapping::Constant { radius_pt: val.clamp_or_lo(1.0, 24.0) };
+                    enc.size = SizeChannelMapping::Constant { radius_pt: val };
                     enc_changed = true;
                 },
-                intents,
             );
         }
         SizeChannelMapping::Variable { column, min_radius_pt, max_radius_pt } => {
@@ -1157,79 +1142,63 @@ fn render_mv_symbol_sizing_controls(
                 SizeChannelMapping::Variable { column: c, .. } => c,
                 _ => column,
             };
-            let min_outcome = studio_simple_numeric_spinner(
+            studio_spec_spinner_row(
                 ui,
+                app,
                 tokens,
                 meta,
-                &StudioSimpleSpinnerSpec {
+                state,
+                intents,
+                &gs.id,
+                &StudioSpinnerRowSpec {
                     widget_id: "inspector.graph.mv.min_radius",
                     label: tr(locale, "inspector.mv.min_radius"),
                     command_id: Some("graph.setSpec"),
+                    field: "mv_min_radius",
                     value: cur_min,
                     min: 1.0,
                     max: cur_min.max(24.0),
                     step: 0.5,
-                    decimals: 1,
                     enabled: ctx_in.enabled,
+                    kind: StudioSpinnerKind::Numeric { decimals: 1 },
                 },
-                &mut state.graph_inspector.mv_min_radius_spinner,
-            );
-            handle_studio_spinner_outcome(
-                ui,
-                app,
-                state,
-                "inspector.graph.mv.min_radius",
-                min_outcome,
-                |min_val| PendingStudioEditOp::GraphSpec {
-                    sheet_id: gs.id.clone(),
-                    field: "mv_min_radius",
-                    value: if min_val.is_finite() { min_val.clamp_or_lo(1.0, 24.0) } else { 2.5 },
-                    anchor: cur_min,
-                },
+                |st| &mut st.graph_inspector.mv_min_radius_spinner,
+                |min_val| if min_val.is_finite() { min_val.clamp_or_lo(1.0, 24.0) } else { 2.5 },
                 |_, min_val, _| {
-                    active_min = if min_val.is_finite() { min_val.clamp_or_lo(1.0, 24.0) } else { 2.5 };
+                    active_min = min_val;
                     active_max = active_max.max(active_min);
                     enc.size = SizeChannelMapping::Variable { column: active_col, min_radius_pt: active_min, max_radius_pt: active_max };
                     enc_changed = true;
                 },
-                intents,
             );
             ui.add_space(gap);
-            let max_outcome = studio_simple_numeric_spinner(
+            studio_spec_spinner_row(
                 ui,
+                app,
                 tokens,
                 meta,
-                &StudioSimpleSpinnerSpec {
+                state,
+                intents,
+                &gs.id,
+                &StudioSpinnerRowSpec {
                     widget_id: "inspector.graph.mv.max_radius",
                     label: tr(locale, "inspector.mv.max_radius"),
                     command_id: Some("graph.setSpec"),
+                    field: "mv_max_radius",
                     value: cur_max,
                     min: 1.0,
                     max: active_min.max(36.0),
                     step: 0.5,
-                    decimals: 1,
                     enabled: ctx_in.enabled,
+                    kind: StudioSpinnerKind::Numeric { decimals: 1 },
                 },
-                &mut state.graph_inspector.mv_max_radius_spinner,
-            );
-            handle_studio_spinner_outcome(
-                ui,
-                app,
-                state,
-                "inspector.graph.mv.max_radius",
-                max_outcome,
-                |max_val| PendingStudioEditOp::GraphSpec {
-                    sheet_id: gs.id.clone(),
-                    field: "mv_max_radius",
-                    value: clamp_mv_max_radius_pt(active_min, max_val).1,
-                    anchor: cur_max,
-                },
-                |_, max_val, _| {
-                    let (lo, hi) = clamp_mv_max_radius_pt(active_min, max_val);
+                |st| &mut st.graph_inspector.mv_max_radius_spinner,
+                |max_val| clamp_mv_max_radius_pt(active_min, max_val).1,
+                |_, hi, _| {
+                    let (lo, hi) = clamp_mv_max_radius_pt(active_min, hi);
                     enc.size = SizeChannelMapping::Variable { column: active_col, min_radius_pt: lo, max_radius_pt: hi };
                     enc_changed = true;
                 },
-                intents,
             );
         }
     }

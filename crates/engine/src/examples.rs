@@ -485,6 +485,7 @@ fn complete_one_way_anova_tukey(session: &mut Session) -> Result<(), EngineError
         residual_covariance: ResidualCovariance::default(),
         compute_effect_sizes: true,
         multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+        ..OneWayAnovaSpec::default()
     });
     let out = session.execute(
         "analysis.run",
@@ -1268,6 +1269,7 @@ fn complete_publication_figure_layout(session: &mut Session) -> Result<(), Engin
         residual_covariance: ResidualCovariance::default(),
         compute_effect_sizes: true,
         multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+        ..OneWayAnovaSpec::default()
     });
     let anova_out = session.execute(
         "analysis.run",

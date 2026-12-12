@@ -57,8 +57,8 @@ use crate::common::{
 };
 use crate::helpers::{
     assert_widgets, click_input, dbl_click_widget, exec, gui, has_widget, inline_edit_widget, inspector_click, inspector_set_textbox,
-    make_merge_driver, make_result_sheet, make_result_tab, run_egui_pass_with_ctx, run_panel_driver, scroll_inspector_to, seed_column_app,
-    select_sheet_driver as select_sheet, ui_cmd, widget_enabled, widget_label, widget_value,
+    make_result_sheet, make_result_tab, make_sync_commit_driver, make_sync_driver, run_egui_pass_with_ctx, run_panel_driver, scroll_inspector_to,
+    seed_column_app, select_sheet_driver as select_sheet, ui_cmd, widget_enabled, widget_label, widget_value,
 };
 
 // ---------------------------------------------------------------------------
@@ -128,16 +128,6 @@ fn ds<'a>(d: &'a EguiHumanPathDriver<'_, ShellTestState>, id: &str) -> Result<&'
 
 fn active_sheet_str(app: &UiApp) -> Option<&str> {
     app.document().active_sheet_id.as_ref().map(SheetId::as_str)
-}
-
-fn make_sync_driver(app: UiApp, w: f64, h: f64) -> EguiHumanPathDriver<'static, ShellTestState> {
-    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
-    make_shell_driver_with_state(ShellTestState::new(app).with_sync_raster(), ViewportMetrics::new(w, h, 1.0), tokens)
-}
-
-fn make_sync_commit_driver(app: UiApp, w: f64, h: f64) -> EguiHumanPathDriver<'static, ShellTestState> {
-    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
-    make_shell_driver_with_state(ShellTestState::new(app).with_sync_raster().with_commit_all(), ViewportMetrics::new(w, h, 1.0), tokens)
 }
 
 fn assert_clean_frame(driver: &EguiHumanPathDriver<'_, ShellTestState>, label: &str) -> TestRes {
@@ -568,10 +558,10 @@ fn studio_resolves_all_seven_context_surfaces_and_commits_each_domain() -> TestR
         assert_eq!(resolve_formula_operand_highlights(&mv.variables, "ln([Dose]) + [Response]").len(), 2);
     }
     driver.click_widget_id("inspector.mv.col.2")?;
-    assert_eq!((ts(&driver).mv_operand_highlights.len(), ts(&driver).mv_operand_highlights[0].variable_title.as_str()), (1, "Dose"));
-    driver.state_mut().views.trailing_studio.mv_formula_draft = String::from("=[Dose] * 2 + [Response]");
+    assert_eq!((ts(&driver).mv.operand_highlights.len(), ts(&driver).mv.operand_highlights[0].variable_title.as_str()), (1, "Dose"));
+    driver.state_mut().views.trailing_studio.mv.formula_draft = String::from("=[Dose] * 2 + [Response]");
     driver.run_settled();
-    let hls = &ts(&driver).mv_operand_highlights;
+    let hls = &ts(&driver).mv.operand_highlights;
     assert!(hls.len() == 2 && hls[0].color_hex != hls[1].color_hex);
     driver.click_widget_id("inspector.mv.apply_formula")?;
     if let TableArchetype::MultipleVariables(mv) = &ds(&driver, "mv-1")?.archetype {
@@ -605,7 +595,7 @@ fn studio_resolves_all_seven_context_surfaces_and_commits_each_domain() -> TestR
     }
     let vm_idx = info_sheet.constants.iter().position(|c| c.name == "VehicleMass").ok_or("VehicleMass missing")?;
     driver.click_widget_id(&format!("inspector.info.const.{vm_idx}"))?;
-    driver.state_mut().views.trailing_studio.info_value_draft = String::from("25.0");
+    driver.state_mut().views.trailing_studio.info.value_draft = String::from("25.0");
     driver.click_widget_id("inspector.info.save_const")?;
     assert_eq!(info_const(&driver.state().app, "info-1", "VehicleMass").and_then(ConstantValue::as_finite_f64), Some(25.0));
     driver.click_widget_id("inspector.info.ref.0")?;
@@ -615,13 +605,13 @@ fn studio_resolves_all_seven_context_surfaces_and_commits_each_domain() -> TestR
     select_sheet(&mut driver, "res-anova")?;
     assert_eq!(resolve_studio_surface(&driver.state().app), StudioContextSurface::ResultsInterpret);
     driver.click_widget_id("inspector.results.filter_flagged")?;
-    assert!(ts(&driver).results_severity_flagged_only);
+    assert!(ts(&driver).results.severity_flagged_only);
     driver.click_widget_id("inspector.results.tab.methods")?;
     assert!(ts(&driver).results_tab == ResultsStudioTab::Methods && !has_widget(&driver, "inspector.results.tab.guidance"));
     click_seq(&mut driver, &["inspector.methods.fmt.plain", "inspector.copy_methods"])?;
     assert!(
-        ts(&driver).last_copied_methods
-            && !ts(&driver).last_copied_methods_text.trim().is_empty()
+        ts(&driver).results.last_copied_methods
+            && !ts(&driver).results.last_copied_methods_text.trim().is_empty()
             && driver.state().app.canvas_dialogs.result_view.last_methods_report.is_some()
     );
     // R27.2: Interpret omits duplicate Parameters button when the toolbar targets the same active ResultSheet.
@@ -673,7 +663,7 @@ fn studio_resolves_all_seven_context_surfaces_and_commits_each_domain() -> TestR
         assert!((spec.width - expected_w).abs() < 0.05 && spec.unit == PhysicalUnit::Millimeters, "{wid}: got {} {:?}", spec.width, spec.unit);
     }
     inspector_click(&mut driver, "inspector.layout.dpi.600")?;
-    assert_eq!(ts(&driver).layout_dpi, 600);
+    assert_eq!(ts(&driver).layout.dpi, 600);
     // R27.3: Duplicate Composer/Export buttons are omitted on active layout; collapsible sections exist.
     assert!(!has_widget(&driver, "inspector.layout.export_fig") && !has_widget(&driver, "inspector.layout.more_composer"));
     for section_wid in ["inspector.layout.section.page", "inspector.layout.section.arrange", "inspector.layout.section.insert"] {
@@ -685,9 +675,9 @@ fn studio_resolves_all_seven_context_surfaces_and_commits_each_domain() -> TestR
     assert_eq!(driver.state().app.canvas_dialogs.export_figure.dpi, 600);
     driver.state_mut().app.canvas_dialogs.active_dialog = ActiveDialog::None;
     driver.run_settled();
-    let snap_before = ts(&driver).snap_enabled;
+    let snap_before = ts(&driver).layout.snap_enabled;
     inspector_click(&mut driver, "inspector.layout.snap")?;
-    assert_ne!(ts(&driver).snap_enabled, snap_before);
+    assert_ne!(ts(&driver).layout.snap_enabled, snap_before);
     inspector_click(&mut driver, "inspector.layout.grid.2x2")?;
     assert_eq!(layout_spec(&driver.state().app, "layout-1")?.grid_template, Some((2, 2)));
     let align_before = layout_spec(&driver.state().app, "layout-1")?.align_plot_origins;
@@ -983,12 +973,12 @@ fn aud_09_08_18_19_20_41_43_46_info_layout_grid_and_trailing_studio() -> TestRes
     let mut sp_mv = StudioPass::new(&mv_app, TrailingStudioEguiState::default(), layout);
     let (m0, _) = sp_mv.run(&mv_app, Default::default())?;
     let _ = sp_mv.click(&mv_app, &m0, "inspector.mv.new_calc_col")?;
-    assert_eq!(sp_mv.ts.mv_selected_col, 2);
-    sp_mv.ts.mv_formula_draft = "[A] + [B]".into();
+    assert_eq!(sp_mv.ts.mv.selected_col, 2);
+    sp_mv.ts.mv.formula_draft = "[A] + [B]".into();
     let (m2, _) = sp_mv.run(&mv_app, Default::default())?;
     let i3 = sp_mv.click(&mv_app, &m2, "inspector.mv.apply_formula")?;
     assert!(has_engine_cmd(&i3, "table.setCalculatedVariable", |p| p["formula"] == json!("[A] + [B]") && p.get("col").is_none()));
-    (sp_mv.ts.mv_selected_col, sp_mv.ts.mv_synced_col, sp_mv.ts.mv_formula_draft) = (0, Some(0), "[A] * 2".into());
+    (sp_mv.ts.mv.selected_col, sp_mv.ts.mv.synced_col, sp_mv.ts.mv.formula_draft) = (0, Some(0), "[A] * 2".into());
     let (m4, _) = sp_mv.run(&mv_app, Default::default())?;
     let i5 = sp_mv.click(&mv_app, &m4, "inspector.mv.add_new_formula")?;
     assert!(has_engine_cmd(&i5, "table.setCalculatedVariable", |p| p["formula"] == json!("[A] * 2") && p.get("col").is_none()));
@@ -1014,11 +1004,14 @@ fn aud_09_08_18_19_20_41_43_46_info_layout_grid_and_trailing_studio() -> TestRes
     let mut sp_info = StudioPass::new(
         &info_app,
         TrailingStudioEguiState {
-            info_selected_constant: Some("RunDate".into()),
-            info_synced_key: Some((SheetId::new("info-a"), "RunDate".into())),
-            info_name_draft: "RunDate".into(),
-            info_value_draft: String::new(),
-            info_kind_draft: 2,
+            info: curvebook_ui_egui::egui_shell::trailing_studio::InfoHooksStudioState {
+                selected_constant: Some("RunDate".into()),
+                synced_key: Some((SheetId::new("info-a"), "RunDate".into())),
+                name_draft: "RunDate".into(),
+                value_draft: String::new(),
+                kind_draft: 2,
+                ..Default::default()
+            },
             ..Default::default()
         },
         layout,
@@ -1026,7 +1019,7 @@ fn aud_09_08_18_19_20_41_43_46_info_layout_grid_and_trailing_studio() -> TestRes
     let (mi0, _) = sp_info.run(&info_app, Default::default())?;
     let ii1 = sp_info.click(&info_app, &mi0, "inspector.info.save_const")?;
     assert!(has_engine_cmd(&ii1, "info.setConstant", |p| p.get("value") == Some(&Value::Null) && p.get("kind").is_none()));
-    sp_info.ts.info_name_draft = "Different".into();
+    sp_info.ts.info.name_draft = "Different".into();
     let (mi2, _) = sp_info.run(&info_app, Default::default())?;
     assert!(mi0.find_by_widget_id("inspector.info.remove_const").is_some() && mi2.find_by_widget_id("inspector.info.remove_const").is_none());
 
@@ -1070,15 +1063,18 @@ fn aud_09_08_18_19_20_41_43_46_info_layout_grid_and_trailing_studio() -> TestRes
         &r_app,
         TrailingStudioEguiState {
             results_tab: ResultsStudioTab::Methods,
-            methods_format: "markdown".into(),
-            last_copied_methods: true,
-            last_copied_methods_text: "stale".into(),
+            results: curvebook_ui_egui::egui_shell::trailing_studio::ResultsInterpretStudioState {
+                methods_format: "markdown".into(),
+                last_copied_methods: true,
+                last_copied_methods_text: "stale".into(),
+                ..Default::default()
+            },
             ..Default::default()
         },
         layout,
     );
     let _ = sp_r.run(&r_app, Default::default())?;
-    assert!(!sp_r.ts.last_copied_methods);
+    assert!(!sp_r.ts.results.last_copied_methods);
     Ok(())
 }
 
@@ -1123,7 +1119,7 @@ fn r20_7_methods_tab_scope_selectable_preview_save_sync_and_copied_reset() -> Te
         studio_layout(1200.0, 800.0, false),
     );
     let (meta, _) = sp.run(&app, Default::default())?;
-    assert_eq!((sp.ts.methods_scope.as_str(), sp.ts.methods_format.as_str()), ("methods", "markdown"));
+    assert_eq!((sp.ts.results.methods_scope.as_str(), sp.ts.results.methods_format.as_str()), ("methods", "markdown"));
     for (wid, expected) in [
         ("inspector.methods.scope.methods", "Methods"),
         ("inspector.methods.scope.full", "Full Report"),
@@ -1148,21 +1144,21 @@ fn r20_7_methods_tab_scope_selectable_preview_save_sync_and_copied_reset() -> Te
     assert!(!preview_text(&sp.run(&app, edit_raw)?.0)?.contains("MUTATED_TOKEN"));
     let mut copy_intents = sp.click(&app, &meta, "inspector.copy_methods")?;
     assert!(
-        sp.ts.last_copied_methods
+        sp.ts.results.last_copied_methods
             && has_ui_cmd(&copy_intents, "ui.result.copyMethodsReport", |p| p["result_sheet_id"] == "res-4pl"
                 && p["format"] == "markdown"
                 && p["scope"] == "methods")
     );
     let _ = copy_intents.commit_if_settled(&mut app, false).map_err(|e| e.to_string())?;
     let mut full_intents = sp.click(&app, &meta, "inspector.methods.scope.full")?;
-    assert!(sp.ts.methods_scope == "full" && !sp.ts.last_copied_methods);
+    assert!(sp.ts.results.methods_scope == "full" && !sp.ts.results.last_copied_methods);
     let _ = full_intents.commit_if_settled(&mut app, false).map_err(|e| e.to_string())?;
     assert_eq!(app.canvas_dialogs.result_view.report_scope, "full");
     let (meta_full, _) = sp.run(&app, Default::default())?;
     let full_text = preview_text(&meta_full)?;
     assert!(full_text.contains("Study Context and Data Provenance") && full_text.contains("Stored Results Summary") && full_text.contains("| --- |"));
     let mut tex_intents = sp.click(&app, &meta_full, "inspector.methods.fmt.latex")?;
-    assert_eq!(sp.ts.methods_format, "latex");
+    assert_eq!(sp.ts.results.methods_format, "latex");
     let _ = tex_intents.commit_if_settled(&mut app, false).map_err(|e| e.to_string())?;
     assert_eq!(app.canvas_dialogs.result_view.report_format, "latex");
     let (meta_tex, _) = sp.run(&app, Default::default())?;
@@ -1180,25 +1176,27 @@ fn r20_7_methods_tab_scope_selectable_preview_save_sync_and_copied_reset() -> Te
             assert!(!entry.ellipsized, "{loc}: Methods button `{wid}` ellipsized: `{}`", entry.label);
         }
     }
-    (sp.ts.last_copied_methods, sp.ts.last_copied_methods_text) = (true, "copied before external change".into());
+    (sp.ts.results.last_copied_methods, sp.ts.results.last_copied_methods_text) = (true, "copied before external change".into());
     let _ = dispatch_ui_command(
         &mut app,
         "ui.result.copyMethodsReport",
         &json!({ "result_sheet_id": "res-4pl", "format": "plain", "scope": "methods", "skip_os_clipboard": true }),
     )?;
     let (meta_synced, _) = sp.run(&app, Default::default())?;
-    assert!((sp.ts.methods_format.as_str(), sp.ts.methods_scope.as_str()) == ("plain", "methods") && !sp.ts.last_copied_methods);
-    (sp.ts.last_copied_methods, sp.ts.last_copied_methods_text) = (true, preview_text(&meta_synced)?.to_owned());
+    assert!(
+        (sp.ts.results.methods_format.as_str(), sp.ts.results.methods_scope.as_str()) == ("plain", "methods") && !sp.ts.results.last_copied_methods
+    );
+    (sp.ts.results.last_copied_methods, sp.ts.results.last_copied_methods_text) = (true, preview_text(&meta_synced)?.to_owned());
     exec(&mut app, "analysis.updateParams", json!({ "sheet_id": "res-4pl", "confidence_percent": 99.0 }))?;
     app.sync_views();
     let (meta_99, _) = sp.run(&app, Default::default())?;
     let text_99 = preview_text(&meta_99)?.to_owned();
-    assert!(!sp.ts.last_copied_methods && text_99.contains("99%"));
-    (sp.ts.last_copied_methods, sp.ts.last_copied_methods_text) = (true, text_99);
+    assert!(!sp.ts.results.last_copied_methods && text_99.contains("99%"));
+    (sp.ts.results.last_copied_methods, sp.ts.results.last_copied_methods_text) = (true, text_99);
     exec(&mut app, "sheet.select", json!({ "sheet_id": "res-anova" }))?;
     app.sync_views();
     let _ = sp.run(&app, Default::default())?;
-    assert!(!sp.ts.last_copied_methods);
+    assert!(!sp.ts.results.last_copied_methods);
     app.canvas_dialogs.result_view.last_methods_report = Some(String::from("STALE_OTHER_SHEET_REPORT"));
     assert!(!preview_text(&sp.run(&app, Default::default())?.0)?.contains("STALE_OTHER_SHEET_REPORT"));
     app.canvas_dialogs.result_view.last_methods_report = None;
@@ -1234,7 +1232,7 @@ fn mv_formula_studio_function_reference_unlink_and_undo_human_path() -> TestRes 
     app.host_draws_menu_bar = false;
     app.egui_views.trailing_collapsed_rail = false;
     app.sync_views();
-    let mut driver = make_merge_driver(app, 1280.0, 800.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 800.0);
     let read_mv = |d: &EguiHumanPathDriver<'_, ShellTestState>| -> Result<MultipleVariablesTable, String> {
         match &ds(d, "mv-r23")?.archetype {
             TableArchetype::MultipleVariables(t) => Ok(t.clone()),
@@ -1268,7 +1266,7 @@ fn mv_formula_studio_function_reference_unlink_and_undo_human_path() -> TestRes 
             .ok_or_else(|| format!("missing `{fn_name}` chip"))?;
         driver.click_widget_id(&chip_wid)?;
         if !clear_first {
-            assert_eq!((ts(&driver).mv_selected_fn.as_str(), ts(&driver).mv_formula_draft.as_str()), ("fact", "fact("));
+            assert_eq!((ts(&driver).mv.selected_fn.as_str(), ts(&driver).mv.formula_draft.as_str()), ("fact", "fact("));
         }
         click_seq(&mut driver, &[var_wid, "inspector.mv.formula_input"])?;
         driver.press_key("End", KeyModifiers::default())?;
@@ -1288,10 +1286,10 @@ fn mv_formula_studio_function_reference_unlink_and_undo_human_path() -> TestRes 
     let mv_u = read_mv(&driver)?;
     assert_eq!(mv_u.variables[3].source, VariableSource::Entered);
     assert_eq!(mv_u.variables[3].cells.iter().map(Cell::active_number).collect::<Vec<_>>(), vec![Some(2.0), Some(2.0), Some(2.0)]);
-    assert!(ts(&driver).mv_formula_draft.is_empty() && !has_widget(&driver, "inspector.mv.unlink_formula"));
+    assert!(ts(&driver).mv.formula_draft.is_empty() && !has_widget(&driver, "inspector.mv.unlink_formula"));
     click_seq(&mut driver, &["menu.edit", "menu.edit.undo"])?;
     assert_eq!(read_mv(&driver)?.variables[3].source, VariableSource::Calculated { formula: String::from("counta([Tag])") });
-    assert!(ts(&driver).mv_formula_draft == "counta([Tag])" && widget_enabled(&driver, "inspector.mv.unlink_formula")?);
+    assert!(ts(&driver).mv.formula_draft == "counta([Tag])" && widget_enabled(&driver, "inspector.mv.unlink_formula")?);
     for (target_wid, menu_wid) in [("mv_formula.role_badge.2", "mv_formula.role_unlink.2"), ("grid.cell.0.2.0", "grid.ctx.unlink_calculated")] {
         let pos = widget_center(&driver, target_wid)?;
         driver.click_at_button(pos, PointerButton::Secondary, KeyModifiers::default())?;
@@ -1605,7 +1603,7 @@ fn layout_grid_round_trip_restores_reflow_bounds_and_keeps_intervening_edits() -
         ],
     )?;
     let original_bounds = panel_bounds(&app, "lay-1", 0)?;
-    let mut driver = make_merge_driver(app, 1440.0, 1000.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1440.0, 1000.0);
     driver.click_widget_id("inspector.layout.grid.2x2")?;
     assert_ne!(panel_bounds(&driver.state().app, "lay-1", 0)?, original_bounds);
     inline_edit_widget(&mut driver, "canvas.layout_panel.2", "Updated note", "Enter")?;
@@ -1633,7 +1631,7 @@ fn layout_grid_round_trip_restores_reflow_bounds_and_keeps_intervening_edits() -
 fn frame_preset_switch_clears_an_unused_default_y2_and_preserves_a_bound_axis() -> TestRes {
     let app = make_xy_two_graph_layout_app()?;
     let gid = SheetId::new("g-1");
-    let mut driver = make_merge_driver(app, 1440.0, 1100.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1440.0, 1100.0);
     open_graph_inspector_human(&mut driver, &gid, "axes")?;
     let dual_y = "inspector.graph.frame.DualYSecondaryRight";
     let open_l = "inspector.graph.frame.OpenL";
@@ -1780,7 +1778,7 @@ fn fa_sec17_03_page_margins_snap_toggle_and_table_decimals() -> TestRes {
     let mut app = make_xy_two_graph_layout_app()?;
     exec(&mut app, "sheet.select", json!({ "sheet_id": "lay-1" }))?;
     app.sync_views();
-    let mut driver = make_merge_driver(app, 1440.0, 1100.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1440.0, 1100.0);
     let b_before = panel_bounds(&driver.state().app, "lay-1", 0)?;
     driver.click_widget_id("inspector.layout.margin.inc")?;
     driver.advance_time(0.6);
@@ -1791,13 +1789,13 @@ fn fa_sec17_03_page_margins_snap_toggle_and_table_decimals() -> TestRes {
             && panel_bounds(&driver.state().app, "lay-1", 1)?.x > panel_bounds(&driver.state().app, "lay-1", 0)?.x
     );
     driver.click_widget_id("inspector.layout.snap")?;
-    assert!(!ts(&driver).snap_enabled);
+    assert!(!ts(&driver).layout.snap_enabled);
     let mut app_snap = driver.state().app.clone();
     exec(&mut app_snap, "sheet.select", json!({ "sheet_id": "lay-1" }))?;
     let mut snap_drv =
         run_panel_driver((app_snap, CanvasViewEguiState { synchronous_raster: true, ..Default::default() }), 900.0, 680.0, |ui, meta, (ap, vw)| {
             let (t, mut intents) = (Tokens::get(ui.ctx()), PendingUiIntents::new());
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("curvebook.trailing_studio.snap_enabled"), false));
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("curvebook.trailing_studio.layout.snap_enabled"), false));
             let _ = render_canvas_view_for_sheet(
                 ui,
                 ap,
@@ -1824,7 +1822,7 @@ fn fa_sec17_03_page_margins_snap_toggle_and_table_decimals() -> TestRes {
     (col_app.nav.welcome.open, col_app.nav.inspector_open) = (false, true);
     col_app.egui_views.trailing_collapsed_rail = false;
     col_app.sync_views();
-    let mut col_drv = make_merge_driver(col_app, 1280.0, 760.0);
+    let mut col_drv = ShellFixture::merge_driver_at(col_app, 1280.0, 760.0);
     col_drv.click_widget_id("inspector.table.decimals.inc")?;
     assert_eq!(widget_value(&col_drv, "grid.cell.0.0.0")?.as_ref().and_then(|v| v["text"].as_str()), Some("1.23"));
     assert_eq!(widget_value(&col_drv, "grid.cell.1.0.0")?.as_ref().and_then(|v| v["text"].as_str()), Some("0.00"));
@@ -1849,7 +1847,7 @@ fn fa_sec17_04_frozen_headers_shortcuts_links_and_mv_studio_guards() -> TestRes 
     exec(&mut app, "sheet.select", json!({ "sheet_id": "ds-xy" }))?;
     app.grid.tool.active = Some(GridCellCoord::new(0, 0, 0));
     app.sync_views();
-    let mut drv = make_merge_driver(app, 1280.0, 760.0);
+    let mut drv = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
     for wid in ["grid.x_title.0", "grid.col_title.0", "grid.row_title.0"] {
         assert!(!widget_enabled(&drv, wid)?, "`{wid}` must be disabled when frozen");
     }
@@ -1890,11 +1888,11 @@ fn fa_sec17_04_frozen_headers_shortcuts_links_and_mv_studio_guards() -> TestRes 
     (mv_app.nav.welcome.open, mv_app.nav.inspector_open) = (false, true);
     mv_app.grid.select_single_for_sheet(&SheetId::new("ds-mv"), GridCellCoord::new(0, 0, 0));
     mv_app.sync_views();
-    let mut frozen_mv = make_merge_driver(mv_app.clone(), 1280.0, 960.0);
+    let mut frozen_mv = ShellFixture::merge_driver_at(mv_app.clone(), 1280.0, 960.0);
     for wid in ["inspector.mv.apply_formula", "inspector.mv.insert_var.0", "inspector.mv.fn.0"] {
         assert!(!widget_enabled(&frozen_mv, wid)?, "`{wid}` disabled when frozen");
     }
-    frozen_mv.state_mut().views.trailing_studio.mv_sub_tab = 1;
+    frozen_mv.state_mut().views.trailing_studio.mv.sub_tab = 1;
     frozen_mv.run_settled();
     assert!(!widget_enabled(&frozen_mv, "inspector.mv.role.continuous")?);
     edit_doc(&mut mv_app, |d| {
@@ -1902,7 +1900,7 @@ fn fa_sec17_04_frozen_headers_shortcuts_links_and_mv_studio_guards() -> TestRes 
         Ok(())
     })?;
     mv_app.sync_views();
-    let mut linked = make_merge_driver(mv_app, 1280.0, 800.0);
+    let mut linked = ShellFixture::merge_driver_at(mv_app, 1280.0, 800.0);
     linked.press_key("F2", KeyModifiers::default())?;
     assert!(linked.state().views.column_grid.inline_edit.is_none() && linked.state().views.column_grid.active_link_popover.is_some());
     linked.press_key("Escape", KeyModifiers::default())?;
@@ -1951,7 +1949,7 @@ fn fa_sec17_06_survival_codes_validated_and_parts_dead_checkbox_removed() -> Tes
     ] {
         assert!(app.execute_command("sheet.createData", bad).is_err());
     }
-    let mut drv = make_merge_driver(UiApp::new(), 1200.0, 800.0);
+    let mut drv = ShellFixture::merge_driver_at(UiApp::new(), 1200.0, 800.0);
     click_seq(&mut drv, &["welcome.arch.additional_toggle", "welcome.arch.parts_of_whole"])?;
     assert!(!has_widget(&drv, "welcome.pow.check_total"));
     click_seq(&mut drv, &["welcome.arch.survival", "welcome.survival.event_code.inc", "welcome.survival.censored_code.dec", "welcome.btn.create"])?;
@@ -2064,7 +2062,7 @@ fn fa_sec17_08_drill_back_checks_source_sheet_and_emits_structured_points() -> T
     app.brushed_cell = Some(SourceCellId { sheet_id: SheetId::new("ds-other"), row: 0, col: 1, subcol: 2 });
     app.egui_views.trailing_collapsed_rail = false;
     app.sync_views();
-    assert!(!widget_enabled(&make_merge_driver(app.clone(), 1200.0, 800.0), "inspector.drill_back.format_point")?);
+    assert!(!widget_enabled(&ShellFixture::merge_driver_at(app.clone(), 1200.0, 800.0), "inspector.drill_back.format_point")?);
     app.brushed_cell = Some(SourceCellId { sheet_id: SheetId::new("ds-1"), row: 0, col: 1, subcol: 2 });
     app.sync_views();
     let intents = click_trailing_studio_panel(&app, GraphStudioTab::Data, None, "inspector.drill_back.format_point")?;
@@ -2090,7 +2088,7 @@ fn fa_sec17_09_popovers_discard_retry_and_meta_toggle() -> TestRes {
     )?;
     exec(&mut app, "sheet.select", json!({ "sheet_id": "ds-mv" }))?;
     app.sync_views();
-    let mut drv = make_merge_driver(app.clone(), 1200.0, 760.0);
+    let mut drv = ShellFixture::merge_driver_at(app.clone(), 1200.0, 760.0);
     drv.click_widget_id("mv_formula.role_badge.0")?;
     assert!(has_widget(&drv, "mv_formula.role_opt.0.continuous"));
     drv.click_at_button(pos2(1180.0, 740.0), PointerButton::Primary, KeyModifiers::default())?;
@@ -2140,7 +2138,7 @@ fn fa_sec17_10_trailing_studio_shortcut_follows_app_shortcuts() -> TestRes {
     let mut app = make_xy_two_graph_layout_app()?;
     ui_cmd(&mut app, "ui.shortcut.set", json!({ "command_id": "ui.inspector.toggle", "combo": "Ctrl+Shift+U" }))?;
     app.sync_views();
-    let mut drv = make_merge_driver(app, 1280.0, 800.0);
+    let mut drv = ShellFixture::merge_driver_at(app, 1280.0, 800.0);
     assert!(has_widget(&drv, "inspector.collapse_rail"));
     drv.press_egui_key(Key::I, Modifiers { ctrl: true, command: true, shift: true, ..Modifiers::NONE });
     assert!(has_widget(&drv, "inspector.collapse_rail"));
@@ -2209,12 +2207,12 @@ fn fa_sec17_11_polish_headers_date_validation_mv_roles_and_template_error() -> T
     (info_app.nav.welcome.open, info_app.nav.inspector_open) = (false, true);
     info_app.egui_views.trailing_collapsed_rail = false;
     info_app.sync_views();
-    let mut info_drv = make_merge_driver(info_app, 1200.0, 800.0);
-    info_drv.state_mut().views.trailing_studio.info_selected_constant = Some(String::from("startdate"));
+    let mut info_drv = ShellFixture::merge_driver_at(info_app, 1200.0, 800.0);
+    info_drv.state_mut().views.trailing_studio.info.selected_constant = Some(String::from("startdate"));
     info_drv.run_settled();
     assert!(has_widget(&info_drv, "inspector.info.const.0"));
-    assert_eq!((ts(&info_drv).info_value_draft.as_str(), ts(&info_drv).info_kind_draft), ("2026-11-22", 2));
-    info_drv.state_mut().views.trailing_studio.info_value_draft = String::from("bad-date");
+    assert_eq!((ts(&info_drv).info.value_draft.as_str(), ts(&info_drv).info.kind_draft), ("2026-11-22", 2));
+    info_drv.state_mut().views.trailing_studio.info.value_draft = String::from("bad-date");
     info_drv.run_settled();
     assert!(has_widget(&info_drv, "inspector.info.value_error") && !widget_enabled(&info_drv, "inspector.info.save_const")?);
     let mut w_state = WelcomeHubEguiState { left_mode: WelcomeLeftMode::StarterTemplates, ..Default::default() };
@@ -2716,7 +2714,7 @@ fn gap_07_06_layout_panel_size_drag_value_multi_frame_drag_produces_one_undo_ent
         driver.dispatch_events(vec![Event::PointerMoved(pos2(start.x + (step as f32) * 8.0, start.y))]);
         assert_eq!(driver.state().app.session().undo_depth(), undo_before, "frame {step} must not push undo");
     }
-    let preview_w = ts(&driver).panel_size_draft.as_ref().ok_or("active drag preview draft")?.width_pt;
+    let preview_w = ts(&driver).layout.panel_size_draft.as_ref().ok_or("active drag preview draft")?.width_pt;
     assert!(preview_w > 200.0);
     driver.dispatch_events(vec![Event::PointerButton {
         pos: pos2(start.x + 48.0, start.y),
@@ -2727,7 +2725,7 @@ fn gap_07_06_layout_panel_size_drag_value_multi_frame_drag_produces_one_undo_ent
     driver.run_settled();
     assert_eq!(driver.state().app.session().undo_depth(), undo_before + 1);
     let final_w = panel_bounds(&driver.state().app, "lay-1", 0)?.width;
-    assert!((final_w - preview_w).abs() < 1e-6 && final_w > 200.0 && ts(&driver).panel_size_draft.is_none());
+    assert!((final_w - preview_w).abs() < 1e-6 && final_w > 200.0 && ts(&driver).layout.panel_size_draft.is_none());
     exec(&mut driver.state_mut().app, "edit.undo", json!({}))?;
     assert!((panel_bounds(&driver.state().app, "lay-1", 0)?.width - 200.0).abs() < 1e-6);
     Ok(())
@@ -3383,7 +3381,7 @@ fn r27_8_pick_one_reclick_noop_and_no_undo_step() -> TestRes {
     let mv_seq = mv_drv.state().app.mutation_seq();
     click_studio_inspector(&mut mv_drv, "inspector.mv.col.0")?;
     assert_eq!(mv_drv.state().app.mutation_seq(), mv_seq);
-    assert_eq!(mv_drv.state().app.egui_views.trailing_studio.mv_formula_draft, "= [Var 1] * 3");
+    assert_eq!(mv_drv.state().app.egui_views.trailing_studio.mv.formula_draft, "= [Var 1] * 3");
     Ok(())
 }
 
@@ -3464,14 +3462,14 @@ fn r27_8_on_off_controls_toggle_off_and_round_trip() -> TestRes {
     mv_app.egui_views.trailing_collapsed_rail = false;
     let mut mv_drv = make_sync_commit_driver(mv_app, 1440.0, 960.0);
     click_studio_inspector(&mut mv_drv, "inspector.mv.new_calc_col")?;
-    assert_eq!(mv_drv.state().app.egui_views.trailing_studio.mv_selected_col, 2);
+    assert_eq!(mv_drv.state().app.egui_views.trailing_studio.mv.selected_col, 2);
     set_studio_textbox_commit(&mut mv_drv, "inspector.mv.formula_input", "= [Var 1] + 5")?;
     click_studio_inspector(&mut mv_drv, "inspector.mv.new_calc_col")?;
-    assert_eq!(mv_drv.state().app.egui_views.trailing_studio.mv_selected_col, 0, "second click closes new calculated column slot");
+    assert_eq!(mv_drv.state().app.egui_views.trailing_studio.mv.selected_col, 0, "second click closes new calculated column slot");
     click_studio_inspector(&mut mv_drv, "inspector.mv.new_calc_col")?;
-    assert_eq!(mv_drv.state().app.egui_views.trailing_studio.mv_selected_col, 2);
+    assert_eq!(mv_drv.state().app.egui_views.trailing_studio.mv.selected_col, 2);
     assert_eq!(
-        mv_drv.state().app.egui_views.trailing_studio.mv_formula_draft,
+        mv_drv.state().app.egui_views.trailing_studio.mv.formula_draft,
         "= [Var 1] + 5",
         "reopening new calculated column must restore saved draft"
     );
@@ -3623,7 +3621,7 @@ fn cb120_cb068_grid_per_column_decimals_and_unbiased_randomization_option() -> T
     assert_eq!(build_set_display_decimals_payloads(&app, &ds_ref, Some(1)), vec![json!({ "sheet_id": "xy-dec", "x_column": true, "decimals": 1 })]);
     app.grid.clear_selection();
 
-    let driver = make_merge_driver(app, 1280.0, 760.0);
+    let driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
     assert_eq!(widget_value(&driver, "grid.xcell.0.0")?.as_ref().and_then(|v| v["text"].as_str()), Some("2.5"));
     assert_eq!(widget_value(&driver, "grid.cell.0.0.0")?.as_ref().and_then(|v| v["text"].as_str()), Some("1.200"));
     assert_eq!(widget_value(&driver, "grid.cell.0.1.0")?.as_ref().and_then(|v| v["text"].as_str()), Some("1.23456"));

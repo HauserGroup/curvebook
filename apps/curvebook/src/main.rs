@@ -75,6 +75,12 @@ impl From<String> for StartupError {
     }
 }
 
+impl From<curvebook::desktop_host::DesktopHostError> for StartupError {
+    fn from(err: curvebook::desktop_host::DesktopHostError) -> Self {
+        Self { message: err.to_string(), dialog_already_shown: false }
+    }
+}
+
 impl From<NativeDesktopLaunchError> for StartupError {
     fn from(err: NativeDesktopLaunchError) -> Self {
         Self { message: err.message, dialog_already_shown: err.dialog_shown }
@@ -206,7 +212,7 @@ impl RuntimeShutdownGuard {
 
     fn close_cleanly(&mut self) -> Result<(), String> {
         match self.runtime.take() {
-            Some(mut rt) => rt.close_all_force(),
+            Some(mut rt) => Ok(rt.close_all_force()?),
             None => Ok(()),
         }
     }
@@ -481,9 +487,12 @@ fn open_startup_session_with_recovery(
             {
                 Ok((recovered_session, journal, report)) => (primary_dir, recovered_session, journal, report, None, None),
                 Err(err)
-                    if err.contains("is actively held by")
-                        || err.contains("claimed concurrently by another writer")
-                        || err.contains("concurrent journal lock contention") =>
+                    if {
+                        let msg = err.to_string();
+                        msg.contains("is actively held by")
+                            || msg.contains("claimed concurrently by another writer")
+                            || msg.contains("concurrent journal lock contention")
+                    } =>
                 {
                     let isolated_dir = allocate_fresh_isolated_journal_dir(&primary_dir, DesktopWindowId(1), now_ms)?;
                     let (fresh_session, fresh_journal, fresh_report) = open_dir_with_policy_safe_recovery(
@@ -513,7 +522,7 @@ fn open_startup_session_with_recovery(
                         warnings: vec![curvebook_format::ImportWarning::new(
                             curvebook_format::ImportWarningKind::MissingMetadata,
                             "recovery",
-                            format_recovery_failure_warning(&err),
+                            format_recovery_failure_warning(&err.to_string()),
                         )],
                     };
                     (isolated_dir, fresh_session, fresh_journal, fresh_report, Some(primary_dir), Some(warning))
@@ -576,5 +585,5 @@ fn close_startup_recovery_cleanly(app: &mut UiApp, recovery_journal: Option<Cras
 
 #[cfg(test)]
 fn load_startup_session(files: &[PathBuf]) -> Result<Session, String> {
-    curvebook::desktop_host::open_document_from_files(files)
+    Ok(curvebook::desktop_host::open_document_from_files(files)?)
 }

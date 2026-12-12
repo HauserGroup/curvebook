@@ -19,13 +19,13 @@ use crate::i18n::{tr, tr_or_fallback};
 use crate::inspect::ZLayer;
 
 use super::super::helpers::{
-    SeriesChipSwatch, StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioDropdownOption, StudioDropdownPopupSpec, StudioLengthSpinnerSpec,
-    StudioMenuPatchSpec, StudioPaletteTriggerSpec, StudioSegmentedOption, StudioSeriesChipSpec, StudioSimpleSpinnerSpec, StudioSwitchPatchSpec,
-    handle_studio_spinner_outcome, show_studio_dropdown_popup, studio_chip, studio_chip_wrap_row, studio_disclosure_button, studio_full_button,
-    studio_length_spinner_pt, studio_menu_patch_row, studio_palette_menu_trigger, studio_section_header, studio_segmented_patch_row,
-    studio_series_chip, studio_simple_numeric_spinner, studio_sized_button, studio_switch_patch_row, studio_two_col_row,
+    SeriesChipSwatch, StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioDropdownOption, StudioDropdownPopupSpec, StudioMenuPatchSpec,
+    StudioPaletteTriggerSpec, StudioSegmentedOption, StudioSeriesChipSpec, StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec,
+    show_studio_dropdown_popup, studio_chip, studio_chip_wrap_row, studio_disclosure_button, studio_full_button, studio_menu_patch_row,
+    studio_palette_menu_trigger, studio_section_header, studio_segmented_patch_row, studio_series_chip, studio_series_spinner_row,
+    studio_sized_button, studio_spec_spinner_row, studio_switch_patch_row, studio_two_col_row,
 };
-use super::super::{PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState};
+use super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::{GraphInspectorPopup, advanced_mv_heatmap, push_per_series_patches, push_series_patch, series_primary_color, set_series_primary_color};
 
 pub(in crate::egui_shell) fn common_palette_label(locale: &str, pal: PaletteId) -> &'static str {
@@ -338,9 +338,10 @@ pub(super) fn render_data_tab(
 
         let apply_all = state.graph_inspector.apply_all_series && gs.spec.series.len() > 1;
         let targets: &[SeriesSpec] = if apply_all { &gs.spec.series } else { std::slice::from_ref(series) };
+        let target = SeriesTarget { gs, series, targets, sel_idx, apply_all };
 
         ui.add_space(tokens.metrics.space_sm);
-        render_series_color_picker(ui, gs, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
+        render_series_color_picker(ui, target, state, ctx_in, meta, intents);
 
         let all_raw_shown = targets.iter().all(|s| s.show_raw_data);
         ui.add_space(gap);
@@ -354,24 +355,24 @@ pub(super) fn render_data_tab(
 
         // Symbol (shape / size / fill)
         if targets.iter().any(series_supports_markers) {
-            render_symbol_controls(ui, app, gs, series, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
+            render_symbol_controls(ui, app, target, state, ctx_in, meta, intents);
         }
 
         // Line (style / width)
         if targets.iter().any(series_supports_line) {
-            render_line_controls(ui, app, gs, series, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
+            render_line_controls(ui, app, target, state, ctx_in, meta, intents);
         }
 
         // Bars (width + auto reset)
         if targets.iter().any(series_supports_bars) {
-            render_bar_width_controls(ui, app, gs, series, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
+            render_bar_width_controls(ui, app, target, state, ctx_in, meta, intents);
         }
 
         // Error Bars (metric + direction)
-        render_error_bar_controls(ui, gs, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
+        render_error_bar_controls(ui, target, state, ctx_in, meta, intents);
 
         // Regression Overlay (XY graphs) — main Data tab
-        render_regression_overlay_controls(ui, app, gs, targets, sel_idx, apply_all, ctx_in, meta, intents);
+        render_regression_overlay_controls(ui, app, target, ctx_in, meta, intents);
     }
 
     // 2. Graph-wide styling (clearly separated from per-series controls).
@@ -495,18 +496,25 @@ fn is_overlay_eligible_for_series(rs: &ResultSheet, series: &SeriesSpec) -> bool
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Selected series target bundle shared by per-series controls in the Data tab.
+#[derive(Clone, Copy)]
+struct SeriesTarget<'a> {
+    gs: &'a GraphSheet,
+    series: &'a SeriesSpec,
+    targets: &'a [SeriesSpec],
+    sel_idx: usize,
+    apply_all: bool,
+}
+
 fn render_regression_overlay_controls(
     ui: &mut egui::Ui,
     app: &UiApp,
-    gs: &GraphSheet,
-    targets: &[SeriesSpec],
-    sel_idx: usize,
-    apply_all: bool,
+    target: SeriesTarget<'_>,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let SeriesTarget { gs, targets, sel_idx, apply_all, .. } = target;
     if gs.spec.kind != GraphKind::Xy {
         return;
     }
@@ -853,18 +861,15 @@ fn human_series_color_name(locale: &str, c: Rgba8) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_series_color_picker(
     ui: &mut egui::Ui,
-    gs: &GraphSheet,
-    targets: &[SeriesSpec],
-    sel_idx: usize,
-    apply_all: bool,
+    target: SeriesTarget<'_>,
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let SeriesTarget { gs, targets, sel_idx, apply_all, .. } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let uniform = uniform_rgb(targets);
@@ -1038,20 +1043,16 @@ fn render_series_color_picker(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_symbol_controls(
     ui: &mut egui::Ui,
     app: &UiApp,
-    gs: &GraphSheet,
-    series: &SeriesSpec,
-    targets: &[SeriesSpec],
-    sel_idx: usize,
-    apply_all: bool,
+    target: SeriesTarget<'_>,
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
@@ -1076,39 +1077,30 @@ fn render_symbol_controls(
     });
 
     ui.add_space(gap);
-    let sym_outcome = studio_length_spinner_pt(
+    studio_series_spinner_row(
         ui,
+        app,
         tokens,
         meta,
-        &StudioLengthSpinnerSpec {
+        state,
+        intents,
+        &gs.id,
+        sel_idx,
+        apply_all,
+        &StudioSpinnerRowSpec {
             widget_id: "inspector.graph.symbol_size_pt",
             label: tr(locale, "fg.symbol_size"),
             command_id: Some("graph.setSeries"),
-            value_pt: marker.size_pt,
-            min_pt: 1.0,
-            max_pt: 24.0,
-            step_pt: 0.5,
-            enabled: ctx_in.enabled && any_marker,
-            allow_unit_switch: true,
-        },
-        &mut state.graph_inspector.symbol_size_spinner,
-    );
-    handle_studio_spinner_outcome(
-        ui,
-        app,
-        state,
-        "inspector.graph.symbol_size_pt",
-        sym_outcome,
-        |size_pt| PendingStudioEditOp::GraphSeries {
-            sheet_id: gs.id.clone(),
-            series_index: sel_idx,
-            apply_all,
             field: "symbol_size_pt",
-            value: size_pt,
-            anchor: marker.size_pt,
+            value: marker.size_pt,
+            min: 1.0,
+            max: 24.0,
+            step: 0.5,
+            enabled: ctx_in.enabled && any_marker,
+            kind: StudioSpinnerKind::LengthPt { allow_unit_switch: true },
         },
+        |st| &mut st.graph_inspector.symbol_size_spinner,
         |_, size_pt, intents| push_series_field(gs, sel_idx, apply_all, "marker", json!({ "size_pt": size_pt }), intents),
-        intents,
     );
 
     ui.add_space(gap);
@@ -1154,20 +1146,16 @@ fn render_symbol_controls(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_line_controls(
     ui: &mut egui::Ui,
     app: &UiApp,
-    gs: &GraphSheet,
-    series: &SeriesSpec,
-    targets: &[SeriesSpec],
-    sel_idx: usize,
-    apply_all: bool,
+    target: SeriesTarget<'_>,
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
@@ -1225,56 +1213,43 @@ fn render_line_controls(
     }
 
     let cur_width = sample_line.map_or(1.5, |(_, w)| w);
-    let line_outcome = studio_length_spinner_pt(
+    studio_series_spinner_row(
         ui,
+        app,
         tokens,
         meta,
-        &StudioLengthSpinnerSpec {
+        state,
+        intents,
+        &gs.id,
+        sel_idx,
+        apply_all,
+        &StudioSpinnerRowSpec {
             widget_id: "inspector.graph.line_width_pt",
             label: tr(locale, "inspector.width"),
             command_id: Some("graph.setSeries"),
-            value_pt: cur_width,
-            min_pt: 0.25,
-            max_pt: 8.0,
-            step_pt: 0.25,
-            enabled: ctx_in.enabled && sample_line.is_some(),
-            allow_unit_switch: true,
-        },
-        &mut state.graph_inspector.line_width_spinner,
-    );
-    handle_studio_spinner_outcome(
-        ui,
-        app,
-        state,
-        "inspector.graph.line_width_pt",
-        line_outcome,
-        |width_pt| PendingStudioEditOp::GraphSeries {
-            sheet_id: gs.id.clone(),
-            series_index: sel_idx,
-            apply_all,
             field: "line_width_pt",
-            value: width_pt,
-            anchor: cur_width,
+            value: cur_width,
+            min: 0.25,
+            max: 8.0,
+            step: 0.25,
+            enabled: ctx_in.enabled && sample_line.is_some(),
+            kind: StudioSpinnerKind::LengthPt { allow_unit_switch: true },
         },
+        |st| &mut st.graph_inspector.line_width_spinner,
         |_, width_pt, intents| push_series_field(gs, sel_idx, apply_all, "connecting_line", json!({ "stroke_width_pt": width_pt }), intents),
-        intents,
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_bar_width_controls(
     ui: &mut egui::Ui,
     app: &UiApp,
-    gs: &GraphSheet,
-    series: &SeriesSpec,
-    targets: &[SeriesSpec],
-    sel_idx: usize,
-    apply_all: bool,
+    target: SeriesTarget<'_>,
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
@@ -1282,39 +1257,30 @@ fn render_bar_width_controls(
     let all_auto = targets.iter().all(|s| s.bar_width_override_pt.is_none());
 
     studio_section_header(ui, tokens, tr(locale, "fg.bar_width"), None, true);
-    let bar_outcome = studio_length_spinner_pt(
+    studio_series_spinner_row(
         ui,
+        app,
         tokens,
         meta,
-        &StudioLengthSpinnerSpec {
+        state,
+        intents,
+        &gs.id,
+        sel_idx,
+        apply_all,
+        &StudioSpinnerRowSpec {
             widget_id: "inspector.graph.bar_width_pt",
             label: tr(locale, "inspector.width"),
             command_id: Some("graph.setSeries"),
-            value_pt: disp_w,
-            min_pt: 2.0,
-            max_pt: 120.0,
-            step_pt: 1.0,
-            enabled: ctx_in.enabled && !all_auto,
-            allow_unit_switch: true,
-        },
-        &mut state.graph_inspector.bar_width_spinner,
-    );
-    handle_studio_spinner_outcome(
-        ui,
-        app,
-        state,
-        "inspector.graph.bar_width_pt",
-        bar_outcome,
-        |width_pt| PendingStudioEditOp::GraphSeries {
-            sheet_id: gs.id.clone(),
-            series_index: sel_idx,
-            apply_all,
             field: "bar_width_pt",
-            value: width_pt,
-            anchor: disp_w,
+            value: disp_w,
+            min: 2.0,
+            max: 120.0,
+            step: 1.0,
+            enabled: ctx_in.enabled && !all_auto,
+            kind: StudioSpinnerKind::LengthPt { allow_unit_switch: true },
         },
+        |st| &mut st.graph_inspector.bar_width_spinner,
         |_, width_pt, intents| push_series_field(gs, sel_idx, apply_all, "bar_width_pt", json!(width_pt), intents),
-        intents,
     );
 
     ui.add_space(gap);
@@ -1331,18 +1297,15 @@ fn render_bar_width_controls(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_error_bar_controls(
     ui: &mut egui::Ui,
-    gs: &GraphSheet,
-    targets: &[SeriesSpec],
-    sel_idx: usize,
-    apply_all: bool,
+    target: SeriesTarget<'_>,
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let SeriesTarget { gs, targets, sel_idx, apply_all, .. } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
@@ -1605,76 +1568,60 @@ fn render_volcano_controls(
     ui.add_space(gap);
 
     let p_cur = cur_vol.p_threshold.unwrap_or(0.05).clamp_or_lo(0.0001, 0.5);
-    let p_outcome = studio_simple_numeric_spinner(
+    studio_spec_spinner_row(
         ui,
+        app,
         tokens,
         meta,
-        &StudioSimpleSpinnerSpec {
+        state,
+        intents,
+        &gs.id,
+        &StudioSpinnerRowSpec {
             widget_id: "inspector.graph.volcano_p_threshold",
             label: tr(locale, "inspector.graph.volcano_p_threshold"),
             command_id: Some("graph.setSpec"),
+            field: "volcano_p_threshold",
             value: p_cur,
             min: 0.0001,
             max: 0.5,
             step: 0.005,
-            decimals: 4,
             enabled: ctx_in.enabled,
+            kind: StudioSpinnerKind::Numeric { decimals: 4 },
         },
-        &mut state.graph_inspector.volcano_p_spinner,
-    );
-    handle_studio_spinner_outcome(
-        ui,
-        app,
-        state,
-        "inspector.graph.volcano_p_threshold",
-        p_outcome,
-        |val| PendingStudioEditOp::GraphSpec {
-            sheet_id: gs.id.clone(),
-            field: "volcano_p_threshold",
-            value: val.clamp_or_lo(0.0001, 0.5),
-            anchor: p_cur,
-        },
+        |st| &mut st.graph_inspector.volcano_p_spinner,
+        |val| val.clamp_or_lo(0.0001, 0.5),
         |_, val, intents| {
             let mut next = cur_vol.clone();
-            next.p_threshold = Some(val.clamp_or_lo(0.0001, 0.5));
+            next.p_threshold = Some(val);
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
         },
-        intents,
     );
 
     ui.add_space(gap);
     let fc_cur = cur_vol.fc_upper.or_else(|| cur_vol.fc_lower.map(f64::abs)).unwrap_or(1.0).clamp_or_lo(0.0, 10.0);
-    let fc_outcome = studio_simple_numeric_spinner(
+    studio_spec_spinner_row(
         ui,
+        app,
         tokens,
         meta,
-        &StudioSimpleSpinnerSpec {
+        state,
+        intents,
+        &gs.id,
+        &StudioSpinnerRowSpec {
             widget_id: "inspector.graph.volcano_fc_cutoff",
             label: tr(locale, "inspector.graph.volcano_fc_cutoff"),
             command_id: Some("graph.setSpec"),
+            field: "volcano_fc_cutoff",
             value: fc_cur,
             min: 0.0,
             max: 10.0,
             step: 0.1,
-            decimals: 2,
             enabled: ctx_in.enabled,
+            kind: StudioSpinnerKind::Numeric { decimals: 2 },
         },
-        &mut state.graph_inspector.volcano_fc_spinner,
-    );
-    handle_studio_spinner_outcome(
-        ui,
-        app,
-        state,
-        "inspector.graph.volcano_fc_cutoff",
-        fc_outcome,
-        |val| PendingStudioEditOp::GraphSpec {
-            sheet_id: gs.id.clone(),
-            field: "volcano_fc_cutoff",
-            value: val.clamp_or_lo(0.0, 10.0),
-            anchor: fc_cur,
-        },
-        |_, val, intents| {
-            let mag = val.clamp_or_lo(0.0, 10.0);
+        |st| &mut st.graph_inspector.volcano_fc_spinner,
+        |val| val.clamp_or_lo(0.0, 10.0),
+        |_, mag, intents| {
             let mut next = cur_vol.clone();
             if mag <= 1e-9 {
                 next.fc_lower = None;
@@ -1685,7 +1632,6 @@ fn render_volcano_controls(
             }
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
         },
-        intents,
     );
 
     ui.add_space(gap);
@@ -1717,41 +1663,33 @@ fn render_volcano_controls(
     if cur_vol.label_mode == VolcanoLabelMode::TopN {
         ui.add_space(gap);
         let top_n_cur = f64::from(cur_vol.top_n_labels.min(MAX_VOLCANO_AUTO_LABELS));
-        let top_n_outcome = studio_simple_numeric_spinner(
+        studio_spec_spinner_row(
             ui,
+            app,
             tokens,
             meta,
-            &StudioSimpleSpinnerSpec {
+            state,
+            intents,
+            &gs.id,
+            &StudioSpinnerRowSpec {
                 widget_id: "inspector.graph.volcano_top_n",
                 label: tr(locale, "inspector.graph.volcano_top_n"),
                 command_id: Some("graph.setSpec"),
+                field: "volcano_top_n",
                 value: top_n_cur,
                 min: 0.0,
                 max: f64::from(MAX_VOLCANO_AUTO_LABELS),
                 step: 1.0,
-                decimals: 0,
                 enabled: ctx_in.enabled,
+                kind: StudioSpinnerKind::Numeric { decimals: 0 },
             },
-            &mut state.graph_inspector.volcano_top_n_spinner,
-        );
-        handle_studio_spinner_outcome(
-            ui,
-            app,
-            state,
-            "inspector.graph.volcano_top_n",
-            top_n_outcome,
-            |val| PendingStudioEditOp::GraphSpec {
-                sheet_id: gs.id.clone(),
-                field: "volcano_top_n",
-                value: val.round().clamp_or_lo(0.0, f64::from(MAX_VOLCANO_AUTO_LABELS)),
-                anchor: top_n_cur,
-            },
+            |st| &mut st.graph_inspector.volcano_top_n_spinner,
+            |val| val.round().clamp_or_lo(0.0, f64::from(MAX_VOLCANO_AUTO_LABELS)),
             |_, val, intents| {
                 let mut next = cur_vol.clone();
-                next.top_n_labels = val.round().clamp_or_lo(0.0, f64::from(MAX_VOLCANO_AUTO_LABELS)) as u16;
+                next.top_n_labels = val as u16;
                 intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
             },
-            intents,
         );
 
         ui.add_space(gap);
@@ -1783,41 +1721,33 @@ fn render_volcano_controls(
 
     ui.add_space(gap);
     let ns_alpha_cur = f64::from(cur_vol.ns_alpha).clamp_or_lo(0.05, 1.0);
-    let ns_outcome = studio_simple_numeric_spinner(
+    studio_spec_spinner_row(
         ui,
+        app,
         tokens,
         meta,
-        &StudioSimpleSpinnerSpec {
+        state,
+        intents,
+        &gs.id,
+        &StudioSpinnerRowSpec {
             widget_id: "inspector.graph.volcano_ns_alpha",
             label: tr(locale, "inspector.graph.volcano_ns_alpha"),
             command_id: Some("graph.setSpec"),
+            field: "volcano_ns_alpha",
             value: ns_alpha_cur,
             min: 0.05,
             max: 1.0,
             step: 0.05,
-            decimals: 2,
             enabled: ctx_in.enabled,
+            kind: StudioSpinnerKind::Numeric { decimals: 2 },
         },
-        &mut state.graph_inspector.volcano_ns_alpha_spinner,
-    );
-    handle_studio_spinner_outcome(
-        ui,
-        app,
-        state,
-        "inspector.graph.volcano_ns_alpha",
-        ns_outcome,
-        |val| PendingStudioEditOp::GraphSpec {
-            sheet_id: gs.id.clone(),
-            field: "volcano_ns_alpha",
-            value: val.clamp_or_lo(0.05, 1.0),
-            anchor: ns_alpha_cur,
-        },
+        |st| &mut st.graph_inspector.volcano_ns_alpha_spinner,
+        |val| val.clamp_or_lo(0.05, 1.0),
         |_, val, intents| {
             let mut next = cur_vol.clone();
-            next.ns_alpha = val.clamp_or_lo(0.05, 1.0) as f32;
+            next.ns_alpha = val as f32;
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
         },
-        intents,
     );
 
     ui.add_space(gap);
@@ -1908,7 +1838,7 @@ fn render_data_advanced_section(
             push_series_field(gs, sel_idx, apply_all, "alpha", json!(alpha_u8), intents);
         }
 
-        render_show_symbols_and_display_controls(ui, gs, series, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
+        render_show_symbols_and_display_controls(ui, SeriesTarget { gs, series, targets, sel_idx, apply_all }, state, ctx_in, meta, intents);
 
         // Connecting Line Mode (Summary center vs Individual trajectories)
         if targets.iter().any(|s| matches!(s.gdo, GraphicalDataObject::ScatterAndLine { .. })) {
@@ -1953,82 +1883,60 @@ fn render_data_advanced_section(
         });
         if let Some(border_width_pt) = sample_bar_border {
             ui.add_space(group_gap);
-            let border_outcome = studio_length_spinner_pt(
+            studio_series_spinner_row(
                 ui,
+                app,
                 tokens,
                 meta,
-                &StudioLengthSpinnerSpec {
+                state,
+                intents,
+                &gs.id,
+                sel_idx,
+                apply_all,
+                &StudioSpinnerRowSpec {
                     widget_id: "inspector.graph.bar_border_width_pt",
                     label: tr(locale, "fg.bar_border"),
                     command_id: Some("graph.setSeries"),
-                    value_pt: border_width_pt,
-                    min_pt: 0.0,
-                    max_pt: 6.0,
-                    step_pt: 0.25,
-                    enabled: ctx_in.enabled,
-                    allow_unit_switch: true,
-                },
-                &mut state.graph_inspector.bar_border_spinner,
-            );
-            handle_studio_spinner_outcome(
-                ui,
-                app,
-                state,
-                "inspector.graph.bar_border_width_pt",
-                border_outcome,
-                |w| PendingStudioEditOp::GraphSeries {
-                    sheet_id: gs.id.clone(),
-                    series_index: sel_idx,
-                    apply_all,
                     field: "bar_border_width_pt",
-                    value: w,
-                    anchor: border_width_pt,
+                    value: border_width_pt,
+                    min: 0.0,
+                    max: 6.0,
+                    step: 0.25,
+                    enabled: ctx_in.enabled,
+                    kind: StudioSpinnerKind::LengthPt { allow_unit_switch: true },
                 },
-                |_, w, intents| {
-                    push_series_field(gs, sel_idx, apply_all, "border_width_pt", json!(w), intents);
-                },
-                intents,
+                |st| &mut st.graph_inspector.bar_border_spinner,
+                |_, w, intents| push_series_field(gs, sel_idx, apply_all, "border_width_pt", json!(w), intents),
             );
         }
 
         // Error Bar Stroke Width
         if let Some(eb) = series.y_error_bars.or_else(|| targets.iter().find_map(|s| s.y_error_bars)) {
             ui.add_space(group_gap);
-            let eb_stroke_outcome = studio_length_spinner_pt(
+            studio_series_spinner_row(
                 ui,
+                app,
                 tokens,
                 meta,
-                &StudioLengthSpinnerSpec {
+                state,
+                intents,
+                &gs.id,
+                sel_idx,
+                apply_all,
+                &StudioSpinnerRowSpec {
                     widget_id: "inspector.graph.error_bar_stroke_pt",
                     label: tr(locale, "fg.error_stroke"),
                     command_id: Some("graph.setSeries"),
-                    value_pt: eb.stroke_width_pt,
-                    min_pt: 0.25,
-                    max_pt: 6.0,
-                    step_pt: 0.25,
-                    enabled: ctx_in.enabled,
-                    allow_unit_switch: false,
-                },
-                &mut state.graph_inspector.error_bar_stroke_spinner,
-            );
-            handle_studio_spinner_outcome(
-                ui,
-                app,
-                state,
-                "inspector.graph.error_bar_stroke_pt",
-                eb_stroke_outcome,
-                |w| PendingStudioEditOp::GraphSeries {
-                    sheet_id: gs.id.clone(),
-                    series_index: sel_idx,
-                    apply_all,
                     field: "error_bar_stroke_pt",
-                    value: w,
-                    anchor: eb.stroke_width_pt,
+                    value: eb.stroke_width_pt,
+                    min: 0.25,
+                    max: 6.0,
+                    step: 0.25,
+                    enabled: ctx_in.enabled,
+                    kind: StudioSpinnerKind::LengthPt { allow_unit_switch: false },
                 },
-                |_, w, intents| {
-                    push_existing_error_bar_patch(gs, sel_idx, apply_all, json!({ "stroke_width_pt": w }), intents);
-                },
-                intents,
+                |st| &mut st.graph_inspector.error_bar_stroke_spinner,
+                |_, w, intents| push_existing_error_bar_patch(gs, sel_idx, apply_all, json!({ "stroke_width_pt": w }), intents),
             );
         }
 
@@ -2103,41 +2011,30 @@ fn render_data_advanced_section(
 
         // Horizontal Nudge (X)
         ui.add_space(group_gap);
-        let off_outcome = studio_simple_numeric_spinner(
+        studio_series_spinner_row(
             ui,
+            app,
             tokens,
             meta,
-            &StudioSimpleSpinnerSpec {
+            state,
+            intents,
+            &gs.id,
+            sel_idx,
+            apply_all,
+            &StudioSpinnerRowSpec {
                 widget_id: "inspector.graph.series_offset_x",
                 label: tr(locale, "inspector.graph.series_offset_x"),
                 command_id: Some("graph.setSeries"),
+                field: "series_offset_x",
                 value: series.offset.x_data,
                 min: -1000.0,
                 max: 1000.0,
                 step: 0.05,
-                decimals: 2,
                 enabled: ctx_in.enabled,
+                kind: StudioSpinnerKind::Numeric { decimals: 2 },
             },
-            &mut state.graph_inspector.series_offset_x_spinner,
-        );
-        handle_studio_spinner_outcome(
-            ui,
-            app,
-            state,
-            "inspector.graph.series_offset_x",
-            off_outcome,
-            |x_val| PendingStudioEditOp::GraphSeries {
-                sheet_id: gs.id.clone(),
-                series_index: sel_idx,
-                apply_all,
-                field: "series_offset_x",
-                value: x_val,
-                anchor: series.offset.x_data,
-            },
-            |_, x_val, intents| {
-                push_series_field(gs, sel_idx, apply_all, "offset", json!({ "x_data": x_val }), intents);
-            },
-            intents,
+            |st| &mut st.graph_inspector.series_offset_x_spinner,
+            |_, x_val, intents| push_series_field(gs, sel_idx, apply_all, "offset", json!({ "x_data": x_val }), intents),
         );
     }
 
@@ -2163,19 +2060,15 @@ fn render_data_advanced_section(
     render_advanced_palette_and_cvd(ui, gs, state, ctx_in, meta, intents);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_show_symbols_and_display_controls(
     ui: &mut egui::Ui,
-    gs: &GraphSheet,
-    series: &SeriesSpec,
-    targets: &[SeriesSpec],
-    sel_idx: usize,
-    apply_all: bool,
+    target: SeriesTarget<'_>,
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;

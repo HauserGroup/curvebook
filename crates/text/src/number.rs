@@ -242,8 +242,8 @@ pub fn shared_tick_decimals(values: &[f64], scale: AxisScale, step: Option<f64>)
         s
     } else if finite.len() >= 2 {
         let mut min_diff = f64::INFINITY;
-        for pair in finite.windows(2) {
-            let diff = pair[1] - pair[0];
+        for (&a, &b) in finite.iter().zip(finite.iter().skip(1)) {
+            let diff = b - a;
             if diff.is_finite() && diff > dedup_tol && diff < min_diff {
                 min_diff = diff;
             }
@@ -252,8 +252,10 @@ pub fn shared_tick_decimals(values: &[f64], scale: AxisScale, step: Option<f64>)
             return Some(0);
         }
         min_diff
+    } else if let Some(&first) = finite.first() {
+        return Some(clean_decimal_places(first, MAX_FIXED_TICK_DECIMALS).unwrap_or(2));
     } else {
-        return Some(clean_decimal_places(finite[0], MAX_FIXED_TICK_DECIMALS).unwrap_or(2));
+        return None;
     };
 
     let mut decimals = if let Some(d_step) = clean_decimal_places(eff_step, MAX_FIXED_TICK_DECIMALS) {
@@ -275,8 +277,8 @@ pub fn shared_tick_decimals(values: &[f64], scale: AxisScale, step: Option<f64>)
     let ascii_policy = LocaleNumberPolicy::default();
     while decimals < MAX_FIXED_TICK_DECIMALS {
         let mut all_distinct = true;
-        for pair in finite.windows(2) {
-            if format_decimal_fixed(pair[0], decimals, &ascii_policy) == format_decimal_fixed(pair[1], decimals, &ascii_policy) {
+        for (&a, &b) in finite.iter().zip(finite.iter().skip(1)) {
+            if format_decimal_fixed(a, decimals, &ascii_policy) == format_decimal_fixed(b, decimals, &ascii_policy) {
                 all_distinct = false;
                 break;
             }

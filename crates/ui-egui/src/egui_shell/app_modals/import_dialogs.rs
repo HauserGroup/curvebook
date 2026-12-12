@@ -7,10 +7,10 @@ use crate::UiApp;
 use crate::i18n::{normalize_locale, tr};
 
 use super::super::form_ctx::FormCtx;
+use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::AppModalFrameReport;
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer, report_from_capture};
+use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
 
 // ============================================================================
 // 8. Import Warnings Modal (R10.29)
@@ -22,7 +22,7 @@ pub(super) fn render_import_warnings_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     let locale = normalize_locale(&app.locale);
     let title = tr(locale, "import.warnings.title");
     let (inner_w, max_h, body_w) = modal_bounds(ctx, 580.0);
@@ -34,7 +34,7 @@ pub(super) fn render_import_warnings_modal(
     let state = &app.import_warnings;
     let count = state.warnings.len();
 
-    let capture = show_scrolled_modal(
+    show_scrolled_modal(
         ctx,
         meta,
         ScrolledModalCfg {
@@ -143,9 +143,7 @@ pub(super) fn render_import_warnings_modal(
                 },
             );
         },
-    );
-
-    report_from_capture(capture)
+    )
 }
 
 // ============================================================================
@@ -162,7 +160,7 @@ pub(super) fn render_import_project_mode_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     let locale = normalize_locale(&app.locale);
     let title = match command_id {
         "table.importPzfx" => tr(locale, "cmd.table.importPzfx"),
@@ -180,7 +178,7 @@ pub(super) fn render_import_project_mode_modal(
 
     let file_display = std::path::Path::new(path).file_name().and_then(|s| s.to_str()).unwrap_or(path);
 
-    let capture = show_scrolled_modal(
+    show_scrolled_modal(
         ctx,
         meta,
         ScrolledModalCfg {
@@ -304,7 +302,5 @@ pub(super) fn render_import_project_mode_modal(
                 },
             );
         },
-    );
-
-    report_from_capture(capture)
+    )
 }

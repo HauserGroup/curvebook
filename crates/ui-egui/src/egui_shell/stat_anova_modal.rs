@@ -12,7 +12,7 @@ use curvebook_doc::{
     ResidualCovariance, SheetId, TableArchetype,
 };
 use curvebook_math::SafeClamp;
-use egui::{Align2, Color32, Context, CornerRadius, FontId, Id, Key, Modifiers, Order, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Align2, Color32, Context, CornerRadius, FontId, Id, Key, Modifiers, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::json;
 
 use crate::UiApp;
@@ -26,7 +26,8 @@ use crate::modal_predicates::{
 };
 
 use super::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec};
-use super::ui_kit::paint_icon_button_named;
+use super::inspect_bridge::ModalCaptureReport;
+use super::ui_kit::{ModalScrollMode, ModalShellSpec, show_modal_shell};
 use super::widgets::dropdown;
 use super::{FrameInspectMeta, FrameInspectNodeMeta, PendingUiIntents, Tokens, UiIntent};
 
@@ -124,16 +125,6 @@ impl Default for AnovaModalEguiState {
             more_post_hoc_open: false,
         }
     }
-}
-
-/// Frame geometry and modal capture report emitted by [`render_one_way_anova_modal`].
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct AnovaModalFrameReport {
-    pub modal_open: bool,
-    pub dialog_rect_pt: Option<Rect>,
-    pub outside_click_captured: bool,
-    pub outside_wheel_captured: bool,
-    pub resolved_test_banner: String,
 }
 
 /// Returns `true` when `ActiveDialog::EditAnalysisParameters` is open for a One-Way ANOVA analysis.
@@ -237,6 +228,7 @@ pub fn resolve_one_way_anova_banner(app: &UiApp) -> String {
             },
             OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true } => "Lognormal RM one-way ANOVA + Greenhouse\u{2013}Geisser",
             OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false } => "Lognormal RM one-way ANOVA (Sphericity assumed)",
+            OneWayMethod::TrimmedMeansAnova => "Trimmed-means one-way ANOVA",
         };
         if matches!(a.method, OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })
             && !reml_active
@@ -263,7 +255,7 @@ pub fn render_one_way_anova_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AnovaModalFrameReport {
+) -> ModalCaptureReport {
     let banner = resolve_one_way_anova_banner(app);
     state.last_resolved_banner.clone_from(&banner);
 
@@ -272,185 +264,110 @@ pub fn render_one_way_anova_modal(
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
         state.more_post_hoc_open = false;
-        return AnovaModalFrameReport { resolved_test_banner: banner, ..AnovaModalFrameReport::default() };
+        return ModalCaptureReport { resolved_test_banner: banner, ..ModalCaptureReport::default() };
     };
     let Some(spec) = app.canvas_dialogs.edit_params.draft.as_ref() else {
         state.open_session_sheet_id = None;
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
         state.more_post_hoc_open = false;
-        return AnovaModalFrameReport { resolved_test_banner: banner, ..AnovaModalFrameReport::default() };
+        return ModalCaptureReport { resolved_test_banner: banner, ..ModalCaptureReport::default() };
     };
     let AnalysisKind::OneWayAnova(anova) = &spec.kind else {
         state.open_session_sheet_id = None;
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
         state.more_post_hoc_open = false;
-        return AnovaModalFrameReport { resolved_test_banner: banner, ..AnovaModalFrameReport::default() };
+        return ModalCaptureReport { resolved_test_banner: banner, ..ModalCaptureReport::default() };
     };
 
     sync_modal_state_from_app(ctx, app, state, result_sheet_id, spec, intents);
 
     let locale = normalize_locale(&app.locale);
     let screen_rect = ctx.content_rect();
-    let backdrop_scrim = tokens.scrim;
-
-    // 1. ZLayer::ModalBackdrop (Order::Middle): 100% outside click & wheel absorption.
-    let backdrop_area =
-        egui::Area::new(Id::unique("anova_modal.backdrop")).fixed_pos(screen_rect.min).order(Order::Middle).interactable(true).show(ctx, |ui| {
-            let (rect, resp) = ui.allocate_exact_size(screen_rect.size(), Sense::click_and_drag());
-            ui.painter().rect_filled(rect, CornerRadius::ZERO, backdrop_scrim);
-            resp
-        });
-
     let ep = &app.canvas_dialogs.edit_params;
     let doc = app.document();
     let is_create_mode = ep.pending_create || doc.result_sheet(result_sheet_id).is_none();
     let ok_enablement = evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
     let apply_enablement = evaluate_dialog_button_for_app(app, "apply").unwrap_or_else(|| ok_enablement.clone());
     let (modal_w, modal_h) = compute_modal_dimensions(screen_rect);
-    let dialog_rect = Rect::from_center_size(screen_rect.center(), Vec2::new(modal_w, modal_h)).intersect(screen_rect);
-    let inner_w = (dialog_rect.width() - 24.0).max(240.0);
-    let inner_h = (dialog_rect.height() - 24.0).max(180.0);
+    let inner_w = (modal_w - 24.0).max(240.0);
+    let inner_h = (modal_h - 24.0).max(180.0);
     let compact_footer = inner_w < 640.0;
     let footer_reserve = if compact_footer { 78.0 } else { 42.0 };
     let title_full = localized_modal_title(locale);
-    let title_for_ak = title_full.clone();
-
-    let mut report = AnovaModalFrameReport { modal_open: true, resolved_test_banner: banner.clone(), ..AnovaModalFrameReport::default() };
+    let prefix = tr(locale, "anova.resolved_prefix");
+    let full_banner = format!("{prefix}: {banner}");
     let wants_kb_before = ctx.egui_wants_keyboard_input();
 
-    let frame = egui::Frame::window(&ctx.global_style())
-        .fill(tokens.panel_bg)
-        .stroke(Stroke::new(1.5, tokens.accent))
-        .corner_radius(CornerRadius::same(tokens.metrics.radius_lg))
-        .inner_margin(egui::Margin::same(12));
+    let mut shell_spec = ModalShellSpec::new(Id::unique("anova_modal.dialog"), "modal.dialog", &title_full);
+    shell_spec.scroll_id_salt = Some(Id::unique("anova_modal.body_scroll"));
+    shell_spec.min_size = Vec2::new(inner_w, inner_h);
+    shell_spec.max_size = Vec2::new(inner_w, inner_h);
+    shell_spec.constrain_to_screen = true;
+    shell_spec.show_close_x = true;
+    shell_spec.banner = Some(&full_banner);
+    shell_spec.banner_widget_id = "edit.resolved_test_banner";
+    shell_spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: false, gutter_pt: 18.0, always_visible: false };
+    shell_spec.fill_scroll_height = true;
+    shell_spec.border_override = Some(Stroke::new(1.5, tokens.accent));
+    shell_spec.footer_reserve_pt = footer_reserve;
 
-    let dialog_area = egui::Area::new(Id::unique("anova_modal.dialog"))
-        .order(Order::Foreground)
-        .fixed_pos(dialog_rect.min)
-        .default_size(dialog_rect.size())
-        .show(ctx, |ui| {
-            ui.scope_builder(egui::UiBuilder::new().max_rect(dialog_rect), |ui| {
-                ui.set_clip_rect(dialog_rect);
-                ui.set_min_size(dialog_rect.size());
-                ui.set_max_size(dialog_rect.size());
+    let mut shared = (state, intents);
+    let out = show_modal_shell(
+        ctx,
+        tokens,
+        meta,
+        shell_spec,
+        &mut shared,
+        |ui, meta, (state, intents)| {
+            ui.add_space(6.0);
+            let mut form = FormCtx::modal(ui, tokens, meta);
+            render_modal_tab_strip(&mut form, locale, ep, state, intents);
+            form.ui.add_space(6.0);
+        },
+        |ui, _w, _h, meta, (state, intents)| {
+            let mut body_form = FormCtx::modal(ui, tokens, meta);
+            if state.show_method_reference {
+                render_method_reference_card(&mut body_form, locale, state, anova);
+                body_form.ui.add_space(8.0);
+            }
+            render_tab_contents(
+                &mut body_form,
+                TabRenderCtx {
+                    app,
+                    ep,
+                    anova,
+                    doc,
+                    result_sheet_id,
+                    locale,
+                    spec_p_fmt: spec.p_value_format,
+                    spec_show_stars: spec.show_significance_stars,
+                    conf_pct: spec.confidence_level.percent(),
+                },
+                state,
+                intents,
+            );
+        },
+        |ui, meta, (state, intents)| {
+            ui.add_space(6.0);
+            let mut form = FormCtx::modal(ui, tokens, meta);
+            render_modal_footer(
+                &mut form,
+                ModalFooterCtx { locale, is_create_mode, ok_enablement: &ok_enablement, apply_enablement: &apply_enablement },
+                state,
+                intents,
+            );
+        },
+    );
 
-                // Register the dialog AccessKit root BEFORE inner widgets so child buttons/inputs win all hover/click hit-tests.
-                let dlg_a11y = ui.interact(dialog_rect, Id::unique("anova_modal.a11y_dialog"), Sense::hover());
-                dlg_a11y.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Dialog, true, title_for_ak.clone()));
-
-                let frame_resp = frame
-                    .show(ui, |ui| {
-                        ui.set_width(inner_w);
-                        ui.set_max_width(inner_w);
-                        ui.set_min_height(inner_h);
-                        ui.set_max_height(inner_h);
-                        super::ui_kit::apply_platform_scroll_style(ui, tokens);
-
-                        let mut form = FormCtx::modal(ui, tokens, meta);
-                        render_modal_header_and_banner(&mut form, locale, &banner, intents);
-                        form.ui.add_space(6.0);
-                        render_modal_tab_strip(&mut form, locale, ep, state, intents);
-                        form.ui.add_space(6.0);
-
-                        let body_h = (form.ui.available_height() - footer_reserve).max(76.0);
-                        let scroll_meta = &mut *form.meta;
-
-                        egui::ScrollArea::vertical()
-                            .id_salt("anova_modal.body_scroll")
-                            .max_height(body_h)
-                            .min_scrolled_height(body_h)
-                            .auto_shrink([false, false])
-                            .scroll_source(egui::scroll_area::ScrollSource {
-                                mouse_wheel: true,
-                                scroll_bar: true,
-                                ..egui::scroll_area::ScrollSource::NONE
-                            })
-                            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-                            .show(form.ui, |ui| {
-                                let scroll_w = (inner_w - 18.0).max(160.0);
-                                ui.set_width(scroll_w);
-                                ui.set_max_width(scroll_w);
-                                let mut body_form = FormCtx::modal(ui, tokens, scroll_meta);
-                                if state.show_method_reference {
-                                    render_method_reference_card(&mut body_form, locale, state, anova);
-                                    body_form.ui.add_space(8.0);
-                                }
-                                render_tab_contents(
-                                    &mut body_form,
-                                    TabRenderCtx {
-                                        app,
-                                        ep,
-                                        anova,
-                                        doc,
-                                        result_sheet_id,
-                                        locale,
-                                        spec_p_fmt: spec.p_value_format,
-                                        spec_show_stars: spec.show_significance_stars,
-                                        conf_pct: spec.confidence_level.percent(),
-                                    },
-                                    state,
-                                    intents,
-                                );
-                            });
-
-                        form.ui.add_space(6.0);
-                        render_modal_footer(
-                            &mut form,
-                            ModalFooterCtx { locale, is_create_mode, ok_enablement: &ok_enablement, apply_enablement: &apply_enablement },
-                            state,
-                            intents,
-                        );
-                    })
-                    .response;
-                (dlg_a11y, frame_resp)
-            })
-            .inner
-        });
-
-    let (dlg_a11y, frame_resp) = dialog_area.inner;
-    let actual_dialog_rect = frame_resp.rect.intersect(dialog_rect);
-    let actual_dialog_rect = if actual_dialog_rect.is_positive() { actual_dialog_rect } else { dialog_rect };
-    report.dialog_rect_pt = Some(actual_dialog_rect);
-
-    meta.record(FrameInspectNodeMeta {
-        egui_id: backdrop_area.inner.id,
-        accesskit_id: backdrop_area.inner.id.accesskit_id(),
-        widget_id: String::from("modal.backdrop"),
-        role: String::from("backdrop"),
-        label: String::from("Modal Backdrop"),
-        command_id: None,
-        value: None,
-        enabled: true,
-        disabled_reason: None,
-        unclipped_rect: screen_rect,
-        clipped_rect: screen_rect,
-        z_layer: ZLayer::ModalBackdrop,
-        ellipsized: false,
-        full_label: None,
-        action_rank: None,
-    });
-
-    meta.record(FrameInspectNodeMeta {
-        egui_id: dlg_a11y.id,
-        accesskit_id: dlg_a11y.id.accesskit_id(),
-        widget_id: String::from("modal.dialog"),
-        role: String::from("dialog"),
-        label: title_full,
-        command_id: None,
-        value: None,
-        enabled: true,
-        disabled_reason: None,
-        unclipped_rect: actual_dialog_rect,
-        clipped_rect: screen_rect.intersect(actual_dialog_rect),
-        z_layer: ZLayer::ModalDialog,
-        ellipsized: false,
-        full_label: None,
-        action_rank: None,
-    });
-
-    handle_modal_capture_and_keyboard(ctx, actual_dialog_rect, ep, state, intents, &mut report, !wants_kb_before && ok_enablement.enabled);
+    let (state, intents) = shared;
+    if out.close_x_clicked {
+        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+    }
+    let mut report = out.capture;
+    report.resolved_test_banner = banner;
+    handle_modal_keyboard(ctx, ep, state, intents, !wants_kb_before && ok_enablement.enabled);
     report
 }
 
@@ -512,36 +429,13 @@ fn sync_modal_state_from_app(
     }
 }
 
-fn handle_modal_capture_and_keyboard(
+fn handle_modal_keyboard(
     ctx: &Context,
-    dialog_rect: Rect,
     ep: &EditAnalysisParametersState,
     state: &mut AnovaModalEguiState,
     intents: &mut PendingUiIntents,
-    report: &mut AnovaModalFrameReport,
     enter_allowed: bool,
 ) {
-    let pointer_pos = ctx.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()));
-    let outside_pointer = pointer_pos.is_some_and(|p| !dialog_rect.contains(p));
-    let any_click_outside = outside_pointer
-        && ctx.input(|i| {
-            i.pointer.primary_clicked()
-                || i.pointer.secondary_clicked()
-                || i.events.iter().any(|ev| matches!(ev, egui::Event::PointerButton { pos, pressed: false, .. } if !dialog_rect.contains(*pos)))
-        });
-    if any_click_outside {
-        report.outside_click_captured = true;
-    }
-
-    let has_wheel = ctx.input(|i| i.smooth_scroll_delta.length_sq() > 0.0 || i.events.iter().any(|ev| matches!(ev, egui::Event::MouseWheel { .. })));
-    if has_wheel && (outside_pointer || pointer_pos.is_none()) {
-        ctx.input_mut(|i| {
-            i.smooth_scroll_delta = Vec2::ZERO;
-            i.events.retain(|ev| !matches!(ev, egui::Event::MouseWheel { .. }));
-        });
-        report.outside_wheel_captured = true;
-    }
-
     if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
         if state.show_method_reference {
             state.show_method_reference = false;
@@ -584,60 +478,6 @@ fn tab_enablement(ep: &EditAnalysisParametersState, tab: AnovaModalTab) -> Contr
         AnovaModalTab::AssumptionsAndTest => r1_repeated_measures_tab(ep.paired_or_matched),
         _ => ControlEnablement::enabled(),
     }
-}
-
-fn render_modal_header_and_banner(form: &mut FormCtx<'_>, locale: &str, banner: &str, intents: &mut PendingUiIntents) {
-    let title = localized_modal_title(locale);
-    let header_w = form.ui.available_width().max(120.0);
-    form.horizontal(|row| {
-        row.ui.set_min_width(header_w);
-        let tokens = row.tokens;
-        let close_side = tokens.metrics.min_hit_target_pt;
-        let title_w = (header_w - close_side - tokens.metrics.space_md).max(80.0);
-        let _ = row.clipped_label(super::ui_kit::ClippedLabelSpec {
-            widget_id: "modal.title",
-            role: "label",
-            text: &title,
-            max_w: title_w,
-            fixed_width: false,
-            min_h: close_side,
-            font: super::fonts::title_font_id(row.ui.ctx(), tokens),
-            color: tokens.text_strong,
-            z_layer: row.z_layer,
-            tooltip: None,
-            record_meta: false,
-            record_value: true,
-            skip_offscreen: false,
-        });
-        let meta = &mut *row.meta;
-        row.ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let (_rect, resp) = ui.allocate_exact_size(Vec2::splat(close_side), Sense::click());
-            let close_lbl = tr(locale, "btn.cancel");
-            let resp = paint_icon_button_named(ui, resp, crate::egui_shell::icons::IconId::X, close_lbl, close_lbl, false);
-            FormCtx::modal(ui, tokens, meta).record_visible(&resp, "modal.close", "button", close_lbl, None, None, true, None);
-            if resp.clicked() {
-                intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-            }
-        });
-    });
-
-    form.ui.add_space(4.0);
-    let prefix = tr(locale, "anova.resolved_prefix");
-    let full_banner = format!("{prefix}: {banner}");
-    let banner_frame = egui::Frame::NONE
-        .fill(form.tokens.surface_recessed)
-        .stroke(Stroke::new(form.tokens.metrics.stroke_thin_pt, super::ui_kit::card_edge_color(form.tokens)))
-        .corner_radius(CornerRadius::same(form.tokens.metrics.radius_sm))
-        .inner_margin(egui::Margin::symmetric(8, 5));
-    let banner_inner_w = (header_w - 16.0).max(120.0);
-    let tokens = form.tokens;
-    let meta = &mut *form.meta;
-    banner_frame.show(form.ui, |ui| {
-        ui.set_width(banner_inner_w);
-        ui.set_max_width(banner_inner_w);
-        let mut sub = FormCtx::modal(ui, tokens, meta);
-        modal_clipped_text(&mut sub, "edit.resolved_test_banner", "status", &full_banner, 12.0, tokens.text_strong, true);
-    });
 }
 
 fn render_modal_tab_strip(
@@ -1458,6 +1298,9 @@ fn render_method_reference_card(form: &mut FormCtx<'_>, locale: &str, state: &mu
             OneWayMethod::LognormalRepeatedMeasures { .. } => {
                 "Lognormal repeated-measures ANOVA analyzes natural-log-transformed positive matched subjects and back-transforms geometric mean ratios."
             }
+            OneWayMethod::TrimmedMeansAnova => {
+                "Heteroscedastic one-way ANOVA on trimmed means compares trimmed population means across independent groups using Winsorized variances (Wilcox, 2017)."
+            }
         };
         modal_clipped_text(&mut card, "edit.method_ref.body", "label", summary, tokens.metrics.font_ui_body_pt, tokens.text_primary, false);
     });
@@ -1570,16 +1413,12 @@ fn render_multiplicity_dropdown(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, r
         form.ui,
         form.meta,
         &cb.response,
-        "edit.multiplicity_method",
-        "combobox",
-        selected_text,
-        None,
-        Some(json!(selected_text)),
-        true,
-        None,
-        form.z_layer,
-        cb.ellipsized,
-        cb.ellipsized.then_some(selected_text),
+        crate::egui_shell::ui_kit::WidgetMetaSpec {
+            value: Some(json!(selected_text)),
+            ellipsized: cb.ellipsized,
+            full_label: cb.ellipsized.then_some(selected_text),
+            ..crate::egui_shell::ui_kit::WidgetMetaSpec::new("edit.multiplicity_method", "combobox", selected_text, form.z_layer)
+        },
     );
 }
 
@@ -1662,16 +1501,11 @@ pub(super) fn render_selectable_status_text(ui: &mut Ui, meta: &mut FrameInspect
             ui,
             meta,
             &resp,
-            spec.widget_id,
-            spec.role,
-            spec.text,
-            None,
-            Some(json!(spec.text)),
-            ui.is_enabled(),
-            None,
-            spec.z_layer,
-            false,
-            None,
+            crate::egui_shell::ui_kit::WidgetMetaSpec {
+                value: Some(json!(spec.text)),
+                enabled: ui.is_enabled(),
+                ..crate::egui_shell::ui_kit::WidgetMetaSpec::new(spec.widget_id, spec.role, spec.text, spec.z_layer)
+            },
         );
     }
     resp

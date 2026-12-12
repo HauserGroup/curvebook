@@ -134,7 +134,10 @@ fn extract_from_frequency_result(graph: &GraphSheet, res: &ResultSheet, fd: &Fre
         edges.push(hi);
         centers.push(center);
     }
-    let fallback_bw = if edges.len() >= 2 { (edges[1] - edges[0]).abs().max(1e-12) } else { 1.0 };
+    let fallback_bw = match edges.as_slice() {
+        [e0, e1, ..] => (e1 - e0).abs().max(1e-12),
+        _ => 1.0,
+    };
     let bin_width = res
         .scalars
         .iter()
@@ -153,10 +156,8 @@ fn extract_from_frequency_result(graph: &GraphSheet, res: &ResultSheet, fd: &Fre
     for s_idx in 0..series_count {
         let base_col = 3 + 7 * s_idx;
         let mut bins = Vec::with_capacity(k);
-        for (r_idx, row) in detail_tab.rows.iter().enumerate() {
-            let edge_low = edges[r_idx];
-            let edge_high = edges[r_idx + 1];
-            let center = centers[r_idx];
+        for ((row, edge_pair), &center) in detail_tab.rows.iter().zip(edges.windows(2)).zip(centers.iter()) {
+            let &[edge_low, edge_high] = edge_pair else { continue };
             let value = cell_number(row.get(base_col + val_offset)).unwrap_or(0.0);
             bins.push(CompiledHistBin { edge_low, edge_high, center, value });
         }

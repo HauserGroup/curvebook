@@ -9,17 +9,17 @@ mod wizard_stages;
 use std::borrow::Cow;
 
 use curvebook_math::SafeClamp;
-use egui::{Align, Context, Key, Layout, Modifiers, Rect, RichText, Ui};
+use egui::{Align, Context, Key, Layout, Modifiers, RichText, Ui, Vec2};
 
 use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
 use crate::grid_view::{ImportReshapeMode, ImportWizardStage};
 use crate::i18n::tr;
 use crate::import_state::{ImportState, canonical_encoding_id, encoding_display_label};
-use crate::inspect::ZLayer;
 
 use super::form_ctx::FormCtx;
-use super::inspect_bridge::{ModalCaptureSpec, finalize_egui_modal_response};
+use super::inspect_bridge::ModalCaptureReport;
+use super::ui_kit::{ModalShellSpec, show_modal_shell};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
 
 pub(crate) use plate_reshape::default_plate_roles;
@@ -166,9 +166,9 @@ pub struct PendingImportWizardCommit {
     pub info_note_text: Option<String>,
 }
 
-/// Persistent transient UI state for `render_import_or_convert_modal`.
+/// Transient UI drafts for the 5-stage `Import & Paste Special` wizard.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ImportWizardEguiState {
+pub struct ImportWizardPipelineDraft {
     pub active_step: ImportWizardStep,
     pub raw_source_draft: String,
     pub missing_tokens_draft: String,
@@ -189,37 +189,6 @@ pub struct ImportWizardEguiState {
     pub split_filter_col_draft: String,
     pub row_match_equals_draft: String,
     pub row_match_drop_column: bool,
-    pub plate_values_draft: String,
-    pub reshape_title_draft: String,
-    pub reshape_x_title_draft: String,
-    pub reshape_group_col_draft: String,
-    pub reshape_value_col_draft: String,
-    pub reshape_x_col_draft: String,
-    pub reshape_replicate_col_draft: String,
-    pub reshape_excluded_col_draft: String,
-    pub reshape_tidy_csv_draft: String,
-    pub plate_subtab: PlateSubTab,
-    pub plate_sel_anchor: Option<(usize, usize)>,
-    pub plate_sel_focus: Option<(usize, usize)>,
-    pub plate_dragging: bool,
-    pub plate_assign_role: PlateAssignRoleKind,
-    pub plate_group_draft: String,
-    pub plate_const_x_draft: String,
-    pub plate_dilution_axis: PlateDilutionAxis,
-    pub plate_dilution_scale: PlateDilutionScale,
-    pub plate_dilution_start_draft: String,
-    pub plate_dilution_step_draft: String,
-    pub plate_label_grid_draft: String,
-    pub plate_x_grid_draft: String,
-    pub plate_blank_labels_draft: String,
-    pub plate_pos_ctrl_labels_draft: String,
-    pub plate_cbplate_path_draft: String,
-    pub plate_source_row_draft: String,
-    pub plate_source_xmin_draft: String,
-    pub plate_source_xmax_draft: String,
-    pub plate_source_val_col_draft: String,
-    pub plate_layout_sheet_draft: Option<String>,
-    pub plate_x_grid_sheet_draft: Option<String>,
     pub saved_preset: Option<ImportWizardSavedPreset>,
     pub preset_saved_feedback: bool,
     pub initialized_for_open: bool,
@@ -229,13 +198,53 @@ pub struct ImportWizardEguiState {
     pub pending_commit: Option<PendingImportWizardCommit>,
 }
 
-/// Frame geometry and modal capture report emitted by `render_import_or_convert_modal`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ImportWizardFrameReport {
-    pub modal_open: bool,
-    pub dialog_rect_pt: Option<Rect>,
-    pub outside_click_captured: bool,
-    pub outside_wheel_captured: bool,
+/// Transient UI drafts for the 96/384-Well Plate Map reshape editor (`plate_editor.rs`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PlateReshapeDraft {
+    pub values_draft: String,
+    pub subtab: PlateSubTab,
+    pub sel_anchor: Option<(usize, usize)>,
+    pub sel_focus: Option<(usize, usize)>,
+    pub dragging: bool,
+    pub assign_role: PlateAssignRoleKind,
+    pub group_draft: String,
+    pub const_x_draft: String,
+    pub dilution_axis: PlateDilutionAxis,
+    pub dilution_scale: PlateDilutionScale,
+    pub dilution_start_draft: String,
+    pub dilution_step_draft: String,
+    pub label_grid_draft: String,
+    pub x_grid_draft: String,
+    pub blank_labels_draft: String,
+    pub pos_ctrl_labels_draft: String,
+    pub cbplate_path_draft: String,
+    pub source_row_draft: String,
+    pub source_xmin_draft: String,
+    pub source_xmax_draft: String,
+    pub source_val_col_draft: String,
+    pub layout_sheet_draft: Option<String>,
+    pub x_grid_sheet_draft: Option<String>,
+}
+
+/// Transient UI drafts for the `ImportReshape` header and Tidy Long Pivot editor.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TidyReshapeDraft {
+    pub title_draft: String,
+    pub x_title_draft: String,
+    pub group_col_draft: String,
+    pub value_col_draft: String,
+    pub x_col_draft: String,
+    pub replicate_col_draft: String,
+    pub excluded_col_draft: String,
+    pub tidy_csv_draft: String,
+}
+
+/// Persistent transient UI state for `render_import_or_convert_modal`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ImportWizardEguiState {
+    pub wizard: ImportWizardPipelineDraft,
+    pub plate: PlateReshapeDraft,
+    pub tidy: TidyReshapeDraft,
 }
 
 pub(super) struct ImportModalCtx<'a> {
@@ -263,7 +272,7 @@ pub fn render_import_or_convert_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> ImportWizardFrameReport {
+) -> ModalCaptureReport {
     let is_wizard = app.grid.import.open;
     let is_reshape = matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ImportReshape);
     let is_convert = matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ConvertArchetype { .. });
@@ -271,11 +280,11 @@ pub fn render_import_or_convert_modal(
         wizard_stages::clear_wizard_preview_cache(ctx);
     }
     if !is_wizard && !is_reshape && !is_convert {
-        state.initialized_for_open = false;
-        state.unstack_error = None;
-        state.parse_error = None;
-        state.pending_commit = None;
-        return ImportWizardFrameReport::default();
+        state.wizard.initialized_for_open = false;
+        state.wizard.unstack_error = None;
+        state.wizard.parse_error = None;
+        state.wizard.pending_commit = None;
+        return ModalCaptureReport::default();
     }
     if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
         if is_wizard {
@@ -285,11 +294,11 @@ pub fn render_import_or_convert_modal(
         }
     }
 
-    let (wiz, mut wiz_dirty) = if !is_wizard {
+    let (wiz, wiz_dirty) = if !is_wizard {
         (Cow::Borrowed(&app.grid.import), false)
-    } else if !state.initialized_for_open {
+    } else if !state.wizard.initialized_for_open {
         let (w, d) = sync_drafts_from_app(app, state);
-        state.initialized_for_open = true;
+        state.wizard.initialized_for_open = true;
         (Cow::Owned(w), d)
     } else {
         (Cow::Borrowed(&app.grid.import), false)
@@ -310,94 +319,95 @@ pub fn render_import_or_convert_modal(
     let dlg_h = (vp.height() - 24.0).clamp_or_lo(240.0, max_h);
 
     let wants_kb_before = ctx.egui_wants_keyboard_input();
-    let modal_resp = egui::Modal::new(egui::Id::unique(("egui_shell_import_modal", widget_id))).backdrop_color(tokens.scrim).show(ctx, |ui| {
-        super::ui_kit::apply_platform_scroll_style(ui, tokens);
-        let inner_w = (dlg_w - 24.0).max(280.0);
-        ui.set_width(inner_w);
-        ui.set_min_width(inner_w);
-        ui.set_max_width(inner_w);
-        ui.set_max_height(dlg_h);
+    let inner_w = (dlg_w - 24.0).max(280.0);
+    let mut spec = ModalShellSpec::new(egui::Id::unique(("egui_shell_import_modal", widget_id)), widget_id, title);
+    spec.min_size = Vec2::new(inner_w, 0.0);
+    spec.max_size = Vec2::new(inner_w, dlg_h);
 
-        ui.label(RichText::new(title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
-        ui.add_space(4.0);
-
-        let mut modal_cx = ImportModalCtx { app, state, wiz, wiz_dirty, tokens, meta, intents };
-        if is_convert {
-            convert_modal::render_convert_archetype_body(ui, &mut modal_cx, dlg_h - 88.0);
-        } else if is_reshape {
-            plate_reshape::render_import_reshape_body(ui, &mut modal_cx, inner_w, dlg_h - 88.0);
-        } else {
-            wizard_stages::render_five_stage_wizard_body(ui, &mut modal_cx, inner_w, dlg_h - 88.0);
-        }
-
-        ui.add_space(6.0);
-        widgets::divider(ui);
-        ui.add_space(4.0);
-        render_wizard_footer(ui, &mut modal_cx, is_wizard, is_reshape);
-        if !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
-            if is_wizard {
-                let idx = ImportWizardStep::ALL.iter().position(|s| *s == modal_cx.state.active_step).unwrap_or(0);
-                if idx + 1 < ImportWizardStep::ALL.len() {
-                    modal_cx.state.active_step = ImportWizardStep::ALL[idx + 1];
-                    modal_cx.wiz.to_mut().stage = modal_cx.state.active_step.sync_backend_stage();
-                    modal_cx.wiz_dirty = true;
-                } else if modal_cx.state.unstack_error.is_none() && modal_cx.state.parse_error.is_none() {
-                    wizard_stages::commit_wizard_import(&mut modal_cx);
-                }
+    let mut shared = (state, Some(wiz), wiz_dirty, intents);
+    let out = show_modal_shell(
+        ctx,
+        tokens,
+        meta,
+        spec,
+        &mut shared,
+        |_, _, _| {},
+        |ui, _w, _h, meta, (state, wiz_opt, wiz_dirty_ref, intents)| {
+            ui.set_width(inner_w);
+            let Some(wiz) = wiz_opt.take() else {
+                return;
+            };
+            let mut modal_cx = ImportModalCtx { app, state, wiz, wiz_dirty: *wiz_dirty_ref, tokens, meta, intents };
+            if is_convert {
+                convert_modal::render_convert_archetype_body(ui, &mut modal_cx, dlg_h - 88.0);
+            } else if is_reshape {
+                plate_reshape::render_import_reshape_body(ui, &mut modal_cx, inner_w, dlg_h - 88.0);
             } else {
-                modal_cx.intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+                wizard_stages::render_five_stage_wizard_body(ui, &mut modal_cx, inner_w, dlg_h - 88.0);
             }
-        }
-        wiz_dirty = modal_cx.wiz_dirty;
-        if wiz_dirty && is_wizard {
-            modal_cx.intents.push(UiIntent::UpdateImportWizard(Box::new(modal_cx.wiz.into_owned())));
-        }
-    });
 
-    let title_for_ak = title.to_owned();
-    modal_resp.response.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Dialog, true, title_for_ak.clone()));
+            ui.add_space(6.0);
+            widgets::divider(ui);
+            ui.add_space(4.0);
+            render_wizard_footer(ui, &mut modal_cx, is_wizard, is_reshape);
+            if !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                if is_wizard {
+                    let idx = ImportWizardStep::ALL.iter().position(|s| *s == modal_cx.state.wizard.active_step).unwrap_or(0);
+                    if idx + 1 < ImportWizardStep::ALL.len() {
+                        modal_cx.state.wizard.active_step = ImportWizardStep::ALL[idx + 1];
+                        modal_cx.wiz.to_mut().stage = modal_cx.state.wizard.active_step.sync_backend_stage();
+                        modal_cx.wiz_dirty = true;
+                    } else if modal_cx.state.wizard.unstack_error.is_none() && modal_cx.state.wizard.parse_error.is_none() {
+                        wizard_stages::commit_wizard_import(&mut modal_cx);
+                    }
+                } else {
+                    modal_cx.intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+                }
+            }
+            *wiz_dirty_ref = modal_cx.wiz_dirty;
+            if *wiz_dirty_ref && is_wizard {
+                modal_cx.intents.push(UiIntent::UpdateImportWizard(Box::new(modal_cx.wiz.into_owned())));
+            }
+        },
+        |_, _, _| {},
+    );
 
-    let capture = finalize_egui_modal_response(ctx, &modal_resp, ModalCaptureSpec { widget_id, title, z_dialog: ZLayer::ModalDialog }, meta);
     if !is_wizard {
-        let _ = super::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, &modal_resp, intents);
+        let _ = super::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, shared.3);
     }
-    ImportWizardFrameReport {
-        modal_open: true,
-        dialog_rect_pt: capture.dialog_rect_pt,
-        outside_click_captured: capture.outside_click_captured,
-        outside_wheel_captured: capture.outside_wheel_captured,
-    }
+    out.capture
 }
 
 fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (ImportState, bool) {
     let mut wiz = app.grid.import.clone();
     let mut wiz_dirty = false;
-    state.active_step = ImportWizardStep::from_backend_stage(wiz.stage);
-    state.preset_saved_feedback = false;
-    state.unstack_error = None;
-    state.parse_error = None;
-    state.raw_source_draft = wiz.raw_text.clone();
-    state.row_start_draft = wiz.filter.row_window.map_or_else(String::new, |(a, _)| a.to_string());
-    state.row_end_draft = wiz.filter.row_window.and_then(|(_, b)| (b < usize::MAX / 4).then(|| b.to_string())).unwrap_or_default();
-    state.col_start_draft = wiz.filter.col_window.map_or_else(String::new, |(a, _)| a.to_string());
-    state.col_end_draft = wiz.filter.col_window.and_then(|(_, b)| (b < usize::MAX / 4).then(|| b.to_string())).unwrap_or_default();
-    state.decimate_draft = wiz.filter.decimate_every_k.map_or_else(String::new, |k| k.to_string());
+    let w = &mut state.wizard;
+    w.active_step = ImportWizardStep::from_backend_stage(wiz.stage);
+    w.preset_saved_feedback = false;
+    w.unstack_error = None;
+    w.parse_error = None;
+    w.raw_source_draft = wiz.raw_text.clone();
+    w.row_start_draft = wiz.filter.row_window.map_or_else(String::new, |(a, _)| a.to_string());
+    w.row_end_draft = wiz.filter.row_window.and_then(|(_, b)| (b < usize::MAX / 4).then(|| b.to_string())).unwrap_or_default();
+    w.col_start_draft = wiz.filter.col_window.map_or_else(String::new, |(a, _)| a.to_string());
+    w.col_end_draft = wiz.filter.col_window.and_then(|(_, b)| (b < usize::MAX / 4).then(|| b.to_string())).unwrap_or_default();
+    w.decimate_draft = wiz.filter.decimate_every_k.map_or_else(String::new, |k| k.to_string());
 
-    if let Some(preset) = state.saved_preset.clone() {
+    if let Some(preset) = w.saved_preset.clone() {
         wiz.encoding = canonical_encoding_id(&preset.encoding_name).to_owned();
-        state.encoding_name = encoding_display_label(&wiz.encoding).to_owned();
-        state.missing_tokens_draft = preset.missing_tokens_draft;
-        state.filter_predicate_draft = preset.filter_predicate_draft;
-        state.block_reshape = preset.block_reshape;
-        state.plate_values_per_row_draft = preset.plate_values_per_row_draft;
-        state.plate_rows_per_dataset_draft = preset.plate_rows_per_dataset_draft;
-        state.extract_info_metadata = preset.extract_info_metadata;
-        state.add_floating_note = preset.add_floating_note;
-        state.xlsx_skip_rows_draft = preset.xlsx_skip_rows_draft;
-        state.split_filter_mode = preset.split_filter_mode;
-        state.split_filter_col_draft = preset.split_filter_col_draft;
-        state.row_match_equals_draft = preset.row_match_equals_draft;
-        state.row_match_drop_column = preset.row_match_drop_column;
+        w.encoding_name = encoding_display_label(&wiz.encoding).to_owned();
+        w.missing_tokens_draft = preset.missing_tokens_draft;
+        w.filter_predicate_draft = preset.filter_predicate_draft;
+        w.block_reshape = preset.block_reshape;
+        w.plate_values_per_row_draft = preset.plate_values_per_row_draft;
+        w.plate_rows_per_dataset_draft = preset.plate_rows_per_dataset_draft;
+        w.extract_info_metadata = preset.extract_info_metadata;
+        w.add_floating_note = preset.add_floating_note;
+        w.xlsx_skip_rows_draft = preset.xlsx_skip_rows_draft;
+        w.split_filter_mode = preset.split_filter_mode;
+        w.split_filter_col_draft = preset.split_filter_col_draft;
+        w.row_match_equals_draft = preset.row_match_equals_draft;
+        w.row_match_drop_column = preset.row_match_drop_column;
         wiz.delimiter = preset.delimiter;
         wiz.decimal_separator = preset.decimal_separator;
         wiz.placement.propagate_title_header = preset.propagate_title_header;
@@ -407,76 +417,78 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
         wiz.placement.skip_contiguous_blanks = preset.skip_contiguous_blanks;
         wiz.record_in_info_sheet = preset.record_in_info_sheet;
         wiz.extract_preamble_info = preset.extract_info_metadata;
-        wiz.skip_rows = state.xlsx_skip_rows_draft.trim().parse::<usize>().unwrap_or(0);
+        wiz.skip_rows = w.xlsx_skip_rows_draft.trim().parse::<usize>().unwrap_or(0);
         wiz.reshape.fill_merged_cells = preset.xlsx_fill_merged_cells;
-        wizard_stages::sync_column_split_from_drafts(&mut wiz, state);
+        wizard_stages::sync_column_split_from_drafts(&mut wiz, w);
         wiz_dirty = true;
     } else {
-        state.missing_tokens_draft = String::from("NA, NaN, .");
+        w.missing_tokens_draft = String::from("NA, NaN, .");
         wiz.encoding = canonical_encoding_id(&wiz.encoding).to_owned();
-        state.encoding_name = encoding_display_label(&wiz.encoding).to_owned();
-        state.plate_values_per_row_draft = String::from("12");
-        state.plate_rows_per_dataset_draft = String::from("8");
-        state.filter_predicate_draft.clear();
-        state.block_reshape = WizardBlockReshape::None;
-        state.extract_info_metadata = wiz.extract_preamble_info;
-        state.add_floating_note = false;
-        state.xlsx_skip_rows_draft = if wiz.skip_rows > 0 { wiz.skip_rows.to_string() } else { String::new() };
+        w.encoding_name = encoding_display_label(&wiz.encoding).to_owned();
+        w.plate_values_per_row_draft = String::from("12");
+        w.plate_rows_per_dataset_draft = String::from("8");
+        w.filter_predicate_draft.clear();
+        w.block_reshape = WizardBlockReshape::None;
+        w.extract_info_metadata = wiz.extract_preamble_info;
+        w.add_floating_note = false;
+        w.xlsx_skip_rows_draft = if wiz.skip_rows > 0 { wiz.skip_rows.to_string() } else { String::new() };
         if let Some(col) = wiz.split_by_column {
-            state.split_filter_mode = WizardColumnSplitMode::SplitByColumn;
-            state.split_filter_col_draft = col.to_string();
-            state.row_match_equals_draft.clear();
-            state.row_match_drop_column = true;
+            w.split_filter_mode = WizardColumnSplitMode::SplitByColumn;
+            w.split_filter_col_draft = col.to_string();
+            w.row_match_equals_draft.clear();
+            w.row_match_drop_column = true;
         } else if let Some(rm) = &wiz.filter.row_match {
-            state.split_filter_mode = WizardColumnSplitMode::MatchColumnValue;
-            state.split_filter_col_draft = rm.column.to_string();
-            state.row_match_equals_draft = rm.equals.clone();
-            state.row_match_drop_column = rm.drop_column;
+            w.split_filter_mode = WizardColumnSplitMode::MatchColumnValue;
+            w.split_filter_col_draft = rm.column.to_string();
+            w.row_match_equals_draft = rm.equals.clone();
+            w.row_match_drop_column = rm.drop_column;
         } else {
-            state.split_filter_mode = WizardColumnSplitMode::None;
-            state.split_filter_col_draft = String::from("0");
-            state.row_match_equals_draft.clear();
-            state.row_match_drop_column = true;
+            w.split_filter_mode = WizardColumnSplitMode::None;
+            w.split_filter_col_draft = String::from("0");
+            w.row_match_equals_draft.clear();
+            w.row_match_drop_column = true;
         }
     }
 
     let ir = &app.grid.import_reshape;
-    state.reshape_title_draft = ir.title.clone();
-    state.reshape_x_title_draft = ir.x_title.clone();
-    state.reshape_group_col_draft = ir.group_col.clone();
-    state.reshape_value_col_draft = ir.value_col.clone();
-    state.reshape_x_col_draft = ir.x_col.clone().unwrap_or_default();
-    state.reshape_replicate_col_draft = ir.replicate_col.clone().unwrap_or_default();
-    state.reshape_excluded_col_draft = ir.excluded_col.clone().unwrap_or_default();
-    state.reshape_tidy_csv_draft = ir.tidy_csv.clone();
-    state.plate_values_draft =
-        ir.plate_values.iter().map(|v| v.map_or_else(|| String::from("NA"), |n| format!("{n}"))).collect::<Vec<_>>().join(", ");
-    state.plate_subtab = PlateSubTab::Values;
-    state.plate_sel_anchor = Some((0, 0));
-    state.plate_sel_focus = Some((0, 0));
-    state.plate_dragging = false;
-    state.plate_assign_role = PlateAssignRoleKind::Treatment;
-    if state.plate_group_draft.is_empty() {
-        state.plate_group_draft = String::from("Sample");
+    let t = &mut state.tidy;
+    t.title_draft = ir.title.clone();
+    t.x_title_draft = ir.x_title.clone();
+    t.group_col_draft = ir.group_col.clone();
+    t.value_col_draft = ir.value_col.clone();
+    t.x_col_draft = ir.x_col.clone().unwrap_or_default();
+    t.replicate_col_draft = ir.replicate_col.clone().unwrap_or_default();
+    t.excluded_col_draft = ir.excluded_col.clone().unwrap_or_default();
+    t.tidy_csv_draft = ir.tidy_csv.clone();
+
+    let p = &mut state.plate;
+    p.values_draft = ir.plate_values.iter().map(|v| v.map_or_else(|| String::from("NA"), |n| format!("{n}"))).collect::<Vec<_>>().join(", ");
+    p.subtab = PlateSubTab::Values;
+    p.sel_anchor = Some((0, 0));
+    p.sel_focus = Some((0, 0));
+    p.dragging = false;
+    p.assign_role = PlateAssignRoleKind::Treatment;
+    if p.group_draft.is_empty() {
+        p.group_draft = String::from("Sample");
     }
-    if state.plate_const_x_draft.is_empty() {
-        state.plate_const_x_draft = String::from("0");
+    if p.const_x_draft.is_empty() {
+        p.const_x_draft = String::from("0");
     }
-    if state.plate_dilution_start_draft.is_empty() {
-        state.plate_dilution_start_draft = String::from("-6");
+    if p.dilution_start_draft.is_empty() {
+        p.dilution_start_draft = String::from("-6");
     }
-    if state.plate_dilution_step_draft.is_empty() {
-        state.plate_dilution_step_draft = String::from("-1");
+    if p.dilution_step_draft.is_empty() {
+        p.dilution_step_draft = String::from("-1");
     }
-    state.plate_blank_labels_draft = ir.plate_blank_labels.join(", ");
-    state.plate_pos_ctrl_labels_draft = ir.plate_positive_control_labels.join(", ");
-    state.plate_cbplate_path_draft = ir.plate_template_path.clone();
-    state.plate_source_row_draft = ir.plate_source_row_index.to_string();
-    state.plate_source_xmin_draft = ir.plate_source_x_min.map_or_else(String::new, |v| format!("{v}"));
-    state.plate_source_xmax_draft = ir.plate_source_x_max.map_or_else(String::new, |v| format!("{v}"));
-    state.plate_source_val_col_draft = ir.plate_source_value_column.clone();
-    state.plate_layout_sheet_draft = ir.plate_layout_sheet_id.clone();
-    state.plate_x_grid_sheet_draft = ir.plate_x_grid_sheet_id.clone();
+    p.blank_labels_draft = ir.plate_blank_labels.join(", ");
+    p.pos_ctrl_labels_draft = ir.plate_positive_control_labels.join(", ");
+    p.cbplate_path_draft = ir.plate_template_path.clone();
+    p.source_row_draft = ir.plate_source_row_index.to_string();
+    p.source_xmin_draft = ir.plate_source_x_min.map_or_else(String::new, |v| format!("{v}"));
+    p.source_xmax_draft = ir.plate_source_x_max.map_or_else(String::new, |v| format!("{v}"));
+    p.source_val_col_draft = ir.plate_source_value_column.clone();
+    p.layout_sheet_draft = ir.plate_layout_sheet_id.clone();
+    p.x_grid_sheet_draft = ir.plate_x_grid_sheet_id.clone();
     (wiz, wiz_dirty)
 }
 
@@ -489,7 +501,7 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, is_wizard: boo
 
         footer.with_layout(Layout::right_to_left(Align::Center), |rhs| {
             let finish_lbl = if is_wizard { tr(tokens.locale, "btn.import") } else { tr(tokens.locale, "btn.ok") };
-            let can_finish = !is_wizard || (cx.state.unstack_error.is_none() && cx.state.parse_error.is_none());
+            let can_finish = !is_wizard || (cx.state.wizard.unstack_error.is_none() && cx.state.wizard.parse_error.is_none());
             let (ok_resp, ok_clicked) = crate::egui_shell::ui_kit::primary_button(
                 rhs,
                 tokens,
@@ -508,7 +520,7 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, is_wizard: boo
             }
 
             if is_wizard {
-                let idx = ImportWizardStep::ALL.iter().position(|s| *s == cx.state.active_step).unwrap_or(0);
+                let idx = ImportWizardStep::ALL.iter().position(|s| *s == cx.state.wizard.active_step).unwrap_or(0);
                 let has_next = idx + 1 < ImportWizardStep::ALL.len();
                 let next_lbl = tr(tokens.locale, "import.btn.next");
                 let next_r = rhs.add_enabled(
@@ -517,8 +529,8 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, is_wizard: boo
                 );
                 FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal(&next_r, "modal.next", "button", next_lbl, None, has_next);
                 if next_r.clicked() && has_next {
-                    cx.state.active_step = ImportWizardStep::ALL[idx + 1];
-                    cx.wiz.to_mut().stage = cx.state.active_step.sync_backend_stage();
+                    cx.state.wizard.active_step = ImportWizardStep::ALL[idx + 1];
+                    cx.wiz.to_mut().stage = cx.state.wizard.active_step.sync_backend_stage();
                     cx.wiz_dirty = true;
                 }
 
@@ -530,8 +542,8 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, is_wizard: boo
                 );
                 FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal(&back_r, "modal.back", "button", back_lbl, None, has_back);
                 if back_r.clicked() && has_back {
-                    cx.state.active_step = ImportWizardStep::ALL[idx - 1];
-                    cx.wiz.to_mut().stage = cx.state.active_step.sync_backend_stage();
+                    cx.state.wizard.active_step = ImportWizardStep::ALL[idx - 1];
+                    cx.wiz.to_mut().stage = cx.state.wizard.active_step.sync_backend_stage();
                     cx.wiz_dirty = true;
                 }
             }

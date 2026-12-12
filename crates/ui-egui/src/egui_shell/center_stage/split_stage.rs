@@ -7,8 +7,8 @@ use super::{
     ActiveWorkspacePane, BTreeMap, CenterStageContext, CenterStageEguiState, CenterStageMode, CornerRadius, DATA_RESULTS_MAX_SPLIT_RATIO,
     DATA_RESULTS_MIN_SPLIT_RATIO, DATA_RESULTS_PADDING_PT, DEFAULT_SPLIT_RATIO, EguiShellViewState, FontId, FrameInspectMeta, GridCellCoord, Id,
     LayoutMetrics, MAX_SPLIT_RATIO, MIN_SPLIT_RATIO, PendingUiIntents, ProjectDocument, Rect, RichText, SPLITTER_VISUAL_PT, SafeClamp, Sense,
-    SheetId, SinglePaneTarget, SplitOrientation, SplitPaneSlot, StageFrameIo, Stroke, Tokens, UiApp, UiIntent, ZLayer, doc_sheet_title, dropdown,
-    inspect_input, json, mode_for_sheet, pos2, record_region_meta, render_single_pane_mode, tr, tr_or_fallback, vec2,
+    SheetId, SinglePaneTarget, SplitOrientation, SplitPaneSlot, Stroke, Tokens, UiApp, UiIntent, ZLayer, doc_sheet_title, dropdown, inspect_input,
+    json, mode_for_sheet, pos2, record_region_meta, render_single_pane_mode, tr, tr_or_fallback, vec2,
 };
 
 pub(super) fn resolve_split_orientation(work_rect: Rect, metrics: &LayoutMetrics) -> SplitOrientation {
@@ -83,32 +83,32 @@ struct SplitPaneHeaderSpec<'a> {
     focused: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_compact_split_stage(
     ui: &mut egui::Ui,
-    app: &UiApp,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
+    views: &mut EguiShellViewState,
     ctx_in: &CenterStageContext<'_>,
     work_rect: Rect,
     enabled: bool,
-    primary_id: Option<&SheetId>,
-    secondary_id: Option<&SheetId>,
-    io: &mut StageFrameIo<'_>,
+    report: &mut super::CenterStageFrameReport,
 ) {
-    let doc = app.document();
+    let doc = rcx.app.document();
+    let (primary_owned, secondary_owned) = rcx.app.split.resolve_pane_sheets(doc);
+    let (primary_id, secondary_id) = (primary_owned.as_ref(), secondary_owned.as_ref());
     let show_secondary = if doc.active_sheet_id.as_ref() == secondary_id && primary_id != secondary_id {
         true
     } else if doc.active_sheet_id.as_ref() == primary_id {
         false
     } else {
-        io.views.center_stage.focused_split_pane == SplitPaneSlot::Secondary
+        views.center_stage.focused_split_pane == SplitPaneSlot::Secondary
     };
     let visible_slot = if show_secondary { SplitPaneSlot::Secondary } else { SplitPaneSlot::Primary };
     let visible_sheet = if show_secondary { secondary_id } else { primary_id };
-    io.views.center_stage.focused_split_pane = visible_slot;
-    io.report.primary_rect_pt = Some(work_rect);
-    io.report.secondary_rect_pt = None;
+    views.center_stage.focused_split_pane = visible_slot;
+    report.primary_rect_pt = Some(work_rect);
+    report.secondary_rect_pt = None;
 
-    let header_h = ctx_in.tokens.metrics.panel_header_h.min(work_rect.height());
+    let header_h = rcx.tokens.metrics.panel_header_h.min(work_rect.height());
     let header_rect = Rect::from_min_max(work_rect.min, pos2(work_rect.right(), work_rect.top() + header_h));
     let body_rect = Rect::from_min_max(pos2(work_rect.left(), header_rect.bottom()), work_rect.max);
     let compact_click_in_pane = enabled
@@ -116,28 +116,17 @@ pub(super) fn render_compact_split_stage(
             .input(|i| (i.pointer.primary_pressed() || i.pointer.primary_clicked()).then(|| i.pointer.interact_pos()).flatten())
             .is_some_and(|p| body_rect.contains(p) && ui.ctx().layer_id_at(p).is_none_or(|l| l.order <= ui.layer_id().order));
     if compact_click_in_pane && ctx_in.focused_pane != ActiveWorkspacePane::MainCanvasOrGrid {
-        io.intents.push(UiIntent::SetFocusPane { pane: ActiveWorkspacePane::MainCanvasOrGrid });
+        rcx.intents.push(UiIntent::SetFocusPane { pane: ActiveWorkspacePane::MainCanvasOrGrid });
     }
     let compact_pane_focused = enabled && (ctx_in.focused_pane == ActiveWorkspacePane::MainCanvasOrGrid || compact_click_in_pane);
-    render_compact_split_flip_header(
-        ui,
-        doc,
-        header_rect,
-        primary_id,
-        secondary_id,
-        show_secondary,
-        ctx_in.tokens,
-        enabled,
-        compact_pane_focused,
-        io.meta,
-        io.intents,
-    );
+    render_compact_split_flip_header(ui, rcx, header_rect, (primary_id, secondary_id), (show_secondary, enabled, compact_pane_focused));
     let pane_mode = visible_sheet.map_or(CenterStageMode::Welcome, |id| mode_for_sheet(doc, id));
     let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body_rect).layout(egui::Layout::top_down(egui::Align::Min)));
     body_ui.set_clip_rect(body_rect);
     render_single_pane_mode(
         &mut body_ui,
-        app,
+        rcx,
+        views,
         SinglePaneTarget {
             mode: pane_mode,
             sheet_id: visible_sheet,
@@ -147,22 +136,22 @@ pub(super) fn render_compact_split_stage(
             pane_focused: compact_pane_focused,
         },
         ctx_in,
-        io,
+        report,
     );
-    sync_two_way_split_brushing(app, io.views, primary_id, secondary_id, io.intents);
+    sync_two_way_split_brushing(rcx.app, views, primary_id, secondary_id, rcx.intents);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn try_apply_data_results_initial_ratio(
     ui: &egui::Ui,
-    app: &UiApp,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     views: &mut EguiShellViewState,
-    intents: &mut PendingUiIntents,
     work_width_pt: f32,
     current_pair: Option<&(SheetId, SheetId)>,
     data_results_config: Option<&(SheetId, bool)>,
     pre_render: bool,
 ) -> Option<f32> {
+    let app = rcx.app;
+    let intents = &mut *rcx.intents;
     let pair = current_pair?;
     let (rs_id, results_is_primary) = data_results_config?;
     if views.center_stage.auto_ratio_pending_pair.as_ref() != Some(pair) || views.center_stage.manual_ratio_pair.as_ref() == Some(pair) {
@@ -200,20 +189,19 @@ fn try_apply_data_results_initial_ratio(
     Some(init_ratio as f32)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn sync_split_pane_click_focus(
     ui: &egui::Ui,
-    doc: &ProjectDocument,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     ctx_in: &CenterStageContext<'_>,
     views: &mut CenterStageEguiState,
-    intents: &mut PendingUiIntents,
-    primary_id: Option<&SheetId>,
-    secondary_id: Option<&SheetId>,
-    primary_rect: Rect,
-    secondary_rect: Rect,
-    divider_hit_rect: Rect,
+    pair: (Option<&SheetId>, Option<&SheetId>),
+    rects: (Rect, Rect, Rect),
     enabled: bool,
 ) -> Option<SplitPaneSlot> {
+    let doc = rcx.app.document();
+    let intents = &mut *rcx.intents;
+    let (primary_id, secondary_id) = pair;
+    let (primary_rect, secondary_rect, divider_hit_rect) = rects;
     if !enabled {
         return None;
     }
@@ -251,22 +239,22 @@ fn sync_split_pane_click_focus(
 
 pub(super) fn render_split_stage(
     ui: &mut egui::Ui,
-    app: &UiApp,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
+    views: &mut EguiShellViewState,
     ctx_in: &CenterStageContext<'_>,
     work_rect: Rect,
     enabled: bool,
-    io: &mut StageFrameIo<'_>,
+    report: &mut super::CenterStageFrameReport,
 ) {
-    let doc = app.document();
-    let orientation = resolve_split_orientation(work_rect, &ctx_in.tokens.metrics);
-    let (primary_id, secondary_id) = app.split.resolve_pane_sheets(doc);
+    let doc = rcx.app.document();
+    let orientation = resolve_split_orientation(work_rect, &rcx.tokens.metrics);
+    let (primary_id, secondary_id) = rcx.app.split.resolve_pane_sheets(doc);
 
     if orientation == SplitOrientation::CompactSinglePane {
-        render_compact_split_stage(ui, app, ctx_in, work_rect, enabled, primary_id.as_ref(), secondary_id.as_ref(), io);
+        render_compact_split_stage(ui, rcx, views, ctx_in, work_rect, enabled, report);
         return;
     }
 
-    let StageFrameIo { views, meta, intents, report } = io;
     let current_pair = primary_id.clone().zip(secondary_id.clone());
     let data_results_config = resolve_data_results_pair(doc, primary_id.as_ref(), secondary_id.as_ref());
     if views.center_stage.last_split_pair != current_pair {
@@ -276,18 +264,10 @@ pub(super) fn render_split_stage(
             if orientation == SplitOrientation::Horizontal && data_results_config.is_some() { current_pair.clone() } else { None };
     }
 
-    let mut ratio = resolve_effective_split_ratio(app, &mut views.center_stage, current_pair.as_ref());
+    let mut ratio = resolve_effective_split_ratio(rcx.app, &mut views.center_stage, current_pair.as_ref());
     if orientation == SplitOrientation::Horizontal
-        && let Some(init_ratio) = try_apply_data_results_initial_ratio(
-            ui,
-            app,
-            views,
-            intents,
-            work_rect.width(),
-            current_pair.as_ref(),
-            data_results_config.as_ref(),
-            true,
-        )
+        && let Some(init_ratio) =
+            try_apply_data_results_initial_ratio(ui, rcx, views, work_rect.width(), current_pair.as_ref(), data_results_config.as_ref(), true)
     {
         ratio = init_ratio;
     }
@@ -331,7 +311,7 @@ pub(super) fn render_split_stage(
             ratio = r;
             views.center_stage.split_ratio_override = Some(ratio);
             views.center_stage.last_seen_app_split_ratio = Some(f64::from(ratio).clamp_or_lo(0.15, 0.85));
-            intents.push(UiIntent::SetSplitRatio { ratio: f64::from(ratio) });
+            rcx.intents.push(UiIntent::SetSplitRatio { ratio: f64::from(ratio) });
             (primary_rect, divider_visual_rect, _, secondary_rect) =
                 compute_split_geometries(work_rect, orientation, ratio, ctx_in.tokens.metrics.splitter_hit_slop_w);
         }
@@ -368,7 +348,7 @@ pub(super) fn render_split_stage(
         };
         ui.painter().circle_filled(dot_pos, 1.25, grip_col);
     }
-    meta.record_response(
+    rcx.meta.record_response(
         ui,
         &divider_resp,
         inspect_input("split.divider", "separator", "Split Comparison Divider", None, Some(json!({ "ratio": ratio })), enabled, ZLayer::SplitHandle),
@@ -379,28 +359,24 @@ pub(super) fn render_split_stage(
 
     let clicked_slot = sync_split_pane_click_focus(
         ui,
-        doc,
+        rcx,
         ctx_in,
         &mut views.center_stage,
-        intents,
-        primary_id.as_ref(),
-        secondary_id.as_ref(),
-        primary_rect,
-        secondary_rect,
-        divider_hit_rect,
+        (primary_id.as_ref(), secondary_id.as_ref()),
+        (primary_rect, secondary_rect, divider_hit_rect),
         enabled,
     );
 
     let stage_has_focus = ctx_in.focused_pane == ActiveWorkspacePane::MainCanvasOrGrid || clicked_slot.is_some();
-    let locale = app.locale.as_str();
+    let locale = rcx.app.locale.as_str();
     let last_ds_id = views.center_stage.last_active_data_sheet_id.clone();
 
     {
         let primary_focused = stage_has_focus && views.center_stage.focused_split_pane == SplitPaneSlot::Primary;
-        let mut pane_io = StageFrameIo { views, meta, intents, report };
         render_split_pane_container(
             ui,
-            app,
+            rcx,
+            views,
             ctx_in,
             SplitPaneSpec {
                 slot: SplitPaneSlot::Primary,
@@ -412,13 +388,14 @@ pub(super) fn render_split_stage(
                 enabled,
                 focused: primary_focused,
             },
-            &mut pane_io,
+            report,
         );
 
-        let secondary_focused = stage_has_focus && pane_io.views.center_stage.focused_split_pane == SplitPaneSlot::Secondary;
+        let secondary_focused = stage_has_focus && views.center_stage.focused_split_pane == SplitPaneSlot::Secondary;
         render_split_pane_container(
             ui,
-            app,
+            rcx,
+            views,
             ctx_in,
             SplitPaneSpec {
                 slot: SplitPaneSlot::Secondary,
@@ -430,24 +407,15 @@ pub(super) fn render_split_stage(
                 enabled,
                 focused: secondary_focused,
             },
-            &mut pane_io,
+            report,
         );
     }
 
     if orientation == SplitOrientation::Horizontal {
-        let _ = try_apply_data_results_initial_ratio(
-            ui,
-            app,
-            views,
-            intents,
-            work_rect.width(),
-            current_pair.as_ref(),
-            data_results_config.as_ref(),
-            false,
-        );
+        let _ = try_apply_data_results_initial_ratio(ui, rcx, views, work_rect.width(), current_pair.as_ref(), data_results_config.as_ref(), false);
     }
 
-    sync_two_way_split_brushing(app, views, primary_id.as_ref(), secondary_id.as_ref(), intents);
+    sync_two_way_split_brushing(rcx.app, views, primary_id.as_ref(), secondary_id.as_ref(), rcx.intents);
 }
 
 fn paint_split_header_chrome(ui: &egui::Ui, header_rect: Rect, tokens: &Tokens, focused: bool) {
@@ -470,20 +438,19 @@ fn paint_split_header_chrome(ui: &egui::Ui, header_rect: Rect, tokens: &Tokens, 
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_compact_split_flip_header(
     ui: &mut egui::Ui,
-    doc: &ProjectDocument,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     header_rect: Rect,
-    primary_id: Option<&SheetId>,
-    secondary_id: Option<&SheetId>,
-    show_secondary: bool,
-    tokens: &Tokens,
-    enabled: bool,
-    focused: bool,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
+    pair: (Option<&SheetId>, Option<&SheetId>),
+    flags: (bool, bool, bool),
 ) {
+    let doc = rcx.app.document();
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
+    let (primary_id, secondary_id) = pair;
+    let (show_secondary, enabled, focused) = flags;
     paint_split_header_chrome(ui, header_rect, tokens, focused);
 
     let p_title = primary_id.and_then(|id| doc_sheet_title(doc, id)).unwrap_or("Sheet 1");
@@ -540,29 +507,26 @@ fn render_compact_split_flip_header(
     });
 }
 
-fn render_split_pane_container(ui: &mut egui::Ui, app: &UiApp, ctx_in: &CenterStageContext<'_>, pane: SplitPaneSpec<'_>, io: &mut StageFrameIo<'_>) {
+fn render_split_pane_container(
+    ui: &mut egui::Ui,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
+    views: &mut EguiShellViewState,
+    ctx_in: &CenterStageContext<'_>,
+    pane: SplitPaneSpec<'_>,
+    report: &mut super::CenterStageFrameReport,
+) {
     let SplitPaneSpec { slot, pane_rect, sheet_id, other_sheet_id, last_active_data_sheet_id, locale, enabled, focused } = pane;
-    let doc = app.document();
-    let header_h = ctx_in.tokens.metrics.panel_header_h.min(pane_rect.height());
+    let doc = rcx.app.document();
+    let header_h = rcx.tokens.metrics.panel_header_h.min(pane_rect.height());
     let header_rect = Rect::from_min_max(pane_rect.min, pos2(pane_rect.right(), pane_rect.top() + header_h));
     let body_rect = Rect::from_min_max(pos2(pane_rect.left(), header_rect.bottom()), pane_rect.max);
 
     render_split_pane_header(
         ui,
-        app,
-        SplitPaneHeaderSpec {
-            slot,
-            header_rect,
-            sheet_id,
-            other_sheet_id,
-            last_active_data_sheet_id,
-            locale,
-            tokens: ctx_in.tokens,
-            enabled,
-            focused,
-        },
-        io.meta,
-        io.intents,
+        rcx.app,
+        SplitPaneHeaderSpec { slot, header_rect, sheet_id, other_sheet_id, last_active_data_sheet_id, locale, tokens: rcx.tokens, enabled, focused },
+        rcx.meta,
+        rcx.intents,
     );
 
     let pane_mode = sheet_id.map_or(CenterStageMode::Welcome, |id| mode_for_sheet(doc, id));
@@ -573,13 +537,14 @@ fn render_split_pane_container(ui: &mut egui::Ui, app: &UiApp, ctx_in: &CenterSt
     let allow_formula_bar = !(slot == SplitPaneSlot::Secondary && other_sheet_id.is_some() && other_sheet_id == sheet_id);
     render_single_pane_mode(
         &mut body_ui,
-        app,
+        rcx,
+        views,
         SinglePaneTarget { mode: pane_mode, sheet_id, slot, allow_formula_bar, enabled, pane_focused: focused },
         ctx_in,
-        io,
+        report,
     );
 
-    let meta = &mut *io.meta;
+    let meta = &mut *rcx.meta;
 
     let pane_wid = match slot {
         SplitPaneSlot::Primary => "center.pane.primary",
@@ -829,7 +794,16 @@ fn render_split_pane_header(
             let all_sheets = collect_all_sheet_ids(doc, disambig);
             for (cand_id, cand_title, kind_badge) in &all_sheets {
                 let selected = sheet_id == Some(cand_id);
-                if combo_ui.selectable_label(selected, format!("[{kind_badge}] {cand_title}")).clicked() && enabled {
+                if combo_ui
+                    .add(crate::egui_shell::ui_kit::egui_button(
+                        combo_ui,
+                        format!("[{kind_badge}] {cand_title}"),
+                        crate::egui_shell::ui_kit::ButtonRole::Toggle,
+                        selected,
+                    ))
+                    .clicked()
+                    && enabled
+                {
                     let param_key = match slot {
                         SplitPaneSlot::Primary => "primary_sheet_id",
                         SplitPaneSlot::Secondary => "secondary_sheet_id",

@@ -942,7 +942,7 @@ fn studio_inspector_de_renders_zero_tr_or_misses_and_translates_all_surfaces() {
             "ds-mv",
             StudioContextSurface::MultipleVariablesFormula,
             Box::new(|_app, st| {
-                st.mv_sub_tab = 0;
+                st.mv.sub_tab = 0;
             }),
         ),
         (
@@ -950,7 +950,7 @@ fn studio_inspector_de_renders_zero_tr_or_misses_and_translates_all_surfaces() {
             "ds-mv",
             StudioContextSurface::MultipleVariablesFormula,
             Box::new(|_app, st| {
-                st.mv_sub_tab = 1;
+                st.mv.sub_tab = 1;
             }),
         ),
         (

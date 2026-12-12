@@ -8,13 +8,17 @@
 //! - Emits aggregate counts only on stdout (never prints filenames, titles, cell values, or vendor
 //!   strings). `--observe` writes structural-only observations into a gitignored ledger directory.
 
+#![forbid(unsafe_code)]
+#![allow(clippy::indexing_slicing)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
+use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use curvebook_platform::sha256::sha256_hex;
 
-use crate::scan_util::{lower_ext, norm_rel, rel_slash};
+use xtask::scan_util::{lower_ext, norm_rel, rel_slash};
 
 pub mod conformance;
 pub mod observe;
@@ -42,11 +46,11 @@ pub(crate) const DEFAULT_CORPUS_DIR: &str = "corpus/third-party-prism";
 const CORPUS_ENV_VAR: &str = "CURVEBOOK_EXTERNAL_INTEROP_CORPUS";
 const DEFAULT_LEDGER_REL: &str = "plan/format-observations";
 const MAX_CORPUS_FILE_BYTES: usize = 256 * 1024 * 1024;
-pub(super) const MAX_ZIP_ENTRIES: usize = 100_000;
-pub(super) const MAX_ZIP_JSON_BYTES: usize = 64 * 1024 * 1024;
-pub(super) const MAX_ZIP_CSV_PROBE_BYTES: usize = 2 * 1024 * 1024;
-pub(super) const MAX_ZIP_TOTAL_READ_BYTES: usize = 128 * 1024 * 1024;
-pub(super) const MAX_XML_DEPTH: usize = 256;
+pub(crate) const MAX_ZIP_ENTRIES: usize = 100_000;
+pub(crate) const MAX_ZIP_JSON_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_ZIP_CSV_PROBE_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_ZIP_TOTAL_READ_BYTES: usize = 128 * 1024 * 1024;
+pub(crate) const MAX_XML_DEPTH: usize = 256;
 
 /// Minimum corpus file support required for a writer feature to be `Conformant` (§6.3).
 pub const MIN_CONFORMANCE_FILES: usize = 3;
@@ -58,7 +62,7 @@ pub const MIN_ARCHIVE_GATE_FILES: usize = 20;
 pub const MIN_ARCHIVE_GATE_MAJOR_VERSIONS: usize = 2;
 
 const USAGE: &str = "\
-usage: cargo xtask interop-corpus [options]
+usage: cargo run -p curvebook-interop-corpus -- [options]
 
 options:
   --strict              fail loudly on missing/mismatched provenance entries or unexpected import errors
@@ -68,6 +72,25 @@ options:
   --structural-only     run provenance and structural observation without CurveBook importer/engine pipeline
   -h, --help            print this help message
 ";
+
+/// CLI entry point for the `curvebook-interop-corpus` binary.
+pub fn run_cli() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let root = match Path::new(env!("CARGO_MANIFEST_DIR")).parent().and_then(Path::parent) {
+        Some(r) => r.to_path_buf(),
+        None => {
+            eprintln!("interop-corpus error: manifest has no workspace root");
+            return ExitCode::FAILURE;
+        }
+    };
+    match run(&root, &args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("interop-corpus error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
 
 /// Parsed CLI options for `cargo xtask interop-corpus`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,7 +242,7 @@ fn verify_untracked_gitignored_if_in_repo(workspace_root: &Path, target: &Path, 
         if rel_str.is_empty() {
             return Err(format!("refusing to use git repository root as {label} path"));
         }
-        let tracked = crate::dev_tool_command("git")
+        let tracked = xtask::dev_tool_command("git")
             .current_dir(&repo_root)
             .args(["ls-files", "-z", "--", &rel_str])
             .wall_timeout(std::time::Duration::from_secs(30))
@@ -232,7 +255,7 @@ fn verify_untracked_gitignored_if_in_repo(workspace_root: &Path, target: &Path, 
         if !tracked.stdout.is_empty() {
             return Err(format!("refusing to run: repo-internal {label} path contains tracked git files"));
         }
-        let ignored = crate::dev_tool_command("git")
+        let ignored = xtask::dev_tool_command("git")
             .current_dir(&repo_root)
             .args(["check-ignore", "-q", "--", &rel_str])
             .wall_timeout(std::time::Duration::from_secs(30))
@@ -247,7 +270,7 @@ fn verify_untracked_gitignored_if_in_repo(workspace_root: &Path, target: &Path, 
 }
 
 fn git_toplevel(dir: &Path) -> Option<PathBuf> {
-    let out = crate::dev_tool_command("git")
+    let out = xtask::dev_tool_command("git")
         .current_dir(dir)
         .args(["rev-parse", "--show-toplevel"])
         .wall_timeout(std::time::Duration::from_secs(15))
@@ -651,7 +674,7 @@ fn bump_count<K: Ord>(map: &mut BTreeMap<K, usize>, key: K) {
     *map.entry(key).or_insert(0) += 1;
 }
 
-pub(super) fn bump_key(map: &mut BTreeMap<String, usize>, key: &str) {
+pub(crate) fn bump_key(map: &mut BTreeMap<String, usize>, key: &str) {
     if let Some(v) = map.get_mut(key) {
         *v += 1;
     } else {
@@ -659,7 +682,7 @@ pub(super) fn bump_key(map: &mut BTreeMap<String, usize>, key: &str) {
     }
 }
 
-pub(super) fn merge_counts<K: Ord + Clone>(dst: &mut BTreeMap<K, usize>, src: &BTreeMap<K, usize>) {
+pub(crate) fn merge_counts<K: Ord + Clone>(dst: &mut BTreeMap<K, usize>, src: &BTreeMap<K, usize>) {
     for (k, v) in src {
         *dst.entry(k.clone()).or_insert(0) += *v;
     }
@@ -668,6 +691,8 @@ pub(super) fn merge_counts<K: Ord + Clone>(dst: &mut BTreeMap<K, usize>, src: &B
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use curvebook_platform::sha256::sha256_hex;
 
@@ -678,8 +703,86 @@ mod tests {
         discover_corpus_files, enforce_strict_gates, observe_archive_bytes, observe_pzfx_bytes, parse_args, parse_provenance_tsv, run_with_options,
         validate_corpus_root, verify_static_coverage_table,
     };
-    use crate::scan_util::test_support::TestDir;
-    use crate::zip_read::TestZipWriter;
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+            let path = std::env::temp_dir().join(format!("cb-interop-{label}-{}-{nanos}-{seq}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        fn git_repo(label: &str) -> Self {
+            let dir = Self::new(label);
+            for args in [&["init", "-q"][..], &["config", "user.name", "Test"], &["config", "user.email", "test@example.com"]] {
+                dir.run_git(args);
+            }
+            dir
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+        fn join(&self, rel: impl AsRef<Path>) -> PathBuf {
+            self.0.join(rel)
+        }
+        fn write(&self, rel: &str, content: &str) -> PathBuf {
+            self.write_bytes(rel, content.as_bytes())
+        }
+        fn write_bytes(&self, rel: &str, bytes: &[u8]) -> PathBuf {
+            let full = self.0.join(rel);
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(&full, bytes).unwrap();
+            full
+        }
+        fn run_git(&self, args: &[&str]) {
+            let out = std::process::Command::new("git").current_dir(&self.0).args(args).output().unwrap();
+            assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+        }
+        fn git_add_all(&self) {
+            self.run_git(&["add", "-A"]);
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct TestZipWriter(Vec<(String, Vec<u8>)>);
+
+    impl TestZipWriter {
+        fn new() -> Self {
+            Self(Vec::new())
+        }
+        fn add_file(&mut self, name: &str, bytes: Vec<u8>) -> Result<(), String> {
+            self.0.push((name.to_owned(), bytes));
+            Ok(())
+        }
+        fn finish(self) -> Result<Vec<u8>, String> {
+            use std::io::Write;
+            let mut out = Vec::new();
+            let mut archive = rawzip::ZipArchiveWriter::new(&mut out);
+            for (name, data) in self.0 {
+                let (mut entry, config) = archive
+                    .new_file(&name)
+                    .compression_method(rawzip::CompressionMethod::STORE)
+                    .start()
+                    .map_err(|e| format!("test zip start_file: {e}"))?;
+                let mut writer = config.wrap(&mut entry);
+                writer.write_all(&data).map_err(|e| format!("test zip write: {e}"))?;
+                let (_, desc) = writer.finish().map_err(|e| format!("test zip wrap finish: {e}"))?;
+                entry.finish(desc).map_err(|e| format!("test zip entry finish: {e}"))?;
+            }
+            archive.finish().map_err(|e| format!("test zip finish: {e}"))?;
+            Ok(out)
+        }
+    }
 
     fn sample_pzfx_xml(y_format: &str, subcols: usize, trailing: &str) -> String {
         format!(

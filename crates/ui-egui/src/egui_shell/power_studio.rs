@@ -17,6 +17,7 @@ use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button, evaluat
 use crate::power_wizard::{PowerEffectInputMode, PowerWizardStage, PowerWizardState};
 
 use super::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpec};
+use super::inspect_bridge::ModalCaptureReport;
 use super::stat_anova_modal::{ClippedTextSpec, render_clipped_text};
 use super::stats_modals::{Wave4ModalShell, render_modal_action_button, show_wave4_modal};
 use super::ui_kit::{TickSliderSpec, TickSliderStop, tick_slider};
@@ -53,15 +54,6 @@ pub struct PowerStudioEguiState {
     pub last_edit_result_sheet_id: Option<curvebook_doc::SheetId>,
 }
 
-/// Frame geometry and modal capture report emitted by `power_studio`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct PowerStudioFrameReport {
-    pub modal_open: bool,
-    pub dialog_rect_pt: Option<Rect>,
-    pub outside_click_captured: bool,
-    pub outside_wheel_captured: bool,
-}
-
 /// Clear transient Results sub-tab and hover state when the modal closes or commits.
 pub(crate) fn reset_results_transient_state(state: &mut PowerStudioEguiState) {
     state.results_tab = PowerResultsSubTab::default();
@@ -95,10 +87,10 @@ pub fn render_power_studio_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> PowerStudioFrameReport {
+) -> ModalCaptureReport {
     if !is_power_studio_dialog_active(app) {
         reset_results_transient_state(state);
-        return PowerStudioFrameReport::default();
+        return ModalCaptureReport::default();
     }
 
     // Initialize clean units for sidebar scrub fields once.
@@ -310,12 +302,7 @@ pub fn render_power_studio_modal(
         }
     }
 
-    PowerStudioFrameReport {
-        modal_open: true,
-        dialog_rect_pt: capture.dialog_rect_pt,
-        outside_click_captured: capture.outside_click_captured,
-        outside_wheel_captured: capture.outside_wheel_captured,
-    }
+    capture
 }
 
 fn format_power_banner(pw: &PowerWizardState) -> String {

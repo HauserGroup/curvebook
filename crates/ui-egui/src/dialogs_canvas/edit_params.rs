@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::analyze_dialog::{VariableRoleFilter, default_one_way_param_unpaired, default_outlier_alpha, default_outlier_fdr_q};
+use crate::error::UiError;
 
 pub(super) const fn default_tg_param_unpaired() -> TwoGroupMethod {
     TwoGroupMethod::UnpairedT
@@ -68,7 +69,7 @@ impl TwoGroupSubmethodMemory {
             TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT => {
                 self.saved_two_group_param_paired = method;
             }
-            TwoGroupMethod::MannWhitneyU | TwoGroupMethod::BrunnerMunzel | TwoGroupMethod::KolmogorovSmirnov => {
+            TwoGroupMethod::MannWhitneyU | TwoGroupMethod::BrunnerMunzel | TwoGroupMethod::KolmogorovSmirnov | TwoGroupMethod::ShiftFunction => {
                 self.saved_two_group_nonparam_unpaired = method;
             }
             TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest => {
@@ -80,7 +81,7 @@ impl TwoGroupSubmethodMemory {
             TwoGroupMethod::OneSampleRatioT { .. } => {
                 self.saved_one_sample_ratio = true;
             }
-            TwoGroupMethod::OneSampleWilcoxon { .. } => {}
+            TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT => {}
         }
     }
 
@@ -139,9 +140,11 @@ pub(super) const fn two_group_is_gaussian(method: TwoGroupMethod) -> bool {
     )
 }
 
-pub(super) fn check_pcr_target_leakage(col: usize, blocked: bool) -> Result<(), String> {
+pub(super) fn check_pcr_target_leakage(col: usize, blocked: bool) -> Result<(), UiError> {
     if blocked {
-        return Err(format!("Column {col} is checked as a PCA input predictor and cannot be selected as PCR outcome (target leakage guard)."));
+        return Err(UiError::InvalidParam(format!(
+            "Column {col} is checked as a PCA input predictor and cannot be selected as PCR outcome (target leakage guard)."
+        )));
     }
     Ok(())
 }
@@ -202,9 +205,9 @@ impl MvCorrelationOptions {
     }
 
     /// Toggle correlation heatmap generation (requires all-pairs mode).
-    pub fn set_correlation_heatmap(&mut self, enabled: bool) -> Result<(), String> {
+    pub fn set_correlation_heatmap(&mut self, enabled: bool) -> Result<(), UiError> {
         if enabled && !self.correlation_all_pairs {
-            return Err(String::from("Create correlation heatmap is disabled in X vs every Y mode."));
+            return Err(UiError::InvalidParam(String::from("Create correlation heatmap is disabled in X vs every Y mode.")));
         }
         self.correlation_heatmap = enabled;
         Ok(())
@@ -230,7 +233,7 @@ impl MvCorrelationOptions {
     }
 
     /// Select or toggle off `col` as the disjoint PCR outcome column with predictor leakage guard.
-    pub fn select_pcr_outcome(&mut self, col: usize, extra_blocked: bool) -> Result<Option<usize>, String> {
+    pub fn select_pcr_outcome(&mut self, col: usize, extra_blocked: bool) -> Result<Option<usize>, UiError> {
         check_pcr_target_leakage(col, self.pca_predictors.contains(&col) || extra_blocked)?;
         self.pcr_outcome_column = if self.pcr_outcome_column == Some(col) { None } else { Some(col) };
         Ok(self.pcr_outcome_column)
@@ -582,7 +585,7 @@ impl EditAnalysisParametersState {
         self.draft = Some(spec);
         self.sync_rule_flags_from_kind();
     }
-    pub(super) fn try_update_draft_kind(&mut self, mutate: impl FnOnce(&mut AnalysisKind) -> Result<bool, String>) -> Result<bool, String> {
+    pub(super) fn try_update_draft_kind(&mut self, mutate: impl FnOnce(&mut AnalysisKind) -> Result<bool, UiError>) -> Result<bool, UiError> {
         let Some(spec) = &mut self.draft else {
             return Ok(false);
         };
@@ -615,7 +618,7 @@ impl EditAnalysisParametersState {
     }
 
     /// Select (or toggle off) the disjoint PCR outcome column with R10 predictor leakage guard.
-    pub fn select_pcr_outcome(&mut self, col: usize) -> Result<(), String> {
+    pub fn select_pcr_outcome(&mut self, col: usize) -> Result<(), UiError> {
         let next = self.mv_corr.select_pcr_outcome(col, false)?;
         self.set_draft_pcr_outcome(next);
         Ok(())
@@ -695,7 +698,7 @@ impl EditAnalysisParametersState {
                         self.saved_rm_geisser_greenhouse = geisser_greenhouse;
                         self.saved_one_way_rm_lognormal = true;
                     }
-                    OneWayMethod::KruskalWallis | OneWayMethod::Friedman => {}
+                    OneWayMethod::KruskalWallis | OneWayMethod::Friedman | OneWayMethod::TrimmedMeansAnova => {}
                 }
                 if spec.multiplicity.method != MultiplicityMethod::DunnRankSum && spec.multiplicity.selected_pairs.is_none() {
                     self.saved_one_way_param_posthoc = spec.multiplicity.method;
@@ -838,11 +841,11 @@ impl EditAnalysisParametersState {
     }
 
     /// Update confidence percentage (`0.01..=99.99`).
-    pub fn set_confidence_percent(&mut self, percent: f64) -> Result<(), String> {
+    pub fn set_confidence_percent(&mut self, percent: f64) -> Result<(), UiError> {
         let Some(spec) = &mut self.draft else {
-            return Err(String::from("no active analysis draft"));
+            return Err(UiError::NotFound(String::from("no active analysis draft")));
         };
-        spec.set_confidence_percent(percent).map_err(|e| e.to_string())
+        spec.set_confidence_percent(percent).map_err(|e| UiError::InvalidParam(e.to_string()))
     }
 
     /// Set display P-value reporting format.
@@ -860,10 +863,12 @@ impl EditAnalysisParametersState {
     }
 
     /// Update custom decimal precision when `PValueFormat::Custom` is active.
-    pub fn set_p_value_decimals(&mut self, decimals: u8) -> Result<(), String> {
+    pub fn set_p_value_decimals(&mut self, decimals: u8) -> Result<(), UiError> {
         if let Some(spec) = &mut self.draft {
             let PValueFormat::Custom { scientific_below, .. } = spec.p_value_format else {
-                return Err(String::from("Custom decimal precision spinner is disabled unless Custom P-value format is selected."));
+                return Err(UiError::InvalidParam(String::from(
+                    "Custom decimal precision spinner is disabled unless Custom P-value format is selected.",
+                )));
             };
             spec.p_value_format = PValueFormat::new_custom(decimals, scientific_below);
         }
@@ -1048,14 +1053,14 @@ impl EditAnalysisParametersState {
     }
 
     /// Toggle correlation heatmap generation (requires all-pairs mode).
-    pub fn set_correlation_heatmap(&mut self, enabled: bool) -> Result<(), String> {
+    pub fn set_correlation_heatmap(&mut self, enabled: bool) -> Result<(), UiError> {
         self.mv_corr.set_correlation_heatmap(enabled)
     }
 
-    fn apply_multiplicity_method(&mut self, reml_active: bool, method: MultiplicityMethod) -> Result<(), String> {
+    fn apply_multiplicity_method(&mut self, reml_active: bool, method: MultiplicityMethod) -> Result<(), UiError> {
         if matches!(self.draft.as_ref().map(|d| &d.kind), Some(AnalysisKind::MultipleRowTTests(_))) {
             if !crate::modal_predicates::r1b_is_reml_allowed_post_hoc(method) {
-                return Err(format!("Multiple-row t-tests only support raw-p multiplicity adjustments (not `{method:?}`)."));
+                return Err(UiError::InvalidParam(format!("Multiple-row t-tests only support raw-p multiplicity adjustments (not `{method:?}`).")));
             }
             self.update_draft_kind(|updated| match updated {
                 AnalysisKind::MultipleRowTTests(mr) => {
@@ -1068,20 +1073,20 @@ impl EditAnalysisParametersState {
         }
         let gate = crate::modal_predicates::r1b_post_hoc_option_enabled(self.assume_gaussian, reml_active, method);
         if !gate.enabled {
-            return Err(gate.disabled_reason.unwrap_or_else(|| String::from("Post-hoc method is disabled.")));
+            return Err(UiError::InvalidParam(gate.disabled_reason.unwrap_or_else(|| String::from("Post-hoc method is disabled."))));
         }
         self.set_anova_multiplicity(method);
         Ok(())
     }
 
     /// Set multiplicity method on ANOVA / Nested / Kaplan-Meier / Multiple-row t-test drafts with R1b/R2 gating.
-    pub fn set_multiplicity_method(&mut self, method: MultiplicityMethod) -> Result<(), String> {
+    pub fn set_multiplicity_method(&mut self, method: MultiplicityMethod) -> Result<(), UiError> {
         let draft_reml = self.draft.as_ref().is_some_and(draft_forces_reml_mode);
         self.apply_multiplicity_method(draft_reml, method)
     }
 
     /// Set multiplicity method using document-aware REML detection (`is_reml_mixed_effects_active`).
-    pub fn set_multiplicity_method_for_doc(&mut self, doc: &ProjectDocument, method: MultiplicityMethod) -> Result<(), String> {
+    pub fn set_multiplicity_method_for_doc(&mut self, doc: &ProjectDocument, method: MultiplicityMethod) -> Result<(), UiError> {
         let reml_active = crate::modal_predicates::is_reml_mixed_effects_active(self, doc);
         self.apply_multiplicity_method(reml_active, method)
     }
@@ -1124,7 +1129,7 @@ impl EditAnalysisParametersState {
     }
 
     /// Validate source-table constraints and switch the one-way ANOVA draft by canonical method slug.
-    pub fn set_one_way_method_named(&mut self, doc: &ProjectDocument, method_name: &str) -> Result<(), String> {
+    pub fn set_one_way_method_named(&mut self, doc: &ProjectDocument, method_name: &str) -> Result<(), UiError> {
         let src = self.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
         let norm = method_name.trim().to_ascii_lowercase();
         let wants_nonparam = matches!(norm.as_str(), "kruskal" | "kruskal_wallis" | "friedman");
@@ -1134,19 +1139,19 @@ impl EditAnalysisParametersState {
         if wants_nonparam {
             let g = crate::modal_predicates::r2_assume_gaussian_allowed(doc, src);
             if !g.enabled {
-                return Err(g.disabled_reason.unwrap_or_else(|| String::from("Nonparametric tests unavailable")));
+                return Err(UiError::InvalidParam(g.disabled_reason.unwrap_or_else(|| String::from("Nonparametric tests unavailable"))));
             }
         }
         if wants_lognormal {
             let lg = crate::modal_predicates::r2_one_way_lognormal_allowed(true, doc, src);
             if !lg.enabled {
-                return Err(lg.disabled_reason.unwrap_or_else(|| String::from("Lognormal ANOVA unavailable")));
+                return Err(UiError::InvalidParam(lg.disabled_reason.unwrap_or_else(|| String::from("Lognormal ANOVA unavailable"))));
             }
         }
         if wants_paired {
             let p = crate::modal_predicates::r1_paired_or_matched_allowed(doc, src);
             if !p.enabled {
-                return Err(p.disabled_reason.unwrap_or_else(|| String::from("Repeated measures unavailable")));
+                return Err(UiError::InvalidParam(p.disabled_reason.unwrap_or_else(|| String::from("Repeated measures unavailable"))));
             }
         }
         let saved_gg = self.saved_rm_geisser_greenhouse;
@@ -1159,18 +1164,18 @@ impl EditAnalysisParametersState {
             "lognormal_ordinary" => OneWayMethod::LognormalOrdinary,
             "lognormal_welch" | "lognormal_welch_bf" => OneWayMethod::LognormalWelchBf,
             "lognormal_rm" | "lognormal_repeated_measures" => OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: saved_gg },
-            other => return Err(format!("unknown one-way ANOVA method `{other}`")),
+            other => return Err(UiError::InvalidParam(format!("unknown one-way ANOVA method `{other}`"))),
         };
         self.set_one_way_method(next_method);
         Ok(())
     }
 
     /// Toggle Geisser-Greenhouse sphericity correction with document-aware REML gating.
-    pub fn toggle_geisser_greenhouse_for_doc(&mut self, doc: &ProjectDocument) -> Result<(), String> {
+    pub fn toggle_geisser_greenhouse_for_doc(&mut self, doc: &ProjectDocument) -> Result<(), UiError> {
         let reml_active = crate::modal_predicates::is_reml_mixed_effects_active(self, doc);
         let gate = crate::modal_predicates::r1b_sphericity_correction(self.paired_or_matched, reml_active);
         if !gate.enabled {
-            return Err(gate.disabled_reason.unwrap_or_else(|| String::from("Sphericity control is disabled.")));
+            return Err(UiError::InvalidParam(gate.disabled_reason.unwrap_or_else(|| String::from("Sphericity control is disabled."))));
         }
         let cur = self.draft.as_ref().is_none_or(|d| {
             !matches!(
@@ -1187,14 +1192,14 @@ impl EditAnalysisParametersState {
     }
 
     /// Set Geisser-Greenhouse sphericity correction on repeated-measures one-way ANOVA.
-    pub fn set_geisser_greenhouse(&mut self, gg: bool) -> Result<(), String> {
+    pub fn set_geisser_greenhouse(&mut self, gg: bool) -> Result<(), UiError> {
         if !self.paired_or_matched {
-            return Err(String::from("Geisser-Greenhouse sphericity control is disabled when No matching is selected."));
+            return Err(UiError::InvalidParam(String::from("Geisser-Greenhouse sphericity control is disabled when No matching is selected.")));
         }
         self.try_update_draft_kind(|k| match k {
             AnalysisKind::OneWayAnova(a) => {
                 if a.mixed_effects_reml || a.residual_covariance != ResidualCovariance::CompoundSymmetry {
-                    return Err(String::from("Sphericity corrections are disabled when Mixed-Effects REML is active."));
+                    return Err(UiError::InvalidParam(String::from("Sphericity corrections are disabled when Mixed-Effects REML is active.")));
                 }
                 a.method = if matches!(a.method, OneWayMethod::LognormalRepeatedMeasures { .. }) {
                     OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: gg }
@@ -1256,7 +1261,7 @@ impl EditAnalysisParametersState {
     }
 
     /// Toggle Welch's unequal-variance correction on two-group parametric drafts.
-    pub fn set_welch_correction(&mut self, enabled: bool) -> Result<(), String> {
+    pub fn set_welch_correction(&mut self, enabled: bool) -> Result<(), UiError> {
         let two_method = self.draft.as_ref().and_then(|s| match &s.kind {
             AnalysisKind::TwoGroupComparison(two) => Some(two.method),
             _ => None,
@@ -1264,7 +1269,7 @@ impl EditAnalysisParametersState {
         if let Some(method) = two_method {
             if !crate::modal_predicates::r4_two_group_welch_correction(method).enabled {
                 if enabled {
-                    return Err(String::from("Welch's correction is disabled for paired or nonparametric tests."));
+                    return Err(UiError::InvalidParam(String::from("Welch's correction is disabled for paired or nonparametric tests.")));
                 }
                 self.welch_correction = false;
                 return Ok(());
@@ -1313,11 +1318,11 @@ impl EditAnalysisParametersState {
     }
 
     /// Pin or clear custom title on the draft [`AnalysisSpec`].
-    pub fn set_custom_title(&mut self, custom: Option<String>) -> Result<(), String> {
+    pub fn set_custom_title(&mut self, custom: Option<String>) -> Result<(), UiError> {
         let Some(spec) = &mut self.draft else {
-            return Err(String::from("no active analysis draft"));
+            return Err(UiError::NotFound(String::from("no active analysis draft")));
         };
-        spec.set_custom_title(custom).map_err(|e| e.to_string())?;
+        spec.set_custom_title(custom).map_err(|e| UiError::InvalidParam(e.to_string()))?;
         self.title_was_custom = spec.custom_title.is_some();
         Ok(())
     }
@@ -1505,26 +1510,29 @@ fn linear_range_field_text<'a>(app: &'a crate::UiApp, field: &str) -> Option<&'a
     app.interaction.text_field_buffers.get(&format!("{LINEAR_RANGE_INPUT_PREFIX}{field}")).map(|buffer| buffer.text.trim())
 }
 
-fn read_linear_range_inputs(app: &crate::UiApp, mut fit: curvebook_doc::LinearRegressionSpec) -> Result<curvebook_doc::LinearRegressionSpec, String> {
+fn read_linear_range_inputs(
+    app: &crate::UiApp,
+    mut fit: curvebook_doc::LinearRegressionSpec,
+) -> Result<curvebook_doc::LinearRegressionSpec, UiError> {
     let bound = |(field, label), current| match linear_range_field_text(app, field) {
         None => Ok(current),
         Some("") => Ok(None),
         Some(text) => crate::grid_view::parse_localized_number_input(text, &app.locale_preset)
             .map(Some)
-            .ok_or_else(|| format!("Enter a finite number for “{label}”.")),
+            .ok_or_else(|| UiError::InvalidParam(format!("Enter a finite number for “{label}”."))),
     };
     let (lo, hi) = fit.x_range_filter.unwrap_or_default();
     let [min_field, max_field, plot_min_field, plot_max_field, (segments_field, _)] = LINEAR_RANGE_FIELDS;
     let lo = bound(min_field, lo)?;
     let hi = bound(max_field, hi)?;
     if matches!((lo, hi), (Some(lo), Some(hi)) if lo > hi) {
-        return Err("The lower X filter bound must be at or below the upper bound.".to_owned());
+        return Err(UiError::InvalidParam("The lower X filter bound must be at or below the upper bound.".to_owned()));
     }
     fit.x_range_filter = (lo.is_some() || hi.is_some()).then_some((lo, hi));
     fit.plot_x_min = bound(plot_min_field, fit.plot_x_min)?;
     fit.plot_x_max = bound(plot_max_field, fit.plot_x_max)?;
     if matches!((fit.plot_x_min.or(lo), fit.plot_x_max.or(hi)), (Some(start), Some(end)) if start >= end) {
-        return Err("The curve start X must be strictly less than the curve end X.".to_owned());
+        return Err(UiError::InvalidParam("The curve start X must be strictly less than the curve end X.".to_owned()));
     }
     if let Some(text) = linear_range_field_text(app, segments_field) {
         fit.plot_segments = if text.is_empty() {
@@ -1532,13 +1540,13 @@ fn read_linear_range_inputs(app: &crate::UiApp, mut fit: curvebook_doc::LinearRe
         } else {
             let max = curvebook_doc::LinearRegressionSpec::MAX_PLOT_SEGMENTS;
             let segments = text.parse::<usize>().ok().filter(|value| (1..=max).contains(value));
-            Some(segments.ok_or_else(|| format!("Curve segments needs a whole number from 1 to {max}."))?)
+            Some(segments.ok_or_else(|| UiError::InvalidParam(format!("Curve segments needs a whole number from 1 to {max}.")))?)
         };
     }
     Ok(fit)
 }
 
-fn read_r_squared_threshold(app: &crate::UiApp, current: Option<f64>) -> Result<Option<f64>, String> {
+fn read_r_squared_threshold(app: &crate::UiApp, current: Option<f64>) -> Result<Option<f64>, UiError> {
     let Some(text) = app.interaction.text_field_buffers.get(R_SQUARED_THRESHOLD_INPUT).map(|buf| buf.text.trim()) else {
         return Ok(current);
     };
@@ -1548,14 +1556,14 @@ fn read_r_squared_threshold(app: &crate::UiApp, current: Option<f64>) -> Result<
     crate::grid_view::parse_localized_number_input(text, &app.locale_preset)
         .filter(|value| (0.0..=1.0).contains(value))
         .map(Some)
-        .ok_or_else(|| "Enter an R² threshold from 0 to 1 or leave it blank.".to_owned())
+        .ok_or_else(|| UiError::InvalidParam("Enter an R² threshold from 0 to 1 or leave it blank.".to_owned()))
 }
 
 /// Synchronize pending linear-regression range and nonlinear R² threshold text buffers into the active `edit_params` draft.
 ///
 /// # Errors
-/// Returns a user-facing validation message if any buffered numeric input is malformed or inverted.
-pub(crate) fn sync_fit_parameter_inputs(app: &mut crate::UiApp) -> Result<(), String> {
+/// Returns [`UiError`] if any buffered numeric input is malformed or inverted.
+pub(crate) fn sync_fit_parameter_inputs(app: &mut crate::UiApp) -> Result<(), UiError> {
     let Some(spec) = app.canvas_dialogs.edit_params.draft.as_ref() else {
         return Ok(());
     };

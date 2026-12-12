@@ -1707,40 +1707,40 @@ fn stream_concat_arg(
                     });
                 }
                 rt.charge_text_bytes(added)?;
-                for r in 0..n {
+                for (r, (buf, has)) in bufs.iter_mut().zip(has_any.iter_mut()).take(n).enumerate() {
                     rt.check_cancelled_periodic(r)?;
-                    has_any[r] = true;
-                    bufs[r].push_str(&s);
+                    *has = true;
+                    buf.push_str(&s);
                 }
             }
         }
         EvalSlot::Column(col) if arg_idx == 0 => {
-            for (r, val) in col.into_iter().take(n).enumerate() {
+            for (r, (val, (buf, has))) in col.into_iter().zip(bufs.iter_mut().zip(has_any.iter_mut())).take(n).enumerate() {
                 rt.check_cancelled_periodic(r)?;
                 match val {
                     FormulaValue::Text(s) => {
-                        has_any[r] = true;
+                        *has = true;
                         *total_bytes = total_bytes.saturating_add(s.len());
-                        bufs[r] = s;
+                        *buf = s;
                     }
-                    other => append_concat_value(lower, n, &mut bufs[r], &mut has_any[r], &other, total_bytes, &mut arg_bytes, rt)?,
+                    other => append_concat_value(lower, n, buf, has, &other, total_bytes, &mut arg_bytes, rt)?,
                 }
             }
             rt.charge_text_bytes(arg_bytes)?;
         }
         EvalSlot::Column(col) => {
-            for r in 0..n {
+            for (r, (buf, has)) in bufs.iter_mut().zip(has_any.iter_mut()).take(n).enumerate() {
                 rt.check_cancelled_periodic(r)?;
                 let val = col.get(r).unwrap_or(&FormulaValue::Missing);
-                append_concat_value(lower, n, &mut bufs[r], &mut has_any[r], val, total_bytes, &mut arg_bytes, rt)?;
+                append_concat_value(lower, n, buf, has, val, total_bytes, &mut arg_bytes, rt)?;
             }
             rt.charge_text_bytes(arg_bytes)?;
         }
         EvalSlot::SharedColumn(rc) => {
-            for r in 0..n {
+            for (r, (buf, has)) in bufs.iter_mut().zip(has_any.iter_mut()).take(n).enumerate() {
                 rt.check_cancelled_periodic(r)?;
                 let val = rc.get(r).unwrap_or(&FormulaValue::Missing);
-                append_concat_value(lower, n, &mut bufs[r], &mut has_any[r], val, total_bytes, &mut arg_bytes, rt)?;
+                append_concat_value(lower, n, buf, has, val, total_bytes, &mut arg_bytes, rt)?;
             }
             rt.charge_text_bytes(arg_bytes)?;
         }
@@ -2461,6 +2461,20 @@ fn compute_agg_over_rows(
     }
 }
 
+fn single_arg<'a>(lower: &str, args: &'a [Expr]) -> Result<&'a Expr, TransformError> {
+    let [arg0] = args else {
+        return Err(TransformError::ArityMismatch { function: lower.to_owned(), expected: String::from("1"), actual: args.len() });
+    };
+    Ok(arg0)
+}
+
+fn pair_args<'a>(lower: &str, args: &'a [Expr]) -> Result<(&'a Expr, &'a Expr), TransformError> {
+    let [arg0, arg1] = args else {
+        return Err(TransformError::ArityMismatch { function: lower.to_owned(), expected: String::from("2"), actual: args.len() });
+    };
+    Ok((arg0, arg1))
+}
+
 fn try_eval_aggregate_call(
     lower: &str,
     args: &[Expr],
@@ -2473,105 +2487,76 @@ fn try_eval_aggregate_call(
     let has_clauses = filter.is_some() || window.is_some();
 
     let (op, vals, conds): (AggOp, Option<SharedValues>, Option<SharedValues>) = match lower {
-        "sum" => {
-            if args.len() != 1 {
+        "sum" | "mean" | "min" | "max" => {
+            let [arg0] = args else {
                 if has_clauses {
-                    return Err(TransformError::ArityMismatch { function: String::from("sum"), expected: String::from("1"), actual: args.len() });
+                    return Err(TransformError::ArityMismatch { function: lower.to_owned(), expected: String::from("1"), actual: args.len() });
                 }
                 return Ok(None);
-            }
-            (AggOp::Sum, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
+            };
+            let op = match lower {
+                "sum" => AggOp::Sum,
+                "mean" => AggOp::Mean,
+                "min" => AggOp::MinCol,
+                _ => AggOp::MaxCol,
+            };
+            (op, Some(eval_column_expr_shared_with_runtime(arg0, ctx, rt)?), None)
         }
-        "mean" => {
-            if args.len() != 1 {
-                if has_clauses {
-                    return Err(TransformError::ArityMismatch { function: String::from("mean"), expected: String::from("1"), actual: args.len() });
-                }
-                return Ok(None);
-            }
-            (AggOp::Mean, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
-        }
-        "min" => {
-            if args.len() != 1 {
-                if has_clauses {
-                    return Err(TransformError::ArityMismatch { function: String::from("min"), expected: String::from("1"), actual: args.len() });
-                }
-                return Ok(None);
-            }
-            (AggOp::MinCol, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
-        }
-        "max" => {
-            if args.len() != 1 {
-                if has_clauses {
-                    return Err(TransformError::ArityMismatch { function: String::from("max"), expected: String::from("1"), actual: args.len() });
-                }
-                return Ok(None);
-            }
-            (AggOp::MaxCol, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
-        }
-        "count" => {
-            check_arity(lower, args, 1)?;
-            (AggOp::Count, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
-        }
-        "counta" => {
-            check_arity(lower, args, 1)?;
-            (AggOp::CountA, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
-        }
-        "sd" | "stdev" => {
-            check_arity(lower, args, 1)?;
-            (AggOp::Sd, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
-        }
-        "sem" | "stderr" => {
-            check_arity(lower, args, 1)?;
-            (AggOp::Sem, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
-        }
-        "var" => {
-            check_arity("var", args, 1)?;
-            (AggOp::Var, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
-        }
-        "median" => {
-            check_arity("median", args, 1)?;
-            (AggOp::Median, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
+        "count" | "counta" | "sd" | "stdev" | "sem" | "stderr" | "var" | "median" | "min_col" | "col_min" | "max_col" | "col_max" | "geo_mean" => {
+            let arg0 = single_arg(lower, args)?;
+            let op = match lower {
+                "count" => AggOp::Count,
+                "counta" => AggOp::CountA,
+                "sd" | "stdev" => AggOp::Sd,
+                "sem" | "stderr" => AggOp::Sem,
+                "var" => AggOp::Var,
+                "median" => AggOp::Median,
+                "min_col" | "col_min" => AggOp::MinCol,
+                "max_col" | "col_max" => AggOp::MaxCol,
+                _ => AggOp::GeoMean,
+            };
+            (op, Some(eval_column_expr_shared_with_runtime(arg0, ctx, rt)?), None)
         }
         "iqr" => {
-            if args.is_empty() || args.len() > 2 {
-                return Err(TransformError::ArityMismatch { function: String::from("iqr"), expected: String::from("1 or 2"), actual: args.len() });
-            }
-            let vals = eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?;
-            let method = if let Some(arg1) = args.get(1) { eval_quantile_method_arg(arg1, ctx, rt)? } else { QuantileMethod::Type6 };
+            let (arg0, arg1) = match args {
+                [a0] => (a0, None),
+                [a0, a1] => (a0, Some(a1)),
+                _ => {
+                    return Err(TransformError::ArityMismatch {
+                        function: String::from("iqr"),
+                        expected: String::from("1 or 2"),
+                        actual: args.len(),
+                    });
+                }
+            };
+            let vals = eval_column_expr_shared_with_runtime(arg0, ctx, rt)?;
+            let method = if let Some(arg1) = arg1 { eval_quantile_method_arg(arg1, ctx, rt)? } else { QuantileMethod::Type6 };
             (AggOp::Iqr(method), Some(vals), None)
         }
-        "min_col" | "col_min" => {
-            check_arity(lower, args, 1)?;
-            (AggOp::MinCol, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
-        }
-        "max_col" | "col_max" => {
-            check_arity(lower, args, 1)?;
-            (AggOp::MaxCol, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
-        }
-        "geo_mean" => {
-            check_arity("geo_mean", args, 1)?;
-            (AggOp::GeoMean, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
-        }
         "percentile" | "quantile" => {
-            if args.len() < 2 || args.len() > 3 {
-                return Err(TransformError::ArityMismatch { function: lower.to_owned(), expected: String::from("2 or 3"), actual: args.len() });
-            }
-            let vals = eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?;
-            let p_val = eval_scalar_const_arg(&args[1], ctx, rt)?;
+            let (arg0, arg1, arg2) = match args {
+                [a0, a1] => (a0, a1, None),
+                [a0, a1, a2] => (a0, a1, Some(a2)),
+                _ => {
+                    return Err(TransformError::ArityMismatch { function: lower.to_owned(), expected: String::from("2 or 3"), actual: args.len() });
+                }
+            };
+            let vals = eval_column_expr_shared_with_runtime(arg0, ctx, rt)?;
+            let p_val = eval_scalar_const_arg(arg1, ctx, rt)?;
             let p_pct = if lower == "quantile" { p_val * 100.0 } else { p_val };
-            let method = if let Some(arg2) = args.get(2) { eval_quantile_method_arg(arg2, ctx, rt)? } else { QuantileMethod::Type6 };
+            let method = if let Some(arg2) = arg2 { eval_quantile_method_arg(arg2, ctx, rt)? } else { QuantileMethod::Type6 };
             (AggOp::Percentile { p_pct, method }, Some(vals), None)
         }
-        "countif" => {
-            if args.len() == 1 {
-                let cond_vals = eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?;
+        "countif" => match args {
+            [arg0] => {
+                let cond_vals = eval_column_expr_shared_with_runtime(arg0, ctx, rt)?;
                 (AggOp::CountIf { has_value_expr: false }, None, Some(cond_vals))
-            } else if args.len() == 2 {
-                if let Expr::Text(lit) = &args[1]
-                    && !is_condition_ast(&args[0])
+            }
+            [arg0, arg1] => {
+                if let Expr::Text(lit) = arg1
+                    && !is_condition_ast(arg0)
                 {
-                    let val_col = eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?;
+                    let val_col = eval_column_expr_shared_with_runtime(arg0, ctx, rt)?;
                     let cond_vals: Vec<FormulaValue> = val_col
                         .iter()
                         .map(|v| match v {
@@ -2581,51 +2566,31 @@ fn try_eval_aggregate_call(
                         .collect();
                     (AggOp::CountIf { has_value_expr: false }, None, Some(Rc::new(cond_vals)))
                 } else {
-                    let (cond_vals, val_col) = resolve_cond_val_pair(&args[0], &args[1], ctx, rt)?;
+                    let (cond_vals, val_col) = resolve_cond_val_pair(arg0, arg1, ctx, rt)?;
                     (AggOp::CountIf { has_value_expr: true }, Some(val_col), Some(cond_vals))
                 }
-            } else {
+            }
+            _ => {
                 return Err(TransformError::ArityMismatch {
                     function: String::from("countif"),
                     expected: String::from("1 or 2"),
                     actual: args.len(),
                 });
             }
-        }
-        "countaif" => {
-            check_arity("countaif", args, 2)?;
-            let (cond_vals, val_col) = resolve_cond_val_pair(&args[0], &args[1], ctx, rt)?;
-            (AggOp::CountAIf, Some(val_col), Some(cond_vals))
-        }
-        "sumif" => {
-            check_arity("sumif", args, 2)?;
-            let (cond_vals, val_col) = resolve_cond_val_pair(&args[0], &args[1], ctx, rt)?;
-            (AggOp::SumIf, Some(val_col), Some(cond_vals))
-        }
-        "meanif" => {
-            check_arity("meanif", args, 2)?;
-            let (cond_vals, val_col) = resolve_cond_val_pair(&args[0], &args[1], ctx, rt)?;
-            (AggOp::MeanIf, Some(val_col), Some(cond_vals))
-        }
-        "minif" => {
-            check_arity("minif", args, 2)?;
-            let (cond_vals, val_col) = resolve_cond_val_pair(&args[0], &args[1], ctx, rt)?;
-            (AggOp::MinIf, Some(val_col), Some(cond_vals))
-        }
-        "maxif" => {
-            check_arity("maxif", args, 2)?;
-            let (cond_vals, val_col) = resolve_cond_val_pair(&args[0], &args[1], ctx, rt)?;
-            (AggOp::MaxIf, Some(val_col), Some(cond_vals))
-        }
-        "stdevif" | "sdif" => {
-            check_arity(lower, args, 2)?;
-            let (cond_vals, val_col) = resolve_cond_val_pair(&args[0], &args[1], ctx, rt)?;
-            (AggOp::SdIf, Some(val_col), Some(cond_vals))
-        }
-        "stderrif" | "semif" => {
-            check_arity(lower, args, 2)?;
-            let (cond_vals, val_col) = resolve_cond_val_pair(&args[0], &args[1], ctx, rt)?;
-            (AggOp::SemIf, Some(val_col), Some(cond_vals))
+        },
+        "countaif" | "sumif" | "meanif" | "minif" | "maxif" | "stdevif" | "sdif" | "stderrif" | "semif" => {
+            let (arg0, arg1) = pair_args(lower, args)?;
+            let (cond_vals, val_col) = resolve_cond_val_pair(arg0, arg1, ctx, rt)?;
+            let op = match lower {
+                "countaif" => AggOp::CountAIf,
+                "sumif" => AggOp::SumIf,
+                "meanif" => AggOp::MeanIf,
+                "minif" => AggOp::MinIf,
+                "maxif" => AggOp::MaxIf,
+                "stdevif" | "sdif" => AggOp::SdIf,
+                _ => AggOp::SemIf,
+            };
+            (op, Some(val_col), Some(cond_vals))
         }
         _ => return Ok(None),
     };
@@ -2896,8 +2861,8 @@ impl OrderStatWindow {
     fn insert(&mut self, rank: usize) {
         self.count += 1;
         let mut i = rank + 1;
-        while i < self.bit.len() {
-            self.bit[i] += 1;
+        while let Some(slot) = self.bit.get_mut(i) {
+            *slot += 1;
             i += i.isolate_lowest_one();
         }
     }
@@ -2905,8 +2870,8 @@ impl OrderStatWindow {
     fn remove(&mut self, rank: usize) {
         self.count = self.count.saturating_sub(1);
         let mut i = rank + 1;
-        while i < self.bit.len() {
-            self.bit[i] = self.bit[i].saturating_sub(1);
+        while let Some(slot) = self.bit.get_mut(i) {
+            *slot = slot.saturating_sub(1);
             i += i.isolate_lowest_one();
         }
     }
@@ -2920,8 +2885,10 @@ impl OrderStatWindow {
         let mut step = self.highest_pow2;
         while step > 0 {
             let next = idx + step;
-            if next < self.bit.len() && self.bit[next] <= rem {
-                rem -= self.bit[next];
+            if let Some(&cnt) = self.bit.get(next)
+                && cnt <= rem
+            {
+                rem -= cnt;
                 idx = next;
             }
             step >>= 1;
@@ -3035,10 +3002,10 @@ fn eval_framed_agg_partition(
             for (pos, &r) in part.iter().enumerate() {
                 rt.check_cancelled_periodic(pos)?;
                 let agg_val = match resolved_frame.bounds_for(pos, m) {
-                    Some((lo, hi)) =>
-                    {
+                    Some((lo, hi)) => {
+                        let diff = prefix.get(hi + 1).copied().unwrap_or(0).saturating_sub(prefix.get(lo).copied().unwrap_or(0));
                         #[allow(clippy::cast_precision_loss)]
-                        FormulaValue::Number((prefix[hi + 1] - prefix[lo]) as f64)
+                        FormulaValue::Number(diff as f64)
                     }
                     None => op.empty_frame_value(),
                 };
@@ -3060,7 +3027,7 @@ fn eval_framed_agg_partition(
                 rt.check_cancelled_periodic(pos)?;
                 let agg_val = match resolved_frame.bounds_for(pos, m) {
                     Some((lo, hi)) => {
-                        swag.advance_to(&mut cur_lo, &mut cur_hi, lo, hi + 1, |i| active[i]);
+                        swag.advance_to(&mut cur_lo, &mut cur_hi, lo, hi + 1, |i| active.get(i).copied().flatten());
                         swag.query().flatten().map_or(FormulaValue::Missing, FormulaValue::from_f64)
                     }
                     None => op.empty_frame_value(),
@@ -3078,7 +3045,9 @@ fn eval_framed_agg_partition(
                 rt.check_cancelled_periodic(pos)?;
                 let agg_val = match resolved_frame.bounds_for(pos, m) {
                     Some((lo, hi)) => {
-                        swag.advance_to(&mut cur_lo, &mut cur_hi, lo, hi + 1, |i| active[i].map_or(GeoMeanAgg::empty(), GeoMeanAgg::single));
+                        swag.advance_to(&mut cur_lo, &mut cur_hi, lo, hi + 1, |i| {
+                            active.get(i).copied().flatten().map_or(GeoMeanAgg::empty(), GeoMeanAgg::single)
+                        });
                         swag.query().map_or(FormulaValue::Missing, GeoMeanAgg::finish)
                     }
                     None => op.empty_frame_value(),
@@ -3098,20 +3067,20 @@ fn eval_framed_agg_partition(
                     Some((lo, hi)) => {
                         let hi_excl = hi + 1;
                         if cur_hi <= lo {
-                            for rk in ranks[cur_lo..cur_hi].iter().flatten() {
+                            for rk in ranks.get(cur_lo..cur_hi).unwrap_or_default().iter().flatten() {
                                 tree.remove(*rk);
                             }
                             cur_lo = lo;
                             cur_hi = lo;
                         }
                         while cur_hi < hi_excl {
-                            if let Some(rk) = ranks[cur_hi] {
+                            if let Some(rk) = ranks.get(cur_hi).copied().flatten() {
                                 tree.insert(rk);
                             }
                             cur_hi += 1;
                         }
                         while cur_lo < lo {
-                            if let Some(rk) = ranks[cur_lo] {
+                            if let Some(rk) = ranks.get(cur_lo).copied().flatten() {
                                 tree.remove(rk);
                             }
                             cur_lo += 1;
@@ -3143,7 +3112,9 @@ fn eval_framed_agg_partition(
                 rt.check_cancelled_periodic(pos)?;
                 let agg_val = match resolved_frame.bounds_for(pos, m) {
                     Some((lo, hi)) => {
-                        swag.advance_to(&mut cur_lo, &mut cur_hi, lo, hi + 1, |i| active[i].map_or(MomentsAgg::empty(), MomentsAgg::single));
+                        swag.advance_to(&mut cur_lo, &mut cur_hi, lo, hi + 1, |i| {
+                            active.get(i).copied().flatten().map_or(MomentsAgg::empty(), MomentsAgg::single)
+                        });
                         let agg = swag.query().unwrap_or_else(MomentsAgg::empty);
                         match op {
                             AggOp::Sum | AggOp::SumIf => agg.sum_val(true),
@@ -3428,16 +3399,14 @@ fn eval_window_rank(
         let dir =
             if expr_matches_primary_order(arg0, order_by_slice) == Some(SortDirection::Desc) { SortDirection::Desc } else { SortDirection::Asc };
         for part in &mut prep.partitions {
-            let mut write = 0_usize;
-            for read in 0..part.len() {
+            let mut filtered = Vec::with_capacity(part.len());
+            for (read, &r) in part.iter().enumerate() {
                 rt.check_cancelled_periodic(read)?;
-                let r = part[read];
                 if val_rc.get(r).is_some_and(FormulaValue::is_valid) {
-                    part[write] = r;
-                    write += 1;
+                    filtered.push(r);
                 }
             }
-            part.truncate(write);
+            *part = filtered;
         }
         let rank_key = [OrderKeyColumn { values: val_rc, direction: dir, nulls: NullsOrder::Last }];
         sort_partitions(&mut prep.partitions, &rank_key, rt)?;
@@ -3462,9 +3431,12 @@ fn eval_window_standardize(
     ctx: &dyn FormulaContext,
     rt: &mut EvalRuntime<'_>,
 ) -> Result<Vec<FormulaValue>, TransformError> {
-    check_arity(lower, args, 1)?;
+    let [arg0] = args else {
+        check_arity(lower, args, 1)?;
+        return Ok(Vec::new());
+    };
     let standardize = lower != "center";
-    let vals = eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?;
+    let vals = eval_column_expr_shared_with_runtime(arg0, ctx, rt)?;
     let n = ctx.row_count();
     rt.charge_ops(n)?;
     let prep = prepare_filtered_partitions(filter, window, n, ctx, rt)?;
@@ -3538,8 +3510,11 @@ fn eval_window_cumulative(
     ctx: &dyn FormulaContext,
     rt: &mut EvalRuntime<'_>,
 ) -> Result<Vec<FormulaValue>, TransformError> {
-    check_arity(lower, args, 1)?;
-    let vals = eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?;
+    let [arg0] = args else {
+        check_arity(lower, args, 1)?;
+        return Ok(Vec::new());
+    };
+    let vals = eval_column_expr_shared_with_runtime(arg0, ctx, rt)?;
     let n = ctx.row_count();
     rt.charge_ops(n)?;
     let prep = prepare_filtered_partitions(filter, window, n, ctx, rt)?;
@@ -3633,7 +3608,10 @@ fn eval_window_shift(
     rt: &mut EvalRuntime<'_>,
 ) -> Result<Vec<FormulaValue>, TransformError> {
     let k = eval_shift_or_diff_k(args, ctx, lower, 3, rt)?;
-    let mut vals = eval_expr_slot_with_runtime(&args[0], ctx, rt)?;
+    let Some(arg0) = args.first() else {
+        return Err(TransformError::ArityMismatch { function: lower.to_owned(), expected: String::from("1..=3"), actual: 0 });
+    };
+    let mut vals = eval_expr_slot_with_runtime(arg0, ctx, rt)?;
     let mut default_vals = args.get(2).map(|arg2| eval_expr_slot_with_runtime(arg2, ctx, rt)).transpose()?;
     let n = ctx.row_count();
     rt.charge_ops(n)?;
@@ -3670,7 +3648,10 @@ fn eval_window_diff(
     rt: &mut EvalRuntime<'_>,
 ) -> Result<Vec<FormulaValue>, TransformError> {
     let k = eval_shift_or_diff_k(args, ctx, "diff", 2, rt)?;
-    let vals = eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?;
+    let Some(arg0) = args.first() else {
+        return Err(TransformError::ArityMismatch { function: String::from("diff"), expected: String::from("1..=2"), actual: 0 });
+    };
+    let vals = eval_column_expr_shared_with_runtime(arg0, ctx, rt)?;
     let n = ctx.row_count();
     rt.charge_ops(n)?;
     let prep = prepare_filtered_partitions(filter, window, n, ctx, rt)?;
@@ -3702,18 +3683,20 @@ fn eval_window_rolling(
 ) -> Result<Vec<FormulaValue>, TransformError> {
     let resolved_frame = window.and_then(|w| w.frame.as_ref()).map(|f| ResolvedFrame::resolve(f, ctx, rt)).transpose()?;
     let as_mean = lower != "rolling_sum";
-    let w = if args.len() == 2 {
-        let width = eval_nonneg_int_arg(&args[1], ctx, lower, rt)?;
-        if width == 0 {
-            return Err(TransformError::InvalidSpec { message: format!("`{lower}` window width must be >= 1") });
+    let (arg0, w) = match args {
+        [a0, a1] => {
+            let width = eval_nonneg_int_arg(a1, ctx, lower, rt)?;
+            if width == 0 {
+                return Err(TransformError::InvalidSpec { message: format!("`{lower}` window width must be >= 1") });
+            }
+            (a0, Some(width))
         }
-        Some(width)
-    } else if args.len() == 1 && resolved_frame.is_some() {
-        None
-    } else {
-        return Err(TransformError::ArityMismatch { function: lower.to_owned(), expected: String::from("2"), actual: args.len() });
+        [a0] if resolved_frame.is_some() => (a0, None),
+        _ => {
+            return Err(TransformError::ArityMismatch { function: lower.to_owned(), expected: String::from("2"), actual: args.len() });
+        }
     };
-    let vals = eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?;
+    let vals = eval_column_expr_shared_with_runtime(arg0, ctx, rt)?;
     let n = ctx.row_count();
     rt.charge_ops(n)?;
     let prep = prepare_filtered_partitions(filter, window, n, ctx, rt)?;
@@ -3809,14 +3792,15 @@ fn eval_order_rank_into(
     out: &mut [FormulaValue],
     rt: &mut EvalRuntime<'_>,
 ) -> Result<(), TransformError> {
-    let m = part.len();
     let mut pos = 0;
     let mut dense_level = 1_usize;
     let mut pending_ops = 0_usize;
-    while pos < m {
+    while let Some(&pos_row) = part.get(pos) {
         rt.check_cancelled_periodic(pos)?;
         let mut end = pos + 1;
-        while end < m && cmp_row_order_metered(part[pos], part[end], order_cols, &mut pending_ops, rt)? == Ordering::Equal {
+        while let Some(&end_row) = part.get(end)
+            && cmp_row_order_metered(pos_row, end_row, order_cols, &mut pending_ops, rt)? == Ordering::Equal
+        {
             end += 1;
         }
         #[allow(clippy::cast_precision_loss)]
@@ -3827,10 +3811,12 @@ fn eval_order_rank_into(
         } else {
             (pos + 1) as f64
         };
-        for (offset, &r) in part[pos..end].iter().enumerate() {
-            rt.check_cancelled_periodic(pos + offset)?;
-            if let Some(slot) = out.get_mut(r) {
-                *slot = FormulaValue::Number(rank_val);
+        if let Some(group) = part.get(pos..end) {
+            for (offset, &r) in group.iter().enumerate() {
+                rt.check_cancelled_periodic(pos + offset)?;
+                if let Some(slot) = out.get_mut(r) {
+                    *slot = FormulaValue::Number(rank_val);
+                }
             }
         }
         pos = end;

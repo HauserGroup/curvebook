@@ -17,8 +17,10 @@ use curvebook_ui_egui::control_io::host_routing::{
     resolve_renderable_sheet_id,
 };
 use curvebook_ui_egui::interaction::{InlineEditorTarget, ViewportMetrics};
-use curvebook_ui_egui::{ClipboardBundle, FIGURE_CLIPBOARD_DPI, OsAdapterStatus, UiApp, dispatch_ui_command, normalize_beta_gui_locale};
+use curvebook_ui_egui::{ClipboardBundle, FIGURE_CLIPBOARD_DPI, OsAdapterStatus, UiApp, UiError, dispatch_ui_command, normalize_beta_gui_locale};
 use serde_json::{Value, json};
+
+use super::DesktopHostError;
 
 use super::file_ops::{
     IMPORT_BLOCKED_BY_DIALOG_MESSAGE, ImportModePrompt, LoadedPathPayload, OPEN_BLOCKED_BY_DIALOG_MESSAGE, classify_and_load_path,
@@ -89,7 +91,7 @@ fn build_cached_active_lease(active: ActiveJournalLease) -> CachedActiveLease {
     CachedActiveLease { lease: active, lock_stamp, dir_canonical, doc_identity, doc_canonical }
 }
 
-fn isolated_clipboard_status() -> Result<OsAdapterStatus, String> {
+fn isolated_clipboard_status() -> Result<OsAdapterStatus, UiError> {
     Ok(OsAdapterStatus::unavailable("os-pasteboard", "OS clipboard access is isolated in human-path-only mode"))
 }
 
@@ -97,13 +99,13 @@ impl DesktopHostRuntime {
     /// Open a new desktop window wrapping a pre-constructed [`Session`].
     ///
     /// # Errors
-    /// Returns an error if theme/locale configuration or crash-recovery attachment fails.
+    /// Returns [`DesktopHostError`] if theme/locale configuration or crash-recovery attachment fails.
     pub fn open_window_with_session(
         &mut self,
         session: Session,
         viewport: ViewportMetrics,
         attach_recovery: bool,
-    ) -> Result<DesktopWindowId, String> {
+    ) -> Result<DesktopWindowId, DesktopHostError> {
         self.open_window_internal(session, None, viewport, attach_recovery, current_epoch_ms())
     }
 
@@ -111,7 +113,7 @@ impl DesktopHostRuntime {
     /// [`CrashRecoveryJournal`] (for example single-instance startup recovery).
     ///
     /// # Errors
-    /// Returns an error if theme/locale configuration fails.
+    /// Returns [`DesktopHostError`] if theme/locale configuration fails.
     pub fn open_window_with_recovery(
         &mut self,
         session: Session,
@@ -119,7 +121,7 @@ impl DesktopHostRuntime {
         recovery_dir: PathBuf,
         journal: CrashRecoveryJournal<DirectoryJournalBackend>,
         report: Option<RecoveryReport>,
-    ) -> Result<DesktopWindowId, String> {
+    ) -> Result<DesktopWindowId, DesktopHostError> {
         let id = DesktopWindowId(self.next_window_id);
         self.install_window_session(id, session, viewport, Some((recovery_dir, journal, report)))
     }
@@ -127,19 +129,20 @@ impl DesktopHostRuntime {
     /// Re-open and crash-recover a window directly from an abandoned journal directory `recovery_dir`.
     ///
     /// # Errors
-    /// Returns an error if lease recovery or WAL replay fails.
+    /// Returns [`DesktopHostError`] if lease recovery or WAL replay fails.
     pub fn recover_window_from_dir(
         &mut self,
         recovery_dir: PathBuf,
         viewport: ViewportMetrics,
         now_epoch_ms: u64,
-    ) -> Result<DesktopWindowId, String> {
+    ) -> Result<DesktopWindowId, DesktopHostError> {
         let id = DesktopWindowId(self.next_window_id);
         let owner_id = recovery_owner_for_window(id);
-        std::fs::create_dir_all(&recovery_dir).map_err(|err| format!("failed to access recovery dir `{}`: {err}", recovery_dir.display()))?;
+        std::fs::create_dir_all(&recovery_dir)
+            .map_err(|err| DesktopHostError::io(format!("failed to access recovery dir `{}`", recovery_dir.display()), err))?;
         let (session, journal, report) =
             open_dir_with_policy_safe_recovery(&recovery_dir, owner_id, DEFAULT_RECOVERY_LOCK_TTL_MS, now_epoch_ms, &self.config.path_policy)
-                .map_err(|err| format!("failed to recover journal in `{}`: {err}", recovery_dir.display()))?;
+                .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to recover journal in `{}`: {err}", recovery_dir.display())))?;
         self.install_window_session(id, session, viewport, Some((recovery_dir, journal, Some(report))))
     }
 
@@ -181,7 +184,7 @@ impl DesktopHostRuntime {
                     open_dirs.push(dir);
                     recovered_ids.push(win_id);
                 }
-                Err(err) if is_recovery_lease_contention_message(&err) => {
+                Err(err) if is_recovery_lease_contention_message(&err.to_string()) => {
                     // Another concurrent instance claimed this stale journal between scan and open.
                     continue;
                 }
@@ -189,7 +192,7 @@ impl DesktopHostRuntime {
                     // Preserve the failing recovery directory and continue scanning remaining
                     // journals so one damaged snapshot never blocks startup or hides other
                     // windows' recovered work (CB-257).
-                    failures.push(err);
+                    failures.push(err.to_string());
                 }
             }
         }
@@ -205,7 +208,7 @@ impl DesktopHostRuntime {
     /// # Errors
     /// Retained as `Result` for API compatibility; damaged recovery directories are reported as
     /// non-fatal warnings rather than returning `Err`.
-    pub fn recover_stale_journals(&mut self, viewport: ViewportMetrics, now_epoch_ms: u64) -> Result<Vec<DesktopWindowId>, String> {
+    pub fn recover_stale_journals(&mut self, viewport: ViewportMetrics, now_epoch_ms: u64) -> Result<Vec<DesktopWindowId>, DesktopHostError> {
         let (recovered_ids, failures) = self.recover_stale_journals_with_failures(viewport, now_epoch_ms);
         if !failures.is_empty()
             && let Some(target_id) = self.focused_window_id().or_else(|| self.window_ids().first().copied())
@@ -235,7 +238,7 @@ impl DesktopHostRuntime {
         viewport: ViewportMetrics,
         attach_recovery: bool,
         now_epoch_ms: u64,
-    ) -> Result<DesktopWindowId, String> {
+    ) -> Result<DesktopWindowId, DesktopHostError> {
         let id = DesktopWindowId(self.next_window_id);
         let recovery = if attach_recovery {
             if let Some(dir) = explicit_recovery_dir.or_else(|| self.config.recovery_root.clone()) {
@@ -251,7 +254,7 @@ impl DesktopHostRuntime {
                         &self.config.path_policy,
                     ) {
                         Ok((recovered_session, journal, report)) => (journal_dir.clone(), recovered_session, journal, report, None),
-                        Err(err) if is_recovery_lease_contention_message(&err) => {
+                        Err(err) if is_recovery_lease_contention_message(&err.to_string()) => {
                             let fallback_dir = allocate_fresh_isolated_journal_dir(&dir, id, now_epoch_ms)?;
                             let (fresh_session, fresh_journal, fresh_report) = open_dir_with_policy_safe_recovery(
                                 &fallback_dir,
@@ -272,7 +275,7 @@ impl DesktopHostRuntime {
                                 now_epoch_ms,
                                 &self.config.path_policy,
                             )?;
-                            (fallback_dir, fresh_session, fresh_journal, fresh_report, Some(err))
+                            (fallback_dir, fresh_session, fresh_journal, fresh_report, Some(err.to_string()))
                         }
                     };
                     let win_id = self.install_window_session(id, recovered_session, viewport, Some((final_dir, journal, Some(report))))?;
@@ -299,7 +302,13 @@ impl DesktopHostRuntime {
         self.install_window_session(id, session, viewport, recovery)
     }
 
-    pub(super) fn choose_window_journal_dir(&self, root: &Path, id: DesktopWindowId, has_doc: bool, now_epoch_ms: u64) -> Result<PathBuf, String> {
+    pub(super) fn choose_window_journal_dir(
+        &self,
+        root: &Path,
+        id: DesktopWindowId,
+        has_doc: bool,
+        now_epoch_ms: u64,
+    ) -> Result<PathBuf, DesktopHostError> {
         let candidate = claim_isolated_journal_dir(root, self.config.new_instance, id, now_epoch_ms)?;
         let already_open = self.windows.values().any(|win| win.recovery_dir.as_deref().is_some_and(|p| paths_equal(p, &candidate)));
         let preserve_existing_crash = has_doc && dir_has_unrecovered_crash(&candidate, now_epoch_ms);
@@ -490,7 +499,7 @@ impl DesktopHostRuntime {
         session: Session,
         viewport: ViewportMetrics,
         recovery: Option<(PathBuf, CrashRecoveryJournal<DirectoryJournalBackend>, Option<RecoveryReport>)>,
-    ) -> Result<DesktopWindowId, String> {
+    ) -> Result<DesktopWindowId, DesktopHostError> {
         let effective_viewport = if viewport.logical_width > 0.0 && viewport.logical_height > 0.0 { viewport } else { self.config.initial_viewport };
 
         let mut app = UiApp::from_session(session);
@@ -583,7 +592,7 @@ impl DesktopHostRuntime {
     ///
     /// # Errors
     /// Returns an error if closing any window's recovery journal fails.
-    pub fn close_all_force(&mut self) -> Result<(), String> {
+    pub fn close_all_force(&mut self) -> Result<(), DesktopHostError> {
         let ids: Vec<DesktopWindowId> = self.windows.keys().copied().collect();
         let mut errors = Vec::new();
         for id in ids {
@@ -592,14 +601,14 @@ impl DesktopHostRuntime {
                 errors.push(format!("window {id}: {err}"));
             }
         }
-        if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
+        if errors.is_empty() { Ok(()) } else { Err(DesktopHostError::RecoveryJournal(errors.join("; "))) }
     }
 
     /// Dispatch a single [`DesktopHostEvent`] into the multi-window desktop host state machine.
     ///
     /// # Errors
-    /// Returns an error if the target window is unknown or a triggered engine/UI operation fails.
-    pub fn dispatch(&mut self, event: DesktopHostEvent) -> Result<DesktopEventOutcome, String> {
+    /// Returns [`DesktopHostError`] if the target window is unknown or a triggered engine/UI operation fails.
+    pub fn dispatch(&mut self, event: DesktopHostEvent) -> Result<DesktopEventOutcome, DesktopHostError> {
         match event {
             DesktopHostEvent::WindowOpened { initial_file, viewport } => self.handle_window_opened(initial_file, viewport),
             DesktopHostEvent::WindowCloseRequested { window_id, force } => {
@@ -625,23 +634,24 @@ impl DesktopHostRuntime {
     /// Blank lines and `#` / `//` comment lines are skipped cleanly.
     ///
     /// # Errors
-    /// Returns an error naming the 1-based line number if parsing or dispatching any event fails.
-    pub fn run_event_script_jsonl(&mut self, jsonl: &str) -> Result<Vec<DesktopEventOutcome>, String> {
+    /// Returns [`DesktopHostError::EventScript`] naming the 1-based line number if parsing or dispatching any event fails.
+    pub fn run_event_script_jsonl(&mut self, jsonl: &str) -> Result<Vec<DesktopEventOutcome>, DesktopHostError> {
         let mut outcomes = Vec::new();
         for (idx, raw_line) in jsonl.lines().enumerate() {
             let trimmed = raw_line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
                 continue;
             }
+            let line = idx.saturating_add(1);
             let event: DesktopHostEvent =
-                serde_json::from_str(trimmed).map_err(|err| format!("event script JSON error on line {}: {err}", idx.saturating_add(1)))?;
-            let outcome = self.dispatch(event).map_err(|err| format!("event script error on line {}: {err}", idx.saturating_add(1)))?;
+                serde_json::from_str(trimmed).map_err(|err| DesktopHostError::EventScript { line, message: format!("JSON parse failed: {err}") })?;
+            let outcome = self.dispatch(event).map_err(|err| DesktopHostError::EventScript { line, message: err.to_string() })?;
             outcomes.push(outcome);
         }
         Ok(outcomes)
     }
 
-    fn handle_window_opened(&mut self, initial_file: Option<PathBuf>, viewport: ViewportMetrics) -> Result<DesktopEventOutcome, String> {
+    fn handle_window_opened(&mut self, initial_file: Option<PathBuf>, viewport: ViewportMetrics) -> Result<DesktopEventOutcome, DesktopHostError> {
         let id = self.open_window(initial_file, viewport)?;
         Ok(DesktopEventOutcome {
             handled: true,
@@ -652,7 +662,7 @@ impl DesktopHostRuntime {
         })
     }
 
-    pub(super) fn handle_window_close_requested(&mut self, window_id: DesktopWindowId, force: bool) -> Result<DesktopEventOutcome, String> {
+    pub(super) fn handle_window_close_requested(&mut self, window_id: DesktopWindowId, force: bool) -> Result<DesktopEventOutcome, DesktopHostError> {
         let prompt = {
             let win = self.window(window_id)?;
             if !force && win.has_unsaved_changes() {
@@ -693,9 +703,9 @@ impl DesktopHostRuntime {
         })
     }
 
-    pub(super) fn handle_window_focused(&mut self, window_id: DesktopWindowId) -> Result<DesktopEventOutcome, String> {
+    pub(super) fn handle_window_focused(&mut self, window_id: DesktopWindowId) -> Result<DesktopEventOutcome, DesktopHostError> {
         if !self.windows.contains_key(&window_id) {
-            return Err(format!("unknown desktop window `{window_id}`"));
+            return Err(DesktopHostError::UnknownWindow(window_id));
         }
         for (id, win) in &mut self.windows {
             win.focused = *id == window_id;
@@ -704,7 +714,7 @@ impl DesktopHostRuntime {
         Ok(DesktopEventOutcome::window_action(true, window_id, "window.focused"))
     }
 
-    fn handle_resized(&mut self, window_id: DesktopWindowId, width_px: u32, height_px: u32) -> Result<DesktopEventOutcome, String> {
+    fn handle_resized(&mut self, window_id: DesktopWindowId, width_px: u32, height_px: u32) -> Result<DesktopEventOutcome, DesktopHostError> {
         let win = self.window_mut(window_id)?;
         if width_px == 0 || height_px == 0 {
             return Ok(DesktopEventOutcome::window_action(false, window_id, "window.resize_ignored_zero"));
@@ -714,7 +724,7 @@ impl DesktopHostRuntime {
         Ok(DesktopEventOutcome::window_action(true, window_id, "window.resized"))
     }
 
-    fn handle_scale_factor_changed(&mut self, window_id: DesktopWindowId, scale_factor: f32) -> Result<DesktopEventOutcome, String> {
+    fn handle_scale_factor_changed(&mut self, window_id: DesktopWindowId, scale_factor: f32) -> Result<DesktopEventOutcome, DesktopHostError> {
         let win = self.window_mut(window_id)?;
         let scale = f64::from(scale_factor);
         if !scale.is_finite() || scale <= 0.0 {
@@ -724,13 +734,13 @@ impl DesktopHostRuntime {
         Ok(DesktopEventOutcome::window_action(true, window_id, "window.scale_factor_changed"))
     }
 
-    fn handle_file_hovered(&mut self, window_id: DesktopWindowId, paths: Vec<PathBuf>) -> Result<DesktopEventOutcome, String> {
+    fn handle_file_hovered(&mut self, window_id: DesktopWindowId, paths: Vec<PathBuf>) -> Result<DesktopEventOutcome, DesktopHostError> {
         let win = self.window_mut(window_id)?;
         win.hovered_files = paths;
         Ok(DesktopEventOutcome::window_action(true, window_id, "file.hovered"))
     }
 
-    fn handle_file_hover_cancelled(&mut self, window_id: DesktopWindowId) -> Result<DesktopEventOutcome, String> {
+    fn handle_file_hover_cancelled(&mut self, window_id: DesktopWindowId) -> Result<DesktopEventOutcome, DesktopHostError> {
         let win = self.window_mut(window_id)?;
         win.hovered_files.clear();
         Ok(DesktopEventOutcome::window_action(true, window_id, "file.hover_cancelled"))
@@ -743,12 +753,12 @@ impl DesktopHostRuntime {
     /// `.prism`, `.pzfx`, and `.xlsx` drops onto a window whose document has sheets or unsaved
     /// changes open the same replace-or-merge-or-new-window prompt as File › Import (see
     /// [`open_import_mode_prompt_if_needed`]); every other drop goes through [`Self::open_path_in_window`].
-    fn handle_file_dropped(&mut self, window_id: DesktopWindowId, path: PathBuf) -> Result<DesktopEventOutcome, String> {
+    fn handle_file_dropped(&mut self, window_id: DesktopWindowId, path: PathBuf) -> Result<DesktopEventOutcome, DesktopHostError> {
         {
             let win = self.window_mut(window_id)?;
             win.hovered_files.clear();
             if win.app().has_open_modal() {
-                return Err(String::from("cannot drop files while a dialog is open; close or finish the current dialog first"));
+                return Err(DesktopHostError::DialogBlocked("cannot drop files while a dialog is open; close or finish the current dialog first"));
             }
         }
         let resolved_path = self.validate_host_path_for_window(Some(window_id), &path)?;
@@ -774,7 +784,7 @@ impl DesktopHostRuntime {
                         Some(json!({ "path": resolved_path.to_string_lossy(), "prompted": true })),
                     ));
                 }
-                ImportModePrompt::Blocked => return Err(String::from(IMPORT_BLOCKED_BY_DIALOG_MESSAGE)),
+                ImportModePrompt::Blocked => return Err(DesktopHostError::DialogBlocked(IMPORT_BLOCKED_BY_DIALOG_MESSAGE)),
                 ImportModePrompt::NotNeeded => {}
             }
         }
@@ -784,14 +794,18 @@ impl DesktopHostRuntime {
     /// Open `path` into `window_id`, opening directly in a new window when `--new-instance` is set
     /// (`GAP-07-03`) or prompting replace/merge/new-window first when `path` is a `.prism`, `.pzfx`,
     /// or `.xlsx` interchange file and the window already has sheets or unsaved changes (`R10.29`).
-    pub(super) fn open_or_prompt_interchange_in_window(&mut self, window_id: DesktopWindowId, path: PathBuf) -> Result<DesktopEventOutcome, String> {
+    pub(super) fn open_or_prompt_interchange_in_window(
+        &mut self,
+        window_id: DesktopWindowId,
+        path: PathBuf,
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
         if self.window(window_id)?.app().has_open_modal() {
             let msg = if interchange_import_command_for_extension(&path).is_some() && !is_unpacked_project_target(&path) {
                 IMPORT_BLOCKED_BY_DIALOG_MESSAGE
             } else {
                 OPEN_BLOCKED_BY_DIALOG_MESSAGE
             };
-            return Err(String::from(msg));
+            return Err(DesktopHostError::DialogBlocked(msg));
         }
         let resolved_path = self.validate_host_path_for_window(Some(window_id), &path)?;
         if !self.config.new_instance
@@ -821,7 +835,7 @@ impl DesktopHostRuntime {
                         Some(json!({ "path": resolved_path.to_string_lossy(), "prompted": true })),
                     ));
                 }
-                ImportModePrompt::Blocked => return Err(String::from(IMPORT_BLOCKED_BY_DIALOG_MESSAGE)),
+                ImportModePrompt::Blocked => return Err(DesktopHostError::DialogBlocked(IMPORT_BLOCKED_BY_DIALOG_MESSAGE)),
                 ImportModePrompt::NotNeeded => {}
             }
         }
@@ -859,13 +873,16 @@ impl DesktopHostRuntime {
         window_id: DesktopWindowId,
         command_id: &str,
         path: PathBuf,
-    ) -> Result<DesktopEventOutcome, String> {
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
         let resolved_path = self.validate_host_path_for_window(Some(window_id), &path)?;
         let viewport = self.window(window_id)?.viewport;
         let LoadedPathPayload::Project { doc, archive_path, clean_archive, import_warnings, import_command_id } =
             classify_and_load_path(&resolved_path)?
         else {
-            return Err(format!("file `{}` did not yield a project document", resolved_path.display()));
+            return Err(DesktopHostError::UnsupportedFile {
+                path: resolved_path.clone(),
+                reason: format!("file `{}` did not yield a project document", resolved_path.display()),
+            });
         };
         let session = session_from_loaded_project(*doc, archive_path, clean_archive);
         let new_id = self.open_window_with_session(session, viewport, self.config.recovery_root.is_some())?;
@@ -904,7 +921,12 @@ impl DesktopHostRuntime {
     /// # Errors
     /// Returns an error if `path` fails policy validation, cannot be loaded, or is a tabular file
     /// opened while a modal dialog is blocking `window_id`.
-    pub fn handle_os_open_file(&mut self, window_id: DesktopWindowId, path: PathBuf, force_new_window: bool) -> Result<DesktopEventOutcome, String> {
+    pub fn handle_os_open_file(
+        &mut self,
+        window_id: DesktopWindowId,
+        path: PathBuf,
+        force_new_window: bool,
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
         let resolved_path = self.validate_host_path_for_window(Some(window_id), &path)?;
         if let Some(existing_id) = self.find_open_window_for_path(&resolved_path) {
             let _ = self.focus_window(existing_id)?;
@@ -925,7 +947,9 @@ impl DesktopHostRuntime {
                 Some(curvebook_ui_egui::SpreadsheetFileKind::Csv | curvebook_ui_egui::SpreadsheetFileKind::Tsv)
             );
             if is_delimited && modal_open {
-                return Err(String::from("cannot open tabular file while a dialog is open; close or finish the current dialog first"));
+                return Err(DesktopHostError::DialogBlocked(
+                    "cannot open tabular file while a dialog is open; close or finish the current dialog first",
+                ));
             }
             if !is_delimited {
                 return self.open_path_in_window_with_policy(window_id, resolved_path, true);
@@ -934,7 +958,7 @@ impl DesktopHostRuntime {
         self.handle_file_dropped(window_id, resolved_path)
     }
 
-    pub(super) fn open_path_in_window(&mut self, window_id: DesktopWindowId, path: PathBuf) -> Result<DesktopEventOutcome, String> {
+    pub(super) fn open_path_in_window(&mut self, window_id: DesktopWindowId, path: PathBuf) -> Result<DesktopEventOutcome, DesktopHostError> {
         self.open_path_in_window_with_policy(window_id, path, false)
     }
 
@@ -943,7 +967,7 @@ impl DesktopHostRuntime {
         window_id: DesktopWindowId,
         path: PathBuf,
         force_new_window: bool,
-    ) -> Result<DesktopEventOutcome, String> {
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
         let path = self.validate_host_path_for_window(Some(window_id), &path)?;
         {
             let win = self.window_mut(window_id)?;
@@ -1032,10 +1056,10 @@ impl DesktopHostRuntime {
         }
     }
 
-    fn handle_menu_action(&mut self, window_id: DesktopWindowId, command_id: String) -> Result<DesktopEventOutcome, String> {
+    fn handle_menu_action(&mut self, window_id: DesktopWindowId, command_id: String) -> Result<DesktopEventOutcome, DesktopHostError> {
         let trimmed = command_id.trim();
         if trimmed.is_empty() {
-            return Err(String::from("MenuAction command_id must not be empty"));
+            return Err(DesktopHostError::InvalidInput(String::from("MenuAction command_id must not be empty")));
         }
         {
             let win = self.window_mut(window_id)?;
@@ -1051,7 +1075,7 @@ impl DesktopHostRuntime {
 
         let route = {
             let win = self.window(window_id)?;
-            resolve_desktop_command_route(&win.app, win.app.session().file_path(), trimmed)?
+            resolve_desktop_command_route(&win.app, win.app.session().file_path(), trimmed).map_err(DesktopHostError::InvalidInput)?
         };
 
         match route {
@@ -1074,7 +1098,7 @@ impl DesktopHostRuntime {
                 "ui.clipboard.copyForSlides" => self.handle_clipboard_copy_for_slides(window_id, FIGURE_CLIPBOARD_DPI),
                 "edit.paste" => self.handle_clipboard_paste(window_id, None),
                 "table.pasteTranspose" => self.handle_clipboard_paste_with_transpose(window_id, None, true),
-                other => Err(format!("unhandled host action `{other}`")),
+                other => Err(DesktopHostError::InvalidInput(format!("unhandled host action `{other}`"))),
             },
             DesktopCommandRoute::UiCommand { ui_command_id, params } => {
                 let win = self.window_mut(window_id)?;
@@ -1083,8 +1107,9 @@ impl DesktopHostRuntime {
                 let prev_redo = win.app.session().redo_depth();
                 let prev_dirty = win.app.session().is_dirty();
                 let prev_mutation_seq = win.app.mutation_seq();
-                let ui_res = dispatch_ui_command(&mut win.app, &ui_command_id, &params)?
-                    .ok_or_else(|| format!("UI command `{ui_command_id}` is not registered in dispatcher"))?;
+                let ui_res = dispatch_ui_command(&mut win.app, &ui_command_id, &params)
+                    .map_err(DesktopHostError::InvalidInput)?
+                    .ok_or_else(|| DesktopHostError::InvalidInput(format!("UI command `{ui_command_id}` is not registered in dispatcher")))?;
                 win.app.sync_views();
                 win.record_ui_mutation_checkpoint(Some(trimmed), prev_undo, prev_redo, prev_dirty, prev_mutation_seq)?;
                 if prev_prefs != capture_desktop_pref_fingerprint(&win.app) {
@@ -1098,7 +1123,8 @@ impl DesktopHostRuntime {
                 let prev_redo = win.app.session().redo_depth();
                 let prev_dirty = win.app.session().is_dirty();
                 let prev_mutation_seq = win.app.mutation_seq();
-                let payload = open_desktop_dialog(&mut win.app, kind, target_sheet_id.as_deref(), query.as_deref())?;
+                let payload =
+                    open_desktop_dialog(&mut win.app, kind, target_sheet_id.as_deref(), query.as_deref()).map_err(DesktopHostError::InvalidInput)?;
                 win.app.sync_views();
                 win.record_ui_mutation_checkpoint(Some(trimmed), prev_undo, prev_redo, prev_dirty, prev_mutation_seq)?;
                 Ok(DesktopEventOutcome::command(window_id, "menu.dialog_opened", trimmed, Some(payload)))
@@ -1119,8 +1145,8 @@ impl DesktopHostRuntime {
     /// the OS pasteboard and the host's fallback clipboard state.
     ///
     /// # Errors
-    /// Returns an error if `window_id` is unknown or clipboard serialization fails.
-    pub fn cut_selection(&mut self, window_id: DesktopWindowId) -> Result<DesktopEventOutcome, String> {
+    /// Returns [`DesktopHostError`] if `window_id` is unknown or clipboard serialization fails.
+    pub fn cut_selection(&mut self, window_id: DesktopWindowId) -> Result<DesktopEventOutcome, DesktopHostError> {
         let copy_out = self.handle_clipboard_copy(window_id)?;
         if !copy_out.handled {
             return Ok(copy_out);
@@ -1140,14 +1166,17 @@ impl DesktopHostRuntime {
         Ok(DesktopEventOutcome { action: copy_out.action.replacen("copied", "cut", 1), ..copy_out })
     }
 
-    fn format_os_clipboard_write(base_action: &str, write_res: Result<OsAdapterStatus, String>) -> Result<(String, Value), String> {
+    fn format_os_clipboard_write(base_action: &str, write_res: Result<OsAdapterStatus, UiError>) -> Result<(String, Value), DesktopHostError> {
         match write_res {
             Ok(status) => {
                 let action = if status.available { base_action.to_owned() } else { format!("{base_action}_os_unavailable") };
-                let payload = serde_json::to_value(&status).map_err(|err| format!("failed to serialize clipboard status: {err}"))?;
+                let payload = serde_json::to_value(&status)
+                    .map_err(|err| DesktopHostError::InvalidInput(format!("failed to serialize clipboard status: {err}")))?;
                 Ok((action, json!({ "os_clipboard": payload })))
             }
-            Err(err) => Ok((format!("{base_action}_os_failed"), json!({ "os_clipboard": { "available": false, "synced": false, "error": err } }))),
+            Err(err) => {
+                Ok((format!("{base_action}_os_failed"), json!({ "os_clipboard": { "available": false, "synced": false, "error": err.to_string() } })))
+            }
         }
     }
 
@@ -1155,7 +1184,7 @@ impl DesktopHostRuntime {
         &mut self,
         window_id: DesktopWindowId,
         inline_active: bool,
-    ) -> Result<Result<(String, Option<Value>), DesktopEventOutcome>, String> {
+    ) -> Result<Result<(String, Option<Value>), DesktopEventOutcome>, DesktopHostError> {
         let os_read = if self.is_os_clipboard_isolated(window_id) { isolated_clipboard_status() } else { self.clipboard_adapter.read_text() };
         let fallback_or_err = |this: &Self, fallback_action: &str, note: Option<Value>, err_payload: Value| {
             if let Some(cached) = this.clipboard_text.clone() {
@@ -1196,13 +1225,13 @@ impl DesktopHostRuntime {
                 fallback_or_err(self, "clipboard.paste_os_unavailable", status_val, payload)
             }
             Err(err) => {
-                let err_val = json!({ "available": false, "synced": false, "error": err });
+                let err_val = json!({ "available": false, "synced": false, "error": err.to_string() });
                 fallback_or_err(self, "clipboard.paste_os_failed", Some(err_val.clone()), err_val)
             }
         }
     }
 
-    fn handle_clipboard_copy(&mut self, window_id: DesktopWindowId) -> Result<DesktopEventOutcome, String> {
+    fn handle_clipboard_copy(&mut self, window_id: DesktopWindowId) -> Result<DesktopEventOutcome, DesktopHostError> {
         enum CopyTarget {
             InlineText(String),
             TableTsv(String),
@@ -1229,7 +1258,10 @@ impl DesktopHostRuntime {
             {
                 CopyTarget::Bundle {
                     sheet_id: sheet_id.clone(),
-                    bundle: Box::new(ClipboardBundle::from_sheet_with_flavors(win.app.session(), &sheet_id, FIGURE_CLIPBOARD_DPI, flavors)?),
+                    bundle: Box::new(
+                        ClipboardBundle::from_sheet_with_flavors(win.app.session(), &sheet_id, FIGURE_CLIPBOARD_DPI, flavors)
+                            .map_err(DesktopHostError::InvalidInput)?,
+                    ),
                 }
             } else {
                 CopyTarget::NothingSelected
@@ -1284,7 +1316,7 @@ impl DesktopHostRuntime {
     ///
     /// # Errors
     /// Returns an error if the window does not exist or vector/raster clipboard generation fails.
-    pub fn handle_clipboard_copy_for_slides(&mut self, window_id: DesktopWindowId, dpi: u16) -> Result<DesktopEventOutcome, String> {
+    pub fn handle_clipboard_copy_for_slides(&mut self, window_id: DesktopWindowId, dpi: u16) -> Result<DesktopEventOutcome, DesktopHostError> {
         let sheet_id = {
             let doc = self.window(window_id)?.app.document();
             doc.active_sheet_id
@@ -1297,7 +1329,8 @@ impl DesktopHostRuntime {
             return Ok(DesktopEventOutcome::window_action(false, window_id, "clipboard.copy_nothing_selected"));
         };
         let flavors = self.clipboard_adapter.preferred_flavors();
-        let bundle = ClipboardBundle::from_sheet_with_flavors(self.window(window_id)?.app.session(), &sheet_id, dpi, flavors)?;
+        let bundle = ClipboardBundle::from_sheet_with_flavors(self.window(window_id)?.app.session(), &sheet_id, dpi, flavors)
+            .map_err(DesktopHostError::InvalidInput)?;
         let write_res =
             if self.is_os_clipboard_isolated(window_id) { isolated_clipboard_status() } else { self.clipboard_adapter.write_bundle(&bundle) };
         let mut meta = serde_json::Map::new();
@@ -1329,7 +1362,7 @@ impl DesktopHostRuntime {
     ///
     /// # Errors
     /// Returns an error if `window_id` is unknown or the clipboard adapter fails unexpectedly.
-    pub fn copy_plain_text(&mut self, window_id: DesktopWindowId, text: &str) -> Result<DesktopEventOutcome, String> {
+    pub fn copy_plain_text(&mut self, window_id: DesktopWindowId, text: &str) -> Result<DesktopEventOutcome, DesktopHostError> {
         let _ = self.window(window_id)?;
         let write_res = if self.is_os_clipboard_isolated(window_id) { isolated_clipboard_status() } else { self.clipboard_adapter.write_text(text) };
         self.clipboard_text = Some(text.to_owned());
@@ -1349,7 +1382,7 @@ impl DesktopHostRuntime {
         }
     }
 
-    fn handle_clipboard_paste(&mut self, window_id: DesktopWindowId, text_override: Option<String>) -> Result<DesktopEventOutcome, String> {
+    fn handle_clipboard_paste(&mut self, window_id: DesktopWindowId, text_override: Option<String>) -> Result<DesktopEventOutcome, DesktopHostError> {
         self.handle_clipboard_paste_with_transpose(window_id, text_override, false)
     }
 
@@ -1358,7 +1391,7 @@ impl DesktopHostRuntime {
         window_id: DesktopWindowId,
         text_override: Option<String>,
         transpose: bool,
-    ) -> Result<DesktopEventOutcome, String> {
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
         let inline_active = !transpose && self.window(window_id)?.app.inline_editor.active;
         let (paste_text, os_note) = match text_override {
             Some(explicit) => (explicit, None),
@@ -1443,7 +1476,7 @@ impl DesktopHostRuntime {
         })
     }
 
-    fn handle_animation_tick(&mut self, dt_sec: f64) -> Result<DesktopEventOutcome, String> {
+    fn handle_animation_tick(&mut self, dt_sec: f64) -> Result<DesktopEventOutcome, DesktopHostError> {
         for win in self.windows.values_mut() {
             if let Some(journal) = &mut win.recovery_journal {
                 maybe_renew_journal_lease_periodically(journal);
@@ -1453,7 +1486,7 @@ impl DesktopHostRuntime {
         Ok(DesktopEventOutcome { handled: false, action: String::from("animation.idle"), ..Default::default() })
     }
 
-    fn handle_redraw_requested(&mut self, window_id: DesktopWindowId) -> Result<DesktopEventOutcome, String> {
+    fn handle_redraw_requested(&mut self, window_id: DesktopWindowId) -> Result<DesktopEventOutcome, DesktopHostError> {
         let win = self.window_mut(window_id)?;
         let frame = win.render_frame()?;
         Ok(DesktopEventOutcome {

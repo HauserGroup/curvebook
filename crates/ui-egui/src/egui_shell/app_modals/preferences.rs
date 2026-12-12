@@ -14,11 +14,12 @@ use crate::theme::UiThemeMode;
 use crate::workspace_nav::NavigatorNestingMode;
 
 use super::super::form_ctx::FormCtx;
+use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, SettingsRowSpec, settings_card, settings_row, settings_row_divider, show_scrolled_modal};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer, report_from_capture};
-use super::{AppModalFrameReport, AppModalsEguiState, PreferencesCategory};
+use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
+use super::{AppModalsEguiState, PreferencesCategory};
 
 #[derive(Clone, Copy)]
 struct PrefsTabCtx<'a> {
@@ -48,7 +49,7 @@ pub(super) fn render_preferences_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     if state.preferences.staged_shortcuts.is_none() {
         state.preferences.staged_shortcuts = Some(app.shortcuts.clone());
     }
@@ -186,7 +187,7 @@ pub(super) fn render_preferences_modal(
         intents.push(UiIntent::ClosePreferences { save: true });
     }
 
-    report_from_capture(capture)
+    capture
 }
 
 fn render_prefs_general(
@@ -579,9 +580,12 @@ fn render_prefs_shortcuts(
                 let combo_txt = if binding.active_combo.is_empty() { "(Unbound)" } else { binding.active_combo.as_str() };
                 let custom_tag = if binding.is_customized() { " *" } else { "" };
                 let row_lbl = format!("{} [{}] — {combo_txt}{custom_tag}", binding.label, binding.command_id);
-                let btn = egui::Button::new(egui::RichText::new(&row_lbl).small())
-                    .fill(if selected { tokens.active_bg } else { tokens.surface_bg })
-                    .stroke(crate::egui_shell::ui_kit::control_stroke(tokens, true, selected, false));
+                let btn = crate::egui_shell::ui_kit::egui_button(
+                    ui,
+                    egui::RichText::new(&row_lbl).small(),
+                    crate::egui_shell::ui_kit::ButtonRole::Toggle,
+                    selected,
+                );
                 let resp = ui.add_sized([list_w, 22.0], btn);
                 FormCtx::modal(ui, tokens, meta).record_if_visible(
                     &resp,

@@ -40,7 +40,7 @@ fn interpret_shows_banner_warning(
     if views.trailing_studio.results_tab != crate::egui_shell::trailing_studio::ResultsStudioTab::Assumptions {
         return false;
     }
-    if views.trailing_studio.results_severity_flagged_only
+    if views.trailing_studio.results.severity_flagged_only
         && !matches!(banner.severity, curvebook_doc::ChecklistStatus::Warn | curvebook_doc::ChecklistStatus::Violated)
     {
         return false;
@@ -196,14 +196,15 @@ struct BannerBtnSpec<'a> {
 
 fn render_banner_action_btn(btns: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: BannerBtnSpec<'_>, enabled: bool) -> bool {
     let m = tokens.metrics;
-    let stroke_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.button_border } else { tokens.divider };
     let resp = btns.add_enabled(
         enabled,
-        egui::Button::new(RichText::new(spec.label).size(m.font_ui_small_pt).color(if enabled { tokens.text_primary } else { tokens.text_disabled }))
-            .fill(if enabled { tokens.surface_card } else { tokens.panel_bg })
-            .stroke(Stroke::new(m.stroke_thin_pt, stroke_col))
-            .corner_radius(CornerRadius::same(m.radius_md))
-            .min_size(vec2(spec.min_w, 22.0)),
+        crate::egui_shell::ui_kit::egui_button(
+            btns,
+            RichText::new(spec.label).size(m.font_ui_small_pt),
+            crate::egui_shell::ui_kit::ButtonRole::Secondary,
+            false,
+        )
+        .min_size(vec2(spec.min_w, 22.0)),
     );
     let entry = inspect_input(spec.widget_id, "button", spec.label, spec.command_id, None, enabled, ZLayer::FloatingOverlay);
     if let Some(rank) = spec.rank {
@@ -432,7 +433,7 @@ pub(super) fn render_bottom_banner(
                         if has_interpret_entry {
                             views.trailing_studio.results_tab = crate::egui_shell::trailing_studio::ResultsStudioTab::Assumptions;
                             if !matches!(banner.severity, curvebook_doc::ChecklistStatus::Warn | curvebook_doc::ChecklistStatus::Violated) {
-                                views.trailing_studio.results_severity_flagged_only = false;
+                                views.trailing_studio.results.severity_flagged_only = false;
                             }
                             if app.split.effective_inspector_target(app.document()) != Some(sheet_id) {
                                 intents.push(UiIntent::SwitchInspectorTarget { sheet_id: sheet_id.clone() });
@@ -545,6 +546,6 @@ pub(super) fn render_bottom_banner(
         }
     }
     if is_nl_result {
-        render_horizontal_line_comparison_popup(ui, tokens, rect, true, sheet_id, &mut views.results_view, enabled, meta);
+        render_horizontal_line_comparison_popup(ui, tokens, rect, (true, enabled), sheet_id, &mut views.results_view, meta);
     }
 }

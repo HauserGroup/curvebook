@@ -351,8 +351,8 @@ fn collect_cld_means_override(res: &ResultSheet, slot_metas: &[CldSlotMeta<'_>])
                 col_label: m.col_label,
             })
         };
-        if let Some(pos) = pos_opt
-            && let Some(mean) = slot_metas[pos].summary_value
+        if let Some(meta) = pos_opt.and_then(|pos| slot_metas.get(pos))
+            && let Some(mean) = meta.summary_value
             && mean.is_finite()
         {
             out.push((idx, mean));
@@ -387,7 +387,10 @@ fn match_cld_assignments_to_slots(
         let Some(pos) = pos_opt else {
             continue;
         };
-        let x_pos = slot_metas[pos].x_pos;
+        let Some(meta) = slot_metas.get(pos) else {
+            continue;
+        };
+        let x_pos = meta.x_pos;
         if let Some(&(_, prev_x)) = matched_slots.iter().find(|&&(prev_pos, prev_x)| prev_pos == pos || (prev_x - x_pos).abs() < 1e-6) {
             let reason = if matches!(grouped_arrangement, GroupedArrangement::Stacked | GroupedArrangement::Superimposed) {
                 "stacked_cld_guarded"
@@ -398,7 +401,7 @@ fn match_cld_assignments_to_slots(
             return None;
         }
         matched_slots.push((pos, x_pos));
-        labels.push(ResolvedCldSlot { group_key: slot_metas[pos].group_key, label: assign.label.clone(), letters: assign.letters.clone() });
+        labels.push(ResolvedCldSlot { group_key: meta.group_key, label: assign.label.clone(), letters: assign.letters.clone() });
     }
 
     (!labels.is_empty()).then_some(labels)
@@ -762,7 +765,7 @@ fn compute_modern_vertical_layout_pass(
 ) -> Vec<FinalizedVerticalBracket> {
     let mut out: Vec<FinalizedVerticalBracket> = Vec::with_capacity(planned.len());
     for item in planned {
-        let font_size_pt = (item.br.font_size_pt * cfg.font_scale).max(cfg.min_font_pt);
+        let font_size_pt = (item.br.font_size_pt * cfg.font_scale).max(item.br.font_size_pt.min(cfg.min_font_pt));
         let metrics = measure_text_pt_with_typography(&item.br.label, font_size_pt, typography, None);
         let label_w = metrics.width_pt.max(font_size_pt * 0.8);
         let label_ascent = metrics.ascent_pt.max(font_size_pt * 0.80);
@@ -821,31 +824,35 @@ fn compute_modern_vertical_layout_pass(
 
 fn clamp_modern_bracket_legs_to_clear_labels(planned: &[PlannedVerticalBracket], finalized: &mut [FinalizedVerticalBracket]) {
     for i in 0..finalized.len() {
-        let mut safe_leg = finalized[i].leg_len;
+        let (Some(cur_fin), Some(cur_plan)) = (finalized.get(i), planned.get(i)) else {
+            continue;
+        };
+        let mut safe_leg = cur_fin.leg_len;
         if safe_leg <= 0.0 {
             continue;
         }
-        let bar_y = finalized[i].bar_y;
-        let x_lo = planned[i].br.x_lo;
-        let x_hi = planned[i].br.x_hi;
-        for j in 0..finalized.len() {
+        let bar_y = cur_fin.bar_y;
+        let x_lo = cur_plan.br.x_lo;
+        let x_hi = cur_plan.br.x_hi;
+        for (j, (other, other_plan)) in finalized.iter().zip(planned.iter()).enumerate() {
             if i == j {
                 continue;
             }
-            let other = &finalized[j];
             let leg_hits_label_x = (x_lo >= other.label_x_lo - 1.5 && x_lo <= other.label_x_hi + 1.5)
                 || (x_hi >= other.label_x_lo - 1.5 && x_hi <= other.label_x_hi + 1.5);
             if leg_hits_label_x && other.bar_y > bar_y {
                 safe_leg = safe_leg.min((other.label_top_y - bar_y - 1.2).max(0.0));
             }
-            let other_br = &planned[j].br;
+            let other_br = &other_plan.br;
             let leg_hits_bar_x =
                 (x_lo >= other_br.x_lo - 1.0 && x_lo <= other_br.x_hi + 1.0) || (x_hi >= other_br.x_lo - 1.0 && x_hi <= other_br.x_hi + 1.0);
             if leg_hits_bar_x && other.bar_y > bar_y {
                 safe_leg = safe_leg.min((other.bar_y - bar_y - 1.2).max(0.0));
             }
         }
-        finalized[i].leg_len = safe_leg;
+        if let Some(slot) = finalized.get_mut(i) {
+            slot.leg_len = safe_leg;
+        }
     }
 }
 
@@ -996,8 +1003,9 @@ pub(super) fn resolve_brackets(
                 continue;
             }
         };
-        let slot_a = &bounds[idx_a];
-        let slot_b = &bounds[idx_b];
+        let (Some(slot_a), Some(slot_b)) = (bounds.get(idx_a), bounds.get(idx_b)) else {
+            continue;
+        };
         if (slot_a.x_pt - slot_b.x_pt).abs() < 1e-6 {
             if matches!(graph.spec.grouped_arrangement, GroupedArrangement::Stacked) {
                 warnings.push(ChartWarning::new(

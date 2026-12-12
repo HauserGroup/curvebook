@@ -1,7 +1,6 @@
 //! State types and enums for transform and exclusion-with-reason modals.
 
 use curvebook_doc::{ErrorPropagationMode, ExtractRoleBindings, MathTransformPreset, PharmacologyTransformPreset, SheetId, TableKind};
-use egui::Rect;
 use serde_json::Value;
 
 /// Specific data-reshaping / transformation dialog open natively in `egui`.
@@ -73,139 +72,153 @@ pub enum GroupedSubcolRoleMode {
     Subject,
 }
 
-/// Persistent transient UI state for `render_transform_modal` and `render_exclude_with_reason_modal`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TransformModalsEguiState {
-    pub open_kind: Option<TransformModalKind>,
-    pub target_sheet_id: Option<SheetId>,
-    pub active_tab: usize,
-    pub formula_draft: String,
-    pub filter_formula_draft: String,
+/// Transient UI state for `TransformValues` (X/Y presets, constant-K, pharmacology, hook picker).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TransformValuesDraft {
     pub constant_k_draft: String,
-    pub create_new_graph: bool,
     pub selected_k_op: Option<ConstantKOp>,
-    pub synced_edit_sheet_id: Option<String>,
-    pub synced_standalone_key: Option<(TransformModalKind, Option<SheetId>)>,
-    pub filter_rows: Vec<MvFilterPredicateRow>,
-    pub exclude_reason_draft: String,
-    pub validation_error: Option<String>,
     pub standalone_x_preset: Option<String>,
     pub standalone_y_preset: Option<String>,
     pub standalone_error_propagation: ErrorPropagationMode,
     pub pharmacology_mode: bool,
     pub standalone_pharmacology_preset: Option<PharmacologyTransformPreset>,
-    pub baseline_cols: Vec<usize>,
-    pub baseline_op: usize,
+    pub hook_picker_open: bool,
+}
+
+/// Transient UI state for `RemoveBaseline`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RemoveBaselineDraft {
+    pub cols: Vec<usize>,
+    pub op: usize,
+}
+
+/// Transient UI state for `Normalize`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NormalizeDraft {
+    pub zero_idx: usize,
+    pub hundred_idx: usize,
+    pub percent: bool,
+    pub per_dataset: bool,
+}
+
+impl Default for NormalizeDraft {
+    fn default() -> Self {
+        Self { zero_idx: 0, hundred_idx: 0, percent: true, per_dataset: true }
+    }
+}
+
+/// Transient UI state for `ExtractAndRearrange`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExtractRearrangeDraft {
+    pub target_kind: Option<TableKind>,
+    pub roles: ExtractRoleBindings,
+    pub fallback_axis: Option<curvebook_doc::ExtractColumnRef>,
+    pub complete_rows_only: bool,
+    pub row_title_column: Option<usize>,
+    pub include_prefixes: bool,
+    pub grouped_subcol_mode: GroupedSubcolRoleMode,
+    pub(super) edit_sticky: bool,
+    pub(super) preview_cache: Option<(u64, Result<Option<curvebook_transform::MvPivotShapePreview>, String>)>,
+}
+
+/// Transient UI state for `MvFilterAndTransform`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MvFilterDraft {
+    pub formula_draft: String,
+    pub filter_formula_draft: String,
+    pub filter_rows: Vec<MvFilterPredicateRow>,
     pub derived_title_draft: String,
     pub derived_cols: Vec<(String, String)>,
-    pub extract_target_kind: Option<TableKind>,
-    pub extract_roles: ExtractRoleBindings,
-    pub extract_fallback_axis: Option<curvebook_doc::ExtractColumnRef>,
-    pub extract_complete_rows_only: bool,
-    pub extract_row_title_column: Option<usize>,
-    pub extract_include_prefixes: bool,
-    pub extract_grouped_subcol_mode: GroupedSubcolRoleMode,
-    pub(super) edit_extract_sticky: bool,
-    pub norm_zero_idx: usize,
-    pub norm_hundred_idx: usize,
-    pub norm_percent: bool,
-    pub norm_per_dataset: bool,
-    pub hook_picker_open: bool,
-    pub exclude_note_draft: String,
-    pub synced_exclude_tag: String,
+}
+
+/// Transient UI state for `Transpose` and `PruneRows`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransposePruneDraft {
     pub transpose_swap_titles: bool,
     pub prune_every_k_rows: usize,
     pub prune_every_k_draft: String,
     pub prune_average_window: bool,
-    pub standalone_selected_cols: Vec<usize>,
-    pub sim_seed_draft: String,
-    pub sim_row_count_draft: String,
-    pub sim_replicates_draft: String,
-    pub sim_x_min_draft: String,
-    pub sim_x_max_draft: String,
-    pub sim_equation_id_draft: String,
-    pub sim_params_draft: String,
-    pub sim_noise_kind: usize,
-    pub sim_noise_param_draft: String,
-    pub rand_sample_size_draft: String,
-    pub rand_seed_draft: String,
-    pub rand_stratify_col: Option<usize>,
-    pub rand_proportional_allocation: bool,
-    pub exclude_session_synced: bool,
-    pub pending_standalone_transform_params: Option<Value>,
-    pub(super) extract_preview_cache: Option<(u64, Result<Option<curvebook_transform::MvPivotShapePreview>, String>)>,
 }
 
-impl Default for TransformModalsEguiState {
+impl Default for TransposePruneDraft {
+    fn default() -> Self {
+        Self { transpose_swap_titles: true, prune_every_k_rows: 2, prune_every_k_draft: String::from("2"), prune_average_window: false }
+    }
+}
+
+/// Transient UI state for `Simulate`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimulateDraft {
+    pub seed_draft: String,
+    pub row_count_draft: String,
+    pub replicates_draft: String,
+    pub x_min_draft: String,
+    pub x_max_draft: String,
+    pub equation_id_draft: String,
+    pub params_draft: String,
+    pub noise_kind: usize,
+    pub noise_param_draft: String,
+}
+
+impl Default for SimulateDraft {
     fn default() -> Self {
         Self {
-            open_kind: None,
-            target_sheet_id: None,
-            active_tab: 0,
-            formula_draft: String::new(),
-            filter_formula_draft: String::new(),
-            constant_k_draft: String::new(),
-            create_new_graph: false,
-            selected_k_op: None,
-            synced_edit_sheet_id: None,
-            synced_standalone_key: None,
-            filter_rows: Vec::new(),
-            exclude_reason_draft: String::new(),
-            validation_error: None,
-            standalone_x_preset: None,
-            standalone_y_preset: None,
-            standalone_error_propagation: ErrorPropagationMode::default(),
-            pharmacology_mode: false,
-            standalone_pharmacology_preset: None,
-            baseline_cols: Vec::new(),
-            baseline_op: 0,
-            derived_title_draft: String::new(),
-            derived_cols: Vec::new(),
-            extract_target_kind: None,
-            extract_roles: ExtractRoleBindings::default(),
-            extract_fallback_axis: None,
-            extract_complete_rows_only: false,
-            extract_row_title_column: None,
-            extract_include_prefixes: false,
-            extract_grouped_subcol_mode: GroupedSubcolRoleMode::None,
-            edit_extract_sticky: false,
-            norm_zero_idx: 0,
-            norm_hundred_idx: 0,
-            norm_percent: true,
-            norm_per_dataset: true,
-            hook_picker_open: false,
-            exclude_note_draft: String::new(),
-            synced_exclude_tag: String::new(),
-            transpose_swap_titles: true,
-            prune_every_k_rows: 2,
-            prune_every_k_draft: String::from("2"),
-            prune_average_window: false,
-            standalone_selected_cols: Vec::new(),
-            sim_seed_draft: String::from("42"),
-            sim_row_count_draft: String::from("13"),
-            sim_replicates_draft: String::from("3"),
-            sim_x_min_draft: String::from("-9"),
-            sim_x_max_draft: String::from("-3"),
-            sim_equation_id_draft: String::from("hill_4pl"),
-            sim_params_draft: String::new(),
-            sim_noise_kind: 0,
-            sim_noise_param_draft: String::from("5"),
-            rand_sample_size_draft: String::from("5"),
-            rand_seed_draft: String::from("42"),
-            rand_stratify_col: None,
-            rand_proportional_allocation: true,
-            exclude_session_synced: false,
-            pending_standalone_transform_params: None,
-            extract_preview_cache: None,
+            seed_draft: String::from("42"),
+            row_count_draft: String::from("13"),
+            replicates_draft: String::from("3"),
+            x_min_draft: String::from("-9"),
+            x_max_draft: String::from("-3"),
+            equation_id_draft: String::from("hill_4pl"),
+            params_draft: String::new(),
+            noise_kind: 0,
+            noise_param_draft: String::from("5"),
         }
     }
 }
 
-/// Frame geometry and modal capture report emitted by transform modals.
+/// Transient UI state for `RandomSample`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RandomSampleDraft {
+    pub sample_size_draft: String,
+    pub seed_draft: String,
+    pub stratify_col: Option<usize>,
+    pub proportional_allocation: bool,
+}
+
+impl Default for RandomSampleDraft {
+    fn default() -> Self {
+        Self { sample_size_draft: String::from("5"), seed_draft: String::from("42"), stratify_col: None, proportional_allocation: true }
+    }
+}
+
+/// Transient UI state for `ExcludeWithReason`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ExcludeReasonDraft {
+    pub reason_draft: String,
+    pub note_draft: String,
+    pub synced_tag: String,
+    pub session_synced: bool,
+}
+
+/// Persistent transient UI state for `render_transform_modal` and `render_exclude_with_reason_modal`.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct TransformModalFrameReport {
-    pub modal_open: bool,
-    pub dialog_rect_pt: Option<Rect>,
-    pub outside_click_captured: bool,
-    pub outside_wheel_captured: bool,
+pub struct TransformModalsEguiState {
+    pub open_kind: Option<TransformModalKind>,
+    pub target_sheet_id: Option<SheetId>,
+    pub validation_error: Option<String>,
+    pub create_new_graph: bool,
+    pub active_tab: usize,
+    pub standalone_selected_cols: Vec<usize>,
+    pub synced_edit_sheet_id: Option<String>,
+    pub synced_standalone_key: Option<(TransformModalKind, Option<SheetId>)>,
+    pub pending_standalone_transform_params: Option<Value>,
+    pub values: TransformValuesDraft,
+    pub baseline: RemoveBaselineDraft,
+    pub normalize: NormalizeDraft,
+    pub extract: ExtractRearrangeDraft,
+    pub mv_filter: MvFilterDraft,
+    pub transpose_prune: TransposePruneDraft,
+    pub simulate: SimulateDraft,
+    pub random_sample: RandomSampleDraft,
+    pub exclude: ExcludeReasonDraft,
 }

@@ -4,11 +4,11 @@ use std::collections::HashSet;
 
 use curvebook_doc::{
     ALL_ANALYSIS_DESCRIPTORS, AnalysisKind, AnalysisSpec, AreaUnderCurveSpec, AsymmetricCiTransformPolicy, AucBaseline, BaselineOperation,
-    ChecklistStatus, CurveCalculusOp, CurveCalculusSpec, DataSheet, DerivedColumnFormula, ErrorCode, ErrorPropagationMode, ExtractColumnRef,
-    ExtractRoleBindings, FitMethod, FractionOfTotalSpec, HookSource, LinearRegressionSpec, MathTransformPreset, ModelComparisonSpec,
-    MultipleVariablesTable, NonlinearFitSpec, NormalizeAnchor, ParameterRule, ParameterScope, ProjectDocument, ResultSheet, ResultStatus,
-    RowStatisticsSpec, SheetId, SimulationNoise, SplineLowessMethod, SplineLowessSpec, TableArchetype, TableKind, TransformAnalysisSpec,
-    VariableColumn, VariableRole,
+    ChecklistStatus, CurveCalculusOp, CurveCalculusSpec, CurveParameterContrastSpec, DataSheet, DerivedColumnFormula, ErrorCode,
+    ErrorPropagationMode, ExtractColumnRef, ExtractRoleBindings, FitMethod, FractionOfTotalSpec, HookSource, LinearRegressionSpec,
+    MathTransformPreset, ModelComparisonSpec, MultipleVariablesTable, NonlinearFitSpec, NormalizeAnchor, ParameterRule, ParameterScope,
+    ProjectDocument, ResultSheet, ResultStatus, RowStatisticsSpec, SheetId, SimulationNoise, SplineLowessMethod, SplineLowessSpec, TableArchetype,
+    TableKind, TransformAnalysisSpec, VariableColumn, VariableRole,
 };
 use curvebook_fit::{get_builtin_model, list_builtin_equations, resolve_model_from_spec, suggested_default_dose_response_equation};
 use schemars::JsonSchema;
@@ -92,6 +92,8 @@ pub(crate) struct AnalysisFitExtrasSchema {
     plot_distribution: Option<Value>,
     /// Emit extended goodness-of-fit metrics (Adjusted R^2, Weighted R^2, RMSE, Poisson GOF).
     emit_extra_gof: Option<bool>,
+    /// Direct parameter contrasts and pairwise comparisons across jointly fitted curves (`family`, `adjustment`, `prefer_profile_ci`).
+    parameter_contrasts: Option<Value>,
 }
 
 #[allow(dead_code)]
@@ -1288,6 +1290,15 @@ fn apply_nonlinear_custom_overrides(spec: &mut NonlinearFitSpec, norm: &Value) -
     }
     if let Some(f_val) = norm.get("fit_flag_rules") {
         spec.fit_flag_rules = if f_val.is_null() { None } else { Some(deserialize_strict(f_val, "/fit_flag_rules")?) };
+    }
+    if let Some(pc_val) = norm.get("parameter_contrasts") {
+        spec.parameter_contrasts = if pc_val.is_null() {
+            None
+        } else if let Some(b) = pc_val.as_bool() {
+            b.then(CurveParameterContrastSpec::default)
+        } else {
+            Some(deserialize_strict(pc_val, "/parameter_contrasts")?)
+        };
     }
     Ok(())
 }

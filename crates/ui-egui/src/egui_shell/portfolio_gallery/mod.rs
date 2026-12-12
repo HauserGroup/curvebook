@@ -152,18 +152,8 @@ fn open_gallery_sheet(sheet_id: &SheetId, views: &mut EguiShellViewState, intent
 
 fn gallery_action_button(ui: &mut egui::Ui, tokens: &Tokens, spec: GalleryBtnSpec<'_>, meta: &mut FrameInspectMeta) -> egui::Response {
     let min_h = tokens.metrics.min_hit_target_pt;
-    let fill = if spec.selected { tokens.accent_strong } else { tokens.panel_bg };
-    let fg = if !spec.enabled {
-        tokens.text_disabled
-    } else if spec.selected {
-        tokens.on_accent
-    } else {
-        tokens.text_primary
-    };
-    let btn = egui::Button::new(RichText::new(spec.label).small().color(fg))
-        .min_size(Vec2::new(min_h, min_h))
-        .fill(fill)
-        .stroke(super::ui_kit::control_stroke(tokens, spec.enabled, spec.selected, false));
+    let role = if spec.selected { super::ui_kit::ButtonRole::Primary } else { super::ui_kit::ButtonRole::Secondary };
+    let btn = super::ui_kit::egui_button(ui, RichText::new(spec.label).small(), role, spec.selected).min_size(Vec2::new(min_h, min_h));
     let mut resp = ui.add_enabled(spec.enabled, btn);
     let tip = if !spec.enabled { spec.disabled_reason.unwrap_or(spec.tooltip) } else { spec.tooltip };
     resp = show_tooltip(&resp, tokens, TooltipSpec::new(tip));

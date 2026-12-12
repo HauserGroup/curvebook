@@ -2,7 +2,7 @@
 
 use curvebook_doc::{NonlinearFitSpec, ProjectDocument, TableArchetype};
 use curvebook_fit::{CompiledDslModel, DslEquationKind, EquationCatalogEntry, EquationCategory, ParametricModel, format_model_equation_tex};
-use egui::{Context, Id, Stroke, TextEdit, Ui, Vec2};
+use egui::{Context, Id, Stroke, Ui, Vec2};
 
 use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
@@ -196,7 +196,7 @@ pub(super) fn render_fit_model_tab(
         let edit_resp = crate::egui_shell::ui_kit::input_border_scope(form.ui, form.tokens, |ui| {
             ui.add_sized(
                 Vec2::new(ui.available_width().max(180.0), 74.0),
-                TextEdit::multiline(&mut state.custom_equation_draft).id(Id::unique("fit.eq.custom_dsl")).code_editor(),
+                crate::egui_shell::ui_kit::multiline_text_edit(&mut state.custom_equation_draft).id(Id::unique("fit.eq.custom_dsl")).code_editor(),
             )
         });
         form.record_response(

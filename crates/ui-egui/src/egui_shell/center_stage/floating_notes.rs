@@ -95,21 +95,15 @@ fn attach_note_button_tooltip(resp: &egui::Response, tokens: &Tokens, title: &st
     let _ = crate::egui_shell::ui_kit::show_tooltip(resp, tokens, spec);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_floating_note_inline_editor(
     area_ui: &mut egui::Ui,
     views: &mut EguiShellViewState,
-    sheet_id: &SheetId,
-    note_id: &str,
+    cx: &FloatingNoteCardCtx<'_>,
     body_rect: Rect,
-    locale: &str,
-    tokens: &Tokens,
-    enabled: bool,
-    can_mutate: bool,
-    mutate_disabled_reason: Option<&str>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let FloatingNoteCardCtx { sheet_id, note_id, locale, tokens, enabled, can_mutate, mutate_disabled_reason, .. } = *cx;
     let edit_label = tr_or_fallback(locale, "floating_note.edit", "Edit Note");
     let save_label = tr_or_fallback(locale, "floating_note.save", "Save");
     let cancel_label = tr_or_fallback(locale, "floating_note.cancel", "Cancel");
@@ -148,7 +142,8 @@ fn render_floating_note_inline_editor(
         .show(&mut editor_ui, |scroll_ui| {
             let te_w = (editor_rect.width() - 12.0).max(40.0);
             let te_h = (editor_rect.height() - 4.0).max(28.0);
-            let mut te = egui::TextEdit::multiline(&mut draft_text).id(editor_id).desired_width(te_w).desired_rows(3).lock_focus(true);
+            let mut te =
+                crate::egui_shell::ui_kit::multiline_text_edit(&mut draft_text).id(editor_id).desired_width(te_w).desired_rows(3).lock_focus(true);
             if !can_mutate {
                 te = te.interactive(false);
             }
@@ -626,20 +621,7 @@ fn render_floating_note_body_and_resize(
         pos2(frame_rect.right() - cx.tokens.metrics.space_md, frame_rect.bottom() - 14.0),
     );
     if cx.is_editing {
-        render_floating_note_inline_editor(
-            area_ui,
-            views,
-            cx.sheet_id,
-            cx.note_id,
-            body_rect,
-            cx.locale,
-            cx.tokens,
-            cx.enabled,
-            cx.can_mutate,
-            cx.mutate_disabled_reason,
-            meta,
-            intents,
-        );
+        render_floating_note_inline_editor(area_ui, views, cx, body_rect, meta, intents);
     } else {
         let expanded = expand_template_hooks(&cx.note.body_markdown, |tok| resolve_stage_hook(cx.doc, tok));
         let mut body_job = egui::text::LayoutJob::single_section(

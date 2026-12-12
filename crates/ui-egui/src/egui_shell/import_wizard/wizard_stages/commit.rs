@@ -13,10 +13,10 @@ use super::preview::{prepare_wizard_import_data, serialize_grid_for_import};
 use super::steps::sync_wizard_filter_from_drafts;
 
 pub(in crate::egui_shell::import_wizard) fn commit_wizard_import(cx: &mut ImportModalCtx<'_>) {
-    sync_wizard_filter_from_drafts(cx.wiz.to_mut(), cx.state);
+    sync_wizard_filter_from_drafts(cx.wiz.to_mut(), &cx.state.wizard);
     if cx.wiz.origin_kind == ImportOriginKind::XlsxWorkbook {
         let commit_wiz = cx.wiz.as_ref().clone();
-        cx.state.pending_commit = None;
+        cx.state.wizard.pending_commit = None;
         cx.intents.push(UiIntent::UpdateImportWizard(Box::new(commit_wiz)));
         cx.intents.push(UiIntent::DialogButtonAction { action: String::from("__import_wizard_commit") });
         cx.wiz_dirty = false;
@@ -34,20 +34,20 @@ pub(in crate::egui_shell::import_wizard) fn commit_wizard_import(cx: &mut Import
         // all split groups intact so `table.importCsv` splits the transformed grid into sheets.
         let mut prep_wiz = cx.wiz.as_ref().clone();
         prep_wiz.split_by_column = None;
-        prepare_wizard_import_data(cx.app, &prep_wiz, cx.state, false)
+        prepare_wizard_import_data(cx.app, &prep_wiz, &cx.state.wizard, false)
     } else {
-        prepare_wizard_import_data(cx.app, &cx.wiz, cx.state, false)
+        prepare_wizard_import_data(cx.app, &cx.wiz, &cx.state.wizard, false)
     };
     if let Some(err) = prepared.parse_error {
-        cx.state.parse_error = Some(err);
+        cx.state.wizard.parse_error = Some(err);
         return;
     }
-    cx.state.parse_error = None;
+    cx.state.wizard.parse_error = None;
     if let Some(err) = prepared.unstack_error {
-        cx.state.unstack_error = Some(err);
+        cx.state.wizard.unstack_error = Some(err);
         return;
     }
-    cx.state.unstack_error = None;
+    cx.state.wizard.unstack_error = None;
     let row_count = prepared.grid.len();
     let col_count = prepared.grid.iter().map(Vec::len).max().unwrap_or(0);
 
@@ -95,12 +95,12 @@ pub(in crate::egui_shell::import_wizard) fn commit_wizard_import(cx: &mut Import
     if !is_live_link && cx.wiz.record_in_info_sheet && !cx.wiz.provenance_note.trim().is_empty() {
         note_parts.push(cx.wiz.provenance_note.trim().to_owned());
     }
-    if cx.state.add_floating_note {
+    if cx.state.wizard.add_floating_note {
         let mut summary = format!(
             "[Import Summary] {row_count} rows x {col_count} cols · Origin: {:?} · Encoding: {} · Reshape: {:?}",
             cx.wiz.origin_kind,
             encoding_display_label(&cx.wiz.encoding),
-            cx.state.block_reshape
+            cx.state.wizard.block_reshape
         );
         if !cx.wiz.provenance_note.trim().is_empty() && note_parts.is_empty() {
             summary.push_str(&format!(" · Note: {}", cx.wiz.provenance_note.trim()));
@@ -109,7 +109,7 @@ pub(in crate::egui_shell::import_wizard) fn commit_wizard_import(cx: &mut Import
     }
     let info_note_text = (!note_parts.is_empty()).then(|| note_parts.join("\n"));
 
-    cx.state.pending_commit = Some(PendingImportWizardCommit { extracted_kv_json, info_note_text });
+    cx.state.wizard.pending_commit = Some(PendingImportWizardCommit { extracted_kv_json, info_note_text });
     cx.intents.push(UiIntent::UpdateImportWizard(Box::new(commit_wiz)));
     cx.intents.push(UiIntent::DialogButtonAction { action: String::from("__import_wizard_commit") });
     cx.wiz_dirty = false;

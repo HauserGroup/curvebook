@@ -1,0 +1,38 @@
+name: Run release performance budget gates
+description: Run the release-mode performance budget suite defined by [profile.release-perf] in .config/nextest.toml and write a Markdown summary table.
+runs:
+  using: composite
+  steps:
+    - name: Enforce release performance budget gates
+      shell: bash
+      run: |
+        set -o pipefail
+        set +e
+        cargo nextest run --release --locked --profile release-perf \
+          -p curvebook-fit --test perf_96_and_fit_parity \
+          -p curvebook-tools --test spike_s1_grid_perf \
+          -p curvebook-cli --test pdf17_and_perf_gate \
+          -p curvebook-ui-egui --lib --test r10_perf_suite \
+          2>&1 | tee "$RUNNER_TEMP/release-perf.log"
+        status=$?
+        set -e
+        LOG_FILE="$RUNNER_TEMP/release-perf.log" python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+        import os, re
+        from pathlib import Path
+
+        ansi = re.compile(r"\x1b\[[0-9;]*m")
+        lines = [ansi.sub("", l) for l in Path(os.environ["LOG_FILE"]).read_text(encoding="utf-8", errors="replace").splitlines()]
+        rows = []
+        for l in lines:
+            m = re.search(r"\b(PASS|FAIL|TIMEOUT|SIGKILL|SIGTERM)\s+\[\s*([\d.]+s)\]\s+(?:\([^)]+\)\s+)?(.+)$", l)
+            if m:
+                rows.append(m.groups())
+        print("### Release performance budget gates\n")
+        print("| Result | Duration | Test |")
+        print("|---|---:|---|")
+        for res, dur, name in rows:
+            print(f"| {res} | {dur} | `{name.strip()}` |")
+        if not rows:
+            print("| (no test rows parsed) | - | see job log |")
+        PY
+        exit "$status"

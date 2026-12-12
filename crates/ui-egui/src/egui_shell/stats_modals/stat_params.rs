@@ -19,6 +19,7 @@ use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, St
 use crate::egui_shell::stat_anova_modal::column_titles_for_draft;
 use crate::egui_shell::{DiagToggleFlag, FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
 
+use super::StatsModalsEguiState;
 use super::contingency::{ContingencyDesignCtx, render_contingency_design};
 use super::factorial_mv::{MultivariateDesignCtx, render_factorial_anova_design, render_multivariate_design_controls};
 use super::helpers::{
@@ -28,7 +29,7 @@ use super::helpers::{
 use super::model_formula::{build_live_symbolic_formula, render_stat_mv_data_tab, render_survival_design};
 use super::nested_row_t::render_misc_stats_design;
 use super::two_group::render_two_group_design;
-use super::{StatsModalFrameReport, StatsModalsEguiState};
+use crate::egui_shell::inspect_bridge::ModalCaptureReport;
 
 // ============================================================================
 // 2. Generalized Statistical / GLM / Cox / PCA / PCR / Clustering / Survival Modals (§8.8)
@@ -263,13 +264,15 @@ fn resolve_two_group_banner(t: &curvebook_doc::TwoGroupSpec, alpha: f64, is_pre_
             curvebook_doc::analysis::AlternativeHypothesis::Greater => "one-sided Greater (median > hypothetical)",
             curvebook_doc::analysis::AlternativeHypothesis::Less => "one-sided Less (median < hypothetical)",
         },
-        TwoGroupMethod::KolmogorovSmirnov => "two-sided",
+        TwoGroupMethod::KolmogorovSmirnov | TwoGroupMethod::ShiftFunction => "two-sided",
         TwoGroupMethod::UnpairedT
         | TwoGroupMethod::WelchT
         | TwoGroupMethod::PairedT
         | TwoGroupMethod::RatioPairedT
         | TwoGroupMethod::LognormalUnpairedT
         | TwoGroupMethod::LognormalWelchT
+        | TwoGroupMethod::YuenT
+        | TwoGroupMethod::PairedYuenT
         | TwoGroupMethod::MannWhitneyU
         | TwoGroupMethod::WilcoxonSignedRank
         | TwoGroupMethod::PairedSignTest => match t.effective_alternative() {
@@ -299,6 +302,9 @@ fn resolve_two_group_banner(t: &curvebook_doc::TwoGroupSpec, alpha: f64, is_pre_
         TwoGroupMethod::PairedSignTest => "Paired binomial sign test",
         TwoGroupMethod::OneSampleRatioT { .. } => "One-sample ratio t-test",
         TwoGroupMethod::LognormalWelchT => "Lognormal Welch t-test",
+        TwoGroupMethod::ShiftFunction => "Doksum shift function (deciles)",
+        TwoGroupMethod::YuenT => "Yuen's trimmed-mean t-test",
+        TwoGroupMethod::PairedYuenT => "Paired Yuen trimmed-mean t-test",
     };
     let tost_suffix = if t.equivalence.is_some() && curvebook_stats::two_group::two_group_method_supports_tost(t.method) { " + TOST" } else { "" };
     let boot = match t.bootstrap_ci {
@@ -595,17 +601,17 @@ pub fn render_stat_params_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> StatsModalFrameReport {
+) -> ModalCaptureReport {
     let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog else {
         state.open_session_sheet_id = None;
         state.numeric_field_errors.clear();
-        return StatsModalFrameReport::default();
+        return ModalCaptureReport::default();
     };
     let doc = app.document();
     let Some(spec) = app.canvas_dialogs.edit_params.draft.as_ref().or_else(|| doc.result_sheet(result_sheet_id).map(|rs| &rs.analysis)) else {
         state.open_session_sheet_id = None;
         state.numeric_field_errors.clear();
-        return StatsModalFrameReport::default();
+        return ModalCaptureReport::default();
     };
 
     // Single source of truth (`AUD-10-55`): delegate One-Way ANOVA directly to `stat_anova_modal`
@@ -624,13 +630,7 @@ pub fn render_stat_params_modal(
         state.show_method_reference = anova_state.show_method_reference;
         state.custom_title_draft = anova_state.custom_title_draft;
         state.last_resolved_banner.clone_from(&rep.resolved_test_banner);
-        return StatsModalFrameReport {
-            modal_open: rep.modal_open,
-            dialog_rect_pt: rep.dialog_rect_pt,
-            outside_click_captured: rep.outside_click_captured,
-            outside_wheel_captured: rep.outside_wheel_captured,
-            resolved_test_banner: rep.resolved_test_banner,
-        };
+        return rep;
     }
 
     let locale = normalize_locale(&app.locale);
@@ -692,7 +692,7 @@ pub fn render_stat_params_modal(
 
     let compact_footer = (ctx.content_rect().width() - 48.0).min(756.0) < 640.0;
 
-    let mut report = StatsModalFrameReport::from(show_wave4_modal(
+    let mut report = show_wave4_modal(
         ctx,
         tokens,
         meta,
@@ -810,7 +810,7 @@ pub fn render_stat_params_modal(
                 }
             }
         },
-    ));
+    );
 
     // Keyboard navigation: Ctrl+Tab/Ctrl+PageDown/Up between enabled tabs, Escape/Enter
     let enter_ok_enabled = base_ok_en.enabled && state.numeric_field_errors.is_empty();
@@ -883,7 +883,10 @@ fn render_stat_params_tab_body(
         "multiple_comparisons" => render_stat_multiplicity_tab(ui, app, ep, spec, tokens, meta, intents),
         "options" => render_stat_options_tab(ui, spec, tokens, meta, intents),
         "diagnostics" => render_stat_diagnostics_tab(ui, app, spec, tokens, meta, intents),
-        _ => render_stat_design_tab(ui, app, state, ep, spec, tokens, meta, intents),
+        _ => {
+            let mut rcx = crate::egui_shell::ShellRenderCtx::new(app, tokens, meta, intents, crate::inspect::ZLayer::ModalDialog);
+            render_stat_design_tab(ui, &mut rcx, state, ep, spec);
+        }
     }
 }
 
@@ -908,30 +911,26 @@ fn render_linear_range_tab(
     form.modal_textbox_row(intents, "fit.lr.range.input.segments", "Curve segments (blank = auto)", "auto", &mut state.lin_segments_draft, 110.0);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_stat_design_tab(
     ui: &mut Ui,
-    app: &UiApp,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     state: &mut StatsModalsEguiState,
     ep: &EditAnalysisParametersState,
     spec: &curvebook_doc::AnalysisSpec,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
-    let doc = app.document();
+    let doc = rcx.app.document();
     match &spec.kind {
-        AnalysisKind::TwoGroupComparison(_) => render_two_group_design(ui, app, state, ep, spec, tokens, meta, intents),
-        AnalysisKind::FactorialAnova(_) => render_factorial_anova_design(ui, doc, ep, spec, tokens, meta, intents),
+        AnalysisKind::TwoGroupComparison(_) => render_two_group_design(ui, rcx, state, ep, spec),
+        AnalysisKind::FactorialAnova(_) => render_factorial_anova_design(ui, doc, ep, spec, rcx.tokens, rcx.meta, rcx.intents),
         AnalysisKind::GeneralizedLinearModel(glm) => {
-            let mut form = FormCtx::modal(ui, tokens, meta);
+            let (mut form, intents) = rcx.split_form(ui);
             form.section_title("Exponential Family & Link Function");
             if let Some(fam) = form.radio_grid(
                 [
                     RadioItem::new("edit.glm.linear", "Gaussian (Identity link: Y = Xβ)", GlmFamily::Linear),
                     RadioItem::new("edit.glm.logistic", "Binomial Logistic (Logit link: odds ratios)", GlmFamily::Logistic),
                     RadioItem::new("edit.glm.poisson", "Poisson Count (Log link: rate ratios)", GlmFamily::Poisson),
-                    RadioItem::new("edit.glm.negbin", tr(tokens.locale, "stat_params.glm.family.negbin"), GlmFamily::NegativeBinomial),
+                    RadioItem::new("edit.glm.negbin", tr(form.tokens.locale, "stat_params.glm.family.negbin"), GlmFamily::NegativeBinomial),
                 ],
                 |&f| glm.family == f,
             ) {
@@ -950,12 +949,12 @@ fn render_stat_design_tab(
                 });
             }
         }
-        AnalysisKind::Survival(surv) => render_survival_design(ui, app, state, spec, surv, tokens, meta, intents),
-        AnalysisKind::Contingency(c) => render_contingency_design(ui, ContingencyDesignCtx { doc, ep, spec, c }, tokens, meta, intents),
+        AnalysisKind::Survival(surv) => render_survival_design(ui, rcx, state, spec, surv),
+        AnalysisKind::Contingency(c) => render_contingency_design(ui, ContingencyDesignCtx { doc, ep, spec, c }, rcx.tokens, rcx.meta, rcx.intents),
         AnalysisKind::Multivariate(mv) => {
-            render_multivariate_design_controls(ui, MultivariateDesignCtx { doc, ep, spec, mv }, tokens, meta, intents);
+            render_multivariate_design_controls(ui, MultivariateDesignCtx { doc, ep, spec, mv }, rcx.tokens, rcx.meta, rcx.intents);
         }
-        _ => render_misc_stats_design(ui, app, state, spec, tokens, meta, intents),
+        _ => render_misc_stats_design(ui, rcx, state, spec),
     }
 }
 

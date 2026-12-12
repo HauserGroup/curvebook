@@ -1878,10 +1878,10 @@ const WIN1252_80_9F: [Option<char>; 32] = [
     Some('\u{0178}'),
 ];
 
-const fn win1252_byte_to_char(code: u8) -> Option<char> {
+fn win1252_byte_to_char(code: u8) -> Option<char> {
     match code {
         0x20..=0x7E | 0xA0..=0xFF => Some(code as char),
-        0x80..=0x9F => WIN1252_80_9F[(code - 0x80) as usize],
+        0x80..=0x9F => WIN1252_80_9F.get(usize::from(code - 0x80)).copied().flatten(),
         _ => None,
     }
 }
@@ -2101,75 +2101,75 @@ fn build_hmtx_table(glyphs: &[MinimalGlyphSpec]) -> Vec<u8> {
 
 fn build_head_table(bbox: [i16; 4]) -> Vec<u8> {
     let mut head = vec![0u8; 54];
-    head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes()); // major=1, minor=0
-    head[4..8].copy_from_slice(&0x0001_0000u32.to_be_bytes()); // fontRevision 1.0
-    head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes()); // magicNumber
-    head[16..18].copy_from_slice(&0x000Bu16.to_be_bytes()); // flags
-    head[18..20].copy_from_slice(&1000u16.to_be_bytes()); // unitsPerEm
-    head[36..38].copy_from_slice(&bbox[0].to_be_bytes());
-    head[38..40].copy_from_slice(&bbox[1].to_be_bytes());
-    head[40..42].copy_from_slice(&bbox[2].to_be_bytes());
-    head[42..44].copy_from_slice(&bbox[3].to_be_bytes());
-    head[46..48].copy_from_slice(&8u16.to_be_bytes()); // lowestRecPPEM
-    head[48..50].copy_from_slice(&2i16.to_be_bytes()); // fontDirectionHint
+    write_u32_be_at(&mut head, 0, 0x0001_0000); // major=1, minor=0
+    write_u32_be_at(&mut head, 4, 0x0001_0000); // fontRevision 1.0
+    write_u32_be_at(&mut head, 12, 0x5F0F_3CF5); // magicNumber
+    write_u16_be_at(&mut head, 16, 0x000B); // flags
+    write_u16_be_at(&mut head, 18, 1000); // unitsPerEm
+    write_i16_be_at(&mut head, 36, bbox[0]);
+    write_i16_be_at(&mut head, 38, bbox[1]);
+    write_i16_be_at(&mut head, 40, bbox[2]);
+    write_i16_be_at(&mut head, 42, bbox[3]);
+    write_u16_be_at(&mut head, 46, 8); // lowestRecPPEM
+    write_i16_be_at(&mut head, 48, 2); // fontDirectionHint
     head
 }
 
 fn build_hhea_table(num_glyphs: u16, ext: HheaExtents) -> Vec<u8> {
     let mut hhea = vec![0u8; 36];
-    hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
-    hhea[4..6].copy_from_slice(&800i16.to_be_bytes());
-    hhea[6..8].copy_from_slice(&(-200i16).to_be_bytes());
-    hhea[8..10].copy_from_slice(&100i16.to_be_bytes());
-    hhea[10..12].copy_from_slice(&ext.advance_max.to_be_bytes());
-    hhea[12..14].copy_from_slice(&ext.min_lsb.to_be_bytes());
-    hhea[14..16].copy_from_slice(&ext.min_rsb.to_be_bytes());
-    hhea[16..18].copy_from_slice(&ext.x_max_extent.to_be_bytes());
-    hhea[18..20].copy_from_slice(&1i16.to_be_bytes()); // caretSlopeRise
-    hhea[34..36].copy_from_slice(&num_glyphs.to_be_bytes());
+    write_u32_be_at(&mut hhea, 0, 0x0001_0000);
+    write_i16_be_at(&mut hhea, 4, 800);
+    write_i16_be_at(&mut hhea, 6, -200);
+    write_i16_be_at(&mut hhea, 8, 100);
+    write_u16_be_at(&mut hhea, 10, ext.advance_max);
+    write_i16_be_at(&mut hhea, 12, ext.min_lsb);
+    write_i16_be_at(&mut hhea, 14, ext.min_rsb);
+    write_i16_be_at(&mut hhea, 16, ext.x_max_extent);
+    write_i16_be_at(&mut hhea, 18, 1); // caretSlopeRise
+    write_u16_be_at(&mut hhea, 34, num_glyphs);
     hhea
 }
 
 fn build_maxp_table(num_glyphs: u16) -> Vec<u8> {
     let mut maxp = vec![0u8; 32];
-    maxp[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes()); // v1.0
-    maxp[4..6].copy_from_slice(&num_glyphs.to_be_bytes());
-    maxp[6..8].copy_from_slice(&4u16.to_be_bytes()); // maxPoints
-    maxp[8..10].copy_from_slice(&1u16.to_be_bytes()); // maxContours
-    maxp[28..30].copy_from_slice(&2u16.to_be_bytes()); // maxSizeOfInstructions
+    write_u32_be_at(&mut maxp, 0, 0x0001_0000); // v1.0
+    write_u16_be_at(&mut maxp, 4, num_glyphs);
+    write_u16_be_at(&mut maxp, 6, 4); // maxPoints
+    write_u16_be_at(&mut maxp, 8, 1); // maxContours
+    write_u16_be_at(&mut maxp, 28, 2); // maxSizeOfInstructions
     maxp
 }
 
 fn build_os2_table(unicode_range_1: u32, first_char: u16, last_char: u16) -> Vec<u8> {
     let mut os2 = vec![0u8; 96];
-    os2[0..2].copy_from_slice(&4u16.to_be_bytes()); // version 4
-    os2[2..4].copy_from_slice(&556i16.to_be_bytes()); // xAvgCharWidth
-    os2[4..6].copy_from_slice(&400u16.to_be_bytes()); // usWeightClass
-    os2[6..8].copy_from_slice(&5u16.to_be_bytes()); // usWidthClass
-    os2[10..12].copy_from_slice(&650i16.to_be_bytes());
-    os2[12..14].copy_from_slice(&600i16.to_be_bytes());
-    os2[16..18].copy_from_slice(&140i16.to_be_bytes());
-    os2[18..20].copy_from_slice(&650i16.to_be_bytes());
-    os2[20..22].copy_from_slice(&600i16.to_be_bytes());
-    os2[24..26].copy_from_slice(&480i16.to_be_bytes());
-    os2[26..28].copy_from_slice(&50i16.to_be_bytes());
-    os2[28..30].copy_from_slice(&260i16.to_be_bytes());
-    os2[30..32].copy_from_slice(&0x0800i16.to_be_bytes()); // Sans-serif
-    os2[32..42].copy_from_slice(&[2, 11, 5, 2, 2, 2, 2, 2, 2, 4]); // PANOSE
-    os2[42..46].copy_from_slice(&unicode_range_1.to_be_bytes());
-    os2[58..62].copy_from_slice(b"LCFT");
-    os2[62..64].copy_from_slice(&0x0040u16.to_be_bytes()); // REGULAR
-    os2[64..66].copy_from_slice(&first_char.to_be_bytes()); // usFirstCharIndex
-    os2[66..68].copy_from_slice(&last_char.to_be_bytes()); // usLastCharIndex
-    os2[68..70].copy_from_slice(&800i16.to_be_bytes());
-    os2[70..72].copy_from_slice(&(-200i16).to_be_bytes());
-    os2[72..74].copy_from_slice(&100i16.to_be_bytes());
-    os2[74..76].copy_from_slice(&850u16.to_be_bytes());
-    os2[76..78].copy_from_slice(&220u16.to_be_bytes());
-    os2[78..82].copy_from_slice(&1u32.to_be_bytes()); // Latin-1 codepage
-    os2[86..88].copy_from_slice(&520i16.to_be_bytes()); // sxHeight
-    os2[88..90].copy_from_slice(&720i16.to_be_bytes()); // sCapHeight
-    os2[92..94].copy_from_slice(&32u16.to_be_bytes()); // usBreakChar
+    write_u16_be_at(&mut os2, 0, 4); // version 4
+    write_i16_be_at(&mut os2, 2, 556); // xAvgCharWidth
+    write_u16_be_at(&mut os2, 4, 400); // usWeightClass
+    write_u16_be_at(&mut os2, 6, 5); // usWidthClass
+    write_i16_be_at(&mut os2, 10, 650);
+    write_i16_be_at(&mut os2, 12, 600);
+    write_i16_be_at(&mut os2, 16, 140);
+    write_i16_be_at(&mut os2, 18, 650);
+    write_i16_be_at(&mut os2, 20, 600);
+    write_i16_be_at(&mut os2, 24, 480);
+    write_i16_be_at(&mut os2, 26, 50);
+    write_i16_be_at(&mut os2, 28, 260);
+    write_i16_be_at(&mut os2, 30, 0x0800); // Sans-serif
+    write_bytes_at(&mut os2, 32, &[2, 11, 5, 2, 2, 2, 2, 2, 2, 4]); // PANOSE
+    write_u32_be_at(&mut os2, 42, unicode_range_1);
+    write_bytes_at(&mut os2, 58, b"LCFT");
+    write_u16_be_at(&mut os2, 62, 0x0040); // REGULAR
+    write_u16_be_at(&mut os2, 64, first_char); // usFirstCharIndex
+    write_u16_be_at(&mut os2, 66, last_char); // usLastCharIndex
+    write_i16_be_at(&mut os2, 68, 800);
+    write_i16_be_at(&mut os2, 70, -200);
+    write_i16_be_at(&mut os2, 72, 100);
+    write_u16_be_at(&mut os2, 74, 850);
+    write_u16_be_at(&mut os2, 76, 220);
+    write_u32_be_at(&mut os2, 78, 1); // Latin-1 codepage
+    write_i16_be_at(&mut os2, 86, 520); // sxHeight
+    write_i16_be_at(&mut os2, 88, 720); // sCapHeight
+    write_u16_be_at(&mut os2, 92, 32); // usBreakChar
     os2
 }
 
@@ -2264,9 +2264,9 @@ fn build_sfnt_name_table(family: &str, style: &str, unique_id: &str, full_name: 
 
 fn build_minimal_post_table() -> Vec<u8> {
     let mut post = vec![0u8; 32];
-    post[0..4].copy_from_slice(&0x0003_0000u32.to_be_bytes()); // format 3.0
-    post[8..10].copy_from_slice(&(-100i16).to_be_bytes()); // underlinePosition
-    post[10..12].copy_from_slice(&50i16.to_be_bytes()); // underlineThickness
+    write_u32_be_at(&mut post, 0, 0x0003_0000); // format 3.0
+    write_i16_be_at(&mut post, 8, -100); // underlinePosition
+    write_i16_be_at(&mut post, 10, 50); // underlineThickness
     post
 }
 
@@ -2340,6 +2340,24 @@ fn push_i16_be(buf: &mut Vec<u8>, v: i16) {
 
 fn push_u32_be(buf: &mut Vec<u8>, v: u32) {
     buf.extend_from_slice(&v.to_be_bytes());
+}
+
+fn write_bytes_at(buf: &mut [u8], offset: usize, src: &[u8]) {
+    if let Some(dst) = buf.get_mut(offset..offset.saturating_add(src.len())) {
+        dst.copy_from_slice(src);
+    }
+}
+
+fn write_u16_be_at(buf: &mut [u8], offset: usize, v: u16) {
+    write_bytes_at(buf, offset, &v.to_be_bytes());
+}
+
+fn write_i16_be_at(buf: &mut [u8], offset: usize, v: i16) {
+    write_bytes_at(buf, offset, &v.to_be_bytes());
+}
+
+fn write_u32_be_at(buf: &mut [u8], offset: usize, v: u32) {
+    write_bytes_at(buf, offset, &v.to_be_bytes());
 }
 
 #[cfg(test)]

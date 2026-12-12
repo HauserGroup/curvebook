@@ -19,10 +19,10 @@ use crate::grid_view::parse_localized_number_input;
 use crate::i18n::{LocalePreset, format_localized_draft_f64, tr};
 
 use super::super::helpers::{
-    StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioLengthSpinnerSpec, StudioRangeFieldSpec, StudioRangePairSpec, StudioSegmentedOption,
-    StudioSwitchPatchSpec, StudioTextInputSpec, handle_studio_spinner_outcome, record_studio_error_label, studio_chip, studio_chip_wrap_row,
-    studio_disclosure_button, studio_full_button, studio_length_spinner_pt, studio_range_pair_inputs, studio_segmented_patch_row,
-    studio_sized_button, studio_switch_patch_row, studio_text_input,
+    StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioRangeFieldSpec, StudioRangePairSpec, StudioSegmentedOption, StudioSpinnerKind,
+    StudioSpinnerRowSpec, StudioSwitchPatchSpec, StudioTextInputSpec, record_studio_error_label, studio_axis_spinner_row, studio_chip,
+    studio_chip_wrap_row, studio_disclosure_button, studio_full_button, studio_range_pair_inputs, studio_segmented_patch_row, studio_sized_button,
+    studio_switch_patch_row, studio_text_input,
 };
 use super::super::{PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState};
 use super::push_axis_update;
@@ -423,7 +423,8 @@ pub(super) fn render_axes_tab(
     // 3. Bounds / Range (`Min`, `Max`, `Auto`)
     let seg = axis_batch.axis.segments.get(seg_idx).cloned().unwrap_or_default();
     let auto_lbl = tr(locale, "axes.auto");
-    render_axes_bounds_controls(ui, app, gs, target, seg_idx, &seg, min_id, max_id, enter_pressed, &mut axis_batch, state, ctx_in, meta);
+    let axis_target = AxisTarget { gs, target, seg_idx };
+    render_axes_bounds_controls(ui, app, axis_target, &seg, (min_id, max_id), &mut axis_batch, (state, ctx_in, meta));
 
     // 4. Major Tick Interval
     ui.add_space(gap);
@@ -557,20 +558,12 @@ pub(super) fn render_axes_tab(
         ui.add_space(gap);
         render_axes_advanced_section(
             ui,
-            app,
-            gs,
-            target,
-            seg_idx,
+            &mut crate::egui_shell::ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, crate::inspect::ZLayer::Workspace),
+            axis_target,
             raw_target_axis,
             &mut axis_batch,
-            share_id,
-            minor_id,
-            enter_pressed,
-            state,
-            ctx_in,
-            meta,
-            intents,
-            &mut pending_seg_switch,
+            (share_id, minor_id, enter_pressed),
+            (state, ctx_in, &mut pending_seg_switch),
         );
     }
 
@@ -590,22 +583,26 @@ pub(super) fn render_axes_tab(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Selected axis target bundle shared by controls in the Axes tab.
+#[derive(Clone, Copy)]
+struct AxisTarget<'a> {
+    gs: &'a GraphSheet,
+    target: u8,
+    seg_idx: usize,
+}
+
 fn render_axes_bounds_controls(
     ui: &mut egui::Ui,
     app: &UiApp,
-    gs: &GraphSheet,
-    target: u8,
-    seg_idx: usize,
+    axis_target: AxisTarget<'_>,
     seg: &AxisSegment,
-    min_id: Id,
-    max_id: Id,
-    _enter_pressed: bool,
+    ids: (Id, Id),
     axis_batch: &mut AxisEditBatch,
-    state: &mut TrailingStudioEguiState,
-    ctx_in: TrailingStudioContext<'_>,
-    meta: &mut FrameInspectMeta,
+    ctx: (&mut TrailingStudioEguiState, TrailingStudioContext<'_>, &mut FrameInspectMeta),
 ) {
+    let AxisTarget { gs, target, seg_idx } = axis_target;
+    let (min_id, max_id) = ids;
+    let (state, ctx_in, meta) = ctx;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
@@ -701,7 +698,6 @@ fn render_axes_bounds_controls(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_categorical_guard_banner(
     ui: &mut egui::Ui,
     seg_idx: usize,
@@ -782,24 +778,21 @@ fn render_categorical_guard_banner(
         });
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_axes_advanced_section(
     ui: &mut egui::Ui,
-    app: &UiApp,
-    gs: &GraphSheet,
-    target: u8,
-    seg_idx: usize,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
+    axis_target: AxisTarget<'_>,
     raw_target_axis: &AxisSpec,
     axis_batch: &mut AxisEditBatch,
-    share_id: Id,
-    minor_id: Id,
-    enter_pressed: bool,
-    state: &mut TrailingStudioEguiState,
-    ctx_in: TrailingStudioContext<'_>,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-    pending_seg_switch: &mut Option<usize>,
+    ids: (Id, Id, bool),
+    ctx: (&mut TrailingStudioEguiState, TrailingStudioContext<'_>, &mut Option<usize>),
 ) {
+    let AxisTarget { gs, target, seg_idx } = axis_target;
+    let (share_id, minor_id, enter_pressed) = ids;
+    let (state, ctx_in, pending_seg_switch) = ctx;
+    let app = rcx.app;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
@@ -1043,43 +1036,34 @@ fn render_axes_advanced_section(
             |orn| axis_batch.update(|next_axis| next_axis.break_ornament = orn),
         );
         ui.add_space(gap);
-        let gap_outcome = studio_length_spinner_pt(
+        studio_axis_spinner_row(
             ui,
+            app,
             tokens,
             meta,
-            &StudioLengthSpinnerSpec {
+            state,
+            intents,
+            &gs.id,
+            target,
+            seg_idx,
+            &StudioSpinnerRowSpec {
                 widget_id: "inspector.graph.axes.gap_width_pt",
                 label: tr(locale, "axes.break_gap_width"),
                 command_id: Some("graph.setAxes"),
-                value_pt: raw_target_axis.gap_width_pt,
-                min_pt: 2.0,
-                max_pt: 48.0,
-                step_pt: 0.5,
-                enabled: ctx_in.enabled,
-                allow_unit_switch: true,
-            },
-            &mut state.graph_inspector.axis_gap_spinner,
-        );
-        handle_studio_spinner_outcome(
-            ui,
-            app,
-            state,
-            "inspector.graph.axes.gap_width_pt",
-            gap_outcome,
-            |gap_w| PendingStudioEditOp::GraphAxis {
-                sheet_id: gs.id.clone(),
-                axis_target: target,
-                segment_index: seg_idx,
                 field: "gap_width_pt",
-                value: gap_w,
-                anchor: raw_target_axis.gap_width_pt,
+                value: raw_target_axis.gap_width_pt,
+                min: 2.0,
+                max: 48.0,
+                step: 0.5,
+                enabled: ctx_in.enabled,
+                kind: StudioSpinnerKind::LengthPt { allow_unit_switch: true },
             },
+            |st| &mut st.graph_inspector.axis_gap_spinner,
             |st, gap_w, _| {
                 let mut next_axis = st.overlay_axis(&gs.id, target, &axis_batch.axis);
                 next_axis.gap_width_pt = gap_w;
                 axis_batch.stage(next_axis);
             },
-            intents,
         );
     }
 
@@ -1286,43 +1270,34 @@ fn render_axes_advanced_section(
 
     // Axis Spine Width & Tick Angle
     ui.add_space(gap);
-    let sw_outcome = studio_length_spinner_pt(
+    studio_axis_spinner_row(
         ui,
+        app,
         tokens,
         meta,
-        &StudioLengthSpinnerSpec {
+        state,
+        intents,
+        &gs.id,
+        target,
+        seg_idx,
+        &StudioSpinnerRowSpec {
             widget_id: "inspector.graph.axes.stroke_width_pt",
             label: tr(locale, "inspector.axes.spine_width"),
             command_id: Some("graph.setAxes"),
-            value_pt: raw_target_axis.stroke_width_pt,
-            min_pt: 0.25,
-            max_pt: 6.0,
-            step_pt: 0.25,
-            enabled: ctx_in.enabled,
-            allow_unit_switch: true,
-        },
-        &mut state.graph_inspector.axis_stroke_spinner,
-    );
-    handle_studio_spinner_outcome(
-        ui,
-        app,
-        state,
-        "inspector.graph.axes.stroke_width_pt",
-        sw_outcome,
-        |sw| PendingStudioEditOp::GraphAxis {
-            sheet_id: gs.id.clone(),
-            axis_target: target,
-            segment_index: seg_idx,
             field: "stroke_width_pt",
-            value: sw,
-            anchor: raw_target_axis.stroke_width_pt,
+            value: raw_target_axis.stroke_width_pt,
+            min: 0.25,
+            max: 6.0,
+            step: 0.25,
+            enabled: ctx_in.enabled,
+            kind: StudioSpinnerKind::LengthPt { allow_unit_switch: true },
         },
+        |st| &mut st.graph_inspector.axis_stroke_spinner,
         |st, sw, _| {
             let mut next_axis = st.overlay_axis(&gs.id, target, &axis_batch.axis);
             next_axis.stroke_width_pt = sw;
             axis_batch.stage(next_axis);
         },
-        intents,
     );
 
     ui.add_space(gap);
@@ -1347,20 +1322,19 @@ fn render_axes_advanced_section(
 
     // Additional Ticks, Gridlines & Reference Thresholds / Shaded Zones
     ui.add_space(tokens.metrics.space_sm);
-    render_additional_ticks_and_thresholds(ui, app, gs, target, axis_batch, state, ctx_in, meta);
+    render_additional_ticks_and_thresholds(ui, app, AxisTarget { gs, target, seg_idx }, axis_batch, state, ctx_in, meta);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_additional_ticks_and_thresholds(
     ui: &mut egui::Ui,
     app: &UiApp,
-    gs: &GraphSheet,
-    target: u8,
+    axis_target: AxisTarget<'_>,
     axis_batch: &mut AxisEditBatch,
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
 ) {
+    let AxisTarget { gs, target, .. } = axis_target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;

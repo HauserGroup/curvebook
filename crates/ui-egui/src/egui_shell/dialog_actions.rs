@@ -1363,7 +1363,7 @@ fn try_toggle_edit_params_click(app: &mut UiApp, wid: &str) -> Result<Option<Val
                     OneWayMethod::LognormalWelchBf => OneWayMethod::BrownForsytheAndWelch,
                     OneWayMethod::RepeatedMeasures { geisser_greenhouse } => OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse },
                     OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse } => OneWayMethod::RepeatedMeasures { geisser_greenhouse },
-                    OneWayMethod::KruskalWallis | OneWayMethod::Friedman => a.method,
+                    OneWayMethod::KruskalWallis | OneWayMethod::Friedman | OneWayMethod::TrimmedMeansAnova => a.method,
                 };
                 app.canvas_dialogs.edit_params.set_one_way_method(next_method);
             }

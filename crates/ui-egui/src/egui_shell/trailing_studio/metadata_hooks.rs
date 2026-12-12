@@ -27,11 +27,11 @@ fn ensure_cached_info_refs<'a>(
     mutation_seq: u64,
 ) -> &'a [InfoDownstreamRef] {
     let refs_key = (info.id.clone(), mutation_seq);
-    if state.info_refs_cache_key.as_ref() != Some(&refs_key) {
-        state.info_refs_cached = collect_info_downstream_references(doc, info);
-        state.info_refs_cache_key = Some(refs_key);
+    if state.info.refs_cache_key.as_ref() != Some(&refs_key) {
+        state.info.refs_cached = collect_info_downstream_references(doc, info);
+        state.info.refs_cache_key = Some(refs_key);
     }
-    &state.info_refs_cached
+    &state.info.refs_cached
 }
 
 fn constant_kind_code(val: &ConstantValue) -> u8 {
@@ -63,7 +63,8 @@ pub(super) fn render_metadata_hooks_studio(
     intents: &mut PendingUiIntents,
 ) -> usize {
     let (name_id, val_id, units_id) = render_info_constants_selector_and_sync(ui, app, info, state, &ctx_in, meta);
-    render_info_constant_editor_section(ui, app, info, state, &ctx_in, (name_id, val_id, units_id), meta, intents);
+    let mut rcx = crate::egui_shell::ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, crate::inspect::ZLayer::Workspace);
+    render_info_constant_editor_section(ui, &mut rcx, info, state, &ctx_in, (name_id, val_id, units_id));
     render_info_references_and_hook_browser_section(ui, app, info, state, &ctx_in, meta, intents)
 }
 
@@ -79,15 +80,15 @@ fn render_info_constants_selector_and_sync(
     let locale = tokens.locale;
 
     widgets::subheader_name(ui, tr(locale, "inspector.info.constants_hooks"));
-    if state.info_selected_constant.as_ref().is_none_or(|name| info.get_constant(name).is_none()) {
-        state.info_selected_constant = info.constants.first().map(|c| c.name.clone());
+    if state.info.selected_constant.as_ref().is_none_or(|name| info.get_constant(name).is_none()) {
+        state.info.selected_constant = info.constants.first().map(|c| c.name.clone());
     }
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
         let max_w = ui.available_width();
         for (idx, c) in info.constants.iter().enumerate() {
-            let selected = state.info_selected_constant.as_deref().is_some_and(|sel| sel.eq_ignore_ascii_case(&c.name));
+            let selected = state.info.selected_constant.as_deref().is_some_and(|sel| sel.eq_ignore_ascii_case(&c.name));
             let lbl = format!("{} = {}", c.name, c.value.display_text());
             let wid = format!("inspector.info.const.{idx}");
             if studio_chip(
@@ -108,49 +109,49 @@ fn render_info_constants_selector_and_sync(
                     disabled_reason: None,
                 },
             ) {
-                state.info_selected_constant = Some(c.name.clone());
-                state.info_synced_key = None;
+                state.info.selected_constant = Some(c.name.clone());
+                state.info.synced_key = None;
             }
         }
     });
 
-    let sel_key = state.info_selected_constant.clone().unwrap_or_default();
+    let sel_key = state.info.selected_constant.clone().unwrap_or_default();
     let name_id = egui::Id::unique(("inspector_info_name", info.id.as_str()));
     let val_id = egui::Id::unique(("inspector_info_val", info.id.as_str()));
     let units_id = egui::Id::unique(("inspector_info_units", info.id.as_str()));
     let any_info_input_focused = ui.ctx().memory(|m| m.has_focus(name_id) || m.has_focus(val_id) || m.has_focus(units_id));
-    let sheet_or_const_changed = state.info_synced_key.as_ref().is_none_or(|(sid, nm)| sid != &info.id || !nm.eq_ignore_ascii_case(&sel_key));
-    let seq_changed = state.info_synced_mutation_seq != app.mutation_seq();
+    let sheet_or_const_changed = state.info.synced_key.as_ref().is_none_or(|(sid, nm)| sid != &info.id || !nm.eq_ignore_ascii_case(&sel_key));
+    let seq_changed = state.info.synced_mutation_seq != app.mutation_seq();
     if sheet_or_const_changed || (seq_changed && !any_info_input_focused) {
-        state.info_synced_key = Some((info.id.clone(), sel_key.clone()));
-        state.info_synced_mutation_seq = app.mutation_seq();
+        state.info.synced_key = Some((info.id.clone(), sel_key.clone()));
+        state.info.synced_mutation_seq = app.mutation_seq();
         if let Some(c) = info.get_constant(&sel_key) {
-            state.info_name_draft = c.name.clone();
-            state.info_value_draft = format_localized_studio_constant(&c.value, &app.locale_preset);
-            state.info_units_draft = c.units.clone().unwrap_or_default();
-            state.info_kind_draft = constant_kind_code(&c.value);
+            state.info.name_draft = c.name.clone();
+            state.info.value_draft = format_localized_studio_constant(&c.value, &app.locale_preset);
+            state.info.units_draft = c.units.clone().unwrap_or_default();
+            state.info.kind_draft = constant_kind_code(&c.value);
         } else {
-            state.info_name_draft.clear();
-            state.info_value_draft.clear();
-            state.info_units_draft.clear();
-            state.info_kind_draft = 0;
+            state.info.name_draft.clear();
+            state.info.value_draft.clear();
+            state.info.units_draft.clear();
+            state.info.kind_draft = 0;
         }
     }
 
     (name_id, val_id, units_id)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_info_constant_editor_section(
     ui: &mut egui::Ui,
-    app: &UiApp,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     info: &InfoSheet,
     state: &mut TrailingStudioEguiState,
     ctx_in: &TrailingStudioContext<'_>,
     input_ids: (egui::Id, egui::Id, egui::Id),
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
+    let app = rcx.app;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     let (name_id, val_id, units_id) = input_ids;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
@@ -161,7 +162,7 @@ fn render_info_constant_editor_section(
     crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
         let name_resp = ui.add_enabled(
             ctx_in.enabled,
-            crate::egui_shell::ui_kit::singleline_text_edit(&mut state.info_name_draft)
+            crate::egui_shell::ui_kit::singleline_text_edit(&mut state.info.name_draft)
                 .id(name_id)
                 .desired_width(ui.available_width())
                 .hint_text(const_name_lbl),
@@ -172,13 +173,13 @@ fn render_info_constant_editor_section(
             "textbox",
             const_name_lbl,
             None,
-            Some(json!(state.info_name_draft)),
+            Some(json!(state.info.name_draft)),
             ctx_in.enabled,
             disabled_reason,
         );
         let val_resp = ui.add_enabled(
             ctx_in.enabled,
-            crate::egui_shell::ui_kit::singleline_text_edit(&mut state.info_value_draft)
+            crate::egui_shell::ui_kit::singleline_text_edit(&mut state.info.value_draft)
                 .id(val_id)
                 .desired_width(ui.available_width())
                 .hint_text(tr(locale, "inspector.info.value_hint")),
@@ -189,13 +190,13 @@ fn render_info_constant_editor_section(
             "textbox",
             tr(locale, "inspector.info.constant_value"),
             None,
-            Some(json!(state.info_value_draft)),
+            Some(json!(state.info.value_draft)),
             ctx_in.enabled,
             disabled_reason,
         );
         let units_resp = ui.add_enabled(
             ctx_in.enabled,
-            crate::egui_shell::ui_kit::singleline_text_edit(&mut state.info_units_draft)
+            crate::egui_shell::ui_kit::singleline_text_edit(&mut state.info.units_draft)
                 .id(units_id)
                 .desired_width(ui.available_width())
                 .hint_text(tr(locale, "inspector.info.units_hint")),
@@ -206,7 +207,7 @@ fn render_info_constant_editor_section(
             "textbox",
             tr(locale, "inspector.info.units"),
             None,
-            Some(json!(state.info_units_draft)),
+            Some(json!(state.info.units_draft)),
             ctx_in.enabled,
             disabled_reason,
         );
@@ -226,7 +227,7 @@ fn render_info_constant_editor_section(
                     label: kind_lbl,
                     tooltip: tr(locale, "studio.tip.const_kind"),
                     max_w: 88.0,
-                    selected: state.info_kind_draft == idx,
+                    selected: state.info.kind_draft == idx,
                     pick_one: true,
                     enabled: ctx_in.enabled,
                     border_override: None,
@@ -236,16 +237,16 @@ fn render_info_constant_editor_section(
                     disabled_reason: None,
                 },
             ) {
-                state.info_kind_draft = idx;
+                state.info.kind_draft = idx;
             }
         }
     });
 
-    let name_ok = !state.info_name_draft.trim().is_empty();
-    let raw_val = state.info_value_draft.trim();
-    let parsed_num = (state.info_kind_draft == 0 && !raw_val.is_empty()).then(|| parse_localized_number_input(raw_val, &app.locale_preset)).flatten();
-    let num_ok = state.info_kind_draft != 0 || raw_val.is_empty() || parsed_num.is_some();
-    let date_ok = state.info_kind_draft != 2 || raw_val.is_empty() || crate::egui_shell::info_view::is_valid_iso_date(raw_val);
+    let name_ok = !state.info.name_draft.trim().is_empty();
+    let raw_val = state.info.value_draft.trim();
+    let parsed_num = (state.info.kind_draft == 0 && !raw_val.is_empty()).then(|| parse_localized_number_input(raw_val, &app.locale_preset)).flatten();
+    let num_ok = state.info.kind_draft != 0 || raw_val.is_empty() || parsed_num.is_some();
+    let date_ok = state.info.kind_draft != 2 || raw_val.is_empty() || crate::egui_shell::info_view::is_valid_iso_date(raw_val);
     let value_ok = num_ok && date_ok;
     if !value_ok {
         let err_lbl = if !date_ok { "Expected ISO date YYYY-MM-DD" } else { "Expected finite number" };
@@ -278,31 +279,31 @@ fn render_info_constant_editor_section(
             disabled_reason: save_disabled_reason,
         },
     ) {
-        let kind_str = match state.info_kind_draft {
+        let kind_str = match state.info.kind_draft {
             1 => "text",
             2 => "date",
             _ => "number",
         };
-        let val_json = match state.info_kind_draft {
+        let val_json = match state.info.kind_draft {
             0 | 2 if raw_val.is_empty() => serde_json::Value::Null,
             0 => parsed_num.map_or_else(|| json!(raw_val), |n| json!(n)),
             _ => json!(raw_val),
         };
-        let units_val = if state.info_units_draft.trim().is_empty() { serde_json::Value::Null } else { json!(state.info_units_draft.trim()) };
+        let units_val = if state.info.units_draft.trim().is_empty() { serde_json::Value::Null } else { json!(state.info.units_draft.trim()) };
         let mut payload = serde_json::Map::new();
         payload.insert(String::from("sheet_id"), json!(info.id.as_str()));
-        payload.insert(String::from("name"), json!(state.info_name_draft.trim()));
+        payload.insert(String::from("name"), json!(state.info.name_draft.trim()));
         payload.insert(String::from("value"), val_json);
         payload.insert(String::from("units"), units_val);
-        if !(state.info_kind_draft == 2 && raw_val.is_empty()) {
+        if !(state.info.kind_draft == 2 && raw_val.is_empty()) {
             payload.insert(String::from("kind"), json!(kind_str));
         }
         intents.push_engine("info.setConstant", serde_json::Value::Object(payload));
     }
 
-    if let Some(existing_name) = state.info_selected_constant.clone()
+    if let Some(existing_name) = state.info.selected_constant.clone()
         && info.get_constant(&existing_name).is_some()
-        && state.info_name_draft.trim().eq_ignore_ascii_case(&existing_name)
+        && state.info.name_draft.trim().eq_ignore_ascii_case(&existing_name)
     {
         let remove_lbl = format!("{} \"{existing_name}\"", tr(locale, "inspector.info.remove_constant"));
         if studio_full_button(

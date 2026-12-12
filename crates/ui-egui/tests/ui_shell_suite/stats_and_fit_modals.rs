@@ -55,10 +55,6 @@ use std::sync::Arc;
 
 type BoxRes = Result<(), Box<dyn std::error::Error>>;
 
-pub(super) fn make_driver(app: UiApp, w: f64, h: f64) -> EguiHumanPathDriver<'static, ShellTestState> {
-    ShellFixture::driver_at(app, w, h)
-}
-
 pub(super) fn seed_rich_project_app() -> Result<(UiApp, SheetId, SheetId, SheetId), Box<dyn std::error::Error>> {
     let app = ShellFixture::new("Wave 4 Stats Fit Power Project")
         .with_column(
@@ -219,7 +215,7 @@ fn analyze_autofocus_instant_launch_duplicate_and_retarget_modals() -> BoxRes {
     let doc = app.document().clone();
     assert!(app.canvas_dialogs.open_analyze_dialog(&doc, &col_id));
 
-    let mut driver = make_driver(app, 1024.0, 640.0);
+    let mut driver = ShellFixture::driver_at(app, 1024.0, 640.0);
     assert_eq!(
         HybridCoexistenceArbiter::evaluate_with_views(&driver.state().app, &driver.state().views, false).modal_surface,
         HybridModalSurface::EguiAnalyzeSheet
@@ -349,7 +345,7 @@ fn statistical_glm_cox_pca_clustering_survival_and_r9_modals() -> BoxRes {
 
     let doc_snap = app.document().clone();
     assert!(app.canvas_dialogs.open_edit_parameters(&doc_snap, &glm_id));
-    let mut driver = make_driver(app, 1024.0, 640.0);
+    let mut driver = ShellFixture::driver_at(app, 1024.0, 640.0);
     assert_eq!(
         HybridCoexistenceArbiter::evaluate_with_views(&driver.state().app, &driver.state().views, false).modal_surface,
         HybridModalSurface::EguiStatParams
@@ -412,7 +408,7 @@ fn seven_tab_nonlinear_fit_and_three_branch_hook_browser() -> BoxRes {
     let doc_snap = app.document().clone();
     assert!(app.canvas_dialogs.open_edit_parameters(&doc_snap, &fit_id));
 
-    let mut driver = make_driver(app, 1024.0, 640.0);
+    let mut driver = ShellFixture::driver_at(app, 1024.0, 640.0);
     assert_eq!(
         HybridCoexistenceArbiter::evaluate_with_views(&driver.state().app, &driver.state().views, false).modal_surface,
         HybridModalSurface::EguiFitModal
@@ -471,7 +467,7 @@ fn power_and_sample_size_studio_four_stages_65_35_and_sensitivity_sidebar() -> B
     app.canvas_dialogs.open_power_wizard();
     assert_eq!(app.canvas_dialogs.active_dialog, ActiveDialog::PowerAndSampleSize);
 
-    let mut driver = make_driver(app, 1024.0, 640.0);
+    let mut driver = ShellFixture::driver_at(app, 1024.0, 640.0);
     assert_eq!(
         HybridCoexistenceArbiter::evaluate_with_views(&driver.state().app, &driver.state().views, false).modal_surface,
         HybridModalSurface::EguiPowerStudio
@@ -555,7 +551,7 @@ fn all_beta_locales_backdrop_capture_and_scrollbar_non_overlap_at_640x420_and_14
                 }
                 app.sync_views();
 
-                let mut driver = make_driver(app, w_pt, h_pt);
+                let mut driver = ShellFixture::driver_at(app, w_pt, h_pt);
                 assert_clean_parity(&driver, &format!("locale `{locale}` surf={surface_kind} @ {w_pt}x{h_pt}"))?;
                 let outside = egui::pos2(3.0, (h_pt as f32) * 0.5);
                 driver.wheel_at(outside, egui::vec2(0.0, -100.0))?;
@@ -1415,7 +1411,7 @@ fn r20_20_first_run_nonlinear_fit_cancel_and_ok_commit_gate() -> BoxRes {
 
     let doc_snap = app.document().clone();
     assert!(app.canvas_dialogs.open_analyze_dialog(&doc_snap, &xy_id));
-    let mut driver = make_driver(app, 1024.0, 640.0);
+    let mut driver = ShellFixture::driver_at(app, 1024.0, 640.0);
     driver.click_widget_id("analyze.search")?;
     driver.type_text("Nonlinear")?;
     driver.click_widget_id("analyze.entry.fit.nonlinear")?;
@@ -3434,10 +3430,6 @@ fn w7_r36_staged_i18n_all_locales_and_rtl_hidpi_parity() -> TestRes {
 // Modal Gap Regressions (Import Reshape, Power, Contingency, Fit, Normalize, ANOVA)
 // ===========================================================================
 
-fn make_modal_driver(app: UiApp, h: f64) -> EguiHumanPathDriver<'static, ShellTestState> {
-    make_shell_driver(app, ViewportMetrics::new(1280.0, h, 1.0))
-}
-
 fn add_result_sheet(doc: &mut ProjectDocument, id: &str, title: &str, src: SheetId, cols: Vec<usize>, kind: AnalysisKind) -> SheetId {
     let rs_id = SheetId::try_new(id).unwrap();
     let mut spec = AnalysisSpec::new(title, src, kind).unwrap();
@@ -3450,7 +3442,7 @@ fn add_result_sheet(doc: &mut ProjectDocument, id: &str, title: &str, src: Sheet
 fn open_edit_driver(doc: ProjectDocument, rs_id: &SheetId, h: f64) -> EguiHumanPathDriver<'static, ShellTestState> {
     let mut app = UiApp::from_session(Session::from_document(doc.clone()));
     assert!(app.canvas_dialogs.open_edit_parameters(&doc, rs_id));
-    make_modal_driver(app, h)
+    ShellFixture::driver_at(app, 1280.0, h)
 }
 
 #[test]
@@ -3463,7 +3455,7 @@ fn r10_28_wf04_import_reshape_tidy_long_clipboard_and_empty_doc_import_wizard() 
     app.set_clipboard_adapter(clipboard);
     app.canvas_dialogs.open_import_reshape();
 
-    let mut driver = make_modal_driver(app, 820.0);
+    let mut driver = ShellFixture::driver_at(app, 1280.0, 820.0);
     click_all(&mut driver, &["import_paste.source.tidy", "import_paste.target.xy"])?;
     assert_eq!(driver.state().app.grid.import_reshape.target_kind, TableKind::Xy);
     click_all(&mut driver, &["import_paste.target.grouped", "import_paste.delim.comma", "import_paste.btn.paste_clipboard"])?;
@@ -3472,7 +3464,7 @@ fn r10_28_wf04_import_reshape_tidy_long_clipboard_and_empty_doc_import_wizard() 
         (TableKind::Grouped, ',')
     );
     assert!(driver.state().app.grid.import_reshape.tidy_csv.contains("Ctrl,R1,0,10.5"));
-    assert_eq!(driver.state().views.import_wizard.reshape_tidy_csv_draft, driver.state().app.grid.import_reshape.tidy_csv);
+    assert_eq!(driver.state().views.import_wizard.tidy.tidy_csv_draft, driver.state().app.grid.import_reshape.tidy_csv);
 
     for (wid, val) in [
         ("import_paste.input.x_col", "X"),
@@ -3497,7 +3489,7 @@ fn r10_28_wf04_import_reshape_tidy_long_clipboard_and_empty_doc_import_wizard() 
     app_empty.grid.import.open = true;
     app_empty.grid.import.origin_kind = ImportOriginKind::Clipboard;
 
-    let mut driver2 = make_modal_driver(app_empty, 820.0);
+    let mut driver2 = ShellFixture::driver_at(app_empty, 1280.0, 820.0);
     driver2.click_widget_id("import_paste.btn.paste_clipboard")?;
     assert!(driver2.state().app.grid.import.raw_text.contains("30\t40"));
     driver2.click_widget_id("modal.ok")?;
@@ -3512,7 +3504,7 @@ fn r10_28_wf04_import_reshape_tidy_long_clipboard_and_empty_doc_import_wizard() 
 fn r10_28_wf15_power_studio_family_aliases_and_cmd_t_reentry() -> TestRes {
     let mut app = UiApp::from_session(Session::from_document(ProjectDocument::new("WF15 Power").unwrap()));
     app.canvas_dialogs.open_power_wizard();
-    let mut driver = make_modal_driver(app, 820.0);
+    let mut driver = ShellFixture::driver_at(app, 1280.0, 820.0);
     for (wid, fam) in [
         ("power.family.one_way_anova", StatsPowerTestFamily::OneWayAnova),
         ("power.family.simple_linear", StatsPowerTestFamily::SimpleLinearRegression),
@@ -3652,8 +3644,8 @@ fn r10_28_wf61_normalize_defaults_checkboxes_and_create_graph() -> TestRes {
     let mut app = UiApp::from_session(Session::from_document(doc));
     app.egui_views.transform_modals.open_kind = Some(TransformModalKind::Normalize);
     app.egui_views.transform_modals.target_sheet_id = Some(ds_id.clone());
-    assert!(app.egui_views.transform_modals.norm_percent && app.egui_views.transform_modals.norm_per_dataset);
-    let mut driver = make_modal_driver(app, 820.0);
+    assert!(app.egui_views.transform_modals.normalize.percent && app.egui_views.transform_modals.normalize.per_dataset);
+    let mut driver = ShellFixture::driver_at(app, 1280.0, 820.0);
     assert_widgets(&driver, &["edit.transform.norm_percent", "edit.transform.norm_per_dataset", "edit.transform.normalize.create_graph"])?;
     click_all(&mut driver, &["edit.transform.normalize.create_graph", "modal.ok"])?;
     assert_eq!(driver.state().last_intent_error, None);
@@ -3887,9 +3879,9 @@ fn gwf_19_transform_modals_transpose_prune_and_select_and_transform() -> TestRes
             && r.response == Some(curvebook_doc::ExtractColumnRef::Name(String::from("Response")))
     ));
     open_edit_params_driver(&mut driver, &ext_rs.id)?;
-    assert!(driver.state().views.transform_modals.extract_include_prefixes);
-    assert_eq!(driver.state().views.transform_modals.extract_roles.group, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Arm"))));
-    assert_eq!(driver.state().views.transform_modals.extract_roles.response, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Response"))));
+    assert!(driver.state().views.transform_modals.extract.include_prefixes);
+    assert_eq!(driver.state().views.transform_modals.extract.roles.group, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Arm"))));
+    assert_eq!(driver.state().views.transform_modals.extract.roles.response, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Response"))));
     click_all(&mut driver, &["edit.tab.data_arrangement", "modal.cancel"])?;
 
     // 5. Engine string shorthand `select_and_transform` parses `target_archetype` & `derived_columns`.

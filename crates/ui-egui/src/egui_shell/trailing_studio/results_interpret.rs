@@ -79,38 +79,39 @@ fn sync_methods_options_from_app(app: &UiApp, state: &mut TrailingStudioEguiStat
     sync_methods_field(
         app_fmt,
         "markdown",
-        &mut state.methods_format,
-        &mut state.methods_synced_app_format,
+        &mut state.results.methods_format,
+        &mut state.results.methods_synced_app_format,
         canonical_format_slug,
-        &mut state.last_copied_methods,
+        &mut state.results.last_copied_methods,
     );
     sync_methods_field(
         app_scope,
         "methods",
-        &mut state.methods_scope,
-        &mut state.methods_synced_app_scope,
+        &mut state.results.methods_scope,
+        &mut state.results.methods_synced_app_scope,
         canonical_scope_slug,
-        &mut state.last_copied_methods,
+        &mut state.results.last_copied_methods,
     );
 }
 
 fn resolve_methods_paragraph(doc: &ProjectDocument, app: &UiApp, rs: &ResultSheet, state: &mut TrailingStudioEguiState) -> String {
-    let fmt_str = canonical_format_slug(&state.methods_format);
-    let scope_str = canonical_scope_slug(&state.methods_scope);
+    let fmt_str = canonical_format_slug(&state.results.methods_format);
+    let scope_str = canonical_scope_slug(&state.results.methods_scope);
     let cache_hit = state
+        .results
         .methods_cache_key
         .as_ref()
         .is_some_and(|(sid, seq, fmt, scope)| sid == &rs.id && *seq == app.mutation_seq() && fmt == fmt_str && scope == scope_str);
-    if cache_hit && !state.methods_cached_text.is_empty() {
-        return state.methods_cached_text.clone();
+    if cache_hit && !state.results.methods_cached_text.is_empty() {
+        return state.results.methods_cached_text.clone();
     }
 
     let report_fmt = ReportFormat::from_name(fmt_str).unwrap_or(ReportFormat::Markdown);
     let report_scope = ReportScope::from_name(scope_str).unwrap_or(ReportScope::Methods);
     let generated = generate_methods_report_with_scope(doc, &rs.id, report_fmt, report_scope)
         .unwrap_or_else(|_| format!("Unable to generate methods report for `{}`.", rs.title()));
-    state.methods_cache_key = Some((rs.id.clone(), app.mutation_seq(), String::from(fmt_str), String::from(scope_str)));
-    state.methods_cached_text = generated.clone();
+    state.results.methods_cache_key = Some((rs.id.clone(), app.mutation_seq(), String::from(fmt_str), String::from(scope_str)));
+    state.results.methods_cached_text = generated.clone();
     generated
 }
 
@@ -127,8 +128,8 @@ pub(super) fn render_results_interpret_studio(
     let locale = &tokens.locale;
 
     // Clear stale copy confirmation whenever switching to a different ResultSheet (`AUD-09-46`).
-    if state.methods_cache_key.as_ref().is_some_and(|(sid, _, _, _)| sid != &rs.id) {
-        state.last_copied_methods = false;
+    if state.results.methods_cache_key.as_ref().is_some_and(|(sid, _, _, _)| sid != &rs.id) {
+        state.results.last_copied_methods = false;
     }
     sync_methods_options_from_app(app, state);
 
@@ -178,23 +179,15 @@ pub(super) fn render_results_interpret_studio(
             widget_id: "inspector.results.tab.assumptions",
             label: tr(locale, "results.assumptions"),
             tooltip: "",
-            tooltip_title: None,
             selected: cur_tab_idx == 0,
             enabled: ctx_in.enabled,
-            role: "tab",
-            command_id: None,
-            disabled_reason: None,
         },
         StudioSegmentItem {
             widget_id: "inspector.results.tab.methods",
             label: tr(locale, "results.methods"),
             tooltip: "",
-            tooltip_title: None,
             selected: cur_tab_idx == 1,
             enabled: ctx_in.enabled,
-            role: "tab",
-            command_id: None,
-            disabled_reason: None,
         },
     ];
     if let Some(hit) = studio_segmented_bar(ui, tokens, meta, &tab_items) {
@@ -223,10 +216,10 @@ pub(super) fn render_results_interpret_studio(
                             84.0,
                             ctx_in.enabled,
                         )
-                        .with_selected(state.results_severity_flagged_only)
+                        .with_selected(state.results.severity_flagged_only)
                         .with_pick_one(true),
                     ) {
-                        state.results_severity_flagged_only = true;
+                        state.results.severity_flagged_only = true;
                     }
                     if studio_chip(
                         r,
@@ -239,10 +232,10 @@ pub(super) fn render_results_interpret_studio(
                             64.0,
                             ctx_in.enabled,
                         )
-                        .with_selected(!state.results_severity_flagged_only)
+                        .with_selected(!state.results.severity_flagged_only)
                         .with_pick_one(true),
                     ) {
-                        state.results_severity_flagged_only = false;
+                        state.results.severity_flagged_only = false;
                     }
                 });
             });
@@ -311,7 +304,7 @@ pub(super) fn render_results_interpret_studio(
 
             let mut shown = 0usize;
             for (idx, item) in rs.checklist.iter().enumerate() {
-                if state.results_severity_flagged_only && !matches!(item.status, ChecklistStatus::Warn | ChecklistStatus::Violated) {
+                if state.results.severity_flagged_only && !matches!(item.status, ChecklistStatus::Warn | ChecklistStatus::Violated) {
                     continue;
                 }
                 shown += 1;
@@ -505,8 +498,8 @@ fn render_methods_tab(
     let locale = &tokens.locale;
     let doc = app.document();
     let small = tokens.metrics.font_ui_small_pt;
-    let cur_scope = canonical_scope_slug(&state.methods_scope);
-    let cur_fmt = canonical_format_slug(&state.methods_format);
+    let cur_scope = canonical_scope_slug(&state.results.methods_scope);
+    let cur_fmt = canonical_format_slug(&state.results.methods_format);
 
     // Scope toggle (`Methods` manuscript prose vs. `Full Report` ARRIVE/ICMJE audit report).
     ui.horizontal(|ui| {
@@ -524,9 +517,9 @@ fn render_methods_tab(
                 &StudioChipSpec::new(wid, lbl, tip, half_w, ctx_in.enabled).with_selected(cur_scope == slug).with_pick_one(true),
             ) && cur_scope != slug
             {
-                state.methods_scope = String::from(slug);
-                state.methods_synced_app_scope = Some(String::from(slug));
-                state.last_copied_methods = false;
+                state.results.methods_scope = String::from(slug);
+                state.results.methods_synced_app_scope = Some(String::from(slug));
+                state.results.last_copied_methods = false;
                 intents.push(UiIntent::SetResultReportOptions { format: String::from(cur_fmt), scope: String::from(slug) });
             }
         }
@@ -546,18 +539,18 @@ fn render_methods_tab(
                 &StudioChipSpec::new(&wid, lbl, tr(locale, "studio.tip.methods_format"), 48.0, ctx_in.enabled).with_selected(sel).with_pick_one(true),
             ) && cur_fmt != slug
             {
-                state.methods_format = String::from(slug);
-                state.methods_synced_app_format = Some(String::from(slug));
-                state.last_copied_methods = false;
-                intents.push(UiIntent::SetResultReportOptions { format: String::from(slug), scope: state.methods_scope.clone() });
+                state.results.methods_format = String::from(slug);
+                state.results.methods_synced_app_format = Some(String::from(slug));
+                state.results.last_copied_methods = false;
+                intents.push(UiIntent::SetResultReportOptions { format: String::from(slug), scope: state.results.methods_scope.clone() });
             }
         }
     });
 
     ui.add_space(4.0);
     let report = resolve_methods_paragraph(doc, app, rs, state);
-    if state.last_copied_methods && state.last_copied_methods_text != report {
-        state.last_copied_methods = false;
+    if state.results.last_copied_methods && state.results.last_copied_methods_text != report {
+        state.results.last_copied_methods = false;
     }
 
     // Side-by-side dot-free `Copy` (primary), `Save`, and `Cite` actions (`R20.7`, `R20.15`, `R14.7`).
@@ -600,17 +593,17 @@ fn render_methods_tab(
                 .with_primary(true)
                 .with_command_id(Some("ui.result.copyMethodsReport")),
         ) {
-            state.last_copied_methods = true;
-            state.last_copied_methods_text = report.clone();
+            state.results.last_copied_methods = true;
+            state.results.last_copied_methods_text = report.clone();
             if !app.is_human_path_only() {
-                ui.ctx().copy_text(state.last_copied_methods_text.clone());
+                ui.ctx().copy_text(state.results.last_copied_methods_text.clone());
             }
             intents.push_ui(
                 "ui.result.copyMethodsReport",
                 json!({
                     "result_sheet_id": rs.id.as_str(),
-                    "format": canonical_format_slug(&state.methods_format),
-                    "scope": canonical_scope_slug(&state.methods_scope),
+                    "format": canonical_format_slug(&state.results.methods_format),
+                    "scope": canonical_scope_slug(&state.results.methods_scope),
                 }),
             );
         }
@@ -626,8 +619,8 @@ fn render_methods_tab(
                 "result.generateReport",
                 json!({
                     "result_sheet_id": rs.id.as_str(),
-                    "format": canonical_format_slug(&state.methods_format),
-                    "scope": canonical_scope_slug(&state.methods_scope),
+                    "format": canonical_format_slug(&state.results.methods_format),
+                    "scope": canonical_scope_slug(&state.results.methods_scope),
                 }),
             );
         }
@@ -645,7 +638,7 @@ fn render_methods_tab(
         intents.push_ui("app.cite", json!({}));
     }
 
-    if state.last_copied_methods {
+    if state.results.last_copied_methods {
         ui.label(egui::RichText::new(tr(locale, "results.methods_copied")).size(small).color(tokens.link_green));
     }
 
@@ -658,8 +651,13 @@ fn render_methods_tab(
             let preview_w = ui.available_width().max(80.0);
             let mut preview_str = report.as_str();
             let preview_resp = ui.add(
-                egui::TextEdit::multiline(&mut preview_str)
-                    .id_salt(("inspector.methods.preview", rs.id.as_str(), state.methods_format.as_str(), state.methods_scope.as_str()))
+                crate::egui_shell::ui_kit::multiline_text_edit(&mut preview_str)
+                    .id_salt((
+                        "inspector.methods.preview",
+                        rs.id.as_str(),
+                        state.results.methods_format.as_str(),
+                        state.results.methods_scope.as_str(),
+                    ))
                     .font(egui::FontId::proportional(tokens.metrics.font_ui_body_pt))
                     .text_color(tokens.text_primary)
                     .background_color(tokens.surface_bg)

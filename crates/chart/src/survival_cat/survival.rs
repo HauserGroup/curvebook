@@ -1005,19 +1005,19 @@ fn eval_km_at(steps: &[KmPointStep], t: f64, staircase: bool) -> f64 {
     if !staircase && steps.len() >= 2 {
         let idx = steps.partition_point(|s| s.time <= t);
         if idx == 0 {
-            return steps[0].survival;
+            return steps.first().map_or(1.0, |s| s.survival);
         }
         if idx >= steps.len() {
-            return steps[steps.len() - 1].survival;
+            return steps.last().map_or(1.0, |s| s.survival);
         }
-        let a = steps[idx - 1];
-        let b = steps[idx];
-        let span = b.time - a.time;
-        if span.abs() > 1e-12 {
-            let w = ((t - a.time) / span).clamp_or_lo(0.0, 1.0);
-            return a.survival + w * (b.survival - a.survival);
+        if let (Some(&a), Some(&b)) = (steps.get(idx - 1), steps.get(idx)) {
+            let span = b.time - a.time;
+            if span.abs() > 1e-12 {
+                let w = ((t - a.time) / span).clamp_or_lo(0.0, 1.0);
+                return a.survival + w * (b.survival - a.survival);
+            }
+            return b.survival;
         }
-        return b.survival;
     }
     let mut current = steps.first().map_or(1.0, |s| s.survival);
     for s in steps {

@@ -4,8 +4,7 @@
 use std::collections::BTreeSet;
 
 use curvebook_doc::{AnalysisKind, PValueFormat, ProjectDocument, SheetId, SheetSection, TableArchetype, VariableRole};
-use egui::scroll_area::ScrollBarVisibility;
-use egui::{Context, Key, Ui};
+use egui::{Context, Key, Ui, Vec2};
 use serde_json::{Map, Value, json};
 
 use crate::UiApp;
@@ -14,11 +13,11 @@ use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::{FormCtx, RadioItem, StepperRowSpec};
-use super::super::inspect_bridge::{ModalCaptureSpec, finalize_egui_modal_response};
-use super::super::ui_kit;
+use super::super::inspect_bridge::ModalCaptureReport;
+use super::super::ui_kit::{self, ModalScrollMode, ModalShellSpec, show_modal_shell};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, modal_bounds, render_modal_close_x_button, render_trailing_modal_footer, report_from_capture};
-use super::{AppModalFrameReport, AppModalsEguiState};
+use super::AppModalsEguiState;
+use super::helpers::{AppBtn, app_button, modal_bounds, render_modal_close_x_button, render_trailing_modal_footer};
 
 /// Active shell action dialog rendered through [`super::render_app_modal`].
 #[derive(Debug, Clone, PartialEq)]
@@ -337,9 +336,9 @@ pub(crate) fn render_shell_action_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     let Some(mut dialog) = state.shell_action.take() else {
-        return AppModalFrameReport::default();
+        return ModalCaptureReport::default();
     };
     let doc = app.document();
     let locale = normalize_locale(&app.locale);
@@ -364,167 +363,186 @@ pub(crate) fn render_shell_action_modal(
 
     if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
         intents.push(UiIntent::CloseShellActionModal);
-        return AppModalFrameReport::default();
+        return ModalCaptureReport::default();
     }
 
     let mut close_now = false;
     let mut keep_open = true;
+    let is_manual = matches!(dialog, ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks);
+    let mut can_commit = true;
+    let mut enter_submitted = false;
 
-    let modal_resp = egui::Modal::new(egui::Id::unique(("egui_shell_app_modal", widget_id))).backdrop_color(tokens.scrim).show(ctx, |ui| {
-        ui.set_min_width(inner_w);
-        ui.set_max_width(inner_w);
-        ui.set_max_height(max_h);
-        ui_kit::apply_platform_scroll_style(ui, tokens);
+    let mut spec = ModalShellSpec::new(egui::Id::unique(("egui_shell_app_modal", widget_id)), widget_id, title);
+    spec.scroll_id_salt = Some(egui::Id::unique((widget_id, "scroll")));
+    spec.min_size = Vec2::new(inner_w, 0.0);
+    spec.max_size = Vec2::new(inner_w, max_h);
+    spec.render_default_title = false;
+    spec.header_bottom_space = 0.0;
+    spec.post_header_space = 4.0;
+    spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: (inner_w - body_w).max(0.0), always_visible: false };
+    spec.scroll_max_height = Some((max_h - 110.0).max(120.0));
 
-        ui.horizontal(|ui| {
-            ui.set_width(inner_w);
-            ui.label(egui::RichText::new(title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
-            if render_modal_close_x_button(ui, &format!("{widget_id}.close"), close_lbl, tokens, meta) {
-                close_now = true;
-            }
-        });
-        ui.add_space(4.0);
-
-        let is_manual = matches!(dialog, ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks);
-        let mut can_commit = true;
-        let mut enter_submitted = false;
-        egui::ScrollArea::vertical()
-            .id_salt((widget_id, "scroll"))
-            .max_height((max_h - 110.0).max(120.0))
-            .auto_shrink([false, true])
-            .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-            .show(ui, |ui| {
-                ui.set_width(body_w);
-                ui.set_max_width(body_w);
-                can_commit = match &mut dialog {
-                    ShellActionModal::ReorderSheets { section, items, selected_idx } => {
-                        render_reorder_body(ui, doc, tokens, meta, section, items, selected_idx)
-                    }
-                    ShellActionModal::RenameSheet { title: edit_title, .. } => {
-                        let (valid, submitted) = render_rename_body(ui, tokens, meta, edit_title);
-                        enter_submitted = submitted;
-                        valid
-                    }
-                    ShellActionModal::DecimalFormat(df) => render_decimal_format_body(ui, tokens, meta, df),
-                    ShellActionModal::RecodeLevels { sheet_id, columns, selected_col_pos, mappings } => {
-                        render_recode_levels_body(ui, doc, tokens, meta, RecodeLevelsView { sheet_id, columns, selected_col_pos, mappings })
-                    }
-                    ShellActionModal::InsertColumnOrRows {
-                        is_mv,
-                        insert_column,
-                        row_count,
-                        at_row,
-                        insert_rows_at_selection,
-                        col_title,
-                        at_col,
-                        insert_col_at_selection,
-                        mv_role_idx,
-                        ..
-                    } => render_insert_body(
-                        ui,
-                        tokens,
-                        meta,
-                        *is_mv,
-                        insert_column,
-                        row_count,
-                        *at_row,
-                        insert_rows_at_selection,
-                        col_title,
-                        *at_col,
-                        insert_col_at_selection,
-                        mv_role_idx,
-                    ),
-                    ShellActionModal::UserManual { section } => {
-                        render_user_manual_body(ui, app, tokens, body_w, meta, section, intents);
-                        false
-                    }
-                    ShellActionModal::HelpLinks => {
-                        render_help_links_body(ui, app, tokens, body_w, meta, intents);
-                        false
-                    }
-                };
+    let mut shared = (&mut dialog, &mut close_now, &mut keep_open, &mut can_commit, &mut enter_submitted, intents);
+    let out = show_modal_shell(
+        ctx,
+        tokens,
+        meta,
+        spec,
+        &mut shared,
+        |ui, meta, (_, close_ref, _, _, _, _)| {
+            ui.horizontal(|ui| {
+                ui.set_width(inner_w);
+                ui.label(egui::RichText::new(title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
+                if render_modal_close_x_button(ui, &format!("{widget_id}.close"), close_lbl, tokens, meta) {
+                    **close_ref = true;
+                }
             });
-
-        ui.add_space(8.0);
-        let leading: &[&str] = &[];
-        let trailing: &[&str] = if is_manual { &[close_lbl] } else { &[cancel_lbl, commit_lbl] };
-        let mut footer_ctx = (&mut keep_open, &dialog, &mut close_now);
-        render_trailing_modal_footer(
-            ui,
-            meta,
-            body_w,
-            leading,
-            trailing,
-            tokens,
-            &mut footer_ctx,
-            |_, _, _| {},
-            |ui, meta, (keep_ref, dlg_ref, close_ref)| {
-                if is_manual {
+        },
+        |ui, _w, _h, meta, (dialog_ref, _, _, can_commit_ref, enter_ref, intents)| {
+            **can_commit_ref = match &mut **dialog_ref {
+                ShellActionModal::ReorderSheets { section, items, selected_idx } => {
+                    render_reorder_body(ui, doc, tokens, meta, section, items, selected_idx)
+                }
+                ShellActionModal::RenameSheet { title: edit_title, .. } => {
+                    let (valid, submitted) = render_rename_body(ui, tokens, meta, edit_title);
+                    **enter_ref = submitted;
+                    valid
+                }
+                ShellActionModal::DecimalFormat(df) => render_decimal_format_body(ui, tokens, meta, df),
+                ShellActionModal::RecodeLevels { sheet_id, columns, selected_col_pos, mappings } => {
+                    render_recode_levels_body(ui, doc, tokens, meta, RecodeLevelsView { sheet_id, columns, selected_col_pos, mappings })
+                }
+                ShellActionModal::InsertColumnOrRows {
+                    is_mv,
+                    insert_column,
+                    row_count,
+                    at_row,
+                    insert_rows_at_selection,
+                    col_title,
+                    at_col,
+                    insert_col_at_selection,
+                    mv_role_idx,
+                    ..
+                } => render_insert_body(
+                    ui,
+                    tokens,
+                    meta,
+                    *is_mv,
+                    insert_column,
+                    row_count,
+                    *at_row,
+                    insert_rows_at_selection,
+                    col_title,
+                    *at_col,
+                    insert_col_at_selection,
+                    mv_role_idx,
+                ),
+                ShellActionModal::UserManual { section } => {
+                    render_user_manual_body(ui, app, tokens, body_w, meta, section, intents);
+                    false
+                }
+                ShellActionModal::HelpLinks => {
+                    render_help_links_body(ui, app, tokens, body_w, meta, intents);
+                    false
+                }
+            };
+        },
+        |ui, meta, (dialog_ref, close_ref, keep_ref, can_commit_ref, enter_ref, intents)| {
+            ui.add_space(8.0);
+            let leading: &[&str] = &[];
+            let trailing: &[&str] = if is_manual { &[close_lbl] } else { &[cancel_lbl, commit_lbl] };
+            let can_commit_val = **can_commit_ref;
+            let mut footer_ctx = (&mut **keep_ref, &**dialog_ref, &mut **close_ref);
+            render_trailing_modal_footer(
+                ui,
+                meta,
+                body_w,
+                leading,
+                trailing,
+                tokens,
+                &mut footer_ctx,
+                |_, _, _| {},
+                |ui, meta, (keep_ref, dlg_ref, close_ref)| {
+                    if is_manual {
+                        if app_button(
+                            ui,
+                            meta,
+                            AppBtn {
+                                widget_id: "modal.ok",
+                                label: close_lbl,
+                                command_id: None,
+                                selected: true,
+                                enabled: true,
+                                disabled_reason: None,
+                            },
+                            tokens,
+                        )
+                        .clicked()
+                        {
+                            **close_ref = true;
+                        }
+                        return;
+                    }
                     if app_button(
                         ui,
                         meta,
-                        AppBtn { widget_id: "modal.ok", label: close_lbl, command_id: None, selected: true, enabled: true, disabled_reason: None },
+                        AppBtn {
+                            widget_id: "modal.cancel",
+                            label: cancel_lbl,
+                            command_id: None,
+                            selected: false,
+                            enabled: true,
+                            disabled_reason: None,
+                        },
                         tokens,
                     )
                     .clicked()
                     {
                         **close_ref = true;
                     }
-                    return;
-                }
-                if app_button(
-                    ui,
-                    meta,
-                    AppBtn { widget_id: "modal.cancel", label: cancel_lbl, command_id: None, selected: false, enabled: true, disabled_reason: None },
-                    tokens,
-                )
-                .clicked()
-                {
-                    **close_ref = true;
-                }
-                if app_button(
-                    ui,
-                    meta,
-                    AppBtn {
-                        widget_id: "modal.ok",
-                        label: commit_lbl,
-                        command_id: None,
-                        selected: true,
-                        enabled: can_commit,
-                        disabled_reason: (!can_commit).then_some("Enter valid values before applying"),
-                    },
-                    tokens,
-                )
-                .clicked()
-                {
-                    emit_shell_action_commit(dlg_ref, intents);
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: "modal.ok",
+                            label: commit_lbl,
+                            command_id: None,
+                            selected: true,
+                            enabled: can_commit_val,
+                            disabled_reason: (!can_commit_val).then_some("Enter valid values before applying"),
+                        },
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        emit_shell_action_commit(dlg_ref, intents);
+                        **keep_ref = false;
+                    }
+                },
+            );
+            if !is_manual && can_commit_val && **keep_ref && !**close_ref {
+                let enter_pressed = if **enter_ref {
+                    let _ = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+                    true
+                } else {
+                    !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
+                };
+                if enter_pressed {
+                    emit_shell_action_commit(dialog_ref, intents);
                     **keep_ref = false;
                 }
-            },
-        );
-        if !is_manual && can_commit && keep_open && !close_now {
-            let enter_pressed = if enter_submitted {
-                let _ = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
-                true
-            } else {
-                !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
-            };
-            if enter_pressed {
-                emit_shell_action_commit(&dialog, intents);
-                keep_open = false;
             }
-        }
-    });
+        },
+    );
 
-    if modal_resp.backdrop_response.clicked() || close_now || !keep_open {
+    let intents = shared.5;
+    if out.backdrop_clicked || close_now || !keep_open {
         intents.push(UiIntent::CloseShellActionModal);
     } else {
         state.shell_action = Some(dialog);
     }
 
-    modal_resp.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Dialog, true, title));
-    let capture = finalize_egui_modal_response(ctx, &modal_resp, ModalCaptureSpec { widget_id, title, z_dialog: ZLayer::ModalDialog }, meta);
-    report_from_capture(capture)
+    out.capture
 }
 
 fn render_reorder_body(
@@ -660,7 +678,12 @@ fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInsp
             let cur_lbl = choices.get(*selected_target).map_or("All Columns", String::as_str).to_owned();
             let _ = crate::egui_shell::widgets::dropdown("dialog.table.decimal_format.col", cur_lbl).emphasized_border(true).show_ui(ui, |ui| {
                 for (i, ch) in choices.iter().enumerate() {
-                    let _ = ui.selectable_value(selected_target, i, ch);
+                    if ui
+                        .add(crate::egui_shell::ui_kit::egui_button(ui, ch, crate::egui_shell::ui_kit::ButtonRole::Toggle, *selected_target == i))
+                        .clicked()
+                    {
+                        *selected_target = i;
+                    }
                 }
             });
             if *selected_target != prev_target {
@@ -783,7 +806,12 @@ fn render_recode_levels_body(ui: &mut Ui, doc: &ProjectDocument, tokens: &Tokens
     let cur_lbl = columns.get(*selected_col_pos).map_or("", |(_, l)| l.as_str()).to_owned();
     let _ = crate::egui_shell::widgets::dropdown("dialog.table.recode_levels.col", cur_lbl).emphasized_border(true).show_ui(ui, |ui| {
         for (i, (_, lbl)) in columns.iter().enumerate() {
-            let _ = ui.selectable_value(selected_col_pos, i, lbl);
+            if ui
+                .add(crate::egui_shell::ui_kit::egui_button(ui, lbl, crate::egui_shell::ui_kit::ButtonRole::Toggle, *selected_col_pos == i))
+                .clicked()
+            {
+                *selected_col_pos = i;
+            }
         }
     });
     if *selected_col_pos != prev_pos

@@ -260,20 +260,22 @@ fn plan_calculated_variables(
     let mut is_calc = vec![false; n_cols];
     let mut expr_by_col: Vec<Option<Expr>> = vec![None; n_cols];
 
-    if let Some((target_idx, expr)) = override_col {
-        is_calc[target_idx] = true;
-        expr_by_col[target_idx] = Some(expr);
+    if let Some((target_idx, expr)) = override_col
+        && let (Some(calc_slot), Some(expr_slot)) = (is_calc.get_mut(target_idx), expr_by_col.get_mut(target_idx))
+    {
+        *calc_slot = true;
+        *expr_slot = Some(expr);
         parsed_cols.push(target_idx);
     }
 
-    for (idx, var) in table.variables.iter().enumerate() {
-        if is_calc[idx] {
+    for ((idx, var), (calc_slot, expr_slot)) in table.variables.iter().enumerate().zip(is_calc.iter_mut().zip(expr_by_col.iter_mut())) {
+        if *calc_slot {
             continue;
         }
         if let VariableSource::Calculated { formula } = &var.source {
             let expr = parse_formula(formula)?;
-            is_calc[idx] = true;
-            expr_by_col[idx] = Some(expr);
+            *calc_slot = true;
+            *expr_slot = Some(expr);
             parsed_cols.push(idx);
         }
     }
@@ -349,8 +351,8 @@ pub fn unlink_calculated_variable(sheet: &mut DataSheet, col: usize) -> Result<O
 }
 
 fn col_display_name(table: &MultipleVariablesTable, idx: usize) -> String {
-    let title = &table.variables[idx].title;
-    if title.trim().is_empty() { default_column_label(idx) } else { title.clone() }
+    let title = table.variables.get(idx).map_or("", |v| v.title.as_str());
+    if title.trim().is_empty() { default_column_label(idx) } else { title.to_owned() }
 }
 
 fn build_dependency_graph(
@@ -374,9 +376,13 @@ fn build_dependency_graph(
                 let name = col_display_name(table, col_idx);
                 return Err(TransformError::CircularDependency { cycle: vec![name.clone(), name] });
             }
-            if is_calc[dep] {
-                dependents[dep].push(col_idx);
-                in_degree[col_idx] += 1;
+            if is_calc.get(dep).copied().unwrap_or(false) {
+                if let Some(dep_list) = dependents.get_mut(dep) {
+                    dep_list.push(col_idx);
+                }
+                if let Some(deg) = in_degree.get_mut(col_idx) {
+                    *deg += 1;
+                }
             }
         }
     }
@@ -417,7 +423,7 @@ fn topo_sort_columns(
 ) -> Result<Vec<usize>, TransformError> {
     let mut ready = BinaryHeap::new();
     for &col_idx in parsed_cols {
-        if in_degree[col_idx] == 0 {
+        if in_degree.get(col_idx).copied() == Some(0) {
             ready.push(Reverse(col_idx));
         }
     }
@@ -425,16 +431,20 @@ fn topo_sort_columns(
     let mut order = Vec::with_capacity(parsed_cols.len());
     while let Some(Reverse(col)) = ready.pop() {
         order.push(col);
-        for &next in &dependents[col] {
-            in_degree[next] = in_degree[next].saturating_sub(1);
-            if in_degree[next] == 0 {
-                ready.push(Reverse(next));
+        if let Some(nexts) = dependents.get(col) {
+            for &next in nexts {
+                if let Some(deg) = in_degree.get_mut(next) {
+                    *deg = deg.saturating_sub(1);
+                    if *deg == 0 {
+                        ready.push(Reverse(next));
+                    }
+                }
             }
         }
     }
 
     if order.len() < parsed_cols.len() {
-        let remaining: Vec<usize> = parsed_cols.iter().copied().filter(|&c| in_degree[c] > 0).collect();
+        let remaining: Vec<usize> = parsed_cols.iter().copied().filter(|&c| in_degree.get(c).copied().unwrap_or(0) > 0).collect();
         let cycle = find_cycle_names(table, dependents, &remaining);
         return Err(TransformError::CircularDependency { cycle });
     }
@@ -445,7 +455,7 @@ fn topo_sort_columns(
 fn find_cycle_names(table: &MultipleVariablesTable, dependents: &[Vec<usize>], remaining: &[usize]) -> Vec<String> {
     let mut state = vec![0_u8; table.variables.len()];
     for &start in remaining {
-        if state[start] == 0
+        if state.get(start).copied() == Some(0)
             && let Some(cycle_idxs) = dfs_cycle(start, dependents, &mut state)
         {
             return cycle_idxs.into_iter().map(|i| col_display_name(table, i)).collect();
@@ -458,27 +468,36 @@ fn find_cycle_names(table: &MultipleVariablesTable, dependents: &[Vec<usize>], r
 fn dfs_cycle(start: usize, adj: &[Vec<usize>], state: &mut [u8]) -> Option<Vec<usize>> {
     let mut frames: Vec<(usize, usize)> = vec![(start, 0)];
     let mut path: Vec<usize> = vec![start];
-    state[start] = 1;
+    if let Some(slot) = state.get_mut(start) {
+        *slot = 1;
+    }
 
     while let Some((node, edge_idx)) = frames.last_mut() {
         let cur = *node;
-        if let Some(&next) = adj[cur].get(*edge_idx) {
+        if let Some(&next) = adj.get(cur).and_then(|edges| edges.get(*edge_idx)) {
             *edge_idx += 1;
-            if state[next] == 1 {
-                let pos = path.iter().position(|&x| x == next).unwrap_or(0);
-                let mut cycle = path[pos..].to_vec();
-                cycle.push(next);
-                return Some(cycle);
-            }
-            if state[next] == 0 {
-                state[next] = 1;
-                path.push(next);
-                frames.push((next, 0));
+            match state.get(next).copied() {
+                Some(1) => {
+                    let pos = path.iter().position(|&x| x == next).unwrap_or(0);
+                    let mut cycle = path.get(pos..).unwrap_or_default().to_vec();
+                    cycle.push(next);
+                    return Some(cycle);
+                }
+                Some(0) => {
+                    if let Some(slot) = state.get_mut(next) {
+                        *slot = 1;
+                    }
+                    path.push(next);
+                    frames.push((next, 0));
+                }
+                _ => {}
             }
         } else {
             let _ = frames.pop();
             let _ = path.pop();
-            state[cur] = 2;
+            if let Some(slot) = state.get_mut(cur) {
+                *slot = 2;
+            }
         }
     }
     None

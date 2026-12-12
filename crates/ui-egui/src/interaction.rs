@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
+use crate::error::UiError;
 use crate::grid_view::parse_localized_number_input;
 use crate::workspace_nav::{ActiveWorkspacePane, build_set_info_constant_command, build_set_info_notes_command};
 
@@ -387,16 +388,16 @@ impl VirtualWorkspaceFolder {
     /// Normalize and validate a clean relative virtual path (rejecting empty, root, or `..` segments).
     ///
     /// # Errors
-    /// Returns an error if the relative path is empty, absolute, contains backslashes, or escapes root.
-    pub fn normalize_rel_path(rel_path: &str) -> Result<String, String> {
+    /// Returns [`UiError`] if the relative path is empty, absolute, contains backslashes, or escapes root.
+    pub fn normalize_rel_path(rel_path: &str) -> Result<String, UiError> {
         let trimmed = rel_path.trim();
         if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.contains('\\') || trimmed.contains('\0') {
-            return Err(format!("invalid virtual workspace path `{rel_path}`"));
+            return Err(UiError::VirtualWorkspace(format!("invalid virtual workspace path `{rel_path}`")));
         }
         let mut parts = Vec::new();
         for seg in trimmed.split('/') {
             if seg.is_empty() || seg == "." || seg == ".." {
-                return Err(format!("unsafe virtual workspace path `{rel_path}`"));
+                return Err(UiError::VirtualWorkspace(format!("unsafe virtual workspace path `{rel_path}`")));
             }
             parts.push(seg);
         }
@@ -406,21 +407,21 @@ impl VirtualWorkspaceFolder {
     /// Write raw bytes at `rel_path` inside the virtual folder.
     ///
     /// # Errors
-    /// Returns an error if `rel_path` fails validation.
+    /// Returns [`UiError`] if `rel_path` fails validation.
     /// Write a relative file inside the virtual workspace while enforcing `ZipLimits::default()` caps.
-    pub fn write_file(&mut self, rel_path: &str, bytes: Vec<u8>) -> Result<(), String> {
+    pub fn write_file(&mut self, rel_path: &str, bytes: Vec<u8>) -> Result<(), UiError> {
         let clean = Self::normalize_rel_path(rel_path)?;
         let limits = ZipLimits::default();
         let bytes_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         if bytes_len > limits.max_entry_uncompressed_bytes {
-            return Err(format!(
+            return Err(UiError::VirtualWorkspace(format!(
                 "virtual workspace entry `{clean}` exceeds per-entry byte limit ({} > {})",
                 bytes.len(),
                 limits.max_entry_uncompressed_bytes
-            ));
+            )));
         }
         if !self.files.contains_key(&clean) && self.files.len() >= limits.max_entries {
-            return Err(format!("virtual workspace exceeds maximum entry count ({})", limits.max_entries));
+            return Err(UiError::VirtualWorkspace(format!("virtual workspace exceeds maximum entry count ({})", limits.max_entries)));
         }
         let current_total: u64 = self.files.values().fold(0u64, |acc, data| acc.saturating_add(u64::try_from(data.len()).unwrap_or(u64::MAX)));
         let existing_len = u64::try_from(self.files.get(&clean).map_or(0usize, Vec::len)).unwrap_or(u64::MAX);
@@ -428,7 +429,9 @@ impl VirtualWorkspaceFolder {
             .saturating_sub(existing_len)
             .checked_add(bytes_len)
             .filter(|&sum| sum <= limits.max_total_uncompressed_bytes)
-            .ok_or_else(|| format!("virtual workspace exceeds total byte budget ({} bytes max)", limits.max_total_uncompressed_bytes))?;
+            .ok_or_else(|| {
+                UiError::VirtualWorkspace(format!("virtual workspace exceeds total byte budget ({} bytes max)", limits.max_total_uncompressed_bytes))
+            })?;
         self.files.insert(clean, bytes);
         Ok(())
     }
@@ -436,8 +439,8 @@ impl VirtualWorkspaceFolder {
     /// Write UTF-8 text at `rel_path` inside the virtual folder.
     ///
     /// # Errors
-    /// Returns an error if `rel_path` fails validation.
-    pub fn write_text(&mut self, rel_path: &str, text: &str) -> Result<(), String> {
+    /// Returns [`UiError`] if `rel_path` fails validation.
+    pub fn write_text(&mut self, rel_path: &str, text: &str) -> Result<(), UiError> {
         self.write_file(rel_path, text.as_bytes().to_vec())
     }
 
@@ -451,12 +454,13 @@ impl VirtualWorkspaceFolder {
     /// Read UTF-8 text from `rel_path`, if present.
     ///
     /// # Errors
-    /// Returns an error if the stored bytes are not valid UTF-8.
-    pub fn read_text(&self, rel_path: &str) -> Result<Option<String>, String> {
+    /// Returns [`UiError`] if the stored bytes are not valid UTF-8.
+    pub fn read_text(&self, rel_path: &str) -> Result<Option<String>, UiError> {
         let Some(bytes) = self.read_file(rel_path) else {
             return Ok(None);
         };
-        let text = std::str::from_utf8(bytes).map_err(|err| format!("virtual file `{rel_path}` is not valid UTF-8: {err}"))?;
+        let text =
+            std::str::from_utf8(bytes).map_err(|err| UiError::VirtualWorkspace(format!("virtual file `{rel_path}` is not valid UTF-8: {err}")))?;
         Ok(Some(text.to_owned()))
     }
 
@@ -491,9 +495,9 @@ impl VirtualWorkspaceFolder {
     /// Serialize `doc` as a `.curvebook` archive at `file_name` inside this virtual workspace.
     ///
     /// # Errors
-    /// Returns an error if archive serialization or path validation fails.
-    pub fn save_project_archive(&mut self, file_name: &str, doc: &ProjectDocument) -> Result<usize, String> {
-        let bytes = save_project_bytes(doc).map_err(|err| err.to_string())?;
+    /// Returns [`UiError`] if archive serialization or path validation fails.
+    pub fn save_project_archive(&mut self, file_name: &str, doc: &ProjectDocument) -> Result<usize, UiError> {
+        let bytes = save_project_bytes(doc)?;
         let len = bytes.len();
         self.write_file(file_name, bytes)?;
         Ok(len)
@@ -502,133 +506,151 @@ impl VirtualWorkspaceFolder {
     /// Deserialize a `.curvebook` archive stored at `file_name` inside this virtual workspace.
     ///
     /// # Errors
-    /// Returns an error if `file_name` is missing or archive decoding fails.
-    pub fn open_project_archive(&self, file_name: &str) -> Result<ProjectDocument, String> {
-        let bytes = self.read_file(file_name).ok_or_else(|| format!("virtual file `{file_name}` not found"))?;
-        open_project_bytes(bytes).map_err(|err| err.to_string())
+    /// Returns [`UiError`] if `file_name` is missing or archive decoding fails.
+    pub fn open_project_archive(&self, file_name: &str) -> Result<ProjectDocument, UiError> {
+        let bytes = self.read_file(file_name).ok_or_else(|| UiError::NotFound(format!("virtual file `{file_name}` not found")))?;
+        Ok(open_project_bytes(bytes)?)
     }
 
     /// Validate entry-count, per-entry, and total byte caps against `ZipLimits::default()`.
     ///
     /// # Errors
-    /// Returns an error if any path is invalid or any storage limit is exceeded.
-    pub fn validate_limits(&self) -> Result<(), String> {
+    /// Returns [`UiError`] if any path is invalid or any storage limit is exceeded.
+    pub fn validate_limits(&self) -> Result<(), UiError> {
         let limits = ZipLimits::default();
         if self.files.len() > limits.max_entries {
-            return Err(format!("virtual workspace exceeds maximum entry count ({} > {})", self.files.len(), limits.max_entries));
+            return Err(UiError::VirtualWorkspace(format!(
+                "virtual workspace exceeds maximum entry count ({} > {})",
+                self.files.len(),
+                limits.max_entries
+            )));
         }
         let mut total_bytes = 0u64;
         for (path, bytes) in &self.files {
             let _ = Self::normalize_rel_path(path)?;
             let entry_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
             if entry_len > limits.max_entry_uncompressed_bytes {
-                return Err(format!(
+                return Err(UiError::VirtualWorkspace(format!(
                     "virtual workspace entry `{path}` exceeds per-entry byte limit ({} > {})",
                     bytes.len(),
                     limits.max_entry_uncompressed_bytes
-                ));
+                )));
             }
-            total_bytes = total_bytes
-                .checked_add(entry_len)
-                .filter(|&sum| sum <= limits.max_total_uncompressed_bytes)
-                .ok_or_else(|| format!("virtual workspace exceeds total byte budget ({} bytes max)", limits.max_total_uncompressed_bytes))?;
+            total_bytes = total_bytes.checked_add(entry_len).filter(|&sum| sum <= limits.max_total_uncompressed_bytes).ok_or_else(|| {
+                UiError::VirtualWorkspace(format!("virtual workspace exceeds total byte budget ({} bytes max)", limits.max_total_uncompressed_bytes))
+            })?;
         }
         let _ = total_bytes;
         Ok(())
     }
 
-    fn validate_manifest_and_assets(&self, doc_bytes: &[u8], raw_doc: &Value, from_version: u32) -> Result<ValidatedVirtualManifest, String> {
-        let manifest_bytes = self.read_file("manifest.json").ok_or_else(|| String::from("virtual snapshot missing `manifest.json`"))?;
-        let manifest_val: Value = serde_json::from_slice(manifest_bytes).map_err(|err| format!("failed decoding virtual `manifest.json`: {err}"))?;
-        let manifest_obj = manifest_val.as_object().ok_or_else(|| String::from("virtual `manifest.json` must be a JSON object"))?;
+    fn validate_manifest_and_assets(&self, doc_bytes: &[u8], raw_doc: &Value, from_version: u32) -> Result<ValidatedVirtualManifest, UiError> {
+        let manifest_bytes =
+            self.read_file("manifest.json").ok_or_else(|| UiError::VirtualWorkspace(String::from("virtual snapshot missing `manifest.json`")))?;
+        let manifest_val: Value = serde_json::from_slice(manifest_bytes)
+            .map_err(|err| UiError::VirtualWorkspace(format!("failed decoding virtual `manifest.json`: {err}")))?;
+        let manifest_obj =
+            manifest_val.as_object().ok_or_else(|| UiError::VirtualWorkspace(String::from("virtual `manifest.json` must be a JSON object")))?;
 
         let manifest_schema_version = manifest_obj
             .get("schema_version")
             .and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok())
-            .ok_or_else(|| String::from("virtual `manifest.json` missing valid `schema_version`"))?;
+            .ok_or_else(|| UiError::VirtualWorkspace(String::from("virtual `manifest.json` missing valid `schema_version`")))?;
         if manifest_schema_version > CURRENT_SCHEMA_VERSION {
-            return Err(format!("unsupported virtual `manifest.json` schema_version {manifest_schema_version}"));
+            return Err(UiError::VirtualWorkspace(format!("unsupported virtual `manifest.json` schema_version {manifest_schema_version}")));
         }
         if manifest_schema_version != from_version {
-            return Err(format!(
+            return Err(UiError::VirtualWorkspace(format!(
                 "virtual `manifest.json` schema_version ({manifest_schema_version}) does not match `document.json` ({from_version})"
-            ));
+            )));
         }
         if let Some(title_val) = manifest_obj.get("title") {
-            let manifest_title = title_val.as_str().ok_or_else(|| String::from("virtual `manifest.json` has non-string `title`"))?;
+            let manifest_title =
+                title_val.as_str().ok_or_else(|| UiError::VirtualWorkspace(String::from("virtual `manifest.json` has non-string `title`")))?;
             if let Some(raw_title) = raw_doc.get("title").and_then(Value::as_str)
                 && manifest_title != raw_title
             {
-                return Err(String::from("virtual `manifest.json` title does not match `document.json`"));
+                return Err(UiError::VirtualWorkspace(String::from("virtual `manifest.json` title does not match `document.json`")));
             }
         }
 
         let is_archive_manifest = manifest_obj.contains_key("format") || manifest_obj.contains_key("kind") || manifest_obj.contains_key("assets");
         if is_archive_manifest {
             if !manifest_obj.contains_key("format") || !manifest_obj.contains_key("document_crc32") {
-                return Err(String::from("archive virtual `manifest.json` missing `format` or `document_crc32`"));
+                return Err(UiError::VirtualWorkspace(String::from("archive virtual `manifest.json` missing `format` or `document_crc32`")));
             }
-            let archive_manifest: ArchiveManifest =
-                serde_json::from_value(manifest_val.clone()).map_err(|err| format!("invalid archive virtual `manifest.json`: {err}"))?;
+            let archive_manifest: ArchiveManifest = serde_json::from_value(manifest_val.clone())
+                .map_err(|err| UiError::VirtualWorkspace(format!("invalid archive virtual `manifest.json`: {err}")))?;
             if archive_manifest.format != "curvebook-archive" {
-                return Err(format!("unsupported virtual `manifest.json` format `{}`", archive_manifest.format));
+                return Err(UiError::VirtualWorkspace(format!("unsupported virtual `manifest.json` format `{}`", archive_manifest.format)));
             }
             if archive_manifest.kind != ArchiveKind::Project {
-                return Err(format!("virtual workspace requires project archive, got `{}`", archive_manifest.kind.as_str()));
+                return Err(UiError::VirtualWorkspace(format!(
+                    "virtual workspace requires project archive, got `{}`",
+                    archive_manifest.kind.as_str()
+                )));
             }
             let actual_doc_crc = virtual_crc32_ieee(doc_bytes);
             if archive_manifest.document_crc32 != actual_doc_crc {
-                return Err(format!(
+                return Err(UiError::VirtualWorkspace(format!(
                     "virtual `document.json` CRC-32 mismatch (manifest {:08x} != actual {actual_doc_crc:08x})",
                     archive_manifest.document_crc32
-                ));
+                )));
             }
             let limits = ZipLimits::default();
             if archive_manifest.sheets.len() > limits.max_entries {
-                return Err(format!(
+                return Err(UiError::VirtualWorkspace(format!(
                     "archive virtual `manifest.json` sheet count {} exceeds limit {}",
                     archive_manifest.sheets.len(),
                     limits.max_entries
-                ));
+                )));
             }
             let mut seen_sections = HashSet::with_capacity(archive_manifest.sheets.len());
             for entry in &archive_manifest.sheets {
                 if !seen_sections.insert((entry.section, entry.id.as_str().to_owned())) {
-                    return Err(format!("archive virtual `manifest.json` contains duplicate sheet `{}`", entry.id.as_str()));
+                    return Err(UiError::VirtualWorkspace(format!(
+                        "archive virtual `manifest.json` contains duplicate sheet `{}`",
+                        entry.id.as_str()
+                    )));
                 }
                 if entry.section == SheetSection::Data {
-                    let csv_path = entry
-                        .csv_path
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .ok_or_else(|| format!("archive virtual `manifest.json` data sheet `{}` missing `csv_path`", entry.id.as_str()))?;
+                    let csv_path = entry.csv_path.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| {
+                        UiError::VirtualWorkspace(format!("archive virtual `manifest.json` data sheet `{}` missing `csv_path`", entry.id.as_str()))
+                    })?;
                     let clean_csv = Self::normalize_rel_path(csv_path)?;
-                    let csv_bytes =
-                        self.read_file(&clean_csv).ok_or_else(|| format!("virtual `manifest.json` references missing sheet `{clean_csv}`"))?;
-                    let expected_crc =
-                        entry.crc32.ok_or_else(|| format!("archive virtual `manifest.json` data sheet `{}` missing `crc32`", entry.id.as_str()))?;
+                    let csv_bytes = self
+                        .read_file(&clean_csv)
+                        .ok_or_else(|| UiError::VirtualWorkspace(format!("virtual `manifest.json` references missing sheet `{clean_csv}`")))?;
+                    let expected_crc = entry.crc32.ok_or_else(|| {
+                        UiError::VirtualWorkspace(format!("archive virtual `manifest.json` data sheet `{}` missing `crc32`", entry.id.as_str()))
+                    })?;
                     let actual_crc = virtual_crc32_ieee(csv_bytes);
                     if expected_crc != actual_crc {
-                        return Err(format!("virtual `{clean_csv}` CRC-32 mismatch (manifest {expected_crc:08x} != actual {actual_crc:08x})"));
+                        return Err(UiError::VirtualWorkspace(format!(
+                            "virtual `{clean_csv}` CRC-32 mismatch (manifest {expected_crc:08x} != actual {actual_crc:08x})"
+                        )));
                     }
                 } else if let Some(csv_path) = entry.csv_path.as_deref().filter(|s| !s.is_empty()) {
                     let clean_csv = Self::normalize_rel_path(csv_path)?;
-                    let csv_bytes =
-                        self.read_file(&clean_csv).ok_or_else(|| format!("virtual `manifest.json` references missing sheet `{clean_csv}`"))?;
+                    let csv_bytes = self
+                        .read_file(&clean_csv)
+                        .ok_or_else(|| UiError::VirtualWorkspace(format!("virtual `manifest.json` references missing sheet `{clean_csv}`")))?;
                     if let Some(expected_crc) = entry.crc32 {
                         let actual_crc = virtual_crc32_ieee(csv_bytes);
                         if expected_crc != actual_crc {
-                            return Err(format!("virtual `{clean_csv}` CRC-32 mismatch (manifest {expected_crc:08x} != actual {actual_crc:08x})"));
+                            return Err(UiError::VirtualWorkspace(format!(
+                                "virtual `{clean_csv}` CRC-32 mismatch (manifest {expected_crc:08x} != actual {actual_crc:08x})"
+                            )));
                         }
                     }
                 }
             }
             if archive_manifest.assets.len() > MAX_PROJECT_IMAGE_ASSETS {
-                return Err(format!(
+                return Err(UiError::VirtualWorkspace(format!(
                     "archive virtual `manifest.json` asset count {} exceeds limit {MAX_PROJECT_IMAGE_ASSETS}",
                     archive_manifest.assets.len()
-                ));
+                )));
             }
             let mut seen_asset_paths = BTreeSet::new();
             let mut hydrated_assets = BTreeMap::new();
@@ -636,32 +658,41 @@ impl VirtualWorkspaceFolder {
             for asset in &archive_manifest.assets {
                 let clean_asset = Self::normalize_rel_path(&asset.path)?;
                 if !seen_asset_paths.insert(clean_asset.clone()) {
-                    return Err(format!("archive virtual `manifest.json` contains duplicate asset path `{clean_asset}`"));
+                    return Err(UiError::VirtualWorkspace(format!("archive virtual `manifest.json` contains duplicate asset path `{clean_asset}`")));
                 }
                 if hydrated_assets.contains_key(&asset.asset_id) {
-                    return Err(format!("archive virtual `manifest.json` contains duplicate asset id `{}`", asset.asset_id));
+                    return Err(UiError::VirtualWorkspace(format!(
+                        "archive virtual `manifest.json` contains duplicate asset id `{}`",
+                        asset.asset_id
+                    )));
                 }
-                let asset_bytes =
-                    self.read_file(&clean_asset).ok_or_else(|| format!("virtual `manifest.json` references missing asset `{clean_asset}`"))?;
+                let asset_bytes = self
+                    .read_file(&clean_asset)
+                    .ok_or_else(|| UiError::VirtualWorkspace(format!("virtual `manifest.json` references missing asset `{clean_asset}`")))?;
                 if asset_bytes.len() > MAX_IMAGE_ASSET_BYTES {
-                    return Err(format!("virtual asset `{clean_asset}` exceeds maximum asset size ({MAX_IMAGE_ASSET_BYTES} bytes)"));
+                    return Err(UiError::VirtualWorkspace(format!(
+                        "virtual asset `{clean_asset}` exceeds maximum asset size ({MAX_IMAGE_ASSET_BYTES} bytes)"
+                    )));
                 }
                 total_asset_bytes = total_asset_bytes.saturating_add(asset_bytes.len());
                 if total_asset_bytes > MAX_PROJECT_IMAGE_ASSET_BYTES {
-                    return Err(format!(
+                    return Err(UiError::VirtualWorkspace(format!(
                         "archive virtual `manifest.json` total image asset bytes {total_asset_bytes} exceeds limit {MAX_PROJECT_IMAGE_ASSET_BYTES}"
-                    ));
+                    )));
                 }
                 if u64::try_from(asset_bytes.len()).unwrap_or(u64::MAX) != asset.byte_len {
-                    return Err(format!(
+                    return Err(UiError::VirtualWorkspace(format!(
                         "virtual asset `{clean_asset}` byte length {} disagrees with manifest {}",
                         asset_bytes.len(),
                         asset.byte_len
-                    ));
+                    )));
                 }
                 let actual_crc = virtual_crc32_ieee(asset_bytes);
                 if asset.crc32 != actual_crc {
-                    return Err(format!("virtual asset `{clean_asset}` CRC-32 mismatch (manifest {:08x} != actual {actual_crc:08x})", asset.crc32));
+                    return Err(UiError::VirtualWorkspace(format!(
+                        "virtual asset `{clean_asset}` CRC-32 mismatch (manifest {:08x} != actual {actual_crc:08x})",
+                        asset.crc32
+                    )));
                 }
                 hydrated_assets.insert(asset.asset_id.clone(), (asset.media_type, asset_bytes.to_vec()));
             }
@@ -671,32 +702,38 @@ impl VirtualWorkspaceFolder {
         if let Some(root_val) = manifest_obj.get("root_name")
             && !root_val.is_string()
         {
-            return Err(String::from("virtual `manifest.json` has non-string `root_name`"));
+            return Err(UiError::VirtualWorkspace(String::from("virtual `manifest.json` has non-string `root_name`")));
         }
         if let Some(crc_val) = manifest_obj.get("document_crc32") {
             verify_manifest_crc32("document.json", crc_val, doc_bytes)?;
         }
 
-        let sheets_arr =
-            manifest_obj.get("sheets").and_then(Value::as_array).ok_or_else(|| String::from("virtual `manifest.json` missing `sheets` array"))?;
+        let sheets_arr = manifest_obj
+            .get("sheets")
+            .and_then(Value::as_array)
+            .ok_or_else(|| UiError::VirtualWorkspace(String::from("virtual `manifest.json` missing `sheets` array")))?;
         let mut seen_sheet_ids = BTreeSet::new();
         for sheet_entry in sheets_arr {
-            let obj = sheet_entry.as_object().ok_or_else(|| String::from("virtual `manifest.json` sheet entry must be an object"))?;
+            let obj = sheet_entry
+                .as_object()
+                .ok_or_else(|| UiError::VirtualWorkspace(String::from("virtual `manifest.json` sheet entry must be an object")))?;
             let sheet_id = obj
                 .get("id")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| String::from("virtual `manifest.json` sheet entry missing `id`"))?;
+                .ok_or_else(|| UiError::VirtualWorkspace(String::from("virtual `manifest.json` sheet entry missing `id`")))?;
             if !seen_sheet_ids.insert(sheet_id.to_owned()) {
-                return Err(format!("virtual `manifest.json` contains duplicate sheet `{sheet_id}`"));
+                return Err(UiError::VirtualWorkspace(format!("virtual `manifest.json` contains duplicate sheet `{sheet_id}`")));
             }
             let csv_path = obj
                 .get("csv_path")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| String::from("virtual `manifest.json` sheet entry missing `csv_path`"))?;
+                .ok_or_else(|| UiError::VirtualWorkspace(String::from("virtual `manifest.json` sheet entry missing `csv_path`")))?;
             let clean_csv = Self::normalize_rel_path(csv_path)?;
-            let csv_bytes = self.read_file(&clean_csv).ok_or_else(|| format!("virtual `manifest.json` references missing sheet `{clean_csv}`"))?;
+            let csv_bytes = self
+                .read_file(&clean_csv)
+                .ok_or_else(|| UiError::VirtualWorkspace(format!("virtual `manifest.json` references missing sheet `{clean_csv}`")))?;
             if let Some(crc_val) = obj.get("crc32") {
                 verify_manifest_crc32(&clean_csv, crc_val, csv_bytes)?;
             }
@@ -708,10 +745,10 @@ impl VirtualWorkspaceFolder {
     /// and `sheets/<id>.csv`) directly into memory with zero filesystem access (`QOL-10`).
     ///
     /// # Errors
-    /// Returns an error if serialization fails or storage caps are exceeded.
-    pub fn save_unpacked_snapshot(&mut self, doc: &ProjectDocument) -> Result<usize, String> {
-        doc.validate_structural_limits().map_err(|err| format!("invalid project structural limits: {err}"))?;
-        let doc_bytes = serde_json::to_vec_pretty(doc).map_err(|err| err.to_string())?;
+    /// Returns [`UiError`] if serialization fails or storage caps are exceeded.
+    pub fn save_unpacked_snapshot(&mut self, doc: &ProjectDocument) -> Result<usize, UiError> {
+        doc.validate_structural_limits().map_err(|err| UiError::VirtualWorkspace(format!("invalid project structural limits: {err}")))?;
+        let doc_bytes = serde_json::to_vec_pretty(doc)?;
         let mut staged = self.clone();
         staged.files.retain(|k, _| !k.starts_with("sheets/"));
         let mut sheet_entries = Vec::with_capacity(doc.data_sheets.len());
@@ -733,7 +770,7 @@ impl VirtualWorkspaceFolder {
                     collision_idx += 1;
                 }
             }
-            let csv_text = export_datasheet_to_csv(ds, &curvebook_format::CsvOptions::csv()).map_err(|err| err.to_string())?;
+            let csv_text = export_datasheet_to_csv(ds, &curvebook_format::CsvOptions::csv())?;
             staged.write_file(&csv_rel, csv_text.into_bytes())?;
             sheet_entries.push(json!({ "id": ds.id.as_str(), "title": ds.title, "csv_path": csv_rel }));
         }
@@ -742,8 +779,7 @@ impl VirtualWorkspaceFolder {
             "title": doc.title,
             "schema_version": doc.schema_version,
             "sheets": sheet_entries,
-        }))
-        .map_err(|err| err.to_string())?;
+        }))?;
         staged.write_file("document.json", doc_bytes)?;
         staged.write_file("manifest.json", manifest_bytes)?;
         staged.validate_limits()?;
@@ -754,23 +790,30 @@ impl VirtualWorkspaceFolder {
     /// Load and validate a [`ProjectDocument`] from `manifest.json` + `document.json` in this virtual workspace (`QOL-10`).
     ///
     /// # Errors
-    /// Returns an error if limits are exceeded or `manifest.json`, `document.json`, or declared sheets are missing/corrupt.
-    pub fn open_unpacked_snapshot(&self) -> Result<ProjectDocument, String> {
+    /// Returns [`UiError`] if limits are exceeded or `manifest.json`, `document.json`, or declared sheets are missing/corrupt.
+    pub fn open_unpacked_snapshot(&self) -> Result<ProjectDocument, UiError> {
         self.validate_limits()?;
-        let bytes = self.read_file("document.json").ok_or_else(|| String::from("virtual snapshot missing `document.json`"))?;
-        let raw: Value = serde_json::from_slice(bytes).map_err(|err| format!("failed decoding virtual `document.json`: {err}"))?;
+        let bytes =
+            self.read_file("document.json").ok_or_else(|| UiError::VirtualWorkspace(String::from("virtual snapshot missing `document.json`")))?;
+        let raw: Value =
+            serde_json::from_slice(bytes).map_err(|err| UiError::VirtualWorkspace(format!("failed decoding virtual `document.json`: {err}")))?;
         let from_version = match raw.get("schema_version") {
             None | Some(Value::Null) => 0_u32,
-            Some(v) => {
-                v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| String::from("virtual `document.json` has invalid `schema_version`"))?
-            }
+            Some(v) => v
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| UiError::VirtualWorkspace(String::from("virtual `document.json` has invalid `schema_version`")))?,
         };
         if from_version > CURRENT_SCHEMA_VERSION {
-            return Err(format!("unsupported virtual `document.json` schema_version {from_version} (max {CURRENT_SCHEMA_VERSION})"));
+            return Err(UiError::VirtualWorkspace(format!(
+                "unsupported virtual `document.json` schema_version {from_version} (max {CURRENT_SCHEMA_VERSION})"
+            )));
         }
         let validated_manifest = self.validate_manifest_and_assets(bytes, &raw, from_version)?;
-        let migrated = migrate_document_json(raw, from_version).map_err(|err| format!("failed migrating virtual `document.json`: {err}"))?;
-        let mut doc: ProjectDocument = serde_json::from_value(migrated).map_err(|err| format!("failed decoding virtual `document.json`: {err}"))?;
+        let migrated = migrate_document_json(raw, from_version)
+            .map_err(|err| UiError::VirtualWorkspace(format!("failed migrating virtual `document.json`: {err}")))?;
+        let mut doc: ProjectDocument =
+            serde_json::from_value(migrated).map_err(|err| UiError::VirtualWorkspace(format!("failed decoding virtual `document.json`: {err}")))?;
         match validated_manifest {
             ValidatedVirtualManifest::Archive { manifest, hydrated_assets } => {
                 hydrate_virtual_image_assets(&mut doc, &manifest.assets, hydrated_assets)?;
@@ -778,12 +821,14 @@ impl VirtualWorkspaceFolder {
             }
             ValidatedVirtualManifest::Unpacked { sheet_ids } => {
                 if doc.data_sheets.len() != sheet_ids.len() || doc.data_sheets.iter().any(|ds| !sheet_ids.contains(ds.id.as_str())) {
-                    return Err(String::from("virtual `manifest.json` sheet entries do not match `document.json` data sheets"));
+                    return Err(UiError::VirtualWorkspace(String::from(
+                        "virtual `manifest.json` sheet entries do not match `document.json` data sheets",
+                    )));
                 }
             }
         }
-        doc.validate_structural_limits().map_err(|err| format!("invalid virtual `document.json`: {err}"))?;
-        validate_project_document(&doc).map_err(|err| format!("invalid virtual `document.json`: {err}"))?;
+        doc.validate_structural_limits().map_err(|err| UiError::VirtualWorkspace(format!("invalid virtual `document.json`: {err}")))?;
+        validate_project_document(&doc).map_err(|err| UiError::VirtualWorkspace(format!("invalid virtual `document.json`: {err}")))?;
         Ok(doc)
     }
 }
@@ -797,41 +842,52 @@ fn hydrate_virtual_image_assets(
     doc: &mut ProjectDocument,
     manifest_assets: &[AssetManifestEntry],
     mut hydrated_assets: BTreeMap<String, (ImageMimeKind, Vec<u8>)>,
-) -> Result<(), String> {
+) -> Result<(), UiError> {
     if doc.image_assets.len() > MAX_PROJECT_IMAGE_ASSETS {
-        return Err(format!("virtual `document.json` image asset count {} exceeds limit {MAX_PROJECT_IMAGE_ASSETS}", doc.image_assets.len()));
+        return Err(UiError::VirtualWorkspace(format!(
+            "virtual `document.json` image asset count {} exceeds limit {MAX_PROJECT_IMAGE_ASSETS}",
+            doc.image_assets.len()
+        )));
     }
     let mut seen_ids = BTreeSet::new();
     let mut total_bytes = 0usize;
     for asset in &mut doc.image_assets {
         if !seen_ids.insert(asset.asset_id.clone()) {
-            return Err(format!("virtual `document.json` contains duplicate image asset `{}`", asset.asset_id));
+            return Err(UiError::VirtualWorkspace(format!("virtual `document.json` contains duplicate image asset `{}`", asset.asset_id)));
         }
         let Some((loaded_mime, loaded_bytes)) = hydrated_assets.remove(&asset.asset_id) else {
-            return Err(format!("virtual `manifest.json` missing image asset `{}` declared in `document.json`", asset.asset_id));
+            return Err(UiError::VirtualWorkspace(format!(
+                "virtual `manifest.json` missing image asset `{}` declared in `document.json`",
+                asset.asset_id
+            )));
         };
         if loaded_mime != asset.media_type {
-            return Err(format!(
+            return Err(UiError::VirtualWorkspace(format!(
                 "virtual image asset `{}` media_type {:?} in `document.json` disagrees with {:?} in `manifest.json`",
                 asset.asset_id, asset.media_type, loaded_mime
-            ));
+            )));
         }
         total_bytes = total_bytes.saturating_add(loaded_bytes.len());
         if total_bytes > MAX_PROJECT_IMAGE_ASSET_BYTES {
-            return Err(format!("virtual `document.json` total image asset bytes {total_bytes} exceeds limit {MAX_PROJECT_IMAGE_ASSET_BYTES}"));
+            return Err(UiError::VirtualWorkspace(format!(
+                "virtual `document.json` total image asset bytes {total_bytes} exceeds limit {MAX_PROJECT_IMAGE_ASSET_BYTES}"
+            )));
         }
         if !asset.bytes.is_empty() && asset.bytes != loaded_bytes {
-            return Err(format!("virtual image asset `{}` inline bytes disagree with external payload", asset.asset_id));
+            return Err(UiError::VirtualWorkspace(format!("virtual image asset `{}` inline bytes disagree with external payload", asset.asset_id)));
         }
         asset.bytes = loaded_bytes;
     }
     if let Some(orphan) = manifest_assets.iter().find(|entry| hydrated_assets.contains_key(&entry.asset_id)) {
-        return Err(format!("virtual `manifest.json` declares image asset `{}` missing from `document.json`", orphan.asset_id));
+        return Err(UiError::VirtualWorkspace(format!(
+            "virtual `manifest.json` declares image asset `{}` missing from `document.json`",
+            orphan.asset_id
+        )));
     }
     Ok(())
 }
 
-fn validate_archive_manifest_sections(doc: &ProjectDocument, manifest: &ArchiveManifest) -> Result<(), String> {
+fn validate_archive_manifest_sections(doc: &ProjectDocument, manifest: &ArchiveManifest) -> Result<(), UiError> {
     let mut expected = HashSet::with_capacity(doc.total_sheet_count());
     for ds in &doc.data_sheets {
         expected.insert((SheetSection::Data, ds.id.as_str().to_owned()));
@@ -850,7 +906,7 @@ fn validate_archive_manifest_sections(doc: &ProjectDocument, manifest: &ArchiveM
     }
     let actual: HashSet<(SheetSection, String)> = manifest.sheets.iter().map(|s| (s.section, s.id.as_str().to_owned())).collect();
     if actual != expected {
-        return Err(String::from("archive virtual `manifest.json` sheet entries do not match `document.json`"));
+        return Err(UiError::VirtualWorkspace(String::from("archive virtual `manifest.json` sheet entries do not match `document.json`")));
     }
     Ok(())
 }
@@ -867,47 +923,16 @@ fn virtual_crc32_ieee(bytes: &[u8]) -> u32 {
     !crc
 }
 
-fn verify_manifest_crc32(entry_name: &str, crc_val: &Value, bytes: &[u8]) -> Result<(), String> {
+fn verify_manifest_crc32(entry_name: &str, crc_val: &Value, bytes: &[u8]) -> Result<(), UiError> {
     let expected = crc_val
         .as_u64()
         .and_then(|n| u32::try_from(n).ok())
-        .ok_or_else(|| format!("virtual `manifest.json` entry `{entry_name}` has invalid `crc32`"))?;
+        .ok_or_else(|| UiError::VirtualWorkspace(format!("virtual `manifest.json` entry `{entry_name}` has invalid `crc32`")))?;
     let actual = virtual_crc32_ieee(bytes);
     if expected != actual {
-        return Err(format!("virtual `{entry_name}` CRC-32 mismatch (manifest {expected:08x} != actual {actual:08x})"));
+        return Err(UiError::VirtualWorkspace(format!("virtual `{entry_name}` CRC-32 mismatch (manifest {expected:08x} != actual {actual:08x})")));
     }
     Ok(())
-}
-
-/// Persistent container scroll offsets stored on `InteractionControllerState`.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-pub struct ScrollStateStore {
-    pub offsets: BTreeMap<String, [f64; 2]>,
-}
-
-impl ScrollStateStore {
-    /// Read current `[x, y]` scroll offset for `container_id`.
-    #[must_use]
-    pub fn offset(&self, container_id: &str) -> [f64; 2] {
-        self.offsets.get(container_id).copied().unwrap_or([0.0, 0.0])
-    }
-}
-
-/// Option item inside a scrollable [`OpenDropdownState`] popup.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DropdownOption {
-    pub value: String,
-    pub label: String,
-    pub enabled: bool,
-}
-
-/// Currently open dropdown menu popup state.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OpenDropdownState {
-    pub dropdown_id: String,
-    pub label: String,
-    pub selected_value: String,
-    pub options: Vec<DropdownOption>,
 }
 
 /// Interactive single/multi-line text editing buffer (caret, selection, clipboard, IME preedit).
@@ -1139,10 +1164,6 @@ pub struct InteractionControllerState {
     #[serde(default)]
     pub open_menu: Option<String>,
     #[serde(default)]
-    pub open_dropdown: Option<OpenDropdownState>,
-    #[serde(default)]
-    pub scroll_offsets: ScrollStateStore,
-    #[serde(default)]
     pub text_field_buffers: TextFieldBufferMap,
     #[serde(default)]
     pub last_clipboard_text: Option<String>,
@@ -1178,7 +1199,7 @@ pub struct UiEventOutcome {
     pub command_result: Option<Value>,
 }
 
-fn dispatch_ui_event_inner(app: &mut UiApp, event: UiInputEvent, metrics: ViewportMetrics) -> Result<UiEventOutcome, String> {
+fn dispatch_ui_event_inner(app: &mut UiApp, event: UiInputEvent, metrics: ViewportMetrics) -> Result<UiEventOutcome, UiError> {
     let outcome = match event {
         UiInputEvent::PointerDown { x, y, button, .. } => {
             app.interaction.last_logical_pos = Some([x, y]);
@@ -1224,8 +1245,8 @@ fn dispatch_ui_event_inner(app: &mut UiApp, event: UiInputEvent, metrics: Viewpo
 /// Dispatch an interactive [`UiInputEvent`] against `app` under `metrics` (`G6`, `M7`).
 ///
 /// # Errors
-/// Returns a descriptive error string if a triggered engine or UI command fails.
-pub fn dispatch_ui_event(app: &mut UiApp, event: UiInputEvent, metrics: ViewportMetrics) -> Result<UiEventOutcome, String> {
+/// Returns [`UiError`] if a triggered engine or UI command fails.
+pub fn dispatch_ui_event(app: &mut UiApp, event: UiInputEvent, metrics: ViewportMetrics) -> Result<UiEventOutcome, UiError> {
     dispatch_ui_event_inner(app, event, metrics)
 }
 
@@ -1273,7 +1294,7 @@ fn clear_context_menu_state(app: &mut UiApp) {
 /// Dispatch a mouse-wheel or trackpad scroll event across data sheets and graph/layout canvases.
 ///
 /// # Errors
-/// Returns an error string only if a triggered state refresh fails.
+/// Returns [`UiError`] only if a triggered state refresh fails.
 pub fn dispatch_mouse_wheel(
     app: &mut UiApp,
     metrics: ViewportMetrics,
@@ -1282,7 +1303,7 @@ pub fn dispatch_mouse_wheel(
     delta_x: f64,
     delta_y: f64,
     modifiers: KeyModifiers,
-) -> Result<UiEventOutcome, String> {
+) -> Result<UiEventOutcome, UiError> {
     if !delta_x.is_finite() || !delta_y.is_finite() {
         return Ok(UiEventOutcome { handled: false, action: String::from("mouse_wheel_invalid"), ..Default::default() });
     }
@@ -1306,9 +1327,9 @@ pub fn dispatch_mouse_wheel(
     Ok(UiEventOutcome { handled: false, action: String::from("mouse_wheel_ignored"), ..Default::default() })
 }
 
-fn execute_engine_value(app: &mut UiApp, command_id: &str, params: Value) -> Result<Value, String> {
-    let outcome = app.execute_command(command_id, params).map_err(|err| err.to_string())?;
-    serde_json::to_value(outcome).map_err(|err| format!("failed to serialize command outcome: {err}"))
+fn execute_engine_value(app: &mut UiApp, command_id: &str, params: Value) -> Result<Value, UiError> {
+    let outcome = app.execute_command(command_id, params)?;
+    Ok(serde_json::to_value(outcome)?)
 }
 
 fn handle_wheel_zoom(app: &mut UiApp, metrics: ViewportMetrics, logical_pos: [f64; 2], delta_y: f64) -> UiEventOutcome {
@@ -1520,7 +1541,7 @@ fn parse_f64_list_text(raw: &str, preset: &crate::i18n::LocalePreset) -> Option<
     Some(out)
 }
 
-fn parse_math_preset_str(raw: &str) -> Result<Option<curvebook_doc::MathTransformPreset>, String> {
+fn parse_math_preset_str(raw: &str) -> Result<Option<curvebook_doc::MathTransformPreset>, UiError> {
     use curvebook_doc::MathTransformPreset;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1543,7 +1564,7 @@ fn parse_math_preset_str(raw: &str) -> Result<Option<curvebook_doc::MathTransfor
         (_, "logit" | "logitx" | "logity") => MathTransformPreset::Logit,
         (_, "probit" | "probitx" | "probity") => MathTransformPreset::Probit,
         (_, "arcsinsqrt" | "arcsinsqrtx" | "arcsinsqrty") => MathTransformPreset::ArcsinSqrt,
-        _ => return Err(format!("unknown math transform preset `{raw}`")),
+        _ => return Err(UiError::InvalidParam(format!("unknown math transform preset `{raw}`"))),
     };
     Ok(Some(preset))
 }
@@ -1552,7 +1573,7 @@ fn apply_transform_formula_str(
     raw: &str,
     x_slot: &mut Option<curvebook_doc::MathTransformPreset>,
     y_slot: &mut Option<curvebook_doc::MathTransformPreset>,
-) -> Result<(), String> {
+) -> Result<(), UiError> {
     for part in raw.split(';').map(str::trim).filter(|s| !s.is_empty()) {
         if let Some((lhs, rhs)) = part.split_once('=') {
             let axis = lhs.trim().to_ascii_lowercase();
@@ -1560,7 +1581,7 @@ fn apply_transform_formula_str(
             match axis.as_str() {
                 "x" | "x_transform" => *x_slot = parsed,
                 "y" | "y_transform" => *y_slot = parsed,
-                _ => return Err(format!("unsupported transform formula target `{lhs}`")),
+                _ => return Err(UiError::InvalidParam(format!("unsupported transform formula target `{lhs}`"))),
             }
         } else {
             *y_slot = parse_math_preset_str(part)?;
@@ -2045,13 +2066,13 @@ pub(crate) fn resolve_figure_sheet_for_shortcut(app: &UiApp) -> Option<SheetId> 
     doc.active_sheet_id.as_ref().filter(|id| is_figure(id)).cloned()
 }
 
-fn copy_figure_sheet_bundle(app: &mut UiApp, sheet_id: &SheetId, _metrics: ViewportMetrics) -> Result<UiEventOutcome, String> {
+fn copy_figure_sheet_bundle(app: &mut UiApp, sheet_id: &SheetId, _metrics: ViewportMetrics) -> Result<UiEventOutcome, UiError> {
     copy_figure_sheet_bundle_dpi(app, sheet_id, crate::os_integration::FIGURE_CLIPBOARD_DPI)
 }
 
-pub(crate) fn copy_figure_sheet_bundle_dpi(app: &mut UiApp, sheet_id: &SheetId, dpi: u16) -> Result<UiEventOutcome, String> {
+pub(crate) fn copy_figure_sheet_bundle_dpi(app: &mut UiApp, sheet_id: &SheetId, dpi: u16) -> Result<UiEventOutcome, UiError> {
     let effective_dpi = dpi.max(72);
-    let bundle = crate::os_integration::ClipboardBundle::from_sheet(app.session(), sheet_id, effective_dpi)?;
+    let bundle = crate::os_integration::ClipboardBundle::from_sheet(app.session(), sheet_id, effective_dpi).map_err(UiError::Clipboard)?;
     let flavors = bundle.available_flavors();
     let pdf_bytes = bundle.pdf_bytes.len();
     let svg_bytes = bundle.svg.len();
@@ -2088,7 +2109,7 @@ pub(crate) fn copy_figure_sheet_bundle_dpi(app: &mut UiApp, sheet_id: &SheetId, 
         }
         Err(err) => {
             if let Some(obj) = payload.as_object_mut() {
-                obj.insert(String::from("os_clipboard"), json!({ "available": false, "error": err }));
+                obj.insert(String::from("os_clipboard"), json!({ "available": false, "error": err.to_string() }));
             }
             Ok(UiEventOutcome {
                 handled: true,
@@ -2100,7 +2121,7 @@ pub(crate) fn copy_figure_sheet_bundle_dpi(app: &mut UiApp, sheet_id: &SheetId, 
     }
 }
 
-fn try_handle_workspace_copy_shortcut(app: &mut UiApp, metrics: ViewportMetrics) -> Result<Option<UiEventOutcome>, String> {
+fn try_handle_workspace_copy_shortcut(app: &mut UiApp, metrics: ViewportMetrics) -> Result<Option<UiEventOutcome>, UiError> {
     if app.inline_editor.active {
         return Ok(None);
     }
@@ -2130,7 +2151,7 @@ fn read_clipboard_text_for_paste(app: &UiApp) -> Option<String> {
     app.interaction.last_clipboard_text.clone().filter(|t| !t.is_empty())
 }
 
-fn try_handle_workspace_paste_shortcut(app: &mut UiApp) -> Result<Option<UiEventOutcome>, String> {
+fn try_handle_workspace_paste_shortcut(app: &mut UiApp) -> Result<Option<UiEventOutcome>, UiError> {
     if app.nav.welcome.open || app.nav.gallery.open {
         return Ok(None);
     }
@@ -2141,7 +2162,7 @@ fn try_handle_workspace_paste_shortcut(app: &mut UiApp) -> Result<Option<UiEvent
         return Ok(None);
     };
     if let Some((x_row, x_subcol)) = app.grid.active_x_cell_for_sheet(&ds_id) {
-        let res = crate::grid_view::paste_text_into_active_x_cell(app, &ds_id, x_row, x_subcol, &clip).map_err(|e| e.to_string())?;
+        let res = crate::grid_view::paste_text_into_active_x_cell(app, &ds_id, x_row, x_subcol, &clip)?;
         app.grid.refresh_selection_stats(app.session.document());
         return Ok(Some(UiEventOutcome {
             handled: true,
@@ -2162,7 +2183,7 @@ fn try_handle_workspace_paste_shortcut(app: &mut UiApp) -> Result<Option<UiEvent
     }))
 }
 
-fn toggle_exclude_active_grid_cells(app: &mut UiApp) -> Result<Option<UiEventOutcome>, String> {
+fn toggle_exclude_active_grid_cells(app: &mut UiApp) -> Result<Option<UiEventOutcome>, UiError> {
     let doc = app.document().clone();
     let Some(sid) = doc.active_sheet_id.as_ref() else {
         return Ok(None);
@@ -2182,9 +2203,9 @@ fn toggle_exclude_active_grid_cells(app: &mut UiApp) -> Result<Option<UiEventOut
         let intents = std::mem::take(&mut app.grid.tool.pending_intents);
         app.execute_atomic_group(|a| {
             for intent in intents {
-                a.execute_command(&intent.command_id, intent.params).map_err(|e| e.to_string())?;
+                a.execute_command(&intent.command_id, intent.params)?;
             }
-            Ok::<(), String>(())
+            Ok::<(), UiError>(())
         })?;
         app.grid.refresh_selection_stats(app.session.document());
         return Ok(Some(UiEventOutcome {
@@ -2200,8 +2221,7 @@ fn toggle_exclude_active_grid_cells(app: &mut UiApp) -> Result<Option<UiEventOut
         app.execute_command(
             "table.excludeCells",
             json!({ "sheet_id": ds.id.as_str(), "target": "x", "excluded": next_excl, "row": row, "subcol": subcol }),
-        )
-        .map_err(|e| e.to_string())?;
+        )?;
         return Ok(Some(UiEventOutcome {
             handled: true,
             action: String::from("shortcut:grid.toggle_exclude_x"),
@@ -2213,8 +2233,7 @@ fn toggle_exclude_active_grid_cells(app: &mut UiApp) -> Result<Option<UiEventOut
         let cur_excl = ds.cell(CellCoord::from(c)).is_some_and(|cell| cell.excluded);
         let next_excl = !cur_excl;
         let single = SheetCellRange::new(CellCoord::from(c), CellCoord::from(c));
-        app.execute_command("table.excludeCells", json!({ "sheet_id": ds.id.as_str(), "excluded": next_excl, "range": single }))
-            .map_err(|e| e.to_string())?;
+        app.execute_command("table.excludeCells", json!({ "sheet_id": ds.id.as_str(), "excluded": next_excl, "range": single }))?;
         app.grid.refresh_selection_stats(app.session.document());
         return Ok(Some(UiEventOutcome {
             handled: true,
@@ -2226,7 +2245,7 @@ fn toggle_exclude_active_grid_cells(app: &mut UiApp) -> Result<Option<UiEventOut
     Ok(None)
 }
 
-fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifiers: KeyModifiers) -> Result<UiEventOutcome, String> {
+fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifiers: KeyModifiers) -> Result<UiEventOutcome, UiError> {
     let trimmed = key.trim();
     let is_space = key == " " || trimmed.eq_ignore_ascii_case("space");
     let modal_open = app.canvas_dialogs.active_dialog != ActiveDialog::None;
@@ -2305,7 +2324,7 @@ fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifie
         {
             app.egui_views.top_chrome.overflow_menu_open = false;
         }
-        if app.interaction.open_dropdown.take().is_some() || app.interaction.open_menu.take().is_some() {
+        if app.interaction.open_menu.take().is_some() {
             return Ok(UiEventOutcome { handled: true, action: String::from("popup.dismissed"), ..Default::default() });
         }
         if app.nav.welcome.open {
@@ -2328,11 +2347,10 @@ fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifie
         && !app.nav.welcome.open
         && !app.nav.gallery.open
         && app.interaction.open_menu.is_none()
-        && app.interaction.open_dropdown.is_none()
         && !text_focused
         && app.document().active_sheet_id.as_ref().is_some_and(|sid| app.document().data_sheet(sid).is_some())
     {
-        let outcome = crate::grid_view::handle_grid_key_down(app, trimmed, modifiers)?;
+        let outcome = crate::grid_view::handle_grid_key_down(app, trimmed, modifiers).map_err(UiError::InvalidParam)?;
         if outcome.handled {
             return Ok(outcome);
         }
@@ -2369,7 +2387,8 @@ fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifie
                     crate::control_io::host_routing::HostDialogOpener::ImportWizardPaste,
                     target_id.as_ref().map(SheetId::as_str),
                     None,
-                )?;
+                )
+                .map_err(UiError::DialogBlocked)?;
                 return Ok(UiEventOutcome {
                     handled: true,
                     action: String::from("shortcut:table.paste"),
@@ -2393,11 +2412,9 @@ fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifie
     }
 
     if secondary_ctrl_y_redo_allowed_for_os(cfg!(target_os = "macos"), app, text_focused, modifiers, trimmed) {
-        let outcome = app
-            .execute_typed(curvebook_engine::EngineCommand::EditRedo(curvebook_engine::cmd::edit::EmptyEditParams {}))
-            .map_err(|err| err.to_string())?;
+        let outcome = app.execute_typed(curvebook_engine::EngineCommand::EditRedo(curvebook_engine::cmd::edit::EmptyEditParams {}))?;
         clear_inspector_axis_buffers(app);
-        let result = serde_json::to_value(outcome).map_err(|err| format!("failed to serialize command outcome: {err}"))?;
+        let result = serde_json::to_value(outcome)?;
         return Ok(UiEventOutcome {
             handled: true,
             action: String::from("shortcut:edit.redo"),
@@ -2428,10 +2445,10 @@ fn handle_modal_key_down(
     trimmed: &str,
     is_space: bool,
     modifiers: KeyModifiers,
-) -> Result<UiEventOutcome, String> {
+) -> Result<UiEventOutcome, UiError> {
     if matches!(trimmed, "Escape" | "Esc") {
         clear_context_menu_state(app);
-        if app.interaction.open_dropdown.take().is_some() || app.interaction.open_menu.take().is_some() {
+        if app.interaction.open_menu.take().is_some() {
             return Ok(UiEventOutcome { handled: true, action: String::from("popup.dismissed"), ..Default::default() });
         }
         close_active_modal(app);
@@ -2482,7 +2499,8 @@ fn handle_modal_key_down(
                 command_id: Some(cmd_id.to_owned()),
                 command_result: Some(outcome.payload),
             })
-        })?;
+        })
+        .map_err(UiError::DialogBlocked)?;
         if app.canvas_dialogs.active_dialog == ActiveDialog::None {
             clear_context_menu_state(app);
         }
@@ -2499,7 +2517,7 @@ fn handle_modal_key_down(
     Ok(UiEventOutcome { handled: false, action: String::from("modal.key_blocked"), ..Default::default() })
 }
 
-fn handle_inline_editor_key(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifiers: KeyModifiers) -> Result<UiEventOutcome, String> {
+fn handle_inline_editor_key(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifiers: KeyModifiers) -> Result<UiEventOutcome, UiError> {
     match key {
         "Enter" | "Return" => commit_inline_edit(app),
         "Escape" | "Esc" => Ok(cancel_inline_edit(app)),
@@ -2521,10 +2539,10 @@ fn handle_textbox_key(
     fid: &str,
     key: &str,
     modifiers: KeyModifiers,
-) -> Result<Option<UiEventOutcome>, String> {
+) -> Result<Option<UiEventOutcome>, UiError> {
     if matches!(fid, "formula_bar.input" | "mv_formula.name.input") && !modifiers.ctrl && !modifiers.meta && !modifiers.alt {
         if matches!(key, "Enter" | "Return") && fid == "formula_bar.input" {
-            let res = crate::grid_view::commit_formula_bar(app).map_err(|e| e.to_string())?;
+            let res = crate::grid_view::commit_formula_bar(app)?;
             return Ok(Some(UiEventOutcome {
                 handled: true,
                 action: String::from("formula_bar.committed"),
@@ -2677,7 +2695,7 @@ pub fn build_shortcut_candidates(key: &str, modifiers: KeyModifiers) -> Vec<Stri
     out
 }
 
-pub(crate) fn commit_inline_edit_if_active(app: &mut UiApp) -> Result<bool, String> {
+pub(crate) fn commit_inline_edit_if_active(app: &mut UiApp) -> Result<bool, UiError> {
     if !app.inline_editor.active {
         return Ok(false);
     }
@@ -2685,7 +2703,7 @@ pub(crate) fn commit_inline_edit_if_active(app: &mut UiApp) -> Result<bool, Stri
     Ok(true)
 }
 
-fn commit_inline_edit(app: &mut UiApp) -> Result<UiEventOutcome, String> {
+fn commit_inline_edit(app: &mut UiApp) -> Result<UiEventOutcome, UiError> {
     let mut editor = std::mem::take(&mut app.inline_editor);
     let intent = editor.take_commit_intent(app);
     app.inline_editor = editor;

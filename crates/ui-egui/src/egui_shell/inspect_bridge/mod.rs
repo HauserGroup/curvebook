@@ -109,6 +109,7 @@ pub struct ModalCaptureReport {
     pub dialog_rect_pt: Option<Rect>,
     pub outside_click_captured: bool,
     pub outside_wheel_captured: bool,
+    pub resolved_test_banner: String,
 }
 
 fn modal_inspect_node(
@@ -189,7 +190,7 @@ pub fn finalize_egui_modal_response<T>(
         spec.z_dialog,
     ));
 
-    ModalCaptureReport { dialog_rect_pt: Some(dlg_rect), outside_click_captured, outside_wheel_captured }
+    ModalCaptureReport { dialog_rect_pt: Some(dlg_rect), outside_click_captured, outside_wheel_captured, resolved_test_banner: String::new() }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -201,10 +202,10 @@ struct CleanModalSnapshot {
 /// Snapshot the initial `ActiveDialog` state on open and dismiss on a backdrop click iff the
 /// dialog is unchanged, permits clean dismissal (not a confirmation/destructive prompt), and no
 /// child dropdown/popup is currently open (`#33`).
-pub fn maybe_dismiss_clean_modal_on_backdrop<T>(
+pub fn maybe_dismiss_clean_modal_on_backdrop(
     ctx: &egui::Context,
     app: &UiApp,
-    modal_resp: &egui::ModalResponse<T>,
+    backdrop_clicked: bool,
     intents: &mut super::PendingUiIntents,
 ) -> bool {
     let key = egui::Id::unique("cb_clean_modal_snapshot_v1");
@@ -221,7 +222,7 @@ pub fn maybe_dismiss_clean_modal_on_backdrop<T>(
         }
         entry.fingerprint
     });
-    if modal_resp.backdrop_response.clicked() && active.allows_clean_backdrop_dismiss() && cur_fp == initial_fp && !egui::Popup::is_any_open(ctx) {
+    if backdrop_clicked && active.allows_clean_backdrop_dismiss() && cur_fp == initial_fp && !egui::Popup::is_any_open(ctx) {
         ctx.data_mut(|d| d.remove::<CleanModalSnapshot>(key));
         intents.push(super::UiIntent::DialogButtonAction { action: String::from("cancel") });
         return true;

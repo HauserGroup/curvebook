@@ -194,7 +194,7 @@ fn registry_sweep_routes_every_engine_and_ui_command_without_null_params() -> Re
     for cmd_id in &all_ids {
         let (mut rt, wid) = spawn_routing_window(Session::from_document(ProjectDocument::default()))?;
         if let Err(err) = rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: cmd_id.clone() }) {
-            assert!(!err.contains("expected object, got null"), "empty-doc `{cmd_id}` leaked null error: {err}");
+            assert!(!err.to_string().contains("expected object, got null"), "empty-doc `{cmd_id}` leaked null error: {err}");
         }
     }
     Ok(())

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/*", "xtask"]
+members = ["crates/*", "apps/*", "tools/*", "xtask"]
 exclude = ["fuzz"]
 default-members = ["crates/*", "apps/curvebook", "apps/curvebook-cli", "xtask"]
 
@@ -54,12 +54,14 @@ eframe = { version = "0.38", default-features = false }
 egui = { version = "0.38", default-features = false }
 egui_kittest = { version = "0.38", default-features = false }
 fontdb = { version = "0.24", default-features = false }
+frizbee = "0.13"
 muda = { version = "0.22.0", default-features = false }
 png = "0.18"
 pulldown-cmark = { version = "0.13", default-features = false }
 read-fonts = "0.47"
 rfd = "0.18"
 skrifa = "0.50"
+subsetter = { version = "0.2", default-features = false }
 subtle = { version = "2", default-features = false }
 unicode-bidi = "0.3"
 unicode-normalization = "0.1"

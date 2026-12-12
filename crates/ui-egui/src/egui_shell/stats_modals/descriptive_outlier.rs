@@ -7,7 +7,6 @@ use curvebook_doc::{
 use curvebook_math::SafeClamp;
 use egui::Ui;
 
-use crate::UiApp;
 use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::{ControlEnablement, r8_subcolumn_aggregation, source_table_shape};
 
@@ -20,18 +19,18 @@ use super::linear_regression::{
     NumericBounds, NumericInputSpec, render_linear_numeric_input, render_numeric_field_errors, render_optional_numeric_input,
 };
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_descriptive_design(
     ui: &mut Ui,
-    app: &UiApp,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     state: &mut StatsModalsEguiState,
-    doc: &ProjectDocument,
     spec: &AnalysisSpec,
     d: &curvebook_doc::DescriptiveSpec,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
+    let app = rcx.app;
+    let doc = app.document();
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     let locale = normalize_locale(&app.locale);
     let (_, _, max_sub) = source_table_shape(doc, spec.source_sheet_id.as_ref());
     let sub_en = r8_subcolumn_aggregation(max_sub);
@@ -274,17 +273,17 @@ pub(super) fn render_outlier_design(
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_frequency_distribution_design(
     ui: &mut Ui,
-    app: &UiApp,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     state: &mut StatsModalsEguiState,
     spec: &AnalysisSpec,
     fd: &FrequencyDistributionSpec,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
+    let app = rcx.app;
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     let doc = app.document();
     let locale = tokens.locale;
     let sid = spec.source_sheet_id.as_ref().map_or("", SheetId::as_str);

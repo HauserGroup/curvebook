@@ -33,9 +33,17 @@
 //!   `doi:10.1080/00031305.1990.10475751`.
 //! - Stephens, M. A. (1986). Tests based on EDF statistics. In R. B. D'Agostino & M. A. Stephens
 //!   (Eds.), *Goodness-of-Fit Techniques*, Ch. 4, pp. 97-193. Marcel Dekker.
+//! - Tukey, J. W., & McLaughlin, D. H. (1963). Less vulnerable confidence and significance
+//!   procedures for location based on a single sample: Trimming/Winsorization 1. *Sankhyā:
+//!   The Indian Journal of Statistics, Series A*, 25(3), 331-352.
+//! - Yuen, K. K. (1974). The two-sample trimmed *t* for unequal population variances.
+//!   *Biometrika*, 61(1), 165-170. `doi:10.1093/biomet/61.1.165`.
+//! - Wilcox, R. R. (2017). *Introduction to Robust Estimation and Hypothesis Testing* (4th ed.).
+//!   Academic Press. Ch. 3, Ch. 5, Ch. 7.
 
-use curvebook_doc::SummarizedPoint;
+use curvebook_doc::{QuantileEstimator, SummarizedPoint};
 use curvebook_math::dist::{chi2_isf, chi2_ppf, lilliefors_d_from_sorted, lilliefors_p_value, norm_ppf};
+use curvebook_math::quantile::quantile_harrell_davis_sorted;
 use curvebook_math::special::inc_beta::reg_beta;
 use curvebook_math::sum::{NeumaierSum, SummaryMoments, lag1_autocorrelation};
 use curvebook_math::{ConfidenceLevel, MathError, SafeClamp};
@@ -44,6 +52,8 @@ use serde::{Deserialize, Serialize};
 use crate::bootstrap::BootstrapCiResult;
 use crate::common::{quantile_type6_sorted, quartiles_hinge, sorted_finite, t_crit_two_sided, validate_finite_slice};
 use crate::error::StatsError;
+
+use super::robust_spread::{RobustSpreadSummary, robust_spread_summary_from_sorted};
 
 // ============================================================================
 // Exact Binomial Median Confidence Interval
@@ -162,6 +172,18 @@ pub struct DescriptiveSummary {
     /// Reason why `median_bootstrap_ci` could not be computed when requested (`None` when not requested or succeeded).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub median_bootstrap_ci_error: Option<String>,
+    /// Sample quantile estimator used for `q1`, `median`, `q3`, and custom percentiles (`HyndmanFanType6` or `HarrellDavis`).
+    #[serde(default)]
+    pub quantile_estimator: QuantileEstimator,
+    /// Optional deterministic nonparametric bootstrap confidence interval for `q1` (populated when `bootstrap_ci` is enabled with `HarrellDavis`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub q1_bootstrap_ci: Option<BootstrapCiResult>,
+    /// Optional deterministic nonparametric bootstrap confidence interval for `q3` (populated when `bootstrap_ci` is enabled with `HarrellDavis`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub q3_bootstrap_ci: Option<BootstrapCiResult>,
+    /// Robust measures of univariate data dispersion (unscaled MAD, consistency-scaled MAD, Rousseeuw–Croux `S_n`, and `Q_n`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub robust_spread: Option<RobustSpreadSummary>,
     /// Percent coefficient of variation `100 * sd / |mean|` (`None` when `n < 2` or `mean == 0.0`).
     pub cv_percent: Option<f64>,
     /// Geometric mean $\exp(\frac{1}{n}\sum \ln x_i)$ (`None` if any value is `<= 0.0`).
@@ -199,6 +221,144 @@ pub struct DescriptiveSummary {
     pub excess_kurtosis: Option<f64>,
     /// Sample lag-1 serial autocorrelation `r_1` in `[-1, 1]` along row order (`None` when `n < 3` or zero variance).
     pub lag1_autocorrelation: Option<f64>,
+    /// Optional trimmed mean, Winsorized variance, and Tukey–McLaughlin SE (`Some` when `visible_metrics.trimmed_mean` is enabled).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trimmed_mean_summary: Option<TrimmedMeanSummary>,
+}
+
+/// Trimmed mean, Winsorized variance, and Tukey–McLaughlin standard error for a single sample
+/// (Tukey & McLaughlin 1963; Yuen 1974; Wilcox 2017, §3.3).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TrimmedMeanSummary {
+    /// Trimming proportion per tail in `[0.0, 0.5)`.
+    pub trim_proportion: f64,
+    /// Original sample size `n`.
+    pub n: usize,
+    /// Number of observations trimmed from each tail: `g = floor(trim_proportion * n)`.
+    pub trimmed_per_tail: usize,
+    /// Remaining effective sample size after trimming both tails: `h = n - 2 * g`.
+    pub effective_n: usize,
+    /// Symmetric trimmed mean `(1 / h) * sum_{i = g + 1}^{n - g} x_{(i)}`.
+    pub trimmed_mean: f64,
+    /// Winsorized sample mean `(1 / n) * sum_{i = 1}^{n} w_i`.
+    pub winsorized_mean: f64,
+    /// Winsorized sum of squared deviations `SSD_w = sum_{i = 1}^{n} (w_i - x_bar_w)^2`.
+    pub winsorized_ssd: f64,
+    /// Winsorized sample variance `s_w^2 = SSD_w / (n - 1)` (`None` when `n < 2`).
+    pub winsorized_variance: Option<f64>,
+    /// Winsorized sample standard deviation `sqrt(s_w^2)` (`None` when `n < 2`).
+    pub winsorized_sd: Option<f64>,
+    /// Tukey & McLaughlin (1963) standard error of the trimmed mean `sqrt(SSD_w / (h * (h - 1)))` (`None` when `h < 2`).
+    pub trimmed_se: Option<f64>,
+    /// Two-sided Student *t* confidence interval `trimmed_mean +/- t_{1 - alpha/2, h - 1} * trimmed_se` on `df = h - 1` (`None` when `h < 2`).
+    pub trimmed_mean_ci: Option<(f64, f64)>,
+}
+
+/// Validate that a two-sided trimming proportion lies in `[0.0, 0.5)` and is finite.
+pub fn validate_trim_proportion(trim_proportion: f64) -> Result<(), StatsError> {
+    if !trim_proportion.is_finite() || !(0.0..0.5).contains(&trim_proportion) {
+        return Err(StatsError::InvalidParameter { name: "trim_proportion", value: trim_proportion });
+    }
+    Ok(())
+}
+
+/// Compute the count `g = floor(trim_proportion * n)` trimmed from each tail, bounded so `2 * g < n`.
+#[must_use]
+pub fn trimmed_count_per_tail(n: usize, trim_proportion: f64) -> usize {
+    if n == 0 || trim_proportion <= 0.0 {
+        return 0;
+    }
+    let raw = (trim_proportion * (n as f64)).floor();
+    let max_g = (n - 1) / 2;
+    if !raw.is_finite() || raw <= 0.0 { 0 } else { (raw as usize).min(max_g) }
+}
+
+/// Compute the symmetric trimmed mean, Winsorized variance, and Tukey & McLaughlin (1963)
+/// standard error and confidence interval from a finite slice.
+///
+/// # References
+/// - Tukey, J. W., & McLaughlin, D. H. (1963). *Sankhyā Series A*, 25(3), 331–352.
+/// - Yuen, K. K. (1974). *Biometrika*, 61(1), 165–170.
+/// - Wilcox, R. R. (2017). *Introduction to Robust Estimation and Hypothesis Testing* (4th ed.), §3.3.
+pub fn summarize_trimmed_mean(values: &[f64], trim_proportion: f64, confidence: ConfidenceLevel) -> Result<TrimmedMeanSummary, StatsError> {
+    validate_trim_proportion(trim_proportion)?;
+    validate_finite_slice(values)?;
+    let sorted = sorted_finite(values);
+    summarize_trimmed_mean_sorted(&sorted, trim_proportion, confidence)
+}
+
+/// Compute [`TrimmedMeanSummary`] from an already-sorted finite slice.
+pub(crate) fn summarize_trimmed_mean_sorted(
+    sorted: &[f64],
+    trim_proportion: f64,
+    confidence: ConfidenceLevel,
+) -> Result<TrimmedMeanSummary, StatsError> {
+    let n = sorted.len();
+    if n == 0 {
+        return Err(StatsError::EmptyInput);
+    }
+    let g = trimmed_count_per_tail(n, trim_proportion);
+    let h = n - 2 * g;
+    let trimmed_slice = &sorted[g..n - g];
+    let trimmed_mean = SummaryMoments::from_slice(trimmed_slice)?.mean;
+
+    let lo = sorted[g];
+    let hi = sorted[n - 1 - g];
+    let span = hi - lo;
+    let (winsorized_mean, winsorized_ssd, winsorized_variance, winsorized_sd, trimmed_se, trimmed_mean_ci) = if span <= 0.0 {
+        let w_var = if n >= 2 { Some(0.0) } else { None };
+        let w_sd = if n >= 2 { Some(0.0) } else { None };
+        let (se, ci) = if h >= 2 { (Some(0.0), Some((trimmed_mean, trimmed_mean))) } else { (None, None) };
+        (lo, 0.0, w_var, w_sd, se, ci)
+    } else {
+        // Scale by `span = hi - lo` so Winsorized dispersion never underflows at ~1e-200
+        // or overflows at ~8e270.
+        let inv_span = 1.0 / span;
+        let mut u = Vec::with_capacity(n);
+        for (idx, &v) in sorted.iter().enumerate() {
+            if idx < g {
+                u.push(0.0);
+            } else if idx >= n - g {
+                u.push(1.0);
+            } else {
+                u.push((v - lo) * inv_span);
+            }
+        }
+        let um = SummaryMoments::from_slice(&u)?;
+        let css_u = um.css.max(0.0);
+        let w_mean = lo + span * um.mean;
+        let w_ssd = css_u * span * span;
+        let (w_var, w_sd) = if n >= 2 {
+            let sd_u = (css_u / ((n - 1) as f64)).sqrt();
+            let sd = span * sd_u;
+            (Some(sd * sd), Some(sd))
+        } else {
+            (None, None)
+        };
+        let (se, ci) = if h >= 2 {
+            let se_val = span * (css_u / ((h as f64) * ((h - 1) as f64))).sqrt();
+            let t_crit = t_crit_two_sided(confidence, (h - 1) as f64)?;
+            let half = t_crit * se_val;
+            (Some(se_val), Some((trimmed_mean - half, trimmed_mean + half)))
+        } else {
+            (None, None)
+        };
+        (w_mean, w_ssd, w_var, w_sd, se, ci)
+    };
+
+    Ok(TrimmedMeanSummary {
+        trim_proportion,
+        n,
+        trimmed_per_tail: g,
+        effective_n: h,
+        trimmed_mean,
+        winsorized_mean,
+        winsorized_ssd,
+        winsorized_variance,
+        winsorized_sd,
+        trimmed_se,
+        trimmed_mean_ci,
+    })
 }
 
 /// Compute comprehensive descriptive statistics on raw finite observations.
@@ -217,6 +377,20 @@ pub fn summarize_column(
     confidence: ConfidenceLevel,
     custom_upper_percentile: Option<f64>,
 ) -> Result<DescriptiveSummary, StatsError> {
+    summarize_column_with_options(label, values, excluded_count, confidence, custom_upper_percentile, QuantileEstimator::HyndmanFanType6)
+}
+
+/// Compute comprehensive descriptive statistics on raw finite observations with an explicit
+/// [`QuantileEstimator`] (`HyndmanFanType6` or `HarrellDavis`; Hyndman & Fan 1996; Harrell & Davis
+/// 1982) and robust data-spread measures (Hampel 1974; Rousseeuw & Croux 1993).
+pub fn summarize_column_with_options(
+    label: impl Into<String>,
+    values: &[f64],
+    excluded_count: usize,
+    confidence: ConfidenceLevel,
+    custom_upper_percentile: Option<f64>,
+    quantile_estimator: QuantileEstimator,
+) -> Result<DescriptiveSummary, StatsError> {
     validate_finite_slice(values)?;
     let label = label.into();
     let n = values.len();
@@ -224,10 +398,18 @@ pub fn summarize_column(
     let min = sorted[0];
     let max = sorted[n - 1];
     let range = max - min;
-    let (q1, median, q3) = quartiles_hinge(&sorted).ok_or(StatsError::EmptyInput)?;
+    let (q1, median, q3) = match quantile_estimator {
+        QuantileEstimator::HyndmanFanType6 => quartiles_hinge(&sorted).ok_or(StatsError::EmptyInput)?,
+        QuantileEstimator::HarrellDavis => (
+            quantile_harrell_davis_sorted(&sorted, 0.25)?,
+            quantile_harrell_davis_sorted(&sorted, 0.5)?,
+            quantile_harrell_davis_sorted(&sorted, 0.75)?,
+        ),
+    };
     let iqr = q3 - q1;
 
-    let (custom_lower_percentile, custom_upper_percentile) = compute_custom_percentiles(&sorted, custom_upper_percentile)?;
+    let (custom_lower_percentile, custom_upper_percentile) = compute_custom_percentiles(&sorted, custom_upper_percentile, quantile_estimator)?;
+    let robust_spread = robust_spread_summary_from_sorted(&sorted).ok();
 
     let moments = SummaryMoments::from_slice(values)?;
     let sd = moments.sample_sd().ok();
@@ -269,6 +451,10 @@ pub fn summarize_column(
         median_ci,
         median_bootstrap_ci: None,
         median_bootstrap_ci_error: None,
+        quantile_estimator,
+        q1_bootstrap_ci: None,
+        q3_bootstrap_ci: None,
+        robust_spread,
         cv_percent,
         geometric_mean,
         geometric_sd_factor,
@@ -280,13 +466,18 @@ pub fn summarize_column(
         skewness,
         excess_kurtosis,
         lag1_autocorrelation: lag1,
+        trimmed_mean_summary: None,
     })
 }
 
 type OptionalCiPair = (Option<(f64, f64)>, Option<(f64, f64)>);
 type OptionalMeanCi = (Option<f64>, Option<(f64, f64)>);
 
-fn compute_custom_percentiles(sorted: &[f64], custom_upper: Option<f64>) -> Result<OptionalCiPair, StatsError> {
+fn compute_custom_percentiles(
+    sorted: &[f64],
+    custom_upper: Option<f64>,
+    quantile_estimator: QuantileEstimator,
+) -> Result<OptionalCiPair, StatsError> {
     let Some(p_hi) = custom_upper else {
         return Ok((None, None));
     };
@@ -294,8 +485,14 @@ fn compute_custom_percentiles(sorted: &[f64], custom_upper: Option<f64>) -> Resu
         return Err(StatsError::InvalidParameter { name: "custom_upper_percentile", value: p_hi });
     }
     let p_lo = ((100.0 - p_hi) * 1e6).round() / 1e6;
-    let v_lo = quantile_type6_sorted(sorted, p_lo / 100.0).map(|v| (p_lo, v));
-    let v_hi = quantile_type6_sorted(sorted, p_hi / 100.0).map(|v| (p_hi, v));
+    let (v_lo, v_hi) = match quantile_estimator {
+        QuantileEstimator::HyndmanFanType6 => {
+            (quantile_type6_sorted(sorted, p_lo / 100.0).map(|v| (p_lo, v)), quantile_type6_sorted(sorted, p_hi / 100.0).map(|v| (p_hi, v)))
+        }
+        QuantileEstimator::HarrellDavis => {
+            (Some((p_lo, quantile_harrell_davis_sorted(sorted, p_lo / 100.0)?)), Some((p_hi, quantile_harrell_davis_sorted(sorted, p_hi / 100.0)?)))
+        }
+    };
     Ok((v_lo, v_hi))
 }
 
