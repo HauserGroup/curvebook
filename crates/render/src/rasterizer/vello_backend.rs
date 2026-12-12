@@ -694,9 +694,17 @@ fn match_opaque_filled_stroked_circle(
     Some((fp.color, sp.color, center, r_px, width_px))
 }
 
+#[derive(Clone, Copy)]
+struct BatchedCircle {
+    center: Point,
+    r_px: f64,
+    width_px: f64,
+}
+
 #[derive(Default)]
 struct OpaqueCircleBatch {
     key: Option<(Rgba8, Rgba8, ClipRectPx)>,
+    circles: Vec<BatchedCircle>,
     outer: BezPath,
     inner: BezPath,
     seen_half_px: std::collections::HashSet<(i32, i32)>,
@@ -721,14 +729,7 @@ impl OpaqueCircleBatch {
                 return;
             }
         }
-        let half_w = 0.5 * width_px;
-        append_circle_to(center, r_px + half_w, &mut self.outer);
-        if fill_color != stroke_color {
-            let inner_r = r_px - half_w;
-            if inner_r > 0.05 {
-                append_circle_to(center, inner_r, &mut self.inner);
-            }
-        }
+        self.circles.push(BatchedCircle { center, r_px, width_px });
     }
 
     fn flush(&mut self, ctx: &mut RenderContext, active_vello_clip: &mut Option<ClipRectPx>, canvas_clip: ClipRectPx) {
@@ -736,10 +737,30 @@ impl OpaqueCircleBatch {
             return;
         };
         self.seen_half_px.clear();
-        if self.outer.is_empty() {
+        if self.circles.is_empty() {
             return;
         }
         sync_vello_clip(ctx, active_vello_clip, clip, canvas_clip);
+        if self.circles.len() >= 8 && self.try_flush_stamped_pixmap(ctx, fill_color, stroke_color, clip) {
+            self.circles.clear();
+            return;
+        }
+        self.outer.truncate(0);
+        self.inner.truncate(0);
+        for c in &self.circles {
+            let half_w = 0.5 * c.width_px;
+            append_circle_to(c.center, c.r_px + half_w, &mut self.outer);
+            if fill_color != stroke_color {
+                let inner_r = c.r_px - half_w;
+                if inner_r > 0.05 {
+                    append_circle_to(c.center, inner_r, &mut self.inner);
+                }
+            }
+        }
+        self.circles.clear();
+        if self.outer.is_empty() {
+            return;
+        }
         ctx.set_transform(Affine::IDENTITY);
         ctx.set_fill_rule(Fill::NonZero);
         ctx.set_paint(rgba8_to_vello_color(stroke_color));
@@ -751,6 +772,168 @@ impl OpaqueCircleBatch {
         self.outer.truncate(0);
         self.inner.truncate(0);
     }
+
+    /// Rasterize a dense batch of tiny opaque circles (`r <= 6 px`) directly into a tight
+    /// bounding-box `Pixmap` and emit it as a single `vello_cpu` image rect (preserving exact
+    /// z-order and clipping while avoiding thousands of per-dot vector paths).
+    fn try_flush_stamped_pixmap(&self, ctx: &mut RenderContext, fill_color: Rgba8, stroke_color: Rgba8, clip: ClipRectPx) -> bool {
+        if self.circles.iter().any(|c| c.r_px > 6.0) {
+            return false;
+        }
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for c in &self.circles {
+            let pad = c.r_px + 0.5 * c.width_px + 1.5;
+            min_x = min_x.min(c.center.x - pad);
+            min_y = min_y.min(c.center.y - pad);
+            max_x = max_x.max(c.center.x + pad);
+            max_y = max_y.max(c.center.y + pad);
+        }
+        let x0 = min_x.max(clip.min_x).floor();
+        let y0 = min_y.max(clip.min_y).floor();
+        let x1 = max_x.min(clip.max_x).ceil();
+        let y1 = max_y.min(clip.max_y).ceil();
+        if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() || x1 <= x0 || y1 <= y0 {
+            return true;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let (bw_u32, bh_u32) = ((x1 - x0) as u32, (y1 - y0) as u32);
+        let (Ok(bw), Ok(bh)) = (u16::try_from(bw_u32), u16::try_from(bh_u32)) else {
+            return false;
+        };
+        let Some(pixel_count) = usize::from(bw).checked_mul(usize::from(bh)) else {
+            return false;
+        };
+        if pixel_count == 0 || pixel_count > 1_000_000 {
+            return false;
+        }
+
+        let mut pixels = vec![PremulRgba8 { r: 0, g: 0, b: 0, a: 0 }; pixel_count];
+        let bw_usize = usize::from(bw);
+        let bh_usize = usize::from(bh);
+        let same_color = fill_color == stroke_color;
+        let (sr, sg, sb) = (f64::from(stroke_color.r), f64::from(stroke_color.g), f64::from(stroke_color.b));
+        let (fr, fg, fb) = (f64::from(fill_color.r), f64::from(fill_color.g), f64::from(fill_color.b));
+
+        // Cache a single pre-rasterized stamp keyed by quantized (r_px, width_px) so dense
+        // uniform-radius scatter clouds compute `sqrt` once per batch instead of once per dot.
+        let mut cached_stamp: Option<(u32, u32, usize, Vec<PremulRgba8>)> = None;
+
+        for c in &self.circles {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let rq = (c.r_px * 16.0).round().max(0.0) as u32;
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let wq = (c.width_px * 16.0).round().max(0.0) as u32;
+
+            let needs_rebuild = cached_stamp.as_ref().is_none_or(|&(cr, cw, _, _)| cr != rq || cw != wq);
+            if needs_rebuild {
+                let half_w = 0.5 * c.width_px;
+                let r_out = c.r_px + half_w;
+                let r_in = (c.r_px - half_w).max(0.0);
+                let outer_lim = r_out + 0.5;
+                let outer_lim_sq = outer_lim * outer_lim;
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let rad = outer_lim.ceil() as usize;
+                let side = rad * 2 + 1;
+                let center_f = rad as f64;
+                let mut stamp = vec![PremulRgba8 { r: 0, g: 0, b: 0, a: 0 }; side * side];
+                for sy in 0..side {
+                    let dy = sy as f64 - center_f;
+                    let dy2 = dy * dy;
+                    let srow = sy * side;
+                    for sx in 0..side {
+                        let dx = sx as f64 - center_f;
+                        let d2 = dx * dx + dy2;
+                        if d2 >= outer_lim_sq {
+                            continue;
+                        }
+                        let d = d2.sqrt();
+                        let cov_out = (outer_lim - d).clamp_or_lo(0.0, 1.0);
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        let sa = (cov_out * 255.0).round() as u8;
+                        if sa == 0 {
+                            continue;
+                        }
+                        let (cr, cg, cb) = if same_color || r_in <= 0.05 {
+                            (sr, sg, sb)
+                        } else {
+                            let cov_in = (r_in + 0.5 - d).clamp_or_lo(0.0, 1.0);
+                            (sr + (fr - sr) * cov_in, sg + (fg - sg) * cov_in, sb + (fb - sb) * cov_in)
+                        };
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        if let Some(cell) = stamp.get_mut(srow + sx) {
+                            *cell = PremulRgba8 {
+                                r: (cr * cov_out).round().clamp_or_lo(0.0, 255.0) as u8,
+                                g: (cg * cov_out).round().clamp_or_lo(0.0, 255.0) as u8,
+                                b: (cb * cov_out).round().clamp_or_lo(0.0, 255.0) as u8,
+                                a: sa,
+                            };
+                        }
+                    }
+                }
+                cached_stamp = Some((rq, wq, rad, stamp));
+            }
+
+            let Some(&(_, _, rad, ref stamp)) = cached_stamp.as_ref() else {
+                continue;
+            };
+            let side = rad * 2 + 1;
+            #[allow(clippy::cast_possible_truncation)]
+            let cx_i = (c.center.x - x0 - 0.5).round() as isize;
+            #[allow(clippy::cast_possible_truncation)]
+            let cy_i = (c.center.y - y0 - 0.5).round() as isize;
+            let rad_i = rad as isize;
+            let dst_x0 = cx_i - rad_i;
+            let dst_y0 = cy_i - rad_i;
+            let sx_start = (-dst_x0).max(0) as usize;
+            let sy_start = (-dst_y0).max(0) as usize;
+            let sx_end = ((bw_usize as isize) - dst_x0).max(0).min(side as isize) as usize;
+            let sy_end = ((bh_usize as isize) - dst_y0).max(0).min(side as isize) as usize;
+            if sx_start >= sx_end || sy_start >= sy_end {
+                continue;
+            }
+            for sy in sy_start..sy_end {
+                let py = (dst_y0 + sy as isize) as usize;
+                let dst_row = py * bw_usize;
+                let src_row = sy * side;
+                for sx in sx_start..sx_end {
+                    let Some(&src) = stamp.get(src_row + sx) else { continue };
+                    if src.a == 0 {
+                        continue;
+                    }
+                    let px = (dst_x0 + sx as isize) as usize;
+                    if let Some(dst) = pixels.get_mut(dst_row + px) {
+                        *dst = blend_premul_over(src, *dst);
+                    }
+                }
+            }
+        }
+
+        let pixmap = Pixmap::from_parts_with_opacity(pixels, bw, bh, true);
+        ctx.set_transform(Affine::IDENTITY);
+        ctx.set_paint_transform(Affine::translate((x0, y0)));
+        ctx.set_fill_rule(Fill::NonZero);
+        ctx.set_paint(Image {
+            image: ImageSource::Pixmap(Arc::new(pixmap)),
+            sampler: ImageSampler { x_extend: Extend::Pad, y_extend: Extend::Pad, quality: ImageQuality::Low, alpha: 1.0 },
+        });
+        ctx.fill_rect(&Rect::new(x0, y0, x1, y1));
+        ctx.reset_paint_transform();
+        true
+    }
+}
+
+#[inline]
+#[allow(clippy::cast_possible_truncation)]
+fn blend_premul_over(src: PremulRgba8, dst: PremulRgba8) -> PremulRgba8 {
+    if src.a == u8::MAX || dst.a == 0 {
+        return src;
+    }
+    let inv = 255u16 - u16::from(src.a);
+    let mix = |s: u8, d: u8| -> u8 { (u16::from(s) + (u16::from(d) * inv + 127) / 255).min(255) as u8 };
+    PremulRgba8 { r: mix(src.r, dst.r), g: mix(src.g, dst.g), b: mix(src.b, dst.b), a: mix(src.a, dst.a) }
 }
 
 #[allow(clippy::too_many_arguments)]
