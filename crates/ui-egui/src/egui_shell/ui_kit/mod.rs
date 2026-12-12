@@ -228,7 +228,7 @@ pub(crate) fn consume_key_if(ui: &Ui, enabled: bool, modifiers: egui::Modifiers,
 /// Prefer [`consume_key_if`] whenever an `&egui::Ui` is available so `ui.is_enabled()` is checked.
 #[must_use]
 #[allow(clippy::disallowed_methods)]
-pub(crate) fn consume_key_if_ctx(ctx: &Context, enabled: bool, modifiers: egui::Modifiers, key: egui::Key) -> bool {
+pub fn consume_key_if_ctx(ctx: &Context, enabled: bool, modifiers: egui::Modifiers, key: egui::Key) -> bool {
     enabled && ctx.input_mut(|i| i.consume_key(modifiers, key))
 }
 
