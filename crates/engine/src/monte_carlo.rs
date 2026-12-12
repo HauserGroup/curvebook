@@ -481,7 +481,11 @@ fn infer_bootstrap_design_context(doc: &ProjectDocument, chain_ids: &[SheetId]) 
             AnalysisKind::TwoGroupComparison(tg)
                 if matches!(
                     tg.method,
-                    TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest
+                    TwoGroupMethod::PairedT
+                        | TwoGroupMethod::RatioPairedT
+                        | TwoGroupMethod::WilcoxonSignedRank
+                        | TwoGroupMethod::PairedSignTest
+                        | TwoGroupMethod::PairedYuenT
                 ) =>
             {
                 column_paired = true;
@@ -2199,5 +2203,19 @@ mod tests {
             matches!(res, Err(MonteCarloExecError::Cancelled(ref err)) if err.code == ErrorCode::Cancelled),
             "expected Cancelled error, got {res:?}"
         );
+    }
+
+    #[test]
+    fn infer_bootstrap_design_context_marks_paired_yuen_t_as_column_paired() {
+        let mut doc = ProjectDocument::new("PairedYuenBoot").expect("doc");
+        let spec = AnalysisSpec::new(
+            "res-pyuen",
+            "d1",
+            AnalysisKind::TwoGroupComparison(curvebook_doc::TwoGroupSpec { method: TwoGroupMethod::PairedYuenT, ..Default::default() }),
+        )
+        .expect("spec");
+        doc.add_result_sheet(ResultSheet::new(spec).expect("rs")).expect("add");
+        let ctx = infer_bootstrap_design_context(&doc, &[SheetId::new("res-pyuen")]);
+        assert!(ctx.column_paired, "CB-811: PairedYuenT must enable paired column resampling");
     }
 }

@@ -453,7 +453,7 @@ pub(crate) fn exec_insert_rows(ctx: &mut Ctx<'_>, p: InsertRowsParams) -> Result
     let raw_id = p.sheet_id.clone();
     let at_row_opt = p.at_row;
     let (id, (start_row, new_rows), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
-        let info_snapshot = doc.info_sheets.first().cloned();
+        let info_snapshot = doc.data_sheet(id).and_then(|d| d.info_sheet_id.as_ref()).and_then(|iid| doc.info_sheet(iid)).cloned();
         let cur_slots = doc.data_sheet(id).map_or(0, |d| d.archetype.allocated_cell_slots());
         let other_cells = doc.total_allocated_cells()?.saturating_sub(cur_slots);
         let (existing_rows, start_row, new_rows) = {
@@ -626,7 +626,7 @@ pub(crate) fn exec_insert_column(ctx: &mut Ctx<'_>, p: InsertColumnParams) -> Re
             TableArchetype::MultipleVariables(mv) => {
                 let mut col = VariableColumn::new(title.clone(), row_count)?;
                 if let Some(role) = requested_role {
-                    col.role = role;
+                    col.lock_role(role);
                 }
                 mv.variables.insert(insert_idx, col);
             }
@@ -785,12 +785,7 @@ pub(crate) fn exec_duplicate_column(ctx: &mut Ctx<'_>, p: DuplicateColumnParams)
         }
 
         if needs_mv_eval {
-            let info_snapshot = doc
-                .data_sheet(id)
-                .and_then(|d| d.info_sheet_id.as_ref())
-                .and_then(|iid| doc.info_sheet(iid))
-                .or_else(|| doc.info_sheets.first())
-                .cloned();
+            let info_snapshot = doc.data_sheet(id).and_then(|d| d.info_sheet_id.as_ref()).and_then(|iid| doc.info_sheet(iid)).cloned();
             let ds_mut = require_unfrozen_data_sheet_mut(doc, id)?;
             evaluate_data_sheet_calculated_variables(ds_mut, info_snapshot.as_ref())?;
         }

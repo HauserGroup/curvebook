@@ -502,6 +502,9 @@ impl DesktopHostRuntime {
     ) -> Result<DesktopWindowId, DesktopHostError> {
         let effective_viewport = if viewport.logical_width > 0.0 && viewport.logical_height > 0.0 { viewport } else { self.config.initial_viewport };
 
+        static NEXT_PREF_BASELINE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let pref_baseline_id = NEXT_PREF_BASELINE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
         let mut app = UiApp::from_session(session);
         if let Some(opener) = self.url_opener.as_ref() {
             app.set_url_opener(Arc::clone(opener));
@@ -510,7 +513,9 @@ impl DesktopHostRuntime {
         // Hydrate persisted user preferences on every new window, then inherit any live
         // in-session tweaks from the active sibling window so closing a secondary window never
         // overwrites preferences.json with factory defaults (`AUD-06-04`).
-        if let Some(hook) = self.preferences_init_hook.as_mut() {
+        if let Some(hook) = self.window_preferences_init_hook.as_mut() {
+            (hook.0)(pref_baseline_id, &mut app);
+        } else if let Some(hook) = self.preferences_init_hook.as_mut() {
             (hook.0)(&mut app);
         }
         if let Some(donor) = self.focused_window.and_then(|fid| self.windows.get(&fid)).or_else(|| self.windows.values().next()) {
@@ -524,6 +529,9 @@ impl DesktopHostRuntime {
             app.compact_toolbar = donor.app.compact_toolbar;
         }
         if let Err(err) = configure_app_overrides(&mut app, &self.config) {
+            if let Some(cleanup) = self.window_preferences_drop_hook.as_ref() {
+                (cleanup.0)(pref_baseline_id);
+            }
             if let Some((_, journal, _)) = recovery {
                 abort_journal_lease_best_effort(journal);
             }
@@ -558,6 +566,8 @@ impl DesktopHostRuntime {
 
         let mut win = DesktopWindowSession {
             id,
+            pref_baseline_id,
+            pref_baseline_cleanup: self.window_preferences_drop_hook.clone(),
             app,
             viewport: effective_viewport,
             focused: true,
@@ -596,6 +606,24 @@ impl DesktopHostRuntime {
         let ids: Vec<DesktopWindowId> = self.windows.keys().copied().collect();
         let mut errors = Vec::new();
         for id in ids {
+            self.persist_window_preferences(id);
+            if let Err(err) = self.handle_window_close_requested(id, true) {
+                errors.push(format!("window {id}: {err}"));
+            }
+        }
+        if errors.is_empty() { Ok(()) } else { Err(DesktopHostError::RecoveryJournal(errors.join("; "))) }
+    }
+
+    /// Force-close open windows that have no unsaved dirty changes, releasing their recovery
+    /// leases without discarding unsaved WAL entries belonging to dirty sessions (`CB-821`).
+    ///
+    /// # Errors
+    /// Returns an error if closing any clean window's recovery journal fails.
+    pub fn close_clean_windows_force(&mut self) -> Result<(), DesktopHostError> {
+        let clean_ids: Vec<DesktopWindowId> =
+            self.windows.iter().filter_map(|(&id, win)| (!win.app().session().is_dirty() && win.dirty_commands.is_empty()).then_some(id)).collect();
+        let mut errors = Vec::new();
+        for id in clean_ids {
             self.persist_window_preferences(id);
             if let Err(err) = self.handle_window_close_requested(id, true) {
                 errors.push(format!("window {id}: {err}"));

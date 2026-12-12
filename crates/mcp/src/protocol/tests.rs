@@ -1301,7 +1301,10 @@ fn async_task_lifecycle_completes_commits_session_and_supports_cancel_and_confli
         &mut state,
     )
     .expect("cancel ack");
-    assert_eq!(cancel_ack["result"], json!({}));
+    let cancel_accepted = cancel_ack.get("result") == Some(&json!({}));
+    if !cancel_accepted {
+        assert_eq!(cancel_ack["error"]["code"], json!(ERR_INVALID_PARAMS), "already-terminal task must reject tasks/cancel: {cancel_ack}");
+    }
 
     let mut cancel_poll = Value::Null;
     for _ in 0..200 {
@@ -1321,8 +1324,187 @@ fn async_task_lifecycle_completes_commits_session_and_supports_cancel_and_confli
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert!(
-        matches!(cancel_poll["result"]["status"].as_str(), Some("cancelled" | "completed")),
-        "cooperative cancel must settle in cancelled or completed: {cancel_poll}"
+    if cancel_accepted {
+        assert_eq!(cancel_poll["result"]["status"], json!("cancelled"), "accepted cancel must never commit as completed: {cancel_poll}");
+    } else {
+        assert_eq!(cancel_poll["result"]["status"], json!("completed"), "rejected cancel must correspond to already-completed task: {cancel_poll}");
+    }
+}
+
+#[test]
+fn async_tasks_regressions_ttl_cancel_generation_eligibility_and_session_cap() {
+    use super::tasks::{MAX_RETAINED_SESSIONS, is_task_eligible_tool};
+
+    // CB-733: project.recalculate is task-eligible, legacy project.recompute is not.
+    assert!(is_task_eligible_tool("command_run", &json!({ "command_id": "project.recalculate", "params": {} })));
+    assert!(is_task_eligible_tool("project_recalculate", &json!({})));
+    assert!(!is_task_eligible_tool("command_run", &json!({ "command_id": "project.recompute", "params": {} })));
+
+    let mut state = McpServerState::new();
+    let _ = super::dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "command_run",
+                "arguments": {
+                    "command_id": "sheet.createData",
+                    "params": {
+                        "sheet_id": "reg_data",
+                        "title": "Regression Data",
+                        "kind": "column",
+                        "cols": 2,
+                        "rows": 4
+                    }
+                }
+            }
+        }),
+        &mut state,
     );
+    let _ = super::dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "command_run",
+                "arguments": {
+                    "command_id": "table.setCells",
+                    "params": {
+                        "sheet_id": "reg_data",
+                        "edits": [
+                            { "row": 0, "col": 0, "value": 1.0 },
+                            { "row": 1, "col": 0, "value": 2.0 },
+                            { "row": 2, "col": 0, "value": 3.0 },
+                            { "row": 3, "col": 0, "value": 4.0 },
+                            { "row": 0, "col": 1, "value": 5.0 },
+                            { "row": 1, "col": 1, "value": 6.0 },
+                            { "row": 2, "col": 1, "value": 7.0 },
+                            { "row": 3, "col": 1, "value": 8.0 }
+                        ]
+                    }
+                }
+            }
+        }),
+        &mut state,
+    );
+
+    // CB-696: Read-only and failing `command_run` calls must NOT bump `session_mutation_generation`.
+    let gen_before = state.session_mutation_generation();
+    let ro_resp = super::dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "command_run",
+                "arguments": { "command_id": "project.inspect", "params": {} }
+            }
+        }),
+        &mut state,
+    )
+    .expect("read-only command_run");
+    assert_eq!(ro_resp["result"]["isError"], json!(false));
+    assert_eq!(state.session_mutation_generation(), gen_before, "read-only command must not bump generation");
+
+    let fail_resp = super::dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "command_run",
+                "arguments": { "command_id": "table.deleteColumn", "params": { "sheet_id": "nonexistent", "column_index": 0 } }
+            }
+        }),
+        &mut state,
+    )
+    .expect("failing command_run");
+    assert_eq!(fail_resp["result"]["isError"], json!(true));
+    assert_eq!(state.session_mutation_generation(), gen_before, "failed command must not bump generation");
+
+    // CB-733 + CB-696: Submit `project.recalculate` as an async task, interleave a read-only call, and verify clean completion.
+    let create_recalc = super::dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "command_run",
+                "arguments": { "command_id": "project.recalculate", "params": {} },
+                "task": { "ttlMs": 5000 }
+            }
+        }),
+        &mut state,
+    )
+    .expect("recalc task");
+    assert_eq!(create_recalc["result"]["resultType"], json!("task"));
+    let recalc_id = create_recalc["result"]["taskId"].as_str().expect("recalc taskId").to_owned();
+
+    // Interleave read-only command while task is in flight.
+    let _ = super::dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": { "name": "command_run", "arguments": { "command_id": "project.inspect", "params": {} } }
+        }),
+        &mut state,
+    );
+
+    let mut recalc_done = Value::Null;
+    for _ in 0..200 {
+        let poll =
+            super::dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 6, "method": "tasks/get", "params": { "taskId": recalc_id } }), &mut state)
+                .expect("recalc poll");
+        if poll["result"]["status"] != json!("working") {
+            recalc_done = poll;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(recalc_done["result"]["status"], json!("completed"), "read-only interleave must not conflict: {recalc_done}");
+
+    // CB-695: Cancelling an already-completed task returns ERR_INVALID_PARAMS (-32602).
+    let cancel_terminal =
+        super::dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 7, "method": "tasks/cancel", "params": { "taskId": recalc_id } }), &mut state)
+            .expect("cancel terminal");
+    assert_eq!(cancel_terminal["error"]["code"], json!(ERR_INVALID_PARAMS));
+
+    // CB-776: Submitting more than MAX_RETAINED_SESSIONS unpolled mutating tasks evicts oldest retained sessions.
+    let mut task_ids = Vec::new();
+    for i in 0..(MAX_RETAINED_SESSIONS + 2) {
+        let created = super::dispatch_json_value(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 100 + i,
+                "method": "tools/call",
+                "params": {
+                    "name": "command_run",
+                    "arguments": {
+                        "command_id": "stats.run",
+                        "params": { "source_sheet_id": "reg_data", "sheet_id": format!("cap_t_{i}"), "kind": "welch_t" }
+                    },
+                    "task": { "ttlMs": 60000 }
+                }
+            }),
+            &mut state,
+        )
+        .expect("create cap task");
+        task_ids.push(created["result"]["taskId"].as_str().expect("cap taskId").to_owned());
+        // Wait for worker to finish before submitting the next so we don't hit MAX_CONCURRENT_TASKS.
+        for _ in 0..200 {
+            if state.task_registry().active_count() == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    // The earliest unpolled task should have had its retained session evicted and report failed/conflict.
+    let first_poll =
+        super::dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 200, "method": "tasks/get", "params": { "taskId": task_ids[0] } }), &mut state)
+            .expect("poll evicted task");
+    assert_eq!(first_poll["result"]["status"], json!("failed"), "oldest unpolled session should be evicted: {first_poll}");
+    assert_eq!(first_poll["result"]["error"]["code"], json!("conflict"));
 }

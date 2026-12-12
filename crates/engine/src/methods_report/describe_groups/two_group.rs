@@ -329,37 +329,7 @@ pub(in crate::methods_report) fn describe_two_group(s: &TwoGroupSpec, res: &Resu
             " Equivalence was evaluated using the Two One-Sided Tests (TOST) procedure (Schuirmann, 1987; Lakens, 2017) with {bounds_desc}, reporting both one-sided t statistics and P values, the overall TOST P value max(p_lower, p_upper), and the (1 - 2*alpha) equivalence confidence interval."
         )));
     }
-    if let Some(boot) = s.bootstrap_ci
-        && curvebook_stats::two_group::two_group_method_supports_bootstrap_ci(s.method)
-        && !is_pre_summarized
-        && (!up_to_date || res.tabs.iter().any(|t| t.id == "bootstrap-ci"))
-    {
-        if matches!(s.method, TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT) {
-            let resampling_desc = match s.method {
-                TwoGroupMethod::PairedYuenT => "resampling whole matched pairs",
-                _ => "resampling independently within each group",
-            };
-            runs.push(plain(format!(
-                " A studentized bootstrap-t confidence interval with Hyndman-Fan Type-6 quantiles (B = {} resamples, seed = {}; Hesterberg, 2015; Wilcox, 2017) was computed by {resampling_desc}.",
-                boot.resamples, boot.seed
-            )));
-        } else {
-            let method_name = match boot.method {
-                curvebook_doc::BootstrapCiMethod::Bca => "bias-corrected and accelerated (BCa)",
-                curvebook_doc::BootstrapCiMethod::Percentile => "percentile",
-            };
-            let scale_desc =
-                if matches!(s.method, TwoGroupMethod::RatioPairedT | TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT) {
-                    " on the primary natural-logarithm scale (reporting log-scale Hedges' g / g_z and back-transformed ratio CIs via exp)"
-                } else {
-                    ""
-                };
-            runs.push(plain(format!(
-                " Nonparametric {method_name} bootstrap confidence intervals (B = {} resamples, seed = {}; Efron, 1987; Efron & Tibshirani, 1993) were computed{scale_desc} for location differences and standardized/dominance effect sizes.",
-                boot.resamples, boot.seed
-            )));
-        }
-    }
+    append_two_group_bootstrap_description(s, res, up_to_date, is_pre_summarized, &mut runs);
     if let Some(bf) = s.bayes_factor
         && curvebook_stats::two_group::two_group_method_supports_jzs_bayes_factor(s.method)
         && (!up_to_date || res.scalars.iter().any(|sc| sc.key == "Log10BF10") || res.tabs.iter().any(|t| t.id == "bayes-factor-robustness"))
@@ -448,4 +418,48 @@ pub(in crate::methods_report) fn describe_non_anova_multiplicity_runs(
             }
         }
     }
+}
+
+fn append_two_group_bootstrap_description(s: &TwoGroupSpec, res: &ResultSheet, up_to_date: bool, is_pre_summarized: bool, runs: &mut Vec<TextRun>) {
+    let Some(boot) = s.bootstrap_ci else {
+        return;
+    };
+    if matches!(s.method, TwoGroupMethod::ShiftFunction)
+        || !curvebook_stats::two_group::two_group_method_supports_bootstrap_ci(s.method)
+        || is_pre_summarized
+        || (up_to_date && !res.tabs.iter().any(|t| t.id == "bootstrap-ci"))
+    {
+        return;
+    }
+    if matches!(s.method, TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT) {
+        let resampling_desc = match s.method {
+            TwoGroupMethod::PairedYuenT => "resampling whole matched pairs",
+            _ => "resampling independently within each group",
+        };
+        if up_to_date && !res.scalars.iter().any(|sc| sc.key == "BootstrapTrimmedDiffLower") {
+            runs.push(plain(format!(
+                " A studentized bootstrap-t confidence interval (B = {} resamples, seed = {}; Hesterberg, 2015; Wilcox, 2017) was requested by {resampling_desc}, but could not be computed for this sample.",
+                boot.resamples, boot.seed
+            )));
+        } else {
+            runs.push(plain(format!(
+                " A studentized bootstrap-t confidence interval with Hyndman-Fan Type-6 quantiles (B = {} resamples, seed = {}; Hesterberg, 2015; Wilcox, 2017) was computed by {resampling_desc}.",
+                boot.resamples, boot.seed
+            )));
+        }
+        return;
+    }
+    let method_name = match boot.method {
+        curvebook_doc::BootstrapCiMethod::Bca => "bias-corrected and accelerated (BCa)",
+        curvebook_doc::BootstrapCiMethod::Percentile => "percentile",
+    };
+    let scale_desc = if matches!(s.method, TwoGroupMethod::RatioPairedT | TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT) {
+        " on the primary natural-logarithm scale (reporting log-scale Hedges' g / g_z and back-transformed ratio CIs via exp)"
+    } else {
+        ""
+    };
+    runs.push(plain(format!(
+        " Nonparametric {method_name} bootstrap confidence intervals (B = {} resamples, seed = {}; Efron, 1987; Efron & Tibshirani, 1993) were computed{scale_desc} for location differences and standardized/dominance effect sizes.",
+        boot.resamples, boot.seed
+    )));
 }

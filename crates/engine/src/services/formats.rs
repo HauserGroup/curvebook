@@ -676,7 +676,7 @@ pub fn finalize_promoted_imported_analyses(
     }
 
     let live_id_set: HashSet<SheetId> = live_ids.iter().cloned().collect();
-    let (mut recalc_report, _refreshed_links) = dag::recalculate_dirty_with_links_report(doc, &live_ids, None, cancelled)?;
+    let (mut recalc_report, _refreshed_links) = dag::recalculate_dirty_with_links_report(doc, &live_ids, None, cancelled, false)?;
     for pref in promoted {
         if !live_id_set.contains(&pref.sheet_id) {
             continue;

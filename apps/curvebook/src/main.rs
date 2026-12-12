@@ -46,11 +46,14 @@ use control_server::{resolve_control_token_dir_with_env, run_authenticated_contr
 #[cfg(all(test, unix))]
 use paths_and_prefs::current_unix_uid;
 use paths_and_prefs::{
-    AppPaths, MAX_FONT_FILE_BYTES, configure_window_preferences, load_validated_ttf_font, persist_all_window_preferences,
-    persist_window_preferences_best_effort, resolve_app_paths_with_env,
+    AppPaths, MAX_FONT_FILE_BYTES, configure_window_preferences_for_window, load_validated_ttf_font, persist_all_window_preferences,
+    persist_window_preferences_best_effort_for_window, remove_preference_baselines_for_window, resolve_app_paths_with_env,
 };
 #[cfg(test)]
-use paths_and_prefs::{load_shortcut_preferences, portable_app_paths, resolve_app_paths, save_shortcut_preferences, should_persist_preferences};
+use paths_and_prefs::{
+    configure_window_preferences, load_shortcut_preferences, persist_window_preferences_best_effort, portable_app_paths, resolve_app_paths,
+    save_shortcut_preferences, should_persist_preferences,
+};
 
 const RECOVERY_LOCK_TTL_MS: u64 = 300_000;
 const MAX_EVENT_SCRIPT_BYTES: usize = 64 * 1024 * 1024;
@@ -87,12 +90,36 @@ impl From<NativeDesktopLaunchError> for StartupError {
     }
 }
 
+fn collect_utf8_cli_args(args_os: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    for (idx, raw) in args_os.into_iter().enumerate() {
+        match raw.into_string() {
+            Ok(s) => args.push(s),
+            Err(bad) => {
+                return Err(format!(
+                    "command-line argument {} contains invalid UTF-8 (`{}`); CurveBook requires valid UTF-8 arguments",
+                    idx + 1,
+                    bad.to_string_lossy()
+                ));
+            }
+        }
+    }
+    Ok(args)
+}
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    curvebook::startup_log::install_panic_hook();
+    let args = match collect_utf8_cli_args(std::env::args_os().skip(1)) {
+        Ok(args) => args,
+        Err(msg) => {
+            curvebook::startup_log::log_line("startup_error", &msg);
+            eprintln!("error: {msg}");
+            return ExitCode::from(1);
+        }
+    };
     let env_port = std::env::var("CURVEBOOK_CONTROL_PORT").ok();
     let env_token = std::env::var("CURVEBOOK_CONTROL_TOKEN").ok();
     let show_dialog = should_show_native_startup_error_dialog(&args, env_port.as_deref(), &|key| std::env::var_os(key));
-    curvebook::startup_log::install_panic_hook();
     match curvebook::startup_log::run_main_guarded_with_dialog(
         show_dialog,
         || run_with_process_env(&args, env_port.as_deref(), env_token.as_deref(), |key| std::env::var_os(key)),
@@ -294,14 +321,15 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
     {
         let init_paths = app_paths.clone();
         let init_cfg = cfg.clone();
-        runtime_guard.get_mut()?.set_preferences_init_hook(move |app| {
-            configure_window_preferences(app, &init_paths, &init_cfg, no_prefs);
+        runtime_guard.get_mut()?.set_window_preferences_init_hook(move |baseline_id, app| {
+            configure_window_preferences_for_window(baseline_id, app, &init_paths, &init_cfg, no_prefs);
         });
+        runtime_guard.get_mut()?.set_window_preferences_drop_hook(remove_preference_baselines_for_window);
     }
     if !no_prefs {
         let persist_paths = app_paths.clone();
-        runtime_guard.get_mut()?.set_preferences_persist_hook(move |app| {
-            persist_window_preferences_best_effort(app, &persist_paths, false);
+        runtime_guard.get_mut()?.set_window_preferences_persist_hook(move |baseline_id, app| {
+            persist_window_preferences_best_effort_for_window(baseline_id, app, &persist_paths, false);
         });
     }
 

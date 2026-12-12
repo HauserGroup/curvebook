@@ -303,8 +303,11 @@ fn recode_analysis_reference_levels(
             AnalysisKind::GeneralizedLinearModel(spec) => {
                 updated += recode_reference_pairs(&mut spec.reference_levels, col_idx, mappings);
             }
-            AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { reference_levels, .. }) => {
+            AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { reference_levels, covariate_profiles, .. }) => {
                 updated += recode_reference_pairs(reference_levels, col_idx, mappings);
+                for profile in covariate_profiles {
+                    updated += recode_reference_pairs(&mut profile.categorical_values, col_idx, mappings);
+                }
             }
             _ => {}
         }
@@ -587,6 +590,7 @@ pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVa
 
         evaluate_data_sheet_calculated_variables_cancellable(ds, info_snapshot.as_ref(), Some(cancelled))?;
         ds.prune_stale_plate_well_origins();
+        ds.prune_stale_exclusion_notes();
         if !created_new && p.title.is_some() {
             propagate_mv_variable_renames(doc, id, &old_titles);
         }

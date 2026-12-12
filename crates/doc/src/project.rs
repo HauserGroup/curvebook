@@ -1242,6 +1242,19 @@ fn first_non_finite_result_tabs_and_curves(res: &ResultSheet) -> Option<String> 
             return Some(format!("{}.cell_details[{idx}].raw_value", res.id));
         }
     }
+    for (idx, dist) in res.bootstrap_distributions.iter().enumerate() {
+        if [dist.estimate, dist.lower, dist.upper, dist.bootstrap_se, dist.confidence_percent, dist.support_min, dist.support_max]
+            .into_iter()
+            .any(|v| !v.is_finite())
+        {
+            return Some(format!("{}.bootstrap_distributions[{idx}]", res.id));
+        }
+        for (p_idx, &(x, d)) in dist.density_points.iter().enumerate() {
+            if !x.is_finite() || !d.is_finite() {
+                return Some(format!("{}.bootstrap_distributions[{idx}].density_points[{p_idx}]", res.id));
+            }
+        }
+    }
     None
 }
 

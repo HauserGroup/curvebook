@@ -28,6 +28,9 @@ pub const MAX_CONCURRENT_TASKS: usize = 4;
 /// the oldest expired or terminal entries.
 pub const MAX_RETAINED_TASKS: usize = 64;
 
+/// Maximum number of unpolled completed tasks allowed to retain a cloned `Box<Session>` in RAM.
+pub const MAX_RETAINED_SESSIONS: usize = MAX_CONCURRENT_TASKS;
+
 /// Default time-to-live for retained task state in milliseconds (5 minutes).
 pub const DEFAULT_TASK_TTL_MS: u64 = 300_000;
 
@@ -100,7 +103,9 @@ impl TaskOutcome {
 
 struct TaskRecord {
     id: String,
+    #[allow(dead_code)]
     created_at: Instant,
+    completed_at: Option<Instant>,
     ttl: Duration,
     ttl_ms: u64,
     poll_interval_ms: u64,
@@ -111,19 +116,66 @@ struct TaskRecord {
 
 impl TaskRecord {
     fn is_expired(&self, now: Instant) -> bool {
-        self.outcome.status().is_terminal() && now.saturating_duration_since(self.created_at) >= self.ttl
+        self.outcome.status().is_terminal() && self.completed_at.is_some_and(|completed_at| now.saturating_duration_since(completed_at) >= self.ttl)
     }
+
+    const fn has_retained_session(&self) -> bool {
+        matches!(self.outcome, TaskOutcome::Completed { updated_session: Some(_), .. })
+    }
+}
+
+fn conflict_failure_parts() -> (String, StructuredErrorPayload) {
+    let message = String::from("project was modified while async task was running; re-run the task");
+    let payload = StructuredErrorPayload::new(ErrorCode::Conflict, message.clone())
+        .with_retryable(true)
+        .with_remediation("Wait for in-flight async tasks to complete before mutating the project, then re-run the task.");
+    (message, payload)
+}
+
+fn evicted_session_failure_outcome() -> TaskOutcome {
+    let message = String::from("unpolled async task session was evicted to stay within memory limits; re-run the task");
+    let payload = StructuredErrorPayload::new(ErrorCode::Conflict, message.clone())
+        .with_retryable(true)
+        .with_remediation("Poll completed async tasks via `tasks/get` before submitting additional tasks.");
+    TaskOutcome::Failed { message, error_payload: payload }
 }
 
 #[derive(Default)]
 struct TaskRegistryInner {
     next_id: u64,
+    latest_known_generation: u64,
     tasks: VecDeque<TaskRecord>,
 }
 
 impl TaskRegistryInner {
     fn prune_expired(&mut self, now: Instant) {
         self.tasks.retain(|entry| !entry.is_expired(now));
+    }
+
+    fn prune_stale_sessions(&mut self, current_generation: u64) {
+        self.latest_known_generation = current_generation;
+        for entry in &mut self.tasks {
+            if entry.base_session_generation != current_generation && entry.has_retained_session() {
+                let (message, error_payload) = conflict_failure_parts();
+                entry.outcome = TaskOutcome::Failed { message, error_payload };
+            }
+        }
+    }
+
+    fn enforce_retained_session_cap(&mut self) {
+        let mut retained = self.tasks.iter().filter(|entry| entry.has_retained_session()).count();
+        if retained <= MAX_RETAINED_SESSIONS {
+            return;
+        }
+        for entry in &mut self.tasks {
+            if retained <= MAX_RETAINED_SESSIONS {
+                break;
+            }
+            if entry.has_retained_session() {
+                entry.outcome = evicted_session_failure_outcome();
+                retained -= 1;
+            }
+        }
     }
 
     fn active_count(&self) -> usize {
@@ -174,6 +226,14 @@ impl TaskRegistry {
         }
     }
 
+    /// Eagerly drop retained `updated_session` payloads from completed tasks whose
+    /// `base_session_generation` no longer matches `current_generation`.
+    pub(crate) fn prune_stale_sessions(&self, current_generation: u64) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.prune_stale_sessions(current_generation);
+        }
+    }
+
     /// Submit a headless task-eligible `tools/call` invocation onto a background worker thread,
     /// returning the immediate MCP `CreateTaskResult` JSON payload.
     pub(crate) fn submit_tool_task(
@@ -196,6 +256,7 @@ impl TaskRegistry {
                 return Err((ERR_INTERNAL_ERROR, String::from("task registry lock unavailable")));
             };
             guard.prune_expired(now);
+            guard.prune_stale_sessions(base_session_generation);
             if guard.active_count() >= MAX_CONCURRENT_TASKS {
                 return Err((ERR_SERVER_BUSY, format!("server busy: maximum {MAX_CONCURRENT_TASKS} concurrent async tasks already running")));
             }
@@ -209,6 +270,7 @@ impl TaskRegistry {
             guard.tasks.push_back(TaskRecord {
                 id: id.clone(),
                 created_at: now,
+                completed_at: None,
                 ttl,
                 ttl_ms,
                 poll_interval_ms: DEFAULT_POLL_INTERVAL_MS,
@@ -224,6 +286,7 @@ impl TaskRegistry {
         let worker_cancel = Arc::clone(&cancel_token);
         let spawn_res = std::thread::Builder::new().name(format!("mcp-{task_id}")).spawn(move || {
             let mut worker_state = worker_snapshot.into_state();
+            let worker_initial_generation = worker_state.session_mutation_generation();
             let outcome = if worker_cancel.load(Ordering::Acquire) {
                 TaskOutcome::Cancelled { message: String::from("task cancelled") }
             } else {
@@ -234,8 +297,10 @@ impl TaskRegistry {
                         if worker_cancel.load(Ordering::Acquire) || reported_cancelled {
                             TaskOutcome::Cancelled { message: String::from("task cancelled") }
                         } else {
-                            let sheet_inventory_changed = worker_state.sheet_inventory_hash() != before_hash;
-                            TaskOutcome::Completed { result, updated_session: Some(Box::new(worker_state.into_session())), sheet_inventory_changed }
+                            let mutated = worker_state.session_mutation_generation() != worker_initial_generation;
+                            let sheet_inventory_changed = mutated && worker_state.sheet_inventory_hash() != before_hash;
+                            let updated_session = if mutated { Some(Box::new(worker_state.into_session())) } else { None };
+                            TaskOutcome::Completed { result, updated_session, sheet_inventory_changed }
                         }
                     }
                     Err(ToolCallError::Execution(msg)) => {
@@ -243,8 +308,10 @@ impl TaskRegistry {
                             TaskOutcome::Cancelled { message: String::from("task cancelled") }
                         } else {
                             let result = errors::result_from_error_message(msg);
-                            let sheet_inventory_changed = worker_state.sheet_inventory_hash() != before_hash;
-                            TaskOutcome::Completed { result, updated_session: Some(Box::new(worker_state.into_session())), sheet_inventory_changed }
+                            let mutated = worker_state.session_mutation_generation() != worker_initial_generation;
+                            let sheet_inventory_changed = mutated && worker_state.sheet_inventory_hash() != before_hash;
+                            let updated_session = if mutated { Some(Box::new(worker_state.into_session())) } else { None };
+                            TaskOutcome::Completed { result, updated_session, sheet_inventory_changed }
                         }
                     }
                     Err(ToolCallError::UnknownTool(unknown)) => {
@@ -259,10 +326,30 @@ impl TaskRegistry {
                 }
             };
 
-            if let Ok(mut guard) = registry_ref.lock()
-                && let Some(entry) = guard.tasks.iter_mut().find(|entry| entry.id == worker_task_id)
-            {
-                entry.outcome = outcome;
+            let finished_at = Instant::now();
+            if let Ok(mut guard) = registry_ref.lock() {
+                let latest_generation = guard.latest_known_generation;
+                let mut updated = false;
+                if let Some(entry) = guard.tasks.iter_mut().find(|entry| entry.id == worker_task_id)
+                    && !entry.outcome.status().is_terminal()
+                {
+                    let final_outcome = if worker_cancel.load(Ordering::Acquire) {
+                        TaskOutcome::Cancelled { message: String::from("task cancelled") }
+                    } else if matches!(outcome, TaskOutcome::Completed { updated_session: Some(_), .. })
+                        && latest_generation != entry.base_session_generation
+                    {
+                        let (message, error_payload) = conflict_failure_parts();
+                        TaskOutcome::Failed { message, error_payload }
+                    } else {
+                        outcome
+                    };
+                    entry.outcome = final_outcome;
+                    entry.completed_at = Some(finished_at);
+                    updated = true;
+                }
+                if updated {
+                    guard.enforce_retained_session_cap();
+                }
             }
         });
 
@@ -316,11 +403,7 @@ impl TaskRegistry {
                         if current_generation == entry.base_session_generation {
                             commit = PendingCommit::Install { session, sheet_inventory_changed: *sheet_inventory_changed };
                         } else {
-                            let message = String::from("project was modified while async task was running; re-run the task");
-                            let payload = StructuredErrorPayload::new(ErrorCode::Conflict, message.clone())
-                                .with_retryable(true)
-                                .with_remediation("Wait for in-flight async tasks to complete before mutating the project, then re-run the task.");
-                            conflict_failure = Some((message, payload));
+                            conflict_failure = Some(conflict_failure_parts());
                         }
                     }
                     if let Some((ref message, ref payload)) = conflict_failure {
@@ -375,10 +458,15 @@ impl TaskRegistry {
             return Err((ERR_INTERNAL_ERROR, String::from("task registry lock unavailable")));
         };
         guard.prune_expired(now);
-        let Some(entry) = guard.tasks.iter().find(|entry| entry.id == task_id) else {
+        let Some(entry) = guard.tasks.iter_mut().find(|entry| entry.id == task_id) else {
             return Err((ERR_INVALID_PARAMS, format!("unknown or expired taskId: {task_id}")));
         };
+        if entry.outcome.status().is_terminal() {
+            return Err((ERR_INVALID_PARAMS, format!("cannot cancel taskId {task_id}: task is already {}", entry.outcome.status().as_str())));
+        }
         entry.cancel_token.store(true, Ordering::Release);
+        entry.outcome = TaskOutcome::Cancelled { message: String::from("task cancelled") };
+        entry.completed_at = Some(now);
         Ok(json!({}))
     }
 }
@@ -452,8 +540,33 @@ pub(crate) fn is_task_eligible_tool(tool_name: &str, arguments: &Value) -> bool 
 }
 
 fn is_task_eligible_command_id(command_id: &str) -> bool {
-    if matches!(command_id, "analysis.add" | "analysis.recompute" | "analysis.recomputeAll" | "project.recompute") {
+    if matches!(command_id, "analysis.add" | "project.recalculate") {
         return true;
     }
     registry().get(command_id).is_some_and(|spec| matches!(spec.group, CommandGroup::Analysis))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_record_ttl_is_measured_from_completed_at_not_created_at() {
+        let base = Instant::now();
+        let ttl = Duration::from_secs(1);
+        let completed_at = base + Duration::from_secs(5);
+        let record = TaskRecord {
+            id: String::from("task-1"),
+            created_at: base,
+            completed_at: Some(completed_at),
+            ttl,
+            ttl_ms: 1_000,
+            poll_interval_ms: DEFAULT_POLL_INTERVAL_MS,
+            base_session_generation: 0,
+            cancel_token: Arc::new(AtomicBool::new(false)),
+            outcome: TaskOutcome::Cancelled { message: String::from("done") },
+        };
+        assert!(!record.is_expired(completed_at + Duration::from_millis(500)), "must not expire immediately after completing past created_at + ttl");
+        assert!(record.is_expired(completed_at + Duration::from_millis(1_000)), "must expire once ttl elapses after completed_at");
+    }
 }

@@ -49,6 +49,7 @@ pub fn install_desktop_font_definitions(ctx: &egui::Context, extra_ttf: Option<&
 impl Drop for CurveBookNativeApp {
     fn drop(&mut self) {
         self.drain_pending_control_on_exit();
+        let _ = self.runtime.close_clean_windows_force();
     }
 }
 
@@ -588,16 +589,41 @@ pub fn run_native_desktop_with_control(
     on_exit_cleanup: CleanupHook,
     control: Option<LiveControlChannel>,
 ) -> Result<(), NativeDesktopLaunchError> {
+    struct PendingRuntimeShutdownGuard(Option<DesktopHostRuntime>);
+
+    impl PendingRuntimeShutdownGuard {
+        fn take(&mut self) -> Option<DesktopHostRuntime> {
+            self.0.take()
+        }
+    }
+
+    impl Drop for PendingRuntimeShutdownGuard {
+        fn drop(&mut self) {
+            if let Some(mut rt) = self.0.take() {
+                let _ = rt.close_all_force();
+            }
+        }
+    }
+
     let interactive_dialogs = control.is_none() && should_show_native_error_dialog();
     if control.is_none() {
         runtime.set_url_opener(std::sync::Arc::new(curvebook_ui_egui::SystemPlatformUrlOpener::live()));
         runtime.set_live_os_print_dialog(true);
     }
-    let primary_window_id = runtime.focused_window_id().or_else(|| runtime.window_ids().into_iter().next()).ok_or_else(|| {
-        NativeDesktopLaunchError { message: String::from("no open window available for interactive desktop launch"), dialog_shown: false }
-    })?;
-    let initial_title = runtime.window(primary_window_id).map(|w| w.window_title()).unwrap_or_else(|_| String::from("CurveBook"));
-    let in_window_menus = runtime.window(primary_window_id).is_ok_and(|w| w.in_window_menus());
+    let mut pending_runtime = PendingRuntimeShutdownGuard(Some(runtime));
+    let primary_window_id =
+        pending_runtime.0.as_ref().and_then(|rt| rt.focused_window_id().or_else(|| rt.window_ids().into_iter().next())).ok_or_else(|| {
+            NativeDesktopLaunchError { message: String::from("no open window available for interactive desktop launch"), dialog_shown: false }
+        })?;
+    let initial_title = pending_runtime
+        .0
+        .as_ref()
+        .and_then(|rt| rt.window(primary_window_id).ok().map(crate::desktop_host::DesktopWindowSession::window_title))
+        .unwrap_or_else(|| String::from("CurveBook"));
+    let in_window_menus = pending_runtime
+        .0
+        .as_ref()
+        .is_some_and(|rt| rt.window(primary_window_id).is_ok_and(crate::desktop_host::DesktopWindowSession::in_window_menus));
 
     let env_backends_override = eframe::egui_wgpu::wgpu::Backends::from_env();
     let has_valid_env_override = env_backends_override.is_some_and(|b| !b.is_empty());
@@ -638,6 +664,9 @@ pub fn run_native_desktop_with_control(
                 install_wgpu_device_error_handlers(render_state, cc.egui_ctx.clone(), Arc::clone(&pending_device_lost));
             }
             install_desktop_font_definitions(&cc.egui_ctx, font_bytes.as_deref());
+            let Some(runtime) = pending_runtime.take() else {
+                return Err(Box::new(std::io::Error::other("desktop runtime already consumed")));
+            };
             let mut app = CurveBookNativeApp::new(runtime, primary_window_id, Some(on_exit_cleanup))
                 .with_device_lost_slot(pending_device_lost, interactive_dialogs)
                 .with_gpu_startup_sentinel(app_sentinel);

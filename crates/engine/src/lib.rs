@@ -1390,20 +1390,12 @@ impl Session {
 
     /// Re-evaluate all upstream-to-downstream dependencies in topological order, returning the full report.
     pub fn recalculate_all_with_report(&mut self) -> Result<dag::RecalcReport, EngineError> {
-        let before_doc = self.doc.clone();
-        match guard::run_guarded("project.recalculate", || {
+        let report = guard::run_guarded("project.recalculate", || {
             let (report, _) = dag::recalculate_project_sanitized_with_report(&mut self.doc)?;
             Ok(report)
-        }) {
-            Ok(report) => {
-                self.cached_cell_text_bytes = None;
-                Ok(report)
-            }
-            Err(err) => {
-                self.doc = before_doc;
-                Err(err)
-            }
-        }
+        })?;
+        self.cached_cell_text_bytes = None;
+        Ok(report)
     }
 
     /// Re-evaluate all upstream-to-downstream dependencies in topological order.

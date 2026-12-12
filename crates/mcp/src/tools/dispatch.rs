@@ -144,7 +144,7 @@ pub(super) fn execute_single_command(state: &mut McpServerState, command_id: &st
         return Err(ui_command_requires_attach_error(command_id));
     }
 
-    if registry().get(command_id).is_none() {
+    let Some(spec) = registry().get(command_id) else {
         let suggestions = suggest_command_ids(command_id);
         let hint = if suggestions.is_empty() {
             String::from("Call `command_list` to discover available engine and UI commands.")
@@ -154,10 +154,11 @@ pub(super) fn execute_single_command(state: &mut McpServerState, command_id: &st
         return Err(EngineError::with_code(ErrorCode::NotFound, format!("unknown command `{command_id}`"))
             .with_remediation(hint)
             .with_details(json!({ "command_id": command_id, "suggestions": suggestions })));
-    }
+    };
 
+    let mutates_document = spec.effects.contains(curvebook_engine::cmd::Effects::MUTATES_DOCUMENT);
     let (outcome, dirty) = state
-        .mutate_active_session(|session| {
+        .try_mutate_active_session(mutates_document, |session| {
             let out = session.execute_with_caller(command_id, params, Caller::Mcp, &cancel)?;
             Ok::<_, EngineError>((out, session.is_dirty()))
         })

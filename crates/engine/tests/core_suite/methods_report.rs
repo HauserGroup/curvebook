@@ -2426,3 +2426,56 @@ fn methods_report_predicted_y_irls_withholds_likelihood_criteria_and_respects_di
         "Dirty sheet should fall back to spec-based wording without reading stale runtime tabs:\n{dirty_methods}"
     );
 }
+
+#[test]
+fn describe_two_group_yuen_failed_bootstrap_and_dirty_shift_function_cb701() {
+    use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec};
+
+    let mut doc = ProjectDocument::new("TwoGroupBootReport").unwrap();
+    let ds = DataSheet::new("d1", "D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 6, 2).unwrap())).unwrap();
+    doc.add_data_sheet(ds).unwrap();
+
+    // 1. UpToDate YuenT with a bootstrap-ci tab (e.g. N/A row) but NO BootstrapTrimmedDiffLower scalar must NOT claim it was computed.
+    let yuen_spec = AnalysisSpec::new(
+        "res-yuen",
+        "d1",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::YuenT,
+            bootstrap_ci: Some(BootstrapCiSpec { resamples: 1000, seed: 42, method: BootstrapCiMethod::Bca }),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let mut yuen_rs = ResultSheet::new(yuen_spec).unwrap();
+    yuen_rs.status = ResultStatus::UpToDate;
+    yuen_rs.tabs.push(ResultTab {
+        id: String::from("bootstrap-ci"),
+        title: String::from("Bootstrap CI"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![],
+        row_labels: vec![],
+        rows: vec![],
+        footnotes: vec![],
+    });
+    doc.add_result_sheet(yuen_rs).unwrap();
+    let yuen_txt = generate_methods_report_with_scope(&doc, &SheetId::new("res-yuen"), ReportFormat::PlainText, ReportScope::Methods).unwrap();
+    assert!(
+        yuen_txt.contains("could not be computed for this sample") && !yuen_txt.contains("was computed by"),
+        "CB-701: failed Yuen bootstrap-t must not claim CI was computed:\n{yuen_txt}"
+    );
+
+    // 2. Dirty ShiftFunction with bootstrap_ci set must NOT emit BCa bootstrap prose.
+    let sf_spec = AnalysisSpec::new(
+        "res-sf",
+        "d1",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::ShiftFunction,
+            bootstrap_ci: Some(BootstrapCiSpec { resamples: 1000, seed: 42, method: BootstrapCiMethod::Bca }),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    doc.add_result_sheet(ResultSheet::new(sf_spec).unwrap()).unwrap();
+    let sf_txt = generate_methods_report_with_scope(&doc, &SheetId::new("res-sf"), ReportFormat::PlainText, ReportScope::Methods).unwrap();
+    assert!(!sf_txt.contains("bias-corrected and accelerated (BCa)"), "CB-701: dirty ShiftFunction must not claim BCa bootstrap:\n{sf_txt}");
+}

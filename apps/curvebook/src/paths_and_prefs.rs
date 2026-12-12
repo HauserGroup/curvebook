@@ -34,8 +34,17 @@ pub(crate) struct AppPaths {
     pub(crate) recovery_dir: PathBuf,
 }
 
+#[cfg(test)]
 pub(crate) fn configure_window_preferences(app: &mut UiApp, app_paths: &AppPaths, cfg: &LaunchConfig, no_prefs: bool) {
-    if !no_prefs && let Err(err) = load_shortcut_preferences(app, app_paths) {
+    configure_window_preferences_with_key(PreferenceBaselineKey::DirectPtr(std::ptr::from_ref(app) as usize), app, app_paths, cfg, no_prefs);
+}
+
+pub(crate) fn configure_window_preferences_for_window(baseline_id: u64, app: &mut UiApp, app_paths: &AppPaths, cfg: &LaunchConfig, no_prefs: bool) {
+    configure_window_preferences_with_key(PreferenceBaselineKey::WindowId(baseline_id), app, app_paths, cfg, no_prefs);
+}
+
+fn configure_window_preferences_with_key(key: PreferenceBaselineKey, app: &mut UiApp, app_paths: &AppPaths, cfg: &LaunchConfig, no_prefs: bool) {
+    if !no_prefs && let Err(err) = load_shortcut_preferences_with_key(key, app, app_paths) {
         eprintln!("curvebook preferences warning: {err}; using default preferences");
         app.shortcuts.reset_all();
     }
@@ -46,12 +55,20 @@ pub(crate) fn configure_window_preferences(app: &mut UiApp, app_paths: &AppPaths
 }
 
 pub(crate) fn persist_window_preferences_best_effort(app: &UiApp, app_paths: &AppPaths, no_prefs: bool) {
+    persist_window_preferences_best_effort_with_key(PreferenceBaselineKey::DirectPtr(std::ptr::from_ref(app) as usize), app, app_paths, no_prefs);
+}
+
+pub(crate) fn persist_window_preferences_best_effort_for_window(baseline_id: u64, app: &UiApp, app_paths: &AppPaths, no_prefs: bool) {
+    persist_window_preferences_best_effort_with_key(PreferenceBaselineKey::WindowId(baseline_id), app, app_paths, no_prefs);
+}
+
+fn persist_window_preferences_best_effort_with_key(key: PreferenceBaselineKey, app: &UiApp, app_paths: &AppPaths, no_prefs: bool) {
     if no_prefs {
         return;
     }
     match should_persist_preferences(app, app_paths) {
         Ok(true) => {
-            if let Err(err) = save_shortcut_preferences(app, app_paths) {
+            if let Err(err) = save_shortcut_preferences_with_key(key, app, app_paths) {
                 eprintln!("curvebook preferences warning: {err}; leaving preferences untouched");
             }
         }
@@ -68,13 +85,13 @@ pub(crate) fn persist_all_window_preferences(rt: &DesktopHostRuntime, app_paths:
         if Some(win_id) != focused_id
             && let Ok(win) = rt.window(win_id)
         {
-            persist_window_preferences_best_effort(win.app(), app_paths, no_prefs);
+            persist_window_preferences_best_effort_for_window(win.preference_baseline_id(), win.app(), app_paths, no_prefs);
         }
     }
     if let Some(focused_id) = focused_id
         && let Ok(win) = rt.window(focused_id)
     {
-        persist_window_preferences_best_effort(win.app(), app_paths, no_prefs);
+        persist_window_preferences_best_effort_for_window(win.preference_baseline_id(), win.app(), app_paths, no_prefs);
     }
 }
 
@@ -354,22 +371,37 @@ impl PreferenceBaseline {
     }
 }
 
-fn preference_baselines() -> &'static curvebook_platform::sync::Mutex<std::collections::HashMap<(usize, PathBuf), PreferenceBaseline>> {
-    static BASELINES: std::sync::OnceLock<curvebook_platform::sync::Mutex<std::collections::HashMap<(usize, PathBuf), PreferenceBaseline>>> =
-        std::sync::OnceLock::new();
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum PreferenceBaselineKey {
+    WindowId(u64),
+    DirectPtr(usize),
+}
+
+fn preference_baselines() -> &'static curvebook_platform::sync::Mutex<std::collections::HashMap<(PreferenceBaselineKey, PathBuf), PreferenceBaseline>>
+{
+    static BASELINES: std::sync::OnceLock<
+        curvebook_platform::sync::Mutex<std::collections::HashMap<(PreferenceBaselineKey, PathBuf), PreferenceBaseline>>,
+    > = std::sync::OnceLock::new();
     BASELINES.get_or_init(|| curvebook_platform::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-fn record_preference_baseline(app: &UiApp, paths: &AppPaths) {
-    let key = (std::ptr::from_ref(app) as usize, paths.preferences_file.clone());
+fn record_preference_baseline(key: PreferenceBaselineKey, app: &UiApp, paths: &AppPaths) {
+    let map_key = (key, paths.preferences_file.clone());
     if let Ok(mut map) = preference_baselines().lock() {
-        map.insert(key, PreferenceBaseline::from_app(app));
+        map.insert(map_key, PreferenceBaseline::from_app(app));
     }
 }
 
-fn get_preference_baseline(app: &UiApp, paths: &AppPaths) -> PreferenceBaseline {
-    let key = (std::ptr::from_ref(app) as usize, paths.preferences_file.clone());
-    preference_baselines().lock().ok().and_then(|map| map.get(&key).cloned()).unwrap_or_else(PreferenceBaseline::default_app)
+fn get_preference_baseline(key: PreferenceBaselineKey, paths: &AppPaths) -> PreferenceBaseline {
+    let map_key = (key, paths.preferences_file.clone());
+    preference_baselines().lock().ok().and_then(|map| map.get(&map_key).cloned()).unwrap_or_else(PreferenceBaseline::default_app)
+}
+
+pub(crate) fn remove_preference_baselines_for_window(baseline_id: u64) {
+    let target = PreferenceBaselineKey::WindowId(baseline_id);
+    if let Ok(mut map) = preference_baselines().lock() {
+        map.retain(|(key, _), _| *key != target);
+    }
 }
 
 fn merge_recent_list(disk: &[String], baseline: &[String], current: &[String]) -> Vec<String> {
@@ -401,9 +433,14 @@ fn merge_recent_list(disk: &[String], baseline: &[String], current: &[String]) -
     merged
 }
 
+#[cfg(test)]
 pub(crate) fn load_shortcut_preferences(app: &mut UiApp, paths: &AppPaths) -> Result<usize, String> {
+    load_shortcut_preferences_with_key(PreferenceBaselineKey::DirectPtr(std::ptr::from_ref(app) as usize), app, paths)
+}
+
+fn load_shortcut_preferences_with_key(key: PreferenceBaselineKey, app: &mut UiApp, paths: &AppPaths) -> Result<usize, String> {
     let loaded = load_shortcut_preferences_inner(app, paths)?;
-    record_preference_baseline(app, paths);
+    record_preference_baseline(key, app, paths);
     Ok(loaded)
 }
 
@@ -483,14 +520,19 @@ fn load_shortcut_preferences_inner(app: &mut UiApp, paths: &AppPaths) -> Result<
     Ok(0)
 }
 
+#[cfg(test)]
 pub(crate) fn save_shortcut_preferences(app: &UiApp, paths: &AppPaths) -> Result<(), String> {
+    save_shortcut_preferences_with_key(PreferenceBaselineKey::DirectPtr(std::ptr::from_ref(app) as usize), app, paths)
+}
+
+fn save_shortcut_preferences_with_key(key: PreferenceBaselineKey, app: &UiApp, paths: &AppPaths) -> Result<(), String> {
     let mut prefs = if paths.preferences_file.is_file() {
         load_preferences_file(&paths.preferences_file)
             .map_err(|err| format!("failed to read existing preferences `{}`: {err}", paths.preferences_file.display()))?
     } else {
         PreferencesFile::default()
     };
-    let baseline = get_preference_baseline(app, paths);
+    let baseline = get_preference_baseline(key, paths);
 
     let current_locale = normalize_locale(&app.locale);
     if current_locale != baseline.locale || (prefs.locale.is_none() && current_locale != "en") {
@@ -533,6 +575,6 @@ pub(crate) fn save_shortcut_preferences(app: &UiApp, paths: &AppPaths) -> Result
     }
     save_preferences_file(&paths.preferences_file, &prefs)
         .map_err(|err| format!("failed to write preferences `{}`: {err}", paths.preferences_file.display()))?;
-    record_preference_baseline(app, paths);
+    record_preference_baseline(key, app, paths);
     Ok(())
 }

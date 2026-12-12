@@ -3282,3 +3282,195 @@ fn insert_column_remaps_glm_cox_km_and_factorial_formulas_and_expansion_clears_s
         panic!("expected InternalSheet link");
     }
 }
+
+#[test]
+fn engine_audit_regressions_remapping_clone_mv_and_checkpoints() {
+    use curvebook_doc::{
+        BootstrapCiMethod, ContingencySpec, CovariateProfile, CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec, FloatingNote,
+        NonlinearFitSpec, RectPt, RegressionCiMethod, ResultBootstrapDistribution, SurvivalAnalysisSpec, VariableRole,
+    };
+
+    // 1. CB-700 + CB-813: NonlinearRegression VsControl & Contingency nnt_outcome_column remap on column insert.
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "xy-1", "title": "XY", "kind": "xy", "cols": 2, "rows": 3 }));
+    ok_cmd(&mut s, "table.setXCells", json!({ "sheet_id": "xy-1", "values": [1.0, 2.0, 3.0] }));
+    let mut nl_fit = NonlinearFitSpec::new("line");
+    nl_fit.parameter_contrasts = Some(CurveParameterContrastSpec {
+        family: CurveContrastFamily::VsControl { control_dataset_index: 0 },
+        adjustment: CurveContrastAdjustment::Holm,
+        prefer_profile_ci: true,
+    });
+    let mut nl_spec = AnalysisSpec::new("res-nl", "xy-1", AnalysisKind::NonlinearRegression(Box::new(nl_fit))).unwrap();
+    nl_spec.custom_title = Some(String::from("NL Contrasts"));
+    let mut doc = s.document().clone();
+    doc.add_result_sheet(curvebook_doc::ResultSheet::new(nl_spec).unwrap()).unwrap();
+    let mut s = Session::from_document(doc);
+    ok_cmd(&mut s, "table.insertColumn", json!({ "sheet_id": "xy-1", "at_col": 0, "title": "NewFirst" }));
+    if let AnalysisKind::NonlinearRegression(nl) = &rs(&s, "res-nl").analysis.kind {
+        assert_eq!(
+            nl.parameter_contrasts.as_ref().map(|c| c.family),
+            Some(CurveContrastFamily::VsControl { control_dataset_index: 1 }),
+            "CB-700: VsControl control_dataset_index must shift on insertColumn"
+        );
+    } else {
+        panic!("expected NonlinearRegression");
+    }
+
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "ct-1", "title": "CT", "kind": "contingency", "cols": 2, "rows": 2 }));
+    let ct_spec =
+        AnalysisSpec::new("res-ct", "ct-1", AnalysisKind::Contingency(ContingencySpec { nnt_outcome_column: Some(0), ..Default::default() }))
+            .unwrap();
+    let mut doc = s.document().clone();
+    doc.add_result_sheet(curvebook_doc::ResultSheet::new(ct_spec).unwrap()).unwrap();
+    let mut s = Session::from_document(doc);
+    ok_cmd(&mut s, "table.insertColumn", json!({ "sheet_id": "ct-1", "at_col": 0, "title": "Prepended" }));
+    if let AnalysisKind::Contingency(ct) = &rs(&s, "res-ct").analysis.kind {
+        assert_eq!(ct.nnt_outcome_column, Some(1), "CB-813: nnt_outcome_column must shift on insertColumn");
+    } else {
+        panic!("expected Contingency");
+    }
+
+    // 2. CB-725 + CB-732: duplicateFamily clears bootstrap_distributions when clear_data=true and remaps floating_notes + cross-sheet info hooks.
+    let mut fam = session_with("FamClone", vec![seed_two_group_col("fam-d")]);
+    ok_cmd(&mut fam, "stats.run", json!({ "source_sheet_id": "fam-d", "sheet_id": "fam-res", "kind": "welch_t" }));
+    let mut fam_doc = fam.document().clone();
+    fam_doc.add_info_sheet(curvebook_doc::InfoSheet::new_preseeded("fam-info", "Fam Info").unwrap()).unwrap();
+    fam_doc.data_sheet_mut(&SheetId::new("fam-d")).unwrap().info_sheet_id = Some(SheetId::new("fam-info"));
+    {
+        let res = fam_doc.result_sheet_mut(&SheetId::new("fam-res")).unwrap();
+        res.bootstrap_distributions.push(ResultBootstrapDistribution {
+            metric: String::from("Diff"),
+            estimate: 1.0,
+            lower: 0.5,
+            upper: 1.5,
+            bootstrap_se: 0.2,
+            confidence_percent: 95.0,
+            resamples: 500,
+            seed: 42,
+            method: BootstrapCiMethod::Bca,
+            density_points: vec![(1.0, 1.0)],
+            support_min: 0.5,
+            support_max: 1.5,
+        });
+        res.floating_notes.push(FloatingNote::new("rn1", RectPt::new(0.0, 0.0, 100.0, 40.0), "ref={{info:fam-info:Dose}}"));
+        let info = fam_doc.info_sheet_mut(&SheetId::new("fam-info")).unwrap();
+        info.notes_markdown = String::from("p={{result:fam-res:PValue}}");
+    }
+    let mut fam = Session::from_document(fam_doc);
+    let dup_out = ok_cmd(&mut fam, "sheet.duplicateFamily", json!({ "sheet_id": "fam-d", "prefix": "dup", "clear_data": true }));
+    let new_res_id = dup_out.payload["result_sheet_ids"][0].as_str().unwrap().to_owned();
+    let new_info_id = dup_out.payload["info_sheet_id"].as_str().unwrap().to_owned();
+    assert!(rs(&fam, &new_res_id).bootstrap_distributions.is_empty(), "CB-725: clear_results must clear bootstrap_distributions");
+    assert_eq!(
+        rs(&fam, &new_res_id).floating_notes[0].body_markdown,
+        format!("ref={{{{info:{new_info_id}:Dose}}}}"),
+        "CB-732: result floating_notes hooks must remap"
+    );
+    assert_eq!(
+        fam.document().info_sheet(&SheetId::new(&new_info_id)).unwrap().notes_markdown,
+        format!("p={{{{result:{new_res_id}:PValue}}}}"),
+        "CB-732: info notes_markdown result hooks must remap"
+    );
+
+    // 3. CB-726 + CB-727 + CB-728 + CB-731: MV strict info_sheet_id, locked role on insertColumn, Cox covariate_profiles recode, exclusion_notes prune.
+    let mut mv_s = Session::new();
+    ok_cmd(&mut mv_s, "sheet.createData", json!({ "sheet_id": "mv-1", "title": "MV", "kind": "multiple_variables", "cols": 2, "rows": 2 }));
+    let mut mv_doc = mv_s.document().clone();
+    mv_doc.add_info_sheet(curvebook_doc::InfoSheet::new_preseeded("info-1", "Info 1").unwrap()).unwrap();
+    mv_doc.add_info_sheet(curvebook_doc::InfoSheet::new_preseeded("info-2", "Info 2").unwrap()).unwrap();
+    mv_doc.data_sheet_mut(&SheetId::new("mv-1")).unwrap().info_sheet_id = Some(SheetId::new("info-2"));
+    let mut mv_s = Session::from_document(mv_doc);
+    ok_cmd(&mut mv_s, "info.setConstant", json!({ "sheet_id": "info-1", "name": "K", "value": "10" }));
+    ok_cmd(&mut mv_s, "info.setConstant", json!({ "sheet_id": "info-2", "name": "K2", "value": "5" }));
+    ok_cmd(&mut mv_s, "table.setTitles", json!({ "sheet_id": "mv-1", "col": 0, "title": "X" }));
+    ok_cmd(&mut mv_s, "table.setTitles", json!({ "sheet_id": "mv-1", "col": 1, "title": "Grp" }));
+    ok_cmd(
+        &mut mv_s,
+        "table.setCells",
+        json!({
+            "sheet_id": "mv-1",
+            "edits": [
+                { "row": 0, "col": 0, "value": 2.0 },
+                { "row": 1, "col": 0, "value": 4.0 },
+                { "row": 0, "col": 1, "value": "OldA" },
+                { "row": 1, "col": 1, "value": "OldB" }
+            ]
+        }),
+    );
+    ok_cmd(&mut mv_s, "table.setCalculatedVariable", json!({ "sheet_id": "mv-1", "title": "Scaled", "formula": "=[X] * INFO(\"K2\")" }));
+    // CB-726: insertRows & duplicateColumn resolve K2 from paired info-2 (not info-1).
+    ok_cmd(&mut mv_s, "table.insertRows", json!({ "sheet_id": "mv-1", "count": 1 }));
+    ok_cmd(&mut mv_s, "table.duplicateColumn", json!({ "sheet_id": "mv-1", "col": 2, "title": "ScaledCopy" }));
+    // CB-727: insertColumn with explicit role locks role_inferred = false.
+    ok_cmd(&mut mv_s, "table.insertColumn", json!({ "sheet_id": "mv-1", "title": "CatNum", "role": "categorical" }));
+    let cat_col_idx = mv_table(&mv_s, "mv-1").variables.len() - 1;
+    assert_eq!(mv_table(&mv_s, "mv-1").variables[cat_col_idx].role, VariableRole::Categorical);
+    assert!(!mv_table(&mv_s, "mv-1").variables[cat_col_idx].role_inferred, "CB-727: explicit role must be locked");
+    ok_cmd(
+        &mut mv_s,
+        "table.setCells",
+        json!({
+            "sheet_id": "mv-1",
+            "edits": [
+                { "row": 0, "col": cat_col_idx, "value": 1.0 },
+                { "row": 1, "col": cat_col_idx, "value": 2.0 }
+            ]
+        }),
+    );
+    assert_eq!(mv_table(&mv_s, "mv-1").variables[cat_col_idx].role, VariableRole::Categorical, "CB-727: numeric edit must not overwrite locked role");
+
+    // CB-728: recodeLevels updates CoxProportionalHazards::covariate_profiles.
+    let cox_spec = AnalysisSpec::new(
+        "res-cox",
+        "mv-1",
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+            time_column: 0,
+            status_column: 0,
+            predictor_columns: vec![1],
+            reference_levels: vec![(1, String::from("OldA"))],
+            tie_method: curvebook_doc::CoxTieMethod::Efron,
+            formula: None,
+            covariate_profiles: vec![CovariateProfile {
+                label: String::from("P1"),
+                numeric_values: Vec::new(),
+                categorical_values: vec![(1, String::from("OldA"))],
+            }],
+            nested_comparison: None,
+            emit_cox_snell_residuals: false,
+            ci_method: RegressionCiMethod::Wald,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+        }),
+    )
+    .unwrap();
+    let mut mv_doc = mv_s.document().clone();
+    mv_doc.add_result_sheet(curvebook_doc::ResultSheet::new(cox_spec).unwrap()).unwrap();
+    let mut mv_s = Session::from_document(mv_doc);
+    ok_cmd(&mut mv_s, "table.recodeLevels", json!({ "sheet_id": "mv-1", "col": 1, "mappings": { "OldA": "NewA" } }));
+    if let AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { covariate_profiles, reference_levels, .. }) =
+        &rs(&mv_s, "res-cox").analysis.kind
+    {
+        assert_eq!(reference_levels, &vec![(1, String::from("NewA"))]);
+        assert_eq!(covariate_profiles[0].categorical_values, vec![(1, String::from("NewA"))], "CB-728: covariate_profiles must recode");
+    } else {
+        panic!("expected CoxProportionalHazards");
+    }
+
+    // CB-731: table.setCalculatedVariable prunes stale exclusion_notes (notes on unexcluded cells).
+    let mut mv_doc_cb731 = mv_s.document().clone();
+    mv_doc_cb731.data_sheet_mut(&SheetId::new("mv-1")).unwrap().exclusion_notes.push(curvebook_doc::CellExclusionNote {
+        coord: CellCoord::new(0, 0, 0),
+        reason_tag: String::from("outlier"),
+        note: String::from("stale"),
+        timestamp_utc: String::from("2026-01-01T00:00:00Z"),
+    });
+    let mut mv_s = Session::from_document(mv_doc_cb731);
+    assert_eq!(ds(&mv_s, "mv-1").exclusion_notes.len(), 1);
+    ok_cmd(&mut mv_s, "table.setCalculatedVariable", json!({ "sheet_id": "mv-1", "col": 0, "formula": "=1 + 1" }));
+    assert!(ds(&mv_s, "mv-1").exclusion_notes.is_empty(), "CB-731: setCalculatedVariable must prune stale exclusion_notes");
+
+    // CB-777: project.createCheckpoint succeeds without losing existing checkpoints.
+    let cp = ok_cmd(&mut mv_s, "project.createCheckpoint", json!({ "name": "CP1" }));
+    assert_eq!(cp.payload["checkpoint_count"], json!(1));
+}

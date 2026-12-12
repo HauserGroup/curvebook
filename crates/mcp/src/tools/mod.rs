@@ -427,10 +427,15 @@ impl McpServerState {
         }
     }
 
+    fn bump_session_mutation_generation(&mut self) {
+        self.session_mutation_generation = self.session_mutation_generation.wrapping_add(1);
+        self.task_registry().prune_stale_sessions(self.session_mutation_generation);
+    }
+
     /// Execute `f` against the active [`Session`] (the attached `GuiSessionHost` session when
     /// available, otherwise `self.session`), and notify the GUI host after mutation.
     pub(crate) fn mutate_active_session<R>(&mut self, f: impl FnOnce(&mut Session) -> R) -> R {
-        self.session_mutation_generation = self.session_mutation_generation.wrapping_add(1);
+        self.bump_session_mutation_generation();
         if let Some(host) = self.gui_host.as_mut()
             && host.hosted_session().is_some()
             && let Some(hosted) = host.hosted_session_mut()
@@ -442,10 +447,32 @@ impl McpServerState {
         f(&mut self.session)
     }
 
+    /// Execute a fallible command closure against the active [`Session`], bumping
+    /// `session_mutation_generation` and syncing the GUI host only when `mutates_document` is
+    /// `true` and `f` succeeds.
+    pub(crate) fn try_mutate_active_session<T, E>(&mut self, mutates_document: bool, f: impl FnOnce(&mut Session) -> Result<T, E>) -> Result<T, E> {
+        let res = if let Some(host) = self.gui_host.as_mut()
+            && host.hosted_session().is_some()
+            && let Some(hosted) = host.hosted_session_mut()
+        {
+            let out = f(hosted);
+            if out.is_ok() && mutates_document {
+                host.sync_after_session_mutation();
+            }
+            out
+        } else {
+            f(&mut self.session)
+        };
+        if res.is_ok() && mutates_document {
+            self.bump_session_mutation_generation();
+        }
+        res
+    }
+
     /// Replace the active [`Session`] (or hosted `GuiSessionHost` session) while preserving
     /// configured `--workdir` policies across `open_file` reloads and rollbacks.
     pub(crate) fn install_session(&mut self, mut session: Session) {
-        self.session_mutation_generation = self.session_mutation_generation.wrapping_add(1);
+        self.bump_session_mutation_generation();
         let current_policy = self.effective_path_policy();
         if current_policy != ExternalPathPolicy::Unconstrained {
             session.set_path_policy(current_policy);
@@ -481,8 +508,8 @@ impl McpServerState {
 
     /// Consume this standalone state and return its owned [`Session`].
     #[must_use]
-    pub(crate) fn into_session(self) -> Session {
-        self.session.clone()
+    pub(crate) fn into_session(mut self) -> Session {
+        std::mem::take(&mut self.session)
     }
 
     /// Active [`WorkdirGuard`] confinement root, when configured.
@@ -503,7 +530,7 @@ impl McpServerState {
 
     /// Mutably borrow the active backing [`Session`].
     pub fn session_mut(&mut self) -> &mut Session {
-        self.session_mutation_generation = self.session_mutation_generation.wrapping_add(1);
+        self.bump_session_mutation_generation();
         let has_hosted = self.gui_host.as_deref().and_then(GuiSessionHost::hosted_session).is_some();
         if has_hosted
             && let Some(host) = self.gui_host.as_mut()

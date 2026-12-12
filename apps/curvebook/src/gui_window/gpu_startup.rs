@@ -239,13 +239,17 @@ enum StartupLockAttempt {
 
 fn try_acquire_startup_lock(state_path: &Path) -> StartupLockAttempt {
     let lock_path = state_path.with_file_name(GPU_STARTUP_LOCK_FILE);
-    if let Some(parent) = lock_path.parent()
-        && !parent.as_os_str().is_empty()
-        && let Err(err) = std::fs::create_dir_all(parent)
-    {
+    let Some(parent) = lock_path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return StartupLockAttempt::Unavailable(String::from("startup lock path has no parent directory"));
+    };
+    if let Err(err) = std::fs::create_dir_all(parent) {
         return StartupLockAttempt::Unavailable(err.to_string());
     }
-    let file = match std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&lock_path) {
+    let dir = match curvebook_platform::ConfinedDir::open_ambient(parent) {
+        Ok(dir) => dir,
+        Err(err) => return StartupLockAttempt::Unavailable(err.to_string()),
+    };
+    let file = match dir.open_regular_file_append(Path::new(GPU_STARTUP_LOCK_FILE)) {
         Ok(f) => f,
         Err(err) => return StartupLockAttempt::Unavailable(err.to_string()),
     };
@@ -448,4 +452,24 @@ impl GpuStartupSentinel {
 fn write_state_atomic(path: &Path, state: &GpuStartupState) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(state).map_err(|err| err.to_string())?;
     curvebook_platform::fs::write_atomic(path, &bytes).map_err(|err| err.to_string())
+}
+
+#[cfg(all(test, unix))]
+mod lock_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn startup_lock_refuses_symlink_cb817() {
+        let dir = std::env::temp_dir().join(format!("cb_gpu_lock_symlink_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let target = dir.join("decoy.txt");
+        std::fs::write(&target, b"decoy").expect("write decoy");
+        let lock = dir.join(GPU_STARTUP_LOCK_FILE);
+        std::os::unix::fs::symlink(&target, &lock).expect("symlink");
+
+        let attempt = try_acquire_startup_lock(&dir.join(GPU_STARTUP_STATE_FILE));
+        assert!(matches!(attempt, StartupLockAttempt::Unavailable(_)), "CB-817: lockfile symlink must be refused");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

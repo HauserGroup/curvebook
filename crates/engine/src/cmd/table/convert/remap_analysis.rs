@@ -1,8 +1,8 @@
 //! Analysis specification column and hook remapping for table conversions and column insertions.
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, BaselineKind, FormulaTerm, GlmWeightSpec, HookSource, ModelFormulaSpec, MultiplicityMethod, MultiplicitySpec,
-    MultivariateSpec, NormalizeAnchor, ParameterScope, SheetId, SimulationMode, SurvivalAnalysisSpec, TransformAnalysisSpec,
+    AnalysisKind, AnalysisSpec, BaselineKind, CurveContrastFamily, FormulaTerm, GlmWeightSpec, HookSource, ModelFormulaSpec, MultiplicityMethod,
+    MultiplicitySpec, MultivariateSpec, NormalizeAnchor, ParameterScope, SheetId, SimulationMode, SurvivalAnalysisSpec, TransformAnalysisSpec,
 };
 
 use super::col_plan::{ColMapTarget, ConversionColPlan};
@@ -55,6 +55,7 @@ pub(super) fn remap_analysis_spec_for_conversion(
             plan.target_table_kind
         ));
     }
+    let selected_is_empty = spec.selected_data_sets.is_empty();
     match plan.map_selected_data_sets(&spec.selected_data_sets) {
         Ok((new_sel, sel_note)) => {
             spec.selected_data_sets = new_sel;
@@ -69,7 +70,7 @@ pub(super) fn remap_analysis_spec_for_conversion(
             }
         }
     }
-    remap_analysis_kind_columns(&mut spec.kind, plan, &mut err);
+    remap_analysis_kind_columns(&mut spec.kind, plan, selected_is_empty, &mut err);
     if let Some(reason) = err {
         spec.selected_data_sets = vec![plan.oob_index()];
         return Err(reason);
@@ -305,7 +306,7 @@ fn remap_multivariate_kind_columns(spec: &mut MultivariateSpec, plan: &Conversio
     }
 }
 
-fn remap_analysis_kind_columns(kind: &mut AnalysisKind, plan: &ConversionColPlan, err: &mut Option<String>) {
+fn remap_analysis_kind_columns(kind: &mut AnalysisKind, plan: &ConversionColPlan, selected_is_empty: bool, err: &mut Option<String>) {
     match kind {
         AnalysisKind::Transform(spec) => remap_transform_kind_columns(spec, plan, err),
         AnalysisKind::OneWayAnova(spec) => remap_multiplicity_columns(&mut spec.multiplicity, "OneWayAnova multiplicity columns", plan, err),
@@ -391,10 +392,19 @@ fn remap_analysis_kind_columns(kind: &mut AnalysisKind, plan: &ConversionColPlan
                     }
                 }
             }
+            if let Some(contrasts) = &mut nl.parameter_contrasts
+                && let CurveContrastFamily::VsControl { control_dataset_index } = &mut contrasts.family
+            {
+                plan.map_one_or_oob(control_dataset_index, "NonlinearRegression parameter_contrasts control_dataset_index", err);
+            }
+        }
+        AnalysisKind::Contingency(spec) => {
+            if selected_is_empty {
+                plan.map_opt_or_oob(&mut spec.nnt_outcome_column, "Contingency nnt_outcome_column", err);
+            }
         }
         AnalysisKind::DescriptiveStats(_)
         | AnalysisKind::OutlierDetection(_)
-        | AnalysisKind::Contingency(_)
         | AnalysisKind::RocCurve(_)
         | AnalysisKind::LinearRegression(_)
         | AnalysisKind::FitSplineLowess(_)

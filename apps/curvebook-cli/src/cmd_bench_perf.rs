@@ -165,6 +165,11 @@ pub fn run_perf(args: &[String]) -> Result<(), CliError> {
         );
     })?;
 
+    if parsed.json
+        && let Err(CliError::Runtime(msg)) = budget_result
+    {
+        return Err(CliError::ReportedRuntime(msg));
+    }
     budget_result
 }
 

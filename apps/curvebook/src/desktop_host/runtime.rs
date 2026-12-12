@@ -25,7 +25,7 @@ use super::file_ops::{
     write_staged_export_batch_in_dir,
 };
 use super::recovery::validate_path_with_policy;
-use super::session::DesktopWindowSession;
+use super::session::{DesktopWindowSession, PreferenceBaselineDropHook};
 use super::types::{CloseDisposition, DesktopEventOutcome, DesktopHostConfig, DesktopWindowId, ExistingExportFilePolicy, PendingAllTablesExport};
 use super::{DesktopHostError, NativeFileDialogAdapter, NativeFileDialogKind, OsClipboardAdapter};
 
@@ -42,6 +42,8 @@ macro_rules! define_debug_hook {
 
 define_debug_hook!(PreferencesPersistHook, Box<dyn FnMut(&UiApp)>);
 define_debug_hook!(PreferencesInitHook, Box<dyn FnMut(&mut UiApp)>);
+define_debug_hook!(WindowPreferencesPersistHook, Box<dyn FnMut(u64, &UiApp)>);
+define_debug_hook!(WindowPreferencesInitHook, Box<dyn FnMut(u64, &mut UiApp)>);
 define_debug_hook!(OpenFileDialogHook, Box<dyn FnMut(DesktopWindowId) -> Result<Option<PathBuf>, String>>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +92,9 @@ pub struct DesktopHostRuntime {
     pub(super) has_custom_clipboard_adapter: bool,
     pub(super) preferences_init_hook: Option<PreferencesInitHook>,
     pub(super) preferences_persist_hook: Option<PreferencesPersistHook>,
+    pub(super) window_preferences_init_hook: Option<WindowPreferencesInitHook>,
+    pub(super) window_preferences_persist_hook: Option<WindowPreferencesPersistHook>,
+    pub(super) window_preferences_drop_hook: Option<PreferenceBaselineDropHook>,
     pub(super) open_file_dialog_hook: Option<OpenFileDialogHook>,
     pub(super) file_dialog_adapter: Option<Arc<dyn NativeFileDialogAdapter>>,
     pub(super) url_opener: Option<Arc<dyn curvebook_ui_egui::PlatformUrlOpener>>,
@@ -116,6 +121,9 @@ impl DesktopHostRuntime {
             has_custom_clipboard_adapter,
             preferences_init_hook: None,
             preferences_persist_hook: None,
+            window_preferences_init_hook: None,
+            window_preferences_persist_hook: None,
+            window_preferences_drop_hook: None,
             open_file_dialog_hook: None,
             file_dialog_adapter: None,
             url_opener: None,
@@ -206,6 +214,31 @@ impl DesktopHostRuntime {
         F: FnMut(&mut UiApp) + 'static,
     {
         self.preferences_init_hook = Some(PreferencesInitHook(Box::new(hook)));
+    }
+
+    /// Install a callback invoked on every newly opened window with its stable preference baseline ID (`CB-734`).
+    pub fn set_window_preferences_init_hook<F>(&mut self, hook: F)
+    where
+        F: FnMut(u64, &mut UiApp) + 'static,
+    {
+        self.window_preferences_init_hook = Some(WindowPreferencesInitHook(Box::new(hook)));
+    }
+
+    /// Install a callback invoked before closing windows or when UI preference/shortcut state changes,
+    /// receiving the window's stable preference baseline ID (`CB-734`).
+    pub fn set_window_preferences_persist_hook<F>(&mut self, hook: F)
+    where
+        F: FnMut(u64, &UiApp) + 'static,
+    {
+        self.window_preferences_persist_hook = Some(WindowPreferencesPersistHook(Box::new(hook)));
+    }
+
+    /// Install a cleanup callback invoked when a [`DesktopWindowSession`] is dropped (`CB-734`).
+    pub fn set_window_preferences_drop_hook<F>(&mut self, hook: F)
+    where
+        F: Fn(u64) + Send + Sync + 'static,
+    {
+        self.window_preferences_drop_hook = Some(PreferenceBaselineDropHook(Arc::new(hook)));
     }
 
     /// Install a callback invoked before closing windows or when UI preference/shortcut state changes.
@@ -1068,6 +1101,12 @@ impl DesktopHostRuntime {
     }
 
     pub(super) fn persist_window_preferences(&mut self, window_id: DesktopWindowId) {
+        if let Some(hook) = self.window_preferences_persist_hook.as_mut()
+            && let Some(win) = self.windows.get(&window_id)
+        {
+            (hook.0)(win.pref_baseline_id, &win.app);
+            return;
+        }
         if let Some(hook) = self.preferences_persist_hook.as_mut()
             && let Some(win) = self.windows.get(&window_id)
         {
