@@ -251,11 +251,7 @@ fn render_single_multi_x_cell(
         && let TableArchetype::Xy(xy) = &ds.archetype
         && let XColumnMode::GeneratedSequence { start, step, progression } = &xy.x_mode
     {
-        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-        let seq_val = match progression {
-            curvebook_doc::SequenceProgression::Arithmetic => *start + (row as f64) * (*step),
-            curvebook_doc::SequenceProgression::Geometric => *start * step.powi(row as i32),
-        };
+        let seq_val = crate::egui_shell::data_grid::shortcuts::generated_sequence_value(*start, *step, progression, row);
         format_cell_into_with_decimals(&Cell::number(seq_val), &app.locale_preset, eff_decimals, dbuf.text_buf);
     }
     let excluded = cell_opt.is_some_and(|c| c.excluded);

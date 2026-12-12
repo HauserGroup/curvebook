@@ -306,26 +306,6 @@ struct AtomicBatchRollbackState {
     ui_shell: Option<crate::UiShellSnapshot>,
 }
 
-fn is_batch_readonly_step(cmd_id: &str) -> bool {
-    matches!(
-        cmd_id,
-        "ping"
-            | "command.list"
-            | "doc.inspect"
-            | "doc.export"
-            | "ui.state"
-            | "state.snapshot"
-            | "render.svg"
-            | "render.pdf"
-            | "render.preview"
-            | "ui.canvas.preflight"
-            | "ui.result.inspectDiagnostics"
-            | "result.inspect_diagnostics"
-            | "project.inspect"
-            | "table.exportCsv"
-    )
-}
-
 fn is_pure_engine_batch_step(cmd_id: &str) -> bool {
     !is_gui_action_method(cmd_id)
         && lookup_sheet_dialog(cmd_id).is_none()
@@ -663,15 +643,19 @@ fn handle_command_batch(
                 return Err(ControlCallError { message: format!("batch step {idx}: {err} (rolled_back={did_rollback})"), detail: Some(detail) });
             }
         };
-        if rollback.active && !is_batch_readonly_step(&cmd_id) {
-            if rollback.baseline_session.is_none() {
+        let cmd_params = extract_nested_params(item);
+        if rollback.active {
+            let read_only = super::host_routing::is_command_read_only(&cmd_id, Some(&cmd_params));
+            // UI commands (dialog openers, inspectors) are document-read-only but still mutate UI shell state.
+            let mutates_ui_shell = (cmd_id.starts_with("ui.") && !matches!(cmd_id.as_str(), "ui.state" | "ui.canvas.preflight"))
+                || cmd_id == "result.inspect_diagnostics";
+            if !read_only && rollback.baseline_session.is_none() {
                 rollback.baseline_session = Some(app.session.clone());
             }
-            if rollback.ui_shell.is_none() {
+            if (!read_only || mutates_ui_shell) && rollback.ui_shell.is_none() {
                 rollback.ui_shell = Some(app.snapshot_ui_shell());
             }
         }
-        let cmd_params = extract_nested_params(item);
         let step_writes_fs = step_has_filesystem_side_effect(&cmd_id, &cmd_params);
         let step_sink = recorded.as_ref().map(|_| &mut batch_steps);
         match dispatch_command_by_id(app, &cmd_id, cmd_params, step_sink) {

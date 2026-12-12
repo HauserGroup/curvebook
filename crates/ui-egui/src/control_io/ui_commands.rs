@@ -1,7 +1,7 @@
 //! Front-end UI command dispatcher and top-level command routing.
 
 mod sheet_dialogs;
-mod table_and_graph;
+pub(crate) mod table_and_graph;
 mod text_and_analyze;
 mod view_toggles;
 

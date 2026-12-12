@@ -282,7 +282,7 @@ pub(super) fn dispatch_ui_copy_for_slides(app: &mut UiApp, params: &Value) -> Re
     Ok(payload)
 }
 
-pub(super) fn dispatch_ui_table_clear(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+pub(crate) fn dispatch_ui_table_clear(app: &mut UiApp, params: &Value) -> Result<Value, String> {
     let doc = app.document().clone();
     let explicit_sheet = resolve_sheet_id_param(params)?;
     let ds_id = match explicit_sheet {
@@ -303,6 +303,9 @@ pub(super) fn dispatch_ui_table_clear(app: &mut UiApp, params: &Value) -> Result
     let Some(ds) = doc.data_sheet(&ds_id) else {
         return Err(format!("data sheet `{}` not found", ds_id.as_str()));
     };
+    if ds.frozen {
+        return Ok(json!({ "applied": false, "reason": "sheet is frozen (read-only)" }));
+    }
     if let Some((xr, xs)) = app.grid.active_x_cell_for_sheet(&ds.id) {
         if crate::egui_shell::data_grid::is_x_column_readonly(ds) {
             return Ok(json!({ "applied": false, "reason": "X/Time column is read-only" }));

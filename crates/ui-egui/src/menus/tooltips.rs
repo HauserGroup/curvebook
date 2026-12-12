@@ -194,7 +194,7 @@ pub fn command_tooltip(app: &UiApp, command_id: &str) -> Option<CommandTooltip> 
             beginner: spec.beginner,
             menu_path,
             enabled: ui_command_enabled(app, spec.id),
-            read_only: !matches!(spec.id, "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" | "ui.project.openExample"),
+            read_only: crate::control_io::host_routing::is_read_only_ui_command(spec.id),
             destructive: false,
             needs_consent: false,
         }
@@ -518,7 +518,13 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
                 i18n::tr(loc, "tooltip.disabled.need_sheet")
             }
         }
-        "sheet.delete" => i18n::tr(loc, "tooltip.disabled.need_sheet"),
+        "sheet.delete" => {
+            if doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.frozen) {
+                i18n::tr(loc, "tooltip.disabled.sheet_frozen")
+            } else {
+                i18n::tr(loc, "tooltip.disabled.need_sheet")
+            }
+        }
         "table.sortRows" | "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" => sort_rows_disabled_reason_tr(doc, loc),
         "ui.analyze.open" | "ui.analyze.quick" => i18n::tr(loc, "nav.disabled_need_data"),
         "ui.formatPoints.open" => {

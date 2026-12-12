@@ -411,6 +411,15 @@ fn apply_grid_nav_event(app: &mut crate::UiApp, event: GridNavEvent) -> Result<c
     let mut outcome = crate::interaction::UiEventOutcome { handled: true, action: String::from("grid_core.nav"), ..Default::default() };
 
     if matches!(event, GridNavEvent::ClearSelection) {
+        // An active X/Time cell is cleared through the same path as `ui.table.clear` (`CB-889`).
+        let x_active = app.session.document().active_sheet_id.as_ref().is_some_and(|sid| app.grid.active_x_cell_for_sheet(sid).is_some());
+        if x_active {
+            let payload = crate::control_io::ui_commands::table_and_graph::dispatch_ui_table_clear(app, &serde_json::json!({}))?;
+            outcome.action = String::from("grid_core.clear_selection");
+            outcome.command_result = Some(payload);
+            app.grid.refresh_selection_stats(app.session.document());
+            return Ok(outcome);
+        }
         let prepared = {
             let doc = app.session.document();
             let Some(ds) = doc.active_sheet_id.as_ref().and_then(|sid| doc.data_sheet(sid)) else {

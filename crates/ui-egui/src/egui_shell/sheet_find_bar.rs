@@ -7,9 +7,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
-use curvebook_doc::{
-    Cell, CellCoord, CellValue, DataSheet, ResultCell, ResultSheet, SequenceProgression, SheetId, TableArchetype, XColumnMode, default_column_label,
-};
+use curvebook_doc::{Cell, CellCoord, CellValue, DataSheet, ResultCell, ResultSheet, SheetId, TableArchetype, XColumnMode, default_column_label};
 use curvebook_tools::GridCellCoord;
 use egui::{CornerRadius, Id, Key, Modifiers, Order, Rect, RichText, Stroke, Ui, WidgetInfo, pos2, vec2};
 use serde_json::json;
@@ -480,11 +478,7 @@ fn find_matches_in_data_sheet_bounded(
                     } else if subcol == 0
                         && let XColumnMode::GeneratedSequence { start, step, progression } = &xy.x_mode
                     {
-                        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-                        let seq_val = match progression {
-                            SequenceProgression::Arithmetic => *start + (row as f64) * (*step),
-                            SequenceProgression::Geometric => *start * step.powi(row as i32),
-                        };
+                        let seq_val = crate::egui_shell::data_grid::shortcuts::generated_sequence_value(*start, *step, progression, row);
                         let seq_cell = Cell::number(seq_val);
                         if cell_matches_query(&seq_cell, locale_preset, spec, &mut cell_buf, &mut lower_buf)
                             && !push_bounded(&mut out, DataSheetFindMatch::Cell(GridCellCoord::new(row, X_OR_TIME_COL_SENTINEL, 0)), &mut truncated)
