@@ -959,14 +959,23 @@ pub(crate) fn render_cartesian_chrome_full(
         let default_title_off: f64 = if x_axis.tick_angle_deg.abs() > 15.0 { 36.0 } else { 26.0 };
         let dynamic_title_off = if x_label_drop_pt > 0.0 { x_label_drop_pt + style.axis_title_pt + 2.0 } else { 0.0 };
         let y_title = r.bottom() + default_title_off.max(dynamic_title_off);
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        let positioned = PositionedText {
             rich,
             anchor_pt: PointPt::new(r.x + 0.5 * r.width, y_title.min(scene.height_pt - 4.0)),
             anchor: TextAnchor::Middle,
             font_size_pt: style.axis_title_pt,
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
-        }));
+        };
+        if let Some(bounds_pt) = crate::scene::text_primitive_bounds_pt(&positioned, typography) {
+            scene.text_hit_targets.push(crate::TextHitTarget {
+                kind: crate::TextHitKind::XAxisTitle,
+                bounds_pt,
+                font_size_pt: positioned.font_size_pt,
+                rotation_deg: positioned.rotation_deg,
+            });
+        }
+        scene.primitives.push(ScenePrimitive::Text(positioned));
     }
     if !graph.spec.y_axis.title.trim().is_empty() {
         let rich = expand_doc_text(&graph.spec.y_axis.title, doc, info_id);
@@ -976,27 +985,45 @@ pub(crate) fn render_cartesian_chrome_full(
         let max_x = (r.x - title_right_ext - 2.0).max(min_x);
         let y_title_x =
             if axes.cat_y.is_some() { base_x.min(r.x * 0.25).max(min_x).min(max_x) } else { base_x.min(r.x * 0.35).max(min_x).min(max_x) };
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        let positioned = PositionedText {
             rich,
             anchor_pt: PointPt::new(y_title_x, r.y + 0.5 * r.height),
             anchor: TextAnchor::Middle,
             font_size_pt: style.axis_title_pt,
             rotation_deg: -90.0,
             color: Rgba8::BLACK,
-        }));
+        };
+        if let Some(bounds_pt) = crate::scene::text_primitive_bounds_pt(&positioned, typography) {
+            scene.text_hit_targets.push(crate::TextHitTarget {
+                kind: crate::TextHitKind::YAxisTitle,
+                bounds_pt,
+                font_size_pt: positioned.font_size_pt,
+                rotation_deg: positioned.rotation_deg,
+            });
+        }
+        scene.primitives.push(ScenePrimitive::Text(positioned));
     }
     if let Some(y2_spec) = &graph.spec.y2_axis
         && !y2_spec.title.trim().is_empty()
     {
         let rich = expand_doc_text(&y2_spec.title, doc, info_id);
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        let positioned = PositionedText {
             rich,
             anchor_pt: PointPt::new((scene.width_pt - 14.0).max(r.right() + 26.0), r.y + 0.5 * r.height),
             anchor: TextAnchor::Middle,
             font_size_pt: style.axis_title_pt,
             rotation_deg: 90.0,
             color: Rgba8::BLACK,
-        }));
+        };
+        if let Some(bounds_pt) = crate::scene::text_primitive_bounds_pt(&positioned, typography) {
+            scene.text_hit_targets.push(crate::TextHitTarget {
+                kind: crate::TextHitKind::Y2AxisTitle,
+                bounds_pt,
+                font_size_pt: positioned.font_size_pt,
+                rotation_deg: positioned.rotation_deg,
+            });
+        }
+        scene.primitives.push(ScenePrimitive::Text(positioned));
     }
 }
 

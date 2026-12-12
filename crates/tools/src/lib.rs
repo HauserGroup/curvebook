@@ -9,14 +9,16 @@
 
 pub mod canvas;
 pub mod grid;
+pub mod text_edit;
 
 use serde::{Deserialize, Serialize};
 
 pub use canvas::{
-    CanvasToolMode, CanvasToolState, JournalWidthPreset, MAX_ZOOM, MIN_ZOOM, NavigatorDragState, PanZoomInertiaState, PhysicalUnit, RulerTick,
-    ToolCommandIntent, build_ruler_ticks,
+    AxisKind, CanvasToolMode, CanvasToolState, JournalWidthPreset, MAX_ZOOM, MIN_ZOOM, NavigatorDragState, PanZoomInertiaState, PhysicalUnit,
+    RulerTick, ToolCommandIntent, build_ruler_ticks,
 };
 pub use grid::{GridCellCoord, GridToolState, GridViewportSpec, GridVisibleWindow, SelectionQuickStats};
+pub use text_edit::{InlineTextKey, InlineTextModifiers, InlineTextOutcome, InlineTextSession, InlineTextTarget};
 
 /// Logical cursor shapes requested by interactive tools. Every variant is documented in
 /// `crates/tools/src/cursors.toml` (checked by `cursor_enum_matches_cursors_toml` test).

@@ -1,0 +1,128 @@
+//! Headless `InlineTextSession` tests: click selection, keyboard navigation, formatting shortcuts,
+//! and declarative `ToolCommandIntent` emission for graph titles, axis titles, and text boxes.
+
+use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, GraphAnnotation, GraphSheet, RectPt as DocRectPt, SheetId, TableArchetype};
+use curvebook_text::{SpanScript, SpanSlope, SpanWeight, StyleToggle, parse_markup};
+use curvebook_tools::{AxisKind, InlineTextKey, InlineTextModifiers, InlineTextOutcome, InlineTextSession, InlineTextTarget};
+
+fn sample_graph_sheet() -> GraphSheet {
+    let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).expect("column table");
+    let ds = DataSheet::new("d-1", "Assay", TableArchetype::Column(col)).expect("data sheet");
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-1"), &ds).expect("graph sheet");
+    gs.title = String::from("Graph 1");
+    gs.spec.title = String::from("Dose Response");
+    gs.spec.x_axis.title = String::from("Concentration (μM)");
+    gs.spec.y_axis.title = String::from("Response (%)");
+    gs.spec.annotations.push(GraphAnnotation::TextBox {
+        bounds_pt: DocRectPt::new(40.0, 40.0, 120.0, 36.0),
+        markdown: String::from("<b>IC<sub>50</sub></b> = 12 nM"),
+        bordered: false,
+    });
+    gs
+}
+
+#[test]
+fn click_double_click_and_triple_click_selection() {
+    let target = InlineTextTarget::TextBoxAnnotation { sheet_id: SheetId::new("g-1"), annotation_index: 0 };
+    let mut session = InlineTextSession::start(target, "First line\nSecond alpha_1 line");
+
+    // Single click collapses caret
+    session.click(2, 1, false);
+    assert_eq!(session.selection(), (2, 2));
+    assert!(!session.has_selection());
+
+    // Shift+click extends selection
+    session.click(5, 1, true);
+    assert_eq!(session.selection(), (2, 5));
+
+    // Double click selects word
+    let plain = session.plain_text();
+    let alpha_off = plain.find("alpha_1").expect("alpha_1") + 2;
+    session.click(alpha_off, 2, false);
+    let (a, b) = session.selection();
+    assert_eq!(&plain[a..b], "alpha_1");
+
+    // Triple click selects entire paragraph
+    session.click(alpha_off, 3, false);
+    let (pa, pb) = session.selection();
+    assert_eq!(&plain[pa..pb], "Second alpha_1 line");
+}
+
+#[test]
+fn keyboard_shortcuts_toggle_bold_italic_sup_sub_and_emit_intents() {
+    let gs = sample_graph_sheet();
+    let target = InlineTextTarget::AxisTitle { sheet_id: gs.id.clone(), axis: AxisKind::X };
+    let mut session = InlineTextSession::start(target, "Concentration (μM)");
+
+    // Unmodified session emits no commit intent.
+    assert!(!session.is_dirty());
+    assert!(session.commit_intent(Some(&gs)).is_none());
+
+    // Select "Concentration" via double-click, toggle Bold + Italic via Ctrl/Cmd+B, Ctrl/Cmd+I.
+    session.click(3, 2, false);
+    let cmd = InlineTextModifiers { command: true, ..Default::default() };
+    assert_eq!(session.handle_key(InlineTextKey::Char('b'), cmd), InlineTextOutcome::Continue);
+    assert!(session.has_style(StyleToggle::Bold));
+    assert_eq!(session.handle_key(InlineTextKey::Char('i'), cmd), InlineTextOutcome::Continue);
+    assert!(session.has_style(StyleToggle::Italic));
+
+    // Collapse at end and type "2" with superscript toggled via Cmd+Shift+.
+    assert_eq!(session.handle_key(InlineTextKey::End, InlineTextModifiers::default()), InlineTextOutcome::Continue);
+    let cmd_shift = InlineTextModifiers { command: true, shift: true, alt: false };
+    assert_eq!(session.handle_key(InlineTextKey::Char('.'), cmd_shift), InlineTextOutcome::Continue);
+    assert!(session.has_style(StyleToggle::Superscript));
+    assert_eq!(session.handle_key(InlineTextKey::Char('2'), InlineTextModifiers::default()), InlineTextOutcome::Continue);
+
+    // Enter confirms
+    assert_eq!(session.handle_key(InlineTextKey::Enter, InlineTextModifiers::default()), InlineTextOutcome::Commit);
+    let intent = session.commit_intent(Some(&gs)).expect("commit intent");
+    assert_eq!(intent.command_id, "graph.setAxes");
+    assert_eq!(intent.params.get("sheet_id").and_then(|v| v.as_str()), Some("g-1"));
+    assert_eq!(intent.params.get("axis").and_then(|v| v.as_str()), Some("x"));
+
+    let committed_title = intent.params.get("title").and_then(|v| v.as_str()).expect("title");
+    let reparsed = parse_markup(committed_title);
+    assert_eq!(reparsed.plain_text(), "Concentration (μM)2");
+    assert_eq!(reparsed.spans[0].weight, SpanWeight::Bold);
+    assert_eq!(reparsed.spans[0].slope, SpanSlope::Italic);
+    assert_eq!(reparsed.spans.last().map(|s| s.script), Some(SpanScript::Superscript));
+}
+
+#[test]
+fn escape_cancels_and_graph_title_and_textbox_emit_expected_intents() {
+    let gs = sample_graph_sheet();
+
+    // GraphTitle intent
+    let mut title_session = InlineTextSession::start(InlineTextTarget::GraphTitle { sheet_id: gs.id.clone() }, &gs.spec.title);
+    assert_eq!(title_session.handle_key(InlineTextKey::Escape, InlineTextModifiers::default()), InlineTextOutcome::Cancel);
+    title_session.insert_text("IC50 Curve");
+    let title_intent = title_session.commit_intent(Some(&gs)).expect("title intent");
+    assert_eq!(title_intent.command_id, "graph.setSpec");
+    assert_eq!(title_intent.params.pointer("/spec/title").and_then(|v| v.as_str()), Some("IC50 Curve"));
+
+    // TextBoxAnnotation multiline Shift+Enter + subscript shortcut + commit intent
+    let mut tb_session = InlineTextSession::start_at_caret(
+        InlineTextTarget::TextBoxAnnotation { sheet_id: gs.id.clone(), annotation_index: 0 },
+        "<b>IC<sub>50</sub></b> = 12 nM",
+        2,
+    );
+    assert!(tb_session.multiline);
+    // Sync plain text edit in the middle preserves bold/subscript on untouched spans
+    tb_session.sync_plain_text("IC50 = 15 nM");
+    assert_eq!(tb_session.handle_key(InlineTextKey::End, InlineTextModifiers::default()), InlineTextOutcome::Continue);
+    let shift = InlineTextModifiers { shift: true, ..Default::default() };
+    assert_eq!(tb_session.handle_key(InlineTextKey::Enter, shift), InlineTextOutcome::Continue);
+    tb_session.insert_text("p < 0.01");
+
+    let tb_intent = tb_session.commit_intent(Some(&gs)).expect("textbox intent");
+    assert_eq!(tb_intent.command_id, "graph.setSpec");
+    let ann_val = tb_intent.params.pointer("/spec/annotations/0").expect("annotation 0").clone();
+    let updated_ann: GraphAnnotation = serde_json::from_value(ann_val).expect("deserialize annotation");
+    let GraphAnnotation::TextBox { markdown: updated_md, .. } = updated_ann else {
+        panic!("expected TextBox annotation");
+    };
+    let reparsed = parse_markup(&updated_md);
+    assert_eq!(reparsed.plain_text(), "IC50 = 15 nM\np < 0.01");
+    assert_eq!(reparsed.spans[0].weight, SpanWeight::Bold);
+    assert_eq!(reparsed.spans[1].script, SpanScript::Subscript);
+}

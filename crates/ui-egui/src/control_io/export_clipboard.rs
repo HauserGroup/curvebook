@@ -535,6 +535,16 @@ fn map_scene_geometry(
             next
         })
         .collect();
+    let text_hit_targets = scene
+        .text_hit_targets
+        .iter()
+        .map(|t| {
+            let mut next = t.clone();
+            next.bounds_pt = map_rect(t.bounds_pt);
+            next.font_size_pt *= scalar;
+            next
+        })
+        .collect();
     ChartScene {
         sheet_id: scene.sheet_id.clone(),
         title: scene.title.clone(),
@@ -545,6 +555,7 @@ fn map_scene_geometry(
         primitives,
         warnings: scene.warnings.clone(),
         plotted_points,
+        text_hit_targets,
     }
 }
 

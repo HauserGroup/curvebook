@@ -386,6 +386,24 @@ pub struct PreflightIssue {
     pub message: String,
 }
 
+/// Kind of editable text label inside a compiled [`ChartScene`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TextHitKind {
+    GraphTitle,
+    XAxisTitle,
+    YAxisTitle,
+    Y2AxisTitle,
+}
+
+/// Interactive hit-test bounding box for an editable text label inside [`ChartScene`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextHitTarget {
+    pub kind: TextHitKind,
+    pub bounds_pt: RectPt,
+    pub font_size_pt: f64,
+    pub rotation_deg: f64,
+}
+
 /// Complete compiled figure or layout scene ready for SVG, PDF, raster, and canvas rendering.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChartScene {
@@ -399,6 +417,8 @@ pub struct ChartScene {
     pub warnings: Vec<ChartWarning>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plotted_points: Vec<PlottedPointMeta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_hit_targets: Vec<TextHitTarget>,
 }
 
 impl ChartScene {
@@ -427,6 +447,7 @@ impl ChartScene {
             primitives,
             warnings: Vec::new(),
             plotted_points: Vec::new(),
+            text_hit_targets: Vec::new(),
         }
     }
 
@@ -455,6 +476,19 @@ impl ChartScene {
             }
         }
         best.map(|(_, m)| m)
+    }
+
+    /// Hit-test editable text targets (graph title and X/Y/Y2 axis titles) in scene coordinates.
+    #[must_use]
+    pub fn hit_test_text_target(&self, pt: PointPt, tolerance_pt: f64) -> Option<&TextHitTarget> {
+        let tol = if tolerance_pt.is_finite() { tolerance_pt.max(0.0) } else { 0.0 };
+        for target in self.text_hit_targets.iter().rev() {
+            let expanded = target.bounds_pt.expand(tol);
+            if pt.x >= expanded.x && pt.x <= expanded.right() && pt.y >= expanded.y && pt.y <= expanded.bottom() {
+                return Some(target);
+            }
+        }
+        None
     }
 }
 

@@ -31,7 +31,8 @@ pub use fit_summary::{
 };
 pub use scene::{
     ChartError, ChartScene, ChartWarning, FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PlottedPointMeta, PointPt, PositionedText,
-    PreflightIssue, RectPt, ScenePrimitive, SceneRasterImage, SourceCellId, StrokePaint, TextAnchor, preflight_check_scene,
+    PreflightIssue, RectPt, ScenePrimitive, SceneRasterImage, SourceCellId, StrokePaint, TextAnchor, TextHitKind, TextHitTarget,
+    preflight_check_scene,
 };
 
 use serde::{Deserialize, Serialize};
@@ -407,14 +408,23 @@ pub fn compile_graph_with_typography(
     if !graph.spec.title.trim().is_empty() {
         let style = resolve_figure_style(doc, &graph.spec);
         let info_id = xy::primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        let positioned = PositionedText {
             rich: xy::expand_doc_text(&graph.spec.title, doc, info_id),
             anchor_pt: PointPt::new(scene.width_pt * 0.5, 18.0),
             anchor: TextAnchor::Middle,
             font_size_pt: style.title_pt,
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
-        }));
+        };
+        if let Some(bounds_pt) = scene::text_primitive_bounds_pt(&positioned, typography) {
+            scene.text_hit_targets.push(TextHitTarget {
+                kind: TextHitKind::GraphTitle,
+                bounds_pt,
+                font_size_pt: positioned.font_size_pt,
+                rotation_deg: positioned.rotation_deg,
+            });
+        }
+        scene.primitives.push(ScenePrimitive::Text(positioned));
     }
 
     Ok(scene)
@@ -468,5 +478,28 @@ mod tests {
 
         let l_scene = compile_layout(&layout, &doc).expect("compile layout");
         assert!(l_scene.width_pt > 0.0);
+    }
+
+    #[test]
+    fn text_hit_targets_populate_for_graph_and_axis_titles() {
+        use super::TextHitKind;
+        let mut doc = ProjectDocument::default();
+        let archetype = TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 2, 6).expect("xy table"));
+        let data = DataSheet::new(SheetId::new("data-1"), "Dose Response", archetype).expect("valid datasheet");
+        let mut graph = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-1"), &data).expect("valid graph");
+        graph.spec.title = String::from("<b>IC<sub>50</sub></b> Assay");
+        graph.spec.x_axis.title = String::from("Concentration (μM)");
+        graph.spec.y_axis.title = String::from("Response (%)");
+        graph.spec.y2_axis = Some(curvebook_doc::AxisSpec::linear("Secondary (%)"));
+        doc.add_data_sheet(data).expect("add data");
+        doc.add_graph_sheet(graph.clone()).expect("add graph");
+
+        let scene = compile_graph(&graph, &doc).expect("compile graph");
+        for kind in [TextHitKind::GraphTitle, TextHitKind::XAxisTitle, TextHitKind::YAxisTitle, TextHitKind::Y2AxisTitle] {
+            let target = scene.text_hit_targets.iter().find(|t| t.kind == kind).expect("expected text hit target");
+            assert!(target.bounds_pt.width > 0.0 && target.bounds_pt.height > 0.0);
+            let hit = scene.hit_test_text_target(target.bounds_pt.center(), 0.0).expect("hit at center");
+            assert_eq!(hit.kind, kind);
+        }
     }
 }

@@ -1702,6 +1702,7 @@ mod tests {
             primitives: Vec::new(),
             warnings: Vec::new(),
             plotted_points: Vec::new(),
+            text_hit_targets: Vec::new(),
         }
     }
 

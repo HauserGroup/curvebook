@@ -1,0 +1,525 @@
+//! Headless rich inline text editing state machine for graph titles, X/Y/Y2 axis titles,
+//! and text box annotations.
+//!
+//! Operates directly on [`curvebook_text::RichText`] using [`curvebook_text::edit`] primitives,
+//! emitting declarative [`ToolCommandIntent`] payloads for `curvebook-engine` (`Session::execute`).
+
+use curvebook_doc::{GraphAnnotation, GraphSheet, SheetId};
+use curvebook_text::edit::{
+    SpanStyle, StyleToggle, floor_char, line_col, line_end, line_start, next_char, next_line_offset, next_word, normalize, paragraph_at, prev_char,
+    prev_line_offset, prev_word, range_has_style, replace_range, replace_range_styled, rich_len, serialize_markup, toggle_range_style, word_at,
+};
+use curvebook_text::{RichText, parse_markup};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::canvas::{AxisKind, ToolCommandIntent};
+
+/// Editable text element targeted by an [`InlineTextSession`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum InlineTextTarget {
+    /// Main figure title (`GraphSpec::title`).
+    GraphTitle { sheet_id: SheetId },
+    /// Axis title (`x_axis.title`, `y_axis.title`, or `y2_axis.title`).
+    AxisTitle { sheet_id: SheetId, axis: AxisKind },
+    /// On-canvas `GraphAnnotation::TextBox` at `annotation_index`.
+    TextBoxAnnotation { sheet_id: SheetId, annotation_index: usize },
+}
+
+impl InlineTextTarget {
+    /// Sheet identifier owning the targeted text element.
+    #[must_use]
+    pub fn sheet_id(&self) -> &SheetId {
+        match self {
+            Self::GraphTitle { sheet_id } | Self::AxisTitle { sheet_id, .. } | Self::TextBoxAnnotation { sheet_id, .. } => sheet_id,
+        }
+    }
+
+    /// Human-readable AccessKit / UI label describing this target.
+    #[must_use]
+    pub const fn accessible_label(&self) -> &'static str {
+        match self {
+            Self::GraphTitle { .. } => "Edit Graph Title",
+            Self::AxisTitle { axis: AxisKind::X, .. } => "Edit X Axis Title",
+            Self::AxisTitle { axis: AxisKind::Y, .. } => "Edit Y Axis Title",
+            Self::AxisTitle { axis: AxisKind::Y2, .. } => "Edit Right Y Axis Title",
+            Self::TextBoxAnnotation { .. } => "Edit Text Box",
+        }
+    }
+
+    /// Whether this target naturally supports multiline editing (Shift+Enter).
+    #[must_use]
+    pub const fn allows_multiline(&self) -> bool {
+        matches!(self, Self::TextBoxAnnotation { .. })
+    }
+}
+
+/// Platform-agnostic keyboard modifier flags for [`InlineTextSession::handle_key`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct InlineTextModifiers {
+    pub shift: bool,
+    /// Primary shortcut modifier (`Ctrl` on Linux/Windows, `Cmd` on macOS).
+    pub command: bool,
+    pub alt: bool,
+}
+
+/// Logical key press handled by [`InlineTextSession::handle_key`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum InlineTextKey {
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    Backspace,
+    Delete,
+    Enter,
+    Escape,
+    Char(char),
+}
+
+/// Result returned by [`InlineTextSession::handle_key`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum InlineTextOutcome {
+    /// Editing continues; state may have updated.
+    Continue,
+    /// User confirmed the edit (Enter / Cmd+Enter); caller should emit [`InlineTextSession::commit_intent`].
+    Commit,
+    /// User cancelled the edit (Escape); caller should discard the session without mutating the document.
+    Cancel,
+}
+
+/// Active headless rich-text editing session for an on-canvas text element.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InlineTextSession {
+    pub target: InlineTextTarget,
+    pub original_markup: String,
+    pub rich: RichText,
+    /// Active caret byte offset into `self.rich.plain_text()`.
+    pub caret: usize,
+    /// Selection anchor byte offset into `self.rich.plain_text()`.
+    pub anchor: usize,
+    /// Sticky character column preserved across vertical (`Up`/`Down`) navigation.
+    pub goal_col: Option<usize>,
+    /// Style toggled on a collapsed caret to be applied to the next inserted characters.
+    pub pending_style: Option<SpanStyle>,
+    /// Whether `Shift+Enter` inserts a newline rather than committing.
+    pub multiline: bool,
+    /// Hint for host UI layers to request keyboard focus on the first frame after opening.
+    pub needs_focus: bool,
+}
+
+impl InlineTextSession {
+    /// Begin an inline editing session for `target`, parsing `initial_markup` and selecting all
+    /// characters so immediate typing replaces the title cleanly.
+    #[must_use]
+    pub fn start(target: InlineTextTarget, initial_markup: impl Into<String>) -> Self {
+        let original_markup = initial_markup.into();
+        let mut rich = parse_markup(&original_markup);
+        normalize(&mut rich);
+        let len = rich_len(&rich);
+        let multiline = target.allows_multiline();
+        Self { target, original_markup, rich, caret: len, anchor: 0, goal_col: None, pending_style: None, multiline, needs_focus: true }
+    }
+
+    /// Begin an inline editing session with a collapsed caret at `caret_byte` (clamped to a char
+    /// boundary).
+    #[must_use]
+    pub fn start_at_caret(target: InlineTextTarget, initial_markup: impl Into<String>, caret_byte: usize) -> Self {
+        let mut session = Self::start(target, initial_markup);
+        let plain = session.plain_text();
+        let clamped = floor_char(&plain, caret_byte);
+        session.caret = clamped;
+        session.anchor = clamped;
+        session
+    }
+
+    /// Ordered byte range `(start, end)` of the current selection.
+    #[must_use]
+    pub fn selection(&self) -> (usize, usize) {
+        let len = rich_len(&self.rich);
+        let a = self.caret.min(len);
+        let b = self.anchor.min(len);
+        (a.min(b), a.max(b))
+    }
+
+    /// True when at least one character is selected.
+    #[must_use]
+    pub fn has_selection(&self) -> bool {
+        let (a, b) = self.selection();
+        a < b
+    }
+
+    /// Current plain text across all rich spans.
+    #[must_use]
+    pub fn plain_text(&self) -> String {
+        self.rich.plain_text()
+    }
+
+    /// Losslessly serialized CurveBook inline markup for the current rich text.
+    #[must_use]
+    pub fn serialized_markup(&self) -> String {
+        serialize_markup(&self.rich)
+    }
+
+    /// True when the edited rich text differs from the initial markup.
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        let mut original = parse_markup(&self.original_markup);
+        normalize(&mut original);
+        let mut current = self.rich.clone();
+        normalize(&mut current);
+        current != original
+    }
+
+    /// Return whether `toggle` is active across the current selection (or at the caret).
+    #[must_use]
+    pub fn has_style(&self, toggle: StyleToggle) -> bool {
+        let (a, b) = self.selection();
+        if a == b
+            && let Some(pending) = &self.pending_style
+        {
+            return pending.has_toggle(toggle);
+        }
+        range_has_style(&self.rich, a, b, toggle)
+    }
+
+    /// Toggle `toggle` on the current selection, or update `pending_style` when the caret is
+    /// collapsed. Returns the new active state.
+    pub fn toggle_style(&mut self, toggle: StyleToggle) -> bool {
+        let (a, b) = self.selection();
+        if a < b {
+            self.pending_style = None;
+            toggle_range_style(&mut self.rich, a, b, toggle)
+        } else {
+            let mut style = self.pending_style.clone().unwrap_or_else(|| curvebook_text::edit::style_at(&self.rich, a));
+            let turn_on = !style.has_toggle(toggle);
+            style.apply_toggle(toggle, turn_on);
+            self.pending_style = Some(style);
+            turn_on
+        }
+    }
+
+    /// Handle a single (`1`), double (`2`), or triple (`3+`) click at UTF-8 byte offset
+    /// `byte_offset`.
+    pub fn click(&mut self, byte_offset: usize, click_count: u8, shift: bool) {
+        let plain = self.plain_text();
+        let pos = floor_char(&plain, byte_offset);
+        self.goal_col = None;
+        self.pending_style = None;
+        match click_count {
+            0 | 1 => {
+                self.caret = pos;
+                if !shift {
+                    self.anchor = pos;
+                }
+            }
+            2 => {
+                let range = word_at(&plain, pos);
+                self.anchor = range.start;
+                self.caret = range.end;
+            }
+            _ => {
+                let range = paragraph_at(&plain, pos);
+                self.anchor = range.start;
+                self.caret = range.end;
+            }
+        }
+    }
+
+    /// Extend the active selection anchor..caret while pointer-dragging to `byte_offset`.
+    pub fn drag_to(&mut self, byte_offset: usize) {
+        let plain = self.plain_text();
+        self.caret = floor_char(&plain, byte_offset);
+        self.goal_col = None;
+        self.pending_style = None;
+    }
+
+    /// Select the entire text.
+    pub fn select_all(&mut self) {
+        self.anchor = 0;
+        self.caret = rich_len(&self.rich);
+        self.goal_col = None;
+        self.pending_style = None;
+    }
+
+    /// Synchronize caret and anchor from 0-based Unicode scalar (`char`) indices (e.g., from an
+    /// `egui::TextEdit` cursor range).
+    pub fn set_selection_chars(&mut self, anchor_char: usize, caret_char: usize) {
+        let plain = self.plain_text();
+        let next_anchor = char_index_to_byte(&plain, anchor_char);
+        let next_caret = char_index_to_byte(&plain, caret_char);
+        if next_anchor != self.anchor || next_caret != self.caret {
+            self.anchor = next_anchor;
+            self.caret = next_caret;
+            self.pending_style = None;
+        }
+    }
+
+    /// Insert `text` at the current selection/caret, filtering non-printable control characters.
+    pub fn insert_text(&mut self, text: &str) {
+        let allow_newline = self.multiline;
+        let filtered: String = text
+            .chars()
+            .filter(|&c| !c.is_control() || (allow_newline && matches!(c, '\n' | '\r')) || c == '\t')
+            .map(|c| if c == '\r' { '\n' } else { c })
+            .collect();
+        if filtered.is_empty() {
+            return;
+        }
+        let (a, b) = self.selection();
+        let next = if a == b
+            && let Some(style) = self.pending_style.take()
+        {
+            replace_range_styled(&mut self.rich, a, b, &[style.into_span(filtered)])
+        } else {
+            self.pending_style = None;
+            replace_range(&mut self.rich, a, b, &filtered)
+        };
+        self.caret = next;
+        self.anchor = next;
+        self.goal_col = None;
+    }
+
+    /// Synchronize an external plain-text buffer edit (such as `egui::TextEdit` typing/pasting)
+    /// back into `self.rich` via minimal prefix/suffix diffing so formatting on untouched text is
+    /// preserved.
+    pub fn sync_plain_text(&mut self, next_plain: &str) {
+        let old_plain = self.plain_text();
+        if old_plain == next_plain {
+            return;
+        }
+        let (prefix_bytes, suffix_bytes) = common_affixes_bytes(&old_plain, next_plain);
+        let old_end = old_plain.len().saturating_sub(suffix_bytes).max(prefix_bytes);
+        let new_end = next_plain.len().saturating_sub(suffix_bytes).max(prefix_bytes);
+        let inserted = next_plain.get(prefix_bytes..new_end).unwrap_or("");
+        let next_caret = if prefix_bytes == old_end
+            && !inserted.is_empty()
+            && let Some(style) = self.pending_style.take()
+        {
+            replace_range_styled(&mut self.rich, prefix_bytes, old_end, &[style.into_span(inserted)])
+        } else {
+            self.pending_style = None;
+            replace_range(&mut self.rich, prefix_bytes, old_end, inserted)
+        };
+        self.caret = next_caret;
+        self.anchor = next_caret;
+        self.goal_col = None;
+    }
+
+    /// Process a logical key press and modifier state.
+    pub fn handle_key(&mut self, key: InlineTextKey, mods: InlineTextModifiers) -> InlineTextOutcome {
+        match key {
+            InlineTextKey::Escape => return InlineTextOutcome::Cancel,
+            InlineTextKey::Enter => {
+                if mods.shift && self.multiline && !mods.command {
+                    self.insert_text("\n");
+                    return InlineTextOutcome::Continue;
+                }
+                return InlineTextOutcome::Commit;
+            }
+            InlineTextKey::Char(ch) => {
+                if mods.command && !mods.alt {
+                    match ch {
+                        'a' | 'A' if !mods.shift => {
+                            self.select_all();
+                            return InlineTextOutcome::Continue;
+                        }
+                        'b' | 'B' if !mods.shift => {
+                            let _ = self.toggle_style(StyleToggle::Bold);
+                            return InlineTextOutcome::Continue;
+                        }
+                        'i' | 'I' if !mods.shift => {
+                            let _ = self.toggle_style(StyleToggle::Italic);
+                            return InlineTextOutcome::Continue;
+                        }
+                        'u' | 'U' if !mods.shift => {
+                            let _ = self.toggle_style(StyleToggle::Underline);
+                            return InlineTextOutcome::Continue;
+                        }
+                        '.' | '^' | '+' | '=' if mods.shift => {
+                            let _ = self.toggle_style(StyleToggle::Superscript);
+                            return InlineTextOutcome::Continue;
+                        }
+                        ',' | '_' if mods.shift => {
+                            let _ = self.toggle_style(StyleToggle::Subscript);
+                            return InlineTextOutcome::Continue;
+                        }
+                        '=' if !mods.shift => {
+                            let _ = self.toggle_style(StyleToggle::Subscript);
+                            return InlineTextOutcome::Continue;
+                        }
+                        _ => return InlineTextOutcome::Continue,
+                    }
+                }
+                if !mods.command && !mods.alt {
+                    let mut buf = [0u8; 4];
+                    self.insert_text(ch.encode_utf8(&mut buf));
+                }
+                return InlineTextOutcome::Continue;
+            }
+            InlineTextKey::Left => {
+                let plain = self.plain_text();
+                let (a, _b) = self.selection();
+                let next = if !mods.shift && self.has_selection() && !mods.command && !mods.alt {
+                    a
+                } else if mods.command || mods.alt {
+                    prev_word(&plain, self.caret)
+                } else {
+                    prev_char(&plain, self.caret)
+                };
+                self.move_caret(next, mods.shift);
+                self.goal_col = None;
+            }
+            InlineTextKey::Right => {
+                let plain = self.plain_text();
+                let (_a, b) = self.selection();
+                let next = if !mods.shift && self.has_selection() && !mods.command && !mods.alt {
+                    b
+                } else if mods.command || mods.alt {
+                    next_word(&plain, self.caret)
+                } else {
+                    next_char(&plain, self.caret)
+                };
+                self.move_caret(next, mods.shift);
+                self.goal_col = None;
+            }
+            InlineTextKey::Up => {
+                let plain = self.plain_text();
+                let col = self.goal_col.unwrap_or_else(|| line_col(&plain, self.caret));
+                let next = prev_line_offset(&plain, self.caret, col);
+                self.move_caret(next, mods.shift);
+                self.goal_col = Some(col);
+            }
+            InlineTextKey::Down => {
+                let plain = self.plain_text();
+                let col = self.goal_col.unwrap_or_else(|| line_col(&plain, self.caret));
+                let next = next_line_offset(&plain, self.caret, col);
+                self.move_caret(next, mods.shift);
+                self.goal_col = Some(col);
+            }
+            InlineTextKey::Home => {
+                let plain = self.plain_text();
+                let next = if mods.command { 0 } else { line_start(&plain, self.caret) };
+                self.move_caret(next, mods.shift);
+                self.goal_col = None;
+            }
+            InlineTextKey::End => {
+                let plain = self.plain_text();
+                let next = if mods.command { plain.len() } else { line_end(&plain, self.caret) };
+                self.move_caret(next, mods.shift);
+                self.goal_col = None;
+            }
+            InlineTextKey::Backspace => {
+                let (a, b) = self.selection();
+                let plain = self.plain_text();
+                let (del_start, del_end) = if a < b {
+                    (a, b)
+                } else if a > 0 {
+                    let prev = if mods.command || mods.alt { prev_word(&plain, a) } else { prev_char(&plain, a) };
+                    (prev, a)
+                } else {
+                    return InlineTextOutcome::Continue;
+                };
+                let next = replace_range(&mut self.rich, del_start, del_end, "");
+                self.caret = next;
+                self.anchor = next;
+                self.goal_col = None;
+                self.pending_style = None;
+            }
+            InlineTextKey::Delete => {
+                let (a, b) = self.selection();
+                let plain = self.plain_text();
+                let (del_start, del_end) = if a < b {
+                    (a, b)
+                } else if a < plain.len() {
+                    let next_pos = if mods.command || mods.alt { next_word(&plain, a) } else { next_char(&plain, a) };
+                    (a, next_pos)
+                } else {
+                    return InlineTextOutcome::Continue;
+                };
+                let next = replace_range(&mut self.rich, del_start, del_end, "");
+                self.caret = next;
+                self.anchor = next;
+                self.goal_col = None;
+                self.pending_style = None;
+            }
+        }
+        InlineTextOutcome::Continue
+    }
+
+    fn move_caret(&mut self, byte: usize, extend: bool) {
+        self.caret = byte;
+        if !extend {
+            self.anchor = byte;
+        }
+        self.pending_style = None;
+    }
+
+    /// Build the declarative engine [`ToolCommandIntent`] committing this session's edited markup.
+    ///
+    /// Returns `None` if nothing changed (`!self.is_dirty()`), or when targeting a
+    /// [`InlineTextTarget::TextBoxAnnotation`] whose `graph` or annotation index is unavailable.
+    #[must_use]
+    pub fn commit_intent(&self, graph: Option<&GraphSheet>) -> Option<ToolCommandIntent> {
+        if !self.is_dirty() {
+            return None;
+        }
+        let next_markup = self.serialized_markup();
+        match &self.target {
+            InlineTextTarget::GraphTitle { sheet_id } => {
+                Some(ToolCommandIntent::new("graph.setSpec", json!({ "sheet_id": sheet_id.as_str(), "spec": { "title": next_markup } })))
+            }
+            InlineTextTarget::AxisTitle { sheet_id, axis } => {
+                let axis_key = match axis {
+                    AxisKind::X => "x",
+                    AxisKind::Y => "y",
+                    AxisKind::Y2 => "y2",
+                };
+                Some(ToolCommandIntent::new("graph.setAxes", json!({ "sheet_id": sheet_id.as_str(), "axis": axis_key, "title": next_markup })))
+            }
+            InlineTextTarget::TextBoxAnnotation { sheet_id, annotation_index } => {
+                let gs = graph?;
+                let mut updated = gs.spec.annotations.clone();
+                if let Some(GraphAnnotation::TextBox { markdown, .. }) = updated.get_mut(*annotation_index) {
+                    *markdown = next_markup;
+                    Some(ToolCommandIntent::new("graph.setSpec", json!({ "sheet_id": sheet_id.as_str(), "spec": { "annotations": updated } })))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+fn char_index_to_byte(s: &str, char_idx: usize) -> usize {
+    for (idx, (byte_off, _)) in s.char_indices().enumerate() {
+        if idx == char_idx {
+            return byte_off;
+        }
+    }
+    s.len()
+}
+
+/// Byte lengths `(common_prefix, common_suffix)` between two UTF-8 strings, both guaranteed to
+/// fall on valid UTF-8 char boundaries and not overlap.
+fn common_affixes_bytes(a: &str, b: &str) -> (usize, usize) {
+    let mut prefix = 0usize;
+    for (ca, cb) in a.chars().zip(b.chars()) {
+        if ca != cb {
+            break;
+        }
+        prefix = prefix.saturating_add(ca.len_utf8());
+    }
+    let rem_a = a.get(prefix..).unwrap_or("");
+    let rem_b = b.get(prefix..).unwrap_or("");
+    let mut suffix = 0usize;
+    for (ca, cb) in rem_a.chars().rev().zip(rem_b.chars().rev()) {
+        if ca != cb {
+            break;
+        }
+        suffix = suffix.saturating_add(ca.len_utf8());
+    }
+    (prefix, suffix)
+}

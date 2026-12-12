@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use curvebook_chart::equation_box::resolve_model_equation_hit_bounds;
-use curvebook_chart::{ChartScene, PointPt, RectPt, ScenePrimitive};
+use curvebook_chart::{ChartScene, PointPt, RectPt, ScenePrimitive, TextHitKind};
 use curvebook_doc::{
     AnalysisKind, EquationDisplayMode, GraphAnnotation, GraphKind, GraphSheet, GraphicalDataObject, ProjectDocument, ResultSheet, SheetId,
 };
@@ -12,8 +12,9 @@ use curvebook_fit::tex_format::{
 };
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
-use curvebook_tools::GridCellCoord;
-use egui::{Color32, Id, Pos2, Rect, Sense, Stroke, pos2, vec2};
+use curvebook_text::StyleToggle;
+use curvebook_tools::{AxisKind, GridCellCoord, InlineTextKey, InlineTextModifiers, InlineTextOutcome, InlineTextSession, InlineTextTarget};
+use egui::{Color32, CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use serde_json::json;
 
 use crate::UiApp;
@@ -25,7 +26,7 @@ use super::context_menus::render_graph_context_menu;
 use super::embedded_objects::render_graph_embedded_objects;
 use super::spatial_hover::{
     PlottedPointSpatialIndex, detect_colorbar_region, format_canvas_point_xy, hit_test_point_indexed, hover_row_title, rect_pt_contains,
-    resolve_graph_canvas_double_click, sample_colorbar_readout, update_canvas_hover_dwell,
+    resolve_graph_canvas_double_click, resolve_graph_canvas_text_double_click, sample_colorbar_readout, update_canvas_hover_dwell,
 };
 use super::state::{CanvasHoverReadout, CanvasOverlayCtx};
 use super::{CanvasViewContext, CanvasViewEguiState, CanvasViewFrameReport};
@@ -193,13 +194,20 @@ pub(super) fn render_graph_hud_overlays(
 
         // Include spillover triple-clicks when the user double-clicks the canvas < 0.3s after an unrelated UI click.
         let primary_dbl = canvas_resp.double_clicked() || canvas_resp.triple_clicked();
-        if ctx_in.enabled
-            && !ann_claimed_click
-            && primary_dbl
-            && let Some(dbl_intent) = resolve_graph_canvas_double_click(scene, point_index, gs, scene_pt, sx)
-        {
-            intents.push(dbl_intent);
+        if ctx_in.enabled && !ann_claimed_click && primary_dbl {
+            if let Some((text_target, initial_markup)) = resolve_graph_canvas_text_double_click(scene, gs, scene_pt, sx) {
+                state.editing_textbox = None;
+                state.image_gesture = None;
+                state.inline_text_session = Some(InlineTextSession::start(text_target, initial_markup));
+                ui.ctx().request_repaint();
+            } else if let Some(dbl_intent) = resolve_graph_canvas_double_click(scene, point_index, gs, scene_pt, sx) {
+                intents.push(dbl_intent);
+            }
         }
+    }
+
+    if ctx_in.enabled {
+        render_inline_canvas_text_editor(ui, &canvas_ov, gs, scene, state, meta, intents);
     }
 
     if update_canvas_hover_dwell(ui, state, dwell_target, dismiss_hover_card)
@@ -667,5 +675,234 @@ pub fn resolve_live_equation_tex(
             Some(format!("P(Y=1) = \\frac{{1}}{{1 + e^{{-({b0_str} {sign} {b1_str} X)}}}}"))
         }
         _ => None,
+    }
+}
+
+fn inline_target_screen_rect(ov: &CanvasOverlayCtx<'_>, scene: &ChartScene, target: &InlineTextTarget) -> Rect {
+    let hit_kind = match target {
+        InlineTextTarget::GraphTitle { .. } => Some(TextHitKind::GraphTitle),
+        InlineTextTarget::AxisTitle { axis: AxisKind::X, .. } => Some(TextHitKind::XAxisTitle),
+        InlineTextTarget::AxisTitle { axis: AxisKind::Y, .. } => Some(TextHitKind::YAxisTitle),
+        InlineTextTarget::AxisTitle { axis: AxisKind::Y2, .. } => Some(TextHitKind::Y2AxisTitle),
+        InlineTextTarget::TextBoxAnnotation { .. } => None,
+    };
+    let bounds_pt =
+        hit_kind.and_then(|kind| scene.text_hit_targets.iter().find(|t| t.kind == kind).map(|t| t.bounds_pt)).unwrap_or_else(|| match target {
+            InlineTextTarget::GraphTitle { .. } => RectPt::new(scene.width_pt * 0.25, 6.0, scene.width_pt * 0.5, 20.0),
+            InlineTextTarget::AxisTitle { axis: AxisKind::X, .. } => {
+                RectPt::new(scene.plot_rect_pt.x, (scene.plot_rect_pt.bottom() + 18.0).min(scene.height_pt - 20.0), scene.plot_rect_pt.width, 18.0)
+            }
+            InlineTextTarget::AxisTitle { axis: AxisKind::Y, .. } => RectPt::new(4.0, scene.plot_rect_pt.center().y - 12.0, 120.0, 20.0),
+            InlineTextTarget::AxisTitle { axis: AxisKind::Y2, .. } => {
+                RectPt::new((scene.width_pt - 124.0).max(4.0), scene.plot_rect_pt.center().y - 12.0, 120.0, 20.0)
+            }
+            InlineTextTarget::TextBoxAnnotation { .. } => RectPt::new(scene.plot_rect_pt.x, scene.plot_rect_pt.y, 140.0, 28.0),
+        });
+
+    let center_screen =
+        pos2(ov.paper_rect.left() + (bounds_pt.center().x as f32) * ov.sx, ov.paper_rect.top() + (bounds_pt.center().y as f32) * ov.sy);
+    let raw_w = (bounds_pt.width as f32) * ov.sx;
+    let raw_h = (bounds_pt.height as f32) * ov.sy;
+    let max_w = (ov.mat_rect.width() - 16.0).max(80.0);
+    let max_h = (ov.mat_rect.height() - 40.0).max(24.0);
+    let w = raw_w.max(168.0).min(max_w);
+    let h = if target.allows_multiline() { raw_h.max(36.0).min(max_h) } else { 28.0_f32.min(max_h) };
+    let left = (center_screen.x - 0.5 * w).clamp_or_lo(ov.mat_rect.left() + 4.0, (ov.mat_rect.right() - w - 4.0).max(ov.mat_rect.left() + 4.0));
+    let top = (center_screen.y - 0.5 * h).clamp_or_lo(ov.mat_rect.top() + 4.0, (ov.mat_rect.bottom() - h - 4.0).max(ov.mat_rect.top() + 4.0));
+    Rect::from_min_size(pos2(left, top), vec2(w, h)).intersect(ov.mat_rect)
+}
+
+fn render_inline_canvas_text_editor(
+    ui: &mut egui::Ui,
+    ov: &CanvasOverlayCtx<'_>,
+    gs: &GraphSheet,
+    scene: &ChartScene,
+    state: &mut CanvasViewEguiState,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let Some(session) = state.inline_text_session.as_mut() else {
+        return;
+    };
+    if session.target.sheet_id() != &gs.id {
+        return;
+    }
+
+    let edit_rect = inline_target_screen_rect(ov, scene, &session.target);
+    if !edit_rect.is_positive() {
+        state.inline_text_session = None;
+        return;
+    }
+
+    let editor_id = Id::unique(("canvas_inline_text_editor", ov.is_secondary_split, gs.id.as_str()));
+    let was_just_opened = session.needs_focus;
+    let has_focus = ui.memory(|m| m.has_focus(editor_id));
+
+    let mut outcome = InlineTextOutcome::Continue;
+    if !was_just_opened && has_focus {
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            outcome = session.handle_key(InlineTextKey::Escape, InlineTextModifiers::default());
+        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+            outcome = session.handle_key(InlineTextKey::Enter, InlineTextModifiers::default());
+        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)) {
+            outcome = session.handle_key(InlineTextKey::Enter, InlineTextModifiers { command: true, ..Default::default() });
+        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
+            outcome = session.handle_key(InlineTextKey::Char('b'), InlineTextModifiers { command: true, ..Default::default() });
+        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I)) {
+            outcome = session.handle_key(InlineTextKey::Char('i'), InlineTextModifiers { command: true, ..Default::default() });
+        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Period)) {
+            outcome = session.handle_key(InlineTextKey::Char('.'), InlineTextModifiers { command: true, shift: true, alt: false });
+        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Comma)) {
+            outcome = session.handle_key(InlineTextKey::Char(','), InlineTextModifiers { command: true, shift: true, alt: false });
+        }
+    }
+
+    // Floating bordered ui_kit formatting strip (B, I, x², x₂) above the inline editor (or below if near top).
+    let strip_h = 28.0_f32;
+    let strip_w = 136.0_f32.min((ov.mat_rect.width() - 8.0).max(96.0));
+    let strip_y = if edit_rect.top() - strip_h - 4.0 >= ov.mat_rect.top() + 2.0 {
+        edit_rect.top() - strip_h - 4.0
+    } else {
+        (edit_rect.bottom() + 4.0).min((ov.mat_rect.bottom() - strip_h - 2.0).max(ov.mat_rect.top() + 2.0))
+    };
+    let strip_x = edit_rect.left().clamp_or_lo(ov.mat_rect.left() + 4.0, (ov.mat_rect.right() - strip_w - 4.0).max(ov.mat_rect.left() + 4.0));
+    let strip_rect = Rect::from_min_size(pos2(strip_x, strip_y), vec2(strip_w, strip_h)).intersect(ov.mat_rect);
+
+    let mut strip_interacted = false;
+    if strip_rect.is_positive() {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(strip_rect), |ui| {
+            egui::Frame::new()
+                .fill(ov.tokens.surface_card)
+                .stroke(Stroke::new(ov.tokens.metrics.stroke_thin_pt, ov.tokens.border))
+                .corner_radius(CornerRadius::same(ov.tokens.metrics.radius_md))
+                .inner_margin(egui::Margin::symmetric(4, 2))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        let controls = [
+                            ("canvas.inline_text.bold", "B", "Bold", StyleToggle::Bold, true, false),
+                            ("canvas.inline_text.italic", "I", "Italic", StyleToggle::Italic, false, true),
+                            ("canvas.inline_text.superscript", "x²", "Superscript", StyleToggle::Superscript, false, false),
+                            ("canvas.inline_text.subscript", "x₂", "Subscript", StyleToggle::Subscript, false, false),
+                        ];
+                        for (wid, glyph, a11y_label, toggle, strong, italics) in controls {
+                            let active = session.has_style(toggle);
+                            let mut text = egui::RichText::new(glyph).size(ov.tokens.metrics.font_ui_body_pt);
+                            if strong {
+                                text = text.strong();
+                            }
+                            if italics {
+                                text = text.italics();
+                            }
+                            let btn = ui.add(crate::egui_shell::ui_kit::egui_button(ui, text, crate::egui_shell::ui_kit::ButtonRole::Toggle, active));
+                            btn.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, a11y_label));
+                            meta.record_response(
+                                ui,
+                                &btn,
+                                FrameInspectEntryInput {
+                                    widget_id: wid,
+                                    role: "button",
+                                    label: a11y_label,
+                                    command_id: None,
+                                    value: Some(json!({ "active": active })),
+                                    enabled: true,
+                                    disabled_reason: None,
+                                    z_layer: ZLayer::FloatingOverlay,
+                                    ellipsized: false,
+                                    full_label: None,
+                                },
+                            );
+                            if btn.clicked() {
+                                let _ = session.toggle_style(toggle);
+                                strip_interacted = true;
+                            } else if btn.hovered() || btn.is_pointer_button_down_on() {
+                                strip_interacted = true;
+                            }
+                        }
+                    });
+                });
+        });
+    }
+
+    ov.painter.rect_filled(edit_rect, CornerRadius::same(2), ov.tokens.input_bg);
+    ov.painter.rect_stroke(edit_rect, CornerRadius::same(2), Stroke::new(1.5, ov.tokens.accent), StrokeKind::Inside);
+
+    let pad_x = ov.tokens.metrics.space_xs;
+    let inner = edit_rect.shrink2(vec2(pad_x, pad_x * 0.5));
+    let mut plain_buf = session.plain_text();
+    let output = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+            ui.set_clip_rect(inner);
+            let widget = if session.multiline {
+                crate::egui_shell::ui_kit::multiline_text_edit(&mut plain_buf)
+            } else {
+                crate::egui_shell::ui_kit::singleline_text_edit(&mut plain_buf)
+            }
+            .id(editor_id)
+            .frame(egui::Frame::NONE)
+            .clip_text(true)
+            .text_color(ov.tokens.text_primary)
+            .desired_width(inner.width().max(12.0));
+            widget.show(ui)
+        })
+        .inner;
+
+    if output.response.changed() {
+        session.sync_plain_text(&plain_buf);
+    }
+    if let Some(cc_range) = output.state.cursor.char_range() {
+        session.set_selection_chars(cc_range.secondary.index.into(), cc_range.primary.index.into());
+    }
+
+    let a11y_label = session.target.accessible_label();
+    output.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, a11y_label));
+    meta.record_response(
+        ui,
+        &output.response,
+        FrameInspectEntryInput {
+            widget_id: "canvas.inline_text.editor",
+            role: "textbox",
+            label: a11y_label,
+            command_id: None,
+            value: Some(json!({ "markup": session.serialized_markup() })),
+            enabled: true,
+            disabled_reason: None,
+            z_layer: ZLayer::FloatingOverlay,
+            ellipsized: false,
+            full_label: None,
+        },
+    );
+
+    if session.needs_focus || strip_interacted {
+        output.response.request_focus();
+        session.needs_focus = false;
+        ui.ctx().request_repaint();
+    }
+
+    match outcome {
+        InlineTextOutcome::Cancel => {
+            ui.memory_mut(|m| m.surrender_focus(editor_id));
+            state.inline_text_session = None;
+            ui.ctx().request_repaint();
+        }
+        InlineTextOutcome::Commit => {
+            ui.memory_mut(|m| m.surrender_focus(editor_id));
+            if let Some(finished) = state.inline_text_session.take()
+                && let Some(intent) = finished.commit_intent(Some(gs))
+            {
+                intents.push_engine(intent.command_id, intent.params);
+            }
+            ui.ctx().request_repaint();
+        }
+        InlineTextOutcome::Continue => {
+            if !was_just_opened && !strip_interacted && output.response.lost_focus() {
+                if let Some(finished) = state.inline_text_session.take()
+                    && let Some(intent) = finished.commit_intent(Some(gs))
+                {
+                    intents.push_engine(intent.command_id, intent.params);
+                }
+                ui.ctx().request_repaint();
+            }
+        }
     }
 }
