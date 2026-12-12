@@ -240,9 +240,9 @@ fn handle_graph_annotation_body_drag(
                     siblings: &siblings,
                     plot_origins: &[],
                     user_guides,
-                    snap_to_grid: ov.app.canvas_dialogs.canvas.snap_to_grid,
+                    snap_to_grid: false,
                     grid_pt: ov.app.canvas_dialogs.canvas.snap_grid_pt,
-                    tolerance_pt: ov.app.canvas_dialogs.canvas.snap_tolerance_pt.max(2.0),
+                    tolerance_pt: ov.app.canvas_dialogs.canvas.snap_tolerance_pt.min(2.0),
                     resize_handle: None,
                     min_span_pt: 12.0,
                 })
@@ -759,15 +759,11 @@ fn commit_graph_embedded_move(gs: &GraphSheet, ann_idx: usize, kind: EmbeddedAnn
     }
     let mut updated = gs.spec.annotations.clone();
     match updated.get_mut(ann_idx) {
-        Some(
-            GraphAnnotation::EmbeddedResultTable { bounds_pt, .. }
-            | GraphAnnotation::Shape { bounds_pt, .. }
-            | GraphAnnotation::TextBox { bounds_pt, .. },
-        ) => {
+        Some(GraphAnnotation::EmbeddedResultTable { bounds_pt, .. } | GraphAnnotation::Shape { bounds_pt, .. }) => {
             *bounds_pt = bounds;
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": updated } }));
         }
-        Some(GraphAnnotation::ModelEquation { bounds_pt, .. }) => {
+        Some(GraphAnnotation::TextBox { bounds_pt, .. } | GraphAnnotation::ModelEquation { bounds_pt, .. }) => {
             bounds_pt.x = bounds.x;
             bounds_pt.y = bounds.y;
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": updated } }));
@@ -1205,7 +1201,7 @@ fn update_bbox_resize_gesture(
             siblings,
             plot_origins: &[],
             user_guides,
-            snap_to_grid: ov.app.canvas_dialogs.canvas.snap_to_grid,
+            snap_to_grid: false,
             grid_pt: ov.app.canvas_dialogs.canvas.snap_grid_pt,
             tolerance_pt: ov.app.canvas_dialogs.canvas.snap_tolerance_pt.max(2.0),
             resize_handle: Some(handle),

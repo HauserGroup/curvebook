@@ -156,7 +156,7 @@ pub(super) fn render_layout_hud_overlays(
         }
 
         let selected = state.selected_panel_index == Some(idx);
-        let suppress_drag = selected && (pointer_in_img_handle || resize_or_rot_active || pointer_in_panel_resize || panel_resize_active);
+        let suppress_drag = pointer_in_img_handle || resize_or_rot_active || pointer_in_panel_resize || panel_resize_active;
         let sense = if ctx_in.enabled && !suppress_drag { Sense::click_and_drag() } else { Sense::hover() };
         let p_resp = ui.interact(r, Id::unique(("layout_panel", ctx_in.is_secondary_split, ls.id.as_str(), idx)), sense);
 
@@ -301,7 +301,7 @@ pub(super) fn render_layout_hud_overlays(
                 };
                 drag.current_bounds_pt = DocRectPt::new(snapped.x, snapped.y, snapped.width, snapped.height);
                 state.active_snap_guides = guides;
-                let readout = GestureReadout::from_move(drag.initial_bounds_pt.into(), snapped).format_compact();
+                let readout = format!("{} · 0.1 pt", GestureReadout::from_move(drag.initial_bounds_pt.into(), snapped).format_compact());
                 state.last_snap_readout = Some(readout.clone());
                 paint_hover_hud_card(painter, ptr + vec2(12.0, -18.0), &readout, tokens);
             }
@@ -1103,7 +1103,7 @@ fn render_layout_panel_resize_handles(
                 resize_handle: Some(handle),
             });
         }
-        if h_resp.dragged()
+        if (h_resp.dragged() || h_resp.drag_stopped())
             && let Some(drag) = state.layout_drag.as_mut()
             && drag.sheet_id == ls.id
             && drag.item_index == sel_idx
@@ -1144,8 +1144,9 @@ fn render_layout_panel_resize_handles(
                 state.active_snap_guides.clear();
             }
 
-            let next_bounds =
-                DocRectPt::new(round_tenth_pt(resized.x), round_tenth_pt(resized.y), round_tenth_pt(resized.width), round_tenth_pt(resized.height));
+            let next_x = if (resized.x - init_rect.x).abs() < 1e-9 { drag.initial_bounds_pt.x } else { round_tenth_pt(resized.x) };
+            let next_y = if (resized.y - init_rect.y).abs() < 1e-9 { drag.initial_bounds_pt.y } else { round_tenth_pt(resized.y) };
+            let next_bounds = DocRectPt::new(next_x, next_y, round_tenth_pt(resized.width), round_tenth_pt(resized.height));
             drag.current_bounds_pt = next_bounds;
             let readout = GestureReadout::from_resize(next_bounds.into()).format_compact();
             state.last_snap_readout = Some(readout.clone());
