@@ -8,7 +8,9 @@ use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use curvebook::desktop_host::{DesktopPrefFingerprint, DesktopWindowSession, LiveControlFrameOutput, capture_desktop_pref_fingerprint};
+use curvebook::desktop_host::{
+    DesktopPrefFingerprint, DesktopWindowSession, LiveControlFrameOutput, PreferenceBaseline, capture_desktop_pref_fingerprint,
+};
 use curvebook::gui_window::{LiveControlChannel, LiveControlPostHook};
 use curvebook::live_control::{
     LiveControlBridge, LiveControlServerGuard, serve_live_control_io, spawn_live_control_accept_loop_with_reject, write_busy_control_error,
@@ -17,7 +19,7 @@ use curvebook_ui_egui::control_io::CONTROL_CLIENT_IDLE_TIMEOUT;
 use curvebook_ui_egui::{ControlAuth, ControlPostRequestContext, UiApp, bind_control_tcp_listener, validate_loopback_addr};
 
 use crate::cli::LaunchConfig;
-use crate::paths_and_prefs::{AppPaths, persist_window_preferences_best_effort};
+use crate::paths_and_prefs::{AppPaths, persist_window_preferences_with_baseline};
 
 #[cfg(test)]
 pub(crate) use curvebook_platform::private_fs::MAX_CONTROL_TOKEN_FILE_BYTES;
@@ -59,6 +61,7 @@ fn maybe_persist_changed_control_prefs(
     app: &UiApp,
     ctx: &ControlPostRequestContext<'_>,
     prev_prefs: &mut Option<DesktopPrefFingerprint>,
+    prev_baseline: &mut Option<PreferenceBaseline>,
     app_paths: &AppPaths,
     no_prefs: bool,
 ) {
@@ -70,19 +73,20 @@ fn maybe_persist_changed_control_prefs(
         let current = capture_desktop_pref_fingerprint(app);
         if *baseline != current {
             *baseline = current;
-            persist_window_preferences_best_effort(app, app_paths, false);
+            persist_window_preferences_with_baseline(app, prev_baseline, app_paths, false);
         }
     }
 }
 
-fn make_control_pref_persist_hook(app_paths: &AppPaths, no_prefs: bool) -> Option<LiveControlPostHook> {
+fn make_control_pref_persist_hook(app_paths: &AppPaths, no_prefs: bool, initial_baseline: Option<PreferenceBaseline>) -> Option<LiveControlPostHook> {
     if no_prefs {
         return None;
     }
     let paths = app_paths.clone();
     let mut prev_prefs = None;
+    let mut prev_baseline = initial_baseline;
     Some(Box::new(move |app: &UiApp, ctx: &ControlPostRequestContext<'_>| {
-        maybe_persist_changed_control_prefs(app, ctx, &mut prev_prefs, &paths, false);
+        maybe_persist_changed_control_prefs(app, ctx, &mut prev_prefs, &mut prev_baseline, &paths, false);
         Ok(())
     }))
 }
@@ -98,18 +102,27 @@ where
     F: FnMut(&mut UiApp, &mut dyn FnMut(&UiApp, &ControlPostRequestContext<'_>) -> Result<(), String>) -> std::io::Result<()>,
 {
     let mut prev_prefs: Option<DesktopPrefFingerprint> = None;
-    win.with_control_journal_hook(|app, on_post_request| {
-        if !no_prefs && prev_prefs.is_none() {
-            prev_prefs = Some(capture_desktop_pref_fingerprint(app));
-        }
-        let mut persist_after_control = |app: &UiApp, ctx: &ControlPostRequestContext<'_>| -> Result<(), String> {
-            on_post_request(app, ctx)?;
-            maybe_persist_changed_control_prefs(app, ctx, &mut prev_prefs, app_paths, no_prefs);
-            Ok(())
-        };
-        runner(app, &mut persist_after_control)
-    })
-    .map_err(|err| format!("control server I/O error: {err}"))
+    let mut prev_baseline = win.preference_baseline().cloned();
+    let res = win
+        .with_control_journal_hook(|app, on_post_request| {
+            if !no_prefs && prev_prefs.is_none() {
+                prev_prefs = Some(capture_desktop_pref_fingerprint(app));
+            }
+            if !no_prefs && prev_baseline.is_none() {
+                prev_baseline = Some(PreferenceBaseline::from_app(app));
+            }
+            let mut persist_after_control = |app: &UiApp, ctx: &ControlPostRequestContext<'_>| -> Result<(), String> {
+                on_post_request(app, ctx)?;
+                maybe_persist_changed_control_prefs(app, ctx, &mut prev_prefs, &mut prev_baseline, app_paths, no_prefs);
+                Ok(())
+            };
+            runner(app, &mut persist_after_control)
+        })
+        .map_err(|err| format!("control server I/O error: {err}"));
+    if let Some(updated) = prev_baseline {
+        win.set_preference_baseline(updated);
+    }
+    res
 }
 
 pub(crate) fn run_authenticated_control_server(
@@ -120,7 +133,8 @@ pub(crate) fn run_authenticated_control_server(
     control_token_dir: &Path,
     no_prefs: bool,
 ) -> Result<(), String> {
-    let (mut guards, mut channel) = start_live_window_control_server(port, cfg, app_paths, control_token_dir, no_prefs)?;
+    let (mut guards, mut channel) =
+        start_live_window_control_server(port, cfg, app_paths, control_token_dir, no_prefs, win.preference_baseline().cloned())?;
     let mut post_hook = channel.post_hook.take();
     while let Ok(req) = channel.request_rx.recv() {
         let res: Result<LiveControlFrameOutput, String> = win
@@ -154,6 +168,7 @@ pub(crate) fn start_live_window_control_server(
     app_paths: &AppPaths,
     control_token_dir: &Path,
     no_prefs: bool,
+    initial_baseline: Option<PreferenceBaseline>,
 ) -> Result<(LiveControlServerGuards, LiveControlChannel), String> {
     let auth = resolve_control_auth(cfg)?;
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
@@ -162,7 +177,7 @@ pub(crate) fn start_live_window_control_server(
     let token_path = control_token_file_path(control_token_dir, port);
     write_control_token_file(&token_path, &auth)?;
     let token_guard = ControlTokenFileGuard { path: token_path };
-    start_live_window_control_on_listener(listener, auth, app_paths, no_prefs, token_guard)
+    start_live_window_control_on_listener(listener, auth, app_paths, no_prefs, token_guard, initial_baseline)
 }
 
 pub(crate) fn start_live_window_control_on_listener(
@@ -171,10 +186,11 @@ pub(crate) fn start_live_window_control_on_listener(
     app_paths: &AppPaths,
     no_prefs: bool,
     token_guard: ControlTokenFileGuard,
+    initial_baseline: Option<PreferenceBaseline>,
 ) -> Result<(LiveControlServerGuards, LiveControlChannel), String> {
     listener.set_nonblocking(true).map_err(|err| format!("failed to configure nonblocking control listener: {err}"))?;
     let (bridge, mut channel) = LiveControlBridge::new(auth);
-    if let Some(hook) = make_control_pref_persist_hook(app_paths, no_prefs) {
+    if let Some(hook) = make_control_pref_persist_hook(app_paths, no_prefs, initial_baseline) {
         channel = channel.with_post_hook(hook);
     }
     let server_guard = spawn_live_control_accept_loop_with_reject(

@@ -60,19 +60,15 @@ pub fn read_regular_file_bytes_with_fingerprint_if_exists(
 
 /// Open an existing regular file for reading (e.g. to pass a read-only descriptor to an OS portal).
 ///
+/// Pre-stats the path and opens with `O_NONBLOCK` on Unix before validating the open descriptor
+/// (`fstat`), so Unix FIFOs and other non-regular files return [`PlatformError::InvalidPath`]
+/// immediately instead of blocking in `open(2)`.
+///
 /// # Errors
 /// Returns [`PlatformError::InvalidPath`] when `path` is empty or does not refer to a regular file,
 /// or [`PlatformError::Io`] on OS open/metadata failure.
 pub fn open_regular_file_readonly(path: &Path) -> Result<File, PlatformError> {
-    if path.as_os_str().is_empty() {
-        return Err(PlatformError::InvalidPath { reason: String::from("target path must not be empty") });
-    }
-    let file = File::open(path).map_err(|err| io_err(&format!("open file `{}`", path.display()), &err))?;
-    let meta = file.metadata().map_err(|err| io_err(&format!("inspect file `{}`", path.display()), &err))?;
-    if !meta.file_type().is_file() {
-        return Err(PlatformError::InvalidPath { reason: format!("target path `{}` is not a regular file", path.display()) });
-    }
-    Ok(file)
+    open_regular_file_bounded(path, usize::MAX).map(|(file, _)| file)
 }
 
 /// Open an existing regular file for reading while enforcing a hard `max_bytes` cap without

@@ -40,7 +40,7 @@ macro_rules! define_debug_hook {
     };
 }
 
-define_debug_hook!(PreferencesPersistHook, Box<dyn FnMut(&UiApp)>);
+define_debug_hook!(PreferencesPersistHook, Box<dyn FnMut(&mut DesktopWindowSession)>);
 define_debug_hook!(PreferencesInitHook, Box<dyn FnMut(&mut UiApp)>);
 define_debug_hook!(OpenFileDialogHook, Box<dyn FnMut(DesktopWindowId) -> Result<Option<PathBuf>, String>>);
 
@@ -211,7 +211,7 @@ impl DesktopHostRuntime {
     /// Install a callback invoked before closing windows or when UI preference/shortcut state changes.
     pub fn set_preferences_persist_hook<F>(&mut self, hook: F)
     where
-        F: FnMut(&UiApp) + 'static,
+        F: FnMut(&mut DesktopWindowSession) + 'static,
     {
         self.preferences_persist_hook = Some(PreferencesPersistHook(Box::new(hook)));
     }
@@ -1069,9 +1069,9 @@ impl DesktopHostRuntime {
 
     pub(super) fn persist_window_preferences(&mut self, window_id: DesktopWindowId) {
         if let Some(hook) = self.preferences_persist_hook.as_mut()
-            && let Some(win) = self.windows.get(&window_id)
+            && let Some(win) = self.windows.get_mut(&window_id)
         {
-            (hook.0)(&win.app);
+            (hook.0)(win);
         }
     }
 
@@ -1079,6 +1079,13 @@ impl DesktopHostRuntime {
     pub fn notify_preferences_changed(&mut self, window_id: DesktopWindowId) {
         self.sync_preferences_from_window(window_id);
         self.persist_window_preferences(window_id);
+        if let Some(baseline) = self.windows.get(&window_id).and_then(|win| win.preference_baseline.clone()) {
+            for (&id, win) in &mut self.windows {
+                if id != window_id {
+                    win.preference_baseline = Some(baseline.clone());
+                }
+            }
+        }
     }
 
     /// Borrow the active [`DesktopHostConfig`].

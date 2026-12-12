@@ -595,9 +595,9 @@ fn secondary_window_prefs_sync_per_request_token_64k_lift_and_live_screenshot_ta
         let _ = app.set_locale("de");
         app.set_theme_mode(UiThemeMode::Dark);
     });
-    rt.set_preferences_persist_hook(move |app: &UiApp| {
+    rt.set_preferences_persist_hook(move |win: &mut curvebook::desktop_host::DesktopWindowSession| {
         if let Ok(mut g) = p_hook.lock() {
-            g.push((app.locale.clone(), app.theme.mode));
+            g.push((win.app().locale.clone(), win.app().theme.mode));
         }
     });
     let w1 = rt.open_window(None, ViewportMetrics::default())?;

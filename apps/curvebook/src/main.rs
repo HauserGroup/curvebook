@@ -47,10 +47,13 @@ use control_server::{resolve_control_token_dir_with_env, run_authenticated_contr
 use paths_and_prefs::current_unix_uid;
 use paths_and_prefs::{
     AppPaths, MAX_FONT_FILE_BYTES, configure_window_preferences, load_validated_ttf_font, persist_all_window_preferences,
-    persist_window_preferences_best_effort, resolve_app_paths_with_env,
+    persist_window_session_preferences_best_effort, resolve_app_paths_with_env,
 };
 #[cfg(test)]
-use paths_and_prefs::{load_shortcut_preferences, portable_app_paths, resolve_app_paths, save_shortcut_preferences, should_persist_preferences};
+use paths_and_prefs::{
+    load_shortcut_preferences, persist_window_preferences_best_effort, portable_app_paths, resolve_app_paths, save_shortcut_preferences,
+    save_shortcut_preferences_with_baseline, should_persist_preferences,
+};
 
 const RECOVERY_LOCK_TTL_MS: u64 = 300_000;
 const MAX_EVENT_SCRIPT_BYTES: usize = 64 * 1024 * 1024;
@@ -300,8 +303,8 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
     }
     if !no_prefs {
         let persist_paths = app_paths.clone();
-        runtime_guard.get_mut()?.set_preferences_persist_hook(move |app| {
-            persist_window_preferences_best_effort(app, &persist_paths, false);
+        runtime_guard.get_mut()?.set_preferences_persist_hook(move |win| {
+            persist_window_session_preferences_best_effort(win, &persist_paths, false);
         });
     }
 
@@ -382,9 +385,11 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
             persist_all_window_preferences(rt, &cleanup_paths, no_prefs);
             Ok(())
         });
+        let initial_pref_baseline =
+            runtime_guard.get_mut().ok().and_then(|rt| rt.focused_window()).and_then(|win| win.preference_baseline().cloned());
         let (live_guards, live_control) = match (cfg.control_port, control_token_dir.as_deref()) {
             (Some(port), Some(token_dir)) => {
-                let (guards, channel) = start_live_window_control_server(port, cfg, &app_paths, token_dir, no_prefs)?;
+                let (guards, channel) = start_live_window_control_server(port, cfg, &app_paths, token_dir, no_prefs, initial_pref_baseline)?;
                 (Some(guards), Some(channel))
             }
             _ => (None, None),

@@ -23,8 +23,8 @@ use super::recovery::{
 };
 use super::types::{
     BASE_LOGICAL_DPI, ControlFrameKind, DesktopFrameOutput, DesktopHostConfig, DesktopMenuChromeState, DesktopWindowId, IN_WINDOW_MENU_BAR_HEIGHT_PT,
-    LiveControlFrameOutput, MenuChromeMode, PendingAllTablesExport, build_control_reauth_line, build_menu_sections, classify_control_frame,
-    parse_theme_mode,
+    LiveControlFrameOutput, MenuChromeMode, PendingAllTablesExport, PreferenceBaseline, build_control_reauth_line, build_menu_sections,
+    classify_control_frame, parse_theme_mode,
 };
 
 #[cfg(unix)]
@@ -336,6 +336,8 @@ pub struct DesktopWindowSession {
     /// Export All Data Tables batch waiting for the user to decide what to do about files that
     /// already exist in the chosen folder. The folder is held here, never taken from UI params.
     pub(super) pending_all_tables_export: Option<PendingAllTablesExport>,
+    /// Last-loaded or last-persisted preference snapshot for 3-way preference merging (`CB-941`).
+    pub(super) preference_baseline: Option<PreferenceBaseline>,
 }
 
 impl DesktopWindowSession {
@@ -354,6 +356,22 @@ impl DesktopWindowSession {
     /// Mutably borrow the underlying UI application state for this window.
     pub fn app_mut(&mut self) -> &mut UiApp {
         &mut self.app
+    }
+
+    /// Borrow the window's last-loaded or last-saved preference baseline, if initialized.
+    #[must_use]
+    pub const fn preference_baseline(&self) -> Option<&PreferenceBaseline> {
+        self.preference_baseline.as_ref()
+    }
+
+    /// Mutably borrow the window's preference baseline slot for 3-way preference persistence.
+    pub fn preference_baseline_mut(&mut self) -> &mut Option<PreferenceBaseline> {
+        &mut self.preference_baseline
+    }
+
+    /// Record a new preference baseline for this window.
+    pub fn set_preference_baseline(&mut self, baseline: PreferenceBaseline) {
+        self.preference_baseline = Some(baseline);
     }
 
     /// Current HiDPI logical + physical viewport metrics for this window.

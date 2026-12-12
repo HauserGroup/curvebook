@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use curvebook::desktop_host::DesktopHostRuntime;
+use curvebook::desktop_host::{DesktopHostRuntime, DesktopWindowSession, PreferenceBaseline};
 use curvebook_format::versioned::{
     CURRENT_PREFERENCES_VERSION, MAX_PREFERENCES_FILE_BYTES, PreferencesFile, load_preferences_file, save_preferences_file,
 };
@@ -45,13 +45,13 @@ pub(crate) fn configure_window_preferences(app: &mut UiApp, app_paths: &AppPaths
     app.sync_views();
 }
 
-pub(crate) fn persist_window_preferences_best_effort(app: &UiApp, app_paths: &AppPaths, no_prefs: bool) {
+pub(crate) fn persist_window_preferences_with_baseline(app: &UiApp, baseline: &mut Option<PreferenceBaseline>, app_paths: &AppPaths, no_prefs: bool) {
     if no_prefs {
         return;
     }
     match should_persist_preferences(app, app_paths) {
         Ok(true) => {
-            if let Err(err) = save_shortcut_preferences(app, app_paths) {
+            if let Err(err) = save_shortcut_preferences_with_baseline(app, baseline, app_paths) {
                 eprintln!("curvebook preferences warning: {err}; leaving preferences untouched");
             }
         }
@@ -62,19 +62,36 @@ pub(crate) fn persist_window_preferences_best_effort(app: &UiApp, app_paths: &Ap
     }
 }
 
-pub(crate) fn persist_all_window_preferences(rt: &DesktopHostRuntime, app_paths: &AppPaths, no_prefs: bool) {
+pub(crate) fn persist_window_session_preferences_best_effort(win: &mut DesktopWindowSession, app_paths: &AppPaths, no_prefs: bool) {
+    if no_prefs {
+        return;
+    }
+    let mut baseline = win.preference_baseline().cloned();
+    persist_window_preferences_with_baseline(win.app(), &mut baseline, app_paths, false);
+    if let Some(updated) = baseline {
+        win.set_preference_baseline(updated);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn persist_window_preferences_best_effort(app: &UiApp, app_paths: &AppPaths, no_prefs: bool) {
+    let mut baseline = None;
+    persist_window_preferences_with_baseline(app, &mut baseline, app_paths, no_prefs);
+}
+
+pub(crate) fn persist_all_window_preferences(rt: &mut DesktopHostRuntime, app_paths: &AppPaths, no_prefs: bool) {
     let focused_id = rt.focused_window_id();
     for win_id in rt.window_ids() {
         if Some(win_id) != focused_id
-            && let Ok(win) = rt.window(win_id)
+            && let Ok(win) = rt.window_mut(win_id)
         {
-            persist_window_preferences_best_effort(win.app(), app_paths, no_prefs);
+            persist_window_session_preferences_best_effort(win, app_paths, no_prefs);
         }
     }
     if let Some(focused_id) = focused_id
-        && let Ok(win) = rt.window(focused_id)
+        && let Ok(win) = rt.window_mut(focused_id)
     {
-        persist_window_preferences_best_effort(win.app(), app_paths, no_prefs);
+        persist_window_session_preferences_best_effort(win, app_paths, no_prefs);
     }
 }
 
@@ -305,73 +322,6 @@ pub(crate) fn load_validated_ttf_font(path: &Path) -> Result<(Vec<u8>, TrueTypeF
     Ok((bytes, info))
 }
 
-#[derive(Debug, Clone, PartialEq)]
-struct PreferenceBaseline {
-    locale: String,
-    theme: UiThemeMode,
-    ui_scale: f32,
-    shortcuts: BTreeMap<String, String>,
-    descriptive_default_json: Option<serde_json::Value>,
-    export_figure_default_json: Option<serde_json::Value>,
-    workspace_layout: WorkspaceLayoutPreferences,
-    recent_items: curvebook_ui_egui::RecentItemsPreferences,
-    compact_toolbar: bool,
-}
-
-impl PreferenceBaseline {
-    fn from_app(app: &UiApp) -> Self {
-        let shortcuts = app
-            .shortcuts
-            .export_overrides_json()
-            .ok()
-            .and_then(|raw| serde_json::from_str::<BTreeMap<String, String>>(&raw).ok())
-            .unwrap_or_default();
-        Self {
-            locale: normalize_locale(&app.locale).to_owned(),
-            theme: app.theme.mode,
-            ui_scale: app.ui_scale(),
-            shortcuts,
-            descriptive_default_json: app.saved_descriptive_default().and_then(|v| serde_json::to_value(v).ok()),
-            export_figure_default_json: app.saved_export_figure_default().and_then(|v| serde_json::to_value(v).ok()),
-            workspace_layout: app.workspace_layout_preferences(),
-            recent_items: app.recent_items().clone(),
-            compact_toolbar: app.compact_toolbar,
-        }
-    }
-
-    fn default_app() -> Self {
-        Self {
-            locale: String::from("en"),
-            theme: UiThemeMode::default(),
-            ui_scale: DEFAULT_UI_SCALE,
-            shortcuts: BTreeMap::new(),
-            descriptive_default_json: None,
-            export_figure_default_json: None,
-            workspace_layout: WorkspaceLayoutPreferences::default(),
-            recent_items: curvebook_ui_egui::RecentItemsPreferences::default(),
-            compact_toolbar: false,
-        }
-    }
-}
-
-fn preference_baselines() -> &'static curvebook_platform::sync::Mutex<std::collections::HashMap<(usize, PathBuf), PreferenceBaseline>> {
-    static BASELINES: std::sync::OnceLock<curvebook_platform::sync::Mutex<std::collections::HashMap<(usize, PathBuf), PreferenceBaseline>>> =
-        std::sync::OnceLock::new();
-    BASELINES.get_or_init(|| curvebook_platform::sync::Mutex::new(std::collections::HashMap::new()))
-}
-
-fn record_preference_baseline(app: &UiApp, paths: &AppPaths) {
-    let key = (std::ptr::from_ref(app) as usize, paths.preferences_file.clone());
-    if let Ok(mut map) = preference_baselines().lock() {
-        map.insert(key, PreferenceBaseline::from_app(app));
-    }
-}
-
-fn get_preference_baseline(app: &UiApp, paths: &AppPaths) -> PreferenceBaseline {
-    let key = (std::ptr::from_ref(app) as usize, paths.preferences_file.clone());
-    preference_baselines().lock().ok().and_then(|map| map.get(&key).cloned()).unwrap_or_else(PreferenceBaseline::default_app)
-}
-
 fn merge_recent_list(disk: &[String], baseline: &[String], current: &[String]) -> Vec<String> {
     let mut merged: Vec<String> = Vec::new();
     // 1. Items newly added or promoted by this instance come first (most recently used).
@@ -402,9 +352,7 @@ fn merge_recent_list(disk: &[String], baseline: &[String], current: &[String]) -
 }
 
 pub(crate) fn load_shortcut_preferences(app: &mut UiApp, paths: &AppPaths) -> Result<usize, String> {
-    let loaded = load_shortcut_preferences_inner(app, paths)?;
-    record_preference_baseline(app, paths);
-    Ok(loaded)
+    load_shortcut_preferences_inner(app, paths)
 }
 
 fn load_shortcut_preferences_inner(app: &mut UiApp, paths: &AppPaths) -> Result<usize, String> {
@@ -483,14 +431,24 @@ fn load_shortcut_preferences_inner(app: &mut UiApp, paths: &AppPaths) -> Result<
     Ok(0)
 }
 
+#[cfg(test)]
 pub(crate) fn save_shortcut_preferences(app: &UiApp, paths: &AppPaths) -> Result<(), String> {
+    let mut baseline = None;
+    save_shortcut_preferences_with_baseline(app, &mut baseline, paths)
+}
+
+pub(crate) fn save_shortcut_preferences_with_baseline(
+    app: &UiApp,
+    baseline_slot: &mut Option<PreferenceBaseline>,
+    paths: &AppPaths,
+) -> Result<(), String> {
     let mut prefs = if paths.preferences_file.is_file() {
         load_preferences_file(&paths.preferences_file)
             .map_err(|err| format!("failed to read existing preferences `{}`: {err}", paths.preferences_file.display()))?
     } else {
         PreferencesFile::default()
     };
-    let baseline = get_preference_baseline(app, paths);
+    let baseline = baseline_slot.clone().unwrap_or_else(PreferenceBaseline::default_app);
 
     let current_locale = normalize_locale(&app.locale);
     if current_locale != baseline.locale || (prefs.locale.is_none() && current_locale != "en") {
@@ -533,6 +491,6 @@ pub(crate) fn save_shortcut_preferences(app: &UiApp, paths: &AppPaths) -> Result
     }
     save_preferences_file(&paths.preferences_file, &prefs)
         .map_err(|err| format!("failed to write preferences `{}`: {err}", paths.preferences_file.display()))?;
-    record_preference_baseline(app, paths);
+    *baseline_slot = Some(PreferenceBaseline::from_app(app));
     Ok(())
 }

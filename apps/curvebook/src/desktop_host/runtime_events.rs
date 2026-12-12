@@ -36,7 +36,7 @@ use super::recovery::{
 };
 use super::runtime::{CachedActiveLease, CachedConcurrentLeaseScan, DesktopHostRuntime, DirStamp, LockFileStamp};
 use super::session::{DesktopWindowSession, configure_app_overrides, resolve_path_identity};
-use super::types::{CloseDisposition, DesktopEventOutcome, DesktopHostEvent, DesktopWindowId, capture_desktop_pref_fingerprint};
+use super::types::{CloseDisposition, DesktopEventOutcome, DesktopHostEvent, DesktopWindowId, PreferenceBaseline, capture_desktop_pref_fingerprint};
 
 const CONCURRENT_LEASE_SCAN_TTL: Duration = Duration::from_secs(2);
 
@@ -513,6 +513,7 @@ impl DesktopHostRuntime {
         if let Some(hook) = self.preferences_init_hook.as_mut() {
             (hook.0)(&mut app);
         }
+        let mut preference_baseline = self.preferences_init_hook.as_ref().map(|_| PreferenceBaseline::from_app(&app));
         if let Some(donor) = self.focused_window.and_then(|fid| self.windows.get(&fid)).or_else(|| self.windows.values().next()) {
             let _ = app.set_locale(normalize_beta_gui_locale(&donor.app.locale));
             app.set_theme_mode(donor.app.theme.mode);
@@ -522,6 +523,9 @@ impl DesktopHostRuntime {
             app.apply_workspace_layout_preferences(donor.app.workspace_layout_preferences());
             app.set_recent_items(donor.app.recent_items().clone());
             app.compact_toolbar = donor.app.compact_toolbar;
+            if let Some(donor_baseline) = donor.preference_baseline.as_ref() {
+                preference_baseline = Some(donor_baseline.clone());
+            }
         }
         if let Err(err) = configure_app_overrides(&mut app, &self.config) {
             if let Some((_, journal, _)) = recovery {
@@ -578,6 +582,7 @@ impl DesktopHostRuntime {
             cached_file_identity: None,
             cached_file_canonical: None,
             pending_all_tables_export: None,
+            preference_baseline,
         };
         win.refresh_cached_file_identity();
         win.sync_journal_document_path();

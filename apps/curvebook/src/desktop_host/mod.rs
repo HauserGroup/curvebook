@@ -41,5 +41,5 @@ pub use session::DesktopWindowSession;
 pub use types::{
     CloseDisposition, ControlFrameKind, DesktopEventOutcome, DesktopFrameOutput, DesktopHostConfig, DesktopHostEvent, DesktopMenuChromeState,
     DesktopMenuItem, DesktopMenuNode, DesktopMenuSection, DesktopPrefFingerprint, DesktopWindowId, LiveControlFrameOutput, MenuChromeMode,
-    build_control_reauth_line, capture_desktop_pref_fingerprint, classify_control_frame, parse_theme_mode,
+    PreferenceBaseline, build_control_reauth_line, capture_desktop_pref_fingerprint, classify_control_frame, parse_theme_mode,
 };

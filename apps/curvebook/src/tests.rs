@@ -399,13 +399,14 @@ fn preferences_preserve_forward_fields_and_refuse_newer_version_overwrite() -> R
     };
     app.set_saved_descriptive_default(Some(desc_default.clone()));
     app.compact_toolbar = true;
-    super::save_shortcut_preferences(&app, &paths)?;
+    let mut app_baseline = None;
+    super::save_shortcut_preferences_with_baseline(&app, &mut app_baseline, &paths)?;
     let mut reloaded_desc = UiApp::new();
     super::load_shortcut_preferences(&mut reloaded_desc, &paths)?;
     assert_eq!(reloaded_desc.saved_descriptive_default(), Some(&desc_default));
     assert!(reloaded_desc.compact_toolbar, "compact_toolbar must hydrate from preferences.json");
     app.compact_toolbar = false;
-    super::save_shortcut_preferences(&app, &paths)?;
+    super::save_shortcut_preferences_with_baseline(&app, &mut app_baseline, &paths)?;
     super::load_shortcut_preferences(&mut reloaded_desc, &paths)?;
     assert!(!reloaded_desc.compact_toolbar, "clearing compact_toolbar must hydrate false on reload");
 
@@ -683,7 +684,7 @@ fn r1_s11_07_persists_locale_theme_and_shortcuts_across_control_and_gui_close() 
     let mut rt = DesktopHostRuntime::new(DesktopHostConfig { initial_viewport: vp, ..DesktopHostConfig::default() });
     let win_id = rt.open_window(None, vp)?;
     let hook_paths = app_paths.clone();
-    rt.set_preferences_persist_hook(move |a| super::persist_window_preferences_best_effort(a, &hook_paths, false));
+    rt.set_preferences_persist_hook(move |w| super::persist_window_session_preferences_best_effort(w, &hook_paths, false));
     {
         let win = rt.window_mut(win_id)?;
         win.app_mut().set_locale("de");
@@ -819,7 +820,7 @@ fn live_window_control_server_roundtrip_and_token_cleanup() -> Result<(), Box<dy
     let vp = ViewportMetrics::new(960.0, 640.0, 1.0);
     let mut rt = DesktopHostRuntime::new(DesktopHostConfig { in_window_menus: true, initial_viewport: vp, ..DesktopHostConfig::default() });
     let win_id = rt.open_window(None, vp)?;
-    let (guards, channel) = super::start_live_window_control_on_listener(listener, auth.clone(), &app_paths, false, token_guard)?;
+    let (guards, channel) = super::start_live_window_control_on_listener(listener, auth.clone(), &app_paths, false, token_guard, None)?;
 
     let ctx = egui::Context::default();
     install_desktop_font_definitions(&ctx, None);
@@ -1096,7 +1097,7 @@ fn r10_41_workspace_layout_preferences_persist_reset_and_version_safety() -> Res
     let mut rt = DesktopHostRuntime::new(DesktopHostConfig { initial_viewport: vp, ..DesktopHostConfig::default() });
     let win_id = rt.open_window(None, vp)?;
     let hook_paths = app_paths.clone();
-    rt.set_preferences_persist_hook(move |a| super::persist_window_preferences_best_effort(a, &hook_paths, false));
+    rt.set_preferences_persist_hook(move |w| super::persist_window_session_preferences_best_effort(w, &hook_paths, false));
     {
         let win = rt.window_mut(win_id)?;
         win.app_mut().apply_workspace_layout_preferences(WorkspaceLayoutPreferences {
@@ -1233,8 +1234,8 @@ fn recent_items_preferences_persist_sync_and_clear() -> Result<(), Box<dyn std::
         super::configure_window_preferences(app, &init_paths, &init_cfg, false);
     });
     let persist_paths = app_paths.clone();
-    rt.set_preferences_persist_hook(move |app| {
-        super::persist_window_preferences_best_effort(app, &persist_paths, false);
+    rt.set_preferences_persist_hook(move |win| {
+        super::persist_window_session_preferences_best_effort(win, &persist_paths, false);
     });
 
     let win_id = rt.open_window(None, ViewportMetrics::default())?;
@@ -1256,12 +1257,13 @@ fn recent_items_preferences_persist_sync_and_clear() -> Result<(), Box<dyn std::
     // Relaunch hydrates persisted recents from `preferences.json`.
     let mut relaunched = UiApp::new();
     super::configure_window_preferences(&mut relaunched, &app_paths, &LaunchConfig::default(), false);
+    let mut relaunched_baseline = Some(curvebook::desktop_host::PreferenceBaseline::from_app(&relaunched));
     assert_eq!(relaunched.recent_items().files, vec![String::from("/lab/run2/kinetics.prism"), String::from("/lab/run1/assay.curvebook")]);
     assert_eq!(relaunched.recent_items().folders, vec![String::from("/lab/run2"), String::from("/lab/run1")]);
 
     // Clearing recents omits `recent_items` from `preferences.json`.
     relaunched.clear_recent_items();
-    super::save_shortcut_preferences(&relaunched, &app_paths)?;
+    super::save_shortcut_preferences_with_baseline(&relaunched, &mut relaunched_baseline, &app_paths)?;
     let saved_json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&app_paths.preferences_file)?)?;
     assert!(saved_json.get("recent_items").is_none(), "empty recent_items should be omitted");
     Ok(())
@@ -1317,8 +1319,8 @@ fn compact_toolbar_only_persists_on_fresh_install_and_syncs_siblings() -> Result
         super::configure_window_preferences(app, &init_paths, &init_cfg, false);
     });
     let persist_paths = app_paths.clone();
-    rt.set_preferences_persist_hook(move |app| {
-        super::persist_window_preferences_best_effort(app, &persist_paths, false);
+    rt.set_preferences_persist_hook(move |win| {
+        super::persist_window_session_preferences_best_effort(win, &persist_paths, false);
     });
 
     let win1_id = rt.open_window(None, ViewportMetrics::default())?;
@@ -1370,16 +1372,18 @@ fn concurrent_instances_preserve_other_instance_theme_locale_and_recents() -> Re
     let mut app_b = UiApp::new();
     super::configure_window_preferences(&mut app_a, &app_paths, &LaunchConfig::default(), false);
     super::configure_window_preferences(&mut app_b, &app_paths, &LaunchConfig::default(), false);
+    let mut baseline_a = Some(curvebook::desktop_host::PreferenceBaseline::from_app(&app_a));
+    let mut baseline_b = Some(curvebook::desktop_host::PreferenceBaseline::from_app(&app_b));
 
     // Instance A switches to Dark + German, opens file A, and quits first.
     app_a.set_theme_mode(UiThemeMode::Dark);
     app_a.set_locale("de");
     app_a.record_recent_file("/lab/run_a/alpha.curvebook");
-    super::save_shortcut_preferences(&app_a, &app_paths)?;
+    super::save_shortcut_preferences_with_baseline(&app_a, &mut baseline_a, &app_paths)?;
 
     // Instance B (still Light + English) opens file B and quits later.
     app_b.record_recent_file("/lab/run_b/beta.curvebook");
-    super::save_shortcut_preferences(&app_b, &app_paths)?;
+    super::save_shortcut_preferences_with_baseline(&app_b, &mut baseline_b, &app_paths)?;
 
     // Next launch must see A's Dark theme & German locale AND both A's and B's recent files.
     let mut relaunched = UiApp::new();
@@ -1390,6 +1394,72 @@ fn concurrent_instances_preserve_other_instance_theme_locale_and_recents() -> Re
         relaunched.recent_items().files,
         vec![String::from("/lab/run_b/beta.curvebook"), String::from("/lab/run_a/alpha.curvebook"), String::from("/lab/shared/baseline.curvebook"),],
         "recent files from both instances must be merged without dropping Instance A's entry"
+    );
+    Ok(())
+}
+
+#[test]
+fn install_window_session_preserves_preference_baseline_for_three_way_merge_on_first_save() -> Result<(), Box<dyn std::error::Error>> {
+    // CB-941: `install_window_session` hydrates preferences on a stack `UiApp` and then moves it
+    // into `DesktopHostRuntime::windows` (`BTreeMap` on the heap). Storing `PreferenceBaseline`
+    // directly on `DesktopWindowSession` ensures the window's very first save performs a valid
+    // 3-way merge instead of falling back to factory defaults and clobbering another instance's
+    // disk changes.
+    let dir = TestDir::new("cb941-window-baseline")?;
+    let app_paths = super::resolve_app_paths(None, Some(dir.path()))?;
+    std::fs::create_dir_all(&app_paths.config_dir)?;
+
+    // Seed disk with non-default initial preferences (HighContrast + French + shared recent).
+    // Using non-default seeded values catches any fallback to `PreferenceBaseline::default_app()`,
+    // which would otherwise think Instance B actively changed theme/locale back to HighContrast/fr.
+    let mut seed = UiApp::new();
+    seed.set_theme_mode(UiThemeMode::HighContrast);
+    seed.set_locale("fr");
+    seed.record_recent_file("/lab/shared/baseline.curvebook");
+    super::save_shortcut_preferences(&seed, &app_paths)?;
+
+    let make_runtime = |paths: &super::AppPaths| {
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: None, ..DesktopHostConfig::default() });
+        let init_paths = paths.clone();
+        let init_cfg = LaunchConfig::default();
+        rt.set_preferences_init_hook(move |app| {
+            super::configure_window_preferences(app, &init_paths, &init_cfg, false);
+        });
+        let persist_paths = paths.clone();
+        rt.set_preferences_persist_hook(move |win| {
+            super::persist_window_session_preferences_best_effort(win, &persist_paths, false);
+        });
+        rt
+    };
+
+    let mut rt_a = make_runtime(&app_paths);
+    let mut rt_b = make_runtime(&app_paths);
+    let win_a = rt_a.open_window(None, ViewportMetrics::default())?;
+    let win_b = rt_b.open_window(None, ViewportMetrics::default())?;
+
+    // Instance A switches to Dark + German, records a recent file, and persists first.
+    {
+        let win = rt_a.window_mut(win_a)?;
+        win.app_mut().set_theme_mode(UiThemeMode::Dark);
+        win.app_mut().set_locale("de");
+        win.app_mut().record_recent_file("/lab/run_a/alpha.curvebook");
+    }
+    rt_a.notify_preferences_changed(win_a);
+
+    // Instance B (still holding its initial HighContrast + French from `install_window_session`)
+    // records a different recent file and saves for the very first time.
+    rt_b.window_mut(win_b)?.app_mut().record_recent_file("/lab/run_b/beta.curvebook");
+    rt_b.notify_preferences_changed(win_b);
+
+    // Next launch must observe Instance A's Dark + German AND both recent files.
+    let mut relaunched = UiApp::new();
+    super::configure_window_preferences(&mut relaunched, &app_paths, &LaunchConfig::default(), false);
+    assert_eq!(relaunched.theme.mode, UiThemeMode::Dark, "first save after install_window_session must not clobber disk theme");
+    assert_eq!(relaunched.locale, "de", "first save after install_window_session must not clobber disk locale");
+    assert_eq!(
+        relaunched.recent_items().files,
+        vec![String::from("/lab/run_b/beta.curvebook"), String::from("/lab/run_a/alpha.curvebook"), String::from("/lab/shared/baseline.curvebook")],
+        "first save after install_window_session must 3-way merge recent files"
     );
     Ok(())
 }

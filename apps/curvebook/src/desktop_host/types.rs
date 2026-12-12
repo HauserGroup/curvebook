@@ -2,6 +2,7 @@
 
 //! Public configuration, event, outcome, menu chrome, and control-frame types for the desktop host.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,7 +12,9 @@ use curvebook_ui_egui::dialogs_canvas::ExportFigureState;
 use curvebook_ui_egui::interaction::ViewportMetrics;
 use curvebook_ui_egui::menus::{CuratedMenuNode, curated_menu_bar};
 use curvebook_ui_egui::theme::UiThemeMode;
-use curvebook_ui_egui::{ControlAuth, UiApp, is_http_request_line};
+use curvebook_ui_egui::{
+    ControlAuth, DEFAULT_UI_SCALE, RecentItemsPreferences, UiApp, WorkspaceLayoutPreferences, is_http_request_line, normalize_locale,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -33,6 +36,61 @@ pub fn capture_desktop_pref_fingerprint(app: &UiApp) -> DesktopPrefFingerprint {
         host: capture_pref_fingerprint(app),
         compact_toolbar: app.compact_toolbar,
         export_figure_default: app.saved_export_figure_default().cloned(),
+    }
+}
+
+/// Snapshot of the persisted preference values last loaded from or written to `preferences.json`
+/// for a single window, used for 3-way preference merging across concurrent instances (`CB-187`, `CB-941`).
+#[derive(Debug, Clone)]
+pub struct PreferenceBaseline {
+    pub locale: String,
+    pub theme: UiThemeMode,
+    pub ui_scale: f32,
+    pub shortcuts: BTreeMap<String, String>,
+    pub descriptive_default_json: Option<Value>,
+    pub export_figure_default_json: Option<Value>,
+    pub workspace_layout: WorkspaceLayoutPreferences,
+    pub recent_items: RecentItemsPreferences,
+    pub compact_toolbar: bool,
+}
+
+impl PreferenceBaseline {
+    /// Capture the current preference state of `app` as a baseline snapshot.
+    #[must_use]
+    pub fn from_app(app: &UiApp) -> Self {
+        let shortcuts = app
+            .shortcuts
+            .export_overrides_json()
+            .ok()
+            .and_then(|raw| serde_json::from_str::<BTreeMap<String, String>>(&raw).ok())
+            .unwrap_or_default();
+        Self {
+            locale: normalize_locale(&app.locale).to_owned(),
+            theme: app.theme.mode,
+            ui_scale: app.ui_scale(),
+            shortcuts,
+            descriptive_default_json: app.saved_descriptive_default().and_then(|v| serde_json::to_value(v).ok()),
+            export_figure_default_json: app.saved_export_figure_default().and_then(|v| serde_json::to_value(v).ok()),
+            workspace_layout: app.workspace_layout_preferences(),
+            recent_items: app.recent_items().clone(),
+            compact_toolbar: app.compact_toolbar,
+        }
+    }
+
+    /// Factory-default preference baseline when no preferences were loaded from disk.
+    #[must_use]
+    pub fn default_app() -> Self {
+        Self {
+            locale: String::from("en"),
+            theme: UiThemeMode::default(),
+            ui_scale: DEFAULT_UI_SCALE,
+            shortcuts: BTreeMap::new(),
+            descriptive_default_json: None,
+            export_figure_default_json: None,
+            workspace_layout: WorkspaceLayoutPreferences::default(),
+            recent_items: RecentItemsPreferences::default(),
+            compact_toolbar: false,
+        }
     }
 }
 
