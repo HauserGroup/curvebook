@@ -41,6 +41,7 @@ struct KmCurveData {
     n_total: usize,
     steps: Vec<KmPointStep>,
     censored_times: Vec<(f64, Option<usize>, usize)>,
+    excluded_times: Vec<f64>,
     observations: Vec<SurvivalObservation>,
 }
 
@@ -140,10 +141,23 @@ pub(super) fn compile_survival(
 
     let r = scene.plot_rect_pt;
     let mut legend_entries = Vec::with_capacity(cohorts.len());
+    let draw_excluded = crate::should_draw_excluded_points(&graph.spec);
+    let excl_marker = crate::excluded_point_marker_style(style.marker_diameter_pt);
     let mut direct_candidates = Vec::with_capacity(cohorts.len());
     for (idx, cohort) in cohorts.iter().enumerate() {
         let cohort_scale = km_cohort_y_scale(&graph.spec, cohort.display_metric);
         draw_single_km_cohort(scene, cohort, &x_axis, &y_axis, cohort_scale, legacy_v1);
+        if draw_excluded && !cohort.excluded_times.is_empty() {
+            for &t in &cohort.excluded_times {
+                if !t.is_finite() {
+                    continue;
+                }
+                let y_val = transform_km_value(eval_km_at(&cohort.steps, t, cohort.staircase), cohort.display_metric, cohort_scale);
+                if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(t), y_axis.map_value(y_val)) {
+                    crate::markers::emit_marker(&mut scene.primitives, PointPt::new(px, py), &excl_marker, Some(r));
+                }
+            }
+        }
         if let Some(end_pt) = km_cohort_right_end_pt(cohort, &x_axis, &y_axis, cohort_scale) {
             direct_candidates.push(crate::scales::direct_labels::DirectLabelCandidate {
                 series_index: idx,
@@ -383,6 +397,23 @@ fn build_km_from_survival_table(
         let label = style.legend_label.clone().unwrap_or_else(|| cohort_col.title.clone());
         let censored_times: Vec<(f64, Option<usize>, usize)> =
             obs.iter().filter(|o| o.status == SurvivalStatus::Censored).map(|o| (o.time, Some(o.row), c_idx)).collect();
+        let mut excluded_times = Vec::new();
+        for (row_idx, time_cell) in surv.times.iter().enumerate() {
+            let Some(ev_cell) = cohort_col.cell(row_idx, 0) else { continue };
+            if ev_cell.is_empty() {
+                continue;
+            }
+            if let Some(t) = time_cell.excluded_number_value() {
+                if t >= 0.0 {
+                    excluded_times.push(t);
+                }
+            } else if ev_cell.excluded
+                && let Some(t) = time_cell.active_number()
+                && t >= 0.0
+            {
+                excluded_times.push(t);
+            }
+        }
 
         if let Some(res) = km_result
             && let Some(curve) = res.fitted_curves.iter().find(|fc| fc.data_set_index == c_idx)
@@ -423,6 +454,7 @@ fn build_km_from_survival_table(
                     n_total: obs.len(),
                     steps,
                     censored_times,
+                    excluded_times,
                     observations: obs,
                 });
                 continue;
@@ -446,6 +478,7 @@ fn build_km_from_survival_table(
                     n_total,
                     steps,
                     censored_times,
+                    excluded_times,
                     observations: obs,
                 });
             }
@@ -624,6 +657,7 @@ fn build_km_from_cox_profile_tab(graph: &GraphSheet, tab: &ResultTab) -> Vec<KmC
             n_total: 0,
             steps,
             censored_times: Vec::new(),
+            excluded_times: Vec::new(),
             observations: Vec::new(),
         });
     }
@@ -681,6 +715,7 @@ fn build_km_from_result_sheet(graph: &GraphSheet, res: &ResultSheet) -> Vec<KmCu
             n_total,
             steps,
             censored_times,
+            excluded_times: Vec::new(),
             observations: Vec::new(),
         });
     }

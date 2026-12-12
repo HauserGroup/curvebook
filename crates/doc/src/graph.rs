@@ -1772,6 +1772,9 @@ pub struct GraphSpec {
     /// Figure-style profile and graph-level role overrides (`F2.1`, `F2.7`, `F2.11`, `R24.4a`).
     #[serde(default)]
     pub figure_style: crate::figure_style::FigureStyle,
+    /// When `true`, suppresses rendering excluded numeric observations as open grey marks under `UnifiedV1` (`F4.3`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_excluded_points: bool,
     /// Per-graph dismissed advisory `ChartWarning` codes (`F5.10`, `FD11`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dismissed_advisories: Vec<String>,
@@ -2015,6 +2018,7 @@ impl GraphSpec {
             estimation: EstimationPlotSpec::default(),
             volcano: VolcanoSpec::default(),
             figure_style: crate::figure_style::FigureStyle::unified_v1(),
+            hide_excluded_points: false,
             custom_title: false,
             dismissed_advisories: Vec::new(),
         }
@@ -2673,6 +2677,8 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             #[serde(default)]
             figure_style: crate::figure_style::FigureStyle,
             #[serde(default)]
+            hide_excluded_points: bool,
+            #[serde(default)]
             dismissed_advisories: Vec<String>,
         }
 
@@ -2714,6 +2720,7 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             estimation: raw.estimation,
             volcano: raw.volcano,
             figure_style: raw.figure_style,
+            hide_excluded_points: raw.hide_excluded_points,
             dismissed_advisories: raw.dismissed_advisories,
         };
         spec.figure_style.validate().map_err(serde::de::Error::custom)?;
