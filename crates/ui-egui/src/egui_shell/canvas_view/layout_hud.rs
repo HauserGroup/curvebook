@@ -988,22 +988,22 @@ fn render_empty_layout_slot_placeholders(
             let resp = if slot_enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
 
             // Layout page is always WYSIWYG white publication paper, so empty-slot chrome uses
-            // paper-contrast ink rather than Dark-mode UI text tokens.
+            // Light-mode paper-contrast tokens rather than Dark-mode UI text tokens.
+            let paper_tokens = crate::egui_shell::Tokens::for_mode(crate::UiThemeMode::Light);
             let hovered = slot_enabled && resp.hovered();
             if hovered {
-                let hover_tint = Color32::from_rgba_unmultiplied(0x25, 0x63, 0xEB, 20);
-                ov.painter.rect_filled(slot_r, CornerRadius::same(ov.tokens.metrics.radius_sm), hover_tint);
+                ov.painter.rect_filled(slot_r, CornerRadius::same(ov.tokens.metrics.radius_sm), paper_tokens.hover_bg);
             }
-            let border_col = if hovered { ov.tokens.accent } else { Color32::from_rgb(0x94, 0xA3, 0xB8) };
+            let border_col = if hovered { ov.tokens.accent } else { paper_tokens.border };
             paint_dashed_rect(ov.painter, slot_r.shrink(1.0), Stroke::new(1.0, border_col), 6.0, 4.0);
 
             let lbl = if has_graphs { "+ Add Graph" } else { "No Graph Sheets" };
             let text_col = if hovered {
-                Color32::from_rgb(0x1E, 0x29, 0x3B)
+                paper_tokens.text_strong
             } else if has_graphs {
-                Color32::from_rgb(0x47, 0x55, 0x69)
+                paper_tokens.text_muted
             } else {
-                Color32::from_rgb(0x94, 0xA3, 0xB8)
+                paper_tokens.text_disabled
             };
             ov.painter.text(slot_r.center(), egui::Align2::CENTER_CENTER, lbl, FontId::proportional(ov.tokens.metrics.font_ui_body_pt), text_col);
 
