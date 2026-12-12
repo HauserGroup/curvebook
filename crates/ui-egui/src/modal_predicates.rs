@@ -245,18 +245,7 @@ pub fn apply_r2_gaussian_toggle(kind: &mut AnalysisKind, assume_gaussian: bool, 
                         TwoGroupMethod::OneSampleWilcoxon { hypothetical }
                     }
                 }
-                TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT | TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT
-                    if assume_gaussian && !matched =>
-                {
-                    spec.method
-                }
-                TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT | TwoGroupMethod::PairedYuenT if assume_gaussian && matched => spec.method,
-                TwoGroupMethod::MannWhitneyU | TwoGroupMethod::BrunnerMunzel | TwoGroupMethod::KolmogorovSmirnov | TwoGroupMethod::ShiftFunction
-                    if !assume_gaussian && !matched =>
-                {
-                    spec.method
-                }
-                TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest if !assume_gaussian && matched => spec.method,
+                method if method.is_gaussian() == assume_gaussian && method.is_paired() == matched => method,
                 _ => match (assume_gaussian, matched) {
                     (true, false) => TwoGroupMethod::UnpairedT,
                     (true, true) => TwoGroupMethod::PairedT,
@@ -299,15 +288,7 @@ pub fn r3_control_column_picker(compare_against_control: bool, method: Multiplic
 /// R4a: Two-group test mode -> `Graph differences` (paired designs only).
 #[must_use]
 pub fn r4_two_group_graph_differences(method: TwoGroupMethod) -> ControlEnablement {
-    let is_paired = matches!(
-        method,
-        TwoGroupMethod::PairedT
-            | TwoGroupMethod::RatioPairedT
-            | TwoGroupMethod::WilcoxonSignedRank
-            | TwoGroupMethod::PairedSignTest
-            | TwoGroupMethod::PairedYuenT
-    );
-    if is_paired {
+    if method.is_paired() {
         ControlEnablement::enabled()
     } else {
         ControlEnablement::disabled("Graph differences requires a paired or matched-pairs two-group test.")
@@ -317,16 +298,8 @@ pub fn r4_two_group_graph_differences(method: TwoGroupMethod) -> ControlEnableme
 /// R4b: Two-group test mode -> `Graph ranks` & `Hodges-Lehmann CI` (nonparametric tests only).
 #[must_use]
 pub fn r4_two_group_nonparametric_options(method: TwoGroupMethod) -> ControlEnablement {
-    let is_nonparametric = matches!(
-        method,
-        TwoGroupMethod::MannWhitneyU
-            | TwoGroupMethod::BrunnerMunzel
-            | TwoGroupMethod::WilcoxonSignedRank
-            | TwoGroupMethod::KolmogorovSmirnov
-            | TwoGroupMethod::OneSampleWilcoxon { .. }
-            | TwoGroupMethod::PairedSignTest
-    );
-    if is_nonparametric {
+    let is_nonparametric_rank = !method.is_gaussian() && !matches!(method, TwoGroupMethod::ShiftFunction);
+    if is_nonparametric_rank {
         ControlEnablement::enabled()
     } else {
         ControlEnablement::disabled("Graph ranks and Hodges-Lehmann CI are only available for nonparametric rank tests.")
