@@ -431,7 +431,7 @@ fn reject_parent_components(path: &Path, raw: &str, canonical_root: &Path) -> Re
 /// Canonicalize the deepest existing ancestor of `joined` (rejecting broken symlink escapes too),
 /// then append the normalized non-existing suffix.
 fn resolve_preserving_nonexistent_tail(joined: &Path, raw: &str, canonical_root: &Path) -> Result<PathBuf, PlatformError> {
-    let mut existing = joined.to_path_buf();
+    let mut existing: PathBuf = joined.components().collect();
     let mut tail_parts: Vec<OsString> = Vec::new();
     let workdir_str = || canonical_root.display().to_string();
 
@@ -443,7 +443,7 @@ fn resolve_preserving_nonexistent_tail(joined: &Path, raw: &str, canonical_root:
                 }
                 break;
             }
-            Err(_) => {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 let Some(name) = existing.file_name().map(std::ffi::OsStr::to_os_string) else {
                     break;
                 };
@@ -452,6 +452,9 @@ fn resolve_preserving_nonexistent_tail(joined: &Path, raw: &str, canonical_root:
                 };
                 tail_parts.push(name);
                 existing = parent;
+            }
+            Err(_) => {
+                return Err(PlatformError::PathEscape { path: raw.to_owned(), workdir: workdir_str() });
             }
         }
     }

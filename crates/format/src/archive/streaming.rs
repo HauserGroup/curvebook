@@ -1783,7 +1783,7 @@ pub(super) fn decode_and_validate_document_inner(
         validate_project_document_inner_with_mode(&mut doc, validate_checkpoint_entries, mode, &mut warnings)?;
     } else {
         warnings.extend(doc.clear_dangling_selection_ids());
-        validate_project_document_inner(&doc, validate_checkpoint_entries)?;
+        validate_project_document_inner(&doc, validate_checkpoint_entries, true)?;
     }
     Ok((doc, warnings))
 }

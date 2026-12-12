@@ -1064,6 +1064,24 @@ fn build_external_archetype(inp: &ExternalBuildInput<'_>, warnings: &mut Vec<Imp
 
 fn populate_xy_x_cells(xy: &mut XyTable, inp: &ExternalBuildInput<'_>, rt_cols: usize, x_csv_cols: usize, warnings: &mut Vec<ImportWarning>) {
     if x_csv_cols == 0 {
+        if let Some(rep) = inp.x_set.and_then(|xs| xs.replicates.first())
+            && !rep.excluded_rows.is_empty()
+        {
+            let rows = xy.row_count();
+            if xy.x_cells.len() != rows {
+                xy.x_cells.resize_with(rows, Vec::new);
+            }
+            for (r, row) in xy.x_cells.iter_mut().enumerate() {
+                if row.is_empty() {
+                    row.push(Cell::empty());
+                }
+                if rep.excluded_rows.contains(&r)
+                    && let Some(slot) = row.first_mut()
+                {
+                    slot.excluded = true;
+                }
+            }
+        }
         return;
     }
     let expected_x_subs = xy.x_mode.subcolumn_count();

@@ -235,18 +235,25 @@ where
     Ok(FileFingerprint::from_metadata_and_bytes(&post_meta, bytes))
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn safe_cli_path_arg(path: &str) -> std::borrow::Cow<'_, str> {
+    if path.starts_with('-') { std::borrow::Cow::Owned(format!("./{path}")) } else { std::borrow::Cow::Borrowed(path) }
+}
+
 #[cfg(target_os = "macos")]
 fn preserve_macos_metadata_best_effort(src: &Path, dst: &Path) {
-    let Some(src_str) = src.to_str() else {
+    let Some(src_raw) = src.to_str() else {
         return;
     };
-    let Some(dst_str) = dst.to_str() else {
+    let Some(dst_raw) = dst.to_str() else {
         return;
     };
+    let src_str = safe_cli_path_arg(src_raw);
+    let dst_str = safe_cli_path_arg(dst_raw);
     let xattr_bin = "/usr/bin/xattr";
     if Path::new(xattr_bin).exists()
         && let Ok(list_out) = crate::process::ProcessCommand::new(xattr_bin)
-            .args([src_str])
+            .args(["--", src_str.as_ref()])
             .env("LC_ALL", "C")
             .env("LANG", "C")
             .wall_timeout(Duration::from_secs(5))
@@ -260,7 +267,7 @@ fn preserve_macos_metadata_best_effort(src: &Path, dst: &Path) {
                 continue;
             }
             let Ok(read_out) = crate::process::ProcessCommand::new(xattr_bin)
-                .args(["-px", attr, src_str])
+                .args(["-px", "--", attr, src_str.as_ref()])
                 .env("LC_ALL", "C")
                 .env("LANG", "C")
                 .wall_timeout(Duration::from_secs(5))
@@ -274,7 +281,7 @@ fn preserve_macos_metadata_best_effort(src: &Path, dst: &Path) {
             }
             let hex: String = String::from_utf8_lossy(&read_out.stdout).chars().filter(char::is_ascii_hexdigit).collect();
             let _ = crate::process::ProcessCommand::new(xattr_bin)
-                .args(["-wx", attr, &hex, dst_str])
+                .args(["-wx", "--", attr, &hex, dst_str.as_ref()])
                 .env("LC_ALL", "C")
                 .env("LANG", "C")
                 .wall_timeout(Duration::from_secs(5))
@@ -289,7 +296,7 @@ fn preserve_macos_metadata_best_effort(src: &Path, dst: &Path) {
     if Path::new(ls_bin).exists()
         && Path::new(chmod_bin).exists()
         && let Ok(ls_out) = crate::process::ProcessCommand::new(ls_bin)
-            .args(["-led", "--", src_str])
+            .args(["-led", "--", src_str.as_ref()])
             .env("LC_ALL", "C")
             .env("LANG", "C")
             .wall_timeout(Duration::from_secs(5))
@@ -319,7 +326,7 @@ fn preserve_macos_metadata_best_effort(src: &Path, dst: &Path) {
                 entry.to_owned()
             };
             let _ = crate::process::ProcessCommand::new(chmod_bin)
-                .args(["+a", &chmod_entry, dst_str])
+                .args(["+a", &chmod_entry, dst_str.as_ref()])
                 .env("LC_ALL", "C")
                 .env("LANG", "C")
                 .wall_timeout(Duration::from_secs(5))
@@ -472,4 +479,16 @@ fn create_unique_sibling_temp(parent: &Path, stem: &str, tag: &str, restrict_mod
         }
     })?;
     Ok((file, parent.join(tmp_name)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_cli_path_arg;
+
+    #[test]
+    fn safe_cli_path_arg_guards_leading_dash_paths() {
+        assert_eq!(safe_cli_path_arg("-data.curvebook"), "./-data.curvebook");
+        assert_eq!(safe_cli_path_arg("data.curvebook"), "data.curvebook");
+        assert_eq!(safe_cli_path_arg("/tmp/-data.curvebook"), "/tmp/-data.curvebook");
+    }
 }

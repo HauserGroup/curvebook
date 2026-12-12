@@ -277,11 +277,13 @@ pub(super) fn expand_merged_cells_with_sparse_limit(
             Some(mr) => (m.r1.max(mr.r1), m.r2.min(mr.r2), m.c1.max(mr.c1), m.c2.min(mr.c2)),
             None => (m.r1, m.r2, m.c1, m.c2),
         };
-        if r_end >= MAX_ROWS {
-            return Err(FormatError::Doc(DocError::TooManyRows { count: r_end + 1, max: MAX_ROWS }));
-        }
-        if c_end >= max_cols {
-            return Err(FormatError::Doc(DocError::TooManyDataSets { count: c_end + 1, max: MAX_DATA_SETS }));
+        if parsed_range.is_none() {
+            if r_end >= MAX_ROWS {
+                return Err(FormatError::Doc(DocError::TooManyRows { count: r_end + 1, max: MAX_ROWS }));
+            }
+            if c_end >= max_cols {
+                return Err(FormatError::Doc(DocError::TooManyDataSets { count: c_end + 1, max: MAX_DATA_SETS }));
+            }
         }
         let span_r = r_end.saturating_sub(r_start).saturating_add(1);
         let span_c = c_end.saturating_sub(c_start).saturating_add(1);
