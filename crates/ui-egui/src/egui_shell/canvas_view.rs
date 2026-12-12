@@ -80,6 +80,10 @@ pub struct CanvasViewEguiState {
     pub direct_label_drag: Option<state::DirectLabelDragState>,
     /// Active inline text editor for a double-clicked `GraphAnnotation::TextBox`.
     pub editing_textbox: Option<InlineTextBoxEditState>,
+    /// Active rich inline text session for a double-clicked graph title, axis title, or text box.
+    pub inline_text_session: Option<curvebook_tools::InlineTextSession>,
+    /// Whether the scientific symbol quick-insert popover is open alongside the inline text strip.
+    pub inline_symbol_popover_open: bool,
     /// Last rendered active canvas sheet and paper rect/scene dimensions (for accurate footer cursor coords).
     pub last_active_paper_sheet_id: Option<SheetId>,
     pub last_paper_rect_pt: Option<Rect>,
@@ -127,6 +131,8 @@ impl Default for CanvasViewEguiState {
             image_gesture: None,
             direct_label_drag: None,
             editing_textbox: None,
+            inline_text_session: None,
+            inline_symbol_popover_open: false,
             last_active_paper_sheet_id: None,
             last_paper_rect_pt: None,
             last_scene_size_pt: None,

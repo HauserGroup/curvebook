@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 
-use curvebook_chart::{ChartScene, PathCmd, PointPt, RectPt, ScenePrimitive};
+use curvebook_chart::{ChartScene, PathCmd, PointPt, RectPt, ScenePrimitive, TextHitKind};
 use curvebook_doc::{GraphSheet, SheetId, TableArchetype};
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
+use curvebook_tools::{AxisKind, InlineTextTarget};
 use egui::{CornerRadius, FontId, Pos2, Rect, Stroke, StrokeKind, vec2};
 
 use crate::egui_shell::{Tokens, UiIntent};
@@ -269,6 +270,29 @@ pub(super) fn hit_test_interior_series_primitive(scene: &ChartScene, gs: &GraphS
         }
     }
     None
+}
+
+/// Resolve a double-click directly on a graph title or X/Y/Y2 axis title into an
+/// [`InlineTextTarget`] + initial markup string.
+///
+/// Double-clicks on the axis spine or tick labels outside the title hit box return `None` so
+/// [`resolve_graph_canvas_double_click`] continues to open the Axis Inspector.
+pub(super) fn resolve_graph_canvas_text_double_click(
+    scene: &ChartScene,
+    gs: &GraphSheet,
+    scene_pt: PointPt,
+    sx: f32,
+) -> Option<(InlineTextTarget, String)> {
+    let tol_pt = 4.0 / f64::from(sx.max(0.25));
+    let hit = scene.hit_test_text_target(scene_pt, tol_pt)?;
+    match hit.kind {
+        TextHitKind::GraphTitle => Some((InlineTextTarget::GraphTitle { sheet_id: gs.id.clone() }, gs.spec.title.clone())),
+        TextHitKind::XAxisTitle => Some((InlineTextTarget::AxisTitle { sheet_id: gs.id.clone(), axis: AxisKind::X }, gs.spec.x_axis.title.clone())),
+        TextHitKind::YAxisTitle => Some((InlineTextTarget::AxisTitle { sheet_id: gs.id.clone(), axis: AxisKind::Y }, gs.spec.y_axis.title.clone())),
+        TextHitKind::Y2AxisTitle => {
+            gs.spec.y2_axis.as_ref().map(|y2| (InlineTextTarget::AxisTitle { sheet_id: gs.id.clone(), axis: AxisKind::Y2 }, y2.title.clone()))
+        }
+    }
 }
 
 pub(super) fn resolve_graph_canvas_double_click(
