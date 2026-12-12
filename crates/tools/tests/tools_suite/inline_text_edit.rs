@@ -5,10 +5,10 @@ use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, GraphAnnotation, G
 use curvebook_text::{SpanScript, SpanSlope, SpanWeight, StyleToggle, parse_markup};
 use curvebook_tools::{AxisKind, InlineTextKey, InlineTextModifiers, InlineTextOutcome, InlineTextSession, InlineTextTarget};
 
-fn sample_graph_sheet() -> GraphSheet {
-    let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).expect("column table");
-    let ds = DataSheet::new("d-1", "Assay", TableArchetype::Column(col)).expect("data sheet");
-    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-1"), &ds).expect("graph sheet");
+fn sample_graph_sheet() -> Result<GraphSheet, Box<dyn std::error::Error>> {
+    let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4)?;
+    let ds = DataSheet::new("d-1", "Assay", TableArchetype::Column(col))?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-1"), &ds)?;
     gs.title = String::from("Graph 1");
     gs.spec.title = String::from("Dose Response");
     gs.spec.x_axis.title = String::from("Concentration (μM)");
@@ -18,7 +18,7 @@ fn sample_graph_sheet() -> GraphSheet {
         markdown: String::from("<b>IC<sub>50</sub></b> = 12 nM"),
         bordered: false,
     });
-    gs
+    Ok(gs)
 }
 
 #[test]
@@ -37,20 +37,21 @@ fn click_double_click_and_triple_click_selection() {
 
     // Double click selects word
     let plain = session.plain_text();
-    let alpha_off = plain.find("alpha_1").expect("alpha_1") + 2;
+    let alpha_off = plain.find("alpha_1").map_or(0, |p| p + 2);
+    assert!(alpha_off > 0);
     session.click(alpha_off, 2, false);
     let (a, b) = session.selection();
-    assert_eq!(&plain[a..b], "alpha_1");
+    assert_eq!(plain.get(a..b), Some("alpha_1"));
 
     // Triple click selects entire paragraph
     session.click(alpha_off, 3, false);
     let (pa, pb) = session.selection();
-    assert_eq!(&plain[pa..pb], "Second alpha_1 line");
+    assert_eq!(plain.get(pa..pb), Some("Second alpha_1 line"));
 }
 
 #[test]
-fn keyboard_shortcuts_toggle_bold_italic_sup_sub_and_emit_intents() {
-    let gs = sample_graph_sheet();
+fn keyboard_shortcuts_toggle_bold_italic_sup_sub_and_emit_intents() -> Result<(), Box<dyn std::error::Error>> {
+    let gs = sample_graph_sheet()?;
     let target = InlineTextTarget::AxisTitle { sheet_id: gs.id.clone(), axis: AxisKind::X };
     let mut session = InlineTextSession::start(target, "Concentration (μM)");
 
@@ -75,28 +76,29 @@ fn keyboard_shortcuts_toggle_bold_italic_sup_sub_and_emit_intents() {
 
     // Enter confirms
     assert_eq!(session.handle_key(InlineTextKey::Enter, InlineTextModifiers::default()), InlineTextOutcome::Commit);
-    let intent = session.commit_intent(Some(&gs)).expect("commit intent");
+    let intent = session.commit_intent(Some(&gs)).ok_or("missing commit intent")?;
     assert_eq!(intent.command_id, "graph.setAxes");
     assert_eq!(intent.params.get("sheet_id").and_then(|v| v.as_str()), Some("g-1"));
     assert_eq!(intent.params.get("axis").and_then(|v| v.as_str()), Some("x"));
 
-    let committed_title = intent.params.get("title").and_then(|v| v.as_str()).expect("title");
+    let committed_title = intent.params.get("title").and_then(|v| v.as_str()).ok_or("missing title")?;
     let reparsed = parse_markup(committed_title);
     assert_eq!(reparsed.plain_text(), "Concentration (μM)2");
-    assert_eq!(reparsed.spans[0].weight, SpanWeight::Bold);
-    assert_eq!(reparsed.spans[0].slope, SpanSlope::Italic);
+    assert_eq!(reparsed.spans.first().map(|s| s.weight), Some(SpanWeight::Bold));
+    assert_eq!(reparsed.spans.first().map(|s| s.slope), Some(SpanSlope::Italic));
     assert_eq!(reparsed.spans.last().map(|s| s.script), Some(SpanScript::Superscript));
+    Ok(())
 }
 
 #[test]
-fn escape_cancels_and_graph_title_and_textbox_emit_expected_intents() {
-    let gs = sample_graph_sheet();
+fn escape_cancels_and_graph_title_and_textbox_emit_expected_intents() -> Result<(), Box<dyn std::error::Error>> {
+    let gs = sample_graph_sheet()?;
 
     // GraphTitle intent
     let mut title_session = InlineTextSession::start(InlineTextTarget::GraphTitle { sheet_id: gs.id.clone() }, &gs.spec.title);
     assert_eq!(title_session.handle_key(InlineTextKey::Escape, InlineTextModifiers::default()), InlineTextOutcome::Cancel);
     title_session.insert_text("IC50 Curve");
-    let title_intent = title_session.commit_intent(Some(&gs)).expect("title intent");
+    let title_intent = title_session.commit_intent(Some(&gs)).ok_or("missing title intent")?;
     assert_eq!(title_intent.command_id, "graph.setSpec");
     assert_eq!(title_intent.params.pointer("/spec/title").and_then(|v| v.as_str()), Some("IC50 Curve"));
 
@@ -114,15 +116,17 @@ fn escape_cancels_and_graph_title_and_textbox_emit_expected_intents() {
     assert_eq!(tb_session.handle_key(InlineTextKey::Enter, shift), InlineTextOutcome::Continue);
     tb_session.insert_text("p < 0.01");
 
-    let tb_intent = tb_session.commit_intent(Some(&gs)).expect("textbox intent");
+    let tb_intent = tb_session.commit_intent(Some(&gs)).ok_or("missing textbox intent")?;
     assert_eq!(tb_intent.command_id, "graph.setSpec");
-    let ann_val = tb_intent.params.pointer("/spec/annotations/0").expect("annotation 0").clone();
-    let updated_ann: GraphAnnotation = serde_json::from_value(ann_val).expect("deserialize annotation");
-    let GraphAnnotation::TextBox { markdown: updated_md, .. } = updated_ann else {
-        panic!("expected TextBox annotation");
+    let ann_val = tb_intent.params.pointer("/spec/annotations/0").ok_or("missing annotation 0")?.clone();
+    let updated_ann: GraphAnnotation = serde_json::from_value(ann_val)?;
+    let updated_md = match updated_ann {
+        GraphAnnotation::TextBox { markdown, .. } => markdown,
+        _ => return Err("expected TextBox annotation".into()),
     };
     let reparsed = parse_markup(&updated_md);
     assert_eq!(reparsed.plain_text(), "IC50 = 15 nM\np < 0.01");
-    assert_eq!(reparsed.spans[0].weight, SpanWeight::Bold);
-    assert_eq!(reparsed.spans[1].script, SpanScript::Subscript);
+    assert_eq!(reparsed.spans.first().map(|s| s.weight), Some(SpanWeight::Bold));
+    assert_eq!(reparsed.spans.get(1).map(|s| s.script), Some(SpanScript::Subscript));
+    Ok(())
 }

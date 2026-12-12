@@ -104,25 +104,25 @@ fn navigation_handles_greek_cjk_and_multiline() {
     assert_eq!(prev_char(text, 0), 0);
     let mu_start = text.find('μ').unwrap();
     let mu_end = next_char(text, mu_start);
-    assert_eq!(&text[mu_start..mu_end], "μ");
+    assert_eq!(text.get(mu_start..mu_end), Some("μ"));
     assert_eq!(prev_char(text, mu_end), mu_start);
 
     // Word selection on "Dose" and "alpha_1"
     let w0 = word_at(text, 2);
-    assert_eq!(&text[w0], "Dose");
+    assert_eq!(text.get(w0), Some("Dose"));
     let alpha_pos = text.find("alpha_1").unwrap() + 3;
     let w1 = word_at(text, alpha_pos);
-    assert_eq!(&text[w1], "alpha_1");
+    assert_eq!(text.get(w1), Some("alpha_1"));
 
     // Word jumping forward & backward
     let after_dose = next_word(text, 0);
-    assert_eq!(&text[..after_dose], "Dose");
+    assert_eq!(text.get(..after_dose), Some("Dose"));
     assert_eq!(prev_word(text, after_dose), 0);
 
     // Line & paragraph navigation
     let line2_start = text.find("日本語").unwrap();
     assert_eq!(line_start(text, alpha_pos), line2_start);
-    assert_eq!(&text[paragraph_at(text, alpha_pos)], "日本語 alpha_1 + β");
+    assert_eq!(text.get(paragraph_at(text, alpha_pos)), Some("日本語 alpha_1 + β"));
     assert_eq!(line_end(text, 0), "Dose (μM)".len());
 
     // Vertical line navigation preserves column
@@ -139,5 +139,5 @@ fn slice_spans_extracts_styled_subrange_with_multibyte_clamping() {
     let rich = parse_markup("<b>αβγ</b> <i>IC<sub>50</sub></i>");
     let sliced = slice_spans(&rich, 1, 8);
     assert!(!sliced.plain_text().is_empty());
-    assert_eq!(sliced.spans[0].weight, SpanWeight::Bold);
+    assert_eq!(sliced.spans.first().map(|s| s.weight), Some(SpanWeight::Bold));
 }
