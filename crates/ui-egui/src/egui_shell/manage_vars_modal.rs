@@ -908,99 +908,106 @@ fn render_levels_inspector(
 
     let mut row_rects: Vec<(usize, Rect)> = Vec::new();
     let mut commit_reorder: Option<(usize, usize)> = None;
-    const LEVEL_ROW_H: f32 = 30.0;
+    const LEVEL_ROW_H: f32 = 34.0;
+    const VIRTUALIZE_LEVELS_THRESHOLD: usize = 25;
 
-    egui::ScrollArea::vertical().id_salt(("mv_vars_levels_scroll", ds.id.as_str(), col)).max_height(220.0).auto_shrink([false, true]).show_rows(
-        ui,
-        LEVEL_ROW_H,
-        levels.len(),
-        |ui, row_range| {
-            for idx in row_range {
-                let Some(item) = levels.get(idx) else {
-                    continue;
-                };
-                let is_selected = state.selected_level.as_deref() == Some(item.level.as_str());
-                if is_selected && state.synced_level_key.as_deref() != Some(item.level.as_str()) {
-                    state.synced_level_key = Some(item.level.clone());
-                    state.rename_draft = item.level.clone();
-                    state.level_merge_target_draft.clear();
-                }
-                let frame_fill = if is_selected { tokens.accent.linear_multiply(0.14) } else { tokens.panel_bg };
-                let resp_frame = egui::Frame::new()
-                    .fill(frame_fill)
-                    .stroke(Stroke::new(1.0, if idx == 0 { tokens.accent } else { tokens.border }))
-                    .corner_radius(4.0)
-                    .inner_margin(vec2(6.0, 3.0))
-                    .show(ui, |row| {
-                        row.horizontal(|h| {
-                            let drag_lbl = "::";
-                            let dr = h.add_enabled(
-                                !ds.frozen,
-                                egui::Label::new(RichText::new(drag_lbl).color(tokens.text_muted)).sense(egui::Sense::drag()),
-                            );
-                            if dr.drag_started() {
-                                state.dragging_level = Some(idx);
-                                state.selected_level = Some(item.level.clone());
-                            }
-
-                            let title_lbl = if idx == 0 { format!("{} [Ref]", item.level) } else { item.level.clone() };
-                            let lvl_r = choice_pill(h, tokens, &title_lbl, is_selected, true);
-                            FormCtx::modal(h, tokens, meta).record_modal_button(&lvl_r, &format!("mv_formula.vars.level.{idx}"), &title_lbl, true);
-                            if lvl_r.clicked() {
-                                state.selected_level = Some(item.level.clone());
-                                state.synced_level_key = Some(item.level.clone());
-                                state.rename_draft = item.level.clone();
-                            }
-
-                            h.label(
-                                RichText::new(format!("{} incl / {} excl", item.included_count, item.excluded_count))
-                                    .size(tokens.metrics.font_ui_small_pt)
-                                    .color(tokens.text_muted),
-                            );
-
-                            let up_r = choice_pill(h, tokens, "Up", false, !ds.frozen && idx > 0);
-                            FormCtx::modal(h, tokens, meta).record_modal_button(
-                                &up_r,
-                                &format!("mv_formula.vars.level_up.{idx}"),
-                                "Move Level Up",
-                                !ds.frozen && idx > 0,
-                            );
-                            if up_r.clicked() {
-                                commit_reorder = Some((idx, idx.saturating_sub(1)));
-                            }
-
-                            let dn_r = choice_pill(h, tokens, "Dn", false, !ds.frozen && idx + 1 < levels.len());
-                            FormCtx::modal(h, tokens, meta).record_modal_button(
-                                &dn_r,
-                                &format!("mv_formula.vars.level_dn.{idx}"),
-                                "Move Level Down",
-                                !ds.frozen && idx + 1 < levels.len(),
-                            );
-                            if dn_r.clicked() {
-                                commit_reorder = Some((idx, idx + 1));
-                            }
-
-                            let ref_r = choice_pill(h, tokens, "Pin Ref", idx == 0, !ds.frozen);
-                            FormCtx::modal(h, tokens, meta).record_modal_button(
-                                &ref_r,
-                                &format!("mv_formula.vars.level_ref.{idx}"),
-                                "Pin Ref",
-                                !ds.frozen,
-                            );
-                            if ref_r.clicked() {
-                                intents.push(UiIntent::ApplyManageVarOrder {
-                                    sheet_id: ds.id.clone(),
-                                    column: col,
-                                    order: LevelOrderSpec { order: LevelOrderKind::Explicit(explicit_names.clone()), reversed: false },
-                                    reference_level: Some(item.level.clone()),
-                                });
-                            }
-                        });
-                    });
-                row_rects.push((idx, resp_frame.response.rect));
+    let mut render_level_rows = |ui: &mut Ui, row_range: std::ops::Range<usize>| {
+        for idx in row_range {
+            let Some(item) = levels.get(idx) else {
+                continue;
+            };
+            let is_selected = state.selected_level.as_deref() == Some(item.level.as_str());
+            if is_selected && state.synced_level_key.as_deref() != Some(item.level.as_str()) {
+                state.synced_level_key = Some(item.level.clone());
+                state.rename_draft = item.level.clone();
+                state.level_merge_target_draft.clear();
             }
-        },
-    );
+            let frame_fill = if is_selected { tokens.accent.linear_multiply(0.14) } else { tokens.panel_bg };
+            let resp_frame = egui::Frame::new()
+                .fill(frame_fill)
+                .stroke(Stroke::new(1.0, if idx == 0 { tokens.accent } else { tokens.border }))
+                .corner_radius(4.0)
+                .inner_margin(vec2(6.0, 3.0))
+                .show(ui, |row| {
+                    row.horizontal(|h| {
+                        let drag_lbl = "::";
+                        let dr =
+                            h.add_enabled(!ds.frozen, egui::Label::new(RichText::new(drag_lbl).color(tokens.text_muted)).sense(egui::Sense::drag()));
+                        if dr.drag_started() {
+                            state.dragging_level = Some(idx);
+                            state.selected_level = Some(item.level.clone());
+                        }
+
+                        let title_lbl = if idx == 0 { format!("{} [Ref]", item.level) } else { item.level.clone() };
+                        let lvl_r = choice_pill(h, tokens, &title_lbl, is_selected, true);
+                        FormCtx::modal(h, tokens, meta).record_modal_button(&lvl_r, &format!("mv_formula.vars.level.{idx}"), &title_lbl, true);
+                        if lvl_r.clicked() {
+                            state.selected_level = Some(item.level.clone());
+                            state.synced_level_key = Some(item.level.clone());
+                            state.rename_draft = item.level.clone();
+                        }
+
+                        h.label(
+                            RichText::new(format!("{} incl / {} excl", item.included_count, item.excluded_count))
+                                .size(tokens.metrics.font_ui_small_pt)
+                                .color(tokens.text_muted),
+                        );
+
+                        let up_r = choice_pill(h, tokens, "Up", false, !ds.frozen && idx > 0);
+                        FormCtx::modal(h, tokens, meta).record_modal_button(
+                            &up_r,
+                            &format!("mv_formula.vars.level_up.{idx}"),
+                            "Move Level Up",
+                            !ds.frozen && idx > 0,
+                        );
+                        if up_r.clicked() {
+                            commit_reorder = Some((idx, idx.saturating_sub(1)));
+                        }
+
+                        let dn_r = choice_pill(h, tokens, "Dn", false, !ds.frozen && idx + 1 < levels.len());
+                        FormCtx::modal(h, tokens, meta).record_modal_button(
+                            &dn_r,
+                            &format!("mv_formula.vars.level_dn.{idx}"),
+                            "Move Level Down",
+                            !ds.frozen && idx + 1 < levels.len(),
+                        );
+                        if dn_r.clicked() {
+                            commit_reorder = Some((idx, idx + 1));
+                        }
+
+                        let ref_r = choice_pill(h, tokens, "Pin Ref", idx == 0, !ds.frozen);
+                        FormCtx::modal(h, tokens, meta).record_modal_button(
+                            &ref_r,
+                            &format!("mv_formula.vars.level_ref.{idx}"),
+                            "Pin Ref",
+                            !ds.frozen,
+                        );
+                        if ref_r.clicked() {
+                            intents.push(UiIntent::ApplyManageVarOrder {
+                                sheet_id: ds.id.clone(),
+                                column: col,
+                                order: LevelOrderSpec { order: LevelOrderKind::Explicit(explicit_names.clone()), reversed: false },
+                                reference_level: Some(item.level.clone()),
+                            });
+                        }
+                    });
+                });
+            row_rects.push((idx, resp_frame.response.rect));
+        }
+    };
+
+    if levels.len() > VIRTUALIZE_LEVELS_THRESHOLD {
+        egui::ScrollArea::vertical().id_salt(("mv_vars_levels_scroll", ds.id.as_str(), col)).max_height(220.0).auto_shrink([false, true]).show_rows(
+            ui,
+            LEVEL_ROW_H,
+            levels.len(),
+            |ui, row_range| {
+                render_level_rows(ui, row_range);
+            },
+        );
+    } else {
+        render_level_rows(ui, 0..levels.len());
+    }
 
     if let Some(idx) = sel_idx
         && let Some(item) = levels.get(idx)

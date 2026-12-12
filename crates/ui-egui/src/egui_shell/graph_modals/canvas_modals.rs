@@ -67,7 +67,7 @@ impl egui::Widget for LocalizedNumericStepper<'_> {
                 }
             }
 
-            let text_w = (row.available_width() - btn_sz.x * 2.0 - 4.0).clamp_or_lo(36.0, 96.0);
+            let text_w = (row.available_width() - dec_resp.rect.width().max(btn_sz.x) - 2.0).clamp_or_lo(72.0, 96.0);
             let te_resp =
                 row.add_sized(egui::vec2(text_w, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut draft).id(text_id).clip_text(true));
             if te_resp.changed()
@@ -737,7 +737,7 @@ fn render_format_image_geometry(
         ui.label("X:");
         let mut x_val = signed_points_to_unit(draft.bounds_pt.x, active_unit);
         let x_dv = crate::egui_shell::ui_kit::input_border_scope(ui, gctx.tokens, |ui| {
-            ui.add_sized(egui::vec2(120.0, 24.0), localized_drag_value(&mut x_val, pos_min..=pos_max, speed, suffix, &gctx.app.locale_preset))
+            ui.add_sized(egui::vec2(136.0, 24.0), localized_drag_value(&mut x_val, pos_min..=pos_max, speed, suffix, &gctx.app.locale_preset))
         });
         let x_rec = format!("{}{suffix}", format_drag_value_localized(x_val, &gctx.app.locale_preset));
         gctx.form(ui).record_input(&x_dv, "format_image.x_pt", "X", &x_rec, true);
@@ -749,7 +749,7 @@ fn render_format_image_geometry(
         ui.label("Y:");
         let mut y_val = signed_points_to_unit(draft.bounds_pt.y, active_unit);
         let y_dv = crate::egui_shell::ui_kit::input_border_scope(ui, gctx.tokens, |ui| {
-            ui.add_sized(egui::vec2(120.0, 24.0), localized_drag_value(&mut y_val, pos_min..=pos_max, speed, suffix, &gctx.app.locale_preset))
+            ui.add_sized(egui::vec2(136.0, 24.0), localized_drag_value(&mut y_val, pos_min..=pos_max, speed, suffix, &gctx.app.locale_preset))
         });
         let y_rec = format!("{}{suffix}", format_drag_value_localized(y_val, &gctx.app.locale_preset));
         gctx.form(ui).record_input(&y_dv, "format_image.y_pt", "Y", &y_rec, true);
@@ -765,7 +765,7 @@ fn render_format_image_geometry(
         ui.label("W:");
         let mut w_val = signed_points_to_unit(draft.bounds_pt.width, active_unit);
         let w_dv = crate::egui_shell::ui_kit::input_border_scope(ui, gctx.tokens, |ui| {
-            ui.add_sized(egui::vec2(120.0, 24.0), localized_drag_value(&mut w_val, size_min..=size_max, speed, suffix, &gctx.app.locale_preset))
+            ui.add_sized(egui::vec2(136.0, 24.0), localized_drag_value(&mut w_val, size_min..=size_max, speed, suffix, &gctx.app.locale_preset))
         });
         let w_rec = format!("{}{suffix}", format_drag_value_localized(w_val, &gctx.app.locale_preset));
         gctx.form(ui).record_input(&w_dv, "format_image.width_pt", "Width", &w_rec, true);
@@ -777,7 +777,7 @@ fn render_format_image_geometry(
         ui.label("H:");
         let mut h_val = signed_points_to_unit(draft.bounds_pt.height, active_unit);
         let h_dv = crate::egui_shell::ui_kit::input_border_scope(ui, gctx.tokens, |ui| {
-            ui.add_sized(egui::vec2(120.0, 24.0), localized_drag_value(&mut h_val, size_min..=size_max, speed, suffix, &gctx.app.locale_preset))
+            ui.add_sized(egui::vec2(136.0, 24.0), localized_drag_value(&mut h_val, size_min..=size_max, speed, suffix, &gctx.app.locale_preset))
         });
         let h_rec = format!("{}{suffix}", format_drag_value_localized(h_val, &gctx.app.locale_preset));
         gctx.form(ui).record_input(&h_dv, "format_image.height_pt", "Height", &h_rec, true);
@@ -820,7 +820,7 @@ fn render_format_image_geometry(
         }
         let mut rot = draft.rotation_deg;
         let rot_dv = crate::egui_shell::ui_kit::input_border_scope(ui, gctx.tokens, |ui| {
-            ui.add_sized(egui::vec2(116.0, 24.0), localized_drag_value(&mut rot, -360.0..=360.0, 1.0, "°", &gctx.app.locale_preset))
+            ui.add_sized(egui::vec2(136.0, 24.0), localized_drag_value(&mut rot, -360.0..=360.0, 1.0, "°", &gctx.app.locale_preset))
         });
         let rot_rec = localized_fixed1(rot, &gctx.app.locale_preset);
         gctx.form(ui).record_input(&rot_dv, "format_image.rotation_deg", "Angle", &rot_rec, true);
@@ -865,7 +865,7 @@ fn render_format_image_crop(
                 let mut disp = signed_points_to_unit(cur_pt, active_unit).max(0.0);
                 let cap_disp = signed_points_to_unit(cap_pt, active_unit).max(0.0);
                 let dv = crate::egui_shell::ui_kit::input_border_scope(ui, gctx.tokens, |ui| {
-                    ui.add_sized(egui::vec2(116.0, 24.0), localized_drag_value(&mut disp, 0.0..=cap_disp, speed, suffix, &gctx.app.locale_preset))
+                    ui.add_sized(egui::vec2(136.0, 24.0), localized_drag_value(&mut disp, 0.0..=cap_disp, speed, suffix, &gctx.app.locale_preset))
                 });
                 let rec_val = format!("{}{suffix}", format_drag_value_localized(disp, &gctx.app.locale_preset));
                 gctx.form(ui).record_input(&dv, wid, lbl, &rec_val, true);
