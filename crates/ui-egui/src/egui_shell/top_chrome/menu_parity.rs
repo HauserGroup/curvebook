@@ -76,6 +76,40 @@ pub(super) fn localized_submenu_variant_label<'a>(locale: &str, command_id: &str
     fallback
 }
 
+fn is_menu_action_checked(app: &UiApp, command_id: &str) -> Option<bool> {
+    match command_id {
+        "ui.navigator.toggle" => Some(app.nav.navigator_open && !app.egui_views.leading_collapsed_rail),
+        "ui.inspector.toggle" => Some(app.nav.inspector_open && !app.egui_views.trailing_collapsed_rail),
+        "ui.gallery.toggle" => Some(app.nav.gallery.open),
+        "ui.rulers.toggle" => Some(app.canvas_dialogs.rulers_visible),
+        "ui.gridOverlay.toggle" => Some(app.canvas_dialogs.grid_overlay_visible),
+        "ui.view.rowTitles.toggle" => Some(!app.grid.row_titles_collapsed_override.unwrap_or(app.egui_views.column_grid.row_titles_collapsed)),
+        "ui.family.toggle" => Some(app.family_open),
+        _ => None,
+    }
+}
+
+fn submenu_has_enabled_action(nodes: &[InWindowMenuNode]) -> bool {
+    nodes.iter().any(|node| match node {
+        InWindowMenuNode::Action(item) => item.enabled,
+        InWindowMenuNode::Separator => false,
+        InWindowMenuNode::Submenu { children, .. } => submenu_has_enabled_action(children),
+    })
+}
+
+fn apply_menu_popup_style(ui: &mut egui::Ui, tokens: &crate::egui_shell::Tokens) {
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+    let spacing = ui.spacing_mut();
+    spacing.button_padding = Vec2::new(10.0, 4.0);
+    spacing.icon_spacing = 12.0;
+    spacing.item_spacing = Vec2::new(6.0, 2.0);
+    ui.visuals_mut().widgets.noninteractive.bg_stroke = egui::Stroke::new(tokens.metrics.stroke_thin_pt, tokens.card_edge);
+}
+
+fn shortcut_rich_text(tokens: &crate::egui_shell::Tokens, shortcut: &str, enabled: bool) -> egui::RichText {
+    egui::RichText::new(shortcut).color(if enabled { tokens.text_muted } else { tokens.text_disabled })
+}
+
 fn is_submenu_variant_selected(app: &UiApp, command_id: &str, variant: &str) -> Option<bool> {
     match command_id {
         "ui.theme.set" => {
@@ -312,9 +346,11 @@ pub(super) fn render_inline_menu_bar(
                 if enabled {
                     let mctx = MenuRenderCtx { app, tokens, locale: tokens.locale };
                     egui::Popup::menu(&ov_resp).show(|ui| {
+                        apply_menu_popup_style(ui, mctx.tokens);
                         state.active_in_window_menu = Some(String::from("menu.bar.overflow"));
                         for sec in &sections[visible_count..] {
                             ui.menu_button(&sec.title, |ui| {
+                                apply_menu_popup_style(ui, mctx.tokens);
                                 render_section_menu_nodes(ui, mctx, &sec.nodes, meta, intents);
                             });
                         }
@@ -378,6 +414,7 @@ fn render_top_menu_button(
     if enabled {
         let mctx = MenuRenderCtx { app, tokens, locale: tokens.locale };
         egui::Popup::menu(&resp).show(|ui| {
+            apply_menu_popup_style(ui, mctx.tokens);
             state.active_in_window_menu = Some(sec.menu_key.clone());
             render_section_menu_nodes(ui, mctx, &sec.nodes, meta, intents);
             let popup_rect = ui.min_rect().intersect(ui.clip_rect()).intersect(meta.viewport_rect);
@@ -448,14 +485,20 @@ fn render_section_menu_nodes(
                 ui.separator();
             }
             InWindowMenuNode::Submenu { id, title, children } => {
-                let sub = ui.menu_button(title, |ui| {
-                    render_section_menu_nodes(ui, mctx, children, meta, intents);
-                });
+                let sub_enabled = submenu_has_enabled_action(children);
+                let sub = ui
+                    .add_enabled_ui(sub_enabled, |ui| {
+                        ui.menu_button(title, |ui| {
+                            apply_menu_popup_style(ui, mctx.tokens);
+                            render_section_menu_nodes(ui, mctx, children, meta, intents);
+                        })
+                    })
+                    .inner;
                 record_menu_popup_response(
                     ui,
                     &sub.response,
                     meta,
-                    MenuPopupInspect { widget_id: id, label: title, command_id: None, selected: None, enabled: true },
+                    MenuPopupInspect { widget_id: id, label: title, command_id: None, selected: None, enabled: sub_enabled },
                 );
             }
         }
@@ -477,6 +520,7 @@ fn render_menu_leaf_item(
         let sub = ui
             .add_enabled_ui(item.enabled, |ui| {
                 ui.menu_button(&item.label, |ui| {
+                    apply_menu_popup_style(ui, mctx.tokens);
                     for &(v_fallback, variant) in variants {
                         let v_label = localized_submenu_variant_label(mctx.app.locale.as_str(), &item.command_id, variant, v_fallback);
                         let is_selected = is_submenu_variant_selected(mctx.app, &item.command_id, variant);
@@ -494,18 +538,14 @@ fn render_menu_leaf_item(
                             } else {
                                 true
                             };
-                        let mut btn = egui_button(
-                            ui,
-                            v_label,
-                            if is_selected == Some(true) { ButtonRole::Toggle } else { ButtonRole::Secondary },
-                            is_selected == Some(true),
-                        );
+                        let selected = is_selected == Some(true);
+                        let mut btn = egui_button(ui, v_label, if selected { ButtonRole::Toggle } else { ButtonRole::Ghost }, selected);
                         let opt_shortcut = (!item.shortcut.is_empty()
                             && ((item.command_id == "ui.canvas.applyPreset" && variant == "SingleColumn88mm")
                                 || (item.command_id == "ui.split.toggle" && variant == "toggle")))
                             .then(|| format_shortcut_for_platform(&item.shortcut));
                         if let Some(sc) = opt_shortcut.as_deref() {
-                            btn = btn.shortcut_text(sc);
+                            btn = btn.shortcut_text(shortcut_rich_text(mctx.tokens, sc, v_enabled));
                         }
                         let mut resp = ui.add_enabled(v_enabled, btn);
                         resp = show_tooltip_for_control(
@@ -552,39 +592,48 @@ fn render_menu_leaf_item(
 
     if item.command_id == "ui.locale.set" {
         let active_canonical = normalize_locale(mctx.locale);
+        const LOCALE_ROW_HEIGHT_PT: f32 = 24.0;
+        const LOCALE_VISIBLE_ROWS: f32 = 9.0;
+        const LOCALE_ROW_GAP_PT: f32 = 2.0;
+        const LOCALE_SCROLL_MAX_H_PT: f32 = LOCALE_VISIBLE_ROWS * LOCALE_ROW_HEIGHT_PT + (LOCALE_VISIBLE_ROWS - 1.0) * LOCALE_ROW_GAP_PT;
         let sub = ui
             .add_enabled_ui(item.enabled, |ui| {
                 ui.menu_button(&item.label, |ui| {
-                    let scroll_out = egui::ScrollArea::vertical().id_salt("popup.menu.ui.locale.set").max_height(240.0).show(ui, |ui| {
-                        for (idx, &loc) in LOCALES.iter().enumerate() {
-                            let canonical = normalize_locale(loc);
-                            let caption = locale_picker_label(loc);
-                            let mut opt_resp = ui.add_enabled(item.enabled, egui_button(ui, &caption, ButtonRole::Secondary, false));
-                            opt_resp = show_tooltip_for_control(
-                                &opt_resp,
-                                mctx.tokens,
-                                &caption,
-                                false,
-                                TooltipSpec { title: &caption, shortcut: None, summary, disabled_reason },
-                            );
-                            record_menu_popup_response(
-                                ui,
-                                &opt_resp,
-                                meta,
-                                MenuPopupInspect {
-                                    widget_id: &format!("popup.menu.ui.locale.set.opt.{idx}"),
-                                    label: &caption,
-                                    command_id: Some("ui.locale.set"),
-                                    selected: Some(canonical == active_canonical),
-                                    enabled: item.enabled,
-                                },
-                            );
-                            if opt_resp.clicked() && item.enabled {
-                                push_menu_command_intent(mctx.app, &item.command_id, Some(canonical), intents);
-                                ui.close();
+                    apply_menu_popup_style(ui, mctx.tokens);
+                    let scroll_out =
+                        egui::ScrollArea::vertical().id_salt("popup.menu.ui.locale.set").max_height(LOCALE_SCROLL_MAX_H_PT).show(ui, |ui| {
+                            for (idx, &loc) in LOCALES.iter().enumerate() {
+                                let canonical = normalize_locale(loc);
+                                let caption = locale_picker_label(loc);
+                                let is_selected = canonical == active_canonical;
+                                let role = if is_selected { ButtonRole::Toggle } else { ButtonRole::Ghost };
+                                let btn = egui_button(ui, &caption, role, is_selected).min_size(Vec2::new(0.0, LOCALE_ROW_HEIGHT_PT));
+                                let mut opt_resp = ui.add_enabled(item.enabled, btn);
+                                opt_resp = show_tooltip_for_control(
+                                    &opt_resp,
+                                    mctx.tokens,
+                                    &caption,
+                                    false,
+                                    TooltipSpec { title: &caption, shortcut: None, summary, disabled_reason },
+                                );
+                                record_menu_popup_response(
+                                    ui,
+                                    &opt_resp,
+                                    meta,
+                                    MenuPopupInspect {
+                                        widget_id: &format!("popup.menu.ui.locale.set.opt.{idx}"),
+                                        label: &caption,
+                                        command_id: Some("ui.locale.set"),
+                                        selected: Some(canonical == active_canonical),
+                                        enabled: item.enabled,
+                                    },
+                                );
+                                if opt_resp.clicked() && item.enabled {
+                                    push_menu_command_intent(mctx.app, &item.command_id, Some(canonical), intents);
+                                    ui.close();
+                                }
                             }
-                        }
-                    });
+                        });
                     let popup_rect = scroll_out.inner_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect);
                     if popup_rect.is_positive() {
                         let popup_id = ui.scope_id().with("popup.menu.ui.locale.set");
@@ -624,9 +673,11 @@ fn render_menu_leaf_item(
         return;
     }
 
-    let mut btn = egui_button(ui, &item.label, ButtonRole::Secondary, false);
+    let is_checked = is_menu_action_checked(mctx.app, &item.command_id);
+    let display_label = if is_checked == Some(true) { format!("✓ {}", item.label) } else { item.label.clone() };
+    let mut btn = egui_button(ui, display_label, ButtonRole::Ghost, false);
     if let Some(sc) = plat_shortcut.as_deref() {
-        btn = btn.shortcut_text(sc);
+        btn = btn.shortcut_text(shortcut_rich_text(mctx.tokens, sc, item.enabled));
     }
     let mut resp = ui.add_enabled(item.enabled, btn);
     resp = show_tooltip_for_control(
@@ -644,7 +695,7 @@ fn render_menu_leaf_item(
             widget_id: &format!("menu.{}", item.command_id),
             label: &item.label,
             command_id: Some(&item.command_id),
-            selected: None,
+            selected: is_checked,
             enabled: item.enabled,
         },
     );
