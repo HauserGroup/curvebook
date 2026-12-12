@@ -379,6 +379,43 @@ pub struct PreflightIssue {
     pub message: String,
 }
 
+/// Internal compile-time flags for suppressing repeated inner axis titles and tick labels on
+/// linked layout grids without altering `plot_rect_pt` (`F6.6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct AxisLabelSuppression {
+    pub suppress_x_title: bool,
+    pub suppress_x_tick_labels: bool,
+    pub suppress_y_title: bool,
+    pub suppress_y_tick_labels: bool,
+}
+
+thread_local! {
+    static ACTIVE_AXIS_LABEL_SUPPRESSION: std::cell::Cell<AxisLabelSuppression> = const {
+        std::cell::Cell::new(AxisLabelSuppression {
+            suppress_x_title: false,
+            suppress_x_tick_labels: false,
+            suppress_y_title: false,
+            suppress_y_tick_labels: false,
+        })
+    };
+}
+
+pub(crate) fn active_axis_label_suppression() -> AxisLabelSuppression {
+    ACTIVE_AXIS_LABEL_SUPPRESSION.with(std::cell::Cell::get)
+}
+
+pub(crate) fn with_axis_label_suppression<R>(suppression: AxisLabelSuppression, f: impl FnOnce() -> R) -> R {
+    struct Guard(AxisLabelSuppression);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            ACTIVE_AXIS_LABEL_SUPPRESSION.with(|c| c.set(self.0));
+        }
+    }
+    let prev = ACTIVE_AXIS_LABEL_SUPPRESSION.with(|c| c.replace(suppression));
+    let _guard = Guard(prev);
+    f()
+}
+
 /// Complete compiled figure or layout scene ready for SVG, PDF, raster, and canvas rendering.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChartScene {
@@ -392,6 +429,12 @@ pub struct ChartScene {
     pub warnings: Vec<ChartWarning>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plotted_points: Vec<PlottedPointMeta>,
+    /// Resolved numeric domain `(min, max)` of the primary X axis after autorange / link resolution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_x_domain: Option<(f64, f64)>,
+    /// Resolved numeric domain `(min, max)` of the primary Y axis after autorange / link resolution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_y_domain: Option<(f64, f64)>,
 }
 
 impl ChartScene {
@@ -420,6 +463,8 @@ impl ChartScene {
             primitives,
             warnings: Vec::new(),
             plotted_points: Vec::new(),
+            resolved_x_domain: None,
+            resolved_y_domain: None,
         }
     }
 

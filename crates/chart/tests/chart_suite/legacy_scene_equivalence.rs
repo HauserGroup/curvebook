@@ -332,8 +332,8 @@ fn build_representative_legacy_scenes() -> TestResult<BTreeMap<String, ChartScen
         scenes.insert(slug.clone(), sc);
     }
 
-    // 11. Multi-panel LayoutSheet
-    let mut layout_spec = LayoutSpec::default();
+    // 11. Multi-panel LayoutSheet (a saved pre-R24.6b layout migrates to `LegacyV1`, `F2.11`).
+    let mut layout_spec = LayoutSpec { style_profile: curvebook_doc::FigureStyleProfile::LegacyV1, ..LayoutSpec::default() };
     layout_spec.items.push(LayoutItem::LiveGraph {
         id: String::from("panel-a"),
         graph_sheet_id: xy_gs.id.clone(),

@@ -371,25 +371,128 @@ pub fn compile_graph_with_typography(
     options: &CompileOptions,
     typography: &ExportTypography,
 ) -> Result<ChartScene, ChartError> {
+    compile_graph_internal(graph, doc, options, typography, scene::AxisLabelSuppression::default(), true)
+}
+
+fn resolve_linked_graph_for_compile<'a>(
+    graph: &'a GraphSheet,
+    doc: &ProjectDocument,
+    options: &CompileOptions,
+    typography: &ExportTypography,
+) -> std::borrow::Cow<'a, GraphSheet> {
+    use curvebook_doc::AxisSlot;
+    if doc.axis_link_groups.is_empty() {
+        return std::borrow::Cow::Borrowed(graph);
+    }
+    let x_group = doc.axis_link_group_for_graph(&graph.id, AxisSlot::X);
+    let y_group = doc.axis_link_group_for_graph(&graph.id, AxisSlot::Y);
+    if x_group.is_none() && y_group.is_none() {
+        return std::borrow::Cow::Borrowed(graph);
+    }
+
+    let mut effective = graph.clone();
+    for (slot, group_opt) in [(AxisSlot::X, x_group), (AxisSlot::Y, y_group)] {
+        let Some(group) = group_opt else { continue };
+        if !effective.spec.axis_is_linkable(slot) {
+            continue;
+        }
+        if let Some((lo, hi)) = group.manual_limits {
+            if lo.is_finite() && hi.is_finite() && lo < hi {
+                let axis = effective.spec.axis_for_slot_mut(slot);
+                if axis.segments.len() == 1
+                    && let Some(seg) = axis.segments.first_mut()
+                {
+                    seg.min = Some(lo);
+                    seg.max = Some(hi);
+                }
+            }
+            continue;
+        }
+        if group.members.len() < 2 {
+            continue;
+        }
+        let mut union_lo = f64::INFINITY;
+        let mut union_hi = f64::NEG_INFINITY;
+        for member_id in &group.members {
+            let Some(member_graph) = doc.graph_sheet(member_id) else { continue };
+            let Ok(member_scene) = compile_graph_internal(member_graph, doc, options, typography, scene::AxisLabelSuppression::default(), false)
+            else {
+                continue;
+            };
+            let domain = match slot {
+                AxisSlot::X => member_scene.resolved_x_domain,
+                AxisSlot::Y => member_scene.resolved_y_domain,
+            };
+            if let Some((lo, hi)) = domain
+                && lo.is_finite()
+                && hi.is_finite()
+                && lo < hi
+            {
+                union_lo = union_lo.min(lo);
+                union_hi = union_hi.max(hi);
+            }
+        }
+        if union_lo.is_finite() && union_hi.is_finite() && union_lo < union_hi {
+            let axis = effective.spec.axis_for_slot_mut(slot);
+            if axis.segments.len() == 1 {
+                if let Some(seg) = axis.segments.first_mut() {
+                    if seg.min.is_none() {
+                        seg.min = Some(union_lo);
+                    }
+                    if seg.max.is_none() {
+                        seg.max = Some(union_hi);
+                    }
+                }
+            } else {
+                if let Some(first) = axis.segments.first_mut()
+                    && first.min.is_none()
+                {
+                    first.min = Some(union_lo);
+                }
+                if let Some(last) = axis.segments.last_mut()
+                    && last.max.is_none()
+                {
+                    last.max = Some(union_hi);
+                }
+            }
+        }
+    }
+    std::borrow::Cow::Owned(effective)
+}
+
+pub(crate) fn compile_graph_internal(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    options: &CompileOptions,
+    typography: &ExportTypography,
+    suppression: scene::AxisLabelSuppression,
+    apply_axis_links: bool,
+) -> Result<ChartScene, ChartError> {
+    let resolved_graph =
+        if apply_axis_links { resolve_linked_graph_for_compile(graph, doc, options, typography) } else { std::borrow::Cow::Borrowed(graph) };
+    let graph = resolved_graph.as_ref();
     let size = graph.spec.canvas_size_pt;
     if !size.width.is_finite() || !size.height.is_finite() || size.width <= 0.0 || size.height <= 0.0 {
         return Err(ChartError::InvalidSpec { message: format!("invalid graph canvas dimensions ({}, {})", size.width, size.height) });
     }
     let mut scene = ChartScene::new(graph.id.as_str(), graph.title.clone(), size.width, size.height, graph.spec.paper_fill);
 
-    match graph.spec.kind {
-        GraphKind::Xy => xy::compile_xy_graph_with_options_and_typography(graph, doc, options, &mut scene, typography)?,
-        GraphKind::Column | GraphKind::Grouped => {
-            column_grouped::compile_column_or_grouped_graph_with_typography(graph, doc, &mut scene, typography)?
+    scene::with_axis_label_suppression(suppression, || -> Result<(), ChartError> {
+        match graph.spec.kind {
+            GraphKind::Xy => xy::compile_xy_graph_with_options_and_typography(graph, doc, options, &mut scene, typography)?,
+            GraphKind::Column | GraphKind::Grouped => {
+                column_grouped::compile_column_or_grouped_graph_with_typography(graph, doc, &mut scene, typography)?
+            }
+            GraphKind::Survival | GraphKind::Contingency | GraphKind::PartsOfWhole => {
+                survival_cat::compile_survival_or_categorical_graph_with_typography(graph, doc, &mut scene, typography)?;
+            }
+            GraphKind::Histogram => histogram::compile_histogram_graph_with_typography(graph, doc, &mut scene, typography)?,
+            GraphKind::MultipleVariables | GraphKind::Diagnostic(_) => {
+                multivariate_layout::compile_multivariate_or_diagnostic_graph_with_typography(graph, doc, &mut scene, typography)?;
+            }
         }
-        GraphKind::Survival | GraphKind::Contingency | GraphKind::PartsOfWhole => {
-            survival_cat::compile_survival_or_categorical_graph_with_typography(graph, doc, &mut scene, typography)?;
-        }
-        GraphKind::Histogram => histogram::compile_histogram_graph_with_typography(graph, doc, &mut scene, typography)?,
-        GraphKind::MultipleVariables | GraphKind::Diagnostic(_) => {
-            multivariate_layout::compile_multivariate_or_diagnostic_graph_with_typography(graph, doc, &mut scene, typography)?;
-        }
-    }
+        Ok(())
+    })?;
 
     if let Some(res) = doc.result_sheet(&graph.spec.primary_source_sheet_id)
         && matches!(res.status, curvebook_doc::ResultStatus::Dirty)

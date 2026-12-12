@@ -134,7 +134,7 @@ pub use graph::{
     MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABEL_BYTES, MAX_VOLCANO_PINNED_LABELS, MultivariateGraphEncoding, MultivariatePlotMode,
     PairwiseBracketSpec, PairwiseDisplayMode, PartsOfWholeLayout, PointStyleOverride, RegressionOverlaySpec, ReplicateLineMode,
     ReplicateOverlayStyle, SeriesOffsetSpec, SeriesSpec, SizeChannelMapping, StyleCopyGroups, SummaryMeasure, SurvivalDisplayMetric, TickDirection,
-    TickLabelFormat, VolcanoLabelMode, VolcanoLabelRank, VolcanoNsRenderMode, VolcanoSpec, WhiskerMethod,
+    TickLabelFormat, VolcanoLabelMode, VolcanoLabelRank, VolcanoNsRenderMode, VolcanoSpec, WhiskerMethod, default_marker_shape,
 };
 pub use ids::{
     FloatingNote, HookSource, MAX_FLOATING_NOTE_BODY_BYTES, MAX_FLOATING_NOTES_PER_SHEET, NoteId, RectPt, SheetId, SheetOrigin, SizePt, SourceCellId,
@@ -156,7 +156,7 @@ pub use links::{
     transpose_cell_grid,
 };
 pub use plate::{MAX_PLATE_WELLS, PlateGeometry, PlateWellRole};
-pub use project::{LegacyLinkRef, NamedCheckpoint, ProjectDocument, SheetFolderKind, SheetIndex};
+pub use project::{AxisLinkGroup, AxisSlot, LegacyLinkRef, MAX_AXIS_LINK_GROUPS, NamedCheckpoint, ProjectDocument, SheetFolderKind, SheetIndex};
 pub use remap::{
     pin_unscoped_info_hooks_in_document, remap_analysis_kind_references, remap_document_sheet_ids, remap_document_sheet_references,
     remap_graph_spec_references, remap_inline_hook_tokens, remap_layout_spec_references,

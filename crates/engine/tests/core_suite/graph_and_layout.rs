@@ -3028,3 +3028,81 @@ fn graph_apply_style_from_journal_replay_and_preserved_overrides() {
     assert_eq!(ov_spec.series[0].bar_width_override_pt, Some(18.0));
     assert_eq!(ov_spec.point_overrides.len(), 1);
 }
+
+#[test]
+fn axis_link_groups_f5_3_lifecycle_validation_and_union_autorange() {
+    let mut doc = ProjectDocument::new("Axis Link Groups").unwrap();
+    let ds_xy = xy_sheet(
+        "d-xy",
+        "Dose",
+        "X",
+        &[1.0, 2.0, 3.0, 4.0],
+        &[("S1", &[2.0, 4.0, 5.0, 3.0]), ("S2", &[3.0, 6.0, 8.0, 7.0]), ("S3", &[1.5, 2.5, 3.5, 2.0])],
+    );
+    doc.add_data_sheet(ds_xy).unwrap();
+    let mut session = Session::from_document(doc);
+
+    // 1. `one_per_data_set` auto-links X and Y on XY graphs.
+    let created =
+        ok_cmd(&mut session, "graph.create", json!({ "data_sheet_id": "d-xy", "sheet_id": "g-set", "one_per_data_set": true, "kind": "xy" }));
+    let link_ids = created.payload["axis_link_group_ids"].as_array().expect("axis_link_group_ids array");
+    assert_eq!(link_ids.len(), 2, "XY one_per_data_set should create X and Y link groups");
+    assert_eq!(session.document().axis_link_groups.len(), 2);
+
+    // Union autorange: g-set_1 (max Y=5) and g-set_2 (max Y=8) share identical resolved Y domain.
+    let sc1 = compile_graph(gs(&session, "g-set_1"), session.document()).expect("compile g-set_1");
+    let sc2 = compile_graph(gs(&session, "g-set_2"), session.document()).expect("compile g-set_2");
+    assert_eq!(sc1.resolved_y_domain, sc2.resolved_y_domain);
+    let initial_y_hi = sc1.resolved_y_domain.expect("y domain").1;
+    assert!(initial_y_hi >= 8.0);
+
+    // 2. Adding a larger observation to g-set_2 extends g-set_1's Y domain too; excluding shrinks both.
+    ok_cmd(&mut session, "table.setCell", json!({ "sheet_id": "d-xy", "row": 3, "col": 1, "value": 45.0 }));
+    let sc1_ext = compile_graph(gs(&session, "g-set_1"), session.document()).expect("compile ext g-set_1");
+    let sc2_ext = compile_graph(gs(&session, "g-set_2"), session.document()).expect("compile ext g-set_2");
+    assert_eq!(sc1_ext.resolved_y_domain, sc2_ext.resolved_y_domain);
+    assert!(sc1_ext.resolved_y_domain.expect("ext y domain").1 >= 45.0);
+
+    ok_cmd(&mut session, "table.excludeCells", json!({ "sheet_id": "d-xy", "cells": [{ "row": 3, "col": 1, "subcol": 0 }], "excluded": true }));
+    let sc1_shrunk = compile_graph(gs(&session, "g-set_1"), session.document()).expect("compile shrunk g-set_1");
+    assert!(sc1_shrunk.resolved_y_domain.expect("shrunk y domain").1 < 20.0);
+
+    // 3. Transform / break edits while linked fail with typed BadInput unless `propagate_to_link_group: true`.
+    assert_err_code(&mut session, "graph.setAxes", json!({ "sheet_id": "g-set_1", "y_axis": { "scale": "log10" } }), ErrorCode::BadInput);
+    ok_cmd(&mut session, "graph.setAxes", json!({ "sheet_id": "g-set_1", "y_axis": { "scale": "log10" }, "propagate_to_link_group": true }));
+    assert_eq!(gs(&session, "g-set_2").spec.y_axis.segments[0].scale, curvebook_doc::GraphAxisScale::Log10);
+    // Revert back to linear for manual limit tests.
+    ok_cmd(&mut session, "graph.setAxes", json!({ "sheet_id": "g-set_1", "y_axis": { "scale": "linear" }, "propagate_to_link_group": true }));
+
+    // 4. Manual limit propagation & unlink isolation.
+    ok_cmd(&mut session, "graph.setAxes", json!({ "sheet_id": "g-set_1", "y_axis": { "min": 0.0, "max": 25.0 } }));
+    assert_eq!(gs(&session, "g-set_2").spec.y_axis.segments[0].min, Some(0.0));
+    assert_eq!(gs(&session, "g-set_2").spec.y_axis.segments[0].max, Some(25.0));
+
+    ok_cmd(&mut session, "graph.unlinkAxes", json!({ "sheet_id": "g-set_3", "axis": "y" }));
+    ok_cmd(&mut session, "graph.setAxes", json!({ "sheet_id": "g-set_1", "y_axis": { "min": 0.0, "max": 60.0 } }));
+    assert_eq!(gs(&session, "g-set_2").spec.y_axis.segments[0].max, Some(60.0));
+    assert_eq!(gs(&session, "g-set_3").spec.y_axis.segments[0].max, Some(25.0));
+
+    // 5. Duplicating a linked graph creates an unlinked copy by default; deleting a member prunes the group.
+    ok_cmd(&mut session, "sheet.duplicate", json!({ "sheet_id": "g-set_1", "new_sheet_id": "g-copy" }));
+    assert!(session.document().axis_link_group_for_graph(&SheetId::new("g-copy"), curvebook_doc::AxisSlot::Y).is_none());
+
+    ok_cmd(&mut session, "sheet.delete", json!({ "sheet_id": "g-set_2" }));
+    let y_group = session.document().axis_link_group_for_graph(&SheetId::new("g-set_1"), curvebook_doc::AxisSlot::Y).expect("y group");
+    assert!(!y_group.members.contains(&SheetId::new("g-set_2")));
+
+    // 6. Refusal on categorical axis, mismatched scale transform, and mismatched axis breaks.
+    ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "d-col", "title": "Groups", "kind": "column", "cols": 2, "rows": 3 }));
+    ok_cmd(&mut session, "graph.create", json!({ "data_sheet_id": "d-col", "sheet_id": "g-col-1", "kind": "column" }));
+    ok_cmd(&mut session, "graph.create", json!({ "data_sheet_id": "d-col", "sheet_id": "g-col-2", "kind": "column" }));
+    assert_err_code(&mut session, "graph.linkAxes", json!({ "axis": "x", "sheet_ids": ["g-col-1", "g-col-2"] }), ErrorCode::BadInput);
+    ok_cmd(&mut session, "graph.setAxes", json!({ "sheet_id": "g-col-2", "y_axis": { "scale": "log10" } }));
+    assert_err_code(&mut session, "graph.linkAxes", json!({ "axis": "y", "sheet_ids": ["g-col-1", "g-col-2"] }), ErrorCode::BadInput);
+    ok_cmd(
+        &mut session,
+        "graph.setAxes",
+        json!({ "sheet_id": "g-col-2", "y_axis": { "segments": [{ "scale": "linear", "max": 5.0, "length_share": 0.5 }, { "scale": "linear", "min": 20.0, "length_share": 0.5 }] } }),
+    );
+    assert_err_code(&mut session, "graph.linkAxes", json!({ "axis": "y", "sheet_ids": ["g-col-1", "g-col-2"] }), ErrorCode::BadInput);
+}

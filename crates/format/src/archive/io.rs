@@ -442,6 +442,8 @@ pub(super) struct ArchiveDocumentRef<'a> {
     legacy_unverified_links: &'a [LegacyLinkRef],
     #[serde(skip_serializing_if = "Option::is_none")]
     figure_style: &'a Option<curvebook_doc::FigureStyle>,
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    axis_link_groups: &'a [curvebook_doc::AxisLinkGroup],
 }
 
 impl<'a> ArchiveDocumentRef<'a> {
@@ -460,6 +462,7 @@ impl<'a> ArchiveDocumentRef<'a> {
             image_assets,
             legacy_unverified_links,
             figure_style,
+            axis_link_groups,
         } = doc;
         let stripped_assets = image_assets
             .iter()
@@ -482,6 +485,7 @@ impl<'a> ArchiveDocumentRef<'a> {
             image_assets: stripped_assets,
             legacy_unverified_links: legacy_unverified_links.as_slice(),
             figure_style,
+            axis_link_groups: axis_link_groups.as_slice(),
         }
     }
 }

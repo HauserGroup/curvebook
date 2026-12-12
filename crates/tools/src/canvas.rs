@@ -1702,6 +1702,8 @@ mod tests {
             primitives: Vec::new(),
             warnings: Vec::new(),
             plotted_points: Vec::new(),
+            resolved_x_domain: None,
+            resolved_y_domain: None,
         }
     }
 

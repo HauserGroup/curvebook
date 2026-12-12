@@ -1025,6 +1025,11 @@ fn layout_spec_schema() -> SchemaNode {
             ("panel_badges", enum_schema(&["UpperCaseLetters", "LowerCaseLetters", "None"])),
             ("background_fill", nullable_schema(ref_schema("Rgba8"))),
             ("items", SchemaNode { max_items: Some(MAX_LAYOUT_ITEMS as u64), ..array_schema(item) }),
+            ("style_profile", enum_schema(&["UnifiedV1", "LegacyV1"])),
+            ("share_linked_grid_labels", bool_schema()),
+            ("row_labels", SchemaNode { max_items: Some(MAX_LAYOUT_ITEMS as u64), ..array_schema(title_string_schema()) }),
+            ("col_labels", SchemaNode { max_items: Some(MAX_LAYOUT_ITEMS as u64), ..array_schema(title_string_schema()) }),
+            ("keep_own_axis_label_panel_ids", SchemaNode { max_items: Some(MAX_LAYOUT_ITEMS as u64), ..array_schema(title_string_schema()) }),
         ],
         &["width", "height", "unit", "orientation", "grid_template", "align_plot_origins", "panel_badges", "background_fill", "items"],
         false,
@@ -1341,6 +1346,7 @@ pub fn project_document_schema() -> SchemaNode {
                 )),
             ),
             ("figure_style", nullable_schema(ref_schema("FigureStyle"))),
+            ("axis_link_groups", SchemaNode { max_items: Some(crate::MAX_AXIS_LINK_GROUPS as u64), ..array_schema(ref_schema("AxisLinkGroup")) }),
         ],
         &[
             "schema_version",
@@ -1389,6 +1395,21 @@ pub fn project_document_schema() -> SchemaNode {
     .with_def("FittedCurveOverlay", fitted_curve_overlay_schema())
     .with_def("AxisSpec", axis_spec_schema())
     .with_def("FigureStyle", figure_style_schema())
+    .with_def(
+        "AxisLinkGroup",
+        object_schema(
+            vec![
+                ("id", title_string_schema().with_min_length(1)),
+                ("name", title_string_schema()),
+                ("axis_slot", enum_schema(&["X", "Y"])),
+                ("members", SchemaNode { max_items: max_sheets, ..array_schema(ref_schema(SheetId::schema_name())) }),
+                ("manual_limits", nullable_schema(SchemaNode { min_items: Some(2), max_items: Some(2), ..array_schema(number_schema()) })),
+            ],
+            &["id", "name", "axis_slot"],
+            false,
+        )
+        .with_title("AxisLinkGroup"),
+    )
     .with_def("GraphSpec", graph_spec_schema())
     .with_def("LayoutSpec", layout_spec_schema())
     .with_def("DataSheet", data_sheet_schema())

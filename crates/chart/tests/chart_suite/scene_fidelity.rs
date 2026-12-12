@@ -766,6 +766,7 @@ fn non_default_aspect_ratios_and_layout_orientations_propagate_into_rendered_bou
             scale_percent: 100.0,
             badge_override: None,
         }],
+        ..LayoutSpec::default()
     };
     let portrait_sheet = LayoutSheet::new(SheetId::new("l-port"), "Portrait Layout", layout_spec.clone())?;
     let portrait_scene = compile_layout(&portrait_sheet, &doc_with_graph)?;

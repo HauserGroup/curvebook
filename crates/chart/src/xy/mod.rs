@@ -677,6 +677,14 @@ pub(crate) struct ChromeAxes<'a> {
     pub cat_y: Option<&'a [(f64, String)]>,
 }
 
+fn segmented_axis_domain_span(axis: &SegmentedAxis) -> Option<(f64, f64)> {
+    let first = axis.segments.first()?;
+    let last = axis.segments.last()?;
+    let lo = first.domain_min.min(last.domain_min);
+    let hi = first.domain_max.max(last.domain_max);
+    (lo.is_finite() && hi.is_finite() && lo < hi).then_some((lo, hi))
+}
+
 /// Emit axes, frames, ticks, break marks, thresholds, and axis titles shared across cartesian figures.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_cartesian_chrome(
@@ -710,6 +718,9 @@ pub(crate) fn render_cartesian_chrome_full(
     let y_axis = axes.y;
     let y2_axis = axes.y2;
     let r = scene.plot_rect_pt;
+    let suppression = crate::scene::active_axis_label_suppression();
+    scene.resolved_x_domain = segmented_axis_domain_span(x_axis);
+    scene.resolved_y_domain = segmented_axis_domain_span(y_axis);
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
     let primary_opt = Some(&graph.spec.primary_source_sheet_id);
     let policy = LocaleNumberPolicy::default();
@@ -762,7 +773,22 @@ pub(crate) fn render_cartesian_chrome_full(
         (r.bottom() + offset, r.x - offset)
     };
 
-    let x_ctx = XTickAxisCtx { spine_y: x_spine_y, axis: x_axis, categorical_ticks: axes.cat_x, policy: &policy, style: &style, typography };
+    let x_axis_draw = if suppression.suppress_x_tick_labels && x_axis.show_tick_labels {
+        let mut cloned = x_axis.clone();
+        cloned.show_tick_labels = false;
+        std::borrow::Cow::Owned(cloned)
+    } else {
+        std::borrow::Cow::Borrowed(x_axis)
+    };
+    let y_axis_draw = if suppression.suppress_y_tick_labels && y_axis.show_tick_labels {
+        let mut cloned = y_axis.clone();
+        cloned.show_tick_labels = false;
+        std::borrow::Cow::Owned(cloned)
+    } else {
+        std::borrow::Cow::Borrowed(y_axis)
+    };
+
+    let x_ctx = XTickAxisCtx { spine_y: x_spine_y, axis: &x_axis_draw, categorical_ticks: axes.cat_x, policy: &policy, style: &style, typography };
     let x_major_pts = emit_x_ticks(&mut scene.primitives, &mut scene.warnings, &x_ctx);
     if !x_add.is_empty() {
         let tick_stroke = StrokePaint::solid(Rgba8::BLACK, x_axis.stroke_width_pt.max(0.75));
@@ -776,8 +802,15 @@ pub(crate) fn render_cartesian_chrome_full(
             &mut scene.primitives,
         );
     }
-    let left_y_ctx =
-        YTickAxisCtx { spine_x: y_spine_x, is_left: true, axis: y_axis, categorical_ticks: axes.cat_y, policy: &policy, style: &style, typography };
+    let left_y_ctx = YTickAxisCtx {
+        spine_x: y_spine_x,
+        is_left: true,
+        axis: &y_axis_draw,
+        categorical_ticks: axes.cat_y,
+        policy: &policy,
+        style: &style,
+        typography,
+    };
     let y_major_pts = emit_y_ticks(&mut scene.primitives, &mut scene.warnings, &left_y_ctx);
     if !y_add.is_empty() {
         let tick_stroke = StrokePaint::solid(Rgba8::BLACK, y_axis.stroke_width_pt.max(0.75));
@@ -834,7 +867,7 @@ pub(crate) fn render_cartesian_chrome_full(
     );
 
     // Axis titles (expanded + parsed for Greek / sub / superscript)
-    if !graph.spec.x_axis.title.trim().is_empty() {
+    if !suppression.suppress_x_title && !graph.spec.x_axis.title.trim().is_empty() {
         let rich = expand_doc_text(&graph.spec.x_axis.title, doc, info_id);
         let y_title = r.bottom() + if x_axis.tick_angle_deg.abs() > 15.0 { 36.0 } else { 26.0 };
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
@@ -846,7 +879,7 @@ pub(crate) fn render_cartesian_chrome_full(
             color: Rgba8::BLACK,
         }));
     }
-    if !graph.spec.y_axis.title.trim().is_empty() {
+    if !suppression.suppress_y_title && !graph.spec.y_axis.title.trim().is_empty() {
         let rich = expand_doc_text(&graph.spec.y_axis.title, doc, info_id);
         let (title_left_ext, title_right_ext) = crate::survival_cat::y_title_horizontal_extents_pt(&rich, style.axis_title_pt, typography);
         let base_x: f64 = if axes.cat_y.is_some() { 11.0 } else { 14.0 };

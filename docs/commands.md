@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 131
+Registered commands: 133
 
 ## Project & Files (`project`)
 
@@ -817,6 +817,14 @@ Registered commands: 131
 - **Beginner note:** Inserts a microscopy micrograph, Western blot, or schematic photo onto a graph.
 - **Parameters:** `asset_id` (string|null), `border` (any), `bounds_pt` (any), `bytes_base64` (string|null), `crop` (any), `lock_aspect_ratio` (boolean|null), `path` (string|null), `rotation_deg` (number|null), `sheet_id*` (string)
 
+### `graph.linkAxes` — Link Graph Axes
+
+- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `Change/Link Axes`
+- **Summary:** Create or join a named axis link group sharing continuous X or Y axis ranges across graphs (`F5.3`).
+- **Beginner note:** Links the X or Y axis ranges of multiple graphs so they always use the same scale.
+- **Parameters:** `axis` (string|null), `group_id` (string|null), `manual_limits` (array|null), `name` (string|null), `sheet_ids*` (array)
+
 ### `graph.preflightCheck` — Preflight Check Figure
 
 - **Effects:** `IDEMPOTENT`
@@ -839,7 +847,7 @@ Registered commands: 131
 - **Menu:** `Change/Format Axes`
 - **Summary:** Configure X, Y, and right-hand Y2 axes including log/probit/logit scales, segmented breaks, thresholds, and frame presets.
 - **Beginner note:** Adjusts axis limits, log scales, titles, broken-axis gaps, and frame styling.
-- **Parameters:** `axis` (string|null), `frame_preset` (any), `sheet_id*` (string), `x_axis` (object|null), `y2_axis` (object|null), `y_axis` (object|null)
+- **Parameters:** `axis` (string|null), `frame_preset` (any), `propagate_to_link_group` (boolean|null), `sheet_id*` (string), `x_axis` (object|null), `y2_axis` (object|null), `y_axis` (object|null)
 
 ### `graph.setCompactLetterDisplay` — Compact Letter Display
 
@@ -881,6 +889,14 @@ Registered commands: 131
 - **Beginner note:** Updates visual graph settings such as palette, frame style, legend, or multivariate channels.
 - **Parameters:** `estimation` (object|null), `estimation_paired_lines` (boolean|null), `forest_show_pooled_diamond` (boolean|null), `heatmap_labels` (object|null), `histogram` (object|null), `initialized` (boolean|null), `multivariate` (object|null), `orientation` (any), `paper_fill` (any), `sheet_id*` (string), `spec` (object|null), `survival_number_at_risk` (boolean|null), `title` (string|null), `volcano` (object|null)
 
+### `graph.unlinkAxes` — Unlink Graph Axes
+
+- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `Change/Unlink Axes`
+- **Summary:** Remove a graph from its axis link group(s) or dissolve an axis link group (`F5.3`).
+- **Beginner note:** Unlinks a graph's axis from its shared range group so it scales independently again.
+- **Parameters:** `axis` (string|null), `group_id` (string|null), `sheet_id` (string|null)
+
 ### `graph.updateFigureStyle` — Update to Current Figure Style
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
@@ -905,7 +921,7 @@ Registered commands: 131
 - **Menu:** `Insert/Layout Panel`
 - **Summary:** Place a live graph panel, live table panel, or markdown text callout onto a layout sheet.
 - **Beginner note:** Adds a graph, data or result table, or label callout to an explicit rectangle or grid slot on a layout.
-- **Parameters:** `badge_override` (string|null), `bounds_pt` (any), `col` (integer|null), `font_size_pt` (number|null), `graph_sheet_id` (string|null), `gutter_pt` (number|null), `kind` (string|null), `margin_pt` (number|null), `markdown` (string|null), `panel_id` (string|null), `row` (integer|null), `scale_percent` (number|null), `sheet_id*` (string), `source_sheet_id` (string|null), `tab_id` (string|null)
+- **Parameters:** `badge_override` (string|null), `bounds_pt` (any), `col` (integer|null), `font_size_pt` (number|null), `graph_sheet_id` (string|null), `gutter_pt` (number|null), `keep_own_axis_labels` (boolean|null), `kind` (string|null), `margin_pt` (number|null), `markdown` (string|null), `panel_id` (string|null), `row` (integer|null), `scale_percent` (number|null), `sheet_id*` (string), `source_sheet_id` (string|null), `tab_id` (string|null)
 
 ### `layout.alignOrigins` — Align Plot Origins
 
@@ -929,7 +945,7 @@ Registered commands: 131
 - **Menu:** `Insert/New Layout`
 - **Summary:** Create a new publication layout sheet with a journal width preset, page orientation, and grid template.
 - **Beginner note:** Creates a multi-panel figure page where you can arrange graphs, tables, and text callouts.
-- **Parameters:** `align_plot_origins` (boolean|null), `background_fill` (any), `grid_template` (array|null), `height` (number|null), `orientation` (any), `panel_badges` (any), `preset` (any), `sheet_id` (string|null), `title` (string|null), `unit` (any), `width` (number|null)
+- **Parameters:** `align_plot_origins` (boolean|null), `background_fill` (any), `col_labels` (array|null), `grid_template` (array|null), `height` (number|null), `keep_own_axis_label_panel_ids` (array|null), `orientation` (any), `panel_badges` (any), `preset` (any), `row_labels` (array|null), `share_linked_grid_labels` (boolean|null), `sheet_id` (string|null), `title` (string|null), `unit` (any), `width` (number|null)
 
 ### `layout.equalizeScaling` — Equalize Scaling
 
@@ -969,7 +985,7 @@ Registered commands: 131
 - **Menu:** `Arrange/Page Layout Composer`
 - **Summary:** Update a layout sheet's page dimensions, journal preset, grid template, origin alignment, badge style, or background.
 - **Beginner note:** Changes the page setup, grid arrangement, or panel lettering of an existing figure layout.
-- **Parameters:** `align_plot_origins` (boolean|null), `background_fill` (any), `grid_template` (array|null), `height` (number|null), `orientation` (any), `panel_badges` (any), `preset` (any), `sheet_id*` (string), `spec` (object|null), `title` (string|null), `unit` (any), `width` (number|null)
+- **Parameters:** `align_plot_origins` (boolean|null), `background_fill` (any), `col_labels` (array|null), `grid_template` (array|null), `height` (number|null), `keep_own_axis_label_panel_ids` (array|null), `orientation` (any), `panel_badges` (any), `preset` (any), `row_labels` (array|null), `share_linked_grid_labels` (boolean|null), `sheet_id*` (string), `spec` (object|null), `title` (string|null), `unit` (any), `width` (number|null)
 
 ### `layout.updateImage` — Format Embedded Layout Image
 

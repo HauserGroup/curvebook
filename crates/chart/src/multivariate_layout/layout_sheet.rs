@@ -1,14 +1,18 @@
 //! Multi-panel publication `LayoutSheet` scene compilation, origin alignment, and budget guards.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-use curvebook_doc::{LayoutItem, LayoutSheet, MAX_IMAGE_PIXELS, ProjectDocument, SheetId};
-use curvebook_palette::{LineDashStyle, Rgba8};
+use curvebook_doc::{
+    AxisSlot, FigureStyleProfile, GraphSheet, LayoutItem, LayoutSheet, MAX_IMAGE_PIXELS, ProjectDocument, SeriesSpec, SheetId, TableArchetype,
+    default_marker_shape,
+};
+use curvebook_palette::{LineDashStyle, MarkerShape, PaletteId, Rgba8};
 use curvebook_text::{ExportTypography, parse_markup};
 
 use crate::scales::parse_multiline_markup;
 use crate::scene::{
-    ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PlottedPointMeta, PointPt, PositionedText, RectPt, ScenePrimitive, TextAnchor,
+    AxisLabelSuppression, ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PlottedPointMeta, PointPt, PositionedText, RectPt,
+    ScenePrimitive, TextAnchor,
 };
 use crate::survival_cat::{resolve_graph_text, solid_stroke};
 use crate::xy::{EmbeddedTableDrawSpec, render_styled_embedded_table_with_typography};
@@ -20,6 +24,11 @@ use crate::xy::{EmbeddedTableDrawSpec, render_styled_embedded_table_with_typogra
 /// Hard ceiling on total emitted scene primitives within a compiled multi-panel layout.
 pub const MAX_LAYOUT_PRIMITIVES: usize = 500_000;
 
+/// Vertical tolerance in typographic points for grouping side-by-side panels into one reading-order row band (`F6.5`).
+const ROW_BAND_TOL_PT: f64 = 4.0;
+/// Horizontal tolerance in typographic points for grouping stacked panels into one grid column band (`F6.3`, `F6.6`).
+const COL_BAND_TOL_PT: f64 = 16.0;
+
 struct CompiledGraphEntry {
     scene: Option<ChartScene>,
     warning: Option<(&'static str, String)>,
@@ -27,12 +36,240 @@ struct CompiledGraphEntry {
 
 struct PlacedPanel {
     panel_idx: usize,
+    row_idx: usize,
+    col_idx: usize,
     bounds: RectPt,
     badge: Option<String>,
     cache_idx: Option<usize>,
     scale: f64,
     tx: f64,
     ty: f64,
+}
+
+struct LiveGraphMeta<'a> {
+    item_id: &'a str,
+    graph_sheet_id: &'a SheetId,
+    bounds: RectPt,
+}
+
+fn suppression_key(s: AxisLabelSuppression) -> u8 {
+    u8::from(s.suppress_x_title)
+        | (u8::from(s.suppress_x_tick_labels) << 1)
+        | (u8::from(s.suppress_y_title) << 2)
+        | (u8::from(s.suppress_y_tick_labels) << 3)
+}
+
+/// Compute reading order (row-banded top-to-bottom, left-to-right; exact ties by stored index)
+/// and per-panel row-band indices (`F6.5`). Legacy layouts preserve stored order (`F2.11`).
+fn compute_reading_order_and_rows(bounds: &[RectPt], is_legacy: bool) -> (Vec<usize>, Vec<usize>) {
+    let n = bounds.len();
+    if n == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let mut by_top: Vec<usize> = (0..n).collect();
+    by_top.sort_by(|&a, &b| {
+        let ra = bounds.get(a).copied().unwrap_or(RectPt::new(0.0, 0.0, 0.0, 0.0));
+        let rb = bounds.get(b).copied().unwrap_or(RectPt::new(0.0, 0.0, 0.0, 0.0));
+        ra.y.total_cmp(&rb.y).then_with(|| ra.x.total_cmp(&rb.x)).then_with(|| a.cmp(&b))
+    });
+
+    let mut bands: Vec<Vec<usize>> = Vec::new();
+    let mut band_top = 0.0_f64;
+    let mut band_bottom = 0.0_f64;
+    for idx in by_top {
+        let r = bounds.get(idx).copied().unwrap_or(RectPt::new(0.0, 0.0, 0.0, 0.0));
+        if bands.is_empty() {
+            band_top = r.y;
+            band_bottom = r.bottom();
+            bands.push(vec![idx]);
+        } else if (r.y - band_top).abs() <= ROW_BAND_TOL_PT || r.y < band_bottom - 1e-6 {
+            if let Some(last) = bands.last_mut() {
+                last.push(idx);
+            }
+            band_bottom = band_bottom.max(r.bottom());
+        } else {
+            band_top = r.y;
+            band_bottom = r.bottom();
+            bands.push(vec![idx]);
+        }
+    }
+
+    let mut row_indices = vec![0usize; n];
+    let mut reading_order = Vec::with_capacity(n);
+    for (row_idx, mut band) in bands.into_iter().enumerate() {
+        band.sort_by(|&a, &b| {
+            let ra = bounds.get(a).copied().unwrap_or(RectPt::new(0.0, 0.0, 0.0, 0.0));
+            let rb = bounds.get(b).copied().unwrap_or(RectPt::new(0.0, 0.0, 0.0, 0.0));
+            ra.x.total_cmp(&rb.x).then_with(|| ra.y.total_cmp(&rb.y)).then_with(|| a.cmp(&b))
+        });
+        for idx in band {
+            if let Some(slot) = row_indices.get_mut(idx) {
+                *slot = row_idx;
+            }
+            reading_order.push(idx);
+        }
+    }
+
+    if is_legacy {
+        return ((0..n).collect(), row_indices);
+    }
+    (reading_order, row_indices)
+}
+
+/// Group panels into left-to-right column bands by `bounds.x` within [`COL_BAND_TOL_PT`].
+fn compute_column_bands(bounds: &[RectPt]) -> Vec<usize> {
+    let n = bounds.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut by_left: Vec<usize> = (0..n).collect();
+    by_left.sort_by(|&a, &b| {
+        let ra = bounds.get(a).copied().unwrap_or(RectPt::new(0.0, 0.0, 0.0, 0.0));
+        let rb = bounds.get(b).copied().unwrap_or(RectPt::new(0.0, 0.0, 0.0, 0.0));
+        ra.x.total_cmp(&rb.x).then_with(|| a.cmp(&b))
+    });
+
+    let mut col_indices = vec![0usize; n];
+    let mut col_idx = 0usize;
+    let mut anchor_x: Option<f64> = None;
+    for idx in by_left {
+        let x = bounds.get(idx).map_or(0.0, |r| r.x);
+        match anchor_x {
+            None => {
+                anchor_x = Some(x);
+            }
+            Some(ax) if (x - ax).abs() <= COL_BAND_TOL_PT => {}
+            Some(_) => {
+                col_idx += 1;
+                anchor_x = Some(x);
+            }
+        }
+        if let Some(slot) = col_indices.get_mut(idx) {
+            *slot = col_idx;
+        }
+    }
+    col_indices
+}
+
+/// Resolve a series's trimmed, case-sensitive label (`legend_label` if set, else dataset column title; `F6.4`).
+fn resolve_series_trimmed_label(doc: &ProjectDocument, series: &SeriesSpec) -> Option<String> {
+    if let Some(custom) = series.legend_label.as_deref() {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    let ds = crate::resolve_data_sheet_or_upstream(doc, &series.source_sheet_id)?;
+    let raw_title = match &ds.archetype {
+        TableArchetype::Xy(t) => t.data_sets.get(series.data_set_index).map(|c| c.title.as_str()),
+        TableArchetype::Column(t) => t.data_sets.get(series.data_set_index).map(|c| c.title.as_str()),
+        TableArchetype::Grouped(t) => t.data_sets.get(series.data_set_index).map(|c| c.title.as_str()),
+        TableArchetype::Contingency(t) => t.data_sets.get(series.data_set_index).map(|c| c.title.as_str()),
+        TableArchetype::Survival(t) => t.cohorts.get(series.data_set_index).map(|c| c.title.as_str()),
+        TableArchetype::PartsOfWhole(t) => t.data_sets.get(series.data_set_index).map(|c| c.title.as_str()),
+        TableArchetype::MultipleVariables(t) => t.variables.get(series.data_set_index).map(|v| v.title.as_str()),
+        TableArchetype::Nested(t) => t.groups.get(series.data_set_index).map(|g| g.title.as_str()),
+    }?;
+    let trimmed = raw_title.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Build the layout-level `label -> (colour, marker)` visual vocabulary in panel reading order (`F6.4`).
+fn build_layout_visual_vocabulary(
+    doc: &ProjectDocument,
+    metas: &[LiveGraphMeta<'_>],
+    reading_order: &[usize],
+) -> HashMap<String, (Rgba8, MarkerShape)> {
+    let mut vocab: HashMap<String, (Rgba8, MarkerShape)> = HashMap::new();
+    let palette = reading_order
+        .iter()
+        .filter_map(|&idx| metas.get(idx).and_then(|m| doc.graph_sheet(m.graph_sheet_id)).map(|g| g.spec.palette))
+        .next()
+        .unwrap_or_else(PaletteId::default);
+    let mut next_slot = 0usize;
+    for &idx in reading_order {
+        let Some(meta) = metas.get(idx) else { continue };
+        let Some(gs) = doc.graph_sheet(meta.graph_sheet_id) else { continue };
+        for series in &gs.spec.series {
+            let Some(label) = resolve_series_trimmed_label(doc, series) else { continue };
+            if let std::collections::hash_map::Entry::Vacant(e) = vocab.entry(label) {
+                e.insert((palette.color_at(next_slot), default_marker_shape(next_slot)));
+                next_slot = next_slot.saturating_add(1);
+            }
+        }
+    }
+    vocab
+}
+
+/// Apply layout-level `label -> (colour, marker)` bindings onto a cloned `GraphSheet` without
+/// mutating `doc`, preserving any explicit per-series colour or marker overrides (`F6.4`, `F2.7`).
+fn apply_layout_visual_vocabulary(gs: &GraphSheet, doc: &ProjectDocument, vocab: &HashMap<String, (Rgba8, MarkerShape)>) -> GraphSheet {
+    let mut effective = gs.clone();
+    let graph_palette = effective.spec.palette;
+    for (s_idx, series) in effective.spec.series.iter_mut().enumerate() {
+        let Some(label) = resolve_series_trimmed_label(doc, series) else { continue };
+        let Some(&(vocab_color, vocab_shape)) = vocab.get(&label) else { continue };
+        let is_default_color = series.gdo.matches_palette_swatch(graph_palette.color_at(s_idx))
+            || series.gdo.matches_palette_swatch(graph_palette.color_at(series.data_set_index));
+        if is_default_color {
+            series.gdo.recolor(vocab_color);
+        }
+        let is_default_marker = series
+            .gdo
+            .marker_style()
+            .is_none_or(|m| m.shape == default_marker_shape(s_idx) || m.shape == default_marker_shape(series.data_set_index));
+        if is_default_marker {
+            series.gdo.set_marker_shape(vocab_shape);
+        }
+    }
+    effective
+}
+
+/// Compute per-panel axis label suppression flags for linked layout grids (`F6.6`).
+fn compute_grid_label_suppressions(
+    layout: &LayoutSheet,
+    doc: &ProjectDocument,
+    metas: &[LiveGraphMeta<'_>],
+    row_indices: &[usize],
+    col_indices: &[usize],
+    is_legacy: bool,
+) -> Vec<AxisLabelSuppression> {
+    let n = metas.len();
+    let mut out = vec![AxisLabelSuppression::default(); n];
+    if is_legacy || !layout.spec.share_linked_grid_labels || n < 2 {
+        return out;
+    }
+    for i in 0..n {
+        let Some(meta_i) = metas.get(i) else { continue };
+        if layout.spec.panel_keeps_own_axis_labels(meta_i.item_id) {
+            continue;
+        }
+        let row_i = row_indices.get(i).copied().unwrap_or(0);
+        let col_i = col_indices.get(i).copied().unwrap_or(0);
+        let mut sup = AxisLabelSuppression::default();
+        for j in 0..n {
+            if i == j {
+                continue;
+            }
+            let Some(meta_j) = metas.get(j) else { continue };
+            let row_j = row_indices.get(j).copied().unwrap_or(0);
+            let col_j = col_indices.get(j).copied().unwrap_or(0);
+            // Linked Y axis with a panel to the left in the same row -> drop inner Y title & tick labels.
+            if row_j == row_i && col_j < col_i && doc.graphs_share_axis_link(meta_j.graph_sheet_id, meta_i.graph_sheet_id, AxisSlot::Y) {
+                sup.suppress_y_title = true;
+                sup.suppress_y_tick_labels = true;
+            }
+            // Linked X axis with a panel below in the same column -> drop inner X title & tick labels.
+            if col_j == col_i && row_j > row_i && doc.graphs_share_axis_link(meta_j.graph_sheet_id, meta_i.graph_sheet_id, AxisSlot::X) {
+                sup.suppress_x_title = true;
+                sup.suppress_x_tick_labels = true;
+            }
+        }
+        if let Some(slot) = out.get_mut(i) {
+            *slot = sup;
+        }
+    }
+    out
 }
 
 pub(crate) fn check_layout_primitive_budget(current: usize, added: usize, context: &str) -> Result<(), ChartError> {
@@ -64,8 +301,32 @@ pub(crate) fn compile_layout_scene_with_typography(
     let page_pt = layout.spec.page_size_pt();
     let mut scene = ChartScene::new(layout.id.as_str(), layout.title.clone(), page_pt.width, page_pt.height, layout.spec.background_fill);
 
+    let is_legacy_layout = matches!(layout.spec.style_profile, FigureStyleProfile::LegacyV1);
+    let live_graph_metas: Vec<LiveGraphMeta<'_>> = layout
+        .spec
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            LayoutItem::LiveGraph { id, graph_sheet_id, bounds_pt, .. } => {
+                Some(LiveGraphMeta { item_id: id.as_str(), graph_sheet_id, bounds: RectPt::from(*bounds_pt) })
+            }
+            _ => None,
+        })
+        .collect();
+    let panel_bounds: Vec<RectPt> = live_graph_metas.iter().map(|m| m.bounds).collect();
+    let (reading_order, row_indices) = compute_reading_order_and_rows(&panel_bounds, is_legacy_layout);
+    let col_indices = compute_column_bands(&panel_bounds);
+    let mut reading_rank_of = vec![0usize; live_graph_metas.len()];
+    for (rank, &stored_idx) in reading_order.iter().enumerate() {
+        if let Some(slot) = reading_rank_of.get_mut(stored_idx) {
+            *slot = rank;
+        }
+    }
+    let visual_vocab = if is_legacy_layout { HashMap::new() } else { build_layout_visual_vocabulary(doc, &live_graph_metas, &reading_order) };
+    let suppressions = compute_grid_label_suppressions(layout, doc, &live_graph_metas, &row_indices, &col_indices, is_legacy_layout);
+
     let mut compiled_graphs: Vec<CompiledGraphEntry> = Vec::new();
-    let mut graph_cache: BTreeMap<&SheetId, usize> = BTreeMap::new();
+    let mut graph_cache: BTreeMap<(&SheetId, u8), usize> = BTreeMap::new();
     let mut panels: Vec<PlacedPanel> = Vec::new();
     let mut paint_order: Vec<LayoutPaintOrder<'_>> = Vec::with_capacity(layout.spec.items.len());
     let mut panel_counter = 0_usize;
@@ -99,15 +360,32 @@ pub(crate) fn compile_layout_scene_with_typography(
         match item {
             LayoutItem::LiveGraph { graph_sheet_id, bounds_pt, scale_percent, badge_override, .. } => {
                 let bounds = RectPt::from(*bounds_pt);
-                let badge = badge_override.clone().or_else(|| layout.spec.panel_badges.badge_for(panel_counter));
-                let cache_idx = if let Some(&existing) = graph_cache.get(graph_sheet_id) {
+                let badge_index = reading_rank_of.get(panel_counter).copied().unwrap_or(panel_counter);
+                let badge = badge_override.clone().or_else(|| layout.spec.panel_badges.badge_for(badge_index));
+                let suppression = suppressions.get(panel_counter).copied().unwrap_or_default();
+                let cache_key = (graph_sheet_id, suppression_key(suppression));
+                let cache_idx = if let Some(&existing) = graph_cache.get(&cache_key) {
                     existing
                 } else {
                     let entry = match doc.graph_sheet(graph_sheet_id) {
-                        Some(gs) => match crate::compile_graph_with_typography(gs, doc, &crate::CompileOptions::default(), typography) {
-                            Ok(compiled) => CompiledGraphEntry { scene: Some(compiled), warning: None },
-                            Err(e) => CompiledGraphEntry { scene: None, warning: Some(("panel_compile_error", e.to_string())) },
-                        },
+                        Some(gs) => {
+                            let effective = if visual_vocab.is_empty() {
+                                std::borrow::Cow::Borrowed(gs)
+                            } else {
+                                std::borrow::Cow::Owned(apply_layout_visual_vocabulary(gs, doc, &visual_vocab))
+                            };
+                            match crate::compile_graph_internal(
+                                effective.as_ref(),
+                                doc,
+                                &crate::CompileOptions::default(),
+                                typography,
+                                suppression,
+                                true,
+                            ) {
+                                Ok(compiled) => CompiledGraphEntry { scene: Some(compiled), warning: None },
+                                Err(e) => CompiledGraphEntry { scene: None, warning: Some(("panel_compile_error", e.to_string())) },
+                            }
+                        }
                         None => CompiledGraphEntry {
                             scene: None,
                             warning: Some(("missing_layout_graph", format!("referenced graph sheet '{graph_sheet_id}' not found"))),
@@ -115,7 +393,7 @@ pub(crate) fn compile_layout_scene_with_typography(
                     };
                     let idx = compiled_graphs.len();
                     compiled_graphs.push(entry);
-                    graph_cache.insert(graph_sheet_id, idx);
+                    graph_cache.insert(cache_key, idx);
                     idx
                 };
                 if let Some(entry) = compiled_graphs.get(cache_idx)
@@ -129,7 +407,19 @@ pub(crate) fn compile_layout_scene_with_typography(
                     (fit * pct).max(0.05)
                 });
                 let p_vec_idx = panels.len();
-                panels.push(PlacedPanel { panel_idx: panel_counter, bounds, badge, cache_idx: Some(cache_idx), scale, tx: bounds.x, ty: bounds.y });
+                let row_idx = row_indices.get(panel_counter).copied().unwrap_or(0);
+                let col_idx = col_indices.get(panel_counter).copied().unwrap_or(0);
+                panels.push(PlacedPanel {
+                    panel_idx: panel_counter,
+                    row_idx,
+                    col_idx,
+                    bounds,
+                    badge,
+                    cache_idx: Some(cache_idx),
+                    scale,
+                    tx: bounds.x,
+                    ty: bounds.y,
+                });
                 paint_order.push(LayoutPaintOrder::Panel(p_vec_idx));
                 panel_counter += 1;
             }
@@ -223,7 +513,77 @@ pub(crate) fn compile_layout_scene_with_typography(
         }
     }
 
+    if !is_legacy_layout && (!layout.spec.col_labels.is_empty() || !layout.spec.row_labels.is_empty()) {
+        emit_grid_edge_labels(&mut scene, layout, doc, &panels, &compiled_graphs, page_pt.width, extra_table_work)?;
+    }
+
     Ok(scene)
+}
+
+fn emit_grid_edge_labels(
+    scene: &mut ChartScene,
+    layout: &LayoutSheet,
+    doc: &ProjectDocument,
+    panels: &[PlacedPanel],
+    compiled_graphs: &[CompiledGraphEntry],
+    page_width_pt: f64,
+    extra_table_work: usize,
+) -> Result<(), ChartError> {
+    let layout_style = crate::resolve_layout_figure_style(doc);
+    let label_pt = layout_style.axis_title_pt;
+    let total_labels = layout.spec.col_labels.len().saturating_add(layout.spec.row_labels.len());
+    check_layout_primitive_budget(scene.primitives.len().saturating_add(extra_table_work), total_labels, "layout grid labels")?;
+
+    let sub_of = |p: &PlacedPanel| -> Option<&ChartScene> { p.cache_idx.and_then(|idx| compiled_graphs.get(idx)).and_then(|e| e.scene.as_ref()) };
+
+    for (col_idx, raw_label) in layout.spec.col_labels.iter().enumerate() {
+        let trimmed = raw_label.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let col_panels: Vec<&PlacedPanel> = panels.iter().filter(|p| p.col_idx == col_idx).collect();
+        let Some(top_panel) = col_panels.iter().copied().min_by(|a, b| a.bounds.y.total_cmp(&b.bounds.y)) else {
+            continue;
+        };
+        let center_x = sub_of(top_panel).map_or(top_panel.bounds.x + 0.5 * top_panel.bounds.width, |sub| {
+            top_panel.tx + top_panel.scale * (sub.plot_rect_pt.x + 0.5 * sub.plot_rect_pt.width)
+        });
+        let anchor_y = (top_panel.bounds.y - 4.0).max(label_pt + 2.0);
+        let expanded = resolve_graph_text(trimmed, doc, None);
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: parse_markup(&expanded),
+            anchor_pt: PointPt::new(center_x, anchor_y),
+            anchor: TextAnchor::Middle,
+            font_size_pt: label_pt,
+            rotation_deg: 0.0,
+            color: Rgba8::BLACK,
+        }));
+    }
+
+    for (row_idx, raw_label) in layout.spec.row_labels.iter().enumerate() {
+        let trimmed = raw_label.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let row_panels: Vec<&PlacedPanel> = panels.iter().filter(|p| p.row_idx == row_idx).collect();
+        let Some(right_panel) = row_panels.iter().copied().max_by(|a, b| a.bounds.right().total_cmp(&b.bounds.right())) else {
+            continue;
+        };
+        let center_y = sub_of(right_panel).map_or(right_panel.bounds.y + 0.5 * right_panel.bounds.height, |sub| {
+            right_panel.ty + right_panel.scale * (sub.plot_rect_pt.y + 0.5 * sub.plot_rect_pt.height)
+        });
+        let anchor_x = (right_panel.bounds.right() + 8.0).min(page_width_pt - 4.0);
+        let expanded = resolve_graph_text(trimmed, doc, None);
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: parse_markup(&expanded),
+            anchor_pt: PointPt::new(anchor_x, center_y),
+            anchor: TextAnchor::Middle,
+            font_size_pt: label_pt,
+            rotation_deg: 90.0,
+            color: Rgba8::BLACK,
+        }));
+    }
+    Ok(())
 }
 
 /// Align inner `plot_rect_pt` origins across panels sharing a layout column (X) or layout row (Y).
