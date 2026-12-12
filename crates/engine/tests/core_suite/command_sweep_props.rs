@@ -9,9 +9,15 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
-use curvebook_doc::{Cell, ColumnDesignHint, ErrorCode, InfoSheet, ProjectDocument, TableKind, VariableRole};
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, BootstrapCiSpec, Cell, CellCoord, ColumnDesignHint, CompetingRisksSpec, ContingencyMethod, ContingencySpec,
+    ContingencyTable, CurveParameterContrastSpec, DataSheet, DescriptiveSpec, ErrorCode, FactorialAnovaSpec, GlmFamily, GlmSpec, GroupedTable,
+    InfoSheet, MultivariateSpec, NonlinearFitSpec, OneWayAnovaSpec, ProjectDocument, RegressionCiMethod, ResultSheet, SubcolumnMode,
+    SurvivalAnalysisSpec, TableArchetype, TableKind, TwoGroupMethod, TwoGroupSpec, VariableRole,
+};
 use curvebook_engine::cmd;
 use curvebook_engine::{CommandOutcome, EngineError, ExternalPathPolicy, Session};
 use proptest::collection::vec;
@@ -1090,4 +1096,305 @@ proptest! {
         execute_tracked_step(&mut session, &mut undo_model, &mut redo_model, "edit.redo", json!({}))?;
         prop_assert_eq!(session.document(), &tip_doc);
     }
+}
+
+#[test]
+fn pre_cancelled_analysis_kind_sweep() -> Result<(), String> {
+    let cancelled = AtomicBool::new(true);
+
+    let xy = xy_sheet(
+        "xy-cancel",
+        "Dose Response",
+        "X",
+        &[0.1, 1.0, 10.0, 100.0, 1000.0, 10000.0],
+        &[("A", &[98.0, 85.0, 52.0, 21.0, 8.0, 4.0]), ("B", &[100.0, 90.0, 60.0, 30.0, 12.0, 6.0])],
+    );
+    let col = col_sheet(
+        "col-cancel",
+        "Column Groups",
+        &[("A", &[10.0, 12.0, 11.0, 13.0, 14.0, 15.0]), ("B", &[24.0, 26.0, 25.0, 27.0, 28.0, 29.0]), ("C", &[40.0, 42.0, 41.0, 43.0, 44.0, 45.0])],
+    );
+    let mut grouped = DataSheet::new(
+        "grp-cancel",
+        "Grouped Factorial",
+        TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 2).map_err(|e| e.to_string())?),
+    )
+    .map_err(|e| e.to_string())?;
+    for row in 0..2 {
+        for col_idx in 0..2 {
+            for sub in 0..2 {
+                let val = 10.0 + (row * 4 + col_idx * 2 + sub) as f64;
+                grouped.set_cell(CellCoord::new(row, col_idx, sub), Cell::number(val)).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    let mut cont =
+        DataSheet::new("cont-cancel", "Contingency 3x3", TableArchetype::Contingency(ContingencyTable::new(3, 3).map_err(|e| e.to_string())?))
+            .map_err(|e| e.to_string())?;
+    for (r, counts) in [[12.0, 5.0, 3.0], [4.0, 11.0, 6.0], [2.0, 7.0, 14.0]].iter().enumerate() {
+        for (c, &v) in counts.iter().enumerate() {
+            cont.set_cell(CellCoord::new(r, c, 0), Cell::number(v)).map_err(|e| e.to_string())?;
+        }
+    }
+    let mv = mv_sheet(
+        "mv-cancel",
+        "Multivariate & Survival",
+        &[],
+        &[
+            (
+                "Time",
+                Some(VariableRole::Continuous),
+                &[Cell::number(1.0), Cell::number(2.0), Cell::number(3.0), Cell::number(4.0), Cell::number(5.0), Cell::number(6.0)],
+            ),
+            (
+                "Event",
+                Some(VariableRole::Continuous),
+                &[Cell::number(1.0), Cell::number(0.0), Cell::number(1.0), Cell::number(2.0), Cell::number(1.0), Cell::number(0.0)],
+            ),
+            (
+                "Score",
+                Some(VariableRole::Continuous),
+                &[Cell::number(10.0), Cell::number(15.0), Cell::empty(), Cell::number(25.0), Cell::number(30.0), Cell::number(35.0)],
+            ),
+            (
+                "Arm",
+                Some(VariableRole::Categorical),
+                &[Cell::text("Ctrl"), Cell::text("Ctrl"), Cell::text("Ctrl"), Cell::text("Drug"), Cell::text("Drug"), Cell::text("Drug")],
+            ),
+        ],
+    );
+
+    let cases: Vec<(&str, &DataSheet, AnalysisKind)> = vec![
+        (
+            "descriptive_bootstrap",
+            &col,
+            AnalysisKind::DescriptiveStats(DescriptiveSpec { bootstrap_ci: Some(BootstrapCiSpec::default()), ..DescriptiveSpec::default() }),
+        ),
+        (
+            "two_group_bootstrap",
+            &col,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec { bootstrap_ci: Some(BootstrapCiSpec::default()), ..TwoGroupSpec::default() }),
+        ),
+        (
+            "two_group_shift_function",
+            &col,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method: TwoGroupMethod::ShiftFunction,
+                bootstrap_ci: Some(BootstrapCiSpec::default()),
+                ..TwoGroupSpec::default()
+            }),
+        ),
+        ("one_way_anova", &col, AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())),
+        ("factorial_anova", &grouped, AnalysisKind::FactorialAnova(FactorialAnovaSpec::default())),
+        (
+            "nonlinear_contrasts_profile_ci",
+            &xy,
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
+                profile_likelihood_ci: true,
+                parameter_contrasts: Some(CurveParameterContrastSpec::default()),
+                ..NonlinearFitSpec::new("log_agonist_vs_response_4pl")
+            })),
+        ),
+        (
+            "glm_profile_ci",
+            &mv,
+            AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                family: GlmFamily::Logistic,
+                response_column: 1,
+                predictor_columns: vec![0, 2],
+                ci_method: RegressionCiMethod::ProfileLikelihood,
+                ..GlmSpec::default()
+            }),
+        ),
+        (
+            "contingency_rxc_fisher",
+            &cont,
+            AnalysisKind::Contingency(ContingencySpec { method: ContingencyMethod::FisherExact, ..ContingencySpec::default() }),
+        ),
+        (
+            "pca_parallel_analysis",
+            &mv,
+            AnalysisKind::Multivariate(MultivariateSpec::Pca {
+                standardize: true,
+                parallel_analysis_seed: Some(42),
+                pcr_outcome_column: None,
+                retention_rule: Default::default(),
+                emit_extra_matrices: false,
+            }),
+        ),
+        (
+            "clustering_gap_statistic",
+            &mv,
+            AnalysisKind::Multivariate(MultivariateSpec::Clustering {
+                k_means_k: Some(2),
+                distance: Default::default(),
+                linkage: Default::default(),
+                k_sweep_max: Some(4),
+                consensus_optimal_k: true,
+                kmeans_algorithm: Default::default(),
+                cluster_direction: Default::default(),
+                cut_height: None,
+                emit_anova_tab: false,
+            }),
+        ),
+        (
+            "mice_imputation",
+            &mv,
+            AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation {
+                imputations_m: 5,
+                max_iters: 5,
+                seed: 42,
+                response_column: None,
+                predictor_columns: Vec::new(),
+            }),
+        ),
+        (
+            "survival_cox_profile_ci",
+            &mv,
+            AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+                time_column: 0,
+                status_column: 1,
+                predictor_columns: vec![2],
+                reference_levels: Vec::new(),
+                tie_method: Default::default(),
+                formula: None,
+                covariate_profiles: Vec::new(),
+                nested_comparison: None,
+                emit_cox_snell_residuals: false,
+                ci_method: RegressionCiMethod::ProfileLikelihood,
+                event_code: None,
+                censored_code: None,
+                treat_other_as: Default::default(),
+            }),
+        ),
+        ("competing_risks", &mv, AnalysisKind::CompetingRisks(CompetingRisksSpec::default())),
+    ];
+
+    for (label, ds, kind) in cases {
+        let spec = AnalysisSpec::new(format!("res-{label}"), ds.id.clone(), kind).map_err(|e| e.to_string())?;
+        if matches!(spec.kind, AnalysisKind::NonlinearRegression(_)) {
+            let fit_res = curvebook_fit::execute_analysis_cancellable(&spec, ds, &curvebook_fit::HookContext::default(), Some(&cancelled));
+            assert!(matches!(fit_res, Err(curvebook_fit::FitError::Cancelled)), "expected FitError::Cancelled for `{label}`, got {fit_res:?}");
+        } else {
+            let stats_res = curvebook_stats::run_analysis_cancellable(ds, &spec, Some(&cancelled));
+            assert!(
+                matches!(stats_res, Err(curvebook_stats::CancellableStatsError::Cancelled)),
+                "expected CancellableStatsError::Cancelled for `{label}`, got {stats_res:?}"
+            );
+        }
+
+        let mut doc = ProjectDocument::new(format!("Cancel {label}")).map_err(|e| e.to_string())?;
+        doc.add_data_sheet(ds.clone()).map_err(|e| e.to_string())?;
+        doc.add_result_sheet(ResultSheet::new(spec).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let dag_err = curvebook_engine::dag::recalculate_project_with_report_cancellable(&mut doc, Some(&cancelled))
+            .expect_err(&format!("DAG recalc for `{label}` must cancel"));
+        assert_eq!(dag_err.code, ErrorCode::Cancelled, "expected ErrorCode::Cancelled for `{label}`, got {dag_err}");
+    }
+    Ok(())
+}
+
+fn extract_fn_body<'a>(src: &'a str, fn_sig: &str) -> Result<&'a str, String> {
+    let start = src.find(fn_sig).ok_or_else(|| format!("missing function `{fn_sig}`"))?;
+    let open = src.get(start..).and_then(|tail| tail.find('{')).map(|i| start + i).ok_or_else(|| format!("missing `{{` for `{fn_sig}`"))?;
+    let bytes = src.as_bytes();
+    let (mut i, mut depth) = (open, 0usize);
+    while i < bytes.len() {
+        if bytes.get(i..i + 2) == Some(b"//") {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        match bytes[i] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return src.get(open..=i).ok_or_else(|| format!("invalid UTF-8 boundary for `{fn_sig}`"));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Err(format!("unclosed function body for `{fn_sig}`"))
+}
+
+fn extract_quoted_literals(body: &str) -> Vec<String> {
+    let bytes = body.as_bytes();
+    let (mut i, mut out) = (0usize, Vec::new());
+    while i < bytes.len() {
+        if bytes.get(i..i + 2) == Some(b"//") {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'"' {
+            let start = i + 1;
+            i = start;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    if let Some(lit) = body.get(start..i) {
+                        out.push(lit.to_owned());
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+#[test]
+fn ui_and_mcp_command_id_literals_exist_in_registry() -> Result<(), String> {
+    let ws_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| String::from("failed to resolve workspace root from CARGO_MANIFEST_DIR"))?;
+    let registry = cmd::registry();
+
+    for (rel_path, fn_sig) in [
+        ("crates/mcp/src/protocol/tasks.rs", "fn is_task_eligible_command_id("),
+        ("crates/ui-egui/src/egui_shell/intents/executors.rs", "fn created_sheet_id_from_outcome("),
+    ] {
+        let src = fs::read_to_string(ws_root.join(rel_path)).map_err(|e| format!("failed to read {rel_path}: {e}"))?;
+        let body = extract_fn_body(&src, fn_sig)?;
+        let dotted: Vec<String> = extract_quoted_literals(body).into_iter().filter(|lit| lit.contains('.')).collect();
+        assert!(!dotted.is_empty(), "expected at least one command-ID literal in {rel_path}::{fn_sig}");
+        for lit in dotted {
+            if lit.ends_with('.') {
+                assert!(
+                    registry.specs().any(|spec| spec.id.starts_with(lit.as_str())),
+                    "{rel_path} ({fn_sig}) references unknown command-ID prefix `{lit}`"
+                );
+            } else {
+                assert!(registry.get(&lit).is_some(), "{rel_path} ({fn_sig}) references nonexistent engine command ID `{lit}`");
+            }
+        }
+    }
+    Ok(())
 }
