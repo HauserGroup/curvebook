@@ -1256,8 +1256,9 @@ fn build_nonlinear_parameter_footnote(
         param_footnote.push_str(" (summary statistics pooled over converged datasets only)");
     }
     if !show_se && !is_robust {
-        param_footnote
-            .push_str("; asymptotic SEs omitted under profile-likelihood CIs (enable show_standard_errors or switch to Wald CIs to display)");
+        param_footnote.push_str(
+            "; asymptotic SEs omitted under profile-likelihood CIs (enable \"Show Std. Error column\" in analysis options or switch to Wald CIs to display)",
+        );
     }
     param_footnote
 }

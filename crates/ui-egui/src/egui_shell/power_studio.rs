@@ -180,7 +180,7 @@ pub fn render_power_studio_modal(
                             scroll_bar: true,
                             ..egui::scroll_area::ScrollSource::NONE
                         })
-                        .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+                        .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
                         .show(ui, |ui| {
                             ui.set_width(scroll_w);
                             ui.set_max_width(scroll_w);
@@ -212,7 +212,7 @@ pub fn render_power_studio_modal(
                                     scroll_bar: true,
                                     ..egui::scroll_area::ScrollSource::NONE
                                 })
-                                .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+                                .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
                                 .show(ui, |ui| {
                                     let inner_side_w = (scroll_w - 12.0).max(100.0);
                                     ui.set_width(inner_side_w);
@@ -315,7 +315,9 @@ fn format_power_banner(pw: &PowerWizardState) -> String {
             res.achieved_power * 100.0,
             res.effect_size
         );
-        if let Some(n2) = res.n_group2 {
+        if let Some(n2) = res.n_group2
+            && n2 != res.n_per_group
+        {
             s.push_str(&format!(" (n₂={n2})"));
         }
         s
@@ -443,7 +445,7 @@ fn render_stage1_design(
     }
 
     form.ui.add_space(8.0);
-    if render_modal_action_button(form.ui, tokens, form.meta, "power.compute_defaults", "Compute Immediately with Defaults →", true, false, &en) {
+    if render_modal_action_button(form.ui, tokens, form.meta, "power.compute_defaults", "Compute Immediately with Defaults →", false, false, &en) {
         let mut next = pw.clone();
         if next.recalculate().is_ok() {
             next.stage = PowerWizardStage::Results;

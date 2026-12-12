@@ -590,13 +590,6 @@ pub(super) fn render_pairwise_brackets_oriented(
     // Pass 1 computes unclamped tier Y positions checking both bracket-span and label-width overlap,
     // without double-counting `label_h`. Pass 2 proportionally compresses tiers if the stack would
     // otherwise exceed the top ceiling so brackets never collapse onto the same Y coordinate.
-    struct PlannedVerticalBracket {
-        br: ResolvedBracket,
-        initial_bar_y: f64,
-        raw_bar_y: f64,
-        label_h: f64,
-    }
-
     let mut planned: Vec<PlannedVerticalBracket> = Vec::with_capacity(resolved.len());
     // Each placed entry stores `(eff_x_lo, eff_x_hi, bar_y, label_top_y, leg_h)`.
     let mut placed_v: Vec<(f64, f64, f64, f64, f64)> = Vec::with_capacity(resolved.len());
@@ -692,24 +685,246 @@ pub(super) fn render_pairwise_brackets_oriented(
     let font_scale = if legacy_v1 { compress.sqrt().clamp_or_lo(0.68, 1.0) } else { compress.clamp_or_lo(0.68, 1.0) };
     let label_gap = (default_label_gap * compress).max(if legacy_v1 { 1.5 } else { 1.8 });
 
+    if legacy_v1 {
+        for item in planned {
+            let font_size_pt = (item.br.font_size_pt * font_scale).max(5.5);
+            let min_bar_y = ceiling_y + font_size_pt + label_gap;
+            let max_bar_y = (scene.plot_rect_pt.bottom() - 8.0).max(min_bar_y);
+            let bar_y = if compress < 1.0 {
+                let scaled = anchor_y - (anchor_y - item.raw_bar_y) * compress;
+                crate::clamp_f64_safe(scaled, min_bar_y, max_bar_y)
+            } else {
+                crate::clamp_f64_safe(item.raw_bar_y, min_bar_y, max_bar_y)
+            };
+
+            emit_bracket_geometry(&mut scene.primitives, &item.br, bar_y, leg_scale);
+            let label_y = bar_y - label_gap;
+            scene.primitives.push(ScenePrimitive::Text(PositionedText {
+                rich: item.br.label,
+                anchor_pt: PointPt::new(0.5 * (item.br.x_lo + item.br.x_hi), label_y),
+                anchor: TextAnchor::Middle,
+                font_size_pt,
+                rotation_deg: 0.0,
+                color: Rgba8::BLACK,
+            }));
+        }
+        return;
+    }
+
+    finalize_and_emit_modern_vertical_brackets(
+        scene,
+        planned,
+        ModernBracketLayoutParams { anchor_y, ceiling_y, compress, font_scale, label_gap, leg_scale, tier_clearance },
+        typography,
+    );
+}
+
+struct PlannedVerticalBracket {
+    br: ResolvedBracket,
+    initial_bar_y: f64,
+    raw_bar_y: f64,
+    label_h: f64,
+}
+
+struct ModernBracketLayoutParams {
+    anchor_y: f64,
+    ceiling_y: f64,
+    compress: f64,
+    font_scale: f64,
+    label_gap: f64,
+    leg_scale: f64,
+    tier_clearance: f64,
+}
+
+struct FinalizedVerticalBracket {
+    bar_y: f64,
+    font_size_pt: f64,
+    label_gap: f64,
+    label_x_lo: f64,
+    label_x_hi: f64,
+    label_top_y: f64,
+    eff_lo: f64,
+    eff_hi: f64,
+    leg_len: f64,
+}
+
+struct ModernLayoutPassConfig {
+    font_scale: f64,
+    min_font_pt: f64,
+    label_gap: f64,
+    leg_scale: f64,
+    clearance: f64,
+}
+
+fn compute_modern_vertical_layout_pass(
+    planned: &[PlannedVerticalBracket],
+    plot_bottom_y: f64,
+    params: &ModernBracketLayoutParams,
+    cfg: &ModernLayoutPassConfig,
+    typography: &ExportTypography,
+) -> Vec<FinalizedVerticalBracket> {
+    let mut out: Vec<FinalizedVerticalBracket> = Vec::with_capacity(planned.len());
     for item in planned {
-        let font_size_pt = (item.br.font_size_pt * font_scale).max(item.br.font_size_pt.min(5.5));
-        let min_bar_y = ceiling_y + font_size_pt + label_gap;
-        let max_bar_y = (scene.plot_rect_pt.bottom() - 8.0).max(min_bar_y);
-        let bar_y = if compress < 1.0 && (legacy_v1 || item.raw_bar_y <= anchor_y) {
-            let scaled = anchor_y - (anchor_y - item.raw_bar_y) * compress;
+        let font_size_pt = (item.br.font_size_pt * cfg.font_scale).max(item.br.font_size_pt.min(cfg.min_font_pt));
+        let metrics = measure_text_pt_with_typography(&item.br.label, font_size_pt, typography, None);
+        let label_w = metrics.width_pt.max(font_size_pt * 0.8);
+        let label_ascent = metrics.ascent_pt.max(font_size_pt * 0.80);
+        let leg_len = nominal_bracket_leg_len(item.br.style, cfg.leg_scale);
+        let cx = 0.5 * (item.br.x_lo + item.br.x_hi);
+        let label_x_lo = cx - 0.5 * label_w;
+        let label_x_hi = cx + 0.5 * label_w;
+        let eff_lo = item.br.x_lo.min(label_x_lo);
+        let eff_hi = item.br.x_hi.max(label_x_hi);
+
+        let min_bar_y = params.ceiling_y + label_ascent + cfg.label_gap;
+        let max_bar_y = (plot_bottom_y - 8.0).max(min_bar_y);
+        let mut bar_y = if params.compress < 1.0 && item.raw_bar_y <= params.anchor_y {
+            let scaled = params.anchor_y - (params.anchor_y - item.raw_bar_y) * params.compress;
             crate::clamp_f64_safe(scaled, min_bar_y, max_bar_y)
         } else {
             crate::clamp_f64_safe(item.raw_bar_y, min_bar_y, max_bar_y)
         };
 
-        emit_bracket_geometry(&mut scene.primitives, &item.br, bar_y, leg_scale);
-        let label_y = bar_y - label_gap;
+        for _ in 0..=out.len() {
+            let mut bumped = false;
+            let cand_top_y = bar_y - cfg.label_gap - label_ascent;
+            let cand_bot_y = bar_y + leg_len;
+            for prev in &out {
+                if prev.eff_hi >= eff_lo - 2.0 && prev.eff_lo <= eff_hi + 2.0 {
+                    let prev_bot_y = prev.bar_y + prev.leg_len;
+                    if cand_top_y < prev_bot_y + cfg.clearance && prev.label_top_y < cand_bot_y + cfg.clearance {
+                        let clear_prev = prev.label_top_y - leg_len - cfg.clearance;
+                        if clear_prev < bar_y - 1e-6 {
+                            bar_y = clear_prev;
+                            bumped = true;
+                        }
+                    }
+                }
+            }
+            if !bumped {
+                break;
+            }
+        }
+
+        let label_top_y = bar_y - cfg.label_gap - label_ascent;
+        out.push(FinalizedVerticalBracket {
+            bar_y,
+            font_size_pt,
+            label_gap: cfg.label_gap,
+            label_x_lo,
+            label_x_hi,
+            label_top_y,
+            eff_lo,
+            eff_hi,
+            leg_len,
+        });
+    }
+    out
+}
+
+fn clamp_modern_bracket_legs_to_clear_labels(planned: &[PlannedVerticalBracket], finalized: &mut [FinalizedVerticalBracket]) {
+    for i in 0..finalized.len() {
+        let (Some(cur_fin), Some(cur_plan)) = (finalized.get(i), planned.get(i)) else {
+            continue;
+        };
+        let mut safe_leg = cur_fin.leg_len;
+        if safe_leg <= 0.0 {
+            continue;
+        }
+        let bar_y = cur_fin.bar_y;
+        let x_lo = cur_plan.br.x_lo;
+        let x_hi = cur_plan.br.x_hi;
+        for (j, (other, other_plan)) in finalized.iter().zip(planned.iter()).enumerate() {
+            if i == j {
+                continue;
+            }
+            let leg_hits_label_x = (x_lo >= other.label_x_lo - 1.5 && x_lo <= other.label_x_hi + 1.5)
+                || (x_hi >= other.label_x_lo - 1.5 && x_hi <= other.label_x_hi + 1.5);
+            if leg_hits_label_x && other.bar_y > bar_y {
+                safe_leg = safe_leg.min((other.label_top_y - bar_y - 1.2).max(0.0));
+            }
+            let other_br = &other_plan.br;
+            let leg_hits_bar_x =
+                (x_lo >= other_br.x_lo - 1.0 && x_lo <= other_br.x_hi + 1.0) || (x_hi >= other_br.x_lo - 1.0 && x_hi <= other_br.x_hi + 1.0);
+            if leg_hits_bar_x && other.bar_y > bar_y {
+                safe_leg = safe_leg.min((other.bar_y - bar_y - 1.2).max(0.0));
+            }
+        }
+        if let Some(slot) = finalized.get_mut(i) {
+            slot.leg_len = safe_leg;
+        }
+    }
+}
+
+fn finalize_and_emit_modern_vertical_brackets(
+    scene: &mut ChartScene,
+    planned: Vec<PlannedVerticalBracket>,
+    params: ModernBracketLayoutParams,
+    typography: &ExportTypography,
+) {
+    let plot_bottom_y = scene.plot_rect_pt.bottom();
+    let post_clearance = (params.tier_clearance * params.compress).max(1.6);
+    let mut finalized = compute_modern_vertical_layout_pass(
+        &planned,
+        plot_bottom_y,
+        &params,
+        &ModernLayoutPassConfig {
+            font_scale: params.font_scale,
+            min_font_pt: 5.5,
+            label_gap: params.label_gap,
+            leg_scale: params.leg_scale,
+            clearance: post_clearance,
+        },
+        typography,
+    );
+    let min_top_y = finalized.iter().map(|f| f.label_top_y).fold(f64::INFINITY, f64::min);
+    if min_top_y < params.ceiling_y {
+        let tight_cfg = ModernLayoutPassConfig {
+            font_scale: (params.font_scale * 0.88).clamp_or_lo(0.58, 1.0),
+            min_font_pt: 5.0,
+            label_gap: (params.label_gap * 0.80).max(1.3),
+            leg_scale: (params.leg_scale * 0.70).clamp_or_lo(0.30, 1.0),
+            clearance: 1.2,
+        };
+        finalized = compute_modern_vertical_layout_pass(&planned, plot_bottom_y, &params, &tight_cfg, typography);
+        let tight_min_top_y = finalized.iter().map(|f| f.label_top_y).fold(f64::INFINITY, f64::min);
+        if tight_min_top_y < params.ceiling_y {
+            let compact_cfg = ModernLayoutPassConfig {
+                font_scale: (params.font_scale * 0.78).clamp_or_lo(0.55, 1.0),
+                min_font_pt: 5.0,
+                label_gap: 1.0,
+                leg_scale: 0.25,
+                clearance: 0.8,
+            };
+            finalized = compute_modern_vertical_layout_pass(&planned, plot_bottom_y, &params, &compact_cfg, typography);
+        }
+    }
+
+    let final_min_top_y = finalized.iter().map(|f| f.label_top_y).fold(f64::INFINITY, f64::min);
+    if final_min_top_y < params.ceiling_y {
+        let stack_bot_y = finalized.iter().map(|f| f.bar_y).fold(f64::NEG_INFINITY, f64::max);
+        let avail = (stack_bot_y - params.ceiling_y).max(1.0);
+        let needed = (stack_bot_y - final_min_top_y).max(avail);
+        let scale = (avail / needed).clamp_or_lo(0.25, 1.0);
+        for f in &mut finalized {
+            let label_h = f.bar_y - f.label_top_y;
+            let new_top_y = stack_bot_y - (stack_bot_y - f.label_top_y) * scale;
+            let clamped_top = new_top_y.max(params.ceiling_y);
+            f.label_top_y = clamped_top;
+            f.bar_y = clamped_top + label_h;
+        }
+    }
+
+    clamp_modern_bracket_legs_to_clear_labels(&planned, &mut finalized);
+
+    for (item, fin) in planned.into_iter().zip(finalized) {
+        emit_bracket_geometry_with_leg_len(&mut scene.primitives, &item.br, fin.bar_y, fin.leg_len);
+        let label_y = fin.bar_y - fin.label_gap;
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: item.br.label,
             anchor_pt: PointPt::new(0.5 * (item.br.x_lo + item.br.x_hi), label_y),
             anchor: TextAnchor::Middle,
-            font_size_pt,
+            font_size_pt: fin.font_size_pt,
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
         }));
@@ -902,6 +1117,15 @@ fn bracket_leg_height(style: BracketStyle) -> f64 {
     }
 }
 
+fn nominal_bracket_leg_len(style: BracketStyle, leg_scale: f64) -> f64 {
+    match style {
+        BracketStyle::FlatLine => 0.0,
+        BracketStyle::HalfTick => (2.5 * leg_scale).max(1.2),
+        BracketStyle::Square => (4.5 * leg_scale).max(1.6),
+        BracketStyle::CurlyBrace => (4.0 * leg_scale).max(1.6),
+    }
+}
+
 fn emit_bracket_geometry(primitives: &mut Vec<ScenePrimitive>, br: &ResolvedBracket, bar_y: f64, leg_scale: f64) {
     let stroke = StrokePaint::solid(Rgba8::BLACK, br.stroke_width_pt);
     let path = match br.style {
@@ -909,6 +1133,17 @@ fn emit_bracket_geometry(primitives: &mut Vec<ScenePrimitive>, br: &ResolvedBrac
         BracketStyle::HalfTick => bracket_legs_path(br.x_lo, br.x_hi, bar_y, (2.5 * leg_scale).max(1.5)),
         BracketStyle::Square => bracket_legs_path(br.x_lo, br.x_hi, bar_y, (5.0 * leg_scale).max(2.0)),
         BracketStyle::CurlyBrace => curly_brace_path(br.x_lo, br.x_hi, bar_y, (4.5 * leg_scale).max(2.0)),
+    };
+    primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(stroke), clip: None });
+}
+
+fn emit_bracket_geometry_with_leg_len(primitives: &mut Vec<ScenePrimitive>, br: &ResolvedBracket, bar_y: f64, leg_len: f64) {
+    let stroke = StrokePaint::solid(Rgba8::BLACK, br.stroke_width_pt);
+    let clamped = leg_len.max(0.0);
+    let path = match br.style {
+        BracketStyle::FlatLine => Path2D::line(PointPt::new(br.x_lo, bar_y), PointPt::new(br.x_hi, bar_y)),
+        BracketStyle::HalfTick | BracketStyle::Square => bracket_legs_path(br.x_lo, br.x_hi, bar_y, clamped),
+        BracketStyle::CurlyBrace => curly_brace_path(br.x_lo, br.x_hi, bar_y, clamped),
     };
     primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(stroke), clip: None });
 }
@@ -933,5 +1168,142 @@ fn curly_brace_path(x0: f64, x1: f64, y: f64, amp: f64) -> Path2D {
             PathCmd::CubicTo { c1: PointPt::new(x0, y), c2: PointPt::new(mid, bot), to: PointPt::new(mid, y - 1.5) },
             PathCmd::CubicTo { c1: PointPt::new(mid, bot), c2: PointPt::new(x1, y), to: PointPt::new(x1, bot) },
         ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, BracketLabelMode, BracketStyle, Cell, ColumnDesignHint, ColumnTable, DataSheet, FigureStyle, GraphSheet,
+        OneWayAnovaSpec, PairwiseBracketSpec, PairwiseComparisonRecord, ProjectDocument, ResultSheet, ResultStatus, SheetId, SizePt, TableArchetype,
+    };
+    use curvebook_text::{ExportTypography, measure_text_pt_with_typography};
+
+    use crate::compile_graph;
+    use crate::scene::{PathCmd, ScenePrimitive};
+
+    #[test]
+    fn six_bracket_unified_v1_vertical_legs_never_intersect_lower_labels() {
+        let mut doc = ProjectDocument::new("Cytokine Dose Screen").expect("doc");
+        let mut tbl = ColumnTable::new(ColumnDesignHint::default(), 4, 4).expect("column table");
+        let names = ["Vehicle", "Low (1 uM)", "Mid (10 uM)", "High (50 uM)"];
+        let vals = [[100.0, 102.0, 98.0, 101.0], [88.0, 91.0, 86.0, 89.0], [62.0, 65.0, 60.0, 64.0], [35.0, 38.0, 34.0, 37.0]];
+        for c in 0..4 {
+            tbl.data_sets[c].title = names[c].to_owned();
+            for r in 0..4 {
+                tbl.data_sets[c].cells[r][0] = Cell::number(vals[c][r]);
+            }
+        }
+        let ds_id = SheetId::new("d-cytokine");
+        doc.add_data_sheet(DataSheet::new(ds_id.clone(), "Cytokine Dose Screen", TableArchetype::Column(tbl)).expect("ds")).expect("add ds");
+
+        let rs_id = SheetId::new("res-anova");
+        let spec = AnalysisSpec::new(rs_id.clone(), ds_id.clone(), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).expect("spec");
+        let mut rs = ResultSheet::new(spec).expect("rs");
+        rs.status = ResultStatus::UpToDate;
+        let pairs = [(0, 1), (1, 2), (2, 3), (0, 2), (1, 3), (0, 3)];
+        for &(a, b) in &pairs {
+            rs.pairwise_comparisons.push(PairwiseComparisonRecord {
+                group_a: a,
+                group_b: b,
+                label_a: names[a].to_owned(),
+                label_b: names[b].to_owned(),
+                raw_p_or_q: 1e-6,
+                significant: true,
+                is_fdr_q: false,
+                estimate_diff: Some(20.0),
+            });
+        }
+        doc.add_result_sheet(rs).expect("add rs");
+
+        let ds = doc.data_sheet(&ds_id).expect("ds");
+        let mut graph = GraphSheet::new_uninitialized_for_data("g-cytokine", ds).expect("graph");
+        graph.spec.title = String::from("Cytokine Dose Screen");
+        graph.spec.figure_style = FigureStyle::unified_v1();
+        graph.spec.canvas_size_pt = SizePt::new(255.0, 180.0);
+        for &(a, b) in &pairs {
+            graph.spec.comparisons.push(PairwiseBracketSpec {
+                result_sheet_id: rs_id.clone(),
+                group_a: a,
+                group_b: b,
+                style: BracketStyle::Square,
+                label_mode: BracketLabelMode::NumericPOrQ,
+                hide_if_non_significant: true,
+                stroke_width_pt: 0.0,
+                font_size_pt: 0.0,
+                bracket_step_pt: 14.0,
+            });
+        }
+
+        let scene = compile_graph(&graph, &doc).expect("compile");
+        let typography = ExportTypography::default();
+
+        // Extract square bracket 4-point paths: (x_lo, x_hi, bar_y, leg_bot_y)
+        let mut brackets: Vec<(f64, f64, f64, f64)> = Vec::new();
+        let mut p_labels: Vec<(f64, f64, f64, f64)> = Vec::new(); // (x_lo, x_hi, y_top, y_bot)
+        for prim in &scene.primitives {
+            match prim {
+                ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: None } if path.commands.len() == 4 => {
+                    if let (PathCmd::MoveTo(p0), PathCmd::LineTo(p1), PathCmd::LineTo(p2), PathCmd::LineTo(p3)) =
+                        (&path.commands[0], &path.commands[1], &path.commands[2], &path.commands[3])
+                        && (p0.x - p1.x).abs() < 1e-6
+                        && (p2.x - p3.x).abs() < 1e-6
+                        && (p1.y - p2.y).abs() < 1e-6
+                        && p0.y >= p1.y
+                        && p3.y >= p2.y
+                    {
+                        brackets.push((p1.x.min(p2.x), p1.x.max(p2.x), p1.y, p0.y.max(p3.y)));
+                    }
+                }
+                ScenePrimitive::Text(t) if t.rich.plain_text().starts_with("P ") => {
+                    assert!(t.font_size_pt >= 5.0, "bracket label font size {:.2} pt must stay >= 5.0 pt preflight floor", t.font_size_pt);
+                    let m = measure_text_pt_with_typography(&t.rich, t.font_size_pt, &typography, None);
+                    let x_lo = t.anchor_pt.x - 0.5 * m.width_pt;
+                    let x_hi = t.anchor_pt.x + 0.5 * m.width_pt;
+                    let y_top = t.anchor_pt.y - m.ascent_pt;
+                    let y_bot = t.anchor_pt.y + m.descent_pt;
+                    p_labels.push((x_lo, x_hi, y_top, y_bot));
+                }
+                _ => {}
+            }
+        }
+
+        assert_eq!(brackets.len(), 6, "expected 6 square brackets, got {brackets:?}");
+        assert_eq!(p_labels.len(), 6, "expected 6 P-value labels, got {p_labels:?}");
+
+        for (bi, &(bx_lo, bx_hi, bar_y, leg_bot_y)) in brackets.iter().enumerate() {
+            for (li, &(lx_lo, lx_hi, ly_top, ly_bot)) in p_labels.iter().enumerate() {
+                if bi == li {
+                    continue;
+                }
+                for leg_x in [bx_lo, bx_hi] {
+                    let x_in_label = leg_x >= lx_lo && leg_x <= lx_hi;
+                    let y_overlaps = bar_y < ly_bot && leg_bot_y > ly_top;
+                    assert!(
+                        !(x_in_label && y_overlaps),
+                        "bracket {bi} vertical leg at x={leg_x:.2} y=[{bar_y:.2}, {leg_bot_y:.2}] intersects label {li} x=[{lx_lo:.2}, {lx_hi:.2}] y=[{ly_top:.2}, {ly_bot:.2}]"
+                    );
+                }
+                let bar_x_overlaps_label = bx_lo <= lx_hi && bx_hi >= lx_lo;
+                let bar_y_in_label = bar_y >= ly_top && bar_y <= ly_bot;
+                assert!(
+                    !(bar_x_overlaps_label && bar_y_in_label),
+                    "bracket {bi} horizontal bar x=[{bx_lo:.2}, {bx_hi:.2}] y={bar_y:.2} intersects label {li} x=[{lx_lo:.2}, {lx_hi:.2}] y=[{ly_top:.2}, {ly_bot:.2}]"
+                );
+            }
+        }
+
+        for i in 0..p_labels.len() {
+            for j in (i + 1)..p_labels.len() {
+                let (ax0, ax1, ay0, ay1) = p_labels[i];
+                let (bx0, bx1, by0, by1) = p_labels[j];
+                let x_ov = ax0 < bx1 && bx0 < ax1;
+                let y_ov = ay0 < by1 && by0 < ay1;
+                assert!(
+                    !(x_ov && y_ov),
+                    "label {i} x=[{ax0:.2}, {ax1:.2}] y=[{ay0:.2}, {ay1:.2}] overlaps label {j} x=[{bx0:.2}, {bx1:.2}] y=[{by0:.2}, {by1:.2}]"
+                );
+            }
+        }
     }
 }

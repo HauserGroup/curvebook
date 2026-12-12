@@ -644,7 +644,7 @@ pub(super) fn render_results_view_for_sheet_with_options(
         let mut scroll_area = egui::ScrollArea::both()
             .id_salt(("egui_shell.results.body", rs.id.as_str(), &tab.id))
             .scroll_bar_visibility(if enabled {
-                egui::scroll_area::ScrollBarVisibility::AlwaysVisible
+                egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
             } else {
                 egui::scroll_area::ScrollBarVisibility::AlwaysHidden
             })

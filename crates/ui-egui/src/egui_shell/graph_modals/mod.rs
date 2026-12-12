@@ -144,7 +144,7 @@ pub fn render_graph_modal(
     spec.scroll_id_salt = Some(egui::Id::unique(("graph_modal.scroll", widget_id)));
     spec.min_size = Vec2::new(inner_w, 0.0);
     spec.max_size = Vec2::new(inner_w, max_h);
-    spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: (inner_w - body_w).max(0.0), always_visible: true };
+    spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: (inner_w - body_w).max(0.0), always_visible: false };
     spec.scroll_max_height = Some(body_h);
 
     let mut shared = (state, intents);

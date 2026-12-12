@@ -21,7 +21,7 @@ use crate::i18n::{LocalePreset, format_localized_draft_f64, tr};
 use super::super::helpers::{
     StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioRangeFieldSpec, StudioRangePairSpec, StudioSegmentedOption, StudioSpinnerKind,
     StudioSpinnerRowSpec, StudioSwitchPatchSpec, StudioTextInputSpec, record_studio_error_label, studio_axis_spinner_row, studio_chip,
-    studio_chip_wrap_row, studio_disclosure_button, studio_full_button, studio_range_pair_inputs, studio_segmented_patch_row,
+    studio_chip_wrap_row, studio_disclosure_button, studio_full_button, studio_range_pair_inputs, studio_segmented_patch_row, studio_sized_button,
     studio_switch_patch_row, studio_text_input,
 };
 use super::super::{PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState};
@@ -368,7 +368,8 @@ pub(super) fn render_axes_tab(
 
     // 1. Axis Title (common)
     ui.add_space(gap);
-    widgets::dim_name(ui, tr(locale, "axes.title_label"));
+    let axis_title_lbl = tr(locale, "axes.title_label").trim_end_matches([':', '：', ' ']);
+    widgets::dim_name(ui, axis_title_lbl);
     let title_w = ui.available_width().max(80.0);
     let title_resp = studio_text_input(
         ui,
@@ -378,7 +379,7 @@ pub(super) fn render_axes_tab(
         &StudioTextInputSpec {
             id: title_id,
             widget_id: "inspector.graph.axes.title",
-            label: tr(locale, "axes.title_label"),
+            label: axis_title_lbl,
             hint: tr(locale, "inspector.axes.title_hint"),
             width: title_w,
             enabled: ctx_in.enabled,
@@ -465,57 +466,78 @@ pub(super) fn render_axes_tab(
         record_studio_error_label(ui, tokens, meta, "inspector.graph.axes.ticks_error", &err);
     }
 
-    // 5. Frame Preset (common)
+    // 5. Frame Preset (common) — balanced 3+2 bordered button rows so every option has button chrome and nothing dangles alone.
     ui.add_space(gap);
     widgets::dim_name(ui, tr(locale, "axes.frame.heading"));
-    let frame_items = [
-        (FramePreset::OpenL, "inspector.graph.frame.OpenL", tr(locale, "inspector.axes.frame.open_l")),
-        (FramePreset::OffsetRangeTufte, "inspector.graph.frame.OffsetRangeTufte", "Tufte"),
-        (FramePreset::PlainBoxed, "inspector.graph.frame.PlainBoxed", tr(locale, "inspector.axes.frame.boxed")),
-        (FramePreset::DualYSecondaryRight, "inspector.graph.frame.DualYSecondaryRight", tr(locale, "inspector.axes.frame.dual_y")),
-        (FramePreset::OriginCrossing, "inspector.graph.frame.OriginCrossing", tr(locale, "inspector.axes.frame.origin")),
+    let frame_rows: [&[(FramePreset, &str, &str)]; 2] = [
+        &[
+            (FramePreset::OpenL, "inspector.graph.frame.OpenL", tr(locale, "inspector.axes.frame.open_l")),
+            (FramePreset::OffsetRangeTufte, "inspector.graph.frame.OffsetRangeTufte", "Tufte"),
+            (FramePreset::PlainBoxed, "inspector.graph.frame.PlainBoxed", tr(locale, "inspector.axes.frame.boxed")),
+        ],
+        &[
+            (FramePreset::DualYSecondaryRight, "inspector.graph.frame.DualYSecondaryRight", tr(locale, "inspector.axes.frame.dual_y")),
+            (FramePreset::OriginCrossing, "inspector.graph.frame.OriginCrossing", tr(locale, "inspector.axes.frame.origin")),
+        ],
     ];
     let frame_tip = tr(locale, "studio.tip.axis_frame_spine");
-    studio_chip_wrap_row(
-        ui,
-        tokens,
-        meta,
-        96.0,
-        true,
-        Some("graph.setAxes"),
-        frame_items.into_iter().map(|(fp, wid, lbl)| StudioChipOption::new(wid, lbl, frame_tip, gs.spec.frame_preset == fp, ctx_in.enabled, fp)),
-        |fp| {
-            if fp == FramePreset::DualYSecondaryRight && gs.spec.y2_axis.is_none() {
-                intents.push_engine(
-                    "graph.setAxes",
-                    json!({
-                        "sheet_id": gs.id.as_str(),
-                        "frame_preset": fp,
-                        "y2_axis": default_y2,
-                    }),
-                );
-            } else if gs.spec.frame_preset == FramePreset::DualYSecondaryRight
-                && fp != FramePreset::DualYSecondaryRight
-                && gs.spec.y2_axis.as_ref() == Some(&default_y2)
-                && !gs.spec.series.iter().any(|series| series.bind_to_right_y2)
-                && (target != 2 || axis_batch.axis == default_y2)
-            {
-                intents.push_engine(
-                    "graph.setAxes",
-                    json!({
-                        "sheet_id": gs.id.as_str(),
-                        "frame_preset": fp,
-                        "y2_axis": serde_json::Value::Null,
-                    }),
-                );
-                if state.graph_axis_target == 2 {
-                    pending_target_switch = Some(1);
+    let mut picked_frame: Option<FramePreset> = None;
+    let avail_frame_w = ui.available_width().max(120.0);
+    for (row_idx, row_items) in frame_rows.iter().enumerate() {
+        if row_idx > 0 {
+            ui.add_space(gap);
+        }
+        let n = row_items.len() as f32;
+        let cell_w = ((avail_frame_w - gap * (n - 1.0)) / n).max(48.0);
+        ui.horizontal(|row| {
+            row.spacing_mut().item_spacing.x = gap;
+            for &(fp, wid, lbl) in *row_items {
+                if studio_sized_button(
+                    row,
+                    tokens,
+                    meta,
+                    cell_w,
+                    &StudioButtonSpec::new(wid, lbl, frame_tip, ctx_in.enabled)
+                        .with_selected(gs.spec.frame_preset == fp)
+                        .with_pick_one(true)
+                        .with_command_id(Some("graph.setAxes")),
+                ) {
+                    picked_frame = Some(fp);
                 }
-            } else {
-                intents.push_engine("graph.setAxes", json!({ "sheet_id": gs.id.as_str(), "frame_preset": fp }));
             }
-        },
-    );
+        });
+    }
+    if let Some(fp) = picked_frame {
+        if fp == FramePreset::DualYSecondaryRight && gs.spec.y2_axis.is_none() {
+            intents.push_engine(
+                "graph.setAxes",
+                json!({
+                    "sheet_id": gs.id.as_str(),
+                    "frame_preset": fp,
+                    "y2_axis": default_y2,
+                }),
+            );
+        } else if gs.spec.frame_preset == FramePreset::DualYSecondaryRight
+            && fp != FramePreset::DualYSecondaryRight
+            && gs.spec.y2_axis.as_ref() == Some(&default_y2)
+            && !gs.spec.series.iter().any(|series| series.bind_to_right_y2)
+            && (target != 2 || axis_batch.axis == default_y2)
+        {
+            intents.push_engine(
+                "graph.setAxes",
+                json!({
+                    "sheet_id": gs.id.as_str(),
+                    "frame_preset": fp,
+                    "y2_axis": serde_json::Value::Null,
+                }),
+            );
+            if state.graph_axis_target == 2 {
+                pending_target_switch = Some(1);
+            }
+        } else {
+            intents.push_engine("graph.setAxes", json!({ "sheet_id": gs.id.as_str(), "frame_preset": fp }));
+        }
+    }
 
     // 6. Collapsible Advanced Section
     ui.add_space(tokens.metrics.space_lg);
@@ -601,6 +623,7 @@ fn render_axes_bounds_controls(
             meta,
             &StudioChipSpec::new("inspector.graph.axes.auto", auto_lbl, tr(locale, "studio.tip.axis_auto_range"), 64.0, ctx_in.enabled)
                 .with_selected(is_auto)
+                .with_border((!is_auto).then_some(tokens.divider))
                 .with_command_id(Some("graph.setAxes")),
         ) {
             auto_toggled = true;
