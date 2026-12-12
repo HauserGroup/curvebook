@@ -309,7 +309,7 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
             if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ImportReshape) || app.grid.import_reshape.open {
                 if app.grid.import_reshape.mode == crate::grid_view::ImportReshapeMode::TidyLongPivot {
                     app.grid.import_reshape.tidy_csv = clip;
-                    app.egui_views.import_wizard.reshape_tidy_csv_draft = app.grid.import_reshape.tidy_csv.clone();
+                    app.egui_views.import_wizard.tidy.tidy_csv_draft = app.grid.import_reshape.tidy_csv.clone();
                 } else {
                     let parsed = app
                         .grid
@@ -322,7 +322,7 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
                         app.grid.import_reshape.plate_roles =
                             import_wizard::default_plate_roles(expected == 384, app.grid.import_reshape.subtract_blank_mean);
                     }
-                    app.egui_views.import_wizard.plate_values_draft = app
+                    app.egui_views.import_wizard.plate.values_draft = app
                         .grid
                         .import_reshape
                         .plate_values
@@ -333,7 +333,7 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
                 }
             } else if app.grid.import.open {
                 app.grid.import.raw_text = clip.clone();
-                app.egui_views.import_wizard.raw_source_draft = clip;
+                app.egui_views.import_wizard.wizard.raw_source_draft = clip;
             }
             Ok(UiIntentOutcome::ShellUpdated)
         }

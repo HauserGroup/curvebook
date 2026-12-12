@@ -18,7 +18,7 @@ use crate::import_state::{
     canonical_encoding_id, parse_delimited_records_bounded, slice_delimited_preview_prefix, unstack_cell_grid,
 };
 
-use super::super::{ImportWizardEguiState, WizardBlockReshape};
+use super::super::{ImportWizardPipelineDraft, WizardBlockReshape};
 use super::commit::{PreparedWizardImport, extract_delimited_preamble};
 
 const MAX_UNSTACK_PREVIEW_CELLS: usize = 50_000;
@@ -116,7 +116,7 @@ fn preview_row_budget(wiz: &ImportState) -> usize {
     MAX_PREVIEW_PARSE_ROWS.saturating_add(wiz.header_rows.min(16)).saturating_add(64)
 }
 
-fn fingerprint_wizard_source(wiz: &ImportState, state: &ImportWizardEguiState) -> (usize, u64, u64) {
+fn fingerprint_wizard_source(wiz: &ImportState, state: &ImportWizardPipelineDraft) -> (usize, u64, u64) {
     match wiz.origin_kind {
         ImportOriginKind::XlsxWorkbook => fingerprint_xlsx_bytes(&wiz.raw_bytes_cache),
         ImportOriginKind::Clipboard | ImportOriginKind::ExternalDelimitedFile | ImportOriginKind::Reshape => {
@@ -137,7 +137,7 @@ fn fingerprint_wizard_source(wiz: &ImportState, state: &ImportWizardEguiState) -
     }
 }
 
-fn build_wizard_preview_cache_key(app: &UiApp, wiz: &ImportState, state: &ImportWizardEguiState) -> WizardPreviewCacheKey {
+fn build_wizard_preview_cache_key(app: &UiApp, wiz: &ImportState, state: &ImportWizardPipelineDraft) -> WizardPreviewCacheKey {
     let xlsx_sheets = if wiz.origin_kind == ImportOriginKind::XlsxWorkbook {
         wiz.xlsx_sheets.iter().map(|s| (s.index, s.name.clone(), s.selected)).collect()
     } else {
@@ -184,7 +184,7 @@ pub(super) fn prepare_wizard_import_preview_cached(
     ctx: &Context,
     app: &UiApp,
     wiz: &ImportState,
-    state: &ImportWizardEguiState,
+    state: &ImportWizardPipelineDraft,
 ) -> Arc<PreparedWizardImport> {
     let key = build_wizard_preview_cache_key(app, wiz, state);
     let cache_id = egui::Id::unique(WIZARD_PREVIEW_CACHE_KEY);
@@ -216,7 +216,12 @@ fn wizard_csv_options(delim: char, decimal_sep: char) -> CsvOptions {
     }
 }
 
-pub(super) fn prepare_wizard_import_data(app: &UiApp, wiz: &ImportState, state: &ImportWizardEguiState, preview_cap: bool) -> PreparedWizardImport {
+pub(super) fn prepare_wizard_import_data(
+    app: &UiApp,
+    wiz: &ImportState,
+    state: &ImportWizardPipelineDraft,
+    preview_cap: bool,
+) -> PreparedWizardImport {
     let missing_tokens: Vec<&str> = state.missing_tokens_draft.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
     let mut extracted_kv = Vec::new();
     let mut extracted_notes = String::new();
@@ -396,7 +401,7 @@ fn apply_wizard_grid_transforms(
     split_blocks: &mut Vec<String>,
     app: &UiApp,
     wiz: &ImportState,
-    state: &ImportWizardEguiState,
+    state: &ImportWizardPipelineDraft,
     preview_cap: bool,
 ) -> (Option<String>, Option<String>) {
     let mut unstack_warning = None;
@@ -515,7 +520,7 @@ fn apply_wizard_grid_transforms(
     (unstack_warning, unstack_error)
 }
 
-fn reshape_block_grid(grid: Vec<Vec<Cell>>, state: &ImportWizardEguiState) -> Result<Vec<Vec<Cell>>, String> {
+fn reshape_block_grid(grid: Vec<Vec<Cell>>, state: &ImportWizardPipelineDraft) -> Result<Vec<Vec<Cell>>, String> {
     let (width, rows_per_ds) = match state.block_reshape {
         WizardBlockReshape::Plate96 => (12usize, 8usize),
         WizardBlockReshape::Plate384 => (24usize, 16usize),

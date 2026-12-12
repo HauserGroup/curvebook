@@ -103,17 +103,17 @@ fn find_downstream_graph_for_data(doc: &ProjectDocument, ds_id: &SheetId) -> Opt
     doc.graph_sheets.iter().find(|g| &g.spec.primary_source_sheet_id == ds_id).map(|g| g.id.clone())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_table_selection_studio(
     ui: &mut egui::Ui,
-    app: &UiApp,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     ds: Option<&DataSheet>,
     state: &mut TrailingStudioEguiState,
     excluded_cache: &mut ExcludedCellCountCache,
     ctx_in: TrailingStudioContext<'_>,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
+    let app = rcx.app;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let doc = app.document();
@@ -145,7 +145,8 @@ pub(super) fn render_table_selection_studio(
     render_table_display_decimals_section(ui, app, ds, state, &ctx_in, meta, intents);
 
     if let Some(current_mode) = sheet_subcolumn_mode(ds) {
-        render_subcolumn_mode_section(ui, ds, current_mode, app.mutation_seq(), state, ctx_in, meta, intents);
+        let mut sub_rcx = crate::egui_shell::ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, crate::inspect::ZLayer::Workspace);
+        render_subcolumn_mode_section(ui, &mut sub_rcx, ds, current_mode, state, ctx_in);
     } else {
         state.pending_subcolumn_confirm = None;
     }
@@ -482,17 +483,17 @@ fn render_table_linked_regions_and_format_section(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_subcolumn_mode_section(
     ui: &mut egui::Ui,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     ds: &DataSheet,
     current_mode: SubcolumnMode,
-    mutation_seq: u64,
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
+    let mutation_seq = rcx.app.mutation_seq();
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     let tokens = ctx_in.tokens;
     let kind = ds.kind();
     if state

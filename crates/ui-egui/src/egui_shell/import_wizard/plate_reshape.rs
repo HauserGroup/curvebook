@@ -65,12 +65,12 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
             body.horizontal_wrapped(|row| {
                 row.label("Table Title:");
                 let title_id = egui::Id::unique("import_paste.input.title");
-                if !row.ctx().memory(|m| m.has_focus(title_id)) && state.reshape_title_draft != cx.app.grid.import_reshape.title {
-                    state.reshape_title_draft = cx.app.grid.import_reshape.title.clone();
+                if !row.ctx().memory(|m| m.has_focus(title_id)) && state.tidy.title_draft != cx.app.grid.import_reshape.title {
+                    state.tidy.title_draft = cx.app.grid.import_reshape.title.clone();
                 }
                 let tr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
                     ui.add(
-                        crate::egui_shell::ui_kit::singleline_text_edit(&mut state.reshape_title_draft)
+                        crate::egui_shell::ui_kit::singleline_text_edit(&mut state.tidy.title_draft)
                             .id(title_id)
                             .hint_text("Sheet title")
                             .desired_width(140.0),
@@ -81,20 +81,20 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                     "import_paste.input.title",
                     "textbox",
                     "Sheet Title",
-                    Some(state.reshape_title_draft.clone()),
+                    Some(state.tidy.title_draft.clone()),
                     true,
                 );
                 if tr.changed() {
-                    update_import_reshape(ir, intents, |n| n.title = state.reshape_title_draft.clone());
+                    update_import_reshape(ir, intents, |n| n.title = state.tidy.title_draft.clone());
                 }
                 row.label("X Title:");
                 let x_title_id = egui::Id::unique("import_paste.input.x_title");
-                if !row.ctx().memory(|m| m.has_focus(x_title_id)) && state.reshape_x_title_draft != cx.app.grid.import_reshape.x_title {
-                    state.reshape_x_title_draft = cx.app.grid.import_reshape.x_title.clone();
+                if !row.ctx().memory(|m| m.has_focus(x_title_id)) && state.tidy.x_title_draft != cx.app.grid.import_reshape.x_title {
+                    state.tidy.x_title_draft = cx.app.grid.import_reshape.x_title.clone();
                 }
                 let xr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
                     ui.add(
-                        crate::egui_shell::ui_kit::singleline_text_edit(&mut state.reshape_x_title_draft)
+                        crate::egui_shell::ui_kit::singleline_text_edit(&mut state.tidy.x_title_draft)
                             .id(x_title_id)
                             .hint_text("X column title")
                             .desired_width(110.0),
@@ -105,11 +105,11 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                     "import_paste.input.x_title",
                     "textbox",
                     "X Title",
-                    Some(state.reshape_x_title_draft.clone()),
+                    Some(state.tidy.x_title_draft.clone()),
                     true,
                 );
                 if xr.changed() {
-                    update_import_reshape(ir, intents, |n| n.x_title = state.reshape_x_title_draft.clone());
+                    update_import_reshape(ir, intents, |n| n.x_title = state.tidy.x_title_draft.clone());
                 }
                 render_paste_clipboard_button(row, meta, intents);
             });
@@ -156,11 +156,11 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                 body.add_space(4.0);
                 body.horizontal_wrapped(|row| {
                     for (field_idx, wid, lbl, hint, draft) in [
-                        (0usize, "import_paste.input.x_col", "X Col", "Optional", &mut state.reshape_x_col_draft),
-                        (1, "import_paste.input.group_col", "Group Col", "Group", &mut state.reshape_group_col_draft),
-                        (2, "import_paste.input.replicate_col", "Replicate Col", "Optional", &mut state.reshape_replicate_col_draft),
-                        (3, "import_paste.input.value_col", "Value Col", "Value", &mut state.reshape_value_col_draft),
-                        (4, "import_paste.input.excluded_col", "Excluded Col", "Optional", &mut state.reshape_excluded_col_draft),
+                        (0usize, "import_paste.input.x_col", "X Col", "Optional", &mut state.tidy.x_col_draft),
+                        (1, "import_paste.input.group_col", "Group Col", "Group", &mut state.tidy.group_col_draft),
+                        (2, "import_paste.input.replicate_col", "Replicate Col", "Optional", &mut state.tidy.replicate_col_draft),
+                        (3, "import_paste.input.value_col", "Value Col", "Value", &mut state.tidy.value_col_draft),
+                        (4, "import_paste.input.excluded_col", "Excluded Col", "Optional", &mut state.tidy.excluded_col_draft),
                     ] {
                         row.label(format!("{lbl}:"));
                         let ed = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
@@ -187,7 +187,7 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                 body.label("Delimited Tidy-Long CSV / TSV:");
                 let csv_ed = crate::egui_shell::ui_kit::input_border_scope(body, tokens, |ui| {
                     ui.add(
-                        crate::egui_shell::ui_kit::multiline_text_edit(&mut state.reshape_tidy_csv_draft)
+                        crate::egui_shell::ui_kit::multiline_text_edit(&mut state.tidy.tidy_csv_draft)
                             .id(egui::Id::unique("import_paste.input.csv"))
                             .hint_text("Paste header + tidy-long rows (e.g. Group,Replicate,Value)")
                             .desired_rows(5)
@@ -199,14 +199,14 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                     "import_paste.input.csv",
                     "textbox",
                     "Delimited Tidy-Long CSV",
-                    Some(state.reshape_tidy_csv_draft.clone()),
+                    Some(state.tidy.tidy_csv_draft.clone()),
                     true,
                 );
                 if csv_ed.changed() {
-                    update_import_reshape(ir, intents, |n| n.tidy_csv = state.reshape_tidy_csv_draft.clone());
+                    update_import_reshape(ir, intents, |n| n.tidy_csv = state.tidy.tidy_csv_draft.clone());
                 }
             } else {
-                crate::egui_shell::plate_editor::render_plate_map_reshape_section(body, app, state, tokens, meta, intents, avail_w);
+                crate::egui_shell::plate_editor::render_plate_map_reshape_section(body, app, &mut state.plate, tokens, meta, intents, avail_w);
             }
         },
     );

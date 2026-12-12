@@ -48,9 +48,9 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
             (filter_formula.clone().unwrap_or_default(), *target_archetype, derived_columns.clone())
         }
         _ => (
-            state.filter_formula_draft.clone(),
-            state.extract_target_kind.unwrap_or(TableKind::MultipleVariables),
-            state.derived_cols.iter().map(|(t, f)| DerivedColumnFormula::new(t.clone(), f.clone())).collect(),
+            state.mv_filter.filter_formula_draft.clone(),
+            state.extract.target_kind.unwrap_or(TableKind::MultipleVariables),
+            state.mv_filter.derived_cols.iter().map(|(t, f)| DerivedColumnFormula::new(t.clone(), f.clone())).collect(),
         ),
     };
 
@@ -78,7 +78,7 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
                     meta,
                     "edit.transform.derived_title",
                     "Derived Name",
-                    &mut state.derived_title_draft,
+                    &mut state.mv_filter.derived_title_draft,
                     Some("Derived1"),
                     110.0,
                 );
@@ -88,19 +88,19 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
                     meta,
                     "edit.transform.formula",
                     "Derived Formula",
-                    &mut state.formula_draft,
+                    &mut state.mv_filter.formula_draft,
                     Some("= log10([Dose])"),
                     210.0,
                 );
-                let can_add = !state.derived_title_draft.trim().is_empty() && !state.formula_draft.trim().is_empty();
+                let can_add = !state.mv_filter.derived_title_draft.trim().is_empty() && !state.mv_filter.formula_draft.trim().is_empty();
                 let add_resp = row.add_enabled(
                     can_add,
                     crate::egui_shell::ui_kit::egui_button(row, "Add Derived", crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
                 );
                 FormCtx::modal(row, tokens, meta).record_modal(&add_resp, "edit.transform.add_derived", "button", "Add Derived", None, can_add);
                 if add_resp.clicked() {
-                    let t = state.derived_title_draft.trim().to_owned();
-                    let f = state.formula_draft.trim().to_owned();
+                    let t = state.mv_filter.derived_title_draft.trim().to_owned();
+                    let f = state.mv_filter.formula_draft.trim().to_owned();
                     match parse_formula(&f) {
                         Ok(_) => {
                             if from_edit {
@@ -108,10 +108,10 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
                                 next_d.push(DerivedColumnFormula::new(t, f));
                                 push_select_transform_draft(&mut draft_spec, &filter_formula, target_arch, next_d, intents);
                             } else {
-                                state.derived_cols.push((t, f));
+                                state.mv_filter.derived_cols.push((t, f));
                             }
-                            state.derived_title_draft.clear();
-                            state.formula_draft.clear();
+                            state.mv_filter.derived_title_draft.clear();
+                            state.mv_filter.formula_draft.clear();
                             state.validation_error = None;
                         }
                         Err(err) => {
@@ -148,8 +148,8 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
                                     next_d.remove(idx);
                                 }
                                 push_select_transform_draft(&mut draft_spec, &filter_formula, target_arch, next_d, intents);
-                            } else if idx < state.derived_cols.len() {
-                                state.derived_cols.remove(idx);
+                            } else if idx < state.mv_filter.derived_cols.len() {
+                                state.mv_filter.derived_cols.remove(idx);
                             }
                         }
                     });
@@ -169,7 +169,7 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
                 fw,
             );
             if fr.changed() {
-                state.filter_formula_draft = filter_formula.clone();
+                state.mv_filter.filter_formula_draft = filter_formula.clone();
                 if from_edit {
                     push_select_transform_draft(&mut draft_spec, &filter_formula, target_arch, derived.clone(), intents);
                 }
@@ -178,7 +178,7 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
                 if crate::egui_shell::ui_kit::secondary_button(row, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new("+ Add Predicate Rule"))
                     .1
                 {
-                    state.filter_rows.push(MvFilterPredicateRow {
+                    state.mv_filter.filter_rows.push(MvFilterPredicateRow {
                         left_col: 0,
                         op: String::from(">"),
                         right_value_or_col: String::from("0"),
@@ -187,7 +187,7 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
                 }
             });
             let mut rebuild_synth = false;
-            for (idx, pred) in state.filter_rows.iter_mut().enumerate() {
+            for (idx, pred) in state.mv_filter.filter_rows.iter_mut().enumerate() {
                 ui.horizontal(|prow| {
                     let col_lbl = ds.map_or_else(|| format!("Col{}", pred.left_col + 1), |s| s.title_at(pred.left_col));
                     if choice_pill(prow, tokens, &col_lbl, false, true).clicked()
@@ -218,6 +218,7 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
             }
             if rebuild_synth {
                 let synth = state
+                    .mv_filter
                     .filter_rows
                     .iter()
                     .map(|row_p| {
@@ -228,7 +229,7 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
                     })
                     .collect::<Vec<_>>()
                     .join(" && ");
-                state.filter_formula_draft = synth.clone();
+                state.mv_filter.filter_formula_draft = synth.clone();
                 filter_formula = synth.clone();
                 if from_edit {
                     push_select_transform_draft(&mut draft_spec, &synth, target_arch, derived.clone(), intents);
@@ -271,7 +272,7 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
             );
         }
     }
-    state.validation_error = validate_mv_formulas(&state.formula_draft, &filter_formula);
+    state.validation_error = validate_mv_formulas(&state.mv_filter.formula_draft, &filter_formula);
 }
 
 fn validate_mv_formulas(derived_expr: &str, filter_formula: &str) -> Option<String> {

@@ -32,6 +32,7 @@ pub mod plate_editor;
 pub mod portfolio_gallery;
 pub mod power_studio;
 pub mod rasterizer;
+pub(crate) mod render_ctx;
 pub mod results_view;
 pub mod sheet_find_bar;
 pub mod specimen;
@@ -54,6 +55,7 @@ pub use intents::{
     UiIntentOutcome,
 };
 pub use layout::{LayoutMetrics, ResponsiveShellLayout, ShellLayoutInput, SplitOrientation, ViewportTier};
+pub(in crate::egui_shell) use render_ctx::ShellRenderCtx;
 pub use tokens::{BLUE_WHITE_VERMILION_STOPS, OKABE_ITO_SERIES_PALETTE, ScientificPaletteTokens, Tokens, color32_to_rgba8, rgba8_to_color32};
 
 /// Shared lazy per-sheet excluded-cell count cache keyed by [`UiApp::mutation_seq`](crate::UiApp::mutation_seq) (`R10.54`).

@@ -422,7 +422,8 @@ pub(super) fn render_axes_tab(
     // 3. Bounds / Range (`Min`, `Max`, `Auto`)
     let seg = axis_batch.axis.segments.get(seg_idx).cloned().unwrap_or_default();
     let auto_lbl = tr(locale, "axes.auto");
-    render_axes_bounds_controls(ui, app, gs, target, seg_idx, &seg, min_id, max_id, enter_pressed, &mut axis_batch, state, ctx_in, meta);
+    let axis_target = AxisTarget { gs, target, seg_idx };
+    render_axes_bounds_controls(ui, app, axis_target, &seg, (min_id, max_id), &mut axis_batch, (state, ctx_in, meta));
 
     // 4. Major Tick Interval
     ui.add_space(gap);
@@ -535,20 +536,12 @@ pub(super) fn render_axes_tab(
         ui.add_space(gap);
         render_axes_advanced_section(
             ui,
-            app,
-            gs,
-            target,
-            seg_idx,
+            &mut crate::egui_shell::ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, crate::inspect::ZLayer::Workspace),
+            axis_target,
             raw_target_axis,
             &mut axis_batch,
-            share_id,
-            minor_id,
-            enter_pressed,
-            state,
-            ctx_in,
-            meta,
-            intents,
-            &mut pending_seg_switch,
+            (share_id, minor_id, enter_pressed),
+            (state, ctx_in, &mut pending_seg_switch),
         );
     }
 
@@ -568,22 +561,26 @@ pub(super) fn render_axes_tab(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Selected axis target bundle shared by controls in the Axes tab.
+#[derive(Clone, Copy)]
+struct AxisTarget<'a> {
+    gs: &'a GraphSheet,
+    target: u8,
+    seg_idx: usize,
+}
+
 fn render_axes_bounds_controls(
     ui: &mut egui::Ui,
     app: &UiApp,
-    gs: &GraphSheet,
-    target: u8,
-    seg_idx: usize,
+    axis_target: AxisTarget<'_>,
     seg: &AxisSegment,
-    min_id: Id,
-    max_id: Id,
-    _enter_pressed: bool,
+    ids: (Id, Id),
     axis_batch: &mut AxisEditBatch,
-    state: &mut TrailingStudioEguiState,
-    ctx_in: TrailingStudioContext<'_>,
-    meta: &mut FrameInspectMeta,
+    ctx: (&mut TrailingStudioEguiState, TrailingStudioContext<'_>, &mut FrameInspectMeta),
 ) {
+    let AxisTarget { gs, target, seg_idx } = axis_target;
+    let (min_id, max_id) = ids;
+    let (state, ctx_in, meta) = ctx;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
@@ -678,7 +675,6 @@ fn render_axes_bounds_controls(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_categorical_guard_banner(
     ui: &mut egui::Ui,
     seg_idx: usize,
@@ -759,24 +755,21 @@ fn render_categorical_guard_banner(
         });
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_axes_advanced_section(
     ui: &mut egui::Ui,
-    app: &UiApp,
-    gs: &GraphSheet,
-    target: u8,
-    seg_idx: usize,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
+    axis_target: AxisTarget<'_>,
     raw_target_axis: &AxisSpec,
     axis_batch: &mut AxisEditBatch,
-    share_id: Id,
-    minor_id: Id,
-    enter_pressed: bool,
-    state: &mut TrailingStudioEguiState,
-    ctx_in: TrailingStudioContext<'_>,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-    pending_seg_switch: &mut Option<usize>,
+    ids: (Id, Id, bool),
+    ctx: (&mut TrailingStudioEguiState, TrailingStudioContext<'_>, &mut Option<usize>),
 ) {
+    let AxisTarget { gs, target, seg_idx } = axis_target;
+    let (share_id, minor_id, enter_pressed) = ids;
+    let (state, ctx_in, pending_seg_switch) = ctx;
+    let app = rcx.app;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
@@ -1306,20 +1299,19 @@ fn render_axes_advanced_section(
 
     // Additional Ticks, Gridlines & Reference Thresholds / Shaded Zones
     ui.add_space(tokens.metrics.space_sm);
-    render_additional_ticks_and_thresholds(ui, app, gs, target, axis_batch, state, ctx_in, meta);
+    render_additional_ticks_and_thresholds(ui, app, AxisTarget { gs, target, seg_idx }, axis_batch, state, ctx_in, meta);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_additional_ticks_and_thresholds(
     ui: &mut egui::Ui,
     app: &UiApp,
-    gs: &GraphSheet,
-    target: u8,
+    axis_target: AxisTarget<'_>,
     axis_batch: &mut AxisEditBatch,
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
 ) {
+    let AxisTarget { gs, target, .. } = axis_target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;

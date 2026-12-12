@@ -1413,16 +1413,12 @@ fn render_multiplicity_dropdown(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, r
         form.ui,
         form.meta,
         &cb.response,
-        "edit.multiplicity_method",
-        "combobox",
-        selected_text,
-        None,
-        Some(json!(selected_text)),
-        true,
-        None,
-        form.z_layer,
-        cb.ellipsized,
-        cb.ellipsized.then_some(selected_text),
+        crate::egui_shell::ui_kit::WidgetMetaSpec {
+            value: Some(json!(selected_text)),
+            ellipsized: cb.ellipsized,
+            full_label: cb.ellipsized.then_some(selected_text),
+            ..crate::egui_shell::ui_kit::WidgetMetaSpec::new("edit.multiplicity_method", "combobox", selected_text, form.z_layer)
+        },
     );
 }
 
@@ -1505,16 +1501,11 @@ pub(super) fn render_selectable_status_text(ui: &mut Ui, meta: &mut FrameInspect
             ui,
             meta,
             &resp,
-            spec.widget_id,
-            spec.role,
-            spec.text,
-            None,
-            Some(json!(spec.text)),
-            ui.is_enabled(),
-            None,
-            spec.z_layer,
-            false,
-            None,
+            crate::egui_shell::ui_kit::WidgetMetaSpec {
+                value: Some(json!(spec.text)),
+                enabled: ui.is_enabled(),
+                ..crate::egui_shell::ui_kit::WidgetMetaSpec::new(spec.widget_id, spec.role, spec.text, spec.z_layer)
+            },
         );
     }
     resp

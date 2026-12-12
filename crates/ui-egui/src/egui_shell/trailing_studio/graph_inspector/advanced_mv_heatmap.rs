@@ -729,7 +729,8 @@ pub(super) fn render_mv_advanced(
     );
 
     // Symbol Sizing Mode
-    if render_mv_symbol_sizing_controls(ui, app, gs, raw_enc, &mut enc, &var_names, state, ctx_in, meta, intents) {
+    let mut rcx = crate::egui_shell::ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, crate::inspect::ZLayer::Workspace);
+    if render_mv_symbol_sizing_controls(ui, &mut rcx, gs, (raw_enc, &mut enc), &var_names, state, ctx_in) {
         enc_changed = true;
     }
 
@@ -1005,19 +1006,19 @@ fn render_mv_color_channel_controls(
     enc_changed
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_mv_symbol_sizing_controls(
     ui: &mut egui::Ui,
-    app: &UiApp,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     gs: &GraphSheet,
-    raw_enc: &MultivariateGraphEncoding,
-    enc: &mut MultivariateGraphEncoding,
+    encs: (&MultivariateGraphEncoding, &mut MultivariateGraphEncoding),
     var_names: &[String],
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) -> bool {
+    let app = rcx.app;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
+    let (raw_enc, enc) = encs;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;

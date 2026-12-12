@@ -338,9 +338,10 @@ pub(super) fn render_data_tab(
 
         let apply_all = state.graph_inspector.apply_all_series && gs.spec.series.len() > 1;
         let targets: &[SeriesSpec] = if apply_all { &gs.spec.series } else { std::slice::from_ref(series) };
+        let target = SeriesTarget { gs, series, targets, sel_idx, apply_all };
 
         ui.add_space(tokens.metrics.space_sm);
-        render_series_color_picker(ui, gs, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
+        render_series_color_picker(ui, target, state, ctx_in, meta, intents);
 
         let all_raw_shown = targets.iter().all(|s| s.show_raw_data);
         ui.add_space(gap);
@@ -354,24 +355,24 @@ pub(super) fn render_data_tab(
 
         // Symbol (shape / size / fill)
         if targets.iter().any(series_supports_markers) {
-            render_symbol_controls(ui, app, gs, series, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
+            render_symbol_controls(ui, app, target, state, ctx_in, meta, intents);
         }
 
         // Line (style / width)
         if targets.iter().any(series_supports_line) {
-            render_line_controls(ui, app, gs, series, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
+            render_line_controls(ui, app, target, state, ctx_in, meta, intents);
         }
 
         // Bars (width + auto reset)
         if targets.iter().any(series_supports_bars) {
-            render_bar_width_controls(ui, app, gs, series, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
+            render_bar_width_controls(ui, app, target, state, ctx_in, meta, intents);
         }
 
         // Error Bars (metric + direction)
-        render_error_bar_controls(ui, gs, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
+        render_error_bar_controls(ui, target, state, ctx_in, meta, intents);
 
         // Regression Overlay (XY graphs) — main Data tab
-        render_regression_overlay_controls(ui, app, gs, targets, sel_idx, apply_all, ctx_in, meta, intents);
+        render_regression_overlay_controls(ui, app, target, ctx_in, meta, intents);
     }
 
     // 2. Graph-wide styling (clearly separated from per-series controls).
@@ -495,18 +496,25 @@ fn is_overlay_eligible_for_series(rs: &ResultSheet, series: &SeriesSpec) -> bool
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Selected series target bundle shared by per-series controls in the Data tab.
+#[derive(Clone, Copy)]
+struct SeriesTarget<'a> {
+    gs: &'a GraphSheet,
+    series: &'a SeriesSpec,
+    targets: &'a [SeriesSpec],
+    sel_idx: usize,
+    apply_all: bool,
+}
+
 fn render_regression_overlay_controls(
     ui: &mut egui::Ui,
     app: &UiApp,
-    gs: &GraphSheet,
-    targets: &[SeriesSpec],
-    sel_idx: usize,
-    apply_all: bool,
+    target: SeriesTarget<'_>,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let SeriesTarget { gs, targets, sel_idx, apply_all, .. } = target;
     if gs.spec.kind != GraphKind::Xy {
         return;
     }
@@ -853,18 +861,15 @@ fn human_series_color_name(locale: &str, c: Rgba8) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_series_color_picker(
     ui: &mut egui::Ui,
-    gs: &GraphSheet,
-    targets: &[SeriesSpec],
-    sel_idx: usize,
-    apply_all: bool,
+    target: SeriesTarget<'_>,
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let SeriesTarget { gs, targets, sel_idx, apply_all, .. } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let uniform = uniform_rgb(targets);
@@ -1038,20 +1043,16 @@ fn render_series_color_picker(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_symbol_controls(
     ui: &mut egui::Ui,
     app: &UiApp,
-    gs: &GraphSheet,
-    series: &SeriesSpec,
-    targets: &[SeriesSpec],
-    sel_idx: usize,
-    apply_all: bool,
+    target: SeriesTarget<'_>,
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
@@ -1145,20 +1146,16 @@ fn render_symbol_controls(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_line_controls(
     ui: &mut egui::Ui,
     app: &UiApp,
-    gs: &GraphSheet,
-    series: &SeriesSpec,
-    targets: &[SeriesSpec],
-    sel_idx: usize,
-    apply_all: bool,
+    target: SeriesTarget<'_>,
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
@@ -1243,20 +1240,16 @@ fn render_line_controls(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_bar_width_controls(
     ui: &mut egui::Ui,
     app: &UiApp,
-    gs: &GraphSheet,
-    series: &SeriesSpec,
-    targets: &[SeriesSpec],
-    sel_idx: usize,
-    apply_all: bool,
+    target: SeriesTarget<'_>,
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
@@ -1304,18 +1297,15 @@ fn render_bar_width_controls(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_error_bar_controls(
     ui: &mut egui::Ui,
-    gs: &GraphSheet,
-    targets: &[SeriesSpec],
-    sel_idx: usize,
-    apply_all: bool,
+    target: SeriesTarget<'_>,
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let SeriesTarget { gs, targets, sel_idx, apply_all, .. } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
@@ -1850,7 +1840,7 @@ fn render_data_advanced_section(
             push_series_field(gs, sel_idx, apply_all, "alpha", json!(alpha_u8), intents);
         }
 
-        render_show_symbols_and_display_controls(ui, gs, series, targets, sel_idx, apply_all, state, ctx_in, meta, intents);
+        render_show_symbols_and_display_controls(ui, SeriesTarget { gs, series, targets, sel_idx, apply_all }, state, ctx_in, meta, intents);
 
         // Connecting Line Mode (Summary center vs Individual trajectories)
         if targets.iter().any(|s| matches!(s.gdo, GraphicalDataObject::ScatterAndLine { .. })) {
@@ -2072,19 +2062,15 @@ fn render_data_advanced_section(
     render_advanced_palette_and_cvd(ui, gs, state, ctx_in, meta, intents);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_show_symbols_and_display_controls(
     ui: &mut egui::Ui,
-    gs: &GraphSheet,
-    series: &SeriesSpec,
-    targets: &[SeriesSpec],
-    sel_idx: usize,
-    apply_all: bool,
+    target: SeriesTarget<'_>,
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;

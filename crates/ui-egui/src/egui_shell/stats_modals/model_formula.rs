@@ -4,7 +4,6 @@ use curvebook_doc::{AnalysisKind, AnalysisSpec, CoxTieMethod, GlmFamily, Multiva
 use curvebook_math::SafeClamp;
 use egui::Ui;
 
-use crate::UiApp;
 use crate::dialogs_canvas::toggle_sorted_col;
 use crate::i18n::tr;
 use crate::modal_predicates::{ControlEnablement, r_km_trend_test, survival_group_count};
@@ -408,17 +407,17 @@ pub(super) fn render_stat_mv_data_tab(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_survival_design(
     ui: &mut Ui,
-    app: &UiApp,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     state: &mut super::StatsModalsEguiState,
     spec: &AnalysisSpec,
     surv: &SurvivalAnalysisSpec,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
+    let app = rcx.app;
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     let doc = app.document();
     let mut form = FormCtx::modal(ui, tokens, meta);
     match surv {
