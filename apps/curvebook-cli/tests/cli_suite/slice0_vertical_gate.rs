@@ -650,11 +650,7 @@ fn cli_batch_template_convert_perf_bench_mcp_and_exit_codes() -> GateResult {
     // serially in the performance stage.
     let perf = CliHarness::run_with_stdin(&["perf", "--json"], None)?;
     let perf_stdout = String::from_utf8_lossy(&perf.stdout).into_owned();
-    let mut perf_docs = serde_json::Deserializer::from_str(&perf_stdout).into_iter::<Value>();
-    let perf_json = perf_docs
-        .next()
-        .ok_or_else(|| String::from("perf --json printed no report"))?
-        .map_err(|e| format!("parse perf JSON: {e}\nstdout:\n{perf_stdout}"))?;
+    let perf_json: Value = serde_json::from_str(&perf_stdout).map_err(|e| format!("parse perf single JSON doc: {e}\nstdout:\n{perf_stdout}"))?;
     let mv = &perf_json["checks"]["mv_100k_calculated_variable"];
     assert_eq!(mv["rows"], json!(100_000));
     assert_eq!(mv["budget_ms"], json!(250.0));
@@ -667,14 +663,11 @@ fn cli_batch_template_convert_perf_bench_mcp_and_exit_codes() -> GateResult {
     assert_eq!(perf_json["ok"], json!(all_within), "perf `ok` must be the conjunction of its budget flags");
     if all_within {
         assert_eq!(perf.status.code(), Some(0), "perf within budget must exit 0\nstdout:\n{perf_stdout}");
+        assert!(perf_json.get("error").is_none(), "perf within budget must not include error field: {perf_json}");
     } else {
         assert_eq!(perf.status.code(), Some(1), "perf over budget must exit 1\nstdout:\n{perf_stdout}");
-        let err_doc = perf_docs
-            .next()
-            .ok_or_else(|| String::from("perf over budget printed no structured error"))?
-            .map_err(|e| format!("parse perf error JSON: {e}"))?;
-        let message = err_doc["error"]["message"].as_str().unwrap_or_default();
-        assert!(message.contains("G12 performance budget exceeded"), "unexpected perf error: {err_doc}");
+        let message = perf_json["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("G12 performance budget exceeded"), "unexpected perf error: {perf_json}");
     }
 
     Ok(())

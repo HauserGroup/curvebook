@@ -40,6 +40,8 @@ pub enum CliError {
     Interrupted(String),
     /// Structured domain/engine error preserving machine-readable metadata.
     Engine(EngineError),
+    /// Failure whose structured JSON document has already been emitted to stdout.
+    ReportedJson { exit_code: u8, message: String },
 }
 
 /// Machine-readable inner payload for `--json` structured CLI errors.
@@ -79,7 +81,14 @@ impl CliError {
                 ErrorCode::PathEscape => EXIT_USAGE_OR_POLICY,
                 _ => EXIT_RUNTIME,
             },
+            Self::ReportedJson { exit_code, .. } => *exit_code,
         }
+    }
+
+    /// Returns `true` when the command already printed its single structured JSON document to stdout.
+    #[must_use]
+    pub const fn already_reported_json(&self) -> bool {
+        matches!(self, Self::ReportedJson { .. })
     }
 
     /// Actionable remediation hint for human-readable CLI output and `--json` envelopes.
@@ -92,6 +101,7 @@ impl CliError {
             Self::Runtime(_) => None,
             Self::Interrupted(_) => Some("Retry the interrupted command."),
             Self::Engine(err) => err.remediation.as_deref(),
+            Self::ReportedJson { .. } => None,
         }
     }
 
@@ -153,6 +163,14 @@ impl CliError {
                 remediation: err.remediation.clone(),
                 details: err.details.clone(),
             },
+            Self::ReportedJson { message, .. } => StructuredCliError {
+                code: ErrorCode::InternalError,
+                category: ErrorCategory::Internal,
+                message: message.clone(),
+                retryable: false,
+                remediation: None,
+                details: None,
+            },
         };
         CliErrorEnvelope { error }
     }
@@ -184,6 +202,7 @@ impl fmt::Display for CliError {
             Self::Runtime(msg) => write!(f, "{msg}"),
             Self::Interrupted(msg) => write!(f, "interrupted: {msg}"),
             Self::Engine(err) => write!(f, "engine error: {err}"),
+            Self::ReportedJson { message, .. } => write!(f, "{message}"),
         }
     }
 }

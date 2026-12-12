@@ -73,3 +73,38 @@ fn validate_inline_uncompressed_tiff_dimensions_enforces_bpp_budget() {
     // LZW-compressed TIFF is not pre-rejected by the uncompressed pixel-byte estimate.
     assert!(validate_inline_uncompressed_tiff_dimensions(Some(8192), Some(8192), TiffCompression::Lzw, false, false).is_ok());
 }
+
+#[test]
+fn sanitize_command_params_enforces_parity_on_all_extra_path_keys() {
+    use curvebook_engine::{ExternalPathPolicy, Session};
+
+    use super::sanitize_command_params;
+    use crate::McpServerState;
+
+    let dir = std::env::temp_dir().join(format!("cb-mcp-path-parity-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+
+    let mut workdir_state = McpServerState::new();
+    workdir_state.set_workdir(Some(&dir)).expect("set workdir");
+    let reject_state = McpServerState::from_session(Session::new().with_path_policy(ExternalPathPolicy::RejectExternal));
+
+    for key in ["dir", "directory", "destination_path", "destinationPath", "unpacked_dir", "unpackedDir", "output_path", "outputPath"] {
+        let mut empty = json!({ key: "   " });
+        let err = sanitize_command_params(&workdir_state, &mut empty).expect_err("empty path must fail under Workdir");
+        assert_eq!(err.code, ErrorCode::BadInput, "key `{key}`");
+
+        let mut non_str = json!({ key: 99 });
+        let err = sanitize_command_params(&workdir_state, &mut non_str).expect_err("non-string path must fail under Workdir");
+        assert_eq!(err.code, ErrorCode::BadInput, "key `{key}`");
+
+        let mut escape = json!({ key: "../outside.csv" });
+        let err = sanitize_command_params(&workdir_state, &mut escape).expect_err("escape must fail under Workdir");
+        assert_eq!(err.code, ErrorCode::PathEscape, "key `{key}`");
+
+        let mut rej = json!({ key: "inside.csv" });
+        let err = sanitize_command_params(&reject_state, &mut rej).expect_err("path must fail under RejectExternal");
+        assert_eq!(err.code, ErrorCode::PathEscape, "key `{key}`");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

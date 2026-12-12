@@ -393,6 +393,43 @@ impl PathResolver {
     }
 }
 
+/// Recursively inspect a JSON command parameter tree and reject any non-null filesystem-path field
+/// matching [`PATH_PARAM_KEYS`] for `RejectExternal` policy enforcement.
+///
+/// # Errors
+/// Returns [`PlatformError::InvalidPath`] for blank, NUL-containing, or non-string non-null path
+/// parameter values, or [`PlatformError::PathEscape`] if any path parameter is supplied.
+pub fn reject_external_path_params(params: &Value) -> Result<(), PlatformError> {
+    match params {
+        Value::Object(map) => {
+            for (key, val) in map {
+                if is_path_key(key) {
+                    match val {
+                        Value::Null => {}
+                        Value::String(raw) => {
+                            validate_raw_path(raw)?;
+                            return Err(PlatformError::PathEscape { path: raw.clone(), workdir: String::from("<reject-external>") });
+                        }
+                        _ => {
+                            return Err(PlatformError::InvalidPath { reason: format!("parameter `{key}` must be a string path") });
+                        }
+                    }
+                } else {
+                    reject_external_path_params(val)?;
+                }
+            }
+            Ok(())
+        }
+        Value::Array(items) => {
+            for item in items {
+                reject_external_path_params(item)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 fn validate_raw_path(raw_path: &str) -> Result<(), PlatformError> {
     if raw_path.trim().is_empty() {
         return Err(PlatformError::InvalidPath { reason: String::from("empty path is not permitted") });
@@ -683,5 +720,30 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn reject_external_path_params_covers_all_path_keys_and_malformed_values() {
+        for key in ["dir", "directory", "destination_path", "destinationPath", "unpacked_dir", "unpackedDir", "output_path", "outputPath"] {
+            assert!(PATH_PARAM_KEYS.contains(&key), "missing key `{key}` in PATH_PARAM_KEYS");
+
+            let valid = json!({ "nested": [{ key: "sub/out.csv" }] });
+            assert!(matches!(super::reject_external_path_params(&valid), Err(PlatformError::PathEscape { .. })), "RejectExternal must block `{key}`");
+
+            let empty = json!({ key: "   " });
+            assert!(
+                matches!(super::reject_external_path_params(&empty), Err(PlatformError::InvalidPath { .. })),
+                "RejectExternal must reject empty `{key}`"
+            );
+
+            let non_str = json!({ key: 123 });
+            assert!(
+                matches!(super::reject_external_path_params(&non_str), Err(PlatformError::InvalidPath { .. })),
+                "RejectExternal must reject non-string `{key}`"
+            );
+
+            let null_val = json!({ key: null });
+            assert!(super::reject_external_path_params(&null_val).is_ok(), "null `{key}` must pass");
+        }
     }
 }

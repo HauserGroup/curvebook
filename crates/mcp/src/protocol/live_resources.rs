@@ -145,7 +145,7 @@ pub(super) fn read_live_resource(state: &mut McpServerState, uri: &str) -> Resul
             let deps = extract_upstream_dependencies(&val);
             let view = ResultSheetView::from_exported(&parsed_rs);
             let out = crate::resources::format_result_sheet_as_sheet_resource(trimmed, &view, &deps, &query);
-            let text = serde_json::to_string_pretty(&out).map_err(|err| ResourceError::Internal(format!("resource JSON serialize failed: {err}")))?;
+            let text = crate::resources::serialize_sheet_resource_json(trimmed, &out)?;
             return Ok(vec![ResourceContent { uri: trimmed.to_owned(), mime_type: String::from("application/json"), text: Some(text), blob: None }]);
         }
         apply_live_resource_query_to_json(&mut val, id_str, &query)?;
@@ -153,7 +153,7 @@ pub(super) fn read_live_resource(state: &mut McpServerState, uri: &str) -> Resul
         if is_result && let Some(obj) = val.as_object_mut() {
             remap_live_analysis_collection_keys(obj);
         }
-        let text = serde_json::to_string_pretty(&val).map_err(|err| ResourceError::Internal(format!("resource JSON serialize failed: {err}")))?;
+        let text = crate::resources::serialize_sheet_resource_json(trimmed, &val)?;
         return Ok(vec![ResourceContent { uri: trimmed.to_owned(), mime_type: String::from("application/json"), text: Some(text), blob: None }]);
     }
     if let Some(result_raw) = trimmed.strip_prefix("result://") {

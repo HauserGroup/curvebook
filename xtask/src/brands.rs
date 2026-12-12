@@ -1951,8 +1951,18 @@ fn scan_markup_metadata_checked(source: &str, doc: &str, is_html: bool, depth: u
     Ok(out)
 }
 
-pub(crate) fn check_svg_metadata_checked(source: &str, svg: &str) -> Result<Vec<BrandHit>, String> {
+pub fn check_svg_metadata_checked(source: &str, svg: &str) -> Result<Vec<BrandHit>, String> {
+    if svg.trim().is_empty() || !svg.contains('<') {
+        return Err(format!("cannot scan {source}: empty or invalid SVG markup"));
+    }
     scan_markup_metadata_checked(source, svg, false, 0, true)
+}
+
+pub fn check_html_metadata_checked(source: &str, html: &str) -> Result<Vec<BrandHit>, String> {
+    if html.trim().is_empty() || !html.contains('<') {
+        return Err(format!("cannot scan {source}: empty or invalid HTML markup"));
+    }
+    scan_markup_metadata_checked(source, html, true, 0, true)
 }
 
 #[must_use]
@@ -2025,7 +2035,7 @@ fn decode_pdf_string(bytes: &[u8], pos: &mut usize, line: &mut usize) -> Option<
     Some(raw.strip_prefix(&[0xFE, 0xFF]).map_or_else(|| String::from_utf8_lossy(&raw).into_owned(), |r| decode_utf16(r, false)))
 }
 
-pub(crate) fn check_pdf_metadata_checked(source: &str, pdf_bytes: &[u8]) -> Result<Vec<BrandHit>, String> {
+pub fn check_pdf_metadata_checked(source: &str, pdf_bytes: &[u8]) -> Result<Vec<BrandHit>, String> {
     const KEYS: &str = "Creator Producer Title Author Subject Keywords";
     if !pdf_bytes[..pdf_bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-") {
         return Err(format!("cannot scan {source}: invalid PDF magic header (missing `%PDF-`)"));
@@ -3024,5 +3034,16 @@ mod tests {
         let avif = [ftyp, isobmff_box(b"meta", &[vec![0, 0, 0, 0], iinf, iloc].concat())].concat();
         let err = super::check_raster_metadata_checked("bomb.avif", "avif", &avif).unwrap_err();
         assert!(err.contains("extent_count"), "expected bounded extent_count error, got: {err}");
+    }
+
+    #[test]
+    fn checked_metadata_scanners_reject_corrupt_and_empty_payloads() {
+        assert!(super::check_pdf_metadata_checked("empty.pdf", b"").is_err());
+        assert!(super::check_pdf_metadata_checked("corrupt.pdf", b"not a pdf payload").is_err());
+        assert!(super::check_svg_metadata_checked("empty.svg", "").is_err());
+        assert!(super::check_svg_metadata_checked("plain.svg", "not markup").is_err());
+        assert!(super::check_html_metadata_checked("empty.html", "   ").is_err());
+        assert!(super::check_html_metadata_checked("plain.html", "not markup").is_err());
+        assert!(super::check_html_metadata_checked("ok.html", "<html><head><title>CurveBook</title></head></html>").unwrap().is_empty());
     }
 }

@@ -22,7 +22,9 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::from(EXIT_OK),
         Err(err) => {
             if wants_json_output(&args) {
-                println!("{}", err.to_json_string());
+                if !err.already_reported_json() {
+                    println!("{}", err.to_json_string());
+                }
             } else {
                 eprintln!("curvebook-cli: {err}");
                 if let Some(remediation) = err.remediation() {
