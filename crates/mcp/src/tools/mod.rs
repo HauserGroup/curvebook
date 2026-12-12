@@ -448,22 +448,33 @@ impl McpServerState {
     }
 
     /// Execute a fallible command closure against the active [`Session`], bumping
-    /// `session_mutation_generation` and syncing the GUI host only when `mutates_document` is
-    /// `true` and `f` succeeds.
+    /// `session_mutation_generation` and syncing the GUI host after a successful document mutation
+    /// or a change to the session's persisted-file state.
     pub(crate) fn try_mutate_active_session<T, E>(&mut self, mutates_document: bool, f: impl FnOnce(&mut Session) -> Result<T, E>) -> Result<T, E> {
-        let res = if let Some(host) = self.gui_host.as_mut()
+        let run = |session: &mut Session| {
+            let path = session.file_path().map(std::path::Path::to_path_buf);
+            let fingerprint = session.file_fingerprint().cloned();
+            let dirty = session.is_dirty();
+            let res = f(session);
+            let changed = (res.is_ok() && mutates_document)
+                || session.file_path() != path.as_deref()
+                || session.file_fingerprint() != fingerprint.as_ref()
+                || session.is_dirty() != dirty;
+            (res, changed)
+        };
+        let (res, changed) = if let Some(host) = self.gui_host.as_mut()
             && host.hosted_session().is_some()
             && let Some(hosted) = host.hosted_session_mut()
         {
-            let out = f(hosted);
-            if out.is_ok() && mutates_document {
+            let (out, changed) = run(hosted);
+            if changed {
                 host.sync_after_session_mutation();
             }
-            out
+            (out, changed)
         } else {
-            f(&mut self.session)
+            run(&mut self.session)
         };
-        if res.is_ok() && mutates_document {
+        if changed {
             self.bump_session_mutation_generation();
         }
         res

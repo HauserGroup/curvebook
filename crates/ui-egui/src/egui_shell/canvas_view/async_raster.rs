@@ -85,6 +85,19 @@ pub(super) struct RasterWorkerResults {
     pub(super) worker_spawn_count: u64,
 }
 
+impl RasterWorkerResults {
+    fn store_completed(&mut self, slot_key: (String, SheetId), req_key: RasterRequestKey, rendered: Option<RasterImage>) {
+        if let Some(pos) = self.completed.iter().position(|(sk, _, _)| *sk == slot_key) {
+            self.completed.remove(pos);
+        }
+        self.completed.push((slot_key, req_key, rendered));
+        if self.completed.len() > MAX_WORKER_RESULTS {
+            let (slot, request, _) = self.completed.remove(0);
+            self.last_submitted.retain(|(sk, rk)| *sk != slot || *rk != request);
+        }
+    }
+}
+
 pub(super) struct AsyncRasterWorkerOwner {
     pub(super) tx: RwLock<Option<mpsc::Sender<RasterJobRequest>>>,
     pub(super) results: Arc<RwLock<RasterWorkerResults>>,
@@ -262,13 +275,7 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
         if let Ok(mut guard) = results.write_or_recover() {
             guard.rendered_count = guard.rendered_count.saturating_add(1);
             if !superseded {
-                if let Some(pos) = guard.completed.iter().position(|(sk, _, _)| *sk == job.slot_key) {
-                    guard.completed.remove(pos);
-                }
-                guard.completed.push((job.slot_key, job.req_key, rendered));
-                while guard.completed.len() > MAX_WORKER_RESULTS {
-                    guard.completed.remove(0);
-                }
+                guard.store_completed(job.slot_key, job.req_key, rendered);
             }
         }
         if !superseded && let Some(ctx) = wake_guard.ctx.take() {
@@ -736,6 +743,49 @@ fn paint_polyline(
             painter.add(egui::Shape::closed_line(pts.to_vec(), st));
         } else {
             painter.add(egui::Shape::line(pts.to_vec(), st));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evicted_raster_can_be_resubmitted_without_forgetting_newer_work() {
+        for newer_pending in [false, true] {
+            let sheet_id = SheetId::new("graph");
+            let slot_key = (String::from("canvas"), sheet_id.clone());
+            let request = RasterRequestKey { sheet_id, mutation_seq: 0, width_px: 100, height_px: 100, dpi: 96, filter_slug: String::from("normal") };
+            let pending = RasterRequestKey { mutation_seq: u64::from(newer_pending), ..request.clone() };
+            let mut results = RasterWorkerResults::default();
+            results.last_submitted.push((slot_key.clone(), pending.clone()));
+            results.store_completed(slot_key.clone(), request, None);
+            // Other jobs can complete later despite being submitted earlier after coalescing.
+            for idx in 0..MAX_WORKER_RESULTS {
+                let sheet_id = SheetId::new(format!("other-{idx}"));
+                results.store_completed((String::from("canvas"), sheet_id.clone()), RasterRequestKey { sheet_id, ..pending.clone() }, None);
+            }
+            let (tx, rx) = mpsc::channel();
+            let handle = AsyncRasterWorkerHandle {
+                owner: Arc::new(AsyncRasterWorkerOwner {
+                    tx: RwLock::named("test.raster_tx", Some(tx)),
+                    results: Arc::new(RwLock::named("test.raster_results", results)),
+                    pending_jobs: Arc::new(AtomicUsize::new(0)),
+                    join: RwLock::named("test.raster_join", None),
+                }),
+            };
+            let scene = Arc::new(ChartScene::new("graph", "Graph", 100.0, 100.0, None));
+            assert!(matches!(
+                handle.poll_or_submit(slot_key.clone(), pending.clone(), &scene, CanvasPreviewFilter::Normal, &egui::Context::default()),
+                AsyncRasterPoll::InFlight
+            ));
+            if newer_pending {
+                assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)), "a newer pending request must stay pending");
+            } else {
+                let retried = rx.try_recv().expect("evicted raster request must be resubmitted");
+                assert_eq!((retried.slot_key, retried.req_key), (slot_key, pending));
+            }
         }
     }
 }

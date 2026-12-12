@@ -94,56 +94,7 @@ pub(super) fn execute_workspace_copy(app: &mut UiApp, dpi: u16) -> Result<UiInte
 }
 
 pub(super) fn execute_grid_clipboard_copy(app: &mut UiApp, cut: bool) -> Result<UiIntentOutcome, EngineError> {
-    let x_target = {
-        let doc = app.session.document();
-        doc.active_sheet_id.as_ref().and_then(|ds_id| {
-            let ds = doc.data_sheet(ds_id)?;
-            if app.grid.active_cell_for_sheet(ds_id).is_none()
-                && let Some((xr, xs)) = app.grid.active_x_cell_for_sheet(ds_id)
-            {
-                let mut tsv = String::new();
-                if let Some(cell) = ds.archetype.x_or_time_cell(xr, xs) {
-                    match &cell.value {
-                        curvebook_doc::CellValue::Empty => {}
-                        curvebook_doc::CellValue::Number(v) if v.is_finite() => {
-                            let normalized = if *v == 0.0 { 0.0 } else { *v };
-                            let s = format!("{normalized}");
-                            if app.locale_preset.decimal_separator == ',' {
-                                tsv.push_str(&s.replace('.', ","));
-                            } else {
-                                tsv.push_str(&s);
-                            }
-                        }
-                        curvebook_doc::CellValue::Number(_) => {}
-                        curvebook_doc::CellValue::Text(s) => tsv.push_str(s),
-                    }
-                }
-                let readonly = crate::egui_shell::data_grid::shortcuts::is_x_column_readonly(ds);
-                Some((ds_id.clone(), xr, xs, tsv, readonly))
-            } else {
-                None
-            }
-        })
-    };
-    if let Some((ds_id, xr, xs, tsv, readonly)) = x_target {
-        app.interaction.last_clipboard_text = Some(tsv.clone());
-        if let Err(err) = app.write_clipboard_text(&tsv) {
-            let detail =
-                if cut { format!("OS clipboard cut failed ({err}); cells were not cleared.") } else { format!("OS clipboard copy failed ({err}).") };
-            return Err(EngineError::with_code(ErrorCode::IoError, detail)
-                .with_remediation("Retry the clipboard operation or check OS clipboard permissions."));
-        }
-        if cut && !readonly {
-            let outcome = app.execute_session_ui_cmd(
-                "table.setXCells",
-                serde_json::json!({ "sheet_id": ds_id.as_str(), "row": xr, "subcol": xs, "value": serde_json::Value::Null }),
-            )?;
-            return Ok(UiIntentOutcome::Engine { command_id: String::from("table.setXCells"), outcome });
-        }
-        return Ok(UiIntentOutcome::ShellUpdated);
-    }
-
-    let (plan, clear_reqs, frozen) = {
+    let (plan, clear_reqs, clear_x_req) = {
         let doc = app.session.document();
         let Some(ds_id) = doc.active_sheet_id.as_ref().filter(|id| doc.data_sheet(id).is_some()) else {
             return Ok(UiIntentOutcome::ShellUpdated);
@@ -156,7 +107,9 @@ pub(super) fn execute_grid_clipboard_copy(app: &mut UiApp, cut: bool) -> Result<
             .prepare_clipboard_selection(ds, app.locale_preset.decimal_separator)
             .map_err(|msg| EngineError::with_code(ErrorCode::Conflict, msg))?;
         let clear_reqs = if cut && !ds.frozen { plan.clear_cells_requests(ds) } else { Vec::new() };
-        (plan, clear_reqs, ds.frozen)
+        let clear_x_req =
+            if cut && !crate::egui_shell::data_grid::shortcuts::is_x_column_readonly(ds) { plan.clear_x_cell_request(ds) } else { None };
+        (plan, clear_reqs, clear_x_req)
     };
     app.interaction.last_clipboard_text = Some(plan.tsv.clone());
     if let Err(err) = app.write_clipboard_text(&plan.tsv) {
@@ -166,7 +119,11 @@ pub(super) fn execute_grid_clipboard_copy(app: &mut UiApp, cut: bool) -> Result<
             EngineError::with_code(ErrorCode::IoError, detail).with_remediation("Retry the clipboard operation or check OS clipboard permissions.")
         );
     }
-    if cut && !frozen && !clear_reqs.is_empty() {
+    if let Some(params) = clear_x_req {
+        let outcome = app.execute_session_ui_cmd("table.setXCells", params)?;
+        return Ok(UiIntentOutcome::Engine { command_id: String::from("table.setXCells"), outcome });
+    }
+    if !clear_reqs.is_empty() {
         let last_outcome = app.execute_atomic_group(|a| {
             let mut out = None;
             for params in clear_reqs {

@@ -179,15 +179,37 @@ impl TaskRegistryInner {
     }
 
     fn active_count(&self) -> usize {
-        self.tasks.iter().filter(|entry| !entry.outcome.status().is_terminal()).count()
+        self.tasks.iter().filter(|entry| entry.completed_at.is_none()).count()
     }
 
     fn evict_one_terminal(&mut self) -> bool {
-        if let Some(pos) = self.tasks.iter().position(|entry| entry.outcome.status().is_terminal()) {
+        if let Some(pos) = self.tasks.iter().position(|entry| entry.completed_at.is_some()) {
             let _ = self.tasks.remove(pos);
             return true;
         }
         false
+    }
+
+    fn finish_task(&mut self, task_id: &str, outcome: TaskOutcome, finished_at: Instant) {
+        let Some(entry) = self.tasks.iter_mut().find(|entry| entry.id == task_id) else {
+            return;
+        };
+        if !entry.outcome.status().is_terminal() {
+            entry.outcome = if entry.cancel_token.load(Ordering::Acquire) {
+                TaskOutcome::Cancelled { message: String::from("task cancelled") }
+            } else if matches!(outcome, TaskOutcome::Completed { updated_session: Some(_), .. })
+                && self.latest_known_generation != entry.base_session_generation
+            {
+                let (message, error_payload) = conflict_failure_parts();
+                TaskOutcome::Failed { message, error_payload }
+            } else {
+                outcome
+            };
+        } else {
+            drop(outcome);
+        }
+        entry.completed_at = Some(finished_at);
+        self.enforce_retained_session_cap();
     }
 }
 
@@ -209,7 +231,7 @@ impl TaskRegistry {
         Self { inner: Arc::new(Mutex::named("mcp.task_registry", TaskRegistryInner::default())) }
     }
 
-    /// Number of currently running (`working`) background tasks.
+    /// Number of background workers still running, including workers processing cancellation.
     #[must_use]
     pub(crate) fn active_count(&self) -> usize {
         self.inner.lock().map_or(0, |guard| guard.active_count())
@@ -248,7 +270,6 @@ impl TaskRegistry {
         let ttl = Duration::from_millis(ttl_ms);
         let base_session_generation = state.session_mutation_generation();
         let before_hash = state.sheet_inventory_hash();
-        let worker_snapshot = state.snapshot_for_async_task();
         let cancel_token = Arc::new(AtomicBool::new(false));
 
         let task_id = {
@@ -281,15 +302,17 @@ impl TaskRegistry {
             id
         };
 
+        let worker_snapshot = state.snapshot_for_async_task();
         let registry_ref = Arc::clone(&self.inner);
         let worker_task_id = task_id.clone();
         let worker_cancel = Arc::clone(&cancel_token);
         let spawn_res = std::thread::Builder::new().name(format!("mcp-{task_id}")).spawn(move || {
-            let mut worker_state = worker_snapshot.into_state();
-            let worker_initial_generation = worker_state.session_mutation_generation();
             let outcome = if worker_cancel.load(Ordering::Acquire) {
+                drop(worker_snapshot);
                 TaskOutcome::Cancelled { message: String::from("task cancelled") }
             } else {
+                let mut worker_state = worker_snapshot.into_state();
+                let worker_initial_generation = worker_state.session_mutation_generation();
                 match call_tool_with_cancel(&mut worker_state, &tool_name, arguments, Arc::clone(&worker_cancel)) {
                     Ok(result) => {
                         let reported_cancelled = result.is_error
@@ -328,28 +351,7 @@ impl TaskRegistry {
 
             let finished_at = Instant::now();
             if let Ok(mut guard) = registry_ref.lock() {
-                let latest_generation = guard.latest_known_generation;
-                let mut updated = false;
-                if let Some(entry) = guard.tasks.iter_mut().find(|entry| entry.id == worker_task_id)
-                    && !entry.outcome.status().is_terminal()
-                {
-                    let final_outcome = if worker_cancel.load(Ordering::Acquire) {
-                        TaskOutcome::Cancelled { message: String::from("task cancelled") }
-                    } else if matches!(outcome, TaskOutcome::Completed { updated_session: Some(_), .. })
-                        && latest_generation != entry.base_session_generation
-                    {
-                        let (message, error_payload) = conflict_failure_parts();
-                        TaskOutcome::Failed { message, error_payload }
-                    } else {
-                        outcome
-                    };
-                    entry.outcome = final_outcome;
-                    entry.completed_at = Some(finished_at);
-                    updated = true;
-                }
-                if updated {
-                    guard.enforce_retained_session_cap();
-                }
+                guard.finish_task(&worker_task_id, outcome, finished_at);
             }
         });
 
@@ -466,7 +468,6 @@ impl TaskRegistry {
         }
         entry.cancel_token.store(true, Ordering::Release);
         entry.outcome = TaskOutcome::Cancelled { message: String::from("task cancelled") };
-        entry.completed_at = Some(now);
         Ok(json!({}))
     }
 }
@@ -568,5 +569,41 @@ mod tests {
         };
         assert!(!record.is_expired(completed_at + Duration::from_millis(500)), "must not expire immediately after completing past created_at + ttl");
         assert!(record.is_expired(completed_at + Duration::from_millis(1_000)), "must expire once ttl elapses after completed_at");
+    }
+
+    #[test]
+    fn cancelled_task_holds_its_worker_slot_until_worker_completion() {
+        let mut state = McpServerState::new();
+        let registry = state.task_registry();
+        let now = Instant::now();
+        {
+            // Hold the registry at full capacity without depending on worker timing.
+            let mut inner = registry.inner.lock().expect("registry lock");
+            for idx in 1..=MAX_CONCURRENT_TASKS {
+                inner.tasks.push_back(TaskRecord {
+                    id: format!("task-{idx}"),
+                    created_at: now,
+                    completed_at: None,
+                    ttl: Duration::from_millis(MIN_TASK_TTL_MS),
+                    ttl_ms: MIN_TASK_TTL_MS,
+                    poll_interval_ms: DEFAULT_POLL_INTERVAL_MS,
+                    base_session_generation: 0,
+                    cancel_token: Arc::new(AtomicBool::new(false)),
+                    outcome: TaskOutcome::Working,
+                });
+            }
+        }
+
+        registry.cancel_task("task-1").expect("cancel working task");
+        assert_eq!(registry.get_task("task-1", &mut state).unwrap()["status"], "cancelled");
+        let busy = registry.submit_tool_task(&state, String::from("command_batch"), json!({ "commands": [] }), TaskRequestOptions::default());
+        assert_eq!(busy.expect_err("worker slot is still held").0, ERR_SERVER_BUSY);
+
+        let mut inner = registry.inner.lock().expect("registry lock");
+        inner.prune_expired(now + Duration::from_secs(60));
+        assert!(!inner.evict_one_terminal(), "a cancelled task can still have a live worker");
+        inner.finish_task("task-1", evicted_session_failure_outcome(), now + Duration::from_secs(60));
+        assert_eq!(inner.active_count(), MAX_CONCURRENT_TASKS - 1);
+        assert!(inner.evict_one_terminal(), "the finished worker's record can be evicted");
     }
 }

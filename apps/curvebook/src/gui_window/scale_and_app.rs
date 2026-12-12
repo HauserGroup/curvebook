@@ -600,7 +600,7 @@ pub fn run_native_desktop_with_control(
     impl Drop for PendingRuntimeShutdownGuard {
         fn drop(&mut self) {
             if let Some(mut rt) = self.0.take() {
-                let _ = rt.close_all_force();
+                let _ = rt.close_clean_windows_force();
             }
         }
     }

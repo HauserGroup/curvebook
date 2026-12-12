@@ -620,8 +620,7 @@ impl DesktopHostRuntime {
     /// # Errors
     /// Returns an error if closing any clean window's recovery journal fails.
     pub fn close_clean_windows_force(&mut self) -> Result<(), DesktopHostError> {
-        let clean_ids: Vec<DesktopWindowId> =
-            self.windows.iter().filter_map(|(&id, win)| (!win.app().session().is_dirty() && win.dirty_commands.is_empty()).then_some(id)).collect();
+        let clean_ids: Vec<DesktopWindowId> = self.windows.iter().filter_map(|(&id, win)| (!win.has_unsaved_changes()).then_some(id)).collect();
         let mut errors = Vec::new();
         for id in clean_ids {
             self.persist_window_preferences(id);
