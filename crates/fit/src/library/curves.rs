@@ -1044,9 +1044,8 @@ struct WeibullPeak;
 impl ParametricModel for WeibullPeak {
     impl_static_meta!("weibull_peak", "Weibull density curve", EquationCategory::Peak, ["Amplitude", "Scale", "Shape"]);
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let x0 = x.first().copied()?;
-        let (amp, scale, shape) = (params[0], params[1], params[2]);
-        if !x0.is_finite() || x0 < 0.0 || !amp.is_finite() || !scale.is_finite() || scale <= 0.0 || !shape.is_finite() || shape <= 0.0 {
+        let (x0, [amp, scale, shape]) = checked_eval_1d::<3>(x, params)?;
+        if x0 < 0.0 || scale <= 0.0 || shape <= 0.0 {
             return None;
         }
         if x0 == 0.0 {
@@ -1323,12 +1322,12 @@ impl ParametricModel for StraightLine {
         let y = if self.through_origin { params[0] * x0 } else { params[0] * x0 + params[1] };
         y.is_finite().then_some(y)
     }
-    fn grad(&self, x: &[f64], _params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
+    fn grad(&self, x: &[f64], params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
         let Some(&x0) = x.first() else {
             return false;
         };
         let p_len = if self.through_origin { 1 } else { 2 };
-        if !x0.is_finite() || out.len() < p_len {
+        if !x0.is_finite() || !all_finite_params(params, p_len) || out.len() < p_len {
             return false;
         }
         out[0] = x0;
@@ -1457,11 +1456,12 @@ impl ParametricModel for Polynomial {
         }
         acc.is_finite().then_some(acc)
     }
-    fn grad(&self, x: &[f64], _params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
+    fn grad(&self, x: &[f64], params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
         let Some(&x0) = x.first() else {
             return false;
         };
-        if !x0.is_finite() || out.len() < self.degree + 1 {
+        let p_len = self.degree + 1;
+        if !x0.is_finite() || !all_finite_params(params, p_len) || out.len() < p_len {
             return false;
         }
         let mut xp = 1.0;
@@ -1901,13 +1901,10 @@ impl ParametricModel for LogExponentialGrowth {
         y.is_finite().then_some(y)
     }
 
-    fn grad(&self, x: &[f64], _params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
-        let Some(&t) = x.first() else {
+    fn grad(&self, x: &[f64], params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
+        let Some((t, _)) = checked_grad_1d::<2>(x, params, out) else {
             return false;
         };
-        if !t.is_finite() || out.len() < 2 {
-            return false;
-        }
         out[0] = 1.0;
         out[1] = t;
         true
