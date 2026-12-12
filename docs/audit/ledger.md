@@ -14,7 +14,7 @@ Append-only ledger for verified code-audit findings. Once findings are remediate
   - `P1` — Wrong scientific/statistical result, major functional bug, or severe robustness gap
   - `P2` — Moderate bug, edge-case gap, or meaningful performance/maintainability issue
   - `P3` — Minor issue or low-risk cleanup
-- **Finding IDs:** Sequential starting at `CB-694` (`CB-001`–`CB-693` were remediated prior to `v0.1.0-beta.4`). Zero gaps or duplicates.
+- **Finding IDs:** Sequential starting at `CB-831` (`CB-001`–`CB-830` were remediated). Zero gaps or duplicates.
 
 ### Entry Template
 
