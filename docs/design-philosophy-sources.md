@@ -2,6 +2,8 @@
 
 These are working notes for the [CurveBook Design Philosophy](design-philosophy.md). They follow the [Statistical Philosophy's source review](https://github.com/HauserGroup/curvebook/blob/docs/statistics-philosophy/docs/statistical-philosophy-sources.md). A triage verdict records a proposal for discussion.
 
+**Current scope.** Read for the desktop interface, starting with menu organisation and command discovery. Use the actual tasks of finding, understanding and repeating commands to judge the applicability of a paper. Route claims about plot encodings and layouts to [Figure Design](figure-design.md) under verdict 3.
+
 ## Triage a reading
 
 - **Sources first:** Record the passage here before writing the rule or decision it supports. Cite only sources listed as read; page/chapter locators and worked figures live here rather than cluttering the main file (keep main-text citations to at most ~3 key sources per rule).
@@ -18,16 +20,6 @@ These are working notes for the [CurveBook Design Philosophy](design-philosophy.
 
 ## Versions read
 
-### Weissgerber et al. (2015)
-
-**Version and locator.** Published article, Figures 1 and 2. [Beyond Bar and Line Graphs](https://doi.org/10.1371/journal.pbio.1002128)
-
-**What the examples show.** Groups with similar means and standard errors can have different distributions. For paired data, the summary bars also conceal whether changes are consistent within pairs. Showing the paired observations and their differences exposes patterns the summaries leave open.
-
-**CurveBook implication.** Strengthens the existing figure rules to show individual observations and use connecting lines for known pairs. The examples concern small samples of continuous data and leave the choice of marks and spacing to the designer. **Verdict 1.** [Figure design, F4.1 and F4.8](figure-design.md#4-honest-defaults)
-
-**Case to review.** Compare a summary with a paired display at single-column width using the same small dataset. Can the reader tell whether the change is consistent across pairs? Try a denser example to see where connecting lines become hard to follow.
-
 ### Green and Petre (1996)
 
 **Version and locator.** Author manuscript, “Hidden Dependencies” and “Visibility”. [Manuscript](https://citeseerx.ist.psu.edu/document?doi=ad745bd2f3147f486f4b447fa80a3d32d75f599a&repid=rep1&type=pdf), [Published article](https://doi.org/10.1006/jvlc.1996.0009)
@@ -36,7 +28,19 @@ These are working notes for the [CurveBook Design Philosophy](design-philosophy.
 
 **CurveBook implication.** Sharpens the rationale for showing which results or graphs depend on a source sheet and which results are stale. The framework gives us a way to review those relationships. Choosing the location and wording of a cue is a CurveBook design decision. **Verdict 1.** [Design Philosophy, DP2](design-philosophy.md#dp2-the-scientist-stays-in-control-and-can-see-what-happened-draft), [Interface design, Cognitive Dimensions check](interface-design.md#12-cognitive-dimensions-check-green--petre-1996)
 
-**Case to review.** Open a project with an excluded observation, a linked fit and a figure. From the result, can the scientist find the source, determine whether the fit reflects the exclusion and recognise a stale figure before export?
+**Menu case to review.** From an existing results sheet, find the setting for a reviewer who asks for a different correction. Can the scientist identify the analysis the command acts on before they open it? Check the same command from another sheet and see whether the change in target is clear.
+
+## Figure Design referrals
+
+### Weissgerber et al. (2015)
+
+**Version and locator.** Published article, Figures 1 and 2. [Beyond Bar and Line Graphs](https://doi.org/10.1371/journal.pbio.1002128)
+
+**What the examples show.** Groups with similar means and standard errors can have different distributions. For paired data, the summary bars also conceal whether changes are consistent within pairs. Showing the paired observations and their differences exposes patterns the summaries leave open.
+
+**CurveBook implication · Verdict 3.** Route to Figure Design. Strengthens the existing figure rules to show individual observations and use connecting lines for known pairs. The examples concern small samples of continuous data and leave the choice of marks and spacing to the designer. [Figure design, F4.1 and F4.8](figure-design.md#4-honest-defaults)
+
+**Case to review.** Compare a summary with a paired display at single-column width using the same small dataset. Can the reader tell whether the change is consistent across pairs? Try a denser example to see where connecting lines become hard to follow.
 
 ### Cleveland and McGill (1984)
 
@@ -46,8 +50,8 @@ These are working notes for the [CurveBook Design Philosophy](design-philosophy.
 
 **What the figures demonstrate.** Figures 24 and 25 show the same values as stacked bars and as grouped dots with one scale. Figures 26–28 show how plotting the vertical difference between curves directly exposes patterns that are hard to judge from their apparent separation. These are worked examples. The experiments measured quick quantitative judgments on specific charts, and the broader ranking of encodings is a hypothesis.
 
-**CurveBook implication · Verdict 1.** Sharpen the rationale for F1.4 and V10.2. Identify the comparison first. For a comparison of magnitudes, give the values a common scale and keep the relevant marks close where the layout allows. The study compared categories to each other, including in the pie condition. Its results address that task, while judging one part against the whole is a separate task. [Figure principles, F1.4](figure-design.md#1-principles), [Design language, V10.2](design-language.md#10-figures-and-data-colour), [Recorded parts-of-whole decision](figure-design.md#11-recorded-decisions)
+**CurveBook implication · Verdict 3.** Route to Figure Design. Sharpens the rationale for F1.4 and V10.2. Identify the comparison first. For a comparison of magnitudes, give the values a common scale and keep the relevant marks close where the layout allows. The study compared categories to each other, including in the pie condition. Its results address that task, while judging one part against the whole is a separate task. [Figure principles, F1.4](figure-design.md#1-principles), [Design language, V10.2](design-language.md#10-figures-and-data-colour), [Recorded parts-of-whole decision](figure-design.md#11-recorded-decisions)
 
-**CurveBook implication · Verdict 1.** Provides a direct source for F5.4. When the difference between two curves is the question, give the difference its own axis. The original curves show the underlying responses. [Figure integrity, F5.4](figure-design.md#51-integrity)
+**Related Figure Design rule.** Provides a direct source for F5.4. When the difference between two curves is the question, give the difference its own axis. The original curves show the underlying responses. [Figure integrity, F5.4](figure-design.md#51-integrity)
 
 **Worked case.** Compare a component worth 20 in group A with the same component worth 30 in group B. If they start at 40 and 10 in a stack, their top edges are at 60 and 40. An aligned dot plot puts the comparison at 20 and 30 on one scale. The remaining review question is whether the figure also needs to show the group totals, and how to keep both comparisons legible at single-column width.

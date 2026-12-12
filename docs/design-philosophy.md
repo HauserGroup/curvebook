@@ -2,6 +2,8 @@
 
 > **Draft for discussion.** This is a contributor guide to the choices CurveBook makes and why. The [design specs](#8-where-the-rules-live-today) hold the binding rules.
 
+**Current scope.** This pass focuses on the desktop interface and starts with [complicated menus](#7-interface). How can a scientist find an unfamiliar command, get back to a familiar one, and tell what it will act on? That includes menu labels, groups and nesting, which actions surface in context, and how the toolbar, command palette and keyboard shortcuts help people find or repeat commands. Plot encodings and layouts belong to [Figure Design](figure-design.md).
+
 ## 1. The philosophy
 
 > **Opinionated, and we show our work.** CurveBook makes deliberate choices about statistics, figures and the interface. It makes consequential defaults visible and gives scientists a way to choose a defensible alternative. Results show how they were produced. Design decisions state their reasons and how far the evidence supports them.
@@ -34,7 +36,7 @@ First ask what the choice could change, who has the information needed to decide
 - **Explain the choice** when several consequential options remain defensible. Name the assumption or trade-off that would lead someone to choose each one. A visible, easily reversible default can still help if the choice can be checked before someone relies on the result.
 - **Use the shared pattern** for routine presentation decisions. A panel header can inherit its height from the common layout. A departure that makes a warning easier to see has a reason worth recording.
 
-Some boundaries protect the meaning of what CurveBook produces. A bar chart includes its baseline because its lengths encode values. That boundary still leaves scientists free to choose a plot with another encoding. [Figure design, F4.4](figure-design.md#4-honest-defaults)
+Some boundaries protect a route the scientist has learned. Within a sheet type, a command that still applies to that sheet keeps its place when the selection changes. Explain why it is disabled when it cannot act on the current selection. [Interface design, I4.7](interface-design.md#4-commands-and-action-hierarchy)
 
 For a consequential or surprising choice, record the decision, its reason and the strength of the evidence. Say what users can change, what the trade-off is and where they can see it. Cite research for the claim it supports. Name convention, familiarity or judgment when that is the basis. Routine spec rules can share a rationale at the level where the choice was made.
 
@@ -69,13 +71,13 @@ This can add a decision at import or analysis setup. It makes changes to the und
 
 ---
 
-## 5. Statistics
+## 5. Statistics in the broader draft
 
 The Statistical Philosophy draft develops the method and reporting commitments in detail. It puts estimates and uncertainty first, keeps the method visible, and preserves the method a saved result used. Its reporting commitment is about where readers can recover the number. If a contrast was tested, the result reports the numeric *P* value where available. Optional symbols on a figure can refer back to the result. [Statistical Philosophy draft, SP1, SP4 and SP8](https://github.com/HauserGroup/curvebook/pull/315), [Figure design, F4.6](figure-design.md#4-honest-defaults)
 
 ---
 
-## 6. Figures
+## 6. Figures in the broader draft
 
 Choose a default figure that exposes the information readers need to interpret it. The default column and grouped graphs show individual replicates with the summary because a summary can conceal different distributions. A beeswarm gives crowded points room. Mark size, spacing and stroke weight help the reader see both the individual values and the summary at final size. A reader should be able to tell what error bars represent and what a fitted line or annotation refers to. [Figure design principles](figure-design.md#1-principles), [Figure defaults](figure-design.md#4-honest-defaults)
 
@@ -121,6 +123,8 @@ These proposals give us concrete placements to review.
 
 Some infrequent actions will take another step. A stable path makes that step easier to find again.
 
+**First menu case.** A reviewer asks for a different correction in an existing analysis. Walk through how a scientist would find the setting, confirm which analysis it applies to, and find it again after returning to the project. Compare browsing from the results sheet with opening the analysis settings from the main menu. Check whether each route uses the same label and makes the action's target clear.
+
 ---
 
 ### DP5 Familiar placement *(draft)*
@@ -145,10 +149,10 @@ Some infrequent actions will take another step. A stable path makes that step ea
 
 ## 9. Open questions
 
-In a design review, ask whether the scientist can see what CurveBook did, understand why and act on it when a choice affects their conclusion.
+In this pass, ask whether the scientist can find the command they need, tell where it acts and find it again later.
 
 1. **What do scientists need to recognise when they return after time away?** Walk through an existing project and see which names, locations and status cues help them get oriented.
 2. **What should a scientist expect to find on the toolbar when switching sheet types** (`DP4.1`)? The toolbar has familiar landmarks and a changing set of sheet-specific actions.
 3. **Where do existing menus make commands hard to find** (`DP4`)? Walk through representative tasks before deciding when to add a group or category.
 4. **Where do palette synonyms live** (`DP4.6`), and how are they translated?
-5. **Which decisions need an explicit boundary** (§2)? For each candidate, identify what the product can guarantee and which alternatives preserve the scientific meaning.
+5. **When does an option deserve a menu item of its own?** Compare a rare setting inside an analysis with an action that can be used independently across several sheets.
