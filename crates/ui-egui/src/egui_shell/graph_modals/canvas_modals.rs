@@ -72,7 +72,7 @@ impl egui::Widget for LocalizedNumericStepper<'_> {
             }
 
             // Reserve both buttons plus item spacing so the stepper never overflows its slot.
-            let text_w = (row.available_width() - 2.0 * STEPPER_BTN_PT - 2.0 * row.spacing().item_spacing.x).clamp_or_lo(24.0, 96.0);
+            let text_w = (row.available_width() - 2.0 * STEPPER_BTN_PT - 2.0 * row.spacing().item_spacing.x).clamp_or_lo(76.0, 96.0);
             let te_resp = row.add_sized(
                 egui::vec2(text_w, STEPPER_BTN_PT),
                 crate::egui_shell::ui_kit::singleline_text_edit(&mut draft).id(text_id).clip_text(true),
