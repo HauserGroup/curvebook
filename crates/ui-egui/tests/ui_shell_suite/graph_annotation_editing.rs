@@ -339,6 +339,7 @@ fn diagonal_line_empty_bbox_corner_passes_through_while_segment_hits() -> TestRe
             arrowhead: true,
             dash: LineDashStyle::Solid,
             color: Rgba8 { r: 0x11, g: 0x11, b: 0x11, a: 0xff },
+            width_pt: None,
         },
     ];
     exec(&mut driver.state_mut().app, "graph.setSpec", json!({ "sheet_id": gs_id.as_str(), "spec": { "annotations": annotations } }))?;

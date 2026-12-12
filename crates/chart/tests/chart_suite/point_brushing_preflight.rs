@@ -366,3 +366,44 @@ fn preflight_check_scene_detects_all_issues_and_passes_clean_figure() {
     assert!(issues.iter().any(|i| i.code == "hairline_stroke"));
     assert!(issues.iter().any(|i| i.code == "text_outside_canvas"));
 }
+
+#[test]
+fn preflight_check_scene_for_raster_applies_export_scale_and_catches_vertical_squash() {
+    use curvebook_chart::preflight_check_scene_for_raster;
+    use curvebook_text::ExportTypography;
+
+    let mut scene = ChartScene::new("raster-pf", "Raster Preflight", 360.0, 260.0, Some(Rgba8::WHITE));
+    scene.plot_rect_pt = RectPt::new(40.0, 20.0, 280.0, 200.0);
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("Axis Label"),
+        anchor_pt: PointPt::new(180.0, 240.0),
+        anchor: TextAnchor::Middle,
+        font_size_pt: 8.5,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(40.0, 220.0), PointPt::new(320.0, 220.0)),
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 0.4)),
+        clip: None,
+    });
+
+    // At 1:1 print scale (1500 x 1083 px at 300 dpi -> 360 x 260 pt), preflight is clean.
+    assert!(preflight_check_scene(&scene).is_empty());
+    assert!(preflight_check_scene_for_raster(&scene, ExportTypography::bundled_only(), 1500, 1083, 300).is_empty());
+
+    // 360 pt scene exported 750 px wide at 300 dpi -> printed width 180 pt (scale = 0.5):
+    // 8.5 pt label becomes 4.25 pt (< 5.0 pt) and 0.4 pt stroke becomes 0.200 pt (< 0.25 pt).
+    let issues_half = preflight_check_scene_for_raster(&scene, ExportTypography::bundled_only(), 750, 542, 300);
+    let font_issue = issues_half.iter().find(|i| i.code == "min_font_size").expect("must flag shrunk label");
+    assert!(font_issue.message.contains("4.25 pt"), "expected 4.25 pt in message, got: {}", font_issue.message);
+    let stroke_issue = issues_half.iter().find(|i| i.code == "hairline_stroke").expect("must flag shrunk stroke");
+    assert!(stroke_issue.message.contains("0.200 pt"), "expected 0.200 pt in message, got: {}", stroke_issue.message);
+
+    // Non-uniform vertical squash: full width (1500 px at 300 dpi -> scale_x = 1.0),
+    // half height (542 px at 300 dpi -> scale_y ≈ 0.5003). min(scale_x, scale_y) must still catch it.
+    let issues_squash = preflight_check_scene_for_raster(&scene, ExportTypography::bundled_only(), 1500, 542, 300);
+    assert!(issues_squash.iter().any(|i| i.code == "min_font_size"), "vertical squash must trigger min_font_size: {issues_squash:?}");
+    assert!(issues_squash.iter().any(|i| i.code == "hairline_stroke"), "vertical squash must trigger hairline_stroke: {issues_squash:?}");
+}

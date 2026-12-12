@@ -11,10 +11,12 @@ use curvebook_stats::survival::kaplan_meier_curve;
 use curvebook_text::{RichText, measure_text_pt_with_typography, parse_markup};
 
 use super::shared::{
-    LegendEntry, PlotMarginConfig, SegmentedFrameSpec, alpha_fill, draw_empty_open_frame, draw_legend_entries, layout_and_render_segmented_chrome,
-    path_line, path_move, polygon_path, resolve_fresh_data_sheet_or_upstream, solid_stroke,
+    PlotMarginConfig, SegmentedFrameSpec, alpha_fill, draw_empty_open_frame, layout_and_render_segmented_chrome, path_line, path_move, polygon_path,
+    resolve_fresh_data_sheet_or_upstream, solid_stroke,
 };
+use crate::markers::MarkerSizingMode;
 use crate::scales::compute_segment_tick_values;
+use crate::scales::{LegendEntry, LegendPlacement, render_legend_with_placement};
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, PositionedText, RectPt, ScenePrimitive, SourceCellId, TextAnchor,
 };
@@ -151,13 +153,7 @@ pub(super) fn compile_survival(
                 user_offset_pt: graph.spec.series.get(idx).and_then(|s| s.direct_label_offset_pt),
             });
         }
-        legend_entries.push(LegendEntry {
-            label: cohort.label.clone(),
-            color: cohort.color,
-            marker: None,
-            dash: Some(LineDashStyle::Solid),
-            is_line: true,
-        });
+        legend_entries.push(LegendEntry::line(cohort.label.clone(), cohort.color, LineDashStyle::Solid));
     }
 
     if show_nar {
@@ -166,7 +162,15 @@ pub(super) fn compile_survival(
     let direct_placed = direct_candidates.len() == cohorts.len()
         && crate::scales::direct_labels::try_place_and_render_direct_labels(scene, &graph.spec, doc, info_id, &style, &direct_candidates, typography);
     if !direct_placed {
-        draw_legend_entries(scene, &graph.spec, &legend_entries, doc, typography);
+        let _ = render_legend_with_placement(
+            &graph.spec.legend,
+            &legend_entries,
+            doc,
+            info_id,
+            LegendPlacement { outside_right: true, marker_sizing: MarkerSizingMode::from_profile(style.profile), ..Default::default() },
+            scene,
+            typography,
+        );
     }
     Ok(())
 }

@@ -696,6 +696,7 @@ fn frames_thresholds_dual_y2_tick_formats_and_annotations() {
                 arrowhead: true,
                 dash: LineDashStyle::Solid,
                 color: Rgba8::BLACK,
+                width_pt: None,
             },
         ];
         let scene = compile_graph(&g, &doc).unwrap();
@@ -2302,9 +2303,11 @@ fn sec09_02_categorical_summary_geom_mean_capless_log_clamp_before_after_and_ove
     let hit = scene_ba.hit_test_point(row2_pt.center_pt, 2.0).expect("hit_test_point should find overridden point");
     assert_eq!(hit.source_cell.row, 2);
     let override_spans = path_fill_spans_with_color(&scene_ba, override_color);
+    let expected_diamond_span =
+        2.0 * curvebook_chart::marker_effective_radius(6.0, MarkerShape::Diamond, curvebook_chart::MarkerSizingMode::EqualArea);
     assert!(
-        override_spans.iter().any(|&(w, h)| (w - 12.0).abs() < 2.5 && (h - 12.0).abs() < 2.5),
-        "per-cell point override on row 2 must apply custom size_pt=12.0 & fill_color: {override_spans:?}"
+        override_spans.iter().any(|&(w, h)| (w - expected_diamond_span).abs() < 0.5 && (h - expected_diamond_span).abs() < 0.5),
+        "per-cell point override on row 2 must apply custom size_pt=12.0 (equal-area diamond span {expected_diamond_span:.2} pt) & fill_color: {override_spans:?}"
     );
 
     // ScatterAndLine custom stroke and marker color honoring

@@ -11,7 +11,7 @@ use curvebook_chart::scales::{
     render_annotations, render_legend, resolve_template_hooks, scale_inverse, scale_transform, split_polyline_across_segments,
 };
 use curvebook_chart::scene::preflight_check_scene;
-use curvebook_chart::{ChartScene, FillPaint, PathCmd, PointPt, RectPt, ScenePrimitive, TextAnchor, compile_graph};
+use curvebook_chart::{ChartScene, FillPaint, Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, TextAnchor, compile_graph};
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, AnnotationShapeKind, AxisSegment, AxisSpec, AxisThreshold, BreakOrnament, CategoricalTickSource, Cell, CiBound,
     ColumnDesignHint, ColumnTable, ConstantValue, DataSheet, DescriptiveSpec, EquationDisplayMode, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec,
@@ -21,7 +21,7 @@ use curvebook_doc::{
 };
 use curvebook_math::AxisScale;
 use curvebook_math::dist::norm_ppf;
-use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, Rgba8};
+use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, PaletteId, Rgba8};
 use curvebook_text::{LocaleNumberPolicy, SpanScript};
 use proptest::prelude::*;
 
@@ -683,6 +683,7 @@ fn thresholds_shaded_zones_legends_and_all_graph_annotations_compile() {
             arrowhead: true,
             dash: LineDashStyle::Solid,
             color: Rgba8::BLACK,
+            width_pt: None,
         },
         GraphAnnotation::Shape {
             kind: AnnotationShapeKind::Rectangle,
@@ -757,6 +758,7 @@ fn thresholds_shaded_zones_legends_and_all_graph_annotations_compile() {
                 arrowhead: true,
                 dash: LineDashStyle::Solid,
                 color: Rgba8::BLACK,
+                width_pt: None,
             },
             GraphAnnotation::EmbeddedResultTable {
                 result_sheet_id: SheetId::new("missing-fit"),
@@ -2278,5 +2280,248 @@ fn dose_response_scene_plot_rect_and_paths_match_pre_r29_2_baseline() -> TestRes
         })
         .collect();
     assert_eq!(y_labels, vec!["0.00", "0.25", "0.50", "0.75", "1.00"]);
+    Ok(())
+}
+
+fn polygon_shoelace_area(path: &Path2D) -> f64 {
+    let mut pts = Vec::new();
+    for cmd in &path.commands {
+        match cmd {
+            PathCmd::MoveTo(p) | PathCmd::LineTo(p) => pts.push(*p),
+            _ => {}
+        }
+    }
+    if pts.len() < 3 {
+        return 0.0;
+    }
+    let mut sum = 0.0_f64;
+    for i in 0..pts.len() {
+        let a = pts[i];
+        let b = pts[(i + 1) % pts.len()];
+        sum += a.x * b.y - b.x * a.y;
+    }
+    0.5 * sum.abs()
+}
+
+#[test]
+fn equal_area_markers_match_circle_area_and_multivariate_omits_star() -> TestResult {
+    use curvebook_chart::{MarkerSizingMode, build_marker_path, build_marker_path_with_mode};
+    use curvebook_doc::{
+        ColorChannelMapping, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode, SizeChannelMapping, VariableRole,
+    };
+
+    let r = 5.0_f64;
+    let target_area = std::f64::consts::PI * r * r;
+    let center = PointPt::new(20.0, 20.0);
+
+    for shape in
+        [MarkerShape::Square, MarkerShape::TriangleUp, MarkerShape::TriangleDown, MarkerShape::Diamond, MarkerShape::Hexagon, MarkerShape::Star]
+    {
+        let path = build_marker_path(center, r, shape);
+        let area = polygon_shoelace_area(&path);
+        let rel_err = (area - target_area).abs() / target_area;
+        assert!(rel_err < 1e-6, "{shape:?}: equal-area mismatch (area={area:.6}, target={target_area:.6}, rel_err={rel_err:.2e})");
+
+        let legacy_path = build_marker_path_with_mode(center, r, shape, MarkerSizingMode::LegacyInscribed);
+        let legacy_area = polygon_shoelace_area(&legacy_path);
+        assert!((legacy_area - target_area).abs() / target_area > 0.05, "{shape:?}: legacy mode should stay inscribed");
+    }
+
+    // Multivariate categorical scatter with 8 groups must not emit a 10-vertex Star polygon (FD20 / F2.5).
+    let mut mv = MultipleVariablesTable::new(3, 8)?;
+    mv.variables[0].title = String::from("X");
+    mv.variables[1].title = String::from("Y");
+    mv.variables[2].title = String::from("Group");
+    mv.variables[2].role = VariableRole::Categorical;
+    for i in 0..8 {
+        mv.variables[0].cells[i] = Cell::number((i + 1) as f64);
+        mv.variables[1].cells[i] = Cell::number(((i + 1) * 2) as f64);
+        mv.variables[2].cells[i] = Cell::text(format!("G{}", i + 1));
+    }
+    let mut doc = ProjectDocument::new("MvNoStar")?;
+    let ds = DataSheet::new("mv-ns", "MV", TableArchetype::MultipleVariables(mv))?;
+    doc.add_data_sheet(ds.clone())?;
+    let mut gs = GraphSheet::new_uninitialized_for_data("g-mv-ns", &ds)?;
+    gs.initialized = true;
+    gs.spec.multivariate = Some(MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::BubbleScatter,
+        x_column: 0,
+        y_column: 1,
+        color: ColorChannelMapping::Categorical { column: 2, palette: PaletteId::OkabeIto, level_order_override: None },
+        size: SizeChannelMapping::Constant { radius_pt: 4.5 },
+        label_column: None,
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    });
+    let scene = compile_graph(&gs, &doc)?;
+    let has_star_poly = scene.primitives.iter().any(|p| match p {
+        ScenePrimitive::Path { path, fill: Some(_), .. } => {
+            path.commands.iter().filter(|c| matches!(c, PathCmd::MoveTo(_) | PathCmd::LineTo(_))).count() == 10
+        }
+        _ => false,
+    });
+    assert!(!has_star_poly, "GROUP_SHAPES must not include MarkerShape::Star");
+    Ok(())
+}
+
+#[test]
+fn shared_arrow_routine_scales_head_with_stem_width_and_stops_stem_at_base() -> TestResult {
+    use curvebook_chart::scales::draw_arrow;
+    use curvebook_doc::FigureStyle;
+
+    // Direct draw_arrow geometry check: head is 5.5 x 4.5 stem widths, min 3 pt, max 60% length,
+    // stem uses LineCap::Butt and stops at head base (zero ink past tip).
+    for (stem_w, len, exp_head_len) in [(1.0_f64, 100.0_f64, 5.5_f64), (2.0, 100.0, 11.0), (0.4, 100.0, 3.0), (2.0, 10.0, 6.0)] {
+        let mut prims = Vec::new();
+        draw_arrow(&mut prims, PointPt::new(10.0, 50.0), PointPt::new(10.0 + len, 50.0), Rgba8::BLACK, stem_w, LineDashStyle::Solid, None);
+        assert_eq!(prims.len(), 2, "expected stem + head for stem_w={stem_w}, len={len}");
+        let ScenePrimitive::Path { path: stem_path, stroke: Some(stem_stroke), .. } = &prims[0] else {
+            panic!("first primitive must be stroked stem");
+        };
+        assert_eq!(stem_stroke.cap, curvebook_chart::LineCap::Butt);
+        assert!((stem_stroke.width_pt - stem_w).abs() < 1e-9);
+        let [PathCmd::MoveTo(s0), PathCmd::LineTo(s1)] = stem_path.commands.as_slice() else {
+            panic!("stem must be a single line segment");
+        };
+        assert!((s0.x - 10.0).abs() < 1e-9);
+        let expected_base_x = 10.0 + len - exp_head_len;
+        assert!((s1.x - expected_base_x).abs() < 1e-9, "stem must stop at head base {expected_base_x}, got {}", s1.x);
+
+        let ScenePrimitive::Path { path: head_path, fill: Some(_), stroke: None, .. } = &prims[1] else {
+            panic!("second primitive must be filled triangle head");
+        };
+        let [PathCmd::MoveTo(tip), PathCmd::LineTo(w1), PathCmd::LineTo(w2), PathCmd::Close] = head_path.commands.as_slice() else {
+            panic!("head must be closed triangle");
+        };
+        assert!((tip.x - (10.0 + len)).abs() < 1e-9);
+        assert!(((w1.y - w2.y).abs() - 4.5 * stem_w).abs() < 1e-9, "head width must be 4.5 * stem_w");
+    }
+
+    // GraphAnnotation::LineOrArrow respects optional width_pt and LegacyV1 fallback (1.25 pt).
+    let mut doc = ProjectDocument::new("ArrowAnn")?;
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2)?;
+    xy.set_x_cell(0, Cell::number(1.0))?;
+    xy.set_x_cell(1, Cell::number(2.0))?;
+    xy.data_sets[0].cells[0][0] = Cell::number(1.0);
+    xy.data_sets[0].cells[1][0] = Cell::number(2.0);
+    let ds = DataSheet::new("xy-arr", "XY", TableArchetype::Xy(xy))?;
+    doc.add_data_sheet(ds.clone())?;
+
+    let mut gs_unified = GraphSheet::new_uninitialized_for_data("g-arr-u", &ds)?;
+    gs_unified.initialized = true;
+    gs_unified.spec.annotations.push(GraphAnnotation::LineOrArrow {
+        start_pt: (20.0, 20.0),
+        end_pt: (120.0, 20.0),
+        arrowhead: true,
+        dash: LineDashStyle::Solid,
+        color: Rgba8::rgb(200, 10, 10),
+        width_pt: Some(2.0),
+    });
+    let sc_u = compile_graph(&gs_unified, &doc)?;
+    let has_2pt_butt = sc_u.primitives.iter().any(|p| match p {
+        ScenePrimitive::Path { stroke: Some(s), .. } => {
+            s.color == Rgba8::rgb(200, 10, 10) && (s.width_pt - 2.0).abs() < 1e-9 && s.cap == curvebook_chart::LineCap::Butt
+        }
+        _ => false,
+    });
+    assert!(has_2pt_butt, "UnifiedV1 arrow annotation with width_pt=2.0 must emit 2.0 pt Butt-capped stem");
+
+    let mut gs_legacy = GraphSheet::new_uninitialized_for_data("g-arr-l", &ds)?;
+    gs_legacy.initialized = true;
+    gs_legacy.spec.figure_style = FigureStyle::legacy_v1();
+    gs_legacy.spec.annotations.push(GraphAnnotation::LineOrArrow {
+        start_pt: (20.0, 20.0),
+        end_pt: (120.0, 20.0),
+        arrowhead: true,
+        dash: LineDashStyle::Solid,
+        color: Rgba8::rgb(10, 200, 10),
+        width_pt: None,
+    });
+    let sc_l = compile_graph(&gs_legacy, &doc)?;
+    let has_legacy_125 = sc_l.primitives.iter().any(|p| match p {
+        ScenePrimitive::Path { stroke: Some(s), .. } => s.color == Rgba8::rgb(10, 200, 10) && (s.width_pt - 1.25).abs() < 1e-9,
+        _ => false,
+    });
+    assert!(has_legacy_125, "LegacyV1 arrow annotation with width_pt=None must preserve 1.25 pt width");
+    Ok(())
+}
+
+#[test]
+fn shared_position_adjustments_and_multivariate_repelled_labels_prevent_overlap() -> TestResult {
+    use curvebook_chart::scales::position::{deterministic_beeswarm_offsets, dodge_cluster_slots, stack_intervals};
+    use curvebook_doc::{
+        ColorChannelMapping, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode, SizeChannelMapping, VariableRole,
+    };
+
+    // 1. Dodge enforces F2.9 inter-cluster gap >= 2x intra-cluster gap even under tight ratios.
+    let slots = dodge_cluster_slots(1.0, 1.0, 3, 0.95, 0.70);
+    assert_eq!(slots.len(), 3);
+    let intra_gap = (slots[1].center - slots[0].center) - slots[0].width;
+    let cluster_span = (slots[2].center + 0.5 * slots[2].width) - (slots[0].center - 0.5 * slots[0].width);
+    let inter_gap = 1.0 - cluster_span;
+    assert!(inter_gap >= 2.0 * intra_gap - 1e-9, "F2.9 violated: inter_gap={inter_gap:.4} < 2 * intra_gap={:.4}", 2.0 * intra_gap);
+
+    // 2. Stack accumulates positive and negative intervals separately.
+    assert_eq!(stack_intervals(&[2.0, 3.0, -1.5, -2.5]), vec![(0.0, 2.0), (2.0, 5.0), (0.0, -1.5), (-1.5, -4.0)]);
+
+    // 3. Beeswarm is deterministic and stays within +-max_half_w.
+    let ys = [50.0, 50.0, 50.5, 51.0, 50.2, 80.0];
+    let b1 = deterministic_beeswarm_offsets(&ys, 12.0, 2.5);
+    let b2 = deterministic_beeswarm_offsets(&ys, 12.0, 2.5);
+    assert_eq!(b1, b2);
+    assert!(b1.iter().all(|&dx| dx.abs() <= 12.0 + 1e-6));
+
+    // 4. Multivariate scatter/bubble point labels repel without overlapping (F3.7 / FD9).
+    let mut mv = MultipleVariablesTable::new(3, 4)?;
+    mv.variables[0].title = String::from("X");
+    mv.variables[1].title = String::from("Y");
+    mv.variables[2].title = String::from("Label");
+    mv.variables[2].role = VariableRole::Label;
+    let coords = [(5.0, 5.0, "Alpha"), (5.05, 5.02, "Beta"), (5.02, 4.98, "Gamma"), (5.08, 5.04, "Delta")];
+    for (i, (x, y, lbl)) in coords.into_iter().enumerate() {
+        mv.variables[0].cells[i] = Cell::number(x);
+        mv.variables[1].cells[i] = Cell::number(y);
+        mv.variables[2].cells[i] = Cell::text(lbl);
+    }
+    let mut doc = ProjectDocument::new("MvRepel")?;
+    let ds = DataSheet::new("mv-repel", "MV", TableArchetype::MultipleVariables(mv))?;
+    doc.add_data_sheet(ds.clone())?;
+    let mut gs = GraphSheet::new_uninitialized_for_data("g-mv-repel", &ds)?;
+    gs.initialized = true;
+    gs.spec.multivariate = Some(MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::BubbleScatter,
+        x_column: 0,
+        y_column: 1,
+        color: ColorChannelMapping::Constant(Rgba8::rgb(0, 114, 178)),
+        size: SizeChannelMapping::Constant { radius_pt: 4.0 },
+        label_column: Some(2),
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    });
+    let scene = compile_graph(&gs, &doc)?;
+    let names = ["Alpha", "Beta", "Gamma", "Delta"];
+    let label_boxes: Vec<RectPt> = scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) if names.contains(&t.rich.plain_text().as_str()) => {
+                let m =
+                    curvebook_text::measure_text_pt_with_typography(&t.rich, t.font_size_pt, curvebook_text::ExportTypography::bundled_only(), None);
+                Some(RectPt::new(t.anchor_pt.x, t.anchor_pt.y - m.ascent_pt, m.width_pt, m.ascent_pt + m.descent_pt))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(label_boxes.len(), 4, "all 4 point labels must render");
+    for i in 0..label_boxes.len() {
+        for j in (i + 1)..label_boxes.len() {
+            let a = label_boxes[i];
+            let b = label_boxes[j];
+            let overlaps = a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y;
+            assert!(!overlaps, "repelled multivariate point labels {i} and {j} overlap: {a:?} vs {b:?}");
+        }
+    }
     Ok(())
 }

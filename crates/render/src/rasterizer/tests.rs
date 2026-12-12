@@ -454,3 +454,111 @@ fn extreme_font_size_descender_and_rotated_glyphs_do_not_overflow_stamp_bounds()
     }
     assert_eq!(scratch.stamps.glyph_masks.len(), 0, "extreme-size glyphs must never enter stamp cache");
 }
+
+#[test]
+fn orthogonal_strokes_snap_to_whole_pixels_and_diagonals_stay_antialiased() {
+    // F2.10 / FD10:
+    // 1) 1 pt horizontal & vertical axes at 72 dpi (1 px) cover exact whole pixels (zero partial edge pixels).
+    // 2) 1 pt horizontal & vertical axes at 300 dpi (nominally 4.167 px -> 4 px) cover exact 4 whole pixels.
+    // 3) Adjacent filled+stroked bars sharing a fractional boundary have zero 1 px gap and zero double-width seam.
+    // 4) A diagonal line remains anti-aliased (contains partially covered edge pixels).
+    use curvebook_chart::{ChartScene, FillPaint, Path2D, PointPt, RectPt, ScenePrimitive, StrokePaint};
+
+    let pixel_r = |img: &RasterImage, x: u32, y: u32| -> u8 {
+        let idx = ((y as usize) * (img.width_px as usize) + (x as usize)) * 4;
+        img.rgba[idx]
+    };
+
+    // 1. 72 dpi: 1 pt = 1 px on fractional center coordinates.
+    let mut s72 = ChartScene::new("snap-72", "Snap 72", 60.0, 60.0, Some(Rgba8::WHITE));
+    s72.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(10.0, 20.3), PointPt::new(50.0, 20.3)),
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+        clip: None,
+    });
+    s72.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(15.7, 10.0), PointPt::new(15.7, 50.0)),
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+        clip: None,
+    });
+    let img72 = render_scene(&s72, RenderTargetSpec::from_scene_dpi(&s72, 72).expect("72 dpi")).expect("render 72");
+    // Column x=30 crosses only the horizontal line at y=20.3 -> snapped to pixel row 20 (width 1 px).
+    let mut h_black_72 = 0u32;
+    for y in 0..img72.height_px {
+        let r = pixel_r(&img72, 30, y);
+        assert!(r == 0 || r == 255, "72 dpi horizontal axis must have zero partial pixels, got r={r} at y={y}");
+        if r == 0 {
+            h_black_72 += 1;
+        }
+    }
+    assert_eq!(h_black_72, 1, "1 pt axis at 72 dpi must be exactly 1 px wide");
+
+    // Row y=35 crosses only the vertical line at x=15.7 -> snapped to pixel col 15 (width 1 px).
+    let mut v_black_72 = 0u32;
+    for x in 0..img72.width_px {
+        let r = pixel_r(&img72, x, 35);
+        assert!(r == 0 || r == 255, "72 dpi vertical axis must have zero partial pixels, got r={r} at x={x}");
+        if r == 0 {
+            v_black_72 += 1;
+        }
+    }
+    assert_eq!(v_black_72, 1, "1 pt vertical axis at 72 dpi must be exactly 1 px wide");
+
+    // 2. 300 dpi: 1 pt = 4.167 px -> snapped to 4 whole pixels.
+    let img300 = render_scene(&s72, RenderTargetSpec::from_scene_dpi(&s72, 300).expect("300 dpi")).expect("render 300");
+    let mid_x = img300.width_px / 2;
+    let mut h_black_300 = 0u32;
+    for y in 0..img300.height_px {
+        let r = pixel_r(&img300, mid_x, y);
+        assert!(r == 0 || r == 255, "300 dpi horizontal axis must have zero partial pixels, got r={r} at y={y}");
+        if r == 0 {
+            h_black_300 += 1;
+        }
+    }
+    assert_eq!(h_black_300, 4, "1 pt axis at 300 dpi must be exactly 4 px wide");
+
+    // 3. Adjacent filled+stroked bars sharing a fractional boundary x=25.3 have no white gap and a single 1 px seam.
+    let mut bars = ChartScene::new("snap-bars", "Snap Bars", 60.0, 60.0, Some(Rgba8::WHITE));
+    let bar_fill = FillPaint::solid(Rgba8::rgb(80, 140, 220));
+    let bar_stroke = StrokePaint::solid(Rgba8::BLACK, 1.0);
+    bars.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(10.3, 15.2, 15.0, 30.0)),
+        fill: Some(bar_fill),
+        stroke: Some(bar_stroke),
+        clip: None,
+    });
+    bars.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(25.3, 15.2, 15.0, 30.0)),
+        fill: Some(bar_fill),
+        stroke: Some(bar_stroke),
+        clip: None,
+    });
+    let img_bars = render_scene(&bars, RenderTargetSpec::from_scene_dpi(&bars, 72).expect("bars 72")).expect("render bars");
+    let mut seam_black = 0u32;
+    let mut interior_white = 0u32;
+    for x in 12..39 {
+        let idx = ((30usize) * (img_bars.width_px as usize) + (x as usize)) * 4;
+        let [r, g, b, _] = [img_bars.rgba[idx], img_bars.rgba[idx + 1], img_bars.rgba[idx + 2], img_bars.rgba[idx + 3]];
+        if r == 0 && g == 0 && b == 0 {
+            seam_black += 1;
+        } else if r == 255 && g == 255 && b == 255 {
+            interior_white += 1;
+        }
+    }
+    assert_eq!(interior_white, 0, "adjacent filled+stroked bars must have zero 1 px white gap");
+    assert_eq!(seam_black, 1, "adjacent filled+stroked bars must share a single 1 px seam, not a double-width seam");
+
+    // 4. Diagonal line stays anti-aliased.
+    let mut diag = ChartScene::new("diag", "Diagonal", 60.0, 60.0, Some(Rgba8::WHITE));
+    diag.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(8.0, 8.0), PointPt::new(52.0, 44.0)),
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+        clip: None,
+    });
+    let img_diag = render_scene(&diag, RenderTargetSpec::from_scene_dpi(&diag, 72).expect("diag 72")).expect("render diag");
+    let has_partial = img_diag.rgba.as_chunks::<4>().0.iter().any(|px| px[0] > 0 && px[0] < 255);
+    assert!(has_partial, "diagonal line must remain anti-aliased with partial edge pixels");
+}

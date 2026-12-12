@@ -14,8 +14,8 @@ use super::super::{
 };
 use super::paired::{EstimationStatsTuple, extract_two_groups_from_sheet, retain_positive_lognormal_observations, summarize_paired_estimation};
 use super::shared::{
-    BootstrapQuery, EffectMode, ObsPoint, compute_beeswarm_x_offsets, effective_paired_lines, group_geom_mean_ci, group_mean_ci, group_median_ci,
-    resolve_bootstrap_distribution, unpaired_diff_ci,
+    BootstrapQuery, EffectMode, ObsPoint, effective_paired_lines, group_geom_mean_ci, group_mean_ci, group_median_ci, resolve_bootstrap_distribution,
+    unpaired_diff_ci,
 };
 use crate::column_grouped::{HalfViolinSpec, emit_half_violin_polygon};
 use crate::markers::emit_marker;
@@ -267,7 +267,16 @@ fn emit_group_observations(scene: &mut ChartScene, graph: &GraphSheet, group: &E
         }
     }
     let dot_r = 2.4_f64;
-    let offsets = if style.paired { vec![0.0_f64; mapped.len()] } else { compute_beeswarm_x_offsets(&mapped, dot_r * 2.15, style.max_half_w) };
+    let offsets = if style.paired {
+        vec![0.0_f64; mapped.len()]
+    } else {
+        let ys: Vec<f64> = mapped.iter().map(|&(_, py, _)| py).collect();
+        if graph.spec.figure_style.profile == curvebook_doc::FigureStyleProfile::LegacyV1 {
+            crate::scales::position::legacy_estimation_beeswarm_offsets(&ys, dot_r * 2.15, style.max_half_w)
+        } else {
+            crate::scales::position::deterministic_beeswarm_offsets(&ys, style.max_half_w, dot_r)
+        }
+    };
     let base_marker = diag_circle_marker(&graph.spec, style.color.with_alpha(205), dot_r * 2.0, 0.45);
     let override_idx = crate::PointOverrideIndex::new(&graph.spec);
     for ((_, py, obs), dx) in mapped.into_iter().zip(offsets) {

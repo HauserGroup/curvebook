@@ -22,7 +22,7 @@ use crate::markers::emit_marker;
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, PositionedText, ScenePrimitive, SourceCellId, TextAnchor,
 };
-use crate::survival_cat::{PlotMarginConfig, path_line, path_move, solid_stroke};
+use crate::survival_cat::{PlotMarginConfig, solid_stroke};
 use crate::xy::format_point_value;
 
 struct BiplotScore {
@@ -494,10 +494,9 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
         });
     }
 
-    // 3. Scaled variable loading vectors (arrows from origin + arrowheads + variable labels).
+    // 3. Scaled variable loading vectors (shared F2.12 arrow routine + variable labels).
     let style = crate::resolve_figure_style(doc, &graph.spec);
     let arrow_color = Rgba8::rgb(204, 51, 51);
-    let arrow_stroke = solid_stroke(arrow_color, style.arrow_pt, LineDashStyle::Solid);
     if let (Some((_, ox)), Some((_, oy))) = (x_axis.map_value(0.0), y_axis.map_value(0.0)) {
         let origin = PointPt::new(ox, oy);
         for load in &data.loadings {
@@ -507,32 +506,13 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
                 continue;
             };
             let tip = PointPt::new(tx, ty);
-            scene.primitives.push(ScenePrimitive::Path { path: Path2D::line(origin, tip), fill: None, stroke: Some(arrow_stroke), clip: Some(r) });
-
             let dx = tx - ox;
             let dy = ty - oy;
             let len = dx.hypot(dy);
             if len > 2.0 {
+                crate::scales::draw_arrow(&mut scene.primitives, origin, tip, arrow_color, style.arrow_pt, LineDashStyle::Solid, Some(r));
                 let ux = dx / len;
                 let uy = dy / len;
-                let head_len = 6.5_f64.min(len * 0.45);
-                let head_w = 2.8;
-                let base_x = tx - ux * head_len;
-                let base_y = ty - uy * head_len;
-                let left_pt = PointPt::new(base_x - uy * head_w, base_y + ux * head_w);
-                let right_pt = PointPt::new(base_x + uy * head_w, base_y - ux * head_w);
-                let mut head = Path2D::new();
-                path_move(&mut head, tip);
-                path_line(&mut head, left_pt);
-                path_line(&mut head, right_pt);
-                head.commands.push(crate::scene::PathCmd::Close);
-                scene.primitives.push(ScenePrimitive::Path {
-                    path: head,
-                    fill: Some(crate::scene::FillPaint::solid(arrow_color)),
-                    stroke: None,
-                    clip: Some(r),
-                });
-
                 let lbl_x = crate::clamp_f64_safe(tx + ux * 5.0, r.x + 12.0, r.right() - 12.0);
                 let lbl_y = crate::clamp_f64_safe(ty + uy * 5.0, r.y + 10.0, r.bottom() - 4.0);
                 let anchor = if ux > 0.25 {
@@ -550,6 +530,14 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
                     rotation_deg: 0.0,
                     color: arrow_color,
                 }));
+            } else if len > 1e-6 {
+                let arrow_stroke = solid_stroke(arrow_color, style.arrow_pt, LineDashStyle::Solid);
+                scene.primitives.push(ScenePrimitive::Path {
+                    path: Path2D::line(origin, tip),
+                    fill: None,
+                    stroke: Some(arrow_stroke),
+                    clip: Some(r),
+                });
             }
         }
     }
