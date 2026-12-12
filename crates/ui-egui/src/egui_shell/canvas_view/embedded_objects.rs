@@ -377,6 +377,8 @@ pub(super) fn render_graph_embedded_objects(
         );
     }
 
+    claimed_click |= render_direct_series_label_handles(ui, ov, gs, scene, state, meta, intents);
+
     match handle_target {
         Some(SelectedGraphHandleTarget::Image { idx, bounds, rot_deg, lock_aspect }) => {
             render_selected_image_handles(
@@ -417,7 +419,6 @@ pub(super) fn render_graph_embedded_objects(
     }
 
     finalize_clipped_graph_gesture_if_released(ui, gs, scene, state, intents);
-    claimed_click |= render_direct_series_label_handles(ui, ov, gs, scene, state, meta, intents);
 
     if pointer_in_handle || resize_or_rot_active {
         claimed_click = true;
@@ -1094,16 +1095,17 @@ fn render_direct_series_label_handles(
             .unwrap_or([0.0, 0.0]);
         let disp_bounds =
             DocRectPt::new(dl.bounds_pt.x + active_drag_offset[0], dl.bounds_pt.y + active_drag_offset[1], dl.bounds_pt.width, dl.bounds_pt.height);
-        let r_screen = doc_rect_to_screen(ov.paper_rect, ov.sx, ov.sy, disp_bounds).expand(2.0);
+        let r_screen = doc_rect_to_screen(ov.paper_rect, ov.sx, ov.sy, disp_bounds);
         let sense = if ov.enabled { Sense::click_and_drag() } else { Sense::hover() };
         let resp = ui.interact(r_screen, Id::unique(("graph_direct_label", gs.id.as_str(), dl.series_index)), sense);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ov.enabled, &dl.label));
         let wid = format!("canvas.direct_label.{}", dl.series_index);
         meta.record_response(
             ui,
             &resp,
             FrameInspectEntryInput {
                 widget_id: &wid,
-                role: "button",
+                role: "label",
                 label: &dl.label,
                 command_id: Some("graph.setDirectLabelOffset"),
                 value: None,
