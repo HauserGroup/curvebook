@@ -97,7 +97,7 @@ pub(super) fn execute_save_plate_map_file(app: &mut UiApp, raw_path: &str) -> Re
 
     app.grid.import_reshape.plate_template_path = path_str.clone();
     app.grid.import_reshape.plate_status_message = Some(format!("Saved .cbplate ({} wells): {path_str}", file.wells.len()));
-    app.egui_views.import_wizard.plate_cbplate_path_draft = path_str;
+    app.egui_views.import_wizard.plate.cbplate_path_draft = path_str;
     Ok(UiIntentOutcome::ShellUpdated)
 }
 
@@ -135,9 +135,9 @@ pub(super) fn execute_load_plate_map_file(app: &mut UiApp, raw_path: &str) -> Re
     app.grid.import_reshape.plate_layout_source = crate::grid_view::PlateLayoutSourceMode::InteractiveGrid;
     app.grid.import_reshape.plate_template_path = trimmed.to_owned();
     app.grid.import_reshape.plate_status_message = Some(format!("Loaded .cbplate `{}` ({} wells)", file.name, file.wells.len()));
-    app.egui_views.import_wizard.reshape_x_title_draft = file.x_title;
-    app.egui_views.import_wizard.plate_cbplate_path_draft = trimmed.to_owned();
-    app.egui_views.import_wizard.plate_subtab = import_wizard::PlateSubTab::Layout;
+    app.egui_views.import_wizard.tidy.x_title_draft = file.x_title;
+    app.egui_views.import_wizard.plate.cbplate_path_draft = trimmed.to_owned();
+    app.egui_views.import_wizard.plate.subtab = import_wizard::PlateSubTab::Layout;
     Ok(UiIntentOutcome::ShellUpdated)
 }
 
@@ -211,7 +211,7 @@ pub(super) fn execute_load_plate_layout_from_sheet(
         status.push_str(&format!(" ({first_warn})"));
     }
     app.grid.import_reshape.plate_status_message = Some(status);
-    app.egui_views.import_wizard.plate_subtab = import_wizard::PlateSubTab::Layout;
+    app.egui_views.import_wizard.plate.subtab = import_wizard::PlateSubTab::Layout;
     Ok(UiIntentOutcome::ShellUpdated)
 }
 
@@ -352,6 +352,6 @@ pub(super) fn execute_apply_plate_grids_text(
         status.push_str(&format!(" ({first_warn})"));
     }
     app.grid.import_reshape.plate_status_message = Some(status);
-    app.egui_views.import_wizard.plate_subtab = import_wizard::PlateSubTab::Layout;
+    app.egui_views.import_wizard.plate.subtab = import_wizard::PlateSubTab::Layout;
     Ok(UiIntentOutcome::ShellUpdated)
 }

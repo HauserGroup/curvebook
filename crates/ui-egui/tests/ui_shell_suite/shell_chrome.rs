@@ -3207,12 +3207,12 @@ impl CustomBundleCaptureAdapter {
 }
 
 impl PlatformClipboardAdapter for CustomBundleCaptureAdapter {
-    fn write_text(&self, _text: &str) -> Result<OsAdapterStatus, String> {
-        Self::ok("text captured")
+    fn write_text(&self, _text: &str) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
+        Self::ok("text captured").map_err(curvebook_ui_egui::UiError::Clipboard)
     }
-    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
-        err_s(self.captured.write_or_recover())?.push(bundle.clone());
-        Self::ok("bundle captured")
+    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
+        err_s(self.captured.write_or_recover()).map_err(curvebook_ui_egui::UiError::Clipboard)?.push(bundle.clone());
+        Self::ok("bundle captured").map_err(curvebook_ui_egui::UiError::Clipboard)
     }
 }
 
@@ -4587,5 +4587,51 @@ fn quick_t_test_respects_paired_and_unpaired_column_design_hint() -> TestRes {
     curvebook_ui_egui::dispatch_ui_command(&mut quick_app, "ui.analyze.quick", &json!({ "sheet_id": "ds-t" }))?;
     let p_quick = extract_p(&quick_app).ok_or("missing quick paired P value")?;
     assert!((p_quick - 0.00388254).abs() < 1e-6, "ui.analyze.quick must run paired t-test, got {p_quick}");
+    Ok(())
+}
+
+#[test]
+fn menu_toggles_locale_scroll_and_disabled_submenu_state() -> TestRes {
+    let mut app = UiApp::new();
+    let _ = app.execute_command(
+        "sheet.createData",
+        json!({ "sheet_id": "ds-menu", "title": "Menu Data", "kind": "xy", "cols": 1, "rows": 4, "auto_graph": false }),
+    );
+    let mut driver = ShellFixture::driver_for_locale(app, "en", 1.0, 1440.0, 900.0);
+    driver.run_settled();
+
+    // 1. View menu toggle items expose accurate selected state (navigator open, collapsed inspector closed, row titles on).
+    driver.click_widget_id("menu.view")?;
+    let nav_item = settled_widget(&driver, "menu.ui.navigator.toggle")?;
+    let insp_item = settled_widget(&driver, "menu.ui.inspector.toggle")?;
+    let row_titles_item = settled_widget(&driver, "menu.ui.view.rowTitles.toggle")?;
+    let rulers_item = settled_widget(&driver, "menu.ui.rulers.toggle")?;
+    assert_eq!(nav_item.value, Some(json!(true)), "navigator toggle should report checked");
+    assert_eq!(insp_item.value, Some(json!(false)), "collapsed inspector toggle should report unchecked");
+    assert_eq!(row_titles_item.value, Some(json!(true)), "row titles toggle should report checked");
+    assert_eq!(rulers_item.value, Some(json!(false)), "rulers toggle should report unchecked");
+
+    // 2. View -> Set UI Locale highlights active locale and has zero vertically sliced rows at rest.
+    driver.hover_widget_id("menu.ui.locale.set")?;
+    let en_opt = settled_widget(&driver, "popup.menu.ui.locale.set.opt.0")?;
+    assert_eq!(en_opt.value, Some(json!(true)), "active English locale should report selected");
+    for idx in 0..LOCALES.len() {
+        if let Some(opt) = driver.frame_meta().find_by_widget_id(&format!("popup.menu.ui.locale.set.opt.{idx}")) {
+            assert!(
+                opt.clipped_rect.height() + 0.5 >= opt.unclipped_rect.height(),
+                "locale option `{}` was vertically sliced: clipped={} unclipped={}",
+                opt.label,
+                opt.clipped_rect.height(),
+                opt.unclipped_rect.height()
+            );
+        }
+    }
+
+    // 3. Arrange -> Order submenu is disabled on a data sheet where all its child actions are disabled.
+    driver.press_key("Escape", KeyModifiers::default())?;
+    driver.click_widget_id("menu.arrange")?;
+    let order_sub = settled_widget(&driver, "menu.arrange.order")?;
+    assert!(!order_sub.enabled, "Arrange -> Order submenu must be disabled when all children are disabled");
+    assert!(order_sub.disabled_reason.is_some(), "disabled Arrange -> Order submenu must expose disabled_reason");
     Ok(())
 }

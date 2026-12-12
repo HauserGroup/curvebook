@@ -147,9 +147,19 @@ pub(super) fn render_annotations_tab(
     let gap = tokens.metrics.space_xs;
     let doc = app.document();
 
-    widgets::subheader_name(ui, &format!("{} ({})", tr(locale, "inspector.graph.tab.annotations"), gs.spec.annotations.len()));
+    let bracket_count = gs.spec.comparisons.len();
+    let has_cld = gs.spec.compact_letter_display.is_some();
+    let has_pairwise = bracket_count > 0 || has_cld;
+
+    let manual_heading = if has_pairwise {
+        format!("Custom {} ({})", tr(locale, "inspector.graph.tab.annotations"), gs.spec.annotations.len())
+    } else {
+        format!("{} ({})", tr(locale, "inspector.graph.tab.annotations"), gs.spec.annotations.len())
+    };
+    widgets::subheader_name(ui, &manual_heading);
     if gs.spec.annotations.is_empty() {
-        widgets::dim_name(ui, tr(locale, "inspector.annotations.empty"));
+        let empty_msg = if has_pairwise { "No custom annotations yet." } else { tr(locale, "inspector.annotations.empty") };
+        widgets::dim_name(ui, empty_msg);
     } else {
         for (idx, ann) in gs.spec.annotations.iter().enumerate() {
             let summary = match ann {
@@ -220,7 +230,25 @@ pub(super) fn render_annotations_tab(
     ui.add_space(tokens.metrics.space_sm);
     widgets::divider(ui);
     ui.add_space(gap);
-    widgets::subheader_name(ui, tr(locale, "inspector.annotations.pairwise_heading"));
+    let pw_base = tr(locale, "inspector.annotations.pairwise_heading");
+    let pw_heading = match (bracket_count, has_cld) {
+        (0, false) => pw_base.to_owned(),
+        (n, false) => format!("{pw_base} ({n})"),
+        (0, true) => format!("{pw_base} (CLD)"),
+        (n, true) => format!("{pw_base} ({n} + CLD)"),
+    };
+    widgets::subheader_name(ui, &pw_heading);
+    if has_pairwise {
+        let pw_summary = match (bracket_count, has_cld) {
+            (1, false) => String::from("1 significance bracket active"),
+            (n, false) => format!("{n} significance brackets active"),
+            (0, true) => String::from("Compact letter display (CLD) active"),
+            (1, true) => String::from("1 significance bracket & CLD active"),
+            (n, true) => format!("{n} significance brackets & CLD active"),
+        };
+        widgets::dim_name(ui, &pw_summary);
+        ui.add_space(gap);
+    }
     let letters_lbl = match locale {
         "de" => "Buchstaben",
         "es" => "Letras",

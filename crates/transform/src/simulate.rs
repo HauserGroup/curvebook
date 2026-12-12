@@ -280,7 +280,9 @@ pub fn simulate_xy_sheet_with_report(
 
     let mode = if replicates == 1 { SubcolumnMode::Single } else { SubcolumnMode::RawReplicates(replicates) };
     let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, mode, 1, row_count)?;
-    xy.data_sets[0].title = String::from("Simulated");
+    if let Some(ds) = xy.data_sets.first_mut() {
+        ds.title = String::from("Simulated");
+    }
 
     let mut rng = DeterministicRng::from_seed(seed);
     let mut any_finite = false;
@@ -309,7 +311,9 @@ pub fn simulate_xy_sheet_with_report(
         for rep in 0..replicates {
             match sample_noisy_observation(&mut rng, y_true, noise) {
                 Ok(y_obs) if y_obs.is_finite() => {
-                    xy.data_sets[0].cells[row][rep] = Cell::number(y_obs);
+                    if let Some(cell) = xy.data_sets.first_mut().and_then(|ds| ds.cells.get_mut(row)).and_then(|r| r.get_mut(rep)) {
+                        *cell = Cell::number(y_obs);
+                    }
                     any_finite = true;
                 }
                 Ok(_) => {
@@ -382,12 +386,12 @@ pub fn simulate_contingency_2x2(sheet_id: &str, title: &str, seed: u64, spec: &C
     let [p00, p01, p10, p11] = spec.cell_params;
     let counts: [f64; 4] = match spec.design {
         ContingencySimDesign::FixedGrandTotal => {
-            if spec.fixed_totals.len() != 1 {
+            let [total_n_usize] = spec.fixed_totals.as_slice() else {
                 return Err(TransformError::InvalidSpec {
                     message: format!("FixedGrandTotal expects exactly 1 entry in fixed_totals ([N]), got {}", spec.fixed_totals.len()),
                 });
-            }
-            let total_n = spec.fixed_totals[0] as u64;
+            };
+            let total_n = *total_n_usize as u64;
             let sum_p = p00 + p01 + p10 + p11;
             if sum_p <= 0.0 || !sum_p.is_finite() {
                 return Err(TransformError::InvalidSpec { message: String::from("FixedGrandTotal cell_params must sum to a positive finite value") });
@@ -401,29 +405,29 @@ pub fn simulate_contingency_2x2(sheet_id: &str, title: &str, seed: u64, spec: &C
             let mut rem = total_n;
             let mut rem_p = 1.0_f64;
             let mut drawn = [0_u64; 4];
-            for i in 0..3 {
-                let cond_p = if rem_p > 0.0 { (probs[i] / rem_p).clamp_or_lo(0.0, 1.0) } else { 0.0 };
+            for (slot, &prob) in drawn.iter_mut().zip(probs.iter()).take(3) {
+                let cond_p = if rem_p > 0.0 { (prob / rem_p).clamp_or_lo(0.0, 1.0) } else { 0.0 };
                 let k = sample_binomial(&mut rng, rem, cond_p)?;
-                drawn[i] = k;
+                *slot = k;
                 rem = rem.saturating_sub(k);
-                rem_p = (rem_p - probs[i]).max(0.0);
+                rem_p = (rem_p - prob).max(0.0);
             }
             drawn[3] = rem;
             [drawn[0] as f64, drawn[1] as f64, drawn[2] as f64, drawn[3] as f64]
         }
         ContingencySimDesign::FixedRowTotals => {
-            if spec.fixed_totals.len() != 2 {
+            let [n0_usize, n1_usize] = spec.fixed_totals.as_slice() else {
                 return Err(TransformError::InvalidSpec {
                     message: format!("FixedRowTotals expects 2 entries in fixed_totals ([n_row0, n_row1]), got {}", spec.fixed_totals.len()),
                 });
-            }
+            };
             let s0 = p00 + p01;
             let s1 = p10 + p11;
             if s0 <= 0.0 || s1 <= 0.0 || !s0.is_finite() || !s1.is_finite() {
                 return Err(TransformError::InvalidSpec { message: String::from("FixedRowTotals requires positive probability mass in each row") });
             }
-            let n0 = spec.fixed_totals[0] as u64;
-            let n1 = spec.fixed_totals[1] as u64;
+            let n0 = *n0_usize as u64;
+            let n1 = *n1_usize as u64;
             let c00 = sample_binomial(&mut rng, n0, (p00 / s0).clamp_or_lo(0.0, 1.0))?;
             let c01 = n0.saturating_sub(c00);
             let c10 = sample_binomial(&mut rng, n1, (p10 / s1).clamp_or_lo(0.0, 1.0))?;
@@ -431,11 +435,11 @@ pub fn simulate_contingency_2x2(sheet_id: &str, title: &str, seed: u64, spec: &C
             [c00 as f64, c01 as f64, c10 as f64, c11 as f64]
         }
         ContingencySimDesign::FixedColumnTotals => {
-            if spec.fixed_totals.len() != 2 {
+            let [n0_usize, n1_usize] = spec.fixed_totals.as_slice() else {
                 return Err(TransformError::InvalidSpec {
                     message: format!("FixedColumnTotals expects 2 entries in fixed_totals ([n_col0, n_col1]), got {}", spec.fixed_totals.len()),
                 });
-            }
+            };
             let s0 = p00 + p10;
             let s1 = p01 + p11;
             if s0 <= 0.0 || s1 <= 0.0 || !s0.is_finite() || !s1.is_finite() {
@@ -443,8 +447,8 @@ pub fn simulate_contingency_2x2(sheet_id: &str, title: &str, seed: u64, spec: &C
                     message: String::from("FixedColumnTotals requires positive probability mass in each column"),
                 });
             }
-            let n0 = spec.fixed_totals[0] as u64;
-            let n1 = spec.fixed_totals[1] as u64;
+            let n0 = *n0_usize as u64;
+            let n1 = *n1_usize as u64;
             let c00 = sample_binomial(&mut rng, n0, (p00 / s0).clamp_or_lo(0.0, 1.0))?;
             let c10 = n0.saturating_sub(c00);
             let c01 = sample_binomial(&mut rng, n1, (p01 / s1).clamp_or_lo(0.0, 1.0))?;
@@ -462,12 +466,22 @@ pub fn simulate_contingency_2x2(sheet_id: &str, title: &str, seed: u64, spec: &C
 
     let mut tbl = ContingencyTable::new(2, 2)?;
     tbl.row_titles = vec![String::from("Row 1"), String::from("Row 2")];
-    tbl.data_sets[0].title = String::from("Column 1");
-    tbl.data_sets[1].title = String::from("Column 2");
-    tbl.data_sets[0].cells[0][0] = Cell::number(counts[0]);
-    tbl.data_sets[1].cells[0][0] = Cell::number(counts[1]);
-    tbl.data_sets[0].cells[1][0] = Cell::number(counts[2]);
-    tbl.data_sets[1].cells[1][0] = Cell::number(counts[3]);
+    if let [col0, col1] = tbl.data_sets.as_mut_slice() {
+        col0.title = String::from("Column 1");
+        col1.title = String::from("Column 2");
+        if let Some(cell) = col0.cells.first_mut().and_then(|r| r.first_mut()) {
+            *cell = Cell::number(counts[0]);
+        }
+        if let Some(cell) = col1.cells.first_mut().and_then(|r| r.first_mut()) {
+            *cell = Cell::number(counts[1]);
+        }
+        if let Some(cell) = col0.cells.get_mut(1).and_then(|r| r.first_mut()) {
+            *cell = Cell::number(counts[2]);
+        }
+        if let Some(cell) = col1.cells.get_mut(1).and_then(|r| r.first_mut()) {
+            *cell = Cell::number(counts[3]);
+        }
+    }
     tbl.validate_counts()?;
 
     let sheet = DataSheet::new(sheet_id, title, TableArchetype::Contingency(tbl))?;
@@ -543,7 +557,9 @@ pub fn simulate_column_sheet(
             if !y.is_finite() {
                 return Err(TransformError::EvalError { message: format!("simulated column observation overflowed at row {r} col {c}") });
             }
-            table.data_sets[c].cells[r][0] = Cell::number(y);
+            if let Some(cell) = table.data_sets.get_mut(c).and_then(|ds| ds.cells.get_mut(r)).and_then(|row| row.first_mut()) {
+                *cell = Cell::number(y);
+            }
         }
     }
 

@@ -493,7 +493,7 @@ fn paint_easter_egg_home_icon(
     cutout: Color32,
     tokens: &Tokens,
 ) {
-    let dim = |c: Color32| if enabled { c } else { c.gamma_multiply(crate::egui_shell::icons::TOOLBAR_DISABLED_ALPHA) };
+    let dim = |c: Color32| if enabled { c } else { c.gamma_multiply(crate::egui_shell::icons::toolbar_disabled_alpha(tokens.mode)) };
     let r = size_pt * 0.44;
     let p = |dx: f32, dy: f32| Pos2::new(center.x + dx * r, center.y + dy * r);
     match egg {

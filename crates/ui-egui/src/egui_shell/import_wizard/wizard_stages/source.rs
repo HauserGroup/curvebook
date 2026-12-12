@@ -12,12 +12,12 @@ use crate::i18n::tr;
 use crate::import_state::{ImportState, SpreadsheetImportDestination, canonical_encoding_id};
 use crate::modal_predicates::ControlEnablement;
 
-use super::super::{ImportModalCtx, ImportWizardEguiState, choice_pill, render_paste_clipboard_button};
+use super::super::{ImportModalCtx, ImportWizardPipelineDraft, choice_pill, render_paste_clipboard_button};
 
 pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
     let app = cx.app;
     let tokens = cx.tokens;
-    let state = &mut *cx.state;
+    let state = &mut cx.state.wizard;
     let wiz = &mut cx.wiz;
     let meta = &mut *cx.meta;
     let intents = &mut *cx.intents;
@@ -360,7 +360,7 @@ fn validate_and_load_xlsx_path(wiz: &mut ImportState, path_policy: &curvebook_en
 fn render_source_xlsx_controls(
     ui: &mut Ui,
     wiz: &mut Cow<'_, ImportState>,
-    state: &mut ImportWizardEguiState,
+    state: &mut ImportWizardPipelineDraft,
     path_policy: &curvebook_engine::ExternalPathPolicy,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,

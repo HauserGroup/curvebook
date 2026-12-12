@@ -2426,3 +2426,34 @@ fn methods_report_predicted_y_irls_withholds_likelihood_criteria_and_respects_di
         "Dirty sheet should fall back to spec-based wording without reading stale runtime tabs:\n{dirty_methods}"
     );
 }
+
+#[test]
+fn custom_bracket_labels_reported_verbatim_as_typed_text_in_methods_report() {
+    use curvebook_doc::{BracketLabelMode, BracketStyle, GraphSheet, PairwiseBracketSpec};
+
+    let ds = col_sheet("col-br-mr", "BracketMethods", &[("Ctrl", &[10.0, 12.0, 11.0]), ("Drug", &[20.0, 22.0, 21.0])]);
+    let mut session = session_with("Bracket Provenance", vec![ds.clone()]);
+    run_analysis(&mut session, "res-tt-br", "col-br-mr", AnalysisKind::TwoGroupComparison(TwoGroupSpec::default()));
+
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-br-mr"), &ds).unwrap();
+    gs.title = String::from("Dose Response");
+    gs.spec.comparisons.push(PairwiseBracketSpec {
+        result_sheet_id: SheetId::new("res-tt-br"),
+        group_a: 0,
+        group_b: 1,
+        style: BracketStyle::Square,
+        label_mode: BracketLabelMode::Custom(String::from("Pilot p < 0.01 (typed)")),
+        hide_if_non_significant: false,
+        stroke_width_pt: 1.0,
+        font_size_pt: 8.5,
+        bracket_step_pt: 14.0,
+    });
+    let mut doc = session.document().clone();
+    doc.add_graph_sheet(gs).unwrap();
+
+    for scope in [ReportScope::Methods, ReportScope::FullReport] {
+        let rep = generate_methods_report_with_scope(&doc, &SheetId::new("res-tt-br"), ReportFormat::PlainText, scope).unwrap();
+        assert!(rep.contains("Pilot p < 0.01 (typed)"), "methods report ({scope:?}) must list custom bracket label verbatim:\n{rep}");
+        assert!(rep.contains("user-typed text"), "methods report ({scope:?}) must note custom bracket label is user-typed text:\n{rep}");
+    }
+}

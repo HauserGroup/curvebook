@@ -474,12 +474,7 @@ pub(crate) fn compile_histogram_graph_with_typography(
                     let (_, x1_raw, _) = x_axis.map_clamped_to_nearest(bin.edge_high);
                     let (mut bx0, mut bx1) = if x0_raw <= x1_raw { (x0_raw, x1_raw) } else { (x1_raw, x0_raw) };
                     if dodged {
-                        let span = (bx1 - bx0).max(0.5);
-                        let pad = 0.04 * span;
-                        let usable = (span - 2.0 * pad).max(0.5);
-                        let sub_w = usable / (series_count as f64);
-                        bx0 += pad + (s_pos as f64) * sub_w;
-                        bx1 = bx0 + sub_w;
+                        (bx0, bx1) = crate::scales::position::dodge_span_interval(bx0, bx1, s_pos, series_count, 0.04);
                     }
                     let (_, y_val_pt, _) = y_axis.map_clamped_to_nearest(bin.value);
                     let top = y_val_pt.min(y_zero_pt);
@@ -585,7 +580,87 @@ pub(crate) fn compile_histogram_graph_with_typography(
         }
     }
 
+    draw_histogram_excluded_marks(scene, graph, doc, &x_axis, y_zero_pt, style.marker_diameter_pt);
+
     let final_legend = if show_legend { legend_items.as_slice() } else { &[] };
     render_legend_and_annotations(scene, graph, doc, final_legend, typography)?;
     Ok(())
+}
+
+fn draw_histogram_excluded_marks(
+    scene: &mut ChartScene,
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    x_axis: &SegmentedAxis,
+    y_zero_pt: f64,
+    marker_diameter_pt: f64,
+) {
+    if !crate::should_draw_excluded_points(&graph.spec) {
+        return;
+    }
+    let clip = scene.plot_rect_pt;
+    let excl_marker = crate::excluded_point_marker_style(marker_diameter_pt);
+    for v in collect_histogram_excluded_values(graph, doc) {
+        if let Some((_, px)) = x_axis.map_value(v) {
+            emit_marker(&mut scene.primitives, PointPt::new(px, y_zero_pt), &excl_marker, Some(clip));
+        }
+    }
+}
+
+fn collect_histogram_excluded_values(graph: &GraphSheet, doc: &ProjectDocument) -> Vec<f64> {
+    let source_ds = doc.data_sheet(&graph.spec.primary_source_sheet_id).or_else(|| {
+        doc.result_sheet(&graph.spec.primary_source_sheet_id)
+            .and_then(|res| res.analysis.source_sheet_id.as_ref())
+            .and_then(|sid| doc.data_sheet(sid))
+    });
+    let Some(ds) = source_ds else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    match &ds.archetype {
+        curvebook_doc::TableArchetype::Column(t) => {
+            for col in &t.data_sets {
+                for subcells in &col.cells {
+                    for cell in subcells {
+                        if let Some(v) = cell.excluded_number_value() {
+                            out.push(v);
+                        }
+                    }
+                }
+            }
+        }
+        curvebook_doc::TableArchetype::Grouped(t) => {
+            for col in &t.data_sets {
+                for subcells in &col.cells {
+                    for cell in subcells {
+                        if let Some(v) = cell.excluded_number_value() {
+                            out.push(v);
+                        }
+                    }
+                }
+            }
+        }
+        curvebook_doc::TableArchetype::Xy(t) => {
+            for col in &t.data_sets {
+                for subcells in &col.cells {
+                    for cell in subcells {
+                        if let Some(v) = cell.excluded_number_value() {
+                            out.push(v);
+                        }
+                    }
+                }
+            }
+        }
+        curvebook_doc::TableArchetype::MultipleVariables(t) => {
+            for var in &t.variables {
+                for cell in &var.cells {
+                    if let Some(v) = cell.excluded_number_value() {
+                        out.push(v);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    out
 }

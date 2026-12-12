@@ -1081,6 +1081,9 @@ pub struct SeriesSpec {
     /// When `true`, renders raw data points/bars/lines/error bars; when `false`, renders only fitted regression overlays.
     #[serde(default = "default_true")]
     pub show_raw_data: bool,
+    /// User-dragged `(dx_pt, dy_pt)` offset for a direct line-end series label relative to its automatic anchor (`F5.8`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_label_offset_pt: Option<(f64, f64)>,
 }
 
 /// Horizontal cluster arrangement for `Grouped` and `Contingency` graphs (`docs/implementation/graphing-and-layouts.md` §2.2).
@@ -1323,6 +1326,9 @@ pub enum GraphAnnotation {
         dash: LineDashStyle,
         /// Stroke and arrowhead sRGB color.
         color: Rgba8,
+        /// Optional stem stroke width in typographic points (`None` inherits the `arrow` stroke role).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width_pt: Option<f64>,
     },
     /// Geometric highlight region (`Rectangle`, `RoundedRectangle`, or `Ellipse`) in canvas point coordinates.
     Shape {
@@ -1397,6 +1403,22 @@ pub enum GraphAnnotation {
     },
 }
 
+/// Legend display mode controlling whether direct line-end series labels replace the legend box (`F5.8`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum LegendMode {
+    /// Label 2–4 line/curve series directly at their right ends on `UnifiedV1` graphs when they fit without colliding or clipping; otherwise fall back to the standard legend.
+    #[default]
+    DirectIfFits,
+    /// Always use the standard legend box and suppress automatic direct line-end labels.
+    LegendOnly,
+}
+
+impl LegendMode {
+    const fn is_default(&self) -> bool {
+        matches!(self, Self::DirectIfFits)
+    }
+}
+
 /// Legend visibility, placement, and frame configuration on a [`GraphSpec`].
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LegendSpec {
@@ -1406,11 +1428,14 @@ pub struct LegendSpec {
     pub position_pt: Option<(f64, f64)>,
     /// When `true`, encloses the legend inside a bordered box.
     pub bordered: bool,
+    /// Direct-labelling mode (`DirectIfFits` default on `UnifiedV1`; `LegacyV1` always uses legend-only per `F2.11`).
+    #[serde(default, skip_serializing_if = "LegendMode::is_default")]
+    pub mode: LegendMode,
 }
 
 impl Default for LegendSpec {
     fn default() -> Self {
-        Self { visible: true, position_pt: None, bordered: false }
+        Self { visible: true, position_pt: None, bordered: false, mode: LegendMode::DirectIfFits }
     }
 }
 
@@ -1778,6 +1803,12 @@ pub struct GraphSpec {
     /// Figure-style profile and graph-level role overrides (`F2.1`, `F2.7`, `F2.11`, `R24.4a`).
     #[serde(default)]
     pub figure_style: crate::figure_style::FigureStyle,
+    /// When `true`, suppresses rendering excluded numeric observations as open grey marks under `UnifiedV1` (`F4.3`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_excluded_points: bool,
+    /// Per-graph dismissed advisory `ChartWarning` codes (`F5.10`, `FD11`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dismissed_advisories: Vec<String>,
 }
 
 /// Return `true` only when `archetype` is a `MultipleVariables` study-level meta-analysis table
@@ -2012,6 +2043,7 @@ impl GraphSpec {
                 offset: SeriesOffsetSpec::default(),
                 bar_width_override_pt: None,
                 show_raw_data: true,
+                direct_label_offset_pt: None,
             });
         }
 
@@ -2104,7 +2136,9 @@ impl GraphSpec {
             estimation: EstimationPlotSpec::default(),
             volcano: VolcanoSpec::default(),
             figure_style: crate::figure_style::FigureStyle::unified_v1(),
+            hide_excluded_points: false,
             custom_title: false,
+            dismissed_advisories: Vec::new(),
         }
     }
 
@@ -2318,7 +2352,14 @@ impl GraphSpec {
                         count = count.saturating_add(1);
                     }
                 }
-                GraphAnnotation::TextBox { .. } | GraphAnnotation::LineOrArrow { .. } | GraphAnnotation::EmbeddedImage { .. } => {}
+                GraphAnnotation::LineOrArrow { width_pt, .. } => {
+                    if let Some(w) = width_pt
+                        && (*w - target_defaults.arrow_pt).abs() > EPS
+                    {
+                        count = count.saturating_add(1);
+                    }
+                }
+                GraphAnnotation::TextBox { .. } | GraphAnnotation::EmbeddedImage { .. } => {}
             }
         }
 
@@ -2349,6 +2390,9 @@ impl GraphSpec {
             }
             if series.bar_width_override_pt.is_some_and(|w| !w.is_finite()) {
                 return Some("spec.series.bar_width_override_pt");
+            }
+            if series.direct_label_offset_pt.is_some_and(|(dx, dy)| !dx.is_finite() || !dy.is_finite()) {
+                return Some("spec.series.direct_label_offset_pt");
             }
             if let Some(field) = series.y_error_bars.as_ref().and_then(error_bars_non_finite) {
                 return Some(field);
@@ -2475,6 +2519,14 @@ impl GraphSpec {
         if self.annotations.len() > MAX_GRAPH_ANNOTATIONS {
             return Err(geom_err("spec.annotations count exceeds maximum allowed MAX_GRAPH_ANNOTATIONS"));
         }
+        if self.dismissed_advisories.len() > 64 {
+            return Err(geom_err("spec.dismissed_advisories count exceeds maximum allowed 64"));
+        }
+        for code in &self.dismissed_advisories {
+            if code.trim().is_empty() || code.len() > 128 {
+                return Err(geom_err("spec.dismissed_advisories entries must be non-empty and <= 128 bytes"));
+            }
+        }
         for series in &self.series {
             series.source_sheet_id.validate_non_empty_bounded()?;
             validate_gdo_bounds(&series.gdo)?;
@@ -2564,7 +2616,14 @@ impl GraphSpec {
                         });
                     }
                 }
-                GraphAnnotation::LineOrArrow { .. } => {}
+                GraphAnnotation::LineOrArrow { width_pt, .. } => {
+                    if width_pt.is_some_and(|w| w <= 0.0) {
+                        return Err(DocError::InvalidGraphSpec {
+                            field: "spec.annotations.line_or_arrow.width_pt",
+                            reason: "spec.annotations.line_or_arrow width_pt must be > 0",
+                        });
+                    }
+                }
                 GraphAnnotation::EmbeddedImage { bounds_pt, crop, border, .. } => {
                     if bounds_pt.width <= 0.0 || bounds_pt.height <= 0.0 {
                         return Err(DocError::InvalidGraphSpec {
@@ -2735,6 +2794,10 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             volcano: VolcanoSpec,
             #[serde(default)]
             figure_style: crate::figure_style::FigureStyle,
+            #[serde(default)]
+            hide_excluded_points: bool,
+            #[serde(default)]
+            dismissed_advisories: Vec<String>,
         }
 
         let mut raw = RawGraphSpec::deserialize(deserializer)?;
@@ -2775,6 +2838,8 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             estimation: raw.estimation,
             volcano: raw.volcano,
             figure_style: raw.figure_style,
+            hide_excluded_points: raw.hide_excluded_points,
+            dismissed_advisories: raw.dismissed_advisories,
         };
         spec.figure_style.validate().map_err(serde::de::Error::custom)?;
         spec.validate_geometry_and_bounds().map_err(serde::de::Error::custom)?;
@@ -3065,9 +3130,14 @@ fn annotation_non_finite(ann: &GraphAnnotation) -> Option<&'static str> {
             }
             style.first_non_finite_float("spec.annotations.embedded_table.style")
         }
-        GraphAnnotation::LineOrArrow { start_pt, end_pt, .. } => {
-            (!start_pt.0.is_finite() || !start_pt.1.is_finite() || !end_pt.0.is_finite() || !end_pt.1.is_finite())
-                .then_some("spec.annotations.line_endpoints")
+        GraphAnnotation::LineOrArrow { start_pt, end_pt, width_pt, .. } => {
+            if !start_pt.0.is_finite() || !start_pt.1.is_finite() || !end_pt.0.is_finite() || !end_pt.1.is_finite() {
+                return Some("spec.annotations.line_endpoints");
+            }
+            if width_pt.is_some_and(|w| !w.is_finite()) {
+                return Some("spec.annotations.line_or_arrow.width_pt");
+            }
+            None
         }
         GraphAnnotation::Shape { bounds_pt, stroke_width_pt, .. } => {
             if !rect_is_finite(*bounds_pt) || !stroke_width_pt.is_finite() {

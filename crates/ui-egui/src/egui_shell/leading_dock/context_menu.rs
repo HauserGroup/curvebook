@@ -337,7 +337,8 @@ pub(super) fn render_navigator_context_menu(
         ActionMenuItem::menu_item("nav.ctx.delete", tr(locale, "cmd.sheet.delete"))
             .command_id(Some("sheet.delete"))
             .enabled(!menu.is_frozen)
-            .disabled_reason(frozen_reason),
+            .disabled_reason(frozen_reason)
+            .text_color((!menu.is_frozen).then_some(tokens.error)),
     ));
     actions.push(Some(NavCtxAction::Delete));
 
@@ -382,6 +383,9 @@ pub(super) fn render_navigator_context_menu(
         }
         state.context_menu = None;
     } else if out.dismissed {
+        if state.selected_sheet_ids.len() == 1 && app.document().active_sheet_id.as_ref() != Some(&menu.sheet_id) {
+            state.selected_sheet_ids.clear();
+        }
         state.context_menu = None;
     }
 }

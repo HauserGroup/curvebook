@@ -495,7 +495,9 @@ fn append_lineweaver_burk_diagnostics(sheet: &mut ResultSheet, selected_data_set
     let mut row_labels = Vec::with_capacity(active_cols.len());
     let mut rows = Vec::with_capacity(active_cols.len());
     for &c in &active_cols {
-        let ds = &xy.data_sets[c];
+        let Some(ds) = xy.data_sets.get(c) else {
+            continue;
+        };
         let mut xs = Vec::new();
         let mut ys = Vec::new();
         for r in 0..xy.row_count() {

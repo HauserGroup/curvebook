@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::indexing_slicing)]
 
+pub mod advisory;
 pub mod column_grouped;
 pub mod equation_box;
 pub mod figure_style;
@@ -21,17 +22,41 @@ pub mod xy;
 
 use curvebook_doc::{GraphKind, GraphSheet, GraphSpec, LayoutSheet, ProjectDocument};
 use curvebook_math::SafeClamp;
-use curvebook_palette::{MarkerStyle, Rgba8};
+use curvebook_palette::{MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_text::ExportTypography;
+
+/// Neutral grey stroke colour for excluded numeric observations (`docs/figure-design.md` `F4.3`).
+pub const EXCLUDED_POINT_STROKE_COLOR: Rgba8 = Rgba8::rgb(130, 136, 146);
+
+/// Canonical open grey marker style for excluded numeric observations (`docs/figure-design.md` `F4.3`).
+#[must_use]
+pub fn excluded_point_marker_style(size_pt: f64) -> MarkerStyle {
+    MarkerStyle {
+        shape: MarkerShape::Circle,
+        fill_mode: MarkerFillMode::Open,
+        size_pt: if size_pt.is_finite() && size_pt > 0.0 { size_pt } else { 5.0 },
+        fill_color: Rgba8::TRANSPARENT,
+        stroke_color: EXCLUDED_POINT_STROKE_COLOR,
+        stroke_width_pt: 1.0,
+    }
+}
+
+/// Returns `true` when excluded numeric observations should be drawn as open grey marks (`F4.3`, `F2.11`).
+#[must_use]
+pub(crate) fn should_draw_excluded_points(spec: &GraphSpec) -> bool {
+    !matches!(spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1) && !spec.hide_excluded_points
+}
 pub use figure_style::{ResolvedFigureStyle, UNIFIED_V1_STYLE, legacy_figure_style_for_family, resolve_figure_style, resolve_layout_figure_style};
 pub use fit_summary::{
     DEFAULT_FIGURE_TYPOGRAPHY, FigureTypography, FitSummaryEntry, FitSummaryMetric, FitSummaryPlacement, FitSummarySpec, InsetCorner,
     PlacementCandidateScore, PlacementEvaluation, PlacementStrategy, evaluate_fit_summary_placement, extract_fit_summary_entries,
     measure_fit_summary_card, render_fit_summary_card,
 };
+pub use markers::{MarkerSizingMode, build_marker_path, build_marker_path_with_mode, emit_marker, emit_marker_with_mode, marker_effective_radius};
 pub use scene::{
-    ChartError, ChartScene, ChartWarning, FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PlottedPointMeta, PointPt, PositionedText,
-    PreflightIssue, RectPt, ScenePrimitive, SceneRasterImage, SourceCellId, StrokePaint, TextAnchor, preflight_check_scene,
+    ChartError, ChartScene, ChartWarning, ChartWarningSeverity, DirectLabelMeta, FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd,
+    PlottedPointMeta, PointPt, PositionedText, PreflightIssue, RectPt, ScenePrimitive, SceneRasterImage, SourceCellId, StrokePaint, TextAnchor,
+    preflight_check_scene, preflight_check_scene_for_raster,
 };
 
 use serde::{Deserialize, Serialize};
@@ -506,6 +531,8 @@ pub(crate) fn compile_graph_internal(
             ));
         }
     }
+
+    advisory::append_advisory_warnings(graph, doc, &mut scene);
 
     if !graph.spec.title.trim().is_empty() {
         let style = resolve_figure_style(doc, &graph.spec);

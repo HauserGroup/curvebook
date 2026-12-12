@@ -631,11 +631,19 @@ fn hiding_or_excluding_observation_removes_marker_error_bar_and_line_vertex() ->
         row1_pt.x
     );
     let hid_lines = stroked_segments_with_color(&hidden_scene, line_color, true);
-    assert_eq!(hid_lines.len(), 2, "connecting line must skip hidden row 1 (2 segments instead of 3)");
+    assert_eq!(hid_lines.len(), 1, "UnifiedV1 connecting line must break at hidden row 1 (1 segment [row 2->3] instead of bridging)");
     assert!(
         !hid_lines.iter().any(|(a, b)| (a.x - row1_pt.x).abs() < 0.5 || (b.x - row1_pt.x).abs() < 0.5),
         "connecting line must not retain vertex at hidden row 1 x={:.2}: {hid_lines:?}",
         row1_pt.x
+    );
+    let mut gs_hidden_legacy = gs_hidden.clone();
+    gs_hidden_legacy.spec.figure_style.profile = curvebook_doc::FigureStyleProfile::LegacyV1;
+    let legacy_hid_scene = compile_graph(&gs_hidden_legacy, &doc_base)?;
+    assert_eq!(
+        stroked_segments_with_color(&legacy_hid_scene, line_color, true).len(),
+        2,
+        "LegacyV1 must preserve legacy bridging across hidden row 1 (F2.11)"
     );
 
     // Subcase B: Cell::excluded_number on all replicates of row 2 removes its marker, error bar, and line vertex.
@@ -654,11 +662,49 @@ fn hiding_or_excluding_observation_removes_marker_error_bar_and_line_vertex() ->
         row2_pt.x
     );
     let excl_lines = stroked_segments_with_color(&excl_scene, line_color, true);
-    assert_eq!(excl_lines.len(), 2, "connecting line must skip excluded row 2");
+    assert_eq!(excl_lines.len(), 1, "UnifiedV1 connecting line must break at excluded row 2 (1 segment [row 0->1] instead of bridging)");
     assert!(
         !excl_lines.iter().any(|(a, b)| (a.x - row2_pt.x).abs() < 0.5 || (b.x - row2_pt.x).abs() < 0.5),
         "connecting line must not retain vertex at excluded row 2 x={:.2}: {excl_lines:?}",
         row2_pt.x
+    );
+    // Excluded replicates are drawn as open grey marks under UnifiedV1 (F4.3) without entering summaries or plotted_points.
+    let excl_grey_strokes = excl_scene
+        .primitives
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ScenePrimitive::Path { fill: None, stroke: Some(s), clip: Some(c), .. }
+                    if s.color == curvebook_chart::EXCLUDED_POINT_STROKE_COLOR && *c == excl_scene.plot_rect_pt
+            )
+        })
+        .count();
+    assert_eq!(excl_grey_strokes, 3, "UnifiedV1 must draw all 3 excluded replicates of row 2 as open grey marks");
+
+    let mut gs_excl_hidden = gs_excl.clone();
+    gs_excl_hidden.spec.hide_excluded_points = true;
+    let excl_hidden_scene = compile_graph(&gs_excl_hidden, &doc_excl)?;
+    let hidden_grey_strokes = excl_hidden_scene
+        .primitives
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ScenePrimitive::Path { fill: None, stroke: Some(s), clip: Some(c), .. }
+                    if s.color == curvebook_chart::EXCLUDED_POINT_STROKE_COLOR && *c == excl_hidden_scene.plot_rect_pt
+            )
+        })
+        .count();
+    assert_eq!(hidden_grey_strokes, 0, "hide_excluded_points=true must suppress open grey excluded marks");
+
+    let mut gs_excl_legacy = gs_excl.clone();
+    gs_excl_legacy.spec.figure_style.profile = curvebook_doc::FigureStyleProfile::LegacyV1;
+    let legacy_excl_scene = compile_graph(&gs_excl_legacy, &doc_excl)?;
+    assert_eq!(
+        stroked_segments_with_color(&legacy_excl_scene, line_color, true).len(),
+        2,
+        "LegacyV1 must preserve legacy bridging across excluded row 2 (F2.11)"
     );
 
     // Subcase C: Column chart cell exclusion removes the excluded point from plotted_points and summary bar height.

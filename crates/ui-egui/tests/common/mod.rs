@@ -367,12 +367,12 @@ pub fn assert_control_error_code(resp: &Value, expected_code: &str, ctx: &str) -
 
 /// Dispatch a synthetic `KeyDown` [`UiInputEvent`] at default viewport metrics.
 pub fn key_down(app: &mut UiApp, key: &str, modifiers: KeyModifiers) -> Result<UiEventOutcome, String> {
-    dispatch_ui_event(app, UiInputEvent::KeyDown { key: key.to_owned(), modifiers }, ViewportMetrics::default())
+    Ok(dispatch_ui_event(app, UiInputEvent::KeyDown { key: key.to_owned(), modifiers }, ViewportMetrics::default())?)
 }
 
 /// Dispatch a synthetic `TextInput` [`UiInputEvent`] at default viewport metrics.
 pub fn text_input(app: &mut UiApp, text: &str) -> Result<UiEventOutcome, String> {
-    dispatch_ui_event(app, UiInputEvent::TextInput { text: text.to_owned() }, ViewportMetrics::default())
+    Ok(dispatch_ui_event(app, UiInputEvent::TextInput { text: text.to_owned() }, ViewportMetrics::default())?)
 }
 
 /// Parse `(width, height)` from a PNG IHDR header.

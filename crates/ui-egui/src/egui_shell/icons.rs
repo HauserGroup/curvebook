@@ -44,8 +44,19 @@ pub const ICON_INLINE_PT: f32 = 16.0;
 pub const ICON_TEXT_PT: f32 = 14.0;
 pub const ICON_BADGE_PT: f32 = 12.0;
 
-/// Opacity of a disabled toolbar-band glyph: the same ink, faded rather than greyed (`docs/design-language.md` §8).
+/// Opacity of a disabled toolbar-band glyph in Light mode: the same ink, faded rather than greyed (`docs/design-language.md` §8).
 pub const TOOLBAR_DISABLED_ALPHA: f32 = 0.35;
+
+/// Theme-aware disabled glyph opacity so dimmed toolbar/status icons stay legible on dark charcoal
+/// (`Dark`) and pure `#000000` (`HighContrast`) backgrounds while still reading as disabled.
+#[must_use]
+pub const fn toolbar_disabled_alpha(mode: crate::theme::UiThemeMode) -> f32 {
+    match mode {
+        crate::theme::UiThemeMode::Light => TOOLBAR_DISABLED_ALPHA,
+        crate::theme::UiThemeMode::Dark => 0.52,
+        crate::theme::UiThemeMode::HighContrast => 0.65,
+    }
+}
 
 /// Icon weight (`docs/design-language.md` §8, V8.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -566,14 +577,15 @@ impl IconPalette {
     /// and the primary CTA renders `on_accent` over its filled button.
     #[must_use]
     pub fn toolbar_solid(tokens: &super::Tokens, ink: ToolbarIconInk, enabled: bool, primary_cta: bool) -> Self {
+        let disabled_alpha = toolbar_disabled_alpha(tokens.mode);
         let color = if primary_cta && enabled {
             tokens.on_accent
         } else if primary_cta {
-            tokens.on_accent.gamma_multiply(TOOLBAR_DISABLED_ALPHA)
+            tokens.on_accent.gamma_multiply(disabled_alpha)
         } else if enabled {
             ink.color(tokens)
         } else {
-            ink.color(tokens).gamma_multiply(TOOLBAR_DISABLED_ALPHA)
+            ink.color(tokens).gamma_multiply(disabled_alpha)
         };
         Self::from_colors(color, color, color)
     }
@@ -2522,6 +2534,15 @@ mod tests {
         assert_eq!(on.primary, tokens.icon_ink_purple.to_array());
         assert_eq!(off.primary, tokens.icon_ink_purple.gamma_multiply(TOOLBAR_DISABLED_ALPHA).to_array());
         assert!(on.primary == on.secondary && on.secondary == on.muted, "toolbar palette must be single-colour");
+
+        // Dark and HighContrast lift disabled alpha so dimmed icons remain distinguishable on dark/black chrome.
+        let hc_tokens = Tokens::for_mode(crate::theme::UiThemeMode::HighContrast);
+        let hc_off = IconPalette::toolbar_solid(&hc_tokens, ToolbarIconInk::Neutral, false, false);
+        assert_eq!(
+            hc_off.primary,
+            hc_tokens.icon_ink_neutral.gamma_multiply(toolbar_disabled_alpha(crate::theme::UiThemeMode::HighContrast)).to_array()
+        );
+        assert!(hc_off.primary[3] > off.primary[3], "HighContrast disabled alpha must exceed Light disabled alpha");
     }
 
     proptest! {

@@ -11,7 +11,7 @@ use crate::egui_shell::top_bar_fit::{
 use crate::egui_shell::ui_kit::{TooltipSpec, paint_rect_snapped, show_tooltip};
 use crate::egui_shell::{ActionRank, FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::inspect::ZLayer;
-use crate::menus::{command_tooltip, format_shortcut_for_platform};
+use crate::menus::command_tooltip;
 use crate::tr;
 
 use super::dropdowns::emit_tier2_action_intent;
@@ -485,7 +485,8 @@ pub(super) fn render_captioned_toolbar(
     let include_trailing_utility = true;
     let band_h = if compact_mode { cell } else { m.toolbar_caption_pt() + (cell + gap) * 2.0 };
     let utilities_title = tr(&app.locale, "menu.help");
-    let search_shortcut = format_shortcut_for_platform(app.shortcuts.active_combo("ui.palette.open").unwrap_or("Cmd+K"));
+    let search_shortcut =
+        crate::menus::shortcuts::format_shortcut_for_platform_locale(app.shortcuts.active_combo("ui.palette.open").unwrap_or("Cmd+K"), &app.locale);
     let search_icon_sz = 14.0_f32;
     let search_inner_gap = 4.0_f32;
     let search_pill_pad_x = 12.0_f32;
@@ -555,7 +556,7 @@ pub(super) fn render_captioned_toolbar(
             compact_mode,
             include_trailing_utility,
             group_sep_w_pt: sep_w,
-            more_btn_w_pt: cell,
+            more_btn_w_pt: cell + sep_w,
             search_field_w_pt: f32::INFINITY,
             search_icon_w_pt: utilities_width,
             split_w_pt: 0.0,
@@ -587,7 +588,11 @@ pub(super) fn render_captioned_toolbar(
 
         if fit.show_more_button {
             if any_visible {
-                ui.add_space(gap);
+                if compact_mode {
+                    paint_toolbar_divider(ui, tokens, band_h);
+                } else {
+                    paint_band_divider(ui, tokens, band_h, meta);
+                }
             }
             ui.allocate_ui_with_layout(Vec2::new(cell, band_h), egui::Layout::top_down(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -655,7 +660,6 @@ struct TrailingUtilitiesCtx<'a> {
     enabled: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_trailing_utilities_section(
     ui: &mut egui::Ui,
     ctx: TrailingUtilitiesCtx<'_>,

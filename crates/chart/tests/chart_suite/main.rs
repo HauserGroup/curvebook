@@ -9,6 +9,7 @@ mod axes_ticks_equations_and_overlays;
 mod chart_v9_provenance_and_no_n;
 mod column_summary_modes;
 mod diagnostics_and_distributions;
+mod direct_labels_and_advisories;
 mod equations_and_overlays;
 mod estimation_plot;
 mod export_typography;

@@ -104,7 +104,9 @@ pub(super) fn render_graph_context_menu(
     entries.push(ActionMenuEntry::Separator);
     actions.push(None);
     entries.push(ActionMenuEntry::Item(
-        ActionMenuItem::menu_item("canvas.graph_ctx.toggle_grid", tr(locale, "r13.canvas.grid_overlay")).command_id(Some("ui.gridOverlay.toggle")),
+        ActionMenuItem::menu_item("canvas.graph_ctx.toggle_grid", tr(locale, "r13.canvas.grid_overlay"))
+            .command_id(Some("ui.gridOverlay.toggle"))
+            .icon(Some(crate::egui_shell::ui_kit::ActionMenuIcon::Check(ov.app.canvas_dialogs.grid_overlay_visible))),
     ));
     actions.push(Some(GraphCtxAction::ToggleGrid));
 
@@ -240,7 +242,9 @@ pub(super) fn render_layout_context_menu_popup(
     ));
     actions.push(Some(LayoutCtxAction::InsertImage));
     entries.push(ActionMenuEntry::Item(
-        ActionMenuItem::menu_item("canvas.layout_ctx.toggle_grid", tr(locale, "r13.canvas.grid_overlay")).command_id(Some("ui.gridOverlay.toggle")),
+        ActionMenuItem::menu_item("canvas.layout_ctx.toggle_grid", tr(locale, "r13.canvas.grid_overlay"))
+            .command_id(Some("ui.gridOverlay.toggle"))
+            .icon(Some(crate::egui_shell::ui_kit::ActionMenuIcon::Check(ov.app.canvas_dialogs.grid_overlay_visible))),
     ));
     actions.push(Some(LayoutCtxAction::ToggleGrid));
 

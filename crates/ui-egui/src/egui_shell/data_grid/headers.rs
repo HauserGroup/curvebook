@@ -218,8 +218,8 @@ pub(super) fn column_subcolumn_role_label(mode: SubcolumnMode, subcol: usize, lo
             2 => String::from("Q3"),
             _ => format!("Y{}", subcol + 1),
         },
-        SubcolumnMode::RawReplicates(_) => {
-            if subcol == 0 {
+        SubcolumnMode::RawReplicates(n) => {
+            if n <= 1 && subcol == 0 {
                 String::from("Y")
             } else {
                 format!("Y{}", subcol + 1)

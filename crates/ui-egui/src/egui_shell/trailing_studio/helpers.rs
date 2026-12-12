@@ -268,7 +268,6 @@ pub(super) fn studio_sized_button_with_shortcut(
         },
     );
     if !spec.enabled
-        && !spec.primary
         && !spec.selected
         && let Some(r) = resp
         && ui.is_rect_visible(r.rect)
