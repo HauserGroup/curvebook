@@ -9,7 +9,8 @@ use serde_json::json;
 
 use crate::UiApp;
 use crate::egui_shell::icons::{
-    ICON_BADGE_PT, ICON_TEXT_PT, IconId, IconPalette, IconWeight, graph_sheet_icon, paint_icon_at, paint_icon_with_palette, sheet_section_icon,
+    ICON_BADGE_PT, ICON_TEXT_PT, IconId, IconPalette, IconWeight, ToolbarIconInk, graph_sheet_icon, paint_icon_at, paint_icon_with_palette,
+    sheet_section_icon,
 };
 use crate::egui_shell::ui_kit::{TooltipSpec, show_domain_tooltip, show_tooltip, show_tooltip_for_control};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
@@ -587,7 +588,6 @@ fn render_folder_header(
         header_fg,
     );
     let badge_rect = Rect::from_min_size(Pos2::new(badge_right - badge_w, header_rect.center().y - badge_h * 0.5), Vec2::new(badge_w, badge_h));
-    ui.painter().rect_filled(badge_rect, CornerRadius::same(8), tokens.surface_bg);
     ui.painter().galley(
         Pos2::new(badge_rect.center().x - count_galley.size().x * 0.5, badge_rect.center().y - count_galley.size().y * 0.5),
         count_galley,
@@ -709,21 +709,24 @@ pub(super) fn paint_nav_sheet_icon(
     tokens: &Tokens,
     enabled: bool,
     active: bool,
-    in_chain: bool,
 ) {
-    let ink = section_toolbar_ink(section);
     let icon_id = if section == SheetSection::Graphs {
         doc.graph_sheet(sheet_id).map_or(IconId::ScatterCurve, graph_sheet_icon)
     } else {
         sheet_section_icon(section)
     };
-    let palette = if !enabled || active {
-        IconPalette::toolbar_solid(tokens, ink, enabled, active)
-    } else if in_chain && section != SheetSection::Graphs {
-        let c = tokens.accent;
+    // Section colour lives on the group header and dock rail; rows use one quiet neutral ink so a
+    // column of coloured glyphs never competes with the sheet titles. The active row follows the
+    // selected-row text colour (never `on_accent`, which is for filled accent buttons and washes
+    // out on the light selection fill). Family-chain membership is shown by the accent spine and
+    // stronger title, not by recolouring the icon.
+    let palette = if !enabled {
+        IconPalette::toolbar_solid(tokens, ToolbarIconInk::Neutral, false, false)
+    } else if active {
+        let c = tokens.selected_accent_text();
         IconPalette::from_colors(c, c, c)
     } else {
-        IconPalette::toolbar_solid(tokens, ink, true, false)
+        IconPalette::toolbar_solid(tokens, ToolbarIconInk::Neutral, true, false)
     };
     paint_icon_with_palette(painter, icon_rect, icon_id, IconWeight::Toolbar, palette);
 }
@@ -823,7 +826,7 @@ fn render_navigator_row(
     }
 
     let icon_rect = Rect::from_min_size(Pos2::new(x_cur, line1_y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
-    paint_nav_sheet_icon(ui.painter(), icon_rect, doc, entry.section, &entry.sheet_id, tokens, enabled, entry.is_active, false);
+    paint_nav_sheet_icon(ui.painter(), icon_rect, doc, entry.section, &entry.sheet_id, tokens, enabled, entry.is_active);
     x_cur += ICON_TEXT_PT + tokens.metrics.space_xs;
 
     // Reserve trailing badges on right of Line 1
