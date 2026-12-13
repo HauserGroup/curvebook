@@ -814,7 +814,7 @@ pub fn render_stat_params_modal(
 
     // Keyboard navigation: Ctrl+Tab/Ctrl+PageDown/Up between enabled tabs, Escape/Enter
     let enter_ok_enabled = base_ok_en.enabled && state.numeric_field_errors.is_empty();
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         if state.show_method_reference {
             state.show_method_reference = false;
         } else {
@@ -823,12 +823,16 @@ pub fn render_stat_params_modal(
     } else if !wants_kb_before
         && !ctx.egui_wants_keyboard_input()
         && enter_ok_enabled
-        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
     {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-    } else if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Tab) || i.consume_key(Modifiers::CTRL, Key::PageDown)) {
+    } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::Tab)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageDown)
+    {
         step_stat_tab(ep, &tabs, state, 1, intents);
-    } else if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) || i.consume_key(Modifiers::CTRL, Key::PageUp)) {
+    } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageUp)
+    {
         step_stat_tab(ep, &tabs, state, -1, intents);
     }
 

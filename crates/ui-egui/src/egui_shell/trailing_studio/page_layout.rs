@@ -692,8 +692,8 @@ fn render_panel_dim_drag_row(
         {
             let edit_id = egui::Id::unique(("page_layout.dim_stepper.edit", widget_id));
             let was_just_opened = draft.needs_focus;
-            let escape_pressed = !was_just_opened && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-            let enter_pressed = !was_just_opened && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            let escape_pressed = !was_just_opened && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape);
+            let enter_pressed = !was_just_opened && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Enter);
 
             let (box_rect, _) = ui.allocate_exact_size(spin_size, egui::Sense::hover());
             let radius = egui::CornerRadius::same(tokens.metrics.radius_sm);

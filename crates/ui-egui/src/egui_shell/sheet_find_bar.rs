@@ -912,16 +912,16 @@ fn render_find_bar_controls(
 }
 
 fn handle_find_bar_keys(ctx: &egui::Context, query_focused: bool, match_count: usize, state: &mut SheetFindBarState) {
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         state.close();
         return;
     }
     if !query_focused {
         return;
     }
-    if ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::SHIFT, Key::Enter) {
         state.step_prev(match_count);
-    } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+    } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter) {
         state.step_next(match_count);
     }
 }

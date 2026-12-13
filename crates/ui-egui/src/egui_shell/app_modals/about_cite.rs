@@ -153,7 +153,7 @@ pub(crate) fn render_about_modal(
     let version_short = version_line.trim_start_matches("CurveBook ").to_owned();
     let cite_lbl = tr(locale, "menu.help.cite");
 
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
 
@@ -454,7 +454,7 @@ pub(super) fn render_cite_modal(
         });
     };
 
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         clear_copy_flags(ctx);
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }

@@ -121,7 +121,7 @@ pub(super) fn render_export_modal(
     let title = if is_layout && !scope_batch { tr(locale, "export.title.layout") } else { tr(locale, "w6.view.modal.export_figure") };
     let (inner_w, max_h, body_w) = modal_bounds(ctx, 620.0);
 
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
 
@@ -221,7 +221,11 @@ pub(super) fn render_export_modal(
     let ef = &app.canvas_dialogs.export_figure;
     let is_vector = ef.format.is_vector();
     let can_export = target_valid && (is_vector || (ef.width_px > 0 && ef.height_px > 0 && ef.dpi > 0));
-    if can_export && !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+    if can_export
+        && !wants_kb_before
+        && !ctx.egui_wants_keyboard_input()
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
+    {
         emit_export_figure_commits(app, state, &sheet_id, is_layout, &selected_renderables, intents);
     }
 

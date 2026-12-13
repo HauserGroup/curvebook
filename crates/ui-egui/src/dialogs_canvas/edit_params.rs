@@ -125,27 +125,11 @@ impl TwoGroupSubmethodMemory {
 }
 
 pub(super) const fn two_group_is_paired(method: TwoGroupMethod) -> bool {
-    matches!(
-        method,
-        TwoGroupMethod::PairedT
-            | TwoGroupMethod::RatioPairedT
-            | TwoGroupMethod::WilcoxonSignedRank
-            | TwoGroupMethod::PairedSignTest
-            | TwoGroupMethod::PairedYuenT
-    )
+    method.is_paired()
 }
 
 pub(super) const fn two_group_is_gaussian(method: TwoGroupMethod) -> bool {
-    !matches!(
-        method,
-        TwoGroupMethod::MannWhitneyU
-            | TwoGroupMethod::BrunnerMunzel
-            | TwoGroupMethod::WilcoxonSignedRank
-            | TwoGroupMethod::KolmogorovSmirnov
-            | TwoGroupMethod::OneSampleWilcoxon { .. }
-            | TwoGroupMethod::PairedSignTest
-            | TwoGroupMethod::ShiftFunction
-    )
+    method.is_gaussian()
 }
 
 pub(super) fn check_pcr_target_leakage(col: usize, blocked: bool) -> Result<(), UiError> {

@@ -336,6 +336,54 @@ pub enum TwoGroupMethod {
     PairedYuenT,
 }
 
+impl TwoGroupMethod {
+    /// Return `true` when this method compares matched/paired observations across rows rather than
+    /// independent groups or a single sample against a hypothetical constant.
+    #[must_use]
+    pub const fn is_paired(self) -> bool {
+        match self {
+            Self::PairedT | Self::RatioPairedT | Self::WilcoxonSignedRank | Self::PairedSignTest | Self::PairedYuenT => true,
+            Self::UnpairedT
+            | Self::WelchT
+            | Self::LognormalUnpairedT
+            | Self::LognormalWelchT
+            | Self::MannWhitneyU
+            | Self::BrunnerMunzel
+            | Self::KolmogorovSmirnov
+            | Self::OneSampleT { .. }
+            | Self::OneSampleWilcoxon { .. }
+            | Self::OneSampleRatioT { .. }
+            | Self::ShiftFunction
+            | Self::YuenT => false,
+        }
+    }
+
+    /// Return `true` for parametric/Gaussian (including lognormal and trimmed-*t*) methods and
+    /// `false` for distribution-free rank, sign, EDF, or quantile shift methods.
+    #[must_use]
+    pub const fn is_gaussian(self) -> bool {
+        match self {
+            Self::UnpairedT
+            | Self::WelchT
+            | Self::PairedT
+            | Self::RatioPairedT
+            | Self::LognormalUnpairedT
+            | Self::LognormalWelchT
+            | Self::OneSampleT { .. }
+            | Self::OneSampleRatioT { .. }
+            | Self::YuenT
+            | Self::PairedYuenT => true,
+            Self::MannWhitneyU
+            | Self::BrunnerMunzel
+            | Self::WilcoxonSignedRank
+            | Self::KolmogorovSmirnov
+            | Self::OneSampleWilcoxon { .. }
+            | Self::PairedSignTest
+            | Self::ShiftFunction => false,
+        }
+    }
+}
+
 /// Target population estimand for paired trimmed-mean comparisons ([`TwoGroupMethod::PairedYuenT`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum PairedTrimmedEstimand {

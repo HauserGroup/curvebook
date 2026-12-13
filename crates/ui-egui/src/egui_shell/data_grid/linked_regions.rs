@@ -161,7 +161,7 @@ pub(super) fn render_linked_region_guard_popover(ui: &mut Ui, mctx: &MultiGridCt
 
     if ui.input(|i| i.key_pressed(Key::Escape)) {
         fstate.state.active_link_popover = None;
-        ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::Escape);
         ui.ctx().request_repaint();
         return outside_click_blocked;
     }

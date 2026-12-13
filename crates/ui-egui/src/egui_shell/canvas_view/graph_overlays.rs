@@ -847,32 +847,29 @@ pub(super) fn render_inline_canvas_text_editor(
     let mut routed_ime_or_clipboard = false;
     if !was_just_opened && (has_focus || state.inline_symbol_popover_open) {
         routed_ime_or_clipboard = route_inline_ime_and_clipboard_events(ui, session);
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        let key = |mods: egui::Modifiers, k: egui::Key| crate::egui_shell::ui_kit::consume_key_if(ui, true, mods, k);
+        if key(egui::Modifiers::NONE, egui::Key::Escape) {
             if state.inline_symbol_popover_open {
                 state.inline_symbol_popover_open = false;
             } else {
                 outcome = session.handle_key(InlineTextKey::Escape, InlineTextModifiers::default());
             }
-        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+        } else if key(egui::Modifiers::NONE, egui::Key::Enter) {
             outcome = session.handle_key(InlineTextKey::Enter, InlineTextModifiers::default());
-        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)) {
+        } else if key(egui::Modifiers::COMMAND, egui::Key::Enter) {
             outcome = session.handle_key(InlineTextKey::Enter, InlineTextModifiers { command: true, ..Default::default() });
-        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
+        } else if key(egui::Modifiers::COMMAND, egui::Key::A) {
             outcome = session.handle_key(InlineTextKey::Char('a'), InlineTextModifiers { command: true, ..Default::default() });
-        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
+        } else if key(egui::Modifiers::COMMAND, egui::Key::B) {
             outcome = session.handle_key(InlineTextKey::Char('b'), InlineTextModifiers { command: true, ..Default::default() });
-        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I)) {
+        } else if key(egui::Modifiers::COMMAND, egui::Key::I) {
             outcome = session.handle_key(InlineTextKey::Char('i'), InlineTextModifiers { command: true, ..Default::default() });
-        } else if ui.input_mut(|i| {
-            i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Equals)
-                || i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Plus)
-                || i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Period)
-        }) {
+        } else if key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Equals)
+            || key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Plus)
+            || key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Period)
+        {
             outcome = session.handle_key(InlineTextKey::Char('='), InlineTextModifiers { command: true, shift: true, alt: false });
-        } else if ui.input_mut(|i| {
-            i.consume_key(egui::Modifiers::COMMAND, egui::Key::Equals)
-                || i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Comma)
-        }) {
+        } else if key(egui::Modifiers::COMMAND, egui::Key::Equals) || key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Comma) {
             outcome = session.handle_key(InlineTextKey::Char('='), InlineTextModifiers { command: true, shift: false, alt: false });
         }
     }

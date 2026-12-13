@@ -8,7 +8,7 @@ mod lint_policy;
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::rust_lex::{blank_comments_and_literals, strip_cfg_test_items};
+use crate::rust_lex::{blank_comments_and_literals, strip_cfg_test_items, strip_non_prod_rust_both};
 use crate::scan_util::{has_ext_ci, read_dir_paths_sorted, rel_slash};
 
 #[cfg(test)]
@@ -49,6 +49,7 @@ pub(super) struct CachedRsFile {
     pub(super) src: String,
     blanked: Option<String>,
     prod: Option<String>,
+    prod_with_literals: Option<String>,
 }
 
 impl CachedRsFile {
@@ -62,6 +63,17 @@ impl CachedRsFile {
             self.prod = Some(strip_cfg_test_items(&blanked));
         }
         self.prod.as_deref().unwrap_or("")
+    }
+
+    pub(super) fn prod_with_literals(&mut self) -> &str {
+        if self.prod_with_literals.is_none() {
+            let stripped = strip_non_prod_rust_both(&self.src);
+            if self.prod.is_none() {
+                self.prod = Some(stripped.prod_code);
+            }
+            self.prod_with_literals = Some(stripped.no_comments_code);
+        }
+        self.prod_with_literals.as_deref().unwrap_or("")
     }
 }
 
@@ -82,7 +94,9 @@ impl WorkspaceRsCache {
 
     pub(super) fn get_mut(&mut self, root: &Path, rel: &str) -> Option<&mut CachedRsFile> {
         if !self.loaded.contains_key(rel) {
-            let entry = std::fs::read_to_string(root.join(rel)).map(|src| CachedRsFile { src, blanked: None, prod: None }).map_err(|_| ());
+            let entry = std::fs::read_to_string(root.join(rel))
+                .map(|src| CachedRsFile { src, blanked: None, prod: None, prod_with_literals: None })
+                .map_err(|_| ());
             self.loaded.insert(rel.to_owned(), entry);
         }
         self.loaded.get_mut(rel).and_then(|res| res.as_mut().ok())

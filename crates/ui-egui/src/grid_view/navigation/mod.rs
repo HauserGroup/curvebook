@@ -194,6 +194,12 @@ impl GridViewState {
         self.selection_belongs_to(sheet_id).then_some(self.tool.active).flatten()
     }
 
+    /// Return the anchor grid cell coordinate only when the current selection belongs to `sheet_id`.
+    #[must_use]
+    pub fn anchor_cell_for_sheet(&self, sheet_id: &SheetId) -> Option<GridCellCoord> {
+        self.selection_belongs_to(sheet_id).then_some(self.tool.anchor).flatten()
+    }
+
     /// Return the active X-column cell coordinate only when the current selection belongs to `sheet_id` (`GAP-07-02`).
     #[must_use]
     pub fn active_x_cell_for_sheet(&self, sheet_id: &SheetId) -> Option<(usize, usize)> {

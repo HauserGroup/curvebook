@@ -80,7 +80,7 @@ pub(super) fn render_multi_archetype_grid(
     }
     let cur_app_y_sel = app.grid.selection_belongs_to(&ds.id).then_some((
         app.grid.active_cell_for_sheet(&ds.id),
-        app.grid.tool.anchor,
+        app.grid.anchor_cell_for_sheet(&ds.id),
         app.grid.selected_coords_for_sheet(&ds.id).len(),
     ));
     let app_x_cell = app.grid.active_x_cell_for_sheet(&ds.id);
@@ -287,13 +287,7 @@ fn render_multi_gutter_body(
                     fstate.aux.clear_x_selection();
                     let shift_held = gui.input(|i| i.modifiers.shift);
                     if shift_held {
-                        let anchor_row = app
-                            .grid
-                            .selection_belongs_to(&ds.id)
-                            .then_some(app.grid.tool.anchor)
-                            .flatten()
-                            .map_or(row, |a| a.row)
-                            .min(geom.row_count.saturating_sub(1));
+                        let anchor_row = app.grid.anchor_cell_for_sheet(&ds.id).map_or(row, |a| a.row).min(geom.row_count.saturating_sub(1));
                         fstate.intents.push(UiIntent::SelectGridCell { sheet_id: Some(ds.id.clone()), coord: GridCellCoord::new(anchor_row, 0, 0) });
                         fstate.intents.push(UiIntent::ExtendGridSelection {
                             sheet_id: Some(ds.id.clone()),

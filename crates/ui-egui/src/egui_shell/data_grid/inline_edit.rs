@@ -95,7 +95,7 @@ fn run_inline_editor_shell(
     draft: &mut String,
 ) -> InlineEditOutcome {
     if !spec.first_frame && pressed_key_event_modifiers(ui, Key::Escape).is_some() {
-        ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::Escape);
         ui.data_mut(|d| d.remove::<bool>(spec.pending_key));
         ui.memory_mut(|m| m.surrender_focus(spec.te_id));
         ui.ctx().request_repaint();
@@ -105,10 +105,8 @@ fn run_inline_editor_shell(
     let tab = if spec.first_frame { None } else { pressed_key_event_modifiers(ui, Key::Tab) };
     if tab.is_some() {
         // Consume Tab/Shift+Tab before `TextEdit` (with `lock_focus(true)`) so it never inserts `\t`.
-        ui.input_mut(|i| {
-            i.consume_key(Modifiers::NONE, Key::Tab);
-            i.consume_key(Modifiers::SHIFT, Key::Tab);
-        });
+        let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::Tab);
+        let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::SHIFT, Key::Tab);
     }
     let resp = put_styled_inline_text_edit(ui, mctx, spec.rect, spec.te_id, draft, spec.is_cell);
     if spec.first_frame {
@@ -139,15 +137,11 @@ fn run_inline_editor_shell(
     let discard_retry = ui.data(|d| d.get_temp::<bool>(spec.pending_key).unwrap_or(false));
     if discard_retry || enter.is_some() || tab.is_some() || lost {
         if enter.is_some() {
-            ui.input_mut(|i| {
-                i.consume_key(Modifiers::NONE, Key::Enter);
-                i.consume_key(Modifiers::SHIFT, Key::Enter);
-            });
+            let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::Enter);
+            let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::SHIFT, Key::Enter);
         } else if tab.is_some() {
-            ui.input_mut(|i| {
-                i.consume_key(Modifiers::NONE, Key::Tab);
-                i.consume_key(Modifiers::SHIFT, Key::Tab);
-            });
+            let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::Tab);
+            let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::SHIFT, Key::Tab);
         }
         let retry_discard = ui.ctx().will_discard();
         if retry_discard {
