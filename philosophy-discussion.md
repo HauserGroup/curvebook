@@ -1,6 +1,8 @@
 # Opinionated, and we show our work
 
-*Draft for discussion: working notes, nothing decided yet.*
+> [!CAUTION]
+> **DRAFT — DO NOT REFERENCE AS POLICY.**
+> These are unstable working discussion notes under active iteration. **Agents and contributors MUST NOT treat this file as policy, cite it as a binding rule, or implement changes from it.**
 
 CurveBook is desktop software for scientific tables, statistics, curve fitting and publication figures. This note sums up a discussion about what its design philosophy should be. It started with a practical worry, menus that keep growing, and ended with a proposed philosophy and a way to structure it. I'd like a gut check.
 

@@ -1,5 +1,9 @@
 # What CurveBook can take from Tufte's *Seeing with Fresh Eyes*
 
+> [!CAUTION]
+> **DRAFT — DO NOT REFERENCE AS POLICY.**
+> These are unstable working reading notes under active iteration. **Agents and contributors MUST NOT treat this file as policy, cite it as a binding rule, or implement changes from it.**
+
 Review of Edward Tufte, *Seeing with Fresh Eyes: Meaning, Space, Data, Truth* (Graphics Press, 2020), checked against `main` at `1137e13b`. The book is mostly essays and pictures, not a rulebook, and much of it repeats his earlier books. The summaries of the book below are from memory, not from the text, so treat chapter-level details loosely. Every claim about CurveBook was checked in the code.
 
 ## Already in place

@@ -1,6 +1,9 @@
 # CurveBook Design Philosophy (User Experience)
 
-> **Draft for discussion.** This is a contributor guide to CurveBook's **user experience** — how the software feels, behaves and supports the scientist's workflow. The [design specs](#8-where-the-rules-live-today) hold the binding rules.
+> [!CAUTION]
+> **DRAFT — DO NOT REFERENCE AS POLICY.**
+> This document is an active, unstable working draft under heavy iteration. **Agents and contributors MUST NOT treat this file as policy, cite it as a binding rule, or implement changes solely because they are written here.**
+> All binding rules live in the [existing design specs](#8-where-the-rules-live-today) (`docs/interface-design.md`, `docs/design-language.md`, `docs/figure-design.md`, `docs/documentation-design.md`, and `AGENTS.md`).
 
 **Scope boundary.** "Design" here means the **user experience itself**: navigation, menus, command discovery, dialogs, feedback, recovery from mistakes, accessibility and visual hierarchy of the application chrome. The design of **graphs and figures** — visual encodings, chart defaults, error bars, annotations and plot layouts — belongs in a separate **Visualisation Philosophy** (currently anchored in [Figure Design](figure-design.md)). Statistical method choices and reporting belong in the Statistical Philosophy. Keeping the three separate stops interface ergonomics from getting muddled with data visualisation or statistical methodology.
 
@@ -14,7 +17,7 @@ Scientists bring the question, the experimental design and the judgment needed t
 
 ### 1.1 The scientist's work
 
-Use the investigative cycle (Problem, Plan, Data, Analysis, Conclusion) to review what a scientist needs to know or do at each point. A surprising fit can send someone back to inspect their data or revisit the question. A collaborator can enter the cycle by reopening a project months later. Sharing is a task in its own right, and reproducibility starts at import. [Wild and Pfannkuch, 1999](https://doi.org/10.1111/j.1751-5823.1999.tb00442.x)
+Use the investigative cycle (Problem, Plan, Data, Analysis, Conclusion) to review what a scientist needs to know or do at each point. Scientists continually shuttle between domain context, data representations and statistical results — a surprising fit can send someone back to inspect their data or revisit the question, and a collaborator can enter the cycle by reopening a project months later. Because mechanical calculation is the easy part of applying a technique compared with recognising applicability and interpreting results in context, CurveBook's interface should put its weight on those surrounding steps. Sharing is a task in its own right, and reproducibility starts at import. [Wild and Pfannkuch, 1999](design-philosophy-sources.md#wild--pfannkuch-1999-statistical-thinking-in-empirical-enquiry)
 
 | Work | What CurveBook should support |
 |---|---|
@@ -69,7 +72,7 @@ A local improvement has to justify the cost of making people learn a second patt
 
 **Position.** Show the result of an action and offer Undo for reversible edits. The scientist decides when to change source data, switch methods or overwrite a file. Derived work can recompute in response to an edit while preserving the chosen method and making its status clear.
 
-This can add a decision at import or analysis setup. It makes changes to the underlying work deliberate, while linked results can stay current. [Command hierarchy and Undo](interface-design.md#4-commands-and-action-hierarchy), [Feedback and recomputation](interface-design.md#8-feedback-and-progress)
+Match interruption and commitment to consequence. Routine status (recomputation, stale flags, provenance) sits passively near the work without breaking context; modal interruptions are reserved for critical or irreversible decisions so alerts keep their force. Reversible previews may respond immediately during an interaction, while destructive or consequential actions wait for explicit commitment. [Command hierarchy and Undo](interface-design.md#4-commands-and-action-hierarchy), [Feedback and recomputation](interface-design.md#8-feedback-and-progress), [Apple HIG: Feedback](design-philosophy-sources.md#apple-hig--feedback-platform-guideline), [Freiberg, 2023](design-philosophy-sources.md#freiberg-2023-invisible-details-of-interaction-design-practitioner-essay)
 
 ---
 
@@ -95,10 +98,10 @@ A reviewer may ask for a rare correction and a journal may require a particular 
 
 ### 7.2 What informs placement
 
-- **Recognisable labels and a visible fast path.** A scientist can browse by familiar terms and pick up keyboard shortcuts from the menu. The menu-performance model distinguishes visual search from learned selection. CurveBook uses that distinction to support both patterns. [Cockburn, Gutwin and Greenberg, 2007](https://ir.canterbury.ac.nz/items/fd5ec0a7-03bf-4b08-a1a9-ba211be3d837/full), [Interface rationale](interface-design.md#10-why-cognitive-load-information-scent-and-motor-cost)
-- **Stable locations.** The static split menu in Findlater and McGrenere's experiment was faster than the version that adapted to the user's activity. CurveBook favours stable command locations within a context, with explicit changes the user controls. [Findlater and McGrenere, 2004](https://www.cs.ubc.ca/labs/edapt/papers/findlater2004.pdf)
-- **Shallow groups with meaningful labels.** Deep nesting asks users to make more navigation decisions. In one web navigation experiment, moderate breadth and depth performed better than the broadest, shallowest structure. CurveBook should judge grouping by whether users can find the command they need. [Larson and Czerwinski, 1998](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/12/chi98_webdesign.pdf)
-- **Useful features can share a catalogue.** People using the same software can differ in which functions they use and want. Judge the effect of an addition on the common path as well as whether people who need the new command can find it. [McGrenere and Moore, 2000](https://graphicsinterface.org/wp-content/uploads/gi2000-25.pdf)
+- **Visual search vs. learned selection.** The menu-performance model distinguishes novice visual search (linear in menu length) from expert decision and pointing once locations are learned. CurveBook uses that distinction to keep menus scannable while preserving stable locations for repeat use, and shows keyboard shortcuts alongside menu labels as an additional fast path. [Cockburn, Gutwin and Greenberg, 2007](https://ir.canterbury.ac.nz/items/fd5ec0a7-03bf-4b08-a1a9-ba211be3d837/full), [Interface rationale](interface-design.md#10-why-cognitive-load-information-scent-and-motor-cost)
+- **Stable locations.** The static split menu in Findlater and McGrenere's experiment was faster than the version that adapted to the user's activity, while most participants preferred user-controlled adaptability. CurveBook favours stable command locations within a context, with any future customization driven explicitly by the user rather than automatic rearrangement. [Findlater and McGrenere, 2004](https://www.cs.ubc.ca/labs/edapt/papers/findlater2004.pdf)
+- **Shallow groups with meaningful labels.** Deep nesting asks users to make more navigation decisions. In one web navigation experiment, moderate breadth and depth (`16×32`) performed better than both deep nesting (`8×8×8`) and the broadest top level (`32×16`). CurveBook should judge grouping by whether users can find the command they need. [Larson and Czerwinski, 1998](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/12/chi98_webdesign.pdf)
+- **Tucked away, not deleted.** People using the same software differ widely in which functions they use and want; in McGrenere and Moore's Word study, nearly half preferred unused features tucked away rather than removed. Judge the effect of an addition on the common path as well as whether specialists who need it can still find it. [McGrenere and Moore, 2000](https://graphicsinterface.org/wp-content/uploads/gi2000-25.pdf)
 
 ### DP3 The work carries the weight *(draft)*
 
@@ -135,6 +138,14 @@ Some infrequent actions will take another step. A stable path makes that step ea
 
 ---
 
+### DP6 Immediate, interruptible, and quiet in motion *(draft)*
+
+**Position.** High-frequency, low-novelty desktop actions — opening context menus or the command palette, navigating cells and lists, and recomputing data or results — appear instantaneously (`0 ms`) so repeated use never feels sluggish. Direct manipulation (dragging, zooming, resizing) tracks input immediately and stays interruptible; never lock the user into waiting for a transition to finish.
+
+Use motion only when it clarifies a spatial relationship or guides attention briefly, never as decoration and never as the sole carrier of vital information. When the operating system's Reduce Motion setting is on, transitions and programmatic scrolls become immediate and indeterminate progress holds still. [Motion rules](design-language.md#9-motion), [Freiberg, 2023](design-philosophy-sources.md#freiberg-2023-invisible-details-of-interaction-design-practitioner-essay) *(practitioner craft)*, [Apple HIG: Motion](design-philosophy-sources.md#apple-hig--motion-platform-guideline) *(platform convention)*
+
+---
+
 ## 8. Where the rules live today
 
 | Topic | Spec |
@@ -158,3 +169,4 @@ In this pass, ask whether the scientist can find the command they need, tell whe
 3. **Where do existing menus make commands hard to find** (`DP4`)? Walk through representative tasks before deciding when to add a group or category.
 4. **Where do palette synonyms live** (`DP4.6`), and how are they translated?
 5. **When does an option deserve a menu item of its own?** Compare a rare setting inside an analysis with an action that can be used independently across several sheets.
+6. **Should CurveBook offer user-controlled workspace or toolbar adaptability (`DP4.5`)?** Users disliked system-adaptive rearrangement, yet most preferred user-controlled customization over purely static menus ([Findlater and McGrenere, 2004](design-philosophy-sources.md#findlater--mcgrenere-2004-static-vs-adaptive-vs-adaptable-menus); [McGrenere and Moore, 2000](design-philosophy-sources.md#mcgrenere--moore-2000-are-we-all-in-the-same-bloat)). Decide whether pinning or tucking commands is worth the added surface area.
