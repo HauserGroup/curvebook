@@ -70,11 +70,11 @@ fn finish_engine_intent_side_effects(
         && let Some(active_id) = app.session.document().active_sheet_id.clone()
     {
         app.sync_split_after_sheet_select(prev_active_id);
-        let doc = app.session.document().clone();
-        app.canvas_dialogs.on_sheet_selected_with_auto_modal(&doc, &active_id, false);
+        let doc = app.session.document();
+        app.canvas_dialogs.on_sheet_selected_with_auto_modal(doc, &active_id, false);
     } else if command_id == "sheet.delete" {
-        let doc = app.session.document().clone();
-        app.split.sync_pin_invariants(&doc);
+        let doc = app.session.document();
+        app.split.sync_pin_invariants(doc);
     } else if let Some(created_id) = created_sheet_id_from_outcome(command_id, &outcome.payload)
         && app.session.document().sheet_section(&created_id).is_some()
     {
@@ -98,8 +98,8 @@ fn finish_engine_intent_side_effects(
         app.nav.gallery.open = false;
         app.nav.welcome.open = false;
         app.egui_views.launcher_open = false;
-        let doc = app.session.document().clone();
-        app.canvas_dialogs.on_sheet_selected_with_auto_modal(&doc, &created_id, false);
+        let doc = app.session.document();
+        app.canvas_dialogs.on_sheet_selected_with_auto_modal(doc, &created_id, false);
     }
 }
 

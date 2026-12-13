@@ -41,6 +41,7 @@ use tier2_ribbon::{DropdownOptionSpec, render_captioned_toolbar};
 /// Persistent `egui_shell` top chrome state (split/overflow popups, inline search, and active in-window menu).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TopChromeEguiState {
+    pub(crate) query_cache: crate::search_engine::UnifiedQueryCache,
     pub split_menu_open: bool,
     pub overflow_menu_open: bool,
     pub palette_gallery_open: bool,

@@ -197,8 +197,7 @@ fn km_risk_rows_fallback_filters_excluded_negative_and_invalid_status_cells() {
     doc.data_sheets.push(ds);
     doc.graph_sheets.push(gs.clone());
 
-    let tokens = super::Tokens::default();
-    let rows = super::build_km_risk_rows(&gs, &doc, &[(0.0, 0.0), (15.0, 50.0), (25.0, 100.0)], &tokens);
+    let rows = super::build_km_risk_rows(&gs, &doc, &[(0.0, 0.0), (15.0, 50.0), (25.0, 100.0)]);
     assert_eq!(rows.len(), 1);
     // Only Row 0 (t=10) and Row 1 (t=20) are valid -> at t=0: 2 at risk, at t=15: 1 at risk, at t=25: 0 at risk.
     assert_eq!(rows[0].counts, vec![2, 1, 0], "fallback must count only valid non-negative 0/1 unexcluded rows");

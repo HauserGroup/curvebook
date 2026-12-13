@@ -210,7 +210,7 @@ pub fn maybe_dismiss_clean_modal_on_backdrop(
 ) -> bool {
     let key = egui::Id::unique("cb_clean_modal_snapshot_v1");
     let active = &app.canvas_dialogs.active_dialog;
-    let Some(cur_fp) = app.canvas_dialogs.active_dialog_fingerprint() else {
+    let Some(cur_fp) = app.canvas_dialogs.active_dialog_fingerprint(app.grid.import.revision, &app.grid.import_reshape) else {
         ctx.data_mut(|d| d.remove::<CleanModalSnapshot>(key));
         return false;
     };

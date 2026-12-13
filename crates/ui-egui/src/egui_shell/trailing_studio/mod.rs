@@ -862,7 +862,10 @@ impl TrailingStudioEguiState {
         self.graph_inspector.clear_all_stepping();
         while let Some(queued) = self.buffered.queued_pending_edits.pop_front() {
             if let Some(cmd) = build_pending_op_command(staged_doc.as_ref(), &queued.op) {
-                apply_pending_op_to_staged_doc(staged_doc.to_mut(), &queued.op);
+                // Stage (deep-clone) the document only when a later edit still needs to see this one (`CB-1033`).
+                if !self.buffered.queued_pending_edits.is_empty() || self.buffered.pending_edit.is_some() || self.layout.panel_size_draft.is_some() {
+                    apply_pending_op_to_staged_doc(staged_doc.to_mut(), &queued.op);
+                }
                 self.buffered.flushing_pending_edits.push_back(queued);
                 return Some(cmd);
             }
@@ -877,7 +880,9 @@ impl TrailingStudioEguiState {
         if let Some(pending) = self.buffered.pending_edit.take()
             && let Some(cmd) = build_pending_op_command(staged_doc.as_ref(), &pending.op)
         {
-            apply_pending_op_to_staged_doc(staged_doc.to_mut(), &pending.op);
+            if !self.buffered.queued_pending_edits.is_empty() || self.layout.panel_size_draft.is_some() {
+                apply_pending_op_to_staged_doc(staged_doc.to_mut(), &pending.op);
+            }
             self.buffered.flushing_pending_edits.push_back(pending);
             return Some(cmd);
         }

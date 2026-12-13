@@ -231,3 +231,12 @@ fn cb815_subcolumn_suffix_orders_minus_plus_err_and_lower_upper_limits() {
     let preview_lim = datasheet_to_preview_table(&ds_lim, 5, 10);
     assert_eq!(preview_lim.headers, vec!["A:Mean", "A:Lower", "A:Upper"]);
 }
+
+#[test]
+fn issue_cb886_close_wizard_releases_raw_buffers() {
+    let mut st = ImportState { raw_text: "a,b\n1,2\n".repeat(1000), raw_bytes_cache: vec![1_u8; 4096], open: true, ..ImportState::default() };
+    st.close_wizard();
+    assert!(!st.open);
+    assert!(st.raw_text.is_empty());
+    assert!(st.raw_bytes_cache.is_empty());
+}

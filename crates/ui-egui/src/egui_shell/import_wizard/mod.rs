@@ -198,9 +198,28 @@ pub struct ImportWizardPipelineDraft {
     pub pending_commit: Option<PendingImportWizardCommit>,
 }
 
+/// Parsed-role memo for the plate layout grid (`CB-1055`): reparses the JSON role list only when it changes.
+///
+/// Equality-transparent so it never affects draft comparisons.
+#[derive(Debug, Clone, Default)]
+pub struct PlateRolesCache {
+    pub(crate) raw: Vec<serde_json::Value>,
+    pub(crate) geometry: Option<curvebook_doc::PlateGeometry>,
+    pub(crate) roles: Vec<curvebook_doc::PlateWellRole>,
+}
+
+impl PartialEq for PlateRolesCache {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for PlateRolesCache {}
+
 /// Transient UI drafts for the 96/384-Well Plate Map reshape editor (`plate_editor.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PlateReshapeDraft {
+    pub roles_cache: PlateRolesCache,
     pub values_draft: String,
     pub subtab: PlateSubTab,
     pub sel_anchor: Option<(usize, usize)>,
