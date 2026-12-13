@@ -19,7 +19,8 @@ use crate::power_wizard::{PowerEffectInputMode, PowerWizardStage, PowerWizardSta
 use super::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpec};
 use super::inspect_bridge::ModalCaptureReport;
 use super::stat_anova_modal::{ClippedTextSpec, render_clipped_text};
-use super::stats_modals::{Wave4ModalShell, render_modal_action_button, show_wave4_modal};
+use super::stats_modals::{render_modal_action_button, show_analysis_modal};
+use super::ui_kit::ModalShellSpec;
 use super::ui_kit::{TickSliderSpec, TickSliderStop, tick_slider};
 use super::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
@@ -140,22 +141,16 @@ pub fn render_power_studio_modal(
     };
 
     let wants_kb_before = ctx.egui_wants_keyboard_input();
-    let capture = show_wave4_modal(
+    let capture = show_analysis_modal(
         ctx,
         tokens,
         meta,
         intents,
         state,
-        Wave4ModalShell {
-            widget_id: "dialog.power_and_sample_size",
-            title,
-            subtitle_or_banner: Some(&solved_summary),
-            banner_widget_id: "power.status_banner",
-            max_width_pt: 880.0,
-            max_height_pt: 590.0,
-            use_body_scroll: false,
-            footer_reserve_pt: 42.0,
-        },
+        ModalShellSpec::analysis_dialog(ctx, "dialog.power_and_sample_size", title, 880.0, 590.0)
+            .with_banner(Some(&solved_summary), "power.status_banner")
+            .with_body_scroll(false)
+            .with_footer_reserve(42.0),
         |ui, _state, meta, intents| {
             ui.add_space(4.0);
             render_power_stage_stepper(ui, pw, tokens, meta, intents);

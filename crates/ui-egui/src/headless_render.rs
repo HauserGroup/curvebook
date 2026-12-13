@@ -14,6 +14,14 @@ pub(crate) struct HeadlessEguiCtxSlot {
     pub inner: std::sync::Arc<curvebook_platform::sync::Mutex<Option<(egui::Context, f64)>>>,
 }
 
+impl HeadlessEguiCtxSlot {
+    pub(crate) fn clear(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            *guard = None;
+        }
+    }
+}
+
 impl Default for HeadlessEguiCtxSlot {
     fn default() -> Self {
         Self { inner: std::sync::Arc::new(curvebook_platform::sync::Mutex::new(None)) }
@@ -54,6 +62,14 @@ struct ScreenshotEguiCache {
 /// same [`UiApp`]; cloning produces a fresh empty slot so cloned apps stay isolated.
 pub(crate) struct ScreenshotEguiSlot {
     inner: std::sync::Arc<curvebook_platform::sync::Mutex<Option<ScreenshotEguiCache>>>,
+}
+
+impl ScreenshotEguiSlot {
+    pub(crate) fn clear(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            *guard = None;
+        }
+    }
 }
 
 impl Default for ScreenshotEguiSlot {

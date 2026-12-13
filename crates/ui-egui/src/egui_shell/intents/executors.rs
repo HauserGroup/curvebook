@@ -58,24 +58,13 @@ fn finish_engine_intent_side_effects(
     command_id: &str,
     outcome: &curvebook_engine::CommandOutcome,
     prev_active_id: Option<&SheetId>,
-    _select_mode_is_family: bool,
 ) {
-    if matches!(command_id, "edit.undo" | "edit.redo" | "sheet.select") {
-        crate::interaction::clear_inspector_axis_buffers(app);
-    }
     if matches!(command_id, "project.new" | "file.new" | "project.open" | "project.restoreCheckpoint" | "edit.undo" | "edit.redo") {
         app.reset_ephemeral_project_state();
     }
-    if command_id == "sheet.select"
-        && let Some(active_id) = app.session.document().active_sheet_id.clone()
-    {
-        app.sync_split_after_sheet_select(prev_active_id);
-        let doc = app.session.document();
-        app.canvas_dialogs.on_sheet_selected_with_auto_modal(doc, &active_id, false);
-    } else if command_id == "sheet.delete" {
-        let doc = app.session.document();
-        app.split.sync_pin_invariants(doc);
-    } else if let Some(created_id) = created_sheet_id_from_outcome(command_id, &outcome.payload)
+    super::finish_incremental_engine_side_effects(app, command_id, prev_active_id);
+    if !matches!(command_id, "sheet.select" | "sheet.delete")
+        && let Some(created_id) = created_sheet_id_from_outcome(command_id, &outcome.payload)
         && app.session.document().sheet_section(&created_id).is_some()
     {
         // Always navigate straight to a newly generated Result, Graph, Transform, or Simulated sheet (#39).
@@ -99,7 +88,7 @@ fn finish_engine_intent_side_effects(
         app.nav.welcome.open = false;
         app.egui_views.launcher_open = false;
         let doc = app.session.document();
-        app.canvas_dialogs.on_sheet_selected_with_auto_modal(doc, &created_id, false);
+        app.shell.canvas_dialogs.on_sheet_selected_with_auto_modal(doc, &created_id, false);
     }
 }
 
@@ -139,25 +128,11 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
             if matches!(*cmd, curvebook_engine::EngineCommand::ProjectOpen(_)) && app.session.is_dirty() {
                 return Err(EngineError::with_code(ErrorCode::Conflict, "unsaved changes exist; save or discard before opening another project"));
             }
-            if let Some(active_id) = app.session.document().active_sheet_id.as_ref().map(|id| id.as_str().to_owned()) {
-                match *cmd {
-                    curvebook_engine::EngineCommand::SheetDuplicate(ref mut p) if p.sheet_id.trim().is_empty() => p.sheet_id = active_id,
-                    curvebook_engine::EngineCommand::SheetDuplicateFamily(ref mut p) if p.sheet_id.trim().is_empty() => p.sheet_id = active_id,
-                    curvebook_engine::EngineCommand::SheetDelete(ref mut p) if p.sheet_id.trim().is_empty() => p.sheet_id = active_id,
-                    curvebook_engine::EngineCommand::SheetFreeze(ref mut p) if p.sheet_id.trim().is_empty() => p.sheet_id = active_id,
-                    curvebook_engine::EngineCommand::SheetUnfreeze(ref mut p) if p.sheet_id.trim().is_empty() => p.sheet_id = active_id,
-                    curvebook_engine::EngineCommand::SheetAddFloatingNote(ref mut p) if p.sheet_id.trim().is_empty() => p.sheet_id = active_id,
-                    _ => {}
-                }
-            }
+            let active_id = app.session.document().active_sheet_id.clone();
+            super::fill_default_sheet_id_for_exec(&mut cmd, active_id.as_ref());
             let command_id = cmd.command_id().to_owned();
-            let prev_active_id = app.session.document().active_sheet_id.clone();
-            let select_mode_is_family = matches!(
-                *cmd,
-                curvebook_engine::EngineCommand::SheetSelect(ref p) if p.mode.as_deref() == Some("family")
-            );
             let outcome = app.execute_typed(*cmd)?;
-            finish_engine_intent_side_effects(app, &command_id, &outcome, prev_active_id.as_ref(), select_mode_is_family);
+            finish_engine_intent_side_effects(app, &command_id, &outcome, active_id.as_ref());
             Ok(UiIntentOutcome::Engine { command_id, outcome })
         }
         UiIntent::EngineCommand { command_id, mut params } => {
@@ -170,19 +145,10 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
             if command_id == "project.open" && app.session.is_dirty() && params.get("force").and_then(serde_json::Value::as_bool) != Some(true) {
                 return Err(EngineError::with_code(ErrorCode::Conflict, "unsaved changes exist; save or discard before opening another project"));
             }
-            if matches!(
-                command_id.as_str(),
-                "sheet.duplicate" | "sheet.duplicateFamily" | "sheet.delete" | "sheet.freeze" | "sheet.unfreeze" | "sheet.addFloatingNote"
-            ) && params.get("sheet_id").is_none()
-                && let Some(active_id) = app.session.document().active_sheet_id.as_ref()
-                && let Some(obj) = params.as_object_mut()
-            {
-                obj.insert(String::from("sheet_id"), serde_json::Value::String(active_id.as_str().to_owned()));
-            }
             let prev_active_id = app.session.document().active_sheet_id.clone();
-            let select_mode_is_family = command_id == "sheet.select" && params.get("mode").and_then(serde_json::Value::as_str) == Some("family");
+            super::fill_default_sheet_id_for_wire(&command_id, &mut params, prev_active_id.as_ref());
             let outcome = app.execute_session_ui_cmd(&command_id, params)?;
-            finish_engine_intent_side_effects(app, &command_id, &outcome, prev_active_id.as_ref(), select_mode_is_family);
+            finish_engine_intent_side_effects(app, &command_id, &outcome, prev_active_id.as_ref());
             Ok(UiIntentOutcome::Engine { command_id, outcome })
         }
         UiIntent::EngineCommandGroup { commands } => {

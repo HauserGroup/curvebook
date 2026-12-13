@@ -1066,7 +1066,7 @@ pub(crate) fn flush_pending_info_notes(app: &mut UiApp, keep_if_focused: bool) {
 
 fn sync_edit_params_text_field(app: &mut UiApp, fid: &str, text: &str) {
     use curvebook_doc::{AnalysisKind, MultivariateSpec, SurvivalAnalysisSpec, TransformAnalysisSpec};
-    let ep = &mut app.canvas_dialogs.edit_params;
+    let ep = &mut app.shell.canvas_dialogs.edit_params;
     match fid {
         "edit.custom_title" => {
             let _ = ep.set_custom_title((!text.is_empty()).then(|| text.to_owned()));
@@ -1132,7 +1132,7 @@ fn sync_edit_params_text_field(app: &mut UiApp, fid: &str, text: &str) {
             let props = if text.trim().is_empty() {
                 None
             } else {
-                let Some(vals) = parse_f64_list_text(text, &app.locale_preset) else {
+                let Some(vals) = parse_f64_list_text(text, &app.shell.locale_preset) else {
                     return;
                 };
                 Some(vals)
@@ -1382,7 +1382,7 @@ fn sync_focused_text_field(app: &mut UiApp, fid: &str) {
     match fid {
         "palette.query" => app.canvas_dialogs.command_palette.query = text,
         "formula_bar.input" => {
-            app.grid.formula_bar.set_input(&text, None, app.session.document());
+            app.shell.grid.formula_bar.set_input(&text, None, app.session.document());
         }
         "analyze.search" => app.canvas_dialogs.analyze.search_query = text,
         "navigator.search_input" => app.nav.search_query = text,
@@ -1614,7 +1614,7 @@ fn try_handle_workspace_paste_shortcut(app: &mut UiApp) -> Result<Option<UiEvent
     };
     if let Some((x_row, x_subcol)) = app.grid.active_x_cell_for_sheet(&ds_id) {
         let res = crate::grid_view::paste_text_into_active_x_cell(app, &ds_id, x_row, x_subcol, &clip)?;
-        app.grid.refresh_selection_stats(app.session.document());
+        app.shell.grid.refresh_selection_stats(app.session.document());
         return Ok(Some(UiEventOutcome {
             handled: true,
             action: String::from("shortcut:table.paste"),
@@ -1625,7 +1625,7 @@ fn try_handle_workspace_paste_shortcut(app: &mut UiApp) -> Result<Option<UiEvent
     let anchor = app.grid.active_cell_for_sheet(&ds_id).unwrap_or(GridCellCoord::new(0, 0, 0));
     let paste_params = crate::grid_view::build_grid_paste_params(&ds_id, &clip, anchor, &app.locale_preset);
     let res = execute_engine_value(app, "table.paste", paste_params)?;
-    app.grid.refresh_selection_stats(app.session.document());
+    app.shell.grid.refresh_selection_stats(app.session.document());
     Ok(Some(UiEventOutcome {
         handled: true,
         action: String::from("shortcut:table.paste"),
@@ -1659,7 +1659,7 @@ fn toggle_exclude_active_grid_cells(app: &mut UiApp) -> Result<Option<UiEventOut
             }
             Ok::<(), UiError>(())
         })?;
-        app.grid.refresh_selection_stats(app.session.document());
+        app.shell.grid.refresh_selection_stats(app.session.document());
         return Ok(Some(UiEventOutcome {
             handled: true,
             action: String::from("shortcut:grid.toggle_exclude"),
@@ -1686,7 +1686,7 @@ fn toggle_exclude_active_grid_cells(app: &mut UiApp) -> Result<Option<UiEventOut
         let next_excl = !cur_excl;
         let single = SheetCellRange::new(CellCoord::from(c), CellCoord::from(c));
         app.execute_command("table.excludeCells", json!({ "sheet_id": ds.id.as_str(), "excluded": next_excl, "range": single }))?;
-        app.grid.refresh_selection_stats(app.session.document());
+        app.shell.grid.refresh_selection_stats(app.session.document());
         return Ok(Some(UiEventOutcome {
             handled: true,
             action: String::from("shortcut:grid.toggle_exclude"),
@@ -1725,7 +1725,7 @@ pub(crate) fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &s
         && !modifiers.alt
     {
         if trimmed.eq_ignore_ascii_case("tab") {
-            let accepted = app.grid.formula_bar.accept_completion(app.session.document());
+            let accepted = app.shell.grid.formula_bar.accept_completion(app.session.document());
             return Ok(UiEventOutcome {
                 handled: true,
                 action: String::from("formula_bar.tab_complete"),
@@ -2188,7 +2188,7 @@ fn commit_inline_edit(app: &mut UiApp) -> Result<UiEventOutcome, UiError> {
     };
     app.grid.tool.editing_buffer = None;
     let res = execute_engine_value(app, &intent.command_id, intent.params)?;
-    app.grid.refresh_selection_stats(app.session.document());
+    app.shell.grid.refresh_selection_stats(app.session.document());
     Ok(UiEventOutcome {
         handled: true,
         action: String::from("inline_edit.committed"),

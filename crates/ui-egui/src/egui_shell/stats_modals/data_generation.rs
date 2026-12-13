@@ -12,8 +12,9 @@ use crate::egui_shell::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpe
 use crate::egui_shell::stat_anova_modal::column_titles_for_draft;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
-use super::helpers::{Wave4ModalShell, render_modal_action_button, show_wave4_modal};
+use super::helpers::{render_modal_action_button, show_analysis_modal};
 use super::{StatsModalFrameReport, StatsModalsEguiState};
+use crate::egui_shell::ui_kit::ModalShellSpec;
 
 // ============================================================================
 // 3. R9 Simulation/Sampling/Randomize & ResultViewer Modals
@@ -87,22 +88,15 @@ fn render_randomize_groups_modal(
     let rg = &app.canvas_dialogs.randomize_groups;
     let ok_en = evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
     let mut dummy = ();
-    let capture = show_wave4_modal(
+    let capture = show_analysis_modal(
         ctx,
         tokens,
         meta,
         intents,
         &mut dummy,
-        Wave4ModalShell {
-            widget_id: "dialog.randomize_groups",
-            title: tr(locale, "w6.view.modal.randomize_groups"),
-            subtitle_or_banner: Some("Generate balanced or permuted-block treatment group assignments."),
-            banner_widget_id: "rand_groups.banner",
-            max_width_pt: 580.0,
-            max_height_pt: 460.0,
-            use_body_scroll: true,
-            footer_reserve_pt: 40.0,
-        },
+        ModalShellSpec::analysis_dialog(ctx, "dialog.randomize_groups", tr(locale, "w6.view.modal.randomize_groups"), 580.0, 460.0)
+            .with_banner(Some("Generate balanced or permuted-block treatment group assignments."), "rand_groups.banner")
+            .with_footer_reserve(40.0),
         |_, _, _, _| {},
         |ui, _, _w, _h, meta, intents| {
             let mut form = FormCtx::modal(ui, tokens, meta);
@@ -202,22 +196,15 @@ fn render_random_sample_modal(
     };
 
     let mut dummy = ();
-    let capture = show_wave4_modal(
+    let capture = show_analysis_modal(
         ctx,
         tokens,
         meta,
         intents,
         &mut dummy,
-        Wave4ModalShell {
-            widget_id: "dialog.random_sample_rows",
-            title: tr(locale, "cmd.table.randomSampleRows"),
-            subtitle_or_banner: Some("Draw a reproducible simple or stratified random sample of rows."),
-            banner_widget_id: "rand_sample.banner",
-            max_width_pt: 660.0,
-            max_height_pt: 480.0,
-            use_body_scroll: true,
-            footer_reserve_pt: 40.0,
-        },
+        ModalShellSpec::analysis_dialog(ctx, "dialog.random_sample_rows", tr(locale, "cmd.table.randomSampleRows"), 660.0, 480.0)
+            .with_banner(Some("Draw a reproducible simple or stratified random sample of rows."), "rand_sample.banner")
+            .with_footer_reserve(40.0),
         |_, _, _, _| {},
         |ui, _, avail_w, _h, meta, intents| {
             let titles = column_titles_for_draft(doc, rs.source_sheet_id.as_ref());
@@ -332,22 +319,15 @@ fn render_simulate_dist_modal(
     let col_idx = sd.selected_col_idx.min(sd.columns.len().saturating_sub(1));
 
     let mut dummy = ();
-    let capture = show_wave4_modal(
+    let capture = show_analysis_modal(
         ctx,
         tokens,
         meta,
         intents,
         &mut dummy,
-        Wave4ModalShell {
-            widget_id: "dialog.simulate_distributions",
-            title: tr(locale, "cmd.table.simulateDistributions"),
-            subtitle_or_banner: Some("Simulate synthetic probability columns for power/Monte Carlo benchmarks."),
-            banner_widget_id: "sim_dist.banner",
-            max_width_pt: 600.0,
-            max_height_pt: 480.0,
-            use_body_scroll: true,
-            footer_reserve_pt: 40.0,
-        },
+        ModalShellSpec::analysis_dialog(ctx, "dialog.simulate_distributions", tr(locale, "cmd.table.simulateDistributions"), 600.0, 480.0)
+            .with_banner(Some("Simulate synthetic probability columns for power/Monte Carlo benchmarks."), "sim_dist.banner")
+            .with_footer_reserve(40.0),
         |_, _, _, _| {},
         |ui, _, _w, _h, meta, intents| {
             let mut form = FormCtx::modal(ui, tokens, meta);

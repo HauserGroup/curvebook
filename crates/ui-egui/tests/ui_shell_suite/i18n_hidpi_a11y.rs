@@ -1350,7 +1350,8 @@ fn r10_2_human_path_only_blocks_synthetic_bypasses() {
     ];
     for (action, params, prep) in cases {
         if prep == 1 {
-            app.canvas_dialogs.open_analyze_dialog(&app.document().clone(), &SheetId::from("col-spike"));
+            let __doc_snap = app.document().clone();
+            app.canvas_dialogs.open_analyze_dialog(&__doc_snap, &SheetId::from("col-spike"));
         } else if prep == 2 {
             app.canvas_dialogs.close_dialog();
             app.focus_widget_id = Some("grid.cell.0.0.0".into());

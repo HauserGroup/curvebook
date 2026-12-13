@@ -36,7 +36,8 @@ fn factorial_rm_sphericity_geisser_greenhouse_and_huynh_feldt_ui() -> BoxRes {
     let mut app = UiApp::from_session(Session::from_document(doc));
     let out = app.execute_command("analysis.run", json!({ "source_sheet_id": ds_id.as_str(), "kind": "factorial_anova" }))?;
     let rs_id = SheetId::new(out.payload["sheet_id"].as_str().ok_or("missing factorial result sheet_id")?);
-    assert!(app.canvas_dialogs.open_edit_parameters(&app.document().clone(), &rs_id));
+    let __doc_snap = app.document().clone();
+    assert!(app.canvas_dialogs.open_edit_parameters(&__doc_snap, &rs_id));
 
     let mut drv = make_commit_driver(app);
     assert!(!drv.frame_meta().find_by_widget_id("edit.tab.repeated_measures").ok_or("missing rm tab")?.enabled);
@@ -104,7 +105,8 @@ fn row_statistics_and_fraction_of_total_desktop_ui() -> BoxRes {
     doc.add_data_sheet(DataSheet::new(ds_id.clone(), "Assay Counts", TableArchetype::Column(col))?)?;
 
     let mut app = UiApp::from_session(Session::from_document(doc));
-    assert!(app.canvas_dialogs.open_analyze_dialog(&app.document().clone(), &ds_id));
+    let __doc_snap = app.document().clone();
+    assert!(app.canvas_dialogs.open_analyze_dialog(&__doc_snap, &ds_id));
     let mut drv = make_commit_driver(app);
     set_textbox(&mut drv, "analyze.search", "Row Statistics")?;
     drv.click_widget_id("analyze.entry.transform.row_statistics")?;

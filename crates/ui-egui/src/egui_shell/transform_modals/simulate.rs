@@ -1,11 +1,12 @@
 //! Simulate XY / curve data modal body, draft sync, and parameter parser.
 
 use curvebook_doc::{AnalysisKind, MAX_ROWS, MAX_SUBCOLUMNS, SimulationNoise, TransformAnalysisSpec};
-use egui::{RichText, Ui};
+use egui::RichText;
 
 use crate::UiApp;
 use crate::grid_view::parse_localized_number_input;
 
+use super::super::form_ctx::FormCtx;
 use super::super::{PendingUiIntents, UiIntent};
 use super::helpers::{TransformModalCtx, modal_radio_pill, modal_text_field};
 use super::state::TransformModalsEguiState;
@@ -24,16 +25,15 @@ pub(super) fn push_simulate_draft(app: &UiApp, mut tr_spec: TransformAnalysisSpe
     }
 }
 
-pub(super) fn render_simulate_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
+pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformModalCtx<'_>) {
     let app = cx.app;
     let from_edit = cx.from_edit;
-    let tokens = cx.tokens;
+    let tokens = form.tokens;
     let state = &mut *cx.state;
-    let meta = &mut *cx.meta;
     let mut changed = false;
 
-    ui.label(RichText::new("Equation Preset & Curve Expression").strong().color(tokens.text_primary));
-    ui.horizontal_wrapped(|row| {
+    form.ui.label(RichText::new("Equation Preset & Curve Expression").strong().color(tokens.text_primary));
+    form.horizontal_wrapped(|row| {
         for (eq_id, lbl) in [
             ("hill_4pl", "4PL Sigmoidal"),
             ("hill_3pl", "3PL Sigmoidal"),
@@ -45,19 +45,18 @@ pub(super) fn render_simulate_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
             ("sine", "Sine"),
         ] {
             let sel = state.simulate.equation_id_draft.trim().eq_ignore_ascii_case(eq_id);
-            if modal_radio_pill(row, tokens, meta, &format!("edit.transform.simulate.equation.{eq_id}"), lbl, sel) {
+            if modal_radio_pill(row, &format!("edit.transform.simulate.equation.{eq_id}"), lbl, sel) {
                 state.simulate.equation_id_draft = eq_id.to_owned();
                 changed = true;
             }
         }
     });
 
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|row| {
-        row.label("Equation ID / formula:");
+    form.ui.add_space(4.0);
+    form.horizontal_wrapped(|row| {
+        row.ui.label("Equation ID / formula:");
         changed |= modal_text_field(
             row,
-            meta,
             "edit.transform.simulate.equation_id",
             "Equation ID",
             &mut state.simulate.equation_id_draft,
@@ -67,8 +66,8 @@ pub(super) fn render_simulate_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
         .changed();
     });
 
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|row| {
+    form.ui.add_space(4.0);
+    form.horizontal_wrapped(|row| {
         for (prefix, wid, lbl, buf, w) in [
             ("X min:", "edit.transform.simulate.x_min", "X Min", &mut state.simulate.x_min_draft, 64.0),
             ("X max:", "edit.transform.simulate.x_max", "X Max", &mut state.simulate.x_max_draft, 64.0),
@@ -76,17 +75,16 @@ pub(super) fn render_simulate_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
             ("Replicates:", "edit.transform.simulate.replicates", "Replicates", &mut state.simulate.replicates_draft, 48.0),
             ("Seed:", "edit.transform.simulate.seed", "RNG Seed", &mut state.simulate.seed_draft, 64.0),
         ] {
-            row.label(prefix);
-            changed |= modal_text_field(row, meta, wid, lbl, buf, None, w).changed();
+            row.ui.label(prefix);
+            changed |= modal_text_field(row, wid, lbl, buf, None, w).changed();
         }
     });
 
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|row| {
-        row.label("Parameters (name=val, ...):");
+    form.ui.add_space(4.0);
+    form.horizontal_wrapped(|row| {
+        row.ui.label("Parameters (name=val, ...):");
         changed |= modal_text_field(
             row,
-            meta,
             "edit.transform.simulate.params",
             "Parameters",
             &mut state.simulate.params_draft,
@@ -96,22 +94,21 @@ pub(super) fn render_simulate_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) 
         .changed();
     });
 
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|row| {
-        row.label("Noise:");
+    form.ui.add_space(4.0);
+    form.horizontal_wrapped(|row| {
+        row.ui.label("Noise:");
         for (idx, slug, lbl) in
             [(0usize, "none", "None"), (1, "gaussian", "Gaussian (SD)"), (2, "relative_cv", "Relative (%CV)"), (3, "poisson", "Poisson")]
         {
-            if modal_radio_pill(row, tokens, meta, &format!("edit.transform.simulate.noise.{slug}"), lbl, state.simulate.noise_kind == idx) {
+            if modal_radio_pill(row, &format!("edit.transform.simulate.noise.{slug}"), lbl, state.simulate.noise_kind == idx) {
                 state.simulate.noise_kind = idx;
                 changed = true;
             }
         }
         if matches!(state.simulate.noise_kind, 1 | 2) {
-            row.label(if state.simulate.noise_kind == 1 { "SD:" } else { "CV (%):" });
-            changed |=
-                modal_text_field(row, meta, "edit.transform.simulate.noise_param", "Noise Level", &mut state.simulate.noise_param_draft, None, 64.0)
-                    .changed();
+            row.ui.label(if state.simulate.noise_kind == 1 { "SD:" } else { "CV (%):" });
+            changed |= modal_text_field(row, "edit.transform.simulate.noise_param", "Noise Level", &mut state.simulate.noise_param_draft, None, 64.0)
+                .changed();
         }
     });
 

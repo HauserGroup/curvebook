@@ -179,79 +179,16 @@ pub(crate) fn portable_app_paths(base_dir: &Path) -> AppPaths {
 
 #[cfg(unix)]
 pub(crate) fn current_unix_uid() -> Result<u32, String> {
-    use std::os::unix::fs::MetadataExt;
-    static CACHED_UID: std::sync::OnceLock<Result<u32, String>> = std::sync::OnceLock::new();
-    CACHED_UID
-        .get_or_init(|| {
-            if let Ok(meta) = std::fs::metadata("/proc/self") {
-                return Ok(meta.uid());
-            }
-            for bin in ["/usr/bin/id", "/bin/id", "id"] {
-                if let Ok(output) = curvebook_platform::ProcessCommand::new(bin).arg("-u").run()
-                    && output.success
-                {
-                    let text = String::from_utf8_lossy(&output.stdout);
-                    if let Ok(uid) = text.trim().parse::<u32>() {
-                        return Ok(uid);
-                    }
-                }
-            }
-            Err(String::from("unable to resolve current OS UID for private user directory fallback"))
-        })
-        .clone()
+    curvebook_platform::private_fs::current_unix_uid().map_err(|err| err.to_string())
 }
 
 #[cfg(unix)]
-fn verify_private_existing_dir(path: &Path, expected_uid: u32, label: &str) -> Result<(), String> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::symlink_metadata(path).map_err(|err| format!("failed to inspect {label} `{}`: {err}", path.display()))?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(format!("refusing unsafe non-directory or symlink {label} `{}`", path.display()));
-    }
-    if meta.uid() != expected_uid {
-        return Err(format!("refusing {label} `{}` owned by uid {} (expected uid {expected_uid})", path.display(), meta.uid()));
-    }
-    if (meta.mode() & 0o077) != 0 {
-        return Err(format!("refusing {label} `{}` with group/world permissions {:04o} (must be private 0700)", path.display(), meta.mode() & 0o777));
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn ensure_private_uid_dir(path: &Path, expected_uid: u32, label: &str) -> Result<(), String> {
-    use std::os::unix::fs::DirBuilderExt;
-    match std::fs::symlink_metadata(path) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let mut builder = std::fs::DirBuilder::new();
-            builder.mode(0o700);
-            match builder.create(path) {
-                Ok(()) => {}
-                Err(create_err) if create_err.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(create_err) => {
-                    return Err(format!("failed to create private {label} `{}`: {create_err}", path.display()));
-                }
-            }
-        }
-        Err(err) => return Err(format!("failed to inspect {label} `{}`: {err}", path.display())),
-        Ok(_) => {}
-    }
-    verify_private_existing_dir(path, expected_uid, label)
-}
-
-#[cfg(unix)]
-fn resolve_unix_private_fallback_root(env_get: &impl Fn(&str) -> Option<OsString>) -> Result<(u32, PathBuf), String> {
+fn resolve_and_ensure_unix_private_fallback_root(env_get: &impl Fn(&str) -> Option<OsString>) -> Result<(u32, PathBuf), String> {
     let uid = current_unix_uid()?;
-    if let Some(raw_xdg_rt) = env_get("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        let rt_dir = PathBuf::from(raw_xdg_rt);
-        verify_private_existing_dir(&rt_dir, uid, "XDG_RUNTIME_DIR")?;
-        let app_root = rt_dir.join("curvebook");
-        ensure_private_uid_dir(&app_root, uid, "runtime directory")?;
-        return Ok((uid, app_root));
-    }
-    let tmp_base = env_get("TMPDIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let uid_root = tmp_base.join(format!("curvebook-uid-{uid}"));
-    ensure_private_uid_dir(&uid_root, uid, "per-user fallback directory")?;
-    Ok((uid, uid_root))
+    let root = curvebook_platform::private_fs::resolve_unix_private_fallback_root(env_get).map_err(|err| err.to_string())?;
+    let label = if env_get("XDG_RUNTIME_DIR").is_some_and(|v| !v.is_empty()) { "runtime directory" } else { "per-user fallback directory" };
+    curvebook_platform::private_fs::ensure_unix_strict_private_dir(&root, uid, label).map_err(|err| err.to_string())?;
+    Ok((uid, root))
 }
 
 fn resolve_platform_standard_dirs(env_get: &impl Fn(&str) -> Option<OsString>) -> Result<(PathBuf, PathBuf), String> {
@@ -263,7 +200,7 @@ fn resolve_platform_standard_dirs(env_get: &impl Fn(&str) -> Option<OsString>) -
             let base = home.join("Library").join("Application Support").join("CurveBook");
             return Ok((base.clone(), base));
         }
-        let (_uid, fallback_base) = resolve_unix_private_fallback_root(env_get)?;
+        let (_uid, fallback_base) = resolve_and_ensure_unix_private_fallback_root(env_get)?;
         Ok((fallback_base.clone(), fallback_base))
     }
     #[cfg(target_os = "windows")]
@@ -283,33 +220,35 @@ fn resolve_platform_standard_dirs(env_get: &impl Fn(&str) -> Option<OsString>) -
             if let Some(ref existing) = fallback {
                 return Ok(existing.clone());
             }
-            let resolved = resolve_unix_private_fallback_root(env_get)?;
+            let resolved = resolve_and_ensure_unix_private_fallback_root(env_get)?;
             fallback = Some(resolved.clone());
             Ok(resolved)
         };
-        let config_dir = match nonempty_path("XDG_CONFIG_HOME")
-            .map(|p| p.join("curvebook"))
-            .or_else(|| home.as_ref().map(|h| h.join(".config").join("curvebook")))
-        {
-            Some(dir) => dir,
-            None => {
-                let (uid, root) = get_fallback()?;
-                let dir = root.join("config");
-                ensure_private_uid_dir(&dir, uid, "per-user config fallback directory")?;
-                dir
-            }
+        let config_dir = if let Some(xdg) = nonempty_path("XDG_CONFIG_HOME") {
+            let uid = current_unix_uid()?;
+            curvebook_platform::private_fs::verify_unix_dir(&xdg, uid, "XDG_CONFIG_HOME directory", false, 0o022).map_err(|err| err.to_string())?;
+            xdg.join("curvebook")
+        } else if let Some(home_dir) = home.as_ref() {
+            home_dir.join(".config").join("curvebook")
+        } else {
+            let (uid, root) = get_fallback()?;
+            let dir = root.join("config");
+            curvebook_platform::private_fs::ensure_unix_strict_private_dir(&dir, uid, "per-user config fallback directory")
+                .map_err(|err| err.to_string())?;
+            dir
         };
-        let data_dir = match nonempty_path("XDG_DATA_HOME")
-            .map(|p| p.join("curvebook"))
-            .or_else(|| home.as_ref().map(|h| h.join(".local").join("share").join("curvebook")))
-        {
-            Some(dir) => dir,
-            None => {
-                let (uid, root) = get_fallback()?;
-                let dir = root.join("data");
-                ensure_private_uid_dir(&dir, uid, "per-user data fallback directory")?;
-                dir
-            }
+        let data_dir = if let Some(xdg) = nonempty_path("XDG_DATA_HOME") {
+            let uid = current_unix_uid()?;
+            curvebook_platform::private_fs::verify_unix_dir(&xdg, uid, "XDG_DATA_HOME directory", false, 0o022).map_err(|err| err.to_string())?;
+            xdg.join("curvebook")
+        } else if let Some(home_dir) = home.as_ref() {
+            home_dir.join(".local").join("share").join("curvebook")
+        } else {
+            let (uid, root) = get_fallback()?;
+            let dir = root.join("data");
+            curvebook_platform::private_fs::ensure_unix_strict_private_dir(&dir, uid, "per-user data fallback directory")
+                .map_err(|err| err.to_string())?;
+            dir
         };
         Ok((config_dir, data_dir))
     }

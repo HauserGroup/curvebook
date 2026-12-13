@@ -2,7 +2,6 @@
 
 use curvebook_chart::{ChartScene, PointPt, RectPt};
 use curvebook_doc::{LayoutItem, LayoutSheet, RectPt as DocRectPt, SheetId};
-use curvebook_math::SafeClamp;
 use curvebook_tools::bbox::{ResizeOptions, resize_rect_for_drag};
 use curvebook_tools::canvas::{PhysicalUnit, SnapGuide, SnapOrientation, SnapSource};
 use curvebook_tools::guides::{SnapSolveInput, UserGuide, solve_snap_guides};
@@ -149,7 +148,7 @@ pub(super) fn render_layout_hud_overlays(
         let is_editing_this = matches!(item, LayoutItem::TextCallout { .. })
             && state.editing_textbox.as_ref().is_some_and(|e| e.sheet_id == ls.id && e.annotation_index == idx);
         if is_editing_this {
-            if render_layout_inline_callout_editor(ui, &ov, ls, idx, r, state, meta, intents) {
+            if render_layout_inline_callout_editor(ui, &ov, (ls, idx, r), state, meta, intents) {
                 inline_edit_claimed = true;
             }
             continue;
@@ -1318,115 +1317,42 @@ fn render_empty_layout_slot_placeholders(
     clicked_any
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_layout_inline_callout_editor(
     ui: &mut egui::Ui,
     ov: &CanvasOverlayCtx<'_>,
-    ls: &LayoutSheet,
-    panel_idx: usize,
-    panel_rect: Rect,
+    target: (&LayoutSheet, usize, Rect),
     state: &mut CanvasViewEguiState,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> bool {
-    let Some(edit) = state.editing_textbox.as_mut() else {
-        return false;
+    let (ls, panel_idx, panel_rect) = target;
+    let spec = super::embedded_objects::CanvasInlineMarkdownEditorSpec {
+        id_salt: "layout_callout_editor",
+        sheet_id: &ls.id,
+        item_index: panel_idx,
+        target_rect: panel_rect,
+        min_height: 26.0,
+        widget_id: format!("canvas.layout_panel.{panel_idx}.editor"),
+        label: "Edit Text Callout",
+        command_id: "layout.setSpec",
     };
-    if edit.sheet_id != ls.id || edit.annotation_index != panel_idx {
-        return false;
-    }
-    let editor_id = Id::unique(("layout_callout_editor", ov.is_secondary_split, ls.id.as_str(), panel_idx));
-    if !ov.enabled {
-        ui.memory_mut(|m| m.surrender_focus(editor_id));
-        edit.needs_focus = true;
-        return false;
-    }
-    let w = panel_rect.width().max(120.0).min(ov.mat_rect.width().max(24.0));
-    let h = panel_rect.height().max(26.0).min(ov.mat_rect.height().max(20.0));
-    let x = panel_rect.left().clamp_or_lo(ov.mat_rect.left(), (ov.mat_rect.right() - w).max(ov.mat_rect.left()));
-    let y = panel_rect.top().clamp_or_lo(ov.mat_rect.top(), (ov.mat_rect.bottom() - h).max(ov.mat_rect.top()));
-    let edit_rect = Rect::from_min_size(pos2(x, y), vec2(w, h)).intersect(ov.mat_rect);
-    if !edit_rect.is_positive() {
-        state.editing_textbox = None;
-        return false;
-    }
-
-    ov.painter.rect_filled(edit_rect, CornerRadius::same(2), ov.tokens.input_bg);
-    ov.painter.rect_stroke(edit_rect, CornerRadius::same(2), Stroke::new(1.5, ov.tokens.accent), StrokeKind::Inside);
-
-    let was_just_opened = edit.needs_focus;
-    let undo_unmodified = !was_just_opened
-        && edit.draft_markdown == edit.original_markdown
-        && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::COMMAND, egui::Key::Z);
-    let escape_pressed = !was_just_opened && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape);
-    let enter_pressed = !was_just_opened && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Enter);
-
-    let pad_x = ov.tokens.metrics.space_xs;
-    let inner = edit_rect.shrink2(vec2(pad_x, pad_x * 0.5));
-    let edit_resp = ui
-        .scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-            ui.set_clip_rect(inner);
-            ui.add_sized(
-                inner.size(),
-                crate::egui_shell::ui_kit::multiline_text_edit(&mut edit.draft_markdown)
-                    .id(editor_id)
-                    .frame(egui::Frame::NONE)
-                    .clip_text(true)
-                    .text_color(ov.tokens.text_primary)
-                    .desired_width(inner.width().max(12.0)),
-            )
-        })
-        .inner;
-
-    let editor_wid = format!("canvas.layout_panel.{panel_idx}.editor");
-    edit_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Edit Text Callout"));
-    meta.record_response(
-        ui,
-        &edit_resp,
-        FrameInspectEntryInput {
-            widget_id: &editor_wid,
-            role: "textbox",
-            label: "Edit Text Callout",
-            command_id: Some("layout.setSpec"),
-            value: Some(json!({ "markdown": edit.draft_markdown })),
-            enabled: true,
-            disabled_reason: None,
-            z_layer: ZLayer::FloatingOverlay,
-            ellipsized: false,
-            full_label: None,
-        },
-    );
-
-    let claimed = edit_resp.clicked() || edit_resp.has_focus();
-    if edit.needs_focus {
-        edit_resp.request_focus();
-        edit.needs_focus = false;
-        ui.ctx().request_repaint();
-    }
-
-    if undo_unmodified {
-        ui.memory_mut(|m| m.surrender_focus(editor_id));
-        state.editing_textbox = None;
-        intents.push_engine("edit.undo", json!({}));
-        ui.ctx().request_repaint();
-    } else if escape_pressed {
-        ui.memory_mut(|m| m.surrender_focus(editor_id));
-        state.editing_textbox = None;
-        ui.ctx().request_repaint();
-    } else if enter_pressed || (!was_just_opened && edit_resp.lost_focus()) {
-        if let Some(finished) = state.editing_textbox.take()
-            && finished.draft_markdown != finished.original_markdown
-        {
+    match super::embedded_objects::render_canvas_inline_markdown_editor(ui, ov, &spec, state, meta) {
+        super::embedded_objects::CanvasInlineMarkdownEditorOutcome::Inactive => false,
+        super::embedded_objects::CanvasInlineMarkdownEditorOutcome::Active { claimed }
+        | super::embedded_objects::CanvasInlineMarkdownEditorOutcome::Cancelled { claimed } => claimed,
+        super::embedded_objects::CanvasInlineMarkdownEditorOutcome::UndoUnmodified { claimed } => {
+            intents.push_engine("edit.undo", json!({}));
+            claimed
+        }
+        super::embedded_objects::CanvasInlineMarkdownEditorOutcome::Committed { markdown: new_md, claimed } => {
             let mut updated_items = ls.spec.items.clone();
             if let Some(LayoutItem::TextCallout { markdown, .. }) = updated_items.get_mut(panel_idx) {
-                *markdown = finished.draft_markdown;
+                *markdown = new_md;
                 intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": updated_items } }));
             }
+            claimed
         }
-        ui.ctx().request_repaint();
     }
-
-    claimed
 }
 
 #[cfg(test)]

@@ -16,11 +16,12 @@ use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button, r7_corr
 
 use crate::egui_shell::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpec};
 use crate::egui_shell::inspect_bridge::ModalCaptureReport;
-use crate::egui_shell::stat_anova_modal::{ClippedTextSpec, column_titles_for_draft, render_clipped_text, render_selectable_status_text};
+use crate::egui_shell::stat_anova_modal::{ClippedTextSpec, column_titles_for_draft, render_clipped_text};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 use super::StatsModalsEguiState;
-use super::helpers::{Wave4ModalShell, render_modal_action_button, resolve_source_data_sheet, show_wave4_modal};
+use super::helpers::{render_modal_action_button, render_x_scale_warning_banner, resolve_source_data_sheet, show_analysis_modal};
+use crate::egui_shell::ui_kit::ModalShellSpec;
 
 // ============================================================================
 // 1. Analyze... Entry Picker, DuplicatePrompt, ChangeDataAnalyzed (§8.7)
@@ -66,22 +67,15 @@ pub fn render_analyze_sheet_modal(
     let ok_en = evaluate_dialog_button(&app.canvas_dialogs, doc, "ok").unwrap_or_else(ControlEnablement::enabled);
     let banner_text = az.validation_error().unwrap_or(subtitle);
 
-    let capture = show_wave4_modal(
+    let capture = show_analysis_modal(
         ctx,
         tokens,
         meta,
         intents,
         state,
-        Wave4ModalShell {
-            widget_id: "dialog.analyze_sheet",
-            title: tr(locale, "w6.view.modal.analyze_data"),
-            subtitle_or_banner: Some(&banner_text),
-            banner_widget_id: "analyze.status_banner",
-            max_width_pt: 780.0,
-            max_height_pt: 640.0,
-            use_body_scroll: true,
-            footer_reserve_pt: 40.0,
-        },
+        ModalShellSpec::analysis_dialog(ctx, "dialog.analyze_sheet", tr(locale, "w6.view.modal.analyze_data"), 780.0, 640.0)
+            .with_banner(Some(&banner_text), "analyze.status_banner")
+            .with_footer_reserve(40.0),
         |ui, state, meta, intents| {
             let mut form = FormCtx::modal(ui, tokens, meta);
             form.ui.add_space(tokens.metrics.space_xs);
@@ -728,59 +722,18 @@ fn render_analyze_log_x_scale_warning(
     ) else {
         return;
     };
-    let is_log_model = curvebook_fit::is_log_x_equation_id(eq_id);
-    let tokens = form.tokens;
-    form.ui.add_space(tokens.metrics.space_sm);
-    egui::Frame::NONE
-        .fill(tokens.panel_bg)
-        .stroke(egui::Stroke::new(tokens.metrics.stroke_thin_pt, tokens.warning))
-        .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
-        .inner_margin(Vec2::new(tokens.metrics.space_md, tokens.metrics.space_xs))
-        .show(form.ui, |ui| {
-            let alt_name = warn
-                .suggested_equation_id
-                .as_deref()
-                .map(|alt_id| curvebook_fit::get_builtin_model(alt_id).map_or_else(|| alt_id.to_owned(), |m| m.name().to_owned()));
-            let msg = if let Some(ref name) = alt_name {
-                if is_log_model {
-                    format!("X-scale mismatch: {} Suggested non-log counterpart: {name}.", warn.reason)
-                } else {
-                    format!("X-scale mismatch: {} Suggested log-transformed counterpart: {name}.", warn.reason)
-                }
-            } else {
-                format!("X-scale mismatch: {} Transform X to log10(X) before fitting this log-X model.", warn.reason)
-            };
-            render_selectable_status_text(
-                ui,
-                form.meta,
-                ClippedTextSpec {
-                    widget_id: "analyze.warning.log_x_scale",
-                    role: "status",
-                    text: &msg,
-                    font_size: tokens.metrics.font_ui_small_pt,
-                    color: tokens.warning,
-                    z_layer: ZLayer::ModalDialog,
-                    tooltip: Some(&msg),
-                    record_meta: true,
-                },
-            );
-            if let (Some(alt_id), Some(name)) = (&warn.suggested_equation_id, &alt_name) {
-                ui.add_space(tokens.metrics.space_xs);
-                let switch_wid = if is_log_model { "analyze.warning.switch_non_log" } else { "analyze.warning.switch_log" };
-                if render_modal_action_button(
-                    ui,
-                    tokens,
-                    form.meta,
-                    switch_wid,
-                    &format!("Switch to {name}"),
-                    false,
-                    false,
-                    &ControlEnablement::enabled(),
-                ) {
-                    intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetEquationId { equation_id: alt_id.clone() }));
-                }
-            }
-        });
+    if let Some(alt_id) = render_x_scale_warning_banner(
+        form,
+        eq_id,
+        &warn.reason,
+        warn.suggested_equation_id.as_deref(),
+        "analyze.warning.log_x_scale",
+        "analyze.warning.switch_non_log",
+        "analyze.warning.switch_log",
+        false,
+    ) {
+        intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetEquationId { equation_id: alt_id }));
+    }
 }
 
 fn render_analyze_outlier_options(form: &mut FormCtx<'_>, az: &AnalyzeDialogState, intents: &mut PendingUiIntents) {
@@ -986,22 +939,15 @@ pub fn render_duplicate_analysis_modal(
     let az = &app.canvas_dialogs.analyze;
     let doc = app.document();
 
-    let capture = show_wave4_modal(
+    let capture = show_analysis_modal(
         ctx,
         tokens,
         meta,
         intents,
         state,
-        Wave4ModalShell {
-            widget_id: "dialog.duplicate_analysis",
-            title: tr(locale, "w6.view.modal.analysis_already_exists"),
-            subtitle_or_banner: Some("An analysis of this type already exists on this source sheet."),
-            banner_widget_id: "analyze_picker.dup.banner",
-            max_width_pt: 520.0,
-            max_height_pt: 380.0,
-            use_body_scroll: true,
-            footer_reserve_pt: 40.0,
-        },
+        ModalShellSpec::analysis_dialog(ctx, "dialog.duplicate_analysis", tr(locale, "w6.view.modal.analysis_already_exists"), 520.0, 380.0)
+            .with_banner(Some("An analysis of this type already exists on this source sheet."), "analyze_picker.dup.banner")
+            .with_footer_reserve(40.0),
         |_, _, _, _| {},
         |ui, _state, _w, _h, meta, intents| {
             let mut form = FormCtx::modal(ui, tokens, meta);
@@ -1077,22 +1023,15 @@ pub fn render_change_data_analyzed_modal(
         .unwrap_or_else(|| ControlEnablement::disabled("Select a compatible source DataSheet."));
     let locale = normalize_locale(&app.locale);
 
-    let capture = show_wave4_modal(
+    let capture = show_analysis_modal(
         ctx,
         tokens,
         meta,
         intents,
         state,
-        Wave4ModalShell {
-            widget_id: "dialog.change_data_analyzed",
-            title: tr(locale, "btn.change_data_analyzed"),
-            subtitle_or_banner: Some(&subtitle),
-            banner_widget_id: "change_data.status_banner",
-            max_width_pt: 620.0,
-            max_height_pt: 480.0,
-            use_body_scroll: true,
-            footer_reserve_pt: 40.0,
-        },
+        ModalShellSpec::analysis_dialog(ctx, "dialog.change_data_analyzed", tr(locale, "btn.change_data_analyzed"), 620.0, 480.0)
+            .with_banner(Some(&subtitle), "change_data.status_banner")
+            .with_footer_reserve(40.0),
         |_, _, _, _| {},
         |ui, _state, _w, _h, meta, intents| {
             let mut form = FormCtx::modal(ui, tokens, meta);
