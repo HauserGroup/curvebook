@@ -103,7 +103,10 @@ pub(super) fn render_linear_regression_design(
     let sid = spec.source_sheet_id.as_ref().map_or("", SheetId::as_str);
     let mut form = FormCtx::modal(ui, tokens, meta);
 
-    form.section_title("Regression Model");
+    form.section_title_with_tooltip(
+        "Regression Model",
+        "Choose ordinary least squares (error in Y only) or Deming Model II (measurement error in both X and Y).",
+    );
     if let Some(deming) = form.radio_grid(
         [
             RadioItem::new("edit.lin.ols", "Ordinary Least Squares (Model I)", false),
@@ -242,7 +245,10 @@ fn render_deming_error_controls(
 ) {
     let locale = form.tokens.locale;
     let sid = spec.source_sheet_id.as_ref().map_or("", SheetId::as_str);
-    form.section_title(tr(locale, "linear.deming_error_section"));
+    form.section_title_with_tooltip(
+        tr(locale, "linear.deming_error_section"),
+        "Specify how X and Y measurement error variances are weighted in Deming Model II regression.",
+    );
     let is_equal = matches!(lin.deming_error, DemingErrorSpec::EqualError);
     let is_sds = matches!(lin.deming_error, DemingErrorSpec::StandardDeviations { .. });
     let is_ratio = matches!(lin.deming_error, DemingErrorSpec::VarianceRatio { .. });
@@ -359,7 +365,10 @@ pub(super) fn render_simple_logistic_design(
     let sid = spec.source_sheet_id.as_ref().map_or("", SheetId::as_str);
     let mut form = FormCtx::modal(ui, tokens, meta);
 
-    form.section_title("Simple Logistic Regression (Binary Y in {0, 1})");
+    form.section_title_with_tooltip(
+        "Simple Logistic Regression (Binary Y in {0, 1})",
+        "Model binary event probability as a logistic function of X and report odds ratios, ROC AUC, and classification metrics.",
+    );
     form.check_list(
         [
             CheckItem::new("edit.sl.row_class", tr(locale, "simple_logistic.row_classification"), sl.emit_row_classification, true),
