@@ -70,7 +70,13 @@ pub(in crate::egui_shell) fn switch_row(ui: &mut Ui, tokens: &Tokens, meta: &mut
             let stroke = if high_contrast { Stroke::new(m.stroke_thin_pt, tokens.divider) } else { Stroke::NONE };
             (tokens.divider, stroke, tokens.surface_card, Stroke::NONE)
         } else if spec.checked {
-            let fill = if hovered || pressed { tokens.accent_hover } else { tokens.accent_strong };
+            let fill = if pressed {
+                tokens.accent_pressed
+            } else if hovered {
+                tokens.accent_hover
+            } else {
+                tokens.accent_strong
+            };
             let stroke = if high_contrast { Stroke::new(m.stroke_thin_pt, tokens.accent) } else { Stroke::NONE };
             let rim = if high_contrast { Stroke::NONE } else { Stroke::new(0.5, Color32::from_black_alpha(32)) };
             (fill, stroke, tokens.on_accent, rim)

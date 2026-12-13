@@ -200,7 +200,7 @@ Each interactive role has one recognisable look (Gestalt *similarity*) and one `
 | **Link** | `ui_kit::link_button` (V2.4) | Navigation only. |
 
 - **V7.1 Use the builder.** Each role above MUST be drawn by its `ui_kit` / `widgets` builder. Popups MUST be built with `ui_kit::action_menu_popup` or have a bounded width. *Check: gate `cargo xtask design-tokens` (unconstrained-popup check); review.*
-- **V7.2 Distinct states.** Every interactive control MUST show distinct rest, hover, pressed, focused, selected, and disabled states using `hover_bg`, `active_bg`, `selection_unemphasized_bg`, `focus_ring`, and `text_disabled`; the selected, focused, and error cues meet V2.9. Pressed MUST NOT reuse the `2 pt` focus ring (V6.4). *Check: test in V2.9; review.*
+- **V7.2 Distinct states.** Every interactive control MUST show distinct rest, hover, pressed, focused, selected, and disabled states using `hover_bg`, `pressed_bg`, `active_bg`, `selection_unemphasized_bg`, `focus_ring`, and `text_disabled`; the selected, focused, and error cues meet V2.9. Pressed is one step past hover, moving further from the surface (darker in `Light`, lighter in `Dark` and `HighContrast`): `pressed_bg` for neutral controls, `accent_pressed` for the primary button, `error_pressed_bg` for destructive buttons, and `Tokens::toolbar_pressed_bg` in the toolbar band. Pressed MUST NOT reuse the selected fill (`active_bg`) or the `2 pt` focus ring (V6.4). *Check: test `v7_2_pressed_state_steps_past_hover_and_never_reuses_selected` (`tokens.rs`); test in V2.9; review.*
 - **V7.3 Visible focus.** Keyboard focus MUST be shown by the `2 pt` focus ring on the focused control or grid cell. The ring MUST NOT be hidden by other content (SC 2.4.7, SC 2.4.11). *Check: review.*
 - **V7.4 Choose the control by what it sets.** Pick the control from the table below:
 
@@ -273,10 +273,10 @@ Toolbar-band glyphs use **Material Symbols Rounded, filled, weight 500** (`IconW
 
 ## 9. Motion
 
-- **V9.1 Short and functional.** Hover, expand, and collapse transitions MUST take no longer than `150 ms` (`max_motion_sec`). *Check: `Tokens::apply_to_ctx` caps egui's `animation_time` at this value; review.*
-- **V9.2 Respect reduced motion.** When the operating system's reduce-motion setting is on, every transition MUST be immediate. *Check: review.*
+- **V9.1 Short and functional.** Hover, expand, and collapse transitions, and programmatic scrolling (scroll-to-cell, scroll-to-selection, find jumps), MUST take no longer than `150 ms` (`max_motion_sec`). *Check: `Tokens::configure_style` caps egui's `animation_time` and `scroll_animation` at this value (test `v9_2_reduced_motion_disables_egui_animations_and_caps_when_disabled`); review.*
+- **V9.2 Respect reduced motion.** When the operating system's reduce-motion setting is on, every transition and programmatic scroll MUST be immediate. *Check: same test as V9.1; review.*
 - **V9.3 Data never animates.** Grid edits, recomputed results, and redrawn charts MUST appear immediately, without animation. *Check: review.*
-- **V9.4 Nothing moves at rest.** Continuous motion draws the eye more strongly than colour or size, so anything that keeps moving outcompetes the content beside it (Wong, 2010). Only a running task's progress indicator MAY move continuously, and it stops when the task ends. Pulsing badges, looping hints, blinking carets, and animated empty states MUST NOT be used. When the reduce-motion setting is on, an indeterminate progress indicator MUST hold still (for example a static partial bar with a "Working…" label). *Check: review; the text caret's blink is off (`Tokens` visuals); reduce-motion for the progress indicator is `D19`.*
+- **V9.4 Nothing moves at rest.** Continuous motion draws the eye more strongly than colour or size, so anything that keeps moving outcompetes the content beside it (Wong, 2010). Only a running task's progress indicator MAY move continuously, and it stops when the task ends. Pulsing badges, looping hints, blinking carets, and animated empty states MUST NOT be used. When the reduce-motion setting is on, an indeterminate progress indicator MUST hold still (for example a static partial bar with a "Working…" label). *Check: review; the text caret's blink is off (`Tokens` visuals); under reduce-motion the busy card's indeterminate bar is a still, dimmed full-width fill.*
 
 ---
 
@@ -354,7 +354,6 @@ Binding rules the app does not yet meet. Close an entry by fixing the app (or ch
 | ID | Rule(s) | Gap | Closed by |
 |---|---|---|---|
 | `D18` | V7.7 | Toolbar band overflow/sizing needs a hard non-wrapping guarantee verified visually across narrow and wide viewports so the band never wraps onto an extra row. | `R31` toolbar polish |
-| `D19` | V9.2, V9.4 | The indeterminate progress bar on the busy card is drawn from egui's input clock and repaints about every `33 ms`, so it keeps sweeping when the reduce-motion setting is on; `Tokens::reduced_motion` only zeroes egui's `animation_time`. | Open: needs a roadmap item |
 
 ---
 

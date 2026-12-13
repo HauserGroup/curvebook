@@ -74,6 +74,8 @@ pub struct DerivedUiPalette {
     pub hover_bg: Rgba8,
     pub hover_border: Rgba8,
     pub active_bg: Rgba8,
+    /// Neutral fill while a ghost/secondary control is held down: one step past [`Self::hover_bg`], never reusing the selected `active_bg` (`V7.2`).
+    pub pressed_bg: Rgba8,
     pub selection_unemphasized_bg: Rgba8,
     pub focus_ring: Rgba8,
     pub input_bg: Rgba8,
@@ -90,6 +92,8 @@ pub struct DerivedUiPalette {
     /// Solid primary CTA fill color reserved strictly for fills behind [`Self::on_accent`] (never dark-surface foreground text/borders).
     pub accent_strong: Rgba8,
     pub accent_hover: Rgba8,
+    /// Primary CTA fill while held down: one step past [`Self::accent_hover`] behind [`Self::on_accent`] (`V7.2`).
+    pub accent_pressed: Rgba8,
     pub on_accent: Rgba8,
     pub paper_white: Rgba8,
     pub scrim: Rgba8,
@@ -98,6 +102,8 @@ pub struct DerivedUiPalette {
     pub stale: Rgba8,
     /// Low-chroma OKLCH tint fills behind status/provenance badges in Light/Dark (surface fill + outline in HighContrast).
     pub error_bg: Rgba8,
+    /// Destructive-button fill while held down: one step past [`Self::error_bg`] (`V7.2`).
+    pub error_pressed_bg: Rgba8,
     pub warning_bg: Rgba8,
     pub stale_bg: Rgba8,
     pub provenance_bg: Rgba8,
@@ -170,9 +176,12 @@ impl DerivedUiPalette {
                 let accent = Oklch::new(seeds.accent.l, ac, ah).to_rgba8_gamut_mapped();
                 let accent_strong = Oklch::new(seeds.accent.l - 0.055, ac * 0.90, ah).to_rgba8_gamut_mapped();
                 let accent_hover = Oklch::new(seeds.accent.l - 0.105, ac * 0.85, ah).to_rgba8_gamut_mapped();
+                let accent_pressed = Oklch::new(seeds.accent.l - 0.155, ac * 0.80, ah).to_rgba8_gamut_mapped();
                 // Neutral hover (`>= 1.30:1` vs backdrop, `>= 1.25:1` vs button_bg, `ΔL >= 0.03`, `c <= 0.004`).
                 let hover_bg = Oklch::new(0.842, chrome_c, nh).to_rgba8_gamut_mapped();
                 let active_bg = Oklch::new(0.915, ac * 0.25, ah).to_rgba8_gamut_mapped();
+                // Pressed continues the hover step darker (rest -> hover 0.842 -> pressed 0.800), V7.2.
+                let pressed_bg = Oklch::new(0.800, chrome_c, nh).to_rgba8_gamut_mapped();
                 let selection_unemphasized_bg = surface_recessed;
                 let border = n[8];
                 let error = Oklch::new(seeds.error.l, seeds.error.c, seeds.error.h_deg).to_rgba8_gamut_mapped();
@@ -180,6 +189,7 @@ impl DerivedUiPalette {
                 let stale = Oklch::new(seeds.stale.l, seeds.stale.c, seeds.stale.h_deg).to_rgba8_gamut_mapped();
                 let link_green = Oklch::new(0.483, 0.075, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
                 let error_bg = Oklch::new(0.945, 0.024, seeds.error.h_deg).to_rgba8_gamut_mapped();
+                let error_pressed_bg = Oklch::new(0.905, 0.040, seeds.error.h_deg).to_rgba8_gamut_mapped();
                 let warning_bg = Oklch::new(0.935, 0.036, seeds.warning.h_deg).to_rgba8_gamut_mapped();
                 let stale_bg = Oklch::new(0.945, 0.026, seeds.stale.h_deg).to_rgba8_gamut_mapped();
                 let provenance_bg = Oklch::new(0.945, 0.022, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
@@ -201,6 +211,7 @@ impl DerivedUiPalette {
                     hover_bg,
                     hover_border: accent,
                     active_bg,
+                    pressed_bg,
                     selection_unemphasized_bg,
                     focus_ring: accent,
                     input_bg: surface_bg,
@@ -215,6 +226,7 @@ impl DerivedUiPalette {
                     accent,
                     accent_strong,
                     accent_hover,
+                    accent_pressed,
                     on_accent: Rgba8::WHITE,
                     paper_white: Rgba8::WHITE,
                     scrim: n[0].with_alpha(128),
@@ -222,6 +234,7 @@ impl DerivedUiPalette {
                     warning,
                     stale,
                     error_bg,
+                    error_pressed_bg,
                     warning_bg,
                     stale_bg,
                     provenance_bg,
@@ -265,16 +278,20 @@ impl DerivedUiPalette {
                 // Flexoki blue-600 (#205EA6) behind on_accent = #FFFFFF.
                 let accent_strong = Oklch::new(seeds.accent.l, ac, ah).to_rgba8_gamut_mapped();
                 let accent_hover = Oklch::new(seeds.accent.l - 0.055, ac * 0.90, ah).to_rgba8_gamut_mapped();
+                let accent_pressed = Oklch::new(seeds.accent.l - 0.105, ac * 0.85, ah).to_rgba8_gamut_mapped();
                 let hover_tint = Oklch::new(0.44, ac * 0.45, ah).to_rgba8_gamut_mapped();
                 let active_tint = Oklch::new(0.41, ac * 0.55, ah).to_rgba8_gamut_mapped();
                 let hover_bg = lerp_oklab(n[5], hover_tint, 0.35);
                 let active_bg = lerp_oklab(n[4], active_tint, 0.45);
+                // Pressed continues the hover step lighter (hover on n[5] -> pressed on n[6]), V7.2.
+                let pressed_bg = lerp_oklab(n[6], hover_tint, 0.35);
                 let selection_unemphasized_bg = n[4];
                 let error = Oklch::new(0.74, seeds.error.c * 0.85, seeds.error.h_deg).to_rgba8_gamut_mapped();
                 let warning = Oklch::new(0.76, seeds.warning.c * 1.05, seeds.warning.h_deg + 4.0).to_rgba8_gamut_mapped();
                 let stale = Oklch::new(0.78, seeds.stale.c * 1.15, seeds.stale.h_deg).to_rgba8_gamut_mapped();
                 let link_green = Oklch::new(0.76, 0.100, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
                 let error_bg = Oklch::new(0.26, 0.036, seeds.error.h_deg).to_rgba8_gamut_mapped();
+                let error_pressed_bg = Oklch::new(0.31, 0.044, seeds.error.h_deg).to_rgba8_gamut_mapped();
                 let warning_bg = Oklch::new(0.26, 0.032, seeds.warning.h_deg).to_rgba8_gamut_mapped();
                 let stale_bg = Oklch::new(0.26, 0.028, seeds.stale.h_deg).to_rgba8_gamut_mapped();
                 let provenance_bg = Oklch::new(0.26, 0.030, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
@@ -296,6 +313,7 @@ impl DerivedUiPalette {
                     hover_bg,
                     hover_border: accent,
                     active_bg,
+                    pressed_bg,
                     selection_unemphasized_bg,
                     focus_ring: accent,
                     input_bg: app_bar,
@@ -310,6 +328,7 @@ impl DerivedUiPalette {
                     accent,
                     accent_strong,
                     accent_hover,
+                    accent_pressed,
                     on_accent: Rgba8::WHITE,
                     paper_white: Rgba8::WHITE,
                     scrim: n[0].with_alpha(148),
@@ -317,6 +336,7 @@ impl DerivedUiPalette {
                     warning,
                     stale,
                     error_bg,
+                    error_pressed_bg,
                     warning_bg,
                     stale_bg,
                     provenance_bg,
@@ -351,10 +371,13 @@ impl DerivedUiPalette {
                 let accent = Oklch::new(0.84, ac * 0.72, ah - 15.0).to_rgba8_gamut_mapped();
                 let accent_strong = Oklch::new(0.42, ac, ah).to_rgba8_gamut_mapped();
                 let accent_hover = Oklch::new(0.36, ac, ah).to_rgba8_gamut_mapped();
+                let accent_pressed = Oklch::new(0.31, ac, ah).to_rgba8_gamut_mapped();
                 let hover_tint = Oklch::new(0.38, ac * 0.65, ah).to_rgba8_gamut_mapped();
                 let active_tint = Oklch::new(0.42, ac * 0.75, ah).to_rgba8_gamut_mapped();
                 let hover_bg = lerp_oklab(n[5], hover_tint, 0.40);
                 let active_bg = lerp_oklab(n[6], active_tint, 0.50);
+                // Pressed continues the hover step lighter (hover on n[5] -> pressed on n[6]), V7.2.
+                let pressed_bg = lerp_oklab(n[6], hover_tint, 0.40);
                 let selection_unemphasized_bg = n[4];
                 let error = Oklch::new(0.82, seeds.error.c * 0.80, seeds.error.h_deg + 2.0).to_rgba8_gamut_mapped();
                 let warning = Oklch::new(0.84, seeds.warning.c * 0.95, seeds.warning.h_deg + 8.0).to_rgba8_gamut_mapped();
@@ -362,6 +385,8 @@ impl DerivedUiPalette {
                 let link_green = Oklch::new(0.84, 0.100, seeds.provenance_green_hue_deg - 6.0).to_rgba8_gamut_mapped();
                 // HighContrast badges are outline-based on `surface_bg` for maximum legibility (V2.10).
                 let error_bg = surface_bg;
+                // Destructive press keeps its `error` outline and steps off both rest (`button_bg` n[3]) and hover.
+                let error_pressed_bg = n[4];
                 let warning_bg = surface_bg;
                 let stale_bg = surface_bg;
                 let provenance_bg = surface_bg;
@@ -383,6 +408,7 @@ impl DerivedUiPalette {
                     hover_bg,
                     hover_border: accent,
                     active_bg,
+                    pressed_bg,
                     selection_unemphasized_bg,
                     focus_ring: accent,
                     input_bg: panel_bg,
@@ -397,6 +423,7 @@ impl DerivedUiPalette {
                     accent,
                     accent_strong,
                     accent_hover,
+                    accent_pressed,
                     on_accent: Rgba8::WHITE,
                     paper_white: Rgba8::WHITE,
                     scrim: Rgba8::BLACK.with_alpha(176),
@@ -404,6 +431,7 @@ impl DerivedUiPalette {
                     warning,
                     stale,
                     error_bg,
+                    error_pressed_bg,
                     warning_bg,
                     stale_bg,
                     provenance_bg,
