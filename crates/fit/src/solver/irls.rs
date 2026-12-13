@@ -112,6 +112,54 @@ pub(in crate::solver) fn poisson_deviance_step_halving(input: &PoissonStepHalvin
     None
 }
 
+/// 8-step backtracking line search (`alpha = 0.5, 0.25, ..., 2^-8`) in reduced parameter
+/// coordinates (`curr_sub -> trial_sub`), projecting onto `sub_bounds` and scattering into full
+/// `theta` before residual and deviance evaluation so linear constraints such as
+/// `theta[slot_b] = theta[slot_a] + delta` hold during deviance evaluation.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::solver) fn poisson_deviance_step_halving_reduced<FScatter>(
+    model: &dyn ParametricModel,
+    layout: &ParameterLayout,
+    work_obs: &[ObsRecord],
+    curr_theta: &[f64],
+    curr_sub: &[f64],
+    trial_sub: &[f64],
+    sub_bounds: &[(Option<f64>, Option<f64>)],
+    curr_dev: f64,
+    sweep_order: Option<&[usize]>,
+    rel_layout: Option<&ParameterLayout>,
+    cancelled: Option<&AtomicBool>,
+    mut scatter: FScatter,
+) -> Option<PoissonStepHalvingHit>
+where
+    FScatter: FnMut(&[f64], &mut [f64]),
+{
+    let mut alpha = 0.5_f64;
+    let mut blended_sub = vec![0.0_f64; curr_sub.len()];
+    for _ in 0..8 {
+        if is_cancelled(cancelled) || dsl_budget_error().is_some() {
+            return None;
+        }
+        for ((dst, &a), &b) in blended_sub.iter_mut().zip(curr_sub.iter()).zip(trial_sub.iter()) {
+            *dst = a + alpha * (b - a);
+        }
+        match rel_layout {
+            Some(rel) => rel.project_u_feasible(&mut blended_sub),
+            None => project_theta(&mut blended_sub, sub_bounds),
+        }
+        let mut blended = curr_theta.to_vec();
+        scatter(&blended_sub, &mut blended);
+        if let Some((w_res, y_hat, ss)) = eval_residuals_with_domain_ordered(model, layout, work_obs, &blended, true, sweep_order, cancelled)
+            && let Some(deviance) = poisson_deviance(work_obs, &y_hat)
+            && deviance < curr_dev
+        {
+            return Some(PoissonStepHalvingHit { theta: blended, weighted_res: w_res, y_hat, weighted_ss: ss, deviance });
+        }
+        alpha *= 0.5;
+    }
+    None
+}
+
 /// Poisson maximum-likelihood regression by iteratively reweighted least squares
 /// (Green 1984; McCullagh & Nelder 1989): weights `w_i = 1 / mu_i` are frozen at the current
 /// fitted means and the weighted least-squares problem is re-solved by Levenberg–Marquardt
