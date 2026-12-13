@@ -914,23 +914,6 @@ pub(crate) fn remap_plate_well_origins(origins: &[PlateCellOrigin], kept_rows: &
     remapped
 }
 
-pub(crate) fn remap_swapped_error_origins(origins: &mut [PlateCellOrigin], swapped_rows: &[usize], col: usize) {
-    if origins.is_empty() || swapped_rows.is_empty() {
-        return;
-    }
-    let swapped: HashSet<usize> = swapped_rows.iter().copied().collect();
-    let mut changed = false;
-    for origin in origins.iter_mut() {
-        if origin.coord.col == col && (origin.coord.subcol == 1 || origin.coord.subcol == 2) && swapped.contains(&origin.coord.row) {
-            origin.coord.subcol = if origin.coord.subcol == 1 { 2 } else { 1 };
-            changed = true;
-        }
-    }
-    if changed {
-        origins.sort_by_key(|o| o.coord);
-    }
-}
-
 pub(crate) fn remap_swapped_error_origins_batch(origins: &mut [PlateCellOrigin], swapped: &[(usize, usize)]) {
     if origins.is_empty() || swapped.is_empty() {
         return;

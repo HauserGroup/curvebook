@@ -810,12 +810,17 @@ impl DesktopHostRuntime {
         }
         let final_path = win.app().session().file_path().map_or_else(|| target_path.clone(), Path::to_path_buf);
         let final_path_str = final_path.to_string_lossy().into_owned();
+        // A clean post-save session was already checkpointed by `finish_desktop_command_bookkeeping`
+        // with identical content; only checkpoint again when that pass skipped it (still dirty).
+        let already_checkpointed = !win.app().session().is_dirty();
         win.app_mut().session_mut().set_file_path(Some(final_path), true);
         win.refresh_cached_file_identity();
         win.app_mut().record_recent_file(&final_path_str);
         win.dirty_commands.clear();
         win.recovered_unsaved_checkpoint = false;
-        win.checkpoint_recovery_journal()?;
+        if !already_checkpointed {
+            win.checkpoint_recovery_journal()?;
+        }
         self.record_local_lease_update(window_id, false);
         self.notify_preferences_changed(window_id);
         Ok(Self::completed_file_dialog_outcome(window_id, command_id, &target_path))

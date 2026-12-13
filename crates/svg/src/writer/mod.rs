@@ -355,7 +355,7 @@ fn render_svg_with_bundled_fonts(scene: &ChartScene, options: &SvgExportOptions,
 }
 
 fn scene_id_prefix(scene: &ChartScene) -> String {
-    struct SceneHasher(u64);
+    struct SceneHasher(u64, String);
     impl SceneHasher {
         fn feed(&mut self, bytes: &[u8]) {
             for &b in bytes {
@@ -368,7 +368,8 @@ fn scene_id_prefix(scene: &ChartScene) -> String {
         fn feed_f64(&mut self, v: f64) {
             // Quantize to 1e-3 pt (matching SVG coordinate precision) so 1-ULP
             // cross-OS libm differences do not change `<clipPath id="cb-...">`.
-            let mut buf = String::new();
+            let mut buf = std::mem::take(&mut self.1);
+            buf.clear();
             if v.is_finite() {
                 let clean = if v.abs() < 5e-4 { 0.0 } else { v };
                 let _ = write!(buf, "{clean:.3}");
@@ -376,9 +377,10 @@ fn scene_id_prefix(scene: &ChartScene) -> String {
                 buf.push_str("nan");
             }
             self.feed(buf.as_bytes());
+            self.1 = buf;
         }
     }
-    let mut h = SceneHasher(0xcbf2_9ce4_8422_2325);
+    let mut h = SceneHasher(0xcbf2_9ce4_8422_2325, String::new());
     h.feed(scene.sheet_id.as_bytes());
     h.feed(scene.title.as_bytes());
     h.feed_f64(scene.width_pt);
@@ -685,7 +687,15 @@ fn render_svg_core(
         }
     }
 
-    write_defs(&mut out, &ctx.clips.entries, &ctx.image_assets, options, &embedded_faces);
+    write_defs(
+        &mut out,
+        &ctx.clips.entries,
+        &ctx.image_assets,
+        options,
+        &embedded_faces,
+        ctx.body.len().saturating_add("</svg>\n".len()),
+        max_output_bytes,
+    )?;
     let final_len = out.len().saturating_add(ctx.body.len()).saturating_add("</svg>\n".len());
     if final_len > max_output_bytes {
         return Err(SvgError::InvalidScene { message: format!("SVG output size {final_len} bytes exceeds maximum {max_output_bytes} bytes") });
@@ -732,9 +742,11 @@ fn write_defs(
     images: &[SvgImageAsset<'_>],
     options: &SvgExportOptions,
     embedded_faces: &[EmbeddedSvgFontFace<'_>],
-) {
+    trailing_bytes: usize,
+    max_output_bytes: usize,
+) -> Result<(), SvgError> {
     if clips.is_empty() && images.is_empty() && embedded_faces.is_empty() {
-        return;
+        return Ok(());
     }
 
     let indent1 = if options.pretty { "  " } else { "" };
@@ -760,6 +772,14 @@ fn write_defs(
     if !embedded_faces.is_empty() {
         let mut css = String::from(nl);
         for face in embedded_faces {
+            // Base64 expands 3 bytes to 4; reject before allocating the encoded copy.
+            let estimated_b64_len = face.bytes.len().div_ceil(3).saturating_mul(4);
+            let projected = out.len().saturating_add(css.len()).saturating_add(estimated_b64_len).saturating_add(trailing_bytes);
+            if projected > max_output_bytes {
+                return Err(SvgError::InvalidScene {
+                    message: format!("SVG output size {projected} bytes exceeds maximum {max_output_bytes} bytes"),
+                });
+            }
             let b64 = encode_base64(face.bytes);
             let family = escape_css_string(&face.family);
             let _ = write!(
@@ -772,6 +792,7 @@ fn write_defs(
         let _ = write!(out, "{indent2}<style type=\"text/css\"><![CDATA[{safe_cdata}]]></style>{nl}");
     }
     let _ = write!(out, "{indent1}</defs>{nl}");
+    Ok(())
 }
 
 #[derive(Default)]
