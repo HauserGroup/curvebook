@@ -60,21 +60,15 @@ pub fn read_regular_file_bytes_with_fingerprint_if_exists(
 
 /// Open an existing regular file for reading (e.g. to pass a read-only descriptor to an OS portal).
 ///
+/// Pre-stats the path and opens with `O_NONBLOCK` on Unix before validating the open descriptor
+/// (`fstat`), so Unix FIFOs and other non-regular files return [`PlatformError::InvalidPath`]
+/// immediately instead of blocking in `open(2)`.
+///
 /// # Errors
 /// Returns [`PlatformError::InvalidPath`] when `path` is empty or does not refer to a regular file,
 /// or [`PlatformError::Io`] on OS open/metadata failure.
 pub fn open_regular_file_readonly(path: &Path) -> Result<File, PlatformError> {
-    if path.as_os_str().is_empty() {
-        return Err(PlatformError::InvalidPath { reason: String::from("target path must not be empty") });
-    }
-    let pre_meta = std::fs::metadata(path).map_err(|err| io_err(&format!("inspect file `{}`", path.display()), &err))?;
-    if !pre_meta.file_type().is_file() {
-        return Err(PlatformError::InvalidPath { reason: format!("target path `{}` is not a regular file", path.display()) });
-    }
-    let Some((file, _fd_meta)) = open_nonblocking_regular_file(path, usize::MAX, false)? else {
-        return Err(PlatformError::Io { context: format!("open file `{}`", path.display()), message: String::from("file not found") });
-    };
-    Ok(file)
+    open_regular_file_bounded(path, usize::MAX).map(|(file, _)| file)
 }
 
 /// Open an existing regular file for reading while enforcing a hard `max_bytes` cap without
