@@ -131,14 +131,15 @@ fn spearman_two_sided_p(rx: &[f64], ry: &[f64], rho: f64) -> Result<(f64, bool),
         cx_sorted.sort_by(f64::total_cmp);
         let mut cy_sorted = cy;
         cy_sorted.sort_by(f64::total_cmp);
-        let can_negate = cx_sorted.iter().zip(cy_sorted.iter().rev()).all(|(&a, &b)| (a + b).abs() <= 1e-11);
+        let can_pos = cx_sorted.iter().zip(cy_sorted.iter()).all(|(&a, &b)| (a - b).abs() <= 1e-11);
+        let can_neg = cx_sorted.iter().zip(cy_sorted.iter().rev()).all(|(&a, &b)| (a + b).abs() <= 1e-11);
         let log_n_fact = ln_gamma((n + 1) as f64)?;
         let mut log_tie_denom = 0.0_f64;
         for &(_, cnt) in &groups {
             log_tie_denom += ln_gamma((cnt + 1) as f64)?;
         }
         let log_total = log_n_fact - log_tie_denom;
-        let hits = if can_negate { 2.0_f64 } else { 1.0_f64 };
+        let hits = (usize::from(can_pos) + usize::from(can_neg)).max(1) as f64;
         return Ok(((hits * (-log_total).exp()).clamp_or_lo(0.0, 1.0), true));
     }
 

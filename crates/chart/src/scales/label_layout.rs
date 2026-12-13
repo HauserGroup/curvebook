@@ -46,6 +46,9 @@ pub(crate) struct RepelLabelPlacement {
     pub leader_end_pt: Option<PointPt>,
 }
 
+/// Hard cap on labels participating in pairwise `O(k^2)` overlap repulsion.
+pub(crate) const MAX_REPELLED_LABELS: usize = 256;
+
 /// Place label boxes deterministically inside `plot_rect` without overlapping each other or
 /// nearby `obstacles` (significant hit anchors), returning placements ordered identically to `inputs`.
 pub(crate) fn place_repelled_labels(
@@ -74,11 +77,25 @@ pub(crate) fn place_repelled_labels(
     let off = cfg.anchor_offset_pt.max(2.0);
     let obs_r = 3.2_f64;
 
+    let active_len = k.min(MAX_REPELLED_LABELS);
+    let active_order = order.get(..active_len).unwrap_or(&order);
+    let overflow_order = order.get(active_len..).unwrap_or_default();
+
     let mut boxes: Vec<RectPt> = vec![RectPt::new(0.0, 0.0, 0.0, 0.0); k];
-    let mut placed_indices: Vec<usize> = Vec::with_capacity(k);
+    let mut placed_indices: Vec<usize> = Vec::with_capacity(active_len);
+
+    // 0. Place any labels beyond `MAX_REPELLED_LABELS` in O(1) at their default NE anchor box.
+    for &idx in overflow_order {
+        let Some(inp) = inputs.get(idx) else { continue };
+        let w = inp.width_pt.clamp_or_lo(6.0, (plot_rect.width - 4.0).max(6.0));
+        let h = inp.height_pt.clamp_or_lo(6.0, (plot_rect.height - 4.0).max(6.0));
+        if let Some(slot) = boxes.get_mut(idx) {
+            *slot = clamp_rect_inside(RectPt::new(inp.anchor_pt.x + off, inp.anchor_pt.y - off - h, w, h), plot_rect);
+        }
+    }
 
     // 1. Greedy 8-direction initial quadrant placement in descending priority order.
-    for &idx in &order {
+    for &idx in active_order {
         let Some(inp) = inputs.get(idx) else { continue };
         let w = inp.width_pt.clamp_or_lo(6.0, (plot_rect.width - 4.0).max(6.0));
         let h = inp.height_pt.clamp_or_lo(6.0, (plot_rect.height - 4.0).max(6.0));
@@ -140,8 +157,8 @@ pub(crate) fn place_repelled_labels(
         let mut any_overlap = false;
         let step_scale = 0.55 * (1.0 - 0.35 * (iter as f64) / (cfg.max_iters.max(1) as f64));
 
-        for (a_pos, &i) in order.iter().enumerate() {
-            for &j in order.get((a_pos + 1)..).unwrap_or_default() {
+        for (a_pos, &i) in active_order.iter().enumerate() {
+            for &j in active_order.get((a_pos + 1)..).unwrap_or_default() {
                 let (Some(&ra), Some(&rb)) = (boxes.get(i), boxes.get(j)) else { continue };
                 let (ox, oy) = padded_overlap_axes(ra, rb, pad);
                 if ox <= 0.0 || oy <= 0.0 {
@@ -189,7 +206,10 @@ pub(crate) fn place_repelled_labels(
         if !any_overlap {
             break;
         }
-        for (((box_rect, inp), &fx), &fy) in boxes.iter_mut().zip(inputs).zip(&forces_x).zip(&forces_y) {
+        for &i in active_order {
+            let (Some(box_rect), Some(inp), Some(&fx), Some(&fy)) = (boxes.get_mut(i), inputs.get(i), forces_x.get(i), forces_y.get(i)) else {
+                continue;
+            };
             let mut r = *box_rect;
             // Gentle spring pull toward ideal anchor vicinity so non-overlapping boxes don't drift away.
             let target_x = inp.anchor_pt.x + off;

@@ -58,19 +58,26 @@ fn canonical_locale_index_fast(locale: &str) -> Option<usize> {
 }
 
 /// Return `true` when `code` identifies a right-to-left (RTL) locale (`ar`, `he`, `fa`, `ur`, and
-/// regional variants such as `ar-EG` or `he-IL`, plus legacy `iw`).
+/// regional variants such as `ar-EG` or `he-IL`, plus legacy `iw`), excluding Latin-script
+/// transliterations such as `ar-Latn` or `he-Latn` to stay aligned with `curvebook-text`.
 #[must_use]
 pub fn is_rtl_locale(code: &str) -> bool {
     if let Some(idx) = canonical_locale_index_fast(code) {
         return idx == 15 || idx == 16;
     }
-    let trimmed = code.trim();
-    if trimmed.is_empty() {
+    let mut parts = code.trim().split(['-', '_']);
+    let Some(lang) = parts.next() else {
+        return false;
+    };
+    let is_rtl_lang = lang.eq_ignore_ascii_case("ar")
+        || lang.eq_ignore_ascii_case("he")
+        || lang.eq_ignore_ascii_case("iw")
+        || lang.eq_ignore_ascii_case("fa")
+        || lang.eq_ignore_ascii_case("ur");
+    if !is_rtl_lang {
         return false;
     }
-    let normalized = trimmed.replace('_', "-").to_ascii_lowercase();
-    let primary = normalized.split('-').next().unwrap_or("");
-    matches!(primary, "ar" | "he" | "iw" | "fa" | "ur")
+    !parts.any(|sub| sub.eq_ignore_ascii_case("latn"))
 }
 
 /// Mirror a horizontal layout coordinate `x` of span `width` inside a `canvas_width`-wide area
@@ -626,6 +633,42 @@ fn has_hebrew(s: &str) -> bool {
     s.chars().any(|c| ('\u{0590}'..='\u{05FF}').contains(&c))
 }
 
+/// Named `{token}` placeholders (ASCII lowercase and `_`) in `text`, sorted so that two strings
+/// can be compared as multisets. Call sites fill these with `str::replace`, so a translation
+/// that drops, renames, or duplicates a token would silently show raw braces or lose the value.
+fn placeholder_tokens(text: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut rest = text;
+    while let Some((_, after_open)) = rest.split_once('{') {
+        let Some((inner, after_close)) = after_open.split_once('}') else {
+            break;
+        };
+        if !inner.is_empty() && inner.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+            tokens.push(inner);
+        }
+        rest = after_close;
+    }
+    tokens.sort_unstable();
+    tokens
+}
+
+/// Every locale must carry exactly the English entry's placeholder tokens.
+fn verify_placeholder_tokens() -> Result<(), String> {
+    for entry in all_entries() {
+        let Some((english, others)) = entry.translations.split_first() else {
+            continue;
+        };
+        let expected = placeholder_tokens(english);
+        for (&loc, &text) in LOCALES.iter().skip(1).zip(others) {
+            let found = placeholder_tokens(text);
+            if found != expected {
+                return Err(format!("placeholder mismatch for key `{}` in locale `{loc}`: expected {expected:?}, found {found:?}", entry.key));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn verify_rtl_and_non_latin_scripts() -> Result<(), String> {
     for rtl_tag in ["ar", "he", "fa", "ur", "ar-EG", "AR_SA", "he-IL", "he_IL", "fa-IR", "ur-PK", " ar-EG "] {
         if !is_rtl_locale(rtl_tag) {
@@ -787,6 +830,7 @@ pub fn verify_untranslated_report() -> Result<String, String> {
     verify_catalog_metadata_and_presets()?;
     verify_command_catalog_coverage()?;
     verify_rtl_and_non_latin_scripts()?;
+    verify_placeholder_tokens()?;
     Ok(format!(
         "i18n: {} locale(s) registered ({}); {} locales x {} keys = {} translations verified; 0 missing catalog or command keys",
         LOCALES.len(),

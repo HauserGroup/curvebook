@@ -218,9 +218,9 @@ pub fn render_analyze_sheet_modal(
         },
     );
 
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-    } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) && ok_en.enabled {
+    } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter) && ok_en.enabled {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
     capture
@@ -1046,9 +1046,9 @@ pub fn render_duplicate_analysis_modal(
         },
     );
 
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-    } else if !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+    } else if !ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
     capture
@@ -1172,9 +1172,12 @@ pub fn render_change_data_analyzed_modal(
         },
     );
 
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-    } else if !ctx.egui_wants_keyboard_input() && ok_en.enabled && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+    } else if !ctx.egui_wants_keyboard_input()
+        && ok_en.enabled
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
+    {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
     capture

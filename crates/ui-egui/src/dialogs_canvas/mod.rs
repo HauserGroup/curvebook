@@ -961,6 +961,18 @@ impl CanvasDialogState {
         self.active_dialog = ActiveDialog::ConstantHookPicker { target_sheet_id: target_sheet_id.clone() };
     }
 
+    /// Open the constant hook picker targeting `target_sheet_id` using `preset` for localized numeric column titles.
+    pub fn open_hook_picker_with_locale(
+        &mut self,
+        doc: &ProjectDocument,
+        target_sheet_id: &SheetId,
+        param_name: Option<String>,
+        preset: &crate::LocalePreset,
+    ) {
+        self.hook_picker.open_for_document_with_locale(target_sheet_id.clone(), param_name, doc, preset);
+        self.active_dialog = ActiveDialog::ConstantHookPicker { target_sheet_id: target_sheet_id.clone() };
+    }
+
     /// Open `Apply Style From...` for `target_graph_id`.
     pub fn open_apply_style_from(&mut self, doc: &ProjectDocument, target_graph_id: &SheetId) -> bool {
         if doc.graph_sheet(target_graph_id).is_none() {

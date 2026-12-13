@@ -19,14 +19,32 @@ pub(super) const MAX_CHECKPOINTS_PER_PROJECT: usize = 64;
 
 /// Enforce all `curvebook-doc` structural bounds, finite-float invariants, and DAG cycle absence.
 pub fn validate_project_document(doc: &ProjectDocument) -> Result<(), FormatError> {
-    validate_project_document_inner(doc, true)
+    validate_project_document_inner(doc, true, true)
 }
 
 /// Enforce all `curvebook-doc` structural bounds, finite-float invariants, and DAG cycle absence
 /// while skipping redundant `checkpoint.snapshot_json` re-deserialization when callers guarantee
 /// `doc.checkpoints` is unchanged since an earlier full validation.
 pub fn validate_project_document_skip_checkpoints(doc: &ProjectDocument) -> Result<(), FormatError> {
-    validate_project_document_inner(doc, false)
+    validate_project_document_inner(doc, false, true)
+}
+
+/// Enforce all `curvebook-doc` structural bounds, finite-float invariants, and DAG cycle absence
+/// while skipping redundant `checkpoint.snapshot_json` re-deserialization and `image_assets`
+/// SHA-256/header re-validation when callers guarantee both collections are unchanged since an
+/// earlier full validation.
+pub fn validate_project_document_skip_checkpoints_and_image_assets(doc: &ProjectDocument) -> Result<(), FormatError> {
+    validate_project_document_inner(doc, false, false)
+}
+
+/// Enforce all `curvebook-doc` structural bounds, finite-float invariants, and DAG cycle absence
+/// with independent control over checkpoint and image-asset re-validation.
+pub fn validate_project_document_with_flags(
+    doc: &ProjectDocument,
+    validate_checkpoint_entries: bool,
+    validate_image_assets: bool,
+) -> Result<(), FormatError> {
+    validate_project_document_inner(doc, validate_checkpoint_entries, validate_image_assets)
 }
 
 pub(crate) fn validate_project_document_with_mode(
@@ -37,7 +55,7 @@ pub(crate) fn validate_project_document_with_mode(
     if mode == ValidationMode::Normalize {
         validate_project_document_inner_with_mode(doc, true, mode, warnings)
     } else {
-        validate_project_document_inner(doc, true)
+        validate_project_document_inner(doc, true, true)
     }
 }
 
@@ -73,10 +91,14 @@ pub(super) fn validate_project_document_inner_with_mode(
             validate_checkpoints_with_mode(doc, mode, warnings)?;
         }
     }
-    validate_project_document_inner(doc, validate_checkpoint_entries && mode != ValidationMode::Normalize)
+    validate_project_document_inner(doc, validate_checkpoint_entries && mode != ValidationMode::Normalize, true)
 }
 
-pub(super) fn validate_project_document_inner(doc: &ProjectDocument, validate_checkpoint_entries: bool) -> Result<(), FormatError> {
+pub(super) fn validate_project_document_inner(
+    doc: &ProjectDocument,
+    validate_checkpoint_entries: bool,
+    validate_image_assets: bool,
+) -> Result<(), FormatError> {
     doc.validate_structural_limits()?;
     doc.validate_selection_ids()?;
     if let Some(location) = doc.first_non_finite_float() {
@@ -104,12 +126,14 @@ pub(super) fn validate_project_document_inner(doc: &ProjectDocument, validate_ch
         layout.validate()?;
     }
 
-    let mut seen_asset_ids = HashSet::with_capacity(doc.image_assets.len());
-    for asset in &doc.image_assets {
-        if !seen_asset_ids.insert(asset.asset_id.as_str()) {
-            return Err(FormatError::DuplicateEntry { path: asset.asset_id.clone() });
+    if validate_image_assets {
+        let mut seen_asset_ids = HashSet::with_capacity(doc.image_assets.len());
+        for asset in &doc.image_assets {
+            if !seen_asset_ids.insert(asset.asset_id.as_str()) {
+                return Err(FormatError::DuplicateEntry { path: asset.asset_id.clone() });
+            }
+            validate_image_asset(asset)?;
         }
-        validate_image_asset(asset)?;
     }
 
     if validate_checkpoint_entries {

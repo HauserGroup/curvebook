@@ -43,6 +43,7 @@ struct WorkflowState {
     flow_step_brace_depth: usize,
     top_perm_indent: Option<usize>,
     job_perm_indent: Option<usize>,
+    perm_flow_is_top: Option<bool>,
     job_env_indent: Option<usize>,
     job_if_block: Option<(usize, String)>,
     saw_top_permissions: bool,
@@ -464,6 +465,18 @@ fn handle_permissions_line(
             }
         }
     };
+    let check_entries = |text: &str, is_top: bool, st: &mut WorkflowState, out: &mut Vec<TelemetryViolation>| -> bool {
+        let stripped = text.trim().trim_start_matches('{').trim_end_matches('}').trim();
+        let mut matched = false;
+        for item in split_yaml_flow_entries(stripped) {
+            let item = item.trim().trim_start_matches('{').trim_end_matches('}').trim();
+            if let Some((scope, level)) = split_yaml_key(item) {
+                check_entry(scope, level.trim_end_matches([',', '}']).trim(), is_top, st, out);
+                matched = true;
+            }
+        }
+        matched
+    };
     if let Some(("permissions", rhs)) = split_yaml_key(trimmed) {
         let is_top = indent == 0;
         if is_top {
@@ -471,28 +484,43 @@ fn handle_permissions_line(
         } else {
             st.job_perm_indent = Some(indent);
         }
+        st.perm_flow_is_top = None;
         if unquote_scalar(rhs) == "write-all" {
             push_v(violations, 4, rel, line_no, "`permissions: write-all` is forbidden");
-        } else if let Some(inner) = rhs.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-            for item in inner.split(',') {
-                if let Some((scope, level)) = split_yaml_key(item.trim()) {
-                    check_entry(scope, level, is_top, st, violations);
+        } else if rhs.starts_with('{') {
+            check_entries(rhs, is_top, st, violations);
+            if rhs.ends_with('}') {
+                if is_top {
+                    st.top_perm_indent = None;
+                } else {
+                    st.job_perm_indent = None;
                 }
+            } else {
+                st.perm_flow_is_top = Some(is_top);
             }
+        }
+        return true;
+    }
+    let scope_is_top = st
+        .perm_flow_is_top
+        .or_else(|| st.top_perm_indent.filter(|&p| indent > p).map(|_| true))
+        .or_else(|| st.job_perm_indent.filter(|&p| indent > p).map(|_| false));
+    if let Some(is_top) = scope_is_top {
+        if trimmed.starts_with('{') && !trimmed.contains('}') {
+            st.perm_flow_is_top = Some(is_top);
+        }
+        let matched = check_entries(trimmed, is_top, st, violations);
+        if trimmed.contains('}') {
+            st.perm_flow_is_top = None;
             if is_top {
                 st.top_perm_indent = None;
             } else {
                 st.job_perm_indent = None;
             }
         }
-        return true;
-    }
-    let scope_is_top = st.top_perm_indent.filter(|&p| indent > p).map(|_| true).or_else(|| st.job_perm_indent.filter(|&p| indent > p).map(|_| false));
-    if let Some(is_top) = scope_is_top
-        && let Some((scope, level)) = split_yaml_key(trimmed)
-    {
-        check_entry(scope, level.trim_end_matches([',', '}']).trim(), is_top, st, violations);
-        return true;
+        if matched || trimmed == "{" || trimmed == "}" {
+            return true;
+        }
     }
     false
 }

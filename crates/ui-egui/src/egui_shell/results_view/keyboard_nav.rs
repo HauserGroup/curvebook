@@ -20,69 +20,72 @@ enum ResultNavKey {
 }
 
 fn consume_result_table_nav_key(ui: &egui::Ui) -> Option<(ResultNavKey, bool)> {
-    ui.input_mut(|i| {
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Home) || i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Home) {
-            return Some((ResultNavKey::TableHome, true));
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::Home) || i.consume_key(Modifiers::CTRL, Key::Home) {
-            return Some((ResultNavKey::TableHome, false));
-        }
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::End) || i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::End) {
-            return Some((ResultNavKey::TableEnd, true));
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::End) || i.consume_key(Modifiers::CTRL, Key::End) {
-            return Some((ResultNavKey::TableEnd, false));
-        }
-        if i.consume_key(Modifiers::SHIFT, Key::ArrowUp) {
-            return Some((ResultNavKey::Up, true));
-        }
-        if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
-            return Some((ResultNavKey::Up, false));
-        }
-        if i.consume_key(Modifiers::SHIFT, Key::ArrowDown) {
-            return Some((ResultNavKey::Down, true));
-        }
-        if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
-            return Some((ResultNavKey::Down, false));
-        }
-        if i.consume_key(Modifiers::SHIFT, Key::ArrowLeft) {
-            return Some((ResultNavKey::Left, true));
-        }
-        if i.consume_key(Modifiers::NONE, Key::ArrowLeft) {
-            return Some((ResultNavKey::Left, false));
-        }
-        if i.consume_key(Modifiers::SHIFT, Key::ArrowRight) {
-            return Some((ResultNavKey::Right, true));
-        }
-        if i.consume_key(Modifiers::NONE, Key::ArrowRight) {
-            return Some((ResultNavKey::Right, false));
-        }
-        if i.consume_key(Modifiers::SHIFT, Key::Home) {
-            return Some((ResultNavKey::RowHome, true));
-        }
-        if i.consume_key(Modifiers::NONE, Key::Home) {
-            return Some((ResultNavKey::RowHome, false));
-        }
-        if i.consume_key(Modifiers::SHIFT, Key::End) {
-            return Some((ResultNavKey::RowEnd, true));
-        }
-        if i.consume_key(Modifiers::NONE, Key::End) {
-            return Some((ResultNavKey::RowEnd, false));
-        }
-        if i.consume_key(Modifiers::SHIFT, Key::PageUp) {
-            return Some((ResultNavKey::PageUp, true));
-        }
-        if i.consume_key(Modifiers::NONE, Key::PageUp) {
-            return Some((ResultNavKey::PageUp, false));
-        }
-        if i.consume_key(Modifiers::SHIFT, Key::PageDown) {
-            return Some((ResultNavKey::PageDown, true));
-        }
-        if i.consume_key(Modifiers::NONE, Key::PageDown) {
-            return Some((ResultNavKey::PageDown, false));
-        }
-        None
-    })
+    use crate::egui_shell::ui_kit::consume_key_if;
+    if consume_key_if(ui, true, Modifiers::COMMAND | Modifiers::SHIFT, Key::Home)
+        || consume_key_if(ui, true, Modifiers::CTRL | Modifiers::SHIFT, Key::Home)
+    {
+        return Some((ResultNavKey::TableHome, true));
+    }
+    if consume_key_if(ui, true, Modifiers::COMMAND, Key::Home) || consume_key_if(ui, true, Modifiers::CTRL, Key::Home) {
+        return Some((ResultNavKey::TableHome, false));
+    }
+    if consume_key_if(ui, true, Modifiers::COMMAND | Modifiers::SHIFT, Key::End)
+        || consume_key_if(ui, true, Modifiers::CTRL | Modifiers::SHIFT, Key::End)
+    {
+        return Some((ResultNavKey::TableEnd, true));
+    }
+    if consume_key_if(ui, true, Modifiers::COMMAND, Key::End) || consume_key_if(ui, true, Modifiers::CTRL, Key::End) {
+        return Some((ResultNavKey::TableEnd, false));
+    }
+    if consume_key_if(ui, true, Modifiers::SHIFT, Key::ArrowUp) {
+        return Some((ResultNavKey::Up, true));
+    }
+    if consume_key_if(ui, true, Modifiers::NONE, Key::ArrowUp) {
+        return Some((ResultNavKey::Up, false));
+    }
+    if consume_key_if(ui, true, Modifiers::SHIFT, Key::ArrowDown) {
+        return Some((ResultNavKey::Down, true));
+    }
+    if consume_key_if(ui, true, Modifiers::NONE, Key::ArrowDown) {
+        return Some((ResultNavKey::Down, false));
+    }
+    if consume_key_if(ui, true, Modifiers::SHIFT, Key::ArrowLeft) {
+        return Some((ResultNavKey::Left, true));
+    }
+    if consume_key_if(ui, true, Modifiers::NONE, Key::ArrowLeft) {
+        return Some((ResultNavKey::Left, false));
+    }
+    if consume_key_if(ui, true, Modifiers::SHIFT, Key::ArrowRight) {
+        return Some((ResultNavKey::Right, true));
+    }
+    if consume_key_if(ui, true, Modifiers::NONE, Key::ArrowRight) {
+        return Some((ResultNavKey::Right, false));
+    }
+    if consume_key_if(ui, true, Modifiers::SHIFT, Key::Home) {
+        return Some((ResultNavKey::RowHome, true));
+    }
+    if consume_key_if(ui, true, Modifiers::NONE, Key::Home) {
+        return Some((ResultNavKey::RowHome, false));
+    }
+    if consume_key_if(ui, true, Modifiers::SHIFT, Key::End) {
+        return Some((ResultNavKey::RowEnd, true));
+    }
+    if consume_key_if(ui, true, Modifiers::NONE, Key::End) {
+        return Some((ResultNavKey::RowEnd, false));
+    }
+    if consume_key_if(ui, true, Modifiers::SHIFT, Key::PageUp) {
+        return Some((ResultNavKey::PageUp, true));
+    }
+    if consume_key_if(ui, true, Modifiers::NONE, Key::PageUp) {
+        return Some((ResultNavKey::PageUp, false));
+    }
+    if consume_key_if(ui, true, Modifiers::SHIFT, Key::PageDown) {
+        return Some((ResultNavKey::PageDown, true));
+    }
+    if consume_key_if(ui, true, Modifiers::NONE, Key::PageDown) {
+        return Some((ResultNavKey::PageDown, false));
+    }
+    None
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -195,12 +198,13 @@ pub(super) fn handle_focused_cell_reveal_keys(
         state.full_value_reveal_open = false;
         return;
     }
-    let toggled = ui.input_mut(|i| {
-        i.consume_key(Modifiers::NONE, Key::F2) || i.consume_key(Modifiers::NONE, Key::Space) || i.consume_key(Modifiers::NONE, Key::Enter)
-    });
+    use crate::egui_shell::ui_kit::consume_key_if;
+    let toggled = consume_key_if(ui, enabled, Modifiers::NONE, Key::F2)
+        || consume_key_if(ui, enabled, Modifiers::NONE, Key::Space)
+        || consume_key_if(ui, enabled, Modifiers::NONE, Key::Enter);
     if toggled {
         state.full_value_reveal_open = !state.full_value_reveal_open;
-    } else if state.full_value_reveal_open && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    } else if consume_key_if(ui, enabled && state.full_value_reveal_open, Modifiers::NONE, Key::Escape) {
         state.full_value_reveal_open = false;
     }
 }

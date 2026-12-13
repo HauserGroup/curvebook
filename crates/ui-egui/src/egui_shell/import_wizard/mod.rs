@@ -286,7 +286,7 @@ pub fn render_import_or_convert_modal(
         state.wizard.pending_commit = None;
         return ModalCaptureReport::default();
     }
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         if is_wizard {
             intents.push(UiIntent::CloseImportWizard);
         } else {
@@ -305,9 +305,14 @@ pub fn render_import_or_convert_modal(
     };
 
     let (widget_id, title) = if is_convert {
-        ("dialog.convert_archetype", tr(tokens.locale, "cmd.table.convertArchetype"))
+        ("dialog.convert_archetype", tr(tokens.locale, "menu.data.convert_table").trim_end_matches('…'))
     } else if is_reshape {
-        ("dialog.import_reshape", tr(tokens.locale, "w6.view.modal.import_reshape"))
+        let title = if app.grid.import_reshape.mode == ImportReshapeMode::TidyLongPivot {
+            tr(tokens.locale, "import_reshape.tidy_long_title")
+        } else {
+            tr(tokens.locale, "w6.view.modal.import_reshape")
+        };
+        ("dialog.import_reshape", title)
     } else {
         ("dialog.import_paste_special", tr(tokens.locale, "menu.edit.paste_special"))
     };
@@ -350,7 +355,10 @@ pub fn render_import_or_convert_modal(
             widgets::divider(ui);
             ui.add_space(4.0);
             render_wizard_footer(ui, &mut modal_cx, is_wizard, is_reshape);
-            if !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+            if !wants_kb_before
+                && !ctx.egui_wants_keyboard_input()
+                && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
+            {
                 if is_wizard {
                     let idx = ImportWizardStep::ALL.iter().position(|s| *s == modal_cx.state.wizard.active_step).unwrap_or(0);
                     if idx + 1 < ImportWizardStep::ALL.len() {

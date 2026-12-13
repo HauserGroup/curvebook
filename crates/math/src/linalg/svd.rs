@@ -182,6 +182,8 @@ fn orthogonalize_transposed_pair(
     }
     let inv_p = 1.0 / norm_p;
     let inv_q = 1.0 / norm_q;
+    let use_inv_p = inv_p.is_finite();
+    let use_inv_q = inv_q.is_finite();
 
     let (wt_head, wt_tail) = wt.split_at_mut(q * m);
     let Some(wp_row) = wt_head.get_mut(p * m..(p + 1) * m) else { return 0.0 };
@@ -191,8 +193,8 @@ fn orthogonalize_transposed_pair(
     let mut prod_acc = NeumaierSum::new();
     let mut err_acc = NeumaierSum::new();
     for (&wp, &wq) in wp_row.iter().zip(wq_row.iter()) {
-        let up = wp * inv_p;
-        let uq = wq * inv_q;
+        let up = if use_inv_p { wp * inv_p } else { wp / norm_p };
+        let uq = if use_inv_q { wq * inv_q } else { wq / norm_q };
         let prod = up * uq;
         prod_acc.add(prod);
         err_acc.add(up.mul_add(uq, -prod));
@@ -293,8 +295,14 @@ fn complete_orthonormal_columns(u: &mut DenseMatrix) {
         let nrm = vec_norm2(&vec_c);
         if nrm > 0.0 {
             let inv = 1.0 / nrm;
-            for (r, &val) in vec_c.iter().enumerate() {
-                u.set_in_bounds(r, col, val * inv);
+            if inv.is_finite() {
+                for (r, &val) in vec_c.iter().enumerate() {
+                    u.set_in_bounds(r, col, val * inv);
+                }
+            } else {
+                for (r, &val) in vec_c.iter().enumerate() {
+                    u.set_in_bounds(r, col, val / nrm);
+                }
             }
         }
     }
@@ -324,9 +332,16 @@ fn vec_norm2(v: &[f64]) -> f64 {
     }
     let inv = 1.0 / scale;
     let mut acc = NeumaierSum::new();
-    for &x in v {
-        let u = x * inv;
-        acc.add(u * u);
+    if inv.is_finite() {
+        for &x in v {
+            let u = x * inv;
+            acc.add(u * u);
+        }
+    } else {
+        for &x in v {
+            let u = x / scale;
+            acc.add(u * u);
+        }
     }
     scale * acc.total().max(0.0).sqrt()
 }

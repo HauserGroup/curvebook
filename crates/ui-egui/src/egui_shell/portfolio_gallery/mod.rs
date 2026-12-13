@@ -206,7 +206,8 @@ fn handle_gallery_keyboard(
     }
 
     let cols = cols.max(1);
-    let select_all = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::A) || i.consume_key(egui::Modifiers::CTRL, Key::A));
+    let select_all = crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::COMMAND, Key::A)
+        || crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::CTRL, Key::A);
     if select_all {
         views.center_stage.gallery_anchor_id = visible_ids.first().cloned();
         intents.push(UiIntent::SetGallerySelection { sheet_ids: visible_ids.to_vec() });

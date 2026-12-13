@@ -643,8 +643,7 @@ fn handle_shell_global_shortcuts(
         && app.shortcuts.active_combo("edit.redo") == Some("Cmd+Shift+Z")
         && !has_registered_shortcut(app, on_result_sheet, Key::Y, Modifiers::COMMAND)
         && !has_registered_shortcut(app, on_result_sheet, Key::Y, Modifiers::CTRL);
-    if redo_y_allowed
-        && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Y))
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, redo_y_allowed, Modifiers::CTRL, Key::Y)
         && !views.trailing_studio.has_effective_pending_edit(app.document())
         && app.session().redo_depth() > 0
     {
@@ -672,7 +671,7 @@ fn handle_shell_global_shortcuts(
 }
 
 fn consume_clipboard_fallback(ctx: &egui::Context, key: Key, default_bound: bool, key_unbound: bool, already_handled: bool, is_paste: bool) -> bool {
-    ctx.input_mut(|i| {
+    let mut hit = ctx.input_mut(|i| {
         let mut hit = false;
         i.events.retain(|ev| {
             let matches_ev = if is_paste { matches!(ev, egui::Event::Paste(_)) } else { matches!(ev, egui::Event::Copy) };
@@ -686,11 +685,15 @@ fn consume_clipboard_fallback(ctx: &egui::Context, key: Key, default_bound: bool
                 !already_handled
             }
         });
-        if key_unbound && (i.consume_key(Modifiers::COMMAND, key) || i.consume_key(Modifiers::CTRL, key) || i.consume_key(Modifiers::MAC_CMD, key)) {
-            hit = true;
-        }
         hit
-    })
+    });
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, key_unbound, Modifiers::COMMAND, key)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, key_unbound, Modifiers::CTRL, key)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, key_unbound, Modifiers::MAC_CMD, key)
+    {
+        hit = true;
+    }
+    hit
 }
 
 #[cfg(any(test, feature = "test-support"))]

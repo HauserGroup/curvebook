@@ -56,8 +56,8 @@ pub use kmeans_consensus::{
     ConsensusIndexVote, ConsensusOptimalKResult, GapCurvePoint, KMeansFeatureAnovaRow, KMeansValidityIndices, compute_gap_statistic,
     compute_kmeans_validity_indices, consensus_optimal_k, kmeans_feature_anova, kmeans_with_algorithm, kmeans_with_centers,
 };
-pub use mice::{mice_predictive_mean_matching, rubin_pool_estimates};
-pub use pca::{PcaExtraMatrices, compute_pca_extra_matrices, pca_analysis, select_pca_retained_components};
+pub use mice::{mice_predictive_mean_matching, mice_predictive_mean_matching_cancellable, rubin_pool_estimates};
+pub use pca::{PcaExtraMatrices, compute_pca_extra_matrices, pca_analysis, pca_analysis_cancellable, select_pca_retained_components};
 pub use sheet::{ci_cell_from_option, run_multivariate_analysis, run_multivariate_analysis_cancellable};
 pub use types::{
     CorrelationMatrixResult, CorrelationPairResult, DendrogramMerge, KMeansResult, LinkageMethod, MultipleImputationConfig, MultipleImputationResult,

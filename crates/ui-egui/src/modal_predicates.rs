@@ -245,16 +245,7 @@ pub fn apply_r2_gaussian_toggle(kind: &mut AnalysisKind, assume_gaussian: bool, 
                         TwoGroupMethod::OneSampleWilcoxon { hypothetical }
                     }
                 }
-                TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT | TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT
-                    if assume_gaussian && !matched =>
-                {
-                    spec.method
-                }
-                TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT if assume_gaussian && matched => spec.method,
-                TwoGroupMethod::MannWhitneyU | TwoGroupMethod::BrunnerMunzel | TwoGroupMethod::KolmogorovSmirnov if !assume_gaussian && !matched => {
-                    spec.method
-                }
-                TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest if !assume_gaussian && matched => spec.method,
+                method if method.is_gaussian() == assume_gaussian && method.is_paired() == matched => method,
                 _ => match (assume_gaussian, matched) {
                     (true, false) => TwoGroupMethod::UnpairedT,
                     (true, true) => TwoGroupMethod::PairedT,
@@ -297,11 +288,7 @@ pub fn r3_control_column_picker(compare_against_control: bool, method: Multiplic
 /// R4a: Two-group test mode -> `Graph differences` (paired designs only).
 #[must_use]
 pub fn r4_two_group_graph_differences(method: TwoGroupMethod) -> ControlEnablement {
-    let is_paired = matches!(
-        method,
-        TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest
-    );
-    if is_paired {
+    if method.is_paired() {
         ControlEnablement::enabled()
     } else {
         ControlEnablement::disabled("Graph differences requires a paired or matched-pairs two-group test.")
@@ -311,16 +298,8 @@ pub fn r4_two_group_graph_differences(method: TwoGroupMethod) -> ControlEnableme
 /// R4b: Two-group test mode -> `Graph ranks` & `Hodges-Lehmann CI` (nonparametric tests only).
 #[must_use]
 pub fn r4_two_group_nonparametric_options(method: TwoGroupMethod) -> ControlEnablement {
-    let is_nonparametric = matches!(
-        method,
-        TwoGroupMethod::MannWhitneyU
-            | TwoGroupMethod::BrunnerMunzel
-            | TwoGroupMethod::WilcoxonSignedRank
-            | TwoGroupMethod::KolmogorovSmirnov
-            | TwoGroupMethod::OneSampleWilcoxon { .. }
-            | TwoGroupMethod::PairedSignTest
-    );
-    if is_nonparametric {
+    let is_nonparametric_rank = !method.is_gaussian() && !matches!(method, TwoGroupMethod::ShiftFunction);
+    if is_nonparametric_rank {
         ControlEnablement::enabled()
     } else {
         ControlEnablement::disabled("Graph ranks and Hodges-Lehmann CI are only available for nonparametric rank tests.")
@@ -1246,27 +1225,13 @@ fn evaluate_edit_params_widget(
     ControlEnablement::enabled()
 }
 
-fn evaluate_edit_params_post_hoc_widget(
-    edit: &EditAnalysisParametersState,
-    widget_id: &str,
-    norm: &str,
-    reml_active: bool,
-) -> Option<ControlEnablement> {
-    if widget_id.starts_with("edit.post_hoc.control_col.") || norm.contains("controlcolumn") {
-        let method = match edit.draft.as_ref().map(|s| &s.kind) {
-            Some(AnalysisKind::OneWayAnova(a)) => a.multiplicity.method,
-            Some(AnalysisKind::FactorialAnova(f)) => f.multiplicity.method,
-            Some(AnalysisKind::NestedComparison(n)) => n.multiplicity.method,
-            Some(AnalysisKind::Ancova(a)) => a.multiplicity.method,
-            _ => MultiplicityMethod::None,
-        };
-        return Some(r3_control_column_picker(edit.compare_against_control, method));
-    }
+fn classify_post_hoc_widget_method(widget_id: &str, norm: &str) -> Option<MultiplicityMethod> {
     if let Some(slug) = widget_id.strip_prefix("edit.post_hoc.") {
         let method = match slug {
             "none" => Some(MultiplicityMethod::None),
             "tukey" => Some(MultiplicityMethod::TukeyHsd),
             "dunnett" => Some(MultiplicityMethod::Dunnett { control_column: 0 }),
+            "dunnett_t3" => Some(MultiplicityMethod::DunnettT3),
             "games_howell" => Some(MultiplicityMethod::GamesHowell),
             "tamhane_t2" => Some(MultiplicityMethod::TamhaneT2),
             "bonferroni" => Some(MultiplicityMethod::Bonferroni),
@@ -1286,11 +1251,11 @@ fn evaluate_edit_params_post_hoc_widget(
             "by" => Some(MultiplicityMethod::BenjaminiYekutieliFdr),
             _ => None,
         };
-        if let Some(m) = method {
-            return Some(r1b_post_hoc_option_enabled(edit.assume_gaussian, reml_active, m));
+        if method.is_some() {
+            return method;
         }
     }
-    let long_form_method = if norm.contains("benjaminihochberg") {
+    if norm.contains("benjaminihochberg") {
         Some(MultiplicityMethod::BenjaminiHochbergFdr)
     } else if norm.contains("twostagebky") {
         Some(MultiplicityMethod::TwoStageBkyFdr)
@@ -1300,6 +1265,8 @@ fn evaluate_edit_params_post_hoc_widget(
         Some(MultiplicityMethod::DunnRankSum)
     } else if norm.contains("tukey") {
         Some(MultiplicityMethod::TukeyHsd)
+    } else if norm.contains("dunnettt3") {
+        Some(MultiplicityMethod::DunnettT3)
     } else if norm.contains("dunnett") {
         Some(MultiplicityMethod::Dunnett { control_column: 0 })
     } else if norm.contains("gameshowell") {
@@ -1330,8 +1297,26 @@ fn evaluate_edit_params_post_hoc_widget(
         Some(MultiplicityMethod::Scheffe)
     } else {
         None
-    };
-    if let Some(m) = long_form_method {
+    }
+}
+
+fn evaluate_edit_params_post_hoc_widget(
+    edit: &EditAnalysisParametersState,
+    widget_id: &str,
+    norm: &str,
+    reml_active: bool,
+) -> Option<ControlEnablement> {
+    if widget_id.starts_with("edit.post_hoc.control_col.") || norm.contains("controlcolumn") {
+        let method = match edit.draft.as_ref().map(|s| &s.kind) {
+            Some(AnalysisKind::OneWayAnova(a)) => a.multiplicity.method,
+            Some(AnalysisKind::FactorialAnova(f)) => f.multiplicity.method,
+            Some(AnalysisKind::NestedComparison(n)) => n.multiplicity.method,
+            Some(AnalysisKind::Ancova(a)) => a.multiplicity.method,
+            _ => MultiplicityMethod::None,
+        };
+        return Some(r3_control_column_picker(edit.compare_against_control, method));
+    }
+    if let Some(m) = classify_post_hoc_widget_method(widget_id, norm) {
         return Some(r1b_post_hoc_option_enabled(edit.assume_gaussian, reml_active, m));
     }
     if norm.contains("posthoc") {
@@ -1744,5 +1729,15 @@ mod tests {
             ..Default::default()
         };
         assert!(!evaluate_edit_params_button(&bad_desc_boot_ep, &doc, &SheetId::new("res-bad-desc-boot"), "ok").enabled);
+    }
+
+    #[test]
+    fn cb823_post_hoc_classifier_recognizes_dunnett_t3_distinct_from_dunnett() {
+        assert_eq!(classify_post_hoc_widget_method("edit.post_hoc.dunnett_t3", "editposthocdunnettt3"), Some(MultiplicityMethod::DunnettT3));
+        assert_eq!(classify_post_hoc_widget_method("custom.dunnett_t3", "customdunnettt3"), Some(MultiplicityMethod::DunnettT3));
+        assert_eq!(
+            classify_post_hoc_widget_method("edit.post_hoc.dunnett", "editposthocdunnett"),
+            Some(MultiplicityMethod::Dunnett { control_column: 0 })
+        );
     }
 }

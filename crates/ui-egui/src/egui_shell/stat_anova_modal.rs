@@ -436,7 +436,7 @@ fn handle_modal_keyboard(
     intents: &mut PendingUiIntents,
     enter_allowed: bool,
 ) {
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         if state.show_method_reference {
             state.show_method_reference = false;
         } else {
@@ -445,13 +445,15 @@ fn handle_modal_keyboard(
         return;
     }
 
-    if enter_allowed && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+    if enter_allowed && !ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
         return;
     }
 
-    let next_shortcut = ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Tab) || i.consume_key(Modifiers::CTRL, Key::PageDown));
-    let prev_shortcut = ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) || i.consume_key(Modifiers::CTRL, Key::PageUp));
+    let next_shortcut = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::Tab)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageDown);
+    let prev_shortcut = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageUp);
     if next_shortcut {
         step_enabled_tab(ep, state, 1, intents);
     } else if prev_shortcut {
@@ -510,9 +512,9 @@ fn render_modal_tab_strip(
         form.meta.entries.iter().rev().take(tab_specs.len()).any(|e| e.widget_id.starts_with("edit.tab.") && e.egui_id == focused_id)
     });
     if tab_focused {
-        if form.ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight)) {
+        if crate::egui_shell::ui_kit::consume_key_if(form.ui, true, Modifiers::NONE, Key::ArrowRight) {
             step_enabled_tab(ep, state, 1, intents);
-        } else if form.ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft)) {
+        } else if crate::egui_shell::ui_kit::consume_key_if(form.ui, true, Modifiers::NONE, Key::ArrowLeft) {
             step_enabled_tab(ep, state, -1, intents);
         }
     }

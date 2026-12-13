@@ -308,9 +308,7 @@ pub(super) fn execute_apply_plate_grids_text(
                         if t.is_empty() {
                             None
                         } else {
-                            crate::grid_view::parse_localized_number_input(t, &app.locale_preset)
-                                .or_else(|| t.replace(',', ".").parse::<f64>().ok())
-                                .filter(|v| v.is_finite())
+                            crate::grid_view::parse_localized_number_input(t, &app.locale_preset).filter(|v| v.is_finite())
                         }
                     })
                     .collect()

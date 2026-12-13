@@ -36,7 +36,10 @@ pub use unpacked::{
     open_project_unpacked_dir_with_warnings_and_fingerprint, save_project_unpacked_dir, save_project_unpacked_dir_in,
     save_project_unpacked_dir_in_with_hook,
 };
-pub use validation::{detect_dependency_cycles, sanitize_circular_hooks, validate_project_document, validate_project_document_skip_checkpoints};
+pub use validation::{
+    detect_dependency_cycles, sanitize_circular_hooks, validate_project_document, validate_project_document_skip_checkpoints,
+    validate_project_document_skip_checkpoints_and_image_assets, validate_project_document_with_flags,
+};
 pub(crate) use validation::{validate_data_sheet_floats, validate_project_document_with_mode};
 
 use io::{

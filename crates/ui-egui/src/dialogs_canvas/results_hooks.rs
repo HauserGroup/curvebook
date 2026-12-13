@@ -396,6 +396,18 @@ pub struct ConstantHookPickerState {
 impl ConstantHookPickerState {
     /// Scan all `InfoSheet`, `ResultSheet`, and numeric data-set column titles in `doc`.
     pub fn open_for_document(&mut self, target_sheet_id: SheetId, parameter_name: Option<String>, doc: &ProjectDocument) {
+        self.open_for_document_with_locale(target_sheet_id, parameter_name, doc, &crate::LocalePreset::default());
+    }
+
+    /// Scan all `InfoSheet`, `ResultSheet`, and numeric data-set column titles in `doc` using
+    /// `preset` to recognize localized numeric column titles (e.g. `"0,5"` under comma-decimal locales).
+    pub fn open_for_document_with_locale(
+        &mut self,
+        target_sheet_id: SheetId,
+        parameter_name: Option<String>,
+        doc: &ProjectDocument,
+        preset: &crate::LocalePreset,
+    ) {
         self.existing_parameter_rules.clear();
         if let Some(res) = doc.result_sheet(&target_sheet_id) {
             self.target_kind = HookTargetKind::AnalysisParameter;
@@ -433,7 +445,7 @@ impl ConstantHookPickerState {
         let numeric_only = self.target_kind == HookTargetKind::AnalysisParameter;
         collect_info_hooks(doc, numeric_only, &mut self.options);
         collect_result_hooks(doc, Some(&target_sheet_id), &mut self.options);
-        collect_column_title_hooks(doc, &mut self.options);
+        collect_column_title_hooks(doc, preset, &mut self.options);
         self.selected_index = (!self.options.is_empty()).then_some(0);
     }
 
@@ -578,13 +590,16 @@ fn collect_result_hooks(doc: &ProjectDocument, exclude_sheet_id: Option<&SheetId
     }
 }
 
-fn collect_column_title_hooks(doc: &ProjectDocument, out: &mut Vec<AvailableHookOption>) {
+fn collect_column_title_hooks(doc: &ProjectDocument, preset: &crate::LocalePreset, out: &mut Vec<AvailableHookOption>) {
     for ds in &doc.data_sheets {
         for col_idx in 0..ds.archetype.column_count() {
             let Some(title) = data_column_title(ds, col_idx) else {
                 continue;
             };
-            if title.trim().parse::<f64>().ok().is_some_and(f64::is_finite) {
+            let trimmed = title.trim();
+            let is_numeric =
+                crate::grid_view::parse_localized_number_input(trimmed, preset).or_else(|| trimmed.parse::<f64>().ok()).is_some_and(f64::is_finite);
+            if is_numeric {
                 out.push(AvailableHookOption {
                     label: format!("Column Title [{}]: Col {} = {title}", ds.title, curvebook_doc::default_column_label(col_idx)),
                     preview_value: title.to_owned(),

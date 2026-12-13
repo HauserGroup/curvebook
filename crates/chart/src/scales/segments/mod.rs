@@ -413,9 +413,20 @@ impl ResolvedAxis {
         }
         let center_match = self.map_value_tracked(center, diag);
         let first_seg = self.segments.first()?;
-        let mapping = center_match.and_then(|m| self.segments.get(m.segment_index)).unwrap_or(first_seg).mapping();
-        let (safe_lower, lower_clipped) = mapping.clamp_error_bound(center, lower, true, diag);
-        let (safe_upper, upper_clipped) = mapping.clamp_error_bound(center, upper, false, diag);
+        let lower_mapping = self
+            .segments
+            .iter()
+            .min_by(|a, b| a.domain_min.min(a.domain_max).total_cmp(&b.domain_min.min(b.domain_max)))
+            .unwrap_or(first_seg)
+            .mapping();
+        let upper_mapping = self
+            .segments
+            .iter()
+            .max_by(|a, b| a.domain_min.max(a.domain_max).total_cmp(&b.domain_min.max(b.domain_max)))
+            .unwrap_or(first_seg)
+            .mapping();
+        let (safe_lower, lower_clipped) = lower_mapping.clamp_error_bound(center, lower, true, diag);
+        let (safe_upper, upper_clipped) = upper_mapping.clamp_error_bound(center, upper, false, diag);
         let lo = safe_lower.min(safe_upper);
         let hi = safe_lower.max(safe_upper);
         let spans = self.map_interval(lo, hi);

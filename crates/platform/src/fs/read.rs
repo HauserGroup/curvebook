@@ -67,11 +67,13 @@ pub fn open_regular_file_readonly(path: &Path) -> Result<File, PlatformError> {
     if path.as_os_str().is_empty() {
         return Err(PlatformError::InvalidPath { reason: String::from("target path must not be empty") });
     }
-    let file = File::open(path).map_err(|err| io_err(&format!("open file `{}`", path.display()), &err))?;
-    let meta = file.metadata().map_err(|err| io_err(&format!("inspect file `{}`", path.display()), &err))?;
-    if !meta.file_type().is_file() {
+    let pre_meta = std::fs::metadata(path).map_err(|err| io_err(&format!("inspect file `{}`", path.display()), &err))?;
+    if !pre_meta.file_type().is_file() {
         return Err(PlatformError::InvalidPath { reason: format!("target path `{}` is not a regular file", path.display()) });
     }
+    let Some((file, _fd_meta)) = open_nonblocking_regular_file(path, usize::MAX, false)? else {
+        return Err(PlatformError::Io { context: format!("open file `{}`", path.display()), message: String::from("file not found") });
+    };
     Ok(file)
 }
 

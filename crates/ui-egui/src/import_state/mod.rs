@@ -1571,10 +1571,43 @@ pub(crate) fn read_file_bytes_with_policy(
     }
 }
 
+fn is_english_thousands_grouped(t: &str) -> bool {
+    let s = t.strip_prefix(['+', '-']).unwrap_or(t);
+    let (mantissa, _exp) = s.split_once(['e', 'E']).unwrap_or((s, ""));
+    let (int_part, frac_part) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if !frac_part.is_empty() && !frac_part.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let mut groups = int_part.split(',');
+    let Some(first) = groups.next() else {
+        return false;
+    };
+    if first.is_empty() || first.len() > 3 || !first.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let mut saw_group = false;
+    for g in groups {
+        if g.len() != 3 || !g.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        saw_group = true;
+    }
+    saw_group
+}
+
 fn parse_plate_cell_opt(raw: &str, preset: &LocalePreset) -> Option<f64> {
     let t = raw.trim();
     if t.is_empty() {
         return None;
     }
-    parse_localized_number_input(t, preset).filter(|v| v.is_finite()).or_else(|| t.replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite()))
+    if let Some(v) = parse_localized_number_input(t, preset).filter(|v| v.is_finite()) {
+        return Some(v);
+    }
+    if preset.decimal_separator == '.' && is_english_thousands_grouped(t) {
+        return t.replace(',', "").parse::<f64>().ok().filter(|v| v.is_finite());
+    }
+    if preset.decimal_separator == ',' && !t.contains(',') {
+        return t.parse::<f64>().ok().filter(|v| v.is_finite());
+    }
+    None
 }

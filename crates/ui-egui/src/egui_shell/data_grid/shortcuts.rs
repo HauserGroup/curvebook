@@ -40,6 +40,9 @@ pub(super) fn copy_x_range_to_clipboard(ui: &Ui, app: &UiApp, ds: &DataSheet, r0
             cell_buf.clear();
             if let Some(cell) = ds.archetype.x_or_time_cell(row, subcol) {
                 format_cell_into(cell, &app.locale_preset, &mut cell_buf);
+                if cell.excluded && !cell_buf.is_empty() {
+                    cell_buf.push('*');
+                }
             }
             text.push_str(&cell_buf);
         }

@@ -551,9 +551,10 @@ pub fn kaplan_meier_rmst_group(km: &KaplanMeierCohortResult, tau: f64, confidenc
     }
     let se = if max_rem > 0.0 {
         let inv_scale = 1.0 / max_rem;
+        let use_inv = inv_scale.is_finite();
         let mut norm_var = 0.0_f64;
         for (remaining, d_i, n_i) in rems {
-            let r = remaining * inv_scale;
+            let r = if use_inv { remaining * inv_scale } else { remaining / max_rem };
             let df = d_i as f64;
             let nf = n_i as f64;
             norm_var += (df / (nf * (nf - df))) * r * r;

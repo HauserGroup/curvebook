@@ -582,6 +582,10 @@ fn write_xy_x_dataset(ctx: &mut ExportCtx<'_>, xy: &XyTable, sheet_id: &str, csv
             rep.insert(String::from("significantDigitsCount"), json!(7));
             rep.insert(String::from("startValue"), json!(start));
             rep.insert(String::from("interval"), json!(step));
+            let excl = collect_excluded_rows(xy.x_cells.iter().filter_map(|r| r.first()));
+            if !excl.is_empty() {
+                rep.insert(String::from("cellAttributes"), json!([{ "rows": format_row_ranges(&excl), "attributes": ["EXCLUDED"] }]));
+            }
             let x_json = json!({
                 "@class": "DataSet",
                 "$id": SCHEMA_DATA_SET,
@@ -609,6 +613,7 @@ fn write_xy_x_dataset(ctx: &mut ExportCtx<'_>, xy: &XyTable, sheet_id: &str, csv
                 }
                 if max_frac == 0 { None } else { u8::try_from(max_frac.min(15)).ok() }
             });
+            let excl = collect_excluded_rows(xy.x_cells.iter().filter_map(|r| r.first()));
             let x_json = json!({
                 "@class": "DataSet",
                 "$id": SCHEMA_DATA_SET,
@@ -617,7 +622,7 @@ fn write_xy_x_dataset(ctx: &mut ExportCtx<'_>, xy: &XyTable, sheet_id: &str, csv
                 "format": "y_single",
                 "attributes": ["DS_ATTR_X"],
                 "title": encode_rich_text_value(&xy.x_title),
-                "replicates": [build_replicate_json("real", dec, row_count, &[], &[])]
+                "replicates": [build_replicate_json("real", dec, row_count, &excl, &[])]
             });
             ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&x_json)?)?;
             Ok(ExportedXMeta { uid, format: "y_single", csv_width: 1 })

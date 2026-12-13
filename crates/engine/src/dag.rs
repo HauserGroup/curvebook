@@ -153,9 +153,15 @@ pub fn sanitize_circular_hooks(doc: &mut ProjectDocument) -> Vec<String> {
 /// # Errors
 /// Returns [`EngineError`] if a structural data-link, self-reference, or formula cycle remains after sanitization.
 pub fn recalculate_project_sanitized_with_report(doc: &mut ProjectDocument) -> Result<(RecalcReport, Vec<String>), EngineError> {
+    let saved_checkpoints = std::mem::take(&mut doc.checkpoints);
+    let saved_assets = std::mem::take(&mut doc.image_assets);
     let mut working = doc.clone();
+    doc.checkpoints = saved_checkpoints;
+    doc.image_assets = saved_assets;
     let diagnostics = curvebook_format::sanitize_circular_hooks(&mut working);
-    let report = recalculate_project_with_report(&mut working)?;
+    let (report, _) = recalculate_project_scoped(&mut working, None, None, None, true)?;
+    working.checkpoints = std::mem::take(&mut doc.checkpoints);
+    working.image_assets = std::mem::take(&mut doc.image_assets);
     *doc = working;
     Ok((report, diagnostics))
 }
@@ -195,7 +201,7 @@ fn check_recalc_cancelled(cancelled: Option<&AtomicBool>) -> Result<(), EngineEr
 /// # Errors
 /// Returns [`EngineError`] on cyclic sheet/link/formula dependencies; `doc` remains unmodified on error.
 pub fn recalculate_project_with_report(doc: &mut ProjectDocument) -> Result<RecalcReport, EngineError> {
-    let (report, _) = recalculate_project_with_links_report(doc, None, None)?;
+    let (report, _) = recalculate_project_with_links_report(doc, None, None, false)?;
     Ok(report)
 }
 
@@ -205,7 +211,7 @@ pub fn recalculate_project_with_report(doc: &mut ProjectDocument) -> Result<Reca
 /// Returns [`EngineError`] with [`ErrorCode::Cancelled`] when `cancelled` is set, or on cyclic
 /// sheet/link/formula dependencies; `doc` remains unmodified on error.
 pub fn recalculate_project_with_report_cancellable(doc: &mut ProjectDocument, cancelled: Option<&AtomicBool>) -> Result<RecalcReport, EngineError> {
-    let (report, _) = recalculate_project_with_links_report(doc, None, cancelled)?;
+    let (report, _) = recalculate_project_with_links_report(doc, None, cancelled, false)?;
     Ok(report)
 }
 
@@ -218,7 +224,7 @@ pub fn recalculate_project_with_report_cancellable(doc: &mut ProjectDocument, ca
 /// Returns [`EngineError`] on cyclic dependencies or failing linked/calculated updates; `doc` remains
 /// unmodified on error.
 pub fn recalculate_dirty_with_report(doc: &mut ProjectDocument, dirty_seeds: &[SheetId]) -> Result<RecalcReport, EngineError> {
-    let (report, _) = recalculate_dirty_with_links_report(doc, dirty_seeds, None, None)?;
+    let (report, _) = recalculate_dirty_with_links_report(doc, dirty_seeds, None, None, false)?;
     Ok(report)
 }
 
@@ -233,7 +239,7 @@ pub fn recalculate_dirty_with_report_cancellable(
     dirty_seeds: &[SheetId],
     cancelled: Option<&AtomicBool>,
 ) -> Result<RecalcReport, EngineError> {
-    let (report, _) = recalculate_dirty_with_links_report(doc, dirty_seeds, None, cancelled)?;
+    let (report, _) = recalculate_dirty_with_links_report(doc, dirty_seeds, None, cancelled, false)?;
     Ok(report)
 }
 
@@ -255,8 +261,9 @@ pub(crate) fn recalculate_project_with_links_report(
     doc: &mut ProjectDocument,
     external_links: Option<ExternalLinkRefreshContext<'_>>,
     cancelled: Option<&AtomicBool>,
+    caller_handles_rollback: bool,
 ) -> Result<(RecalcReport, usize), EngineError> {
-    recalculate_project_scoped(doc, external_links, None, cancelled)
+    recalculate_project_scoped(doc, external_links, None, cancelled, caller_handles_rollback)
 }
 
 /// Incrementally recalculate the dirty transitive closure of `dirty_seeds` (plus any [`ResultStatus::Dirty`]
@@ -271,8 +278,9 @@ pub(crate) fn recalculate_dirty_with_links_report(
     dirty_seeds: &[SheetId],
     external_links: Option<ExternalLinkRefreshContext<'_>>,
     cancelled: Option<&AtomicBool>,
+    caller_handles_rollback: bool,
 ) -> Result<(RecalcReport, usize), EngineError> {
-    recalculate_project_scoped(doc, external_links, Some(dirty_seeds), cancelled)
+    recalculate_project_scoped(doc, external_links, Some(dirty_seeds), cancelled, caller_handles_rollback)
 }
 
 pub(crate) fn data_sheet_has_calculated_variables(ds: &DataSheet) -> bool {

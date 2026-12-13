@@ -215,7 +215,7 @@ fn scan_locale_picker_labels<S>(driver: &mut EguiHumanPathDriver<'_, S>) -> Resu
                 seen.insert(idx, entry.label.clone());
             }
         }
-        if seen.len() == LOCALES.len() || step == 4 {
+        if seen.len() == BETA_ACTIVE_LOCALES.len() || step == 4 {
             break;
         }
         driver.wheel_at(widget_center(driver, "popup.menu.ui.locale.set")?, egui::vec2(0.0, -160.0))?;
@@ -2521,10 +2521,9 @@ fn r15_4_r10_23_egui_drag_select_clipboard_bundle_language_draft_and_wave4_grids
     assert_eq!(clipboard.captured_bundles().len(), 2);
     driver.click_widget_id("menu.view")?;
     driver.hover_at(widget_center(&driver, "menu.ui.locale.set")?)?;
-    assert_eq!(LOCALES.len(), 17);
     let seen = scan_locale_picker_labels(&mut driver)?;
-    assert_eq!(seen.len(), LOCALES.len());
-    for (idx, &loc) in LOCALES.iter().enumerate() {
+    assert_eq!(seen.len(), BETA_ACTIVE_LOCALES.len(), "in-window picker must list exactly the Beta-active locales: {seen:?}");
+    for (idx, &loc) in BETA_ACTIVE_LOCALES.iter().enumerate() {
         let lbl = seen.get(&idx).ok_or("missing locale entry")?;
         assert!(lbl == &locale_picker_label(loc) && lbl.contains("[Draft]") == is_draft_translation_locale(loc));
     }
@@ -3336,14 +3335,24 @@ fn r10_23_language_picker_marks_non_english_locales_as_draft_human_path() -> Tes
     };
     open_lang_menu(&mut h)?;
     let seen_labels = scan_locale_picker_labels(&mut h.driver)?;
-    assert_eq!((seen_labels.len(), seen_labels.get(&0).map(String::as_str), is_draft_translation_locale("en")), (17, Some("English (en)"), false));
-    for (idx, &loc) in LOCALES.iter().enumerate().skip(1) {
+    assert_eq!(
+        (seen_labels.len(), seen_labels.get(&0).map(String::as_str), is_draft_translation_locale("en")),
+        (BETA_ACTIVE_LOCALES.len(), Some("English (en)"), false)
+    );
+    for &deferred in LOCALES.iter().filter(|loc| !BETA_ACTIVE_LOCALES.contains(loc)) {
+        assert!(
+            !seen_labels.values().any(|lbl| lbl == &locale_picker_label(deferred)),
+            "deferred locale `{deferred}` must not appear in the Beta picker"
+        );
+    }
+    for (idx, &loc) in BETA_ACTIVE_LOCALES.iter().enumerate().skip(1) {
         let suffix = if is_draft_translation_locale(loc) { " [Draft]" } else { "" };
         let expected = format!("{} ({loc}){suffix}", locale_display_name(loc));
         assert!(locale_picker_label(loc) == expected && seen_labels.get(&idx) == Some(&expected));
     }
-    h.click("popup.menu.ui.locale.set.opt.15")?;
-    assert!(h.app().locale == "ar" && h.screenshot_png(ScreenshotRegionTarget::FullWindow)? != initial_png);
+    let (last_idx, &last_loc) = BETA_ACTIVE_LOCALES.iter().enumerate().next_back().ok_or("empty BETA_ACTIVE_LOCALES")?;
+    h.click(&format!("popup.menu.ui.locale.set.opt.{last_idx}"))?;
+    assert!(h.app().locale == last_loc && h.screenshot_png(ScreenshotRegionTarget::FullWindow)? != initial_png);
     open_lang_menu(&mut h)?;
     for _ in 0..=4 {
         if has_widget(&h.driver, "popup.menu.ui.locale.set.opt.0") {

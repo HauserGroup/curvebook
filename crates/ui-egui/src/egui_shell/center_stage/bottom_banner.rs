@@ -310,7 +310,7 @@ pub(super) fn render_bottom_banner(
                 if unconverged_count == 1 {
                     tr(locale, "banner.fit_unconverged_one").to_owned()
                 } else {
-                    format!("{unconverged_count} {}", tr(locale, "banner.fit_unconverged_many"))
+                    format!("{}: {unconverged_count}", tr(locale, "banner.fit_unconverged_many"))
                 }
             } else if unconverged_count > 0 {
                 format!("{count} {}", tr(locale, "banner.chart_fit_notices"))

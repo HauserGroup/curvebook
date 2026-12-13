@@ -257,7 +257,7 @@ fn render_table_display_decimals_section(
             meta,
             &StudioChipSpec {
                 label: auto_lbl,
-                tooltip: "Show automatic decimal precision based on cell magnitude",
+                tooltip: tr(locale, "studio.tip.table_decimals_auto"),
                 max_w: 64.0,
                 selected: is_auto,
                 pick_one: false,

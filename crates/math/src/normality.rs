@@ -34,7 +34,7 @@
 //! - Zar, J. H. (2010). *Biostatistical Analysis* (5th ed.). Pearson.
 
 use crate::SafeClamp;
-use crate::dist::{chi2_sf, norm_cdf, norm_ppf, norm_sf};
+use crate::dist::{chi2_sf, norm_ln_sf, norm_ppf, norm_sf};
 use crate::error::MathError;
 use crate::sum::{NeumaierSum, SummaryMoments};
 
@@ -350,9 +350,9 @@ pub fn anderson_darling(values: &[f64]) -> Result<NormalityResult, MathError> {
     for (i, (&x_lo, &x_hi)) in sorted.iter().zip(sorted.iter().rev()).enumerate() {
         let z_lo = standardize_safe(x_lo, moments.mean, sd);
         let z_hi = standardize_safe(x_hi, moments.mean, sd);
-        let p_lo = norm_cdf(z_lo).clamp_or_lo(1e-16, 1.0 - 1e-16);
-        let q_hi = norm_sf(z_hi).clamp_or_lo(1e-16, 1.0 - 1e-16);
-        sum_acc.add(((2 * i + 1) as f64) * (p_lo.ln() + q_hi.ln()));
+        let ln_p_lo = norm_ln_sf(-z_lo);
+        let ln_q_hi = norm_ln_sf(z_hi);
+        sum_acc.add(((2 * i + 1) as f64) * (ln_p_lo + ln_q_hi));
     }
     let a2 = (-nf - sum_acc.total() / nf).max(0.0);
     let a2_star = a2 * (1.0 + 0.75 / nf + 2.25 / (nf * nf));

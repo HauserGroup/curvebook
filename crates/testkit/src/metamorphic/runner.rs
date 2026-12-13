@@ -794,8 +794,7 @@ fn two_group_exact_dual_null(method: TwoGroupMethod) -> Option<f64> {
             Some(0.0)
         }
         TwoGroupMethod::RatioPairedT | TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT => Some(1.0),
-        TwoGroupMethod::OneSampleT { hypothetical } => Some(hypothetical),
-        TwoGroupMethod::OneSampleRatioT { .. } => Some(1.0),
+        TwoGroupMethod::OneSampleT { hypothetical } | TwoGroupMethod::OneSampleRatioT { hypothetical } => Some(hypothetical),
         TwoGroupMethod::MannWhitneyU
         | TwoGroupMethod::BrunnerMunzel
         | TwoGroupMethod::WilcoxonSignedRank

@@ -530,7 +530,7 @@ fn write_table_cell(
         w.empty("w:sz", &[("w:val", font_half_pt)])?;
         w.empty("w:szCs", &[("w:val", font_half_pt)])?;
         w.end("w:rPr")?;
-        w.text_elem("w:t", &[("xml:space", "preserve")], text)?;
+        write_run_text_content(w, text)?;
         w.end("w:r")?;
     }
 
@@ -600,8 +600,64 @@ fn write_text_run(w: &mut OoxmlXmlWriter, run: &DocxTextRun) -> Result<(), Forma
             w.end("w:rPr")?;
         }
     }
-    w.text_elem("w:t", &[("xml:space", "preserve")], text)?;
+    write_run_text_content(w, text)?;
     w.end("w:r")
+}
+
+fn write_run_text_content(w: &mut OoxmlXmlWriter, text: &str) -> Result<(), FormatError> {
+    if text.is_empty() {
+        return w.text_elem("w:t", &[("xml:space", "preserve")], "");
+    }
+    let bytes = text.as_bytes();
+    let mut seg_start = 0_usize;
+    let mut i = 0_usize;
+    while i < bytes.len() {
+        match bytes.get(i).copied() {
+            Some(b'\r') => {
+                if seg_start < i
+                    && let Some(seg) = text.get(seg_start..i)
+                {
+                    w.text_elem("w:t", &[("xml:space", "preserve")], seg)?;
+                }
+                w.empty("w:br", &[])?;
+                if bytes.get(i + 1) == Some(&b'\n') {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                seg_start = i;
+            }
+            Some(b'\n') => {
+                if seg_start < i
+                    && let Some(seg) = text.get(seg_start..i)
+                {
+                    w.text_elem("w:t", &[("xml:space", "preserve")], seg)?;
+                }
+                w.empty("w:br", &[])?;
+                i += 1;
+                seg_start = i;
+            }
+            Some(b'\t') => {
+                if seg_start < i
+                    && let Some(seg) = text.get(seg_start..i)
+                {
+                    w.text_elem("w:t", &[("xml:space", "preserve")], seg)?;
+                }
+                w.empty("w:tab", &[])?;
+                i += 1;
+                seg_start = i;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    if seg_start < bytes.len()
+        && let Some(seg) = text.get(seg_start..)
+    {
+        w.text_elem("w:t", &[("xml:space", "preserve")], seg)?;
+    }
+    Ok(())
 }
 
 fn write_section_properties(w: &mut OoxmlXmlWriter) -> Result<(), FormatError> {

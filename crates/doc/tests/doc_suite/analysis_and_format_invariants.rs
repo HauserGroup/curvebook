@@ -746,3 +746,120 @@ fn cb_132_and_cb_174_graph_spec_error_and_power_tail_mode_aliases() {
     assert_eq!(serde_json::from_str::<PowerTailMode>("\"TwoSided\"").unwrap(), PowerTailMode::TwoSided);
     assert_eq!(serde_json::from_str::<PowerTailMode>("{\"OneSided\":\"Less\"}").unwrap(), PowerTailMode::ONE_SIDED_LESS);
 }
+
+#[test]
+fn canonical_two_group_and_subcolumn_guards() {
+    use curvebook_doc::TwoGroupMethod;
+
+    for m in [
+        TwoGroupMethod::PairedT,
+        TwoGroupMethod::RatioPairedT,
+        TwoGroupMethod::WilcoxonSignedRank,
+        TwoGroupMethod::PairedSignTest,
+        TwoGroupMethod::PairedYuenT,
+    ] {
+        assert!(m.is_paired(), "{m:?} must be paired");
+    }
+    for m in [
+        TwoGroupMethod::UnpairedT,
+        TwoGroupMethod::WelchT,
+        TwoGroupMethod::LognormalUnpairedT,
+        TwoGroupMethod::LognormalWelchT,
+        TwoGroupMethod::MannWhitneyU,
+        TwoGroupMethod::BrunnerMunzel,
+        TwoGroupMethod::KolmogorovSmirnov,
+        TwoGroupMethod::OneSampleT { hypothetical: 0.0 },
+        TwoGroupMethod::OneSampleWilcoxon { hypothetical: 0.0 },
+        TwoGroupMethod::OneSampleRatioT { hypothetical: 1.0 },
+        TwoGroupMethod::ShiftFunction,
+        TwoGroupMethod::YuenT,
+    ] {
+        assert!(!m.is_paired(), "{m:?} must not be paired");
+    }
+    assert!(TwoGroupMethod::UnpairedT.is_gaussian());
+    assert!(TwoGroupMethod::LognormalWelchT.is_gaussian());
+    assert!(TwoGroupMethod::PairedYuenT.is_gaussian());
+    assert!(!TwoGroupMethod::MannWhitneyU.is_gaussian());
+    assert!(!TwoGroupMethod::WilcoxonSignedRank.is_gaussian());
+    assert!(!TwoGroupMethod::ShiftFunction.is_gaussian());
+
+    assert!(SubcolumnMode::Single.supports_error_bar_metric(ErrorBarMetric::Sd));
+    assert!(!SubcolumnMode::Single.supports_error_bar_metric(ErrorBarMetric::ExplicitSubcolumns));
+    assert!(SubcolumnMode::MeanSdN.supports_error_bar_metric(ErrorBarMetric::ConfidenceInterval95));
+    assert!(!SubcolumnMode::MeanSdN.supports_error_bar_metric(ErrorBarMetric::InterquartileRange));
+    assert!(SubcolumnMode::MeanSd.supports_error_bar_metric(ErrorBarMetric::Sd));
+    assert!(!SubcolumnMode::MeanSd.supports_error_bar_metric(ErrorBarMetric::Sem));
+    assert!(SubcolumnMode::MeanSem.supports_error_bar_metric(ErrorBarMetric::Sem));
+    assert!(!SubcolumnMode::MeanSem.supports_error_bar_metric(ErrorBarMetric::Sd));
+    assert!(SubcolumnMode::MedianIqr.supports_error_bar_metric(ErrorBarMetric::InterquartileRange));
+    assert!(!SubcolumnMode::MedianIqr.supports_error_bar_metric(ErrorBarMetric::Sd));
+    assert!(SubcolumnMode::MeanLowHigh.supports_error_bar_metric(ErrorBarMetric::ExplicitSubcolumns));
+}
+
+#[test]
+fn result_sheet_clear_computed_outputs_preserves_annotations() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, ChecklistItem, ChecklistStatus, DescriptiveSpec, FloatingNote, ResultBootstrapDistribution, ResultScalarEntry,
+        ResultSheet, ResultStatus, ResultTab, ResultTabKind, RuntimePValueMethod,
+    };
+    let spec = AnalysisSpec::new("res-clear", SheetId::new("ds-1"), AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
+    let mut rs = ResultSheet::new(spec).unwrap();
+    rs.status = ResultStatus::UpToDate;
+    rs.analyzable_data = Some(sample_column_sheet("derived-1"));
+    rs.tabs.push(ResultTab {
+        id: String::from("t1"),
+        title: String::from("Tab"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: Vec::new(),
+        row_labels: Vec::new(),
+        rows: Vec::new(),
+        footnotes: Vec::new(),
+    });
+    rs.scalars.push(ResultScalarEntry { key: String::from("mean"), data_set_index: None, value: 1.0, units: None });
+    rs.checklist.push(ChecklistItem {
+        assumption: String::from("a"),
+        status: ChecklistStatus::Pass,
+        diagnostic_metric: None,
+        explanation: String::from("ok"),
+        remediation: None,
+    });
+    rs.p_value_method = Some(RuntimePValueMethod::ExactPermutation { evaluations: 10 });
+    rs.bootstrap_distributions.push(ResultBootstrapDistribution {
+        metric: String::from("mean_diff"),
+        method: curvebook_doc::BootstrapCiMethod::Bca,
+        resamples: 200,
+        seed: 42,
+        confidence_percent: 95.0,
+        estimate: 1.0,
+        lower: 0.5,
+        upper: 1.5,
+        bootstrap_se: 0.2,
+        support_min: 0.0,
+        support_max: 2.0,
+        density_points: Vec::new(),
+    });
+    rs.color_tag = Some(Rgba8::rgb(10, 20, 30));
+    rs.floating_notes.push(FloatingNote {
+        id: curvebook_doc::NoteId::new("n1"),
+        body_markdown: String::from("keep me"),
+        bounds_pt: curvebook_doc::RectPt { x: 0.0, y: 0.0, width: 100.0, height: 60.0 },
+        fill_color: Rgba8::WHITE,
+        minimized: false,
+    });
+
+    rs.clear_computed_outputs();
+    assert!(rs.analyzable_data.is_none());
+    assert!(rs.tabs.is_empty());
+    assert!(rs.scalars.is_empty());
+    assert!(rs.pairwise_comparisons.is_empty());
+    assert!(rs.fitted_curves.is_empty());
+    assert!(rs.eliminated_outliers.is_empty());
+    assert!(rs.checklist.is_empty());
+    assert!(rs.cell_details.is_empty());
+    assert!(rs.observation_accounting.is_none());
+    assert!(rs.p_value_method.is_none());
+    assert!(rs.bootstrap_distributions.is_empty());
+    assert_eq!(rs.status, ResultStatus::UpToDate);
+    assert_eq!(rs.color_tag, Some(Rgba8::rgb(10, 20, 30)));
+    assert_eq!(rs.floating_notes.len(), 1);
+}
