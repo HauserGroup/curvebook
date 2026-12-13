@@ -173,6 +173,27 @@ fn normalized_path_for_compare(path: &Path) -> Option<PathBuf> {
     std::path::absolute(path).ok()
 }
 
+/// Canonical path a missing file at `path` would have: its canonicalized parent directory joined
+/// with its file name. Lets callers match a deleted file against canonical paths recorded while it
+/// existed, even when an ancestor is a symlink (for example macOS `/var` -> `/private/var`).
+///
+/// Returns `None` when the leaf exists in any form, including as a dangling symlink (also when
+/// spelled with a trailing `/` or `/.`), so a substituted leaf never inherits a canonical name;
+/// when `path` has no file name; or when the parent cannot be canonicalized.
+#[must_use]
+pub fn canonical_path_of_missing_leaf(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let leaf = parent.join(name);
+    for candidate in [path, leaf.as_path()] {
+        match std::fs::symlink_metadata(candidate) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return None,
+        }
+    }
+    std::fs::canonicalize(parent).ok().map(|canon_parent| canon_parent.join(name))
+}
+
 /// Return `true` when two paths refer to the same filesystem entry (resolving symlinks, relative
 /// segments, non-existent leaves under canonicalizable parents, and OS file identity where
 /// available).

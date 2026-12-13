@@ -776,7 +776,13 @@ fn column_grid_cmd_ctrl_cut_and_paste_roundtrip() -> TestRes {
     driver.press_key("x", cmd_key())?;
     assert!(main_cell(&driver, 0, 0)?.value.is_empty());
     driver.click_widget_id("grid.cell.1.1.0")?;
+    let before_paste = main_cell(&driver, 1, 1)?.value.finite_f64();
     driver.press_key("v", KeyModifiers { ctrl: true, ..Default::default() })?;
+    if cfg!(target_os = "macos") {
+        // On macOS Cmd is the only primary modifier; Ctrl+V must not paste.
+        assert_eq!(main_cell(&driver, 1, 1)?.value.finite_f64(), before_paste);
+        driver.press_key("v", cmd_key())?;
+    }
     assert_eq!(main_cell(&driver, 1, 1)?.value.finite_f64(), Some(src_val));
     Ok(())
 }
@@ -3248,7 +3254,13 @@ fn r10_23_inline_edit_grid_x_row_header_sheet_title_escape_and_cmd_v_paste() -> 
     }
     clip_stub.seed_text("555.25");
     h.click("grid.cell.4.0.0")?;
+    let before_ctrl_v = cell_number(ds(h.app(), "xy-1")?, 4, 0);
     h.driver.press_egui_key(Key::V, Modifiers::CTRL);
+    if cfg!(target_os = "macos") {
+        // On macOS Cmd is the only primary modifier; Ctrl+V must not paste.
+        assert_eq!(cell_number(ds(h.app(), "xy-1")?, 4, 0), before_ctrl_v);
+        h.driver.press_egui_key(Key::V, Modifiers::COMMAND);
+    }
     assert_eq!(cell_number(ds(h.app(), "xy-1")?, 4, 0), Some(555.25));
     clip_stub.seed_text("88");
     h.dbl_click_widget("grid.cell.5.0.0")?;
