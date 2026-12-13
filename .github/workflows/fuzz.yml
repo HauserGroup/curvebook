@@ -28,6 +28,10 @@ jobs:
     name: Fuzz ${{ matrix.target }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # The root rust-toolchain.toml pins stable, which rustup prefers over the
+      # default toolchain; cargo-fuzz needs nightly for -Zsanitizer.
+      RUSTUP_TOOLCHAIN: nightly
     strategy:
       fail-fast: false
       matrix:
