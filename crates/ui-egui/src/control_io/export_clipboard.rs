@@ -511,6 +511,7 @@ fn map_scene_geometry(
                 next
             })
             .collect(),
+        annotation_spans: scene.annotation_spans.clone(),
     }
 }
 

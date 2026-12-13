@@ -119,6 +119,8 @@ pub struct CanvasViewEguiState {
     pub dragging_user_guide: Option<ActiveUserGuideDrag>,
     /// Remembered per-sheet drag offset for the contextual floating task bar.
     pub task_bar_place: KeyedPlace,
+    /// Live raster layers that move a dragged graph annotation with the pointer.
+    pub annotation_drag_preview: Option<async_raster::drag_preview::AnnotationDragPreview>,
 }
 
 impl Default for CanvasViewEguiState {
@@ -159,6 +161,7 @@ impl Default for CanvasViewEguiState {
             user_guides: BTreeMap::new(),
             dragging_user_guide: None,
             task_bar_place: KeyedPlace::default(),
+            annotation_drag_preview: None,
         }
     }
 }
@@ -543,6 +546,8 @@ pub fn render_canvas_view_for_sheet(
             &mut report,
         );
     }
+
+    async_raster::drag_preview::paint_pending_drag_overlay(&clipped_painter, state);
 
     // Edge-scrolling during active layout/annotation drag when pointer is held near a canvas edge.
     if ctx_in.enabled

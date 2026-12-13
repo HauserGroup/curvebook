@@ -771,3 +771,93 @@ fn sync_fast_path_respects_primitive_and_pixel_budgets() {
     }
     assert!(!is_light_scene(&light, 400, 300), "heavy primitive count must use async worker");
 }
+
+#[test]
+fn dragged_textbox_text_moves_with_its_outline_in_the_same_frame() {
+    use curvebook_chart::ChartScene;
+    use curvebook_chart::scales::render_annotations;
+    use curvebook_doc::{GraphAnnotation, ProjectDocument, RectPt as DocRectPt, SheetId};
+    use curvebook_palette::Rgba8;
+
+    use super::async_raster::drag_preview::paint_pending_drag_overlay;
+    use super::{CanvasViewEguiState, CompositeSceneSpec, ImageGestureKind, ImageTransformGestureState, composite_async_scene_texture};
+
+    let initial = DocRectPt::new(40.0, 30.0, 120.0, 30.0);
+    let mut raw = ChartScene::new("g-drag", "Drag", 300.0, 220.0, Some(Rgba8::WHITE));
+    render_annotations(
+        &[GraphAnnotation::TextBox { bounds_pt: initial, markdown: String::from("Drag me"), bordered: true }],
+        &ProjectDocument::default(),
+        None,
+        &mut raw,
+    );
+    let scene = Arc::new(raw);
+    let sheet = SheetId::from("g-drag");
+    // Paper at 1 screen point per scene point, so a doc-space move maps 1:1 to screen offsets.
+    let paper = Rect::from_min_size(pos2(20.0, 20.0), vec2(300.0, 220.0));
+    let ctx = egui::Context::default();
+    let app = UiApp::new();
+    let mut state = CanvasViewEguiState { synchronous_raster: true, ..CanvasViewEguiState::default() };
+    let gesture = |dx: f64, dy: f64| ImageTransformGestureState {
+        sheet_id: sheet.clone(),
+        is_layout: false,
+        target_index: 0,
+        kind: ImageGestureKind::Move,
+        start_scene_pt: [60.0, 40.0],
+        start_screen_pt: [80.0, 60.0],
+        initial_bounds_pt: initial,
+        current_bounds_pt: DocRectPt::new(initial.x + dx, initial.y + dy, initial.width, initial.height),
+        initial_rotation_deg: 0.0,
+        current_rotation_deg: 0.0,
+        initial_lock_aspect: true,
+        shift_unlocked: false,
+        initial_line_pts: None,
+        current_line_pts: None,
+    };
+
+    // One frame: composite with the previous frame's offset, then the gesture consumes new pointer
+    // motion (as the canvas overlays do), then the pending overlay is repositioned.
+    let frame = |state: &mut CanvasViewEguiState, before: Option<(f64, f64)>, after: Option<(f64, f64)>| {
+        state.image_gesture = before.map(|(dx, dy)| gesture(dx, dy));
+        let mut out =
+            ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))), ..Default::default() }, |ui| {
+                let spec = CompositeSceneSpec {
+                    scene: &scene,
+                    sheet_id: &sheet,
+                    paper_rect: paper,
+                    viewport_rect: paper,
+                    slot_tag: "main",
+                    painter: ui.painter(),
+                };
+                composite_async_scene_texture(ui, &app, spec, state);
+                state.image_gesture = after.map(|(dx, dy)| gesture(dx, dy));
+                paint_pending_drag_overlay(ui.painter(), state);
+            });
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => Some(mesh.calc_bounds()),
+                _ => None,
+            })
+            .collect::<Vec<Rect>>()
+    };
+
+    let images = frame(&mut state, Some((0.0, 0.0)), Some((30.0, 10.0)));
+    assert_eq!(images.len(), 2, "drag paints the figure without the annotation plus the annotation layer: {images:?}");
+    let base = images[0];
+    let overlay = images[1];
+    assert_eq!(base, paper, "base layer covers the page");
+    assert_eq!(overlay.min, paper.min + vec2(30.0, 10.0), "annotation layer must follow this frame's gesture, not lag a frame behind");
+
+    let images = frame(&mut state, Some((30.0, 10.0)), Some((-12.0, 45.0)));
+    assert_eq!(images.get(1).map(|r| r.min), Some(paper.min + vec2(-12.0, 45.0)));
+
+    // Released without a commit (no document change): the preview is held briefly, then dropped
+    // so the canvas returns to the committed figure.
+    let _ = frame(&mut state, None, None);
+    assert!(state.annotation_drag_preview.is_some(), "preview survives the release frame while the move commits");
+    for _ in 0..3 {
+        let _ = frame(&mut state, None, None);
+    }
+    assert!(state.annotation_drag_preview.is_none(), "an uncommitted move must not leave a stale preview on the canvas");
+}
