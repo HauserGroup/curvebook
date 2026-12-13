@@ -92,6 +92,9 @@ impl InfoConstant {
             ConstantValue::Text(s) if s.len() > MAX_INFO_CONSTANT_TEXT_BYTES => {
                 return Err(DocError::TitleTooLong { byte_len: s.len(), max: MAX_INFO_CONSTANT_TEXT_BYTES });
             }
+            ConstantValue::Date(s) if s.len() > MAX_INFO_CONSTANT_TEXT_BYTES => {
+                return Err(DocError::TitleTooLong { byte_len: s.len(), max: MAX_INFO_CONSTANT_TEXT_BYTES });
+            }
             _ => {}
         }
         Ok(())

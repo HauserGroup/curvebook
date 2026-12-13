@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, count_cell,
-    init_result_sheet, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason,
+    init_result_sheet, is_ignored_non_numeric_cell, mv_cell_token, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason,
     sanitize_result_sheet_floats, text_cell,
 };
 use crate::error::StatsError;
@@ -518,24 +518,6 @@ fn column_is_numeric(col: &VariableColumn) -> bool {
         || (col.role != VariableRole::Label && col.cells.iter().any(|c| c.active_number().is_some()))
 }
 
-fn cell_group_token(col: &VariableColumn, row: usize) -> Option<String> {
-    let cell = col.cells.get(row)?;
-    if cell.excluded || cell.is_empty() {
-        return None;
-    }
-    match &cell.value {
-        curvebook_doc::CellValue::Text(s) => {
-            let t = s.trim();
-            (!t.is_empty()).then(|| t.to_owned())
-        }
-        curvebook_doc::CellValue::Number(v) if v.is_finite() => {
-            let vn = if *v == 0.0 { 0.0 } else { *v };
-            if vn.fract().abs() < 1e-12 { Some(format!("{vn:.0}")) } else { Some(format!("{vn}")) }
-        }
-        _ => None,
-    }
-}
-
 /// Execute one-way MANOVA against a `MultipleVariables` [`DataSheet`].
 pub fn run_manova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, manova_spec: &ManovaSpec) -> Result<ResultSheet, StatsError> {
     let TableArchetype::MultipleVariables(mv) = &sheet.archetype else {
@@ -634,7 +616,7 @@ pub fn run_manova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, manova_spec: 
                 complete = false;
             }
         }
-        if let Some(g_lbl) = cell_group_token(group_col, row)
+        if let Some(g_lbl) = group_col.cells.get(row).and_then(mv_cell_token)
             && complete
         {
             group_labels.push(g_lbl);

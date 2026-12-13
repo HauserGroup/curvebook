@@ -1530,7 +1530,7 @@ fn render_estimation_plot_controls(
         },
     );
 
-    let paired_checked = gs.spec.estimation_paired_lines || est.paired_lines;
+    let paired_checked = est.paired_lines;
     ui.add_space(gap);
     studio_switch_patch_row(
         ui,

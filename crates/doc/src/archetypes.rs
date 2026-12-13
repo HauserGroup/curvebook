@@ -1212,6 +1212,14 @@ impl SurvivalTable {
     /// Validate rectangular row/subcolumn invariants, time title, and dimension caps.
     pub fn validate(&self) -> Result<(), DocError> {
         validate_title(&self.time_title)?;
+        if self.event_code == self.censored_code {
+            return Err(DocError::InvalidCellValue {
+                archetype: TableKind::Survival,
+                row: 0,
+                col: 0,
+                reason: "survival event_code and censored_code must differ",
+            });
+        }
         let row_count = self.row_count();
         validate_rows(row_count)?;
         validate_cell_grid(row_count, self.cohorts.len(), 1, 1)?;
@@ -1508,7 +1516,7 @@ impl VariableColumn {
         }
         let mut changed = 0;
         for cell in &mut self.cells {
-            let replacement = cell_categorical_token_cow(&cell.value).and_then(|cur| map.get(cur.as_ref()).copied());
+            let replacement = cell.value.categorical_token().and_then(|cur| map.get(cur.as_ref()).copied());
             if let Some(to_trimmed) = replacement {
                 cell.value = CellValue::Text(to_trimmed.to_owned());
                 changed += 1;
@@ -1531,7 +1539,7 @@ impl VariableColumn {
         let mut entries: Vec<(usize, CategoricalLevelSummary)> = Vec::new();
         let mut index_by_level: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for cell in &self.cells {
-            let Some(tok) = cell_categorical_token_cow(&cell.value) else {
+            let Some(tok) = cell.value.categorical_token() else {
                 continue;
             };
             if let Some(&idx) = index_by_level.get(tok.as_ref())
@@ -1587,18 +1595,6 @@ impl VariableColumn {
             out.reverse();
         }
         out
-    }
-}
-
-fn cell_categorical_token_cow(val: &CellValue) -> Option<std::borrow::Cow<'_, str>> {
-    match val {
-        CellValue::Empty => None,
-        CellValue::Text(s) => {
-            let trimmed = s.trim();
-            (!trimmed.is_empty()).then_some(std::borrow::Cow::Borrowed(trimmed))
-        }
-        CellValue::Number(v) if v.is_finite() => Some(std::borrow::Cow::Owned(format!("{v}"))),
-        CellValue::Number(_) => None,
     }
 }
 
