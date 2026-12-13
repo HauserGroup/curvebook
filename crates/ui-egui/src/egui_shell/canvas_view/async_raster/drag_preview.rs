@@ -272,7 +272,7 @@ pub(super) fn paint_drag_preview(
         state.annotation_drag_preview = Some(preview);
         return false;
     };
-    spec.painter.image(base_tex, reproject(base_doc_rect), FULL_UV, Color32::WHITE);
+    spec.painter.image(base_tex, reproject(base_doc_rect), FULL_UV, Color32::WHITE); // design-token-exempt: untinted canvas texture blit
 
     preview.pending_overlay = None;
     if let Some((tex, doc_rect)) = preview.overlay.as_ref().and_then(|l| l.tex.map(|t| (t, l.doc_rect))) {
@@ -291,7 +291,7 @@ fn overlay_shape(ctx: &egui::Context, tex: egui::TextureId, rect: Rect, px_per_p
     let ppp = ctx.pixels_per_point().max(0.25);
     #[allow(clippy::cast_possible_truncation)]
     let delta = vec2(((offset_pt[0] as f32) * px_per_pt[0] * ppp).round() / ppp, ((offset_pt[1] as f32) * px_per_pt[1] * ppp).round() / ppp);
-    egui::Shape::image(tex, rect.translate(delta), FULL_UV, Color32::WHITE)
+    egui::Shape::image(tex, rect.translate(delta), FULL_UV, Color32::WHITE) // design-token-exempt: untinted canvas texture blit
 }
 
 /// Move this pass's overlay image to the gesture's latest offset.
