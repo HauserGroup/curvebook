@@ -78,6 +78,7 @@ use curvebook_math::dist::{
 use curvebook_math::sum::NeumaierSum;
 use serde::{Deserialize, Serialize};
 
+use crate::common::welch_se_and_df_from_sds;
 use crate::error::StatsError;
 
 /// Unified familywise error-rate and FDR adjustment selector (extends [`MultiplicityMethod`] with
@@ -1415,26 +1416,10 @@ pub(crate) fn welch_pair_se_df(ga: &GroupComparisonInput, gb: &GroupComparisonIn
     {
         return (f64::NAN, f64::NAN);
     }
-    let s_max = ga.sd.max(gb.sd);
-    if s_max <= 0.0 {
-        return (0.0, (ga.n + gb.n - 2.0).max(1.0));
+    match welch_se_and_df_from_sds(ga.sd, ga.n, gb.sd, gb.n) {
+        Some((se, df)) => (se, df.max(1.0)),
+        None => (0.0, (ga.n + gb.n - 2.0).max(1.0)),
     }
-    let sa = ga.sd / s_max;
-    let sb = gb.sd / s_max;
-    let ra = (sa * sa) / ga.n;
-    let rb = (sb * sb) / gb.n;
-    let r_sum = ra + rb;
-    if r_sum <= 0.0 {
-        return (0.0, (ga.n + gb.n - 2.0).max(1.0));
-    }
-    let se = s_max * r_sum.sqrt();
-    let r_max = ra.max(rb);
-    let ua = ra / r_max;
-    let ub = rb / r_max;
-    let u_sum = ua + ub;
-    let denom = (ua * ua) / (ga.n - 1.0) + (ub * ub) / (gb.n - 1.0);
-    let df = if denom > 0.0 && denom.is_finite() { (u_sum * u_sum) / denom } else { (ga.n + gb.n - 2.0).max(1.0) };
-    (se, df.max(1.0))
 }
 
 /// Games & Howell (1976) unequal-variance pairwise comparisons: per-pair Welch standard error and

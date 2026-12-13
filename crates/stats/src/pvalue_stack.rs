@@ -39,19 +39,17 @@
 //!   Yekutieli, D. (2001). *The control of the false discovery rate in multiple testing under
 //!   dependency*. Annals of Statistics, 29(4), 1165–1188.
 
-use curvebook_math::SafeClamp;
-use std::collections::HashSet;
-
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, CellValue, ChecklistStatus, DataSheet, PValueStackMethod, PValueStackSpec, ResultCell, ResultSheet,
     ResultTabKind, TableArchetype, VariableRole,
 };
 use curvebook_math::MathError;
+use curvebook_math::SafeClamp;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
     append_ignored_text_checklist_and_footnote, build_tab, checklist_item, count_cell, enforce_summary_mode_matrix, init_result_sheet, num_cell,
-    p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats,
+    p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, try_resolve_selected_indices,
 };
 use crate::error::StatsError;
 use crate::multiplicity::{MultiplicityProcedure, positive_dependence_note, try_adjust_p_values};
@@ -459,16 +457,7 @@ fn resolve_target_columns(
 ) -> Result<(Vec<usize>, bool), StatsError> {
     let total = sources.len();
     if !selected_data_sets.is_empty() {
-        let mut seen = HashSet::new();
-        let mut indices = Vec::with_capacity(selected_data_sets.len());
-        for &idx in selected_data_sets {
-            if idx >= total {
-                return Err(StatsError::MissingColumn { index: idx });
-            }
-            if seen.insert(idx) {
-                indices.push(idx);
-            }
-        }
+        let indices = try_resolve_selected_indices(selected_data_sets, total)?;
         if let Some(col_idx) = ps.column
             && indices.as_slice() != [col_idx]
         {

@@ -1207,3 +1207,133 @@ fn doc_hardening_and_scoping_invariants_hold() -> Result<(), Box<dyn std::error:
     assert!(boot_doc.first_non_finite_float().is_some_and(|loc| loc.contains("density_points[0]")));
     Ok(())
 }
+
+#[test]
+fn cb_855_figure_style_exclusion_notes_date_and_axis_link_validation() -> TestRes {
+    use curvebook_doc::{AxisLinkGroup, AxisSlot, FigureStyle, ResultBootstrapDistribution};
+
+    // GraphSpec validates figure_style and reports non-finite style floats.
+    let ds = make_col_sheet("d1", 1, 2)?;
+    let mut spec = GraphSpec::default_for_data_sheet(&ds);
+    spec.figure_style.type_roles.title_pt = Some(f64::NAN);
+    assert_eq!(spec.first_non_finite_float(), Some("figure_style.type_roles.title_pt"));
+    assert!(spec.validate_geometry_and_bounds().is_err());
+    spec.figure_style.type_roles.title_pt = Some(-1.0);
+    assert!(spec.validate_geometry_and_bounds().is_err());
+
+    // ProjectDocument::validate and first_non_finite_float cover project figure_style.
+    let mut doc = ProjectDocument::new("p")?;
+    let mut style = FigureStyle::unified_v1();
+    style.spacing.md_pt = Some(f64::INFINITY);
+    doc.figure_style = Some(style);
+    assert!(doc.validate().is_err());
+    assert_eq!(doc.first_non_finite_float().as_deref(), Some("figure_style.spacing.md_pt"));
+    doc.figure_style = None;
+    assert!(doc.validate().is_ok());
+
+    // Bootstrap distributions and axis-link manual limits are covered.
+    let mut rs = ResultSheet::new(AnalysisSpec::new("r1", "d1", AnalysisKind::DescriptiveStats(Default::default()))?)?;
+    rs.bootstrap_distributions.push(ResultBootstrapDistribution {
+        metric: String::from("mean_diff"),
+        estimate: 0.0,
+        lower: -1.0,
+        upper: 1.0,
+        bootstrap_se: 0.5,
+        confidence_percent: 95.0,
+        resamples: 100,
+        seed: 1,
+        method: curvebook_doc::BootstrapCiMethod::Percentile,
+        density_points: vec![(0.0, f64::NAN)],
+        support_min: -1.0,
+        support_max: 1.0,
+    });
+    doc.result_sheets.push(rs);
+    assert!(doc.first_non_finite_float().is_some_and(|loc| loc.contains("bootstrap_distributions")));
+    doc.result_sheets.clear();
+    doc.axis_link_groups.push(AxisLinkGroup {
+        id: String::from("g"),
+        name: String::from("g"),
+        axis_slot: AxisSlot::Y,
+        members: Vec::new(),
+        manual_limits: Some((0.0, f64::NAN)),
+    });
+    assert!(doc.first_non_finite_float().is_some_and(|loc| loc.contains("manual_limits")));
+
+    // Deserialization rejects invalid axis_link_groups (duplicate ids).
+    doc.axis_link_groups = vec![
+        AxisLinkGroup { id: String::from("g"), name: String::from("a"), axis_slot: AxisSlot::Y, members: Vec::new(), manual_limits: None },
+        AxisLinkGroup { id: String::from("g"), name: String::from("b"), axis_slot: AxisSlot::Y, members: Vec::new(), manual_limits: None },
+    ];
+    let json = serde_json::to_string(&doc)?;
+    assert!(serde_json::from_str::<ProjectDocument>(&json).is_err());
+
+    // DataSheet::validate checks exclusion_notes coordinates and uniqueness.
+    let mut sheet = make_col_sheet("d2", 1, 2)?;
+    let note = |row| CellExclusionNote {
+        coord: CellCoord::new(row, 0, 0),
+        reason_tag: String::from("x"),
+        note: String::from("n"),
+        timestamp_utc: String::from("2026-01-01T00:00:00Z"),
+    };
+    sheet.exclusion_notes.push(note(99));
+    assert!(sheet.validate().is_err());
+    sheet.exclusion_notes = vec![note(0), note(0)];
+    assert!(sheet.validate().is_err());
+    sheet.exclusion_notes = vec![note(1)];
+    assert!(sheet.validate().is_ok());
+
+    // ConstantValue::Date is length-bounded like Text.
+    let too_long = "d".repeat(65_537);
+    assert!(InfoConstant::new("when", ConstantValue::Date(too_long), None).is_err());
+    Ok(())
+}
+
+#[test]
+fn cb_859_estimation_paired_lines_has_single_serialized_source_of_truth() -> TestRes {
+    let ds = make_col_sheet("d1", 1, 2)?;
+    let mut spec = GraphSpec::default_for_data_sheet(&ds);
+    spec.estimation.paired_lines = true;
+    let json = serde_json::to_value(&spec)?;
+    assert!(json.get("estimation_paired_lines").is_none());
+    assert_eq!(json["estimation"]["paired_lines"], serde_json::json!(true));
+    let back: GraphSpec = serde_json::from_value(json)?;
+    assert!(back.estimation.paired_lines);
+
+    // Turning the flag off round-trips as off (no one-way OR resurrecting it).
+    spec.estimation.paired_lines = false;
+    let back: GraphSpec = serde_json::from_value(serde_json::to_value(&spec)?)?;
+    assert!(!back.estimation.paired_lines);
+
+    // Legacy files carrying only the old top-level flag migrate on read.
+    let mut legacy = serde_json::to_value(&spec)?;
+    legacy["estimation_paired_lines"] = serde_json::json!(true);
+    let migrated: GraphSpec = serde_json::from_value(legacy)?;
+    assert!(migrated.estimation.paired_lines);
+    assert!(serde_json::to_value(&migrated)?.get("estimation_paired_lines").is_none());
+    Ok(())
+}
+
+#[test]
+fn cb_861_survival_table_rejects_colliding_status_codes() -> TestRes {
+    let mut table = SurvivalTable::new(1, 2)?;
+    assert!(table.validate().is_ok());
+    table.censored_code = table.event_code;
+    assert!(table.validate().is_err());
+    Ok(())
+}
+
+#[test]
+fn cb_878_categorical_token_is_canonical_across_cell_kinds() {
+    assert_eq!(Cell::number(-0.0).categorical_token().as_deref(), Some("0"));
+    assert_eq!(Cell::number(0.0).categorical_token().as_deref(), Some("0"));
+    assert_eq!(Cell::number(3.0).categorical_token().as_deref(), Some("3"));
+    assert_eq!(Cell::number(2.5).categorical_token().as_deref(), Some("2.5"));
+    assert_eq!(Cell::text("  ctl ").categorical_token().as_deref(), Some("ctl"));
+    assert_eq!(Cell::text("   ").categorical_token(), None);
+    assert_eq!(Cell::empty().categorical_token(), None);
+    let mut excluded = Cell::number(1.0);
+    excluded.excluded = true;
+    assert_eq!(excluded.categorical_token(), None);
+    assert_eq!(excluded.value.categorical_token().as_deref(), Some("1"));
+    assert_eq!(CellValue::Number(f64::NAN).categorical_token(), None);
+}
