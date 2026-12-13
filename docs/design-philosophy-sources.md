@@ -2,7 +2,7 @@
 
 These are working notes for the [CurveBook Design Philosophy](design-philosophy.md). They follow the [Statistical Philosophy's source review](https://github.com/HauserGroup/curvebook/blob/docs/statistics-philosophy/docs/statistical-philosophy-sources.md). A triage verdict records a proposal for discussion.
 
-**Current scope.** Read for the desktop interface, starting with menu organisation and command discovery. Use the actual tasks of finding, understanding and repeating commands to judge the applicability of a paper. Route claims about plot encodings and layouts to [Figure Design](figure-design.md) under verdict 3.
+**Scope boundary.** These notes cover the **user experience** (desktop interface, navigation, workflows, feedback and accessibility), starting with menu organisation and command discovery. Use the actual tasks of finding, understanding and repeating commands to judge the applicability of a paper. Claims about **graphs, figures, plot encodings and chart layouts** belong in a separate **Visualisation Philosophy**; route them to [Figure Design](figure-design.md) under verdict 3 so UX and visualisation do not get muddled.
 
 ## Triage a reading
 
@@ -30,7 +30,9 @@ These are working notes for the [CurveBook Design Philosophy](design-philosophy.
 
 **Menu case to review.** From an existing results sheet, find the setting for a reviewer who asks for a different correction. Can the scientist identify the analysis the command acts on before they open it? Check the same command from another sheet and see whether the change in target is clear.
 
-## Figure Design referrals
+## Visualisation Philosophy / Figure Design referrals
+
+The papers below concern how data is visually encoded in graphs and figures, not application UX. They are recorded here only as referrals to the separate Visualisation Philosophy and [Figure Design](figure-design.md).
 
 ### Weissgerber et al. (2015)
 

@@ -1,8 +1,10 @@
-# CurveBook Design Philosophy
+# CurveBook Design Philosophy (User Experience)
 
-> **Draft for discussion.** This is a contributor guide to the choices CurveBook makes and why. The [design specs](#8-where-the-rules-live-today) hold the binding rules.
+> **Draft for discussion.** This is a contributor guide to CurveBook's **user experience** — how the software feels, behaves and supports the scientist's workflow. The [design specs](#8-where-the-rules-live-today) hold the binding rules.
 
-**Current scope.** This pass focuses on the desktop interface and starts with [complicated menus](#7-interface). How can a scientist find an unfamiliar command, get back to a familiar one, and tell what it will act on? That includes menu labels, groups and nesting, which actions surface in context, and how the toolbar, command palette and keyboard shortcuts help people find or repeat commands. Plot encodings and layouts belong to [Figure Design](figure-design.md).
+**Scope boundary.** "Design" here means the **user experience itself**: navigation, menus, command discovery, dialogs, feedback, recovery from mistakes, accessibility and visual hierarchy of the application chrome. The design of **graphs and figures** — visual encodings, chart defaults, error bars, annotations and plot layouts — belongs in a separate **Visualisation Philosophy** (currently anchored in [Figure Design](figure-design.md)). Statistical method choices and reporting belong in the Statistical Philosophy. Keeping the three separate stops interface ergonomics from getting muddled with data visualisation or statistical methodology.
+
+**Current pass.** This pass starts with [complicated menus](#7-interface): how a scientist finds an unfamiliar command, gets back to a familiar one, and tells what it will act on — including menu labels, groups and nesting, contextual actions, and how the toolbar, command palette and keyboard shortcuts help people find or repeat commands.
 
 ## 1. The philosophy
 
@@ -77,11 +79,11 @@ The Statistical Philosophy draft develops the method and reporting commitments i
 
 ---
 
-## 6. Figures in the broader draft
+## 6. Visualisation (separate philosophy)
 
-Choose a default figure that exposes the information readers need to interpret it. The default column and grouped graphs show individual replicates with the summary because a summary can conceal different distributions. A beeswarm gives crowded points room. Mark size, spacing and stroke weight help the reader see both the individual values and the summary at final size. A reader should be able to tell what error bars represent and what a fitted line or annotation refers to. [Figure design principles](figure-design.md#1-principles), [Figure defaults](figure-design.md#4-honest-defaults)
+How data is encoded into graphs and figures belongs in a dedicated **Visualisation Philosophy**, separate from this user-experience document. Until that philosophy is drafted in full, its commitments live in [Figure Design](figure-design.md) (for example: honest defaults that show individual replicates alongside summaries, clear error-bar and annotation semantics, advisory warnings rather than silent overrides, and preserving saved figure appearance across versions). [Figure design principles](figure-design.md#1-principles), [Figure defaults](figure-design.md#4-honest-defaults), [Saved projects](figure-design.md#25-saved-projects), [Advisory warnings](figure-design.md#54-advice-not-enforcement)
 
-Keep defensible alternatives available and explain advisories where they apply. When a scientist reopens a saved figure, preserve its appearance so a change of default cannot silently change what a collaborator sees. [Figure design, saved projects](figure-design.md#25-saved-projects), [Figure design, advisory warnings](figure-design.md#54-advice-not-enforcement)
+This UX design philosophy covers how a scientist *reaches, inspects and edits* a graph in the workspace (inspectors, context menus, selection, undo and status cues), not how the graph itself encodes data.
 
 ---
 
@@ -139,7 +141,7 @@ Some infrequent actions will take another step. A stable path makes that step ea
 |---|---|
 | Statistical defaults, reporting and methods | [Statistics implementation](implementation/statistics-implementation.md) and the [Statistical Philosophy draft](https://github.com/HauserGroup/curvebook/pull/315) |
 | Colour, spacing, type, controls, icons | [`design-language.md`](design-language.md) |
-| Figures on paper and in exports | [`figure-design.md`](figure-design.md) |
+| Graphs, figures and visual encodings | [`figure-design.md`](figure-design.md) *(Visualisation Philosophy, separate)* |
 | Behaviour, commands, dialogs, wording, usability review | [`interface-design.md`](interface-design.md) |
 | Shell regions and per-surface layout | [`implementation/gui-layout-spec.md`](implementation/gui-layout-spec.md) |
 | Manual and release notes | [`documentation-design.md`](documentation-design.md) |
