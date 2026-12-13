@@ -1005,7 +1005,7 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
     });
     if let Some(ref entry) = cached {
         if !entry.failed {
-            painter.image(entry.tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            painter.image(entry.tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
         } else {
             paint_chart_scene_vector_preview(&painter, &scene, paper_rect);
         }
@@ -1033,7 +1033,7 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
         if let Some(raster) = rendered {
             let color_img = raster_to_color_image(&scene, &raster);
             let tex_id = upload_gallery_thumb_lru(ui.ctx(), gallery_cache_id, &req_key, color_img);
-            painter.image(tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            painter.image(tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
         } else {
             ui.ctx().data_mut(|d| {
                 d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_cache_id).mark_failed(sheet_id, seq, width_px, height_px, filter_slug);
@@ -1060,7 +1060,7 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
                 if let Some(raster) = maybe_img {
                     let color_img = raster_to_color_image(&scene, &raster);
                     let tex_id = upload_gallery_thumb_lru(ui.ctx(), gallery_cache_id, &req_key, color_img);
-                    painter.image(tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                    painter.image(tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
                 } else {
                     ui.ctx().data_mut(|d| {
                         d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_cache_id).mark_failed(
@@ -1086,7 +1086,7 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
     if let Some(ref prev) = cached
         && !prev.failed
     {
-        painter.image(prev.tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        painter.image(prev.tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
     } else {
         paint_chart_scene_vector_preview(&painter, &scene, paper_rect);
     }
