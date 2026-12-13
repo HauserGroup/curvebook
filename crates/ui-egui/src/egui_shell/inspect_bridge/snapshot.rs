@@ -682,18 +682,20 @@ fn build_grid_selection_snapshot(app: &UiApp) -> GridSelectionSnapshot {
         .map(|ds| app.grid.all_selected_coords(ds).into_iter().take(MAX_INSPECT_SELECTED_COORDS).map(GridCoordSnapshot::from).collect())
         .unwrap_or_default();
     let sheet_coords = active_ds.map_or(&[][..], |ds| app.grid.selected_coords_for_sheet(&ds.id));
+    let active_cell = active_ds.and_then(|ds| app.grid.active_cell_for_sheet(&ds.id));
+    let anchor_cell = active_ds.and_then(|ds| app.grid.anchor_cell_for_sheet(&ds.id));
     let selected_cells_count = if !matches_active {
         0
     } else if !sheet_coords.is_empty() {
         sheet_coords.len()
-    } else if let (Some(ds), Some(a), Some(b)) = (active_ds, app.grid.tool.anchor, app.grid.tool.active) {
+    } else if let (Some(ds), Some(a), Some(b)) = (active_ds, anchor_cell, active_cell) {
         selection_cell_count(ds, a, b)
     } else {
         0
     };
     GridSelectionSnapshot {
-        active_cell: active_ds.and_then(|ds| app.grid.active_cell_for_sheet(&ds.id)).map(GridCoordSnapshot::from),
-        anchor_cell: matches_active.then_some(app.grid.tool.anchor).flatten().map(GridCoordSnapshot::from),
+        active_cell: active_cell.map(GridCoordSnapshot::from),
+        anchor_cell: anchor_cell.map(GridCoordSnapshot::from),
         selected_rows: active_ds
             .map(|ds| app.grid.selected_rows_for_sheet(&ds.id).iter().copied().take(MAX_INSPECT_SELECTED_COORDS).collect())
             .unwrap_or_default(),

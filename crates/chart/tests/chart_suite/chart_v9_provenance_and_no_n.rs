@@ -161,7 +161,10 @@ fn v9_mean_sd_and_mean_sem_plot_error_bars_and_warn_when_ci95_requested() {
     col.data_sets[0].cells = vec![vec![Cell::number(15.0), Cell::number(1.5)]];
     col.data_sets[1].cells = vec![vec![Cell::number(22.0), Cell::number(2.1)]];
     doc.add_data_sheet(DataSheet::new("col-sem", "Col MeanSem", TableArchetype::Column(col)).unwrap()).unwrap();
-    let gspec_col = GraphSpec::default_for_data_sheet(&doc.data_sheets[1]);
+    let mut gspec_col = GraphSpec::default_for_data_sheet(&doc.data_sheets[1]);
+    for s in &mut gspec_col.series {
+        s.y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sem, ..ErrorBarSpec::default() });
+    }
     let gs_col = GraphSheet {
         id: SheetId::new("g-col-sem"),
         title: String::from("Col SEM"),

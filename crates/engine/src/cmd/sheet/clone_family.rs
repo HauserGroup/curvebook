@@ -402,6 +402,14 @@ fn clone_family_into_doc(
     } else {
         Vec::new()
     };
+    if let Some(ref info_id) = new_info_id
+        && let Some(cloned_info) = doc.info_sheet_mut(info_id)
+    {
+        crate::cmd::helpers::remap_inline_hook_tokens(&mut cloned_info.notes_markdown, &id_map);
+        for note in &mut cloned_info.floating_notes {
+            crate::cmd::helpers::remap_inline_hook_tokens(&mut note.body_markdown, &id_map);
+        }
+    }
     let graph_ids =
         if req.clone_graphs { clone_downstream_graphs(doc, &mut id_map, &mut reserved, id_prefix, req.suffix_label)? } else { Vec::new() };
     let layout_ids = if req.clone_layouts { clone_downstream_layouts(doc, &id_map, &mut reserved, id_prefix, req.suffix_label)? } else { Vec::new() };
@@ -494,6 +502,9 @@ fn clone_downstream_results(
         let created_id = SheetId::new(created_id_str.as_str());
         if let Some(rs) = doc.result_sheets.iter_mut().find(|r| r.id == created_id) {
             remap_analysis_hooks(&mut rs.analysis, id_map);
+            for note in &mut rs.floating_notes {
+                crate::cmd::helpers::remap_inline_hook_tokens(&mut note.body_markdown, id_map);
+            }
         }
     }
     Ok(created)
@@ -529,17 +540,8 @@ fn remap_result_sheet(
         }
     }
     if clear_results {
+        res.clear_computed_outputs();
         res.status = ResultStatus::Dirty;
-        res.analyzable_data = None;
-        res.tabs.clear();
-        res.scalars.clear();
-        res.pairwise_comparisons.clear();
-        res.fitted_curves.clear();
-        res.eliminated_outliers.clear();
-        res.checklist.clear();
-        res.cell_details.clear();
-        res.observation_accounting = None;
-        res.p_value_method = None;
     } else if let Some(analyzable) = &mut res.analyzable_data {
         analyzable.id = res.id.clone();
     }

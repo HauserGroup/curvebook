@@ -110,7 +110,8 @@ pub(super) fn dispatch_ui_result_inspect_diagnostics(app: &mut UiApp, params: &V
 
     if from_ui {
         if app.document().active_sheet_id.as_ref() != Some(&rs_id) {
-            if app.split.enabled {
+            if app.split.enabled && app.split.contains_sheet(&rs_id) {
+                app.split.inspector_pinned = true;
                 app.split.inspector_target_sheet_id = Some(rs_id.clone());
                 app.split.sync_pin_invariants(&doc);
             } else {
@@ -349,4 +350,38 @@ pub(super) fn dispatch_ui_analyze_quick(app: &mut UiApp, params: &Value) -> Resu
     let out =
         app.execute_command("analysis.run", json!({ "source_sheet_id": ds_id.as_str(), "kind": preset })).map_err(|e| e.message().to_owned())?;
     Ok(out.payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, ResultSheet, ResultStatus, TableArchetype,
+        TwoGroupMethod, TwoGroupSpec,
+    };
+    use curvebook_engine::Session;
+
+    #[test]
+    fn cb758_inspect_diagnostics_pins_inspector_in_split_view() {
+        let mut doc = ProjectDocument::new("Split Inspect").unwrap();
+        let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
+        doc.add_data_sheet(DataSheet::new("d1", "Data", TableArchetype::Column(col)).unwrap()).unwrap();
+        let spec =
+            AnalysisSpec::new("r1", "d1", AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..Default::default() }))
+                .unwrap();
+        let mut rs = ResultSheet::new(spec).unwrap();
+        rs.status = ResultStatus::UpToDate;
+        doc.add_result_sheet(rs).unwrap();
+
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        app.execute_command("sheet.select", json!({ "sheet_id": "d1" })).unwrap();
+        app.split.enabled = true;
+        app.split.secondary_sheet_id = Some(SheetId::new("r1"));
+        app.split.inspector_pinned = false;
+
+        let out = dispatch_ui_result_inspect_diagnostics(&mut app, &json!({ "sheet_id": "r1" }), true).unwrap();
+        assert_eq!(out["result_sheet_id"], json!("r1"));
+        assert!(app.split.inspector_pinned, "Split View inspectDiagnostics must pin inspector");
+        assert_eq!(app.split.inspector_target_sheet_id, Some(SheetId::new("r1")));
+    }
 }

@@ -47,6 +47,7 @@ rawzip = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 toml_parser = "1.1"
+vello_cpu = { version = "0.2", default-features = false, features = ["std", "u8_pipeline"] }
 weezl = { version = "0.2", default-features = false, features = ["std"] }
 
 # native GPU desktop windowing (without default_fonts to keep only permissive licenses)

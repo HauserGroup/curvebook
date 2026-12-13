@@ -172,7 +172,12 @@ pub(crate) fn exec_convert_archetype(ctx: &mut Ctx<'_>, p: ConvertArchetypeParam
     Ok(outcome)
 }
 
-fn remap_result_and_graph_dependents(doc: &mut ProjectDocument, target_sheet_id: &SheetId, plan: &ConversionColPlan) {
+fn remap_result_and_graph_dependents(
+    doc: &mut ProjectDocument,
+    target_sheet_id: &SheetId,
+    plan: &ConversionColPlan,
+    converted_sheet_override: Option<&DataSheet>,
+) {
     let mut scratch_warnings = Vec::new();
     for rs in &mut doc.result_sheets {
         if rs.is_imported() {
@@ -190,7 +195,11 @@ fn remap_result_and_graph_dependents(doc: &mut ProjectDocument, target_sheet_id:
         }
     }
     let needs_bounds = doc.graph_sheets.iter().any(|gs| !gs.spec.point_overrides.is_empty() && graph_references_sheet(&gs.spec, target_sheet_id));
-    let converted_bounds = if needs_bounds { doc.data_sheet(target_sheet_id).map(ConvertedSheetBounds::from_data_sheet) } else { None };
+    let converted_bounds = if needs_bounds {
+        converted_sheet_override.or_else(|| doc.data_sheet(target_sheet_id)).map(ConvertedSheetBounds::from_data_sheet)
+    } else {
+        None
+    };
     for gs in &mut doc.graph_sheets {
         if graph_references_sheet(&gs.spec, target_sheet_id) {
             remap_graph_spec_for_conversion(&mut gs.spec, target_sheet_id, plan, converted_bounds.as_ref(), &mut scratch_warnings, &gs.id);
@@ -232,21 +241,7 @@ pub(crate) fn remap_pivot_dataset_order(doc: &mut ProjectDocument, id: &SheetId,
         target_table_kind: after.kind(),
         converted_col_count: new.len(),
     };
-    let mut warnings = Vec::new();
-    for rs in &mut doc.result_sheets {
-        if !rs.is_imported() && rs.analysis.source_sheet_id.as_ref() == Some(id) {
-            // The mapping is a permutation of all valid dataset positions.
-            let _ = remap_analysis_spec_for_conversion(&mut rs.analysis, id, &plan, &mut warnings);
-        }
-    }
-    let needs_bounds =
-        doc.graph_sheets.iter().any(|gs| !gs.spec.point_overrides.is_empty() && gs.spec.series.iter().any(|series| series.source_sheet_id == *id));
-    let after_bounds = needs_bounds.then(|| ConvertedSheetBounds::from_data_sheet(after));
-    for gs in &mut doc.graph_sheets {
-        if gs.spec.series.iter().any(|series| series.source_sheet_id == *id) {
-            remap_graph_spec_for_conversion(&mut gs.spec, id, &plan, after_bounds.as_ref(), &mut warnings, &gs.id);
-        }
-    }
+    remap_result_and_graph_dependents(doc, id, &plan, Some(after));
 }
 
 /// Remap analysis specifications (explicit `selected_data_sets`, analysis-specific column
@@ -272,7 +267,7 @@ pub(crate) fn remap_dependents_on_insert_column(
         target_table_kind: table_kind,
         converted_col_count: existing_cols.saturating_add(1),
     };
-    remap_result_and_graph_dependents(doc, target_sheet_id, &plan);
+    remap_result_and_graph_dependents(doc, target_sheet_id, &plan, None);
 }
 
 fn apply_conversion_dependents(doc: &mut ProjectDocument, target_sheet_id: &SheetId, impact: &ConversionImpact) {
@@ -293,7 +288,7 @@ fn apply_conversion_dependents(doc: &mut ProjectDocument, target_sheet_id: &Shee
             }
         }
     }
-    remap_result_and_graph_dependents(doc, target_sheet_id, &impact.col_plan);
+    remap_result_and_graph_dependents(doc, target_sheet_id, &impact.col_plan, None);
 }
 
 fn finalize_broken_dependents(doc: &mut ProjectDocument, impact: &ConversionImpact, recalc: &mut super::super::project::RecalcSummary) {

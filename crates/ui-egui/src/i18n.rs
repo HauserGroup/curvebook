@@ -58,19 +58,26 @@ fn canonical_locale_index_fast(locale: &str) -> Option<usize> {
 }
 
 /// Return `true` when `code` identifies a right-to-left (RTL) locale (`ar`, `he`, `fa`, `ur`, and
-/// regional variants such as `ar-EG` or `he-IL`, plus legacy `iw`).
+/// regional variants such as `ar-EG` or `he-IL`, plus legacy `iw`), excluding Latin-script
+/// transliterations such as `ar-Latn` or `he-Latn` to stay aligned with `curvebook-text`.
 #[must_use]
 pub fn is_rtl_locale(code: &str) -> bool {
     if let Some(idx) = canonical_locale_index_fast(code) {
         return idx == 15 || idx == 16;
     }
-    let trimmed = code.trim();
-    if trimmed.is_empty() {
+    let mut parts = code.trim().split(['-', '_']);
+    let Some(lang) = parts.next() else {
+        return false;
+    };
+    let is_rtl_lang = lang.eq_ignore_ascii_case("ar")
+        || lang.eq_ignore_ascii_case("he")
+        || lang.eq_ignore_ascii_case("iw")
+        || lang.eq_ignore_ascii_case("fa")
+        || lang.eq_ignore_ascii_case("ur");
+    if !is_rtl_lang {
         return false;
     }
-    let normalized = trimmed.replace('_', "-").to_ascii_lowercase();
-    let primary = normalized.split('-').next().unwrap_or("");
-    matches!(primary, "ar" | "he" | "iw" | "fa" | "ur")
+    !parts.any(|sub| sub.eq_ignore_ascii_case("latn"))
 }
 
 /// Mirror a horizontal layout coordinate `x` of span `width` inside a `canvas_width`-wide area

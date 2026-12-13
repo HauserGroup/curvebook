@@ -172,15 +172,41 @@ pub(crate) fn escape_literal_curvebook_tags(plain: &str) -> String {
 /// entities, `^`/`_` scripts, `*` emphasis when `escape_stars`, and `$` math delimiters when
 /// `escape_dollars`).
 pub(crate) fn push_escaped_markup_text(out: &mut String, text: &str, escape_stars: bool, escape_dollars: bool, has_following: bool) {
-    for (idx, ch) in text.char_indices() {
-        let rest = text.get(idx..).unwrap_or_default();
-        let after = text.get(idx + ch.len_utf8()..).unwrap_or_default();
+    let bytes = text.as_bytes();
+    let mut pos = 0_usize;
+    while pos < bytes.len() {
+        let Some(rest) = text.get(pos..) else {
+            break;
+        };
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        if ch == '*' {
+            let run_len = bytes.get(pos..).map_or(1, |slice| slice.iter().take_while(|&&b| b == b'*').count()).max(1);
+            let after_run = text.get(pos + run_len..).unwrap_or_default();
+            let escape_run = escape_stars
+                && match after_run.chars().next() {
+                    Some(next) => !next.is_whitespace(),
+                    None => has_following,
+                };
+            if escape_run {
+                out.reserve(run_len.saturating_mul(2));
+                for _ in 0..run_len {
+                    out.push_str("\\*");
+                }
+            } else {
+                out.push_str(text.get(pos..pos + run_len).unwrap_or_default());
+            }
+            pos += run_len;
+            continue;
+        }
+        let next_pos = pos + ch.len_utf8();
+        let after = text.get(next_pos..).unwrap_or_default();
         let needs_escape = match ch {
             '\\' => true,
             '<' => starts_with_curvebook_markup_tag(rest),
             '&' => starts_with_curvebook_markup_entity(rest),
             '^' | '_' => is_script_trigger_after(after, has_following),
-            '*' => escape_stars && is_star_emphasis_trigger_after(after, has_following),
             '$' => escape_dollars,
             _ => false,
         };
@@ -188,6 +214,7 @@ pub(crate) fn push_escaped_markup_text(out: &mut String, text: &str, escape_star
             out.push('\\');
         }
         out.push(ch);
+        pos = next_pos;
     }
 }
 
@@ -233,14 +260,6 @@ fn is_script_trigger_after(after: &str, has_following: bool) -> bool {
         return after.get(first.len_utf8()..).and_then(|s| s.chars().next()).is_some_and(char::is_alphanumeric);
     }
     false
-}
-
-fn is_star_emphasis_trigger_after(after: &str, has_following: bool) -> bool {
-    let after_run = after.trim_start_matches('*');
-    match after_run.chars().next() {
-        Some(next) => !next.is_whitespace(),
-        None => has_following,
-    }
 }
 
 /// Validate an exact 10-byte ISO-8601 extended calendar date (`YYYY-MM-DD`) using static per-month
@@ -392,5 +411,20 @@ mod tests {
         let escaped = escape_inline_markup_text(&hostile, false, false, false);
         assert!(t0.elapsed().as_millis() < 250, "unclosed `<` scan took {:?}", t0.elapsed());
         assert_eq!(escaped, hostile);
+    }
+
+    #[test]
+    fn long_star_runs_are_linear_time_and_preserve_escape_semantics() {
+        assert_eq!(escape_inline_markup_text("***bold", true, false, false), r"\*\*\*bold");
+        assert_eq!(escape_inline_markup_text("*** space", true, false, false), "*** space");
+        assert_eq!(escape_inline_markup_text("***", true, false, true), r"\*\*\*");
+        assert_eq!(escape_inline_markup_text("***", true, false, false), "***");
+        assert_eq!(escape_inline_markup_text("***bold", false, false, false), "***bold");
+
+        let hostile = format!("{}x", "*".repeat(256 * 1024));
+        let t0 = std::time::Instant::now();
+        let escaped = escape_inline_markup_text(&hostile, true, false, false);
+        assert!(t0.elapsed().as_millis() < 500, "256 KiB `*` run took {:?}", t0.elapsed());
+        assert_eq!(escaped.len(), 256 * 1024 * 2 + 1);
     }
 }

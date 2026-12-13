@@ -29,7 +29,7 @@ pub(super) fn render_unsaved_modal(
     let title = tr(locale, "w6.view.shell.unsaved_title");
     let (inner_w, max_h, body_w) = modal_bounds(ctx, 480.0);
 
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::ResolveUnsavedChanges { action: UnsavedCloseAction::Cancel });
     }
 
@@ -143,7 +143,10 @@ pub(super) fn render_unsaved_modal(
         },
     );
 
-    if !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+    if !wants_kb_before
+        && !ctx.egui_wants_keyboard_input()
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
+    {
         intents.push(UiIntent::ResolveUnsavedChanges { action: UnsavedCloseAction::Save });
     }
 
@@ -171,7 +174,7 @@ pub(super) fn render_write_conflict_modal(
     };
     let (inner_w, max_h, body_w) = modal_bounds(ctx, 500.0);
 
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::ResolveWriteConflict { action: WriteConflictAction::Cancel });
     }
 
@@ -286,7 +289,10 @@ pub(super) fn render_write_conflict_modal(
         },
     );
 
-    if !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+    if !wants_kb_before
+        && !ctx.egui_wants_keyboard_input()
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
+    {
         intents.push(UiIntent::ResolveWriteConflict { action: WriteConflictAction::SaveAs });
     }
 
@@ -398,7 +404,7 @@ pub(super) fn render_find_replace_modal(
     let title = tr(locale, "menu.edit.find");
     let (inner_w, max_h, body_w) = modal_bounds(ctx, 460.0);
 
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::CloseFindReplace);
     }
 
@@ -585,9 +591,9 @@ pub(super) fn render_find_replace_modal(
     );
 
     if !state.find_replace.find_query.is_empty() && !ctx.egui_wants_keyboard_input() {
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, Key::Enter)) {
+        if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::SHIFT, Key::Enter) {
             push_find_previous_on_active_sheet(app, state, intents);
-        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+        } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter) {
             intents.push(UiIntent::ExecuteFindReplace {
                 replace_all: false,
                 find_query: state.find_replace.find_query.clone(),

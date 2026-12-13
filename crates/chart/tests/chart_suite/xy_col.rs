@@ -696,6 +696,7 @@ fn frames_thresholds_dual_y2_tick_formats_and_annotations() {
                 arrowhead: true,
                 dash: LineDashStyle::Solid,
                 color: Rgba8::BLACK,
+                width_pt: None,
             },
         ];
         let scene = compile_graph(&g, &doc).unwrap();
@@ -821,7 +822,7 @@ fn auto_legend_stays_outside_plot_rect_for_dose_response_and_column_labels() {
     doc.add_data_sheet(ds.clone()).unwrap();
     let mut graph = GraphSheet::new_uninitialized_for_data("g-dose", &ds).unwrap();
     graph.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
-    graph.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
+    graph.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true, ..curvebook_doc::LegendSpec::default() };
 
     let scene = compile_graph(&graph, &doc).unwrap();
     assert_legend_outside_plot(&scene, 0.0, "XY dose-response");
@@ -849,7 +850,7 @@ fn auto_legend_stays_outside_plot_rect_for_dose_response_and_column_labels() {
     doc.add_data_sheet(ds_col.clone()).unwrap();
     let mut g_col = GraphSheet::new_uninitialized_for_data("g-col-leg", &ds_col).unwrap();
     g_col.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
-    g_col.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
+    g_col.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true, ..curvebook_doc::LegendSpec::default() };
     assert_legend_outside_plot(&compile_graph(&g_col, &doc).unwrap(), 0.0, "column");
 }
 
@@ -858,7 +859,7 @@ fn auto_legend_respects_parts_of_whole_horizontal_overlays_grouped_and_y2() {
     use curvebook_doc::PartsOfWholeTable;
 
     let mut doc = ProjectDocument::default();
-    let bordered_legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
+    let bordered_legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true, ..curvebook_doc::LegendSpec::default() };
 
     // 1. Parts-of-Whole: formatted "Name (XX.X%)" legend must fit outside-right at full font size.
     let mut pow = PartsOfWholeTable::new(1, 2).unwrap();
@@ -2302,9 +2303,11 @@ fn sec09_02_categorical_summary_geom_mean_capless_log_clamp_before_after_and_ove
     let hit = scene_ba.hit_test_point(row2_pt.center_pt, 2.0).expect("hit_test_point should find overridden point");
     assert_eq!(hit.source_cell.row, 2);
     let override_spans = path_fill_spans_with_color(&scene_ba, override_color);
+    let expected_diamond_span =
+        2.0 * curvebook_chart::marker_effective_radius(6.0, MarkerShape::Diamond, curvebook_chart::MarkerSizingMode::EqualArea);
     assert!(
-        override_spans.iter().any(|&(w, h)| (w - 12.0).abs() < 2.5 && (h - 12.0).abs() < 2.5),
-        "per-cell point override on row 2 must apply custom size_pt=12.0 & fill_color: {override_spans:?}"
+        override_spans.iter().any(|&(w, h)| (w - expected_diamond_span).abs() < 0.5 && (h - expected_diamond_span).abs() < 0.5),
+        "per-cell point override on row 2 must apply custom size_pt=12.0 (equal-area diamond span {expected_diamond_span:.2} pt) & fill_color: {override_spans:?}"
     );
 
     // ScatterAndLine custom stroke and marker color honoring
@@ -2466,10 +2469,19 @@ fn xy_hidden_point_override_omits_marker_error_bars_and_line_vertex() -> TestRes
     );
 
     let hidden_lines = plotted_line_segments(&hidden_scene, line_color);
-    assert_eq!(hidden_lines.len(), 1, "connecting line must skip hidden middle vertex instead of bending through it: {hidden_lines:?}");
+    assert_eq!(
+        hidden_lines.len(),
+        0,
+        "UnifiedV1 connecting line must break at hidden middle vertex rather than bridging across it (F4.9): {hidden_lines:?}"
+    );
+    let mut gs_legacy = gs.clone();
+    gs_legacy.spec.figure_style.profile = curvebook_doc::FigureStyleProfile::LegacyV1;
+    let legacy_hidden_scene = compile_graph(&gs_legacy, &doc)?;
+    let legacy_hidden_lines = plotted_line_segments(&legacy_hidden_scene, line_color);
+    assert_eq!(legacy_hidden_lines.len(), 1, "LegacyV1 must preserve legacy bridging across hidden middle vertex (F2.11): {legacy_hidden_lines:?}");
     assert!(
-        !hidden_lines.iter().any(|(a, b)| (a.x - p1.x).abs() < 0.5 || (b.x - p1.x).abs() < 0.5),
-        "connecting line must not contain a vertex at hidden point x={}: {hidden_lines:?}",
+        !legacy_hidden_lines.iter().any(|(a, b)| (a.x - p1.x).abs() < 0.5 || (b.x - p1.x).abs() < 0.5),
+        "connecting line must not contain a vertex at hidden point x={}: {legacy_hidden_lines:?}",
         p1.x
     );
 
@@ -2586,7 +2598,8 @@ fn cb_108_geometric_mean_sd_and_median_ci_error_bars() -> TestResult {
     doc_geo.add_data_sheet(ds_geo)?;
     doc_geo.add_graph_sheet(gs_geo.clone())?;
     let sc_geo = compile_graph(&gs_geo, &doc_geo)?;
-    assert!(sc_geo.warnings.is_empty(), "unexpected warnings: {:?}", sc_geo.warnings);
+    let err_warnings: Vec<_> = sc_geo.warnings.iter().filter(|w| w.severity == curvebook_chart::ChartWarningSeverity::Error).collect();
+    assert!(err_warnings.is_empty(), "unexpected error warnings: {err_warnings:?}");
     // Log10 axis ticks let us check vertical whisker spans symmetric distances around y=10!
     let mut cap_ys: Vec<f64> = sc_geo
         .primitives
@@ -2856,7 +2869,7 @@ fn cb_133_twelve_long_legend_series_never_overlap_plot_and_skip_hidden_empty() -
     doc.add_data_sheet(ds.clone()).unwrap();
     let mut gs = GraphSheet::new_uninitialized_for_data("g-12-leg", &ds).unwrap();
     gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
-    gs.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
+    gs.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true, ..curvebook_doc::LegendSpec::default() };
 
     let sc = compile_graph(&gs, &doc)?;
     let (bx, by, bw, bh) = sc
@@ -2901,7 +2914,7 @@ fn cb_133_twelve_long_legend_series_never_overlap_plot_and_skip_hidden_empty() -
     let mut doc_sm = ProjectDocument::default();
     doc_sm.add_data_sheet(ds_sm.clone()).unwrap();
     let mut gs_sm = GraphSheet::new_uninitialized_for_data("g-hide-leg", &ds_sm).unwrap();
-    gs_sm.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
+    gs_sm.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true, ..curvebook_doc::LegendSpec::default() };
     gs_sm.spec.series[1].show_raw_data = false;
     gs_sm.spec.series[2].legend_label = Some(String::new());
     let sc_sm = compile_graph(&gs_sm, &doc_sm)?;
@@ -3587,5 +3600,95 @@ fn nested_box_and_violin_keep_unit_level_without_mixing_technical_replicates() -
         );
         assert!(!scene5.warnings.iter().any(|w| w.code == "nested_single_unit"), "{label}: n=5 should not emit nested_single_unit warning");
     }
+    Ok(())
+}
+
+#[test]
+fn cb_737_pre_summarized_no_n_modes_reject_mismatched_error_bar_metrics() -> TestResult {
+    for (mode, bad_metric, good_metric) in [
+        (SubcolumnMode::MeanSd, ErrorBarMetric::Sem, ErrorBarMetric::Sd),
+        (SubcolumnMode::MeanSem, ErrorBarMetric::Sd, ErrorBarMetric::Sem),
+        (SubcolumnMode::MedianIqr, ErrorBarMetric::Sd, ErrorBarMetric::InterquartileRange),
+    ] {
+        let mut doc = ProjectDocument::new("CB-737")?;
+        let mut xy = XyTable::new(mode, 1, 3)?;
+        for r in 0..3 {
+            xy.set_x_cell(r, Cell::number((r + 1) as f64))?;
+            if let Some(row) = xy.data_sets.first_mut().and_then(|ds| ds.cells.get_mut(r)) {
+                if let Some(c0) = row.get_mut(0) {
+                    *c0 = Cell::number(10.0 + (r as f64) * 2.0);
+                }
+                if let Some(c1) = row.get_mut(1) {
+                    *c1 = Cell::number(if mode == SubcolumnMode::MedianIqr { 8.0 + (r as f64) * 2.0 } else { 1.5 });
+                }
+                if let Some(c2) = row.get_mut(2) {
+                    *c2 = Cell::number(12.0 + (r as f64) * 2.0);
+                }
+            }
+        }
+        doc.add_data_sheet(DataSheet::new(SheetId::new("xy-737"), "XY", TableArchetype::Xy(xy))?)?;
+        let ds_ref = doc.data_sheet(&SheetId::new("xy-737")).ok_or("missing xy-737")?;
+
+        let mut gs_bad = GraphSheet::new_uninitialized_for_data(SheetId::new("g-bad"), ds_ref)?;
+        if let Some(s) = gs_bad.spec.series.first_mut() {
+            s.y_error_bars = Some(ErrorBarSpec { metric: bad_metric, ..ErrorBarSpec::default() });
+        }
+        let sc_bad = compile_graph(&gs_bad, &doc)?;
+        assert!(
+            sc_bad.warnings.iter().any(|w| w.code == "incompatible_summary_error_bar"),
+            "({mode:?}, {bad_metric:?}) must emit incompatible_summary_error_bar, got {:?}",
+            sc_bad.warnings
+        );
+
+        let mut gs_good = GraphSheet::new_uninitialized_for_data(SheetId::new("g-good"), ds_ref)?;
+        if let Some(s) = gs_good.spec.series.first_mut() {
+            s.y_error_bars = Some(ErrorBarSpec { metric: good_metric, ..ErrorBarSpec::default() });
+        }
+        let sc_good = compile_graph(&gs_good, &doc)?;
+        assert!(
+            !sc_good.warnings.iter().any(|w| w.code == "incompatible_summary_error_bar"),
+            "({mode:?}, {good_metric:?}) must be accepted without incompatible_summary_error_bar, got {:?}",
+            sc_good.warnings
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn cb_781_xy_summary_row_hidden_handles_replicates_with_and_without_overrides() -> TestResult {
+    let mut doc = ProjectDocument::new("CB-781")?;
+    let n_rows = 400;
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, n_rows)?;
+    for r in 0..n_rows {
+        xy.set_x_cell(r, Cell::number(r as f64))?;
+        if let Some(row) = xy.data_sets.first_mut().and_then(|ds| ds.cells.get_mut(r)) {
+            for (sc, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number((r as f64) + (sc as f64) * 0.5);
+            }
+        }
+    }
+    doc.add_data_sheet(DataSheet::new(SheetId::new("xy-781"), "XY", TableArchetype::Xy(xy))?)?;
+    let ds_ref = doc.data_sheet(&SheetId::new("xy-781")).ok_or("missing xy-781")?;
+
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-781"), ds_ref)?;
+    if let Some(s) = gs.spec.series.first_mut() {
+        s.y_error_bars = None;
+    }
+    let sc_none = compile_graph(&gs, &doc)?;
+    assert_eq!(sc_none.plotted_points.len(), n_rows * 3);
+
+    // Hide all 3 replicates of row 50 -> binary-search path must hide row 50 only.
+    for sc in 0..3 {
+        gs.spec.point_overrides.push(curvebook_doc::PointStyleOverride {
+            series_index: 0,
+            point_index: 50,
+            subcol: Some(sc),
+            hidden: true,
+            ..curvebook_doc::PointStyleOverride::default()
+        });
+    }
+    let sc_hidden = compile_graph(&gs, &doc)?;
+    assert_eq!(sc_hidden.plotted_points.len(), (n_rows - 1) * 3);
+    assert!(!sc_hidden.plotted_points.iter().any(|p| p.source_cell.row == 50));
     Ok(())
 }

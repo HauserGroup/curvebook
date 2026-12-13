@@ -534,7 +534,7 @@ pub fn presets_open(ui: &Ui, chevron: &Response) -> bool {
 
 pub fn keep_enter_in_presets(ui: &Ui, was_open: bool) {
     if was_open {
-        ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Enter);
     }
 }
 

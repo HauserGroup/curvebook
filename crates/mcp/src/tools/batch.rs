@@ -152,7 +152,12 @@ fn execute_headless_atomic_batch(state: &mut McpServerState, items: Vec<(String,
     let mut active_sink = state.take_notification_sink();
     let mut buffered_progress: Vec<Value> = Vec::new();
 
-    let exec_result = state.mutate_active_session(|session| {
+    let any_mutating_step = steps.iter().any(|step| {
+        curvebook_engine::cmd::registry()
+            .get(&step.command_id)
+            .is_none_or(|spec| spec.effects.contains(curvebook_engine::cmd::Effects::MUTATES_DOCUMENT))
+    });
+    let exec_result = state.try_mutate_active_session(any_mutating_step, |session| {
         let outcomes = session.execute_batch_atomic_with_progress(&steps, Caller::Mcp, &cancel, |done, total, cmd_id| {
             if let Some(ref token) = progress_token {
                 let notif = build_progress_notification(token, done as u64, Some(total as u64), Some(cmd_id));

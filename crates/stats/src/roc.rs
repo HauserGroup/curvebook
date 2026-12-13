@@ -537,8 +537,14 @@ pub fn compare_roc_delong_paired(roc_a: &RocResult, roc_b: &RocResult) -> Result
 
     let se_diff = ((cov10 / n1) + (cov01 / n0)).max(0.0).sqrt();
     let auc_diff = roc_a.auc - roc_b.auc;
-    let z = if se_diff > 0.0 { auc_diff / se_diff } else { 0.0 };
-    let p = norm_two_sided_p(z);
+    let (z, p) = if se_diff > 0.0 {
+        let z = auc_diff / se_diff;
+        (z, norm_two_sided_p(z))
+    } else if auc_diff.abs() <= 1e-15 {
+        (0.0, 1.0)
+    } else {
+        (auc_diff.signum() * f64::INFINITY, 0.0)
+    };
 
     Ok(RocComparisonResult { auc_a: roc_a.auc, auc_b: roc_b.auc, auc_diff, se_diff, z_statistic: z, p_value: p, correlated: true })
 }
@@ -548,8 +554,14 @@ pub fn compare_roc_delong_paired(roc_a: &RocResult, roc_b: &RocResult) -> Result
 pub fn compare_roc_unpaired(roc_a: &RocResult, roc_b: &RocResult) -> RocComparisonResult {
     let se_diff = (roc_a.se * roc_a.se + roc_b.se * roc_b.se).sqrt();
     let auc_diff = roc_a.auc - roc_b.auc;
-    let z = if se_diff > 0.0 { auc_diff / se_diff } else { 0.0 };
-    let p = norm_two_sided_p(z);
+    let (z, p) = if se_diff > 0.0 {
+        let z = auc_diff / se_diff;
+        (z, norm_two_sided_p(z))
+    } else if auc_diff.abs() <= 1e-15 {
+        (0.0, 1.0)
+    } else {
+        (auc_diff.signum() * f64::INFINITY, 0.0)
+    };
     RocComparisonResult { auc_a: roc_a.auc, auc_b: roc_b.auc, auc_diff, se_diff, z_statistic: z, p_value: p, correlated: false }
 }
 

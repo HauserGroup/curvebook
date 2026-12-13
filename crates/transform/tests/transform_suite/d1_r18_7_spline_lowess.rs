@@ -205,3 +205,19 @@ fn execute_spline_lowess_coords_tab_unknown_interpolation_and_lowess_warnings() 
     let err = execute_spline_lowess(&col_sheet, &analysis, &spec).expect_err("must reject Column table");
     assert!(matches!(err, TransformError::IncompatibleTable { .. }));
 }
+
+#[test]
+fn solve_inverse_tiny_y_underflow_finds_root() {
+    // CB-707: |y| < 2.22e-162 must not underflow fa * fb < 0.0 to false.
+    let pts = [(0.0_f64, 0.0_f64), (1.0, 1e-200)];
+    let model = curvebook_transform::spline::fit_point_to_point(&pts).expect("point-to-point fit");
+    let roots = model.solve_inverse(5e-201, 0.0, 1.0);
+    assert_eq!(roots.len(), 1, "expected 1 root, got {roots:?}");
+    assert!((roots[0] - 0.5).abs() < 1e-12, "root={}", roots[0]);
+
+    let pts3 = [(0.0_f64, 0.0_f64), (0.5, 5e-201), (1.0, 1e-200)];
+    let spline = curvebook_transform::spline::fit_natural_cubic_spline(&pts3).expect("cubic spline fit");
+    let spline_roots = spline.solve_inverse(2.5e-201, 0.0, 1.0);
+    assert_eq!(spline_roots.len(), 1, "expected 1 spline root, got {spline_roots:?}");
+    assert!((spline_roots[0] - 0.25).abs() < 1e-10, "spline_root={}", spline_roots[0]);
+}

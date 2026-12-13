@@ -1,4 +1,5 @@
-//! Async background scene rasterizer worker, texture caching, gallery thumbnails, and vector preview.
+//! Async background scene rasterizer worker, viewport-clipped rendering, frame reprojection,
+//! pure-pan pixel reuse, sync fast-path for light scenes, gallery thumbnails, and vector preview.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
@@ -8,7 +9,7 @@ use curvebook_doc::{ProjectDocument, SheetId};
 use curvebook_math::SafeClamp;
 use curvebook_palette::CanvasPreviewFilter;
 use curvebook_platform::sync::RwLock;
-use curvebook_render::{RasterImage, RenderTargetSpec, apply_canvas_preview_filter, render_scene};
+use curvebook_render::{RasterImage, RenderTargetSpec, apply_canvas_preview_filter, render_scene, render_scene_viewport};
 use egui::{Color32, CornerRadius, Id, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 
 use crate::UiApp;
@@ -16,6 +17,21 @@ use crate::egui_shell::{Tokens, rgba8_to_color32};
 
 use super::CanvasViewEguiState;
 use super::spatial_hover::PlottedPointSpatialIndex;
+
+/// Maximum primitive count eligible for the synchronous fast-path during edits/drag overlays.
+pub(super) const SYNC_FAST_PATH_MAX_PRIMITIVES: usize = 256;
+
+/// Maximum viewport pixel count eligible for the synchronous fast-path (`1024 x 1024`).
+pub(super) const SYNC_FAST_PATH_MAX_PIXELS: u64 = 1_048_576;
+
+/// Maximum pixel buffer bytes kept per slot on the background worker for pure-pan pixel reuse.
+const MAX_KEPT_FRAME_BYTES: usize = 64 << 20;
+
+/// Tolerance in device pixels for classifying a translation delta as a whole-pixel pan.
+const WHOLE_PIXEL_TOL: f64 = 1e-6;
+
+/// Quantization step for scale coefficients in [`RasterRequestKey`] (`1 / 16384`).
+const VIEW_SCALE_QUANT: f64 = 16_384.0;
 
 #[derive(Clone)]
 pub(super) struct CachedCompiledScene {
@@ -72,6 +88,8 @@ pub(super) struct RasterJobRequest {
     pub(super) req_key: RasterRequestKey,
     pub(super) scene: Arc<ChartScene>,
     pub(super) filter: CanvasPreviewFilter,
+    pub(super) view_affine: Option<[f64; 6]>,
+    pub(super) may_copy: bool,
     pub(super) ctx_wake: egui::Context,
     pub(super) job_guard: PendingJobGuard,
 }
@@ -83,6 +101,19 @@ pub(super) struct RasterWorkerResults {
     pub(super) submitted_count: u64,
     pub(super) rendered_count: u64,
     pub(super) worker_spawn_count: u64,
+}
+
+impl RasterWorkerResults {
+    fn store_completed(&mut self, slot_key: (String, SheetId), req_key: RasterRequestKey, rendered: Option<RasterImage>) {
+        if let Some(pos) = self.completed.iter().position(|(sk, _, _)| *sk == slot_key) {
+            self.completed.remove(pos);
+        }
+        self.completed.push((slot_key, req_key, rendered));
+        if self.completed.len() > MAX_WORKER_RESULTS {
+            let (slot, request, _) = self.completed.remove(0);
+            self.last_submitted.retain(|(sk, rk)| *sk != slot || *rk != request);
+        }
+    }
 }
 
 pub(super) struct AsyncRasterWorkerOwner {
@@ -120,6 +151,16 @@ pub(super) enum AsyncRasterPoll {
     Ready(Option<RasterImage>),
     InFlight,
     Unavailable,
+}
+
+struct SubmitJobSpec<'a> {
+    slot_key: (String, SheetId),
+    req_key: RasterRequestKey,
+    scene: &'a Arc<ChartScene>,
+    filter: CanvasPreviewFilter,
+    view_affine: Option<[f64; 6]>,
+    may_copy: bool,
+    ctx_wake: &'a egui::Context,
 }
 
 impl AsyncRasterWorkerHandle {
@@ -161,14 +202,8 @@ impl AsyncRasterWorkerHandle {
         Some(handle)
     }
 
-    fn poll_or_submit(
-        &self,
-        slot_key: (String, SheetId),
-        req_key: RasterRequestKey,
-        scene: &Arc<ChartScene>,
-        filter: CanvasPreviewFilter,
-        ctx_wake: &egui::Context,
-    ) -> AsyncRasterPoll {
+    fn poll_or_submit(&self, spec: SubmitJobSpec<'_>) -> AsyncRasterPoll {
+        let SubmitJobSpec { slot_key, req_key, scene, filter, view_affine, may_copy, ctx_wake } = spec;
         let Ok(mut guard) = self.owner.results.write_or_recover() else {
             return AsyncRasterPoll::Unavailable;
         };
@@ -189,14 +224,18 @@ impl AsyncRasterWorkerHandle {
                 req_key: req_key.clone(),
                 scene: Arc::clone(scene),
                 filter,
+                view_affine,
+                may_copy,
                 ctx_wake: ctx_wake.clone(),
                 job_guard: PendingJobGuard::acquire(&self.owner.pending_jobs),
             };
             if tx.send(request).is_ok() {
-                if let Some(entry) = guard.last_submitted.iter_mut().find(|(sk, _)| *sk == slot_key) {
-                    entry.1 = req_key;
-                } else {
-                    guard.last_submitted.push((slot_key, req_key));
+                if let Some(pos) = guard.last_submitted.iter().position(|(sk, _)| *sk == slot_key) {
+                    guard.last_submitted.remove(pos);
+                }
+                guard.last_submitted.push((slot_key, req_key));
+                while guard.last_submitted.len() > MAX_WORKER_RESULTS {
+                    guard.last_submitted.remove(0);
                 }
                 guard.submitted_count = guard.submitted_count.saturating_add(1);
                 return AsyncRasterPoll::InFlight;
@@ -204,6 +243,191 @@ impl AsyncRasterWorkerHandle {
         }
         AsyncRasterPoll::Unavailable
     }
+}
+
+/// Last rendered viewport frame held by the background worker for pure-pan pixel reuse.
+pub(super) struct KeptViewportFrame {
+    pub(super) sheet_id: SheetId,
+    pub(super) mutation_seq: u64,
+    pub(super) filter: CanvasPreviewFilter,
+    pub(super) width_px: u32,
+    pub(super) height_px: u32,
+    pub(super) view_affine: [f64; 6],
+    pub(super) rgba: Vec<u8>,
+}
+
+/// Parameters for [`render_viewport_with_pan_reuse`].
+pub(super) struct ViewportPanRenderReq<'a> {
+    pub(super) sheet_id: &'a SheetId,
+    pub(super) mutation_seq: u64,
+    pub(super) scene: &'a ChartScene,
+    pub(super) width_px: u32,
+    pub(super) height_px: u32,
+    pub(super) view_affine: [f64; 6],
+    pub(super) filter: CanvasPreviewFilter,
+    pub(super) may_copy: bool,
+}
+
+/// Return whole-pixel translation delta `(dx, dy)` when `prev_affine` and `next_affine` share
+/// identical linear terms (`[0..4]`) and differ only by whole device pixels.
+pub(super) fn whole_pixel_pan_delta(prev_affine: [f64; 6], next_affine: [f64; 6]) -> Option<(i64, i64)> {
+    if prev_affine[0] != next_affine[0] || prev_affine[1] != next_affine[1] || prev_affine[2] != next_affine[2] || prev_affine[3] != next_affine[3] {
+        return None;
+    }
+    let dx = next_affine[4] - prev_affine[4];
+    let dy = next_affine[5] - prev_affine[5];
+    let to_whole = |d: f64| -> Option<i64> {
+        if !d.is_finite() || (d - d.round()).abs() > WHOLE_PIXEL_TOL || d.abs() >= f64::from(u16::MAX) {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        Some(d.round() as i64)
+    };
+    let (ix, iy) = (to_whole(dx)?, to_whole(dy)?);
+    if ix == 0 && iy == 0 { None } else { Some((ix, iy)) }
+}
+
+/// Compute newly exposed `[x0, y0, x1, y1]` strips for a viewport of size `(w, h)` shifted by
+/// `(dx, dy)` device pixels. Returns `None` when exposed area exceeds half the viewport.
+pub(super) fn exposed_pan_strips(w: u32, h: u32, (dx, dy): (i64, i64)) -> Option<Vec<[u32; 4]>> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let span = |d: i64, n: u32| -> Option<(u32, u32)> {
+        let len = u32::try_from(d.unsigned_abs()).ok()?.min(n);
+        if len == 0 {
+            return None;
+        }
+        Some(if d > 0 { (0, len) } else { (n.saturating_sub(len), n) })
+    };
+    let mut parts = Vec::with_capacity(2);
+    if dx != 0 {
+        let (x0, x1) = span(dx, w)?;
+        parts.push([x0, 0, x1, h]);
+    }
+    if dy != 0 {
+        let (y0, y1) = span(dy, h)?;
+        parts.push([0, y0, w, y1]);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let exposed_area: u64 =
+        parts.iter().map(|[x0, y0, x1, y1]| u64::from(x1.saturating_sub(*x0)).saturating_mul(u64::from(y1.saturating_sub(*y0)))).sum();
+    let total_area = u64::from(w).saturating_mul(u64::from(h));
+    (exposed_area.saturating_mul(2) <= total_area).then_some(parts)
+}
+
+/// Shift straight-alpha RGBA8 pixels of a `w x h` buffer by `(dx, dy)` device pixels.
+/// Newly exposed regions are zeroed (`[0, 0, 0, 0]`).
+pub(super) fn shift_rgba_pixels(src_rgba: &[u8], w: u32, h: u32, (dx, dy): (i64, i64)) -> Vec<u8> {
+    let total_bytes = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+    let mut out = vec![0u8; total_bytes];
+    if src_rgba.len() != total_bytes || w == 0 || h == 0 {
+        return out;
+    }
+    let wi = i64::from(w);
+    let hi = i64::from(h);
+    let x0 = dx.max(0);
+    let x1 = (wi + dx).min(wi);
+    let y0 = dy.max(0);
+    let y1 = (hi + dy).min(hi);
+    if x1 <= x0 || y1 <= y0 {
+        return out;
+    }
+    let copy_bytes = ((x1 - x0) as usize).saturating_mul(4);
+    for y in y0..y1 {
+        let src_y = (y - dy) as usize;
+        let src_x = (x0 - dx) as usize;
+        let dst_y = y as usize;
+        let dst_x = x0 as usize;
+        let src_off = src_y.saturating_mul(w as usize).saturating_add(src_x).saturating_mul(4);
+        let dst_off = dst_y.saturating_mul(w as usize).saturating_add(dst_x).saturating_mul(4);
+        if let (Some(src_slice), Some(dst_slice)) = (src_rgba.get(src_off..src_off + copy_bytes), out.get_mut(dst_off..dst_off + copy_bytes)) {
+            dst_slice.copy_from_slice(src_slice);
+        }
+    }
+    out
+}
+
+/// Render a viewport frame, reusing overlapping pixels from `kept` when `req.may_copy` is enabled
+/// and only a whole-pixel pan occurred with identical scale, scene revision, and filter.
+///
+/// Returns `Some((image, reused_pixels))` on success.
+pub(super) fn render_viewport_with_pan_reuse(kept: &mut Option<KeptViewportFrame>, req: &ViewportPanRenderReq<'_>) -> Option<(RasterImage, bool)> {
+    let try_reuse = if req.may_copy
+        && let Some(prev) = kept.as_ref()
+        && prev.sheet_id == *req.sheet_id
+        && prev.mutation_seq == req.mutation_seq
+        && prev.filter == req.filter
+        && prev.width_px == req.width_px
+        && prev.height_px == req.height_px
+        && let Some(pan) = whole_pixel_pan_delta(prev.view_affine, req.view_affine)
+        && let Some(strips) = exposed_pan_strips(req.width_px, req.height_px, pan)
+    {
+        let mut rgba = shift_rgba_pixels(&prev.rgba, req.width_px, req.height_px, pan);
+        let stride = (req.width_px as usize).saturating_mul(4);
+        let mut ok = true;
+        let mut dpi = 72u16;
+        for [x0, y0, x1, y1] in strips {
+            let sw = x1.saturating_sub(x0);
+            let sh = y1.saturating_sub(y0);
+            if sw == 0 || sh == 0 {
+                continue;
+            }
+            let strip_affine = [
+                req.view_affine[0],
+                req.view_affine[1],
+                req.view_affine[2],
+                req.view_affine[3],
+                req.view_affine[4] - f64::from(x0),
+                req.view_affine[5] - f64::from(y0),
+            ];
+            match render_scene_viewport(req.scene, sw, sh, strip_affine, req.filter) {
+                Ok(strip_img) => {
+                    dpi = strip_img.dpi;
+                    let row_bytes = (sw as usize).saturating_mul(4);
+                    for row in 0..(sh as usize) {
+                        let src_off = row.saturating_mul(row_bytes);
+                        let dst_off = (y0 as usize).saturating_add(row).saturating_mul(stride).saturating_add((x0 as usize).saturating_mul(4));
+                        if let (Some(src_row), Some(dst_row)) =
+                            (strip_img.rgba.get(src_off..src_off + row_bytes), rgba.get_mut(dst_off..dst_off + row_bytes))
+                        {
+                            dst_row.copy_from_slice(src_row);
+                        }
+                    }
+                }
+                Err(_) => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        ok.then_some(RasterImage { width_px: req.width_px, height_px: req.height_px, dpi, rgba })
+    } else {
+        None
+    };
+
+    let (img, reused) = match try_reuse {
+        Some(reused_img) => (reused_img, true),
+        None => (render_scene_viewport(req.scene, req.width_px, req.height_px, req.view_affine, req.filter).ok()?, false),
+    };
+
+    if img.rgba.len() <= MAX_KEPT_FRAME_BYTES {
+        *kept = Some(KeptViewportFrame {
+            sheet_id: req.sheet_id.clone(),
+            mutation_seq: req.mutation_seq,
+            filter: req.filter,
+            width_px: img.width_px,
+            height_px: img.height_px,
+            view_affine: req.view_affine,
+            rgba: img.rgba.clone(),
+        });
+    } else {
+        *kept = None;
+    }
+
+    Some((img, reused))
 }
 
 pub(super) fn coalesce_pending_raster_jobs(rx: &mpsc::Receiver<RasterJobRequest>, pending: &mut Vec<RasterJobRequest>) {
@@ -231,6 +455,8 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
     }
 
     let mut pending: Vec<RasterJobRequest> = Vec::new();
+    let mut kept_by_slot: Vec<((String, SheetId), Option<KeptViewportFrame>)> = Vec::new();
+
     loop {
         if pending.is_empty() {
             let Ok(first) = rx.recv() else {
@@ -242,7 +468,28 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
         let job = pending.remove(0);
         let mut wake_guard = WakeGuard { ctx: Some(job.ctx_wake.clone()), _job_guard: job.job_guard };
 
-        let rendered =
+        let rendered = if let Some(view_affine) = job.view_affine {
+            let kept_slot = if let Some(pos) = kept_by_slot.iter().position(|(sk, _)| *sk == job.slot_key) {
+                kept_by_slot.get_mut(pos)
+            } else {
+                kept_by_slot.push((job.slot_key.clone(), None));
+                kept_by_slot.last_mut()
+            };
+            let req = ViewportPanRenderReq {
+                sheet_id: &job.req_key.sheet_id,
+                mutation_seq: job.req_key.mutation_seq,
+                scene: &job.scene,
+                width_px: job.req_key.width_px,
+                height_px: job.req_key.height_px,
+                view_affine,
+                filter: job.filter,
+                may_copy: job.may_copy,
+            };
+            match kept_slot {
+                Some((_, slot)) => render_viewport_with_pan_reuse(slot, &req).map(|(img, _)| img),
+                None => render_scene_viewport(&job.scene, job.req_key.width_px, job.req_key.height_px, view_affine, job.filter).ok(),
+            }
+        } else {
             render_scene(&job.scene, RenderTargetSpec { width_px: job.req_key.width_px, height_px: job.req_key.height_px, dpi: job.req_key.dpi })
                 .ok()
                 .map(|mut img| {
@@ -250,7 +497,8 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
                         apply_canvas_preview_filter(&mut img, job.filter);
                     }
                     img
-                });
+                })
+        };
 
         coalesce_pending_raster_jobs(rx, &mut pending);
         let superseded = pending.iter().any(|p| p.slot_key == job.slot_key);
@@ -260,11 +508,7 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
         if let Ok(mut guard) = results.write_or_recover() {
             guard.rendered_count = guard.rendered_count.saturating_add(1);
             if !superseded {
-                if let Some(slot) = guard.completed.iter_mut().find(|(sk, _, _)| *sk == job.slot_key) {
-                    *slot = (job.slot_key, job.req_key, rendered);
-                } else {
-                    guard.completed.push((job.slot_key, job.req_key, rendered));
-                }
+                guard.store_completed(job.slot_key, job.req_key, rendered);
             }
         }
         if !superseded && let Some(ctx) = wake_guard.ctx.take() {
@@ -281,15 +525,157 @@ pub(super) struct RasterRequestKey {
     height_px: u32,
     dpi: u16,
     filter_slug: String,
+    view_affine_bits: [u64; 6],
+}
+
+/// Quantize a viewport affine into canonical bit keys (1/16384 scale quantization, whole-pixel
+/// translation) so tiny floating-point jitter does not trigger redundant re-rasters.
+pub(super) fn quantize_view_affine_bits(view_affine: [f64; 6]) -> [u64; 6] {
+    let q_scale = |v: f64| -> u64 {
+        if v.is_finite() {
+            let q = (v * VIEW_SCALE_QUANT).round() / VIEW_SCALE_QUANT;
+            if q == 0.0 { 0.0_f64.to_bits() } else { q.to_bits() }
+        } else {
+            0
+        }
+    };
+    let q_trans = |v: f64| -> u64 {
+        if v.is_finite() {
+            let q = v.round();
+            if q == 0.0 { 0.0_f64.to_bits() } else { q.to_bits() }
+        } else {
+            0
+        }
+    };
+    [
+        q_scale(view_affine[0]),
+        q_scale(view_affine[1]),
+        q_scale(view_affine[2]),
+        q_scale(view_affine[3]),
+        q_trans(view_affine[4]),
+        q_trans(view_affine[5]),
+    ]
+}
+
+/// True when `scene` and viewport pixel dimensions fit within the synchronous fast-path budget.
+#[must_use]
+pub(super) fn is_light_scene(scene: &ChartScene, width_px: u32, height_px: u32) -> bool {
+    let pixels = u64::from(width_px).saturating_mul(u64::from(height_px));
+    scene.primitives.len() <= SYNC_FAST_PATH_MAX_PRIMITIVES && pixels <= SYNC_FAST_PATH_MAX_PIXELS
+}
+
+/// Reproject a previously rendered frame's document-space bounds (`[doc_x0, doc_y0, doc_x1, doc_y1]`)
+/// into the current screen-space `paper_rect` so pan/zoom never flashes blank while the background
+/// worker rasterizes the new frame.
+#[must_use]
+pub(super) fn reproject_frame_rect(prev_doc_rect: [f64; 4], paper_rect: Rect, scene_w_pt: f64, scene_h_pt: f64) -> Option<Rect> {
+    if !scene_w_pt.is_finite() || !scene_h_pt.is_finite() || scene_w_pt <= 0.0 || scene_h_pt <= 0.0 || !paper_rect.is_positive() {
+        return None;
+    }
+    if prev_doc_rect.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let sx = f64::from(paper_rect.width()) / scene_w_pt;
+    let sy = f64::from(paper_rect.height()) / scene_h_pt;
+    let x0 = f64::from(paper_rect.left()) + prev_doc_rect[0] * sx;
+    let y0 = f64::from(paper_rect.top()) + prev_doc_rect[1] * sy;
+    let x1 = f64::from(paper_rect.left()) + prev_doc_rect[2] * sx;
+    let y1 = f64::from(paper_rect.top()) + prev_doc_rect[3] * sy;
+    if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() || x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    Some(Rect::from_min_max(pos2(x0 as f32, y0 as f32), pos2(x1 as f32, y1 as f32)))
+}
+
+struct ViewportGeometry {
+    visible_rect: Rect,
+    width_px: u32,
+    height_px: u32,
+    dpi: u16,
+    view_affine: [f64; 6],
+    doc_rect: [f64; 4],
+}
+
+fn compute_viewport_geometry(scene: &ChartScene, paper_rect: Rect, viewport_rect: Rect, ppp: f32, max_side: f32) -> Option<ViewportGeometry> {
+    let visible_rect = paper_rect.intersect(viewport_rect);
+    if !visible_rect.is_positive() || !paper_rect.is_positive() {
+        return None;
+    }
+    let raw_w = (visible_rect.width() * ppp).max(32.0);
+    let raw_h = (visible_rect.height() * ppp).max(32.0);
+    let downscale = (max_side / raw_w.max(raw_h)).min(1.0);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let width_px = (raw_w * downscale).round().clamp_or_lo(32.0, max_side) as u32;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let height_px = (raw_h * downscale).round().clamp_or_lo(32.0, max_side) as u32;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let dpi = (f64::from(ppp) * 96.0).round().clamp_or_lo(72.0, 600.0) as u16;
+
+    let scene_w = scene.width_pt.max(1.0);
+    let scene_h = scene.height_pt.max(1.0);
+    let px_per_screen_x = f64::from(width_px) / f64::from(visible_rect.width());
+    let px_per_screen_y = f64::from(height_px) / f64::from(visible_rect.height());
+    let screen_per_doc_x = f64::from(paper_rect.width()) / scene_w;
+    let screen_per_doc_y = f64::from(paper_rect.height()) / scene_h;
+
+    let sx = screen_per_doc_x * px_per_screen_x;
+    let sy = screen_per_doc_y * px_per_screen_y;
+    let tx = (f64::from(paper_rect.left()) - f64::from(visible_rect.left())) * px_per_screen_x;
+    let ty = (f64::from(paper_rect.top()) - f64::from(visible_rect.top())) * px_per_screen_y;
+
+    let doc_x0 = (f64::from(visible_rect.left()) - f64::from(paper_rect.left())) / screen_per_doc_x;
+    let doc_y0 = (f64::from(visible_rect.top()) - f64::from(paper_rect.top())) / screen_per_doc_y;
+    let doc_x1 = (f64::from(visible_rect.right()) - f64::from(paper_rect.left())) / screen_per_doc_x;
+    let doc_y1 = (f64::from(visible_rect.bottom()) - f64::from(paper_rect.top())) / screen_per_doc_y;
+
+    Some(ViewportGeometry {
+        visible_rect,
+        width_px,
+        height_px,
+        dpi,
+        view_affine: [sx, 0.0, 0.0, sy, tx, ty],
+        doc_rect: [doc_x0, doc_y0, doc_x1, doc_y1],
+    })
+}
+
+const MAX_WORKER_RESULTS: usize = 32;
+const MAX_COMPILED_SCENE_CACHE: usize = 32;
+const MAX_GALLERY_THUMB_CACHE: usize = 48;
+
+#[derive(Clone, Default)]
+struct CompiledSceneLruCache {
+    entries: Vec<(SheetId, CachedCompiledScene)>,
+}
+
+impl CompiledSceneLruCache {
+    fn get_and_touch(&mut self, sheet_id: &SheetId, seq: u64) -> Option<CachedCompiledScene> {
+        let pos = self.entries.iter().position(|(sid, _)| sid == sheet_id)?;
+        if self.entries[pos].1.mutation_seq != seq {
+            return None;
+        }
+        let item = self.entries.remove(pos);
+        let entry = item.1.clone();
+        self.entries.push(item);
+        Some(entry)
+    }
+
+    fn insert(&mut self, sheet_id: SheetId, entry: CachedCompiledScene) {
+        if let Some(pos) = self.entries.iter().position(|(sid, _)| *sid == sheet_id) {
+            self.entries.remove(pos);
+        }
+        self.entries.push((sheet_id, entry));
+        while self.entries.len() > MAX_COMPILED_SCENE_CACHE {
+            self.entries.remove(0);
+        }
+    }
 }
 
 pub(super) fn resolve_cached_scene_entry(ctx: &egui::Context, app: &UiApp, sheet_id: &SheetId) -> Option<CachedCompiledScene> {
     let seq = app.mutation_seq();
-    let cache_id = Id::unique(("egui_shell.compiled_scene", sheet_id.as_str()));
-    let cached: Option<CachedCompiledScene> = ctx.data(|d| d.get_temp(cache_id));
-    if let Some(entry) = cached
-        && entry.mutation_seq == seq
-    {
+    let cache_id = Id::unique("egui_shell.compiled_scene_lru");
+    let hit = ctx.data_mut(|d| d.get_temp_mut_or_default::<CompiledSceneLruCache>(cache_id).get_and_touch(sheet_id, seq));
+    if let Some(entry) = hit {
         return Some(entry);
     }
 
@@ -297,7 +683,7 @@ pub(super) fn resolve_cached_scene_entry(ctx: &egui::Context, app: &UiApp, sheet
     let point_index = PlottedPointSpatialIndex::build(&compiled.plotted_points);
     let entry = CachedCompiledScene { mutation_seq: seq, scene: compiled, point_index };
     ctx.data_mut(|d| {
-        d.insert_temp(cache_id, entry.clone());
+        d.get_temp_mut_or_default::<CompiledSceneLruCache>(cache_id).insert(sheet_id.clone(), entry.clone());
     });
     Some(entry)
 }
@@ -319,101 +705,115 @@ pub(super) struct CompositeSceneSpec<'a> {
     pub(super) scene: &'a Arc<ChartScene>,
     pub(super) sheet_id: &'a SheetId,
     pub(super) paper_rect: Rect,
+    pub(super) viewport_rect: Rect,
     pub(super) slot_tag: &'a str,
     pub(super) painter: &'a egui::Painter,
 }
 
+fn commit_rendered_slot(
+    ui: &egui::Ui,
+    spec: &CompositeSceneSpec<'_>,
+    geom: &ViewportGeometry,
+    req_key: &RasterRequestKey,
+    rendered: Option<RasterImage>,
+    state: &mut CanvasViewEguiState,
+) {
+    state.slot.rendering_in_flight = false;
+    state.slot.last_sheet_id = Some(spec.sheet_id.clone());
+    state.slot.last_mutation_seq = req_key.mutation_seq;
+    state.slot.last_width_px = geom.width_px;
+    state.slot.last_height_px = geom.height_px;
+    state.slot.last_dpi = geom.dpi;
+    state.slot.last_filter_slug = req_key.filter_slug.clone();
+    state.slot.last_view_affine_bits = req_key.view_affine_bits;
+    if let Some(raster) = rendered {
+        let color_img = raster_to_color_image(spec.scene, &raster);
+        let tex_id = upload_canvas_texture(ui.ctx(), spec.slot_tag, color_img);
+        state.slot.cached_texture = Some(tex_id);
+        state.slot.last_rendered_doc_rect = Some(geom.doc_rect);
+        state.slot.last_raster_failed = false;
+        spec.painter.image(tex_id, geom.visible_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    } else {
+        state.slot.cached_texture = None;
+        state.slot.last_rendered_doc_rect = None;
+        state.slot.last_raster_failed = true;
+        paint_chart_scene_vector_preview(spec.painter, spec.scene, spec.paper_rect);
+    }
+}
+
 pub(super) fn composite_async_scene_texture(ui: &egui::Ui, app: &UiApp, spec: CompositeSceneSpec<'_>, state: &mut CanvasViewEguiState) {
-    let CompositeSceneSpec { scene, sheet_id, paper_rect, slot_tag, painter } = spec;
     let ppp = ui.ctx().pixels_per_point().clamp_or_lo(1.0, 4.0);
     #[allow(clippy::cast_precision_loss)]
     let max_side = ui.ctx().input(|i| i.max_texture_side).clamp_or_lo(32, 4096) as f32;
-    let raw_w = (paper_rect.width() * ppp).max(32.0);
-    let raw_h = (paper_rect.height() * ppp).max(32.0);
-    let downscale = (max_side / raw_w.max(raw_h)).min(1.0);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let width_px = (raw_w * downscale).round().clamp_or_lo(32.0, max_side) as u32;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let height_px = (raw_h * downscale).round().clamp_or_lo(32.0, max_side) as u32;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let dpi = (f64::from(ppp) * 96.0).round().clamp_or_lo(72.0, 600.0) as u16;
+    let Some(geom) = compute_viewport_geometry(spec.scene, spec.paper_rect, spec.viewport_rect, ppp, max_side) else {
+        return;
+    };
     let filter_slug = app.preview_filter.as_str().to_owned();
-    let req_key =
-        RasterRequestKey { sheet_id: sheet_id.clone(), mutation_seq: app.mutation_seq(), width_px, height_px, dpi, filter_slug: filter_slug.clone() };
+    let view_affine_bits = quantize_view_affine_bits(geom.view_affine);
+    let req_key = RasterRequestKey {
+        sheet_id: spec.sheet_id.clone(),
+        mutation_seq: app.mutation_seq(),
+        width_px: geom.width_px,
+        height_px: geom.height_px,
+        dpi: geom.dpi,
+        filter_slug,
+        view_affine_bits,
+    };
 
-    let slot_matches = state.slot.last_sheet_id.as_ref() == Some(sheet_id)
+    let slot_matches = state.slot.last_sheet_id.as_ref() == Some(spec.sheet_id)
         && state.slot.last_mutation_seq == req_key.mutation_seq
-        && state.slot.last_width_px == width_px
-        && state.slot.last_height_px == height_px
-        && state.slot.last_dpi == dpi
-        && state.slot.last_filter_slug == filter_slug
+        && state.slot.last_width_px == geom.width_px
+        && state.slot.last_height_px == geom.height_px
+        && state.slot.last_dpi == geom.dpi
+        && state.slot.last_filter_slug == req_key.filter_slug
+        && state.slot.last_view_affine_bits == view_affine_bits
         && (state.slot.cached_texture.is_some() || state.slot.last_raster_failed);
 
     if slot_matches {
         state.slot.rendering_in_flight = false;
         if let Some(tex_id) = state.slot.cached_texture {
-            painter.image(tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            spec.painter.image(tex_id, geom.visible_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         } else {
-            paint_chart_scene_vector_preview(painter, scene, paper_rect);
+            paint_chart_scene_vector_preview(spec.painter, spec.scene, spec.paper_rect);
         }
         return;
     }
 
-    let worker = (!state.synchronous_raster).then(|| AsyncRasterWorkerHandle::get_or_spawn(ui.ctx())).flatten();
-    if state.synchronous_raster || worker.is_none() {
+    let active_overlay_gesture = state.image_gesture.is_some() || state.layout_drag.is_some() || state.editing_textbox.is_some();
+    let same_viewport_content_edit = state.slot.cached_texture.is_some()
+        && state.slot.last_sheet_id.as_ref() == Some(spec.sheet_id)
+        && state.slot.last_width_px == geom.width_px
+        && state.slot.last_height_px == geom.height_px
+        && state.slot.last_mutation_seq != req_key.mutation_seq;
+    let use_sync_fast_path = !state.synchronous_raster
+        && is_light_scene(spec.scene, geom.width_px, geom.height_px)
+        && (active_overlay_gesture || same_viewport_content_edit);
+
+    let worker = (!state.synchronous_raster && !use_sync_fast_path).then(|| AsyncRasterWorkerHandle::get_or_spawn(ui.ctx())).flatten();
+    if state.synchronous_raster || use_sync_fast_path || worker.is_none() {
         if state.synchronous_raster && (state.defer_synchronous_raster || ui.ctx().will_discard()) {
             ui.ctx().request_repaint();
             return;
         }
-        let mut rendered = render_scene(scene, RenderTargetSpec { width_px, height_px, dpi }).ok();
-        if let Some(ref mut img) = rendered
-            && app.preview_filter != CanvasPreviewFilter::Normal
-        {
-            apply_canvas_preview_filter(img, app.preview_filter);
-        }
-        state.slot.rendering_in_flight = false;
-        state.slot.last_sheet_id = Some(sheet_id.clone());
-        state.slot.last_mutation_seq = req_key.mutation_seq;
-        state.slot.last_width_px = width_px;
-        state.slot.last_height_px = height_px;
-        state.slot.last_dpi = dpi;
-        state.slot.last_filter_slug = filter_slug.clone();
-        if let Some(raster) = rendered {
-            let color_img = raster_to_color_image(scene, &raster);
-            let tex_id = upload_canvas_texture(ui.ctx(), slot_tag, color_img);
-            state.slot.cached_texture = Some(tex_id);
-            state.slot.last_raster_failed = false;
-            painter.image(tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-        } else {
-            state.slot.cached_texture = None;
-            state.slot.last_raster_failed = true;
-            paint_chart_scene_vector_preview(painter, scene, paper_rect);
-        }
+        let rendered = render_scene_viewport(spec.scene, geom.width_px, geom.height_px, geom.view_affine, app.preview_filter).ok();
+        commit_rendered_slot(ui, &spec, &geom, &req_key, rendered, state);
         return;
     }
 
     if let Some(worker) = worker {
-        let slot_key = (slot_tag.to_owned(), sheet_id.clone());
-        match worker.poll_or_submit(slot_key, req_key.clone(), scene, app.preview_filter, ui.ctx()) {
+        let slot_key = (spec.slot_tag.to_owned(), spec.sheet_id.clone());
+        let submit_spec = SubmitJobSpec {
+            slot_key,
+            req_key: req_key.clone(),
+            scene: spec.scene,
+            filter: app.preview_filter,
+            view_affine: Some(geom.view_affine),
+            may_copy: true,
+            ctx_wake: ui.ctx(),
+        };
+        match worker.poll_or_submit(submit_spec) {
             AsyncRasterPoll::Ready(maybe_img) => {
-                state.slot.rendering_in_flight = false;
-                state.slot.last_sheet_id = Some(sheet_id.clone());
-                state.slot.last_mutation_seq = req_key.mutation_seq;
-                state.slot.last_width_px = width_px;
-                state.slot.last_height_px = height_px;
-                state.slot.last_dpi = dpi;
-                state.slot.last_filter_slug = filter_slug;
-                if let Some(raster) = maybe_img {
-                    let color_img = raster_to_color_image(scene, &raster);
-                    let tex_id = upload_canvas_texture(ui.ctx(), slot_tag, color_img);
-                    state.slot.cached_texture = Some(tex_id);
-                    state.slot.last_raster_failed = false;
-                    painter.image(tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                } else {
-                    state.slot.cached_texture = None;
-                    state.slot.last_raster_failed = true;
-                    paint_chart_scene_vector_preview(painter, scene, paper_rect);
-                }
+                commit_rendered_slot(ui, &spec, &geom, &req_key, maybe_img, state);
                 return;
             }
             AsyncRasterPoll::InFlight => {
@@ -422,26 +822,25 @@ pub(super) fn composite_async_scene_texture(ui: &egui::Ui, app: &UiApp, spec: Co
                 state.slot.rendering_in_flight = true;
             }
             AsyncRasterPoll::Unavailable => {
-                state.slot.rendering_in_flight = false;
-                state.slot.last_sheet_id = Some(sheet_id.clone());
-                state.slot.last_mutation_seq = req_key.mutation_seq;
-                state.slot.last_width_px = width_px;
-                state.slot.last_height_px = height_px;
-                state.slot.last_dpi = dpi;
-                state.slot.last_filter_slug = filter_slug;
-                state.slot.cached_texture = None;
-                state.slot.last_raster_failed = true;
+                commit_rendered_slot(ui, &spec, &geom, &req_key, None, state);
+                return;
             }
         }
     }
 
-    // While async worker finishes on frame 1, show previous cached texture or crisp vector scene preview
+    // While the background worker renders a heavy scene during pan/zoom, reproject the previous
+    // frame into the current paper transform so there is zero blank flash or flicker.
     if let Some(prev_tex) = state.slot.cached_texture
-        && state.slot.last_sheet_id.as_ref() == Some(sheet_id)
+        && state.slot.last_sheet_id.as_ref() == Some(spec.sheet_id)
     {
-        painter.image(prev_tex, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        let draw_rect = state
+            .slot
+            .last_rendered_doc_rect
+            .and_then(|doc_rect| reproject_frame_rect(doc_rect, spec.paper_rect, spec.scene.width_pt, spec.scene.height_pt))
+            .unwrap_or(spec.paper_rect);
+        spec.painter.image(prev_tex, draw_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
     } else {
-        paint_chart_scene_vector_preview(painter, scene, paper_rect);
+        paint_chart_scene_vector_preview(spec.painter, spec.scene, spec.paper_rect);
     }
 }
 
@@ -474,6 +873,74 @@ struct GalleryThumbSlotMeta {
     failed: bool,
 }
 
+#[derive(Clone, Default)]
+struct GalleryThumbLruCache {
+    entries: Vec<(SheetId, GalleryThumbSlotMeta, Option<egui::TextureHandle>)>,
+}
+
+impl GalleryThumbLruCache {
+    fn get_and_touch(&mut self, sheet_id: &SheetId, seq: u64, width_px: u32, height_px: u32, filter_slug: &str) -> Option<GalleryThumbSlotMeta> {
+        let pos = self.entries.iter().position(|(sid, _, _)| sid == sheet_id)?;
+        let meta = &self.entries[pos].1;
+        if meta.mutation_seq != seq || meta.width_px != width_px || meta.height_px != height_px || meta.filter_slug != filter_slug {
+            return None;
+        }
+        let item = self.entries.remove(pos);
+        let out = item.1.clone();
+        self.entries.push(item);
+        Some(out)
+    }
+
+    fn take_existing_handle(&mut self, sheet_id: &SheetId) -> Option<egui::TextureHandle> {
+        self.entries.iter().position(|(sid, _, _)| sid == sheet_id).and_then(|pos| self.entries.remove(pos).2)
+    }
+
+    fn insert_handle(&mut self, sheet_id: SheetId, meta: GalleryThumbSlotMeta, tex: egui::TextureHandle) {
+        if let Some(pos) = self.entries.iter().position(|(sid, _, _)| sid == &sheet_id) {
+            self.entries.remove(pos);
+        }
+        self.entries.push((sheet_id, meta, Some(tex)));
+        while self.entries.len() > MAX_GALLERY_THUMB_CACHE {
+            self.entries.remove(0);
+        }
+    }
+
+    fn mark_failed(&mut self, sheet_id: &SheetId, seq: u64, width_px: u32, height_px: u32, filter_slug: String) {
+        let existing = self.entries.iter().position(|(sid, _, _)| sid == sheet_id).map(|pos| self.entries.remove(pos));
+        let (prev_tex_id, prev_handle) = existing.map_or((egui::TextureId::default(), None), |(_, m, h)| (m.tex_id, h));
+        let meta = GalleryThumbSlotMeta { mutation_seq: seq, width_px, height_px, filter_slug, tex_id: prev_tex_id, failed: true };
+        self.entries.push((sheet_id.clone(), meta, prev_handle));
+        while self.entries.len() > MAX_GALLERY_THUMB_CACHE {
+            self.entries.remove(0);
+        }
+    }
+}
+
+fn upload_gallery_thumb_lru(ctx: &egui::Context, cache_id: Id, req_key: &RasterRequestKey, color_img: egui::ColorImage) -> egui::TextureId {
+    let sheet_id = &req_key.sheet_id;
+    let existing = ctx.data_mut(|d| d.get_temp_mut_or_default::<GalleryThumbLruCache>(cache_id).take_existing_handle(sheet_id));
+    let tex = match existing {
+        Some(mut handle) => {
+            handle.set(color_img, egui::TextureOptions::LINEAR);
+            handle
+        }
+        None => ctx.load_texture(format!("canvas_scene_gallery_thumb_{}", sheet_id.as_str()), color_img, egui::TextureOptions::LINEAR),
+    };
+    let tex_id = tex.id();
+    let meta = GalleryThumbSlotMeta {
+        mutation_seq: req_key.mutation_seq,
+        width_px: req_key.width_px,
+        height_px: req_key.height_px,
+        filter_slug: req_key.filter_slug.clone(),
+        tex_id,
+        failed: false,
+    };
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<GalleryThumbLruCache>(cache_id).insert_handle(sheet_id.clone(), meta, tex);
+    });
+    tex_id
+}
+
 fn fit_scene_into_thumb_rect(bounds: Rect, scene_w: f64, scene_h: f64) -> Rect {
     let w = (scene_w.max(1.0)) as f32;
     let h = (scene_h.max(1.0)) as f32;
@@ -504,21 +971,19 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
     painter.rect_filled(paper_rect, CornerRadius::same(2), tokens.paper_white);
 
     let ppp = ui.ctx().pixels_per_point().max(1.0);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let width_px = (paper_rect.width() * ppp).round().clamp_or_lo(96.0, 520.0) as u32;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let height_px = (paper_rect.height() * ppp).round().clamp_or_lo(64.0, 360.0) as u32;
     let dpi = 96u16;
     let seq = app.mutation_seq();
     let filter_slug = app.preview_filter.as_str().to_owned();
-    let meta_id = Id::unique(("egui_shell.gallery_thumb_meta", sheet_id.as_str()));
-    let tex_slot_tag = format!("gallery_thumb_{}", sheet_id.as_str());
+    let gallery_cache_id = Id::unique("egui_shell.gallery_thumb_lru");
 
-    let cached: Option<GalleryThumbSlotMeta> = ui.ctx().data(|d| d.get_temp(meta_id));
-    if let Some(ref entry) = cached
-        && entry.mutation_seq == seq
-        && entry.width_px == width_px
-        && entry.height_px == height_px
-        && entry.filter_slug == filter_slug
-    {
+    let cached = ui.ctx().data_mut(|d| {
+        d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_cache_id).get_and_touch(sheet_id, seq, width_px, height_px, &filter_slug)
+    });
+    if let Some(ref entry) = cached {
         if !entry.failed {
             painter.image(entry.tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
         } else {
@@ -528,7 +993,15 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
         return has_warnings;
     }
 
-    let req_key = RasterRequestKey { sheet_id: sheet_id.clone(), mutation_seq: seq, width_px, height_px, dpi, filter_slug: filter_slug.clone() };
+    let req_key = RasterRequestKey {
+        sheet_id: sheet_id.clone(),
+        mutation_seq: seq,
+        width_px,
+        height_px,
+        dpi,
+        filter_slug: filter_slug.clone(),
+        view_affine_bits: [0; 6],
+    };
     let worker = (!synchronous_raster).then(|| AsyncRasterWorkerHandle::get_or_spawn(ui.ctx())).flatten();
     if synchronous_raster || worker.is_none() {
         let mut rendered = render_scene(&scene, RenderTargetSpec { width_px, height_px, dpi }).ok();
@@ -539,10 +1012,7 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
         }
         if let Some(raster) = rendered {
             let color_img = raster_to_color_image(&scene, &raster);
-            let tex_id = upload_canvas_texture(ui.ctx(), &tex_slot_tag, color_img);
-            ui.ctx().data_mut(|d| {
-                d.insert_temp(meta_id, GalleryThumbSlotMeta { mutation_seq: seq, width_px, height_px, filter_slug, tex_id, failed: false });
-            });
+            let tex_id = upload_gallery_thumb_lru(ui.ctx(), gallery_cache_id, &req_key, color_img);
             painter.image(tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
         } else {
             paint_chart_scene_vector_preview(&painter, &scene, paper_rect);
@@ -553,21 +1023,29 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
 
     if let Some(worker) = worker {
         let slot_key = (String::from("gallery_thumb"), sheet_id.clone());
-        match worker.poll_or_submit(slot_key, req_key, &scene, app.preview_filter, ui.ctx()) {
+        let submit_spec = SubmitJobSpec {
+            slot_key,
+            req_key: req_key.clone(),
+            scene: &scene,
+            filter: app.preview_filter,
+            view_affine: None,
+            may_copy: false,
+            ctx_wake: ui.ctx(),
+        };
+        match worker.poll_or_submit(submit_spec) {
             AsyncRasterPoll::Ready(maybe_img) => {
                 if let Some(raster) = maybe_img {
                     let color_img = raster_to_color_image(&scene, &raster);
-                    let tex_id = upload_canvas_texture(ui.ctx(), &tex_slot_tag, color_img);
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(meta_id, GalleryThumbSlotMeta { mutation_seq: seq, width_px, height_px, filter_slug, tex_id, failed: false });
-                    });
+                    let tex_id = upload_gallery_thumb_lru(ui.ctx(), gallery_cache_id, &req_key, color_img);
                     painter.image(tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
                 } else {
-                    let dummy = cached.as_ref().map(|e| e.tex_id).unwrap_or_default();
                     ui.ctx().data_mut(|d| {
-                        d.insert_temp(
-                            meta_id,
-                            GalleryThumbSlotMeta { mutation_seq: seq, width_px, height_px, filter_slug, tex_id: dummy, failed: true },
+                        d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_cache_id).mark_failed(
+                            sheet_id,
+                            seq,
+                            width_px,
+                            height_px,
+                            filter_slug,
                         );
                     });
                     paint_chart_scene_vector_preview(&painter, &scene, paper_rect);
@@ -642,6 +1120,65 @@ fn paint_polyline(
             painter.add(egui::Shape::closed_line(pts.to_vec(), st));
         } else {
             painter.add(egui::Shape::line(pts.to_vec(), st));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evicted_raster_can_be_resubmitted_without_forgetting_newer_work() {
+        for newer_pending in [false, true] {
+            let sheet_id = SheetId::new("graph");
+            let slot_key = (String::from("canvas"), sheet_id.clone());
+            let request = RasterRequestKey {
+                sheet_id,
+                mutation_seq: 0,
+                width_px: 100,
+                height_px: 100,
+                dpi: 96,
+                filter_slug: String::from("normal"),
+                view_affine_bits: [0; 6],
+            };
+            let pending = RasterRequestKey { mutation_seq: u64::from(newer_pending), ..request.clone() };
+            let mut results = RasterWorkerResults::default();
+            results.last_submitted.push((slot_key.clone(), pending.clone()));
+            results.store_completed(slot_key.clone(), request, None);
+            // Other jobs can complete later despite being submitted earlier after coalescing.
+            for idx in 0..MAX_WORKER_RESULTS {
+                let sheet_id = SheetId::new(format!("other-{idx}"));
+                results.store_completed((String::from("canvas"), sheet_id.clone()), RasterRequestKey { sheet_id, ..pending.clone() }, None);
+            }
+            let (tx, rx) = mpsc::channel();
+            let handle = AsyncRasterWorkerHandle {
+                owner: Arc::new(AsyncRasterWorkerOwner {
+                    tx: RwLock::named("test.raster_tx", Some(tx)),
+                    results: Arc::new(RwLock::named("test.raster_results", results)),
+                    pending_jobs: Arc::new(AtomicUsize::new(0)),
+                    join: RwLock::named("test.raster_join", None),
+                }),
+            };
+            let scene = Arc::new(ChartScene::new("graph", "Graph", 100.0, 100.0, None));
+            assert!(matches!(
+                handle.poll_or_submit(SubmitJobSpec {
+                    slot_key: slot_key.clone(),
+                    req_key: pending.clone(),
+                    scene: &scene,
+                    filter: CanvasPreviewFilter::Normal,
+                    view_affine: None,
+                    may_copy: false,
+                    ctx_wake: &egui::Context::default(),
+                }),
+                AsyncRasterPoll::InFlight
+            ));
+            if newer_pending {
+                assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)), "a newer pending request must stay pending");
+            } else {
+                let retried = rx.try_recv().expect("evicted raster request must be resubmitted");
+                assert_eq!((retried.slot_key, retried.req_key), (slot_key, pending));
+            }
         }
     }
 }

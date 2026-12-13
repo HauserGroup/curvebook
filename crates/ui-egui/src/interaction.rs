@@ -735,7 +735,7 @@ pub fn dispatch_mouse_wheel(
     if !delta_x.is_finite() || !delta_y.is_finite() {
         return Ok(UiEventOutcome { handled: false, action: String::from("mouse_wheel_invalid"), ..Default::default() });
     }
-    if app.canvas_dialogs.active_dialog != ActiveDialog::None {
+    if app.has_open_modal() {
         return Ok(UiEventOutcome { handled: false, action: String::from("wheel.dialog_open_ignored"), ..Default::default() });
     }
     if modifiers.ctrl || modifiers.meta {
@@ -1384,7 +1384,7 @@ fn handle_text_input(app: &mut UiApp, metrics: ViewportMetrics, text: &str) -> U
     if text.is_empty() {
         return UiEventOutcome { handled: false, action: String::from("text_input_ignored"), ..Default::default() };
     }
-    let modal_open = app.canvas_dialogs.active_dialog != ActiveDialog::None;
+    let modal_open = app.has_open_modal();
     if !modal_open && app.inline_editor.active {
         app.inline_editor.insert_text(text);
         if matches!(app.inline_editor.target, Some(InlineEditorTarget::GridCell { .. } | InlineEditorTarget::GridXCell { .. })) {
@@ -1673,10 +1673,10 @@ fn toggle_exclude_active_grid_cells(app: &mut UiApp) -> Result<Option<UiEventOut
     Ok(None)
 }
 
-fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifiers: KeyModifiers) -> Result<UiEventOutcome, UiError> {
+pub(crate) fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifiers: KeyModifiers) -> Result<UiEventOutcome, UiError> {
     let trimmed = key.trim();
     let is_space = key == " " || trimmed.eq_ignore_ascii_case("space");
-    let modal_open = app.canvas_dialogs.active_dialog != ActiveDialog::None;
+    let modal_open = app.has_open_modal();
 
     if !modal_open && app.inline_editor.active {
         if (modifiers.meta || modifiers.ctrl) && !modifiers.shift && !modifiers.alt && trimmed.eq_ignore_ascii_case("v") {
@@ -1719,15 +1719,21 @@ fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifie
         return handle_modal_key_down(app, metrics, key, trimmed, is_space, modifiers);
     }
 
+    // Typing-scope arbitration: while an on-canvas inline text session is active, suppress all
+    // single-key, grid, and app-level shortcuts so typing and formatting chords go exclusively to
+    // the inline text editor.
+    if crate::egui_shell::inspect_bridge::is_inline_canvas_text_editing(&app.egui_views) {
+        return Ok(UiEventOutcome { handled: true, action: String::from("inline_canvas_text.typing_scope"), ..Default::default() });
+    }
+
     let text_focused = app.focus_widget_id.as_deref().is_some_and(is_text_widget_id);
-    if !text_focused
-        && (modifiers.meta || modifiers.ctrl)
-        && !modifiers.shift
-        && !modifiers.alt
-        && trimmed.eq_ignore_ascii_case("e")
-        && let Some(out) = toggle_exclude_active_grid_cells(app)?
-    {
-        return Ok(out);
+    if !text_focused && (modifiers.meta || modifiers.ctrl) && !modifiers.shift && !modifiers.alt && trimmed.eq_ignore_ascii_case("e") {
+        if app.inline_editor.active {
+            let _ = cancel_inline_edit(app);
+        }
+        if let Some(out) = toggle_exclude_active_grid_cells(app)? {
+            return Ok(out);
+        }
     }
 
     if !text_focused
@@ -1796,19 +1802,32 @@ fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifie
         if app.shortcuts.handle_key_combo_for_context(&candidate, on_result_sheet).is_some_and(|m| m.command_id == "table.excludeCells") {
             // A rebound exclude shortcut acts only on a grid selection and never while a text field
             // has focus; otherwise skip this candidate and keep trying the others (`R0.36`).
-            if !text_focused && let Some(out) = toggle_exclude_active_grid_cells(app)? {
-                return Ok(out);
+            if !text_focused {
+                if app.inline_editor.active {
+                    let _ = cancel_inline_edit(app);
+                }
+                if let Some(out) = toggle_exclude_active_grid_cells(app)? {
+                    return Ok(out);
+                }
             }
             continue;
         }
         if app.shortcuts.handle_key_combo_for_context(&candidate, on_result_sheet).is_some_and(|m| m.command_id == "edit.paste") {
-            if !text_focused && let Some(out) = try_handle_workspace_paste_shortcut(app)? {
-                return Ok(out);
+            if !text_focused {
+                if app.inline_editor.active {
+                    let _ = cancel_inline_edit(app);
+                }
+                if let Some(out) = try_handle_workspace_paste_shortcut(app)? {
+                    return Ok(out);
+                }
             }
             continue;
         }
         if app.shortcuts.handle_key_combo_for_context(&candidate, on_result_sheet).is_some_and(|m| m.command_id == "table.paste") {
             if !text_focused {
+                if app.inline_editor.active {
+                    let _ = cancel_inline_edit(app);
+                }
                 let target_id = crate::control_io::host_routing::resolve_data_sheet_id(app.document());
                 let res = crate::control_io::host_routing::open_host_dialog(
                     app,
@@ -1826,6 +1845,9 @@ fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifie
             }
             continue;
         }
+        if app.inline_editor.active && app.shortcuts.handle_key_combo_for_context(&candidate, on_result_sheet).is_some() {
+            let _ = cancel_inline_edit(app);
+        }
         if let Some(exec) = app.handle_key_combo_for_context(&candidate, on_result_sheet)? {
             if matches!(exec.command_id.as_str(), "edit.undo" | "edit.redo" | "sheet.select") {
                 clear_inspector_axis_buffers(app);
@@ -1840,6 +1862,9 @@ fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifie
     }
 
     if secondary_ctrl_y_redo_allowed_for_os(cfg!(target_os = "macos"), app, text_focused, modifiers, trimmed) {
+        if app.inline_editor.active {
+            let _ = cancel_inline_edit(app);
+        }
         let outcome = app.execute_typed(curvebook_engine::EngineCommand::EditRedo(curvebook_engine::cmd::edit::EmptyEditParams {}))?;
         clear_inspector_axis_buffers(app);
         let result = serde_json::to_value(outcome)?;
@@ -1994,7 +2019,7 @@ fn handle_textbox_key(
     if (modifiers.ctrl || modifiers.meta)
         && !modifiers.alt
         && matches!(key, "Enter" | "Return")
-        && app.canvas_dialogs.active_dialog == ActiveDialog::None
+        && !app.has_open_modal()
         && is_info_notes_widget_id(fid)
     {
         sync_focused_text_field(app, fid);

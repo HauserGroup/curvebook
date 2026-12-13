@@ -776,6 +776,8 @@ fn font_family_for_span(span: &RichSpan) -> FontFamilyKind {
     let lower = raw.to_ascii_lowercase();
     if lower.contains("mono") || lower.contains("courier") || lower.contains("consola") || lower.contains("menlo") || lower.contains("monaco") {
         FontFamilyKind::UiMono
+    } else if lower.contains("sans") {
+        FontFamilyKind::UiSans
     } else if lower.contains("serif") || lower.contains("times") || lower.contains("georgia") || lower.contains("cambria") {
         FontFamilyKind::ScientificSerif
     } else {

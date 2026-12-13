@@ -206,7 +206,8 @@ fn handle_gallery_keyboard(
     }
 
     let cols = cols.max(1);
-    let select_all = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::A) || i.consume_key(egui::Modifiers::CTRL, Key::A));
+    let select_all = crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::COMMAND, Key::A)
+        || crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::CTRL, Key::A);
     if select_all {
         views.center_stage.gallery_anchor_id = visible_ids.first().cloned();
         intents.push(UiIntent::SetGallerySelection { sheet_ids: visible_ids.to_vec() });
@@ -392,7 +393,8 @@ fn render_gallery_context_menu(
         ActionMenuItem::menu_item("gallery.ctx.delete", tr(locale, "cmd.sheet.delete"))
             .command_id(Some("sheet.delete"))
             .enabled(!menu.is_frozen)
-            .disabled_reason(frozen_reason),
+            .disabled_reason(frozen_reason)
+            .text_color((!menu.is_frozen).then_some(tokens.error)),
     ));
     actions.push(Some(GalCtxAction::Delete));
 

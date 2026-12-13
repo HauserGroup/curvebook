@@ -335,10 +335,11 @@ pub fn reveal_in_file_manager(path: &Path) -> Result<(), PlatformError> {
 
     #[cfg(target_os = "windows")]
     let cmd = {
-        let target_str = canonical.to_str().ok_or_else(|| PlatformError::InvalidPath { reason: String::from("path is not valid UTF-8") })?;
+        let raw_str = canonical.to_str().ok_or_else(|| PlatformError::InvalidPath { reason: String::from("path is not valid UTF-8") })?;
+        let target_str = strip_windows_verbatim_prefix(raw_str);
         let mut c = ProcessCommand::new("explorer.exe");
         if canonical.is_dir() {
-            c = c.arg(target_str);
+            c = c.arg(&target_str);
         } else {
             c = c.arg(format!("/select,{target_str}"));
         }
@@ -358,7 +359,7 @@ pub fn reveal_in_file_manager(path: &Path) -> Result<(), PlatformError> {
     };
 
     let _ = folder;
-    let output = cmd.wall_timeout(Duration::from_secs(5)).idle_timeout(Duration::from_secs(5)).max_output_bytes(16 * 1024).run()?;
+    let output = cmd.discard_output().wall_timeout(Duration::from_secs(5)).idle_timeout(Duration::from_secs(5)).max_output_bytes(16 * 1024).run()?;
     if output.success {
         Ok(())
     } else {
@@ -366,6 +367,17 @@ pub fn reveal_in_file_manager(path: &Path) -> Result<(), PlatformError> {
             context: String::from("reveal_in_file_manager"),
             message: format!("file manager exited with status {:?}", output.status_code),
         })
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn strip_windows_verbatim_prefix(path: &str) -> String {
+    if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        path.to_owned()
     }
 }
 
@@ -1405,5 +1417,14 @@ mod tests {
         }
         guard.disarm();
         assert!(guard.pgid.is_none());
+    }
+
+    #[test]
+    fn strip_windows_verbatim_prefix_handles_drive_and_unc_paths() {
+        use super::strip_windows_verbatim_prefix;
+
+        assert_eq!(strip_windows_verbatim_prefix(r"\\?\C:\data\export.svg"), r"C:\data\export.svg");
+        assert_eq!(strip_windows_verbatim_prefix(r"\\?\UNC\fileserver\share\export.svg"), r"\\fileserver\share\export.svg");
+        assert_eq!(strip_windows_verbatim_prefix(r"C:\data\export.svg"), r"C:\data\export.svg");
     }
 }

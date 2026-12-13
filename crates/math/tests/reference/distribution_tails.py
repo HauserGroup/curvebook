@@ -157,6 +157,13 @@ def update_case_file(path: pathlib.Path) -> None:
         lo, hi = chi2_tails(exact_mpf(inp["x"]), exact_mpf(inp["df"]), exact_mpf(inp["lambda"]))
         oracle_io.set_expected_many(cf, cid, {"lower": float(lo), "upper": float(hi)})
 
+    # chi2_log_density: form the gamma density directly with arbitrary exponent range.
+    for cid in ["chi2_log_density_subnormal", "chi2_log_density_min_subnormal", "chi2_log_density_rounded_half"]:
+        inp = oracle_io.get_inputs(cf, cid)
+        x, shape = exact_mpf(inp["x"]), exact_mpf(inp["df"]) / 2
+        density = x ** (shape - 1) * mp.exp(-x / 2) / (2**shape * mp.gamma(shape))
+        oracle_io.set_expected(cf, cid, float(mp.log(density)))
+
     # noncentral_intervals (95% => alpha/2 = 0.025)
     inp = oracle_io.get_inputs(cf, "noncentral_t_ci_95")
     t_v, df_v = exact_mpf(inp["t"]), exact_mpf(inp["df"])

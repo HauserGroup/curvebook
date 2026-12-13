@@ -276,7 +276,7 @@ fn stage_optional_file(dir: &std::path::Path, filename: &str, bytes: &[u8]) -> R
         return Ok(String::new());
     }
     let path = dir.join(filename);
-    curvebook_platform::write_atomic(&path, bytes).map_err(|err| UiError::io(format!("failed to stage '{filename}'"), err))?;
+    curvebook_platform::write_atomic(&path, bytes).map_err(|err| UiError::io(format!("failed to stage '{filename}'"), std::io::Error::other(err)))?;
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -321,7 +321,7 @@ function run(argv) {
         }
         const MAX_PASTEBOARD_PDF_BYTES: usize = 128 * 1024 * 1024;
         let bytes = curvebook_platform::fs::read_regular_file_bytes(&out_path, MAX_PASTEBOARD_PDF_BYTES)
-            .map_err(|err| UiError::io("failed to read staged pasteboard PDF", err))?;
+            .map_err(|err| UiError::io("failed to read staged pasteboard PDF", std::io::Error::other(err)))?;
         if bytes.is_empty() {
             return Err(UiError::Clipboard(String::from("staged pasteboard `com.adobe.pdf` entry was empty")));
         }
@@ -394,7 +394,7 @@ function run(argv) {
             return Ok(None);
         }
         let bytes = curvebook_platform::fs::read_regular_file_bytes(&out_path, MAX_IMAGE_ASSET_BYTES)
-            .map_err(|err| UiError::io("failed to read staged pasteboard image", err))?;
+            .map_err(|err| UiError::io("failed to read staged pasteboard image", std::io::Error::other(err)))?;
         Ok((!bytes.is_empty()).then_some(bytes))
     }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -433,7 +433,7 @@ function run(argv) {
             return Ok(None);
         }
         let bytes = curvebook_platform::fs::read_regular_file_bytes(&out_path, MAX_IMAGE_ASSET_BYTES)
-            .map_err(|err| UiError::io("failed to read staged pasteboard image", err))?;
+            .map_err(|err| UiError::io("failed to read staged pasteboard image", std::io::Error::other(err)))?;
         Ok((!bytes.is_empty()).then_some(bytes))
     }
 }

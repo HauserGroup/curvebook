@@ -8,7 +8,7 @@ use curvebook_text::{
 };
 
 use super::format::{escape_xml, format_opacity, format_pt, format_scalar, format_style_scalar, is_formatted_zero, write_opacity, write_scalar};
-use super::{SvgError, SvgRenderCtx};
+use super::{MAX_SVG_PATH_COMMANDS, SvgError, SvgRenderCtx};
 
 pub(super) fn write_text_element(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Result<(), SvgError> {
     if !text.anchor_pt.x.is_finite() || !text.anchor_pt.y.is_finite() || !text.font_size_pt.is_finite() || !text.rotation_deg.is_finite() {
@@ -181,6 +181,16 @@ fn write_outlined_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
             if glyph.commands.is_empty() {
                 continue;
             }
+            ctx.total_path_commands = ctx
+                .total_path_commands
+                .checked_add(glyph.commands.len())
+                .ok_or_else(|| SvgError::InvalidScene { message: format!("SVG path command count overflows maximum {MAX_SVG_PATH_COMMANDS}") })?;
+            if ctx.total_path_commands > MAX_SVG_PATH_COMMANDS {
+                return Err(SvgError::InvalidScene {
+                    message: format!("SVG cumulative path command count {} exceeds maximum {MAX_SVG_PATH_COMMANDS}", ctx.total_path_commands),
+                });
+            }
+            ctx.check_output_budget(glyph.commands.len().saturating_mul(2))?;
             ctx.push_indent(1);
             ctx.body.push_str("<path d=\"");
             write_glyph_path_d_into(&mut ctx.body, &glyph.commands, *dx_anchor, text.anchor_pt, cos_sin, ctx.prec)?;
@@ -194,6 +204,7 @@ fn write_outlined_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
             }
             ctx.body.push_str(" fill-rule=\"nonzero\" stroke=\"none\"/>");
             ctx.push_newline();
+            ctx.check_output_budget(0)?;
         }
     }
     ctx.push_indent(0);

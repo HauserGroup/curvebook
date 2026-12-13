@@ -299,7 +299,7 @@ fn render_band_slot(
     }
 
     let (resp, clicked) = render_band_item_button_sized(ui, tokens, meta, act, selected, false, has_indicator, size, icon_pt);
-    let alt_down = resp.has_focus() && act.enabled && ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown));
+    let alt_down = resp.has_focus() && act.enabled && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::ALT, egui::Key::ArrowDown);
 
     if item.opens_split_menu {
         anchors.split = Some(resp.rect);
@@ -556,7 +556,7 @@ pub(super) fn render_captioned_toolbar(
             compact_mode,
             include_trailing_utility,
             group_sep_w_pt: sep_w,
-            more_btn_w_pt: cell,
+            more_btn_w_pt: cell + sep_w,
             search_field_w_pt: f32::INFINITY,
             search_icon_w_pt: utilities_width,
             split_w_pt: 0.0,
@@ -588,7 +588,11 @@ pub(super) fn render_captioned_toolbar(
 
         if fit.show_more_button {
             if any_visible {
-                ui.add_space(gap);
+                if compact_mode {
+                    paint_toolbar_divider(ui, tokens, band_h);
+                } else {
+                    paint_band_divider(ui, tokens, band_h, meta);
+                }
             }
             ui.allocate_ui_with_layout(Vec2::new(cell, band_h), egui::Layout::top_down(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;

@@ -72,11 +72,6 @@ static XFAIL_ENTRIES: &[XfailEntry] = &[
         reason: "brown_forsythe_and_welch variance overflows at 2^900 without max-abs pre-scaling",
     },
     XfailEntry {
-        id: "CB-R28-17-04",
-        case_key: "one_way/brown_forsythe_and_welch/scale_y/stress/1e-200",
-        reason: "brown_forsythe_and_welch variance underflows to NaN at 1e-200 without max-abs pre-scaling",
-    },
-    XfailEntry {
         id: "CB-R28-17-05",
         case_key: "one_way/repeated_measures/scale_y/stress/8e270",
         reason: "repeated_measures covariance matrix overflows at 2^900 without max-abs pre-scaling",

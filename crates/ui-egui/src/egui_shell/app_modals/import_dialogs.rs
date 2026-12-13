@@ -27,7 +27,7 @@ pub(super) fn render_import_warnings_modal(
     let title = tr(locale, "import.warnings.title");
     let (inner_w, max_h, body_w) = modal_bounds(ctx, 580.0);
 
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::CloseAllModals);
     }
 
@@ -172,7 +172,7 @@ pub(super) fn render_import_project_mode_modal(
     let cmd_owned = command_id.to_owned();
     let path_owned = path.to_owned();
 
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::CloseAllModals);
     }
 

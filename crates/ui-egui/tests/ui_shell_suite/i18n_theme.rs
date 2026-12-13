@@ -709,6 +709,7 @@ fn studio_inspector_de_renders_zero_tr_or_misses_and_translates_all_surfaces() {
                 arrowhead: true,
                 dash: LineDashStyle::Solid,
                 color: Rgba8::BLACK,
+                width_pt: None,
             });
             g.spec.annotations.push(GraphAnnotation::Shape {
                 kind: AnnotationShapeKind::Rectangle,

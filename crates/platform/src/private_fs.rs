@@ -407,14 +407,16 @@ pub const MAX_CONTROL_TOKEN_FILE_BYTES: usize = 4 * 1024;
 /// Returns a descriptive error string when the parent directory or file fails private-secret
 /// verification, the file does not exist or exceeds [`MAX_CONTROL_TOKEN_FILE_BYTES`], or the
 /// contents are invalid UTF-8 / invalid control-token syntax.
+#[cfg(any(feature = "control-auth", test))]
+fn control_token_parent_dir(path: &Path) -> &Path {
+    path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."))
+}
+
 #[cfg(feature = "control-auth")]
 pub fn read_control_token_file(path: &Path) -> Result<crate::ControlAuth, String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        verify_private_secret_dir(parent, "--control-token-file directory", true)
-            .map_err(|err| format!("unsafe --control-token-file `{}`: {err}", path.display()))?;
-    }
+    let parent = control_token_parent_dir(path);
+    verify_private_secret_dir(parent, "--control-token-file directory", true)
+        .map_err(|err| format!("unsafe --control-token-file `{}`: {err}", path.display()))?;
     let Some(buf) = read_private_secret_file(path, MAX_CONTROL_TOKEN_FILE_BYTES)
         .map_err(|err| format!("failed to read --control-token-file `{}`: {err}", path.display()))?
     else {
@@ -1848,5 +1850,12 @@ mod tests {
 
             let _ = std::fs::remove_dir_all(&root);
         }
+    }
+
+    #[test]
+    fn control_token_parent_dir_normalizes_bare_relative_filename_to_dot() {
+        assert_eq!(control_token_parent_dir(Path::new("control.token")), Path::new("."));
+        assert_eq!(control_token_parent_dir(Path::new("./control.token")), Path::new("."));
+        assert_eq!(control_token_parent_dir(Path::new("subdir/control.token")), Path::new("subdir"));
     }
 }

@@ -11,10 +11,12 @@ use curvebook_stats::survival::kaplan_meier_curve;
 use curvebook_text::{RichText, measure_text_pt_with_typography, parse_markup};
 
 use super::shared::{
-    LegendEntry, PlotMarginConfig, SegmentedFrameSpec, alpha_fill, draw_empty_open_frame, draw_legend_entries, layout_and_render_segmented_chrome,
-    path_line, path_move, polygon_path, resolve_fresh_data_sheet_or_upstream, solid_stroke,
+    PlotMarginConfig, SegmentedFrameSpec, alpha_fill, draw_empty_open_frame, layout_and_render_segmented_chrome, path_line, path_move, polygon_path,
+    resolve_fresh_data_sheet_or_upstream, solid_stroke,
 };
+use crate::markers::MarkerSizingMode;
 use crate::scales::compute_segment_tick_values;
+use crate::scales::{LegendEntry, LegendPlacement, render_legend_with_placement};
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, PositionedText, RectPt, ScenePrimitive, SourceCellId, TextAnchor,
 };
@@ -39,6 +41,7 @@ struct KmCurveData {
     n_total: usize,
     steps: Vec<KmPointStep>,
     censored_times: Vec<(f64, Option<usize>, usize)>,
+    excluded_times: Vec<f64>,
     observations: Vec<SurvivalObservation>,
 }
 
@@ -138,23 +141,66 @@ pub(super) fn compile_survival(
 
     let r = scene.plot_rect_pt;
     let mut legend_entries = Vec::with_capacity(cohorts.len());
-    for cohort in &cohorts {
+    let draw_excluded = crate::should_draw_excluded_points(&graph.spec);
+    let excl_marker = crate::excluded_point_marker_style(style.marker_diameter_pt);
+    let mut direct_candidates = Vec::with_capacity(cohorts.len());
+    for (idx, cohort) in cohorts.iter().enumerate() {
         let cohort_scale = km_cohort_y_scale(&graph.spec, cohort.display_metric);
         draw_single_km_cohort(scene, cohort, &x_axis, &y_axis, cohort_scale, legacy_v1);
-        legend_entries.push(LegendEntry {
-            label: cohort.label.clone(),
-            color: cohort.color,
-            marker: None,
-            dash: Some(LineDashStyle::Solid),
-            is_line: true,
-        });
+        if draw_excluded && !cohort.excluded_times.is_empty() {
+            for &t in &cohort.excluded_times {
+                if !t.is_finite() {
+                    continue;
+                }
+                let y_val = transform_km_value(eval_km_at(&cohort.steps, t, cohort.staircase), cohort.display_metric, cohort_scale);
+                if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(t), y_axis.map_value(y_val)) {
+                    crate::markers::emit_marker(&mut scene.primitives, PointPt::new(px, py), &excl_marker, Some(r));
+                }
+            }
+        }
+        if let Some(end_pt) = km_cohort_right_end_pt(cohort, &x_axis, &y_axis, cohort_scale) {
+            direct_candidates.push(crate::scales::direct_labels::DirectLabelCandidate {
+                series_index: idx,
+                label: cohort.label.clone(),
+                end_pt,
+                color: cohort.color,
+                user_offset_pt: graph.spec.series.get(idx).and_then(|s| s.direct_label_offset_pt),
+            });
+        }
+        legend_entries.push(LegendEntry::line(cohort.label.clone(), cohort.color, LineDashStyle::Solid));
     }
 
     if show_nar {
         draw_number_at_risk_table(scene, r, &cohorts, &x_axis, &style);
     }
-    draw_legend_entries(scene, &graph.spec, &legend_entries, doc, typography);
+    let direct_placed = direct_candidates.len() == cohorts.len()
+        && crate::scales::direct_labels::try_place_and_render_direct_labels(scene, &graph.spec, doc, info_id, &style, &direct_candidates, typography);
+    if !direct_placed {
+        let _ = render_legend_with_placement(
+            &graph.spec.legend,
+            &legend_entries,
+            doc,
+            info_id,
+            LegendPlacement { outside_right: true, marker_sizing: MarkerSizingMode::from_profile(style.profile), ..Default::default() },
+            scene,
+            typography,
+        );
+    }
     Ok(())
+}
+
+fn km_cohort_right_end_pt(cohort: &KmCurveData, x_axis: &SegmentedAxis, y_axis: &SegmentedAxis, scale_pct: f64) -> Option<PointPt> {
+    let last_step = cohort.steps.last()?;
+    let max_cens = cohort.censored_times.iter().map(|&(t, _, _)| t).filter(|t| t.is_finite()).max_by(f64::total_cmp);
+    let tail_t = max_cens.map_or(last_step.time, |mc| mc.max(last_step.time));
+    let tail_y = transform_km_value(last_step.survival, cohort.display_metric, scale_pct);
+    if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(tail_t), y_axis.map_value(tail_y)) {
+        return Some(PointPt::new(px, py));
+    }
+    if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(last_step.time), y_axis.map_value(tail_y)) {
+        return Some(PointPt::new(px, py));
+    }
+    None
 }
 
 fn survival_y_scale_factor(spec: &GraphSpec) -> f64 {
@@ -351,6 +397,23 @@ fn build_km_from_survival_table(
         let label = style.legend_label.clone().unwrap_or_else(|| cohort_col.title.clone());
         let censored_times: Vec<(f64, Option<usize>, usize)> =
             obs.iter().filter(|o| o.status == SurvivalStatus::Censored).map(|o| (o.time, Some(o.row), c_idx)).collect();
+        let mut excluded_times = Vec::new();
+        for (row_idx, time_cell) in surv.times.iter().enumerate() {
+            let Some(ev_cell) = cohort_col.cell(row_idx, 0) else { continue };
+            if ev_cell.is_empty() {
+                continue;
+            }
+            if let Some(t) = time_cell.excluded_number_value() {
+                if t >= 0.0 {
+                    excluded_times.push(t);
+                }
+            } else if ev_cell.excluded
+                && let Some(t) = time_cell.active_number()
+                && t >= 0.0
+            {
+                excluded_times.push(t);
+            }
+        }
 
         if let Some(res) = km_result
             && let Some(curve) = res.fitted_curves.iter().find(|fc| fc.data_set_index == c_idx)
@@ -391,6 +454,7 @@ fn build_km_from_survival_table(
                     n_total: obs.len(),
                     steps,
                     censored_times,
+                    excluded_times,
                     observations: obs,
                 });
                 continue;
@@ -414,6 +478,7 @@ fn build_km_from_survival_table(
                     n_total,
                     steps,
                     censored_times,
+                    excluded_times,
                     observations: obs,
                 });
             }
@@ -592,6 +657,7 @@ fn build_km_from_cox_profile_tab(graph: &GraphSheet, tab: &ResultTab) -> Vec<KmC
             n_total: 0,
             steps,
             censored_times: Vec::new(),
+            excluded_times: Vec::new(),
             observations: Vec::new(),
         });
     }
@@ -649,6 +715,7 @@ fn build_km_from_result_sheet(graph: &GraphSheet, res: &ResultSheet) -> Vec<KmCu
             n_total,
             steps,
             censored_times,
+            excluded_times: Vec::new(),
             observations: Vec::new(),
         });
     }
@@ -926,11 +993,26 @@ fn draw_km_ci_band(
     y_axis: &SegmentedAxis,
     scale_pct: f64,
 ) {
+    let max_cens = cohort.censored_times.iter().map(|&(t, _, _)| t).filter(|t| t.is_finite()).max_by(f64::total_cmp);
+    let y_dom_lo = y_axis.segments.iter().map(|s| s.domain_min.min(s.domain_max)).fold(f64::INFINITY, f64::min);
+    let y_dom_hi = y_axis.segments.iter().map(|s| s.domain_min.max(s.domain_max)).fold(f64::NEG_INFINITY, f64::max);
+
     for seg_x in &x_axis.segments {
         let seg_lo = seg_x.domain_min.min(seg_x.domain_max);
         let seg_hi = seg_x.domain_min.max(seg_x.domain_max);
         let mut upper_pts = Vec::new();
         let mut lower_pts = Vec::new();
+        let map_ci_y = |ci_lo: f64, ci_hi: f64| -> Option<(f64, f64)> {
+            let (lo_v, hi_v) = transform_km_ci(ci_lo, ci_hi, cohort.display_metric, scale_pct);
+            let (lo_b, hi_b) = (lo_v.min(hi_v), lo_v.max(hi_v));
+            if !lo_b.is_finite() || !hi_b.is_finite() || hi_b < y_dom_lo - 1e-12 || lo_b > y_dom_hi + 1e-12 {
+                return None;
+            }
+            let (_, y_hi, _) = y_axis.map_clamped_to_nearest(hi_b);
+            let (_, y_lo, _) = y_axis.map_clamped_to_nearest(lo_b);
+            Some((y_hi, y_lo))
+        };
+
         if cohort.staircase {
             for win in cohort.steps.windows(2) {
                 let (Some(a), Some(b)) = (win.first(), win.get(1)) else { continue };
@@ -942,12 +1024,9 @@ fn draw_km_ci_band(
                 let (Some(xa), Some(xb)) = (seg_x.map_strict(t0), seg_x.map_strict(t1)) else {
                     continue;
                 };
-                let (lo_v, hi_v) = transform_km_ci(a.ci_lower, a.ci_upper, cohort.display_metric, scale_pct);
-                if let Some((_, y_hi)) = y_axis.map_value(hi_v) {
+                if let Some((y_hi, y_lo)) = map_ci_y(a.ci_lower, a.ci_upper) {
                     upper_pts.push((xa, y_hi));
                     upper_pts.push((xb, y_hi));
-                }
-                if let Some((_, y_lo)) = y_axis.map_value(lo_v) {
                     lower_pts.push((xa, y_lo));
                     lower_pts.push((xb, y_lo));
                 }
@@ -958,10 +1037,35 @@ fn draw_km_ci_band(
                     continue;
                 }
                 let Some(xs) = seg_x.map_strict(st.time) else { continue };
-                let (lo_v, hi_v) = transform_km_ci(st.ci_lower, st.ci_upper, cohort.display_metric, scale_pct);
-                if let (Some((_, y_hi)), Some((_, y_lo))) = (y_axis.map_value(hi_v), y_axis.map_value(lo_v)) {
+                if let Some((y_hi, y_lo)) = map_ci_y(st.ci_lower, st.ci_upper) {
                     upper_pts.push((xs, y_hi));
                     lower_pts.push((xs, y_lo));
+                }
+            }
+        }
+
+        if let Some(last_all) = cohort.steps.last() {
+            let tail_hi = max_cens.map_or(last_all.time, |mc| mc.max(last_all.time));
+            if tail_hi > last_all.time && tail_hi >= seg_lo - 1e-12 && last_all.time <= seg_hi + 1e-12 {
+                let t0 = last_all.time.max(seg_lo);
+                let t1 = tail_hi.min(seg_hi);
+                if t1 > t0
+                    && let (Some(xa), Some(xb)) = (seg_x.map_strict(t0), seg_x.map_strict(t1))
+                    && let Some((y_hi, y_lo)) = map_ci_y(last_all.ci_lower, last_all.ci_upper)
+                {
+                    if cohort.staircase {
+                        upper_pts.push((xa, y_hi));
+                        upper_pts.push((xb, y_hi));
+                        lower_pts.push((xa, y_lo));
+                        lower_pts.push((xb, y_lo));
+                    } else {
+                        if upper_pts.is_empty() {
+                            upper_pts.push((xa, y_hi));
+                            lower_pts.push((xa, y_lo));
+                        }
+                        upper_pts.push((xb, y_hi));
+                        lower_pts.push((xb, y_lo));
+                    }
                 }
             }
         }

@@ -402,8 +402,10 @@ pub(super) fn render_results_view_for_sheet_with_options(
 
     // Ctrl+PageUp / Ctrl+PageDown keyboard switching across sub-tabs (only when pane is focused).
     if pane_focused && enabled && tab_count > 1 && !ui.ctx().egui_wants_keyboard_input() {
-        let prev_pressed = ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::PageUp) || i.consume_key(Modifiers::COMMAND, Key::PageUp));
-        let next_pressed = ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::PageDown) || i.consume_key(Modifiers::COMMAND, Key::PageDown));
+        let prev_pressed = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::CTRL, Key::PageUp)
+            || crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::COMMAND, Key::PageUp);
+        let next_pressed = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::CTRL, Key::PageDown)
+            || crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::COMMAND, Key::PageDown);
         if prev_pressed {
             active_idx = if active_idx == 0 { tab_count - 1 } else { active_idx - 1 };
             select_result_tab_for_sheet(state, &rs.id, active_idx, is_primary_sheet, rcx.intents);
