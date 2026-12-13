@@ -235,7 +235,8 @@ pub(super) fn render_split_band_button(
     if left_hov || left_press {
         let half_r = CornerRadius { nw: radius.nw, sw: radius.sw, ne: 0, se: 0 };
         let bg = if left_press { tokens.toolbar_pressed_bg() } else { tokens.toolbar_hover_bg() };
-        paint_rect_snapped(ui.painter(), left_rect, half_r, bg, Stroke::NONE, StrokeKind::Inside);
+        let stroke = if left_press { Stroke::new(m.stroke_thin_pt, tokens.border) } else { Stroke::NONE };
+        paint_rect_snapped(ui.painter(), left_rect, half_r, bg, stroke, StrokeKind::Inside);
     } else if right_hov || right_press || trig_open {
         let half_r = CornerRadius { nw: 0, sw: 0, ne: radius.ne, se: radius.se };
         let bg = if right_press {
@@ -245,7 +246,8 @@ pub(super) fn render_split_band_button(
         } else {
             tokens.toolbar_hover_bg()
         };
-        paint_rect_snapped(ui.painter(), right_rect, half_r, bg, Stroke::NONE, StrokeKind::Inside);
+        let stroke = if right_press { Stroke::new(m.stroke_thin_pt, tokens.border) } else { Stroke::NONE };
+        paint_rect_snapped(ui.painter(), right_rect, half_r, bg, stroke, StrokeKind::Inside);
     }
 
     // Hover/open-only hairline divider between halves (V7.6).
@@ -491,7 +493,8 @@ pub(super) fn render_anchor_split_button(
     if top_hov || top_press {
         let half_r = CornerRadius { nw: radius.nw, ne: radius.ne, sw: 0, se: 0 };
         let bg = if top_press { tokens.toolbar_pressed_bg() } else { tokens.toolbar_hover_bg() };
-        paint_rect_snapped(ui.painter(), top_rect, half_r, bg, Stroke::NONE, StrokeKind::Inside);
+        let stroke = if top_press { Stroke::new(m.stroke_thin_pt, tokens.border) } else { Stroke::NONE };
+        paint_rect_snapped(ui.painter(), top_rect, half_r, bg, stroke, StrokeKind::Inside);
     } else if bot_hov || bot_press || trig_open {
         let half_r = CornerRadius { nw: 0, ne: 0, sw: radius.sw, se: radius.se };
         let bg = if bot_press {
@@ -501,7 +504,8 @@ pub(super) fn render_anchor_split_button(
         } else {
             tokens.toolbar_hover_bg()
         };
-        paint_rect_snapped(ui.painter(), bot_rect, half_r, bg, Stroke::NONE, StrokeKind::Inside);
+        let stroke = if bot_press { Stroke::new(m.stroke_thin_pt, tokens.border) } else { Stroke::NONE };
+        paint_rect_snapped(ui.painter(), bot_rect, half_r, bg, stroke, StrokeKind::Inside);
     }
 
     if any_hov || trig_open || any_focus {
