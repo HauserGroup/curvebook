@@ -1,7 +1,7 @@
 //! Four-stage [`ImportLinkSpec`] data import, filtering, reshaping, placement, and
 //! circular-link detection pipeline (`docs/implementation/data-tables-and-transforms.md` §6).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use curvebook_doc::{
     BaselineOperation, Cell, CellCoord, CellValue, CiBound, DataSetColumn, DataSheet, DelimitedField, DelimitedScanError, DelimitedScanOptions,
@@ -92,30 +92,39 @@ pub fn detect_link_cycles(sheets: &[DataSheet]) -> Result<Vec<SheetId>, Transfor
                 if let Some(&src_idx) = idx_by_id.get(up_id.as_str())
                     && seen.insert(src_idx)
                 {
-                    dependents[src_idx].push(dst_idx);
-                    in_degree[dst_idx] += 1;
+                    if let Some(deps) = dependents.get_mut(src_idx) {
+                        deps.push(dst_idx);
+                    }
+                    if let Some(deg) = in_degree.get_mut(dst_idx) {
+                        *deg += 1;
+                    }
                 }
             }
         }
     }
 
-    let mut queue: Vec<usize> = (0..n).filter(|&i| in_degree[i] == 0).collect();
+    let mut queue: Vec<usize> = in_degree.iter().enumerate().filter_map(|(i, &deg)| (deg == 0).then_some(i)).collect();
     let mut order = Vec::with_capacity(n);
     let mut cursor = 0;
-    while cursor < queue.len() {
-        let u = queue[cursor];
+    while let Some(&u) = queue.get(cursor) {
         cursor += 1;
-        order.push(sheets[u].id.clone());
-        for &v in &dependents[u] {
-            in_degree[v] = in_degree[v].saturating_sub(1);
-            if in_degree[v] == 0 {
-                queue.push(v);
+        if let Some(sheet) = sheets.get(u) {
+            order.push(sheet.id.clone());
+        }
+        if let Some(deps) = dependents.get(u) {
+            for &v in deps {
+                if let Some(deg) = in_degree.get_mut(v) {
+                    *deg = deg.saturating_sub(1);
+                    if *deg == 0 {
+                        queue.push(v);
+                    }
+                }
             }
         }
     }
 
     if order.len() < n {
-        let remaining: Vec<usize> = (0..n).filter(|&i| in_degree[i] > 0).collect();
+        let remaining: Vec<usize> = in_degree.iter().enumerate().filter_map(|(i, &deg)| (deg > 0).then_some(i)).collect();
         let cycle = find_sheet_cycle(sheets, &dependents, &remaining);
         return Err(TransformError::CircularDependency { cycle });
     }
@@ -127,13 +136,13 @@ fn find_sheet_cycle(sheets: &[DataSheet], adj: &[Vec<usize>], remaining: &[usize
     let mut path = Vec::new();
     let mut frames: Vec<(usize, usize)> = Vec::new();
     for &start in remaining {
-        if state[start] == 0
+        if state.get(start).copied() == Some(0)
             && let Some(idxs) = dfs_sheet_cycle_iterative(start, adj, &mut state, &mut path, &mut frames)
         {
-            return idxs.into_iter().map(|i| sheets[i].id.to_string()).collect();
+            return idxs.into_iter().filter_map(|i| sheets.get(i).map(|s| s.id.to_string())).collect();
         }
     }
-    remaining.iter().map(|&i| sheets[i].id.to_string()).collect()
+    remaining.iter().filter_map(|&i| sheets.get(i).map(|s| s.id.to_string())).collect()
 }
 
 fn dfs_sheet_cycle_iterative(
@@ -145,30 +154,39 @@ fn dfs_sheet_cycle_iterative(
 ) -> Option<Vec<usize>> {
     path.clear();
     frames.clear();
-    state[start] = 1;
+    if let Some(slot) = state.get_mut(start) {
+        *slot = 1;
+    }
     path.push(start);
     frames.push((start, 0));
 
     while let Some((node, edge_idx)) = frames.last_mut() {
         let cur_node = *node;
         let next_idx = *edge_idx;
-        if let Some(&next) = adj[cur_node].get(next_idx) {
+        if let Some(&next) = adj.get(cur_node).and_then(|edges| edges.get(next_idx)) {
             *edge_idx += 1;
-            if state[next] == 1 {
-                let pos = path.iter().position(|&x| x == next).unwrap_or(0);
-                let mut cycle = path[pos..].to_vec();
-                cycle.push(next);
-                return Some(cycle);
-            }
-            if state[next] == 0 {
-                state[next] = 1;
-                path.push(next);
-                frames.push((next, 0));
+            match state.get(next).copied() {
+                Some(1) => {
+                    let pos = path.iter().position(|&x| x == next).unwrap_or(0);
+                    let mut cycle = path.get(pos..).unwrap_or_default().to_vec();
+                    cycle.push(next);
+                    return Some(cycle);
+                }
+                Some(0) => {
+                    if let Some(slot) = state.get_mut(next) {
+                        *slot = 1;
+                    }
+                    path.push(next);
+                    frames.push((next, 0));
+                }
+                _ => {}
             }
         } else {
             let _ = frames.pop();
             let _ = path.pop();
-            state[cur_node] = 2;
+            if let Some(slot) = state.get_mut(cur_node) {
+                *slot = 2;
+            }
         }
     }
     None
@@ -397,8 +415,7 @@ fn extract_stage1(source: &LinkSource, filter: &ImportFilterSpec, payload: Impor
             let width = end_c - range.start.col + 1;
             check_transform_cell_budget(row_span.checked_mul(width), "internal result import")?;
             let mut grid = Vec::with_capacity(row_span);
-            for r in range.start.row..=end_r {
-                let row = &tab.rows[r];
+            for row in tab.rows.get(range.start.row..=end_r).unwrap_or_default() {
                 let mut row_cells = Vec::with_capacity(width);
                 for c in range.start.col..=end_c {
                     row_cells.push(row.get(c).map_or_else(Cell::empty, result_cell_to_cell));
@@ -664,27 +681,30 @@ fn apply_stage2_filter(
             return Err(TransformError::InvalidSpec { message: format!("col_window start {c0} > end {c1}") });
         }
         for row in &mut grid {
-            if c0 >= row.len() {
-                row.clear();
+            if let Some(end) = row.len().checked_sub(1).map(|last| c1.min(last))
+                && let Some(slice) = row.get(c0..=end)
+            {
+                *row = slice.to_vec();
             } else {
-                let end = c1.min(row.len() - 1);
-                *row = row[c0..=end].to_vec();
+                row.clear();
             }
         }
         for row in &mut raw_text {
-            if c0 >= row.len() {
-                row.clear();
+            if let Some(end) = row.len().checked_sub(1).map(|last| c1.min(last))
+                && let Some(slice) = row.get(c0..=end)
+            {
+                *row = slice.to_vec();
             } else {
-                let end = c1.min(row.len() - 1);
-                *row = row[c0..=end].to_vec();
+                row.clear();
             }
         }
         if !header_row.is_empty() {
-            if c0 >= header_row.len() {
-                header_row.clear();
+            if let Some(end) = header_row.len().checked_sub(1).map(|last| c1.min(last))
+                && let Some(slice) = header_row.get(c0..=end)
+            {
+                *header_row = slice.to_vec();
             } else {
-                let end = c1.min(header_row.len() - 1);
-                *header_row = header_row[c0..=end].to_vec();
+                header_row.clear();
             }
         }
     }
@@ -935,8 +955,10 @@ fn unstack_grid_by_group(grid: &[Vec<Cell>], group_col: usize) -> Result<(Vec<Ve
     let mut out = vec![vec![Cell::empty(); cols]; max_rows];
     for (c, key) in group_order.iter().enumerate() {
         if let Some(vals) = buckets.get(key) {
-            for (r, cell) in vals.iter().enumerate() {
-                out[r][c] = cell.clone();
+            for (out_row, cell) in out.iter_mut().zip(vals.iter()) {
+                if let Some(slot) = out_row.get_mut(c) {
+                    *slot = cell.clone();
+                }
             }
         }
     }
@@ -962,9 +984,46 @@ fn apply_grid_baseline(grid: &mut [Vec<Cell>], base_col: usize, op: BaselineOper
     Ok(())
 }
 
+/// Header/label lookup tables built once per grid so each row's variable resolution is `O(1)`.
+/// Lookup order and first-match semantics mirror a linear scan: exact header text, then
+/// ASCII-case-insensitive header text, then ASCII-case-insensitive default column label.
+struct ImportColumnIndex {
+    exact: HashMap<String, usize>,
+    folded: HashMap<String, usize>,
+    labels: HashMap<String, usize>,
+}
+
+impl ImportColumnIndex {
+    fn new(header_row: &[Cell], col_labels: &[String]) -> Self {
+        let mut exact = HashMap::new();
+        let mut folded = HashMap::new();
+        for (pos, cell) in header_row.iter().enumerate() {
+            if let Some(text) = cell.active_text() {
+                let t = text.trim();
+                exact.entry(t.to_owned()).or_insert(pos);
+                folded.entry(t.to_ascii_lowercase()).or_insert(pos);
+            }
+        }
+        let mut labels = HashMap::new();
+        for (pos, lbl) in col_labels.iter().enumerate() {
+            labels.entry(lbl.to_ascii_lowercase()).or_insert(pos);
+        }
+        Self { exact, folded, labels }
+    }
+
+    fn resolve(&self, name: &str) -> Option<usize> {
+        let needle = name.trim();
+        self.exact
+            .get(needle)
+            .or_else(|| self.folded.get(&needle.to_ascii_lowercase()))
+            .or_else(|| self.labels.get(&needle.to_ascii_lowercase()))
+            .copied()
+    }
+}
+
 struct ImportRowEnv<'a> {
     row: &'a [Cell],
-    header_row: &'a [Cell],
+    index: &'a ImportColumnIndex,
     col_labels: &'a [String],
     scalars: ScalarEnv<'a>,
 }
@@ -975,14 +1034,7 @@ impl crate::formula::FormulaContext for ImportRowEnv<'_> {
     }
 
     fn resolve_column_index(&self, name: &str) -> Option<usize> {
-        let needle = name.trim();
-        if let Some(pos) = self.header_row.iter().position(|c| c.active_text().is_some_and(|t| t.trim() == needle)) {
-            return Some(pos);
-        }
-        if let Some(pos) = self.header_row.iter().position(|c| c.active_text().is_some_and(|t| t.trim().eq_ignore_ascii_case(needle))) {
-            return Some(pos);
-        }
-        self.col_labels.iter().position(|lbl| lbl.eq_ignore_ascii_case(needle))
+        self.index.resolve(name)
     }
 
     fn column_count(&self) -> usize {
@@ -1018,11 +1070,12 @@ fn apply_row_exclusion_predicate(
     }
     let col_count = grid.iter().map(Vec::len).max().unwrap_or(0).max(header_row.len());
     let col_labels: Vec<String> = (0..col_count).map(default_column_label).collect();
+    let index = ImportColumnIndex::new(header_row, &col_labels);
     for (r, row) in grid.iter_mut().enumerate() {
         #[allow(clippy::cast_precision_loss)]
         let scalars = ScalarEnv::new(vec![("$row", (r + 1) as f64), ("$index", r as f64)], info_sheet);
         let excluded = {
-            let env = ImportRowEnv { row, header_row, col_labels: &col_labels, scalars };
+            let env = ImportRowEnv { row, index: &index, col_labels: &col_labels, scalars };
             eval_scalar_expr(&expr, &env)?.as_bool() == Some(true)
         };
         if excluded {
@@ -1176,8 +1229,10 @@ fn advance_col_sub(arch: &TableArchetype, base_col: usize, base_sub: usize, offs
         let mut col = base_col;
         let mut cur_sub = base_sub;
         let mut rem = offset;
-        while col < t.groups.len() && rem > 0 {
-            let cap = t.groups[col].biological_unit_count().max(1);
+        while let Some(group) = t.groups.get(col)
+            && rem > 0
+        {
+            let cap = group.biological_unit_count().max(1);
             let avail = cap.saturating_sub(cur_sub);
             if rem < avail {
                 return Ok((col, cur_sub + rem));

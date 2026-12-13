@@ -293,7 +293,9 @@ fn handle_leading_dock_shortcuts(
     intents: &mut PendingUiIntents,
 ) {
     let tree_item_has_egui_focus = state.last_focused_tree_item_id.is_some_and(|id| ui.ctx().memory(|m| m.has_focus(id)));
-    if ui.ctx().egui_wants_keyboard_input() && !tree_item_has_egui_focus {
+    if (ui.ctx().egui_wants_keyboard_input() && !tree_item_has_egui_focus)
+        || crate::egui_shell::inspect_bridge::is_inline_canvas_text_editing(&app.egui_views)
+    {
         return;
     }
 
@@ -322,7 +324,7 @@ fn handle_leading_dock_shortcuts(
         && app.shortcuts.active_combo("sheet.rename").is_none_or(str::is_empty)
         && !has_registered_shortcut(app, on_result_sheet, Key::F2, Modifiers::NONE);
     if f2_fallback_allowed
-        && ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::F2))
+        && crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::F2)
         && let Some(active_id) = app.document().active_sheet_id.clone()
     {
         begin_inline_rename(app, state, active_id);
@@ -708,7 +710,7 @@ fn render_navigator_pane(
     );
     ui.add_space(tokens.metrics.space_xs);
 
-    let visible_nodes = collect_visible_nav_nodes(app, state);
+    let visible_nodes = collect_visible_nav_nodes(Some(ui.ctx()), app, state);
     let visible_ids: Vec<SheetId> = visible_nodes
         .iter()
         .filter_map(|n| match &n.node {

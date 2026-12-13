@@ -7,7 +7,6 @@ use curvebook_doc::{PValueFormat, ResultCell, ResultSheet, ResultTab, ResultTabK
 use curvebook_math::SafeClamp;
 use egui::{Pos2, Rect};
 
-use crate::egui_shell::Tokens;
 use crate::egui_shell::sheet_find_bar::ResultFindMatchKind;
 
 /// Semantic classification of a [`ResultTab`] per `gui-layout-spec.md` §8.10.
@@ -567,9 +566,20 @@ impl CachedResultVisibleRows {
     }
 }
 
-pub(super) struct ResultTabRenderCtx<'a> {
+/// Options controlling how a results sheet renders inside a single or split pane.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::egui_shell) struct ResultsViewOptions {
+    pub enabled: bool,
+    pub pane_focused: bool,
+    pub suppress_nl_banner: bool,
+}
+
+/// Active result sheet + tab descriptor paired with [`crate::egui_shell::ShellRenderCtx`].
+#[derive(Clone, Copy)]
+pub(super) struct ResultTabTarget<'a> {
     pub(super) rs: &'a ResultSheet,
     pub(super) tab: &'a ResultTab,
-    pub(super) tokens: &'a Tokens,
+    pub(super) tab_idx: usize,
     pub(super) enabled: bool,
+    pub(super) is_survival_summary: bool,
 }

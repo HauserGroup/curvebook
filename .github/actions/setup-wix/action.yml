@@ -1,0 +1,42 @@
+name: Install pinned WiX v5 toolchain
+description: Install WiX Toolset v5.0.2 and required extensions into RUNNER_TEMP.
+inputs:
+  version:
+    description: Pinned WiX v5 version to install.
+    default: '5.0.2'
+  extensions:
+    description: Space-separated list of WiX extension short names (e.g. "UI Util").
+    default: 'UI Util'
+  policy-file:
+    description: Optional JSON file containing an `extensions` array (overrides `extensions` when set).
+    default: ''
+  tool-dir-name:
+    description: Subdirectory name under RUNNER_TEMP for the WiX tool installation.
+    default: 'curvebook-wix'
+runs:
+  using: composite
+  steps:
+    - name: Install WiX v5 and extensions
+      shell: pwsh
+      env:
+        INPUT_WIX_VERSION: ${{ inputs.version }}
+        INPUT_WIX_EXTENSIONS: ${{ inputs.extensions }}
+        INPUT_WIX_POLICY_FILE: ${{ inputs.policy-file }}
+        INPUT_WIX_TOOL_DIR_NAME: ${{ inputs.tool-dir-name }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        Set-StrictMode -Version Latest
+        $tools = Join-Path $env:RUNNER_TEMP $env:INPUT_WIX_TOOL_DIR_NAME
+        dotnet tool install --tool-path $tools wix --version $env:INPUT_WIX_VERSION
+        if ($LASTEXITCODE -ne 0) { throw 'WiX installation failed.' }
+        $tools >> $env:GITHUB_PATH
+        if ($env:INPUT_WIX_POLICY_FILE) {
+          $policy = Get-Content -Raw -LiteralPath $env:INPUT_WIX_POLICY_FILE | ConvertFrom-Json
+          $extList = @($policy.extensions)
+        } else {
+          $extList = @($env:INPUT_WIX_EXTENSIONS -split '\s+' | Where-Object { $_ })
+        }
+        foreach ($extension in $extList) {
+          & (Join-Path $tools 'wix.exe') extension add -g "WixToolset.$extension.wixext/$($env:INPUT_WIX_VERSION)"
+          if ($LASTEXITCODE -ne 0) { throw "WiX extension $extension installation failed." }
+        }

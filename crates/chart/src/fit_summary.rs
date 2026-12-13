@@ -656,24 +656,15 @@ pub(crate) fn evaluate_fit_summary_placement_with_typography(
     // 2. Evaluate all 4 AutoInset corners inside `plot_rect_pt`.
     let max_inset_w = (r.width - 2.0 * CARD_INSET_MARGIN_PT).max(0.0);
     let (inset_fs, inset_w, inset_h) = resolve_scaled_font_for_width(entries, base_pt, min_pt, max_inset_w, typography);
-    let mut inset_candidates = [adjacent; 4];
-    for (idx, corner) in InsetCorner::ALL_ORDERED.into_iter().enumerate() {
+    let inset_candidates = InsetCorner::ALL_ORDERED.map(|corner| {
         let (ix, iy) = match corner {
             InsetCorner::TopLeft => (r.x + CARD_INSET_MARGIN_PT, r.y + CARD_INSET_MARGIN_PT),
             InsetCorner::TopRight => (r.right() - inset_w - CARD_INSET_MARGIN_PT, r.y + CARD_INSET_MARGIN_PT),
             InsetCorner::BottomLeft => (r.x + CARD_INSET_MARGIN_PT, r.bottom() - inset_h - CARD_INSET_MARGIN_PT),
             InsetCorner::BottomRight => (r.right() - inset_w - CARD_INSET_MARGIN_PT, r.bottom() - inset_h - CARD_INSET_MARGIN_PT),
         };
-        inset_candidates[idx] = score_candidate(
-            PlacementStrategy::AutoInset,
-            Some(corner),
-            RectPt::new(ix, iy, inset_w, inset_h),
-            inset_fs,
-            min_pt,
-            scene,
-            curve_samples_pt,
-        );
-    }
+        score_candidate(PlacementStrategy::AutoInset, Some(corner), RectPt::new(ix, iy, inset_w, inset_h), inset_fs, min_pt, scene, curve_samples_pt)
+    });
 
     let mut best_inset = inset_candidates[0];
     for cand in inset_candidates.iter().skip(1).copied() {

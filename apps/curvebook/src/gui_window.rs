@@ -328,7 +328,7 @@ impl CurveBookNativeApp {
                     }
                 }
                 Err(err) => {
-                    open_errors.push(err);
+                    open_errors.push(err.to_string());
                 }
             }
         }
@@ -430,16 +430,16 @@ impl CurveBookNativeApp {
         &mut self,
         window_id: DesktopWindowId,
         severity: NoticeSeverity,
-        message: String,
+        message: impl Into<String>,
         remediation: Option<String>,
         key: Option<NoticeKey>,
     ) {
         if let Ok(win) = self.runtime.window_mut(window_id) {
-            win.app_mut().canvas_dialogs.publish_notice(severity, message, remediation, key);
+            win.app_mut().canvas_dialogs.publish_notice(severity, message.into(), remediation, key);
         }
     }
 
-    pub(crate) fn set_window_status_banner(&mut self, window_id: DesktopWindowId, message: String) {
+    pub(crate) fn set_window_status_banner(&mut self, window_id: DesktopWindowId, message: impl Into<String>) {
         self.set_window_notice(window_id, NoticeSeverity::Error, message, None, None);
     }
 
@@ -507,7 +507,7 @@ impl CurveBookNativeApp {
             win.app_mut().host_draws_status_toast = true;
         }
         self.render_window_switcher_strip(ui);
-        if !self.close_dialog_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Q)) {
+        if curvebook_ui_egui::egui_shell::ui_kit::consume_key_if_ctx(&ctx, !self.close_dialog_open, egui::Modifiers::COMMAND, egui::Key::Q) {
             let quit_win_id = self.active_window_id();
             self.execute_menu_command(Some(&ctx), quit_win_id, "app.quit");
         }

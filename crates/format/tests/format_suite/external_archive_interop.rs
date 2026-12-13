@@ -3512,3 +3512,143 @@ fn import_prism_embedded_v9_oversized_title_normalizes_and_forwards_warnings() {
         report.warnings
     );
 }
+
+#[test]
+fn prism_roundtrip_preserves_excluded_x_cells_on_generated_sequences() {
+    use curvebook_doc::{SequenceProgression, XColumnMode};
+
+    let mut doc = ProjectDocument::new("Generated X Exclusions").unwrap();
+
+    let mut xy_arith = XyTable::new_with_x_mode(
+        XColumnMode::GeneratedSequence { start: 0.0, step: 2.0, progression: SequenceProgression::Arithmetic },
+        SubcolumnMode::Single,
+        1,
+        4,
+    )
+    .unwrap();
+    for r in 0..4 {
+        xy_arith.data_sets[0].cells[r][0] = Cell::number((r as f64) + 10.0);
+    }
+    let mut arith_sheet = DataSheet::new("xy-arith", "Arithmetic", TableArchetype::Xy(xy_arith)).unwrap();
+    arith_sheet.set_x_or_time_excluded(1, 0, true).unwrap();
+    arith_sheet.set_x_or_time_excluded(3, 0, true).unwrap();
+    doc.add_data_sheet(arith_sheet).unwrap();
+
+    let mut xy_geom = XyTable::new_with_x_mode(
+        XColumnMode::GeneratedSequence { start: 1.0, step: 10.0, progression: SequenceProgression::Geometric },
+        SubcolumnMode::Single,
+        1,
+        4,
+    )
+    .unwrap();
+    for r in 0..4 {
+        xy_geom.data_sets[0].cells[r][0] = Cell::number((r as f64) + 20.0);
+    }
+    let mut geom_sheet = DataSheet::new("xy-geom", "Geometric", TableArchetype::Xy(xy_geom)).unwrap();
+    geom_sheet.set_x_or_time_excluded(2, 0, true).unwrap();
+    doc.add_data_sheet(geom_sheet).unwrap();
+
+    let exported = export_prism_bytes(&doc).unwrap();
+    let imported = import_prism_bytes(&exported.bytes).unwrap();
+
+    let TableArchetype::Xy(re_arith) = &imported.document.data_sheets[0].archetype else {
+        panic!("expected Xy for arithmetic sheet");
+    };
+    assert!(!re_arith.x_cells[0][0].excluded);
+    assert!(re_arith.x_cells[1][0].excluded, "arithmetic generated X row 1 exclusion must round-trip");
+    assert!(!re_arith.x_cells[2][0].excluded);
+    assert!(re_arith.x_cells[3][0].excluded, "arithmetic generated X row 3 exclusion must round-trip");
+
+    let TableArchetype::Xy(re_geom) = &imported.document.data_sheets[1].archetype else {
+        panic!("expected Xy for geometric sheet");
+    };
+    assert!(!re_geom.x_cells[0][0].excluded);
+    assert!(!re_geom.x_cells[1][0].excluded);
+    assert!(re_geom.x_cells[2][0].excluded, "geometric generated X row 2 exclusion must round-trip");
+    assert!(!re_geom.x_cells[3][0].excluded);
+}
+
+#[test]
+fn prism_rich_text_roundtrip_escapes_literal_tags_and_preserves_underline_and_color() {
+    use curvebook_format::prism::schema::parse_rich_text_value;
+
+    // Unstyled literal tags must be escaped on import so they are never promoted to formatting.
+    let (markup_str, plain_str) = parse_rich_text_value(&json!("<b>lit</b>"));
+    assert_eq!(markup_str, r"\<b>lit\</b>");
+    assert_eq!(plain_str, "<b>lit</b>");
+
+    let (markup_obj, plain_obj) = parse_rich_text_value(&json!({ "string": "<u>raw</u>", "formatting": [] }));
+    assert_eq!(markup_obj, r"\<u>raw\</u>");
+    assert_eq!(plain_obj, "<u>raw</u>");
+
+    // Styled underline + color round-trip through .prism export -> import.
+    let mut doc = ProjectDocument::new("RichText Roundtrip").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 1).unwrap();
+    col.data_sets[0].title = String::from(r"\<b>lit\</b>");
+    col.data_sets[1].title = String::from("<u>flag</u>");
+    col.data_sets[2].title = String::from("<color=#FF0000>alert</color>");
+    col.data_sets[0].cells[0][0] = Cell::number(1.0);
+    col.data_sets[1].cells[0][0] = Cell::number(2.0);
+    col.data_sets[2].cells[0][0] = Cell::number(3.0);
+    doc.add_data_sheet(DataSheet::new("col-rt", "RT", TableArchetype::Column(col)).unwrap()).unwrap();
+
+    let exported = export_prism_bytes(&doc).unwrap();
+    let imported = import_prism_bytes(&exported.bytes).unwrap();
+    let TableArchetype::Column(re_col) = &imported.document.data_sheets[0].archetype else {
+        panic!("expected Column");
+    };
+    assert_eq!(re_col.data_sets[0].title, r"\<b>lit\</b>");
+    assert_eq!(re_col.data_sets[1].title, "<u>flag</u>");
+    assert_eq!(re_col.data_sets[2].title, "<color=#FF0000>alert</color>");
+}
+
+#[test]
+fn prism_import_rejects_excessive_data_sets_before_decompressing_entries() {
+    let over = curvebook_doc::MAX_DATA_SETS + 1;
+    let ds_uids: Vec<String> = (0..over).map(|_| String::from("missing-ds")).collect();
+    let zip = ExternalArchiveZipBuilder::new("TooManyDS")
+        .sheet_titles(&[("s1", "Huge Table")])
+        .data_sheet(
+            "s1",
+            json!({
+                "uid": "t1",
+                "format": "column",
+                "dataSets": ds_uids
+            }),
+            "1\n",
+        )
+        .build();
+
+    let err = import_prism_bytes(&zip).expect_err("MAX_DATA_SETS + 1 UIDs must fail with TooManyDataSets before loading entries");
+    assert!(
+        matches!(err, FormatError::Doc(curvebook_doc::DocError::TooManyDataSets { count, max }) if count == over && max == curvebook_doc::MAX_DATA_SETS),
+        "expected TooManyDataSets({over}), got {err:?}"
+    );
+}
+
+#[test]
+fn prism_rich_text_escapes_literal_tags_and_preserves_underline_and_color() {
+    use curvebook_format::prism::schema::parse_rich_text_value;
+
+    // CB-944: Plain return paths escape literal CurveBook tags.
+    let (markup_str, plain_str) = parse_rich_text_value(&json!("Literal <b>tag</b>"));
+    assert_eq!(plain_str, "Literal <b>tag</b>");
+    assert_eq!(markup_str, r"Literal \<b>tag\</b>");
+
+    let (markup_no_fmt, plain_no_fmt) = parse_rich_text_value(&json!({ "string": "Literal <i>x</i>", "formatting": [] }));
+    assert_eq!(plain_no_fmt, "Literal <i>x</i>");
+    assert_eq!(markup_no_fmt, r"Literal \<i>x\</i>");
+
+    // CB-944: Decode underline and color written by CurveBook's .prism exporter.
+    let rich = json!({
+        "string": "RedU",
+        "version": 1,
+        "formatting": [
+            { "range": "0~3", "attributes": { "underline": true, "color": "#CC3311" } }
+        ]
+    });
+    let (markup, plain) = parse_rich_text_value(&rich);
+    assert_eq!(plain, "RedU");
+    // Import emits color as the outermost tag (`push_styled_rich_text_segment`).
+    assert_eq!(markup, "<color=#CC3311><u>RedU</u></color>");
+}

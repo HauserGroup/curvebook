@@ -343,3 +343,167 @@ fn show_significance_stars_defaults_false_and_toggles_via_commands() {
     assert!(!session.document().result_sheet(&SheetId::new("t_default")).expect("t_default").analysis.show_significance_stars);
     assert!(collect_stars(&session, "t_default").iter().all(String::is_empty));
 }
+
+#[test]
+fn robust_spread_harrell_davis_and_shift_function_wire_and_report_honestly() {
+    use crate::methods_report::{ReportFormat, generate_methods_report};
+
+    let mut session = session_with_col_data();
+
+    // 1. Descriptive stats with robust spread + Harrell-Davis quantiles + bootstrap CI.
+    session
+        .execute(
+            "stats.run",
+            json!({
+                "source_sheet_id": "col1",
+                "sheet_id": "desc_robust",
+                "kind": "descriptive",
+                "quantile_estimator": "harrell_davis",
+                "visible_metrics": { "robust_spread": true },
+                "bootstrap_ci": { "method": "bca", "resamples": 300, "seed": 11 }
+            }),
+        )
+        .expect("descriptive robust spread + Harrell-Davis");
+    let desc_res = session.document().result_sheet(&SheetId::new("desc_robust")).expect("desc_robust");
+    assert!(desc_res.scalars.iter().any(|s| s.key == "MadUnscaled"));
+    assert!(desc_res.scalars.iter().any(|s| s.key == "MadScaled"));
+    assert!(desc_res.scalars.iter().any(|s| s.key == "RobustSn"));
+    assert!(desc_res.scalars.iter().any(|s| s.key == "RobustQn"));
+    assert!(desc_res.scalars.iter().any(|s| s.key == "BootstrapQ1Lower"));
+
+    // 2. Doksum shift function via shorthand.
+    session
+        .execute(
+            "stats.run",
+            json!({
+                "source_sheet_id": "col1",
+                "sheet_id": "sf_res",
+                "kind": "shift_function",
+                "bootstrap_ci": { "method": "percentile", "resamples": 300, "seed": 17 }
+            }),
+        )
+        .expect("doksum shift_function");
+    let sf_res = session.document().result_sheet(&SheetId::new("sf_res")).expect("sf_res");
+    assert!(sf_res.tabs.iter().any(|t| t.id == "shift-function"));
+    assert!(sf_res.scalars.iter().any(|s| s.key == "ShiftD50"));
+    assert!(sf_res.scalars.iter().any(|s| s.key == "SimultaneousCriticalValue"));
+
+    // 3. Methods report prose reflects executed robust spread, Harrell-Davis, and shift function.
+    let desc_md = generate_methods_report(session.document(), &SheetId::new("desc_robust"), ReportFormat::Markdown).expect("desc methods report");
+    assert!(desc_md.contains("Harrell-Davis"), "methods report should mention Harrell-Davis: {desc_md}");
+    assert!(
+        desc_md.contains("spread of observations rather than the sampling precision"),
+        "methods report should distinguish data spread from precision: {desc_md}"
+    );
+    let sf_md = generate_methods_report(session.document(), &SheetId::new("sf_res"), ReportFormat::Markdown).expect("sf methods report");
+    assert!(sf_md.contains("Doksum's (1974) decile shift function"), "methods report should describe Doksum shift function: {sf_md}");
+    assert!(sf_md.contains("seed = 17"), "methods report should record executed bootstrap seed: {sf_md}");
+}
+
+#[test]
+fn trimmed_means_yuen_and_anova_engine_shorthands_validation_and_methods_report() {
+    use curvebook_doc::ColumnTable;
+
+    let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 10).unwrap();
+    table.data_sets[0].title = String::from("Control");
+    table.data_sets[1].title = String::from("DrugA");
+    table.data_sets[2].title = String::from("DrugB");
+    let c0 = [1.2, 2.3, 2.9, 3.1, 3.5, 4.0, 4.2, 4.8, 5.1, 18.5];
+    let c1 = [2.0, 2.5, 3.0, 3.2, 3.8, 4.1, 4.5, 5.0, 6.2, 25.0];
+    let c2 = [5.0, 5.5, 6.0, 6.8, 7.2, 7.9, 8.5, 9.0, 9.8, 45.0];
+    for i in 0..10 {
+        table.data_sets[0].cells[i][0] = Cell::number(c0[i]);
+        table.data_sets[1].cells[i][0] = Cell::number(c1[i]);
+        table.data_sets[2].cells[i][0] = Cell::number(c2[i]);
+    }
+    let mut doc = ProjectDocument::new("Yuen Test").unwrap();
+    doc.add_data_sheet(DataSheet::new("col1", "Data", TableArchetype::Column(table)).unwrap()).unwrap();
+    let mut session = Session::from_document(doc);
+
+    // 1. Unpaired Yuen shorthand + honest methods report
+    session
+        .execute(
+            "stats.run",
+            json!({
+                "source_sheet_id": "col1",
+                "sheet_id": "yuen_unpaired",
+                "kind": "yuen_t",
+                "selected_data_sets": [0, 1],
+                "trim_proportion": 0.20,
+                "bootstrap_ci": { "method": "bca", "resamples": 500, "seed": 42 }
+            }),
+        )
+        .expect("unpaired yuen_t");
+
+    // 2. Paired Yuen — both estimands
+    session
+        .execute(
+            "stats.run",
+            json!({
+                "source_sheet_id": "col1",
+                "sheet_id": "yuen_paired_diff",
+                "kind": "paired_yuen_t",
+                "selected_data_sets": [0, 1],
+                "trim_proportion": 0.20,
+                "paired_trimmed_estimand": "within_pair_differences"
+            }),
+        )
+        .expect("paired yuen within_pair_differences");
+
+    session
+        .execute(
+            "stats.run",
+            json!({
+                "source_sheet_id": "col1",
+                "sheet_id": "yuen_paired_marg",
+                "kind": "paired_yuen_t",
+                "selected_data_sets": [0, 1],
+                "trim_proportion": 0.20,
+                "paired_trimmed_estimand": "marginal_trimmed_means"
+            }),
+        )
+        .expect("paired yuen marginal_trimmed_means");
+
+    // 3. Trimmed-means one-way ANOVA
+    session
+        .execute(
+            "stats.run",
+            json!({
+                "source_sheet_id": "col1",
+                "sheet_id": "trimmed_anova",
+                "kind": "trimmed_means_anova",
+                "trim_proportion": 0.20
+            }),
+        )
+        .expect("trimmed_means_anova");
+
+    // 4. Out-of-range trim_proportion must be rejected cleanly
+    assert!(
+        session
+            .execute(
+                "stats.run",
+                json!({
+                    "source_sheet_id": "col1",
+                    "sheet_id": "yuen_bad",
+                    "kind": "yuen_t",
+                    "selected_data_sets": [0, 1],
+                    "trim_proportion": 0.50
+                }),
+            )
+            .is_err()
+    );
+
+    // 5. Methods report prose must state executed trim %, trimmed counts, population trimmed means (not arithmetic means), and paired estimand
+    use crate::methods_report::{ReportFormat, generate_methods_report};
+    let text_unpaired = generate_methods_report(session.document(), &SheetId::new("yuen_unpaired"), ReportFormat::PlainText).unwrap();
+    let text_paired_diff = generate_methods_report(session.document(), &SheetId::new("yuen_paired_diff"), ReportFormat::PlainText).unwrap();
+    let text_paired_marg = generate_methods_report(session.document(), &SheetId::new("yuen_paired_marg"), ReportFormat::PlainText).unwrap();
+    let text_anova = generate_methods_report(session.document(), &SheetId::new("trimmed_anova"), ReportFormat::PlainText).unwrap();
+    let text = format!("{text_unpaired}\n{text_paired_diff}\n{text_paired_marg}\n{text_anova}");
+    assert!(text.contains("trimmed population means (not arithmetic means)"), "missing trimmed-mean estimand prose:\n{text}");
+    assert!(text.contains("20% trimming per tail"), "missing 20% trim proportion:\n{text}");
+    assert!(text.contains("2 value(s) trimmed from each tail"), "missing per-tail trimmed counts:\n{text}");
+    assert!(text.contains("trimmed mean of within-pair differences"), "missing within-pair estimand:\n{text}");
+    assert!(text.contains("difference between marginal trimmed population means"), "missing marginal estimand:\n{text}");
+    assert!(text.contains("studentized bootstrap-t confidence interval"), "missing studentized bootstrap-t prose:\n{text}");
+}

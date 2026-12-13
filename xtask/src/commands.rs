@@ -1,11 +1,8 @@
 //! Regenerate or verify `docs/commands.md` via `curvebook-engine`'s `gen_commands` example.
 
-use std::fs;
 use std::path::Path;
 
-use curvebook_platform::write_atomic;
-
-use crate::scan_util::normalize_newlines;
+use crate::scan_util::sync_generated_file;
 
 const USAGE: &str = "usage: cargo xtask commands [--check]";
 
@@ -29,22 +26,16 @@ pub fn run(root: &Path, check: bool) -> Result<(), String> {
         String::from_utf8(raw).map_err(|e| format!("gen_commands emitted non-UTF-8 output: {e}"))?
     };
     let doc_path = root.join("docs/commands.md");
-
+    sync_generated_file(&doc_path, &expected, check, "commands")?;
     if check {
-        let existing = fs::read_to_string(&doc_path).map_err(|e| format!("read {}: {e}", doc_path.display()))?;
-        if normalize_newlines(&existing) != normalize_newlines(&expected) {
-            return Err(format!("commands: `{}` is out of sync with curvebook_engine::cmd; run `cargo xtask commands`", doc_path.display()));
-        }
         let count = expected
             .lines()
             .find_map(|line| line.strip_prefix("Registered commands: ").and_then(|rest| rest.trim().parse::<usize>().ok()))
             .unwrap_or(0);
         println!("commands: docs/commands.md verified ({count} commands)");
-        return Ok(());
+    } else {
+        println!("commands: regenerated {}", doc_path.display());
     }
-
-    write_atomic(&doc_path, expected.as_bytes()).map_err(|e| format!("write {}: {e}", doc_path.display()))?;
-    println!("commands: regenerated {}", doc_path.display());
     Ok(())
 }
 

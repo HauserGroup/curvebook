@@ -587,6 +587,70 @@ pub struct TheoreticalDistributionSpec {
     pub cumulative: bool,
 }
 
+/// Comparison family for direct nonlinear parameter contrasts across fitted curves (R26.16).
+///
+/// Reference: Bates, D. M. & Watts, D. G. (1988). *Nonlinear Regression Analysis and Its Applications*. Wiley.
+/// Reference: Motulsky, H. & Christopoulos, A. (2004). *Fitting Models to Biological Data Using Linear and Nonlinear Regression*. Oxford University Press.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum CurveContrastFamily {
+    /// Compare all unordered curve pairs `(A, B)` with `A < B` (`m = G(G - 1) / 2` pairs per contrasted parameter).
+    #[default]
+    #[serde(alias = "all_pairs", alias = "all", alias = "pairwise")]
+    AllPairs,
+    /// Compare every other curve `B` against a designated control curve `A` (`m = G - 1` pairs per contrasted parameter).
+    #[serde(alias = "vs_control", alias = "control")]
+    VsControl {
+        /// Zero-based dataset index of the reference control curve `A` in `Delta_theta = theta_B - theta_A`.
+        control_dataset_index: usize,
+    },
+}
+
+/// Multiplicity adjustment applied to pairwise curve parameter contrast *p*-values (R26.16).
+///
+/// Reference: Holm, S. (1979). A simple sequentially rejective multiple test procedure. *Scandinavian Journal of Statistics* 6(2), 65–70.
+/// Reference: Benjamini, Y. & Hochberg, Y. (1995). Controlling the false discovery rate: a practical and powerful approach to multiple testing. *Journal of the Royal Statistical Society, Series B* 57(1), 289–300.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum CurveContrastAdjustment {
+    /// Holm–Bonferroni step-down family-wise error rate (FWER) control (Holm 1979; default).
+    #[default]
+    #[serde(alias = "holm", alias = "holm_bonferroni", alias = "fwer")]
+    Holm,
+    /// No multiplicity adjustment (nominal per-comparison error rate).
+    #[serde(alias = "unadjusted", alias = "none")]
+    Unadjusted,
+    /// Benjamini–Hochberg step-up false discovery rate (FDR) control (Benjamini & Hochberg 1995).
+    #[serde(alias = "benjamini_hochberg_fdr", alias = "bh_fdr", alias = "bh", alias = "fdr")]
+    BenjaminiHochbergFdr,
+}
+
+const fn default_prefer_profile_ci() -> bool {
+    true
+}
+
+/// Specification for direct parameter contrasts (`Delta_theta = theta_B - theta_A`) and pairwise
+/// comparisons across jointly fitted nonlinear curves (R26.16).
+///
+/// Contrasts are computed from the joint global fit (never a naive separate-fit Wald *t* test),
+/// preferring reparameterized profile-likelihood CIs (Bates & Watts 1988; Venzon & Moolgavkar 1988)
+/// and falling back to joint-covariance Wald CIs only when profiling is unavailable or unbounded.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CurveParameterContrastSpec {
+    /// Pairwise contrast family (`AllPairs` or `VsControl { control_dataset_index }`).
+    pub family: CurveContrastFamily,
+    /// Multiplicity adjustment applied across pairs (`Holm` by default).
+    pub adjustment: CurveContrastAdjustment,
+    /// Prefer reparameterized profile-likelihood CIs over joint-covariance Wald CIs (default `true`).
+    #[serde(default = "default_prefer_profile_ci")]
+    pub prefer_profile_ci: bool,
+}
+
+impl Default for CurveParameterContrastSpec {
+    fn default() -> Self {
+        Self { family: CurveContrastFamily::AllPairs, adjustment: CurveContrastAdjustment::Holm, prefer_profile_ci: true }
+    }
+}
+
 /// Complete nonlinear regression specification (`crates/fit`).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NonlinearFitSpec {
@@ -730,6 +794,9 @@ pub struct NonlinearFitSpec {
     /// When `true`, emits extended goodness-of-fit metrics (Adjusted `R^2`, Weighted `R^2`, RMSE, and Poisson pseudo-`R^2` / NLL / dispersion).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub emit_extra_gof: bool,
+    /// Optional direct parameter contrast and pairwise comparison specification across fitted curves (R26.16).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameter_contrasts: Option<CurveParameterContrastSpec>,
 }
 
 impl NonlinearFitSpec {
@@ -789,6 +856,7 @@ impl NonlinearFitSpec {
             relational_constraints: Vec::new(),
             plot_distribution: None,
             emit_extra_gof: false,
+            parameter_contrasts: None,
         }
     }
 

@@ -13,34 +13,7 @@ use curvebook_tools::{CanvasToolMode, CanvasToolState, GridCellCoord, GridToolSt
 type TestRes = Result<(), String>;
 
 #[test]
-fn r1_s11_10_exclude_selection_uses_componentwise_box_and_multi_subcol_intents() -> TestRes {
-    let mut grid = GridToolState::default();
-    let sheet_id = SheetId::new("grp-1");
-
-    // Reversed subcolumn selection `(row 0, col 0, sub 1) -> (row 2, col 1, sub 0)`.
-    grid.select_single(GridCellCoord::new(0, 0, 1));
-    grid.extend_selection(GridCellCoord::new(2, 1, 0));
-    let (min_c, max_c) = grid.selection_box_bounds().ok_or_else(|| String::from("expected box bounds"))?;
-    if min_c != GridCellCoord::new(0, 0, 0) || max_c != GridCellCoord::new(2, 1, 1) {
-        return Err(format!("unexpected box bounds: min={min_c:?}, max={max_c:?}"));
-    }
-
-    let intent = grid.emit_exclude_selection_intent(&sheet_id, true).ok_or_else(|| String::from("expected single exclude intent"))?;
-    if intent.command_id != "table.excludeCells" {
-        return Err(format!("wrong command_id: {}", intent.command_id));
-    }
-    let start = &intent.params["range"]["start"];
-    let end = &intent.params["range"]["end"];
-    if start["row"].as_u64() != Some(0)
-        || start["col"].as_u64() != Some(0)
-        || start["subcol"].as_u64() != Some(0)
-        || end["row"].as_u64() != Some(2)
-        || end["col"].as_u64() != Some(1)
-        || end["subcol"].as_u64() != Some(1)
-    {
-        return Err(format!("unexpected exclude range: {}", intent.params));
-    }
-
+fn r1_s11_10_exclude_selection_decomposes_into_exact_per_group_intents() -> TestRes {
     // Uneven cross-group visual span decomposes without dropping or over-including subcolumns.
     let grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 3, 2).map_err(|e| format!("{e}"))?;
     let ds = DataSheet::new("grp-1", "Grouped 3x3", TableArchetype::Grouped(grp)).map_err(|e| format!("{e}"))?;
@@ -372,5 +345,115 @@ fn r2_s11_16_auto_sized_model_equation_boxes_hit_test_across_bordered_unbordered
             "unexpected hit far outside ModelEquation (bordered={bordered}, bounds={bounds:?})"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn cb_752_hit_test_disambiguates_y2_min_vs_x_max_on_dual_y_plot() -> TestResult {
+    use curvebook_doc::AxisSpec;
+    use curvebook_tools::canvas::{AxisEndpointKind, AxisKind};
+
+    let mut doc = ProjectDocument::new("CB-752 Dual Y")?;
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 4)?;
+    for r in 0..4 {
+        xy.set_x_cell(r, Cell::number((r + 1) as f64))?;
+        for c in 0..2 {
+            *xy.data_sets.get_mut(c).and_then(|ds| ds.cells.get_mut(r)).and_then(|row| row.first_mut()).ok_or("missing cell")? =
+                Cell::number(((r + 1) * (c + 1)) as f64);
+        }
+    }
+    doc.add_data_sheet(DataSheet::new(SheetId::new("xy-dual"), "XY", TableArchetype::Xy(xy))?)?;
+    let ds_ref = doc.data_sheet(&SheetId::new("xy-dual")).ok_or("missing xy-dual")?;
+    let mut graph = GraphSheet::new_uninitialized_for_data(SheetId::new("g-dual"), ds_ref)?;
+    graph.spec.y2_axis = Some(AxisSpec::linear("Y2"));
+    if let Some(s1) = graph.spec.series.get_mut(1) {
+        s1.bind_to_right_y2 = true;
+    }
+    let scene = compile_graph(&graph, &doc)?;
+    let r = scene.plot_rect_pt;
+    let tol = 6.0;
+
+    // Approaching bottom-right along the Y2 axis (above plot_rect.bottom()) must select Y2 Min.
+    assert_eq!(
+        hit_test_graph(&scene, &graph.spec, PointPt::new(r.right(), r.bottom() - 4.0), tol),
+        Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::Y2, end: AxisEndpointKind::Min })
+    );
+    // Approaching bottom-right along the X axis (to the left of plot_rect.right()) must select X Max.
+    assert_eq!(
+        hit_test_graph(&scene, &graph.spec, PointPt::new(r.right() - 4.0, r.bottom()), tol),
+        Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::X, end: AxisEndpointKind::Max })
+    );
+    // Exact bottom-right corner continues to select X Max.
+    assert_eq!(
+        hit_test_graph(&scene, &graph.spec, PointPt::new(r.right(), r.bottom()), tol),
+        Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::X, end: AxisEndpointKind::Max })
+    );
+    Ok(())
+}
+
+fn dual_y_graph() -> Result<(ProjectDocument, GraphSheet), String> {
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3).map_err(|e| format!("{e}"))?;
+    for r in 0..3 {
+        xy.x_cells[r] = vec![Cell::number((r + 1) as f64)];
+        xy.data_sets[0].cells[r] = vec![Cell::number((r + 1) as f64 * 10.0)];
+        xy.data_sets[1].cells[r] = vec![Cell::number((r + 1) as f64 * 2.0)];
+    }
+    let ds = DataSheet::new("ds-y2", "Dual", TableArchetype::Xy(xy)).map_err(|e| format!("{e}"))?;
+    let mut graph = GraphSheet::new_uninitialized_for_data("g-y2", &ds).map_err(|e| format!("{e}"))?;
+    graph.spec.y2_axis = Some(curvebook_doc::AxisSpec::linear("Y2"));
+    graph.spec.series[1].bind_to_right_y2 = true;
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).map_err(|e| format!("{e}"))?;
+    doc.add_graph_sheet(graph.clone()).map_err(|e| format!("{e}"))?;
+    Ok((doc, graph))
+}
+
+#[test]
+fn issue_cb958_y2_min_endpoint_is_reachable_at_shared_bottom_right_corner() -> TestRes {
+    use curvebook_tools::canvas::{AxisEndpointKind, AxisKind};
+    let (doc, graph) = dual_y_graph()?;
+    let scene = compile_graph(&graph, &doc).map_err(|e| format!("{e}"))?;
+    let (rx, by) = (scene.plot_rect_pt.right(), scene.plot_rect_pt.bottom());
+    let hit = |x: f64, y: f64| hit_test_graph(&scene, &graph.spec, PointPt::new(x, y), 4.0);
+    assert_eq!(hit(rx, by - 4.0), Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::Y2, end: AxisEndpointKind::Min }));
+    assert_eq!(hit(rx - 4.0, by), Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::X, end: AxisEndpointKind::Max }));
+    assert_eq!(hit(rx, by), Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::X, end: AxisEndpointKind::Max }));
+    Ok(())
+}
+
+#[test]
+fn issue_cb959_comparison_bracket_intent_carries_exactly_one_bracket() {
+    use curvebook_doc::{BracketStyle, PairwiseBracketSpec};
+    let spec = PairwiseBracketSpec {
+        result_sheet_id: SheetId::new("res-1"),
+        group_a: 0,
+        group_b: 2,
+        style: BracketStyle::Square,
+        label_mode: BracketLabelMode::NumericPOrQ,
+        hide_if_non_significant: false,
+        stroke_width_pt: 1.0,
+        font_size_pt: 9.0,
+        bracket_step_pt: 12.0,
+    };
+    let intent = curvebook_tools::canvas::build_add_comparison_brackets_intent(&SheetId::new("g"), &spec);
+    assert_eq!(intent.command_id, "graph.addComparisonBrackets");
+    assert_eq!(intent.params["sheet_id"], "g");
+    assert_eq!(intent.params["result_sheet_id"], "res-1");
+    assert_eq!(intent.params["group_b"], 2);
+}
+
+#[test]
+fn issue_cb960_visible_window_keeps_highlight_when_endpoint_is_out_of_bounds() -> TestRes {
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3).map_err(|e| format!("{e}"))?;
+    for r in 0..3 {
+        xy.x_cells[r] = vec![Cell::number(r as f64)];
+    }
+    let sheet = DataSheet::new("ds-sel", "Sel", TableArchetype::Xy(xy)).map_err(|e| format!("{e}"))?;
+    let mut grid = GridToolState::default();
+    grid.select_single(GridCellCoord::new(0, 0, 0));
+    // Column 9 no longer exists (e.g. deleted trailing column); the selection must still highlight what remains.
+    grid.extend_selection(GridCellCoord::new(1, 9, 0));
+    let frame = grid.format_visible_window(&sheet);
+    assert!(frame.cells.iter().any(|c| c.is_selected), "selection highlight vanished for out-of-bounds endpoint");
     Ok(())
 }

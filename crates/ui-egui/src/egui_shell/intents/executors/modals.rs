@@ -309,7 +309,7 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
             if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ImportReshape) || app.grid.import_reshape.open {
                 if app.grid.import_reshape.mode == crate::grid_view::ImportReshapeMode::TidyLongPivot {
                     app.grid.import_reshape.tidy_csv = clip;
-                    app.egui_views.import_wizard.reshape_tidy_csv_draft = app.grid.import_reshape.tidy_csv.clone();
+                    app.egui_views.import_wizard.tidy.tidy_csv_draft = app.grid.import_reshape.tidy_csv.clone();
                 } else {
                     let parsed = app
                         .grid
@@ -322,7 +322,7 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
                         app.grid.import_reshape.plate_roles =
                             import_wizard::default_plate_roles(expected == 384, app.grid.import_reshape.subtract_blank_mean);
                     }
-                    app.egui_views.import_wizard.plate_values_draft = app
+                    app.egui_views.import_wizard.plate.values_draft = app
                         .grid
                         .import_reshape
                         .plate_values
@@ -333,7 +333,7 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
                 }
             } else if app.grid.import.open {
                 app.grid.import.raw_text = clip.clone();
-                app.egui_views.import_wizard.raw_source_draft = clip;
+                app.egui_views.import_wizard.wizard.raw_source_draft = clip;
             }
             Ok(UiIntentOutcome::ShellUpdated)
         }
@@ -498,25 +498,25 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
         }
         UiIntent::SetGallerySelection { sheet_ids } => {
             app.nav.gallery.selected_ids = sheet_ids.into_iter().collect();
-            let doc = app.session.document().clone();
-            app.nav.sync_gallery(&doc);
+            let doc = app.session.document();
+            app.nav.sync_gallery(doc);
         }
         UiIntent::SetGalleryViewOptions { search_query, sort_order, current_family_only } => {
-            let doc = app.session.document().clone();
+            let doc = app.session.document();
             if let Some(ref q) = search_query {
                 app.egui_views.center_stage.gallery_search = q.clone();
                 app.egui_views.center_stage.last_synced_gallery_search = q.clone();
             }
-            app.nav.set_gallery_view_options(&doc, search_query, sort_order, current_family_only);
+            app.nav.set_gallery_view_options(doc, search_query, sort_order, current_family_only);
         }
         UiIntent::OpenExportFigure { sheet_id, target_selected } => {
-            let doc = app.session.document().clone();
-            app.canvas_dialogs.open_export_figure_for_doc(&doc, &sheet_id);
+            let doc = app.session.document();
+            app.canvas_dialogs.open_export_figure_for_doc(doc, &sheet_id);
             app.egui_views.app_modals.reset_export_figure();
             app.egui_views.app_modals.export_selected_gallery_scope = target_selected;
         }
         UiIntent::OpenPrintForSheets { sheet_ids } => {
-            let doc = app.session.document().clone();
+            let doc = app.session.document();
             let valid: Vec<SheetId> = sheet_ids.into_iter().filter(|id| doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some()).collect();
             if let Some(first) = valid.first() {
                 app.open_print_dialog_for(Some(first));
@@ -527,7 +527,7 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
             }
         }
         UiIntent::OpenCsvExportForSheets { sheet_ids } => {
-            let doc = app.session.document().clone();
+            let doc = app.session.document();
             let valid: Vec<SheetId> = sheet_ids.into_iter().filter(|id| doc.data_sheet(id).is_some()).collect();
             if let Some(first) = valid.first().cloned() {
                 app.canvas_dialogs.csv_export.reset_for_locale(app.locale_preset.decimal_separator);

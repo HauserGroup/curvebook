@@ -564,3 +564,60 @@ fn raster_and_emf_with_typography_apply_custom_metrics_and_record_fallbacks() ->
     );
     Ok(())
 }
+
+#[test]
+fn issue_cb956_emf_non_finite_local_clip_draws_nothing() -> TestResult {
+    use curvebook_chart::SceneRasterImage;
+    use curvebook_doc::{CropInsetsPt, ImageMimeKind};
+
+    const EMR_STROKEPATH: u32 = 64;
+    const EMR_STRETCHDIBITS: u32 = 81;
+    const EMR_ALPHABLEND: u32 = 114;
+    let drawing = |t: u32| matches!(t, EMR_FILLPATH | EMR_STROKEANDFILLPATH | EMR_STROKEPATH | EMR_STRETCHDIBITS | EMR_ALPHABLEND);
+    let build = |clip: Option<RectPt>| {
+        let mut scene = ChartScene::new("emf-nan-clip", "NaN clip", 100.0, 100.0, None);
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(RectPt::new(10.0, 10.0, 50.0, 50.0)),
+            fill: Some(FillPaint::solid(Rgba8::rgb(200, 0, 0))),
+            stroke: None,
+            clip,
+        });
+        scene.primitives.push(ScenePrimitive::RasterImage(SceneRasterImage {
+            asset_id: String::from("img"),
+            media_type: ImageMimeKind::Png,
+            pixel_size: (2, 2),
+            rgba: vec![255; 16],
+            bounds_pt: RectPt::new(20.0, 20.0, 40.0, 40.0),
+            crop: CropInsetsPt::default(),
+            rotation_deg: 0.0,
+            clip,
+        }));
+        scene
+    };
+    let count = |scene: &ChartScene| -> Result<usize, Box<dyn std::error::Error>> {
+        let emf = encode_emf(scene)?;
+        Ok(collect_records(&emf).iter().filter(|&&(t, _)| drawing(t)).count())
+    };
+    assert!(count(&build(None))? >= 2, "unclipped control scene must draw both primitives");
+    assert_eq!(count(&build(Some(RectPt { x: f64::NAN, y: 0.0, width: 10.0, height: 10.0 })))?, 0, "non-finite local clip must draw nothing");
+    assert_eq!(count(&build(Some(RectPt { x: 0.0, y: 0.0, width: f64::INFINITY, height: 10.0 })))?, 0);
+    Ok(())
+}
+
+#[test]
+fn issue_cb957_rasterizer_caps_primitive_count_and_clip_depth() {
+    use curvebook_render::{MAX_RASTER_CLIP_DEPTH, MAX_RASTER_PRIMITIVES};
+    let target = RenderTargetSpec { width_px: 16, height_px: 16, dpi: 72 };
+
+    let mut many = ChartScene::new("many", "Many", 16.0, 16.0, None);
+    many.primitives.extend(std::iter::repeat_n(ScenePrimitive::PopClip, MAX_RASTER_PRIMITIVES + 1));
+    assert!(matches!(render_scene(&many, target), Err(RenderError::InvalidTarget { .. })));
+
+    let mut deep = ChartScene::new("deep", "Deep", 16.0, 16.0, None);
+    deep.primitives.extend(std::iter::repeat_n(ScenePrimitive::PushClip { rect: RectPt::new(0.0, 0.0, 16.0, 16.0) }, MAX_RASTER_CLIP_DEPTH + 8));
+    assert!(matches!(render_scene(&deep, target), Err(RenderError::InvalidTarget { .. })));
+
+    let mut ok = ChartScene::new("ok", "Ok", 16.0, 16.0, None);
+    ok.primitives.extend(std::iter::repeat_n(ScenePrimitive::PushClip { rect: RectPt::new(0.0, 0.0, 16.0, 16.0) }, 8));
+    assert!(render_scene(&ok, target).is_ok());
+}

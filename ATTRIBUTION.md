@@ -257,7 +257,7 @@ SOFTWARE.
 
 ## Attributed Source Code
 
-Per [`docs/clean-room.md`](docs/clean-room.md#attributed-vectorcraft-gui-source-reuse) (*Attributed VectorCraft GUI source reuse*), CurveBook adapts permissively licensed (`MIT OR Apache-2.0`) pure-`egui` widget helpers and top-bar width-fitting logic from upstream repository `https://github.com/storytold/vectorcraft` at commit `644f5bc8e377730d093ac5af8967dcd055051a16`:
+Per [`docs/clean-room.md`](docs/clean-room.md#attributed-vectorcraft-source-reuse) (*Attributed VectorCraft source reuse*), CurveBook adapts permissively licensed (`MIT OR Apache-2.0`) pure-`egui` widget helpers and top-bar width-fitting logic from upstream repository `https://github.com/storytold/vectorcraft` at commit `644f5bc8e377730d093ac5af8967dcd055051a16`:
 
 - `crates/ui-egui/src/widgets/toggles.rs` -> [`crates/ui-egui/src/egui_shell/widgets.rs`](crates/ui-egui/src/egui_shell/widgets.rs) (MIT OR Apache-2.0)
 - `crates/ui-egui/src/widgets/buttons.rs` -> [`crates/ui-egui/src/egui_shell/widgets.rs`](crates/ui-egui/src/egui_shell/widgets.rs) (MIT OR Apache-2.0)
@@ -265,6 +265,31 @@ Per [`docs/clean-room.md`](docs/clean-room.md#attributed-vectorcraft-gui-source-
 - `crates/ui-egui/src/widgets/panel_chrome.rs` -> [`crates/ui-egui/src/egui_shell/widgets.rs`](crates/ui-egui/src/egui_shell/widgets.rs) (MIT OR Apache-2.0)
 - `crates/ui-egui/src/widgets/wheel_stream.rs` -> [`crates/ui-egui/src/egui_shell/widgets.rs`](crates/ui-egui/src/egui_shell/widgets.rs) (MIT OR Apache-2.0)
 - `crates/ui-egui/src/chrome.rs` (`fit_right_group`) -> [`crates/ui-egui/src/egui_shell/top_bar_fit.rs`](crates/ui-egui/src/egui_shell/top_bar_fit.rs) (MIT OR Apache-2.0)
+
+CurveBook also adapts permissively licensed (`MIT OR Apache-2.0`) bounding-box handle geometry, smart alignment guide solving, and live gesture readout formatting from `https://github.com/storytold/vectorcraft` at commit `aea2a25570596e6d4832ce07811374c16693cc43`:
+
+- `crates/tools/src/bbox.rs` -> [`crates/tools/src/bbox.rs`](crates/tools/src/bbox.rs) (MIT OR Apache-2.0)
+- `crates/tools/src/guides.rs` (and `crates/tools/src/guides/`) -> [`crates/tools/src/guides.rs`](crates/tools/src/guides.rs) (MIT OR Apache-2.0)
+- `crates/tools/src/readout.rs` -> [`crates/tools/src/readout.rs`](crates/tools/src/readout.rs) (MIT OR Apache-2.0)
+- `crates/ui-egui/src/canvas/bar_place.rs` -> [`crates/ui-egui/src/egui_shell/canvas_view/task_bar.rs`](crates/ui-egui/src/egui_shell/canvas_view/task_bar.rs) (MIT OR Apache-2.0)
+- `crates/ui-egui/src/canvas/task_bar.rs` -> [`crates/ui-egui/src/egui_shell/canvas_view/task_bar.rs`](crates/ui-egui/src/egui_shell/canvas_view/task_bar.rs) (MIT OR Apache-2.0)
+- `crates/ui-egui/src/canvas/rulers.rs` -> [`crates/ui-egui/src/egui_shell/canvas_view/layout_hud.rs`](crates/ui-egui/src/egui_shell/canvas_view/layout_hud.rs) (MIT OR Apache-2.0)
+- `crates/ui-egui/src/canvas/tests_edge_scroll.rs` -> [`crates/tools/src/canvas.rs`](crates/tools/src/canvas.rs) (`compute_edge_scroll_delta`) & [`crates/ui-egui/src/egui_shell/canvas_view.rs`](crates/ui-egui/src/egui_shell/canvas_view.rs) (MIT OR Apache-2.0)
+- `crates/ui-egui/src/canvas/drops.rs` -> [`crates/ui-egui/src/egui_shell/canvas_view.rs`](crates/ui-egui/src/egui_shell/canvas_view.rs) (`handle_canvas_image_drop`) (MIT OR Apache-2.0)
+- `crates/ui-egui/src/fields.rs` -> [`crates/tools/src/unit_expr.rs`](crates/tools/src/unit_expr.rs) & [`crates/ui-egui/src/egui_shell/unit_spinners.rs`](crates/ui-egui/src/egui_shell/unit_spinners.rs) (MIT OR Apache-2.0)
+
+CurveBook also adapts permissively licensed (`MIT OR Apache-2.0`) rich-text editing and inline text-session state-machine patterns from `https://github.com/storytold/vectorcraft` at commit `aea2a25570596e6d4832ce07811374c16693cc43`:
+
+- `crates/text/src/edit.rs` -> [`crates/text/src/edit.rs`](crates/text/src/edit.rs) (MIT OR Apache-2.0)
+- `crates/tools/src/text.rs` -> [`crates/tools/src/text_edit.rs`](crates/tools/src/text_edit.rs) (MIT OR Apache-2.0)
+- `crates/ui-egui/src/type_editing.rs` -> [`crates/ui-egui/src/egui_shell/canvas_view/graph_overlays.rs`](crates/ui-egui/src/egui_shell/canvas_view/graph_overlays.rs) (MIT OR Apache-2.0)
+
+CurveBook also adapts bounded byte-budget LRU frame-cache and single-threaded `vello_cpu` rendering setup patterns from `https://github.com/storytold/vectorcraft` at commit `aea2a25570596e6d4832ce07811374c16693cc43`:
+
+- `crates/render/src/lru.rs` -> [`crates/render/src/cache.rs`](crates/render/src/cache.rs) (MIT OR Apache-2.0)
+- `crates/render/src/lib.rs` (`single_threaded_context` / `vello_cpu` backend pattern) -> [`crates/render/src/rasterizer/vello_backend.rs`](crates/render/src/rasterizer/vello_backend.rs) (MIT OR Apache-2.0)
+- `crates/ui-egui/src/render_worker.rs` (sync fast-path / background worker coalescing pattern) -> [`crates/ui-egui/src/egui_shell/canvas_view/async_raster.rs`](crates/ui-egui/src/egui_shell/canvas_view/async_raster.rs) (MIT OR Apache-2.0)
+- `crates/ui-egui/src/canvas/raster.rs` (pure-pan pixel reuse & frame reprojection logic) -> [`crates/ui-egui/src/egui_shell/canvas_view/async_raster.rs`](crates/ui-egui/src/egui_shell/canvas_view/async_raster.rs) (MIT OR Apache-2.0)
 
 The website search Worker for `search.curvebook.org` (`R12.18`) vendors one unmodified file of the MiniSearch library. It runs only on Cloudflare and is not part of the CurveBook application:
 

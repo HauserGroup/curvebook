@@ -152,18 +152,8 @@ fn open_gallery_sheet(sheet_id: &SheetId, views: &mut EguiShellViewState, intent
 
 fn gallery_action_button(ui: &mut egui::Ui, tokens: &Tokens, spec: GalleryBtnSpec<'_>, meta: &mut FrameInspectMeta) -> egui::Response {
     let min_h = tokens.metrics.min_hit_target_pt;
-    let fill = if spec.selected { tokens.accent_strong } else { tokens.panel_bg };
-    let fg = if !spec.enabled {
-        tokens.text_disabled
-    } else if spec.selected {
-        tokens.on_accent
-    } else {
-        tokens.text_primary
-    };
-    let btn = egui::Button::new(RichText::new(spec.label).small().color(fg))
-        .min_size(Vec2::new(min_h, min_h))
-        .fill(fill)
-        .stroke(super::ui_kit::control_stroke(tokens, spec.enabled, spec.selected, false));
+    let role = if spec.selected { super::ui_kit::ButtonRole::Primary } else { super::ui_kit::ButtonRole::Secondary };
+    let btn = super::ui_kit::egui_button(ui, RichText::new(spec.label).small(), role, spec.selected).min_size(Vec2::new(min_h, min_h));
     let mut resp = ui.add_enabled(spec.enabled, btn);
     let tip = if !spec.enabled { spec.disabled_reason.unwrap_or(spec.tooltip) } else { spec.tooltip };
     resp = show_tooltip(&resp, tokens, TooltipSpec::new(tip));
@@ -216,7 +206,8 @@ fn handle_gallery_keyboard(
     }
 
     let cols = cols.max(1);
-    let select_all = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::A) || i.consume_key(egui::Modifiers::CTRL, Key::A));
+    let select_all = crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::COMMAND, Key::A)
+        || crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::CTRL, Key::A);
     if select_all {
         views.center_stage.gallery_anchor_id = visible_ids.first().cloned();
         intents.push(UiIntent::SetGallerySelection { sheet_ids: visible_ids.to_vec() });
@@ -402,7 +393,8 @@ fn render_gallery_context_menu(
         ActionMenuItem::menu_item("gallery.ctx.delete", tr(locale, "cmd.sheet.delete"))
             .command_id(Some("sheet.delete"))
             .enabled(!menu.is_frozen)
-            .disabled_reason(frozen_reason),
+            .disabled_reason(frozen_reason)
+            .text_color((!menu.is_frozen).then_some(tokens.error)),
     ));
     actions.push(Some(GalCtxAction::Delete));
 

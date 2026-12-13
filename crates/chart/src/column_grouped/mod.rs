@@ -7,12 +7,12 @@ mod items;
 
 use curvebook_doc::{
     AxisSpec, CartesianOrientation, CategoricalTickSource, ColumnTable, ErrorBarMetric, ErrorBarSpec, GraphSheet, GraphicalDataObject,
-    GroupedArrangement, GroupedTable, NestedTable, PairwiseDisplayMode, ProjectDocument, ReplicateOverlayStyle, SheetId, SubcolumnMode,
-    SummaryMeasure, TableArchetype, TickLabelFormat,
+    GroupedArrangement, GroupedTable, NestedGroupColumn, NestedTable, PairwiseDisplayMode, ProjectDocument, ReplicateOverlayStyle, SheetId,
+    SubcolumnMode, SummaryMeasure, TableArchetype, TickLabelFormat,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::sum::SummaryMoments;
-use curvebook_palette::{LineDashStyle, Rgba8};
+use curvebook_palette::{LineDashStyle, MarkerStyle, Rgba8};
 use curvebook_stats::column::summarize_pre_summarized_points;
 
 use crate::xy::is_log_like;
@@ -29,8 +29,9 @@ use items::{ItemRenderFlags, render_before_after_connectors_oriented, render_sin
 
 use crate::scene::{ChartError, ChartScene, ChartWarning, SourceCellId};
 use crate::xy::{
-    LegendItem, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, configure_plot_rect_for_y_ticks, estimate_y_preview_span,
-    preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome, render_legend_and_annotations, resolve_data_sheet, summarize_subcells,
+    LegendItem, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, configure_plot_rect_for_y_ticks,
+    configure_plot_rect_for_y_ticks_with_bottom, estimate_categorical_x_extra_bottom_pt, estimate_y_preview_span, preview_y_ticks_for_axis,
+    primary_info_sheet_id, render_cartesian_chrome, render_legend_and_annotations, resolve_data_sheet, summarize_subcells,
 };
 
 #[derive(Debug, Clone)]
@@ -63,6 +64,7 @@ struct CategorySlotItem {
     default_color: Rgba8,
     bind_to_right_y2: bool,
     payload: ExtractedKind,
+    excluded_values: Vec<f64>,
     stack_group: Option<usize>,
     cached_unclipped_kde: Option<Vec<(f64, f64)>>,
 }
@@ -107,6 +109,33 @@ pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument
     compile_column_or_grouped_graph_with_typography(graph, doc, scene, curvebook_text::ExportTypography::bundled_only())
 }
 
+fn bracket_top_margin_pt(active_bracket_est: usize, legacy_v1: bool, scene_height_pt: f64) -> f64 {
+    if active_bracket_est == 0 {
+        0.0
+    } else if legacy_v1 {
+        ((active_bracket_est.min(4) as f64) * 16.0).min(64.0)
+    } else {
+        let (raw, height_frac): (f64, f64) = match active_bracket_est {
+            1 => (14.0, 0.22),
+            2 => (24.0, 0.22),
+            3 => (36.0, 0.22),
+            4 => (50.0, 0.22),
+            5 => (58.0, 0.28),
+            _ => (74.0, 0.36),
+        };
+        raw.min((scene_height_pt * height_frac).max(28.0))
+    }
+}
+
+fn bracket_headroom_fraction(active_bracket_est: usize, has_cld: bool, legacy_v1: bool) -> f64 {
+    let bracket_headroom = if active_bracket_est > 0 {
+        if legacy_v1 { (0.14 + 0.04 * (active_bracket_est.saturating_sub(1).min(3) as f64)).min(0.26) } else { 0.06 }
+    } else {
+        0.05
+    };
+    if has_cld { if active_bracket_est > 0 { (bracket_headroom + 0.05).min(0.30) } else { 0.12 } } else { bracket_headroom }
+}
+
 pub(crate) fn compile_column_or_grouped_graph_with_typography(
     graph: &GraphSheet,
     doc: &ProjectDocument,
@@ -145,7 +174,9 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
         })
         .collect();
     let resolved_cld = resolve_cld_overlay(graph, doc, &slot_metas, &mut scene.warnings);
-    let bracket_margin_pt = if active_bracket_est > 0 { ((active_bracket_est.min(4) as f64) * 16.0).min(64.0) } else { 0.0 };
+    let style = crate::resolve_figure_style(doc, &graph.spec);
+    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let bracket_margin_pt = bracket_top_margin_pt(active_bracket_est, legacy_v1, scene.height_pt);
     let cld_margin_pt = if resolved_cld.is_some() { cld_reserved_top_margin_pt(&graph.spec) } else { 0.0 };
     let legend_items = primary_opt.map(|primary| build_legend_items(graph, primary)).unwrap_or_default();
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
@@ -171,9 +202,7 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
     }
 
     let include_zero_y = items.iter().any(|it| matches!(it.gdo, GraphicalDataObject::BarWithReplicates { .. }));
-    let bracket_headroom = if active_bracket_est > 0 { (0.14 + 0.04 * (active_bracket_est.saturating_sub(1).min(3) as f64)).min(0.26) } else { 0.05 };
-    let headroom =
-        if resolved_cld.is_some() { if active_bracket_est > 0 { (bracket_headroom + 0.05).min(0.30) } else { 0.12 } } else { bracket_headroom };
+    let headroom = bracket_headroom_fraction(active_bracket_est, resolved_cld.is_some(), legacy_v1);
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, bracket_margin_pt + cld_margin_pt);
     let y_preview_axis = SegmentedAxis::build(&graph.spec.y_axis, y_prev_bot, y_prev_top, &y_vals, include_zero_y, headroom);
     let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis, typography);
@@ -188,6 +217,21 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
         &y_preview_ticks,
         typography,
     );
+    let cat_x_extra_bottom = estimate_categorical_x_extra_bottom_pt(graph, doc, scene.plot_rect_pt.width, &tick_positions, typography);
+    if cat_x_extra_bottom > 0.0 {
+        configure_plot_rect_for_y_ticks_with_bottom(
+            graph,
+            Some(doc),
+            scene,
+            has_y2,
+            bracket_margin_pt + cld_margin_pt,
+            cat_x_extra_bottom,
+            legend_reserve,
+            None,
+            &y_preview_ticks,
+            typography,
+        );
+    }
     let r = scene.plot_rect_pt;
     let x_axis = SegmentedAxis::build(&graph.spec.x_axis, r.x, r.right(), &x_vals, false, 0.0);
     let y_axis = SegmentedAxis::build(&graph.spec.y_axis, r.bottom(), r.y, &y_vals, include_zero_y, headroom);
@@ -235,6 +279,25 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
                 x_pt,
                 top_y_pt: top_y.unwrap_or(r.bottom()),
             });
+        }
+    }
+
+    if crate::should_draw_excluded_points(&graph.spec) {
+        let style = crate::resolve_figure_style(doc, &graph.spec);
+        let excl_marker = crate::excluded_point_marker_style(style.marker_diameter_pt);
+        for item in &items {
+            if item.excluded_values.is_empty() {
+                continue;
+            }
+            let Some((_, x_pt)) = x_axis.map_value(item.x_pos) else {
+                continue;
+            };
+            let target_y = if item.bind_to_right_y2 { y2_axis.as_ref().unwrap_or(&y_axis) } else { &y_axis };
+            for &val in &item.excluded_values {
+                if let Some((_, y_pt)) = target_y.map_value(val) {
+                    crate::markers::emit_marker(&mut scene.primitives, crate::scene::PointPt::new(x_pt, y_pt), &excl_marker, Some(r));
+                }
+            }
         }
     }
 
@@ -309,22 +372,24 @@ fn prepare_superimposed_items(items: &mut Vec<CategorySlotItem>) {
     x_order.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
     let mut start = 0_usize;
-    while start < x_order.len() {
-        let anchor_x = x_order[start].0;
+    while let Some(&(anchor_x, _)) = x_order.get(start) {
         let mut end = start + 1;
-        while end < x_order.len() && (x_order[end].0 - anchor_x).abs() < 1e-6 {
+        while x_order.get(end).is_some_and(|&(x, _)| (x - anchor_x).abs() < 1e-6) {
             end += 1;
         }
-        if end - start > 1 {
-            let cluster = &mut x_order[start..end];
-            if cluster.windows(2).any(|w| w[0].1 > w[1].1) {
+        if end - start > 1
+            && let Some(cluster) = x_order.get_mut(start..end)
+        {
+            if cluster.windows(2).any(|w| matches!(w, [a, b] if a.1 > b.1)) {
                 cluster.sort_unstable_by_key(|&(_, pos)| pos);
             }
             for (rank_at_x, &(_, pos)) in cluster.iter().enumerate().skip(1) {
-                if matches!(items[pos].gdo, GraphicalDataObject::BarWithReplicates { .. } | GraphicalDataObject::FloatingBar { .. }) {
+                if let Some(item) = items.get_mut(pos)
+                    && matches!(item.gdo, GraphicalDataObject::BarWithReplicates { .. } | GraphicalDataObject::FloatingBar { .. })
+                {
                     let narrow = (1.0 - 0.12 * (rank_at_x as f64).min(4.0)).max(0.35);
-                    items[pos].slot_width_data *= narrow;
-                    if let Some(ref mut w_pt) = items[pos].bar_width_override_pt {
+                    item.slot_width_data *= narrow;
+                    if let Some(ref mut w_pt) = item.bar_width_override_pt {
                         *w_pt *= narrow;
                     }
                 }
@@ -417,7 +482,7 @@ fn extract_items(
 ) -> Vec<CategorySlotItem> {
     match &sheet.archetype {
         TableArchetype::Column(col) => extract_column_items(graph, &sheet.id, col, tick_positions, warnings),
-        TableArchetype::Nested(nested) => extract_nested_items(graph, &sheet.id, nested, tick_positions),
+        TableArchetype::Nested(nested) => extract_nested_items(graph, &sheet.id, nested, tick_positions, warnings),
         TableArchetype::Grouped(grouped) => extract_grouped_items(graph, &sheet.id, grouped, tick_positions, warnings),
         _ => {
             warnings.push(ChartWarning::new("incompatible_table_archetype", "sheet archetype is not a Column, Grouped, or Nested table"));
@@ -463,7 +528,11 @@ fn extract_column_items(
         };
         tick_positions.push((x_pos, label.clone()));
 
+        let mut excluded_values = Vec::new();
         let payload = if table.subcolumn_mode.is_pre_summarized() {
+            if let Some(val) = ds.cells.first().and_then(|s| s.first()).and_then(curvebook_doc::Cell::excluded_number_value) {
+                excluded_values.push(val);
+            }
             let mut scratch = None;
             let eff_err = effective_presum_err_spec(&style.gdo, &style.y_error_bars, &mut scratch);
             extract_column_presummarized(sheet_id, c, table, gdo_summary_measure(&style.gdo), eff_err, warnings)
@@ -473,6 +542,8 @@ fn extract_column_items(
                 for (subcol, cell) in subcells.iter().enumerate() {
                     if let Some(value) = cell.active_number() {
                         obs.push(RawObs { value, source: SourceCellId { sheet_id: sheet_id.clone(), row, col: c, subcol } });
+                    } else if let Some(value) = cell.excluded_number_value() {
+                        excluded_values.push(value);
                     }
                 }
             }
@@ -496,6 +567,7 @@ fn extract_column_items(
             default_color: style.default_color,
             bind_to_right_y2: style.bind_to_right_y2,
             payload,
+            excluded_values,
             stack_group: None,
             cached_unclipped_kde: None,
         });
@@ -548,11 +620,17 @@ fn extract_column_presummarized(
         let (lower, upper) = if let Some(eb) = err_spec {
             match eb.metric {
                 ErrorBarMetric::Sd => {
-                    let sd = pooled.sd.unwrap_or_else(|| if points.len() == 1 { points[0].sd } else { 0.0 });
+                    let sd = pooled.sd.unwrap_or(match points.as_slice() {
+                        [only] => only.sd,
+                        _ => 0.0,
+                    });
                     (center - sd, center + sd)
                 }
                 ErrorBarMetric::Sem => {
-                    let sem = pooled.sem.unwrap_or_else(|| if points.len() == 1 { points[0].sd / points[0].n.sqrt() } else { 0.0 });
+                    let sem = pooled.sem.unwrap_or_else(|| match points.as_slice() {
+                        [only] => only.sd / only.n.sqrt(),
+                        _ => 0.0,
+                    });
                     (center - sem, center + sem)
                 }
                 ErrorBarMetric::ConfidenceInterval95 => {
@@ -635,14 +713,68 @@ fn extract_column_presummarized(
     first_plottable.unwrap_or_else(|| ExtractedKind::Raw(Vec::new()))
 }
 
+/// Minimum number of experimental (biological) units required to draw a unit-level
+/// box-and-whisker or violin distribution on a nested table (`R24.8`, `SP2.3`, `SP3.6`).
+const NESTED_DISTRIBUTION_MIN_UNITS: usize = 5;
+
+const fn is_inferential_error_bar(metric: ErrorBarMetric) -> bool {
+    matches!(metric, ErrorBarMetric::Sem | ErrorBarMetric::ConfidenceInterval95)
+}
+
+const fn error_bar_metric_label(metric: ErrorBarMetric) -> &'static str {
+    match metric {
+        ErrorBarMetric::Sd => "SD",
+        ErrorBarMetric::Sem => "SEM",
+        ErrorBarMetric::ConfidenceInterval95 => "95% CI",
+        ErrorBarMetric::InterquartileRange => "IQR",
+        ErrorBarMetric::Range => "Range",
+        ErrorBarMetric::ExplicitSubcolumns => "Explicit",
+    }
+}
+
+fn nested_unit_points_fallback_gdo(fill_color: Rgba8, stroke_color: Rgba8) -> GraphicalDataObject {
+    GraphicalDataObject::AlignedDotPlot {
+        summary: SummaryMeasure::Median,
+        marker: MarkerStyle { fill_color, stroke_color, ..MarkerStyle::default() },
+        show_crossbar: false,
+    }
+}
+
+fn extract_nested_group_unit_means(sheet_id: &SheetId, g_idx: usize, group: &NestedGroupColumn) -> Vec<RawObs> {
+    let mut unit_means = Vec::new();
+    for b in 0..group.biological_unit_count() {
+        let mut unit_vals = Vec::new();
+        let mut first_row: Option<usize> = None;
+        for (r, row_cells) in group.cells.iter().enumerate() {
+            if let Some(v) = row_cells.get(b).and_then(curvebook_doc::Cell::active_number) {
+                first_row.get_or_insert(r);
+                unit_vals.push(v);
+            }
+        }
+        if !unit_vals.is_empty()
+            && let Ok(m) = SummaryMoments::from_slice(&unit_vals)
+        {
+            unit_means.push(RawObs {
+                value: m.mean,
+                source: SourceCellId { sheet_id: sheet_id.clone(), row: first_row.unwrap_or(0), col: g_idx, subcol: b },
+            });
+        }
+    }
+    unit_means
+}
+
 fn extract_nested_items(
     graph: &GraphSheet,
     sheet_id: &SheetId,
     table: &NestedTable,
     tick_positions: &mut Vec<(f64, String)>,
+    warnings: &mut Vec<ChartWarning>,
 ) -> Vec<CategorySlotItem> {
     let mut items = Vec::with_capacity(table.groups.len());
     let cat_axis = category_axis(graph);
+    let mut has_distribution_series = false;
+    let mut low_n_dist_groups: Vec<String> = Vec::new();
+
     for (g_idx, group) in table.groups.iter().enumerate() {
         let style = resolve_series_style(graph, g_idx);
         let x_pos = (g_idx as f64) + 0.5;
@@ -652,35 +784,57 @@ fn extract_nested_items(
         };
         tick_positions.push((x_pos, label.clone()));
 
-        let mut unit_means = Vec::new();
-        let mut all_tech = Vec::new();
-        for b in 0..group.biological_unit_count() {
-            let mut unit_vals = Vec::new();
-            let mut first_row: Option<usize> = None;
-            for (r, row_cells) in group.cells.iter().enumerate() {
-                if let Some(v) = row_cells.get(b).and_then(curvebook_doc::Cell::active_number) {
-                    first_row.get_or_insert(r);
-                    unit_vals.push(v);
-                    all_tech.push(RawObs { value: v, source: SourceCellId { sheet_id: sheet_id.clone(), row: r, col: g_idx, subcol: b } });
-                }
-            }
-            if !unit_vals.is_empty()
-                && let Ok(m) = SummaryMoments::from_slice(&unit_vals)
+        // Always summarize nested tables at the experimental-unit mean level (`R24.8`, `SP3.6`, `SPA6`).
+        let unit_means = extract_nested_group_unit_means(sheet_id, g_idx, group);
+        let n_units = unit_means.len();
+
+        let mut gdo = style.gdo;
+        let mut y_error_bars = style.y_error_bars;
+
+        if n_units == 1 {
+            if let Some(eb) = y_error_bars
+                && is_inferential_error_bar(eb.metric)
             {
-                unit_means.push(RawObs {
-                    value: m.mean,
-                    source: SourceCellId { sheet_id: sheet_id.clone(), row: first_row.unwrap_or(0), col: g_idx, subcol: b },
-                });
+                y_error_bars = None;
+                warnings.push(ChartWarning::new(
+                    "nested_single_unit_no_inferential_bar",
+                    format!(
+                        "group '{}' has n = 1 experimental unit; inferential error bar ({}) omitted rather than computed from technical replicates",
+                        group.title,
+                        error_bar_metric_label(eb.metric),
+                    ),
+                ));
+            } else {
+                y_error_bars = None;
+                warnings.push(ChartWarning::new(
+                    "nested_single_unit",
+                    format!(
+                        "group '{}' has n = 1 experimental unit; summary reflects a single biological unit rather than between-unit variability",
+                        group.title,
+                    ),
+                ));
             }
         }
 
-        // Box/Violin display technical density if biological units are small; bars summarize across bio units when >= 2.
-        let use_unit_means = match &style.gdo {
-            GraphicalDataObject::BoxAndWhisker { .. } | GraphicalDataObject::Violin { .. } => unit_means.len() >= 5,
-            _ => unit_means.len() >= 2,
-        };
-        let values = if use_unit_means { unit_means } else { all_tech };
+        if let GraphicalDataObject::BoxAndWhisker { fill_color, stroke_color, .. } | GraphicalDataObject::Violin { fill_color, stroke_color, .. } =
+            gdo
+        {
+            has_distribution_series = true;
+            if n_units < NESTED_DISTRIBUTION_MIN_UNITS {
+                gdo = nested_unit_points_fallback_gdo(fill_color, stroke_color);
+                y_error_bars = None;
+                low_n_dist_groups.push(format!("'{}' (n = {n_units})", group.title));
+            }
+        }
 
+        let mut excluded_values = Vec::new();
+        for row_cells in &group.cells {
+            for cell in row_cells {
+                if let Some(value) = cell.excluded_number_value() {
+                    excluded_values.push(value);
+                }
+            }
+        }
         items.push(CategorySlotItem {
             group_key: g_idx,
             col_index: g_idx,
@@ -693,15 +847,31 @@ fn extract_nested_items(
             x_pos,
             slot_width_data: 0.68,
             bar_width_override_pt: style.bar_width_override_pt,
-            gdo: style.gdo,
-            y_error_bars: style.y_error_bars,
+            gdo,
+            y_error_bars,
             default_color: style.default_color,
             bind_to_right_y2: style.bind_to_right_y2,
-            payload: ExtractedKind::Raw(values),
+            payload: ExtractedKind::Raw(unit_means),
+            excluded_values,
             stack_group: None,
             cached_unclipped_kde: None,
         });
     }
+
+    if has_distribution_series {
+        let message = if low_n_dist_groups.is_empty() {
+            String::from(
+                "nested box/violin graph summarizes experimental-unit means across all groups (each observation is one biological unit mean)",
+            )
+        } else {
+            format!(
+                "nested box/violin graph summarizes experimental-unit means across all groups (never mixing technical replicates); groups below n = {NESTED_DISTRIBUTION_MIN_UNITS} experimental units ({}) are shown as raw unit-mean points. Use a SuperPlot view to inspect technical-replicate spread alongside unit means.",
+                low_n_dist_groups.join(", "),
+            )
+        };
+        warnings.push(ChartWarning::new("nested_summary_level", message));
+    }
+
     items
 }
 
@@ -732,16 +902,20 @@ fn extract_grouped_items(
     match arrangement {
         GroupedArrangement::Interleaved => {
             for (r, &cx) in numeric_rows.iter().enumerate().take(nrows) {
-                let step = if r + 1 < nrows { (numeric_rows[r + 1] - cx).abs().max(0.5) } else { 1.0 };
-                let cluster_w = step * 0.76;
-                let slot_w = cluster_w / (ncols as f64);
+                let step = if r + 1 < nrows { numeric_rows.get(r + 1).map_or(1.0, |&next_x| (next_x - cx).abs().max(0.5)) } else { 1.0 };
+                let dodged = crate::scales::position::dodge_cluster_slots(
+                    cx,
+                    step,
+                    ncols,
+                    crate::scales::position::INTERLEAVED_CLUSTER_FILL_RATIO,
+                    crate::scales::position::INTERLEAVED_BAR_FILL_RATIO,
+                );
                 let row_label = grouped_row_tick_label(table, cat_axis, r);
                 if matches!(cat_axis.tick_format, TickLabelFormat::Categorical(_)) || table.row_numeric_spacing.is_none() {
                     tick_positions.push((cx, row_label));
                 }
-                for c in 0..ncols {
-                    let slot_x = cx - 0.5 * cluster_w + ((c as f64) + 0.5) * slot_w;
-                    let slot = GroupedSlotPlacement { r, c, x_pos: slot_x, slot_w: slot_w * 0.88, stack_group: None };
+                for (c, d) in dodged.into_iter().enumerate() {
+                    let slot = GroupedSlotPlacement { r, c, x_pos: d.center, slot_w: d.width, stack_group: None };
                     push_grouped_cell(&mut items, graph, sheet_id, table, slot, warnings);
                 }
             }
@@ -850,8 +1024,12 @@ fn push_grouped_cell(
     let col_title = table.data_sets.get(c).map_or_else(|| format!("Col {}", c + 1), |d| d.title.clone());
     let row_label = row_display_label(&table.row_titles, r);
     let subcells = table.data_sets.get(c).and_then(|d| d.cells.get(r));
+    let mut excluded_values = Vec::new();
     let payload = if table.subcolumn_mode.is_pre_summarized() {
         let cells = subcells.map_or(&[][..], Vec::as_slice);
+        if let Some(val) = cells.first().and_then(curvebook_doc::Cell::excluded_number_value) {
+            excluded_values.push(val);
+        }
         let mut scratch = None;
         let eff_err = effective_presum_err_spec(&style.gdo, &style.y_error_bars, &mut scratch);
         if let Some((center, lower, upper)) = summarize_subcells(table.subcolumn_mode, cells, SummaryMeasure::Mean, eff_err, warnings) {
@@ -871,6 +1049,8 @@ fn push_grouped_cell(
             for (subcol, cell) in cells.iter().enumerate() {
                 if let Some(value) = cell.active_number() {
                     obs.push(RawObs { value, source: SourceCellId { sheet_id: sheet_id.clone(), row: r, col: c, subcol } });
+                } else if let Some(value) = cell.excluded_number_value() {
+                    excluded_values.push(value);
                 }
             }
         }
@@ -895,6 +1075,7 @@ fn push_grouped_cell(
         default_color: style.default_color,
         bind_to_right_y2: style.bind_to_right_y2,
         payload,
+        excluded_values,
         stack_group: slot.stack_group,
         cached_unclipped_kde: None,
     });
@@ -995,13 +1176,15 @@ fn record_stack_extents(center: f64, lo: f64, hi: f64, sg: usize, pos: &mut Vec<
         neg.resize(sg + 1, 0.0);
     }
     if center >= 0.0 {
-        pos[sg] += center;
-        target.push(pos[sg]);
-        target.push(pos[sg] + (hi - center).max(0.0));
-    } else {
-        neg[sg] += center;
-        target.push(neg[sg]);
-        target.push(neg[sg] - (center - lo).max(0.0));
+        if let Some(p) = pos.get_mut(sg) {
+            *p += center;
+            target.push(*p);
+            target.push(*p + (hi - center).max(0.0));
+        }
+    } else if let Some(n) = neg.get_mut(sg) {
+        *n += center;
+        target.push(*n);
+        target.push(*n - (center - lo).max(0.0));
     }
 }
 

@@ -4,11 +4,11 @@ use std::collections::HashSet;
 
 use curvebook_doc::{
     ALL_ANALYSIS_DESCRIPTORS, AnalysisKind, AnalysisSpec, AreaUnderCurveSpec, AsymmetricCiTransformPolicy, AucBaseline, BaselineOperation,
-    ChecklistStatus, CurveCalculusOp, CurveCalculusSpec, DataSheet, DerivedColumnFormula, ErrorCode, ErrorPropagationMode, ExtractColumnRef,
-    ExtractRoleBindings, FitMethod, FractionOfTotalSpec, HookSource, LinearRegressionSpec, MathTransformPreset, ModelComparisonSpec,
-    MultipleVariablesTable, NonlinearFitSpec, NormalizeAnchor, ParameterRule, ParameterScope, ProjectDocument, ResultSheet, ResultStatus,
-    RowStatisticsSpec, SheetId, SimulationNoise, SplineLowessMethod, SplineLowessSpec, TableArchetype, TableKind, TransformAnalysisSpec,
-    VariableColumn, VariableRole,
+    ChecklistStatus, CurveCalculusOp, CurveCalculusSpec, CurveParameterContrastSpec, DataSheet, DerivedColumnFormula, ErrorCode,
+    ErrorPropagationMode, ExtractColumnRef, ExtractRoleBindings, FitMethod, FractionOfTotalSpec, HookSource, LinearRegressionSpec,
+    MathTransformPreset, ModelComparisonSpec, MultipleVariablesTable, NonlinearFitSpec, NormalizeAnchor, ParameterRule, ParameterScope,
+    ProjectDocument, ResultSheet, ResultStatus, RowStatisticsSpec, SheetId, SimulationNoise, SplineLowessMethod, SplineLowessSpec, TableArchetype,
+    TableKind, TransformAnalysisSpec, VariableColumn, VariableRole,
 };
 use curvebook_fit::{get_builtin_model, list_builtin_equations, resolve_model_from_spec, suggested_default_dose_response_equation};
 use schemars::JsonSchema;
@@ -92,6 +92,8 @@ pub(crate) struct AnalysisFitExtrasSchema {
     plot_distribution: Option<Value>,
     /// Emit extended goodness-of-fit metrics (Adjusted R^2, Weighted R^2, RMSE, Poisson GOF).
     emit_extra_gof: Option<bool>,
+    /// Direct parameter contrasts and pairwise comparisons across jointly fitted curves (`family`, `adjustment`, `prefer_profile_ci`).
+    parameter_contrasts: Option<Value>,
 }
 
 #[allow(dead_code)]
@@ -639,6 +641,9 @@ fn validate_spline_lowess_spec_semantics(sp: &SplineLowessSpec) -> Result<(), En
 }
 
 fn validate_nonlinear_spec_semantics(nl: &NonlinearFitSpec) -> Result<(), EngineError> {
+    if nl.max_iters == 0 {
+        return Err(bad_input("`max_iters` must be >= 1"));
+    }
     if let FitMethod::RoutOutlierElimination { fdr_q_percent } = nl.method
         && (!fdr_q_percent.is_finite() || fdr_q_percent <= 0.0 || fdr_q_percent > 50.0)
     {
@@ -729,6 +734,41 @@ pub(super) fn validate_regression_fit_spec_semantics(spec: &AnalysisSpec) -> Res
                     return Err(bad_input(format!("LOWESS `span` ({span}) must lie in (0, 1]")));
                 }
             }
+        },
+        AnalysisKind::LinearRegression(lr) => {
+            if let Some((x0, y0)) = lr.fixed_point
+                && (!x0.is_finite() || !y0.is_finite())
+            {
+                return Err(bad_input("`fixed_point` coordinates (x0, y0) must be finite numbers"));
+            }
+            if lr.deming_error.resolved_lambda().is_none() {
+                return Err(bad_input("`deming_error` standard deviations and variance ratio lambda must be finite and strictly positive"));
+            }
+        }
+        AnalysisKind::Transform(tr) => match tr {
+            TransformAnalysisSpec::PruneRows { every_k_rows, .. } => {
+                if *every_k_rows == 0 {
+                    return Err(bad_input("`every_k_rows` must be >= 1"));
+                }
+            }
+            TransformAnalysisSpec::RandomSample { sample_size, .. } => {
+                if *sample_size == 0 {
+                    return Err(bad_input("`sample_size` must be >= 1"));
+                }
+            }
+            TransformAnalysisSpec::Simulate { row_count, replicates, .. } => {
+                if *row_count == 0 {
+                    return Err(bad_input("`row_count` must be >= 1").with_details(json!({ "pointer": "/row_count" })));
+                }
+                if *replicates == 0 {
+                    return Err(bad_input("`replicates` must be >= 1").with_details(json!({ "pointer": "/replicates" })));
+                }
+            }
+            TransformAnalysisSpec::Math { .. }
+            | TransformAnalysisSpec::Normalize { .. }
+            | TransformAnalysisSpec::RemoveBaseline { .. }
+            | TransformAnalysisSpec::SelectAndTransform { .. }
+            | TransformAnalysisSpec::Transpose { .. } => {}
         },
         AnalysisKind::NonlinearRegression(nl) => validate_nonlinear_spec_semantics(nl)?,
         AnalysisKind::FitSplineLowess(sp) => validate_spline_lowess_spec_semantics(sp)?,
@@ -1126,14 +1166,6 @@ pub(super) fn apply_regression_fit_overrides(kind: &mut AnalysisKind, norm: &Val
             if let Some(v) = norm.get("x_range_filter") {
                 spec.x_range_filter = parse_opt_range_filter(v, "x_range_filter")?;
             }
-            if let Some((x0, y0)) = spec.fixed_point
-                && (!x0.is_finite() || !y0.is_finite())
-            {
-                return Err(bad_input("`fixed_point` coordinates (x0, y0) must be finite numbers"));
-            }
-            if spec.deming_error.resolved_lambda().is_none() {
-                return Err(bad_input("`deming_error` standard deviations and variance ratio lambda must be finite and strictly positive"));
-            }
         }
         AnalysisKind::FitSplineLowess(spec) => {
             apply_enum_field(norm, "method", &mut spec.method, "spline/LOWESS `method`")?;
@@ -1203,11 +1235,7 @@ fn apply_transform_custom_overrides(spec: &mut TransformAnalysisSpec, norm: &Val
                 };
             }
         }
-        TransformAnalysisSpec::PruneRows { every_k_rows, .. } => {
-            if *every_k_rows == 0 {
-                return Err(bad_input("`every_k_rows` must be >= 1"));
-            }
-        }
+        TransformAnalysisSpec::PruneRows { .. } | TransformAnalysisSpec::RandomSample { .. } | TransformAnalysisSpec::Transpose { .. } => {}
         TransformAnalysisSpec::SelectAndTransform { target_archetype, derived_columns, roles, .. } => {
             if let Some(tv) = norm.get("target_archetype").filter(|v| !v.is_null()) {
                 *target_archetype = parse_target_table_kind(tv)?;
@@ -1219,25 +1247,13 @@ fn apply_transform_custom_overrides(spec: &mut TransformAnalysisSpec, norm: &Val
                 *roles = parse_extract_roles_value(rv)?;
             }
         }
-        TransformAnalysisSpec::RandomSample { sample_size, .. } => {
-            if *sample_size == 0 {
-                return Err(bad_input("`sample_size` must be >= 1"));
-            }
-        }
-        TransformAnalysisSpec::Simulate { row_count, replicates, parameters, .. } => {
-            if *row_count == 0 {
-                return Err(bad_input("`row_count` must be >= 1").with_details(json!({ "pointer": "/row_count" })));
-            }
-            if *replicates == 0 {
-                return Err(bad_input("`replicates` must be >= 1").with_details(json!({ "pointer": "/replicates" })));
-            }
+        TransformAnalysisSpec::Simulate { parameters, .. } => {
             if let Some(p_val) = norm.get("parameters")
                 && !p_val.is_null()
             {
                 *parameters = parse_simulate_parameters_override(p_val)?;
             }
         }
-        TransformAnalysisSpec::Transpose { .. } => {}
     }
     Ok(())
 }
@@ -1266,9 +1282,6 @@ fn apply_nonlinear_custom_overrides(spec: &mut NonlinearFitSpec, norm: &Value) -
         *fdr_q_percent = q;
     }
     let _ = opt_bool_checked(norm, "band_log_spacing")?;
-    if spec.max_iters == 0 {
-        return Err(bad_input("`max_iters` must be >= 1"));
-    }
     if let Some(rules_val) = norm.get("parameter_rules") {
         spec.parameter_rules = parse_parameter_rules(rules_val)?;
     }
@@ -1288,6 +1301,15 @@ fn apply_nonlinear_custom_overrides(spec: &mut NonlinearFitSpec, norm: &Value) -
     }
     if let Some(f_val) = norm.get("fit_flag_rules") {
         spec.fit_flag_rules = if f_val.is_null() { None } else { Some(deserialize_strict(f_val, "/fit_flag_rules")?) };
+    }
+    if let Some(pc_val) = norm.get("parameter_contrasts") {
+        spec.parameter_contrasts = if pc_val.is_null() {
+            None
+        } else if let Some(b) = pc_val.as_bool() {
+            b.then(CurveParameterContrastSpec::default)
+        } else {
+            Some(deserialize_strict(pc_val, "/parameter_contrasts")?)
+        };
     }
     Ok(())
 }

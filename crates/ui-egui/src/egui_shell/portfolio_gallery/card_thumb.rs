@@ -239,9 +239,11 @@ pub(super) fn render_gallery_card(
         ),
     );
 
-    // Paint and interact with corner selection checkbox LAST so pointer hits inside `chk_rect`
-    // cleanly toggle batch selection without navigating or dismissing the gallery.
-    let chk_rect = Rect::from_min_size(Pos2::new(card_rect.left() + 4.0, card_rect.top() + 4.0), Vec2::splat(tokens.metrics.min_hit_target_pt))
+    // Paint and interact with corner selection checkbox LAST in the bottom-right label footer so
+    // it never obscures table/graph thumbnails or top-right status badges while keeping a full
+    // `min_hit_target_pt` target for batch selection.
+    let chk_size = tokens.metrics.min_hit_target_pt;
+    let chk_rect = Rect::from_min_size(Pos2::new(card_rect.right() - chk_size - 4.0, card_rect.bottom() - chk_size - 5.0), Vec2::splat(chk_size))
         .intersect(card_rect);
     let chk_resp = render_gallery_card_checkbox(ui, draw, chk_rect, resp.hovered(), enabled, meta);
 

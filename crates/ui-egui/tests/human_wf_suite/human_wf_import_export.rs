@@ -2454,14 +2454,14 @@ fn desktop_workflow_export_pptx_and_docx_end_to_end() -> TestRes {
     run.click("export_pptx.vector.svg")?;
     run.commit_modal_ok()?;
     {
-        let pptx_out = run.last_engine_outcome("export.pptx").ok_or("Export PowerPoint modal did not emit export.pptx")?;
+        let pptx_out = dialog_ok_export_payload(run.state(), "export.pptx").ok_or("Export PowerPoint modal did not emit export.pptx")?;
         ensure(
-            pptx_out.payload["slide_count"].as_u64() == Some(1)
-                && pptx_out.payload["slide_size"].as_str() == Some("4:3")
-                && pptx_out.payload["vector_format"].as_str() == Some("svg")
-                && pptx_out.payload["byte_len"].as_u64().is_some_and(|n| n > 500)
-                && pptx_out.payload["base64"].as_str().is_some_and(|s| !s.is_empty()),
-            format!("unexpected export.pptx payload: {}", pptx_out.payload),
+            pptx_out["slide_count"].as_u64() == Some(1)
+                && pptx_out["slide_size"].as_str() == Some("4:3")
+                && pptx_out["vector_format"].as_str() == Some("svg")
+                && pptx_out["byte_len"].as_u64().is_some_and(|n| n > 500)
+                && pptx_out["base64"].as_str().is_some_and(|s| !s.is_empty()),
+            format!("unexpected export.pptx payload: {}", pptx_out),
         )?;
     }
 
@@ -2472,16 +2472,26 @@ fn desktop_workflow_export_pptx_and_docx_end_to_end() -> TestRes {
     run.click("export_docx.vector.png")?;
     run.commit_modal_ok()?;
     {
-        let docx_out = run.last_engine_outcome("export.docx").ok_or("Export Word modal did not emit export.docx")?;
+        let docx_out = dialog_ok_export_payload(run.state(), "export.docx").ok_or("Export Word modal did not emit export.docx")?;
         ensure(
-            docx_out.payload["include_methods"].as_bool() == Some(true)
-                && docx_out.payload["methods_scope"].as_str() == Some("full")
-                && docx_out.payload["vector_format"].as_str() == Some("png")
-                && docx_out.payload["byte_len"].as_u64().is_some_and(|n| n > 500)
-                && docx_out.payload["base64"].as_str().is_some_and(|s| !s.is_empty()),
-            format!("unexpected export.docx payload: {}", docx_out.payload),
+            docx_out["include_methods"].as_bool() == Some(true)
+                && docx_out["methods_scope"].as_str() == Some("full")
+                && docx_out["vector_format"].as_str() == Some("png")
+                && docx_out["byte_len"].as_u64().is_some_and(|n| n > 500)
+                && docx_out["base64"].as_str().is_some_and(|s| !s.is_empty()),
+            format!("unexpected export.docx payload: {}", docx_out),
         )?;
     }
 
     run.finish()
+}
+
+/// Payload of the latest export committed through the modal's `DialogButtonAction("ok")` path.
+fn dialog_ok_export_payload(state: &crate::human_wf_common::WfShellState, command_id: &str) -> Option<serde_json::Value> {
+    state.recorded_outcomes.iter().rev().find_map(|item| match item {
+        curvebook_ui_egui::egui_shell::UiIntentOutcome::Ui { result: Some(res), .. } if res["command_id"] == command_id => {
+            Some(res["payload"].clone())
+        }
+        _ => None,
+    })
 }

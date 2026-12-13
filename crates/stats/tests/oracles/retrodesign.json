@@ -1,0 +1,622 @@
+{
+  "schema_version": 1,
+  "generator": "crates/stats/tests/reference/retrodesign_oracles.py",
+  "versions": {
+    "numpy": "2.5.5",
+    "python": "3.13.14",
+    "scipy": "1.18.1"
+  },
+  "notes": "Gelman & Carlin (2014) published normal-case values and independent SciPy 1.18.1 numerical integration oracles for finite df.",
+  "cases": [
+    {
+      "id": "gelman_carlin_2014_p643_published_normal",
+      "kind": "published",
+      "source": "Gelman & Carlin (2014), Perspectives on Psychological Science 9(6), p. 643 (normal case: D=2.8, s=1, alpha=0.05)",
+      "inputs": {
+        "d": 2.8,
+        "s": 1.0,
+        "alpha": 0.05,
+        "df": null
+      },
+      "assertions": [
+        {
+          "name": "power",
+          "expected": 0.8,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.005,
+            "rel_tol": 0.0
+          }
+        },
+        {
+          "name": "type_s",
+          "expected": 1.2e-06,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 0.05
+          }
+        },
+        {
+          "name": "exaggeration",
+          "expected": 1.12,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.01,
+            "rel_tol": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "gelman_carlin_2014_p646_published_normal",
+      "kind": "published",
+      "source": "Gelman & Carlin (2014), Perspectives on Psychological Science 9(6), p. 646 (normal case: D=2, s=8.1, alpha=0.05)",
+      "inputs": {
+        "d": 2.0,
+        "s": 8.1,
+        "alpha": 0.05,
+        "df": null
+      },
+      "assertions": [
+        {
+          "name": "power",
+          "expected": 0.06,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.005,
+            "rel_tol": 0.0
+          }
+        },
+        {
+          "name": "type_s",
+          "expected": 0.24,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.005,
+            "rel_tol": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "scipy_normal_d2p8_s1",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats (normal (df=+inf)) + scipy.integrate.quad",
+      "inputs": {
+        "d": 2.8,
+        "s": 1.0,
+        "alpha": 0.05,
+        "df": null
+      },
+      "assertions": [
+        {
+          "name": "critical_value",
+          "expected": 1.9599639845400545,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "power",
+          "expected": 0.7995568714356514,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "type_s",
+          "expected": 1.2108426227178004e-06,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "exaggeration",
+          "expected": 1.1252187817878927,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        }
+      ]
+    },
+    {
+      "id": "scipy_normal_d2_s8p1",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats (normal (df=+inf)) + scipy.integrate.quad",
+      "inputs": {
+        "d": 2.0,
+        "s": 8.1,
+        "alpha": 0.05,
+        "df": null
+      },
+      "assertions": [
+        {
+          "name": "critical_value",
+          "expected": 1.9599639845400545,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "power",
+          "expected": 0.05701294063487661,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "type_s",
+          "expected": 0.2396176544552163,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "exaggeration",
+          "expected": 9.536627594074423,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        }
+      ]
+    },
+    {
+      "id": "scipy_t_df2_low_power",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats (t(df=2.0)) + scipy.integrate.quad",
+      "inputs": {
+        "d": 0.5,
+        "s": 1.0,
+        "alpha": 0.05,
+        "df": 2.0
+      },
+      "assertions": [
+        {
+          "name": "critical_value",
+          "expected": 4.302652729749464,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "power",
+          "expected": 0.05172218295437217,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "type_s",
+          "expected": 0.39368765548930745,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "exaggeration",
+          "expected": 17.467089517145517,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        }
+      ]
+    },
+    {
+      "id": "scipy_t_df5_moderate",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats (t(df=5.0)) + scipy.integrate.quad",
+      "inputs": {
+        "d": 1.2,
+        "s": 0.8,
+        "alpha": 0.05,
+        "df": 5.0
+      },
+      "assertions": [
+        {
+          "name": "critical_value",
+          "expected": 2.5705818356363155,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "power",
+          "expected": 0.1714600757039917,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "type_s",
+          "expected": 0.02807781864394907,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "exaggeration",
+          "expected": 2.2640064964191806,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        }
+      ]
+    },
+    {
+      "id": "scipy_t_df10_high_power",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats (t(df=10.0)) + scipy.integrate.quad",
+      "inputs": {
+        "d": 2.5,
+        "s": 0.9,
+        "alpha": 0.05,
+        "df": 10.0
+      },
+      "assertions": [
+        {
+          "name": "critical_value",
+          "expected": 2.2281388519862753,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "power",
+          "expected": 0.7029521479698135,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "type_s",
+          "expected": 0.0003788802225829041,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "exaggeration",
+          "expected": 1.1936842292123904,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        }
+      ]
+    },
+    {
+      "id": "scipy_t_df14p37_welch_fractional",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats (t(df=14.37)) + scipy.integrate.quad",
+      "inputs": {
+        "d": 0.75,
+        "s": 0.55,
+        "alpha": 0.05,
+        "df": 14.37
+      },
+      "assertions": [
+        {
+          "name": "critical_value",
+          "expected": 2.13961731422401,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "power",
+          "expected": 0.22686719904223895,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "type_s",
+          "expected": 0.007472934817654601,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "exaggeration",
+          "expected": 2.0422611848451253,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        }
+      ]
+    },
+    {
+      "id": "scipy_t_df18_negative_d_symmetry",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats (t(df=18.0)) + scipy.integrate.quad",
+      "inputs": {
+        "d": -0.5,
+        "s": 0.4,
+        "alpha": 0.05,
+        "df": 18.0
+      },
+      "assertions": [
+        {
+          "name": "critical_value",
+          "expected": 2.1009220402410387,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "power",
+          "expected": 0.2047741215752359,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "type_s",
+          "expected": 0.008686805767892457,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "exaggeration",
+          "expected": 2.172997688238362,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        }
+      ]
+    },
+    {
+      "id": "scipy_t_df12_power_near_alpha",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats (t(df=12.0)) + scipy.integrate.quad",
+      "inputs": {
+        "d": 0.05,
+        "s": 1.0,
+        "alpha": 0.05,
+        "df": 12.0
+      },
+      "assertions": [
+        {
+          "name": "critical_value",
+          "expected": 2.1788128296672293,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "power",
+          "expected": 0.05018933455420063,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "type_s",
+          "expected": 0.45535865700873324,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "exaggeration",
+          "expected": 54.524140549743265,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        }
+      ]
+    },
+    {
+      "id": "scipy_t_df20_strict_alpha_0p01",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats (t(df=20.0)) + scipy.integrate.quad",
+      "inputs": {
+        "d": 1.5,
+        "s": 0.7,
+        "alpha": 0.01,
+        "df": 20.0
+      },
+      "assertions": [
+        {
+          "name": "critical_value",
+          "expected": 2.8453397097861077,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "power",
+          "expected": 0.24527250186497462,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "type_s",
+          "expected": 0.00014396404353677478,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "exaggeration",
+          "expected": 1.626046673276983,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        }
+      ]
+    },
+    {
+      "id": "scipy_t_df30_regression_slope",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats (t(df=30.0)) + scipy.integrate.quad",
+      "inputs": {
+        "d": 0.4,
+        "s": 0.25,
+        "alpha": 0.05,
+        "df": 30.0
+      },
+      "assertions": [
+        {
+          "name": "critical_value",
+          "expected": 2.042272456301238,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "power",
+          "expected": 0.3312371095385877,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "type_s",
+          "expected": 0.0015245145488698326,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "exaggeration",
+          "expected": 1.7035662988773674,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        }
+      ]
+    },
+    {
+      "id": "scipy_t_df1e6_normal_convergence",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats (t(df=1000000.0)) + scipy.integrate.quad",
+      "inputs": {
+        "d": 2.8,
+        "s": 1.0,
+        "alpha": 0.05,
+        "df": 1000000.0
+      },
+      "assertions": [
+        {
+          "name": "critical_value",
+          "expected": 1.9599663568141072,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "power",
+          "expected": 0.7995561061095113,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "type_s",
+          "expected": 1.2109984491470243e-06,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "exaggeration",
+          "expected": 1.1252193048333319,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        }
+      ]
+    }
+  ]
+}

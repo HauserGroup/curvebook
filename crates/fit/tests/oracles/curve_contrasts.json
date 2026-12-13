@@ -1,0 +1,325 @@
+{
+  "schema_version": 1,
+  "generator": "crates/fit/tests/reference/curve_contrasts_oracles.R",
+  "versions": {
+    "R": "4.6.1"
+  },
+  "notes": "Direct parameter contrast, reparameterized profile-likelihood CI, fold-change ratio, and Holm/BH multiplicity D1 oracles generated via base R 4.6.1 stats::{nls,confint,vcov,anova,p.adjust}.",
+  "cases": [
+    {
+      "id": "two_curve_4pl_shared_nuisance_logec50_contrast",
+      "kind": "tool",
+      "source": "base R 4.6.1 stats::nls + stats::confint + stats::vcov + stats::anova",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "delta_hat",
+          "expected": 0.40556787170561581,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "se_joint",
+          "expected": 0.0057434416213203807,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "wald_ci_lo",
+          "expected": 0.3933260156719034,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-05,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "wald_ci_hi",
+          "expected": 0.41780972773932823,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-05,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "profile_ci_lo",
+          "expected": 0.3933305401532291,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.00020000000000000001,
+            "rel_tol": 0.00050000000000000001
+          }
+        },
+        {
+          "name": "profile_ci_hi",
+          "expected": 0.41780518761788199,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.00020000000000000001,
+            "rel_tol": 0.00050000000000000001
+          }
+        },
+        {
+          "name": "fold_change_ratio",
+          "expected": 2.5442973858171709,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-05,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "fold_change_profile_lo",
+          "expected": 2.4736060825036867,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "fold_change_profile_hi",
+          "expected": 2.6170088277748271,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "p_value_profile",
+          "expected": 2.6996180556828665e-20,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "p_value_wald",
+          "expected": 2.4253126518141352e-20,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 0.001
+          }
+        }
+      ]
+    },
+    {
+      "id": "two_curve_mm_unshared_nuisance_km_contrast",
+      "kind": "tool",
+      "source": "base R 4.6.1 stats::nls + stats::confint + stats::vcov + stats::anova",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "delta_km",
+          "expected": 1.6069130565975405,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-05,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "se_joint_km",
+          "expected": 0.085892096723044806,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-05,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "wald_ci_lo",
+          "expected": 1.4197702542903519,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "wald_ci_hi",
+          "expected": 1.7940558589047291,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "profile_ci_lo",
+          "expected": 1.423946424640129,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.00050000000000000001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "profile_ci_hi",
+          "expected": 1.7943797975202664,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.00050000000000000001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "p_value_profile",
+          "expected": 1.1157791390725862e-10,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 0.001
+          }
+        }
+      ]
+    },
+    {
+      "id": "three_curve_4pl_pairwise_multiplicity",
+      "kind": "tool",
+      "source": "base R 4.6.1 stats::nls + stats::vcov + stats::p.adjust(holm/BH)",
+      "inputs": {},
+      "settings": {},
+      "assertions": [
+        {
+          "name": "d_ba",
+          "expected": 0.40558943204016085,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "d_ca",
+          "expected": 0.10806001906243129,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "d_cb",
+          "expected": -0.29752941297772956,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "se_ba",
+          "expected": 0.0073445507825051441,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "se_ca",
+          "expected": 0.007344774053879022,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "se_cb",
+          "expected": 0.0073447183600541463,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "p_holm_ba",
+          "expected": 2.4932843914149425e-26,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "p_holm_ca",
+          "expected": 1.6534051073591983e-13,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "p_holm_cb",
+          "expected": 2.6109807068273424e-23,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "p_bh_ba",
+          "expected": 2.4932843914149425e-26,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "p_bh_ca",
+          "expected": 1.6534051073591983e-13,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "p_bh_cb",
+          "expected": 1.958235530120507e-23,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "p_holm_ctrl_ba",
+          "expected": 1.6621895942766283e-26,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "p_holm_ctrl_ca",
+          "expected": 1.6534051073591983e-13,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 0.001
+          }
+        }
+      ]
+    }
+  ]
+}

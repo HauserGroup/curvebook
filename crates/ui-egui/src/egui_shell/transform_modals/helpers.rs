@@ -186,17 +186,17 @@ pub(super) fn render_target_archetype_selector(ui: &mut Ui, pcx: TargetArchetype
     let TargetArchetypePickerCtx { tokens, meta, state, from_edit, draft_spec, intents } = pcx;
     let apply_target =
         |tk: TableKind, state: &mut TransformModalsEguiState, draft_spec: &mut Option<AnalysisSpec>, intents: &mut PendingUiIntents| {
-            if state.extract_target_kind != Some(tk) {
-                prune_roles_for_target(&mut state.extract_roles, &mut state.extract_grouped_subcol_mode, tk);
+            if state.extract.target_kind != Some(tk) {
+                prune_roles_for_target(&mut state.extract.roles, &mut state.extract.grouped_subcol_mode, tk);
             }
-            state.extract_target_kind = Some(tk);
+            state.extract.target_kind = Some(tk);
             if from_edit
                 && let Some(spec) = draft_spec.as_mut()
                 && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { target_archetype, roles, .. }) = &mut spec.kind
             {
                 *target_archetype = tk;
-                if state.edit_extract_sticky || roles.is_some() {
-                    *roles = (!state.extract_roles.is_empty()).then(|| state.extract_roles.clone());
+                if state.extract.edit_sticky || roles.is_some() {
+                    *roles = (!state.extract.roles.is_empty()).then(|| state.extract.roles.clone());
                 }
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
             }

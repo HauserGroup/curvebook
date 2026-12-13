@@ -27,25 +27,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install lint tools
-        run: |
-          set -euo pipefail
-          apt_opts=(
-            -o Acquire::Retries=5
-            -o Acquire::http::Timeout=30
-            -o Acquire::https::Timeout=30
-            -o Dpkg::Use-Pty=0
-          )
-          pkgs=(shellcheck desktop-file-utils appstream)
-          for attempt in 1 2 3 4; do
-            if sudo DEBIAN_FRONTEND=noninteractive apt-get update -q "${apt_opts[@]}" \
-              && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --fix-missing "${apt_opts[@]}" "${pkgs[@]}"; then
-              break
-            fi
-            if [ "$attempt" -eq 4 ]; then
-              exit 1
-            fi
-            sleep $((attempt * 5))
-          done
+        uses: ./.github/actions/apt-install
+        with:
+          packages: shellcheck desktop-file-utils appstream
       - name: ShellCheck packaging scripts
         run: |
           set -euo pipefail
@@ -73,17 +57,10 @@ jobs:
           persist-credentials: false
       - name: Install the pinned packaging toolchain
         timeout-minutes: 5
-        shell: pwsh
-        run: |
-          $tools = Join-Path $env:RUNNER_TEMP 'curvebook-install-policy-wix'
-          dotnet tool install --tool-path $tools wix --version 5.0.2
-          if ($LASTEXITCODE -ne 0) { throw 'WiX installation failed.' }
-          $tools >> $env:GITHUB_PATH
-          $policy = Get-Content -Raw -LiteralPath packaging/windows/install-policy.json | ConvertFrom-Json
-          foreach ($extension in @($policy.extensions)) {
-            & (Join-Path $tools 'wix.exe') extension add -g "WixToolset.$extension.wixext/5.0.2"
-            if ($LASTEXITCODE -ne 0) { throw "WiX extension $extension installation failed." }
-          }
+        uses: ./.github/actions/setup-wix
+        with:
+          policy-file: packaging/windows/install-policy.json
+          tool-dir-name: curvebook-install-policy-wix
       - name: Build and check non-executable installer fixtures
         shell: pwsh
         run: ./packaging/windows/test-install-policy.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'curvebook-install-policy-tests')

@@ -608,22 +608,22 @@ fn handle_asterisk_run(
 fn find_closing_star_run(s: &str, needed: usize, exact: bool) -> Option<usize> {
     let bytes = s.as_bytes();
     let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' {
+    while let Some(&b) = bytes.get(i) {
+        if b == b'\\' {
             i += 1;
             if let Some(ch) = s.get(i..).and_then(|sub| sub.chars().next()) {
                 i += ch.len_utf8();
             }
             continue;
         }
-        if bytes[i] != b'*' {
+        if b != b'*' {
             let Some(ch) = s.get(i..).and_then(|sub| sub.chars().next()) else {
                 break;
             };
             i += ch.len_utf8();
             continue;
         }
-        let run_len = bytes[i..].iter().take_while(|&&b| b == b'*').count();
+        let run_len = bytes.get(i..).map_or(0, |tail| tail.iter().take_while(|&&byte| byte == b'*').count());
         let prev_non_space = i > 0 && s.get(..i).and_then(|sub| sub.chars().next_back()).is_some_and(|c| !c.is_whitespace() && c != '*');
         let len_matches = if exact { run_len == needed } else { run_len == needed || (needed == 2 && run_len == 3) };
         if prev_non_space && len_matches {
@@ -886,11 +886,12 @@ fn emit_parsed_fraction(
     depth: usize,
     total_consumed: usize,
 ) -> Option<(usize, Option<char>)> {
-    let mut math_state = state.with_math();
+    let mut num_state = state.with_math();
     let mut num_spans = Vec::new();
-    parse_segment(trim_horiz_ws_nonempty(num), &mut math_state, &mut num_spans, depth + 1);
+    parse_segment(trim_horiz_ws_nonempty(num), &mut num_state, &mut num_spans, depth + 1);
+    let mut den_state = state.with_math();
     let mut den_spans = Vec::new();
-    parse_segment(trim_horiz_ws_nonempty(den), &mut math_state, &mut den_spans, depth + 1);
+    parse_segment(trim_horiz_ws_nonempty(den), &mut den_state, &mut den_spans, depth + 1);
 
     let wrap_num = needs_fraction_parens(&num_spans);
     let wrap_den = needs_fraction_parens(&den_spans);

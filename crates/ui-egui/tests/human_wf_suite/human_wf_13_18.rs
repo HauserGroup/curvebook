@@ -861,11 +861,8 @@ fn r13_1_human_nonlinear_diagnostics_settings() -> TestRes {
     ensure(unstable_node.value == Some(serde_json::json!(true)), "unstable identifiability mode must toggle on")?;
 
     h.replace_textbox("fit.diagnostics.r2.input", "1.1")?;
-    h.click("modal.ok")?;
-    ensure(
-        h.driver.state().last_intent_error.as_deref().is_some_and(|e| e.contains("R² threshold")),
-        format!("expected R² threshold error, got {:?}", h.driver.state().last_intent_error),
-    )?;
+    let blocked = h.click("modal.ok").err().unwrap_or_default();
+    ensure(blocked.contains("R² flag threshold"), format!("expected OK blocked by R² threshold validation, got {blocked:?}"))?;
     h.replace_textbox("fit.diagnostics.r2.input", "1")?;
     h.click("modal.ok")?;
 

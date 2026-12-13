@@ -626,3 +626,301 @@ fn survival_graph_renders_model_equation_annotation() -> TestResult {
     assert!(joined.contains("0.045") && joined.contains("0.98"), "joined={joined}");
     Ok(())
 }
+
+fn build_labeled_xy_doc(sheet_id: &str, col_titles: &[&str], ys: &[f64]) -> Result<(DataSheet, GraphSheet), Box<dyn std::error::Error>> {
+    let mut xy = XyTable::new(SubcolumnMode::Single, col_titles.len(), 3)?;
+    for (idx, title) in col_titles.iter().enumerate() {
+        xy.data_sets[idx].title = (*title).to_owned();
+    }
+    for row in 0..3 {
+        xy.x_cells[row][0] = Cell::number((row + 1) as f64);
+        for col in 0..col_titles.len() {
+            let base = ys.get(col).copied().unwrap_or(1.0);
+            xy.data_sets[col].cells[row][0] = Cell::number(base * ((row + 1) as f64));
+        }
+    }
+    let ds = DataSheet::new(SheetId::new(sheet_id), sheet_id, TableArchetype::Xy(xy))?;
+    let mut g = GraphSheet::new_uninitialized_for_data(SheetId::new(format!("g-{sheet_id}")), &ds)?;
+    g.initialized = true;
+    g.spec.x_axis.title = String::from("Time (min)");
+    g.spec.y_axis.title = String::from("Response (AU)");
+    Ok((ds, g))
+}
+
+fn bold_badges_with_anchor(scene: &ChartScene) -> Vec<(String, f64, f64)> {
+    scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) if t.rich.spans.iter().any(|s| s.weight == SpanWeight::Bold) => {
+                Some((t.rich.plain_text(), t.anchor_pt.x, t.anchor_pt.y))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn layout_panel_letters_follow_reading_order_and_respect_subpoint_offsets_and_legacy_f6_5() -> TestResult {
+    let mut doc = ProjectDocument::default();
+    let (d1, g1) = build_labeled_xy_doc("d1", &["Ctrl"], &[2.0])?;
+    let (d2, g2) = build_labeled_xy_doc("d2", &["Ctrl"], &[3.0])?;
+    let (d3, g3) = build_labeled_xy_doc("d3", &["Ctrl"], &[4.0])?;
+    doc.add_data_sheet(d1)?;
+    doc.add_data_sheet(d2)?;
+    doc.add_data_sheet(d3)?;
+    doc.add_graph_sheet(g1)?;
+    doc.add_graph_sheet(g2)?;
+    doc.add_graph_sheet(g3)?;
+
+    // Third stored panel dragged to top-left (x=10, y=10), first panel right (x=220, y=10.5 -> 0.5pt vertical offset),
+    // second panel bottom-left (x=10, y=180).
+    let mut spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
+    spec.align_plot_origins = false;
+    spec.items = vec![
+        LayoutItem::LiveGraph {
+            id: String::from("p1-right"),
+            graph_sheet_id: SheetId::new("g-d1"),
+            bounds_pt: DocRectPt::new(220.0, 10.5, 180.0, 120.0),
+            scale_percent: 100.0,
+            badge_override: None,
+        },
+        LayoutItem::LiveGraph {
+            id: String::from("p2-bottom"),
+            graph_sheet_id: SheetId::new("g-d2"),
+            bounds_pt: DocRectPt::new(10.0, 180.0, 180.0, 120.0),
+            scale_percent: 100.0,
+            badge_override: None,
+        },
+        LayoutItem::LiveGraph {
+            id: String::from("p3-topleft"),
+            graph_sheet_id: SheetId::new("g-d3"),
+            bounds_pt: DocRectPt::new(10.0, 10.0, 180.0, 120.0),
+            scale_percent: 100.0,
+            badge_override: None,
+        },
+    ];
+    let layout = LayoutSheet::new(SheetId::new("lay-order"), "Order", spec.clone())?;
+    let page = compile_layout(&layout, &doc)?;
+    let badges = bold_badges_with_anchor(&page);
+    // p3-topleft -> A, p1-right -> B (0.5 pt offset did not swap A/B), p2-bottom -> C.
+    assert!(badges.iter().any(|(b, x, y)| b == "A" && *x < 30.0 && *y < 40.0), "badges={badges:?}");
+    assert!(badges.iter().any(|(b, x, y)| b == "B" && *x > 200.0 && *y < 40.0), "badges={badges:?}");
+    assert!(badges.iter().any(|(b, x, y)| b == "C" && *x < 30.0 && *y > 170.0), "badges={badges:?}");
+
+    // Manual `badge_override` wins.
+    let mut ov_spec = spec.clone();
+    if let LayoutItem::LiveGraph { badge_override, .. } = &mut ov_spec.items[2] {
+        *badge_override = Some(String::from("S1"));
+    }
+    let ov_layout = LayoutSheet::new(SheetId::new("lay-ov"), "Override", ov_spec)?;
+    let ov_page = compile_layout(&ov_layout, &doc)?;
+    let ov_badges = bold_badges_with_anchor(&ov_page);
+    assert!(ov_badges.iter().any(|(b, x, y)| b == "S1" && *x < 30.0 && *y < 40.0), "ov_badges={ov_badges:?}");
+
+    // Legacy `LegacyV1` layout keeps stored order (`p1-right` gets A, `p3-topleft` gets C) per F2.11.
+    let mut legacy_spec = spec;
+    legacy_spec.style_profile = curvebook_doc::FigureStyleProfile::LegacyV1;
+    let legacy_layout = LayoutSheet::new(SheetId::new("lay-leg"), "Legacy", legacy_spec)?;
+    let legacy_page = compile_layout(&legacy_layout, &doc)?;
+    let leg_badges = bold_badges_with_anchor(&legacy_page);
+    assert!(leg_badges.iter().any(|(b, x, y)| b == "A" && *x > 200.0 && *y < 40.0), "leg_badges={leg_badges:?}");
+    assert!(leg_badges.iter().any(|(b, x, y)| b == "C" && *x < 30.0 && *y < 40.0), "leg_badges={leg_badges:?}");
+    Ok(())
+}
+
+#[test]
+fn layout_visual_vocabulary_column_order_invariance_overrides_renames_and_isolation_f6_4() -> TestResult {
+    let mut doc = ProjectDocument::default();
+    // Panel 1 has columns ["Control", "Drug"], Panel 2 has reversed column order ["Drug", "Control"].
+    let (d1, g1) = build_labeled_xy_doc("v1", &["Control", "Drug"], &[2.0, 5.0])?;
+    let (d2, g2) = build_labeled_xy_doc("v2", &["Drug", "Control"], &[5.0, 2.0])?;
+    let orig_g2_spec = g2.spec.clone();
+    doc.add_data_sheet(d1)?;
+    doc.add_data_sheet(d2)?;
+    doc.add_graph_sheet(g1)?;
+    doc.add_graph_sheet(g2)?;
+
+    let mut lay1_spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
+    lay1_spec.align_plot_origins = false;
+    lay1_spec.items = vec![
+        LayoutItem::LiveGraph {
+            id: String::from("p1"),
+            graph_sheet_id: SheetId::new("g-v1"),
+            bounds_pt: DocRectPt::new(10.0, 10.0, 220.0, 150.0),
+            scale_percent: 100.0,
+            badge_override: None,
+        },
+        LayoutItem::LiveGraph {
+            id: String::from("p2"),
+            graph_sheet_id: SheetId::new("g-v2"),
+            bounds_pt: DocRectPt::new(240.0, 10.0, 220.0, 150.0),
+            scale_percent: 100.0,
+            badge_override: None,
+        },
+    ];
+    let lay1 = LayoutSheet::new(SheetId::new("lay-vocab-1"), "Vocab 1", lay1_spec)?;
+    let page1 = compile_layout(&lay1, &doc)?;
+
+    // Non-mutating: underlying GraphSpec in doc is untouched.
+    assert_eq!(doc.graph_sheet(&SheetId::new("g-v2")).expect("g-v2").spec, orig_g2_spec);
+
+    // Collect filled marker colours inside left panel (x < 230) vs right panel (x > 235).
+    let expected_ctrl = curvebook_palette::PaletteId::default().color_at(0);
+    let expected_drug = curvebook_palette::PaletteId::default().color_at(1);
+    let has_fill_in_panel = |scene: &ChartScene, min_x: f64, max_x: f64, color: Rgba8| -> bool {
+        scene.primitives.iter().any(|p| match p {
+            ScenePrimitive::Path { path, fill: Some(f), .. } if f.color == color => {
+                path.commands.iter().any(|c| matches!(c, PathCmd::MoveTo(pt) if pt.x >= min_x && pt.x <= max_x))
+            }
+            _ => false,
+        })
+    };
+    assert!(has_fill_in_panel(&page1, 10.0, 230.0, expected_ctrl));
+    assert!(has_fill_in_panel(&page1, 10.0, 230.0, expected_drug));
+    assert!(has_fill_in_panel(&page1, 240.0, 460.0, expected_ctrl));
+    assert!(has_fill_in_panel(&page1, 240.0, 460.0, expected_drug));
+
+    // Explicit per-series colour override on g-v2 series 0 ("Drug") wins over layout vocab.
+    let custom_magenta = Rgba8::rgb(255, 0, 180);
+    if let Some(gs2) = doc.graph_sheet_mut(&SheetId::new("g-v2")) {
+        gs2.spec.series[0].gdo.recolor(custom_magenta);
+    }
+    let page_override = compile_layout(&lay1, &doc)?;
+    assert!(has_fill_in_panel(&page_override, 240.0, 460.0, custom_magenta), "explicit override must win");
+
+    // Multi-layout isolation: placing g-v2 first on Layout 2 does not mutate Layout 1 or g-v2.
+    let mut lay2_spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
+    lay2_spec.items = vec![LayoutItem::LiveGraph {
+        id: String::from("p2-only"),
+        graph_sheet_id: SheetId::new("g-v2"),
+        bounds_pt: DocRectPt::new(10.0, 10.0, 220.0, 150.0),
+        scale_percent: 100.0,
+        badge_override: None,
+    }];
+    let lay2 = LayoutSheet::new(SheetId::new("lay-vocab-2"), "Vocab 2", lay2_spec)?;
+    let _page2 = compile_layout(&lay2, &doc)?;
+    let page1_again = compile_layout(&lay1, &doc)?;
+    assert_eq!(page_override.primitives, page1_again.primitives);
+
+    // Renaming a column re-binds cleanly on next compile.
+    if let Some(ds2) = doc.data_sheet_mut(&SheetId::new("v2"))
+        && let TableArchetype::Xy(xy) = &mut ds2.archetype
+    {
+        xy.data_sets[1].title = String::from("Placebo");
+    }
+    let expected_third = curvebook_palette::PaletteId::default().color_at(2);
+    let page_renamed = compile_layout(&lay1, &doc)?;
+    assert!(has_fill_in_panel(&page_renamed, 240.0, 460.0, expected_third), "renamed label should bind to next vocab color");
+    Ok(())
+}
+
+#[test]
+fn layout_linked_grid_drops_inner_labels_preserves_plot_areas_opt_out_and_legacy_f6_6() -> TestResult {
+    let mut doc = ProjectDocument::default();
+    for (idx, peak) in [4.0, 6.0, 5.0, 8.0].into_iter().enumerate() {
+        let sid = format!("g{}", idx + 1);
+        let (ds, gs) = build_labeled_xy_doc(&sid, &["A"], &[peak])?;
+        doc.add_data_sheet(ds)?;
+        doc.add_graph_sheet(gs)?;
+    }
+
+    let make_2x2_spec = || {
+        let mut spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
+        spec.grid_template = Some((2, 2));
+        spec.align_plot_origins = false;
+        spec.row_labels = vec![String::from("HeLa"), String::from("HEK293")];
+        spec.col_labels = vec![String::from("Vehicle"), String::from("Inhibitor")];
+        spec.items = vec![
+            LayoutItem::LiveGraph {
+                id: String::from("r0c0"),
+                graph_sheet_id: SheetId::new("g-g1"),
+                bounds_pt: DocRectPt::new(16.0, 20.0, 200.0, 140.0),
+                scale_percent: 100.0,
+                badge_override: None,
+            },
+            LayoutItem::LiveGraph {
+                id: String::from("r0c1"),
+                graph_sheet_id: SheetId::new("g-g2"),
+                bounds_pt: DocRectPt::new(236.0, 20.0, 200.0, 140.0),
+                scale_percent: 100.0,
+                badge_override: None,
+            },
+            LayoutItem::LiveGraph {
+                id: String::from("r1c0"),
+                graph_sheet_id: SheetId::new("g-g3"),
+                bounds_pt: DocRectPt::new(16.0, 180.0, 200.0, 140.0),
+                scale_percent: 100.0,
+                badge_override: None,
+            },
+            LayoutItem::LiveGraph {
+                id: String::from("r1c1"),
+                graph_sheet_id: SheetId::new("g-g4"),
+                bounds_pt: DocRectPt::new(236.0, 180.0, 200.0, 140.0),
+                scale_percent: 100.0,
+                badge_override: None,
+            },
+        ];
+        spec
+    };
+
+    let count_text = |scene: &ChartScene, target: &str| -> usize {
+        scene.primitives.iter().filter(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == target)).count()
+    };
+
+    // Unlinked: all 4 panels keep both X and Y axis titles.
+    let lay_unlinked = LayoutSheet::new(SheetId::new("lay-unlinked"), "Unlinked", make_2x2_spec())?;
+    let sc_unlinked = compile_layout(&lay_unlinked, &doc)?;
+    assert_eq!(count_text(&sc_unlinked, "Time (min)"), 4);
+    assert_eq!(count_text(&sc_unlinked, "Response (AU)"), 4);
+
+    // Link all 4 panels on both X and Y.
+    let members = vec![SheetId::new("g-g1"), SheetId::new("g-g2"), SheetId::new("g-g3"), SheetId::new("g-g4")];
+    doc.axis_link_groups.push(curvebook_doc::AxisLinkGroup {
+        id: String::from("lx"),
+        name: String::from("Linked X"),
+        axis_slot: curvebook_doc::AxisSlot::X,
+        members: members.clone(),
+        manual_limits: None,
+    });
+    doc.axis_link_groups.push(curvebook_doc::AxisLinkGroup {
+        id: String::from("ly"),
+        name: String::from("Linked Y"),
+        axis_slot: curvebook_doc::AxisSlot::Y,
+        members,
+        manual_limits: None,
+    });
+
+    let lay_linked = LayoutSheet::new(SheetId::new("lay-linked"), "Linked", make_2x2_spec())?;
+    let sc_linked = compile_layout(&lay_linked, &doc)?;
+    // Leftmost column keeps Y titles (2), bottom row keeps X titles (2); inner titles dropped!
+    assert_eq!(count_text(&sc_linked, "Time (min)"), 2);
+    assert_eq!(count_text(&sc_linked, "Response (AU)"), 2);
+    // User-set row and column labels emitted once at grid edges.
+    assert_eq!(count_text(&sc_linked, "HeLa"), 1);
+    assert_eq!(count_text(&sc_linked, "HEK293"), 1);
+    assert_eq!(count_text(&sc_linked, "Vehicle"), 1);
+    assert_eq!(count_text(&sc_linked, "Inhibitor"), 1);
+
+    // Plot-area alignment: vertical Y spine X on top-left and bottom-left panels is identical even after label suppression.
+    let spine_top_left = find_vertical_spine_x(&sc_linked, 20.0, 160.0).ok_or("top-left spine")?;
+    let spine_bot_left = find_vertical_spine_x(&sc_linked, 180.0, 320.0).ok_or("bot-left spine")?;
+    assert!((spine_top_left - spine_bot_left).abs() < 1e-6);
+
+    // Per-panel opt-out: r0c1 keeps its own X and Y titles.
+    let mut opt_out_spec = make_2x2_spec();
+    opt_out_spec.keep_own_axis_label_panel_ids = vec![String::from("r0c1")];
+    let lay_opt = LayoutSheet::new(SheetId::new("lay-opt"), "OptOut", opt_out_spec)?;
+    let sc_opt = compile_layout(&lay_opt, &doc)?;
+    assert_eq!(count_text(&sc_opt, "Time (min)"), 3);
+    assert_eq!(count_text(&sc_opt, "Response (AU)"), 3);
+
+    // Legacy `LegacyV1` layout keeps all 4 X and Y titles unchanged per F2.11.
+    let mut legacy_spec = make_2x2_spec();
+    legacy_spec.style_profile = curvebook_doc::FigureStyleProfile::LegacyV1;
+    let lay_leg = LayoutSheet::new(SheetId::new("lay-leg-grid"), "LegacyGrid", legacy_spec)?;
+    let sc_leg = compile_layout(&lay_leg, &doc)?;
+    assert_eq!(count_text(&sc_leg, "Time (min)"), 4);
+    assert_eq!(count_text(&sc_leg, "Response (AU)"), 4);
+    Ok(())
+}

@@ -12,12 +12,12 @@ use crate::i18n::tr;
 use crate::import_state::{ImportState, SpreadsheetImportDestination, canonical_encoding_id};
 use crate::modal_predicates::ControlEnablement;
 
-use super::super::{ImportModalCtx, ImportWizardEguiState, choice_pill, render_paste_clipboard_button};
+use super::super::{ImportModalCtx, ImportWizardPipelineDraft, choice_pill, render_paste_clipboard_button};
 
 pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
     let app = cx.app;
     let tokens = cx.tokens;
-    let state = &mut *cx.state;
+    let state = &mut cx.state.wizard;
     let wiz = &mut cx.wiz;
     let meta = &mut *cx.meta;
     let intents = &mut *cx.intents;
@@ -200,8 +200,8 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail
         });
         let tr_edit = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
             ui.add(
-                egui::TextEdit::multiline(&mut state.raw_source_draft)
-                    .hint_text("Paste CSV / TSV table rows")
+                crate::egui_shell::ui_kit::multiline_text_edit(&mut state.raw_source_draft)
+                    .hint_text(tr(tokens.locale, "import.paste.rows_hint"))
                     .desired_rows(5)
                     .desired_width((avail_w - 20.0).max(200.0)),
             )
@@ -360,7 +360,7 @@ fn validate_and_load_xlsx_path(wiz: &mut ImportState, path_policy: &curvebook_en
 fn render_source_xlsx_controls(
     ui: &mut Ui,
     wiz: &mut Cow<'_, ImportState>,
-    state: &mut ImportWizardEguiState,
+    state: &mut ImportWizardPipelineDraft,
     path_policy: &curvebook_engine::ExternalPathPolicy,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
@@ -395,11 +395,12 @@ fn render_source_xlsx_controls(
             dirty = true;
         }
         let load_enabled = external_paths_allowed && !wiz.file_path.trim().is_empty();
+        let load_label = tr(locale, "import.xlsx.load_sheets");
         let load_btn = row.add_enabled(
             load_enabled,
-            crate::egui_shell::ui_kit::egui_button(row, "Load Sheets", crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+            crate::egui_shell::ui_kit::egui_button(row, load_label, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
         );
-        FormCtx::modal(row, tokens, meta).record_modal(&load_btn, "import_wizard.xlsx.load_path", "button", "Load Sheets", None, load_enabled);
+        FormCtx::modal(row, tokens, meta).record_modal(&load_btn, "import_wizard.xlsx.load_path", "button", load_label, None, load_enabled);
         if load_btn.clicked() && load_enabled {
             validate_and_load_xlsx_path(wiz.to_mut(), path_policy);
             dirty = true;
@@ -495,29 +496,20 @@ fn render_source_xlsx_controls(
         let count = wiz.xlsx_sheets.len();
         let selected_count = wiz.xlsx_sheets.iter().filter(|s| s.selected).count();
         row.label(RichText::new(format!("Worksheets ({selected_count}/{count} selected):")).strong());
-        let all_btn = row.add_enabled(
-            count > 0,
-            crate::egui_shell::ui_kit::egui_button(row, "Select All", crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
-        );
-        FormCtx::modal(row, tokens, meta).record_modal(&all_btn, "import_wizard.xlsx.select_all", "button", "Select All Worksheets", None, count > 0);
+        let all_label = tr(locale, "gallery.select_all");
+        let none_label = tr(locale, "import.xlsx.deselect_all");
+        let all_btn = row
+            .add_enabled(count > 0, crate::egui_shell::ui_kit::egui_button(row, all_label, crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
+        FormCtx::modal(row, tokens, meta).record_modal(&all_btn, "import_wizard.xlsx.select_all", "button", all_label, None, count > 0);
         if all_btn.clicked() && count > 0 {
             for s in &mut wiz.to_mut().xlsx_sheets {
                 s.selected = true;
             }
             dirty = true;
         }
-        let none_btn = row.add_enabled(
-            count > 0,
-            crate::egui_shell::ui_kit::egui_button(row, "Select None", crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
-        );
-        FormCtx::modal(row, tokens, meta).record_modal(
-            &none_btn,
-            "import_wizard.xlsx.select_none",
-            "button",
-            "Deselect All Worksheets",
-            None,
-            count > 0,
-        );
+        let none_btn = row
+            .add_enabled(count > 0, crate::egui_shell::ui_kit::egui_button(row, none_label, crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
+        FormCtx::modal(row, tokens, meta).record_modal(&none_btn, "import_wizard.xlsx.select_none", "button", none_label, None, count > 0);
         if none_btn.clicked() && count > 0 {
             for s in &mut wiz.to_mut().xlsx_sheets {
                 s.selected = false;

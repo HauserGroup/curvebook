@@ -1,8 +1,8 @@
 //! `[Data]` and `[Model]` tabs for the `Nonlinear Curve Fitting` modal.
 
 use curvebook_doc::{NonlinearFitSpec, ProjectDocument, TableArchetype};
-use curvebook_fit::{CompiledDslModel, DslEquationKind, EquationCatalogEntry, EquationCategory, ParametricModel, format_model_equation_tex};
-use egui::{Context, Id, Stroke, TextEdit, Ui, Vec2};
+use curvebook_fit::{DslEquationKind, EquationCatalogEntry, EquationCategory, format_model_equation_tex};
+use egui::{Context, Id, Stroke, Ui, Vec2};
 
 use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
@@ -196,7 +196,7 @@ pub(super) fn render_fit_model_tab(
         let edit_resp = crate::egui_shell::ui_kit::input_border_scope(form.ui, form.tokens, |ui| {
             ui.add_sized(
                 Vec2::new(ui.available_width().max(180.0), 74.0),
-                TextEdit::multiline(&mut state.custom_equation_draft).id(Id::unique("fit.eq.custom_dsl")).code_editor(),
+                crate::egui_shell::ui_kit::multiline_text_edit(&mut state.custom_equation_draft).id(Id::unique("fit.eq.custom_dsl")).code_editor(),
             )
         });
         form.record_response(
@@ -212,15 +212,15 @@ pub(super) fn render_fit_model_tab(
         if edit_resp.changed() {
             edit_fit_draft(spec, intents, |fit| fit.custom_dsl = Some(state.custom_equation_draft.clone()));
         }
-        match CompiledDslModel::compile("custom", &state.custom_equation_draft) {
+        match super::cached_dsl_compile(&state.dsl_compile_cache, &state.custom_equation_draft) {
             Ok(compiled) => {
-                let kind_str = match compiled.kind() {
+                let kind_str = match compiled.kind {
                     DslEquationKind::Explicit => "Explicit algebraic",
                     DslEquationKind::Implicit => "Implicit root-solve F(x,y)=0",
                     DslEquationKind::OdeFirstOrder => "First-order RK45 ODE",
                 };
                 form.ui.label(
-                    egui::RichText::new(format!("Compiled OK ({kind_str}): params [{}]", compiled.param_names().join(", ")))
+                    egui::RichText::new(format!("Compiled OK ({kind_str}): params [{}]", compiled.param_names.join(", ")))
                         .small()
                         .color(tokens.link_green),
                 );

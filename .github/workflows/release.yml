@@ -67,9 +67,7 @@ jobs:
           fi
           ./packaging/verify-release-ref.sh >> "$GITHUB_OUTPUT"
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: "1.99.1"
+        uses: ./.github/actions/rust-toolchain
       - name: Validate release version parity
         id: version_parity
         env:
@@ -153,9 +151,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: "1.99.1"
+        uses: ./.github/actions/rust-toolchain
       - name: Run cargo xtask contributors
         run: cargo run --locked -p xtask -- contributors
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -251,49 +247,31 @@ jobs:
           name: third-party-licenses
           path: licenses
       - name: Install Linux build & packaging dependencies
-        run: |
-          set -euo pipefail
-          apt_opts=(
-            -o Acquire::Retries=5
-            -o Acquire::http::Timeout=30
-            -o Acquire::https::Timeout=30
-            -o Dpkg::Use-Pty=0
-          )
-          pkgs=(
-            pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
-            libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
-            libgl1-mesa-dev desktop-file-utils appstream
-            fonts-inter-variable
-          )
-          for attempt in 1 2 3 4; do
-            if sudo DEBIAN_FRONTEND=noninteractive apt-get update -q "${apt_opts[@]}" \
-              && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --fix-missing "${apt_opts[@]}" "${pkgs[@]}"; then
-              break
-            fi
-            if [ "$attempt" -eq 4 ]; then
-              exit 1
-            fi
-            sleep $((attempt * 5))
-          done
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        uses: ./.github/actions/apt-install
         with:
-          toolchain: "1.99.1"
+          packages: pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers libgl1-mesa-dev desktop-file-utils appstream fonts-inter-variable
+      - name: Install Rust toolchain
+        uses: ./.github/actions/rust-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         timeout-minutes: 5
         with:
           save-if: ${{ github.event_name != 'schedule' }}
+      - name: Install pinned cargo-nextest for release perf gates
+        if: matrix.arch == 'x86_64'
+        uses: ./.github/actions/ci-setup
+        timeout-minutes: 10
+        with:
+          restore-cache: 'false'
+          save-cache: 'false'
+          install-gui-libs: 'false'
+          install-linker: 'false'
+          install-nextest: 'true'
       - name: Run 1M-cell Column Go/No-Go release benchmark
         if: matrix.arch == 'x86_64'
         run: cargo test --release --locked -p curvebook-ui-egui --test anova_and_1m_perf r15_2_gonogo_1m_column_matched_benchmark_release -- --ignored --exact --nocapture
       - name: Run release throughput and CLI perf budget gates
         if: matrix.arch == 'x86_64'
-        run: |
-          cargo test --release --locked -p curvebook-fit --test perf_96_and_fit_parity
-          cargo test --release --locked -p curvebook-tools --test spike_s1_grid_perf
-          cargo test --release --locked -p curvebook-cli --test pdf17_and_perf_gate perf_gate_passes_100k_mv_and_96_curve_budgets -- --exact
-          cargo test --release --locked -p curvebook-ui-egui --lib -- one_million_row_
-          cargo test --release --locked -p curvebook-ui-egui --test r10_perf_suite -- --test-threads=1 grid_perf_s1::spike_s1 perf_gates::r10_22_b1_cold_startup_under_3s_budget
+        uses: ./.github/actions/run-release-perf
       - name: Build Linux release tarball
         env:
           CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
@@ -347,9 +325,8 @@ jobs:
           name: third-party-licenses
           path: licenses
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: "1.99.1"
           targets: aarch64-apple-darwin, x86_64-apple-darwin
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         timeout-minutes: 5
@@ -562,9 +539,7 @@ jobs:
             --binary target/macos-package/CurveBook.app/Contents/MacOS/curvebook-cli \
             --font-licenses-dir target/macos-package/CurveBook.app/Contents/Resources
       - name: Install Rust toolchain for release-scan
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: "1.99.1"
+        uses: ./.github/actions/rust-toolchain
       - name: Scan macOS release assets
         run: cargo run --locked -p xtask -- release-scan --no-checksums --report dist/scan-report-macos-universal.json dist/release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -600,9 +575,8 @@ jobs:
           name: third-party-licenses
           path: licenses
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: "1.99.1"
           targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         timeout-minutes: 5
@@ -644,13 +618,7 @@ jobs:
       - name: Install WiX v5
         if: needs.git-sources.outputs.allow_signing != 'true'
         timeout-minutes: 5
-        shell: pwsh
-        run: |
-          $tools = Join-Path $env:RUNNER_TEMP 'curvebook-wix'
-          dotnet tool install --tool-path $tools wix --version 5.0.2
-          $tools >> $env:GITHUB_PATH
-          & (Join-Path $tools 'wix.exe') extension add -g WixToolset.UI.wixext/5.0.2
-          & (Join-Path $tools 'wix.exe') extension add -g WixToolset.Util.wixext/5.0.2
+        uses: ./.github/actions/setup-wix
       - name: Package unsigned Windows MSI
         if: needs.git-sources.outputs.allow_signing != 'true'
         shell: pwsh
@@ -817,13 +785,7 @@ jobs:
           }
       - name: Install WiX v5
         timeout-minutes: 5
-        shell: pwsh
-        run: |
-          $tools = Join-Path $env:RUNNER_TEMP 'curvebook-wix'
-          dotnet tool install --tool-path $tools wix --version 5.0.2
-          $tools >> $env:GITHUB_PATH
-          & (Join-Path $tools 'wix.exe') extension add -g WixToolset.UI.wixext/5.0.2
-          & (Join-Path $tools 'wix.exe') extension add -g WixToolset.Util.wixext/5.0.2
+        uses: ./.github/actions/setup-wix
       - name: Detect Windows signing mode
         id: signing-mode
         shell: pwsh
@@ -915,9 +877,7 @@ jobs:
             --font-licenses-dir "target/windows-package/$env:MATRIX_ARCH/docs"
           if ($LASTEXITCODE -ne 0) { throw 'Windows .mcpb packaging failed' }
       - name: Install Rust toolchain for release-scan
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: "1.99.1"
+        uses: ./.github/actions/rust-toolchain
       - name: Scan Windows release assets
         shell: pwsh
         env:
@@ -963,14 +923,14 @@ jobs:
           prepare: pkg install -y bash curl git pkgconf python3 rustup-init
           run: |
             set -eu
-            rustup-init -y --profile minimal --default-toolchain 1.99.1 --no-modify-path
+            toolchain="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml | head -n 1)"
+            test -n "$toolchain"
+            rustup-init -y --profile minimal --default-toolchain "$toolchain" --no-modify-path
             . "$HOME/.cargo/env"
             rustc --version
             bash ./packaging/freebsd/package.sh
       - name: Install Rust toolchain on host for release-scan
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: "1.99.1"
+        uses: ./.github/actions/rust-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         timeout-minutes: 5
         with:
@@ -1109,9 +1069,7 @@ jobs:
           ref: ${{ needs.git-sources.outputs.approved_sha }}
           persist-credentials: false
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: "1.99.1"
+        uses: ./.github/actions/rust-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         timeout-minutes: 5
         with:

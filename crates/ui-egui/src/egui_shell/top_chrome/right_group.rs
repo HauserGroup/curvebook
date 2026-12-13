@@ -9,13 +9,16 @@ use serde_json::json;
 
 use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, SplitWorkspaceState};
-use crate::egui_shell::command_palette::{commit_unified_search_item, paint_inline_ghost_completion, paint_unified_search_row_content};
+use crate::egui_shell::command_palette::{
+    SEARCH_EMPTY_SUBTITLE, commit_unified_search_item, paint_inline_ghost_completion, paint_unified_search_row_content, render_search_empty_state,
+    select_empty_search_quip,
+};
 use crate::egui_shell::top_bar_fit::SearchVisibility;
 use crate::egui_shell::ui_kit::{InteractiveChromeSpec, LinkButtonSpec, TooltipSpec, link_button, paint_interactive_chrome_with_focus, show_tooltip};
 use crate::egui_shell::{ActionRank, FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::inspect::ZLayer;
 use crate::menus::{command_disabled_reason_for_app, command_tooltip, format_shortcut_for_platform};
-use crate::search_engine::{SearchRecents, UnifiedSearchAction, compute_ghost_completion, query_unified};
+use crate::search_engine::{SearchRecents, UnifiedSearchAction, compute_ghost_completion};
 use crate::tr;
 
 use super::icons::{CommandPaletteIconSpec, SplitIconSpec, render_command_palette_icon_button, render_split_icon_button};
@@ -184,7 +187,7 @@ fn render_inline_search_capsule(
                     state.search_selected_index = 0;
                 }
                 if enabled && !state.search_query.is_empty() && (edit_resp.has_focus() || state.search_dropdown_open) {
-                    let top_hits = query_unified(app, &state.search_query, 1, search_recents);
+                    let top_hits = state.query_cache.query(app, &state.search_query, 1, search_recents).to_vec();
                     if let Some(suffix) = compute_ghost_completion(&state.search_query, top_hits.first()) {
                         paint_inline_ghost_completion(ui, &edit_resp, &state.search_query, &suffix, tokens);
                     }
@@ -293,33 +296,33 @@ fn consume_inline_search_keys(
     search_input_id: Id,
     intents: &mut PendingUiIntents,
 ) {
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         state.search_dropdown_open = false;
         ctx.memory_mut(|m| m.surrender_focus(search_input_id));
         return;
     }
-    let items = query_unified(app, &state.search_query, 10, search_recents);
+    let items = state.query_cache.query(app, &state.search_query, 10, search_recents).to_vec();
     if !items.is_empty() && state.search_selected_index >= items.len() {
         state.search_selected_index = items.len() - 1;
     }
     if let Some(suffix) = compute_ghost_completion(&state.search_query, items.first())
         && !suffix.is_empty()
-        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab))
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Tab)
     {
         state.search_query.push_str(&suffix);
         state.search_selected_index = 0;
         return;
     }
     if !items.is_empty() {
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown)) {
+        if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::ArrowDown) {
             state.search_selected_index = (state.search_selected_index + 1) % items.len();
             state.search_dropdown_open = true;
-        } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp)) {
+        } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::ArrowUp) {
             state.search_selected_index = if state.search_selected_index == 0 { items.len() - 1 } else { state.search_selected_index - 1 };
             state.search_dropdown_open = true;
         }
     }
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
         && let Some(item) = items.get(state.search_selected_index)
         && item.enabled
     {
@@ -338,7 +341,7 @@ pub(super) fn render_inline_search_dropdown(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let items = query_unified(input.app, &state.search_query, 10, input.search_recents);
+    let items = state.query_cache.query(input.app, &state.search_query, 10, input.search_recents).to_vec();
     if items.is_empty() {
         state.search_selected_index = 0;
     } else if state.search_selected_index >= items.len() {
@@ -349,13 +352,15 @@ pub(super) fn render_inline_search_dropdown(
     let tokens = input.tokens;
     let plat_shortcut = format_shortcut_for_platform(input.app.shortcuts.active_combo("ui.palette.open").unwrap_or("Cmd+K"));
     let footer_label = format!("Open full search ({plat_shortcut})");
-    let empty_label = "No matching sheets, analyses, or commands.";
     let measured_w = ctx.fonts_mut(|f| {
         let title_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
         let small_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
         let mut max_w = f.layout_no_wrap(footer_label.clone(), small_font.clone(), tokens.text_primary).size().x.ceil() + 24.0;
         if items.is_empty() {
-            max_w = max_w.max(f.layout_no_wrap(empty_label.to_owned(), title_font.clone(), tokens.text_muted).size().x.ceil() + 24.0);
+            let quip = select_empty_search_quip(&state.search_query);
+            let head_w = f.layout_no_wrap(quip.to_owned(), title_font.clone(), tokens.text_primary).size().x.ceil() + 24.0;
+            let sub_w = f.layout_no_wrap(SEARCH_EMPTY_SUBTITLE.to_owned(), small_font.clone(), tokens.text_muted).size().x.ceil() + 24.0;
+            max_w = max_w.max(head_w).max(sub_w);
         } else {
             for item in &items {
                 let bw =
@@ -383,7 +388,7 @@ pub(super) fn render_inline_search_dropdown(
     let inner_w = (popup_w - 14.0).max(120.0);
     let desired_y = (anchor.bottom() + 4.0).clamp_or_lo(screen.top() + 4.0, (screen.bottom() - 84.0).max(screen.top() + 4.0));
     let avail_below = (screen.bottom() - desired_y - 4.0).max(80.0);
-    let est_h = (if items.is_empty() { 64.0 } else { (items.len() as f32) * 32.0 + 44.0 }).min(avail_below);
+    let est_h = (if items.is_empty() { 132.0 } else { (items.len() as f32) * 32.0 + 44.0 }).min(avail_below);
     let max_list_h = (avail_below - 48.0).max(48.0);
     let desired_x = (anchor.right() - popup_w).clamp_or_lo(screen.left() + 4.0, (screen.right() - popup_w - 4.0).max(screen.left() + 4.0));
 
@@ -402,7 +407,7 @@ pub(super) fn render_inline_search_dropdown(
                 ui.set_max_width(inner_w);
                 ui.spacing_mut().item_spacing.y = 2.0;
                 if items.is_empty() {
-                    ui.colored_label(tokens.text_muted, empty_label);
+                    render_search_empty_state(ui, tokens, &state.search_query, true);
                 } else {
                     crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, tokens);
                     egui::ScrollArea::vertical().id_salt("toolbar.search_scroll").max_height(max_list_h).auto_shrink([false, true]).show(ui, |ui| {

@@ -86,6 +86,44 @@ pub struct OneWayAnovaResult {
     pub effect_sizes: AnovaEffectSizes,
 }
 
+/// Per-group trimmed-mean and Winsorized dispersion summary for [`TrimmedMeansAnovaResult`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TrimmedGroupSummary {
+    /// Original group sample size `n_j`.
+    pub n: usize,
+    /// Number of values trimmed from each tail (`g_j = floor(trim * n_j)`).
+    pub trimmed_per_tail: usize,
+    /// Remaining effective sample size after trimming (`h_j = n_j - 2 * g_j`).
+    pub effective_n: usize,
+    /// Group trimmed mean.
+    pub trimmed_mean: f64,
+    /// Group Winsorized sample variance `s_{wj}^2 = SSD_{wj} / (n_j - 1)`.
+    pub winsorized_var: f64,
+    /// Group Winsorized sample SD.
+    pub winsorized_sd: f64,
+    /// Tukey–McLaughlin SE of the group trimmed mean `sqrt(SSD_{wj} / (h_j * (h_j - 1)))`.
+    pub trimmed_se: f64,
+}
+
+/// Heteroscedastic one-way ANOVA on trimmed means (Wilcox 2017, §7.1, `t1way`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrimmedMeansAnovaResult {
+    /// Trimming proportion per tail in `[0.0, 0.5)`.
+    pub trim_proportion: f64,
+    /// Wilcox heteroscedastic trimmed-means *F*-statistic `F_t`.
+    pub f_statistic: f64,
+    /// Numerator degrees of freedom `nu_1 = J - 1`.
+    pub df1: f64,
+    /// Welch-type denominator degrees of freedom `nu_2`.
+    pub df2: f64,
+    /// Upper-tail $F(\nu_1, \nu_2)$ *P* value testing equality of population trimmed means.
+    pub p_value: f64,
+    /// Precision-weighted grand trimmed mean $\tilde{x} = \sum w_j \bar{x}_{tj} / \sum w_j$.
+    pub grand_weighted_trimmed_mean: f64,
+    /// Per-group trimmed-mean and Winsorized dispersion summaries.
+    pub groups: Vec<TrimmedGroupSummary>,
+}
+
 /// Unequal-variance one-way ANOVA results (Brown–Forsythe and Welch).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UnequalVarianceAnovaResult {

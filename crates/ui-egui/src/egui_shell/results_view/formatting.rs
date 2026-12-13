@@ -3,7 +3,7 @@
 use curvebook_doc::{AnalysisKind, CiBound, PValueFormat, ResultCell, ResultSheet, ResultTab, ResultTabKind};
 
 use crate::dialogs_canvas::ResultSheetViewState;
-use crate::i18n::tr_or_fallback;
+use crate::i18n::{tr, tr_or_fallback};
 
 #[derive(Debug, Clone)]
 pub(super) struct FormattedCellDisplay {
@@ -203,22 +203,17 @@ pub(super) fn diagnostic_metric_summary(locale: &str, label: &str) -> Option<&'s
     } else if lower == "bic" {
         Some(tr_or_fallback(locale, "results.diag.bic.summary", "Bayesian criterion penalizing extra parameters; lower is better"))
     } else if lower == "confidence interval" || lower == "ci" || lower.ends_with("% ci") {
-        Some(tr_or_fallback(locale, "results.diag.ci.summary", "Interval likely containing true value; unbounded means weak ID"))
-    } else if trimmed == "R²"
-        || lower == "r^2"
-        || lower == "r squared"
-        || lower == "adj. r²"
-        || lower == "adjusted r-squared"
-        || lower == "pseudo r²"
-        || lower == "pseudo r-squared"
-    {
-        Some(tr_or_fallback(locale, "results.diag.r2.summary", "Fraction of variance explained (0 to 1); higher is a tighter fit"))
+        Some(tr(locale, "results.diag.ci.summary"))
+    } else if lower.starts_with("pseudo r") {
+        Some(tr(locale, "results.diag.pseudo_r2.summary"))
+    } else if trimmed == "R²" || lower == "r^2" || lower == "r squared" || lower == "adj. r²" || lower == "adjusted r-squared" {
+        Some(tr(locale, "results.diag.r2.summary"))
     } else if lower == "vif" {
         Some(tr_or_fallback(locale, "results.diag.vif.summary", "Variance inflation factor: < 5 low collinearity; > 10 severe overlap"))
     } else if lower == "std. error" || lower == "se" || lower == "std. error of mean" {
         Some(tr_or_fallback(locale, "results.diag.se.summary", "Standard error measuring uncertainty of the parameter estimate"))
     } else if lower.starts_with("p value") || lower == "g-g p" || lower == "h-f p" {
-        Some(tr_or_fallback(locale, "results.diag.pvalue.summary", "Probability of seeing an effect this extreme if null hypothesis holds"))
+        Some(tr(locale, "results.diag.pvalue.summary"))
     } else {
         None
     }
@@ -242,13 +237,24 @@ pub(super) fn format_full_precision_scalar(value: f64) -> String {
     format!("{value:.10e}")
 }
 
+fn parse_localized_display_number(raw: &str, preset: &crate::i18n::LocalePreset) -> Option<f64> {
+    let normalized = raw.trim().replace('\u{2212}', "-");
+    crate::grid_view::parse_localized_number_input(&normalized, preset).filter(|v| v.is_finite())
+}
+
+fn localize_full_precision_scalar(raw: &str, preset: &crate::i18n::LocalePreset) -> String {
+    if preset.decimal_separator == ',' { raw.replace('.', ",") } else { raw.to_owned() }
+}
+
 pub(super) fn full_precision_detail_for_cell(cell: &ResultCell, disp_text: &str, locale: &str) -> Option<String> {
+    let preset = crate::i18n::LocalePreset::for_locale(locale);
     match cell {
         ResultCell::Number { value, prefix, units } if value.is_finite() => {
-            let full_raw = format_full_precision_scalar(*value);
-            if full_raw.is_empty() {
+            let full_raw_ascii = format_full_precision_scalar(*value);
+            if full_raw_ascii.is_empty() {
                 return None;
             }
+            let full_raw = localize_full_precision_scalar(&full_raw_ascii, &preset);
             let mut full_disp = String::new();
             if let Some(p) = prefix {
                 full_disp.push_str(p);
@@ -261,7 +267,7 @@ pub(super) fn full_precision_detail_for_cell(cell: &ResultCell, disp_text: &str,
             let rounded_by_text = full_disp != disp_text.trim() && {
                 let core = disp_text.trim().strip_prefix('~').unwrap_or(disp_text.trim());
                 let numeric_head = core.split_whitespace().next().unwrap_or(core);
-                numeric_head.parse::<f64>().map_or(true, |parsed| (parsed - *value).abs() > value.abs() * 1e-12 + 1e-15)
+                parse_localized_display_number(numeric_head, &preset).is_none_or(|parsed| (parsed - *value).abs() > value.abs() * 1e-12 + 1e-15)
             };
             if rounded_by_text {
                 let lbl = tr_or_fallback(locale, "results.cell.full_precision", "Full precision");
@@ -271,8 +277,8 @@ pub(super) fn full_precision_detail_for_cell(cell: &ResultCell, disp_text: &str,
             }
         }
         ResultCell::PValue { raw, .. } if raw.is_finite() => {
-            let full_raw = format_full_precision_scalar(*raw);
-            let same = disp_text.trim().parse::<f64>().is_ok_and(|p| (p - *raw).abs() <= raw.abs() * 1e-12 + 1e-15);
+            let full_raw = localize_full_precision_scalar(&format_full_precision_scalar(*raw), &preset);
+            let same = parse_localized_display_number(disp_text.trim(), &preset).is_some_and(|p| (p - *raw).abs() <= raw.abs() * 1e-12 + 1e-15);
             if !same && full_raw != disp_text.trim() {
                 let lbl = tr_or_fallback(locale, "results.cell.full_precision", "Full precision");
                 Some(format!("{lbl}: {full_raw}"))
@@ -287,7 +293,9 @@ pub(super) fn full_precision_detail_for_cell(cell: &ResultCell, disp_text: &str,
             if !lo.is_finite() || !hi.is_finite() {
                 return None;
             }
-            let full_ci = format!("[{}, {}]", format_full_precision_scalar(*lo), format_full_precision_scalar(*hi));
+            let lo_s = localize_full_precision_scalar(&format_full_precision_scalar(*lo), &preset);
+            let hi_s = localize_full_precision_scalar(&format_full_precision_scalar(*hi), &preset);
+            let full_ci = format!("[{lo_s}, {hi_s}]");
             if full_ci != disp_text.trim() {
                 let lbl = tr_or_fallback(locale, "results.cell.full_precision", "Full precision");
                 Some(format!("{lbl}: {full_ci}"))

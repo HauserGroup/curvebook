@@ -15,6 +15,15 @@ fn untranslated_report() {
 }
 
 #[test]
+fn placeholder_tokens_compare_as_multisets() {
+    assert_eq!(super::placeholder_tokens("Fits in {k} of {n} ({names})"), vec!["k", "n", "names"]);
+    assert_eq!(super::placeholder_tokens("{n} décimales"), vec!["n"]);
+    assert_ne!(super::placeholder_tokens("{n} of {n}"), super::placeholder_tokens("{n}"));
+    assert_ne!(super::placeholder_tokens("in {name}"), super::placeholder_tokens("in {nom}"));
+    assert!(super::placeholder_tokens("no tokens, { spaced }, {Upper}, unclosed {k").is_empty());
+}
+
+#[test]
 fn locale_normalization_and_presets_work_without_panics() {
     assert_eq!(normalize_locale("pt_br"), "pt-BR");
     assert_eq!(normalize_locale("zh-Hant-TW"), "zh-TW");

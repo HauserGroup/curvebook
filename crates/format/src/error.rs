@@ -11,6 +11,7 @@ pub enum FormatError {
     Json(String),
     Doc(DocError),
     InvalidZip { reason: String },
+    UnsupportedZip64 { reason: String },
     CorruptCrc { entry: String, expected: u32, actual: u32 },
     UnsupportedCompression { entry: String, method: u16 },
     ZipBomb { reason: String },
@@ -29,6 +30,7 @@ pub enum FormatError {
     InvalidPipeline { reason: String },
     ExportRefused { reason: String },
     InvalidJournal { reason: String },
+    LeaseContention { reason: String },
     JournalLimitExceeded { reason: String },
     WorksheetRangeExceeded { sheet_name: String, cell: String, detail: String },
 }
@@ -40,6 +42,7 @@ impl fmt::Display for FormatError {
             Self::Json(msg) => write!(f, "JSON serialization error: {msg}"),
             Self::Doc(err) => write!(f, "document validation error: {err}"),
             Self::InvalidZip { reason } => write!(f, "invalid ZIP archive: {reason}"),
+            Self::UnsupportedZip64 { reason } => write!(f, "unsupported ZIP64 archive: {reason}"),
             Self::CorruptCrc { entry, expected, actual } => {
                 write!(f, "CRC-32 mismatch for archive entry `{entry}`: expected {expected:#010x}, got {actual:#010x}")
             }
@@ -72,6 +75,7 @@ impl fmt::Display for FormatError {
             Self::InvalidPipeline { reason } => write!(f, "invalid import pipeline: {reason}"),
             Self::ExportRefused { reason } => write!(f, "export refused: {reason}"),
             Self::InvalidJournal { reason } => write!(f, "invalid recovery journal: {reason}"),
+            Self::LeaseContention { reason } => write!(f, "recovery journal lease contention: {reason}"),
             Self::JournalLimitExceeded { reason } => write!(f, "crash-recovery journal capacity limit exceeded: {reason}"),
             Self::WorksheetRangeExceeded { sheet_name, cell, detail } => {
                 write!(f, "worksheet `{sheet_name}` cell `{cell}` {detail}")

@@ -1566,3 +1566,71 @@ fn live_single_roundtrip_resources_live_list_changed_and_streaming_atomic_progre
 
     Ok(())
 }
+
+#[test]
+fn mcp_2_0_stateless_discover_version_error_and_backwards_compat_over_stdio() -> TestResult {
+    let mut state = McpServerState::new().with_require_initialize(true);
+    let replies = run_ndjson_batch(
+        &mut state,
+        &[
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "server/discover",
+                "params": {
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28"
+                    }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/list",
+                "params": {
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2099-01-01"
+                    }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "doc_inspect",
+                    "arguments": { "include_cells": false },
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28"
+                    }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": { "name": "legacy-client", "version": "1.0" }
+                }
+            }),
+        ],
+    )?;
+
+    assert_eq!(replies.len(), 4, "expected 4 JSON-RPC replies: {replies:?}");
+    assert_eq!(replies[0].pointer("/result/resultType"), Some(&json!("complete")));
+    assert!(
+        replies[0]
+            .pointer("/result/supportedVersions")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.contains(&json!("2026-07-28")) && arr.contains(&json!("2024-11-05"))),
+        "server/discover must advertise both 2026-07-28 and legacy revisions: {}",
+        replies[0]
+    );
+    assert_eq!(replies[1].pointer("/error/code"), Some(&json!(curvebook_mcp::ERR_UNSUPPORTED_PROTOCOL_VERSION)));
+    assert_eq!(replies[1].pointer("/error/data/requested"), Some(&json!("2099-01-01")));
+    assert_eq!(replies[2].pointer("/result/isError"), Some(&json!(false)));
+    assert_eq!(replies[3].pointer("/result/protocolVersion"), Some(&json!("2025-11-25")));
+    Ok(())
+}

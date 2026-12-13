@@ -1,0 +1,35 @@
+name: Install apt packages with retries
+description: Install Ubuntu/Debian packages non-interactively with network retry backoff.
+inputs:
+  packages:
+    description: Space-separated list of apt package names to install.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install apt packages
+      shell: bash
+      env:
+        APT_PACKAGES: ${{ inputs.packages }}
+      run: |
+        set -euo pipefail
+        read -r -a pkgs <<< "$APT_PACKAGES"
+        if [ "${#pkgs[@]}" -eq 0 ]; then
+          exit 0
+        fi
+        apt_opts=(
+          -o Acquire::Retries=5
+          -o Acquire::http::Timeout=30
+          -o Acquire::https::Timeout=30
+          -o Dpkg::Use-Pty=0
+        )
+        for attempt in 1 2 3 4; do
+          if sudo DEBIAN_FRONTEND=noninteractive apt-get update -q "${apt_opts[@]}" \
+            && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --fix-missing "${apt_opts[@]}" "${pkgs[@]}"; then
+            exit 0
+          fi
+          if [ "$attempt" -eq 4 ]; then
+            exit 1
+          fi
+          sleep $((attempt * 5))
+        done

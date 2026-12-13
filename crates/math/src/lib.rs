@@ -55,7 +55,9 @@ pub use linalg::{
 };
 pub use normality::{NormalityResult, anderson_darling, average_ranks, dagostino_pearson, shapiro_wilk};
 pub use pvalue::{ConfidenceLevel, PValueFormat};
-pub use quantile::{quantile_type6_sorted, quantile_type7_sorted, sorted_finite};
+pub use quantile::{
+    harrell_davis_dot_sorted, harrell_davis_weights, quantile_harrell_davis_sorted, quantile_type6_sorted, quantile_type7_sorted, sorted_finite,
+};
 pub use rng::DeterministicRng;
 pub use rout::{RoutCoreResult, compute_rsdr, rout_detect_outliers_core};
 pub use special::with_math_work_budget;
@@ -66,6 +68,55 @@ pub use special::with_math_work_budget;
 #[must_use]
 pub fn normalize_zero(v: f64) -> f64 {
     if v == 0.0 { 0.0 } else { v }
+}
+
+/// Divide `x` by `scale`, using the precomputed reciprocal `inv_scale = 1.0 / scale` when finite
+/// and falling back to direct division `x / scale` in the subnormal regime where `1.0 / scale`
+/// overflows to `±Inf` (preventing `0.0 * Inf = NaN` and spurious overflow at subnormal scales
+/// such as `5e-324` or `1e-315`; IEEE 754-2019).
+#[inline]
+#[must_use]
+pub fn scale_div(x: f64, scale: f64, inv_scale: f64) -> f64 {
+    if inv_scale.is_finite() { x * inv_scale } else { x / scale }
+}
+
+/// Return `true` iff `a` and `b` have strictly opposite signs (one strictly negative and one
+/// strictly positive), avoiding floating-point product underflow (`(-1e-200) * 1e-200 == -0.0`)
+/// and returning `false` when either argument is zero or `NaN` (Brent 1973, Ch. 4).
+#[inline]
+#[must_use]
+pub const fn opposite_signs(a: f64, b: f64) -> bool {
+    (a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0)
+}
+
+/// Compute the Wald statistic and two-sided standard-normal *p*-value `(z, p)` from estimate `est`
+/// and standard error `se`, handling the degenerate `se == 0.0` boundary without `0.0 / 0.0 = NaN`
+/// (Wald 1943; Casella & Berger 2002, §10.3):
+/// - Non-finite `est`/`se` or `se < 0.0` yields `(NaN, NaN)`.
+/// - `se == 0.0` and `est == 0.0` yields `(0.0, 1.0)`.
+/// - `se == 0.0` and `est > 0.0` yields `(+Inf, 0.0)`.
+/// - `se == 0.0` and `est < 0.0` yields `(-Inf, 0.0)`.
+/// - `se > 0.0` yields `(normalize_zero(est / se), dist::norm_two_sided_p(est / se))` (with `p = 0.0`
+///   if `est / se` overflows to `±Inf`).
+#[inline]
+#[must_use]
+pub fn zero_se_z_and_p(est: f64, se: f64) -> (f64, f64) {
+    if !est.is_finite() || !se.is_finite() || se < 0.0 {
+        return (f64::NAN, f64::NAN);
+    }
+    if se == 0.0 {
+        if est == 0.0 {
+            (0.0, 1.0)
+        } else if est > 0.0 {
+            (f64::INFINITY, 0.0)
+        } else {
+            (f64::NEG_INFINITY, 0.0)
+        }
+    } else {
+        let z = normalize_zero(est / se);
+        let p = if z.is_finite() { dist::norm_two_sided_p(z) } else { 0.0 };
+        (z, p)
+    }
 }
 
 /// Percentage vs unit-proportion domain for [`AxisScale::Logit`] (`docs/implementation/graphing-and-layouts.md` §3.1).
@@ -240,7 +291,58 @@ impl AxisScale {
 
 #[cfg(test)]
 mod tests {
-    use super::{AxisScale, LogitDomain, normalize_zero};
+    use super::{AxisScale, LogitDomain, normalize_zero, opposite_signs, scale_div, zero_se_z_and_p};
+
+    #[test]
+    fn scale_div_handles_normal_subnormal_and_zero_numerators() {
+        for &s in &[5e-324_f64, 1e-315, 1e-8, 1.0, 1e160] {
+            let inv = 1.0 / s;
+            let one = scale_div(s, s, inv);
+            assert!((one - 1.0).abs() <= 1e-12, "scale={s:e}: got {one}");
+            let zero = scale_div(0.0, s, inv);
+            assert_eq!(zero, 0.0, "scale={s:e}: 0 / scale must not be NaN");
+            let neg_one = scale_div(-s, s, inv);
+            assert!((neg_one + 1.0).abs() <= 1e-12, "scale={s:e}: got {neg_one}");
+        }
+    }
+
+    #[test]
+    fn opposite_signs_avoids_underflow_and_rejects_zeros_and_nan() {
+        assert!(opposite_signs(-1e-300, 1e-300));
+        assert!(opposite_signs(5e-324, -5e-324));
+        assert!(opposite_signs(-1e308, 1e308));
+        assert!(opposite_signs(f64::NEG_INFINITY, f64::INFINITY));
+        assert!(!opposite_signs(1.0, 2.0));
+        assert!(!opposite_signs(-1.0, -2.0));
+        assert!(!opposite_signs(0.0, 1.0));
+        assert!(!opposite_signs(-0.0, 1.0));
+        assert!(!opposite_signs(0.0, -0.0));
+        assert!(!opposite_signs(f64::NAN, 1.0));
+        assert!(!opposite_signs(f64::NAN, -1.0));
+    }
+
+    #[test]
+    fn zero_se_z_and_p_handles_zero_positive_overflow_and_invalid_inputs() {
+        assert_eq!(zero_se_z_and_p(0.0, 0.0), (0.0, 1.0));
+        assert_eq!(zero_se_z_and_p(-0.0, 0.0), (0.0, 1.0));
+        assert_eq!(zero_se_z_and_p(2.5, 0.0), (f64::INFINITY, 0.0));
+        assert_eq!(zero_se_z_and_p(-2.5, 0.0), (f64::NEG_INFINITY, 0.0));
+
+        // oracle: Abramowitz & Stegun Table 26.1 / R `qnorm(0.975) == 1.959963984540054`, two-sided `p == 0.05`.
+        let (z, p) = zero_se_z_and_p(1.959_963_984_540_054, 1.0);
+        assert!((z - 1.959_963_984_540_054).abs() < 1e-12);
+        assert!((p - 0.05).abs() < 1e-12);
+
+        let (z_ovf, p_ovf) = zero_se_z_and_p(1e300, 1e-300);
+        assert_eq!((z_ovf, p_ovf), (f64::INFINITY, 0.0));
+
+        let (z_neg_se, p_neg_se) = zero_se_z_and_p(1.0, -1.0);
+        assert!(z_neg_se.is_nan() && p_neg_se.is_nan());
+        let (z_nan, p_nan) = zero_se_z_and_p(f64::NAN, 1.0);
+        assert!(z_nan.is_nan() && p_nan.is_nan());
+        let (z_inf, p_inf) = zero_se_z_and_p(1.0, f64::INFINITY);
+        assert!(z_inf.is_nan() && p_inf.is_nan());
+    }
 
     #[test]
     fn normalize_zero_canonicalizes_negative_zero_only() {

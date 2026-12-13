@@ -4,10 +4,8 @@ use curvebook_math::SafeClamp;
 use egui::{Context, Response, Stroke, Ui};
 
 use super::super::form_ctx::FormCtx;
-use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ButtonRole, TooltipSpec, egui_button, show_tooltip};
 use super::super::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
-use super::AppModalFrameReport;
 use crate::inspect::ZLayer;
 
 pub(super) struct AppBtn<'a> {
@@ -56,15 +54,6 @@ pub(super) fn modal_bounds(ctx: &Context, preferred_w: f32) -> (f32, f32, f32) {
     (inner_w, max_h, body_w)
 }
 
-pub(super) const fn report_from_capture(capture: ModalCaptureReport) -> AppModalFrameReport {
-    AppModalFrameReport {
-        modal_open: true,
-        dialog_rect_pt: capture.dialog_rect_pt,
-        outside_click_captured: capture.outside_click_captured,
-        outside_wheel_captured: capture.outside_wheel_captured,
-    }
-}
-
 fn app_button_with_role(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<'_>, role: ButtonRole, primary: bool, tokens: &Tokens) -> Response {
     let label_text: egui::WidgetText = if primary && entry.enabled {
         egui::RichText::new(entry.label).color(tokens.on_accent).into()
@@ -105,7 +94,6 @@ fn app_button_with_role(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<
     }
     resp
 }
-
 pub(super) fn app_button(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<'_>, tokens: &Tokens) -> Response {
     let primary = entry.selected && matches!(entry.widget_id, "modal.ok" | "dialog.button.save" | "import_project_mode.merge");
     let role = if primary && entry.enabled {

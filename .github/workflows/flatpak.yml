@@ -13,7 +13,6 @@ on:
       - packaging/linux/org.curvebook.CurveBook.*
       - packaging/check-app-specific.sh
       - Cargo.toml
-      - Cargo.lock
       - rust-toolchain.toml
   workflow_dispatch:
     inputs:
@@ -42,7 +41,9 @@ jobs:
           persist-credentials: false
       - name: Install Flatpak and metadata lint tools
         timeout-minutes: 5
-        run: ./packaging/linux/flatpak/apt-install.sh flatpak desktop-file-utils appstream
+        uses: ./.github/actions/apt-install
+        with:
+          packages: flatpak desktop-file-utils appstream
       - name: Install org.flatpak.Builder (for flatpak-builder-lint)
         timeout-minutes: 5
         run: |
@@ -70,6 +71,7 @@ jobs:
   build:
     name: Build Flatpak from source and run sandbox smoke test
     needs: lint
+    if: github.event_name != 'pull_request' || github.actor != 'dependabot[bot]'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -79,7 +81,9 @@ jobs:
           persist-credentials: false
       - name: Install Flatpak and D-Bus session tools
         timeout-minutes: 5
-        run: ./packaging/linux/flatpak/apt-install.sh flatpak dbus-daemon
+        uses: ./.github/actions/apt-install
+        with:
+          packages: flatpak dbus-daemon
       - name: Install Freedesktop 25.08 runtime, SDK, and Rust extension
         timeout-minutes: 10
         run: |

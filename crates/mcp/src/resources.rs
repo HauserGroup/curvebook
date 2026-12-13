@@ -106,6 +106,8 @@ impl std::fmt::Display for ResourceError {
 /// `resources/read` (leaving headroom below `MAX_RESPONSE_BYTES` (`16 MiB`) for JSON-RPC framing).
 pub(crate) const MAX_RESOURCE_TEXT_WIRE_BYTES: usize = crate::protocol::MAX_RESPONSE_BYTES - 64 * 1024;
 
+pub(crate) const SHEET_RESOURCE_REMEDIATION: &str = "Pass query parameters such as `?detail=summary`, `?include_curves=false`, `?tab_id=<id>`, or `?max_rows=<N>` on `sheet://`, or export to disk via the `export` tool with `output_path`.";
+
 pub(crate) const RESULT_RESOURCE_REMEDIATION: &str = "Pass query parameters such as `?include_curves=false`, `?detail=summary`, `?tab_id=<id>`, or `?max_rows=<N>` on `result://`, or export to disk via the `export` tool with `output_path`.";
 
 pub(crate) const GRAPH_RESOURCE_REMEDIATION: &str =
@@ -133,6 +135,22 @@ pub(crate) fn check_resource_base64_budget(uri: &str, b64: &str, remediation: &s
         });
     }
     Ok(())
+}
+
+pub(crate) fn serialize_sheet_resource_json(uri: &str, value: &Value) -> Result<String, ResourceError> {
+    let mut writer = BoundedVecWriter::new(crate::formats::MAX_INLINE_EXPORT_BYTES);
+    if let Err(err) = serde_json::to_writer(&mut writer, value) {
+        if writer.exceeded() {
+            return Err(ResourceError::ResourceLimit {
+                message: format!("resource `{uri}` exceeds maximum inline resource budget of {} bytes", crate::formats::MAX_INLINE_EXPORT_BYTES),
+                remediation: SHEET_RESOURCE_REMEDIATION.to_owned(),
+            });
+        }
+        return Err(ResourceError::Internal(format!("JSON serialization failed: {err}")));
+    }
+    let compact = String::from_utf8(writer.into_inner()).map_err(|err| ResourceError::Internal(format!("JSON UTF-8 error: {err}")))?;
+    check_resource_text_budget(uri, &compact, SHEET_RESOURCE_REMEDIATION)?;
+    Ok(compact)
 }
 
 pub(crate) fn check_resource_text_budget(uri: &str, text: &str, remediation: &str) -> Result<(), ResourceError> {
@@ -669,7 +687,7 @@ fn read_sheet_resource(doc: &ProjectDocument, uri: &str, id_str: &str, query: &R
     let Some(val) = payload else {
         return Err(ResourceError::NotFound(format!("resource not found: {uri}")));
     };
-    let text = serde_json::to_string(&val).map_err(|err| ResourceError::Internal(format!("JSON serialization failed: {err}")))?;
+    let text = serialize_sheet_resource_json(uri, &val)?;
     Ok(vec![ResourceContent { uri: uri.to_owned(), mime_type: String::from("application/json"), text: Some(text), blob: None }])
 }
 
@@ -1046,5 +1064,21 @@ mod tests {
 
         let (_, q_svg) = split_resource_query("graph-1?format=svg").expect("svg query");
         assert_eq!(read_live_graph_resource_params("graph-1", &q_svg), json!({ "format": "svg", "sheet_id": "graph-1" }));
+    }
+
+    #[test]
+    fn read_sheet_resource_enforces_inline_byte_budget_with_compact_json() {
+        let mut doc = sample_doc_with_graph_and_layout();
+        let mut big_info =
+            curvebook_doc::InfoSheet::new_preseeded(curvebook_doc::SheetId::new("info-big"), "Oversized Info").expect("valid info sheet");
+        big_info.notes_markdown = "x".repeat(crate::formats::MAX_INLINE_EXPORT_BYTES + 1024);
+        doc.info_sheets.push(big_info);
+
+        let err = read_resource(&doc, "sheet://info-big").expect_err("oversized sheet:// must fail with ResourceLimit");
+        assert!(matches!(err, ResourceError::ResourceLimit { .. }), "expected ResourceLimit, got {err:?}");
+
+        let small_items = read_resource(&doc, "sheet://xy-1").expect("small sheet:// read");
+        let text = small_items.first().and_then(|c| c.text.as_deref()).expect("text payload");
+        assert!(!text.contains("\n  "), "sheet:// JSON must be compact: {text}");
     }
 }

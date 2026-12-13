@@ -1637,14 +1637,14 @@ fn rearrange_mv_to_contingency(
     include_prefixes: bool,
 ) -> Result<(TableArchetype, BTreeMap<CellCoord, CellCoord>), TransformError> {
     let factor_cols: Vec<usize> = output_cols.iter().copied().filter(|&c| c != count_col && Some(c) != row_title_col).collect();
-    if factor_cols.len() < 2 {
+    let [row_factor_col, col_factor_col, ..] = factor_cols.as_slice() else {
         return Err(TransformError::InvalidSpec {
             message: String::from("Contingency rearrangement with contingency_count_column requires 2 grouping columns plus the count column"),
         });
-    }
+    };
     let out = execute_mv_pivot(
         mv,
-        MvPivotPlan::Contingency { row_factor_col: factor_cols[0], col_factor_col: factor_cols[1], count_col: Some(count_col) },
+        MvPivotPlan::Contingency { row_factor_col: *row_factor_col, col_factor_col: *col_factor_col, count_col: Some(count_col) },
         &MvPivotOptions { include_variable_name_prefixes: include_prefixes },
     )?;
     Ok((out.archetype, out.coord_map))
@@ -1662,8 +1662,9 @@ fn rearrange_mv_by_subject(
     let remaining: Vec<usize> = output_cols.iter().copied().filter(|&c| c != subject_col && Some(c) != row_title_col).collect();
 
     let is_numeric_var = |c: usize| -> bool {
-        let var = &mv.variables[c];
-        matches!(var.role, VariableRole::Continuous | VariableRole::Calculated) && var.cells.iter().any(|cell| cell.active_number().is_some())
+        mv.variables.get(c).is_some_and(|var| {
+            matches!(var.role, VariableRole::Continuous | VariableRole::Calculated) && var.cells.iter().any(|cell| cell.active_number().is_some())
+        })
     };
     let numeric_cols: Vec<usize> = remaining.iter().copied().filter(|&c| is_numeric_var(c)).collect();
     let val_col = match numeric_cols.as_slice() {
@@ -1672,7 +1673,7 @@ fn rearrange_mv_by_subject(
         }
         [only] => *only,
         many => {
-            let names: Vec<&str> = many.iter().map(|&c| mv.variables[c].title.as_str()).collect();
+            let names: Vec<&str> = many.iter().filter_map(|&c| mv.variables.get(c).map(|v| v.title.as_str())).collect();
             return Err(TransformError::InvalidSpec {
                 message: format!(
                     "subject rearrangement found multiple ambiguous numeric value variables ({}); select a single numeric response variable or mark grouping factors as Categorical",
@@ -1691,19 +1692,18 @@ fn rearrange_mv_by_subject(
         };
         MvPivotPlan::Column { group_col: grp_col, response_col: val_col, subject_col: Some(subject_col), row_title_col }
     } else {
-        if group_cols.len() < 2 {
+        let [row_factor_col, col_factor_col] = group_cols.as_slice() else {
             return Err(TransformError::InvalidSpec {
-                message: String::from("Grouped rearrangement with subject_column requires 2 grouping variables plus a numeric value variable"),
+                message: if group_cols.len() < 2 {
+                    String::from("Grouped rearrangement with subject_column requires 2 grouping variables plus a numeric value variable")
+                } else {
+                    format!("Grouped rearrangement with subject_column supports at most 2 grouping variables (got {})", group_cols.len())
+                },
             });
-        }
-        if group_cols.len() > 2 {
-            return Err(TransformError::InvalidSpec {
-                message: format!("Grouped rearrangement with subject_column supports at most 2 grouping variables (got {})", group_cols.len()),
-            });
-        }
+        };
         MvPivotPlan::Grouped {
-            row_factor_col: group_cols[0],
-            col_factor_col: group_cols[1],
+            row_factor_col: *row_factor_col,
+            col_factor_col: *col_factor_col,
             response_col: val_col,
             subcol_align: Some(GroupedSubcolAlign::Subject(subject_col)),
         }

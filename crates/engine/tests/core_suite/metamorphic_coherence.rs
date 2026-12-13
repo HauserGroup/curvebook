@@ -52,11 +52,6 @@ static XFAIL_ENTRIES: &[XfailEntry] = &[
         reason: "welch_t squares deviations without max-abs pre-scaling, overflowing df to NaN at 2^900",
     },
     XfailEntry {
-        id: "CB-R28-17-02",
-        case_key: "two_group/welch_t/scale_y/stress/1e-200",
-        reason: "welch_t squares deviations without max-abs pre-scaling, underflowing variance to 0 at 1e-200",
-    },
-    XfailEntry {
         id: "CB-R28-17-03",
         case_key: "one_way/ordinary_anova/scale_y/stress/8e270",
         reason: "ordinary_anova SS overflows to Inf/NaN at 2^900 without max-abs pre-scaling",
@@ -70,11 +65,6 @@ static XFAIL_ENTRIES: &[XfailEntry] = &[
         id: "CB-R28-17-04",
         case_key: "one_way/brown_forsythe_and_welch/scale_y/stress/8e270",
         reason: "brown_forsythe_and_welch variance overflows at 2^900 without max-abs pre-scaling",
-    },
-    XfailEntry {
-        id: "CB-R28-17-04",
-        case_key: "one_way/brown_forsythe_and_welch/scale_y/stress/1e-200",
-        reason: "brown_forsythe_and_welch variance underflows to NaN at 1e-200 without max-abs pre-scaling",
     },
     XfailEntry {
         id: "CB-R28-17-05",
@@ -114,6 +104,7 @@ fn check_coherence_ok(sheet: &ResultSheet, label: &str) -> Result<(), String> {
 fn primary_two_group_p_key(method: TwoGroupMethod) -> &'static str {
     match method {
         TwoGroupMethod::PairedSignTest => "p_value",
+        TwoGroupMethod::ShiftFunction => "ShiftMedian",
         _ => "PValue",
     }
 }
@@ -173,8 +164,8 @@ fn build_xy_replicates(id: &str, xs: &[f64], reps: &[&[f64]]) -> DataSheet {
 fn metamorphic_applicability_table_exhaustively_covers_all_kinds_and_core_enums() {
     assert_eq!(verify_applicability_table_exhaustiveness(), Ok(()));
     assert_eq!(AnalysisKindId::ALL.len(), 33);
-    assert_eq!(ALL_TWO_GROUP_METHODS.len(), 14);
-    assert_eq!(ALL_ONE_WAY_METHODS.len(), 8);
+    assert_eq!(ALL_TWO_GROUP_METHODS.len(), 17);
+    assert_eq!(ALL_ONE_WAY_METHODS.len(), 9);
     assert_eq!(ALL_CONTINGENCY_METHODS.len(), 9);
     assert_eq!(ALL_CORRELATION_METHODS.len(), 3);
     assert!(KEY_NONLINEAR_EQUATIONS.contains(&"polynomial_2"));
@@ -236,7 +227,18 @@ fn metamorphic_two_group_all_14_methods_tame_and_stress() {
                         AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: scaled_two_group_method(method, scale), ..TwoGroupSpec::default() });
                     let res = run_spec_on_sheet(scaled_sheet, kind).and_then(|tr| {
                         check_coherence_ok(&tr, &case_key)?;
-                        check_scalar_relation(&base_res, &tr, &ScalarCheck::invariant(p_key, None, atol, rtol), &case_key)
+                        let check = if method == TwoGroupMethod::ShiftFunction {
+                            ScalarCheck {
+                                key: p_key,
+                                data_set_index: None,
+                                expectation: ScalarExpectation::ScaledBy(scale),
+                                abs_tol: atol,
+                                rel_tol: rtol,
+                            }
+                        } else {
+                            ScalarCheck::invariant(p_key, None, atol, rtol)
+                        };
+                        check_scalar_relation(&base_res, &tr, &check, &case_key)
                     });
                     outcomes.push((case_key.clone(), ledger.evaluate(&case_key, res)));
                 }
@@ -260,7 +262,12 @@ fn metamorphic_two_group_all_14_methods_tame_and_stress() {
             let swapped_sheet = transform_swap_groups(&base_sheet, 0, 1);
             let res = run_spec_on_sheet(swapped_sheet, base_kind.clone()).and_then(|tr| {
                 check_coherence_ok(&tr, &case_key)?;
-                check_scalar_relation(&base_res, &tr, &ScalarCheck::invariant(p_key, None, 1e-10, 1e-10), &case_key)?;
+                let primary_check = if method == TwoGroupMethod::ShiftFunction {
+                    ScalarCheck { key: p_key, data_set_index: None, expectation: ScalarExpectation::Negated, abs_tol: 1e-10, rel_tol: 1e-10 }
+                } else {
+                    ScalarCheck::invariant(p_key, None, 1e-10, 1e-10)
+                };
+                check_scalar_relation(&base_res, &tr, &primary_check, &case_key)?;
                 if base_res.lookup_scalar("t", None).is_some() {
                     check_scalar_relation(
                         &base_res,

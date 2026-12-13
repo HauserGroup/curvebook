@@ -153,7 +153,8 @@ impl ParametricModel for NistModel {
 
     fn eval(&self, x_vec: &[f64], b: &[f64], _dataset_index: usize) -> Option<f64> {
         let x = *x_vec.first()?;
-        if !x.is_finite() || !b.iter().all(|v| v.is_finite()) {
+        let p_len = self.meta.params.len();
+        if b.len() < p_len || !x.is_finite() || !b.iter().all(|v| v.is_finite()) {
             return None;
         }
         let val = match self.kind {
@@ -295,7 +296,8 @@ impl ParametricModel for NistModel {
         let Some(&x) = x_vec.first() else {
             return false;
         };
-        if !x.is_finite() || !b.iter().all(|v| v.is_finite()) {
+        let p_len = self.meta.params.len();
+        if b.len() < p_len || out.len() < p_len || !x.is_finite() || !b.iter().all(|v| v.is_finite()) {
             return false;
         }
         match self.kind {

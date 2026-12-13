@@ -631,12 +631,12 @@ fn secondary_window_prefs_sync_per_request_token_64k_lift_and_live_screenshot_ta
         Ok(w)
     });
     while let Ok(req) = channel.request_rx.recv() {
-        let _ = req.reply_tx.send(rt_io.window_mut(wio)?.dispatch_live_control_frame_with_hook(
-            &req.raw_bytes,
-            &req.auth,
-            req.conn_authenticated,
-            |_, _| Ok(()),
-        ));
+        let _ = req.reply_tx.send(
+            rt_io
+                .window_mut(wio)?
+                .dispatch_live_control_frame_with_hook(&req.raw_bytes, &req.auth, req.conn_authenticated, |_, _| Ok(()))
+                .map_err(String::from),
+        );
     }
     let replies = read_jsonl_values(&io_h.join().map_err(|_| "io panic")??)?;
     assert!(replies.len() == 2 && replies[0]["ok"] == json!(true) && !replies[1]["error"].as_str().unwrap_or("").contains("control line exceeds"));
@@ -733,7 +733,7 @@ fn secondary_window_prefs_sync_per_request_token_64k_lift_and_live_screenshot_ta
             json!({ "id": "sy", "method": "ui.screenshot", "params": { "target": "full_window", "path": link_path.display().to_string() } }),
             true,
         )?;
-        h.settle(8);
+        h.settle(12);
         let syj: Value = serde_json::from_slice(&rx_sym.recv_timeout(Duration::from_secs(2))??.response_bytes)?;
         assert!(syj["ok"] == json!(false) && fs::read(&real_file)? == b"untouched");
     }

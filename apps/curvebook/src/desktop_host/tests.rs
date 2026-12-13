@@ -273,7 +273,7 @@ mod desktop_host_tests {
             _ => Ok(()),
         })
         .expect_err("mid-batch error must abort and roll back");
-        assert!(err.contains("simulated mid-batch I/O error"));
+        assert!(err.to_string().contains("simulated mid-batch I/O error"));
 
         assert_eq!(std::fs::read(&existing).map_err(|e| e.to_string())?, orig_bytes, "earlier replaced file must be restored byte-for-byte");
         assert!(!created.exists(), "earlier newly created file must be rolled back");
@@ -341,7 +341,8 @@ mod desktop_host_tests {
         .expect_err("batch must fail");
         assert!(missing_seen.is_empty(), "a replaced target went missing mid-batch: {missing_seen:?}");
         assert_eq!(restore_targets, vec![second.clone(), first.clone()], "rollback restores committed entries in reverse order");
-        assert!(err.contains("simulated commit failure") && err.contains("simulated restore failure"), "{err}");
+        let err_msg = err.to_string();
+        assert!(err_msg.contains("simulated commit failure") && err_msg.contains("simulated restore failure"), "{err_msg}");
 
         // `Second.csv` was restored; `First.csv` still exists (with the new bytes) and its previous
         // contents survive in a backup file that the error names.
@@ -351,7 +352,7 @@ mod desktop_host_tests {
         let leftovers: Vec<String> = sorted_dir_names(&dir)?.into_iter().filter(|n| n.starts_with('.')).collect();
         assert_eq!(leftovers.len(), 1, "exactly one backup must remain: {leftovers:?}");
         let backup = dir.join(leftovers.first().ok_or("no backup left")?);
-        assert!(err.contains(&backup.display().to_string()), "error must name leftover backup `{}`: {err}", backup.display());
+        assert!(err_msg.contains(&backup.display().to_string()), "error must name leftover backup `{}`: {err_msg}", backup.display());
         assert_eq!(std::fs::read(&backup).map_err(|e| e.to_string())?, b"first,original\n");
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
@@ -373,7 +374,8 @@ mod desktop_host_tests {
             Ok(())
         })
         .expect_err("destination that appeared mid-batch must abort the batch");
-        assert!(err.contains("Two.csv") && err.contains("not overwritten"), "{err}");
+        let err_msg = err.to_string();
+        assert!(err_msg.contains("Two.csv") && err_msg.contains("not overwritten"), "{err_msg}");
         assert_eq!(std::fs::read(&second).map_err(|e| e.to_string())?, b"someone else's data\n");
         assert!(!first.exists(), "earlier entry must be rolled back");
         assert_eq!(sorted_dir_names(&dir)?, vec![String::from("Two.csv")]);
@@ -404,7 +406,7 @@ mod desktop_host_tests {
 
         let entries = vec![(dir.join(format!("{nfc}.csv")), b"1\n".to_vec()), (dir.join(format!("{nfd}.csv")), b"2\n".to_vec())];
         let err = super::write_staged_export_batch_with_hook(&dir, &entries, |_| Ok(())).expect_err("equivalent names must be refused");
-        assert!(err.contains("same file name"), "{err}");
+        assert!(err.to_string().contains("same file name"), "{err}");
         assert!(sorted_dir_names(&dir)?.is_empty(), "nothing may be written when names collide");
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
@@ -463,14 +465,14 @@ mod desktop_host_tests {
         let sort_err = rt
             .dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("table.sortRows") })
             .expect_err("table.sortRows must reject non-Data active sheet");
-        assert!(sort_err.contains("Select a Data table first"), "unexpected error: {sort_err}");
+        assert!(sort_err.to_string().contains("Select a Data table first"), "unexpected error: {sort_err}");
 
         rt.window_mut(wid)?.app.canvas_dialogs.active_dialog =
             curvebook_ui_egui::dialogs_canvas::ActiveDialog::ExportFigure { sheet_id: SheetId::new("g-1") };
         let pzfx_err = rt
             .dispatch_native_file_command(wid, "ui.export.pzfx.open")
             .expect_err("ui.export.pzfx.open must be blocked when another modal is active");
-        assert!(pzfx_err.contains("Close the active dialog"), "unexpected error: {pzfx_err}");
+        assert!(pzfx_err.to_string().contains("Close the active dialog"), "unexpected error: {pzfx_err}");
         Ok(())
     }
 

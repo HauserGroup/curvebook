@@ -336,8 +336,8 @@ mod tests {
         }
         for shard in 1..=4 {
             assert!(
-                workflow.contains(&format!("partition: hash:{shard}/4")),
-                "hosted CI `tests` matrix must include contiguous shard `hash:{shard}/4`"
+                workflow.contains(&format!("partition: count:{shard}/4")),
+                "hosted CI `tests` matrix must include contiguous shard `count:{shard}/4`"
             );
         }
         assert!(workflow.contains("CURVEBOOK_CI_TEST_PARTITION:"), "hosted CI must forward matrix.partition via env");
@@ -435,27 +435,56 @@ mod tests {
         assert!(!nextest_cfg.contains("audit_p5_sec"), ".config/nextest.toml contains stale audit_p5_sec module path");
         assert!(!nextest_cfg.contains("audit_sec02"), ".config/nextest.toml contains stale audit_sec02 module path");
 
+        assert_release_perf_and_trigger_hygiene(&root, &nextest_cfg, ci_yml, release_yml);
+
+        assert!(setup_yml.contains("shared-key:"), "ci-setup must set shared-key on Swatinem/rust-cache");
+        assert!(
+            setup_yml.contains("9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f"),
+            "ci-setup must pin cargo-deny 0.20.2 SHA-256"
+        );
+        assert!(
+            setup_yml.contains("3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4"),
+            "ci-setup must pin cargo-about 0.9.3 SHA-256"
+        );
+        assert!(ci_yml.contains("release-performance:") && ci_yml.contains("RELEASE_PERF_RESULT"), "ci.yml must wire release-performance into gate");
+        assert!(
+            ci_yml.contains("checks-independent:") && ci_yml.contains("CHECKS_INDEPENDENT_RESULT"),
+            "ci.yml must wire checks-independent into gate"
+        );
+        assert!(ci_yml.contains("GITHUB_STEP_SUMMARY"), "ci.yml must emit GitHub step summaries");
+
+        let renders_yml = include_str!("../../.github/workflows/renders.yml");
+        let pages_yml = include_str!("../../.github/workflows/pages.yml");
+        assert!(renders_yml.contains("shared-key:"), "renders.yml must set shared-key on Swatinem/rust-cache");
+        assert!(pages_yml.contains("pages-release-manual-"), "pages.yml must cache immutable release manual snapshots");
+    }
+
+    fn assert_release_perf_and_trigger_hygiene(root: &Path, nextest_cfg: &str, ci_yml: &str, release_yml: &str) {
         let perf_gates_src = std::fs::read_to_string(root.join("crates/ui-egui/tests/r10_perf_suite/perf_gates.rs")).expect("read perf_gates.rs");
-        for (wf_name, wf_src) in [("ci.yml", ci_yml), ("release.yml", release_yml)] {
+        let release_perf_yml = include_str!("../../.github/workflows/release-perf.yml");
+        let run_release_perf_action = include_str!("../../.github/actions/run-release-perf/action.yml");
+        let release_perf_profile =
+            nextest_cfg.split("[profile.release-perf]").nth(1).expect("[profile.release-perf] section in .config/nextest.toml");
+        for (wf_name, wf_src) in [("ci.yml", ci_yml), ("release-perf.yml", release_perf_yml), ("release.yml", release_yml)] {
             assert!(!wf_src.contains("r10_phase7_gates"), "{wf_name} contains stale r10_phase7_gates filter");
             assert!(!wf_src.contains("r10_22_b2_and_r10_1"), "{wf_name} contains retired r10_22_b2_and_r10_1 filter");
             assert!(
-                wf_src.contains("perf_gates::r10_22_b1_cold_startup_under_3s_budget"),
-                "{wf_name} must run `perf_gates::r10_22_b1_cold_startup_under_3s_budget`"
+                wf_src.contains("uses: ./.github/actions/run-release-perf"),
+                "{wf_name} must delegate release performance gates to `./.github/actions/run-release-perf`"
             );
         }
+        assert!(run_release_perf_action.contains("--profile release-perf"), "run-release-perf action must run nextest with `--profile release-perf`");
+        assert!(
+            release_perf_profile.contains("perf_gates::r10_22_b1_cold_startup_under_3s_budget"),
+            ".config/nextest.toml [profile.release-perf] must run `perf_gates::r10_22_b1_cold_startup_under_3s_budget`"
+        );
         assert!(
             perf_gates_src.contains("fn r10_22_b1_cold_startup_under_3s_budget"),
             "perf_gates.rs missing `fn r10_22_b1_cold_startup_under_3s_budget`"
         );
 
         // CB-201: Every #[test] in perf_gates.rs that enforces a release-only timing budget
-        // (`if !cfg!(debug_assertions)`) must be selected by ci.yml's release-performance job.
-        let release_perf_section = ci_yml
-            .split("  release-performance:")
-            .nth(1)
-            .and_then(|s| s.split("\n  docs-policy:").next())
-            .expect("release-performance job section in ci.yml");
+        // (`if !cfg!(debug_assertions)`) must be selected by [profile.release-perf] in .config/nextest.toml.
         let mut release_only_perf_tests = Vec::new();
         let lines: Vec<&str> = perf_gates_src.lines().collect();
         let mut idx = 0;
@@ -487,33 +516,20 @@ mod tests {
         );
         for fn_name in &release_only_perf_tests {
             let selector = format!("perf_gates::{fn_name}");
-            assert!(release_perf_section.contains(&selector), "ci.yml release-performance job must select release-only timing gate `{selector}`");
+            assert!(
+                release_perf_profile.contains(&selector),
+                ".config/nextest.toml [profile.release-perf] must select release-only timing gate `{selector}`"
+            );
         }
-
-        assert!(setup_yml.contains("shared-key:"), "ci-setup must set shared-key on Swatinem/rust-cache");
         assert!(
-            setup_yml.contains("9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f"),
-            "ci-setup must pin cargo-deny 0.20.2 SHA-256"
+            ci_yml.contains("types: [opened, synchronize, reopened]") && !ci_yml.contains("labeled"),
+            "ci.yml must not subscribe to pull_request labeled/unlabeled (unrelated label toggles must not cancel running CI)"
         );
         assert!(
-            setup_yml.contains("3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4"),
-            "ci-setup must pin cargo-about 0.9.3 SHA-256"
+            release_perf_yml.contains("types: [labeled]") && release_perf_yml.contains("github.event.label.name == 'perf'"),
+            "release-perf.yml must trigger release-performance gates when the `perf` label is added"
         );
-        assert!(ci_yml.contains("release-performance:") && ci_yml.contains("RELEASE_PERF_RESULT"), "ci.yml must wire release-performance into gate");
-        assert!(
-            ci_yml.contains("checks-independent:") && ci_yml.contains("CHECKS_INDEPENDENT_RESULT"),
-            "ci.yml must wire checks-independent into gate"
-        );
-        assert!(ci_yml.contains("GITHUB_STEP_SUMMARY"), "ci.yml must emit GitHub step summaries");
-
-        let renders_yml = include_str!("../../.github/workflows/renders.yml");
-        let pages_yml = include_str!("../../.github/workflows/pages.yml");
-        assert!(renders_yml.contains("shared-key:"), "renders.yml must set shared-key on Swatinem/rust-cache");
-        assert!(pages_yml.contains("pages-release-manual-"), "pages.yml must cache immutable release manual snapshots");
-        assert!(
-            ci_yml.contains("types: [opened, synchronize, reopened, labeled, unlabeled]"),
-            "ci.yml must subscribe to pull_request labeled/unlabeled so perf label toggles refresh release-performance"
-        );
+        assert!(ci_yml.contains("install-linker: 'false'"), "ci.yml archive-consuming `checks` jobs must disable clang/lld installation");
     }
 
     #[test]

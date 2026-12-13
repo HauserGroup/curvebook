@@ -7,10 +7,11 @@ use crate::UiApp;
 use crate::i18n::{normalize_locale, tr};
 
 use super::super::form_ctx::FormCtx;
+use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, modal_bounds, report_from_capture};
-use super::{AppModalFrameReport, AppModalsEguiState};
+use super::AppModalsEguiState;
+use super::helpers::{AppBtn, app_button, modal_bounds};
 
 pub(super) fn render_checkpoints_modal(
     ctx: &Context,
@@ -19,12 +20,12 @@ pub(super) fn render_checkpoints_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     let locale = normalize_locale(&app.locale);
     let title = tr(locale, "cmd.project.listCheckpoints");
     let (inner_w, max_h, body_w) = modal_bounds(ctx, 500.0);
 
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         state.checkpoint_pending_restore_id = None;
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
@@ -231,11 +232,11 @@ pub(super) fn render_checkpoints_modal(
 
     if !app.canvas_dialogs.checkpoints.name_draft.trim().is_empty()
         && !ctx.egui_wants_keyboard_input()
-        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
     {
         state.checkpoint_pending_restore_id = None;
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
 
-    report_from_capture(capture)
+    capture
 }

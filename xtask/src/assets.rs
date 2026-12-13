@@ -559,9 +559,63 @@ pub(crate) fn scan_dist_leaf_bytes(
 }
 
 #[cfg(test)]
+struct AssetDistVisitor<'a> {
+    catalog: &'a RepoAssetCatalog,
+    checked_assets: usize,
+    violations: Vec<String>,
+}
+
+#[cfg(test)]
+impl crate::dist_walker::DistScanVisitor for AssetDistVisitor<'_> {
+    type FileToken = ();
+
+    fn on_file_head(&mut self, rel: &str) -> Option<()> {
+        (!check_dist_forbidden_dir(rel, rel, &mut self.violations)).then_some(())
+    }
+
+    fn on_leaf_bytes(&mut self, display: &str, bytes: &[u8], _depth: usize, _is_zip: bool, _token: &()) -> Result<Option<()>, String> {
+        Ok(scan_dist_leaf_bytes(self.catalog, display, bytes, &mut self.checked_assets, &mut self.violations).then_some(()))
+    }
+
+    fn on_zip_error(
+        &mut self,
+        display: &str,
+        _bytes: &[u8],
+        _token: &(),
+        zip_token: &Option<()>,
+        err: crate::scan_util::ZipOpenError,
+    ) -> Result<(), String> {
+        if zip_token.is_some() {
+            handle_dist_zip_error(display, &err, &mut self.violations);
+        }
+        Ok(())
+    }
+
+    fn extra_zip_token(&self, display: &str, _token: &(), zip_token: &Option<()>) -> Option<()> {
+        (zip_token.is_some() && is_extra_zip_ext(display)).then_some(())
+    }
+
+    fn on_extra_zip_error(&mut self, display: &str, err: crate::scan_util::ZipOpenError) -> Result<(), String> {
+        handle_dist_zip_error(display, &err, &mut self.violations);
+        Ok(())
+    }
+
+    fn count_archive_entry(&self, _token: &()) -> bool {
+        false
+    }
+
+    fn on_zip_entry_head(&mut self, entry_display: &str, entry_name: &str, _parent_token: &()) -> Option<()> {
+        (!check_dist_forbidden_dir(entry_name, entry_display, &mut self.violations)).then_some(())
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn scan_dist_artefacts(catalog: &RepoAssetCatalog, dist_dir: &Path) -> Result<(usize, Vec<String>), String> {
-    let res = crate::release_scan::scan_dist_tree_combined(Some(catalog), dist_dir, &crate::release_scan::CombinedDistConfig::default(), |_| true)?;
-    Ok((res.checked_assets, res.asset_violations))
+    let mut visitor = AssetDistVisitor { catalog, checked_assets: 0, violations: Vec::new() };
+    let _ = crate::dist_walker::walk_dist_tree(dist_dir, |_| true, &mut visitor)?;
+    visitor.violations.sort();
+    visitor.violations.dedup();
+    Ok((visitor.checked_assets, visitor.violations))
 }
 
 fn check_bundled_attribution_doc(display_path: &str, bytes: &[u8], violations: &mut Vec<String>) {

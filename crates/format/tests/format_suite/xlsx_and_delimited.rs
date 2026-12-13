@@ -1623,5 +1623,69 @@ fn xlsx_cell_range_preserves_merged_header_anchor_without_fill_merged_cells_and_
         "stray far cells must be deterministically sorted by (row, col): {:?}",
         rep_stray.warnings
     );
+
+    // CB-934: Control characters in sheet titles are sanitized without emitting a false TruncatedTitle warning.
+    let ws_ctrl = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c t="inlineStr"><is><t>A</t></is></c><c t="inlineStr"><is><t>B</t></is></c></row>
+    <row r="2"><c><v>1</v></c><c><v>2</v></c></row>
+  </sheetData>
+</worksheet>"#;
+    let mut ctrl_zip = curvebook_format::ZipWriter::new();
+    ctrl_zip.add_file(
+        "xl/workbook.xml",
+        br#"<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet&#10;1" sheetId="1" r:id="rId1"/></sheets></workbook>"#.to_vec(),
+    )?;
+    ctrl_zip.add_file(
+        "xl/_rels/workbook.xml.rels",
+        br#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#.to_vec(),
+    )?;
+    ctrl_zip.add_file("xl/worksheets/sheet1.xml", ws_ctrl.as_bytes().to_vec())?;
+    let ctrl_xlsx = ctrl_zip.finish()?;
+    let rep_ctrl = import_xlsx_bytes(&ctrl_xlsx)?;
+    assert_eq!(rep_ctrl.document.data_sheets[0].title, "Sheet 1");
+    assert!(
+        !rep_ctrl.warnings.iter().any(|w| w.kind == ImportWarningKind::TruncatedTitle),
+        "control-character sanitization must not emit TruncatedTitle: {:?}",
+        rep_ctrl.warnings
+    );
+    Ok(())
+}
+
+#[test]
+fn xlsx_cell_range_above_max_rows_allows_intersecting_merged_cells() -> Result<(), Box<dyn std::error::Error>> {
+    let workbook = r#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#;
+    let wb_rels = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#;
+    let ws_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1000001"><c r="A1000001" t="inlineStr"><is><t>MergedHdr</t></is></c></row>
+    <row r="1000002"><c r="A1000002"><v>11.5</v></c><c r="B1000002"><v>22.5</v></c></row>
+    <row r="1000003"><c r="A1000003"><v>33.5</v></c><c r="B1000003"><v>44.5</v></c></row>
+  </sheetData>
+  <mergeCells count="1"><mergeCell ref="A1000001:B1000001"/></mergeCells>
+</worksheet>"#;
+    let xlsx = build_zip_str_entries(&[("xl/workbook.xml", workbook), ("xl/_rels/workbook.xml.rels", wb_rels), ("xl/worksheets/sheet1.xml", ws_xml)]);
+    let opts = XlsxImportOptions {
+        cell_range: Some(String::from("A1000001:B1000003")),
+        fill_merged_cells: true,
+        table_kind: Some(TableKind::Column),
+        ..XlsxImportOptions::default()
+    };
+    let rep = import_xlsx_bytes_with_options(&xlsx, &opts)?;
+    let ds = rep.document.data_sheets.first().ok_or("missing high-row merged sheet")?;
+    let TableArchetype::Column(col) = &ds.archetype else {
+        return Err(format!("expected Column table, got {:?}", ds.archetype).into());
+    };
+    assert_eq!(col.data_sets.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), vec!["MergedHdr", "MergedHdr"]);
+    assert_eq!(ds.cell(CellCoord::new(0, 0, 0)), Some(&Cell::number(11.5)));
+    assert_eq!(ds.cell(CellCoord::new(1, 1, 0)), Some(&Cell::number(44.5)));
     Ok(())
 }

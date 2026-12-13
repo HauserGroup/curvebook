@@ -28,7 +28,11 @@ use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 use crate::anova::effect_sizes::{clamp_ss_roundoff, compute_anova_effect_sizes, f_ratio_p, variance_homogeneity_tests};
 use crate::anova::factorial::checked_dense_vec;
 use crate::anova::reml::symmetrize_dense;
-use crate::anova::results::{OneWayAnovaResult, RmOneWayAnovaResult, SphericityResult, UnequalVarianceAnovaResult, VarianceHomogeneityResult};
+use crate::anova::results::{
+    OneWayAnovaResult, RmOneWayAnovaResult, SphericityResult, TrimmedGroupSummary, TrimmedMeansAnovaResult, UnequalVarianceAnovaResult,
+    VarianceHomogeneityResult,
+};
+use crate::column::{summarize_trimmed_mean, validate_trim_proportion};
 use crate::common::validate_finite_slice;
 use crate::error::StatsError;
 use crate::multiplicity::GroupComparisonInput;
@@ -257,12 +261,9 @@ pub fn unequal_variance_one_way_anova(groups: &[GroupComparisonInput]) -> Result
     }
     let kf = k as f64;
     let mut weights = Vec::with_capacity(k);
-    let mut w_sum = 0.0_f64;
-    let mut w_mean_sum = 0.0_f64;
+    let mut s_max = 0.0_f64;
+    let mut se_min = f64::INFINITY;
     let mut total_n = 0.0_f64;
-    let mut ssb_num = 0.0_f64;
-    let mut bf_denom = 0.0_f64;
-    let mut bf_satt_denom = 0.0_f64;
 
     for g in groups {
         if !g.n.is_finite() || g.n < 2.0 || g.n.fract() != 0.0 {
@@ -271,28 +272,46 @@ pub fn unequal_variance_one_way_anova(groups: &[GroupComparisonInput]) -> Result
         if !g.mean.is_finite() || !g.sd.is_finite() || g.sd <= 0.0 {
             return Err(StatsError::InvalidParameter { name: "group_sd", value: g.sd });
         }
-        let v = g.sd * g.sd;
-        let w = g.n / v;
-        weights.push(w);
-        w_sum += w;
-        w_mean_sum += w * g.mean;
+        s_max = s_max.max(g.sd);
+        let se_i = g.sd / g.n.sqrt();
+        if se_i > 0.0 {
+            se_min = se_min.min(se_i);
+        }
         total_n += g.n;
     }
+
+    // Scale Welch precision weights by `se_min = min_i(sd_i / sqrt(n_i))` so every
+    // `w_rel_i = (se_min / se_i)^2` lies in `(0, 1]` and never overflows or underflows all weights.
+    let mut w_rel_sum = 0.0_f64;
+    let mut w_mean_sum = 0.0_f64;
+    for g in groups {
+        let se_i = g.sd / g.n.sqrt();
+        let ratio = se_min / se_i;
+        let wr = ratio * ratio;
+        weights.push(wr);
+        w_rel_sum += wr;
+        w_mean_sum += wr * g.mean;
+    }
     let grand_mean: f64 = groups.iter().map(|g| g.n * g.mean).sum::<f64>() / total_n;
-    let x_bar_w = w_mean_sum / w_sum;
+    let x_bar_w = w_mean_sum / w_rel_sum;
 
     let mut welch_num = 0.0_f64;
     let mut lambda_sum = 0.0_f64;
-    for (g, &w) in groups.iter().zip(weights.iter()) {
-        let dm_w = g.mean - x_bar_w;
-        welch_num += w * dm_w * dm_w;
-        let frac = 1.0 - w / w_sum;
+    let mut ssb_num = 0.0_f64;
+    let mut bf_denom = 0.0_f64;
+    let mut bf_satt_denom = 0.0_f64;
+    for (g, &wr) in groups.iter().zip(weights.iter()) {
+        let se_i = g.sd / g.n.sqrt();
+        let z_w = (g.mean - x_bar_w) / se_i;
+        welch_num += z_w * z_w;
+        let frac = 1.0 - wr / w_rel_sum;
         lambda_sum += (frac * frac) / (g.n - 1.0);
 
-        let dm = g.mean - grand_mean;
-        ssb_num += g.n * dm * dm;
-        let v = g.sd * g.sd;
-        let term = (1.0 - g.n / total_n) * v;
+        let dm_scaled = (g.mean - grand_mean) / s_max;
+        ssb_num += g.n * dm_scaled * dm_scaled;
+        let sd_scaled = g.sd / s_max;
+        let v_scaled = sd_scaled * sd_scaled;
+        let term = (1.0 - g.n / total_n) * v_scaled;
         bf_denom += term;
         bf_satt_denom += (term * term) / (g.n - 1.0);
     }
@@ -317,6 +336,89 @@ pub fn unequal_variance_one_way_anova(groups: &[GroupComparisonInput]) -> Result
         brown_forsythe_df2: bf_df2,
         brown_forsythe_p: bf_p,
     })
+}
+
+/// Heteroscedastic one-way ANOVA on trimmed means (Wilcox 2017, §7.1, `t1way`).
+///
+/// Compares population trimmed means $\mu_{t,1} = \dots = \mu_{t,J}$ across $J \ge 2$ independent
+/// groups without assuming equal variances, using Winsorized variances $d_j = SSD_{wj} / (h_j (h_j - 1))$,
+/// precision weights $w_j = 1 / d_j$, and Welch-type degrees of freedom $(\nu_1 = J - 1, \nu_2)$.
+///
+/// At `trim_proportion == 0.0`, reproduces Welch's (1951) heteroscedastic one-way ANOVA identically;
+/// at $J = 2$, reduces identically to two-sided unpaired Yuen's test ($F_t = T_y^2$, $\nu_2 = \hat{\nu}_y$).
+///
+/// # References
+/// - Wilcox, R. R. (2017). *Introduction to Robust Estimation and Hypothesis Testing* (4th ed.).
+///   Academic Press. §7.1 (heteroscedastic one-way ANOVA for trimmed means).
+/// - Welch, B. L. (1951). On the comparison of several mean values: an alternative approach.
+///   *Biometrika*, 38(3/4), 330–336.
+pub fn trimmed_means_one_way_anova(groups: &[&[f64]], trim_proportion: f64) -> Result<TrimmedMeansAnovaResult, StatsError> {
+    validate_trim_proportion(trim_proportion)?;
+    let j = groups.len();
+    if j < 2 {
+        return Err(StatsError::InsufficientSampleSize { context: "trimmed-means one-way ANOVA groups", required: 2, actual: j });
+    }
+
+    let mut summaries = Vec::with_capacity(j);
+    let mut se_min = f64::INFINITY;
+
+    for grp in groups {
+        let tm = summarize_trimmed_mean(grp, trim_proportion, ConfidenceLevel::DEFAULT_95)?;
+        if tm.effective_n < 2 {
+            return Err(StatsError::InsufficientSampleSize {
+                context: "trimmed-means one-way ANOVA (group remaining observations after trimming)",
+                required: 2,
+                actual: tm.effective_n,
+            });
+        }
+        let se_j = tm.trimmed_se.unwrap_or(0.0);
+        if !se_j.is_finite() || se_j <= 0.0 {
+            return Err(StatsError::ZeroVariance { context: "trimmed-means one-way ANOVA (zero Winsorized variance in at least one group)" });
+        }
+        se_min = se_min.min(se_j);
+        summaries.push(TrimmedGroupSummary {
+            n: tm.n,
+            trimmed_per_tail: tm.trimmed_per_tail,
+            effective_n: tm.effective_n,
+            trimmed_mean: tm.trimmed_mean,
+            winsorized_var: tm.winsorized_variance.unwrap_or(0.0),
+            winsorized_sd: tm.winsorized_sd.unwrap_or(0.0),
+            trimmed_se: se_j,
+        });
+    }
+
+    // Scale-invariant relative precision weights w_rel_j = (se_min / se_j)^2 in (0, 1] so
+    // extreme spread ratios across groups never overflow to +inf / NaN (CB-698).
+    let mut w_rel = Vec::with_capacity(j);
+    let mut u_rel = 0.0_f64;
+    let mut w_mean_sum = 0.0_f64;
+    for s in &summaries {
+        let ratio = se_min / s.trimmed_se;
+        let wr = ratio * ratio;
+        w_rel.push(wr);
+        u_rel += wr;
+        w_mean_sum += wr * s.trimmed_mean;
+    }
+
+    let x_tilde = w_mean_sum / u_rel;
+    let jf = j as f64;
+    let mut num_sum = 0.0_f64;
+    let mut b_sum = 0.0_f64;
+    for (s, &wr) in summaries.iter().zip(w_rel.iter()) {
+        let z = (s.trimmed_mean - x_tilde) / s.trimmed_se;
+        num_sum += z * z;
+        let frac = 1.0 - wr / u_rel;
+        b_sum += (frac * frac) / ((s.effective_n - 1) as f64);
+    }
+
+    let df1 = jf - 1.0;
+    let a_stat = num_sum / df1;
+    let b_denom = 1.0 + (2.0 * (jf - 2.0) / (jf * jf - 1.0)) * b_sum;
+    let f_statistic = a_stat / b_denom;
+    let df2 = if b_sum > 0.0 { (jf * jf - 1.0) / (3.0 * b_sum) } else { 1.0 };
+    let p_value = f_sf(f_statistic, df1, df2)?;
+
+    Ok(TrimmedMeansAnovaResult { trim_proportion, f_statistic, df1, df2, p_value, grand_weighted_trimmed_mean: x_tilde, groups: summaries })
 }
 
 /// Repeated-measures one-way ANOVA on complete subject blocks (`n` rows × `k` conditions), with

@@ -39,6 +39,11 @@ where
     if !a.is_finite() || !b.is_finite() {
         return Err(MathError::DomainError { name: "bracket", value: a + b });
     }
+    for (name, tol) in [("abs_tol", options.abs_tol), ("rel_tol", options.rel_tol)] {
+        if !(tol.is_finite() && tol >= 0.0) {
+            return Err(MathError::DomainError { name, value: tol });
+        }
+    }
     let mut x_a = a;
     let mut x_b = b;
     let mut f_a = f(x_a);
@@ -174,6 +179,17 @@ pub fn safeguarded_halley_step(x: f64, fx: f64, dfx: f64, d2_over_d1: f64, lo: f
 #[cfg(test)]
 mod tests {
     use super::{RootOptions, brent_root};
+    use crate::error::MathError;
+
+    #[test]
+    fn brent_rejects_invalid_tolerances() {
+        for bad in [f64::NAN, f64::INFINITY, -1e-9] {
+            let abs = RootOptions { abs_tol: bad, ..RootOptions::default() };
+            assert!(matches!(brent_root(|x| x - 1.0, 0.0, 2.0, abs), Err(MathError::DomainError { name: "abs_tol", .. })));
+            let rel = RootOptions { rel_tol: bad, ..RootOptions::default() };
+            assert!(matches!(brent_root(|x| x - 1.0, 0.0, 2.0, rel), Err(MathError::DomainError { name: "rel_tol", .. })));
+        }
+    }
 
     #[test]
     fn brent_solves_sqrt2_and_transcendental_equation() {

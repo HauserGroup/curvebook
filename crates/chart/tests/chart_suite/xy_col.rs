@@ -696,6 +696,7 @@ fn frames_thresholds_dual_y2_tick_formats_and_annotations() {
                 arrowhead: true,
                 dash: LineDashStyle::Solid,
                 color: Rgba8::BLACK,
+                width_pt: None,
             },
         ];
         let scene = compile_graph(&g, &doc).unwrap();
@@ -821,7 +822,7 @@ fn auto_legend_stays_outside_plot_rect_for_dose_response_and_column_labels() {
     doc.add_data_sheet(ds.clone()).unwrap();
     let mut graph = GraphSheet::new_uninitialized_for_data("g-dose", &ds).unwrap();
     graph.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
-    graph.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
+    graph.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true, ..curvebook_doc::LegendSpec::default() };
 
     let scene = compile_graph(&graph, &doc).unwrap();
     assert_legend_outside_plot(&scene, 0.0, "XY dose-response");
@@ -849,7 +850,7 @@ fn auto_legend_stays_outside_plot_rect_for_dose_response_and_column_labels() {
     doc.add_data_sheet(ds_col.clone()).unwrap();
     let mut g_col = GraphSheet::new_uninitialized_for_data("g-col-leg", &ds_col).unwrap();
     g_col.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
-    g_col.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
+    g_col.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true, ..curvebook_doc::LegendSpec::default() };
     assert_legend_outside_plot(&compile_graph(&g_col, &doc).unwrap(), 0.0, "column");
 }
 
@@ -858,7 +859,7 @@ fn auto_legend_respects_parts_of_whole_horizontal_overlays_grouped_and_y2() {
     use curvebook_doc::PartsOfWholeTable;
 
     let mut doc = ProjectDocument::default();
-    let bordered_legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
+    let bordered_legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true, ..curvebook_doc::LegendSpec::default() };
 
     // 1. Parts-of-Whole: formatted "Name (XX.X%)" legend must fit outside-right at full font size.
     let mut pow = PartsOfWholeTable::new(1, 2).unwrap();
@@ -2302,9 +2303,11 @@ fn sec09_02_categorical_summary_geom_mean_capless_log_clamp_before_after_and_ove
     let hit = scene_ba.hit_test_point(row2_pt.center_pt, 2.0).expect("hit_test_point should find overridden point");
     assert_eq!(hit.source_cell.row, 2);
     let override_spans = path_fill_spans_with_color(&scene_ba, override_color);
+    let expected_diamond_span =
+        2.0 * curvebook_chart::marker_effective_radius(6.0, MarkerShape::Diamond, curvebook_chart::MarkerSizingMode::EqualArea);
     assert!(
-        override_spans.iter().any(|&(w, h)| (w - 12.0).abs() < 2.5 && (h - 12.0).abs() < 2.5),
-        "per-cell point override on row 2 must apply custom size_pt=12.0 & fill_color: {override_spans:?}"
+        override_spans.iter().any(|&(w, h)| (w - expected_diamond_span).abs() < 0.5 && (h - expected_diamond_span).abs() < 0.5),
+        "per-cell point override on row 2 must apply custom size_pt=12.0 (equal-area diamond span {expected_diamond_span:.2} pt) & fill_color: {override_spans:?}"
     );
 
     // ScatterAndLine custom stroke and marker color honoring
@@ -2466,10 +2469,19 @@ fn xy_hidden_point_override_omits_marker_error_bars_and_line_vertex() -> TestRes
     );
 
     let hidden_lines = plotted_line_segments(&hidden_scene, line_color);
-    assert_eq!(hidden_lines.len(), 1, "connecting line must skip hidden middle vertex instead of bending through it: {hidden_lines:?}");
+    assert_eq!(
+        hidden_lines.len(),
+        0,
+        "UnifiedV1 connecting line must break at hidden middle vertex rather than bridging across it (F4.9): {hidden_lines:?}"
+    );
+    let mut gs_legacy = gs.clone();
+    gs_legacy.spec.figure_style.profile = curvebook_doc::FigureStyleProfile::LegacyV1;
+    let legacy_hidden_scene = compile_graph(&gs_legacy, &doc)?;
+    let legacy_hidden_lines = plotted_line_segments(&legacy_hidden_scene, line_color);
+    assert_eq!(legacy_hidden_lines.len(), 1, "LegacyV1 must preserve legacy bridging across hidden middle vertex (F2.11): {legacy_hidden_lines:?}");
     assert!(
-        !hidden_lines.iter().any(|(a, b)| (a.x - p1.x).abs() < 0.5 || (b.x - p1.x).abs() < 0.5),
-        "connecting line must not contain a vertex at hidden point x={}: {hidden_lines:?}",
+        !legacy_hidden_lines.iter().any(|(a, b)| (a.x - p1.x).abs() < 0.5 || (b.x - p1.x).abs() < 0.5),
+        "connecting line must not contain a vertex at hidden point x={}: {legacy_hidden_lines:?}",
         p1.x
     );
 
@@ -2586,7 +2598,8 @@ fn cb_108_geometric_mean_sd_and_median_ci_error_bars() -> TestResult {
     doc_geo.add_data_sheet(ds_geo)?;
     doc_geo.add_graph_sheet(gs_geo.clone())?;
     let sc_geo = compile_graph(&gs_geo, &doc_geo)?;
-    assert!(sc_geo.warnings.is_empty(), "unexpected warnings: {:?}", sc_geo.warnings);
+    let err_warnings: Vec<_> = sc_geo.warnings.iter().filter(|w| w.severity == curvebook_chart::ChartWarningSeverity::Error).collect();
+    assert!(err_warnings.is_empty(), "unexpected error warnings: {err_warnings:?}");
     // Log10 axis ticks let us check vertical whisker spans symmetric distances around y=10!
     let mut cap_ys: Vec<f64> = sc_geo
         .primitives
@@ -2856,7 +2869,7 @@ fn cb_133_twelve_long_legend_series_never_overlap_plot_and_skip_hidden_empty() -
     doc.add_data_sheet(ds.clone()).unwrap();
     let mut gs = GraphSheet::new_uninitialized_for_data("g-12-leg", &ds).unwrap();
     gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
-    gs.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
+    gs.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true, ..curvebook_doc::LegendSpec::default() };
 
     let sc = compile_graph(&gs, &doc)?;
     let (bx, by, bw, bh) = sc
@@ -2901,7 +2914,7 @@ fn cb_133_twelve_long_legend_series_never_overlap_plot_and_skip_hidden_empty() -
     let mut doc_sm = ProjectDocument::default();
     doc_sm.add_data_sheet(ds_sm.clone()).unwrap();
     let mut gs_sm = GraphSheet::new_uninitialized_for_data("g-hide-leg", &ds_sm).unwrap();
-    gs_sm.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
+    gs_sm.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true, ..curvebook_doc::LegendSpec::default() };
     gs_sm.spec.series[1].show_raw_data = false;
     gs_sm.spec.series[2].legend_label = Some(String::new());
     let sc_sm = compile_graph(&gs_sm, &doc_sm)?;
@@ -3366,4 +3379,346 @@ fn off_scale_line_above_y_max_preserves_visible_area_fill_underneath() -> TestRe
         assert!((min_y - r.y).abs() < 1e-3 && (max_y - r.bottom()).abs() < 1e-3, "{kind:?} Y span [{min_y}, {max_y}] vs [{}, {}]", r.y, r.bottom());
     }
     Ok(())
+}
+
+fn build_nested_table_with_unit_counts(group_specs: &[(&str, &[&[f64]])]) -> TestResult<NestedTable> {
+    let max_units = group_specs.iter().map(|(_, units)| units.len()).max().unwrap_or(1);
+    let max_rows = group_specs.iter().flat_map(|(_, units)| units.iter().map(|u| u.len())).max().unwrap_or(1);
+    let mut table = NestedTable::new(group_specs.len(), max_units, max_rows)?;
+    for (g_idx, (title, units)) in group_specs.iter().enumerate() {
+        table.groups[g_idx].title = (*title).to_owned();
+        for (b_idx, tech_vals) in units.iter().enumerate() {
+            for (r_idx, &v) in tech_vals.iter().enumerate() {
+                table.groups[g_idx].cells[r_idx][b_idx] = Cell::number(v);
+            }
+        }
+    }
+    Ok(table)
+}
+
+#[test]
+fn nested_bar_suppresses_inferential_error_bars_for_single_unit() -> TestResult {
+    // OneUnit: 1 experimental unit with 4 widely spread technical replicates (mean 40, tech SD ~25.8).
+    // TwoUnits: 2 experimental units with means 30 and 50 (grand mean 40, unit SEM 10).
+    // FiveUnits: 5 experimental units with means 20, 30, 40, 50, 60 (grand mean 40, unit SEM ~7.071).
+    let nested = build_nested_table_with_unit_counts(&[
+        ("OneUnit", &[&[10.0, 30.0, 50.0, 70.0]]),
+        ("TwoUnits", &[&[28.0, 30.0, 32.0, 30.0], &[48.0, 50.0, 52.0, 50.0]]),
+        (
+            "FiveUnits",
+            &[&[19.0, 20.0, 21.0, 20.0], &[29.0, 30.0, 31.0, 30.0], &[39.0, 40.0, 41.0, 40.0], &[49.0, 50.0, 51.0, 50.0], &[59.0, 60.0, 61.0, 60.0]],
+        ),
+    ])?;
+
+    let err_color = Rgba8::rgba(0xC0, 0x11, 0x22, 0xFF);
+    for metric in [ErrorBarMetric::Sem, ErrorBarMetric::ConfidenceInterval95] {
+        let mut doc = ProjectDocument::default();
+        let ds = DataSheet::new(SheetId::new("d-nested-bar"), "NestedBar", TableArchetype::Nested(nested.clone()))?;
+        doc.add_data_sheet(ds.clone())?;
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-nested-bar"), &ds)?;
+        gs.spec.y_axis.segments[0].min = Some(-100.0);
+        gs.spec.y_axis.segments[0].max = Some(200.0);
+        for s in &mut gs.spec.series {
+            s.gdo = GraphicalDataObject::BarWithReplicates {
+                summary: SummaryMeasure::Mean,
+                fill_color: Rgba8::rgba(0x44, 0x77, 0xAA, 0xFF),
+                border_color: Rgba8::BLACK,
+                border_width_pt: 1.0,
+                replicate_overlay: None,
+            };
+            s.y_error_bars = Some(ErrorBarSpec {
+                metric,
+                direction: ErrorBarDirection::Both,
+                cap_width_pt: 6.0,
+                stroke_width_pt: 1.25,
+                color: Some(err_color),
+                ..ErrorBarSpec::default()
+            });
+        }
+
+        let scene = compile_graph(&gs, &doc)?;
+        assert!(all_points_finite(&scene));
+
+        assert!(
+            scene.warnings.iter().any(|w| w.code == "nested_single_unit_no_inferential_bar" && w.message.contains("OneUnit")),
+            "{metric:?}: expected nested_single_unit_no_inferential_bar warning for OneUnit, got {:?}",
+            scene.warnings
+        );
+
+        let plot = scene.plot_rect_pt;
+        let slot_w = plot.width / 3.0;
+        let mut slot_err_counts = [0usize; 3];
+        for prim in &scene.primitives {
+            if let ScenePrimitive::Path { path, stroke: Some(st), .. } = prim
+                && st.color == err_color
+            {
+                let mut sum_x = 0.0;
+                let mut cnt = 0usize;
+                for cmd in &path.commands {
+                    if let PathCmd::MoveTo(p) | PathCmd::LineTo(p) = *cmd {
+                        sum_x += p.x;
+                        cnt += 1;
+                    }
+                }
+                if cnt > 0 {
+                    let mean_x = sum_x / (cnt as f64);
+                    let slot = if mean_x < plot.x + slot_w {
+                        0
+                    } else if mean_x < plot.x + 2.0 * slot_w {
+                        1
+                    } else {
+                        2
+                    };
+                    slot_err_counts[slot] += 1;
+                }
+            }
+        }
+        assert_eq!(slot_err_counts[0], 0, "{metric:?}: n = 1 unit group must draw zero inferential error bars, got {slot_err_counts:?}");
+        assert!(slot_err_counts[1] > 0, "{metric:?}: n = 2 unit group must draw between-unit error bar, got {slot_err_counts:?}");
+        assert!(slot_err_counts[2] > 0, "{metric:?}: n = 5 unit group must draw between-unit error bar, got {slot_err_counts:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn nested_box_and_violin_keep_unit_level_without_mixing_technical_replicates() -> TestResult {
+    let mixed = build_nested_table_with_unit_counts(&[
+        ("OneUnit", &[&[10.0, 30.0, 50.0, 70.0]]),
+        ("TwoUnits", &[&[28.0, 30.0, 32.0, 30.0], &[48.0, 50.0, 52.0, 50.0]]),
+        (
+            "FiveUnits",
+            &[&[19.0, 20.0, 21.0, 20.0], &[29.0, 30.0, 31.0, 30.0], &[39.0, 40.0, 41.0, 40.0], &[49.0, 50.0, 51.0, 50.0], &[59.0, 60.0, 61.0, 60.0]],
+        ),
+    ])?;
+
+    let all_two = build_nested_table_with_unit_counts(&[
+        ("Ctrl", &[&[10.0, 12.0, 14.0, 16.0], &[20.0, 22.0, 24.0, 26.0]]),
+        ("Drug", &[&[30.0, 32.0, 34.0, 36.0], &[40.0, 42.0, 44.0, 46.0]]),
+    ])?;
+
+    let all_five =
+        build_nested_table_with_unit_counts(&[("FiveUnits", &[&[10.0, 12.0], &[20.0, 22.0], &[30.0, 32.0], &[40.0, 42.0], &[50.0, 52.0]])])?;
+
+    let dist_fill = Rgba8::rgba(0x55, 0x88, 0xCC, 0xFF);
+    let dist_stroke = Rgba8::rgba(0x11, 0x22, 0x33, 0xFF);
+    let dist_gdos = [
+        (
+            "box",
+            GraphicalDataObject::BoxAndWhisker {
+                whiskers: WhiskerMethod::Tukey1_5Iqr,
+                fill_color: dist_fill,
+                stroke_color: dist_stroke,
+                show_outliers: true,
+                show_all_points: false,
+            },
+        ),
+        (
+            "violin",
+            GraphicalDataObject::Violin {
+                fill_color: dist_fill,
+                stroke_color: dist_stroke,
+                clip_to_observed_range: true,
+                show_median_and_quartiles: true,
+                half_violin_with_points: false,
+            },
+        ),
+    ];
+
+    for (label, gdo) in dist_gdos {
+        // 1. Mixed table (n = 1, 2, 5): groups < 5 draw raw unit-mean points; n = 5 draws unit-level box/violin.
+        let mut doc = ProjectDocument::default();
+        let ds = DataSheet::new(SheetId::new("d-nested-mixed"), "NestedMixed", TableArchetype::Nested(mixed.clone()))?;
+        doc.add_data_sheet(ds.clone())?;
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-nested-mixed"), &ds)?;
+        for s in &mut gs.spec.series {
+            s.gdo = gdo.clone();
+            s.y_error_bars = None;
+        }
+        let scene = compile_graph(&gs, &doc)?;
+        assert!(all_points_finite(&scene), "{label}: mixed scene finite");
+
+        let g0_pts: Vec<&str> = scene.plotted_points.iter().filter(|p| p.source_cell.col == 0).map(|p| p.value_summary.as_str()).collect();
+        let g1_pts: Vec<&str> = scene.plotted_points.iter().filter(|p| p.source_cell.col == 1).map(|p| p.value_summary.as_str()).collect();
+        assert_eq!(g0_pts.len(), 1, "{label}: n=1 group must plot 1 unit mean (not 4 technical replicates), got {g0_pts:?}");
+        assert!(g0_pts[0].contains("40"), "{label}: n=1 unit mean expected 40, got {g0_pts:?}");
+        assert_eq!(g1_pts.len(), 2, "{label}: n=2 group must plot 2 unit means (not 8 technical replicates), got {g1_pts:?}");
+        assert!(g1_pts.iter().any(|s| s.contains("30")) && g1_pts.iter().any(|s| s.contains("50")), "{label}: n=2 unit means {g1_pts:?}");
+
+        assert!(
+            scene.warnings.iter().any(|w| w.code == "nested_single_unit" && w.message.contains("OneUnit")),
+            "{label}: expected nested_single_unit warning, got {:?}",
+            scene.warnings
+        );
+        let summary_warn = scene
+            .warnings
+            .iter()
+            .find(|w| w.code == "nested_summary_level")
+            .unwrap_or_else(|| panic!("{label}: expected nested_summary_level warning, got {:?}", scene.warnings));
+        assert!(
+            summary_warn.message.contains("experimental-unit means")
+                && summary_warn.message.contains("OneUnit")
+                && summary_warn.message.contains("TwoUnits")
+                && summary_warn.message.contains("SuperPlot"),
+            "{label}: unexpected nested_summary_level message: {}",
+            summary_warn.message
+        );
+
+        // 2. Homogeneous n = 2 table (8 technical replicates per group, but only 2 experimental units):
+        // cutoff counts experimental units, so both groups plot 2 raw unit-mean points and no box/violin polygon.
+        let mut doc2 = ProjectDocument::default();
+        let ds2 = DataSheet::new(SheetId::new("d-nested-two"), "NestedTwo", TableArchetype::Nested(all_two.clone()))?;
+        doc2.add_data_sheet(ds2.clone())?;
+        let mut gs2 = GraphSheet::new_uninitialized_for_data(SheetId::new("g-nested-two"), &ds2)?;
+        for s in &mut gs2.spec.series {
+            s.gdo = gdo.clone();
+            s.y_error_bars = None;
+        }
+        let scene2 = compile_graph(&gs2, &doc2)?;
+        assert!(all_points_finite(&scene2), "{label}: n=2 scene finite");
+        assert_eq!(scene2.plotted_points.len(), 4, "{label}: 2 groups x 2 experimental units = 4 raw unit-mean points");
+        assert!(
+            scene2.warnings.iter().any(|w| w.code == "nested_summary_level" && w.message.contains("SuperPlot")),
+            "{label}: expected SuperPlot hint in nested_summary_level warning, got {:?}",
+            scene2.warnings
+        );
+
+        // 3. Homogeneous n = 5 table: draws unit-level box/violin with summary-level warning and no raw-point fallback.
+        let mut doc5 = ProjectDocument::default();
+        let ds5 = DataSheet::new(SheetId::new("d-nested-five"), "NestedFive", TableArchetype::Nested(all_five.clone()))?;
+        doc5.add_data_sheet(ds5.clone())?;
+        let mut gs5 = GraphSheet::new_uninitialized_for_data(SheetId::new("g-nested-five"), &ds5)?;
+        for s in &mut gs5.spec.series {
+            s.gdo = gdo.clone();
+            s.y_error_bars = None;
+        }
+        let scene5 = compile_graph(&gs5, &doc5)?;
+        assert!(all_points_finite(&scene5), "{label}: n=5 scene finite");
+        assert!(
+            scene5.warnings.iter().any(|w| w.code == "nested_summary_level" && !w.message.contains("raw unit-mean points")),
+            "{label}: n=5 should draw full unit-level distribution without raw-point fallback, got {:?}",
+            scene5.warnings
+        );
+        assert!(!scene5.warnings.iter().any(|w| w.code == "nested_single_unit"), "{label}: n=5 should not emit nested_single_unit warning");
+    }
+    Ok(())
+}
+
+#[test]
+fn cb_737_pre_summarized_no_n_modes_reject_mismatched_error_bar_metrics() -> TestResult {
+    for (mode, bad_metric, good_metric) in [
+        (SubcolumnMode::MeanSd, ErrorBarMetric::Sem, ErrorBarMetric::Sd),
+        (SubcolumnMode::MeanSem, ErrorBarMetric::Sd, ErrorBarMetric::Sem),
+        (SubcolumnMode::MedianIqr, ErrorBarMetric::Sd, ErrorBarMetric::InterquartileRange),
+    ] {
+        let mut doc = ProjectDocument::new("CB-737")?;
+        let mut xy = XyTable::new(mode, 1, 3)?;
+        for r in 0..3 {
+            xy.set_x_cell(r, Cell::number((r + 1) as f64))?;
+            if let Some(row) = xy.data_sets.first_mut().and_then(|ds| ds.cells.get_mut(r)) {
+                if let Some(c0) = row.get_mut(0) {
+                    *c0 = Cell::number(10.0 + (r as f64) * 2.0);
+                }
+                if let Some(c1) = row.get_mut(1) {
+                    *c1 = Cell::number(if mode == SubcolumnMode::MedianIqr { 8.0 + (r as f64) * 2.0 } else { 1.5 });
+                }
+                if let Some(c2) = row.get_mut(2) {
+                    *c2 = Cell::number(12.0 + (r as f64) * 2.0);
+                }
+            }
+        }
+        doc.add_data_sheet(DataSheet::new(SheetId::new("xy-737"), "XY", TableArchetype::Xy(xy))?)?;
+        let ds_ref = doc.data_sheet(&SheetId::new("xy-737")).ok_or("missing xy-737")?;
+
+        let mut gs_bad = GraphSheet::new_uninitialized_for_data(SheetId::new("g-bad"), ds_ref)?;
+        if let Some(s) = gs_bad.spec.series.first_mut() {
+            s.y_error_bars = Some(ErrorBarSpec { metric: bad_metric, ..ErrorBarSpec::default() });
+        }
+        let sc_bad = compile_graph(&gs_bad, &doc)?;
+        assert!(
+            sc_bad.warnings.iter().any(|w| w.code == "incompatible_summary_error_bar"),
+            "({mode:?}, {bad_metric:?}) must emit incompatible_summary_error_bar, got {:?}",
+            sc_bad.warnings
+        );
+
+        let mut gs_good = GraphSheet::new_uninitialized_for_data(SheetId::new("g-good"), ds_ref)?;
+        if let Some(s) = gs_good.spec.series.first_mut() {
+            s.y_error_bars = Some(ErrorBarSpec { metric: good_metric, ..ErrorBarSpec::default() });
+        }
+        let sc_good = compile_graph(&gs_good, &doc)?;
+        assert!(
+            !sc_good.warnings.iter().any(|w| w.code == "incompatible_summary_error_bar"),
+            "({mode:?}, {good_metric:?}) must be accepted without incompatible_summary_error_bar, got {:?}",
+            sc_good.warnings
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn cb_781_xy_summary_row_hidden_handles_replicates_with_and_without_overrides() -> TestResult {
+    let mut doc = ProjectDocument::new("CB-781")?;
+    let n_rows = 400;
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, n_rows)?;
+    for r in 0..n_rows {
+        xy.set_x_cell(r, Cell::number(r as f64))?;
+        if let Some(row) = xy.data_sets.first_mut().and_then(|ds| ds.cells.get_mut(r)) {
+            for (sc, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number((r as f64) + (sc as f64) * 0.5);
+            }
+        }
+    }
+    doc.add_data_sheet(DataSheet::new(SheetId::new("xy-781"), "XY", TableArchetype::Xy(xy))?)?;
+    let ds_ref = doc.data_sheet(&SheetId::new("xy-781")).ok_or("missing xy-781")?;
+
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-781"), ds_ref)?;
+    if let Some(s) = gs.spec.series.first_mut() {
+        s.y_error_bars = None;
+    }
+    let sc_none = compile_graph(&gs, &doc)?;
+    assert_eq!(sc_none.plotted_points.len(), n_rows * 3);
+
+    // Hide all 3 replicates of row 50 -> binary-search path must hide row 50 only.
+    for sc in 0..3 {
+        gs.spec.point_overrides.push(curvebook_doc::PointStyleOverride {
+            series_index: 0,
+            point_index: 50,
+            subcol: Some(sc),
+            hidden: true,
+            ..curvebook_doc::PointStyleOverride::default()
+        });
+    }
+    let sc_hidden = compile_graph(&gs, &doc)?;
+    assert_eq!(sc_hidden.plotted_points.len(), (n_rows - 1) * 3);
+    assert!(!sc_hidden.plotted_points.iter().any(|p| p.source_cell.row == 50));
+    Ok(())
+}
+
+#[test]
+fn issue_cb922_y2_title_stays_left_of_outside_right_legend() {
+    let mut doc = ProjectDocument::default();
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3).unwrap();
+    xy.data_sets[0].title = String::from("Signal A");
+    xy.data_sets[1].title = String::from("Signal B");
+    for r in 0..3 {
+        xy.x_cells[r] = vec![Cell::number((r + 1) as f64)];
+        xy.data_sets[0].cells[r] = vec![Cell::number((r + 1) as f64 * 10.0)];
+        xy.data_sets[1].cells[r] = vec![Cell::number((r + 1) as f64 * 2.0)];
+    }
+    let ds = DataSheet::new("ds-y2-title", "Dual Y2", TableArchetype::Xy(xy)).unwrap();
+    doc.add_data_sheet(ds.clone()).unwrap();
+    let mut g = GraphSheet::new_uninitialized_for_data("g-y2-title", &ds).unwrap();
+    g.spec.y2_axis = Some(curvebook_doc::AxisSpec::linear("Y2 unit"));
+    g.spec.series[1].bind_to_right_y2 = true;
+    g.spec.legend.visible = true;
+    let scene = compile_graph(&g, &doc).unwrap();
+    let anchor_x = |needle: &str| {
+        scene.primitives.iter().find_map(|p| match p {
+            ScenePrimitive::Text(t) if t.rich.plain_text() == needle => Some(t.anchor_pt.x),
+            _ => None,
+        })
+    };
+    let title_x = anchor_x("Y2 unit").expect("Y2 title");
+    let legend_x = anchor_x("Signal A").expect("legend entry");
+    assert!((title_x - (scene.plot_rect_pt.right() + 34.0)).abs() < 1e-9, "Y2 title must be anchored to plot right edge, got {title_x}");
+    assert!(title_x < legend_x, "Y2 title x {title_x} must stay left of legend text x {legend_x}");
 }

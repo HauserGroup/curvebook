@@ -1088,3 +1088,92 @@ fn cb_127_identifiers_keep_literal_underscores_and_chemistry_tokens_parse_cleanl
     assert_eq!(co2.plain_text(), "CO2");
     assert_eq!(co2.spans[1].script, SpanScript::Subscript);
 }
+
+#[test]
+fn cb_738_tick_series_rounds_and_suppresses_negative_zero() {
+    let policy = LocaleNumberPolicy::default();
+    let linear_ticks = curvebook_text::format_axis_tick_series_with_options(
+        &[0.0, 0.1234569, -1e-7],
+        AxisScale::Linear,
+        Some(curvebook_text::number::AxisTickFormat::Decimal),
+        Some(6),
+        &policy,
+    );
+    assert_eq!(linear_ticks.get(1).map(String::as_str), Some("0.123457"), "fixed decimal must round at shared_dp, not truncate: {linear_ticks:?}");
+    assert_eq!(
+        linear_ticks.get(2).map(String::as_str),
+        Some("0.000000"),
+        "negative value rounding to zero must not emit negative zero: {linear_ticks:?}"
+    );
+
+    let sci_ticks = curvebook_text::format_axis_tick_series_with_options(
+        &[1.0e-5, 1.2345679e-5],
+        AxisScale::Linear,
+        Some(curvebook_text::number::AxisTickFormat::ScientificE),
+        Some(7),
+        &policy,
+    );
+    assert_eq!(sci_ticks.get(1).map(String::as_str), Some("1.234568e-5"), "scientific tick must round mantissa instead of truncating: {sci_ticks:?}");
+}
+
+#[test]
+fn cb_744_sans_serif_font_stack_resolves_to_ui_sans_not_serif() {
+    use curvebook_text::{ExportTypography, RichSpan, RichText, measure_text_pt_with_typography, outline_rich_text_with_typography};
+
+    let typo = ExportTypography::bundled_only();
+    let make_rich = |fam: Option<&str>| {
+        let mut span = RichSpan::plain("MMMMiiii1234");
+        span.font_family = fam.map(String::from);
+        RichText { spans: vec![span] }
+    };
+
+    let default_sans = make_rich(None);
+    let sans_serif = make_rich(Some("sans-serif"));
+    let css_sans_stack = make_rich(Some("Helvetica, Arial, sans-serif"));
+
+    let w_default = measure_text_pt_with_typography(&default_sans, 12.0, typo, None).width_pt;
+    let w_sans = measure_text_pt_with_typography(&sans_serif, 12.0, typo, None).width_pt;
+    let w_stack = measure_text_pt_with_typography(&css_sans_stack, 12.0, typo, None).width_pt;
+
+    assert!((w_sans - w_default).abs() < 1e-9, "sans-serif width {w_sans} must match UiSans {w_default}");
+    assert!((w_stack - w_default).abs() < 1e-9, "CSS sans-serif stack width {w_stack} must match UiSans {w_default}");
+
+    let g_default = outline_rich_text_with_typography(&default_sans, 0.0, 0.0, 12.0, typo, None);
+    let g_sans = outline_rich_text_with_typography(&sans_serif, 0.0, 0.0, 12.0, typo, None);
+    assert_eq!(g_sans.len(), g_default.len());
+    for (a, b) in g_sans.iter().zip(g_default.iter()) {
+        assert!((a.advance_x_pt - b.advance_x_pt).abs() < 1e-9, "sans-serif glyph outline advance mismatch");
+    }
+}
+
+#[test]
+fn cb_822_is_rtl_locale_supports_legacy_iw_and_excludes_latn() {
+    assert!(curvebook_text::is_rtl_locale("iw"));
+    assert!(curvebook_text::is_rtl_locale("iw-IL"));
+    assert!(curvebook_text::is_rtl_locale("IW_IL"));
+    assert!(curvebook_text::is_rtl_locale("he-IL"));
+    assert!(curvebook_text::is_rtl_locale("ar-SA"));
+    assert!(!curvebook_text::is_rtl_locale("iw-Latn"));
+    assert!(!curvebook_text::is_rtl_locale("he-Latn"));
+    assert!(!curvebook_text::is_rtl_locale("ar-Latn"));
+    assert!(!curvebook_text::is_rtl_locale("fa-Latn"));
+    assert!(!curvebook_text::is_rtl_locale("ur-Latn"));
+}
+
+#[test]
+fn issue_cb912_fixed_tick_series_rounds_and_suppresses_negative_zero() {
+    use curvebook_text::number::format_axis_tick_series_with_options;
+    let policy = LocaleNumberPolicy::default();
+    let rounded = format_axis_tick_series_with_options(&[0.1234569, 0.2], AxisScale::Linear, Some(AxisTickFormat::Decimal), None, &policy);
+    assert_eq!(rounded[1], "0.200000");
+    assert_eq!(rounded[0], "0.123457", "must round, not truncate: {rounded:?}");
+    let neg = format_axis_tick_series_with_options(&[-1e-9, 1.0], AxisScale::Linear, Some(AxisTickFormat::Decimal), None, &policy);
+    assert!(neg.iter().all(|s| !s.starts_with('-')), "no negative zero: {neg:?}");
+}
+
+#[test]
+fn issue_cb916_fraction_denominator_does_not_inherit_numerator_style() {
+    let rich = parse_markup(r"\frac{<b>x}{y}");
+    let y = rich.spans.iter().find(|s| s.text.contains('y')).expect("denominator span");
+    assert_eq!(y.weight, SpanWeight::Regular, "unclosed <b> in numerator leaked into denominator: {:?}", rich.spans);
+}

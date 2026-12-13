@@ -444,7 +444,7 @@ pub(crate) fn commit_formula_bar(app: &mut crate::UiApp) -> Result<Value, curveb
     if !app.grid.formula_bar.is_valid {
         return Err(grid_disabled_err("calculated variable formula is empty or invalid"));
     }
-    let doc = app.document().clone();
+    let doc = app.session.document();
     let sheet_id =
         app.grid.formula_bar.target_sheet_id.clone().or_else(|| doc.active_sheet_id.clone()).filter(|id| doc.data_sheet(id).is_some()).ok_or_else(
             || curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::BadInput, "no active MultipleVariables sheet for formula bar"),

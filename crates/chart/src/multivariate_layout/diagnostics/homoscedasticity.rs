@@ -466,8 +466,9 @@ fn extract_factorial_group_spread(res: &ResultSheet, fac: &FactorialAnovaSpec, g
         let mut cells: BTreeMap<Vec<String>, Vec<(f64, usize)>> = BTreeMap::new();
         for (i, row) in tab.rows.iter().enumerate() {
             let Some(y) = row.get(val_col).and_then(result_cell_num) else { continue };
-            let key: Vec<String> = row[..val_col]
+            let key: Vec<String> = row
                 .iter()
+                .take(val_col)
                 .map(|c| match c {
                     ResultCell::Text(s) => s.clone(),
                     ResultCell::Number { value, .. } => format!("{value}"),

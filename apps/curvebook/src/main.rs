@@ -46,11 +46,14 @@ use control_server::{resolve_control_token_dir_with_env, run_authenticated_contr
 #[cfg(all(test, unix))]
 use paths_and_prefs::current_unix_uid;
 use paths_and_prefs::{
-    AppPaths, MAX_FONT_FILE_BYTES, configure_window_preferences, load_validated_ttf_font, persist_all_window_preferences,
-    persist_window_preferences_best_effort, resolve_app_paths_with_env,
+    AppPaths, configure_window_preferences_for_window, load_validated_ttf_font, persist_all_window_preferences,
+    persist_window_preferences_best_effort_for_window, remove_preference_baselines_for_window, resolve_app_paths_with_env,
 };
 #[cfg(test)]
-use paths_and_prefs::{load_shortcut_preferences, portable_app_paths, resolve_app_paths, save_shortcut_preferences, should_persist_preferences};
+use paths_and_prefs::{
+    configure_window_preferences, load_shortcut_preferences, persist_window_preferences_best_effort, portable_app_paths, resolve_app_paths,
+    save_shortcut_preferences, should_persist_preferences,
+};
 
 const RECOVERY_LOCK_TTL_MS: u64 = 300_000;
 const MAX_EVENT_SCRIPT_BYTES: usize = 64 * 1024 * 1024;
@@ -75,18 +78,48 @@ impl From<String> for StartupError {
     }
 }
 
+impl From<curvebook::desktop_host::DesktopHostError> for StartupError {
+    fn from(err: curvebook::desktop_host::DesktopHostError) -> Self {
+        Self { message: err.to_string(), dialog_already_shown: false }
+    }
+}
+
 impl From<NativeDesktopLaunchError> for StartupError {
     fn from(err: NativeDesktopLaunchError) -> Self {
         Self { message: err.message, dialog_already_shown: err.dialog_shown }
     }
 }
 
+fn collect_utf8_cli_args(args_os: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    for (idx, raw) in args_os.into_iter().enumerate() {
+        match raw.into_string() {
+            Ok(s) => args.push(s),
+            Err(bad) => {
+                return Err(format!(
+                    "command-line argument {} contains invalid UTF-8 (`{}`); CurveBook requires valid UTF-8 arguments",
+                    idx + 1,
+                    bad.to_string_lossy()
+                ));
+            }
+        }
+    }
+    Ok(args)
+}
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    curvebook::startup_log::install_panic_hook();
+    let args = match collect_utf8_cli_args(std::env::args_os().skip(1)) {
+        Ok(args) => args,
+        Err(msg) => {
+            curvebook::startup_log::log_line("startup_error", &msg);
+            eprintln!("error: {msg}");
+            return ExitCode::from(1);
+        }
+    };
     let env_port = std::env::var("CURVEBOOK_CONTROL_PORT").ok();
     let env_token = std::env::var("CURVEBOOK_CONTROL_TOKEN").ok();
     let show_dialog = should_show_native_startup_error_dialog(&args, env_port.as_deref(), &|key| std::env::var_os(key));
-    curvebook::startup_log::install_panic_hook();
     match curvebook::startup_log::run_main_guarded_with_dialog(
         show_dialog,
         || run_with_process_env(&args, env_port.as_deref(), env_token.as_deref(), |key| std::env::var_os(key)),
@@ -206,7 +239,7 @@ impl RuntimeShutdownGuard {
 
     fn close_cleanly(&mut self) -> Result<(), String> {
         match self.runtime.take() {
-            Some(mut rt) => rt.close_all_force(),
+            Some(mut rt) => Ok(rt.close_all_force()?),
             None => Ok(()),
         }
     }
@@ -263,7 +296,7 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
         curvebook::startup_log::init_startup_log(app_paths.data_dir.join("startup.log"));
     }
     let control_token_dir = if cfg.control_port.is_some() { Some(resolve_control_token_dir_with_env(&env_get)?) } else { None };
-    let _validated_font = cfg.ttf_font.as_deref().map(load_validated_ttf_font).transpose()?;
+    let validated_font = cfg.ttf_font.as_deref().map(load_validated_ttf_font).transpose()?;
 
     let launch_window = should_launch_window(cfg);
     let enable_recovery = !no_prefs && (app_paths.portable || !cfg.headless_once);
@@ -288,14 +321,15 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
     {
         let init_paths = app_paths.clone();
         let init_cfg = cfg.clone();
-        runtime_guard.get_mut()?.set_preferences_init_hook(move |app| {
-            configure_window_preferences(app, &init_paths, &init_cfg, no_prefs);
+        runtime_guard.get_mut()?.set_window_preferences_init_hook(move |baseline_id, app| {
+            configure_window_preferences_for_window(baseline_id, app, &init_paths, &init_cfg, no_prefs);
         });
+        runtime_guard.get_mut()?.set_window_preferences_drop_hook(remove_preference_baselines_for_window);
     }
     if !no_prefs {
         let persist_paths = app_paths.clone();
-        runtime_guard.get_mut()?.set_preferences_persist_hook(move |app| {
-            persist_window_preferences_best_effort(app, &persist_paths, false);
+        runtime_guard.get_mut()?.set_window_preferences_persist_hook(move |baseline_id, app| {
+            persist_window_preferences_best_effort_for_window(baseline_id, app, &persist_paths, false);
         });
     }
 
@@ -363,14 +397,8 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
     }
 
     if launch_window {
-        let extra_ttf_bytes = cfg
-            .ttf_font
-            .as_deref()
-            .map(|path| {
-                curvebook_platform::fs::read_regular_file_bytes(path, MAX_FONT_FILE_BYTES)
-                    .map_err(|err| format!("failed to read `--ttf-font` `{}`: {err}", path.display()))
-            })
-            .transpose()?;
+        // Reuse the bytes validated at startup instead of re-reading (and re-trusting) the path.
+        let extra_ttf_bytes = validated_font.map(|(bytes, _info)| bytes);
         let cleanup_paths = app_paths.clone();
         let cleanup = Box::new(move |rt: &mut DesktopHostRuntime| -> Result<(), String> {
             persist_all_window_preferences(rt, &cleanup_paths, no_prefs);
@@ -481,9 +509,12 @@ fn open_startup_session_with_recovery(
             {
                 Ok((recovered_session, journal, report)) => (primary_dir, recovered_session, journal, report, None, None),
                 Err(err)
-                    if err.contains("is actively held by")
-                        || err.contains("claimed concurrently by another writer")
-                        || err.contains("concurrent journal lock contention") =>
+                    if {
+                        let msg = err.to_string();
+                        msg.contains("is actively held by")
+                            || msg.contains("claimed concurrently by another writer")
+                            || msg.contains("concurrent journal lock contention")
+                    } =>
                 {
                     let isolated_dir = allocate_fresh_isolated_journal_dir(&primary_dir, DesktopWindowId(1), now_ms)?;
                     let (fresh_session, fresh_journal, fresh_report) = open_dir_with_policy_safe_recovery(
@@ -513,7 +544,7 @@ fn open_startup_session_with_recovery(
                         warnings: vec![curvebook_format::ImportWarning::new(
                             curvebook_format::ImportWarningKind::MissingMetadata,
                             "recovery",
-                            format_recovery_failure_warning(&err),
+                            format_recovery_failure_warning(&err.to_string()),
                         )],
                     };
                     (isolated_dir, fresh_session, fresh_journal, fresh_report, Some(primary_dir), Some(warning))
@@ -576,5 +607,5 @@ fn close_startup_recovery_cleanly(app: &mut UiApp, recovery_journal: Option<Cras
 
 #[cfg(test)]
 fn load_startup_session(files: &[PathBuf]) -> Result<Session, String> {
-    curvebook::desktop_host::open_document_from_files(files)
+    Ok(curvebook::desktop_host::open_document_from_files(files)?)
 }

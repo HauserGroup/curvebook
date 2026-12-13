@@ -183,14 +183,7 @@ pub fn is_isolated_journal_dir_name(dir_name: &str) -> bool {
 /// because another live writer holds or concurrently claimed its lease (`R30.7`).
 #[must_use]
 pub fn is_lease_contention_error(err: &FormatError) -> bool {
-    match err {
-        FormatError::Io(msg) => {
-            msg.contains("is actively held by")
-                || msg.contains("claimed concurrently by another writer")
-                || msg.contains("concurrent journal lock contention")
-        }
-        _ => false,
-    }
+    matches!(err, FormatError::LeaseContention { .. })
 }
 
 /// Canonicalize `path` when it exists on disk, falling back to the raw string representation.

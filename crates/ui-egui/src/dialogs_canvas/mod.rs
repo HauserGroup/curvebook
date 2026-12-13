@@ -490,51 +490,117 @@ impl CanvasDialogState {
     /// Stable hash of the active modal's draft fields, used to detect whether a user has made
     /// edits before permitting a clean backdrop-click dismissal (`#33`).
     #[must_use]
-    pub fn active_dialog_fingerprint(&self) -> Option<u64> {
+    pub fn active_dialog_fingerprint(&self, import_revision: u64, import_reshape: &crate::ImportReshapeState) -> Option<u64> {
         use std::collections::hash_map::DefaultHasher;
+        use std::fmt::Write as _;
         use std::hash::{Hash, Hasher};
+
+        /// Feeds `Debug` output straight into the hasher without a heap `String`.
+        struct HashWriter<'a>(&'a mut DefaultHasher);
+        impl std::fmt::Write for HashWriter<'_> {
+            fn write_str(&mut self, s: &str) -> std::fmt::Result {
+                self.0.write(s.as_bytes());
+                Ok(())
+            }
+        }
 
         if matches!(self.active_dialog, ActiveDialog::None) {
             return None;
         }
         let mut hasher = DefaultHasher::new();
-        format!("{:?}", self.active_dialog).hash(&mut hasher);
+        let _ = write!(HashWriter(&mut hasher), "{:?}", self.active_dialog);
         match &self.active_dialog {
-            ActiveDialog::AnalyzeSheet { .. } => format!("{:?}", self.analyze).hash(&mut hasher),
-            ActiveDialog::EditAnalysisParameters { .. } => format!("{:?}", self.edit_params).hash(&mut hasher),
-            ActiveDialog::ChangeDataAnalyzed { .. } => format!("{:?}", self.change_data).hash(&mut hasher),
-            ActiveDialog::ConstantHookPicker { .. } => format!("{:?}", self.hook_picker).hash(&mut hasher),
-            ActiveDialog::ChangeGraphType { .. } => format!("{:?}", self.change_graph_type).hash(&mut hasher),
-            ActiveDialog::PairwiseComparisons { .. } => format!("{:?}", self.pairwise).hash(&mut hasher),
-            ActiveDialog::BubblePlotInspector { .. } => format!("{:?}", self.bubble_plot).hash(&mut hasher),
-            ActiveDialog::ApplyStyleFrom { .. } => format!("{:?}", self.apply_style).hash(&mut hasher),
-            ActiveDialog::PageLayoutComposer { .. } => format!("{:?}", self.page_layout).hash(&mut hasher),
-            ActiveDialog::ExportFigure { .. } => format!("{:?}", self.export_figure).hash(&mut hasher),
-            ActiveDialog::ConvertArchetype { .. } => format!("{:?}", self.convert_archetype).hash(&mut hasher),
-            ActiveDialog::ExcludeWithReason { .. } => format!("{:?}", self.exclude_with_reason).hash(&mut hasher),
-            ActiveDialog::FormatSelectedPoints { .. } => format!("{:?}", self.format_points).hash(&mut hasher),
-            ActiveDialog::PowerAndSampleSize => format!("{:?}", self.power_wizard).hash(&mut hasher),
-            ActiveDialog::Print { .. } => format!("{:?}", self.print).hash(&mut hasher),
-            ActiveDialog::RandomizeGroups => format!("{:?}", self.randomize_groups).hash(&mut hasher),
-            ActiveDialog::RandomSampleRows { .. } => format!("{:?}", self.random_sample_rows).hash(&mut hasher),
-            ActiveDialog::SimulateDistributions => format!("{:?}", self.simulate_distributions).hash(&mut hasher),
-            ActiveDialog::InsertModelEquation { .. } => format!("{:?}", self.insert_model_equation).hash(&mut hasher),
-            ActiveDialog::CreateGraph { .. } => format!("{:?}", self.create_graph).hash(&mut hasher),
-            ActiveDialog::EqualizeScaling { .. } => format!("{:?}", self.equalize_scaling).hash(&mut hasher),
-            ActiveDialog::FormatEmbeddedTable { .. } => format!("{:?}", self.format_embedded_table).hash(&mut hasher),
-            ActiveDialog::FormatImage { .. } => format!("{:?}", self.format_image).hash(&mut hasher),
-            ActiveDialog::Checkpoints => format!("{:?}", self.checkpoints).hash(&mut hasher),
-            ActiveDialog::CsvExportOptions(_) => format!("{:?}", self.csv_export).hash(&mut hasher),
-            ActiveDialog::ExportPptx => format!("{:?}", self.export_pptx).hash(&mut hasher),
-            ActiveDialog::ExportDocx => format!("{:?}", self.export_docx).hash(&mut hasher),
+            ActiveDialog::AnalyzeSheet { .. } => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.analyze);
+            }
+            ActiveDialog::EditAnalysisParameters { .. } => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.edit_params);
+            }
+            ActiveDialog::ChangeDataAnalyzed { .. } => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.change_data);
+            }
+            ActiveDialog::ConstantHookPicker { .. } => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.hook_picker);
+            }
+            ActiveDialog::ChangeGraphType { .. } => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.change_graph_type);
+            }
+            ActiveDialog::PairwiseComparisons { .. } => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.pairwise);
+            }
+            ActiveDialog::BubblePlotInspector { .. } => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.bubble_plot);
+            }
+            ActiveDialog::ApplyStyleFrom { .. } => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.apply_style);
+            }
+            ActiveDialog::PageLayoutComposer { .. } => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.page_layout);
+            }
+            ActiveDialog::ExportFigure { .. } => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.export_figure);
+            }
+            ActiveDialog::ConvertArchetype { .. } => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.convert_archetype);
+            }
+            ActiveDialog::ExcludeWithReason { .. } => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.exclude_with_reason);
+            }
+            ActiveDialog::FormatSelectedPoints { .. } => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.format_points);
+            }
+            ActiveDialog::PowerAndSampleSize => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.power_wizard);
+            }
+            ActiveDialog::Print { .. } => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.print);
+            }
+            ActiveDialog::RandomizeGroups => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.randomize_groups);
+            }
+            ActiveDialog::RandomSampleRows { .. } => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.random_sample_rows);
+            }
+            ActiveDialog::SimulateDistributions => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.simulate_distributions);
+            }
+            ActiveDialog::InsertModelEquation { .. } => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.insert_model_equation);
+            }
+            ActiveDialog::CreateGraph { .. } => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.create_graph);
+            }
+            ActiveDialog::EqualizeScaling { .. } => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.equalize_scaling);
+            }
+            ActiveDialog::FormatEmbeddedTable { .. } => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.format_embedded_table);
+            }
+            ActiveDialog::FormatImage { .. } => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.format_image);
+            }
+            ActiveDialog::Checkpoints => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.checkpoints);
+            }
+            ActiveDialog::CsvExportOptions(_) => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.csv_export);
+            }
+            ActiveDialog::ExportPptx => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.export_pptx);
+            }
+            ActiveDialog::ExportDocx => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.export_docx);
+            }
+            ActiveDialog::ImportDataPreview => import_revision.hash(&mut hasher),
+            ActiveDialog::ImportReshape => {
+                let _ = write!(HashWriter(&mut hasher), "{import_reshape:?}");
+            }
             ActiveDialog::About
             | ActiveDialog::Cite
             | ActiveDialog::ImportWarnings
             | ActiveDialog::CommandPalette
             | ActiveDialog::ResultViewer { .. }
             | ActiveDialog::DuplicateAnalysisPrompt { .. }
-            | ActiveDialog::ImportReshape
-            | ActiveDialog::ImportDataPreview
             | ActiveDialog::ImportProjectMode { .. }
             | ActiveDialog::ExportAllTablesExistingFiles { .. }
             | ActiveDialog::PzfxExportConfirm { .. }
@@ -958,6 +1024,18 @@ impl CanvasDialogState {
     /// Open the constant hook picker targeting `target_sheet_id`.
     pub fn open_hook_picker(&mut self, doc: &ProjectDocument, target_sheet_id: &SheetId, param_name: Option<String>) {
         self.hook_picker.open_for_document(target_sheet_id.clone(), param_name, doc);
+        self.active_dialog = ActiveDialog::ConstantHookPicker { target_sheet_id: target_sheet_id.clone() };
+    }
+
+    /// Open the constant hook picker targeting `target_sheet_id` using `preset` for localized numeric column titles.
+    pub fn open_hook_picker_with_locale(
+        &mut self,
+        doc: &ProjectDocument,
+        target_sheet_id: &SheetId,
+        param_name: Option<String>,
+        preset: &crate::LocalePreset,
+    ) {
+        self.hook_picker.open_for_document_with_locale(target_sheet_id.clone(), param_name, doc, preset);
         self.active_dialog = ActiveDialog::ConstantHookPicker { target_sheet_id: target_sheet_id.clone() };
     }
 

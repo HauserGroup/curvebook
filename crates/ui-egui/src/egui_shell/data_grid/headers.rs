@@ -123,20 +123,18 @@ fn render_factor_title_editor(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &mut
     edit.suppress_loss_once = false;
 
     if esc {
-        ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::Escape);
         ui.ctx().data_mut(|d| d.remove_temp::<Option<FactorTitleEditBuffer>>(key));
         ui.memory_mut(|m| m.surrender_focus(te_id));
         return;
     }
     if enter || tab || lost {
         if enter {
-            ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+            let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::Enter);
         }
         if tab {
-            ui.input_mut(|i| {
-                i.consume_key(Modifiers::NONE, Key::Tab);
-                i.consume_key(Modifiers::SHIFT, Key::Tab);
-            });
+            let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::Tab);
+            let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::SHIFT, Key::Tab);
         }
         let trimmed = edit.draft.trim();
         let field = match edit.target {
@@ -218,8 +216,8 @@ pub(super) fn column_subcolumn_role_label(mode: SubcolumnMode, subcol: usize, lo
             2 => String::from("Q3"),
             _ => format!("Y{}", subcol + 1),
         },
-        SubcolumnMode::RawReplicates(_) => {
-            if subcol == 0 {
+        SubcolumnMode::RawReplicates(n) => {
+            if n <= 1 && subcol == 0 {
                 String::from("Y")
             } else {
                 format!("Y{}", subcol + 1)

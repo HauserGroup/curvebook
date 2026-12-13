@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::clone_family::allocate_new_sheet_id;
-use super::create_delete::{document_used_cells, next_unique_id_with_reserved, validate_sheet_and_project_budget};
+use super::create_delete::{next_unique_id_with_reserved, validate_sheet_and_project_budget};
 use crate::cmd::Ctx;
 use crate::cmd::helpers::{
     apply_result_tab_metadata_to_sheet, bad_input, bad_input_ptr, clip_safe_title, parse_sheet_id, require_data_sheet_mut, require_result_sheet,
@@ -330,7 +330,7 @@ pub(crate) fn exec_sheet_extract_result_tab(ctx: &mut Ctx<'_>, parsed: ExtractRe
     let row_count = tab.rows.len();
     let col_count = tab.rows.iter().map(Vec::len).max().unwrap_or(0).max(tab.column_headers.len()).max(1);
     let target_kind = resolve_extracted_table_kind(&tab, parsed.archetype.as_deref())?;
-    let existing_cells = document_used_cells(&ctx.session.doc);
+    let existing_cells = ctx.session.doc.total_allocated_cells()?;
     validate_sheet_and_project_budget(existing_cells, row_count, col_count, 1, 0)?;
 
     let target_id = allocate_new_sheet_id(&ctx.session.doc, parsed.sheet_id.as_deref(), "data")?;

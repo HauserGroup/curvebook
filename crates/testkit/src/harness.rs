@@ -42,6 +42,19 @@ impl TempDirGuard {
         })
     }
 
+    /// Create a unique temporary directory under `std::env::temp_dir()` tagged with `prefix`
+    /// and canonicalize its path (falling back to the raw path if canonicalization fails).
+    ///
+    /// # Errors
+    /// Returns an I/O error if creating the directory fails.
+    pub fn new_canonical(prefix: &str) -> std::io::Result<Self> {
+        let mut guard = Self::new(prefix)?;
+        if let Ok(canonical) = std::fs::canonicalize(&guard.path) {
+            guard.path = canonical;
+        }
+        Ok(guard)
+    }
+
     /// Return the path to the managed temporary directory.
     #[must_use]
     pub fn path(&self) -> &Path {

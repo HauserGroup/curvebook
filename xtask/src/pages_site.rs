@@ -11,18 +11,80 @@ use crate::scan_util::{
 
 pub const SITE_BASE_URL: &str = "https://curvebook.org/";
 pub const CUSTOM_DOMAIN: Option<&str> = Some("curvebook.org");
+pub struct LandingPageSpec {
+    pub rel_path: &'static str,
+    #[cfg_attr(not(feature = "docs-site"), allow(dead_code))]
+    pub label: &'static str,
+    #[cfg_attr(not(feature = "docs-site"), allow(dead_code))]
+    pub description: &'static str,
+}
+
+const fn landing(rel_path: &'static str, label: &'static str, description: &'static str) -> LandingPageSpec {
+    LandingPageSpec { rel_path, label, description }
+}
+
+pub const LANDING_PAGE_SPECS: &[LandingPageSpec] = &[
+    landing("index.html", "CurveBook home", "Overview, feature summary with links into the manual, and Beta release downloads."),
+    landing(
+        "open-pzfx-files.html",
+        "Open .pzfx and .prism files",
+        "Open .pzfx and .prism data files offline on macOS, Windows, and Linux, recompute verified .prism analyses live with snapshot fallback for other designs, and export tables to CSV, data-only .pzfx, or CurveBook projects.",
+    ),
+    landing(
+        "pzfx-format-specification.html",
+        "Empirical .prism and .pzfx specification",
+        "Clean-room empirical specification of .prism (ZIP/JSON/CSV, .dt digests, and proprietary vendor blobs) and .pzfx (XML and legacy PCFF) files observed across 3,719 public Zenodo files.",
+    ),
+    landing(
+        "compare.html",
+        "Comparison and migration guide",
+        "Dated, factual comparison covering licensing, operating systems (including native Linux), offline privacy, .pzfx and .prism file interoperability, and common lab workflows.",
+    ),
+    landing(
+        "tutorials.html",
+        "Tutorials and example datasets",
+        "Ten step-by-step scientific workflows paired with built-in Welcome screen example projects and starter datasets.",
+    ),
+    landing(
+        "statistical-methods.html",
+        "Statistical methods and feature matrix",
+        "Complete matrix of statistical analyses, nonlinear regression models (4PL, 5PL, EC50, kinetics), publication graphs, file formats, platforms, and offline privacy guarantees.",
+    ),
+    landing(
+        "verification.html",
+        "Statistical verification and NIST StRD validation",
+        "How CurveBook validates biostatistics and nonlinear regression against NIST StRD certified datasets, independent R reference oracles, and peer-reviewed literature.",
+    ),
+    landing(
+        "releases.html",
+        "Releases",
+        "User-facing release notes, highlights, known issues, and download verification links for each CurveBook Beta release.",
+    ),
+    landing(
+        "linux.html",
+        "CurveBook on Linux",
+        "Native pure-Rust biostatistics and nonlinear curve fitting AppImage for Linux (x86_64 and aarch64), Wayland/X11, headless CLI, and local MCP.",
+    ),
+    landing(
+        "faq.html",
+        "Frequently asked questions",
+        "Quick facts and direct answers on licensing, file formats, offline privacy, platforms, statistical methods, and MCP automation.",
+    ),
+    landing("privacy.html", "Privacy Policy", "Local-first architecture, zero telemetry, no outbound network connections, and no auto-updater."),
+];
+
 pub const LANDING_PAGES: &[&str] = &[
-    "index.html",
-    "open-pzfx-files.html",
-    "pzfx-format-specification.html",
-    "compare.html",
-    "tutorials.html",
-    "statistical-methods.html",
-    "verification.html",
-    "releases.html",
-    "linux.html",
-    "faq.html",
-    "privacy.html",
+    LANDING_PAGE_SPECS[0].rel_path,
+    LANDING_PAGE_SPECS[1].rel_path,
+    LANDING_PAGE_SPECS[2].rel_path,
+    LANDING_PAGE_SPECS[3].rel_path,
+    LANDING_PAGE_SPECS[4].rel_path,
+    LANDING_PAGE_SPECS[5].rel_path,
+    LANDING_PAGE_SPECS[6].rel_path,
+    LANDING_PAGE_SPECS[7].rel_path,
+    LANDING_PAGE_SPECS[8].rel_path,
+    LANDING_PAGE_SPECS[9].rel_path,
+    LANDING_PAGE_SPECS[10].rel_path,
 ];
 pub const COMMITTED_SITE_FILES: &[&str] = &["404.html", "site.css"];
 pub const GENERATED_SITE_FILES: &[&str] = &["sitemap.xml", "llms.txt", "llms-full.txt", "agents.md", "skill.md", ".well-known/mcp/server-card.json"];

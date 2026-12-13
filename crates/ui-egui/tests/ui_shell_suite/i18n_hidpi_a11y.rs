@@ -150,7 +150,8 @@ fn render_test_shell(ui: &mut egui::Ui, meta: &mut FrameInspectMeta, state: &mut
             if matches!(fit.search, SearchVisibility::Field) {
                 let edit = ui.add_sized(
                     egui::vec2(160.0, 22.0),
-                    egui::TextEdit::singleline(&mut state.search_query).hint_text(tr(&locale, "cmd.ui.palette.open")),
+                    curvebook_ui_egui::egui_shell::ui_kit::singleline_text_edit(&mut state.search_query)
+                        .hint_text(tr(&locale, "cmd.ui.palette.open")),
                 );
                 record_meta(ui, meta, &edit, "appbar.search_input", "TextBox", tr(&locale, "cmd.ui.palette.open"), None);
             }
@@ -295,7 +296,7 @@ fn render_test_shell(ui: &mut egui::Ui, meta: &mut FrameInspectMeta, state: &mut
             state.splitter_offset_pt += splitter_resp.drag_delta().x;
         }
         record_meta(ui, meta, &splitter_resp, "center.splitter", "Splitter", "Workspace Split Handle", None);
-        let edit = ui.add(egui::TextEdit::singleline(&mut state.search_query).hint_text("fx = "));
+        let edit = ui.add(curvebook_ui_egui::egui_shell::ui_kit::singleline_text_edit(&mut state.search_query).hint_text("fx = "));
         record_meta(ui, meta, &edit, "center.formula_input", "TextBox", "fx", None);
         ui.add_space(4.0);
         egui::ScrollArea::vertical().id_salt("center.scroll").auto_shrink([false, false]).show_rows(
@@ -420,7 +421,7 @@ fn egui_driver_cjk_rendering_and_ime_preedit_commit() -> Result<(), String> {
                 egui::CentralPanel::default().show(ui, |ui| {
                     ui.label(tr(loc, "menu.file.new_project"));
                     ui.label(extra);
-                    let edit = ui.add(egui::TextEdit::singleline(val).hint_text("IME Input"));
+                    let edit = ui.add(curvebook_ui_egui::egui_shell::ui_kit::singleline_text_edit(val).hint_text("IME Input"));
                     record_meta(ui, meta, &edit, "ime.field", "TextBox", "IME Input", None);
                 });
             },
@@ -442,7 +443,7 @@ fn egui_driver_cjk_rendering_and_ime_preedit_commit() -> Result<(), String> {
             Tokens::default().apply_to_ctx(ui.ctx());
             egui::CentralPanel::default().show(ui, |ui| {
                 let lbl = ui.label("CJK Field");
-                ui.add(egui::TextEdit::singleline(state)).labelled_by(lbl.id);
+                ui.add(curvebook_ui_egui::egui_shell::ui_kit::singleline_text_edit(state)).labelled_by(lbl.id);
             });
         },
         String::new(),
@@ -1182,14 +1183,14 @@ fn neg_intent_error_fails_finish_even_after_later_success() -> TestRes {
     }
     let fit_id = run.run_analyze_entry("Nonlinear", "analyze.entry.fit.nonlinear")?;
 
-    // Invalid R² threshold (> 1.0) appends to `intent_errors`; valid follow-up clears `last_intent_error`.
+    // The modal now blocks an invalid R² threshold (> 1.0) before commit, so inject the intent error;
+    // a valid follow-up commit clears `last_intent_error`.
     run.select_sheet(&fit_id)?;
     run.open_cmd_t()?;
     run.click("fit.tab.output")?;
     run.click("fit.output.advanced_toggle")?;
-    run.replace_textbox("fit.diagnostics.r2.input", "1.1")?;
-    run.click("modal.ok")?;
-    ensure(!run.intent_errors().is_empty(), "invalid R² commit must append to intent_errors")?;
+    run.inject_intent_error_for_self_test("synthetic intent failure");
+    ensure(!run.intent_errors().is_empty(), "injected failure must append to intent_errors")?;
     run.replace_textbox("fit.diagnostics.r2.input", "0.9")?;
     run.commit_modal_ok()?;
     ensure(run.state().last_intent_error.is_none(), "valid follow-up must clear last_intent_error")?;

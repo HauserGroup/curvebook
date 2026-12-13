@@ -261,7 +261,7 @@ pub(super) fn build_paste_link_spec(
     target_id: &SheetId,
     p: &PasteLinkParams,
     policy: &ExternalPathPolicy,
-) -> Result<ImportLinkSpec, EngineError> {
+) -> Result<(ImportLinkSpec, Option<OwnedSourcePayload>), EngineError> {
     let resolved_baseline = resolve_baseline_adjustment(p.baseline.clone())?;
     if let Some(raw_spec) = &p.link_spec {
         let mut parsed: ImportLinkSpec = deserialize_strict(raw_spec, "/link_spec").map_err(|mut err| {
@@ -293,7 +293,7 @@ pub(super) fn build_paste_link_spec(
         if let Some(ref pred) = p.exclude_row_predicate {
             parsed.filter.exclude_row_predicate = Some(pred.clone());
         }
-        return Ok(parsed);
+        return Ok((parsed, None));
     }
 
     let anchor = p.placement.resolve_anchor();
@@ -308,6 +308,7 @@ pub(super) fn build_paste_link_spec(
         filter.exclude_row_predicate = Some(pred.clone());
     }
 
+    let mut preread_payload = None;
     let source = if let Some(src_str) = p.source_sheet_id.as_deref() {
         let src_id = parse_sheet_id(src_str)?;
         if &src_id == target_id {
@@ -336,13 +337,15 @@ pub(super) fn build_paste_link_spec(
         let decimal_separator = resolve_decimal_char(p.decimal_separator.as_deref(), p.normalize_decimal.unwrap_or(false), &preview_text, delimiter)?;
         let mut src = LinkSource::ExternalDelimitedFile { path: path.to_owned(), delimiter, decimal_separator };
         policy.normalize_stored_link_source(&mut src)?;
+        // Keep the validated text as the initial payload so the file is read only once.
+        preread_payload = Some(OwnedSourcePayload::Delimited { text: preview_text, delimiter, decimal_separator });
         src
     } else {
         return Err(EngineError::with_code(ErrorCode::BadInput, "table.pasteLink requires `link_spec`, `source_sheet_id`, or `source_path`")
             .with_remediation("Specify an internal `source_sheet_id` or an external `source_path`."));
     };
 
-    Ok(ImportLinkSpec { source, filter, placement })
+    Ok((ImportLinkSpec { source, filter, placement }, preread_payload))
 }
 
 pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<CommandOutcome, EngineError> {
@@ -357,9 +360,13 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
     };
     let before_active = snapshot_active_series_lengths(doc, &target_id);
 
-    let spec = build_paste_link_spec(doc, &target_id, &p, &policy)?;
-    let payload = resolve_initial_link_source_payload(doc, &spec.source, &policy)?
-        .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "table.pasteLink requires an internal sheet or external delimited file source"))?;
+    let (spec, preread_payload) = build_paste_link_spec(doc, &target_id, &p, &policy)?;
+    let payload = match preread_payload {
+        Some(payload) => payload,
+        None => resolve_initial_link_source_payload(doc, &spec.source, &policy)?.ok_or_else(|| {
+            EngineError::with_code(ErrorCode::BadInput, "table.pasteLink requires an internal sheet or external delimited file source")
+        })?,
+    };
     let (target_idx, info_idx) = locate_target_and_info_indices(doc, &target_id, info_id.as_ref())?;
     let prev_ds = doc.data_sheets.get(target_idx).cloned();
     let prev_info = info_idx.and_then(|idx| doc.info_sheets.get(idx).cloned());
@@ -1159,6 +1166,14 @@ fn format_import_warning_text(warning: &curvebook_format::ImportWarning) -> Stri
     }
 }
 
+fn replace_session_document(session: &mut crate::Session, doc: ProjectDocument) -> Result<(), EngineError> {
+    validate_project_cells(0, doc.total_allocated_cells()?)?;
+    session.doc = doc;
+    session.clear_authorized_external_link_paths();
+    session.set_file_path(None, false);
+    Ok(())
+}
+
 fn finish_project_import_report(
     ctx: &mut Ctx<'_>,
     command_id: &str,
@@ -1167,16 +1182,15 @@ fn finish_project_import_report(
     merge: bool,
     origin: Option<SheetOrigin>,
 ) -> Result<CommandOutcome, EngineError> {
-    let doc = &mut ctx.session.doc;
     if merge {
         if let Some(ref orig) = origin {
             stamp_document_origin(&mut report.document, orig);
         }
-        merge_imported_document(doc, report.document)?;
+        merge_imported_document(&mut ctx.session.doc, report.document)?;
     } else {
-        validate_project_cells(0, report.document.total_allocated_cells()?)?;
-        *doc = report.document;
+        replace_session_document(ctx.session, report.document)?;
     }
+    let doc = &mut ctx.session.doc;
     sync_info_linked_data_sheets(doc, &HashSet::new());
     let mut outcome = CommandOutcome::mutated(
         command_id,
@@ -1230,8 +1244,7 @@ fn import_prism_with_params(ctx: &mut Ctx<'_>, p: ImportPrismParams) -> Result<C
             }
         }
     } else {
-        validate_project_cells(0, report.document.total_allocated_cells()?)?;
-        ctx.session.doc = report.document;
+        replace_session_document(ctx.session, report.document)?;
     }
     sync_info_linked_data_sheets(&mut ctx.session.doc, &HashSet::new());
 
@@ -1493,8 +1506,8 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
     };
 
     let mut report = import_xlsx_bytes_with_options(&bytes, &opts)?;
-    let doc = &mut ctx.session.doc;
     let (imported_ids, info_sheet_id): (Vec<String>, Option<String>) = if p.merge.unwrap_or(false) {
+        let doc = &mut ctx.session.doc;
         let origin = SheetOrigin::new(extract_source_label(source_path.as_deref(), "inline.xlsx"), "xlsx", merged_at)?;
         stamp_document_origin(&mut report.document, &origin);
         let before_count = doc.data_sheets.len();
@@ -1504,12 +1517,12 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
         let info_id = doc.info_sheets.get(before_info_count).map(|s| s.id.as_str().to_owned());
         (data_ids, info_id)
     } else {
-        validate_project_cells(0, report.document.total_allocated_cells()?)?;
         let data_ids = report.document.data_sheets.iter().map(|s| s.id.as_str().to_owned()).collect();
         let info_id = report.document.info_sheets.first().map(|s| s.id.as_str().to_owned());
-        *doc = report.document;
+        replace_session_document(ctx.session, report.document)?;
         (data_ids, info_id)
     };
+    let doc = &mut ctx.session.doc;
     sync_info_linked_data_sheets(doc, &HashSet::new());
     let mut payload = json!({
         "title": doc.title,

@@ -62,6 +62,24 @@ pub use sha256::{CorpusError, CorpusManifestEntry, load_verified_corpus_file, sh
 pub use skip::{Requirement, record_skip, running_in_ci};
 pub use xfail::{XfailEntry, assert_strict_xfail, evaluate_strict_xfail, is_valid_ledger_id};
 
+/// Canonical IEEE-754 scale regimes spanning subnormal (`5e-324`, `1e-315`), small (`1e-8`),
+/// unit (`1.0`), and near-square-overflow (`1e160`) magnitudes for extreme-regime smoke tests.
+pub const EXTREME_SCALE_REGIMES: &[f64] = &[5e-324, 1e-315, 1e-8, 1.0, 1e160];
+
+/// Build a symmetric opposite-sign 5-point sample `[-2s, -s, 0, s, 2s]` at magnitude `scale`,
+/// exercising both subnormal division (`1.0 / scale == +Inf`) and opposite-sign cancellation/span
+/// behavior without overflowing `2.0 * scale` for any regime in [`EXTREME_SCALE_REGIMES`].
+#[must_use]
+pub fn extreme_span_samples(scale: f64) -> [f64; 5] {
+    [-2.0 * scale, -scale, 0.0, scale, 2.0 * scale]
+}
+
+/// Scale every observation in `base` by `scale`, returning a new finite-regime sample vector.
+#[must_use]
+pub fn scale_sample(base: &[f64], scale: f64) -> Vec<f64> {
+    base.iter().map(|&x| x * scale).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{approx_eq, log_relative_error, ulp_distance};

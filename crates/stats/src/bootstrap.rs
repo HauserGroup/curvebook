@@ -25,17 +25,24 @@
 //! - Ho, J., Tumkaya, T., Aryal, S., Choi, H., & Claridge-Chang, A. (2019). Moving beyond
 //!   *P* values: data analysis with estimation graphics. *Nature Methods*, 16(7), 565-566.
 //!   `doi:10.1038/s41592-019-0470-3`.
+//! - Hesterberg, T. C. (2015). What teachers should know about the bootstrap: Resampling in the
+//!   undergraduate statistics curriculum. *The American Statistician*, 69(4), 371-386.
+//!   `doi:10.1080/00031305.2015.1089789`.
+//! - Wilcox, R. R. (2017). *Introduction to Robust Estimation and Hypothesis Testing* (4th ed.).
+//!   Academic Press. §5.3.2 (`yuenbt` studentized bootstrap-*t*) and §5.9.2 (paired bootstrap-*t*).
 
-use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec, EstimationEffectSize};
+use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec, EstimationEffectSize, PairedTrimmedEstimand};
 use curvebook_math::dist::{norm_cdf, norm_ppf};
+use curvebook_math::quantile::{harrell_davis_dot_sorted, harrell_davis_weights};
 use curvebook_math::rng::DeterministicRng;
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 use curvebook_math::{ConfidenceLevel, SafeClamp};
 use serde::{Deserialize, Serialize};
 
-use crate::column::hedges_j_factor;
-use crate::common::{quantile_sorted, quartiles_hinge, sorted_finite, validate_finite_slice};
+use crate::column::{hedges_j_factor, validate_trim_proportion};
+use crate::common::{quantile_sorted, quantile_type6_sorted, quartiles_hinge, sorted_finite, validate_finite_slice};
 use crate::error::StatsError;
+use crate::two_group::{yuen_paired_estimate_and_se, yuen_unpaired_diff_and_se};
 
 /// Maximum observations per sample/group accepted by nonparametric bootstrap resampling (`20,000`),
 /// preventing unbounded runtime on very large tables.
@@ -182,8 +189,10 @@ fn slice_min_max(xs: &[f64]) -> Option<(f64, f64)> {
     Some((lo, hi))
 }
 
-fn accumulate_centered_jackknife_moments(xs: &[f64], anchor: f64, inv_span: f64, scale_factor: f64) -> Result<(f64, f64), StatsError> {
-    let centered: Vec<f64> = xs.iter().map(|&v| (v - anchor) * inv_span).collect();
+fn accumulate_centered_jackknife_moments(xs: &[f64], anchor: f64, span: f64, scale_factor: f64) -> Result<(f64, f64), StatsError> {
+    let inv_span = 1.0 / span;
+    let centered: Vec<f64> =
+        if inv_span.is_finite() { xs.iter().map(|&v| (v - anchor) * inv_span).collect() } else { xs.iter().map(|&v| (v - anchor) / span).collect() };
     let mean = SummaryMoments::from_slice(&centered)?.mean;
     let mut sum_sq = NeumaierSum::new();
     let mut sum_cu = NeumaierSum::new();
@@ -225,7 +234,7 @@ pub fn bca_jackknife_acceleration(jackknife_estimates: &[f64]) -> Result<f64, St
     }
     // Center at `lo` and normalize by `span = hi - lo` before computing moments so additive
     // offsets (`x + 1e15`) cannot distort flatness checks or lose precision in `mean - theta_i`.
-    let (s2, s3) = accumulate_centered_jackknife_moments(jackknife_estimates, lo, 1.0 / span, 1.0)?;
+    let (s2, s3) = accumulate_centered_jackknife_moments(jackknife_estimates, lo, span, 1.0)?;
     if !s2.is_finite() || !s3.is_finite() {
         return Err(StatsError::InvalidParameter { name: "bca_jackknife_moments", value: s2 });
     }
@@ -276,10 +285,8 @@ pub fn bca_two_sample_jackknife_acceleration(jack_a: &[f64], jack_b: &[f64]) -> 
     if max_span <= 0.0 {
         return Ok(0.0);
     }
-    let inv_span = 1.0 / max_span;
-
-    let (sq_a, cu_a) = if span_a > 0.0 { accumulate_centered_jackknife_moments(jack_a, lo_a, inv_span, scale_a)? } else { (0.0, 0.0) };
-    let (sq_b, cu_b) = if span_b > 0.0 { accumulate_centered_jackknife_moments(jack_b, lo_b, inv_span, scale_b)? } else { (0.0, 0.0) };
+    let (sq_a, cu_a) = if span_a > 0.0 { accumulate_centered_jackknife_moments(jack_a, lo_a, max_span, scale_a)? } else { (0.0, 0.0) };
+    let (sq_b, cu_b) = if span_b > 0.0 { accumulate_centered_jackknife_moments(jack_b, lo_b, max_span, scale_b)? } else { (0.0, 0.0) };
 
     let s2 = sq_a / (na_f * na_f) + sq_b / (nb_f * nb_f);
     let s3 = cu_a / (na_f * na_f * na_f) + cu_b / (nb_f * nb_f * nb_f);
@@ -536,23 +543,27 @@ fn bootstrap_ci_one_sample_core<F, J>(
     mut stat: F,
     jackknife_accel: J,
     want_density: bool,
-) -> Result<(BootstrapCiResult, Option<BootstrapDensityCurve>), StatsError>
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<(BootstrapCiResult, Option<BootstrapDensityCurve>), crate::CancellableStatsError>
 where
     F: FnMut(&mut [f64]) -> Result<f64, StatsError>,
     J: FnOnce(&[f64]) -> Result<f64, StatsError>,
 {
+    if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+        return Err(crate::CancellableStatsError::Cancelled);
+    }
     validate_bootstrap_spec(spec)?;
     validate_finite_slice(values)?;
     let n = values.len();
     if n < 2 {
-        return Err(StatsError::InsufficientSampleSize { context: "bootstrap CI", required: 2, actual: n });
+        return Err(StatsError::InsufficientSampleSize { context: "bootstrap CI", required: 2, actual: n }.into());
     }
     validate_bootstrap_budget(spec, n, n)?;
 
     let mut obs_buf = values.to_vec();
     let estimate = stat(&mut obs_buf)?;
     if !estimate.is_finite() {
-        return Err(StatsError::InvalidParameter { name: "bootstrap_estimate", value: estimate });
+        return Err(StatsError::InvalidParameter { name: "bootstrap_estimate", value: estimate }.into());
     }
 
     let b = spec.resamples as usize;
@@ -561,7 +572,10 @@ where
     let mut replicates = Vec::with_capacity(b);
     let mut dropped: u32 = 0;
     let mut last_err: Option<StatsError> = None;
-    for _ in 0..b {
+    for rep in 0..b {
+        if (rep & 63) == 0 && cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(crate::CancellableStatsError::Cancelled);
+        }
         for slot in &mut sample_buf {
             let idx = rng.gen_index(n).ok_or(StatsError::EmptyInput)?;
             *slot = values[idx];
@@ -580,11 +594,9 @@ where
     }
     let min_valid = min_valid_bootstrap_replicates(b);
     if replicates.len() < min_valid {
-        return Err(last_err.unwrap_or(StatsError::InsufficientSampleSize {
-            context: "valid bootstrap replicates",
-            required: min_valid,
-            actual: replicates.len(),
-        }));
+        return Err(last_err
+            .unwrap_or(StatsError::InsufficientSampleSize { context: "valid bootstrap replicates", required: min_valid, actual: replicates.len() })
+            .into());
     }
 
     let acceleration = match spec.method {
@@ -592,7 +604,7 @@ where
         BootstrapCiMethod::Bca => Some(jackknife_accel(values)?),
     };
 
-    finalize_bootstrap_interval_core(estimate, replicates, dropped, confidence, spec, acceleration, want_density)
+    Ok(finalize_bootstrap_interval_core(estimate, replicates, dropped, confidence, spec, acceleration, want_density)?)
 }
 
 fn bootstrap_ci_one_sample_impl<F, J>(
@@ -606,9 +618,14 @@ where
     F: FnMut(&mut [f64]) -> Result<f64, StatsError>,
     J: FnOnce(&[f64]) -> Result<f64, StatsError>,
 {
-    bootstrap_ci_one_sample_core(values, confidence, spec, stat, jackknife_accel, false).map(|(ci, _)| ci)
+    match bootstrap_ci_one_sample_core(values, confidence, spec, stat, jackknife_accel, false, None) {
+        Ok((ci, _)) => Ok(ci),
+        Err(crate::CancellableStatsError::Stats(e)) => Err(e),
+        Err(crate::CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "bootstrap_cancelled" }),
+    }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn bootstrap_ci_two_sample_core<F, J>(
     group_a: &[f64],
     group_b: &[f64],
@@ -617,21 +634,25 @@ fn bootstrap_ci_two_sample_core<F, J>(
     mut stat: F,
     jackknife_accel: J,
     want_density: bool,
-) -> Result<(BootstrapCiResult, Option<BootstrapDensityCurve>), StatsError>
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<(BootstrapCiResult, Option<BootstrapDensityCurve>), crate::CancellableStatsError>
 where
     F: FnMut(&mut [f64], &mut [f64]) -> Result<f64, StatsError>,
     J: FnOnce(&[f64], &[f64]) -> Result<f64, StatsError>,
 {
+    if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+        return Err(crate::CancellableStatsError::Cancelled);
+    }
     validate_bootstrap_spec(spec)?;
     validate_finite_slice(group_a)?;
     validate_finite_slice(group_b)?;
     let na = group_a.len();
     let nb = group_b.len();
     if na < 2 {
-        return Err(StatsError::InsufficientSampleSize { context: "two-sample bootstrap CI (group A)", required: 2, actual: na });
+        return Err(StatsError::InsufficientSampleSize { context: "two-sample bootstrap CI (group A)", required: 2, actual: na }.into());
     }
     if nb < 2 {
-        return Err(StatsError::InsufficientSampleSize { context: "two-sample bootstrap CI (group B)", required: 2, actual: nb });
+        return Err(StatsError::InsufficientSampleSize { context: "two-sample bootstrap CI (group B)", required: 2, actual: nb }.into());
     }
     validate_bootstrap_budget(spec, na.max(nb), na.saturating_add(nb))?;
 
@@ -639,7 +660,7 @@ where
     let mut obs_b = group_b.to_vec();
     let estimate = stat(&mut obs_a, &mut obs_b)?;
     if !estimate.is_finite() {
-        return Err(StatsError::InvalidParameter { name: "bootstrap_estimate", value: estimate });
+        return Err(StatsError::InvalidParameter { name: "bootstrap_estimate", value: estimate }.into());
     }
 
     let b = spec.resamples as usize;
@@ -649,7 +670,10 @@ where
     let mut replicates = Vec::with_capacity(b);
     let mut dropped: u32 = 0;
     let mut last_err: Option<StatsError> = None;
-    for _ in 0..b {
+    for rep in 0..b {
+        if (rep & 63) == 0 && cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(crate::CancellableStatsError::Cancelled);
+        }
         for slot in &mut buf_a {
             let idx = rng.gen_index(na).ok_or(StatsError::EmptyInput)?;
             *slot = group_a[idx];
@@ -672,11 +696,9 @@ where
     }
     let min_valid = min_valid_bootstrap_replicates(b);
     if replicates.len() < min_valid {
-        return Err(last_err.unwrap_or(StatsError::InsufficientSampleSize {
-            context: "valid bootstrap replicates",
-            required: min_valid,
-            actual: replicates.len(),
-        }));
+        return Err(last_err
+            .unwrap_or(StatsError::InsufficientSampleSize { context: "valid bootstrap replicates", required: min_valid, actual: replicates.len() })
+            .into());
     }
 
     let acceleration = match spec.method {
@@ -684,7 +706,7 @@ where
         BootstrapCiMethod::Bca => Some(jackknife_accel(group_a, group_b)?),
     };
 
-    finalize_bootstrap_interval_core(estimate, replicates, dropped, confidence, spec, acceleration, want_density)
+    Ok(finalize_bootstrap_interval_core(estimate, replicates, dropped, confidence, spec, acceleration, want_density)?)
 }
 
 fn bootstrap_ci_two_sample_impl<F, J>(
@@ -699,7 +721,11 @@ where
     F: FnMut(&mut [f64], &mut [f64]) -> Result<f64, StatsError>,
     J: FnOnce(&[f64], &[f64]) -> Result<f64, StatsError>,
 {
-    bootstrap_ci_two_sample_core(group_a, group_b, confidence, spec, stat, jackknife_accel, false).map(|(ci, _)| ci)
+    match bootstrap_ci_two_sample_core(group_a, group_b, confidence, spec, stat, jackknife_accel, false, None) {
+        Ok((ci, _)) => Ok(ci),
+        Err(crate::CancellableStatsError::Stats(e)) => Err(e),
+        Err(crate::CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "bootstrap_cancelled" }),
+    }
 }
 
 /// Compute a deterministic one-sample bootstrap confidence interval (`Percentile` or `Bca`)
@@ -1063,6 +1089,83 @@ pub fn bootstrap_one_sample_median(values: &[f64], confidence: ConfidenceLevel, 
     })
 }
 
+/// Exact `O(n log n)` leave-one-out jackknife vector for the Harrell–Davis (1982) quantile
+/// estimator at probability `p`, computed via prefix/suffix weighted sums over sorted values.
+fn jackknife_one_sample_harrell_davis(values: &[f64], p: f64) -> Result<Vec<f64>, StatsError> {
+    let n = values.len();
+    if n < 2 {
+        return Err(StatsError::InsufficientSampleSize { context: "Harrell-Davis jackknife", required: 2, actual: n });
+    }
+    let sorted = sorted_finite(values);
+    let first = sorted[0];
+    let last = sorted[n - 1];
+    if first == last {
+        return Ok(vec![first; n]);
+    }
+    let w_nm1 = harrell_davis_weights(n - 1, p)?;
+    let span = last - first;
+    let use_anchor = span.is_finite();
+    let anchor = if use_anchor { sorted[n / 2] } else { 0.0 };
+
+    // prefix[k] = sum_{j < k} w_nm1[j] * (sorted[j] - anchor)
+    let mut prefix = vec![0.0_f64; n];
+    let mut acc_pre = NeumaierSum::new();
+    for k in 0..(n - 1) {
+        let term = if use_anchor { sorted[k] - anchor } else { sorted[k] };
+        acc_pre.add(w_nm1[k] * term);
+        prefix[k + 1] = acc_pre.total();
+    }
+
+    // suffix[k] = sum_{j >= k} w_nm1[j - 1] * (sorted[j] - anchor) for k in 1..=n
+    let mut suffix = vec![0.0_f64; n + 1];
+    let mut acc_suf = NeumaierSum::new();
+    for k in (1..n).rev() {
+        let term = if use_anchor { sorted[k] - anchor } else { sorted[k] };
+        acc_suf.add(w_nm1[k - 1] * term);
+        suffix[k] = acc_suf.total();
+    }
+
+    let mut jack = Vec::with_capacity(n);
+    for i in 0..n {
+        let sum = prefix[i] + suffix[i + 1];
+        let est = if use_anchor { anchor + sum } else { sum };
+        jack.push(est.clamp_or_lo(first, last));
+    }
+    Ok(jack)
+}
+
+/// Fast one-sample bootstrap CI for the Harrell–Davis (1982) quantile estimator at probability
+/// `p in [0.0, 1.0]`, precomputing the beta weight vector once and using an exact `O(n log n)`
+/// prefix/suffix BCa jackknife (safe up to [`MAX_BOOTSTRAP_SAMPLE_SIZE`]).
+///
+/// Reference: Harrell, F. E., & Davis, C. E. (1982). A new distribution-free quantile estimator.
+/// *Biometrika*, 69(3), 635-640. `doi:10.1093/biomet/69.3.635`.
+pub fn bootstrap_one_sample_harrell_davis_quantile(
+    values: &[f64],
+    p: f64,
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+) -> Result<BootstrapCiResult, StatsError> {
+    validate_finite_slice(values)?;
+    if !p.is_finite() || !(0.0..=1.0).contains(&p) {
+        return Err(StatsError::InvalidParameter { name: "p", value: p });
+    }
+    let weights = harrell_davis_weights(values.len(), p)?;
+    bootstrap_ci_one_sample_impl(
+        values,
+        confidence,
+        spec,
+        |buf| {
+            buf.sort_by(f64::total_cmp);
+            Ok(harrell_davis_dot_sorted(buf, &weights)?)
+        },
+        |vals| {
+            let jack = jackknife_one_sample_harrell_davis(vals, p)?;
+            bca_one_sample_acceleration_partial(&jack)
+        },
+    )
+}
+
 fn paired_hedges_gz_from_diffs(diffs: &[f64]) -> Result<f64, StatsError> {
     let n = diffs.len();
     if n < 3 {
@@ -1186,8 +1289,14 @@ fn derive_bootstrap_sub_seed(base_seed: u64, offset: u64) -> u64 {
     base_seed.wrapping_add(offset) & BootstrapCiSpec::MAX_SEED
 }
 
-fn dist_result(res: Result<(BootstrapCiResult, Option<BootstrapDensityCurve>), StatsError>) -> Result<BootstrapDistributionResult, String> {
-    res.map(|(ci, density)| BootstrapDistributionResult { ci, density }).map_err(|e| e.to_string())
+fn dist_result_cancellable(
+    res: Result<(BootstrapCiResult, Option<BootstrapDensityCurve>), crate::CancellableStatsError>,
+) -> Result<Result<BootstrapDistributionResult, String>, crate::CancellableStatsError> {
+    match res {
+        Ok((ci, density)) => Ok(Ok(BootstrapDistributionResult { ci, density })),
+        Err(crate::CancellableStatsError::Stats(e)) => Ok(Err(e.to_string())),
+        Err(crate::CancellableStatsError::Cancelled) => Err(crate::CancellableStatsError::Cancelled),
+    }
 }
 
 fn unpaired_effect_dist_raw(
@@ -1197,7 +1306,8 @@ fn unpaired_effect_dist_raw(
     spec: BootstrapCiSpec,
     effect: EstimationEffectSize,
     want_density: bool,
-) -> Result<(BootstrapCiResult, Option<BootstrapDensityCurve>), StatsError> {
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<(BootstrapCiResult, Option<BootstrapDensityCurve>), crate::CancellableStatsError> {
     match effect {
         EstimationEffectSize::MeanDifference => bootstrap_ci_two_sample_core(
             group_a,
@@ -1213,6 +1323,7 @@ fn unpaired_effect_dist_raw(
                 bca_two_sample_acceleration_partial(&jack_a, &jack_b)
             },
             want_density,
+            cancelled,
         ),
         EstimationEffectSize::MedianDifference => bootstrap_ci_two_sample_core(
             group_a,
@@ -1228,6 +1339,7 @@ fn unpaired_effect_dist_raw(
                 bca_two_sample_acceleration_partial(&jack_a, &jack_b)
             },
             want_density,
+            cancelled,
         ),
         EstimationEffectSize::HedgesG => bootstrap_ci_two_sample_core(
             group_a,
@@ -1237,6 +1349,7 @@ fn unpaired_effect_dist_raw(
             |a, b| two_group_hedges_g_stat(a, b),
             jackknife_two_group_hedges_g_accel,
             want_density,
+            cancelled,
         ),
         EstimationEffectSize::CliffsDelta => bootstrap_ci_two_sample_core(
             group_a,
@@ -1246,6 +1359,7 @@ fn unpaired_effect_dist_raw(
             |a, b| cliffs_delta_in_place(a, b),
             jackknife_two_group_cliffs_delta_accel,
             want_density,
+            cancelled,
         ),
     }
 }
@@ -1256,7 +1370,8 @@ fn paired_effect_dist_raw(
     spec: BootstrapCiSpec,
     effect: EstimationEffectSize,
     want_density: bool,
-) -> Result<(BootstrapCiResult, Option<BootstrapDensityCurve>), StatsError> {
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<(BootstrapCiResult, Option<BootstrapDensityCurve>), crate::CancellableStatsError> {
     match effect {
         EstimationEffectSize::MeanDifference => bootstrap_ci_one_sample_core(
             diffs,
@@ -1268,6 +1383,7 @@ fn paired_effect_dist_raw(
                 bca_one_sample_acceleration_partial(&jack)
             },
             want_density,
+            cancelled,
         ),
         EstimationEffectSize::MedianDifference => bootstrap_ci_one_sample_core(
             diffs,
@@ -1279,6 +1395,7 @@ fn paired_effect_dist_raw(
                 bca_one_sample_acceleration_partial(&jack)
             },
             want_density,
+            cancelled,
         ),
         EstimationEffectSize::HedgesG => bootstrap_ci_one_sample_core(
             diffs,
@@ -1287,9 +1404,10 @@ fn paired_effect_dist_raw(
             |d| paired_hedges_gz_from_diffs(d),
             jackknife_paired_hedges_gz_accel,
             want_density,
+            cancelled,
         ),
         EstimationEffectSize::CliffsDelta => {
-            Err(StatsError::IncompatibleAnalysisSpec { expected: "Cliff's delta requires an unpaired two-group comparison" })
+            Err(StatsError::IncompatibleAnalysisSpec { expected: "Cliff's delta requires an unpaired two-group comparison" }.into())
         }
     }
 }
@@ -1307,14 +1425,19 @@ pub fn bootstrap_two_group_effect_distribution(
     validate_bootstrap_spec(spec)?;
     validate_finite_slice(group_a)?;
     validate_finite_slice(group_b)?;
-    let (ci, density) = if paired {
+    let raw = if paired {
         if group_a.len() != group_b.len() {
             return Err(StatsError::DimensionMismatch { expected: group_a.len(), actual: group_b.len() });
         }
         let diffs: Vec<f64> = group_a.iter().zip(group_b.iter()).map(|(&x, &y)| x - y).collect();
-        paired_effect_dist_raw(&diffs, confidence, spec, effect, true)?
+        paired_effect_dist_raw(&diffs, confidence, spec, effect, true, None)
     } else {
-        unpaired_effect_dist_raw(group_a, group_b, confidence, spec, effect, true)?
+        unpaired_effect_dist_raw(group_a, group_b, confidence, spec, effect, true, None)
+    };
+    let (ci, density) = match raw {
+        Ok(v) => v,
+        Err(crate::CancellableStatsError::Stats(e)) => return Err(e),
+        Err(crate::CancellableStatsError::Cancelled) => return Err(StatsError::NotConverged { algorithm: "bootstrap_cancelled" }),
     };
     Ok(BootstrapDistributionResult { ci, density })
 }
@@ -1326,11 +1449,44 @@ pub fn bootstrap_two_group_unpaired_with_distributions(
     confidence: ConfidenceLevel,
     spec: BootstrapCiSpec,
 ) -> Result<TwoGroupBootstrapDistributions, StatsError> {
+    match bootstrap_two_group_unpaired_with_distributions_cancellable(group_a, group_b, confidence, spec, None) {
+        Ok(v) => Ok(v),
+        Err(crate::CancellableStatsError::Stats(e)) => Err(e),
+        Err(crate::CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "bootstrap_cancelled" }),
+    }
+}
+
+/// Cooperative-cancellation variant of [`bootstrap_two_group_unpaired_with_distributions`].
+pub fn bootstrap_two_group_unpaired_with_distributions_cancellable(
+    group_a: &[f64],
+    group_b: &[f64],
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<TwoGroupBootstrapDistributions, crate::CancellableStatsError> {
     validate_bootstrap_spec(spec)?;
-    let mean_difference = dist_result(unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::MeanDifference, true));
-    let median_difference = dist_result(unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::MedianDifference, true));
-    let hedges_g = dist_result(unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::HedgesG, true));
-    let cliffs_delta = Some(dist_result(unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::CliffsDelta, true)));
+    let mean_difference =
+        dist_result_cancellable(unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::MeanDifference, true, cancelled))?;
+    let median_difference = dist_result_cancellable(unpaired_effect_dist_raw(
+        group_a,
+        group_b,
+        confidence,
+        spec,
+        EstimationEffectSize::MedianDifference,
+        true,
+        cancelled,
+    ))?;
+    let hedges_g =
+        dist_result_cancellable(unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::HedgesG, true, cancelled))?;
+    let cliffs_delta = Some(dist_result_cancellable(unpaired_effect_dist_raw(
+        group_a,
+        group_b,
+        confidence,
+        spec,
+        EstimationEffectSize::CliffsDelta,
+        true,
+        cancelled,
+    ))?);
     Ok(TwoGroupBootstrapDistributions { mean_difference, median_difference, hedges_g, cliffs_delta, spec })
 }
 
@@ -1341,16 +1497,33 @@ pub fn bootstrap_two_group_paired_with_distributions(
     confidence: ConfidenceLevel,
     spec: BootstrapCiSpec,
 ) -> Result<TwoGroupBootstrapDistributions, StatsError> {
+    match bootstrap_two_group_paired_with_distributions_cancellable(group_a, group_b, confidence, spec, None) {
+        Ok(v) => Ok(v),
+        Err(crate::CancellableStatsError::Stats(e)) => Err(e),
+        Err(crate::CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "bootstrap_cancelled" }),
+    }
+}
+
+/// Cooperative-cancellation variant of [`bootstrap_two_group_paired_with_distributions`].
+pub fn bootstrap_two_group_paired_with_distributions_cancellable(
+    group_a: &[f64],
+    group_b: &[f64],
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<TwoGroupBootstrapDistributions, crate::CancellableStatsError> {
     validate_bootstrap_spec(spec)?;
     validate_finite_slice(group_a)?;
     validate_finite_slice(group_b)?;
     if group_a.len() != group_b.len() {
-        return Err(StatsError::DimensionMismatch { expected: group_a.len(), actual: group_b.len() });
+        return Err(StatsError::DimensionMismatch { expected: group_a.len(), actual: group_b.len() }.into());
     }
     let diffs: Vec<f64> = group_a.iter().zip(group_b.iter()).map(|(&x, &y)| x - y).collect();
-    let mean_difference = dist_result(paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::MeanDifference, true));
-    let median_difference = dist_result(paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::MedianDifference, true));
-    let hedges_g = dist_result(paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::HedgesG, true));
+    let mean_difference =
+        dist_result_cancellable(paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::MeanDifference, true, cancelled))?;
+    let median_difference =
+        dist_result_cancellable(paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::MedianDifference, true, cancelled))?;
+    let hedges_g = dist_result_cancellable(paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::HedgesG, true, cancelled))?;
     Ok(TwoGroupBootstrapDistributions { mean_difference, median_difference, hedges_g, cliffs_delta: None, spec })
 }
 
@@ -1364,17 +1537,17 @@ pub fn bootstrap_two_group_unpaired(
     spec: BootstrapCiSpec,
 ) -> Result<TwoGroupBootstrapSummary, StatsError> {
     validate_bootstrap_spec(spec)?;
-    let mean_difference = unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::MeanDifference, false)
+    let mean_difference = unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::MeanDifference, false, None)
         .map(|(ci, _)| ci)
         .map_err(|e| e.to_string());
-    let median_difference = unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::MedianDifference, false)
+    let median_difference = unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::MedianDifference, false, None)
         .map(|(ci, _)| ci)
         .map_err(|e| e.to_string());
-    let hedges_g = unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::HedgesG, false)
+    let hedges_g = unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::HedgesG, false, None)
         .map(|(ci, _)| ci)
         .map_err(|e| e.to_string());
     let cliffs_delta = Some(
-        unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::CliffsDelta, false)
+        unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::CliffsDelta, false, None)
             .map(|(ci, _)| ci)
             .map_err(|e| e.to_string()),
     );
@@ -1397,13 +1570,242 @@ pub fn bootstrap_two_group_paired(
         return Err(StatsError::DimensionMismatch { expected: group_a.len(), actual: group_b.len() });
     }
     let diffs: Vec<f64> = group_a.iter().zip(group_b.iter()).map(|(&x, &y)| x - y).collect();
-    let mean_difference =
-        paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::MeanDifference, false).map(|(ci, _)| ci).map_err(|e| e.to_string());
-    let median_difference =
-        paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::MedianDifference, false).map(|(ci, _)| ci).map_err(|e| e.to_string());
+    let mean_difference = paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::MeanDifference, false, None)
+        .map(|(ci, _)| ci)
+        .map_err(|e| e.to_string());
+    let median_difference = paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::MedianDifference, false, None)
+        .map(|(ci, _)| ci)
+        .map_err(|e| e.to_string());
     let hedges_g =
-        paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::HedgesG, false).map(|(ci, _)| ci).map_err(|e| e.to_string());
+        paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::HedgesG, false, None).map(|(ci, _)| ci).map_err(|e| e.to_string());
     Ok(TwoGroupBootstrapSummary { mean_difference, median_difference, hedges_g, cliffs_delta: None, spec })
+}
+
+/// Result of a deterministic studentized bootstrap-*t* confidence interval for trimmed-mean
+/// comparisons (Hesterberg 2015; Wilcox 2017, §5.3.2 & §5.9.2).
+///
+/// Uses Hyndman–Fan Type-6 quantiles of the pivotal studentized replicates
+/// `T*_b = (theta*_b - theta_hat) / SE*_b` so the interval `[theta_hat - q_{1-alpha/2} * SE,
+/// theta_hat - q_{alpha/2} * SE]` accounts for both skewness and small-sample variance-estimation
+/// uncertainty.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct StudentizedBootstrapCiResult {
+    /// Observed point estimate `theta_hat`.
+    pub estimate: f64,
+    /// Analytic Winsorized standard error `SE` on the observed sample.
+    pub observed_se: f64,
+    /// Lower confidence bound `theta_hat - q_{1 - alpha/2}(T*) * SE`.
+    pub lower: f64,
+    /// Upper confidence bound `theta_hat - q_{alpha/2}(T*) * SE`.
+    pub upper: f64,
+    /// Empirical SD of the valid bootstrap point estimates `theta*_b`.
+    pub bootstrap_se: f64,
+    /// Lower Type-6 quantile `q_{alpha/2}` of the studentized replicates `T*`.
+    pub t_quantile_lower: f64,
+    /// Upper Type-6 quantile `q_{1 - alpha/2}` of the studentized replicates `T*`.
+    pub t_quantile_upper: f64,
+    /// Number of bootstrap resamples `B` requested.
+    pub resamples: u32,
+    /// Number of degenerate resamples (e.g. zero Winsorized variance) omitted.
+    pub dropped_resamples: u32,
+    /// Deterministic RNG seed used.
+    pub seed: u64,
+    /// Nominal confidence level percentage (e.g. `95.0`).
+    pub confidence_percent: f64,
+}
+
+fn finalize_studentized_bootstrap(
+    estimate: f64,
+    observed_se: f64,
+    mut t_stars: Vec<f64>,
+    theta_stars: &[f64],
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+) -> Result<StudentizedBootstrapCiResult, StatsError> {
+    let requested = spec.resamples as usize;
+    let valid = t_stars.len();
+    let dropped = requested.saturating_sub(valid) as u32;
+    if valid < min_valid_bootstrap_replicates(requested) {
+        return Err(StatsError::ZeroVariance { context: "studentized bootstrap-t (too many degenerate resamples with zero Winsorized variance)" });
+    }
+    t_stars.sort_by(f64::total_cmp);
+    let alpha = confidence.alpha();
+    let p_lo = (alpha * 0.5).clamp_or_lo(1e-12, 0.5);
+    let p_hi = (1.0 - alpha * 0.5).clamp_or_lo(0.5, 1.0 - 1e-12);
+    let q_lo = quantile_type6_sorted(&t_stars, p_lo).ok_or(StatsError::EmptyInput)?;
+    let q_hi = quantile_type6_sorted(&t_stars, p_hi).ok_or(StatsError::EmptyInput)?;
+    let lower = estimate - q_hi * observed_se;
+    let upper = estimate - q_lo * observed_se;
+    if !lower.is_finite() || !upper.is_finite() {
+        return Err(StatsError::InvalidParameter { name: "studentized_bootstrap_ci", value: lower });
+    }
+    let bootstrap_se = SummaryMoments::from_slice(theta_stars)?.sample_sd().unwrap_or(0.0);
+    Ok(StudentizedBootstrapCiResult {
+        estimate,
+        observed_se,
+        lower,
+        upper,
+        bootstrap_se,
+        t_quantile_lower: q_lo,
+        t_quantile_upper: q_hi,
+        resamples: spec.resamples,
+        dropped_resamples: dropped,
+        seed: spec.seed,
+        confidence_percent: confidence.percent(),
+    })
+}
+
+/// Deterministic studentized bootstrap-*t* confidence interval for the unpaired Yuen trimmed-mean
+/// difference `trimmed_mean(A) - trimmed_mean(B)` (Wilcox 2017, §5.3.2; Hesterberg 2015).
+pub fn bootstrap_yuen_unpaired_studentized_t(
+    group_a: &[f64],
+    group_b: &[f64],
+    trim_proportion: f64,
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+) -> Result<StudentizedBootstrapCiResult, StatsError> {
+    match bootstrap_yuen_unpaired_studentized_t_cancellable(group_a, group_b, trim_proportion, confidence, spec, None) {
+        Ok(v) => Ok(v),
+        Err(crate::CancellableStatsError::Stats(e)) => Err(e),
+        Err(crate::CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "bootstrap_yuen_cancelled" }),
+    }
+}
+
+/// Cooperative-cancellation variant of [`bootstrap_yuen_unpaired_studentized_t`].
+pub fn bootstrap_yuen_unpaired_studentized_t_cancellable(
+    group_a: &[f64],
+    group_b: &[f64],
+    trim_proportion: f64,
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<StudentizedBootstrapCiResult, crate::CancellableStatsError> {
+    if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+        return Err(crate::CancellableStatsError::Cancelled);
+    }
+    validate_trim_proportion(trim_proportion)?;
+    validate_bootstrap_spec(spec)?;
+    validate_finite_slice(group_a)?;
+    validate_finite_slice(group_b)?;
+    let na = group_a.len();
+    let nb = group_b.len();
+    validate_bootstrap_budget(spec, na.max(nb), na.saturating_add(nb))?;
+    let (estimate, observed_se) = yuen_unpaired_diff_and_se(group_a, group_b, trim_proportion).ok_or(StatsError::ZeroVariance {
+        context: "unpaired Yuen studentized bootstrap-t (insufficient remaining observations or zero Winsorized variance)",
+    })?;
+
+    let b = spec.resamples as usize;
+    let mut rng = DeterministicRng::from_seed(spec.seed ^ 0x5955_454E_554E_5052);
+    let mut buf_a = vec![0.0_f64; na];
+    let mut buf_b = vec![0.0_f64; nb];
+    let mut t_stars = Vec::with_capacity(b);
+    let mut theta_stars = Vec::with_capacity(b);
+
+    for rep in 0..b {
+        if (rep & 63) == 0 && cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(crate::CancellableStatsError::Cancelled);
+        }
+        for slot in &mut buf_a {
+            let Some(idx) = rng.gen_index(na) else {
+                return Err(StatsError::EmptyInput.into());
+            };
+            *slot = group_a[idx];
+        }
+        for slot in &mut buf_b {
+            let Some(idx) = rng.gen_index(nb) else {
+                return Err(StatsError::EmptyInput.into());
+            };
+            *slot = group_b[idx];
+        }
+        if let Some((theta_b, se_b)) = yuen_unpaired_diff_and_se(&buf_a, &buf_b, trim_proportion) {
+            let t_b = (theta_b - estimate) / se_b;
+            if t_b.is_finite() {
+                t_stars.push(t_b);
+                theta_stars.push(theta_b);
+            }
+        }
+    }
+
+    Ok(finalize_studentized_bootstrap(estimate, observed_se, t_stars, &theta_stars, confidence, spec)?)
+}
+
+/// Deterministic studentized bootstrap-*t* confidence interval for paired trimmed-mean comparisons,
+/// resampling whole matched pairs `(x_i, y_i)` with replacement for both
+/// [`PairedTrimmedEstimand::WithinPairDifferences`] and [`PairedTrimmedEstimand::MarginalTrimmedMeans`]
+/// (Wilcox 2017, §5.9.2; Hesterberg 2015).
+pub fn bootstrap_yuen_paired_studentized_t(
+    xs: &[f64],
+    ys: &[f64],
+    trim_proportion: f64,
+    estimand: PairedTrimmedEstimand,
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+) -> Result<StudentizedBootstrapCiResult, StatsError> {
+    match bootstrap_yuen_paired_studentized_t_cancellable(xs, ys, trim_proportion, estimand, confidence, spec, None) {
+        Ok(v) => Ok(v),
+        Err(crate::CancellableStatsError::Stats(e)) => Err(e),
+        Err(crate::CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "bootstrap_yuen_cancelled" }),
+    }
+}
+
+/// Cooperative-cancellation variant of [`bootstrap_yuen_paired_studentized_t`].
+pub fn bootstrap_yuen_paired_studentized_t_cancellable(
+    xs: &[f64],
+    ys: &[f64],
+    trim_proportion: f64,
+    estimand: PairedTrimmedEstimand,
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<StudentizedBootstrapCiResult, crate::CancellableStatsError> {
+    if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+        return Err(crate::CancellableStatsError::Cancelled);
+    }
+    validate_trim_proportion(trim_proportion)?;
+    validate_bootstrap_spec(spec)?;
+    validate_finite_slice(xs)?;
+    validate_finite_slice(ys)?;
+    if xs.len() != ys.len() {
+        return Err(StatsError::DimensionMismatch { expected: xs.len(), actual: ys.len() }.into());
+    }
+    let n = xs.len();
+    validate_bootstrap_budget(spec, n, n.saturating_mul(2))?;
+    let (estimate, observed_se) = yuen_paired_estimate_and_se(xs, ys, trim_proportion, estimand).ok_or(StatsError::ZeroVariance {
+        context: "paired Yuen studentized bootstrap-t (insufficient remaining pairs or zero Winsorized variance)",
+    })?;
+
+    let b = spec.resamples as usize;
+    let estimand_salt = match estimand {
+        PairedTrimmedEstimand::WithinPairDifferences => 0x5955_454E_5052_4449,
+        PairedTrimmedEstimand::MarginalTrimmedMeans => 0x5955_454E_5052_4D47,
+    };
+    let mut rng = DeterministicRng::from_seed(spec.seed ^ estimand_salt);
+    let mut buf_x = vec![0.0_f64; n];
+    let mut buf_y = vec![0.0_f64; n];
+    let mut t_stars = Vec::with_capacity(b);
+    let mut theta_stars = Vec::with_capacity(b);
+
+    for rep in 0..b {
+        if (rep & 63) == 0 && cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(crate::CancellableStatsError::Cancelled);
+        }
+        for slot in 0..n {
+            let Some(idx) = rng.gen_index(n) else {
+                return Err(StatsError::EmptyInput.into());
+            };
+            buf_x[slot] = xs[idx];
+            buf_y[slot] = ys[idx];
+        }
+        if let Some((theta_b, se_b)) = yuen_paired_estimate_and_se(&buf_x, &buf_y, trim_proportion, estimand) {
+            let t_b = (theta_b - estimate) / se_b;
+            if t_b.is_finite() {
+                t_stars.push(t_b);
+                theta_stars.push(theta_b);
+            }
+        }
+    }
+
+    Ok(finalize_studentized_bootstrap(estimate, observed_se, t_stars, &theta_stars, confidence, spec)?)
 }
 
 #[cfg(test)]

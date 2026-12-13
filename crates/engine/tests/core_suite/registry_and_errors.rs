@@ -55,13 +55,13 @@ fn is_valid_command_id_format(id: &str) -> bool {
 fn registry_matches_command_id_category_effect_and_schema_spec() {
     let built = cmd::build_registry().expect("registry build must succeed with zero duplicates");
     let reg = cmd::registry();
-    assert_eq!(built.len(), 131, "expected 131 registered commands");
-    assert_eq!(reg.len(), 131);
+    assert_eq!(built.len(), 136, "expected 136 registered commands");
+    assert_eq!(reg.len(), 136);
 
     let built_ids: BTreeSet<&str> = built.specs().map(|s| s.id).collect();
     let reg_ids: BTreeSet<&str> = reg.specs().map(|s| s.id).collect();
     assert_eq!(built_ids, reg_ids, "cmd::build_registry() IDs must match cmd::registry() 1:1");
-    assert_eq!(reg_ids.len(), 131, "command IDs must be unique across all 131 commands");
+    assert_eq!(reg_ids.len(), 136, "command IDs must be unique across all 136 commands");
 
     let mut group_total = 0usize;
     for &group in CommandGroup::all() {
@@ -70,7 +70,7 @@ fn registry_matches_command_id_category_effect_and_schema_spec() {
         assert!(!group_specs.is_empty(), "group `{}` has zero commands", group.as_str());
         group_total += group_specs.len();
     }
-    assert_eq!(group_total, 131, "CommandGroup::all() partition must sum to 131");
+    assert_eq!(group_total, 136, "CommandGroup::all() partition must sum to 136");
 
     let markdown = cmd::render_commands_markdown();
     assert!(markdown.starts_with("# CurveBook Command Reference\n"));
@@ -256,9 +256,11 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
             | FormatError::CsvParse { .. }
             | FormatError::XmlParse { .. } => ErrorCode::CorruptData,
             FormatError::Doc(inner) => expected_doc_code(inner),
-            FormatError::UnsupportedCompression { .. } | FormatError::InvalidArchiveKind { .. } | FormatError::UnsupportedFormat { .. } => {
-                ErrorCode::UnsupportedFormat
-            }
+            FormatError::LeaseContention { .. } => ErrorCode::Conflict,
+            FormatError::UnsupportedZip64 { .. }
+            | FormatError::UnsupportedCompression { .. }
+            | FormatError::InvalidArchiveKind { .. }
+            | FormatError::UnsupportedFormat { .. } => ErrorCode::UnsupportedFormat,
             FormatError::ZipBomb { .. }
             | FormatError::FileTooLarge { .. }
             | FormatError::XmlDepthExceeded { .. }
@@ -1072,5 +1074,51 @@ mod sheet_id_validation {
         ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "valid_sheet-1.ok", "kind": "column" }))?;
         assert!(session.document().data_sheet(&SheetId::new("valid_sheet-1.ok")).is_some());
         Ok(())
+    }
+
+    #[test]
+    fn registry_effects_declare_checkpoints_assets_and_wal_checkpoint_flags() {
+        use curvebook_engine::cmd::{Effects, registry};
+
+        let reg = registry();
+        assert!(reg.get("project.renameCheckpoint").is_none(), "stale command ID must not exist");
+
+        for id in [
+            "file.new",
+            "project.new",
+            "project.open",
+            "project.instantiateTemplate",
+            "project.createCheckpoint",
+            "project.deleteCheckpoint",
+            "project.restoreCheckpoint",
+            "table.importPrism",
+            "table.importPzfx",
+            "table.importXlsx",
+        ] {
+            let spec = reg.get(id).unwrap_or_else(|| panic!("missing command `{id}`"));
+            assert!(spec.effects.contains(Effects::MODIFIES_CHECKPOINTS), "`{id}` must declare MODIFIES_CHECKPOINTS");
+        }
+        for id in [
+            "file.new",
+            "project.new",
+            "project.open",
+            "project.merge",
+            "project.instantiateTemplate",
+            "project.restoreCheckpoint",
+            "edit.pasteImage",
+            "graph.insertImage",
+            "layout.insertImage",
+            "table.importPrism",
+            "table.importPzfx",
+            "table.importXlsx",
+        ] {
+            let spec = reg.get(id).unwrap_or_else(|| panic!("missing command `{id}`"));
+            assert!(spec.effects.contains(Effects::MODIFIES_IMAGE_ASSETS), "`{id}` must declare MODIFIES_IMAGE_ASSETS");
+        }
+        for id in ["edit.undo", "edit.redo", "project.createCheckpoint", "table.excludeCellsWithReason"] {
+            let spec = reg.get(id).unwrap_or_else(|| panic!("missing command `{id}`"));
+            assert!(spec.effects.contains(Effects::REQUIRES_WAL_CHECKPOINT), "`{id}` must declare REQUIRES_WAL_CHECKPOINT");
+            assert!(Session::command_requires_wal_checkpoint(id), "`{id}` must require WAL checkpoint");
+        }
     }
 }

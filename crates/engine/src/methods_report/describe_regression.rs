@@ -1,11 +1,11 @@
 //! Regression, curve calculus, smoothing, AUC, nonlinear fitting, and equation formula narratives.
 
 use curvebook_doc::{
-    AreaUnderCurveSpec, AucBaseline, ChecklistStatus, ConvergenceStrictness, CurveCalculusOp, CurveCalculusSpec, DistributionTailShade, FitMethod,
-    HookSource, IdentifiabilityMode, LinearRegressionSpec, ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, NonlinearFitSpec,
-    OutlierHandling, ParameterRule, ParameterScope, ProjectDocument, RelationalConstraintOp, ReplicateFitMode, ResultSheet, ResultStatus,
-    SimpleLogisticSpec, SplineLowessMethod, SplineLowessSpec, TheoreticalDistributionFamily, TheoreticalDistributionSpec, WeightingScheme,
-    WeightingSource,
+    AreaUnderCurveSpec, AucBaseline, ChecklistStatus, ConvergenceStrictness, CurveCalculusOp, CurveCalculusSpec, CurveContrastAdjustment,
+    CurveContrastFamily, CurveParameterContrastSpec, DistributionTailShade, FitMethod, HookSource, IdentifiabilityMode, LinearRegressionSpec,
+    ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, NonlinearFitSpec, OutlierHandling, ParameterRule, ParameterScope,
+    ProjectDocument, RelationalConstraintOp, ReplicateFitMode, ResultSheet, ResultStatus, SimpleLogisticSpec, SplineLowessMethod, SplineLowessSpec,
+    TheoreticalDistributionFamily, TheoreticalDistributionSpec, WeightingScheme, WeightingSource,
 };
 use curvebook_fit::{get_builtin_model, resolve_model_from_spec};
 
@@ -421,6 +421,10 @@ pub(super) fn describe_nonlinear_regression_manuscript(doc: &ProjectDocument, s:
         push_sep(&mut details);
         details.push(plain(format!("Observations were restricted to Y in [{}, {}].", opt_bound_str(y_lo), opt_bound_str(y_hi))));
     }
+    if let Some(contrast_runs) = describe_parameter_contrasts_runs(s, res, true) {
+        push_sep(&mut details);
+        details.extend(contrast_runs);
+    }
     let checks: Vec<&str> = [
         (s.replicates_lack_of_fit_test && s.method != FitMethod::RobustCauchy, "replicates lack-of-fit F-test"),
         (s.normality_of_residuals, "residual normality testing (D'Agostino-Pearson, Shapiro-Wilk, Anderson-Darling, Lilliefors KS)"),
@@ -681,6 +685,9 @@ pub(super) fn describe_nonlinear_regression(s: &NonlinearFitSpec, res: &ResultSh
             extras.push(describe_model_comparison_question_runs(method, &question, s.prefer_well_defined_fit));
         }
     }
+    if let Some(contrast_runs) = describe_parameter_contrasts_runs(s, res, false) {
+        extras.push(contrast_runs);
+    }
     if let Some((x_lo, x_hi)) = s.x_range_filter {
         extras.push(vec![plain(format!("X range filter: [{} , {}].", opt_bound_str(x_lo), opt_bound_str(x_hi)))]);
     }
@@ -824,6 +831,91 @@ fn append_nonlinear_identifiability_and_flags(s: &NonlinearFitSpec, extras: &mut
     if let Some(digits) = s.output_significant_digits {
         extras.push(vec![plain(format!("Output formatting precision: {digits} significant digits."))]);
     }
+}
+
+fn describe_parameter_contrasts_runs(s: &NonlinearFitSpec, res: &ResultSheet, manuscript: bool) -> Option<Vec<TextRun>> {
+    let is_curve_comp = matches!(
+        s.effective_comparison(),
+        Some((_, ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { .. } | ModelComparisonQuestion::SingleGlobalCurveVsSeparate))
+    );
+    let has_runtime_tab = res.is_computed_up_to_date() && res.tabs.iter().any(|t| t.id == "curve_parameter_contrasts");
+    if s.parameter_contrasts.is_none() && !has_runtime_tab && !is_curve_comp {
+        return None;
+    }
+
+    let eff_spec = s
+        .parameter_contrasts
+        .clone()
+        .unwrap_or_else(|| CurveParameterContrastSpec { prefer_profile_ci: s.profile_likelihood_ci, ..CurveParameterContrastSpec::default() });
+    let alpha = res.analysis.confidence_level.alpha();
+    let ci_pct = format_exact_float(res.analysis.confidence_level.percent());
+    let family_text = match eff_spec.family {
+        CurveContrastFamily::AllPairs => "all curve pairs".to_owned(),
+        CurveContrastFamily::VsControl { control_dataset_index } => format!("each curve versus control dataset {}", control_dataset_index + 1),
+    };
+    let mult_text = match eff_spec.adjustment {
+        CurveContrastAdjustment::Holm => format!("Holm-Bonferroni step-down FWER adjustment (alpha = {})", format_exact_float(alpha)),
+        CurveContrastAdjustment::BenjaminiHochbergFdr => {
+            format!("Benjamini-Hochberg step-up FDR adjustment (Q = {})", format_exact_float(alpha))
+        }
+        CurveContrastAdjustment::Unadjusted => format!("no multiplicity adjustment (per-comparison alpha = {})", format_exact_float(alpha)),
+    };
+
+    if has_runtime_tab {
+        let scalar_usize = |key: &str| -> usize {
+            res.scalars.iter().find(|sc| sc.key == key).map(|sc| sc.value).filter(|v| v.is_finite() && *v >= 0.0).map_or(0, |v| {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                {
+                    v.round() as usize
+                }
+            })
+        };
+        let m = scalar_usize("contrast_family_size");
+        let df = scalar_usize("contrast_joint_df");
+        let prof_n = scalar_usize("contrast_profile_ci_count");
+        let wald_n = scalar_usize("contrast_wald_ci_count");
+        let omit_n = scalar_usize("contrast_omitted_ci_count");
+
+        let ci_exec_desc = match (prof_n > 0, wald_n > 0, omit_n > 0) {
+            (true, false, false) => format!("{ci_pct}% reparameterized profile-likelihood confidence intervals from the joint global fit"),
+            (false, true, false) => {
+                if eff_spec.prefer_profile_ci {
+                    format!("{ci_pct}% joint-covariance Wald confidence intervals from the joint global fit (fallback from profile likelihood)")
+                } else {
+                    format!("{ci_pct}% joint-covariance Wald confidence intervals from the joint global fit")
+                }
+            }
+            (true, true, false) => format!(
+                "{ci_pct}% reparameterized profile-likelihood confidence intervals ({prof_n} contrast(s)) with joint-covariance Wald fallback ({wald_n} contrast(s)) from the joint global fit"
+            ),
+            (false, false, true) => {
+                format!("omitted confidence intervals ({omit_n} contrast(s) unidentifiable, ambiguous, singular, or under Robust regression)")
+            }
+            _ => format!(
+                "{ci_pct}% confidence intervals from the joint global fit ({prof_n} profile likelihood, {wald_n} joint-covariance Wald fallback, {omit_n} omitted)"
+            ),
+        };
+
+        let msg = if manuscript {
+            format!(
+                "Direct curve parameter contrasts (Delta = theta_B - theta_A) were estimated from the joint global fit (df = {df}) across {family_text} (family size m = {m} per parameter), reporting {ci_exec_desc} with {mult_text}."
+            )
+        } else {
+            format!(
+                "Direct parameter contrasts (joint global fit, df = {df}): {family_text} (family size m = {m} per parameter); executed CI method: {ci_exec_desc}; multiplicity: {mult_text}."
+            )
+        };
+        return Some(vec![plain(msg)]);
+    }
+
+    // Spec-based fallback only when ResultSheet is Dirty / Imported or contrasts were skipped.
+    let requested_ci = if eff_spec.prefer_profile_ci {
+        "reparameterized profile-likelihood CIs (with joint-covariance Wald fallback)"
+    } else {
+        "joint-covariance Wald CIs"
+    };
+    let msg = format!("Configured direct curve parameter contrasts across {family_text} using {requested_ci} and {mult_text}.");
+    Some(vec![plain(msg)])
 }
 
 fn runtime_model_comparison_override(res: &ResultSheet, manuscript: bool) -> Option<Vec<TextRun>> {

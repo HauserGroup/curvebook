@@ -4,8 +4,9 @@
 use std::collections::{HashMap, HashSet};
 
 use curvebook_doc::{
-    AnalysisKind, CropInsetsPt, DataSheet, GraphSheet, GraphSpec, ImageMimeKind, LognormalRowTestMode, MAX_VOLCANO_AUTO_LABELS, ProjectDocument,
-    ResultCell, ResultSheet, ResultTab, ResultTabKind, TableArchetype, VolcanoLabelMode, VolcanoLabelRank, VolcanoNsRenderMode,
+    AnalysisKind, CropInsetsPt, DataSheet, GraphSheet, GraphSpec, ImageMimeKind, LognormalRowTestMode, MAX_VOLCANO_AUTO_LABELS,
+    MAX_VOLCANO_PINNED_LABELS, ProjectDocument, ResultCell, ResultSheet, ResultTab, ResultTabKind, TableArchetype, VolcanoLabelMode,
+    VolcanoLabelRank, VolcanoNsRenderMode,
 };
 use curvebook_math::dist::norm_two_sided_isf;
 use curvebook_math::sum::sample_sd;
@@ -25,13 +26,14 @@ use super::{
     result_cell_num, result_cell_p_or_num,
 };
 use crate::PointOverrideIndex;
-use crate::markers::emit_marker;
+use crate::markers::{MarkerSizingMode, emit_marker};
 use crate::scales::label_layout::{LabelRepelConfig, RepelLabelInput, place_repelled_labels};
+use crate::scales::{LegendEntry, LegendPlacement, render_legend_with_placement};
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, SourceCellId,
     TextAnchor,
 };
-use crate::survival_cat::{LegendEntry, PlotMarginConfig, draw_legend_entries, solid_stroke, text_metrics};
+use crate::survival_cat::{PlotMarginConfig, solid_stroke, text_metrics};
 use crate::xy::format_point_value;
 
 const VOLCANO_NS_RASTER_THRESHOLD: usize = 2_500;
@@ -204,29 +206,21 @@ fn emit_volcano_legend_or_counts(
     let r = scene.plot_rect_pt;
     if frame_graph.spec.legend.visible {
         let entries = vec![
-            LegendEntry {
-                label: up_lbl,
-                color: up_col,
-                marker: Some(MarkerStyle { fill_color: up_col, stroke_color: up_col, size_pt: 5.0, ..MarkerStyle::default() }),
-                dash: None,
-                is_line: false,
-            },
-            LegendEntry {
-                label: down_lbl,
-                color: down_col,
-                marker: Some(MarkerStyle { fill_color: down_col, stroke_color: down_col, size_pt: 5.0, ..MarkerStyle::default() }),
-                dash: None,
-                is_line: false,
-            },
-            LegendEntry {
-                label: ns_lbl,
-                color: ns_col,
-                marker: Some(MarkerStyle { fill_color: ns_col, stroke_color: ns_col, size_pt: 4.5, ..MarkerStyle::default() }),
-                dash: None,
-                is_line: false,
-            },
+            LegendEntry::marker(up_lbl, MarkerStyle { fill_color: up_col, stroke_color: up_col, size_pt: 5.0, ..MarkerStyle::default() }),
+            LegendEntry::marker(down_lbl, MarkerStyle { fill_color: down_col, stroke_color: down_col, size_pt: 5.0, ..MarkerStyle::default() }),
+            LegendEntry::marker(ns_lbl, MarkerStyle { fill_color: ns_col, stroke_color: ns_col, size_pt: 4.5, ..MarkerStyle::default() }),
         ];
-        draw_legend_entries(scene, &frame_graph.spec, &entries, doc, typography);
+        let info_id = doc.paired_info_sheet_id(&frame_graph.spec.primary_source_sheet_id);
+        let style = crate::resolve_figure_style(doc, &frame_graph.spec);
+        let _ = render_legend_with_placement(
+            &frame_graph.spec.legend,
+            &entries,
+            doc,
+            info_id,
+            LegendPlacement { outside_right: true, marker_sizing: MarkerSizingMode::from_profile(style.profile), ..Default::default() },
+            scene,
+            typography,
+        );
     } else if show_hit_counts {
         let style = crate::resolve_figure_style(doc, &frame_graph.spec);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
@@ -384,9 +378,7 @@ pub(in crate::multivariate_layout) fn compile_volcano(
     }
 
     for &idx in &vector_indices {
-        let pt = &pts[idx];
-        let cls = classes[idx];
-        let Some((px, py)) = mapped_xy[idx] else {
+        let (Some(pt), Some(&cls), Some(Some((px, py)))) = (pts.get(idx), classes.get(idx), mapped_xy.get(idx).copied()) else {
             continue;
         };
         let col = match cls {
@@ -483,17 +475,17 @@ fn rasterize_volcano_ns_cloud(coords: &[(f64, f64)], plot_rect: RectPt, color: R
                     continue;
                 }
                 let idx = (row_base + px) * 4;
-                if let Some(pixel) = rgba.get_mut(idx..idx + 4) {
-                    let da = f64::from(pixel[3]) / 255.0;
+                if let Some([pr, pg, pb, pa]) = rgba.get_mut(idx..idx + 4) {
+                    let da = f64::from(*pa) / 255.0;
                     let out_a = sa + da * (1.0 - sa);
                     if out_a > 1e-6 {
-                        let dr = f64::from(pixel[0]);
-                        let dg = f64::from(pixel[1]);
-                        let db = f64::from(pixel[2]);
-                        pixel[0] = ((sr * sa + dr * da * (1.0 - sa)) / out_a).round().clamp_or_lo(0.0, 255.0) as u8;
-                        pixel[1] = ((sg * sa + dg * da * (1.0 - sa)) / out_a).round().clamp_or_lo(0.0, 255.0) as u8;
-                        pixel[2] = ((sb * sa + db * da * (1.0 - sa)) / out_a).round().clamp_or_lo(0.0, 255.0) as u8;
-                        pixel[3] = (out_a * 255.0).round().clamp_or_lo(0.0, 255.0) as u8;
+                        let dr = f64::from(*pr);
+                        let dg = f64::from(*pg);
+                        let db = f64::from(*pb);
+                        *pr = ((sr * sa + dr * da * (1.0 - sa)) / out_a).round().clamp_or_lo(0.0, 255.0) as u8;
+                        *pg = ((sg * sa + dg * da * (1.0 - sa)) / out_a).round().clamp_or_lo(0.0, 255.0) as u8;
+                        *pb = ((sb * sa + db * da * (1.0 - sa)) / out_a).round().clamp_or_lo(0.0, 255.0) as u8;
+                        *pa = (out_a * 255.0).round().clamp_or_lo(0.0, 255.0) as u8;
                     }
                 }
             }
@@ -545,19 +537,30 @@ fn emit_volcano_labels(
     let mut chosen_indices: Vec<(usize, f64)> = Vec::new();
     let mut seen: HashSet<usize> = HashSet::new();
 
-    // 1. Always collect explicit pinned labels first (even if NS).
+    // 1. Always collect explicit pinned labels first (even if NS), capped to prevent quadratic repulsion.
     if !pinned_exact.is_empty() {
-        for (idx, pt) in pts.iter().enumerate() {
-            if mapped_xy[idx].is_none() {
+        let mut pinned_truncated = false;
+        for (idx, (pt, mapped)) in pts.iter().zip(mapped_xy).enumerate() {
+            if mapped.is_none() {
                 continue;
             }
             if let Some(ref lbl) = pt.diag.label {
                 let t = lbl.trim();
                 if (pinned_exact.contains(t) || pinned_lower.contains(&t.to_ascii_lowercase())) && seen.insert(idx) {
+                    if chosen_indices.len() >= MAX_VOLCANO_PINNED_LABELS {
+                        pinned_truncated = true;
+                        break;
+                    }
                     // Give pinned labels highest priority so they remain stable.
                     chosen_indices.push((idx, 1e9 + pt.diag.y));
                 }
             }
+        }
+        if pinned_truncated {
+            scene.warnings.push(ChartWarning::new(
+                "volcano_pinned_labels_truncated",
+                format!("pinned volcano labels exceeded maximum of {MAX_VOLCANO_PINNED_LABELS} matched points; excess matches omitted"),
+            ));
         }
     }
 
@@ -566,9 +569,11 @@ fn emit_volcano_labels(
     if volc.label_mode == VolcanoLabelMode::TopN && top_n > 0 {
         let mut sig_ranked: Vec<(usize, f64)> = pts
             .iter()
+            .zip(classes)
+            .zip(mapped_xy)
             .enumerate()
-            .filter_map(|(idx, pt)| {
-                if classes[idx] == VolcanoClass::Ns || mapped_xy[idx].is_none() || seen.contains(&idx) {
+            .filter_map(|(idx, ((pt, &cls), mapped))| {
+                if cls == VolcanoClass::Ns || mapped.is_none() || seen.contains(&idx) {
                     return None;
                 }
                 let lbl = pt.diag.label.as_ref()?.trim();
@@ -584,9 +589,9 @@ fn emit_volcano_labels(
             })
             .collect();
         sig_ranked.sort_by(|&(ia, sa), &(ib, sb)| {
-            sb.total_cmp(&sa)
-                .then_with(|| pts[ia].diag.label.as_deref().unwrap_or("").cmp(pts[ib].diag.label.as_deref().unwrap_or("")))
-                .then_with(|| ia.cmp(&ib))
+            let la = pts.get(ia).and_then(|p| p.diag.label.as_deref()).unwrap_or("");
+            let lb = pts.get(ib).and_then(|p| p.diag.label.as_deref()).unwrap_or("");
+            sb.total_cmp(&sa).then_with(|| la.cmp(lb)).then_with(|| ia.cmp(&ib))
         });
         for (idx, score) in sig_ranked.into_iter().take(top_n) {
             if seen.insert(idx) {
@@ -605,17 +610,17 @@ fn emit_volcano_labels(
         if obstacles.len() >= VOLCANO_MAX_OBSTACLE_HITS {
             break;
         }
-        if let Some((px, py)) = mapped_xy[*idx] {
+        if let Some((px, py)) = mapped_xy.get(*idx).copied().flatten() {
             obstacles.push(PointPt::new(px, py));
         }
     }
-    for (idx, &cls) in classes.iter().enumerate() {
+    for (idx, (&cls, mapped)) in classes.iter().zip(mapped_xy).enumerate() {
         if obstacles.len() >= VOLCANO_MAX_OBSTACLE_HITS {
             break;
         }
         if cls != VolcanoClass::Ns
             && !seen.contains(&idx)
-            && let Some((px, py)) = mapped_xy[idx]
+            && let Some((px, py)) = *mapped
         {
             obstacles.push(PointPt::new(px, py));
         }
@@ -625,10 +630,10 @@ fn emit_volcano_labels(
     let mut repel_inputs: Vec<RepelLabelInput> = Vec::with_capacity(chosen_indices.len());
     let mut labels: Vec<String> = Vec::with_capacity(chosen_indices.len());
     for &(idx, prio) in &chosen_indices {
-        let Some((px, py)) = mapped_xy[idx] else {
+        let Some((px, py)) = mapped_xy.get(idx).copied().flatten() else {
             continue;
         };
-        let Some(ref lbl) = pts[idx].diag.label else {
+        let Some(lbl) = pts.get(idx).and_then(|p| p.diag.label.as_ref()) else {
             continue;
         };
         let tm = text_metrics(lbl, font_size_pt, typography);

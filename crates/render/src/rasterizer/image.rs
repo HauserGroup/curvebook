@@ -4,10 +4,6 @@ use curvebook_palette::Rgba8;
 
 use super::{ClipRectPx, RasterImage, blend_pixel_slice, clamp_u8};
 
-pub(crate) fn render_raster_image(img: &mut RasterImage, prim: &SceneRasterImage, sx: f64, sy: f64, clip: ClipRectPx) {
-    render_raster_image_with_bounds(img, prim, prim.bounds_pt, sx, sy, clip);
-}
-
 pub(crate) fn render_raster_image_with_bounds(img: &mut RasterImage, prim: &SceneRasterImage, bounds: RectPt, sx: f64, sy: f64, clip: ClipRectPx) {
     let (src_w, src_h) = prim.pixel_size;
     let Some(expected_len) = (src_w as usize).checked_mul(src_h as usize).and_then(|p| p.checked_mul(4)) else {

@@ -237,8 +237,7 @@ impl Oklab {
         let a = sanitize_finite(self.a);
         let b = sanitize_finite(self.b);
         let c = a.hypot(b);
-        let raw_h_deg = if c <= 1e-12 { 0.0 } else { b.atan2(a).to_degrees().rem_euclid(360.0) };
-        let h_deg = if raw_h_deg >= 360.0 || raw_h_deg == 0.0 { 0.0 } else { raw_h_deg };
+        let h_deg = if c <= 1e-12 { 0.0 } else { normalize_hue_deg(b.atan2(a).to_degrees()) };
         Oklch { l: sanitize_finite(self.l), c, h_deg, alpha: sanitize_unit(self.alpha) }
     }
 
@@ -250,6 +249,14 @@ impl Oklab {
         let db = sanitize_finite(self.b) - sanitize_finite(other.b);
         (dl * dl + da * da + db * db).sqrt()
     }
+}
+
+/// Wrap a hue angle into `[0, 360)`; non-finite input maps to `0`.
+///
+/// `rem_euclid` can round tiny negative angles (e.g. `-1e-17`) up to exactly `360.0`, which is folded to `0`.
+fn normalize_hue_deg(h_deg: f64) -> f64 {
+    let wrapped = sanitize_finite(h_deg).rem_euclid(360.0);
+    if wrapped >= 360.0 || wrapped == 0.0 { 0.0 } else { wrapped }
 }
 
 /// Cylindrical OkLCH colour (`l` lightness, `c` chroma, `h_deg` hue in degrees `[0, 360)`).
@@ -265,7 +272,7 @@ impl Oklch {
     /// Construct an opaque cylindrical OkLCH colour (`l` in `[0, 1]`, `c >= 0`, `h_deg` in degrees).
     #[must_use]
     pub fn new(l: f64, c: f64, h_deg: f64) -> Self {
-        Self { l: sanitize_unit(l), c: sanitize_finite(c).max(0.0), h_deg: sanitize_finite(h_deg).rem_euclid(360.0), alpha: 1.0 }
+        Self { l: sanitize_unit(l), c: sanitize_finite(c).max(0.0), h_deg: normalize_hue_deg(h_deg), alpha: 1.0 }
     }
 
     /// Return a copy at adjusted perceptual lightness `l` and chroma scale `chroma_scale`.
@@ -394,7 +401,14 @@ pub fn oklab_even_steps(start: Rgba8, end: Rgba8, steps: usize) -> Vec<Rgba8> {
         return vec![start];
     }
     let denom = (n - 1) as f64;
-    (0..n).map(|idx| lerp_oklab(start, end, idx as f64 / denom)).collect()
+    let (a, b) = (start.to_oklab(), end.to_oklab());
+    (0..n)
+        .map(|idx| {
+            let t = sanitize_unit(idx as f64 / denom);
+            Oklab { l: a.l + (b.l - a.l) * t, a: a.a + (b.a - a.a) * t, b: a.b + (b.b - a.b) * t, alpha: a.alpha + (b.alpha - a.alpha) * t }
+                .to_rgba8()
+        })
+        .collect()
 }
 
 ///IEC 61966-2-1 sRGB to linear-light transfer function.

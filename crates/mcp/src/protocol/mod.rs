@@ -6,6 +6,7 @@
 mod framing;
 mod live_resources;
 mod queue;
+pub(crate) mod tasks;
 #[cfg(test)]
 mod tests;
 
@@ -31,12 +32,16 @@ use live_resources::{list_live_resources, read_live_resource};
 #[cfg(test)]
 use queue::serve_concurrent_inner;
 pub use queue::{serve_concurrent, serve_concurrent_with_limits};
+pub use tasks::{DEFAULT_POLL_INTERVAL_MS, DEFAULT_TASK_TTL_MS, MAX_CONCURRENT_TASKS, MAX_RETAINED_TASKS, MAX_TASK_TTL_MS, TaskStatus};
 
-/// Latest MCP protocol revision advertised by this server during `initialize` when the client
-/// requests an unsupported revision or omits `protocolVersion`.
-pub const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
+/// Latest MCP protocol revision supported by this server (`MCP 2.0`).
+pub const MCP_PROTOCOL_VERSION: &str = "2026-07-28";
 
-/// Guidance string advertised to MCP clients during `initialize`.
+/// Latest stateful `initialize` protocol revision returned as fallback when a legacy client
+/// omits `protocolVersion` or requests an unrecognized revision during `initialize`.
+pub const LEGACY_INITIALIZE_PROTOCOL_VERSION: &str = "2025-11-25";
+
+/// Guidance string advertised to MCP clients during `initialize` and `server/discover`.
 pub const SERVER_INSTRUCTIONS: &str = concat!(
     "CurveBook MCP server for scientific tables, statistical analysis, curve fitting, and publication figures. ",
     "Inspect state with `doc_inspect` (supports `detail: 'compact'|'standard'|'full'`, `sections`, `sheet_id`, `tab_id`, `max_rows`, `max_scalars`) or resources (`sheet://<id>`, `result://<id>?include_curves=false`). ",
@@ -49,8 +54,27 @@ pub const SERVER_INSTRUCTIONS: &str = concat!(
     "/automation/mcp.html",
 );
 
-/// MCP protocol revisions accepted when explicitly requested by a client during `initialize`.
-pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
+/// MCP protocol revisions supported by this server across legacy stateful `initialize` and
+/// stateless MCP 2.0 per-request `_meta` versioning.
+pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 5] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"];
+
+/// Legacy stateful MCP protocol revisions negotiated during `initialize`.
+pub const LEGACY_INITIALIZE_PROTOCOL_VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
+
+/// MCP 2.0 `_meta` key declaring the per-request protocol version.
+pub const META_PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+
+/// MCP 2.0 `_meta` key declaring per-request client capabilities (including extensions).
+pub const META_CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
+
+/// MCP 2.0 `_meta` key carrying `serverInfo` on `server/discover` responses.
+pub const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
+
+/// Official MCP 2.0 Tasks extension identifier (`SEP-2663`).
+pub const EXT_TASKS: &str = "io.modelcontextprotocol/tasks";
+
+/// Cache TTL advertised on `server/discover` responses (1 hour, private scope).
+const DISCOVER_TTL_MS: u64 = 3_600_000;
 
 /// Compact 64x64 CurveBook PNG app icon embedded offline for `serverInfo.icons`.
 const SERVER_ICON_PNG_64: &[u8] = include_bytes!("../../../../assets/app-icon/hicolor/64x64/apps/org.curvebook.CurveBook.png");
@@ -108,6 +132,10 @@ pub const ERR_SERVER_BUSY: i64 = -32000;
 
 /// MCP Resource not found error code.
 pub const ERR_RESOURCE_NOT_FOUND: i64 = -32002;
+
+/// MCP 2.0 `UnsupportedProtocolVersionError` code returned when a per-request `_meta` protocol
+/// version is not in [`SUPPORTED_PROTOCOL_VERSIONS`].
+pub const ERR_UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
 
 /// Wire framing mode detected for an inbound JSON-RPC message and mirrored on outbound replies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -402,11 +430,18 @@ fn dispatch_method(req_id: Option<Value>, method: &str, params: Value, state: &m
     }
 
     let id = req_id?;
+    let request_protocol_version = match validate_request_meta_protocol_version(&params) {
+        Ok(ver) => ver,
+        Err(err_resp) => return Some(err_resp(id)),
+    };
     if method == "ping" {
         return Some(JsonRpcResponse::ok(id, json!({})));
     }
     if state.is_shutting_down() {
         return Some(JsonRpcResponse::err(id, ERR_INVALID_REQUEST, "server is shutting down", None));
+    }
+    if method == "server/discover" {
+        return Some(handle_server_discover(id, &params));
     }
     if method == "initialize" {
         if state.is_initialized() {
@@ -418,7 +453,8 @@ fn dispatch_method(req_id: Option<Value>, method: &str, params: Value, state: &m
         state.mark_shutting_down();
         return Some(JsonRpcResponse::ok(id, json!({})));
     }
-    if state.requires_initialize() && !state.is_initialized() {
+    let is_stateless_v2 = request_protocol_version == Some(MCP_PROTOCOL_VERSION);
+    if state.requires_initialize() && !state.is_initialized() && !is_stateless_v2 {
         return Some(JsonRpcResponse::err(id, ERR_INVALID_REQUEST, "server is not initialized; call initialize first", None));
     }
 
@@ -427,6 +463,8 @@ fn dispatch_method(req_id: Option<Value>, method: &str, params: Value, state: &m
     let response = match method {
         "tools/list" => handle_tools_list(id, &params, state),
         "tools/call" => handle_tools_call(id, params, state),
+        "tasks/get" => handle_tasks_get(id, &params, state),
+        "tasks/cancel" => handle_tasks_cancel(id, &params, state),
         "resources/list" => handle_resources_list(id, &params, state),
         "resources/templates/list" => handle_resources_templates_list(id, &params),
         "resources/read" => handle_resources_read(id, &params, state),
@@ -468,6 +506,115 @@ where
     }
 }
 
+fn validate_request_meta_protocol_version(params: &Value) -> Result<Option<&'static str>, Box<dyn FnOnce(Value) -> JsonRpcResponse>> {
+    let Some(map) = params.as_object() else {
+        return Ok(None);
+    };
+    let Some(meta_val) = map.get("_meta") else {
+        return Ok(None);
+    };
+    if meta_val.is_null() {
+        return Ok(None);
+    }
+    let Some(meta) = meta_val.as_object() else {
+        return Err(Box::new(|id| JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "\"_meta\" must be an object", None)));
+    };
+    let Some(raw_ver) = meta.get(META_PROTOCOL_VERSION) else {
+        return Ok(None);
+    };
+    if raw_ver.is_null() {
+        return Ok(None);
+    }
+    let Some(requested) = raw_ver.as_str().filter(|s| !s.trim().is_empty()) else {
+        return Err(Box::new(|id| {
+            JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "\"_meta.io.modelcontextprotocol/protocolVersion\" must be a non-empty string", None)
+        }));
+    };
+    for candidate in SUPPORTED_PROTOCOL_VERSIONS {
+        if requested == candidate {
+            return Ok(Some(candidate));
+        }
+    }
+    let requested_owned = requested.to_owned();
+    Err(Box::new(move |id| {
+        JsonRpcResponse::err(
+            id,
+            ERR_UNSUPPORTED_PROTOCOL_VERSION,
+            format!("Unsupported protocol version: {requested_owned}"),
+            Some(json!({
+                "requested": requested_owned,
+                "supported": SUPPORTED_PROTOCOL_VERSIONS,
+            })),
+        )
+    }))
+}
+
+fn server_info_json() -> Value {
+    json!({
+        "name": SERVER_NAME,
+        "title": "CurveBook",
+        "version": env!("CARGO_PKG_VERSION"),
+        "description": "Offline biostatistics, curve fitting, ANOVA, survival, .pzfx/.prism import, and publication graphs.",
+        "websiteUrl": "https://curvebook.org",
+        "icons": [
+            {
+                "src": server_icon_data_uri(),
+                "mimeType": "image/png",
+                "sizes": ["64x64"]
+            }
+        ]
+    })
+}
+
+fn server_capabilities_json() -> Value {
+    json!({
+        "tools": {
+            "listChanged": true
+        },
+        "resources": {
+            "subscribe": false,
+            "listChanged": true
+        },
+        "prompts": {
+            "listChanged": false
+        },
+        "completions": {},
+        "logging": {},
+        "extensions": {
+            EXT_TASKS: {
+                "cancel": true,
+                "requests": {
+                    "tools": {
+                        "call": {}
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn handle_server_discover(id: Value, params: &Value) -> JsonRpcResponse {
+    if !params.is_object() {
+        return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "server/discover params must be an object", None);
+    }
+    let info = server_info_json();
+    JsonRpcResponse::ok(
+        id,
+        json!({
+            "resultType": "complete",
+            "supportedVersions": SUPPORTED_PROTOCOL_VERSIONS,
+            "capabilities": server_capabilities_json(),
+            "serverInfo": info,
+            "_meta": {
+                META_SERVER_INFO: server_info_json()
+            },
+            "instructions": SERVER_INSTRUCTIONS,
+            "ttlMs": DISCOVER_TTL_MS,
+            "cacheScope": "private"
+        }),
+    )
+}
+
 fn handle_initialize(id: Value, params: &Value, state: &mut McpServerState) -> JsonRpcResponse {
     if !params.is_object() {
         return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "initialize params must be an object", None);
@@ -479,34 +626,8 @@ fn handle_initialize(id: Value, params: &Value, state: &mut McpServerState) -> J
         id,
         json!({
             "protocolVersion": negotiated,
-            "capabilities": {
-                "tools": {
-                    "listChanged": true
-                },
-                "resources": {
-                    "subscribe": false,
-                    "listChanged": true
-                },
-                "prompts": {
-                    "listChanged": false
-                },
-                "completions": {},
-                "logging": {}
-            },
-            "serverInfo": {
-                "name": SERVER_NAME,
-                "title": "CurveBook",
-                "version": env!("CARGO_PKG_VERSION"),
-                "description": "Offline biostatistics, curve fitting, ANOVA, survival, .pzfx/.prism import, and publication graphs.",
-                "websiteUrl": "https://curvebook.org",
-                "icons": [
-                    {
-                        "src": server_icon_data_uri(),
-                        "mimeType": "image/png",
-                        "sizes": ["64x64"]
-                    }
-                ]
-            },
+            "capabilities": server_capabilities_json(),
+            "serverInfo": server_info_json(),
             "instructions": SERVER_INSTRUCTIONS
         }),
     )
@@ -514,13 +635,40 @@ fn handle_initialize(id: Value, params: &Value, state: &mut McpServerState) -> J
 
 fn negotiate_protocol_version(requested: Option<&str>) -> &'static str {
     if let Some(req) = requested {
-        for candidate in SUPPORTED_PROTOCOL_VERSIONS {
+        for candidate in LEGACY_INITIALIZE_PROTOCOL_VERSIONS {
             if req == candidate {
                 return candidate;
             }
         }
     }
-    MCP_PROTOCOL_VERSION
+    LEGACY_INITIALIZE_PROTOCOL_VERSION
+}
+
+fn handle_tasks_get(id: Value, params: &Value, state: &mut McpServerState) -> JsonRpcResponse {
+    let Some(map) = params.as_object() else {
+        return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "tasks/get params must be an object", None);
+    };
+    let Some(task_id) = map.get("taskId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+        return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "tasks/get requires a non-empty string \"taskId\"", None);
+    };
+    let registry = state.task_registry();
+    match registry.get_task(task_id, state) {
+        Ok(result) => JsonRpcResponse::ok(id, result),
+        Err((code, msg)) => JsonRpcResponse::err(id, code, msg, None),
+    }
+}
+
+fn handle_tasks_cancel(id: Value, params: &Value, state: &mut McpServerState) -> JsonRpcResponse {
+    let Some(map) = params.as_object() else {
+        return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "tasks/cancel params must be an object", None);
+    };
+    let Some(task_id) = map.get("taskId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+        return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "tasks/cancel requires a non-empty string \"taskId\"", None);
+    };
+    match state.task_registry().cancel_task(task_id) {
+        Ok(result) => JsonRpcResponse::ok(id, result),
+        Err((code, msg)) => JsonRpcResponse::err(id, code, msg, None),
+    }
 }
 
 fn handle_tools_list(id: Value, params: &Value, state: &mut McpServerState) -> JsonRpcResponse {
@@ -670,6 +818,21 @@ fn handle_tools_call(id: Value, params: Value, state: &mut McpServerState) -> Js
         Ok(tok) => tok,
         Err(msg) => return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, msg, None),
     };
+    let task_opt_in = match tasks::extract_task_opt_in(map) {
+        Ok(opt) => opt,
+        Err(msg) => return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, msg, None),
+    };
+
+    if let Some(task_options) = task_opt_in
+        && state.control_port().is_none()
+        && !state.has_gui_host()
+        && tasks::is_task_eligible_tool(name, &arguments)
+    {
+        return match state.task_registry().submit_tool_task(state, name.to_owned(), arguments, task_options) {
+            Ok(create_task_result) => JsonRpcResponse::ok(id, create_task_result),
+            Err((code, msg)) => JsonRpcResponse::err(id, code, msg, None),
+        };
+    }
 
     let may_change_sheets = tool_may_change_sheet_inventory(name, &arguments);
     let is_non_atomic_batch = name == "command_batch" && arguments.get("atomic").and_then(Value::as_bool) != Some(true);

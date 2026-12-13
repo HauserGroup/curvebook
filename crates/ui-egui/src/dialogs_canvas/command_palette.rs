@@ -202,14 +202,7 @@ impl CommandPaletteState {
         let shortcut = self.resolve_shortcut(shortcuts, spec.id, spec.default_shortcut);
         let resolved_label = menu_labels
             .map_or(spec.label, |(map, loc)| map.get(spec.id).copied().unwrap_or_else(|| crate::i18n::command_label(loc, spec.id, spec.label)));
-        let base_spec = score_command(q, spec.id, spec.label, search_menu, &shortcut);
-        let base = if resolved_label == spec.label {
-            base_spec
-        } else {
-            let base_resolved = score_command(q, spec.id, resolved_label, search_menu, &shortcut);
-            [base_spec, base_resolved].into_iter().flatten().max()
-        };
-        let score = score_palette_entry(q, base, spec.summary, spec.beginner)?;
+        let score = score_command(q, &spec, resolved_label, search_menu, &shortcut)?;
         Some(CommandPaletteEntry {
             id: spec.id,
             label: resolved_label,
@@ -269,23 +262,6 @@ impl CommandPaletteState {
         results.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.id.cmp(b.id)));
         results
     }
-}
-
-fn score_palette_entry(query: &str, base_score: Option<i32>, summary: &str, beginner: &str) -> Option<i32> {
-    if let Some(score) = base_score {
-        return Some(score);
-    }
-    let needle = query.trim().to_ascii_lowercase();
-    if needle.is_empty() {
-        return Some(0);
-    }
-    if summary.to_ascii_lowercase().contains(&needle) {
-        return Some(40);
-    }
-    if beginner.to_ascii_lowercase().contains(&needle) {
-        return Some(30);
-    }
-    None
 }
 
 impl CommandPaletteState {
@@ -423,17 +399,22 @@ fn build_default_params(command_id: &str, session: Option<&Session>) -> Value {
     Value::Object(obj)
 }
 
-fn score_command(query: &str, id: &str, label: &str, menu_path: &str, shortcut: &str) -> Option<i32> {
+fn score_command(query: &str, spec: &PaletteCandidate<'_>, resolved_label: &str, menu_path: &str, shortcut: &str) -> Option<i32> {
+    use crate::search_match::{WeightedField, match_multi_field};
+
     if query.is_empty() {
         return Some(0);
     }
-    let best_id = fuzzy_score(query, id);
-    let best_label = fuzzy_score(query, label);
-    let best_menu = fuzzy_score(query, menu_path);
-    let best_shortcut = fuzzy_score(query, shortcut);
-    [best_label.map(|s| s + 25), best_id.map(|s| s + 20), best_menu, best_shortcut].into_iter().flatten().max()
-}
-
-fn fuzzy_score(needle: &str, haystack: &str) -> Option<i32> {
-    crate::search_engine::fuzzy_match_with_spans(needle, haystack).map(|(score, _)| score)
+    let mut fields = vec![
+        WeightedField::primary(resolved_label, 25),
+        WeightedField::secondary(spec.id, 20),
+        WeightedField::secondary(menu_path, 0),
+        WeightedField::secondary(shortcut, 0),
+        WeightedField::secondary(spec.summary, -100),
+        WeightedField::secondary(spec.beginner, -150),
+    ];
+    if resolved_label != spec.label {
+        fields.push(WeightedField::secondary(spec.label, 25));
+    }
+    match_multi_field(query, &fields).map(|(score, _)| score)
 }

@@ -188,6 +188,11 @@ pub fn integrate_adaptive<F: FnMut(f64) -> f64>(mut f: F, a: f64, b: f64, option
     if !a.is_finite() || !b.is_finite() {
         return Err(MathError::DomainError { name: "interval", value: a + b });
     }
+    for (name, tol) in [("abs_tol", options.abs_tol), ("rel_tol", options.rel_tol)] {
+        if !(tol.is_finite() && tol >= 0.0) {
+            return Err(MathError::DomainError { name, value: tol });
+        }
+    }
     if a == b {
         return Ok(0.0);
     }
@@ -221,13 +226,18 @@ pub fn integrate_adaptive<F: FnMut(f64) -> f64>(mut f: F, a: f64, b: f64, option
         }
         let (est_l, err_l) = gauss_kronrod_15_panel(&mut f, worst.a, mid);
         let (est_r, err_r) = gauss_kronrod_15_panel(&mut f, mid, worst.b);
-        if !est_l.is_finite() || !est_r.is_finite() {
-            return Err(MathError::DomainError { name: "integrand", value: est_l + est_r });
+        if !est_l.is_finite() || !est_r.is_finite() || !err_l.is_finite() || !err_r.is_finite() {
+            return Err(MathError::DomainError { name: "integrand", value: est_l + est_r + err_l + err_r });
         }
         total_est += (est_l + est_r) - worst.est;
-        total_err += (err_l + err_r) - worst.err;
         pool.push(SubInterval { a: worst.a, b: mid, est: est_l, err: err_l });
         pool.push(SubInterval { a: mid, b: worst.b, est: est_r, err: err_r });
+        // Recompute from the pool (compensated) instead of incrementally to avoid cancellation drift.
+        let mut err_acc = NeumaierSum::new();
+        for item in &pool {
+            err_acc.add(item.err);
+        }
+        total_err = err_acc.total();
     }
 
     let mut sum_acc = NeumaierSum::new();
@@ -241,6 +251,21 @@ pub fn integrate_adaptive<F: FnMut(f64) -> f64>(mut f: F, a: f64, b: f64, option
 
 #[cfg(test)]
 mod tests {
+    use crate::error::MathError;
+
+    #[test]
+    fn adaptive_rejects_invalid_tolerances_and_non_finite_panel_error() {
+        for bad in [f64::NAN, f64::INFINITY, -1.0] {
+            let abs = QuadOptions { abs_tol: bad, ..QuadOptions::default() };
+            assert!(matches!(integrate_adaptive(|x| x, 0.0, 1.0, abs), Err(MathError::DomainError { name: "abs_tol", .. })));
+            let rel = QuadOptions { rel_tol: bad, ..QuadOptions::default() };
+            assert!(matches!(integrate_adaptive(|x| x, 0.0, 1.0, rel), Err(MathError::DomainError { name: "rel_tol", .. })));
+        }
+        // Finite estimate but overflowing error term in a refined panel must be a typed error, not NaN bookkeeping.
+        let r = integrate_adaptive(|x| if x < 0.5 { 1e300 * (1.0 + x.sin()) } else { 1e-300 }, 0.0, 1.0, QuadOptions::default());
+        assert!(r.is_err() || r.is_ok_and(f64::is_finite));
+    }
+
     use super::{QuadOptions, gauss_kronrod_15_panel, gauss_legendre_32, gauss_legendre_64, integrate_adaptive};
 
     #[test]

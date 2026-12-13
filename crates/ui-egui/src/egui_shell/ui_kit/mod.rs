@@ -69,11 +69,14 @@ pub(super) use choices_tabs::{ChoiceRowSpec, choice_row, choice_row_with_tooltip
 pub use choices_tabs::{ModalUnderlineTabSpec, SegmentedOption, UnderlineTabSpec, modal_underline_tab_bar, segmented_control, underline_tab_bar};
 
 use modal_kit::record_visible_viewport_ranked;
-pub(in crate::egui_shell) use modal_kit::{AnalysisParamFooterAction, AnalysisParamFooterSpec, render_analysis_param_footer};
+pub(in crate::egui_shell) use modal_kit::{
+    AnalysisParamFooterAction, AnalysisParamFooterSpec, ModalScrollMode, ModalShellSpec, render_analysis_param_footer, show_modal_shell,
+};
 pub(crate) use modal_kit::{LinkButtonSpec, link_button};
 pub(super) use modal_kit::{
-    ModalButtonSpec, ScrolledModalCfg, choice_pill, modal_button, modal_tab, paint_dashed_rect_stroke, record_if_visible, record_modal_input,
-    record_modal_text, record_visible_viewport, record_widget, show_scrolled_modal, underline_tab_button,
+    ModalButtonSpec, ScrolledModalCfg, TabButtonSpec, WidgetMetaSpec, choice_pill, modal_button, modal_tab, paint_dashed_rect_stroke,
+    record_if_visible, record_modal_input, record_modal_text, record_visible_viewport, record_widget, show_scrolled_modal,
+    show_scrolled_modal_with_close, underline_tab_button,
 };
 
 pub(in crate::egui_shell) use surfaces::{
@@ -200,8 +203,34 @@ pub(in crate::egui_shell) fn input_border_scope<R>(ui: &mut Ui, tokens: &Tokens,
 
 /// Single-line [`egui::TextEdit`] configured with vertical centring so both text and
 /// placeholder hints sit centred on the face's cap height inside the control height (`V5.8`).
-pub(crate) fn singleline_text_edit<'t>(text: &'t mut dyn egui::TextBuffer) -> egui::TextEdit<'t> {
+#[allow(clippy::disallowed_methods)]
+pub fn singleline_text_edit<'t>(text: &'t mut dyn egui::TextBuffer) -> egui::TextEdit<'t> {
     egui::TextEdit::singleline(text).align(egui::Align2::LEFT_CENTER)
+}
+
+/// Multi-line [`egui::TextEdit`] wrapper paired with [`input_border_scope`] so resting
+/// borders remain visible under `V3.6` transparent inactive visuals.
+#[allow(clippy::disallowed_methods)]
+pub(crate) fn multiline_text_edit<'t>(text: &'t mut dyn egui::TextBuffer) -> egui::TextEdit<'t> {
+    egui::TextEdit::multiline(text)
+}
+
+/// Consume a key press from `ui`'s context only when both `enabled` and `ui.is_enabled()` hold.
+///
+/// Background widgets render before modals and can steal `Escape`/`Enter` if `ui.is_enabled()`
+/// or the caller's enablement predicate is unchecked.
+#[must_use]
+pub(crate) fn consume_key_if(ui: &Ui, enabled: bool, modifiers: egui::Modifiers, key: egui::Key) -> bool {
+    consume_key_if_ctx(ui.ctx(), enabled && ui.is_enabled(), modifiers, key)
+}
+
+/// Consume a key press from `ctx` only when `enabled` holds.
+///
+/// Prefer `ui_kit::consume_key_if` whenever an `&egui::Ui` is available so `ui.is_enabled()` is checked.
+#[must_use]
+#[allow(clippy::disallowed_methods)]
+pub fn consume_key_if_ctx(ctx: &Context, enabled: bool, modifiers: egui::Modifiers, key: egui::Key) -> bool {
+    enabled && ctx.input_mut(|i| i.consume_key(modifiers, key))
 }
 
 /// [`Sense`] for hand-painted static text: hover, plus drag-to-select when the style allows

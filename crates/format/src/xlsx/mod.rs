@@ -1343,15 +1343,27 @@ fn clamp_header_title(raw: &str) -> Result<String, FormatError> {
     Ok(clipped)
 }
 
-fn clamp_title(raw: &str, kind: &str, warnings: &mut Vec<ImportWarning>) -> String {
-    let trimmed = raw.trim();
-    if trimmed.len() <= MAX_TITLE_BYTES && validate_title(trimmed).is_ok() {
-        return trimmed.to_owned();
+fn sanitize_title_control_chars(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.trim().chars() {
+        if ch.is_control() {
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
     }
-    let clipped = truncate_utf8_to_bytes(trimmed, MAX_TITLE_BYTES.saturating_sub(3));
+    out.trim().to_owned()
+}
+
+fn clamp_title(raw: &str, kind: &str, warnings: &mut Vec<ImportWarning>) -> String {
+    let sanitized = sanitize_title_control_chars(raw);
+    if sanitized.len() <= MAX_TITLE_BYTES {
+        return sanitized;
+    }
+    let clipped = truncate_utf8_to_bytes(&sanitized, MAX_TITLE_BYTES.saturating_sub(3));
     warnings.push(ImportWarning::new(
         ImportWarningKind::TruncatedTitle,
-        trimmed.chars().take(64).collect::<String>(),
+        sanitized.chars().take(64).collect::<String>(),
         format!("truncated oversized {kind} title to {MAX_TITLE_BYTES} bytes"),
     ));
     format!("{clipped}...")

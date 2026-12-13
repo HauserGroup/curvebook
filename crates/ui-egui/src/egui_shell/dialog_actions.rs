@@ -49,10 +49,7 @@ pub(crate) fn execute_dialog_button_action(app: &mut UiApp, action: &str) -> Res
             app.canvas_dialogs.export_figure = app.saved_export_figure_default().cloned().unwrap_or_default();
             app.egui_views.app_modals.reset_export_figure();
         }
-        app.egui_views.stats_modals.open_session_sheet_id = None;
-        app.egui_views.stats_modals.numeric_field_errors.clear();
-        super::fit_modal::reset_session_drafts(&mut app.egui_views.fit_modal);
-        clear_modal_text_buffers(app);
+        reset_analysis_modal_drafts(app);
         close_active_modal(app);
         return Ok(json!({ "action": "cancel", "closed": true, "previous_dialog": prev }));
     }
@@ -64,6 +61,17 @@ pub(crate) fn execute_dialog_button_action(app: &mut UiApp, action: &str) -> Res
         return Err(disabled_err(check.disabled_reason.unwrap_or_else(|| format!("dialog button `{action}` is currently disabled"))));
     }
     commit_active_dialog_action(app, &norm, &Value::Null)
+}
+
+/// Clear every Fit / Transform / Analyze modal draft so the next modal session starts clean.
+fn reset_analysis_modal_drafts(app: &mut UiApp) {
+    super::fit_modal::reset_session_drafts(&mut app.egui_views.fit_modal);
+    clear_modal_text_buffers(app);
+    crate::dialogs_canvas::clear_fit_parameter_inputs(app);
+    app.egui_views.stats_modals.open_session_sheet_id = None;
+    app.egui_views.stats_modals.numeric_field_errors.clear();
+    app.egui_views.transform_modals.synced_edit_sheet_id = None;
+    app.canvas_dialogs.analyze.extracted_result_tab_id = None;
 }
 
 fn try_execute_internal_modal_action(app: &mut UiApp, action: &str) -> Result<Option<Value>, EngineError> {
@@ -186,8 +194,7 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                     Ok(res)
                 }
                 ActiveDialog::FormatEmbeddedTable { .. } => {
-                    let doc = app.document().clone();
-                    let intent = app.canvas_dialogs.format_embedded_table.commit_intent(&doc);
+                    let intent = app.canvas_dialogs.format_embedded_table.commit_intent(app.session.document());
                     commit_single_intent(app, intent, act != "apply")
                 }
                 ActiveDialog::FormatImage { .. } => commit_single_intent(app, app.canvas_dialogs.format_image.commit_intent(), act != "apply"),
@@ -246,33 +253,12 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                         "unit": export_opts.unit,
                         "emf": export_opts.format == crate::dialogs_canvas::ExportFigureFormat::Emf,
                     });
-                    let mut res = if batch_scope {
-                        let is_multi_pdf = matches!(app.canvas_dialogs.export_figure.format, crate::dialogs_canvas::ExportFigureFormat::Pdf)
-                            && selected_renderables.len() >= 2;
-                        if is_multi_pdf {
-                            let (_, mut params) = super::app_modals::export_figure_command_and_params(app, false, &selected_renderables[0]);
-                            if let Some(obj) = params.as_object_mut() {
-                                obj.remove("sheet_id");
-                                let ids: Vec<&str> = selected_renderables.iter().map(SheetId::as_str).collect();
-                                obj.insert(String::from("sheet_ids"), json!(ids));
-                            }
-                            commit_single_intent(app, Some(curvebook_tools::ToolCommandIntent::new("export.pdf", params)), true)?
-                        } else {
-                            let cmds = selected_renderables
-                                .iter()
-                                .map(|sid| {
-                                    let is_layout = app.document().layout_sheet(sid).is_some();
-                                    let (cmd, params) = super::app_modals::export_figure_command_and_params(app, is_layout, sid);
-                                    curvebook_tools::ToolCommandIntent::new(cmd, params)
-                                })
-                                .collect();
-                            commit_many_intents_opt_close(app, cmds, true)?
-                        }
-                    } else {
-                        let is_layout = app.document().layout_sheet(&sheet_id).is_some();
-                        let (cmd, params) = super::app_modals::export_figure_command_and_params(app, is_layout, &sheet_id);
-                        commit_single_intent(app, Some(curvebook_tools::ToolCommandIntent::new(cmd, params)), true)?
-                    };
+                    let mut cmds: Vec<_> = super::app_modals::build_export_figure_commands(app, &sheet_id, batch_scope, &selected_renderables)
+                        .into_iter()
+                        .map(|(cmd, params)| curvebook_tools::ToolCommandIntent::new(cmd, params))
+                        .collect();
+                    let mut res =
+                        if cmds.len() == 1 { commit_single_intent(app, cmds.pop(), true)? } else { commit_many_intents_opt_close(app, cmds, true)? };
                     app.set_saved_export_figure_default(Some(app.canvas_dialogs.export_figure.clone()));
                     app.egui_views.app_modals.reset_export_figure();
                     if let Some(obj) = res.as_object_mut() {
@@ -331,8 +317,8 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                 ActiveDialog::RandomSampleRows { .. } => commit_single_intent(app, app.canvas_dialogs.random_sample_rows.commit_intent(), true),
                 ActiveDialog::SimulateDistributions => commit_single_intent(app, app.canvas_dialogs.simulate_distributions.commit_intent(), true),
                 ActiveDialog::InsertModelEquation { .. } => {
-                    let doc = app.document().clone();
-                    commit_single_intent(app, app.canvas_dialogs.insert_model_equation.commit_intent(Some(&doc)), true)
+                    let intent = app.canvas_dialogs.insert_model_equation.commit_intent(Some(app.session.document()));
+                    commit_single_intent(app, intent, true)
                 }
                 ActiveDialog::CreateGraph { .. } => commit_single_intent(app, app.canvas_dialogs.create_graph.commit_intent(), true),
                 ActiveDialog::EqualizeScaling { .. } => commit_single_intent(app, app.canvas_dialogs.equalize_scaling.commit_intent(), true),
@@ -352,8 +338,8 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                             timestamp_utc: None,
                         },
                     ))?;
-                    let doc = app.document().clone();
-                    app.canvas_dialogs.checkpoints.name_draft = format!("Checkpoint {}", doc.checkpoints.len() + 1);
+                    let next_checkpoint = app.session.document().checkpoints.len() + 1;
+                    app.canvas_dialogs.checkpoints.name_draft = format!("Checkpoint {next_checkpoint}");
                     app.canvas_dialogs.checkpoints.note_draft.clear();
                     app.interaction.text_field_buffers.remove("checkpoints.name");
                     app.interaction.text_field_buffers.remove("checkpoints.note");
@@ -480,11 +466,10 @@ fn apply_ext01_default_nonlinear_equation(doc: &ProjectDocument, analyze: &Analy
 }
 
 fn stage_pending_analysis_create(app: &mut UiApp, pending_extract: Option<(SheetId, String)>) -> Result<Value, EngineError> {
-    let doc = app.document().clone();
     let src_id = app.canvas_dialogs.analyze.source_sheet_id.clone().ok_or_else(|| bad_input("Analyze selection incomplete"))?;
     let mut kind = app.canvas_dialogs.analyze.build_analysis_kind().ok_or_else(|| bad_input("Analyze selection incomplete"))?;
     if let AnalysisKind::NonlinearRegression(nl) = &mut kind
-        && let Some(suggested) = resolve_ext01_equation(&doc, &app.canvas_dialogs.analyze, &src_id, &nl.mv_x_columns)
+        && let Some(suggested) = resolve_ext01_equation(app.session.document(), &app.canvas_dialogs.analyze, &src_id, &nl.mv_x_columns)
     {
         nl.equation_id = suggested;
     }
@@ -494,17 +479,11 @@ fn stage_pending_analysis_create(app: &mut UiApp, pending_extract: Option<(Sheet
 
     let az_mv_corr = app.canvas_dialogs.analyze.mv_corr.clone();
 
-    super::fit_modal::reset_session_drafts(&mut app.egui_views.fit_modal);
-    clear_modal_text_buffers(app);
-    crate::dialogs_canvas::clear_fit_parameter_inputs(app);
-    app.egui_views.stats_modals.open_session_sheet_id = None;
-    app.egui_views.stats_modals.numeric_field_errors.clear();
-    app.egui_views.transform_modals.synced_edit_sheet_id = None;
-    app.canvas_dialogs.analyze.extracted_result_tab_id = None;
+    reset_analysis_modal_drafts(app);
     app.canvas_dialogs.analyze.duplicate_choice = crate::dialogs_canvas::DuplicateChoice::CreateNew;
     app.canvas_dialogs.analyze.duplicate_target_id = None;
 
-    let draft_id = app.canvas_dialogs.open_edit_parameters_for_create(&doc, spec, pending_extract);
+    let draft_id = app.canvas_dialogs.open_edit_parameters_for_create(app.session.document(), spec, pending_extract);
     app.canvas_dialogs.edit_params.mv_corr.copy_graph_flags_from(&az_mv_corr);
     Ok(json!({
         "action": "ok",
@@ -802,21 +781,14 @@ fn commit_analyze_sheet_action(app: &mut UiApp, params: &Value) -> Result<Value,
 }
 
 fn stage_existing_edit_parameters(app: &mut UiApp, target_id: &SheetId) -> Result<Value, EngineError> {
-    let doc = app.document().clone();
-    if doc.result_sheet(target_id).is_none() {
+    if app.session.document().result_sheet(target_id).is_none() {
         return Err(EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{}` not found", target_id.as_str())));
     }
-    super::fit_modal::reset_session_drafts(&mut app.egui_views.fit_modal);
-    clear_modal_text_buffers(app);
-    crate::dialogs_canvas::clear_fit_parameter_inputs(app);
-    app.egui_views.stats_modals.open_session_sheet_id = None;
-    app.egui_views.stats_modals.numeric_field_errors.clear();
-    app.egui_views.transform_modals.synced_edit_sheet_id = None;
-    app.canvas_dialogs.analyze.extracted_result_tab_id = None;
+    reset_analysis_modal_drafts(app);
     app.canvas_dialogs.analyze.duplicate_choice = crate::dialogs_canvas::DuplicateChoice::CreateNew;
     app.canvas_dialogs.analyze.duplicate_target_id = None;
 
-    if !app.canvas_dialogs.open_edit_parameters(&doc, target_id) {
+    if !app.canvas_dialogs.open_edit_parameters(app.session.document(), target_id) {
         return Err(EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{}` not found", target_id.as_str())));
     }
     Ok(json!({
@@ -842,7 +814,6 @@ fn commit_duplicate_prompt(app: &mut UiApp, existing_ids: &[SheetId], params: &V
         Some(v) => Some(v),
         None => params.get("fields").and_then(Value::as_object).and_then(|f| f.get("choice")),
     };
-    let doc_snap = app.document().clone();
     let intent = match raw_choice {
         None | Some(Value::Null) => {
             if app.canvas_dialogs.analyze.duplicate_choice == crate::dialogs_canvas::DuplicateChoice::ModifyExisting {
@@ -861,7 +832,7 @@ fn commit_duplicate_prompt(app: &mut UiApp, existing_ids: &[SheetId], params: &V
                 let choice = AnalyzeDuplicateChoice::ModifyExisting(target_id);
                 app.canvas_dialogs
                     .analyze
-                    .resolve_duplicate_choice_for_doc(Some(&doc_snap), &choice)
+                    .resolve_duplicate_choice_for_doc(Some(app.session.document()), &choice)
                     .ok_or_else(|| bad_input("failed to resolve duplicate analysis choice"))?
             } else {
                 app.canvas_dialogs
@@ -884,7 +855,7 @@ fn commit_duplicate_prompt(app: &mut UiApp, existing_ids: &[SheetId], params: &V
             };
             app.canvas_dialogs
                 .analyze
-                .resolve_duplicate_choice_for_doc(Some(&doc_snap), &choice)
+                .resolve_duplicate_choice_for_doc(Some(app.session.document()), &choice)
                 .ok_or_else(|| bad_input("failed to resolve duplicate analysis choice"))?
         }
     };
@@ -943,8 +914,8 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
             None
         }
     });
-    let doc = app.document().clone();
-    let mut intents = app.canvas_dialogs.edit_params.commit_intents(Some(&doc));
+    let doc = app.session.document();
+    let mut intents = app.canvas_dialogs.edit_params.commit_intents(Some(doc));
     if !was_pending_create
         && create_normalize_graph
         && let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog
@@ -1000,12 +971,8 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
         app.set_saved_descriptive_default(Some(desc_default));
     }
     if close {
-        super::fit_modal::reset_session_drafts(&mut app.egui_views.fit_modal);
         close_active_modal(app);
-        clear_modal_text_buffers(app);
-        app.egui_views.stats_modals.open_session_sheet_id = None;
-        app.egui_views.stats_modals.numeric_field_errors.clear();
-        app.egui_views.transform_modals.synced_edit_sheet_id = None;
+        reset_analysis_modal_drafts(app);
     }
     if was_pending_create && let Some(new_id) = primary_out.payload.get("sheet_id").and_then(Value::as_str) {
         let _ = app.execute_typed(curvebook_engine::EngineCommand::SheetSelect(curvebook_engine::cmd::sheet::SelectSheetParams {
@@ -1013,8 +980,7 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
             mode: None,
         }));
         if let Ok(sid) = SheetId::try_new(new_id) {
-            let doc_after = app.document().clone();
-            app.canvas_dialogs.on_sheet_selected_with_auto_modal(&doc_after, &sid, false);
+            app.canvas_dialogs.on_sheet_selected_with_auto_modal(app.session.document(), &sid, false);
         }
     }
     Ok(json!({ "action": action, "mutated": primary_out.mutated, "closed": close, "payload": primary_out.payload }))
@@ -1363,7 +1329,7 @@ fn try_toggle_edit_params_click(app: &mut UiApp, wid: &str) -> Result<Option<Val
                     OneWayMethod::LognormalWelchBf => OneWayMethod::BrownForsytheAndWelch,
                     OneWayMethod::RepeatedMeasures { geisser_greenhouse } => OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse },
                     OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse } => OneWayMethod::RepeatedMeasures { geisser_greenhouse },
-                    OneWayMethod::KruskalWallis | OneWayMethod::Friedman => a.method,
+                    OneWayMethod::KruskalWallis | OneWayMethod::Friedman | OneWayMethod::TrimmedMeansAnova => a.method,
                 };
                 app.canvas_dialogs.edit_params.set_one_way_method(next_method);
             }

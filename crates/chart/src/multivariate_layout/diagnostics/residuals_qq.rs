@@ -313,8 +313,8 @@ fn extract_qq_pairs_from_tab(
         .into_iter()
         .enumerate()
         .map(|(k, (tab_i, exp, obs))| {
-            let source = if can_zip_sorted {
-                ctx.sorted_ds_vals[k].1.clone()
+            let source = if can_zip_sorted && let Some((_, src)) = ctx.sorted_ds_vals.get(k) {
+                src.clone()
             } else {
                 SourceCellId { sheet_id: ctx.fallback_sheet_id.clone(), row: tab_i, col: ctx.ds_col_idx, subcol: 0 }
             };

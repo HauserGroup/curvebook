@@ -32,7 +32,9 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
         return Err(format!("no `.yml`/`.yaml` workflows found in `{}/.github/workflows`", root.display()));
     }
     check_workflows_offline_yaml(root, &workflows)?;
-    check_action_files_offline_yaml(root, &collect_action_files(root)?)?;
+    let actions = collect_action_files(root)?;
+    check_action_files_offline_yaml(root, &actions)?;
+    check_toolchain_pins(root, &workflows, &actions)?;
 
     let shell_scripts = collect_shell_scripts(root)?;
     let in_ci = is_ci_env();
@@ -68,6 +70,46 @@ pub fn check_workflows_offline_yaml(root: &Path, workflows: &[String]) -> Result
 
 pub fn check_action_files_offline_yaml(root: &Path, actions: &[String]) -> Result<(), String> {
     actions.iter().try_for_each(|rel| check_yaml_file_offline(root, rel, false))
+}
+
+pub fn check_toolchain_pins(root: &Path, workflows: &[String], actions: &[String]) -> Result<(), String> {
+    let tc_path = root.join("rust-toolchain.toml");
+    if !tc_path.is_file() {
+        return Ok(());
+    }
+    let tc_text = std::fs::read_to_string(&tc_path).map_err(|e| format!("rust-toolchain.toml: {e}"))?;
+    let pinned = tc_text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("channel").and_then(|r| r.trim_start().strip_prefix('=')).map(|r| r.trim().trim_matches('"')))
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| String::from("rust-toolchain.toml: missing `channel = \"...\"`"))?;
+    for rel in workflows.iter().chain(actions.iter()) {
+        let text = std::fs::read_to_string(root.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
+        for (idx, line) in text.lines().enumerate() {
+            let trimmed = line.split('#').next().unwrap_or("").trim();
+            if let Some(val) = trimmed.strip_prefix("toolchain:") {
+                let v = val.trim().trim_matches(|c| c == '\'' || c == '"');
+                if !v.is_empty() && !v.contains("${{") && v != "nightly" && v != "stable" && v != "beta" {
+                    return Err(format!(
+                        "{}:{}: hardcoded Rust toolchain `{v}` (rust-toolchain.toml pins `{pinned}`); use `./.github/actions/rust-toolchain` instead",
+                        rel,
+                        idx + 1
+                    ));
+                }
+            }
+            if let Some(rest) = trimmed.split("--default-toolchain").nth(1) {
+                let tok = rest.split_whitespace().next().unwrap_or("").trim_matches(|c| c == '\'' || c == '"');
+                if !tok.is_empty() && !tok.starts_with('$') && tok != "nightly" {
+                    return Err(format!(
+                        "{}:{}: hardcoded `--default-toolchain {tok}` (rust-toolchain.toml pins `{pinned}`); derive it from `rust-toolchain.toml` instead",
+                        rel,
+                        idx + 1
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn check_yaml_file_offline(root: &Path, rel: &str, require_workflow_keys: bool) -> Result<(), String> {
@@ -273,6 +315,30 @@ mod tests {
         let actions = collect_action_files(dir.path()).unwrap();
         assert_eq!(actions, vec![".github/actions/setup/action.yml"]);
         assert!(check_action_files_offline_yaml(dir.path(), &actions).unwrap_err().contains("unclosed GitHub Actions expression"));
+
+        dir.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.99.1\"\n");
+        dir.write(
+            ".github/workflows/a.yml",
+            "name: A\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.github/actions/rust-toolchain\n",
+        );
+        dir.write(".github/actions/setup/action.yml", "name: Setup\nruns:\n  using: composite\n  steps:\n    - uses: dtolnay/rust-toolchain@abc\n      with:\n        toolchain: ${{ steps.read.outputs.channel }}\n");
+        assert!(check_toolchain_pins(dir.path(), &[String::from(".github/workflows/a.yml")], &actions).is_ok());
+        dir.write(
+            ".github/workflows/a.yml",
+            "name: A\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - with:\n          toolchain: \"1.99.1\"\n",
+        );
+        assert!(
+            check_toolchain_pins(dir.path(), &[String::from(".github/workflows/a.yml")], &actions).unwrap_err().contains("hardcoded Rust toolchain")
+        );
+        dir.write(
+            ".github/workflows/a.yml",
+            "name: A\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: rustup-init --default-toolchain 1.99.1\n",
+        );
+        assert!(
+            check_toolchain_pins(dir.path(), &[String::from(".github/workflows/a.yml")], &actions)
+                .unwrap_err()
+                .contains("hardcoded `--default-toolchain")
+        );
 
         assert!(report_lint_outcome(false, false, 1, 0).unwrap_err().contains("actionlint"));
         assert!(report_lint_outcome(false, false, 1, 2).unwrap_err().contains("neither `actionlint` nor `shellcheck`"));

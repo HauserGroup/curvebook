@@ -71,8 +71,15 @@ pub(crate) struct AnalysisStatsExtrasSchema {
     normality_only: Option<bool>,
     /// Emit normal and lognormal Q-Q coordinate tabs.
     emit_qq_tabs: Option<bool>,
-    /// Per-metric visibility toggles for Descriptive Statistics (`min_max_range`, `quartiles`, `mean_sd_sem`, `ci_of_mean`, `ci_of_sd`, `ci_of_median`, `cv_percent`, `geometric_mean`, `harmonic_mean`, `quadratic_mean`, `skewness_kurtosis`, `sum`).
+    /// Per-metric visibility toggles for Descriptive Statistics (`min_max_range`, `quartiles`, `mean_sd_sem`, `ci_of_mean`, `ci_of_sd`, `ci_of_median`, `cv_percent`, `geometric_mean`, `harmonic_mean`, `quadratic_mean`, `skewness_kurtosis`, `sum`, `robust_spread`, `trimmed_mean`).
     visible_metrics: Option<Value>,
+    /// Sample quantile estimator for Descriptive Statistics (`hyndman_fan_type6` default or `harrell_davis`).
+    quantile_estimator: Option<String>,
+    /// Proportion trimmed from each tail in `[0.0, 0.5)` for trimmed-mean descriptive stats, Yuen's test, and trimmed-means one-way ANOVA (default `0.20`).
+    #[schemars(range(min = 0.0, max = 0.4999))]
+    trim_proportion: Option<f64>,
+    /// Target population estimand for paired Yuen's test (`within_pair_differences` or `marginal_trimmed_means`).
+    paired_trimmed_estimand: Option<String>,
     /// Displayed significant-digit precision (1..=15) for Descriptive Statistics tables.
     #[schemars(range(min = 1, max = 15))]
     significant_digits: Option<u8>,
@@ -119,7 +126,7 @@ pub(crate) struct AnalysisStatsExtrasSchema {
 pub(crate) struct StatsRunSchema {
     #[serde(flatten)]
     base: AnalysisBaseSchema,
-    /// Statistical test shorthand (e.g. `unpaired_t`, `welch_t`, `paired_t`, `ratio_paired_t`, `one_sample_ratio_t`, `lognormal_t`, `lognormal_welch_t`, `mann_whitney`, `wilcoxon`, `one_sample_t`, `one_way_anova`, `welch_anova`, `rm_one_way_anova`, `lognormal_one_way_anova`, `lognormal_welch_anova`, `lognormal_rm_anova`, `kruskal_wallis`, `friedman`, `ancova`, `two_way_anova`, `three_way_anova`, `nested_t`, `nested_anova`, `descriptive`, `normality`, `frequency_distribution`, `rout`, `grubbs`, `levene`, `multiple_row_t_tests`, `contingency`, `fisher_exact`, `barnard_exact`, `cmh`, `kaplan_meier`, `cox_ph`, `competing_risks`, `roc`, `bland_altman`, `passing_bablok`, `pvalue_stack`, `power`, `monte_carlo`, `pca`, `correlation`, `kendall`, `clustering`, `manova`) or typed AnalysisKind object.
+    /// Statistical test shorthand (e.g. `unpaired_t`, `welch_t`, `paired_t`, `ratio_paired_t`, `one_sample_ratio_t`, `lognormal_t`, `lognormal_welch_t`, `mann_whitney`, `wilcoxon`, `shift_function`, `one_sample_t`, `one_way_anova`, `welch_anova`, `rm_one_way_anova`, `lognormal_one_way_anova`, `lognormal_welch_anova`, `lognormal_rm_anova`, `kruskal_wallis`, `friedman`, `ancova`, `two_way_anova`, `three_way_anova`, `nested_t`, `nested_anova`, `descriptive`, `normality`, `frequency_distribution`, `rout`, `grubbs`, `levene`, `multiple_row_t_tests`, `contingency`, `fisher_exact`, `barnard_exact`, `cmh`, `kaplan_meier`, `cox_ph`, `competing_risks`, `roc`, `bland_altman`, `passing_bablok`, `pvalue_stack`, `power`, `monte_carlo`, `pca`, `correlation`, `kendall`, `clustering`, `manova`) or typed AnalysisKind object.
     #[serde(default)]
     #[schemars(schema_with = "analysis_kind_schema")]
     kind: Option<Value>,
@@ -562,6 +569,9 @@ pub(super) fn validate_descriptive_spec_semantics(spec: &AnalysisSpec) -> Result
             }
         }
         AnalysisKind::DescriptiveStats(desc) => {
+            if !desc.trim_proportion.is_finite() || !(0.0..0.5).contains(&desc.trim_proportion) {
+                return Err(bad_input(format!("DescriptiveStats `trim_proportion` ({}) must be finite and lie in [0.0, 0.5)", desc.trim_proportion)));
+            }
             if let Some(d) = desc.significant_digits
                 && !(1..=15).contains(&d)
             {
@@ -572,6 +582,9 @@ pub(super) fn validate_descriptive_spec_semantics(spec: &AnalysisSpec) -> Result
             }
         }
         AnalysisKind::PValueStack(ps) => {
+            if !ps.threshold.is_finite() || ps.threshold <= 0.0 || ps.threshold >= 1.0 {
+                return Err(bad_input("`threshold` (`alpha` / `Q`) must be a finite number strictly in (0, 1)"));
+            }
             if let Some(col) = ps.column
                 && !spec.selected_data_sets.is_empty()
                 && spec.selected_data_sets.as_slice() != [col]
@@ -580,6 +593,29 @@ pub(super) fn validate_descriptive_spec_semantics(spec: &AnalysisSpec) -> Result
                     "`PValueStack` `column` ({col}) conflicts with `selected_data_sets` ({:?}); specify only one or match the single selected column",
                     spec.selected_data_sets
                 )));
+            }
+        }
+        AnalysisKind::PowerAnalysis(pa) => {
+            if let Some(ref info_id) = pa.info_sheet_id {
+                let _ = SheetId::try_new(info_id.as_str())?;
+            }
+            if let Some(d) = pa.assumed_true_effect
+                && !d.is_finite()
+            {
+                return Err(bad_input("`assumed_true_effect` must be a finite number"));
+            }
+            if let Some([lo, hi]) = pa.assumed_true_effect_range {
+                if !lo.is_finite() || !hi.is_finite() {
+                    return Err(bad_input("`assumed_true_effect_range` bounds must be finite numbers"));
+                }
+                if lo > hi {
+                    return Err(bad_input("`assumed_true_effect_range` must satisfy min <= max"));
+                }
+            }
+            if let Some(ref src) = pa.assumed_effect_source
+                && src.len() > 512
+            {
+                return Err(bad_input("`assumed_effect_source` must be at most 512 bytes"));
             }
         }
         _ => {}
@@ -667,15 +703,13 @@ pub(super) fn resolve_descriptive_shorthand(name: &str) -> Option<AnalysisKind> 
 pub(super) fn apply_descriptive_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<(), EngineError> {
     match kind {
         AnalysisKind::DescriptiveStats(spec) => {
-            if let Some(boot) = spec.bootstrap_ci {
-                validate_bootstrap_ci_spec(boot)?;
+            apply_enum_field(norm, "quantile_estimator", &mut spec.quantile_estimator, "DescriptiveStats `quantile_estimator`")?;
+            if let Some(tp) = opt_f64_checked(norm, "trim_proportion")? {
+                spec.trim_proportion = tp;
             }
         }
         AnalysisKind::PValueStack(spec) => {
             apply_enum_field(norm, "method", &mut spec.method, "P-value stack `method`")?;
-            if !spec.threshold.is_finite() || spec.threshold <= 0.0 || spec.threshold >= 1.0 {
-                return Err(bad_input("`threshold` (`alpha` / `Q`) must be a finite number strictly in (0, 1)"));
-            }
         }
         AnalysisKind::RowStatistics(spec) => {
             apply_enum_field(norm, "summary", &mut spec.summary, "RowStatistics `summary`")?;
@@ -693,9 +727,6 @@ pub(super) fn apply_descriptive_overrides(kind: &mut AnalysisKind, norm: &Value)
             }
             if let Some(eff) = opt_f64_checked(norm, "effect_size")? {
                 spec.effect = PowerEffectSpec::Standardized(eff);
-            }
-            if let Some(ref info_id) = spec.info_sheet_id {
-                let _ = SheetId::try_new(info_id.as_str())?;
             }
         }
         AnalysisKind::FrequencyDistribution(spec) => {

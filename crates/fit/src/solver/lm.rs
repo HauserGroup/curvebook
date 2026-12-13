@@ -789,12 +789,16 @@ pub(in crate::solver) fn update_lm_diag_and_projected_grad(
             let mut cos_acc = NeumaierSum::new();
             let inv_cn = 1.0 / cnorm;
             let inv_fn = 1.0 / fnorm;
+            let use_inv_cn = inv_cn.is_finite();
+            let use_inv_fn = inv_fn.is_finite();
             for (i, &w_r) in w_res.iter().enumerate().take(n) {
                 let jv = mat_get(j_mat, i, j);
                 if !jv.is_finite() || !w_r.is_finite() {
                     return f64::INFINITY;
                 }
-                cos_acc.add((jv * inv_cn) * (w_r * inv_fn));
+                let uj = if use_inv_cn { jv * inv_cn } else { jv / cnorm };
+                let ur = if use_inv_fn { w_r * inv_fn } else { w_r / fnorm };
+                cos_acc.add(uj * ur);
             }
             let cos_j = cos_acc.total();
             if !cos_j.is_finite() {

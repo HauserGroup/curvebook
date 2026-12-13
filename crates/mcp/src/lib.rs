@@ -32,10 +32,12 @@ pub use formats::MAX_INLINE_EXPORT_BYTES;
 pub use gui_tools::{GUI_TOOL_NAMES, is_gui_tool_name, list_gui_tools};
 pub use prompts::{PromptArgument, PromptDescriptor, PromptGetResult, PromptMessage, PromptTextContent, get_prompt, list_prompts};
 pub use protocol::{
-    ERR_INTERNAL_ERROR, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, ERR_PARSE_ERROR, ERR_RESOURCE_NOT_FOUND, ERR_SERVER_BUSY,
-    FramingMode, JsonRpcError, JsonRpcResponse, MAX_BATCH_LEN, MAX_DRAIN_BYTES, MAX_HEADER_LINE_BYTES, MAX_QUEUED_BYTES, MAX_QUEUED_FRAMES,
-    MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, MCP_PROTOCOL_VERSION, SERVER_INSTRUCTIONS, SUPPORTED_PROTOCOL_VERSIONS, dispatch_json_value,
-    dispatch_payload, run_stdio, run_stdio_with_state, serve, serve_with_max_bytes,
+    DEFAULT_POLL_INTERVAL_MS, DEFAULT_TASK_TTL_MS, ERR_INTERNAL_ERROR, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND,
+    ERR_PARSE_ERROR, ERR_RESOURCE_NOT_FOUND, ERR_SERVER_BUSY, ERR_UNSUPPORTED_PROTOCOL_VERSION, EXT_TASKS, FramingMode, JsonRpcError,
+    JsonRpcResponse, LEGACY_INITIALIZE_PROTOCOL_VERSION, LEGACY_INITIALIZE_PROTOCOL_VERSIONS, MAX_BATCH_LEN, MAX_CONCURRENT_TASKS, MAX_DRAIN_BYTES,
+    MAX_HEADER_LINE_BYTES, MAX_QUEUED_BYTES, MAX_QUEUED_FRAMES, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, MAX_RETAINED_TASKS, MAX_TASK_TTL_MS,
+    MCP_PROTOCOL_VERSION, META_CLIENT_CAPABILITIES, META_PROTOCOL_VERSION, META_SERVER_INFO, SERVER_INSTRUCTIONS, SUPPORTED_PROTOCOL_VERSIONS,
+    TaskStatus, dispatch_json_value, dispatch_payload, run_stdio, run_stdio_with_state, serve, serve_with_max_bytes,
 };
 pub use protocol::{run_stdio_with_control_port, run_stdio_with_control_port_options, serve_concurrent, serve_concurrent_with_limits};
 pub use resources::{

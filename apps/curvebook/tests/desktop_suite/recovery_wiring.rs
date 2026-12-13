@@ -207,7 +207,7 @@ fn r1_s11_03_lease_renewal_new_instance_isolation_and_multiwindow_close_all_forc
         serde_json::to_vec(&curvebook_format::JournalLockLease::new("external-owner", now_epoch_ms(), 300_000)?)?,
     )?;
     let close_err = primary_rt.close_all_force().expect_err("stolen lock on w1 must report error");
-    assert!(close_err.contains("external-owner") && !w2_dir.join(LOCKFILE_NAME).exists() && recovery_root.join(LOCKFILE_NAME).is_file());
+    assert!(close_err.to_string().contains("external-owner") && !w2_dir.join(LOCKFILE_NAME).exists() && recovery_root.join(LOCKFILE_NAME).is_file());
     Ok(())
 }
 
@@ -1046,7 +1046,8 @@ fn recovered_checkpoint_without_file_path_prompts_unsaved_on_close() -> Result<(
     // 2. Simulate crash (drop without closing) and recover after lease expiry.
     drop(rt);
     let future_ms = now_epoch_ms().saturating_add(400_000);
-    let mut rt_rec = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(recovery_root), ..DesktopHostConfig::default() });
+    let config = DesktopHostConfig { recovery_root: Some(recovery_root), ..DesktopHostConfig::default() };
+    let mut rt_rec = DesktopHostRuntime::new(config.clone());
     let rec_ids = rt_rec.recover_stale_journals(viewport, future_ms)?;
     assert_eq!(rec_ids.len(), 1);
     let rec_wid = rec_ids[0];
@@ -1058,7 +1059,18 @@ fn recovered_checkpoint_without_file_path_prompts_unsaved_on_close() -> Result<(
     let close_out = rt_rec.dispatch(curvebook::desktop_host::DesktopHostEvent::WindowCloseRequested { window_id: rec_wid, force: false })?;
     assert!(matches!(close_out.close_disposition, Some(curvebook::desktop_host::CloseDisposition::PromptUnsaved { .. })));
 
-    rt_rec.close_all_force()?;
+    // Graphics startup cleanup can close clean windows, but the unsaved checkpoint must be recoverable on the next launch.
+    let clean_wid = rt_rec.open_window_with_session(Session::new(), viewport, false)?;
+    rt_rec.close_clean_windows_force()?;
+    assert!(rt_rec.window(clean_wid).is_err());
+    assert!(rt_rec.window(rec_wid).is_ok());
+    drop(rt_rec);
+
+    let mut next = DesktopHostRuntime::new(config);
+    let next_ids = next.recover_stale_journals(viewport, future_ms.saturating_add(400_000))?;
+    let [next_id] = next_ids.as_slice() else { return Err("expected one recoverable checkpoint after cleanup".into()) };
+    assert!(next.window(*next_id)?.app().document().data_sheet(&SheetId::new("imp-1")).is_some());
+    next.close_all_force()?;
     Ok(())
 }
 

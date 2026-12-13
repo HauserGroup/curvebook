@@ -493,7 +493,13 @@ fn r2_s13_04_all_workflows_pin_40_char_shas_and_verify_tool_checksums() {
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("yml"))
         .collect::<Vec<_>>();
-    files.push(root.join(".github/actions/ci-setup/action.yml"));
+    let actions_dir = root.join(".github/actions");
+    for entry in fs::read_dir(&actions_dir).unwrap() {
+        let action_yml = entry.unwrap().path().join("action.yml");
+        if action_yml.is_file() {
+            files.push(action_yml);
+        }
+    }
     for path in files {
         checked += 1;
         let text = fs::read_to_string(&path).unwrap();
@@ -506,10 +512,12 @@ fn r2_s13_04_all_workflows_pin_40_char_shas_and_verify_tool_checksums() {
                     // Local actions and reusable workflows are pinned by the checkout revision;
                     // their files are in `files` too, so their external actions and tool
                     // checksums are audited in the same loop rather than bypassed.
-                    match spec {
-                        "./.github/actions/ci-setup" => assert!(root.join(spec).join("action.yml").is_file()),
-                        "./.github/workflows/search.yml" => assert!(root.join(spec).is_file()),
-                        _ => panic!("unexpected local action or workflow `{spec}` in {}", path.display()),
+                    if spec.starts_with("./.github/actions/") {
+                        assert!(root.join(spec).join("action.yml").is_file(), "missing local action `{spec}/action.yml` in {}", path.display());
+                    } else if spec.starts_with("./.github/workflows/") {
+                        assert!(root.join(spec).is_file(), "missing local workflow `{spec}` in {}", path.display());
+                    } else {
+                        panic!("unexpected local action or workflow `{spec}` in {}", path.display());
                     }
                     continue;
                 }

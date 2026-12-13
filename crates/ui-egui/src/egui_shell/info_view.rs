@@ -10,7 +10,7 @@ use curvebook_doc::{
 use curvebook_math::SafeClamp;
 use curvebook_text::expand_template_hooks;
 use curvebook_transform::{DependencyTarget, extract_dependencies, parse_formula};
-use egui::{CornerRadius, FontId, Id, Key, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit, Vec2, pos2, vec2};
+use egui::{CornerRadius, FontId, Id, Key, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use serde_json::json;
 
 use crate::UiApp;
@@ -139,6 +139,20 @@ impl InfoViewEguiState {
             flush_dirty_notes_if_needed(doc, &sheet_id, &draft, &mut self.notes_dirty, intents, true);
             self.notes_focus_seen = false;
         }
+    }
+
+    /// Clear transient note and constant-editing drafts when the underlying project or history
+    /// changes (`project.new`, `project.open`, `project.restoreCheckpoint`, `edit.undo`, `edit.redo`).
+    pub(crate) fn reset_project_drafts(&mut self) {
+        self.notes_draft = None;
+        self.notes_dirty = false;
+        self.notes_focus_seen = false;
+        self.editing_key = None;
+        self.editing_sheet_id = None;
+        self.editing_value.clear();
+        self.editing_units.clear();
+        self.editing_focus_seen = false;
+        self.ref_index_cache = None;
     }
 }
 
@@ -906,7 +920,7 @@ fn render_inline_constant_editor(
             let cancel_resp = ui
                 .add_enabled(enabled, crate::egui_shell::ui_kit::egui_button(ui, "Cancel", crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
             let enter_commit = (edit_resp.lost_focus() || units_resp.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter));
-            let esc_cancel = enabled && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+            let esc_cancel = enabled && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Escape);
 
             if esc_cancel || (cancel_resp.clicked() && enabled) {
                 state.editing_key = None;
@@ -1204,7 +1218,7 @@ fn render_notes_pane(
                     render_formatted_markdown_preview(ui, &expanded, tokens);
                 } else if let Some((_, draft)) = state.notes_draft.as_mut() {
                     let avail_w = ui.available_width().max(80.0);
-                    let edit = TextEdit::multiline(draft)
+                    let edit = crate::egui_shell::ui_kit::multiline_text_edit(draft)
                         .id(Id::unique(("info_notes_editor", info.id.as_str())))
                         .desired_width(avail_w)
                         .desired_rows(10)

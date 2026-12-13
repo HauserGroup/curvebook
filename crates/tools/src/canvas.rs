@@ -31,7 +31,6 @@ pub const MIN_ZOOM: f64 = 0.1;
 pub const MAX_ZOOM: f64 = 32.0;
 const DEFAULT_CALLOUT_WIDTH_PT: f64 = 120.0;
 const DEFAULT_CALLOUT_HEIGHT_PT: f64 = 44.0;
-const MIN_HANDLE_SPAN_PT: f64 = 18.0;
 const MIN_ARROW_CALLOUT_LEN_PT: f64 = 2.0;
 const DEFAULT_PAN_FRICTION_PER_SEC: f64 = 8.0;
 const INERTIA_STOP_SPEED_PT_PER_SEC: f64 = 0.5;
@@ -96,18 +95,8 @@ pub enum AxisEndpointKind {
     Max,
 }
 
-/// Handle location on a layout panel bounding box.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ResizeHandleCorner {
-    TopLeft,
-    TopRight,
-    BottomLeft,
-    BottomRight,
-    Left,
-    Right,
-    Top,
-    Bottom,
-}
+/// Handle location on a layout panel bounding box (unified with [`crate::bbox::BboxHandle`]).
+pub type ResizeHandleCorner = crate::bbox::BboxHandle;
 
 /// Interactive hit-test target inside a graph scene or publication layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -132,34 +121,7 @@ pub struct BracketAnchor {
     pub result_sheet_id: Option<SheetId>,
 }
 
-/// Orientation of a visual alignment guide during layout drag operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum SnapOrientation {
-    Vertical,
-    Horizontal,
-}
-
-/// Reason a candidate bound snapped to a layout guide coordinate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum SnapSource {
-    PageEdge,
-    PageCenter,
-    PageMargin,
-    Grid,
-    SiblingEdge,
-    SiblingCenter,
-    PlotOrigin,
-}
-
-/// Visual guide line rendered while snapping layout panels.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct SnapGuide {
-    pub orientation: SnapOrientation,
-    pub position_pt: f64,
-    pub span_start_pt: f64,
-    pub span_end_pt: f64,
-    pub source: SnapSource,
-}
+pub use crate::guides::{SnapGuide, SnapOrientation, SnapSource};
 
 /// Result of snapping a candidate layout panel rectangle against page and sibling guides.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -369,7 +331,7 @@ impl CanvasToolState {
             font_size_pt: 9.0,
             bracket_step_pt: step_pt,
         };
-        Some(build_add_comparison_brackets_intent(sheet_id, &[spec]))
+        Some(build_add_comparison_brackets_intent(sheet_id, &spec))
     }
 
     /// Resolve a pairwise comparison `(group_a, group_b)` by mapping drag start and end
@@ -424,7 +386,7 @@ impl CanvasToolState {
                 font_size_pt: 9.0,
                 bracket_step_pt: 12.0,
             };
-            return Some(build_add_comparison_brackets_intent(&graph.id, &[spec]));
+            return Some(build_add_comparison_brackets_intent(&graph.id, &spec));
         }
         self.end_drag(&graph.id, end_pt)
     }
@@ -457,7 +419,7 @@ impl CanvasToolState {
         }
     }
 
-    /// Snap a candidate layout rectangle to page edges/centers, margins, plot origins, siblings, and grid.
+    /// Snap a candidate layout rectangle to page edges/centers, margins, plot origins, siblings, equal gaps, and grid.
     #[must_use]
     pub fn compute_layout_snap(
         &self,
@@ -467,37 +429,22 @@ impl CanvasToolState {
         plot_origins_pt: &[PointPt],
     ) -> LayoutSnapResult {
         let page_size = layout.page_size_pt();
-        let (page_w, page_h) = (page_size.width, page_size.height);
-        let mut x_candidates = Vec::new();
-        let mut y_candidates = Vec::new();
-        collect_page_snap_lines(page_w, page_h, &mut x_candidates, &mut y_candidates);
-        collect_sibling_snap_lines(layout, moving_index, page_w, page_h, &mut x_candidates, &mut y_candidates);
-        if layout.align_plot_origins {
-            collect_plot_origin_snap_lines(plot_origins_pt, page_w, page_h, &mut x_candidates, &mut y_candidates);
-        }
-
-        let tolerance = self.snap_tolerance_pt.max(0.0);
-        let x_cfg = SnapAxisParams {
-            lines: &x_candidates,
+        let siblings: Vec<RectPt> =
+            layout.items.iter().enumerate().filter(|(idx, _)| moving_index != Some(*idx)).map(|(_, item)| layout_item_bounds(item).into()).collect();
+        let out = crate::guides::solve_snap_guides(&crate::guides::SnapSolveInput {
+            candidate: candidate_bounds_pt,
+            page_bounds: Some(RectPt::new(0.0, 0.0, page_size.width, page_size.height)),
+            page_margin_pt: Some(DEFAULT_PAGE_MARGIN_PT),
+            siblings: &siblings,
+            plot_origins: if layout.align_plot_origins { plot_origins_pt } else { &[] },
+            user_guides: &[],
             snap_to_grid: self.snap_to_grid,
             grid_pt: self.snap_grid_pt,
-            tolerance_pt: tolerance,
-            cross_span_pt: page_h,
-        };
-        let y_cfg = SnapAxisParams {
-            lines: &y_candidates,
-            snap_to_grid: self.snap_to_grid,
-            grid_pt: self.snap_grid_pt,
-            tolerance_pt: tolerance,
-            cross_span_pt: page_w,
-        };
-        let x_snap = snap_axis(SnapOrientation::Vertical, candidate_bounds_pt.x, candidate_bounds_pt.width, &x_cfg);
-        let y_snap = snap_axis(SnapOrientation::Horizontal, candidate_bounds_pt.y, candidate_bounds_pt.height, &y_cfg);
-
-        let snapped_bounds_pt = RectPt::new(x_snap.snapped_origin, y_snap.snapped_origin, candidate_bounds_pt.width, candidate_bounds_pt.height);
-        let mut guides = x_snap.guides;
-        guides.extend(y_snap.guides);
-        LayoutSnapResult { snapped_bounds_pt, guides }
+            tolerance_pt: self.snap_tolerance_pt.max(0.0),
+            resize_handle: None,
+            min_span_pt: crate::bbox::DEFAULT_MIN_SPAN_PT,
+        });
+        LayoutSnapResult { snapped_bounds_pt: out.snapped_rect, guides: out.guides }
     }
 
     /// Snap a dragged layout item to active guides, update `active_snap_guides`, and emit `layout.setSpec`.
@@ -557,20 +504,18 @@ const fn bracket_style_str(style: BracketStyle) -> &'static str {
 
 /// Build a flat intent for `graph.addComparisonBrackets` matching engine `GraphAddComparisonBracketsParams`.
 #[must_use]
-pub fn build_add_comparison_brackets_intent(sheet_id: &SheetId, brackets: &[PairwiseBracketSpec]) -> ToolCommandIntent {
+pub fn build_add_comparison_brackets_intent(sheet_id: &SheetId, bracket: &PairwiseBracketSpec) -> ToolCommandIntent {
     let mut obj = serde_json::Map::new();
     obj.insert(String::from("sheet_id"), json!(sheet_id.as_str()));
-    if let Some(spec) = brackets.first() {
-        obj.insert(String::from("result_sheet_id"), json!(spec.result_sheet_id.as_str()));
-        obj.insert(String::from("group_a"), json!(spec.group_a));
-        obj.insert(String::from("group_b"), json!(spec.group_b));
-        obj.insert(String::from("style"), json!(bracket_style_str(spec.style)));
-        obj.insert(String::from("label_mode"), serialize_value(&spec.label_mode));
-        obj.insert(String::from("hide_if_non_significant"), json!(spec.hide_if_non_significant));
-        obj.insert(String::from("stroke_width_pt"), json!(spec.stroke_width_pt));
-        obj.insert(String::from("font_size_pt"), json!(spec.font_size_pt));
-        obj.insert(String::from("bracket_step_pt"), json!(spec.bracket_step_pt));
-    }
+    obj.insert(String::from("result_sheet_id"), json!(bracket.result_sheet_id.as_str()));
+    obj.insert(String::from("group_a"), json!(bracket.group_a));
+    obj.insert(String::from("group_b"), json!(bracket.group_b));
+    obj.insert(String::from("style"), json!(bracket_style_str(bracket.style)));
+    obj.insert(String::from("label_mode"), serialize_value(&bracket.label_mode));
+    obj.insert(String::from("hide_if_non_significant"), json!(bracket.hide_if_non_significant));
+    obj.insert(String::from("stroke_width_pt"), json!(bracket.stroke_width_pt));
+    obj.insert(String::from("font_size_pt"), json!(bracket.font_size_pt));
+    obj.insert(String::from("bracket_step_pt"), json!(bracket.bracket_step_pt));
     ToolCommandIntent::new("graph.addComparisonBrackets", Value::Object(obj))
 }
 
@@ -614,6 +559,7 @@ pub fn build_add_arrow_callout_intent(sheet_id: &SheetId, start_pt: PointPt, end
         arrowhead,
         dash: LineDashStyle::Solid,
         color: Rgba8::BLACK,
+        width_pt: None,
     };
     build_add_annotation_intent(sheet_id, &annotation)
 }
@@ -985,7 +931,6 @@ fn hit_test_axis_breaks(
 fn hit_test_plot_axes(plot_rect: RectPt, has_y2: bool, pt: PointPt, tol: f64) -> Option<CanvasHitTarget> {
     let endpoints = [
         (PointPt::new(plot_rect.x, plot_rect.bottom()), AxisKind::X, AxisEndpointKind::Min),
-        (PointPt::new(plot_rect.right(), plot_rect.bottom()), AxisKind::X, AxisEndpointKind::Max),
         (PointPt::new(plot_rect.x, plot_rect.y), AxisKind::Y, AxisEndpointKind::Max),
     ];
     for (anchor, kind, end) in endpoints {
@@ -993,16 +938,15 @@ fn hit_test_plot_axes(plot_rect: RectPt, has_y2: bool, pt: PointPt, tol: f64) ->
             return Some(CanvasHitTarget::AxisEndpoint { kind, end });
         }
     }
-    if has_y2 {
-        let y2_endpoints = [
-            (PointPt::new(plot_rect.right(), plot_rect.bottom()), AxisEndpointKind::Min),
-            (PointPt::new(plot_rect.right(), plot_rect.y), AxisEndpointKind::Max),
-        ];
-        for (anchor, end) in y2_endpoints {
-            if distance(pt, anchor) <= tol * 1.5 {
-                return Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::Y2, end });
-            }
+    let bottom_right = PointPt::new(plot_rect.right(), plot_rect.bottom());
+    if distance(pt, bottom_right) <= tol * 1.5 {
+        if has_y2 && (plot_rect.bottom() - pt.y) > (plot_rect.right() - pt.x).max(0.0) {
+            return Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::Y2, end: AxisEndpointKind::Min });
         }
+        return Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::X, end: AxisEndpointKind::Max });
+    }
+    if has_y2 && distance(pt, PointPt::new(plot_rect.right(), plot_rect.y)) <= tol * 1.5 {
+        return Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::Y2, end: AxisEndpointKind::Max });
     }
 
     if point_to_segment_distance(pt, PointPt::new(plot_rect.x, plot_rect.bottom()), PointPt::new(plot_rect.right(), plot_rect.bottom())) <= tol {
@@ -1036,33 +980,7 @@ fn hit_test_annotation(scene: &ChartScene, annotation: &GraphAnnotation, pt: Poi
 }
 
 fn hit_test_resize_handles(bounds: RectPt, pt: PointPt, tol: f64) -> Option<ResizeHandleCorner> {
-    let corners = [
-        (PointPt::new(bounds.x, bounds.y), ResizeHandleCorner::TopLeft),
-        (PointPt::new(bounds.right(), bounds.y), ResizeHandleCorner::TopRight),
-        (PointPt::new(bounds.x, bounds.bottom()), ResizeHandleCorner::BottomLeft),
-        (PointPt::new(bounds.right(), bounds.bottom()), ResizeHandleCorner::BottomRight),
-    ];
-    for (anchor, corner) in corners {
-        if (pt.x - anchor.x).abs() <= tol && (pt.y - anchor.y).abs() <= tol {
-            return Some(corner);
-        }
-    }
-    if bounds.width >= MIN_HANDLE_SPAN_PT && bounds.height >= MIN_HANDLE_SPAN_PT {
-        let mid_x = bounds.x + bounds.width * 0.5;
-        let mid_y = bounds.y + bounds.height * 0.5;
-        let edge_mids = [
-            (PointPt::new(mid_x, bounds.y), ResizeHandleCorner::Top),
-            (PointPt::new(mid_x, bounds.bottom()), ResizeHandleCorner::Bottom),
-            (PointPt::new(bounds.x, mid_y), ResizeHandleCorner::Left),
-            (PointPt::new(bounds.right(), mid_y), ResizeHandleCorner::Right),
-        ];
-        for (anchor, corner) in edge_mids {
-            if (pt.x - anchor.x).abs() <= tol && (pt.y - anchor.y).abs() <= tol {
-                return Some(corner);
-            }
-        }
-    }
-    None
+    crate::bbox::hit_handle(bounds, pt, tol)
 }
 
 fn layout_item_bounds(item: &LayoutItem) -> DocRectPt {
@@ -1083,130 +1001,6 @@ fn set_layout_item_bounds(item: &mut LayoutItem, next: DocRectPt) {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct SnapLine {
-    coord: f64,
-    span_start: f64,
-    span_end: f64,
-    source: SnapSource,
-}
-
-struct AxisSnapResolution {
-    snapped_origin: f64,
-    guides: Vec<SnapGuide>,
-}
-
-fn collect_page_snap_lines(page_w: f64, page_h: f64, x_lines: &mut Vec<SnapLine>, y_lines: &mut Vec<SnapLine>) {
-    x_lines.push(SnapLine { coord: 0.0, span_start: 0.0, span_end: page_h, source: SnapSource::PageEdge });
-    x_lines.push(SnapLine { coord: page_w * 0.5, span_start: 0.0, span_end: page_h, source: SnapSource::PageCenter });
-    x_lines.push(SnapLine { coord: page_w, span_start: 0.0, span_end: page_h, source: SnapSource::PageEdge });
-    y_lines.push(SnapLine { coord: 0.0, span_start: 0.0, span_end: page_w, source: SnapSource::PageEdge });
-    y_lines.push(SnapLine { coord: page_h * 0.5, span_start: 0.0, span_end: page_w, source: SnapSource::PageCenter });
-    y_lines.push(SnapLine { coord: page_h, span_start: 0.0, span_end: page_w, source: SnapSource::PageEdge });
-
-    if page_w > DEFAULT_PAGE_MARGIN_PT * 2.5 {
-        x_lines.push(SnapLine { coord: DEFAULT_PAGE_MARGIN_PT, span_start: 0.0, span_end: page_h, source: SnapSource::PageMargin });
-        x_lines.push(SnapLine { coord: page_w - DEFAULT_PAGE_MARGIN_PT, span_start: 0.0, span_end: page_h, source: SnapSource::PageMargin });
-    }
-    if page_h > DEFAULT_PAGE_MARGIN_PT * 2.5 {
-        y_lines.push(SnapLine { coord: DEFAULT_PAGE_MARGIN_PT, span_start: 0.0, span_end: page_w, source: SnapSource::PageMargin });
-        y_lines.push(SnapLine { coord: page_h - DEFAULT_PAGE_MARGIN_PT, span_start: 0.0, span_end: page_w, source: SnapSource::PageMargin });
-    }
-}
-
-fn collect_sibling_snap_lines(
-    layout: &LayoutSpec,
-    moving_index: Option<usize>,
-    page_w: f64,
-    page_h: f64,
-    x_lines: &mut Vec<SnapLine>,
-    y_lines: &mut Vec<SnapLine>,
-) {
-    for (idx, item) in layout.items.iter().enumerate() {
-        if moving_index == Some(idx) {
-            continue;
-        }
-        let rect: RectPt = layout_item_bounds(item).into();
-        x_lines.push(SnapLine { coord: rect.x, span_start: 0.0, span_end: page_h, source: SnapSource::SiblingEdge });
-        x_lines.push(SnapLine { coord: rect.x + rect.width * 0.5, span_start: 0.0, span_end: page_h, source: SnapSource::SiblingCenter });
-        x_lines.push(SnapLine { coord: rect.right(), span_start: 0.0, span_end: page_h, source: SnapSource::SiblingEdge });
-        y_lines.push(SnapLine { coord: rect.y, span_start: 0.0, span_end: page_w, source: SnapSource::SiblingEdge });
-        y_lines.push(SnapLine { coord: rect.y + rect.height * 0.5, span_start: 0.0, span_end: page_w, source: SnapSource::SiblingCenter });
-        y_lines.push(SnapLine { coord: rect.bottom(), span_start: 0.0, span_end: page_w, source: SnapSource::SiblingEdge });
-    }
-}
-
-fn collect_plot_origin_snap_lines(plot_origins_pt: &[PointPt], page_w: f64, page_h: f64, x_lines: &mut Vec<SnapLine>, y_lines: &mut Vec<SnapLine>) {
-    for origin in plot_origins_pt {
-        if origin.x.is_finite() {
-            x_lines.push(SnapLine { coord: origin.x, span_start: 0.0, span_end: page_h, source: SnapSource::PlotOrigin });
-        }
-        if origin.y.is_finite() {
-            y_lines.push(SnapLine { coord: origin.y, span_start: 0.0, span_end: page_w, source: SnapSource::PlotOrigin });
-        }
-    }
-}
-
-struct SnapAxisParams<'a> {
-    lines: &'a [SnapLine],
-    snap_to_grid: bool,
-    grid_pt: f64,
-    tolerance_pt: f64,
-    cross_span_pt: f64,
-}
-
-fn snap_axis(orientation: SnapOrientation, origin: f64, extent: f64, cfg: &SnapAxisParams<'_>) -> AxisSnapResolution {
-    let anchors = [0.0, extent * 0.5, extent];
-    let mut best_delta: Option<f64> = None;
-    for offset in anchors {
-        let candidate = origin + offset;
-        for line in cfg.lines {
-            let delta = line.coord - candidate;
-            if delta.abs() <= cfg.tolerance_pt && best_delta.is_none_or(|prev| delta.abs() < prev.abs()) {
-                best_delta = Some(delta);
-            }
-        }
-    }
-
-    let mut guides = Vec::new();
-    let snapped_origin = if let Some(delta) = best_delta {
-        let snapped = origin + delta;
-        for offset in anchors {
-            let aligned_coord = snapped + offset;
-            for line in cfg.lines {
-                if (line.coord - aligned_coord).abs() <= 0.01 {
-                    guides.push(SnapGuide {
-                        orientation,
-                        position_pt: line.coord,
-                        span_start_pt: line.span_start,
-                        span_end_pt: line.span_end,
-                        source: line.source,
-                    });
-                }
-            }
-        }
-        snapped
-    } else if cfg.snap_to_grid && cfg.grid_pt.is_finite() && cfg.grid_pt > 0.5 {
-        let grid_coord = (origin / cfg.grid_pt).round() * cfg.grid_pt;
-        if (grid_coord - origin).abs() <= cfg.tolerance_pt {
-            guides.push(SnapGuide {
-                orientation,
-                position_pt: grid_coord,
-                span_start_pt: 0.0,
-                span_end_pt: cfg.cross_span_pt,
-                source: SnapSource::Grid,
-            });
-            grid_coord
-        } else {
-            origin
-        }
-    } else {
-        origin
-    };
-
-    AxisSnapResolution { snapped_origin, guides }
-}
-
 fn rect_contains_with_margin(rect: RectPt, pt: PointPt, margin: f64) -> bool {
     pt.x >= rect.x - margin && pt.x <= rect.right() + margin && pt.y >= rect.y - margin && pt.y <= rect.bottom() + margin
 }
@@ -1225,6 +1019,62 @@ fn point_to_segment_distance(pt: PointPt, a: PointPt, b: PointPt) -> f64 {
     let t = (((pt.x - a.x) * abx + (pt.y - a.y) * aby) / len_sq).clamp_or_lo(0.0, 1.0);
     let proj = PointPt::new(a.x + t * abx, a.y + t * aby);
     distance(pt, proj)
+}
+
+/// Compute a clamped viewport pan delta `(dx_px, dy_px)` when dragging near the edge of `viewport`.
+///
+/// Dragging near the right/bottom edge yields negative pan deltas (shifting content left/up to reveal
+/// more right/bottom canvas); dragging near the left/top edge yields positive pan deltas. Velocity
+/// ramps linearly across `edge_zone_px` up to `max_step_px` and is clamped so `current_pan_px + delta`
+/// stays within `[-max_pan_abs_px, max_pan_abs_px]`.
+#[must_use]
+pub fn compute_edge_scroll_delta(
+    viewport: RectPt,
+    pointer_px: PointPt,
+    current_pan_px: [f64; 2],
+    edge_zone_px: f64,
+    max_step_px: f64,
+    max_pan_abs_px: f64,
+) -> [f64; 2] {
+    if !viewport.x.is_finite()
+        || !viewport.y.is_finite()
+        || !viewport.width.is_finite()
+        || !viewport.height.is_finite()
+        || viewport.width <= 0.0
+        || viewport.height <= 0.0
+        || !pointer_px.x.is_finite()
+        || !pointer_px.y.is_finite()
+        || !current_pan_px[0].is_finite()
+        || !current_pan_px[1].is_finite()
+        || !edge_zone_px.is_finite()
+        || edge_zone_px <= 0.0
+        || !max_step_px.is_finite()
+        || max_step_px <= 0.0
+        || !max_pan_abs_px.is_finite()
+        || max_pan_abs_px <= 0.0
+    {
+        return [0.0, 0.0];
+    }
+
+    let axis_step = |pos: f64, min_edge: f64, max_edge: f64, cur_pan: f64| -> f64 {
+        let raw = if pos < min_edge + edge_zone_px {
+            let depth = ((min_edge + edge_zone_px) - pos).clamp_or_lo(0.0, edge_zone_px);
+            max_step_px * (depth / edge_zone_px)
+        } else if pos > max_edge - edge_zone_px {
+            let depth = (pos - (max_edge - edge_zone_px)).clamp_or_lo(0.0, edge_zone_px);
+            -max_step_px * (depth / edge_zone_px)
+        } else {
+            0.0
+        };
+        let clamped_pan = (cur_pan + raw).clamp_or_lo(-max_pan_abs_px, max_pan_abs_px);
+        let delta = (clamped_pan - cur_pan).clamp_or_lo(-max_step_px, max_step_px);
+        if delta.abs() < 1e-9 { 0.0 } else { delta }
+    };
+
+    [
+        axis_step(pointer_px.x, viewport.x, viewport.right(), current_pan_px[0]),
+        axis_step(pointer_px.y, viewport.y, viewport.bottom(), current_pan_px[1]),
+    ]
 }
 
 const fn default_inertia_zoom() -> f64 {
@@ -1702,6 +1552,11 @@ mod tests {
             primitives: Vec::new(),
             warnings: Vec::new(),
             plotted_points: Vec::new(),
+            text_hit_targets: Vec::new(),
+            resolved_x_domain: None,
+            resolved_y_domain: None,
+            custom_bracket_labels: Vec::new(),
+            direct_labels: Vec::new(),
         }
     }
 

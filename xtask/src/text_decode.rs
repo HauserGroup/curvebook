@@ -77,8 +77,7 @@ fn decode_utf32_strict(bytes: &[u8], le: bool) -> Option<String> {
 }
 
 /// Decode UTF-8 BOM, UTF-16 BOM, or BOM-less UTF-16 bytes, returning `(encoding_label, decoded_text)`.
-#[cfg(feature = "interop-corpus")]
-pub(crate) fn decode_utf_with_label(bytes: &[u8]) -> Option<(&'static str, String)> {
+pub fn decode_utf_with_label(bytes: &[u8]) -> Option<(&'static str, String)> {
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         return std::str::from_utf8(rest).ok().map(|s| ("utf-8-bom", s.to_owned()));
     }

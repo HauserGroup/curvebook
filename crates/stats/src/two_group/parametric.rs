@@ -53,7 +53,7 @@ use serde::{Deserialize, Serialize};
 
 use super::variance::{LeveneTestResult, VarianceFTestResult, f_test_from_summary, f_test_variances, levene_variance_test};
 use crate::column::{OneSampleTResult, alternative_from_two_tailed, hedges_g_with_ci, hedges_j_factor, student_t_p_for_alternative};
-use crate::common::{exp_ratio_ci, t_ci_for_alternative, validate_finite_slice};
+use crate::common::{exp_ratio_ci, t_ci_for_alternative, validate_finite_slice, welch_se_and_df_from_sds};
 use crate::error::StatsError;
 
 /// Standardized effect sizes and exact noncentral-*t* confidence intervals for two-group tests.
@@ -183,30 +183,6 @@ fn compute_unpaired_effect_sizes(
     compute_unpaired_effect_sizes_f(diff, sds, (n_pair.0 as f64, n_pair.1 as f64), t_df_conf)
 }
 
-/// Overflow- and underflow-safe Welch standard error and Welch–Satterthwaite `df`
-/// (Satterthwaite 1946; Welch 1947), scaling by `max(sd_a, sd_b)` and `max(ra, rb)` before squaring.
-fn welch_se_and_df_from_sds(sd_a: f64, na: f64, sd_b: f64, nb: f64) -> Option<(f64, f64)> {
-    let s_max = sd_a.max(sd_b);
-    if s_max <= 0.0 {
-        return None;
-    }
-    let sa = sd_a / s_max;
-    let sb = sd_b / s_max;
-    let ra = (sa * sa) / na;
-    let rb = (sb * sb) / nb;
-    let r_sum = ra + rb;
-    if r_sum <= 0.0 {
-        return None;
-    }
-    let se = s_max * r_sum.sqrt();
-    let r_max = ra.max(rb);
-    let ua = ra / r_max;
-    let ub = rb / r_max;
-    let u_sum = ua + ub;
-    let denom = (ua * ua) / (na - 1.0) + (ub * ub) / (nb - 1.0);
-    Some((se, (u_sum * u_sum) / denom))
-}
-
 /// Student pooled-variance *t* (Student 1908; Zar 2010, ch. 8) or Welch *t* with Welch–Satterthwaite
 /// `df` (Welch 1947; Satterthwaite 1946) from `(mean, sd, n)` summaries.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -234,11 +210,13 @@ fn build_unpaired_t_from_moments(
             actual: nb.max(0.0) as usize,
         });
     }
-    if !mean_a.is_finite() || !sd_a.is_finite() || sd_a < 0.0 || !na.is_finite() {
-        return Err(StatsError::InvalidParameter { name: "group_a_summary", value: sd_a });
+    const MAX_EXACT_INT_F64: f64 = 9_007_199_254_740_992.0; // 2^53
+    let max_n_f64 = MAX_EXACT_INT_F64.min(usize::MAX as f64);
+    if !mean_a.is_finite() || !sd_a.is_finite() || sd_a < 0.0 || !na.is_finite() || na > max_n_f64 {
+        return Err(StatsError::InvalidParameter { name: "group_a_summary", value: if !na.is_finite() || na > max_n_f64 { na } else { sd_a } });
     }
-    if !mean_b.is_finite() || !sd_b.is_finite() || sd_b < 0.0 || !nb.is_finite() {
-        return Err(StatsError::InvalidParameter { name: "group_b_summary", value: sd_b });
+    if !mean_b.is_finite() || !sd_b.is_finite() || sd_b < 0.0 || !nb.is_finite() || nb > max_n_f64 {
+        return Err(StatsError::InvalidParameter { name: "group_b_summary", value: if !nb.is_finite() || nb > max_n_f64 { nb } else { sd_b } });
     }
 
     let df_pool = na + nb - 2.0;
@@ -378,8 +356,10 @@ pub fn one_sample_t_test_from_summary_with_alternative(
     if !hypothetical_mean.is_finite() {
         return Err(StatsError::InvalidParameter { name: "hypothetical_mean", value: hypothetical_mean });
     }
-    if !mean.is_finite() || !sd.is_finite() || sd < 0.0 || !n.is_finite() {
-        return Err(StatsError::InvalidParameter { name: "one_sample_summary", value: sd });
+    const MAX_EXACT_INT_F64: f64 = 9_007_199_254_740_992.0; // 2^53
+    let max_n_f64 = MAX_EXACT_INT_F64.min(usize::MAX as f64);
+    if !mean.is_finite() || !sd.is_finite() || sd < 0.0 || !n.is_finite() || n > max_n_f64 {
+        return Err(StatsError::InvalidParameter { name: "one_sample_summary", value: if !n.is_finite() || n > max_n_f64 { n } else { sd } });
     }
     if n < 2.0 {
         return Err(StatsError::InsufficientSampleSize { context: "one-sample t test", required: 2, actual: n.max(0.0) as usize });
@@ -518,10 +498,8 @@ pub fn welch_t_test_with_alternative(
     }
     let ma = SummaryMoments::from_slice(a)?;
     let mb = SummaryMoments::from_slice(b)?;
-    let va = ma.sample_variance()?;
-    let vb = mb.sample_variance()?;
-    let sd_a = va.sqrt();
-    let sd_b = vb.sqrt();
+    let sd_a = ma.sample_sd()?;
+    let sd_b = mb.sample_sd()?;
     let na = a.len() as f64;
     let nb = b.len() as f64;
     let (se, df) = welch_se_and_df_from_sds(sd_a, na, sd_b, nb).ok_or(StatsError::ZeroVariance { context: "Welch t-test" })?;

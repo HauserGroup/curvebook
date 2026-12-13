@@ -8,7 +8,7 @@ use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
 
 use super::super::{ImportOriginKind, ImportReshapeMode, ImportState, canonical_encoding_id, sync_text_buffers_into_state};
-use super::preview::{ReshapePreviewGrid, compute_reshape_preview};
+use super::preview::{ReshapePreviewGrid, compute_reshape_preview, live_row_predicate};
 
 /// Execute the configured `ImportReshape` / programmatic paste operation via unified [`ImportState`].
 ///
@@ -145,8 +145,8 @@ fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Resu
         if !state.provenance_note.trim().is_empty() {
             params.insert(String::from("provenance"), json!(state.provenance_note.trim()));
         }
-        if !state.exclude_predicate.trim().is_empty() {
-            params.insert(String::from("exclude_row_predicate"), json!(state.exclude_predicate.trim()));
+        if let Some(pred) = live_row_predicate(&state.exclude_predicate, &app.locale_preset) {
+            params.insert(String::from("exclude_row_predicate"), json!(pred));
         }
         if matches!(state.origin_kind, ImportOriginKind::InternalDataSheet | ImportOriginKind::InternalResultSheet) {
             let src = state.source_sheet_id.as_ref().ok_or_else(|| String::from("select an internal source sheet first"))?;
@@ -300,8 +300,8 @@ fn commit_external_csv_live(app: &mut UiApp, state: &ImportState, path: &str) ->
     if !state.provenance_note.trim().is_empty() {
         params.insert(String::from("provenance"), json!(state.provenance_note.trim()));
     }
-    if !state.exclude_predicate.trim().is_empty() {
-        params.insert(String::from("exclude_row_predicate"), json!(state.exclude_predicate.trim()));
+    if let Some(pred) = live_row_predicate(&state.exclude_predicate, &app.locale_preset) {
+        params.insert(String::from("exclude_row_predicate"), json!(pred));
     }
     params.insert(String::from("source_path"), json!(path.trim()));
     params.insert(String::from("delimiter"), json!(app.grid.import_reshape.tidy_delimiter.to_string()));

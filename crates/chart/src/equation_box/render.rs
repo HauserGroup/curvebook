@@ -167,18 +167,18 @@ pub(crate) fn resolve_model_equation_hit_bounds_with_typography(
 
     let mut max_x = b.x + pad_x;
     let mut max_y = b.y + pad_y;
-    let scan_from = if start_i > 0
+    let scan_from = if let Some(prev_i) = start_i.checked_sub(1)
         && matches!(
-            &scene.primitives[start_i - 1],
-            ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: None }
+            scene.primitives.get(prev_i),
+            Some(ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: None })
                 if path_bbox_pt(path).is_some_and(|r| r.x >= b.x + pad_x - 0.5 && r.y >= b.y)
         ) {
-        start_i - 1
+        prev_i
     } else {
         start_i
     };
 
-    for prim in &scene.primitives[scan_from..] {
+    for prim in scene.primitives.get(scan_from..).unwrap_or_default() {
         match prim {
             ScenePrimitive::Text(t) if is_eq_text(t) => {
                 if let Some(tb) = crate::scene::text_primitive_bounds_pt(t, typography) {
