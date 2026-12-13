@@ -14,9 +14,10 @@ use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
 #[cfg(test)]
 use curvebook_ui_egui::egui_shell::UiIntent;
 use curvebook_ui_egui::egui_shell::rasterizer::EguiScreenshotRegions;
+use curvebook_ui_egui::egui_shell::ui_kit::{self, ButtonSpec, ButtonWidth};
 use curvebook_ui_egui::egui_shell::{FrameInspectMeta, GeometryStamp, PendingUiIntents, Tokens, UiIntentOutcome, inspect_bridge};
 use curvebook_ui_egui::i18n;
-use curvebook_ui_egui::{NoticeKey, NoticeSeverity, StatusNotice};
+use curvebook_ui_egui::{NoticeKey, NoticeSeverity, StatusNotice, ZLayer};
 use eframe::egui;
 
 use crate::desktop_host::{CloseDisposition, DesktopEventOutcome, DesktopHostEvent, DesktopHostRuntime, DesktopWindowId};
@@ -916,36 +917,67 @@ impl CurveBookNativeApp {
                     .show(ui, |row| {
                         let max_toast_w = (rect.width() - 48.0).max(220.0);
                         row.set_max_width(max_toast_w);
-                        row.horizontal(|h| {
-                            let text_max_w = (max_toast_w - 108.0).max(120.0);
+                        // One vertically centred row: message (and optional remediation) at body size,
+                        // then bordered `ui_kit` buttons at the same text size, so the controls never
+                        // render as bare, oversized text (`docs/pitfalls.md` #16).
+                        let m = &tokens.metrics;
+                        let body_font = egui::FontId::proportional(m.font_ui_body_pt);
+                        let btn_h = 24.0_f32;
+                        row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |h| {
+                            h.spacing_mut().item_spacing.x = m.space_sm;
+                            let text_max_w = (max_toast_w - 140.0).max(120.0);
                             h.scope(|text_ui| {
                                 text_ui.set_max_width(text_max_w);
                                 text_ui.vertical(|col| {
                                     col.spacing_mut().item_spacing.y = 2.0;
                                     col.add(
-                                        egui::Label::new(egui::RichText::new(&notice.message).color(message_color).small()).wrap().selectable(true),
+                                        egui::Label::new(egui::RichText::new(&notice.message).font(body_font.clone()).color(message_color))
+                                            .wrap()
+                                            .selectable(true),
                                     );
                                     if let Some(rem) = notice.remediation.as_deref() {
-                                        col.add(egui::Label::new(egui::RichText::new(rem).color(remediation_color).small()).wrap().selectable(true));
+                                        col.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(rem)
+                                                    .font(egui::FontId::proportional(m.font_ui_small_pt))
+                                                    .color(remediation_color),
+                                            )
+                                            .wrap()
+                                            .selectable(true),
+                                        );
                                     }
                                 });
                             });
-                            let copy_resp = h.small_button(copy_lbl).on_hover_text(copy_tip);
-                            copy_btn_id = Some(copy_resp.id);
-                            ctx.accesskit_node_builder(copy_resp.id, |node| {
-                                node.set_label(copy_lbl);
-                            });
-                            if copy_resp.clicked() {
-                                copy_clicked = true;
+                            h.add_space(m.space_xs);
+                            let mut copy_spec = ButtonSpec::new(copy_lbl).with_widget_id("status.toast.copy");
+                            copy_spec.width = ButtonWidth::FitText { min_w: 64.0, max_w: 160.0, pad_x: 20.0 };
+                            copy_spec.height = btn_h;
+                            copy_spec.font_size = m.font_ui_body_pt;
+                            copy_spec.tooltip = Some(copy_tip);
+                            copy_spec.z_layer = ZLayer::Tooltip;
+                            let (copy_resp, copy_hit) = ui_kit::secondary_button(h, &tokens, None, copy_spec);
+                            if let Some(resp) = copy_resp.as_ref() {
+                                copy_btn_id = Some(resp.id);
+                                ctx.accesskit_node_builder(resp.id, |node| {
+                                    node.set_label(copy_lbl);
+                                });
                             }
-                            let dismiss_resp = h.small_button("×").on_hover_text(dismiss_lbl);
-                            dismiss_btn_id = Some(dismiss_resp.id);
-                            ctx.accesskit_node_builder(dismiss_resp.id, |node| {
-                                node.set_label(dismiss_lbl);
-                            });
-                            if dismiss_resp.clicked() {
-                                dismiss = true;
+                            copy_clicked |= copy_hit;
+                            let mut dismiss_spec = ButtonSpec::new("×").with_widget_id("status.toast.dismiss");
+                            dismiss_spec.width = ButtonWidth::Fixed(btn_h);
+                            dismiss_spec.height = btn_h;
+                            dismiss_spec.font_size = m.font_ui_body_pt;
+                            dismiss_spec.tooltip = Some(dismiss_lbl);
+                            dismiss_spec.a11y_label_override = Some(dismiss_lbl);
+                            dismiss_spec.z_layer = ZLayer::Tooltip;
+                            let (dismiss_resp, dismiss_hit) = ui_kit::ghost_button(h, &tokens, None, dismiss_spec);
+                            if let Some(resp) = dismiss_resp.as_ref() {
+                                dismiss_btn_id = Some(resp.id);
+                                ctx.accesskit_node_builder(resp.id, |node| {
+                                    node.set_label(dismiss_lbl);
+                                });
                             }
+                            dismiss |= dismiss_hit;
                         });
                     });
                 let live_id = egui::Id::unique(("desktop.status_banner.live", notice.event_id));

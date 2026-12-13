@@ -5365,3 +5365,24 @@ fn modal_visibility_invariant_every_open_modal_renders_via_arbiter() -> TestRes 
     }
     Ok(())
 }
+
+/// Two GUI close/confirm actions landing in one frame (double-click on Cancel, `Escape` plus a click)
+/// must not surface the internal "no modal dialog is currently open" conflict as an error toast:
+/// the first closes the modal and the second is a silent no-op.
+#[test]
+fn stale_gui_dialog_actions_after_close_are_silent_noops() -> TestRes {
+    let mut app = UiApp::new();
+    let doc = app.document().clone();
+    app.canvas_dialogs.open_checkpoints(&doc);
+    ensure(app.canvas_dialogs.active_dialog == ActiveDialog::Checkpoints, "checkpoints modal should be open")?;
+
+    let mut batch = PendingUiIntents::new();
+    batch.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+    batch.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+    batch.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+    let result = batch.commit_all_if_settled(&mut app, false);
+    ensure(result.first_error().is_none(), format!("stale dialog actions must not error: {:?}", result.first_error()))?;
+    ensure(app.canvas_dialogs.active_dialog == ActiveDialog::None, "first cancel should close the modal")?;
+    ensure(app.canvas_dialogs.active_notice().is_none(), "no notice should be raised for stale dialog actions")?;
+    Ok(())
+}

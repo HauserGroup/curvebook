@@ -32,6 +32,17 @@ pub(crate) fn apply_dialog_widget_click(app: &mut UiApp, wid: &str) -> Result<Op
     try_toggle_dialog_widget_click(app, wid)
 }
 
+/// `true` when a GUI-queued footer/key action targets a modal that has already closed.
+///
+/// Every modal renderer queues its footer buttons, close `×`, `Escape` and `Enter` as separate
+/// intents that run after the frame. When two land together (a double-click on `Cancel`, `Escape`
+/// in the same frame as a click), the first closes the modal and the second finds nothing open.
+/// The GUI treats that second action as a no-op instead of surfacing an internal `Conflict` toast;
+/// automation callers of [`execute_dialog_button_action`] still get the typed error.
+pub(crate) fn is_stale_gui_dialog_action(app: &UiApp, action: &str) -> bool {
+    !action.trim().starts_with("__") && app.canvas_dialogs.active_dialog == ActiveDialog::None
+}
+
 /// Execute a modal footer button action (`ok`, `create`, `cancel`, `apply`, `next`, `back`, `preview`).
 pub(crate) fn execute_dialog_button_action(app: &mut UiApp, action: &str) -> Result<Value, EngineError> {
     let trimmed = action.trim();

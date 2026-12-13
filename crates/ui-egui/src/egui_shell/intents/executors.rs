@@ -302,6 +302,9 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
             Ok(UiIntentOutcome::Ui { command_id: format!("dialog.widget:{widget_id}"), result })
         }
         UiIntent::DialogButtonAction { action } => {
+            if super::super::dialog_actions::is_stale_gui_dialog_action(app, &action) {
+                return Ok(UiIntentOutcome::ShellUpdated);
+            }
             let result = super::super::dialog_actions::execute_dialog_button_action(app, &action)?;
             if !power_studio::is_power_studio_dialog_active(app) {
                 power_studio::reset_results_transient_state(&mut app.egui_views.power_studio);
