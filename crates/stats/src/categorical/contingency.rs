@@ -65,7 +65,7 @@ pub(super) fn checked_table_margins(counts: &[Vec<u64>]) -> Result<(Vec<u64>, Ve
     let mut total = 0_u64;
     for row in counts {
         if row.len() != n_cols {
-            return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n_cols, actual: row.len() }));
+            return Err(StatsError::DimensionMismatch { expected: n_cols, actual: row.len() });
         }
         let r_sum = checked_sum_u64(row, "contingency_row_total")?;
         r_sums.push(r_sum);
@@ -843,7 +843,7 @@ pub fn cochran_armitage_trend(counts: &[Vec<u64>]) -> Result<(f64, f64), StatsEr
     let n_cols = counts.first().map_or(0, Vec::len);
     for row in counts {
         if row.len() != n_cols {
-            return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n_cols, actual: row.len() }));
+            return Err(StatsError::DimensionMismatch { expected: n_cols, actual: row.len() });
         }
     }
     if !((n_cols == 2 && n_rows >= 3) || (n_rows == 2 && n_cols >= 3)) {

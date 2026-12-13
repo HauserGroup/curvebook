@@ -21,7 +21,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::common::{sorted_finite, validate_finite_slice};
+use crate::common::{select_kth_monotone_matrix, sorted_finite, validate_finite_slice};
 use crate::error::StatsError;
 
 /// Maximum number of observations accepted by the pairwise-difference robust spread estimators
@@ -39,14 +39,6 @@ pub const SN_NORMAL_CONSISTENCY_FACTOR: f64 = 1.1926;
 /// Asymptotic Gaussian consistency factor `1 / (sqrt(2) * Phi^{-1}(5/8)) ≈ 2.219144465985076`
 /// for the Rousseeuw & Croux (1993) *Q*<sub>n</sub> scale estimator.
 pub const QN_NORMAL_CONSISTENCY_FACTOR: f64 = 2.219_144_465_985_076;
-
-/// Maximum narrowing iterations for the exact `O(n log n)` Johnson–Mizoguchi / Croux–Rousseeuw
-/// pairwise-difference selection loop in *Q*<sub>n</sub>.
-const QN_MAX_SELECT_ITERATIONS: usize = 256;
-
-/// Candidate count threshold below which *Q*<sub>n</sub> collects remaining active pairwise
-/// differences directly and selects the exact order statistic (`<= 65,536` floats = 512 KiB).
-const QN_DIRECT_COLLECT_THRESHOLD: usize = 65_536;
 
 /// Robust measures of univariate data dispersion describing the spread of observations
 /// (not the precision/standard error of a location estimate).
@@ -267,24 +259,6 @@ fn sn_scale_from_sorted(sorted: &[f64]) -> Result<f64, StatsError> {
     Ok(val)
 }
 
-/// Select the weighted median of `(value, weight)` pairs (all `weight > 0`).
-fn weighted_median(pairs: &mut [(f64, usize)]) -> Option<f64> {
-    if pairs.is_empty() {
-        return None;
-    }
-    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let total_weight: u128 = pairs.iter().map(|&(_, w)| w as u128).sum();
-    let half = total_weight.div_ceil(2);
-    let mut acc: u128 = 0;
-    for &(val, w) in pairs.iter() {
-        acc += w as u128;
-        if acc >= half {
-            return Some(val);
-        }
-    }
-    pairs.last().map(|&(v, _)| v)
-}
-
 /// Compute the Rousseeuw & Croux (1993) *Q*<sub>n</sub> robust scale estimator:
 /// `Q_n = d_n * 2.219144465985076 * {|x_i - x_j| : i < j}_{(k)}` where `h = floor(n/2) + 1`
 /// and `k = h * (h - 1) / 2`, using the exact `O(n log n)` time, `O(n)` memory selection
@@ -324,124 +298,17 @@ fn qn_scale_from_sorted(sorted: &[f64]) -> Result<f64, StatsError> {
     }
 
     let h = (n / 2) + 1;
-    // 1-based target order statistic among all n*(n-1)/2 pairwise differences (i < j).
-    let target_k: u128 = ((h as u128) * ((h - 1) as u128)) / 2;
-
-    // For each row i in 0..n-1, active column indices j lie in [left[i], right[i]] (inclusive),
-    // with i + 1 <= left[i] and right[i] <= n - 1. Row is empty when left[i] > right[i].
-    let mut left: Vec<usize> = (0..n).map(|i| i + 1).collect();
-    let mut right: Vec<usize> = vec![n - 1; n];
-    // For i = n - 1, left[n - 1] = n > n - 1 = right[n - 1] (empty).
-
-    let mut row_pivots: Vec<(f64, usize)> = Vec::with_capacity(n);
-
-    for _iter in 0..QN_MAX_SELECT_ITERATIONS {
-        let mut active_count: u128 = 0;
-        let mut count_below: u128 = 0;
-        row_pivots.clear();
-
-        for i in 0..(n - 1) {
-            count_below += (left[i] - (i + 1)) as u128;
-            if left[i] <= right[i] {
-                let len = right[i] - left[i] + 1;
-                active_count += len as u128;
-                let mid = left[i] + (right[i] - left[i]) / 2;
-                row_pivots.push((sorted[mid] - sorted[i], len));
-            }
-        }
-
-        if active_count == 0 {
-            return Err(StatsError::InvalidParameter { name: "qn_selection_empty", value: target_k as f64 });
-        }
-
-        if active_count <= QN_DIRECT_COLLECT_THRESHOLD as u128 {
-            let mut candidates: Vec<f64> = Vec::with_capacity(active_count as usize);
-            for i in 0..(n - 1) {
-                if left[i] <= right[i] {
-                    let xi = sorted[i];
-                    for &xj in &sorted[left[i]..=right[i]] {
-                        candidates.push(xj - xi);
-                    }
-                }
-            }
-            candidates.sort_by(f64::total_cmp);
-            let local_idx = target_k.saturating_sub(count_below).saturating_sub(1) as usize;
-            let raw_q = *candidates.get(local_idx).ok_or(StatsError::InvalidParameter { name: "qn_direct_index", value: local_idx as f64 })?;
-            let val = qn_finite_sample_factor(n) * QN_NORMAL_CONSISTENCY_FACTOR * raw_q;
-            if !val.is_finite() {
-                return Err(StatsError::InvalidParameter { name: "qn_overflow", value: val });
-            }
-            return Ok(val);
-        }
-
-        let Some(pivot) = weighted_median(&mut row_pivots) else {
-            return Err(StatsError::InvalidParameter { name: "qn_pivot", value: 0.0 });
-        };
-
-        // Two-pointer O(n) counts of all pairs (i < j) strictly below `pivot` and <= `pivot`.
-        let mut lt_count: u128 = 0;
-        let mut le_count: u128 = 0;
-        let mut j_lt = 1_usize;
-        let mut j_le = 1_usize;
-        for i in 0..(n - 1) {
-            if j_lt <= i {
-                j_lt = i + 1;
-            }
-            while j_lt < n && (sorted[j_lt] - sorted[i]) < pivot {
-                j_lt += 1;
-            }
-            lt_count += (j_lt - (i + 1)) as u128;
-
-            if j_le < j_lt {
-                j_le = j_lt;
-            }
-            while j_le < n && (sorted[j_le] - sorted[i]) <= pivot {
-                j_le += 1;
-            }
-            le_count += (j_le - (i + 1)) as u128;
-        }
-
-        if target_k <= lt_count {
-            // Target is strictly below `pivot`: narrow right[i] to last j with sorted[j] - sorted[i] < pivot.
-            let mut j = 1_usize;
-            for i in 0..(n - 1) {
-                if j <= i {
-                    j = i + 1;
-                }
-                while j < n && (sorted[j] - sorted[i]) < pivot {
-                    j += 1;
-                }
-                if j <= i + 1 {
-                    // No pair in row i is < pivot; keep `left[i]` intact so `left[i] - (i + 1)`
-                    // preserves the exact count of pairs strictly below the active window.
-                    right[i] = 0;
-                } else {
-                    right[i] = right[i].min(j - 1);
-                }
-            }
-        } else if target_k <= le_count {
-            // Exact target order statistic equals `pivot`!
-            let val = qn_finite_sample_factor(n) * QN_NORMAL_CONSISTENCY_FACTOR * pivot;
-            if !val.is_finite() {
-                return Err(StatsError::InvalidParameter { name: "qn_overflow", value: val });
-            }
-            return Ok(val);
-        } else {
-            // Target is strictly above `pivot`: advance left[i] to first j with sorted[j] - sorted[i] > pivot.
-            let mut j = 1_usize;
-            for i in 0..(n - 1) {
-                if j <= i {
-                    j = i + 1;
-                }
-                while j < n && (sorted[j] - sorted[i]) <= pivot {
-                    j += 1;
-                }
-                left[i] = left[i].max(j);
-            }
-        }
+    // 0-based target order statistic among all n*(n-1)/2 pairwise differences (i < j).
+    let target_k = ((h as u64) * ((h - 1) as u64)) / 2 - 1;
+    // Reindex rows in reverse (`orig_i = n - 1 - row`) so `sorted[col] - sorted[orig_i]` is
+    // non-decreasing in both `row` and `col`, with active columns `col in (orig_i + 1)..n`.
+    let init_left: Vec<usize> = (0..n).map(|row| n - row).collect();
+    let raw_q = select_kth_monotone_matrix(&init_left, n, target_k, |row, col| sorted[col] - sorted[n - 1 - row])?;
+    let val = qn_finite_sample_factor(n) * QN_NORMAL_CONSISTENCY_FACTOR * raw_q;
+    if !val.is_finite() {
+        return Err(StatsError::InvalidParameter { name: "qn_overflow", value: val });
     }
-
-    Err(StatsError::InvalidParameter { name: "qn_iteration_budget", value: QN_MAX_SELECT_ITERATIONS as f64 })
+    Ok(val)
 }
 
 /// Compute all four robust dispersion measures (`mad_unscaled`, `mad_scaled`, `sn`, `qn`)

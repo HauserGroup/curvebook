@@ -162,7 +162,7 @@ pub fn pca_analysis_cancellable(
         return Err(StatsError::InsufficientSampleSize { context: "PCA", required: 3, actual: n }.into());
     }
     if variable_labels.len() != p {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: p, actual: variable_labels.len() }).into());
+        return Err(StatsError::DimensionMismatch { expected: p, actual: variable_labels.len() }.into());
     }
 
     let mut col_sds = Vec::with_capacity(p);
