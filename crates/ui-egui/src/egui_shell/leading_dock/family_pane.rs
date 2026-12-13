@@ -87,8 +87,9 @@ fn render_family_header(
             resp = show_tooltip(&resp, tokens, TooltipSpec::new(&label));
         }
 
-        let glyph = if collapsed { "▸" } else { "▾" };
-        let a11y_lbl = format!("{glyph} {label}");
+        // The disclosure state is exposed via `set_expanded`; keep the accessible name the full,
+        // un-ellipsized title without a decorative arrow glyph.
+        let a11y_lbl = label.clone();
         resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, a11y_lbl.clone()));
         ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(!collapsed));
         meta.record_response(

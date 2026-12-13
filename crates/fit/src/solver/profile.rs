@@ -6,11 +6,13 @@
 
 use std::sync::atomic::AtomicBool;
 
+use curvebook_math::linalg::DenseMatrix;
+
 use crate::diagnostics::ProfileStep;
 use crate::error::FitStatus;
 use crate::library::ParametricModel;
 use crate::solver::inference::obs_y_ss;
-use crate::solver::irls::{PoissonStepHalvingInput, assign_poisson_irls_weights, poisson_deviance, poisson_deviance_step_halving};
+use crate::solver::irls::{assign_poisson_irls_weights, poisson_deviance, poisson_deviance_step_halving_reduced};
 use crate::solver::layout::{ObsRecord, ParameterLayout, is_cancelled, project_theta};
 use crate::solver::lm::{
     LmDampWorkspace, LmStepContext, LmSubproblemFactor, TrStepOutcome, compute_jacobian_subset_ordered, compute_sweep_order, eval_residuals,
@@ -24,30 +26,68 @@ pub(in crate::solver) struct ReducedLmState {
     pub(in crate::solver) converged: bool,
 }
 
+/// Whether a reduced subproblem spans every free `u`-coordinate of a relational layout in
+/// identity order, so projection and projected-gradient tests must honour the layout's
+/// relational inequality constraints rather than plain box bounds.
+fn reduced_uses_relational_layout(layout: &ParameterLayout, map_indices: &[usize]) -> bool {
+    layout.has_relational && map_indices.len() == layout.k_free() && map_indices.iter().enumerate().all(|(i, &m)| i == m)
+}
+
+/// Box-bound projection of reduced coordinates, or relational-feasible projection when
+/// `rel_layout` is set (see [`reduced_uses_relational_layout`]).
+fn project_reduced(sub_theta: &mut [f64], sub_bounds: &[(Option<f64>, Option<f64>)], rel_layout: Option<&ParameterLayout>) {
+    match rel_layout {
+        Some(layout) => layout.project_u_feasible(sub_theta),
+        None => project_theta(sub_theta, sub_bounds),
+    }
+}
+
+fn reduced_projected_grad(
+    rel_layout: Option<&ParameterLayout>,
+    j_sub: &DenseMatrix,
+    w_res: &[f64],
+    sub_theta: &[f64],
+    sub_bounds: &[(Option<f64>, Option<f64>)],
+    ss_curr: f64,
+    diag: &mut [f64],
+) -> f64 {
+    match rel_layout {
+        Some(layout) => update_lm_diag_and_projected_grad_with_layout(layout, j_sub, w_res, sub_theta, sub_bounds, ss_curr, diag),
+        None => update_lm_diag_and_projected_grad(j_sub, w_res, sub_theta, sub_bounds, ss_curr, diag),
+    }
+}
+
+/// Shared Moré (1978) trust-region Levenberg–Marquardt driver for reduced profile and contrast
+/// subproblems, parameterized by `scatter` (mapping reduced `sub_theta` into full `work`) and
+/// `build_jac` (computing the reduced Jacobian at `(obs, work, y_hat, sweep_ref)`).
+///
+/// `rel_layout` selects relational-feasible projection (see [`reduced_uses_relational_layout`]);
+/// `cancelled` aborts the solve cooperatively, returning `None`.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::solver) fn run_reduced_lm_with_domain(
+pub(in crate::solver) fn run_reduced_trust_region_lm<FScatter, FJac>(
     model: &dyn ParametricModel,
     layout: &ParameterLayout,
     obs: &[ObsRecord],
     work: &mut [f64],
-    map_indices: &[usize],
-    full_bounds: &[(Option<f64>, Option<f64>)],
+    init_sub_theta: &[f64],
+    sub_bounds: &[(Option<f64>, Option<f64>)],
     max_iters: usize,
     require_positive_mean: bool,
+    rel_layout: Option<&ParameterLayout>,
     cancelled: Option<&AtomicBool>,
-) -> Option<ReducedLmState> {
+    mut scatter: FScatter,
+    mut build_jac: FJac,
+) -> Option<ReducedLmState>
+where
+    FScatter: FnMut(&[f64], &mut [f64]),
+    FJac: FnMut(&[ObsRecord], &[f64], &[f64], Option<&[usize]>) -> Option<DenseMatrix>,
+{
     if is_cancelled(cancelled) {
         return None;
     }
-    let sub_k = map_indices.len();
-    let use_rel_layout = layout.has_relational && sub_k == layout.k_free() && map_indices.iter().enumerate().all(|(i, &m)| i == m);
-    let sub_bounds: Vec<(Option<f64>, Option<f64>)> = map_indices.iter().map(|&i| full_bounds[i]).collect();
-    let mut sub_theta: Vec<f64> = map_indices.iter().map(|&i| work[i]).collect();
-    if use_rel_layout {
-        layout.project_u_feasible(&mut sub_theta);
-    } else {
-        project_theta(&mut sub_theta, &sub_bounds);
-    }
+    let sub_k = init_sub_theta.len();
+    let mut sub_theta = init_sub_theta.to_vec();
+    project_reduced(&mut sub_theta, sub_bounds, rel_layout);
 
     let ftol = 1e-12_f64;
     let xtol = 1e-12_f64;
@@ -62,9 +102,8 @@ pub(in crate::solver) fn run_reduced_lm_with_domain(
     let sweep_order = compute_sweep_order(obs);
     let sweep_ref = sweep_order.as_deref();
     let mut lm_ws = LmDampWorkspace::new(obs.len(), sub_k).ok()?;
-    for (&orig, &v) in map_indices.iter().zip(sub_theta.iter()) {
-        work[orig] = v;
-    }
+
+    scatter(&sub_theta, work);
     let (mut w_res, mut y_hat, mut ss_curr) =
         eval_residuals_with_domain_ordered(model, layout, obs, work, require_positive_mean, sweep_ref, cancelled)?;
 
@@ -72,19 +111,12 @@ pub(in crate::solver) fn run_reduced_lm_with_domain(
         if is_cancelled(cancelled) {
             return None;
         }
-        for (&orig, &v) in map_indices.iter().zip(sub_theta.iter()) {
-            work[orig] = v;
-        }
-        // Compute only the active nuisance columns without perturbing held-fixed parameters (`AUD-03-10`).
-        let j_sub = compute_jacobian_subset_ordered(model, layout, obs, work, &y_hat, full_bounds, map_indices, sweep_ref, cancelled)?;
+        scatter(&sub_theta, work);
+        let j_sub = build_jac(obs, work, &y_hat, sweep_ref)?;
         if ss_curr == 0.0 {
             return Some(ReducedLmState { y_hat, ss_curr, converged: true });
         }
-        let max_g_cos = if use_rel_layout {
-            update_lm_diag_and_projected_grad_with_layout(layout, &j_sub, &w_res, &sub_theta, &sub_bounds, ss_curr, &mut diag)
-        } else {
-            update_lm_diag_and_projected_grad(&j_sub, &w_res, &sub_theta, &sub_bounds, ss_curr, &mut diag)
-        };
+        let max_g_cos = reduced_projected_grad(rel_layout, &j_sub, &w_res, &sub_theta, sub_bounds, ss_curr, &mut diag);
         last_max_g_cos = max_g_cos;
         if max_g_cos <= gtol {
             return Some(ReducedLmState { y_hat, ss_curr, converged: true });
@@ -109,8 +141,7 @@ pub(in crate::solver) fn run_reduced_lm_with_domain(
             };
             lam = lam_u;
             let ctx = LmStepContext { j_mat: &j_sub, w_res: &w_res, diag: &diag, theta: &sub_theta };
-            let rel_layout = use_rel_layout.then_some(layout);
-            let Ok((trial, actual_step, p_norm)) = project_tr_trial(&ctx, rel_layout, &step, &sub_bounds, delta, &mut lam) else {
+            let Ok((trial, actual_step, p_norm)) = project_tr_trial(&ctx, rel_layout, &step, sub_bounds, delta, &mut lam) else {
                 break;
             };
             if iter == 0 && p_norm > 0.0 {
@@ -120,9 +151,7 @@ pub(in crate::solver) fn run_reduced_lm_with_domain(
             let pred_num = quadratic_pred_num(&j_sub, &w_res, &actual_step).max(0.0);
             let pred_red = if ss_curr > 0.0 { pred_num / ss_curr } else { 0.0 };
 
-            for (&orig, &v) in map_indices.iter().zip(trial.iter()) {
-                work[orig] = v;
-            }
+            scatter(&trial, work);
             let trial_eval = eval_residuals_with_domain_ordered(model, layout, obs, work, require_positive_mean, sweep_ref, cancelled);
             let act_red = match &trial_eval {
                 Some((_, _, ss_t)) if *ss_t < ss_curr => 1.0 - *ss_t / ss_curr,
@@ -151,11 +180,23 @@ pub(in crate::solver) fn run_reduced_lm_with_domain(
                 accepted = true;
                 let raw_xnorm = scaled_l2_norm(&diag, &sub_theta);
                 let x_norm = if raw_xnorm > 0.0 { raw_xnorm } else { 1.0 };
-                if (act_red.abs() <= ftol && pred_red <= ftol && rho <= 2.0) || p_norm <= xtol * x_norm {
-                    for (&orig, &v) in map_indices.iter().zip(sub_theta.iter()) {
-                        work[orig] = v;
-                    }
-                    return Some(ReducedLmState { y_hat, ss_curr, converged: true });
+                let ftol_hit = act_red.abs() <= ftol && pred_red <= ftol && rho <= 2.0;
+                let xtol_hit = p_norm <= xtol * x_norm;
+                if ftol_hit || xtol_hit {
+                    scatter(&sub_theta, work);
+                    let converged = if xtol_hit && !ftol_hit {
+                        // A tiny accepted step caused by trust-region collapse at an implicit
+                        // domain wall must verify projected-gradient stationarity before declaring
+                        // convergence (matches `lm.rs`).
+                        let j_final_opt = build_jac(obs, work, &y_hat, sweep_ref);
+                        let j_ref = j_final_opt.as_ref().unwrap_or(&j_sub);
+                        let mut diag_final = diag.clone();
+                        let g_cos_final = reduced_projected_grad(rel_layout, j_ref, &w_res, &sub_theta, sub_bounds, ss_curr, &mut diag_final);
+                        stalled_lm_status(g_cos_final, ss_curr, y_norm, stall_gtol) == FitStatus::Converged
+                    } else {
+                        true
+                    };
+                    return Some(ReducedLmState { y_hat, ss_curr, converged });
                 }
                 break;
             }
@@ -163,9 +204,7 @@ pub(in crate::solver) fn run_reduced_lm_with_domain(
             let raw_xnorm = scaled_l2_norm(&diag, &sub_theta);
             let x_norm = if raw_xnorm > 0.0 { raw_xnorm } else { 1.0 };
             if p_norm <= xtol * x_norm || delta <= 1e-15 * x_norm {
-                for (&orig, &v) in map_indices.iter().zip(sub_theta.iter()) {
-                    work[orig] = v;
-                }
+                scatter(&sub_theta, work);
                 let converged = stalled_lm_status(max_g_cos, ss_curr, y_norm, stall_gtol) == FitStatus::Converged;
                 return Some(ReducedLmState { y_hat, ss_curr, converged });
             }
@@ -174,11 +213,166 @@ pub(in crate::solver) fn run_reduced_lm_with_domain(
             break;
         }
     }
-    for (&orig, &v) in map_indices.iter().zip(sub_theta.iter()) {
-        work[orig] = v;
-    }
+    scatter(&sub_theta, work);
     let converged = iter < max_iters && stalled_lm_status(last_max_g_cos, ss_curr, y_norm, stall_gtol) == FitStatus::Converged;
     Some(ReducedLmState { y_hat, ss_curr, converged })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::solver) fn run_reduced_lm_with_domain(
+    model: &dyn ParametricModel,
+    layout: &ParameterLayout,
+    obs: &[ObsRecord],
+    work: &mut [f64],
+    map_indices: &[usize],
+    full_bounds: &[(Option<f64>, Option<f64>)],
+    max_iters: usize,
+    require_positive_mean: bool,
+    cancelled: Option<&AtomicBool>,
+) -> Option<ReducedLmState> {
+    let rel_layout = reduced_uses_relational_layout(layout, map_indices).then_some(layout);
+    let sub_bounds: Vec<(Option<f64>, Option<f64>)> = map_indices.iter().map(|&i| full_bounds[i]).collect();
+    let init_sub_theta: Vec<f64> = map_indices.iter().map(|&i| work[i]).collect();
+    run_reduced_trust_region_lm(
+        model,
+        layout,
+        obs,
+        work,
+        &init_sub_theta,
+        &sub_bounds,
+        max_iters,
+        require_positive_mean,
+        rel_layout,
+        cancelled,
+        |sub, w| {
+            for (&orig, &v) in map_indices.iter().zip(sub.iter()) {
+                w[orig] = v;
+            }
+        },
+        // Compute only the active nuisance columns without perturbing held-fixed parameters (`AUD-03-10`).
+        |cur_obs, w, y_hat, sweep_ref| {
+            compute_jacobian_subset_ordered(model, layout, cur_obs, w, y_hat, full_bounds, map_indices, sweep_ref, cancelled)
+        },
+    )
+}
+
+/// Shared reduced Poisson IRLS driver for profile-likelihood and contrast-profile subproblems.
+///
+/// `rel_layout` and `cancelled` are forwarded to [`run_reduced_trust_region_lm`] and the
+/// reduced step-halving line search.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::solver) fn run_reduced_poisson_irls<FScatter, FJac>(
+    model: &dyn ParametricModel,
+    layout: &ParameterLayout,
+    obs: &[ObsRecord],
+    work: &mut Vec<f64>,
+    active_indices: &[usize],
+    sub_bounds: &[(Option<f64>, Option<f64>)],
+    rel_layout: Option<&ParameterLayout>,
+    cancelled: Option<&AtomicBool>,
+    mut scatter: FScatter,
+    mut build_jac: FJac,
+) -> Option<(f64, bool)>
+where
+    FScatter: FnMut(&[f64], &mut [f64]),
+    FJac: FnMut(&[ObsRecord], &[f64], &[f64], Option<&[usize]>) -> Option<DenseMatrix>,
+{
+    if is_cancelled(cancelled) {
+        return None;
+    }
+    let sweep_order = compute_sweep_order(obs);
+    let sweep_ref = sweep_order.as_deref();
+    let (_, mut curr_y_hat, _) = eval_residuals_with_domain_ordered(model, layout, obs, work, true, sweep_ref, cancelled)?;
+    if active_indices.is_empty() {
+        let dev = poisson_deviance(obs, &curr_y_hat)?;
+        return Some((dev, true));
+    }
+
+    let mut work_obs = obs.to_vec();
+    let mut curr_dev = poisson_deviance(&work_obs, &curr_y_hat)?;
+    let mut irls_converged = false;
+
+    for _ in 0..20 {
+        if is_cancelled(cancelled) {
+            return None;
+        }
+        if assign_poisson_irls_weights(&mut work_obs, &curr_y_hat).is_err() {
+            return None;
+        }
+        let curr_sub: Vec<f64> = active_indices.iter().map(|&i| work[i]).collect();
+        let mut trial = work.clone();
+        let Some(state) = run_reduced_trust_region_lm(
+            model,
+            layout,
+            &work_obs,
+            &mut trial,
+            &curr_sub,
+            sub_bounds,
+            80,
+            true,
+            rel_layout,
+            cancelled,
+            &mut scatter,
+            &mut build_jac,
+        ) else {
+            irls_converged = false;
+            break;
+        };
+        if let Some(next_dev) = poisson_deviance(&work_obs, &state.y_hat)
+            && next_dev <= curr_dev
+        {
+            let rel_change = (curr_dev - next_dev).abs() / curr_dev.max(1.0);
+            *work = trial;
+            curr_y_hat = state.y_hat;
+            curr_dev = next_dev;
+            if rel_change < 1e-10 && state.converged {
+                irls_converged = true;
+                break;
+            }
+            continue;
+        }
+        // Step-halving line search in reduced coordinates if linearization briefly overshot deviance.
+        let trial_sub: Vec<f64> = active_indices.iter().map(|&i| trial[i]).collect();
+        if let Some(hit) = poisson_deviance_step_halving_reduced(
+            model,
+            layout,
+            &work_obs,
+            work,
+            &curr_sub,
+            &trial_sub,
+            sub_bounds,
+            curr_dev,
+            sweep_ref,
+            rel_layout,
+            cancelled,
+            &mut scatter,
+        ) {
+            let rel_change = (curr_dev - hit.deviance).abs() / curr_dev.max(1.0);
+            *work = hit.theta;
+            curr_y_hat = hit.y_hat;
+            curr_dev = hit.deviance;
+            if rel_change < 1e-10 && state.converged {
+                irls_converged = true;
+                break;
+            }
+            continue;
+        }
+        // Only declare convergence on unimproved step when the trial step is genuinely stationary
+        // (small parameter change), not on a large unimproved deviance overshoot (`AUD-03-25`).
+        if state.converged {
+            let theta_scale = active_indices.iter().map(|&idx| work[idx].abs().max(trial[idx].abs())).fold(0.0_f64, f64::max);
+            let abs_floor = (1e-8 * theta_scale).max(1e-12);
+            let max_step = active_indices
+                .iter()
+                .map(|&idx| (trial[idx] - work[idx]).abs() / work[idx].abs().max(trial[idx].abs()).max(abs_floor))
+                .fold(0.0_f64, f64::max);
+            if max_step < 1e-8 {
+                irls_converged = true;
+            }
+        }
+        break;
+    }
+    poisson_deviance(&work_obs, &curr_y_hat).map(|dev| (dev, irls_converged))
 }
 
 pub(in crate::solver) fn check_profile_fixed_param(
@@ -328,94 +522,94 @@ pub(in crate::solver) fn solve_profile_subproblem_poisson(
         return None;
     }
     let mut target = ProfileTarget::new(layout, seed, fixed_idx, fixed_val, extra_fixed)?;
-    let sweep_order = compute_sweep_order(obs);
-    let sweep_ref = sweep_order.as_deref();
-    let (_, mut curr_y_hat, _) =
-        eval_residuals_with_domain_ordered(model, target.eval_layout.as_ref(), obs, &target.params, true, sweep_ref, cancelled)?;
-    if target.map_indices.is_empty() {
-        let dev = poisson_deviance(obs, &curr_y_hat)?;
-        return Some(ProfileStep { objective: dev, theta: target.into_full_theta(), converged: true });
+    let sub_bounds: Vec<(Option<f64>, Option<f64>)> = target.map_indices.iter().map(|&i| target.bounds[i]).collect();
+    let map_indices = &target.map_indices;
+    let full_bounds = &target.bounds;
+    let eval_layout = target.eval_layout.as_ref();
+    let rel_layout = reduced_uses_relational_layout(eval_layout, map_indices).then_some(eval_layout);
+    let (dev, converged) = run_reduced_poisson_irls(
+        model,
+        eval_layout,
+        obs,
+        &mut target.params,
+        map_indices,
+        &sub_bounds,
+        rel_layout,
+        cancelled,
+        |sub, w| {
+            for (&orig, &v) in map_indices.iter().zip(sub.iter()) {
+                w[orig] = v;
+            }
+        },
+        |cur_obs, w, y_hat, sweep_ref| {
+            compute_jacobian_subset_ordered(model, eval_layout, cur_obs, w, y_hat, full_bounds, map_indices, sweep_ref, cancelled)
+        },
+    )?;
+    Some(ProfileStep { objective: dev, theta: target.into_full_theta(), converged })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::solver::layout::build_observations;
+    use crate::types::{DataPoint, DatasetSeries, EquationCategory, HookContext};
+    use curvebook_doc::WeightingScheme;
+
+    /// Toy 2-parameter model `y = p0 + p1 * x` with an implicit domain wall `p1 > 0.0` (returns
+    /// `None` when `p1 <= 0.0`), while the data has a strong negative slope so the unconstrained
+    /// optimum lies behind the wall with a large nonzero gradient at `p1 -> 0+`.
+    struct ImplicitWallModel;
+
+    impl ParametricModel for ImplicitWallModel {
+        fn id(&self) -> &'static str {
+            "test_implicit_wall"
+        }
+        fn name(&self) -> &'static str {
+            "Test implicit wall"
+        }
+        fn category(&self) -> EquationCategory {
+            EquationCategory::UserDefined
+        }
+        fn param_names(&self) -> &[String] {
+            static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+            NAMES.get_or_init(|| vec!["a".to_owned(), "b".to_owned()])
+        }
+        fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
+            let x0 = *x.first()?;
+            if params.len() < 2 || params[1] <= 1.0 {
+                return None;
+            }
+            Some(params[0] + params[1] * x0)
+        }
+        fn initial_guess(&self, _points: &[DataPoint]) -> Vec<f64> {
+            vec![10.0, 1.5]
+        }
     }
 
-    let mut work_obs = obs.to_vec();
-    let mut curr_dev = poisson_deviance(&work_obs, &curr_y_hat)?;
-    let mut irls_converged = false;
-    let active_indices = target.relational_scatter.is_none().then_some(target.map_indices.as_slice());
-
-    for _ in 0..20 {
-        if is_cancelled(cancelled) {
-            return None;
-        }
-        if assign_poisson_irls_weights(&mut work_obs, &curr_y_hat).is_err() {
-            return None;
-        }
-        let mut trial = target.params.clone();
-        let Some(state) = run_reduced_lm_with_domain(
-            model,
-            target.eval_layout.as_ref(),
-            &work_obs,
-            &mut trial,
-            &target.map_indices,
-            &target.bounds,
-            80,
-            true,
-            cancelled,
-        ) else {
-            irls_converged = false;
-            break;
+    #[test]
+    fn reduced_lm_marks_domain_wall_collapse_as_not_converged() {
+        let model = ImplicitWallModel;
+        let ds = DatasetSeries {
+            data_set_index: 0,
+            label: "A".to_owned(),
+            points: vec![DataPoint::xy(0.0, 10.0), DataPoint::xy(1.0, 10.9), DataPoint::xy(2.0, 11.8), DataPoint::xy(3.0, 12.7)],
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: false,
+            column_title_value: None,
         };
-        if let Some(next_dev) = poisson_deviance(&work_obs, &state.y_hat)
-            && next_dev <= curr_dev
-        {
-            let rel_change = (curr_dev - next_dev).abs() / curr_dev.max(1.0);
-            target.params = trial;
-            curr_y_hat = state.y_hat;
-            curr_dev = next_dev;
-            if rel_change < 1e-10 && state.converged {
-                irls_converged = true;
-                break;
-            }
-            continue;
-        }
-        // Step-halving line search on IRLS step if linearization briefly overshot deviance.
-        let halving_in = PoissonStepHalvingInput {
-            model,
-            layout: target.eval_layout.as_ref(),
-            work_obs: &work_obs,
-            curr_theta: &target.params,
-            trial_theta: &trial,
-            active_indices,
-            bounds: &target.bounds,
-            curr_dev,
-            sweep_order: sweep_ref,
-            cancelled,
-        };
-        if let Some(hit) = poisson_deviance_step_halving(&halving_in) {
-            let rel_change = (curr_dev - hit.deviance).abs() / curr_dev.max(1.0);
-            target.params = hit.theta;
-            curr_y_hat = hit.y_hat;
-            curr_dev = hit.deviance;
-            if rel_change < 1e-10 && state.converged {
-                irls_converged = true;
-                break;
-            }
-            continue;
-        }
-        // Only declare convergence on unimproved step when the trial step is genuinely stationary
-        // (small parameter change), not on a large unimproved deviance overshoot (`AUD-03-25`).
-        if state.converged {
-            let theta_scale = target.map_indices.iter().map(|&idx| target.params[idx].abs().max(trial[idx].abs())).fold(0.0_f64, f64::max);
-            let abs_floor = (1e-8 * theta_scale).max(1e-12);
-            let max_step = target
-                .map_indices
-                .iter()
-                .map(|&idx| (trial[idx] - target.params[idx]).abs() / target.params[idx].abs().max(trial[idx].abs()).max(abs_floor))
-                .fold(0.0_f64, f64::max);
-            if max_step < 1e-8 {
-                irls_converged = true;
-            }
-        }
-        break;
+        let datasets = [ds];
+        let hooks = HookContext::default();
+        let layout = ParameterLayout::build(&model, &datasets, &hooks, &[]).expect("layout");
+        let obs = build_observations(&datasets, WeightingScheme::None, false).expect("obs");
+        let full_bounds = layout.bounds();
+        // Hold `a = 10.0` fixed and optimize `b` starting close to the implicit domain wall `b > 1.0`
+        // (true unconstrained slope is 0.9, so the projected gradient is strongly nonzero at `b -> 1+`).
+        let mut work = vec![10.0, 1.0 + 1e-4];
+        let state = run_reduced_lm_with_domain(&model, &layout, &obs, &mut work, &[1], &full_bounds, 50, false, None).expect("reduced lm state");
+        assert!(
+            !state.converged,
+            "reduced LM collapsing at implicit domain wall with nonzero projected gradient must not report converged=true (work={work:?})"
+        );
     }
-    poisson_deviance(&work_obs, &curr_y_hat).map(|dev| ProfileStep { objective: dev, theta: target.into_full_theta(), converged: irls_converged })
 }
