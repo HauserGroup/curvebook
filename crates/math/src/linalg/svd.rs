@@ -13,8 +13,9 @@
 //! - Golub, G. H., & Van Loan, C. F. (2013). *Matrix Computations* (4th ed., §8.6).
 
 use crate::error::MathError;
-use crate::linalg::matrix::{DenseMatrix, pow2_exp_for_max_abs, scale_pow2};
+use crate::linalg::matrix::{DenseMatrix, pow2_exp_for_max_abs};
 use crate::linalg::qr::qr_col_pivoted;
+use crate::scale_pow2;
 use crate::sum::{NeumaierSum, dot};
 
 const MAX_JACOBI_SWEEPS: usize = 64;

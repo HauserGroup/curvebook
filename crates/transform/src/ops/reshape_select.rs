@@ -2,7 +2,7 @@
 //! (`TransformAnalysisSpec::Transpose`, `PruneRows`, `SelectAndTransform`,
 //! `docs/implementation/data-tables-and-transforms.md` §5.4).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use curvebook_doc::{
     Cell, CellCoord, CellExclusionNote, CellValue, ColumnDesignHint, ColumnTable, ContingencyTable, DataSetColumn, DataSheet, DerivedColumnFormula,
@@ -21,7 +21,9 @@ use crate::mv_pivot::{
     preview_mv_pivot, resolve_mv_pivot_plan,
 };
 use crate::ops::{TransformContext, TransformOutput, build_summary_tab, snapshot_calculated_variables};
-use crate::sheet_helpers::bounded_prefixed_title;
+use crate::sheet_helpers::{
+    HasCellCoord, bounded_prefixed_title, remap_rows, remap_selected_column_coords, remap_transposed_coords, remap_via_coord_map,
+};
 
 /// Decimation strategy for [`execute_prune`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -69,9 +71,9 @@ pub fn execute_transpose(source: &DataSheet, swap_titles: bool, ctx: &TransformC
     let (id, title) = ctx.derived_ids(source, "transpose", "Transposed");
     let (archetype, warnings) = transpose_archetype(&source.archetype, swap_titles)?;
     let mut out = DataSheet::new(id, title, archetype)?;
-    out.exclusion_notes = remap_transposed_exclusion_notes(source);
+    out.exclusion_notes = remap_transposed_coords(&source.exclusion_notes, &source.archetype);
     out.prune_stale_exclusion_notes();
-    out.plate_well_origins = remap_transposed_plate_well_origins(source);
+    out.plate_well_origins = remap_transposed_coords(&source.plate_well_origins, &source.archetype);
     out.prune_stale_plate_well_origins();
     out.archetype.validate()?;
 
@@ -85,85 +87,6 @@ pub fn execute_transpose(source: &DataSheet, swap_titles: bool, ctx: &TransformC
         warnings.clone(),
     );
     Ok(TransformOutput { data_sheet: out, summary_tab, scalars: Vec::new(), warnings })
-}
-
-fn remap_transposed_exclusion_notes(source: &DataSheet) -> Vec<CellExclusionNote> {
-    if source.exclusion_notes.is_empty() {
-        return Vec::new();
-    }
-    let src_rows = source.archetype.row_count();
-    let src_cols = source.archetype.column_count();
-    let xy_rep_stride = match &source.archetype {
-        TableArchetype::Xy(t) => match t.y_subcolumn_mode {
-            SubcolumnMode::RawReplicates(n) if n >= 2 => Some(n),
-            _ => None,
-        },
-        _ => None,
-    };
-    let mut out: Vec<CellExclusionNote> = source
-        .exclusion_notes
-        .iter()
-        .filter_map(|note| {
-            if note.coord.col >= src_cols || note.coord.row >= src_rows {
-                return None;
-            }
-            let new_coord = if let Some(stride) = xy_rep_stride {
-                if note.coord.subcol >= stride {
-                    return None;
-                }
-                let new_row = note.coord.col.checked_mul(stride)?.checked_add(note.coord.subcol)?;
-                CellCoord::new(new_row, note.coord.row, 0)
-            } else {
-                CellCoord::new(note.coord.col, note.coord.row, note.coord.subcol)
-            };
-            Some(CellExclusionNote {
-                coord: new_coord,
-                reason_tag: note.reason_tag.clone(),
-                note: note.note.clone(),
-                timestamp_utc: note.timestamp_utc.clone(),
-            })
-        })
-        .collect();
-    out.sort_by_key(|n| n.coord);
-    out
-}
-
-fn remap_transposed_plate_well_origins(source: &DataSheet) -> Vec<PlateCellOrigin> {
-    if source.plate_well_origins.is_empty() {
-        return Vec::new();
-    }
-    let src_rows = source.archetype.row_count();
-    let src_cols = source.archetype.column_count();
-    let xy_rep_stride = match &source.archetype {
-        TableArchetype::Xy(t) => match t.y_subcolumn_mode {
-            SubcolumnMode::RawReplicates(n) if n >= 2 => Some(n),
-            _ => None,
-        },
-        _ => None,
-    };
-
-    let mut out: Vec<PlateCellOrigin> = source
-        .plate_well_origins
-        .iter()
-        .filter_map(|origin| {
-            if origin.coord.col >= src_cols || origin.coord.row >= src_rows {
-                return None;
-            }
-            let new_coord = if let Some(stride) = xy_rep_stride {
-                if origin.coord.subcol >= stride {
-                    return None;
-                }
-                let new_row = origin.coord.col.checked_mul(stride)?.checked_add(origin.coord.subcol)?;
-                CellCoord::new(new_row, origin.coord.row, 0)
-            } else {
-                CellCoord::new(origin.coord.col, origin.coord.row, origin.coord.subcol)
-            };
-            Some(PlateCellOrigin { coord: new_coord, well: origin.well.clone() })
-        })
-        .collect();
-    out.sort_by_key(|o| o.coord);
-    out.dedup_by_key(|o| o.coord);
-    out
 }
 
 fn transpose_archetype(arch: &TableArchetype, swap_titles: bool) -> Result<(TableArchetype, Vec<String>), TransformError> {
@@ -477,9 +400,9 @@ pub fn execute_prune(source: &DataSheet, method: PruneMethod, ctx: &TransformCon
             let idxs: Vec<usize> = (0..row_count).step_by(k).collect();
             try_retain_rows(&mut out.archetype, &idxs)?;
             snapshot_calculated_variables(&mut out.archetype);
-            out.exclusion_notes = crate::randomize::remap_exclusion_notes(&out.exclusion_notes, &idxs);
+            out.exclusion_notes = remap_rows(&out.exclusion_notes, &idxs);
             out.prune_stale_exclusion_notes();
-            out.plate_well_origins = crate::randomize::remap_plate_well_origins(&out.plate_well_origins, &idxs);
+            out.plate_well_origins = remap_rows(&out.plate_well_origins, &idxs);
             out.prune_stale_plate_well_origins();
             (idxs.len(), Vec::new())
         }
@@ -490,9 +413,9 @@ pub fn execute_prune(source: &DataSheet, method: PruneMethod, ctx: &TransformCon
             let idxs = select_log_spaced_indices(&source.archetype, target_points);
             try_retain_rows(&mut out.archetype, &idxs)?;
             snapshot_calculated_variables(&mut out.archetype);
-            out.exclusion_notes = crate::randomize::remap_exclusion_notes(&out.exclusion_notes, &idxs);
+            out.exclusion_notes = remap_rows(&out.exclusion_notes, &idxs);
             out.prune_stale_exclusion_notes();
-            out.plate_well_origins = crate::randomize::remap_plate_well_origins(&out.plate_well_origins, &idxs);
+            out.plate_well_origins = remap_rows(&out.plate_well_origins, &idxs);
             out.prune_stale_plate_well_origins();
             (idxs.len(), Vec::new())
         }
@@ -512,9 +435,9 @@ pub fn execute_prune(source: &DataSheet, method: PruneMethod, ctx: &TransformCon
             let idxs = select_minmax_bin_indices(&source.archetype, k);
             try_retain_rows(&mut out.archetype, &idxs)?;
             snapshot_calculated_variables(&mut out.archetype);
-            out.exclusion_notes = crate::randomize::remap_exclusion_notes(&out.exclusion_notes, &idxs);
+            out.exclusion_notes = remap_rows(&out.exclusion_notes, &idxs);
             out.prune_stale_exclusion_notes();
-            out.plate_well_origins = crate::randomize::remap_plate_well_origins(&out.plate_well_origins, &idxs);
+            out.plate_well_origins = remap_rows(&out.plate_well_origins, &idxs);
             out.prune_stale_plate_well_origins();
             (idxs.len(), Vec::new())
         }
@@ -1150,8 +1073,8 @@ pub fn execute_select_and_rearrange(
         };
         let pivot_out =
             execute_mv_pivot(mv_filtered, plan, &MvPivotOptions { include_variable_name_prefixes: options.include_variable_name_prefixes })?;
-        let remapped_notes = remap_notes_via_coord_map(&working.exclusion_notes, &pivot_out.coord_map);
-        let remapped_origins = remap_origins_via_coord_map(&working.plate_well_origins, &pivot_out.coord_map);
+        let remapped_notes = remap_via_coord_map(&working.exclusion_notes, &pivot_out.coord_map);
+        let remapped_origins = remap_via_coord_map(&working.plate_well_origins, &pivot_out.coord_map);
         return finalize_select_output(
             id,
             title,
@@ -1171,8 +1094,8 @@ pub fn execute_select_and_rearrange(
     let mut warnings = Vec::new();
 
     if let Some((projected, coord_map)) = try_mv_specialized_rearrange(&working.archetype, &output_cols, target_archetype, options, &mut warnings)? {
-        let remapped_notes = remap_notes_via_coord_map(&working.exclusion_notes, &coord_map);
-        let remapped_origins = remap_origins_via_coord_map(&working.plate_well_origins, &coord_map);
+        let remapped_notes = remap_via_coord_map(&working.exclusion_notes, &coord_map);
+        let remapped_origins = remap_via_coord_map(&working.plate_well_origins, &coord_map);
         return finalize_select_output(
             id,
             title,
@@ -1194,8 +1117,8 @@ pub fn execute_select_and_rearrange(
         let (remapped_notes, remapped_origins) = if needs_col_filter {
             retain_columns(&mut working.archetype, &effective_output_cols)?;
             (
-                remap_selected_column_notes(&working.exclusion_notes, &effective_output_cols, false),
-                remap_selected_column_origins(&working.plate_well_origins, &effective_output_cols, false),
+                remap_selected_column_coords(&working.exclusion_notes, &effective_output_cols, false),
+                remap_selected_column_coords(&working.plate_well_origins, &effective_output_cols, false),
             )
         } else {
             (working.exclusion_notes.clone(), working.plate_well_origins.clone())
@@ -1277,9 +1200,9 @@ fn prepare_select_input(
         }
         kept_indices = keep_mask.iter().enumerate().filter_map(|(r, &k)| k.then_some(r)).collect();
         try_retain_rows(&mut working.archetype, &kept_indices)?;
-        working.exclusion_notes = crate::randomize::remap_exclusion_notes(&working.exclusion_notes, &kept_indices);
+        working.exclusion_notes = remap_rows(&working.exclusion_notes, &kept_indices);
         working.prune_stale_exclusion_notes();
-        working.plate_well_origins = crate::randomize::remap_plate_well_origins(&working.plate_well_origins, &kept_indices);
+        working.plate_well_origins = remap_rows(&working.plate_well_origins, &kept_indices);
         working.prune_stale_plate_well_origins();
     } else {
         let mut keep_mask = vec![true; row_count];
@@ -1288,9 +1211,9 @@ fn prepare_select_input(
         }
         kept_indices = keep_mask.iter().enumerate().filter_map(|(r, &k)| k.then_some(r)).collect();
         try_retain_rows(&mut working.archetype, &kept_indices)?;
-        working.exclusion_notes = crate::randomize::remap_exclusion_notes(&working.exclusion_notes, &kept_indices);
+        working.exclusion_notes = remap_rows(&working.exclusion_notes, &kept_indices);
         working.prune_stale_exclusion_notes();
-        working.plate_well_origins = crate::randomize::remap_plate_well_origins(&working.plate_well_origins, &kept_indices);
+        working.plate_well_origins = remap_rows(&working.plate_well_origins, &kept_indices);
         working.prune_stale_plate_well_origins();
         for (title, expr) in &parsed_derived {
             let col_idx = apply_derived_column(&mut working, title, expr, ctx.primary_info_sheet())?;
@@ -1322,9 +1245,9 @@ fn prepare_explicit_mv_pivot(
         let complete_rows: Vec<usize> =
             (0..working.archetype.row_count()).filter(|&r| bound_cols.iter().all(|&c| row_col_has_active(&working.archetype, r, c))).collect();
         try_retain_rows(&mut working.archetype, &complete_rows)?;
-        working.exclusion_notes = crate::randomize::remap_exclusion_notes(&working.exclusion_notes, &complete_rows);
+        working.exclusion_notes = remap_rows(&working.exclusion_notes, &complete_rows);
         working.prune_stale_exclusion_notes();
-        working.plate_well_origins = crate::randomize::remap_plate_well_origins(&working.plate_well_origins, &complete_rows);
+        working.plate_well_origins = remap_rows(&working.plate_well_origins, &complete_rows);
         working.prune_stale_plate_well_origins();
     }
     Ok(plan)
@@ -1459,8 +1382,17 @@ fn project_selected_archetype(
     } else {
         ProjectedAxisShift::None
     };
-    let remapped_notes = remap_projected_column_notes(&working.exclusion_notes, effective_output_cols, axis_shift, target_archetype, warnings);
-    let remapped_origins = remap_projected_column_origins(&working.plate_well_origins, effective_output_cols, axis_shift);
+    if matches!(axis_shift, ProjectedAxisShift::ConsumeFirstColumnAsAxis)
+        && let Some(&axis_col) = effective_output_cols.first()
+        && working.exclusion_notes.iter().any(|n| n.coord.col == axis_col && n.coord.subcol == 0)
+    {
+        warnings.push(format!(
+            "exclusion note(s) on column {axis_col} moved to {} axis could not be retained as cell exclusion notes",
+            target_archetype.label()
+        ));
+    }
+    let remapped_notes = remap_projected_column_coords(&working.exclusion_notes, effective_output_cols, axis_shift);
+    let remapped_origins = remap_projected_column_coords(&working.plate_well_origins, effective_output_cols, axis_shift);
     Ok((project_archetype(&working.archetype, target_archetype, effective_output_cols, include_axis)?, remapped_notes, remapped_origins))
 }
 
@@ -1597,38 +1529,6 @@ fn prefix_column_titles(arch: &mut TableArchetype, prefix: &str) {
     }
 }
 
-fn remap_notes_via_coord_map(notes: &[CellExclusionNote], coord_map: &BTreeMap<CellCoord, CellCoord>) -> Vec<CellExclusionNote> {
-    if notes.is_empty() {
-        return Vec::new();
-    }
-    let mut out: Vec<CellExclusionNote> = notes
-        .iter()
-        .filter_map(|note| {
-            coord_map.get(&note.coord).map(|&new_coord| CellExclusionNote {
-                coord: new_coord,
-                reason_tag: note.reason_tag.clone(),
-                note: note.note.clone(),
-                timestamp_utc: note.timestamp_utc.clone(),
-            })
-        })
-        .collect();
-    out.sort_by_key(|n| n.coord);
-    out
-}
-
-fn remap_origins_via_coord_map(origins: &[PlateCellOrigin], coord_map: &BTreeMap<CellCoord, CellCoord>) -> Vec<PlateCellOrigin> {
-    if origins.is_empty() {
-        return Vec::new();
-    }
-    let mut out: Vec<PlateCellOrigin> = origins
-        .iter()
-        .filter_map(|origin| coord_map.get(&origin.coord).map(|&new_coord| PlateCellOrigin { coord: new_coord, well: origin.well.clone() }))
-        .collect();
-    out.sort_by_key(|o| o.coord);
-    out.dedup_by_key(|o| o.coord);
-    out
-}
-
 fn rearrange_mv_to_contingency(
     mv: &MultipleVariablesTable,
     output_cols: &[usize],
@@ -1721,56 +1621,17 @@ enum ProjectedAxisShift {
     ConsumeFirstColumnAsAxis,
 }
 
-fn remap_selected_column_notes(notes: &[CellExclusionNote], selected_cols: &[usize], primary_only: bool) -> Vec<CellExclusionNote> {
-    if notes.is_empty() {
-        return Vec::new();
-    }
-    let col_map: HashMap<usize, usize> = selected_cols.iter().enumerate().map(|(new_c, &old_c)| (old_c, new_c)).collect();
-    let mut out: Vec<CellExclusionNote> = notes
-        .iter()
-        .filter_map(|note| {
-            if primary_only && note.coord.subcol != 0 {
-                return None;
-            }
-            col_map.get(&note.coord.col).map(|&new_col| CellExclusionNote {
-                coord: CellCoord::new(note.coord.row, new_col, note.coord.subcol),
-                reason_tag: note.reason_tag.clone(),
-                note: note.note.clone(),
-                timestamp_utc: note.timestamp_utc.clone(),
-            })
-        })
-        .collect();
-    out.sort_by_key(|n| n.coord);
-    out
-}
-
-fn remap_projected_column_notes(
-    notes: &[CellExclusionNote],
-    selected_cols: &[usize],
-    shift: ProjectedAxisShift,
-    target_archetype: TableKind,
-    warnings: &mut Vec<String>,
-) -> Vec<CellExclusionNote> {
+fn remap_projected_column_coords<T: HasCellCoord>(items: &[T], selected_cols: &[usize], shift: ProjectedAxisShift) -> Vec<T> {
     match shift {
-        ProjectedAxisShift::None => remap_selected_column_notes(notes, selected_cols, true),
+        ProjectedAxisShift::None => remap_selected_column_coords(items, selected_cols, true),
         ProjectedAxisShift::PrependExternalAxis => {
-            let mut shifted = remap_selected_column_notes(notes, selected_cols, true);
-            for note in &mut shifted {
-                note.coord.col += 1;
+            let mut shifted = remap_selected_column_coords(items, selected_cols, true);
+            for item in &mut shifted {
+                item.coord_mut().col += 1;
             }
             shifted
         }
-        ProjectedAxisShift::ConsumeFirstColumnAsAxis => {
-            if let Some(&axis_col) = selected_cols.first()
-                && notes.iter().any(|n| n.coord.col == axis_col && n.coord.subcol == 0)
-            {
-                warnings.push(format!(
-                    "exclusion note(s) on column {axis_col} moved to {} axis could not be retained as cell exclusion notes",
-                    target_archetype.label()
-                ));
-            }
-            remap_selected_column_notes(notes, selected_cols.get(1..).unwrap_or(&[]), true)
-        }
+        ProjectedAxisShift::ConsumeFirstColumnAsAxis => remap_selected_column_coords(items, selected_cols.get(1..).unwrap_or(&[]), true),
     }
 }
 
@@ -1835,41 +1696,6 @@ fn predicate_depends_on_derived(rules: &[SelectRule], source_arch: &TableArchety
             })
         })
     })
-}
-
-fn remap_selected_column_origins(origins: &[PlateCellOrigin], selected_cols: &[usize], primary_only: bool) -> Vec<PlateCellOrigin> {
-    if origins.is_empty() {
-        return Vec::new();
-    }
-    let col_map: HashMap<usize, usize> = selected_cols.iter().enumerate().map(|(new_c, &old_c)| (old_c, new_c)).collect();
-    let mut out: Vec<PlateCellOrigin> = origins
-        .iter()
-        .filter_map(|origin| {
-            if primary_only && origin.coord.subcol != 0 {
-                return None;
-            }
-            col_map
-                .get(&origin.coord.col)
-                .map(|&new_col| PlateCellOrigin { coord: CellCoord::new(origin.coord.row, new_col, origin.coord.subcol), well: origin.well.clone() })
-        })
-        .collect();
-    out.sort_by_key(|o| o.coord);
-    out.dedup_by_key(|o| o.coord);
-    out
-}
-
-fn remap_projected_column_origins(origins: &[PlateCellOrigin], selected_cols: &[usize], shift: ProjectedAxisShift) -> Vec<PlateCellOrigin> {
-    match shift {
-        ProjectedAxisShift::None => remap_selected_column_origins(origins, selected_cols, true),
-        ProjectedAxisShift::PrependExternalAxis => {
-            let mut shifted = remap_selected_column_origins(origins, selected_cols, true);
-            for origin in &mut shifted {
-                origin.coord.col += 1;
-            }
-            shifted
-        }
-        ProjectedAxisShift::ConsumeFirstColumnAsAxis => remap_selected_column_origins(origins, selected_cols.get(1..).unwrap_or(&[]), true),
-    }
 }
 
 fn find_matching_column_title(titles: &[&str], target: &str) -> Option<usize> {
@@ -2116,9 +1942,9 @@ fn retain_col_vec<T: Clone>(items: &[T], selected: &[usize]) -> Vec<T> {
 
 pub(crate) fn retain_sheet_columns_in_place(sheet: &mut DataSheet, selected: &[usize]) -> Result<(), TransformError> {
     retain_columns(&mut sheet.archetype, selected)?;
-    sheet.exclusion_notes = remap_selected_column_notes(&sheet.exclusion_notes, selected, false);
+    sheet.exclusion_notes = remap_selected_column_coords(&sheet.exclusion_notes, selected, false);
     sheet.prune_stale_exclusion_notes();
-    sheet.plate_well_origins = remap_selected_column_origins(&sheet.plate_well_origins, selected, false);
+    sheet.plate_well_origins = remap_selected_column_coords(&sheet.plate_well_origins, selected, false);
     sheet.prune_stale_plate_well_origins();
     Ok(())
 }

@@ -36,9 +36,10 @@ use curvebook_math::{dist, sum};
 use crate::error::TransformError;
 use crate::formula::{Expr, ScalarEnv, eval_scalar_expr, parse_formula};
 use crate::ops::{
-    TransformContext, TransformOutput, build_summary_tab, format_cell_warning, remap_swapped_error_notes_batch, snapshot_calculated_variables,
-    swap_error_bound_cells, validate_parts_of_whole_non_negative,
+    TransformContext, TransformOutput, build_summary_tab, format_cell_warning, snapshot_calculated_variables, swap_error_bound_cells,
+    validate_parts_of_whole_non_negative,
 };
+use crate::sheet_helpers::remap_swapped_error_coords_batch;
 
 /// Extended mathematical transform operation supporting presets, constant arithmetic, arbitrary
 /// antilogs, and custom user expressions.
@@ -485,8 +486,8 @@ pub(crate) fn execute_math_transform_with_options_alpha(
             &mut transformed_cells,
             &mut warnings,
         )?;
-        remap_swapped_error_notes_batch(&mut out.exclusion_notes, &swapped);
-        crate::randomize::remap_swapped_error_origins_batch(&mut out.plate_well_origins, &swapped);
+        remap_swapped_error_coords_batch(&mut out.exclusion_notes, &swapped);
+        remap_swapped_error_coords_batch(&mut out.plate_well_origins, &swapped);
     }
 
     if options.interchange_xy {
@@ -642,15 +643,15 @@ fn apply_pharmacology_preset(
             xy.x_title = crate::ops::bounded_suffixed_str("", &recip_x, curvebook_doc::MAX_TITLE_BYTES);
             let swapped =
                 transform_archetype_y(&mut out.archetype, selected, &recip, err_mode, ci_policy, ci_alpha, &x_before, info, count, warnings)?;
-            remap_swapped_error_notes_batch(&mut out.exclusion_notes, &swapped);
-            crate::randomize::remap_swapped_error_origins_batch(&mut out.plate_well_origins, &swapped);
+            remap_swapped_error_coords_batch(&mut out.exclusion_notes, &swapped);
+            remap_swapped_error_coords_batch(&mut out.plate_well_origins, &swapped);
             Ok(false)
         }
         PharmacologyTransformPreset::HanesWoolf => {
             let op = CompiledOp::HanesWoolfY;
             let swapped = transform_archetype_y(&mut out.archetype, selected, &op, err_mode, ci_policy, ci_alpha, &x_before, info, count, warnings)?;
-            remap_swapped_error_notes_batch(&mut out.exclusion_notes, &swapped);
-            crate::randomize::remap_swapped_error_origins_batch(&mut out.plate_well_origins, &swapped);
+            remap_swapped_error_coords_batch(&mut out.exclusion_notes, &swapped);
+            remap_swapped_error_coords_batch(&mut out.plate_well_origins, &swapped);
             Ok(false)
         }
         PharmacologyTransformPreset::Hill { y_max } => {
@@ -691,8 +692,8 @@ fn apply_pharmacology_preset(
                     }
                 }
                 xy.y_subcolumn_mode = SubcolumnMode::UpperLowerLimits;
-                remap_swapped_error_notes_batch(&mut out.exclusion_notes, &swapped_cells);
-                crate::randomize::remap_swapped_error_origins_batch(&mut out.plate_well_origins, &swapped_cells);
+                remap_swapped_error_coords_batch(&mut out.exclusion_notes, &swapped_cells);
+                remap_swapped_error_coords_batch(&mut out.plate_well_origins, &swapped_cells);
             } else {
                 let mut all_swapped = Vec::new();
                 for &(c, ym) in &col_y_max {
@@ -701,8 +702,8 @@ fn apply_pharmacology_preset(
                         transform_archetype_y(&mut out.archetype, &[c], &hill_y, err_mode, ci_policy, ci_alpha, &x_before, info, count, warnings)?;
                     all_swapped.extend(swapped);
                 }
-                remap_swapped_error_notes_batch(&mut out.exclusion_notes, &all_swapped);
-                crate::randomize::remap_swapped_error_origins_batch(&mut out.plate_well_origins, &all_swapped);
+                remap_swapped_error_coords_batch(&mut out.exclusion_notes, &all_swapped);
+                remap_swapped_error_coords_batch(&mut out.plate_well_origins, &all_swapped);
             }
             Ok(false)
         }
@@ -756,8 +757,8 @@ fn apply_pharmacology_preset(
                 .collect();
             let div_x = CompiledOp::DivideByX;
             let swapped = transform_archetype_y(&mut out.archetype, &[c], &div_x, err_mode, ci_policy, ci_alpha, &x_before, info, count, warnings)?;
-            remap_swapped_error_notes_batch(&mut out.exclusion_notes, &swapped);
-            crate::randomize::remap_swapped_error_origins_batch(&mut out.plate_well_origins, &swapped);
+            remap_swapped_error_coords_batch(&mut out.exclusion_notes, &swapped);
+            remap_swapped_error_coords_batch(&mut out.plate_well_origins, &swapped);
             retain_single_xy_dataset(out, c);
             Ok(true)
         }
