@@ -168,6 +168,17 @@ Use motion only when it clarifies a spatial relationship or guides attention bri
 
 ---
 
+### DP8 Predictable grid, bounded groups, and balanced density *(draft)*
+
+**Position.** Formatted panels, inspectors, dialogs and menus are *scanned*, not read linearly, and underlying spatial structure governs both search speed and perceived visual quality before surface styling is applied. Violating alignment, grouping and density together compounds nonlinearly, so keep every panel's geometry disciplined. [Tullis, 1983](design-philosophy-sources.md#tullis-1983-the-formatting-of-alphanumeric-displays), [Parush, Nadir and Shtub, 1998](design-philosophy-sources.md#parush-nadir--shtub-1998-evaluating-the-layout-of-graphical-user-interface-screens), [Ngo, Teo and Byrne, 2003](design-philosophy-sources.md#ngo-teo--byrne-2003-modelling-interface-aesthetics)
+
+- **Minimize alignment stops and regularize spacing.** Snap labels and controls to a small, consistent set of vertical alignment columns ("tab stops") both *within* and *across* groups, spaced on a small regular rhythm. Do not mix arbitrary inline and stacked alignments on the same surface, and do not use ragged, multi-row wrapping pill clouds that create unpredictable horizontal starting points.
+- **Form small, explicitly bounded groups.** Break long control lists and expanded disclosures (such as `Advanced`) into discrete sections with clear headers, dividers or frames sized to be taken in at a glance. Keep outer margins and between-group gaps wider than within-group spacing so membership is obvious before reading.
+- **Keep density balanced and control sizes economical.** Show only controls relevant to the current context; leave enough whitespace around labels and controls to avoid crowding or truncation without leaving large uneven gaps. Standardize control widths and heights within each control type rather than letting content-sized widgets proliferate, and use restraint with high-weight colour swatches or accents inside chrome.
+- **Keep label and control geometry consistent.** Use one label convention (weight, punctuation, alignment) per surface, align numeric fields cleanly, and ensure ticks, labels and thumbs on sliders match their underlying scale.
+
+---
+
 ## 8. Where the rules live today
 
 | Topic | Spec |

@@ -43,8 +43,11 @@
 | Hutchins, Hollan & Norman 1985 | Foundational cognitive framework | Journal version, *Human–Computer Interaction* 1(4), "Direct Manipulation Interfaces", <https://doi.org/10.1207/s15327051hci0104_2>. Read in full apart from the reference list. | pp. 311–338 (Figs. 1–7) |
 | Larson & Czerwinski 1998 | Empirical study | *Proceedings of CHI ’98*, "Web Page Design: Implications of Memory, Structure and Scent for Information Retrieval", <https://www.microsoft.com/en-us/research/wp-content/uploads/2016/12/chi98_webdesign.pdf>. Summary verified from secondary sources; verify section locators against full PDF. | pp. 25–32 (secondary summary) |
 | McGrenere & Moore 2000 | Empirical study | *Proceedings of Graphics Interface 2000*, "Are We All in the Same 'Bloat'?", <https://graphicsinterface.org/wp-content/uploads/gi2000-25.pdf>. Summary verified from secondary sources; verify section locators against full PDF. | pp. 187–196 (secondary summary) |
+| Ngo, Teo & Byrne 2003 | Theoretical model + small rating study | Journal version, *Information Sciences* 152, "Modelling interface aesthetics", <https://doi.org/10.1016/S0020-0255(02)00404-8>. Read in full apart from the reference list. | pp. 25–46 (Figs. 1–5, Tables 1–4) |
 | Norman 1983 | Analytical framework / design rules | Journal version, *Communications of the ACM* 26(4), "Design Rules Based on Analyses of Human Error", <https://doi.org/10.1145/2163.358092>. Read in full apart from the reference list. | pp. 254–258 (Table I) |
+| Parush, Nadir & Shtub 1998 | Empirical study (2×2×2×2 factorial) | Journal version, *International Journal of Human–Computer Interaction* 10(4), "Evaluating the Layout of Graphical User Interface Screens: Validation of a Numerical Computerized Model", <https://doi.org/10.1207/s15327590ijhc1004_3>. Read in full apart from the reference list. | pp. 343–360 (Figs. 1–4, Tables 1–4) |
 | Sellen, Kurtenbach & Buxton 1992 | Empirical study (2 experiments) | Journal version, *Human–Computer Interaction* 7(2), "The Prevention of Mode Errors Through Sensory Feedback", <https://doi.org/10.1207/s15327051hci0702_1>. Read in full apart from the reference list. | pp. 141–164 (Figs. 1–8) |
+| Tullis 1983 | Literature review / analytical framework | Journal version, *Human Factors* 25(6), "The Formatting of Alphanumeric Displays: A Review and Analysis", <https://doi.org/10.1177/001872088302500604>. Read in full apart from the reference list. | pp. 657–682 (Figs. 1–14, Table 1) |
 | van Nimwegen et al. 2006 | Empirical study | *Proceedings of CHI 2006*, "The Paradox of the Assisted User: Guidance can be Counterproductive", <https://doi.org/10.1145/1124772.1124908>. Read in full apart from the reference list. | pp. 917–926 (Figs. 1–2, Tables 1–3) |
 | Weissgerber et al. 2015 | Perspective | *PLoS Biology* 13(4), e1002128, <https://doi.org/10.1371/journal.pbio.1002128>. **Verdict 3 referral** to Visualisation Philosophy / `figure-design.md`. | Figs. 1–2 |
 | Wild & Pfannkuch 1999 | Empirical synthesis / framework | Journal version, *International Statistical Review* 67(3), pp. 223–265, <https://doi.org/10.1111/j.1751-5823.1999.tb00442.x>. Paper proper (pp. 223–247) and start of Smith discussion (p. 248) read; rest of discussion unread. §3 (Variation & Causation) is a **Verdict 3 referral** to `statistical-philosophy.md`. | pp. 223–248 (Figs. 1–10) |
@@ -179,6 +182,20 @@ Survey and interviews with 53 Microsoft Word 97 users examining how people perce
 | `DP4`, §7.2 | pp. 187–196 *(verify exact §)* | Users split roughly in thirds on feeling overwhelmed; only 25 % (13/53) wanted unused features removed, while 45 % (24/53) preferred unused features tucked away yet still available. | figure |
 | `DP4` | — | In scientific software, rare specialist methods should stay available in predictable, labelled drawers (analysis dialogs, structured menus, command palette) without cluttering the common path. | ours |
 
+## Ngo, Teo & Byrne (2003), *Modelling Interface Aesthetics*
+
+Proposes 14 geometric layout-aesthetics formulas and compares them against subjective low/medium/high beauty ratings of 5 multimedia/kiosk screens (Part 2, n = 180) and their content-free wireframe models (Part 1, n = 79). Verdict 1 (extends `DP8` and `DP3`) and Verdict 3 (`design-language.md`, `interface-design.md`).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP3`, `DP8` | §1, p. 26 | Perceived interface aesthetics correlate strongly with perceived usability and support user confidence, learnability, and comprehensibility. | stated |
+| `DP8` | §2.6, p. 32 | Visual unity is achieved by using related element sizes and leaving *less* space between elements inside a layout than at the outer margins. | stated |
+| `DP8` | §2.8, p. 34; §2.10, pp. 34–35 | Simplicity minimizes alignment points, and regularity pairs minimal alignment points with consistent, standardized spacing between columns and rows. | stated |
+| `DP8` | §2.11, p. 35 | Visual economy uses as few distinct element sizes as possible. | stated |
+| `DP8` | §3, pp. 38–43; Figs. 1–5; Tables 2–4 | Content-free wireframes (n = 79) and real screens (n = 180) yielded identical High/Medium/Low aesthetic rankings, showing spatial structure drives aesthetic judgment independent of content; low-rated screens were fragmented (poor unity), irregular, and lacked size economy. | figure |
+| `DP3`, `DP8` | §2.1, p. 27; §4, p. 44 | Colour, darker tones, larger areas, and irregular shapes carry heavier optical weight than small, monochrome, regular controls. | stated |
+| `DP8` | §3, pp. 38–40; §4, p. 44 | *Evidence boundary:* The study tested only 5 multimedia/kiosk screens on a 3-point scale with equal unweighted metrics; full-screen 4-quadrant symmetry, golden-rectangle proportions, and 50% target density do not transfer to narrow, vertical, scrollable desktop inspectors. | ours |
+
 ## Norman (1983), *Design Rules Based on Analyses of Human Error*
 
 Classifies action slips (mode, description, capture, and activation errors; Table I, p. 255) and derives cognitive-engineering design rules to minimize both their occurrence and their consequences. Verdict 2 (adds `DP7`; extends `DP1`).
@@ -193,6 +210,18 @@ Classifies action slips (mode, description, capture, and activation errors; Tabl
 | `DP7`, `DP2` | p. 257 | Routine confirmation dialogs fail because habitual "Yes" responses become part of the same automatic slip ("Yes, yes, yes, yes. Oh dear!"); prefer reversibility (Undo, deferred deletion) and genuine friction for truly irreversible, high-consequence actions. | stated |
 | `DP7`, §9 Q1 | p. 257 | Interrupted action sequences are forgotten when "out of sight, out of mind"; redisplay incomplete sequences or unanswered prompts so reminders remain visible. | stated |
 
+## Parush, Nadir & Shtub (1998), *Evaluating the Layout of Graphical User Interface Screens*
+
+Fully factorial 2×2×2×2 experiment (75 participants, 32 Windows 95 GUI dialogue boxes, 2,400 visual-search trials + pairwise 7-point preference ratings) validating a numerical layout-complexity model covering size uniformity, local density, alignment, and grouping. Verdict 1 (strongly validates and sharpens `DP8` on real GUI panels).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP8` | §2.2, p. 347; Fig. 1, p. 348 | Evaluates GUI dialogue boxes on four layout factors: element size variation within control types, local-density uniformity (avoiding cramped clusters next to large empty gaps), alignment within/between/outside groups, and visual grouping (frames and titles). | stated |
+| `DP8` | §4.2, p. 355; Table 2 & Fig. 3, p. 354 | Alignment (F(1,63) = 26.49, p < .001), Grouping (F(1,63) = 7.33, p < .01), and Local Density (F(1,63) = 4.65, p < .05) each significantly affected visual-search time, with a four-way interaction (F(1,63) = 10.96, p < .01); poor alignment combined with poor local density yielded the slowest searches (worst condition 1.68 s vs. 0.85 s best). | figure |
+| `DP8` | §4.2, pp. 355–356; Table 3, p. 356 | Users preferred well-designed screens on every pair; relative preference weights ranked Alignment (.32) > Grouping (.28) > Size (.23) > Local Density (.16), showing users subjectively under-notice local-density defects even when those defects slow search. | figure |
+| `DP8` | §4.4, pp. 356–357; Fig. 4, p. 357 | Distribution order (alignment and grouping) had the strongest significant regression effect on search time (p = .02), and the preference-weighted model correlated strongly with mean search times (r = .69). | figure |
+| `DP8` | §5.1–5.2, pp. 357–358 | Visual search degrades nonlinearly when several layout guidelines are violated simultaneously (vs. a single minor violation); element size variation alone did not significantly affect search time. | stated |
+
 ## Sellen, Kurtenbach & Buxton (1992), *Prevention of Mode Errors Through Sensory Feedback*
 
 Two controlled experiments on a simulated `vi` editing task with a concurrent distractor comparing visual mode feedback (whole-screen dark pink), keyboard switching, a latching foot pedal, and a sustained (nonlatching) foot pedal. Verdict 2 (adds `DP7`) and Verdict 3 (`interface-design.md`).
@@ -205,6 +234,21 @@ Two controlled experiments on a simulated `vi` editing task with a concurrent di
 | `DP7` | §3.2–3.3, pp. 157–160; Figs. 6–7 | In Experiment 2 (15 `vi` experts), the sustained pedal produced significantly fewer conservative mode errors (mean 1.7 vs. 5.1 latching, 5.9 keyboard) and faster completion (552 s vs. 603 s, 619 s); the latching pedal was no better than the keyboard, proving active user maintenance — not the foot limb itself — drove the gain. | figure |
 | `DP7` | §4, pp. 162–163 | Because even whole-screen visual mode cues are avoidable and weaker than kinesthetic maintenance, subtle visual cues (cursor shape, menu color) are especially fragile; for frequent temporary A–B–A interim tasks, prefer user-maintained (hold-to-engage) modes over latching toggles. | stated |
 | `DP7`, `interface-design.md` | — | Prefer hold-to-engage interactions (e.g., Space-to-pan, Shift-constrained drag) over sticky latching tool modes for frequent temporary canvas/grid tasks, and keep any unavoidable latching mode prominently marked with effortless Escape return. | ours |
+
+## Tullis (1983), *The Formatting of Alphanumeric Displays*
+
+Literature review and analytical framework distilling formatted-display ergonomics into four objectively measurable spatial characteristics (overall density, local density, grouping, and layout complexity), illustrated on before/after CRT screens. Verdict 2 (adds `DP8`) and Verdict 3 (`design-language.md`, `interface-design.md`).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP8` | p. 658 | Unlike narrative prose, formatted displays (menus, panels, forms) are *searched and selectively encoded* rather than read left-to-right, top-to-bottom. | stated |
+| `DP8` | pp. 658–659; Figs. 1–2; Table 1, p. 679 | Redesigning a narrative display into a structured, grouped, aligned display cut mean question-answering time from 8.3 s to 5.0 s (Tullis, 1981), accompanied by lower overall density (17.9% → 10.8%), lower local density (58.0% → 35.6%), smaller discrete groups (3 groups averaging 13.3° → 13 groups averaging 5.2°), and 28% lower layout complexity (134 → 96 bits). | figure |
+| `DP8` | pp. 662–664 | Empirical search and decision-making studies consistently show that adding irrelevant items beyond what the task needs degrades response time and accuracy (overall density). | stated |
+| `DP8` | pp. 664–668; Figs. 3–6 | Local density (packing within the eye's ~5° high-acuity span) follows an inverted-U curve: excessive tightness degrades reading and search via lateral masking, while excessive spread increases eye-movement time. | stated |
+| `DP8` | pp. 668–674; Figs. 7–10 | Breaking an undifferentiated block into small, bounded functional groups near the ~5° visual span aids lookup and isolates key items from surrounding noise. | stated |
+| `DP8` | pp. 674–677; Figs. 11–12 | Layout complexity (Bonsiepe's information-theoretic distribution order of horizontal and vertical starting positions) drops sharply when items snap to a small number of vertical alignment stops ("tab stops"): Stewart's redesign cut unique horizontal positions from 22 to 6, halving horizontal complexity (140 → 67 bits) and cutting total complexity by 37% (262 → 165 bits). | figure |
+| `DP8` | pp. 675, 679–680 | *Evidence boundary:* As of 1983, layout complexity itself lacked isolated controlled empirical testing (and all four metrics were confounded in Tullis 1981); pair with later GUI dialog-layout validation (e.g., Parush, Nadir & Shtub 1998). | stated |
+| `DP8`, `design-language.md`, `interface-design.md` | — | Apply to CurveBook inspectors, dialogs, and menus: enforce a small fixed set of alignment stops, forbid ragged multi-row wrapping pill clouds for multi-option pickers, break expanded disclosures (`Advanced`) into bounded sections, prevent label truncation, and ensure slider ticks/labels/thumbs match their scale. | ours |
 
 ## van Nimwegen et al. (2006), *Paradox of the Assisted User*
 
@@ -302,3 +346,6 @@ Ideas a triage reported that are not yet UX philosophy principles or requirement
 | Check high-precision canvas/inspector interactions and batch workflows against §6: every direct-manipulation drag should have an exact symbolic counterpart in the Inspector, and repetitive multi-sheet tasks should stay scriptable via CLI/MCP | Hutchins, Hollan & Norman 1985 (§6, pp. 335–336) | `interface-design.md` | Open |
 | Review disabled menu/dialog options and setup wizards so they state the underlying statistical or structural constraint (rather than opaque greying-out or hand-holding that hides the rule) | van Nimwegen et al. 2006 (pp. 917, 924–925) | `interface-design.md` | Open |
 | Audit CurveBook's menus and dialogs for "architecture-mirroring consistency" (e.g., grouping commands by engine/crate or data-type taxonomy rather than the scientist's task) | Grudin 1989 (pp. 1170–1171) | `interface-design.md` / `docs/design-philosophy.md` | Open |
+| Audit inspectors and dialogs (starting with Graph Inspector) against `DP8`: enforce a strict alignment grid, replace ragged multi-row wrapping pill clouds (e.g., color palettes, CVD preview) with aligned pickers/dropdowns, add explicit section boundaries inside expanded disclosures (`Advanced`), eliminate label truncation, and fix slider tick/label alignment | Tullis 1983 (pp. 664–677, Figs. 9–12) | `design-language.md` / `interface-design.md` | Open |
+| Enforce inspector spacing unity (outer pane padding and inter-section gaps strictly larger than intra-group row spacing) and control-size economy (standardize input/picker widths rather than content-sized wrapping pills) | Ngo, Teo & Byrne 2003 (§2.6, §2.10–2.11) | `design-language.md` | Open |
+| Add a wireframe / bounding-box "squint check" to UI review (checking within/between-group alignment, explicit group boundaries, and local-density balance) before polishing colours or typography | Ngo, Teo & Byrne 2003 (Tables 3–4); Parush, Nadir & Shtub 1998 (§4.2, §5.2) | `interface-design.md` | Open |
