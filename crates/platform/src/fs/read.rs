@@ -60,21 +60,15 @@ pub fn read_regular_file_bytes_with_fingerprint_if_exists(
 
 /// Open an existing regular file for reading (e.g. to pass a read-only descriptor to an OS portal).
 ///
+/// Pre-stats the path and opens with `O_NONBLOCK` on Unix before validating the open descriptor
+/// (`fstat`), so Unix FIFOs and other non-regular files return [`PlatformError::InvalidPath`]
+/// immediately instead of blocking in `open(2)`.
+///
 /// # Errors
 /// Returns [`PlatformError::InvalidPath`] when `path` is empty or does not refer to a regular file,
 /// or [`PlatformError::Io`] on OS open/metadata failure.
 pub fn open_regular_file_readonly(path: &Path) -> Result<File, PlatformError> {
-    if path.as_os_str().is_empty() {
-        return Err(PlatformError::InvalidPath { reason: String::from("target path must not be empty") });
-    }
-    let pre_meta = std::fs::metadata(path).map_err(|err| io_err(&format!("inspect file `{}`", path.display()), &err))?;
-    if !pre_meta.file_type().is_file() {
-        return Err(PlatformError::InvalidPath { reason: format!("target path `{}` is not a regular file", path.display()) });
-    }
-    let Some((file, _fd_meta)) = open_nonblocking_regular_file(path, usize::MAX, false)? else {
-        return Err(PlatformError::Io { context: format!("open file `{}`", path.display()), message: String::from("file not found") });
-    };
-    Ok(file)
+    open_regular_file_bounded(path, usize::MAX).map(|(file, _)| file)
 }
 
 /// Open an existing regular file for reading while enforcing a hard `max_bytes` cap without
@@ -113,6 +107,64 @@ pub fn open_regular_file_bounded(path: &Path, max_bytes: usize) -> Result<(File,
 /// non-`NotFound` OS failures.
 pub fn read_regular_file_bytes_if_exists(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, PlatformError> {
     Ok(read_regular_file_inner(path, max_bytes, true)?.map(|(bytes, _)| bytes))
+}
+
+/// Read all bytes from `path` if it exists without following a symlink at the final path
+/// component, enforcing regular-file and `max_bytes` checks (`CB-967`).
+///
+/// Rejects symlinks via `symlink_metadata` pre-check and `O_NOFOLLOW` on Unix (`ELOOP` maps to
+/// [`PlatformError::PathEscape`]), opens with `O_NONBLOCK` on Unix so a FIFO cannot block,
+/// re-validates `fstat`, and reads through [`Read::take`] capped at `max_bytes + 1`.
+///
+/// # Errors
+/// Returns [`PlatformError::PathEscape`] when `path` is a symbolic link,
+/// [`PlatformError::InvalidPath`] when `path` is empty or non-regular,
+/// [`PlatformError::FileTooLarge`] when size exceeds `max_bytes`, or [`PlatformError::Io`] on
+/// non-`NotFound` OS failures.
+pub fn read_regular_file_bytes_no_symlink_if_exists(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, PlatformError> {
+    if path.as_os_str().is_empty() {
+        return Err(PlatformError::InvalidPath { reason: String::from("file path must not be empty") });
+    }
+    let symlink_err = || PlatformError::PathEscape {
+        path: path.display().to_string(),
+        workdir: path.parent().map_or_else(String::new, |p| p.display().to_string()),
+    };
+    let pre_meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(io_err(&format!("inspect file `{}`", path.display()), &err)),
+    };
+    if pre_meta.file_type().is_symlink() {
+        return Err(symlink_err());
+    }
+    validate_regular_file_meta(path, &pre_meta, max_bytes)?;
+
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        let flags = unix_o_nonblock().unwrap_or(0) | unix_o_nofollow().unwrap_or(0);
+        if flags != 0 {
+            opts.custom_flags(flags);
+        }
+    }
+    let file = match opts.open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) if is_unix_eloop(&err) => return Err(symlink_err()),
+        Err(err) => return Err(io_err(&format!("open file `{}`", path.display()), &err)),
+    };
+    let fd_meta = file.metadata().map_err(|err| io_err(&format!("inspect open file `{}`", path.display()), &err))?;
+    validate_regular_file_meta(path, &fd_meta, max_bytes)?;
+
+    let reserve = usize::try_from(fd_meta.len()).unwrap_or(0).min(max_bytes);
+    let mut bytes = Vec::with_capacity(reserve);
+    let read_cap = u64::try_from(max_bytes).unwrap_or(u64::MAX).saturating_add(1);
+    file.take(read_cap).read_to_end(&mut bytes).map_err(|err| io_err(&format!("read file `{}`", path.display()), &err))?;
+    if bytes.len() > max_bytes {
+        return Err(PlatformError::FileTooLarge { path: path.display().to_string(), actual_bytes: None, limit_bytes: max_bytes });
+    }
+    Ok(Some(bytes))
 }
 
 /// Read valid UTF-8 text from an existing regular file at `path`, bounded by `max_bytes`.

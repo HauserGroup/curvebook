@@ -3601,3 +3601,54 @@ fn prism_rich_text_roundtrip_escapes_literal_tags_and_preserves_underline_and_co
     assert_eq!(re_col.data_sets[1].title, "<u>flag</u>");
     assert_eq!(re_col.data_sets[2].title, "<color=#FF0000>alert</color>");
 }
+
+#[test]
+fn prism_import_rejects_excessive_data_sets_before_decompressing_entries() {
+    let over = curvebook_doc::MAX_DATA_SETS + 1;
+    let ds_uids: Vec<String> = (0..over).map(|_| String::from("missing-ds")).collect();
+    let zip = ExternalArchiveZipBuilder::new("TooManyDS")
+        .sheet_titles(&[("s1", "Huge Table")])
+        .data_sheet(
+            "s1",
+            json!({
+                "uid": "t1",
+                "format": "column",
+                "dataSets": ds_uids
+            }),
+            "1\n",
+        )
+        .build();
+
+    let err = import_prism_bytes(&zip).expect_err("MAX_DATA_SETS + 1 UIDs must fail with TooManyDataSets before loading entries");
+    assert!(
+        matches!(err, FormatError::Doc(curvebook_doc::DocError::TooManyDataSets { count, max }) if count == over && max == curvebook_doc::MAX_DATA_SETS),
+        "expected TooManyDataSets({over}), got {err:?}"
+    );
+}
+
+#[test]
+fn prism_rich_text_escapes_literal_tags_and_preserves_underline_and_color() {
+    use curvebook_format::prism::schema::parse_rich_text_value;
+
+    // CB-944: Plain return paths escape literal CurveBook tags.
+    let (markup_str, plain_str) = parse_rich_text_value(&json!("Literal <b>tag</b>"));
+    assert_eq!(plain_str, "Literal <b>tag</b>");
+    assert_eq!(markup_str, r"Literal \<b>tag\</b>");
+
+    let (markup_no_fmt, plain_no_fmt) = parse_rich_text_value(&json!({ "string": "Literal <i>x</i>", "formatting": [] }));
+    assert_eq!(plain_no_fmt, "Literal <i>x</i>");
+    assert_eq!(markup_no_fmt, r"Literal \<i>x\</i>");
+
+    // CB-944: Decode underline and color written by CurveBook's .prism exporter.
+    let rich = json!({
+        "string": "RedU",
+        "version": 1,
+        "formatting": [
+            { "range": "0~3", "attributes": { "underline": true, "color": "#CC3311" } }
+        ]
+    });
+    let (markup, plain) = parse_rich_text_value(&rich);
+    assert_eq!(plain, "RedU");
+    // Import emits color as the outermost tag (`push_styled_rich_text_segment`).
+    assert_eq!(markup, "<color=#CC3311><u>RedU</u></color>");
+}

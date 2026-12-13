@@ -1703,3 +1703,32 @@ fn cb_782_embedded_truetype_face_reuses_parsed_font_for_many_characters() {
     let decoded = parsed.decode_page_text(0);
     assert!(decoded.contains("ABC αβ"), "decoded PDF text must preserve mapped Unicode glyphs: {decoded}");
 }
+
+#[test]
+fn issue_cb954_with_typography_entrypoints_honor_options_embedded_truetype_font() {
+    use curvebook_pdf::{render_pdf_page_refs_with_typography, render_pdf_pages_with_typography, render_pdf_with_typography};
+    use curvebook_text::ExportTypography;
+
+    let font = build_synthetic_sfnt("OptionsFont", "OptionsFont-Regular", &[(0x0020, 280), (0x0041, 600), (0x0042, 620)], false, false);
+    let opts = PdfExportOptions { compress_streams: false, outline_text: false, embedded_truetype_font: Some(font), ..PdfExportOptions::default() };
+    let empty_typo = ExportTypography::from_export_faces(&[]).without_fallbacks();
+    let mut scene = ChartScene::new("pdf-opt-font", "Options Font", 200.0, 100.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("AB"),
+        anchor_pt: PointPt::new(20.0, 50.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    let count_ff2 = |bytes: &[u8]| {
+        let parsed = parse_pdf_strict(bytes, b"%PDF-1.7\n").expect("parse pdf");
+        parsed.streams.iter().filter(|(_, dict, _)| dict.contains("/Length1 ")).count()
+    };
+    let single = render_pdf_with_typography(&scene, &opts, &empty_typo, None).expect("single");
+    assert_eq!(count_ff2(&single), 1, "render_pdf_with_typography must embed options.embedded_truetype_font");
+    let pages = render_pdf_pages_with_typography(std::slice::from_ref(&scene), &opts, &empty_typo, None).expect("pages");
+    assert_eq!(count_ff2(&pages), 1);
+    let refs = render_pdf_page_refs_with_typography(&[&scene], &opts, &empty_typo, None).expect("refs");
+    assert_eq!(count_ff2(&refs), 1);
+}

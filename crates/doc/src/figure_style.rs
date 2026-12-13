@@ -61,9 +61,9 @@ impl FigureTypeRoles {
             && self.badge_pt.is_none()
     }
 
-    /// Validate that every populated font size is finite and strictly positive.
-    pub fn validate(&self) -> Result<(), DocError> {
-        for (field, val) in [
+    /// Every populated override paired with its field path.
+    fn fields(&self) -> [(&'static str, Option<f64>); 7] {
+        [
             ("figure_style.type_roles.title_pt", self.title_pt),
             ("figure_style.type_roles.axis_title_pt", self.axis_title_pt),
             ("figure_style.type_roles.tick_pt", self.tick_pt),
@@ -71,10 +71,21 @@ impl FigureTypeRoles {
             ("figure_style.type_roles.annotation_pt", self.annotation_pt),
             ("figure_style.type_roles.dense_pt", self.dense_pt),
             ("figure_style.type_roles.badge_pt", self.badge_pt),
-        ] {
+        ]
+    }
+
+    /// Validate that every populated font size is finite and strictly positive.
+    pub fn validate(&self) -> Result<(), DocError> {
+        for (field, val) in self.fields() {
             validate_positive_opt(field, val)?;
         }
         Ok(())
+    }
+
+    /// Field path of the first non-finite override, if any.
+    #[must_use]
+    pub fn first_non_finite_float(&self) -> Option<&'static str> {
+        self.fields().into_iter().find_map(|(field, val)| val.filter(|v| !v.is_finite()).map(|_| field))
     }
 }
 
@@ -131,9 +142,9 @@ impl FigureStrokeRoles {
             && self.leader_pt.is_none()
     }
 
-    /// Validate that every populated stroke width or length is finite and strictly positive.
-    pub fn validate(&self) -> Result<(), DocError> {
-        for (field, val) in [
+    /// Every populated override paired with its field path.
+    fn fields(&self) -> [(&'static str, Option<f64>); 10] {
+        [
             ("figure_style.stroke_roles.axis_pt", self.axis_pt),
             ("figure_style.stroke_roles.tick_length_pt", self.tick_length_pt),
             ("figure_style.stroke_roles.error_bar_pt", self.error_bar_pt),
@@ -144,10 +155,21 @@ impl FigureStrokeRoles {
             ("figure_style.stroke_roles.grid_pt", self.grid_pt),
             ("figure_style.stroke_roles.arrow_pt", self.arrow_pt),
             ("figure_style.stroke_roles.leader_pt", self.leader_pt),
-        ] {
+        ]
+    }
+
+    /// Validate that every populated stroke width or length is finite and strictly positive.
+    pub fn validate(&self) -> Result<(), DocError> {
+        for (field, val) in self.fields() {
             validate_positive_opt(field, val)?;
         }
         Ok(())
+    }
+
+    /// Field path of the first non-finite override, if any.
+    #[must_use]
+    pub fn first_non_finite_float(&self) -> Option<&'static str> {
+        self.fields().into_iter().find_map(|(field, val)| val.filter(|v| !v.is_finite()).map(|_| field))
     }
 }
 
@@ -169,11 +191,23 @@ impl FigureMarkerRole {
         self.diameter_pt.is_none() && self.outline_pt.is_none()
     }
 
+    /// Every populated override paired with its field path.
+    fn fields(&self) -> [(&'static str, Option<f64>); 2] {
+        [("figure_style.marker_role.diameter_pt", self.diameter_pt), ("figure_style.marker_role.outline_pt", self.outline_pt)]
+    }
+
     /// Validate that every populated marker dimension is finite and strictly positive.
     pub fn validate(&self) -> Result<(), DocError> {
-        validate_positive_opt("figure_style.marker_role.diameter_pt", self.diameter_pt)?;
-        validate_positive_opt("figure_style.marker_role.outline_pt", self.outline_pt)?;
+        for (field, val) in self.fields() {
+            validate_positive_opt(field, val)?;
+        }
         Ok(())
+    }
+
+    /// Field path of the first non-finite override, if any.
+    #[must_use]
+    pub fn first_non_finite_float(&self) -> Option<&'static str> {
+        self.fields().into_iter().find_map(|(field, val)| val.filter(|v| !v.is_finite()).map(|_| field))
     }
 }
 
@@ -204,18 +238,29 @@ impl FigureSpacingScale {
         self.xs_pt.is_none() && self.sm_pt.is_none() && self.md_pt.is_none() && self.lg_pt.is_none() && self.xl_pt.is_none()
     }
 
-    /// Validate that every populated spacing value is finite and strictly positive.
-    pub fn validate(&self) -> Result<(), DocError> {
-        for (field, val) in [
+    /// Every populated override paired with its field path.
+    fn fields(&self) -> [(&'static str, Option<f64>); 5] {
+        [
             ("figure_style.spacing.xs_pt", self.xs_pt),
             ("figure_style.spacing.sm_pt", self.sm_pt),
             ("figure_style.spacing.md_pt", self.md_pt),
             ("figure_style.spacing.lg_pt", self.lg_pt),
             ("figure_style.spacing.xl_pt", self.xl_pt),
-        ] {
+        ]
+    }
+
+    /// Validate that every populated spacing value is finite and strictly positive.
+    pub fn validate(&self) -> Result<(), DocError> {
+        for (field, val) in self.fields() {
             validate_positive_opt(field, val)?;
         }
         Ok(())
+    }
+
+    /// Field path of the first non-finite override, if any.
+    #[must_use]
+    pub fn first_non_finite_float(&self) -> Option<&'static str> {
+        self.fields().into_iter().find_map(|(field, val)| val.filter(|v| !v.is_finite()).map(|_| field))
     }
 }
 
@@ -281,6 +326,16 @@ impl FigureStyle {
     #[must_use]
     pub const fn has_overrides(&self) -> bool {
         !self.type_roles.is_empty() || !self.stroke_roles.is_empty() || !self.marker_role.is_empty() || !self.spacing.is_empty()
+    }
+
+    /// Field path of the first non-finite override across all roles, if any.
+    #[must_use]
+    pub fn first_non_finite_float(&self) -> Option<&'static str> {
+        self.type_roles
+            .first_non_finite_float()
+            .or_else(|| self.stroke_roles.first_non_finite_float())
+            .or_else(|| self.marker_role.first_non_finite_float())
+            .or_else(|| self.spacing.first_non_finite_float())
     }
 
     /// Validate all override fields are finite and strictly positive.

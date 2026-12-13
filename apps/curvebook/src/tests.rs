@@ -1393,3 +1393,70 @@ fn concurrent_instances_preserve_other_instance_theme_locale_and_recents() -> Re
     );
     Ok(())
 }
+
+#[test]
+fn install_window_session_preserves_preference_baseline_for_three_way_merge_on_first_save() -> Result<(), Box<dyn std::error::Error>> {
+    // CB-1078: `install_window_session` hydrates preferences on a stack `UiApp` and then moves it
+    // into `DesktopHostRuntime::windows` (`BTreeMap` on the heap). Keying the preference baseline
+    // by the window's process-unique baseline id (not the `UiApp` address) ensures the window's very
+    // first save performs a valid 3-way merge instead of falling back to factory defaults and
+    // clobbering another instance's disk changes.
+    let dir = TestDir::new("cb941-window-baseline")?;
+    let app_paths = super::resolve_app_paths(None, Some(dir.path()))?;
+    std::fs::create_dir_all(&app_paths.config_dir)?;
+
+    // Seed disk with non-default initial preferences (HighContrast + French + shared recent).
+    // Using non-default seeded values catches any fallback to `PreferenceBaseline::default_app()`,
+    // which would otherwise think Instance B actively changed theme/locale back to HighContrast/fr.
+    let mut seed = UiApp::new();
+    seed.set_theme_mode(UiThemeMode::HighContrast);
+    seed.set_locale("fr");
+    seed.record_recent_file("/lab/shared/baseline.curvebook");
+    super::save_shortcut_preferences(&seed, &app_paths)?;
+
+    let make_runtime = |paths: &super::AppPaths| {
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: None, ..DesktopHostConfig::default() });
+        let init_paths = paths.clone();
+        let init_cfg = LaunchConfig::default();
+        rt.set_window_preferences_init_hook(move |baseline_id, app| {
+            super::configure_window_preferences_for_window(baseline_id, app, &init_paths, &init_cfg, false);
+        });
+        rt.set_window_preferences_drop_hook(super::remove_preference_baselines_for_window);
+        let persist_paths = paths.clone();
+        rt.set_window_preferences_persist_hook(move |baseline_id, app| {
+            super::persist_window_preferences_best_effort_for_window(baseline_id, app, &persist_paths, false);
+        });
+        rt
+    };
+
+    let mut rt_a = make_runtime(&app_paths);
+    let mut rt_b = make_runtime(&app_paths);
+    let win_a = rt_a.open_window(None, ViewportMetrics::default())?;
+    let win_b = rt_b.open_window(None, ViewportMetrics::default())?;
+
+    // Instance A switches to Dark + German, records a recent file, and persists first.
+    {
+        let win = rt_a.window_mut(win_a)?;
+        win.app_mut().set_theme_mode(UiThemeMode::Dark);
+        win.app_mut().set_locale("de");
+        win.app_mut().record_recent_file("/lab/run_a/alpha.curvebook");
+    }
+    rt_a.notify_preferences_changed(win_a);
+
+    // Instance B (still holding its initial HighContrast + French from `install_window_session`)
+    // records a different recent file and saves for the very first time.
+    rt_b.window_mut(win_b)?.app_mut().record_recent_file("/lab/run_b/beta.curvebook");
+    rt_b.notify_preferences_changed(win_b);
+
+    // Next launch must observe Instance A's Dark + German AND both recent files.
+    let mut relaunched = UiApp::new();
+    super::configure_window_preferences(&mut relaunched, &app_paths, &LaunchConfig::default(), false);
+    assert_eq!(relaunched.theme.mode, UiThemeMode::Dark, "first save after install_window_session must not clobber disk theme");
+    assert_eq!(relaunched.locale, "de", "first save after install_window_session must not clobber disk locale");
+    assert_eq!(
+        relaunched.recent_items().files,
+        vec![String::from("/lab/run_b/beta.curvebook"), String::from("/lab/run_a/alpha.curvebook"), String::from("/lab/shared/baseline.curvebook")],
+        "first save after install_window_session must 3-way merge recent files"
+    );
+    Ok(())
+}

@@ -999,6 +999,7 @@ impl DesktopHostRuntime {
                     delimiter: Some(batch.delimiter.clone()),
                     decimal_separator: Some(batch.decimal_separator.clone()),
                     neutralize_formulas: None,
+                    return_bytes: None,
                 }))?;
             let csv_text = outcome
                 .payload

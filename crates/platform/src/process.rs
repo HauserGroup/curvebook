@@ -235,9 +235,41 @@ impl ProcessCommand {
         let cancelled = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel::<StreamEvent>();
 
-        let stdin_handle = spawn_stdin_writer(stdin_pipe, self.stdin_bytes.clone(), tx.clone());
-        let stdout_handle = stdout_pipe.map(|pipe| spawn_reader(pipe, StreamKind::Stdout, self.max_output_bytes, Arc::clone(&cancelled), tx.clone()));
-        let stderr_handle = stderr_pipe.map(|pipe| spawn_reader(pipe, StreamKind::Stderr, self.max_output_bytes, Arc::clone(&cancelled), tx.clone()));
+        let stdin_handle = match spawn_stdin_writer(stdin_pipe, self.stdin_bytes.clone(), tx.clone()) {
+            Ok(handle) => handle,
+            Err(err) => {
+                drop(tx);
+                cancelled.store(true, Ordering::Release);
+                guard.kill_group_and_wait();
+                return Err(err);
+            }
+        };
+        let stdout_handle = match stdout_pipe
+            .map(|pipe| spawn_reader(pipe, StreamKind::Stdout, self.max_output_bytes, Arc::clone(&cancelled), tx.clone()))
+            .transpose()
+        {
+            Ok(handle) => handle,
+            Err(err) => {
+                drop(tx);
+                cancelled.store(true, Ordering::Release);
+                guard.kill_group_and_wait();
+                drain_workers_on_error(&rx, [stdin_handle, None, None]);
+                return Err(err);
+            }
+        };
+        let stderr_handle = match stderr_pipe
+            .map(|pipe| spawn_reader(pipe, StreamKind::Stderr, self.max_output_bytes, Arc::clone(&cancelled), tx.clone()))
+            .transpose()
+        {
+            Ok(handle) => handle,
+            Err(err) => {
+                drop(tx);
+                cancelled.store(true, Ordering::Release);
+                guard.kill_group_and_wait();
+                drain_workers_on_error(&rx, [stdin_handle, stdout_handle, None]);
+                return Err(err);
+            }
+        };
         drop(tx);
 
         let mut state = MonitorState::new(self, stdout_handle.is_none(), stderr_handle.is_none(), stdin_handle.is_none());
@@ -307,6 +339,66 @@ pub fn local_host_fingerprint() -> Option<String> {
 /// using a bounded, clean-environment subprocess (`R10.33`).
 ///
 /// # Errors
+fn build_reveal_in_file_manager_command(canonical: &Path, folder: &Path) -> Result<ProcessCommand, PlatformError> {
+    #[cfg(target_os = "macos")]
+    let cmd = {
+        let _ = folder;
+        let target_str = canonical.to_str().ok_or_else(|| PlatformError::InvalidPath { reason: String::from("path is not valid UTF-8") })?;
+        let mut c = ProcessCommand::new("/usr/bin/open");
+        if canonical.is_dir() {
+            c = c.arg(target_str);
+        } else {
+            c = c.arg("-R").arg(target_str);
+        }
+        c
+    };
+
+    #[cfg(target_os = "windows")]
+    let cmd = {
+        let _ = folder;
+        let raw_str = canonical.to_str().ok_or_else(|| PlatformError::InvalidPath { reason: String::from("path is not valid UTF-8") })?;
+        let target_str = strip_windows_verbatim_prefix(raw_str);
+        let mut c = ProcessCommand::new("explorer.exe");
+        if canonical.is_dir() {
+            c = c.arg(&target_str);
+        } else {
+            c = c.arg(format!("/select,{target_str}"));
+        }
+        c
+    };
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let cmd = {
+        let _ = canonical;
+        let folder_str = folder.to_str().ok_or_else(|| PlatformError::InvalidPath { reason: String::from("folder path is not valid UTF-8") })?;
+        let mut c = ProcessCommand::new("xdg-open").arg(folder_str);
+        for key in ["DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "HOME"] {
+            if let Ok(val) = std::env::var(key) {
+                c = c.env(key, val);
+            }
+        }
+        c
+    };
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (canonical, folder);
+        return Err(PlatformError::Io {
+            context: String::from("reveal_in_file_manager"),
+            message: String::from("revealing files in a file manager is not supported on this platform"),
+        });
+    }
+
+    #[cfg(any(unix, windows))]
+    Ok(cmd.discard_output().wall_timeout(Duration::from_secs(5)).idle_timeout(Duration::from_secs(5)).max_output_bytes(16 * 1024))
+}
+
+fn reveal_exit_succeeded(output: &ProcessOutput, is_windows: bool) -> bool {
+    // Windows `explorer.exe` (especially `/select,<path>`) commonly exits with status 1 after
+    // handing off to an existing Explorer shell process.
+    output.success || (is_windows && output.status_code == Some(1))
+}
+
 /// Returns [`PlatformError::InvalidPath`] when `path` does not exist or cannot be represented as UTF-8,
 /// or [`PlatformError::Io`] / [`PlatformError::ProgramNotFound`] when the OS file manager cannot be launched.
 pub fn reveal_in_file_manager(path: &Path) -> Result<(), PlatformError> {
@@ -321,46 +413,9 @@ pub fn reveal_in_file_manager(path: &Path) -> Result<(), PlatformError> {
         canonical.parent().ok_or_else(|| PlatformError::InvalidPath { reason: format!("`{}` has no parent directory", canonical.display()) })?
     };
 
-    #[cfg(target_os = "macos")]
-    let cmd = {
-        let target_str = canonical.to_str().ok_or_else(|| PlatformError::InvalidPath { reason: String::from("path is not valid UTF-8") })?;
-        let mut c = ProcessCommand::new("/usr/bin/open");
-        if canonical.is_dir() {
-            c = c.arg(target_str);
-        } else {
-            c = c.arg("-R").arg(target_str);
-        }
-        c
-    };
-
-    #[cfg(target_os = "windows")]
-    let cmd = {
-        let raw_str = canonical.to_str().ok_or_else(|| PlatformError::InvalidPath { reason: String::from("path is not valid UTF-8") })?;
-        let target_str = strip_windows_verbatim_prefix(raw_str);
-        let mut c = ProcessCommand::new("explorer.exe");
-        if canonical.is_dir() {
-            c = c.arg(&target_str);
-        } else {
-            c = c.arg(format!("/select,{target_str}"));
-        }
-        c
-    };
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let cmd = {
-        let folder_str = folder.to_str().ok_or_else(|| PlatformError::InvalidPath { reason: String::from("folder path is not valid UTF-8") })?;
-        let mut c = ProcessCommand::new("xdg-open").arg(folder_str);
-        for key in ["DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "HOME"] {
-            if let Ok(val) = std::env::var(key) {
-                c = c.env(key, val);
-            }
-        }
-        c
-    };
-
-    let _ = folder;
-    let output = cmd.discard_output().wall_timeout(Duration::from_secs(5)).idle_timeout(Duration::from_secs(5)).max_output_bytes(16 * 1024).run()?;
-    if output.success {
+    let cmd = build_reveal_in_file_manager_command(&canonical, folder)?;
+    let output = cmd.run()?;
+    if reveal_exit_succeeded(&output, cfg!(target_os = "windows")) {
         Ok(())
     } else {
         Err(PlatformError::Io {
@@ -962,17 +1017,19 @@ impl Drop for DoneFlagGuard {
 }
 
 impl WorkerHandle {
-    fn spawn<F>(f: F) -> Self
+    fn spawn<F>(f: F) -> Result<Self, PlatformError>
     where
         F: FnOnce() + Send + 'static,
     {
         let done = Arc::new(AtomicBool::new(false));
         let done_clone = Arc::clone(&done);
-        let join = std::thread::spawn(move || {
-            let _guard = DoneFlagGuard(done_clone);
-            f();
-        });
-        Self { join, done }
+        let join = std::thread::Builder::new()
+            .spawn(move || {
+                let _guard = DoneFlagGuard(done_clone);
+                f();
+            })
+            .map_err(|err| PlatformError::Io { context: String::from("spawn process stream worker thread"), message: err.to_string() })?;
+        Ok(Self { join, done })
     }
 }
 
@@ -980,16 +1037,17 @@ fn spawn_stdin_writer(
     stdin_pipe: Option<std::process::ChildStdin>,
     stdin_bytes: Option<Vec<u8>>,
     tx: mpsc::Sender<StreamEvent>,
-) -> Option<WorkerHandle> {
+) -> Result<Option<WorkerHandle>, PlatformError> {
     let (Some(mut stdin), Some(bytes)) = (stdin_pipe, stdin_bytes) else {
-        return None;
+        return Ok(None);
     };
-    Some(WorkerHandle::spawn(move || {
+    WorkerHandle::spawn(move || {
         let _ = stdin.write_all(&bytes);
         drop(stdin);
         let _ = tx.send(StreamEvent::StdinDone);
         drop(tx);
-    }))
+    })
+    .map(Some)
 }
 
 fn spawn_reader<R: Read + Send + 'static>(
@@ -998,7 +1056,7 @@ fn spawn_reader<R: Read + Send + 'static>(
     max_bytes: usize,
     cancelled: Arc<AtomicBool>,
     tx: mpsc::Sender<StreamEvent>,
-) -> WorkerHandle {
+) -> Result<WorkerHandle, PlatformError> {
     WorkerHandle::spawn(move || {
         let mut buf = [0u8; READER_CHUNK_BYTES];
         let mut total = 0usize;
@@ -1426,5 +1484,41 @@ mod tests {
         assert_eq!(strip_windows_verbatim_prefix(r"\\?\C:\data\export.svg"), r"C:\data\export.svg");
         assert_eq!(strip_windows_verbatim_prefix(r"\\?\UNC\fileserver\share\export.svg"), r"\\fileserver\share\export.svg");
         assert_eq!(strip_windows_verbatim_prefix(r"C:\data\export.svg"), r"C:\data\export.svg");
+    }
+
+    #[test]
+    fn reveal_in_file_manager_discards_output_and_handles_windows_explorer_exit_one() {
+        let tmp = std::env::temp_dir();
+        let cmd = super::build_reveal_in_file_manager_command(&tmp, &tmp).expect("build reveal command");
+        assert!(!cmd.capture_stdout, "reveal_in_file_manager must discard stdout so background viewers do not block");
+        assert!(!cmd.capture_stderr, "reveal_in_file_manager must discard stderr so background viewers do not block");
+
+        let ok_zero = super::ProcessOutput { status_code: Some(0), success: true, stdout: Vec::new(), stderr: Vec::new() };
+        let exit_one = super::ProcessOutput { status_code: Some(1), success: false, stdout: Vec::new(), stderr: Vec::new() };
+        let exit_two = super::ProcessOutput { status_code: Some(2), success: false, stdout: Vec::new(), stderr: Vec::new() };
+
+        assert!(super::reveal_exit_succeeded(&ok_zero, false));
+        assert!(super::reveal_exit_succeeded(&ok_zero, true));
+        assert!(!super::reveal_exit_succeeded(&exit_one, false), "Unix exit 1 must remain an error");
+        assert!(super::reveal_exit_succeeded(&exit_one, true), "Windows explorer.exe exit 1 handoff must succeed");
+        assert!(!super::reveal_exit_succeeded(&exit_two, true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discard_output_launcher_with_background_child_returns_promptly() {
+        // Simulates `xdg-open` spawning a background file manager that inherits stdio:
+        // with `discard_output()`, stdio is `/dev/null` so the launcher exits immediately
+        // instead of waiting for pipe EOF and hitting wall timeout.
+        let start = Instant::now();
+        let out = ProcessCommand::new("sh")
+            .args(["-c", "(sleep 0.4) & exit 0"])
+            .discard_output()
+            .wall_timeout(Duration::from_secs(3))
+            .idle_timeout(Duration::from_secs(3))
+            .run()
+            .expect("launcher with discard_output must succeed immediately");
+        assert!(out.success);
+        assert!(start.elapsed() < Duration::from_millis(300), "discard_output launcher waited on background child: {:?}", start.elapsed());
     }
 }

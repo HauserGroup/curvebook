@@ -886,11 +886,12 @@ fn emit_parsed_fraction(
     depth: usize,
     total_consumed: usize,
 ) -> Option<(usize, Option<char>)> {
-    let mut math_state = state.with_math();
+    let mut num_state = state.with_math();
     let mut num_spans = Vec::new();
-    parse_segment(trim_horiz_ws_nonempty(num), &mut math_state, &mut num_spans, depth + 1);
+    parse_segment(trim_horiz_ws_nonempty(num), &mut num_state, &mut num_spans, depth + 1);
+    let mut den_state = state.with_math();
     let mut den_spans = Vec::new();
-    parse_segment(trim_horiz_ws_nonempty(den), &mut math_state, &mut den_spans, depth + 1);
+    parse_segment(trim_horiz_ws_nonempty(den), &mut den_state, &mut den_spans, depth + 1);
 
     let wrap_num = needs_fraction_parens(&num_spans);
     let wrap_den = needs_fraction_parens(&den_spans);

@@ -398,6 +398,32 @@ struct ResolvedFormatPlan {
     offset_mapping: OffsetSubcolMapping,
 }
 
+fn resolve_data_sheet_path(id_index: &ArchiveIdIndex, sheet_uid: &str, warnings: &mut BoundedImportWarnings) -> Option<String> {
+    match id_index.find_data_sheet_json(sheet_uid) {
+        IdLookup::Found(p) => Some(p),
+        IdLookup::Missing => {
+            warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    sheet_uid,
+                    format!("data sheet `{sheet_uid}` has no matching `sheet.json`; skipping table"),
+                )
+            });
+            None
+        }
+        IdLookup::Ambiguous(candidates) => {
+            warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    sheet_uid,
+                    format!("ambiguous `sheet.json` paths for data sheet `{sheet_uid}` ({} candidates); skipping table", candidates.len()),
+                )
+            });
+            None
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn import_external_data_sheet(
     zip_index: &mut ZipIndex<'_>,
@@ -410,28 +436,8 @@ fn import_external_data_sheet(
     remaining_attr_ranges: &mut usize,
     warnings: &mut BoundedImportWarnings,
 ) -> Result<Option<(DataSheet, Vec<String>)>, FormatError> {
-    let sheet_path = match id_index.find_data_sheet_json(sheet_uid) {
-        IdLookup::Found(p) => p,
-        IdLookup::Missing => {
-            warnings.push_with(|| {
-                ImportWarning::new(
-                    ImportWarningKind::MissingMetadata,
-                    sheet_uid,
-                    format!("data sheet `{sheet_uid}` has no matching `sheet.json`; skipping table"),
-                )
-            });
-            return Ok(None);
-        }
-        IdLookup::Ambiguous(candidates) => {
-            warnings.push_with(|| {
-                ImportWarning::new(
-                    ImportWarningKind::MissingMetadata,
-                    sheet_uid,
-                    format!("ambiguous `sheet.json` paths for data sheet `{sheet_uid}` ({} candidates); skipping table", candidates.len()),
-                )
-            });
-            return Ok(None);
-        }
+    let Some(sheet_path) = resolve_data_sheet_path(id_index, sheet_uid, warnings) else {
+        return Ok(None);
     };
 
     let Some(sheet_bytes) = zip_index.read_entry(&sheet_path)? else {
@@ -508,7 +514,10 @@ fn import_external_data_sheet(
         },
         None => None,
     };
-    let mut y_sets = Vec::with_capacity(sheet_meta.table.data_sets.len().min(curvebook_doc::MAX_DATA_SETS));
+    if sheet_meta.table.data_sets.len() > MAX_DATA_SETS {
+        return Err(FormatError::Doc(curvebook_doc::DocError::TooManyDataSets { count: sheet_meta.table.data_sets.len(), max: MAX_DATA_SETS }));
+    }
+    let mut y_sets = Vec::with_capacity(sheet_meta.table.data_sets.len());
     for ds_uid in &sheet_meta.table.data_sets {
         match load_required_dataset(zip_index, id_index, ds_uid, sheet_uid, remaining_attr_ranges, warnings)? {
             Some(ds) => y_sets.push(ds),

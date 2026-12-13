@@ -1791,9 +1791,6 @@ pub struct GraphSpec {
     /// Display, alignment, cumulative, Gaussian overlay, and raw-table binning configuration on [`GraphKind::Histogram`].
     #[serde(default)]
     pub histogram: HistogramSpec,
-    /// When `true` on [`DiagnosticPlotKind::EstimationPlot`], connects matched paired observations with slope lines.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub estimation_paired_lines: bool,
     /// Configuration for [`DiagnosticPlotKind::EstimationPlot`] (effect size, comparison mode, bootstrap curve, and paired lines).
     #[serde(default, skip_serializing_if = "is_default_estimation_plot_spec")]
     pub estimation: EstimationPlotSpec,
@@ -2132,7 +2129,6 @@ impl GraphSpec {
             forest_ratio_scale: None,
             heatmap_labels: HeatmapLabelSpec::default(),
             histogram: HistogramSpec::default(),
-            estimation_paired_lines: false,
             estimation: EstimationPlotSpec::default(),
             volcano: VolcanoSpec::default(),
             figure_style: crate::figure_style::FigureStyle::unified_v1(),
@@ -2372,6 +2368,9 @@ impl GraphSpec {
         if !self.canvas_size_pt.width.is_finite() || !self.canvas_size_pt.height.is_finite() {
             return Some("spec.canvas_size_pt");
         }
+        if let Some(field) = self.figure_style.first_non_finite_float() {
+            return Some(field);
+        }
         if let Some(field) = self.x_axis.first_non_finite_float() {
             return Some(field);
         }
@@ -2467,6 +2466,7 @@ impl GraphSpec {
         if let Some(y2) = &self.y2_axis {
             y2.validate_geometry_and_bounds()?;
         }
+        self.figure_style.validate()?;
         if let Some(field) = self.first_non_finite_float() {
             return Err(DocError::InvalidGraphSpec { field, reason: "graph specification float must be finite" });
         }
@@ -2786,8 +2786,9 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             heatmap_labels: HeatmapLabelSpec,
             #[serde(default)]
             histogram: HistogramSpec,
+            /// Legacy read-only fallback; `estimation.paired_lines` is the single source of truth.
             #[serde(default)]
-            estimation_paired_lines: bool,
+            estimation_paired_lines: Option<bool>,
             #[serde(default)]
             estimation: EstimationPlotSpec,
             #[serde(default)]
@@ -2801,10 +2802,8 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
         }
 
         let mut raw = RawGraphSpec::deserialize(deserializer)?;
-        if raw.estimation_paired_lines && !raw.estimation.paired_lines {
+        if raw.estimation_paired_lines == Some(true) {
             raw.estimation.paired_lines = true;
-        } else if raw.estimation.paired_lines && !raw.estimation_paired_lines {
-            raw.estimation_paired_lines = true;
         }
         let spec = Self {
             kind: raw.kind,
@@ -2834,14 +2833,12 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             forest_ratio_scale: raw.forest_ratio_scale,
             heatmap_labels: raw.heatmap_labels,
             histogram: raw.histogram,
-            estimation_paired_lines: raw.estimation_paired_lines,
             estimation: raw.estimation,
             volcano: raw.volcano,
             figure_style: raw.figure_style,
             hide_excluded_points: raw.hide_excluded_points,
             dismissed_advisories: raw.dismissed_advisories,
         };
-        spec.figure_style.validate().map_err(serde::de::Error::custom)?;
         spec.validate_geometry_and_bounds().map_err(serde::de::Error::custom)?;
         Ok(spec)
     }

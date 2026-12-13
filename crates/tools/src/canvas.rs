@@ -331,7 +331,7 @@ impl CanvasToolState {
             font_size_pt: 9.0,
             bracket_step_pt: step_pt,
         };
-        Some(build_add_comparison_brackets_intent(sheet_id, &[spec]))
+        Some(build_add_comparison_brackets_intent(sheet_id, &spec))
     }
 
     /// Resolve a pairwise comparison `(group_a, group_b)` by mapping drag start and end
@@ -386,7 +386,7 @@ impl CanvasToolState {
                 font_size_pt: 9.0,
                 bracket_step_pt: 12.0,
             };
-            return Some(build_add_comparison_brackets_intent(&graph.id, &[spec]));
+            return Some(build_add_comparison_brackets_intent(&graph.id, &spec));
         }
         self.end_drag(&graph.id, end_pt)
     }
@@ -504,20 +504,18 @@ const fn bracket_style_str(style: BracketStyle) -> &'static str {
 
 /// Build a flat intent for `graph.addComparisonBrackets` matching engine `GraphAddComparisonBracketsParams`.
 #[must_use]
-pub fn build_add_comparison_brackets_intent(sheet_id: &SheetId, brackets: &[PairwiseBracketSpec]) -> ToolCommandIntent {
+pub fn build_add_comparison_brackets_intent(sheet_id: &SheetId, bracket: &PairwiseBracketSpec) -> ToolCommandIntent {
     let mut obj = serde_json::Map::new();
     obj.insert(String::from("sheet_id"), json!(sheet_id.as_str()));
-    if let Some(spec) = brackets.first() {
-        obj.insert(String::from("result_sheet_id"), json!(spec.result_sheet_id.as_str()));
-        obj.insert(String::from("group_a"), json!(spec.group_a));
-        obj.insert(String::from("group_b"), json!(spec.group_b));
-        obj.insert(String::from("style"), json!(bracket_style_str(spec.style)));
-        obj.insert(String::from("label_mode"), serialize_value(&spec.label_mode));
-        obj.insert(String::from("hide_if_non_significant"), json!(spec.hide_if_non_significant));
-        obj.insert(String::from("stroke_width_pt"), json!(spec.stroke_width_pt));
-        obj.insert(String::from("font_size_pt"), json!(spec.font_size_pt));
-        obj.insert(String::from("bracket_step_pt"), json!(spec.bracket_step_pt));
-    }
+    obj.insert(String::from("result_sheet_id"), json!(bracket.result_sheet_id.as_str()));
+    obj.insert(String::from("group_a"), json!(bracket.group_a));
+    obj.insert(String::from("group_b"), json!(bracket.group_b));
+    obj.insert(String::from("style"), json!(bracket_style_str(bracket.style)));
+    obj.insert(String::from("label_mode"), serialize_value(&bracket.label_mode));
+    obj.insert(String::from("hide_if_non_significant"), json!(bracket.hide_if_non_significant));
+    obj.insert(String::from("stroke_width_pt"), json!(bracket.stroke_width_pt));
+    obj.insert(String::from("font_size_pt"), json!(bracket.font_size_pt));
+    obj.insert(String::from("bracket_step_pt"), json!(bracket.bracket_step_pt));
     ToolCommandIntent::new("graph.addComparisonBrackets", Value::Object(obj))
 }
 

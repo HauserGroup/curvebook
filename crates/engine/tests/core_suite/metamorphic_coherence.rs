@@ -52,11 +52,6 @@ static XFAIL_ENTRIES: &[XfailEntry] = &[
         reason: "welch_t squares deviations without max-abs pre-scaling, overflowing df to NaN at 2^900",
     },
     XfailEntry {
-        id: "CB-R28-17-02",
-        case_key: "two_group/welch_t/scale_y/stress/1e-200",
-        reason: "welch_t squares deviations without max-abs pre-scaling, underflowing variance to 0 at 1e-200",
-    },
-    XfailEntry {
         id: "CB-R28-17-03",
         case_key: "one_way/ordinary_anova/scale_y/stress/8e270",
         reason: "ordinary_anova SS overflows to Inf/NaN at 2^900 without max-abs pre-scaling",
