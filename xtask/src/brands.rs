@@ -2146,9 +2146,12 @@ fn scan_mcp_json_value(ctx: McpScanCtx<'_>, ptr: &str, val: &serde_json::Value, 
     match val {
         serde_json::Value::Object(map) => {
             let src = format!("{}:{ptr}", ctx.source);
-            let is_png = ctx.method == "tools/call"
-                && map.get("type").and_then(serde_json::Value::as_str) == Some("image")
-                && map.get("mimeType").and_then(serde_json::Value::as_str) == Some("image/png");
+            // PNG payloads are verified by decoding their chunks, never scanned as base64 text: a
+            // `tools/call` image block (`data`, whole block skipped) or a `resources/read` `blob`.
+            let is_png_mime = map.get("mimeType").and_then(serde_json::Value::as_str) == Some("image/png");
+            let is_png = ctx.method == "tools/call" && is_png_mime && map.get("type").and_then(serde_json::Value::as_str) == Some("image");
+            let png_field =
+                if is_png { Some("data") } else { (ctx.method == "resources/read" && is_png_mime && map.contains_key("blob")).then_some("blob") };
             let next_tool = (ctx.method == "tools/list" && ptr.starts_with("/result/tools/") && ctx.entry_tool.is_none())
                 .then(|| map.get("name").and_then(serde_json::Value::as_str))
                 .flatten()
@@ -2156,12 +2159,14 @@ fn scan_mcp_json_value(ctx: McpScanCtx<'_>, ptr: &str, val: &serde_json::Value, 
             let child = McpScanCtx { entry_tool: next_tool, ..ctx };
             for (i, (k, v)) in map.iter().enumerate() {
                 check_single_string_with_extra(&src, i + 1, k, PrismPolicy::Strict, true, out);
-                if !is_png {
+                if !is_png && png_field != Some(k.as_str()) {
                     scan_mcp_json_value(child, &format!("{ptr}/{k}"), v, out);
                 }
             }
-            if is_png && let Some(b64) = map.get("data").and_then(serde_json::Value::as_str) {
-                let png_src = format!("{src}/data#png");
+            if let Some(field) = png_field
+                && let Some(b64) = map.get(field).and_then(serde_json::Value::as_str)
+            {
+                let png_src = format!("{src}/{field}#png");
                 let ok = decode_base64_for_data_uri(b64).is_some_and(|raw| match check_png_metadata_checked(&png_src, &raw) {
                     Ok(hits) => {
                         out.extend(hits);
