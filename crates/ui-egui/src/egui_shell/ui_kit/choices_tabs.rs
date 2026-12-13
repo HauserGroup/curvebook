@@ -80,12 +80,14 @@ fn choice_row_inner(
 
     let fill = if !spec.enabled {
         tokens.input_bg
-    } else if active && (hovered || pressed) {
+    } else if active && pressed {
+        tokens.accent_pressed
+    } else if active && hovered {
         tokens.accent_hover
     } else if active {
         tokens.accent_strong
     } else if pressed {
-        tokens.active_bg
+        tokens.pressed_bg
     } else if hovered {
         tokens.hover_bg
     } else {

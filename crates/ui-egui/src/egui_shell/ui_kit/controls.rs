@@ -70,16 +70,34 @@ pub(in crate::egui_shell) fn switch_row(ui: &mut Ui, tokens: &Tokens, meta: &mut
             let stroke = if high_contrast { Stroke::new(m.stroke_thin_pt, tokens.divider) } else { Stroke::NONE };
             (tokens.divider, stroke, tokens.surface_card, Stroke::NONE)
         } else if spec.checked {
-            let fill = if hovered || pressed { tokens.accent_hover } else { tokens.accent_strong };
+            let fill = if pressed {
+                tokens.accent_pressed
+            } else if hovered {
+                tokens.accent_hover
+            } else {
+                tokens.accent_strong
+            };
             let stroke = if high_contrast { Stroke::new(m.stroke_thin_pt, tokens.accent) } else { Stroke::NONE };
             let rim = if high_contrast { Stroke::NONE } else { Stroke::new(0.5, Color32::from_black_alpha(32)) };
             (fill, stroke, tokens.on_accent, rim)
         } else if high_contrast {
             let border_col = if hovered || pressed { tokens.text_primary } else { tokens.button_border };
-            let fill = if hovered { tokens.hover_bg } else { tokens.surface_recessed };
+            let fill = if pressed {
+                tokens.pressed_bg
+            } else if hovered {
+                tokens.hover_bg
+            } else {
+                tokens.surface_recessed
+            };
             (fill, Stroke::new(m.stroke_thin_pt, border_col), tokens.text_primary, Stroke::NONE)
         } else {
-            let fill = if hovered || pressed { tokens.input_border } else { tokens.button_border };
+            let fill = if pressed {
+                tokens.input_border.lerp_to_gamma(tokens.text_primary, 0.22)
+            } else if hovered {
+                tokens.input_border
+            } else {
+                tokens.button_border
+            };
             (fill, Stroke::NONE, tokens.on_accent, Stroke::new(0.5, Color32::from_black_alpha(40)))
         };
         paint_rect_snapped(ui.painter(), track_rect, pill_r, track_fill, track_stroke, StrokeKind::Inside);

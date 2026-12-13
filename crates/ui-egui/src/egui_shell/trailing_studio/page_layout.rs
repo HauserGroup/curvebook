@@ -861,7 +861,7 @@ fn render_stepper_cap_button(
     let fill = if !enabled {
         tokens.surface_recessed
     } else if pressed {
-        tokens.active_bg
+        tokens.pressed_bg
     } else if hovered {
         tokens.hover_bg
     } else {

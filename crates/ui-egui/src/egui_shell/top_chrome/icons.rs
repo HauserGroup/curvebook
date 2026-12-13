@@ -182,7 +182,9 @@ pub(super) fn render_brand_home_grid_column(
         );
         let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(ICON_TOOLBAR_PT));
         if let Some(egg) = app.egui_views.active_easter_egg {
-            let cutout = if launcher_open || resp.is_pointer_button_down_on() {
+            let cutout = if resp.is_pointer_button_down_on() {
+                tokens.pressed_bg
+            } else if launcher_open && !resp.hovered() {
                 tokens.active_bg
             } else if resp.hovered() && enabled {
                 tokens.hover_bg
@@ -282,7 +284,9 @@ pub(super) fn render_brand_home_button(
     };
     let icon_pt = (tile_h - tokens.metrics.space_xs).clamp_or_lo(ICON_TOOLBAR_PT, 30.0);
     if let Some(egg) = app.egui_views.active_easter_egg {
-        let cutout = if launcher_open || resp.is_pointer_button_down_on() {
+        let cutout = if resp.is_pointer_button_down_on() {
+            tokens.pressed_bg
+        } else if launcher_open && !resp.hovered() {
             tokens.active_bg
         } else if resp.hovered() && enabled {
             tokens.hover_bg
