@@ -1624,7 +1624,7 @@ fn xlsx_cell_range_preserves_merged_header_anchor_without_fill_merged_cells_and_
         rep_stray.warnings
     );
 
-    // CB-797: Control characters in sheet titles are sanitized without emitting a false TruncatedTitle warning.
+    // CB-934: Control characters in sheet titles are sanitized without emitting a false TruncatedTitle warning.
     let ws_ctrl = r#"<?xml version="1.0" encoding="UTF-8"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <sheetData>

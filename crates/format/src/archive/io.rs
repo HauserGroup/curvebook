@@ -424,7 +424,7 @@ pub fn ensure_existing_archive_not_newer_bytes(bytes: &[u8]) -> Result<(), Forma
         Err(err @ FormatError::UnsupportedSchemaVersion { .. }) => Err(err),
         Err(zip_err) => {
             // Refuse future compression codecs, ZIP64 archives, and unsupported/encrypted formats
-            // that could belong to a newer release (`rv_07`, `CB-796`), while allowing genuinely
+            // that could belong to a newer release (`rv_07`, `CB-933`), while allowing genuinely
             // damaged/truncated/non-ZIP files to be overwritten (`CB-186`).
             match &zip_err {
                 FormatError::UnsupportedCompression { .. } | FormatError::UnsupportedZip64 { .. } | FormatError::UnsupportedFormat { .. } => {

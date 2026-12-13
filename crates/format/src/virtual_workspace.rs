@@ -195,7 +195,7 @@ impl VirtualWorkspaceFolder {
 
     /// Write an unpacked `.curvebook.d`-compatible virtual snapshot (`manifest.json`, `document.json`,
     /// `sheets/<id>.csv`, and externalized `assets/<id>.<ext>`) directly into memory with zero
-    /// filesystem access (`QOL-10`, `CB-795`).
+    /// filesystem access (`QOL-10`, `CB-932`).
     ///
     /// Refuses to overwrite an existing virtual snapshot whose `schema_version` exceeds
     /// [`curvebook_doc::CURRENT_SCHEMA_VERSION`].
@@ -216,7 +216,7 @@ impl VirtualWorkspaceFolder {
     }
 
     /// Load and validate a [`ProjectDocument`] from `manifest.json` + `document.json` in this
-    /// virtual workspace (`QOL-10`, `CB-795`), using the canonical bounded archive reader.
+    /// virtual workspace (`QOL-10`, `CB-932`), using the canonical bounded archive reader.
     ///
     /// # Errors
     /// Returns [`FormatError`] if limits are exceeded or `manifest.json`, `document.json`, assets,

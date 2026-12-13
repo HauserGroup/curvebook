@@ -3541,7 +3541,7 @@ fn prism_import_rejects_excessive_data_sets_before_decompressing_entries() {
 fn prism_rich_text_escapes_literal_tags_and_preserves_underline_and_color() {
     use curvebook_format::prism::schema::parse_rich_text_value;
 
-    // CB-807: Plain return paths escape literal CurveBook tags.
+    // CB-944: Plain return paths escape literal CurveBook tags.
     let (markup_str, plain_str) = parse_rich_text_value(&json!("Literal <b>tag</b>"));
     assert_eq!(plain_str, "Literal <b>tag</b>");
     assert_eq!(markup_str, r"Literal \<b>tag\</b>");
@@ -3550,7 +3550,7 @@ fn prism_rich_text_escapes_literal_tags_and_preserves_underline_and_color() {
     assert_eq!(plain_no_fmt, "Literal <i>x</i>");
     assert_eq!(markup_no_fmt, r"Literal \<i>x\</i>");
 
-    // CB-807: Decode underline and color written by CurveBook's .prism exporter.
+    // CB-944: Decode underline and color written by CurveBook's .prism exporter.
     let rich = json!({
         "string": "RedU",
         "version": 1,

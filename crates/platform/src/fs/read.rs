@@ -114,7 +114,7 @@ pub fn read_regular_file_bytes_if_exists(path: &Path, max_bytes: usize) -> Resul
 }
 
 /// Read all bytes from `path` if it exists without following a symlink at the final path
-/// component, enforcing regular-file and `max_bytes` checks (`CB-830`).
+/// component, enforcing regular-file and `max_bytes` checks (`CB-967`).
 ///
 /// Rejects symlinks via `symlink_metadata` pre-check and `O_NOFOLLOW` on Unix (`ELOOP` maps to
 /// [`PlatformError::PathEscape`]), opens with `O_NONBLOCK` on Unix so a FIFO cannot block,

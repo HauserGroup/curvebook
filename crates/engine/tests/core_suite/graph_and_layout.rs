@@ -3164,7 +3164,7 @@ fn graph_link_axes_rejects_manual_limits_on_broken_axis_and_format_selected_poin
     ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "d1", "title": "G1" }));
     ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g2", "data_sheet_id": "d2", "title": "G2" }));
 
-    // CB-853: Broken Y-axis on both graphs + manual_limits must fail with BadInput at /manual_limits.
+    // CB-990: Broken Y-axis on both graphs + manual_limits must fail with BadInput at /manual_limits.
     let broken_y = json!({
         "segments": [
             { "scale": "linear", "max": 5.0, "length_share": 0.5 },
@@ -3180,7 +3180,7 @@ fn graph_link_axes_rejects_manual_limits_on_broken_axis_and_format_selected_poin
     assert_eq!(link_err.code, ErrorCode::BadInput);
     assert_eq!(link_err.details.as_ref().and_then(|d| d.get("pointer")).and_then(|v| v.as_str()), Some("/manual_limits"));
 
-    // CB-854: Unknown mode in graph.formatSelectedPoints must fail with BadInput at /mode.
+    // CB-991: Unknown mode in graph.formatSelectedPoints must fail with BadInput at /mode.
     let mode_err = session
         .execute(
             "graph.formatSelectedPoints",

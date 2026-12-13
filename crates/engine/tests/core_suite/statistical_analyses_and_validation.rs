@@ -1697,7 +1697,7 @@ fn cb073_cb146_cb147_contingency_nnt_pvalue_stack_and_row_tests() {
 fn raw_analysis_spec_enforces_all_semantic_validation_rules() {
     let xy = xy_sheet("d-xy", "XY", "X", &[1.0, 2.0, 3.0, 4.0], &[("Y", &[2.0, 4.0, 6.0, 8.0])]);
     let p_col = col_sheet("d-p", "P", &[("P1", &[0.01, 0.05, 0.2])]);
-    let mut session = session_with("CB-852 Raw Spec Validation", vec![xy, p_col]);
+    let mut session = session_with("CB-989 Raw Spec Validation", vec![xy, p_col]);
 
     let cases: [(&str, serde_json::Value); 7] = [
         (

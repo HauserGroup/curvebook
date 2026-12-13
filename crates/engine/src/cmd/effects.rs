@@ -25,11 +25,11 @@ impl Effects {
     pub const IDEMPOTENT: Self = Self(1 << 6);
     /// Supports `preview_only: true` for side-effect-free impact inspection without mutating the document.
     pub const SUPPORTS_PREVIEW_ONLY: Self = Self(1 << 7);
-    /// May create, delete, replace, or restore named project checkpoints (`CB-831`).
+    /// May create, delete, replace, or restore named project checkpoints (`CB-968`).
     pub const MODIFIES_CHECKPOINTS: Self = Self(1 << 8);
-    /// May add, replace, or clear embedded project image assets (`CB-831`).
+    /// May add, replace, or clear embedded project image assets (`CB-968`).
     pub const MODIFIES_IMAGE_ASSETS: Self = Self(1 << 9);
-    /// Requires a full WAL snapshot checkpoint rather than command-record replay across crash recovery (`CB-831`).
+    /// Requires a full WAL snapshot checkpoint rather than command-record replay across crash recovery (`CB-968`).
     pub const REQUIRES_WAL_CHECKPOINT: Self = Self(1 << 10);
 
     const KNOWN_MASK: u16 = Self::MUTATES_DOCUMENT.0
