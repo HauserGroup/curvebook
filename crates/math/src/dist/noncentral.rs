@@ -291,10 +291,7 @@ fn poisson_gl_expectation<F: FnMut(f64) -> Result<f64, MathError>>(lam_half: f64
 }
 
 fn alpha_from_confidence(confidence_percent: f64) -> Result<f64, MathError> {
-    if !confidence_percent.is_finite() || !(0.01..=99.99).contains(&confidence_percent) {
-        return Err(MathError::InvalidParameter { name: "confidence_percent", value: confidence_percent });
-    }
-    Ok((100.0 - confidence_percent) / 100.0)
+    Ok(crate::ConfidenceLevel::from_percent(confidence_percent)?.alpha())
 }
 
 // ============================================================================

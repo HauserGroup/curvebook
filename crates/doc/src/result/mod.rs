@@ -323,6 +323,20 @@ impl RemediationKind {
     pub const ALL: [Self; 7] =
         [Self::WelchT, Self::MannWhitneyU, Self::WilcoxonSignedRank, Self::OneSampleWilcoxon, Self::WelchAnova, Self::KruskalWallis, Self::Friedman];
 
+    /// Canonical serde variant name for JSON schema generation.
+    #[must_use]
+    pub const fn serde_name(self) -> &'static str {
+        match self {
+            Self::WelchT => "WelchT",
+            Self::MannWhitneyU => "MannWhitneyU",
+            Self::WilcoxonSignedRank => "WilcoxonSignedRank",
+            Self::OneSampleWilcoxon => "OneSampleWilcoxon",
+            Self::WelchAnova => "WelchAnova",
+            Self::KruskalWallis => "KruskalWallis",
+            Self::Friedman => "Friedman",
+        }
+    }
+
     /// Engine shorthand identifier accepted by `analysis.run` / `stats.run`.
     #[must_use]
     pub const fn engine_kind(self) -> &'static str {
@@ -618,6 +632,9 @@ impl ResultSheet {
     }
 
     /// Look up attached diagnostic metadata for `(tab_id, row, col)` if present.
+    ///
+    /// Uses `O(log D)` binary search when `cell_details` is sorted (via [`Self::sort_cell_details`])
+    /// and falls back to a linear scan if a caller pushed entries without sorting.
     #[must_use]
     pub fn cell_detail(&self, tab_id: &str, row: usize, col: usize) -> Option<&ResultCellDetail> {
         if self.cell_details.is_empty() {
@@ -628,7 +645,7 @@ impl ResultSheet {
         {
             return self.cell_details.get(idx);
         }
-        None
+        self.cell_details.iter().find(|d| d.tab_id == tab_id && d.row == row && d.col == col)
     }
 
     /// Construct an imported read-only [`ResultSheet`] with [`ResultStatus::Imported`] and [`ResultProvenance::Imported`].

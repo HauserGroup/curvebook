@@ -962,10 +962,6 @@ fn default_frequency_aggregation() -> SubcolumnAggregation {
     SubcolumnAggregation::PooledGrandSample
 }
 
-fn default_true_flag() -> bool {
-    true
-}
-
 /// Standalone frequency distribution & histogram binning specification.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FrequencyDistributionSpec {
@@ -988,7 +984,7 @@ pub struct FrequencyDistributionSpec {
     #[serde(default = "default_frequency_aggregation")]
     pub aggregation: SubcolumnAggregation,
     /// When `true`, automatically creates a linked [`crate::GraphKind::Histogram`] sheet when run via engine commands.
-    #[serde(default = "default_true_flag")]
+    #[serde(default = "default_true")]
     pub create_histogram_graph: bool,
 }
 

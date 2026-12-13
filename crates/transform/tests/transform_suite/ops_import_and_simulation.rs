@@ -13,11 +13,11 @@ use curvebook_transform::import::MAX_IMPORT_CELLS;
 use curvebook_transform::{
     AllocationScheme, AucOptions, BaselineKind, CurveSheetOp, DerivativeOrder, DistributionSimulationConfig, GroupAllocationWeight,
     ImportSourcePayload, MathTransformOp, PruneMethod, RowSampleConfig, SelectRule, SimulatedColumnSpec, SimulatedDistribution, SmoothMethod,
-    SubjectRandomizationConfig, TargetArchetypeKind, TidyColumnMapping, TransformContext, TransformError, apply_curve_calculus_to_sheet,
-    apply_import_link_pipeline, compute_auc, evaluate_calculated_variables, evaluate_equation, execute_analysis_transform, execute_math_op,
-    execute_math_transform, execute_normalize, execute_prune, execute_remove_baseline_kind, execute_select, execute_transform, execute_transpose,
-    pivot_tidy_long_to_datasheet, random_sample_rows, randomize_subjects_to_groups, sample_row_indices, simulate_distribution_columns,
-    simulate_xy_sheet, smooth_xy,
+    SubjectRandomizationConfig, TargetArchetypeKind, TidyColumnMapping, TransformContext, TransformError, XySimulationSpec,
+    apply_curve_calculus_to_sheet, apply_import_link_pipeline, compute_auc, evaluate_calculated_variables, evaluate_equation,
+    execute_analysis_transform, execute_math_op, execute_math_transform, execute_normalize, execute_prune, execute_remove_baseline_kind,
+    execute_select, execute_transform, execute_transpose, pivot_tidy_long_to_datasheet, random_sample_rows, randomize_subjects_to_groups,
+    sample_row_indices, simulate_distribution_columns, simulate_xy_sheet, smooth_xy,
 };
 
 use crate::common::{
@@ -755,13 +755,15 @@ fn fa_sec03_07_normalize_wide_span_simulate_wide_bounds_and_cv_warnings() {
         "sim-w",
         "Wide Sim",
         1,
-        3,
-        1,
-        -1e308,
-        1e308,
-        "linear",
-        &[(String::from("slope"), 0.0), (String::from("intercept"), 1.0)],
-        SimulationNoise::None,
+        &XySimulationSpec {
+            row_count: 3,
+            replicates: 1,
+            x_min: -1e308,
+            x_max: 1e308,
+            equation_id: "linear",
+            parameters: &[(String::from("slope"), 0.0), (String::from("intercept"), 1.0)],
+            noise: SimulationNoise::None,
+        },
     )
     .unwrap();
     let sim_xy = as_xy(&sim);
@@ -1051,7 +1053,21 @@ fn rv_19_permuted_block_rejects_huge_block_sizes_without_abort() {
 fn rv_25_simulate_xy_handles_isolated_poles_and_large_poisson_lambda() {
     // 1. Michaelis-Menten touching x = -Km (-2.0) emits Empty at the pole and finite Y elsewhere.
     let params = vec![(String::from("Vmax"), 100.0), (String::from("Km"), 2.0)];
-    let mm_sheet = simulate_xy_sheet("rv25-mm", "MM With Pole", 11, 5, 2, -2.0, 6.0, "michaelis_menten", &params, SimulationNoise::None).unwrap();
+    let mm_sheet = simulate_xy_sheet(
+        "rv25-mm",
+        "MM With Pole",
+        11,
+        &XySimulationSpec {
+            row_count: 5,
+            replicates: 2,
+            x_min: -2.0,
+            x_max: 6.0,
+            equation_id: "michaelis_menten",
+            parameters: &params,
+            noise: SimulationNoise::None,
+        },
+    )
+    .unwrap();
     let mm_xy = as_xy(&mm_sheet);
     assert_eq!((mm_xy.row_count(), mm_xy.x_value_at(0)), (5, Some(-2.0)));
     assert_eq!((&mm_xy.data_sets[0].cells[0][0].value, &mm_xy.data_sets[0].cells[0][1].value), (&CellValue::Empty, &CellValue::Empty));
@@ -1060,7 +1076,21 @@ fn rv_25_simulate_xy_handles_isolated_poles_and_large_poisson_lambda() {
     }
 
     // Custom formula with interior pole at x = 1.0.
-    let custom = simulate_xy_sheet("rv25-cust", "Custom Pole", 3, 3, 1, 0.0, 2.0, "expr: 10 / (X - 1)", &[], SimulationNoise::None).unwrap();
+    let custom = simulate_xy_sheet(
+        "rv25-cust",
+        "Custom Pole",
+        3,
+        &XySimulationSpec {
+            row_count: 3,
+            replicates: 1,
+            x_min: 0.0,
+            x_max: 2.0,
+            equation_id: "expr: 10 / (X - 1)",
+            parameters: &[],
+            noise: SimulationNoise::None,
+        },
+    )
+    .unwrap();
     let c_xy = as_xy(&custom);
     assert_approx(c_xy.data_sets[0].cells[0][0].active_number().unwrap(), -10.0, 1e-12);
     assert_eq!(c_xy.data_sets[0].cells[1][0].value, CellValue::Empty);
@@ -1069,11 +1099,37 @@ fn rv_25_simulate_xy_handles_isolated_poles_and_large_poisson_lambda() {
     // Scalar pole, all-pole sheet, and unknown equation still error.
     assert!(matches!(evaluate_equation("michaelis_menten", -2.0, &params), Err(TransformError::EvalError { .. })));
     assert!(matches!(
-        simulate_xy_sheet("rv25-all-pole", "All Pole", 1, 1, 2, -2.0, -2.0, "michaelis_menten", &params, SimulationNoise::None),
+        simulate_xy_sheet(
+            "rv25-all-pole",
+            "All Pole",
+            1,
+            &XySimulationSpec {
+                row_count: 1,
+                replicates: 2,
+                x_min: -2.0,
+                x_max: -2.0,
+                equation_id: "michaelis_menten",
+                parameters: &params,
+                noise: SimulationNoise::None,
+            },
+        ),
         Err(TransformError::EvalError { .. })
     ));
     assert!(matches!(
-        simulate_xy_sheet("rv25-bad-eq", "Unknown", 1, 3, 1, 0.0, 2.0, "no_such_model", &[], SimulationNoise::None),
+        simulate_xy_sheet(
+            "rv25-bad-eq",
+            "Unknown",
+            1,
+            &XySimulationSpec {
+                row_count: 3,
+                replicates: 1,
+                x_min: 0.0,
+                x_max: 2.0,
+                equation_id: "no_such_model",
+                parameters: &[],
+                noise: SimulationNoise::None,
+            },
+        ),
         Err(TransformError::UnknownEquation { .. })
     ));
 
@@ -1083,13 +1139,15 @@ fn rv_25_simulate_xy_handles_isolated_poles_and_large_poisson_lambda() {
         "rv25-pois",
         "Large Poisson",
         99,
-        1,
-        256,
-        1.0,
-        1.0,
-        "linear",
-        &[(String::from("slope"), 0.0), (String::from("intercept"), lambda_big)],
-        SimulationNoise::Poisson,
+        &XySimulationSpec {
+            row_count: 1,
+            replicates: 256,
+            x_min: 1.0,
+            x_max: 1.0,
+            equation_id: "linear",
+            parameters: &[(String::from("slope"), 0.0), (String::from("intercept"), lambda_big)],
+            noise: SimulationNoise::Poisson,
+        },
     )
     .unwrap();
     let draws: Vec<f64> = as_xy(&pois).data_sets[0].cells[0].iter().filter_map(Cell::active_number).collect();
@@ -1299,13 +1357,20 @@ fn cb079_cb169_cb170_simulate_param_validation_baseline_column_drop_and_1based_w
         "sim-typo",
         "Typo",
         1,
-        3,
-        1,
-        -7.0,
-        -5.0,
-        "hill_4pl",
-        &[(String::from("Bottom"), 10.0), (String::from("Tpo"), 90.0), (String::from("LogEC50"), -6.0), (String::from("Hilslope"), 3.0)],
-        SimulationNoise::None,
+        &XySimulationSpec {
+            row_count: 3,
+            replicates: 1,
+            x_min: -7.0,
+            x_max: -5.0,
+            equation_id: "hill_4pl",
+            parameters: &[
+                (String::from("Bottom"), 10.0),
+                (String::from("Tpo"), 90.0),
+                (String::from("LogEC50"), -6.0),
+                (String::from("Hilslope"), 3.0),
+            ],
+            noise: SimulationNoise::None,
+        },
     )
     .unwrap_err();
     let msg = typo_err.to_string();
@@ -1344,7 +1409,21 @@ fn simulate_xy_reports_skipped_observations_on_partial_eval_failure() {
 
     // CB-251: Michaelis-Menten with Vmax=10, Km=1 over X = -2..=2 (5 rows) has a pole at X = -1.
     let params = vec![(String::from("Vmax"), 10.0), (String::from("Km"), 1.0)];
-    let rep = simulate_xy_sheet_with_report("cb251", "MM Pole", 7, 5, 1, -2.0, 2.0, "michaelis_menten", &params, SimulationNoise::None).unwrap();
+    let rep = simulate_xy_sheet_with_report(
+        "cb251",
+        "MM Pole",
+        7,
+        &XySimulationSpec {
+            row_count: 5,
+            replicates: 1,
+            x_min: -2.0,
+            x_max: 2.0,
+            equation_id: "michaelis_menten",
+            parameters: &params,
+            noise: SimulationNoise::None,
+        },
+    )
+    .unwrap();
     assert_eq!(rep.skipped_rows, 1);
     assert_eq!(rep.skipped_observations, 1);
     assert_eq!(rep.warnings.len(), 1);
@@ -1376,7 +1455,21 @@ fn simulate_xy_reports_skipped_observations_on_partial_eval_failure() {
 fn hill_4pl_zero_slope_continuous_at_zero_dose() {
     // CB-252: HillSlope = 0 gives Y = 0.5 * (Bottom + Top) = 50 for all X >= 0 including X = 0.
     let params = vec![(String::from("Bottom"), 0.0), (String::from("Top"), 100.0), (String::from("EC50"), 1.0), (String::from("HillSlope"), 0.0)];
-    let sheet = simulate_xy_sheet("cb252", "Hill0", 1, 3, 1, 0.0, 2.0, "hill_4pl", &params, SimulationNoise::None).unwrap();
+    let sheet = simulate_xy_sheet(
+        "cb252",
+        "Hill0",
+        1,
+        &XySimulationSpec {
+            row_count: 3,
+            replicates: 1,
+            x_min: 0.0,
+            x_max: 2.0,
+            equation_id: "hill_4pl",
+            parameters: &params,
+            noise: SimulationNoise::None,
+        },
+    )
+    .unwrap();
     let xy = as_xy(&sheet);
     for r in 0..3 {
         assert_approx(xy.data_sets[0].cells[r][0].active_number().unwrap(), 50.0, 1e-12);

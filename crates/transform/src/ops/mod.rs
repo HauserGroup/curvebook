@@ -30,7 +30,7 @@ use curvebook_doc::{
 
 use crate::error::TransformError;
 use crate::randomize::{RowSampleConfig, random_sample_rows};
-use crate::simulate::{simulate_column_sheet, simulate_contingency_2x2, simulate_xy_sheet_with_report};
+use crate::simulate::{XySimulationSpec, simulate_column_sheet, simulate_contingency_2x2, simulate_xy_sheet_with_report};
 
 /// External context (linked `InfoSheet`, upstream `ResultSheet`s, `DataSheet`s, and column slice)
 /// supplied when executing a derived data transformation.
@@ -278,8 +278,20 @@ fn execute_transform_with_alpha(
             let (id, title) = ctx.derived_ids(source, "simulate", "Simulated");
             match simulation_mode.as_ref().unwrap_or(&SimulationMode::XyCurve) {
                 SimulationMode::XyCurve => {
-                    let report =
-                        simulate_xy_sheet_with_report(&id, &title, *seed, *row_count, *replicates, *x_min, *x_max, equation_id, parameters, *noise)?;
+                    let report = simulate_xy_sheet_with_report(
+                        &id,
+                        &title,
+                        *seed,
+                        &XySimulationSpec {
+                            row_count: *row_count,
+                            replicates: *replicates,
+                            x_min: *x_min,
+                            x_max: *x_max,
+                            equation_id,
+                            parameters,
+                            noise: *noise,
+                        },
+                    )?;
                     let mut rows = vec![
                         ("Equation", ResultCell::Text(equation_id.clone())),
                         ("Rows", ResultCell::Number { value: *row_count as f64, prefix: None, units: None }),

@@ -14,7 +14,7 @@ use curvebook_palette::{ColorRamp, ColorStop, LineDashStyle, MarkerFillMode, Mar
 use serde_json::json;
 
 #[test]
-fn audit_04_bland_altman_xy_compare_mode_serde_and_defaults() {
+fn bland_altman_xy_compare_mode_serde_and_defaults() {
     let def = BlandAltmanSpec::default();
     assert_eq!(def.xy_compare_x_vs_y, None);
 
@@ -32,7 +32,7 @@ fn audit_04_bland_altman_xy_compare_mode_serde_and_defaults() {
 }
 
 #[test]
-fn audit_94_column_title_numeric_hook_accepts_valid_forms_and_rejects_ambiguous_titles() {
+fn column_title_numeric_hook_accepts_valid_forms_and_rejects_ambiguous_titles() {
     // 1. Standalone finite numbers.
     for (title, expected) in [
         ("0", 0.0),
@@ -125,7 +125,7 @@ fn audit_94_column_title_numeric_hook_accepts_valid_forms_and_rejects_ambiguous_
 }
 
 #[test]
-fn r1_s05_07_reconstruct_rejects_impossible_moments_and_overflows() -> Result<(), SummaryPointError> {
+fn reconstruct_rejects_impossible_moments_and_overflows() -> Result<(), SummaryPointError> {
     let r1 = SummarizedPoint::reconstruct(SubcolumnMode::MeanSdN, &[Cell::number(10.0), Cell::number(1e155), Cell::number(3.0)]);
     assert!(r1.is_err(), "overflowing ss_within must return Err");
 
@@ -166,7 +166,7 @@ fn r1_s05_07_reconstruct_rejects_impossible_moments_and_overflows() -> Result<()
 }
 
 #[test]
-fn r1_s05_07_explicit_bounds_rejects_zero_mean_cv_and_overflow() {
+fn explicit_bounds_rejects_zero_mean_cv_and_overflow() {
     assert_eq!(SubcolumnMode::MeanCvN.explicit_bounds(&[Cell::number(0.0), Cell::number(20.0), Cell::number(5.0)]), None);
     assert_eq!(
         SubcolumnMode::MeanCvN.explicit_bounds(&[Cell::number(10.0), Cell::number(20.0), Cell::number(5.0)]),
@@ -204,7 +204,7 @@ fn sample_data_sheet() -> Result<DataSheet, DocError> {
 }
 
 #[test]
-fn r1_s06_06_axis_graph_and_layout_validate_reject_nonfinite_floats() -> Result<(), DocError> {
+fn axis_graph_and_layout_validate_reject_nonfinite_floats() -> Result<(), DocError> {
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let mut ax = AxisSpec::linear("X");
         ax.gap_width_pt = bad;
@@ -371,7 +371,7 @@ fn sample_column_sheet(id: &str) -> DataSheet {
 }
 
 #[test]
-fn r2_s05_01_set_cell_and_clone_structure_prune_stale_exclusion_notes() {
+fn set_cell_and_clone_structure_prune_stale_exclusion_notes() {
     let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap();
     table.data_sets[0].cells[0][0] = Cell::number(10.0);
     table.data_sets[1].cells[1][0] = Cell::number(20.0);
@@ -424,7 +424,7 @@ fn r2_s05_01_set_cell_and_clone_structure_prune_stale_exclusion_notes() {
 }
 
 #[test]
-fn r2_s05_03_schema_matches_runtime_checkpoints_errors_sheet_id_and_utf8_titles() {
+fn schema_matches_runtime_checkpoints_errors_sheet_id_and_utf8_titles() {
     let schema = project_document_schema();
     assert_eq!(ProjectDocument::json_schema(), schema);
     let val = serde_json::to_value(&schema).unwrap();
@@ -461,7 +461,7 @@ fn r2_s05_03_schema_matches_runtime_checkpoints_errors_sheet_id_and_utf8_titles(
 }
 
 #[test]
-fn r2_s07_07_parts_of_whole_rejects_kappa_and_other_contingency_methods() {
+fn parts_of_whole_rejects_kappa_and_other_contingency_methods() {
     for method in [
         ContingencyMethod::CohenKappa { weighting: KappaWeighting::Unweighted },
         ContingencyMethod::FleissKappa,
@@ -482,7 +482,7 @@ fn r2_s07_07_parts_of_whole_rejects_kappa_and_other_contingency_methods() {
 }
 
 #[test]
-fn r2_s07_09_apply_style_from_selective_respects_individual_toggles() {
+fn apply_style_from_selective_respects_individual_toggles() {
     let ds_target = sample_column_sheet("ds-target");
     let ds_donor = sample_column_sheet("ds-donor");
 
@@ -551,7 +551,7 @@ fn r2_s07_09_apply_style_from_selective_respects_individual_toggles() {
 }
 
 #[test]
-fn r2_s07_10_power_analysis_spec_serde_validation_and_schema() {
+fn power_analysis_spec_serde_validation_and_schema() {
     let spec = PowerAnalysisSpec {
         family: PowerTestFamily::TwoProportions,
         solve_target: PowerSolveTarget::SampleSize,
@@ -635,7 +635,7 @@ fn r2_s07_10_power_analysis_spec_serde_validation_and_schema() {
 }
 
 #[test]
-fn r2_s07_16_graph_spec_validate_rejects_invalid_model_equation_and_point_overrides() {
+fn graph_spec_validate_rejects_invalid_model_equation_and_point_overrides() {
     let ds = sample_column_sheet("ds-gval");
     let mut base = GraphSpec::default_for_data_sheet(&ds);
     base.annotations.push(GraphAnnotation::ModelEquation {
@@ -686,7 +686,7 @@ fn r2_s07_16_graph_spec_validate_rejects_invalid_model_equation_and_point_overri
 }
 
 #[test]
-fn r2_s07_18_random_sample_proportional_allocation_defaults_to_true() {
+fn random_sample_proportional_allocation_defaults_to_true() {
     let decoded: TransformAnalysisSpec = serde_json::from_value(json!({
         "RandomSample": { "seed": 42, "sample_size": 10 }
     }))
@@ -700,7 +700,7 @@ fn r2_s07_18_random_sample_proportional_allocation_defaults_to_true() {
 }
 
 #[test]
-fn coord_357_point_style_override_subcol_lookup_and_serde() {
+fn point_style_override_subcol_lookup_and_serde() {
     let ds = sample_column_sheet("ds-subcol");
     let mut spec = GraphSpec::default_for_data_sheet(&ds);
     spec.point_overrides.push(PointStyleOverride {
@@ -729,7 +729,7 @@ fn coord_357_point_style_override_subcol_lookup_and_serde() {
 }
 
 #[test]
-fn cb_132_and_cb_174_graph_spec_error_and_power_tail_mode_aliases() {
+fn graph_spec_error_and_power_tail_mode_aliases() {
     let ds = sample_column_sheet("ds-graph");
     let mut spec = GraphSpec::default_for_data_sheet(&ds);
     spec.canvas_size_pt.width = 0.0;
