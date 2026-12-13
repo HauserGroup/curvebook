@@ -27,7 +27,7 @@ use crate::tools::{
     optional_u32_bounded, required_non_empty_str,
 };
 
-/// Reject a PNG preview whose raw size would overflow the inline MCP response budget (`CB-934`).
+/// Reject a PNG preview whose raw size would overflow the inline MCP response budget (`CB-1071`).
 fn preview_over_inline_budget(raw_png_bytes: usize) -> Option<ToolCallResult> {
     if raw_png_bytes <= MAX_INLINE_EXPORT_BYTES {
         return None;
