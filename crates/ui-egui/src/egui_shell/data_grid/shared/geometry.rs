@@ -392,19 +392,6 @@ pub(in crate::egui_shell::data_grid) fn archetype_x_subcol_count(arch: &TableArc
     }
 }
 
-pub(in crate::egui_shell) fn archetype_badge(arch: &TableArchetype) -> &'static str {
-    match arch {
-        TableArchetype::Column(_) => "COL",
-        TableArchetype::Xy(_) => "XY",
-        TableArchetype::Grouped(_) => "GRP",
-        TableArchetype::Contingency(_) => "CONT",
-        TableArchetype::Survival(_) => "SURV",
-        TableArchetype::PartsOfWhole(_) => "POW",
-        TableArchetype::MultipleVariables(_) => "MV",
-        TableArchetype::Nested(_) => "NEST",
-    }
-}
-
 pub(in crate::egui_shell::data_grid) fn any_pointer_click_in(ui: &Ui, rect: Rect) -> bool {
     ui.input(|i| i.events.iter().any(|ev| matches!(ev, egui::Event::PointerButton { pos, pressed: false, .. } if rect.contains(*pos))))
 }

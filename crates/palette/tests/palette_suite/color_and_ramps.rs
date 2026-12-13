@@ -456,3 +456,38 @@ fn da_05_05_gamut_mapped_huge_finite_chroma_preserves_gamut_boundary() {
         assert!(boundary.r != boundary.g || boundary.g != boundary.b, "gamut boundary at L=0.65, hue={hue} must remain chromatic, got {boundary:?}");
     }
 }
+
+fn set_stop_color(ramp: &mut ColorRamp, idx: usize, color: Rgba8) -> f64 {
+    let ColorRamp::Custom { stops } = ramp else { return f64::NAN };
+    let Some(stop) = stops.get_mut(idx) else { return f64::NAN };
+    stop.color = color;
+    stop.position
+}
+
+#[test]
+fn custom_ramp_in_place_mutation_is_never_served_from_stale_cache() {
+    // oracle: analytical (sampling exactly at a stop position returns that stop's colour)
+    let base = Rgba8 { r: 10, g: 20, b: 30, a: 255 };
+    for n in [65_usize, 100, MAX_CUSTOM_STOPS] {
+        // Descending positions make the ramp non-normalized, forcing the cached path.
+        let stops: Vec<ColorStop> = (0..n).map(|i| ColorStop { position: 1.0 - (i as f64) / ((n - 1) as f64), color: base }).collect();
+        let mut ramp = ColorRamp::Custom { stops };
+        let _ = ramp.sample(0.5);
+        for j in 0..n {
+            let marker = Rgba8 { r: (j % 251) as u8, g: 200, b: 100, a: 255 };
+            let pos = set_stop_color(&mut ramp, j, marker);
+            assert_eq!(ramp.sample(pos), marker, "stale cache for n={n}, mutated stop {j}");
+            set_stop_color(&mut ramp, j, base);
+            assert_eq!(ramp.sample(pos), base, "stale cache after revert for n={n}, stop {j}");
+        }
+    }
+}
+
+#[test]
+fn oklch_new_never_produces_360_degree_hue() {
+    for h in [-1e-17, -1e-300, -f64::MIN_POSITIVE, 360.0, -360.0, 720.0, 359.999_999_999_999_9, f64::NAN, f64::INFINITY] {
+        let hue = Oklch::new(0.5, 0.1, h).h_deg;
+        assert!((0.0..360.0).contains(&hue), "h={h} gave {hue}");
+    }
+    assert_eq!(Oklch::new(0.5, 0.1, -1e-17).h_deg, 0.0);
+}

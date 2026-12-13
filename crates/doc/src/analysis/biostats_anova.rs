@@ -5,6 +5,7 @@ use crate::TableKind;
 
 #[cfg(doc)]
 use super::AnalysisSpec;
+use super::biostats::{DEFAULT_TRIM_PROPORTION, default_trim_proportion, is_default_trim_proportion};
 use super::{ModelFormulaSpec, MultiplicitySpec, WeightingScheme, is_default};
 
 /// Omnibus one-way comparison method across `k >= 2` groups (`crates/stats::anova`).
@@ -36,6 +37,9 @@ pub enum OneWayMethod {
         #[serde(default)]
         geisser_greenhouse: bool,
     },
+    /// Heteroscedastic one-way ANOVA on trimmed means using Winsorized variances and Welch-type degrees of freedom (Wilcox 2017, §7.1).
+    #[serde(alias = "trimmed_means_anova", alias = "trimmed_anova", alias = "yuen_anova", alias = "t1way")]
+    TrimmedMeansAnova,
 }
 
 /// Denominator degrees-of-freedom approximation for REML mixed-effects ANOVA and nested models.
@@ -54,7 +58,7 @@ pub enum MixedModelDfMethod {
 ///
 /// Effect-size confidence intervals (`eta^2`, `omega^2` via Steiger 2004 noncentral-*F* inversion at
 /// [`AnalysisSpec::confidence_level`]) and post-hoc CIs follow `compute_effect_sizes` and `multiplicity`.
-#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OneWayAnovaSpec {
     /// Omnibus parametric or nonparametric one-way model family.
     pub method: OneWayMethod,
@@ -71,6 +75,23 @@ pub struct OneWayAnovaSpec {
     pub compute_effect_sizes: bool,
     /// Post-hoc pairwise, vs-control, or trend multiple-comparisons configuration.
     pub multiplicity: MultiplicitySpec,
+    /// Proportion trimmed from each tail in `[0.0, 0.5)` for [`OneWayMethod::TrimmedMeansAnova`] (default `0.20`; Wilcox 2017).
+    #[serde(default = "default_trim_proportion", skip_serializing_if = "is_default_trim_proportion")]
+    pub trim_proportion: f64,
+}
+
+impl Default for OneWayAnovaSpec {
+    fn default() -> Self {
+        Self {
+            method: OneWayMethod::default(),
+            mixed_effects_reml: false,
+            df_method: MixedModelDfMethod::default(),
+            residual_covariance: ResidualCovariance::default(),
+            compute_effect_sizes: false,
+            multiplicity: MultiplicitySpec::default(),
+            trim_proportion: DEFAULT_TRIM_PROPORTION,
+        }
+    }
 }
 
 /// Sequential vs marginal sum-of-squares decomposition for unbalanced factorial linear models (Maxwell, Delaney, & Kelley 2017).

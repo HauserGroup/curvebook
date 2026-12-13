@@ -3,8 +3,9 @@
 //!
 //! Layer L2 crate. Governing spec: `docs/implementation/graphing-and-layouts.md` (§3.3) and `docs/development.md` (§Fonts).
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing)] // Legacy dense layout/UI/lexer indexing (FA-SEC23-03); string_slice remains denied and all 14 I/O/boundary/app crates enforce workspace indexing_slicing = "deny".
+#![deny(clippy::indexing_slicing)]
 
+pub mod edit;
 pub mod glyph_paths;
 pub mod markup;
 pub mod metrics;
@@ -12,6 +13,12 @@ pub mod number;
 pub mod shaping;
 
 use std::fmt;
+
+pub use edit::{
+    SpanStyle, StyleToggle, ceil_char, floor_char, insertion_style, line_at, line_col, line_end, line_start, next_char, next_line_offset, next_word,
+    normalize, paragraph_at, prev_char, prev_line_offset, prev_word, range_has_style, replace_range, replace_range_styled, rich_len,
+    serialize_markup, slice_spans, style_at, style_range, toggle_range_style, word_at,
+};
 
 pub use glyph_paths::{
     GlyphOutlineCmd, PositionedGlyphOutline, has_cleanroom_vector_outline, outline_rich_text, outline_rich_text_rotated_with_typography,

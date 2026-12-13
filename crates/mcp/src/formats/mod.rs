@@ -51,59 +51,12 @@ pub const MAX_INLINE_EXPORT_BYTES: usize = 6 * 1024 * 1024;
 pub(super) const MAX_LIVE_INLINE_ARCHIVE_BYTES: usize = ((crate::tools::MAX_CONTROL_RESPONSE_BYTES - 65_536) / 4) * 3;
 pub(super) const MAX_LIVE_INLINE_CSV_BYTES: usize = 8 * 1024 * 1024;
 
-const EXTRA_PATH_PARAM_KEYS: &[&str] =
-    &["dir", "directory", "destination_path", "destinationPath", "unpacked_dir", "unpackedDir", "output_path", "outputPath"];
-
-fn is_mcp_path_param_key(key: &str) -> bool {
-    if curvebook_platform::path_guard::PATH_PARAM_KEYS.contains(&key) {
-        return true;
-    }
-    EXTRA_PATH_PARAM_KEYS.contains(&key)
-}
-
 fn reject_external_err(raw_path: &str) -> EngineError {
     EngineError::with_code(
         ErrorCode::PathEscape,
         format!("external filesystem access to `{raw_path}` is disabled by ExternalPathPolicy::RejectExternal"),
     )
     .with_remediation("Supply inline payload bytes or remove RejectExternal policy.")
-}
-
-fn enforce_path_keys_recursive(policy: &ExternalPathPolicy, value: &mut Value) -> Result<(), EngineError> {
-    match value {
-        Value::Object(map) => {
-            for (k, v) in map.iter_mut() {
-                if is_mcp_path_param_key(k) {
-                    if let Some(raw) = v.as_str() {
-                        if !raw.trim().is_empty() {
-                            if raw.contains('\0') {
-                                return Err(EngineError::with_code(ErrorCode::BadInput, "path must not contain NUL bytes"));
-                            }
-                            match policy {
-                                ExternalPathPolicy::RejectExternal => return Err(reject_external_err(raw)),
-                                ExternalPathPolicy::Workdir(guard) => {
-                                    let resolved = guard.resolve(raw).map_err(EngineError::from)?;
-                                    *v = Value::String(resolved.to_string_lossy().into_owned());
-                                }
-                                ExternalPathPolicy::Unconstrained => {}
-                            }
-                        }
-                    } else if !v.is_null() {
-                        enforce_path_keys_recursive(policy, v)?;
-                    }
-                } else {
-                    enforce_path_keys_recursive(policy, v)?;
-                }
-            }
-        }
-        Value::Array(items) => {
-            for item in items.iter_mut() {
-                enforce_path_keys_recursive(policy, item)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
 }
 
 /// Resolve `raw_path` against the active filesystem trust boundary on `state`.
@@ -144,13 +97,14 @@ pub(crate) fn resolve_mcp_path(state: &McpServerState, raw_path: &str) -> Result
 /// Sanitize recursive path keys inside engine command JSON payloads under active `WorkdirGuard` or
 /// `ExternalPathPolicy::RejectExternal` (`AUD-13-03`, `AUD-13-23`).
 pub(crate) fn sanitize_command_params(state: &McpServerState, params: &mut Value) -> Result<(), EngineError> {
-    let policy = state.effective_path_policy();
-    match policy {
+    match state.effective_path_policy() {
         ExternalPathPolicy::Unconstrained => Ok(()),
-        ExternalPathPolicy::RejectExternal => enforce_path_keys_recursive(&policy, params),
+        ExternalPathPolicy::RejectExternal => curvebook_platform::path_guard::reject_external_path_params(params).map_err(|err| match err {
+            curvebook_platform::PlatformError::PathEscape { path, .. } => reject_external_err(&path),
+            other => EngineError::from(other),
+        }),
         ExternalPathPolicy::Workdir(ref guard) => {
-            curvebook_platform::PathResolver::Sandboxed(guard.clone()).sanitize_params(params).map_err(EngineError::from)?;
-            enforce_path_keys_recursive(&policy, params)
+            curvebook_platform::PathResolver::Sandboxed(guard.clone()).sanitize_params(params).map_err(EngineError::from)
         }
     }
 }

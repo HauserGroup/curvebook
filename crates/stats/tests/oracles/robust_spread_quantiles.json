@@ -1,0 +1,453 @@
+{
+  "schema_version": 1,
+  "generator": "crates/stats/tests/reference/robust_spread_quantiles_oracles.py",
+  "versions": {
+    "python": "3.13.14",
+    "numpy": "2.5.5",
+    "scipy": "1.18.1"
+  },
+  "notes": "D1 oracles for R26.14: MAD (SciPy median_abs_deviation), Harrell-Davis quantiles (SciPy mstats.hdquantiles), Rousseeuw & Croux (1993) Sn/Qn (published definitions and Croux & Rousseeuw 1992 Tables 1-2 finite-sample factors), and Doksum (1974) shift function decile differences.",
+  "cases": [
+    {
+      "id": "mad_unscaled_and_scaled_scipy",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats.median_abs_deviation(scale=1.0 | 'normal')",
+      "inputs": {
+        "odd_sample": [
+          1.0,
+          2.0,
+          4.0,
+          7.0,
+          12.0,
+          20.0,
+          35.0
+        ],
+        "even_sample": [
+          2.5,
+          3.1,
+          4.0,
+          4.2,
+          5.8,
+          9.4,
+          15.0,
+          42.0
+        ]
+      },
+      "assertions": [
+        {
+          "name": "odd_mad_unscaled",
+          "expected": 5.0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "odd_mad_scaled",
+          "expected": 7.41301109252801,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "even_mad_unscaled",
+          "expected": 2.2,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "even_mad_scaled",
+          "expected": 3.2617248807123245,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "harrell_davis_quantiles_scipy",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats.mstats.hdquantiles",
+      "inputs": {
+        "odd_sample": [
+          1.0,
+          2.0,
+          4.0,
+          7.0,
+          12.0,
+          20.0,
+          35.0
+        ],
+        "even_sample": [
+          2.5,
+          3.1,
+          4.0,
+          4.2,
+          5.8,
+          9.4,
+          15.0,
+          42.0
+        ],
+        "probs": [
+          0.1,
+          0.25,
+          0.5,
+          0.75,
+          0.9
+        ]
+      },
+      "assertions": [
+        {
+          "name": "odd_hd_p10",
+          "expected": 1.4201263707887481,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "odd_hd_p25",
+          "expected": 2.9914709978713927,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "odd_hd_p50",
+          "expected": 8.485542345694155,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "odd_hd_p75",
+          "expected": 20.3589964337017,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "odd_hd_p90",
+          "expected": 30.644205976882798,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "even_hd_p10",
+          "expected": 2.7632127142448715,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "even_hd_p25",
+          "expected": 3.5460115322790076,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "even_hd_p50",
+          "expected": 6.158676855746322,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "even_hd_p75",
+          "expected": 17.01654177858172,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "even_hd_p90",
+          "expected": 33.37538786962178,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "rousseeuw_croux_1993_sn_qn_published",
+      "kind": "published",
+      "source": "Rousseeuw & Croux (1993) JASA 88(424):1273-1283 & Croux & Rousseeuw (1992) Tables 1-2",
+      "inputs": {
+        "odd_sample": [
+          1.0,
+          2.0,
+          4.0,
+          7.0,
+          12.0,
+          20.0,
+          35.0
+        ],
+        "even_sample": [
+          2.5,
+          3.1,
+          4.0,
+          4.2,
+          5.8,
+          9.4,
+          15.0,
+          42.0
+        ],
+        "n11_sample": [
+          -3.2,
+          -1.5,
+          0.0,
+          0.4,
+          1.1,
+          2.3,
+          3.8,
+          5.5,
+          7.9,
+          12.0,
+          25.0
+        ],
+        "n12_sample": [
+          10.1,
+          10.4,
+          11.2,
+          11.9,
+          12.5,
+          13.0,
+          14.2,
+          15.8,
+          17.1,
+          19.5,
+          24.0,
+          38.5
+        ]
+      },
+      "assertions": [
+        {
+          "name": "odd_sn",
+          "expected": 8.5724088,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "odd_qn",
+          "expected": 9.50903403674605,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "even_sn",
+          "expected": 3.9552579,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "even_qn",
+          "expected": 4.899205237555252,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "n11_sn",
+          "expected": 4.935710891089109,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "n11_qn",
+          "expected": 6.299506871183442,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "n12_sn",
+          "expected": 4.531879999999999,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "n12_qn",
+          "expected": 4.719193294753073,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "doksum_shift_function_hd_deciles_scipy",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats.mstats.hdquantiles decile differences (Doksum 1974)",
+      "inputs": {
+        "group_a": [
+          12.1,
+          13.4,
+          14.0,
+          15.2,
+          16.5,
+          18.1,
+          20.4,
+          23.0,
+          28.5,
+          35.0
+        ],
+        "group_b": [
+          10.0,
+          10.5,
+          11.2,
+          11.8,
+          12.4,
+          13.1,
+          14.0,
+          15.2,
+          16.8,
+          19.0
+        ],
+        "deciles": [
+          0.1,
+          0.2,
+          0.3,
+          0.4,
+          0.5,
+          0.6,
+          0.7,
+          0.8,
+          0.9
+        ]
+      },
+      "assertions": [
+        {
+          "name": "diff_d10",
+          "expected": 2.4292211681491143,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "diff_d20",
+          "expected": 2.863799210865251,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "diff_d30",
+          "expected": 3.3302900951153394,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "diff_d40",
+          "expected": 3.9668345161390004,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "diff_d50",
+          "expected": 4.861732101629457,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "diff_d60",
+          "expected": 6.107210715038439,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "diff_d70",
+          "expected": 7.9054561054670955,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "diff_d80",
+          "expected": 10.51863179021004,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "diff_d90",
+          "expected": 13.751713425472413,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    }
+  ]
+}

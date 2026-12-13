@@ -20,7 +20,6 @@ mod two_group;
 mod tests;
 
 use curvebook_doc::AnalysisSpec;
-use egui::Rect;
 
 use super::inspect_bridge::ModalCaptureReport;
 
@@ -334,26 +333,9 @@ pub struct StatsModalsEguiState {
     pub desc_prev_normality_flags: Option<(bool, bool)>,
     pub numeric_field_errors: std::collections::BTreeMap<String, String>,
     pub(crate) dose_response_x_scale_cache: crate::egui_shell::fit_modal::DoseResponseXScaleCache,
+    /// Persistent One-Way ANOVA transient state (pair filter, disclosures) for the delegating wrapper.
+    pub anova: crate::egui_shell::stat_anova_modal::AnovaModalEguiState,
 }
 
-/// Frame geometry and modal capture report emitted by `stats_modals`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct StatsModalFrameReport {
-    pub modal_open: bool,
-    pub dialog_rect_pt: Option<Rect>,
-    pub outside_click_captured: bool,
-    pub outside_wheel_captured: bool,
-    pub resolved_test_banner: String,
-}
-
-impl From<ModalCaptureReport> for StatsModalFrameReport {
-    fn from(c: ModalCaptureReport) -> Self {
-        Self {
-            modal_open: true,
-            dialog_rect_pt: c.dialog_rect_pt,
-            outside_click_captured: c.outside_click_captured,
-            outside_wheel_captured: c.outside_wheel_captured,
-            resolved_test_banner: String::new(),
-        }
-    }
-}
+/// Compatibility alias retained for untouched sibling modules.
+pub type StatsModalFrameReport = ModalCaptureReport;

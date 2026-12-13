@@ -4,8 +4,9 @@
 //!
 //! Layer L2 domain crate. Governing spec: `docs/implementation/graphing-and-layouts.md`.
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing)] // Legacy dense layout/UI/lexer indexing (FA-SEC23-03); string_slice remains denied and all 14 I/O/boundary/app crates enforce workspace indexing_slicing = "deny".
+#![deny(clippy::indexing_slicing)]
 
+pub mod advisory;
 pub mod column_grouped;
 pub mod equation_box;
 pub mod figure_style;
@@ -21,17 +22,41 @@ pub mod xy;
 
 use curvebook_doc::{GraphKind, GraphSheet, GraphSpec, LayoutSheet, ProjectDocument};
 use curvebook_math::SafeClamp;
-use curvebook_palette::{MarkerStyle, Rgba8};
+use curvebook_palette::{MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_text::ExportTypography;
+
+/// Neutral grey stroke colour for excluded numeric observations (`docs/figure-design.md` `F4.3`).
+pub const EXCLUDED_POINT_STROKE_COLOR: Rgba8 = Rgba8::rgb(130, 136, 146);
+
+/// Canonical open grey marker style for excluded numeric observations (`docs/figure-design.md` `F4.3`).
+#[must_use]
+pub fn excluded_point_marker_style(size_pt: f64) -> MarkerStyle {
+    MarkerStyle {
+        shape: MarkerShape::Circle,
+        fill_mode: MarkerFillMode::Open,
+        size_pt: if size_pt.is_finite() && size_pt > 0.0 { size_pt } else { 5.0 },
+        fill_color: Rgba8::TRANSPARENT,
+        stroke_color: EXCLUDED_POINT_STROKE_COLOR,
+        stroke_width_pt: 1.0,
+    }
+}
+
+/// Returns `true` when excluded numeric observations should be drawn as open grey marks (`F4.3`, `F2.11`).
+#[must_use]
+pub(crate) fn should_draw_excluded_points(spec: &GraphSpec) -> bool {
+    !matches!(spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1) && !spec.hide_excluded_points
+}
 pub use figure_style::{ResolvedFigureStyle, UNIFIED_V1_STYLE, legacy_figure_style_for_family, resolve_figure_style, resolve_layout_figure_style};
 pub use fit_summary::{
     DEFAULT_FIGURE_TYPOGRAPHY, FigureTypography, FitSummaryEntry, FitSummaryMetric, FitSummaryPlacement, FitSummarySpec, InsetCorner,
     PlacementCandidateScore, PlacementEvaluation, PlacementStrategy, evaluate_fit_summary_placement, extract_fit_summary_entries,
     measure_fit_summary_card, render_fit_summary_card,
 };
+pub use markers::{MarkerSizingMode, build_marker_path, build_marker_path_with_mode, emit_marker, emit_marker_with_mode, marker_effective_radius};
 pub use scene::{
-    ChartError, ChartScene, ChartWarning, FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PlottedPointMeta, PointPt, PositionedText,
-    PreflightIssue, RectPt, ScenePrimitive, SceneRasterImage, SourceCellId, StrokePaint, TextAnchor, preflight_check_scene,
+    ChartError, ChartScene, ChartWarning, ChartWarningSeverity, DirectLabelMeta, FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd,
+    PlottedPointMeta, PointPt, PositionedText, PreflightIssue, RectPt, ScenePrimitive, SceneRasterImage, SourceCellId, StrokePaint, TextAnchor,
+    TextHitKind, TextHitTarget, preflight_check_scene, preflight_check_scene_for_raster,
 };
 
 use serde::{Deserialize, Serialize};
@@ -134,6 +159,13 @@ impl<'a> PointOverrideIndex<'a> {
             series_by_col.entry((&s.source_sheet_id, s.data_set_index)).or_insert(idx);
         }
         Self { empty: false, overrides, series_by_col, has_series: !spec.series.is_empty() }
+    }
+
+    /// Return `true` when the graph specification has no per-point style overrides.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.empty
     }
 
     /// Return `true` when any override exists for `(sheet_id, col, point_index, subcol)`.
@@ -371,25 +403,134 @@ pub fn compile_graph_with_typography(
     options: &CompileOptions,
     typography: &ExportTypography,
 ) -> Result<ChartScene, ChartError> {
+    compile_graph_internal(graph, doc, options, typography, scene::AxisLabelSuppression::default(), true)
+}
+
+fn resolve_linked_graph_for_compile<'a>(
+    graph: &'a GraphSheet,
+    doc: &ProjectDocument,
+    options: &CompileOptions,
+    typography: &ExportTypography,
+) -> std::borrow::Cow<'a, GraphSheet> {
+    use curvebook_doc::AxisSlot;
+    if doc.axis_link_groups.is_empty() {
+        return std::borrow::Cow::Borrowed(graph);
+    }
+    let x_group = doc.axis_link_group_for_graph(&graph.id, AxisSlot::X);
+    let y_group = doc.axis_link_group_for_graph(&graph.id, AxisSlot::Y);
+    if x_group.is_none() && y_group.is_none() {
+        return std::borrow::Cow::Borrowed(graph);
+    }
+
+    let mut effective = graph.clone();
+    // Unlinked member domains are slot-independent: compile each member at most once per call
+    // and reuse the `(x, y)` domains for both the X and Y link groups.
+    let mut member_domains: std::collections::HashMap<&curvebook_doc::SheetId, Option<DomainPair>> = std::collections::HashMap::new();
+    type DomainPair = (Option<(f64, f64)>, Option<(f64, f64)>);
+    for (slot, group_opt) in [(AxisSlot::X, x_group), (AxisSlot::Y, y_group)] {
+        let Some(group) = group_opt else { continue };
+        if !effective.spec.axis_is_linkable(slot) {
+            continue;
+        }
+        if let Some((lo, hi)) = group.manual_limits {
+            if lo.is_finite() && hi.is_finite() && lo < hi {
+                let axis = effective.spec.axis_for_slot_mut(slot);
+                if axis.segments.len() == 1
+                    && let Some(seg) = axis.segments.first_mut()
+                {
+                    seg.min = Some(lo);
+                    seg.max = Some(hi);
+                }
+            }
+            continue;
+        }
+        if group.members.len() < 2 {
+            continue;
+        }
+        let mut union_lo = f64::INFINITY;
+        let mut union_hi = f64::NEG_INFINITY;
+        for member_id in &group.members {
+            let pair = *member_domains.entry(member_id).or_insert_with(|| {
+                let member_graph = doc.graph_sheet(member_id)?;
+                compile_graph_internal(member_graph, doc, options, typography, scene::AxisLabelSuppression::default(), false)
+                    .ok()
+                    .map(|scene| (scene.resolved_x_domain, scene.resolved_y_domain))
+            });
+            let Some((x_domain, y_domain)) = pair else { continue };
+            let domain = match slot {
+                AxisSlot::X => x_domain,
+                AxisSlot::Y => y_domain,
+            };
+            if let Some((lo, hi)) = domain
+                && lo.is_finite()
+                && hi.is_finite()
+                && lo < hi
+            {
+                union_lo = union_lo.min(lo);
+                union_hi = union_hi.max(hi);
+            }
+        }
+        if union_lo.is_finite() && union_hi.is_finite() && union_lo < union_hi {
+            let axis = effective.spec.axis_for_slot_mut(slot);
+            if axis.segments.len() == 1 {
+                if let Some(seg) = axis.segments.first_mut() {
+                    if seg.min.is_none() {
+                        seg.min = Some(union_lo);
+                    }
+                    if seg.max.is_none() {
+                        seg.max = Some(union_hi);
+                    }
+                }
+            } else {
+                if let Some(first) = axis.segments.first_mut()
+                    && first.min.is_none()
+                {
+                    first.min = Some(union_lo);
+                }
+                if let Some(last) = axis.segments.last_mut()
+                    && last.max.is_none()
+                {
+                    last.max = Some(union_hi);
+                }
+            }
+        }
+    }
+    std::borrow::Cow::Owned(effective)
+}
+
+pub(crate) fn compile_graph_internal(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    options: &CompileOptions,
+    typography: &ExportTypography,
+    suppression: scene::AxisLabelSuppression,
+    apply_axis_links: bool,
+) -> Result<ChartScene, ChartError> {
+    let resolved_graph =
+        if apply_axis_links { resolve_linked_graph_for_compile(graph, doc, options, typography) } else { std::borrow::Cow::Borrowed(graph) };
+    let graph = resolved_graph.as_ref();
     let size = graph.spec.canvas_size_pt;
     if !size.width.is_finite() || !size.height.is_finite() || size.width <= 0.0 || size.height <= 0.0 {
         return Err(ChartError::InvalidSpec { message: format!("invalid graph canvas dimensions ({}, {})", size.width, size.height) });
     }
     let mut scene = ChartScene::new(graph.id.as_str(), graph.title.clone(), size.width, size.height, graph.spec.paper_fill);
 
-    match graph.spec.kind {
-        GraphKind::Xy => xy::compile_xy_graph_with_options_and_typography(graph, doc, options, &mut scene, typography)?,
-        GraphKind::Column | GraphKind::Grouped => {
-            column_grouped::compile_column_or_grouped_graph_with_typography(graph, doc, &mut scene, typography)?
+    scene::with_axis_label_suppression(suppression, || -> Result<(), ChartError> {
+        match graph.spec.kind {
+            GraphKind::Xy => xy::compile_xy_graph_with_options_and_typography(graph, doc, options, &mut scene, typography)?,
+            GraphKind::Column | GraphKind::Grouped => {
+                column_grouped::compile_column_or_grouped_graph_with_typography(graph, doc, &mut scene, typography)?
+            }
+            GraphKind::Survival | GraphKind::Contingency | GraphKind::PartsOfWhole => {
+                survival_cat::compile_survival_or_categorical_graph_with_typography(graph, doc, &mut scene, typography)?;
+            }
+            GraphKind::Histogram => histogram::compile_histogram_graph_with_typography(graph, doc, &mut scene, typography)?,
+            GraphKind::MultipleVariables | GraphKind::Diagnostic(_) => {
+                multivariate_layout::compile_multivariate_or_diagnostic_graph_with_typography(graph, doc, &mut scene, typography)?;
+            }
         }
-        GraphKind::Survival | GraphKind::Contingency | GraphKind::PartsOfWhole => {
-            survival_cat::compile_survival_or_categorical_graph_with_typography(graph, doc, &mut scene, typography)?;
-        }
-        GraphKind::Histogram => histogram::compile_histogram_graph_with_typography(graph, doc, &mut scene, typography)?,
-        GraphKind::MultipleVariables | GraphKind::Diagnostic(_) => {
-            multivariate_layout::compile_multivariate_or_diagnostic_graph_with_typography(graph, doc, &mut scene, typography)?;
-        }
-    }
+        Ok(())
+    })?;
 
     if let Some(res) = doc.result_sheet(&graph.spec.primary_source_sheet_id)
         && matches!(res.status, curvebook_doc::ResultStatus::Dirty)
@@ -404,17 +545,28 @@ pub fn compile_graph_with_typography(
         }
     }
 
+    advisory::append_advisory_warnings(graph, doc, &mut scene);
+
     if !graph.spec.title.trim().is_empty() {
         let style = resolve_figure_style(doc, &graph.spec);
         let info_id = xy::primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        let positioned = PositionedText {
             rich: xy::expand_doc_text(&graph.spec.title, doc, info_id),
             anchor_pt: PointPt::new(scene.width_pt * 0.5, 18.0),
             anchor: TextAnchor::Middle,
             font_size_pt: style.title_pt,
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
-        }));
+        };
+        if let Some(bounds_pt) = scene::text_primitive_bounds_pt(&positioned, typography) {
+            scene.text_hit_targets.push(TextHitTarget {
+                kind: TextHitKind::GraphTitle,
+                bounds_pt,
+                font_size_pt: positioned.font_size_pt,
+                rotation_deg: positioned.rotation_deg,
+            });
+        }
+        scene.primitives.push(ScenePrimitive::Text(positioned));
     }
 
     Ok(scene)
@@ -468,5 +620,28 @@ mod tests {
 
         let l_scene = compile_layout(&layout, &doc).expect("compile layout");
         assert!(l_scene.width_pt > 0.0);
+    }
+
+    #[test]
+    fn text_hit_targets_populate_for_graph_and_axis_titles() {
+        use super::TextHitKind;
+        let mut doc = ProjectDocument::default();
+        let archetype = TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 2, 6).expect("xy table"));
+        let data = DataSheet::new(SheetId::new("data-1"), "Dose Response", archetype).expect("valid datasheet");
+        let mut graph = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-1"), &data).expect("valid graph");
+        graph.spec.title = String::from("<b>IC<sub>50</sub></b> Assay");
+        graph.spec.x_axis.title = String::from("Concentration (μM)");
+        graph.spec.y_axis.title = String::from("Response (%)");
+        graph.spec.y2_axis = Some(curvebook_doc::AxisSpec::linear("Secondary (%)"));
+        doc.add_data_sheet(data).expect("add data");
+        doc.add_graph_sheet(graph.clone()).expect("add graph");
+
+        let scene = compile_graph(&graph, &doc).expect("compile graph");
+        for kind in [TextHitKind::GraphTitle, TextHitKind::XAxisTitle, TextHitKind::YAxisTitle, TextHitKind::Y2AxisTitle] {
+            let target = scene.text_hit_targets.iter().find(|t| t.kind == kind).expect("expected text hit target");
+            assert!(target.bounds_pt.width > 0.0 && target.bounds_pt.height > 0.0);
+            let hit = scene.hit_test_text_target(target.bounds_pt.center(), 0.0).expect("hit at center");
+            assert_eq!(hit.kind, kind);
+        }
     }
 }

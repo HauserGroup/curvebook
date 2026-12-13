@@ -68,6 +68,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::common::{build_tab, checklist_item, count_cell, init_result_sheet, num_cell, opt_num_cell, push_scalar, sanitize_result_sheet_floats};
 use crate::error::StatsError;
+pub use crate::retrodesign::{
+    DEFAULT_RANGE_SWEEP_POINTS, DesignAnalysisOutcome, DesignAnalysisSummary, DesignCurvePoint, MAX_RANGE_SWEEP_POINTS, RetrodesignPoint,
+    design_analysis_supports_family, retrodesign, retrodesign_range,
+};
 
 const MAX_CONTINUOUS_N: f64 = 1e12;
 const MIN_WELCH_CONTINUOUS_N: f64 = 2.0;
@@ -130,6 +134,17 @@ pub struct PowerAnalysisRequest {
     /// Optional cumulative event probability `p_E2 in (0, 1]` in arm 2 for [`PowerTestFamily::LogRankSurvival`].
     #[serde(default)]
     pub event_prob_group2: Option<f64>,
+    /// Optional single assumed true effect *D* (from outside this study) for Gelman & Carlin (2014)
+    /// design analysis (Type S error rate and exaggeration ratio).
+    #[serde(default)]
+    pub assumed_true_effect: Option<f64>,
+    /// Optional plausible range `[D_min, D_max]` of assumed true effects (from outside this study)
+    /// for Gelman & Carlin (2014) design analysis.
+    #[serde(default)]
+    pub assumed_true_effect_range: Option<[f64; 2]>,
+    /// Optional user-entered source/provenance label for the assumed true effect.
+    #[serde(default)]
+    pub assumed_effect_source: Option<String>,
 }
 
 impl Default for PowerAnalysisRequest {
@@ -153,6 +168,9 @@ impl Default for PowerAnalysisRequest {
             target_events: None,
             event_prob_group1: None,
             event_prob_group2: None,
+            assumed_true_effect: None,
+            assumed_true_effect_range: None,
+            assumed_effect_source: None,
         }
     }
 }
@@ -399,6 +417,27 @@ impl PowerAnalysisRequest {
         self.event_prob_group2 = event_prob_group2;
         self
     }
+
+    /// Set an assumed true effect *D* (from outside this study) for Gelman & Carlin (2014) design analysis.
+    #[must_use]
+    pub const fn with_assumed_true_effect(mut self, assumed_true_effect: f64) -> Self {
+        self.assumed_true_effect = Some(assumed_true_effect);
+        self
+    }
+
+    /// Set a plausible range `[D_min, D_max]` of assumed true effects for Gelman & Carlin (2014) design analysis.
+    #[must_use]
+    pub const fn with_assumed_true_effect_range(mut self, d_min: f64, d_max: f64) -> Self {
+        self.assumed_true_effect_range = Some([d_min, d_max]);
+        self
+    }
+
+    /// Set the user-entered source/provenance label for the assumed true effect.
+    #[must_use]
+    pub fn with_assumed_effect_source(mut self, source: impl Into<String>) -> Self {
+        self.assumed_effect_source = Some(source.into());
+        self
+    }
 }
 
 /// Single point on a power-vs-sample-size curve (`Stage 4` interactive chart).
@@ -486,6 +525,10 @@ pub struct PowerAnalysisResult {
     pub sensitivity_table: Vec<SensitivityCell>,
     /// Human-readable convention notes for UI / `ResultSheet` summaries.
     pub notes: Vec<String>,
+    /// Optional Gelman & Carlin (2014) design-analysis outcome (Type S error rate and exaggeration ratio)
+    /// when `assumed_true_effect` or `assumed_true_effect_range` was provided by the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_analysis: Option<DesignAnalysisOutcome>,
 }
 
 // ============================================================================
@@ -2718,6 +2761,7 @@ fn solve_power_core_with_ctx(req: &PowerAnalysisRequest) -> Result<(PowerAnalysi
         power_curve: Vec::new(),
         sensitivity_table: Vec::new(),
         notes: build_convention_notes(&ctx),
+        design_analysis: None,
     };
     Ok((result, ctx))
 }
@@ -2788,7 +2832,90 @@ pub fn solve_power(req: &PowerAnalysisRequest) -> Result<PowerAnalysisResult, St
         }
     }
 
+    res.design_analysis = compute_design_analysis(req, &ctx, &res)?;
     Ok(res)
+}
+
+fn design_se_and_df(ctx: &ResolvedContext, n1: f64, n2_opt: Option<f64>) -> Result<(f64, f64), StatsError> {
+    match (ctx.family, &ctx.effect) {
+        (PowerTestFamily::TwoSampleUnpairedT, ResolvedEffect::UnpairedT { welch_sds: Some((_, sd1, sd2)), .. }) => {
+            let n2 = n2_opt.or(ctx.fixed_n2).unwrap_or(ctx.allocation_ratio * n1);
+            let se = (sd1 * sd1 / n1 + sd2 * sd2 / n2).sqrt();
+            let df = welch_satterthwaite_df(n1, n2, *sd1, *sd2)?;
+            Ok((se, df))
+        }
+        (PowerTestFamily::TwoSampleUnpairedT, ResolvedEffect::UnpairedT { raw_scale_sd, .. }) => {
+            let n2 = n2_opt.or(ctx.fixed_n2).unwrap_or(ctx.allocation_ratio * n1);
+            let sd = raw_scale_sd.unwrap_or(1.0);
+            let se = sd * (1.0 / n1 + 1.0 / n2).sqrt();
+            let df = n1 + n2 - 2.0;
+            Ok((se, df))
+        }
+        (PowerTestFamily::TwoSamplePairedT | PowerTestFamily::OneSampleT, ResolvedEffect::SingleT { raw_scale_sd, .. }) => {
+            let sd = raw_scale_sd.unwrap_or(1.0);
+            let se = sd / n1.sqrt();
+            let df = n1 - 1.0;
+            Ok((se, df))
+        }
+        (PowerTestFamily::SimpleLinearRegression, ResolvedEffect::LinearRegression { slope_scale, .. }) => {
+            let scale = slope_scale.unwrap_or(1.0);
+            let se = scale / n1.sqrt();
+            let df = n1 - 2.0;
+            Ok((se, df))
+        }
+        _ => Err(StatsError::IncompatibleAnalysisSpec { expected: "t-test or simple linear regression family for design analysis" }),
+    }
+}
+
+fn compute_design_analysis(
+    req: &PowerAnalysisRequest,
+    ctx: &ResolvedContext,
+    res: &PowerAnalysisResult,
+) -> Result<Option<DesignAnalysisOutcome>, StatsError> {
+    if req.assumed_true_effect.is_none() && req.assumed_true_effect_range.is_none() {
+        return Ok(None);
+    }
+    if !design_analysis_supports_family(ctx.family) {
+        return Ok(Some(DesignAnalysisOutcome::NotApplicable { family: ctx.family }));
+    }
+
+    let (se_planned, df_planned) = design_se_and_df(ctx, res.n_per_group as f64, res.n_group2.map(|v| v as f64))?;
+    let single = match req.assumed_true_effect {
+        Some(d) => Some(retrodesign(d, se_planned, ctx.alpha, df_planned)?),
+        None => None,
+    };
+    let range_points = match req.assumed_true_effect_range {
+        Some([lo, hi]) => retrodesign_range(lo, hi, DEFAULT_RANGE_SWEEP_POINTS, se_planned, ctx.alpha, df_planned)?,
+        None => Vec::new(),
+    };
+    let curve_assumed_effect = req.assumed_true_effect.unwrap_or_else(|| req.assumed_true_effect_range.map_or(0.0, |[lo, hi]| 0.5 * (lo + hi)));
+
+    let mut curve_sweep = Vec::with_capacity(res.power_curve.len());
+    for pt in &res.power_curve {
+        let n2_pt = if ctx.family == PowerTestFamily::TwoSampleUnpairedT { Some((pt.total_n - pt.n).max(1.0)) } else { None };
+        if let Ok((se_pt, df_pt)) = design_se_and_df(ctx, pt.n, n2_pt)
+            && df_pt > 0.0
+            && let Ok(rd) = retrodesign(curve_assumed_effect, se_pt, ctx.alpha, df_pt)
+        {
+            curve_sweep.push(DesignCurvePoint {
+                n: pt.n,
+                total_n: pt.total_n,
+                df: df_pt,
+                standard_error: se_pt,
+                power: rd.power,
+                type_s: rd.type_s,
+                exaggeration: rd.exaggeration,
+            });
+        }
+    }
+
+    Ok(Some(DesignAnalysisOutcome::Computed(DesignAnalysisSummary {
+        assumed_effect_source: req.assumed_effect_source.clone(),
+        single,
+        range_points,
+        curve_sweep,
+        curve_assumed_effect,
+    })))
 }
 
 fn resolved_effect_to_spec(res: &PowerAnalysisResult, effect: &ResolvedEffect) -> PowerEffectSpec {
@@ -3012,6 +3139,9 @@ pub fn power_request_from_doc_spec(spec: &curvebook_doc::PowerAnalysisSpec) -> P
         target_events: spec.target_events,
         event_prob_group1: spec.event_prob_group1,
         event_prob_group2: spec.event_prob_group2,
+        assumed_true_effect: spec.assumed_true_effect,
+        assumed_true_effect_range: spec.assumed_true_effect_range,
+        assumed_effect_source: spec.assumed_effect_source.clone(),
     }
 }
 
@@ -3088,6 +3218,9 @@ pub fn run_power_analysis(_sheet: &DataSheet, spec: &AnalysisSpec, doc_power: &c
         sum_row_labels.push(String::from("Pooled event probability"));
         sum_rows.push(vec![opt_num_cell(solved.pooled_event_prob)]);
     }
+    if let Some(ref da) = solved.design_analysis {
+        append_design_analysis_summary_rows(&mut sum_row_labels, &mut sum_rows, da);
+    }
     res.tabs.push(build_tab("power-summary", "Power & Sample Size — Summary", ResultTabKind::MainSummary, sum_headers, sum_row_labels, sum_rows));
 
     if !solved.sensitivity_table.is_empty() {
@@ -3142,6 +3275,10 @@ pub fn run_power_analysis(_sheet: &DataSheet, spec: &AnalysisSpec, doc_power: &c
         res.analyzable_data = Some(analyzable);
     }
 
+    if let Some(DesignAnalysisOutcome::Computed(ref summary)) = solved.design_analysis {
+        append_design_analysis_tabs(&mut res, summary);
+    }
+
     push_scalar(&mut res, "Alpha", None, solved.alpha);
     if let Some(tp) = solved.target_power {
         push_scalar(&mut res, "TargetPower", None, tp);
@@ -3178,6 +3315,19 @@ pub fn run_power_analysis(_sheet: &DataSheet, spec: &AnalysisSpec, doc_power: &c
     if let Some(p_bar) = solved.pooled_event_prob {
         push_scalar(&mut res, "PooledEventProb", None, p_bar);
     }
+    if let Some(DesignAnalysisOutcome::Computed(ref summary)) = solved.design_analysis
+        && let Some(pt) = summary.single
+    {
+        push_scalar(&mut res, "AssumedTrueEffect", None, pt.assumed_true_effect);
+        push_scalar(&mut res, "DesignStandardError", None, pt.standard_error);
+        push_scalar(&mut res, "DesignPower", None, pt.power);
+        if let Some(ts) = pt.type_s {
+            push_scalar(&mut res, "TypeSErrorRate", None, ts);
+        }
+        if let Some(ex) = pt.exaggeration {
+            push_scalar(&mut res, "ExaggerationRatio", None, ex);
+        }
+    }
 
     res.checklist.push(checklist_item(
         "Power & sample-size calculation",
@@ -3187,6 +3337,96 @@ pub fn run_power_analysis(_sheet: &DataSheet, spec: &AnalysisSpec, doc_power: &c
     ));
     sanitize_result_sheet_floats(&mut res)?;
     Ok(res)
+}
+
+fn append_design_analysis_summary_rows(sum_row_labels: &mut Vec<String>, sum_rows: &mut Vec<Vec<ResultCell>>, da: &DesignAnalysisOutcome) {
+    match da {
+        DesignAnalysisOutcome::NotApplicable { family } => {
+            sum_row_labels.push(String::from("Design analysis (Type S / exaggeration)"));
+            sum_rows.push(vec![ResultCell::Text(format!("Not applicable for {}", family.label()))]);
+        }
+        DesignAnalysisOutcome::Computed(summary) => {
+            if let Some(ref src) = summary.assumed_effect_source {
+                sum_row_labels.push(String::from("Assumed effect source"));
+                sum_rows.push(vec![ResultCell::Text(src.clone())]);
+            }
+            if let Some(pt) = summary.single {
+                sum_row_labels.push(String::from("Assumed true effect (from outside this study)"));
+                sum_rows.push(vec![num_cell(pt.assumed_true_effect)]);
+                sum_row_labels.push(String::from("Design standard error (s)"));
+                sum_rows.push(vec![num_cell(pt.standard_error)]);
+                sum_row_labels.push(String::from("Design-analysis power (at assumed D)"));
+                sum_rows.push(vec![num_cell(pt.power)]);
+                sum_row_labels.push(String::from("Type S error rate"));
+                sum_rows.push(vec![pt.type_s.map_or_else(|| ResultCell::Text(String::from("Undefined")), num_cell)]);
+                sum_row_labels.push(String::from("Exaggeration ratio (Type M)"));
+                sum_rows.push(vec![pt.exaggeration.map_or_else(|| ResultCell::Text(String::from("Undefined")), num_cell)]);
+            }
+        }
+    }
+}
+
+fn append_design_analysis_tabs(res: &mut ResultSheet, summary: &DesignAnalysisSummary) {
+    if !summary.range_points.is_empty() {
+        let range_headers = vec![
+            String::from("Assumed true effect (D)"),
+            String::from("Design SE (s)"),
+            String::from("Power"),
+            String::from("Type S error rate"),
+            String::from("Exaggeration ratio (Type M)"),
+        ];
+        let mut range_labels = Vec::with_capacity(summary.range_points.len());
+        let mut range_rows = Vec::with_capacity(summary.range_points.len());
+        for (idx, pt) in summary.range_points.iter().enumerate() {
+            range_labels.push(format!("Assumed D {}", idx + 1));
+            range_rows.push(vec![
+                num_cell(pt.assumed_true_effect),
+                num_cell(pt.standard_error),
+                num_cell(pt.power),
+                pt.type_s.map_or_else(|| ResultCell::Text(String::from("Undefined")), num_cell),
+                pt.exaggeration.map_or_else(|| ResultCell::Text(String::from("Undefined")), num_cell),
+            ]);
+        }
+        res.tabs.push(build_tab(
+            "design-analysis-range",
+            "Design Analysis — Assumed Effect Range",
+            ResultTabKind::MultipleComparisons,
+            range_headers,
+            range_labels,
+            range_rows,
+        ));
+    }
+    if !summary.curve_sweep.is_empty() {
+        let sweep_headers = vec![
+            String::from("Sample size (N)"),
+            String::from("Total N"),
+            String::from("Power"),
+            String::from("Type S error rate"),
+            String::from("Exaggeration ratio (Type M)"),
+            String::from("Design SE (s)"),
+        ];
+        let mut sweep_labels = Vec::with_capacity(summary.curve_sweep.len());
+        let mut sweep_rows = Vec::with_capacity(summary.curve_sweep.len());
+        for (idx, pt) in summary.curve_sweep.iter().enumerate() {
+            sweep_labels.push(format!("Point {}", idx + 1));
+            sweep_rows.push(vec![
+                num_cell(pt.n),
+                num_cell(pt.total_n),
+                num_cell(pt.power),
+                opt_num_cell(pt.type_s),
+                opt_num_cell(pt.exaggeration),
+                num_cell(pt.standard_error),
+            ]);
+        }
+        res.tabs.push(build_tab(
+            "design-analysis-curve",
+            "Design Analysis — Type S & Exaggeration Curve",
+            ResultTabKind::CurveCoordinates,
+            sweep_headers,
+            sweep_labels,
+            sweep_rows,
+        ));
+    }
 }
 
 #[cfg(test)]

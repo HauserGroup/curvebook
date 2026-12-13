@@ -6,6 +6,7 @@
 /fuzz/target
 /fuzz/artifacts
 /fuzz/corpus
+/fuzz/seeds
 /dist
 /mutants.out*
 /corpus

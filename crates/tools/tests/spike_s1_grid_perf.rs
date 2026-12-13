@@ -181,6 +181,7 @@ fn spike_s1_link_border_and_tsv_roundtrip() {
 
     let paste_intent = tool.emit_paste_intent(&sheet.id, &tsv, false, true).expect("paste intent");
     assert_eq!(paste_intent.command_id, "table.paste");
-    let exclude_intent = tool.emit_exclude_selection_intent(&sheet.id, true).expect("exclude intent");
-    assert_eq!(exclude_intent.command_id, "table.excludeCells");
+    let exclude_intents = tool.emit_exclude_selection_intents_for_sheet(&sheet, true);
+    assert!(!exclude_intents.is_empty());
+    assert!(exclude_intents.iter().all(|i| i.command_id == "table.excludeCells"));
 }

@@ -148,7 +148,8 @@ impl CurveBookNativeApp {
             Err(journal_err) => {
                 win.app_mut().egui_views.trailing_studio.restore_failed_flush(Some(now_secs));
                 if self.pending_live_action.is_some() && self.pending_live_error.is_none() {
-                    self.pending_live_error = Some(curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, journal_err.clone()));
+                    self.pending_live_error =
+                        Some(curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, journal_err.to_string()));
                 }
                 self.set_window_notice(window_id, NoticeSeverity::Error, journal_err, None, Some(NoticeKey::RecoveryJournal));
                 RemainingUiIntentOutcome { committed: false, unsaved_action: None, unsaved_context: None, write_conflict_action: None }

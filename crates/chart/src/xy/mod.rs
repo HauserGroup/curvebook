@@ -20,8 +20,11 @@ use curvebook_text::{ExportTypography, LocaleNumberPolicy, RichText, SpanWeight,
 pub(crate) use series::compile_xy_graph_with_options_and_typography;
 pub use series::{compile_xy_graph, compile_xy_graph_with_options};
 
+/// Horizontal offset of the rotated Y2 axis title from the plot's right edge; stays inside the 48 pt Y2 gutter so it never reaches an outside-right legend.
+const Y2_TITLE_OFFSET_PT: f64 = 34.0;
+
 use crate::scales::{
-    AdditionalYTickLayout, AxisOrientation, DEFAULT_GRID_COLOR, ResolvedAdditionalTick, ResolvedAxis, ResolvedSegment,
+    AdditionalXTickLayout, AdditionalYTickLayout, AxisOrientation, DEFAULT_GRID_COLOR, ResolvedAdditionalTick, ResolvedAxis, ResolvedSegment,
     compute_additional_ticks_for_segments, compute_segment_major_ticks_with_labels, emit_additional_tick_gridline_segments,
     emit_additional_x_tick_primitives, emit_additional_y_tick_primitives, resolve_exact_domain_with_warnings, tick_span_offsets,
 };
@@ -152,6 +155,26 @@ impl SegmentedAxis {
         if let Some((idx, pt)) = self.map_value(value) {
             return (idx, pt, false);
         }
+        if value.is_nan() {
+            let first = self.segments.first();
+            return (first.map_or(0, |s| s.segment_index), first.map_or(0.0, |s| s.span_start_pt), true);
+        }
+        if value.is_infinite() {
+            // ±Inf clamps to the outermost segment end on that side.
+            let want_high = value > 0.0;
+            let pick = self.segments.iter().max_by(|a, b| {
+                let key = |s: &ResolvedSegment| if want_high { s.domain_min.max(s.domain_max) } else { -s.domain_min.min(s.domain_max) };
+                key(a).total_cmp(&key(b))
+            });
+            return match pick {
+                Some(seg) => {
+                    let bound = if want_high { seg.domain_min.max(seg.domain_max) } else { seg.domain_min.min(seg.domain_max) };
+                    let (pt, _) = seg.map_clamped(bound);
+                    (seg.segment_index, pt, true)
+                }
+                None => (0, 0.0, true),
+            };
+        }
         let mut best_idx = 0;
         let mut best_dist = f64::INFINITY;
         for seg in &self.segments {
@@ -225,6 +248,98 @@ pub(crate) fn preview_y_ticks_for_axis(
     labels.into_iter().enumerate().map(|(i, s)| (i as f64, s)).collect()
 }
 
+/// Determine whether horizontal categorical X-axis tick labels would collide and, if so,
+/// compute an automatic rotation angle (degrees, negative = slanted down-left) and the resulting
+/// vertical descent below the X spine in points.
+pub(crate) fn resolve_categorical_x_tick_layout(
+    axis_angle_deg: f64,
+    show_tick_labels: bool,
+    mapped_ticks: &[(f64, &str)],
+    tick_font_pt: f64,
+    legacy_v1: bool,
+    typography: &ExportTypography,
+) -> (f64, f64) {
+    if !show_tick_labels || mapped_ticks.is_empty() {
+        return (axis_angle_deg, 0.0);
+    }
+    let mut items: Vec<(f64, f64)> = mapped_ticks
+        .iter()
+        .map(|&(x_pt, lbl)| {
+            let w = measure_text_pt_with_typography(&RichText::plain(lbl), tick_font_pt, typography, None).width_pt;
+            (x_pt, w)
+        })
+        .collect();
+    items.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let max_w = items.iter().map(|&(_, w)| w).fold(0.0_f64, f64::max);
+    let mut eff_angle = if axis_angle_deg.is_finite() { axis_angle_deg } else { 0.0 };
+
+    if !legacy_v1 && eff_angle.abs() <= 1.0 && items.len() >= 2 {
+        let mut collides = false;
+        let mut min_dx = f64::INFINITY;
+        for win in items.windows(2) {
+            if let (Some(&(x0, w0)), Some(&(x1, w1))) = (win.first(), win.get(1)) {
+                let dx = (x1 - x0).abs();
+                if dx > 1e-6 {
+                    min_dx = min_dx.min(dx);
+                }
+                if x0 + 0.5 * w0 + 3.0 > x1 - 0.5 * w1 {
+                    collides = true;
+                }
+            }
+        }
+        if collides {
+            let need_perp = tick_font_pt + 2.0;
+            if min_dx * 35.0_f64.to_radians().sin() >= need_perp {
+                eff_angle = -35.0;
+            } else if min_dx * 45.0_f64.to_radians().sin() >= need_perp {
+                eff_angle = -45.0;
+            } else {
+                eff_angle = -60.0;
+            }
+        }
+    }
+
+    let drop_pt = if eff_angle.abs() > 15.0 {
+        let rad = eff_angle.abs().min(90.0).to_radians();
+        10.0 + max_w * rad.sin() + 0.35 * tick_font_pt * rad.cos()
+    } else {
+        13.0 + 0.25 * tick_font_pt
+    };
+    (eff_angle, drop_pt)
+}
+
+/// Estimate extra bottom margin (beyond the default single-line horizontal tick allowance) needed
+/// when categorical X-axis labels auto-rotate to avoid colliding.
+pub(crate) fn estimate_categorical_x_extra_bottom_pt(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    plot_width_est_pt: f64,
+    tick_positions: &[(f64, String)],
+    typography: &ExportTypography,
+) -> f64 {
+    if !graph.spec.x_axis.show_tick_labels || tick_positions.len() < 2 || graph.spec.x_axis.tick_angle_deg.abs() > 15.0 {
+        return 0.0;
+    }
+    let style = crate::resolve_figure_style(doc, &graph.spec);
+    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    if legacy_v1 {
+        return 0.0;
+    }
+    let min_x = tick_positions.iter().map(|(x, _)| *x).fold(f64::INFINITY, f64::min);
+    let max_x = tick_positions.iter().map(|(x, _)| *x).fold(f64::NEG_INFINITY, f64::max);
+    let span = (max_x - min_x + 1.0).max(1.0);
+    let mapped: Vec<(f64, &str)> = tick_positions
+        .iter()
+        .map(|(x, lbl)| {
+            let x_pt = ((x - (min_x - 0.5)) / span) * plot_width_est_pt.max(24.0);
+            (x_pt, lbl.as_str())
+        })
+        .collect();
+    let (eff_angle, drop_pt) = resolve_categorical_x_tick_layout(graph.spec.x_axis.tick_angle_deg, true, &mapped, style.tick_pt, false, typography);
+    if eff_angle.abs() > 15.0 { crate::clamp_f64_safe(drop_pt - 16.0, 0.0, 44.0) } else { 0.0 }
+}
+
 /// Configure `scene.plot_rect_pt` with dynamic margins for right-gutter or bottom-band legends,
 /// adjacent fit summary tables, and formatted Y tick label / Y axis title widths.
 #[allow(clippy::too_many_arguments)]
@@ -234,6 +349,33 @@ pub(crate) fn configure_plot_rect_for_y_ticks(
     scene: &mut ChartScene,
     has_y2: bool,
     top_bracket_extra_pt: f64,
+    legend_reserve: Option<crate::scales::AutoLegendReserve>,
+    fit_summary_w_pt: Option<f64>,
+    y_ticks: &[(f64, String)],
+    typography: &ExportTypography,
+) {
+    configure_plot_rect_for_y_ticks_with_bottom(
+        graph,
+        doc,
+        scene,
+        has_y2,
+        top_bracket_extra_pt,
+        0.0,
+        legend_reserve,
+        fit_summary_w_pt,
+        y_ticks,
+        typography,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn configure_plot_rect_for_y_ticks_with_bottom(
+    graph: &GraphSheet,
+    doc: Option<&ProjectDocument>,
+    scene: &mut ChartScene,
+    has_y2: bool,
+    top_bracket_extra_pt: f64,
+    extra_bottom_pt: f64,
     legend_reserve: Option<crate::scales::AutoLegendReserve>,
     fit_summary_w_pt: Option<f64>,
     y_ticks: &[(f64, String)],
@@ -289,7 +431,7 @@ pub(crate) fn configure_plot_rect_for_y_ticks(
     };
     let top_base: f64 = if has_title { 32.0 } else { 18.0 } + top_bracket_extra_pt.max(0.0);
     let rot_extra: f64 = if graph.spec.x_axis.tick_angle_deg.abs() > 15.0 { 16.0 } else { 0.0 };
-    let x_axis_h: f64 = if has_x_title { 44.0 } else { 28.0 } + rot_extra;
+    let x_axis_h: f64 = if has_x_title { 44.0 } else { 28.0 } + rot_extra + extra_bottom_pt.max(0.0);
 
     let left = measured_left.max(left_base.min(w * 0.28)).min(w * 0.48);
     let max_right = match (has_right_y2, right_gutter_w.is_some()) {
@@ -299,11 +441,12 @@ pub(crate) fn configure_plot_rect_for_y_ticks(
     };
     let right = right_base.min(max_right);
     let top = top_base.min(h * 0.42);
+    let max_x_axis_frac = if extra_bottom_pt > 0.0 { 0.38 } else { 0.30 };
     let bottom = if bottom_legend_h > 0.0 {
-        let max_bottom = (h - top - 40.0).max(x_axis_h.min(h * 0.30));
+        let max_bottom = (h - top - 40.0).max(x_axis_h.min(h * max_x_axis_frac));
         (x_axis_h + bottom_legend_h).min(max_bottom)
     } else {
-        x_axis_h.min(h * 0.30)
+        x_axis_h.min(h * max_x_axis_frac)
     };
 
     let plot_w = (w - left - right).max(24.0);
@@ -424,7 +567,7 @@ fn summarize_pre_summarized(
             Err(err) => {
                 warnings.push(ChartWarning::new("invalid_pre_summarized_point", err.to_string()));
                 let center = center_only?;
-                if matches!(eb.metric, ErrorBarMetric::InterquartileRange | ErrorBarMetric::Range) {
+                if !mode.supports_error_bar_metric(eb.metric) {
                     if !warnings.iter().any(|w| w.code == "incompatible_summary_error_bar") {
                         warnings.push(ChartWarning::new(
                             "incompatible_summary_error_bar",
@@ -456,6 +599,17 @@ fn summarize_pre_summarized(
                 "missing_sample_size_for_ci",
                 format!("95% CI requires sample size N, which is absent in {mode:?} mode; error bar omitted"),
             ));
+            (center, center, center)
+        });
+    }
+    if !mode.supports_error_bar_metric(eb.metric) {
+        return center_only.map(|center| {
+            if !warnings.iter().any(|w| w.code == "incompatible_summary_error_bar") {
+                warnings.push(ChartWarning::new(
+                    "incompatible_summary_error_bar",
+                    format!("{:?} cannot be derived from pre-summarized ({mode:?}) data; error bar omitted", eb.metric),
+                ));
+            }
             (center, center, center)
         });
     }
@@ -677,6 +831,14 @@ pub(crate) struct ChromeAxes<'a> {
     pub cat_y: Option<&'a [(f64, String)]>,
 }
 
+fn segmented_axis_domain_span(axis: &SegmentedAxis) -> Option<(f64, f64)> {
+    let first = axis.segments.first()?;
+    let last = axis.segments.last()?;
+    let lo = first.domain_min.min(last.domain_min);
+    let hi = first.domain_max.max(last.domain_max);
+    (lo.is_finite() && hi.is_finite() && lo < hi).then_some((lo, hi))
+}
+
 /// Emit axes, frames, ticks, break marks, thresholds, and axis titles shared across cartesian figures.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_cartesian_chrome(
@@ -710,6 +872,9 @@ pub(crate) fn render_cartesian_chrome_full(
     let y_axis = axes.y;
     let y2_axis = axes.y2;
     let r = scene.plot_rect_pt;
+    let suppression = crate::scene::active_axis_label_suppression();
+    scene.resolved_x_domain = segmented_axis_domain_span(x_axis);
+    scene.resolved_y_domain = segmented_axis_domain_span(y_axis);
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
     let primary_opt = Some(&graph.spec.primary_source_sheet_id);
     let policy = LocaleNumberPolicy::default();
@@ -762,22 +927,47 @@ pub(crate) fn render_cartesian_chrome_full(
         (r.bottom() + offset, r.x - offset)
     };
 
-    let x_ctx = XTickAxisCtx { spine_y: x_spine_y, axis: x_axis, categorical_ticks: axes.cat_x, policy: &policy, style: &style, typography };
-    let x_major_pts = emit_x_ticks(&mut scene.primitives, &mut scene.warnings, &x_ctx);
+    let x_axis_draw = if suppression.suppress_x_tick_labels && x_axis.show_tick_labels {
+        let mut cloned = x_axis.clone();
+        cloned.show_tick_labels = false;
+        std::borrow::Cow::Owned(cloned)
+    } else {
+        std::borrow::Cow::Borrowed(x_axis)
+    };
+    let y_axis_draw = if suppression.suppress_y_tick_labels && y_axis.show_tick_labels {
+        let mut cloned = y_axis.clone();
+        cloned.show_tick_labels = false;
+        std::borrow::Cow::Owned(cloned)
+    } else {
+        std::borrow::Cow::Borrowed(y_axis)
+    };
+
+    let x_ctx = XTickAxisCtx { spine_y: x_spine_y, axis: &x_axis_draw, categorical_ticks: axes.cat_x, policy: &policy, style: &style, typography };
+    let (x_major_pts, x_label_drop_pt) = emit_x_ticks(&mut scene.primitives, &mut scene.warnings, &x_ctx);
     if !x_add.is_empty() {
         let tick_stroke = StrokePaint::solid(Rgba8::BLACK, x_axis.stroke_width_pt.max(0.75));
         emit_additional_x_tick_primitives(
             &x_add,
-            x_spine_y,
-            x_axis.tick_angle_deg,
-            x_axis.tick_direction,
+            AdditionalXTickLayout {
+                spine_y: x_spine_y,
+                tick_angle_deg: x_axis.tick_angle_deg,
+                tick_direction: x_axis.tick_direction,
+                show_labels: !suppression.suppress_x_tick_labels,
+            },
             tick_stroke,
             &style,
             &mut scene.primitives,
         );
     }
-    let left_y_ctx =
-        YTickAxisCtx { spine_x: y_spine_x, is_left: true, axis: y_axis, categorical_ticks: axes.cat_y, policy: &policy, style: &style, typography };
+    let left_y_ctx = YTickAxisCtx {
+        spine_x: y_spine_x,
+        is_left: true,
+        axis: &y_axis_draw,
+        categorical_ticks: axes.cat_y,
+        policy: &policy,
+        style: &style,
+        typography,
+    };
     let y_major_pts = emit_y_ticks(&mut scene.primitives, &mut scene.warnings, &left_y_ctx);
     if !y_add.is_empty() {
         let tick_stroke = StrokePaint::solid(Rgba8::BLACK, y_axis.stroke_width_pt.max(0.75));
@@ -791,6 +981,7 @@ pub(crate) fn render_cartesian_chrome_full(
                 tick_direction: y_axis.tick_direction,
                 tick_length_pt: style.tick_length_pt,
                 tick_font_pt: style.tick_pt,
+                show_labels: !suppression.suppress_y_tick_labels,
             },
             tick_stroke,
             &mut scene.primitives,
@@ -812,6 +1003,7 @@ pub(crate) fn render_cartesian_chrome_full(
                     tick_direction: y2.tick_direction,
                     tick_length_pt: style.tick_length_pt,
                     tick_font_pt: style.tick_pt,
+                    show_labels: true,
                 },
                 tick_stroke,
                 &mut scene.primitives,
@@ -834,19 +1026,30 @@ pub(crate) fn render_cartesian_chrome_full(
     );
 
     // Axis titles (expanded + parsed for Greek / sub / superscript)
-    if !graph.spec.x_axis.title.trim().is_empty() {
+    if !suppression.suppress_x_title && !graph.spec.x_axis.title.trim().is_empty() {
         let rich = expand_doc_text(&graph.spec.x_axis.title, doc, info_id);
-        let y_title = r.bottom() + if x_axis.tick_angle_deg.abs() > 15.0 { 36.0 } else { 26.0 };
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        let default_title_off: f64 = if x_axis.tick_angle_deg.abs() > 15.0 { 36.0 } else { 26.0 };
+        let dynamic_title_off = if x_label_drop_pt > 0.0 { x_label_drop_pt + style.axis_title_pt + 2.0 } else { 0.0 };
+        let y_title = r.bottom() + default_title_off.max(dynamic_title_off);
+        let positioned = PositionedText {
             rich,
             anchor_pt: PointPt::new(r.x + 0.5 * r.width, y_title.min(scene.height_pt - 4.0)),
             anchor: TextAnchor::Middle,
             font_size_pt: style.axis_title_pt,
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
-        }));
+        };
+        if let Some(bounds_pt) = crate::scene::text_primitive_bounds_pt(&positioned, typography) {
+            scene.text_hit_targets.push(crate::TextHitTarget {
+                kind: crate::TextHitKind::XAxisTitle,
+                bounds_pt,
+                font_size_pt: positioned.font_size_pt,
+                rotation_deg: positioned.rotation_deg,
+            });
+        }
+        scene.primitives.push(ScenePrimitive::Text(positioned));
     }
-    if !graph.spec.y_axis.title.trim().is_empty() {
+    if !suppression.suppress_y_title && !graph.spec.y_axis.title.trim().is_empty() {
         let rich = expand_doc_text(&graph.spec.y_axis.title, doc, info_id);
         let (title_left_ext, title_right_ext) = crate::survival_cat::y_title_horizontal_extents_pt(&rich, style.axis_title_pt, typography);
         let base_x: f64 = if axes.cat_y.is_some() { 11.0 } else { 14.0 };
@@ -854,27 +1057,45 @@ pub(crate) fn render_cartesian_chrome_full(
         let max_x = (r.x - title_right_ext - 2.0).max(min_x);
         let y_title_x =
             if axes.cat_y.is_some() { base_x.min(r.x * 0.25).max(min_x).min(max_x) } else { base_x.min(r.x * 0.35).max(min_x).min(max_x) };
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        let positioned = PositionedText {
             rich,
             anchor_pt: PointPt::new(y_title_x, r.y + 0.5 * r.height),
             anchor: TextAnchor::Middle,
             font_size_pt: style.axis_title_pt,
             rotation_deg: -90.0,
             color: Rgba8::BLACK,
-        }));
+        };
+        if let Some(bounds_pt) = crate::scene::text_primitive_bounds_pt(&positioned, typography) {
+            scene.text_hit_targets.push(crate::TextHitTarget {
+                kind: crate::TextHitKind::YAxisTitle,
+                bounds_pt,
+                font_size_pt: positioned.font_size_pt,
+                rotation_deg: positioned.rotation_deg,
+            });
+        }
+        scene.primitives.push(ScenePrimitive::Text(positioned));
     }
     if let Some(y2_spec) = &graph.spec.y2_axis
         && !y2_spec.title.trim().is_empty()
     {
         let rich = expand_doc_text(&y2_spec.title, doc, info_id);
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        let positioned = PositionedText {
             rich,
-            anchor_pt: PointPt::new((scene.width_pt - 14.0).max(r.right() + 26.0), r.y + 0.5 * r.height),
+            anchor_pt: PointPt::new(r.right() + Y2_TITLE_OFFSET_PT, r.y + 0.5 * r.height),
             anchor: TextAnchor::Middle,
             font_size_pt: style.axis_title_pt,
             rotation_deg: 90.0,
             color: Rgba8::BLACK,
-        }));
+        };
+        if let Some(bounds_pt) = crate::scene::text_primitive_bounds_pt(&positioned, typography) {
+            scene.text_hit_targets.push(crate::TextHitTarget {
+                kind: crate::TextHitKind::Y2AxisTitle,
+                bounds_pt,
+                font_size_pt: positioned.font_size_pt,
+                rotation_deg: positioned.rotation_deg,
+            });
+        }
+        scene.primitives.push(ScenePrimitive::Text(positioned));
     }
 }
 
@@ -906,8 +1127,10 @@ fn emit_thresholds(primitives: &mut Vec<ScenePrimitive>, ctx: &ThresholdCtx<'_>,
         let Some((seg_idx, pos)) = axis.map_value(th.value) else {
             continue;
         };
-        if let Some(end_val) = th.shade_to {
-            let (pt_end, _) = axis.segments[seg_idx].map_clamped(end_val);
+        if let Some(end_val) = th.shade_to
+            && let Some(seg) = axis.segments.get(seg_idx)
+        {
+            let (pt_end, _) = seg.map_clamped(end_val);
             let lo = pos.min(pt_end);
             let hi = pos.max(pt_end);
             let rect = if is_x { RectPt::new(lo, r.y, hi - lo, r.height) } else { RectPt::new(r.x, lo, r.width, hi - lo) };
@@ -1075,38 +1298,47 @@ struct XTickAxisCtx<'a> {
     typography: &'a ExportTypography,
 }
 
-fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWarning>, ctx: &XTickAxisCtx<'_>) -> Vec<f64> {
+fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWarning>, ctx: &XTickAxisCtx<'_>) -> (Vec<f64>, f64) {
     let XTickAxisCtx { spine_y, axis, categorical_ticks, policy, style, typography } = *ctx;
     let tick_stroke = StrokePaint::solid(Rgba8::BLACK, axis.stroke_width_pt.max(0.75));
     let major_span = tick_span_offsets(axis.tick_direction, style.tick_length_pt, 1.0);
     let minor_span = tick_span_offsets(axis.tick_direction, 2.2, 1.0);
     let mut major_pts = Vec::new();
     if let Some(ticks) = categorical_ticks {
+        let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+        let mut mapped_cats: Vec<(f64, &str)> = Vec::with_capacity(ticks.len());
         for (pos_val, label) in ticks {
             if let Some((_, x_pt)) = axis.map_value(*pos_val) {
-                major_pts.push(x_pt);
-                if let Some((o0, o1)) = major_span {
-                    primitives.push(ScenePrimitive::Path {
-                        path: Path2D::line(PointPt::new(x_pt, spine_y + o0), PointPt::new(x_pt, spine_y + o1)),
-                        fill: None,
-                        stroke: Some(tick_stroke),
-                        clip: None,
-                    });
-                }
-                if axis.show_tick_labels {
-                    let anchor = if axis.tick_angle_deg.abs() > 15.0 { TextAnchor::End } else { TextAnchor::Middle };
-                    primitives.push(ScenePrimitive::Text(PositionedText {
-                        rich: RichText::plain(label),
-                        anchor_pt: PointPt::new(x_pt, spine_y + 13.0),
-                        anchor,
-                        font_size_pt: style.tick_pt,
-                        rotation_deg: axis.tick_angle_deg,
-                        color: Rgba8::BLACK,
-                    }));
-                }
+                mapped_cats.push((x_pt, label.as_str()));
             }
         }
-        return major_pts;
+        let (eff_angle, drop_pt) =
+            resolve_categorical_x_tick_layout(axis.tick_angle_deg, axis.show_tick_labels, &mapped_cats, style.tick_pt, legacy_v1, typography);
+        let rotated = eff_angle.abs() > 15.0;
+        let anchor = if rotated { TextAnchor::End } else { TextAnchor::Middle };
+        let label_y = if rotated { spine_y + 10.0 } else { spine_y + 13.0 };
+        for (x_pt, label) in mapped_cats {
+            major_pts.push(x_pt);
+            if let Some((o0, o1)) = major_span {
+                primitives.push(ScenePrimitive::Path {
+                    path: Path2D::line(PointPt::new(x_pt, spine_y + o0), PointPt::new(x_pt, spine_y + o1)),
+                    fill: None,
+                    stroke: Some(tick_stroke),
+                    clip: None,
+                });
+            }
+            if axis.show_tick_labels {
+                primitives.push(ScenePrimitive::Text(PositionedText {
+                    rich: RichText::plain(label),
+                    anchor_pt: PointPt::new(x_pt, label_y),
+                    anchor,
+                    font_size_pt: style.tick_pt,
+                    rotation_deg: eff_angle,
+                    color: Rgba8::BLACK,
+                }));
+            }
+        }
+        return (major_pts, if rotated { drop_pt } else { 0.0 });
     }
 
     for seg in &axis.segments {
@@ -1147,7 +1379,7 @@ fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
             }
         }
     }
-    major_pts
+    (major_pts, 0.0)
 }
 
 struct YTickAxisCtx<'a> {
@@ -1322,6 +1554,7 @@ pub(crate) fn render_legend_and_annotations_with_offset(
                 outside_right: true,
                 outside_right_offset_pt: outside_right_offset_pt.max(0.0) + y2_offset,
                 below_axis_offset_pt,
+                marker_sizing: crate::markers::MarkerSizingMode::from_profile(style.profile),
             },
             scene,
             typography,
@@ -1472,7 +1705,9 @@ fn compute_embedded_col_xs(
             .take(max_data_rows)
             .map(|l| measure_text_pt_with_typography(&embedded_table_rich(l, bold_headers), font_pt, typography, None).width_pt + 10.0)
             .fold(24.0_f64, f64::max);
-        desired_widths[0] = w;
+        if let Some(first_w) = desired_widths.first_mut() {
+            *first_w = w;
+        }
     }
     let dc_offset = usize::from(prepared.show_row_col);
     for c in 0..prepared.data_col_count {
@@ -1588,7 +1823,8 @@ pub(crate) fn render_styled_embedded_table_with_typography(
 
     if show_hdr_row {
         for c in 0..data_col_count {
-            let x = col_xs[dc_offset + c] + 4.0;
+            let Some(&col_x) = col_xs.get(dc_offset + c) else { continue };
+            let x = col_x + 4.0;
             let hdr = headers.get(c).map(String::as_str).unwrap_or("");
             if hdr.trim().is_empty() {
                 continue;
@@ -1618,12 +1854,12 @@ pub(crate) fn render_styled_embedded_table_with_typography(
             });
         }
         let baseline_y = y_top + font_pt + 2.0;
-        if show_row_col {
+        if show_row_col && let Some(&first_x) = col_xs.first() {
             let lbl = row_labels.get(r).map(String::as_str).unwrap_or("");
             if !lbl.trim().is_empty() {
                 scene.primitives.push(ScenePrimitive::Text(PositionedText {
                     rich: embedded_table_rich(lbl, style.bold_headers),
-                    anchor_pt: PointPt::new(col_xs[0] + 4.0, baseline_y),
+                    anchor_pt: PointPt::new(first_x + 4.0, baseline_y),
                     anchor: TextAnchor::Start,
                     font_size_pt: font_pt,
                     rotation_deg: 0.0,
@@ -1633,13 +1869,14 @@ pub(crate) fn render_styled_embedded_table_with_typography(
         }
         if let Some(row_cells) = rows.get(r) {
             for c in 0..data_col_count {
+                let Some(&col_x) = col_xs.get(dc_offset + c) else { continue };
                 let cell_txt = row_cells.get(c).map(String::as_str).unwrap_or("");
                 if cell_txt.is_empty() {
                     continue;
                 }
                 scene.primitives.push(ScenePrimitive::Text(PositionedText {
                     rich: embedded_table_rich(cell_txt, false),
-                    anchor_pt: PointPt::new(col_xs[dc_offset + c] + 4.0, baseline_y),
+                    anchor_pt: PointPt::new(col_x + 4.0, baseline_y),
                     anchor: TextAnchor::Start,
                     font_size_pt: font_pt,
                     rotation_deg: 0.0,
@@ -1689,6 +1926,60 @@ mod tests {
     use curvebook_palette::{MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
 
     use crate::{ScenePrimitive, compile_graph};
+
+    #[test]
+    fn issue_cb927_additional_tick_labels_respect_axis_label_suppression() {
+        use crate::scene::AxisLabelSuppression;
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3).expect("xy");
+        for r in 0..3 {
+            xy.x_cells[r] = vec![Cell::number(r as f64)];
+            xy.data_sets[0].cells[r] = vec![Cell::number(r as f64)];
+        }
+        let ds = DataSheet::new(SheetId::new("d"), "D", TableArchetype::Xy(xy)).expect("sheet");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g"), &ds).expect("graph");
+        gs.spec.x_axis.additional_ticks.push(curvebook_doc::AdditionalTick {
+            value: 0.5,
+            label: Some(String::from("XTHRESH")),
+            draw_gridline: false,
+        });
+        gs.spec.y_axis.additional_ticks.push(curvebook_doc::AdditionalTick {
+            value: 0.5,
+            label: Some(String::from("YTHRESH")),
+            draw_gridline: false,
+        });
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds).expect("add");
+        doc.add_graph_sheet(gs.clone()).expect("add");
+        let texts = |scene: &crate::ChartScene| {
+            scene.primitives.iter().filter_map(|p| if let ScenePrimitive::Text(t) = p { Some(t.rich.plain_text()) } else { None }).collect::<Vec<_>>()
+        };
+        let shown = texts(&compile_graph(&gs, &doc).expect("compile"));
+        assert!(shown.iter().any(|t| t == "XTHRESH") && shown.iter().any(|t| t == "YTHRESH"));
+        let sup = AxisLabelSuppression { suppress_x_tick_labels: true, suppress_y_tick_labels: true, ..AxisLabelSuppression::default() };
+        let hidden = texts(
+            &crate::compile_graph_internal(
+                &gs,
+                &doc,
+                &crate::CompileOptions::default(),
+                curvebook_text::ExportTypography::global_default(),
+                sup,
+                false,
+            )
+            .expect("compile"),
+        );
+        assert!(!hidden.iter().any(|t| t == "XTHRESH" || t == "YTHRESH"), "suppressed additional tick labels leaked: {hidden:?}");
+    }
+
+    #[test]
+    fn issue_cb923_map_clamped_to_nearest_handles_non_finite() {
+        let axis = super::SegmentedAxis::build_exact(&curvebook_doc::AxisSpec::linear("X"), 0.0, 100.0, (0.0, 10.0));
+        let (_, lo_pt, lo_clip) = axis.map_clamped_to_nearest(f64::NEG_INFINITY);
+        let (_, hi_pt, hi_clip) = axis.map_clamped_to_nearest(f64::INFINITY);
+        assert!(lo_clip && hi_clip);
+        assert!(lo_pt.abs() < 1e-9 && (hi_pt - 100.0).abs() < 1e-9, "lo {lo_pt} hi {hi_pt}");
+        let (_, nan_pt, nan_clip) = axis.map_clamped_to_nearest(f64::NAN);
+        assert!(nan_clip && nan_pt.is_finite());
+    }
 
     #[test]
     fn xy_point_overrides_and_superimposed_z_order() {

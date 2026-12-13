@@ -5,9 +5,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use curvebook_platform::write_atomic;
-
-use crate::scan_util::normalize_newlines;
+use crate::scan_util::sync_generated_file;
 
 const SRC_REL: &str = "crates/ui-egui/src/menus/ui_commands.rs";
 const DST_REL: &str = "crates/mcp/src/ui_catalog.rs";
@@ -25,18 +23,12 @@ pub fn run(root: &Path, check: bool) -> Result<(), String> {
     let src = std::fs::read_to_string(&src_path).map_err(|e| format!("{SRC_REL}: {e}"))?;
     let raw = render_catalog(&src)?;
     let formatted = rustfmt(root, &raw)?;
-
+    sync_generated_file(&dst_path, &formatted, check, "ui-commands")?;
     if check {
-        let existing = std::fs::read_to_string(&dst_path).map_err(|e| format!("{DST_REL}: {e}"))?;
-        if normalize_newlines(&existing) != normalize_newlines(&formatted) {
-            return Err(format!("{DST_REL} is out of date with {SRC_REL}; run `cargo xtask ui-commands`"));
-        }
         println!("ui-commands: {DST_REL} is in sync with {SRC_REL}");
-        return Ok(());
+    } else {
+        println!("ui-commands: wrote {DST_REL}");
     }
-
-    write_atomic(&dst_path, formatted.as_bytes()).map_err(|e| format!("write {DST_REL}: {e}"))?;
-    println!("ui-commands: wrote {DST_REL}");
     Ok(())
 }
 

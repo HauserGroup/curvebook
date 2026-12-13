@@ -17,6 +17,7 @@ use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button, evaluat
 use crate::power_wizard::{PowerEffectInputMode, PowerWizardStage, PowerWizardState};
 
 use super::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpec};
+use super::inspect_bridge::ModalCaptureReport;
 use super::stat_anova_modal::{ClippedTextSpec, render_clipped_text};
 use super::stats_modals::{Wave4ModalShell, render_modal_action_button, show_wave4_modal};
 use super::ui_kit::{TickSliderSpec, TickSliderStop, tick_slider};
@@ -53,15 +54,6 @@ pub struct PowerStudioEguiState {
     pub last_edit_result_sheet_id: Option<curvebook_doc::SheetId>,
 }
 
-/// Frame geometry and modal capture report emitted by `power_studio`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct PowerStudioFrameReport {
-    pub modal_open: bool,
-    pub dialog_rect_pt: Option<Rect>,
-    pub outside_click_captured: bool,
-    pub outside_wheel_captured: bool,
-}
-
 /// Clear transient Results sub-tab and hover state when the modal closes or commits.
 pub(crate) fn reset_results_transient_state(state: &mut PowerStudioEguiState) {
     state.results_tab = PowerResultsSubTab::default();
@@ -95,10 +87,10 @@ pub fn render_power_studio_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> PowerStudioFrameReport {
+) -> ModalCaptureReport {
     if !is_power_studio_dialog_active(app) {
         reset_results_transient_state(state);
-        return PowerStudioFrameReport::default();
+        return ModalCaptureReport::default();
     }
 
     // Initialize clean units for sidebar scrub fields once.
@@ -188,7 +180,7 @@ pub fn render_power_studio_modal(
                             scroll_bar: true,
                             ..egui::scroll_area::ScrollSource::NONE
                         })
-                        .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+                        .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
                         .show(ui, |ui| {
                             ui.set_width(scroll_w);
                             ui.set_max_width(scroll_w);
@@ -220,7 +212,7 @@ pub fn render_power_studio_modal(
                                     scroll_bar: true,
                                     ..egui::scroll_area::ScrollSource::NONE
                                 })
-                                .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+                                .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
                                 .show(ui, |ui| {
                                     let inner_side_w = (scroll_w - 12.0).max(100.0);
                                     ui.set_width(inner_side_w);
@@ -287,14 +279,17 @@ pub fn render_power_studio_modal(
         },
     );
 
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         reset_results_transient_state(state);
         if is_edit_mode {
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         } else {
             intents.push(UiIntent::CommitPowerWizard { action: String::from("cancel") });
         }
-    } else if !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+    } else if !wants_kb_before
+        && !ctx.egui_wants_keyboard_input()
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
+    {
         if is_edit_mode {
             if can_ok_edit.enabled {
                 reset_results_transient_state(state);
@@ -310,12 +305,7 @@ pub fn render_power_studio_modal(
         }
     }
 
-    PowerStudioFrameReport {
-        modal_open: true,
-        dialog_rect_pt: capture.dialog_rect_pt,
-        outside_click_captured: capture.outside_click_captured,
-        outside_wheel_captured: capture.outside_wheel_captured,
-    }
+    capture
 }
 
 fn format_power_banner(pw: &PowerWizardState) -> String {
@@ -328,7 +318,9 @@ fn format_power_banner(pw: &PowerWizardState) -> String {
             res.achieved_power * 100.0,
             res.effect_size
         );
-        if let Some(n2) = res.n_group2 {
+        if let Some(n2) = res.n_group2
+            && n2 != res.n_per_group
+        {
             s.push_str(&format!(" (n₂={n2})"));
         }
         s
@@ -456,7 +448,7 @@ fn render_stage1_design(
     }
 
     form.ui.add_space(8.0);
-    if render_modal_action_button(form.ui, tokens, form.meta, "power.compute_defaults", "Compute Immediately with Defaults →", true, false, &en) {
+    if render_modal_action_button(form.ui, tokens, form.meta, "power.compute_defaults", "Compute Immediately with Defaults →", false, false, &en) {
         let mut next = pw.clone();
         if next.recalculate().is_ok() {
             next.stage = PowerWizardStage::Results;

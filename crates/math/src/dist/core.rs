@@ -33,6 +33,7 @@ use crate::special::erf::exp_neg_sq;
 use crate::special::gamma::deviance_bd0;
 use crate::special::gamma::stirling_err;
 use crate::special::inc_beta::ln_beta_kernel;
+use crate::special::work_budget::WORK_BUDGET_ALGORITHM;
 use crate::special::{
     erfc, erfcx, ln_beta, ln_gamma, ln_reg_beta_xy, ln_reg_gamma_p, ln_reg_gamma_q, norm_isf_raw, norm_ppf_raw, reg_beta_c_inv, reg_beta_inv,
     reg_beta_inv_pair, reg_beta_xy, reg_gamma_p, reg_gamma_p_inv, reg_gamma_q, reg_gamma_q_inv,
@@ -413,7 +414,7 @@ pub fn student_t_two_sided_isf(alpha: f64, df: f64) -> Result<f64, MathError> {
     }
     match reg_beta_inv_pair(a, 0.5, alpha, 1.0 - alpha) {
         Ok((x, y)) => Ok(df.sqrt() * (y.sqrt() / x.sqrt())),
-        Err(MathError::NotConverged { .. }) => {
+        Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM => {
             let ln_x = (alpha.ln() + a.ln() + ln_beta(a, 0.5)?) / a;
             if alpha < 1e-80 || ln_x <= -700.0 {
                 let ln_t = 0.5 * (df.ln() - ln_x);
@@ -786,7 +787,7 @@ pub fn f_isf(q: f64, df1: f64, df2: f64) -> Result<f64, MathError> {
         let a = 0.5 * df1;
         return match reg_gamma_q_inv(a, q) {
             Ok(x) => Ok(x / a),
-            Err(MathError::NotConverged { .. }) => {
+            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM => {
                 if let Some(ln_x) = gamma_lower_tail_ln_x(a, (-q).ln_1p())? {
                     let ln_f = ln_x - a.ln();
                     return Ok(if ln_f < -745.2 { 0.0 } else { ln_f.exp() });
@@ -800,7 +801,7 @@ pub fn f_isf(q: f64, df1: f64, df2: f64) -> Result<f64, MathError> {
         let b = 0.5 * df2;
         return match reg_gamma_p_inv(b, q) {
             Ok(x) => Ok(b / x),
-            Err(MathError::NotConverged { .. }) => {
+            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM => {
                 if let Some(ln_x) = gamma_lower_tail_ln_x(b, q.ln())? {
                     let ln_f = b.ln() - ln_x;
                     return Ok(if ln_f > 709.78 { f64::INFINITY } else { ln_f.exp() });
@@ -821,7 +822,7 @@ pub fn f_isf(q: f64, df1: f64, df2: f64) -> Result<f64, MathError> {
     }
     match reg_beta_inv_pair(b, a, q, 1.0 - q) {
         Ok((x, y)) => Ok(mul_div4(df2, y, df1, x)),
-        Err(MathError::NotConverged { .. }) => {
+        Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM => {
             if q < 1e-80 || beta_small_tail_ln_x(b, a, q.ln())?.is_some() {
                 let ln_x = (q.ln() + b.ln() + ln_beta(b, a)?) / b;
                 let ln_f = df2.ln() - df1.ln() - ln_x;
@@ -858,7 +859,7 @@ pub fn f_ppf(p: f64, df1: f64, df2: f64) -> Result<f64, MathError> {
         let a = 0.5 * df1;
         return match reg_gamma_p_inv(a, p) {
             Ok(x) => Ok(x / a),
-            Err(MathError::NotConverged { .. }) => {
+            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM => {
                 if let Some(ln_x) = gamma_lower_tail_ln_x(a, p.ln())? {
                     let ln_f = ln_x - a.ln();
                     return Ok(if ln_f < -745.2 { 0.0 } else { ln_f.exp() });
@@ -872,7 +873,7 @@ pub fn f_ppf(p: f64, df1: f64, df2: f64) -> Result<f64, MathError> {
         let b = 0.5 * df2;
         return match reg_gamma_q_inv(b, p) {
             Ok(x) => Ok(b / x),
-            Err(MathError::NotConverged { .. }) => {
+            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM => {
                 if let Some(ln_x) = gamma_lower_tail_ln_x(b, (-p).ln_1p())? {
                     let ln_f = b.ln() - ln_x;
                     return Ok(if ln_f > 709.78 { f64::INFINITY } else { ln_f.exp() });
@@ -893,7 +894,7 @@ pub fn f_ppf(p: f64, df1: f64, df2: f64) -> Result<f64, MathError> {
     }
     match reg_beta_inv_pair(a, b, p, 1.0 - p) {
         Ok((x, y)) => Ok(mul_div4(df2, x, df1, y)),
-        Err(MathError::NotConverged { .. }) => {
+        Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM => {
             if p < 1e-80 || beta_small_tail_ln_x(a, b, p.ln())?.is_some() {
                 let ln_x = (p.ln() + a.ln() + ln_beta(a, b)?) / a;
                 let ln_f = df2.ln() - df1.ln() + ln_x;
@@ -938,6 +939,17 @@ pub fn chi2_ln_pdf(x: f64, df: f64) -> Result<f64, MathError> {
         return Ok(f64::NEG_INFINITY);
     }
     let k = 0.5 * df;
+    if k >= 12.0 {
+        let half_x = 0.5 * x;
+        let ln_x = x.ln();
+        let deviance = if half_x.is_normal() && (df / x).is_finite() {
+            deviance_bd0(k, half_x)
+        } else {
+            // In the far lower tail, halving x can lose precision and forming df/x can overflow.
+            k * (df.ln() - ln_x - 1.0) + half_x
+        };
+        return Ok(-deviance - ln_x + 0.5 * k.ln() - HALF_LN_2PI - stirling_err(k));
+    }
     Ok((k - 1.0) * x.ln() - 0.5 * x - k * std::f64::consts::LN_2 - ln_gamma(k)?)
 }
 
@@ -989,7 +1001,7 @@ pub fn chi2_ppf(p: f64, df: f64) -> Result<f64, MathError> {
     let a = 0.5 * df;
     match reg_gamma_p_inv(a, p) {
         Ok(x) => Ok(2.0 * x),
-        Err(MathError::NotConverged { .. }) if p > 0.0 && p < 1.0 => {
+        Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && p > 0.0 && p < 1.0 => {
             if let Some(ln_x) = gamma_lower_tail_ln_x(a, p.ln())? {
                 let ln_chi2 = std::f64::consts::LN_2 + ln_x;
                 return Ok(if ln_chi2 < -745.2 { 0.0 } else { ln_chi2.exp() });
@@ -1013,7 +1025,7 @@ pub fn chi2_isf(q: f64, df: f64) -> Result<f64, MathError> {
     let a = 0.5 * df;
     match reg_gamma_q_inv(a, q) {
         Ok(x) => Ok(2.0 * x),
-        Err(MathError::NotConverged { .. }) if q > 0.0 && q < 1.0 => {
+        Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && q > 0.0 && q < 1.0 => {
             if let Some(ln_x) = gamma_lower_tail_ln_x(a, (-q).ln_1p())? {
                 let ln_chi2 = std::f64::consts::LN_2 + ln_x;
                 return Ok(if ln_chi2 < -745.2 { 0.0 } else { ln_chi2.exp() });

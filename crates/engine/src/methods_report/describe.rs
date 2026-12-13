@@ -43,7 +43,11 @@ pub(super) fn describe_analysis_kind(
         AnalysisKind::PValueStack(s) => describe_pvalue_stack(s, source_ds),
         AnalysisKind::PowerAnalysis(s) => {
             let effective = resolve_effective_power_spec(doc, res, s);
-            vec![ReportBlock::Paragraph(vec![plain(describe_power_analysis_spec(&effective))])]
+            let mut blocks = vec![ReportBlock::Paragraph(vec![plain(describe_power_analysis_spec_base(&effective))])];
+            if let Some(da_prose) = describe_power_design_analysis(&effective, Some(res)) {
+                blocks.push(ReportBlock::Paragraph(vec![plain(da_prose)]));
+            }
+            blocks
         }
         AnalysisKind::Contingency(s) => describe_contingency(s, spec, source_ds, res),
         AnalysisKind::Survival(s) => describe_survival(s, res, source_ds),
@@ -310,10 +314,32 @@ fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Optio
         SubcolumnAggregation::PerSubcolumn => "individual replicate subcolumns",
         SubcolumnAggregation::PooledGrandSample => "pooled replicate observations",
     };
+    let quant_note = match s.quantile_estimator {
+        curvebook_doc::QuantileEstimator::HyndmanFanType6 => String::new(),
+        curvebook_doc::QuantileEstimator::HarrellDavis => String::from(
+            " Quartiles (25th, 50th, and 75th percentiles) were computed with the Harrell-Davis (1982) regularized-incomplete-beta weighted order-statistic quantile estimator.",
+        ),
+    };
     let pct_note = s.custom_upper_percentile.map_or_else(String::new, |p_hi| {
         let p_lo = ((100.0 - p_hi) * 1e6).round() / 1e6;
-        format!(" Custom symmetric percentiles ({p_lo}% and {p_hi}%) were computed via Hyndman-Fan Type 6 linear interpolation matching standard quartiles.")
+        match s.quantile_estimator {
+            curvebook_doc::QuantileEstimator::HyndmanFanType6 => format!(
+                " Custom symmetric percentiles ({p_lo}% and {p_hi}%) were computed via Hyndman-Fan Type 6 linear interpolation matching standard quartiles."
+            ),
+            curvebook_doc::QuantileEstimator::HarrellDavis => format!(
+                " Custom symmetric percentiles ({p_lo}% and {p_hi}%) were computed via the Harrell-Davis (1982) quantile estimator matching standard quartiles."
+            ),
+        }
     });
+    let robust_spread_note = if s.visible_metrics.robust_spread
+        && (!res.is_computed_up_to_date() || res.scalars.iter().any(|sc| sc.key == "MadUnscaled"))
+    {
+        String::from(
+            " Robust measures of data dispersion (unscaled MAD, consistency-scaled MAD = 1.4826 * MAD [Hampel, 1974], and Rousseeuw & Croux [1993] S_n and Q_n with finite-sample corrections) were reported to describe the spread of observations rather than the sampling precision of a location estimate.",
+        )
+    } else {
+        String::new()
+    };
     let hidden_count = s.visible_metrics.hidden_count();
     let vis_note =
         if hidden_count > 0 { format!(" A customized metric subset was displayed ({hidden_count} metric group(s) hidden).") } else { String::new() };
@@ -327,21 +353,51 @@ fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Optio
             curvebook_doc::BootstrapCiMethod::Bca => "bias-corrected and accelerated (BCa)",
             curvebook_doc::BootstrapCiMethod::Percentile => "percentile",
         };
+        let target_label = match s.quantile_estimator {
+            curvebook_doc::QuantileEstimator::HyndmanFanType6 => "the sample median",
+            curvebook_doc::QuantileEstimator::HarrellDavis => {
+                if !res.is_computed_up_to_date() || res.scalars.iter().any(|sc| sc.key == "BootstrapQ1Lower") {
+                    "the Harrell-Davis median and quartiles"
+                } else {
+                    "the Harrell-Davis median"
+                }
+            }
+        };
         let computed = !res.is_computed_up_to_date() || res.scalars.iter().any(|sc| sc.key == "BootstrapMedianLower");
         if computed {
             format!(
-                " Nonparametric {method_name} bootstrap confidence intervals for the sample median were computed (B = {} resamples, seed = {}; Efron, 1987; Efron & Tibshirani, 1993).",
+                " Nonparametric {method_name} bootstrap confidence intervals for {target_label} were computed (B = {} resamples, seed = {}; Efron, 1987; Efron & Tibshirani, 1993).",
                 boot.resamples, boot.seed
             )
         } else {
             format!(
-                " Nonparametric {method_name} bootstrap confidence intervals for the sample median were requested (B = {} resamples, seed = {}) but could not be computed for the observed data.",
+                " Nonparametric {method_name} bootstrap confidence intervals for {target_label} were requested (B = {} resamples, seed = {}) but could not be computed for the observed data.",
                 boot.resamples, boot.seed
             )
         }
     });
+    let trimmed_note = if s.visible_metrics.trimmed_mean {
+        let up_to_date = res.is_computed_up_to_date();
+        let trim_prop = if up_to_date {
+            res.scalars.iter().find(|sc| sc.key == "TrimProportion").map_or(s.trim_proportion, |sc| sc.value)
+        } else {
+            s.trim_proportion
+        };
+        let trim_pct = format_exact_float(trim_prop * 100.0);
+        let counts: Vec<String> = if up_to_date {
+            res.scalars.iter().filter(|sc| sc.key == "TrimmedPerTail").map(|sc| format!("{} per tail", sc.value.round() as usize)).collect()
+        } else {
+            Vec::new()
+        };
+        let counts_clause = if counts.is_empty() { String::new() } else { format!(" ({} trimmed across groups)", counts.join(", ")) };
+        format!(
+            " Symmetric {trim_pct}% trimmed means{counts_clause}, Winsorized variances, and Tukey-McLaughlin (1963) standard errors of the trimmed mean were also computed."
+        )
+    } else {
+        String::new()
+    };
     plain_para(format!(
-        "Descriptive statistics (mean, SD, SEM, median, IQR, range, geometric mean, and confidence intervals) summarized {agg}.{pct_note}{norm}{qq_note}{hypo}{boot_note}{sig_note}{vis_note}"
+        "Descriptive statistics (mean, SD, SEM, median, IQR, range, geometric mean, and confidence intervals) summarized {agg}.{quant_note}{pct_note}{robust_spread_note}{trimmed_note}{norm}{qq_note}{hypo}{boot_note}{sig_note}{vis_note}"
     ))
 }
 
@@ -691,6 +747,15 @@ pub(super) fn resolve_effective_power_spec(doc: &ProjectDocument, res: &ResultSh
 /// Describe a first-class [`PowerAnalysisSpec`] in neutral ICMJE/ARRIVE methods prose (`R2-S07-10`).
 #[must_use]
 pub fn describe_power_analysis_spec(spec: &PowerAnalysisSpec) -> String {
+    let mut base = describe_power_analysis_spec_base(spec);
+    if let Some(da_prose) = describe_power_design_analysis(spec, None) {
+        base.push(' ');
+        base.push_str(&da_prose);
+    }
+    base
+}
+
+fn describe_power_analysis_spec_base(spec: &PowerAnalysisSpec) -> String {
     let target_desc = match spec.solve_target {
         PowerSolveTarget::SampleSize => "required sample size",
         PowerSolveTarget::Power => "achievable statistical power (1 - beta)",
@@ -804,4 +869,74 @@ pub fn describe_power_analysis_spec(spec: &PowerAnalysisSpec) -> String {
     }
     parts.push(effect_desc);
     format!("{}.", parts.join("; "))
+}
+
+fn format_design_prob(p: f64) -> String {
+    if p == 0.0 {
+        String::from("0")
+    } else if p < 1e-4 {
+        format!("{p:.2e}")
+    } else {
+        format!("{p:.4}")
+    }
+}
+
+fn describe_power_design_analysis(spec: &PowerAnalysisSpec, res: Option<&ResultSheet>) -> Option<String> {
+    if spec.assumed_true_effect.is_none() && spec.assumed_true_effect_range.is_none() {
+        return None;
+    }
+    if !curvebook_stats::power::design_analysis_supports_family(spec.family) {
+        return Some(format!(
+            "Design analysis for Type S (sign) error and exaggeration ratio (Gelman & Carlin, 2014) is not applicable for {}.",
+            spec.family.label()
+        ));
+    }
+
+    let source_clause =
+        spec.assumed_effect_source.as_deref().map(str::trim).filter(|s| !s.is_empty()).map_or_else(String::new, |s| format!(" (source: {s})"));
+
+    let mut sentences = Vec::new();
+    let solved = curvebook_stats::power::solve_power(&curvebook_stats::power::power_request_from_doc_spec(spec)).ok();
+    let computed_summary = solved.as_ref().and_then(|r| match &r.design_analysis {
+        Some(curvebook_stats::power::DesignAnalysisOutcome::Computed(s)) => Some(s),
+        _ => None,
+    });
+
+    if let Some(d) = spec.assumed_true_effect {
+        let d_str = format_exact_float(d);
+        let type_s = res
+            .filter(|r| matches!(r.status, curvebook_doc::ResultStatus::UpToDate))
+            .and_then(|r| r.lookup_scalar("TypeSErrorRate", None))
+            .or_else(|| computed_summary.and_then(|s| s.single).and_then(|pt| pt.type_s));
+        let exag = res
+            .filter(|r| matches!(r.status, curvebook_doc::ResultStatus::UpToDate))
+            .and_then(|r| r.lookup_scalar("ExaggerationRatio", None))
+            .or_else(|| computed_summary.and_then(|s| s.single).and_then(|pt| pt.exaggeration));
+
+        if d == 0.0 {
+            sentences.push(format!(
+                "Design analysis (Gelman & Carlin, 2014) evaluated an assumed true effect from outside this study of 0{source_clause}; because the assumed true effect is zero (no true direction), both the Type S error rate and exaggeration ratio are undefined."
+            ));
+        } else if let (Some(ts), Some(ex)) = (type_s, exag) {
+            sentences.push(format!(
+                "Design analysis (Gelman & Carlin, 2014) evaluated an assumed true effect from outside this study of {d_str}{source_clause}: if the true difference is {d_str}, a significant result would have the wrong sign with probability {} and would overstate the difference by about {:.2}-fold on average.",
+                format_design_prob(ts),
+                ex
+            ));
+        } else {
+            sentences.push(format!(
+                "Design analysis (Gelman & Carlin, 2014) evaluated an assumed true effect from outside this study of {d_str}{source_clause}."
+            ));
+        }
+    }
+
+    if let Some([lo, hi]) = spec.assumed_true_effect_range {
+        sentences.push(format!(
+            "Plausible external assumed true effects from {} to {}{source_clause} were swept across the planned design (Gelman & Carlin, 2014).",
+            format_exact_float(lo),
+            format_exact_float(hi)
+        ));
+    }
+
+    if sentences.is_empty() { None } else { Some(sentences.join(" ")) }
 }

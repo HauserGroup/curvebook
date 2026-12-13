@@ -6,7 +6,7 @@ use curvebook_ui_egui::UiApp;
 use curvebook_ui_egui::egui_shell::top_chrome::submenu_variants_for_command;
 use curvebook_ui_egui::egui_shell::top_chrome::{collect_in_window_menu_sections, effective_menu_item_enabled, is_menu_item_visible};
 #[cfg(target_os = "macos")]
-use curvebook_ui_egui::i18n::BETA_ACTIVE_LOCALES;
+use curvebook_ui_egui::i18n::{BETA_ACTIVE_LOCALES, locale_picker_label};
 use curvebook_ui_egui::i18n::{normalize_locale, tr};
 
 use crate::desktop_host::DesktopMenuChromeState;
@@ -738,7 +738,7 @@ fn build_muda_item_spec(item: &DesktopMenuItem) -> MudaMenuItemSpec {
             .iter()
             .map(|&loc| {
                 let canonical = normalize_locale(loc);
-                (format!("{loc} ({canonical})"), format!("ui.locale.set:{canonical}"))
+                (locale_picker_label(canonical), format!("ui.locale.set:{canonical}"))
             })
             .collect()
     } else {
@@ -1144,10 +1144,31 @@ mod tests {
                 in_win_entries
                     .iter()
                     .find(|s| s.menu_key == "menu.edit")
-                    .is_some_and(|s| s.items.iter().any(|i| i.command_id == "app.preferences" && i.label == "Settings" && i.shortcut == "Cmd+,"))
+                    .is_some_and(|s| s.items.iter().any(|i| i.command_id == "app.preferences" && i.label == "Settings…" && i.shortcut == "Cmd+,"))
             );
             assert!(in_win_entries.iter().find(|s| s.menu_key == "menu.help").is_some_and(|s| s.items.iter().any(|i| i.command_id == "app.about")));
         }
+        Ok(())
+    }
+
+    /// macOS native (`muda`) half of `r10_37_single_gallery_data_menu_and_unified_export_figure_menus`.
+    #[cfg(target_os = "macos")]
+    fn assert_mac_native_export_figure_and_change_menus(chrome: &DesktopMenuChromeState) -> Result<(), String> {
+        let mut mac_host = MacNativeMenuHost::new();
+        mac_host.sync_from_chrome(chrome)?;
+        let mac_file = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.file").ok_or("missing macOS menu.file")?;
+        assert!(mac_file.items.iter().any(|i| i.command_id == "ui.export.figure.open" && i.label == "Figure…"));
+        for removed in ["export.pdf", "export.png", "export.svg", "export.tiff"] {
+            assert!(!mac_file.items.iter().any(|i| i.command_id == removed), "macOS File menu still exposes `{removed}`");
+        }
+        let mac_view = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.view").ok_or("missing macOS menu.view")?;
+        assert!(mac_view.items.iter().any(|i| i.command_id == "ui.gallery.toggle" && i.label == "Gallery"));
+        let mac_change = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.change").ok_or("missing macOS menu.change")?;
+        assert!(mac_change.items.iter().any(|i| i.command_id == "ui.table.randomizeGroups" && i.label == "Randomize Groups…" && i.enabled));
+        assert!(mac_change.items.iter().any(|i| i.command_id == "ui.table.randomSampleRows" && i.label == "Sample Rows…" && i.enabled));
+        let mac_window = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.window").ok_or("missing macOS menu.window")?;
+        assert!(mac_window.items.iter().any(|i| i.command_id == "ui.workspace.preset" && i.variants.len() == 5));
+        assert!(mac_window.items.iter().any(|i| i.command_id == "ui.split.toggle" && i.variants.len() == 4));
         Ok(())
     }
 
@@ -1227,23 +1248,7 @@ mod tests {
         ));
 
         #[cfg(target_os = "macos")]
-        {
-            let mut mac_host = MacNativeMenuHost::new();
-            mac_host.sync_from_chrome(&chrome)?;
-            let mac_file = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.file").ok_or("missing macOS menu.file")?;
-            assert!(mac_file.items.iter().any(|i| i.command_id == "ui.export.figure.open" && i.label == "Figure…"));
-            for removed in ["export.pdf", "export.png", "export.svg", "export.tiff"] {
-                assert!(!mac_file.items.iter().any(|i| i.command_id == removed), "macOS File menu still exposes `{removed}`");
-            }
-            let mac_view = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.view").ok_or("missing macOS menu.view")?;
-            assert!(mac_view.items.iter().any(|i| i.command_id == "ui.gallery.toggle" && i.label == "Gallery"));
-            let mac_change = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.change").ok_or("missing macOS menu.change")?;
-            assert!(mac_change.items.iter().any(|i| i.command_id == "ui.table.randomizeGroups" && i.label == "Randomize Groups…" && i.enabled));
-            assert!(mac_change.items.iter().any(|i| i.command_id == "ui.table.randomSampleRows" && i.label == "Sample Rows…" && i.enabled));
-            let mac_window = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.window").ok_or("missing macOS menu.window")?;
-            assert!(mac_window.items.iter().any(|i| i.command_id == "ui.workspace.preset" && i.variants.len() == 5));
-            assert!(mac_window.items.iter().any(|i| i.command_id == "ui.split.toggle" && i.variants.len() == 4));
-        }
+        assert_mac_native_export_figure_and_change_menus(&chrome)?;
 
         Ok(())
     }

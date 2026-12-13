@@ -95,11 +95,63 @@ pub(in crate::solver) fn poisson_deviance_step_halving(input: &PoissonStepHalvin
             }
             None => input.curr_theta.iter().zip(input.trial_theta.iter()).map(|(&a, &b)| a + alpha * (b - a)).collect(),
         };
-        project_theta(&mut blended, input.bounds);
+        if input.active_indices.is_none() {
+            input.layout.project_u_feasible(&mut blended);
+        } else {
+            project_theta(&mut blended, input.bounds);
+        }
         if let Some((w_res, y_hat, ss)) =
             eval_residuals_with_domain_ordered(input.model, input.layout, input.work_obs, &blended, true, input.sweep_order, input.cancelled)
             && let Some(deviance) = poisson_deviance(input.work_obs, &y_hat)
             && deviance < input.curr_dev
+        {
+            return Some(PoissonStepHalvingHit { theta: blended, weighted_res: w_res, y_hat, weighted_ss: ss, deviance });
+        }
+        alpha *= 0.5;
+    }
+    None
+}
+
+/// 8-step backtracking line search (`alpha = 0.5, 0.25, ..., 2^-8`) in reduced parameter
+/// coordinates (`curr_sub -> trial_sub`), projecting onto `sub_bounds` and scattering into full
+/// `theta` before residual and deviance evaluation so linear constraints such as
+/// `theta[slot_b] = theta[slot_a] + delta` hold during deviance evaluation.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::solver) fn poisson_deviance_step_halving_reduced<FScatter>(
+    model: &dyn ParametricModel,
+    layout: &ParameterLayout,
+    work_obs: &[ObsRecord],
+    curr_theta: &[f64],
+    curr_sub: &[f64],
+    trial_sub: &[f64],
+    sub_bounds: &[(Option<f64>, Option<f64>)],
+    curr_dev: f64,
+    sweep_order: Option<&[usize]>,
+    rel_layout: Option<&ParameterLayout>,
+    cancelled: Option<&AtomicBool>,
+    mut scatter: FScatter,
+) -> Option<PoissonStepHalvingHit>
+where
+    FScatter: FnMut(&[f64], &mut [f64]),
+{
+    let mut alpha = 0.5_f64;
+    let mut blended_sub = vec![0.0_f64; curr_sub.len()];
+    for _ in 0..8 {
+        if is_cancelled(cancelled) || dsl_budget_error().is_some() {
+            return None;
+        }
+        for ((dst, &a), &b) in blended_sub.iter_mut().zip(curr_sub.iter()).zip(trial_sub.iter()) {
+            *dst = a + alpha * (b - a);
+        }
+        match rel_layout {
+            Some(rel) => rel.project_u_feasible(&mut blended_sub),
+            None => project_theta(&mut blended_sub, sub_bounds),
+        }
+        let mut blended = curr_theta.to_vec();
+        scatter(&blended_sub, &mut blended);
+        if let Some((w_res, y_hat, ss)) = eval_residuals_with_domain_ordered(model, layout, work_obs, &blended, true, sweep_order, cancelled)
+            && let Some(deviance) = poisson_deviance(work_obs, &y_hat)
+            && deviance < curr_dev
         {
             return Some(PoissonStepHalvingHit { theta: blended, weighted_res: w_res, y_hat, weighted_ss: ss, deviance });
         }

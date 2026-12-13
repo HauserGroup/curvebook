@@ -170,7 +170,12 @@ pub fn render_egui_shell_frame_with_host(
     views.last_shell_layout = Some(layout);
 
     let enabled = !decision.modal_backdrop_active;
-    let project_title = app.session().file_path().and_then(|p| p.file_name()).and_then(|s| s.to_str()).unwrap_or("CurveBook Project");
+    let project_title = app
+        .session()
+        .file_path()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .unwrap_or_else(|| crate::i18n::tr(&app.locale, "w6.view.shell.filter_project"));
     let has_pending_edit = views.trailing_studio.has_effective_pending_edit(app.document());
     let (is_fullscreen, is_maximized) = ctx.input(|i| {
         let vp = i.viewport();
@@ -191,7 +196,7 @@ pub fn render_egui_shell_frame_with_host(
             project_title,
             dirty: app.session().is_dirty(),
             has_pending_edit,
-            layout_dpi: views.trailing_studio.layout_dpi,
+            layout_dpi: views.trailing_studio.layout.dpi,
             search_recents: &views.search_recents,
         },
         meta,
@@ -479,6 +484,17 @@ where
     })
 }
 
+/// Returns `true` when any primary or split canvas viewport has an active inline text session
+/// or text-box editor, placing keyboard routing in typing scope so global/dock/tool shortcuts are
+/// suppressed.
+#[must_use]
+pub(crate) fn is_inline_canvas_text_editing(views: &EguiShellViewState) -> bool {
+    views.canvas_view.inline_text_session.is_some()
+        || views.canvas_view.editing_textbox.is_some()
+        || views.center_stage.secondary_canvas_view.inline_text_session.is_some()
+        || views.center_stage.secondary_canvas_view.editing_textbox.is_some()
+}
+
 fn handle_shell_global_shortcuts(
     ctx: &egui::Context,
     app: &UiApp,
@@ -487,7 +503,8 @@ fn handle_shell_global_shortcuts(
     intents: &mut PendingUiIntents,
 ) {
     let nav_tree_focused = views.leading_dock.last_focused_tree_item_id.is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
-    let egui_wants_kb = (ctx.egui_wants_keyboard_input() && !nav_tree_focused) || views.column_grid.inline_edit.is_some();
+    let egui_wants_kb =
+        (ctx.egui_wants_keyboard_input() && !nav_tree_focused) || views.column_grid.inline_edit.is_some() || is_inline_canvas_text_editing(views);
     if decision.modal_backdrop_active || egui_wants_kb {
         return;
     }
@@ -626,8 +643,7 @@ fn handle_shell_global_shortcuts(
         && app.shortcuts.active_combo("edit.redo") == Some("Cmd+Shift+Z")
         && !has_registered_shortcut(app, on_result_sheet, Key::Y, Modifiers::COMMAND)
         && !has_registered_shortcut(app, on_result_sheet, Key::Y, Modifiers::CTRL);
-    if redo_y_allowed
-        && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Y))
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, redo_y_allowed, Modifiers::CTRL, Key::Y)
         && !views.trailing_studio.has_effective_pending_edit(app.document())
         && app.session().redo_depth() > 0
     {
@@ -655,7 +671,7 @@ fn handle_shell_global_shortcuts(
 }
 
 fn consume_clipboard_fallback(ctx: &egui::Context, key: Key, default_bound: bool, key_unbound: bool, already_handled: bool, is_paste: bool) -> bool {
-    ctx.input_mut(|i| {
+    let mut hit = ctx.input_mut(|i| {
         let mut hit = false;
         i.events.retain(|ev| {
             let matches_ev = if is_paste { matches!(ev, egui::Event::Paste(_)) } else { matches!(ev, egui::Event::Copy) };
@@ -669,11 +685,15 @@ fn consume_clipboard_fallback(ctx: &egui::Context, key: Key, default_bound: bool
                 !already_handled
             }
         });
-        if key_unbound && (i.consume_key(Modifiers::COMMAND, key) || i.consume_key(Modifiers::CTRL, key) || i.consume_key(Modifiers::MAC_CMD, key)) {
-            hit = true;
-        }
         hit
-    })
+    });
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, key_unbound, Modifiers::COMMAND, key)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, key_unbound, Modifiers::CTRL, key)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, key_unbound, Modifiers::MAC_CMD, key)
+    {
+        hit = true;
+    }
+    hit
 }
 
 #[cfg(any(test, feature = "test-support"))]

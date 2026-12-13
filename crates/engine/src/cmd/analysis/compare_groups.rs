@@ -63,7 +63,12 @@ fn validate_grouped_or_xy_row_tests(label: &str, total: usize, selected: &[usize
 pub(super) fn validate_compare_groups_spec_semantics(spec: &AnalysisSpec) -> Result<(), EngineError> {
     match &spec.kind {
         AnalysisKind::TwoGroupComparison(tg) => validate_two_group_spec_semantics(tg),
-        AnalysisKind::OneWayAnova(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, true, true),
+        AnalysisKind::OneWayAnova(spec) => {
+            if !spec.trim_proportion.is_finite() || !(0.0..0.5).contains(&spec.trim_proportion) {
+                return Err(bad_input(format!("OneWayAnova `trim_proportion` ({}) must be finite and lie in [0.0, 0.5)", spec.trim_proportion)));
+            }
+            validate_multiplicity_spec_semantics(&spec.multiplicity, true, true)
+        }
         AnalysisKind::Ancova(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, true, true),
         AnalysisKind::FactorialAnova(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, true, true),
         AnalysisKind::NestedComparison(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, true, true),
@@ -79,6 +84,9 @@ pub(super) fn validate_compare_groups_spec_semantics(spec: &AnalysisSpec) -> Res
 }
 
 fn validate_two_group_spec_semantics(spec: &TwoGroupSpec) -> Result<(), EngineError> {
+    if !spec.trim_proportion.is_finite() || !(0.0..0.5).contains(&spec.trim_proportion) {
+        return Err(bad_input(format!("TwoGroupComparison `trim_proportion` ({}) must be finite and lie in [0.0, 0.5)", spec.trim_proportion)));
+    }
     if let Some(count) = spec.permutation_count
         && !(curvebook_stats::two_group::BRUNNER_MUNZEL_MIN_PERMUTATIONS..=curvebook_stats::two_group::BRUNNER_MUNZEL_MAX_PERMUTATIONS)
             .contains(&count)
@@ -336,6 +344,8 @@ pub(super) fn resolve_two_group_or_anova_shorthand(name: &str, params: &Value) -
         "ratio_paired_t" => two_group_kind(TwoGroupMethod::RatioPairedT),
         "lognormal_t" | "lognormal_unpaired_t" => two_group_kind(TwoGroupMethod::LognormalUnpairedT),
         "lognormal_welch_t" => two_group_kind(TwoGroupMethod::LognormalWelchT),
+        "yuen_t" | "yuen" | "yuen_test" => two_group_kind(TwoGroupMethod::YuenT),
+        "paired_yuen_t" | "paired_yuen" | "yuen_paired" => two_group_kind(TwoGroupMethod::PairedYuenT),
         "mann_whitney" | "mann_whitney_u" => two_group_kind(TwoGroupMethod::MannWhitneyU),
         "brunner_munzel" => two_group_kind(TwoGroupMethod::BrunnerMunzel),
         "wilcoxon" | "wilcoxon_matched_pairs" | "wilcoxon_signed_rank" => two_group_kind(TwoGroupMethod::WilcoxonSignedRank),
@@ -344,6 +354,7 @@ pub(super) fn resolve_two_group_or_anova_shorthand(name: &str, params: &Value) -
         "one_sample_t" => two_group_kind(TwoGroupMethod::OneSampleT { hypothetical: hyp }),
         "one_sample_wilcoxon" => two_group_kind(TwoGroupMethod::OneSampleWilcoxon { hypothetical: hyp }),
         "one_sample_ratio_t" => two_group_kind(TwoGroupMethod::OneSampleRatioT { hypothetical: hyp_opt.unwrap_or(1.0) }),
+        "shift_function" | "doksum_shift_function" => two_group_kind(TwoGroupMethod::ShiftFunction),
         "one_way_anova" | "anova" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::OrdinaryAnova)),
         "welch_anova" | "brown_forsythe" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::BrownForsytheAndWelch)),
         "rm_one_way_anova" | "repeated_measures_anova" => {
@@ -357,6 +368,9 @@ pub(super) fn resolve_two_group_or_anova_shorthand(name: &str, params: &Value) -
         "lognormal_rm_anova" => {
             let gg = opt_bool_checked(params, "geisser_greenhouse")?.unwrap_or(true);
             AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: gg }))
+        }
+        "trimmed_means_anova" | "trimmed_anova" | "yuen_anova" | "t1way" => {
+            AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::TrimmedMeansAnova))
         }
         "two_way_anova" | "factorial_anova" => AnalysisKind::FactorialAnova(default_factorial_anova(false)),
         "three_way_anova" => AnalysisKind::FactorialAnova(default_factorial_anova(true)),
@@ -432,6 +446,10 @@ pub(super) fn apply_compare_groups_overrides(kind: &mut AnalysisKind, norm: &Val
             } else if has_two_tailed.is_some() || has_one_tailed.is_some() {
                 spec.alternative = None;
             }
+            if let Some(tp) = opt_f64_checked(norm, "trim_proportion")? {
+                spec.trim_proportion = tp;
+            }
+            apply_enum_field(norm, "paired_trimmed_estimand", &mut spec.paired_trimmed_estimand, "`paired_trimmed_estimand`")?;
             if let Some(h) = opt_f64_checked(norm, "hypothetical")? {
                 match &mut spec.method {
                     TwoGroupMethod::OneSampleT { hypothetical }
@@ -452,6 +470,9 @@ pub(super) fn apply_compare_groups_overrides(kind: &mut AnalysisKind, norm: &Val
             | OneWayMethod::LognormalRepeatedMeasures { ref mut geisser_greenhouse } = spec.method
             {
                 apply_bool_opt_checked(norm, "geisser_greenhouse", geisser_greenhouse)?;
+            }
+            if let Some(tp) = opt_f64_checked(norm, "trim_proportion")? {
+                spec.trim_proportion = tp;
             }
             apply_enum_field(norm, "df_method", &mut spec.df_method, "`df_method`")?;
             apply_enum_field(norm, "residual_covariance", &mut spec.residual_covariance, "`residual_covariance`")?;

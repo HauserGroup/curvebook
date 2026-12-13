@@ -69,8 +69,8 @@
 //!   tight-binding inhibitors. *Biochimica et Biophysica Acta* 185:269–286.
 
 use crate::library::{
-    BuiltinEquationSpec, ModelMeta, ParametricModel, all_finite_params, data_x_min_max, data_y_min_max, estimate_x_at_ymid, push_finite_scalar,
-    resolve_from_specs, safe_exp, spec_ids,
+    BuiltinEquationSpec, ModelMeta, ParametricModel, all_finite_params, checked_eval_1d, data_x_min_max, data_y_min_max, estimate_x_at_ymid,
+    push_finite_scalar, resolve_from_specs, safe_exp, spec_ids,
 };
 use crate::types::{DataPoint, DerivedScalar, EquationCategory};
 use curvebook_doc::{CiBound, ParameterRule, ParameterScope};
@@ -1612,11 +1612,12 @@ impl ParametricModel for OneSiteBinding {
     impl_meta_methods!();
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
         let c = x.first().copied()?;
-        if c < 0.0 || !c.is_finite() {
+        let p_len = self.meta.params.len();
+        if c < 0.0 || !c.is_finite() || !all_finite_params(params, p_len) {
             return None;
         }
         let (bmax, kd) = (params[0], params[1]);
-        if !bmax.is_finite() || !kd.is_finite() || kd <= 0.0 {
+        if kd <= 0.0 {
             return None;
         }
         if self.with_hill {
@@ -1920,11 +1921,7 @@ struct DissociationOnePhase;
 impl ParametricModel for DissociationOnePhase {
     impl_static_meta!("dissociation_one_phase", "One-phase exponential dissociation", EquationCategory::ReceptorBinding, ["Y0", "NS", "Koff"]);
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let t = x.first().copied()?;
-        let (y0, ns, koff) = (params[0], params[1], params[2]);
-        if !t.is_finite() || !y0.is_finite() || !ns.is_finite() || !koff.is_finite() {
-            return None;
-        }
+        let (t, [y0, ns, koff]) = checked_eval_1d::<3>(x, params)?;
         let e = safe_exp(-koff * t)?;
         let y = (y0 - ns) * e + ns;
         y.is_finite().then_some(y)
@@ -2060,11 +2057,7 @@ impl ParametricModel for AssociationTwoConc {
         ["Bmax", "Kon", "Koff", "LigandConc"]
     );
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let t = x.first().copied()?;
-        let (bmax, kon, koff, conc) = (params[0], params[1], params[2], params[3]);
-        if !t.is_finite() || !bmax.is_finite() || !kon.is_finite() || !koff.is_finite() || !conc.is_finite() {
-            return None;
-        }
+        let (t, [bmax, kon, koff, conc]) = checked_eval_1d::<4>(x, params)?;
         let kobs = kon * conc + koff;
         if !kobs.is_finite() || kobs <= 0.0 {
             return None;
@@ -2103,11 +2096,7 @@ impl ParametricModel for AssocThenDissoc {
         ["Bmax", "Kon", "Koff", "LigandConc", "Time0"]
     );
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let t = x.first().copied()?;
-        let (bmax, kon, koff, conc, t0) = (params[0], params[1], params[2], params[3], params[4]);
-        if !t.is_finite() || !bmax.is_finite() || !kon.is_finite() || !koff.is_finite() || !conc.is_finite() || !t0.is_finite() {
-            return None;
-        }
+        let (t, [bmax, kon, koff, conc, t0]) = checked_eval_1d::<5>(x, params)?;
         let kobs = kon * conc + koff;
         if !kobs.is_finite() || kobs <= 0.0 {
             return None;
@@ -2430,20 +2419,8 @@ struct MorrisonKi;
 impl ParametricModel for MorrisonKi {
     impl_static_meta!("morrison_tight_binding_ki", "Morrison tight-binding Ki", EquationCategory::EnzymeKinetics, ["Vo", "Et", "Ki", "S", "Km"]);
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let i_conc = x.first().copied()?;
-        let (vo, et, ki, s_conc, km) = (params[0], params[1], params[2], params[3], params[4]);
-        if !i_conc.is_finite()
-            || i_conc < 0.0
-            || !vo.is_finite()
-            || !et.is_finite()
-            || et <= 0.0
-            || !ki.is_finite()
-            || ki <= 0.0
-            || !s_conc.is_finite()
-            || s_conc < 0.0
-            || !km.is_finite()
-            || km <= 0.0
-        {
+        let (i_conc, [vo, et, ki, s_conc, km]) = checked_eval_1d::<5>(x, params)?;
+        if i_conc < 0.0 || et <= 0.0 || ki <= 0.0 || s_conc < 0.0 || km <= 0.0 {
             return None;
         }
         let ki_app = ki * (1.0 + s_conc / km);

@@ -8,7 +8,7 @@ mod lint_policy;
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::rust_lex::{blank_comments_and_literals, strip_cfg_test_items};
+use crate::rust_lex::{blank_comments_and_literals, strip_cfg_test_items, strip_non_prod_rust_both};
 use crate::scan_util::{has_ext_ci, read_dir_paths_sorted, rel_slash};
 
 #[cfg(test)]
@@ -30,7 +30,9 @@ pub struct HygieneViolation {
 
 impl std::fmt::Display for HygieneViolation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}:{}: [{}] forbidden `{}`", self.path, self.line, self.rule, self.pattern)
+        // `lint-policy` patterns other than `allow(...)` escapes name a required setting that is absent.
+        let verb = if self.rule == "lint-policy" && !self.pattern.starts_with("allow(") { "missing required" } else { "forbidden" };
+        write!(f, "{}:{}: [{}] {verb} `{}`", self.path, self.line, self.rule, self.pattern)
     }
 }
 
@@ -49,6 +51,7 @@ pub(super) struct CachedRsFile {
     pub(super) src: String,
     blanked: Option<String>,
     prod: Option<String>,
+    prod_with_literals: Option<String>,
 }
 
 impl CachedRsFile {
@@ -62,6 +65,17 @@ impl CachedRsFile {
             self.prod = Some(strip_cfg_test_items(&blanked));
         }
         self.prod.as_deref().unwrap_or("")
+    }
+
+    pub(super) fn prod_with_literals(&mut self) -> &str {
+        if self.prod_with_literals.is_none() {
+            let stripped = strip_non_prod_rust_both(&self.src);
+            if self.prod.is_none() {
+                self.prod = Some(stripped.prod_code);
+            }
+            self.prod_with_literals = Some(stripped.no_comments_code);
+        }
+        self.prod_with_literals.as_deref().unwrap_or("")
     }
 }
 
@@ -82,7 +96,9 @@ impl WorkspaceRsCache {
 
     pub(super) fn get_mut(&mut self, root: &Path, rel: &str) -> Option<&mut CachedRsFile> {
         if !self.loaded.contains_key(rel) {
-            let entry = std::fs::read_to_string(root.join(rel)).map(|src| CachedRsFile { src, blanked: None, prod: None }).map_err(|_| ());
+            let entry = std::fs::read_to_string(root.join(rel))
+                .map(|src| CachedRsFile { src, blanked: None, prod: None, prod_with_literals: None })
+                .map_err(|_| ());
             self.loaded.insert(rel.to_owned(), entry);
         }
         self.loaded.get_mut(rel).and_then(|res| res.as_mut().ok())
@@ -105,9 +121,10 @@ fn walk_rs_fail_closed(root: &Path, dir: &Path, out: &mut Vec<String>, violation
         };
         if meta.file_type().is_symlink() {
             if has_ext_ci(&path, &["rs"])
-                || matches!(rel.as_str(), "crates" | "apps" | "xtask")
+                || matches!(rel.as_str(), "crates" | "apps" | "tools" | "xtask")
                 || rel.starts_with("crates/")
                 || rel.starts_with("apps/")
+                || rel.starts_with("tools/")
                 || rel.starts_with("xtask/")
             {
                 push_hyg(violations, rel, 1, "io-error", "symlinked source path");
@@ -144,7 +161,7 @@ mod tests {
 
     #[test]
     fn layering_metadata_patch_hygiene_lint_and_test_binary_rules() {
-        assert_eq!((TABLE.len(), classify("curvebook-platform")), (21, Some(Class::Layer(0))));
+        assert_eq!((TABLE.len(), classify("curvebook-platform")), (22, Some(Class::Layer(0))));
         assert!(ALLOWED_RAW_PROCESS_BASELINE.is_empty() && ALLOWED_UI_IO_BASELINE.is_empty());
         let clean = [
             c("curvebook-math", &[]),
@@ -227,5 +244,30 @@ mod tests {
         let hit = collapsed.find("std::net::TcpStream").expect("collapsed path");
         assert_eq!(line_map.get(hit).copied(), Some(3));
         assert_eq!(collapsed.len(), line_map.len());
+    }
+    /// `unsafe_code = "forbid"` binds only while the workspace declares it and every member inherits it.
+    #[test]
+    fn lint_policy_requires_forbid_unsafe_and_workspace_lint_inheritance() {
+        let dir = TestDir::new("layers-lints-bad");
+        dir.write("Cargo.toml", "[workspace.lints.clippy]\nunwrap_used = \"deny\"\n");
+        dir.write("crates/engine/Cargo.toml", "[package]\nname = \"e\"\n\n[lints]\nworkspace = true\n");
+        dir.write("crates/format/Cargo.toml", "[package]\nname = \"f\"\n");
+        dir.write("xtask/Cargo.toml", "[package]\nname = \"x\"\n\n[lints]\nworkspace = false\n");
+        let lint = check_lint_policy(dir.path());
+        let cargo_patterns: Vec<_> = lint.iter().map(|h| (h.path.as_str(), h.pattern)).collect();
+        assert_eq!(
+            cargo_patterns,
+            [
+                ("Cargo.toml", "string_slice = \"deny\""),
+                ("Cargo.toml", "unsafe_code = \"forbid\""),
+                ("crates/format/Cargo.toml", "[lints] workspace = true"),
+                ("xtask/Cargo.toml", "[lints] workspace = true"),
+            ]
+        );
+        assert!(lint.iter().all(|h| h.to_string().contains("missing required")), "{lint:?}");
+        let good = TestDir::new("layers-lints-ok");
+        good.write("Cargo.toml", "[workspace.lints.rust]\nunsafe_code = \"forbid\"\n\n[workspace.lints.clippy]\nstring_slice = \"deny\"\n");
+        good.write("apps/cli/Cargo.toml", "[package]\nname = \"c\"\n\n[lints]\nworkspace = true\n");
+        assert!(check_lint_policy(good.path()).iter().all(|h| !h.path.ends_with("Cargo.toml")));
     }
 }

@@ -622,6 +622,37 @@ impl AxisSpec {
         }
     }
 
+    /// Return `true` when `self` and `other` share the exact same scale transform and segment/break
+    /// structure required to belong to the same [`crate::AxisLinkGroup`] (`F5.3`).
+    #[must_use]
+    pub fn has_compatible_link_structure(&self, other: &Self) -> bool {
+        if self.segments.len() != other.segments.len() || self.segments.is_empty() {
+            return false;
+        }
+        for (a, b) in self.segments.iter().zip(&other.segments) {
+            if a.scale != b.scale {
+                return false;
+            }
+        }
+        if self.segments.len() >= 2 {
+            for idx in 0..self.segments.len() {
+                let (Some(a), Some(b)) = (self.segments.get(idx), other.segments.get(idx)) else {
+                    return false;
+                };
+                if (a.length_share - b.length_share).abs() > 1e-9 {
+                    return false;
+                }
+                if idx + 1 < self.segments.len() && a.max != b.max {
+                    return false;
+                }
+                if idx > 0 && a.min != b.min {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// Return the first non-finite float field name on this axis specification, if any.
     #[must_use]
     pub fn first_non_finite_float(&self) -> Option<&'static str> {
@@ -1050,6 +1081,9 @@ pub struct SeriesSpec {
     /// When `true`, renders raw data points/bars/lines/error bars; when `false`, renders only fitted regression overlays.
     #[serde(default = "default_true")]
     pub show_raw_data: bool,
+    /// User-dragged `(dx_pt, dy_pt)` offset for a direct line-end series label relative to its automatic anchor (`F5.8`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_label_offset_pt: Option<(f64, f64)>,
 }
 
 /// Horizontal cluster arrangement for `Grouped` and `Contingency` graphs (`docs/implementation/graphing-and-layouts.md` §2.2).
@@ -1292,6 +1326,9 @@ pub enum GraphAnnotation {
         dash: LineDashStyle,
         /// Stroke and arrowhead sRGB color.
         color: Rgba8,
+        /// Optional stem stroke width in typographic points (`None` inherits the `arrow` stroke role).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width_pt: Option<f64>,
     },
     /// Geometric highlight region (`Rectangle`, `RoundedRectangle`, or `Ellipse`) in canvas point coordinates.
     Shape {
@@ -1366,6 +1403,22 @@ pub enum GraphAnnotation {
     },
 }
 
+/// Legend display mode controlling whether direct line-end series labels replace the legend box (`F5.8`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum LegendMode {
+    /// Label 2–4 line/curve series directly at their right ends on `UnifiedV1` graphs when they fit without colliding or clipping; otherwise fall back to the standard legend.
+    #[default]
+    DirectIfFits,
+    /// Always use the standard legend box and suppress automatic direct line-end labels.
+    LegendOnly,
+}
+
+impl LegendMode {
+    const fn is_default(&self) -> bool {
+        matches!(self, Self::DirectIfFits)
+    }
+}
+
 /// Legend visibility, placement, and frame configuration on a [`GraphSpec`].
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LegendSpec {
@@ -1375,11 +1428,14 @@ pub struct LegendSpec {
     pub position_pt: Option<(f64, f64)>,
     /// When `true`, encloses the legend inside a bordered box.
     pub bordered: bool,
+    /// Direct-labelling mode (`DirectIfFits` default on `UnifiedV1`; `LegacyV1` always uses legend-only per `F2.11`).
+    #[serde(default, skip_serializing_if = "LegendMode::is_default")]
+    pub mode: LegendMode,
 }
 
 impl Default for LegendSpec {
     fn default() -> Self {
-        Self { visible: true, position_pt: None, bordered: false }
+        Self { visible: true, position_pt: None, bordered: false, mode: LegendMode::DirectIfFits }
     }
 }
 
@@ -1735,9 +1791,6 @@ pub struct GraphSpec {
     /// Display, alignment, cumulative, Gaussian overlay, and raw-table binning configuration on [`GraphKind::Histogram`].
     #[serde(default)]
     pub histogram: HistogramSpec,
-    /// When `true` on [`DiagnosticPlotKind::EstimationPlot`], connects matched paired observations with slope lines.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub estimation_paired_lines: bool,
     /// Configuration for [`DiagnosticPlotKind::EstimationPlot`] (effect size, comparison mode, bootstrap curve, and paired lines).
     #[serde(default, skip_serializing_if = "is_default_estimation_plot_spec")]
     pub estimation: EstimationPlotSpec,
@@ -1747,6 +1800,12 @@ pub struct GraphSpec {
     /// Figure-style profile and graph-level role overrides (`F2.1`, `F2.7`, `F2.11`, `R24.4a`).
     #[serde(default)]
     pub figure_style: crate::figure_style::FigureStyle,
+    /// When `true`, suppresses rendering excluded numeric observations as open grey marks under `UnifiedV1` (`F4.3`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_excluded_points: bool,
+    /// Per-graph dismissed advisory `ChartWarning` codes (`F5.10`, `FD11`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dismissed_advisories: Vec<String>,
 }
 
 /// Return `true` only when `archetype` is a `MultipleVariables` study-level meta-analysis table
@@ -1854,7 +1913,94 @@ fn gdo_marker(gdo: &GraphicalDataObject) -> Option<&MarkerStyle> {
     }
 }
 
+impl GraphicalDataObject {
+    /// Return `true` when this object's primary colour channels still match the palette swatch `swatch` (RGB).
+    #[must_use]
+    pub fn matches_palette_swatch(&self, swatch: Rgba8) -> bool {
+        gdo_matches_palette_swatch(self, swatch)
+    }
+
+    /// Borrow the marker style of this graphical object, if it draws point markers.
+    #[must_use]
+    pub fn marker_style(&self) -> Option<&MarkerStyle> {
+        gdo_marker(self)
+    }
+
+    /// Recolor this graphical object's primary colour channels to `swatch` (preserving existing fill alpha).
+    pub fn recolor(&mut self, swatch: Rgba8) {
+        recolor_gdo(self, swatch);
+    }
+
+    /// Set the marker shape on this graphical object when it draws point markers.
+    pub fn set_marker_shape(&mut self, shape: MarkerShape) {
+        match self {
+            Self::ScatterAndLine { marker, .. } | Self::BeforeAfterLines { marker, .. } => {
+                if let Some(m) = marker {
+                    m.shape = shape;
+                }
+            }
+            Self::AlignedDotPlot { marker, .. } => {
+                marker.shape = shape;
+            }
+            Self::BarWithReplicates { .. }
+            | Self::FloatingBar { .. }
+            | Self::BoxAndWhisker { .. }
+            | Self::Violin { .. }
+            | Self::KaplanMeierStep { .. }
+            | Self::PartsOfWhole { .. } => {}
+        }
+    }
+}
+
 impl GraphSpec {
+    /// Return `true` when `slot` on this graph is a continuous axis eligible for an [`crate::AxisLinkGroup`] (`F5.3`).
+    #[must_use]
+    pub fn axis_is_linkable(&self, slot: crate::project::AxisSlot) -> bool {
+        use crate::project::AxisSlot;
+        match self.kind {
+            GraphKind::Xy | GraphKind::Survival | GraphKind::Histogram => true,
+            GraphKind::Column | GraphKind::Grouped | GraphKind::Contingency => matches!(slot, AxisSlot::Y),
+            GraphKind::PartsOfWhole => false,
+            GraphKind::MultipleVariables => match slot {
+                AxisSlot::Y => true,
+                AxisSlot::X => !matches!(self.multivariate.as_ref().map(|m| &m.plot_mode), Some(MultivariatePlotMode::CategoricalSummary { .. })),
+            },
+            GraphKind::Diagnostic(diag) => match diag {
+                DiagnosticPlotKind::Heatmap | DiagnosticPlotKind::ParameterCorrelationHeatmap | DiagnosticPlotKind::Dendrogram => false,
+                DiagnosticPlotKind::ForestPlot => matches!(slot, AxisSlot::X),
+                DiagnosticPlotKind::EstimationPlot => matches!(slot, AxisSlot::Y),
+                DiagnosticPlotKind::Volcano
+                | DiagnosticPlotKind::BlandAltman
+                | DiagnosticPlotKind::RocCurve
+                | DiagnosticPlotKind::ResidualPlot
+                | DiagnosticPlotKind::NormalQqPlot
+                | DiagnosticPlotKind::HomoscedasticityPlot
+                | DiagnosticPlotKind::ActualVsPredictedPlot
+                | DiagnosticPlotKind::ResidualVsRowPlot
+                | DiagnosticPlotKind::GapStatisticPlot
+                | DiagnosticPlotKind::LognormalQqPlot
+                | DiagnosticPlotKind::PcaBiplot => true,
+            },
+        }
+    }
+
+    /// Borrow the [`AxisSpec`] corresponding to `slot`.
+    #[must_use]
+    pub const fn axis_for_slot(&self, slot: crate::project::AxisSlot) -> &AxisSpec {
+        match slot {
+            crate::project::AxisSlot::X => &self.x_axis,
+            crate::project::AxisSlot::Y => &self.y_axis,
+        }
+    }
+
+    /// Mutably borrow the [`AxisSpec`] corresponding to `slot`.
+    pub fn axis_for_slot_mut(&mut self, slot: crate::project::AxisSlot) -> &mut AxisSpec {
+        match slot {
+            crate::project::AxisSlot::X => &mut self.x_axis,
+            crate::project::AxisSlot::Y => &mut self.y_axis,
+        }
+    }
+
     /// Synthesize the canonical default [`GraphSpec`] for a newly created [`DataSheet`], honoring
     /// `TableArchetype` and `ColumnDesignHint` (`docs/implementation/data-tables-and-transforms.md` §2.2 &
     /// `docs/implementation/graphing-and-layouts.md` §2).
@@ -1894,6 +2040,7 @@ impl GraphSpec {
                 offset: SeriesOffsetSpec::default(),
                 bar_width_override_pt: None,
                 show_raw_data: true,
+                direct_label_offset_pt: None,
             });
         }
 
@@ -1982,11 +2129,12 @@ impl GraphSpec {
             forest_ratio_scale: None,
             heatmap_labels: HeatmapLabelSpec::default(),
             histogram: HistogramSpec::default(),
-            estimation_paired_lines: false,
             estimation: EstimationPlotSpec::default(),
             volcano: VolcanoSpec::default(),
             figure_style: crate::figure_style::FigureStyle::unified_v1(),
+            hide_excluded_points: false,
             custom_title: false,
+            dismissed_advisories: Vec::new(),
         }
     }
 
@@ -2200,7 +2348,14 @@ impl GraphSpec {
                         count = count.saturating_add(1);
                     }
                 }
-                GraphAnnotation::TextBox { .. } | GraphAnnotation::LineOrArrow { .. } | GraphAnnotation::EmbeddedImage { .. } => {}
+                GraphAnnotation::LineOrArrow { width_pt, .. } => {
+                    if let Some(w) = width_pt
+                        && (*w - target_defaults.arrow_pt).abs() > EPS
+                    {
+                        count = count.saturating_add(1);
+                    }
+                }
+                GraphAnnotation::TextBox { .. } | GraphAnnotation::EmbeddedImage { .. } => {}
             }
         }
 
@@ -2212,6 +2367,9 @@ impl GraphSpec {
     pub fn first_non_finite_float(&self) -> Option<&'static str> {
         if !self.canvas_size_pt.width.is_finite() || !self.canvas_size_pt.height.is_finite() {
             return Some("spec.canvas_size_pt");
+        }
+        if let Some(field) = self.figure_style.first_non_finite_float() {
+            return Some(field);
         }
         if let Some(field) = self.x_axis.first_non_finite_float() {
             return Some(field);
@@ -2231,6 +2389,9 @@ impl GraphSpec {
             }
             if series.bar_width_override_pt.is_some_and(|w| !w.is_finite()) {
                 return Some("spec.series.bar_width_override_pt");
+            }
+            if series.direct_label_offset_pt.is_some_and(|(dx, dy)| !dx.is_finite() || !dy.is_finite()) {
+                return Some("spec.series.direct_label_offset_pt");
             }
             if let Some(field) = series.y_error_bars.as_ref().and_then(error_bars_non_finite) {
                 return Some(field);
@@ -2305,6 +2466,7 @@ impl GraphSpec {
         if let Some(y2) = &self.y2_axis {
             y2.validate_geometry_and_bounds()?;
         }
+        self.figure_style.validate()?;
         if let Some(field) = self.first_non_finite_float() {
             return Err(DocError::InvalidGraphSpec { field, reason: "graph specification float must be finite" });
         }
@@ -2356,6 +2518,14 @@ impl GraphSpec {
         }
         if self.annotations.len() > MAX_GRAPH_ANNOTATIONS {
             return Err(geom_err("spec.annotations count exceeds maximum allowed MAX_GRAPH_ANNOTATIONS"));
+        }
+        if self.dismissed_advisories.len() > 64 {
+            return Err(geom_err("spec.dismissed_advisories count exceeds maximum allowed 64"));
+        }
+        for code in &self.dismissed_advisories {
+            if code.trim().is_empty() || code.len() > 128 {
+                return Err(geom_err("spec.dismissed_advisories entries must be non-empty and <= 128 bytes"));
+            }
         }
         for series in &self.series {
             series.source_sheet_id.validate_non_empty_bounded()?;
@@ -2446,7 +2616,14 @@ impl GraphSpec {
                         });
                     }
                 }
-                GraphAnnotation::LineOrArrow { .. } => {}
+                GraphAnnotation::LineOrArrow { width_pt, .. } => {
+                    if width_pt.is_some_and(|w| w <= 0.0) {
+                        return Err(DocError::InvalidGraphSpec {
+                            field: "spec.annotations.line_or_arrow.width_pt",
+                            reason: "spec.annotations.line_or_arrow width_pt must be > 0",
+                        });
+                    }
+                }
                 GraphAnnotation::EmbeddedImage { bounds_pt, crop, border, .. } => {
                     if bounds_pt.width <= 0.0 || bounds_pt.height <= 0.0 {
                         return Err(DocError::InvalidGraphSpec {
@@ -2609,21 +2786,24 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             heatmap_labels: HeatmapLabelSpec,
             #[serde(default)]
             histogram: HistogramSpec,
+            /// Legacy read-only fallback; `estimation.paired_lines` is the single source of truth.
             #[serde(default)]
-            estimation_paired_lines: bool,
+            estimation_paired_lines: Option<bool>,
             #[serde(default)]
             estimation: EstimationPlotSpec,
             #[serde(default)]
             volcano: VolcanoSpec,
             #[serde(default)]
             figure_style: crate::figure_style::FigureStyle,
+            #[serde(default)]
+            hide_excluded_points: bool,
+            #[serde(default)]
+            dismissed_advisories: Vec<String>,
         }
 
         let mut raw = RawGraphSpec::deserialize(deserializer)?;
-        if raw.estimation_paired_lines && !raw.estimation.paired_lines {
+        if raw.estimation_paired_lines == Some(true) {
             raw.estimation.paired_lines = true;
-        } else if raw.estimation.paired_lines && !raw.estimation_paired_lines {
-            raw.estimation_paired_lines = true;
         }
         let spec = Self {
             kind: raw.kind,
@@ -2653,12 +2833,12 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             forest_ratio_scale: raw.forest_ratio_scale,
             heatmap_labels: raw.heatmap_labels,
             histogram: raw.histogram,
-            estimation_paired_lines: raw.estimation_paired_lines,
             estimation: raw.estimation,
             volcano: raw.volcano,
             figure_style: raw.figure_style,
+            hide_excluded_points: raw.hide_excluded_points,
+            dismissed_advisories: raw.dismissed_advisories,
         };
-        spec.figure_style.validate().map_err(serde::de::Error::custom)?;
         spec.validate_geometry_and_bounds().map_err(serde::de::Error::custom)?;
         Ok(spec)
     }
@@ -2727,7 +2907,9 @@ impl GraphSpec {
     }
 }
 
-fn default_marker_shape(index: usize) -> MarkerShape {
+/// Return the canonical default [`MarkerShape`] for zero-based series index `index` (`F2.5`).
+#[must_use]
+pub fn default_marker_shape(index: usize) -> MarkerShape {
     const SHAPES: [MarkerShape; 6] =
         [MarkerShape::Circle, MarkerShape::Square, MarkerShape::TriangleUp, MarkerShape::TriangleDown, MarkerShape::Diamond, MarkerShape::Hexagon];
     SHAPES.get(index % SHAPES.len()).copied().unwrap_or(MarkerShape::Circle)
@@ -2945,9 +3127,14 @@ fn annotation_non_finite(ann: &GraphAnnotation) -> Option<&'static str> {
             }
             style.first_non_finite_float("spec.annotations.embedded_table.style")
         }
-        GraphAnnotation::LineOrArrow { start_pt, end_pt, .. } => {
-            (!start_pt.0.is_finite() || !start_pt.1.is_finite() || !end_pt.0.is_finite() || !end_pt.1.is_finite())
-                .then_some("spec.annotations.line_endpoints")
+        GraphAnnotation::LineOrArrow { start_pt, end_pt, width_pt, .. } => {
+            if !start_pt.0.is_finite() || !start_pt.1.is_finite() || !end_pt.0.is_finite() || !end_pt.1.is_finite() {
+                return Some("spec.annotations.line_endpoints");
+            }
+            if width_pt.is_some_and(|w| !w.is_finite()) {
+                return Some("spec.annotations.line_or_arrow.width_pt");
+            }
+            None
         }
         GraphAnnotation::Shape { bounds_pt, stroke_width_pt, .. } => {
             if !rect_is_finite(*bounds_pt) || !stroke_width_pt.is_finite() {

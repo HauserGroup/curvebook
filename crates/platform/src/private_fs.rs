@@ -407,14 +407,16 @@ pub const MAX_CONTROL_TOKEN_FILE_BYTES: usize = 4 * 1024;
 /// Returns a descriptive error string when the parent directory or file fails private-secret
 /// verification, the file does not exist or exceeds [`MAX_CONTROL_TOKEN_FILE_BYTES`], or the
 /// contents are invalid UTF-8 / invalid control-token syntax.
+#[cfg(any(feature = "control-auth", test))]
+fn control_token_parent_dir(path: &Path) -> &Path {
+    path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."))
+}
+
 #[cfg(feature = "control-auth")]
 pub fn read_control_token_file(path: &Path) -> Result<crate::ControlAuth, String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        verify_private_secret_dir(parent, "--control-token-file directory", true)
-            .map_err(|err| format!("unsafe --control-token-file `{}`: {err}", path.display()))?;
-    }
+    let parent = control_token_parent_dir(path);
+    verify_private_secret_dir(parent, "--control-token-file directory", true)
+        .map_err(|err| format!("unsafe --control-token-file `{}`: {err}", path.display()))?;
     let Some(buf) = read_private_secret_file(path, MAX_CONTROL_TOKEN_FILE_BYTES)
         .map_err(|err| format!("failed to read --control-token-file `{}`: {err}", path.display()))?
     else {
@@ -578,28 +580,40 @@ fn reject_unsafe_target_file(path: &Path, context: &str) -> Result<(), PlatformE
 // Unix implementation
 // ---------------------------------------------------------------------------
 
+fn cache_ok_only<T: Clone, E>(cell: &OnceLock<T>, resolve: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+    if let Some(cached) = cell.get() {
+        return Ok(cached.clone());
+    }
+    let value = resolve()?;
+    let _ = cell.set(value.clone());
+    Ok(value)
+}
+
+#[cfg(unix)]
+fn resolve_current_unix_uid() -> Result<u32, PlatformError> {
+    if let Ok(meta) = std::fs::metadata("/proc/self") {
+        return Ok(meta.uid());
+    }
+    for bin in ["/usr/bin/id", "/bin/id", "id"] {
+        if let Ok(output) = ProcessCommand::new(bin).arg("-u").run()
+            && output.success
+        {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if let Ok(uid) = text.trim().parse::<u32>() {
+                return Ok(uid);
+            }
+        }
+    }
+    Err(PlatformError::Io {
+        context: String::from("resolve current OS UID"),
+        message: String::from("unable to resolve current OS UID for private user directory fallback"),
+    })
+}
+
 #[cfg(unix)]
 pub(crate) fn current_unix_uid() -> Result<u32, PlatformError> {
-    static CACHED_UID: OnceLock<Result<u32, String>> = OnceLock::new();
-    CACHED_UID
-        .get_or_init(|| {
-            if let Ok(meta) = std::fs::metadata("/proc/self") {
-                return Ok(meta.uid());
-            }
-            for bin in ["/usr/bin/id", "/bin/id", "id"] {
-                if let Ok(output) = ProcessCommand::new(bin).arg("-u").run()
-                    && output.success
-                {
-                    let text = String::from_utf8_lossy(&output.stdout);
-                    if let Ok(uid) = text.trim().parse::<u32>() {
-                        return Ok(uid);
-                    }
-                }
-            }
-            Err(String::from("unable to resolve current OS UID for private user directory fallback"))
-        })
-        .clone()
-        .map_err(|message| PlatformError::Io { context: String::from("resolve current OS UID"), message })
+    static CACHED_UID: OnceLock<u32> = OnceLock::new();
+    cache_ok_only(&CACHED_UID, resolve_current_unix_uid)
 }
 
 #[cfg(unix)]
@@ -879,6 +893,17 @@ fn ensure_private_secret_dir_unix_with_hook(parent: &Path, before_create: &mut d
     Ok(())
 }
 
+fn map_secret_file_open_error(path: &Path, err: &std::io::Error) -> Result<Option<Vec<u8>>, PlatformError> {
+    if err.kind() == ErrorKind::NotFound {
+        return Ok(None);
+    }
+    #[cfg(unix)]
+    if crate::fs::is_unix_eloop(err) {
+        return Err(PlatformError::InvalidPath { reason: format!("refusing unsafe symlink control token file `{}`", path.display()) });
+    }
+    Err(io_err(&format!("open control token file `{}`", path.display()), err))
+}
+
 #[cfg(unix)]
 fn read_private_secret_file_unix(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, PlatformError> {
     let expected_uid = current_unix_uid()?;
@@ -921,7 +946,10 @@ fn read_private_secret_file_unix(path: &Path, max_bytes: usize) -> Result<Option
     if custom_flags != 0 {
         opts.custom_flags(custom_flags);
     }
-    let file = opts.open(path).map_err(|err| io_err(&format!("open control token file `{}`", path.display()), &err))?;
+    let file = match opts.open(path) {
+        Ok(file) => file,
+        Err(err) => return map_secret_file_open_error(path, &err),
+    };
     let fmeta = file.metadata().map_err(|err| io_err(&format!("inspect opened control token file `{}`", path.display()), &err))?;
     if !fmeta.file_type().is_file()
         || fmeta.uid() != expected_uid
@@ -951,26 +979,32 @@ fn path_to_utf8<'a>(path: &'a Path, label: &str) -> Result<&'a str, PlatformErro
 }
 
 #[cfg(windows)]
+fn resolve_current_windows_user_sid() -> Result<String, PlatformError> {
+    let output = ProcessCommand::new(windows_system32_program("whoami.exe"))
+        .args(["/user", "/fo", "csv", "/nh"])
+        .wall_timeout(Duration::from_secs(10))
+        .idle_timeout(Duration::from_secs(10))
+        .max_output_bytes(16 * 1024)
+        .run()
+        .map_err(|err| PlatformError::Io {
+            context: String::from("resolve current Windows user SID"),
+            message: format!("failed to run `whoami /user`: {err}"),
+        })?;
+    if !output.success {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(PlatformError::Io {
+            context: String::from("resolve current Windows user SID"),
+            message: format!("`whoami /user` exited with status {:?}: {}", output.status_code, stderr.trim()),
+        });
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_whoami_user_sid_csv(&stdout).map_err(|message| PlatformError::Io { context: String::from("resolve current Windows user SID"), message })
+}
+
+#[cfg(windows)]
 pub(crate) fn current_windows_user_sid() -> Result<String, PlatformError> {
-    static CACHED_SID: OnceLock<Result<String, String>> = OnceLock::new();
-    CACHED_SID
-        .get_or_init(|| {
-            let output = ProcessCommand::new(windows_system32_program("whoami.exe"))
-                .args(["/user", "/fo", "csv", "/nh"])
-                .wall_timeout(Duration::from_secs(10))
-                .idle_timeout(Duration::from_secs(10))
-                .max_output_bytes(16 * 1024)
-                .run()
-                .map_err(|err| format!("failed to run `whoami /user`: {err}"))?;
-            if !output.success {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(format!("`whoami /user` exited with status {:?}: {}", output.status_code, stderr.trim()));
-            }
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            parse_whoami_user_sid_csv(&stdout)
-        })
-        .clone()
-        .map_err(|message| PlatformError::Io { context: String::from("resolve current Windows user SID"), message })
+    static CACHED_SID: OnceLock<String> = OnceLock::new();
+    cache_ok_only(&CACHED_SID, resolve_current_windows_user_sid)
 }
 
 /// Read the owner, group, and DACL of `path` as an SDDL string through the Win32 security API
@@ -1177,7 +1211,10 @@ fn read_private_secret_file_windows(path: &Path, max_bytes: usize) -> Result<Opt
     let sid = current_windows_user_sid()?;
     verify_windows_sddl(path, &sid, WindowsPrivateObjectKind::TokenFileRead, "control token file")?;
 
-    let file = std::fs::File::open(path).map_err(|err| io_err(&format!("open control token file `{}`", path.display()), &err))?;
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) => return map_secret_file_open_error(path, &err),
+    };
     let fmeta = file.metadata().map_err(|err| io_err(&format!("inspect opened control token file `{}`", path.display()), &err))?;
     if is_unsafe_symlink_or_reparse(&fmeta) || !fmeta.file_type().is_file() {
         return Err(PlatformError::InvalidPath { reason: format!("control token file `{}` failed safety checks after open", path.display()) });
@@ -1744,15 +1781,22 @@ mod tests {
             assert!(matches!(ensure_private_secret_dir(&open_mid.join("leaf")), Err(PlatformError::InvalidPath { .. })));
             assert!(!open_mid.join("leaf").exists());
 
-            // 1b. User-owned 0o775 existing parent (standard Linux UPG umask 0002) is allowed,
-            // and the newly created missing child is still strictly 0o700.
+            // 1b. User-owned 0o775 existing parent: allowed when its group is the user's single-user
+            // private group (standard Linux UPG umask 0002), creating the missing child strictly
+            // 0o700; refused with nothing created under a shared group (macOS `staff`).
             let upg_mid = root.join("upg_mid");
             std::fs::create_dir(&upg_mid).unwrap();
             std::fs::set_permissions(&upg_mid, std::fs::Permissions::from_mode(0o775)).unwrap();
             let upg_leaf = upg_mid.join("nested").join("leaf");
-            ensure_private_secret_dir(&upg_leaf).unwrap();
-            assert_eq!(std::fs::symlink_metadata(upg_mid.join("nested")).unwrap().mode() & 0o777, 0o700);
-            assert_eq!(std::fs::symlink_metadata(&upg_leaf).unwrap().mode() & 0o777, 0o700);
+            let upg_gid = std::fs::symlink_metadata(&upg_mid).unwrap().gid();
+            if is_unix_single_user_private_group(current_unix_uid().unwrap(), upg_gid) {
+                ensure_private_secret_dir(&upg_leaf).unwrap();
+                assert_eq!(std::fs::symlink_metadata(upg_mid.join("nested")).unwrap().mode() & 0o777, 0o700);
+                assert_eq!(std::fs::symlink_metadata(&upg_leaf).unwrap().mode() & 0o777, 0o700);
+            } else {
+                assert!(matches!(ensure_private_secret_dir(&upg_leaf), Err(PlatformError::InvalidPath { .. })));
+                assert!(!upg_mid.join("nested").exists());
+            }
 
             // 2. Deterministic AlreadyExists race loser: symlink planted at intermediate component is rejected.
             let target_sym = root.join("race_sym").join("mid").join("leaf");
@@ -1847,6 +1891,71 @@ mod tests {
             assert!(write_private_secret_file(&control_token_file_path(&shared_dir, 9125), b"nope").is_err());
 
             let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn control_token_parent_dir_normalizes_bare_relative_filename_to_dot() {
+        assert_eq!(control_token_parent_dir(Path::new("control.token")), Path::new("."));
+        assert_eq!(control_token_parent_dir(Path::new("./control.token")), Path::new("."));
+        assert_eq!(control_token_parent_dir(Path::new("subdir/control.token")), Path::new("subdir"));
+    }
+
+    #[test]
+    fn cache_ok_only_retries_after_transient_error_and_caches_success() {
+        let cell: OnceLock<u32> = OnceLock::new();
+        let mut calls = 0u32;
+
+        let first: Result<u32, &'static str> = cache_ok_only(&cell, || {
+            calls += 1;
+            Err("transient failure")
+        });
+        assert_eq!(first, Err("transient failure"));
+        assert_eq!(calls, 1);
+        assert!(cell.get().is_none(), "transient errors must not be latched in OnceLock");
+
+        let second: Result<u32, &'static str> = cache_ok_only(&cell, || {
+            calls += 1;
+            Ok(42)
+        });
+        assert_eq!(second, Ok(42));
+        assert_eq!(calls, 2);
+
+        let third: Result<u32, &'static str> = cache_ok_only(&cell, || {
+            calls += 1;
+            Ok(99)
+        });
+        assert_eq!(third, Ok(42));
+        assert_eq!(calls, 2, "cached Ok value must be reused without re-running resolver");
+    }
+
+    #[test]
+    fn map_secret_file_open_error_maps_not_found_and_unix_eloop() {
+        let path = Path::new("/tmp/control-token");
+        let not_found = std::io::Error::from(ErrorKind::NotFound);
+        assert_eq!(map_secret_file_open_error(path, &not_found).expect("NotFound maps to Ok(None)"), None);
+
+        let perm_denied = std::io::Error::from(ErrorKind::PermissionDenied);
+        assert!(matches!(map_secret_file_open_error(path, &perm_denied), Err(PlatformError::Io { .. })));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt as _, symlink};
+            let dir = std::env::temp_dir().join(format!("cb-private-fs-eloop-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let target = dir.join("target");
+            let link = dir.join("link");
+            std::fs::write(&target, b"x").unwrap();
+            symlink(&target, &link).unwrap();
+            let nofollow = crate::fs::unix_o_nofollow().expect("O_NOFOLLOW defined on Unix");
+            let err = OpenOptions::new().read(true).custom_flags(nofollow).open(&link).unwrap_err();
+            assert!(
+                matches!(map_secret_file_open_error(&link, &err), Err(PlatformError::InvalidPath { .. })),
+                "Unix ELOOP from O_NOFOLLOW must map to InvalidPath, got {:?}",
+                map_secret_file_open_error(&link, &err)
+            );
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 }

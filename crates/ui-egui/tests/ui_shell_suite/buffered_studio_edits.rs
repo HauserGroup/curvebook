@@ -239,7 +239,7 @@ fn layout_margin_stepper_and_panel_size_flush_on_selection_switch() -> BoxRes {
     let b_a_before = panel_bounds(&driver, 0)?;
     let b_b_before = panel_bounds(&driver, 1)?;
     driver.state_mut().views.canvas_view.selected_panel_index = Some(0);
-    driver.state_mut().views.trailing_studio.panel_size_draft = Some(curvebook_ui_egui::egui_shell::trailing_studio::LayoutPanelSizeDraft {
+    driver.state_mut().views.trailing_studio.layout.panel_size_draft = Some(curvebook_ui_egui::egui_shell::trailing_studio::LayoutPanelSizeDraft {
         sheet_id: lay_id.clone(),
         item_id: item_a_id,
         panel_index: 0,
@@ -339,7 +339,7 @@ fn two_buffered_controls_survive_one_shot_journal_failure_and_retry_in_order() -
     driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
     driver.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE);
     driver.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE);
-    assert!(driver.state().views.trailing_studio.pending_edit.is_some());
+    assert!(driver.state().views.trailing_studio.buffered.pending_edit.is_some());
     assert_eq!(series_metrics(&driver)?, (s0, lw0));
 
     // 2. Arm a one-shot journal failure when focus moves to control B (lost-focus direct commit),
@@ -349,7 +349,7 @@ fn two_buffered_controls_survive_one_shot_journal_failure_and_retry_in_order() -
     click_studio_inspector(&mut driver, "inspector.graph.line_width_pt")?;
     driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
     assert_eq!(series_metrics(&driver)?, (s0, lw0), "doc must roll back on lost-focus journal failure");
-    assert!(driver.state().views.trailing_studio.pending_edit.is_some(), "control A must survive lost-focus journal failure");
+    assert!(driver.state().views.trailing_studio.buffered.pending_edit.is_some(), "control A must survive lost-focus journal failure");
 
     fail_next_journal.set(true);
     driver.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE);
@@ -358,11 +358,11 @@ fn two_buffered_controls_survive_one_shot_journal_failure_and_retry_in_order() -
     // Document must still be unchanged (journal failed), AND BOTH A (queued) and B (pending) must be preserved in order!
     assert_eq!(series_metrics(&driver)?, (s0, lw0), "doc must roll back on one-shot journal failure");
     assert_eq!(
-        driver.state().views.trailing_studio.queued_pending_edits.len(),
+        driver.state().views.trailing_studio.buffered.queued_pending_edits.len(),
         1,
         "earlier buffered control A must remain queued after transition failure"
     );
-    assert!(driver.state().views.trailing_studio.pending_edit.is_some(), "newer buffered control B must remain active in pending_edit");
+    assert!(driver.state().views.trailing_studio.buffered.pending_edit.is_some(), "newer buffered control B must remain active in pending_edit");
     assert!(driver.state().views.trailing_studio.has_effective_pending_edit(driver.state().app.document()));
 
     // 3. Journal recovers -> advancing time past pause retries BOTH edits in order and commits both to the document.
@@ -371,9 +371,9 @@ fn two_buffered_controls_survive_one_shot_journal_failure_and_retry_in_order() -
     let (s_after, lw_after) = series_metrics(&driver)?;
     assert!((s_after - (s0 + 2.0)).abs() < 1e-6, "control A symbol_size_pt must commit after retry: expected {}, got {s_after}", s0 + 2.0);
     assert!((lw_after - (lw0 + 0.5)).abs() < 1e-6, "control B line_width_pt must commit after retry: expected {}, got {lw_after}", lw0 + 0.5);
-    assert!(driver.state().views.trailing_studio.queued_pending_edits.is_empty());
-    assert!(driver.state().views.trailing_studio.pending_edit.is_none());
-    assert!(driver.state().views.trailing_studio.flushing_pending_edits.is_empty());
+    assert!(driver.state().views.trailing_studio.buffered.queued_pending_edits.is_empty());
+    assert!(driver.state().views.trailing_studio.buffered.pending_edit.is_none());
+    assert!(driver.state().views.trailing_studio.buffered.flushing_pending_edits.is_empty());
     Ok(())
 }
 
@@ -452,7 +452,7 @@ fn two_same_axis_buffered_edits_survive_journal_failure_and_timed_retry() -> Box
     driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
     driver.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE);
     driver.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE);
-    assert!(driver.state().views.trailing_studio.pending_edit.is_some());
+    assert!(driver.state().views.trailing_studio.buffered.pending_edit.is_some());
     assert_eq!(y_axis_metrics(&driver)?, (sw0, mt0));
 
     // 2. Arm a one-shot journal failure and click minor_ticks.plus twice (same Y axis!) before pause expires.
@@ -461,11 +461,11 @@ fn two_same_axis_buffered_edits_survive_journal_failure_and_timed_retry() -> Box
     click_studio_inspector(&mut driver, "inspector.graph.axes.minor_ticks.plus")?;
     assert_eq!(y_axis_metrics(&driver)?, (sw0, mt0), "doc must remain rolled back after journal failure");
     assert_eq!(
-        driver.state().views.trailing_studio.queued_pending_edits.len(),
+        driver.state().views.trailing_studio.buffered.queued_pending_edits.len(),
         1,
         "earlier Y-axis stroke_width edit must stay queued ahead of minor_ticks"
     );
-    assert!(driver.state().views.trailing_studio.pending_edit.is_some(), "newer Y-axis minor_ticks edit must stay in pending_edit");
+    assert!(driver.state().views.trailing_studio.buffered.pending_edit.is_some(), "newer Y-axis minor_ticks edit must stay in pending_edit");
 
     // 3. Timed retry flushes both queued stroke_width and active minor_ticks sequentially without overwriting stroke_width.
     driver.advance_time(0.6);
@@ -477,8 +477,8 @@ fn two_same_axis_buffered_edits_survive_journal_failure_and_timed_retry() -> Box
         sw0 + 1.0
     );
     assert_eq!(mt_after, mt0 + 2, "minor_ticks must also commit to Y-axis");
-    assert!(driver.state().views.trailing_studio.queued_pending_edits.is_empty());
-    assert!(driver.state().views.trailing_studio.pending_edit.is_none());
-    assert!(driver.state().views.trailing_studio.flushing_pending_edits.is_empty());
+    assert!(driver.state().views.trailing_studio.buffered.queued_pending_edits.is_empty());
+    assert!(driver.state().views.trailing_studio.buffered.pending_edit.is_none());
+    assert!(driver.state().views.trailing_studio.buffered.flushing_pending_edits.is_empty());
     Ok(())
 }

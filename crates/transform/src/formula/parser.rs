@@ -1505,8 +1505,7 @@ impl Parser {
         }
         let countif_level = if lower_name == "countif"
             && let Expr::Call { args: call_args, .. } = &expr
-            && call_args.len() == 2
-            && let (Expr::Var(var), Expr::Text(val)) = (&call_args[0], &call_args[1])
+            && let [Expr::Var(var), Expr::Text(val)] = call_args.as_slice()
             && let Some((str_start, str_end)) = second_arg_text_span
         {
             Some((var.clone(), str_start, str_end, val.clone()))
@@ -1998,10 +1997,10 @@ fn validate_frame_bounds(start: &FrameBound, end: &FrameBound, pos: usize) -> Re
 
 fn normalize_special_call(pos: usize, name: String, args: Vec<Expr>) -> Result<Expr, TransformError> {
     if name.eq_ignore_ascii_case("col") {
-        if args.len() != 1 {
+        let [arg0] = args.as_slice() else {
             return Err(TransformError::ArityMismatch { function: String::from("col"), expected: String::from("1"), actual: args.len() });
-        }
-        return match &args[0] {
+        };
+        return match arg0 {
             Expr::Text(col_name) => Ok(Expr::Var(VarRef::ColumnByName(col_name.clone()))),
             Expr::Number(v) if *v >= 0.0 && v.fract() == 0.0 && *v <= (usize::MAX as f64) =>
             {
@@ -2015,10 +2014,10 @@ fn normalize_special_call(pos: usize, name: String, args: Vec<Expr>) -> Result<E
         };
     }
     if name.eq_ignore_ascii_case("info") {
-        if args.len() != 1 {
+        let [arg0] = args.as_slice() else {
             return Err(TransformError::ArityMismatch { function: String::from("Info"), expected: String::from("1"), actual: args.len() });
-        }
-        return match &args[0] {
+        };
+        return match arg0 {
             Expr::Text(key) => Ok(Expr::Var(VarRef::InfoConstant(key.clone()))),
             Expr::Var(VarRef::Ident(key) | VarRef::Bracketed(key)) => Ok(Expr::Var(VarRef::InfoConstant(key.clone()))),
             _ => {

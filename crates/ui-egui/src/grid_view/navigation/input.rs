@@ -127,6 +127,20 @@ pub(crate) fn apply_type_text_to_x_cell(
     }
 
     if text.contains('\n') || text.contains('\t') {
+        const MAX_X_PASTE_BYTES: usize = 16 * 1024 * 1024;
+        if text.len() > MAX_X_PASTE_BYTES {
+            return Err(curvebook_engine::EngineError::with_code(
+                curvebook_doc::ErrorCode::BadInput,
+                format!("X-column paste payload ({} bytes) exceeds maximum allowed size ({MAX_X_PASTE_BYTES} bytes)", text.len()),
+            ));
+        }
+        let line_count = text.lines().count();
+        if x_row.saturating_add(line_count) > curvebook_doc::MAX_ROWS {
+            return Err(curvebook_engine::EngineError::with_code(
+                curvebook_doc::ErrorCode::BadInput,
+                format!("X-column paste would reach row {} exceeding MAX_ROWS ({})", x_row.saturating_add(line_count), curvebook_doc::MAX_ROWS),
+            ));
+        }
         let preset = app.locale_preset.clone();
         let x_subcol_count = app.document().data_sheet(sheet_id).map_or(1, |ds| match &ds.archetype {
             TableArchetype::Xy(xy) => xy.x_cells.first().map_or(1, Vec::len).max(1),
@@ -378,7 +392,7 @@ fn prepare_clear_selected_cells(ds: &DataSheet, grid: &GridViewState) -> ClearSe
                 return ClearSelectionPlan::LinkBlocked;
             }
         }
-        GridClipboardTarget::WholeSheetFallback => return ClearSelectionPlan::NothingToClear,
+        GridClipboardTarget::WholeSheetFallback | GridClipboardTarget::XCell { .. } => return ClearSelectionPlan::NothingToClear,
     }
     let requests = target.clear_cells_requests(ds);
     if requests.is_empty() {
@@ -411,6 +425,15 @@ fn apply_grid_nav_event(app: &mut crate::UiApp, event: GridNavEvent) -> Result<c
     let mut outcome = crate::interaction::UiEventOutcome { handled: true, action: String::from("grid_core.nav"), ..Default::default() };
 
     if matches!(event, GridNavEvent::ClearSelection) {
+        // An active X/Time cell is cleared through the same path as `ui.table.clear` (`CB-1026`).
+        let x_active = app.session.document().active_sheet_id.as_ref().is_some_and(|sid| app.grid.active_x_cell_for_sheet(sid).is_some());
+        if x_active {
+            let payload = crate::control_io::ui_commands::table_and_graph::dispatch_ui_table_clear(app, &serde_json::json!({}))?;
+            outcome.action = String::from("grid_core.clear_selection");
+            outcome.command_result = Some(payload);
+            app.grid.refresh_selection_stats(app.session.document());
+            return Ok(outcome);
+        }
         let prepared = {
             let doc = app.session.document();
             let Some(ds) = doc.active_sheet_id.as_ref().and_then(|sid| doc.data_sheet(sid)) else {
@@ -477,4 +500,21 @@ fn apply_grid_nav_event(app: &mut crate::UiApp, event: GridNavEvent) -> Result<c
     }
 
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{DataSheet, ProjectDocument, SubcolumnMode, TableArchetype, XyTable};
+    use curvebook_engine::Session;
+
+    #[test]
+    fn cb773_apply_type_text_to_x_cell_rejects_rows_exceeding_max_rows_before_alloc() {
+        let mut doc = ProjectDocument::new("X Paste Cap").unwrap();
+        let xy = XyTable::new(SubcolumnMode::Single, 1, 3).unwrap();
+        doc.add_data_sheet(DataSheet::new("xy-1", "XY", TableArchetype::Xy(xy)).unwrap()).unwrap();
+        let mut app = crate::UiApp::from_session(Session::from_document(doc));
+        let err = apply_type_text_to_x_cell(&mut app, &SheetId::new("xy-1"), None, curvebook_doc::MAX_ROWS - 1, 0, "1\n2\n3", false, false);
+        assert!(err.is_err(), "multi-line X paste exceeding MAX_ROWS must fail before allocating");
+    }
 }

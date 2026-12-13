@@ -46,7 +46,10 @@ jobs:
         timeout-minutes: 25
         run: |
           set -euo pipefail
-          cargo llvm-cov --no-report \
+          # Informational job: instrumentation slows tests enough to trip
+          # wall-clock budgets that ci.yml enforces on normal builds, so test
+          # failures here still produce a report instead of failing the run.
+          cargo llvm-cov --no-report --ignore-run-fail \
             --package curvebook-math \
             --package curvebook-stats \
             --package curvebook-fit \

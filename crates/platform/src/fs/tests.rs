@@ -111,6 +111,7 @@ fn read_regular_file_rejects_fifo_symlink_to_fifo_and_char_device_without_blocki
     let start = Instant::now();
     assert!(matches!(read_regular_file_bytes(&fifo, 1024), Err(PlatformError::InvalidPath { .. })));
     assert!(matches!(read_regular_file_bytes_if_exists(&fifo, 1024), Err(PlatformError::InvalidPath { .. })));
+    assert!(matches!(super::open_regular_file_readonly(&fifo), Err(PlatformError::InvalidPath { .. })));
 
     // GAP-04-04: directly exercise the O_NONBLOCK open + fstat path on the raw FIFO without
     // pre-open `metadata()`, proving a TOCTOU swap to a FIFO returns `InvalidPath` immediately
@@ -122,6 +123,7 @@ fn read_regular_file_rejects_fifo_symlink_to_fifo_and_char_device_without_blocki
     let fifo_link = dir.join("link_to_fifo.csv");
     std::os::unix::fs::symlink(&fifo, &fifo_link).unwrap();
     assert!(matches!(read_regular_file_bytes(&fifo_link, 1024), Err(PlatformError::InvalidPath { .. })));
+    assert!(matches!(super::open_regular_file_readonly(&fifo_link), Err(PlatformError::InvalidPath { .. })));
     assert!(matches!(super::open_nonblocking_regular_file(&fifo_link, 1024, false), Err(PlatformError::InvalidPath { .. })));
 
     let dev_zero = Path::new("/dev/zero");
@@ -653,6 +655,39 @@ fn paths_refer_to_same_file_canonicalizes_parent_for_nonexistent_leaves() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
+#[test]
+fn canonical_path_of_missing_leaf_resolves_symlinked_parents_and_rejects_present_or_dangling_leaves() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir("missing-leaf-canon");
+    let real_sub = dir.join("real");
+    std::fs::create_dir(&real_sub).unwrap();
+    let link_sub = dir.join("alias");
+    symlink(&real_sub, &link_sub).unwrap();
+    let canon_real = std::fs::canonicalize(&real_sub).unwrap();
+
+    // A missing leaf under a symlinked parent gets the canonical parent's spelling.
+    assert_eq!(super::canonical_path_of_missing_leaf(&link_sub.join("gone.csv")), Some(canon_real.join("gone.csv")));
+    assert_eq!(super::canonical_path_of_missing_leaf(&real_sub.join("gone.csv")), Some(canon_real.join("gone.csv")));
+
+    // An existing leaf is not "missing".
+    std::fs::write(real_sub.join("here.csv"), b"1\n").unwrap();
+    assert_eq!(super::canonical_path_of_missing_leaf(&link_sub.join("here.csv")), None);
+
+    // A dangling symlink is present as an entry, with or without a trailing `/` or `/.`.
+    symlink(dir.join("nowhere.csv"), real_sub.join("dangling.csv")).unwrap();
+    for spelled in ["dangling.csv", "dangling.csv/", "dangling.csv/."] {
+        assert_eq!(super::canonical_path_of_missing_leaf(&link_sub.join(spelled)), None, "{spelled}");
+    }
+
+    // A missing parent cannot be canonicalized; a path without a file name has no leaf.
+    assert_eq!(super::canonical_path_of_missing_leaf(&dir.join("absent-dir").join("x.csv")), None);
+    assert_eq!(super::canonical_path_of_missing_leaf(Path::new("/")), None);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn windows_write_lock_dir_is_isolated_per_sid() {
     let base = Path::new("/tmp/test-temp");
@@ -678,4 +713,25 @@ fn exported_pid_and_unix_flags_work() {
         assert!(super::is_unix_eloop(&err), "expected ELOOP from O_NOFOLLOW, got {err:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+#[test]
+fn read_regular_file_bytes_no_symlink_if_exists_handles_missing_regular_oversized_and_symlink() {
+    let dir = temp_dir("read-no-symlink");
+    let missing = dir.join("missing.json");
+    assert_eq!(super::read_regular_file_bytes_no_symlink_if_exists(&missing, 1024).unwrap(), None);
+
+    let real = dir.join("real.json");
+    std::fs::write(&real, b"hello world").unwrap();
+    assert_eq!(super::read_regular_file_bytes_no_symlink_if_exists(&real, 1024).unwrap().as_deref(), Some(&b"hello world"[..]));
+    assert!(matches!(super::read_regular_file_bytes_no_symlink_if_exists(&real, 4), Err(PlatformError::FileTooLarge { .. })));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let link = dir.join("link.json");
+        symlink(&real, &link).unwrap();
+        assert!(matches!(super::read_regular_file_bytes_no_symlink_if_exists(&link, 1024), Err(PlatformError::PathEscape { .. })));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

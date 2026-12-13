@@ -26,4 +26,5 @@ serde_json = { workspace = true }
 
 [dev-dependencies]
 curvebook-chart = { workspace = true }
+curvebook-testkit = { workspace = true }
 proptest = { workspace = true }

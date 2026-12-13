@@ -10,7 +10,7 @@
 //! - Native `egui` `EguiHumanPathDriver` port of `r10_1` + `ui.inspect` parity + CJK/IME commit +
 //!   undo/`ops.journal` parity (activated once Wave 2 `data_grid` & `stat_anova_modal` merge).
 
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use curvebook_doc::{
     AnalysisKind, Cell, CellCoord, CellValue, ColumnDesignHint, ColumnTable, DataSheet, MultiplicityMethod, ProjectDocument, SheetId, TableArchetype,
@@ -18,6 +18,7 @@ use curvebook_doc::{
 use curvebook_engine::Session;
 use curvebook_format::recovery::CrashRecoveryJournal;
 use curvebook_format::{DirectoryJournalBackend, JOURNAL_FILE_NAME};
+use curvebook_testkit::TempDirGuard;
 use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
 use curvebook_ui_egui::egui_shell::driver::{BETA_LOCALE_CODES, EguiHumanPathDriver, TextBleedPolicy, build_driver_font_definitions};
 use curvebook_ui_egui::egui_shell::inspect_bridge::{
@@ -124,22 +125,6 @@ fn build_one_million_cell_column_doc() -> ProjectDocument {
     doc.add_data_sheet(sheet).expect("add 1M column sheet");
     doc.select_in_navigator(&SheetId::from("col-1m")).expect("select 1M column sheet");
     doc
-}
-
-fn temp_journal_dir(label: &str) -> std::path::PathBuf {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!("cb-r15-2-{label}-{}-{nanos}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("create temp journal dir");
-    dir
-}
-
-struct TempDirCleanup(std::path::PathBuf);
-
-impl Drop for TempDirCleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 fn run_egui_1m_column_benchmark(dpi_scale: f64, steady_frames: usize, input_events: usize) -> BackendBenchReport {
@@ -549,9 +534,8 @@ fn r15_2_egui_1m_column_ci_smoke() {
 
 #[test]
 fn r15_2_egui_r10_1_anova_human_path_cjk_inspect_and_journal() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = temp_journal_dir("egui-r10-1");
-    let _cleanup = TempDirCleanup(dir.clone());
-    let (session, mut journal, _report) = Session::open_dir_with_recovery(&dir, "egui-qa", 300_000, 1_000)?;
+    let dir = TempDirGuard::new("r15-2-egui-r10-1")?;
+    let (session, mut journal, _report) = Session::open_dir_with_recovery(dir.path(), "egui-qa", 300_000, 1_000)?;
 
     let mut app = UiApp::from_session(session);
     app.execute_command("sheet.createData", json!({ "sheet_id": "col-spike", "title": "Drug Dose Assay", "kind": "column", "cols": 3, "rows": 6 }))?;
@@ -604,8 +588,8 @@ fn r15_2_egui_r10_1_anova_human_path_cjk_inspect_and_journal() -> Result<(), Box
     if let Some(j) = driver.state_mut().journal.take() {
         drop(j.abandon());
     }
-    assert!(dir.join(JOURNAL_FILE_NAME).exists());
-    let (recovered, _rec_j, _rep) = Session::open_dir_with_recovery(&dir, "egui-qa-recover", 300_000, 305_000)?;
+    assert!(dir.child(JOURNAL_FILE_NAME).exists());
+    let (recovered, _rec_j, _rep) = Session::open_dir_with_recovery(dir.path(), "egui-qa-recover", 300_000, 305_000)?;
     if let TableArchetype::Column(col) = &recovered.document().data_sheets[0].archetype {
         assert_eq!(col.data_sets[0].title, "対照群");
         assert_eq!(col.data_sets[0].cell(5, 0).map(|c| &c.value), Some(&CellValue::Text(String::from("用量反応"))));

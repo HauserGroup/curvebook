@@ -2,9 +2,8 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use crate::common::{TestRes, ensure};
+use crate::common::{TestRes, build_mv_sheet, ensure, new_shell_app, run_cmd};
 use crate::human_wf_common::{EguiWfHarness, default_viewport};
-use crate::suite_helpers::{build_mv_sheet, new_shell_app, run_cmd};
 use curvebook_chart::compile_graph;
 use curvebook_doc::{
     Cell, ColorChannelMapping, DataSheet, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec, GraphSheet, GraphSpec, GraphicalDataObject, GroupedTable,

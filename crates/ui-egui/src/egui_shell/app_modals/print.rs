@@ -9,11 +9,12 @@ use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::FormCtx;
-use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
+use super::super::inspect_bridge::ModalCaptureReport;
+use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal_with_close};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer, report_from_capture};
-use super::{AppModalFrameReport, AppModalsEguiState};
+use super::AppModalsEguiState;
+use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
 
 // ============================================================================
 // 5. Print & About Modals (§8.14)
@@ -26,18 +27,19 @@ pub(super) fn render_print_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     let locale = normalize_locale(&app.locale);
     let title = tr(locale, "toolbar.print");
     let (inner_w, max_h, body_w) = modal_bounds(ctx, 560.0);
     let pd = app.canvas_dialogs.print.clone();
 
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
 
+    let close_lbl = tr(locale, "btn.close");
     let wants_kb_before = ctx.egui_wants_keyboard_input();
-    let capture = show_scrolled_modal(
+    let (capture, close_clicked) = show_scrolled_modal_with_close(
         ctx,
         meta,
         ScrolledModalCfg {
@@ -52,6 +54,8 @@ pub(super) fn render_print_modal(
             body_max_h: (max_h - 108.0).max(100.0),
             footer_separator: true,
         },
+        "dialog.print.close",
+        close_lbl,
         &mut (&mut *state, &mut *intents),
         |_, _, _| {},
         |ui, meta, (state, intents)| {
@@ -271,9 +275,14 @@ pub(super) fn render_print_modal(
         },
     );
 
-    if !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+    if close_clicked {
+        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+    } else if !wants_kb_before
+        && !ctx.egui_wants_keyboard_input()
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
+    {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
 
-    report_from_capture(capture)
+    capture
 }

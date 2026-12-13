@@ -7,13 +7,11 @@ use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::FormCtx;
+use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, app_destructive_button, modal_bounds, render_trailing_modal_footer, report_from_capture};
-use super::{
-    AppModalFrameReport, AppModalsEguiState, UnsavedChangesPromptContext, UnsavedCloseAction, WriteConflictAction, WriteConflictKind,
-    WriteConflictPrompt,
-};
+use super::helpers::{AppBtn, app_button, app_destructive_button, modal_bounds, render_trailing_modal_footer};
+use super::{AppModalsEguiState, UnsavedChangesPromptContext, UnsavedCloseAction, WriteConflictAction, WriteConflictKind, WriteConflictPrompt};
 
 // ============================================================================
 // 1. Unsaved Changes Modal
@@ -26,12 +24,12 @@ pub(super) fn render_unsaved_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     let locale = normalize_locale(&app.locale);
     let title = tr(locale, "w6.view.shell.unsaved_title");
     let (inner_w, max_h, body_w) = modal_bounds(ctx, 480.0);
 
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::ResolveUnsavedChanges { action: UnsavedCloseAction::Cancel });
     }
 
@@ -145,11 +143,14 @@ pub(super) fn render_unsaved_modal(
         },
     );
 
-    if !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+    if !wants_kb_before
+        && !ctx.egui_wants_keyboard_input()
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
+    {
         intents.push(UiIntent::ResolveUnsavedChanges { action: UnsavedCloseAction::Save });
     }
 
-    report_from_capture(capture)
+    capture
 }
 
 // ============================================================================
@@ -163,7 +164,7 @@ pub(super) fn render_write_conflict_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     let locale = normalize_locale(&app.locale);
     let title = match prompt.kind {
         WriteConflictKind::ExternalModification => {
@@ -173,7 +174,7 @@ pub(super) fn render_write_conflict_modal(
     };
     let (inner_w, max_h, body_w) = modal_bounds(ctx, 500.0);
 
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::ResolveWriteConflict { action: WriteConflictAction::Cancel });
     }
 
@@ -288,11 +289,14 @@ pub(super) fn render_write_conflict_modal(
         },
     );
 
-    if !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+    if !wants_kb_before
+        && !ctx.egui_wants_keyboard_input()
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
+    {
         intents.push(UiIntent::ResolveWriteConflict { action: WriteConflictAction::SaveAs });
     }
 
-    report_from_capture(capture)
+    capture
 }
 
 // ============================================================================
@@ -395,12 +399,12 @@ pub(super) fn render_find_replace_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     let locale = normalize_locale(&app.locale);
     let title = tr(locale, "menu.edit.find");
     let (inner_w, max_h, body_w) = modal_bounds(ctx, 460.0);
 
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::CloseFindReplace);
     }
 
@@ -587,9 +591,9 @@ pub(super) fn render_find_replace_modal(
     );
 
     if !state.find_replace.find_query.is_empty() && !ctx.egui_wants_keyboard_input() {
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, Key::Enter)) {
+        if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::SHIFT, Key::Enter) {
             push_find_previous_on_active_sheet(app, state, intents);
-        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+        } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter) {
             intents.push(UiIntent::ExecuteFindReplace {
                 replace_all: false,
                 find_query: state.find_replace.find_query.clone(),
@@ -600,5 +604,5 @@ pub(super) fn render_find_replace_modal(
         }
     }
 
-    report_from_capture(capture)
+    capture
 }

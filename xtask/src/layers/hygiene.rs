@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::deps::{ALLOWED_RAW_PROCESS_BASELINE, ALLOWED_UI_IO_BASELINE};
+use super::deps::{ALLOWED_RAW_AMBIENT_FS_BASELINE, ALLOWED_RAW_PROCESS_BASELINE, ALLOWED_UI_IO_BASELINE};
 #[cfg(test)]
 use super::sort_dedup_hygiene;
 use super::{HygieneViolation, WorkspaceRsCache, push_hyg};
@@ -10,6 +10,7 @@ use crate::rust_lex::{CfgTestSubmoduleCache, is_word_at};
 use crate::scan_util::next_ident_pattern_match;
 
 const RAW_PROCESS_PATTERNS: &str = "std::process::Command::new std::process::Command process::Command::new process::Command std::process::*";
+const RAW_AMBIENT_FS_PATTERNS: &str = "std::fs::OpenOptions fs::OpenOptions std::fs::canonicalize fs::canonicalize";
 const UI_IO_SHARED_PATHS: &str = "std::fs::write fs::write std::fs::remove_file fs::remove_file std::fs::remove_dir_all fs::remove_dir_all std::fs::remove_dir fs::remove_dir std::fs::create_dir_all fs::create_dir_all std::fs::create_dir fs::create_dir std::fs::set_permissions fs::set_permissions std::fs::hard_link fs::hard_link std::os::unix::fs::symlink os::unix::fs::symlink unix::fs::symlink fs::symlink std::os::unix::fs::* os::unix::fs::* unix::fs::* std::os::windows::fs::symlink_file std::os::windows::fs::symlink_dir os::windows::fs::symlink_file os::windows::fs::symlink_dir windows::fs::symlink_file windows::fs::symlink_dir fs::symlink_file fs::symlink_dir std::os::windows::fs::* os::windows::fs::* windows::fs::* std::fs::copy fs::copy std::fs::rename fs::rename std::fs::* std::process::Command process::Command std::process::*";
 const UI_IO_EXTRA_EXPR: &str =
     "std::fs::File::create_new File::create_new std::fs::File::create File::create std::fs::File::options File::options OpenOptions Command::new";
@@ -17,6 +18,7 @@ const UI_IO_EXTRA_USE: &str = "std::fs::File fs::File std::fs::OpenOptions fs::O
 const UI_IO_MOD_ALIASES: &str = "std::fs fs std::os os std::os::unix os::unix unix std::os::unix::fs os::unix::fs unix::fs std::os::windows os::windows windows std::os::windows::fs os::windows::fs windows::fs std::process process";
 
 const RAW_PROCESS_PREFILTER: &[&str] = &["process"];
+const RAW_AMBIENT_FS_PREFILTER: &[&str] = &["OpenOptions", "canonicalize"];
 const UI_IO_PREFILTER: &[&str] = &["fs", "os", "process", "OpenOptions", "Command", "File"];
 
 #[cfg(test)]
@@ -36,8 +38,9 @@ pub(super) fn check_source_hygiene_cached(root: &Path, cache: &mut WorkspaceRsCa
         let in_ui_path = rel.starts_with("crates/ui-egui/src/");
         let exempt_by_path = rel.starts_with("crates/platform/src/")
             || rel.starts_with("xtask/")
+            || rel.starts_with("tools/")
             || rel.starts_with("tests/")
-            || matches!(rel.split('/').collect::<Vec<_>>().as_slice(), ["crates" | "apps", _, "tests", ..]);
+            || matches!(rel.split('/').collect::<Vec<_>>().as_slice(), ["crates" | "apps" | "tools", _, "tests", ..]);
         if exempt_by_path && !in_ui_path {
             continue;
         }
@@ -51,21 +54,37 @@ pub(super) fn check_source_hygiene_cached(root: &Path, cache: &mut WorkspaceRsCa
             push_hyg(violations, rel, 1, "io-error", "unreadable source file");
             continue;
         };
-        let prod = file.prod();
-        if !exempt_process && !ALLOWED_RAW_PROCESS_BASELINE.contains(&rel.as_str()) {
-            scan_patterns(&rel, prod, "raw-process", &[RAW_PROCESS_PATTERNS], RAW_PROCESS_PREFILTER, violations);
-            scan_use_statements(
-                &rel,
-                prod,
-                "raw-process",
-                &["std::process::Command process::Command std::process::*"],
-                "std::process process",
-                violations,
-            );
+        let in_ambient_fs_scope = !exempt_process
+            && (rel.starts_with("crates/ui-egui/src/")
+                || rel.starts_with("crates/engine/src/")
+                || rel.starts_with("crates/mcp/src/")
+                || rel.starts_with("crates/format/src/")
+                || matches!(rel.split('/').collect::<Vec<_>>().as_slice(), ["apps", _, "src", ..]));
+        {
+            let prod = file.prod();
+            if !exempt_process && !ALLOWED_RAW_PROCESS_BASELINE.contains(&rel.as_str()) {
+                scan_patterns(&rel, prod, "raw-process", &[RAW_PROCESS_PATTERNS], RAW_PROCESS_PREFILTER, violations);
+                scan_use_statements(
+                    &rel,
+                    prod,
+                    "raw-process",
+                    &["std::process::Command process::Command std::process::*"],
+                    "std::process process",
+                    violations,
+                );
+            }
+            if in_ambient_fs_scope && !ALLOWED_RAW_AMBIENT_FS_BASELINE.contains(&rel.as_str()) {
+                scan_patterns(&rel, prod, "raw-ambient-fs", &[RAW_AMBIENT_FS_PATTERNS], RAW_AMBIENT_FS_PREFILTER, violations);
+                scan_use_statements(&rel, prod, "raw-ambient-fs", &[RAW_AMBIENT_FS_PATTERNS], "", violations);
+            }
+            if in_ui_src && !ALLOWED_UI_IO_BASELINE.contains(&rel.as_str()) {
+                scan_patterns(&rel, prod, "ui-raw-io", &[UI_IO_SHARED_PATHS, UI_IO_EXTRA_EXPR], UI_IO_PREFILTER, violations);
+                scan_use_statements(&rel, prod, "ui-raw-io", &[UI_IO_SHARED_PATHS, UI_IO_EXTRA_USE], UI_IO_MOD_ALIASES, violations);
+            }
         }
-        if in_ui_src && !ALLOWED_UI_IO_BASELINE.contains(&rel.as_str()) {
-            scan_patterns(&rel, prod, "ui-raw-io", &[UI_IO_SHARED_PATHS, UI_IO_EXTRA_EXPR], UI_IO_PREFILTER, violations);
-            scan_use_statements(&rel, prod, "ui-raw-io", &[UI_IO_SHARED_PATHS, UI_IO_EXTRA_USE], UI_IO_MOD_ALIASES, violations);
+        if in_ui_src {
+            let prod_lits = file.prod_with_literals();
+            scan_ui_locale_corrupt(&rel, prod_lits, violations);
         }
     }
 }
@@ -232,5 +251,92 @@ pub(crate) fn expand_use_tree_items(prefix: &str, tree: &str, out: &mut Vec<UseB
     };
     if !resolved.is_empty() {
         out.push(UseBinding { path: resolved, alias: alias.map(str::to_owned) });
+    }
+}
+
+fn scan_ui_locale_corrupt(rel: &str, prod_with_literals: &str, out: &mut Vec<HygieneViolation>) {
+    if !prod_with_literals.contains(".replace") {
+        return;
+    }
+    let bytes = prod_with_literals.as_bytes();
+    let mut pos = 0usize;
+    while let Some(offset) = prod_with_literals.get(pos..).and_then(|s| s.find(".replace")) {
+        let hit = pos + offset;
+        let after_name = hit + ".replace".len();
+        pos = after_name;
+        if bytes.get(after_name).is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_') {
+            continue;
+        }
+        let Some(rest) = prod_with_literals.get(after_name..) else { continue };
+        let Some(inner) = rest.trim_start().strip_prefix('(') else { continue };
+        let inner = inner.trim_start();
+        let (first_pat, after_first) = if let Some(tail) = inner.strip_prefix("','") {
+            (".replace(',', \".\")", tail)
+        } else if let Some(tail) = inner.strip_prefix("\",\"") {
+            (".replace(\",\", \".\")", tail)
+        } else {
+            continue;
+        };
+        let Some(after_comma) = after_first.trim_start().strip_prefix(',') else { continue };
+        let Some(after_dot) = after_comma.trim_start().strip_prefix("\".\"") else { continue };
+        if after_dot.trim_start().starts_with(')') {
+            let line = bytes.get(..hit).map_or(1, |prefix| prefix.iter().filter(|&&b| b == b'\n').count() + 1);
+            push_hyg(out, rel, line, "ui-locale-corrupt", first_pat);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan_util::test_support::TestDir;
+
+    #[test]
+    fn ui_locale_corrupt_flags_comma_to_dot_replace_in_prod_ui_only() {
+        let dir = TestDir::new("hygiene-locale");
+        dir.write("crates/ui-egui/src/bad_char.rs", "pub fn f(s: &str) -> String { s.replace(',', \".\") }\n");
+        dir.write("crates/ui-egui/src/bad_str.rs", "pub fn f(s: &str) -> String { s.replace(\",\", \".\") }\n");
+        dir.write(
+            "crates/ui-egui/src/ok.rs",
+            "// s.replace(',', \".\")\npub fn f(s: &str) -> String { s.replace('-', \"_\") }\n#[cfg(test)] mod t { fn x(s: &str) { let _ = s.replace(',', \".\"); } }\n",
+        );
+        dir.write("crates/engine/src/non_ui.rs", "pub fn f(s: &str) -> String { s.replace(',', \".\") }\n");
+        let hyg = check_source_hygiene(dir.path());
+        assert!(hyg.iter().any(|v| v.path == "crates/ui-egui/src/bad_char.rs" && v.rule == "ui-locale-corrupt"), "{hyg:?}");
+        assert!(hyg.iter().any(|v| v.path == "crates/ui-egui/src/bad_str.rs" && v.rule == "ui-locale-corrupt"), "{hyg:?}");
+        assert!(!hyg.iter().any(|v| v.path == "crates/ui-egui/src/ok.rs" && v.rule == "ui-locale-corrupt"), "{hyg:?}");
+        assert!(!hyg.iter().any(|v| v.path == "crates/engine/src/non_ui.rs" && v.rule == "ui-locale-corrupt"), "{hyg:?}");
+    }
+
+    #[test]
+    fn raw_ambient_fs_flags_open_options_and_canonicalize_outside_platform_and_tests() {
+        let dir = TestDir::new("hygiene-ambient-fs");
+        dir.write("crates/engine/src/bad_open.rs", "pub fn f() { let _ = std::fs::OpenOptions::new(); }\n");
+        dir.write("crates/mcp/src/bad_canon.rs", "pub fn f(p: &std::path::Path) { let _ = std::fs::canonicalize(p); }\n");
+        dir.write("crates/format/src/bad_use.rs", "use std::fs::OpenOptions;\npub fn f() { let _ = OpenOptions::new(); }\n");
+        dir.write("apps/curvebook/src/bad_app.rs", "pub fn f(p: &std::path::Path) { let _ = std::fs::canonicalize(p); }\n");
+        dir.write("crates/platform/src/ok_platform.rs", "pub fn f(p: &std::path::Path) { let _ = std::fs::canonicalize(p); }\n");
+        dir.write("xtask/src/ok_xtask.rs", "pub fn f(p: &std::path::Path) { let _ = std::fs::canonicalize(p); }\n");
+        dir.write("tools/ok_tool.rs", "pub fn f(p: &std::path::Path) { let _ = std::fs::canonicalize(p); }\n");
+        dir.write(
+            "crates/engine/src/ok_test.rs",
+            "#[cfg(test)] mod t { fn f(p: &std::path::Path) { let _ = std::fs::canonicalize(p); let _ = std::fs::OpenOptions::new(); } }\n",
+        );
+        dir.write("crates/engine/tests/ok_integ.rs", "fn f(p: &std::path::Path) { let _ = std::fs::canonicalize(p); }\n");
+        let hyg = check_source_hygiene(dir.path());
+        for expected in
+            ["crates/engine/src/bad_open.rs", "crates/mcp/src/bad_canon.rs", "crates/format/src/bad_use.rs", "apps/curvebook/src/bad_app.rs"]
+        {
+            assert!(hyg.iter().any(|v| v.path == expected && v.rule == "raw-ambient-fs"), "expected raw-ambient-fs for {expected}, got {hyg:?}");
+        }
+        for allowed in [
+            "crates/platform/src/ok_platform.rs",
+            "xtask/src/ok_xtask.rs",
+            "tools/ok_tool.rs",
+            "crates/engine/src/ok_test.rs",
+            "crates/engine/tests/ok_integ.rs",
+        ] {
+            assert!(!hyg.iter().any(|v| v.path == allowed && v.rule == "raw-ambient-fs"), "unexpected raw-ambient-fs for {allowed}: {hyg:?}");
+        }
     }
 }

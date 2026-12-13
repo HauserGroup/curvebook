@@ -458,11 +458,13 @@ impl JournalBackend for MemoryJournalBackend {
                 if existing.owner_id.trim().is_empty() {
                     None
                 } else if !is_lease_reclaimable(existing, now_epoch_ms) {
-                    return Err(FormatError::Io(format!(
-                        "journal lock `{LOCKFILE_NAME}` is actively held by `{}` until {}ms",
-                        existing.owner_id,
-                        existing.expires_epoch_ms()
-                    )));
+                    return Err(FormatError::LeaseContention {
+                        reason: format!(
+                            "journal lock `{LOCKFILE_NAME}` is actively held by `{}` until {}ms",
+                            existing.owner_id,
+                            existing.expires_epoch_ms()
+                        ),
+                    });
                 } else {
                     Some(existing.clone())
                 }

@@ -149,7 +149,7 @@ pub fn format_axis_tick_series_with_options(
             match style {
                 AxisTickFormat::Decimal => {
                     if scale == AxisScale::Linear {
-                        format_fixed_decimal_dp(clean, shared_dp, sig_frac, policy)
+                        format_fixed_decimal_dp(clean, shared_dp, policy)
                     } else if clean == 0.0 {
                         String::from("0")
                     } else {
@@ -242,8 +242,8 @@ pub fn shared_tick_decimals(values: &[f64], scale: AxisScale, step: Option<f64>)
         s
     } else if finite.len() >= 2 {
         let mut min_diff = f64::INFINITY;
-        for pair in finite.windows(2) {
-            let diff = pair[1] - pair[0];
+        for (&a, &b) in finite.iter().zip(finite.iter().skip(1)) {
+            let diff = b - a;
             if diff.is_finite() && diff > dedup_tol && diff < min_diff {
                 min_diff = diff;
             }
@@ -252,8 +252,10 @@ pub fn shared_tick_decimals(values: &[f64], scale: AxisScale, step: Option<f64>)
             return Some(0);
         }
         min_diff
+    } else if let Some(&first) = finite.first() {
+        return Some(clean_decimal_places(first, MAX_FIXED_TICK_DECIMALS).unwrap_or(2));
     } else {
-        return Some(clean_decimal_places(finite[0], MAX_FIXED_TICK_DECIMALS).unwrap_or(2));
+        return None;
     };
 
     let mut decimals = if let Some(d_step) = clean_decimal_places(eff_step, MAX_FIXED_TICK_DECIMALS) {
@@ -275,8 +277,8 @@ pub fn shared_tick_decimals(values: &[f64], scale: AxisScale, step: Option<f64>)
     let ascii_policy = LocaleNumberPolicy::default();
     while decimals < MAX_FIXED_TICK_DECIMALS {
         let mut all_distinct = true;
-        for pair in finite.windows(2) {
-            if format_decimal_fixed(pair[0], decimals, &ascii_policy) == format_decimal_fixed(pair[1], decimals, &ascii_policy) {
+        for (&a, &b) in finite.iter().zip(finite.iter().skip(1)) {
+            if format_decimal_fixed(a, decimals, &ascii_policy) == format_decimal_fixed(b, decimals, &ascii_policy) {
                 all_distinct = false;
                 break;
             }
@@ -483,32 +485,8 @@ fn format_decimal_value_sig(value: f64, sig_frac_digits: usize, min_fixed_exp: i
     assemble_decimal(is_neg, &int_digits, &frac_digits, policy)
 }
 
-fn format_fixed_decimal_dp(value: f64, dp: usize, sig_frac_digits: usize, policy: &LocaleNumberPolicy) -> String {
-    if value == 0.0 {
-        if dp == 0 {
-            return String::from("0");
-        }
-        let mut out = String::with_capacity(dp + 2);
-        out.push('0');
-        out.push(policy.decimal_separator);
-        for _ in 0..dp {
-            out.push('0');
-        }
-        return out;
-    }
-    let is_neg = value.is_sign_negative();
-    let abs = value.abs();
-    let Some((digits, exp)) = decompose_scientific_abs_with_sig(abs, sig_frac_digits) else {
-        return String::from("NaN");
-    };
-    let (int_digits, mut frac_digits) = place_decimal_digits(&digits, exp);
-    while frac_digits.len() < dp {
-        frac_digits.push('0');
-    }
-    if frac_digits.len() > dp {
-        frac_digits.truncate(dp);
-    }
-    assemble_decimal(is_neg, &int_digits, &frac_digits, policy)
+fn format_fixed_decimal_dp(value: f64, dp: usize, policy: &LocaleNumberPolicy) -> String {
+    format_decimal_fixed(value, dp, policy)
 }
 
 fn place_decimal_digits(digits: &str, exp: i32) -> (String, String) {
@@ -538,11 +516,12 @@ fn place_decimal_digits(digits: &str, exp: i32) -> (String, String) {
 }
 
 fn assemble_decimal(is_neg: bool, int_digits: &str, frac_digits: &str, policy: &LocaleNumberPolicy) -> String {
-    if int_digits == "0" && frac_digits.is_empty() {
+    let is_zero = int_digits == "0" && frac_digits.chars().all(|c| c == '0');
+    if is_zero && frac_digits.is_empty() {
         return String::from("0");
     }
     let mut out = String::with_capacity(int_digits.len() + frac_digits.len() + 8);
-    if is_neg {
+    if is_neg && !is_zero {
         out.push_str(&policy.minus_sign);
     }
     push_grouped_integer(&mut out, int_digits, policy.thousands_separator);
@@ -610,9 +589,10 @@ fn format_scientific_e(value: f64, policy: &LocaleNumberPolicy) -> String {
 }
 
 fn format_scientific_e_dp(value: f64, mantissa_dp: usize, sig_frac_digits: usize, policy: &LocaleNumberPolicy) -> String {
-    let is_neg = value.is_sign_negative();
+    let is_neg = value.is_sign_negative() && value != 0.0;
     let abs = value.abs();
-    let Some((digits, exp)) = decompose_scientific_abs_with_sig(abs, sig_frac_digits) else {
+    let mantissa_dp = mantissa_dp.min(sig_frac_digits);
+    let Some((digits, exp)) = decompose_scientific_abs_with_sig(abs, mantissa_dp) else {
         return String::from("NaN");
     };
     let (int_digits, mut frac_digits) = place_decimal_digits(&digits, 0);

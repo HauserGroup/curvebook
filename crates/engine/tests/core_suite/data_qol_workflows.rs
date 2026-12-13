@@ -44,6 +44,31 @@ fn g2_paste_link_missing_or_deleted_external_file_fails_loudly() {
     assert_eq!(cell_num(&session, "col-1", 0, 0, 0), Some(10.5));
 }
 
+/// A linked file reached through a symlinked folder (like macOS `/var` -> `/private/var`) that is
+/// later deleted must report a missing source, not lose its session authorization.
+#[cfg(unix)]
+#[test]
+fn g2_paste_link_through_symlinked_folder_reports_deleted_file_as_missing_not_unauthorized() {
+    let dir = TempDir::new("g2-link-alias");
+    let real_sub = dir.child("real");
+    std::fs::create_dir(&real_sub).expect("create real dir");
+    let alias_sub = dir.child("alias");
+    std::os::unix::fs::symlink(&real_sub, &alias_sub).expect("symlink alias dir");
+    let live_path = alias_sub.join("live-link.csv");
+    std::fs::write(&live_path, "1.5\n2.5\n").expect("write temp csv");
+
+    let mut session = Session::from_document(ProjectDocument::new("G2 Alias Link").expect("doc"));
+    ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "col-1", "title": "Target", "kind": "Column", "rows": 4, "cols": 1 }));
+    ok_cmd(&mut session, "table.pasteLink", json!({ "target_sheet_id": "col-1", "source_path": live_path.to_string_lossy() }));
+    assert_eq!(cell_num(&session, "col-1", 0, 0, 0), Some(1.5));
+
+    std::fs::remove_file(&live_path).expect("remove live csv");
+    let recalc = ok_cmd(&mut session, "project.recalculate", json!({ "include_external_links": true }));
+    assert!(recalc.warnings.iter().any(|w| w.contains("failed reading linked file")), "expected missing-source warning, got: {:?}", recalc.warnings);
+    assert!(!recalc.warnings.iter().any(|w| w.contains("is not authorized")), "deleted file lost its authorization: {:?}", recalc.warnings);
+    assert_eq!(cell_num(&session, "col-1", 0, 0, 0), Some(1.5));
+}
+
 #[test]
 fn qol1_convert_archetype_preview_commit_lossy_and_undo_redo() {
     let mut session = Session::from_document(ProjectDocument::new("QOL-1 Convert").expect("doc"));

@@ -2,7 +2,6 @@
 
 use curvebook_doc::{ProjectDocument, ResultStatus, SheetId};
 use egui::{Context, Key, Ui};
-use serde_json::Value;
 
 use crate::UiApp;
 use crate::dialogs_canvas::{DocxMethodsScopeChoice, ExportDocxState, OoxmlVectorMode, PptxSlideSizeChoice};
@@ -10,10 +9,10 @@ use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::{CheckItem, FormCtx, SegmentItem};
+use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::AppModalFrameReport;
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer, report_from_capture};
+use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
 
 fn vector_mode_segments<'a>(locale: &'a str, prefix: &str, current: OoxmlVectorMode) -> Vec<SegmentItem<'a, OoxmlVectorMode>> {
     vec![
@@ -45,8 +44,6 @@ struct OfficeExportModalSpec<'a> {
     width_pt: f32,
     can_export: bool,
     disabled_reason: Option<&'a str>,
-    export_command_id: &'static str,
-    commit_params: Value,
 }
 
 fn render_office_export_modal(
@@ -57,16 +54,14 @@ fn render_office_export_modal(
     intents: &mut PendingUiIntents,
     spec: OfficeExportModalSpec<'_>,
     render_body: impl FnOnce(&mut Ui, &mut FrameInspectMeta, &mut PendingUiIntents, f32),
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     let (inner_w, max_h, body_w) = modal_bounds(ctx, spec.width_pt);
 
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
 
     let can_export = spec.can_export;
-    let export_command_id = spec.export_command_id;
-    let commit_params = spec.commit_params;
 
     let capture = show_scrolled_modal(
         ctx,
@@ -131,20 +126,18 @@ fn render_office_export_modal(
                     )
                     .clicked()
                     {
-                        intents.push_engine(export_command_id, commit_params.clone());
-                        intents.push(UiIntent::CloseAllModals);
+                        intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
                     }
                 },
             );
         },
     );
 
-    if can_export && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
-        intents.push_engine(export_command_id, commit_params);
-        intents.push(UiIntent::CloseAllModals);
+    if can_export && !ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter) {
+        intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
 
-    report_from_capture(capture)
+    capture
 }
 
 // ============================================================================
@@ -157,7 +150,7 @@ pub(super) fn render_export_pptx_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     let locale = normalize_locale(&app.locale);
     let doc = app.document();
     let can_export = app.canvas_dialogs.export_pptx.can_export(doc);
@@ -175,8 +168,6 @@ pub(super) fn render_export_pptx_modal(
             width_pt: 560.0,
             can_export,
             disabled_reason: (!can_export).then(|| tr(locale, "export.pptx.need_selection")),
-            export_command_id: "export.pptx",
-            commit_params: app.canvas_dialogs.export_pptx.commit_params(doc),
         },
         |ui, meta, intents, _body_w| {
             let mut form = FormCtx::modal(ui, tokens, meta);
@@ -255,7 +246,7 @@ pub(super) fn render_export_docx_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     let locale = normalize_locale(&app.locale);
     let doc = app.document();
     let can_export = app.canvas_dialogs.export_docx.can_export(doc);
@@ -273,8 +264,6 @@ pub(super) fn render_export_docx_modal(
             width_pt: 580.0,
             can_export,
             disabled_reason: (!can_export).then(|| tr(locale, "export.docx.need_selection")),
-            export_command_id: "export.docx",
-            commit_params: app.canvas_dialogs.export_docx.commit_params(doc),
         },
         |ui, meta, intents, body_w| {
             let mut form = FormCtx::modal(ui, tokens, meta);

@@ -1,4 +1,4 @@
-//! Workspace lint-policy (`string_slice` / `indexing_slicing`) and integration-test-binary checks.
+//! Workspace lint-policy (`unsafe_code` / `string_slice` / `indexing_slicing`, `[lints] workspace = true`) and integration-test-binary checks.
 
 use std::path::Path;
 
@@ -6,7 +6,7 @@ use std::path::Path;
 use super::sort_dedup_hygiene;
 use super::{HygieneViolation, WorkspaceRsCache, push_hyg};
 use crate::rust_lex::{find_matching_delim, is_ident_byte, is_word_at, skip_ws};
-use crate::scan_util::{TomlEntry, has_ext_ci, is_real_dir, parse_toml_entries, read_dir_paths_sorted, rel_slash, walk_file_paths};
+use crate::scan_util::{TomlEntry, TomlVal, has_ext_ci, is_real_dir, parse_toml_entries, read_dir_paths_sorted, rel_slash, walk_file_paths};
 
 const SPECIAL_INTEGRATION_BINARIES: &[(&str, &str)] = &[
     ("crates/math", "nist_strd"),
@@ -19,8 +19,17 @@ const SPECIAL_INTEGRATION_BINARIES: &[(&str, &str)] = &[
     ("xtask", "docs_site"),
 ];
 
-const LEGACY_INDEXING_ALLOWLIST: &[&str] =
-    &["crates/stats", "crates/fit", "crates/transform", "crates/chart", "crates/text", "crates/ui-egui", "crates/testkit", "xtask"];
+const LEGACY_INDEXING_ALLOWLIST: &[&str] = &[
+    "crates/stats",
+    "crates/fit",
+    "crates/transform",
+    "crates/chart",
+    "crates/text",
+    "crates/ui-egui",
+    "crates/testkit",
+    "tools/interop-corpus",
+    "xtask",
+];
 const DOC_SCREENSHOTS_REL: &str = "crates/ui-egui/examples/doc_screenshots.rs";
 
 fn is_banned_test_stem(stem: &str) -> bool {
@@ -126,13 +135,17 @@ pub fn check_integration_test_binaries(root: &Path) -> Vec<HygieneViolation> {
 
 pub(super) fn check_integration_test_binaries_cached(root: &Path, cache: &mut WorkspaceRsCache, violations: &mut Vec<HygieneViolation>) {
     let mut pkg_dirs = Vec::new();
-    for group in ["crates", "apps"] {
+    for group in ["crates", "apps", "tools"] {
         let dir = root.join(group);
-        if is_real_dir(&dir)
-            && let Ok(entries) = read_dir_paths_sorted(&dir)
-        {
-            for n in entries.into_iter().filter(|p| is_real_dir(p)).filter_map(|p| p.file_name().and_then(|s| s.to_str()).map(str::to_owned)) {
-                pkg_dirs.push(format!("{group}/{n}"));
+        if is_real_dir(&dir) {
+            match read_dir_paths_sorted(&dir) {
+                Ok(entries) => {
+                    for n in entries.into_iter().filter(|p| is_real_dir(p)).filter_map(|p| p.file_name().and_then(|s| s.to_str()).map(str::to_owned))
+                    {
+                        pkg_dirs.push(format!("{group}/{n}"));
+                    }
+                }
+                Err(_) => push_hyg(violations, group, 1, "io-error", "unreadable directory"),
             }
         }
     }
@@ -142,8 +155,16 @@ pub(super) fn check_integration_test_binaries_cached(root: &Path, cache: &mut Wo
     for pkg_rel in pkg_dirs {
         check_banned_src_modules(root, &pkg_rel, cache, violations);
         let tests_dir = root.join(&pkg_rel).join("tests");
-        let Ok(entries) = (is_real_dir(&tests_dir)).then(|| read_dir_paths_sorted(&tests_dir)).transpose() else { continue };
-        let Some(entries) = entries else { continue };
+        if !is_real_dir(&tests_dir) {
+            continue;
+        }
+        let entries = match read_dir_paths_sorted(&tests_dir) {
+            Ok(entries) => entries,
+            Err(_) => {
+                push_hyg(violations, format!("{pkg_rel}/tests"), 1, "io-error", "unreadable directory");
+                continue;
+            }
+        };
         let is_special = |name: &str| {
             name.starts_with("r10_")
                 || name.starts_with("human_wf_")
@@ -177,12 +198,16 @@ pub(super) fn check_integration_test_binaries_cached(root: &Path, cache: &mut Wo
         }
 
         let mut all_test_rs = Vec::new();
-        let _ = walk_file_paths(
+        if walk_file_paths(
             &tests_dir,
             &|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.')),
             &|p| has_ext_ci(p, &["rs"]),
             &mut all_test_rs,
-        );
+        )
+        .is_err()
+        {
+            push_hyg(violations, format!("{pkg_rel}/tests"), 1, "io-error", "unreadable directory");
+        }
         for path in all_test_rs {
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
             let Ok(rel) = rel_slash(root, &path) else { continue };
@@ -210,25 +235,42 @@ pub fn check_lint_policy(root: &Path) -> Vec<HygieneViolation> {
 }
 
 pub(super) fn check_lint_policy_cached(root: &Path, cache: &mut WorkspaceRsCache, violations: &mut Vec<HygieneViolation>) {
-    let has_string_slice_deny = std::fs::read_to_string(root.join("Cargo.toml")).ok().is_some_and(|src| {
-        parse_toml_entries(&src).into_iter().any(|e| matches!(e, TomlEntry::Leaf { path, value, .. } if path == ["workspace", "lints", "clippy", "string_slice"] && value.as_str() == Some("deny")))
-    });
-    if !has_string_slice_deny {
-        push_hyg(violations, "Cargo.toml", 1, "lint-policy", "string_slice = \"deny\"");
+    let root_lints = std::fs::read_to_string(root.join("Cargo.toml")).map(|src| parse_toml_entries(&src)).unwrap_or_default();
+    for (table, lint, level, pattern) in
+        [("clippy", "string_slice", "deny", "string_slice = \"deny\""), ("rust", "unsafe_code", "forbid", "unsafe_code = \"forbid\"")]
+    {
+        if !root_lints.iter().any(
+            |e| matches!(e, TomlEntry::Leaf { path, value, .. } if *path == ["workspace", "lints", table, lint] && value.as_str() == Some(level)),
+        ) {
+            push_hyg(violations, "Cargo.toml", 1, "lint-policy", pattern);
+        }
     }
-    for group in ["crates", "apps"] {
+    require_workspace_lints(root, "xtask", violations);
+    for group in ["crates", "apps", "tools"] {
         let group_dir = root.join(group);
         let Ok(meta) = std::fs::symlink_metadata(&group_dir) else { continue };
         if meta.file_type().is_symlink() {
             push_hyg(violations, group, 1, "io-error", "symlinked directory");
             continue;
         }
-        for path in read_dir_paths_sorted(&group_dir).unwrap_or_default() {
+        let entries = match read_dir_paths_sorted(&group_dir) {
+            Ok(entries) => entries,
+            Err(_) => {
+                push_hyg(violations, group, 1, "io-error", "unreadable directory");
+                continue;
+            }
+        };
+        for path in entries {
             let (Some(dir_str), Ok(emeta)) = (path.file_name().and_then(|n| n.to_str()), std::fs::symlink_metadata(&path)) else { continue };
             let pkg_rel = format!("{group}/{dir_str}");
             if emeta.file_type().is_symlink() {
                 push_hyg(violations, pkg_rel, 1, "io-error", "symlinked crate directory");
-            } else if emeta.is_dir() && !LEGACY_INDEXING_ALLOWLIST.contains(&pkg_rel.as_str()) {
+                continue;
+            }
+            if emeta.is_dir() {
+                require_workspace_lints(root, &pkg_rel, violations);
+            }
+            if emeta.is_dir() && !LEGACY_INDEXING_ALLOWLIST.contains(&pkg_rel.as_str()) {
                 for rf in ["src/lib.rs", "src/main.rs"] {
                     let rel = format!("{pkg_rel}/{rf}");
                     if std::fs::symlink_metadata(root.join(&rel)).is_ok() {
@@ -243,7 +285,8 @@ pub(super) fn check_lint_policy_cached(root: &Path, cache: &mut WorkspaceRsCache
     }
     let files = cache.files.clone();
     for rel in files {
-        let in_any = (rel.starts_with("crates/") || rel.starts_with("apps/")) && rel.contains("/src/") || rel.starts_with("xtask/src/");
+        let in_any = (rel.starts_with("crates/") || rel.starts_with("apps/") || rel.starts_with("tools/")) && rel.contains("/src/")
+            || rel.starts_with("xtask/src/");
         if !in_any && rel != DOC_SCREENSHOTS_REL {
             continue;
         }
@@ -262,6 +305,19 @@ pub(super) fn check_lint_policy_cached(root: &Path, cache: &mut WorkspaceRsCache
             let line = file.src.lines().enumerate().find(|(_, l)| l.contains(m)).map_or(1, |(i, _)| i + 1);
             push_hyg(violations, rel, line, "lint-policy", "allow(clippy::indexing_slicing)");
         }
+    }
+}
+
+/// Every workspace member must inherit `[workspace.lints]` so `unsafe_code = "forbid"` and the
+/// panic denies bind it; a crate without `[lints] workspace = true` silently opts out.
+fn require_workspace_lints(root: &Path, pkg_rel: &str, violations: &mut Vec<HygieneViolation>) {
+    let rel = format!("{pkg_rel}/Cargo.toml");
+    let Ok(src) = std::fs::read_to_string(root.join(&rel)) else { return };
+    if !parse_toml_entries(&src)
+        .iter()
+        .any(|e| matches!(e, TomlEntry::Leaf { path, value: TomlVal::Other(v), .. } if *path == ["lints", "workspace"] && v == "true"))
+    {
+        push_hyg(violations, rel, 1, "lint-policy", "[lints] workspace = true");
     }
 }
 
@@ -320,4 +376,50 @@ fn find_lint_escape<'a>(src: &str, lint: &'a str) -> Option<&'a str> {
         }
     }
     None
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    use super::{check_integration_test_binaries, check_lint_policy};
+    use crate::scan_util::test_support::TestDir;
+
+    struct ChmodGuard(PathBuf);
+    impl Drop for ChmodGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    #[test]
+    fn unreadable_dirs_emit_io_error_violations_instead_of_passing() {
+        let dir = TestDir::new("lint-policy-unreadable-dirs");
+        dir.write("Cargo.toml", "[workspace.lints.clippy]\nstring_slice = \"deny\"\n");
+        let unreadable_tests = dir.path().join("crates/demo/tests");
+        std::fs::create_dir_all(&unreadable_tests).unwrap();
+        std::fs::set_permissions(&unreadable_tests, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let _guard_tests = ChmodGuard(unreadable_tests.clone());
+        if std::fs::read_dir(&unreadable_tests).is_ok() {
+            return; // running as root ignores 0o000 permissions
+        }
+
+        let bin_violations = check_integration_test_binaries(dir.path());
+        assert!(
+            bin_violations.iter().any(|v| v.rule == "io-error" && v.path == "crates/demo/tests"),
+            "unreadable tests/ dir must emit io-error violation: {bin_violations:?}"
+        );
+
+        let unreadable_apps = dir.path().join("apps");
+        std::fs::create_dir_all(&unreadable_apps).unwrap();
+        std::fs::set_permissions(&unreadable_apps, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let _guard_apps = ChmodGuard(unreadable_apps.clone());
+
+        let policy_violations = check_lint_policy(dir.path());
+        assert!(
+            policy_violations.iter().any(|v| v.rule == "io-error" && v.path == "apps"),
+            "unreadable apps/ dir must emit io-error violation: {policy_violations:?}"
+        );
+    }
 }

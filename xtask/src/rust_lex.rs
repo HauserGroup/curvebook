@@ -766,6 +766,49 @@ pub(crate) fn push_char_with_line(text: &mut String, byte_lines: &mut Vec<usize>
     byte_lines.resize(text.len(), line);
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TokKind<'a> {
+    Ident(&'a str),
+    ColonColon,
+    LParen,
+    LBrace,
+    Dot,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Tok<'a> {
+    pub(crate) kind: TokKind<'a>,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+}
+
+#[must_use]
+pub(crate) fn tokenize_blanked_code(code: &str) -> Vec<Tok<'_>> {
+    let (mut lex, mut out) = (RustLexer::new(code), Vec::new());
+    while !lex.is_eof() {
+        if lex.skip_whitespace() {
+            continue;
+        }
+        let start = lex.pos;
+        if let Some((_, ident)) = lex.try_read_identifier() {
+            out.push(Tok { kind: TokKind::Ident(ident), start, end: lex.pos });
+        } else if lex.peek_bytes(2) == Some(b"::") {
+            lex.pos += 2;
+            out.push(Tok { kind: TokKind::ColonColon, start, end: lex.pos });
+        } else if let Some(b) = lex.advance_char() {
+            let kind = match b {
+                b'(' => TokKind::LParen,
+                b'{' => TokKind::LBrace,
+                b'.' => TokKind::Dot,
+                _ => TokKind::Other,
+            };
+            out.push(Tok { kind, start, end: lex.pos });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

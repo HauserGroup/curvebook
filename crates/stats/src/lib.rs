@@ -49,6 +49,7 @@ pub mod multivariate;
 pub mod power;
 pub mod pvalue_stack;
 pub mod regression;
+pub mod retrodesign;
 pub mod roc;
 pub mod simple_logistic;
 pub mod survival;
@@ -65,6 +66,10 @@ pub use power::{
     CorrelationPowerMethod, OneSidedDirection, PowerAnalysisRequest, PowerAnalysisResult, PowerCurvePoint, PowerEffectSpec, PowerSolveTarget,
     PowerTestFamily, SensitivityCell, SurvivalPowerMethod, TailMode, TwoProportionsMethod, compute_power_curve, compute_sensitivity_table,
     solve_power,
+};
+pub use retrodesign::{
+    DEFAULT_RANGE_SWEEP_POINTS, DesignAnalysisOutcome, DesignAnalysisSummary, DesignCurvePoint, MAX_RANGE_SWEEP_POINTS, RetrodesignPoint,
+    design_analysis_supports_family, retrodesign, retrodesign_range,
 };
 
 /// Error returned by cooperatively cancellable statistical dispatch entry points such as
@@ -198,10 +203,10 @@ pub fn run_analysis_cancellable(
         AnalysisKind::OneWayAnova(a) => anova::run_one_way_anova(sheet, spec, a).map_err(CancellableStatsError::from),
         AnalysisKind::FactorialAnova(f) => anova::run_factorial_anova(sheet, spec, f).map_err(CancellableStatsError::from),
         AnalysisKind::NestedComparison(n) => anova::run_nested_analysis(sheet, spec, n).map_err(CancellableStatsError::from),
-        AnalysisKind::Contingency(c) => categorical::run_contingency_analysis(sheet, spec, c).map_err(CancellableStatsError::from),
+        AnalysisKind::Contingency(c) => categorical::run_contingency_analysis_cancellable(sheet, spec, c, cancelled),
         AnalysisKind::Survival(s) => survival::run_survival_analysis(sheet, spec, s).map_err(CancellableStatsError::from),
         AnalysisKind::RocCurve(r) => roc::run_roc_analysis(sheet, spec, r).map_err(CancellableStatsError::from),
-        AnalysisKind::GeneralizedLinearModel(g) => regression::run_glm_analysis(sheet, spec, g).map_err(CancellableStatsError::from),
+        AnalysisKind::GeneralizedLinearModel(g) => regression::run_glm_analysis_cancellable(sheet, spec, g, cancelled),
         AnalysisKind::Multivariate(m) => multivariate::run_multivariate_analysis_cancellable(sheet, spec, m, cancelled),
         AnalysisKind::Transform(_)
         | AnalysisKind::FitSplineLowess(_)

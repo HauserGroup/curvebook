@@ -485,6 +485,7 @@ fn complete_one_way_anova_tukey(session: &mut Session) -> Result<(), EngineError
         residual_covariance: ResidualCovariance::default(),
         compute_effect_sizes: true,
         multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+        ..OneWayAnovaSpec::default()
     });
     let out = session.execute(
         "analysis.run",
@@ -1136,7 +1137,7 @@ fn complete_contingency_and_roc(session: &mut Session) -> Result<(), EngineError
         json!({
             "sheet_id": "graph-1",
             "frame_preset": "open_l",
-            "x_axis": { "title": "100% - Specificity (%)" },
+            "x_axis": { "title": "100 - Specificity (%)" },
             "y_axis": { "title": "Sensitivity (%)" },
         }),
     )?;
@@ -1268,6 +1269,7 @@ fn complete_publication_figure_layout(session: &mut Session) -> Result<(), Engin
         residual_covariance: ResidualCovariance::default(),
         compute_effect_sizes: true,
         multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+        ..OneWayAnovaSpec::default()
     });
     let anova_out = session.execute(
         "analysis.run",
@@ -1313,6 +1315,9 @@ fn complete_publication_figure_layout(session: &mut Session) -> Result<(), Engin
         json!({
             "sheet_id": "layout-1",
             "title": "Figure 1 — Dose-Response & Efficacy",
+            "width": 174.0,
+            "height": 90.0,
+            "unit": "mm",
             "grid_template": [1, 2],
             "align_plot_origins": true,
             "panel_badges": "uppercase",

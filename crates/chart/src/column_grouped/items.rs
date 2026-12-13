@@ -8,7 +8,6 @@
 //! - Hyndman, R. J., & Fan, Y. (1996). Sample quantiles in statistical packages. *The American
 //!   Statistician*, 50(4), 361–365. `doi:10.1080/00031305.1996.10473566`. (Type-6 percentile whiskers.)
 
-use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_doc::{ErrorBarDirection, GraphicalDataObject, ReplicateOverlayStyle, SubcolumnMode, SummaryMeasure, TableArchetype, WhiskerMethod};
@@ -90,10 +89,12 @@ pub(super) fn render_before_after_connectors_oriented(
                 pts.push((obs.col_index, obs.row, obs.subcol, item, pt, obs.val));
             }
         }
-        if pts.len() >= 2 {
+        if let [first, rest @ ..] = pts.as_slice()
+            && !rest.is_empty()
+        {
             let mut cmds = Vec::with_capacity(pts.len());
-            cmds.push(PathCmd::MoveTo(pts[0].4));
-            for &(_, _, _, _, p, _) in &pts[1..] {
+            cmds.push(PathCmd::MoveTo(first.4));
+            for &(_, _, _, _, p, _) in rest {
                 cmds.push(PathCmd::LineTo(p));
             }
             scene.primitives.push(ScenePrimitive::Path { path: Path2D { commands: cmds }, fill: None, stroke: Some(stroke), clip: Some(clip) });
@@ -151,7 +152,7 @@ pub(super) fn render_before_after_connectors_oriented(
                 let mut connected_any = false;
                 for (row, mut row_slots) in by_row {
                     row_slots.sort_by(|(_, a), (_, b)| a.x_pos.total_cmp(&b.x_pos).then_with(|| a.col_index.cmp(&b.col_index)));
-                    let distinct_x = row_slots.windows(2).any(|w| (w[0].1.x_pos - w[1].1.x_pos).abs() > 1e-6);
+                    let distinct_x = row_slots.windows(2).any(|w| matches!(w, [a, b] if (a.1.x_pos - b.1.x_pos).abs() > 1e-6));
                     if row_slots.len() < 2 || !distinct_x {
                         continue;
                     }
@@ -198,7 +199,7 @@ pub(super) fn render_before_after_connectors_oriented(
                 }
             } else {
                 ba_cols.sort_by(|(_, a), (_, b)| a.x_pos.total_cmp(&b.x_pos).then_with(|| a.row_index.cmp(&b.row_index)));
-                let distinct_x = ba_cols.windows(2).any(|w| (w[0].1.x_pos - w[1].1.x_pos).abs() > 1e-6);
+                let distinct_x = ba_cols.windows(2).any(|w| matches!(w, [a, b] if (a.1.x_pos - b.1.x_pos).abs() > 1e-6));
                 if !distinct_x {
                     scene
                         .warnings
@@ -324,14 +325,13 @@ fn render_bar_item_oriented(
             stacks.pos.resize(sg + 1, 0.0);
             stacks.neg.resize(sg + 1, 0.0);
         }
-        if center >= 0.0 {
-            let b = stacks.pos[sg];
-            stacks.pos[sg] = b + center;
+        let stack = if center >= 0.0 { &mut stacks.pos } else { &mut stacks.neg };
+        if let Some(slot) = stack.get_mut(sg) {
+            let b = *slot;
+            *slot = b + center;
             (b, b + center)
         } else {
-            let b = stacks.neg[sg];
-            stacks.neg[sg] = b + center;
-            (b, b + center)
+            (0.0, center)
         }
     } else {
         let b = if let Some(seg) = val_axis.segments.first() {
@@ -359,7 +359,10 @@ fn render_bar_item_oriented(
         return None;
     }
     if val_axis.map_value(tip_data).is_none()
-        && val_axis.segments.windows(2).any(|w| tip_data > w[0].domain_min.max(w[0].domain_max) && tip_data < w[1].domain_min.min(w[1].domain_max))
+        && val_axis
+            .segments
+            .windows(2)
+            .any(|w| matches!(w, [a, b] if tip_data > a.domain_min.max(a.domain_max) && tip_data < b.domain_min.min(b.domain_max)))
         && !scene.warnings.iter().any(|w| w.code == "axis_break_gap_skipped")
     {
         scene.warnings.push(ChartWarning::new("axis_break_gap_skipped", format!("bar value {tip_data} falls inside broken-axis gap")));
@@ -828,7 +831,7 @@ pub(crate) fn render_box_whisker_obs(scene: &mut ChartScene, sorted_obs: &[RawOb
         }
     } else if cfg.show_outliers {
         for idx in outlier_indices {
-            let obs = &sorted_obs[idx];
+            let Some(obs) = sorted_obs.get(idx) else { continue };
             let resolved = if let Some(series_index) = cfg.override_series_index {
                 let Some(m) = cfg.override_idx.resolve_marker_for_cell(series_index, obs.source.row, Some(obs.source.subcol), dot_style) else {
                     continue;
@@ -1124,7 +1127,9 @@ fn build_kde_profile<'a>(
     if n < 2 {
         return (std::borrow::Cow::Owned(Vec::new()), None);
     }
-    let min_v = sorted[0];
+    let (Some(&min_v), Some(&max_v)) = (sorted.first(), sorted.last()) else {
+        return (std::borrow::Cow::Owned(Vec::new()), None);
+    };
     let domain_clamp = if !y_axis.segments.is_empty() {
         let axis_min = y_axis.segments.iter().map(|s| s.domain_min.min(s.domain_max)).fold(f64::INFINITY, f64::min);
         let axis_max = y_axis.segments.iter().map(|s| s.domain_min.max(s.domain_max)).fold(f64::NEG_INFINITY, f64::max);
@@ -1167,7 +1172,6 @@ fn build_kde_profile<'a>(
         return (std::borrow::Cow::Owned(curve.points), unclipped_bounds);
     }
     // Fallback band when observations are constant within the clamped domain.
-    let max_v = sorted[n - 1];
     let pad = (min_v.abs() * 0.05).max(0.1);
     let mut lo = if clip_to_observed { min_v } else { min_v - 2.0 * pad };
     let mut hi = if clip_to_observed { max_v } else { max_v + 2.0 * pad };
@@ -1190,8 +1194,9 @@ fn interpolate_profile_width(profile: &[(f64, f64)], target_y: f64) -> f64 {
     if idx >= profile.len() {
         return profile.last().map_or(0.5, |p| p.1);
     }
-    let (y0, d0) = profile[idx - 1];
-    let (y1, d1) = profile[idx];
+    let (Some(&(y0, d0)), Some(&(y1, d1))) = (profile.get(idx - 1), profile.get(idx)) else {
+        return profile.last().map_or(0.5, |p| p.1);
+    };
     let span = y1 - y0;
     let w = if span.abs() > 1e-12 { crate::clamp_f64_safe((target_y - y0) / span, 0.0, 1.0) } else { 0.0 };
     d0 + w * (d1 - d0)
@@ -1224,11 +1229,9 @@ fn render_floating_bar_item_oriented(
         ExtractedKind::Raw(obs) => {
             let vals = raw_values(obs);
             let sorted = sorted_finite(&vals);
-            if sorted.is_empty() {
+            let (Some(&min_v), Some(&max_v)) = (sorted.first(), sorted.last()) else {
                 return None;
-            }
-            let min_v = sorted[0];
-            let max_v = sorted[sorted.len() - 1];
+            };
             let mid_v = summary.and_then(|s| compute_central_tendency(&sorted, s, &mut scene.warnings));
             (min_v, max_v, mid_v)
         }
@@ -1301,13 +1304,16 @@ const MAX_REPLICATE_MARKERS: usize = 4_096;
 
 fn subsample_sorted_indices(pts_v: &[f64], cap: usize) -> Vec<usize> {
     let mut order: Vec<usize> = (0..pts_v.len()).collect();
-    order.sort_by(|&a, &b| pts_v[a].total_cmp(&pts_v[b]).then_with(|| a.cmp(&b)));
+    order.sort_by(|&a, &b| match (pts_v.get(a), pts_v.get(b)) {
+        (Some(va), Some(vb)) => va.total_cmp(vb).then_with(|| a.cmp(&b)),
+        _ => a.cmp(&b),
+    });
     if order.len() <= cap || cap < 2 {
         return order.into_iter().take(cap).collect();
     }
     let last = (order.len() - 1) as u64;
     let denom = (cap - 1) as u64;
-    (0..cap).map(|i| order[((i as u64 * last) / denom) as usize]).collect()
+    (0..cap).filter_map(|i| order.get(((i as u64 * last) / denom) as usize).copied()).collect()
 }
 
 pub(crate) fn emit_replicate_dots_oriented(scene: &mut ChartScene, obs: &[RawObs], ctx: &ReplicateDotCtx<'_>) -> Option<f64> {
@@ -1337,8 +1343,8 @@ pub(crate) fn emit_replicate_dots_oriented(scene: &mut ChartScene, obs: &[RawObs
     if mapped.len() > MAX_REPLICATE_MARKERS {
         let total = mapped.len();
         let keep = subsample_sorted_indices(&pts_v, MAX_REPLICATE_MARKERS);
-        mapped = keep.iter().map(|&idx| mapped[idx]).collect();
-        pts_v = keep.iter().map(|&idx| pts_v[idx]).collect();
+        mapped = keep.iter().filter_map(|&idx| mapped.get(idx).copied()).collect();
+        pts_v = keep.iter().filter_map(|&idx| pts_v.get(idx).copied()).collect();
         if !scene.warnings.iter().any(|w| w.code == "replicate_markers_capped") {
             scene.warnings.push(ChartWarning::new(
                 "replicate_markers_capped",
@@ -1349,7 +1355,7 @@ pub(crate) fn emit_replicate_dots_oriented(scene: &mut ChartScene, obs: &[RawObs
 
     let offsets = match ctx.style {
         ReplicateOverlayStyle::AlignedColumn => vec![0.0; mapped.len()],
-        ReplicateOverlayStyle::DeterministicBeeswarm => deterministic_beeswarm_offsets(&pts_v, ctx.max_half_w, max_dot_r),
+        ReplicateOverlayStyle::DeterministicBeeswarm => crate::scales::position::deterministic_beeswarm_offsets(&pts_v, ctx.max_half_w, max_dot_r),
     };
     let mut extent_pt = if ctx.is_horizontal { clip.x } else { clip.bottom() };
     scene.primitives.reserve(mapped.len());
@@ -1377,99 +1383,4 @@ pub(crate) fn emit_replicate_dots_oriented(scene: &mut ChartScene, obs: &[RawObs
         extent_pt = if ctx.is_horizontal { extent_pt.max(pv + resolved.size_pt * 0.5) } else { extent_pt.min(pv - max_dot_r) };
     }
     Some(extent_pt)
-}
-
-struct BeeswarmState {
-    lane_last_y: Vec<f64>,
-    fallback_last_y: [f64; 2],
-    fallback_x: [f64; 2],
-    max_steps: isize,
-    neighbor_span: isize,
-    step: f64,
-    min_dist: f64,
-}
-
-impl BeeswarmState {
-    fn hits(&self, dx: f64, y: f64, lane: isize) -> bool {
-        let min_dist_sq = self.min_dist * self.min_dist;
-        let lo = (lane - self.neighbor_span).max(-self.max_steps);
-        let hi = (lane + self.neighbor_span).min(self.max_steps);
-        for m in lo..=hi {
-            let py = self.lane_last_y[(m + self.max_steps) as usize];
-            let dy = y - py;
-            if py.is_finite() && dy < self.min_dist {
-                let ddx = dx - (m as f64) * self.step;
-                if ddx * ddx + dy * dy < min_dist_sq {
-                    return true;
-                }
-            }
-        }
-        self.fallback_x.iter().zip(self.fallback_last_y.iter()).any(|(&fx, &py)| {
-            let dy = y - py;
-            py.is_finite() && dy < self.min_dist && {
-                let ddx = dx - fx;
-                ddx * ddx + dy * dy < min_dist_sq
-            }
-        })
-    }
-}
-
-fn deterministic_beeswarm_offsets(ys: &[f64], max_half_w: f64, dot_r: f64) -> Vec<f64> {
-    if ys.is_empty() {
-        return Vec::new();
-    }
-    if !max_half_w.is_finite() || max_half_w <= 0.0 {
-        return vec![0.0; ys.len()];
-    }
-
-    let mut order: Vec<usize> = (0..ys.len()).filter(|&i| ys[i].is_finite()).collect();
-    order.sort_by(|&a, &b| ys[a].total_cmp(&ys[b]).then_with(|| a.cmp(&b)));
-
-    let safe_r = if dot_r.is_finite() && dot_r > 0.0 { dot_r } else { 1.0 };
-    let min_dist = (2.15 * safe_r).max(2.0);
-    let step = min_dist * 0.85;
-    let max_steps = ((max_half_w / step).floor() as isize).clamp_or_lo(1, 128);
-    let mut state = BeeswarmState {
-        lane_last_y: vec![f64::NEG_INFINITY; (max_steps * 2 + 1) as usize],
-        fallback_last_y: [f64::NEG_INFINITY; 2],
-        fallback_x: [max_half_w * 0.75, -max_half_w * 0.75],
-        max_steps,
-        neighbor_span: (min_dist / step).ceil() as isize + 1,
-        step,
-        min_dist,
-    };
-
-    let mut out = vec![0.0; ys.len()];
-    let mut last_saturated_y: Option<f64> = None;
-
-    for (placed_count, idx) in order.into_iter().enumerate() {
-        let y = ys[idx];
-        let mut chosen_lane: Option<(isize, f64)> = None;
-
-        if last_saturated_y != Some(y) {
-            'search: for k in 0..=state.max_steps {
-                let candidates: [isize; 2] = if k == 0 { [0, 0] } else { [-k, k] };
-                let limit = if k == 0 { 1 } else { 2 };
-                for &lane in &candidates[..limit] {
-                    let dx = (lane as f64) * state.step;
-                    if dx.abs() <= max_half_w + 1e-6 && !state.hits(dx, y, lane) {
-                        chosen_lane = Some((lane, dx));
-                        break 'search;
-                    }
-                }
-            }
-        }
-
-        let chosen_dx = if let Some((lane, dx)) = chosen_lane {
-            state.lane_last_y[(lane + state.max_steps) as usize] = y;
-            dx
-        } else {
-            last_saturated_y = Some(y);
-            let fi = if placed_count.is_multiple_of(2) { 0 } else { 1 };
-            state.fallback_last_y[fi] = y;
-            state.fallback_x[fi]
-        };
-        out[idx] = chosen_dx;
-    }
-    out
 }

@@ -20,12 +20,6 @@ docs-site = [
     "dep:curvebook-stats",
     "dep:curvebook-ui-egui",
 ]
-interop-corpus = [
-    "dep:curvebook-doc",
-    "dep:curvebook-engine",
-    "dep:curvebook-format",
-    "dep:curvebook-palette",
-]
 
 [dependencies]
 crc32fast = { workspace = true }

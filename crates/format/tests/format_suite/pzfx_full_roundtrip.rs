@@ -969,3 +969,29 @@ fn pzfx_preflight_reports_numeric_looking_text_and_preserves_unset_decimals() {
     assert_eq!(re_col.data_sets[0].display_decimals, None);
     assert_eq!(re_col.data_sets[1].display_decimals, Some(4));
 }
+
+#[test]
+fn pzfx_roundtrip_preserves_literal_extended_curvebook_tags_without_accumulating_backslashes() {
+    let mut doc = ProjectDocument::new("Extended Tag Literal").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 1).unwrap();
+    col.data_sets[0].title = String::from(r"\<u>flag\</u>");
+    col.data_sets[1].title = String::from(r"\<color=#FF0000>alert\</color>");
+    col.data_sets[0].cells[0][0] = Cell::number(1.0);
+    col.data_sets[1].cells[0][0] = Cell::number(2.0);
+    doc.add_data_sheet(DataSheet::new("col-ext", "Ext", TableArchetype::Column(col)).unwrap()).unwrap();
+
+    let exp1 = export_pzfx_bytes(&doc).unwrap();
+    let xml1 = std::str::from_utf8(&exp1.bytes).unwrap();
+    assert!(!xml1.contains(r"\<u>"), "exported PZFX must unescape literal \\<u>, got: {xml1}");
+    assert!(!xml1.contains(r"\<color="), "exported PZFX must unescape literal \\<color=...>, got: {xml1}");
+
+    let imp1 = import_pzfx_bytes(&exp1.bytes).unwrap();
+    let exp2 = export_pzfx_bytes(&imp1.document).unwrap();
+    let imp2 = import_pzfx_bytes(&exp2.bytes).unwrap();
+    let TableArchetype::Column(ref re1) = imp1.document.data_sheets[0].archetype else { panic!("expected Column") };
+    let TableArchetype::Column(ref re2) = imp2.document.data_sheets[0].archetype else { panic!("expected Column") };
+    assert_eq!(re1.data_sets[0].title, r"\<u>flag\</u>");
+    assert_eq!(re1.data_sets[1].title, r"\<color=#FF0000>alert\</color>");
+    assert_eq!(re2.data_sets[0].title, re1.data_sets[0].title);
+    assert_eq!(re2.data_sets[1].title, re1.data_sets[1].title);
+}

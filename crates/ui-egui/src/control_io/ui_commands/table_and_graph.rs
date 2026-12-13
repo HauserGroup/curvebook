@@ -66,9 +66,12 @@ pub(super) fn dispatch_ui_grid_exclude_with_reason(app: &mut UiApp, params: &Val
     let ds = doc.data_sheet(&sheet_id).ok_or_else(|| format!("data sheet `{}` not found", sheet_id.as_str()))?;
     let mut coords = app.grid.all_selected_coords(ds);
     if coords.is_empty()
-        && let Some(active) = app.grid.tool.active
+        && let Some(active) = app.grid.active_cell_for_sheet(&sheet_id)
+        && active.row < ds.archetype.row_count()
+        && active.col < ds.archetype.column_count()
     {
-        coords.push(active);
+        let max_subcol = crate::grid_view::data_set_subcolumn_count(&ds.archetype, active.col).saturating_sub(1);
+        coords.push(curvebook_tools::GridCellCoord::new(active.row, active.col, active.subcol.min(max_subcol)));
     }
     let tag_override = opt_non_empty_str_param(params, &["reason_tag"])?.map(str::to_owned);
     let note_override = opt_str_param(params, &["note"])?.map(str::to_owned);
@@ -124,7 +127,7 @@ pub(super) fn dispatch_ui_open_formula_bar(app: &mut UiApp, params: &Value) -> R
             }
         }
         (None, None) => {
-            let fallback_col = app.grid.tool.active.map(|c| c.col).filter(|c| *c < mv.variables.len()).unwrap_or(0);
+            let fallback_col = app.grid.active_cell_for_sheet(&ds_id).map(|c| c.col).filter(|c| *c < mv.variables.len()).unwrap_or(0);
             if fallback_col < mv.variables.len() {
                 app.grid.formula_bar.open_for_column(ds, fallback_col, Some(&doc));
             } else {
@@ -282,7 +285,7 @@ pub(super) fn dispatch_ui_copy_for_slides(app: &mut UiApp, params: &Value) -> Re
     Ok(payload)
 }
 
-pub(super) fn dispatch_ui_table_clear(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+pub(crate) fn dispatch_ui_table_clear(app: &mut UiApp, params: &Value) -> Result<Value, String> {
     let doc = app.document().clone();
     let explicit_sheet = resolve_sheet_id_param(params)?;
     let ds_id = match explicit_sheet {
@@ -303,6 +306,9 @@ pub(super) fn dispatch_ui_table_clear(app: &mut UiApp, params: &Value) -> Result
     let Some(ds) = doc.data_sheet(&ds_id) else {
         return Err(format!("data sheet `{}` not found", ds_id.as_str()));
     };
+    if ds.frozen {
+        return Ok(json!({ "applied": false, "reason": "sheet is frozen (read-only)" }));
+    }
     if let Some((xr, xs)) = app.grid.active_x_cell_for_sheet(&ds.id) {
         if crate::egui_shell::data_grid::is_x_column_readonly(ds) {
             return Ok(json!({ "applied": false, "reason": "X/Time column is read-only" }));
@@ -559,6 +565,6 @@ pub(super) fn dispatch_ui_graph_link_constant_open(app: &mut UiApp, params: &Val
             None => return Ok(json!({ "applied": false, "reason": "no graph or layout sheet available" })),
         },
     };
-    app.canvas_dialogs.open_hook_picker(&doc, &target_id, None);
+    app.canvas_dialogs.open_hook_picker_with_locale(&doc, &target_id, None, &app.locale_preset);
     Ok(json!({ "dialog": "ConstantHookPicker", "target_sheet_id": target_id.as_str() }))
 }

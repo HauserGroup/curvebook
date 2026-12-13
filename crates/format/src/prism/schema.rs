@@ -2,13 +2,14 @@
 //! polymorphic rich-text conversion, strict ISO-8601 dates, and color parsing.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use curvebook_doc::MAX_ROWS;
 use curvebook_palette::Rgba8;
 
 use crate::error::FormatError;
-use crate::richtext::{escape_inline_markup_text, parse_color_with_palette, parse_iso8601_calendar_date};
+use crate::richtext::{escape_inline_markup_text, escape_literal_curvebook_tags, parse_color_with_palette, parse_iso8601_calendar_date};
 use crate::zip::ZipIndex;
 
 /// Maximum cumulative `(start, end)` row-index intervals accepted from `cellAttributes` within a
@@ -1045,8 +1046,10 @@ pub fn parse_row_index_ranges(spec: &str, max_items: usize) -> Vec<usize> {
 struct RichStyle {
     bold: bool,
     italic: bool,
+    underline: bool,
     superscript: bool,
     subscript: bool,
+    color: Option<Rgba8>,
 }
 
 /// Convert a polymorphic `.prism` text value (`string` or `{ string, version, formatting: [...] }`)
@@ -1054,27 +1057,28 @@ struct RichStyle {
 #[must_use]
 pub fn parse_rich_text_value(val: &serde_json::Value) -> (String, String) {
     if let Some(s) = val.as_str() {
-        return (s.to_owned(), s.to_owned());
+        return (escape_literal_curvebook_tags(s), s.to_owned());
     }
     let Some(obj) = val.as_object() else {
         return (String::new(), String::new());
     };
     let plain = obj.get("string").and_then(serde_json::Value::as_str).unwrap_or("");
     let Some(formatting) = obj.get("formatting").and_then(serde_json::Value::as_array) else {
-        return (plain.to_owned(), plain.to_owned());
+        return (escape_literal_curvebook_tags(plain), plain.to_owned());
     };
     if plain.is_empty() || formatting.is_empty() || plain.len() > MAX_RICH_TEXT_STYLING_BYTES {
-        return (plain.to_owned(), plain.to_owned());
+        return (escape_literal_curvebook_tags(plain), plain.to_owned());
     }
 
     let chars: Vec<char> = plain.chars().collect();
     let char_len = chars.len();
-    // Difference array for `[bold, italic, superscript, subscript]` so overlapping runs execute in
-    // `O(|string| + min(|formatting|, MAX_RICH_TEXT_FORMATTING_RUNS))` instead of quadratic time.
-    let mut diffs = vec![[0_i32; 4]; char_len.saturating_add(1)];
+    // Difference array for `[bold, italic, underline, superscript, subscript]` so overlapping runs
+    // execute in `O(|string| + min(|formatting|, MAX_RICH_TEXT_FORMATTING_RUNS))` instead of quadratic time.
+    let mut diffs = vec![[0_i32; 5]; char_len.saturating_add(1)];
+    let mut color_events: Vec<(usize, bool, usize, Rgba8)> = Vec::new();
     let mut any_style = false;
 
-    for run in formatting.iter().take(MAX_RICH_TEXT_FORMATTING_RUNS) {
+    for (run_idx, run) in formatting.iter().take(MAX_RICH_TEXT_FORMATTING_RUNS).enumerate() {
         let Some(robj) = run.as_object() else {
             continue;
         };
@@ -1087,17 +1091,24 @@ pub fn parse_rich_text_value(val: &serde_json::Value) -> (String, String) {
         let bold = attrs.get("fontWeight").and_then(serde_json::Value::as_str).is_some_and(|w| w.eq_ignore_ascii_case("bold"))
             || attrs.get("bold").and_then(serde_json::Value::as_bool).unwrap_or(false);
         let italic = attrs.get("italic").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        let underline = attrs.get("underline").and_then(serde_json::Value::as_bool).unwrap_or(false)
+            || attrs
+                .get("underline")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|u| u.eq_ignore_ascii_case("single") || u.eq_ignore_ascii_case("true"))
+            || attrs.get("textDecoration").and_then(serde_json::Value::as_str).is_some_and(|d| d.eq_ignore_ascii_case("underline"));
         let baseline = attrs.get("baseline").and_then(serde_json::Value::as_str).unwrap_or("");
         let superscript = baseline.eq_ignore_ascii_case("superscript") || baseline.eq_ignore_ascii_case("super");
         let subscript = baseline.eq_ignore_ascii_case("subscript") || baseline.eq_ignore_ascii_case("sub");
-        if !(bold || italic || superscript || subscript) {
+        let color = attrs.get("color").and_then(serde_json::Value::as_str).and_then(parse_archive_color);
+        if !(bold || italic || underline || superscript || subscript || color.is_some()) {
             continue;
         }
 
         let Some((start, end_excl)) = parse_rich_text_span(range_str, char_len) else {
             continue;
         };
-        let flags = [bold, italic, superscript, subscript];
+        let flags = [bold, italic, underline, superscript, subscript];
         if let Some(start_slot) = diffs.get_mut(start) {
             for (slot, &flag) in start_slot.iter_mut().zip(&flags) {
                 if flag {
@@ -1112,20 +1123,46 @@ pub fn parse_rich_text_value(val: &serde_json::Value) -> (String, String) {
                 }
             }
         }
+        if let Some(rgba) = color {
+            color_events.push((start, true, run_idx, rgba));
+            color_events.push((end_excl, false, run_idx, rgba));
+        }
         any_style = true;
     }
 
     if !any_style {
-        return (plain.to_owned(), plain.to_owned());
+        return (escape_literal_curvebook_tags(plain), plain.to_owned());
     }
 
+    color_events.sort_unstable_by_key(|&(pos, is_start, run_idx, _)| (pos, is_start, run_idx));
+    let mut active_colors: BTreeMap<usize, Rgba8> = BTreeMap::new();
+    let mut ev_idx = 0_usize;
+
     let mut styles = Vec::with_capacity(char_len);
-    let mut active = [0_i32; 4];
-    for delta in diffs.iter().take(char_len) {
+    let mut active = [0_i32; 5];
+    for (char_idx, delta) in diffs.iter().take(char_len).enumerate() {
         for (acc, &d) in active.iter_mut().zip(delta) {
             *acc = acc.saturating_add(d);
         }
-        styles.push(RichStyle { bold: active[0] > 0, italic: active[1] > 0, superscript: active[2] > 0, subscript: active[3] > 0 });
+        while let Some(&(pos, is_start, run_idx, rgba)) = color_events.get(ev_idx) {
+            if pos > char_idx {
+                break;
+            }
+            if is_start {
+                active_colors.insert(run_idx, rgba);
+            } else {
+                active_colors.remove(&run_idx);
+            }
+            ev_idx += 1;
+        }
+        styles.push(RichStyle {
+            bold: active[0] > 0,
+            italic: active[1] > 0,
+            underline: active[2] > 0,
+            superscript: active[3] > 0,
+            subscript: active[4] > 0,
+            color: active_colors.last_key_value().map(|(_, &c)| c),
+        });
     }
 
     let escape_stars = chars.iter().filter(|&&c| c == '*').count() >= 2;
@@ -1142,31 +1179,51 @@ pub fn parse_rich_text_value(val: &serde_json::Value) -> (String, String) {
         let has_following = i < chars.len();
         let segment: String = chars.get(start..i).unwrap_or(&[]).iter().collect();
         let escaped = escape_inline_markup_text(&segment, escape_stars, escape_dollars, has_following);
-        if style.bold {
-            out.push_str("<b>");
-        }
-        if style.italic {
-            out.push_str("<i>");
-        }
-        if style.superscript {
-            out.push_str("<sup>");
-        } else if style.subscript {
-            out.push_str("<sub>");
-        }
-        out.push_str(&escaped);
-        if style.superscript {
-            out.push_str("</sup>");
-        } else if style.subscript {
-            out.push_str("</sub>");
-        }
-        if style.italic {
-            out.push_str("</i>");
-        }
-        if style.bold {
-            out.push_str("</b>");
-        }
+        push_styled_rich_text_segment(&mut out, style, &escaped);
     }
     (out, plain.to_owned())
+}
+
+fn push_styled_rich_text_segment(out: &mut String, style: RichStyle, escaped: &str) {
+    if let Some(c) = style.color {
+        if c.a == 255 {
+            let _ = write!(out, "<color=#{:02X}{:02X}{:02X}>", c.r, c.g, c.b);
+        } else {
+            let _ = write!(out, "<color=#{:02X}{:02X}{:02X}{:02X}>", c.r, c.g, c.b, c.a);
+        }
+    }
+    if style.bold {
+        out.push_str("<b>");
+    }
+    if style.italic {
+        out.push_str("<i>");
+    }
+    if style.underline {
+        out.push_str("<u>");
+    }
+    if style.superscript {
+        out.push_str("<sup>");
+    } else if style.subscript {
+        out.push_str("<sub>");
+    }
+    out.push_str(escaped);
+    if style.superscript {
+        out.push_str("</sup>");
+    } else if style.subscript {
+        out.push_str("</sub>");
+    }
+    if style.underline {
+        out.push_str("</u>");
+    }
+    if style.italic {
+        out.push_str("</i>");
+    }
+    if style.bold {
+        out.push_str("</b>");
+    }
+    if style.color.is_some() {
+        out.push_str("</color>");
+    }
 }
 
 fn parse_rich_text_span(range_str: &str, char_len: usize) -> Option<(usize, usize)> {

@@ -117,7 +117,7 @@ fn r032_layers_package_count_unchanged_and_zero_violations() -> Result<(), Strin
     let out = run_xtask(&["layers"])?;
     assert!(out.status.success(), "xtask layers failed:\n{}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("layers: all 21 workspace packages satisfy L0..L7 dependency rules and source hygiene"), "unexpected output: {stdout}");
+    assert!(stdout.contains("layers: all 22 workspace packages satisfy L0..L7 dependency rules and source hygiene"), "unexpected output: {stdout}");
     Ok(())
 }
 

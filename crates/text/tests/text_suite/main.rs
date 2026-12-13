@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod export_typography;
+mod rich_text_edit;
 mod sfnt_and_outline_hardening;
 mod sfnt_fixture;
 mod text_suite;

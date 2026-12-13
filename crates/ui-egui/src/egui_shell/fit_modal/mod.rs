@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 
 use curvebook_doc::{AnalysisKind, AnalysisSpec, NonlinearFitSpec, ProjectDocument, SheetId, TableArchetype};
 use curvebook_fit::{EquationCatalogEntry, list_builtin_equations};
-use egui::{Context, Key, Modifiers, Rect, Stroke, Vec2};
+use egui::{Context, Key, Modifiers, Stroke, Vec2};
 
 use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
@@ -23,6 +23,7 @@ use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
 use super::form_ctx::FormCtx;
+use super::inspect_bridge::ModalCaptureReport;
 use super::stat_anova_modal::{ClippedTextSpec, render_selectable_status_text};
 use super::stats_modals::{Wave4ModalShell, show_wave4_modal};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
@@ -159,6 +160,42 @@ pub(crate) fn cached_dose_response_x_scale_warning(
     warn
 }
 
+/// Cheap, cloneable result of compiling the custom-equation draft (`CB-1046`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DslCompileSummary {
+    pub kind: curvebook_fit::DslEquationKind,
+    pub param_names: Vec<String>,
+}
+
+/// Last DSL compile keyed by source text, so the same draft is compiled once instead of 3-4x per frame.
+pub(crate) type DslCompileCache = Option<(String, Result<DslCompileSummary, String>)>;
+
+/// Memoized initial-guess heuristics keyed by `(mutation_seq, sheet, fit spec)` (`CB-1046`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct InitialGuessCache {
+    pub mutation_seq: u64,
+    pub result_sheet_id: SheetId,
+    pub nl: NonlinearFitSpec,
+    pub has_data: bool,
+    pub heuristic_vals: Vec<f64>,
+}
+
+/// Compile `source` at most once per distinct draft text (`CB-1046`).
+pub(crate) fn cached_dsl_compile(cache: &std::cell::RefCell<DslCompileCache>, source: &str) -> Result<DslCompileSummary, String> {
+    let mut slot = cache.borrow_mut();
+    if let Some((cached_src, res)) = slot.as_ref()
+        && cached_src == source
+    {
+        return res.clone();
+    }
+    use curvebook_fit::ParametricModel as _;
+    let res = curvebook_fit::CompiledDslModel::compile("custom", source)
+        .map(|m| DslCompileSummary { kind: m.kind(), param_names: m.param_names().to_vec() })
+        .map_err(|e| e.to_string());
+    *slot = Some((source.to_owned(), res.clone()));
+    res
+}
+
 /// Persistent transient UI state for `render_fit_modal` and `render_hook_constant_modal`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FitModalEguiState {
@@ -181,7 +218,10 @@ pub struct FitModalEguiState {
     pub saved_default_spec: Option<AnalysisSpec>,
     pub output_advanced_open: bool,
     pub weight_advanced_open: bool,
+    pub inline_hook_param: Option<String>,
     pub(crate) dose_response_x_scale_cache: DoseResponseXScaleCache,
+    pub(crate) dsl_compile_cache: std::cell::RefCell<DslCompileCache>,
+    pub(crate) initial_guess_cache: Option<InitialGuessCache>,
 }
 
 /// Reset transient per-session drafts on `FitModalEguiState` while preserving `saved_default_spec`.
@@ -200,16 +240,8 @@ pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.constant_drafts.clear();
     state.output_advanced_open = false;
     state.weight_advanced_open = false;
+    state.inline_hook_param = None;
     state.dose_response_x_scale_cache = None;
-}
-
-/// Frame geometry and modal capture report emitted by `fit_modal`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct FitModalFrameReport {
-    pub modal_open: bool,
-    pub dialog_rect_pt: Option<Rect>,
-    pub outside_click_captured: bool,
-    pub outside_wheel_captured: bool,
 }
 
 pub(super) fn builtin_catalog() -> &'static [EquationCatalogEntry] {
@@ -237,19 +269,19 @@ pub fn render_fit_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> FitModalFrameReport {
+) -> ModalCaptureReport {
     let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog else {
         reset_session_drafts(state);
-        return FitModalFrameReport::default();
+        return ModalCaptureReport::default();
     };
     let doc = app.document();
     let Some(spec) = app.canvas_dialogs.edit_params.draft.as_ref().or_else(|| doc.result_sheet(result_sheet_id).map(|rs| &rs.analysis)) else {
         reset_session_drafts(state);
-        return FitModalFrameReport::default();
+        return ModalCaptureReport::default();
     };
     let AnalysisKind::NonlinearRegression(nl) = &spec.kind else {
         reset_session_drafts(state);
-        return FitModalFrameReport::default();
+        return ModalCaptureReport::default();
     };
 
     sync_fit_modal_state(result_sheet_id, doc, &app.canvas_dialogs.edit_params, spec, nl, &app.locale_preset, state, intents);
@@ -411,7 +443,7 @@ pub fn render_fit_modal(
             }
         },
         |ui, state, avail_w, avail_h, meta, intents| {
-            let tab_ctx = FitTabCtx { result_sheet_id, doc, spec, nl, param_names: &param_names, locale_preset };
+            let tab_ctx = FitTabCtx { result_sheet_id, doc, spec, nl, param_names: &param_names, locale_preset, mutation_seq: app.mutation_seq() };
             let scroll_w = (avail_w - 18.0).max(160.0);
             let saved_scroll = crate::egui_shell::ui_kit::apply_muted_scroll_visuals(ui, tokens);
             egui::ScrollArea::vertical()
@@ -464,26 +496,25 @@ pub fn render_fit_modal(
         },
     );
 
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     } else if !wants_kb_before
         && !ctx.egui_wants_keyboard_input()
         && blocking_error.is_none()
-        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
     {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-    } else if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Tab) || i.consume_key(Modifiers::CTRL, Key::PageDown)) {
+    } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::Tab)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageDown)
+    {
         step_fit_tab(&tabs, state, 1, intents);
-    } else if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) || i.consume_key(Modifiers::CTRL, Key::PageUp)) {
+    } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageUp)
+    {
         step_fit_tab(&tabs, state, -1, intents);
     }
 
-    FitModalFrameReport {
-        modal_open: true,
-        dialog_rect_pt: capture.dialog_rect_pt,
-        outside_click_captured: capture.outside_click_captured,
-        outside_wheel_captured: capture.outside_wheel_captured,
-    }
+    capture
 }
 
 pub(super) struct FitTabCtx<'a> {
@@ -493,6 +524,7 @@ pub(super) struct FitTabCtx<'a> {
     pub(super) nl: &'a NonlinearFitSpec,
     pub(super) param_names: &'a [String],
     pub(super) locale_preset: &'a LocalePreset,
+    pub(super) mutation_seq: u64,
 }
 
 fn step_fit_tab(tabs: &[FitModalTab], state: &mut FitModalEguiState, dir: isize, intents: &mut PendingUiIntents) {
@@ -504,4 +536,20 @@ fn step_fit_tab(tabs: &[FitModalTab], state: &mut FitModalEguiState, dir: isize,
     let next = tabs[(cur + dir).rem_euclid(len) as usize];
     state.active_tab = next;
     intents.push(UiIntent::SetEditParamsActiveTab { tab: next.slug().into() });
+}
+
+#[cfg(test)]
+mod dsl_cache_tests {
+    use super::*;
+
+    #[test]
+    fn issue_cb909_dsl_compile_is_memoized_per_source() {
+        let cache = std::cell::RefCell::new(None);
+        let ok = cached_dsl_compile(&cache, "Y = Top * X / (Kd + X)").expect("valid DSL compiles");
+        assert!(ok.param_names.iter().any(|p| p == "Kd"));
+        assert_eq!(cache.borrow().as_ref().map(|(s, _)| s.as_str()), Some("Y = Top * X / (Kd + X)"));
+        assert_eq!(cached_dsl_compile(&cache, "Y = Top * X / (Kd + X)"), Ok(ok));
+        assert!(cached_dsl_compile(&cache, "Y = = ").is_err(), "invalid source must report an error");
+        assert_eq!(cache.borrow().as_ref().map(|(s, _)| s.as_str()), Some("Y = = "));
+    }
 }

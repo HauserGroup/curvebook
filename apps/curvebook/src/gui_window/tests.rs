@@ -169,7 +169,7 @@ fn key_evt(key: egui::Key, pressed: bool, modifiers: egui::Modifiers) -> egui::E
 #[test]
 fn inline_editor_42_key_plus_text_does_not_duplicate() -> Result<(), String> {
     let mut h = GuiHarness::new(960.0, 640.0, false, |rt, id| {
-        rt.window_mut(id)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "ds-inline", "kind": "column", "cols": 1, "rows": 3 }))
+        Ok(rt.window_mut(id)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "ds-inline", "kind": "column", "cols": 1, "rows": 3 }))?)
     })?;
     h.settle(2);
     let c = h.app.inspect_meta().find_by_widget_id("grid.cell.0.0.0").ok_or("missing grid.cell.0.0.0")?.clipped_rect.center();
@@ -214,8 +214,9 @@ fn hidpi_canvas_resize_and_relative_pointer_offset() -> Result<(), String> {
 
 #[test]
 fn unsaved_close_request_opens_modal_and_cancels_os_close() -> Result<(), String> {
-    let mut h =
-        GuiHarness::new(960.0, 640.0, false, |rt, id| rt.window_mut(id)?.execute_and_journal("table.importCsv", json!({ "csv": "X,Y\n1,2\n" })))?;
+    let mut h = GuiHarness::new(960.0, 640.0, false, |rt, id| {
+        Ok(rt.window_mut(id)?.execute_and_journal("table.importCsv", json!({ "csv": "X,Y\n1,2\n" }))?)
+    })?;
     let mut raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, h.size)), ..Default::default() };
     raw.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
     let mut out = h.ctx.run_ui(raw, |ui| h.app.handle_close_request(ui.ctx(), h.win_id));
@@ -232,21 +233,21 @@ struct TestGuiClipboard {
 }
 
 impl crate::desktop_host::OsClipboardAdapter for TestGuiClipboard {
-    fn write_text(&self, _text: &str) -> Result<curvebook_ui_egui::OsAdapterStatus, String> {
+    fn write_text(&self, _text: &str) -> Result<curvebook_ui_egui::OsAdapterStatus, curvebook_ui_egui::UiError> {
         if self.fail_writes {
-            return Err(String::from("pasteboard write denied"));
+            return Err(curvebook_ui_egui::UiError::Clipboard(String::from("pasteboard write denied")));
         }
         Ok(self.status())
     }
 
-    fn write_bundle(&self, _bundle: &curvebook_ui_egui::ClipboardBundle) -> Result<curvebook_ui_egui::OsAdapterStatus, String> {
+    fn write_bundle(&self, _bundle: &curvebook_ui_egui::ClipboardBundle) -> Result<curvebook_ui_egui::OsAdapterStatus, curvebook_ui_egui::UiError> {
         if self.fail_writes {
-            return Err(String::from("bundle write denied"));
+            return Err(curvebook_ui_egui::UiError::Clipboard(String::from("bundle write denied")));
         }
         Ok(self.status())
     }
 
-    fn read_text(&self) -> Result<curvebook_ui_egui::OsAdapterStatus, String> {
+    fn read_text(&self) -> Result<curvebook_ui_egui::OsAdapterStatus, curvebook_ui_egui::UiError> {
         Ok(curvebook_ui_egui::OsAdapterStatus::unavailable("mock", "empty"))
     }
 }
@@ -278,7 +279,7 @@ fn r2_s11_07_graph_copy_skips_ctx_copy_text_surfaces_errors_and_cut_clears_selec
         win.execute_and_journal("table.setCell", json!({ "sheet_id": "ds-1", "row": 0, "col": 0, "value": 11.0 }))?;
         win.execute_and_journal("table.setCell", json!({ "sheet_id": "ds-1", "row": 1, "col": 0, "value": 22.0 }))?;
         graph_id = win.app().document().graph_sheets.first().ok_or("missing graph")?.id.clone();
-        win.execute_and_journal("sheet.select", json!({ "sheet_id": graph_id.as_str() }))
+        Ok(win.execute_and_journal("sheet.select", json!({ "sheet_id": graph_id.as_str() }))?)
     })?;
 
     // 1. Copy on GraphSheet must NOT emit OutputCommand::CopyText.
@@ -319,7 +320,7 @@ fn r2_s11_02_cmd_s_writes_archive_and_unpacked_dir_and_respects_all_modals() -> 
         win.execute_and_journal("sheet.createData", json!({ "sheet_id": "sv-1", "kind": "column", "cols": 1, "rows": 2 }))?;
         win.execute_and_journal("project.save", json!({ "path": archive_path.to_string_lossy(), "unpacked": false }))?;
         win.app_mut().session_mut().set_file_path(Some(archive_path.clone()), true);
-        win.execute_and_journal("table.setCell", json!({ "sheet_id": "sv-1", "row": 0, "col": 0, "value": 77.25 }))
+        Ok(win.execute_and_journal("table.setCell", json!({ "sheet_id": "sv-1", "row": 0, "col": 0, "value": 77.25 }))?)
     })?;
     let cmd_s = key_evt(egui::Key::S, true, egui::Modifiers::COMMAND);
 
@@ -366,7 +367,7 @@ fn r2_s11_02_cmd_s_writes_archive_and_unpacked_dir_and_respects_all_modals() -> 
 #[test]
 fn r10_w5_accesskit_tree_sync_preserves_single_parent_and_focus() -> Result<(), String> {
     let mut h = GuiHarness::new(1024.0, 640.0, false, |rt, id| {
-        rt.window_mut(id)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "ak-1", "kind": "column", "cols": 2, "rows": 3 }))
+        Ok(rt.window_mut(id)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "ak-1", "kind": "column", "cols": 2, "rows": 3 }))?)
     })?;
     h.ctx.enable_accesskit();
     let mut last_update = None;
@@ -601,7 +602,7 @@ fn m2_gui_window_remediation_guards_drag_alias_hover_and_pinch() -> Result<(), S
             badge_override: None,
         };
         win.execute_and_journal("layout.setSpec", json!({ "sheet_id": "ly-m2", "spec": { "items": [item] } }))?;
-        win.execute_and_journal("sheet.select", json!({ "sheet_id": "ly-m2" }))
+        Ok(win.execute_and_journal("sheet.select", json!({ "sheet_id": "ly-m2" }))?)
     })?;
     h.settle(3);
 
@@ -693,7 +694,7 @@ fn m2_w5_gui_window_live_context_unified_focus_type_key_inspect_switch_tab() -> 
         win.execute_and_journal("sheet.createData", json!({ "sheet_id": "ds-fit-w5", "kind": "xy", "cols": 1, "rows": 6, "auto_graph": false }))?;
         win.execute_and_journal("table.setXCells", json!({ "sheet_id": "ds-fit-w5", "values": [0.01, 0.1, 1.0, 10.0, 100.0, 1000.0] }))?;
         win.execute_and_journal("table.setCells", json!({ "sheet_id": "ds-fit-w5", "rows": [[5.0], [12.0], [48.0], [88.0], [97.0], [99.0]] }))?;
-        win.execute_and_journal("sheet.select", json!({ "sheet_id": "ds-col-w5" }))
+        Ok(win.execute_and_journal("sheet.select", json!({ "sheet_id": "ds-col-w5" }))?)
     })?;
     h.settle(4);
 
@@ -1089,7 +1090,7 @@ fn r20_8_gui_window_grid_drag_commit_repaints_immediately_and_settles_zero_idle(
     let mut h = GuiHarness::new(1024.0, 640.0, true, |rt, id| {
         let win = rt.window_mut(id)?;
         win.execute_and_journal("sheet.createData", json!({ "sheet_id": "ds-r208", "kind": "column", "cols": 3, "rows": 6, "auto_graph": false }))?;
-        win.execute_and_journal("sheet.select", json!({ "sheet_id": "ds-r208" }))
+        Ok(win.execute_and_journal("sheet.select", json!({ "sheet_id": "ds-r208" }))?)
     })?;
     let mut sim_time = 1.0_f64;
     let step_at = |h: &mut GuiHarness, sim_time: &mut f64, dt: f64, events: Vec<egui::Event>| -> egui::FullOutput {
@@ -1294,8 +1295,10 @@ fn verify_toast_de_and_severities(h: &mut GuiHarness) -> Result<(), String> {
 fn status_banner_toast_surfaces_remediation_multi_error_batch_and_localized_actions() -> Result<(), String> {
     let mut h = GuiHarness::new(1024.0, 640.0, false, |rt, id| {
         rt.set_clipboard_adapter(Box::new(TestGuiClipboard { available: true, fail_writes: false }));
-        rt.window_mut(id)?
-            .execute_and_journal("sheet.createData", json!({ "sheet_id": "ds-toast", "title": "Toast Data", "kind": "column", "auto_graph": false }))
+        Ok(rt.window_mut(id)?.execute_and_journal(
+            "sheet.createData",
+            json!({ "sheet_id": "ds-toast", "title": "Toast Data", "kind": "column", "auto_graph": false }),
+        )?)
     })?;
     h.ctx.enable_accesskit();
 

@@ -12,6 +12,7 @@ pub mod control_io;
 pub mod dialogs_canvas;
 pub use dialogs_canvas as dialogs_r9;
 pub mod egui_shell;
+pub mod error;
 pub(crate) mod font_discovery;
 pub mod grid_view;
 mod headless_render;
@@ -27,6 +28,7 @@ pub mod os_integration;
 pub mod power_wizard;
 pub mod preferences;
 pub mod search_engine;
+pub mod search_match;
 pub mod text_bridge;
 pub mod theme;
 pub mod workspace_nav;
@@ -35,6 +37,7 @@ mod workspace_prefs;
 pub use curvebook_chart::{ChartScene, PointPt, PreflightIssue, SourceCellId};
 use curvebook_doc::{ProjectDocument, SheetId, SheetSection, TableKind};
 use curvebook_engine::{CommandOutcome, EngineError, Session};
+pub use curvebook_format::VirtualWorkspaceFolder;
 pub use curvebook_palette::CanvasPreviewFilter;
 pub use curvebook_render::{RasterImage, RenderError, RenderTargetSpec};
 use curvebook_tools::{Cursor, GridCellCoord, GridVisibleWindow};
@@ -55,6 +58,7 @@ pub use dialogs_canvas::{
     ExcludeWithReasonDialogState, InsertModelEquationDialogState, NoticeKey, NoticeSeverity, PrintDialogState, RandomSampleRowsDialogState,
     RandomizeGroupsDialogState, RemediationKind, SimulateDistributionsDialogState, SplitWorkspaceState, StatusNotice, notice_key_for_command,
 };
+pub use error::UiError;
 pub use grid_view::GridViewState;
 #[cfg(any(test, feature = "test-support"))]
 pub use headless_render::{EguiSurfaceA11yEntry, EguiSurfaceCapture, EguiSurfaceScanner};
@@ -73,7 +77,7 @@ pub use inspect::{ImportWarningsSnapshot, ParityReport, ParityViolation, Screens
 pub use inspect::{inspect_ui_tree, inspect_ui_tree_for_metrics};
 pub use interaction::{
     CanvasDragTarget, InlineEditorState, InlineEditorTarget, InteractionControllerState, KeyModifiers, LayoutResizeHandle, PointerButton,
-    UiEventOutcome, UiInputEvent, ViewportMetrics, VirtualWorkspaceFolder, build_shortcut_candidates, dispatch_mouse_wheel, dispatch_ui_event,
+    UiEventOutcome, UiInputEvent, ViewportMetrics, build_shortcut_candidates, dispatch_mouse_wheel, dispatch_ui_event,
 };
 pub use menus::{
     ActionRank, CommandTooltip, CuratedMenuNode, CuratedMenuSection, DESKTOP_HOST_ROUTED_COMMANDS, HeadlessReach, MenuSectionTooltips,
@@ -704,18 +708,20 @@ impl UiApp {
     }
 
     pub(crate) fn execute_session_ui_cmd(&mut self, command_id: &str, params: serde_json::Value) -> Result<CommandOutcome, EngineError> {
+        let prev_active = self.session.document().active_sheet_id.clone();
         let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
             session.execute_as_ui(command_id, params)
         })?;
-        Ok(self.finish_ui_command_execution(command_id, None, false, outcome))
+        Ok(self.finish_ui_command_execution(command_id, None, false, prev_active, outcome))
     }
 
     pub(crate) fn execute_session_typed_cmd(&mut self, cmd: curvebook_engine::EngineCommand) -> Result<CommandOutcome, EngineError> {
         let command_id = cmd.command_id();
+        let prev_active = self.session.document().active_sheet_id.clone();
         let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
             session.execute_typed(cmd)
         })?;
-        Ok(self.finish_ui_command_execution(command_id, None, false, outcome))
+        Ok(self.finish_ui_command_execution(command_id, None, false, prev_active, outcome))
     }
 
     pub(crate) fn execute_power_wizard_create(&mut self) -> Result<power_wizard::PowerWizardCreatedSheets, EngineError> {
@@ -862,8 +868,8 @@ impl UiApp {
     /// fallback message in `canvas_dialogs.status_banner` when the URL opener reports unavailable.
     ///
     /// # Errors
-    /// Returns an error if URL validation fails or the configured opener returns an error.
-    pub fn open_feedback_on_github(&mut self) -> Result<OsAdapterStatus, String> {
+    /// Returns [`UiError`] if URL validation fails or the configured opener returns an error.
+    pub fn open_feedback_on_github(&mut self) -> Result<OsAdapterStatus, UiError> {
         self.open_allowlisted_url(GITHUB_FEEDBACK_URL)
     }
 
@@ -875,8 +881,8 @@ impl UiApp {
     /// when the URL opener reports unavailable.
     ///
     /// # Errors
-    /// Returns an error if URL validation fails or the configured opener returns an error.
-    pub fn open_citation_url(&mut self) -> Result<OsAdapterStatus, String> {
+    /// Returns [`UiError`] if URL validation fails or the configured opener returns an error.
+    pub fn open_citation_url(&mut self) -> Result<OsAdapterStatus, UiError> {
         let url = curvebook_doc::CURVEBOOK_CITATION.primary_citation_url();
         self.open_allowlisted_url(&url)
     }
@@ -884,41 +890,41 @@ impl UiApp {
     /// Open CurveBook's GitHub repository in the user's browser (exact-match allowlisted).
     ///
     /// # Errors
-    /// Returns an error string if the OS launcher fails.
-    pub fn open_repository_url(&mut self) -> Result<OsAdapterStatus, String> {
+    /// Returns [`UiError`] if the OS launcher fails.
+    pub fn open_repository_url(&mut self) -> Result<OsAdapterStatus, UiError> {
         self.open_allowlisted_url(curvebook_doc::CURVEBOOK_CITATION.repository_url)
     }
 
     /// Open the CurveBook help `mailto:` address in the user's mail client (exact-match allowlisted).
     ///
     /// # Errors
-    /// Returns an error string if the OS launcher fails.
-    pub fn open_help_email(&mut self) -> Result<OsAdapterStatus, String> {
+    /// Returns [`UiError`] if the OS launcher fails.
+    pub fn open_help_email(&mut self) -> Result<OsAdapterStatus, UiError> {
         self.open_allowlisted_url(crate::os_integration::HELP_MAILTO_URL)
     }
 
     /// Open CurveBook's online manual in the user's browser (exact-match allowlisted).
     ///
     /// # Errors
-    /// Returns an error string if the OS launcher fails.
-    pub fn open_manual_website(&mut self) -> Result<OsAdapterStatus, String> {
+    /// Returns [`UiError`] if the OS launcher fails.
+    pub fn open_manual_website(&mut self) -> Result<OsAdapterStatus, UiError> {
         self.open_allowlisted_url(crate::os_integration::MANUAL_WEBSITE_URL)
     }
 
     /// Open CurveBook's GitHub issues page in the user's browser (exact-match allowlisted).
     ///
     /// # Errors
-    /// Returns an error string if the OS launcher fails.
-    pub fn open_github_issues(&mut self) -> Result<OsAdapterStatus, String> {
+    /// Returns [`UiError`] if the OS launcher fails.
+    pub fn open_github_issues(&mut self) -> Result<OsAdapterStatus, UiError> {
         self.open_allowlisted_url(crate::os_integration::GITHUB_ISSUES_URL)
     }
 
-    fn open_allowlisted_url(&mut self, url: &str) -> Result<OsAdapterStatus, String> {
+    fn open_allowlisted_url(&mut self, url: &str) -> Result<OsAdapterStatus, UiError> {
         let status = if !self.url_opener.is_custom && self.is_human_path_only() {
-            validate_external_url(url)?;
+            validate_external_url(url).map_err(UiError::InvalidParam)?;
             OsAdapterStatus::unavailable("os-browser", "browser launch disabled under human_path_only without custom URL opener")
         } else {
-            self.url_opener.opener.open_external_url(url)?
+            self.url_opener.opener.open_external_url(url).map_err(UiError::InvalidParam)?
         };
         let fallback = format!("Could not open browser. Visit {url}");
         let url_key = NoticeKey::ExternalUrl(url.to_owned());
@@ -992,14 +998,16 @@ impl UiApp {
     ///
     /// Returns `Err` when another blocking modal dialog is already open or when `request.path`
     /// fails validation or file loading under `session.path_policy()`.
-    pub fn open_spreadsheet_import_request(&mut self, request: &SpreadsheetImportRequest) -> Result<(), String> {
+    pub fn open_spreadsheet_import_request(&mut self, request: &SpreadsheetImportRequest) -> Result<(), UiError> {
         if self.has_open_modal() && self.canvas_dialogs.active_dialog != ActiveDialog::ImportDataPreview {
-            return Err(String::from("cannot import files while another dialog is open; close or finish the current dialog first"));
+            return Err(UiError::DialogBlocked(String::from(
+                "cannot import files while another dialog is open; close or finish the current dialog first",
+            )));
         }
         let policy = self.session.path_policy().clone();
         let project_has_content = self.document().total_sheet_count() > 0 || self.session.is_dirty();
         if let Some(ref path) = request.path {
-            self.grid.import.load_from_path(path, &policy, project_has_content)?;
+            self.grid.import.load_from_path(path, &policy, project_has_content).map_err(UiError::InvalidParam)?;
         } else {
             self.grid.import.open_empty(&policy, project_has_content);
         }
@@ -1110,8 +1118,8 @@ impl UiApp {
     /// Copy all recorded import warnings to the configured [`PlatformClipboardAdapter`].
     ///
     /// # Errors
-    /// Returns an error if the clipboard adapter reports an error.
-    pub fn copy_import_warnings_to_clipboard(&mut self) -> Result<(String, OsAdapterStatus), String> {
+    /// Returns [`UiError`] if the clipboard adapter reports an error.
+    pub fn copy_import_warnings_to_clipboard(&mut self) -> Result<(String, OsAdapterStatus), UiError> {
         let text = self.import_warnings.format_plain_text();
         let status = self.write_clipboard_text(&text)?;
         let (severity, msg) = if status.available {
@@ -1123,28 +1131,28 @@ impl UiApp {
         Ok((text, status))
     }
 
-    pub(crate) fn write_clipboard_text(&self, text: &str) -> Result<OsAdapterStatus, String> {
+    pub(crate) fn write_clipboard_text(&self, text: &str) -> Result<OsAdapterStatus, UiError> {
         if !self.clipboard_adapter.is_custom && self.is_human_path_only() {
             return Ok(OsAdapterStatus::unavailable("os-pasteboard", "live OS pasteboard disabled under human_path_only without stub adapter"));
         }
         self.clipboard_adapter.adapter.write_text(text)
     }
 
-    pub(crate) fn write_clipboard_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
+    pub(crate) fn write_clipboard_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, UiError> {
         if !self.clipboard_adapter.is_custom && self.is_human_path_only() {
             return Ok(OsAdapterStatus::unavailable("os-pasteboard", "live OS pasteboard disabled under human_path_only without stub adapter"));
         }
         self.clipboard_adapter.adapter.write_bundle(bundle)
     }
 
-    pub(crate) fn read_clipboard_text(&self) -> Result<OsAdapterStatus, String> {
+    pub(crate) fn read_clipboard_text(&self) -> Result<OsAdapterStatus, UiError> {
         if !self.clipboard_adapter.is_custom && self.is_human_path_only() {
             return Ok(OsAdapterStatus::unavailable("os-pasteboard", "live OS pasteboard disabled under human_path_only without stub adapter"));
         }
         self.clipboard_adapter.adapter.read_text()
     }
 
-    pub(crate) fn read_clipboard_image(&self) -> Result<Option<Vec<u8>>, String> {
+    pub(crate) fn read_clipboard_image(&self) -> Result<Option<Vec<u8>>, UiError> {
         if !self.clipboard_adapter.is_custom && self.is_human_path_only() {
             return Ok(None);
         }
@@ -1350,9 +1358,13 @@ impl UiApp {
         command_id: &str,
         params: serde_json::Value,
     ) -> Result<CommandOutcome, EngineError> {
+        if command_id != "info.setNotes" {
+            interaction::flush_pending_info_notes(self, false);
+        }
         let recorded_path = matches!(command_id, "project.open" | "project.save" | "project.instantiateTemplate")
             .then(|| params.get("path").and_then(serde_json::Value::as_str).map(str::to_owned))
             .flatten();
+        let prev_active = self.session.document().active_sheet_id.clone();
         let outcome =
             Self::record_session_cmd_on(
                 &mut self.session,
@@ -1364,7 +1376,7 @@ impl UiApp {
                     None => session.execute_as_ui(command_id, params),
                 },
             )?;
-        Ok(self.finish_ui_command_execution(command_id, recorded_path.as_deref(), true, outcome))
+        Ok(self.finish_ui_command_execution(command_id, recorded_path.as_deref(), true, prev_active, outcome))
     }
 
     /// Execute a typed [`curvebook_engine::EngineCommand`] (`Caller::Ui`) through the same UI
@@ -1390,6 +1402,7 @@ impl UiApp {
             curvebook_engine::EngineCommand::ProjectInstantiateTemplate(p) => p.path.clone(),
             _ => None,
         };
+        let prev_active = self.session.document().active_sheet_id.clone();
         let outcome =
             Self::record_session_cmd_on(
                 &mut self.session,
@@ -1401,21 +1414,31 @@ impl UiApp {
                     None => session.execute_typed(cmd),
                 },
             )?;
-        Ok(self.finish_ui_command_execution(command_id, recorded_path.as_deref(), true, outcome))
+        Ok(self.finish_ui_command_execution(command_id, recorded_path.as_deref(), true, prev_active, outcome))
     }
 
     /// Synchronize split-pane assignment and focus after `sheet.select` (`I3.6`).
     pub(crate) fn sync_split_after_sheet_select(&mut self, prev_active: Option<&SheetId>) {
-        let doc = self.session.document().clone();
+        let doc = self.session.document();
         if let Some(active_id) = doc.active_sheet_id.clone() {
             let last_sec = self.egui_views.center_stage.focused_split_pane == egui_shell::center_stage::SplitPaneSlot::Secondary;
-            if let Some(next_sec) = self.split.on_navigator_select(&doc, prev_active, &active_id, last_sec) {
+            if let Some(next_sec) = self.split.on_navigator_select(doc, prev_active, &active_id, last_sec) {
                 self.egui_views.center_stage.focused_split_pane =
                     if next_sec { egui_shell::center_stage::SplitPaneSlot::Secondary } else { egui_shell::center_stage::SplitPaneSlot::Primary };
             }
         } else {
-            self.split.sync_pin_invariants(&doc);
+            self.split.sync_pin_invariants(doc);
         }
+    }
+
+    /// Reset transient editor/modal drafts and reconcile split-pane pin invariants after a
+    /// project switch, checkpoint restore, or undo/redo history jump.
+    pub(crate) fn reset_ephemeral_project_state(&mut self) {
+        self.egui_views.info_view.reset_project_drafts();
+        self.inline_editor = InlineEditorState::default();
+        self.grid.tool.editing_buffer = None;
+        egui_shell::fit_modal::reset_session_drafts(&mut self.egui_views.fit_modal);
+        self.split.sync_pin_invariants(self.session.document());
     }
 
     fn finish_ui_command_execution(
@@ -1423,19 +1446,22 @@ impl UiApp {
         command_id: &str,
         recorded_path: Option<&str>,
         sync_views: bool,
+        prev_active: Option<SheetId>,
         outcome: CommandOutcome,
     ) -> CommandOutcome {
         if let Some(path) = recorded_path {
             self.record_recent_file(path);
         }
+        if matches!(command_id, "project.new" | "file.new" | "project.open" | "project.restoreCheckpoint" | "edit.undo" | "edit.redo") {
+            self.reset_ephemeral_project_state();
+        }
         self.surface_figure_export_warnings(command_id, &outcome.warnings);
         self.surface_pzfx_export_status(command_id, &outcome);
         self.surface_analysis_failure_status(command_id, &outcome);
         if command_id == "sheet.select" {
-            self.sync_split_after_sheet_select(None);
+            self.sync_split_after_sheet_select(prev_active.as_ref());
         } else if command_id == "sheet.delete" {
-            let doc = self.session.document().clone();
-            self.split.sync_pin_invariants(&doc);
+            self.split.sync_pin_invariants(self.session.document());
         }
         if sync_views {
             self.sync_views();
@@ -1481,6 +1507,17 @@ impl UiApp {
             self.canvas_dialogs.publish_notice(NoticeSeverity::Error, notice.to_owned(), None, key);
             return;
         }
+        if let Some(failed) = outcome.payload.get("failed_result_sheets").and_then(serde_json::Value::as_array)
+            && let Some(first) = failed.first()
+            && let Some(sid) = first.get("sheet_id").and_then(serde_json::Value::as_str)
+        {
+            let title = first.get("title").and_then(serde_json::Value::as_str).unwrap_or(sid);
+            let msg = first.get("message").and_then(serde_json::Value::as_str).filter(|m| !m.trim().is_empty()).unwrap_or("analysis failed");
+            let summary =
+                if failed.len() > 1 { format!("{title}: {msg} (+{} more failed analyses)", failed.len() - 1) } else { format!("{title}: {msg}") };
+            self.canvas_dialogs.publish_notice(NoticeSeverity::Error, summary, None, Some(NoticeKey::AnalysisSheet(sid.to_owned())));
+            return;
+        }
         if matches!(
             command_id,
             "analysis.run" | "analysis.add" | "fit.run" | "stats.run" | "transform.run" | "analysis.updateParams" | "analysis.retargetData"
@@ -1497,14 +1534,7 @@ impl UiApp {
         let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
             session.execute_with_caller(command_id, params, curvebook_engine::Caller::Control, &cancelled)
         })?;
-        if command_id == "sheet.select" {
-            self.sync_split_after_sheet_select(prev_active.as_ref());
-        } else if command_id == "sheet.delete" {
-            let doc = self.session.document().clone();
-            self.split.sync_pin_invariants(&doc);
-        }
-        self.sync_views();
-        Ok(outcome)
+        Ok(self.finish_ui_command_execution(command_id, None, true, prev_active, outcome))
     }
 
     /// Process a single JSON-lines control-protocol request line and serialize the JSON reply.
@@ -1522,8 +1552,8 @@ impl UiApp {
     /// Dispatch a HiDPI interactive [`UiInputEvent`] through the interaction controller (`G6`, `M7`).
     ///
     /// # Errors
-    /// Returns a descriptive error string when a triggered engine or UI command fails.
-    pub fn dispatch_ui_event(&mut self, event: UiInputEvent, metrics: ViewportMetrics) -> Result<UiEventOutcome, String> {
+    /// Returns [`UiError`] when a triggered engine or UI command fails.
+    pub fn dispatch_ui_event(&mut self, event: UiInputEvent, metrics: ViewportMetrics) -> Result<UiEventOutcome, UiError> {
         interaction::dispatch_ui_event(self, event, metrics)
     }
 
@@ -1611,14 +1641,14 @@ impl UiApp {
     /// Spool the active `PrintDialogState` into a physical-scale PDF and optionally submit to the OS spooler.
     ///
     /// # Errors
-    /// Returns an error if no printable sheet exists, PDF generation fails, or OS spool submission fails.
-    pub fn execute_print_dialog_spool(&mut self, submit_to_os: bool) -> Result<PrintSpoolOutput, String> {
-        let spool = self.canvas_dialogs.print.job.spool_pdf(&self.session)?;
+    /// Returns [`UiError`] if no printable sheet exists, PDF generation fails, or OS spool submission fails.
+    pub fn execute_print_dialog_spool(&mut self, submit_to_os: bool) -> Result<PrintSpoolOutput, UiError> {
+        let spool = self.canvas_dialogs.print.job.spool_pdf(&self.session).map_err(UiError::InvalidParam)?;
         self.canvas_dialogs.print.last_spool_bytes = spool.pdf_bytes.len();
         let copies = self.canvas_dialogs.print.copies.clamp_or_lo(1, 999);
         if submit_to_os {
             let printer = self.canvas_dialogs.print.selected_printer.as_deref();
-            let status = os_integration::submit_os_print_job_with_copies(&spool, printer, copies)?;
+            let status = os_integration::submit_os_print_job_with_copies(&spool, printer, copies).map_err(UiError::InvalidParam)?;
             self.canvas_dialogs.print.last_status =
                 Some(format!("{} ({copies} copy/copies, {} page(s), {} bytes)", status.detail, spool.page_count, spool.pdf_bytes.len()));
         } else {
@@ -1650,11 +1680,12 @@ impl UiApp {
     /// to OS PDF preview when a native print portal is unavailable).
     ///
     /// # Errors
-    /// Returns an error if spooling or staging fails.
-    pub fn open_system_print_dialog(&mut self) -> Result<OsAdapterStatus, String> {
+    /// Returns [`UiError`] if spooling or staging fails.
+    pub fn open_system_print_dialog(&mut self) -> Result<OsAdapterStatus, UiError> {
         let spool = self.execute_print_dialog_spool(false)?;
         let title = self.canvas_dialogs.print.job.title.as_deref().unwrap_or("curvebook-print");
-        let status = os_integration::open_os_system_print_dialog_titled(&spool, title, self.allow_live_os_print_dialog)?;
+        let status =
+            os_integration::open_os_system_print_dialog_titled(&spool, title, self.allow_live_os_print_dialog).map_err(UiError::InvalidParam)?;
         self.canvas_dialogs.print.last_status = Some(status.detail.clone());
         Ok(status)
     }
@@ -1662,11 +1693,11 @@ impl UiApp {
     /// Spool the active `PrintDialogState` and stage a `<title>.pdf` preview via [`open_os_print_preview_dialog_titled`].
     ///
     /// # Errors
-    /// Returns an error if spooling or staging fails.
-    pub fn preview_print_dialog_spool(&mut self) -> Result<OsAdapterStatus, String> {
+    /// Returns [`UiError`] if spooling or staging fails.
+    pub fn preview_print_dialog_spool(&mut self) -> Result<OsAdapterStatus, UiError> {
         let spool = self.execute_print_dialog_spool(false)?;
         let title = self.canvas_dialogs.print.job.title.as_deref().unwrap_or("curvebook-print");
-        let status = os_integration::open_os_print_preview_dialog_titled(&spool, title)?;
+        let status = os_integration::open_os_print_preview_dialog_titled(&spool, title).map_err(UiError::InvalidParam)?;
         self.canvas_dialogs.print.last_status = Some(status.detail.clone());
         Ok(status)
     }
@@ -1674,10 +1705,14 @@ impl UiApp {
     /// Preview a table archetype conversion cleanly via `table.convertArchetype` (`QOL-1`).
     ///
     /// # Errors
-    /// Returns a descriptive error string when preview execution fails.
-    pub fn preview_convert_archetype(&mut self, sheet_id: &SheetId, target_kind: TableKind) -> Result<(), String> {
+    /// Returns [`UiError`] when preview execution fails.
+    pub fn preview_convert_archetype(&mut self, sheet_id: &SheetId, target_kind: TableKind) -> Result<(), UiError> {
         {
-            let ds = self.session.document().data_sheet(sheet_id).ok_or_else(|| format!("data sheet `{}` not found", sheet_id.as_str()))?;
+            let ds = self
+                .session
+                .document()
+                .data_sheet(sheet_id)
+                .ok_or_else(|| UiError::NotFound(format!("data sheet `{}` not found", sheet_id.as_str())))?;
             self.canvas_dialogs.convert_archetype.open_for_sheet(ds);
         }
         self.canvas_dialogs.convert_archetype.set_target_kind(target_kind);
@@ -1685,8 +1720,8 @@ impl UiApp {
             .canvas_dialogs
             .convert_archetype
             .preview_intent()
-            .ok_or_else(|| String::from("no data sheet bound for archetype conversion preview"))?;
-        let outcome = self.execute_session_ui_cmd(&intent.command_id, intent.params).map_err(|err| err.to_string())?;
+            .ok_or_else(|| UiError::NotFound(String::from("no data sheet bound for archetype conversion preview")))?;
+        let outcome = self.execute_session_ui_cmd(&intent.command_id, intent.params)?;
         self.canvas_dialogs.convert_archetype.apply_preview_payload(&outcome.payload);
         self.canvas_dialogs.active_dialog = ActiveDialog::ConvertArchetype { sheet_id: sheet_id.clone() };
         Ok(())
@@ -1695,10 +1730,10 @@ impl UiApp {
     /// Commit the active table archetype conversion after any required `allow_lossy` opt-in (`QOL-1`).
     ///
     /// # Errors
-    /// Returns an error if lossy conversion is unconfirmed or engine execution fails.
-    pub fn commit_convert_archetype(&mut self) -> Result<CommandOutcome, String> {
-        let intent = self.canvas_dialogs.convert_archetype.commit_intent()?;
-        let outcome = self.execute_command(&intent.command_id, intent.params).map_err(|err| err.to_string())?;
+    /// Returns [`UiError`] if lossy conversion is unconfirmed or engine execution fails.
+    pub fn commit_convert_archetype(&mut self) -> Result<CommandOutcome, UiError> {
+        let intent = self.canvas_dialogs.convert_archetype.commit_intent().map_err(UiError::InvalidParam)?;
+        let outcome = self.execute_command(&intent.command_id, intent.params)?;
         self.canvas_dialogs.close_dialog();
         Ok(outcome)
     }
@@ -1706,17 +1741,17 @@ impl UiApp {
     /// Save the active [`ProjectDocument`] into [`Self::virtual_workspace`] (`QOL-10`, in-memory).
     ///
     /// # Errors
-    /// Returns an error string if serialization fails.
-    pub fn save_to_virtual_workspace(&mut self, file_name: &str) -> Result<usize, String> {
-        self.virtual_workspace.save_project_archive(file_name, self.session.document())
+    /// Returns [`UiError`] if serialization fails.
+    pub fn save_to_virtual_workspace(&mut self, file_name: &str) -> Result<usize, UiError> {
+        self.virtual_workspace.save_project_archive(file_name, self.session.document()).map_err(UiError::VirtualWorkspace)
     }
 
     /// Load a `.curvebook` archive from [`Self::virtual_workspace`] into the active [`Session`] (`QOL-10`).
     ///
     /// # Errors
-    /// Returns an error string if the entry is missing or fails validation.
-    pub fn load_from_virtual_workspace(&mut self, file_name: &str) -> Result<(), String> {
-        let doc = self.virtual_workspace.open_project_archive(file_name)?;
+    /// Returns [`UiError`] if the entry is missing or fails validation.
+    pub fn load_from_virtual_workspace(&mut self, file_name: &str) -> Result<(), UiError> {
+        let doc = self.virtual_workspace.open_project_archive(file_name).map_err(UiError::VirtualWorkspace)?;
         if let Some(tracker) = self.batch_undo_log.as_mut() {
             tracker.capture_fallback_baseline_before(&self.session, true);
         }
@@ -1779,7 +1814,7 @@ impl UiApp {
         interaction::resolve_result_sheet_for_shortcut(self, true).is_some()
     }
 
-    pub fn handle_key_combo(&mut self, combo: &str) -> Result<Option<ShortcutExecution>, String> {
+    pub fn handle_key_combo(&mut self, combo: &str) -> Result<Option<ShortcutExecution>, UiError> {
         let on_result_sheet = self.is_result_sheet_shortcut_context();
         self.handle_key_combo_for_context(combo, on_result_sheet)
     }
@@ -1787,16 +1822,16 @@ impl UiApp {
     /// Resolve and execute `combo` within an explicit ResultSheet vs non-ResultSheet context (`RV-75`).
     ///
     /// # Errors
-    /// Returns a descriptive error string if executing the matched UI or engine command fails.
-    pub fn handle_key_combo_for_context(&mut self, combo: &str, on_result_sheet: bool) -> Result<Option<ShortcutExecution>, String> {
+    /// Returns [`UiError`] if executing the matched UI or engine command fails.
+    pub fn handle_key_combo_for_context(&mut self, combo: &str, on_result_sheet: bool) -> Result<Option<ShortcutExecution>, UiError> {
         let Some(matched) = self.shortcuts.handle_key_combo_for_context(combo, on_result_sheet) else {
             return Ok(None);
         };
-        if let Some(ui_result) = control_io::dispatch_ui_command(self, &matched.command_id, &matched.params)? {
+        if let Some(ui_result) = control_io::dispatch_ui_command(self, &matched.command_id, &matched.params).map_err(UiError::InvalidParam)? {
             return Ok(Some(ShortcutExecution { command_id: matched.command_id, ui: true, result: ui_result }));
         }
-        let outcome = self.execute_command(&matched.command_id, matched.params).map_err(|err| err.to_string())?;
-        let result = serde_json::to_value(outcome).map_err(|err| format!("failed to serialize command outcome: {err}"))?;
+        let outcome = self.execute_command(&matched.command_id, matched.params)?;
+        let result = serde_json::to_value(outcome)?;
         Ok(Some(ShortcutExecution { command_id: matched.command_id, ui: false, result }))
     }
 
@@ -1804,8 +1839,19 @@ impl UiApp {
     pub fn sync_views(&mut self) {
         self.grid.import.path_policy = self.session.path_policy().clone();
         self.nav.sync_from_document(self.session.document());
+        self.split.sync_pin_invariants(self.session.document());
         self.grid.refresh_selection_stats(self.session.document());
         self.egui_views.sync_kind_mru_with_document(self.session.document());
+        if let Some(NoticeKey::AnalysisSheet(sid)) = self.canvas_dialogs.active_notice().and_then(|n| n.key.as_ref()).cloned() {
+            let still_failed = self
+                .session
+                .document()
+                .result_sheet(&SheetId::new(sid.as_str()))
+                .is_some_and(|rs| matches!(rs.status, curvebook_doc::ResultStatus::Failed { .. }));
+            if !still_failed {
+                self.canvas_dialogs.clear_notice_if_key(&NoticeKey::AnalysisSheet(sid));
+            }
+        }
     }
 
     /// Visible row/column slice when the active sheet is a data table.
@@ -1844,10 +1890,11 @@ impl UiApp {
         command_id: &str,
         params: serde_json::Value,
     ) -> Result<CommandOutcome, EngineError> {
+        let prev_active = self.session.document().active_sheet_id.clone();
         let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
             session.execute_and_record(journal, command_id, params)
         })?;
-        Ok(self.finish_ui_command_execution(command_id, None, false, outcome))
+        Ok(self.finish_ui_command_execution(command_id, None, false, prev_active, outcome))
     }
 
     pub(crate) fn execute_session_typed_cmd_with_journal<B: curvebook_format::JournalBackend>(
@@ -1856,10 +1903,11 @@ impl UiApp {
         cmd: curvebook_engine::EngineCommand,
     ) -> Result<CommandOutcome, EngineError> {
         let command_id = cmd.command_id();
+        let prev_active = self.session.document().active_sheet_id.clone();
         let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
             session.execute_typed_and_record(journal, cmd)
         })?;
-        Ok(self.finish_ui_command_execution(command_id, None, false, outcome))
+        Ok(self.finish_ui_command_execution(command_id, None, false, prev_active, outcome))
     }
 
     /// Take the next pending buffered trailing-studio command using disjoint field borrows,
@@ -1879,8 +1927,8 @@ impl UiApp {
     /// Returns `Ok(None)` when the active sheet is not a data sheet.
     ///
     /// # Errors
-    /// Returns an error if serializing the selected cells to TSV fails.
-    pub fn prepare_active_data_sheet_clipboard_tsv(&self) -> Result<Option<String>, String> {
+    /// Returns [`UiError`] if serializing the selected cells to TSV fails.
+    pub fn prepare_active_data_sheet_clipboard_tsv(&self) -> Result<Option<String>, UiError> {
         let doc = self.session.document();
         let Some(sheet_id) = doc.active_sheet_id.as_ref() else {
             return Ok(None);
@@ -1889,7 +1937,7 @@ impl UiApp {
             return Ok(None);
         };
         let dec = self.locale_preset.decimal_separator;
-        self.grid.prepare_clipboard_selection(ds, dec).map(|sel| Some(sel.tsv))
+        self.grid.prepare_clipboard_selection(ds, dec).map(|sel| Some(sel.tsv)).map_err(UiError::Clipboard)
     }
 }
 

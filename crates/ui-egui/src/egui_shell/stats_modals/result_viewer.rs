@@ -10,8 +10,8 @@ use crate::modal_predicates::ControlEnablement;
 use crate::egui_shell::form_ctx::{FormCtx, SegmentItem};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
-use super::StatsModalFrameReport;
 use super::helpers::{Wave4ModalShell, render_modal_action_button, show_wave4_modal};
+use crate::egui_shell::inspect_bridge::ModalCaptureReport;
 
 /// Render `ActiveDialog::ResultViewer` when explicitly requested.
 pub fn render_result_viewer_modal(
@@ -20,9 +20,9 @@ pub fn render_result_viewer_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> StatsModalFrameReport {
+) -> ModalCaptureReport {
     let ActiveDialog::ResultViewer { result_sheet_id } = &app.canvas_dialogs.active_dialog else {
-        return StatsModalFrameReport::default();
+        return ModalCaptureReport::default();
     };
     let doc = app.document();
     let rs = doc.result_sheet(result_sheet_id);
@@ -115,10 +115,10 @@ pub fn render_result_viewer_modal(
             });
         },
     );
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-    } else if !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+    } else if !ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
-    StatsModalFrameReport::from(capture)
+    capture
 }

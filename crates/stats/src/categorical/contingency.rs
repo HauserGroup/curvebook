@@ -607,14 +607,29 @@ fn build_fisher_rxc_pool(c_sums: &[u64], total: u64) -> Result<Vec<usize>, Stats
 /// `R*C > 4` or large counts where full enumeration explodes combinatorially, while exact `2x2`
 /// uses full hypergeometric enumeration.
 pub fn fisher_exact_rxc(counts: &[Vec<u64>]) -> Result<f64, StatsError> {
+    match fisher_exact_rxc_cancellable(counts, None) {
+        Ok(p) => Ok(p),
+        Err(crate::CancellableStatsError::Stats(e)) => Err(e),
+        Err(crate::CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "fisher_exact_rxc_cancelled" }),
+    }
+}
+
+/// Cooperative-cancellation variant of [`fisher_exact_rxc`].
+pub fn fisher_exact_rxc_cancellable(
+    counts: &[Vec<u64>],
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<f64, crate::CancellableStatsError> {
+    if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+        return Err(crate::CancellableStatsError::Cancelled);
+    }
     let n_rows = counts.len();
     let n_cols = counts.first().map_or(0, Vec::len);
     if n_rows < 2 || n_cols < 2 {
-        return Err(StatsError::InsufficientSampleSize { context: "Fisher R x C contingency", required: 2, actual: n_rows.min(n_cols) });
+        return Err(StatsError::InsufficientSampleSize { context: "Fisher R x C contingency", required: 2, actual: n_rows.min(n_cols) }.into());
     }
     let (r_sums, c_sums, total) = checked_table_margins(counts)?;
     if n_rows == 2 && n_cols == 2 {
-        return fisher_exact_2x2(counts[0][0], counts[0][1], counts[1][0], counts[1][1]);
+        return Ok(fisher_exact_2x2(counts[0][0], counts[0][1], counts[1][0], counts[1][1])?);
     }
     if total == 0 {
         return Ok(1.0);
@@ -630,7 +645,7 @@ pub fn fisher_exact_rxc(counts: &[Vec<u64>]) -> Result<f64, StatsError> {
     if total > FISHER_RXC_MAX_TOTAL {
         // Reject tables exceeding the deterministic Monte Carlo permutation cap rather than silently
         // substituting asymptotic chi-square under a Fisher exact label.
-        return Err(StatsError::InvalidParameter { name: "fisher_exact_max_total", value: total as f64 });
+        return Err(StatsError::InvalidParameter { name: "fisher_exact_max_total", value: total as f64 }.into());
     }
     let total_usize = usize::try_from(total).map_err(|_| StatsError::InvalidParameter { name: "fisher_exact_max_total", value: total as f64 })?;
     let ln_fact = build_ln_factorials(total_usize)?;
@@ -643,7 +658,10 @@ pub fn fisher_exact_rxc(counts: &[Vec<u64>]) -> Result<f64, StatsError> {
     let mut touched = Vec::with_capacity(total_usize.min(n_cells));
     let mut extreme = 0_usize;
 
-    for _ in 0..n_sims {
+    for sim_idx in 0..n_sims {
+        if (sim_idx & 63) == 0 && cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(crate::CancellableStatsError::Cancelled);
+        }
         rng.shuffle(&mut col_pool);
         touched.clear();
         let mut cursor = 0_usize;
@@ -651,7 +669,7 @@ pub fn fisher_exact_rxc(counts: &[Vec<u64>]) -> Result<f64, StatsError> {
             let row_off = r_idx * n_cols;
             for _ in 0..r_cnt {
                 let Some(&c_idx) = col_pool.get(cursor) else {
-                    return Err(StatsError::InvalidParameter { name: "fisher_exact_max_total", value: total as f64 });
+                    return Err(StatsError::InvalidParameter { name: "fisher_exact_max_total", value: total as f64 }.into());
                 };
                 let cell_idx = row_off + c_idx;
                 if sim_counts[cell_idx] == 0 {
@@ -946,6 +964,19 @@ pub(super) fn analyze_reduced_contingency(
     yates_continuity: bool,
     confidence: ConfidenceLevel,
 ) -> Result<ContingencyResult, StatsError> {
+    match analyze_reduced_contingency_cancellable(reduced, yates_continuity, confidence, None) {
+        Ok(res) => Ok(res),
+        Err(crate::CancellableStatsError::Stats(e)) => Err(e),
+        Err(crate::CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "contingency_cancelled" }),
+    }
+}
+
+pub(super) fn analyze_reduced_contingency_cancellable(
+    reduced: &ReducedContingencyTable,
+    yates_continuity: bool,
+    confidence: ConfidenceLevel,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<ContingencyResult, crate::CancellableStatsError> {
     let counts = &reduced.counts;
     let r_sums = &reduced.r_sums;
     let c_sums = &reduced.c_sums;
@@ -973,7 +1004,7 @@ pub(super) fn analyze_reduced_contingency(
     let fisher_exact_p = if n_rows == 2 && n_cols == 2 {
         if total_count <= FISHER_2X2_MAX_TOTAL { Some(fisher_exact_2x2(counts[0][0], counts[0][1], counts[1][0], counts[1][1])?) } else { None }
     } else if n_rows <= 6 && n_cols <= 6 && total_count <= FISHER_RXC_ANALYZE_MAX_TOTAL {
-        Some(fisher_exact_rxc(counts)?)
+        Some(fisher_exact_rxc_cancellable(counts, cancelled)?)
     } else {
         None
     };

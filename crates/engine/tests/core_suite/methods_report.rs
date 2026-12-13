@@ -1262,6 +1262,75 @@ fn power_analysis_effective_info_values_and_spec_description() {
 }
 
 #[test]
+fn power_analysis_design_analysis_methods_report_and_engine_wiring() {
+    let mut doc = ProjectDocument::new("Power Design Analysis").unwrap();
+    doc.add_data_sheet(three_group_column_sheet("col-src").unwrap()).unwrap();
+    let mut session = Session::from_document(doc);
+
+    run_cmds(
+        &mut session,
+        &[(
+            "analysis.run",
+            json!({
+                "source_sheet_id": "col-src",
+                "sheet_id": "res-pwr-da",
+                "kind": "power",
+                "family": "TwoSampleUnpairedT",
+                "solve_target": "Power",
+                "sample_size": 20.0,
+                "effect_size": 0.5,
+                "assumed_true_effect": 0.25,
+                "assumed_true_effect_range": [0.1, 0.5],
+                "assumed_effect_source": "External pilot meta-analysis"
+            }),
+        )],
+    );
+
+    let res = session.document().result_sheet(&SheetId::new("res-pwr-da")).unwrap();
+    assert!(res.lookup_scalar("TypeSErrorRate", None).is_some());
+    assert!(res.lookup_scalar("ExaggerationRatio", None).is_some());
+    assert!(res.tabs.iter().any(|t| t.id == "design-analysis-range"));
+    assert!(res.tabs.iter().any(|t| t.id == "design-analysis-curve"));
+
+    let rep = generate_methods_report(session.document(), &SheetId::new("res-pwr-da"), ReportFormat::PlainText).unwrap();
+    assert!(rep.contains("External pilot meta-analysis"), "missing source:\n{rep}");
+    assert!(rep.contains("if the true difference is 0.25"), "missing required sentence form:\n{rep}");
+    assert!(rep.contains("a significant result would have the wrong sign with probability"), "missing Type S prose:\n{rep}");
+    assert!(rep.contains("and would overstate the difference by about"), "missing exaggeration prose:\n{rep}");
+    assert!(rep.contains("on average"), "missing 'on average':\n{rep}");
+    assert_clean_room_prose(&rep);
+
+    // D = 0 reports undefined Type S & exaggeration cleanly.
+    let zero_text = describe_power_analysis_spec(&PowerAnalysisSpec {
+        family: PowerTestFamily::TwoSampleUnpairedT,
+        solve_target: PowerSolveTarget::Power,
+        sample_size: Some(20.0),
+        effect: PowerEffectSpec::Standardized(0.5),
+        assumed_true_effect: Some(0.0),
+        assumed_effect_source: Some(String::from("Null hypothesis check")),
+        ..PowerAnalysisSpec::default()
+    });
+    assert!(zero_text.contains("Null hypothesis check"));
+    assert!(zero_text.contains("undefined"));
+
+    // Inverted assumed_true_effect_range rejected cleanly via engine command.
+    let bad = session.execute(
+        "analysis.run",
+        json!({
+            "source_sheet_id": "col-src",
+            "sheet_id": "res-pwr-bad",
+            "kind": "power",
+            "family": "TwoSampleUnpairedT",
+            "solve_target": "Power",
+            "sample_size": 20.0,
+            "effect_size": 0.5,
+            "assumed_true_effect_range": [0.5, 0.1]
+        }),
+    );
+    assert!(bad.is_err());
+}
+
+#[test]
 fn mi_clamping_nonlinear_rules_pb_deming_and_power_dirty_fallback() {
     let xy = xy_sheet(
         "xy-pb",
@@ -2356,4 +2425,88 @@ fn methods_report_predicted_y_irls_withholds_likelihood_criteria_and_respects_di
             && dirty_methods.contains("likelihood-ratio test"),
         "Dirty sheet should fall back to spec-based wording without reading stale runtime tabs:\n{dirty_methods}"
     );
+}
+
+#[test]
+fn custom_bracket_labels_reported_verbatim_as_typed_text_in_methods_report() {
+    use curvebook_doc::{BracketLabelMode, BracketStyle, GraphSheet, PairwiseBracketSpec};
+
+    let ds = col_sheet("col-br-mr", "BracketMethods", &[("Ctrl", &[10.0, 12.0, 11.0]), ("Drug", &[20.0, 22.0, 21.0])]);
+    let mut session = session_with("Bracket Provenance", vec![ds.clone()]);
+    run_analysis(&mut session, "res-tt-br", "col-br-mr", AnalysisKind::TwoGroupComparison(TwoGroupSpec::default()));
+
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-br-mr"), &ds).unwrap();
+    gs.title = String::from("Dose Response");
+    gs.spec.comparisons.push(PairwiseBracketSpec {
+        result_sheet_id: SheetId::new("res-tt-br"),
+        group_a: 0,
+        group_b: 1,
+        style: BracketStyle::Square,
+        label_mode: BracketLabelMode::Custom(String::from("Pilot p < 0.01 (typed)")),
+        hide_if_non_significant: false,
+        stroke_width_pt: 1.0,
+        font_size_pt: 8.5,
+        bracket_step_pt: 14.0,
+    });
+    let mut doc = session.document().clone();
+    doc.add_graph_sheet(gs).unwrap();
+
+    for scope in [ReportScope::Methods, ReportScope::FullReport] {
+        let rep = generate_methods_report_with_scope(&doc, &SheetId::new("res-tt-br"), ReportFormat::PlainText, scope).unwrap();
+        assert!(rep.contains("Pilot p < 0.01 (typed)"), "methods report ({scope:?}) must list custom bracket label verbatim:\n{rep}");
+        assert!(rep.contains("user-typed text"), "methods report ({scope:?}) must note custom bracket label is user-typed text:\n{rep}");
+    }
+}
+
+#[test]
+fn describe_two_group_yuen_failed_bootstrap_and_dirty_shift_function_cb701() {
+    use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec};
+
+    let mut doc = ProjectDocument::new("TwoGroupBootReport").unwrap();
+    let ds = DataSheet::new("d1", "D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 6, 2).unwrap())).unwrap();
+    doc.add_data_sheet(ds).unwrap();
+
+    // 1. UpToDate YuenT with a bootstrap-ci tab (e.g. N/A row) but NO BootstrapTrimmedDiffLower scalar must NOT claim it was computed.
+    let yuen_spec = AnalysisSpec::new(
+        "res-yuen",
+        "d1",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::YuenT,
+            bootstrap_ci: Some(BootstrapCiSpec { resamples: 1000, seed: 42, method: BootstrapCiMethod::Bca }),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let mut yuen_rs = ResultSheet::new(yuen_spec).unwrap();
+    yuen_rs.status = ResultStatus::UpToDate;
+    yuen_rs.tabs.push(ResultTab {
+        id: String::from("bootstrap-ci"),
+        title: String::from("Bootstrap CI"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![],
+        row_labels: vec![],
+        rows: vec![],
+        footnotes: vec![],
+    });
+    doc.add_result_sheet(yuen_rs).unwrap();
+    let yuen_txt = generate_methods_report_with_scope(&doc, &SheetId::new("res-yuen"), ReportFormat::PlainText, ReportScope::Methods).unwrap();
+    assert!(
+        yuen_txt.contains("could not be computed for this sample") && !yuen_txt.contains("was computed by"),
+        "CB-701: failed Yuen bootstrap-t must not claim CI was computed:\n{yuen_txt}"
+    );
+
+    // 2. Dirty ShiftFunction with bootstrap_ci set must NOT emit BCa bootstrap prose.
+    let sf_spec = AnalysisSpec::new(
+        "res-sf",
+        "d1",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::ShiftFunction,
+            bootstrap_ci: Some(BootstrapCiSpec { resamples: 1000, seed: 42, method: BootstrapCiMethod::Bca }),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    doc.add_result_sheet(ResultSheet::new(sf_spec).unwrap()).unwrap();
+    let sf_txt = generate_methods_report_with_scope(&doc, &SheetId::new("res-sf"), ReportFormat::PlainText, ReportScope::Methods).unwrap();
+    assert!(!sf_txt.contains("bias-corrected and accelerated (BCa)"), "CB-701: dirty ShiftFunction must not claim BCa bootstrap:\n{sf_txt}");
 }

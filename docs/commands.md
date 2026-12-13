@@ -1,12 +1,12 @@
 # CurveBook Command Reference
 
-Registered commands: 131
+Registered commands: 136
 
 ## Project & Files (`project`)
 
 ### `file.new` — New Project
 
-- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA`
+- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA | MODIFIES_CHECKPOINTS | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `File/New Project`
 - **Shortcut:** `Cmd+N`
 - **Summary:** Create a fresh empty CurveBook project.
@@ -15,7 +15,7 @@ Registered commands: 131
 
 ### `project.createCheckpoint` — Create Checkpoint
 
-- **Effects:** `MUTATES_DOCUMENT`
+- **Effects:** `MUTATES_DOCUMENT | MODIFIES_CHECKPOINTS | REQUIRES_WAL_CHECKPOINT`
 - **Menu:** `File/Checkpoints/Create Checkpoint`
 - **Summary:** Save a named project snapshot checkpoint inside the document.
 - **Beginner note:** Captures a named milestone copy of all sheets so you can restore or branch back to it later.
@@ -23,7 +23,7 @@ Registered commands: 131
 
 ### `project.deleteCheckpoint` — Delete Checkpoint
 
-- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA`
+- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA | MODIFIES_CHECKPOINTS`
 - **Menu:** `File/Checkpoints/Delete Checkpoint`
 - **Summary:** Remove a named checkpoint from the project.
 - **Beginner note:** Deletes a stored checkpoint by ID or name without altering active data sheets.
@@ -55,7 +55,7 @@ Registered commands: 131
 
 ### `project.instantiateTemplate` — New Project from Template
 
-- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MAY_DISCARD_DATA`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MAY_DISCARD_DATA | MODIFIES_CHECKPOINTS | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `File/New From Template`
 - **Summary:** Create a new project from a `.cbtemplate` archive.
 - **Beginner note:** Loads a saved template with its analysis pipelines, graphs, and layouts ready for new experimental data.
@@ -71,7 +71,7 @@ Registered commands: 131
 
 ### `project.merge` — Merge Project
 
-- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `File/Merge Project...`
 - **Summary:** Merge sheets and referenced image assets from another `.curvebook`, `.curvebook.d/`, or `.cbtemplate` project into the active project.
 - **Beginner note:** Brings data tables, info sheets, results, graphs, layouts, and embedded images from another project into this project in one undoable step without changing the open project's file path.
@@ -79,7 +79,7 @@ Registered commands: 131
 
 ### `project.new` — New Project
 
-- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA`
+- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA | MODIFIES_CHECKPOINTS | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `File/New Project`
 - **Summary:** Create a fresh empty CurveBook project.
 - **Beginner note:** Creates a clean empty project document with an optional title; alias for `file.new`.
@@ -87,7 +87,7 @@ Registered commands: 131
 
 ### `project.open` — Open Project
 
-- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MAY_DISCARD_DATA`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MAY_DISCARD_DATA | MODIFIES_CHECKPOINTS | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `File/Open`
 - **Shortcut:** `Cmd+O`
 - **Summary:** Load a `.curvebook` archive or unpacked `.curvebook.d/` directory.
@@ -104,7 +104,7 @@ Registered commands: 131
 
 ### `project.restoreCheckpoint` — Restore Checkpoint
 
-- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA`
+- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA | MODIFIES_CHECKPOINTS | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `File/Checkpoints/Restore Checkpoint`
 - **Summary:** Restore the document to a previously saved named checkpoint.
 - **Beginner note:** Replaces the current sheets with the chosen checkpoint snapshot while keeping existing checkpoints intact.
@@ -131,7 +131,7 @@ Registered commands: 131
 
 ### `edit.pasteImage` — Paste Image
 
-- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `Edit/Paste Special/Paste Image`
 - **Summary:** Paste or insert a PNG, JPEG, or TIFF raster image onto a graph annotation or multi-panel layout.
 - **Beginner note:** Pastes an image from bytes, local file path, or existing project asset onto a graph or layout page.
@@ -147,7 +147,7 @@ Registered commands: 131
 
 ### `edit.redo` — Redo
 
-- **Effects:** `MUTATES_DOCUMENT`
+- **Effects:** `MUTATES_DOCUMENT | REQUIRES_WAL_CHECKPOINT`
 - **Menu:** `Edit/Redo`
 - **Shortcut:** `Cmd+Shift+Z`
 - **Summary:** Redo the most recently undone document edit.
@@ -156,7 +156,7 @@ Registered commands: 131
 
 ### `edit.undo` — Undo
 
-- **Effects:** `MUTATES_DOCUMENT`
+- **Effects:** `MUTATES_DOCUMENT | REQUIRES_WAL_CHECKPOINT`
 - **Menu:** `Edit/Undo`
 - **Shortcut:** `Cmd+Z`
 - **Summary:** Undo the most recent document-mutating command.
@@ -323,7 +323,7 @@ Registered commands: 131
 
 ### `table.excludeCellsWithReason` — Exclude Cells with Reason
 
-- **Effects:** `MUTATES_DOCUMENT`
+- **Effects:** `MUTATES_DOCUMENT | REQUIRES_WAL_CHECKPOINT`
 - **Menu:** `Edit/Exclusions/Exclude Cells with Reason`
 - **Summary:** Exclude cells and attach a structured audit reason tag, note, and UTC timestamp.
 - **Beginner note:** Exclude values while recording a reason tag and audit timestamp for review.
@@ -343,7 +343,7 @@ Registered commands: 131
 - **Menu:** `File/Export/Table CSV`
 - **Summary:** Export a data or result sheet to CSV/TSV text and optionally write atomically to disk.
 - **Beginner note:** Save a data or result table as CSV or TSV without changing the project.
-- **Parameters:** `decimal_separator` (string|null), `delimiter` (string|null), `neutralize_formulas` (boolean|null), `path` (string|null), `sheet_id*` (string)
+- **Parameters:** `decimal_separator` (string|null), `delimiter` (string|null), `neutralize_formulas` (boolean|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string)
 
 ### `table.importCsv` — Import CSV / TSV
 
@@ -363,7 +363,7 @@ Registered commands: 131
 
 ### `table.importPrism` — Import .prism files
 
-- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MAY_DISCARD_DATA`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MAY_DISCARD_DATA | MODIFIES_CHECKPOINTS | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `File/Import/.prism files`
 - **Summary:** Import .prism files from disk, base64, or raw byte array.
 - **Beginner note:** Open or merge .prism files into the project.
@@ -371,7 +371,7 @@ Registered commands: 131
 
 ### `table.importPzfx` — Import .pzfx files
 
-- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MAY_DISCARD_DATA`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MAY_DISCARD_DATA | MODIFIES_CHECKPOINTS | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `File/Import/.pzfx files`
 - **Summary:** Import .pzfx files from disk, inline XML string, or base64 payload.
 - **Beginner note:** Open or merge .pzfx files into the project.
@@ -387,7 +387,7 @@ Registered commands: 131
 
 ### `table.importXlsx` — Import XLSX Workbook
 
-- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MAY_DISCARD_DATA`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MAY_DISCARD_DATA | MODIFIES_CHECKPOINTS | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `File/Import/XLSX Workbook`
 - **Summary:** Import one or more worksheets (or list available sheets) from an .xlsx workbook file, base64, or byte array.
 - **Beginner note:** Open or merge worksheets from a spreadsheet workbook (.xlsx) into the project.
@@ -620,7 +620,7 @@ Registered commands: 131
 - **Menu:** `Analyze/Add Analysis`
 - **Summary:** Attach and compute a new analysis of any domain (transform, stats, or regression) for a data sheet.
 - **Beginner note:** Adds a new live analysis sheet linked to an input table and computes its initial results.
-- **Parameters:** `allow_failed` (boolean|null), `cluster_direction` (string|null), `comparison` (any), `comparison_method` (any), `comparison_question` (any), `confidence_percent` (number|null), `consensus_optimal_k` (boolean|null), `covariate_columns` (array|null), `create_summary_graph` (boolean|null), `custom_dsl` (string|null), `deming_error` (any), `df_method` (string|null), `downstream_result_sheet_id` (string|null), `emit_extra_gof` (boolean|null), `emit_qq_tabs` (boolean|null), `equation_id` (string|null), `exclude_flagged_fits` (boolean|null), `extend_line_to_x_intercept` (boolean|null), `fit_flag_rules` (any), `fixed_point` (any), `flag_r_squared_below` (number|null), `group_column` (integer|null), `hit_rules` (array|null), `identifiability_mode` (any), `identify_unstable_parameters` (boolean|null), `iterations` (integer|null), `kind` (any), `kmeans_algorithm` (string|null), `lognormal_mode` (string|null), `method` (any), `multiplicity` (string|null), `normality_only` (boolean|null), `output_significant_digits` (integer|null), `overwrite` (boolean|null), `p_value_format` (any), `parameter_rules` (array|null), `plot_distribution` (any), `plot_segments` (integer|null), `plot_x_max` (number|null), `plot_x_min` (number|null), `prefer_well_defined_fit` (boolean|null), `relational_constraints` (array|null), `reml_zero_variance_policy` (string|null), `repeated_measures` (string|null), `residual_covariance` (string|null), `retention_rule` (any), `save_as_default` (boolean|null), `seed` (integer|null), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `show_standard_errors` (boolean|null), `significant_digits` (integer|null), `source_sheet_id` (string|null), `spec` (object|null), `sphericity_correction` (string|null), `standard_addition` (boolean|null), `summary_parameter` (string|null), `survival_method` (string|null), `test_homogeneity_of_slopes` (boolean|null), `title` (string|null), `tracked_scalars` (array|null), `visible_metrics` (any), `weighting` (string|null), `x_range_filter` (any), `y_range_filter` (any)
+- **Parameters:** `allow_failed` (boolean|null), `cluster_direction` (string|null), `comparison` (any), `comparison_method` (any), `comparison_question` (any), `confidence_percent` (number|null), `consensus_optimal_k` (boolean|null), `covariate_columns` (array|null), `create_summary_graph` (boolean|null), `custom_dsl` (string|null), `deming_error` (any), `df_method` (string|null), `downstream_result_sheet_id` (string|null), `emit_extra_gof` (boolean|null), `emit_qq_tabs` (boolean|null), `equation_id` (string|null), `exclude_flagged_fits` (boolean|null), `extend_line_to_x_intercept` (boolean|null), `fit_flag_rules` (any), `fixed_point` (any), `flag_r_squared_below` (number|null), `group_column` (integer|null), `hit_rules` (array|null), `identifiability_mode` (any), `identify_unstable_parameters` (boolean|null), `iterations` (integer|null), `kind` (any), `kmeans_algorithm` (string|null), `lognormal_mode` (string|null), `method` (any), `multiplicity` (string|null), `normality_only` (boolean|null), `output_significant_digits` (integer|null), `overwrite` (boolean|null), `p_value_format` (any), `paired_trimmed_estimand` (string|null), `parameter_contrasts` (any), `parameter_rules` (array|null), `plot_distribution` (any), `plot_segments` (integer|null), `plot_x_max` (number|null), `plot_x_min` (number|null), `prefer_well_defined_fit` (boolean|null), `quantile_estimator` (string|null), `relational_constraints` (array|null), `reml_zero_variance_policy` (string|null), `repeated_measures` (string|null), `residual_covariance` (string|null), `retention_rule` (any), `save_as_default` (boolean|null), `seed` (integer|null), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `show_standard_errors` (boolean|null), `significant_digits` (integer|null), `source_sheet_id` (string|null), `spec` (object|null), `sphericity_correction` (string|null), `standard_addition` (boolean|null), `summary_parameter` (string|null), `survival_method` (string|null), `test_homogeneity_of_slopes` (boolean|null), `title` (string|null), `tracked_scalars` (array|null), `trim_proportion` (number|null), `visible_metrics` (any), `weighting` (string|null), `x_range_filter` (any), `y_range_filter` (any)
 
 ### `analysis.exportCsv` — Export Results (CSV)
 
@@ -652,7 +652,7 @@ Registered commands: 131
 - **Menu:** `Analyze/Analyze Data`
 - **Summary:** Create and run a new analysis sheet, recalculate an existing result sheet by ID, or recalculate the project when empty.
 - **Beginner note:** Runs a new analysis when source and kind are provided, or refreshes an existing analysis sheet.
-- **Parameters:** `allow_failed` (boolean|null), `cluster_direction` (string|null), `comparison` (any), `comparison_method` (any), `comparison_question` (any), `confidence_percent` (number|null), `consensus_optimal_k` (boolean|null), `covariate_columns` (array|null), `create_summary_graph` (boolean|null), `custom_dsl` (string|null), `deming_error` (any), `df_method` (string|null), `downstream_result_sheet_id` (string|null), `emit_extra_gof` (boolean|null), `emit_qq_tabs` (boolean|null), `equation_id` (string|null), `exclude_flagged_fits` (boolean|null), `extend_line_to_x_intercept` (boolean|null), `fit_flag_rules` (any), `fixed_point` (any), `flag_r_squared_below` (number|null), `group_column` (integer|null), `hit_rules` (array|null), `identifiability_mode` (any), `identify_unstable_parameters` (boolean|null), `iterations` (integer|null), `kind` (any), `kmeans_algorithm` (string|null), `lognormal_mode` (string|null), `method` (any), `multiplicity` (string|null), `normality_only` (boolean|null), `output_significant_digits` (integer|null), `overwrite` (boolean|null), `p_value_format` (any), `parameter_rules` (array|null), `plot_distribution` (any), `plot_segments` (integer|null), `plot_x_max` (number|null), `plot_x_min` (number|null), `prefer_well_defined_fit` (boolean|null), `relational_constraints` (array|null), `reml_zero_variance_policy` (string|null), `repeated_measures` (string|null), `residual_covariance` (string|null), `retention_rule` (any), `save_as_default` (boolean|null), `seed` (integer|null), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `show_standard_errors` (boolean|null), `significant_digits` (integer|null), `source_sheet_id` (string|null), `spec` (object|null), `sphericity_correction` (string|null), `standard_addition` (boolean|null), `summary_parameter` (string|null), `survival_method` (string|null), `test_homogeneity_of_slopes` (boolean|null), `title` (string|null), `tracked_scalars` (array|null), `visible_metrics` (any), `weighting` (string|null), `x_range_filter` (any), `y_range_filter` (any)
+- **Parameters:** `allow_failed` (boolean|null), `cluster_direction` (string|null), `comparison` (any), `comparison_method` (any), `comparison_question` (any), `confidence_percent` (number|null), `consensus_optimal_k` (boolean|null), `covariate_columns` (array|null), `create_summary_graph` (boolean|null), `custom_dsl` (string|null), `deming_error` (any), `df_method` (string|null), `downstream_result_sheet_id` (string|null), `emit_extra_gof` (boolean|null), `emit_qq_tabs` (boolean|null), `equation_id` (string|null), `exclude_flagged_fits` (boolean|null), `extend_line_to_x_intercept` (boolean|null), `fit_flag_rules` (any), `fixed_point` (any), `flag_r_squared_below` (number|null), `group_column` (integer|null), `hit_rules` (array|null), `identifiability_mode` (any), `identify_unstable_parameters` (boolean|null), `iterations` (integer|null), `kind` (any), `kmeans_algorithm` (string|null), `lognormal_mode` (string|null), `method` (any), `multiplicity` (string|null), `normality_only` (boolean|null), `output_significant_digits` (integer|null), `overwrite` (boolean|null), `p_value_format` (any), `paired_trimmed_estimand` (string|null), `parameter_contrasts` (any), `parameter_rules` (array|null), `plot_distribution` (any), `plot_segments` (integer|null), `plot_x_max` (number|null), `plot_x_min` (number|null), `prefer_well_defined_fit` (boolean|null), `quantile_estimator` (string|null), `relational_constraints` (array|null), `reml_zero_variance_policy` (string|null), `repeated_measures` (string|null), `residual_covariance` (string|null), `retention_rule` (any), `save_as_default` (boolean|null), `seed` (integer|null), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `show_standard_errors` (boolean|null), `significant_digits` (integer|null), `source_sheet_id` (string|null), `spec` (object|null), `sphericity_correction` (string|null), `standard_addition` (boolean|null), `summary_parameter` (string|null), `survival_method` (string|null), `test_homogeneity_of_slopes` (boolean|null), `title` (string|null), `tracked_scalars` (array|null), `trim_proportion` (number|null), `visible_metrics` (any), `weighting` (string|null), `x_range_filter` (any), `y_range_filter` (any)
 
 ### `analysis.updateParams` — Change Analysis Parameters
 
@@ -709,7 +709,7 @@ Registered commands: 131
 - **Menu:** `Analyze/Fit Curve`
 - **Summary:** Create and execute linear, Deming, built-in nonlinear, global shared-parameter, or custom DSL regression.
 - **Beginner note:** Fits a linear or nonlinear dose-response/kinetic curve with confidence bands and model comparisons.
-- **Parameters:** `allow_failed` (boolean|null), `cluster_direction` (string|null), `comparison` (any), `comparison_method` (any), `comparison_question` (any), `confidence_percent` (number|null), `consensus_optimal_k` (boolean|null), `covariate_columns` (array|null), `create_summary_graph` (boolean|null), `custom_dsl` (string|null), `deming_error` (any), `df_method` (string|null), `downstream_result_sheet_id` (string|null), `emit_extra_gof` (boolean|null), `emit_qq_tabs` (boolean|null), `equation_id` (string|null), `exclude_flagged_fits` (boolean|null), `extend_line_to_x_intercept` (boolean|null), `fit_flag_rules` (any), `fixed_point` (any), `flag_r_squared_below` (number|null), `group_column` (integer|null), `hit_rules` (array|null), `identifiability_mode` (any), `identify_unstable_parameters` (boolean|null), `iterations` (integer|null), `kind` (any), `kmeans_algorithm` (string|null), `lognormal_mode` (string|null), `method` (any), `multiplicity` (string|null), `normality_only` (boolean|null), `output_significant_digits` (integer|null), `overwrite` (boolean|null), `p_value_format` (any), `parameter_rules` (array|null), `plot_distribution` (any), `plot_segments` (integer|null), `plot_x_max` (number|null), `plot_x_min` (number|null), `prefer_well_defined_fit` (boolean|null), `relational_constraints` (array|null), `reml_zero_variance_policy` (string|null), `repeated_measures` (string|null), `residual_covariance` (string|null), `retention_rule` (any), `save_as_default` (boolean|null), `seed` (integer|null), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `show_standard_errors` (boolean|null), `significant_digits` (integer|null), `source_sheet_id` (string|null), `spec` (object|null), `sphericity_correction` (string|null), `standard_addition` (boolean|null), `summary_parameter` (string|null), `survival_method` (string|null), `test_homogeneity_of_slopes` (boolean|null), `title` (string|null), `tracked_scalars` (array|null), `visible_metrics` (any), `weighting` (string|null), `x_range_filter` (any), `y_range_filter` (any)
+- **Parameters:** `allow_failed` (boolean|null), `cluster_direction` (string|null), `comparison` (any), `comparison_method` (any), `comparison_question` (any), `confidence_percent` (number|null), `consensus_optimal_k` (boolean|null), `covariate_columns` (array|null), `create_summary_graph` (boolean|null), `custom_dsl` (string|null), `deming_error` (any), `df_method` (string|null), `downstream_result_sheet_id` (string|null), `emit_extra_gof` (boolean|null), `emit_qq_tabs` (boolean|null), `equation_id` (string|null), `exclude_flagged_fits` (boolean|null), `extend_line_to_x_intercept` (boolean|null), `fit_flag_rules` (any), `fixed_point` (any), `flag_r_squared_below` (number|null), `group_column` (integer|null), `hit_rules` (array|null), `identifiability_mode` (any), `identify_unstable_parameters` (boolean|null), `iterations` (integer|null), `kind` (any), `kmeans_algorithm` (string|null), `lognormal_mode` (string|null), `method` (any), `multiplicity` (string|null), `normality_only` (boolean|null), `output_significant_digits` (integer|null), `overwrite` (boolean|null), `p_value_format` (any), `paired_trimmed_estimand` (string|null), `parameter_contrasts` (any), `parameter_rules` (array|null), `plot_distribution` (any), `plot_segments` (integer|null), `plot_x_max` (number|null), `plot_x_min` (number|null), `prefer_well_defined_fit` (boolean|null), `quantile_estimator` (string|null), `relational_constraints` (array|null), `reml_zero_variance_policy` (string|null), `repeated_measures` (string|null), `residual_covariance` (string|null), `retention_rule` (any), `save_as_default` (boolean|null), `seed` (integer|null), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `show_standard_errors` (boolean|null), `significant_digits` (integer|null), `source_sheet_id` (string|null), `spec` (object|null), `sphericity_correction` (string|null), `standard_addition` (boolean|null), `summary_parameter` (string|null), `survival_method` (string|null), `test_homogeneity_of_slopes` (boolean|null), `title` (string|null), `tracked_scalars` (array|null), `trim_proportion` (number|null), `visible_metrics` (any), `weighting` (string|null), `x_range_filter` (any), `y_range_filter` (any)
 
 ### `fit.saveUserEquation` — Save User Equation
 
@@ -741,7 +741,7 @@ Registered commands: 131
 - **Menu:** `Analyze/Statistical Test`
 - **Summary:** Create and execute a hypothesis test, ANOVA, contingency, survival, ROC, GLM, or multivariate analysis.
 - **Beginner note:** Runs a statistical test on a compatible data sheet and stores tables, P values, and assumption checks.
-- **Parameters:** `allow_failed` (boolean|null), `cluster_direction` (string|null), `confidence_percent` (number|null), `consensus_optimal_k` (boolean|null), `covariate_columns` (array|null), `df_method` (string|null), `downstream_result_sheet_id` (string|null), `emit_qq_tabs` (boolean|null), `exclude_flagged_fits` (boolean|null), `group_column` (integer|null), `hit_rules` (array|null), `iterations` (integer|null), `kind` (any), `kmeans_algorithm` (string|null), `lognormal_mode` (string|null), `multiplicity` (string|null), `normality_only` (boolean|null), `overwrite` (boolean|null), `p_value_format` (any), `reml_zero_variance_policy` (string|null), `repeated_measures` (string|null), `residual_covariance` (string|null), `retention_rule` (any), `save_as_default` (boolean|null), `seed` (integer|null), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `significant_digits` (integer|null), `source_sheet_id` (string|null), `spec` (object|null), `sphericity_correction` (string|null), `survival_method` (string|null), `test_homogeneity_of_slopes` (boolean|null), `title` (string|null), `tracked_scalars` (array|null), `visible_metrics` (any)
+- **Parameters:** `allow_failed` (boolean|null), `cluster_direction` (string|null), `confidence_percent` (number|null), `consensus_optimal_k` (boolean|null), `covariate_columns` (array|null), `df_method` (string|null), `downstream_result_sheet_id` (string|null), `emit_qq_tabs` (boolean|null), `exclude_flagged_fits` (boolean|null), `group_column` (integer|null), `hit_rules` (array|null), `iterations` (integer|null), `kind` (any), `kmeans_algorithm` (string|null), `lognormal_mode` (string|null), `multiplicity` (string|null), `normality_only` (boolean|null), `overwrite` (boolean|null), `p_value_format` (any), `paired_trimmed_estimand` (string|null), `quantile_estimator` (string|null), `reml_zero_variance_policy` (string|null), `repeated_measures` (string|null), `residual_covariance` (string|null), `retention_rule` (any), `save_as_default` (boolean|null), `seed` (integer|null), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `significant_digits` (integer|null), `source_sheet_id` (string|null), `spec` (object|null), `sphericity_correction` (string|null), `survival_method` (string|null), `test_homogeneity_of_slopes` (boolean|null), `title` (string|null), `tracked_scalars` (array|null), `trim_proportion` (number|null), `visible_metrics` (any)
 
 ### `transform.run` — Run Transformation
 
@@ -793,6 +793,14 @@ Registered commands: 131
 - **Beginner note:** Creates a new graph linked to one of your data tables.
 - **Parameters:** `data_sheet_id*` (string), `initialized` (boolean|null), `kind` (any), `one_per_data_set` (boolean|null), `option_id` (string|null), `sheet_id` (string|null), `title` (string|null), `y_axis_title` (string|null)
 
+### `graph.dismissAdvisory` — Dismiss Graph Advisory
+
+- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `Change/Dismiss Graph Advisory`
+- **Summary:** Dismiss a figure-design advisory warning code on a single graph sheet.
+- **Beginner note:** Hides a specific design suggestion on this graph without changing the graph itself.
+- **Parameters:** `code*` (string), `sheet_id*` (string)
+
 ### `graph.formatSelectedPoints` — Format Selected Points
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
@@ -811,11 +819,19 @@ Registered commands: 131
 
 ### `graph.insertImage` — Insert Image on Graph
 
-- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `Insert/Image on Graph`
 - **Summary:** Embed a PNG, JPEG, or TIFF raster image annotation onto a graph sheet.
 - **Beginner note:** Inserts a microscopy micrograph, Western blot, or schematic photo onto a graph.
 - **Parameters:** `asset_id` (string|null), `border` (any), `bounds_pt` (any), `bytes_base64` (string|null), `crop` (any), `lock_aspect_ratio` (boolean|null), `path` (string|null), `rotation_deg` (number|null), `sheet_id*` (string)
+
+### `graph.linkAxes` — Link Graph Axes
+
+- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `Change/Link Axes`
+- **Summary:** Create or join a named axis link group sharing continuous X or Y axis ranges across graphs (`F5.3`).
+- **Beginner note:** Links the X or Y axis ranges of multiple graphs so they always use the same scale.
+- **Parameters:** `axis` (string|null), `group_id` (string|null), `manual_limits` (array|null), `name` (string|null), `sheet_ids*` (array)
 
 ### `graph.preflightCheck` — Preflight Check Figure
 
@@ -824,6 +840,14 @@ Registered commands: 131
 - **Summary:** Compile a graph or layout sheet and check typography, hairlines, clipping, and overlap readiness.
 - **Beginner note:** Audits a graph or layout for publication print issues like tiny fonts or clipped labels.
 - **Parameters:** `sheet_id*` (string)
+
+### `graph.restoreAdvisories` — Restore Graph Advisories
+
+- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `Change/Restore Graph Advisories`
+- **Summary:** Restore one or all previously dismissed figure-design advisory warnings on a graph sheet.
+- **Beginner note:** Brings back dismissed design suggestions for this graph.
+- **Parameters:** `code` (string|null), `sheet_id*` (string)
 
 ### `graph.setAdditionalTicks` — Set Additional Axis Ticks
 
@@ -839,7 +863,7 @@ Registered commands: 131
 - **Menu:** `Change/Format Axes`
 - **Summary:** Configure X, Y, and right-hand Y2 axes including log/probit/logit scales, segmented breaks, thresholds, and frame presets.
 - **Beginner note:** Adjusts axis limits, log scales, titles, broken-axis gaps, and frame styling.
-- **Parameters:** `axis` (string|null), `frame_preset` (any), `sheet_id*` (string), `x_axis` (object|null), `y2_axis` (object|null), `y_axis` (object|null)
+- **Parameters:** `axis` (string|null), `frame_preset` (any), `propagate_to_link_group` (boolean|null), `sheet_id*` (string), `x_axis` (object|null), `y2_axis` (object|null), `y_axis` (object|null)
 
 ### `graph.setCompactLetterDisplay` — Compact Letter Display
 
@@ -848,6 +872,14 @@ Registered commands: 131
 - **Summary:** Configure or toggle Piepho (2004) compact letter display significance grouping letters and pairwise display mode on a graph.
 - **Beginner note:** Places shared grouping letters (a, b, ab) above graph groups to summarize all-pairwise statistical comparisons.
 - **Parameters:** `alpha_override` (number|null), `color` (any), `enabled` (boolean|null), `font_size_pt` (number|null), `offset_pt` (number|null), `ordering` (string|null), `pairwise_display_mode` (string|null), `result_sheet_id` (string|null), `sheet_id*` (string), `uppercase` (boolean|null)
+
+### `graph.setDirectLabelOffset` — Move Direct Series Label
+
+- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `Change/Move Direct Series Label`
+- **Summary:** Set or reset the manual canvas offset for a direct line-end series label.
+- **Beginner note:** Repositions a direct line-end series label on the figure canvas.
+- **Parameters:** `offset_pt` (array|null), `series_index*` (integer), `sheet_id*` (string)
 
 ### `graph.setKind` — Change Graph Type
 
@@ -881,6 +913,14 @@ Registered commands: 131
 - **Beginner note:** Updates visual graph settings such as palette, frame style, legend, or multivariate channels.
 - **Parameters:** `estimation` (object|null), `estimation_paired_lines` (boolean|null), `forest_show_pooled_diamond` (boolean|null), `heatmap_labels` (object|null), `histogram` (object|null), `initialized` (boolean|null), `multivariate` (object|null), `orientation` (any), `paper_fill` (any), `sheet_id*` (string), `spec` (object|null), `survival_number_at_risk` (boolean|null), `title` (string|null), `volcano` (object|null)
 
+### `graph.unlinkAxes` — Unlink Graph Axes
+
+- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `Change/Unlink Axes`
+- **Summary:** Remove a graph from its axis link group(s) or dissolve an axis link group (`F5.3`).
+- **Beginner note:** Unlinks a graph's axis from its shared range group so it scales independently again.
+- **Parameters:** `axis` (string|null), `group_id` (string|null), `sheet_id` (string|null)
+
 ### `graph.updateFigureStyle` — Update to Current Figure Style
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
@@ -905,7 +945,7 @@ Registered commands: 131
 - **Menu:** `Insert/Layout Panel`
 - **Summary:** Place a live graph panel, live table panel, or markdown text callout onto a layout sheet.
 - **Beginner note:** Adds a graph, data or result table, or label callout to an explicit rectangle or grid slot on a layout.
-- **Parameters:** `badge_override` (string|null), `bounds_pt` (any), `col` (integer|null), `font_size_pt` (number|null), `graph_sheet_id` (string|null), `gutter_pt` (number|null), `kind` (string|null), `margin_pt` (number|null), `markdown` (string|null), `panel_id` (string|null), `row` (integer|null), `scale_percent` (number|null), `sheet_id*` (string), `source_sheet_id` (string|null), `tab_id` (string|null)
+- **Parameters:** `badge_override` (string|null), `bounds_pt` (any), `col` (integer|null), `font_size_pt` (number|null), `graph_sheet_id` (string|null), `gutter_pt` (number|null), `keep_own_axis_labels` (boolean|null), `kind` (string|null), `margin_pt` (number|null), `markdown` (string|null), `panel_id` (string|null), `row` (integer|null), `scale_percent` (number|null), `sheet_id*` (string), `source_sheet_id` (string|null), `tab_id` (string|null)
 
 ### `layout.alignOrigins` — Align Plot Origins
 
@@ -929,7 +969,7 @@ Registered commands: 131
 - **Menu:** `Insert/New Layout`
 - **Summary:** Create a new publication layout sheet with a journal width preset, page orientation, and grid template.
 - **Beginner note:** Creates a multi-panel figure page where you can arrange graphs, tables, and text callouts.
-- **Parameters:** `align_plot_origins` (boolean|null), `background_fill` (any), `grid_template` (array|null), `height` (number|null), `orientation` (any), `panel_badges` (any), `preset` (any), `sheet_id` (string|null), `title` (string|null), `unit` (any), `width` (number|null)
+- **Parameters:** `align_plot_origins` (boolean|null), `background_fill` (any), `col_labels` (array|null), `grid_template` (array|null), `height` (number|null), `keep_own_axis_label_panel_ids` (array|null), `orientation` (any), `panel_badges` (any), `preset` (any), `row_labels` (array|null), `share_linked_grid_labels` (boolean|null), `sheet_id` (string|null), `title` (string|null), `unit` (any), `width` (number|null)
 
 ### `layout.equalizeScaling` — Equalize Scaling
 
@@ -941,7 +981,7 @@ Registered commands: 131
 
 ### `layout.insertImage` — Insert Image on Layout
 
-- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `Insert/Image on Layout`
 - **Summary:** Embed a PNG, JPEG, or TIFF raster image item onto a publication layout sheet.
 - **Beginner note:** Places a microscopy image, gel photo, or schematic panel onto a layout page.
@@ -969,7 +1009,7 @@ Registered commands: 131
 - **Menu:** `Arrange/Page Layout Composer`
 - **Summary:** Update a layout sheet's page dimensions, journal preset, grid template, origin alignment, badge style, or background.
 - **Beginner note:** Changes the page setup, grid arrangement, or panel lettering of an existing figure layout.
-- **Parameters:** `align_plot_origins` (boolean|null), `background_fill` (any), `grid_template` (array|null), `height` (number|null), `orientation` (any), `panel_badges` (any), `preset` (any), `sheet_id*` (string), `spec` (object|null), `title` (string|null), `unit` (any), `width` (number|null)
+- **Parameters:** `align_plot_origins` (boolean|null), `background_fill` (any), `col_labels` (array|null), `grid_template` (array|null), `height` (number|null), `keep_own_axis_label_panel_ids` (array|null), `orientation` (any), `panel_badges` (any), `preset` (any), `row_labels` (array|null), `share_linked_grid_labels` (boolean|null), `sheet_id*` (string), `spec` (object|null), `title` (string|null), `unit` (any), `width` (number|null)
 
 ### `layout.updateImage` — Format Embedded Layout Image
 

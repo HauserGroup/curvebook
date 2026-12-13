@@ -36,11 +36,11 @@ pub(super) fn resolve_all_segment_domains(
         exp_maxs.push(parse_explicit_bound(seg.max, seg.scale, "maximum", warnings));
     }
 
-    if (0..n).all(|i| exp_mins[i].is_some() && exp_maxs[i].is_some()) {
+    if exp_mins.iter().zip(&exp_maxs).all(|(lo, hi)| lo.is_some() && hi.is_some()) {
         let mut prev_hi = None;
         let mut out = Vec::with_capacity(n);
-        for (i, seg) in raw_segments.iter().enumerate() {
-            let domain = resolve_segment_domain_with_explicit(seg, exp_mins[i], exp_maxs[i], None, prev_hi, axis_title, false, warnings);
+        for ((seg, &exp_min), &exp_max) in raw_segments.iter().zip(&exp_mins).zip(&exp_maxs) {
+            let domain = resolve_segment_domain_with_explicit(seg, exp_min, exp_max, None, prev_hi, axis_title, false, warnings);
             prev_hi = Some(domain.1);
             out.push(domain);
         }
@@ -52,9 +52,9 @@ pub(super) fn resolve_all_segment_domains(
 
     let mut prev_hi = None;
     let mut out = Vec::with_capacity(n);
-    for (i, seg) in raw_segments.iter().enumerate() {
+    for (i, ((seg, &exp_min), &exp_max)) in raw_segments.iter().zip(&exp_mins).zip(&exp_maxs).enumerate() {
         let hint = partitioned.get(i).copied().flatten();
-        let domain = resolve_partitioned_segment_domain(seg, exp_mins[i], exp_maxs[i], hint, prev_hi, axis_title, warnings);
+        let domain = resolve_partitioned_segment_domain(seg, exp_min, exp_max, hint, prev_hi, axis_title, warnings);
         prev_hi = Some(domain.1);
         out.push(domain);
     }
@@ -186,56 +186,79 @@ fn partition_multi_segment_bounds(
     let mut lo_bounds: Vec<Option<f64>> = exp_mins.to_vec();
     let mut hi_bounds: Vec<Option<f64>> = exp_maxs.to_vec();
 
-    if lo_bounds[0].is_none() {
-        lo_bounds[0] = Some(ov_lo);
+    if let Some(first_lo) = lo_bounds.first_mut()
+        && first_lo.is_none()
+    {
+        *first_lo = Some(ov_lo);
     }
-    if hi_bounds[n - 1].is_none() {
-        hi_bounds[n - 1] = Some(ov_hi);
+    if let Some(last_hi) = hi_bounds.last_mut()
+        && last_hi.is_none()
+    {
+        *last_hi = Some(ov_hi);
     }
 
     for k in 1..n {
-        if hi_bounds[k - 1].is_some() && lo_bounds[k].is_none() {
-            lo_bounds[k] = hi_bounds[k - 1];
-        } else if hi_bounds[k - 1].is_none() && lo_bounds[k].is_some() {
-            hi_bounds[k - 1] = lo_bounds[k];
+        let prev_hi = hi_bounds.get(k - 1).copied().flatten();
+        let cur_lo = lo_bounds.get(k).copied().flatten();
+        if prev_hi.is_some() && cur_lo.is_none() {
+            if let Some(slot) = lo_bounds.get_mut(k) {
+                *slot = prev_hi;
+            }
+        } else if prev_hi.is_none()
+            && cur_lo.is_some()
+            && let Some(slot) = hi_bounds.get_mut(k - 1)
+        {
+            *slot = cur_lo;
         }
     }
 
     let mut start = 0usize;
     while start < n {
         let mut end = start;
-        while end + 1 < n && hi_bounds[end].is_none() && lo_bounds[end + 1].is_none() {
+        while end + 1 < n && hi_bounds.get(end).copied().flatten().is_none() && lo_bounds.get(end + 1).copied().flatten().is_none() {
             end += 1;
         }
         if start < end
-            && let (Some(lv), Some(rv)) = (lo_bounds[start], hi_bounds[end])
+            && let (Some(lv), Some(rv)) = (lo_bounds.get(start).copied().flatten(), hi_bounds.get(end).copied().flatten())
         {
             let run_len = end - start + 1;
             if lv.is_finite() && rv.is_finite() && lv < rv {
-                let first_s = raw_segments[start].scale;
-                let common_scale = raw_segments[start..=end].iter().all(|s| s.scale == first_s).then_some(first_s);
+                let first_s = raw_segments.get(start).map_or(AxisScale::Linear, |s| s.scale);
+                let common_scale = raw_segments.get(start..=end).is_some_and(|sl| sl.iter().all(|s| s.scale == first_s)).then_some(first_s);
                 let min_step = 0.05_f64.min(0.45 / (run_len as f64));
                 let mut prev_bound = lv;
                 for k in start..end {
                     let rem_after = end - k;
-                    let rem_share: f64 = shares[k..=end].iter().sum::<f64>().max(1e-12);
+                    let rem_share: f64 = shares.get(k..=end).map_or(0.0, |sl| sl.iter().sum::<f64>()).max(1e-12);
                     let hi_frac = (1.0 - (rem_after as f64) * min_step).max(min_step);
-                    let local_frac = (shares[k] / rem_share).clamp_or_lo(min_step, hi_frac);
+                    let local_frac = (shares.get(k).copied().unwrap_or(0.0) / rem_share).clamp_or_lo(min_step, hi_frac);
                     let split = interpolate_interior_split(prev_bound, rv, local_frac, common_scale, rem_after + 1, rem_after);
-                    hi_bounds[k] = Some(split);
-                    lo_bounds[k + 1] = Some(split);
+                    if let Some(slot) = hi_bounds.get_mut(k) {
+                        *slot = Some(split);
+                    }
+                    if let Some(slot) = lo_bounds.get_mut(k + 1) {
+                        *slot = Some(split);
+                    }
                     prev_bound = split;
                 }
             } else {
                 let mut cur = lv;
                 for k in start..end {
-                    let next = extend_upper_bound(cur, raw_segments[k].scale);
-                    hi_bounds[k] = Some(next);
-                    lo_bounds[k + 1] = Some(next);
+                    let scale = raw_segments.get(k).map_or(AxisScale::Linear, |s| s.scale);
+                    let next = extend_upper_bound(cur, scale);
+                    if let Some(slot) = hi_bounds.get_mut(k) {
+                        *slot = Some(next);
+                    }
+                    if let Some(slot) = lo_bounds.get_mut(k + 1) {
+                        *slot = Some(next);
+                    }
                     cur = next;
                 }
-                if exp_maxs[end].is_none() {
-                    hi_bounds[end] = Some(extend_upper_bound(cur, raw_segments[end].scale));
+                if exp_maxs.get(end).copied().flatten().is_none()
+                    && let Some(end_seg) = raw_segments.get(end)
+                    && let Some(slot) = hi_bounds.get_mut(end)
+                {
+                    *slot = Some(extend_upper_bound(cur, end_seg.scale));
                 }
             }
         }
@@ -243,17 +266,19 @@ fn partition_multi_segment_bounds(
     }
 
     let mut out = Vec::with_capacity(n);
-    for i in 0..n {
-        let mut lo = lo_bounds[i];
-        let mut hi = hi_bounds[i];
+    for (i, seg) in raw_segments.iter().enumerate() {
+        let mut lo = lo_bounds.get(i).copied().flatten();
+        let mut hi = hi_bounds.get(i).copied().flatten();
+        let exp_min_i = exp_mins.get(i).copied().flatten();
+        let exp_max_i = exp_maxs.get(i).copied().flatten();
         if let (Some(l), Some(h)) = (lo, hi)
-            && (l >= h || is_degenerate_domain(l, h, raw_segments[i].scale))
-            && (exp_mins[i].is_none() || exp_maxs[i].is_none())
+            && (l >= h || is_degenerate_domain(l, h, seg.scale))
+            && (exp_min_i.is_none() || exp_max_i.is_none())
         {
-            if exp_mins[i].is_some() || (i > 0 && exp_maxs[i - 1].is_some() && exp_maxs[i].is_none()) {
-                hi = Some(extend_upper_bound(l, raw_segments[i].scale));
-            } else if exp_maxs[i].is_some() || (i + 1 < n && exp_mins[i + 1].is_some() && exp_mins[i].is_none()) {
-                lo = Some(extend_lower_bound(h, raw_segments[i].scale));
+            if exp_min_i.is_some() || (i.checked_sub(1).and_then(|prev| exp_maxs.get(prev)).copied().flatten().is_some() && exp_max_i.is_none()) {
+                hi = Some(extend_upper_bound(l, seg.scale));
+            } else if exp_max_i.is_some() || (exp_mins.get(i + 1).copied().flatten().is_some() && exp_min_i.is_none()) {
+                lo = Some(extend_lower_bound(h, seg.scale));
             } else {
                 lo = None;
                 hi = None;
@@ -291,7 +316,7 @@ pub(super) fn normalize_segment_slice(segments: &[AxisSegment], title: &str, war
             "too_many_axis_segments",
             format!("axis '{title}' had {} segments; clamped to {MAX_SEGMENTS_PER_AXIS}", segments.len()),
         ));
-        return segments[..MAX_SEGMENTS_PER_AXIS].to_vec();
+        return segments.iter().take(MAX_SEGMENTS_PER_AXIS).cloned().collect();
     }
     segments.to_vec()
 }

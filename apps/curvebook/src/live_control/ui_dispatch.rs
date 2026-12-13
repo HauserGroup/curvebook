@@ -116,13 +116,6 @@ pub(crate) fn finalize_live_screenshot_payload_with_limit(
     )
 }
 
-fn ensure_params_object(params: &mut serde_json::Value) -> Option<&mut serde_json::Map<String, serde_json::Value>> {
-    if params.is_null() {
-        *params = serde_json::Value::Object(serde_json::Map::new());
-    }
-    params.as_object_mut()
-}
-
 impl CurveBookNativeApp {
     /// Drain and process all currently queued live-control requests without blocking rendering.
     pub fn poll_live_control(&mut self, ctx: &egui::Context) -> usize {
@@ -213,12 +206,12 @@ impl CurveBookNativeApp {
         post_hook: &mut Option<LiveControlPostHook>,
     ) -> Result<LiveControlFrameOutput, String> {
         let win_id = self.active_window_id();
-        self.runtime.window_mut(win_id)?.dispatch_live_control_frame_with_hook(raw_bytes, auth, conn_authenticated, |app, hook_ctx| {
+        Ok(self.runtime.window_mut(win_id)?.dispatch_live_control_frame_with_hook(raw_bytes, auth, conn_authenticated, |app, hook_ctx| {
             if let Some(ref mut hook) = *post_hook {
                 hook(app, hook_ctx)?;
             }
             Ok(())
-        })
+        })?)
     }
 
     /// Pop the next queued synthetic `egui` event batch into `raw_input` for headless or live frame stepping.
@@ -476,9 +469,7 @@ impl CurveBookNativeApp {
                     LiveActionDispatch::ImmediateReply
                 }
                 "ui.screenshot" => {
-                    let settled_bytes = self.prepare_settled_live_request_bytes(&deferred.req.raw_bytes, stamp);
-                    let settled_params = parse_control_request_from_bytes(&settled_bytes).map_or(parsed.params, |req| req.params);
-                    let res = self.handle_live_ui_screenshot(&parsed.id, stamp, &settled_params);
+                    let res = self.handle_live_ui_screenshot(&parsed.id, stamp, &parsed.params);
                     Self::send_live_control_reply(deferred.req, parsed.id, res);
                     LiveActionDispatch::ImmediateReply
                 }
@@ -1198,55 +1189,6 @@ impl CurveBookNativeApp {
                 Self::send_live_engine_err_val(deferred.req, parsed.id, err)
             }
         }
-    }
-
-    fn prepare_settled_live_request_bytes(&self, raw_bytes: &[u8], stamp: GeometryStamp) -> Vec<u8> {
-        // Mutate the raw JSON Value in place so per-request `"token"` and all top-level envelope
-        // fields are preserved verbatim (`AUD-06-03`).
-        let Ok(text) = std::str::from_utf8(raw_bytes) else {
-            return raw_bytes.to_vec();
-        };
-        let Ok(mut val) = serde_json::from_str::<serde_json::Value>(text.trim()) else {
-            return raw_bytes.to_vec();
-        };
-        let Some(obj) = val.as_object_mut() else {
-            return raw_bytes.to_vec();
-        };
-        let method = obj.get("method").or_else(|| obj.get("op")).and_then(serde_json::Value::as_str).map(str::trim);
-        if method != Some("ui.screenshot") {
-            return raw_bytes.to_vec();
-        }
-        let scale = f64::from(stamp.scale_factor());
-        let mut updated = false;
-        let params_entry = obj.entry(String::from("params")).or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-        if let Some(map) = ensure_params_object(params_entry) {
-            if !map.contains_key("width_px") {
-                map.insert(String::from("width_px"), serde_json::json!(stamp.physical_width_px.clamp_or_lo(64, 4096)));
-                updated = true;
-            }
-            if !map.contains_key("height_px") {
-                map.insert(String::from("height_px"), serde_json::json!(stamp.physical_height_px.clamp_or_lo(64, 4096)));
-                updated = true;
-            }
-            let has_dpi = map.get("dpi").is_some_and(|v| !v.is_null());
-            let has_scale = map.get("scale_factor").is_some_and(|v| !v.is_null());
-            if !has_dpi && !has_scale {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let dpi = (scale * 96.0).round().clamp_or_lo(72.0, 600.0) as u16;
-                map.insert(String::from("dpi"), serde_json::json!(dpi));
-                updated = true;
-            }
-        }
-        if !updated {
-            return raw_bytes.to_vec();
-        }
-        serde_json::to_vec(&val).map_or_else(
-            |_| raw_bytes.to_vec(),
-            |mut bytes| {
-                bytes.push(b'\n');
-                bytes
-            },
-        )
     }
 
     pub(crate) fn fail_deferred_live_requests(&mut self, reason: &str) {

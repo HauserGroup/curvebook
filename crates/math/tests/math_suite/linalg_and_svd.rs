@@ -657,3 +657,23 @@ fn r1_s01_01_nct_large_delta_quadrature_and_ci() {
     assert_near(nct_sf(1_000.0, 10.0, lo2).unwrap(), 0.025, 1e-6, "large CI lower roundtrip");
     assert_near(nct_cdf(1_000.0, 10.0, hi2).unwrap(), 0.025, 1e-6, "large CI upper roundtrip");
 }
+
+#[test]
+fn svd_subnormal_column_returns_finite_singular_values() {
+    // CB-705 & CB-796: subnormal column norm must not produce 0.0 * inf = NaN or +inf.
+    let m1 = DenseMatrix::from_row_major(2, 2, vec![1.0, 0.0, 0.0, 1e-320]).unwrap();
+    let s1 = svd(&m1).unwrap();
+    assert!(s1.singular_values.iter().all(|v| v.is_finite()), "s1={:?}", s1.singular_values);
+    assert!((s1.singular_values[0] - 1.0).abs() < 1e-12);
+    assert!((s1.singular_values[1] - 1e-320).abs() <= 1e-321);
+
+    let m2 = DenseMatrix::from_row_major(2, 2, vec![1.0, 1e-320, 0.0, 1e-320]).unwrap();
+    let s2 = svd(&m2).unwrap();
+    assert!(s2.singular_values.iter().all(|v| v.is_finite()), "s2={:?}", s2.singular_values);
+    assert!((s2.singular_values[0] - 1.0).abs() < 1e-12);
+
+    // Two subnormal columns exercising Jacobi orthogonalization with subnormal norms.
+    let m3 = DenseMatrix::from_row_major(2, 2, vec![1e-320, 0.0, 1e-320, 1e-320]).unwrap();
+    let s3 = svd(&m3).unwrap();
+    assert!(s3.singular_values.iter().all(|v| v.is_finite()), "s3={:?}", s3.singular_values);
+}

@@ -501,10 +501,9 @@ fn write_control_line<W: Write>(writer: &mut W, text: &str) -> io::Result<()> {
 }
 
 fn guard_control_line(line: &str, f: impl FnOnce() -> (String, ControlLoopAction)) -> (String, ControlLoopAction) {
-    let best_effort_id = extract_best_effort_request_id(line);
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(output) => output,
-        Err(payload) => (serialize_response(&panic_control_response(best_effort_id, &*payload)), ControlLoopAction::Continue),
+        Err(payload) => (serialize_response(&panic_control_response(extract_best_effort_request_id(line), &*payload)), ControlLoopAction::Continue),
     }
 }
 
@@ -1084,11 +1083,10 @@ fn handle_authenticated_control_line_outcome<F>(
 where
     F: FnMut(&mut UiApp, ControlRequest) -> (ControlResponse, ControlLoopAction),
 {
-    let best_effort_id = extract_best_effort_request_id(line);
     match catch_unwind(AssertUnwindSafe(|| process_authenticated_line(app, line, auth, connection_authenticated, handler))) {
         Ok(outcome) => outcome,
         Err(payload) => AuthenticatedLineOutcome {
-            response_json: serialize_response(&panic_control_response(best_effort_id, &*payload)),
+            response_json: serialize_response(&panic_control_response(extract_best_effort_request_id(line), &*payload)),
             action: ControlLoopAction::Continue,
         },
     }

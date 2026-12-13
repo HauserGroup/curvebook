@@ -196,6 +196,101 @@ const CONTRIBUTOR_GITHUB_GUIDES: &[(&str, &str, &str)] = &[
     ),
 ];
 
+pub(crate) struct ManualPageDescriptor {
+    pub(crate) rel_path: &'static str,
+    pub(crate) title: &'static str,
+    pub(crate) description: &'static str,
+    pub(crate) section_id: Option<&'static str>,
+}
+
+const fn manual_page(
+    rel_path: &'static str,
+    title: &'static str,
+    description: &'static str,
+    section_id: Option<&'static str>,
+) -> ManualPageDescriptor {
+    ManualPageDescriptor { rel_path, title, description, section_id }
+}
+
+pub(crate) const MANUAL_HUB_PAGES: &[ManualPageDescriptor] = &[
+    manual_page(
+        "index.html",
+        "CurveBook reference manual",
+        "Section map and typed reference manual for CurveBook statistical analyses, curve fitting, graphics, MCP, and CLI automation.",
+        None,
+    ),
+    manual_page(
+        "reference.html",
+        "Reference",
+        "Grouped reference directory for CurveBook concepts, data tables, statistical analyses, curve fitting, graphs, files, settings, and glossary.",
+        None,
+    ),
+    manual_page(
+        "support.html",
+        "Support",
+        "Troubleshooting, known issues, offline privacy guarantees, dual licensing, security reporting, and contributor guides.",
+        None,
+    ),
+];
+
+pub(crate) const MANUAL_REGISTRY_PAGES: &[ManualPageDescriptor] = &[
+    manual_page(
+        "registry/tables.html",
+        "Tables, analyses and error codes registry",
+        "Live typed registry of table archetypes, subcolumn modes, analysis kinds, and engine error codes.",
+        Some("tables"),
+    ),
+    manual_page(
+        "registry/equations.html",
+        "Parametric equations and fitting registry",
+        "Live typed registry of built-in nonlinear regression equations, parameters, and constraints.",
+        Some("fitting"),
+    ),
+    manual_page(
+        "registry/graphs.html",
+        "Graphs, scales and palettes registry",
+        "Live typed registry of graph kinds, axis scales, error bar options, palettes, and layout features.",
+        Some("graphs"),
+    ),
+    manual_page(
+        "registry/formats.html",
+        "Formats and schemas registry",
+        "Live typed registry of supported import/export formats, archive schemas, and user preference keys.",
+        Some("files"),
+    ),
+    manual_page(
+        "registry/commands.html",
+        "Engine and UI command registry",
+        "Live typed registry of CurveBook engine commands and desktop UI actions.",
+        Some("automation"),
+    ),
+    manual_page(
+        "registry/shortcuts.html",
+        "Keyboard shortcuts and UI commands",
+        "Auto-generated CurveBook keyboard shortcuts and desktop UI commands compiled from UI_COMMANDS and the command registry.",
+        Some("using-the-app"),
+    ),
+    manual_page(
+        "registry/mcp-tools.html",
+        "MCP tools, toolsets, resources and prompts",
+        "Live typed registry of CurveBook Model Context Protocol tools, resource URI schemes, and prompts.",
+        Some("automation"),
+    ),
+    manual_page(
+        "registry/cli.html",
+        "CLI subcommands and flags registry",
+        "Live typed registry of headless curvebook-cli subcommands and flags.",
+        Some("automation"),
+    ),
+];
+
+pub(crate) const AZ_INDEX_PAGE: ManualPageDescriptor = manual_page(
+    "az-index.html",
+    "A–Z reference index",
+    "Alphabetical index of CurveBook analyses, equations, graph kinds, tables, commands, MCP tools, CLI flags, formats, and preferences.",
+    None,
+);
+
 pub(crate) struct GuideDescriptor {
     pub(crate) rel_path: &'static str,
     pub(crate) title: &'static str,
@@ -826,17 +921,8 @@ fn ordered_content_pages(registry_pages: Vec<RegistryPageSpec>) -> Vec<PageItem>
             source: PageSource::Markdown { repo_path: g.repo_path },
         })
         .collect();
-    for (reg_path, sec_id) in [
-        ("registry/shortcuts.html", "using-the-app"),
-        ("registry/tables.html", "tables"),
-        ("registry/equations.html", "fitting"),
-        ("registry/graphs.html", "graphs"),
-        ("registry/formats.html", "files"),
-        ("registry/commands.html", "automation"),
-        ("registry/mcp-tools.html", "automation"),
-        ("registry/cli.html", "automation"),
-    ] {
-        if let Some(r) = reg_map.remove(reg_path) {
+    for reg in MANUAL_REGISTRY_PAGES {
+        if let (Some(sec_id), Some(r)) = (reg.section_id, reg_map.remove(reg.rel_path)) {
             items.push(PageItem {
                 rel_path: r.rel_path,
                 title: r.title,

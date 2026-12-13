@@ -1449,7 +1449,7 @@ fn aud_08_09_13_canvas_rulers_equation_tex_find_bar_and_split_results() -> BoxRe
             && find_matches_in_result_sheet(&rs, 1, false, "NaN", false, false).is_empty()
     );
     assert_eq!(
-        find_matches_in_result_sheet(&rs, 1, false, "Not bounded", false, true),
+        find_matches_in_result_sheet(&rs, 1, false, "Unbounded", false, true),
         vec![ResultSheetFindMatch { tab_idx: 1, kind: ResultFindMatchKind::DataCell, row_idx: 0, col_idx: 1 }]
     );
     assert_eq!(
@@ -1464,7 +1464,7 @@ fn aud_08_09_13_canvas_rulers_equation_tex_find_bar_and_split_results() -> BoxRe
         find_matches_in_result_sheet_cached(1, &rs, 1, false, "12.3", false, true),
         vec![ResultSheetFindMatch { tab_idx: 1, kind: ResultFindMatchKind::DataCell, row_idx: 1, col_idx: 1 }]
     );
-    assert_eq!(format_result_cell_display_text(&rs.tabs[1].rows[0][1], &rs, &rs.tabs[1]), "Not bounded");
+    assert_eq!(format_result_cell_display_text(&rs.tabs[1].rows[0][1], &rs, &rs.tabs[1]), "Unbounded");
 
     let sec = make_tab(
         "sec",
@@ -2552,7 +2552,7 @@ mod portfolio_gallery {
 
         driver.click_widget_id("gallery.card.select.ds-live")?;
         let summary = &driver.frame_meta().find_by_widget_id("status.summary").ok_or("status.summary")?.label;
-        ensure(summary.contains("shown") && summary.contains("selected"), format!("footer summary: `{summary}`"))?;
+        ensure(summary.contains("Shown: ") && summary.ends_with("Selected: 1"), format!("footer summary: `{summary}`"))?;
         ensure(driver.frame_meta().find_by_widget_id("status.zoom.fit").is_some(), "footer Fit zoom")?;
         driver.click_widget_id("status.zoom.fit")?;
 

@@ -23,7 +23,8 @@ use self::read::open_nonblocking_regular_file;
 pub(crate) use self::read::validate_regular_file_meta;
 pub use self::read::{
     open_regular_file_bounded, open_regular_file_readonly, read_regular_file_bytes, read_regular_file_bytes_if_exists,
-    read_regular_file_bytes_with_fingerprint, read_regular_file_bytes_with_fingerprint_if_exists, read_regular_file_utf8,
+    read_regular_file_bytes_no_symlink_if_exists, read_regular_file_bytes_with_fingerprint, read_regular_file_bytes_with_fingerprint_if_exists,
+    read_regular_file_utf8,
 };
 #[cfg(unix)]
 pub use self::read::{unix_o_nofollow, unix_o_nonblock};
@@ -170,6 +171,27 @@ fn normalized_path_for_compare(path: &Path) -> Option<PathBuf> {
         }
     }
     std::path::absolute(path).ok()
+}
+
+/// Canonical path a missing file at `path` would have: its canonicalized parent directory joined
+/// with its file name. Lets callers match a deleted file against canonical paths recorded while it
+/// existed, even when an ancestor is a symlink (for example macOS `/var` -> `/private/var`).
+///
+/// Returns `None` when the leaf exists in any form, including as a dangling symlink (also when
+/// spelled with a trailing `/` or `/.`), so a substituted leaf never inherits a canonical name;
+/// when `path` has no file name; or when the parent cannot be canonicalized.
+#[must_use]
+pub fn canonical_path_of_missing_leaf(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let leaf = parent.join(name);
+    for candidate in [path, leaf.as_path()] {
+        match std::fs::symlink_metadata(candidate) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return None,
+        }
+    }
+    std::fs::canonicalize(parent).ok().map(|canon_parent| canon_parent.join(name))
 }
 
 /// Return `true` when two paths refer to the same filesystem entry (resolving symlinks, relative

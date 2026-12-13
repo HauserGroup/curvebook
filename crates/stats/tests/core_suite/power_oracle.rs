@@ -11,8 +11,8 @@
 
 use curvebook_stats::StatsError;
 use curvebook_stats::power::{
-    CorrelationPowerMethod, OneSidedDirection, PowerAnalysisRequest, PowerEffectSpec, PowerSolveTarget, PowerTestFamily, TailMode,
-    TwoProportionsMethod, cohens_h, compute_power_curve, compute_sensitivity_table, solve_power,
+    CorrelationPowerMethod, DesignAnalysisOutcome, OneSidedDirection, PowerAnalysisRequest, PowerEffectSpec, PowerSolveTarget, PowerTestFamily,
+    TailMode, TwoProportionsMethod, cohens_h, compute_power_curve, compute_sensitivity_table, retrodesign, retrodesign_range, solve_power,
 };
 
 use curvebook_testkit::oracle::CaseFile;
@@ -437,4 +437,158 @@ fn regression_logrank_target_events_mutual_exclusivity() {
     assert!((res.required_events.unwrap() - 200.0).abs() < 1e-12);
     assert!((res.power_at_continuous_n - 0.80).abs() < 1e-6);
     assert!(res.achieved_power >= 0.80 - 1e-9);
+}
+
+#[test]
+fn oracle_retrodesign_gelman_carlin_published_and_scipy_finite_df() {
+    let oracles = CaseFile::from_json_str("retrodesign.json", include_str!("../oracles/retrodesign.json")).unwrap();
+
+    // Published Gelman & Carlin (2014) normal-case benchmarks (pp. 643, 646)
+    let p643 = retrodesign(2.8, 1.0, 0.05, f64::INFINITY).unwrap();
+    oracles.assert_case(
+        "gelman_carlin_2014_p643_published_normal",
+        &[("power", p643.power.into()), ("type_s", p643.type_s.unwrap().into()), ("exaggeration", p643.exaggeration.unwrap().into())],
+    );
+
+    let p646 = retrodesign(2.0, 8.1, 0.05, f64::INFINITY).unwrap();
+    oracles.assert_case("gelman_carlin_2014_p646_published_normal", &[("power", p646.power.into()), ("type_s", p646.type_s.unwrap().into())]);
+
+    // Every SciPy exact numerical integration case (normal & finite df)
+    let scipy_cases: &[(&str, f64, f64, f64, f64)] = &[
+        ("scipy_normal_d2p8_s1", 2.8, 1.0, 0.05, f64::INFINITY),
+        ("scipy_normal_d2_s8p1", 2.0, 8.1, 0.05, f64::INFINITY),
+        ("scipy_t_df2_low_power", 0.5, 1.0, 0.05, 2.0),
+        ("scipy_t_df5_moderate", 1.2, 0.8, 0.05, 5.0),
+        ("scipy_t_df10_high_power", 2.5, 0.9, 0.05, 10.0),
+        ("scipy_t_df14p37_welch_fractional", 0.75, 0.55, 0.05, 14.37),
+        ("scipy_t_df18_negative_d_symmetry", -0.5, 0.4, 0.05, 18.0),
+        ("scipy_t_df12_power_near_alpha", 0.05, 1.0, 0.05, 12.0),
+        ("scipy_t_df20_strict_alpha_0p01", 1.5, 0.7, 0.01, 20.0),
+        ("scipy_t_df30_regression_slope", 0.4, 0.25, 0.05, 30.0),
+        ("scipy_t_df1e6_normal_convergence", 2.8, 1.0, 0.05, 1e6),
+    ];
+
+    for &(case_id, d, s, alpha, df) in scipy_cases {
+        let got = retrodesign(d, s, alpha, df).unwrap();
+        oracles.assert_case(
+            case_id,
+            &[
+                ("critical_value", got.critical_value.into()),
+                ("power", got.power.into()),
+                ("type_s", got.type_s.unwrap().into()),
+                ("exaggeration", got.exaggeration.unwrap().into()),
+            ],
+        );
+    }
+}
+
+#[test]
+fn retrodesign_d1_edge_cases() {
+    // D = 0: power equals alpha; both Type S error and exaggeration ratio are undefined (None).
+    let zero = retrodesign(0.0, 1.0, 0.05, 20.0).unwrap();
+    assert!((zero.power - 0.05).abs() < 1e-12);
+    assert!(zero.type_s.is_none());
+    assert!(zero.exaggeration.is_none());
+
+    // D < 0 symmetry: identical power, Type S, and exaggeration to +|D|.
+    let pos = retrodesign(0.6, 0.5, 0.05, 15.0).unwrap();
+    let neg = retrodesign(-0.6, 0.5, 0.05, 15.0).unwrap();
+    assert!((pos.power - neg.power).abs() < 1e-14);
+    assert!((pos.type_s.unwrap() - neg.type_s.unwrap()).abs() < 1e-14);
+    assert!((pos.exaggeration.unwrap() - neg.exaggeration.unwrap()).abs() < 1e-12);
+
+    // df <= 1 (Cauchy): power & Type S are finite; exaggeration is undefined (None).
+    let df1 = retrodesign(1.0, 1.0, 0.05, 1.0).unwrap();
+    assert!(df1.power > 0.05 && df1.power < 1.0);
+    assert!(df1.type_s.is_some());
+    assert!(df1.exaggeration.is_none());
+
+    // Convergence to normal limit for very large df.
+    let norm_lim = retrodesign(1.5, 1.0, 0.05, f64::INFINITY).unwrap();
+    let huge_df = retrodesign(1.5, 1.0, 0.05, 1e12).unwrap();
+    assert!((norm_lim.power - huge_df.power).abs() < 1e-11);
+    assert!((norm_lim.type_s.unwrap() - huge_df.type_s.unwrap()).abs() < 1e-11);
+    assert!((norm_lim.exaggeration.unwrap() - huge_df.exaggeration.unwrap()).abs() < 1e-10);
+
+    // Invalid inputs rejected cleanly with typed StatsError.
+    let bad_inputs = [
+        (f64::NAN, 1.0, 0.05, 10.0),
+        (f64::INFINITY, 1.0, 0.05, 10.0),
+        (1.0, 0.0, 0.05, 10.0),
+        (1.0, -2.0, 0.05, 10.0),
+        (1.0, f64::NAN, 0.05, 10.0),
+        (1.0, 1.0, 0.0, 10.0),
+        (1.0, 1.0, 1.0, 10.0),
+        (1.0, 1.0, 0.05, 0.0),
+        (1.0, 1.0, 0.05, f64::NAN),
+    ];
+    for (d, s, alpha, df) in bad_inputs {
+        assert!(matches!(retrodesign(d, s, alpha, df), Err(StatsError::InvalidParameter { .. })));
+    }
+
+    // Range sweep includes endpoints and reports D=0 cleanly if range crosses zero.
+    let rng = retrodesign_range(-0.5, 0.5, 5, 0.5, 0.05, 20.0).unwrap();
+    assert_eq!(rng.len(), 5);
+    assert_eq!(rng[0].assumed_true_effect, -0.5);
+    assert_eq!(rng[2].assumed_true_effect, 0.0);
+    assert!(rng[2].type_s.is_none());
+    assert!(rng[2].exaggeration.is_none());
+    assert_eq!(rng[4].assumed_true_effect, 0.5);
+}
+
+#[test]
+fn retrodesign_power_family_scoping() {
+    // Power integration: supported families compute design analysis + curve sweep;
+    // unsupported families return DesignAnalysisOutcome::NotApplicable; omitted D returns None.
+    let no_d = solve_power(&PowerAnalysisRequest::unpaired_t(0.5, 0.05, 0.80)).unwrap();
+    assert!(no_d.design_analysis.is_none(), "never auto-fill D");
+
+    let unpaired = solve_power(
+        &PowerAnalysisRequest::unpaired_t(0.5, 0.05, 0.80)
+            .with_assumed_true_effect(0.25)
+            .with_assumed_true_effect_range(0.1, 0.5)
+            .with_assumed_effect_source("Prior meta-analysis"),
+    )
+    .unwrap();
+    let DesignAnalysisOutcome::Computed(summary) = unpaired.design_analysis.as_ref().unwrap() else {
+        panic!("unpaired t must be supported");
+    };
+    assert_eq!(summary.assumed_effect_source.as_deref(), Some("Prior meta-analysis"));
+    let single = summary.single.unwrap();
+    assert!(single.power > 0.05 && single.power < 0.80);
+    assert!(single.type_s.unwrap() > 0.0 && single.type_s.unwrap() < 0.5);
+    assert!(single.exaggeration.unwrap() > 1.0);
+    assert_eq!(summary.range_points.len(), 11);
+    assert!(!summary.curve_sweep.is_empty());
+
+    // Welch unpaired t, paired t, one-sample t, and simple linear regression all supported.
+    let welch = solve_power(
+        &PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+            .with_target(PowerSolveTarget::Power)
+            .with_sample_size(20.0)
+            .with_effect(PowerEffectSpec::MeanDiffAndSd { mean_diff: 2.0, sd: 3.0, sd_group2: Some(5.0), within_pair_correlation: None })
+            .with_assumed_true_effect(1.5),
+    )
+    .unwrap();
+    assert!(matches!(welch.design_analysis, Some(DesignAnalysisOutcome::Computed(_))));
+
+    let paired = solve_power(&PowerAnalysisRequest::paired_t(0.5, 0.05, 0.80).with_assumed_true_effect(0.3)).unwrap();
+    assert!(matches!(paired.design_analysis, Some(DesignAnalysisOutcome::Computed(_))));
+
+    let one_sample = solve_power(&PowerAnalysisRequest::one_sample_t(0.5, 0.05, 0.80).with_assumed_true_effect(0.3)).unwrap();
+    assert!(matches!(one_sample.design_analysis, Some(DesignAnalysisOutcome::Computed(_))));
+
+    let slr = solve_power(
+        &PowerAnalysisRequest::new(PowerTestFamily::SimpleLinearRegression)
+            .with_target(PowerSolveTarget::Power)
+            .with_sample_size(30.0)
+            .with_effect(PowerEffectSpec::RegressionSlope { beta1: 0.5, sigma_x: 1.0, sigma_eps: 1.5 })
+            .with_assumed_true_effect(0.3),
+    )
+    .unwrap();
+    assert!(matches!(slr.design_analysis, Some(DesignAnalysisOutcome::Computed(_))));
+
+    // Unsupported families -> NotApplicable.
+    let anova = solve_power(&PowerAnalysisRequest::one_way_anova(3, 0.25, 0.05, 0.80).with_assumed_true_effect(0.2)).unwrap();
+    assert!(matches!(anova.design_analysis, Some(DesignAnalysisOutcome::NotApplicable { family: PowerTestFamily::OneWayAnova })));
 }

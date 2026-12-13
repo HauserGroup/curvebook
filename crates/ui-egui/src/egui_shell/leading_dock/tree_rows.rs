@@ -1,6 +1,6 @@
 //! Navigator folder/nested tree rendering, row painting, inline rename row, badges, and compact chips.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use curvebook_doc::{LayoutItem, ProjectDocument, SheetId, SheetSection};
@@ -100,7 +100,7 @@ pub(super) fn render_folder_navigator_tree(
 }
 
 #[derive(Debug, Clone)]
-struct CachedNestedNavAdjacency {
+pub(super) struct CachedNestedNavAdjacency {
     mutation_seq: u64,
     doc_counts: [usize; 5],
     nav_folder_count: usize,
@@ -112,8 +112,8 @@ struct CachedNestedNavAdjacency {
     first_result_id: Option<SheetId>,
     first_graph_id: Option<SheetId>,
     first_layout_id: Option<SheetId>,
-    data_entry_pos: Vec<Option<(usize, usize)>>,
-    children_by_data: Vec<Vec<(usize, usize, usize)>>,
+    pub(super) data_entry_pos: Vec<Option<(usize, usize)>>,
+    pub(super) children_by_data: Vec<Vec<(usize, usize, usize)>>,
 }
 
 impl CachedNestedNavAdjacency {
@@ -140,7 +140,7 @@ impl CachedNestedNavAdjacency {
             && self.first_layout_id.as_ref() == doc.layout_sheets.first().map(|s| &s.id)
     }
 
-    fn build(app: &UiApp) -> Self {
+    pub(super) fn build(app: &UiApp) -> Self {
         let doc = app.document();
         let data_count = doc.data_sheets.len();
         let nav_entry_count = Self::nav_entry_count(app);
@@ -313,7 +313,7 @@ fn mark_owner_seen(seen_epoch: &mut [u32], owner: usize, cur_ep: u32) -> bool {
     true
 }
 
-fn cached_nested_nav_adjacency(ctx: &egui::Context, app: &UiApp) -> Arc<CachedNestedNavAdjacency> {
+pub(super) fn cached_nested_nav_adjacency(ctx: &egui::Context, app: &UiApp) -> Arc<CachedNestedNavAdjacency> {
     let cache_id = Id::unique("curvebook_nested_nav_adjacency_cache");
     if let Some(cached) = ctx.data(|d| d.get_temp::<Arc<CachedNestedNavAdjacency>>(cache_id))
         && cached.matches(app)
@@ -448,54 +448,6 @@ pub(super) fn render_nested_navigator_tree(
     if !any && !query.is_empty() {
         ui.label(egui::RichText::new(tr(&app.locale, "nav.no_matches")).size(ctx_in.tokens.metrics.font_ui_small_pt).color(ctx_in.tokens.text_muted));
     }
-}
-
-pub(super) fn collect_data_sheet_children<'a>(
-    doc: &ProjectDocument,
-    data_id: &SheetId,
-    entry_map: &BTreeMap<SheetId, (usize, &'a NavigatorEntry)>,
-) -> Vec<(&'a NavigatorEntry, usize)> {
-    let mut out = Vec::new();
-    let mut owned_results = BTreeSet::new();
-    let mut owned_graphs = BTreeSet::new();
-
-    for info in &doc.info_sheets {
-        if info.linked_data_sheets.contains(data_id)
-            && let Some((_, e)) = entry_map.get(&info.id)
-        {
-            out.push((*e, 1));
-        }
-    }
-    for res in &doc.result_sheets {
-        if let Some(src) = res.analysis.source_sheet_id.as_ref()
-            && (src == data_id || owned_results.contains(src))
-        {
-            owned_results.insert(res.id.clone());
-            if let Some((_, e)) = entry_map.get(&res.id) {
-                out.push((*e, 1));
-            }
-        }
-    }
-    for graph in &doc.graph_sheets {
-        let linked = graph.spec.series.iter().any(|s| &s.source_sheet_id == data_id || owned_results.contains(&s.source_sheet_id));
-        if linked {
-            owned_graphs.insert(graph.id.clone());
-            if let Some((_, e)) = entry_map.get(&graph.id) {
-                out.push((*e, 1));
-            }
-        }
-    }
-    for layout in &doc.layout_sheets {
-        let linked = layout.spec.items.iter().any(|item| match item {
-            LayoutItem::LiveGraph { graph_sheet_id, .. } => owned_graphs.contains(graph_sheet_id),
-            LayoutItem::LiveTable { source_sheet_id, .. } => source_sheet_id == data_id || owned_results.contains(source_sheet_id),
-            LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => false,
-        });
-        if linked && let Some((_, e)) = entry_map.get(&layout.id) {
-            out.push((*e, 2));
-        }
-    }
-    out
 }
 
 pub(super) fn allocate_visible_slot(ui: &mut egui::Ui, size: Vec2, sense: Sense) -> Option<(Rect, Response)> {
@@ -896,6 +848,7 @@ fn render_navigator_row(
     paint_row_badges(ui.painter(), rect, line1_y, entry, tokens, &app.locale);
 
     if show_two_line && let Some(sub) = entry.subtitle.as_deref() {
+        let sub_localized = localize_nav_subtitle(&app.locale, sub);
         let sub_max_w = (rect.right() - x_cur - tokens.metrics.space_sm).max(20.0);
         let sub_fg = if !enabled {
             tokens.text_disabled
@@ -906,7 +859,7 @@ fn render_navigator_row(
         };
         let (sub_galley, _) = crate::egui_shell::ui_kit::elided_galley(
             ui.painter(),
-            sub,
+            &sub_localized,
             FontId::proportional(tokens.metrics.font_ui_small_pt),
             sub_fg,
             sub_max_w,
@@ -1123,17 +1076,129 @@ pub(super) fn render_clipped_label(
     );
 }
 
+fn localize_graph_kind_segment<'a>(locale: &str, kind: &'a str) -> &'a str {
+    let norm = crate::i18n::normalize_locale(locale);
+    if norm == "en" {
+        return kind;
+    }
+    match kind {
+        "Column" => tr(locale, "table.column"),
+        "Grouped" => tr(locale, "table.grouped"),
+        "Contingency" => tr(locale, "table.contingency"),
+        "Parts of Whole" => tr(locale, "table.parts_of_whole"),
+        "Survival" => tr(locale, "table.survival"),
+        "Bar" => match norm {
+            "de" => "Balken",
+            "es" | "pt-BR" => "Barras",
+            "fr" => "Barres",
+            "ja" => "棒",
+            "ko" => "막대",
+            "zh-CN" => "柱状",
+            "zh-TW" => "長條",
+            "it" => "Barre",
+            "nl" => "Staven",
+            "pl" => "Słupki",
+            "ru" => "Столбцы",
+            "tr" => "Çubuk",
+            "da" => "Søjler",
+            "ar" => "أعمدة",
+            "he" => "עמודות",
+            _ => kind,
+        },
+        "Histogram" if norm == "de" => "Histogramm",
+        "Box Plot" if norm == "de" => "Boxplot",
+        "Dot Plot" if norm == "de" => "Punktdiagramm",
+        "Floating Bar" if norm == "de" => "Schwebende Balken",
+        "Before\u{2013}After" if norm == "de" => "Vorher\u{2013}Nachher",
+        _ => kind,
+    }
+}
+
+pub(super) fn localize_nav_subtitle<'a>(locale: &str, sub: &'a str) -> std::borrow::Cow<'a, str> {
+    if let Some(rest) = sub.strip_prefix("From ") {
+        return std::borrow::Cow::Owned(format!("{} {rest}", tr(locale, "nav.origin_badge_prefix")));
+    }
+    let (prefix, tail) = match sub.rsplit_once(" \u{00B7} ") {
+        Some((src, rest)) => (Some(src), rest),
+        None => (None, sub),
+    };
+    let (kind_raw, analysis_suffix) = match tail.split_once(" + ") {
+        Some((k, a)) => (k, Some(a)),
+        None => (tail, None),
+    };
+    let kind_loc = localize_graph_kind_segment(locale, kind_raw);
+    if kind_loc == kind_raw {
+        return std::borrow::Cow::Borrowed(sub);
+    }
+    let localized_tail = match analysis_suffix {
+        Some(a) => format!("{kind_loc} + {a}"),
+        None => kind_loc.to_owned(),
+    };
+    match prefix {
+        Some(src) => std::borrow::Cow::Owned(format!("{src} \u{00B7} {localized_tail}")),
+        None => std::borrow::Cow::Owned(localized_tail),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
 
-    use curvebook_doc::SheetId;
+    use curvebook_doc::{LayoutItem, ProjectDocument, SheetId};
     use serde_json::json;
 
-    use super::{cached_nested_nav_adjacency, collect_data_sheet_children};
+    use super::cached_nested_nav_adjacency;
     use crate::UiApp;
     use crate::workspace_nav::NavigatorEntry;
+
+    fn collect_data_sheet_children<'a>(
+        doc: &ProjectDocument,
+        data_id: &SheetId,
+        entry_map: &BTreeMap<SheetId, (usize, &'a NavigatorEntry)>,
+    ) -> Vec<(&'a NavigatorEntry, usize)> {
+        let mut out = Vec::new();
+        let mut owned_results = BTreeSet::new();
+        let mut owned_graphs = BTreeSet::new();
+
+        for info in &doc.info_sheets {
+            if info.linked_data_sheets.contains(data_id)
+                && let Some((_, e)) = entry_map.get(&info.id)
+            {
+                out.push((*e, 1));
+            }
+        }
+        for res in &doc.result_sheets {
+            if let Some(src) = res.analysis.source_sheet_id.as_ref()
+                && (src == data_id || owned_results.contains(src))
+            {
+                owned_results.insert(res.id.clone());
+                if let Some((_, e)) = entry_map.get(&res.id) {
+                    out.push((*e, 1));
+                }
+            }
+        }
+        for graph in &doc.graph_sheets {
+            let linked = graph.spec.series.iter().any(|s| &s.source_sheet_id == data_id || owned_results.contains(&s.source_sheet_id));
+            if linked {
+                owned_graphs.insert(graph.id.clone());
+                if let Some((_, e)) = entry_map.get(&graph.id) {
+                    out.push((*e, 1));
+                }
+            }
+        }
+        for layout in &doc.layout_sheets {
+            let linked = layout.spec.items.iter().any(|item| match item {
+                LayoutItem::LiveGraph { graph_sheet_id, .. } => owned_graphs.contains(graph_sheet_id),
+                LayoutItem::LiveTable { source_sheet_id, .. } => source_sheet_id == data_id || owned_results.contains(source_sheet_id),
+                LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => false,
+            });
+            if linked && let Some((_, e)) = entry_map.get(&layout.id) {
+                out.push((*e, 2));
+            }
+        }
+        out
+    }
 
     fn created_sheet_id(outcome: &curvebook_engine::CommandOutcome) -> Result<SheetId, Box<dyn std::error::Error>> {
         let id = outcome.payload.get("sheet_id").and_then(serde_json::Value::as_str).ok_or("missing sheet_id")?;
@@ -1209,5 +1274,17 @@ mod tests {
         assert_eq!(super::resolve_result_data_owner(&id_r2, &data_idx, &sources, &mut memo, &mut visiting), Some(0));
         assert_eq!(super::resolve_result_data_owner(&id_cyc_a, &data_idx, &sources, &mut memo, &mut visiting), None);
         Ok(())
+    }
+
+    #[test]
+    fn localize_nav_subtitle_translates_german_graph_kinds_and_preserves_english() {
+        assert_eq!(super::localize_nav_subtitle("de", "Bar + One-Way ANOVA"), "Balken + One-Way ANOVA");
+        assert_eq!(
+            super::localize_nav_subtitle("de", "Cytokine Dose Screen \u{00B7} Bar + One-Way ANOVA"),
+            "Cytokine Dose Screen \u{00B7} Balken + One-Way ANOVA"
+        );
+        assert_eq!(super::localize_nav_subtitle("de", "Bar"), "Balken");
+        assert_eq!(super::localize_nav_subtitle("en", "Bar + One-Way ANOVA"), "Bar + One-Way ANOVA");
+        assert_eq!(super::localize_nav_subtitle("de", "From Cohort A"), "Aus Cohort A");
     }
 }

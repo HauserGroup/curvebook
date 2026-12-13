@@ -12,6 +12,7 @@ pub mod csv;
 pub mod error;
 pub mod export;
 pub mod image_asset;
+pub(crate) mod import_common;
 pub mod ooxml;
 pub mod plate;
 pub mod preamble;
@@ -22,6 +23,7 @@ pub mod registry;
 pub(crate) mod richtext;
 pub mod schemas;
 pub mod versioned;
+pub mod virtual_workspace;
 pub mod xlsx;
 pub mod xml;
 pub mod zip;
@@ -37,7 +39,8 @@ pub use archive::{
     open_project_unpacked_dir_with_warnings, open_project_unpacked_dir_with_warnings_and_bytes, open_template_bytes,
     open_template_bytes_with_warnings, open_template_file, sanitize_circular_hooks, save_project_bytes, save_project_file, save_project_unpacked_dir,
     save_project_unpacked_dir_in, save_project_unpacked_dir_in_with_hook, save_template_bytes, save_template_file, strip_project_data_for_template,
-    validate_project_document, validate_project_document_skip_checkpoints,
+    validate_project_document, validate_project_document_skip_checkpoints, validate_project_document_skip_checkpoints_and_image_assets,
+    validate_project_document_with_flags,
 };
 pub use csv::{
     CsvMultiImportResult, CsvOptions, MAX_CSV_FILE_BYTES, XTimeUnit, collapse_merged_header_rows, collect_xy_temporal_x_warnings,
@@ -103,6 +106,7 @@ pub use versioned::{
     normalize_batch_manifest_v1, normalize_batch_manifest_v1_with_warnings, normalize_command_params_in_place, parse_preferences_json,
     save_preferences_file, upgrade, validate_batch_manifest_version,
 };
+pub use virtual_workspace::VirtualWorkspaceFolder;
 pub use xlsx::{XlsxImportOptions, XlsxSheetInfo, import_xlsx_bytes, import_xlsx_bytes_with_options, list_xlsx_sheets};
 pub use xml::{
     MAX_XML_BYTES, MAX_XML_DEPTH, MAX_XML_DOM_BYTES, MAX_XML_NODES, MAX_XML_OPAQUE_BYTES, ParsedXml, SkippedOpaqueElement, XmlElement, XmlEncoding,

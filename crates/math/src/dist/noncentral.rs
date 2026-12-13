@@ -23,6 +23,7 @@ use crate::roots::{RootOptions, brent_root};
 use crate::special::gamma::{deviance_bd0, ln_factorial, ln_gamma, stirling_err};
 use crate::special::inc_beta::{ln_beta_kernel, ln_reg_beta_xy, reg_beta_xy};
 use crate::special::inc_gamma::{ln_reg_gamma_p, ln_reg_gamma_q, reg_gamma_p, reg_gamma_q, temme_uniform_pq};
+use crate::special::work_budget::WORK_BUDGET_ALGORITHM;
 
 const MAX_POISSON_TERMS: usize = 4096;
 const POISSON_SUM_MAX_LAM_HALF: f64 = 1_000_000.0;
@@ -93,50 +94,10 @@ fn reg_gamma_eval_safe(a: f64, z: f64, upper: bool) -> Result<f64, MathError> {
     let res = if upper { reg_gamma_q(a, z) } else { reg_gamma_p(a, z) };
     match res {
         Ok(v) => Ok(v),
-        Err(MathError::NotConverged { .. }) if a >= 4096.0 => {
+        Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && a >= 4096.0 => {
             // Delegate to the exact Temme (1979) uniform expansion in `special::inc_gamma`.
             let (p, q) = temme_uniform_pq(a, z);
             Ok(if upper { q } else { p })
-        }
-        Err(e) => Err(e),
-    }
-}
-
-fn reg_beta_eval_safe(x: f64, y: f64, a: f64, b: f64) -> Result<f64, MathError> {
-    match reg_beta_xy(x, y, a, b) {
-        Ok(v) => Ok(v),
-        Err(MathError::NotConverged { .. }) if a >= 1e6 && b >= 1e6 => {
-            let half_a = 0.5 * a;
-            let half_b = 0.5 * b;
-            let half_s = half_a + half_b;
-            let pm = half_a / half_s;
-            let qm = half_b / half_s;
-            let sd = (0.5 * pm * qm / (half_s + 0.5)).sqrt();
-            let diff = (half_b * x - half_a * y) / (half_s * (x + y));
-            Ok(norm_cdf(diff / sd))
-        }
-        Err(e) => Err(e),
-    }
-}
-
-fn ln_reg_beta_eval_safe(x: f64, y: f64, a: f64, b: f64) -> Result<f64, MathError> {
-    match ln_reg_beta_xy(x, y, a, b) {
-        Ok(v) => Ok(v),
-        Err(MathError::NotConverged { .. }) if a >= 1e6 && b >= 1e6 => {
-            let half_a = 0.5 * a;
-            let half_b = 0.5 * b;
-            let half_s = half_a + half_b;
-            let pm = half_a / half_s;
-            let qm = half_b / half_s;
-            let sd = (0.5 * pm * qm / (half_s + 0.5)).sqrt();
-            let diff = (half_b * x - half_a * y) / (half_s * (x + y));
-            let z = diff / sd;
-            if z <= 0.0 {
-                Ok(norm_ln_sf(-z))
-            } else {
-                let sf = norm_sf(z);
-                Ok((-sf).ln_1p())
-            }
         }
         Err(e) => Err(e),
     }
@@ -644,6 +605,26 @@ fn nct_positive_t_large_delta_quad(t: f64, df: f64, delta: f64, upper: bool) -> 
     Ok(total.clamp_or_lo(0.0, 1.0))
 }
 
+/// Recurrence seed terms at `k0`, shared by the log-space underflow check and the lower series.
+#[derive(Clone, Copy)]
+struct NctSeed {
+    ix_even0: f64,
+    ix_odd0: f64,
+    term_even0: f64,
+    term_odd0: f64,
+}
+
+fn nct_seed(ctx: &NctSeriesCtx) -> Result<NctSeed, MathError> {
+    let a_even0 = (ctx.k0 as f64) + 0.5;
+    let a_odd0 = (ctx.k0 as f64) + 1.0;
+    Ok(NctSeed {
+        ix_even0: reg_beta_xy(ctx.y, ctx.one_minus_y, a_even0, ctx.b)?,
+        ix_odd0: reg_beta_xy(ctx.y, ctx.one_minus_y, a_odd0, ctx.b)?,
+        term_even0: (ln_beta_kernel(ctx.y, ctx.one_minus_y, a_even0, ctx.b)? - a_even0.ln()).exp(),
+        term_odd0: (ln_beta_kernel(ctx.y, ctx.one_minus_y, a_odd0, ctx.b)? - a_odd0.ln()).exp(),
+    })
+}
+
 #[derive(Clone, Copy)]
 struct NctSeriesCtx {
     k0: usize,
@@ -672,6 +653,9 @@ fn nct_positive_t_eval(t: f64, df: f64, delta: f64, upper: bool) -> Result<f64, 
         let inv_r2 = 1.0 / (r * r);
         (1.0 / (1.0 + inv_r2), inv_r2 / (1.0 + inv_r2))
     };
+    if y == 0.0 {
+        return Ok(if upper { norm_cdf(delta) } else { norm_sf(delta) });
+    }
 
     let b = 0.5 * df;
     let k0 = (lambda_half.floor() as usize).min(200_000);
@@ -685,27 +669,23 @@ fn nct_positive_t_eval(t: f64, df: f64, delta: f64, upper: bool) -> Result<f64, 
         return Ok(nct_bidirectional_upper_sum(&ctx)?.clamp_or_lo(0.0, 1.0));
     }
 
-    if let Some(cdf_val) = nct_lower_pos_t_log_space_if_underflowing(delta, &ctx)? {
+    let seed = nct_seed(&ctx)?;
+    if let Some(cdf_val) = nct_lower_pos_t_log_space_if_underflowing(delta, &ctx, &seed)? {
         return Ok(if upper { (1.0 - cdf_val).clamp_or_lo(0.0, 1.0) } else { cdf_val });
     }
 
-    let series_half = nct_bidirectional_lower_sum(&ctx)?;
+    let series_half = nct_bidirectional_lower_sum(&ctx, &seed)?;
     let cdf_val = (norm_sf(delta) + 0.5 * series_half).clamp_or_lo(0.0, 1.0);
     Ok(if upper { (1.0 - cdf_val).clamp_or_lo(0.0, 1.0) } else { cdf_val })
 }
 
 /// Log-space Poisson-weighted incomplete-beta mixture for `P(T_{df, delta} <= t)` when `t > 0`,
 /// `delta > 0`, and the recurrence seed at `k0 = floor(delta^2 / 2)` is tiny or underflows `f64`.
-fn nct_lower_pos_t_log_space_if_underflowing(delta: f64, ctx: &NctSeriesCtx) -> Result<Option<f64>, MathError> {
+fn nct_lower_pos_t_log_space_if_underflowing(delta: f64, ctx: &NctSeriesCtx, seed: &NctSeed) -> Result<Option<f64>, MathError> {
     if delta <= 0.0 {
         return Ok(None);
     }
-    let a_even0 = (ctx.k0 as f64) + 0.5;
-    let a_odd0 = (ctx.k0 as f64) + 1.0;
-    let ix_even0 = reg_beta_xy(ctx.y, ctx.one_minus_y, a_even0, ctx.b)?;
-    let ix_odd0 = reg_beta_xy(ctx.y, ctx.one_minus_y, a_odd0, ctx.b)?;
-    let term_even0 = (ln_beta_kernel(ctx.y, ctx.one_minus_y, a_even0, ctx.b)? - a_even0.ln()).exp();
-    let term_odd0 = (ln_beta_kernel(ctx.y, ctx.one_minus_y, a_odd0, ctx.b)? - a_odd0.ln()).exp();
+    let NctSeed { ix_even0, ix_odd0, term_even0, term_odd0 } = *seed;
 
     let needs_log_space =
         ctx.p_k0 == 0.0 || ix_even0 < 1e-20 || ix_odd0 < 1e-20 || (ix_even0 < 0.5 && term_even0 == 0.0) || (ix_odd0 < 0.5 && term_odd0 == 0.0);
@@ -718,25 +698,20 @@ fn nct_lower_pos_t_log_space_if_underflowing(delta: f64, ctx: &NctSeriesCtx) -> 
         ctx.k0,
         false,
         |k| ln_poisson_pmf_at(k, ctx.lambda_half),
-        |k| ln_reg_beta_eval_safe(ctx.y, ctx.one_minus_y, (k as f64) + 0.5, ctx.b),
+        |k| ln_reg_beta_xy(ctx.y, ctx.one_minus_y, (k as f64) + 0.5, ctx.b),
     )? - std::f64::consts::LN_2;
     let ln_odd = sum_log_mixture_ln(
         ctx.k0,
         false,
         |k| ln_nct_odd_weight(k, ctx.lambda_half),
-        |k| ln_reg_beta_eval_safe(ctx.y, ctx.one_minus_y, (k as f64) + 1.0, ctx.b),
+        |k| ln_reg_beta_xy(ctx.y, ctx.one_minus_y, (k as f64) + 1.0, ctx.b),
     )? - std::f64::consts::LN_2;
     let ln_total = ln_sum_exp3(ln_base, ln_even, ln_odd);
     Ok(Some(if ln_total.is_finite() { ln_total.exp().clamp_or_lo(0.0, 1.0) } else { 0.0 }))
 }
 
-fn nct_bidirectional_lower_sum(ctx: &NctSeriesCtx) -> Result<f64, MathError> {
-    let a_even0 = (ctx.k0 as f64) + 0.5;
-    let a_odd0 = (ctx.k0 as f64) + 1.0;
-    let ix_even0 = reg_beta_xy(ctx.y, ctx.one_minus_y, a_even0, ctx.b)?;
-    let ix_odd0 = reg_beta_xy(ctx.y, ctx.one_minus_y, a_odd0, ctx.b)?;
-    let term_even0 = (ln_beta_kernel(ctx.y, ctx.one_minus_y, a_even0, ctx.b)? - a_even0.ln()).exp();
-    let term_odd0 = (ln_beta_kernel(ctx.y, ctx.one_minus_y, a_odd0, ctx.b)? - a_odd0.ln()).exp();
+fn nct_bidirectional_lower_sum(ctx: &NctSeriesCtx, seed: &NctSeed) -> Result<f64, MathError> {
+    let NctSeed { ix_even0, ix_odd0, term_even0, term_odd0 } = *seed;
 
     let mut total = ctx.p_k0 * ix_even0 + ctx.q_k0 * ix_odd0;
 
@@ -773,8 +748,12 @@ fn nct_bidirectional_lower_sum(ctx: &NctSeriesCtx) -> Result<f64, MathError> {
         let jf = k_curr as f64;
         pk_b *= jf / ctx.lambda_half;
         qk_b *= (jf + 0.5) / ctx.lambda_half;
-        gx_eb *= (jf + 0.5) / (ctx.y * (jf - 0.5 + ctx.b));
-        gx_ob *= (jf + 1.0) / (ctx.y * (jf + ctx.b));
+        if gx_eb != 0.0 {
+            gx_eb *= (jf + 0.5) / (ctx.y * (jf - 0.5 + ctx.b));
+        }
+        if gx_ob != 0.0 {
+            gx_ob *= (jf + 1.0) / (ctx.y * (jf + ctx.b));
+        }
         ix_eb = (ix_eb + gx_eb).min(1.0);
         ix_ob = (ix_ob + gx_ob).min(1.0);
         let contrib = pk_b * ix_eb + qk_b * ix_ob;
@@ -799,13 +778,13 @@ fn nct_bidirectional_upper_sum(ctx: &NctSeriesCtx) -> Result<f64, MathError> {
             ctx.k0,
             true,
             |k| ln_poisson_pmf_at(k, ctx.lambda_half),
-            |k| ln_reg_beta_eval_safe(ctx.one_minus_y, ctx.y, ctx.b, (k as f64) + 0.5),
+            |k| ln_reg_beta_xy(ctx.one_minus_y, ctx.y, ctx.b, (k as f64) + 0.5),
         )?;
         let ln_odd = sum_log_mixture_ln(
             ctx.k0,
             true,
             |k| ln_nct_odd_weight(k, ctx.lambda_half),
-            |k| ln_reg_beta_eval_safe(ctx.one_minus_y, ctx.y, ctx.b, (k as f64) + 1.0),
+            |k| ln_reg_beta_xy(ctx.one_minus_y, ctx.y, ctx.b, (k as f64) + 1.0),
         )?;
         let ln_total = ln_sum_exp2(ln_even, ln_odd) - std::f64::consts::LN_2;
         return Ok(if ln_total.is_finite() { ln_total.exp().clamp_or_lo(0.0, 1.0) } else { 0.0 });
@@ -844,8 +823,12 @@ fn nct_bidirectional_upper_sum(ctx: &NctSeriesCtx) -> Result<f64, MathError> {
         let jf = k_curr as f64;
         pk_b *= jf / ctx.lambda_half;
         qk_b *= (jf + 0.5) / ctx.lambda_half;
-        gx_eb *= (jf + 0.5) / (ctx.y * (jf - 0.5 + ctx.b));
-        gx_ob *= (jf + 1.0) / (ctx.y * (jf + ctx.b));
+        if gx_eb != 0.0 {
+            gx_eb *= (jf + 0.5) / (ctx.y * (jf - 0.5 + ctx.b));
+        }
+        if gx_ob != 0.0 {
+            gx_ob *= (jf + 1.0) / (ctx.y * (jf + ctx.b));
+        }
         iy_eb = (iy_eb - gx_eb).max(0.0);
         iy_ob = (iy_ob - gx_ob).max(0.0);
         let contrib = pk_b * iy_eb + qk_b * iy_ob;
@@ -971,6 +954,9 @@ fn ncf_eval(f: f64, df1: f64, df2: f64, lambda: f64, upper: bool) -> Result<f64,
         let inv = 1.0 / ratio;
         (1.0 / (1.0 + inv), inv / (1.0 + inv))
     };
+    if x == 0.0 {
+        return Ok(if upper { 1.0 } else { 0.0 });
+    }
 
     let lam_half = 0.5 * lambda;
     let b = 0.5 * df2;
@@ -978,7 +964,7 @@ fn ncf_eval(f: f64, df1: f64, df2: f64, lambda: f64, upper: bool) -> Result<f64,
         let a_base = 0.5 * df1;
         return poisson_gl_expectation(lam_half, |k| {
             let a = a_base + k;
-            if upper { reg_beta_eval_safe(y, x, b, a) } else { reg_beta_eval_safe(x, y, a, b) }
+            if upper { reg_beta_xy(y, x, b, a) } else { reg_beta_xy(x, y, a, b) }
         });
     }
 
@@ -988,13 +974,13 @@ fn ncf_eval(f: f64, df1: f64, df2: f64, lambda: f64, upper: bool) -> Result<f64,
 
     let a_base = 0.5 * df1;
     let a0 = a_base + k0_f;
-    let i0 = if upper { reg_beta_eval_safe(y, x, b, a0)? } else { reg_beta_eval_safe(x, y, a0, b)? };
+    let i0 = if upper { reg_beta_xy(y, x, b, a0)? } else { reg_beta_xy(x, y, a0, b)? };
     let g0 = (ln_beta_kernel(x, y, a0, b)? - a0.ln()).exp();
 
     if p_k0 == 0.0 || i0 < 1e-20 || (i0 < 0.5 && g0 == 0.0) {
         return sum_poisson_mixture_log_space(lam_half, k0, upper, |k| {
             let ak = a_base + (k as f64);
-            if upper { ln_reg_beta_eval_safe(y, x, b, ak) } else { ln_reg_beta_eval_safe(x, y, ak, b) }
+            if upper { ln_reg_beta_xy(y, x, b, ak) } else { ln_reg_beta_xy(x, y, ak, b) }
         });
     }
 
@@ -1022,7 +1008,9 @@ fn ncf_eval(f: f64, df1: f64, df2: f64, lambda: f64, upper: bool) -> Result<f64,
         let jf = k_curr as f64;
         let a_prev = a_base + jf - 1.0;
         pk_b *= jf / lam_half;
-        gk_b *= (a_prev + 1.0) / (x * (a_prev + b));
+        if gk_b != 0.0 {
+            gk_b *= (a_prev + 1.0) / (x * (a_prev + b));
+        }
         ik_b = if upper { (ik_b - gk_b).max(0.0) } else { (ik_b + gk_b).min(1.0) };
         total += pk_b * ik_b;
         if pk_b <= 0.25 * f64::EPSILON * total.max(1e-300) {
@@ -1110,6 +1098,9 @@ fn ncchi2_eval(x: f64, df: f64, lambda: f64, upper: bool) -> Result<f64, MathErr
     }
 
     let z = 0.5 * x;
+    if z == 0.0 {
+        return Ok(if upper { 1.0 } else { 0.0 });
+    }
     let lam_half = 0.5 * lambda;
     if lam_half > POISSON_SUM_MAX_LAM_HALF {
         let a_base = 0.5 * df;
@@ -1158,7 +1149,9 @@ fn ncchi2_eval(x: f64, df: f64, lambda: f64, upper: bool) -> Result<f64, MathErr
         let jf = k_curr as f64;
         let a_curr = a_base + jf;
         pk_b *= jf / lam_half;
-        tk_b *= a_curr / z;
+        if tk_b != 0.0 {
+            tk_b *= a_curr / z;
+        }
         gk_b = if upper { (gk_b - tk_b).max(0.0) } else { (gk_b + tk_b).min(1.0) };
         total += pk_b * gk_b;
         if pk_b <= 0.25 * f64::EPSILON * total.max(1e-300) {
