@@ -28,7 +28,7 @@ use curvebook_doc::{
     TickLabelFormat, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, VariableRole, XyTable,
 };
 use curvebook_engine::{ExternalPathPolicy, Session};
-use curvebook_format::{ZipArchive, ZipLimits, ingest_image_asset, save_project_bytes};
+use curvebook_format::{ZipArchive, ingest_image_asset, save_project_bytes};
 use curvebook_math::{DenseMatrix, PValueFormat};
 use curvebook_palette::{ColorRamp, ColormapId, PaletteId, Rgba8};
 use curvebook_platform::WorkdirGuard;
@@ -2063,18 +2063,18 @@ fn assert_manifest_mutation_rejected(folder: &VirtualWorkspaceFolder, mutate: im
 
 #[test]
 fn vws_enforces_entry_byte_and_count_caps() {
-    let limits = ZipLimits::default();
+    let limits = curvebook_format::native_archive_zip_limits();
     let max_entry = usize::try_from(limits.max_entry_uncompressed_bytes).unwrap_or(usize::MAX);
     let mut folder = VirtualWorkspaceFolder::new("caps.curvebook.d");
 
-    let err = folder.write_file("big.bin", vec![b'a'; max_entry + 1]).expect_err("entry > 64 MiB must fail");
+    let err = folder.write_file("big.bin", vec![b'a'; max_entry + 1]).expect_err("entry > native entry limit must fail");
     assert!(err.to_string().contains("per-entry byte limit"), "unexpected error: {err}");
 
-    let chunk = vec![b'x'; 32 * 1024 * 1024];
+    let chunk = vec![b'x'; 64 * 1024 * 1024];
     for idx in 0..4 {
-        folder.write_file(&format!("part_{idx}.bin"), chunk.clone()).expect("4 x 32 MiB fits within 128 MiB");
+        folder.write_file(&format!("part_{idx}.bin"), chunk.clone()).expect("4 x 64 MiB fits within 256 MiB");
     }
-    let total_err = folder.write_file("part_4.bin", vec![b'z']).expect_err("> 128 MiB total must fail");
+    let total_err = folder.write_file("part_4.bin", vec![b'z']).expect_err("> 256 MiB total must fail");
     assert!(total_err.to_string().contains("total byte budget"), "unexpected error: {total_err}");
 
     folder.write_file("part_3.bin", vec![b'y'; 16]).expect("shrinking overwrite succeeds");
@@ -3545,7 +3545,7 @@ fn r2_s10_10_13_14_15_17_18_line_arrow_formula_discontig_print_wizard_row_labels
 #[test]
 fn r2_s10_19_virtual_workspace_validates_and_inline_backspace_syncs() -> TestRes {
     let mut vws = VirtualWorkspaceFolder::new("invalid-vws");
-    vws.write_file("document.json", b"{ \"invalid\": true ".to_vec())?;
+    vws.write_file("document.json", b"{ \"invalid\": true ".to_vec()).map_err(|e| e.to_string())?;
     ensure(vws.open_unpacked_snapshot().is_err(), "corrupt document.json must fail")?;
 
     let (mut app, ds_id, _, _, _) = ok_doc_and_app()?;

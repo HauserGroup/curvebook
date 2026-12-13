@@ -249,6 +249,12 @@ impl From<FormatError> for EngineError {
                 Some("Verify the file is an intact `.curvebook`/`.cbtemplate` ZIP archive, or restore from a backup."),
                 false,
             ),
+            FormatError::UnsupportedZip64 { reason } => (
+                ErrorCode::UnsupportedFormat,
+                Some(json!({ "reason": reason })),
+                Some("Upgrade CurveBook or re-save the archive in standard ZIP format."),
+                false,
+            ),
             FormatError::CorruptCrc { entry, expected, actual } => (
                 ErrorCode::CorruptData,
                 Some(json!({ "entry": entry, "expected": expected, "actual": actual })),
@@ -310,6 +316,12 @@ impl From<FormatError> for EngineError {
             FormatError::InvalidPipeline { reason } => (ErrorCode::BadInput, Some(json!({ "reason": reason })), None, false),
             FormatError::ExportRefused { reason } => (ErrorCode::BadInput, Some(json!({ "reason": reason })), None, false),
             FormatError::InvalidJournal { reason } => (ErrorCode::BadInput, Some(json!({ "reason": reason })), None, false),
+            FormatError::LeaseContention { reason } => (
+                ErrorCode::Conflict,
+                Some(json!({ "reason": reason })),
+                Some("Close the other CurveBook instance or use an isolated recovery journal directory."),
+                true,
+            ),
             FormatError::JournalLimitExceeded { reason } => {
                 (ErrorCode::ResourceLimit, Some(json!({ "reason": reason })), Some("Checkpoint the crash-recovery journal to reclaim space."), true)
             }
