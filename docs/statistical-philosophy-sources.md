@@ -6,11 +6,11 @@ This file records which passage of each source the Statistical Philosophy rests 
 
 ## Maintaining these files
 
-- **Two-file split:** [`statistical-philosophy.md`](statistical-philosophy.md) holds vision, foundations, positions and requirements, deviations (`SPD*`), references, and the practices lookup appendix (`SPA*`). This file holds maintenance rules, versions read, page-level claim locators (`stated`, `figure`, or `ours`), the decision log (decisions 1–15), CurveBook's own thresholds, and unplaced ideas reported during triage.
+- **Two-file split:** [`statistical-philosophy.md`](statistical-philosophy.md) holds vision, foundations, positions and requirements, deviations (`SPD*`), references, and the practices lookup appendix (`SPA*`). This file holds maintenance rules, versions read, page-level claim locators (`stated`, `figure`, or `ours`), the decision log (decisions 1–17), CurveBook's own thresholds, and unplaced ideas reported during triage.
 - **Strength:** **MUST**, **SHOULD**, and **MAY** follow RFC 2119 / RFC 8174, as in [`design-language.md`](design-language.md#how-to-read-this-spec).
 - **Sources first:** Record the passage here before writing the rule or decision it supports. Cite only sources listed as read; page/chapter locators and worked figures live here rather than cluttering the main file (keep main-text citations to at most ~3 key sources per rule).
 - **Triage each paper:** Start with a 2–3 sentence summary, then pick the lightest verdict: (0) adds nothing new (record only in `Versions read`); (1) strengthens an existing rule, decision, or `SPA` entry; (2) adds a rule or `SPA` entry; (3) belongs elsewhere (`figure-design.md`, `interface-design.md`, `ROADMAP.md`, or `docs/reference/`); or (4) adds a foundation. Note whether the paper sharpens, challenges, or extends a position, and wait for maintainer approval before editing.
-- **One idea per position; never reuse IDs:** Split a position if it approaches ten requirements. Keep retired IDs marked as retired rather than reusing them; future open questions/decisions continue from 16.
+- **One idea per position; never reuse IDs:** Split a position if it approaches ten requirements. Keep retired IDs marked as retired rather than reusing them; future open questions/decisions continue from 18.
 
 **How to read the claim tables.**
 - **Locator** is the page in the version read (journal pagination where there is one), plus the source's own section, figure, or table.
@@ -32,6 +32,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Baguley 2009 | Journal version, *British Journal of Psychology* 100(3). Read in full apart from the reference list. Triaged 2026-12-10. To return to: pp. 605–607 (reliability and range-restriction corrections, Fig. 1), for the register of defaults if CurveBook ever offers corrected standardized effects; p. 612 (odds ratios over φ for categorical outcomes). | 603–617 |
 | Bender & Lange 2001 | Journal version, *Journal of Clinical Epidemiology* 54(4). Read in full apart from the reference list. To return to: p. 345 (Holm rather than Bonferroni; Tukey, Dunnett, and REGW after an ANOVA; Duncan's test does not control the family-wise error rate; multistage tests give no simultaneous intervals; the three-group closed-testing rule) and p. 346 (summary measures such as the area under the curve for repeated measurements) for the register of defaults. | 343–349 |
 | Benjamini et al. 2021 | Journal version, *Annals of Applied Statistics* 15(3), "The ASA president's task force statement on statistical significance and replicability". Read in full; the supplements (biographies, Chinese translation) not read. | 1084–1085 |
+| Burnham & Anderson 2004 | Journal version, *Sociological Methods & Research* 33(2), "Multimodel Inference: Understanding AIC and BIC in Model Selection", <https://doi.org/10.1177/0049124104268644>. Read in full apart from the reference list. Triaged 2026-12-13 (replaces textbook-summary AICc clauses in `SP6.6`, `SPA23`). | 261–304 |
 | Christopoulos 1998 | Journal version, *Trends in Pharmacological Sciences* 19(9), "Assessing the distribution of parameters in models of ligand–receptor interaction: to log or not to log", <https://doi.org/10.1016/S0165-6147(98)01240-1>. Read in full apart from the reference list. Triaged 2026-12-11. | 351–357 |
 | Cole 2015 | Leading article, *Archives of Disease in Childhood* 100(7), open access (CC BY 4.0). Read in full, including Table 1. To return to: p. 608 (aligning on the decimal point) for `interface-design.md`; Table 1, p. 609 (percentages, correlations, test statistics, ratios) for the register of defaults. | 608–609 |
 | Cumberland et al. 2015 | Journal version, *Journal of Biopharmaceutical Statistics* 25(5), "Nonlinear calibration model choice between the four and five-parameter logistic models", <https://doi.org/10.1080/10543406.2014.920345>. Read in full apart from the reference list; supplemental materials unread. Names commercial software, which CurveBook's documents do not. Triaged 2026-12-11 (Verdict 3: adds inverse-interpolation guidance in `docs/reference/fitting.md`). | 972–983 |
@@ -39,6 +40,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Curran-Everett 2013 | Journal version, *Advances in Physiology Education* 37(3), "Explorations in statistics: the analysis of ratios and normalized data", <https://doi.org/10.1152/advan.00053.2013>. Read in full apart from the reference list; R companion script not read. Triaged 2026-12-10. | 213–219 |
 | Delacre et al. 2017 | Journal version, *International Review of Social Psychology* 30(1), open access (CC BY 4.0). Read in full apart from the reference list; the additional file and the published correction (irsp.661) not read. To return to: pp. 92–93 and 98 (bootstrapped and trimmed *t* tests, variance checks) for the register of defaults. | 92–101 |
 | Delacre et al. 2019 | Journal version, *International Review of Social Psychology* 32(1), article 13, open access (CC BY 4.0), paginated 1–12. Read in full apart from the reference list; formulas and per-figure results skimmed, supplement not read. To return to: pp. 9–10 (against Brown–Forsythe's *F*\*; when Welch's *W* loses power; small skewed samples) for the register of defaults. | 1–12 |
+| Dowd & Riggs 1965 | Journal version, *Journal of Biological Chemistry* 240(2), open access (CC BY), "A Comparison of Estimates of Michaelis–Menten Kinetic Constants from Various Linear Transformations", <https://doi.org/10.1016/S0021-9258(17)45254-9>. Read in full. Triaged 2026-12-13 (replaces textbook-summary Lineweaver–Burk clauses in `SP6.5`, `SPA22`). | 863–869 |
 | Ewald 2006 | Journal version, *Journal of Clinical Epidemiology* 59(8), "Post hoc choice of cut points introduced bias to diagnostic research", <https://doi.org/10.1016/j.jclinepi.2005.11.025>. Read in full apart from the reference list. Names commercial software, which CurveBook's documents do not. Methodological caveat: ran only 20 manual simulations per condition at a single Gaussian separation (*d* = 2.0), so exact percentages are rough illustrations rather than high-precision benchmarks. Triaged 2026-12-11. | 798–801 |
 | Fay & Proschan 2010 | **NIH-PA Author Manuscript** (available in PMC 2010 April 21, paginated 1–37); published version of record is *Statistics Surveys* 4, 1–39 (<https://doi.org/10.1214/09-SS051>), whose page numbers differ. Locators here use the author manuscript pages. Read in full apart from the reference list and Appendices B–C. Triaged 2026-12-11. | 1–37 (manuscript) |
 | Games & Howell 1976 | Journal version, *Journal of Educational Statistics* 1(2), "Pairwise Multiple Comparison Procedures with Unequal N's and/or Variances: A Monte Carlo Study", <https://doi.org/10.3102/10769986001002113>. Read in full apart from the reference list. Triaged 2026-12-11 (resolves decision 12: approximate small-*n* FWER control for Games–Howell). | 113–125 |
@@ -67,16 +69,18 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Lakens 2013 | Journal version, *Frontiers in Psychology* 4, article 863, open access (CC BY), "Calculating and reporting effect sizes to facilitate cumulative science: a practical primer for *t*-tests and ANOVAs", <https://doi.org/10.3389/fpsyg.2013.00863>. Read in full including appendix, apart from the reference list; supplementary spreadsheet not read. Triaged 2026-12-10. | 1–12 |
 | Lakens et al. 2018 | Journal version, *Advances in Methods and Practices in Psychological Science* 1(2), "Equivalence testing for psychological research: A tutorial", <https://doi.org/10.1177/2515245918770963>. Triaged 2026-12-10. | 259–269 |
 | Lazic et al. 2018 | Journal version, *PLoS Biology* 16(4), e2005282, "What exactly is 'N' in cell culture and animal experiments?", <https://doi.org/10.1371/journal.pbio.2005282>. Triaged 2026-12-10. | 1–16 |
+| Leatherbarrow 1990 | Journal version, *Trends in Biochemical Sciences* 15(12), "Using linear and non-linear regression to fit biochemical data", <https://doi.org/10.1016/0968-0004(90)90295-M>. Read in full. Names commercial software, which CurveBook's documents do not. Triaged 2026-12-13 (replaces textbook-summary linearising-transform clauses in `SP6.5`, `SPA22`). | 455–458 |
 | Lew 2007 | Journal version, *British Journal of Pharmacology* 152(3), "Good statistical practice in pharmacology: Problem 2", <https://doi.org/10.1038/sj.bjp.0707372>. Read in full. Triaged 2026-12-10. | 299–303 |
+| Lew & Angus 1995 | Journal version, *Trends in Pharmacological Sciences* 16(10), "Analysis of competitive agonist–antagonist interactions by nonlinear regression", <https://doi.org/10.1016/S0165-6147(00)89066-5>. Read in full. Triaged 2026-12-13 (replaces textbook-summary Schild clauses in `SP6.4`, `SP6.5`, `SPA22`). | 328–337 |
 | López Puga et al. 2015a | *Nature Methods* 12(4), "Bayes' theorem", <https://doi.org/10.1038/nmeth.3335>. Read in full; the supplementary table not read. Triaged 2026-12-10: adds nothing new. It introduces Bayes' theorem through coin and diagnostic examples; its one practical point, that the probability of the data given a hypothesis is not the probability of the hypothesis given the data, is covered by SP7.1. | 277–278 |
 | López Puga et al. 2015b | *Nature Methods* 12(5), "Bayesian statistics", <https://doi.org/10.1038/nmeth.3368>, with its corrigendum (likelihood curves in Fig. 2). Read in full. Triaged 2026-12-10: adds nothing new. It contrasts frequentist and Bayesian inference on a coin's bias: priors, posteriors, credible intervals, conjugate beta priors, and how the prior's influence fades with more data. Input for virtue V5 when complements to the *P* value are taken up: the prior shapes the result (Fig. 2, p. 378), which CurveBook's JZS Bayes factor already states and varies. Its wording is not a model for CurveBook's: it says a non-significant test "accepts" the null (p. 377), against SP7.2, and calls a ratio of posterior probabilities the Bayes factor (p. 378), which holds only when the prior odds are equal. | 377–378 |
 | Lord et al. 2020 | Viewpoint, *Journal of Cell Biology* 219(6), e202001064, "SuperPlots: Communicating reproducibility and variability in cell biology", <https://doi.org/10.1083/jcb.202001064>. Read in full apart from the reference list; the supplement's software tutorials (Figs. S2–S5) were skimmed, and Table S1 (online only) was not read. Triaged 2026-12-10: CurveBook's nested tables and nested tests already use the experiments as *n*, but its nested-table graphs are not SuperPlots and fall back to technical replicates for a single unit (see Ideas reported). To return to: p. 3, Fig. 1, and p. S1, Fig. S1 (SuperPlot designs; colour by experiment; linking an experiment's means across conditions). | 1–5, S1–S5 |
 | Matthews et al. 1990 | Journal version, *BMJ* 300(6719), "Analysis of serial measurements in medical research", <https://doi.org/10.1136/bmj.300.6719.230>. Read in full including Appendices I–II, apart from the reference list. Triaged 2026-12-11. | 230–235 |
 | Mayo & Spanos 2006 | Journal version, *British Journal for the Philosophy of Science* 57, "Severe testing as a basic concept in a Neyman–Pearson philosophy of induction", <https://doi.org/10.1093/bjps/axl003>. Triaged 2026-12-10: adds nothing new; its practical points are covered by SP7.2, SP7.1, and SP7.3. Severity curves are input for virtue V5 when complements to the *P* value are taken up. | 323–357 |
 | McNeish & Stapleton 2016 | Journal version, *Multivariate Behavioral Research* 51(4), open access (CC BY-NC-ND), "Modeling clustered data with very few clusters", <https://doi.org/10.1080/00273171.2016.1167008>. Read: introduction, methods overview, simulation design, results text, and discussion; results tables skimmed; motivating-data analysis and Appendices A–B not read. Names commercial software, which CurveBook's documents do not. Triaged 2026-12-11: CurveBook's nested tests already use REML with Kenward–Roger df by default. | 495–512 |
+| Meeker & Escobar 1995 | Journal version, *The American Statistician* 49(1), "Teaching About Approximate Confidence Regions Based on Maximum Likelihood Estimation", <https://doi.org/10.1080/00031305.1995.10476112>. Read in full including Appendix. Names commercial software, which CurveBook's documents do not. Triaged 2026-12-13 (replaces textbook-summary profile-likelihood CI clause in `SP6.8`). | 48–53 |
 | Mendeş & Akkartal 2010 | Journal version, *Kafkas Üniversitesi Veteriner Fakültesi Dergisi* 16(5), "Comparison of ANOVA F and WELCH Tests with Their Respective Permutation Versions in Terms of Type I Error Rates and Test Power", <https://doi.org/10.9775/kvfd.2009.1507>. Read in full apart from the reference list. Triaged 2026-12-11 (resolves decision 11: small-*n* skewed Welch ANOVA calibration). | 711–716 |
 | Motulsky & Brown 2006 | Journal version, *BMC Bioinformatics* 7, article 123, open access (CC BY 2.0), "Detecting outliers when fitting data with nonlinear regression – a new method based on robust nonlinear regression and the false discovery rate", <https://doi.org/10.1186/1471-2105-7-123>. Read in full apart from the reference list. Triaged 2026-12-11: already CurveBook's reference for `RobustCauchy` and ROUT. | 1–20 |
-| Motulsky & Christopoulos 2004 | *Fitting Models to Biological Data Using Linear and Nonlinear Regression* (Oxford University Press, 2004; originally 2003). **Structured chapter summary (Ch. 2–44) reviewed**; exact page numbers not verified against the printed book (chapter locators used). Triaged 2026-12-10. | Ch. 2–44 (summary) |
 | Percie du Sert et al. 2020 | Perspective, *PLoS Biology* 18(7), e3000410, "The ARRIVE guidelines 2.0: Updated guidelines for reporting animal research", <https://doi.org/10.1371/journal.pbio.3000410>, open access (CC0). Read in full apart from the reference list; the Explanation and Elaboration document and the supplements were not read. Triaged 2026-12-10. Mapped against CurveBook's methods report: it fills items 1a, 2a, 3c, 7a, 10a, and 10b; partly fills 3b (excluded-cell counts and how many have a note, for the whole analysis) and 7b (the assumption checklist, not what was done when an assumption failed); could fill 2b and 4a from a linked power analysis and the randomisation record on an Info sheet; items 1b (apart from nested tables), 3a, 4b, 5, 6, 8, 9, and 11–21 are outside its view. | 1–12 |
 | Piepho 2018 | Journal version, *Agronomy Journal* 110(2), forum article. Read in full apart from the reference list. To return to: p. 434 (no pairwise comparisons for a quantitative factor such as a dose, which calls for a regression; in a factorial design with an interaction, compare one factor's levels within each level of the other) for the register of defaults; p. 434 (letter displays stop helping beyond about ten groups) for `figure-design.md`. | 431–434 |
 | Pocock et al. 2002 | Journal version, *The Lancet* 359(9318), "Survival plots of time-to-event outcomes in clinical trials: good practice and pitfalls", <https://doi.org/10.1016/S0140-6736(02)08594-X>. Read in full apart from the reference list. Triaged 2026-12-11. | 1686–1689 |
@@ -87,10 +91,12 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Rouder et al. 2009 | Journal version, *Psychonomic Bulletin & Review* 16(2), "Bayesian *t* tests for accepting and rejecting the null hypothesis", <https://doi.org/10.3758/PBR.16.2.225>. Read in full apart from the reference list. Triaged 2026-12-10: already CurveBook's reference for its JZS Bayes factor (one-sample, paired, and pooled two-sample *t* tests), its methods-report sentence, and its oracle cases, which reproduce the paper's B01 = 1.56 example (t = 2.03, N = 80, r = 1). Its view that confidence intervals are for reporting, not inference (p. 227), differs from SP1; it is a reference for virtue V5 when that is taken up. To return to: pp. 226–227, Fig. 1 (a *P* value of .02 can favour the null against typical effects); p. 232, Table 1 (critical *t* values for given Bayes factors); p. 233, Fig. 5 (small true effects at large *n*). | 225–237 |
 | Royston & Parmar 2013 | Journal version, *BMC Medical Research Methodology* 13, article 152, open access (CC BY 2.0), "Restricted mean survival time: an alternative to the hazard ratio for the design and analysis of randomized trials with a time-to-event outcome", <https://doi.org/10.1186/1471-2288-13-152>. Read in full apart from the reference list. Names commercial software, which CurveBook's documents do not. Triaged 2026-12-11. | 1–15 |
 | Sebaugh 2011 | Journal version, *Pharmaceutical Statistics* 10(2), "Guidelines for accurate EC50/IC50 estimation", <https://doi.org/10.1002/pst.426>. Read in full apart from the reference list. Triaged 2026-12-10: already CurveBook's reference for `absolute_ic50_4pl`. | 128–134 |
+| Spiess & Neumeyer 2010 | Journal version, *BMC Pharmacology* 10, article 6, open access (CC BY 2.0), "An evaluation of *R*² as an inadequate measure for nonlinear models in pharmacological and biochemical research: a Monte Carlo approach", <https://doi.org/10.1186/1471-2210-10-6>. Read in full apart from the reference list; additional files unread. Names commercial software, which CurveBook's documents do not. Triaged 2026-12-13 (replaces textbook-summary *R*² clauses in `SP6.6`, `SPA23`). | 1–11 |
 | Steegen et al. 2016 | Journal version, *Perspectives on Psychological Science* 11(5). Read in full apart from the reference list. To return to: pp. 706–708, Figures 1 and 2 (stability displays), for `figure-design.md`. | 702–712 |
 | Tukey 1980 | Journal version, *The American Statistician* 34(1), "We need both exploratory and confirmatory", <https://doi.org/10.1080/00031305.1980.10482706>. Triaged 2026-12-10: adds nothing new; its points reach the Statistical Philosophy through Gelman & Loken and Gigerenzer, who cite it. Possible input for decision 6 (multiplicity, p. 24). | 23–25 |
 | VanderWeele & Ding 2017 | **Online-first version**, *Annals of Internal Medicine*, published 11 July 2017, "Sensitivity analysis in observational research: introducing the E-value", <https://doi.org/10.7326/M16-2607>, paginated 1–7; the version of record's pages differ. Read in full apart from the reference list. Triaged 2026-12-10: adds nothing new (sensitivity to unmeasured confounding in observational studies). To return to: Table 1, p. 4, if relative risks gain a sensitivity analysis; pp. 5–6 for decision 4. Unrelated to Vovk & Wang's e-values. | 1–7 |
 | Vaux 2012 | Comment, *Nature* 492, "Know when your numbers are significant", <https://doi.org/10.1038/492180a>. Read in full. Triaged 2026-12-10, revisited the same day: its main points are covered by SP8.3 and decision 8 through Cumming et al. (2007), and it adds practices SPA6–SPA8. Its glossary's definition of a confidence interval (p. 181) is not a model for CurveBook's wording. | 180–181 |
+| Venzon & Moolgavkar 1988 | Journal version, *Journal of the Royal Statistical Society: Series C (Applied Statistics)* 37(1), "A Method for Computing Profile-Likelihood-Based Confidence Intervals", <https://doi.org/10.2307/2347496>. Read in full including Appendix. Triaged 2026-12-13 (supports profile-likelihood CI definition in `SP6.8`). | 87–94 |
 | Vovk & Wang 2021 | Journal version, *Annals of Statistics* 49(3), "E-values: calibration, combination and applications", <https://doi.org/10.1214/20-AOS2020>. Read: §1–2, the opening of §5, and §8. Triaged 2026-12-10: adds nothing new (e-values as bets against the null). To return to: p. 1738 for virtue V5: the Bayes factor bound in Wasserstein et al. (2019) is an upper bound, not a valid e-value, and would be labelled as one. Unrelated to VanderWeele & Ding's E-value. | 1736–1754 |
 | Wasserstein et al. 2019 | Editorial, *The American Statistician* 73(sup1), open access (CC BY-NC-ND) | 1–19 |
 | Weissgerber et al. 2015 | Journal version, *PLoS Biology* 13(4), e1002128, perspective, open access (CC BY), paginated 1–10. Read in full apart from the reference list; the supplements (review methods and tables, templates) not read. To return to: Figs. 1–3, pp. 2–4 (one bar graph, many data sets; paired data drawn as lines) for `figure-design.md`; Box 1, pp. 5–6 (show medians when a rank test is used) for the register of defaults. | 1–10 |
@@ -169,6 +175,18 @@ A two-page statement by a task force the ASA president appointed in 2019, writte
 | SP4.1 | p. 1085 | Where a threshold is needed for a decision, it should be defined explicitly from the study's goals and the consequences of wrong decisions; conventions vary by discipline and purpose. | stated |
 | SP4.1 | — | A default significance level is a default like any other and needs a stated reason. | ours |
 | SPA14 | p. 1085 | Selective reporting, even highlighting a few persuasive results among those reported, distorts the evidence; adjusting for multiplicity can help in some settings. | stated |
+
+## Burnham & Anderson (2004), multimodel inference with AIC and BIC
+
+Exposition of Kullback–Leibler information-theoretic model selection, $\text{AIC}_c$, Akaike weights, evidence ratios, and comparison against BIC.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP6.6 | p. 266; p. 298 | Information-theoretic model selection quantifies strength of evidence across candidate models rather than null-hypothesis testing ("significant" / "nonsignificant"). | stated |
+| SP6.6 | pp. 268–270; p. 299 | For least squares with normal errors, $\text{AIC} = n \log(\hat{\sigma}^2) + 2K$ with $K$ including $\sigma^2$; use the small-sample correction $\text{AIC}_c = \text{AIC} + 2K(K+1)/(n - K - 1)$ whenever $n/K \le 40$ (and generally in practice). | stated |
+| SP6.6 | pp. 270–272 | Raw AIC values contain arbitrary constants and are uninterpretable on their own; rescale to $\Delta_i = \text{AIC}_i - \text{AIC}_{\min}$ (which cancels the unknown truth constant $C = E_f[\log f(x)]$), and report Akaike weights $w_i = \exp(-\Delta_i/2)/\sum_r \exp(-\Delta_r/2)$ and evidence ratios $w_i/w_j$. | stated |
+| SP6.6, SPA23 | p. 267; p. 271 | Because $\Delta_i$ relies on the data-dependent constant $C$ cancelling across models, AICc comparisons require identical data, response scale, and weights. | ours |
+| SP6.6 (check) | — | `crates/fit/src/diagnostics.rs` and `crates/fit/src/solver/comparison.rs` implement exact $\text{AIC}_c$, $w_i$, and evidence ratios and withhold AICc under `RobustCauchy` and `PredictedY` IRLS; `describe_regression.rs` still says `"tested whether ... using AICc"` for three comparison questions (tracked under Wave 4). | ours |
 
 ## Christopoulos (1998), parameter distributions in ligand–receptor models
 
@@ -270,6 +288,16 @@ The one-way ANOVA companion to Delacre et al. (2017), by an overlapping group of
 | Decision 4 | p. 10 | Where a distribution's shape seems to differ between groups, comparing *W* with a nonparametric test helps to understand the data. | stated |
 | Decision 1 | — | For CurveBook's typical group sizes (often well under 50), Welch's ANOVA is not a complete answer: the paper's own limit leaves skewed small samples to other tests. | ours |
 | Decision 1 | — | CurveBook's heteroscedastic option reports Brown–Forsythe's *F*\* and Welch's *W* together (`OneWayMethod::BrownForsytheAndWelch`), although the paper advises against *F*\*; showing two tests of one hypothesis also lets a user report the one that reached significance. | ours |
+
+## Dowd & Riggs (1965), linear transformations of Michaelis–Menten kinetics
+
+Monte Carlo simulation (500 experiments per error model, 5 substrate concentrations calibrated to 28 *JBC* papers) comparing unweighted and weighted linear transformations of the Michaelis–Menten hyperbola.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP6.5, SPA22 | p. 863; pp. 865–867, Figs. 2–4, Tables II–III | Unweighted double-reciprocal (Lineweaver–Burk, $1/v$ vs. $1/C_S$) regression was by far the worst linear transformation under every error regime, producing extreme variance, skew, and nonsensical or negative $V_{\max}$ and $K_m$ estimates (40/500 $V_{\max}$ and 35/500 $K_m$ estimates $< 0$ or $> 100$ under large constant error). | stated; figure |
+| SP6.5, SPA22 | p. 863 | Taking $1/v$ gives undue leverage to the smallest velocities (which carry the largest relative error), and plotting $v$ vs. $v/C_S$ (Eadie–Hofstee) puts error on both axes, violating ordinary least-squares assumptions. | stated |
+| SP6.5, SPA22 | pp. 868–869, Fig. 5, Table IV | Paradox of closeness of fit: when the smallest velocity had a large error, Lineweaver–Burk gave the "best-fitting" straight line ($t = 6.88$) yet the worst parameter estimates ($K_m = -114$, $V_{\max} = -110$), masking poor data. | stated; figure |
 
 ## Ewald (2006), post hoc diagnostic cut points
 
@@ -609,6 +637,15 @@ Defines genuine replication in cell-culture and animal experiments around the ex
 | SPA6 | p. 3, Fig. 1A | Of 200 randomly sampled animal studies (2011–2016) with treatments given to parents and outcomes measured in offspring, 22 % had genuine replication, 46 % pseudoreplication, and 32 % too little information to tell. | stated; figure |
 | SP3.6, SP8.3 | p. 12 | A simple remedy is one value per experimental unit (a mean, slope, or area under the curve); such summary analyses often agree with hierarchical models. | stated |
 
+## Leatherbarrow (1990), linear and non-linear regression for biochemical data
+
+Practical review of least-squares regression, weighting, and the error-distortion pitfalls of linearising transformations in biochemistry. Names commercial software, which CurveBook's documents do not.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP6.5, SPA22 | p. 456, Fig. 2 | Rearranging nonlinear equations into linear forms (Lineweaver–Burk, Eadie–Hofstee, Scatchard) distorts the error distribution (and Eadie–Hofstee puts error on both axes), invalidating ordinary linear regression; linearised plots remain useful only for visualising results, while direct nonlinear regression fits raw data without error distortion. | stated; figure |
+| SP6.5 (check) | — | `crates/ui-egui/src/egui_shell/transform_modals/transform_values.rs` warns only on `LineweaverBurk`, not on `EadieHofstee`, `HanesWoolf`, or `Scatchard` (tracked under Wave 4). | ours |
+
 ## Lew (2007), percent of control and randomized blocks
 
 A pharmacology review analysing a 6-day cell-culture experiment (control, drug 1, drug 2 per day) to compare percent-of-control normalization against randomized block ANOVA on the raw values.
@@ -621,6 +658,16 @@ A pharmacology review analysing a 6-day cell-culture experiment (control, drug 1
 | SP2.1 | p. 300, Figs. 1–2 | Plotting every raw observation connected by experimental run (with control in the centre) conveys far more information than a percent-of-control bar chart in the same space. | stated; figure |
 | SP8.4 | p. 303 | When comparing treatments against a single control, Dunnett's test controls Type I error with more power than Bonferroni or all-pairs tests by omitting irrelevant treatment-vs-treatment pairs. | stated |
 | SPA18 | — | Extending Lew's zero-variance control finding to one-sample tests against 100 % on control-mean-normalized data: the control mean's own uncertainty is dropped from the test, yielding overly narrow intervals and overly small *P* values. | ours |
+
+## Lew & Angus (1995), competitive antagonism by nonlinear regression
+
+Compares classical linear Schild regression against global nonlinear regression for estimating antagonist affinity ($pK_b$) from agonist concentration–response curves, using worked examples and 1,000-resample bootstraps.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP6.5, SPA22 | p. 328; pp. 335–336, Fig. 9, Box 3 | Linear Schild regression uses the control $pEC_{50}$ in every concentration ratio, amplifying control-curve error asymmetrically and breaking down when random leftward shifts yield $\text{CR} < 1$ ($\log(\text{CR}-1)$ undefined in 89 of 1,000 bootstrap samples); global nonlinear regression treats all curves equally (including $[B] = 0$) and had roughly half the bootstrap variance ($0.014$–$0.016$ vs. $0.026$–$0.030$). | stated; figure |
+| SP6.4, SP6.5 | pp. 328, 330, 333, 337, Table 3 | Test parallelism and departures from simple competitivity (power/quadratic departures) via nested *F* tests on nonlinear curve fits; use the Clark plot strictly for visual display, not parameter estimation. | stated |
+| SP6.4, SP6.5 (check) | — | `crates/fit/src/library/pharma.rs` already implements simultaneous global nonlinear `GaddumSchildConc` and `GaddumSchildUnity` (`SchildSlope = 1`) citing Lew & Angus (1995). | ours |
 
 ## Lord, Velle, Mullins & Fritz-Laylin (2020), "SuperPlots"
 
@@ -658,6 +705,17 @@ Simulation study comparing 12 methods (ML, REML, REML + Kenward–Roger, Bayesia
 | SP3.7 (check) | — | CurveBook's nested tests (`crates/stats/src/anova/nested.rs`) already fit REML with Kenward–Roger df by default (Satterthwaite selectable), report ICC, flag a zero variance estimate, and name the df method in the methods report. | ours |
 | SP3.7, §1.3 | — | The paper's smallest design (4 clusters of 7–34 observations, ICC 0.20) is larger than typical bench nested tables (3–6 experimental units per group), so its findings are a guide rather than a guarantee at that size. | ours |
 
+## Meeker & Escobar (1995), approximate confidence regions from maximum likelihood
+
+Teaching article comparing likelihood-ratio (profile-likelihood) confidence regions/intervals against normal-theory Wald intervals across small-sample, near-singular, and boundary/flat-profile examples. Names commercial software, which CurveBook's documents do not.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP6.8 | pp. 49, 52, Appendix | Wald confidence regions/intervals are equivalent to a quadratic approximation to the profile log-likelihood; their accuracy depends on parameterization, whereas profile-likelihood intervals are parameterization-invariant and generally match or beat the best reparameterization. | stated |
+| SP6.8 | pp. 50–51, Table 1, Fig. 2 | In a small-sample lognormal quantile example ($n = 10$), the linear-scale Wald interval gave a nonsensical negative lower bound (`-.141` vs. exact `.014`), and even log-scale Wald missed the upper endpoint (`1.116` vs. `.793`), whereas the profile-likelihood interval (`[.020, .812]`) closely tracked the exact interval. | figure; stated |
+| SP6.8 | pp. 51–52, Figs. 3–4 | When the observed information matrix is nearly singular (Example 2) or the profile likelihood flattens out near a boundary (Example 3, where Wald gave `[.0034, .0200]` despite plausibility up to `1`), Wald intervals fail or seriously mislead, while profile likelihood reveals the actual information (including open/unbounded regions). | figure; stated |
+| SP6.8 (check) | — | CurveBook defaults to profile-likelihood CIs in nonlinear fitting, reports flat/unbounded profiles as `CiBound::Open`, and flags near-singular Hessians as `Ambiguous` with omitted Wald CIs (`crates/fit/src/solver/profile.rs`, `inference.rs`). | ours |
+
 ## Mendeş & Akkartal (2010), small-sample Welch ANOVA
 
 Monte Carlo simulation (50,000 trials) comparing ordinary ANOVA *F*, Welch's *W*, and their permutation versions across symmetric (`Beta(5, 5)`) and skewed (`χ²(3)`, `Exp(0.75)`) groups down to *n* = `3:4:5` and `5:5:5`.
@@ -680,22 +738,6 @@ Introduces the ROUT method (adaptive Lorentzian robust nonlinear regression + RS
 | SP5.5 | pp. 8–10, Figs. 9–11 | Four situations where ROUT creates false outliers: fitting the wrong model (e.g. sigmoid on bell-shaped data), pooling non-independent experiments/subjects, using unweighted regression on heteroscedastic data, and biological variation across individuals (where an outlier may be the most interesting finding). | stated; figure |
 | SP5.5 | p. 16, Eqs. 19–22 | Under unequal variance, Stage 1 robust fitting should run unweighted (weighting Stage 1 lets low-*Y* outliers dominate), with weights applied to Stage 2 outlier residuals and Stage 2 WLS refitting. | stated |
 | SP5.5, SPD4, SPD10 (check) | — | CurveBook's `crates/fit` already matches the unweighted Stage 1 + weighted Stage 2 ROUT design and default *Q* = 1 % (`curve-fitting-implementation.md` §1.1, §1.4); `SPD4` tracks showing the all-points fit alongside ROUT `Eliminate`, and `SPD10` tracks uncertainty on pure `RobustCauchy`. | ours |
-
-## Motulsky & Christopoulos (2004), nonlinear regression for biological data
-
-Textbook on linear and nonlinear regression for pharmacology and biology (chapter summary reviewed; chapter locators used).
-
-| Used in | Locator | Claim | Kind |
-|---|---|---|---|
-| SP6.5, SPA22 | Ch. 2, 13–15, 43 | Avoid linearizing transforms (Scatchard, Lineweaver–Burk, Eadie–Hofstee, linear Schild plots) for parameter estimation because they distort error distributions and intertwine *X* and *Y* errors; use them only for display or initial guesses. | stated |
-| SP6.5, SPA22 | Ch. 2–4, 13 | Never fit curves to pre-smoothed data: smoothing induces autocorrelated residuals, artificially shrinks *SS*, and yields falsely narrow SEs/CIs and invalid model comparisons. | stated |
-| SP6.5 | Ch. 13–14 | Do not delete normalized values below 0 % or above 100 %; avoid empirical `1/SD²` weighting with few replicates because sample SD fluctuates wildly by chance. | stated |
-| SP6.6, SPA23 | Ch. 4–6, 8 | In nonlinear regression, *R*² is not a true square, can be negative, and is ambiguous under constraints; never use *R*² alone to judge fit quality or compare models—pair with residual SD (*s*<sub>*y·x*</sub>), residual plots, runs test, and parameter correlation checks. | stated |
-| SP1.2, SP6.8 | Ch. 4–6 | Distinguish 95 % confidence bands (uncertainty of the mean curve, narrowing with *N*) from 95 % prediction bands (expected range for 95 % of future individual observations, always wider). | stated |
-| SP6.1, SP6.8 | Ch. 16–20, 37, 41–42 | Asymptotic Wald CIs are symmetric and parameterization-dependent, so fit log-scale parameters (`logEC50`, `logIC50`, `logKd`, `logKi`, `log k`) to avoid impossible negative bounds (note 10<sup>SE(log EC50)</sup> is a multiplicative factor); profile-likelihood / *F*-test contour and bootstrap CIs capture asymmetry, coupling, and unbounded intervals on scarce data. | stated |
-| SP6.6, SPA23 | Ch. 21–24 | Model comparisons (Extra-SS *F* test for nested models; small-sample AICc for nested or non-nested models) require the exact same data, *Y* scale, and weights; choose *F* test or AICc beforehand, and never use "statistically significant" or "reject" with AICc (report ΔAICc, Akaike weights, and evidence ratios). | stated |
-| SP6.4, SP6.6 | Ch. 26–28, 36 | Test a parameter against a constant (e.g. Hill slope = 1) or compare curves via nested/global model comparison (e.g. sharing nonspecific binding slope *NS* instead of subtracting nonspecific from total) rather than *t* tests on asymptotic SEs or two-way ANOVA (which ignores *X* order). | stated |
-| SP6.4 (caveat) | Ch. 30, 32 | Global fixed-effect pooling across repeated experiments assumes comparable residual scatter and independent within-curve errors; CurveBook keeps mixed-effects / per-experiment random-unit framing (`SPA6`, `SP3.7`) as the safeguard against treating curves from one experiment as independent units. | ours |
 
 ## Percie du Sert et al. (2020), ARRIVE 2.0
 
@@ -827,6 +869,16 @@ Simulation study of 40,500 four-parameter logistic (4PL) curves across 81 assay 
 | SP6.3 | p. 132, Table IV, §6; p. 133, §8 | Accurate absolute EC50/IC50 estimation requires at least 2 concentrations with predicted response below 50 % and 2 above 50 %. | figure; stated |
 | SP6.2, SP6.3 (check) | — | CurveBook already implements `absolute_ic50_4pl` citing Sebaugh (2011) and emits a midpoint extrapolation notice (`R13.1`) when EC50 lies outside `[X_min, X_max]`, but does not yet run the bend-point plateau check. | ours |
 
+## Spiess & Neumeyer (2010), inadequacy of *R*² in nonlinear regression
+
+Monte Carlo simulation (2,000 replicates × 6 Gaussian noise levels × 9 sigmoidal models fit to a 3-parameter log-logistic truth, $n = 26$) evaluating $R^2$, $R^2_{\text{adj}}$, $\text{AIC}_c$, BIC, residual variance, and reduced $\chi^2$. Names commercial software, which CurveBook's documents do not.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP6.6, SPA23 | pp. 1–2 | In nonlinear regression, $\text{TSS} \ne \text{REGSS} + \text{RSS}$, so $R^2$ lacks its linear variance-explained interpretation, and multiple incompatible definitions exist across software. | stated |
+| SP6.6, SPA23 | p. 1; p. 4; pp. 6–8, Table 1, Fig. 3 | Even when $\Delta\text{AIC}_c = 78$ (16 orders of magnitude in Akaike weight) or 500× weight of evidence separates models, $R^2$ and $R^2_{\text{adj}}$ change only in the third to fifth decimal place and remain uniformly above 0.99; $R^2_{\text{adj}}$ can even rank a worse model above the true model. | stated; figure |
+| SP6.6, SPA23 | pp. 7–9, Table 2, Fig. 4 | $R^2_{\text{adj}}$, residual variance, and reduced $\chi^2$ are severely biased toward over-parameterised models (selecting the true L3 model in only 28–48 % of trials at low/medium noise), whereas $\text{AIC}_c$ and BIC selected it in 82–84 % of trials; *R*² should not be used alone to judge or compare nonlinear models. | stated; figure |
+
 ## Steegen, Tuerlinckx, Gelman & Vanpaemel (2016)
 
 The demonstration re-analyses a survey study in psychology, and uses *P* values and the 0.05 level only because that study did.
@@ -859,6 +911,15 @@ A reviewer's comment for cell and molecular biologists, by a co-author of Cummin
 | SPA7 | p. 181 | If one "representative" experiment is shown, N = 1 and statistics do not apply; showing the full data set is better than withholding results that are not representative. | stated |
 | SPA8 | p. 181 | When results are equivocal, a mechanistically different experiment is better than repeating the same one until *P* < 0.05. | stated |
 | SPA8 | — | CurveBook sees only the data entered, so it cannot tell whether an experiment was repeated until it reached significance. | ours |
+
+## Venzon & Moolgavkar (1988), computing profile-likelihood confidence intervals
+
+Defines profile-likelihood confidence intervals for single parameters in the presence of nuisance parameters and presents a modified Newton–Raphson algorithm for finding endpoints.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP6.8 | §1, p. 87 | Small-sample properties of MLEs can differ markedly from asymptotic normality; profile-likelihood intervals invert the generalised likelihood ratio test $2[l(\hat{\theta}) - \tilde{l}_j(\beta)] \le q_1(1 - \alpha)$ by maximising over nuisance parameters and naturally capture asymmetry (e.g. `(0.502, 16.7)` around `4.26`, §4, p. 92). | stated; figure |
+| SP6.8 (check) | §1, p. 88 | CurveBook's `crates/fit/src/solver/profile.rs` computes profile endpoints by definition-based constrained re-optimisation (reduced trust-region LM over the $k - 1$ nuisance parameters) rather than the paper's modified Newton–Raphson root-finder. | ours |
 
 ## Wasserstein, Schirm & Lazar (2019)
 
@@ -898,9 +959,9 @@ Monte Carlo simulation (50,000–200,000 trials) comparing unconditional Student
 | SP4.2, SP3.4, decision 11 | p. 173; pp. 175–176, Table 1, Fig. 1; p. 179 | Unconditional Welch's *t* keeps Type I error near nominal α across unequal variances and unequal group sizes, whereas gating Student/Welch on a preliminary Levene test fails to protect α—worst when variance disparities are slight and sample sizes smaller—and spoils Welch's validity when run only after Levene rejects (Table 2, p. 178). | stated; figure |
 | SP4.2, decision 11 | p. 175, Table 1 | Even under normality and equal variances, Welch's approximate df shows mild small-sample inflation at extreme imbalance (`n = 5, 25`: 0.057–0.058 at α = 0.05; 0.016 at α = 0.01). | figure |
 
-## Decision log (decisions 1–15)
+## Decision log (decisions 1–17)
 
-Index of resolved design questions raised while drafting [`statistical-philosophy.md`](statistical-philosophy.md). The controlling wording always lives in the cited `SP*` rule; future questions continue from 16.
+Index of resolved design questions raised while drafting [`statistical-philosophy.md`](statistical-philosophy.md). The controlling wording always lives in the cited `SP*` rule; future questions continue from 18.
 
 | # | Question | Decision summary | Controlling rule |
 |---|---|---|---|
@@ -919,6 +980,8 @@ Index of resolved design questions raised while drafting [`statistical-philosoph
 | 13 | Combining independent experiments | Match the unit of assignment: crossed runs with technical wells → one summary value per run × condition blocked by run; independently assigned units within runs → retain units and block by run; nested designs → one value per unit or REML + Kenward–Roger; never pool raw technical wells (`SPA6`). The scientist chooses which runs to combine and identifies separate replications | `SP3.6`, `SP3.7`, `SP7` |
 | 14 | Welch-only ANOVA vs. Brown–Forsythe + Welch | Default to a single primary omnibus test (`WelchAnova`); keep `BrownForsytheAndWelch` for saved projects and explicit sensitivity comparisons naming a primary test | `SP4.2` |
 | 15 | How far reproducibility reaches | Reopening a saved project keeps its stored results and executed method across versions; rerunning an unchanged analysis gives identical output on the same platform within a release and agrees within documented numerical tolerances across supported platforms. CurveBook records resampling seeds and notes algorithm changes across releases | `SP8.1`, `SP4.3` |
+| 16 | Headless defaults when parameters are omitted | CLI, MCP, and batch calls that omit `method`, `multiplicity`, or error-bar parameters follow the new defaults (one source of truth with the GUI), accompanied by release notes, regenerated `commands.md`, and explicit echoing of resolved settings | `SP4.3`, `SP8.1` |
+| 17 | Meaning of `Pass` on assumption checklists | Retire `ChecklistStatus::Pass` in favour of `Info` on all newly calculated results (retain `Pass` only for deserializing reopened legacy projects) | `SP7.3`, `SP8.3` |
 
 ## CurveBook's own choices
 
@@ -930,6 +993,8 @@ Thresholds and conventions CurveBook sets itself (plus verified code-status chec
 | SP2.2, decision 8 | — | At *n* ≤ 3 the default new group graph shows points with a mean or median mark and no error bar; the cut-off is a presentation choice, not a statistical boundary. | ours |
 | SP7.5, decision 9 | — | The combined details-drawer note on unstable uncertainty, skew sensitivity, and small-sample exaggeration appears at *n* ≤ 5. | ours |
 | SP6.3 | — | A parameter correlation above \|*r*\| = 0.99 counts as severe. | ours |
+| SP6.5 | — | Do not fit nonlinear models to pre-smoothed data (induces autocorrelated residuals and falsely narrow SEs), do not delete normalised values outside 0–100 %, and avoid empirical `1/SD²` weighting with few replicates (sample SD is too noisy). | ours |
+| SP6.8, SP1.2 | — | Distinguish 95 % confidence bands (mean curve uncertainty) from 95 % prediction bands (future individual observations). | ours |
 | SP8.1, decision 15 | — | Identical reruns on the same platform (within documented tolerance across platforms) are promised within a release; across releases, algorithm changes are recorded rather than forbidden, so fixes can still land. | ours |
 | SP1.5, SP3.7, SP5.3, SP6 (check) | — | Code baseline verified: numeric *P* values are the default; excluded cells store reason/note; `crates/fit` already supports `LogEC50`/linear `EC50`, `absolute_ic50_4pl`, parallel potency fold-shift, Extra-SS *F*/LRT/AICc, midpoint extrapolation notices, and `Ambiguous` flagging with omitted CIs; nested tests default to REML + Kenward–Roger df; power tools are prospective only. Remaining gaps are tracked in `SPD1`–`SPD16`. | ours |
 
@@ -966,7 +1031,7 @@ Ideas a triage reported that are not statistical principles or requirements (not
 | Offer Common Language Effect Size (probability of superiority) as an intuitive complement on two-group result sheets | Lakens 2013, pp. 4, 7–8 | `ROADMAP.md` (effect sizes) | Deferred (scope draft backlog) |
 | Offer transform-both-sides (Box–Cox with a prior-knowledge λ) as an alternative to noisy empirical weights for heteroscedastic dose–response fits | Ritz et al. 2015, p. 6, Eq. 6 | `ROADMAP.md` (curve fitting) | Deferred (scope draft backlog) |
 | Add a no-effect test (dose–response curve vs. flat horizontal line) and model-averaged effective doses / benchmark dose (BMD) | Ritz et al. 2015, pp. 9–10 | `ROADMAP.md` (curve fitting) | Deferred (scope draft backlog) |
-| Audit CurveBook's Lineweaver–Burk transform (`crates/stats`) and nonlinear fit result sheets to ensure linearizing transforms are labelled display-only, AICc wording never says "significant", and *R*² is paired with *s*<sub>*y·x*</sub> and residual diagnostics | Motulsky & Christopoulos 2004, Ch. 4–6, 13–15, 23 | `ROADMAP.md` (curve fitting review) | Scheduled (scope draft Wave 4) |
+| Audit CurveBook's linearising transforms (`crates/ui-egui/src/egui_shell/transform_modals/transform_values.rs`) and nonlinear fit result sheets / methods reports to ensure all linearising transforms are labelled display-only, AICc wording avoids hypothesis-testing verbs, and *R*² is paired with *s*<sub>*y·x*</sub> and residual diagnostics | Spiess & Neumeyer 2010; Burnham & Anderson 2004; Dowd & Riggs 1965; Leatherbarrow 1990 | `ROADMAP.md` (curve fitting review) | Scheduled (Wave 4, parked) |
 | Add Sebaugh's bend-point plateau check (≥ 2 concentrations beyond *c* · *k*<sup>±1/*b*</sup>, *k* = 4.6805 for relative 4PL EC50/IC50; ≥ 2 below and ≥ 2 above 50 % for absolute EC50/IC50) as a factual diagnostics-only notice on 4PL fits alongside `R13.1` | Sebaugh 2011, pp. 130, 132–133, Eq. 3 | `ROADMAP.md` (curve fitting) | Scheduled (scope draft Wave 4, `SP6.3`) |
 | Support and recommend cumulative-event ("going up") survival plots without broken Y-axes when the event rate is low (< 30 %) | Pocock et al. 2002, pp. 1686–1688, Fig. 1 | `figure-design.md` | Deferred (scope draft backlog) |
 | Optional right-tail X-axis curtailment on Kaplan–Meier plots when remaining number at risk drops below ~10–20 %, clearly noting that all events remain in the statistical analysis | Pocock et al. 2002, pp. 1687–1688, Figs. 2–3 | `figure-design.md` | Deferred (scope draft backlog) |
