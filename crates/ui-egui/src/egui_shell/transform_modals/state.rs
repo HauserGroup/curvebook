@@ -86,10 +86,16 @@ pub struct TransformValuesDraft {
 }
 
 /// Transient UI state for `RemoveBaseline`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoveBaselineDraft {
     pub cols: Vec<usize>,
-    pub op: usize,
+    pub op: curvebook_doc::BaselineOperation,
+}
+
+impl Default for RemoveBaselineDraft {
+    fn default() -> Self {
+        Self { cols: Vec::new(), op: curvebook_doc::BaselineOperation::Difference }
+    }
 }
 
 /// Transient UI state for `Normalize`.

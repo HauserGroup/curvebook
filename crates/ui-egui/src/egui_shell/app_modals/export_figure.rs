@@ -68,34 +68,45 @@ pub(crate) fn gallery_selected_renderable_ids(app: &UiApp) -> Vec<SheetId> {
     app.nav.selected_gallery_ids().into_iter().filter(|id| doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some()).collect()
 }
 
-fn emit_export_figure_commits(
+/// Shared export-figure planner used by both the GUI buttons and `dialog_actions` commits.
+///
+/// Returns the ordered `(command_id, params)` list: one multi-sheet PDF for two or more
+/// selected PDF targets, one command per selected target otherwise, or the single active sheet.
+pub(crate) fn build_export_figure_commands(
     app: &UiApp,
-    state: &AppModalsEguiState,
     sheet_id: &SheetId,
-    is_layout: bool,
+    batch_scope: bool,
     selected_renderables: &[SheetId],
-    intents: &mut PendingUiIntents,
-) {
+) -> Vec<(&'static str, serde_json::Value)> {
     let doc = app.document();
     let ef = &app.canvas_dialogs.export_figure;
-    if state.export_selected_gallery_scope && !selected_renderables.is_empty() {
-        if matches!(ef.format, ExportFigureFormat::Pdf) && selected_renderables.len() >= 2 {
-            let (_, mut params) = export_figure_command_and_params(app, false, &selected_renderables[0]);
+    if batch_scope && !selected_renderables.is_empty() {
+        if matches!(ef.format, ExportFigureFormat::Pdf)
+            && let [first, _, ..] = selected_renderables
+        {
+            let (_, mut params) = export_figure_command_and_params(app, false, first);
             if let Some(obj) = params.as_object_mut() {
                 obj.remove("sheet_id");
                 let ids: Vec<&str> = selected_renderables.iter().map(SheetId::as_str).collect();
                 obj.insert(String::from("sheet_ids"), json!(ids));
             }
-            intents.push_engine("export.pdf", params);
+            vec![("export.pdf", params)]
         } else {
-            for sid in selected_renderables {
-                let sid_is_layout = doc.layout_sheet(sid).is_some();
-                let (cmd, params) = export_figure_command_and_params(app, sid_is_layout, sid);
-                intents.push_engine(cmd, params);
-            }
+            selected_renderables.iter().map(|sid| export_figure_command_and_params(app, doc.layout_sheet(sid).is_some(), sid)).collect()
         }
     } else {
-        let (cmd, params) = export_figure_command_and_params(app, is_layout, sheet_id);
+        vec![export_figure_command_and_params(app, doc.layout_sheet(sheet_id).is_some(), sheet_id)]
+    }
+}
+
+fn emit_export_figure_commits(
+    app: &UiApp,
+    state: &AppModalsEguiState,
+    sheet_id: &SheetId,
+    selected_renderables: &[SheetId],
+    intents: &mut PendingUiIntents,
+) {
+    for (cmd, params) in build_export_figure_commands(app, sheet_id, state.export_selected_gallery_scope, selected_renderables) {
         intents.push_engine(cmd, params);
     }
     intents.push(UiIntent::SaveExportFigureDefault);
@@ -207,7 +218,7 @@ pub(super) fn render_export_modal(
                         // Keep emitting host-routed `EngineCommand` + `CloseAllModals` so desktop
                         // `gui_window.rs` routes exports through the OS Save File dialog (and preserves
                         // `audit_w1_sec18_01_export` / `audit_w1_sec19_s1` / `r15_6_phase1_pipeline` contracts).
-                        emit_export_figure_commits(app, state, &sheet_id, is_layout, &selected_renderables, intents);
+                        emit_export_figure_commits(app, state, &sheet_id, &selected_renderables, intents);
                     }
                 },
             );
@@ -226,7 +237,7 @@ pub(super) fn render_export_modal(
         && !ctx.egui_wants_keyboard_input()
         && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
     {
-        emit_export_figure_commits(app, state, &sheet_id, is_layout, &selected_renderables, intents);
+        emit_export_figure_commits(app, state, &sheet_id, &selected_renderables, intents);
     }
 
     capture

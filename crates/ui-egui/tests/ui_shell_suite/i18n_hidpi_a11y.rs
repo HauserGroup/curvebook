@@ -1183,14 +1183,14 @@ fn neg_intent_error_fails_finish_even_after_later_success() -> TestRes {
     }
     let fit_id = run.run_analyze_entry("Nonlinear", "analyze.entry.fit.nonlinear")?;
 
-    // Invalid R² threshold (> 1.0) appends to `intent_errors`; valid follow-up clears `last_intent_error`.
+    // The modal now blocks an invalid R² threshold (> 1.0) before commit, so inject the intent error;
+    // a valid follow-up commit clears `last_intent_error`.
     run.select_sheet(&fit_id)?;
     run.open_cmd_t()?;
     run.click("fit.tab.output")?;
     run.click("fit.output.advanced_toggle")?;
-    run.replace_textbox("fit.diagnostics.r2.input", "1.1")?;
-    run.click("modal.ok")?;
-    ensure(!run.intent_errors().is_empty(), "invalid R² commit must append to intent_errors")?;
+    run.inject_intent_error_for_self_test("synthetic intent failure");
+    ensure(!run.intent_errors().is_empty(), "injected failure must append to intent_errors")?;
     run.replace_textbox("fit.diagnostics.r2.input", "0.9")?;
     run.commit_modal_ok()?;
     ensure(run.state().last_intent_error.is_none(), "valid follow-up must clear last_intent_error")?;

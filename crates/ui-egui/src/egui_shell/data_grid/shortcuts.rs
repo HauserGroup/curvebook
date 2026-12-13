@@ -22,6 +22,36 @@ pub fn is_x_column_readonly(ds: &DataSheet) -> bool {
     ds.frozen || matches!(&ds.archetype, TableArchetype::Xy(xy) if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }))
 }
 
+/// Value of a generated X-column sequence at `row` (`CB-1034`); `row` beyond `i32::MAX` falls back to `powf`.
+#[must_use]
+pub(crate) fn generated_sequence_value(start: f64, step: f64, progression: &curvebook_doc::SequenceProgression, row: usize) -> f64 {
+    #[allow(clippy::cast_precision_loss)]
+    let row_f = row as f64;
+    match progression {
+        curvebook_doc::SequenceProgression::Arithmetic => start + row_f * step,
+        curvebook_doc::SequenceProgression::Geometric => match i32::try_from(row) {
+            Ok(n) => start * step.powi(n),
+            Err(_) => start * step.powf(row_f),
+        },
+    }
+}
+
+/// Canonical X / time cell for display, find and copy: the stored cell, or the generated
+/// number for `GeneratedSequence` X columns (`CB-1034`).
+#[must_use]
+pub(crate) fn effective_x_or_time_cell(ds: &DataSheet, row: usize, subcol: usize) -> Option<curvebook_doc::Cell> {
+    if let Some(cell) = ds.archetype.x_or_time_cell(row, subcol) {
+        return Some(cell.clone());
+    }
+    if subcol == 0
+        && let TableArchetype::Xy(xy) = &ds.archetype
+        && let XColumnMode::GeneratedSequence { start, step, progression } = &xy.x_mode
+    {
+        return Some(curvebook_doc::Cell::number(generated_sequence_value(*start, *step, progression, row)));
+    }
+    None
+}
+
 fn x_clipboard_cache_id() -> Id {
     Id::unique("r15_6_grid_x_clipboard")
 }
@@ -38,8 +68,8 @@ pub(super) fn copy_x_range_to_clipboard(ui: &Ui, app: &UiApp, ds: &DataSheet, r0
                 text.push('\t');
             }
             cell_buf.clear();
-            if let Some(cell) = ds.archetype.x_or_time_cell(row, subcol) {
-                format_cell_into(cell, &app.locale_preset, &mut cell_buf);
+            if let Some(cell) = effective_x_or_time_cell(ds, row, subcol) {
+                format_cell_into(&cell, &app.locale_preset, &mut cell_buf);
                 if cell.excluded && !cell_buf.is_empty() {
                     cell_buf.push('*');
                 }
@@ -812,5 +842,17 @@ pub(super) fn step_cell_horiz(
         (true, None, Some((row, next)))
     } else {
         (false, geom.flat_data_to_coord(next - geom.x_subcols).map(|(c, s)| GridCellCoord::new(row, c, s)), None)
+    }
+}
+
+#[cfg(test)]
+mod generated_sequence_tests {
+    use super::generated_sequence_value;
+    use curvebook_doc::SequenceProgression;
+
+    #[test]
+    fn generated_sequence_values_follow_progression() {
+        assert!((generated_sequence_value(1.0, 0.5, &SequenceProgression::Arithmetic, 4) - 3.0).abs() < 1e-12);
+        assert!((generated_sequence_value(1.0, 2.0, &SequenceProgression::Geometric, 3) - 8.0).abs() < 1e-12);
     }
 }

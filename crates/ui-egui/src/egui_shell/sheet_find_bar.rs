@@ -7,9 +7,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
-use curvebook_doc::{
-    Cell, CellCoord, CellValue, DataSheet, ResultCell, ResultSheet, SequenceProgression, SheetId, TableArchetype, XColumnMode, default_column_label,
-};
+use curvebook_doc::{Cell, CellCoord, CellValue, DataSheet, ResultCell, ResultSheet, SheetId, TableArchetype, XColumnMode, default_column_label};
 use curvebook_tools::GridCellCoord;
 use egui::{CornerRadius, Id, Key, Modifiers, Order, Rect, RichText, Stroke, Ui, WidgetInfo, pos2, vec2};
 use serde_json::json;
@@ -480,11 +478,7 @@ fn find_matches_in_data_sheet_bounded(
                     } else if subcol == 0
                         && let XColumnMode::GeneratedSequence { start, step, progression } = &xy.x_mode
                     {
-                        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-                        let seq_val = match progression {
-                            SequenceProgression::Arithmetic => *start + (row as f64) * (*step),
-                            SequenceProgression::Geometric => *start * step.powi(row as i32),
-                        };
+                        let seq_val = crate::egui_shell::data_grid::shortcuts::generated_sequence_value(*start, *step, progression, row);
                         let seq_cell = Cell::number(seq_val);
                         if cell_matches_query(&seq_cell, locale_preset, spec, &mut cell_buf, &mut lower_buf)
                             && !push_bounded(&mut out, DataSheetFindMatch::Cell(GridCellCoord::new(row, X_OR_TIME_COL_SENTINEL, 0)), &mut truncated)
@@ -758,7 +752,7 @@ fn render_toggle_pill(
     resp.widget_info(move || WidgetInfo::selected(egui::Role::Button, true, is_active, ak_label.clone()));
     record_find_widget(ui, meta, &resp, FindWidgetMeta { widget_id, role: "button", label, value: Some(json!(is_active)), enabled: true });
     let clicked = resp.clicked();
-    let _ = resp.on_hover_text(tooltip);
+    let _ = super::ui_kit::show_tooltip(&resp, tokens, super::ui_kit::TooltipSpec::new(tooltip));
     if clicked {
         *active = !*active;
     }
@@ -845,7 +839,7 @@ fn render_find_bar_controls(
         if prev_resp.clicked() {
             state.step_prev(match_count);
         }
-        let _ = prev_resp.on_hover_text(format!("{previous_label} (Shift+Enter)"));
+        let _ = super::ui_kit::show_tooltip(&prev_resp, tokens, super::ui_kit::TooltipSpec::new(&format!("{previous_label} (Shift+Enter)")));
 
         let next_resp = ui.add_enabled(
             has_matches,
@@ -862,7 +856,7 @@ fn render_find_bar_controls(
         if next_resp.clicked() {
             state.step_next(match_count);
         }
-        let _ = next_resp.on_hover_text(format!("{next_label} (Enter)"));
+        let _ = super::ui_kit::show_tooltip(&next_resp, tokens, super::ui_kit::TooltipSpec::new(&format!("{next_label} (Enter)")));
 
         if render_toggle_pill(ui, "sheet_find.match_case", "Aa", crate::i18n::tr(locale, "find.match_case"), &mut state.match_case, tokens, meta) {
             out.query_or_toggle_changed = true;

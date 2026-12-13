@@ -27,6 +27,9 @@ pub(super) fn parse_drag_value_localized(raw: &str, suffix: &str, preset: &Local
     parse_localized_number_input(stripped, preset)
 }
 
+/// Stepper button edge length (pt); matches the compact-control hit target.
+const STEPPER_BTN_PT: f32 = 24.0;
+
 struct LocalizedNumericStepper<'a> {
     val: &'a mut f64,
     range: std::ops::RangeInclusive<f64>,
@@ -55,9 +58,10 @@ impl egui::Widget for LocalizedNumericStepper<'_> {
         let mut changed = false;
         let inner = ui.horizontal(|row| {
             row.spacing_mut().item_spacing.x = 2.0;
-            let btn_sz = egui::vec2(20.0, 22.0);
+            let btn_sz = egui::vec2(STEPPER_BTN_PT, STEPPER_BTN_PT);
             let dec_resp =
                 row.add(crate::egui_shell::ui_kit::egui_button(row, "−", crate::egui_shell::ui_kit::ButtonRole::Secondary, false).min_size(btn_sz));
+            dec_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Decrease"));
             if dec_resp.clicked() {
                 let next = (*self.val - step).clamp_or_lo(lo, hi);
                 if (next - *self.val).abs() > f64::EPSILON {
@@ -67,9 +71,13 @@ impl egui::Widget for LocalizedNumericStepper<'_> {
                 }
             }
 
-            let text_w = (row.available_width() - dec_resp.rect.width().max(btn_sz.x) - 2.0).clamp_or_lo(72.0, 96.0);
-            let te_resp =
-                row.add_sized(egui::vec2(text_w, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut draft).id(text_id).clip_text(true));
+            // The decrement button (and its trailing spacing) is already laid out; reserve the
+            // increment button plus the spacing before it so the stepper never overflows its slot.
+            let text_w = (row.available_width() - STEPPER_BTN_PT - row.spacing().item_spacing.x).clamp_or_lo(72.0, 96.0);
+            let te_resp = row.add_sized(
+                egui::vec2(text_w, STEPPER_BTN_PT),
+                crate::egui_shell::ui_kit::singleline_text_edit(&mut draft).id(text_id).clip_text(true),
+            );
             if te_resp.changed()
                 && let Some(parsed) = parse_drag_value_localized(&draft, self.suffix, &self.preset)
             {
@@ -82,6 +90,7 @@ impl egui::Widget for LocalizedNumericStepper<'_> {
 
             let inc_resp =
                 row.add(crate::egui_shell::ui_kit::egui_button(row, "+", crate::egui_shell::ui_kit::ButtonRole::Secondary, false).min_size(btn_sz));
+            inc_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Increase"));
             if inc_resp.clicked() {
                 let next = (*self.val + step).clamp_or_lo(lo, hi);
                 if (next - *self.val).abs() > f64::EPSILON {

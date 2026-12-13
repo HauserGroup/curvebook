@@ -163,6 +163,7 @@ fn compute_auto_axis_bounds(doc: &ProjectDocument, gs: &GraphSheet, target: u8, 
         } else {
             match seg.scale {
                 GraphAxisScale::Linear => (lo - 1.0, hi + 1.0),
+                GraphAxisScale::Reciprocal if lo < 0.0 => ((lo * 2.0).min(lo - 1.0), (hi * 0.5).min(-1e-6)),
                 GraphAxisScale::Log10 | GraphAxisScale::Log2 | GraphAxisScale::Ln | GraphAxisScale::Reciprocal => {
                     ((lo * 0.5).max(1e-6), (hi * 2.0).max(lo + 1.0))
                 }

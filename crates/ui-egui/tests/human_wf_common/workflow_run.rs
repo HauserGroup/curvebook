@@ -481,6 +481,13 @@ impl WorkflowRun {
         &self.harness.driver.state().intent_errors
     }
 
+    /// Self-test seam: record a synthetic intent commit error as if a GUI intent had failed.
+    pub fn inject_intent_error_for_self_test(&mut self, message: &str) {
+        let st = self.harness.driver.state_mut();
+        st.intent_errors.push(message.to_owned());
+        st.last_intent_error = Some(message.to_owned());
+    }
+
     /// Most recent committed [`CommandOutcome`] emitted for `command_id` across settled GUI intents.
     #[must_use]
     pub fn last_engine_outcome(&self, command_id: &str) -> Option<&CommandOutcome> {

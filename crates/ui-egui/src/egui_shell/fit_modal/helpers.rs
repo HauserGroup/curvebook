@@ -205,18 +205,18 @@ fn check_draft_numeric_alerts(
     alerts: &mut Vec<String>,
     blocking: &mut Option<String>,
 ) {
-    if !state.r2_threshold_draft.trim().is_empty() {
-        match parse_fit_number(&state.r2_threshold_draft, preset) {
-            Some(v) if (0.0..=1.0).contains(&v) => {}
-            _ => alerts.push(format!("Output alert: R² flag threshold (`{}`) must lie in [0, 1].", state.r2_threshold_draft.trim())),
-        }
-    }
     let mut record_blocking = |msg: String| {
         if blocking.is_none() {
             *blocking = Some(msg.clone());
         }
         alerts.push(msg);
     };
+    if !state.r2_threshold_draft.trim().is_empty() {
+        match parse_fit_number(&state.r2_threshold_draft, preset) {
+            Some(v) if (0.0..=1.0).contains(&v) => {}
+            _ => record_blocking(format!("Output alert: R² flag threshold (`{}`) must lie in [0, 1].", state.r2_threshold_draft.trim())),
+        }
+    }
     if nl.x_range_filter.is_some() {
         if !state.x_min_draft.trim().is_empty() && parse_fit_number(&state.x_min_draft, preset).is_none() {
             record_blocking(format!("Range alert: X min (`{}`) must be a finite number.", state.x_min_draft.trim()));
@@ -284,12 +284,20 @@ pub(super) fn compute_fit_alerts(
     if let Some((Some(ymin), Some(ymax))) = nl.y_range_filter
         && ymin >= ymax
     {
-        alerts.push(format!("Range alert: Y min ({ymin}) must be strictly less than Y max ({ymax})."));
+        let msg = format!("Range alert: Y min ({ymin}) must be strictly less than Y max ({ymax}).");
+        if blocking.is_none() {
+            blocking = Some(msg.clone());
+        }
+        alerts.push(msg);
     }
     if let (Some(pmin), Some(pmax)) = (nl.plot_x_min, nl.plot_x_max)
         && pmin >= pmax
     {
-        alerts.push(format!("Plot domain alert: Plot X min ({pmin}) must be less than Plot X max ({pmax})."));
+        let msg = format!("Plot domain alert: Plot X min ({pmin}) must be less than Plot X max ({pmax}).");
+        if blocking.is_none() {
+            blocking = Some(msg.clone());
+        }
+        alerts.push(msg);
     }
     let mut fixed_count = 0usize;
     for rule in &nl.parameter_rules {
@@ -559,6 +567,24 @@ mod tests {
         let (alerts2, blocking2) = compute_fit_alerts(&nl, &[String::from("Bottom")], &valid_x_state, &us);
         assert!(alerts2.iter().any(|a| a.contains("Constraint conflict")));
         assert!(blocking2.is_some());
+    }
+
+    #[test]
+    fn issue_cb908_invalid_r2_threshold_and_inverted_y_plot_bounds_block_commit() {
+        let us = LocalePreset::for_locale("en");
+        let params = [String::from("Bottom")];
+        let nl = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+        let state = FitModalEguiState { r2_threshold_draft: String::from("1.5"), ..Default::default() };
+        assert!(compute_fit_alerts(&nl, &params, &state, &us).1.is_some());
+
+        let mut nl_y = nl.clone();
+        nl_y.y_range_filter = Some((Some(5.0), Some(1.0)));
+        assert!(compute_fit_alerts(&nl_y, &params, &FitModalEguiState::default(), &us).1.is_some());
+
+        let mut nl_p = nl;
+        nl_p.plot_x_min = Some(5.0);
+        nl_p.plot_x_max = Some(1.0);
+        assert!(compute_fit_alerts(&nl_p, &params, &FitModalEguiState::default(), &us).1.is_some());
     }
 
     #[test]
