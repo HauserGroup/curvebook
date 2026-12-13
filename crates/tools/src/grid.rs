@@ -472,17 +472,6 @@ impl GridToolState {
         Some((GridCellCoord::new(min_row, min_col, min_sub), GridCellCoord::new(max_row, max_col, max_sub)))
     }
 
-    /// Return exact component-wise 3-D bounding box `(min_coord, max_coord)` matching engine box semantics.
-    #[must_use]
-    pub fn selection_box_bounds(&self) -> Option<(GridCellCoord, GridCellCoord)> {
-        let a = self.active?;
-        let b = self.anchor.unwrap_or(a);
-        Some((
-            GridCellCoord::new(a.row.min(b.row), a.col.min(b.col), a.subcol.min(b.subcol)),
-            GridCellCoord::new(a.row.max(b.row), a.col.max(b.col), a.subcol.max(b.subcol)),
-        ))
-    }
-
     /// Compute the currently visible `[start, end)` row/column window clamped to table bounds in O(1).
     #[must_use]
     pub fn visible_window(&self, total_rows: usize, total_cols: usize) -> GridVisibleWindow {
@@ -809,11 +798,7 @@ impl GridToolState {
         let vis_rows = window.end_row.saturating_sub(window.start_row);
         let mut cells = Vec::with_capacity(vis_rows.saturating_mul(vis_cols));
 
-        let sel_flat_bounds = self.selection_bounds().and_then(|(s, e)| {
-            let sf = Self::coord_to_flat_col(sheet, s)?;
-            let ef = Self::coord_to_flat_col(sheet, e)?;
-            Some((s.row, e.row, sf.min(ef), sf.max(ef)))
-        });
+        let sel_flat_bounds = self.active.and_then(|a| normalized_flat_rect(sheet, a, self.anchor.unwrap_or(a)));
 
         let col_coords: Vec<(usize, usize, usize)> =
             (window.start_col..window.end_col).filter_map(|fc| Self::flat_col_to_coord(sheet, fc).map(|(c, s)| (fc, c, s))).collect();
@@ -953,14 +938,6 @@ impl GridToolState {
         );
         self.pending_intents.push(intent.clone());
         intent
-    }
-
-    /// Emit a `table.excludeCells` command intent over the active 3-D box selection, if one exists.
-    pub fn emit_exclude_selection_intent(&mut self, sheet_id: &SheetId, excluded: bool) -> Option<ToolCommandIntent> {
-        let (start, end) = self.selection_box_bounds()?;
-        let intent = build_exclude_box_intent(sheet_id, start, end, excluded);
-        self.pending_intents.push(intent.clone());
-        Some(intent)
     }
 
     /// Emit exact per-column-group `table.excludeCells` 3-D box intents matching the visual flat selection on `sheet`.
@@ -1732,8 +1709,9 @@ mod tests {
         assert!(frame.cells[1].excluded);
         assert!(frame.cells[1].is_selected);
 
-        let ex_intent = tool.emit_exclude_selection_intent(&sheet.id, true).expect("exclude intent");
-        assert_eq!(ex_intent.command_id, "table.excludeCells");
+        let ex_intents = tool.emit_exclude_selection_intents_for_sheet(&sheet, true);
+        assert!(!ex_intents.is_empty());
+        assert!(ex_intents.iter().all(|i| i.command_id == "table.excludeCells"));
         let paste_intent = tool.emit_paste_intent(&sheet.id, "1,5\t2,5*", false, true).expect("paste intent");
         assert_eq!(paste_intent.command_id, "table.paste");
         assert!(paste_intent.params.get("cells").is_none());

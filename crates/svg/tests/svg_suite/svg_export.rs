@@ -840,3 +840,30 @@ fn svg_clip_registry_dedups_negative_zero_rounding_and_scales_deterministically(
     let last_pos = svg_a.find(&format!("id=\"{prefix}-clip-499\"")).expect("clip-499");
     assert!(first_pos < mid_pos && mid_pos < last_pos, "clipPath <defs> order must match insertion order");
 }
+
+#[test]
+fn issue_cb955_outlined_text_skips_transparent_and_enforces_budgets() {
+    let make_scene = |text: &str, color: Rgba8| {
+        let mut s = ChartScene::new("outline-budget", "Outline Budget", 320.0, 240.0, Some(Rgba8::WHITE));
+        s.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: RichText::plain(text),
+            anchor_pt: PointPt::new(10.0, 20.0),
+            anchor: TextAnchor::Start,
+            font_size_pt: 12.0,
+            rotation_deg: 0.0,
+            color,
+        }));
+        s
+    };
+    let opts = SvgExportOptions { outline_text: true, ..SvgExportOptions::default() };
+
+    let svg = render_svg(&make_scene("Transparent", Rgba8::rgba(0, 0, 0, 0)), &opts).expect("transparent outlined text");
+    assert!(!svg.contains("fill-rule=\"nonzero\""), "alpha-0 outlined text must not emit glyph <path> elements:\n{svg}");
+
+    let visible = render_svg(&make_scene("Visible", Rgba8::BLACK), &opts).expect("opaque outlined text");
+    assert!(visible.contains("<path d=\""));
+
+    let huge = "B".repeat(400_000);
+    let err = render_svg(&make_scene(&huge, Rgba8::BLACK), &opts).expect_err("oversized outlined text must hit a budget mid-primitive");
+    assert!(matches!(err, SvgError::InvalidScene { .. }), "{err:?}");
+}

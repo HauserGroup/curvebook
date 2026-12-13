@@ -178,7 +178,8 @@ fn write_outlined_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
     ctx.push_newline();
     for (dx_anchor, glyphs) in &line_glyphs {
         for glyph in glyphs {
-            if glyph.commands.is_empty() {
+            let color = glyph.color.unwrap_or(text.color);
+            if glyph.commands.is_empty() || color.a == 0 {
                 continue;
             }
             ctx.total_path_commands = ctx
@@ -190,11 +191,11 @@ fn write_outlined_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
                     message: format!("SVG cumulative path command count {} exceeds maximum {MAX_SVG_PATH_COMMANDS}", ctx.total_path_commands),
                 });
             }
-            ctx.check_output_budget(glyph.commands.len().saturating_mul(2))?;
+            // Conservative per-glyph byte estimate (`<path d="..." fill=... />` plus ~24 bytes per command).
+            ctx.check_output_budget(glyph.commands.len().saturating_mul(24).saturating_add(128))?;
             ctx.push_indent(1);
             ctx.body.push_str("<path d=\"");
             write_glyph_path_d_into(&mut ctx.body, &glyph.commands, *dx_anchor, text.anchor_pt, cos_sin, ctx.prec)?;
-            let color = glyph.color.unwrap_or(text.color);
             let fill_hex = color.to_hex_rgb();
             let _ = write!(ctx.body, "\" fill=\"{fill_hex}\"");
             if color.a < u8::MAX {

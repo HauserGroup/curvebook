@@ -171,7 +171,26 @@ pub fn render_pdf_page_refs_with_typography(
     typography: &ExportTypography,
     fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
 ) -> Result<Vec<u8>, PdfError> {
-    render_pdf_page_refs_with_limits_and_typography(pages, options, typography, fallbacks, MAX_PDF_RAW_STREAM_BYTES, MAX_PDF_OUTPUT_BYTES)
+    render_pdf_page_refs_with_limits_and_options_typography(pages, options, typography, fallbacks, MAX_PDF_RAW_STREAM_BYTES, MAX_PDF_OUTPUT_BYTES)
+}
+
+/// Resolve the per-export typography override requested by `options.embedded_truetype_font`
+/// (`Ok(None)` when unset), shared by every `render_pdf*` entrypoint.
+fn embedded_font_typography_override(options: &PdfExportOptions, max_raw_stream_bytes: usize) -> Result<Option<ExportTypography>, PdfError> {
+    let Some(bytes) = options.embedded_truetype_font.as_deref() else {
+        return Ok(None);
+    };
+    if bytes.len() > max_raw_stream_bytes {
+        return Err(PdfError::ResourceLimit {
+            message: format!("embedded PDF TrueType font size {} bytes exceeds maximum {max_raw_stream_bytes} bytes", bytes.len()),
+        });
+    }
+    if is_truetype_sfnt(bytes)
+        && let Ok(custom) = ExportTypography::with_custom_ttf(bytes)
+    {
+        return Ok(Some(custom));
+    }
+    Ok(Some(ExportTypography::from_export_faces(&[])))
 }
 
 fn render_pdf_page_refs_with_limits(
@@ -180,21 +199,30 @@ fn render_pdf_page_refs_with_limits(
     max_raw_stream_bytes: usize,
     max_output_bytes: usize,
 ) -> Result<Vec<u8>, PdfError> {
-    if let Some(bytes) = options.embedded_truetype_font.as_deref() {
-        if bytes.len() > max_raw_stream_bytes {
-            return Err(PdfError::ResourceLimit {
-                message: format!("embedded PDF TrueType font size {} bytes exceeds maximum {max_raw_stream_bytes} bytes", bytes.len()),
-            });
-        }
-        if is_truetype_sfnt(bytes)
-            && let Ok(custom) = ExportTypography::with_custom_ttf(bytes)
-        {
-            return render_pdf_page_refs_with_limits_and_typography(pages, options, &custom, None, max_raw_stream_bytes, max_output_bytes);
-        }
-        let empty = ExportTypography::from_export_faces(&[]);
-        return render_pdf_page_refs_with_limits_and_typography(pages, options, &empty, None, max_raw_stream_bytes, max_output_bytes);
+    render_pdf_page_refs_with_limits_and_options_typography(
+        pages,
+        options,
+        ExportTypography::global_default(),
+        None,
+        max_raw_stream_bytes,
+        max_output_bytes,
+    )
+}
+
+/// Like [`render_pdf_page_refs_with_limits_and_typography`] but first applies any
+/// `options.embedded_truetype_font` override so every public entrypoint honors it uniformly.
+fn render_pdf_page_refs_with_limits_and_options_typography(
+    pages: &[&ChartScene],
+    options: &PdfExportOptions,
+    typography: &ExportTypography,
+    fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+    max_raw_stream_bytes: usize,
+    max_output_bytes: usize,
+) -> Result<Vec<u8>, PdfError> {
+    if let Some(custom) = embedded_font_typography_override(options, max_raw_stream_bytes)? {
+        return render_pdf_page_refs_with_limits_and_typography(pages, options, &custom, fallbacks, max_raw_stream_bytes, max_output_bytes);
     }
-    render_pdf_page_refs_with_limits_and_typography(pages, options, ExportTypography::global_default(), None, max_raw_stream_bytes, max_output_bytes)
+    render_pdf_page_refs_with_limits_and_typography(pages, options, typography, fallbacks, max_raw_stream_bytes, max_output_bytes)
 }
 
 fn render_pdf_page_refs_with_limits_and_typography(
