@@ -1185,7 +1185,7 @@ fn doc_hardening_and_scoping_invariants_hold() -> Result<(), Box<dyn std::error:
 }
 
 #[test]
-fn cb_718_figure_style_exclusion_notes_date_and_axis_link_validation() -> TestRes {
+fn cb_855_figure_style_exclusion_notes_date_and_axis_link_validation() -> TestRes {
     use curvebook_doc::{AxisLinkGroup, AxisSlot, FigureStyle, ResultBootstrapDistribution};
 
     // GraphSpec validates figure_style and reports non-finite style floats.
@@ -1265,7 +1265,7 @@ fn cb_718_figure_style_exclusion_notes_date_and_axis_link_validation() -> TestRe
 }
 
 #[test]
-fn cb_722_estimation_paired_lines_has_single_serialized_source_of_truth() -> TestRes {
+fn cb_859_estimation_paired_lines_has_single_serialized_source_of_truth() -> TestRes {
     let ds = make_col_sheet("d1", 1, 2)?;
     let mut spec = GraphSpec::default_for_data_sheet(&ds);
     spec.estimation.paired_lines = true;
@@ -1290,7 +1290,7 @@ fn cb_722_estimation_paired_lines_has_single_serialized_source_of_truth() -> Tes
 }
 
 #[test]
-fn cb_724_survival_table_rejects_colliding_status_codes() -> TestRes {
+fn cb_861_survival_table_rejects_colliding_status_codes() -> TestRes {
     let mut table = SurvivalTable::new(1, 2)?;
     assert!(table.validate().is_ok());
     table.censored_code = table.event_code;
@@ -1299,7 +1299,7 @@ fn cb_724_survival_table_rejects_colliding_status_codes() -> TestRes {
 }
 
 #[test]
-fn cb_741_categorical_token_is_canonical_across_cell_kinds() {
+fn cb_878_categorical_token_is_canonical_across_cell_kinds() {
     assert_eq!(Cell::number(-0.0).categorical_token().as_deref(), Some("0"));
     assert_eq!(Cell::number(0.0).categorical_token().as_deref(), Some("0"));
     assert_eq!(Cell::number(3.0).categorical_token().as_deref(), Some("3"));

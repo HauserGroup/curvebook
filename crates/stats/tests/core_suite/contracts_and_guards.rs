@@ -993,7 +993,7 @@ fn opt_in_significance_gating_and_non_dichotomous_checklist_prose() {
 }
 
 #[test]
-fn cb_740_cmh_count_rejects_two_pow_64() {
+fn cb_877_cmh_count_rejects_two_pow_64() {
     use curvebook_doc::CmhSpec;
     let t = |s: &str| Cell::text(s);
     let sheet = mv_cells_sheet(
@@ -1011,7 +1011,7 @@ fn cb_740_cmh_count_rejects_two_pow_64() {
 }
 
 #[test]
-fn cb_742_duplicate_or_missing_selected_data_sets_are_rejected_by_ancova() {
+fn cb_879_duplicate_or_missing_selected_data_sets_are_rejected_by_ancova() {
     use curvebook_doc::AncovaSpec;
     let sheet = xy_multi_sheet("anc", &[1.0, 2.0, 3.0, 4.0], &[("a", &[1.0, 2.1, 2.9, 4.2]), ("b", &[2.0, 3.1, 3.9, 5.2])]);
     let dup = run_kind_sel(&sheet, AnalysisKind::Ancova(AncovaSpec::default()), vec![0, 0]);
@@ -1021,7 +1021,7 @@ fn cb_742_duplicate_or_missing_selected_data_sets_are_rejected_by_ancova() {
 }
 
 #[test]
-fn cb_743_welch_family_is_scale_invariant() {
+fn cb_880_welch_family_is_scale_invariant() {
     use curvebook_stats::anova::unequal_variance_one_way_anova;
     use curvebook_stats::two_group::welch_t_test_with_alternative;
     let base = [group_input(0, "a", 8.0, 1.0, 0.5), group_input(1, "b", 9.0, 2.0, 1.5), group_input(2, "c", 7.0, 4.0, 2.5)];
@@ -1048,7 +1048,7 @@ fn cb_743_welch_family_is_scale_invariant() {
 }
 
 #[test]
-fn cb_744_zero_se_roc_comparison_reports_infinite_z() {
+fn cb_881_zero_se_roc_comparison_reports_infinite_z() {
     use curvebook_stats::roc::{compare_roc_delong_paired, compare_roc_unpaired, roc_curve_analysis};
     let conf = ConfidenceLevel::DEFAULT_95;
     let (lo, hi) = ([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]);
@@ -1064,7 +1064,7 @@ fn cb_744_zero_se_roc_comparison_reports_infinite_z() {
 }
 
 #[test]
-fn cb_752_paired_extraction_rejects_wrong_archetype_and_nan_ci_is_empty() {
+fn cb_889_paired_extraction_rejects_wrong_archetype_and_nan_ci_is_empty() {
     use curvebook_doc::{AnalysisSpec, CiBound, SheetId};
     use curvebook_stats::common::{extract_paired_values_with_report, sanitize_result_sheet_floats};
     let sheet = xy_multi_sheet("xy", &[1.0, 2.0], &[("a", &[1.0, 2.0])]);
