@@ -160,7 +160,7 @@ pub(crate) fn cached_dose_response_x_scale_warning(
     warn
 }
 
-/// Cheap, cloneable result of compiling the custom-equation draft (`CB-909`).
+/// Cheap, cloneable result of compiling the custom-equation draft (`CB-1046`).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DslCompileSummary {
     pub kind: curvebook_fit::DslEquationKind,
@@ -170,7 +170,7 @@ pub(crate) struct DslCompileSummary {
 /// Last DSL compile keyed by source text, so the same draft is compiled once instead of 3-4x per frame.
 pub(crate) type DslCompileCache = Option<(String, Result<DslCompileSummary, String>)>;
 
-/// Memoized initial-guess heuristics keyed by `(mutation_seq, sheet, fit spec)` (`CB-909`).
+/// Memoized initial-guess heuristics keyed by `(mutation_seq, sheet, fit spec)` (`CB-1046`).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct InitialGuessCache {
     pub mutation_seq: u64,
@@ -180,7 +180,7 @@ pub(crate) struct InitialGuessCache {
     pub heuristic_vals: Vec<f64>,
 }
 
-/// Compile `source` at most once per distinct draft text (`CB-909`).
+/// Compile `source` at most once per distinct draft text (`CB-1046`).
 pub(crate) fn cached_dsl_compile(cache: &std::cell::RefCell<DslCompileCache>, source: &str) -> Result<DslCompileSummary, String> {
     let mut slot = cache.borrow_mut();
     if let Some((cached_src, res)) = slot.as_ref()

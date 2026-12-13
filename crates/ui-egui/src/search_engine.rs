@@ -216,7 +216,7 @@ impl UnifiedSearchAction {
     }
 }
 
-/// Memoizes [`query_unified`] across frames (`CB-868`).
+/// Memoizes [`query_unified`] across frames (`CB-1005`).
 ///
 /// Keyed by `(query, max_rows, mutation_seq, active sheet, locale, recents)`; any change recomputes.
 #[derive(Debug, Clone, Default, PartialEq)]

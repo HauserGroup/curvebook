@@ -198,7 +198,7 @@ pub struct ImportWizardPipelineDraft {
     pub pending_commit: Option<PendingImportWizardCommit>,
 }
 
-/// Parsed-role memo for the plate layout grid (`CB-918`): reparses the JSON role list only when it changes.
+/// Parsed-role memo for the plate layout grid (`CB-1055`): reparses the JSON role list only when it changes.
 ///
 /// Equality-transparent so it never affects draft comparisons.
 #[derive(Debug, Clone, Default)]
