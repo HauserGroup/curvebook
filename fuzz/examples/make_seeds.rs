@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 use curvebook_doc::{SubcolumnMode, TableKind};
 use curvebook_fit::dsl::CompiledDslModel;
 use curvebook_format::{
-    CsvOptions, FormatKind, FormatRegistry, ImportOptions, ZipArchive, ZipWriter, decode_delimited_text_bytes, export_datasheet_to_csv,
-    export_prism_bytes, export_pzfx_bytes, import_csv_to_datasheet, import_pzfx_bytes, import_xlsx_bytes, open_archive_bytes, open_project_bytes,
+    CsvOptions, ExportOptions, ExportSource, FormatKind, FormatRegistry, ImportOptions, ZipArchive, ZipWriter, decode_delimited_text_bytes,
+    export_datasheet_to_csv, export_pzfx_bytes, import_csv_to_datasheet, import_pzfx_bytes, import_xlsx_bytes, open_archive_bytes, open_project_bytes,
     parse_delimited_records, parse_xml_bytes, save_project_bytes,
 };
 
@@ -122,10 +122,16 @@ fn seed_from_project(seeds: &mut Seeds, path: &Path, tag: &str) -> Result<(), Bo
         }
         Err(err) => eprintln!("warning: {tag} .pzfx export failed: {err}"),
     }
-    match export_prism_bytes(&doc) {
-        Ok(report) => {
-            seeds.put("import_foreign_archive", &format!("{tag}.prism"), &report.bytes)?;
-            seeds.put_xml_entries(&format!("{tag}-prism"), &report.bytes)?;
+    // Export the foreign project archive through the format registry (looked up by extension).
+    let registry = FormatRegistry::default_registry();
+    let foreign = registry
+        .exporter_for_path(Path::new("seed.prism"))
+        .ok_or("no exporter registered for .prism files")?
+        .export_bytes(ExportSource::Document(&doc), &ExportOptions::default());
+    match foreign {
+        Ok(bytes) => {
+            seeds.put("import_foreign_archive", &format!("{tag}.prism"), &bytes)?;
+            seeds.put_xml_entries(&format!("{tag}-foreign"), &bytes)?;
         }
         Err(err) => eprintln!("warning: {tag} .prism export failed: {err}"),
     }

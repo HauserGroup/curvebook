@@ -43,23 +43,17 @@ use crate::diagnostics::ProfileStep;
 use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
 use crate::library::ParametricModel;
 use crate::solver::datasets::fit_single_or_shared;
-use crate::solver::inference::obs_y_ss;
-use crate::solver::irls::{PoissonStepHalvingInput, assign_poisson_irls_weights, poisson_deviance, poisson_deviance_step_halving};
 use crate::solver::layout::{
     ObsRecord, ParamBinding, ParameterLayout, build_observations_with_source, check_fit_abort, is_cancelled, obs_replicate_count, obs_ss_within,
     project_theta, uses_replicate_summary_moments,
 };
-use crate::solver::lm::{
-    LmDampWorkspace, LmStepContext, LmSubproblemFactor, TrStepOutcome, compute_jacobian_subset_ordered, compute_sweep_order, eval_residuals,
-    eval_residuals_with_domain_ordered, mat_get, mat_set, project_tr_trial, quadratic_pred_num, scaled_l2_norm, stalled_lm_status,
-    update_lm_diag_and_projected_grad, update_tr_radius_more,
-};
+use crate::solver::lm::{compute_jacobian_subset_ordered, eval_residuals, mat_get, mat_set};
+use crate::solver::profile::{ReducedLmState, run_reduced_poisson_irls, run_reduced_trust_region_lm};
 
 /// Maximum number of pairwise contrasts allowed for `AllPairs` before rejecting to avoid OOM/CPU exhaustion.
 const MAX_ALL_PAIRS_CONTRASTS: usize = 2_000;
 /// Maximum number of `(pair, parameter)` contrast profile-likelihood searches before falling back to Wald CIs.
 const MAX_ALL_PAIRS_PROFILE_CONTRASTS: usize = 100;
-use crate::solver::profile::ReducedLmState;
 use crate::solver::results::{NonlinearFitResult, SolverConfig};
 use crate::types::{
     DatasetSeries, HookContext, collapse_datasets_to_row_means, collapse_datasets_to_row_means_preserving_n, filter_datasets_by_range,
@@ -1203,141 +1197,28 @@ fn run_contrast_reduced_lm(
     require_positive_mean: bool,
     cancelled: Option<&AtomicBool>,
 ) -> Option<ReducedLmState> {
-    if is_cancelled(cancelled) {
-        return None;
-    }
-    let sub_k = reduced_indices.len();
-    let mut sub_theta: Vec<f64> = reduced_indices.iter().map(|&i| work[i]).collect();
-    project_theta(&mut sub_theta, sub_bounds);
-
-    let ftol = 1e-12_f64;
-    let xtol = 1e-12_f64;
-    let gtol = 1e-11_f64;
-    let stall_gtol = 1e-4_f64;
-    let y_norm = obs_y_ss(obs).sqrt();
-
-    let mut diag = vec![0.0_f64; sub_k];
-    let mut tr_delta = 0.0_f64;
-    let mut iter = 0_usize;
-    let mut last_max_g_cos = f64::INFINITY;
-    let sweep_order = compute_sweep_order(obs);
-    let sweep_ref = sweep_order.as_deref();
-    let mut lm_ws = LmDampWorkspace::new(obs.len(), sub_k).ok()?;
-
-    for (&orig, &v) in reduced_indices.iter().zip(sub_theta.iter()) {
-        work[orig] = v;
-    }
-    work[slot_b] = work[slot_a] + delta;
-    let (mut w_res, mut y_hat, mut ss_curr) =
-        eval_residuals_with_domain_ordered(model, layout, obs, work, require_positive_mean, sweep_ref, cancelled)?;
-
-    while iter < max_iters {
-        if is_cancelled(cancelled) {
-            return None;
-        }
-        for (&orig, &v) in reduced_indices.iter().zip(sub_theta.iter()) {
-            work[orig] = v;
-        }
-        work[slot_b] = work[slot_a] + delta;
-        let j_sub = build_reparameterized_jacobian(model, layout, obs, work, &y_hat, full_bounds, reduced_indices, pos_a, slot_b, sweep_ref)?;
-        if ss_curr == 0.0 {
-            return Some(ReducedLmState { y_hat, ss_curr, converged: true });
-        }
-        let max_g_cos = update_lm_diag_and_projected_grad(&j_sub, &w_res, &sub_theta, sub_bounds, ss_curr, &mut diag);
-        last_max_g_cos = max_g_cos;
-        if max_g_cos <= gtol {
-            return Some(ReducedLmState { y_hat, ss_curr, converged: true });
-        }
-        if iter == 0 {
-            let theta_scale = scaled_l2_norm(&diag, &sub_theta);
-            tr_delta = 10.0 * if theta_scale > 0.0 { theta_scale } else { 1.0 };
-        }
-
-        let Ok(factor) = LmSubproblemFactor::new(&j_sub, &w_res, &diag) else {
-            break;
-        };
-
-        let mut accepted = false;
-        let mut lam = 0.0_f64;
-        for _ in 0..25 {
-            let Ok((step, lam_u)) = factor.solve(&diag, tr_delta, lam, &mut lm_ws) else {
-                break;
-            };
-            lam = lam_u;
-            let ctx = LmStepContext { j_mat: &j_sub, w_res: &w_res, diag: &diag, theta: &sub_theta };
-            let Ok((trial, actual_step, p_norm)) = project_tr_trial(&ctx, None, &step, sub_bounds, tr_delta, &mut lam) else {
-                break;
-            };
-            if iter == 0 && p_norm > 0.0 {
-                tr_delta = tr_delta.min(p_norm);
+    let init_sub_theta: Vec<f64> = reduced_indices.iter().map(|&i| work[i]).collect();
+    run_reduced_trust_region_lm(
+        model,
+        layout,
+        obs,
+        work,
+        &init_sub_theta,
+        sub_bounds,
+        max_iters,
+        require_positive_mean,
+        None,
+        cancelled,
+        |sub, w| {
+            for (&orig, &v) in reduced_indices.iter().zip(sub.iter()) {
+                w[orig] = v;
             }
-
-            let pred_num = quadratic_pred_num(&j_sub, &w_res, &actual_step).max(0.0);
-            let pred_red = if ss_curr > 0.0 { pred_num / ss_curr } else { 0.0 };
-
-            for (&orig, &v) in reduced_indices.iter().zip(trial.iter()) {
-                work[orig] = v;
-            }
-            work[slot_b] = work[slot_a] + delta;
-            let trial_eval = eval_residuals_with_domain_ordered(model, layout, obs, work, require_positive_mean, sweep_ref, None);
-            let act_red = match &trial_eval {
-                Some((_, _, ss_t)) if *ss_t < ss_curr => 1.0 - *ss_t / ss_curr,
-                _ => -1.0,
-            };
-            let rho = if pred_red > 0.0 && trial_eval.is_some() {
-                act_red / pred_red
-            } else if act_red > 0.0 {
-                1.0
-            } else {
-                -1.0
-            };
-
-            let ss_trial_val = trial_eval.as_ref().map(|(_, _, ss_t)| *ss_t);
-            let outcome = TrStepOutcome { actual_step: &actual_step, p_norm, ss_curr, ss_trial: ss_trial_val, rho };
-            update_tr_radius_more(&ctx, &outcome, &mut tr_delta, &mut lam);
-
-            if rho >= 1e-4
-                && let Some((r_t, y_t, ss_t)) = trial_eval
-            {
-                sub_theta = trial;
-                w_res = r_t;
-                y_hat = y_t;
-                ss_curr = ss_t;
-                iter += 1;
-                accepted = true;
-                let raw_xnorm = scaled_l2_norm(&diag, &sub_theta);
-                let x_norm = if raw_xnorm > 0.0 { raw_xnorm } else { 1.0 };
-                if (act_red.abs() <= ftol && pred_red <= ftol && rho <= 2.0) || p_norm <= xtol * x_norm {
-                    for (&orig, &v) in reduced_indices.iter().zip(sub_theta.iter()) {
-                        work[orig] = v;
-                    }
-                    work[slot_b] = work[slot_a] + delta;
-                    return Some(ReducedLmState { y_hat, ss_curr, converged: true });
-                }
-                break;
-            }
-
-            let raw_xnorm = scaled_l2_norm(&diag, &sub_theta);
-            let x_norm = if raw_xnorm > 0.0 { raw_xnorm } else { 1.0 };
-            if p_norm <= xtol * x_norm || tr_delta <= 1e-15 * x_norm {
-                for (&orig, &v) in reduced_indices.iter().zip(sub_theta.iter()) {
-                    work[orig] = v;
-                }
-                work[slot_b] = work[slot_a] + delta;
-                let converged = stalled_lm_status(max_g_cos, ss_curr, y_norm, stall_gtol) == FitStatus::Converged;
-                return Some(ReducedLmState { y_hat, ss_curr, converged });
-            }
-        }
-        if !accepted {
-            break;
-        }
-    }
-    for (&orig, &v) in reduced_indices.iter().zip(sub_theta.iter()) {
-        work[orig] = v;
-    }
-    work[slot_b] = work[slot_a] + delta;
-    let converged = iter < max_iters && stalled_lm_status(last_max_g_cos, ss_curr, y_norm, stall_gtol) == FitStatus::Converged;
-    Some(ReducedLmState { y_hat, ss_curr, converged })
+            w[slot_b] = w[slot_a] + delta;
+        },
+        |cur_obs, w, y_hat, sweep_ref| {
+            build_reparameterized_jacobian(model, layout, cur_obs, w, y_hat, full_bounds, reduced_indices, pos_a, slot_b, sweep_ref)
+        },
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1422,89 +1303,165 @@ fn solve_contrast_profile_subproblem_poisson(
     }
     work[slot_b] = work[slot_a] + delta;
 
-    let sweep_order = compute_sweep_order(obs);
-    let sweep_ref = sweep_order.as_deref();
-    let (_, mut curr_y_hat, _) = eval_residuals_with_domain_ordered(model, layout, obs, &work, true, sweep_ref, cancelled)?;
-    let mut work_obs = obs.to_vec();
-    let mut curr_dev = poisson_deviance(&work_obs, &curr_y_hat)?;
-    let mut irls_converged = false;
+    let (dev, converged) = run_reduced_poisson_irls(
+        model,
+        layout,
+        obs,
+        &mut work,
+        &reduced_indices,
+        &sub_bounds,
+        None,
+        cancelled,
+        |sub, w| {
+            for (&orig, &v) in reduced_indices.iter().zip(sub.iter()) {
+                w[orig] = v;
+            }
+            w[slot_b] = w[slot_a] + delta;
+        },
+        |cur_obs, w, y_hat, sweep_ref| {
+            build_reparameterized_jacobian(model, layout, cur_obs, w, y_hat, &full_bounds, &reduced_indices, pos_a, slot_b, sweep_ref)
+        },
+    )?;
+    Some(ProfileStep { objective: dev, theta: work, converged })
+}
 
-    for _ in 0..20 {
-        if is_cancelled(cancelled) {
-            return None;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::solver::irls::{poisson_deviance, poisson_deviance_step_halving_reduced};
+    use crate::solver::layout::build_observations;
+    use crate::solver::lm::eval_residuals_with_domain_ordered;
+    use crate::types::{DataPoint, DatasetSeries, EquationCategory};
+    use curvebook_doc::{ParameterRule, ParameterScope, WeightingScheme};
+
+    /// Two-dataset exponential mean `mu = exp(a + b * x)` with per-dataset `a` and shared `b`,
+    /// used to verify contrast Poisson step-halving enforces `theta[slot_b] == theta[slot_a] + delta`
+    /// and respects `full_bounds[slot_b]` during deviance evaluation.
+    struct ExpLinearPoissonModel;
+
+    impl ParametricModel for ExpLinearPoissonModel {
+        fn id(&self) -> &'static str {
+            "test_exp_linear_poisson"
         }
-        if assign_poisson_irls_weights(&mut work_obs, &curr_y_hat).is_err() {
-            return None;
+        fn name(&self) -> &'static str {
+            "Test exp linear Poisson"
         }
-        let mut trial = work.clone();
-        let Some(state) = run_contrast_reduced_lm(
-            model,
-            layout,
-            &work_obs,
-            &mut trial,
-            &reduced_indices,
-            pos_a,
-            slot_a,
-            slot_b,
-            delta,
-            &full_bounds,
-            &sub_bounds,
-            80,
-            true,
-            cancelled,
-        ) else {
-            irls_converged = false;
-            break;
-        };
-        if let Some(next_dev) = poisson_deviance(&work_obs, &state.y_hat)
-            && next_dev <= curr_dev
-        {
-            let rel_change = (curr_dev - next_dev).abs() / curr_dev.max(1.0);
-            work = trial;
-            curr_y_hat = state.y_hat;
-            curr_dev = next_dev;
-            if rel_change < 1e-10 && state.converged {
-                irls_converged = true;
-                break;
+        fn category(&self) -> EquationCategory {
+            EquationCategory::UserDefined
+        }
+        fn param_names(&self) -> &[String] {
+            static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+            NAMES.get_or_init(|| vec!["a".to_owned(), "b".to_owned()])
+        }
+        fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
+            let x0 = *x.first()?;
+            if params.len() < 2 {
+                return None;
             }
-            continue;
+            let eta = params[0] + params[1] * x0;
+            let mu = eta.exp();
+            (mu.is_finite() && mu > 0.0).then_some(mu)
         }
-        let halving_in = PoissonStepHalvingInput {
-            model,
-            layout,
-            work_obs: &work_obs,
-            curr_theta: &work,
-            trial_theta: &trial,
-            active_indices: None,
-            bounds: &full_bounds,
-            curr_dev,
-            sweep_order: sweep_ref,
-            cancelled: None,
-        };
-        if let Some(mut hit) = poisson_deviance_step_halving(&halving_in) {
-            hit.theta[slot_b] = hit.theta[slot_a] + delta;
-            let rel_change = (curr_dev - hit.deviance).abs() / curr_dev.max(1.0);
-            work = hit.theta;
-            curr_y_hat = hit.y_hat;
-            curr_dev = hit.deviance;
-            if rel_change < 1e-10 && state.converged {
-                irls_converged = true;
-                break;
-            }
-            continue;
+        fn initial_guess(&self, _points: &[DataPoint]) -> Vec<f64> {
+            vec![1.0, 0.1]
         }
-        if state.converged {
-            let theta_scale = reduced_indices.iter().map(|&idx| work[idx].abs().max(trial[idx].abs())).fold(0.0_f64, f64::max);
-            let abs_floor = (1e-8 * theta_scale).max(1e-12);
-            let max_step = reduced_indices
-                .iter()
-                .map(|&idx| (trial[idx] - work[idx]).abs() / work[idx].abs().max(trial[idx].abs()).max(abs_floor))
-                .fold(0.0_f64, f64::max);
-            if max_step < 1e-8 {
-                irls_converged = true;
-            }
-        }
-        break;
     }
-    poisson_deviance(&work_obs, &curr_y_hat).map(|dev| ProfileStep { objective: dev, theta: work, converged: irls_converged })
+
+    #[test]
+    fn contrast_poisson_step_halving_enforces_delta_and_slot_b_bounds_before_deviance() {
+        let model = ExpLinearPoissonModel;
+        let ds_a = DatasetSeries {
+            data_set_index: 0,
+            label: "A".to_owned(),
+            points: vec![DataPoint::xy(0.0, 4.0), DataPoint::xy(1.0, 6.0), DataPoint::xy(2.0, 9.0)],
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: false,
+            column_title_value: None,
+        };
+        let ds_b = DatasetSeries {
+            data_set_index: 1,
+            label: "B".to_owned(),
+            points: vec![DataPoint::xy(0.0, 12.0), DataPoint::xy(1.0, 18.0), DataPoint::xy(2.0, 27.0)],
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: false,
+            column_title_value: None,
+        };
+        let rules = vec![
+            ParameterRule {
+                name: "a".to_owned(),
+                scope: ParameterScope::Local,
+                initial_override: None,
+                lower_bound: Some(0.0),
+                upper_bound: Some(2.5),
+            },
+            ParameterRule {
+                name: "b".to_owned(),
+                scope: ParameterScope::SharedGlobal,
+                initial_override: None,
+                lower_bound: Some(-2.0),
+                upper_bound: Some(2.0),
+            },
+        ];
+        let datasets = [ds_a, ds_b];
+        let hooks = HookContext::default();
+        let layout = ParameterLayout::build(&model, &datasets, &hooks, &rules).expect("layout");
+        let obs = build_observations(&datasets, WeightingScheme::None, false).expect("obs");
+        let full_bounds = layout.bounds();
+        // Free slots: slot 0 = a_0, slot 1 = a_1, slot 2 = shared b.
+        let slot_a = 0;
+        let slot_b = 1;
+        let delta = 1.0_f64;
+        let reduced_indices = vec![0_usize, 2_usize];
+        let pos_a = 0_usize;
+        let sub_bounds = induced_contrast_bounds(&full_bounds, &reduced_indices, pos_a, slot_a, slot_b, delta).expect("sub_bounds");
+        // Induced upper bound on slot_a must be 2.5 - 1.0 = 1.5 so slot_b = slot_a + 1.0 <= 2.5.
+        assert_eq!(sub_bounds[pos_a].1, Some(1.5));
+
+        // Start feasible at a_0 = 0.2, a_1 = 1.2, b = 0.0, and overshoot trial past a_0's induced bound (trial a_0 = 2.4).
+        let curr_theta = vec![0.2, 1.2, 0.0];
+        let (_, curr_yh, _) = eval_residuals_with_domain_ordered(&model, &layout, &obs, &curr_theta, true, None, None).expect("curr eval");
+        let curr_dev = poisson_deviance(&obs, &curr_yh).expect("curr dev");
+        let curr_sub = vec![0.2, 0.0];
+        let trial_sub = vec![2.4, 0.4];
+
+        let hit = poisson_deviance_step_halving_reduced(
+            &model,
+            &layout,
+            &obs,
+            &curr_theta,
+            &curr_sub,
+            &trial_sub,
+            &sub_bounds,
+            curr_dev,
+            None,
+            None,
+            None,
+            |sub, w| {
+                for (&orig, &v) in reduced_indices.iter().zip(sub.iter()) {
+                    w[orig] = v;
+                }
+                w[slot_b] = w[slot_a] + delta;
+            },
+        )
+        .expect("step halving hit");
+
+        assert!((hit.theta[slot_b] - (hit.theta[slot_a] + delta)).abs() <= 1e-12, "theta={:?}", hit.theta);
+        assert!(hit.theta[slot_b] <= 2.5 + 1e-12, "slot_b violated upper bound: {:?}", hit.theta);
+        let (_, recomputed_yh, _) = eval_residuals_with_domain_ordered(&model, &layout, &obs, &hit.theta, true, None, None).expect("recompute");
+        let recomputed_dev = poisson_deviance(&obs, &recomputed_yh).expect("recomputed dev");
+        assert!(
+            (hit.deviance - recomputed_dev).abs() <= 1e-12,
+            "returned deviance {} does not match deviance at hit.theta {}",
+            hit.deviance,
+            recomputed_dev
+        );
+
+        // Also exercise the full contrast Poisson profile subproblem end-to-end with tight upper bound on slot_b.
+        let step =
+            solve_contrast_profile_subproblem_poisson(&model, &layout, &obs, &curr_theta, slot_a, slot_b, delta, &[], None).expect("profile step");
+        assert!((step.theta[slot_b] - (step.theta[slot_a] + delta)).abs() <= 1e-12, "step.theta={:?}", step.theta);
+        assert!(step.theta[slot_b] <= 2.5 + 1e-12, "step slot_b violated upper bound: {:?}", step.theta);
+    }
 }

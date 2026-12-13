@@ -496,7 +496,6 @@ fn v10_estimation_volcano_and_bootstrap_distributions_roundtrip_and_migration() 
         paired_lines: true,
         bootstrap: BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 2_500, seed: 99 },
     };
-    gs.spec.estimation_paired_lines = true;
     gs.spec.volcano = VolcanoSpec {
         p_threshold: Some(0.01),
         fc_lower: Some(-1.5),
@@ -531,6 +530,7 @@ fn v10_estimation_volcano_and_bootstrap_distributions_roundtrip_and_migration() 
     raw_val["schema_version"] = serde_json::json!(9);
     raw_val["graph_sheets"][0].as_object_mut().unwrap()["spec"].as_object_mut().unwrap().remove("estimation");
     raw_val["graph_sheets"][0].as_object_mut().unwrap()["spec"].as_object_mut().unwrap().remove("volcano");
+    raw_val["graph_sheets"][0]["spec"]["estimation_paired_lines"] = serde_json::json!(true);
     let migrated = super::migration::migrate_document_json(raw_val, 9).unwrap();
     let mig_doc: ProjectDocument = serde_json::from_value(migrated).unwrap();
     assert!(mig_doc.graph_sheets[0].spec.estimation.paired_lines);

@@ -219,7 +219,7 @@ fn r1_s06_08_corrupt_and_oversized_lockfiles_are_reclaimed_while_valid_and_futur
     // Active valid lock must NOT be reclaimed.
     let active_dir = TempDirGuard::new("active_valid")?;
     write_stale_lock(active_dir.path(), "active-writer", 1_000, 60_000);
-    assert!(matches!(open_dir_journal(active_dir.path(), "challenger", 60_000, 2_000), Err(FormatError::Io(_))));
+    assert!(matches!(open_dir_journal(active_dir.path(), "challenger", 60_000, 2_000), Err(FormatError::LeaseContention { .. })));
     assert_eq!(DirectoryJournalBackend::open_dir(active_dir.path())?.read_lease()?.ok_or("active lock vanished")?.owner_id, "active-writer");
 
     // Future schema version lockfile fails with UnsupportedSchemaVersion and is preserved.
@@ -368,7 +368,7 @@ fn fa_sec04_02_oversized_and_corrupt_evict_locks_are_reclaimed_without_self_rest
     let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
     let live_guard = json!({ "owner_id": "remote-active-evictor", "acquired_wall_ms": now_ms.saturating_add(5_000), "ttl_ms": 60_000_u64, "nonce": 42_u64, "host_id": "remote-host-fingerprint-xyz" });
     fs::write(dir.child(EVICTION_LOCK_FILE_NAME), serde_json::to_vec(&live_guard)?)?;
-    assert!(matches!(open_dir_journal(dir.path(), "challenger", 60_000, 10_000), Err(FormatError::Io(_))));
+    assert!(matches!(open_dir_journal(dir.path(), "challenger", 60_000, 10_000), Err(FormatError::LeaseContention { .. })));
     assert!(dir.child(EVICTION_LOCK_FILE_NAME).exists());
     Ok(())
 }

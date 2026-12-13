@@ -40,10 +40,7 @@ use curvebook_format::recovery::{CrashRecoveryJournal, JournalBackend, JournalRe
 use curvebook_format::{FormatError, normalize_command_params_in_place};
 use curvebook_platform::FileFingerprint;
 use serde_json::{Value, json};
-use undo::{
-    SingleCellDelta, UndoEntry, command_may_modify_checkpoints, command_may_modify_image_assets, document_allocated_cell_slots,
-    document_checkpoint_bytes,
-};
+use undo::{SingleCellDelta, UndoEntry, document_allocated_cell_slots, document_checkpoint_bytes};
 
 #[cfg(test)]
 mod dispatch_tests {
@@ -352,10 +349,9 @@ impl Session {
     /// atomic document snapshot.
     #[must_use]
     pub fn command_requires_wal_checkpoint(command_id: &str) -> bool {
-        if matches!(command_id, "edit.undo" | "edit.redo" | "project.createCheckpoint" | "table.excludeCellsWithReason") {
-            return true;
-        }
-        cmd::registry().get(command_id).is_some_and(|spec| spec.effects.contains(cmd::Effects::READS_FILESYSTEM))
+        cmd::registry()
+            .get(command_id)
+            .is_some_and(|spec| spec.effects.intersects(cmd::Effects::REQUIRES_WAL_CHECKPOINT.with(cmd::Effects::READS_FILESYSTEM)))
     }
 
     /// Record an already-executed command's effect to `journal` cleanly when `mutated` is true:
@@ -1267,9 +1263,9 @@ impl Session {
                 || matches!(&command, EngineCommand::TableImportPzfx(p) if !p.merge.unwrap_or(false))
                 || matches!(&command, EngineCommand::TableImportXlsx(p) if !p.merge.unwrap_or(false))
                 || (matches!(&command, EngineCommand::ProjectOpen(_)) && !opens_project_path);
-        let may_modify_checkpoints = !self.baseline_verified || command_may_modify_checkpoints(spec.id);
-        let omit_checkpoints = !command_may_modify_checkpoints(spec.id);
-        let omit_image_assets = !command_may_modify_image_assets(spec.id);
+        let may_modify_checkpoints = !self.baseline_verified || spec.effects.contains(cmd::Effects::MODIFIES_CHECKPOINTS);
+        let omit_checkpoints = !spec.effects.contains(cmd::Effects::MODIFIES_CHECKPOINTS);
+        let omit_image_assets = !spec.effects.contains(cmd::Effects::MODIFIES_IMAGE_ASSETS);
         let before_cp_verified = self.baseline_verified;
         let before_cp_len = self.doc.checkpoints.len();
         let before_assets_len = self.doc.image_assets.len();

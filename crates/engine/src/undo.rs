@@ -244,38 +244,3 @@ pub(crate) fn document_checkpoint_bytes(doc: &ProjectDocument) -> usize {
     let asset_bytes = doc.image_assets.iter().fold(0usize, |acc, asset| acc.saturating_add(asset.bytes.len()));
     cp_bytes.saturating_add(asset_bytes)
 }
-
-pub(crate) fn command_may_modify_checkpoints(command_id: &str) -> bool {
-    matches!(
-        command_id,
-        "file.new"
-            | "project.new"
-            | "project.open"
-            | "project.instantiateTemplate"
-            | "project.createCheckpoint"
-            | "project.deleteCheckpoint"
-            | "project.renameCheckpoint"
-            | "project.restoreCheckpoint"
-            | "table.importPrism"
-            | "table.importPzfx"
-            | "table.importXlsx"
-    )
-}
-
-pub(crate) fn command_may_modify_image_assets(command_id: &str) -> bool {
-    matches!(
-        command_id,
-        "file.new"
-            | "project.new"
-            | "project.open"
-            | "project.merge"
-            | "project.instantiateTemplate"
-            | "project.restoreCheckpoint"
-            | "edit.pasteImage"
-            | "graph.insertImage"
-            | "layout.insertImage"
-            | "table.importPrism"
-            | "table.importPzfx"
-            | "table.importXlsx"
-    )
-}

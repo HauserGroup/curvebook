@@ -80,8 +80,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::common::{
     KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, ci_cell,
-    count_cell, finite_ci_cell, init_result_sheet, is_ignored_non_numeric_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_scalar,
-    record_omitted_row_reason, resolve_selected_indices, sanitize_result_sheet_floats, text_cell, validate_selected_data_sets,
+    count_cell, finite_ci_cell, init_result_sheet, is_ignored_non_numeric_cell, mv_cell_token, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha,
+    push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices, validate_selected_data_sets,
 };
 use crate::cox_ext::{
     compute_cox_snell_rows, compute_cox_vifs, cox_aic_and_aicc_by_events, cox_profile_likelihood_ci, median_survival_ratio_ci,
@@ -2528,8 +2528,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             type TaggedKmCohort = (usize, String, Vec<SurvivalObservation>, Option<(usize, String)>);
             let (mut cohorts, mut accounting, ignored_non_numeric, multi_status) = match &sheet.archetype {
                 TableArchetype::Survival(table) => {
-                    validate_selected_data_sets(&spec.selected_data_sets, table.cohorts.len())?;
-                    let indices = resolve_selected_indices(&spec.selected_data_sets, table.cohorts.len());
+                    let indices = try_resolve_selected_indices(&spec.selected_data_sets, table.cohorts.len())?;
                     if indices.is_empty() {
                         return Err(StatsError::EmptyInput);
                     }
@@ -3634,21 +3633,6 @@ fn append_cox_curve_overlays(out: &mut ResultSheet, cox: &CoxPhResult) {
     }
 }
 
-fn mv_survival_token(cell: &Cell) -> Option<String> {
-    if cell.excluded {
-        return None;
-    }
-    match &cell.value {
-        CellValue::Empty => None,
-        CellValue::Text(s) => {
-            let trimmed = s.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_owned())
-        }
-        CellValue::Number(v) if v.is_finite() => Some(format!("{v}")),
-        CellValue::Number(_) => None,
-    }
-}
-
 fn is_binary_status_column(mv: &MultipleVariablesTable, col_idx: usize, event_code: Option<f64>, censored_code: Option<f64>) -> bool {
     let Some(var) = mv.variables.get(col_idx) else {
         return false;
@@ -3757,7 +3741,7 @@ fn collect_mv_km_for_status(
                 // excluded subject row with a placeholder negative time/status is skipped cleanly.
                 let mut toks = Vec::with_capacity(group_cols.len());
                 for &gc in group_cols {
-                    if let Some(tok) = mv.variables[gc].cells.get(r).and_then(mv_survival_token) {
+                    if let Some(tok) = mv.variables[gc].cells.get(r).and_then(mv_cell_token) {
                         toks.push(tok);
                     }
                 }
@@ -3859,8 +3843,7 @@ fn extract_mv_km_cohorts(
         }
     }
 
-    validate_selected_data_sets(selected, mv.variables.len())?;
-    let pool = resolve_selected_indices(selected, mv.variables.len());
+    let pool = try_resolve_selected_indices(selected, mv.variables.len())?;
 
     let explicit_group_set: Vec<usize> = if !mv_group_columns.is_empty() {
         mv_group_columns.to_vec()

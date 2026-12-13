@@ -2,7 +2,7 @@
 
 use curvebook_doc::{DataSheet, ObservationAccounting, ObservationAccountingKind, SubcolumnMode, TableArchetype, VariableRole, XColumnMode};
 
-use crate::common::{is_ignored_non_numeric_cell, record_omitted_row_reason, resolve_selected_indices, validate_selected_data_sets};
+use crate::common::{is_ignored_non_numeric_cell, record_omitted_row_reason, try_resolve_selected_indices, validate_selected_data_sets};
 use crate::error::StatsError;
 
 pub(super) struct ExtractedMiData {
@@ -201,7 +201,8 @@ fn collect_mi_column_indices(
             push_unique(&mut chosen, pred);
         }
         let extra = if !selected.is_empty() {
-            resolve_selected_indices(selected, total_cols)
+            // `selected` was validated in range and duplicate-free by the caller.
+            selected.to_vec()
         } else if response_column.is_some() && predictor_columns.is_empty() {
             (0..total_cols).collect()
         } else {
@@ -216,7 +217,7 @@ fn collect_mi_column_indices(
     }
 
     if !selected.is_empty() {
-        for idx in resolve_selected_indices(selected, total_cols) {
+        for idx in selected.iter().copied() {
             push_unique(&mut chosen, idx);
         }
         return chosen;
@@ -362,8 +363,7 @@ fn extract_xy_optional_columns(xy: &curvebook_doc::XyTable, selected: &[usize]) 
         return Err(StatsError::RequiresRawReplicates);
     }
     let total_cols = 1 + xy.data_sets.len();
-    validate_selected_data_sets(selected, total_cols)?;
-    let indices = resolve_selected_indices(selected, total_cols);
+    let indices = try_resolve_selected_indices(selected, total_cols)?;
     if indices.contains(&0) && xy_x_is_pre_summarized(xy) {
         return Err(StatsError::RequiresRawReplicates);
     }
@@ -449,11 +449,10 @@ fn extract_xy_optional_columns(xy: &curvebook_doc::XyTable, selected: &[usize]) 
 pub(super) fn extract_optional_columns_with_accounting(sheet: &DataSheet, selected: &[usize]) -> Result<ExtractedOptionalColumns, StatsError> {
     match &sheet.archetype {
         TableArchetype::MultipleVariables(mv) => {
-            validate_selected_data_sets(selected, mv.variables.len())?;
             let indices = if selected.is_empty() {
                 (0..mv.variables.len()).filter(|&idx| !matches!(mv.variables[idx].role, VariableRole::Categorical | VariableRole::Label)).collect()
             } else {
-                resolve_selected_indices(selected, mv.variables.len())
+                try_resolve_selected_indices(selected, mv.variables.len())?
             };
             let n_rows = mv.row_count();
             let mut labels = Vec::with_capacity(indices.len());
@@ -509,8 +508,7 @@ pub(super) fn extract_optional_columns_with_accounting(sheet: &DataSheet, select
             if matches!(col_tab.subcolumn_mode, SubcolumnMode::RawReplicates(k) if k > 1) {
                 return Err(StatsError::IncompatibleTable { analysis: "multivariate correlation", actual: curvebook_doc::TableKind::Column });
             }
-            validate_selected_data_sets(selected, col_tab.data_sets.len())?;
-            let indices = resolve_selected_indices(selected, col_tab.data_sets.len());
+            let indices = try_resolve_selected_indices(selected, col_tab.data_sets.len())?;
             let n_rows = col_tab.row_count();
             let mut labels = Vec::with_capacity(indices.len());
             let mut cols = Vec::with_capacity(indices.len());

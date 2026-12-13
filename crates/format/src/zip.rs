@@ -1087,7 +1087,7 @@ fn open_raw_archive_with_comment_fallback<'a>(bytes: &'a [u8], max_entries: Opti
             if has_zip64_eocd_sentinel(bytes)
                 && let FormatError::InvalidZip { reason } = first_err
             {
-                return Err(FormatError::InvalidZip { reason: reason.replace("invalid ZIP archive:", "invalid ZIP64 archive:") });
+                return Err(FormatError::UnsupportedZip64 { reason });
             }
             Err(first_err)
         }
@@ -1135,7 +1135,7 @@ fn open_raw_file_archive_with_comment_fallback(
         if has_zip64_eocd_sentinel(&tail)
             && let FormatError::InvalidZip { reason } = first_err
         {
-            return Err(FormatError::InvalidZip { reason: reason.replace("invalid ZIP archive:", "invalid ZIP64 archive:") });
+            return Err(FormatError::UnsupportedZip64 { reason });
         }
     }
     Err(first_err)

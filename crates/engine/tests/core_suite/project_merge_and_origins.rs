@@ -1004,3 +1004,53 @@ fn merge_preserves_legacy_unverified_link_markers_across_save_and_refresh() {
     let dst2_cell = sess_col_reopened.document().data_sheet(&SheetId::new("dst-2")).unwrap().cell(CellCoord::new(2, 0, 0)).unwrap();
     assert_eq!(dst2_cell.active_number(), Some(999.0), "manually entered 999 on collided dst-2 must survive refresh");
 }
+
+#[test]
+fn non_merge_table_imports_clear_file_path_and_authorized_external_links() {
+    use curvebook_format::ZipWriter;
+    use std::path::PathBuf;
+
+    let mut base_doc = ProjectDocument::new("Imported Source").unwrap();
+    let ds = DataSheet::new("d1", "Col", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap())).unwrap();
+    base_doc.add_data_sheet(ds).unwrap();
+
+    let pzfx_xml = curvebook_format::export_pzfx_bytes(&base_doc).unwrap().bytes;
+    let pzfx_str = String::from_utf8(pzfx_xml).unwrap();
+    let prism_bytes = curvebook_format::export_prism_bytes(&base_doc).unwrap().bytes;
+
+    let ws_xml = r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c t="inlineStr"><is><t>A</t></is></c></row><row r="2"><c><v>1</v></c></row></sheetData></worksheet>"#;
+    let mut xlsx_zip = ZipWriter::new();
+    xlsx_zip
+        .add_file(
+            "xl/workbook.xml",
+            br#"<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S1" sheetId="1" r:id="rId1"/></sheets></workbook>"#.to_vec(),
+        )
+        .unwrap();
+    xlsx_zip
+        .add_file(
+            "xl/_rels/workbook.xml.rels",
+            br#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#.to_vec(),
+        )
+        .unwrap();
+    xlsx_zip.add_file("xl/worksheets/sheet1.xml", ws_xml.as_bytes().to_vec()).unwrap();
+    let xlsx_bytes = xlsx_zip.finish().unwrap();
+
+    for (cmd, params) in [
+        ("table.importPzfx", json!({ "xml": pzfx_str, "merge": false })),
+        ("table.importPrism", json!({ "bytes": prism_bytes, "merge": false })),
+        ("table.importXlsx", json!({ "bytes": xlsx_bytes, "merge": false })),
+    ] {
+        let mut session = Session::new();
+        session.set_file_path(Some(PathBuf::from("/tmp/prior.curvebook")), false);
+        let trusted = std::env::temp_dir().join(format!("cb-trusted-link-{}.csv", std::process::id()));
+        std::fs::write(&trusted, b"1\n").unwrap();
+        session.authorize_external_link_path(&trusted).unwrap();
+        assert!(session.file_path().is_some());
+        assert!(!session.authorized_external_link_paths().is_empty());
+
+        session.execute(cmd, params).unwrap_or_else(|e| panic!("{cmd} failed: {e}"));
+        assert!(session.file_path().is_none(), "{cmd} (`merge: false`) must clear session file_path");
+        assert!(session.authorized_external_link_paths().is_empty(), "{cmd} (`merge: false`) must clear authorized external link paths");
+        let _ = std::fs::remove_file(&trusted);
+    }
+}

@@ -6,7 +6,7 @@ Registered commands: 136
 
 ### `file.new` — New Project
 
-- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA`
+- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA | MODIFIES_CHECKPOINTS | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `File/New Project`
 - **Shortcut:** `Cmd+N`
 - **Summary:** Create a fresh empty CurveBook project.
@@ -15,7 +15,7 @@ Registered commands: 136
 
 ### `project.createCheckpoint` — Create Checkpoint
 
-- **Effects:** `MUTATES_DOCUMENT`
+- **Effects:** `MUTATES_DOCUMENT | MODIFIES_CHECKPOINTS | REQUIRES_WAL_CHECKPOINT`
 - **Menu:** `File/Checkpoints/Create Checkpoint`
 - **Summary:** Save a named project snapshot checkpoint inside the document.
 - **Beginner note:** Captures a named milestone copy of all sheets so you can restore or branch back to it later.
@@ -23,7 +23,7 @@ Registered commands: 136
 
 ### `project.deleteCheckpoint` — Delete Checkpoint
 
-- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA`
+- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA | MODIFIES_CHECKPOINTS`
 - **Menu:** `File/Checkpoints/Delete Checkpoint`
 - **Summary:** Remove a named checkpoint from the project.
 - **Beginner note:** Deletes a stored checkpoint by ID or name without altering active data sheets.
@@ -55,7 +55,7 @@ Registered commands: 136
 
 ### `project.instantiateTemplate` — New Project from Template
 
-- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MAY_DISCARD_DATA`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MAY_DISCARD_DATA | MODIFIES_CHECKPOINTS | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `File/New From Template`
 - **Summary:** Create a new project from a `.cbtemplate` archive.
 - **Beginner note:** Loads a saved template with its analysis pipelines, graphs, and layouts ready for new experimental data.
@@ -71,7 +71,7 @@ Registered commands: 136
 
 ### `project.merge` — Merge Project
 
-- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `File/Merge Project...`
 - **Summary:** Merge sheets and referenced image assets from another `.curvebook`, `.curvebook.d/`, or `.cbtemplate` project into the active project.
 - **Beginner note:** Brings data tables, info sheets, results, graphs, layouts, and embedded images from another project into this project in one undoable step without changing the open project's file path.
@@ -79,7 +79,7 @@ Registered commands: 136
 
 ### `project.new` — New Project
 
-- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA`
+- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA | MODIFIES_CHECKPOINTS | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `File/New Project`
 - **Summary:** Create a fresh empty CurveBook project.
 - **Beginner note:** Creates a clean empty project document with an optional title; alias for `file.new`.
@@ -87,7 +87,7 @@ Registered commands: 136
 
 ### `project.open` — Open Project
 
-- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MAY_DISCARD_DATA`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MAY_DISCARD_DATA | MODIFIES_CHECKPOINTS | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `File/Open`
 - **Shortcut:** `Cmd+O`
 - **Summary:** Load a `.curvebook` archive or unpacked `.curvebook.d/` directory.
@@ -104,7 +104,7 @@ Registered commands: 136
 
 ### `project.restoreCheckpoint` — Restore Checkpoint
 
-- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA`
+- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA | MODIFIES_CHECKPOINTS | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `File/Checkpoints/Restore Checkpoint`
 - **Summary:** Restore the document to a previously saved named checkpoint.
 - **Beginner note:** Replaces the current sheets with the chosen checkpoint snapshot while keeping existing checkpoints intact.
@@ -131,7 +131,7 @@ Registered commands: 136
 
 ### `edit.pasteImage` — Paste Image
 
-- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `Edit/Paste Special/Paste Image`
 - **Summary:** Paste or insert a PNG, JPEG, or TIFF raster image onto a graph annotation or multi-panel layout.
 - **Beginner note:** Pastes an image from bytes, local file path, or existing project asset onto a graph or layout page.
@@ -147,7 +147,7 @@ Registered commands: 136
 
 ### `edit.redo` — Redo
 
-- **Effects:** `MUTATES_DOCUMENT`
+- **Effects:** `MUTATES_DOCUMENT | REQUIRES_WAL_CHECKPOINT`
 - **Menu:** `Edit/Redo`
 - **Shortcut:** `Cmd+Shift+Z`
 - **Summary:** Redo the most recently undone document edit.
@@ -156,7 +156,7 @@ Registered commands: 136
 
 ### `edit.undo` — Undo
 
-- **Effects:** `MUTATES_DOCUMENT`
+- **Effects:** `MUTATES_DOCUMENT | REQUIRES_WAL_CHECKPOINT`
 - **Menu:** `Edit/Undo`
 - **Shortcut:** `Cmd+Z`
 - **Summary:** Undo the most recent document-mutating command.
@@ -323,7 +323,7 @@ Registered commands: 136
 
 ### `table.excludeCellsWithReason` — Exclude Cells with Reason
 
-- **Effects:** `MUTATES_DOCUMENT`
+- **Effects:** `MUTATES_DOCUMENT | REQUIRES_WAL_CHECKPOINT`
 - **Menu:** `Edit/Exclusions/Exclude Cells with Reason`
 - **Summary:** Exclude cells and attach a structured audit reason tag, note, and UTC timestamp.
 - **Beginner note:** Exclude values while recording a reason tag and audit timestamp for review.
@@ -343,7 +343,7 @@ Registered commands: 136
 - **Menu:** `File/Export/Table CSV`
 - **Summary:** Export a data or result sheet to CSV/TSV text and optionally write atomically to disk.
 - **Beginner note:** Save a data or result table as CSV or TSV without changing the project.
-- **Parameters:** `decimal_separator` (string|null), `delimiter` (string|null), `neutralize_formulas` (boolean|null), `path` (string|null), `sheet_id*` (string)
+- **Parameters:** `decimal_separator` (string|null), `delimiter` (string|null), `neutralize_formulas` (boolean|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string)
 
 ### `table.importCsv` — Import CSV / TSV
 
@@ -363,7 +363,7 @@ Registered commands: 136
 
 ### `table.importPrism` — Import .prism files
 
-- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MAY_DISCARD_DATA`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MAY_DISCARD_DATA | MODIFIES_CHECKPOINTS | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `File/Import/.prism files`
 - **Summary:** Import .prism files from disk, base64, or raw byte array.
 - **Beginner note:** Open or merge .prism files into the project.
@@ -371,7 +371,7 @@ Registered commands: 136
 
 ### `table.importPzfx` — Import .pzfx files
 
-- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MAY_DISCARD_DATA`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MAY_DISCARD_DATA | MODIFIES_CHECKPOINTS | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `File/Import/.pzfx files`
 - **Summary:** Import .pzfx files from disk, inline XML string, or base64 payload.
 - **Beginner note:** Open or merge .pzfx files into the project.
@@ -387,7 +387,7 @@ Registered commands: 136
 
 ### `table.importXlsx` — Import XLSX Workbook
 
-- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MAY_DISCARD_DATA`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MAY_DISCARD_DATA | MODIFIES_CHECKPOINTS | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `File/Import/XLSX Workbook`
 - **Summary:** Import one or more worksheets (or list available sheets) from an .xlsx workbook file, base64, or byte array.
 - **Beginner note:** Open or merge worksheets from a spreadsheet workbook (.xlsx) into the project.
@@ -819,7 +819,7 @@ Registered commands: 136
 
 ### `graph.insertImage` — Insert Image on Graph
 
-- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `Insert/Image on Graph`
 - **Summary:** Embed a PNG, JPEG, or TIFF raster image annotation onto a graph sheet.
 - **Beginner note:** Inserts a microscopy micrograph, Western blot, or schematic photo onto a graph.
@@ -981,7 +981,7 @@ Registered commands: 136
 
 ### `layout.insertImage` — Insert Image on Layout
 
-- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | MODIFIES_IMAGE_ASSETS`
 - **Menu:** `Insert/Image on Layout`
 - **Summary:** Embed a PNG, JPEG, or TIFF raster image item onto a publication layout sheet.
 - **Beginner note:** Places a microscopy image, gel photo, or schematic panel onto a layout page.

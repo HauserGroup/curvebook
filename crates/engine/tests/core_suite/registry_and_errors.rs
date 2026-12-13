@@ -256,9 +256,11 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
             | FormatError::CsvParse { .. }
             | FormatError::XmlParse { .. } => ErrorCode::CorruptData,
             FormatError::Doc(inner) => expected_doc_code(inner),
-            FormatError::UnsupportedCompression { .. } | FormatError::InvalidArchiveKind { .. } | FormatError::UnsupportedFormat { .. } => {
-                ErrorCode::UnsupportedFormat
-            }
+            FormatError::LeaseContention { .. } => ErrorCode::Conflict,
+            FormatError::UnsupportedZip64 { .. }
+            | FormatError::UnsupportedCompression { .. }
+            | FormatError::InvalidArchiveKind { .. }
+            | FormatError::UnsupportedFormat { .. } => ErrorCode::UnsupportedFormat,
             FormatError::ZipBomb { .. }
             | FormatError::FileTooLarge { .. }
             | FormatError::XmlDepthExceeded { .. }
@@ -1072,5 +1074,51 @@ mod sheet_id_validation {
         ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "valid_sheet-1.ok", "kind": "column" }))?;
         assert!(session.document().data_sheet(&SheetId::new("valid_sheet-1.ok")).is_some());
         Ok(())
+    }
+
+    #[test]
+    fn registry_effects_declare_checkpoints_assets_and_wal_checkpoint_flags() {
+        use curvebook_engine::cmd::{Effects, registry};
+
+        let reg = registry();
+        assert!(reg.get("project.renameCheckpoint").is_none(), "stale command ID must not exist");
+
+        for id in [
+            "file.new",
+            "project.new",
+            "project.open",
+            "project.instantiateTemplate",
+            "project.createCheckpoint",
+            "project.deleteCheckpoint",
+            "project.restoreCheckpoint",
+            "table.importPrism",
+            "table.importPzfx",
+            "table.importXlsx",
+        ] {
+            let spec = reg.get(id).unwrap_or_else(|| panic!("missing command `{id}`"));
+            assert!(spec.effects.contains(Effects::MODIFIES_CHECKPOINTS), "`{id}` must declare MODIFIES_CHECKPOINTS");
+        }
+        for id in [
+            "file.new",
+            "project.new",
+            "project.open",
+            "project.merge",
+            "project.instantiateTemplate",
+            "project.restoreCheckpoint",
+            "edit.pasteImage",
+            "graph.insertImage",
+            "layout.insertImage",
+            "table.importPrism",
+            "table.importPzfx",
+            "table.importXlsx",
+        ] {
+            let spec = reg.get(id).unwrap_or_else(|| panic!("missing command `{id}`"));
+            assert!(spec.effects.contains(Effects::MODIFIES_IMAGE_ASSETS), "`{id}` must declare MODIFIES_IMAGE_ASSETS");
+        }
+        for id in ["edit.undo", "edit.redo", "project.createCheckpoint", "table.excludeCellsWithReason"] {
+            let spec = reg.get(id).unwrap_or_else(|| panic!("missing command `{id}`"));
+            assert!(spec.effects.contains(Effects::REQUIRES_WAL_CHECKPOINT), "`{id}` must declare REQUIRES_WAL_CHECKPOINT");
+            assert!(Session::command_requires_wal_checkpoint(id), "`{id}` must require WAL checkpoint");
+        }
     }
 }

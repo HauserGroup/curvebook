@@ -976,3 +976,28 @@ fn rv23_and_rv24_tex_text_escapes_and_unary_sign_after_cdot() {
     let fb = format_model_equation_tex("custom_dsl", Some("Y = a @ b + c * -3"), &[], false, 4);
     assert!(fb.contains(r"\cdot -3") && !fb.contains(r"\cdot - 3"), "{fb}");
 }
+
+#[test]
+fn all_builtin_equations_reject_empty_and_truncated_param_or_grad_slices_without_panicking() {
+    for entry in list_builtin_equations() {
+        let model = get_builtin_model(&entry.id).unwrap_or_else(|| panic!("missing builtin {}", entry.id));
+        let p_len = model.param_names().len();
+        let full_params = vec![1.0_f64; p_len];
+        let short_params = vec![1.0_f64; p_len.saturating_sub(1)];
+        let mut full_out = vec![0.0_f64; p_len];
+        let mut short_out = vec![0.0_f64; p_len.saturating_sub(1)];
+
+        assert!(model.eval(&[], &[], 0).is_none(), "{}: eval(&[], &[])", entry.id);
+        assert!(model.eval(&[1.0, 1.0], &[], 0).is_none(), "{}: eval(x, &[])", entry.id);
+        if p_len > 0 {
+            assert!(model.eval(&[1.0, 1.0], &short_params, 0).is_none(), "{}: eval(x, short_params)", entry.id);
+        }
+
+        assert!(!model.grad(&[], &[], 0, &mut []), "{}: grad(&[], &[], &mut [])", entry.id);
+        assert!(!model.grad(&[1.0, 1.0], &[], 0, &mut []), "{}: grad(x, &[], &mut [])", entry.id);
+        if p_len > 0 {
+            assert!(!model.grad(&[1.0, 1.0], &short_params, 0, &mut full_out), "{}: grad(x, short_params, full_out)", entry.id);
+            assert!(!model.grad(&[1.0, 1.0], &full_params, 0, &mut short_out), "{}: grad(x, full_params, short_out)", entry.id);
+        }
+    }
+}

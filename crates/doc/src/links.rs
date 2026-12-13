@@ -514,6 +514,20 @@ impl DataSheet {
             }
         }
         crate::ids::validate_floating_notes_metadata(&self.floating_notes)?;
+        let mut seen_notes = BTreeSet::new();
+        for note in &self.exclusion_notes {
+            if self.archetype.data_cell(note.coord).is_none() {
+                return Err(DocError::CellOutOfBounds { row: note.coord.row, col: note.coord.col, subcol: note.coord.subcol });
+            }
+            if !seen_notes.insert(note.coord) {
+                return Err(DocError::InvalidIdentifier { reason: "duplicate exclusion note coordinate" });
+            }
+            validate_title(&note.reason_tag)?;
+            validate_title(&note.timestamp_utc)?;
+            if note.note.len() > crate::ids::MAX_FLOATING_NOTE_BODY_BYTES {
+                return Err(DocError::TitleTooLong { byte_len: note.note.len(), max: crate::ids::MAX_FLOATING_NOTE_BODY_BYTES });
+            }
+        }
         if let Some(origin) = &self.origin {
             origin.validate()?;
         }

@@ -339,7 +339,10 @@ define_engine_commands!(
             shortcut: "Cmd+N",
             summary: "Create a fresh empty CurveBook project.",
             beginner: "Replaces the active workspace with an empty project document (preserving undo history in this session).",
-            effects: Effects::MUTATES_DOCUMENT.with(Effects::MAY_DISCARD_DATA),
+            effects: Effects::MUTATES_DOCUMENT
+                .with(Effects::MAY_DISCARD_DATA)
+                .with(Effects::MODIFIES_CHECKPOINTS)
+                .with(Effects::MODIFIES_IMAGE_ASSETS),
             enabled: helpers::always_enabled,
         },
         ProjectNew => {
@@ -351,7 +354,10 @@ define_engine_commands!(
             menu_path: "File/New Project",
             summary: "Create a fresh empty CurveBook project.",
             beginner: "Creates a clean empty project document with an optional title; alias for `file.new`.",
-            effects: Effects::MUTATES_DOCUMENT.with(Effects::MAY_DISCARD_DATA),
+            effects: Effects::MUTATES_DOCUMENT
+                .with(Effects::MAY_DISCARD_DATA)
+                .with(Effects::MODIFIES_CHECKPOINTS)
+                .with(Effects::MODIFIES_IMAGE_ASSETS),
             enabled: helpers::always_enabled,
         },
         ProjectOpen => {
@@ -364,7 +370,11 @@ define_engine_commands!(
             shortcut: "Cmd+O",
             summary: "Load a `.curvebook` archive or unpacked `.curvebook.d/` directory.",
             beginner: "Opens a project from a filesystem path or base64 archive payload and replaces the current session document.",
-            effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM).with(Effects::MAY_DISCARD_DATA),
+            effects: Effects::MUTATES_DOCUMENT
+                .with(Effects::READS_FILESYSTEM)
+                .with(Effects::MAY_DISCARD_DATA)
+                .with(Effects::MODIFIES_CHECKPOINTS)
+                .with(Effects::MODIFIES_IMAGE_ASSETS),
             enabled: helpers::always_enabled,
         },
         ProjectMerge => {
@@ -376,7 +386,7 @@ define_engine_commands!(
             menu_path: "File/Merge Project...",
             summary: "Merge sheets and referenced image assets from another `.curvebook`, `.curvebook.d/`, or `.cbtemplate` project into the active project.",
             beginner: "Brings data tables, info sheets, results, graphs, layouts, and embedded images from another project into this project in one undoable step without changing the open project's file path.",
-            effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM),
+            effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM).with(Effects::MODIFIES_IMAGE_ASSETS),
             enabled: helpers::always_enabled,
         },
         ProjectSave => {
@@ -437,7 +447,11 @@ define_engine_commands!(
             menu_path: "File/New From Template",
             summary: "Create a new project from a `.cbtemplate` archive.",
             beginner: "Loads a saved template with its analysis pipelines, graphs, and layouts ready for new experimental data.",
-            effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM).with(Effects::MAY_DISCARD_DATA),
+            effects: Effects::MUTATES_DOCUMENT
+                .with(Effects::READS_FILESYSTEM)
+                .with(Effects::MAY_DISCARD_DATA)
+                .with(Effects::MODIFIES_CHECKPOINTS)
+                .with(Effects::MODIFIES_IMAGE_ASSETS),
             enabled: helpers::always_enabled,
         },
         ProjectInspect => {
@@ -473,7 +487,7 @@ define_engine_commands!(
             menu_path: "File/Checkpoints/Create Checkpoint",
             summary: "Save a named project snapshot checkpoint inside the document.",
             beginner: "Captures a named milestone copy of all sheets so you can restore or branch back to it later.",
-            effects: Effects::MUTATES_DOCUMENT,
+            effects: Effects::MUTATES_DOCUMENT.with(Effects::MODIFIES_CHECKPOINTS).with(Effects::REQUIRES_WAL_CHECKPOINT),
             enabled: helpers::always_enabled,
         },
         ProjectListCheckpoints => {
@@ -498,7 +512,10 @@ define_engine_commands!(
             menu_path: "File/Checkpoints/Restore Checkpoint",
             summary: "Restore the document to a previously saved named checkpoint.",
             beginner: "Replaces the current sheets with the chosen checkpoint snapshot while keeping existing checkpoints intact.",
-            effects: Effects::MUTATES_DOCUMENT.with(Effects::MAY_DISCARD_DATA),
+            effects: Effects::MUTATES_DOCUMENT
+                .with(Effects::MAY_DISCARD_DATA)
+                .with(Effects::MODIFIES_CHECKPOINTS)
+                .with(Effects::MODIFIES_IMAGE_ASSETS),
             enabled: helpers::always_enabled,
         },
         ProjectDeleteCheckpoint => {
@@ -510,7 +527,7 @@ define_engine_commands!(
             menu_path: "File/Checkpoints/Delete Checkpoint",
             summary: "Remove a named checkpoint from the project.",
             beginner: "Deletes a stored checkpoint by ID or name without altering active data sheets.",
-            effects: Effects::MUTATES_DOCUMENT.with(Effects::MAY_DISCARD_DATA),
+            effects: Effects::MUTATES_DOCUMENT.with(Effects::MAY_DISCARD_DATA).with(Effects::MODIFIES_CHECKPOINTS),
             enabled: helpers::always_enabled,
         },
     }
@@ -525,7 +542,7 @@ define_engine_commands!(
             shortcut: "Cmd+Z",
             summary: "Undo the most recent document-mutating command.",
             beginner: "Restores the project snapshot captured immediately before the last edit; succeeds with mutated=false when the undo stack is empty.",
-            effects: Effects::MUTATES_DOCUMENT,
+            effects: Effects::MUTATES_DOCUMENT.with(Effects::REQUIRES_WAL_CHECKPOINT),
             input_schema: crate::cmd::params::empty_object_schema,
             enabled: helpers::always_enabled,
         },
@@ -539,7 +556,7 @@ define_engine_commands!(
             shortcut: "Cmd+Shift+Z",
             summary: "Redo the most recently undone document edit.",
             beginner: "Re-applies the project snapshot reverted by the last undo command; succeeds with mutated=false when the redo stack is empty.",
-            effects: Effects::MUTATES_DOCUMENT,
+            effects: Effects::MUTATES_DOCUMENT.with(Effects::REQUIRES_WAL_CHECKPOINT),
             input_schema: crate::cmd::params::empty_object_schema,
             enabled: helpers::always_enabled,
         },
@@ -564,7 +581,7 @@ define_engine_commands!(
             menu_path: "Edit/Paste Special/Paste Image",
             summary: "Paste or insert a PNG, JPEG, or TIFF raster image onto a graph annotation or multi-panel layout.",
             beginner: "Pastes an image from bytes, local file path, or existing project asset onto a graph or layout page.",
-            effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM),
+            effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM).with(Effects::MODIFIES_IMAGE_ASSETS),
             enabled: helpers::has_graph_or_layout,
         },
     }
@@ -858,7 +875,7 @@ define_engine_commands!(
             menu_path: "Edit/Exclusions/Exclude Cells with Reason",
             summary: "Exclude cells and attach a structured audit reason tag, note, and UTC timestamp.",
             beginner: "Exclude values while recording a reason tag and audit timestamp for review.",
-            effects: Effects::MUTATES_DOCUMENT,
+            effects: Effects::MUTATES_DOCUMENT.with(Effects::REQUIRES_WAL_CHECKPOINT),
             enabled: helpers::has_data_sheet,
         },
         TableExclusionAuditReport => {
@@ -1003,7 +1020,11 @@ define_engine_commands!(
             menu_path: "File/Import/.prism files",
             summary: "Import .prism files from disk, base64, or raw byte array.",
             beginner: "Open or merge .prism files into the project.",
-            effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM).with(Effects::MAY_DISCARD_DATA),
+            effects: Effects::MUTATES_DOCUMENT
+                .with(Effects::READS_FILESYSTEM)
+                .with(Effects::MAY_DISCARD_DATA)
+                .with(Effects::MODIFIES_CHECKPOINTS)
+                .with(Effects::MODIFIES_IMAGE_ASSETS),
             enabled: helpers::always_enabled,
         },
         TableImportPzfx => {
@@ -1015,7 +1036,11 @@ define_engine_commands!(
             menu_path: "File/Import/.pzfx files",
             summary: "Import .pzfx files from disk, inline XML string, or base64 payload.",
             beginner: "Open or merge .pzfx files into the project.",
-            effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM).with(Effects::MAY_DISCARD_DATA),
+            effects: Effects::MUTATES_DOCUMENT
+                .with(Effects::READS_FILESYSTEM)
+                .with(Effects::MAY_DISCARD_DATA)
+                .with(Effects::MODIFIES_CHECKPOINTS)
+                .with(Effects::MODIFIES_IMAGE_ASSETS),
             enabled: helpers::always_enabled,
         },
         TableImportXlsx => {
@@ -1027,7 +1052,11 @@ define_engine_commands!(
             menu_path: "File/Import/XLSX Workbook",
             summary: "Import one or more worksheets (or list available sheets) from an .xlsx workbook file, base64, or byte array.",
             beginner: "Open or merge worksheets from a spreadsheet workbook (.xlsx) into the project.",
-            effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM).with(Effects::MAY_DISCARD_DATA),
+            effects: Effects::MUTATES_DOCUMENT
+                .with(Effects::READS_FILESYSTEM)
+                .with(Effects::MAY_DISCARD_DATA)
+                .with(Effects::MODIFIES_CHECKPOINTS)
+                .with(Effects::MODIFIES_IMAGE_ASSETS),
             enabled: helpers::always_enabled,
         },
         TableSetVariableRole => {
@@ -1715,7 +1744,7 @@ define_engine_commands!(
             menu_path: "Insert/Image on Graph",
             summary: "Embed a PNG, JPEG, or TIFF raster image annotation onto a graph sheet.",
             beginner: "Inserts a microscopy micrograph, Western blot, or schematic photo onto a graph.",
-            effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM),
+            effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM).with(Effects::MODIFIES_IMAGE_ASSETS),
             enabled: helpers::has_graph_sheet,
         },
         GraphUpdateImage => {
@@ -1837,7 +1866,7 @@ define_engine_commands!(
             menu_path: "Insert/Image on Layout",
             summary: "Embed a PNG, JPEG, or TIFF raster image item onto a publication layout sheet.",
             beginner: "Places a microscopy image, gel photo, or schematic panel onto a layout page.",
-            effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM),
+            effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM).with(Effects::MODIFIES_IMAGE_ASSETS),
             enabled: helpers::has_layout_sheet,
         },
         LayoutUpdateImage => {

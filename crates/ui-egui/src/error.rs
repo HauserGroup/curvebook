@@ -18,7 +18,7 @@ pub enum UiError {
     /// Platform clipboard or pasteboard read/write failure.
     Clipboard(String),
     /// In-memory virtual workspace validation, limit, or archive error.
-    VirtualWorkspace(String),
+    VirtualWorkspace(FormatError),
     /// Invalid parameter, input value, or command option.
     InvalidParam(String),
     /// Requested sheet, dialog, target, or resource was not found.
@@ -41,11 +41,9 @@ impl fmt::Display for UiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Engine(err) => fmt::Display::fmt(err, f),
-            Self::Format(err) => fmt::Display::fmt(err, f),
+            Self::Format(err) | Self::VirtualWorkspace(err) => fmt::Display::fmt(err, f),
             Self::Io { context, source } => write!(f, "{context}: {source}"),
-            Self::Clipboard(msg) | Self::VirtualWorkspace(msg) | Self::InvalidParam(msg) | Self::NotFound(msg) | Self::DialogBlocked(msg) => {
-                f.write_str(msg)
-            }
+            Self::Clipboard(msg) | Self::InvalidParam(msg) | Self::NotFound(msg) | Self::DialogBlocked(msg) => f.write_str(msg),
             Self::Serialization(err) => fmt::Display::fmt(err, f),
         }
     }
@@ -55,10 +53,10 @@ impl std::error::Error for UiError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Engine(err) => Some(err),
-            Self::Format(err) => Some(err),
+            Self::Format(err) | Self::VirtualWorkspace(err) => Some(err),
             Self::Io { source, .. } => Some(source),
             Self::Serialization(err) => Some(err),
-            Self::Clipboard(_) | Self::VirtualWorkspace(_) | Self::InvalidParam(_) | Self::NotFound(_) | Self::DialogBlocked(_) => None,
+            Self::Clipboard(_) | Self::InvalidParam(_) | Self::NotFound(_) | Self::DialogBlocked(_) => None,
         }
     }
 }
