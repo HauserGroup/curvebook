@@ -186,8 +186,7 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                     Ok(res)
                 }
                 ActiveDialog::FormatEmbeddedTable { .. } => {
-                    let doc = app.document().clone();
-                    let intent = app.canvas_dialogs.format_embedded_table.commit_intent(&doc);
+                    let intent = app.canvas_dialogs.format_embedded_table.commit_intent(app.session.document());
                     commit_single_intent(app, intent, act != "apply")
                 }
                 ActiveDialog::FormatImage { .. } => commit_single_intent(app, app.canvas_dialogs.format_image.commit_intent(), act != "apply"),
@@ -331,8 +330,8 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                 ActiveDialog::RandomSampleRows { .. } => commit_single_intent(app, app.canvas_dialogs.random_sample_rows.commit_intent(), true),
                 ActiveDialog::SimulateDistributions => commit_single_intent(app, app.canvas_dialogs.simulate_distributions.commit_intent(), true),
                 ActiveDialog::InsertModelEquation { .. } => {
-                    let doc = app.document().clone();
-                    commit_single_intent(app, app.canvas_dialogs.insert_model_equation.commit_intent(Some(&doc)), true)
+                    let intent = app.canvas_dialogs.insert_model_equation.commit_intent(Some(app.session.document()));
+                    commit_single_intent(app, intent, true)
                 }
                 ActiveDialog::CreateGraph { .. } => commit_single_intent(app, app.canvas_dialogs.create_graph.commit_intent(), true),
                 ActiveDialog::EqualizeScaling { .. } => commit_single_intent(app, app.canvas_dialogs.equalize_scaling.commit_intent(), true),
@@ -352,8 +351,8 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                             timestamp_utc: None,
                         },
                     ))?;
-                    let doc = app.document().clone();
-                    app.canvas_dialogs.checkpoints.name_draft = format!("Checkpoint {}", doc.checkpoints.len() + 1);
+                    let next_checkpoint = app.session.document().checkpoints.len() + 1;
+                    app.canvas_dialogs.checkpoints.name_draft = format!("Checkpoint {next_checkpoint}");
                     app.canvas_dialogs.checkpoints.note_draft.clear();
                     app.interaction.text_field_buffers.remove("checkpoints.name");
                     app.interaction.text_field_buffers.remove("checkpoints.note");
@@ -480,11 +479,10 @@ fn apply_ext01_default_nonlinear_equation(doc: &ProjectDocument, analyze: &Analy
 }
 
 fn stage_pending_analysis_create(app: &mut UiApp, pending_extract: Option<(SheetId, String)>) -> Result<Value, EngineError> {
-    let doc = app.document().clone();
     let src_id = app.canvas_dialogs.analyze.source_sheet_id.clone().ok_or_else(|| bad_input("Analyze selection incomplete"))?;
     let mut kind = app.canvas_dialogs.analyze.build_analysis_kind().ok_or_else(|| bad_input("Analyze selection incomplete"))?;
     if let AnalysisKind::NonlinearRegression(nl) = &mut kind
-        && let Some(suggested) = resolve_ext01_equation(&doc, &app.canvas_dialogs.analyze, &src_id, &nl.mv_x_columns)
+        && let Some(suggested) = resolve_ext01_equation(app.session.document(), &app.canvas_dialogs.analyze, &src_id, &nl.mv_x_columns)
     {
         nl.equation_id = suggested;
     }
@@ -504,7 +502,7 @@ fn stage_pending_analysis_create(app: &mut UiApp, pending_extract: Option<(Sheet
     app.canvas_dialogs.analyze.duplicate_choice = crate::dialogs_canvas::DuplicateChoice::CreateNew;
     app.canvas_dialogs.analyze.duplicate_target_id = None;
 
-    let draft_id = app.canvas_dialogs.open_edit_parameters_for_create(&doc, spec, pending_extract);
+    let draft_id = app.canvas_dialogs.open_edit_parameters_for_create(app.session.document(), spec, pending_extract);
     app.canvas_dialogs.edit_params.mv_corr.copy_graph_flags_from(&az_mv_corr);
     Ok(json!({
         "action": "ok",
@@ -802,8 +800,7 @@ fn commit_analyze_sheet_action(app: &mut UiApp, params: &Value) -> Result<Value,
 }
 
 fn stage_existing_edit_parameters(app: &mut UiApp, target_id: &SheetId) -> Result<Value, EngineError> {
-    let doc = app.document().clone();
-    if doc.result_sheet(target_id).is_none() {
+    if app.session.document().result_sheet(target_id).is_none() {
         return Err(EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{}` not found", target_id.as_str())));
     }
     super::fit_modal::reset_session_drafts(&mut app.egui_views.fit_modal);
@@ -816,7 +813,7 @@ fn stage_existing_edit_parameters(app: &mut UiApp, target_id: &SheetId) -> Resul
     app.canvas_dialogs.analyze.duplicate_choice = crate::dialogs_canvas::DuplicateChoice::CreateNew;
     app.canvas_dialogs.analyze.duplicate_target_id = None;
 
-    if !app.canvas_dialogs.open_edit_parameters(&doc, target_id) {
+    if !app.canvas_dialogs.open_edit_parameters(app.session.document(), target_id) {
         return Err(EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{}` not found", target_id.as_str())));
     }
     Ok(json!({
@@ -842,7 +839,6 @@ fn commit_duplicate_prompt(app: &mut UiApp, existing_ids: &[SheetId], params: &V
         Some(v) => Some(v),
         None => params.get("fields").and_then(Value::as_object).and_then(|f| f.get("choice")),
     };
-    let doc_snap = app.document().clone();
     let intent = match raw_choice {
         None | Some(Value::Null) => {
             if app.canvas_dialogs.analyze.duplicate_choice == crate::dialogs_canvas::DuplicateChoice::ModifyExisting {
@@ -861,7 +857,7 @@ fn commit_duplicate_prompt(app: &mut UiApp, existing_ids: &[SheetId], params: &V
                 let choice = AnalyzeDuplicateChoice::ModifyExisting(target_id);
                 app.canvas_dialogs
                     .analyze
-                    .resolve_duplicate_choice_for_doc(Some(&doc_snap), &choice)
+                    .resolve_duplicate_choice_for_doc(Some(app.session.document()), &choice)
                     .ok_or_else(|| bad_input("failed to resolve duplicate analysis choice"))?
             } else {
                 app.canvas_dialogs
@@ -884,7 +880,7 @@ fn commit_duplicate_prompt(app: &mut UiApp, existing_ids: &[SheetId], params: &V
             };
             app.canvas_dialogs
                 .analyze
-                .resolve_duplicate_choice_for_doc(Some(&doc_snap), &choice)
+                .resolve_duplicate_choice_for_doc(Some(app.session.document()), &choice)
                 .ok_or_else(|| bad_input("failed to resolve duplicate analysis choice"))?
         }
     };
@@ -943,8 +939,8 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
             None
         }
     });
-    let doc = app.document().clone();
-    let mut intents = app.canvas_dialogs.edit_params.commit_intents(Some(&doc));
+    let doc = app.session.document();
+    let mut intents = app.canvas_dialogs.edit_params.commit_intents(Some(doc));
     if !was_pending_create
         && create_normalize_graph
         && let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog
@@ -1013,8 +1009,7 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
             mode: None,
         }));
         if let Ok(sid) = SheetId::try_new(new_id) {
-            let doc_after = app.document().clone();
-            app.canvas_dialogs.on_sheet_selected_with_auto_modal(&doc_after, &sid, false);
+            app.canvas_dialogs.on_sheet_selected_with_auto_modal(app.session.document(), &sid, false);
         }
     }
     Ok(json!({ "action": action, "mutated": primary_out.mutated, "closed": close, "payload": primary_out.payload }))

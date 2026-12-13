@@ -43,7 +43,7 @@ pub struct ImportPreviewEguiState {
     pub values_per_row_draft: String,
     pub link_id_draft: String,
     pub cached_snapshot_revision: u64,
-    pub cached_snapshot: Option<SpreadsheetPreviewSnapshot>,
+    pub cached_snapshot: Option<std::sync::Arc<SpreadsheetPreviewSnapshot>>,
     pub numeric_errors: std::collections::BTreeMap<&'static str, String>,
 }
 
@@ -100,15 +100,15 @@ impl ImportPreviewEguiState {
         }
     }
 
-    fn preview_for(&mut self, st: &ImportState) -> SpreadsheetPreviewSnapshot {
+    fn preview_for(&mut self, st: &ImportState) -> std::sync::Arc<SpreadsheetPreviewSnapshot> {
         if self.cached_snapshot_revision == st.revision
             && let Some(ref snap) = self.cached_snapshot
         {
-            return snap.clone();
+            return std::sync::Arc::clone(snap);
         }
-        let snap = st.compute_preview();
+        let snap = std::sync::Arc::new(st.compute_preview());
         self.cached_snapshot_revision = st.revision;
-        self.cached_snapshot = Some(snap.clone());
+        self.cached_snapshot = Some(std::sync::Arc::clone(&snap));
         snap
     }
 }
@@ -118,7 +118,7 @@ struct PreviewModalShared<'a> {
     ui_state: &'a mut ImportPreviewEguiState,
     st: std::borrow::Cow<'a, ImportState>,
     dirty: bool,
-    snapshot: SpreadsheetPreviewSnapshot,
+    snapshot: std::sync::Arc<SpreadsheetPreviewSnapshot>,
     tokens: &'a Tokens,
     locale: &'static str,
     body_w: f32,

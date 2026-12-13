@@ -1412,15 +1412,15 @@ impl UiApp {
 
     /// Synchronize split-pane assignment and focus after `sheet.select` (`I3.6`).
     pub(crate) fn sync_split_after_sheet_select(&mut self, prev_active: Option<&SheetId>) {
-        let doc = self.session.document().clone();
+        let doc = self.session.document();
         if let Some(active_id) = doc.active_sheet_id.clone() {
             let last_sec = self.egui_views.center_stage.focused_split_pane == egui_shell::center_stage::SplitPaneSlot::Secondary;
-            if let Some(next_sec) = self.split.on_navigator_select(&doc, prev_active, &active_id, last_sec) {
+            if let Some(next_sec) = self.split.on_navigator_select(doc, prev_active, &active_id, last_sec) {
                 self.egui_views.center_stage.focused_split_pane =
                     if next_sec { egui_shell::center_stage::SplitPaneSlot::Secondary } else { egui_shell::center_stage::SplitPaneSlot::Primary };
             }
         } else {
-            self.split.sync_pin_invariants(&doc);
+            self.split.sync_pin_invariants(doc);
         }
     }
 
@@ -1453,8 +1453,7 @@ impl UiApp {
         if command_id == "sheet.select" {
             self.sync_split_after_sheet_select(None);
         } else if command_id == "sheet.delete" {
-            let doc = self.session.document().clone();
-            self.split.sync_pin_invariants(&doc);
+            self.split.sync_pin_invariants(self.session.document());
         }
         if sync_views {
             self.sync_views();
@@ -1533,8 +1532,7 @@ impl UiApp {
         if command_id == "sheet.select" {
             self.sync_split_after_sheet_select(prev_active.as_ref());
         } else if command_id == "sheet.delete" {
-            let doc = self.session.document().clone();
-            self.split.sync_pin_invariants(&doc);
+            self.split.sync_pin_invariants(self.session.document());
         }
         self.sync_views();
         Ok(outcome)

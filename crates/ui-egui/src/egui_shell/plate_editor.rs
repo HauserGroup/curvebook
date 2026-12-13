@@ -462,7 +462,12 @@ fn render_plate_layout_subtab(ui: &mut Ui, rcx: &mut super::ShellRenderCtx<'_>, 
     let ir = &rcx.app.grid.import_reshape;
     let rows = geom.rows();
     let cols = geom.cols();
-    let mut roles = materialize_plate_roles(&ir.plate_roles, geom);
+    if state.roles_cache.geometry != Some(geom) || state.roles_cache.raw != ir.plate_roles {
+        state.roles_cache.roles = materialize_plate_roles(&ir.plate_roles, geom);
+        state.roles_cache.raw.clone_from(&ir.plate_roles);
+        state.roles_cache.geometry = Some(geom);
+    }
+    let mut roles = state.roles_cache.roles.clone();
 
     // Clamp selection to active geometry
     if let Some((r, c)) = state.sel_anchor
@@ -796,13 +801,13 @@ fn render_plate_interactive_grid_section(
                 for c in 0..cols {
                     let x = ox + hdr_w + (c as f32) * (cell_w + gap);
                     let rect = Rect::from_min_size(pos2(x, y), vec2(cell_w, cell_h));
-                    let well_label = geom.well_label(r, c).unwrap_or_else(|_| format!("R{r}C{c}"));
-                    let wid = format!("import_plate.well.{well_label}");
                     let resp = grid_ui.interact(rect, Id::unique(("plate_well", r, c)), Sense::click_and_drag());
+                    let visible = grid_ui.is_rect_visible(rect);
+                    let well_label = if visible { geom.well_label(r, c).unwrap_or_else(|_| format!("R{r}C{c}")) } else { String::new() };
                     let role = &roles[r * cols + c];
                     let is_sel = sel_rect.is_some_and(|(r0, r1, c0, c1)| (r0..=r1).contains(&r) && (c0..=c1).contains(&c));
 
-                    if grid_ui.is_rect_visible(rect) {
+                    if visible {
                         let fill = match role {
                             PlateWellRole::Excluded => tokens.panel_bg,
                             PlateWellRole::Blank => blend_tint(tokens.surface_bg, tokens.text_muted, 0.20),
@@ -831,7 +836,7 @@ fn render_plate_interactive_grid_section(
                         );
                     }
 
-                    if resp.hovered() {
+                    if visible && resp.hovered() {
                         let _ = resp.clone().on_hover_text(role_tooltip(role, &well_label));
                     }
                     if resp.is_pointer_button_down_on() && grid_ui.input(|i| i.pointer.primary_pressed()) {
@@ -857,8 +862,11 @@ fn render_plate_interactive_grid_section(
                         }
                     }
 
-                    let tip_val = role_tooltip(role, &well_label);
-                    FormCtx::modal(grid_ui, tokens, meta).record_modal(&resp, &wid, "gridcell", &well_label, Some(tip_val), true);
+                    if visible {
+                        let wid = format!("import_plate.well.{well_label}");
+                        let tip_val = role_tooltip(role, &well_label);
+                        FormCtx::modal(grid_ui, tokens, meta).record_modal(&resp, &wid, "gridcell", &well_label, Some(tip_val), true);
+                    }
                 }
             }
         });

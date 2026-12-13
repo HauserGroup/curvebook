@@ -11,17 +11,16 @@ use curvebook_fit::tex_format::{
     format_linear_regression_equation_tex, format_model_equation_tex_for_dataset, format_number_sig_figs, format_polynomial_equation_tex,
 };
 use curvebook_math::SafeClamp;
-use curvebook_palette::Rgba8;
 use curvebook_text::StyleToggle;
 use curvebook_tools::{
     AxisKind, GridCellCoord, ImeEvent, InlineTextKey, InlineTextModifiers, InlineTextOutcome, InlineTextSession, InlineTextTarget,
 };
-use egui::{Color32, CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use egui::{CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use serde_json::json;
 
 use crate::UiApp;
 use crate::egui_shell::ui_kit::{LinkButtonSpec, TooltipSpec, link_button, show_floating_tooltip};
-use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, rgba8_to_color32};
+use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::inspect::ZLayer;
 
 use super::context_menus::render_graph_context_menu;
@@ -374,11 +373,9 @@ pub(super) fn should_show_km_track(gs: &GraphSheet) -> bool {
     gs.spec.kind == GraphKind::Survival && gs.spec.survival_number_at_risk
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub(super) struct KmCohortRiskRow {
-    pub(super) label: String,
-    pub(super) color: Color32,
     pub(super) counts: Vec<usize>,
 }
 
@@ -388,15 +385,15 @@ fn render_km_number_at_risk_track(
     state: &mut CanvasViewEguiState,
     meta: &mut FrameInspectMeta,
 ) -> Option<Rect> {
-    let GraphOverlayCtx { gs, doc, scene, paper_rect, tokens, locale_preset, .. } = *ov;
+    let GraphOverlayCtx { gs, doc, scene, paper_rect, locale_preset, .. } = *ov;
     let ticks = extract_x_axis_ticks_pt(gs, scene, locale_preset);
     if ticks.is_empty() {
         state.km_at_risk_rows = 0;
         return None;
     }
-    let rows = build_km_risk_rows(gs, doc, &ticks, tokens);
-    state.km_at_risk_rows = rows.len();
-    if rows.is_empty() {
+    let row_count = km_cohort_count(gs, doc);
+    state.km_at_risk_rows = row_count;
+    if row_count == 0 {
         return None;
     }
 
@@ -421,7 +418,7 @@ fn render_km_number_at_risk_track(
                 role: "label",
                 label: "Kaplan-Meier Number at Risk",
                 command_id: None,
-                value: Some(json!({ "cohorts": rows.len(), "ticks": ticks.len() })),
+                value: Some(json!({ "cohorts": row_count, "ticks": ticks.len() })),
                 enabled: true,
                 disabled_reason: None,
                 z_layer: ZLayer::FloatingOverlay,
@@ -469,24 +466,17 @@ fn extract_x_axis_ticks_pt(gs: &GraphSheet, scene: &ChartScene, locale_preset: &
     out
 }
 
-fn gdo_primary_color(gdo: &GraphicalDataObject) -> Option<Rgba8> {
-    match gdo {
-        GraphicalDataObject::ScatterAndLine { marker, line, area_fill, .. } => {
-            marker.as_ref().map(|m| m.fill_color).or_else(|| line.as_ref().map(|l| l.color)).or_else(|| area_fill.as_ref().map(|a| a.fill_color))
-        }
-        GraphicalDataObject::BarWithReplicates { fill_color, .. }
-        | GraphicalDataObject::BoxAndWhisker { fill_color, .. }
-        | GraphicalDataObject::Violin { fill_color, .. }
-        | GraphicalDataObject::FloatingBar { fill_color, .. } => Some(*fill_color),
-        GraphicalDataObject::AlignedDotPlot { marker, .. } => Some(marker.fill_color),
-        GraphicalDataObject::BeforeAfterLines { line_color, .. } | GraphicalDataObject::KaplanMeierStep { line_color, .. } => Some(*line_color),
-        GraphicalDataObject::PartsOfWhole { .. } => None,
+/// Number of Kaplan-Meier "number at risk" rows (one per survival cohort) without materialising per-tick counts.
+fn km_cohort_count(gs: &GraphSheet, doc: &ProjectDocument) -> usize {
+    match doc.data_sheet(&gs.spec.primary_source_sheet_id).map(|ds| &ds.archetype) {
+        Some(curvebook_doc::TableArchetype::Survival(surv)) => surv.cohorts.len(),
+        _ => 0,
     }
 }
 
-pub(super) fn build_km_risk_rows(gs: &GraphSheet, doc: &ProjectDocument, ticks: &[(f64, f64)], tokens: &Tokens) -> Vec<KmCohortRiskRow> {
+#[cfg(test)]
+pub(super) fn build_km_risk_rows(gs: &GraphSheet, doc: &ProjectDocument, ticks: &[(f64, f64)]) -> Vec<KmCohortRiskRow> {
     let mut out = Vec::new();
-    let palette = crate::egui_shell::OKABE_ITO_SERIES_PALETTE;
     let ds_opt = doc.data_sheet(&gs.spec.primary_source_sheet_id);
     let Some(ds) = ds_opt else {
         return out;
@@ -517,18 +507,9 @@ pub(super) fn build_km_risk_rows(gs: &GraphSheet, doc: &ProjectDocument, ticks: 
                     .collect(),
             };
             let counts = ticks.iter().map(|&(t_val, _)| times.iter().filter(|&&t| t >= t_val - 1e-9).count()).collect();
-            let col = gs
-                .spec
-                .series
-                .get(c_idx)
-                .and_then(|s| gdo_primary_color(&s.gdo))
-                .map(rgba8_to_color32)
-                .unwrap_or_else(|| palette[c_idx % palette.len()]);
-            let label = if cohort.title.trim().is_empty() { format!("Cohort {}", c_idx + 1) } else { cohort.title.clone() };
-            out.push(KmCohortRiskRow { label, color: col, counts });
+            out.push(KmCohortRiskRow { counts });
         }
     }
-    let _ = tokens;
     out
 }
 

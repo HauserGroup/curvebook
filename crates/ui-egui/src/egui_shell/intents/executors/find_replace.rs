@@ -35,17 +35,17 @@ pub(super) fn apply_search_and_find_intent(app: &mut UiApp, intent: UiIntent) ->
             app.egui_views.command_palette.just_opened = true;
         }
         UiIntent::OpenAnalyzeWithCatalog { catalog_id } => {
-            let doc = app.session.document().clone();
-            if let Some(source_id) = resolve_active_or_first_data_sheet_id(&doc)
-                && app.canvas_dialogs.open_analyze_dialog(&doc, &source_id)
+            let doc = app.session.document();
+            if let Some(source_id) = resolve_active_or_first_data_sheet_id(doc)
+                && app.canvas_dialogs.open_analyze_dialog(doc, &source_id)
             {
                 app.canvas_dialogs.analyze.select_catalog_entry(&catalog_id);
             }
         }
         UiIntent::OpenFitWithEquation { equation_id } => {
-            let doc = app.session.document().clone();
-            if let Some(source_id) = resolve_active_or_first_data_sheet_id(&doc)
-                && app.canvas_dialogs.open_analyze_dialog(&doc, &source_id)
+            let doc = app.session.document();
+            if let Some(source_id) = resolve_active_or_first_data_sheet_id(doc)
+                && app.canvas_dialogs.open_analyze_dialog(doc, &source_id)
             {
                 app.canvas_dialogs.analyze.select_catalog_entry("fit.nonlinear");
                 app.canvas_dialogs.analyze.set_equation_id(equation_id);

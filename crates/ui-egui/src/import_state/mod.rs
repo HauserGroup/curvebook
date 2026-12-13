@@ -490,6 +490,13 @@ impl ImportState {
     /// Close the 5-stage Import & Paste Special / Paste Link wizard.
     pub fn close_wizard(&mut self) {
         self.open = false;
+        self.release_raw_buffers();
+    }
+
+    /// Drop the (potentially multi-megabyte) raw file buffers once the wizard is committed or cancelled.
+    pub fn release_raw_buffers(&mut self) {
+        self.raw_text = String::new();
+        self.raw_bytes_cache = Vec::new();
     }
 
     /// Return `true` when spreadsheet bytes or delimited text are loaded and ready to preview.

@@ -11,6 +11,7 @@ use crate::modal_predicates::ControlEnablement;
 use super::super::form_ctx::{FormCtx, StepperRowSpec};
 use super::super::ui_kit::{LinkButtonSpec, TooltipMode, TooltipSpec, link_button};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+use super::InitialGuessCache;
 use super::helpers::{extract_fit_data_points, format_fit_number, parse_fit_number, update_param_rule};
 use super::{FitModalEguiState, FitTabCtx};
 
@@ -23,7 +24,7 @@ pub(super) fn render_fit_constrain_tab(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let FitTabCtx { result_sheet_id, doc, spec, nl, param_names, locale_preset } = *tab_ctx;
+    let FitTabCtx { result_sheet_id, doc, spec, nl, param_names, locale_preset, .. } = *tab_ctx;
     let mut form = FormCtx::modal(ui, tokens, meta);
     form.section_title("Parameter Constraints, Sharing & Constant Hooks");
     if state.inline_hook_param.as_ref().is_some_and(|p| !param_names.contains(p)) {
@@ -254,12 +255,23 @@ pub(super) fn render_fit_initial_tab(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let FitTabCtx { doc, spec, nl, param_names, locale_preset, .. } = *tab_ctx;
+    let FitTabCtx { result_sheet_id, doc, spec, nl, param_names, locale_preset, mutation_seq } = *tab_ctx;
     let mut form = FormCtx::modal(ui, tokens, meta);
     form.section_title("Initial Parameter Guesses");
-    let data_points = extract_fit_data_points(doc, spec, nl);
-    let has_data = !data_points.is_empty();
-    let heuristic_vals = resolve_model_from_spec(nl).ok().map(|m| m.initial_guess(&data_points)).unwrap_or_default();
+    let fresh =
+        state.initial_guess_cache.as_ref().is_some_and(|c| c.mutation_seq == mutation_seq && c.result_sheet_id == *result_sheet_id && c.nl == *nl);
+    if !fresh {
+        let data_points = extract_fit_data_points(doc, spec, nl);
+        let heuristic_vals = resolve_model_from_spec(nl).ok().map(|m| m.initial_guess(&data_points)).unwrap_or_default();
+        state.initial_guess_cache = Some(InitialGuessCache {
+            mutation_seq,
+            result_sheet_id: result_sheet_id.clone(),
+            nl: nl.clone(),
+            has_data: !data_points.is_empty(),
+            heuristic_vals,
+        });
+    }
+    let (has_data, heuristic_vals) = state.initial_guess_cache.as_ref().map(|c| (c.has_data, c.heuristic_vals.clone())).unwrap_or_default();
     let en = ControlEnablement::enabled();
 
     for (idx, p) in param_names.iter().enumerate() {

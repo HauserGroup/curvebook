@@ -1096,7 +1096,6 @@ fn evaluate_edit_params_widget(
     {
         return r4_row_t_lognormal_mode(m.nonparametric);
     }
-    let reml_active = is_reml_mixed_effects_active(edit, doc);
     if norm.contains("repeatedmeasures") && norm.contains("tab") {
         return r1_repeated_measures_tab(edit.paired_or_matched);
     }
@@ -1106,7 +1105,7 @@ fn evaluate_edit_params_widget(
         || norm == "editsphericity"
         || norm == "sphericity"
     {
-        return r1b_sphericity_correction(edit.paired_or_matched, reml_active);
+        return r1b_sphericity_correction(edit.paired_or_matched, is_reml_mixed_effects_active(edit, doc));
     }
     let is_df_button = matches!(widget_id, "edit.rm.df.kr" | "edit.rm.df.sat") || norm.contains("dfkenwardroger") || norm.contains("dfsatterthwaite");
     if is_df_button {
@@ -1118,7 +1117,7 @@ fn evaluate_edit_params_widget(
     if norm.contains("reml") || norm.contains("residualcov") {
         return r1_sphericity_or_reml_control(edit.paired_or_matched);
     }
-    if let Some(en) = evaluate_edit_params_post_hoc_widget(edit, widget_id, &norm, reml_active) {
+    if let Some(en) = evaluate_edit_params_post_hoc_widget(edit, doc, widget_id, &norm) {
         return en;
     }
     if let Some(AnalysisKind::TwoGroupComparison(two)) = edit.draft.as_ref().map(|s| &s.kind) {
@@ -1302,9 +1301,9 @@ fn classify_post_hoc_widget_method(widget_id: &str, norm: &str) -> Option<Multip
 
 fn evaluate_edit_params_post_hoc_widget(
     edit: &EditAnalysisParametersState,
+    doc: &ProjectDocument,
     widget_id: &str,
     norm: &str,
-    reml_active: bool,
 ) -> Option<ControlEnablement> {
     if widget_id.starts_with("edit.post_hoc.control_col.") || norm.contains("controlcolumn") {
         let method = match edit.draft.as_ref().map(|s| &s.kind) {
@@ -1317,7 +1316,7 @@ fn evaluate_edit_params_post_hoc_widget(
         return Some(r3_control_column_picker(edit.compare_against_control, method));
     }
     if let Some(m) = classify_post_hoc_widget_method(widget_id, norm) {
-        return Some(r1b_post_hoc_option_enabled(edit.assume_gaussian, reml_active, m));
+        return Some(r1b_post_hoc_option_enabled(edit.assume_gaussian, is_reml_mixed_effects_active(edit, doc), m));
     }
     if norm.contains("posthoc") {
         return Some(r2_post_hoc_option_enabled(edit.assume_gaussian, true));

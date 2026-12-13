@@ -1637,3 +1637,21 @@ mod aud09_remediation_tests {
         Ok(())
     }
 }
+
+#[test]
+fn issue_cb870_import_dialog_fingerprint_tracks_import_edits() {
+    let mut dialogs = CanvasDialogState { active_dialog: ActiveDialog::ImportDataPreview, ..Default::default() };
+    let reshape = crate::ImportReshapeState::default();
+    let before = dialogs.active_dialog_fingerprint(1, &reshape);
+    assert_eq!(before, dialogs.active_dialog_fingerprint(1, &reshape), "fingerprint must be stable for unchanged state");
+    assert_ne!(before, dialogs.active_dialog_fingerprint(2, &reshape), "an import preview edit must change the fingerprint");
+
+    dialogs.active_dialog = ActiveDialog::ImportReshape;
+    let before = dialogs.active_dialog_fingerprint(1, &reshape);
+    let mut edited = reshape.clone();
+    edited.title.push_str(" edited");
+    assert_ne!(before, dialogs.active_dialog_fingerprint(1, &edited), "a reshape edit must change the fingerprint");
+
+    dialogs.active_dialog = ActiveDialog::None;
+    assert_eq!(dialogs.active_dialog_fingerprint(1, &reshape), None);
+}
