@@ -223,13 +223,13 @@ fn char_advance_em_with_typography(
         return sym_adv;
     }
     let (adv, source) = typography.resolve_advance_em(family, weight, slope, ch);
-    if let Some(mut source) = source
+    if let Some(source) = source
         && !ch.is_whitespace()
         && let Some(events) = fallbacks.as_deref_mut()
     {
-        if matches!(source, FontFallbackSource::CleanroomStrokeOutline) && !typography.has_primary_face() {
-            source = FontFallbackSource::MissingExportFont;
-        }
+        // Without a bundled or custom export font every non-primary advance is a missing-font
+        // fallback, whichever host or cleanroom source supplied it (R32.1 `missing_export_font`).
+        let source = if typography.has_primary_face() { source } else { FontFallbackSource::MissingExportFont };
         record_fallback_event(events, source, ch);
     }
     adv
