@@ -274,19 +274,26 @@ fn dunnett_two_sided_crit_scales(alpha: f64, df: f64, scales: &[(f64, f64)]) -> 
     let mut lo = (0.99 * student_t_two_sided_isf(alpha, df)?).max(0.0);
     let mut hi = 1.02 * student_t_two_sided_isf((alpha / m).max(f64::MIN_POSITIVE), df)? + 0.05;
 
+    let mut lo_ok = false;
     for _ in 0..MAX_BRACKET_STEPS {
-        if dunnett_two_sided_p_scales(lo, df, scales)? >= alpha || lo == 0.0 {
+        if dunnett_two_sided_p_scales(lo, df, scales)? >= alpha {
+            lo_ok = true;
+            break;
+        }
+        if lo == 0.0 {
             break;
         }
         lo *= 0.5;
     }
+    let mut hi_ok = false;
     for _ in 0..MAX_BRACKET_STEPS {
         if dunnett_two_sided_p_scales(hi, df, scales)? <= alpha {
+            hi_ok = true;
             break;
         }
         hi *= 1.5;
     }
-    if dunnett_two_sided_p_scales(lo, df, scales)? < alpha || dunnett_two_sided_p_scales(hi, df, scales)? > alpha {
+    if !(lo_ok || dunnett_two_sided_p_scales(lo, df, scales)? >= alpha) || !(hi_ok || dunnett_two_sided_p_scales(hi, df, scales)? <= alpha) {
         return Err(MathError::NotConverged { algorithm: "dunnett_two_sided_crit_loadings", iterations: MAX_BRACKET_STEPS });
     }
 
@@ -341,19 +348,23 @@ fn dunnett_one_sided_crit_scales(alpha: f64, df: f64, scales: &[(f64, f64)]) -> 
     let mut lo = t_single.min(t_bonf) - 0.5;
     let mut hi = t_single.max(t_bonf) + 0.5;
 
+    let mut lo_ok = false;
     for _ in 0..MAX_BRACKET_STEPS {
         if dunnett_one_sided_p_scales(lo, df, scales)? >= alpha {
+            lo_ok = true;
             break;
         }
         lo -= lo.abs() + 2.0;
     }
+    let mut hi_ok = false;
     for _ in 0..MAX_BRACKET_STEPS {
         if dunnett_one_sided_p_scales(hi, df, scales)? <= alpha {
+            hi_ok = true;
             break;
         }
         hi += hi.abs() + 2.0;
     }
-    if dunnett_one_sided_p_scales(lo, df, scales)? < alpha || dunnett_one_sided_p_scales(hi, df, scales)? > alpha {
+    if !(lo_ok || dunnett_one_sided_p_scales(lo, df, scales)? >= alpha) || !(hi_ok || dunnett_one_sided_p_scales(hi, df, scales)? <= alpha) {
         return Err(MathError::NotConverged { algorithm: "dunnett_one_sided_crit_loadings", iterations: MAX_BRACKET_STEPS });
     }
 

@@ -423,6 +423,10 @@ fn resolve_linked_graph_for_compile<'a>(
     }
 
     let mut effective = graph.clone();
+    // Unlinked member domains are slot-independent: compile each member at most once per call
+    // and reuse the `(x, y)` domains for both the X and Y link groups.
+    let mut member_domains: std::collections::HashMap<&curvebook_doc::SheetId, Option<DomainPair>> = std::collections::HashMap::new();
+    type DomainPair = (Option<(f64, f64)>, Option<(f64, f64)>);
     for (slot, group_opt) in [(AxisSlot::X, x_group), (AxisSlot::Y, y_group)] {
         let Some(group) = group_opt else { continue };
         if !effective.spec.axis_is_linkable(slot) {
@@ -446,14 +450,16 @@ fn resolve_linked_graph_for_compile<'a>(
         let mut union_lo = f64::INFINITY;
         let mut union_hi = f64::NEG_INFINITY;
         for member_id in &group.members {
-            let Some(member_graph) = doc.graph_sheet(member_id) else { continue };
-            let Ok(member_scene) = compile_graph_internal(member_graph, doc, options, typography, scene::AxisLabelSuppression::default(), false)
-            else {
-                continue;
-            };
+            let pair = *member_domains.entry(member_id).or_insert_with(|| {
+                let member_graph = doc.graph_sheet(member_id)?;
+                compile_graph_internal(member_graph, doc, options, typography, scene::AxisLabelSuppression::default(), false)
+                    .ok()
+                    .map(|scene| (scene.resolved_x_domain, scene.resolved_y_domain))
+            });
+            let Some((x_domain, y_domain)) = pair else { continue };
             let domain = match slot {
-                AxisSlot::X => member_scene.resolved_x_domain,
-                AxisSlot::Y => member_scene.resolved_y_domain,
+                AxisSlot::X => x_domain,
+                AxisSlot::Y => y_domain,
             };
             if let Some((lo, hi)) = domain
                 && lo.is_finite()
