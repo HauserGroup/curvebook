@@ -464,6 +464,9 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
             sync_edit_params_from_power_wizard(app);
         }
         UiIntent::CommitPowerWizard { action } => {
+            if dialog_actions::is_stale_gui_dialog_action(app, &action) {
+                return Ok(UiIntentOutcome::ShellUpdated);
+            }
             let result = dialog_actions::execute_dialog_button_action(app, &action)?;
             if !power_studio::is_power_studio_dialog_active(app) {
                 power_studio::reset_results_transient_state(&mut app.egui_views.power_studio);
