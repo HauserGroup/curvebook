@@ -667,8 +667,11 @@ fn cli_batch_template_convert_perf_bench_mcp_and_exit_codes() -> GateResult {
     assert_eq!(perf_json["ok"], json!(all_within), "perf `ok` must be the conjunction of its budget flags");
     if all_within {
         assert_eq!(perf.status.code(), Some(0), "perf within budget must exit 0\nstdout:\n{perf_stdout}");
+        assert!(perf_json.get("error").is_none(), "perf within budget must not include error field: {perf_json}");
     } else {
         assert_eq!(perf.status.code(), Some(1), "perf over budget must exit 1\nstdout:\n{perf_stdout}");
+        let message = perf_json["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("G12 performance budget exceeded"), "unexpected perf error: {perf_json}");
     }
     // CB-736: `--json` stdout is exactly one document; an over-budget run reports `ok: false`
     // in that report instead of appending a second error envelope.

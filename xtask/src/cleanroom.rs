@@ -171,7 +171,7 @@ pub(crate) fn handle_zip_error(display_path: &str, bytes: &[u8], allow_packaged:
 
 pub(crate) fn scan_non_zip_bytes(display_path: &str, bytes: &[u8], depth: usize, allow_packaged: bool, hits: &mut Vec<CleanroomHit>) {
     let lp = display_path.to_ascii_lowercase();
-    if lp.ends_with(".svgz") || (bytes.starts_with(&[0x1F, 0x8B]) && !lp.ends_with(".tar.gz") && !lp.ends_with(".tgz")) {
+    if lp.ends_with(".svgz") || lp.ends_with(".tar.gz") || lp.ends_with(".tgz") || bytes.starts_with(&[0x1F, 0x8B]) {
         if depth >= MAX_ARCHIVE_DEPTH {
             push_hit(hits, display_path, 1, "nested archive depth exceeded");
         } else if let Ok(raw) = inflate_gzip_bounded(bytes) {
@@ -464,5 +464,24 @@ mod tests {
         for f in ["a.txt", "b.txt", "c.txt", "d.txt"] {
             assert!(split_hits.iter().any(|h| h.path == f), "cross-line cleanroom violation in {f} missed: {split_hits:?}");
         }
+    }
+
+    #[test]
+    fn cleanroom_inflates_and_scans_tar_gz_and_tgz_archives() {
+        use std::io::Write as _;
+
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(b"header\0<GraphPadPrismFile PrismXMLVersion=\"5.00\"/>\0").unwrap();
+        let gz_bytes = enc.finish().unwrap();
+
+        for name in ["nested/bundle.tar.gz", "nested/bundle.tgz"] {
+            let mut hits = Vec::new();
+            super::scan_non_zip_bytes(name, &gz_bytes, 0, true, &mut hits);
+            assert!(hits.iter().any(|h| h.path == name && h.signature == "<GraphPadPrismFile"), "expected cleanroom hit inside {name}, got {hits:?}");
+        }
+
+        let mut corrupt_hits = Vec::new();
+        super::scan_non_zip_bytes("nested/corrupt.tar.gz", b"not-valid-gzip", 0, true, &mut corrupt_hits);
+        assert!(corrupt_hits.iter().any(|h| h.signature.contains("corrupt or oversized")), "corrupt .tar.gz must fail closed, got {corrupt_hits:?}");
     }
 }

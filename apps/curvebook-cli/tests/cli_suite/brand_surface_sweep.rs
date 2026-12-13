@@ -26,8 +26,8 @@ use curvebook_ui_egui::{
 };
 
 use xtask::brands::{
-    BrandHit, check_html_metadata, check_i18n_catalog_entries, check_labeled_text_runs, check_manifest_metadata, check_mcp_rpc_response,
-    check_pdf_metadata, check_svg_metadata, check_text_runs, check_text_runs_strict, check_ui_text_run, check_window_title,
+    BrandHit, check_html_metadata_checked, check_i18n_catalog_entries, check_labeled_text_runs, check_manifest_metadata, check_mcp_rpc_response,
+    check_pdf_metadata_checked, check_svg_metadata_checked, check_text_runs, check_text_runs_strict, check_ui_text_run, check_window_title,
 };
 
 fn import_cmd_id() -> String {
@@ -321,20 +321,20 @@ fn check_export_metadata_sweep(doc: &ProjectDocument, hits: &mut Vec<BrandHit>) 
     scene.title = String::from("Dose-Response Inhibition");
 
     let svg = render_svg(&scene, &SvgExportOptions::default()).map_err(|e| format!("sweep render_svg: {e}"))?;
-    hits.extend(check_svg_metadata("export:render_svg", &svg));
+    hits.extend(check_svg_metadata_checked("export:render_svg", &svg)?);
 
     let pdf_ascii = render_pdf(&scene, &PdfExportOptions::default()).map_err(|e| format!("sweep render_pdf: {e}"))?;
-    hits.extend(check_pdf_metadata("export:render_pdf", &pdf_ascii));
+    hits.extend(check_pdf_metadata_checked("export:render_pdf", &pdf_ascii)?);
 
     let mut unicode_scene = scene.clone();
     unicode_scene.title = String::from("Étude Dose–Réponse — αβγ");
     let pdf_unicode = render_pdf(&unicode_scene, &PdfExportOptions::default()).map_err(|e| format!("sweep unicode render_pdf: {e}"))?;
-    hits.extend(check_pdf_metadata("export:render_pdf:unicode", &pdf_unicode));
+    hits.extend(check_pdf_metadata_checked("export:render_pdf:unicode", &pdf_unicode)?);
 
     let bundle = ClipboardBundle::from_scene(&scene, 144)?;
-    hits.extend(check_svg_metadata("clipboard:svg", &bundle.svg));
-    hits.extend(check_pdf_metadata("clipboard:pdf", &bundle.pdf_bytes));
-    hits.extend(check_html_metadata("clipboard:html", &bundle.html));
+    hits.extend(check_svg_metadata_checked("clipboard:svg", &bundle.svg)?);
+    hits.extend(check_pdf_metadata_checked("clipboard:pdf", &bundle.pdf_bytes)?);
+    hits.extend(check_html_metadata_checked("clipboard:html", &bundle.html)?);
 
     for (label, bytes_res) in
         [("archive:project:manifest.json", save_project_bytes(doc)), ("archive:template:manifest.json", save_template_bytes(doc))]
@@ -1244,7 +1244,7 @@ fn r021_mcp_packaging_and_command_artefacts_strictly_clean() -> Result<(), Strin
         }
     }
     let index_html = fs::read_to_string(root.join("docs/index.html")).map_err(|e| e.to_string())?;
-    let index_hits = check_html_metadata("docs/index.html", &index_html);
+    let index_hits = check_html_metadata_checked("docs/index.html", &index_html)?;
     if let Some(first) = index_hits.first() {
         return Err(format!("docs/index.html:{} leaked `{}`", first.line, first.brand));
     }

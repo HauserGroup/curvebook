@@ -137,11 +137,15 @@ pub(super) fn check_integration_test_binaries_cached(root: &Path, cache: &mut Wo
     let mut pkg_dirs = Vec::new();
     for group in ["crates", "apps", "tools"] {
         let dir = root.join(group);
-        if is_real_dir(&dir)
-            && let Ok(entries) = read_dir_paths_sorted(&dir)
-        {
-            for n in entries.into_iter().filter(|p| is_real_dir(p)).filter_map(|p| p.file_name().and_then(|s| s.to_str()).map(str::to_owned)) {
-                pkg_dirs.push(format!("{group}/{n}"));
+        if is_real_dir(&dir) {
+            match read_dir_paths_sorted(&dir) {
+                Ok(entries) => {
+                    for n in entries.into_iter().filter(|p| is_real_dir(p)).filter_map(|p| p.file_name().and_then(|s| s.to_str()).map(str::to_owned))
+                    {
+                        pkg_dirs.push(format!("{group}/{n}"));
+                    }
+                }
+                Err(_) => push_hyg(violations, group, 1, "io-error", "unreadable directory"),
             }
         }
     }
@@ -151,8 +155,16 @@ pub(super) fn check_integration_test_binaries_cached(root: &Path, cache: &mut Wo
     for pkg_rel in pkg_dirs {
         check_banned_src_modules(root, &pkg_rel, cache, violations);
         let tests_dir = root.join(&pkg_rel).join("tests");
-        let Ok(entries) = (is_real_dir(&tests_dir)).then(|| read_dir_paths_sorted(&tests_dir)).transpose() else { continue };
-        let Some(entries) = entries else { continue };
+        if !is_real_dir(&tests_dir) {
+            continue;
+        }
+        let entries = match read_dir_paths_sorted(&tests_dir) {
+            Ok(entries) => entries,
+            Err(_) => {
+                push_hyg(violations, format!("{pkg_rel}/tests"), 1, "io-error", "unreadable directory");
+                continue;
+            }
+        };
         let is_special = |name: &str| {
             name.starts_with("r10_")
                 || name.starts_with("human_wf_")
@@ -186,12 +198,16 @@ pub(super) fn check_integration_test_binaries_cached(root: &Path, cache: &mut Wo
         }
 
         let mut all_test_rs = Vec::new();
-        let _ = walk_file_paths(
+        if walk_file_paths(
             &tests_dir,
             &|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.')),
             &|p| has_ext_ci(p, &["rs"]),
             &mut all_test_rs,
-        );
+        )
+        .is_err()
+        {
+            push_hyg(violations, format!("{pkg_rel}/tests"), 1, "io-error", "unreadable directory");
+        }
         for path in all_test_rs {
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
             let Ok(rel) = rel_slash(root, &path) else { continue };
@@ -237,7 +253,14 @@ pub(super) fn check_lint_policy_cached(root: &Path, cache: &mut WorkspaceRsCache
             push_hyg(violations, group, 1, "io-error", "symlinked directory");
             continue;
         }
-        for path in read_dir_paths_sorted(&group_dir).unwrap_or_default() {
+        let entries = match read_dir_paths_sorted(&group_dir) {
+            Ok(entries) => entries,
+            Err(_) => {
+                push_hyg(violations, group, 1, "io-error", "unreadable directory");
+                continue;
+            }
+        };
+        for path in entries {
             let (Some(dir_str), Ok(emeta)) = (path.file_name().and_then(|n| n.to_str()), std::fs::symlink_metadata(&path)) else { continue };
             let pkg_rel = format!("{group}/{dir_str}");
             if emeta.file_type().is_symlink() {
@@ -353,4 +376,50 @@ fn find_lint_escape<'a>(src: &str, lint: &'a str) -> Option<&'a str> {
         }
     }
     None
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    use super::{check_integration_test_binaries, check_lint_policy};
+    use crate::scan_util::test_support::TestDir;
+
+    struct ChmodGuard(PathBuf);
+    impl Drop for ChmodGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    #[test]
+    fn unreadable_dirs_emit_io_error_violations_instead_of_passing() {
+        let dir = TestDir::new("lint-policy-unreadable-dirs");
+        dir.write("Cargo.toml", "[workspace.lints.clippy]\nstring_slice = \"deny\"\n");
+        let unreadable_tests = dir.path().join("crates/demo/tests");
+        std::fs::create_dir_all(&unreadable_tests).unwrap();
+        std::fs::set_permissions(&unreadable_tests, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let _guard_tests = ChmodGuard(unreadable_tests.clone());
+        if std::fs::read_dir(&unreadable_tests).is_ok() {
+            return; // running as root ignores 0o000 permissions
+        }
+
+        let bin_violations = check_integration_test_binaries(dir.path());
+        assert!(
+            bin_violations.iter().any(|v| v.rule == "io-error" && v.path == "crates/demo/tests"),
+            "unreadable tests/ dir must emit io-error violation: {bin_violations:?}"
+        );
+
+        let unreadable_apps = dir.path().join("apps");
+        std::fs::create_dir_all(&unreadable_apps).unwrap();
+        std::fs::set_permissions(&unreadable_apps, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let _guard_apps = ChmodGuard(unreadable_apps.clone());
+
+        let policy_violations = check_lint_policy(dir.path());
+        assert!(
+            policy_violations.iter().any(|v| v.rule == "io-error" && v.path == "apps"),
+            "unreadable apps/ dir must emit io-error violation: {policy_violations:?}"
+        );
+    }
 }
