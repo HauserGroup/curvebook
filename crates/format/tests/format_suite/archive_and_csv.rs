@@ -744,3 +744,73 @@ fn multi_subcolumn_x_and_quoted_locale_numbers_roundtrip() {
     let eu = import_csv_to_datasheet("eu-q", "EU", eu_csv, TableKind::Xy, SubcolumnMode::Single, &eu_opts).unwrap();
     assert_eq!((eu.cell(CellCoord::new(0, 0, 0)), eu.cell(CellCoord::new(1, 0, 0))), (Some(&Cell::number(1.25)), Some(&Cell::number(2.50))));
 }
+
+#[test]
+fn nested_csv_headerless_and_jagged_rows_preserve_all_columns() {
+    let headerless = "1,2,3,4\n5,6,7,8\n";
+    let opts = CsvOptions { header_rows: 0, ..CsvOptions::default() };
+    let ds = import_csv_to_datasheet("nested-hdrless", "Nested Headerless", headerless, TableKind::Nested, SubcolumnMode::RawReplicates(2), &opts)
+        .expect("headerless nested CSV must import");
+    let TableArchetype::Nested(nested) = &ds.archetype else {
+        panic!("expected Nested table");
+    };
+    assert_eq!(nested.groups.len(), 2, "4 columns with Replicates(2) must produce 2 groups");
+    assert_eq!(nested.groups[0].cells[0], vec![Cell::number(1.0), Cell::number(2.0)]);
+    assert_eq!(nested.groups[1].cells[1], vec![Cell::number(7.0), Cell::number(8.0)]);
+
+    let jagged = "G1_A,G1_B\n10,20,30\n40,50,60\n";
+    let j_opts = CsvOptions { header_rows: 1, ..CsvOptions::default() };
+    let j_ds = import_csv_to_datasheet("nested-jagged", "Nested Jagged", jagged, TableKind::Nested, SubcolumnMode::RawReplicates(1), &j_opts)
+        .expect("jagged nested CSV");
+    let TableArchetype::Nested(j_nested) = &j_ds.archetype else {
+        panic!("expected Nested table");
+    };
+    assert_eq!(j_nested.groups.len(), 3, "trailing jagged data column must not be dropped");
+    assert_eq!(j_nested.groups[2].cells[0], vec![Cell::number(30.0)]);
+    assert_eq!(j_nested.groups[2].cells[1], vec![Cell::number(60.0)]);
+}
+
+#[test]
+fn xy_multi_subcolumn_csv_roundtrip_strips_formula_guard_from_x_title() {
+    let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSdN }, SubcolumnMode::Single, 1, 2).unwrap();
+    xy.x_title = String::from("-log(M)");
+    xy.set_x_subcell(0, 0, Cell::number(-6.0)).unwrap();
+    xy.set_x_subcell(0, 1, Cell::number(0.1)).unwrap();
+    xy.set_x_subcell(0, 2, Cell::number(3.0)).unwrap();
+    xy.data_sets[0].cells[0][0] = Cell::number(42.0);
+    let ds = DataSheet::new("xy-formula", "Dose", TableArchetype::Xy(xy)).unwrap();
+
+    let csv = export_datasheet_to_csv(&ds, &CsvOptions::default()).unwrap();
+    assert!(csv.starts_with("'-log(M):Mean"), "expected formula guard on export, got: {csv}");
+
+    let re = import_csv_to_datasheet("xy-formula-re", "Dose", &csv, TableKind::Xy, SubcolumnMode::Single, &CsvOptions::default()).unwrap();
+    let TableArchetype::Xy(re_xy) = &re.archetype else {
+        panic!("expected Xy");
+    };
+    assert_eq!(re_xy.x_title, "-log(M)");
+}
+
+#[test]
+fn validate_project_document_skip_image_assets_flags() {
+    use curvebook_doc::{ImageMimeKind, ProjectImageAsset};
+    use curvebook_format::{
+        validate_project_document, validate_project_document_skip_checkpoints, validate_project_document_skip_checkpoints_and_image_assets,
+        validate_project_document_with_flags,
+    };
+
+    let mut doc = ProjectDocument::new("Asset Validation").unwrap();
+    // Corrupt asset digest/payload that full validation rejects, while skip-image-assets skips re-hashing.
+    doc.image_assets.push(ProjectImageAsset {
+        asset_id: String::from("sha256-0000000000000000000000000000000000000000000000000000000000000000"),
+        media_type: ImageMimeKind::Png,
+        pixel_size: (1, 1),
+        bytes: vec![1, 2, 3, 4],
+    });
+
+    assert!(validate_project_document(&doc).is_err());
+    assert!(validate_project_document_skip_checkpoints(&doc).is_err());
+    assert!(validate_project_document_with_flags(&doc, false, true).is_err());
+    assert!(validate_project_document_skip_checkpoints_and_image_assets(&doc).is_ok());
+    assert!(validate_project_document_with_flags(&doc, true, false).is_ok());
+    assert!(validate_project_document_with_flags(&doc, false, false).is_ok());
+}

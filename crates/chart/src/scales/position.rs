@@ -55,9 +55,11 @@ pub fn dodge_span_interval(x0: f64, x1: f64, index: usize, count: usize, edge_pa
     if count <= 1 {
         return (lo, hi);
     }
-    let span = (hi - lo).max(0.5);
+    // No minimum-width floor: a bin narrower than half a point must not be inflated past its own
+    // edges into neighbouring bins (callers skip degenerate bins).
+    let span = hi - lo;
     let pad = edge_pad_fraction.clamp_or_lo(0.0, 0.25) * span;
-    let usable = (span - 2.0 * pad).max(0.5);
+    let usable = (span - 2.0 * pad).max(0.0);
     let sub_w = usable / (count as f64);
     let start = lo + pad + (index as f64) * sub_w;
     (start, start + sub_w)

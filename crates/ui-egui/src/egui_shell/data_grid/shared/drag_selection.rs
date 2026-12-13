@@ -134,7 +134,15 @@ fn classify_drag_start(
         }
         if let Some((col, subcol)) = geom.flat_data_to_coord(flat_all - geom.x_subcols) {
             let coord = GridCellCoord::new(row, col, subcol);
-            let anchor = if shift { mctx.app.grid.tool.anchor.unwrap_or(coord) } else { coord };
+            let anchor = if shift {
+                mctx.app.grid.selection_belongs_to(&ds.id).then_some(mctx.app.grid.tool.anchor).flatten().map_or(coord, |a| {
+                    let c = a.col.min(geom.col_count.saturating_sub(1));
+                    let max_sub = geom.col_span_flat(c).1.saturating_sub(1);
+                    GridCellCoord::new(a.row.min(geom.row_count.saturating_sub(1)), c, a.subcol.min(max_sub))
+                })
+            } else {
+                coord
+            };
             return Some((GridDragOrigin::DataCells { anchor }, false));
         }
         return None;
@@ -149,7 +157,11 @@ fn classify_drag_start(
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let row = ((rel_y / geom.row_h).floor() as usize).min(geom.row_count - 1);
-        let anchor_row = if shift { mctx.app.grid.tool.anchor.map_or(row, |a| a.row).min(geom.row_count - 1) } else { row };
+        let anchor_row = if shift {
+            mctx.app.grid.selection_belongs_to(&ds.id).then_some(mctx.app.grid.tool.anchor).flatten().map_or(row, |a| a.row).min(geom.row_count - 1)
+        } else {
+            row
+        };
         return Some((GridDragOrigin::RowHeaders { anchor_row }, false));
     }
 
@@ -174,7 +186,17 @@ fn classify_drag_start(
             }
             let (_, span_subs) = geom.col_span_flat(col);
             if is_tier1 {
-                let anchor_col = if shift { mctx.app.grid.tool.anchor.map_or(col, |a| a.col).min(geom.col_count - 1) } else { col };
+                let anchor_col = if shift {
+                    mctx.app
+                        .grid
+                        .selection_belongs_to(&ds.id)
+                        .then_some(mctx.app.grid.tool.anchor)
+                        .flatten()
+                        .map_or(col, |a| a.col)
+                        .min(geom.col_count - 1)
+                } else {
+                    col
+                };
                 let (_, anchor_subs) = geom.col_span_flat(anchor_col);
                 return Some((GridDragOrigin::ColHeaders { anchor_col, anchor_sub: 0, anchor_subs, whole_col: true }, !ds.frozen));
             }

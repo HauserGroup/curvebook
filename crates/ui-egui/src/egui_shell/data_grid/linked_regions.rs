@@ -134,6 +134,9 @@ pub(super) fn render_link_provenance_strip(ui: &mut Ui, mctx: &MultiGridCtx<'_>,
 }
 
 pub(super) fn render_linked_region_guard_popover(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &mut MultiGridFrameState<'_>) -> bool {
+    if mctx.modal_blocked {
+        return false;
+    }
     let Some(pop) = fstate.state.active_link_popover.clone() else {
         return false;
     };

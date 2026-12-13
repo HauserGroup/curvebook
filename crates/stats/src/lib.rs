@@ -203,10 +203,10 @@ pub fn run_analysis_cancellable(
         AnalysisKind::OneWayAnova(a) => anova::run_one_way_anova(sheet, spec, a).map_err(CancellableStatsError::from),
         AnalysisKind::FactorialAnova(f) => anova::run_factorial_anova(sheet, spec, f).map_err(CancellableStatsError::from),
         AnalysisKind::NestedComparison(n) => anova::run_nested_analysis(sheet, spec, n).map_err(CancellableStatsError::from),
-        AnalysisKind::Contingency(c) => categorical::run_contingency_analysis(sheet, spec, c).map_err(CancellableStatsError::from),
+        AnalysisKind::Contingency(c) => categorical::run_contingency_analysis_cancellable(sheet, spec, c, cancelled),
         AnalysisKind::Survival(s) => survival::run_survival_analysis(sheet, spec, s).map_err(CancellableStatsError::from),
         AnalysisKind::RocCurve(r) => roc::run_roc_analysis(sheet, spec, r).map_err(CancellableStatsError::from),
-        AnalysisKind::GeneralizedLinearModel(g) => regression::run_glm_analysis(sheet, spec, g).map_err(CancellableStatsError::from),
+        AnalysisKind::GeneralizedLinearModel(g) => regression::run_glm_analysis_cancellable(sheet, spec, g, cancelled),
         AnalysisKind::Multivariate(m) => multivariate::run_multivariate_analysis_cancellable(sheet, spec, m, cancelled),
         AnalysisKind::Transform(_)
         | AnalysisKind::FitSplineLowess(_)

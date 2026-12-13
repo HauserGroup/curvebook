@@ -25,10 +25,17 @@ struct RawCase {
     notes: Option<String>,
     #[serde(default)]
     assertions: Option<Vec<Assertion>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_present_expected")]
     expected: Option<ExpectedValue>,
     #[serde(default)]
     comparator: Option<Comparator>,
+}
+
+fn deserialize_present_expected<'de, D>(deserializer: D) -> Result<Option<ExpectedValue>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    ExpectedValue::deserialize(deserializer).map(Some)
 }
 
 /// Raw serde representation of a case file with strict unknown-field rejection.

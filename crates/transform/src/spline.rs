@@ -243,7 +243,7 @@ impl FittedCurveModel {
                         } else if prev_f.is_finite()
                             && curr_f.is_finite()
                             && prev_f.abs() > res_tol
-                            && prev_f * curr_f < 0.0
+                            && (prev_f > 0.0) != (curr_f > 0.0)
                             && let Ok(r) = brent_root(
                                 |x| self.eval(x) - y_target,
                                 prev_x,
@@ -2046,7 +2046,7 @@ fn solve_piecewise_linear_roots(xs: &[f64], ys: &[f64], y_target: f64, x_lo: f64
         if yb.abs() <= res_tol {
             out.push(seg_hi);
         }
-        if ya.abs() > res_tol && yb.abs() > res_tol && ya * yb < 0.0 {
+        if ya.abs() > res_tol && yb.abs() > res_tol && (ya > 0.0) != (yb > 0.0) {
             let m = ya.abs().max(yb.abs());
             let sa = ya / m;
             let sb = yb / m;
@@ -2135,7 +2135,7 @@ fn solve_cubic_piece_roots(piece: &CubicPiece, y_target: f64, seg_lo: f64, seg_h
             && !b_hit
             && fa.is_finite()
             && fb.is_finite()
-            && fa * fb < 0.0
+            && (fa > 0.0) != (fb > 0.0)
             && let Ok(r) = brent_root(
                 |x| piece.eval(x) - y_target,
                 a,

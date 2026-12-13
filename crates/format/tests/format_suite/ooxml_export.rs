@@ -534,3 +534,32 @@ proptest! {
         let _ = verify_opc_package(&docx_bytes);
     }
 }
+
+#[test]
+fn docx_export_emits_br_and_tab_for_newlines_and_tabs_in_runs_and_cells() {
+    let doc_input = DocxDocumentInput {
+        title: None,
+        items: vec![
+            DocxItem::Paragraph { runs: vec![DocxTextRun::Plain(String::from("line1\nline2\r\nline3\tcol2"))] },
+            DocxItem::ResultTable {
+                title: String::from("Table"),
+                tabs: vec![DocxTable {
+                    subtitle: None,
+                    headers: vec![String::from("H1\nSub")],
+                    rows: vec![vec![String::from("val1\tval2\r\nval3")]],
+                }],
+            },
+        ],
+    };
+    let docx_bytes = export_docx_bytes(&doc_input, &DocxExportOptions::default()).unwrap();
+    let entries = verify_opc_package(&docx_bytes);
+    let doc_xml = std::str::from_utf8(entries.get("word/document.xml").expect("word/document.xml")).unwrap();
+    assert!(doc_xml.contains("<w:t xml:space=\"preserve\">line1</w:t><w:br/><w:t xml:space=\"preserve\">line2</w:t><w:br/><w:t xml:space=\"preserve\">line3</w:t><w:tab/><w:t xml:space=\"preserve\">col2</w:t>"), "document.xml: {doc_xml}");
+    assert!(doc_xml.contains("<w:t xml:space=\"preserve\">H1</w:t><w:br/><w:t xml:space=\"preserve\">Sub</w:t>"), "document.xml: {doc_xml}");
+    assert!(
+        doc_xml.contains(
+            "<w:t xml:space=\"preserve\">val1</w:t><w:tab/><w:t xml:space=\"preserve\">val2</w:t><w:br/><w:t xml:space=\"preserve\">val3</w:t>"
+        ),
+        "document.xml: {doc_xml}"
+    );
+}

@@ -116,7 +116,7 @@ impl ImportPreviewEguiState {
 struct PreviewModalShared<'a> {
     app: &'a UiApp,
     ui_state: &'a mut ImportPreviewEguiState,
-    st: ImportState,
+    st: std::borrow::Cow<'a, ImportState>,
     dirty: bool,
     snapshot: SpreadsheetPreviewSnapshot,
     tokens: &'a Tokens,
@@ -143,7 +143,7 @@ pub fn render_import_data_preview_modal(
 
     let locale = normalize_locale(&app.locale);
     let title = tr(locale, "import_preview.title");
-    let st = app.grid.import.clone();
+    let st = std::borrow::Cow::Borrowed(&app.grid.import);
     if !ui_state.initialized_for_open || ui_state.synced_revision != st.revision {
         ui_state.sync_drafts_from_state(&st);
         ui_state.initialized_for_open = true;
@@ -185,17 +185,20 @@ pub fn render_import_data_preview_modal(
         |ui, meta, sh| render_preview_footer(ui, meta, sh),
     );
 
-    if shared.dirty {
-        shared.st.touch();
+    let has_loaded_source = if shared.dirty {
+        let mut next_st = shared.st.into_owned();
+        next_st.touch();
         shared.ui_state.cached_snapshot = None;
-        shared.ui_state.synced_revision = shared.st.revision;
-        shared.intents.push(UiIntent::UpdateImportDataPreview(Box::new(shared.st.clone())));
-    }
+        shared.ui_state.synced_revision = next_st.revision;
+        let has_src = next_st.has_loaded_source();
+        shared.intents.push(UiIntent::UpdateImportDataPreview(Box::new(next_st)));
+        has_src
+    } else {
+        shared.st.has_loaded_source()
+    };
 
-    let can_commit = shared.st.has_loaded_source()
-        && shared.snapshot.error.is_none()
-        && shared.snapshot.table.is_some()
-        && shared.ui_state.numeric_errors.is_empty();
+    let can_commit =
+        has_loaded_source && shared.snapshot.error.is_none() && shared.snapshot.table.is_some() && shared.ui_state.numeric_errors.is_empty();
     if can_commit && !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
         shared.intents.push(UiIntent::CommitImportDataPreview);
     }
@@ -350,7 +353,7 @@ fn render_destination_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut
             let resp = choice_pill(row, tokens, lbl, active, true);
             FormCtx::modal(row, tokens, meta).record_modal(&resp, wid, "radio", lbl, Some(active.to_string()), true);
             if resp.clicked() && !active {
-                sh.st.destination = dest;
+                sh.st.to_mut().destination = dest;
                 sh.dirty = true;
             }
         }
@@ -387,7 +390,7 @@ fn render_worksheet_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut P
                 true,
             );
             if resp.clicked() {
-                sh.st.select_all_eligible_worksheets();
+                sh.st.to_mut().select_all_eligible_worksheets();
                 sh.dirty = true;
             }
         }
@@ -403,9 +406,9 @@ fn render_worksheet_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut P
             FormCtx::modal(row, tokens, meta).record_modal(&resp, &wid, role, &label, Some(sheet.selected.to_string()), true);
             if resp.clicked() {
                 if multi_mode {
-                    sh.st.toggle_worksheet_selected(idx);
+                    sh.st.to_mut().toggle_worksheet_selected(idx);
                 } else {
-                    sh.st.select_single_worksheet(idx);
+                    sh.st.to_mut().select_single_worksheet(idx);
                 }
                 sh.dirty = true;
             }
@@ -423,7 +426,8 @@ fn render_worksheet_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut P
                 true,
             );
             if m_resp.clicked() {
-                sh.st.multi_select_sheets = !sh.st.multi_select_sheets;
+                let next_multi = !sh.st.multi_select_sheets;
+                sh.st.to_mut().multi_select_sheets = next_multi;
                 sh.dirty = true;
             }
         }
@@ -437,9 +441,10 @@ fn render_worksheet_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut P
             sh.st.include_hidden_sheets,
             &ControlEnablement::enabled(),
         ) {
-            sh.st.include_hidden_sheets = !sh.st.include_hidden_sheets;
+            let next_hidden = !sh.st.include_hidden_sheets;
+            sh.st.to_mut().include_hidden_sheets = next_hidden;
             if all_selected {
-                sh.st.select_all_eligible_worksheets();
+                sh.st.to_mut().select_all_eligible_worksheets();
             }
             sh.dirty = true;
         }
@@ -462,7 +467,7 @@ fn render_source_options_row(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             && let Some(parsed) = sh.ui_state.set_required_usize(locale, "skip_rows", skip_lbl, &sh.ui_state.skip_rows_draft.clone(), 0)
             && parsed != sh.st.skip_rows
         {
-            sh.st.skip_rows = parsed;
+            sh.st.to_mut().skip_rows = parsed;
             sh.dirty = true;
         }
 
@@ -478,7 +483,7 @@ fn render_source_options_row(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             });
             record_modal_input(row, &range_resp, meta, "import_preview.input.cell_range", range_lbl, &sh.ui_state.cell_range_draft, range_enabled);
             if range_resp.changed() {
-                sh.st.cell_range = sh.ui_state.cell_range_draft.clone();
+                sh.st.to_mut().cell_range = sh.ui_state.cell_range_draft.clone();
                 sh.dirty = true;
             }
         } else {
@@ -492,7 +497,7 @@ fn render_source_options_row(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
                 let resp = choice_pill(row, tokens, lbl, active, true);
                 FormCtx::modal(row, tokens, meta).record_modal(&resp, wid, "radio", lbl, Some(active.to_string()), true);
                 if resp.clicked() && !active {
-                    sh.st.delimiter = ch;
+                    sh.st.to_mut().delimiter = ch;
                     sh.dirty = true;
                 }
             }
@@ -506,7 +511,7 @@ fn render_source_options_row(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
                 let resp = choice_pill(row, tokens, lbl, active, true);
                 FormCtx::modal(row, tokens, meta).record_modal(&resp, wid, "radio", lbl, Some(active.to_string()), true);
                 if resp.clicked() && !active {
-                    sh.st.decimal_separator = ch;
+                    sh.st.to_mut().decimal_separator = ch;
                     sh.dirty = true;
                 }
             }
@@ -531,7 +536,7 @@ fn render_headers_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Pre
             let resp = choice_pill(row, tokens, lbl, active, true);
             FormCtx::modal(row, tokens, meta).record_modal(&resp, wid, "radio", lbl, Some(active.to_string()), true);
             if resp.clicked() && !active {
-                sh.st.header_rows = n;
+                sh.st.to_mut().header_rows = n;
                 sh.dirty = true;
             }
         }
@@ -543,7 +548,8 @@ fn render_headers_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Pre
             sh.st.has_row_titles,
             &ControlEnablement::enabled(),
         ) {
-            sh.st.has_row_titles = !sh.st.has_row_titles;
+            let next_row_titles = !sh.st.has_row_titles;
+            sh.st.to_mut().has_row_titles = next_row_titles;
             sh.dirty = true;
         }
     });
@@ -586,7 +592,7 @@ fn render_table_type_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             true,
         );
         if auto_resp.clicked() && !auto_active {
-            sh.st.target_kind = None;
+            sh.st.to_mut().target_kind = None;
             sh.dirty = true;
         }
 
@@ -605,7 +611,7 @@ fn render_table_type_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             let resp = choice_pill(row, tokens, lbl, active, true);
             FormCtx::modal(row, tokens, meta).record_modal(&resp, wid, "radio", lbl, Some(active.to_string()), true);
             if resp.clicked() && !active {
-                sh.st.target_kind = Some(kind);
+                sh.st.to_mut().target_kind = Some(kind);
                 sh.dirty = true;
             }
         }
@@ -769,8 +775,9 @@ fn render_more_options_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mu
     );
     let mut just_expanded = false;
     if toggle_resp.clicked() {
-        sh.st.more_options_expanded = !sh.st.more_options_expanded;
-        just_expanded = sh.st.more_options_expanded;
+        let next_expanded = !sh.st.more_options_expanded;
+        sh.st.to_mut().more_options_expanded = next_expanded;
+        just_expanded = next_expanded;
         sh.dirty = true;
     }
 
@@ -817,7 +824,7 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             let resp = choice_pill(row, tokens, lbl, active, true);
             FormCtx::modal(row, tokens, meta).record_modal(&resp, wid, "radio", lbl, Some(active.to_string()), true);
             if resp.clicked() && !active {
-                sh.st.row_filter.mode = mode;
+                sh.st.to_mut().row_filter.mode = mode;
                 sh.dirty = true;
             }
         }
@@ -838,7 +845,7 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
                 && let Some(idx) = sh.ui_state.set_required_usize(locale, "filter_col", filter_col_lbl, &sh.ui_state.filter_col_draft.clone(), 0)
                 && idx != sh.st.row_filter.column_index
             {
-                sh.st.row_filter.column_index = idx;
+                sh.st.to_mut().row_filter.column_index = idx;
                 sh.dirty = true;
             }
 
@@ -850,7 +857,7 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
                 });
                 record_modal_input(row, &eq_r, meta, "import_preview.input.match_equals", eq_lbl, &sh.ui_state.match_equals_draft, true);
                 if eq_r.changed() {
-                    sh.st.row_filter.match_equals = sh.ui_state.match_equals_draft.clone();
+                    sh.st.to_mut().row_filter.match_equals = sh.ui_state.match_equals_draft.clone();
                     sh.dirty = true;
                 }
 
@@ -861,7 +868,8 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
                     sh.st.row_filter.drop_match_column,
                     &ControlEnablement::enabled(),
                 ) {
-                    sh.st.row_filter.drop_match_column = !sh.st.row_filter.drop_match_column;
+                    let next_drop = !sh.st.row_filter.drop_match_column;
+                    sh.st.to_mut().row_filter.drop_match_column = next_drop;
                     sh.dirty = true;
                 }
             }
@@ -884,7 +892,7 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             if re.changed()
                 && let Ok(val) = sh.ui_state.set_optional_usize(locale, "row_end", row_end_lbl, &sh.ui_state.row_end_draft.clone(), 0)
             {
-                sh.st.row_filter.row_end = val;
+                sh.st.to_mut().row_filter.row_end = val;
                 sh.dirty = true;
             }
 
@@ -897,7 +905,7 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             if cs.changed()
                 && let Ok(val) = sh.ui_state.set_optional_usize(locale, "col_start", col_start_lbl, &sh.ui_state.col_start_draft.clone(), 0)
             {
-                sh.st.row_filter.col_start = val;
+                sh.st.to_mut().row_filter.col_start = val;
                 sh.dirty = true;
             }
             let col_end_lbl = tr(locale, "import_preview.col_end_label");
@@ -909,7 +917,7 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             if ce.changed()
                 && let Ok(val) = sh.ui_state.set_optional_usize(locale, "col_end", col_end_lbl, &sh.ui_state.col_end_draft.clone(), 0)
             {
-                sh.st.row_filter.col_end = val;
+                sh.st.to_mut().row_filter.col_end = val;
                 sh.dirty = true;
             }
 
@@ -922,7 +930,7 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             if dec.changed()
                 && let Ok(val) = sh.ui_state.set_optional_usize(locale, "decimate", dec_lbl, &sh.ui_state.decimate_draft.clone(), 1)
             {
-                sh.st.row_filter.decimate_every_k = val;
+                sh.st.to_mut().row_filter.decimate_every_k = val;
                 sh.dirty = true;
             }
         });
@@ -934,7 +942,8 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             sh.st.row_filter.parse_asterisk_exclusions,
             &ControlEnablement::enabled(),
         ) {
-            sh.st.row_filter.parse_asterisk_exclusions = !sh.st.row_filter.parse_asterisk_exclusions;
+            let next_parse_excl = !sh.st.row_filter.parse_asterisk_exclusions;
+            sh.st.to_mut().row_filter.parse_asterisk_exclusions = next_parse_excl;
             sh.dirty = true;
         }
     }
@@ -955,7 +964,8 @@ fn render_more_reshaping(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Prev
             sh.st.reshape.fill_merged_cells,
             &ControlEnablement::enabled(),
         ) {
-            sh.st.reshape.fill_merged_cells = !sh.st.reshape.fill_merged_cells;
+            let next_fill = !sh.st.reshape.fill_merged_cells;
+            sh.st.to_mut().reshape.fill_merged_cells = next_fill;
             sh.dirty = true;
         }
     } else {
@@ -969,7 +979,7 @@ fn render_more_reshaping(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Prev
                 let resp = choice_pill(row, tokens, lbl, active, true);
                 FormCtx::modal(row, tokens, meta).record_modal(&resp, wid, "radio", lbl, Some(active.to_string()), true);
                 if resp.clicked() && !active {
-                    sh.st.reshape.kind = kind;
+                    sh.st.to_mut().reshape.kind = kind;
                     sh.dirty = true;
                 }
             }
@@ -989,7 +999,7 @@ fn render_more_reshaping(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Prev
                 if vr.changed()
                     && let Some(val) = sh.ui_state.set_required_usize(locale, "values_per_row", vpr_lbl, &sh.ui_state.values_per_row_draft.clone(), 1)
                 {
-                    sh.st.reshape.values_per_row = val;
+                    sh.st.to_mut().reshape.values_per_row = val;
                     sh.dirty = true;
                 }
             });
@@ -1002,7 +1012,8 @@ fn render_more_reshaping(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Prev
             sh.st.reshape.skip_blank_rows,
             &ControlEnablement::enabled(),
         ) {
-            sh.st.reshape.skip_blank_rows = !sh.st.reshape.skip_blank_rows;
+            let next_skip = !sh.st.reshape.skip_blank_rows;
+            sh.st.to_mut().reshape.skip_blank_rows = next_skip;
             sh.dirty = true;
         }
     }
@@ -1047,7 +1058,7 @@ fn render_more_source_linking(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut
         };
         if FormCtx::modal(ui, tokens, meta).modal_checkbox("import_preview.opt.link_source", link_lbl, link_on, &link_en) {
             link_on = !link_on;
-            sh.st.is_live_link = link_on;
+            sh.st.to_mut().is_live_link = link_on;
             sh.dirty = true;
         }
         if link_on {
@@ -1063,7 +1074,7 @@ fn render_more_source_linking(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut
                 });
                 record_modal_input(row, &lr, meta, "import_preview.input.link_id", link_id_lbl, &sh.ui_state.link_id_draft, true);
                 if lr.changed() {
-                    sh.st.link_id = sh.ui_state.link_id_draft.clone();
+                    sh.st.to_mut().link_id = sh.ui_state.link_id_draft.clone();
                     sh.dirty = true;
                 }
             });
@@ -1077,7 +1088,8 @@ fn render_more_source_linking(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut
         sh.st.extract_preamble_info,
         &ControlEnablement::enabled(),
     ) {
-        sh.st.extract_preamble_info = !sh.st.extract_preamble_info;
+        let next_extract = !sh.st.extract_preamble_info;
+        sh.st.to_mut().extract_preamble_info = next_extract;
         sh.dirty = true;
     }
 }

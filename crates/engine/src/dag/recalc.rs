@@ -24,6 +24,7 @@ pub(super) fn recalculate_project_scoped(
     external_links: Option<ExternalLinkRefreshContext<'_>>,
     dirty_seeds: Option<&[SheetId]>,
     cancelled: Option<&AtomicBool>,
+    caller_handles_rollback: bool,
 ) -> Result<(RecalcReport, usize), EngineError> {
     check_recalc_cancelled(cancelled)?;
     let (order, dependents) = topological_order_with_dependents(doc)?;
@@ -49,7 +50,7 @@ pub(super) fn recalculate_project_scoped(
         doc.data_sheets.iter().any(|ds| in_scope(&ds.id) && !ds.frozen && (!ds.linked_regions.is_empty() || data_sheet_has_calculated_variables(ds)));
     let multi_result_cancellable = cancelled.is_some() && doc.result_sheets.iter().filter(|rs| in_scope(&rs.id)).take(2).count() > 1;
 
-    if !has_fallible_dirty_ds && !multi_result_cancellable {
+    if !has_fallible_dirty_ds && (caller_handles_rollback || !multi_result_cancellable) {
         let mut report = RecalcReport { evaluated_order: order.clone(), ..RecalcReport::default() };
         let mut mutated_upstream: HashSet<SheetId> = HashSet::new();
         let mut stale_upstream: HashSet<SheetId> =
@@ -93,87 +94,76 @@ pub(super) fn recalculate_project_scoped(
         return Ok((report, 0));
     }
 
+    let run_fallible_pass = |working: &mut ProjectDocument| -> Result<(RecalcReport, usize), EngineError> {
+        let mut report = RecalcReport { evaluated_order: order.clone(), ..RecalcReport::default() };
+        let mut refreshed_links = 0usize;
+        let mut mutated_upstream: HashSet<SheetId> = HashSet::new();
+        let mut stale_upstream: HashSet<SheetId> = HashSet::new();
+        let mut formula_budget = FormulaEvalBudget::new(MAX_FORMULA_ROW_OPS.saturating_mul(2), MAX_PROJECT_CELL_TEXT_BYTES / 2);
+
+        for sheet_id in &order {
+            check_recalc_cancelled(cancelled)?;
+            if !in_scope(sheet_id) {
+                if working.data_sheet(sheet_id).is_some_and(data_sheet_has_stale_cached_links) {
+                    stale_upstream.insert(sheet_id.clone());
+                }
+                continue;
+            }
+            if let Some(ds_idx) = working.data_sheets.iter().position(|s| s.id == *sheet_id) {
+                let before_archetype =
+                    imported_direct_sources.contains(sheet_id).then(|| working.data_sheets.get(ds_idx).map(|ds| ds.archetype.clone())).flatten();
+                let refreshed =
+                    evaluate_data_sheet_node(working, ds_idx, &mut report, &mut stale_upstream, external_links, cancelled, &mut formula_budget)?;
+                refreshed_links = refreshed_links.saturating_add(refreshed);
+                let changed = working.data_sheets.get(ds_idx).zip(before_archetype.as_ref()).is_some_and(|(ds, prev)| ds.archetype != *prev);
+                if changed {
+                    mutated_upstream.insert(sheet_id.clone());
+                }
+            } else if let Some(res_idx) = working.result_sheets.iter().position(|s| s.id == *sheet_id) {
+                let before_rs = imported_direct_sources.contains(sheet_id).then(|| working.result_sheets.get(res_idx).cloned()).flatten();
+                match recompute_result_sheet(working, res_idx, upstream_edit_closure.as_ref(), &mutated_upstream, &stale_upstream, cancelled)? {
+                    RecomputeOutcome::Updated => {
+                        let changed = before_rs.as_ref().is_some_and(|prev| working.result_sheets.get(res_idx) != Some(prev));
+                        if changed {
+                            mutated_upstream.insert(sheet_id.clone());
+                        }
+                        report.updated_result_sheets.push(sheet_id.clone());
+                    }
+                    RecomputeOutcome::Unchanged => {}
+                    RecomputeOutcome::Stale => {
+                        stale_upstream.insert(sheet_id.clone());
+                    }
+                    RecomputeOutcome::Failed => {
+                        let changed = before_rs.as_ref().is_some_and(|prev| working.result_sheets.get(res_idx) != Some(prev));
+                        if changed {
+                            mutated_upstream.insert(sheet_id.clone());
+                        }
+                        report.failed_result_sheets.push(sheet_id.clone());
+                    }
+                }
+            } else if working.graph_sheets.iter().any(|g| g.id == *sheet_id) {
+                report.preserved_graph_sheets.push(sheet_id.clone());
+            }
+        }
+
+        working.total_cell_text_bytes()?;
+        crate::cmd::helpers::prune_out_of_bounds_point_overrides(working);
+        Ok((report, refreshed_links))
+    };
+
+    if caller_handles_rollback {
+        return run_fallible_pass(doc);
+    }
+
     let saved_checkpoints = std::mem::take(&mut doc.checkpoints);
     let saved_assets = std::mem::take(&mut doc.image_assets);
     let mut working = doc.clone();
-    let mut report = RecalcReport { evaluated_order: order.clone(), ..RecalcReport::default() };
-    let mut refreshed_links = 0usize;
-    let mut mutated_upstream: HashSet<SheetId> = HashSet::new();
-    let mut stale_upstream: HashSet<SheetId> = HashSet::new();
-    let mut formula_budget = FormulaEvalBudget::new(MAX_FORMULA_ROW_OPS.saturating_mul(2), MAX_PROJECT_CELL_TEXT_BYTES / 2);
-
-    for sheet_id in order {
-        if let Err(err) = check_recalc_cancelled(cancelled) {
-            doc.checkpoints = saved_checkpoints;
-            doc.image_assets = saved_assets;
-            return Err(err);
-        }
-        if !in_scope(&sheet_id) {
-            if working.data_sheet(&sheet_id).is_some_and(data_sheet_has_stale_cached_links) {
-                stale_upstream.insert(sheet_id);
-            }
-            continue;
-        }
-        if let Some(ds_idx) = working.data_sheets.iter().position(|s| s.id == sheet_id) {
-            let before_archetype =
-                imported_direct_sources.contains(&sheet_id).then(|| working.data_sheets.get(ds_idx).map(|ds| ds.archetype.clone())).flatten();
-            let evaluated =
-                evaluate_data_sheet_node(&mut working, ds_idx, &mut report, &mut stale_upstream, external_links, cancelled, &mut formula_budget);
-            match evaluated {
-                Ok(refreshed) => {
-                    refreshed_links = refreshed_links.saturating_add(refreshed);
-                    let changed = working.data_sheets.get(ds_idx).zip(before_archetype.as_ref()).is_some_and(|(ds, prev)| ds.archetype != *prev);
-                    if changed {
-                        mutated_upstream.insert(sheet_id);
-                    }
-                }
-                Err(err) => {
-                    doc.checkpoints = saved_checkpoints;
-                    doc.image_assets = saved_assets;
-                    return Err(err);
-                }
-            }
-        } else if let Some(res_idx) = working.result_sheets.iter().position(|s| s.id == sheet_id) {
-            let before_rs = imported_direct_sources.contains(&sheet_id).then(|| working.result_sheets.get(res_idx).cloned()).flatten();
-            match recompute_result_sheet(&mut working, res_idx, upstream_edit_closure.as_ref(), &mutated_upstream, &stale_upstream, cancelled) {
-                Ok(RecomputeOutcome::Updated) => {
-                    let changed = before_rs.as_ref().is_some_and(|prev| working.result_sheets.get(res_idx) != Some(prev));
-                    if changed {
-                        mutated_upstream.insert(sheet_id.clone());
-                    }
-                    report.updated_result_sheets.push(sheet_id);
-                }
-                Ok(RecomputeOutcome::Unchanged) => {}
-                Ok(RecomputeOutcome::Stale) => {
-                    stale_upstream.insert(sheet_id);
-                }
-                Ok(RecomputeOutcome::Failed) => {
-                    let changed = before_rs.as_ref().is_some_and(|prev| working.result_sheets.get(res_idx) != Some(prev));
-                    if changed {
-                        mutated_upstream.insert(sheet_id.clone());
-                    }
-                    report.failed_result_sheets.push(sheet_id);
-                }
-                Err(err) => {
-                    doc.checkpoints = saved_checkpoints;
-                    doc.image_assets = saved_assets;
-                    return Err(err);
-                }
-            }
-        } else if working.graph_sheets.iter().any(|g| g.id == sheet_id) {
-            report.preserved_graph_sheets.push(sheet_id);
-        }
-    }
-
-    if let Err(err) = working.total_cell_text_bytes() {
-        doc.checkpoints = saved_checkpoints;
-        doc.image_assets = saved_assets;
-        return Err(EngineError::from(err));
-    }
-    working.checkpoints = saved_checkpoints;
-    working.image_assets = saved_assets;
+    doc.checkpoints = saved_checkpoints;
+    doc.image_assets = saved_assets;
+    let (report, refreshed_links) = run_fallible_pass(&mut working)?;
+    working.checkpoints = std::mem::take(&mut doc.checkpoints);
+    working.image_assets = std::mem::take(&mut doc.image_assets);
     *doc = working;
-    crate::cmd::helpers::prune_out_of_bounds_point_overrides(doc);
     Ok((report, refreshed_links))
 }
 
@@ -935,6 +925,19 @@ pub(super) fn validate_result_sheet_finite(res: &ResultSheet, sheet_id: &SheetId
     for (idx, detail) in res.cell_details.iter().enumerate() {
         if detail.raw_value.is_some_and(|v| !v.is_finite()) {
             return Err(format!("result sheet `{sheet_id}` produced non-finite value at cell_details[{idx}]"));
+        }
+    }
+    for (idx, dist) in res.bootstrap_distributions.iter().enumerate() {
+        if [dist.estimate, dist.lower, dist.upper, dist.bootstrap_se, dist.confidence_percent, dist.support_min, dist.support_max]
+            .into_iter()
+            .any(|v| !v.is_finite())
+        {
+            return Err(format!("result sheet `{sheet_id}` produced non-finite value at bootstrap_distributions[{idx}]"));
+        }
+        for (p_idx, &(x, d)) in dist.density_points.iter().enumerate() {
+            if !x.is_finite() || !d.is_finite() {
+                return Err(format!("result sheet `{sheet_id}` produced non-finite value at bootstrap_distributions[{idx}].density_points[{p_idx}]"));
+            }
         }
     }
     if let Some(ref data) = res.analyzable_data

@@ -71,6 +71,7 @@ impl EmbeddedStyleSlot {
 
 pub(super) struct EmbeddedTrueTypeFace<'a> {
     raw_bytes: &'a [u8],
+    parsed: Option<TrueTypeFont<'a>>,
     info: TrueTypeFontInfo,
     ps_name: String,
     canonical_font_id: PdfFontId,
@@ -115,7 +116,7 @@ impl EmbeddedTrueTypeFace<'_> {
     /// layout never drifts from PDF viewer glyph painting across long runs.
     /// Returns `None` when `ch` is unmapped (`.notdef` / GID 0) in this face's Unicode `cmap`.
     pub(super) fn lookup_unicode_glyph(&self, ch: char) -> Option<(u16, f64, f64)> {
-        let ttf = TrueTypeFont::parse(self.raw_bytes)?;
+        let ttf = self.parsed.as_ref()?;
         let gid = ttf.glyph_id(ch)?;
         let adv_em = ttf.advance_em_for_gid(gid)?;
         let w_1000 = quantize_pdf_width_1000(adv_em);
@@ -124,7 +125,7 @@ impl EmbeddedTrueTypeFace<'_> {
 
     /// Default 1000-unit advance width (`/DW`) for CIDFontType2 (`.notdef` advance or `556` fallback).
     pub(super) fn default_width_1000(&self) -> f64 {
-        TrueTypeFont::parse(self.raw_bytes).and_then(|ttf| ttf.advance_em_for_gid(0)).map_or(556.0, quantize_pdf_width_1000)
+        self.parsed.as_ref().and_then(|ttf| ttf.advance_em_for_gid(0)).map_or(556.0, quantize_pdf_width_1000)
     }
 }
 
@@ -334,6 +335,7 @@ fn resolve_embedded_pdf_fonts_uncached<'a>(typography: &'a ExportTypography, max
         let idx = faces.len();
         faces.push(EmbeddedTrueTypeFace {
             raw_bytes,
+            parsed: TrueTypeFont::parse(raw_bytes),
             info,
             ps_name,
             canonical_font_id: slot.pdf_font_id(),
@@ -386,6 +388,7 @@ pub(super) fn resolve_embedded_pdf_fonts<'a>(typography: &'a ExportTypography, m
             .iter()
             .map(|c| EmbeddedTrueTypeFace {
                 raw_bytes: c.raw_bytes,
+                parsed: TrueTypeFont::parse(c.raw_bytes),
                 info: c.info.clone(),
                 ps_name: c.ps_name.clone(),
                 canonical_font_id: c.canonical_font_id,
@@ -1095,6 +1098,7 @@ mod subset_unit_tests {
         let oversized = vec![0u8; MAX_SUBSET_INPUT_BYTES + 1];
         let oversized_face = EmbeddedTrueTypeFace {
             raw_bytes: &oversized,
+            parsed: None,
             info: dummy_info.clone(),
             ps_name: String::from("Oversized-Regular"),
             canonical_font_id: PdfFontId::EmbeddedRegular,
@@ -1109,6 +1113,7 @@ mod subset_unit_tests {
         let small = [0u8; 64];
         let small_face = EmbeddedTrueTypeFace {
             raw_bytes: &small,
+            parsed: None,
             info: dummy_info,
             ps_name: String::from("TooManyGlyphs-Regular"),
             canonical_font_id: PdfFontId::EmbeddedRegular,

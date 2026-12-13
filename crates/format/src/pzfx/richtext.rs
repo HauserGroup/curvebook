@@ -615,7 +615,7 @@ fn tokenize_balanced_inline_markup(input: &str) -> Option<Vec<MarkupToken>> {
             && let Some(next_ch) = after_slash.chars().next()
             && matches!(next_ch, '\\' | '<' | '&' | '^' | '_' | '*' | '$')
         {
-            if next_ch == '<' && parse_inline_tag_prefix(after_slash).is_some() {
+            if next_ch == '<' && crate::richtext::starts_with_curvebook_markup_tag(after_slash) {
                 saw_escaped_tag = true;
             }
             text_buf.push(next_ch);

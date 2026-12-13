@@ -576,3 +576,63 @@ fn confined_dir_open_regular_file_append_creates_private_file_and_refuses_symlin
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn workdir_guard_rejects_symlink_escape_with_trailing_slash_or_dot() {
+    use curvebook_platform::{PathResolver, WorkdirGuard};
+    use serde_json::json;
+
+    let root = fresh_test_dir("workdir_trailing_slash").expect("fresh_test_dir");
+    let workdir = root.join("workdir");
+    let outside = root.join("outside");
+    fs::create_dir_all(&workdir).expect("mkdir workdir");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+
+    let secret = outside.join("secret.txt");
+    fs::write(&secret, b"TOP_SECRET").expect("write secret");
+    let missing_outside = outside.join("future.txt");
+
+    let escape_link = workdir.join("escape");
+    let dangling_link = workdir.join("dangling");
+    if create_file_symlink(&secret, &escape_link).expect("symlink escape")
+        && create_file_symlink(&missing_outside, &dangling_link).expect("symlink dangling")
+    {
+        let guard = WorkdirGuard::new(&workdir).expect("create workdir guard");
+        for hostile in ["escape/", "escape/.", "escape/./", "escape/sub", "dangling/", "dangling/.", "dangling/sub"] {
+            let err = guard.resolve(hostile).expect_err(&format!("expected PathEscape for `{hostile}`"));
+            assert!(matches!(err, PlatformError::PathEscape { .. }), "expected PathEscape for `{hostile}`, got {err:?}");
+
+            let resolver = PathResolver::Sandboxed(guard.clone());
+            let mut params = json!({ "path": hostile });
+            let sanitize_err = resolver.sanitize_params(&mut params).expect_err(&format!("sanitize_params must reject `{hostile}`"));
+            assert!(
+                matches!(sanitize_err, PlatformError::PathEscape { .. }),
+                "expected PathEscape from sanitize_params for `{hostile}`, got {sanitize_err:?}"
+            );
+        }
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn open_regular_file_readonly_rejects_unix_fifo_without_blocking() {
+    use curvebook_platform::fs::open_regular_file_readonly;
+
+    let root = fresh_test_dir("readonly_fifo").expect("fresh_test_dir");
+    let fifo_path = root.join("pipe.dat");
+    let status = std::process::Command::new("mkfifo").arg(&fifo_path).status().expect("spawn mkfifo");
+    assert!(status.success(), "mkfifo failed");
+
+    let err = open_regular_file_readonly(&fifo_path).expect_err("FIFO must be rejected without blocking");
+    assert!(matches!(err, PlatformError::InvalidPath { .. }), "expected InvalidPath for FIFO, got {err:?}");
+
+    let sym_fifo = root.join("sym_pipe.dat");
+    if create_file_symlink(&fifo_path, &sym_fifo).expect("symlink fifo") {
+        let sym_err = open_regular_file_readonly(&sym_fifo).expect_err("symlink to FIFO must be rejected without blocking");
+        assert!(matches!(sym_err, PlatformError::InvalidPath { .. }), "expected InvalidPath for symlinked FIFO, got {sym_err:?}");
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
