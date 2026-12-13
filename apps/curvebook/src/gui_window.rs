@@ -507,7 +507,7 @@ impl CurveBookNativeApp {
             win.app_mut().host_draws_status_toast = true;
         }
         self.render_window_switcher_strip(ui);
-        if !self.close_dialog_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Q)) {
+        if curvebook_ui_egui::egui_shell::ui_kit::consume_key_if_ctx(&ctx, !self.close_dialog_open, egui::Modifiers::COMMAND, egui::Key::Q) {
             let quit_win_id = self.active_window_id();
             self.execute_menu_command(Some(&ctx), quit_win_id, "app.quit");
         }

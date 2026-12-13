@@ -307,7 +307,16 @@ fn solve_action_menu_layout(ctx: &Context, tokens: &Tokens, spec: &ActionMenuSpe
 
     let (max_row_w, natural_inner_h, icon_col_w) = measure_action_menu_content(ctx, tokens, entries, font_size);
     let viewport = ctx.content_rect();
-    let safe = viewport.shrink(m.space_xs);
+    let safe = match spec.anchor {
+        ActionMenuAnchor::Pointer(_) => {
+            let bottom_reserve = if viewport.height() > 200.0 { m.status_bar_height() + m.space_xs } else { m.space_xs };
+            Rect::from_min_max(
+                Pos2::new(viewport.left() + m.space_xs, viewport.top() + m.space_xs),
+                Pos2::new(viewport.right() - m.space_sm, viewport.bottom() - bottom_reserve),
+            )
+        }
+        ActionMenuAnchor::Trigger(_) | ActionMenuAnchor::TriggerAbove(_) => viewport.shrink(m.space_xs),
+    };
 
     let min_outer_h = row_h + frame_pad;
     let viewport_max_outer_h = (viewport.height() - m.space_xl).max(min_outer_h);
@@ -524,11 +533,12 @@ fn render_action_menu_entries(
                     ui.allocate_space(sz);
                 } else {
                     let (rect, _) = ui.allocate_exact_size(sz, Sense::hover());
-                    let text_max_w = (layout.row_w - m.space_md * 2.0).max(m.space_xl);
-                    let (galley, _) =
-                        elided_galley(ui.painter(), title, FontId::proportional(m.font_ui_small_pt), tokens.text_muted, text_max_w, true);
+                    let text_left = rect.left() + m.space_md + layout.icon_col_w;
+                    let text_max_w = (rect.right() - m.space_md - text_left).max(m.space_xl);
+                    let hdr_font = FontId::proportional((m.font_ui_small_pt - 1.0).max(10.0));
+                    let (galley, _) = elided_galley(ui.painter(), title, hdr_font, tokens.text_muted, text_max_w, true);
                     ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(
-                        Pos2::new(rect.left() + m.space_md, rect.center().y - galley.size().y * 0.5),
+                        Pos2::new(text_left, rect.center().y - galley.size().y * 0.5),
                         galley,
                         tokens.text_muted,
                     );
@@ -637,7 +647,7 @@ pub(crate) fn action_menu_popup(
         }
     }
 
-    let esc_pressed = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let esc_pressed = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Escape);
     let outside_clicked = spec.allow_outside_dismiss
         && match spec.anchor {
             ActionMenuAnchor::Trigger(anchor) | ActionMenuAnchor::TriggerAbove(anchor) => ctx.input(|i| {

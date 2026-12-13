@@ -1279,7 +1279,7 @@ fn show_stats_popover(ctx: &egui::Context, tokens: &Tokens, anchor: Rect, stats:
         });
 
     let popup_rect = area_resp.response.rect;
-    let esc_dismiss = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let esc_dismiss = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Escape);
     let click_outside = ctx.input(|i| {
         i.pointer.primary_clicked()
             && i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()).is_some_and(|p| !popup_rect.contains(p) && !anchor.contains(p))

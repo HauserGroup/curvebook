@@ -672,6 +672,9 @@ fn nct_positive_t_eval(t: f64, df: f64, delta: f64, upper: bool) -> Result<f64, 
         let inv_r2 = 1.0 / (r * r);
         (1.0 / (1.0 + inv_r2), inv_r2 / (1.0 + inv_r2))
     };
+    if y == 0.0 {
+        return Ok(if upper { norm_cdf(delta) } else { norm_sf(delta) });
+    }
 
     let b = 0.5 * df;
     let k0 = (lambda_half.floor() as usize).min(200_000);
@@ -773,8 +776,12 @@ fn nct_bidirectional_lower_sum(ctx: &NctSeriesCtx) -> Result<f64, MathError> {
         let jf = k_curr as f64;
         pk_b *= jf / ctx.lambda_half;
         qk_b *= (jf + 0.5) / ctx.lambda_half;
-        gx_eb *= (jf + 0.5) / (ctx.y * (jf - 0.5 + ctx.b));
-        gx_ob *= (jf + 1.0) / (ctx.y * (jf + ctx.b));
+        if gx_eb != 0.0 {
+            gx_eb *= (jf + 0.5) / (ctx.y * (jf - 0.5 + ctx.b));
+        }
+        if gx_ob != 0.0 {
+            gx_ob *= (jf + 1.0) / (ctx.y * (jf + ctx.b));
+        }
         ix_eb = (ix_eb + gx_eb).min(1.0);
         ix_ob = (ix_ob + gx_ob).min(1.0);
         let contrib = pk_b * ix_eb + qk_b * ix_ob;
@@ -844,8 +851,12 @@ fn nct_bidirectional_upper_sum(ctx: &NctSeriesCtx) -> Result<f64, MathError> {
         let jf = k_curr as f64;
         pk_b *= jf / ctx.lambda_half;
         qk_b *= (jf + 0.5) / ctx.lambda_half;
-        gx_eb *= (jf + 0.5) / (ctx.y * (jf - 0.5 + ctx.b));
-        gx_ob *= (jf + 1.0) / (ctx.y * (jf + ctx.b));
+        if gx_eb != 0.0 {
+            gx_eb *= (jf + 0.5) / (ctx.y * (jf - 0.5 + ctx.b));
+        }
+        if gx_ob != 0.0 {
+            gx_ob *= (jf + 1.0) / (ctx.y * (jf + ctx.b));
+        }
         iy_eb = (iy_eb - gx_eb).max(0.0);
         iy_ob = (iy_ob - gx_ob).max(0.0);
         let contrib = pk_b * iy_eb + qk_b * iy_ob;
@@ -971,6 +982,9 @@ fn ncf_eval(f: f64, df1: f64, df2: f64, lambda: f64, upper: bool) -> Result<f64,
         let inv = 1.0 / ratio;
         (1.0 / (1.0 + inv), inv / (1.0 + inv))
     };
+    if x == 0.0 {
+        return Ok(if upper { 1.0 } else { 0.0 });
+    }
 
     let lam_half = 0.5 * lambda;
     let b = 0.5 * df2;
@@ -1022,7 +1036,9 @@ fn ncf_eval(f: f64, df1: f64, df2: f64, lambda: f64, upper: bool) -> Result<f64,
         let jf = k_curr as f64;
         let a_prev = a_base + jf - 1.0;
         pk_b *= jf / lam_half;
-        gk_b *= (a_prev + 1.0) / (x * (a_prev + b));
+        if gk_b != 0.0 {
+            gk_b *= (a_prev + 1.0) / (x * (a_prev + b));
+        }
         ik_b = if upper { (ik_b - gk_b).max(0.0) } else { (ik_b + gk_b).min(1.0) };
         total += pk_b * ik_b;
         if pk_b <= 0.25 * f64::EPSILON * total.max(1e-300) {
@@ -1110,6 +1126,9 @@ fn ncchi2_eval(x: f64, df: f64, lambda: f64, upper: bool) -> Result<f64, MathErr
     }
 
     let z = 0.5 * x;
+    if z == 0.0 {
+        return Ok(if upper { 1.0 } else { 0.0 });
+    }
     let lam_half = 0.5 * lambda;
     if lam_half > POISSON_SUM_MAX_LAM_HALF {
         let a_base = 0.5 * df;
@@ -1158,7 +1177,9 @@ fn ncchi2_eval(x: f64, df: f64, lambda: f64, upper: bool) -> Result<f64, MathErr
         let jf = k_curr as f64;
         let a_curr = a_base + jf;
         pk_b *= jf / lam_half;
-        tk_b *= a_curr / z;
+        if tk_b != 0.0 {
+            tk_b *= a_curr / z;
+        }
         gk_b = if upper { (gk_b - tk_b).max(0.0) } else { (gk_b + tk_b).min(1.0) };
         total += pk_b * gk_b;
         if pk_b <= 0.25 * f64::EPSILON * total.max(1e-300) {

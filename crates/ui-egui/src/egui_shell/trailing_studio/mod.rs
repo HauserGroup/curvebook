@@ -1204,8 +1204,10 @@ pub(crate) fn render_trailing_studio_with_cache(
     // Sole timer owner & context/visibility/OS-focus flush for buffered small edits (`R17.10`, `#125`, `R17.11`).
     let any_enter_eligible = state.buffered.queued_pending_edits.iter().any(|p| p.is_stepper || p.flush_failed_once)
         || state.buffered.pending_edit.as_ref().is_some_and(|p| p.is_stepper || p.flush_failed_once);
-    let enter_pressed =
-        any_enter_eligible && !ui.ctx().egui_wants_keyboard_input() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    let enter_pressed = ctx_in.enabled
+        && any_enter_eligible
+        && !ui.ctx().egui_wants_keyboard_input()
+        && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Enter);
     let eval_pending = |pending: &mut PendingStudioEdit| -> (bool, f64) {
         if pending.reset_timer_on_next_frame {
             pending.last_input_time = now;
@@ -1262,7 +1264,7 @@ pub(crate) fn render_trailing_studio_with_cache(
         referenced_by_count: 0,
     };
 
-    if ctx_in.enabled && !ui.ctx().egui_wants_keyboard_input() {
+    if ctx_in.enabled && !ui.ctx().egui_wants_keyboard_input() && !crate::egui_shell::inspect_bridge::is_inline_canvas_text_editing(&app.egui_views) {
         let on_result_sheet = crate::interaction::resolve_result_sheet_for_shortcut(app, true).is_some();
         if crate::egui_shell::inspect_bridge::consume_matching_shortcut(ui.ctx(), app, on_result_sheet, |cmd| cmd == "ui.inspector.toggle").is_some()
         {

@@ -179,7 +179,7 @@ pub(in crate::egui_shell::welcome_hub) fn render_clone_options_submodal(
     egui::Area::new(Id::unique("welcome_clone_options_modal")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ui.ctx(), |ui| {
         let (_, bg_resp) = ui.allocate_exact_size(screen.size(), Sense::click());
         ui.painter().rect_filled(screen, CornerRadius::ZERO, tokens.scrim);
-        if bg_resp.clicked() || (enabled && ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))) {
+        if bg_resp.clicked() || (enabled && crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::Escape)) {
             if let Some(snap) = state.clone_options_snapshot.take() {
                 state.schema = snap;
             }

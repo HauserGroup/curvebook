@@ -1025,10 +1025,35 @@ fn build_external_archetype(inp: &ExternalBuildInput<'_>, warnings: &mut Vec<Imp
         row_factor_title,
         datasets,
     })?;
-    if let TableArchetype::Survival(ref mut surv) = arch {
-        apply_survival_censored_flags(surv, inp.y_sets);
+    match arch {
+        TableArchetype::Survival(ref mut surv) => apply_survival_censored_flags(surv, inp.y_sets),
+        TableArchetype::Xy(ref mut xy) if x_csv_cols == 0 => apply_generated_x_excluded_flags(xy, inp.x_set),
+        _ => {}
     }
     Ok(arch)
+}
+
+/// Keep X-row exclusions when the X column has no CSV tokens (generated sequences): the
+/// exclusion lives on an empty placeholder X cell so it survives the round trip.
+fn apply_generated_x_excluded_flags(xy: &mut curvebook_doc::XyTable, x_set: Option<&ExternalDataSetJson>) {
+    let Some(rep) = x_set.and_then(|xs| xs.replicates.first()) else { return };
+    if rep.excluded_rows.is_empty() {
+        return;
+    }
+    let rows = xy.row_count();
+    if xy.x_cells.len() != rows {
+        xy.x_cells.resize_with(rows, Vec::new);
+    }
+    for (r, row) in xy.x_cells.iter_mut().enumerate() {
+        if row.is_empty() {
+            row.push(Cell::empty());
+        }
+        if rep.excluded_rows.contains(&r)
+            && let Some(slot) = row.first_mut()
+        {
+            slot.excluded = true;
+        }
+    }
 }
 
 fn extract_xy_x_subcolumns(inp: &ExternalBuildInput<'_>, rt_cols: usize, x_csv_cols: usize, warnings: &mut Vec<ImportWarning>) -> Vec<Vec<Cell>> {

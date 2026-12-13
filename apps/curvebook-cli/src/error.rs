@@ -36,6 +36,8 @@ pub enum CliError {
     PathEscape(String),
     /// Runtime, filesystem, archive, solver, or rendering error (exit code `1`).
     Runtime(String),
+    /// Runtime failure whose `--json` payload was already emitted to `stdout` by the subcommand (`CB-736`, exit code `1`).
+    ReportedRuntime(String),
     /// Operation was cancelled or interrupted before completion (exit code `130`).
     Interrupted(String),
     /// Structured domain/engine error preserving machine-readable metadata.
@@ -72,7 +74,7 @@ impl CliError {
     pub const fn exit_code(&self) -> u8 {
         match self {
             Self::Usage(_) | Self::Schema(_) | Self::PathEscape(_) => EXIT_USAGE_OR_POLICY,
-            Self::Runtime(_) => EXIT_RUNTIME,
+            Self::Runtime(_) | Self::ReportedRuntime(_) => EXIT_RUNTIME,
             Self::Interrupted(_) => EXIT_INTERRUPTED,
             Self::Engine(err) => match err.code {
                 ErrorCode::Cancelled => EXIT_INTERRUPTED,
@@ -82,6 +84,12 @@ impl CliError {
         }
     }
 
+    /// Return `true` when the subcommand already wrote its `--json` payload to `stdout` (`CB-736`).
+    #[must_use]
+    pub const fn json_already_emitted(&self) -> bool {
+        matches!(self, Self::ReportedRuntime(_))
+    }
+
     /// Actionable remediation hint for human-readable CLI output and `--json` envelopes.
     #[must_use]
     pub fn remediation(&self) -> Option<&str> {
@@ -89,7 +97,7 @@ impl CliError {
             Self::Usage(_) => Some("Run `curvebook-cli --help` to inspect valid commands and flags."),
             Self::Schema(_) => Some("Verify the JSON script or batch manifest structure."),
             Self::PathEscape(_) => Some("Keep all file paths relative to and inside `--workdir`."),
-            Self::Runtime(_) => None,
+            Self::Runtime(_) | Self::ReportedRuntime(_) => None,
             Self::Interrupted(_) => Some("Retry the interrupted command."),
             Self::Engine(err) => err.remediation.as_deref(),
         }
@@ -123,7 +131,7 @@ impl CliError {
                 remediation: Some(String::from("Keep all file paths relative to and inside `--workdir`.")),
                 details: None,
             },
-            Self::Runtime(msg) => {
+            Self::Runtime(msg) | Self::ReportedRuntime(msg) => {
                 let is_io = msg.starts_with("I/O error:")
                     || msg.starts_with("failed to read ")
                     || msg.starts_with("failed to write ")
@@ -181,7 +189,7 @@ impl fmt::Display for CliError {
             Self::Usage(msg) => write!(f, "usage error: {msg}"),
             Self::Schema(msg) => write!(f, "schema error: {msg}"),
             Self::PathEscape(msg) => write!(f, "path containment violation: {msg}"),
-            Self::Runtime(msg) => write!(f, "{msg}"),
+            Self::Runtime(msg) | Self::ReportedRuntime(msg) => write!(f, "{msg}"),
             Self::Interrupted(msg) => write!(f, "interrupted: {msg}"),
             Self::Engine(err) => write!(f, "engine error: {err}"),
         }

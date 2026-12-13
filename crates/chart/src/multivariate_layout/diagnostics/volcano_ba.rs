@@ -4,8 +4,9 @@
 use std::collections::{HashMap, HashSet};
 
 use curvebook_doc::{
-    AnalysisKind, CropInsetsPt, DataSheet, GraphSheet, GraphSpec, ImageMimeKind, LognormalRowTestMode, MAX_VOLCANO_AUTO_LABELS, ProjectDocument,
-    ResultCell, ResultSheet, ResultTab, ResultTabKind, TableArchetype, VolcanoLabelMode, VolcanoLabelRank, VolcanoNsRenderMode,
+    AnalysisKind, CropInsetsPt, DataSheet, GraphSheet, GraphSpec, ImageMimeKind, LognormalRowTestMode, MAX_VOLCANO_AUTO_LABELS,
+    MAX_VOLCANO_PINNED_LABELS, ProjectDocument, ResultCell, ResultSheet, ResultTab, ResultTabKind, TableArchetype, VolcanoLabelMode,
+    VolcanoLabelRank, VolcanoNsRenderMode,
 };
 use curvebook_math::dist::norm_two_sided_isf;
 use curvebook_math::sum::sample_sd;
@@ -25,13 +26,14 @@ use super::{
     result_cell_num, result_cell_p_or_num,
 };
 use crate::PointOverrideIndex;
-use crate::markers::emit_marker;
+use crate::markers::{MarkerSizingMode, emit_marker};
 use crate::scales::label_layout::{LabelRepelConfig, RepelLabelInput, place_repelled_labels};
+use crate::scales::{LegendEntry, LegendPlacement, render_legend_with_placement};
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, SourceCellId,
     TextAnchor,
 };
-use crate::survival_cat::{LegendEntry, PlotMarginConfig, draw_legend_entries, solid_stroke, text_metrics};
+use crate::survival_cat::{PlotMarginConfig, solid_stroke, text_metrics};
 use crate::xy::format_point_value;
 
 const VOLCANO_NS_RASTER_THRESHOLD: usize = 2_500;
@@ -204,29 +206,21 @@ fn emit_volcano_legend_or_counts(
     let r = scene.plot_rect_pt;
     if frame_graph.spec.legend.visible {
         let entries = vec![
-            LegendEntry {
-                label: up_lbl,
-                color: up_col,
-                marker: Some(MarkerStyle { fill_color: up_col, stroke_color: up_col, size_pt: 5.0, ..MarkerStyle::default() }),
-                dash: None,
-                is_line: false,
-            },
-            LegendEntry {
-                label: down_lbl,
-                color: down_col,
-                marker: Some(MarkerStyle { fill_color: down_col, stroke_color: down_col, size_pt: 5.0, ..MarkerStyle::default() }),
-                dash: None,
-                is_line: false,
-            },
-            LegendEntry {
-                label: ns_lbl,
-                color: ns_col,
-                marker: Some(MarkerStyle { fill_color: ns_col, stroke_color: ns_col, size_pt: 4.5, ..MarkerStyle::default() }),
-                dash: None,
-                is_line: false,
-            },
+            LegendEntry::marker(up_lbl, MarkerStyle { fill_color: up_col, stroke_color: up_col, size_pt: 5.0, ..MarkerStyle::default() }),
+            LegendEntry::marker(down_lbl, MarkerStyle { fill_color: down_col, stroke_color: down_col, size_pt: 5.0, ..MarkerStyle::default() }),
+            LegendEntry::marker(ns_lbl, MarkerStyle { fill_color: ns_col, stroke_color: ns_col, size_pt: 4.5, ..MarkerStyle::default() }),
         ];
-        draw_legend_entries(scene, &frame_graph.spec, &entries, doc, typography);
+        let info_id = doc.paired_info_sheet_id(&frame_graph.spec.primary_source_sheet_id);
+        let style = crate::resolve_figure_style(doc, &frame_graph.spec);
+        let _ = render_legend_with_placement(
+            &frame_graph.spec.legend,
+            &entries,
+            doc,
+            info_id,
+            LegendPlacement { outside_right: true, marker_sizing: MarkerSizingMode::from_profile(style.profile), ..Default::default() },
+            scene,
+            typography,
+        );
     } else if show_hit_counts {
         let style = crate::resolve_figure_style(doc, &frame_graph.spec);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
@@ -543,8 +537,9 @@ fn emit_volcano_labels(
     let mut chosen_indices: Vec<(usize, f64)> = Vec::new();
     let mut seen: HashSet<usize> = HashSet::new();
 
-    // 1. Always collect explicit pinned labels first (even if NS).
+    // 1. Always collect explicit pinned labels first (even if NS), capped to prevent quadratic repulsion.
     if !pinned_exact.is_empty() {
+        let mut pinned_truncated = false;
         for (idx, (pt, mapped)) in pts.iter().zip(mapped_xy).enumerate() {
             if mapped.is_none() {
                 continue;
@@ -552,10 +547,20 @@ fn emit_volcano_labels(
             if let Some(ref lbl) = pt.diag.label {
                 let t = lbl.trim();
                 if (pinned_exact.contains(t) || pinned_lower.contains(&t.to_ascii_lowercase())) && seen.insert(idx) {
+                    if chosen_indices.len() >= MAX_VOLCANO_PINNED_LABELS {
+                        pinned_truncated = true;
+                        break;
+                    }
                     // Give pinned labels highest priority so they remain stable.
                     chosen_indices.push((idx, 1e9 + pt.diag.y));
                 }
             }
+        }
+        if pinned_truncated {
+            scene.warnings.push(ChartWarning::new(
+                "volcano_pinned_labels_truncated",
+                format!("pinned volcano labels exceeded maximum of {MAX_VOLCANO_PINNED_LABELS} matched points; excess matches omitted"),
+            ));
         }
     }
 

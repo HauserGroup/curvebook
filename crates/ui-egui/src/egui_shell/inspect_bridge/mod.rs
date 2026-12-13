@@ -39,7 +39,7 @@ pub use input::{
 pub(crate) use shell_frame::map_egui_key_to_shortcut_name;
 #[cfg(any(test, feature = "test-support"))]
 pub use shell_frame::{check_accesskit_scrollbar_non_overlap, render_minimal_shell_and_about};
-pub(crate) use shell_frame::{consume_matching_shortcut, has_registered_shortcut};
+pub(crate) use shell_frame::{consume_matching_shortcut, has_registered_shortcut, is_inline_canvas_text_editing};
 pub use shell_frame::{render_egui_shell_frame, render_egui_shell_frame_with_host};
 #[cfg(any(test, feature = "test-support"))]
 pub use snapshot::physical_px_to_logical_pt;

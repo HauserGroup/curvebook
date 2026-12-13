@@ -64,6 +64,7 @@ struct CategorySlotItem {
     default_color: Rgba8,
     bind_to_right_y2: bool,
     payload: ExtractedKind,
+    excluded_values: Vec<f64>,
     stack_group: Option<usize>,
     cached_unclipped_kde: Option<Vec<(f64, f64)>>,
 }
@@ -108,6 +109,33 @@ pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument
     compile_column_or_grouped_graph_with_typography(graph, doc, scene, curvebook_text::ExportTypography::bundled_only())
 }
 
+fn bracket_top_margin_pt(active_bracket_est: usize, legacy_v1: bool, scene_height_pt: f64) -> f64 {
+    if active_bracket_est == 0 {
+        0.0
+    } else if legacy_v1 {
+        ((active_bracket_est.min(4) as f64) * 16.0).min(64.0)
+    } else {
+        let (raw, height_frac): (f64, f64) = match active_bracket_est {
+            1 => (14.0, 0.22),
+            2 => (24.0, 0.22),
+            3 => (36.0, 0.22),
+            4 => (50.0, 0.22),
+            5 => (58.0, 0.28),
+            _ => (74.0, 0.36),
+        };
+        raw.min((scene_height_pt * height_frac).max(28.0))
+    }
+}
+
+fn bracket_headroom_fraction(active_bracket_est: usize, has_cld: bool, legacy_v1: bool) -> f64 {
+    let bracket_headroom = if active_bracket_est > 0 {
+        if legacy_v1 { (0.14 + 0.04 * (active_bracket_est.saturating_sub(1).min(3) as f64)).min(0.26) } else { 0.06 }
+    } else {
+        0.05
+    };
+    if has_cld { if active_bracket_est > 0 { (bracket_headroom + 0.05).min(0.30) } else { 0.12 } } else { bracket_headroom }
+}
+
 pub(crate) fn compile_column_or_grouped_graph_with_typography(
     graph: &GraphSheet,
     doc: &ProjectDocument,
@@ -148,21 +176,7 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
     let resolved_cld = resolve_cld_overlay(graph, doc, &slot_metas, &mut scene.warnings);
     let style = crate::resolve_figure_style(doc, &graph.spec);
     let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let bracket_margin_pt = if active_bracket_est == 0 {
-        0.0
-    } else if legacy_v1 {
-        ((active_bracket_est.min(4) as f64) * 16.0).min(64.0)
-    } else {
-        let (raw, height_frac): (f64, f64) = match active_bracket_est {
-            1 => (14.0, 0.22),
-            2 => (24.0, 0.22),
-            3 => (36.0, 0.22),
-            4 => (50.0, 0.22),
-            5 => (58.0, 0.28),
-            _ => (74.0, 0.36),
-        };
-        raw.min((scene.height_pt * height_frac).max(28.0))
-    };
+    let bracket_margin_pt = bracket_top_margin_pt(active_bracket_est, legacy_v1, scene.height_pt);
     let cld_margin_pt = if resolved_cld.is_some() { cld_reserved_top_margin_pt(&graph.spec) } else { 0.0 };
     let legend_items = primary_opt.map(|primary| build_legend_items(graph, primary)).unwrap_or_default();
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
@@ -188,13 +202,7 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
     }
 
     let include_zero_y = items.iter().any(|it| matches!(it.gdo, GraphicalDataObject::BarWithReplicates { .. }));
-    let bracket_headroom = if active_bracket_est > 0 {
-        if legacy_v1 { (0.14 + 0.04 * (active_bracket_est.saturating_sub(1).min(3) as f64)).min(0.26) } else { 0.06 }
-    } else {
-        0.05
-    };
-    let headroom =
-        if resolved_cld.is_some() { if active_bracket_est > 0 { (bracket_headroom + 0.05).min(0.30) } else { 0.12 } } else { bracket_headroom };
+    let headroom = bracket_headroom_fraction(active_bracket_est, resolved_cld.is_some(), legacy_v1);
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, bracket_margin_pt + cld_margin_pt);
     let y_preview_axis = SegmentedAxis::build(&graph.spec.y_axis, y_prev_bot, y_prev_top, &y_vals, include_zero_y, headroom);
     let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis, typography);
@@ -271,6 +279,25 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
                 x_pt,
                 top_y_pt: top_y.unwrap_or(r.bottom()),
             });
+        }
+    }
+
+    if crate::should_draw_excluded_points(&graph.spec) {
+        let style = crate::resolve_figure_style(doc, &graph.spec);
+        let excl_marker = crate::excluded_point_marker_style(style.marker_diameter_pt);
+        for item in &items {
+            if item.excluded_values.is_empty() {
+                continue;
+            }
+            let Some((_, x_pt)) = x_axis.map_value(item.x_pos) else {
+                continue;
+            };
+            let target_y = if item.bind_to_right_y2 { y2_axis.as_ref().unwrap_or(&y_axis) } else { &y_axis };
+            for &val in &item.excluded_values {
+                if let Some((_, y_pt)) = target_y.map_value(val) {
+                    crate::markers::emit_marker(&mut scene.primitives, crate::scene::PointPt::new(x_pt, y_pt), &excl_marker, Some(r));
+                }
+            }
         }
     }
 
@@ -501,7 +528,11 @@ fn extract_column_items(
         };
         tick_positions.push((x_pos, label.clone()));
 
+        let mut excluded_values = Vec::new();
         let payload = if table.subcolumn_mode.is_pre_summarized() {
+            if let Some(val) = ds.cells.first().and_then(|s| s.first()).and_then(curvebook_doc::Cell::excluded_number_value) {
+                excluded_values.push(val);
+            }
             let mut scratch = None;
             let eff_err = effective_presum_err_spec(&style.gdo, &style.y_error_bars, &mut scratch);
             extract_column_presummarized(sheet_id, c, table, gdo_summary_measure(&style.gdo), eff_err, warnings)
@@ -511,6 +542,8 @@ fn extract_column_items(
                 for (subcol, cell) in subcells.iter().enumerate() {
                     if let Some(value) = cell.active_number() {
                         obs.push(RawObs { value, source: SourceCellId { sheet_id: sheet_id.clone(), row, col: c, subcol } });
+                    } else if let Some(value) = cell.excluded_number_value() {
+                        excluded_values.push(value);
                     }
                 }
             }
@@ -534,6 +567,7 @@ fn extract_column_items(
             default_color: style.default_color,
             bind_to_right_y2: style.bind_to_right_y2,
             payload,
+            excluded_values,
             stack_group: None,
             cached_unclipped_kde: None,
         });
@@ -793,6 +827,14 @@ fn extract_nested_items(
             }
         }
 
+        let mut excluded_values = Vec::new();
+        for row_cells in &group.cells {
+            for cell in row_cells {
+                if let Some(value) = cell.excluded_number_value() {
+                    excluded_values.push(value);
+                }
+            }
+        }
         items.push(CategorySlotItem {
             group_key: g_idx,
             col_index: g_idx,
@@ -810,6 +852,7 @@ fn extract_nested_items(
             default_color: style.default_color,
             bind_to_right_y2: style.bind_to_right_y2,
             payload: ExtractedKind::Raw(unit_means),
+            excluded_values,
             stack_group: None,
             cached_unclipped_kde: None,
         });
@@ -860,15 +903,19 @@ fn extract_grouped_items(
         GroupedArrangement::Interleaved => {
             for (r, &cx) in numeric_rows.iter().enumerate().take(nrows) {
                 let step = if r + 1 < nrows { numeric_rows.get(r + 1).map_or(1.0, |&next_x| (next_x - cx).abs().max(0.5)) } else { 1.0 };
-                let cluster_w = step * 0.76;
-                let slot_w = cluster_w / (ncols as f64);
+                let dodged = crate::scales::position::dodge_cluster_slots(
+                    cx,
+                    step,
+                    ncols,
+                    crate::scales::position::INTERLEAVED_CLUSTER_FILL_RATIO,
+                    crate::scales::position::INTERLEAVED_BAR_FILL_RATIO,
+                );
                 let row_label = grouped_row_tick_label(table, cat_axis, r);
                 if matches!(cat_axis.tick_format, TickLabelFormat::Categorical(_)) || table.row_numeric_spacing.is_none() {
                     tick_positions.push((cx, row_label));
                 }
-                for c in 0..ncols {
-                    let slot_x = cx - 0.5 * cluster_w + ((c as f64) + 0.5) * slot_w;
-                    let slot = GroupedSlotPlacement { r, c, x_pos: slot_x, slot_w: slot_w * 0.88, stack_group: None };
+                for (c, d) in dodged.into_iter().enumerate() {
+                    let slot = GroupedSlotPlacement { r, c, x_pos: d.center, slot_w: d.width, stack_group: None };
                     push_grouped_cell(&mut items, graph, sheet_id, table, slot, warnings);
                 }
             }
@@ -977,8 +1024,12 @@ fn push_grouped_cell(
     let col_title = table.data_sets.get(c).map_or_else(|| format!("Col {}", c + 1), |d| d.title.clone());
     let row_label = row_display_label(&table.row_titles, r);
     let subcells = table.data_sets.get(c).and_then(|d| d.cells.get(r));
+    let mut excluded_values = Vec::new();
     let payload = if table.subcolumn_mode.is_pre_summarized() {
         let cells = subcells.map_or(&[][..], Vec::as_slice);
+        if let Some(val) = cells.first().and_then(curvebook_doc::Cell::excluded_number_value) {
+            excluded_values.push(val);
+        }
         let mut scratch = None;
         let eff_err = effective_presum_err_spec(&style.gdo, &style.y_error_bars, &mut scratch);
         if let Some((center, lower, upper)) = summarize_subcells(table.subcolumn_mode, cells, SummaryMeasure::Mean, eff_err, warnings) {
@@ -998,6 +1049,8 @@ fn push_grouped_cell(
             for (subcol, cell) in cells.iter().enumerate() {
                 if let Some(value) = cell.active_number() {
                     obs.push(RawObs { value, source: SourceCellId { sheet_id: sheet_id.clone(), row: r, col: c, subcol } });
+                } else if let Some(value) = cell.excluded_number_value() {
+                    excluded_values.push(value);
                 }
             }
         }
@@ -1022,6 +1075,7 @@ fn push_grouped_cell(
         default_color: style.default_color,
         bind_to_right_y2: style.bind_to_right_y2,
         payload,
+        excluded_values,
         stack_group: slot.stack_group,
         cached_unclipped_kde: None,
     });

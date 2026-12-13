@@ -647,7 +647,7 @@ pub fn render_welcome_hub(
 
     if !empty_project {
         ui.painter().rect_filled(stage_rect, CornerRadius::ZERO, tokens.scrim);
-        if enabled && !state.clone_options_open && ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        if enabled && !state.clone_options_open && crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::Escape) {
             clear_pending_open(state);
             intents.push(UiIntent::SetLauncherOpen { open: false });
         }

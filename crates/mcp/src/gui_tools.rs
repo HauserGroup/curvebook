@@ -174,7 +174,7 @@ fn def_ui_inspect() -> ToolDefinition {
         name: String::from("ui_inspect"),
         title: Some(String::from("Inspect Live GUI Tree")),
         description: String::from(
-            "Inspect the visible CurveBook GUI tree (shell, navigator, menus/toolbars, active modal/wizard with enabled/disabled_reason predicates, visible grid cells, and canvas hit targets).",
+            "Read-only snapshot of the live CurveBook GUI tree (shell, navigator, menus/toolbars, active modal/wizard with `enabled`/`disabled_reason`, visible grid cells, and canvas hit targets). Requires live desktop `--control` attach or in-process GUI host; call first to discover `widget_id`s before pointer/typing/tab actions. Prefer `doc_inspect` for headless project data.",
         ),
         input_schema: strict_schema::<UiInspectArgs>(),
         output_schema: None,
@@ -187,7 +187,7 @@ fn def_ui_screenshot() -> ToolDefinition {
         name: String::from("ui_screenshot"),
         title: Some(String::from("Capture Live GUI Screenshot")),
         description: String::from(
-            "Capture a deterministic PNG screenshot of the live CurveBook UI, returning inline PNG image content alongside pixel/DPI metadata (or atomically writing/overwriting an optional host output path).",
+            "Capture a deterministic PNG screenshot of the live CurveBook UI (requires live desktop `--control` attach or in-process GUI host). Returns inline `image/png` content plus pixel/DPI metadata, or atomically overwrites `path` (confined to `--workdir`); never mutates the project. Prefer `render_preview` for headless graph/layout rendering.",
         ),
         input_schema: strict_schema::<UiScreenshotArgs>(),
         output_schema: None,
@@ -199,7 +199,9 @@ fn def_ui_pointer_gesture() -> ToolDefinition {
     ToolDefinition {
         name: String::from("ui_pointer_gesture"),
         title: Some(String::from("Send GUI Pointer Gesture")),
-        description: String::from("Dispatch a visible mouse/trackpad gesture against a widget_id or logical (x, y) viewport coordinates."),
+        description: String::from(
+            "Dispatch a mouse/trackpad gesture (`click`, `double_click`, `right_click`, `drag`, `hover`, `wheel`) to a live CurveBook UI target (requires live desktop `--control` attach or GUI host). Identify targets by `widget_id` (from `ui_inspect`) or logical `(x, y)` coordinates; `drag` also requires `to_widget_id` or `(to_x, to_y)`. May trigger arbitrary UI/document/disk actions; prefer `command_run` for headless mutations.",
+        ),
         input_schema: strict_schema::<UiPointerGestureArgs>(),
         output_schema: None,
         annotations: ToolAnnotations::from_effects(GUI_DISPATCH_WORST_CASE_EFFECTS),
@@ -211,7 +213,7 @@ fn def_ui_type_text() -> ToolDefinition {
         name: String::from("ui_type_text"),
         title: Some(String::from("Type or Paste GUI Text")),
         description: String::from(
-            "Type or paste UTF-8 text (including multi-cell TSV blocks with tabs/newlines) into the focused cell/field or specified widget_id.",
+            "Type or paste UTF-8 text (including multi-cell TSV with tabs/newlines) into the focused control or `widget_id` (obtain from `ui_inspect`) on the live CurveBook UI (requires live desktop `--control` attach or GUI host). May overwrite cells or dialog inputs; prefer `command_run` (`table.setCells`) for deterministic headless data entry.",
         ),
         input_schema: strict_schema::<UiTypeTextArgs>(),
         output_schema: None,
@@ -223,7 +225,9 @@ fn def_ui_press_key() -> ToolDefinition {
     ToolDefinition {
         name: String::from("ui_press_key"),
         title: Some(String::from("Press GUI Key or Shortcut")),
-        description: String::from("Press a keyboard key or shortcut (e.g. Enter, Escape, Tab, Delete, Backspace, Cmd/Ctrl+T, Cmd/Ctrl+E)."),
+        description: String::from(
+            "Send a keyboard key or shortcut (e.g. `Enter`, `Escape`, `Tab`, `Delete`, `Cmd/Ctrl+T`) to the live CurveBook UI (requires live desktop `--control` attach or GUI host). Shortcuts may mutate document, UI, or disk state; prefer `ui_invoke_menu` or `command_run` when a command ID is known.",
+        ),
         input_schema: strict_schema::<UiPressKeyArgs>(),
         output_schema: None,
         annotations: ToolAnnotations::from_effects(GUI_DISPATCH_WORST_CASE_EFFECTS),
@@ -234,7 +238,9 @@ fn def_ui_invoke_menu() -> ToolDefinition {
     ToolDefinition {
         name: String::from("ui_invoke_menu"),
         title: Some(String::from("Invoke GUI Menu or Toolbar Item")),
-        description: String::from("Invoke a visible menu bar, toolbar, or context-menu item by path or command_id (fails if disabled)."),
+        description: String::from(
+            "Invoke a visible menu bar, toolbar, or context-menu item by `path` or `command_id` on the live CurveBook UI (requires live desktop `--control` attach or GUI host; fails if the item is disabled). Discover valid paths/IDs via `ui_inspect(scope=\"menus\")` or `command_list(ui_only=true)`; prefer `command_run` for headless engine commands.",
+        ),
         input_schema: strict_schema::<UiInvokeMenuArgs>(),
         output_schema: None,
         annotations: ToolAnnotations::from_effects(GUI_DISPATCH_WORST_CASE_EFFECTS),
@@ -245,7 +251,9 @@ fn def_ui_switch_tab() -> ToolDefinition {
     ToolDefinition {
         name: String::from("ui_switch_tab"),
         title: Some(String::from("Switch GUI Sheet or Tab")),
-        description: String::from("Switch the active sheet, modal/wizard stage, or ResultSheet sub-tab (fails with disabled_reason if grayed out)."),
+        description: String::from(
+            "Idempotently switch the active sheet, modal/wizard stage, or ResultSheet sub-tab on the live CurveBook UI (requires live desktop `--control` attach or GUI host). Requires `tab` (or `tab_id`), `sheet_id`, or `widget_id` (discover via `ui_inspect(scope=\"tabs\")`); fails with `disabled_reason` if grayed out.",
+        ),
         input_schema: strict_schema::<UiSwitchTabArgs>(),
         output_schema: None,
         annotations: ToolAnnotations::from_effects(Effects::MUTATES_DOCUMENT.with(Effects::CHANGES_UI_STATE).with(Effects::IDEMPOTENT)),

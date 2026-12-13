@@ -308,10 +308,21 @@ pub(super) fn configure_app_overrides(app: &mut UiApp, cfg: &DesktopHostConfig) 
     Ok(())
 }
 
+#[derive(Clone)]
+pub(super) struct PreferenceBaselineDropHook(pub(super) Arc<dyn Fn(u64) + Send + Sync>);
+
+impl std::fmt::Debug for PreferenceBaselineDropHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PreferenceBaselineDropHook(..)")
+    }
+}
+
 /// Per-window desktop UI + engine + HiDPI viewport + WAL recovery state.
 #[derive(Debug)]
 pub struct DesktopWindowSession {
     pub(super) id: DesktopWindowId,
+    pub(super) pref_baseline_id: u64,
+    pub(super) pref_baseline_cleanup: Option<PreferenceBaselineDropHook>,
     pub(super) app: UiApp,
     pub(super) viewport: ViewportMetrics,
     pub(super) focused: bool,
@@ -338,11 +349,25 @@ pub struct DesktopWindowSession {
     pub(super) pending_all_tables_export: Option<PendingAllTablesExport>,
 }
 
+impl Drop for DesktopWindowSession {
+    fn drop(&mut self) {
+        if let Some(cleanup) = self.pref_baseline_cleanup.take() {
+            (cleanup.0)(self.pref_baseline_id);
+        }
+    }
+}
+
 impl DesktopWindowSession {
     /// Window identifier.
     #[must_use]
     pub const fn id(&self) -> DesktopWindowId {
         self.id
+    }
+
+    /// Stable process-unique preference baseline identifier for this window session (`CB-734`).
+    #[must_use]
+    pub const fn preference_baseline_id(&self) -> u64 {
+        self.pref_baseline_id
     }
 
     /// Borrow the underlying UI application state for this window.

@@ -16,13 +16,51 @@ use std::process::ExitCode;
 
 use error::{CliError, EXIT_OK};
 
+fn collect_utf8_args(args_os: &[std::ffi::OsString]) -> Result<Vec<String>, CliError> {
+    let mut args = Vec::with_capacity(args_os.len());
+    for (idx, raw) in args_os.iter().enumerate() {
+        match raw.clone().into_string() {
+            Ok(s) => args.push(s),
+            Err(bad) => {
+                return Err(CliError::Usage(format!(
+                    "argument {} contains invalid UTF-8 (`{}`); CurveBook CLI requires valid UTF-8 arguments",
+                    idx + 1,
+                    bad.to_string_lossy()
+                )));
+            }
+        }
+    }
+    Ok(args)
+}
+
+fn wants_json_output_os(args: &[std::ffi::OsString]) -> bool {
+    args.iter().take_while(|arg| arg.as_os_str() != "--").any(|arg| arg.as_os_str() == "--json")
+}
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let json_output = wants_json_output_os(&raw_args);
+    let args = match collect_utf8_args(&raw_args) {
+        Ok(args) => args,
+        Err(err) => {
+            if json_output {
+                println!("{}", err.to_json_string());
+            } else {
+                eprintln!("curvebook-cli: {err}");
+                if let Some(remediation) = err.remediation() {
+                    eprintln!("hint: {remediation}");
+                }
+            }
+            return ExitCode::from(err.exit_code());
+        }
+    };
     match dispatch(&args) {
         Ok(()) => ExitCode::from(EXIT_OK),
         Err(err) => {
             if wants_json_output(&args) {
-                println!("{}", err.to_json_string());
+                if !err.json_already_emitted() {
+                    println!("{}", err.to_json_string());
+                }
             } else {
                 eprintln!("curvebook-cli: {err}");
                 if let Some(remediation) = err.remediation() {
@@ -397,5 +435,26 @@ mod tests {
         assert!(matches!(guard.resolve("/etc/passwd"), Err(CliError::PathEscape(_))));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cli_utf8_args_and_reported_runtime_json_guard() {
+        use std::ffi::OsString;
+        // CB-736: ReportedRuntime signals that `--json` payload was already emitted.
+        let reported = CliError::ReportedRuntime(String::from("budget exceeded"));
+        assert!(reported.json_already_emitted());
+        assert_eq!(reported.exit_code(), crate::error::EXIT_RUNTIME);
+        assert!(!CliError::Runtime(String::from("other")).json_already_emitted());
+
+        // CB-735: Valid OsString args pass; non-UTF-8 args return Usage error without panicking.
+        let ok = super::collect_utf8_args(&[OsString::from("perf"), OsString::from("--json")]).expect("valid utf8");
+        assert_eq!(ok, vec!["perf", "--json"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let bad = OsString::from_vec(vec![0xff, 0xfe]);
+            let err = super::collect_utf8_args(&[OsString::from("--json"), bad]).unwrap_err();
+            assert!(matches!(err, CliError::Usage(_)));
+        }
     }
 }

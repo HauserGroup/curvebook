@@ -379,6 +379,7 @@ pub(super) fn clear_fit_parameter_drafts(state: &mut FitModalEguiState) {
     state.lower_bound_drafts.clear();
     state.upper_bound_drafts.clear();
     state.constant_drafts.clear();
+    state.inline_hook_param = None;
 }
 
 pub(super) fn sync_summary_parameter_for_fit(fit: &mut NonlinearFitSpec) {

@@ -107,7 +107,7 @@ pub fn render_transform_modal(
         state.validation_error = None;
         return ModalCaptureReport::default();
     }
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         if state.values.hook_picker_open {
             state.values.hook_picker_open = false;
         } else if from_edit {
@@ -200,7 +200,7 @@ pub fn render_transform_modal(
         && !ctx.egui_wants_keyboard_input()
         && !state.values.hook_picker_open
         && state.validation_error.is_none()
-        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
     {
         trigger_transform_ok(app, source_sheet, from_edit, effective_kind, state, intents);
     }

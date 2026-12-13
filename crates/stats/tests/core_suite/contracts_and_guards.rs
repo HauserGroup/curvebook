@@ -992,3 +992,69 @@ fn opt_in_significance_gating_and_non_dichotomous_checklist_prose() {
     assert!(ph_warn.explanation.contains("time-varying hazard ratios"));
     assert!(!ph_warn.explanation.contains("P < 0.05"));
 }
+
+#[test]
+fn extreme_scale_regimes_two_group_t_tests_are_finite_and_scale_invariant() {
+    use curvebook_math::ConfidenceLevel;
+    use curvebook_stats::column::mad_unscaled;
+    use curvebook_stats::two_group::{mann_whitney_u, unpaired_t_test, welch_t_test};
+    use curvebook_testkit::{EXTREME_SCALE_REGIMES, extreme_span_samples, scale_sample};
+
+    let base_a = extreme_span_samples(1.0);
+    let base_b = [1.0, 2.0, 3.0, 4.0, 5.0];
+    let ref_t = unpaired_t_test(&base_a, &base_b, true, ConfidenceLevel::DEFAULT_95).expect("unit unpaired_t");
+    let ref_w = welch_t_test(&base_a, &base_b, true, ConfidenceLevel::DEFAULT_95).expect("unit welch_t");
+    let ref_mw = mann_whitney_u(&base_a, &base_b, true, ConfidenceLevel::DEFAULT_95).expect("unit mann_whitney_u");
+    let ref_mad = mad_unscaled(&base_b).expect("unit mad_unscaled");
+
+    for &scale in EXTREME_SCALE_REGIMES {
+        let a = extreme_span_samples(scale);
+        let b = scale_sample(&base_b, scale);
+
+        // Robust scale and rank tests must succeed with finite, scale-consistent outputs
+        // across every regime including subnormal (5e-324, 1e-315) and square-overflow (1e160).
+        let mad = mad_unscaled(&b).expect("mad_unscaled at extreme scale");
+        assert!(mad.is_finite() && mad > 0.0, "scale={scale:e}: mad={mad:e}");
+        assert!(((mad / scale) - ref_mad).abs() < 1e-10, "scale={scale:e}: scaled mad={} vs ref {ref_mad}", mad / scale);
+
+        let res_mw = mann_whitney_u(&a, &b, true, ConfidenceLevel::DEFAULT_95).expect("mann_whitney_u at extreme scale");
+        assert!(res_mw.p_value.is_finite(), "scale={scale:e}: mw={res_mw:?}");
+        assert!((res_mw.p_value - ref_mw.p_value).abs() < 1e-12, "scale={scale:e}: mw p={} vs ref {}", res_mw.p_value, ref_mw.p_value);
+
+        // Parametric t-tests: never panic or emit NaN across any regime; exact scale invariance
+        // holds in the non-overflowing variance range (1e-150..=1e150).
+        let in_var_range = (1e-150..=1e150).contains(&scale);
+        match unpaired_t_test(&a, &b, true, ConfidenceLevel::DEFAULT_95) {
+            Ok(res_t) => {
+                assert!(res_t.t_statistic.is_finite() && res_t.p_value.is_finite(), "scale={scale:e}: unpaired_t={res_t:?}");
+                if in_var_range {
+                    assert!(
+                        (res_t.t_statistic - ref_t.t_statistic).abs() < 1e-10,
+                        "scale={scale:e}: unpaired t={} vs ref {}",
+                        res_t.t_statistic,
+                        ref_t.t_statistic
+                    );
+                    assert!((res_t.p_value - ref_t.p_value).abs() < 1e-10, "scale={scale:e}: unpaired p={} vs ref {}", res_t.p_value, ref_t.p_value);
+                }
+            }
+            Err(_) if !in_var_range => {}
+            Err(err) => panic!("scale={scale:e}: unexpected unpaired_t error: {err:?}"),
+        }
+
+        match welch_t_test(&a, &b, true, ConfidenceLevel::DEFAULT_95) {
+            Ok(res_w) => {
+                assert!(res_w.t_statistic.is_finite() && res_w.p_value.is_finite(), "scale={scale:e}: welch_t={res_w:?}");
+                if in_var_range {
+                    assert!(
+                        (res_w.t_statistic - ref_w.t_statistic).abs() < 1e-10,
+                        "scale={scale:e}: welch t={} vs ref {}",
+                        res_w.t_statistic,
+                        ref_w.t_statistic
+                    );
+                }
+            }
+            Err(_) if !in_var_range => {}
+            Err(err) => panic!("scale={scale:e}: unexpected welch_t error: {err:?}"),
+        }
+    }
+}

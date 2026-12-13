@@ -60,7 +60,7 @@ pub(in crate::solver) fn fit_single_or_shared(
 
     let is_robust = config.method == FitMethod::RobustCauchy;
     let inference_availability = if is_robust { InferenceAvailability::NotApplicableInRobustMode } else { InferenceAvailability::Available };
-    let unc = finalize_fit_uncertainty(active_model, active_layout, &obs, &mut lm_out, df, ss_within_total, config)?;
+    let unc = finalize_fit_uncertainty(active_model, active_layout, &obs, &mut lm_out, df, ss_within_total, config, cancelled)?;
     let mapped_raw = centered.as_ref().map(|c| c.ctx.transform_to_raw(&lm_out, &unc, df, config));
     let report_all = config.identifiability_mode == Some(IdentifiabilityMode::ReportAll);
     let (sum_theta, sum_cov, sum_hougaard, sum_profile_cis) = match &mapped_raw {
@@ -191,7 +191,7 @@ pub(in crate::solver) fn fit_single_or_shared(
             ds_res.likelihood_criteria_availability = likelihood_criteria_availability;
             ds_res.adj_r_squared = compute_adj_r_squared_with_df(ds_res.r_squared, ds_res.n_obs, ds_res.effective_df_or());
             ds_res.rmse = compute_rmse(ds_res.ss_residual, ds_res.n_obs);
-            if is_poisson {
+            if is_poisson && !datasets.get(ds_local_idx).is_some_and(|d| d.is_pre_summarized) {
                 let mut ds_obs_sub = Vec::new();
                 let mut ds_yh_sub = Vec::new();
                 for (rec, &yh) in obs.iter().zip(lm_out.y_hat.iter()) {
@@ -335,7 +335,7 @@ pub(in crate::solver) fn solve_single_dataset_unit(
     let ss_within_d = if use_rep_moments && config.method != FitMethod::PoissonDeviance { obs_ss_within(&ds_obs) } else { 0.0 };
     lm_out.weighted_ss += ss_within_d;
     let df_d = n_d.saturating_sub(p_d);
-    let unc = finalize_fit_uncertainty(active_model, active_layout, &ds_obs, &mut lm_out, df_d, ss_within_d, config)?;
+    let unc = finalize_fit_uncertainty(active_model, active_layout, &ds_obs, &mut lm_out, df_d, ss_within_d, config, cancelled)?;
     let mapped_raw = centered.as_ref().map(|c| c.ctx.transform_to_raw(&lm_out, &unc, df_d, config));
     let is_robust = config.method == FitMethod::RobustCauchy;
     let inference_availability = if is_robust { InferenceAvailability::NotApplicableInRobustMode } else { InferenceAvailability::Available };
@@ -1036,7 +1036,11 @@ pub(in crate::solver) fn fit_independent_datasets(
     let rmse = if n_obs > 0 { compute_rmse(raw_rss, n_obs) } else { f64::NAN };
     let rsd = if df > 0 && !is_robust && raw_rss.is_finite() { (raw_rss / (df as f64)).sqrt() } else { f64::NAN };
     let w_gof = if !is_robust && !is_poisson && n_obs > 0 { compute_weighted_gof(&all_obs, weighted_ss, n_obs, df) } else { Default::default() };
-    let poisson_gof = if is_poisson && n_obs > 0 { compute_poisson_gof(&all_obs, &all_y_hat, df) } else { None };
+    let poisson_gof = if is_poisson && n_obs > 0 && !active_datasets.iter().any(|d| d.is_pre_summarized) {
+        compute_poisson_gof(&all_obs, &all_y_hat, df)
+    } else {
+        None
+    };
     let rsdr = if n_obs > 0 { compute_independent_rsdr(is_robust, &ds_results, &all_obs, &all_raw_residuals, pool_k) } else { None };
     let (predicted_y_neg_log_weight_sum, ic) =
         if n_obs > 0 { compute_independent_ic(config, &all_obs, weighted_ss, n_obs, pool_k, all_poisson_ll) } else { (None, None) };

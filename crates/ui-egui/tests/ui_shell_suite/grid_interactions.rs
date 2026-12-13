@@ -1108,8 +1108,7 @@ fn assert_r10_32_xy_sort_and_guards(driver: &mut EguiHumanPathDriver<'_, ShellTe
     );
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     driver.click_widget_id("menu.edit")?;
-    driver.hover_widget_id("menu.edit.sort_rows")?;
-    assert!(!wid_enabled(driver, "menu.ui.table.sortRowsAsc")?);
+    assert!(!wid_enabled(driver, "menu.edit.sort_rows")?);
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     exec(&mut driver.state_mut().app, "sheet.unfreeze", json!({ "sheet_id": "ds-sort-xy" }))?;
     let mut doc_linked = driver.state().app.document().clone();
@@ -1127,8 +1126,7 @@ fn assert_r10_32_xy_sort_and_guards(driver: &mut EguiHumanPathDriver<'_, ShellTe
     assert!(!asc_linked.enabled && asc_linked.disabled_reason.as_deref().is_some_and(|r| r.to_lowercase().contains("linked")));
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     driver.click_widget_id("menu.edit")?;
-    driver.hover_widget_id("menu.edit.sort_rows")?;
-    assert!(!wid_enabled(driver, "menu.ui.table.sortRowsAsc")?);
+    assert!(!wid_enabled(driver, "menu.edit.sort_rows")?);
     Ok(())
 }
 
@@ -2931,6 +2929,26 @@ fn fa_sec15_02_empty_selection_and_discontiguous_clear_copy_cut() -> TestRes {
     let ds_cut = ds(&app, "d2")?;
     assert!(ds_cut.cell(CellCoord::new(0, 0, 0)).is_some_and(Cell::is_empty) && ds_cut.cell(CellCoord::new(2, 1, 0)).is_some_and(Cell::is_empty));
     assert_eq!(cell_number(ds_cut, 1, 0), Some(3.0));
+    Ok(())
+}
+
+#[test]
+fn cutting_and_pasting_an_x_cell_preserves_its_exclusion() -> TestRes {
+    let (mut app, sheet_id) = seed_xy_app(&[12.5, 2.0], &[10.0, 20.0]);
+    app.set_locale("de");
+    app.set_clipboard_adapter(Arc::new(StubPlatformClipboardAdapter::new()));
+    exec(&mut app, "table.excludeCells", json!({ "sheet_id": sheet_id, "target": "x", "row": 0, "subcol": 0, "excluded": true }))?;
+    app.grid.select_x_cell_for_sheet(&sheet_id, 0, 0);
+
+    commit_single(&mut app, UiIntent::GridCutSelection);
+    assert_eq!(app.interaction.last_clipboard_text.as_deref(), Some("12,5*"));
+    assert!(app.document().data_sheet(&sheet_id).and_then(|sheet| sheet.x_or_time_cell(0, 0)).is_some_and(Cell::is_empty));
+
+    app.grid.select_x_cell_for_sheet(&sheet_id, 1, 0);
+    commit_single(&mut app, UiIntent::GridPasteFromClipboard { start_coord: None });
+    let moved = app.document().data_sheet(&sheet_id).and_then(|sheet| sheet.x_or_time_cell(1, 0)).ok_or("pasted X cell")?;
+    assert_eq!(moved.value.finite_f64(), Some(12.5));
+    assert!(moved.excluded);
     Ok(())
 }
 

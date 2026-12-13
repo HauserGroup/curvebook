@@ -221,6 +221,54 @@
       "title": "AnalysisSpec",
       "type": "object"
     },
+    "AxisLinkGroup": {
+      "additionalProperties": false,
+      "properties": {
+        "axis_slot": {
+          "enum": [
+            "X",
+            "Y"
+          ],
+          "type": "string"
+        },
+        "id": {
+          "description": "Title text capped at 4,096 UTF-8 bytes by runtime validate_title (JSON Schema maxLength bounds code points; multi-byte characters also count toward the 4,096 UTF-8 byte ceiling).",
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "manual_limits": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "members": {
+          "items": {
+            "$ref": "#/$defs/SheetId"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
+        "name": {
+          "description": "Title text capped at 4,096 UTF-8 bytes by runtime validate_title (JSON Schema maxLength bounds code points; multi-byte characters also count toward the 4,096 UTF-8 byte ceiling).",
+          "maxLength": 4096,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "axis_slot"
+      ],
+      "title": "AxisLinkGroup",
+      "type": "object"
+    },
     "AxisSpec": {
       "additionalProperties": true,
       "properties": {
@@ -1036,6 +1084,15 @@
             }
           ]
         },
+        "col_labels": {
+          "items": {
+            "description": "Title text capped at 4,096 UTF-8 bytes by runtime validate_title (JSON Schema maxLength bounds code points; multi-byte characters also count toward the 4,096 UTF-8 byte ceiling).",
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
         "grid_template": {
           "items": {
             "maximum": 255,
@@ -1060,6 +1117,15 @@
           "maxItems": 64,
           "type": "array"
         },
+        "keep_own_axis_label_panel_ids": {
+          "items": {
+            "description": "Title text capped at 4,096 UTF-8 bytes by runtime validate_title (JSON Schema maxLength bounds code points; multi-byte characters also count toward the 4,096 UTF-8 byte ceiling).",
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
         "orientation": {
           "enum": [
             "Portrait",
@@ -1072,6 +1138,25 @@
             "UpperCaseLetters",
             "LowerCaseLetters",
             "None"
+          ],
+          "type": "string"
+        },
+        "row_labels": {
+          "items": {
+            "description": "Title text capped at 4,096 UTF-8 bytes by runtime validate_title (JSON Schema maxLength bounds code points; multi-byte characters also count toward the 4,096 UTF-8 byte ceiling).",
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "share_linked_grid_labels": {
+          "type": "boolean"
+        },
+        "style_profile": {
+          "enum": [
+            "UnifiedV1",
+            "LegacyV1"
           ],
           "type": "string"
         },
@@ -2728,6 +2813,13 @@
           "type": "null"
         }
       ]
+    },
+    "axis_link_groups": {
+      "items": {
+        "$ref": "#/$defs/AxisLinkGroup"
+      },
+      "maxItems": 256,
+      "type": "array"
     },
     "checkpoints": {
       "items": {

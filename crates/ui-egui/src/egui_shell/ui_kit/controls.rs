@@ -219,20 +219,21 @@ pub(in crate::egui_shell) fn tick_slider(ui: &mut Ui, tokens: &Tokens, meta: &mu
 
             // Keyboard arrow / Home / End support (SC 2.5.7).
             if spec.enabled && resp.has_focus() {
-                let delta = ui.input_mut(|i| {
-                    if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) || i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
-                        Some(clamped_val + step)
-                    } else if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) || i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
-                    {
-                        Some(clamped_val - step)
-                    } else if i.consume_key(egui::Modifiers::NONE, egui::Key::Home) {
-                        Some(lo)
-                    } else if i.consume_key(egui::Modifiers::NONE, egui::Key::End) {
-                        Some(hi)
-                    } else {
-                        None
-                    }
-                });
+                let delta = if super::consume_key_if(ui, spec.enabled, egui::Modifiers::NONE, egui::Key::ArrowRight)
+                    || super::consume_key_if(ui, spec.enabled, egui::Modifiers::NONE, egui::Key::ArrowUp)
+                {
+                    Some(clamped_val + step)
+                } else if super::consume_key_if(ui, spec.enabled, egui::Modifiers::NONE, egui::Key::ArrowLeft)
+                    || super::consume_key_if(ui, spec.enabled, egui::Modifiers::NONE, egui::Key::ArrowDown)
+                {
+                    Some(clamped_val - step)
+                } else if super::consume_key_if(ui, spec.enabled, egui::Modifiers::NONE, egui::Key::Home) {
+                    Some(lo)
+                } else if super::consume_key_if(ui, spec.enabled, egui::Modifiers::NONE, egui::Key::End) {
+                    Some(hi)
+                } else {
+                    None
+                };
                 if let Some(d) = delta {
                     let candidate = d.clamp_or_lo(lo, hi);
                     if (candidate - clamped_val).abs() > 1e-6 {

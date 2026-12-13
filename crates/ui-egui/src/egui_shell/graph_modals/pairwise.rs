@@ -132,6 +132,17 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
                 dirty = true;
             }
         }
+        let custom_labels: Vec<&str> = draft
+            .brackets
+            .iter()
+            .filter_map(|b| match &b.label_mode {
+                BracketLabelMode::Custom(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        if matches!(draft.label_mode, BracketLabelMode::Custom(_)) || !custom_labels.is_empty() {
+            ui.label(egui::RichText::new("Typed text (custom)").size(gctx.tokens.metrics.font_ui_body_pt).color(gctx.tokens.warning));
+        }
     });
 
     ui.add_space(4.0);

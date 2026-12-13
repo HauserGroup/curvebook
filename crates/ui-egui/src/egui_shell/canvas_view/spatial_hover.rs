@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 
-use curvebook_chart::{ChartScene, PathCmd, PointPt, RectPt, ScenePrimitive};
+use curvebook_chart::{ChartScene, PathCmd, PointPt, RectPt, ScenePrimitive, TextHitKind};
 use curvebook_doc::{GraphSheet, SheetId, TableArchetype};
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
+use curvebook_tools::{AxisKind, InlineTextTarget};
 use egui::{CornerRadius, FontId, Pos2, Rect, Stroke, StrokeKind, vec2};
 
 use crate::egui_shell::{Tokens, UiIntent};
@@ -271,6 +272,29 @@ pub(super) fn hit_test_interior_series_primitive(scene: &ChartScene, gs: &GraphS
     None
 }
 
+/// Resolve a double-click directly on a graph title or X/Y/Y2 axis title into an
+/// [`InlineTextTarget`] + initial markup string.
+///
+/// Double-clicks on the axis spine or tick labels outside the title hit box return `None` so
+/// [`resolve_graph_canvas_double_click`] continues to open the Axis Inspector.
+pub(super) fn resolve_graph_canvas_text_double_click(
+    scene: &ChartScene,
+    gs: &GraphSheet,
+    scene_pt: PointPt,
+    sx: f32,
+) -> Option<(InlineTextTarget, String)> {
+    let tol_pt = 4.0 / f64::from(sx.max(0.25));
+    let hit = scene.hit_test_text_target(scene_pt, tol_pt)?;
+    match hit.kind {
+        TextHitKind::GraphTitle => Some((InlineTextTarget::GraphTitle { sheet_id: gs.id.clone() }, gs.spec.title.clone())),
+        TextHitKind::XAxisTitle => Some((InlineTextTarget::AxisTitle { sheet_id: gs.id.clone(), axis: AxisKind::X }, gs.spec.x_axis.title.clone())),
+        TextHitKind::YAxisTitle => Some((InlineTextTarget::AxisTitle { sheet_id: gs.id.clone(), axis: AxisKind::Y }, gs.spec.y_axis.title.clone())),
+        TextHitKind::Y2AxisTitle => {
+            gs.spec.y2_axis.as_ref().map(|y2| (InlineTextTarget::AxisTitle { sheet_id: gs.id.clone(), axis: AxisKind::Y2 }, y2.title.clone()))
+        }
+    }
+}
+
 pub(super) fn resolve_graph_canvas_double_click(
     scene: &ChartScene,
     point_index: Option<&PlottedPointSpatialIndex>,
@@ -371,7 +395,12 @@ pub(super) fn rect_pt_contains(r: RectPt, pt: PointPt) -> bool {
     pt.x >= r.x && pt.x <= r.right() && pt.y >= r.y && pt.y <= r.bottom()
 }
 
-pub(super) fn detect_colorbar_region(scene: &ChartScene) -> Option<ColorbarRegion> {
+pub(super) fn parse_scene_tick_number(raw: &str, preset: &crate::i18n::LocalePreset) -> Option<f64> {
+    let normalized = raw.trim().replace('\u{2212}', "-");
+    crate::grid_view::parse_localized_number_input(&normalized, preset).filter(|v| v.is_finite())
+}
+
+pub(super) fn detect_colorbar_region(scene: &ChartScene, locale_preset: &crate::i18n::LocalePreset) -> Option<ColorbarRegion> {
     let mut bar_rects: Vec<(RectPt, Rgba8)> = Vec::new();
     for prim in &scene.primitives {
         let ScenePrimitive::Path { path, fill: Some(fill), stroke: None, .. } = prim else {
@@ -401,8 +430,7 @@ pub(super) fn detect_colorbar_region(scene: &ChartScene) -> Option<ColorbarRegio
             && t.anchor_pt.x >= bar_rect.right() - 2.0
             && t.anchor_pt.y >= bar_rect.y - 8.0
             && t.anchor_pt.y <= bar_rect.bottom() + 8.0
-            && let Ok(v) = t.rich.plain_text().trim().parse::<f64>()
-            && v.is_finite()
+            && let Some(v) = parse_scene_tick_number(&t.rich.plain_text(), locale_preset)
         {
             nums.push((t.anchor_pt.y, v));
         }

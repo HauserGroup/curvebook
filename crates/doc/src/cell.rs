@@ -3,6 +3,7 @@
 //! reconstruction (`docs/implementation/data-tables-and-transforms.md` §1.2, §2, §2.1, §6.1).
 
 use crate::error::{DocError, MAX_SUBCOLUMNS, SummaryPointError, validate_subcolumns};
+use crate::graph::ErrorBarMetric;
 
 /// Typed content of a single grid cell (`docs/implementation/data-tables-and-transforms.md` §1.2).
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
@@ -98,6 +99,12 @@ impl Cell {
     #[must_use]
     pub fn active_number(&self) -> Option<f64> {
         if self.excluded { None } else { self.value.finite_f64() }
+    }
+
+    /// Return `Some(x)` iff `self.excluded` and `self.value` is a finite `f64`.
+    #[must_use]
+    pub fn excluded_number_value(&self) -> Option<f64> {
+        if self.excluded { self.value.finite_f64() } else { None }
     }
 
     /// Return `Some(&str)` iff `!self.excluded` and `self.value` is non-empty text.
@@ -542,6 +549,46 @@ impl SubcolumnMode {
     #[must_use]
     pub const fn supports_parametric_moments(self) -> bool {
         matches!(self, Self::MeanSdN | Self::MeanSemN | Self::MeanCvN)
+    }
+
+    /// Return `true` when `metric` can be rigorously derived from or directly represented by this
+    /// subcolumn structure without silently substituting an unrelated dispersion statistic.
+    #[must_use]
+    pub const fn supports_error_bar_metric(self, metric: ErrorBarMetric) -> bool {
+        match self {
+            Self::Single | Self::RawReplicates(_) => match metric {
+                ErrorBarMetric::Sd
+                | ErrorBarMetric::Sem
+                | ErrorBarMetric::ConfidenceInterval95
+                | ErrorBarMetric::InterquartileRange
+                | ErrorBarMetric::Range => true,
+                ErrorBarMetric::ExplicitSubcolumns => false,
+            },
+            Self::MeanSdN | Self::MeanSemN | Self::MeanCvN => match metric {
+                ErrorBarMetric::Sd | ErrorBarMetric::Sem | ErrorBarMetric::ConfidenceInterval95 | ErrorBarMetric::ExplicitSubcolumns => true,
+                ErrorBarMetric::InterquartileRange | ErrorBarMetric::Range => false,
+            },
+            Self::MeanSd => match metric {
+                ErrorBarMetric::Sd | ErrorBarMetric::ExplicitSubcolumns => true,
+                ErrorBarMetric::Sem | ErrorBarMetric::ConfidenceInterval95 | ErrorBarMetric::InterquartileRange | ErrorBarMetric::Range => false,
+            },
+            Self::MeanSem => match metric {
+                ErrorBarMetric::Sem | ErrorBarMetric::ExplicitSubcolumns => true,
+                ErrorBarMetric::Sd | ErrorBarMetric::ConfidenceInterval95 | ErrorBarMetric::InterquartileRange | ErrorBarMetric::Range => false,
+            },
+            Self::MedianIqr => match metric {
+                ErrorBarMetric::InterquartileRange | ErrorBarMetric::ExplicitSubcolumns => true,
+                ErrorBarMetric::Sd | ErrorBarMetric::Sem | ErrorBarMetric::ConfidenceInterval95 | ErrorBarMetric::Range => false,
+            },
+            Self::MeanLowHigh | Self::UpperLowerLimits => match metric {
+                ErrorBarMetric::Sd
+                | ErrorBarMetric::Sem
+                | ErrorBarMetric::ConfidenceInterval95
+                | ErrorBarMetric::InterquartileRange
+                | ErrorBarMetric::Range
+                | ErrorBarMetric::ExplicitSubcolumns => true,
+            },
+        }
     }
 
     /// Semantic roles for each physical subcolumn position in this mode.

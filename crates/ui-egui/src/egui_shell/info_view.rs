@@ -140,6 +140,20 @@ impl InfoViewEguiState {
             self.notes_focus_seen = false;
         }
     }
+
+    /// Clear transient note and constant-editing drafts when the underlying project or history
+    /// changes (`project.new`, `project.open`, `project.restoreCheckpoint`, `edit.undo`, `edit.redo`).
+    pub(crate) fn reset_project_drafts(&mut self) {
+        self.notes_draft = None;
+        self.notes_dirty = false;
+        self.notes_focus_seen = false;
+        self.editing_key = None;
+        self.editing_sheet_id = None;
+        self.editing_value.clear();
+        self.editing_units.clear();
+        self.editing_focus_seen = false;
+        self.ref_index_cache = None;
+    }
 }
 
 /// Per-frame region report returned by [`render_info_view`].
@@ -906,7 +920,7 @@ fn render_inline_constant_editor(
             let cancel_resp = ui
                 .add_enabled(enabled, crate::egui_shell::ui_kit::egui_button(ui, "Cancel", crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
             let enter_commit = (edit_resp.lost_focus() || units_resp.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter));
-            let esc_cancel = enabled && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+            let esc_cancel = enabled && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Escape);
 
             if esc_cancel || (cancel_resp.clicked() && enabled) {
                 state.editing_key = None;

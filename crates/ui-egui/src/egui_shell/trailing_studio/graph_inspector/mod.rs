@@ -42,6 +42,18 @@ pub enum InspectorMvOorPolicy {
     Omit,
 }
 
+/// Cache key for [`collect_mv_levels`] in the Multivariate Graph Inspector (`CB-771`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct MvLevelsCacheKey {
+    pub(super) graph_sheet_id: SheetId,
+    pub(super) mutation_seq: u64,
+    pub(super) x_column: usize,
+    pub(super) x_is_categorical_mode: bool,
+    pub(super) x_level_order_override: Option<curvebook_doc::LevelOrderSpec>,
+    pub(super) color_column: Option<usize>,
+    pub(super) color_level_order_override: Option<curvebook_doc::LevelOrderSpec>,
+}
+
 /// Persistent Graph Inspector UI state (collapsible Advanced sections, live draft inputs,
 /// scrub spinners, active popups, and inline categorical guard state).
 #[derive(Debug, Clone, PartialEq)]
@@ -109,6 +121,7 @@ pub struct GraphInspectorEguiState {
     // Multivariate drafts & spinners
     pub mv_synced_key: Option<(SheetId, u64)>,
     pub mv_selected_level: Option<String>,
+    pub(super) mv_levels_cache: Option<(MvLevelsCacheKey, (Vec<String>, bool))>,
     pub mv_clamp_min_draft: String,
     pub mv_clamp_max_draft: String,
     pub mv_clamp_error: Option<String>,
@@ -209,6 +222,7 @@ impl Default for GraphInspectorEguiState {
             saved_mv_color_continuous: BTreeMap::new(),
             saved_mv_size_constant: BTreeMap::new(),
             saved_mv_size_variable: BTreeMap::new(),
+            mv_levels_cache: None,
         }
     }
 }

@@ -68,9 +68,10 @@ fn render_r9_footer(
 }
 
 fn handle_r9_keyboard(ctx: &Context, ok_enabled: bool, intents: &mut PendingUiIntents) {
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-    } else if !ctx.egui_wants_keyboard_input() && ok_enabled && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+    } else if !ctx.egui_wants_keyboard_input() && ok_enabled && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
+    {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
 }

@@ -407,32 +407,30 @@ fn handle_gallery_keyboard_nav(ctx: &Context, targets: &[(Id, bool)], cols: usiz
     };
 
     let mut target_idx: Option<usize> = None;
-    ctx.input_mut(|i| {
-        if i.consume_key(Modifiers::NONE, Key::ArrowRight) {
-            target_idx = next_enabled(focused_idx, 1);
-        } else if i.consume_key(Modifiers::NONE, Key::ArrowLeft) {
-            target_idx = next_enabled(focused_idx, -1);
-        } else if i.consume_key(Modifiers::NONE, Key::ArrowDown) && cols > 0 && item_count > cols {
-            let cand = focused_idx + cols;
-            if cand < item_count && targets.get(cand).is_some_and(|(_, en)| *en) {
-                target_idx = Some(cand);
-            } else if has_more && focused_idx < item_count {
-                let more_idx = item_count;
-                if targets.get(more_idx).is_some_and(|(_, en)| *en) {
-                    target_idx = Some(more_idx);
-                }
+    if super::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::ArrowRight) {
+        target_idx = next_enabled(focused_idx, 1);
+    } else if super::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::ArrowLeft) {
+        target_idx = next_enabled(focused_idx, -1);
+    } else if super::consume_key_if_ctx(ctx, cols > 0 && item_count > cols, Modifiers::NONE, Key::ArrowDown) {
+        let cand = focused_idx + cols;
+        if cand < item_count && targets.get(cand).is_some_and(|(_, en)| *en) {
+            target_idx = Some(cand);
+        } else if has_more && focused_idx < item_count {
+            let more_idx = item_count;
+            if targets.get(more_idx).is_some_and(|(_, en)| *en) {
+                target_idx = Some(more_idx);
             }
-        } else if i.consume_key(Modifiers::NONE, Key::ArrowUp) && cols > 0 && focused_idx >= cols && focused_idx < item_count {
-            let cand = focused_idx - cols;
-            if targets.get(cand).is_some_and(|(_, en)| *en) {
-                target_idx = Some(cand);
-            }
-        } else if i.consume_key(Modifiers::NONE, Key::Home) {
-            target_idx = targets.iter().position(|(_, en)| *en);
-        } else if i.consume_key(Modifiers::NONE, Key::End) {
-            target_idx = targets.iter().rposition(|(_, en)| *en);
         }
-    });
+    } else if super::consume_key_if_ctx(ctx, cols > 0 && focused_idx >= cols && focused_idx < item_count, Modifiers::NONE, Key::ArrowUp) {
+        let cand = focused_idx - cols;
+        if targets.get(cand).is_some_and(|(_, en)| *en) {
+            target_idx = Some(cand);
+        }
+    } else if super::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Home) {
+        target_idx = targets.iter().position(|(_, en)| *en);
+    } else if super::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::End) {
+        target_idx = targets.iter().rposition(|(_, en)| *en);
+    }
 
     if let Some(idx) = target_idx
         && let Some(&(id, true)) = targets.get(idx)
@@ -541,7 +539,7 @@ pub(crate) fn popover_gallery(
         });
     }
 
-    let esc_pressed = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    let esc_pressed = super::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape);
     let clicked_outside = ctx.input(|i| {
         i.pointer.any_click()
             && i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()).is_some_and(|p| !popup_rect.contains(p) && !spec.anchor.contains(p))

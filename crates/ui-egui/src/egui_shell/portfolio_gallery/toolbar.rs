@@ -50,7 +50,7 @@ fn render_gallery_sort_dropdown(
     app: &UiApp,
     tokens: &Tokens,
     enabled: bool,
-    sort_text: &str,
+    (sort_text, sort_w): (&str, f32),
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
@@ -58,12 +58,12 @@ fn render_gallery_sort_dropdown(
     let cur_sort = app.nav.gallery.sort_order;
     let mut chosen_sort: Option<GallerySortOrder> = None;
     let sort_drop = dropdown("gallery.sort", RichText::new(sort_text).size(tokens.metrics.font_ui_body_pt).color(tokens.text_primary))
-        .width(144.0)
+        .width(sort_w)
         .height(tokens.metrics.min_hit_target_pt)
         .enabled(enabled)
         .accessible_name(sort_text.to_owned())
         .show_ui(bar, |pop_ui| {
-            let row_w = pop_ui.available_width().max(148.0);
+            let row_w = pop_ui.available_width().max(sort_w);
             for opt in GallerySortOrder::ALL {
                 let is_sel = opt == cur_sort;
                 let opt_lbl = tr_or_fallback(locale, opt.label_key(), opt.slug());
@@ -169,6 +169,11 @@ pub(super) fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spe
         format!("{}: {}", tr_or_fallback(locale, "gallery.sort.label", "Sort"), tr_or_fallback(locale, cur_sort.label_key(), cur_sort.slug()));
     let close_lbl = tr_or_fallback(locale, "w5.gallery.close", "Close Gallery");
 
+    let sort_measured_w =
+        ui.painter().layout_no_wrap(sort_text.clone(), FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_primary).size().x.ceil();
+    let sort_w = (sort_measured_w + 34.0).clamp_or_lo(144.0, 210.0);
+    let close_sz = tokens.metrics.min_hit_target_pt;
+
     #[derive(Clone, Copy)]
     enum PrimaryToken {
         Heading,
@@ -178,10 +183,9 @@ pub(super) fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spe
         FilterDropdown,
         Sort,
         ZoomSlider,
-        Close,
     }
 
-    let mut entries: Vec<(PrimaryToken, f32)> = Vec::with_capacity(8);
+    let mut entries: Vec<(PrimaryToken, f32)> = Vec::with_capacity(7);
     entries.push((PrimaryToken::Heading, heading_w));
     if let Some(bw) = sel_badge_w {
         entries.push((PrimaryToken::SelectionBadge, bw));
@@ -190,13 +194,13 @@ pub(super) fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spe
     entries.extend([
         (PrimaryToken::Search, search_desired_w + 10.0),
         (PrimaryToken::FilterDropdown, 128.0),
-        (PrimaryToken::Sort, 146.0),
+        (PrimaryToken::Sort, sort_w + 2.0),
         (PrimaryToken::ZoomSlider, 140.0),
-        (PrimaryToken::Close, tokens.metrics.min_hit_target_pt),
     ]);
 
     let widths: Vec<f32> = entries.iter().map(|&(_, w)| w).collect();
-    for (row_idx, row_range) in pack_flow_rows(&widths, inner_w, gap).into_iter().enumerate() {
+    let row_pack_w = (inner_w - close_sz - gap).max(160.0);
+    for (row_idx, row_range) in pack_flow_rows(&widths, row_pack_w, gap).into_iter().enumerate() {
         if row_idx > 0 {
             ui.add_space(tokens.metrics.space_xs);
         }
@@ -351,7 +355,7 @@ pub(super) fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spe
                         }
                     }
                     PrimaryToken::Sort => {
-                        render_gallery_sort_dropdown(bar, app, tokens, enabled, &sort_text, meta, intents);
+                        render_gallery_sort_dropdown(bar, app, tokens, enabled, (&sort_text, sort_w), meta, intents);
                     }
                     PrimaryToken::ZoomSlider => {
                         let zoom_lbl = "Thumbnail Zoom";
@@ -385,39 +389,40 @@ pub(super) fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spe
                             views.center_stage.gallery_zoom_pt = (next_zoom as f32).clamp_or_lo(120.0, 260.0);
                         }
                     }
-                    PrimaryToken::Close => {
-                        let close_sz = tokens.metrics.min_hit_target_pt;
-                        let (_, close_alloc) = bar.allocate_exact_size(Vec2::splat(close_sz), if enabled { Sense::click() } else { Sense::hover() });
-                        let close_resp = crate::egui_shell::ui_kit::paint_icon_button_state(
-                            bar,
-                            close_alloc,
-                            crate::egui_shell::icons::IconId::X,
-                            close_lbl,
-                            close_lbl,
-                            false,
-                            enabled,
-                        );
-                        meta.record_response(
-                            bar,
-                            &close_resp,
-                            FrameInspectEntryInput {
-                                widget_id: "gallery.close",
-                                role: "button",
-                                label: close_lbl,
-                                command_id: Some("ui.gallery.toggle"),
-                                value: None,
-                                enabled,
-                                disabled_reason: (!enabled).then_some("Close the open dialog first"),
-                                z_layer: ZLayer::Workspace,
-                                ellipsized: false,
-                                full_label: None,
-                            },
-                        );
-                        if close_resp.clicked() && enabled {
-                            intents.push_ui("ui.gallery.toggle", json!({ "open": false }));
-                        }
-                    }
                 }
+            }
+            if row_idx == 0 {
+                bar.with_layout(egui::Layout::right_to_left(egui::Align::Center), |bar| {
+                    let (_, close_alloc) = bar.allocate_exact_size(Vec2::splat(close_sz), if enabled { Sense::click() } else { Sense::hover() });
+                    let close_resp = crate::egui_shell::ui_kit::paint_icon_button_state(
+                        bar,
+                        close_alloc,
+                        crate::egui_shell::icons::IconId::X,
+                        close_lbl,
+                        close_lbl,
+                        false,
+                        enabled,
+                    );
+                    meta.record_response(
+                        bar,
+                        &close_resp,
+                        FrameInspectEntryInput {
+                            widget_id: "gallery.close",
+                            role: "button",
+                            label: close_lbl,
+                            command_id: Some("ui.gallery.toggle"),
+                            value: None,
+                            enabled,
+                            disabled_reason: (!enabled).then_some("Close the open dialog first"),
+                            z_layer: ZLayer::Workspace,
+                            ellipsized: false,
+                            full_label: None,
+                        },
+                    );
+                    if close_resp.clicked() && enabled {
+                        intents.push_ui("ui.gallery.toggle", json!({ "open": false }));
+                    }
+                });
             }
         });
     }

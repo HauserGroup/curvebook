@@ -577,6 +577,46 @@ impl ResultSheet {
         self.cell_details.sort_by(|a, b| a.tab_id.cmp(&b.tab_id).then_with(|| a.row.cmp(&b.row)).then_with(|| a.col.cmp(&b.col)));
     }
 
+    /// Clear every computed output payload on this result sheet while preserving sheet identity,
+    /// analysis configuration, status, provenance, and user-authored annotations (`floating_notes`,
+    /// `color_tag`, `origin`).
+    ///
+    /// Uses exhaustive destructuring so adding any future field to [`ResultSheet`] forces an
+    /// explicit decision here at compile time.
+    pub fn clear_computed_outputs(&mut self) {
+        let Self {
+            id: _,
+            analysis: _,
+            status: _,
+            provenance: _,
+            analyzable_data,
+            tabs,
+            scalars,
+            pairwise_comparisons,
+            fitted_curves,
+            eliminated_outliers,
+            checklist,
+            cell_details,
+            observation_accounting,
+            p_value_method,
+            bootstrap_distributions,
+            floating_notes: _,
+            color_tag: _,
+            origin: _,
+        } = self;
+        *analyzable_data = None;
+        tabs.clear();
+        scalars.clear();
+        pairwise_comparisons.clear();
+        fitted_curves.clear();
+        eliminated_outliers.clear();
+        checklist.clear();
+        cell_details.clear();
+        *observation_accounting = None;
+        *p_value_method = None;
+        bootstrap_distributions.clear();
+    }
+
     /// Look up attached diagnostic metadata for `(tab_id, row, col)` if present.
     #[must_use]
     pub fn cell_detail(&self, tab_id: &str, row: usize, col: usize) -> Option<&ResultCellDetail> {

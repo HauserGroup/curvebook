@@ -1181,5 +1181,29 @@ fn doc_hardening_and_scoping_invariants_hold() -> Result<(), Box<dyn std::error:
         doc.result_sheet(&SheetId::new("r-unpaired")).unwrap().analyzable_data.as_ref().unwrap().floating_notes[0].body_markdown,
         "val={{info:fallback-info:Dose}}"
     );
+
+    // 9. CB-729: first_non_finite_float catches non-finite values in ResultSheet::bootstrap_distributions.
+    let mut boot_doc = ProjectDocument::new("BootNonFinite")?;
+    boot_doc.add_data_sheet(DataSheet::new("d1", "D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2)?))?)?;
+    let mut boot_rs = ResultSheet::new(AnalysisSpec::new("r-boot", "d1", AnalysisKind::DescriptiveStats(Default::default()))?)?;
+    boot_rs.bootstrap_distributions.push(ResultBootstrapDistribution {
+        metric: String::from("Diff"),
+        estimate: f64::NAN,
+        lower: 0.0,
+        upper: 1.0,
+        bootstrap_se: 0.2,
+        confidence_percent: 95.0,
+        resamples: 500,
+        seed: 7,
+        method: curvebook_doc::BootstrapCiMethod::Bca,
+        density_points: vec![(0.0, 1.0)],
+        support_min: 0.0,
+        support_max: 1.0,
+    });
+    boot_doc.add_result_sheet(boot_rs)?;
+    assert!(boot_doc.first_non_finite_float().is_some_and(|loc| loc.contains("bootstrap_distributions[0]")));
+    boot_doc.result_sheet_mut(&SheetId::new("r-boot")).unwrap().bootstrap_distributions[0].estimate = 0.5;
+    boot_doc.result_sheet_mut(&SheetId::new("r-boot")).unwrap().bootstrap_distributions[0].density_points = vec![(0.0, f64::INFINITY)];
+    assert!(boot_doc.first_non_finite_float().is_some_and(|loc| loc.contains("density_points[0]")));
     Ok(())
 }

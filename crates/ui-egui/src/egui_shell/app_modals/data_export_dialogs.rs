@@ -37,7 +37,7 @@ pub(super) fn render_export_all_tables_existing_files_modal(
     let title = tr(locale, "export.csv.existing_title");
     let (inner_w, max_h, body_w) = modal_bounds(ctx, 500.0);
 
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         push_export_existing_files_choice(intents, "cancel");
     }
 
@@ -359,12 +359,12 @@ pub(super) fn render_csv_export_options_modal(
         },
     );
 
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::CloseAllModals);
     } else if target_valid
         && !wants_kb_before
         && !ctx.egui_wants_keyboard_input()
-        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
         && let Some(final_opts) = enter_export_opts.as_ref()
     {
         emit_csv_export_intent(target, final_opts, intents);
@@ -427,7 +427,7 @@ pub(super) fn render_data_only_export_confirm_modal(
     let title = tr(locale, title_key);
     let (inner_w, max_h, body_w) = modal_bounds(ctx, 540.0);
 
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::CloseAllModals);
     }
 
