@@ -951,10 +951,7 @@ impl<'a> EvalRuntime<'a> {
     }
 
     fn check_cancelled(&self) -> Result<(), TransformError> {
-        if self.cancelled.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed)) {
-            return Err(TransformError::Cancelled);
-        }
-        Ok(())
+        crate::sheet_helpers::check_cancelled(self.cancelled)
     }
 
     fn check_cancelled_periodic(&self, idx: usize) -> Result<(), TransformError> {

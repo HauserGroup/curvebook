@@ -19,8 +19,8 @@ use crate::error::TransformError;
 use crate::import::validate_cell_budget;
 use crate::mv_pivot::{GroupedSubcolAlign, MvPivotOptions, MvPivotOutput, MvPivotPlan, execute_mv_pivot};
 use crate::sheet_helpers::{
-    count_mv_row_occupied, is_occupied, mv_cell_level_token, mv_row_count, non_empty_or, parse_numeric_row_spacing, set_dataset_cell, set_x_cell,
-    validate_title_slice,
+    count_mv_row_occupied, is_occupied, mv_cell_level_token, mv_row_count, non_empty_or, parse_numeric_row_spacing, set_dataset_cell, set_mv_cell,
+    set_x_cell, validate_title_slice,
 };
 
 /// Target table archetype supported by non-destructive table conversion (`QOL-1`).
@@ -2128,12 +2128,6 @@ fn resized_titles(src: &[String], rows: usize) -> Vec<String> {
         out.resize(rows, String::new());
     }
     out
-}
-
-fn set_mv_cell(mv: &mut MultipleVariablesTable, col: usize, row: usize, cell: Cell) {
-    if let Some(slot) = mv.variables.get_mut(col).and_then(|v| v.cells.get_mut(row)) {
-        *slot = cell;
-    }
 }
 
 fn count_excluded_generated_x(xy: &XyTable, rows: usize) -> usize {

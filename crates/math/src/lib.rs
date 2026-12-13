@@ -119,6 +119,40 @@ pub fn zero_se_z_and_p(est: f64, se: f64) -> (f64, f64) {
     }
 }
 
+/// Cancellation-free evaluation of `ln(1 - exp(ln_val))` for `ln_val <= 0`.
+#[inline]
+pub(crate) fn ln_one_minus_exp(ln_val: f64) -> f64 {
+    if ln_val >= 0.0 {
+        f64::NEG_INFINITY
+    } else if ln_val > -std::f64::consts::LN_2 {
+        (-ln_val.exp_m1()).ln()
+    } else {
+        (-ln_val.exp()).ln_1p()
+    }
+}
+
+/// Multiply finite `v` by `2^{exp}` without intermediate `2^{exp}` overflow/underflow.
+#[inline]
+pub(crate) fn scale_pow2(mut v: f64, mut exp: i32) -> f64 {
+    if v == 0.0 || !v.is_finite() || exp == 0 {
+        return v;
+    }
+    while exp > 1000 {
+        v *= f64::from_bits(((1023 + 1000) as u64) << 52);
+        exp -= 1000;
+        if !v.is_finite() {
+            return v;
+        }
+    }
+    while exp < -1000 {
+        v *= f64::from_bits(((1023 - 1000) as u64) << 52);
+        exp += 1000;
+        if v == 0.0 {
+            return v;
+        }
+    }
+    v * f64::from_bits(((1023 + exp) as u64) << 52)
+}
 /// Percentage vs unit-proportion domain for [`AxisScale::Logit`] (`docs/implementation/graphing-and-layouts.md` §3.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum LogitDomain {
