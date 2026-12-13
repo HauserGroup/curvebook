@@ -461,10 +461,15 @@ fn validate_custom_stops(stops: &[ColorStop]) -> Result<(), ColorRampError> {
     Ok(())
 }
 
+/// Clamp a finite stop position into `[0, 1]` and canonicalise `-0.0` to `+0.0`.
+fn canonical_stop_position(position: f64) -> f64 {
+    let clamped = position.clamp_or_lo(0.0, 1.0);
+    if clamped == 0.0 { 0.0 } else { clamped }
+}
+
 fn normalize_custom_stops(stops: &mut Vec<ColorStop>) {
     for stop in stops.iter_mut() {
-        let clamped = stop.position.clamp_or_lo(0.0, 1.0);
-        stop.position = if clamped == 0.0 { 0.0 } else { clamped };
+        stop.position = canonical_stop_position(stop.position);
     }
     stops.sort_by(|a, b| a.position.total_cmp(&b.position));
     if stops.len() <= 1 {
@@ -542,10 +547,14 @@ fn sample_custom_stops(stops: &[ColorStop], t: f64) -> Rgba8 {
     if stops.is_empty() {
         return Rgba8::BLACK;
     }
+    // Validation rejects more than MAX_CUSTOM_STOPS; for unvalidated oversized ramps only the first
+    // MAX_CUSTOM_STOPS are used so per-sample cost (including the full cache fingerprint) stays bounded.
+    let stops = stops.get(..MAX_CUSTOM_STOPS).unwrap_or(stops);
+    // Already-normalized ramps of any size are sampled directly: no cache, so in-place edits are seen.
+    if is_normalized_stops(stops) {
+        return sample_normalized_stops(stops, t);
+    }
     if stops.len() <= 64 {
-        if is_normalized_stops(stops) {
-            return sample_normalized_stops(stops, t);
-        }
         return sample_custom_stops_unsorted(stops, t);
     }
     sample_large_custom_stops(stops, t)
@@ -571,34 +580,29 @@ fn stop_word(s: &ColorStop) -> u64 {
     s.position.to_bits() ^ col.rotate_left(17)
 }
 
+/// Hash of every stop (length, address, positions and colours) used to invalidate the ramp cache.
+///
+/// Four independent multiply-rotate lanes keep the full O(n) pass cheap enough for oversized ramps;
+/// a subsampled fingerprint would serve stale colours after in-place edits of unsampled stops.
 fn fingerprint_stops(stops: &[ColorStop]) -> (u64, u64) {
-    let mut a0 = (stops.len() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    let mut a1 = 0xBF58_476D_1CE4_E5B9_u64;
-    let mut b0 = (stops.as_ptr() as usize as u64).wrapping_mul(0xA076_1D64_78BD_642F);
-    let mut b1 = 0xE703_7ED1_A0B4_28DB_u64;
-    let mut fold = |s: &ColorStop| {
-        let w = stop_word(s);
-        a0 = a0.rotate_left(7).wrapping_add(w);
-        a1 = a1.rotate_left(11) ^ w.wrapping_mul(0x94D0_49BB_1331_11EB);
-        b0 = b0.rotate_left(13) ^ w;
-        b1 = b1.rotate_left(19).wrapping_add(w.rotate_left(29));
-    };
-
-    if stops.len() <= MAX_CUSTOM_STOPS {
-        for s in stops {
-            fold(s);
-        }
-    } else {
-        let last = stops.len() - 1;
-        for k in 0..MAX_CUSTOM_STOPS {
-            let idx = (k * last) / (MAX_CUSTOM_STOPS - 1);
-            if let Some(s) = stops.get(idx) {
-                fold(s);
-            }
+    const K: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut lanes = [0x243F_6A88_85A3_08D3_u64, 0x1319_8A2E_0370_7344, 0xA409_3822_299F_31D0, 0x082E_FA98_EC4E_6C89];
+    let (chunks, remainder) = stops.as_chunks::<4>();
+    for chunk in chunks {
+        for (lane, s) in lanes.iter_mut().zip(chunk) {
+            *lane = (lane.rotate_left(23) ^ stop_word(s)).wrapping_mul(K);
         }
     }
-    let h0 = (a0 ^ a1.rotate_left(31)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    let h1 = (b0 ^ b1.rotate_left(37)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    let mut tail = 0x452821E638D01377_u64;
+    for s in remainder {
+        tail = (tail.rotate_left(23) ^ stop_word(s)).wrapping_mul(K);
+    }
+    let mut h0 = (stops.len() as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9) ^ tail;
+    let mut h1 = (stops.as_ptr() as usize as u64).wrapping_mul(0xA076_1D64_78BD_642F);
+    for (i, lane) in lanes.iter().enumerate() {
+        h0 = (h0.rotate_left(17) ^ lane).wrapping_mul(K);
+        h1 = (h1.rotate_left(29) ^ lane.rotate_left(i as u32 * 8 + 1)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    }
     (h0, h1)
 }
 
@@ -627,9 +631,7 @@ fn sample_large_custom_stops(stops: &[ColorStop], t: f64) -> Rgba8 {
             let mut valid = Vec::with_capacity(stops.len());
             for s in stops {
                 if s.position.is_finite() {
-                    let clamped = s.position.clamp_or_lo(0.0, 1.0);
-                    let pos = if clamped == 0.0 { 0.0 } else { clamped };
-                    valid.push(ColorStop { position: pos, color: s.color });
+                    valid.push(ColorStop { position: canonical_stop_position(s.position), color: s.color });
                 }
             }
             valid.sort_by(|a, b| a.position.total_cmp(&b.position));

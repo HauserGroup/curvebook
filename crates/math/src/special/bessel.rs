@@ -506,7 +506,7 @@ fn bessel_k0_small(x: f64) -> Result<f64, MathError> {
         let contrib = term * harmonic;
         let next = sum + contrib;
         if contrib <= 0.25 * f64::EPSILON * next.max(f64::MIN_POSITIVE) {
-            return Ok(-(half_x.ln() + EULER_GAMMA) * i0 + next);
+            return Ok(-((x.ln() - core::f64::consts::LN_2) + EULER_GAMMA) * i0 + next);
         }
         sum = next;
     }
@@ -528,7 +528,7 @@ fn bessel_k1_small(x: f64) -> Result<f64, MathError> {
         let contrib = term * (2.0 * harmonic + 1.0 / (kf + 1.0));
         let next = sum + contrib;
         if contrib <= 0.25 * f64::EPSILON * next.max(f64::MIN_POSITIVE) {
-            return Ok(1.0 / x + (half_x.ln() + EULER_GAMMA) * i1 - 0.5 * next);
+            return Ok(1.0 / x + ((x.ln() - core::f64::consts::LN_2) + EULER_GAMMA) * i1 - 0.5 * next);
         }
         sum = next;
     }
@@ -614,6 +614,17 @@ mod tests {
     use std::f64::consts::PI;
 
     use super::{bessel_i, bessel_j, bessel_k, bessel_y};
+
+    #[test]
+    fn bessel_k_small_argument_handles_subnormal_x() {
+        // oracle: analytical (K0(x) ~ -ln(x/2) - gamma; K1(x) ~ 1/x) for x = 4.94e-324.
+        let x = f64::from_bits(1);
+        let k0 = bessel_k(0, x).unwrap();
+        let expected = -((x.ln() - core::f64::consts::LN_2) + super::EULER_GAMMA);
+        assert!(k0.is_finite() && (k0 - expected).abs() <= 1e-12 * expected.abs(), "k0 = {k0}");
+        let k1 = bessel_k(1, x).unwrap();
+        assert!(k1 > 1e300, "k1 = {k1}");
+    }
 
     #[test]
     fn bessel_j_and_y_satisfy_wronskian_and_dlmf_reference_values() {
