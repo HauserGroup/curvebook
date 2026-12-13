@@ -679,3 +679,24 @@ fn exported_pid_and_unix_flags_work() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn read_regular_file_bytes_no_symlink_if_exists_handles_missing_regular_oversized_and_symlink() {
+    let dir = temp_dir("read-no-symlink");
+    let missing = dir.join("missing.json");
+    assert_eq!(super::read_regular_file_bytes_no_symlink_if_exists(&missing, 1024).unwrap(), None);
+
+    let real = dir.join("real.json");
+    std::fs::write(&real, b"hello world").unwrap();
+    assert_eq!(super::read_regular_file_bytes_no_symlink_if_exists(&real, 1024).unwrap().as_deref(), Some(&b"hello world"[..]));
+    assert!(matches!(super::read_regular_file_bytes_no_symlink_if_exists(&real, 4), Err(PlatformError::FileTooLarge { .. })));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let link = dir.join("link.json");
+        symlink(&real, &link).unwrap();
+        assert!(matches!(super::read_regular_file_bytes_no_symlink_if_exists(&link, 1024), Err(PlatformError::PathEscape { .. })));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -504,7 +504,7 @@ impl DirectoryJournalBackend {
                 std::thread::sleep(Duration::from_millis(LOCK_CONTENTION_BACKOFF_MS));
             }
         }
-        Err(FormatError::Io(String::from(timeout_msg)))
+        Err(FormatError::LeaseContention { reason: String::from(timeout_msg) })
     }
 
     fn evict_lock_inside_guard(&mut self, lease_bytes: &[u8], now_epoch_ms: u64) -> Result<Option<Option<JournalLockLease>>, FormatError> {
@@ -518,11 +518,13 @@ impl DirectoryJournalBackend {
             LockfileState::FutureVersion { version, max_supported } => Err(FormatError::UnsupportedSchemaVersion { version, max_supported }),
             LockfileState::Active(current) => {
                 if !is_lease_reclaimable(&current, now_epoch_ms) {
-                    return Err(FormatError::Io(format!(
-                        "journal lock `{LOCKFILE_NAME}` is actively held by `{}` until {}ms",
-                        current.owner_id,
-                        current.expires_epoch_ms()
-                    )));
+                    return Err(FormatError::LeaseContention {
+                        reason: format!(
+                            "journal lock `{LOCKFILE_NAME}` is actively held by `{}` until {}ms",
+                            current.owner_id,
+                            current.expires_epoch_ms()
+                        ),
+                    });
                 }
                 write_non_symlink_atomic(&self.lock_path(), lease_bytes)?;
                 Ok(Some(Some(current)))
@@ -574,11 +576,13 @@ impl JournalBackend for DirectoryJournalBackend {
                     return Err(FormatError::UnsupportedSchemaVersion { version, max_supported });
                 }
                 LockfileState::Active(existing) if !is_lease_reclaimable(&existing, now_epoch_ms) => {
-                    return Err(FormatError::Io(format!(
-                        "journal lock `{LOCKFILE_NAME}` is actively held by `{}` until {}ms",
-                        existing.owner_id,
-                        existing.expires_epoch_ms()
-                    )));
+                    return Err(FormatError::LeaseContention {
+                        reason: format!(
+                            "journal lock `{LOCKFILE_NAME}` is actively held by `{}` until {}ms",
+                            existing.owner_id,
+                            existing.expires_epoch_ms()
+                        ),
+                    });
                 }
                 LockfileState::Corrupt(_) if corrupt_grace_attempts < MAX_CORRUPT_GRACE_ATTEMPTS && is_fresh_corrupt_lockfile(&self.lock_path()) => {
                     corrupt_grace_attempts += 1;
@@ -591,7 +595,9 @@ impl JournalBackend for DirectoryJournalBackend {
                             std::thread::sleep(Duration::from_millis(LOCK_CONTENTION_BACKOFF_MS));
                             continue;
                         }
-                        return Err(FormatError::Io(String::from("stale journal lock was claimed concurrently by another writer")));
+                        return Err(FormatError::LeaseContention {
+                            reason: String::from("stale journal lock was claimed concurrently by another writer"),
+                        });
                     };
                     let outcome = self.evict_lock_inside_guard(&lease_bytes, now_epoch_ms);
                     drop(guard);
@@ -602,7 +608,7 @@ impl JournalBackend for DirectoryJournalBackend {
             }
         }
 
-        Err(FormatError::Io(String::from("concurrent journal lock contention")))
+        Err(FormatError::LeaseContention { reason: String::from("concurrent journal lock contention") })
     }
 
     fn renew_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<(), FormatError> {
