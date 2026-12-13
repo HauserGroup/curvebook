@@ -14,7 +14,7 @@ Append-only ledger for verified code-audit findings. Once findings are remediate
   - `P1` — Wrong scientific/statistical result, major functional bug, or severe robustness gap
   - `P2` — Moderate bug, edge-case gap, or meaningful performance/maintainability issue
   - `P3` — Minor issue or low-risk cleanup
-- **Finding IDs:** Sequential starting at `CB-694` (`CB-001`–`CB-693` were remediated prior to `v0.1.0-beta.4`). Zero gaps or duplicates.
+- **Finding IDs:** Sequential starting at `CB-831` (`CB-001`–`CB-830` were remediated). Zero gaps or duplicates.
 
 ### Entry Template
 
@@ -31,238 +31,238 @@ Append-only ledger for verified code-audit findings. Once findings are remediate
 
 ## Findings
 
-### CB-694 — `bessel_k0_small` / `bessel_k1_small` produce `+Inf` / `NaN` on positive subnormal `x`
+### CB-831 — `bessel_k0_small` / `bessel_k1_small` produce `+Inf` / `NaN` on positive subnormal `x`
 - **Severity:** `P1`
 - **Location:** `crates/math/src/special/bessel.rs:509` (`bessel_k0_small`), `crates/math/src/special/bessel.rs:531` (`bessel_k1_small`)
 - **Evidence:** `bessel_y0_series` (`bessel.rs:351`) and `bessel_y1_series` (`bessel.rs:377`) compute `x.ln() - core::f64::consts::LN_2` because `half_x = 0.5 * x` underflows to `0.0` for positive subnormals, but `bessel_k0_small` and `bessel_k1_small` still compute `half_x.ln()`.
 - **Trigger / Impact:** For `x = f64::from_bits(1)`, `bessel_k(0, x)` returns `+Inf` instead of `~744.44` and `bessel_k(1, x)` returns `NaN` instead of `+Inf`.
 - **Suggested Fix:** Replace `half_x.ln()` with `x.ln() - core::f64::consts::LN_2` in both `bessel_k0_small` and `bessel_k1_small`.
 
-### CB-695 — Work-budget aborts (`WORK_BUDGET_ALGORITHM`) swallowed or re-tagged in `dist/core.rs` and `dist/noncentral.rs`
+### CB-832 — Work-budget aborts (`WORK_BUDGET_ALGORITHM`) swallowed or re-tagged in `dist/core.rs` and `dist/noncentral.rs`
 - **Severity:** `P1`
 - **Location:** `crates/math/src/dist/core.rs:416,789,803,824,861,875,896,992,1016` (`student_t_two_sided_isf`, `f_isf`, `f_ppf`, `chi2_ppf`, `chi2_isf`), `crates/math/src/dist/noncentral.rs:96,108,125` (`reg_gamma_eval_safe`, `reg_beta_eval_safe`, `ln_reg_beta_eval_safe`)
 - **Evidence:** Twelve `Err(MathError::NotConverged { .. })` catch arms match unconditionally instead of guarding `algorithm != WORK_BUDGET_ALGORITHM` (unlike `special/inc_beta.rs` and `special/hypergeom.rs:1577`). `reg_beta_eval_safe` and `ln_reg_beta_eval_safe` also duplicate `inc_beta.rs`'s Temme fallback for `a, b >= 1e6`.
 - **Trigger / Impact:** Under `with_math_work_budget`, a budget abort is silently converted into an `Ok(...)` asymptotic approximation or re-tagged with `iterations: 0`, breaking callers that detect `WORK_BUDGET_ALGORITHM`.
 - **Suggested Fix:** Guard every `NotConverged` fallback in `dist/core.rs` and `dist/noncentral.rs` with `if algorithm != WORK_BUDGET_ALGORITHM`, and remove the redundant normal-approximation fallbacks in `reg_beta_eval_safe` / `ln_reg_beta_eval_safe`.
 
-### CB-696 — `harrell_davis_dot_sorted` fails to validate `weights` for non-finite values
+### CB-833 — `harrell_davis_dot_sorted` fails to validate `weights` for non-finite values
 - **Severity:** `P1`
 - **Location:** `crates/math/src/quantile.rs:173-207` (`harrell_davis_dot_sorted`)
 - **Evidence:** The doc comment promises `Err(MathError::DomainError)` if any element is non-finite, and lines 183–187 validate `sorted`, but `weights` is never checked for finiteness. Non-finite weights propagate `NaN` through `acc.add(...)` and `clamp_or_lo(first, last)` into `Ok(f64::NAN)`.
 - **Trigger / Impact:** Violates documented error contract and silently leaks `NaN` into downstream quantile/bootstrap results.
 - **Suggested Fix:** Validate `weights.iter().all(|w| w.is_finite())` alongside `sorted`, returning `MathError::DomainError { name: "weights", value: w }`.
 
-### CB-697 — `sample_large_custom_stops` subsampled fingerprint can serve stale cached colors and hashes already-normalized ramps
+### CB-834 — `sample_large_custom_stops` subsampled fingerprint can serve stale cached colors and hashes already-normalized ramps
 - **Severity:** `P1`
 - **Location:** `crates/palette/src/colormap.rs:541-644` (`sample_custom_stops`, `fingerprint_stops`, `sample_large_custom_stops`)
 - **Evidence:** When `stops.len() > MAX_CUSTOM_STOPS` (256), `fingerprint_stops` only hashes 256 subsampled indices; mutating an unsampled element in-place leaves `len` and the fingerprint unchanged, serving stale colors from `CUSTOM_RAMP_CACHE`. Additionally, `sample_custom_stops` only checks `is_normalized_stops` for `stops.len() <= 64`, forcing 65..=256-stop pre-normalized ramps through hashing + clone/sort, and lines 628–635 duplicate `normalize_custom_stops`.
 - **Trigger / Impact:** Silent cache poisoning on in-place mutation of >256-stop ramps and unnecessary allocation/hashing for 65..=256-stop normalized ramps.
 - **Suggested Fix:** Check `is_normalized_stops` before caching, restrict caching to `stops.len() <= MAX_CUSTOM_STOPS` with a full hash (falling back to `sample_custom_stops_unsorted` for oversized unvalidated ramps), and share the normalization helper.
 
-### CB-698 — `Oklch::new` can produce `h_deg == 360.0`, violating its `[0, 360)` invariant
+### CB-835 — `Oklch::new` can produce `h_deg == 360.0`, violating its `[0, 360)` invariant
 - **Severity:** `P2`
 - **Location:** `crates/palette/src/space.rs:267-269` (`Oklch::new`)
 - **Evidence:** `Oklab::to_oklch` (`space.rs:240-241`) guards `if raw_h_deg >= 360.0 || raw_h_deg == 0.0 { 0.0 }` because `(-1e-17_f64).rem_euclid(360.0) == 360.0`, whereas `Oklch::new` returns `sanitize_finite(h_deg).rem_euclid(360.0)` without that guard.
 - **Trigger / Impact:** Tiny negative hue inputs violate `Oklch`'s documented `[0, 360)` invariant.
 - **Suggested Fix:** Extract a shared `normalize_hue_deg(h_deg: f64) -> f64` helper used by both `Oklch::new` and `Oklab::to_oklch`.
 
-### CB-699 — Unvalidated tolerances in `brent_root` / `integrate_adaptive` and uncompensated `total_err` drift
+### CB-836 — Unvalidated tolerances in `brent_root` / `integrate_adaptive` and uncompensated `total_err` drift
 - **Severity:** `P2`
 - **Location:** `crates/math/src/quad.rs:187-240` (`integrate_adaptive`), `crates/math/src/roots.rs:35-131` (`brent_root`)
 - **Evidence:** Neither function validates `options.rel_tol` / `options.abs_tol` (`is_finite() && >= 0.0`); negative `tol` in `brent_root` reverses minimum step direction and `NaN` poisons `x_b`. In `integrate_adaptive`, `err_l`/`err_r` are not checked for finiteness and `total_err` is updated via incremental subtraction `total_err += (err_l + err_r) - worst.err` without recomputing from `pool` via `NeumaierSum`.
 - **Trigger / Impact:** Cancellation drift can under-estimate quadrature error (or go negative); invalid tolerances cause silent misbehavior instead of `MathError::InvalidParameter`.
 - **Suggested Fix:** Validate `abs_tol`/`rel_tol` at entry in both functions, check `err_l.is_finite() && err_r.is_finite()`, and recompute `total_err` with `NeumaierSum` over `pool`.
 
-### CB-700 — ~115-line log-space Halley + subnormal bit-bisection solver duplicated in `inc_beta.rs` and `inc_gamma.rs`
+### CB-837 — ~115-line log-space Halley + subnormal bit-bisection solver duplicated in `inc_beta.rs` and `inc_gamma.rs`
 - **Severity:** `P2`
 - **Location:** `crates/math/src/special/inc_beta.rs:556-676` (`polish_beta_log_root`, `solve_beta_log_space`), `crates/math/src/special/inc_gamma.rs:553-665` (`polish_gamma_log_root`, `solve_gamma_log_space`)
 - **Evidence:** Both files carry near-identical copies of the 4-iteration linear-space Halley polisher, subnormal bit-bisection fallback, and 64-iteration log-space safeguarded Halley/bisection loop.
 - **Trigger / Impact:** Fixes, tolerance adjustments, or work-budget updates must be synchronized across two 115-line copies.
 - **Suggested Fix:** Extract a crate-private `solve_monotone_log_space` + `polish_log_root` helper in `crates/math/src/roots.rs`.
 
-### CB-701 — Duplicated core numerical primitives across `crates/math`
+### CB-838 — Duplicated core numerical primitives across `crates/math`
 - **Severity:** `P2`
 - **Location:** `crates/math/src/special/inc_beta.rs:27-35`, `crates/math/src/special/inc_gamma.rs:40-64,77-102,290-298`, `crates/math/src/special/gamma.rs:29-51,108-136`, `crates/math/src/dist/studentized_range.rs:381-389`, `crates/math/src/dist/core.rs:84-101,714-720`, `crates/math/src/sum.rs:143-156`, `crates/math/src/linalg/matrix.rs:369-382`, `crates/math/src/dist/noncentral.rs:32-74`
 - **Evidence:** Foundational helpers are re-implemented across modules: `ln_one_minus_exp` (4x), `ldexp` / `scale_pow2` (3x), Euler-Maclaurin zeta table (2x), Loader deviance series (`deviance_bd0` vs `gamma_deviance`, differing in cutoff `0.1` vs `0.45`), and `noncentral::gauss_legendre_24` duplicating `quad::build_even_gauss_legendre` / `gl32_nodes_weights()`.
 - **Trigger / Impact:** Unnecessary code surface and edge-case divergence risk across numerical kernels.
 - **Suggested Fix:** Promote `ln_one_minus_exp`, `scale_pow2`, and `zeta_minus_one_table` to `pub(crate)`, unify `deviance_bd0` / `gamma_deviance`, and reuse `quad::gl32_nodes_weights()` in `noncentral.rs`.
 
-### CB-702 — Monolithic `special/hypergeom.rs` (2,059 LOC) with duplicated adaptive log-sum-exp quadrature and 17 `classify_nonpos_int` matches
+### CB-839 — Monolithic `special/hypergeom.rs` (2,059 LOC) with duplicated adaptive log-sum-exp quadrature and 17 `classify_nonpos_int` matches
 - **Severity:** `P2`
 - **Location:** `crates/math/src/special/hypergeom.rs:40-144,994-1067,1826-1895` (`Dd`, `confluent_u_positive_a_ln`, `hyp2f1_euler_integral_scaled`, `classify_nonpos_int`)
 - **Evidence:** A single 2,059-line file bundles a double-double `Dd` module, `bessel_j_seq_dd`, `hyp1f1`, `confluent_u`, and `hyp2f1`. `confluent_u_positive_a_ln` and `hyp2f1_euler_integral_scaled` duplicate the same ~70-line bracket-scan + log-sum-exp trapezoidal rule (recomputing all `0..=steps` nodes on each doubling instead of reusing even nodes). Seventeen identical `match classify_nonpos_int(...)` blocks add ~100 LOC of boilerplate.
 - **Trigger / Impact:** High maintenance burden, duplicated quadrature code, and ~2x redundant integrand evaluations per doubling level.
 - **Suggested Fix:** Split into `special/hypergeom/{mod.rs, dd.rs, confluent.rs, gauss.rs}`, share `integrate_log_sum_exp_trap` (reusing even nodes), and replace `classify_nonpos_int` with `try_nonpos_int_deg(v, algo) -> Result<Option<usize>, MathError>`.
 
-### CB-703 — Duplicated Householder QR / `solve_basic` loops and wasted `x_sub` allocation in `linalg/qr.rs`
+### CB-840 — Duplicated Householder QR / `solve_basic` loops and wasted `x_sub` allocation in `linalg/qr.rs`
 - **Severity:** `P2`
 - **Location:** `crates/math/src/linalg/qr.rs:179-211,223-314,726-752,1053,1083-1107` (`qr_col_pivoted_into`, `factor_householder`, `PivotedQrWorkspace::solve_basic_into`, `PivotedQr::solve_basic`, `extract_basic_submatrix`)
 - **Evidence:** `extract_basic_submatrix` allocates and fills `x_sub = DenseMatrix::zeros(n, r)?` that its sole caller at line 1053 immediately discards (`_x_sub`). `qr_col_pivoted_into` and `solve_basic_into` duplicate the full Householder loop and back-substitution/unpermutation logic of `factor_householder` and `PivotedQr::solve_basic`.
 - **Trigger / Impact:** Wasted `n x r` allocation/copy per rank-deficient least-squares call and dual maintenance of core QR kernels.
 - **Suggested Fix:** Drop `x_sub` from `extract_basic_submatrix` and factor shared Householder and back-substitution helpers between `PivotedQr` and `PivotedQrWorkspace`.
 
-### CB-704 — Redundant hot-path evaluations in `noncentral.rs`, `dunnett.rs`, `studentized_range.rs`, and `palette/src/space.rs`
+### CB-841 — Redundant hot-path evaluations in `noncentral.rs`, `dunnett.rs`, `studentized_range.rs`, and `palette/src/space.rs`
 - **Severity:** `P2`
 - **Location:** `crates/math/src/dist/noncentral.rs:688-740` (`nct_positive_t_eval`), `crates/math/src/dist/dunnett.rs:277-291,344-358`, `crates/math/src/dist/studentized_range.rs:673-687`, `crates/palette/src/space.rs:391-398` (`oklab_even_steps`)
 - **Evidence:** `nct_lower_pos_t_log_space_if_underflowing` evaluates 4 special functions (`reg_beta_xy` and `ln_beta_kernel` twice) and returns `Ok(None)`, then `nct_bidirectional_lower_sum` immediately recomputes them. `dunnett.rs` and `studentized_range.rs` re-evaluate both 2D bracket-endpoint integrals after the expansion loop already checked them. `oklab_even_steps` recomputes `start.to_oklab()` and `end.to_oklab()` on every loop step.
 - **Trigger / Impact:** Avoidable 2x–3x overhead on hot statistical root-finding and palette generation paths.
 - **Suggested Fix:** Pass precomputed terms into `nct_bidirectional_lower_sum`, track bracket success flags out of the expansion loops in `dunnett.rs` / `studentized_range.rs`, and hoist `to_oklab()` outside the loop in `oklab_even_steps`.
 
-### CB-705 — Duplication, missing subnormal guard, and `#[allow(clippy::too_many_arguments)]` in `linalg/svd.rs`
+### CB-842 — Duplication, missing subnormal guard, and `#[allow(clippy::too_many_arguments)]` in `linalg/svd.rs`
 - **Severity:** `P3`
 - **Location:** `crates/math/src/linalg/svd.rs:167,317-332,370-426` (`orthogonalize_transposed_pair`, `vec_norm2`, `pseudoinverse`, `solve_least_squares`, `ata_pseudoinverse`)
 - **Evidence:** `vec_norm2` omits the `scale < f64::MIN_POSITIVE` subnormal guard used by `matrix.rs:311,340`; `pseudoinverse` and `ata_pseudoinverse` duplicate `V * Sigma^+`; `solve_least_squares` manually re-implements `self.v.matvec(&coeff)`; `orthogonalize_transposed_pair` suppresses `clippy::too_many_arguments` across 8 unpacked parameters.
 - **Trigger / Impact:** Minor subnormal precision hazard and avoidable duplication/suppression in SVD internals.
 - **Suggested Fix:** Share a subnormal-safe `slice_norm2`, extract `Svd::v_scaled`, call `self.v.matvec(&coeff)`, and group Jacobi parameters into a `JacobiState` struct.
 
-### CB-706 — Fourfold duplicated `NotConverged` asymptotic fallback in `special/inc_beta.rs`
+### CB-843 — Fourfold duplicated `NotConverged` asymptotic fallback in `special/inc_beta.rs`
 - **Severity:** `P3`
 - **Location:** `crates/math/src/special/inc_beta.rs:263-406` (`reg_beta_xy`, `ln_reg_beta_xy`)
 - **Evidence:** Both functions duplicate validation, asymptotic fast-paths, reflection, and four identical copies of the 3-arm `NotConverged` fallback (Temme, large-`b` gamma, large-`a` gamma).
 - **Trigger / Impact:** Unnecessary duplication in a sensitive special-function kernel.
 - **Suggested Fix:** Extract a shared internal `NotConverged` asymptotic fallback helper parameterized by `log_space: bool`.
 
-### CB-707 — Minor API ergonomics & missing root re-exports in `crates/palette` and `crates/math`
+### CB-844 — Minor API ergonomics & missing root re-exports in `crates/palette` and `crates/math`
 - **Severity:** `P3`
 - **Location:** `crates/palette/src/lib.rs:31-34`, `crates/math/src/format.rs:47,59,132,156`, `crates/math/src/dist/noncentral.rs:332-337` (`alpha_from_confidence`)
 - **Evidence:** `crates/palette/src/lib.rs` re-exports `ColorRamp` and `MAX_DISCRETE_SAMPLES` but omits `ColorRampError` and `MAX_CUSTOM_STOPS`. `format_significant_digits` takes `sig_figs: u8` while sibling functions take `usize` and includes a dead `abs_v.log10().floor()` fallback on line 59. `noncentral.rs::alpha_from_confidence` duplicates `ConfidenceLevel::from_percent`.
 - **Trigger / Impact:** Inconsistent public ergonomics and small dead/duplicated helpers.
 - **Suggested Fix:** Re-export `ColorRampError` and `MAX_CUSTOM_STOPS`, reuse `ConfidenceLevel::from_percent`, and remove the dead `log10()` fallback.
 
-### CB-708 — `reveal_in_file_manager` captures stdio pipes, causing Linux `xdg-open` to time out and kill the launched file manager
+### CB-845 — `reveal_in_file_manager` captures stdio pipes, causing Linux `xdg-open` to time out and kill the launched file manager
 - **Severity:** `P1`
 - **Location:** `crates/platform/src/process.rs:336-370` (`reveal_in_file_manager`)
 - **Evidence:** `ProcessCommand::discard_output` (`process.rs:196-206`) documents that launchers like `xdg-open` must redirect stdio to `Stdio::null()`, yet `reveal_in_file_manager` runs `xdg-open` with default piped stdout/stderr and a 5s wall/idle timeout. Also, there is no `#[cfg(not(any(unix, windows)))]` fallback, and Windows `explorer.exe /select,<path>` commonly exits with status `1` on successful handoff, failing `if output.success`.
 - **Trigger / Impact:** On Linux desktops where the file manager inherits stdout/stderr, `ProcessCommand::run()` waits for pipe EOF, hits the 5s timeout, kills the process group (`kill -s KILL -- -<pgid>`), closing the user's file manager and returning `TimedOut`.
 - **Suggested Fix:** Call `.discard_output()` in `reveal_in_file_manager`, add a non-unix/windows fallback error, and handle `explorer.exe`'s status-code-1 handoff on Windows.
 
-### CB-709 — `open_regular_file_readonly` omits `O_NONBLOCK` on Unix, allowing a FIFO to hang `open(2)` indefinitely
+### CB-846 — `open_regular_file_readonly` omits `O_NONBLOCK` on Unix, allowing a FIFO to hang `open(2)` indefinitely
 - **Severity:** `P1`
 - **Location:** `crates/platform/src/fs/read.rs:66-76` (`open_regular_file_readonly`)
 - **Evidence:** Unlike `open_regular_file_bounded`, `read_regular_file_inner`, `FileFingerprint::capture`, and `ConfinedDir::open_nonblocking_regular_file` (which pre-stat and open with `O_NONBLOCK`), `open_regular_file_readonly` calls `File::open(path)` directly before checking `is_file()`.
 - **Trigger / Impact:** Opening a Unix FIFO without a writer blocks the thread indefinitely in `open(2)`.
 - **Suggested Fix:** Delegate `open_regular_file_readonly` to `open_regular_file_bounded(path, usize::MAX).map(|(f, _)| f)` (or `open_nonblocking_regular_file`).
 
-### CB-710 — `WorkerHandle::spawn` uses panicking `std::thread::spawn` inside fallible `ProcessCommand::run`
+### CB-847 — `WorkerHandle::spawn` uses panicking `std::thread::spawn` inside fallible `ProcessCommand::run`
 - **Severity:** `P1`
 - **Location:** `crates/platform/src/process.rs:238-240,953-965` (`WorkerHandle::spawn`, `ProcessCommand::run`)
 - **Evidence:** `WorkerHandle::spawn` calls `std::thread::spawn(...)`, which panics on OS thread-creation failure (`EAGAIN`/`ENOMEM`), despite `ProcessCommand::run` returning `Result<ProcessOutput, PlatformError>`.
 - **Trigger / Impact:** Under thread or memory pressure, `ProcessCommand::run` panics instead of returning `Err(PlatformError::Io)`, violating the zero-panic invariant.
 - **Suggested Fix:** Use `std::thread::Builder::new().spawn(...)`, return `Result<WorkerHandle, PlatformError>`, and propagate with `?`.
 
-### CB-711 — `current_unix_uid` and `current_windows_user_sid` permanently cache transient failures in `OnceLock`
+### CB-848 — `current_unix_uid` and `current_windows_user_sid` permanently cache transient failures in `OnceLock`
 - **Severity:** `P2`
 - **Location:** `crates/platform/src/private_fs.rs:582-603` (`current_unix_uid`), `crates/platform/src/private_fs.rs:954-974` (`current_windows_user_sid`)
 - **Evidence:** Both functions store `Result<..., String>` inside a `OnceLock` around subprocess fallbacks (`id -u`, `whoami.exe /user /fo csv /nh`).
 - **Trigger / Impact:** A single transient timeout or spawn error on first call permanently latches `Err(...)` for the process lifetime, breaking all subsequent write locks, atomic writes, and secret-file operations.
 - **Suggested Fix:** Cache only `Ok` values (`OnceLock<u32>` / `OnceLock<String>`) so transient errors can recover on retry.
 
-### CB-712 — `read_private_secret_file_{unix,windows}` mishandles TOCTOU `NotFound` and Unix `ELOOP` on `open`
+### CB-849 — `read_private_secret_file_{unix,windows}` mishandles TOCTOU `NotFound` and Unix `ELOOP` on `open`
 - **Severity:** `P2`
 - **Location:** `crates/platform/src/private_fs.rs:883-942` (`read_private_secret_file_unix`), `crates/platform/src/private_fs.rs:1161-1196` (`read_private_secret_file_windows`)
 - **Evidence:** Both return `Ok(None)` if `symlink_metadata` reports `NotFound`, but map `NotFound` from the subsequent `open` call to `Err(PlatformError::Io)`. On Unix, `ELOOP` from `O_NOFOLLOW` on line 924 is mapped to `PlatformError::Io` instead of `PlatformError::InvalidPath` (unlike `fs/locks.rs:207-208` and `confined_fs.rs:444-445`).
 - **Trigger / Impact:** Concurrent deletion or symlink replacement between stat and open returns the wrong error variant.
 - **Suggested Fix:** Map `ErrorKind::NotFound` from `open` to `Ok(None)` on both platforms and `is_unix_eloop(&err)` to `PlatformError::InvalidPath` on Unix.
 
-### CB-713 — Duplication and temp-file naming drift across `crates/platform` (`fs/`, `confined_fs.rs`, `private_fs.rs`, `sync/graph.rs`)
+### CB-850 — Duplication and temp-file naming drift across `crates/platform` (`fs/`, `confined_fs.rs`, `private_fs.rs`, `sync/graph.rs`)
 - **Severity:** `P2`
 - **Location:** `crates/platform/src/fs/read.rs:329-336`, `crates/platform/src/confined_fs.rs:343-364,903-912`, `crates/platform/src/private_fs.rs:277-289,315-366,535-547,935-941,1008-1053,1189-1195`, `crates/platform/src/fs/locks.rs:78-86,141-153`, `crates/platform/src/control_auth.rs:77-87`, `crates/platform/src/fs/sweep.rs:98`, `crates/platform/src/process.rs:698`, `crates/platform/src/sync/graph.rs:324-344,434-457`
 - **Evidence:** Multiple helpers are duplicated across modules: bounded `Read::take` + `FileTooLarge` (4x), streaming SHA-256 `FileFingerprint` (2x), verified Unix `ConfinedDir` open (2x), Windows `icacls.exe` wrappers (2x), lowercase hex encoding (3x), Unix `kill` binary lists (2x), fast-path lock acquisition (2x), and unconfined temp-file staging (`private_fs.rs:324` uses `.{file_name}.{pid}.{seq}.tmp` vs `fs/atomic.rs:438`'s `.{stem}.tmp.{pid}.{seq}`).
 - **Trigger / Impact:** Maintenance duplication and real behavioral drift: `sweep_stale_temp_files` (`fs/sweep.rs:68-82`) will never recognize or clean up orphaned unconfined secret temp files.
 - **Suggested Fix:** Consolidate `pub(crate)` helpers (`read_bounded_to_end`, `fingerprint_open_file`, `open_verified_unix_confined_dir`, `apply_windows_private_acl`, `UNIX_KILL_BINS`), reuse `sha256::digest_to_hex`, and route `write_private_secret_file_unconfined` through `fs::atomic::create_unique_sibling_temp_with` + `StagedSibling`.
 
-### CB-714 — Monolithic `private_fs.rs` (1,852 LOC) mixes four concerns with heavy `#[cfg]` interleaving
+### CB-851 — Monolithic `private_fs.rs` (1,852 LOC) mixes four concerns with heavy `#[cfg]` interleaving
 - **Severity:** `P2`
 - **Location:** `crates/platform/src/private_fs.rs:1-1852`
 - **Evidence:** Combines cross-platform token-dir resolution, Unix UID/UPG/file I/O, Windows SID/SDDL/`icacls` logic, a ~280-line CSV/SDDL parser, and 370 lines of tests in one file with 15 `#[cfg]`-gated imports.
 - **Trigger / Impact:** Difficult to navigate and audit platform-specific security invariants cleanly.
 - **Suggested Fix:** Split into `crates/platform/src/private_fs/{mod.rs, unix.rs, windows.rs, sddl.rs, tests.rs}`.
 
-### CB-715 — No-op `if/else if` in macOS ACL preservation and redundant re-stat in `WorkdirGuard::new`
+### CB-852 — No-op `if/else if` in macOS ACL preservation and redundant re-stat in `WorkdirGuard::new`
 - **Severity:** `P3`
 - **Location:** `crates/platform/src/fs/atomic.rs:314-320` (`preserve_macos_metadata_best_effort`), `crates/platform/src/path_guard.rs:80-90` (`WorkdirGuard::new`)
 - **Evidence:** `preserve_macos_metadata_best_effort` strips `"group:"`/`"user:"` and immediately re-prepends the identical prefix via `format!`. `WorkdirGuard::new` catches `PlatformError::InvalidPath` from `ConfinedDir::open_ambient` and re-runs `fs::metadata(workdir)`, discarding the underlying OS `{err}` detail.
 - **Trigger / Impact:** Dead string formatting on macOS and lost OS error diagnostics (`PermissionDenied` vs `NotFound`) on workdir open failure.
 - **Suggested Fix:** Pass `entry` directly to `chmod +a` and preserve `open_ambient`'s error detail in `WorkdirGuard::new`.
 
-### CB-716 — Opaque `Result<_, String>` error types in `control_auth.rs` and `private_fs.rs`
+### CB-853 — Opaque `Result<_, String>` error types in `control_auth.rs` and `private_fs.rs`
 - **Severity:** `P3`
 - **Location:** `crates/platform/src/control_auth.rs:50` (`ControlAuth::from_token`), `crates/platform/src/private_fs.rs:411,434,466` (`read_control_token_file`, `parse_whoami_user_sid_csv`, `validate_windows_private_sddl`)
 - **Evidence:** These public APIs return `Result<_, String>` rather than typed error enums, unlike the rest of `crates/platform` (`PlatformError`, `Base64Error`, `LockError`).
 - **Trigger / Impact:** Callers cannot distinguish missing files, permission errors, and syntax failures programmatically.
 - **Suggested Fix:** Introduce structured error variants on `PlatformError` (or a dedicated `ControlAuthError`).
 
-### CB-717 — Two `#[allow(clippy::too_many_arguments)]` suppressions in `sync/graph.rs`
+### CB-854 — Two `#[allow(clippy::too_many_arguments)]` suppressions in `sync/graph.rs`
 - **Severity:** `P3`
 - **Location:** `crates/platform/src/sync/graph.rs:160,517` (`LockGraph::expand_lock_neighbors`, `handle_timeout`)
 - **Evidence:** Both functions unpack 8 waiter-identity and BFS-state parameters instead of grouping them.
 - **Trigger / Impact:** Minor readability and signature maintenance friction.
 - **Suggested Fix:** Group into small internal `WaiterCtx<'a>` and `BfsState` structs and remove both `#[allow(clippy::too_many_arguments)]` attributes.
 
-### CB-718 — Validation and non-finite float drift across `ProjectDocument`, `GraphSpec`, `ResultSheet`, `DataSheet`, and `InfoConstant`
+### CB-855 — Validation and non-finite float drift across `ProjectDocument`, `GraphSpec`, `ResultSheet`, `DataSheet`, and `InfoConstant`
 - **Severity:** `P1`
 - **Location:** `crates/doc/src/project.rs:365-408,778-805,854-877,1425-1444`, `crates/doc/src/graph.rs:2371-2705,2844`, `crates/doc/src/links.rs:489-521`, `crates/doc/src/info.rs:80-98`
 - **Evidence:** `ProjectDocument::deserialize_with_mode` validates `figure_style` but skips `validate_axis_link_groups()`, whereas `ProjectDocument::validate()` validates `axis_link_groups` and skips `figure_style`. `GraphSpec::validate()`, `validate_geometry_and_bounds()`, and `first_non_finite_float()` never check `self.figure_style`. `ProjectDocument::first_non_finite_float()` omits `figure_style`, `axis_link_groups`, and `ResultSheet::bootstrap_distributions`. `DataSheet::validate()` never validates `exclusion_notes`, and `InfoConstant::validate()` leaves `ConstantValue::Date(String)` unbounded.
 - **Trigger / Impact:** In-memory mutations or deserialized JSON can carry `NaN`/`±Inf`, invalid style dimensions, or unbounded strings past `validate()` and `first_non_finite_float()`.
 - **Suggested Fix:** Validate `figure_style` inside `GraphSpec::validate_geometry_and_bounds()` and `ProjectDocument::validate()`; cover `figure_style`, `axis_link_groups`, and `bootstrap_distributions` in `first_non_finite_float()`; validate `axis_link_groups` on deserialize, `exclusion_notes` in `DataSheet::validate()`, and `ConstantValue::Date` length in `InfoConstant::validate()`.
 
-### CB-719 — Unreachable dead function `first_non_finite_nonlinear_bounds` in `crates/doc/src/project.rs`
+### CB-856 — Unreachable dead function `first_non_finite_nonlinear_bounds` in `crates/doc/src/project.rs`
 - **Severity:** `P3` (downgraded from `P1` in Phase 0 triage)
 - **Location:** `crates/doc/src/project.rs:1404-1423,1440-1443` (`first_non_finite_nonlinear_bounds`, `first_non_finite_result_float`)
 - **Evidence:** `first_non_finite_result_float` calls `res.analysis.first_non_finite_float()` (which delegates to `nonlinear_fit_first_non_finite_float` in `analysis/finite.rs:279-310`, checking the exact superset of fields) immediately before calling `first_non_finite_nonlinear_bounds`.
 - **Trigger / Impact:** `first_non_finite_nonlinear_bounds` is unreachable dead code duplicating `analysis/finite.rs`.
 - **Suggested Fix:** Delete `first_non_finite_nonlinear_bounds` and rely directly on `res.analysis.first_non_finite_float()`.
 
-### CB-720 — Catch-all overloading of `DocError::InvalidCellValue` and `DocError::InvalidIdentifier` with dummy `TableKind` arguments
+### CB-857 — Catch-all overloading of `DocError::InvalidCellValue` and `DocError::InvalidIdentifier` with dummy `TableKind` arguments
 - **Severity:** `P2`
 - **Location:** `crates/doc/src/project.rs:665-670`, `crates/doc/src/layout.rs:518-520,590-595`, `crates/doc/src/image.rs:140-145,185-190,278-287`, `crates/doc/src/graph.rs:486`, `crates/doc/src/result/mod.rs:646-845`, `crates/doc/src/info.rs:90,175,230`, `crates/doc/src/ids.rs:233,242,313,319`
 - **Evidence:** Image asset collisions, layout geometry, result sheets, info constants, and floating notes fabricate `DocError::InvalidCellValue { archetype: TableKind::Xy/Column, row: 0, col: 0, ... }` or `DocError::InvalidIdentifier`. `CropInsetsPt::validate`, `ImageBorderSpec::validate`, and `EmbeddedTableStyle::validate` carry dummy/unused `TableKind` parameters solely to build `InvalidCellValue`.
 - **Trigger / Impact:** Misleading error messages (e.g. reporting an image asset collision as an invalid `Xy` cell at `(0, 0)`), polluted signatures, and impaired structured error classification.
 - **Suggested Fix:** Add dedicated `DocError` variants (`InvalidLayoutSpec`, `InvalidResultSheet`, `InvalidImageAsset`, `InvalidInfoSheet`, `InvalidFloatingNote`, `InvalidAnalysisSpec`) and remove the dummy `TableKind` parameters.
 
-### CB-721 — Lockstep parallel traversals for `AnalysisKind` hooks/sheet IDs, `GraphSpec` text fields, and paired-`InfoSheet` chain walks
+### CB-858 — Lockstep parallel traversals for `AnalysisKind` hooks/sheet IDs, `GraphSpec` text fields, and paired-`InfoSheet` chain walks
 - **Severity:** `P2`
 - **Location:** `crates/doc/src/analysis.rs:339-394`, `crates/doc/src/remap.rs:189-250,287-304,402-444`, `crates/doc/src/project.rs:698-722,1009-1067,1122-1152`, `crates/doc/src/graph.rs:2853-2889`
 - **Evidence:** Three separate match blocks enumerate the same `AnalysisKind` variants for hook extraction, merge remapping, and DAG dependency collection; two separate traversals enumerate `GraphSpec` hookable text fields; and the cycle-guarded paired-`InfoSheet` chain walk is implemented four times across `project.rs` and `remap.rs`.
 - **Trigger / Impact:** Adding a new hookable field or `SheetId`-bearing `AnalysisKind` variant requires lockstep edits; missing one silently breaks project merge or DAG invalidation.
 - **Suggested Fix:** Introduce canonical `visit_hooks[_mut]` / `visit_sheet_ids[_mut]` on `AnalysisKind` and `visit_text_fields[_mut]` on `GraphSpec`, and replace `remap::PairedInfoIndex` with `SheetIndex::paired_info_sheet_id`.
 
-### CB-722 — Duplicate boolean state `GraphSpec::estimation_paired_lines` vs `estimation.paired_lines` with one-way OR deserialization
+### CB-859 — Duplicate boolean state `GraphSpec::estimation_paired_lines` vs `estimation.paired_lines` with one-way OR deserialization
 - **Severity:** `P2`
 - **Location:** `crates/doc/src/graph.rs:1579,1794-1799,2804-2808` (`EstimationPlotSpec::paired_lines`, `GraphSpec::estimation_paired_lines`, `GraphSpec::deserialize`)
 - **Evidence:** Both booleans are public serialized fields, and `GraphSpec::deserialize` ORs them together so if either is `true`, both become `true`.
 - **Trigger / Impact:** Setting only one of the two fields to `false` and saving causes reload to silently flip both back to `true`.
 - **Suggested Fix:** Make `estimation.paired_lines` the single serialized source of truth and keep `estimation_paired_lines: Option<bool>` only on `RawGraphSpec` for legacy migration.
 
-### CB-723 — Monolithic `graph.rs` (3,396 LOC) and `archetypes.rs` (2,538 LOC) with duplicated boilerplate
+### CB-860 — Monolithic `graph.rs` (3,396 LOC) and `archetypes.rs` (2,538 LOC) with duplicated boilerplate
 - **Severity:** `P2`
 - **Location:** `crates/doc/src/graph.rs:1728-1812,2679-2705,2746-2843,3254-3272`, `crates/doc/src/archetypes.rs:400-441,1723-1736,1930-2194`
 - **Evidence:** `graph.rs` packs ~45 types, a 33-field `GraphSpec` + hand-mirrored `RawGraphSpec`, a manual `GraphSheet` deserializer duplicating `impl_validated_sheet_deserialize!`, and double-validation in `GraphSpec::validate()` vs `validate_geometry_and_bounds()`. `archetypes.rs` repeats identical 6-variant `DataSetColumn` match arms across 7+ methods, duplicates `GeneratedSequence` math in `x_value_at`/`raw_x_value_at`, and re-implements `truncate_utf8_to_bytes` in `format_nested_subcolumn_title`.
 - **Trigger / Impact:** High merge-conflict surface and brittle multi-place updates.
 - **Suggested Fix:** Split `graph.rs` and `archetypes.rs` into submodules, use `impl_validated_sheet_deserialize!` for `GraphSheet`, deduplicate `GraphSpec::validate()`, add `TableArchetype::data_set_columns[_mut]`, and reuse `raw_x_value_at` and `truncate_utf8_to_bytes`.
 
-### CB-724 — `SurvivalTable::validate` permits `event_code == censored_code`
+### CB-861 — `SurvivalTable::validate` permits `event_code == censored_code`
 - **Severity:** `P3`
 - **Location:** `crates/doc/src/archetypes.rs:1195-1199,1213-1220` (`SurvivalTable::cohort_observations`, `SurvivalTable::validate`)
 - **Evidence:** `SurvivalTable::validate()` does not reject `self.event_code == self.censored_code`, causing `cohort_observations()` to silently classify every matching observation as `SurvivalStatus::Event`.
 - **Trigger / Impact:** Silent misclassification if mutated or deserialized with colliding codes.
 - **Suggested Fix:** Reject `self.event_code == self.censored_code` in `SurvivalTable::validate()`.
 
-### CB-725 — Duplicated serde default/predicate helpers, `rect_is_finite`, and `SubcolumnMode::role_at` in `crates/doc`
+### CB-862 — Duplicated serde default/predicate helpers, `rect_is_finite`, and `SubcolumnMode::role_at` in `crates/doc`
 - **Severity:** `P3`
 - **Location:** `crates/doc/src/analysis.rs:41`, `crates/doc/src/graph.rs:403,1481,1563,1596,1660,1719,2990`, `crates/doc/src/layout.rs:13,17-20,700`, `crates/doc/src/links.rs:107`, `crates/doc/src/cell.rs:558-635`
 - **Evidence:** `default_true` is duplicated 8 times, bespoke `is_default_*` helpers duplicate `analysis::is_default<T>`, `layout::is_false` carries `#[allow(clippy::trivially_copy_pass_by_ref)]` instead of `std::ops::Not::not`, `rect_is_finite` is duplicated/inlined 5 times, and `SubcolumnMode::role_at` duplicates `subcolumn_roles` in a 60-line match.
 - **Trigger / Impact:** Unnecessary boilerplate and lockstep maintenance risk on `SubcolumnMode`.
 - **Suggested Fix:** Centralize `pub(crate)` serde helpers, add `RectPt::is_finite(self)`, and derive `SubcolumnMode::role_at` from a single const role-slice helper.
 
-### CB-726 — Hand-duplicated enum lists in `schema.rs` and unsorted-`Vec` binary search hazard in `ResultSheet::cell_detail`
+### CB-863 — Hand-duplicated enum lists in `schema.rs` and unsorted-`Vec` binary search hazard in `ResultSheet::cell_detail`
 - **Severity:** `P3`
 - **Location:** `crates/doc/src/schema.rs:554,575,795,870-886,1109,1139-1161`, `crates/doc/src/result/mod.rs:582-592` (`ResultSheet::cell_detail`)
 - **Evidence:** `schema.rs` hardcodes string lists for 6 enums instead of deriving from `::ALL` constants. `ResultSheet::cell_detail` performs `binary_search_by` on `pub cell_details: Vec<ResultCellDetail>` without enforcing sortedness.
 - **Trigger / Impact:** Schema enum drift when variants are added, and silent `None` lookups if callers push to `pub cell_details` without calling `sort_cell_details()`.
 - **Suggested Fix:** Derive schema lists from `::ALL` constants where available; either encapsulate `cell_details` mutation or fall back to linear scan when unsorted.
 
-### CB-727 — Wave/audit-prefixed test names and 424-line monolithic round-trip test in `crates/doc/tests/doc_suite/`
+### CB-864 — Wave/audit-prefixed test names and 424-line monolithic round-trip test in `crates/doc/tests/doc_suite/`
 - **Severity:** `P3`
 - **Location:** `crates/doc/tests/doc_suite/analysis_and_format_invariants.rs:17-732`, `crates/doc/tests/doc_suite/prop_serde.rs:154-578,808-1157`
 - **Evidence:** Numerous tests carry historical wave/audit/ticket prefixes (`audit_04_*`, `r1_s05_07_*`, `wave20_*`, `cb_132_*`), and `full_project_document_covers_all_eight_archetypes_...` spans 424 lines constructing every document type inline.
@@ -270,238 +270,238 @@ Append-only ledger for verified code-audit findings. Once findings are remediate
 - **Suggested Fix:** Rename legacy-prefixed tests to domain-behavioral names when touching those files and extract reusable fixture builders from the 424-line round-trip test.
 
 
-### CB-728 — Unbatched per-column `plate_well_origins` sorting in normalization and baseline removal
+### CB-865 — Unbatched per-column `plate_well_origins` sorting in normalization and baseline removal
 - **Severity:** `P2` (downgraded from `P1` in Phase 0 triage)
 - **Location:** `crates/transform/src/ops/normalize_baseline.rs:56,67,172` (`execute_normalize`, `execute_remove_baseline`), `crates/transform/src/randomize.rs:917,934`, `crates/transform/src/ops/mod.rs:686`
 - **Evidence:** Both `execute_normalize` and `execute_remove_baseline` accumulate `all_swapped` and call `remap_swapped_error_notes_batch` once after the loop (lines 72, 174), but still call unbatched `remap_swapped_error_origins(&mut out.plate_well_origins, &swapped, c)` inside the per-column loop, allocating a `HashSet` and re-sorting the full vector per column.
 - **Trigger / Impact:** `O(C * M log M)` time and repeated allocations on wide plate-derived tables during `Normalize`/`RemoveBaseline`, while keeping single-column helpers alive despite `remap_swapped_error_origins_batch` already existing.
 - **Suggested Fix:** Replace lines 56, 67, and 172 with a single `remap_swapped_error_origins_batch(&mut out.plate_well_origins, &all_swapped)` call after the loop and delete both unbatched helpers.
 
-### CB-729 — Per-row formula evaluation and repeated linear header scans in `import::apply_row_exclusion_predicate`
+### CB-866 — Per-row formula evaluation and repeated linear header scans in `import::apply_row_exclusion_predicate`
 - **Severity:** `P1`
 - **Location:** `crates/transform/src/import.rs:987-1055` (`ImportRowEnv`, `apply_row_exclusion_predicate`)
 - **Evidence:** Inside the per-row loop, `apply_row_exclusion_predicate` allocates a fresh `ScalarEnv` and invokes `eval_scalar_expr` (fresh `FormulaEvalBudget`) per row, while `ImportRowEnv::resolve_column_index` performs up to three linear scans over `header_row` and `col_labels` for every variable reference on every row.
 - **Trigger / Impact:** Large imported grids with row-exclusion predicates degrade to `O(rows * cols * var_refs)` with per-row allocations, bypass the aggregate `MAX_FORMULA_ROW_OPS` budget, and lack cooperative cancellation.
 - **Suggested Fix:** Implement a grid-level `FormulaContext` with a pre-indexed column-title map and virtual `$row`/`$index` columns, and evaluate `expr` once via `eval_column_expr_with_budget`.
 
-### CB-730 — `preview_datasheet_conversion` materializes and discards the entire converted `DataSheet`
+### CB-867 — `preview_datasheet_conversion` materializes and discards the entire converted `DataSheet`
 - **Severity:** `P2` (downgraded from `P1` in Phase 0 triage)
 - **Location:** `crates/transform/src/archetype_convert.rs:86-89` (`preview_datasheet_conversion`)
 - **Evidence:** Calls `let (_, preview) = build_converted_datasheet(sheet, target)?; Ok(preview)`, allocating the full target `TableArchetype`, cloning every cell/string, remapping notes/origins, and running full validation only to drop the `DataSheet`.
 - **Trigger / Impact:** UI conversion previews on large tables perform full `O(cells)` allocation and cloning just to compute counts and warnings.
 - **Suggested Fix:** Separate conversion planning/accounting (`ConversionAcc`) from cell-grid materialization (or add a dry-run mode) so previews do not allocate the output table.
 
-### CB-731 — Coordinate-remapping logic duplicated 14 times for `CellExclusionNote` vs `PlateCellOrigin` and misplaced in `randomize.rs`
+### CB-868 — Coordinate-remapping logic duplicated 14 times for `CellExclusionNote` vs `PlateCellOrigin` and misplaced in `randomize.rs`
 - **Severity:** `P2`
 - **Location:** `crates/transform/src/randomize.rs:873-949`, `crates/transform/src/ops/mod.rs:686-718`, `crates/transform/src/ops/reshape_select.rs:90-168,1600-1630,1724-1775,1840-1873`
 - **Evidence:** Every coordinate remapper (row subsetting, swapped error subcolumns, transpose, `BTreeMap`, column selection/projection) is written twice—once for `CellExclusionNote` and once for `PlateCellOrigin`. Moreover, `ops/math.rs`, `ops/normalize_baseline.rs`, and `ops/reshape_select.rs` all depend on `crate::randomize::remap_*` for general sheet-metadata remapping.
-- **Trigger / Impact:** Maintenance burden, drift (which directly led to `CB-728`), and inverted module boundaries.
+- **Trigger / Impact:** Maintenance burden, drift (which directly led to `CB-865`), and inverted module boundaries.
 - **Suggested Fix:** Define a crate-internal `trait HasCellCoord` in `sheet_helpers.rs` (or `coord_remap.rs`) and consolidate all 14 functions into ~5 generic helpers.
 
-### CB-732 — Monolithic 4,671-line `formula/eval.rs` combining five distinct subsystems
+### CB-869 — Monolithic 4,671-line `formula/eval.rs` combining five distinct subsystems
 - **Severity:** `P2`
 - **Location:** `crates/transform/src/formula/eval.rs:1-4671`
 - **Evidence:** Packs `FormulaEvalBudget`, `FormulaContext` + 6 adapters, AST evaluation, window/partition/framing, SWAG streaming aggregators, and scalar built-in functions into one 4,671-line file with 34 `#[allow(...)]` attributes, two `too_many_arguments` functions (`:1655`, `:2977`), and 150+ LOC functions.
 - **Trigger / Impact:** High cognitive load and unintended coupling across formula subsystems.
 - **Suggested Fix:** Split into `formula/{context.rs, window.rs, agg.rs, builtins.rs}` and a slim `formula/eval.rs`.
 
-### CB-733 — Multi-domain 2,500–2,800 LOC files in `crates/transform` (`curve.rs`, `plate_and_tidy.rs`, `ops/reshape_select.rs`)
+### CB-870 — Multi-domain 2,500–2,800 LOC files in `crates/transform` (`curve.rs`, `plate_and_tidy.rs`, `ops/reshape_select.rs`)
 - **Severity:** `P2`
 - **Location:** `crates/transform/src/curve.rs:1-2814`, `crates/transform/src/plate_and_tidy.rs:1-2524`, `crates/transform/src/ops/reshape_select.rs:1-2594`
 - **Evidence:** Each file bundles 2–3 distinct domains (AUC + smoothing + calculus; microplate mapping + tidy pivoting; transpose + prune + select) with 110–166 LOC individual functions.
 - **Trigger / Impact:** Slow navigation, blurred domain boundaries, and merge-conflict hotspots.
 - **Suggested Fix:** Split into `curve/{mod,auc,smooth,calculus}.rs`, `plate.rs` + `tidy.rs`, and `ops/{transpose,prune,select}.rs`, preserving `lib.rs` re-exports.
 
-### CB-734 — Ten `#[allow(clippy::too_many_arguments)]` functions, 4× duplicated asymmetric-CI loop, and double cell cloning in `ops/math.rs`
+### CB-871 — Ten `#[allow(clippy::too_many_arguments)]` functions, 4× duplicated asymmetric-CI loop, and double cell cloning in `ops/math.rs`
 - **Severity:** `P2`
 - **Location:** `crates/transform/src/ops/math.rs:618,672-696,794,826-920,953-970,992,1072,1101,1162,1188,1286,1415`
 - **Evidence:** Ten functions thread 7–11 loose parameters under `#[allow(clippy::too_many_arguments)]`; the 25-line `AsymmetricEndpoints` + `transform_dataset_vec` loop is copy-pasted 4× across `Xy`/`Column`/`Grouped` and `apply_pharmacology_preset`; the `MultipleVariables` arm clones every cell into `[cell.clone()]` and clones it back instead of `std::slice::from_mut(cell)`.
 - **Trigger / Impact:** Brittle 10–11 parameter signatures, ~100 lines of duplicated control flow, and avoidable double-cloning on MV cells.
 - **Suggested Fix:** Introduce `MathTransformState<'a>`, extract `transform_datasets_with_ci`, and use `std::slice::from_mut(cell)` for MV cells.
 
-### CB-735 — Duplicated ~200-line pivot builders in `crates/transform/src/mv_pivot.rs`
+### CB-872 — Duplicated ~200-line pivot builders in `crates/transform/src/mv_pivot.rs`
 - **Severity:** `P2`
 - **Location:** `crates/transform/src/mv_pivot.rs:763-1003,1093-1319,1445-1797,1912-2032` (`prepare_xy_pivot`, `prepare_column_pivot`, `prepare_grouped_*_pivot`, `prepare_contingency_pivot`)
 - **Evidence:** Five 120–240 LOC pivot builders repeat manual `mv.variables.get(idx)` checks (~15×) and dropped-cell/response-parsing accounting; `prepare_xy_pivot` and `prepare_grouped_replicate_pivot` duplicate replicate extraction, `slot_buckets` slotting, and collision/unbalanced warning logic nearly line-for-line.
 - **Trigger / Impact:** Replicate-slotting or accounting changes must be synchronized across multiple large functions.
 - **Suggested Fix:** Extract `mv_var(mv, idx, label)`, a `PivotAccounting` helper, and a shared replicate-extraction/slotting helper.
 
-### CB-736 — Duplicated 3-color iterative DFS cycle finder (`import.rs` vs `formula/dag.rs`) and repeated column-window slicing
+### CB-873 — Duplicated 3-color iterative DFS cycle finder (`import.rs` vs `formula/dag.rs`) and repeated column-window slicing
 - **Severity:** `P2`
 - **Location:** `crates/transform/src/import.rs:134-193,647-657,683-709`, `crates/transform/src/formula/dag.rs:455-504`
 - **Evidence:** Both `import.rs` and `formula/dag.rs` implement the exact same iterative 3-color DFS cycle extractor over `adj: &[Vec<usize>]`. In `import.rs:683-709`, `apply_stage2_filter` repeats the same `c0..=end` slice-and-clear loop three times right below generic `slice_rows_window` (`:647`).
 - **Trigger / Impact:** Duplicated graph algorithm and avoidable boilerplate inside a 132-line `too_many_arguments` function.
 - **Suggested Fix:** Share `find_directed_cycle` in `sheet_helpers.rs` (or `graph_util.rs`) and reuse `slice_rows_window` (as `slice_window_in_place`) for the `col_window` loops.
 
-### CB-737 — Duplicated `build_analyzable_sheet` builders and scattered crate-internal utilities in `crates/transform`
+### CB-874 — Duplicated `build_analyzable_sheet` builders and scattered crate-internal utilities in `crates/transform`
 - **Severity:** `P2`
 - **Location:** `crates/transform/src/ops/fraction_of_total.rs:398-455`, `crates/transform/src/ops/row_stats.rs:700-775`, `crates/transform/src/curve.rs:847,1358`, `crates/transform/src/spline.rs:34,795`, `crates/transform/src/formula/eval.rs:953`, `crates/transform/src/ops/mod.rs:388`, `crates/transform/src/archetype_convert.rs:2133`, `crates/transform/src/randomize.rs:469`
 - **Evidence:** `fraction_of_total.rs` and `row_stats.rs` duplicate `build_analyzable_sheet` (cloning `Xy`/`Grouped`/`Column` shell metadata); `check_cancelled` is duplicated 4×; `set_mv_cell` is duplicated 2× outside `sheet_helpers.rs`; two 1-line forwarding wrappers (`resolve_active_columns`, `resolve_auc_columns`) wrap `ops::resolve_selected_columns`.
 - **Trigger / Impact:** Metadata fields added to table archetypes can be missed in one copy, and small utilities are fragmented.
 - **Suggested Fix:** Move `check_cancelled`, `set_mv_cell`, and a shared `clone_analyzable_shell` helper into `sheet_helpers.rs` and inline the 1-line wrappers.
 
-### CB-738 — 10-argument positional `simulate_xy_sheet*` APIs with adjacent same-typed parameters
+### CB-875 — 10-argument positional `simulate_xy_sheet*` APIs with adjacent same-typed parameters
 - **Severity:** `P3`
 - **Location:** `crates/transform/src/simulate.rs:252-264,358-370` (`simulate_xy_sheet_with_report`, `simulate_xy_sheet`)
 - **Evidence:** Both public functions carry `#[allow(clippy::too_many_arguments)]` and take 10 positional arguments including adjacent `(row_count: usize, replicates: usize, x_min: f64, x_max: f64)`, unlike sibling `simulate_contingency_2x2` / `simulate_column_sheet` which take typed spec structs.
 - **Trigger / Impact:** Easy to transpose adjacent `usize`/`f64` arguments at call sites; inconsistent public API style.
 - **Suggested Fix:** Introduce an `XySimulationSpec` struct matching the sibling simulation functions.
 
-### CB-739 — Misleading collision note in `pivot_tidy_to_column` and `2^64` cast saturation in `formula/eval.rs`
+### CB-876 — Misleading collision note in `pivot_tidy_to_column` and `2^64` cast saturation in `formula/eval.rs`
 - **Severity:** `P3`
 - **Location:** `crates/transform/src/plate_and_tidy.rs:1939,1952-1960` (`pivot_tidy_to_column`, `append_tidy_collision_note`), `crates/transform/src/formula/eval.rs:117-121,3257-3264` (`seed_from_f64`, `eval_nonneg_int_arg`)
 - **Evidence:** `pivot_tidy_to_column` shifts colliding entries into overflow rows, but `append_tidy_collision_note` reports they were `"shifted to adjacent subcolumns"`. In `formula/eval.rs`, `v > (usize::MAX as f64)` / `<= (u64::MAX as f64)` compare against `2^64` (due to `f64` rounding), allowing `v == 2^64` to silently saturate to `MAX` instead of returning `InvalidSpec`.
 - **Trigger / Impact:** Inaccurate QC note on tidy Column pivots; silent saturation at `2^64` in formula integer arguments.
 - **Suggested Fix:** Parameterize `append_tidy_collision_note` with the shift target (`"overflow rows"` vs `"adjacent subcolumns"`), and use strict `< (usize::MAX as f64)` / `< (u64::MAX as f64)` bounds.
 
-### CB-740 — Off-by-one `u64::MAX as f64` overflow check in CMH count parser
+### CB-877 — Off-by-one `u64::MAX as f64` overflow check in CMH count parser
 - **Severity:** `P1`
 - **Location:** `crates/stats/src/categorical/cmh.rs:352-358` (`parse_nonneg_int_count`) vs `crates/stats/src/categorical/sheet.rs:676-683` (`validate_integer_count`)
 - **Evidence:** `parse_nonneg_int_count` checks `v > (u64::MAX as f64)` where `u64::MAX as f64 == 2^64`, unlike `categorical/sheet.rs:677-678` which rejects `v >= TWO_POW_64`.
 - **Trigger / Impact:** `v = 2^64` passes the check and `v.round() as u64` silently saturates to `u64::MAX` (`2^64 - 1`), corrupting the count instead of returning `StatsError::InvalidParameter`.
 - **Suggested Fix:** Consolidate `parse_nonneg_int_count` and `validate_integer_count` into one `pub(super)` helper using `v >= TWO_POW_64`.
 
-### CB-741 — Seven divergent `MultipleVariables` categorical cell tokenizers across `crates/doc` and `crates/stats`
+### CB-878 — Seven divergent `MultipleVariables` categorical cell tokenizers across `crates/doc` and `crates/stats`
 - **Severity:** `P1`
 - **Location:** `crates/doc/src/archetypes.rs:1593-1603`, `crates/stats/src/common.rs:911-927`, `crates/stats/src/categorical/cmh.rs:334-350`, `crates/stats/src/two_group/sheet.rs:1579-1594`, `crates/stats/src/manova.rs:516-537`, `crates/stats/src/competing_risks.rs:677-703`, `crates/stats/src/survival.rs:3636-3649,3673-3676`
 - **Evidence:** Seven separate implementations tokenize `Cell` into categorical level strings with conflicting rules: `doc/archetypes.rs` and `two_group/sheet.rs` use raw `format!("{v}")` (producing `"-0"`, contradicting `two_group/sheet.rs`'s doc comment); `common.rs` rounds `(vn - rounded).abs() <= 1e-12`; `cmh.rs` checks `vn.fract().abs() < 1e-12` (missing `0.9999999999999`); `survival.rs` omits `-0.0` and near-integer normalization. Separately, `manova::column_is_numeric` accepts `VariableRole::Categorical` columns while `competing_risks::mv_column_is_numeric_candidate` excludes them.
 - **Trigger / Impact:** In `cmh.rs:485`, `col.ordered_levels()` produces `"-0"` or `"1.0000000000001"` while `mv_token` produces `"0"` or `"1"`, breaking `LevelOrderSpec` matching; the same MV table produces inconsistent group labels across analyses.
 - **Suggested Fix:** Expose a single canonical `Cell::categorical_token()` in `curvebook-doc` (normalizing `-0.0` consistently) and consolidate MV column/cell helpers into `crates/stats/src/common.rs`.
 
-### CB-742 — ANCOVA XY extraction silently drops out-of-range and duplicates repeated `selected_data_sets`
+### CB-879 — ANCOVA XY extraction silently drops out-of-range and duplicates repeated `selected_data_sets`
 - **Severity:** `P1`
 - **Location:** `crates/stats/src/anova/ancova.rs:818` (`extract_ancova_observations`), `crates/stats/src/pvalue_stack.rs:461-471` (`resolve_target_columns`), `crates/stats/src/common.rs:148-170,896-907`
 - **Evidence:** `ancova.rs:818` still calls `resolve_selected_indices` (which silently ignores out-of-range indices and retains duplicates) instead of `try_resolve_selected_indices`. `pvalue_stack.rs:461-471` hand-rolls a `HashSet` loop that silently deduplicates instead of rejecting duplicates. `common.rs` has both `O(n^2)` `try_resolve_selected_indices` and `HashSet`-based `validate_selected_data_sets`.
 - **Trigger / Impact:** `selected_data_sets: vec![0, 0]` silently duplicates dataset 0 as two ANCOVA groups, and `999` is silently ignored instead of returning `StatsError::MissingColumn`.
 - **Suggested Fix:** Switch `ancova.rs:818` and `pvalue_stack.rs:461` to `try_resolve_selected_indices`, unify it with `validate_selected_data_sets` using a `HashSet`, and remove `resolve_selected_indices`.
 
-### CB-743 — Unscaled variance squaring in Welch/Brown–Forsythe ANOVA and post-hoc helpers breaks scale invariance
+### CB-880 — Unscaled variance squaring in Welch/Brown–Forsythe ANOVA and post-hoc helpers breaks scale invariance
 - **Severity:** `P1`
 - **Location:** `crates/stats/src/anova/one_way.rs:278-311` (`unequal_variance_one_way_anova`), `crates/stats/src/anova/posthoc.rs:117-143` (`satterthwaite_two_term_df`, `welch_stats_from_weighted_terms`, `welch_two_slice_stats`), `crates/stats/src/anova/sheet/one_way.rs:1823-1830,1901-1908` (`append_welch_dunnett_vs_control`, `append_welch_linear_trend`)
 - **Evidence:** Unlike `two_group/parametric.rs:188` and `multiplicity.rs:1413` (which scale by `s_max`/`r_max` before squaring), these five ANOVA sites square raw SDs/variances directly (`g.sd * g.sd`, `(v * v) / df`). At `sd ~ 1e160`, `v0 / sum_v` becomes `NaN` and `.clamp_or_lo(0.0, 0.999_999)` silently clamps Welch Dunnett loadings to `0.0`.
 - **Trigger / Impact:** Welch/Brown–Forsythe ANOVA, Welch Dunnett loadings, and factorial post-hoc Satterthwaite `df` fail with `DomainError(NaN)` or emit wrong `df = 1.0` / loading `0.0` at large (`~1e80..1e160`) or tiny (`~1e-160`) scales.
 - **Suggested Fix:** Extract a single scale-safe `welch_satterthwaite_terms` / `welch_pair_se_df` in `common.rs` and route all ANOVA, post-hoc, multiplicity, and two-group callers through it.
 
-### CB-744 — Zero-SE ROC comparison reports `z = 0.0, p = 1.0` when `auc_a != auc_b`
+### CB-881 — Zero-SE ROC comparison reports `z = 0.0, p = 1.0` when `auc_a != auc_b`
 - **Severity:** `P1`
 - **Location:** `crates/stats/src/roc.rs:540` (`compare_roc_delong_paired`), `crates/stats/src/roc.rs:551` (`compare_roc_unpaired`)
 - **Evidence:** Both functions compute `let z = if se_diff > 0.0 { auc_diff / se_diff } else { 0.0 }; let p = norm_two_sided_p(z);`.
 - **Trigger / Impact:** Comparing two perfectly separated classifiers with opposite AUCs (`AUC_A = 1.0` vs `AUC_B = 0.0`) yields `se_diff = 0.0, auc_diff = 1.0` and falsely returns `z = 0.0, p = 1.0` ("no difference").
 - **Suggested Fix:** When `se_diff == 0.0`, return `(0.0, 1.0)` only if `auc_diff == 0.0`; otherwise return `(auc_diff.signum() * f64::INFINITY, 0.0)` (or documented indeterminate handling) with a regression test.
 
-### CB-745 — ~85% duplication between `multiple_linear_regression` and `multiple_linear_regression_weighted` with wrong dimension-mismatch diagnostic
+### CB-882 — ~85% duplication between `multiple_linear_regression` and `multiple_linear_regression_weighted` with wrong dimension-mismatch diagnostic
 - **Severity:** `P2` (downgraded from `P1` in Phase 0 triage)
 - **Location:** `crates/stats/src/regression.rs:369-511` (`multiple_linear_regression`) vs `crates/stats/src/glm_ext.rs:665-888` (`multiple_linear_regression_weighted`)
 - **Evidence:** Both functions duplicate validation, QR/OLS solve, `R^2`/adj-`R^2`, omnibus F-test, Dot2 residuals, Durbin-Watson, aliasing, VIFs, AIC/AICc/BIC, and result assembly. Moreover, `regression.rs:379-380` checks `y.len() != n || term_names.len() != p` and returns `StatsError::Math(MathError::DimensionMismatch { expected: n, actual: y.len() })` even when `term_names.len() != p` failed.
 - **Trigger / Impact:** Dual maintenance of OLS/WLS core and misleading error diagnostics when `term_names.len() != p`.
 - **Suggested Fix:** Extract a shared OLS/WLS core parameterized by `weights: Option<&[f64]>` and unify `StatsError::DimensionMismatch` checks.
 
-### CB-746 — Duplicated GLM IRLS, offset-nuisance Newton, and profile-CI bound solvers across `regression.rs`, `glm_ext.rs`, and `simple_logistic.rs`
+### CB-883 — Duplicated GLM IRLS, offset-nuisance Newton, and profile-CI bound solvers across `regression.rs`, `glm_ext.rs`, and `simple_logistic.rs`
 - **Severity:** `P2` (downgraded from `P1` in Phase 0 triage)
 - **Location:** `crates/stats/src/regression.rs:1110-1181,1629-1701`, `crates/stats/src/glm_ext.rs:1165-1216,1342-1421,1555-1653`, `crates/stats/src/simple_logistic.rs:629-707`
 - **Evidence:** `run_negbin_irls_loop` clones `run_poisson_irls_loop` (even returning `PoissonIrlsSolution`) while hand-rolling `grad`/`info` accumulation instead of `accumulate_glm_grad_and_info`. `solve_negbin_offset_nuisance` is a ~100-line clone of `solve_glm_offset_nuisance`. `simple_logistic.rs::solve_profile_bound` duplicates `glm_ext::solve_profile_ci_bound` (which `cox_ext.rs:429` already reuses).
 - **Trigger / Impact:** Maintenance burden and subtle convergence tolerance drift (`1e-7` vs `1e-8`, secant/bisection vs `brent_root`).
 - **Suggested Fix:** Parameterize `accumulate_glm_grad_and_info` and `solve_glm_offset_nuisance` with a `(y_r, mu_r) -> (score, weight)` closure, unify count-GLM IRLS, and reuse `solve_profile_ci_bound` in `simple_logistic.rs`.
 
-### CB-747 — Duplicate Brown–Forsythe homogeneity-of-variance implementation in `anova/effect_sizes.rs`
+### CB-884 — Duplicate Brown–Forsythe homogeneity-of-variance implementation in `anova/effect_sizes.rs`
 - **Severity:** `P2`
 - **Location:** `crates/stats/src/anova/effect_sizes.rs:176-237` (`variance_homogeneity_tests`) vs `crates/stats/src/two_group/variance.rs:172-230` (`levene_variance_core`)
 - **Evidence:** `anova/effect_sizes.rs` computes median-centered absolute deviations and calls full `ordinary_one_way_anova_slices` (computing effect sizes and Steiger noncentral-*F* CIs only to discard them) with different roundoff clamping than `levene_variance_core`.
 - **Trigger / Impact:** Wasted noncentral-*F* root-finding on every one-way ANOVA and subtle disagreement with standalone Brown–Forsythe on near-constant groups.
 - **Suggested Fix:** Delegate `anova/effect_sizes.rs`'s Brown–Forsythe branch to `two_group::levene_variance_core(groups, true)`.
 
-### CB-748 — Verbatim ~85-line REML cluster preparation duplicated between `reml.rs` and `reml_unstructured.rs`
+### CB-885 — Verbatim ~85-line REML cluster preparation duplicated between `reml.rs` and `reml_unstructured.rs`
 - **Severity:** `P2`
 - **Location:** `crates/stats/src/anova/reml.rs:1773-1857` (`ar1_prepare_clusters`) vs `crates/stats/src/anova/reml_unstructured.rs:389-474` (`unstructured_prepare_clusters`)
 - **Evidence:** Both functions repeat 85 lines of dimension/finiteness validation, active timepoint discovery, `unstructured_reduce_design`, `y_scale` standardization, `BTreeMap` clustering, timepoint sorting, duplicate rejection, and `DenseMatrix` construction, differing by only 5 lines.
 - **Trigger / Impact:** Longitudinal REML preprocessing fixes must be applied twice and can drift.
 - **Suggested Fix:** Extract a shared `prepare_longitudinal_reml_clusters(..., compact_timepoints: bool)` helper.
 
-### CB-749 — Duplicate Johnson–Mizoguchi monotone-matrix `k`-th selection and `weighted_median` in `crates/stats`
+### CB-886 — Duplicate Johnson–Mizoguchi monotone-matrix `k`-th selection and `weighted_median` in `crates/stats`
 - **Severity:** `P2`
 - **Location:** `crates/stats/src/common.rs:495-607` (`weighted_median_pivot`, `select_kth_monotone_matrix`) vs `crates/stats/src/column/robust_spread.rs:271-455` (`weighted_median`, `qn_scale_from_sorted`)
 - **Evidence:** ~160 lines of weighted-median and monotone-matrix row-partitioning selection are duplicated between `common.rs` and `column/robust_spread.rs`.
 - **Trigger / Impact:** Subtle algorithmic code maintained in two places.
 - **Suggested Fix:** Widen weight accumulation in `common::weighted_median_pivot` to `u128` and reuse `select_kth_monotone_matrix` in `qn_scale_from_sorted`.
 
-### CB-750 — Verbatim copy-paste of scaled Welch SE/df helper and `sample_variance().sqrt()` inconsistency
+### CB-887 — Verbatim copy-paste of scaled Welch SE/df helper and `sample_variance().sqrt()` inconsistency
 - **Severity:** `P2`
 - **Location:** `crates/stats/src/two_group/parametric.rs:188-208,521-524` (`welch_se_and_df_from_sds`, `welch_t_test_with_alternative`) vs `crates/stats/src/multiplicity.rs:1413-1438` (`welch_pair_se_df`)
 - **Evidence:** Both functions implement the exact same rescaled Welch–Satterthwaite formula; `welch_t_test_with_alternative` also calls `ma.sample_variance()?.sqrt()` instead of `ma.sample_sd()?`, risking overflow before scaling.
 - **Trigger / Impact:** Duplication and partial loss of overflow safety in `welch_t_test_with_alternative`.
-- **Suggested Fix:** Consolidate in `common.rs` (alongside `CB-743`) and use `ma.sample_sd()?` in `welch_t_test_with_alternative`.
+- **Suggested Fix:** Consolidate in `common.rs` (alongside `CB-880`) and use `ma.sample_sd()?` in `welch_t_test_with_alternative`.
 
-### CB-751 — Split `DimensionMismatch` error taxonomy across `crates/stats` (23 sites wrapping `MathError::DimensionMismatch`)
+### CB-888 — Split `DimensionMismatch` error taxonomy across `crates/stats` (23 sites wrapping `MathError::DimensionMismatch`)
 - **Severity:** `P2`
 - **Location:** `crates/stats/src/anova/reml.rs:891,894,1471,1500,1784,1787,1790`, `crates/stats/src/anova/rm_two_way.rs:193,198,453,896,900,904`, `crates/stats/src/anova/reml_unstructured.rs:399,402,405`, `crates/stats/src/anova/one_way.rs:426,582`, `crates/stats/src/anova/nonparametric.rs:956`, `crates/stats/src/categorical/contingency.rs:68,828`
 - **Evidence:** `StatsError` has a first-class `StatsError::DimensionMismatch` variant, yet 23 input-validation sites wrap `StatsError::Math(MathError::DimensionMismatch)`—even within the same file (`reml.rs:1749` vs `reml.rs:1784`).
 - **Trigger / Impact:** Callers matching `StatsError::DimensionMismatch` miss half of the crate's dimension-mismatch errors.
 - **Suggested Fix:** Return `StatsError::DimensionMismatch` directly at all input-validation sites, reserving `StatsError::Math` for propagated `curvebook_math` errors.
 
-### CB-752 — `extract_paired_values_with_report` returns `EmptyInput` on incompatible tables; `sanitize_result_sheet_floats` maps `NaN` CI bounds to `Open`
+### CB-889 — `extract_paired_values_with_report` returns `EmptyInput` on incompatible tables; `sanitize_result_sheet_floats` maps `NaN` CI bounds to `Open`
 - **Severity:** `P2`
 - **Location:** `crates/stats/src/common.rs:266-292` (`extract_paired_values_with_report`), `crates/stats/src/common.rs:447-458` (`sanitize_result_sheet_floats`)
 - **Evidence:** `extract_paired_values_with_report` silently maps unsupported archetypes to `None` inside its cell closure, returning `StatsError::EmptyInput` instead of `StatsError::IncompatibleTable`. `sanitize_result_sheet_floats` maps any non-finite `CiBound::Finite(v)` (including `NaN`) to `CiBound::Open`, contradicting `finite_ci_cell` (`common.rs:965-973`).
 - **Trigger / Impact:** Misleading error on wrong table types; stray `NaN` CI bounds render as `±∞` instead of empty.
 - **Suggested Fix:** Guard `Column | MultipleVariables` at entry of `extract_paired_values_with_report`; in `sanitize_result_sheet_floats`, map `v.is_nan()` to `ResultCell::Empty` and only `v.is_infinite()` to `CiBound::Open`.
 
-### CB-753 — Monolithic `crates/stats` files (2,300–4,776 LOC) and 51 `#[allow(clippy::too_many_arguments)]` suppressions
+### CB-890 — Monolithic `crates/stats` files (2,300–4,776 LOC) and 51 `#[allow(clippy::too_many_arguments)]` suppressions
 - **Severity:** `P2`
 - **Location:** `crates/stats/src/survival.rs` (4,776L, 8 allows), `crates/stats/src/regression.rs` (4,764L, 6 allows), `crates/stats/src/power.rs` (3,519L), `crates/stats/src/two_group/sheet.rs` (3,391L, 5 allows), `crates/stats/src/anova/posthoc.rs` (3,114L, 5 allows), `crates/stats/src/anova/sheet/one_way.rs` (2,569L, 6 allows), `crates/stats/src/anova/reml.rs` (2,298L, 5 allows), `crates/stats/src/glm_ext.rs` (5 allows), `crates/stats/src/anova/sheet/factorial/reml.rs` (3 allows), `crates/stats/src/multivariate/sheet/clustering.rs` (2 allows)
 - **Evidence:** Seven files exceed 2,200 LOC (~24,400 lines combined), mixing unrelated engines (e.g., Passing-Bablok inside `regression.rs`, shared REML emitters inside `anova/sheet/one_way.rs`, three REML engines in `anova/reml.rs`) with `ResultSheet` builders, and 51 functions suppress `clippy::too_many_arguments` by passing 8–12 unpacked positional spec fields.
 - **Trigger / Impact:** High merge-conflict surface, slow navigation, and error-prone positional `Option<usize>`/`Option<f64>` signatures.
 - **Suggested Fix:** Split these monolithic files into domain submodules (mirroring `multivariate/`) and group unpacked spec fields into internal context structs to remove the `too_many_arguments` suppressions.
 
-### CB-754 — Duplicated bracketing/Brent root-finding boilerplate in `power.rs` and silent `NaN` spin
+### CB-891 — Duplicated bracketing/Brent root-finding boilerplate in `power.rs` and silent `NaN` spin
 - **Severity:** `P2`
 - **Location:** `crates/stats/src/power.rs:2078-2245,2301-2322` (`solve_chi2_lambda`, `solve_t_delta`, `solve_welch_mean_diff`, `solve_anova_f`, `solve_correlation_r`, `solve_two_proportions_h`)
 - **Evidence:** `solve_t_delta` / `solve_welch_mean_diff` duplicate a 50-line signed doubling + `brent_root` solver, and `solve_correlation_r` / `solve_two_proportions_h` duplicate a 22-line bounded solver. In `solve_chi2_lambda:2083` and `solve_anova_f:2214`, `eval(hi) >= 0.0` treats `NaN` as `false` and spins through all 48 doublings up to `~1e19`.
 - **Trigger / Impact:** Duplicated solver edge cases and wasted iterations on non-finite evaluations.
 - **Suggested Fix:** Extract `bracket_and_solve_signed_effect` and `solve_bounded_signed_effect` helpers and fail fast on `!f_hi.is_finite()`.
 
-### CB-755 — Triple duplication of Lloyd's k-means loop across `clustering.rs` and `kmeans_consensus.rs`
+### CB-892 — Triple duplication of Lloyd's k-means loop across `clustering.rs` and `kmeans_consensus.rs`
 - **Severity:** `P2`
 - **Location:** `crates/stats/src/multivariate/clustering.rs:304-328,473-497` (`kmeans_pp`, `kmeans_pp_lloyd_unchecked`), `crates/stats/src/multivariate/kmeans_consensus.rs:361-394` (`run_lloyd`)
 - **Evidence:** Three implementations of Lloyd's assignment, empty-cluster repair, and centroid update loop; `kmeans_consensus.rs:387` also allocates a fresh `Vec<Vec<f64>>` per iteration instead of reusing `CentroidUpdateScratch`.
 - **Trigger / Impact:** Convergence/tie-breaking fixes must be synchronized in three places, plus avoidable heap churn in multi-start consensus k-means.
 - **Suggested Fix:** Consolidate on a single `run_lloyd_with_distance` using `CentroidUpdateScratch`.
 
-### CB-756 — Opaque `Result<..., String>` in public bootstrap summaries and asymmetric paired/unpaired validation
+### CB-893 — Opaque `Result<..., String>` in public bootstrap summaries and asymmetric paired/unpaired validation
 - **Severity:** `P2`
 - **Location:** `crates/stats/src/bootstrap.rs:1273,1407,1422,1444,1471` (`dist_result`, `bootstrap_two_group_*`)
 - **Evidence:** `TwoGroupBootstrapDistributions` and `TwoGroupBootstrapSummary` stringify `StatsError` into `Result<..., String>`. Moreover, `bootstrap_two_group_paired*` validates finiteness up front and returns `Err(StatsError)`, whereas `bootstrap_two_group_unpaired*` skips upfront validation and returns `Ok(struct)` with all four fields as `Err(String)`.
 - **Trigger / Impact:** Callers cannot match error variants programmatically, and paired vs unpaired entry points behave inconsistently on invalid inputs.
 - **Suggested Fix:** Store typed `StatsError` in per-effect results and validate `group_a`/`group_b` up front in `bootstrap_two_group_unpaired*`.
 
-### CB-757 — Duplicate raw-`P` multiplicity validation in `two_group/multiple_row.rs`
+### CB-894 — Duplicate raw-`P` multiplicity validation in `two_group/multiple_row.rs`
 - **Severity:** `P3`
 - **Location:** `crates/stats/src/two_group/multiple_row.rs:45-71` (`validate_raw_p_multiplicity_procedure`) vs `crates/stats/src/multiplicity.rs:705-721` (`try_adjust_p_values`)
 - **Evidence:** `validate_raw_p_multiplicity_procedure` copies the exact 10-variant rejection match and 180-char error message from `try_adjust_p_values` (unlike `lognormal.rs:383`, which calls `try_adjust_p_values(&[], procedure, threshold)?`).
 - **Trigger / Impact:** Lockstep risk when adding a `MultiplicityProcedure` variant.
 - **Suggested Fix:** Export `validate_raw_p_procedure` from `multiplicity.rs` (or call `try_adjust_p_values(&[], ...)`) and delete the duplicate.
 
-### CB-758 — Redundant `ln` validation and moment recomputation in ratio-paired multiple-row loops
+### CB-895 — Redundant `ln` validation and moment recomputation in ratio-paired multiple-row loops
 - **Severity:** `P3`
 - **Location:** `crates/stats/src/lognormal.rs:403-407` (`multiple_row_lognormal_t_tests`), `crates/stats/src/two_group/sheet.rs:2059-2063` (`run_single_row_comparison`)
 - **Evidence:** Both call `ratio_paired_t_test` (which validates and computes `ln(a_i)`/`ln(b_i)`) and immediately re-run `validate_and_ln_transform` + `SummaryMoments::from_slice` on both slices per row solely to obtain geometric means.
 - **Trigger / Impact:** Unnecessary double `O(n)` allocation and `ln()` passes per row in large volcano-plot tables.
 - **Suggested Fix:** Return per-arm log/geometric means from `ratio_paired_t_test` or compute them in one pass.
 
-### CB-759 — Dead public export `ci_cell_from_option` with misleading doc comment
+### CB-896 — Dead public export `ci_cell_from_option` with misleading doc comment
 - **Severity:** `P3`
 - **Location:** `crates/stats/src/multivariate/sheet/mod.rs:680-687` (`ci_cell_from_option`), `crates/stats/src/multivariate/mod.rs:61`
 - **Evidence:** Documented as `"Expose Pearson r helper directly for pairwise convenience"` while formatting a CI `Option<(f64, f64)>`, and has zero call sites across the entire workspace.
 - **Trigger / Impact:** Dead public API surface with misleading documentation.
 - **Suggested Fix:** Remove `ci_cell_from_option` and its re-export.
 
-### CB-760 — Redundant ROC/Hosmer-Lemeshow recomputation in logistic GLM sheet and test-only `execute_passing_bablok` wrapper
+### CB-897 — Redundant ROC/Hosmer-Lemeshow recomputation in logistic GLM sheet and test-only `execute_passing_bablok` wrapper
 - **Severity:** `P3`
 - **Location:** `crates/stats/src/regression.rs:923,927,3419,4027,4106` (`multiple_logistic_regression_with_options`, `execute_passing_bablok`, `populate_logistic_glm_sheet`)
 - **Evidence:** `multiple_logistic_regression_with_options` computes `hosmer_lemeshow_test` and `roc_curve_analysis`, discards the bins/`RocResult`, and `populate_logistic_glm_sheet` immediately recomputes both from scratch. `execute_passing_bablok` is a 4-line public wrapper called only once in tests.
 - **Trigger / Impact:** Duplicate `O(n log n)` work per logistic GLM sheet and minor public API inconsistency.
 - **Suggested Fix:** Retain `roc` and `hl_bins` on `LogisticFitBundle` for sheet population; migrate the single test to `run_passing_bablok_analysis` and remove `execute_passing_bablok`.
 
-### CB-761 — Raw 4-tuple `&[(f64, bool, Vec<f64>, usize)]` repeated across 10 Cox functions instead of a named struct
+### CB-898 — Raw 4-tuple `&[(f64, bool, Vec<f64>, usize)]` repeated across 10 Cox functions instead of a named struct
 - **Severity:** `P3`
 - **Location:** `crates/stats/src/survival.rs:1071,1400,1432,1447,1460,1856,1936,1964,2186,2266`, `crates/stats/src/cox_ext.rs:289` (`OrderedCoxSubject`, `solve_cox_nuisance_ll`)
 - **Evidence:** `OrderedCoxSubject` is a raw tuple alias `(f64, bool, Vec<f64>, usize)` and 10 functions spell out the tuple type explicitly and index `.0`, `.1`, `.2`, `.3`.
@@ -509,231 +509,231 @@ Append-only ledger for verified code-audit findings. Once findings are remediate
 - **Suggested Fix:** Convert `OrderedCoxSubject` to a named `pub(crate) struct` and update all 10 signatures.
 
 
-### CB-762 — Unchecked slice indexing in public `ParametricModel::eval`/`grad` across 33 built-in models
+### CB-899 — Unchecked slice indexing in public `ParametricModel::eval`/`grad` across 33 built-in models
 - **Severity:** `P0`
 - **Location:** `crates/fit/src/library/nist.rs:154,294` (`NistModel::eval`, `NistModel::grad`), `crates/fit/src/library/curves.rs:1046` (`WeibullPeak::eval`), `crates/fit/src/library/pharma.rs:1613,1922,2062,2105,2432` (`OneSiteBinding`, `DissociationOnePhase`, `AssociationTwoConc`, `AssocThenDissoc`, `MorrisonKi`)
 - **Evidence:** `NistModel::eval` and `NistModel::grad` index `b[0..=8]` and `out[0..=8]` without checking `b.len() >= self.param_count()` or `out.len() >= self.param_count()`; the 6 models in `curves.rs`/`pharma.rs` likewise index `params[0..=4]` directly. All are masked by `#![allow(clippy::indexing_slicing)]` in `crates/fit/src/lib.rs:2`.
 - **Trigger / Impact:** Calling `eval`/`grad` on any of these 33 public built-in models with a short `params` or `out` slice triggers an out-of-bounds panic, violating the zero-panic `MUST` invariant.
 - **Suggested Fix:** Guard `b.len() < self.param_count()` and `out.len() < self.param_count()` at entry to `NistModel::eval`/`grad`, migrate the 6 models to `checked_eval_1d::<N>` / `checked_grad_1d::<N>`, and add a test invoking `eval`/`grad` with empty/truncated slices across all `list_builtin_equations()`.
 
-### CB-763 — Poisson Hougaard skewness drops `rep_n` replicate weights on grouped / row-mean Poisson fits
+### CB-900 — Poisson Hougaard skewness drops `rep_n` replicate weights on grouped / row-mean Poisson fits
 - **Severity:** `P1`
 - **Location:** `crates/fit/src/solver/fit.rs:629-630` (`compute_fit_hougaard`), `crates/fit/src/solver/irls.rs:46-51` (`assign_poisson_irls_weights`), `crates/fit/src/diagnostics.rs:598-603`
 - **Evidence:** Poisson IRLS weights observations by `sqrt(rep_n.max(1) / mu)` so `lm_out.j_mat` includes `sqrt(rep_n)`, but `compute_fit_hougaard` constructs `sqrt_w` as `1.0 / yh.sqrt()`, omitting `rec.rep_n`.
 - **Trigger / Impact:** On Poisson fits with `rep_n > 1` (`RowMeansOnly` or pre-summarized tables), Hougaard skewness is biased by `1 / sqrt(rep_n)`.
 - **Suggested Fix:** Zip `obs` with `lm_out.y_hat` and compute `((rec.rep_n.max(1) as f64) / yh).sqrt()`.
 
-### CB-764 — Contrast Poisson profile step-halving violates `theta[slot_b] = theta[slot_a] + delta` during deviance evaluation
+### CB-901 — Contrast Poisson profile step-halving violates `theta[slot_b] = theta[slot_a] + delta` during deviance evaluation
 - **Severity:** `P1`
 - **Location:** `crates/fit/src/solver/contrasts.rs:1399-1422` (`solve_contrast_profile_subproblem_poisson`), `crates/fit/src/solver/irls.rs:82` (`poisson_deviance_step_halving`)
 - **Evidence:** `solve_contrast_profile_subproblem_poisson` delegates step-halving against `full_bounds` (projecting `slot_a` and `slot_b` independently) and only overwrites `hit.theta[slot_b] = hit.theta[slot_a] + delta` afterward without re-evaluating `y_hat`/`deviance` or checking `full_bounds[slot_b]`.
 - **Trigger / Impact:** If box bounds clip `slot_a` or `slot_b` during step-halving, the accepted deviance corresponds to an infeasible parameter vector, corrupting contrast profile CIs.
 - **Suggested Fix:** Run step-halving in the reduced contrast parameterization (`sub_bounds`) and enforce `blended[slot_b] = blended[slot_a] + delta` before evaluating residuals and deviance.
 
-### CB-765 — Three-way duplicated trust-region LM loop and two-way duplicated reduced Poisson IRLS loop with convergence bug drift
+### CB-902 — Three-way duplicated trust-region LM loop and two-way duplicated reduced Poisson IRLS loop with convergence bug drift
 - **Severity:** `P1`
 - **Location:** `crates/fit/src/solver/lm.rs:544-763`, `crates/fit/src/solver/profile.rs:26-159,281-369`, `crates/fit/src/solver/contrasts.rs:1138-1281,1329-1437`
 - **Evidence:** `run_reduced_lm_with_domain` and `run_contrast_reduced_lm` duplicate the Moré trust-region LM loop from `lm.rs` and missed its domain-wall stationarity guard (`lm.rs:725-735`), unconditionally returning `converged: true` when trust-region collapse occurs at a domain wall. The 65-line reduced Poisson IRLS loop is also copied verbatim between `profile.rs` and `contrasts.rs`.
 - **Trigger / Impact:** 500+ duplicated solver lines and silent false-convergence on profile/contrast CI subproblems near implicit domain walls.
 - **Suggested Fix:** Extract a shared `run_reduced_trust_region_lm` driver (with scatter/eval/Jacobian callbacks) and a shared `run_reduced_poisson_irls` helper.
 
-### CB-766 — Monolithic 4,965-line `crates/fit/src/result.rs` with drifted duplicate GOF tab builders
+### CB-903 — Monolithic 4,965-line `crates/fit/src/result.rs` with drifted duplicate GOF tab builders
 - **Severity:** `P2`
 - **Location:** `crates/fit/src/result.rs:1-4965,1396-1831` (`append_independent_nonlinear_gof_tab`, `append_nonlinear_gof_tab`)
 - **Evidence:** Combines linear/Deming execution, nonlinear orchestration, log-X heuristics, checklist formatting, 10+ `ResultSheet` tab builders, and numerical AUC integration in one 244 KB file. Its two GOF tab builders duplicate ~20 row definitions and already drifted on `"Poisson Deviance (grouped means)"` and pre-summarized Poisson footnotes (`:1495-1509` vs `:1725`).
 - **Trigger / Impact:** High cognitive load and inconsistent GOF output between single/shared and independent multi-dataset fits.
 - **Suggested Fix:** Split into `result/{mod,linear,nonlinear,tabs,checklist,scale_checks,auc}.rs` and unify GOF row emission via a shared row descriptor.
 
-### CB-767 — Parallel log-X/conc equation ID tables in `result.rs` allocating `Box<dyn ParametricModel>` per lookup
+### CB-904 — Parallel log-X/conc equation ID tables in `result.rs` allocating `Box<dyn ParametricModel>` per lookup
 - **Severity:** `P2`
 - **Location:** `crates/fit/src/result.rs:1983-2064` (`non_log_counterpart_equation_id`, `log_x_counterpart_equation_id`, `is_log_x_equation_id`)
 - **Evidence:** Two mirrored 19-arm string matches and an 11-arm `matches!` live in `result.rs` disconnected from `PHARMA_SPECS`, and call `get_builtin_model(id)` (heap-allocating a `Box<dyn ParametricModel>`) solely to read `.id()` instead of calling `library::canonical_builtin_equation_id`.
 - **Trigger / Impact:** Fragile multi-place updates on equation renames and unnecessary heap allocations on lookup paths.
 - **Suggested Fix:** Replace with a single `const LOG_CONC_EQUATION_PAIRS` table (or fields on `BuiltinEquationSpec`) using `canonical_builtin_equation_id`.
 
-### CB-768 — Monolithic 5,140-line `library/pharma.rs` with 9 duplicated log-X vs linear-concentration model pairs
+### CB-905 — Monolithic 5,140-line `library/pharma.rs` with 9 duplicated log-X vs linear-concentration model pairs
 - **Severity:** `P2`
 - **Location:** `crates/fit/src/library/pharma.rs:786,946,1027,1105,1153,1206,1257,1323,1417,3338-4553`
 - **Evidence:** Nine pharmacological model pairs duplicate full `ParametricModel` impls (~1,500 LOC) for log-X vs linear-concentration variants, even though three sibling models in the same file (`GaddumSchildUnity`, `Ec50ShiftRatio`, `OperationalDepletion`) cleanly parameterize via `log_x: bool`.
 - **Trigger / Impact:** Dual maintenance of `eval`/`grad`/`initial_guess`/`format_tex` and 5.1K-line file bloat.
 - **Suggested Fix:** Consolidate the 9 pairs into `log_x: bool` / `normalized: bool` structs and split `pharma.rs` into `dose_response.rs`, `binding.rs`, `enzyme.rs`, and `operational.rs`.
 
-### CB-769 — `tex_format.rs` re-implements DSL line classification and comment stripping with divergent `//` semantics
+### CB-906 — `tex_format.rs` re-implements DSL line classification and comment stripping with divergent `//` semantics
 - **Severity:** `P2`
 - **Location:** `crates/fit/src/tex_format.rs:405-519` (`select_dsl_script`, `classify_dsl_line`, `strip_dsl_comment`) vs `crates/fit/src/dsl/statements/filters.rs:68-94` (`strip_comment`)
 - **Evidence:** `tex_format.rs` duplicates section-header scanning, filter-limit accounting, ODE LHS classification, and comment stripping, and strips `//` comments (`:511`) even though the DSL compiler only strips `#` and `;`.
 - **Trigger / Impact:** Equations containing `//` or new DSL syntax can render differently in TeX than what the solver compiles.
 - **Suggested Fix:** Share a lightweight statement/comment pre-pass from `dsl::statements` between `CompiledDslModel::compile` and `tex_format`.
 
-### CB-770 — 32 `#[allow(clippy::too_many_arguments)]` and 3 anonymous 8-tuple returns in `crates/fit`
+### CB-907 — 32 `#[allow(clippy::too_many_arguments)]` and 3 anonymous 8-tuple returns in `crates/fit`
 - **Severity:** `P2`
 - **Location:** `crates/fit/src/linear.rs:787,839,1531` (`fit_with_intercept`, `fit_through_fixed_point`, `fit_deming_core_with_moments`), plus 32 `too_many_arguments` sites across `solver/{lm,contrasts,curves,datasets,profile,assembly,comparison,fit,identifiability,poly}.rs`, `types.rs`, `diagnostics.rs`, `linear.rs`, `result.rs`
 - **Evidence:** Solver internals thread `(model, layout, obs, sweep_order, cancelled)` as 5+ loose positional args (up to 13 args at `contrasts.rs:1138`), and `linear.rs` returns anonymous 8-tuples of homogeneous `f64` moments under `#[allow(clippy::type_complexity)]`.
 - **Trigger / Impact:** Silent argument/tuple transposition risk and verbose signatures.
 - **Suggested Fix:** Introduce `SolverEvalCtx<'a>` in `solver/` and named `LinearMoments` / `DemingMoments` structs in `linear.rs`.
 
-### CB-771 — Duplicated post-solve uncertainty/assembly pipeline in `solver/datasets.rs` and dataset preprocessing in `fit.rs`/`comparison.rs`
+### CB-908 — Duplicated post-solve uncertainty/assembly pipeline in `solver/datasets.rs` and dataset preprocessing in `fit.rs`/`comparison.rs`
 - **Severity:** `P2`
 - **Location:** `crates/fit/src/solver/datasets.rs:34-160,275-470` (`fit_single_or_shared`, `solve_single_dataset_unit`), `crates/fit/src/solver/fit.rs:97-113`, `crates/fit/src/solver/comparison.rs:1217-1232`
 - **Evidence:** `fit_single_or_shared` and `solve_single_dataset_unit` repeat ~90 lines of identical post-LM centering, Jacobian transform, uncertainty, studentized residuals, and result assembly; `RowMeansOnly` + range-filter preprocessing is duplicated between `fit.rs` and `comparison.rs`.
 - **Trigger / Impact:** Post-solve fixes must be synchronized across single/shared and independent dataset paths.
 - **Suggested Fix:** Extract `finalize_solved_unit(...)` in `solver/datasets.rs` and `preprocess_datasets(datasets, config)` shared by `fit.rs` and `comparison.rs`.
 
-### CB-772 — Dead no-op queries and 3-way duplicated eval loop in `eval_predictions_with_flat_params`
+### CB-909 — Dead no-op queries and 3-way duplicated eval loop in `eval_predictions_with_flat_params`
 - **Severity:** `P3`
 - **Location:** `crates/fit/src/solver/lm.rs:75-158` (`eval_predictions_with_flat_params`, lines 102, 125, 149)
 - **Evidence:** Three nearly identical evaluation loops repeat cancellation checks, `model.eval(...)`, and a dead `let _ = is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some();` no-op.
 - **Trigger / Impact:** Misleading dead code and 3× duplication in the hottest solver loop.
 - **Suggested Fix:** Extract an inline `eval_at(idx)` helper and remove the three dead `let _ = ...` statements.
 
-### CB-773 — Metric-vs-outline font fallback divergence when no primary export face is loaded (and on fallback whitespace)
+### CB-910 — Metric-vs-outline font fallback divergence when no primary export face is loaded (and on fallback whitespace)
 - **Severity:** `P1`
 - **Location:** `crates/text/src/metrics.rs:223-252` (`char_advance_em_with_typography`), `crates/text/src/glyph_paths.rs:463-529` (`ExportTypographyResolver::resolve_whitespace_advance_em`, `build_glyph_commands`)
 - **Evidence:** When `!typography.has_primary_face()`, `metrics.rs` skips `runtime_dir_fonts`/`host_fonts` and returns `core14_advance_em`, whereas `glyph_paths.rs` still falls through to `runtime_dir_fonts` and `host_fonts`. On missing whitespace codepoints (e.g. NBSP, thin space), `metrics.rs` returns Core-14 directly while `glyph_paths.rs` queries runtime/host fonts first.
 - **Trigger / Impact:** In builds without compiled `EXPORT_FONTS`, measured text widths (Core-14 Helvetica) disagree with outlined glyph positions (OS/runtime fonts), breaking bounding boxes and collision checks.
 - **Suggested Fix:** Unify character advance and fallback resolution onto `ExportTypography` so measurement and outlining execute the exact same fallback order.
 
-### CB-774 — `ExportTypography::with_custom_ttf` has unreachable `.ttc` handling and triple-parses the SFNT binary
+### CB-911 — `ExportTypography::with_custom_ttf` has unreachable `.ttc` handling and triple-parses the SFNT binary
 - **Severity:** `P1`
 - **Location:** `crates/text/src/shaping.rs:1700-1723` (`ExportTypography::with_custom_ttf`), `crates/text/src/metrics.rs:766-785` (`TrueTypeFont::parse_checked`, `parse_checked_at`)
 - **Evidence:** `with_custom_ttf` calls `TrueTypeFont::parse_checked(bytes)?` (`parse_checked_at(bytes, 0)`), which always fails on `.ttc` collections because no sub-face offset in a TTC header is `0`. Thus the subsequent `CollectionRef::new(bytes)` branch is unreachable (and hardcodes `sfnt_offset = 0`). Standalone `.ttf`/`.otf` files are parsed and inspected three times.
 - **Trigger / Impact:** Custom `.ttc` fonts always fail despite explicit handling code, and standalone custom TTF loading performs 2×–3× redundant SFNT parsing.
 - **Suggested Fix:** Resolve `(sfnt_offset, face_index, font_ref)` once (reading the first TTC table directory offset), validate once via `TrueTypeFont::from_font_ref`, and build `LoadedFontFace` directly.
 
-### CB-775 — Decimal truncation instead of rounding (and signed `-0.000000`) in tick-series formatting
+### CB-912 — Decimal truncation instead of rounding (and signed `-0.000000`) in tick-series formatting
 - **Severity:** `P1`
 - **Location:** `crates/text/src/number.rs:113-140,488-514,614-644` (`format_axis_tick_series_with_options`, `format_fixed_decimal_dp`, `format_scientific_e_dp`)
 - **Evidence:** Both `format_fixed_decimal_dp` (`:511`) and `format_scientific_e_dp` (`:625`) enforce `dp` via `frac_digits.truncate(dp)` instead of rounding, and `format_fixed_decimal_dp` captures `is_neg` before truncation without suppressing negative zero.
 - **Trigger / Impact:** Tick labels with >6 fractional digits floor-truncate (`0.1234569` -> `"0.123456"`), and tiny negative values format as `"-0.000000"`.
 - **Suggested Fix:** Delegate `format_fixed_decimal_dp` to `format_decimal_fixed` (which rounds and suppresses `-0`), and pass `mantissa_dp.min(sig_frac_digits)` directly to `decompose_scientific_abs_with_sig` in `format_scientific_e_dp`.
 
-### CB-776 — Monolithic `crates/text` files (1,908–2,463 LOC) and 4 `#[allow(clippy::too_many_arguments)]` suppressions
+### CB-913 — Monolithic `crates/text` files (1,908–2,463 LOC) and 4 `#[allow(clippy::too_many_arguments)]` suppressions
 - **Severity:** `P2`
 - **Location:** `crates/text/src/metrics.rs:1-2405`, `crates/text/src/glyph_paths.rs:1-2463` (allow at `:1094`), `crates/text/src/shaping.rs:1-1908` (allows at `:545,601,875`)
 - **Evidence:** `metrics.rs` mixes rich-text measurement, Core-14 tables, `TrueTypeFont` parser, `skrifa` metrics, and an 850-line SFNT binary builder; `glyph_paths.rs` mixes layout, SFNT outline decoding, stroke thickening, and 1,040 lines of cleanroom stroke tables; `shaping.rs` mixes UI shaping, thread-local caches, host font discovery, and `ExportTypography`.
 - **Trigger / Impact:** Bidirectional coupling across all three files and high maintenance friction.
 - **Suggested Fix:** Split into submodule directories (`sfnt/`, `metrics/`, `glyph_paths/`, `shaping/`) and group origin/font parameters into small structs to drop all 4 `too_many_arguments` allows.
 
-### CB-777 — Duplicated glyph-outlining, font-family classification, and span-coalescing logic in `crates/text`
+### CB-914 — Duplicated glyph-outlining, font-family classification, and span-coalescing logic in `crates/text`
 - **Severity:** `P2`
 - **Location:** `crates/text/src/shaping.rs:353-367,530-636,1092-1116,1827-1884`, `crates/text/src/metrics.rs:192-204,1253-1285`, `crates/text/src/glyph_paths.rs:772-784`, `crates/text/src/markup/parser.rs:1014-1062`
 - **Evidence:** `span_font_family_kind` and `font_family_for_span` are identical copies that both omit `"new york"` present in `inspect_sfnt_face_meta` / `classify_face_family`; three outlining methods copy-paste the same 15-line lookup/cache/slant/materialize body; `push_rich_span` and `push_styled` duplicate the 7-field style-equality check.
 - **Trigger / Impact:** Family and outline policies must be updated in 3–5 places and have already drifted.
 - **Suggested Fix:** Extract `LoadedFontFace::outline_char`, a single `FontFamilyKind::from_family_name`, and delegate `push_styled` to `push_rich_span`.
 
-### CB-778 — Dead R32.1 seam, `#[cfg(test)]`-only `font_vertical_em`, and test-only `LegacyFontsResolver` in `crates/text`
+### CB-915 — Dead R32.1 seam, `#[cfg(test)]`-only `font_vertical_em`, and test-only `LegacyFontsResolver` in `crates/text`
 - **Severity:** `P2`
 - **Location:** `crates/text/src/metrics.rs:76-96,459-485`, `crates/text/src/glyph_paths.rs:117-125,160-170,212-238,532-607`, `crates/text/src/shaping.rs:546-599`
 - **Evidence:** `USE_EXPORT_FONT_FOR_SYMBOL_WIDTHS = true` makes `symbol_override_advance_em` unconditionally return `None` (dead code across 4 call sites). `font_vertical_em` is `#[cfg(test)]`-only, so the `i16::MIN` descender regression test tests dead code instead of `ExportTypography::primary_vertical_em`. `LegacyFontsResolver` and the `*_with_fonts*` wrappers have zero production callers.
 - **Trigger / Impact:** ~200 lines of obsolete parallel code in shipped crates and a regression test that does not exercise the production code path.
 - **Suggested Fix:** Remove `symbol_override_advance_em`, retarget the `i16::MIN` test to `ExportTypography::with_custom_ttf` + `primary_vertical_em`, delete `font_vertical_em`, and retire `LegacyFontsResolver` after migrating `crates/text/tests/`.
 
-### CB-779 — `emit_parsed_fraction` leaks numerator style state into the denominator
+### CB-916 — `emit_parsed_fraction` leaks numerator style state into the denominator
 - **Severity:** `P2`
 - **Location:** `crates/text/src/markup/parser.rs:881-894` (`emit_parsed_fraction`)
 - **Evidence:** Creates one `let mut math_state = state.with_math();` and passes `&mut math_state` to both numerator and denominator (unlike `equation.rs:157-162`, which uses separate `num_state` and `den_state`).
 - **Trigger / Impact:** An unclosed inline tag in a numerator (`\frac{<b>a}{b}`) leaks bold/italic/script/color into the denominator in `parse_markup`.
 - **Suggested Fix:** Construct separate `num_state` and `den_state` in `emit_parsed_fraction`.
 
-### CB-780 — Multi-line outlining hardcodes `1.20` line step instead of matching `measure_text_pt_with_typography`
+### CB-917 — Multi-line outlining hardcodes `1.20` line step instead of matching `measure_text_pt_with_typography`
 - **Severity:** `P3`
 - **Location:** `crates/text/src/glyph_paths.rs:274` (`outline_visual_rich_text_rotated_inner`), `crates/text/src/metrics.rs:42,167`, `crates/text/src/shaping.rs:682,712,800`
 - **Evidence:** `outline_visual_rich_text_rotated_inner` hardcodes `base_size * 1.20` without `RICH_TEXT_LINE_HEIGHT_MULT` or `(max_ascent + max_descent)` adjustment, and `shaping.rs` repeats literal `1.20` three times.
 - **Trigger / Impact:** Multi-line rich text with superscripts/subscripts or tall fonts can have measured height disagree with outlined baseline advance.
 - **Suggested Fix:** Reference `RICH_TEXT_LINE_HEIGHT_MULT` consistently and match `measure_text_pt_with_typography`'s line-step formula in outlining.
 
-### CB-781 — Uncached `has_bundled_or_ttf_font()`, cliff-evicting `NON_ASCII_CHAR_CACHE`, and double-parsed `\frac` in `equation.rs`
+### CB-918 — Uncached `has_bundled_or_ttf_font()`, cliff-evicting `NON_ASCII_CHAR_CACHE`, and double-parsed `\frac` in `equation.rs`
 - **Severity:** `P3`
 - **Location:** `crates/text/src/metrics.rs:1476-1478`, `crates/text/src/shaping.rs:307-313,349`, `crates/text/src/markup/equation.rs:101-109,138-164`
 - **Evidence:** `has_bundled_or_ttf_font()` re-parses `BUNDLED_FONTS` on every call; `NON_ASCII_CHAR_CACHE` calls `map.clear()` on >512 entries instead of FIFO eviction like `UNIT_OUTLINE_CACHE`; `parse_equation_segments_inner` parses `\frac` arguments twice (`is_frac_prefix` then `try_parse_frac_segment`).
 - **Trigger / Impact:** Redundant SFNT parsing, CJK cache thrashing, and 2× `\frac` parsing.
 - **Suggested Fix:** Memoize `has_bundled_or_ttf_font()` in `OnceLock<bool>`, share a generic bounded FIFO cache, and factor `parse_frac_prefix` in `equation.rs`.
 
-### CB-782 — Unused `_sig_digits` parameter in `format_decimal_value` and truncated doc comments in `markup/mod.rs`
+### CB-919 — Unused `_sig_digits` parameter in `format_decimal_value` and truncated doc comments in `markup/mod.rs`
 - **Severity:** `P3`
 - **Location:** `crates/text/src/number.rs:333-334,470-472`, `crates/text/src/markup/mod.rs:63-64,156-157`
 - **Evidence:** `format_decimal_value` ignores `_sig_digits` (callers pass `10`) and hardcodes `9`; `sanitize_metadata_text` and `expand_template_hooks` doc comments start mid-sentence.
 - **Trigger / Impact:** Misleading internal helper signature and broken `rustdoc` summaries.
 - **Suggested Fix:** Call `format_decimal_value_sig` directly and restore the opening sentences in both doc comments.
 
-### CB-783 — Integer overflow panic risk in overplotting spatial grid (`check_overplotting`)
+### CB-920 — Integer overflow panic risk in overplotting spatial grid (`check_overplotting`)
 - **Severity:** `P1`
 - **Location:** `crates/chart/src/advisory.rs:291,303-315` (`check_overplotting`)
 - **Evidence:** `sampled` does not filter non-finite coordinates, and `cx = (x / cell_size).floor() as i32` / `cy` are added to `dx, dy in -1..=1` via unchecked `cx + dx` / `cy + dy` at line 315.
 - **Trigger / Impact:** Extreme coordinates (`|x / cell_size| >= i32::MAX`) or `±Inf` saturate to `i32::MAX`/`i32::MIN`, causing `cx + 1` or `cx - 1` to panic in debug builds (and wrap in release), violating the zero-panic invariant.
 - **Suggested Fix:** Filter non-finite points when building `sampled` and use `cx.checked_add(dx)` / `cy.checked_add(dy)` before probing `grid`.
 
-### CB-784 — `O(N^2)` full scene recompilations on linked-axis multi-panel layouts
+### CB-921 — `O(N^2)` full scene recompilations on linked-axis multi-panel layouts
 - **Severity:** `P1`
 - **Location:** `crates/chart/src/lib.rs:402-486` (`resolve_linked_graph_for_compile`), `crates/chart/src/multivariate_layout/layout_sheet.rs:377-384` (`compile_layout_scene_with_typography`)
 - **Evidence:** For each graph in an auto-ranged `AxisLinkGroup`, `resolve_linked_graph_for_compile` loops over `[X, Y]` and compiles every group member from scratch with `apply_axis_links: false`, and `compile_layout_scene_with_typography` compiles every panel with no shared domain cache.
 - **Trigger / Impact:** An `N`-panel layout linked on X and Y triggers up to `N * (2N + 1)` full graph compilations (e.g. 300 full compilations for 12 panels).
 - **Suggested Fix:** Cache unlinked `(resolved_x_domain, resolved_y_domain)` per `SheetId` across a layout compile pass and deduplicate member compilations across X and Y in `resolve_linked_graph_for_compile`.
 
-### CB-785 — Secondary Y (`Y2`) axis title overlaps outside-right legends
+### CB-922 — Secondary Y (`Y2`) axis title overlaps outside-right legends
 - **Severity:** `P1`
 - **Location:** `crates/chart/src/xy/mod.rs:403-408,1021-1033,1475-1495` (`configure_plot_rect_for_y_ticks_with_bottom`, `render_cartesian_chrome_full`, `render_legend_and_annotations_with_offset`)
 - **Evidence:** Right margin reserves `48.0 + box_w + 12.0` and places the outside-right legend at `r.right() + 48.0 + 8.0`, but `render_cartesian_chrome_full` anchors the Y2 title at `(scene.width_pt - 14.0).max(r.right() + 26.0)`.
 - **Trigger / Impact:** On dual-Y graphs with an outside-right legend, `scene.width_pt - 14.0` falls inside the legend box, painting the rotated Y2 title over the legend text.
 - **Suggested Fix:** Anchor the Y2 title relative to `r.right()` within the 48 pt Y2 gutter (e.g. `(r.right() + 34.0).min(scene.width_pt - 10.0)` or measured Y2 tick width + gap).
 
-### CB-786 — `SegmentedAxis::map_clamped_to_nearest` mishandles `NaN` and `+Inf` on broken axes
+### CB-923 — `SegmentedAxis::map_clamped_to_nearest` mishandles `NaN` and `+Inf` on broken axes
 - **Severity:** `P2`
 - **Location:** `crates/chart/src/xy/mod.rs:151-178` (`SegmentedAxis::map_clamped_to_nearest`)
 - **Evidence:** Computes `d = if value < seg_lo { ... } else if value > seg_hi { ... } else { 0.0 }` and updates `best_idx` on `d < best_dist`.
 - **Trigger / Impact:** `NaN` hits `else { 0.0 }` and silently maps onto segment 0; `+Inf` produces `d = Inf` (`Inf < Inf` is `false`), leaving `best_idx = 0` and clamping `+Inf` to the lowest segment instead of the highest.
 - **Suggested Fix:** Handle `!value.is_finite()` explicitly (`+Inf` -> highest-domain segment, `-Inf` -> lowest-domain segment, explicit `NaN` handling).
 
-### CB-787 — Circular `xy` <-> `survival_cat` dependency and duplicated plot-margin pipelines with full `GraphSpec` clone
+### CB-924 — Circular `xy` <-> `survival_cat` dependency and duplicated plot-margin pipelines with full `GraphSpec` clone
 - **Severity:** `P2`
 - **Location:** `crates/chart/src/xy/mod.rs:349-432,1529`, `crates/chart/src/survival_cat/shared.rs:18,174-260`
 - **Evidence:** Generic cartesian helpers live in `survival_cat/shared.rs` and import `crate::xy::*`, while `xy/mod.rs` calls back into `survival_cat::{update_plot_rect_for_labels, SheetGrid}`. `configure_plot_rect_for_y_ticks_with_bottom` deep-clones the entire `GraphSpec` (`:378`) just to expand `y_axis.title`, reads only `plot_rect_pt.x`, and recomputes the other three margins with slightly different thresholds (`> 15.0` vs `> 10.0`).
 - **Trigger / Impact:** Unnecessary deep clones on every XY/Column/Grouped/Histogram compile, circular module coupling, and margin drift across families.
 - **Suggested Fix:** Move shared cartesian margin/chrome/`SheetGrid` helpers to a neutral `cartesian.rs` module, unify margin calculation, and pass `y_title_override: Option<&str>` instead of cloning `GraphSpec`.
 
-### CB-788 — Duplicate `LegendItem` vs `LegendEntry` types and duplicated GDO/title helpers in `crates/chart`
+### CB-925 — Duplicate `LegendItem` vs `LegendEntry` types and duplicated GDO/title helpers in `crates/chart`
 - **Severity:** `P2`
 - **Location:** `crates/chart/src/xy/mod.rs:1413-1446`, `crates/chart/src/column_grouped/mod.rs:1199-1285`, `crates/chart/src/scales/annotations.rs:119-199`
 - **Evidence:** `xy/mod.rs` defines `LegendItem` and converts it to `scales::LegendEntry`; `column_grouped/mod.rs` duplicates `data_set_title` and `legend_item_from_gdo` with a wildcard `_` fallback (`:1285`) emitting blank swatches for `ScatterAndLine` / `KaplanMeierStep`.
 - **Trigger / Impact:** Redundant conversions, family drift, and silent blank legend swatches.
 - **Suggested Fix:** Delete `xy::LegendItem`, `legend_item_to_entry`, and `column_grouped::{data_set_title, legend_item_from_gdo}`, and reuse `pub(crate)` `scales::annotations::{data_set_title, entry_from_gdo}` everywhere.
 
-### CB-789 — ~80% duplicated vertical vs horizontal column/grouped compilation and inverted `RenderedSlotBound` fields
+### CB-926 — ~80% duplicated vertical vs horizontal column/grouped compilation and inverted `RenderedSlotBound` fields
 - **Severity:** `P2`
 - **Location:** `crates/chart/src/column_grouped/mod.rs:139-310` vs `crates/chart/src/column_grouped/horizontal.rs:17-193`
 - **Evidence:** Both functions duplicate item extraction, CLD/bracket resolution, legend reservation, domain collection, connectors, and rendering even though downstream renderers already accept `is_horizontal: bool`. `horizontal.rs:154-162` stores `y_pt` in `x_pt` and `right_x` in `top_y_pt`.
 - **Trigger / Impact:** Dual maintenance and coordinate-swap hazard.
 - **Suggested Fix:** Merge into one orientation-parameterized pipeline and rename `RenderedSlotBound::{x_pt, top_y_pt}` to `{cat_pt, val_ext_pt}`.
 
-### CB-790 — Hidden `thread_local!` `AxisLabelSuppression` misses explicit additional ticks
+### CB-927 — Hidden `thread_local!` `AxisLabelSuppression` misses explicit additional ticks
 - **Severity:** `P2`
 - **Location:** `crates/chart/src/scene.rs:436-461`, `crates/chart/src/xy/mod.rs:841,896-951`
 - **Evidence:** `AxisLabelSuppression` is smuggled via a `thread_local!` cell, and `render_cartesian_chrome_full` only applies it to regular tick labels while `emit_additional_{x,y}_tick_primitives` (`:915,937`) emit labels unconditionally.
 - **Trigger / Impact:** Hidden global state and duplicate additional-tick labels on suppressed inner axes in linked multi-panel grids.
 - **Suggested Fix:** Pass `AxisLabelSuppression` explicitly on `ChartScene`/compile context and respect it in additional-tick emission.
 
-### CB-791 — Kaplan-Meier curves and CI bands bridge across broken Y-axis gaps
+### CB-928 — Kaplan-Meier curves and CI bands bridge across broken Y-axis gaps
 - **Severity:** `P2`
 - **Location:** `crates/chart/src/survival_cat/survival.rs:874-903,1002-1065` (`draw_single_km_cohort`, `draw_km_ci_band`)
 - **Evidence:** Both functions break curves across `x_axis.segments` but discard the Y segment index from `y_axis.map_value(...)` (`Some((_, yb))`, `Some((_, y_hi))`, `Some((_, y_lo))`).
 - **Trigger / Impact:** On broken Y-axis survival plots, step drops and filled CI polygons draw straight across the visual axis break gap.
 - **Suggested Fix:** Split step paths and CI bands across `(x_seg, y_seg)` cells reusing `scales::segments::clip_edge_to_segment_cell`.
 
-### CB-792 — Split segmented-axis abstraction (`xy::SegmentedAxis` vs `scales::ResolvedAxis`) and dead `GraphFamily` enum
+### CB-929 — Split segmented-axis abstraction (`xy::SegmentedAxis` vs `scales::ResolvedAxis`) and dead `GraphFamily` enum
 - **Severity:** `P2`
 - **Location:** `crates/chart/src/xy/mod.rs:35-179`, `crates/chart/src/scales/segments/mod.rs:409-446`, `crates/chart/src/lib.rs:250-259`
 - **Evidence:** Parallel segmented-axis abstractions coexist (`xy::SegmentedAxis` infers orientation from `span_end < span_start`), `ResolvedAxis::{map_error_bar, split_polyline_across_segments}` have no production callers, and `pub enum GraphFamily` is referenced only by its own unit test.
 - **Trigger / Impact:** Duplicate axis-mapping semantics, brittle orientation inference, and dead public API surface.
 - **Suggested Fix:** Consolidate `xy::SegmentedAxis` onto `scales::ResolvedAxis` with explicit `AxisOrientation`, remove dead `GraphFamily` (if not externally committed), and adopt or prune unused `ResolvedAxis` helpers.
 
-### CB-793 — Duplicated estimation-plot strip emission (rebuilding `PointOverrideIndex` per group) and duplicated right-gutter legend sizing
+### CB-930 — Duplicated estimation-plot strip emission (rebuilding `PointOverrideIndex` per group) and duplicated right-gutter legend sizing
 - **Severity:** `P3`
 - **Location:** `crates/chart/src/multivariate_layout/diagnostics/estimation_plot/two_group.rs:262-298`, `multi_group.rs:450-485`, `crates/chart/src/scales/annotations.rs:388-410,573-595`
 - **Evidence:** Both estimation-plot strip emitters duplicate beeswarm/marker emission and rebuild `PointOverrideIndex::new(&graph.spec)` per group; `scales/annotations.rs` copy-pastes the right-gutter shrink-to-fit calculation between `auto_legend_reserve` and `render_legend_with_placement`.
 - **Trigger / Impact:** Redundant `HashMap` rebuilds per group and risk of legend reserve/render drift.
 - **Suggested Fix:** Extract `emit_estimation_obs_strip` taking a prebuilt `&PointOverrideIndex` and extract `fit_right_gutter_legend` in `scales/annotations.rs`.
 
-### CB-794 — 11 `#[allow(clippy::too_many_arguments)]` suppressions and 200+ line monolithic chart compilers
+### CB-931 — 11 `#[allow(clippy::too_many_arguments)]` suppressions and 200+ line monolithic chart compilers
 - **Severity:** `P3`
 - **Location:** `crates/chart/src/xy/mod.rs:322,348,809`, `xy/series.rs:1404`, `multivariate_layout/multivariate.rs:862`, `multivariate_layout/diagnostics/heatmap_grid.rs:123`, `scales/annotations.rs:365,983`, `scales/ticks.rs:202`, `scales/segments/build.rs:524,552`
 - **Evidence:** 11 internal functions suppress `too_many_arguments` with 8–10 positional parameters (including adjacent `f64`/`bool` params), and 6 compiler functions exceed 200 LOC (`compile_bubble_scatter` 249L, `render_before_after_connectors_oriented` 236L, `compile_layout_scene_with_typography` 230L, `render_xy_series` 224L, `render_pairwise_brackets_oriented` 209L, `render_cartesian_chrome_full` 206L).
@@ -741,238 +741,238 @@ Append-only ledger for verified code-audit findings. Once findings are remediate
 - **Suggested Fix:** Group related parameters into small context structs (mirroring `ChromeAxes`) to remove all 11 suppressions and split 200+ LOC compilers into extract/layout/emit helpers.
 
 
-### CB-795 — `VirtualWorkspaceFolder` bypasses bounded JSON parsing, diverges from native archive format, and returns opaque `String` errors
+### CB-932 — `VirtualWorkspaceFolder` bypasses bounded JSON parsing, diverges from native archive format, and returns opaque `String` errors
 - **Severity:** `P1`
 - **Location:** `crates/format/src/virtual_workspace.rs:37-79,185-477` (`normalize_rel_path`, `write_file`, `validate_manifest_and_assets`, `save_unpacked_snapshot`, `open_unpacked_snapshot`)
 - **Evidence:** `open_unpacked_snapshot` and `validate_manifest_and_assets` call unbounded `serde_json::from_slice::<Value>` (bypassing `JsonDomBudget` and `MAX_MANIFEST_BYTES`). `save_unpacked_snapshot` skips `schema_version > CURRENT_SCHEMA_VERSION` and newer-schema overwrite protection, emits a non-standard manifest, and leaves `image_assets` inline. `normalize_rel_path` misses Windows drive prefixes, `write_file`/`validate_limits` hardcode 64 MiB `ZipLimits::default()` instead of 256 MiB `native_archive_zip_limits()`, and every public method returns `Result<_, String>`.
 - **Trigger / Impact:** Untrusted JSON can cause DOM explosion; >64 MiB native projects fail in virtual workspaces; newer-schema snapshots can be silently overwritten; structured error variants are erased.
 - **Suggested Fix:** Return `Result<_, FormatError>`, delegate path validation to `zip::sanitize_zip_path`, add an in-memory `ArchiveSource` to reuse `archive::io::{open_from_source, build_archive_entries}` and `parse_bounded_json_outcome`, and enforce newer-schema overwrite guards.
 
-### CB-796 — Overwrite protection and journal lease contention rely on English substring matching on error messages
+### CB-933 — Overwrite protection and journal lease contention rely on English substring matching on error messages
 - **Severity:** `P1`
 - **Location:** `crates/format/src/archive/io.rs:371-401` (`ensure_existing_archive_not_newer_bytes`), `crates/format/src/zip.rs:1087-1091,1135-1139`, `crates/format/src/recovery/lease.rs:185-194` (`is_lease_contention_error`)
 - **Evidence:** `ensure_existing_archive_not_newer_bytes` detects ZIP64 archives via `reason.contains("ZIP64")` (forcing `zip.rs` to `.replace("invalid ZIP archive:", "invalid ZIP64 archive:")`) and lets `FormatError::UnsupportedFormat` (encrypted ZIP) and `FormatError::ZipBomb` fall through `_ => Ok(())`. `is_lease_contention_error` matches three English substrings on `FormatError::Io(String)`.
 - **Trigger / Impact:** Rewording error prose silently breaks future-release overwrite protection or multi-instance recovery isolation; encrypted archives on disk are not protected from overwrite.
 - **Suggested Fix:** Add typed `FormatError::LeaseContention` and `FormatError::UnsupportedZip64` variants, match on variants instead of substrings, and fail closed on `FormatError::UnsupportedFormat` in `ensure_existing_archive_not_newer_bytes`.
 
-### CB-797 — `xlsx::clamp_title` misclassifies control-character titles as oversized and returns still-invalid titles
+### CB-934 — `xlsx::clamp_title` misclassifies control-character titles as oversized and returns still-invalid titles
 - **Severity:** `P1`
 - **Location:** `crates/format/src/xlsx/mod.rs:1346-1358` (`clamp_title`)
 - **Evidence:** When `trimmed.len() <= MAX_TITLE_BYTES` but `validate_title(trimmed)` fails (e.g. `\n`/`\r`/control char), `clamp_title` does not sanitize control characters; it emits a false `TruncatedTitle` warning ("truncated oversized ... title to 1024 bytes") and returns a string still containing the control character.
 - **Trigger / Impact:** Importing `.xlsx` workbooks with control characters in sheet names or split columns emits a misleading truncation warning and fails downstream in `DataSheet::new` / `build_preamble_info_sheet`.
 - **Suggested Fix:** Sanitize control characters (via `validate_title_with_mode` in `ValidationMode::Normalize`) before byte-length truncation, and emit `TruncatedTitle` only when the input exceeded `MAX_TITLE_BYTES`.
 
-### CB-798 — Parallel 8-archetype grid assembly and split/filter/preamble pipelines duplicated across `csv.rs` and `xlsx/mod.rs` with drift
+### CB-935 — Parallel 8-archetype grid assembly and split/filter/preamble pipelines duplicated across `csv.rs` and `xlsx/mod.rs` with drift
 - **Severity:** `P2`
 - **Location:** `crates/format/src/csv.rs:1173-1250,1727-1957,2164-2195`, `crates/format/src/xlsx/mod.rs:782-964,1108-1329`
 - **Evidence:** Both modules implement separate ~180-line 8-`TableKind` assemblers plus separate `split_by_column`/`row_match`/preamble pipelines, and have already drifted (`csv.rs:1910` groups `Nested` by `Group:Sub` colon prefix and strips `:suffix` at `:2176`, whereas `xlsx/mod.rs:1241,1315` does neither).
 - **Trigger / Impact:** Doubled maintenance for `TableKind`/subcolumn changes and inconsistent CSV vs XLSX import behavior on identical tables.
 - **Suggested Fix:** Extract a shared tabular grid assembler and split/filter/preamble pipeline into `crates/format/src/import_common.rs`.
 
-### CB-799 — Inconsistent `FormatError` variants for identical `JournalLimits` violations across write, memory-stream, and replay paths
+### CB-936 — Inconsistent `FormatError` variants for identical `JournalLimits` violations across write, memory-stream, and replay paths
 - **Severity:** `P2`
 - **Location:** `crates/format/src/recovery/mod.rs:549-555,689-709`, `crates/format/src/recovery/replay.rs:130-152,179-193,237-243`
 - **Evidence:** `record_command` returns `FormatError::JournalLimitExceeded`, `MemoryJournalBackend::open_journal_stream` returns `FormatError::InvalidJournal`, and `replay.rs` returns `FormatError::Io` for the exact same `max_bytes`/`max_line_bytes`/`max_records` limits.
 - **Trigger / Impact:** Callers cannot reliably match `JournalLimitExceeded` to trigger auto-checkpointing or distinguish capacity limits from disk I/O errors.
 - **Suggested Fix:** Return `FormatError::JournalLimitExceeded` consistently across all `JournalLimits` checks.
 
-### CB-800 — Monolithic `crates/format` modules (`csv.rs`, `archive/streaming.rs`, `zip.rs`, `xlsx/mod.rs`) and 12 `#[allow(clippy::too_many_arguments)]` suppressions
+### CB-937 — Monolithic `crates/format` modules (`csv.rs`, `archive/streaming.rs`, `zip.rs`, `xlsx/mod.rs`) and 12 `#[allow(clippy::too_many_arguments)]` suppressions
 - **Severity:** `P2`
 - **Location:** `crates/format/src/csv.rs:840,1172,1671,1726` (2,235L), `crates/format/src/xlsx/worksheet.rs:19,43,208,263,412,830`, `crates/format/src/xlsx/mod.rs:781,1107` (1,399L), `crates/format/src/zip.rs:620-883` (1,667L), `crates/format/src/archive/streaming.rs` (1,800L)
 - **Evidence:** `xlsx/worksheet.rs` threads 8–11 loose parameters through 6 functions; `csv.rs` packs 7 concerns in 90 KB; `zip.rs` duplicates `read_entry_bounded`, `verify_unread_entries_streaming`, and EOCD/CD helpers between `ZipIndex` and `ZipFileIndex`.
 - **Trigger / Impact:** High maintenance burden, parameter-transposition risk, and dual bugfix risk across `ZipIndex`/`ZipFileIndex`.
 - **Suggested Fix:** Introduce `WorksheetParser` and `CsvImportContext` to remove the 12 `too_many_arguments` allows; split `csv.rs`/`zip.rs` into submodules and unify `ZipIndex`/`ZipFileIndex` via a shared internal helper trait.
 
-### CB-801 — `xlsx/worksheet.rs` buffers `<v>`/`<t>` cell payloads before checking `MAX_IMPORT_TEXT_BYTES` or `parsed_range`
+### CB-938 — `xlsx/worksheet.rs` buffers `<v>`/`<t>` cell payloads before checking `MAX_IMPORT_TEXT_BYTES` or `parsed_range`
 - **Severity:** `P2`
 - **Location:** `crates/format/src/xlsx/worksheet.rs:150-164,426-429,576-578,654-676` (`append_captured_text`, `append_captured_entity`, `commit_cell`)
 - **Evidence:** Streaming text/entity callbacks push unbounded chunks into `value_buf`/`inline_buf` without checking `parsed_range` or `MAX_IMPORT_TEXT_BYTES` until `</c>` in `commit_cell`.
 - **Trigger / Impact:** A crafted worksheet with a 64 MiB `<is><t>` cell outside `parsed_range` temporarily allocates up to ~192 MiB before discarding or rejecting it.
 - **Suggested Fix:** Mark out-of-range non-anchor cells `ignore_payload = true` at `<c>` start and check remaining `MAX_IMPORT_TEXT_BYTES` budget incrementally inside `append_captured_*`.
 
-### CB-802 — `archive::validate_asset_rel_path` hardcodes allowed image extensions instead of deriving from `ImageMimeKind`
+### CB-939 — `archive::validate_asset_rel_path` hardcodes allowed image extensions instead of deriving from `ImageMimeKind`
 - **Severity:** `P2`
 - **Location:** `crates/format/src/archive/mod.rs:281-308` (`validate_asset_path`, `validate_asset_rel_path`), `crates/format/src/zip.rs:398-402`, `crates/format/src/schemas.rs:81`
 - **Evidence:** `validate_asset_path` uses `media_type.extension()`, whereas `validate_asset_rel_path` hardcodes `!matches!(ext, "png" | "jpg" | "tif")` (with separate hardcoded lists in `zip.rs:398` and `schemas.rs:81`).
 - **Trigger / Impact:** Adding a new `ImageMimeKind` variant succeeds on save but fails `validate_tracked_subpath` during unpacked-directory pruning and delta-tx recovery.
 - **Suggested Fix:** Expose `ImageMimeKind::from_extension(ext: &str) -> Option<Self>` in `curvebook-doc` and call it from `validate_asset_rel_path`.
 
-### CB-803 — Parallel XML 1.0 writers (`xml::XmlWriter` vs `ooxml::opc::OoxmlXmlWriter`) with divergent invalid-character semantics
+### CB-940 — Parallel XML 1.0 writers (`xml::XmlWriter` vs `ooxml::opc::OoxmlXmlWriter`) with divergent invalid-character semantics
 - **Severity:** `P2`
 - **Location:** `crates/format/src/xml/writer.rs:16-440` (`XmlWriter`) vs `crates/format/src/ooxml/opc.rs:43-103` (`OoxmlXmlWriter`)
 - **Evidence:** `XmlWriter` enforces strict XML 1.0 name/char validation and open-tag matching, while `OoxmlXmlWriter` wraps `quick_xml::Writer` directly, silently strips invalid chars, and omits open-tag matching.
 - **Trigger / Impact:** Duplicate XML writing infrastructure in one crate with inconsistent guarantees.
 - **Suggested Fix:** Make `OoxmlXmlWriter` a thin sanitizing wrapper around `xml::XmlWriter`.
 
-### CB-804 — Dead exported hand-rolled XML tag parser `xml::parse_xml_tag_header`
+### CB-941 — Dead exported hand-rolled XML tag parser `xml::parse_xml_tag_header`
 - **Severity:** `P3`
 - **Location:** `crates/format/src/xml.rs:285-333` (`parse_xml_tag_header`), `crates/format/src/lib.rs:113`
 - **Evidence:** Re-exported at crate root with zero callers anywhere in `crates/`, `apps/`, or `xtask/`, and silently truncates attributes on malformed syntax.
 - **Trigger / Impact:** Dead public API surface duplicating `quick-xml`.
 - **Suggested Fix:** Delete `parse_xml_tag_header` and its re-export in `lib.rs`.
 
-### CB-805 — `FormatRegistry` file-backed archive adapters buffer entire `.curvebook`/`.cbtemplate` files in RAM, and copy-pasted error mapping in `archive/unpacked/mod.rs`
+### CB-942 — `FormatRegistry` file-backed archive adapters buffer entire `.curvebook`/`.cbtemplate` files in RAM, and copy-pasted error mapping in `archive/unpacked/mod.rs`
 - **Severity:** `P3`
 - **Location:** `crates/format/src/registry.rs:147-150,422-432,480-490`, `crates/format/src/archive/unpacked/mod.rs:404-467`
 - **Evidence:** `CurveBookArchiveAdapter` and `CbtemplateAdapter` inherit default `Importer::import_path` (buffering up to 128 MiB in RAM) instead of streaming via `open_*_file_with_warnings` / `ZipFileIndex`. `read_contained_file_if_exists` and `read_contained_file_with_fingerprint_if_exists` duplicate identical path/budget/error-mapping boilerplate.
 - **Trigger / Impact:** Up to 128 MiB avoidable peak RAM on registry-routed archive opens and duplicated error-mapping boilerplate.
 - **Suggested Fix:** Override `import_path` on both archive adapters to use streaming file opens, and unify the `archive/unpacked/mod.rs` read wrapper.
 
-### CB-806 — Unbounded `table.dataSets` decompression and JSON-parsing loop before `MAX_DATA_SETS` check in `.prism` import
+### CB-943 — Unbounded `table.dataSets` decompression and JSON-parsing loop before `MAX_DATA_SETS` check in `.prism` import
 - **Severity:** `P1`
 - **Location:** `crates/format/src/prism/import.rs:511-542` (`import_external_data_sheet`), `crates/format/src/prism/schema.rs:592-596`
 - **Evidence:** Line 511 caps `Vec::with_capacity` to `MAX_DATA_SETS`, but lines 512–517 decompress and JSON-parse every UID in `sheet_meta.table.data_sets` before line 540 checks `ds_count > MAX_DATA_SETS`.
 - **Trigger / Impact:** A crafted `.prism` archive repeating a tiny dataset UID 50,000 times forces 50,000 ZIP reads and JSON parses while staying under byte caps before failing with `TooManyDataSets`.
 - **Suggested Fix:** Check `sheet_meta.table.data_sets.len() > MAX_DATA_SETS` immediately before line 511 and return `FormatError::Doc(DocError::TooManyDataSets { .. })`.
 
-### CB-807 — `.prism` rich-text import fails to escape literal CurveBook tags and drops `underline`/`color` from CurveBook's own `.prism` exporter
+### CB-944 — `.prism` rich-text import fails to escape literal CurveBook tags and drops `underline`/`color` from CurveBook's own `.prism` exporter
 - **Severity:** `P1`
 - **Location:** `crates/format/src/prism/schema.rs:1055-1170` (`parse_rich_text_value`) vs `crates/format/src/prism/export/richtext.rs:118-174`
 - **Evidence:** Unformatted return paths (`:1056-1058,1063-1065,1118-1120`) return `plain.to_owned()` without calling `crate::richtext::escape_literal_curvebook_tags(plain)` (violating `CB-519`), and `:1087-1095` only decodes `bold`/`italic`/`superscript`/`subscript`, dropping `underline` and `color` written by `prism/export/richtext.rs:140-150`.
 - **Trigger / Impact:** Plain text like `"Literal <b>tag</b>"` becomes live formatting on `.prism` import, while `<u>` and `<color=...>` are lost on `.prism` round-trip.
 - **Suggested Fix:** Escape plain return paths with `escape_literal_curvebook_tags` and decode `underline`/`color` in `parse_rich_text_value`.
 
-### CB-808 — `.pzfx` markup exporter re-implements inline tag parsing and corrupts extended CurveBook tags into literal text
+### CB-945 — `.pzfx` markup exporter re-implements inline tag parsing and corrupts extended CurveBook tags into literal text
 - **Severity:** `P2`
 - **Location:** `crates/format/src/pzfx/richtext.rs:600-677` (`tokenize_balanced_inline_markup`, `parse_inline_tag_prefix`) vs `crates/format/src/richtext.rs:34-106` (`parse_curvebook_inline_tag`)
 - **Evidence:** `pzfx/richtext.rs` hand-rolls a tag parser recognizing only `<b>`/`<i>`/`<sup>`/`<sub>` instead of calling `crate::richtext::parse_curvebook_inline_tag`.
 - **Trigger / Impact:** Extended CurveBook tags (`<u>`, `<color=...>`, `<font=...>`, `<size=...>`, `<scale=...>`, `<align=...>`) are written as literal XML-escaped tags and then backslash-escaped on re-import, permanently corrupting text.
 - **Suggested Fix:** Reuse `crate::richtext::parse_curvebook_inline_tag` in `pzfx/richtext.rs` to strip or map extended tags cleanly.
 
-### CB-809 — Monolithic 4,028-line `prism/analyses.rs` with duplicated 3-hop archive loader
+### CB-946 — Monolithic 4,028-line `prism/analyses.rs` with duplicated 3-hop archive loader
 - **Severity:** `P2`
 - **Location:** `crates/format/src/prism/analyses.rs:1-4028,3386-3496,3498-3510,3624-3767`
 - **Evidence:** Combines 5 subsystems (mapping tables, crosswalk diagnostics, 12+ parameter translators, 3-hop result-tab import, cached transform-table loading) in one 4K-line file; `load_cached_transform_table` duplicates the 3-hop loader in `load_single_result_tab`, and `read_dataset_replicate_width` duplicates `read_dataset_meta`.
 - **Trigger / Impact:** High maintenance burden and drift risk on 3-hop archive resolution.
 - **Suggested Fix:** Split into `prism/analyses/{registry,crosswalk,translate,import,transform_cache}.rs`, share one 3-hop view-table loader, and implement `read_dataset_replicate_width` via `read_dataset_meta`.
 
-### CB-810 — Silent error swallowing in 3-hop `.prism` cached result-tab loader
+### CB-947 — Silent error swallowing in 3-hop `.prism` cached result-tab loader
 - **Severity:** `P2`
 - **Location:** `crates/format/src/prism/analyses.rs:3386-3460` (`load_single_result_tab`)
 - **Evidence:** Silently returns `Ok(None)` without pushing to `warnings` on malformed result-sheet JSON (`:3415`), missing/ambiguous view `sheet.json` (`:3430-3431`), malformed view JSON (`:3439`), missing/ambiguous `data.csv` (`:3447-3448`), non-UTF-8 CSV (`:3453`), and CSV parse failure (`:3457`).
 - **Trigger / Impact:** Corrupt or broken cached result tabs vanish silently during `.prism` import.
 - **Suggested Fix:** Emit `ImportWarningKind::MissingMetadata` / `UnsupportedChunk` warnings on each failure path.
 
-### CB-811 — Duplicated export preflight skeleton, `Pzfx`-named types in `.prism` API, and duplicate `.prism` export warnings
+### CB-948 — Duplicated export preflight skeleton, `Pzfx`-named types in `.prism` API, and duplicate `.prism` export warnings
 - **Severity:** `P2`
 - **Location:** `crates/format/src/prism/export/preflight.rs:43-200`, `crates/format/src/prism/export/mod.rs:353-373`, `crates/format/src/prism/export/data.rs:646-650`, `crates/format/src/pzfx/export.rs:529-624,791-831`
 - **Evidence:** `preflight_archive_export` returns `PzfxExportPreflight` and duplicates ~80 lines of drop collection + numeric-looking-text scanning from `pzfx/export.rs`; `write_info_sheet_entry` and `write_xy_x_dataset` re-emit warnings already pushed by `push_preflight_warnings`.
 - **Trigger / Impact:** `.prism` API leaks `.pzfx` type names, drop categories must be maintained twice, and `.prism` export reports emit duplicate warnings.
 - **Suggested Fix:** Extract a format-neutral `ExportPreflight` + shared drop collector (aliasing `PzfxExportPreflight` if needed) and deduplicate the three warnings.
 
-### CB-812 — Duplicated `sheet.json` metadata and raster preview/media ingestion across `prism/graphs.rs` and `prism/layouts.rs`
+### CB-949 — Duplicated `sheet.json` metadata and raster preview/media ingestion across `prism/graphs.rs` and `prism/layouts.rs`
 - **Severity:** `P2`
 - **Location:** `crates/format/src/prism/graphs.rs:63-139` (`import_external_graphs`), `crates/format/src/prism/layouts.rs:34-149` (`import_external_layouts`)
 - **Evidence:** Both functions repeat ~70 lines of identical `sheet.json` loading, warning handling, title/highlight fallback, `preview.png`/`media/*` raster ingestion, and `data.bin` presence checks.
 - **Trigger / Impact:** Visual-sheet metadata or preview changes must be maintained in two places.
 - **Suggested Fix:** Extract a shared `load_visual_sheet_assets` helper in `crates/format/src/prism/`.
 
-### CB-813 — Seven `#[allow(clippy::too_many_arguments)]` suppressions in `.pzfx`/`.prism` import/export helpers
+### CB-950 — Seven `#[allow(clippy::too_many_arguments)]` suppressions in `.pzfx`/`.prism` import/export helpers
 - **Severity:** `P3`
 - **Location:** `crates/format/src/pzfx/import.rs:1003,1112,1194,1374`, `crates/format/src/prism/import.rs:401,1320`, `crates/format/src/prism/export/data.rs:793`
 - **Evidence:** Seven internal helpers pass 8–9 loose parameters despite `GraphImportContext` and `AnalysisImportContext` already establishing the context-struct pattern in the same directory.
 - **Trigger / Impact:** Verbose call sites with adjacent `&str`/`usize`/`bool` swap risk.
 - **Suggested Fix:** Introduce `ExternalImportCtx`, `PzfxTableCtx`, and `YMetaAccumulator` to remove all 7 suppressions.
 
-### CB-814 — Repeated `ArchiveIdIndex` lookup boilerplate and duplicated `pzfx/richtext.rs` entry-point branching
+### CB-951 — Repeated `ArchiveIdIndex` lookup boilerplate and duplicated `pzfx/richtext.rs` entry-point branching
 - **Severity:** `P3`
 - **Location:** `crates/format/src/prism/schema.rs:221-322`, `crates/format/src/pzfx/richtext.rs:237-276`
 - **Evidence:** Four `ArchiveIdIndex::find_*` methods repeat identical folder-scoped lookup logic; `pzfx_element_to_markup` duplicates the 14-line fast-path and `escape_literal_curvebook_tags` branching from `pzfx_element_to_plain_and_markup`.
 - **Trigger / Impact:** Minor duplication with drift risk.
 - **Suggested Fix:** Add `ArchiveIdIndex::find_scoped_entry` and share the plain-text-escape helper in `pzfx/richtext.rs`.
 
-### CB-815 — Duplicated preamble key-validation rules and silent constant drops in `preamble.rs`
+### CB-952 — Duplicated preamble key-validation rules and silent constant drops in `preamble.rs`
 - **Severity:** `P3`
 - **Location:** `crates/format/src/preamble.rs:64-72,103-112,149-153` (`try_parse_preamble_kv`, `extract_preamble_info`, `build_preamble_info_sheet`)
 - **Evidence:** `extract_preamble_info` re-implements `try_parse_preamble_kv`'s key validation with slight divergence; `build_preamble_info_sheet` discards constants rejected by `validate_title` or `set_constant` (`let _ = ...`) without preserving them in `notes_markdown`.
 - **Trigger / Impact:** Instrument-preamble metadata beyond `MAX_INFO_CONSTANTS` or with special key chars is silently lost.
 - **Suggested Fix:** Share `is_valid_preamble_key` and append rejected constants to `info.notes_markdown`.
 
-### CB-816 — Per-character TrueType SFNT re-parsing during PDF text encoding
+### CB-953 — Per-character TrueType SFNT re-parsing during PDF text encoding
 - **Severity:** `P1`
 - **Location:** `crates/pdf/src/writer/fonts.rs:117-128,754,786` (`EmbeddedTrueTypeFace::lookup_unicode_glyph`, `default_width_1000`, `split_span_into_pdf_segments`)
 - **Evidence:** `lookup_unicode_glyph` calls `TrueTypeFont::parse(self.raw_bytes)?` on every invocation, and `split_span_into_pdf_segments` invokes it inside the per-character loop for every character of every text span.
 - **Trigger / Impact:** Text-heavy or multi-panel PDF exports re-parse the SFNT header and table directory thousands of times per export.
 - **Suggested Fix:** Parse `TrueTypeFont<'a>` once on `EmbeddedTrueTypeFace<'a>` construction (or once per span outside the character loop).
 
-### CB-817 — `PdfExportOptions::embedded_truetype_font` silently ignored by `*_with_typography` entrypoints
+### CB-954 — `PdfExportOptions::embedded_truetype_font` silently ignored by `*_with_typography` entrypoints
 - **Severity:** `P1`
 - **Location:** `crates/pdf/src/writer/mod.rs:115-198` (`render_pdf_with_typography`, `render_pdf_pages_with_typography`, `render_pdf_page_refs_with_typography`, `render_pdf_page_refs_with_limits`)
 - **Evidence:** Only `render_pdf_page_refs_with_limits` (`:183-196`) inspects `options.embedded_truetype_font`; the three public `*_with_typography` entrypoints bypass it and call `render_pdf_page_refs_with_limits_and_typography` directly.
 - **Trigger / Impact:** Callers passing `options.embedded_truetype_font = Some(...)` to typography-aware PDF APIs silently get different font embedding behavior with no error.
 - **Suggested Fix:** Resolve `options.embedded_truetype_font` uniformly inside `render_pdf_page_refs_with_limits_and_typography` (or reject conflicting inputs explicitly).
 
-### CB-818 — Outlined SVG text bypasses `MAX_SVG_PATH_COMMANDS` and per-glyph byte budget, and emits invisible zero-alpha glyphs
+### CB-955 — Outlined SVG text bypasses `MAX_SVG_PATH_COMMANDS` and per-glyph byte budget, and emits invisible zero-alpha glyphs
 - **Severity:** `P1`
 - **Location:** `crates/svg/src/writer/text.rs:150-203` (`write_outlined_text`)
 - **Evidence:** The per-glyph loop never increments `ctx.total_path_commands` against `MAX_SVG_PATH_COMMANDS`, never calls `ctx.check_output_budget(...)` until the entire primitive finishes, and emits `<path fill-opacity="0.000"/>` when `color.a == 0` (unlike rasterizer and PDF).
 - **Trigger / Impact:** A single long outlined `PositionedText` primitive can allocate far past `MAX_SVG_OUTPUT_BYTES` (32 MiB) and bypass `MAX_SVG_PATH_COMMANDS` (2M); zero-alpha spans bloat SVG output.
 - **Suggested Fix:** Skip `color.a == 0`, charge `glyph.commands.len()` against `MAX_SVG_PATH_COMMANDS`, and call `ctx.check_output_budget` per glyph.
 
-### CB-819 — Diverged non-finite clip handling in EMF renders unclipped instead of empty/error
+### CB-956 — Diverged non-finite clip handling in EMF renders unclipped instead of empty/error
 - **Severity:** `P1`
 - **Location:** `crates/render/src/emf/path.rs:30-35` (`EmfWriter::emit_path`), `crates/render/src/emf/image.rs:265-271` (`EmfWriter::emit_raster_image`)
 - **Evidence:** Both guard `if let Some(clip_rect) = clip && rect_is_finite(clip_rect) { self.push_clip(clip_rect)?; }`, so `Some(non_finite_rect)` skips clipping and draws unclipped geometry — diverging from EMF `PushClip` (empty clip), CPU rasterizer (draws nothing), and SVG/PDF (`InvalidScene` error).
 - **Trigger / Impact:** Degenerate/non-finite local clip rects leak unclipped paths/images across the entire EMF export.
 - **Suggested Fix:** Return `Ok(())` (or `Err(RenderError::InvalidTarget)`) immediately when `clip` is `Some(r)` and `!rect_is_finite(r)` or `r.width <= 0.0 || r.height <= 0.0`.
 
-### CB-820 — CPU rasterizer lacks primitive-count and `clip_stack` depth ceilings
+### CB-957 — CPU rasterizer lacks primitive-count and `clip_stack` depth ceilings
 - **Severity:** `P1`
 - **Location:** `crates/render/src/rasterizer/mod.rs:463-540` (`render_scene_with_options_and_typography`)
 - **Evidence:** EMF, SVG, and PDF all enforce a `500_000` primitive cap, whereas the CPU rasterizer checks neither `scene.primitives.len()` nor `clip_stack.len()`.
 - **Trigger / Impact:** Hostile or malformed scenes with millions of primitives or deeply nested `PushClip` records cause unbounded CPU time and `clip_stack` growth during raster export/preview.
 - **Suggested Fix:** Add `MAX_RASTER_PRIMITIVES` (`500_000`) and a `clip_stack` depth ceiling returning `RenderError::InvalidTarget`.
 
-### CB-821 — Unreachable/shadowed hit-test branch for `Y2` axis `Min` endpoint
+### CB-958 — Unreachable/shadowed hit-test branch for `Y2` axis `Min` endpoint
 - **Severity:** `P1`
 - **Location:** `crates/tools/src/canvas.rs:986-1007` (`hit_test_plot_axes`)
 - **Evidence:** Lines 988–996 test `(plot_rect.right(), plot_rect.bottom())` for `AxisKind::X` `Max` with `tol * 1.5` and return early, unconditionally shadowing lines 998–1006 which test the exact same point and tolerance for `AxisKind::Y2` `Min`.
 - **Trigger / Impact:** The bottom-right `Y2::Min` endpoint handle is unreachable dead code.
 - **Suggested Fix:** Disambiguate `Y2::Min` (e.g., slight upward offset along the right spine or approach-angle check) or remove the dead entry if `X::Max` owns the corner.
 
-### CB-822 — `build_add_comparison_brackets_intent` silently drops all brackets after index 0
+### CB-959 — `build_add_comparison_brackets_intent` silently drops all brackets after index 0
 - **Severity:** `P2` (downgraded from `P1` in Phase 0 triage)
 - **Location:** `crates/tools/src/canvas.rs:560-575` (`build_add_comparison_brackets_intent`)
 - **Evidence:** Accepts `brackets: &[PairwiseBracketSpec]` but reads only `brackets.first()`, silently ignoring `brackets[1..]` and emitting a malformed `{"sheet_id": ...}` intent if `brackets` is empty.
 - **Trigger / Impact:** Multi-bracket callers silently lose brackets after the first; empty slice emits an invalid engine command.
 - **Suggested Fix:** Accept a single `bracket: &PairwiseBracketSpec` (matching `GraphAddComparisonBracketsParams`) or return `Vec<ToolCommandIntent>` / `Option<ToolCommandIntent>`.
 
-### CB-823 — `GridToolState::format_visible_window` drops selection highlight when an endpoint is out-of-bounds
+### CB-960 — `GridToolState::format_visible_window` drops selection highlight when an endpoint is out-of-bounds
 - **Severity:** `P2`
 - **Location:** `crates/tools/src/grid.rs:812-816` (`GridToolState::format_visible_window`)
 - **Evidence:** Uses `coord_to_flat_col` with `?` instead of `normalized_flat_rect` (used by quick stats, exclude, and copy), so an out-of-bounds endpoint after deleting a trailing column clears the visual selection highlight while actions still operate on the clamped selection.
 - **Trigger / Impact:** Visual selection disappears after column deletion even though copy/exclude/stats remain active.
 - **Suggested Fix:** Use `self.active.and_then(|a| normalized_flat_rect(sheet, a, self.anchor.unwrap_or(a)))`.
 
-### CB-824 — Legacy `emit_exclude_selection_intent` over-selects unselected subcolumns across column groups
+### CB-961 — Legacy `emit_exclude_selection_intent` over-selects unselected subcolumns across column groups
 - **Severity:** `P2`
 - **Location:** `crates/tools/src/grid.rs:477-484,958-964` (`selection_box_bounds`, `emit_exclude_selection_intent`)
 - **Evidence:** Emits a single component-wise `min`/`max` `(col, subcol)` box; a flat selection from `(0, 0, 2)` to `(0, 1, 0)` in a 3-subcolumn table excludes 4 unselected subcolumns (`(0,0,0)`, `(0,0,1)`, `(0,1,1)`, `(0,1,2)`), whereas `emit_exclude_selection_intents_for_sheet` (`:967-995`) handles this accurately.
 - **Trigger / Impact:** Any caller invoking `emit_exclude_selection_intent` on multi-subcolumn tables corrupts exclusion flags outside the user's selection.
 - **Suggested Fix:** Deprecate/remove `emit_exclude_selection_intent` and `selection_box_bounds` in favor of `emit_exclude_selection_intents_for_sheet`.
 
-### CB-825 — Unbounded field byte allocation in `split_tsv_records` and wasted full parse in `emit_paste_intent`
+### CB-962 — Unbounded field byte allocation in `split_tsv_records` and wasted full parse in `emit_paste_intent`
 - **Severity:** `P2`
 - **Location:** `crates/tools/src/grid.rs:998-1024,1155-1201` (`emit_paste_intent`, `split_tsv_records`)
 - **Evidence:** `split_tsv_records` caps cell count (`MAX_CLIPBOARD_CELLS`) but not total/field bytes; `emit_paste_intent` parses the entire clipboard into `Vec<Vec<Cell>>`, checks `is_empty()`, and immediately drops it to forward `raw_tsv`.
 - **Trigger / Impact:** Giant single-cell clipboard strings allocate unbounded memory, and every paste parses TSV twice (`tools` + `engine`).
 - **Suggested Fix:** Enforce `MAX_CLIPBOARD_BYTES` up front in `parse_tsv_clipboard`/`split_tsv_records` and validate non-emptiness/limits without materializing `Vec<Vec<Cell>>` in `emit_paste_intent`.
 
-### CB-826 — `scene_id_prefix` allocates a `String` per float; embedded SVG fonts bypass pre-encode budget check
+### CB-963 — `scene_id_prefix` allocates a `String` per float; embedded SVG fonts bypass pre-encode budget check
 - **Severity:** `P2`
 - **Location:** `crates/svg/src/writer/mod.rs:357-464,688-693` (`scene_id_prefix`, `SceneHasher::feed_f64`, `render_svg_core`)
 - **Evidence:** `SceneHasher::feed_f64` allocates a new `String` for every float in every primitive (hundreds of thousands of heap allocations on large scenes). `write_defs` base64-encodes embedded TTF faces into `out` before checking `max_output_bytes` at line 690.
 - **Trigger / Impact:** Heavy allocation churn on large SVG exports and temporary over-allocation beyond `max_output_bytes` when `embed_fonts: true`.
 - **Suggested Fix:** Quantize floats directly into `[u8; 8]` (or reuse one scratch `String`) in `SceneHasher`, and check `out.len() + estimated_b64_len > max_output_bytes` before base64-encoding each font in `write_defs`.
 
-### CB-827 — Monolithic `crates/tools/src/{canvas.rs, grid.rs}` with duplicated state machines and missing non-finite `TextCallout` drag guard
+### CB-964 — Monolithic `crates/tools/src/{canvas.rs, grid.rs}` with duplicated state machines and missing non-finite `TextCallout` drag guard
 - **Severity:** `P2`
 - **Location:** `crates/tools/src/canvas.rs:243-321,441-450,718,920-928,1239-1415,1623-1687` (2,055L), `crates/tools/src/grid.rs:296-358,1552-1558` (1,784L)
 - **Evidence:** `canvas.rs` bundles 5 domains and `PanZoomInertiaState` duplicates `CanvasToolState`'s zoom/pan math and `sanitized_zoom`. `end_drag` checks finiteness for `ArrowCallout` (`:446-450`) but not for `TextCallout` (`normalized_rect_from_drag`, `:441-444`), allowing `NaN`/`Inf` bounds into `GraphAnnotation::TextBox`. `grid.rs` duplicates `SelectionQuickStats` accumulation and `finite_or_zero`/`finite_non_neg` from `canvas.rs`.
 - **Trigger / Impact:** High maintenance burden, pan/zoom divergence, and invalid JSON intents on non-finite `TextCallout` drags.
 - **Suggested Fix:** Split `canvas.rs` and `grid.rs` into focused submodules, deduplicate pan/zoom, quick-stats, and float-sanitization helpers, and guard finiteness in `normalized_rect_from_drag`.
 
-### CB-828 — Cross-backend duplication, inconsistent error taxonomies, and minor dead code across `render`, `svg`, and `pdf`
+### CB-965 — Cross-backend duplication, inconsistent error taxonomies, and minor dead code across `render`, `svg`, and `pdf`
 - **Severity:** `P3`
 - **Location:** `crates/render/src/rasterizer/{mod.rs:178-283, text.rs:114-118, image.rs:35-55}`, `crates/render/src/emf/{mod.rs:191-195,427, path.rs:186-187, image.rs:196-218}`, `crates/render/src/jpg.rs:15-18`, `crates/svg/src/writer/mod.rs:74-77,358-381`, `crates/pdf/src/writer/{images.rs:29-47, fonts.rs:404-416, stream.rs:307-310,869-911}`, `crates/tools/src/grid.rs:242-246`
 - **Evidence:** Four hand-rolled FNV-1a 64-bit hashers (2 inside `crates/pdf`), duplicated rotated-cropped AABB, duplicated PDF fill/stroke color writers, duplicated BT.709 luminance and quad-to-cubic formulas, unused `_reserved` parameter in `EmfWriter::patch_header`, manual bg-rect check in `emf/mod.rs:191` instead of `scene.has_matching_full_bg_rect(bg)`, and `SvgError` conflating resource limits and PNG encoding errors into `InvalidScene`.
@@ -980,245 +980,245 @@ Append-only ledger for verified code-audit findings. Once findings are remediate
 - **Suggested Fix:** Consolidate shared backend helpers (`fnv1a_64`, `write_pdf_color`, `rotated_cropped_aabb_pt`, `scene.has_matching_full_bg_rect`), drop `_reserved`, and separate resource-limit/encoding variants on `SvgError`.
 
 
-### CB-829 — Redundant full-archive disk reads and ZIP parses on every guarded project/template save
+### CB-966 — Redundant full-archive disk reads and ZIP parses on every guarded project/template save
 - **Severity:** `P2` (downgraded from `P1` in Phase 0 triage)
 - **Location:** `crates/engine/src/path_policy.rs:543-548,562-567,971-979,1048-1067,1130-1146` (`write_guarded_bytes`, `inspect_existing_native_archive_kind*`, `ensure_existing_archive_not_newer*`)
 - **Evidence:** In `Workdir` mode, `write_guarded_bytes` reads the entire existing archive inside `guard_non_project_write_target_confined` (checking newer schema + ZIP), then immediately calls `ensure_existing_archive_not_newer_confined` (2nd full read). In `Unconstrained` mode, `inspect_existing_native_archive_kind` reads the file twice, `write_guarded_bytes` reads it a 3rd time, and `write_atomic_guarded` reads it a 4th time for `FileFingerprint`.
 - **Trigger / Impact:** Every save over an existing `.curvebook`/`.cbtemplate` archive performs 3–4 full-file reads and repeated ZIP parses before writing.
 - **Suggested Fix:** Read existing target bytes at most once per save in a single pass that validates schema version and determines `Option<ArchiveKind>`.
 
-### CB-830 — OS-specific `O_NONBLOCK`/`O_NOFOLLOW`/`ELOOP` syscall bitmasks duplicated inside L5 `crates/engine`
+### CB-967 — OS-specific `O_NONBLOCK`/`O_NOFOLLOW`/`ELOOP` syscall bitmasks duplicated inside L5 `crates/engine`
 - **Severity:** `P1`
 - **Location:** `crates/engine/src/services/equation_library.rs:507-611` (`unix_store_open_flags`, `unix_store_open_flags_for`, `is_unix_eloop`, `read_store_bytes_no_symlink`)
 - **Evidence:** Hand-rolls raw OS/arch `fcntl.h` bitmasks and `ELOOP` errno numbers in `crates/engine` even though `crates/platform/src/fs/read.rs` already implements them. Furthermore, `is_unix_eloop` (`:545`) hardcodes `40` for all Linux arches despite `unix_store_open_flags_for` handling Linux MIPS (`ELOOP == 90`) and SPARC (`ELOOP == 62`).
 - **Trigger / Impact:** Violates `AGENTS.md §1` (OS shims belong in `crates/platform`), duplicates brittle kernel ABI constants, and misclassifies `ELOOP` on Linux MIPS/SPARC.
 - **Suggested Fix:** Expose `read_regular_file_bytes_no_symlink_if_exists` in `curvebook_platform::fs` and delete lines 495–617 from `services/equation_library.rs`.
 
-### CB-831 — Stringly-typed command ID allowlists for undo omission and WAL checkpointing drift from `cmd::registry()`
+### CB-968 — Stringly-typed command ID allowlists for undo omission and WAL checkpointing drift from `cmd::registry()`
 - **Severity:** `P1`
 - **Location:** `crates/engine/src/undo.rs:248-281` (`command_may_modify_checkpoints`, `command_may_modify_image_assets`), `crates/engine/src/lib.rs:354-359` (`command_requires_wal_checkpoint`), `crates/engine/src/services/batch.rs:181-187`
 - **Evidence:** `undo.rs:257` already contains a stale non-existent command ID (`"project.renameCheckpoint"`). `lib.rs:1271-1283` relies on these hardcoded string lists to `std::mem::take` checkpoints/image assets out of `self.doc` before cloning undo/rollback snapshots.
 - **Trigger / Impact:** Any new or renamed command mutating checkpoints or image assets that isn't added to these string lists silently corrupts undo and error rollback.
 - **Suggested Fix:** Move these properties onto declarative `Effects` bitflags on `CommandSpec` (`MODIFIES_CHECKPOINTS`, `MODIFIES_IMAGE_ASSETS`, `REQUIRES_WAL_CHECKPOINT`).
 
-### CB-832 — Heavy `Workdir` vs `Unconstrained` duplication in `path_policy.rs` and `services/formats.rs` with drift
+### CB-969 — Heavy `Workdir` vs `Unconstrained` duplication in `path_policy.rs` and `services/formats.rs` with drift
 - **Severity:** `P2`
 - **Location:** `crates/engine/src/path_policy.rs:178,540-579,626-796,981-1146,1174-1190`, `crates/engine/src/services/formats.rs:42,149-344`, `crates/engine/src/lib.rs:788`
 - **Evidence:** `guard_non_project_write_target_confined` and `guard_non_project_write_target` duplicate ~60 lines; `services/formats.rs` duplicates non-policy vs `*_with_policy` wrappers across 3 functions; `has_unpacked_dir_suffix` is defined 3 times; `sanitize_path_field` duplicates `enforce_path_string`. Drift already exists: `open_merge_via_policy` under `Workdir` (`:681-684`) omits the non-directory check present in `open_project_via_policy`, returning `IoError` instead of `BadInput` for a regular file named `*.curvebook.d`.
 - **Trigger / Impact:** ~400+ lines of duplicated policy dispatch with already-visible behavioral drift.
 - **Suggested Fix:** Delegate non-policy functions in `services/formats.rs` to `*_with_policy(&ExternalPathPolicy::Unconstrained, ...)`, unify `guard_non_project_write_target*`, and share `has_unpacked_dir_suffix` and `enforce_path_string`.
 
-### CB-833 — Duplicated recalculation loops and 5-site manual checkpoint/asset restoration in `dag/recalc.rs`
+### CB-970 — Duplicated recalculation loops and 5-site manual checkpoint/asset restoration in `dag/recalc.rs`
 - **Severity:** `P2`
 - **Location:** `crates/engine/src/dag/recalc.rs:52-177,372-394,646-698`, `crates/engine/src/dag/topo.rs:25-65`
 - **Evidence:** `recalculate_project_scoped` duplicates the topological loop and outcome handler between fast and staged paths, and manually restores `std::mem::take`'d `doc.checkpoints`/`doc.image_assets` at 5 separate return sites (`:107,131,158,169,173`). `recompute_result_sheet` duplicates 6-field metadata preservation (`:647` vs `:686`), and `walk_origin_info_sheet_id` duplicates `dag/topo.rs::walk_origin_info_sheet_id_indexed`.
 - **Trigger / Impact:** Adding any early `?` in the staged path would silently wipe `doc.checkpoints` and `doc.image_assets`.
 - **Suggested Fix:** Wrap the staged path in an inner closure so restoration happens unconditionally in one place, share the loop body, and extract a `ResultSheet` metadata-preservation helper.
 
-### CB-834 — Duplicated built-in equation formula registries across `equation_library.rs` and `methods_report/describe_regression.rs`
+### CB-971 — Duplicated built-in equation formula registries across `equation_library.rs` and `methods_report/describe_regression.rs`
 - **Severity:** `P2`
 - **Location:** `crates/engine/src/services/equation_library.rs:870-1150`, `crates/engine/src/methods_report/describe_regression.rs:1040-1104`
 - **Evidence:** `equation_library.rs` hardcodes ~130 built-in model IDs across 3 functions (including a stale `#[allow(clippy::too_many_lines)]` on the 8-line `builtin_dsl_body`), while `describe_regression.rs` maintains a second 26-model shadow table. They already diverge on `agonist_vs_response_4pl` and `one_site_competition_ligand_depletion` emits an implicit equation without `Y = ...`.
 - **Trigger / Impact:** Adding or renaming built-in models in `curvebook_fit` silently degrades to generic fallback formulas unless shadow tables in `crates/engine` are updated in lockstep.
 - **Suggested Fix:** Move DSL template and plain/LaTeX display formula metadata onto `curvebook_fit`'s `ParametricModel` descriptor and delete the shadow tables.
 
-### CB-835 — Monolithic 2,561-line `services/export.rs`, 25-field `ExportOptionsSpec`, and duplicated `ResultCell` formatting
+### CB-972 — Monolithic 2,561-line `services/export.rs`, 25-field `ExportOptionsSpec`, and duplicated `ResultCell` formatting
 - **Severity:** `P2`
 - **Location:** `crates/engine/src/services/export.rs:198-448,1912-1994`, `crates/engine/src/methods_report/results.rs:158-198`
 - **Evidence:** Combines 7 export concerns in one 2.5K-line file; `ExportOptionsSpec::pdf_title` is silently repurposed as PPTX/DOCX title (`:409,438`); `format_docx_result_cell` duplicates `methods_report/results.rs::format_result_cell` while omitting `p_format.stars_at_alpha` recomputation; `result_sheet_to_docx_tabs` materializes unbounded coordinate tabs into `Vec<Vec<String>>` before byte limits run.
 - **Trigger / Impact:** Misleading API (`pdf_title` controlling Word/PowerPoint), inconsistent p-value stars in DOCX tables, and memory spikes on large coordinate tabs.
 - **Suggested Fix:** Split `services/export.rs` into `services/export/{mod,options,resolve,pdf,raster,tabular,ooxml}.rs`, rename `pdf_title` -> `document_title`, and share one `ResultCell` formatter.
 
-### CB-836 — Monolithic 2,203-line `monte_carlo.rs` mixing numerical sampling, custom topo-sort, and 13-arg result builder
+### CB-973 — Monolithic 2,203-line `monte_carlo.rs` mixing numerical sampling, custom topo-sort, and 13-arg result builder
 - **Severity:** `P2`
 - **Location:** `crates/engine/src/monte_carlo.rs:133-346,820-975,1211-1331,1682-1850`
 - **Evidence:** Carries 11 `#[allow(clippy::...)]` suppressions (including 13-arg `build_monte_carlo_result_sheet`), embeds a 95-line BTPE binomial sampler in L5 `crates/engine` instead of `curvebook_math`/`curvebook_stats`, re-implements Kahn's topo-sort (`topo_sort_chain`) with `ready.sort()` + `ready.remove(0)`, and clones `sim_ds` on every iteration (`:221`) even when unused after injection.
 - **Trigger / Impact:** Numerical sampler lacks L0/L2 `D1` isolation, duplicated DAG sorting, and avoidable per-iteration `DataSheet` cloning.
 - **Suggested Fix:** Split into `monte_carlo/{mod,resample,chain,report}.rs`, move `sample_binomial` to `curvebook_math`/`curvebook_stats`, introduce `MonteCarloSummaryInput<'a>`, and avoid unnecessary `sim_ds.clone()`.
 
-### CB-837 — `examples.rs` clones full `ProjectDocument` into undo history on every step only to discard the `Session`
+### CB-974 — `examples.rs` clones full `ProjectDocument` into undo history on every step only to discard the `Session`
 - **Severity:** `P3`
 - **Location:** `crates/engine/src/examples.rs:235-313` (`build_example_session_with_mode`)
 - **Evidence:** Each of the 10 example builders executes 10–25 untyped `session.execute("...", json!({...}))` calls (each cloning the document into `undo_stack`), then clones `session.document()` again into a fresh `Session::from_document(doc)` at lines 310–312.
 - **Trigger / Impact:** Unnecessary allocations when opening examples and 1,477 lines of untyped JSON payloads.
 - **Suggested Fix:** Add `Session::into_document(self)` or a no-undo internal builder mode using typed `EngineCommand`s, and split `examples.rs` into submodules.
 
-### CB-838 — `services/fit_diagnostics.rs` flattens all `FitError` variants into `ErrorCode::BadInput`
+### CB-975 — `services/fit_diagnostics.rs` flattens all `FitError` variants into `ErrorCode::BadInput`
 - **Severity:** `P3`
 - **Location:** `crates/engine/src/services/fit_diagnostics.rs:52-53` (`compare_result_vs_horizontal_line`)
 - **Evidence:** `.map_err(|err| EngineError::with_code(ErrorCode::BadInput, err.to_string()))` bypasses `From<FitError> for EngineError`, collapsing `SolverFailed`, `InsufficientData`, `ResourceLimit`, and `Cancelled` into `BadInput` and dropping `details`/`remediation`.
 - **Trigger / Impact:** Callers receive the wrong `ErrorCode` and lose remediation metadata on horizontal-line comparison failures.
 - **Suggested Fix:** Propagate via `.map_err(EngineError::from)` / `?`.
 
-### CB-839 — `execute_mutating_typed_with_hook` skips rollback when `res.mutated == false` and `after_commit` fails
+### CB-976 — `execute_mutating_typed_with_hook` skips rollback when `res.mutated == false` and `after_commit` fails
 - **Severity:** `P3`
 - **Location:** `crates/engine/src/lib.rs:1352-1354` (`execute_mutating_typed_with_hook`) vs `1075-1083` (`execute_typed_checked_with_hook`)
 - **Evidence:** When `res.mutated == false`, `after_commit(self, &res)?;` returns directly without invoking `restore_before(...)` (unlike the `read_only` branch at `:1075-1083`).
 - **Trigger / Impact:** Inconsistent transactional rollback if a mutating-declared command updates selection or `file_path` with `mutated: false` and `after_commit` fails.
 - **Suggested Fix:** Call `restore_before(...)` on `after_commit` error in the `else` branch as well.
 
-### CB-840 — Duplicated graph/layout dependency extraction in `dag/topo.rs` (missing layout inline-hook self-cycle check)
+### CB-977 — Duplicated graph/layout dependency extraction in `dag/topo.rs` (missing layout inline-hook self-cycle check)
 - **Severity:** `P3`
 - **Location:** `crates/engine/src/dag/topo.rs:102-177,345-392` (`check_explicit_self_cycles`, `validate_graph_spec_acyclic`, `validate_layout_spec_acyclic`)
 - **Evidence:** `check_explicit_self_cycles` duplicates the sheet-reference walks of `validate_*_spec_acyclic` and omits `layout.spec.inline_hooks()`.
 - **Trigger / Impact:** New sheet-reference fields on `GraphSpec`/`LayoutSpec` must be maintained in 3+ places.
 - **Suggested Fix:** Share `collect_graph_spec_deps` / `collect_layout_spec_deps` (or reuse `SheetIndex::upstream_dependencies`).
 
-### CB-841 — `table.importPrism`, `table.importPzfx`, and `table.importXlsx` (`merge: false`) replace `session.doc` without clearing `file_path` or `authorized_external_link_paths`
+### CB-978 — `table.importPrism`, `table.importPzfx`, and `table.importXlsx` (`merge: false`) replace `session.doc` without clearing `file_path` or `authorized_external_link_paths`
 - **Severity:** `P1`
 - **Location:** `crates/engine/src/cmd/table/import.rs:1176-1179,1232-1235,1506-1512` (`finish_project_import_report`, `import_prism_with_params`, `exec_import_xlsx`)
 - **Evidence:** When `merge` is `false`, all three replace `session.doc` without calling `clear_authorized_external_link_paths()` or `set_file_path(None, false)` (unlike `project.new`, `project.open`, and `project.instantiateTemplate`).
 - **Trigger / Impact:** Importing a `.prism`/`.pzfx`/`.xlsx` file while another `.curvebook` project is open leaves `session.file_path()` pointing to the prior project, so a subsequent Save silently overwrites the prior project; previously authorized external-link paths also carry over to the imported untrusted document.
 - **Suggested Fix:** Route all three through a shared `replace_session_document` helper that clears `file_path` and `authorized_external_link_paths`, checks cell budget, and runs `normalize_loaded_document`.
 
-### CB-842 — `table.exportCsv` bypasses `MAX_MCP_INLINE_RETURN_BYTES` and silently discards tidy-CSV warnings
+### CB-979 — `table.exportCsv` bypasses `MAX_MCP_INLINE_RETURN_BYTES` and silently discards tidy-CSV warnings
 - **Severity:** `P1`
 - **Location:** `crates/engine/src/cmd/table/cells.rs:878-903` (`exec_export_csv`)
 - **Evidence:** Drops `.1` (warnings) from `try_export_result_sheet_tidy_csv_with_warnings_and_neutralization` (`:893`) and unconditionally returns full `csv_text` inline in JSON even when `path` is provided, without calling `check_mcp_inline_return_budget`.
 - **Trigger / Impact:** `Caller::Mcp` calls on large tables bypass the 6 MiB `MAX_MCP_INLINE_RETURN_BYTES` ceiling, and ResultSheet tidy-CSV warnings are lost.
 - **Suggested Fix:** Add `return_bytes: Option<bool>` (defaulting to `p.path.is_none()`), enforce `check_mcp_inline_return_budget`, and attach warnings to `CommandOutcome::warnings`.
 
-### CB-843 — Sheet creation/duplication/extraction undercounts project cell budget by ignoring `ResultSheet::analyzable_data`
+### CB-980 — Sheet creation/duplication/extraction undercounts project cell budget by ignoring `ResultSheet::analyzable_data`
 - **Severity:** `P1`
 - **Location:** `crates/engine/src/cmd/sheet/create_delete.rs:170-172,430`, `crates/engine/src/cmd/sheet/clone_family.rs:68,356`, `crates/engine/src/cmd/sheet/order_extract.rs:333` (`document_used_cells`)
 - **Evidence:** `document_used_cells` only sums `doc.data_sheets`, ignoring `result_sheets[*].analyzable_data` (counted by `ProjectDocument::total_allocated_cells()`).
 - **Trigger / Impact:** Projects with large transform/normalize result tables can exceed `MAX_PROJECT_CELLS` via `sheet.createData`/`duplicate`/`duplicateFamily`/`clonePipeline`/`extractResultTab`, producing a document that later fails `validate_project_document` on save.
 - **Suggested Fix:** Delete `document_used_cells` and call `doc.total_allocated_cells()?`.
 
-### CB-844 — `table.insertRows` evaluates calculated variables against `doc.info_sheets.first()` instead of `ds.info_sheet_id`
+### CB-981 — `table.insertRows` evaluates calculated variables against `doc.info_sheets.first()` instead of `ds.info_sheet_id`
 - **Severity:** `P2`
 - **Location:** `crates/engine/src/cmd/table/structure.rs:456,495,790-793,1249`, `crates/engine/src/cmd/table/multivariate.rs:497,655`
 - **Evidence:** `exec_insert_rows` unconditionally uses `doc.info_sheets.first().cloned()`, ignoring `ds.info_sheet_id`; `exec_duplicate_column` uses `ds.info_sheet_id` with fallback to `first()`; `exec_sort_rows` and `multivariate.rs` use only `ds.info_sheet_id`; `structure.rs` also calls non-cancellable formula evaluation.
 - **Trigger / Impact:** Inserting rows into a `MultipleVariables` sheet paired with a non-first `InfoSheet` evaluates info-constant formulas against the wrong `InfoSheet`.
 - **Suggested Fix:** Extract a single `resolve_info_sheet_for_data_sheet(doc, ds)` helper in `helpers.rs` and use `evaluate_data_sheet_calculated_variables_cancellable` across all four handlers.
 
-### CB-845 — `table.pasteLink` reads external delimited files from disk twice (double I/O and TOCTOU)
+### CB-982 — `table.pasteLink` reads external delimited files from disk twice (double I/O and TOCTOU)
 - **Severity:** `P2`
 - **Location:** `crates/engine/src/cmd/table/import.rs:89,333-339,360-362` (`build_paste_link_spec`, `exec_paste_link`, `resolve_initial_link_source_payload`)
 - **Evidence:** `build_paste_link_spec` reads the full file via `policy.read_delimited_text_file` to infer delimiter/decimal and discards the buffer, then `exec_paste_link` reads the exact same file from disk a second time.
 - **Trigger / Impact:** Doubles disk I/O and allocation for large CSV/TSV files and introduces a TOCTOU window between dialect inference and ingestion.
 - **Suggested Fix:** Return `(ImportLinkSpec, Option<OwnedSourcePayload>)` from `build_paste_link_spec` and pass the already-read buffer into `run_import_pipeline`.
 
-### CB-846 — Warning-dropping `recalculate_dirty_with_links` wrapper hides link warnings and failed dependent analyses across 7 call sites
+### CB-983 — Warning-dropping `recalculate_dirty_with_links` wrapper hides link warnings and failed dependent analyses across 7 call sites
 - **Severity:** `P2`
 - **Location:** `crates/engine/src/cmd/project.rs:33,93-101` (`recalculate_dirty_with_links`), `sheet/create_delete.rs:606,1016`, `sheet/clone_family.rs:88,411`, `table/import.rs:1271`, `table/simulate.rs:196,603`
 - **Evidence:** Despite `RecalcSummary` being `#[must_use]`, `recalculate_dirty_with_links` drops `link_warnings`, and 4 call sites (`let _ = ...`) also drop `failed_result_sheets`.
 - **Trigger / Impact:** Dependent analysis failures and link-refresh warnings triggered by sheet/import/simulate commands are silently swallowed.
 - **Suggested Fix:** Remove `recalculate_dirty_with_links` and route all callers through `recalculate_dirty_with_links_and_warnings`, propagating warnings and `failed_result_sheets`.
 
-### CB-847 — `table.setCell` fast path returns a different JSON payload schema than the general path
+### CB-984 — `table.setCell` fast path returns a different JSON payload schema than the general path
 - **Severity:** `P2`
 - **Location:** `crates/engine/src/cmd/table/cells.rs:192-205,228-252,294-303` (`fast_set_cell_outcome`, `exec_set_cell`)
 - **Evidence:** `fast_set_cell_outcome` omits `failed_count` and `failed_result_sheets` that `exec_set_cell` includes on the general path.
 - **Trigger / Impact:** Automation/MCP callers parsing `table.setCell` responses see inconsistent schemas depending on internal fast-path eligibility.
 - **Suggested Fix:** Include `"failed_count": 0_usize, "failed_result_sheets": []` in `fast_set_cell_outcome` (or construct via `TableRecalcOutcome::default()`).
 
-### CB-848 — Hand-rolled leap-year calendar math and duplicated UTC timestamp validation in `cmd/project.rs`
+### CB-985 — Hand-rolled leap-year calendar math and duplicated UTC timestamp validation in `cmd/project.rs`
 - **Severity:** `P2`
 - **Location:** `crates/engine/src/cmd/project.rs:105-123,1052-1119,1163-1179`, `crates/engine/src/cmd/table/exclude_clear.rs:259-269`
 - **Evidence:** `is_valid_iso8601_utc_timestamp` (`project.rs:1077-1089`) hand-rolls Gregorian leap-year/month-day math (conflicting with `AGENTS.md §1`), `exec_project_create_checkpoint` duplicates `resolve_optional_merged_at`, and `exec_exclude_cells_with_reason` skips ISO-8601 format validation on `timestamp_utc`.
 - **Trigger / Impact:** Policy violation and inconsistent UTC timestamp validation across commands.
 - **Suggested Fix:** Consolidate optional UTC timestamp resolution across `project.merge`, `project.createCheckpoint`, and `table.excludeCellsWithReason` without hand-rolled leap-year calendar math in `crates/engine`.
 
-### CB-849 — Monolithic `cmd/{table/import.rs, project.rs, helpers.rs}` with `too_many_arguments` and unnecessary `GraphSpec` cloning
+### CB-986 — Monolithic `cmd/{table/import.rs, project.rs, helpers.rs}` with `too_many_arguments` and unnecessary `GraphSpec` cloning
 - **Severity:** `P2`
 - **Location:** `crates/engine/src/cmd/table/import.rs:675` (2,373L), `crates/engine/src/cmd/project.rs` (1,541L), `crates/engine/src/cmd/helpers.rs:726-1052` (1,314L; `gs.spec.clone()` at `:918`)
 - **Evidence:** `table/import.rs` packs 7 import commands and a 9-arg `too_many_arguments` helper; `project.rs` mixes merge, I/O, `.pzfx`/`.prism` export, recalculation, and checkpoints; `helpers.rs` houses 325 lines of graph point-override logic that deep-clones `GraphSpec` at `:918` to avoid split-borrowing.
 - **Trigger / Impact:** High maintenance friction and avoidable `GraphSpec` clones when pruning point overrides.
 - **Suggested Fix:** Split `table/import.rs` and `project.rs` into submodules, group `import_into_existing_sheet` args into a struct, move point-override helpers into `cmd/graph/`, and split-borrow `gs.spec` fields.
 
-### CB-850 — Shadow schema structs (`ImportFilterSchema` vs `FilterObj`), manual JSON style parsing, and double schema validation in `cmd/`
+### CB-987 — Shadow schema structs (`ImportFilterSchema` vs `FilterObj`), manual JSON style parsing, and double schema validation in `cmd/`
 - **Severity:** `P2`
 - **Location:** `crates/engine/src/cmd/table/schema.rs:312-327,405-434`, `crates/engine/src/cmd/edit.rs:70-71,80-149`, `crates/engine/src/cmd/image.rs:28-65,178-227`, `crates/engine/src/cmd/project.rs:877,888`
 - **Evidence:** `#[allow(dead_code)] ImportFilterSchema` duplicates all 12 fields of `FilterObj` and already drifts on `decimate_every_k: 0`; `edit.rs` hand-parses 9 style keys in `parse_embedded_table_style`; `image.rs` rebuilds schemas and calls `parse_params` a second time on already-validated `Value`s; `project.rs:877` has a redundant `#[allow(dead_code)]`.
 - **Trigger / Impact:** Schema/deserializer drift and redundant runtime schema generation.
 - **Suggested Fix:** Merge `ImportFilterSchema` + `FilterObj` into one `#[derive(Deserialize, JsonSchema)]` struct, use typed structs directly in `edit.rs` and `image.rs`, and remove the stale `#[allow(dead_code)]`.
 
-### CB-851 — Duplicated unique-sheet-ID generators, redundant `HashMap -> BTreeMap` remap wrappers, and inconsistent `path`+`bytes_base64` handling
+### CB-988 — Duplicated unique-sheet-ID generators, redundant `HashMap -> BTreeMap` remap wrappers, and inconsistent `path`+`bytes_base64` handling
 - **Severity:** `P3`
 - **Location:** `crates/engine/src/cmd/helpers.rs:137-165,553-574,697-700`, `crates/engine/src/cmd/sheet/create_delete.rs:23-47`, `crates/engine/src/cmd/project.rs:185-199,568-585,641-655,831-941`, `crates/engine/src/cmd/table/simulate.rs:214-224`
 - **Evidence:** Four separate unique-sheet-ID generators (`table/simulate.rs` returns `Conflict` instead of `AlreadyExists`); 4 remap wrappers in `helpers.rs` copy `&HashMap` into a fresh `BTreeMap` on every call; `exec_project_export_pzfx`/`prism` duplicate export boilerplate; `project.rs` silently prefers `path` when both `path` and `bytes_base64` are supplied (unlike `image.rs:107-113`).
 - **Trigger / Impact:** Inconsistent error codes, redundant allocations during cloning, and silent parameter ignoring.
 - **Suggested Fix:** Consolidate unique-ID allocation on `ErrorCode::AlreadyExists`, use `BTreeMap` directly in `clone_family.rs`, share a `.pzfx`/`.prism` export helper, and reject mutually exclusive `path` + `bytes_base64`.
 
-### CB-852 — Raw `AnalysisSpec` creation bypasses semantic validation rules that only live in `apply_*_overrides`
+### CB-989 — Raw `AnalysisSpec` creation bypasses semantic validation rules that only live in `apply_*_overrides`
 - **Severity:** `P1`
 - **Location:** `crates/engine/src/cmd/analysis/mod.rs:903-984,1025-1049`, `crates/engine/src/cmd/analysis/descriptive.rs:512-598,689-731`, `crates/engine/src/cmd/analysis/regression_fit.rs:643-741,1131-1138,1208-1235,1271-1273`
 - **Evidence:** When a caller passes a raw `spec: { ... }`, `build_analysis_spec` skips `apply_*_overrides` and runs only `validate_*_spec_semantics`. Rules for `PValueStack.threshold`, `PowerAnalysis.{info_sheet_id, assumed_true_effect*}`, `LinearRegression.{fixed_point, deming_error}`, `Transform.{every_k_rows, sample_size, row_count, replicates}`, and `NonlinearRegression.max_iters >= 1` live only in `apply_*_overrides`.
 - **Trigger / Impact:** Raw `spec` payloads with `max_iters: 0`, `every_k_rows: 0`, `threshold: 2.0`, or invalid `info_sheet_id` bypass validation and commit invalid `AnalysisSpec`s.
 - **Suggested Fix:** Move all post-construction semantic checks into `validate_*_spec_semantics` and remove the duplicates from `apply_*_overrides`.
 
-### CB-853 — `graph.linkAxes` with `manual_limits` mutates `segments[0]` on broken axes without validating `GraphSpec`
+### CB-990 — `graph.linkAxes` with `manual_limits` mutates `segments[0]` on broken axes without validating `GraphSpec`
 - **Severity:** `P1`
 - **Location:** `crates/engine/src/cmd/graph/runners.rs:1574-1582,1661-1670` (`exec_graph_link_axes`)
 - **Evidence:** Writes `seg.min = Some(lo); seg.max = Some(hi)` directly to `segments.first_mut()` without checking `segments.len() == 1` (unlike `sync_linked_axis_after_edit:1491`) and without calling `g.spec.validate()`.
 - **Trigger / Impact:** Linking graphs with broken axes and `manual_limits` where `hi >= segments[1].min` commits an invalid `GraphSpec` (`InvalidAxisSegmentOrder`) that fails subsequent commands or save/reload.
 - **Suggested Fix:** Reject `manual_limits` when `segments.len() != 1` with `bad_input_ptr("/manual_limits", ...)` and validate every mutated member `GraphSpec` before committing.
 
-### CB-854 — `graph.formatSelectedPoints` silently treats arbitrary unknown `mode` strings as `"merge"`
+### CB-991 — `graph.formatSelectedPoints` silently treats arbitrary unknown `mode` strings as `"merge"`
 - **Severity:** `P1`
 - **Location:** `crates/engine/src/cmd/graph/runners.rs:444-500` (`exec_graph_format_selected_points`)
 - **Evidence:** Compares `mode` only against `"clear"` and `"replace"`; any other string (e.g. `"delete"`, `"remove"`, `"reset"`) falls through into `"merge"` without error.
 - **Trigger / Impact:** Misspelled or unsupported `mode` values silently mutate `point_overrides` instead of returning `BadInput` at `/mode`.
 - **Suggested Fix:** Parse `params.mode` into a closed `PointFormatMode { Merge, Replace, Clear }` enum rejecting unknown values with `bad_input_ptr("/mode", ...)`.
 
-### CB-855 — `layout.create` and `layout.setSpec` silently ignore unknown JSON fields due to `#[serde(flatten)]`
+### CB-992 — `layout.create` and `layout.setSpec` silently ignore unknown JSON fields due to `#[serde(flatten)]`
 - **Severity:** `Disproven` (was `P1`) — mitigated upstream by `parse_params` / `additionalProperties: false`
 - **Location:** `crates/engine/src/cmd/layout.rs:42-133` (`LayoutSpecFieldsParams`, `LayoutCreateParams`, `LayoutSetSpecParams`)
 - **Evidence:** Unlike the other 8 params structs in `layout.rs`, these three omit `#[serde(deny_unknown_fields)]` because of `#[serde(flatten)]`.
 - **Trigger / Impact:** Misspelled shorthand keys on `layout.create`/`layout.setSpec` are silently dropped instead of returning `BadInput`.
 - **Suggested Fix:** Either capture extra keys in `#[serde(flatten)] extra: Map<String, Value>` and reject non-empty `extra`, or share fields via a small macro with `#[serde(deny_unknown_fields)]`.
 
-### CB-856 — `apply_graph_preset_inner` updates `histogram.cumulative` without synchronizing `histogram.output_mode`
+### CB-993 — `apply_graph_preset_inner` updates `histogram.cumulative` without synchronizing `histogram.output_mode`
 - **Severity:** `P2`
 - **Location:** `crates/engine/src/cmd/graph_presets.rs:826-834` (`apply_graph_preset_inner`)
 - **Evidence:** Sets `spec.histogram.cumulative = cum` without calling `spec.histogram.output_mode = spec.histogram.output_mode.with_cumulative(cum)` (unlike `annotation_patch.rs:474-486`).
 - **Trigger / Impact:** Switching a histogram to `hist.cumulative` or `histogram_cumulative: true` leaves `cumulative` and `output_mode` out of sync.
 - **Suggested Fix:** Synchronize `spec.histogram.output_mode = spec.histogram.output_mode.with_cumulative(cum);` in `apply_graph_preset_inner`.
 
-### CB-857 — `layout.removePanel` leaves dangling panel IDs in `keep_own_axis_label_panel_ids`
+### CB-994 — `layout.removePanel` leaves dangling panel IDs in `keep_own_axis_label_panel_ids`
 - **Severity:** `P2`
 - **Location:** `crates/engine/src/cmd/layout.rs:556-558,945-950` (`exec_layout_add_panel`, `exec_layout_remove_panel`)
 - **Evidence:** `exec_layout_remove_panel` removes the item from `candidate_spec.items` without pruning `removed_id` from `keep_own_axis_label_panel_ids`.
 - **Trigger / Impact:** Removing an opted-out panel leaves stale IDs that a newly added panel with a recycled `panel-N` ID silently inherits.
 - **Suggested Fix:** Add `candidate_spec.keep_own_axis_label_panel_ids.retain(|pid| pid != &removed_id);` in `exec_layout_remove_panel`.
 
-### CB-858 — `graph.unlinkAxes` reports `mutated: true` on no-ops; `layout.addPanel` skips `margin_pt`/`gutter_pt` validation
+### CB-995 — `graph.unlinkAxes` reports `mutated: true` on no-ops; `layout.addPanel` skips `margin_pt`/`gutter_pt` validation
 - **Severity:** `P2`
 - **Location:** `crates/engine/src/cmd/graph/runners.rs:1732-1736` (`exec_graph_unlink_axes`), `crates/engine/src/cmd/layout.rs:166-172,1182-1183` (`resolve_panel_bounds`)
 - **Evidence:** `exec_graph_unlink_axes` always returns `CommandOutcome::mutated(...)` even when `removed_count == 0`. `resolve_panel_bounds` uses `margin_pt`/`gutter_pt` without checking `is_finite() && >= 0.0` despite `#[schemars(range(min = 0.0))]`.
 - **Trigger / Impact:** No-op unlinks push spurious undo entries and mark sessions dirty; negative/non-finite margins produce off-page or `NaN` panel bounds.
 - **Suggested Fix:** Set `mutated: removed_count > 0` in `exec_graph_unlink_axes` and validate `margin_pt`/`gutter_pt` in `resolve_panel_bounds`.
 
-### CB-859 — Brittle global string allowlists and JSON round-trip patching in `cmd/analysis/mod.rs`
+### CB-996 — Brittle global string allowlists and JSON round-trip patching in `cmd/analysis/mod.rs`
 - **Severity:** `P2`
 - **Location:** `crates/engine/src/cmd/analysis/mod.rs:300-330,713-728,1543-1938` (`patch_analysis_kind_fields` and 5 global key tables)
 - **Evidence:** ~270 lines of global flat string tables shared across every `AnalysisKind` variant have already required ad-hoc `&& !matches!(kind, ...)` collision carve-outs (`:1907-1911,1923`), silently ignore `null` for unlisted non-nullable keys (`:1917`), and serialize/deserialize the entire `AnalysisKind` through JSON on every patch.
 - **Trigger / Impact:** High lockstep maintenance cost and silent `null`-swallowing / cross-variant collision bugs.
 - **Suggested Fix:** Replace global flat string lists with per-variant metadata or typed per-family patch structs and reject `null` on non-nullable fields consistently.
 
-### CB-860 — Verbatim duplication across `cmd/layout.rs`, `cmd/graph/runners.rs`, and `cmd/analysis/descriptive.rs`
+### CB-997 — Verbatim duplication across `cmd/layout.rs`, `cmd/graph/runners.rs`, and `cmd/analysis/descriptive.rs`
 - **Severity:** `P2`
 - **Location:** `crates/engine/src/cmd/layout.rs:407-950,1256-1270,1469-1595`, `crates/engine/src/cmd/graph/runners.rs:202-230`, `crates/engine/src/cmd/graph/annotation_patch.rs:490-501`, `crates/engine/src/cmd/analysis/descriptive.rs:298-308,334-345`
 - **Evidence:** Panel selector resolution is duplicated 3× in `layout.rs` (with `NotFound` vs `BadInput` drift in `layout.updateImage`); clone-mutate-validate-commit is repeated 8× without `mutate_layout_sheet`; `is_default_frequency_y_title` is duplicated verbatim; histogram graph init is duplicated 3×; `parse_u8_count` and inline alphanumeric lowercasing duplicate `cmd/analysis` helpers.
 - **Trigger / Impact:** Error-semantics drift and unnecessary boilerplate across layout/graph/analysis commands.
 - **Suggested Fix:** Extract `resolve_layout_panel_index`, `mutate_layout_sheet`, `configure_histogram_from_frequency_spec`, and share `is_default_frequency_y_title`, `norm_alnum_lower`, and `parse_u64_json_value`.
 
-### CB-861 — Dead no-op `band_log_spacing`, stale `#[allow(dead_code)]`, and redundant lookups in `cmd/{analysis,layout}`
+### CB-998 — Dead no-op `band_log_spacing`, stale `#[allow(dead_code)]`, and redundant lookups in `cmd/{analysis,layout}`
 - **Severity:** `P3`
 - **Location:** `crates/engine/src/cmd/analysis/regression_fit.rs:933,1270`, `crates/engine/src/cmd/analysis/mod.rs:597-598,683-684,906,1552`, `crates/engine/src/cmd/analysis/descriptive.rs:139-141`, `crates/engine/src/cmd/layout.rs:682-687,704-706`
 - **Evidence:** `band_log_spacing` is parsed and immediately discarded (`let _ = ...`); `StatsPvalueStackParams` has a stale `#[allow(dead_code)]`; `exec_analysis_update_params` resolves `source_sheet_id` twice; `try_raw_analysis_spec` takes unused `_combined`; `layout_item_id` duplicates `item.id()`.
 - **Trigger / Impact:** Silent no-op parameter and minor dead/redundant code.
 - **Suggested Fix:** Wire or remove `band_log_spacing`, delete stale `#[allow(dead_code)]`, `_combined`, duplicate lookup, and `layout_item_id`, and reuse `layout_item_bounds_ref`.
 
-### CB-862 — Monolithic `cmd/{analysis,graph,layout}` files (1,709–1,996 LOC) and 9-arg `persist_mv_km_defaults`
+### CB-999 — Monolithic `cmd/{analysis,graph,layout}` files (1,709–1,996 LOC) and 9-arg `persist_mv_km_defaults`
 - **Severity:** `P3`
 - **Location:** `crates/engine/src/cmd/analysis/mod.rs` (1,996L), `crates/engine/src/cmd/graph/runners.rs` (1,841L), `crates/engine/src/cmd/analysis/regression_fit.rs` (1,808L), `crates/engine/src/cmd/layout.rs` (1,709L), `crates/engine/src/cmd/analysis/survival_multivariate.rs:130-141`
 - **Evidence:** Four files exceed 1,700 LOC mixing schemas, runners, parsers, and diagnostics; `persist_mv_km_defaults` suppresses `too_many_arguments` by unpacking 7 fields of `SurvivalAnalysisSpec::KaplanMeier` into 9 args.
 - **Trigger / Impact:** High cognitive load and merge-conflict hotspots.
 - **Suggested Fix:** Pass `&mut SurvivalAnalysisSpec` to `persist_mv_km_defaults` and split the 4 large files into focused submodules.
 
-### CB-863 — Minor validation and error-message drift in `cmd/analysis/compare_groups.rs`
+### CB-1000 — Minor validation and error-message drift in `cmd/analysis/compare_groups.rs`
 - **Severity:** `P3`
 - **Location:** `crates/engine/src/cmd/analysis/compare_groups.rs:176-178,527-531,633-635,697-718`
 - **Evidence:** `parse_opt_expected_proportions` accepts `>= 0.0` while `validate_contingency_spec_semantics` rejects `<= 0.0`; duplicated `control_column` error text omits `Scheffe` at `:177` while listing it at `:634`.
@@ -1226,224 +1226,224 @@ Append-only ledger for verified code-audit findings. Once findings are remediate
 - **Suggested Fix:** Align `parse_opt_expected_proportions` with `> 0.0` and share one constant for the `control_column` supported-methods message.
 
 
-### CB-864 — Modal input gate in `interaction.rs` ignores non-`CanvasDialog` modals
+### CB-1001 — Modal input gate in `interaction.rs` ignores non-`CanvasDialog` modals
 - **Severity:** `P1`
 - **Location:** `crates/ui-egui/src/interaction.rs:1387,1679` (`handle_text_input`, `handle_key_down`)
 - **Evidence:** Both functions compute `let modal_open = app.canvas_dialogs.active_dialog != ActiveDialog::None;` instead of calling `app.has_open_modal()` (`lib.rs:1023-1078`), which covers all 11 `ActiveModalKind` layers (`Preferences`, `FindReplace`, `UnsavedChanges`, `ImportWizard`, `ManageVariables`, `TransformModal`, etc.).
 - **Trigger / Impact:** When any non-`CanvasDialog` modal is open, workspace shortcuts (`Cmd+E`, `Cmd+C`, `Delete`, arrow navigation, inline typing) can fire behind the blocking modal.
 - **Suggested Fix:** Replace `app.canvas_dialogs.active_dialog != ActiveDialog::None` with `app.has_open_modal()` and route Escape/blocking via `app.active_modal_kind()`.
 
-### CB-865 — Divergent `sheet.select` split-pane sync and post-command bookkeeping across 7 `UiApp::execute_*` methods
+### CB-1002 — Divergent `sheet.select` split-pane sync and post-command bookkeeping across 7 `UiApp::execute_*` methods
 - **Severity:** `P1`
 - **Location:** `crates/ui-egui/src/lib.rs:710-723,1353-1411,1427-1450,1499-1514,1852-1874` (`finish_ui_command_execution`, `execute_control_command`, `execute_session_*`, `execute_*_with_journal`)
 - **Evidence:** `finish_ui_command_execution` passes `None` to `sync_split_after_sheet_select(None)`, dropping `prev_active`, whereas `execute_control_command` captures `prev_active` before execution and passes it — while bypassing `finish_ui_command_execution` and skipping `surface_figure_export_warnings`, `surface_pzfx_export_status`, and `surface_analysis_failure_status`.
 - **Trigger / Impact:** Split-pane focus differs between UI and control-driven `sheet.select`; figure-export and analysis notices are dropped on control-driven runs.
 - **Suggested Fix:** Capture `prev_active` in one unified private `execute_session_inner` helper and route all 7 methods through it and `finish_ui_command_execution`.
 
-### CB-866 — Full `ProjectDocument` deep-clones on 29 hot UI/intent paths instead of disjoint field borrows
+### CB-1003 — Full `ProjectDocument` deep-clones on 29 hot UI/intent paths instead of disjoint field borrows
 - **Severity:** `P1`
 - **Location:** `crates/ui-egui/src/lib.rs:1415,1443,1509`, `crates/ui-egui/src/interaction.rs:1361,1615-1619,1704`, `crates/ui-egui/src/egui_shell/intents/executors/workspace.rs:58,70,94,114,138`, `modals.rs:501,505,513,519,530`, `executors.rs:60,63,88`, `intents/mod.rs:1152,1155`, `find_replace.rs:38,46`, `shell_commands.rs:193,296,347,371`, `inspect_bridge/input.rs:1535`
 - **Evidence:** 29 hot interactive sites call `app.session.document().clone()` / `app.document().clone()` solely to pass `&doc` while mutating a disjoint field (`app.split`, `app.grid`, `app.nav`, `app.canvas_dialogs`). `finish_engine_intent_side_effects` (`executors.rs:59-64`) also duplicates `sync_split_after_sheet_select` / `sync_pin_invariants` already run in `finish_ui_command_execution` (cloning twice on `sheet.select`/`sheet.delete`).
 - **Trigger / Impact:** Every formula-bar keystroke, gallery search keystroke, `Cmd+E` exclusion, and sheet selection/deletion deep-clones the entire project document.
 - **Suggested Fix:** Borrow `let doc = app.session.document();` directly alongside `&mut app.<disjoint_field>` and deduplicate `finish_engine_intent_side_effects` vs `finish_ui_command_execution`.
 
-### CB-867 — `sync_info_notes_text_field` dispatches an engine command per keystroke and swallows errors
+### CB-1004 — `sync_info_notes_text_field` dispatches an engine command per keystroke and swallows errors
 - **Severity:** `P1`
 - **Location:** `crates/ui-egui/src/interaction.rs:1033-1041` (`sync_info_notes_text_field`)
 - **Evidence:** Invoked on every `TextInput`, `Backspace`, or `Delete` event in info-sheet notes textboxes, immediately calling `let _ = app.execute_command("info.setNotes", ...)`.
 - **Trigger / Impact:** Typing 100 characters creates 100 undo entries, 100 `sync_views()` passes, and silently drops any `EngineError`.
 - **Suggested Fix:** Buffer edits in `text_field_buffers`, commit `info.setNotes` on blur/Enter/save (or debounce/coalesce), and surface errors via `canvas_dialogs.publish_notice`.
 
-### CB-868 — Per-frame uncached Command Palette and inline search rebuilds (up to 3×/frame)
+### CB-1005 — Per-frame uncached Command Palette and inline search rebuilds (up to 3×/frame)
 - **Severity:** `P1`
 - **Location:** `crates/ui-egui/src/egui_shell/command_palette.rs:116-155,214-294` (`curated_menu_labels`, `filter_palette_commands`, `render_command_palette`), `crates/ui-egui/src/egui_shell/top_chrome/right_group.rs:291-304` (`consume_inline_search_keys`)
 - **Evidence:** Every frame the command palette is open, `query_unified` rebuilds the entire `curated_menu_bar(app)` tree into a fresh `HashMap`, clones `app.canvas_dialogs.command_palette`, runs `sync_shortcuts`, and fuzzy-ranks everything — up to 3× in one frame if ghost text, query edit, or scope pill activates. `consume_inline_search_keys` likewise re-runs `query_unified` every frame while focused.
 - **Trigger / Impact:** Heavy per-frame CPU and allocation churn whenever the command palette or inline search is open.
 - **Suggested Fix:** Cache `curated_menu_labels` and `query_unified` results keyed by `(query, doc_mutation_seq, active_sheet_id, locale, recents_len)`.
 
-### CB-869 — Mutating command `ui.graph.updateFigureStyle` is misclassified as read-only
+### CB-1006 — Mutating command `ui.graph.updateFigureStyle` is misclassified as read-only
 - **Severity:** `P1`
 - **Location:** `crates/ui-egui/src/control_io/host_routing.rs:167` (`is_read_only_ui_command`), `crates/ui-egui/src/control_io/ui_commands.rs:54-65` (`lookup_ui_command_handler`)
 - **Evidence:** `is_read_only_ui_command` includes `"ui.graph.updateFigureStyle"`, causing `is_command_read_only` to return `true`, even though `lookup_ui_command_handler` executes `graph.updateFigureStyle` and mutates `ProjectDocument`.
 - **Trigger / Impact:** Policy, batch, or host guards classify a document-mutating command as read-only.
 - **Suggested Fix:** Remove `"ui.graph.updateFigureStyle"` from `is_read_only_ui_command` and add a regression test.
 
-### CB-870 — `active_dialog_fingerprint` omits `ImportDataPreview`/`ImportReshape` state and allocates `Debug` strings every frame
+### CB-1007 — `active_dialog_fingerprint` omits `ImportDataPreview`/`ImportReshape` state and allocates `Debug` strings every frame
 - **Severity:** `P1`
 - **Location:** `crates/ui-egui/src/dialogs_canvas/mod.rs:193-202,493-545` (`active_dialog_fingerprint`), `crates/ui-egui/src/egui_shell/inspect_bridge/mod.rs:205-231`
 - **Evidence:** `ImportDataPreview` and `ImportReshape` return `true` from `allows_clean_backdrop_dismiss()`, yet `active_dialog_fingerprint` places both in the empty no-op arm (`:536-537`) because their draft state lives on `app.grid.import` / `import_reshape`. For all other dialogs, it calls `format!("{:?}", ...)` into a fresh heap `String` on every frame.
 - **Trigger / Impact:** Edits in Import Data Preview or Import Reshape are silently discarded on outside backdrop click; large modals incur per-frame `Debug` string allocations.
 - **Suggested Fix:** Include `app.grid.import` / `import_reshape` revision state in the fingerprint, and hash via a zero-allocation `fmt::Write` adapter or per-dialog revision counters.
 
-### CB-871 — Duplicate `is_batch_readonly_step` allowlist skips atomic rollback snapshots for UI-mutating and path-writing steps
+### CB-1008 — Duplicate `is_batch_readonly_step` allowlist skips atomic rollback snapshots for UI-mutating and path-writing steps
 - **Severity:** `P1`
 - **Location:** `crates/ui-egui/src/control_io/dispatch.rs:309-327,666-673` (`is_batch_readonly_step`, `handle_command_batch`)
 - **Evidence:** `is_batch_readonly_step` duplicates `host_routing::is_command_read_only` and unconditionally marks `ui.result.inspectDiagnostics`, `doc.export`, `render.pdf`, and `table.exportCsv` as read-only without checking params, skipping `rollback.baseline_session` / `rollback.ui_shell` snapshots in `atomic: true` batches.
 - **Trigger / Impact:** If step 0 is `ui.result.inspectDiagnostics` (mutating inspector UI state) and step 1 fails, `ui_shell` was never snapshotted and partial UI mutations are not rolled back; path-writing exports also diverge from `host_routing`.
 - **Suggested Fix:** Remove `is_batch_readonly_step` and gate rollback snapshots via `host_routing::is_command_read_only(&cmd_id, Some(&cmd_params))` (excluding UI-mutating commands from skipping `ui_shell` snapshots).
 
-### CB-872 — `UiApp` (33 fields) manually duplicated in `UiShellSnapshot` (26 fields) with cache-clearing drift
+### CB-1009 — `UiApp` (33 fields) manually duplicated in `UiShellSnapshot` (26 fields) with cache-clearing drift
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/lib.rs:255-282,397-431,542-629,1744-1778` (`UiShellSnapshot`, `UiApp`, `snapshot_ui_shell`, `restore_ui_shell`, `replace_session_preserving_policies`)
 - **Evidence:** `UiShellSnapshot` manually mirrors 26 fields of `UiApp`; `restore_ui_shell` clears `headless_egui` but not `screenshot_egui`, and `replace_session_preserving_policies` clears neither.
 - **Trigger / Impact:** Stale offscreen egui/screenshot caches survive rollbacks and session replacements; adding any `UiApp` field requires 4–5 manual lockstep edits.
 - **Suggested Fix:** Embed a single `UiShellState` struct inside `UiApp` so snapshot/restore is a single clone/assignment, and centralize `clear_offscreen_caches()`.
 
-### CB-873 — `evaluate_edit_params_widget` eagerly scans RM table blocks on every widget evaluation
+### CB-1010 — `evaluate_edit_params_widget` eagerly scans RM table blocks on every widget evaluation
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/modal_predicates.rs:126-174,1120` (`evaluate_edit_params_widget`, `is_reml_mixed_effects_active`)
 - **Evidence:** Line 1120 unconditionally computes `is_reml_mixed_effects_active(edit, doc)` (allocating a `Vec<usize>` and scanning all rows of the source `DataSheet`) before branching on `widget_id`, even for unrelated widgets.
 - **Trigger / Impact:** Repeated `O(rows * cols)` scans and allocations per widget per frame on large repeated-measures tables.
 - **Suggested Fix:** Compute `reml_active` lazily only inside sphericity/post-hoc branches (or cache once per frame/dialog revision).
 
-### CB-874 — `handle_key_down` resolves the same shortcut candidate up to 5 times per loop iteration
+### CB-1011 — `handle_key_down` resolves the same shortcut candidate up to 5 times per loop iteration
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/interaction.rs:1787-1840` (`handle_key_down`)
 - **Evidence:** Calls `resolve_result_sheet_for_shortcut` inside the loop and calls `app.shortcuts.handle_key_combo_for_context` up to 5 times (`:1791,1796,1804,1810,1829`) for the exact same candidate.
 - **Trigger / Impact:** Redundant string normalization/registry scans on every keypress and fragile repeated conditions.
 - **Suggested Fix:** Hoist `on_result_sheet` above the loop, resolve `matched` once per candidate, and `match matched.command_id.as_str()`.
 
-### CB-875 — `with_screenshot_output` drops warm `ScreenshotEguiCache` on errors and clobbers `egui_views`; `inspect_egui_shell_snapshot` rebuilds `egui::Context` every call
+### CB-1012 — `with_screenshot_output` drops warm `ScreenshotEguiCache` on errors and clobbers `egui_views`; `inspect_egui_shell_snapshot` rebuilds `egui::Context` every call
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/headless_render.rs:107-133,148-228` (`inspect_egui_shell_snapshot`, `with_screenshot_output`)
 - **Evidence:** `with_screenshot_output` takes `self.screenshot_egui` at `:148` and drops it if `render_fn(...)?` at `:218` returns `Err`; `:215` overwrites all of `self.egui_views` after `run_settled_egui_on_ctx` commits settled intents. `inspect_egui_shell_snapshot` constructs and drops a fresh `egui::Context::default()` on every call instead of reusing `self.headless_egui`.
 - **Trigger / Impact:** Cold font/texture rebuilds after any failed screenshot crop, lost `egui_views` updates on settlement, and per-call `egui::Context` churn on `ui.inspect`.
 - **Suggested Fix:** Restore `cache` into `self.screenshot_egui` before propagating `Err`, restore only screenshot-specific flags on `egui_views`, and reuse `self.headless_egui` in `inspect_egui_shell_snapshot`.
 
-### CB-876 — Inaccurate `read_only` metadata, wrong frozen-sheet disabled reason, and duplicated lockstep tables in `menus/tooltips.rs`
+### CB-1013 — Inaccurate `read_only` metadata, wrong frozen-sheet disabled reason, and duplicated lockstep tables in `menus/tooltips.rs`
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/menus/tooltips.rs:103-118,185-311,464-568`
 - **Evidence:** Line 197 marks mutating UI commands (`ui.table.clear`, `ui.info.removeConstant`, `ui.layout.bringToFront`, `ui.graph.updateFigureStyle`, `ui.canvas.applyPreset`, etc.) as `read_only: true`. Line 521 reports `"tooltip.disabled.need_sheet"` for `"sheet.delete"` even when disabled because `ds.frozen == true`. `sort_rows_disabled_reason_*` is duplicated twice, and `ui_command_menu_info` (108 lines) is a separate lockstep match over `UI_COMMANDS` scanned linearly per menu item.
 - **Trigger / Impact:** Wrong `read_only` metadata, misleading disabled tooltip on frozen sheets, and 4-way lockstep table maintenance.
 - **Suggested Fix:** Move `menu_key`, `menu_path`, and `read_only` onto `UiCommandSpec`, check `ds.frozen` for `"sheet.delete"`, unify `sort_rows_disabled_reason`, and index `UI_COMMANDS` via `OnceLock<HashMap>` or binary search.
 
-### CB-877 — Monolithic stringly-typed widget/predicate dispatch in `interaction.rs` and `modal_predicates.rs`
+### CB-1014 — Monolithic stringly-typed widget/predicate dispatch in `interaction.rs` and `modal_predicates.rs`
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/interaction.rs:25-72,829-1450` (2,251L), `crates/ui-egui/src/modal_predicates.rs:203,268,1039-1076,1249-1341` (1,748L)
 - **Evidence:** `interaction.rs` maintains 7 separate textbox widget-ID matchers with duplicate entries already creeping in (`:1425-1436`); `modal_predicates.rs` duplicates a 20-variant `MultiplicityMethod` parser twice (`:1265-1336`), duplicates bootstrap CI validation (`:1039-1076`), and passes an unused `control_col` parameter to `apply_r2_gaussian_toggle`.
 - **Trigger / Impact:** High defect surface when adding/renaming widget IDs or multiplicity methods.
 - **Suggested Fix:** Split `interaction.rs` into submodules backed by a declarative widget-field table, unify `MultiplicityMethod` lookup and `validate_bootstrap_ci`, and remove unused `control_col`.
 
-### CB-878 — ~460 lines of dead legacy toolbar fit solvers in `egui_shell/top_bar_fit.rs`
+### CB-1015 — ~460 lines of dead legacy toolbar fit solvers in `egui_shell/top_bar_fit.rs`
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/top_bar_fit.rs:12-89,172-479` (`fit_right_group`, `fit_unified_toolbar`, `fit_unified_toolbar_with_gallery`)
 - **Evidence:** Zero production callers anywhere in `crates/` or `apps/`; live chrome uses `fit_captioned_toolbar_band` and `specimen.rs` uses `fit_ranked_toolbar`.
 - **Trigger / Impact:** ~460 production lines (+ ~200 test lines) of superseded dead code.
 - **Suggested Fix:** Delete `fit_right_group`, `fit_unified_toolbar*`, and their dead helper types/tests.
 
-### CB-879 — Unreachable vestigial `kind_menu` code and duplicate per-frame `summarize_sheet_links` in `status_footer.rs`
+### CB-1016 — Unreachable vestigial `kind_menu` code and duplicate per-frame `summarize_sheet_links` in `status_footer.rs`
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/status_footer.rs:603,636,659,832-841,1292,1322-1367,1475,1658-1659,1708,2222-2269,2531,2570`
 - **Evidence:** `render_footer_navigation_cluster` unconditionally sets `kind_menu_open = false; kind_menu_anchor = None;` and `solve_footer_collapse_state` hardcodes `collapse_kind_buttons: true`, leaving ~110 lines of `FooterKindDef`/popover code unreachable. `render_status_footer` also calls `summarize_sheet_links` at `:2531` just for `.is_some()` and then `render_footer_navigation_cluster` calls it again at `:1708`.
 - **Trigger / Impact:** Dead state/popover code in a 2,918-line file and redundant per-frame link-region scanning.
 - **Suggested Fix:** Remove dead `kind_menu` code and compute `summarize_sheet_links` once per frame in `render_status_footer`.
 
-### CB-880 — Monolithic 916-line `collect_captioned_groups` with dead `params_btn` allocation and 35+ unlocalized English labels
+### CB-1017 — Monolithic 916-line `collect_captioned_groups` with dead `params_btn` allocation and 35+ unlocalized English labels
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/top_chrome/tier2_groups.rs:75-122,208-1123` (`quick_analysis_shortcuts_for_sheet`, `collect_captioned_groups`)
 - **Evidence:** 916-line function constructs `params_btn` at `:429-432` every frame and immediately discards it at `:465` (`let _ = params_btn;`), and hardcodes 35+ user-facing ribbon labels and disabled reasons in English instead of calling `tr(locale, ...)`.
 - **Trigger / Impact:** Broken localization across the Tier-2 ribbon in non-English locales, wasted per-frame allocation, and high maintenance cost.
 - **Suggested Fix:** Delete `params_btn`, route all visible labels/disabled reasons through `tr(locale, ...)`, and split `collect_captioned_groups` into per-context helpers.
 
-### CB-881 — Navigator delete-confirm modal bypasses `ui_kit` buttons and `show_modal_shell` footer slot
+### CB-1018 — Navigator delete-confirm modal bypasses `ui_kit` buttons and `show_modal_shell` footer slot
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/leading_dock/context_menu.rs:442-535` (`render_navigator_delete_confirm_modal`)
 - **Evidence:** Passes an empty footer closure `|_, _, _| {}` to `show_modal_shell` and renders raw `ui.button(...)` inside the body with hardcoded `10.0` spacing and two hand-rolled 20-line `meta.record_response` blocks.
 - **Trigger / Impact:** Destructive confirmation buttons lose `ui_kit` hit-target sizing, `ButtonRole::Danger` styling, keyboard focus ring, and pinned modal footer alignment.
 - **Suggested Fix:** Move Cancel and Delete into `show_modal_shell`'s footer closure using `ui_kit::secondary_button` / `ui_kit::button(ButtonRole::Danger)`.
 
-### CB-882 — Duplicated intent pre-/post-processing and divergent `sheet_id` backfill in `egui_shell/intents/`
+### CB-1019 — Duplicated intent pre-/post-processing and divergent `sheet_id` backfill in `egui_shell/intents/`
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/intents/mod.rs:1117-1158`, `crates/ui-egui/src/egui_shell/intents/executors.rs:46-91,121-174`, `crates/ui-egui/src/egui_shell/intents/executors/modals.rs:626-707`
 - **Evidence:** `executors.rs` inlines copies of `fill_default_sheet_id_for_exec` and `fill_default_sheet_id_for_wire` (with drift: `Exec` backfills empty `""` while wire `EngineCommand` only checks `is_none()`), duplicates `finish_incremental_engine_side_effects` with an unused `_select_mode_is_family` parameter, and `ResolveUnsavedChanges` repeats the same 20-line save-handoff block three times.
 - **Trigger / Impact:** Drift risk between typed, wire, and incremental commit paths.
 - **Suggested Fix:** Reuse the shared backfill/finalizer helpers (aligning empty-string handling), drop `_select_mode_is_family`, and extract `save_before_transition` in `modals.rs`.
 
-### CB-883 — Hardcoded dark-mode scrim and raw `egui::Window` constants in `command_palette.rs`
+### CB-1020 — Hardcoded dark-mode scrim and raw `egui::Window` constants in `command_palette.rs`
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/command_palette.rs:172-248,286-298` (`render_command_palette`)
 - **Evidence:** Hardcodes `Color32::from_black_alpha(150)` for dark mode instead of `tokens.scrim` and hardcodes spacing/row heights (`4.0`, `34.0`, `32.0`) instead of `tokens.metrics`.
 - **Trigger / Impact:** Dark/High-Contrast scrim opacity and spacing drift from the rest of the modal system.
 - **Suggested Fix:** Use `tokens.scrim` unconditionally and derive layout constants from `tokens.metrics`.
 
-### CB-884 — Monolithic `status_footer.rs` (2,918L) and `icons.rs` (2,573L)
+### CB-1021 — Monolithic `status_footer.rs` (2,918L) and `icons.rs` (2,573L)
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/status_footer.rs:1-2918`, `crates/ui-egui/src/egui_shell/icons.rs:1-2573`
 - **Evidence:** `status_footer.rs` bundles quick-stats math/telemetry, link-health aggregation, collapse solver, and 300+ LOC widget/popover renderers; `icons.rs` bundles the icon catalog, a 1,300-line SVG path parser, rasterizer, and texture caching (with duplicated cache-insert logic in `icon_texture` / `icon_texture_colored`).
 - **Trigger / Impact:** High cognitive load and merge-conflict hotspots.
 - **Suggested Fix:** Split into `status_footer/{mod,quick_stats,links,layout_fit,popovers}.rs` and `icons/{mod,catalog,svg_parser,raster,cache}.rs`.
 
-### CB-885 — Every control-channel request parses JSON twice (up to 3× for pre-auth inline token)
+### CB-1022 — Every control-channel request parses JSON twice (up to 3× for pre-auth inline token)
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/control_io/transport.rs:503-509,582-583,1077-1095,1221-1226` (`guard_control_line`, `handle_authenticated_control_line_outcome`, `extract_best_effort_request_id`)
 - **Evidence:** `extract_best_effort_request_id(line)` runs a full `serde_json::from_str::<Value>(line)` *before* `catch_unwind` even though the result is only used inside the `Err(payload)` panic arm, and the normal path immediately parses `line` again.
 - **Trigger / Impact:** Doubles JSON parsing CPU and heap allocations on every control request (up to 16 MiB frames).
 - **Suggested Fix:** Move `extract_best_effort_request_id(line)` inside the `Err(payload)` arm of `catch_unwind`.
 
-### CB-886 — `ImportState` retains multi-megabyte raw file buffers after commit and deep-clones them on commit and `snapshot_ui_shell()`
+### CB-1023 — `ImportState` retains multi-megabyte raw file buffers after commit and deep-clones them on commit and `snapshot_ui_shell()`
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/import_state/mod.rs:356-358`, `crates/ui-egui/src/import_state/commit/mod.rs:72,189,220,234,335`, `crates/ui-egui/src/lib.rs:542-546`
 - **Evidence:** `commit_spreadsheet_import_preview` clones the entire `ImportState` (including `raw_text` and `raw_bytes_cache`) at `:72`, and neither `commit_spreadsheet_import_preview` nor `commit_wizard` clears those buffers on close; `snapshot_ui_shell()` subsequently deep-clones them on every atomic batch.
 - **Trigger / Impact:** Peak memory doubles during import commit and raw file buffers remain resident and get re-cloned on subsequent rollbacks.
 - **Suggested Fix:** Clear `raw_text`/`raw_bytes_cache` on commit/cancel and store `raw_bytes_cache` in `Arc<[u8]>` (or borrow fields instead of cloning `ImportState`).
 
-### CB-887 — `serve_control_stream_loop` / `read_bounded_control_line` duplicates framing with weaker pre-auth limits, unchecked slicing, and no `EINTR` retry
+### CB-1024 — `serve_control_stream_loop` / `read_bounded_control_line` duplicates framing with weaker pre-auth limits, unchecked slicing, and no `EINTR` retry
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/control_io/transport.rs:459-463,1019-1061,1291-1314` (`serve_control_stream_loop`, `read_bounded_control_line`, `run_headless_accept_loop`)
 - **Evidence:** `read_bounded_control_line` duplicates `read_bounded_control_line_with_eviction` without `EINTR` retry and with unchecked `&avail[..take]` (`:1303`); `serve_control_stream_loop` passes 16 MiB `MAX_CONTROL_LINE_BYTES` even before auth instead of 64 KiB `MAX_PRE_AUTH_CONTROL_LINE_BYTES`; `run_headless_accept_loop` duplicates `build_control_stream_evict_hook`.
 - **Trigger / Impact:** Stream-based control connections abort on `EINTR` and accept 16 MiB pre-auth frames; security-hardening drift between TCP and stream paths.
 - **Suggested Fix:** Consolidate onto one bounded reader with `EINTR` retry and checked slicing, enforce `MAX_PRE_AUTH_CONTROL_LINE_BYTES` pre-auth in `serve_control_stream_loop`, and reuse `build_control_stream_evict_hook`.
 
-### CB-888 — Dead duplicate struct `GridQuickStats` and write-only `GridViewState::extended_stats`
+### CB-1025 — Dead duplicate struct `GridQuickStats` and write-only `GridViewState::extended_stats`
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/grid_view/quick_stats.rs:16-141`, `crates/ui-egui/src/grid_view/mod.rs:66`
 - **Evidence:** `GridQuickStats` mirrors `curvebook_tools::SelectionQuickStats` 1:1 and is populated on every selection refresh, with zero production readers anywhere in the workspace.
 - **Trigger / Impact:** Dead state cloned on every `snapshot_ui_shell()` and unnecessary wrapper code.
 - **Suggested Fix:** Remove `GridQuickStats` and `GridViewState::extended_stats`, updating the 3 test files to read `SelectionQuickStats` directly.
 
-### CB-889 — Divergent cell-clearing behavior between keyboard `Delete`/`Backspace` and `ui.table.clear`
+### CB-1026 — Divergent cell-clearing behavior between keyboard `Delete`/`Backspace` and `ui.table.clear`
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/grid_view/navigation/input.rs:357-388` (`prepare_clear_selected_cells`) vs `crates/ui-egui/src/control_io/ui_commands/table_and_graph.rs:285-378` (`dispatch_ui_table_clear`)
 - **Evidence:** Keyboard `Delete`/`Backspace` checks `ds.frozen` and `linked_regions` but ignores `active_x_cell`, whereas `ui.table.clear` handles `active_x_cell` but omits `ds.frozen` / `linked_regions` pre-checks.
 - **Trigger / Impact:** Pressing `Delete` on an X-column cell fails to clear it, while `ui.table.clear` behaves inconsistently on frozen/linked sheets.
 - **Suggested Fix:** Share one grid-clear planner in `grid_view` that checks `ds.frozen`, `active_x_cell`, `linked_regions`, and Y-cell selection uniformly.
 
-### CB-890 — Monolithic `control_io`/`dialogs_canvas`/`import_state` modules and 4× duplicated `TableKind` wire-name helpers
+### CB-1027 — Monolithic `control_io`/`dialogs_canvas`/`import_state` modules and 4× duplicated `TableKind` wire-name helpers
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/control_io/host_routing.rs` (1,828L), `transport.rs` (1,685L), `dialogs_canvas/edit_params.rs` (1,591L), `import_state/mod.rs` (1,580L), `dialogs_canvas/workspace_dialogs.rs:386` (1,324L), `import_state/reshape.rs:343`, `import_state/commit/paste.rs:62`, `import_state/commit/mod.rs:97`
 - **Evidence:** Four separate `TableKind` -> wire-string converters exist across `dialogs_canvas` and `import_state`, and five 1.3K–1.8K LOC files bundle unrelated routing/dialog concerns.
 - **Trigger / Impact:** Merge-conflict hotspots and risk of wire-name drift when adding `TableKind` variants.
 - **Suggested Fix:** Expose a single `TableKind::as_wire_name()` helper and split the monolithic modules along cohesive responsibilities.
 
-### CB-891 — Duplicated 17-locale match tables, dead `EXTRA_SHARD_CATALOGS`, and mixed-concern `theme.rs`
+### CB-1028 — Duplicated 17-locale match tables, dead `EXTRA_SHARD_CATALOGS`, and mixed-concern `theme.rs`
 - **Severity:** `P3`
 - **Location:** `crates/ui-egui/src/i18n.rs:17-74,85-272,382-441`, `crates/ui-egui/src/theme.rs:648-1024`
 - **Evidence:** `i18n.rs` repeats 17 locale codes across 4 match tables with magic `idx == 15 || idx == 16` in `is_rtl_locale`, plus permanently-empty `EXTRA_SHARD_CATALOGS` loops; `theme.rs` mixes color tokens with ~380 lines of TrueType `FontBook` loading/shaping.
 - **Trigger / Impact:** Adding/reordering locales requires 5 lockstep edits and risks breaking RTL detection; `theme.rs` mixes unrelated domains.
 - **Suggested Fix:** Consolidate locales into a single `const LOCALE_META` table, delete dead `EXTRA_SHARD_CATALOGS`, and extract `FontBook` to `font_book.rs`.
 
-### CB-892 — Duplicated BiDi isolation loop, fragmented `preferences.rs`, redundant slot wrappers, and legacy module aliases
+### CB-1029 — Duplicated BiDi isolation loop, fragmented `preferences.rs`, redundant slot wrappers, and legacy module aliases
 - **Severity:** `P3`
 - **Location:** `crates/ui-egui/src/text_bridge.rs:615-706`, `crates/ui-egui/src/preferences.rs:1-48`, `crates/ui-egui/src/headless_render.rs:13-81`, `crates/ui-egui/src/lib.rs:13,21-22,285-330`
 - **Evidence:** `isolate_rtl_scientific_spans` duplicates `isolate_rtl_scientific_spans_with_spans`; `preferences.rs` (48L) splits one `PreferencesFile.extra` helper out of `workspace_prefs.rs`; 5 hand-rolled equality-ignoring slot wrappers repeat identical boilerplate; 3 legacy module aliases (`dialogs_r9`, `import_paste`, `import_preview_state`) remain only for 2 test files.
 - **Trigger / Impact:** Unnecessary duplication and module sprawl.
 - **Suggested Fix:** Share one BiDi isolation core, fold `preferences.rs` into `workspace_prefs.rs`, use a generic `EqIgnore<T>` slot wrapper, and remove legacy aliases after updating the 2 test imports.
 
-### CB-893 — Positional argument bloat and 13 `#[allow(clippy::too_many_arguments)]` in `egui_shell/form_ctx.rs`
+### CB-1030 — Positional argument bloat and 13 `#[allow(clippy::too_many_arguments)]` in `egui_shell/form_ctx.rs`
 - **Severity:** `P3`
 - **Location:** `crates/ui-egui/src/egui_shell/form_ctx.rs:275,291,324,355,372,405,479,831,891,924,968,1010,1144`
 - **Evidence:** Six `record_*` helpers unpack 8–9 positional args only to build `FrameInspectEntryInput`, and six numeric input helpers take 8–10 positional args despite `F64InputSpec` already existing in the same file.
 - **Trigger / Impact:** Positional `&str`/`bool` swap risk and 13 clippy suppressions.
 - **Suggested Fix:** Accept `FrameInspectEntryInput<'_>` directly on `record_*` and bundle numeric field params into `ValidatedF64Spec<'_>` / `DraftF64Spec<'_>`.
 
-### CB-894 — Duplicated fixed-point span rasterizer and dead artifact in `egui_shell/rasterizer.rs`
+### CB-1031 — Duplicated fixed-point span rasterizer and dead artifact in `egui_shell/rasterizer.rs`
 - **Severity:** `P3`
 - **Location:** `crates/ui-egui/src/egui_shell/rasterizer.rs:356-565` (`rasterize_axis_aligned_white_tex_span`, `rasterize_axis_aligned_tinted_tex_span`, dead `let _ = &mut u;` at `:477`)
 - **Evidence:** Both functions duplicate ~100 lines of UV clamping, row slicing, nearest fast-path, and 4-tap bilinear fixed-point math, with a dead `let _ = &mut u;` on line 477.
 - **Trigger / Impact:** Dual maintenance of low-level fixed-point sampling math.
 - **Suggested Fix:** Consolidate into `rasterize_axis_aligned_tex_span<const TINTED: bool>` and remove line 477.
 
-### CB-895 — Redundant `#[allow(...)]` suppressions, `single_step` underflow hazard, and double quick-stats refresh in `grid_view` / `control_io`
+### CB-1032 — Redundant `#[allow(...)]` suppressions, `single_step` underflow hazard, and double quick-stats refresh in `grid_view` / `control_io`
 - **Severity:** `P3`
 - **Location:** `crates/ui-egui/src/grid_view/mod.rs:23,31,38`, `crates/ui-egui/src/grid_view/navigation/input.rs:16-23,90,451-476`, `crates/ui-egui/src/grid_view/navigation/mod.rs:739`, `crates/ui-egui/src/control_io/transport.rs:255`
 - **Evidence:** `grid_view/mod.rs` hides dead re-exports behind `#[allow(unused_imports)]`; `admit_pre_auth` erases 3 failure modes into `Result<_, ()>`; `single_step` uses unchecked `total_rows - 1`/`total_flat - 1`; `apply_grid_nav_event` calls `refresh_selection_stats` twice per keypress.
@@ -1451,231 +1451,231 @@ Append-only ledger for verified code-audit findings. Once findings are remediate
 - **Suggested Fix:** Remove dead re-exports, return typed `ControlAdmissionError`, use `saturating_sub(1)` in `single_step`, and drop the duplicate `refresh_selection_stats` call.
 
 
-### CB-896 — Unconditional full `ProjectDocument` deep-clone on every buffered studio edit flush
+### CB-1033 — Unconditional full `ProjectDocument` deep-clone on every buffered studio edit flush
 - **Severity:** `P1`
 - **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/mod.rs:861-901,951` (`take_next_queued_buffered_command*`, `take_pending_buffered_command*`, `take_all_pending_buffered_commands`)
 - **Evidence:** `take_next_queued_buffered_command` and `take_pending_buffered_command` wrap `doc` in `Cow::Borrowed(doc)`, then call `apply_pending_op_to_staged_doc(staged_doc.to_mut(), ...)` (deep-cloning `ProjectDocument`) before immediately returning `Some(cmd)` and dropping `staged_doc`. `take_all_pending_buffered_commands` likewise calls `staged_doc.to_mut()` even on the final edit.
 - **Trigger / Impact:** Every studio spinner/slider settle deep-clones the entire workbook only to discard it immediately, causing frame hitches on large projects.
 - **Suggested Fix:** Only call `staged_doc.to_mut()` when additional queued/pending edits remain, or stage only the affected `GraphSheet`/`LayoutSheet` in a per-sheet overlay map.
 
-### CB-897 — Copying `GeneratedSequence` X cells copies empty strings; sequence evaluation duplicated with unchecked `row as i32`
+### CB-1034 — Copying `GeneratedSequence` X cells copies empty strings; sequence evaluation duplicated with unchecked `row as i32`
 - **Severity:** `P1`
 - **Location:** `crates/ui-egui/src/egui_shell/data_grid/shortcuts.rs:29-46` (`copy_x_range_to_clipboard`), `data_grid/multi_archetype/body.rs:249-260`, `sheet_find_bar.rs:480-494`
 - **Evidence:** `body.rs` and `sheet_find_bar.rs` duplicate `XColumnMode::GeneratedSequence` evaluation with unchecked `row as i32`, whereas `copy_x_range_to_clipboard` calls `ds.archetype.x_or_time_cell(row, subcol)` and ignores `GeneratedSequence`.
 - **Trigger / Impact:** Copying X-column cells on `GeneratedSequence` XY tables copies empty strings despite displaying and finding generated numbers; `row as i32` wraps if `row > i32::MAX`.
 - **Suggested Fix:** Add one canonical `effective_x_or_time_cell(ds, row, subcol)` using `i32::try_from(row)` with `powf` fallback and call it from `body.rs`, `sheet_find_bar.rs`, and `shortcuts.rs`.
 
-### CB-898 — `sheet_find_bar.rs` passes query value as AccessKit label and bypasses `tr()` / `show_tooltip`
+### CB-1035 — `sheet_find_bar.rs` passes query value as AccessKit label and bypasses `tr()` / `show_tooltip`
 - **Severity:** `P1`
 - **Location:** `crates/ui-egui/src/egui_shell/sheet_find_bar.rs:761,780-912` (`render_toggle_pill`, `render_find_bar_controls`)
 - **Evidence:** Lines 799–800 pass `q_val` (the user's query text) to `WidgetInfo::labeled(egui::Role::TextInput, true, q_val.clone())` instead of `"Find in sheet"`. All strings in the Find bar are hardcoded English bypassing `tr()`, and tooltips call raw `on_hover_text` instead of `ui_kit::show_tooltip`.
 - **Trigger / Impact:** When opened with an empty query, AccessKit reports an empty accessible name `""` on the search box (violating `docs/interface-design.md §9.1`), and non-English locales render an entirely English Find bar.
 - **Suggested Fix:** Label the search input with the localized `"Find in sheet"` string, migrate all Find bar copy to `tr()`, and use `ui_kit::show_tooltip`.
 
-### CB-899 — Unbounded `ctx.data` scene/GPU texture cache leak, sync failure retry loop, and `paper_white` tint in `canvas_view/async_raster.rs`
+### CB-1036 — Unbounded `ctx.data` scene/GPU texture cache leak, sync failure retry loop, and `paper_white` tint in `canvas_view/async_raster.rs`
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/canvas_view/async_raster.rs:286-303,448-465,490-590` (`resolve_cached_scene_entry`, `upload_canvas_texture`, `render_gallery_scene_thumbnail`)
 - **Evidence:** `CachedCompiledScene` and `GalleryThumbSlotMeta` + GPU `TextureHandle` are stored in `ctx.data` keyed by `sheet_id` with no eviction on sheet deletion or project switch. The sync failure branch (`:534-549`) never caches `failed: true`, re-running `render_scene` every frame. Lines 523/546/564 pass `tokens.paper_white` as `painter.image` tint instead of `Color32::WHITE`.
 - **Trigger / Impact:** Long sessions leak scenes and GPU textures; failing gallery thumbnails burn CPU every frame in sync mode; non-`#FFFFFF` `paper_white` themes tint thumbnails.
 - **Suggested Fix:** Bound/prune scene and thumbnail caches against active document sheet IDs on `mutation_seq` change, cache `failed: true` in sync mode, and pass `Color32::WHITE` tint.
 
-### CB-900 — Per-frame wasted Kaplan-Meier cohort/tick recomputation and dead struct fields in `canvas_view/graph_overlays.rs`
+### CB-1037 — Per-frame wasted Kaplan-Meier cohort/tick recomputation and dead struct fields in `canvas_view/graph_overlays.rs`
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/canvas_view/graph_overlays.rs:345-370,456-501` (`KmCohortRiskRow`, `render_km_number_at_risk_track`, `build_km_risk_rows`)
 - **Evidence:** Every frame on a survival graph, `render_km_number_at_risk_track` scans `scene.primitives` and runs `build_km_risk_rows` (allocating per-cohort vectors, strings, and counts) solely to read `rows.len()` for AccessKit metadata and immediately drops the `Vec<KmCohortRiskRow>` (`#[allow(dead_code)]` at `:346`).
 - **Trigger / Impact:** Avoidable `O(cohorts * rows * ticks)` per-frame allocations on survival graphs and suppressed dead code.
 - **Suggested Fix:** Compute only the cohort count (or cache on `CachedCompiledScene` per `mutation_seq`) and delete unused `KmCohortRiskRow` fields / `#[allow(dead_code)]`.
 
-### CB-901 — ~100-line duplication between Graph and Layout inline text editors with Cmd+Z drift
+### CB-1038 — ~100-line duplication between Graph and Layout inline text editors with Cmd+Z drift
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/canvas_view/embedded_objects.rs:486-578` (`render_inline_textbox_editor`) vs `canvas_view/layout_hud.rs:1066-1169` (`render_layout_inline_callout_editor`)
 - **Evidence:** Both duplicate ~95 lines of rect clamping, painting, `multiline_text_edit`, focus, and Escape/Enter commit logic with hardcoded English labels. Only `layout_hud.rs` handles unmodified `Cmd+Z` undo (`:1098-1099,1146-1150`) and requires `#[allow(clippy::too_many_arguments)]`.
 - **Trigger / Impact:** Inconsistent undo UX between graph textboxes and layout callouts and doubled maintenance surface.
 - **Suggested Fix:** Extract a shared `render_canvas_inline_markdown_editor` returning a typed outcome enum with localized labels via `tr()`.
 
-### CB-902 — `compute_auto_axis_bounds` produces inverted `(min > max)` bounds for constant negative `Reciprocal` axes
+### CB-1039 — `compute_auto_axis_bounds` produces inverted `(min > max)` bounds for constant negative `Reciprocal` axes
 - **Severity:** `P3` (downgraded from `P2` in Phase 0 triage)
 - **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/axes_tab.rs:72,160-170` (`is_valid_seeded_min_for_scale`, `compute_auto_axis_bounds`)
 - **Evidence:** `Reciprocal` accepts negative values (`val != 0.0`), but when `lo == hi < 0.0` (e.g. `-5.0`), `:166-168` groups `Reciprocal` with positive-only log scales and returns `(1e-6, -4.0)` (`min > max`).
 - **Trigger / Impact:** Switching a constant negative reciprocal axis from Auto to Manual seeds an invalid inverted bound pair.
 - **Suggested Fix:** Handle `Reciprocal` separately when `lo < 0.0`: return `((lo * 2.0).min(lo - 1.0), (hi * 0.5).min(-1e-6))`.
 
-### CB-903 — Systemic `tr()` and `show_tooltip` bypasses across Views & Studio (including inline `match locale` tables and raw emoji)
+### CB-1040 — Systemic `tr()` and `show_tooltip` bypasses across Views & Studio (including inline `match locale` tables and raw emoji)
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/{advanced_mv_heatmap.rs:855-868, legends_annotations_canvas.rs:252-268, axes_tab.rs:35-45}`, `trailing_studio/helpers.rs:1741-1759`, `info_view.rs:565-621,770,1085`, `results_view.rs:879,901,1023,1190`, `welcome_hub/{mod.rs:923,999, gallery/preview.rs:60-113}`, `portfolio_gallery/card_thumb.rs:394`, `canvas_view/layout_hud.rs:625`, `data_grid/{headers.rs:297,676,798,800, multi_archetype/mod.rs:380, linked_regions.rs:107}`
 - **Evidence:** Two inline `match locale` tables bypass `tr()` (and `advanced_mv_heatmap.rs` maps `zh-Hans` to Traditional `"上一項"`); validation errors, badges, and `info_view.rs:621` (`"Type / 🔗"`) hardcode English/emoji; 16 sites call raw `on_hover_text(...)` instead of `ui_kit::show_tooltip`.
 - **Trigger / Impact:** Untranslated UI chrome and inconsistent tooltip styling in non-English locales.
 - **Suggested Fix:** Move all strings and inline locale tables to `tr()`/`tr_fmt()`, replace the raw emoji header with an icon/localized label, and route tooltips through `ui_kit::show_tooltip`.
 
-### CB-904 — Monolithic inspector/view functions (320–547 LOC) and 24 `#[allow(clippy::too_many_arguments)]` suppressions
+### CB-1041 — Monolithic inspector/view functions (320–547 LOC) and 24 `#[allow(clippy::too_many_arguments)]` suppressions
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/{helpers.rs:1288-1780, mod.rs:1155-1577, page_layout.rs:645,829, graph_inspector/{data_tab.rs, axes_tab.rs:269-1327, advanced_mv_heatmap.rs:85-853}}`, `results_view.rs:340-712`, `portfolio_gallery/toolbar.rs:120-438`, plus 12 more `too_many_arguments` sites in `canvas_view/`, `data_grid/`, `results_view/`, `info_view.rs`, `sheet_find_bar.rs`, `welcome_hub/`
 - **Evidence:** `trailing_studio/helpers.rs` carries 10 `too_many_arguments` helpers (up to 13 args) threading `(ui, app, tokens, meta, state, intents)`; `data_tab.rs` is 2,416 LOC and 7 functions span 319–547 LOC each.
 - **Trigger / Impact:** High merge-conflict surface and parameter-threading bloat.
 - **Suggested Fix:** Introduce `StudioCtx<'a>` in `trailing_studio/` to eliminate the `too_many_arguments` suppressions and split `data_tab.rs` / `render_axes_advanced_section` into domain submodules.
 
-### CB-905 — Duplicated local utility wrappers (`ensure_solid_scrollbar_style`, `paint_dashed_rect`, `paint_ellipsized_*`, `parse_egui_key_token`) and dead re-export
+### CB-1042 — Duplicated local utility wrappers (`ensure_solid_scrollbar_style`, `paint_dashed_rect`, `paint_ellipsized_*`, `parse_egui_key_token`) and dead re-export
 - **Severity:** `P3`
 - **Location:** `crates/ui-egui/src/egui_shell/data_grid/{shared/geometry.rs:96, shared/formatting.rs:363, shortcuts.rs:587}`, `results_view/table_paint.rs:1104`, `info_view.rs:1309,1329`, `canvas_view/{layout_hud.rs:918, ../canvas_view.rs:27-28}`, `portfolio_gallery/card_thumb.rs:28`
 - **Evidence:** Three identical 1-line `ensure_solid_scrollbar_style` wrappers forward to `ui_kit::apply_platform_scroll_style`; `paint_dashed_rect`, `paint_ellipsized_*`, and `parse_egui_key_token` duplicate existing helpers; `canvas_view.rs:28` suppresses `unused_imports` on unused `paint_chart_scene_vector_preview`.
 - **Trigger / Impact:** Unnecessary wrapper boilerplate and divergence risk.
 - **Suggested Fix:** Call `ui_kit::apply_platform_scroll_style` and `ui_kit::elided_galley` directly, lift `paint_dashed_rect` to `ui_kit`, share `parse_egui_key`, and drop the unused re-export.
 
-### CB-906 — Create-mode ANOVA RM/REML block summary passes `result_sheet_id` instead of `source_sheet_id`
+### CB-1043 — Create-mode ANOVA RM/REML block summary passes `result_sheet_id` instead of `source_sheet_id`
 - **Severity:** `P1`
 - **Location:** `crates/ui-egui/src/egui_shell/stat_anova_modal.rs:840` (`render_tab_repeated_measures`)
 - **Evidence:** Calls `source_table_shape(rc.doc, Some(rc.result_sheet_id))` instead of `rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref())` (as line 545 does); in create mode `result_sheet_id` doesn't exist yet, so `source_table_shape` falls back to `(2, 2, 1)`.
 - **Trigger / Impact:** Create-mode One-Way ANOVA Repeated Measures tab always displays `"2 rows x 2 groups"` regardless of actual table dimensions.
 - **Suggested Fix:** Pass `rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref()).or(Some(rc.result_sheet_id))`.
 
-### CB-907 — `render_stat_params_modal` ANOVA delegation drops transient state every frame
+### CB-1044 — `render_stat_params_modal` ANOVA delegation drops transient state every frame
 - **Severity:** `P2` (downgraded from `P1` in Phase 0 triage)
 - **Location:** `crates/ui-egui/src/egui_shell/stats_modals/stat_params.rs:619-634` (`render_stat_params_modal`)
 - **Evidence:** Constructs a temporary `AnovaModalEguiState { ..Default::default() }` on the stack and discards `selected_pairs_filter`, `selected_pairs_cache`, `more_post_hoc_open`, and `saved_default_spec` after rendering.
 - **Trigger / Impact:** Any path reaching One-Way ANOVA through `render_stat_params_modal` loses filter input and disclosure state every frame.
 - **Suggested Fix:** Pass `&mut AnovaModalEguiState` directly or enforce single-point dispatch in `shell_frame.rs` and remove the lossy wrapper.
 
-### CB-908 — Non-blocking validation gaps in Nonlinear Fit modal allow committing invalid `R^2` threshold and inverted Y/plot bounds
+### CB-1045 — Non-blocking validation gaps in Nonlinear Fit modal allow committing invalid `R^2` threshold and inverted Y/plot bounds
 - **Severity:** `P1`
 - **Location:** `crates/ui-egui/src/egui_shell/fit_modal/helpers.rs:208-213,284-293` (`check_draft_numeric_alerts`, `compute_fit_alerts`)
 - **Evidence:** Invalid `r2_threshold_draft`, `ymin >= ymax`, and `plot_x_min >= plot_x_max` push messages to the red `alerts` banner without setting `blocking = Some(...)` (unlike `x_min`/`x_max` and `lo >= hi`).
 - **Trigger / Impact:** OK / Apply / Enter remain enabled despite a red error banner, silently committing stale or invalid values.
 - **Suggested Fix:** Route all three checks through `record_blocking` (or explicitly distinguish non-blocking warnings from blocking errors).
 
-### CB-909 — Unmemoized per-frame data extraction, `initial_guess()`, and 3–4× redundant DSL compilation in `fit_modal`
+### CB-1046 — Unmemoized per-frame data extraction, `initial_guess()`, and 3–4× redundant DSL compilation in `fit_modal`
 - **Severity:** `P1`
 - **Location:** `crates/ui-egui/src/egui_shell/fit_modal/constrain_initial.rs:254-256`, `fit_modal/helpers.rs:188-198,228-232`, `fit_modal/model_data.rs:215`
 - **Evidence:** `render_fit_initial_tab` re-extracts fit data points and recomputes `initial_guess()` every frame; when `custom_dsl_enabled` is true, `CompiledDslModel::compile` runs 3–4 times per frame across `resolve_parameter_names`, `check_draft_numeric_alerts`, `render_fit_model_tab`, and `resolve_model_from_spec`.
 - **Trigger / Impact:** Stalls the UI thread on pointer moves/hover repaints for large datasets or complex custom ODE/implicit DSL equations.
 - **Suggested Fix:** Memoize compiled custom DSL and initial-guess heuristics on `FitModalEguiState` (mirroring `cached_dose_response_x_scale_warning`).
 
-### CB-910 — Per-frame TeX reparsing, `O(2^d)` fraction re-measurement, and hardcoded `Color32::BLACK` in `stats_modals/helpers.rs`
+### CB-1047 — Per-frame TeX reparsing, `O(2^d)` fraction re-measurement, and hardcoded `Color32::BLACK` in `stats_modals/helpers.rs`
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/stats_modals/helpers.rs:179-300` (`render_tex_equation_preview`, `measure_equation_segments`, `paint_equation_segments`)
 - **Evidence:** `parse_equation_segments(tex)` runs every frame; `measure_equation_segments` is called repeatedly inside `paint_equation_segments` for every nested `Fraction` (`O(2^d)` work) and uses hardcoded `Color32::BLACK` without italic/bold `extra_letter_spacing`.
 - **Trigger / Impact:** Redundant per-frame text layout allocations, slight centering/clipping mismatch on bold/italic TeX, and a token bypass.
 - **Suggested Fix:** Build a single measured layout tree once (or cache galleys keyed by `(tex, font_size_bits, color)`) using `tokens.text_strong`.
 
-### CB-911 — Magic integer discriminants and stringly-typed JSON in `transform_modals` silently drop `Add`/`Multiply`
+### CB-1048 — Magic integer discriminants and stringly-typed JSON in `transform_modals` silently drop `Add`/`Multiply`
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/transform_modals/mod.rs:312-331,580-655`, `transform_modals/remove_baseline.rs:24-31`
 - **Evidence:** `RemoveBaselineDraft::op` encodes `BaselineOperation` as `usize`; `sync_transform_edit_state` maps `Add => 4, Multiply => 5`, but `build_standalone_transform_params` only matches `1 | 2 | 3` and silently maps `4`/`5` to `"difference"`, while mixing `serde_json::to_value(AnalysisKind::Transform(...))` with hand-built JSON objects.
 - **Trigger / Impact:** Silent fallback to `"difference"` if `Add`/`Multiply` is selected in standalone mode and fragile wire-format drift.
 - **Suggested Fix:** Store typed enums in `transform_modals/state.rs` and serialize `AnalysisKind::Transform(...)` uniformly in `build_standalone_transform_params`.
 
-### CB-912 — Hardcoded English strings bypassing `tr()` in `power_studio.rs`, `stat_anova_modal.rs`, `stats_modals/`, and `fit_modal/`
+### CB-1049 — Hardcoded English strings bypassing `tr()` in `power_studio.rs`, `stat_anova_modal.rs`, `stats_modals/`, and `fit_modal/`
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/power_studio.rs:126-1416`, `stat_anova_modal.rs:202-1558`, `stats_modals/{stat_params.rs:130-1318, helpers.rs:411-435}`, `fit_modal/mod.rs:258-365`
 - **Evidence:** Modals mix `tr()` headers with hardcoded English banners, radio labels, options cards, method references, and narrative output; `stats_modals/helpers.rs::multiplicity_short_label` duplicates `stat_anova_modal.rs::post_hoc_method_key` in English.
 - **Trigger / Impact:** Non-English locales render mixed-language scientific dialogs.
 - **Suggested Fix:** Consolidate shared enum labels into localized `tr()` helpers and migrate remaining copy to i18n keys.
 
-### CB-913 — Cross-modal duplication of shell wrappers, footers, P-value/REML cards, checklists, and inconsistent Escape handling
+### CB-1050 — Cross-modal duplication of shell wrappers, footers, P-value/REML cards, checklists, and inconsistent Escape handling
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/stats_modals/{helpers.rs:21-97,315-400, stat_params.rs:789-811,1176-1217, analyze_picker.rs:731-784}`, `stat_anova_modal.rs:303-362,685-698,798-837,1124-1182,1319-1341,1520`, `fit_modal/{mod.rs:326-377,436-455, helpers.rs:70}`, `transform_modals/{mod.rs:110-196,251, exclude_reason.rs:31-110}`
 - **Evidence:** `exclude_reason.rs` hand-rolls a 45-line header instead of `show_close_x`; `transform_modals` consumes `Key::Escape` *before* `show_modal_shell` (potentially stealing Escape from popups/text edits) while other modals handle it *after*; `Wave4ModalShell`, analysis footers, P-value/REML cards, dataset checklists, X-scale warning banners, and `resolve_source_data_sheet` are duplicated 2–4×.
 - **Trigger / Impact:** Divergent keyboard/close UX and multiplied maintenance cost across scientific modals.
 - **Suggested Fix:** Retire `Wave4ModalShell` into a neutral `ModalShellSpec` preset, adopt `show_close_x` in `exclude_reason.rs`, unify post-render Escape handling, and extract shared analysis modal components.
 
-### CB-914 — `transform_modals/helpers.rs` bypasses `FormCtx` reuse with per-widget `Tokens::get` wrappers and duplicate float formatting
+### CB-1051 — `transform_modals/helpers.rs` bypasses `FormCtx` reuse with per-widget `Tokens::get` wrappers and duplicate float formatting
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/transform_modals/helpers.rs:23-112`, `fit_modal/helpers.rs:38`
 - **Evidence:** `modal_text_field`, `modal_checkbox`, and `modal_secondary_btn` each look up `Tokens::get(ui.ctx())` and build a throwaway `FormCtx::modal` per widget despite `TransformModalCtx` already holding `tokens`; three separate float-draft formatters coexist (`format_draft_f64`, `format_localized_draft_f64`, `format_fit_number`).
 - **Trigger / Impact:** Unnecessary per-widget lookups and diverging float-draft formatting.
 - **Suggested Fix:** Construct one `FormCtx::modal` per transform modal body and consolidate on `grid_view::format_localized_draft_f64`.
 
-### CB-915 — Monolithic scientific modal files and 10 `#[allow(clippy::too_many_arguments)]` suppressions
+### CB-1052 — Monolithic scientific modal files and 10 `#[allow(clippy::too_many_arguments)]` suppressions
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/stat_anova_modal.rs` (1,755L), `power_studio.rs` (1,417L), `stats_modals/stat_params.rs` (1,320L), `stats_modals/analyze_picker.rs:498` (1,181L), `transform_modals/extract.rs:125,362,440,521` (899L), `stats_modals/{helpers.rs:35,100, linear_regression.rs:74}`, `fit_modal/{output.rs:119, helpers.rs:121}`
 - **Evidence:** `stat_anova_modal.rs` and `power_studio.rs` pack all tabs, schematics, curve plots, and tests into single 1.4K–1.7K LOC files; `extract.rs` unpacks `TransformModalCtx` into 8–10 positional parameters across 4 functions.
 - **Trigger / Impact:** High cognitive load and parameter-threading fragility.
 - **Suggested Fix:** Split `stat_anova_modal.rs` and `power_studio.rs` into submodules and pass context structs to eliminate all 10 `too_many_arguments` allows.
 
-### CB-916 — Dead state fields, redundant `NumericBounds` wrapper, per-row `cur_means` clone, and hardcoded `"95%"` fit band labels
+### CB-1053 — Dead state fields, redundant `NumericBounds` wrapper, per-row `cur_means` clone, and hardcoded `"95%"` fit band labels
 - **Severity:** `P3`
 - **Location:** `crates/ui-egui/src/egui_shell/stat_anova_modal.rs:102-103,262-282`, `stats_modals/linear_regression.rs:16-35`, `power_studio.rs:588-600`, `fit_modal/output.rs:164-166`
 - **Evidence:** `AnovaModalEguiState::{custom_title_draft, confidence_percent_draft}` are unused in rendering; `linear_regression.rs` duplicates `form_ctx::NumericBounds`; `power_studio.rs:600` clones `cur_means` per group row per frame even without clicks; `fit_modal/output.rs:164-166` hardcodes `"Plot 95% confidence/prediction bands"` ignoring the selected 90%/99% CI level.
 - **Trigger / Impact:** Misleading 95% band labels at 90%/99% CI, dead fields, and minor per-frame allocations.
 - **Suggested Fix:** Remove dead fields, use `form_ctx::NumericBounds` directly, hoist/defer `cur_means` cloning into the click handler, and format band labels from `spec.confidence_level.percent()`.
 
-### CB-917 — Per-frame deep clones of `ImportState` (including raw file bytes) and `SpreadsheetPreviewSnapshot` in `import_preview.rs`
+### CB-1054 — Per-frame deep clones of `ImportState` (including raw file bytes) and `SpreadsheetPreviewSnapshot` in `import_preview.rs`
 - **Severity:** `P1`
 - **Location:** `crates/ui-egui/src/egui_shell/import_preview.rs:103-113,146,192,395` (`preview_for`, `render_import_data_preview_modal`)
 - **Evidence:** Line 146 executes `let st = app.grid.import.clone();` every frame (unlike `import_wizard/mod.rs:297-305`, which uses `Cow::Borrowed`), `preview_for` clones the entire `SpreadsheetPreviewSnapshot` on every cache hit, and line 192 clones `shared.st` a second time when dirty.
 - **Trigger / Impact:** Multi-megabyte heap allocations at 60 Hz while previewing large `.xlsx`/`.csv` files.
 - **Suggested Fix:** Borrow `Cow<'a, ImportState>`, store `cached_snapshot: Option<Arc<SpreadsheetPreviewSnapshot>>`, and move `shared.st` on commit.
 
-### CB-918 — Per-frame JSON deserialization of up to 384 plate wells and unculled `FrameInspectMeta` entries in `plate_editor.rs`
+### CB-1055 — Per-frame JSON deserialization of up to 384 plate wells and unculled `FrameInspectMeta` entries in `plate_editor.rs`
 - **Severity:** `P1`
 - **Location:** `crates/ui-egui/src/egui_shell/plate_editor.rs:31,72-82,465,794-863` (`parse_role_value`, `materialize_plate_roles`, `render_plate_interactive_grid_section`)
 - **Evidence:** Line 465 calls `materialize_plate_roles`, invoking `serde_json::from_value::<PlateWellRole>(val.clone())` per well every frame; lines 799–800 and 860–861 format strings and push up to 384 `gridcell` entries into `FrameInspectMeta` unconditionally outside `if grid_ui.is_rect_visible(rect)`.
 - **Trigger / Impact:** Sustained per-frame CPU/allocation overhead on 384-well plates and bloated `ui_inspect` snapshots with off-screen cells.
 - **Suggested Fix:** Store typed `Vec<PlateWellRole>` on `ImportReshapeState` (or cache parsed roles by revision) and gate `record_modal`/tooltip formatting on `grid_ui.is_rect_visible(rect)`.
 
-### CB-919 — Visually enabled buttons vs disabled metadata and silent `0.0` overwrite on invalid number input in `plate_editor.rs`
+### CB-1056 — Visually enabled buttons vs disabled metadata and silent `0.0` overwrite on invalid number input in `plate_editor.rs`
 - **Severity:** `P1`
 - **Location:** `crates/ui-egui/src/egui_shell/plate_editor.rs:591-613,665-704,1057-1076,1128-1147`
 - **Evidence:** Four action buttons (`apply_treatment`, `fill_dilution`, `load_layout_sheet`, `apply_grids`) omit `.with_enabled(...)` on `ButtonSpec` while recording `enabled = false` in `FormCtx::record_modal`. On `:605`, `parse_plate_f64(&state.const_x_draft, ...).unwrap_or(0.0)` silently overwrites all selected wells with `dilution_x = 0.0` on any typo/non-finite input; `:676-680` silently drops clicks on invalid dilution start/step.
 - **Trigger / Impact:** Rendered button state disagrees with AccessKit/inspect metadata, and typos silently corrupt plate concentrations to `0.0`.
 - **Suggested Fix:** Pass `.with_enabled(...)` to all four `ButtonSpec`s and validate numeric drafts with inline errors and disabled buttons when invalid.
 
-### CB-920 — Stale `commit_params` snapshot and unconditional modal close on error in `app_modals/export_office.rs`
+### CB-1057 — Stale `commit_params` snapshot and unconditional modal close on error in `app_modals/export_office.rs`
 - **Severity:** `P1`
 - **Location:** `crates/ui-egui/src/egui_shell/app_modals/export_office.rs:134-145,179,277` (`render_office_export_modal`, `render_export_pptx_modal`, `render_export_docx_modal`)
 - **Evidence:** `commit_params` is built *before* `render_body` runs; clicking Export or pressing Enter emits `push_engine(..., commit_params)` + `CloseAllModals`, bypassing `dialog_actions.rs:283-290`.
 - **Trigger / Impact:** Same-frame edits before pressing Enter/Export are ignored, and the modal closes even if export fails.
 - **Suggested Fix:** Route Export/Enter through `UiIntent::DialogButtonAction { action: "ok" }` so `dialog_actions.rs` reads current state and closes only on success.
 
-### CB-921 — Duplicated multi-sheet / multi-PDF export orchestration with drift between `export_figure.rs` and `dialog_actions.rs`
+### CB-1058 — Duplicated multi-sheet / multi-PDF export orchestration with drift between `export_figure.rs` and `dialog_actions.rs`
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/app_modals/export_figure.rs:71-103` (`emit_export_figure_commits`) vs `dialog_actions.rs:239-282` (`commit_active_dialog_action`)
 - **Evidence:** Both duplicate multi-sheet / multi-page PDF loop orchestration; `export_figure.rs:101-102` unconditionally saves defaults and closes without resetting spinner state or checking export success, whereas `dialog_actions.rs:276-277` does so only on success.
 - **Trigger / Impact:** Divergent export behavior between GUI button clicks and Enter/programmatic/MCP commits.
 - **Suggested Fix:** Extract a shared `build_export_figure_intents` planner used by both paths with uniform post-commit reset.
 
-### CB-922 — Repeated full `ProjectDocument::clone()` in `dialog_actions.rs` (including solely to read `checkpoints.len()`)
+### CB-1059 — Repeated full `ProjectDocument::clone()` in `dialog_actions.rs` (including solely to read `checkpoints.len()`)
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/dialog_actions.rs:189,334,355,483,805,845,946,1016`
 - **Evidence:** Eight non-test sites deep-clone the entire `ProjectDocument` to bypass borrowing `app.session` alongside `app.canvas_dialogs` — at `:355`, solely to compute `doc.checkpoints.len() + 1`.
 - **Trigger / Impact:** Latency and memory spikes on large projects when committing checkpoints or analysis/graph dialogs.
 - **Suggested Fix:** Use split-field borrows (`app.session.document()` alongside `&mut app.canvas_dialogs`) and read `checkpoints.len() + 1` directly into a `usize`.
 
-### CB-923 — Duplicated modal-draft reset sequence with missing resets on Cancel and monolithic dispatch in `dialog_actions.rs` (1,625L)
+### CB-1060 — Duplicated modal-draft reset sequence with missing resets on Cancel and monolithic dispatch in `dialog_actions.rs` (1,625L)
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/dialog_actions.rs:45-79,152-382,497-505,809-817,1003-1008`
 - **Evidence:** The 6–9-line modal draft cleanup sequence is copy-pasted 4×, and the Cancel branch (`:45-58`) omits `clear_fit_parameter_inputs`, `synced_edit_sheet_id = None`, and `extracted_result_tab_id = None`. `try_execute_internal_modal_action` relies on 6 magic `"__*"` string sentinels.
 - **Trigger / Impact:** Cancelling Fit/Transform/Analyze modals leaks stale drafts into the next modal session; adding modals requires editing multiple match arms.
 - **Suggested Fix:** Extract `reset_analysis_modal_drafts(app)` called by all 4 sites (including Cancel), replace `"__*"` sentinels with typed `UiIntent` variants, and split `dialog_actions.rs` by domain.
 
-### CB-924 — Bespoke `LocalizedNumericStepper` overflows `add_sized` bounds, violates hit-target tokens, and omits a11y/inspect recording
+### CB-1061 — Bespoke `LocalizedNumericStepper` overflows `add_sized` bounds, violates hit-target tokens, and omits a11y/inspect recording
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/graph_modals/canvas_modals.rs:30-115,740,752,768,780,823,868` (`LocalizedNumericStepper`)
 - **Evidence:** Hardcodes `20×22 pt` buttons (below `min_hit_target_pt`) and `120 pt` minimum total width inside `72–88 pt` `add_sized` slots, with no AccessKit labels or `FrameInspectMeta` recording for `−`/`+`.
 - **Trigger / Impact:** Layout overflow/clipping in Format Image and Equalize Scaling modals and accessibility/inspect blind spots.
 - **Suggested Fix:** Replace `LocalizedNumericStepper` with `unit_spinners::render_scrub_unit_field` or `graph_modals::helpers::render_length_spinner_pt`.
 
-### CB-925 — Unrecorded dropdowns, render-time clipboard side effects, and monolithic `app_modals/shell_actions.rs` (1,280L)
+### CB-1062 — Unrecorded dropdowns, render-time clipboard side effects, and monolithic `app_modals/shell_actions.rs` (1,280L)
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/app_modals/shell_actions.rs:679,807,841-855,1007-1010`, `app_modals/about_cite.rs:383`
 - **Evidence:** `render_decimal_format_body:679` and `render_recode_levels_body:807` discard `widgets::dropdown` responses without recording them in `FormCtx`/`FrameInspectMeta`; `render_feedback_section:1008` and `about_cite.rs:383` call `app.write_clipboard_text` directly during render instead of emitting a `UiIntent`; `shell_actions.rs` bundles 7 unrelated modals with a 12-arg `#[allow(clippy::too_many_arguments)]` `render_insert_body`.
 - **Trigger / Impact:** Accessibility/test blind spots on two comboboxes, render-pass side effects, and high maintenance friction.
 - **Suggested Fix:** Record both dropdowns via `FormCtx::modal`, emit `UiIntent::CopyText` for clipboard writes, extract `InsertColumnOrRowsState`, and split `UserManual`/`HelpLinks` out of `shell_actions.rs`.
 
-### CB-926 — Hardcoded English copy and brittle English-substring error styling in `plate_editor.rs`, `manage_vars_modal.rs`, and `shell_actions.rs`
+### CB-1063 — Hardcoded English copy and brittle English-substring error styling in `plate_editor.rs`, `manage_vars_modal.rs`, and `shell_actions.rs`
 - **Severity:** `P2`
 - **Location:** `crates/ui-egui/src/egui_shell/plate_editor.rs:141-191,239-435,1163-1220`, `manage_vars_modal.rs:37-909`, `app_modals/shell_actions.rs:115-1145`
 - **Evidence:** `plate_editor.rs:191` styles status messages as errors via `msg.contains("failed") || msg.starts_with("Enter ")`; `manage_vars_modal.rs` and `shell_actions.rs` import `tr()` but leave most titles, headings, labels, and validation strings in hardcoded English.
 - **Trigger / Impact:** Broken localization across non-English locales and error styling that breaks if status messages are translated or reworded.
 - **Suggested Fix:** Store typed `(PlateStatusKind, String)` instead of substring matching and move hardcoded copy to `tr(locale, ...)` keys.
 
-### CB-927 — Stringly-typed `execute_command` / `push_engine` JSON payloads where typed `EngineCommand` exists
+### CB-1064 — Stringly-typed `execute_command` / `push_engine` JSON payloads where typed `EngineCommand` exists
 - **Severity:** `P3`
 - **Location:** `crates/ui-egui/src/egui_shell/dialog_actions.rs:600-606,682-704,953-959`, `app_modals/shell_actions.rs:1173-1277`, `manage_vars_modal.rs:124-140,571,598,610,938-941`, `app_modals/checkpoints.rs:148,207`
 - **Evidence:** 18+ sites construct ad-hoc `json!({...})` payloads for commands that already have typed `EngineCommand` variants (even right next to typed `execute_typed` calls in `dialog_actions.rs:565` vs `:600`).
 - **Trigger / Impact:** Parameter renames/type changes in `curvebook-engine` fail only at runtime instead of compile time.
 - **Suggested Fix:** Migrate to `UiIntent::Exec(EngineCommand::...)` / `app.execute_typed(EngineCommand::...)`.
 
-### CB-928 — Dead fields (`level_merge_target_draft`, `RenameSheet::original_title`), hand-rolled `bound_*`, and unused `show_modal_shell` footer slot
+### CB-1065 — Dead fields (`level_merge_target_draft`, `RenameSheet::original_title`), hand-rolled `bound_*`, and unused `show_modal_shell` footer slot
 - **Severity:** `P3`
 - **Location:** `crates/ui-egui/src/egui_shell/manage_vars_modal.rs:72,841`, `app_modals/shell_actions.rs:32,83-101,173`, `import_wizard/mod.rs:334-372`
 - **Evidence:** `level_merge_target_draft` and `RenameSheet::original_title` are write-only/never read; `bound_u8`/`bound_usize` duplicate `Ord::clamp`; `render_import_or_convert_modal` passes an empty footer closure to `show_modal_shell` and manually renders the footer inside the body with hardcoded `6.0`/`4.0` spacing.
@@ -1683,252 +1683,252 @@ Append-only ledger for verified code-audit findings. Once findings are remediate
 - **Suggested Fix:** Remove dead fields and `bound_*` helpers, and move `render_wizard_footer` into `show_modal_shell`'s footer closure using `tokens.metrics`.
 
 
-### CB-929 — Unbounded `sheet://` MCP resource serialization bypasses inline and wire byte budgets
+### CB-1066 — Unbounded `sheet://` MCP resource serialization bypasses inline and wire byte budgets
 - **Severity:** `P1`
 - **Location:** `crates/mcp/src/resources.rs:553-589,672-673` (`read_sheet_resource`), `crates/mcp/src/protocol/live_resources.rs:148-157` (`read_live_resource`)
 - **Evidence:** Unlike `read_result_resource` (`:904-915`) and `read_graph_resource` (`:452,462`), `read_sheet_resource` calls unbounded `serde_json::to_string(&val)` and `read_live_resource` calls `serde_json::to_string_pretty(&val)` with zero size checks on unbounded `pairwise_comparisons`, `fitted_curves`, and `InfoSheet::notes_markdown`.
 - **Trigger / Impact:** Reading `sheet://<id>` on a large result or info sheet can allocate unbounded JSON and overflow the 16 MiB `MAX_RESPONSE_BYTES` frame cap with generic `-32603` instead of `ResourceError::ResourceLimit`; live pretty-printing also diverges from headless compact JSON.
 - **Suggested Fix:** Serialize `sheet://` through `BoundedVecWriter::new(MAX_INLINE_EXPORT_BYTES)` (compact JSON in both modes) and enforce `check_resource_text_budget`.
 
-### CB-930 — `curvebook-cli perf --json` emits two concatenated JSON documents to stdout on budget failure
+### CB-1067 — `curvebook-cli perf --json` emits two concatenated JSON documents to stdout on budget failure
 - **Severity:** `P1`
 - **Location:** `apps/curvebook-cli/src/cmd_bench_perf.rs:141-169` (`run_perf`), `apps/curvebook-cli/src/main.rs:23-32` (`main`)
 - **Evidence:** When a G12 budget fails, `run_perf` prints the full JSON report to stdout via `emit_report` and returns `Err(CliError::Runtime(...))`; `main` then checks `wants_json_output(&args)` and prints `err.to_json_string()` to stdout as a second JSON object.
 - **Trigger / Impact:** CI/automation running `curvebook-cli perf --json` receives invalid concatenated JSON (`{...}\n{...}`) on failure, breaking JSON parsers.
 - **Suggested Fix:** Emit a single valid JSON envelope on budget failure (either embedding the error in the `perf` report without a second print, or attaching `report` to `CliError::Engine(...).with_details(report)`).
 
-### CB-931 — Duplicated and divergent extra-path sanitization across `crates/mcp` and `apps/curvebook-cli`
+### CB-1068 — Duplicated and divergent extra-path sanitization across `crates/mcp` and `apps/curvebook-cli`
 - **Severity:** `P1`
 - **Location:** `crates/mcp/src/formats/mod.rs:54-107,146-156` (`EXTRA_PATH_PARAM_KEYS`, `enforce_path_keys_recursive`, `sanitize_command_params`), `apps/curvebook-cli/src/sandbox.rs:49-50,97-134` (`EXTRA_CLI_PATH_PARAM_KEYS`, `sanitize_extra_path_keys`)
 - **Evidence:** Both duplicate the exact same 8-key list and separate recursive JSON walkers on top of `curvebook_platform::path_guard::PATH_PARAM_KEYS`. Under `Workdir`, MCP walks the tree twice and silently ignores empty/whitespace strings and non-string values on those 8 keys, whereas `sandbox.rs:118` rejects them with `CliError::Schema`.
 - **Trigger / Impact:** Sandbox policy drift between CLI and MCP, double canonicalization overhead in MCP, and silent acceptance of malformed values on the 8 extra path keys in MCP.
 - **Suggested Fix:** Move the 8 keys into `curvebook_platform::path_guard::PATH_PARAM_KEYS` with `RejectExternal` support in one shared sanitizer pass and delete both duplicates.
 
-### CB-932 — Live-attached `doc_inspect` performs N+1 synchronous `doc.export` RPCs per `ResultSheet`
+### CB-1069 — Live-attached `doc_inspect` performs N+1 synchronous `doc.export` RPCs per `ResultSheet`
 - **Severity:** `P1`
 - **Location:** `crates/mcp/src/live_inspect.rs:36-44,223-239` (`fetch_exported_result_sheet`, `build_live_overview_summary`)
 - **Evidence:** Whenever `detail != InspectDetail::Compact` (including default `standard`), `build_live_overview_summary` issues a synchronous TCP `doc.export { format: "json" }` RPC for every `ResultSheet`, base64-decoding and deserializing dense `fitted_curves` solely to summarize the sheet.
 - **Trigger / Impact:** Projects with 50+ result sheets trigger `O(R)` synchronous TCP round-trips and dense curve transfers on a single default `doc_inspect`.
 - **Suggested Fix:** Return bounded scalar/tab summary metadata directly from desktop `doc.inspect` (or add `include_curves: false` / batch summary support).
 
-### CB-933 — Live-attached `open_file` parses `.prism`/`.pzfx`/`.xlsx`/`.csv`/`.tsv` locally, discards the document, and re-parses on desktop
+### CB-1070 — Live-attached `open_file` parses `.prism`/`.pzfx`/`.xlsx`/`.csv`/`.tsv` locally, discards the document, and re-parses on desktop
 - **Severity:** `P2` (downgraded from `P1` in Phase 0 triage)
 - **Location:** `crates/mcp/src/formats/open.rs:93-108,521-565` (`handle_open_file`, `apply_imported_payload_live`)
 - **Evidence:** Live-attached mode calls `import_registered_path_with_policy` (`:103`), reading and fully parsing the file in the MCP process, then sends `resolved_path` to desktop via `table.import*` so desktop reads and parses the file a second time while discarding the local parse.
 - **Trigger / Impact:** Double disk I/O, CPU parsing, and peak memory on large imported files in live-attached MCP sessions.
 - **Suggested Fix:** Short-circuit live-attached `prism`/`pzfx`/`xlsx`/`csv`/`tsv` imports directly to `apply_imported_payload_live` using `resolved_path`.
 
-### CB-934 — `render_preview` omits inline/wire byte budget enforcement and double-compiles `VisualScene` headlessly
+### CB-1071 — `render_preview` omits inline/wire byte budget enforcement and double-compiles `VisualScene` headlessly
 - **Severity:** `P2`
 - **Location:** `crates/mcp/src/formats/export.rs:42-119` (`handle_render_preview`)
 - **Evidence:** Returns base64 PNG `ContentBlock::Image` without checking `MAX_INLINE_EXPORT_BYTES` / `MAX_TOOL_RESULT_WIRE_BYTES`. Headlessly, line 76 calls `compile_visual_scene_for_sheet` and line 90 calls `export_document_artifact`, compiling the scene twice.
 - **Trigger / Impact:** High-resolution previews can overflow the 16 MiB MCP frame cap with an opaque framing error, and headless previews pay 2× scene compilation cost.
 - **Suggested Fix:** Enforce `MAX_INLINE_EXPORT_BYTES` / `MAX_TOOL_RESULT_WIRE_BYTES` on live and headless previews, and render from the already-compiled scene (or return scene metadata from `export_document_artifact`).
 
-### CB-935 — `cmd_info::build_info_json` silently swallows `inspect_project_summary` errors and exits 0 with `{}`
+### CB-1072 — `cmd_info::build_info_json` silently swallows `inspect_project_summary` errors and exits 0 with `{}`
 - **Severity:** `P2`
 - **Location:** `apps/curvebook-cli/src/cmd_info.rs:57-61` (`build_info_json`)
 - **Evidence:** `let Ok(summary) = inspect_project_summary(doc, false, None, None) else { return json!({}); };`.
 - **Trigger / Impact:** `curvebook-cli info <file> --json` prints `{}` and exits `0` on `inspect_project_summary` failures.
 - **Suggested Fix:** Return `Result<Value, CliError>` from `build_info_json` and propagate `EngineError` via `?`.
 
-### CB-936 — Duplicated unpacked-dir and archive persistence logic in `cmd_commands.rs` vs `cmd_convert.rs`
+### CB-1073 — Duplicated unpacked-dir and archive persistence logic in `cmd_commands.rs` vs `cmd_convert.rs`
 - **Severity:** `P2`
 - **Location:** `apps/curvebook-cli/src/cmd_commands.rs:674-739` (`persist_session_output`) vs `apps/curvebook-cli/src/cmd_convert.rs:406-447` (`export_from_document_with_policy`)
 - **Evidence:** `persist_session_output` duplicates `.curvebook.d` policy dispatch and archive/template/delimited export handling from `export_from_document_with_policy` before falling back to it on line 723.
 - **Trigger / Impact:** Write-guard or template persistence fixes must be applied twice, risking drift between `convert`/`batch` and `<command-id> --out`.
 - **Suggested Fix:** Support `cbtemplate` in `export_from_document_with_policy` and route `persist_session_output` through it.
 
-### CB-937 — Redundant double `WorkdirGuard` construction in `run_mcp` and `run_script` (plus dead no-op)
+### CB-1074 — Redundant double `WorkdirGuard` construction in `run_mcp` and `run_script` (plus dead no-op)
 - **Severity:** `P2`
 - **Location:** `apps/curvebook-cli/src/main.rs:104-119` (`run_mcp`), `apps/curvebook-cli/src/cmd_run_batch/mod.rs:196,202-204` (`run_script`)
 - **Evidence:** `run_mcp` constructs and drops `WorkdirGuard::new(workdir)?` (`:106`) then calls `state.set_workdir(Some(workdir))` (`:118`, opening it again) and has dead `let _ = curvebook_mcp::SERVER_NAME;` (`:104`). `run_script` builds `resolver` (`:196`) then ignores it to call `ExternalPathPolicy::workdir(...)` (`:203`) instead of `resolver.to_engine_policy()`.
 - **Trigger / Impact:** Double directory canonicalization/open and a TOCTOU window between validation and policy attachment.
 - **Suggested Fix:** Use `resolver.to_engine_policy()` in `run_script`, construct `WorkdirGuard` once in `run_mcp`, and delete line 104.
 
-### CB-938 — `ReadLineError::Oversized` maps to `ErrorCode::IoError`, forcing brittle substring matching in `execute_live_command_batch`
+### CB-1075 — `ReadLineError::Oversized` maps to `ErrorCode::IoError`, forcing brittle substring matching in `execute_live_command_batch`
 - **Severity:** `P2`
 - **Location:** `crates/mcp/src/tools/gui_tools.rs:178-180,663` (`execute_live_command_batch`, `PooledControlConnection::send_request`)
 - **Evidence:** Line 663 maps `ReadLineError::Oversized` to `ErrorCode::IoError`, forcing `:178-180` to match `lower_msg.contains("control response") && lower_msg.contains("exceeds")`.
 - **Trigger / Impact:** Clients receive `io_error` instead of `resource_limit` on oversized control responses, and batch-rollback detection breaks if error wording changes.
 - **Suggested Fix:** Emit `ErrorCode::ResourceLimit` for `ReadLineError::Oversized` at `:663` and match on `ErrorCode::ResourceLimit`.
 
-### CB-939 — Lockstep stringly-typed command, UI, and prompt tables scattered across `crates/mcp`
+### CB-1076 — Lockstep stringly-typed command, UI, and prompt tables scattered across `crates/mcp`
 - **Severity:** `P2`
 - **Location:** `crates/mcp/src/protocol/mod.rs:740-784`, `crates/mcp/src/tools/gui_tools.rs:274-279`, `crates/mcp/src/prompts.rs:48-200`, `crates/mcp/src/completions.rs:85-98`
 - **Evidence:** `payload_reports_sheet_change` hardcodes 17 command IDs; `is_readonly_ui_catalog_command` hardcodes 5 UI command IDs instead of reading `ui_catalog::UI_COMMANDS`; prompt names, argument lists, and completions are maintained in 3 separate `match` blocks across `prompts.rs` and `completions.rs`.
 - **Trigger / Impact:** Adding/renaming commands or prompts can silently drop `notifications/resources/list_changed` or break `completions/complete`.
 - **Suggested Fix:** Consolidate prompts into one declarative `PromptSpec` table and derive read-only/sheet-mutation metadata from `UI_COMMANDS` / `CommandSpec`.
 
-### CB-940 — `gui_tools.rs` filename collision, duplicated `ResultSheet` JSON mirror in `resources.rs`, 6 hand-rolled CLI parsers, and `too_many_arguments` allows
+### CB-1077 — `gui_tools.rs` filename collision, duplicated `ResultSheet` JSON mirror in `resources.rs`, 6 hand-rolled CLI parsers, and `too_many_arguments` allows
 - **Severity:** `P3`
 - **Location:** `crates/mcp/src/gui_tools.rs` vs `crates/mcp/src/tools/gui_tools.rs`, `crates/mcp/src/resources.rs:723-805`, `crates/mcp/src/formats/open.rs:329,520`, `crates/mcp/src/tools/batch.rs:277`, `apps/curvebook-cli/src/{main.rs:132, cmd_convert.rs:585, cmd_commands.rs:189,257, cmd_info.rs, cmd_bench_perf.rs, cmd_run_batch/mod.rs:347}`
 - **Evidence:** Two distinct files share the name `gui_tools.rs`; `resources.rs` manually mirrors `ResultSheet` fields and float validation in `FilteredResultSheetJson`; 6 CLI modules hand-roll flag-parsing loops; 3 functions suppress `too_many_arguments`.
 - **Trigger / Impact:** Higher cognitive load, risk of `FilteredResultSheetJson` drifting from `curvebook_format`, and redundant CLI parsing boilerplate.
 - **Suggested Fix:** Rename `tools/gui_tools.rs` to `live_control.rs`, move filtered `ResultSheet` export into `curvebook_format`, extract a small `FlagCursor` helper in `curvebook-cli`, and introduce context structs to remove the 3 `too_many_arguments` allows.
 
-### CB-941 — Pointer-address key in `preference_baselines` always misses on first save and leaks unbounded entries
+### CB-1078 — Pointer-address key in `preference_baselines` always misses on first save and leaks unbounded entries
 - **Severity:** `P1`
 - **Location:** `apps/curvebook/src/paths_and_prefs.rs:357-373` (`preference_baselines`, `record_preference_baseline`, `get_preference_baseline`), `apps/curvebook/src/desktop_host/runtime_events.rs:505,513-515,559-585` (`install_window_session`)
 - **Evidence:** `install_window_session` records `std::ptr::from_ref(app) as usize` while `app` is on the stack (`:505,513-515`), then moves `app` into `self.windows` (`BTreeMap` on the heap at `:559-585`). On save, `get_preference_baseline(&win.app, paths)` hashes the heap address, always missing and falling back to `PreferenceBaseline::default_app()`, and entries are never evicted when windows close (or after `BTreeMap` node rebalances).
 - **Trigger / Impact:** Breaks 3-way preference merge on every window's first save (Instance B clobbers Instance A's disk changes to `theme`/`locale`), leaks entries per opened window, and introduces ABA pointer-reuse collisions.
 - **Suggested Fix:** Store `PreferenceBaseline` directly on `DesktopWindowSession` (or key by monotonic window ID and evict on close), never by `&UiApp` memory address.
 
-### CB-942 — `handle_menu_action` mutates `UiApp` on `UiCommand`/`UiDialogOpener` routes without rollback protection on recovery-journal failure
+### CB-1079 — `handle_menu_action` mutates `UiApp` on `UiCommand`/`UiDialogOpener` routes without rollback protection on recovery-journal failure
 - **Severity:** `P2`
 - **Location:** `apps/curvebook/src/desktop_host/runtime_events.rs:1103-1131` (`DesktopHostRuntime::handle_menu_action`) vs `apps/curvebook/src/desktop_host/session.rs:659-679` (`with_rollback_checkpoint`)
 - **Evidence:** Both `UiCommand` and `UiDialogOpener` arms mutate `win.app` directly and then call `win.record_ui_mutation_checkpoint(...)` without wrapping in `with_rollback_checkpoint` (unlike `commit_ui_intent_batch` and `run_direct_live_mutation`).
 - **Trigger / Impact:** If a mutating menu/shortcut action fails to renew its lease or write a recovery checkpoint, `handle_menu_action` returns `Err` while leaving the unjournaled mutation committed in memory (`R17.11` rollback gap).
 - **Suggested Fix:** Route both arms through `win.with_rollback_checkpoint(...)`.
 
-### CB-943 — Every `project.save` checkpoints the crash-recovery journal twice
+### CB-1080 — Every `project.save` checkpoints the crash-recovery journal twice
 - **Severity:** `P2`
 - **Location:** `apps/curvebook/src/desktop_host/runtime.rs:744,785` (`execute_native_save_at_path`), `apps/curvebook/src/desktop_host/session.rs:107-113,149,270-278,575-586` (`finish_desktop_command_bookkeeping`, `apply_control_journal_steps`, `dispatch_live_control_frame_with_hook`)
 - **Evidence:** Native save runs `checkpoint_recovery_journal()` inside `finish_desktop_command_bookkeeping` (`session.rs:583`) and immediately calls it a second time at `runtime.rs:785`; `--control` save runs `checkpoint_session_into_journal` at `session.rs:149` and immediately calls `checkpoint_recovery_journal()` again at `session.rs:277`.
 - **Trigger / Impact:** Every save serializes the full `.curvebook` archive and performs atomic write + fsync twice consecutively, doubling save latency on large projects.
 - **Suggested Fix:** Consolidate post-save bookkeeping so `checkpoint_recovery_journal()` runs once after `set_file_path` and `refresh_cached_file_identity`.
 
-### CB-944 — `saved_export_figure_default` omitted from multi-window preference sync and new-window inheritance
+### CB-1081 — `saved_export_figure_default` omitted from multi-window preference sync and new-window inheritance
 - **Severity:** `P2`
 - **Location:** `apps/curvebook/src/desktop_host/runtime.rs:1021-1068` (`sync_preferences_from_window`), `apps/curvebook/src/desktop_host/runtime_events.rs:516-525` (`install_window_session`)
 - **Evidence:** Both functions manually copy 8 preference fields and omit `saved_export_figure_default`, even though `DesktopPrefFingerprint`, `intent_dispatch.rs`, and `paths_and_prefs.rs` all track and persist it.
 - **Trigger / Impact:** Sticky Export Figure defaults changed in Window 1 never propagate to open or newly created windows.
 - **Suggested Fix:** Extract a single `copy_window_preferences(dst: &mut UiApp, src: &UiApp)` helper including `saved_export_figure_default` and call it from both sites.
 
-### CB-945 — `--ttf-font` is read from disk twice on startup (wasted I/O up to 64 MiB + TOCTOU)
+### CB-1082 — `--ttf-font` is read from disk twice on startup (wasted I/O up to 64 MiB + TOCTOU)
 - **Severity:** `P2`
 - **Location:** `apps/curvebook/src/main.rs:272,372-379` (`launch_application_with_env`), `apps/curvebook/src/paths_and_prefs.rs:301-306` (`load_validated_ttf_font`)
 - **Evidence:** Line 272 reads up to 64 MiB and validates the TTF file via `load_validated_ttf_font`, discards `(Vec<u8>, TrueTypeFontInfo)`, and lines 372–379 read the same path from disk a second time without re-validating.
 - **Trigger / Impact:** Double startup disk I/O and a TOCTOU window between validation and `build_egui_font_definitions`.
 - **Suggested Fix:** Retain the validated `Vec<u8>` from line 272 and pass it directly to `run_native_desktop_with_control`.
 
-### CB-946 — Redundant JSON round-tripping in `live_control/ui_dispatch.rs` and synthetic plaintext-token re-auth hack in `desktop_host/session.rs`
+### CB-1083 — Redundant JSON round-tripping in `live_control/ui_dispatch.rs` and synthetic plaintext-token re-auth hack in `desktop_host/session.rs`
 - **Severity:** `P2`
 - **Location:** `apps/curvebook/src/live_control/ui_dispatch.rs:85-93,147-155,445-484,579-602,1203-1250`, `apps/curvebook/src/desktop_host/session.rs:227-228,261-267,282` (`build_control_reauth_line`)
 - **Evidence:** `prepare_settled_live_request_bytes` parses, injects screenshot defaults, re-serializes, and `flush_deferred_live_requests` immediately re-parses (even though `handle_live_ui_screenshot` already computes the exact same defaults); a single 16 MiB frame is parsed 3–5×. `dispatch_live_control_frame_with_hook` synthesizes a plaintext bearer-token `{"id":"__reauth__","method":"auth",...}` line on every frame and strips the first response line.
 - **Trigger / Impact:** UI-thread CPU/memory churn on large `--control` payloads and fragile protocol-layering debt.
 - **Suggested Fix:** Delete `prepare_settled_live_request_bytes`, cache parsed `ControlFrameKind`/`ControlRequest` on `LiveControlRequest`, and pass `conn_authenticated: bool` into `serve_control_stream_with_quit_and_hook` to eliminate `build_control_reauth_line`.
 
-### CB-947 — Duplicated Unix UID and private-directory security checks between `apps/curvebook/src/paths_and_prefs.rs` and `curvebook-platform::private_fs`
+### CB-1084 — Duplicated Unix UID and private-directory security checks between `apps/curvebook/src/paths_and_prefs.rs` and `curvebook-platform::private_fs`
 - **Severity:** `P2`
 - **Location:** `apps/curvebook/src/paths_and_prefs.rs:163-238,273-277` vs `crates/platform/src/private_fs.rs:91-120`
 - **Evidence:** `paths_and_prefs.rs` re-implements ~75 lines of `/proc/self` + `id -u`, ownership/mode `0o077` verification, and `XDG_RUNTIME_DIR`/`TMPDIR` fallback logic already in `curvebook_platform::private_fs`, and already drifts by omitting `XDG_CONFIG_HOME` symlink/ownership validation (`:273-277`).
 - **Trigger / Impact:** Security-sensitive path/permission checks maintained in two places with drift.
 - **Suggested Fix:** Export the Unix private-directory helpers from `curvebook_platform::private_fs` and reuse them in `paths_and_prefs.rs`.
 
-### CB-948 — Duplicated crash-recovery contention matching and isolated-fallback orchestration across `main.rs` and `desktop_host/`
+### CB-1085 — Duplicated crash-recovery contention matching and isolated-fallback orchestration across `main.rs` and `desktop_host/`
 - **Severity:** `P2`
 - **Location:** `apps/curvebook/src/main.rs:185-194,443-531`, `apps/curvebook/src/desktop_host/runtime_events.rs:248-280`, `apps/curvebook/src/desktop_host/recovery.rs:127-129,154-158`
 - **Evidence:** The 3-branch open/isolate recovery orchestration, 3 lease-contention error substrings, and `now_epoch_ms`/`current_epoch_ms` are copy-pasted across `main.rs` and `desktop_host/`.
 - **Trigger / Impact:** Lock-contention wording or fallback policy changes can silently diverge between startup recovery and secondary-window recovery.
-- **Suggested Fix:** Extract a single `open_or_isolate_recovery_dir` helper in `desktop_host/recovery.rs`, reuse `current_epoch_ms`, and match on a typed contention error variant (see `CB-796`).
+- **Suggested Fix:** Extract a single `open_or_isolate_recovery_dir` helper in `desktop_host/recovery.rs`, reuse `current_epoch_ms`, and match on a typed contention error variant (see `CB-933`).
 
-### CB-949 — `mac_menu.rs` unbounded menu queue, leaked `egui::Context` static, hardcoded 16-locale tables, and misplaced cross-platform `OsOpenFileQueue`
+### CB-1086 — `mac_menu.rs` unbounded menu queue, leaked `egui::Context` static, hardcoded 16-locale tables, and misplaced cross-platform `OsOpenFileQueue`
 - **Severity:** `P2`
 - **Location:** `apps/curvebook/src/mac_menu.rs:18-66,253,370-403,792-1021`, `apps/curvebook/src/gui_window.rs:611-620`
 - **Evidence:** `MAC_MENU_EVENT_QUEUE` is unbounded; `MAC_MENU_REPAINT_CTX` is never cleared in `finish_exit` (pinning `egui::Context` in a static); `localized_app_submenu_labels` / `localized_window_submenu_title` hardcode 16-locale tables outside `i18n`; line 253 has dead `let _ = Code::KeyA;`; cross-platform `OsOpenFileQueue` + URL parser live inside `mac_menu.rs` (1,332L).
 - **Trigger / Impact:** Static `egui::Context` retention after exit, locale drift, and confusing module boundaries.
 - **Suggested Fix:** Cap `MAC_MENU_EVENT_QUEUE`, clear `MAC_MENU_REPAINT_CTX` in `finish_exit`, move menu strings into `curvebook_ui_egui::i18n`, delete line 253, and extract `os_open_file.rs`.
 
-### CB-950 — Dead redundant branch in `dispatch_key_event` and inconsistent `CI` env handling in duplicated display-server check
+### CB-1087 — Dead redundant branch in `dispatch_key_event` and inconsistent `CI` env handling in duplicated display-server check
 - **Severity:** `P3`
 - **Location:** `apps/curvebook/src/gui_window/intent_dispatch.rs:585-614`, `apps/curvebook/src/gui_window/scale_and_app.rs:478-490`, `apps/curvebook/src/main.rs:121-141`
 - **Evidence:** In `intent_dispatch.rs:589-613`, both `if` blocks execute the identical `self.execute_menu_command(...)` body, making the 18-line command whitelist dead code. `scale_and_app.rs:478-490` duplicates `has_native_display_server` from `main.rs` and checks `var_os("CI").is_none()` instead of `parse_env_truthy`, suppressing error dialogs when `CI=0`/`CI=false`.
 - **Trigger / Impact:** Misleading dead code and inconsistent error-dialog suppression on `CI=0`.
 - **Suggested Fix:** Collapse `intent_dispatch.rs:589-613` to one `if !already_queued_edit_params` check and share one `has_native_display_server` + truthy `CI` helper.
 
-### CB-951 — Monolithic `CurveBookNativeApp` (39 fields), 298-line `dispatch_native_file_command_with_params`, and duplicated clipboard metadata JSON
+### CB-1088 — Monolithic `CurveBookNativeApp` (39 fields), 298-line `dispatch_native_file_command_with_params`, and duplicated clipboard metadata JSON
 - **Severity:** `P3`
 - **Location:** `apps/curvebook/src/gui_window.rs:65-107`, `apps/curvebook/src/desktop_host/runtime.rs:323-621`, `apps/curvebook/src/desktop_host/runtime_events.rs:1282-1357`
 - **Evidence:** `CurveBookNativeApp` flattens 6 unrelated subsystems into 39 fields; `dispatch_native_file_command_with_params` inlines ~20 file/import/export flows; `handle_clipboard_copy` and `handle_clipboard_copy_for_slides` duplicate the 12-field `ClipboardBundle` JSON metadata map.
 - **Trigger / Impact:** Risk of missed state resets on window switch and metadata drift between clipboard endpoints.
 - **Suggested Fix:** Group `CurveBookNativeApp` into cohesive sub-structs, split `dispatch_native_file_command_with_params` by category, and extract `clipboard_bundle_meta_json`.
 
-### CB-952 — Silent I/O error swallowing (fail-open) in `xtask` lint-policy and test-binary gates
+### CB-1089 — Silent I/O error swallowing (fail-open) in `xtask` lint-policy and test-binary gates
 - **Severity:** `P1`
 - **Location:** `xtask/src/layers/lint_policy.rs:141,154,189,235` (`check_integration_test_binaries_cached`, `check_lint_policy_cached`)
 - **Evidence:** Four sites discard `read_dir_paths_sorted` / `walk_file_paths` errors (`if let Ok(...)`, `else { continue }`, `let _ = ...`, `.unwrap_or_default()`), unlike `layers/mod.rs:92` (`walk_rs_fail_closed`) which records `io-error` violations.
 - **Trigger / Impact:** Unreadable directories or walk errors silently bypass `test-binary-sprawl`, `banned-test-filename`, and `indexing_slicing` gates instead of failing closed.
 - **Suggested Fix:** Record `push_hyg(violations, rel, 1, "io-error", err)` on every `Err` from `read_dir_paths_sorted` / `walk_file_paths`.
 
-### CB-953 — `check_pdf_metadata` silently swallows PDF header/parse errors as zero brand hits
+### CB-1090 — `check_pdf_metadata` silently swallows PDF header/parse errors as zero brand hits
 - **Severity:** `P1`
 - **Location:** `xtask/src/brands.rs:1959,1963,2067` (`check_svg_metadata`, `check_html_metadata`, `check_pdf_metadata`)
 - **Evidence:** `check_pdf_metadata` wraps `check_pdf_metadata_checked(source, pdf_bytes).unwrap_or_default()`, returning empty hits when `%PDF-` is missing; called by `brand_surface_sweep.rs:327,332,336`.
 - **Trigger / Impact:** Truncated, empty, or corrupt PDF/SVG/HTML payloads silently pass `brand_surface_sweep` with zero hits instead of failing.
 - **Suggested Fix:** Expose `check_*_metadata_checked` as `pub` and assert `Ok(hits)` in callers (or emit a fail-closed `BrandHit` on `Err`).
 
-### CB-954 — `xtask telemetry` network-primitive scan omits `tools/` workspace crates
+### CB-1091 — `xtask telemetry` network-primitive scan omits `tools/` workspace crates
 - **Severity:** `P1`
 - **Location:** `xtask/src/telemetry.rs:263` (`check_rust_network_primitives`)
 - **Evidence:** Scans only `["crates", "apps"]`, whereas `check_banned_crates` (`:82`) scans all workspace `Cargo.toml`s including `tools/`.
 - **Trigger / Impact:** `std::net` / non-loopback sockets added to `tools/interop-corpus` or future `tools/*` crates bypass the zero-egress gate.
 - **Suggested Fix:** Change `["crates", "apps"]` to `["crates", "apps", "tools"]`.
 
-### CB-955 — `xtask cleanroom` scans `.tar.gz`/`.tgz` archives as raw compressed bytes instead of decompressing or rejecting them
+### CB-1092 — `xtask cleanroom` scans `.tar.gz`/`.tgz` archives as raw compressed bytes instead of decompressing or rejecting them
 - **Severity:** `P1`
 - **Location:** `xtask/src/cleanroom.rs:174` (`scan_non_zip_bytes`)
 - **Evidence:** Explicitly excludes `.tar.gz`/`.tgz` from `inflate_gzip_bounded(bytes)` (`!lp.ends_with(".tar.gz") && !lp.ends_with(".tgz")`) and falls through to `scan_text_bytes` on raw compressed bytes.
 - **Trigger / Impact:** A `.tar.gz`/`.tgz` committed to the repo or nested inside a dist ZIP skips decompression, allowing forbidden notices/paths to pass undetected.
 - **Suggested Fix:** Decompress `.tar.gz`/`.tgz` via `inflate_gzip_bounded` and inspect entries/bytes, or fail closed on uninspected compressed tarballs.
 
-### CB-956 — `xtask secrets` line-based Rust parser misses `rustfmt`-wrapped and `String::from` secret assignments
+### CB-1093 — `xtask secrets` line-based Rust parser misses `rustfmt`-wrapped and `String::from` secret assignments
 - **Severity:** `P2`
 - **Location:** `xtask/src/secrets.rs:351-391` (`detect_inline_secret_assignment`)
 - **Evidence:** Scans one trimmed line at a time, requiring all-uppercase `lhs` (`:378`) and `raw_rhs` on the same line starting with a string/char literal (`:389`).
 - **Trigger / Impact:** Multi-line `rustfmt`-wrapped `const API_KEY: &str =\n "...";`, `let api_key = "..."`, or `String::from("...")` silently evade the inline secret gate.
 - **Suggested Fix:** Tokenize `.rs` files via `rust_lex::RustLexer` (or join statements through `;`) and inspect string-literal arguments inside constructors.
 
-### CB-957 — Monolithic `xtask` gate files (`brands.rs` 3,028L, `release_scan.rs` 1,674L, `telemetry.rs` 1,263L, `design_tokens.rs` 1,156L) with unchecked allowlist paths
+### CB-1094 — Monolithic `xtask` gate files (`brands.rs` 3,028L, `release_scan.rs` 1,674L, `telemetry.rs` 1,263L, `design_tokens.rs` 1,156L) with unchecked allowlist paths
 - **Severity:** `P2`
 - **Location:** `xtask/src/brands.rs:89-118,264-895,1632-2069`, `xtask/src/release_scan.rs:1-1674`
 - **Evidence:** `brands.rs` bundles 8 binary metadata parsers, markup/PDF scanning, Rust/MCP scanning, dist visiting, and hardcoded repo allowlist paths; `release_scan.rs` mixes CLI, SBOM/MCPB validation, 5 unpackers, and `CombinedDistVisitor`.
 - **Trigger / Impact:** High maintenance/review friction and allowlist paths that can silently stale on file renames.
 - **Suggested Fix:** Split `brands.rs` and `release_scan.rs` into submodules and add a unit test asserting all hardcoded allowlist paths exist.
 
-### CB-958 — Triplicated top-level delimiter splitters and duplicated Rust-expression helpers across `xtask/src/`
+### CB-1095 — Triplicated top-level delimiter splitters and duplicated Rust-expression helpers across `xtask/src/`
 - **Severity:** `P2`
 - **Location:** `xtask/src/telemetry.rs:453,460,489,508,590`, `xtask/src/design_tokens.rs:36,561,565,586,614,627`, `xtask/src/citations/oracles.rs:379`, `xtask/src/status/workflow_runs.rs:98`
 - **Evidence:** Three hand-rolled delimiter splitters (with `telemetry.rs:489` forgetting `{}` brace tracking), duplicated outer-paren/cast strippers, `design_tokens::has_word` duplicating `scan_util::words_has`, `telemetry::skip_ws_ascii` duplicating `rust_lex::skip_ws`, and three `fn` span scanners.
 - **Trigger / Impact:** Violates `AGENTS.md` ("Keep `xtask` thin: reuse `scan_util.rs`") and causes brace-tracking drift in `telemetry.rs`.
 - **Suggested Fix:** Consolidate `split_top_level_delim`, `unwrap_outer_parens`, and `strip_trailing_as_cast` in `rust_lex.rs`, and reuse `scan_util::words_has` / `rust_lex::skip_ws`.
 
-### CB-959 — `xtask design-tokens` skips test files via filename heuristics instead of `CfgTestSubmoduleCache`
+### CB-1096 — `xtask design-tokens` skips test files via filename heuristics instead of `CfgTestSubmoduleCache`
 - **Severity:** `P2`
 - **Location:** `xtask/src/design_tokens.rs:88` (`scan_sources`)
 - **Evidence:** Uses `rel.ends_with("/tests.rs") || rel.contains("/tests/")` instead of `rust_lex::CfgTestSubmoduleCache::is_cfg_test_only_submodule` (used by `telemetry.rs:270`).
 - **Trigger / Impact:** `#[cfg(test)] mod foo_tests;` files are scanned as production code (false positives), while a non-test file named `tests.rs` would be exempted.
 - **Suggested Fix:** Filter `#[cfg(test)]`-only submodules via `CfgTestSubmoduleCache`.
 
-### CB-960 — Two parallel, divergent strict-`xfail` implementations sharing the type name `XfailEntry` in `crates/testkit`
+### CB-1097 — Two parallel, divergent strict-`xfail` implementations sharing the type name `XfailEntry` in `crates/testkit`
 - **Severity:** `P2`
 - **Location:** `crates/testkit/src/xfail.rs:11-72` vs `crates/testkit/src/metamorphic/runner.rs:1041-1125`
 - **Evidence:** Both define `pub struct XfailEntry` for `CB-*` strict xfail tracking; `xfail.rs` validates `CB-<digits>` IDs and non-empty failure details while `metamorphic::runner::XfailLedger` validates neither.
 - **Trigger / Impact:** Confusing dual APIs with the same struct name in one crate and unvalidated ledger IDs in `XfailLedger`.
 - **Suggested Fix:** Unify both under `crates/testkit/src/xfail.rs` and reuse `is_valid_ledger_id` / `evaluate_strict_xfail`.
 
-### CB-961 — Duplicated `DataSheet` builder and `TableArchetype` transform dispatch in `crates/testkit`
+### CB-1098 — Duplicated `DataSheet` builder and `TableArchetype` transform dispatch in `crates/testkit`
 - **Severity:** `P2`
 - **Location:** `crates/testkit/src/metamorphic/runner.rs:50-99,467` (`transform_shift_y`, `transform_scale_y`, `build_column_sheet`) vs `crates/testkit/src/harness.rs:154` (`column_sheet_with_hint`)
 - **Evidence:** `build_column_sheet` verbatim duplicates `harness::column_sheet_with_hint`; `transform_shift_y` and `transform_scale_y` repeat the same 6-arm `TableArchetype` match.
 - **Trigger / Impact:** Redundant fixture/transform code in `crates/testkit`.
 - **Suggested Fix:** Delegate `build_column_sheet` to `harness::column_sheet_with_hint` and extract a shared `map_sheet_y` helper.
 
-### CB-962 — Duplicated elapsed-time parsing in `tools/interop-corpus` copied from `crates/format`
+### CB-1099 — Duplicated elapsed-time parsing in `tools/interop-corpus` copied from `crates/format`
 - **Severity:** `P2`
 - **Location:** `tools/interop-corpus/src/conformance/fidelity.rs:553-586` (`elapsed_unit_seconds_factor`, `parse_elapsed_hms_to_unit`) vs `crates/format/src/prism/schema.rs:720-758`
 - **Evidence:** Verbatim copy-paste of `pub(crate)` helpers from `curvebook-format`, which `tools/interop-corpus` already depends on.
 - **Trigger / Impact:** Unit/HMS parsing changes in `curvebook-format` silently drift from the interop fidelity verifier.
 - **Suggested Fix:** Make both helpers `pub` in `curvebook_format::prism::schema` and delete the copies in `fidelity.rs`.
 
-### CB-963 — Dead `#[allow(dead_code)]` public functions in `xtask/src/status/workflow_runs.rs` and raw `read_dir` in `xtask/src/msix.rs`
+### CB-1100 — Dead `#[allow(dead_code)]` public functions in `xtask/src/status/workflow_runs.rs` and raw `read_dir` in `xtask/src/msix.rs`
 - **Severity:** `P3`
 - **Location:** `xtask/src/status/workflow_runs.rs:64-67,148-173` (`collect_workspace_tests`, `scan_human_wf_completion`), `xtask/src/msix.rs:105-109,161`
 - **Evidence:** Both functions in `workflow_runs.rs` have zero callers (superseded by `collect_workspace_tests_and_wf`); `msix.rs:105-109` hand-rolls `read_dir` + sort instead of `scan_util::read_dir_paths_sorted`.
 - **Trigger / Impact:** Dead code and unnecessary `#[allow(dead_code)]` suppressions.
 - **Suggested Fix:** Delete both dead functions and reuse `scan_util::read_dir_paths_sorted` in `msix.rs`.
 
-### CB-964 — Oversized `tools/interop-corpus/src/lib.rs` (1,588L) and `#[allow(clippy::too_many_arguments)]` sprawl across tooling/testkit
+### CB-1101 — Oversized `tools/interop-corpus/src/lib.rs` (1,588L) and `#[allow(clippy::too_many_arguments)]` sprawl across tooling/testkit
 - **Severity:** `P3`
 - **Location:** `tools/interop-corpus/src/{lib.rs:1-1588, conformance/diagnostics.rs:72, conformance/pipeline.rs:409}`, `xtask/src/docs_site/sitemap.rs:1063`, `crates/testkit/src/{metamorphic/applicability.rs:270, relations.rs:156}`
 - **Evidence:** `interop-corpus/src/lib.rs` bundles CLI, provenance TSV parsing, discovery, orchestration, and 897 lines of inline tests; 5 tooling/testkit functions suppress `too_many_arguments` with 8+ loose params.
