@@ -659,11 +659,9 @@ pub(crate) fn exec_graph_set_spec(ctx: &mut Ctx<'_>, params: GraphSetSpecParams)
         }
         if let Some(est_val) = patch.get("estimation").or_else(|| params.patch_fields.get("estimation")) {
             new_spec.estimation = parse_estimation_plot_spec(est_val, current_spec.estimation)?;
-            new_spec.estimation_paired_lines = new_spec.estimation.paired_lines;
         }
         if let Some(e_val) = patch.get("estimation_paired_lines").or_else(|| params.patch_fields.get("estimation_paired_lines")) {
             let paired = e_val.as_bool().ok_or_else(|| bad_input("`estimation_paired_lines` must be a boolean"))?;
-            new_spec.estimation_paired_lines = paired;
             new_spec.estimation.paired_lines = paired;
         }
         if let Some(volc_val) = patch.get("volcano").or_else(|| params.patch_fields.get("volcano")) {

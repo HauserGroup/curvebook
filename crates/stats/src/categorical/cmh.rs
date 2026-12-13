@@ -26,9 +26,10 @@ use curvebook_math::dist::{chi2_sf, norm_two_sided_isf};
 use curvebook_math::sum::NeumaierSum;
 use serde::{Deserialize, Serialize};
 
+use super::sheet::validate_integer_count;
 use crate::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, init_result_sheet,
-    is_ignored_non_numeric_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason,
+    is_ignored_non_numeric_cell, mv_cell_token, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason,
     sanitize_result_sheet_floats, try_resolve_selected_indices, u64_count_cell,
 };
 use crate::error::StatsError;
@@ -331,32 +332,6 @@ pub fn cochran_mantel_haenszel(strata: &[CmhStratum], confidence: ConfidenceLeve
     })
 }
 
-fn mv_token(col: &VariableColumn, row: usize) -> Option<String> {
-    let cell = col.cells.get(row)?;
-    if cell.excluded || cell.is_empty() {
-        return None;
-    }
-    match &cell.value {
-        curvebook_doc::CellValue::Text(s) => {
-            let t = s.trim();
-            (!t.is_empty()).then(|| t.to_owned())
-        }
-        curvebook_doc::CellValue::Number(v) if v.is_finite() => {
-            let vn = if *v == 0.0 { 0.0 } else { *v };
-            if vn.fract().abs() < 1e-12 { Some(format!("{vn:.0}")) } else { Some(format!("{vn}")) }
-        }
-        _ => None,
-    }
-}
-
-fn parse_nonneg_int_count(v: f64) -> Result<u64, StatsError> {
-    if !v.is_finite() || v < 0.0 || (v - v.round()).abs() > 1e-9 || v > (u64::MAX as f64) {
-        return Err(StatsError::InvalidParameter { name: "cmh_count", value: v });
-    }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    Ok(v.round() as u64)
-}
-
 struct CmhExtraction {
     strata: Vec<CmhStratum>,
     retained_rows: usize,
@@ -397,7 +372,7 @@ fn extract_cmh_contingency_strata(table: &curvebook_doc::ContingencyTable, selec
                 complete = false;
             } else if let Some(v) = cell.active_number() {
                 any_entry = true;
-                vals[slot] = parse_nonneg_int_count(v)?;
+                vals[slot] = validate_integer_count(v, "cmh_count")?;
             } else {
                 any_entry = true;
                 row_has_non_numeric = true;
@@ -536,9 +511,9 @@ fn extract_cmh_mv_strata(mv: &curvebook_doc::MultipleVariablesTable, cmh_spec: &
                 accounting.excluded_cells = accounting.excluded_cells.saturating_add(1);
             }
         }
-        let e_tok = mv_token(&mv.variables[exp_col], row);
-        let o_tok = mv_token(&mv.variables[out_col], row);
-        let s_tok = mv_token(&mv.variables[str_col], row);
+        let e_tok = mv.variables[exp_col].cells.get(row).and_then(mv_cell_token);
+        let o_tok = mv.variables[out_col].cells.get(row).and_then(mv_cell_token);
+        let s_tok = mv.variables[str_col].cells.get(row).and_then(mv_cell_token);
         let c_val = match cnt_col {
             Some(cc) => {
                 let cell = mv.variables[cc].cells.get(row);
@@ -552,7 +527,7 @@ fn extract_cmh_mv_strata(mv: &curvebook_doc::MultipleVariablesTable, cmh_spec: &
                     None
                 } else {
                     match cell.and_then(|c| c.active_number()) {
-                        Some(v) => Some(parse_nonneg_int_count(v)?),
+                        Some(v) => Some(validate_integer_count(v, "cmh_count")?),
                         None => None,
                     }
                 }

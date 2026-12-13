@@ -44,7 +44,7 @@ use crate::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, ci_cell, count_cell,
     enforce_summary_mode_matrix, extract_numeric_columns, init_result_sheet, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_scalar,
     rank_with_ties, record_omitted_row_reason, sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices,
-    unpaired_observation_accounting, validate_finite_slice,
+    unpaired_observation_accounting, validate_finite_slice, welch_satterthwaite_terms,
 };
 use crate::error::StatsError;
 use crate::lognormal::validate_and_ln_transform;
@@ -1820,12 +1820,18 @@ fn append_welch_dunnett_vs_control(
     if treats.is_empty() {
         return Ok(());
     }
-    let v0 = (ctrl.sd * ctrl.sd) / ctrl.n;
     let loadings: Vec<f64> = treats
         .iter()
         .map(|tr| {
-            let vi = (tr.sd * tr.sd) / tr.n;
-            let sum_v = v0 + vi;
+            // Scale both SDs by their maximum so the variance ratio is exact at any finite scale.
+            let s_max = ctrl.sd.max(tr.sd);
+            let (v0, sum_v) = if s_max > 0.0 && s_max.is_finite() {
+                let (sc, st) = (ctrl.sd / s_max, tr.sd / s_max);
+                let (v0, vi) = ((sc * sc) / ctrl.n, (st * st) / tr.n);
+                (v0, v0 + vi)
+            } else {
+                (0.0, 0.0)
+            };
             if sum_v > 0.0 && v0 > 0.0 { (v0 / sum_v).sqrt().clamp_or_lo(0.0, 0.999_999) } else { std::f64::consts::FRAC_1_SQRT_2 }
         })
         .collect();
@@ -1894,18 +1900,16 @@ fn append_welch_linear_trend(out: &mut ResultSheet, inputs: &[GroupComparisonInp
     }
     let kf = k as f64;
     let mut est = 0.0_f64;
-    let mut var_l = 0.0_f64;
-    let mut satt_denom = 0.0_f64;
+    let s_max = inputs.iter().map(|g| g.sd).filter(|s| s.is_finite()).fold(0.0_f64, f64::max);
+    let mut terms = Vec::with_capacity(k);
     for (j, g) in inputs.iter().enumerate() {
         let c = (j as f64) - 0.5 * (kf - 1.0);
-        let vj = (g.sd * g.sd) / g.n;
-        let term = c * c * vj;
+        let sd_s = if s_max > 0.0 { g.sd / s_max } else { 0.0 };
+        terms.push((c * c * (sd_s * sd_s) / g.n, (g.n - 1.0).max(1.0)));
         est += c * g.mean;
-        var_l += term;
-        satt_denom += (term * term) / (g.n - 1.0).max(1.0);
     }
-    let se = var_l.sqrt();
-    let df = if satt_denom > 0.0 { (var_l * var_l) / satt_denom } else { 1.0 };
+    let (se_scaled, df) = welch_satterthwaite_terms(&terms);
+    let se = s_max * se_scaled;
     let f_stat = if se > 0.0 {
         (est / se).powi(2)
     } else if est.abs() > 0.0 {

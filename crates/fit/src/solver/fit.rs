@@ -627,8 +627,9 @@ fn compute_fit_hougaard(
         return vec![f64::NAN; k_free];
     };
     let sqrt_w_opt: Option<Vec<f64>> = if is_poisson {
-        if lm_out.y_hat.iter().all(|&yh| yh.is_finite() && yh > 0.0) {
-            Some(obs.iter().zip(lm_out.y_hat.iter()).map(|(o, &yh)| ((o.rep_n.max(1) as f64) / yh).sqrt()).collect())
+        if obs.len() == lm_out.y_hat.len() && lm_out.y_hat.iter().all(|&yh| yh.is_finite() && yh > 0.0) {
+            let weights: Vec<f64> = obs.iter().zip(lm_out.y_hat.iter()).map(|(rec, &yh)| ((rec.rep_n.max(1) as f64) / yh).sqrt()).collect();
+            weights.iter().all(|w| w.is_finite()).then_some(weights)
         } else {
             None
         }

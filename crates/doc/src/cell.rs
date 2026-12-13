@@ -35,6 +35,26 @@ impl CellValue {
         }
     }
 
+    /// Canonical categorical level token: trimmed non-empty text, or a finite number rendered with
+    /// `Display` after normalizing `-0.0` to `0.0`; `None` for empty, blank, or non-finite values.
+    ///
+    /// Single source of truth for every categorical level, group, stratum, and row-membership label.
+    #[must_use]
+    pub fn categorical_token(&self) -> Option<std::borrow::Cow<'_, str>> {
+        match self {
+            Self::Empty => None,
+            Self::Text(s) => {
+                let trimmed = s.trim();
+                (!trimmed.is_empty()).then_some(std::borrow::Cow::Borrowed(trimmed))
+            }
+            Self::Number(v) if v.is_finite() => {
+                let norm = if *v == 0.0 { 0.0 } else { *v };
+                Some(std::borrow::Cow::Owned(format!("{norm}")))
+            }
+            Self::Number(_) => None,
+        }
+    }
+
     /// Return `Some(x)` iff this cell holds a finite IEEE-754 `f64`.
     #[must_use]
     pub fn finite_f64(&self) -> Option<f64> {
@@ -59,6 +79,13 @@ pub struct Cell {
 }
 
 impl Cell {
+    /// Canonical categorical level token of an unexcluded cell (see [`CellValue::categorical_token`]);
+    /// `None` when the cell is excluded, empty, or non-finite.
+    #[must_use]
+    pub fn categorical_token(&self) -> Option<std::borrow::Cow<'_, str>> {
+        if self.excluded { None } else { self.value.categorical_token() }
+    }
+
     /// Empty, unexcluded cell.
     #[must_use]
     pub const fn empty() -> Self {
