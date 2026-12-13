@@ -2510,3 +2510,41 @@ fn describe_two_group_yuen_failed_bootstrap_and_dirty_shift_function_cb701() {
     let sf_txt = generate_methods_report_with_scope(&doc, &SheetId::new("res-sf"), ReportFormat::PlainText, ReportScope::Methods).unwrap();
     assert!(!sf_txt.contains("bias-corrected and accelerated (BCa)"), "CB-701: dirty ShiftFunction must not claim BCa bootstrap:\n{sf_txt}");
 }
+
+#[test]
+fn aicc_model_comparison_wording_avoids_hypothesis_testing_verbs() {
+    use curvebook_doc::{ModelComparisonMethod, ModelComparisonQuestion, NonlinearFitSpec, SubcolumnMode, XyTable};
+
+    let mut doc = ProjectDocument::new("AiccWording").unwrap();
+    let xy = DataSheet::new("xy1", "DoseResponse", TableArchetype::Xy(XyTable::new(SubcolumnMode::RawReplicates(1), 2, 4).unwrap())).unwrap();
+    doc.add_data_sheet(xy).unwrap();
+
+    let questions = [
+        ("res-inv", ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params: vec![String::from("LogEC50")] }),
+        ("res-global", ModelComparisonQuestion::SingleGlobalCurveVsSeparate),
+        ("res-theo", ModelComparisonQuestion::ParameterEqualsTheoretical { param: String::from("HillSlope"), theoretical_value: 1.0 }),
+    ];
+
+    for (id, q) in questions {
+        let mut nl = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+        nl.comparison_method = Some(ModelComparisonMethod::Aicc);
+        nl.comparison_question = Some(q);
+        let spec = AnalysisSpec::new(id, "xy1", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
+        doc.add_result_sheet(ResultSheet::new(spec).unwrap()).unwrap();
+
+        for scope in [ReportScope::Methods, ReportScope::FullReport] {
+            for fmt in [ReportFormat::PlainText, ReportFormat::Markdown, ReportFormat::Latex] {
+                let text = generate_methods_report_with_scope(&doc, &SheetId::new(id), fmt, scope).unwrap();
+                assert_clean_room_prose(&text);
+                assert!(
+                    !text.contains("tested whether") && !text.contains("AICc test") && !text.contains("statistically significant"),
+                    "AICc report ({id}/{scope:?}/{fmt:?}) must avoid hypothesis-testing wording:\n{text}"
+                );
+                assert!(
+                    text.contains("Akaike weights") && text.contains("evidence ratio"),
+                    "AICc report ({id}/{scope:?}/{fmt:?}) must name Akaike weights and evidence ratio:\n{text}"
+                );
+            }
+        }
+    }
+}
