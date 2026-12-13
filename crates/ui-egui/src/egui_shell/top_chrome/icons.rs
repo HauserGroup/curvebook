@@ -5,7 +5,9 @@ use egui::{Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use serde_json::json;
 
 use crate::UiApp;
-use crate::egui_shell::icons::{ICON_INLINE_PT, ICON_TOOLBAR_PT, IconId, IconPalette, IconWeight, ToolbarIconInk, paint_icon_with_palette_at};
+use crate::egui_shell::icons::{
+    ICON_INLINE_PT, ICON_TOOLBAR_ANCHOR_PT, ICON_TOOLBAR_PT, IconId, IconPalette, IconWeight, ToolbarIconInk, paint_icon_with_palette_at,
+};
 use crate::egui_shell::ui_kit::{InteractiveChromeSpec, TooltipSpec, paint_interactive_chrome_with_focus, show_tooltip};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
 use crate::inspect::ZLayer;
@@ -161,7 +163,8 @@ pub(super) fn render_brand_home_grid_column(
         #[cfg(any(test, feature = "test-support"))]
         meta.toolbar_grid.push(crate::egui_shell::frame_meta::ToolbarGridMark::Caption { group_id: "toolbar.group.home", rect: cap_rect });
 
-        // Single tall Phosphor duotone House (`toolbar.home`) anchor spanning the 2-row grid body (#51).
+        // Single tall House (`toolbar.home`) anchor spanning the 2-row grid body (#51). It is a two-row
+        // anchor like Save/Paste/Analyze, so it takes the anchor glyph size (`V8.1`), not the 22 pt grid size.
         let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(cell, body_h), if enabled { Sense::click() } else { Sense::hover() });
         resp = resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
         let radius = crate::egui_shell::ui_kit::nested_corner_radius(m.radius_lg, 2.0, tokens);
@@ -180,7 +183,7 @@ pub(super) fn render_brand_home_grid_column(
             },
             resp.has_focus(),
         );
-        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(ICON_TOOLBAR_PT));
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(ICON_TOOLBAR_ANCHOR_PT));
         if let Some(egg) = app.egui_views.active_easter_egg {
             let cutout = if resp.is_pointer_button_down_on() {
                 tokens.pressed_bg
