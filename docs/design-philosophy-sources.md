@@ -82,9 +82,9 @@ Models how menu selection time transitions with practice from novice visual sear
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| `DP4`, §7.2 | pp. 627–636 *(verify exact §)* | Menu selection shifts over practice from visual search (linear in menu length) to expert Hick–Hyman decision time plus Fitts's Law pointing time. | stated |
+| `DP4` | pp. 627–636 *(verify exact §)* | Menu selection shifts over practice from visual search (linear in menu length) to expert Hick–Hyman decision time plus Fitts's Law pointing time. | stated |
 | `DP4.5` | pp. 627–636 *(verify exact §)* | The model accurately predicted selection times across traditional static menus, frequency/recency split menus, and adaptive morphing menus; moving items resets users toward visual search. | stated |
-| §7.2 | — | This paper models *pointer menu selection*, not *learning keyboard shortcuts from menu labels*; `design-philosophy.md` §7.2 now separates the shortcut-learning note (add Grossman, Dragicevic & Balakrishnan, CHI ’07 if empirical backing is wanted). | ours |
+| `DP4` | — | Models *pointer menu selection*, not *learning keyboard shortcuts from menu labels*; hotkey adoption is backed separately by Grossman, Dragicevic & Balakrishnan (2007). | ours |
 
 ## Findlater & McGrenere (2004), static vs. adaptive vs. adaptable menus
 
@@ -92,7 +92,7 @@ Controlled lab study (27 participants) comparing static, automatically adaptive,
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| `DP4.5`, §7.2 | pp. 89–96 *(verify exact §)* | Across split menus, the static menu was significantly faster than the automatically adaptive menu; automatic rearrangement hurt predictability and spatial memory. | stated |
+| `DP4.5` | pp. 89–96 *(verify exact §)* | Across split menus, the static menu was significantly faster than the automatically adaptive menu; automatic rearrangement hurt predictability and spatial memory. | stated |
 | `DP4.5`, Ideas reported | pp. 89–96 *(verify exact §)* | Most participants preferred the user-controlled adaptable menu for sense of control, and adaptable outperformed adaptive under specific usage conditions. | stated |
 | `DP4.5` | — | Keep CurveBook menu locations stable across uses; if personalization is ever offered, prefer explicit user customization over automatic reordering. | ours |
 
@@ -122,16 +122,16 @@ Analytical framework for evaluating information structures; the passages read co
 
 ## Grossman, Dragicevic & Balakrishnan (2007), *Strategies for Accelerating On-line Learning of Hotkeys*
 
-Pilot (n = 5) and formal between-subjects experiment (n = 42, Zipfian frequencies across 14 items in 6 menus) testing feedback-based and cost-based menu modifications for accelerating hotkey adoption. Verdict 1 (sharpens and challenges `DP4` / §7.2) and Verdict 3 (Ideas reported).
+Pilot (n = 5) and formal between-subjects experiment (n = 42, Zipfian frequencies across 14 items in 6 menus) testing feedback-based and cost-based menu modifications for accelerating hotkey adoption. Verdict 1 (sharpens and challenges `DP4`) and Verdict 3 (Ideas reported).
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| `DP4`, §7.2 | pp. 1591–1592 | Printing hotkeys next to menu items is commonly ignored once the menu is open; meaningful mappings run out quickly as command count grows, leaving arbitrary mappings that are hard to learn. | stated |
-| `DP4`, §7.2 | pp. 1595, 1599 | In the pilot (n = 5), aggressive visual hints (hover replacement, blinking, cursor-following) failed to beat traditional menus (50.0% vs. 57.1% hotkey use) and were negatively perceived because visual attention immediately returns to the primary task; a 2 s menu delay was rated a hindrance (2.2/7). | figure |
-| `DP4`, §7.2 | pp. 1597–1598; Fig. 5 | In the formal experiment (n = 42), 7 of 14 control participants had 0% hotkey use despite speed incentives (28.9% overall vs. 66.6% audio and 72.8% disabled, p < .0001). | figure |
-| `DP4`, §7.2 | p. 1598; Fig. 6 | Even among participants who adopted hotkeys, hotkey use rose steeply with item frequency (from ~15% at frequency 1 to ~90% at frequency 12). | figure |
+| `DP4` | pp. 1591–1592 | Printing hotkeys next to menu items is commonly ignored once the menu is open; meaningful mappings run out quickly as command count grows, leaving arbitrary mappings that are hard to learn. | stated |
+| `DP4` | pp. 1595, 1599 | In the pilot (n = 5), aggressive visual hints (hover replacement, blinking, cursor-following) failed to beat traditional menus (50.0% vs. 57.1% hotkey use) and were negatively perceived because visual attention immediately returns to the primary task; a 2 s menu delay was rated a hindrance (2.2/7). | figure |
+| `DP4` | pp. 1597–1598; Fig. 5 | In the formal experiment (n = 42), 7 of 14 control participants had 0% hotkey use despite speed incentives (28.9% overall vs. 66.6% audio and 72.8% disabled, p < .0001). | figure |
+| `DP4` | p. 1598; Fig. 6 | Even among participants who adopted hotkeys, hotkey use rose steeply with item frequency (from ~15% at frequency 1 to ~90% at frequency 12). | figure |
 | `DP4`, §2 | pp. 1598, 1600; Fig. 7 | Learning hotkeys slowed Block 1 before paying off from Block 4 onward (2.55 s disabled / 2.62 s audio vs. 2.93 s control); even a small upfront transition cost causes users to discard faster expert techniques without motivation or a smooth bridge. | stated |
-| `DP4`, §7.2 | — | Reserve memorable hotkeys for genuinely frequent commands and rely on browsable menus and command-palette search for the long tail; keep shortcut labels in menus for motivated users without expecting them alone to teach hotkeys, and do not adopt speech audio, flashing hints, forced delays, or disabled menu items as defaults. | ours |
+| `DP4` | — | Reserve memorable hotkeys for genuinely frequent commands and rely on browsable menus and command-palette search for the long tail; keep shortcut labels in menus for motivated users without expecting them alone to teach hotkeys, and do not adopt speech audio, flashing hints, forced delays, or disabled menu items as defaults. | ours |
 
 ## Grudin (1989), *The Case Against User Interface Consistency*
 
@@ -168,8 +168,8 @@ Lab experiment testing 512 terminal items across a 3-level (`8×8×8`) and two 2
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| `DP4.7`, §7.2 | pp. 25–32 *(verify exact §)* | Depth penalized search far more than breadth: the 3-level `8×8×8` hierarchy produced slower times, more timeouts, and more disorientation ("lostness") than both 2-level designs. | stated |
-| `DP4.7`, §7.2 | pp. 25–32 *(verify exact §)* | Between the two 2-level hierarchies, moderate top-level breadth (`16×32`) outperformed the broadest top level (`32×16`). | stated |
+| `DP4.7` | pp. 25–32 *(verify exact §)* | Depth penalized search far more than breadth: the 3-level `8×8×8` hierarchy produced slower times, more timeouts, and more disorientation ("lostness") than both 2-level designs. | stated |
+| `DP4.7` | pp. 25–32 *(verify exact §)* | Between the two 2-level hierarchies, moderate top-level breadth (`16×32`) outperformed the broadest top level (`32×16`). | stated |
 | `DP4.7` | — | Prefer shallow, clearly named menu groups over deep submenu chains without making top-level menus unbounded. | ours (study tested web-page link hierarchies, not desktop pull-down menus) |
 
 ## McGrenere & Moore (2000), *Are We All in the Same "Bloat"?*
@@ -178,8 +178,8 @@ Survey and interviews with 53 Microsoft Word 97 users examining how people perce
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| `DP4`, §7.2 | pp. 187–196 *(verify exact §)* | Feature usage varied widely across users with minimal overlap, so "bloat" is subjective rather than a universal list of unwanted features. | stated |
-| `DP4`, §7.2 | pp. 187–196 *(verify exact §)* | Users split roughly in thirds on feeling overwhelmed; only 25 % (13/53) wanted unused features removed, while 45 % (24/53) preferred unused features tucked away yet still available. | figure |
+| `DP4` | pp. 187–196 *(verify exact §)* | Feature usage varied widely across users with minimal overlap, so "bloat" is subjective rather than a universal list of unwanted features. | stated |
+| `DP4` | pp. 187–196 *(verify exact §)* | Users split roughly in thirds on feeling overwhelmed; only 25 % (13/53) wanted unused features removed, while 45 % (24/53) preferred unused features tucked away yet still available. | figure |
 | `DP4` | — | In scientific software, rare specialist methods should stay available in predictable, labelled drawers (analysis dialogs, structured menus, command palette) without cluttering the common path. | ours |
 
 ## Ngo, Teo & Byrne (2003), *Modelling Interface Aesthetics*
@@ -208,7 +208,7 @@ Classifies action slips (mode, description, capture, and activation errors; Tabl
 | `DP1` | p. 256 | When users lack knowledge of an operation they rederive it by analogy with similar parts of the system, so inconsistent command structures directly induce errors. | stated |
 | `DP7` | pp. 256–257 | Overlapping command sequences allow frequent actions to capture infrequent ones (capture errors); keep response sequences and menu patterns dissimilar across different classes of actions. | stated |
 | `DP7`, `DP2` | p. 257 | Routine confirmation dialogs fail because habitual "Yes" responses become part of the same automatic slip ("Yes, yes, yes, yes. Oh dear!"); prefer reversibility (Undo, deferred deletion) and genuine friction for truly irreversible, high-consequence actions. | stated |
-| `DP7`, §9 Q1 | p. 257 | Interrupted action sequences are forgotten when "out of sight, out of mind"; redisplay incomplete sequences or unanswered prompts so reminders remain visible. | stated |
+| `DP7`, §7 Q1 | p. 257 | Interrupted action sequences are forgotten when "out of sight, out of mind"; redisplay incomplete sequences or unanswered prompts so reminders remain visible. | stated |
 
 ## Parush, Nadir & Shtub (1998), *Evaluating the Layout of Graphical User Interface Screens*
 
@@ -281,35 +281,16 @@ Synthesis of literature and interviews (11 statistics students, 5 project-leadin
 
 The papers below concern how data is visually encoded in graphs and figures, not application UX. They are recorded here only as Verdict 3 referrals to the separate Visualisation Philosophy and [Figure Design](figure-design.md).
 
-### Weissgerber et al. (2015)
-
-**Version and locator.** Published article, Figures 1 and 2. [Beyond Bar and Line Graphs](https://doi.org/10.1371/journal.pbio.1002128)
-
-**What the examples show.** Groups with similar means and standard errors can have different distributions. For paired data, the summary bars also conceal whether changes are consistent within pairs. Showing the paired observations and their differences exposes patterns the summaries leave open.
-
-**CurveBook implication · Verdict 3.** Route to Figure Design. Strengthens the existing figure rules to show individual observations and use connecting lines for known pairs. The examples concern small samples of continuous data and leave the choice of marks and spacing to the designer. [Figure design, F4.1 and F4.8](figure-design.md#4-honest-defaults)
-
-**Case to review.** Compare a summary with a paired display at single-column width using the same small dataset. Can the reader tell whether the change is consistent across pairs? Try a denser example to see where connecting lines become hard to follow.
-
-### Cleveland & McGill (1984)
-
-**Version and locator.** Published article, *Journal of the American Statistical Association* 79(387), pp. 531–554. For the experiments, see §4.2 (p. 539), Figure 16 (p. 542) and §4.5 (p. 544). For the redesign examples, see §§5.1–5.2 (pp. 545–547) and Figures 24–28 (pp. 547–549). [Graphical Perception](https://doi.org/10.1080/01621459.1984.10478080)
-
-**What the authors tested.** Readers estimated a smaller value as a percentage of a larger one, with usable data from 51 participants in each experiment. Estimates from positions on a common scale were more accurate than estimates from the tested bar segments with different starting points or pie slices. In the first experiment, error also tended to rise as the marks got farther apart perpendicular to the scale (§6, p. 552).
-
-**What the figures demonstrate.** Figures 24 and 25 show the same values as stacked bars and as grouped dots with one scale. Figures 26–28 show how plotting the vertical difference between curves directly exposes patterns that are hard to judge from their apparent separation. These are worked examples. The experiments measured quick quantitative judgments on specific charts, and the broader ranking of encodings is a hypothesis.
-
-**CurveBook implication · Verdict 3.** Route to Figure Design. Sharpens the rationale for F1.4 and V10.2. Identify the comparison first. For a comparison of magnitudes, give the values a common scale and keep the relevant marks close where the layout allows. The study compared categories to each other, including in the pie condition. Its results address that task, while judging one part against the whole is a separate task. [Figure principles, F1.4](figure-design.md#1-principles), [Design language, V10.2](design-language.md#10-figures-and-data-colour), [Recorded parts-of-whole decision](figure-design.md#11-recorded-decisions)
-
-**Related Figure Design rule.** Provides a direct source for F5.4. When the difference between two curves is the question, give the difference its own axis. The original curves show the underlying responses. [Figure integrity, F5.4](figure-design.md#51-integrity)
-
-**Worked case.** Compare a component worth 20 in group A with the same component worth 30 in group B. If they start at 40 and 10 in a stack, their top edges are at 60 and 40. An aligned dot plot puts the comparison at 20 and 30 on one scale. The remaining review question is whether the figure also needs to show the group totals, and how to keep both comparisons legible at single-column width.
+| Source | Locator | Routed claim | Target rules |
+|---|---|---|---|
+| [Weissgerber et al. 2015](https://doi.org/10.1371/journal.pbio.1002128) | Figs. 1–2 | Summary bars hide underlying distributions and paired consistency; show individual observations and connecting lines for paired small-sample continuous data. | [Figure design, F4.1 & F4.8](figure-design.md#4-honest-defaults) |
+| [Cleveland & McGill 1984](https://doi.org/10.1080/01621459.1984.10478080) | pp. 531–554 (§4.2, §4.5, §§5.1–5.2, §6, Figs. 16, 24–28) | Position on a common scale beats unaligned stacked bar segments and pie slices for magnitude comparisons (n = 51 per experiment); plotting curve differences directly on their own axis exposes separation patterns hidden in raw curves. | [Figure design, F1.4 & F5.4](figure-design.md#1-principles), [Design language, V10.2](design-language.md#10-figures-and-data-colour) |
 
 ---
 
 ## Decision log
 
-Resolved open questions from [`design-philosophy.md` §9](design-philosophy.md#9-open-questions). Future decisions start at 1; never reuse retired IDs.
+Resolved open questions from [`design-philosophy.md` §7](design-philosophy.md#7-open-questions). Future decisions start at 1; never reuse retired IDs.
 
 | # | Question | Decision | Rules |
 |---|---|---|---|
@@ -333,10 +314,10 @@ Ideas a triage reported that are not yet UX philosophy principles or requirement
 
 | Idea | Source | Possible home | Status |
 |---|---|---|---|
-| Fix the shortcut-learning citation in `design-philosophy.md` §7.2 (Cockburn et al. 2007 models pointer menu selection, not learning shortcuts from menu labels; pair with Grossman, Dragicevic & Balakrishnan 2007 or tag `ours`) | Cockburn et al. 2007 | `design-philosophy.md` §7.2 | Placed (`design-philosophy.md` §7.2; add Grossman et al. 2007 if empirical backing is wanted) |
+| Fix the shortcut-learning citation (Cockburn et al. 2007 models pointer menu selection, not learning shortcuts from menu labels) | Cockburn et al. 2007 | `design-philosophy.md` (`DP4`) | Placed (`DP4`; Grossman et al. 2007 added) |
 | Guard multi-pane scroll ownership across navigator, data grid, and inspector so wheel/trackpad scrolling does not accidentally hijack adjacent panes | Freiberg 2023 ("Scrolling") | `interface-design.md` / `ROADMAP.md` | Open |
 | Keep high-frequency, low-novelty desktop overlays (command palette, context menus, keyboard list navigation) at `0 ms` open time rather than animating them | Freiberg 2023 ("Frequency & Novelty") | `design-language.md` §9 | Covered by a `DP` rule (`DP6`) |
-| If menu or toolbar personalization is ever added, make it explicit and user-controlled rather than automatically adaptive | Findlater & McGrenere 2004 | `design-philosophy.md` (`DP4.5`) / `ROADMAP.md` | Open (tracked as Open Question 6 in `design-philosophy.md` §9) |
+| If menu or toolbar personalization is ever added, make it explicit and user-controlled rather than automatically adaptive | Findlater & McGrenere 2004 | `design-philosophy.md` (`DP4.5`) / `ROADMAP.md` | Open (tracked as Open Question 6 in `design-philosophy.md` §7) |
 | Pair Apple HIG Motion/Feedback with Windows Fluent and GNOME HIG so platform-convention anchors stay cross-platform | Apple HIG: Motion & Feedback | `design-philosophy-sources.md` | Open |
 | Use the Recognise → Apply → Interpret loop (Fig. 4, p. 231) and trigger-question drill-down (§4, p. 243) when reviewing analysis setup dialogs and the Analyze menu | Wild & Pfannkuch 1999 | `design-philosophy.md` (`DP4`) / `interface-design.md` | Open |
 | Audit CurveBook's canvas tools and grid interactions for latching modes that should be hold-to-engage (A–B–A, e.g., Space-to-pan vs. sticky Pan tool) | Sellen, Kurtenbach & Buxton 1992 | `interface-design.md` / `ROADMAP.md` | Open |
@@ -346,6 +327,5 @@ Ideas a triage reported that are not yet UX philosophy principles or requirement
 | Check high-precision canvas/inspector interactions and batch workflows against §6: every direct-manipulation drag should have an exact symbolic counterpart in the Inspector, and repetitive multi-sheet tasks should stay scriptable via CLI/MCP | Hutchins, Hollan & Norman 1985 (§6, pp. 335–336) | `interface-design.md` | Open |
 | Review disabled menu/dialog options and setup wizards so they state the underlying statistical or structural constraint (rather than opaque greying-out or hand-holding that hides the rule) | van Nimwegen et al. 2006 (pp. 917, 924–925) | `interface-design.md` | Open |
 | Audit CurveBook's menus and dialogs for "architecture-mirroring consistency" (e.g., grouping commands by engine/crate or data-type taxonomy rather than the scientist's task) | Grudin 1989 (pp. 1170–1171) | `interface-design.md` / `docs/design-philosophy.md` | Open |
-| Audit inspectors and dialogs (starting with Graph Inspector) against `DP8`: enforce a strict alignment grid, replace ragged multi-row wrapping pill clouds (e.g., color palettes, CVD preview) with aligned pickers/dropdowns, add explicit section boundaries inside expanded disclosures (`Advanced`), eliminate label truncation, and fix slider tick/label alignment | Tullis 1983 (pp. 664–677, Figs. 9–12) | `design-language.md` / `interface-design.md` | Open |
-| Enforce inspector spacing unity (outer pane padding and inter-section gaps strictly larger than intra-group row spacing) and control-size economy (standardize input/picker widths rather than content-sized wrapping pills) | Ngo, Teo & Byrne 2003 (§2.6, §2.10–2.11) | `design-language.md` | Open |
+| Audit inspectors and dialogs (starting with Graph Inspector) against `DP8`: enforce a strict alignment grid and spacing unity (outer/inter-section margins wider than intra-group gaps), standardize control widths, replace ragged wrapping pill clouds (color palettes, CVD preview) with aligned pickers/dropdowns, add explicit section boundaries inside expanded disclosures (`Advanced`), unify label conventions, eliminate truncation, and align slider ticks/labels/thumbs to their scale | Tullis 1983 (Figs. 9–12); Ngo, Teo & Byrne 2003 (§2.6, §2.10–2.11) | `design-language.md` / `interface-design.md` | Open |
 | Add a wireframe / bounding-box "squint check" to UI review (checking within/between-group alignment, explicit group boundaries, and local-density balance) before polishing colours or typography | Ngo, Teo & Byrne 2003 (Tables 3–4); Parush, Nadir & Shtub 1998 (§4.2, §5.2) | `interface-design.md` | Open |
