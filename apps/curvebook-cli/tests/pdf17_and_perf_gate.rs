@@ -234,9 +234,7 @@ fn batch_workdir_guard_blocks_outside_ttf_and_supports_pdf_options() -> TestResu
 fn perf_gate_passes_100k_mv_and_96_curve_budgets() -> TestResult {
     let out = run_cli(&["perf", "--json"])?;
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let mut docs = serde_json::Deserializer::from_str(&stdout).into_iter::<Value>();
-    let report =
-        docs.next().ok_or_else(|| String::from("perf --json printed no report"))?.map_err(|e| format!("parse perf json: {e}\nstdout:\n{stdout}"))?;
+    let report: Value = serde_json::from_str(&stdout).map_err(|e| format!("parse perf single json doc: {e}\nstdout:\n{stdout}"))?;
 
     let mv = &report["checks"]["mv_100k_calculated_variable"];
     assert_eq!(mv["rows"], json!(100_000));

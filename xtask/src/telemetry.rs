@@ -260,7 +260,7 @@ pub fn is_banned_crate_name(raw: &str) -> bool {
 fn check_rust_network_primitives(root: &Path, violations: &mut Vec<TelemetryViolation>) -> Result<usize, String> {
     let mut files = Vec::new();
     let mut cfg_test_cache = CfgTestSubmoduleCache::default();
-    for top in ["crates", "apps"] {
+    for top in ["crates", "apps", "tools"] {
         let base = root.join(top);
         if base.is_dir() {
             let mut paths = Vec::new();
@@ -1293,5 +1293,18 @@ mod tests {
         );
         let (_, hits) = run_checks(ok.path()).unwrap();
         assert!(hits.is_empty(), "valid multiline flow permissions should pass: {hits:?}");
+    }
+
+    #[test]
+    fn network_primitive_scan_covers_tools_workspace_crates() {
+        let dir = TestDir::new("telemetry-tools-scan");
+        dir.write("tools/demo/src/lib.rs", "use std::net::TcpStream;\npub fn f() { let _ = TcpStream::connect(\"example.com:80\"); }\n");
+        let mut violations = Vec::new();
+        let scanned = super::check_rust_network_primitives(dir.path(), &mut violations).unwrap();
+        assert_eq!(scanned, 1);
+        assert!(
+            violations.iter().any(|v| v.path == "tools/demo/src/lib.rs"),
+            "tools/ crate using std::net must trigger telemetry violation: {violations:?}"
+        );
     }
 }

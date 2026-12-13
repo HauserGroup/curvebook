@@ -180,7 +180,7 @@ fn build_perf_report(mv_bench: Value, batch_bench: Value, archive_bench: Value, 
     let all_within_budget = mv_within && curve_within && curve_total_within;
     let build_profile = if cfg!(debug_assertions) { "debug" } else { "release" };
 
-    let report = json!({
+    let mut report = json!({
         "ok": all_within_budget,
         "build_profile": build_profile,
         "release_build": !cfg!(debug_assertions),
@@ -195,9 +195,15 @@ fn build_perf_report(mv_bench: Value, batch_bench: Value, archive_bench: Value, 
     let status = if all_within_budget {
         Ok(())
     } else {
-        Err(CliError::Runtime(format!(
+        let err = CliError::Runtime(format!(
             "G12 performance budget exceeded (mv_100k within_budget={mv_within}, dose_response_96_curves within_budget={curve_within}, total_within_budget={curve_total_within})"
-        )))
+        ));
+        if let Some(obj) = report.as_object_mut()
+            && let Ok(err_val) = serde_json::to_value(err.to_json_envelope().error)
+        {
+            obj.insert(String::from("error"), err_val);
+        }
+        Err(err)
     };
 
     (report, status)
@@ -496,19 +502,27 @@ mod tests {
         let (ok_report, ok_res) = build_perf_report(mv_ok.clone(), curve_ok.clone(), dummy.clone(), dummy.clone());
         assert_eq!(ok_report["ok"], json!(true));
         assert_eq!(ok_report["release_build"], json!(!cfg!(debug_assertions)));
+        assert!(ok_report.get("error").is_none());
         assert!(ok_res.is_ok());
 
         let (slow_mv_report, slow_mv_res) = build_perf_report(mv_slow, curve_ok, dummy.clone(), dummy.clone());
         assert_eq!(slow_mv_report["ok"], json!(false));
+        assert!(slow_mv_report["error"]["message"].as_str().is_some_and(|m| m.contains("G12 performance budget exceeded")));
         assert!(matches!(slow_mv_res, Err(CliError::Runtime(_))));
 
         let (slow_curve_report, slow_curve_res) = build_perf_report(mv_ok.clone(), curve_slow_fit, dummy.clone(), dummy.clone());
         assert_eq!(slow_curve_report["ok"], json!(false));
+        assert!(slow_curve_report["error"]["message"].as_str().is_some_and(|m| m.contains("G12 performance budget exceeded")));
         assert!(matches!(slow_curve_res, Err(CliError::Runtime(_))));
 
         let (slow_total_report, slow_total_res) = build_perf_report(mv_ok, curve_slow_compile, dummy.clone(), dummy);
         assert_eq!(slow_total_report["ok"], json!(false));
+        assert!(slow_total_report["error"]["message"].as_str().is_some_and(|m| m.contains("G12 performance budget exceeded")));
         assert!(matches!(slow_total_res, Err(CliError::Runtime(_))));
+
+        let reported = CliError::ReportedRuntime(String::from("budget exceeded"));
+        assert!(reported.json_already_emitted());
+        assert_eq!(reported.exit_code(), crate::error::EXIT_RUNTIME);
 
         if cfg!(debug_assertions) {
             let err = run_perf(&[String::from("--require-release")]).expect_err("debug build must fail --require-release");
