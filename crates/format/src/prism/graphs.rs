@@ -52,6 +52,143 @@ pub(crate) struct GraphImportContext<'a> {
     pub(crate) warnings: &'a mut BoundedImportWarnings,
 }
 
+/// Kind of visual `.prism` sheet whose `sheet.json`, `preview.png`, `media/*`, and `data.bin`
+/// entries are loaded by [`load_visual_sheet_assets`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VisualSheetKind {
+    Graph,
+    Layout,
+}
+
+impl VisualSheetKind {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Graph => "graph",
+            Self::Layout => "layout",
+        }
+    }
+
+    fn find_entry(self, id_index: &ArchiveIdIndex, uid: &str, file_name: &str) -> IdLookup {
+        match self {
+            Self::Graph => id_index.find_graph_entry(uid, file_name),
+            Self::Layout => id_index.find_layout_entry(uid, file_name),
+        }
+    }
+}
+
+/// Shared metadata and ingested raster preview/media assets for a `.prism` graph or layout sheet.
+pub(crate) struct VisualSheetAssets {
+    pub(crate) title: String,
+    pub(crate) color_tag: Option<Rgba8>,
+    pub(crate) sheet_json: Option<serde_json::Value>,
+    pub(crate) primary_preview_asset: Option<String>,
+    pub(crate) ingested_assets: Vec<String>,
+    pub(crate) has_opaque_bin: bool,
+}
+
+impl VisualSheetAssets {
+    pub(crate) fn preview_note(&self) -> String {
+        if self.ingested_assets.is_empty() {
+            String::from("no raster preview image was present")
+        } else {
+            format!("ingested {} raster preview/media asset(s): {}", self.ingested_assets.len(), self.ingested_assets.join(", "))
+        }
+    }
+
+    pub(crate) fn bin_note(&self, kind: VisualSheetKind) -> String {
+        if self.has_opaque_bin {
+            format!("opaque binary {} definition (`data.bin`)", kind.label())
+        } else {
+            format!("external {} definition", kind.label())
+        }
+    }
+}
+
+/// Load `sheet.json` metadata, ingest `preview.png` and supported raster `media/*` assets, and
+/// detect opaque `data.bin` payloads for a `.prism` graph or layout sheet (`CB-812`).
+pub(crate) fn load_visual_sheet_assets(
+    kind: VisualSheetKind,
+    uid: &str,
+    zip_index: &mut ZipIndex<'_>,
+    id_index: &ArchiveIdIndex,
+    doc_index: &ExternalDocumentIndex,
+    doc: &mut ProjectDocument,
+    warnings: &mut BoundedImportWarnings,
+) -> Result<VisualSheetAssets, FormatError> {
+    let attr = doc_index.sheet_attrs.get(uid);
+    let mut title = attr.and_then(|a| a.title.clone()).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| uid.to_owned());
+    let mut color_tag = attr.and_then(|a| a.highlight_color);
+    let mut sheet_json = None;
+    let mut media_refs = Vec::new();
+    let label = kind.label();
+
+    match kind.find_entry(id_index, uid, "sheet.json") {
+        IdLookup::Found(sheet_path) => {
+            if let Some(payload) = zip_index.read_entry(&sheet_path)? {
+                match parse_bounded_json_outcome(&payload) {
+                    BoundedJsonOutcome::Value(val) => {
+                        if let Some(t) = val.get("title").map(|v| parse_rich_text_value(v).1).filter(|s| !s.trim().is_empty())
+                            && title == uid
+                        {
+                            title = t;
+                        }
+                        if color_tag.is_none() {
+                            color_tag = val.get("highlightColor").and_then(serde_json::Value::as_str).and_then(parse_archive_color);
+                        }
+                        media_refs = extract_media_representations(&val);
+                        sheet_json = Some(val);
+                    }
+                    BoundedJsonOutcome::BudgetExceeded(err) => return Err(err),
+                    BoundedJsonOutcome::SyntaxOrType(err) => {
+                        warnings.push_with(|| {
+                            ImportWarning::new(
+                                ImportWarningKind::MissingMetadata,
+                                sheet_path,
+                                format!("could not parse {label} sheet JSON for `{uid}`: {err}"),
+                            )
+                        });
+                    }
+                }
+            }
+        }
+        IdLookup::Ambiguous(candidates) => {
+            warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    uid.to_owned(),
+                    format!("ambiguous {label} sheet.json paths for `{uid}` ({} candidates); skipping metadata", candidates.len()),
+                )
+            });
+        }
+        IdLookup::Missing => {}
+    }
+
+    let mut primary_preview_asset: Option<String> = None;
+    let mut ingested_assets: Vec<String> = Vec::new();
+    if let IdLookup::Found(preview_path) = kind.find_entry(id_index, uid, "preview.png")
+        && let Some(asset_id) = try_ingest_zip_raster(zip_index, &preview_path, doc, warnings)?
+    {
+        primary_preview_asset = Some(asset_id.clone());
+        ingested_assets.push(asset_id);
+    }
+
+    for media in &media_refs {
+        if !is_supported_raster_format(&media.format) {
+            continue;
+        }
+        if let IdLookup::Found(media_path) = id_index.find_media_entry(&media.uid, Some(&media.format))
+            && let Some(asset_id) = try_ingest_zip_raster(zip_index, &media_path, doc, warnings)?
+            && !ingested_assets.contains(&asset_id)
+        {
+            ingested_assets.push(asset_id);
+        }
+    }
+
+    let has_opaque_bin = matches!(kind.find_entry(id_index, uid, "data.bin"), IdLookup::Found(_));
+
+    Ok(VisualSheetAssets { title, color_tag, sheet_json, primary_preview_asset, ingested_assets, has_opaque_bin })
+}
+
 /// Inspect all listed `.prism` graphs, rebuilding basic editable graphs from resolvable
 /// `inputDataSets`, importing resolvable `floatingNotes` as text annotations, ingesting raster
 /// previews/media, and reporting original binary styling omission cleanly.
@@ -61,81 +198,13 @@ pub(crate) fn import_external_graphs(
     ctx: &mut GraphImportContext<'_>,
 ) -> Result<(), FormatError> {
     for (idx, graph_uid) in ctx.doc_index.graph_sheet_ids.iter().enumerate() {
-        let attr = ctx.doc_index.sheet_attrs.get(graph_uid);
-        let mut title = attr.and_then(|a| a.title.clone()).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| graph_uid.clone());
-        let mut color_tag = attr.and_then(|a| a.highlight_color);
-
-        let mut media_refs = Vec::new();
-        let mut input_dataset_uids: Vec<String> = Vec::new();
-        let mut floating_note_uids: Vec<String> = Vec::new();
-        match ctx.id_index.find_graph_entry(graph_uid, "sheet.json") {
-            IdLookup::Found(sheet_path) => {
-                if let Some(payload) = zip_index.read_entry(&sheet_path)? {
-                    match parse_bounded_json_outcome(&payload) {
-                        BoundedJsonOutcome::Value(val) => {
-                            if let Some(t) = val.get("title").map(|v| parse_rich_text_value(v).1).filter(|s| !s.trim().is_empty())
-                                && title == *graph_uid
-                            {
-                                title = t;
-                            }
-                            if color_tag.is_none() {
-                                color_tag = val.get("highlightColor").and_then(serde_json::Value::as_str).and_then(parse_archive_color);
-                            }
-                            media_refs = extract_media_representations(&val);
-                            input_dataset_uids = extract_uid_list(&val, "inputDataSets");
-                            floating_note_uids = extract_uid_list(&val, "floatingNotes");
-                        }
-                        BoundedJsonOutcome::BudgetExceeded(err) => return Err(err),
-                        BoundedJsonOutcome::SyntaxOrType(err) => {
-                            ctx.warnings.push_with(|| {
-                                ImportWarning::new(
-                                    ImportWarningKind::MissingMetadata,
-                                    sheet_path,
-                                    format!("could not parse graph sheet JSON for `{graph_uid}`: {err}"),
-                                )
-                            });
-                        }
-                    }
-                }
-            }
-            IdLookup::Ambiguous(candidates) => {
-                ctx.warnings.push_with(|| {
-                    ImportWarning::new(
-                        ImportWarningKind::MissingMetadata,
-                        graph_uid.clone(),
-                        format!("ambiguous graph sheet.json paths for `{graph_uid}` ({} candidates); skipping metadata", candidates.len()),
-                    )
-                });
-            }
-            IdLookup::Missing => {}
-        }
-
-        let mut ingested_assets: Vec<String> = Vec::new();
-        if let IdLookup::Found(preview_path) = ctx.id_index.find_graph_entry(graph_uid, "preview.png")
-            && let Some(asset_id) = try_ingest_zip_raster(zip_index, &preview_path, doc, ctx.warnings)?
-        {
-            ingested_assets.push(asset_id);
-        }
-
-        for media in &media_refs {
-            if !is_supported_raster_format(&media.format) {
-                continue;
-            }
-            if let IdLookup::Found(media_path) = ctx.id_index.find_media_entry(&media.uid, Some(&media.format))
-                && let Some(asset_id) = try_ingest_zip_raster(zip_index, &media_path, doc, ctx.warnings)?
-                && !ingested_assets.contains(&asset_id)
-            {
-                ingested_assets.push(asset_id);
-            }
-        }
-
-        let has_opaque_bin = matches!(ctx.id_index.find_graph_entry(graph_uid, "data.bin"), IdLookup::Found(_));
-        let preview_note = if ingested_assets.is_empty() {
-            String::from("no raster preview image was present")
-        } else {
-            format!("ingested {} raster preview/media asset(s): {}", ingested_assets.len(), ingested_assets.join(", "))
-        };
-        let bin_note = if has_opaque_bin { "opaque binary graph definition (`data.bin`)" } else { "external graph definition" };
+        let assets = load_visual_sheet_assets(VisualSheetKind::Graph, graph_uid, zip_index, ctx.id_index, ctx.doc_index, doc, ctx.warnings)?;
+        let title = assets.title.clone();
+        let color_tag = assets.color_tag;
+        let input_dataset_uids = assets.sheet_json.as_ref().map_or_else(Vec::new, |val| extract_uid_list(val, "inputDataSets"));
+        let floating_note_uids = assets.sheet_json.as_ref().map_or_else(Vec::new, |val| extract_uid_list(val, "floatingNotes"));
+        let preview_note = assets.preview_note();
+        let bin_note = assets.bin_note(VisualSheetKind::Graph);
 
         let resolved = resolve_graph_input_bindings(&input_dataset_uids, doc, ctx.data_set_positions, ctx.data_uid_to_sheet_id);
         if let Some((primary_sheet_id, _)) = resolved.bindings.first()

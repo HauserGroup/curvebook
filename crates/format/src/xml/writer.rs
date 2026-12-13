@@ -58,13 +58,22 @@ impl XmlWriter {
     /// Write the canonical UTF-8 XML 1.0 declaration (`<?xml version="1.0" encoding="UTF-8"?>`).
     /// Must be called before any root element or other markup.
     pub fn write_xml_declaration(&mut self) -> Result<(), FormatError> {
+        self.write_xml_declaration_with_standalone(false)
+    }
+
+    /// Write a UTF-8 XML 1.0 declaration, optionally including `standalone="yes"`.
+    pub(crate) fn write_xml_declaration_with_standalone(&mut self, standalone: bool) -> Result<(), FormatError> {
         if !self.buf.is_empty() {
             return Err(FormatError::XmlParse {
                 offset: self.buf.len(),
                 reason: String::from("XML declaration must appear at the start of the document"),
             });
         }
-        self.buf.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
+        if standalone {
+            self.buf.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
+        } else {
+            self.buf.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
+        }
         if self.indent.is_some() {
             self.buf.push('\n');
         }

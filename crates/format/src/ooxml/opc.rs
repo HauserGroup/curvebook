@@ -4,12 +4,9 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use quick_xml::Writer;
-use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
-
 use super::OoxmlFigureImage;
 use crate::error::FormatError;
-use crate::xml::is_valid_xml10_char;
+use crate::xml::{XmlWriter, is_valid_xml10_char};
 use crate::zip::{ZipLimits, ZipWriter};
 
 /// Fixed ISO-8601 timestamp used in `docProps/core.xml` for deterministic output.
@@ -48,58 +45,59 @@ pub(crate) fn sanitize_xml10_text(input: &str) -> Cow<'_, str> {
     }
 }
 
-/// Thin deterministic XML 1.0 writer backed by `quick_xml::Writer<Vec<u8>>`.
+/// Thin sanitizing OOXML XML 1.0 writer backed by [`XmlWriter`].
+///
+/// Strips illegal XML 1.0 §2.2 characters from attribute values and character data before
+/// delegating strict element/attribute-name validation and open-tag matching to [`XmlWriter`].
 pub(crate) struct OoxmlXmlWriter {
-    inner: Writer<Vec<u8>>,
+    inner: XmlWriter,
 }
 
 impl OoxmlXmlWriter {
     pub(crate) fn new() -> Result<Self, FormatError> {
-        let mut inner = Writer::new(Vec::new());
-        inner.write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), Some("yes")))).map_err(xml_write_err)?;
+        let mut inner = XmlWriter::new();
+        inner.write_xml_declaration_with_standalone(true)?;
         Ok(Self { inner })
     }
 
     pub(crate) fn start(&mut self, tag: &str, attrs: &[(&str, &str)]) -> Result<(), FormatError> {
-        let mut elem = BytesStart::new(tag);
-        for &(key, val) in attrs {
-            let clean = sanitize_xml10_text(val);
-            elem.push_attribute((key, clean.as_ref()));
+        if attrs.iter().all(|&(_, val)| val.chars().all(is_valid_xml10_char)) {
+            self.inner.start_element(tag, attrs)
+        } else {
+            let owned: Vec<(&str, Cow<'_, str>)> = attrs.iter().map(|&(k, v)| (k, sanitize_xml10_text(v))).collect();
+            let refs: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_ref())).collect();
+            self.inner.start_element(tag, &refs)
         }
-        self.inner.write_event(Event::Start(elem)).map_err(xml_write_err)
     }
 
     pub(crate) fn empty(&mut self, tag: &str, attrs: &[(&str, &str)]) -> Result<(), FormatError> {
-        let mut elem = BytesStart::new(tag);
-        for &(key, val) in attrs {
-            let clean = sanitize_xml10_text(val);
-            elem.push_attribute((key, clean.as_ref()));
+        if attrs.iter().all(|&(_, val)| val.chars().all(is_valid_xml10_char)) {
+            self.inner.empty_element(tag, attrs)
+        } else {
+            let owned: Vec<(&str, Cow<'_, str>)> = attrs.iter().map(|&(k, v)| (k, sanitize_xml10_text(v))).collect();
+            let refs: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_ref())).collect();
+            self.inner.empty_element(tag, &refs)
         }
-        self.inner.write_event(Event::Empty(elem)).map_err(xml_write_err)
-    }
-
-    pub(crate) fn text(&mut self, content: &str) -> Result<(), FormatError> {
-        let clean = sanitize_xml10_text(content);
-        self.inner.write_event(Event::Text(BytesText::new(clean.as_ref()))).map_err(xml_write_err)
     }
 
     pub(crate) fn text_elem(&mut self, tag: &str, attrs: &[(&str, &str)], content: &str) -> Result<(), FormatError> {
-        self.start(tag, attrs)?;
-        self.text(content)?;
-        self.end(tag)
+        let clean = sanitize_xml10_text(content);
+        if attrs.iter().all(|&(_, val)| val.chars().all(is_valid_xml10_char)) {
+            self.inner.text_element(tag, attrs, clean.as_ref())
+        } else {
+            let owned: Vec<(&str, Cow<'_, str>)> = attrs.iter().map(|&(k, v)| (k, sanitize_xml10_text(v))).collect();
+            let refs: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_ref())).collect();
+            self.inner.text_element(tag, &refs, clean.as_ref())
+        }
     }
 
     pub(crate) fn end(&mut self, tag: &str) -> Result<(), FormatError> {
-        self.inner.write_event(Event::End(BytesEnd::new(tag))).map_err(xml_write_err)
+        self.inner.end_element_named(tag)
     }
 
-    pub(crate) fn into_bytes(self) -> Vec<u8> {
-        self.inner.into_inner()
+    pub(crate) fn into_bytes(self) -> Result<Vec<u8>, FormatError> {
+        self.inner.finish_bytes()
     }
-}
-
-fn xml_write_err(err: std::io::Error) -> FormatError {
-    FormatError::Io(format!("OOXML XML write failed: {err}"))
 }
 
 /// One relationship entry inside an OPC `.rels` part.
@@ -124,7 +122,7 @@ pub(crate) fn build_rels_xml(rels: &[OpcRelationship]) -> Result<Vec<u8>, Format
         w.empty("Relationship", &[("Id", &rel.id), ("Type", &rel.rel_type), ("Target", &rel.target)])?;
     }
     w.end("Relationships")?;
-    Ok(w.into_bytes())
+    w.into_bytes()
 }
 
 /// Deterministic OPC package builder with strict part-count and byte-size bounds.
@@ -304,7 +302,7 @@ impl OpcPackage {
             w.empty("Override", &[("PartName", part), ("ContentType", ct)])?;
         }
         w.end("Types")?;
-        Ok(w.into_bytes())
+        w.into_bytes()
     }
 }
 
@@ -326,7 +324,7 @@ fn build_core_props_xml(title: &str, creator: &str) -> Result<Vec<u8>, FormatErr
     w.text_elem("dcterms:created", &[("xsi:type", "dcterms:W3CDTF")], FIXED_OOXML_TIMESTAMP)?;
     w.text_elem("dcterms:modified", &[("xsi:type", "dcterms:W3CDTF")], FIXED_OOXML_TIMESTAMP)?;
     w.end("cp:coreProperties")?;
-    Ok(w.into_bytes())
+    w.into_bytes()
 }
 
 fn build_app_props_xml(app_name: &str) -> Result<Vec<u8>, FormatError> {
@@ -334,5 +332,22 @@ fn build_app_props_xml(app_name: &str) -> Result<Vec<u8>, FormatError> {
     w.start("Properties", &[("xmlns", "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties")])?;
     w.text_elem("Application", &[], app_name)?;
     w.end("Properties")?;
-    Ok(w.into_bytes())
+    w.into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OoxmlXmlWriter;
+    use crate::error::FormatError;
+
+    #[test]
+    fn ooxml_xml_writer_sanitizes_invalid_chars_and_enforces_tag_matching() {
+        let mut w = OoxmlXmlWriter::new().expect("writer init");
+        w.start("root", &[("attr", "a\u{0000}b")]).expect("start root");
+        w.text_elem("child", &[], "hi\u{0007}!").expect("text elem");
+        assert!(matches!(w.end("wrong"), Err(FormatError::XmlParse { .. })));
+        w.end("root").expect("end root");
+        let xml = String::from_utf8(w.into_bytes().expect("finish")).expect("utf8");
+        assert_eq!(xml, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><root attr=\"ab\"><child>hi!</child></root>");
+    }
 }

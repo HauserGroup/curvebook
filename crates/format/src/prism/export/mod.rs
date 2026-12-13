@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 
 use crate::archive::validate_project_document;
 use crate::error::{FormatError, ImportWarning, ImportWarningKind};
+use crate::export_preflight::ExportPreflight;
 use crate::prism::schema::parse_strict_iso8601_date;
-use crate::pzfx::PzfxExportPreflight;
 use crate::zip::ZipWriter;
 
 use self::data::{build_replicate_json, extract_row_titles, normalize_datetime_unit, prepare_archetype_export, stream_data_sheet_csv};
@@ -40,7 +40,7 @@ const MIN_FORMAT_APP_VERSION_KEY: &str = "minPrismVersion";
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArchiveExportReport {
     pub bytes: Vec<u8>,
-    pub preflight: PzfxExportPreflight,
+    pub preflight: ExportPreflight,
     pub warnings: Vec<ImportWarning>,
 }
 
@@ -350,27 +350,10 @@ fn write_info_sheet_entry(
     info_uid: &str,
     sheet_id_to_uid: &BTreeMap<SheetId, String>,
 ) -> Result<(), FormatError> {
-    if !info.floating_notes.is_empty() {
-        ctx.warnings.push(ImportWarning::new(
-            ImportWarningKind::IgnoredSection,
-            info.id.as_str(),
-            format!("dropped {} floating note(s) on info sheet `{}`", info.floating_notes.len(), info.title),
-        ));
-    }
+    // Info-sheet floating notes and extra linked_data_sheets (>1) are already reported via
+    // `preflight_archive_export` -> `push_preflight_warnings` (`CB-811`).
     ctx.sheet_attrs.insert(info_uid.to_owned(), build_sheet_attr_obj(&info.title, info.color_tag, false));
     let fen = ctx.alloc.next_fen_id();
-
-    if info.linked_data_sheets.len() > 1 {
-        ctx.warnings.push(ImportWarning::new(
-            ImportWarningKind::MissingMetadata,
-            info.id.as_str(),
-            format!(
-                "info sheet `{}` links {} data sheets; `.prism` export preserves only the first (`linkedDataSheetID`)",
-                info.title,
-                info.linked_data_sheets.len()
-            ),
-        ));
-    }
 
     let mut experiment_date = String::new();
     let mut constants_arr = Vec::new();
