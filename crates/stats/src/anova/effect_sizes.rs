@@ -20,10 +20,10 @@ use curvebook_math::SafeClamp;
 use curvebook_math::dist::{chi2_sf, f_sf, noncentral_f_ci};
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 
-use crate::anova::one_way::ordinary_one_way_anova_slices;
 use crate::anova::results::{AnovaEffectSizes, VarianceHomogeneityResult};
-use crate::common::{quantile_type6_sorted, sorted_finite, validate_finite_slice};
+use crate::common::validate_finite_slice;
 use crate::error::StatsError;
+use crate::two_group::levene_variance_core;
 
 pub(in crate::anova) fn clamp_ss_roundoff(ss: f64, data_max_abs: f64, obs_count: usize) -> f64 {
     let ss_clean = ss.max(0.0);
@@ -179,7 +179,6 @@ pub fn variance_homogeneity_tests(groups: &[&[f64]]) -> Result<VarianceHomogenei
     }
     let mut group_vars = Vec::with_capacity(groups.len());
     let mut group_df = Vec::with_capacity(groups.len());
-    let mut abs_dev_groups: Vec<Vec<f64>> = Vec::with_capacity(groups.len());
 
     let mut total_df = 0.0_f64;
     let mut ss_within = NeumaierSum::new();
@@ -198,10 +197,6 @@ pub fn variance_homogeneity_tests(groups: &[&[f64]]) -> Result<VarianceHomogenei
         total_df += df_i;
         ss_within.add(m.css);
         sum_inv_df.add(1.0 / df_i);
-
-        let sorted = sorted_finite(g);
-        let med = quantile_type6_sorted(&sorted, 0.50).unwrap_or(m.mean);
-        abs_dev_groups.push(g.iter().map(|&x| (x - med).abs()).collect());
     }
 
     let k = groups.len() as f64;
@@ -221,8 +216,7 @@ pub fn variance_homogeneity_tests(groups: &[&[f64]]) -> Result<VarianceHomogenei
         (0.0, 1.0)
     };
 
-    let dev_refs: Vec<&[f64]> = abs_dev_groups.iter().map(Vec::as_slice).collect();
-    let bf = ordinary_one_way_anova_slices(&dev_refs, ConfidenceLevel::DEFAULT_95)?;
+    let bf = levene_variance_core(groups, true)?.test;
 
     Ok(VarianceHomogeneityResult {
         bartlett_chi2,
