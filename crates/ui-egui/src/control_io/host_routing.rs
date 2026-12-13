@@ -164,7 +164,6 @@ pub fn is_read_only_ui_command(command_id: &str) -> bool {
             | "ui.graph.insertModelEquation"
             | "ui.graph.bubblePlot.open"
             | "ui.applyStyleFrom.open"
-            | "ui.graph.updateFigureStyle"
             | "ui.layout.composer.open"
             | "ui.layout.equalizeScaling.open"
             | "ui.graph.create.open"
@@ -1781,6 +1780,12 @@ pub fn match_routed_host_shortcut(app: &UiApp, key: &str, modifiers: KeyModifier
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn issue_cb869_update_figure_style_is_not_read_only() {
+        assert!(!is_read_only_ui_command("ui.graph.updateFigureStyle"));
+        assert!(is_read_only_ui_command("ui.theme.set"));
+    }
 
     #[test]
     fn canvas_preset_params_are_pascal_case_across_routing_tables() -> Result<(), String> {

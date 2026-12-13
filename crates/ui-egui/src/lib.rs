@@ -708,18 +708,20 @@ impl UiApp {
     }
 
     pub(crate) fn execute_session_ui_cmd(&mut self, command_id: &str, params: serde_json::Value) -> Result<CommandOutcome, EngineError> {
+        let prev_active = self.session.document().active_sheet_id.clone();
         let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
             session.execute_as_ui(command_id, params)
         })?;
-        Ok(self.finish_ui_command_execution(command_id, None, false, outcome))
+        Ok(self.finish_ui_command_execution(command_id, None, false, prev_active, outcome))
     }
 
     pub(crate) fn execute_session_typed_cmd(&mut self, cmd: curvebook_engine::EngineCommand) -> Result<CommandOutcome, EngineError> {
         let command_id = cmd.command_id();
+        let prev_active = self.session.document().active_sheet_id.clone();
         let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
             session.execute_typed(cmd)
         })?;
-        Ok(self.finish_ui_command_execution(command_id, None, false, outcome))
+        Ok(self.finish_ui_command_execution(command_id, None, false, prev_active, outcome))
     }
 
     pub(crate) fn execute_power_wizard_create(&mut self) -> Result<power_wizard::PowerWizardCreatedSheets, EngineError> {
@@ -1356,9 +1358,13 @@ impl UiApp {
         command_id: &str,
         params: serde_json::Value,
     ) -> Result<CommandOutcome, EngineError> {
+        if command_id != "info.setNotes" {
+            interaction::flush_pending_info_notes(self, false);
+        }
         let recorded_path = matches!(command_id, "project.open" | "project.save" | "project.instantiateTemplate")
             .then(|| params.get("path").and_then(serde_json::Value::as_str).map(str::to_owned))
             .flatten();
+        let prev_active = self.session.document().active_sheet_id.clone();
         let outcome =
             Self::record_session_cmd_on(
                 &mut self.session,
@@ -1370,7 +1376,7 @@ impl UiApp {
                     None => session.execute_as_ui(command_id, params),
                 },
             )?;
-        Ok(self.finish_ui_command_execution(command_id, recorded_path.as_deref(), true, outcome))
+        Ok(self.finish_ui_command_execution(command_id, recorded_path.as_deref(), true, prev_active, outcome))
     }
 
     /// Execute a typed [`curvebook_engine::EngineCommand`] (`Caller::Ui`) through the same UI
@@ -1396,6 +1402,7 @@ impl UiApp {
             curvebook_engine::EngineCommand::ProjectInstantiateTemplate(p) => p.path.clone(),
             _ => None,
         };
+        let prev_active = self.session.document().active_sheet_id.clone();
         let outcome =
             Self::record_session_cmd_on(
                 &mut self.session,
@@ -1407,7 +1414,7 @@ impl UiApp {
                     None => session.execute_typed(cmd),
                 },
             )?;
-        Ok(self.finish_ui_command_execution(command_id, recorded_path.as_deref(), true, outcome))
+        Ok(self.finish_ui_command_execution(command_id, recorded_path.as_deref(), true, prev_active, outcome))
     }
 
     /// Synchronize split-pane assignment and focus after `sheet.select` (`I3.6`).
@@ -1439,6 +1446,7 @@ impl UiApp {
         command_id: &str,
         recorded_path: Option<&str>,
         sync_views: bool,
+        prev_active: Option<SheetId>,
         outcome: CommandOutcome,
     ) -> CommandOutcome {
         if let Some(path) = recorded_path {
@@ -1451,7 +1459,7 @@ impl UiApp {
         self.surface_pzfx_export_status(command_id, &outcome);
         self.surface_analysis_failure_status(command_id, &outcome);
         if command_id == "sheet.select" {
-            self.sync_split_after_sheet_select(None);
+            self.sync_split_after_sheet_select(prev_active.as_ref());
         } else if command_id == "sheet.delete" {
             self.split.sync_pin_invariants(self.session.document());
         }
@@ -1526,16 +1534,7 @@ impl UiApp {
         let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
             session.execute_with_caller(command_id, params, curvebook_engine::Caller::Control, &cancelled)
         })?;
-        if matches!(command_id, "project.new" | "file.new" | "project.open" | "project.restoreCheckpoint" | "edit.undo" | "edit.redo") {
-            self.reset_ephemeral_project_state();
-        }
-        if command_id == "sheet.select" {
-            self.sync_split_after_sheet_select(prev_active.as_ref());
-        } else if command_id == "sheet.delete" {
-            self.split.sync_pin_invariants(self.session.document());
-        }
-        self.sync_views();
-        Ok(outcome)
+        Ok(self.finish_ui_command_execution(command_id, None, true, prev_active, outcome))
     }
 
     /// Process a single JSON-lines control-protocol request line and serialize the JSON reply.
@@ -1891,10 +1890,11 @@ impl UiApp {
         command_id: &str,
         params: serde_json::Value,
     ) -> Result<CommandOutcome, EngineError> {
+        let prev_active = self.session.document().active_sheet_id.clone();
         let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
             session.execute_and_record(journal, command_id, params)
         })?;
-        Ok(self.finish_ui_command_execution(command_id, None, false, outcome))
+        Ok(self.finish_ui_command_execution(command_id, None, false, prev_active, outcome))
     }
 
     pub(crate) fn execute_session_typed_cmd_with_journal<B: curvebook_format::JournalBackend>(
@@ -1903,10 +1903,11 @@ impl UiApp {
         cmd: curvebook_engine::EngineCommand,
     ) -> Result<CommandOutcome, EngineError> {
         let command_id = cmd.command_id();
+        let prev_active = self.session.document().active_sheet_id.clone();
         let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
             session.execute_typed_and_record(journal, cmd)
         })?;
-        Ok(self.finish_ui_command_execution(command_id, None, false, outcome))
+        Ok(self.finish_ui_command_execution(command_id, None, false, prev_active, outcome))
     }
 
     /// Take the next pending buffered trailing-studio command using disjoint field borrows,

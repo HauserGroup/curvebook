@@ -671,14 +671,34 @@ impl CompiledSceneLruCache {
     }
 }
 
+fn compiled_scene_lru_id() -> Id {
+    Id::unique("egui_shell.compiled_scene_lru")
+}
+
+fn gallery_thumb_lru_id() -> Id {
+    Id::unique("egui_shell.gallery_thumb_lru")
+}
+
+/// On a scene-cache miss (document mutation), drop cached scenes and gallery thumbnails (with
+/// their GPU textures) for sheets that no longer exist, so deleted sheets do not pin LRU slots.
+fn prune_stale_sheet_caches(ctx: &egui::Context, app: &UiApp) {
+    let doc = app.document();
+    let live = |sid: &SheetId| doc.graph_sheet(sid).is_some() || doc.layout_sheet(sid).is_some();
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<CompiledSceneLruCache>(compiled_scene_lru_id()).entries.retain(|(sid, _)| live(sid));
+        d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_thumb_lru_id()).entries.retain(|(sid, _, _)| live(sid));
+    });
+}
+
 pub(super) fn resolve_cached_scene_entry(ctx: &egui::Context, app: &UiApp, sheet_id: &SheetId) -> Option<CachedCompiledScene> {
     let seq = app.mutation_seq();
-    let cache_id = Id::unique("egui_shell.compiled_scene_lru");
+    let cache_id = compiled_scene_lru_id();
     let hit = ctx.data_mut(|d| d.get_temp_mut_or_default::<CompiledSceneLruCache>(cache_id).get_and_touch(sheet_id, seq));
     if let Some(entry) = hit {
         return Some(entry);
     }
 
+    prune_stale_sheet_caches(ctx, app);
     let compiled = app.session().render_sheet_scene(sheet_id).ok().map(Arc::new)?;
     let point_index = PlottedPointSpatialIndex::build(&compiled.plotted_points);
     let entry = CachedCompiledScene { mutation_seq: seq, scene: compiled, point_index };
@@ -978,14 +998,14 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
     let dpi = 96u16;
     let seq = app.mutation_seq();
     let filter_slug = app.preview_filter.as_str().to_owned();
-    let gallery_cache_id = Id::unique("egui_shell.gallery_thumb_lru");
+    let gallery_cache_id = gallery_thumb_lru_id();
 
     let cached = ui.ctx().data_mut(|d| {
         d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_cache_id).get_and_touch(sheet_id, seq, width_px, height_px, &filter_slug)
     });
     if let Some(ref entry) = cached {
         if !entry.failed {
-            painter.image(entry.tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
+            painter.image(entry.tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         } else {
             paint_chart_scene_vector_preview(&painter, &scene, paper_rect);
         }
@@ -1013,8 +1033,11 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
         if let Some(raster) = rendered {
             let color_img = raster_to_color_image(&scene, &raster);
             let tex_id = upload_gallery_thumb_lru(ui.ctx(), gallery_cache_id, &req_key, color_img);
-            painter.image(tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
+            painter.image(tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         } else {
+            ui.ctx().data_mut(|d| {
+                d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_cache_id).mark_failed(sheet_id, seq, width_px, height_px, filter_slug);
+            });
             paint_chart_scene_vector_preview(&painter, &scene, paper_rect);
         }
         painter.rect_stroke(paper_rect, CornerRadius::same(2), Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border), StrokeKind::Inside);
@@ -1037,7 +1060,7 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
                 if let Some(raster) = maybe_img {
                     let color_img = raster_to_color_image(&scene, &raster);
                     let tex_id = upload_gallery_thumb_lru(ui.ctx(), gallery_cache_id, &req_key, color_img);
-                    painter.image(tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
+                    painter.image(tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                 } else {
                     ui.ctx().data_mut(|d| {
                         d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_cache_id).mark_failed(
@@ -1063,7 +1086,7 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
     if let Some(ref prev) = cached
         && !prev.failed
     {
-        painter.image(prev.tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
+        painter.image(prev.tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
     } else {
         paint_chart_scene_vector_preview(&painter, &scene, paper_rect);
     }

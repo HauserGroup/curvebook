@@ -49,10 +49,7 @@ pub(crate) fn execute_dialog_button_action(app: &mut UiApp, action: &str) -> Res
             app.canvas_dialogs.export_figure = app.saved_export_figure_default().cloned().unwrap_or_default();
             app.egui_views.app_modals.reset_export_figure();
         }
-        app.egui_views.stats_modals.open_session_sheet_id = None;
-        app.egui_views.stats_modals.numeric_field_errors.clear();
-        super::fit_modal::reset_session_drafts(&mut app.egui_views.fit_modal);
-        clear_modal_text_buffers(app);
+        reset_analysis_modal_drafts(app);
         close_active_modal(app);
         return Ok(json!({ "action": "cancel", "closed": true, "previous_dialog": prev }));
     }
@@ -64,6 +61,17 @@ pub(crate) fn execute_dialog_button_action(app: &mut UiApp, action: &str) -> Res
         return Err(disabled_err(check.disabled_reason.unwrap_or_else(|| format!("dialog button `{action}` is currently disabled"))));
     }
     commit_active_dialog_action(app, &norm, &Value::Null)
+}
+
+/// Clear every Fit / Transform / Analyze modal draft so the next modal session starts clean.
+fn reset_analysis_modal_drafts(app: &mut UiApp) {
+    super::fit_modal::reset_session_drafts(&mut app.egui_views.fit_modal);
+    clear_modal_text_buffers(app);
+    crate::dialogs_canvas::clear_fit_parameter_inputs(app);
+    app.egui_views.stats_modals.open_session_sheet_id = None;
+    app.egui_views.stats_modals.numeric_field_errors.clear();
+    app.egui_views.transform_modals.synced_edit_sheet_id = None;
+    app.canvas_dialogs.analyze.extracted_result_tab_id = None;
 }
 
 fn try_execute_internal_modal_action(app: &mut UiApp, action: &str) -> Result<Option<Value>, EngineError> {
@@ -245,33 +253,12 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                         "unit": export_opts.unit,
                         "emf": export_opts.format == crate::dialogs_canvas::ExportFigureFormat::Emf,
                     });
-                    let mut res = if batch_scope {
-                        let is_multi_pdf = matches!(app.canvas_dialogs.export_figure.format, crate::dialogs_canvas::ExportFigureFormat::Pdf)
-                            && selected_renderables.len() >= 2;
-                        if is_multi_pdf {
-                            let (_, mut params) = super::app_modals::export_figure_command_and_params(app, false, &selected_renderables[0]);
-                            if let Some(obj) = params.as_object_mut() {
-                                obj.remove("sheet_id");
-                                let ids: Vec<&str> = selected_renderables.iter().map(SheetId::as_str).collect();
-                                obj.insert(String::from("sheet_ids"), json!(ids));
-                            }
-                            commit_single_intent(app, Some(curvebook_tools::ToolCommandIntent::new("export.pdf", params)), true)?
-                        } else {
-                            let cmds = selected_renderables
-                                .iter()
-                                .map(|sid| {
-                                    let is_layout = app.document().layout_sheet(sid).is_some();
-                                    let (cmd, params) = super::app_modals::export_figure_command_and_params(app, is_layout, sid);
-                                    curvebook_tools::ToolCommandIntent::new(cmd, params)
-                                })
-                                .collect();
-                            commit_many_intents_opt_close(app, cmds, true)?
-                        }
-                    } else {
-                        let is_layout = app.document().layout_sheet(&sheet_id).is_some();
-                        let (cmd, params) = super::app_modals::export_figure_command_and_params(app, is_layout, &sheet_id);
-                        commit_single_intent(app, Some(curvebook_tools::ToolCommandIntent::new(cmd, params)), true)?
-                    };
+                    let mut cmds: Vec<_> = super::app_modals::build_export_figure_commands(app, &sheet_id, batch_scope, &selected_renderables)
+                        .into_iter()
+                        .map(|(cmd, params)| curvebook_tools::ToolCommandIntent::new(cmd, params))
+                        .collect();
+                    let mut res =
+                        if cmds.len() == 1 { commit_single_intent(app, cmds.pop(), true)? } else { commit_many_intents_opt_close(app, cmds, true)? };
                     app.set_saved_export_figure_default(Some(app.canvas_dialogs.export_figure.clone()));
                     app.egui_views.app_modals.reset_export_figure();
                     if let Some(obj) = res.as_object_mut() {
@@ -492,13 +479,7 @@ fn stage_pending_analysis_create(app: &mut UiApp, pending_extract: Option<(Sheet
 
     let az_mv_corr = app.canvas_dialogs.analyze.mv_corr.clone();
 
-    super::fit_modal::reset_session_drafts(&mut app.egui_views.fit_modal);
-    clear_modal_text_buffers(app);
-    crate::dialogs_canvas::clear_fit_parameter_inputs(app);
-    app.egui_views.stats_modals.open_session_sheet_id = None;
-    app.egui_views.stats_modals.numeric_field_errors.clear();
-    app.egui_views.transform_modals.synced_edit_sheet_id = None;
-    app.canvas_dialogs.analyze.extracted_result_tab_id = None;
+    reset_analysis_modal_drafts(app);
     app.canvas_dialogs.analyze.duplicate_choice = crate::dialogs_canvas::DuplicateChoice::CreateNew;
     app.canvas_dialogs.analyze.duplicate_target_id = None;
 
@@ -803,13 +784,7 @@ fn stage_existing_edit_parameters(app: &mut UiApp, target_id: &SheetId) -> Resul
     if app.session.document().result_sheet(target_id).is_none() {
         return Err(EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{}` not found", target_id.as_str())));
     }
-    super::fit_modal::reset_session_drafts(&mut app.egui_views.fit_modal);
-    clear_modal_text_buffers(app);
-    crate::dialogs_canvas::clear_fit_parameter_inputs(app);
-    app.egui_views.stats_modals.open_session_sheet_id = None;
-    app.egui_views.stats_modals.numeric_field_errors.clear();
-    app.egui_views.transform_modals.synced_edit_sheet_id = None;
-    app.canvas_dialogs.analyze.extracted_result_tab_id = None;
+    reset_analysis_modal_drafts(app);
     app.canvas_dialogs.analyze.duplicate_choice = crate::dialogs_canvas::DuplicateChoice::CreateNew;
     app.canvas_dialogs.analyze.duplicate_target_id = None;
 
@@ -996,12 +971,8 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
         app.set_saved_descriptive_default(Some(desc_default));
     }
     if close {
-        super::fit_modal::reset_session_drafts(&mut app.egui_views.fit_modal);
         close_active_modal(app);
-        clear_modal_text_buffers(app);
-        app.egui_views.stats_modals.open_session_sheet_id = None;
-        app.egui_views.stats_modals.numeric_field_errors.clear();
-        app.egui_views.transform_modals.synced_edit_sheet_id = None;
+        reset_analysis_modal_drafts(app);
     }
     if was_pending_create && let Some(new_id) = primary_out.payload.get("sheet_id").and_then(Value::as_str) {
         let _ = app.execute_typed(curvebook_engine::EngineCommand::SheetSelect(curvebook_engine::cmd::sheet::SelectSheetParams {

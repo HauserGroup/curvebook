@@ -593,6 +593,9 @@ pub struct InteractionControllerState {
     pub open_menu: Option<String>,
     #[serde(default)]
     pub text_field_buffers: TextFieldBufferMap,
+    /// Info-sheet notes widget whose buffered edits have not yet been committed (`CB-1004`).
+    #[serde(skip)]
+    pub pending_info_notes_commit: Option<String>,
     #[serde(default)]
     pub last_clipboard_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -628,6 +631,7 @@ pub struct UiEventOutcome {
 }
 
 fn dispatch_ui_event_inner(app: &mut UiApp, event: UiInputEvent, metrics: ViewportMetrics) -> Result<UiEventOutcome, UiError> {
+    flush_pending_info_notes(app, true);
     let outcome = match event {
         UiInputEvent::PointerDown { x, y, button, .. } => {
             app.interaction.last_logical_pos = Some([x, y]);
@@ -1030,13 +1034,33 @@ fn is_valid_point_color_str(raw: &str) -> bool {
     hex.is_ascii() && (hex.len() == 6 || hex.len() == 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn sync_info_notes_text_field(app: &mut UiApp, fid: &str, text: &str) {
-    let Some(info_id) = resolve_info_sheet_for_textbox(app, fid) else {
+/// Buffered edits stay in `text_field_buffers`; the engine command is committed on blur or
+/// before another command runs (`CB-1004`).
+fn sync_info_notes_text_field(app: &mut UiApp, fid: &str, _text: &str) {
+    app.interaction.pending_info_notes_commit = Some(fid.to_owned());
+}
+
+/// Commit pending buffered info-notes edits to the engine, surfacing failures as a notice.
+/// When `keep_if_focused` is set, an edit stays buffered while its widget still has focus.
+pub(crate) fn flush_pending_info_notes(app: &mut UiApp, keep_if_focused: bool) {
+    let Some(fid) = app.interaction.pending_info_notes_commit.clone() else {
+        return;
+    };
+    if keep_if_focused && app.focus_widget_id.as_deref() == Some(fid.as_str()) {
+        return;
+    }
+    app.interaction.pending_info_notes_commit = None;
+    let Some(text) = app.interaction.text_field_buffers.get(&fid).map(|b| b.text.clone()) else {
+        return;
+    };
+    let Some(info_id) = resolve_info_sheet_for_textbox(app, &fid) else {
         return;
     };
     if app.document().info_sheet(&info_id).is_some_and(|s| s.notes_markdown != text) {
-        let intent = crate::workspace_nav::build_set_info_notes_command(&info_id, text, false);
-        let _ = app.execute_command(&intent.command_id, intent.params);
+        let intent = crate::workspace_nav::build_set_info_notes_command(&info_id, &text, false);
+        if let Err(err) = app.execute_command(&intent.command_id, intent.params) {
+            app.canvas_dialogs.publish_notice(crate::dialogs_canvas::NoticeSeverity::Error, format!("Could not save notes: {err}"), None, None);
+        }
     }
 }
 

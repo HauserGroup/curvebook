@@ -593,7 +593,13 @@ fn render_plate_treatment_and_dilution_section(
             Some(state.const_x_draft.clone()),
             true,
         );
-        let (apply_btn, apply_clicked) = ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.apply_role")));
+        let const_x = parse_plate_f64(&state.const_x_draft, &app.locale_preset);
+        if const_x.is_none() {
+            row.label(RichText::new("\u{26a0}").color(tokens.error));
+        }
+        let apply_enabled = sel_rect.is_some() && const_x.is_some();
+        let (apply_btn, apply_clicked) =
+            ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.apply_role")).with_enabled(apply_enabled));
         if let Some(r) = apply_btn.as_ref() {
             FormCtx::modal(row, tokens, meta).record_modal(
                 r,
@@ -601,13 +607,15 @@ fn render_plate_treatment_and_dilution_section(
                 "button",
                 tr(locale, "plate.btn.apply_role"),
                 None,
-                sel_rect.is_some(),
+                apply_enabled,
             );
         }
-        if apply_clicked && let Some((r0, r1, c0, c1)) = sel_rect {
+        if apply_clicked
+            && let Some((r0, r1, c0, c1)) = sel_rect
+            && let Some(x_val) = const_x
+        {
             let group = state.group_draft.trim();
             let group_name = if group.is_empty() { String::from("Sample") } else { group.to_owned() };
-            let x_val = parse_plate_f64(&state.const_x_draft, &app.locale_preset).unwrap_or(0.0);
             for rr in r0..=r1 {
                 for cc in c0..=c1 {
                     roles[rr * cols + cc] = PlateWellRole::Treatment { group_name: group_name.clone(), dilution_x: x_val, replicate: 0 };
@@ -667,7 +675,14 @@ fn render_plate_treatment_and_dilution_section(
             Some(state.dilution_step_draft.clone()),
             true,
         );
-        let (fill_btn, fill_clicked) = ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.fill_dilution")));
+        let dilution_vals =
+            (parse_plate_f64(&state.dilution_start_draft, &app.locale_preset), parse_plate_f64(&state.dilution_step_draft, &app.locale_preset));
+        if dilution_vals.0.is_none() || dilution_vals.1.is_none() {
+            row.label(RichText::new("\u{26a0}").color(tokens.error));
+        }
+        let fill_enabled = sel_rect.is_some() && dilution_vals.0.is_some() && dilution_vals.1.is_some();
+        let (fill_btn, fill_clicked) =
+            ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.fill_dilution")).with_enabled(fill_enabled));
         if let Some(r) = fill_btn.as_ref() {
             FormCtx::modal(row, tokens, meta).record_modal(
                 r,
@@ -675,13 +690,12 @@ fn render_plate_treatment_and_dilution_section(
                 "button",
                 tr(locale, "plate.btn.fill_dilution"),
                 None,
-                sel_rect.is_some(),
+                fill_enabled,
             );
         }
         if fill_clicked
             && let Some((r0, r1, c0, c1)) = sel_rect
-            && let (Some(start_x), Some(step_x)) =
-                (parse_plate_f64(&state.dilution_start_draft, &app.locale_preset), parse_plate_f64(&state.dilution_step_draft, &app.locale_preset))
+            && let (Some(start_x), Some(step_x)) = dilution_vals
         {
             let group = state.group_draft.trim();
             let group_name = if group.is_empty() { String::from("Sample") } else { group.to_owned() };
@@ -1062,7 +1076,12 @@ fn render_plate_grids_io_subtab(
             !doc.data_sheets.is_empty(),
         );
 
-        let (load_sh_btn, load_sh_clicked) = ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.load_sheet")));
+        let (load_sh_btn, load_sh_clicked) = ui_kit::secondary_button(
+            row,
+            tokens,
+            None,
+            ui_kit::ButtonSpec::new(tr(locale, "plate.btn.load_sheet")).with_enabled(state.layout_sheet_draft.is_some()),
+        );
         let has_layout = state.layout_sheet_draft.is_some();
         if let Some(r) = load_sh_btn.as_ref() {
             FormCtx::modal(row, tokens, meta).record_modal(
@@ -1133,8 +1152,12 @@ fn render_plate_grids_io_subtab(
     });
 
     ui.add_space(4.0);
-    let (apply_grids_btn, apply_grids_clicked) =
-        ui_kit::secondary_button(ui, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.apply_grids")));
+    let (apply_grids_btn, apply_grids_clicked) = ui_kit::secondary_button(
+        ui,
+        tokens,
+        None,
+        ui_kit::ButtonSpec::new(tr(locale, "plate.btn.apply_grids")).with_enabled(!state.label_grid_draft.trim().is_empty()),
+    );
     if let Some(r) = apply_grids_btn.as_ref() {
         FormCtx::modal(ui, tokens, meta).record_modal(
             r,

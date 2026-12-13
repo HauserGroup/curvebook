@@ -333,6 +333,8 @@ pub struct StatsModalsEguiState {
     pub desc_prev_normality_flags: Option<(bool, bool)>,
     pub numeric_field_errors: std::collections::BTreeMap<String, String>,
     pub(crate) dose_response_x_scale_cache: crate::egui_shell::fit_modal::DoseResponseXScaleCache,
+    /// Persistent One-Way ANOVA transient state (pair filter, disclosures) for the delegating wrapper.
+    pub anova: crate::egui_shell::stat_anova_modal::AnovaModalEguiState,
 }
 
 /// Compatibility alias retained for untouched sibling modules.

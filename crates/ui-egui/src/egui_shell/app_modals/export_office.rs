@@ -2,7 +2,6 @@
 
 use curvebook_doc::{ProjectDocument, ResultStatus, SheetId};
 use egui::{Context, Key, Ui};
-use serde_json::Value;
 
 use crate::UiApp;
 use crate::dialogs_canvas::{DocxMethodsScopeChoice, ExportDocxState, OoxmlVectorMode, PptxSlideSizeChoice};
@@ -45,8 +44,6 @@ struct OfficeExportModalSpec<'a> {
     width_pt: f32,
     can_export: bool,
     disabled_reason: Option<&'a str>,
-    export_command_id: &'static str,
-    commit_params: Value,
 }
 
 fn render_office_export_modal(
@@ -65,8 +62,6 @@ fn render_office_export_modal(
     }
 
     let can_export = spec.can_export;
-    let export_command_id = spec.export_command_id;
-    let commit_params = spec.commit_params;
 
     let capture = show_scrolled_modal(
         ctx,
@@ -131,8 +126,7 @@ fn render_office_export_modal(
                     )
                     .clicked()
                     {
-                        intents.push_engine(export_command_id, commit_params.clone());
-                        intents.push(UiIntent::CloseAllModals);
+                        intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
                     }
                 },
             );
@@ -140,8 +134,7 @@ fn render_office_export_modal(
     );
 
     if can_export && !ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter) {
-        intents.push_engine(export_command_id, commit_params);
-        intents.push(UiIntent::CloseAllModals);
+        intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
 
     capture
@@ -175,8 +168,6 @@ pub(super) fn render_export_pptx_modal(
             width_pt: 560.0,
             can_export,
             disabled_reason: (!can_export).then(|| tr(locale, "export.pptx.need_selection")),
-            export_command_id: "export.pptx",
-            commit_params: app.canvas_dialogs.export_pptx.commit_params(doc),
         },
         |ui, meta, intents, _body_w| {
             let mut form = FormCtx::modal(ui, tokens, meta);
@@ -273,8 +264,6 @@ pub(super) fn render_export_docx_modal(
             width_pt: 580.0,
             can_export,
             disabled_reason: (!can_export).then(|| tr(locale, "export.docx.need_selection")),
-            export_command_id: "export.docx",
-            commit_params: app.canvas_dialogs.export_docx.commit_params(doc),
         },
         |ui, meta, intents, body_w| {
             let mut form = FormCtx::modal(ui, tokens, meta);

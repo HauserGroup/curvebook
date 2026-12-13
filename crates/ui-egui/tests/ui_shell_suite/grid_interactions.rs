@@ -1754,8 +1754,9 @@ fn aud_10_import_wizard_policy_atomicity_unstack_and_transform_modals() -> TestR
         (Some(TransformModalKind::RemoveBaseline), Some(sid_rb));
     let mut dr_rb = make_commit_driver(app_rb);
     let op0 = dr_rb.state().views.transform_modals.baseline.op;
+    assert_eq!(op0, curvebook_doc::BaselineOperation::Difference);
     dr_rb.click_widget_id("edit.transform.baseline_operation")?;
-    assert_eq!(dr_rb.state().views.transform_modals.baseline.op, (op0 + 1) % 4);
+    assert_eq!(dr_rb.state().views.transform_modals.baseline.op, curvebook_doc::BaselineOperation::Ratio);
     let (mut app_ex, sid_ex) = seed_column_app(&[("Ctrl", &[1.0, 2.0])], ColumnDesignHint::UnpairedReplicates);
     let ex = &mut app_ex.canvas_dialogs.exclude_with_reason;
     (ex.sheet_id, ex.coords) = (Some(sid_ex.clone()), vec![CellCoord::new(0, 0, 0).into()]);
@@ -2757,6 +2758,13 @@ fn fa_sec13_09_all_textbox_nodes_accept_typing_and_sync_including_info_notes() -
     select_s(&mut app, "info-1")?;
     app.focus_widget_id = Some("info.notes".into());
     text_input(&mut app, " note")?;
+    // CB-1004: typing is buffered; the engine command is committed on blur / before the next command.
+    ensure(
+        app.document().info_sheet(&SheetId::from("info-1")).ok_or("missing info-1")?.notes_markdown == "Initial",
+        "info.notes must not dispatch an engine command per keystroke",
+    )?;
+    app.focus_widget_id = None;
+    select_s(&mut app, "info-1")?;
     ensure(app.document().info_sheet(&SheetId::from("info-1")).ok_or("missing info-1")?.notes_markdown == "Initial note", "info.notes sync failed")
 }
 

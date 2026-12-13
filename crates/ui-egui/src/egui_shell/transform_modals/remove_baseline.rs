@@ -19,17 +19,7 @@ pub(super) fn render_remove_baseline_body(ui: &mut Ui, cx: &mut TransformModalCt
         Some(AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { baseline_columns, operation, .. })) => {
             (baseline_columns.clone(), *operation)
         }
-        _ => (
-            if state.baseline.cols.is_empty() { vec![0] } else { state.baseline.cols.clone() },
-            match state.baseline.op {
-                1 => BaselineOperation::Ratio,
-                2 => BaselineOperation::PercentChange,
-                3 => BaselineOperation::FractionalChange,
-                4 => BaselineOperation::Add,
-                5 => BaselineOperation::Multiply,
-                _ => BaselineOperation::Difference,
-            },
-        ),
+        _ => (if state.baseline.cols.is_empty() { vec![0] } else { state.baseline.cols.clone() }, state.baseline.op),
     };
 
     ui.label(RichText::new("Baseline Columns (row-wise mean when multiple selected):").strong().color(tokens.text_primary));
@@ -62,35 +52,40 @@ pub(super) fn render_remove_baseline_body(ui: &mut Ui, cx: &mut TransformModalCt
     ui.add_space(6.0);
     ui.label(RichText::new("Baseline Operation:").strong().color(tokens.text_primary));
     ui.horizontal_wrapped(|row| {
-        for (idx, op, slug, lbl) in [
-            (0usize, BaselineOperation::Difference, "difference", "Difference (Y - B)"),
-            (1, BaselineOperation::Ratio, "ratio", "Ratio (Y / B)"),
-            (2, BaselineOperation::PercentChange, "percent", "Percent Change 100*(Y-B)/B"),
-            (3, BaselineOperation::FractionalChange, "fraction", "Fractional (Y-B)/B"),
+        for (op, slug, lbl) in [
+            (BaselineOperation::Difference, "difference", "Difference (Y - B)"),
+            (BaselineOperation::Ratio, "ratio", "Ratio (Y / B)"),
+            (BaselineOperation::PercentChange, "percent", "Percent Change 100*(Y-B)/B"),
+            (BaselineOperation::FractionalChange, "fraction", "Fractional (Y-B)/B"),
         ] {
             if modal_radio_pill(row, tokens, meta, &format!("edit.transform.baseline_operation.{slug}"), lbl, cur_op == op) {
                 if from_edit {
                     patch_rb(&|_, operation| *operation = op);
                 } else {
-                    state.baseline.op = idx;
+                    state.baseline.op = op;
                 }
             }
         }
         if modal_secondary_btn(row, meta, "edit.transform.baseline_operation", "Cycle Operation", "Baseline Operation") {
             if from_edit {
-                let next = match cur_op {
-                    BaselineOperation::Difference => BaselineOperation::Ratio,
-                    BaselineOperation::Ratio => BaselineOperation::PercentChange,
-                    BaselineOperation::PercentChange => BaselineOperation::FractionalChange,
-                    BaselineOperation::Add => BaselineOperation::Multiply,
-                    BaselineOperation::FractionalChange | BaselineOperation::Multiply => BaselineOperation::Difference,
-                };
+                let next = next_baseline_operation(cur_op);
                 patch_rb(&|_, operation| *operation = next);
             } else {
-                state.baseline.op = (state.baseline.op + 1) % 4;
+                state.baseline.op = next_baseline_operation(state.baseline.op);
             }
         }
     });
 
     state.validation_error = if cur_cols.is_empty() { Some(String::from("Select at least one baseline column.")) } else { None };
+}
+
+/// Next operation in the "Cycle Operation" order (shared by edit and standalone modes).
+fn next_baseline_operation(op: BaselineOperation) -> BaselineOperation {
+    match op {
+        BaselineOperation::Difference => BaselineOperation::Ratio,
+        BaselineOperation::Ratio => BaselineOperation::PercentChange,
+        BaselineOperation::PercentChange => BaselineOperation::FractionalChange,
+        BaselineOperation::Add => BaselineOperation::Multiply,
+        BaselineOperation::FractionalChange | BaselineOperation::Multiply => BaselineOperation::Difference,
+    }
 }
