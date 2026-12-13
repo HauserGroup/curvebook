@@ -476,6 +476,16 @@ fn map_scene_geometry(
             next
         })
         .collect();
+    let text_hit_targets = scene
+        .text_hit_targets
+        .iter()
+        .map(|t| {
+            let mut next = t.clone();
+            next.bounds_pt = map_rect(t.bounds_pt);
+            next.font_size_pt *= scalar;
+            next
+        })
+        .collect();
     ChartScene {
         sheet_id: scene.sheet_id.clone(),
         title: scene.title.clone(),
@@ -486,6 +496,21 @@ fn map_scene_geometry(
         primitives,
         warnings: scene.warnings.clone(),
         plotted_points,
+        text_hit_targets,
+        resolved_x_domain: scene.resolved_x_domain,
+        resolved_y_domain: scene.resolved_y_domain,
+        custom_bracket_labels: scene.custom_bracket_labels.clone(),
+        direct_labels: scene
+            .direct_labels
+            .iter()
+            .map(|dl| {
+                let mut next = dl.clone();
+                next.default_anchor_pt = map_pt(dl.default_anchor_pt);
+                next.anchor_pt = map_pt(dl.anchor_pt);
+                next.bounds_pt = map_rect(dl.bounds_pt);
+                next
+            })
+            .collect(),
     }
 }
 

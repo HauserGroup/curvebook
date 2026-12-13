@@ -602,6 +602,7 @@ fn fa_sec09_12_budgets_finite_guards_rounded_rect_and_curve_segments() -> TestRe
             arrowhead: true,
             dash: LineDashStyle::Solid,
             color: Rgba8::BLACK,
+            width_pt: None,
         },
     ];
 

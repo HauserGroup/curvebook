@@ -7,7 +7,7 @@ use egui::{Context, Key, Ui};
 use serde_json::json;
 
 use crate::UiApp;
-use crate::i18n::{BETA_ACTIVE_LOCALES, is_rtl_locale, locale_picker_label, normalize_locale, tr};
+use crate::i18n::{BETA_ACTIVE_LOCALES, is_rtl_locale, locale_display_name, locale_picker_label, normalize_locale, tr};
 use crate::menus::shortcuts::{ShortcutBinding, ShortcutRegistry, normalize_shortcut_combo};
 use crate::modal_predicates::ControlEnablement;
 use crate::theme::UiThemeMode;
@@ -199,7 +199,7 @@ fn render_prefs_general(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    settings_card(ui, tokens, Some(tr(locale, "prefs.general.tree_heading")), |ui| {
+    settings_card(ui, tokens, Some("Workspace"), |ui| {
         settings_row(
             ui,
             tokens,
@@ -233,7 +233,10 @@ fn render_prefs_general(
                 });
             },
         );
-        settings_row_divider(ui, tokens);
+    });
+
+    ui.add_space(tokens.metrics.space_lg);
+    settings_card(ui, tokens, Some("Language & Region"), |ui| {
         settings_row(
             ui,
             tokens,
@@ -246,7 +249,9 @@ fn render_prefs_general(
                 compact: false,
             },
             |ui, _| {
-                ui.label(egui::RichText::new(app.locale_preset.locale.as_str()).color(tokens.text_strong));
+                let norm = normalize_locale(app.locale_preset.locale.as_str());
+                let preset_label = format!("{} ({norm})", locale_display_name(norm));
+                ui.label(egui::RichText::new(preset_label).color(tokens.text_strong));
             },
         );
     });
@@ -563,7 +568,7 @@ fn render_prefs_shortcuts(
         .id_salt("prefs.shortcuts.list")
         .max_height(150.0)
         .auto_shrink([false, true])
-        .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+        .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
         .show_rows(ui, row_h, matching.len(), |ui, row_range| {
             ui.set_width(list_w);
             ui.set_max_width(list_w);

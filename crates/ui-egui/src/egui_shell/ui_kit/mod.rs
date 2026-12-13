@@ -74,8 +74,9 @@ pub(in crate::egui_shell) use modal_kit::{
 };
 pub(crate) use modal_kit::{LinkButtonSpec, link_button};
 pub(super) use modal_kit::{
-    ModalButtonSpec, ScrolledModalCfg, choice_pill, modal_button, modal_tab, paint_dashed_rect_stroke, record_if_visible, record_modal_input,
-    record_modal_text, record_visible_viewport, record_widget, show_scrolled_modal, show_scrolled_modal_with_close, underline_tab_button,
+    ModalButtonSpec, ScrolledModalCfg, TabButtonSpec, WidgetMetaSpec, choice_pill, modal_button, modal_tab, paint_dashed_rect_stroke,
+    record_if_visible, record_modal_input, record_modal_text, record_visible_viewport, record_widget, show_scrolled_modal,
+    show_scrolled_modal_with_close, underline_tab_button,
 };
 
 pub(in crate::egui_shell) use surfaces::{
@@ -225,7 +226,7 @@ pub(crate) fn consume_key_if(ui: &Ui, enabled: bool, modifiers: egui::Modifiers,
 
 /// Consume a key press from `ctx` only when `enabled` holds.
 ///
-/// Prefer [`consume_key_if`] whenever an `&egui::Ui` is available so `ui.is_enabled()` is checked.
+/// Prefer `ui_kit::consume_key_if` whenever an `&egui::Ui` is available so `ui.is_enabled()` is checked.
 #[must_use]
 #[allow(clippy::disallowed_methods)]
 pub fn consume_key_if_ctx(ctx: &Context, enabled: bool, modifiers: egui::Modifiers, key: egui::Key) -> bool {

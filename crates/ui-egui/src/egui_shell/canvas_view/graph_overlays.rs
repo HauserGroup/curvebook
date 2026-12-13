@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use curvebook_chart::equation_box::resolve_model_equation_hit_bounds;
-use curvebook_chart::{ChartScene, PointPt, RectPt, ScenePrimitive};
+use curvebook_chart::{ChartScene, PointPt, RectPt, ScenePrimitive, TextHitKind};
 use curvebook_doc::{
     AnalysisKind, EquationDisplayMode, GraphAnnotation, GraphKind, GraphSheet, GraphicalDataObject, ProjectDocument, ResultSheet, SheetId,
 };
@@ -12,8 +12,11 @@ use curvebook_fit::tex_format::{
 };
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
-use curvebook_tools::GridCellCoord;
-use egui::{Color32, Id, Pos2, Rect, Sense, Stroke, pos2, vec2};
+use curvebook_text::StyleToggle;
+use curvebook_tools::{
+    AxisKind, GridCellCoord, ImeEvent, InlineTextKey, InlineTextModifiers, InlineTextOutcome, InlineTextSession, InlineTextTarget,
+};
+use egui::{Color32, CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use serde_json::json;
 
 use crate::UiApp;
@@ -25,7 +28,7 @@ use super::context_menus::render_graph_context_menu;
 use super::embedded_objects::render_graph_embedded_objects;
 use super::spatial_hover::{
     PlottedPointSpatialIndex, detect_colorbar_region, format_canvas_point_xy, hit_test_point_indexed, hover_row_title, parse_scene_tick_number,
-    rect_pt_contains, resolve_graph_canvas_double_click, sample_colorbar_readout, update_canvas_hover_dwell,
+    rect_pt_contains, resolve_graph_canvas_double_click, resolve_graph_canvas_text_double_click, sample_colorbar_readout, update_canvas_hover_dwell,
 };
 use super::state::{CanvasHoverReadout, CanvasOverlayCtx};
 use super::{CanvasViewContext, CanvasViewEguiState, CanvasViewFrameReport};
@@ -46,6 +49,7 @@ pub(super) struct GraphOverlayCtx<'a> {
     pub(super) gs: &'a GraphSheet,
     pub(super) doc: &'a ProjectDocument,
     pub(super) scene: &'a ChartScene,
+    pub(super) mat_rect: Rect,
     pub(super) paper_rect: Rect,
     pub(super) tokens: &'a Tokens,
     pub(super) locale_preset: &'a crate::i18n::LocalePreset,
@@ -193,13 +197,21 @@ pub(super) fn render_graph_hud_overlays(
 
         // Include spillover triple-clicks when the user double-clicks the canvas < 0.3s after an unrelated UI click.
         let primary_dbl = canvas_resp.double_clicked() || canvas_resp.triple_clicked();
-        if ctx_in.enabled
-            && !ann_claimed_click
-            && primary_dbl
-            && let Some(dbl_intent) = resolve_graph_canvas_double_click(scene, point_index, gs, scene_pt, sx)
-        {
-            intents.push(dbl_intent);
+        if ctx_in.enabled && !ann_claimed_click && primary_dbl {
+            if let Some((text_target, initial_markup)) = resolve_graph_canvas_text_double_click(scene, gs, scene_pt, sx) {
+                state.editing_textbox = None;
+                state.image_gesture = None;
+                state.inline_symbol_popover_open = false;
+                state.inline_text_session = Some(InlineTextSession::start(text_target, initial_markup));
+                ui.ctx().request_repaint();
+            } else if let Some(dbl_intent) = resolve_graph_canvas_double_click(scene, point_index, gs, scene_pt, sx) {
+                intents.push(dbl_intent);
+            }
         }
+    }
+
+    if ctx_in.enabled {
+        render_inline_canvas_text_editor(ui, &canvas_ov, gs, scene, state, meta, intents);
     }
 
     if update_canvas_hover_dwell(ui, state, dwell_target, dismiss_hover_card)
@@ -220,7 +232,7 @@ pub(super) fn render_graph_hud_overlays(
         );
     }
 
-    let ov = GraphOverlayCtx { gs, doc, scene, paper_rect, tokens, locale_preset: &app.locale_preset };
+    let ov = GraphOverlayCtx { gs, doc, scene, mat_rect, paper_rect, tokens, locale_preset: &app.locale_preset };
 
     // 3. Pairwise Significance Brackets & Compact Letter Display (CLD) HUD
     let has_pairwise_results = doc.result_sheets.iter().any(|r| !r.pairwise_comparisons.is_empty());
@@ -244,101 +256,116 @@ pub(super) fn render_graph_hud_overlays(
 }
 
 fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled: bool, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
-    let GraphOverlayCtx { gs, doc, paper_rect, tokens, .. } = *ov;
+    let GraphOverlayCtx { gs, doc, mat_rect, tokens, .. } = *ov;
     let brackets_lbl = crate::i18n::tr(tokens.locale, "inspector.annotations.pw.brackets");
+    let has_custom_brackets = gs.spec.comparisons.iter().any(|b| matches!(b.label_mode, curvebook_doc::BracketLabelMode::Custom(_)));
     let mode_lbl = match (gs.spec.comparisons.is_empty(), gs.spec.compact_letter_display.is_some()) {
+        (false, true) if has_custom_brackets => format!("{brackets_lbl} ({}, Typed text (custom)) + Letters", gs.spec.comparisons.len()),
         (false, true) => format!("{brackets_lbl} ({}) + Letters", gs.spec.comparisons.len()),
         (true, true) => String::from("Letters Active"),
+        (false, false) if has_custom_brackets => format!("{brackets_lbl} ({}, Typed text (custom))", gs.spec.comparisons.len()),
         (false, false) => format!("{brackets_lbl} ({})", gs.spec.comparisons.len()),
         (true, false) => String::from("Pairwise / Letters"),
     };
-    let hud_w = (paper_rect.width() - 12.0).clamp_or_lo(160.0, 268.0);
-    let hud_rect =
-        Rect::from_min_size(pos2((paper_rect.right() - hud_w - 6.0).max(paper_rect.left() + 6.0), paper_rect.top() + 6.0), vec2(hud_w, 26.0));
-    if hud_rect.width() < 80.0 {
+    let margin_x = tokens.metrics.space_sm;
+    let margin_y = 6.0_f32;
+    let hud_h = 28.0_f32;
+    let avail_w = mat_rect.width() - margin_x * 2.0;
+    if avail_w < 80.0 || mat_rect.height() < hud_h + margin_y * 2.0 {
         return;
     }
+    let hud_w = avail_w.min(320.0);
+    let hud_rect = Rect::from_min_size(pos2(mat_rect.right() - hud_w - margin_x, mat_rect.top() + margin_y), vec2(hud_w, hud_h));
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(hud_rect), |ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let btn = ui.add_enabled(
-                enabled,
-                crate::egui_shell::ui_kit::egui_button(
-                    ui,
-                    egui::RichText::new(&mode_lbl).size(tokens.metrics.font_ui_body_pt),
-                    crate::egui_shell::ui_kit::ButtonRole::Ghost,
-                    false,
-                ),
-            );
-            meta.record_response(
-                ui,
-                &btn,
-                FrameInspectEntryInput {
-                    widget_id: "canvas.pairwise_hud",
-                    role: "button",
-                    label: &mode_lbl,
-                    command_id: Some("ui.graph.pairwise.open"),
-                    value: None,
-                    enabled,
-                    disabled_reason: (!enabled).then_some("modal dialog is active"),
-                    z_layer: ZLayer::FloatingOverlay,
-                    ellipsized: false,
-                    full_label: None,
-                },
-            );
-            if btn.clicked() && enabled {
-                intents.push_ui("ui.graph.pairwise.open", json!({ "sheet_id": gs.id.as_str() }));
-            }
-
-            if gs.spec.comparisons.len() > 6 && gs.spec.compact_letter_display.is_none() {
-                let cld_btn = link_button(
-                    ui,
-                    tokens,
-                    meta,
-                    LinkButtonSpec {
-                        font_size: tokens.metrics.font_ui_body_pt,
-                        command_id: Some("graph.setCompactLetterDisplay"),
-                        enabled,
-                        disabled_reason: (!enabled).then_some("modal dialog is active"),
-                        tooltip: Some(
-                            TooltipSpec::new("Switch to Group Letters (CLD)")
-                                .with_summary("Hide crowded comparison brackets and show group significance letters"),
-                        ),
-                        pad_x: 4.0,
-                        ..LinkButtonSpec::new("canvas.pairwise_cld_recommend", "Switch to Letters", ZLayer::FloatingOverlay)
-                    },
-                );
-                if cld_btn.clicked() && enabled {
-                    let rs_id = gs
-                        .spec
-                        .comparisons
-                        .first()
-                        .map(|b| &b.result_sheet_id)
-                        .filter(|id| doc.result_sheet(id).is_some_and(|r| !r.pairwise_comparisons.is_empty()))
-                        .or_else(|| {
-                            doc.result_sheets
-                                .iter()
-                                .find(|r| {
-                                    !r.pairwise_comparisons.is_empty()
-                                        && r.analysis.source_sheet_id.as_ref() == Some(&gs.spec.primary_source_sheet_id)
-                                })
-                                .map(|r| &r.id)
-                        })
-                        .or_else(|| doc.result_sheets.iter().find(|r| !r.pairwise_comparisons.is_empty()).map(|r| &r.id));
-                    if let Some(rs_id) = rs_id {
-                        intents.push_engine(
-                            "graph.setCompactLetterDisplay",
-                            json!({
-                                "sheet_id": gs.id.as_str(),
-                                "result_sheet_id": rs_id.as_str(),
-                                "enabled": true,
-                                "pairwise_display_mode": "compact_letter_display_only",
-                            }),
+            egui::Frame::new()
+                .fill(tokens.surface_card)
+                .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border))
+                .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
+                .inner_margin(egui::Margin::symmetric(6, 1))
+                .show(ui, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let btn = ui.add_enabled(
+                            enabled,
+                            crate::egui_shell::ui_kit::egui_button(
+                                ui,
+                                egui::RichText::new(&mode_lbl).size(tokens.metrics.font_ui_body_pt),
+                                crate::egui_shell::ui_kit::ButtonRole::Ghost,
+                                false,
+                            ),
                         );
-                    }
-                }
-            }
+                        meta.record_response(
+                            ui,
+                            &btn,
+                            FrameInspectEntryInput {
+                                widget_id: "canvas.pairwise_hud",
+                                role: "button",
+                                label: &mode_lbl,
+                                command_id: Some("ui.graph.pairwise.open"),
+                                value: None,
+                                enabled,
+                                disabled_reason: (!enabled).then_some("modal dialog is active"),
+                                z_layer: ZLayer::FloatingOverlay,
+                                ellipsized: false,
+                                full_label: None,
+                            },
+                        );
+                        if btn.clicked() && enabled {
+                            intents.push_ui("ui.graph.pairwise.open", json!({ "sheet_id": gs.id.as_str() }));
+                        }
+
+                        if gs.spec.comparisons.len() > 6 && gs.spec.compact_letter_display.is_none() {
+                            let cld_btn = link_button(
+                                ui,
+                                tokens,
+                                meta,
+                                LinkButtonSpec {
+                                    font_size: tokens.metrics.font_ui_body_pt,
+                                    command_id: Some("graph.setCompactLetterDisplay"),
+                                    enabled,
+                                    disabled_reason: (!enabled).then_some("modal dialog is active"),
+                                    tooltip: Some(
+                                        TooltipSpec::new("Switch to Group Letters (CLD)")
+                                            .with_summary("Hide crowded comparison brackets and show group significance letters"),
+                                    ),
+                                    pad_x: 4.0,
+                                    ..LinkButtonSpec::new("canvas.pairwise_cld_recommend", "Switch to Letters", ZLayer::FloatingOverlay)
+                                },
+                            );
+                            if cld_btn.clicked() && enabled {
+                                let rs_id = gs
+                                    .spec
+                                    .comparisons
+                                    .first()
+                                    .map(|b| &b.result_sheet_id)
+                                    .filter(|id| doc.result_sheet(id).is_some_and(|r| !r.pairwise_comparisons.is_empty()))
+                                    .or_else(|| {
+                                        doc.result_sheets
+                                            .iter()
+                                            .find(|r| {
+                                                !r.pairwise_comparisons.is_empty()
+                                                    && r.analysis.source_sheet_id.as_ref() == Some(&gs.spec.primary_source_sheet_id)
+                                            })
+                                            .map(|r| &r.id)
+                                    })
+                                    .or_else(|| doc.result_sheets.iter().find(|r| !r.pairwise_comparisons.is_empty()).map(|r| &r.id));
+                                if let Some(rs_id) = rs_id {
+                                    intents.push_engine(
+                                        "graph.setCompactLetterDisplay",
+                                        json!({
+                                            "sheet_id": gs.id.as_str(),
+                                            "result_sheet_id": rs_id.as_str(),
+                                            "enabled": true,
+                                            "pairwise_display_mode": "compact_letter_display_only",
+                                        }),
+                                    );
+                                }
+                            }
+                        }
+                    });
+                });
         });
     });
 }
@@ -361,7 +388,7 @@ fn render_km_number_at_risk_track(
     state: &mut CanvasViewEguiState,
     meta: &mut FrameInspectMeta,
 ) -> Option<Rect> {
-    let GraphOverlayCtx { gs, doc, scene, paper_rect, tokens, locale_preset } = *ov;
+    let GraphOverlayCtx { gs, doc, scene, paper_rect, tokens, locale_preset, .. } = *ov;
     let ticks = extract_x_axis_ticks_pt(gs, scene, locale_preset);
     if ticks.is_empty() {
         state.km_at_risk_rows = 0;
@@ -674,5 +701,420 @@ pub fn resolve_live_equation_tex(
             Some(format!("P(Y=1) = \\frac{{1}}{{1 + e^{{-({b0_str} {sign} {b1_str} X)}}}}"))
         }
         _ => None,
+    }
+}
+
+fn inline_target_screen_rect(ov: &CanvasOverlayCtx<'_>, scene: &ChartScene, target: &InlineTextTarget) -> Rect {
+    let hit_kind = match target {
+        InlineTextTarget::GraphTitle { .. } => Some(TextHitKind::GraphTitle),
+        InlineTextTarget::AxisTitle { axis: AxisKind::X, .. } => Some(TextHitKind::XAxisTitle),
+        InlineTextTarget::AxisTitle { axis: AxisKind::Y, .. } => Some(TextHitKind::YAxisTitle),
+        InlineTextTarget::AxisTitle { axis: AxisKind::Y2, .. } => Some(TextHitKind::Y2AxisTitle),
+        InlineTextTarget::TextBoxAnnotation { .. } => None,
+    };
+    let bounds_pt =
+        hit_kind.and_then(|kind| scene.text_hit_targets.iter().find(|t| t.kind == kind).map(|t| t.bounds_pt)).unwrap_or_else(|| match target {
+            InlineTextTarget::GraphTitle { .. } => RectPt::new(scene.width_pt * 0.25, 6.0, scene.width_pt * 0.5, 20.0),
+            InlineTextTarget::AxisTitle { axis: AxisKind::X, .. } => {
+                RectPt::new(scene.plot_rect_pt.x, (scene.plot_rect_pt.bottom() + 18.0).min(scene.height_pt - 20.0), scene.plot_rect_pt.width, 18.0)
+            }
+            InlineTextTarget::AxisTitle { axis: AxisKind::Y, .. } => RectPt::new(4.0, scene.plot_rect_pt.center().y - 12.0, 120.0, 20.0),
+            InlineTextTarget::AxisTitle { axis: AxisKind::Y2, .. } => {
+                RectPt::new((scene.width_pt - 124.0).max(4.0), scene.plot_rect_pt.center().y - 12.0, 120.0, 20.0)
+            }
+            InlineTextTarget::TextBoxAnnotation { .. } => RectPt::new(scene.plot_rect_pt.x, scene.plot_rect_pt.y, 140.0, 28.0),
+        });
+
+    let center_screen =
+        pos2(ov.paper_rect.left() + (bounds_pt.center().x as f32) * ov.sx, ov.paper_rect.top() + (bounds_pt.center().y as f32) * ov.sy);
+    let raw_w = (bounds_pt.width as f32) * ov.sx;
+    let raw_h = (bounds_pt.height as f32) * ov.sy;
+    let max_w = (ov.mat_rect.width() - 16.0).max(80.0);
+    let max_h = (ov.mat_rect.height() - 40.0).max(24.0);
+    let w = raw_w.max(168.0).min(max_w);
+    let h = if target.allows_multiline() { raw_h.max(36.0).min(max_h) } else { 28.0_f32.min(max_h) };
+    let left = (center_screen.x - 0.5 * w).clamp_or_lo(ov.mat_rect.left() + 4.0, (ov.mat_rect.right() - w - 4.0).max(ov.mat_rect.left() + 4.0));
+    let top = (center_screen.y - 0.5 * h).clamp_or_lo(ov.mat_rect.top() + 4.0, (ov.mat_rect.bottom() - h - 4.0).max(ov.mat_rect.top() + 4.0));
+    Rect::from_min_size(pos2(left, top), vec2(w, h)).intersect(ov.mat_rect)
+}
+
+/// Scientific quick-insert symbols exposed in the inline canvas text popover (`symbol`, `widget_slug`, `a11y_label`).
+pub(super) const SCIENTIFIC_QUICK_SYMBOLS: &[(&str, &str, &str)] = &[
+    ("μ", "mu", "Insert μ (micro)"),
+    ("α", "alpha", "Insert α (alpha)"),
+    ("β", "beta", "Insert β (beta)"),
+    ("γ", "gamma", "Insert γ (gamma)"),
+    ("Δ", "delta", "Insert Δ (Delta)"),
+    ("±", "plus_minus", "Insert ± (plus-minus)"),
+    ("°", "degree", "Insert ° (degree)"),
+    ("≤", "leq", "Insert ≤ (less than or equal)"),
+    ("≥", "geq", "Insert ≥ (greater than or equal)"),
+    ("×", "times", "Insert × (multiplication)"),
+    ("χ", "chi", "Insert χ (chi)"),
+    ("²", "sup2", "Insert ² (squared)"),
+    ("³", "sup3", "Insert ³ (cubed)"),
+];
+
+fn route_inline_ime_and_clipboard_events(ui: &egui::Ui, session: &mut InlineTextSession) -> bool {
+    let mut handled_ime_or_paste = false;
+    let mut ime_events: Vec<ImeEvent> = Vec::new();
+    let mut paste_texts: Vec<String> = Vec::new();
+    let mut saw_copy = false;
+    let mut saw_cut = false;
+
+    ui.input_mut(|i| {
+        i.events.retain(|ev| match ev {
+            egui::Event::Ime(ime) => {
+                #[allow(deprecated)]
+                let mapped = match ime {
+                    egui::ImeEvent::Enabled => Some(ImeEvent::Enabled),
+                    egui::ImeEvent::Preedit { text, .. } => Some(ImeEvent::Preedit(text.clone())),
+                    egui::ImeEvent::Commit(s) => Some(ImeEvent::Commit(s.clone())),
+                    egui::ImeEvent::Disabled => Some(ImeEvent::Disabled),
+                    egui::ImeEvent::DeleteSurrounding { .. } => None,
+                };
+                if let Some(ev) = mapped {
+                    ime_events.push(ev);
+                    false
+                } else {
+                    true
+                }
+            }
+            egui::Event::Paste(text) => {
+                paste_texts.push(text.clone());
+                false
+            }
+            egui::Event::Copy => {
+                saw_copy = true;
+                false
+            }
+            egui::Event::Cut => {
+                saw_cut = true;
+                false
+            }
+            _ => true,
+        });
+    });
+
+    for ev in ime_events {
+        session.handle_ime(ev);
+        handled_ime_or_paste = true;
+    }
+    if saw_copy && let Some(sel) = session.copy_selected_text() {
+        ui.ctx().copy_text(sel);
+        handled_ime_or_paste = true;
+    }
+    if saw_cut && let Some(cut) = session.cut_selected_text() {
+        ui.ctx().copy_text(cut);
+        handled_ime_or_paste = true;
+    }
+    for text in paste_texts {
+        session.paste_plain_text(&text);
+        handled_ime_or_paste = true;
+    }
+    handled_ime_or_paste
+}
+
+pub(super) fn render_inline_canvas_text_editor(
+    ui: &mut egui::Ui,
+    ov: &CanvasOverlayCtx<'_>,
+    gs: &GraphSheet,
+    scene: &ChartScene,
+    state: &mut CanvasViewEguiState,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let Some(session) = state.inline_text_session.as_mut() else {
+        state.inline_symbol_popover_open = false;
+        return;
+    };
+    if session.target.sheet_id() != &gs.id {
+        return;
+    }
+
+    let edit_rect = inline_target_screen_rect(ov, scene, &session.target);
+    if !edit_rect.is_positive() {
+        state.inline_text_session = None;
+        state.inline_symbol_popover_open = false;
+        return;
+    }
+
+    let editor_id = Id::unique(("canvas_inline_text_editor", ov.is_secondary_split, gs.id.as_str()));
+    let was_just_opened = session.needs_focus;
+    let has_focus = ui.memory(|m| m.has_focus(editor_id));
+
+    let mut outcome = InlineTextOutcome::Continue;
+    let mut routed_ime_or_clipboard = false;
+    if !was_just_opened && (has_focus || state.inline_symbol_popover_open) {
+        routed_ime_or_clipboard = route_inline_ime_and_clipboard_events(ui, session);
+        let key = |mods: egui::Modifiers, k: egui::Key| crate::egui_shell::ui_kit::consume_key_if(ui, true, mods, k);
+        if key(egui::Modifiers::NONE, egui::Key::Escape) {
+            if state.inline_symbol_popover_open {
+                state.inline_symbol_popover_open = false;
+            } else {
+                outcome = session.handle_key(InlineTextKey::Escape, InlineTextModifiers::default());
+            }
+        } else if key(egui::Modifiers::NONE, egui::Key::Enter) {
+            outcome = session.handle_key(InlineTextKey::Enter, InlineTextModifiers::default());
+        } else if key(egui::Modifiers::COMMAND, egui::Key::Enter) {
+            outcome = session.handle_key(InlineTextKey::Enter, InlineTextModifiers { command: true, ..Default::default() });
+        } else if key(egui::Modifiers::COMMAND, egui::Key::A) {
+            outcome = session.handle_key(InlineTextKey::Char('a'), InlineTextModifiers { command: true, ..Default::default() });
+        } else if key(egui::Modifiers::COMMAND, egui::Key::B) {
+            outcome = session.handle_key(InlineTextKey::Char('b'), InlineTextModifiers { command: true, ..Default::default() });
+        } else if key(egui::Modifiers::COMMAND, egui::Key::I) {
+            outcome = session.handle_key(InlineTextKey::Char('i'), InlineTextModifiers { command: true, ..Default::default() });
+        } else if key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Equals)
+            || key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Plus)
+            || key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Period)
+        {
+            outcome = session.handle_key(InlineTextKey::Char('='), InlineTextModifiers { command: true, shift: true, alt: false });
+        } else if key(egui::Modifiers::COMMAND, egui::Key::Equals) || key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Comma) {
+            outcome = session.handle_key(InlineTextKey::Char('='), InlineTextModifiers { command: true, shift: false, alt: false });
+        }
+    }
+
+    // Floating bordered ui_kit formatting strip (B, I, x², x₂, Ω) above the inline editor (or below if near top).
+    let strip_h = 28.0_f32;
+    let strip_w = 172.0_f32.min((ov.mat_rect.width() - 8.0).max(112.0));
+    let strip_y = if edit_rect.top() - strip_h - 4.0 >= ov.mat_rect.top() + 2.0 {
+        edit_rect.top() - strip_h - 4.0
+    } else {
+        (edit_rect.bottom() + 4.0).min((ov.mat_rect.bottom() - strip_h - 2.0).max(ov.mat_rect.top() + 2.0))
+    };
+    let strip_x = edit_rect.left().clamp_or_lo(ov.mat_rect.left() + 4.0, (ov.mat_rect.right() - strip_w - 4.0).max(ov.mat_rect.left() + 4.0));
+    let strip_rect = Rect::from_min_size(pos2(strip_x, strip_y), vec2(strip_w, strip_h)).intersect(ov.mat_rect);
+
+    let mut strip_interacted = false;
+    if strip_rect.is_positive() {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(strip_rect), |ui| {
+            egui::Frame::new()
+                .fill(ov.tokens.surface_card)
+                .stroke(Stroke::new(ov.tokens.metrics.stroke_thin_pt, ov.tokens.border))
+                .corner_radius(CornerRadius::same(ov.tokens.metrics.radius_md))
+                .inner_margin(egui::Margin::symmetric(4, 2))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        let controls = [
+                            ("canvas.inline_text.bold", "B", "Bold", StyleToggle::Bold, true, false),
+                            ("canvas.inline_text.italic", "I", "Italic", StyleToggle::Italic, false, true),
+                            ("canvas.inline_text.superscript", "x²", "Superscript", StyleToggle::Superscript, false, false),
+                            ("canvas.inline_text.subscript", "x₂", "Subscript", StyleToggle::Subscript, false, false),
+                        ];
+                        for (wid, glyph, a11y_label, toggle, strong, italics) in controls {
+                            let active = session.has_style(toggle);
+                            let mut text = egui::RichText::new(glyph).size(ov.tokens.metrics.font_ui_body_pt);
+                            if strong {
+                                text = text.strong();
+                            }
+                            if italics {
+                                text = text.italics();
+                            }
+                            let btn = ui.add(crate::egui_shell::ui_kit::egui_button(ui, text, crate::egui_shell::ui_kit::ButtonRole::Toggle, active));
+                            btn.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, a11y_label));
+                            meta.record_response(
+                                ui,
+                                &btn,
+                                FrameInspectEntryInput {
+                                    widget_id: wid,
+                                    role: "button",
+                                    label: a11y_label,
+                                    command_id: None,
+                                    value: Some(json!({ "active": active })),
+                                    enabled: true,
+                                    disabled_reason: None,
+                                    z_layer: ZLayer::FloatingOverlay,
+                                    ellipsized: false,
+                                    full_label: None,
+                                },
+                            );
+                            if btn.clicked() {
+                                let _ = session.toggle_style(toggle);
+                                strip_interacted = true;
+                            } else if btn.hovered() || btn.is_pointer_button_down_on() {
+                                strip_interacted = true;
+                            }
+                        }
+
+                        // Scientific symbol quick-insert popover trigger (Ω)
+                        let sym_open = state.inline_symbol_popover_open;
+                        let sym_btn = ui.add(crate::egui_shell::ui_kit::egui_button(
+                            ui,
+                            egui::RichText::new("Ω").size(ov.tokens.metrics.font_ui_body_pt),
+                            crate::egui_shell::ui_kit::ButtonRole::Toggle,
+                            sym_open,
+                        ));
+                        sym_btn.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, sym_open, "Insert Scientific Symbol"));
+                        meta.record_response(
+                            ui,
+                            &sym_btn,
+                            FrameInspectEntryInput {
+                                widget_id: "canvas.inline_text.symbols",
+                                role: "button",
+                                label: "Insert Scientific Symbol",
+                                command_id: None,
+                                value: Some(json!({ "open": sym_open })),
+                                enabled: true,
+                                disabled_reason: None,
+                                z_layer: ZLayer::FloatingOverlay,
+                                ellipsized: false,
+                                full_label: None,
+                            },
+                        );
+                        if sym_btn.clicked() {
+                            state.inline_symbol_popover_open = !state.inline_symbol_popover_open;
+                            strip_interacted = true;
+                        } else if sym_btn.hovered() || sym_btn.is_pointer_button_down_on() {
+                            strip_interacted = true;
+                        }
+                    });
+                });
+        });
+    }
+
+    // Compact bordered ui_kit scientific symbol quick-insert popover
+    if state.inline_symbol_popover_open {
+        let pop_w = 228.0_f32.min((ov.mat_rect.width() - 8.0).max(120.0));
+        let pop_h = 58.0_f32;
+        let pop_y = if strip_rect.top() - pop_h - 4.0 >= ov.mat_rect.top() + 2.0 {
+            strip_rect.top() - pop_h - 4.0
+        } else {
+            (edit_rect.bottom() + 4.0).min((ov.mat_rect.bottom() - pop_h - 2.0).max(ov.mat_rect.top() + 2.0))
+        };
+        let pop_x = strip_rect.left().clamp_or_lo(ov.mat_rect.left() + 4.0, (ov.mat_rect.right() - pop_w - 4.0).max(ov.mat_rect.left() + 4.0));
+        let pop_rect = Rect::from_min_size(pos2(pop_x, pop_y), vec2(pop_w, pop_h)).intersect(ov.mat_rect);
+        if pop_rect.is_positive() {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(pop_rect), |ui| {
+                egui::Frame::new()
+                    .fill(ov.tokens.surface_card)
+                    .stroke(Stroke::new(ov.tokens.metrics.stroke_thin_pt, ov.tokens.border))
+                    .corner_radius(CornerRadius::same(ov.tokens.metrics.radius_md))
+                    .inner_margin(egui::Margin::symmetric(5, 4))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
+                            for &(glyph, slug, a11y_label) in SCIENTIFIC_QUICK_SYMBOLS {
+                                let btn = ui.add(crate::egui_shell::ui_kit::egui_button(
+                                    ui,
+                                    egui::RichText::new(glyph).size(ov.tokens.metrics.font_ui_body_pt),
+                                    crate::egui_shell::ui_kit::ButtonRole::Secondary,
+                                    false,
+                                ));
+                                btn.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, a11y_label));
+                                let wid = format!("canvas.inline_text.symbol.{slug}");
+                                meta.record_response(
+                                    ui,
+                                    &btn,
+                                    FrameInspectEntryInput {
+                                        widget_id: &wid,
+                                        role: "button",
+                                        label: a11y_label,
+                                        command_id: None,
+                                        value: Some(json!({ "symbol": glyph })),
+                                        enabled: true,
+                                        disabled_reason: None,
+                                        z_layer: ZLayer::FloatingOverlay,
+                                        ellipsized: false,
+                                        full_label: None,
+                                    },
+                                );
+                                if btn.clicked() {
+                                    session.insert_text(glyph);
+                                    state.inline_symbol_popover_open = false;
+                                    strip_interacted = true;
+                                } else if btn.hovered() || btn.is_pointer_button_down_on() {
+                                    strip_interacted = true;
+                                }
+                            }
+                        });
+                    });
+            });
+        }
+    }
+
+    ov.painter.rect_filled(edit_rect, CornerRadius::same(2), ov.tokens.input_bg);
+    ov.painter.rect_stroke(edit_rect, CornerRadius::same(2), Stroke::new(1.5, ov.tokens.accent), StrokeKind::Inside);
+
+    let pad_x = ov.tokens.metrics.space_xs;
+    let inner = edit_rect.shrink2(vec2(pad_x, pad_x * 0.5));
+    let composing = session.preedit_text.as_deref().is_some_and(|s| !s.is_empty());
+    let mut display_buf = session.display_plain_text();
+    let output = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+            ui.set_clip_rect(inner);
+            let widget = if session.multiline {
+                crate::egui_shell::ui_kit::multiline_text_edit(&mut display_buf)
+            } else {
+                crate::egui_shell::ui_kit::singleline_text_edit(&mut display_buf)
+            }
+            .id(editor_id)
+            .frame(egui::Frame::NONE)
+            .clip_text(true)
+            .text_color(ov.tokens.text_primary)
+            .desired_width(inner.width().max(12.0));
+            widget.show(ui)
+        })
+        .inner;
+
+    if !composing && output.response.changed() {
+        session.sync_plain_text(&display_buf);
+    }
+    if !composing && let Some(cc_range) = output.state.cursor.char_range() {
+        session.set_selection_chars(cc_range.secondary.index.into(), cc_range.primary.index.into());
+    }
+
+    let a11y_label = session.target.accessible_label();
+    output.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, a11y_label));
+    meta.record_response(
+        ui,
+        &output.response,
+        FrameInspectEntryInput {
+            widget_id: "canvas.inline_text.editor",
+            role: "textbox",
+            label: a11y_label,
+            command_id: None,
+            value: Some(json!({ "markup": session.serialized_markup(), "composing": composing })),
+            enabled: true,
+            disabled_reason: None,
+            z_layer: ZLayer::FloatingOverlay,
+            ellipsized: false,
+            full_label: None,
+        },
+    );
+
+    if session.needs_focus || strip_interacted || routed_ime_or_clipboard {
+        output.response.request_focus();
+        session.needs_focus = false;
+        ui.ctx().request_repaint();
+    }
+
+    match outcome {
+        InlineTextOutcome::Cancel => {
+            ui.memory_mut(|m| m.surrender_focus(editor_id));
+            state.inline_text_session = None;
+            state.inline_symbol_popover_open = false;
+            ui.ctx().request_repaint();
+        }
+        InlineTextOutcome::Commit => {
+            ui.memory_mut(|m| m.surrender_focus(editor_id));
+            state.inline_symbol_popover_open = false;
+            if let Some(finished) = state.inline_text_session.take()
+                && let Some(intent) = finished.commit_intent(Some(gs))
+            {
+                intents.push_engine(intent.command_id, intent.params);
+            }
+            ui.ctx().request_repaint();
+        }
+        InlineTextOutcome::Continue => {
+            if !was_just_opened && !strip_interacted && !state.inline_symbol_popover_open && output.response.lost_focus() {
+                if let Some(finished) = state.inline_text_session.take()
+                    && let Some(intent) = finished.commit_intent(Some(gs))
+                {
+                    intents.push_engine(intent.command_id, intent.params);
+                }
+                ui.ctx().request_repaint();
+            }
+        }
     }
 }

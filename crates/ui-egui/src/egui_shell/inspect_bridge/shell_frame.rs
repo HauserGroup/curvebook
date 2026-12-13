@@ -196,7 +196,7 @@ pub fn render_egui_shell_frame_with_host(
             project_title,
             dirty: app.session().is_dirty(),
             has_pending_edit,
-            layout_dpi: views.trailing_studio.layout_dpi,
+            layout_dpi: views.trailing_studio.layout.dpi,
             search_recents: &views.search_recents,
         },
         meta,
@@ -484,6 +484,17 @@ where
     })
 }
 
+/// Returns `true` when any primary or split canvas viewport has an active inline text session
+/// or text-box editor, placing keyboard routing in typing scope so global/dock/tool shortcuts are
+/// suppressed.
+#[must_use]
+pub(crate) fn is_inline_canvas_text_editing(views: &EguiShellViewState) -> bool {
+    views.canvas_view.inline_text_session.is_some()
+        || views.canvas_view.editing_textbox.is_some()
+        || views.center_stage.secondary_canvas_view.inline_text_session.is_some()
+        || views.center_stage.secondary_canvas_view.editing_textbox.is_some()
+}
+
 fn handle_shell_global_shortcuts(
     ctx: &egui::Context,
     app: &UiApp,
@@ -492,7 +503,8 @@ fn handle_shell_global_shortcuts(
     intents: &mut PendingUiIntents,
 ) {
     let nav_tree_focused = views.leading_dock.last_focused_tree_item_id.is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
-    let egui_wants_kb = (ctx.egui_wants_keyboard_input() && !nav_tree_focused) || views.column_grid.inline_edit.is_some();
+    let egui_wants_kb =
+        (ctx.egui_wants_keyboard_input() && !nav_tree_focused) || views.column_grid.inline_edit.is_some() || is_inline_canvas_text_editing(views);
     if decision.modal_backdrop_active || egui_wants_kb {
         return;
     }

@@ -1508,3 +1508,45 @@ fn async_tasks_regressions_ttl_cancel_generation_eligibility_and_session_cap() {
     assert_eq!(first_poll["result"]["status"], json!("failed"), "oldest unpolled session should be evicted: {first_poll}");
     assert_eq!(first_poll["result"]["error"]["code"], json!("conflict"));
 }
+
+#[test]
+fn saving_through_command_tools_invalidates_pending_session_replacement() {
+    use std::time::{Duration, Instant};
+
+    let temp = curvebook_testkit::harness::TempDirGuard::new("mcp-async-save").unwrap();
+    for (tool, arguments) in [
+        ("command_run", json!({ "command_id": "project.save", "params": { "path": "single.curvebook" } })),
+        ("command_batch", json!({ "atomic": true, "commands": [{ "command_id": "project.save", "params": { "path": "batch.curvebook" } }] })),
+    ] {
+        let mut state = McpServerState::with_workdir(temp.path()).expect("workdir");
+        state.session_mut().execute("project.new", json!({ "title": "Async save" })).expect("create project");
+        let dispatch = |state: &mut McpServerState, method, params| {
+            super::dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }), state).expect("response")
+        };
+        let created = dispatch(
+            &mut state,
+            "tools/call",
+            json!({
+                "name": "command_batch", "task": { "ttlMs": 60000 },
+                "arguments": { "commands": [{ "command_id": "sheet.createData", "params": { "sheet_id": "task-sheet", "kind": "column" } }] }
+            }),
+        );
+        let task_id = created["result"]["taskId"].as_str().expect("task id");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while state.task_registry().active_count() > 0 {
+            assert!(Instant::now() < deadline, "worker did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let save = dispatch(&mut state, "tools/call", json!({ "name": tool, "arguments": arguments }));
+        assert_eq!(save["result"]["isError"], false, "{save}");
+        let saved_path = state.session().file_path().expect("saved path").to_path_buf();
+        let saved_fingerprint = state.session().file_fingerprint().expect("saved fingerprint").clone();
+        let polled = dispatch(&mut state, "tasks/get", json!({ "taskId": task_id }));
+        assert_eq!(polled["result"]["status"], "failed", "{polled}");
+        assert_eq!(polled["result"]["error"]["code"], "conflict");
+        assert_eq!(state.session().file_path(), Some(saved_path.as_path()));
+        assert_eq!(state.session().file_fingerprint(), Some(&saved_fingerprint));
+        assert!(!state.session().is_dirty());
+    }
+}

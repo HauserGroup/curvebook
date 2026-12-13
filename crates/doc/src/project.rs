@@ -72,6 +72,92 @@ pub struct LegacyLinkRef {
     pub region_id: String,
 }
 
+/// Maximum number of [`AxisLinkGroup`] entries allowed in a single [`ProjectDocument`].
+pub const MAX_AXIS_LINK_GROUPS: usize = 256;
+
+/// Continuous axis slot linked across multiple [`GraphSheet`]s (`F5.3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum AxisSlot {
+    /// Horizontal (*X*) continuous axis.
+    #[serde(alias = "x", alias = "X")]
+    X,
+    /// Primary vertical (*Y*) continuous axis.
+    #[serde(alias = "y", alias = "Y")]
+    Y,
+}
+
+impl AxisSlot {
+    /// Parse a case-insensitive axis slot name (`"x"`, `"x_axis"`, `"y"`, `"y_axis"`).
+    #[must_use]
+    pub fn from_name(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "x" | "x_axis" => Some(Self::X),
+            "y" | "y_axis" => Some(Self::Y),
+            _ => None,
+        }
+    }
+
+    /// Canonical lowercase label for diagnostics and JSON payloads.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::X => "x",
+            Self::Y => "y",
+        }
+    }
+}
+
+/// Named group of graphs whose continuous *X* or *Y* axes share ranges (`F5.3`).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AxisLinkGroup {
+    /// Project-unique link group identifier (`<= MAX_TITLE_BYTES`).
+    pub id: String,
+    /// Human-readable group name (`<= MAX_TITLE_BYTES`).
+    pub name: String,
+    /// Continuous axis slot (`X` or `Y`) shared by all members of this group.
+    pub axis_slot: AxisSlot,
+    /// Ordered list of member [`GraphSheet`] identifiers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<SheetId>,
+    /// Optional explicit manual `(min, max)` limits applied across every member's primary segment.
+    /// `None` resolves the union autorange across all members.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_limits: Option<(f64, f64)>,
+}
+
+impl AxisLinkGroup {
+    /// Validate identifier/name lengths, finite ordered manual limits, and member ID bounds.
+    pub fn validate(&self) -> Result<(), DocError> {
+        if self.id.trim().is_empty() {
+            return Err(DocError::InvalidGraphSpec { field: "axis_link_groups.id", reason: "axis link group id must be non-empty" });
+        }
+        validate_title(&self.id)?;
+        validate_title(&self.name)?;
+        if self.members.len() > MAX_SHEETS_PER_PROJECT {
+            return Err(DocError::TooManySheets { count: self.members.len(), max: MAX_SHEETS_PER_PROJECT });
+        }
+        let mut seen = HashSet::new();
+        for member in &self.members {
+            member.validate_non_empty_bounded()?;
+            if !seen.insert(member) {
+                return Err(DocError::InvalidGraphSpec {
+                    field: "axis_link_groups.members",
+                    reason: "axis link group contains duplicate member sheet_id",
+                });
+            }
+        }
+        if let Some((lo, hi)) = self.manual_limits
+            && (!lo.is_finite() || !hi.is_finite() || lo >= hi)
+        {
+            return Err(DocError::InvalidGraphSpec {
+                field: "axis_link_groups.manual_limits",
+                reason: "axis link group manual_limits must be finite with min < max",
+            });
+        }
+        Ok(())
+    }
+}
+
 /// Complete serializable CurveBook project model (`L1`).
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ProjectDocument {
@@ -106,6 +192,9 @@ pub struct ProjectDocument {
     /// Optional project-level figure-style defaults inherited by graphs (`F2.7`, `R24.4a`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub figure_style: Option<FigureStyle>,
+    /// Named axis link groups sharing continuous *X* or *Y* ranges across graphs (`F5.3`, `R24.6b`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub axis_link_groups: Vec<AxisLinkGroup>,
 }
 
 impl Default for ProjectDocument {
@@ -124,6 +213,7 @@ impl Default for ProjectDocument {
             image_assets: Vec::new(),
             legacy_unverified_links: Vec::new(),
             figure_style: None,
+            axis_link_groups: Vec::new(),
         }
     }
 }
@@ -313,7 +403,69 @@ impl ProjectDocument {
         for asset in &self.image_assets {
             asset.validate()?;
         }
+        self.validate_axis_link_groups()?;
         Ok(())
+    }
+
+    /// Validate all [`AxisLinkGroup`] entries: count limit, unique group IDs, existing graph
+    /// members, and at most one group per `(graph_id, axis_slot)`.
+    pub fn validate_axis_link_groups(&self) -> Result<(), DocError> {
+        if self.axis_link_groups.len() > MAX_AXIS_LINK_GROUPS {
+            return Err(DocError::InvalidGraphSpec { field: "axis_link_groups", reason: "axis_link_groups count exceeds MAX_AXIS_LINK_GROUPS" });
+        }
+        let mut seen_ids = HashSet::new();
+        let mut seen_member_slots: HashSet<(&SheetId, AxisSlot)> = HashSet::new();
+        for group in &self.axis_link_groups {
+            group.validate()?;
+            if !seen_ids.insert(group.id.as_str()) {
+                return Err(DocError::InvalidGraphSpec { field: "axis_link_groups.id", reason: "duplicate axis link group id" });
+            }
+            for member in &group.members {
+                if self.graph_sheet(member).is_none() {
+                    return Err(DocError::SheetNotFound { sheet_id: member.clone() });
+                }
+                if !seen_member_slots.insert((member, group.axis_slot)) {
+                    return Err(DocError::InvalidGraphSpec {
+                        field: "axis_link_groups.members",
+                        reason: "graph belongs to more than one axis link group for the same axis slot",
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Look up an [`AxisLinkGroup`] by `id`.
+    #[must_use]
+    pub fn axis_link_group(&self, id: &str) -> Option<&AxisLinkGroup> {
+        self.axis_link_groups.iter().find(|g| g.id == id)
+    }
+
+    /// Mutably look up an [`AxisLinkGroup`] by `id`.
+    #[must_use]
+    pub fn axis_link_group_mut(&mut self, id: &str) -> Option<&mut AxisLinkGroup> {
+        self.axis_link_groups.iter_mut().find(|g| g.id == id)
+    }
+
+    /// Find the [`AxisLinkGroup`] containing `graph_id` on `slot`, if any.
+    #[must_use]
+    pub fn axis_link_group_for_graph(&self, graph_id: &SheetId, slot: AxisSlot) -> Option<&AxisLinkGroup> {
+        self.axis_link_groups.iter().find(|g| g.axis_slot == slot && g.members.iter().any(|m| m == graph_id))
+    }
+
+    /// Return `true` when `a` and `b` belong to the same [`AxisLinkGroup`] on `slot`.
+    #[must_use]
+    pub fn graphs_share_axis_link(&self, a: &SheetId, b: &SheetId, slot: AxisSlot) -> bool {
+        self.axis_link_groups.iter().any(|g| g.axis_slot == slot && g.members.iter().any(|m| m == a) && g.members.iter().any(|m| m == b))
+    }
+
+    /// Remove any dangling member IDs from [`Self::axis_link_groups`] and drop empty groups.
+    pub fn prune_dangling_axis_link_members(&mut self) {
+        let valid_graphs: HashSet<SheetId> = self.graph_sheets.iter().map(|g| g.id.clone()).collect();
+        for group in &mut self.axis_link_groups {
+            group.members.retain(|m| valid_graphs.contains(m));
+        }
+        self.axis_link_groups.retain(|g| !g.members.is_empty());
     }
 
     /// Normalize recoverable metadata across the project and child sheets when `mode == ValidationMode::Normalize`,
@@ -322,6 +474,7 @@ impl ProjectDocument {
         if mode == crate::error::ValidationMode::Normalize {
             crate::error::validate_title_with_mode(&mut self.title, "project title", mode, warnings)?;
             warnings.extend(self.clear_dangling_selection_ids());
+            self.prune_dangling_axis_link_members();
             for ds in &mut self.data_sheets {
                 ds.validate_with_mode(mode, warnings)?;
                 ds.validate_finite_metadata_with_mode(mode, warnings)?;
@@ -677,6 +830,8 @@ impl ProjectDocument {
             legacy_unverified_links: Vec<LegacyLinkRef>,
             #[serde(default)]
             figure_style: Option<FigureStyle>,
+            #[serde(default)]
+            axis_link_groups: Vec<AxisLinkGroup>,
         }
 
         let raw = <RawProjectDocument as serde::Deserialize>::deserialize(deserializer)?;
@@ -694,6 +849,7 @@ impl ProjectDocument {
             image_assets: raw.image_assets,
             legacy_unverified_links: raw.legacy_unverified_links,
             figure_style: raw.figure_style,
+            axis_link_groups: raw.axis_link_groups,
         };
         if let Some(style) = &doc.figure_style {
             style.validate().map_err(serde::de::Error::custom)?;

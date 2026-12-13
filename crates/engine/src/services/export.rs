@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use curvebook_chart::scene::preflight_check_scene_with_typography;
+use curvebook_chart::scene::{preflight_check_scene_for_raster, preflight_check_scene_with_typography};
 use curvebook_chart::{ChartScene, ChartWarning, CompileOptions, ScenePrimitive, compile_graph_with_typography, compile_layout_with_typography};
 use curvebook_doc::{CiBound, DataSheet, ErrorCode, PValueFormat, ProjectDocument, ResultCell, ResultSheet, ResultStatus, SheetId};
 use curvebook_format::{
@@ -1677,6 +1677,11 @@ fn export_raster_artifact(
         RasterCodec::Jpg { quality } => encode_jpeg(&raster, quality, params.grayscale)?,
     };
     let mut warnings = scene.warnings.clone();
+    for issue in preflight_check_scene_for_raster(&scene, typography, spec.width_px, spec.height_px, spec.dpi) {
+        if !warnings.iter().any(|w| w.code == issue.code) {
+            warnings.push(ChartWarning::new(issue.code, issue.message));
+        }
+    }
     append_fallback_warnings(&mut warnings, &fallbacks);
     Ok(ExportedArtifact {
         target_id: id.as_str().to_owned(),

@@ -1461,6 +1461,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentDocumentSeed<'_> {
                 let mut image_assets: Option<Vec<ProjectImageAsset>> = None;
                 let mut legacy_unverified_links: Option<Vec<LegacyLinkRef>> = None;
                 let mut figure_style: Option<Option<curvebook_doc::FigureStyle>> = None;
+                let mut axis_link_groups: Option<Vec<curvebook_doc::AxisLinkGroup>> = None;
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
@@ -1519,6 +1520,15 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentDocumentSeed<'_> {
                         "figure_style" => {
                             figure_style = Some(map.next_value()?);
                         }
+                        "axis_link_groups" => {
+                            axis_link_groups = Some(map.next_value_seed(bounded_typed_vec_seed::<curvebook_doc::AxisLinkGroup>(
+                                self.0,
+                                curvebook_doc::MAX_AXIS_LINK_GROUPS + 1,
+                                1_000,
+                                4_000,
+                                "axis_link_groups",
+                            ))?);
+                        }
                         _ => {
                             let _ = map.next_value_seed(BoundedTypedSeed::<serde::de::IgnoredAny>::new(
                                 self.0,
@@ -1543,6 +1553,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentDocumentSeed<'_> {
                     image_assets: image_assets.unwrap_or_default(),
                     legacy_unverified_links: legacy_unverified_links.unwrap_or_default(),
                     figure_style: figure_style.flatten(),
+                    axis_link_groups: axis_link_groups.unwrap_or_default(),
                 };
                 if let Some(style) = &doc.figure_style {
                     style.validate().map_err(serde::de::Error::custom)?;

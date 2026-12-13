@@ -7,9 +7,10 @@ use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_text::{RichText, parse_markup};
 
 use super::shared::{
-    LegendEntry, PlotMarginConfig, draw_legend_entries, resolve_fresh_data_sheet_or_upstream, solid_stroke, trim_trailing_zeros,
-    update_plot_rect_for_labels, wedge_path,
+    PlotMarginConfig, resolve_fresh_data_sheet_or_upstream, solid_stroke, trim_trailing_zeros, update_plot_rect_for_labels, wedge_path,
 };
+use crate::markers::MarkerSizingMode;
+use crate::scales::{LegendEntry, LegendPlacement, render_legend_with_placement};
 use crate::scene::{ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, TextAnchor};
 
 // ============================================================================
@@ -33,13 +34,7 @@ pub(super) fn compile_parts_of_whole(
     for (idx, slice) in slices.iter().enumerate() {
         let color = graph.spec.palette.color_at(idx);
         let name = if slice.label.trim().is_empty() { format!("Slice {}", idx + 1) } else { slice.label.clone() };
-        legend_entries.push(LegendEntry {
-            label: format!("{name} ({:.1}%)", slice.fraction * 100.0),
-            color,
-            marker: None,
-            dash: None,
-            is_line: false,
-        });
+        legend_entries.push(LegendEntry::box_swatch(format!("{name} ({:.1}%)", slice.fraction * 100.0), color, Some(Rgba8::BLACK)));
     }
 
     let info_id = doc.paired_info_sheet_id(&graph.spec.primary_source_sheet_id);
@@ -60,7 +55,15 @@ pub(super) fn compile_parts_of_whole(
         PartsOfWholeLayout::StackedFractionBar => render_stacked_fraction_bar(scene, &graph.spec, &style, &slices),
     }
 
-    draw_legend_entries(scene, &graph.spec, &legend_entries, doc, typography);
+    let _ = render_legend_with_placement(
+        &graph.spec.legend,
+        &legend_entries,
+        doc,
+        info_id,
+        LegendPlacement { outside_right: true, marker_sizing: MarkerSizingMode::from_profile(style.profile), ..Default::default() },
+        scene,
+        typography,
+    );
     Ok(())
 }
 

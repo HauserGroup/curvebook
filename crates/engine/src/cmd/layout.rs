@@ -71,6 +71,18 @@ pub struct LayoutSpecFieldsParams {
     /// Optional page background RGBA fill or `#RRGGBB` hex; null for transparent.
     #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
     pub background_fill: Option<Option<Value>>,
+    /// Drop repeated inner axis titles and tick labels on linked grid axes (`F6.6`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_linked_grid_labels: Option<bool>,
+    /// Optional user-set row labels placed once along the grid's row edge (`F6.6`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_labels: Option<Vec<String>>,
+    /// Optional user-set column labels placed once along the grid's column edge (`F6.6`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col_labels: Option<Vec<String>>,
+    /// Panel item IDs that opt out of shared linked-grid axis label suppression (`F6.6`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_own_axis_label_panel_ids: Option<Vec<String>>,
 }
 
 impl LayoutSpecFieldsParams {
@@ -84,6 +96,10 @@ impl LayoutSpecFieldsParams {
             || self.align_plot_origins.is_some()
             || self.panel_badges.is_some()
             || self.background_fill.is_some()
+            || self.share_linked_grid_labels.is_some()
+            || self.row_labels.is_some()
+            || self.col_labels.is_some()
+            || self.keep_own_axis_label_panel_ids.is_some()
     }
 }
 
@@ -167,6 +183,9 @@ pub struct LayoutAddPanelParams {
     /// Custom panel badge label overriding automatic lettering.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub badge_override: Option<String>,
+    /// When `true`, opt this panel out of shared linked-grid axis label suppression (`F6.6`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_own_axis_labels: Option<bool>,
     /// Text callout font size in points (default 10.0).
     #[schemars(range(min = 0.5))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -532,7 +551,11 @@ pub(crate) fn exec_layout_add_panel(ctx: &mut Ctx<'_>, params: LayoutAddPanelPar
     };
 
     let mut candidate_spec = require_layout_sheet(doc, &id)?.spec.clone();
+    let added_panel_id = item.id().to_owned();
     candidate_spec.add_item(item).map_err(DocError::from)?;
+    if params.keep_own_axis_labels == Some(true) && !candidate_spec.keep_own_axis_label_panel_ids.contains(&added_panel_id) {
+        candidate_spec.keep_own_axis_label_panel_ids.push(added_panel_id);
+    }
     validate_layout_spec_in_doc(doc, &id, &candidate_spec)?;
     let oob_warnings = collect_layout_out_of_bounds_warnings(&candidate_spec);
     let layout_mut = require_layout_sheet_mut(doc, &id)?;
@@ -1082,6 +1105,18 @@ fn apply_layout_spec_fields(spec: &mut LayoutSpec, fields: &LayoutSpecFieldsPara
         None => {}
         Some(None) => spec.background_fill = None,
         Some(Some(bg)) => spec.background_fill = Some(parse_rgba8(bg)?),
+    }
+    if let Some(share) = fields.share_linked_grid_labels {
+        spec.share_linked_grid_labels = share;
+    }
+    if let Some(ref rows) = fields.row_labels {
+        spec.row_labels = rows.clone();
+    }
+    if let Some(ref cols) = fields.col_labels {
+        spec.col_labels = cols.clone();
+    }
+    if let Some(ref opt_outs) = fields.keep_own_axis_label_panel_ids {
+        spec.keep_own_axis_label_panel_ids = opt_outs.clone();
     }
     Ok(())
 }

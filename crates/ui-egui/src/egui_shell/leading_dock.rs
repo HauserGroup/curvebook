@@ -293,7 +293,9 @@ fn handle_leading_dock_shortcuts(
     intents: &mut PendingUiIntents,
 ) {
     let tree_item_has_egui_focus = state.last_focused_tree_item_id.is_some_and(|id| ui.ctx().memory(|m| m.has_focus(id)));
-    if ui.ctx().egui_wants_keyboard_input() && !tree_item_has_egui_focus {
+    if (ui.ctx().egui_wants_keyboard_input() && !tree_item_has_egui_focus)
+        || crate::egui_shell::inspect_bridge::is_inline_canvas_text_editing(&app.egui_views)
+    {
         return;
     }
 

@@ -858,8 +858,31 @@ pub fn parse_scrub_text_input(raw: &str, default_unit: ScrubUnitKind, preset: &L
         }
     }
 
-    let _ = default_unit;
-    parse_localized_number_input(trimmed, preset).filter(|v| v.is_finite()).map(|v| (v, None))
+    if let Some(val) = parse_localized_number_input(trimmed, preset).filter(|v| v.is_finite()) {
+        return Some((val, None));
+    }
+
+    // Fall back to the locale-safe unit & arithmetic expression evaluator (e.g. `89 mm`, `3,5 in`, `180 / 2`).
+    let dec_locale = if preset.decimal_separator == ',' {
+        curvebook_tools::unit_expr::DecimalLocale::CommaSemicolon
+    } else {
+        curvebook_tools::unit_expr::DecimalLocale::DotComma
+    };
+    let expr_default_unit = match default_unit {
+        ScrubUnitKind::Points | ScrubUnitKind::Percent | ScrubUnitKind::Generic => curvebook_tools::unit_expr::DimensionUnit::Points,
+        ScrubUnitKind::Millimeters => curvebook_tools::unit_expr::DimensionUnit::Millimeters,
+        ScrubUnitKind::Inches => curvebook_tools::unit_expr::DimensionUnit::Inches,
+    };
+    if let Ok(pt_val) = curvebook_tools::unit_expr::eval_dimension_pt(
+        trimmed,
+        curvebook_tools::unit_expr::UnitExprOptions { locale: dec_locale, default_unit: expr_default_unit, dpi: 96.0 },
+    ) {
+        let converted = ScrubUnitKind::Points.convert(pt_val, default_unit);
+        if converted.is_finite() {
+            return Some((converted, Some(default_unit)));
+        }
+    }
+    None
 }
 
 fn format_display_number(value: f64, decimals: usize, preset: &LocalePreset) -> String {

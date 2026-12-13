@@ -450,20 +450,40 @@ fn parse_excel_column_label(label: &str) -> Option<usize> {
     acc.checked_sub(1)
 }
 
+fn split_row_predicate(raw: &str) -> Option<(&str, &'static str, &str)> {
+    ["<=", ">=", "==", "!=", "<", ">"].into_iter().find_map(|op| raw.split_once(op).map(|(lhs, rhs)| (lhs.trim(), op, rhs.trim())))
+}
+
+fn parse_row_predicate_threshold(raw: &str, preset: &LocalePreset) -> Option<f64> {
+    // Keep existing formula literals stable where the decimal point is also a locale grouping separator.
+    raw.parse::<f64>().ok().or_else(|| crate::grid_view::parse_localized_number_input(raw, preset)).filter(|v| v.is_finite())
+}
+
+pub(super) fn live_row_predicate(raw: &str, preset: &LocalePreset) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Some((lhs, op, rhs)) = split_row_predicate(raw)
+        && rhs.parse::<f64>().is_err()
+        && let Some(threshold) = parse_row_predicate_threshold(rhs, preset)
+    {
+        return Some(format!("{lhs} {op} {threshold}"));
+    }
+    // The engine also accepts full formula expressions for live links.
+    Some(raw.to_owned())
+}
+
 fn parse_simple_row_predicate(raw: &str, headers: &[String], col_count: usize, preset: &LocalePreset) -> Result<Option<SimpleRowPred>, String> {
     let s = raw.trim();
     if s.is_empty() {
         return Ok(None);
     }
-    let Some((op, lhs, rhs)) = ["<=", ">=", "==", "!=", "<", ">"].into_iter().find_map(|op| s.split_once(op).map(|(l, r)| (op, l, r))) else {
+    let Some((l, op, rhs)) = split_row_predicate(s) else {
         return Err(format!("invalid exclude predicate `{s}`: expected `<column> <op> <number>` with op in <, <=, >, >=, ==, !="));
     };
-    let rhs_trimmed = rhs.trim();
-    let threshold = crate::grid_view::parse_localized_number_input(rhs_trimmed, preset)
-        .or_else(|| rhs_trimmed.parse::<f64>().ok())
-        .filter(|v| v.is_finite())
-        .ok_or_else(|| format!("invalid numeric threshold `{rhs_trimmed}` in exclude predicate `{s}`"))?;
-    let l = lhs.trim();
+    let threshold =
+        parse_row_predicate_threshold(rhs, preset).ok_or_else(|| format!("invalid numeric threshold `{rhs}` in exclude predicate `{s}`"))?;
     if l.is_empty() || l == "*" || l.eq_ignore_ascii_case("any") {
         return Ok(Some(SimpleRowPred { col_idx: None, op, threshold }));
     }
@@ -502,5 +522,43 @@ mod tests {
 
         let canonical = parse_simple_row_predicate("A >= 1.5", &headers, 2, &de).unwrap().unwrap();
         assert!((canonical.threshold - 1.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn exclusion_preview_and_live_link_agree_on_decimal_threshold() {
+        use curvebook_doc::{CellCoord, SheetId};
+        use serde_json::json;
+
+        for (locale, predicate) in [("en", "A < 1.234"), ("de", "A < 1.234"), ("de", "A < 1,234")] {
+            let mut app = UiApp::new();
+            app.set_locale(locale);
+            app.execute_command(
+                "table.importCsv",
+                json!({ "sheet_id": "src", "title": "Source", "archetype": "Column", "csv": "A\n1\n2", "has_header": true }),
+            )
+            .expect("import source");
+            app.execute_command("sheet.createData", json!({ "sheet_id": "dst", "kind": "column", "cols": 1, "rows": 2 }))
+                .expect("create destination");
+            app.grid.import = ImportState {
+                origin_kind: ImportOriginKind::InternalDataSheet,
+                source_sheet_id: Some(SheetId::new("src")),
+                target_sheet_id: Some(SheetId::new("dst")),
+                target_existing_sheet: true,
+                is_live_link: true,
+                exclude_predicate: predicate.to_owned(),
+                ..ImportState::default()
+            };
+
+            let preview = compute_reshape_preview(&app, &app.grid.import);
+            assert!(preview.validation_error.is_none(), "{locale} {predicate}: {:?}", preview.validation_error);
+            let preview_mask: Vec<_> = preview.rows.iter().map(|row| row[0].excluded).collect();
+            assert_eq!(preview_mask, [true, false], "{locale} {predicate}");
+
+            super::super::paste::commit_import_paste_dialog(&mut app).expect("commit live link");
+            let sheet = app.document().data_sheet(&SheetId::new("dst")).expect("linked destination");
+            assert_eq!(sheet.linked_regions.len(), 1);
+            let linked_mask: Vec<_> = (0..2).map(|row| sheet.cell(CellCoord::new(row, 0, 0)).expect("linked cell").excluded).collect();
+            assert_eq!(linked_mask, preview_mask, "{locale} {predicate}");
+        }
     }
 }

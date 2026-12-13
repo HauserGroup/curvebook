@@ -904,3 +904,51 @@ fn cb_812_estimation_plot_treats_paired_yuen_t_as_paired_trimmed_mean() {
         "PairedYuenT estimation plot must label paired trimmed mean difference, got {texts:?}"
     );
 }
+
+#[test]
+fn linked_yuen_plot_uses_studentized_trimmed_estimates_and_intervals() {
+    use curvebook_doc::{BootstrapCiSpec, PairedTrimmedEstimand};
+
+    let a = [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 110.0];
+    let b = [12.0, 13.5, 14.2, 15.1, 16.3, 17.0, 18.4, 19.2, 20.5, 22.0];
+    for (method, hint, estimand) in [
+        (TwoGroupMethod::YuenT, ColumnDesignHint::UnpairedReplicates, PairedTrimmedEstimand::WithinPairDifferences),
+        (TwoGroupMethod::PairedYuenT, ColumnDesignHint::PairedRepeatedMeasures, PairedTrimmedEstimand::WithinPairDifferences),
+        (TwoGroupMethod::PairedYuenT, ColumnDesignHint::PairedRepeatedMeasures, PairedTrimmedEstimand::MarginalTrimmedMeans),
+    ] {
+        let ds = two_group_column_sheet("yuen-data", hint, &a, &b);
+        let spec = AnalysisSpec::new(
+            SheetId::new("yuen-result"),
+            ds.id.clone(),
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method,
+                trim_proportion: 0.20,
+                paired_trimmed_estimand: estimand,
+                bootstrap_ci: Some(BootstrapCiSpec { resamples: 1_000, seed: 17, ..BootstrapCiSpec::default() }),
+                ..TwoGroupSpec::default()
+            }),
+        )
+        .unwrap();
+        let res = curvebook_stats::run_analysis(&ds, &spec).expect("Yuen analysis");
+        let scalar = |key| res.scalars.iter().find(|s| s.key == key).unwrap_or_else(|| panic!("missing {key} for {method:?} {estimand:?}")).value;
+        let expected = -scalar("BootstrapTrimmedDiffEstimate");
+        let (expected_lo, expected_hi) = (-scalar("BootstrapTrimmedDiffUpper"), -scalar("BootstrapTrimmedDiffLower"));
+        let group_a_center = res.scalars.iter().find(|s| s.key == "TrimmedMean" && s.data_set_index == Some(0)).expect("group A center").value;
+
+        let mut graph = GraphSheet::new_uninitialized_for_data(SheetId::new("yuen-plot"), &ds).unwrap();
+        graph.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+        graph.spec.primary_source_sheet_id = res.id.clone();
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds).unwrap();
+        doc.add_result_sheet(res).unwrap();
+        doc.add_graph_sheet(graph.clone()).unwrap();
+
+        let scene = compile_graph(&graph, &doc).expect("Yuen estimation plot");
+        let (estimate, ci) = extract_effect_val_and_ci(&scene, &a, &b, group_a_center, false);
+        let (lo, hi) = ci.expect("studentized interval whisker");
+        assert!(expected > 0.0 && estimate > 0.0, "{method:?} {estimand:?}: the outlier reversed the plotted effect");
+        for (actual, expected) in [(estimate, expected), (lo, expected_lo), (hi, expected_hi)] {
+            assert!((actual - expected).abs() < 1e-8, "{method:?} {estimand:?}: got {actual}, expected {expected}");
+        }
+    }
+}

@@ -20,9 +20,9 @@ use super::super::linked_regions::open_link_popover;
 use super::super::shared::{
     AuxInlineTarget, CellTextStyle, ContextCellTarget, ContextMenuState, GridContextMenuKind, GridDragOutcome, LinkedEdgePaint, MultiGridCtx,
     MultiGridFrameState, MultiGridGeom, SelectionFastLookup, alt_row_fill, compute_visible_range, effective_column_display_decimals,
-    format_cell_into_with_decimals, initial_edit_text_for_cell, is_linked_region_broken, is_multi_click_edit, link_border_color32, multi_text_style,
-    paint_exclusion_corner_marker, paint_find_highlight, paint_linked_perimeter_edges, paint_selection_perimeter_overlay, render_ellipsized_text,
-    set_grid_focus_active, table_display_decimals,
+    format_calc_cell_auto_into, format_cell_into_with_decimals, initial_edit_text_for_cell, is_linked_region_broken, is_multi_click_edit,
+    link_border_color32, multi_text_style, paint_exclusion_corner_marker, paint_find_highlight, paint_linked_perimeter_edges,
+    paint_selection_perimeter_overlay, render_ellipsized_text, set_grid_focus_active, table_display_decimals,
 };
 
 pub(super) struct MultiBodyOut {
@@ -427,14 +427,18 @@ fn render_single_multi_data_cell(
         return true;
     }
     let cell_opt = ds.archetype.data_cell(CellCoord::from(coord));
-    let eff_decimals = effective_column_display_decimals(ds, false, coord.col, dbuf.table_decimals);
-    dbuf.text_buf.clear();
-    if let Some(c) = cell_opt {
-        format_cell_into_with_decimals(c, &app.locale_preset, eff_decimals, dbuf.text_buf);
-    }
     let mv_var =
         if dbuf.is_mv { if let TableArchetype::MultipleVariables(mv) = &ds.archetype { mv.variables.get(coord.col) } else { None } } else { None };
     let mv_is_calc = mv_var.is_some_and(|v| matches!(v.source, VariableSource::Calculated { .. }));
+    let eff_decimals = effective_column_display_decimals(ds, false, coord.col, dbuf.table_decimals);
+    dbuf.text_buf.clear();
+    if let Some(c) = cell_opt {
+        if mv_is_calc && eff_decimals.is_none() {
+            format_calc_cell_auto_into(c, &app.locale_preset, dbuf.text_buf);
+        } else {
+            format_cell_into_with_decimals(c, &app.locale_preset, eff_decimals, dbuf.text_buf);
+        }
+    }
     let mv_is_cat_or_lbl = mv_var.is_some_and(|v| matches!(v.role, VariableRole::Categorical | VariableRole::Label));
     let linked = if dbuf.has_links { linked_region_for_cell_subcol(ds, coord.row, coord.col, coord.subcol) } else { None };
     let is_active = fstate.aux.selected_x_cell.is_none() && dbuf.sel.active == Some(coord);

@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use curvebook_doc::{AnalysisKind, BootstrapCiSpec, EstimationEffectSize, GraphSheet, ResultSheet, TwoGroupMethod};
 use curvebook_math::dist::student_t_two_sided_isf;
 use curvebook_math::sum::SummaryMoments;
-use curvebook_math::{ConfidenceLevel, SafeClamp, quantile_type6_sorted, sorted_finite};
+use curvebook_math::{ConfidenceLevel, quantile_type6_sorted, sorted_finite};
 use curvebook_stats::bootstrap::{BootstrapDensityCurve, BootstrapDistributionResult, bootstrap_two_group_effect_distribution};
 use curvebook_stats::column::exact_binomial_median_ci;
 use curvebook_stats::common::quartiles_hinge;
@@ -231,125 +231,6 @@ pub(super) struct ObsPoint {
 
 pub(super) fn effective_paired_lines(graph: &GraphSheet) -> bool {
     graph.spec.estimation.paired_lines || graph.spec.estimation_paired_lines
-}
-
-struct EstBeeswarmState {
-    lane_last_y: Vec<f64>,
-    fallback_last_y: [f64; 2],
-    fallback_x: [f64; 2],
-    max_steps: isize,
-    neighbor_span: isize,
-    step: f64,
-    min_dist: f64,
-}
-
-impl EstBeeswarmState {
-    fn hits(&self, dx: f64, y: f64, lane: isize) -> bool {
-        let min_dist_sq = self.min_dist * self.min_dist;
-        let lo = (lane - self.neighbor_span).max(-self.max_steps);
-        let hi = (lane + self.neighbor_span).min(self.max_steps);
-        for m in lo..=hi {
-            let Some(&py) = self.lane_last_y.get((m + self.max_steps) as usize) else {
-                continue;
-            };
-            let dy = y - py;
-            if py.is_finite() && dy < self.min_dist {
-                let ddx = dx - (m as f64) * self.step;
-                if ddx * ddx + dy * dy < min_dist_sq {
-                    return true;
-                }
-            }
-        }
-        self.fallback_x.iter().zip(self.fallback_last_y.iter()).any(|(&fx, &py)| {
-            let dy = y - py;
-            py.is_finite() && dy < self.min_dist && {
-                let ddx = dx - fx;
-                ddx * ddx + dy * dy < min_dist_sq
-            }
-        })
-    }
-}
-
-pub(super) fn compute_beeswarm_x_offsets(mapped: &[(usize, f64, &ObsPoint)], min_sep_pt: f64, max_half_w: f64) -> Vec<f64> {
-    let n = mapped.len();
-    if n == 0 {
-        return Vec::new();
-    }
-    if !max_half_w.is_finite() || max_half_w <= 0.0 {
-        return vec![0.0_f64; n];
-    }
-
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| match (mapped.get(a), mapped.get(b)) {
-        (Some(ma), Some(mb)) => ma.1.total_cmp(&mb.1).then_with(|| a.cmp(&b)),
-        _ => a.cmp(&b),
-    });
-
-    let min_dist = if min_sep_pt.is_finite() && min_sep_pt > 0.0 { min_sep_pt } else { 2.0 };
-    let step = (min_dist * 0.65).max(1.5);
-    #[allow(clippy::cast_possible_truncation)]
-    let max_steps = ((max_half_w / step).floor() as isize).clamp_or_lo(1, 32);
-    #[allow(clippy::cast_possible_truncation)]
-    let neighbor_span = (min_dist / step).ceil() as isize + 1;
-
-    let mut state = EstBeeswarmState {
-        lane_last_y: vec![f64::NEG_INFINITY; (max_steps * 2 + 1) as usize],
-        fallback_last_y: [f64::NEG_INFINITY; 2],
-        fallback_x: [max_half_w, -max_half_w],
-        max_steps,
-        neighbor_span,
-        step,
-        min_dist,
-    };
-
-    let mut offsets = vec![0.0_f64; n];
-    let mut last_saturated_y: Option<f64> = None;
-
-    for idx in order {
-        let Some(&(_, py, _)) = mapped.get(idx) else { continue };
-        let mut chosen_lane: Option<(isize, f64)> = None;
-
-        if last_saturated_y != Some(py) {
-            'search: for ring in 0..=state.max_steps {
-                let candidates_arr: [isize; 2];
-                let candidates: &[isize] = if ring == 0 {
-                    &[0]
-                } else {
-                    candidates_arr = if idx.is_multiple_of(2) { [ring, -ring] } else { [-ring, ring] };
-                    &candidates_arr
-                };
-                for &lane in candidates {
-                    let dx = (lane as f64) * state.step;
-                    if dx.abs() <= max_half_w + 1e-6 && !state.hits(dx, py, lane) {
-                        chosen_lane = Some((lane, dx));
-                        break 'search;
-                    }
-                }
-            }
-        }
-
-        let chosen = if let Some((lane, dx)) = chosen_lane {
-            if let Some(slot) = state.lane_last_y.get_mut((lane + state.max_steps) as usize) {
-                *slot = py;
-            }
-            dx
-        } else {
-            last_saturated_y = Some(py);
-            let [fb0, fb1] = &mut state.fallback_last_y;
-            let [fx0, fx1] = state.fallback_x;
-            if idx.is_multiple_of(2) {
-                *fb0 = py;
-                fx0
-            } else {
-                *fb1 = py;
-                fx1
-            }
-        };
-        if let Some(slot) = offsets.get_mut(idx) {
-            *slot = chosen;
-        }
-    }
-    offsets
 }
 
 pub(super) fn group_geom_mean_ci(vals: &[f64], confidence: ConfidenceLevel) -> Option<(f64, f64, f64)> {

@@ -18,15 +18,18 @@ fn kinetics_presets_clear_prior_xy_transforms_in_standalone_and_edit_modes() {
         PharmacologyTransformPreset::Scatchard,
     ] {
         let mut state = TransformModalsEguiState {
-            pharmacology_mode: true,
-            standalone_x_preset: Some(String::from("neg_log_m_um")),
-            standalone_y_preset: Some(String::from("log10")),
+            values: super::state::TransformValuesDraft {
+                pharmacology_mode: true,
+                standalone_x_preset: Some(String::from("neg_log_m_um")),
+                standalone_y_preset: Some(String::from("log10")),
+                ..Default::default()
+            },
             ..TransformModalsEguiState::default()
         };
         apply_standalone_pharmacology_preset(&mut state, Some(preset), false);
-        assert_eq!(state.standalone_pharmacology_preset, Some(preset));
-        assert_eq!(state.standalone_x_preset, None, "{preset:?} must clear standalone_x_preset");
-        assert_eq!(state.standalone_y_preset, None, "{preset:?} must clear standalone_y_preset");
+        assert_eq!(state.values.standalone_pharmacology_preset, Some(preset));
+        assert_eq!(state.values.standalone_x_preset, None, "{preset:?} must clear standalone_x_preset");
+        assert_eq!(state.values.standalone_y_preset, None, "{preset:?} must clear standalone_y_preset");
 
         let mut draft = AnalysisSpec::new(
             "an-kinetics",
@@ -55,13 +58,16 @@ fn kinetics_presets_clear_prior_xy_transforms_in_standalone_and_edit_modes() {
 
     // Choosing `None` preserves user-selected X/Y transforms.
     let mut state = TransformModalsEguiState {
-        standalone_x_preset: Some(String::from("neg_log_m_um")),
-        standalone_y_preset: Some(String::from("log10")),
+        values: super::state::TransformValuesDraft {
+            standalone_x_preset: Some(String::from("neg_log_m_um")),
+            standalone_y_preset: Some(String::from("log10")),
+            ..Default::default()
+        },
         ..TransformModalsEguiState::default()
     };
     apply_standalone_pharmacology_preset(&mut state, None, false);
-    assert_eq!(state.standalone_x_preset.as_deref(), Some("neg_log_m_um"));
-    assert_eq!(state.standalone_y_preset.as_deref(), Some("log10"));
+    assert_eq!(state.values.standalone_x_preset.as_deref(), Some("neg_log_m_um"));
+    assert_eq!(state.values.standalone_y_preset.as_deref(), Some("log10"));
 }
 
 #[test]
@@ -119,18 +125,18 @@ fn uis_1_h2_7_sync_transform_edit_state_hydrates_select_and_simulate() {
     let mut state = TransformModalsEguiState::default();
     app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: sel_id.clone() };
     sync_transform_edit_state(&app, &mut state);
-    assert_eq!(state.filter_formula_draft, "Y1 > 0");
-    assert_eq!(state.extract_target_kind, Some(TableKind::Grouped));
-    assert_eq!(state.derived_cols, vec![(String::from("Ratio"), String::from("Y2 / Y1"))]);
+    assert_eq!(state.mv_filter.filter_formula_draft, "Y1 > 0");
+    assert_eq!(state.extract.target_kind, Some(TableKind::Grouped));
+    assert_eq!(state.mv_filter.derived_cols, vec![(String::from("Ratio"), String::from("Y2 / Y1"))]);
 
     app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: sim_id };
     sync_transform_edit_state(&app, &mut state);
-    assert_eq!(state.sim_seed_draft, "99");
-    assert_eq!(state.sim_row_count_draft, "25");
-    assert_eq!(state.sim_replicates_draft, "4");
-    assert_eq!(state.sim_equation_id_draft, "log_agonist_vs_response_4pl");
-    assert_eq!(state.sim_noise_kind, 2);
-    assert_eq!(state.sim_noise_param_draft, "7.5");
+    assert_eq!(state.simulate.seed_draft, "99");
+    assert_eq!(state.simulate.row_count_draft, "25");
+    assert_eq!(state.simulate.replicates_draft, "4");
+    assert_eq!(state.simulate.equation_id_draft, "log_agonist_vs_response_4pl");
+    assert_eq!(state.simulate.noise_kind, 2);
+    assert_eq!(state.simulate.noise_param_draft, "7.5");
 
     // Edit Target Table Format -> Column via real modal click and commit -> `complete_rows_only` must survive.
     let sel_rs = app.document().result_sheet(&sel_id).expect("sel rs").analysis.clone();
@@ -218,14 +224,14 @@ fn uis_1_h2_7_sync_transform_edit_state_hydrates_select_and_simulate() {
     app.canvas_dialogs.edit_params.pending_create = false;
     app.canvas_dialogs.edit_params.draft = Some(sim_rs);
     sync_transform_edit_state(&app, &mut state);
-    assert_eq!(state.sim_seed_draft, "99");
-    assert_eq!(state.sim_row_count_draft, "25");
-    assert_eq!(state.sim_replicates_draft, "4");
-    assert_eq!(state.sim_equation_id_draft, "log_agonist_vs_response_4pl");
-    assert_eq!(state.sim_noise_kind, 2);
-    assert_eq!(state.sim_noise_param_draft, "7.5");
+    assert_eq!(state.simulate.seed_draft, "99");
+    assert_eq!(state.simulate.row_count_draft, "25");
+    assert_eq!(state.simulate.replicates_draft, "4");
+    assert_eq!(state.simulate.equation_id_draft, "log_agonist_vs_response_4pl");
+    assert_eq!(state.simulate.noise_kind, 2);
+    assert_eq!(state.simulate.noise_param_draft, "7.5");
 
-    state.sim_seed_draft = String::from("123");
+    state.simulate.seed_draft = String::from("123");
     let mut sim_intents = PendingUiIntents::default();
     assert!(commit_edit_transform_draft_if_needed(
         &app,
@@ -365,18 +371,24 @@ fn extract_preview_applies_filter_derived_response_and_complete_rows() {
     doc.add_data_sheet(DataSheet::new("source", "Source", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
     let source = doc.data_sheets.first();
     let mut state = TransformModalsEguiState {
-        filter_formula_draft: "Dose < 3".into(),
-        derived_cols: vec![("Adjusted".into(), "Response * 2".into())],
-        extract_roles: ExtractRoleBindings {
-            x: Some(ExtractColumnRef::Name("Dose".into())),
-            response: Some(ExtractColumnRef::Name("Adjusted".into())),
+        mv_filter: super::state::MvFilterDraft {
+            filter_formula_draft: "Dose < 3".into(),
+            derived_cols: vec![("Adjusted".into(), "Response * 2".into())],
+            ..Default::default()
+        },
+        extract: super::state::ExtractRearrangeDraft {
+            roles: ExtractRoleBindings {
+                x: Some(ExtractColumnRef::Name("Dose".into())),
+                response: Some(ExtractColumnRef::Name("Adjusted".into())),
+                ..Default::default()
+            },
             ..Default::default()
         },
         ..Default::default()
     };
     let preview = evaluate_extract_preview_and_validation(source, &doc, None, &state, TableKind::Xy).unwrap().unwrap();
     assert_eq!((preview.row_count, preview.dataset_names_sample), (2, vec!["Adjusted".to_owned()]));
-    state.extract_complete_rows_only = true;
+    state.extract.complete_rows_only = true;
     let complete = evaluate_extract_preview_and_validation(source, &doc, None, &state, TableKind::Xy).unwrap().unwrap();
     assert_eq!((complete.row_count, complete.dataset_names_sample), (1, vec!["Adjusted".to_owned()]));
 }

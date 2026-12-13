@@ -16,8 +16,8 @@ use super::super::{
 };
 use super::paired::{EstimationStatsTuple, extract_two_groups_from_sheet, retain_positive_lognormal_observations, summarize_paired_estimation};
 use super::shared::{
-    BootstrapQuery, EffectMode, ObsPoint, compute_beeswarm_x_offsets, effective_paired_lines, group_geom_mean_ci, group_mean_ci, group_median_ci,
-    resolve_bootstrap_distribution, unpaired_diff_ci,
+    BootstrapQuery, EffectMode, ObsPoint, effective_paired_lines, group_geom_mean_ci, group_mean_ci, group_median_ci, resolve_bootstrap_distribution,
+    unpaired_diff_ci,
 };
 use crate::column_grouped::{HalfViolinSpec, emit_half_violin_polygon};
 use crate::markers::emit_marker;
@@ -269,7 +269,16 @@ fn emit_group_observations(scene: &mut ChartScene, graph: &GraphSheet, group: &E
         }
     }
     let dot_r = 2.4_f64;
-    let offsets = if style.paired { vec![0.0_f64; mapped.len()] } else { compute_beeswarm_x_offsets(&mapped, dot_r * 2.15, style.max_half_w) };
+    let offsets = if style.paired {
+        vec![0.0_f64; mapped.len()]
+    } else {
+        let ys: Vec<f64> = mapped.iter().map(|&(_, py, _)| py).collect();
+        if graph.spec.figure_style.profile == curvebook_doc::FigureStyleProfile::LegacyV1 {
+            crate::scales::position::legacy_estimation_beeswarm_offsets(&ys, dot_r * 2.15, style.max_half_w)
+        } else {
+            crate::scales::position::deterministic_beeswarm_offsets(&ys, style.max_half_w, dot_r)
+        }
+    };
     let base_marker = diag_circle_marker(&graph.spec, style.color.with_alpha(205), dot_r * 2.0, 0.45);
     let override_idx = crate::PointOverrideIndex::new(&graph.spec);
     for ((_, py, obs), dx) in mapped.into_iter().zip(offsets) {
@@ -580,6 +589,25 @@ fn summarize_unpaired_estimation(
     }
 }
 
+fn linked_trimmed_bootstrap(result: &ResultSheet, label_a: &str, label_b: &str, col_a: usize, col_b: usize) -> Option<(f64, (f64, f64))> {
+    let [pair] = result.pairwise_comparisons.as_slice() else { return None };
+    let same_groups = |first: &str, second: &str, first_col: usize, second_col: usize| {
+        pair.label_a == first && pair.label_b == second && (col_a == col_b || (pair.group_a == first_col && pair.group_b == second_col))
+    };
+    let scalar = |key| result.lookup_scalar(key, None);
+    let est = scalar("BootstrapTrimmedDiffEstimate")?;
+    let lo = scalar("BootstrapTrimmedDiffLower")?;
+    let hi = scalar("BootstrapTrimmedDiffUpper")?;
+    // The analysis stores A − B, while the plot displays its second group minus its first.
+    if same_groups(label_a, label_b, col_a, col_b) {
+        Some((-est, (-hi, -lo)))
+    } else if same_groups(label_b, label_a, col_b, col_a) {
+        Some((est, (lo, hi)))
+    } else {
+        None
+    }
+}
+
 fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Option<EstimationData> {
     let mut confidence = ConfidenceLevel::DEFAULT_95;
     let mut linked_method: Option<TwoGroupMethod> = None;
@@ -677,54 +705,71 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
         || (graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference && effect_mode == EffectMode::SampleMedianDiff);
 
     let mut diff_density: Option<BootstrapDensityCurve> = None;
-    if use_bootstrap {
-        let boot_spec = linked_boot_spec.unwrap_or(graph.spec.estimation.bootstrap);
-        let is_lognormal = effect_mode == EffectMode::GeometricMeanRatio;
-        let (vals_a, vals_b): (Vec<f64>, Vec<f64>) = if is_paired {
-            (paired_links.iter().map(|&(a, _)| a).collect(), paired_links.iter().map(|&(_, b)| b).collect())
-        } else {
-            (obs_a.iter().map(|o| o.value).collect(), obs_b.iter().map(|o| o.value).collect())
-        };
-        let eff_kind = if graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference
-            || matches!(effect_mode, EffectMode::SampleMedianDiff | EffectMode::HodgesLehmannMedianDiff)
-        {
-            EstimationEffectSize::MedianDifference
-        } else {
-            EstimationEffectSize::MeanDifference
-        };
-        let (ctrl_col, test_col) = match (obs_a.first(), obs_b.first()) {
-            (Some(oa), Some(ob)) if oa.source.col != ob.source.col => (Some(oa.source.col), Some(ob.source.col)),
-            _ => preferred_cols.map_or((Some(0), Some(1)), |(a, b)| (Some(a), Some(b))),
-        };
-        let query = BootstrapQuery {
-            linked_res: linked_res_opt,
-            ctrl_col,
-            test_col,
-            a: &vals_b,
-            b: &vals_a,
-            paired: is_paired,
-            effect: eff_kind,
-            is_lognormal,
-            confidence,
-            spec: boot_spec,
-        };
-        match resolve_bootstrap_distribution(&query) {
-            Ok(dist) => {
-                // Only override parametric CI when bootstrap CI was explicitly requested on the linked
-                // analysis or the graph is unlinked / explicitly showing SampleMedianDiff.
-                if linked_boot_spec.is_some() || linked_res_opt.is_none() || effect_mode == EffectMode::SampleMedianDiff {
-                    diff = dist.ci.estimate;
-                    diff_ci = Some((dist.ci.lower, dist.ci.upper));
-                    if effect_mode == EffectMode::HodgesLehmannMedianDiff {
-                        effect_mode = EffectMode::SampleMedianDiff;
+    match (use_bootstrap, effect_mode) {
+        (true, EffectMode::TrimmedMeanDiff) => {
+            let bootstrap = linked_res_opt
+                .and_then(|result| linked_trimmed_bootstrap(result, &label_a, &label_b, obs_a.first()?.source.col, obs_b.first()?.source.col));
+            (diff, diff_ci) = bootstrap.map_or_else(
+                || {
+                    warnings.push(ChartWarning::new(
+                        "estimation_bootstrap_degenerate",
+                        "Linked studentized bootstrap-t interval unavailable for the plotted groups. Showing the analytic interval when available.",
+                    ));
+                    (diff, diff_ci)
+                },
+                |(estimate, interval)| (estimate, Some(interval)),
+            );
+        }
+        (true, _) => {
+            let boot_spec = linked_boot_spec.unwrap_or(graph.spec.estimation.bootstrap);
+            let is_lognormal = effect_mode == EffectMode::GeometricMeanRatio;
+            let (vals_a, vals_b): (Vec<f64>, Vec<f64>) = if is_paired {
+                (paired_links.iter().map(|&(a, _)| a).collect(), paired_links.iter().map(|&(_, b)| b).collect())
+            } else {
+                (obs_a.iter().map(|o| o.value).collect(), obs_b.iter().map(|o| o.value).collect())
+            };
+            let eff_kind = if graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference
+                || matches!(effect_mode, EffectMode::SampleMedianDiff | EffectMode::HodgesLehmannMedianDiff)
+            {
+                EstimationEffectSize::MedianDifference
+            } else {
+                EstimationEffectSize::MeanDifference
+            };
+            let (ctrl_col, test_col) = match (obs_a.first(), obs_b.first()) {
+                (Some(oa), Some(ob)) if oa.source.col != ob.source.col => (Some(oa.source.col), Some(ob.source.col)),
+                _ => preferred_cols.map_or((Some(0), Some(1)), |(a, b)| (Some(a), Some(b))),
+            };
+            let query = BootstrapQuery {
+                linked_res: linked_res_opt,
+                ctrl_col,
+                test_col,
+                a: &vals_b,
+                b: &vals_a,
+                paired: is_paired,
+                effect: eff_kind,
+                is_lognormal,
+                confidence,
+                spec: boot_spec,
+            };
+            match resolve_bootstrap_distribution(&query) {
+                Ok(dist) => {
+                    // Only override parametric CI when bootstrap CI was explicitly requested on the linked
+                    // analysis or the graph is unlinked / explicitly showing SampleMedianDiff.
+                    if linked_boot_spec.is_some() || linked_res_opt.is_none() || effect_mode == EffectMode::SampleMedianDiff {
+                        diff = dist.ci.estimate;
+                        diff_ci = Some((dist.ci.lower, dist.ci.upper));
+                        if effect_mode == EffectMode::HodgesLehmannMedianDiff {
+                            effect_mode = EffectMode::SampleMedianDiff;
+                        }
                     }
+                    diff_density = dist.density;
                 }
-                diff_density = dist.density;
-            }
-            Err(reason) => {
-                warnings.push(ChartWarning::new("estimation_bootstrap_degenerate", format!("bootstrap CI unavailable: {reason}")));
+                Err(reason) => {
+                    warnings.push(ChartWarning::new("estimation_bootstrap_degenerate", format!("bootstrap CI unavailable: {reason}")));
+                }
             }
         }
+        (false, _) => {}
     }
 
     if diff_ci.is_none() {
