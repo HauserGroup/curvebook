@@ -185,6 +185,11 @@ pub fn harrell_davis_dot_sorted(sorted: &[f64], weights: &[f64]) -> Result<f64, 
             return Err(MathError::DomainError { name: "sorted", value: x });
         }
     }
+    for &w in weights {
+        if !w.is_finite() {
+            return Err(MathError::DomainError { name: "weights", value: w });
+        }
+    }
     if n == 1 || first == last {
         return Ok(first);
     }
@@ -390,5 +395,21 @@ mod tests {
         let extreme = [-1e308, 1e308];
         let mid = quantile_harrell_davis_sorted(&extreme, 0.5).unwrap();
         assert!(mid.is_finite() && mid.abs() < 1e295, "mid = {mid}");
+    }
+
+    #[test]
+    fn harrell_davis_dot_rejects_non_finite_weights() {
+        use crate::error::MathError;
+        let data = [1.0, 2.0, 3.0];
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for pos in 0..3 {
+                let mut w = [0.25, 0.5, 0.25];
+                w[pos] = bad;
+                assert!(matches!(harrell_davis_dot_sorted(&data, &w), Err(MathError::DomainError { name: "weights", .. })));
+            }
+        }
+        // Constant and single-element inputs must not bypass weight validation either.
+        assert!(matches!(harrell_davis_dot_sorted(&[2.0], &[f64::NAN]), Err(MathError::DomainError { name: "weights", .. })));
+        assert!(matches!(harrell_davis_dot_sorted(&[2.0, 2.0], &[f64::NAN, 0.5]), Err(MathError::DomainError { name: "weights", .. })));
     }
 }
