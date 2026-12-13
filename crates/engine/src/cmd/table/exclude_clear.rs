@@ -16,7 +16,7 @@ use super::schema::{
     linked_region_conflict_error,
 };
 use crate::cmd::Ctx;
-use crate::cmd::helpers::{bad_input, column_subcolumn_count, current_utc_timestamp, parse_sheet_id, require_data_sheet, x_subcolumn_count};
+use crate::cmd::helpers::{bad_input, column_subcolumn_count, parse_sheet_id, require_data_sheet, resolve_optional_utc_timestamp, x_subcolumn_count};
 use crate::{CommandOutcome, EngineError, ErrorCode};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -256,17 +256,10 @@ pub(crate) fn exec_exclude_cells_with_reason(ctx: &mut Ctx<'_>, p: ExcludeCellsW
         return Err(bad_input("table.excludeCellsWithReason `reason_tag` cannot be empty")
             .with_remediation("Supply a non-empty `reason_tag` (e.g. `outlier` or `pipetting_error`)."));
     }
-    let timestamp_utc = match &p.timestamp_utc {
-        Some(ts) if ts.trim().is_empty() => {
-            return Err(bad_input("`timestamp_utc` cannot be empty"));
-        }
-        Some(ts) => ts.clone(),
-        None => current_utc_timestamp(),
-    };
+    let timestamp_utc = resolve_optional_utc_timestamp(p.timestamp_utc.as_deref(), "timestamp_utc")?;
     let note = p.note.clone().unwrap_or_default();
     validate_title(&p.reason_tag)?;
     validate_title(&note)?;
-    validate_title(&timestamp_utc)?;
     let raw_id = p.sheet_id.clone();
 
     let (sheet_id, count, recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, false, |ds| {

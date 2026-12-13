@@ -1103,78 +1103,12 @@ fn resolve_equation_description(s: &NonlinearFitSpec) -> (String, Vec<String>, S
     let name = model.as_ref().map_or_else(|| s.equation_id.clone(), |m| m.name().to_owned());
     let params = model.as_ref().map_or_else(Vec::new, |m| m.param_names().to_vec());
 
-    let (plain_eq, tex_eq) = builtin_formula_pair(canonical_id).unwrap_or_else(|| {
+    let (plain_eq, tex_eq) = curvebook_fit::builtin_equation_formula(canonical_id).and_then(|f| f.display_pair()).unwrap_or_else(|| {
         let sig = if params.is_empty() { String::from("Y = f(X; theta)") } else { format!("Y = f(X; {})", params.join(", ")) };
         let tex_sig = escape_latex_math_mode(&sig);
         (sig, format!("\\mathrm{{{tex_sig}}}"))
     });
     (name, params, plain_eq, tex_eq)
-}
-
-fn builtin_formula_pair(canonical_id: &str) -> Option<(String, String)> {
-    let (plain_s, tex_s) = match canonical_id {
-        "log_agonist_vs_response_3pl" => (
-            "Y = Bottom + (Top - Bottom) / (1 + 10^(LogEC50 - X))",
-            "Y = \\mathrm{Bottom} + \\frac{\\mathrm{Top} - \\mathrm{Bottom}}{1 + 10^{\\mathrm{LogEC50} - X}}",
-        ),
-        "log_agonist_vs_response_4pl" => (
-            "Y = Bottom + (Top - Bottom) / (1 + 10^((LogEC50 - X) * HillSlope))",
-            "Y = \\mathrm{Bottom} + \\frac{\\mathrm{Top} - \\mathrm{Bottom}}{1 + 10^{(\\mathrm{LogEC50} - X)\\cdot \\mathrm{HillSlope}}}",
-        ),
-        "log_agonist_vs_response_normalized" => ("Y = 100 / (1 + 10^(LogEC50 - X))", "Y = \\frac{100}{1 + 10^{\\mathrm{LogEC50} - X}}"),
-        "log_agonist_vs_response_normalized_var" => {
-            ("Y = 100 / (1 + 10^((LogEC50 - X) * HillSlope))", "Y = \\frac{100}{1 + 10^{(\\mathrm{LogEC50} - X)\\cdot \\mathrm{HillSlope}}}")
-        }
-        "log_inhibitor_vs_response_3pl" => (
-            "Y = Bottom + (Top - Bottom) / (1 + 10^(X - LogIC50))",
-            "Y = \\mathrm{Bottom} + \\frac{\\mathrm{Top} - \\mathrm{Bottom}}{1 + 10^{X - \\mathrm{LogIC50}}}",
-        ),
-        "log_inhibitor_vs_response_4pl" => (
-            "Y = Bottom + (Top - Bottom) / (1 + 10^((X - LogIC50) * HillSlope))",
-            "Y = \\mathrm{Bottom} + \\frac{\\mathrm{Top} - \\mathrm{Bottom}}{1 + 10^{(X - \\mathrm{LogIC50})\\cdot \\mathrm{HillSlope}}}",
-        ),
-        "log_inhibitor_vs_response_normalized" => ("Y = 100 / (1 + 10^(X - LogIC50))", "Y = \\frac{100}{1 + 10^{X - \\mathrm{LogIC50}}}"),
-        "log_inhibitor_vs_response_normalized_var" => {
-            ("Y = 100 / (1 + 10^((X - LogIC50) * HillSlope))", "Y = \\frac{100}{1 + 10^{(X - \\mathrm{LogIC50})\\cdot \\mathrm{HillSlope}}}")
-        }
-        "agonist_vs_response_3pl" => (
-            "Y = Bottom + (Top - Bottom) * X / (EC50 + X)",
-            "Y = \\mathrm{Bottom} + \\frac{(\\mathrm{Top} - \\mathrm{Bottom}) X}{\\mathrm{EC50} + X}",
-        ),
-        "agonist_vs_response_4pl" => (
-            "Y = Bottom + (Top - Bottom) / (1 + (EC50 / X)^HillSlope)",
-            "Y = \\mathrm{Bottom} + \\frac{\\mathrm{Top} - \\mathrm{Bottom}}{1 + (\\mathrm{EC50} / X)^{\\mathrm{HillSlope}}}",
-        ),
-        "inhibitor_vs_response_3pl" => (
-            "Y = Bottom + (Top - Bottom) / (1 + X / IC50)",
-            "Y = \\mathrm{Bottom} + \\frac{\\mathrm{Top} - \\mathrm{Bottom}}{1 + X / \\mathrm{IC50}}",
-        ),
-        "inhibitor_vs_response_4pl" => (
-            "Y = Bottom + (Top - Bottom) / (1 + (X / IC50)^HillSlope)",
-            "Y = \\mathrm{Bottom} + \\frac{\\mathrm{Top} - \\mathrm{Bottom}}{1 + (X / \\mathrm{IC50})^{\\mathrm{HillSlope}}}",
-        ),
-        "one_site_specific_binding" => ("Y = Bmax * X / (Kd + X)", "Y = \\frac{B_{\\max} X}{K_d + X}"),
-        "one_site_specific_hill" => ("Y = Bmax * X^h / (Kd^h + X^h)", "Y = \\frac{B_{\\max} X^h}{K_d^h + X^h}"),
-        "michaelis_menten" => ("Y = Vmax * X / (Km + X)", "Y = \\frac{V_{\\max} X}{K_m + X}"),
-        "one_phase_decay" => ("Y = (Y0 - Plateau) * exp(-K * X) + Plateau", "Y = (Y_0 - \\mathrm{Plateau}) e^{-K X} + \\mathrm{Plateau}"),
-        "two_phase_decay" => (
-            "Y = Plateau + (Y0 - Plateau) * ((PercentFast / 100) * exp(-KFast * X) + (1 - PercentFast / 100) * exp(-KSlow * X))",
-            "Y = \\mathrm{Plateau} + (Y_0 - \\mathrm{Plateau})\\left(\\frac{\\%\\mathrm{Fast}}{100}e^{-K_{\\mathrm{fast}}X} + \\left(1 - \\frac{\\%\\mathrm{Fast}}{100}\\right)e^{-K_{\\mathrm{slow}}X}\\right)",
-        ),
-        "one_phase_association" => ("Y = Y0 + (Plateau - Y0) * (1 - exp(-K * X))", "Y = Y_0 + (\\mathrm{Plateau} - Y_0)(1 - e^{-K X})"),
-        "exponential_growth" | "malthusian_growth" => ("Y = Y0 * exp(k * X)", "Y = Y_0 e^{k X}"),
-        "exponential_plateau" => ("Y = YM - (YM - Y0) * exp(-k * X)", "Y = Y_M - (Y_M - Y_0) e^{-k X}"),
-        "logistic_growth" => ("Y = YM * Y0 / (Y0 + (YM - Y0) * exp(-k * X))", "Y = \\frac{Y_M Y_0}{Y_0 + (Y_M - Y_0) e^{-k X}}"),
-        "gompertz_growth" => ("Y = YM * (Y0 / YM)^exp(-k * X)", "Y = Y_M (Y_0 / Y_M)^{e^{-k X}}"),
-        "gaussian" => (
-            "Y = Amplitude * exp(-0.5 * ((X - Mean) / SD)^2)",
-            "Y = \\mathrm{Amplitude} \\cdot \\exp\\!\\left(-\\frac{(X - \\mu)^2}{2\\sigma^2}\\right)",
-        ),
-        "straight_line" => ("Y = Slope * X + YIntercept", "Y = \\mathrm{Slope} \\cdot X + \\mathrm{YIntercept}"),
-        "line_through_origin" => ("Y = Slope * X", "Y = \\mathrm{Slope} \\cdot X"),
-        _ => return None,
-    };
-    Some((plain_s.to_owned(), tex_s.to_owned()))
 }
 
 fn opt_bound_str(bound: Option<f64>) -> String {
