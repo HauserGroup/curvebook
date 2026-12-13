@@ -147,12 +147,20 @@ pub(super) fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalC
                 }
             }
         });
-        if cur_pharm == Some(PharmacologyTransformPreset::LineweaverBurk) {
-            ui.add(
-                egui::Label::new(RichText::new(tr(tokens.locale, "transform.pharmacology.lineweaver_burk_warn")).small().color(tokens.warning))
-                    .wrap()
-                    .selectable(true),
-            );
+        let warn_key = match cur_pharm {
+            Some(PharmacologyTransformPreset::LineweaverBurk) => Some("transform.pharmacology.lineweaver_burk_warn"),
+            Some(
+                PharmacologyTransformPreset::EadieHofstee
+                | PharmacologyTransformPreset::HanesWoolf
+                | PharmacologyTransformPreset::Scatchard
+                | PharmacologyTransformPreset::Hill { .. },
+            ) => Some("transform.pharmacology.linearize_display_only_warn"),
+            None => None,
+        };
+        if let Some(key) = warn_key {
+            let warn_text = tr(tokens.locale, key);
+            let r = ui.add(egui::Label::new(RichText::new(warn_text).small().color(tokens.warning)).wrap().selectable(true));
+            FormCtx::modal(ui, tokens, meta).record_modal(&r, "edit.transform.pharmacology.linearize_warn", "note", warn_text, None, true);
         }
     }
 

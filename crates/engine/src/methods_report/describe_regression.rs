@@ -550,17 +550,53 @@ fn describe_model_comparison_question_manuscript(method: ModelComparisonMethod, 
                 }
             }
         }
-        ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params } => vec![plain(format!(
-            "Model comparison tested whether {} were invariant across datasets versus fitted separately using {m_txt}.",
-            shared_params.join(", ")
-        ))],
-        ModelComparisonQuestion::SingleGlobalCurveVsSeparate => vec![plain(format!(
-            "Model comparison tested whether a single global curve fitted all datasets versus separate per-dataset curves using {m_txt}."
-        ))],
-        ModelComparisonQuestion::ParameterEqualsTheoretical { param, theoretical_value } => vec![plain(format!(
-            "Model comparison tested whether {param} equaled {} versus an unconstrained estimate using {m_txt}.",
-            format_exact_float(*theoretical_value)
-        ))],
+        ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params } => {
+            if method == ModelComparisonMethod::Aicc {
+                vec![
+                    plain(format!(
+                        "Model comparison evaluated sharing {} globally across datasets versus fitting them separately via ",
+                        shared_params.join(", ")
+                    )),
+                    math_pm("AICc", "\\mathrm{AIC}_c"),
+                    plain(", Akaike weights, and evidence ratio."),
+                ]
+            } else {
+                vec![plain(format!(
+                    "Model comparison tested whether {} were invariant across datasets versus fitted separately using {m_txt}.",
+                    shared_params.join(", ")
+                ))]
+            }
+        }
+        ModelComparisonQuestion::SingleGlobalCurveVsSeparate => {
+            if method == ModelComparisonMethod::Aicc {
+                vec![
+                    plain("Model comparison evaluated a single global curve for all datasets versus separate per-dataset curves via "),
+                    math_pm("AICc", "\\mathrm{AIC}_c"),
+                    plain(", Akaike weights, and evidence ratio."),
+                ]
+            } else {
+                vec![plain(format!(
+                    "Model comparison tested whether a single global curve fitted all datasets versus separate per-dataset curves using {m_txt}."
+                ))]
+            }
+        }
+        ModelComparisonQuestion::ParameterEqualsTheoretical { param, theoretical_value } => {
+            if method == ModelComparisonMethod::Aicc {
+                vec![
+                    plain(format!(
+                        "Model comparison evaluated fixing {param} at {} versus an unconstrained estimate via ",
+                        format_exact_float(*theoretical_value)
+                    )),
+                    math_pm("AICc", "\\mathrm{AIC}_c"),
+                    plain(", Akaike weights, and evidence ratio."),
+                ]
+            } else {
+                vec![plain(format!(
+                    "Model comparison tested whether {param} equaled {} versus an unconstrained estimate using {m_txt}.",
+                    format_exact_float(*theoretical_value)
+                ))]
+            }
+        }
     }
 }
 
@@ -924,7 +960,7 @@ fn runtime_model_comparison_override(res: &ResultSheet, manuscript: bool) -> Opt
     }
     if res.tabs.iter().any(|t| t.id == "model_comparison_well_defined") {
         let msg = if manuscript {
-            "Model comparison selected the well-defined fit directly via the well-defined fit pre-check without computing an Extra-SS F, likelihood-ratio, or AICc test because the competing fit was ambiguous, unstable, or flagged."
+            "Model comparison selected the well-defined fit directly via the well-defined fit pre-check without computing an Extra-SS F test, likelihood-ratio test, or AICc comparison because the competing fit was ambiguous, unstable, or flagged."
         } else {
             "Model comparison used the well-defined fit pre-check and selected the well-defined fit directly without computing Extra-SS F, LRT, or AICc because the competing candidate was Ambiguous, Unstable, or Flagged."
         };
@@ -971,18 +1007,56 @@ fn describe_model_comparison_question_runs(
             };
             describe_model_comparison_runs(&legacy)
         }
-        ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params } => vec![plain(format!(
-            "Model comparison tested whether {} are invariant (shared globally) across datasets versus separate per dataset using {m_txt}.",
-            shared_params.join(", ")
-        ))],
-        ModelComparisonQuestion::SingleGlobalCurveVsSeparate => vec![plain(format!(
-            "Model comparison tested whether one global curve fits all datasets versus separate per-dataset curves using {m_txt}."
-        ))],
-        ModelComparisonQuestion::ParameterEqualsTheoretical { param, theoretical_value } => vec![
-            plain("Model comparison tested whether "),
-            code(param),
-            plain(format!(" equals theoretical value {} versus an unconstrained estimate using {m_txt}.", format_exact_float(*theoretical_value))),
-        ],
+        ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params } => {
+            if method == ModelComparisonMethod::Aicc {
+                vec![
+                    plain(format!(
+                        "Model comparison evaluated sharing {} globally across datasets versus fitting them separately per dataset via ",
+                        shared_params.join(", ")
+                    )),
+                    math_pm("AICc", "\\mathrm{AIC}_c"),
+                    plain(", Akaike weights, and evidence ratio."),
+                ]
+            } else {
+                vec![plain(format!(
+                    "Model comparison tested whether {} are invariant (shared globally) across datasets versus separate per dataset using {m_txt}.",
+                    shared_params.join(", ")
+                ))]
+            }
+        }
+        ModelComparisonQuestion::SingleGlobalCurveVsSeparate => {
+            if method == ModelComparisonMethod::Aicc {
+                vec![
+                    plain("Model comparison evaluated one global curve for all datasets versus separate per-dataset curves via "),
+                    math_pm("AICc", "\\mathrm{AIC}_c"),
+                    plain(", Akaike weights, and evidence ratio."),
+                ]
+            } else {
+                vec![plain(format!(
+                    "Model comparison tested whether one global curve fits all datasets versus separate per-dataset curves using {m_txt}."
+                ))]
+            }
+        }
+        ModelComparisonQuestion::ParameterEqualsTheoretical { param, theoretical_value } => {
+            if method == ModelComparisonMethod::Aicc {
+                vec![
+                    plain("Model comparison evaluated fixing "),
+                    code(param),
+                    plain(format!(" at theoretical value {} versus an unconstrained estimate via ", format_exact_float(*theoretical_value))),
+                    math_pm("AICc", "\\mathrm{AIC}_c"),
+                    plain(", Akaike weights, and evidence ratio."),
+                ]
+            } else {
+                vec![
+                    plain("Model comparison tested whether "),
+                    code(param),
+                    plain(format!(
+                        " equals theoretical value {} versus an unconstrained estimate using {m_txt}.",
+                        format_exact_float(*theoretical_value)
+                    )),
+                ]
+            }
+        }
     };
     if prefer_well_defined_fit {
         runs.push(plain(
