@@ -53,3 +53,69 @@ fn hougaard_g1_matches_definition_based_oracle_for_multi_parameter_fits() {
         oracles.assert_case(case_id, &refs);
     }
 }
+
+#[test]
+fn poisson_hougaard_g1_matches_between_grouped_row_means_and_expanded_replicates() {
+    use curvebook_doc::ReplicateFitMode;
+    use curvebook_fit::{DataPoint, DatasetSeries};
+
+    let model = get_builtin_model("exponential_growth").unwrap();
+    let xs = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+    let ys = [5.0, 8.0, 12.0, 21.0, 33.0, 55.0];
+    let rep_n = 4_usize;
+
+    let mut expanded_pts = Vec::new();
+    for (row, (&x, &y)) in xs.iter().zip(ys.iter()).enumerate() {
+        for sub in 0..rep_n {
+            let mut pt = DataPoint::xy(x, y);
+            pt.row = row;
+            pt.source_subcolumn = sub;
+            expanded_pts.push(pt);
+        }
+    }
+    let ds = DatasetSeries {
+        data_set_index: 0,
+        label: "Counts".to_owned(),
+        points: expanded_pts,
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    };
+
+    let cfg_expanded = SolverConfig {
+        method: FitMethod::PoissonDeviance,
+        weighting: WeightingScheme::None,
+        replicate_fit_mode: ReplicateFitMode::IndividualReplicates,
+        convergence_strictness: ConvergenceStrictness::Strict,
+        compute_hougaard: true,
+        compute_profile_ci: false,
+        compute_bands: false,
+        compute_runs_test: false,
+        ..SolverConfig::default()
+    };
+    let cfg_grouped = SolverConfig { replicate_fit_mode: ReplicateFitMode::RowMeansOnly, ..cfg_expanded.clone() };
+
+    let fit_expanded = fit_with(model.as_ref(), std::slice::from_ref(&ds), &cfg_expanded);
+    let fit_grouped = fit_with(model.as_ref(), std::slice::from_ref(&ds), &cfg_grouped);
+    assert_eq!(fit_expanded.status, FitStatus::Converged);
+    assert_eq!(fit_grouped.status, FitStatus::Converged);
+
+    for name in model.param_names() {
+        let pe = find_param(&fit_expanded, name);
+        let pg = find_param(&fit_grouped, name);
+        assert!(pe.hougaard_g1.is_finite() && pe.hougaard_g1.abs() > 1e-6, "{name}: expected nonzero Hougaard g1, got {}", pe.hougaard_g1);
+        assert!(
+            (pe.estimate - pg.estimate).abs() <= 1e-7 * pe.estimate.abs().max(1.0),
+            "{name} estimate mismatch: expanded={} grouped={}",
+            pe.estimate,
+            pg.estimate
+        );
+        assert!(
+            (pe.hougaard_g1 - pg.hougaard_g1).abs() <= 1e-6 * pe.hougaard_g1.abs().max(1.0),
+            "{name} Hougaard g1 mismatch: expanded={} grouped={}",
+            pe.hougaard_g1,
+            pg.hougaard_g1
+        );
+    }
+}
