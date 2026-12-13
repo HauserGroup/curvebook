@@ -512,6 +512,54 @@ pub fn preflight_check_scene(scene: &ChartScene) -> Vec<PreflightIssue> {
     preflight_check_scene_with_typography(scene, ExportTypography::bundled_only())
 }
 
+fn push_unique_edge(edges: &mut Vec<&'static str>, edge: &'static str) {
+    if !edges.contains(&edge) {
+        edges.push(edge);
+    }
+}
+
+fn check_rect_against_bounds(tb: RectPt, min_x: f64, min_y: f64, max_x: f64, max_y: f64, edges: &mut Vec<&'static str>) {
+    if tb.x < min_x {
+        push_unique_edge(edges, "left");
+    }
+    if tb.right() > max_x {
+        push_unique_edge(edges, "right");
+    }
+    if tb.y < min_y {
+        push_unique_edge(edges, "top");
+    }
+    if tb.bottom() > max_y {
+        push_unique_edge(edges, "bottom");
+    }
+}
+
+fn text_overflow_edges(t: &PositionedText, scene: &ChartScene, active_clip: Option<RectPt>, typography: &ExportTypography) -> Vec<&'static str> {
+    let mut edges = Vec::new();
+    let anchor_box = RectPt::new(t.anchor_pt.x, t.anchor_pt.y, 0.0, 0.0);
+    check_rect_against_bounds(anchor_box, -2.0, -2.0, scene.width_pt + 2.0, scene.height_pt + 2.0, &mut edges);
+    if let Some(tb) = text_primitive_bounds_pt(t, typography) {
+        check_rect_against_bounds(tb, -2.0, -2.0, scene.width_pt + 2.0, scene.height_pt + 2.0, &mut edges);
+        if let Some(c) = active_clip {
+            check_rect_against_bounds(tb, c.x - 1.5, c.y - 1.5, c.right() + 1.5, c.bottom() + 1.5, &mut edges);
+        }
+    }
+    edges
+}
+
+fn format_clipped_label_sample(t: &PositionedText, edges: &[&'static str]) -> String {
+    let raw = t.rich.plain_text();
+    let compact = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let snippet = if compact.chars().count() > 36 {
+        let prefix: String = compact.chars().take(35).collect();
+        format!("{prefix}…")
+    } else {
+        compact
+    };
+    let edge_str = edges.join("/");
+    let edge_noun = if edges.len() == 1 { "edge" } else { "edges" };
+    format!("\"{snippet}\" ({edge_str} {edge_noun})")
+}
+
 /// Inspect a compiled [`ChartScene`] for typography or stroke violations using `typography`.
 #[must_use]
 pub fn preflight_check_scene_with_typography(scene: &ChartScene, typography: &ExportTypography) -> Vec<PreflightIssue> {
@@ -519,6 +567,7 @@ pub fn preflight_check_scene_with_typography(scene: &ChartScene, typography: &Ex
     let mut min_font_found: Option<f64> = None;
     let mut min_stroke_found: Option<f64> = None;
     let mut clipped_text_count = 0_usize;
+    let mut clipped_label_samples: Vec<String> = Vec::new();
     let mut clip_stack: Vec<RectPt> = Vec::new();
 
     for prim in &scene.primitives {
@@ -544,17 +593,12 @@ pub fn preflight_check_scene_with_typography(scene: &ChartScene, typography: &Ex
                         }
                     }
                 }
-                let anchor_outside =
-                    t.anchor_pt.x < -2.0 || t.anchor_pt.y < -2.0 || t.anchor_pt.x > scene.width_pt + 2.0 || t.anchor_pt.y > scene.height_pt + 2.0;
-                let bbox_clipped = text_primitive_bounds_pt(t, typography).is_some_and(|tb| {
-                    let outside_canvas = tb.x < -2.0 || tb.y < -2.0 || tb.right() > scene.width_pt + 2.0 || tb.bottom() > scene.height_pt + 2.0;
-                    let outside_clip = clip_stack
-                        .last()
-                        .is_some_and(|c| tb.x < c.x - 1.5 || tb.y < c.y - 1.5 || tb.right() > c.right() + 1.5 || tb.bottom() > c.bottom() + 1.5);
-                    outside_canvas || outside_clip
-                });
-                if anchor_outside || bbox_clipped {
+                let edges = text_overflow_edges(t, scene, clip_stack.last().copied(), typography);
+                if !edges.is_empty() {
                     clipped_text_count += 1;
+                    if clipped_label_samples.len() < 3 {
+                        clipped_label_samples.push(format_clipped_label_sample(t, &edges));
+                    }
                 }
             }
             ScenePrimitive::Path { stroke: Some(s), .. } if s.width_pt > 0.0 && s.width_pt < 0.25 => {
@@ -579,13 +623,15 @@ pub fn preflight_check_scene_with_typography(scene: &ChartScene, typography: &Ex
         });
     }
     if clipped_text_count > 0 {
+        let sample_list = clipped_label_samples.join(", ");
+        let more = clipped_text_count.saturating_sub(clipped_label_samples.len());
+        let suffix = if more > 0 { format!(", and {more} more") } else { String::new() };
+        let detail = if sample_list.is_empty() { String::new() } else { format!(": {sample_list}{suffix}") };
+        let noun = if clipped_text_count == 1 { "label clips or extends" } else { "labels clip or extend" };
         issues.push(PreflightIssue {
             code: String::from("text_outside_canvas"),
             severity: String::from("warn"),
-            message: format!(
-                "{clipped_text_count} label(s) clip or extend outside canvas/clip bounds ({:.1}x{:.1} pt)",
-                scene.width_pt, scene.height_pt
-            ),
+            message: format!("{clipped_text_count} {noun} outside canvas/clip bounds ({:.1}x{:.1} pt){detail}", scene.width_pt, scene.height_pt),
         });
     }
     for w in &scene.warnings {

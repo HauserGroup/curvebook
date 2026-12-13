@@ -290,7 +290,17 @@ fn build_compatibility_hint(
         && let Some(kind) = src_kind
         && !o.compatible_tables.contains(&kind)
     {
-        return format!("{} ({:?} -> {})", tr(locale, "cgt.hint.cross_table"), kind, o.label);
+        let kind_label = match kind {
+            TableKind::Xy => "XY",
+            TableKind::Column => "Column",
+            TableKind::Grouped => "Grouped",
+            TableKind::Contingency => "Contingency",
+            TableKind::Survival => "Survival",
+            TableKind::PartsOfWhole => "Parts of Whole",
+            TableKind::MultipleVariables => "Multiple Variables",
+            TableKind::Nested => "Nested",
+        };
+        return format!("{} ({kind_label} -> {})", tr(locale, "cgt.hint.cross_table"), o.label);
     }
     if design_hint == Some(ColumnDesignHint::PairedRepeatedMeasures) {
         return tr(locale, "cgt.hint.paired").to_owned();

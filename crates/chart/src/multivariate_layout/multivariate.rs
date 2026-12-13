@@ -516,6 +516,7 @@ struct CatSlotDraw<'a> {
     box_w: f64,
     y_zero: f64,
     y_axis: &'a SegmentedAxis,
+    legacy_v1: bool,
 }
 
 fn resolve_categorical_cld_overlay(
@@ -588,13 +589,14 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
     let box_w = draw.box_w;
     let y_axis = draw.y_axis;
     let color = draw.color;
+    let (default_stroke_color, default_stroke_width) = if draw.legacy_v1 { (Rgba8::WHITE, 0.5) } else { (color, 0.0) };
     let default_dot = MarkerStyle {
         shape: MarkerShape::Circle,
         fill_mode: MarkerFillMode::Filled,
         size_pt: 4.5,
         fill_color: color,
-        stroke_color: Rgba8::WHITE,
-        stroke_width_pt: 0.5,
+        stroke_color: default_stroke_color,
+        stroke_width_pt: default_stroke_width,
     };
     let max_obs_val = slot.sorted_obs.last().map(|o| o.value);
     let mut top_data_val = slot.center_opt.or(max_obs_val).unwrap_or(0.0);
@@ -613,7 +615,13 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
                 });
             }
             if let Some(overlay_style) = *replicate_overlay {
-                let bar_dot = MarkerStyle { fill_color: Rgba8::rgb(35, 35, 35), ..default_dot };
+                let (bar_stroke_color, bar_stroke_width) = if draw.legacy_v1 { (Rgba8::WHITE, 0.5) } else { (Rgba8::BLACK, 0.5) };
+                let bar_dot = MarkerStyle {
+                    fill_color: Rgba8::rgb(35, 35, 35),
+                    stroke_color: bar_stroke_color,
+                    stroke_width_pt: bar_stroke_width,
+                    ..default_dot
+                };
                 emit_cat_slot_dots(scene, &slot.sorted_obs, draw, box_w * 0.30, overlay_style, &bar_dot);
                 if let Some(max_v) = max_obs_val {
                     top_data_val = top_data_val.max(max_v);
@@ -660,6 +668,7 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
                     val_axis: y_axis,
                     series_label: draw.level_label,
                     is_horizontal: false,
+                    legacy_v1: draw.legacy_v1,
                     cached_unclipped_kde: slot.cached_unclipped_kde.as_deref(),
                 },
             );
@@ -949,6 +958,7 @@ fn compile_categorical_summary(
                 box_w,
                 y_zero,
                 y_axis: &y_axis,
+                legacy_v1: matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1),
             },
         );
         let top_y_pt = y_axis.map_value(top_data_val).map_or(r.y, |(_, py)| crate::clamp_f64_safe(py, r.y, r.bottom()));

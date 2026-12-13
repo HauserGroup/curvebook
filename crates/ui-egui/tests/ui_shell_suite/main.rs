@@ -23,6 +23,7 @@ mod graph_and_app_modals;
 mod graph_annotation_editing;
 mod graph_presets;
 mod grid_interactions;
+mod gui_sanity_sweeps;
 mod helpers;
 mod i18n_hidpi_a11y;
 mod i18n_theme;

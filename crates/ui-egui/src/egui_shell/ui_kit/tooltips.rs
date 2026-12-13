@@ -218,7 +218,7 @@ fn render_tooltip_card(ui: &mut Ui, tokens: &Tokens, cleaned: CleanedTooltip<'_>
                         let title_font = crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens);
                         ui.scope(|ui| {
                             ui.set_max_width(title_cap);
-                            ui.add(egui::Label::new(egui::RichText::new(cleaned.title).font(title_font).color(tokens.text_strong)).truncate());
+                            ui.add(egui::Label::new(egui::RichText::new(cleaned.title).font(title_font).color(tokens.text_strong)).wrap());
                         });
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -227,13 +227,13 @@ fn render_tooltip_card(ui: &mut Ui, tokens: &Tokens, cleaned: CleanedTooltip<'_>
                 });
             } else {
                 let title_font = crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens);
-                ui.add(egui::Label::new(egui::RichText::new(cleaned.title).font(title_font).color(tokens.text_strong)).truncate());
+                ui.add(egui::Label::new(egui::RichText::new(cleaned.title).font(title_font).color(tokens.text_strong)).wrap());
             }
         }
         if let Some(reason) = cleaned.disabled_reason {
             ui.add(egui::Label::new(egui::RichText::new(reason).size(m.font_ui_small_pt).color(tokens.text_muted)).wrap());
         } else if let Some(body) = cleaned.summary {
-            ui.add(egui::Label::new(egui::RichText::new(body).size(m.font_ui_small_pt).color(tokens.text_muted)).truncate());
+            ui.add(egui::Label::new(egui::RichText::new(body).size(m.font_ui_small_pt).color(tokens.text_muted)).wrap());
         }
     });
 }

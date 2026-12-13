@@ -230,47 +230,70 @@ fn render_table_display_decimals_section(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    const MAX_DISPLAY_DECIMALS: u8 = 15;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     studio_section_header(ui, tokens, tr(locale, "inspector.table.display_decimals"), None, true);
     let shown_decimals = active_sheet_display_decimals(app, ds, state.table_decimals);
     let decimals_cmd_id = curvebook_engine::cmd::registry().get("table.setDisplayDecimals").map(|spec| spec.id);
-    let dec_opts: [(Option<u8>, &str); 6] =
-        [(None, tr(locale, "axes.auto")), (Some(0), "0"), (Some(1), "1"), (Some(2), "2"), (Some(3), "3"), (Some(4), "4")];
-    let dec_wids: Vec<String> = dec_opts
-        .iter()
-        .map(|(opt, _)| match opt {
-            None => String::from("inspector.table.decimals.auto"),
-            Some(d) => format!("inspector.table.decimals.{d}"),
-        })
-        .collect();
-    let dec_tips: Vec<String> = dec_opts
-        .iter()
-        .map(|(opt, _)| match opt {
-            None => String::from("Show automatic decimal precision based on cell magnitude"),
-            Some(0) => String::from("Round displayed table values to whole numbers"),
-            Some(d) => tr(locale, "studio.tip.table_decimals_n").replace("{n}", &d.to_string()),
-        })
-        .collect();
     let dec_enabled = ctx_in.enabled && (!ds.frozen || decimals_cmd_id.is_none());
     let dec_disabled_reason = (ds.frozen && decimals_cmd_id.is_some()).then_some(tr(locale, "convert.subcolumns.frozen_note"));
-    let dec_items: Vec<StudioSegmentItem<'_>> = dec_opts
-        .iter()
-        .enumerate()
-        .map(|(i, &(opt, lbl))| StudioSegmentItem {
-            widget_id: &dec_wids[i],
-            label: lbl,
-            tooltip: &dec_tips[i],
-            tooltip_title: opt.is_none().then_some("Automatic decimals"),
-            selected: shown_decimals == opt,
-            enabled: dec_enabled,
-            role: "button",
-            command_id: decimals_cmd_id,
-            disabled_reason: dec_disabled_reason,
-        })
-        .collect();
-    if let Some(hit_idx) = studio_segmented_bar(ui, tokens, meta, &dec_items) {
-        let opt = dec_opts[hit_idx].0;
+
+    let mut next_opt: Option<Option<u8>> = None;
+    let auto_lbl = tr(locale, "axes.auto");
+    let is_auto = shown_decimals.is_none();
+    let val_text = shown_decimals.map_or_else(|| auto_lbl.to_owned(), |d| d.to_string());
+    let can_dec = dec_enabled && shown_decimals.is_none_or(|d| d > 0);
+    let can_inc = dec_enabled && shown_decimals.is_none_or(|d| d < MAX_DISPLAY_DECIMALS);
+    let dec_reason = dec_disabled_reason.or_else(|| (shown_decimals == Some(0)).then_some("Minimum 0 decimal places"));
+    let inc_reason = dec_disabled_reason.or_else(|| (shown_decimals == Some(MAX_DISPLAY_DECIMALS)).then_some("Maximum 15 decimal places"));
+
+    ui.horizontal(|row| {
+        row.spacing_mut().item_spacing.x = tokens.metrics.space_xs;
+        if studio_chip(
+            row,
+            tokens,
+            meta,
+            &StudioChipSpec {
+                label: auto_lbl,
+                tooltip: "Show automatic decimal precision based on cell magnitude",
+                max_w: 64.0,
+                selected: is_auto,
+                pick_one: false,
+                enabled: dec_enabled,
+                border_override: None,
+                widget_id: "inspector.table.decimals.auto",
+                role: "button",
+                command_id: decimals_cmd_id,
+                disabled_reason: dec_disabled_reason,
+            },
+        ) {
+            next_opt = Some(if is_auto { Some(2) } else { None });
+        }
+        let (dec_clicked, inc_clicked) = studio_stepper(
+            row,
+            tokens,
+            meta,
+            &StudioStepperSpec {
+                value_text: &val_text,
+                tooltip: tr(locale, "inspector.table.display_decimals"),
+                dec_widget_id: "inspector.table.decimals.dec",
+                inc_widget_id: "inspector.table.decimals.inc",
+                can_dec,
+                can_inc,
+                dec_disabled_reason: dec_reason,
+                inc_disabled_reason: inc_reason,
+                command_id: decimals_cmd_id,
+            },
+        );
+        if dec_clicked {
+            next_opt = Some(Some(shown_decimals.map_or(1, |d| d.saturating_sub(1))));
+        } else if inc_clicked {
+            next_opt = Some(Some(shown_decimals.map_or(2, |d| d.saturating_add(1).min(MAX_DISPLAY_DECIMALS))));
+        }
+    });
+
+    if let Some(opt) = next_opt {
         state.table_decimals = opt;
         super::set_studio_table_decimals(ui.ctx(), opt);
         if let Some(cmd_id) = decimals_cmd_id {

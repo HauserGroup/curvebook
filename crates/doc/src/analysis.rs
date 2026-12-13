@@ -250,7 +250,7 @@ impl AnalysisKind {
             Self::Multivariate(MultivariateSpec::Clustering { .. }) => String::from("Cluster analysis"),
             Self::Multivariate(MultivariateSpec::MultipleImputation { .. }) => String::from("Multiple imputation"),
             Self::LinearRegression(_) => String::from("Simple linear regression"),
-            Self::NonlinearRegression(fit) => format!("Nonlinear regression ({})", fit.equation_id),
+            Self::NonlinearRegression(fit) => format!("Nonlinear regression ({})", humanize_equation_id(&fit.equation_id)),
             Self::FitSplineLowess(s) => format!("Spline / LOWESS ({})", s.method.label()),
             Self::PValueStack(s) => format!("Analyze stack of P values ({})", s.method.label()),
             Self::PowerAnalysis(s) => s.derive_auto_title(),
@@ -617,6 +617,34 @@ impl<'de> serde::Deserialize<'de> for AnalysisSpec {
         };
         spec.validate_structural().map_err(serde::de::Error::custom)?;
         Ok(spec)
+    }
+}
+
+/// Convert a canonical built-in equation ID slug (such as `"log_agonist_vs_response_4pl"`) into a
+/// plain-language display name for sheet titles and reports so raw snake_case identifiers never
+/// leak to users.
+fn humanize_equation_id(equation_id: &str) -> String {
+    let trimmed = equation_id.trim();
+    match trimmed {
+        "log_agonist_vs_response_4pl" | "log_agonist_vs_response_variable_slope" => String::from("log(agonist) vs. response — 4PL"),
+        "log_agonist_vs_response_3pl" => String::from("log(agonist) vs. response — 3PL"),
+        "log_agonist_vs_response_5pl" => String::from("log(agonist) vs. response — 5PL"),
+        "log_inhibitor_vs_response_4pl" | "log_inhibitor_vs_response_variable_slope" => String::from("log(inhibitor) vs. response — 4PL"),
+        "log_inhibitor_vs_response_3pl" => String::from("log(inhibitor) vs. response — 3PL"),
+        "log_inhibitor_vs_response_5pl" => String::from("log(inhibitor) vs. response — 5PL"),
+        "agonist_vs_response_4pl" => String::from("Agonist vs. response — 4PL"),
+        "agonist_vs_response_3pl" => String::from("Agonist vs. response — 3PL"),
+        "inhibitor_vs_response_4pl" => String::from("Inhibitor vs. response — 4PL"),
+        "inhibitor_vs_response_3pl" => String::from("Inhibitor vs. response — 3PL"),
+        "michaelis_menten" => String::from("Michaelis-Menten"),
+        "one_phase_decay" => String::from("One-phase decay"),
+        "two_phase_decay" => String::from("Two-phase decay"),
+        "one_phase_association" => String::from("One-phase association"),
+        "exponential_growth" => String::from("Exponential growth"),
+        "straight_line" => String::from("Straight line"),
+        "custom_dsl" => String::from("Custom equation"),
+        "" => String::from("Custom"),
+        other => other.replace('_', " "),
     }
 }
 

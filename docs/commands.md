@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 130
+Registered commands: 131
 
 ## Project & Files (`project`)
 
@@ -946,6 +946,14 @@ Registered commands: 130
 - **Summary:** Embed a PNG, JPEG, or TIFF raster image item onto a publication layout sheet.
 - **Beginner note:** Places a microscopy image, gel photo, or schematic panel onto a layout page.
 - **Parameters:** `asset_id` (string|null), `badge_override` (string|null), `border` (any), `bounds_pt` (any), `bytes_base64` (string|null), `crop` (any), `lock_aspect_ratio` (boolean|null), `panel_id` (string|null), `path` (string|null), `rotation_deg` (number|null), `sheet_id*` (string)
+
+### `layout.removePanel` — Remove Panel
+
+- **Effects:** `MUTATES_DOCUMENT`
+- **Menu:** `Arrange/Remove Panel`
+- **Summary:** Remove a graph, table, text callout, or image panel from a layout sheet.
+- **Beginner note:** Deletes the selected panel from a multi-panel layout without deleting its source graph or table sheet.
+- **Parameters:** `panel_id` (string|null), `panel_index` (integer|null), `sheet_id*` (string)
 
 ### `layout.reorderPanel` — Reorder Panel
 

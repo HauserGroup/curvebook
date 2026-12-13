@@ -114,6 +114,7 @@ pub(super) struct OverlayDrawTarget<'a> {
     pub(super) dx_data: f64,
     pub(super) dx_pt: f64,
     pub(super) dy_pt: f64,
+    pub(super) legacy_v1: bool,
 }
 
 pub(super) fn render_fitted_curve_overlay(

@@ -10,7 +10,31 @@ use crate::egui_shell::{UiIntent, widgets};
 use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 
-use super::{ImportModalCtx, choice_pill};
+use super::ImportModalCtx;
+
+fn bordered_choice_pill(ui: &mut Ui, tokens: &crate::egui_shell::Tokens, label: &str, selected: bool, enabled: bool) -> egui::Response {
+    let mut text = RichText::new(label);
+    if selected {
+        text = text.font(crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens)).color(tokens.text_strong);
+    }
+    let min_h = tokens.metrics.min_hit_target_pt.max(24.0);
+    let role = if selected { crate::egui_shell::ui_kit::ButtonRole::Toggle } else { crate::egui_shell::ui_kit::ButtonRole::Secondary };
+    let btn = crate::egui_shell::ui_kit::egui_button(ui, text, role, selected)
+        .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
+        .min_size(vec2(min_h, min_h));
+    let resp = ui.add_enabled(enabled, btn);
+    if !selected && enabled {
+        crate::egui_shell::ui_kit::paint_rect_snapped(
+            ui.painter(),
+            resp.rect,
+            egui::CornerRadius::same(tokens.metrics.radius_md),
+            egui::Color32::TRANSPARENT,
+            Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border),
+            egui::StrokeKind::Inside,
+        );
+    }
+    resp
+}
 
 pub(super) fn render_convert_archetype_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, body_h: f32) {
     let app = cx.app;
@@ -38,7 +62,7 @@ pub(super) fn render_convert_archetype_body(ui: &mut Ui, cx: &mut ImportModalCtx
                 (TableKind::Nested, "nested", "Nested"),
             ] {
                 let active = ca.target_kind == kind;
-                let r = choice_pill(row, tokens, lbl, active, true);
+                let r = bordered_choice_pill(row, tokens, lbl, active, true);
                 FormCtx::modal(row, tokens, meta).record_modal(&r, &format!("convert.target.{slug}"), "radio", lbl, Some(active.to_string()), true);
                 if r.clicked() {
                     intents.push(UiIntent::SetConvertArchetypeTarget { target_kind: kind });
@@ -60,7 +84,7 @@ pub(super) fn render_convert_archetype_body(ui: &mut Ui, cx: &mut ImportModalCtx
             if !src_mode.is_pre_summarized() {
                 if src_kind == TableKind::Column {
                     let lbl = subcolumn_mode_label(tokens.locale, SubcolumnMode::Single);
-                    let r = choice_pill(body, tokens, lbl, true, false);
+                    let r = bordered_choice_pill(body, tokens, lbl, true, false);
                     FormCtx::modal(body, tokens, meta).record_modal(&r, "convert.subcol.single", "radio", lbl, Some(String::from("true")), false);
                     widgets::dim_label(body, tr(tokens.locale, "convert.subcolumns.column_single_only"));
                 } else {
@@ -68,7 +92,7 @@ pub(super) fn render_convert_archetype_body(ui: &mut Ui, cx: &mut ImportModalCtx
                         if src_kind.allows_subcolumn_mode(SubcolumnMode::Single) {
                             let active = matches!(cur_target, SubcolumnMode::Single);
                             let lbl = subcolumn_mode_label(tokens.locale, SubcolumnMode::Single);
-                            let r = choice_pill(row, tokens, lbl, active, subcol_enabled);
+                            let r = bordered_choice_pill(row, tokens, lbl, active, subcol_enabled);
                             FormCtx::modal(row, tokens, meta).record_modal(
                                 &r,
                                 "convert.subcol.single",
@@ -89,7 +113,7 @@ pub(super) fn render_convert_archetype_body(ui: &mut Ui, cx: &mut ImportModalCtx
                         if src_kind.allows_subcolumn_mode(SubcolumnMode::RawReplicates(default_reps)) {
                             let active = matches!(cur_target, SubcolumnMode::RawReplicates(_));
                             let lbl = subcolumn_mode_label(tokens.locale, SubcolumnMode::RawReplicates(default_reps));
-                            let r = choice_pill(row, tokens, lbl, active, subcol_enabled);
+                            let r = bordered_choice_pill(row, tokens, lbl, active, subcol_enabled);
                             FormCtx::modal(row, tokens, meta).record_modal(
                                 &r,
                                 "convert.subcol.raw_replicates",
@@ -161,7 +185,7 @@ pub(super) fn render_convert_archetype_body(ui: &mut Ui, cx: &mut ImportModalCtx
                         let active = cur_target == mode;
                         let lbl = subcolumn_mode_label(tokens.locale, mode);
                         let wid = format!("convert.subcol.{}", subcolumn_mode_slug(mode));
-                        let r = choice_pill(row, tokens, lbl, active, subcol_enabled);
+                        let r = bordered_choice_pill(row, tokens, lbl, active, subcol_enabled);
                         FormCtx::modal(row, tokens, meta).record_modal(&r, &wid, "radio", lbl, Some(active.to_string()), subcol_enabled);
                         if r.clicked() && subcol_enabled {
                             intents.push(UiIntent::SetConvertArchetypeSubcolumnMode { target_mode: mode });

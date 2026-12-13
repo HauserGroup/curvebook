@@ -619,6 +619,7 @@ fn render_xy_series(
 
     let dx_data = series_data_x_offset(spec);
     let (dx_pt, dy_pt) = series_pt_offset(spec);
+    let legacy_v1 = matches!(graph_spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
 
     // 1. Fitted regression curve overlay & bands (always rendered even when `show_raw_data == false`)
     if let Some(ov) = &data.fitted_overlay {
@@ -629,7 +630,7 @@ fn render_xy_series(
             ov,
             spec,
             graph_spec.palette,
-            OverlayDrawTarget { x_axis, y_axis, color: curve_color, clip, dx_data, dx_pt, dy_pt },
+            OverlayDrawTarget { x_axis, y_axis, color: curve_color, clip, dx_data, dx_pt, dy_pt, legacy_v1 },
         );
         if ov.distribution.is_some() && ov.spec.result_sheet_id == spec.source_sheet_id {
             return;
@@ -646,7 +647,7 @@ fn render_xy_series(
             dist_meta,
             spec,
             graph_spec.palette,
-            OverlayDrawTarget { x_axis, y_axis, color: curve_color, clip, dx_data, dx_pt, dy_pt },
+            OverlayDrawTarget { x_axis, y_axis, color: curve_color, clip, dx_data, dx_pt, dy_pt, legacy_v1 },
         );
         return;
     }
@@ -673,7 +674,7 @@ fn render_xy_series(
     // 2b. Vertical bars when series GDO is `BarWithReplicates`
     let mut bars_emitted_points = false;
     if is_bar {
-        bars_emitted_points = render_xy_bars(scene, data, &summary_markers, &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip });
+        bars_emitted_points = render_xy_bars(scene, data, &summary_markers, &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, legacy_v1 });
     }
 
     // 3. Area fill under connecting lines (clipped analytically per discontinuous segment,
@@ -802,6 +803,7 @@ struct XyBarRenderCtx<'a> {
     y_axis: &'a SegmentedAxis,
     dy_pt: f64,
     clip: RectPt,
+    legacy_v1: bool,
 }
 
 fn render_xy_bars(
@@ -810,7 +812,7 @@ fn render_xy_bars(
     summary_markers: &[(PointPt, usize, f64, f64)],
     ctx: &XyBarRenderCtx<'_>,
 ) -> bool {
-    let &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip } = ctx;
+    let &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, legacy_v1 } = ctx;
     let GraphicalDataObject::BarWithReplicates { fill_color, border_color, border_width_pt, replicate_overlay, .. } = spec.gdo else {
         return false;
     };
@@ -850,13 +852,14 @@ fn render_xy_bars(
     }
 
     if replicate_overlay.is_some() && !data.replicates.is_empty() {
+        let (dot_stroke_color, dot_stroke_width) = if legacy_v1 { (Rgba8::WHITE, 0.4) } else { (Rgba8::BLACK, 0.5) };
         let dot_style = MarkerStyle {
             shape: MarkerShape::Circle,
             fill_mode: MarkerFillMode::Filled,
             size_pt: 3.4,
             fill_color: border_color,
-            stroke_color: Rgba8::WHITE,
-            stroke_width_pt: 0.4,
+            stroke_color: dot_stroke_color,
+            stroke_width_pt: dot_stroke_width,
         };
         let x_ax_pt = |rx: f64, ry: f64| -> Option<PointPt> {
             let (_, py) = y_axis.map_value(ry)?;

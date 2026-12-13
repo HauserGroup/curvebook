@@ -8,7 +8,7 @@ use serde_json::json;
 use crate::UiApp;
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field};
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::grid_view::parse_localized_number_input;
 use crate::i18n::{LocalePreset, is_rtl_locale, tr};
 use crate::inspect::ZLayer;
@@ -295,34 +295,6 @@ pub(super) fn surface_localized_title(locale: &str, surface: StudioContextSurfac
     }
 }
 
-fn render_passive_collapsed_rail_badge(ui: &mut egui::Ui, tokens: &Tokens, icon: crate::egui_shell::icons::IconId) {
-    let sz = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(sz), Sense::hover());
-    if ui.is_rect_visible(rect) {
-        let stroke = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
-            Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider)
-        } else {
-            Stroke::NONE
-        };
-        crate::egui_shell::ui_kit::paint_rect_snapped(
-            ui.painter(),
-            rect,
-            egui::CornerRadius::same(tokens.metrics.radius_md),
-            Color32::TRANSPARENT,
-            stroke,
-            StrokeKind::Inside,
-        );
-        crate::egui_shell::icons::paint_icon_at(
-            ui.painter(),
-            rect.center(),
-            crate::egui_shell::icons::ICON_INLINE_PT,
-            icon,
-            crate::egui_shell::icons::IconWeight::Regular,
-            tokens.text_disabled,
-        );
-    }
-}
-
 pub(super) fn render_collapsed_rail(
     ui: &mut egui::Ui,
     app: &UiApp,
@@ -332,7 +304,7 @@ pub(super) fn render_collapsed_rail(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    use crate::egui_shell::icons::{ICON_INLINE_PT, IconId, IconPalette, IconWeight, ToolbarIconInk, paint_icon_at, paint_icon_with_palette_at};
+    use crate::egui_shell::icons::{ICON_INLINE_PT, IconId, IconWeight, paint_icon_at};
     use crate::egui_shell::ui_kit::{InteractiveChromeSpec, TooltipSpec, paint_interactive_chrome, show_tooltip};
 
     let locale = &tokens.locale;
@@ -389,78 +361,8 @@ pub(super) fn render_collapsed_rail(
         if exp_resp.clicked() && enabled {
             intents.push(UiIntent::ToggleTrailingCollapsedRail);
         }
-
-        widgets::divider(ui);
-
-        let all_surfaces = [
-            StudioContextSurface::MultipleVariablesFormula,
-            StudioContextSurface::TableSelection,
-            StudioContextSurface::MetadataHooks,
-            StudioContextSurface::ResultsInterpret,
-            StudioContextSurface::GraphInspector,
-            StudioContextSurface::DataPointDrillBack,
-            StudioContextSurface::PageLayoutComposer,
-        ];
-        for ctx_surface in all_surfaces {
-            if !enabled {
-                // While a modal dialog scrim covers the workspace, omit behind-backdrop AccessKit `Tab`
-                // nodes so foreground modal scrollbars cannot collide with occluded rail items.
-                render_passive_collapsed_rail_badge(ui, tokens, ctx_surface.rail_icon());
-                continue;
-            }
-            let active = ctx_surface == surface;
-            let title = surface_localized_title(locale, ctx_surface);
-            let wid = format!("inspector.rail.{}", ctx_surface.slug());
-            let (rect, mut resp) = ui.allocate_exact_size(Vec2::splat(rail_btn_sz), Sense::click());
-            paint_interactive_chrome(
-                ui,
-                rect,
-                tokens,
-                InteractiveChromeSpec {
-                    radius: egui::CornerRadius::same(tokens.metrics.radius_md),
-                    base_bg: Color32::TRANSPARENT,
-                    base_border: None,
-                    hovered: resp.hovered(),
-                    selected: active,
-                    pressed: resp.is_pointer_button_down_on(),
-                    enabled,
-                },
-            );
-            let icon_id = ctx_surface.rail_icon();
-            let weight = if active && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Toolbar };
-            let ink = match ctx_surface {
-                StudioContextSurface::MultipleVariablesFormula | StudioContextSurface::TableSelection => ToolbarIconInk::Blue,
-                StudioContextSurface::MetadataHooks => ToolbarIconInk::Cyan,
-                StudioContextSurface::ResultsInterpret => ToolbarIconInk::Purple,
-                StudioContextSurface::GraphInspector | StudioContextSurface::DataPointDrillBack | StudioContextSurface::PageLayoutComposer => {
-                    ToolbarIconInk::Orange
-                }
-            };
-            let palette = IconPalette::toolbar_solid(tokens, ink, enabled, false);
-            paint_icon_with_palette_at(ui.painter(), rect.center(), ICON_INLINE_PT, icon_id, weight, palette);
-            resp = show_tooltip(&resp, tokens, TooltipSpec::new(title));
-            let a11y = title.to_owned();
-            resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Tab, true, active, a11y.clone()));
-            meta.record_response(
-                ui,
-                &resp,
-                crate::egui_shell::FrameInspectEntryInput {
-                    widget_id: &wid,
-                    role: "tab",
-                    label: title,
-                    command_id: None,
-                    value: Some(json!({ "selected": active })),
-                    enabled: true,
-                    disabled_reason: None,
-                    z_layer: ZLayer::Workspace,
-                    ellipsized: false,
-                    full_label: None,
-                },
-            );
-            if resp.clicked() {
-                intents.push(UiIntent::ToggleTrailingCollapsedRail);
-            }
-        }
+        // #12: Omit the 6 redundant identical-action surface icons; keep only the expand (`«`) control.
+        let _ = surface;
     });
 }
 

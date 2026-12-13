@@ -395,7 +395,7 @@ pub(in crate::multivariate_layout) fn compile_volcano(
             VolcanoClass::Ns => ns_col,
         };
         let mut base_marker =
-            diag_circle_marker(col, if cls == VolcanoClass::Ns { 3.8 } else { 5.0 }, if cls == VolcanoClass::Ns { 0.0 } else { 0.4 });
+            diag_circle_marker(&graph.spec, col, if cls == VolcanoClass::Ns { 3.8 } else { 5.0 }, if cls == VolcanoClass::Ns { 0.0 } else { 0.4 });
         if pt.p_zero_capped {
             base_marker.shape = MarkerShape::TriangleUp;
             base_marker.size_pt = 6.0;
@@ -1039,7 +1039,7 @@ pub(in crate::multivariate_layout) fn compile_bland_altman(
         &x_axis,
         &y_axis,
         &DiagScatterStyle {
-            base_marker: diag_circle_marker(graph.spec.palette.color_at(0), 5.0, 0.6),
+            base_marker: diag_circle_marker(&graph.spec, graph.spec.palette.color_at(0), 5.0, 0.6),
             x_summary_label: "Average",
             y_summary_label: "Difference",
         },

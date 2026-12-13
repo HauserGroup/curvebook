@@ -118,7 +118,7 @@ pub(in crate::multivariate_layout) fn compile_homoscedasticity_plot(
         &x_axis,
         &y_axis,
         &DiagScatterStyle {
-            base_marker: diag_circle_marker(graph.spec.palette.color_at(0), 4.8, 0.5),
+            base_marker: diag_circle_marker(&graph.spec, graph.spec.palette.color_at(0), 4.8, 0.5),
             x_summary_label: "Predicted",
             y_summary_label: "|Residual|",
         },

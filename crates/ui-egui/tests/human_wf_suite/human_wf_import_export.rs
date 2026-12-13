@@ -1906,6 +1906,7 @@ fn desktop_workflow_view_gallery_open_thumbnail_and_bulk_style() -> TestRes {
     // Open Gallery via View > Gallery and open graph `g_b` directly from its thumbnail.
     run.open_menu_and_click("menu.view", &[], "menu.ui.gallery.toggle")?;
     ensure(run.app().nav.gallery.open, "View > Gallery must open Portfolio Gallery")?;
+    run.click("gallery.filter")?;
     run.click("gallery.filter.graphs")?;
     run.click(&format!("gallery.card.{}", g_b.as_str()))?;
     ensure(!run.app().nav.gallery.open, "clicking a graph thumbnail must close Portfolio Gallery")?;
@@ -1918,12 +1919,17 @@ fn desktop_workflow_view_gallery_open_thumbnail_and_bulk_style() -> TestRes {
     // Reopen View > Gallery, multi-select both graphs, and apply donor style across the selection.
     let donor_title = run.document().graph_sheet(&g_a).ok_or("missing donor graph")?.title.clone();
     run.open_menu_and_click("menu.view", &[], "menu.ui.gallery.toggle")?;
+    run.click("gallery.filter")?;
     run.click("gallery.filter.graphs")?;
-    run.click("gallery.clear_selection")?;
-    let p_a = run.widget_center(&format!("gallery.card.{}", g_a.as_str()))?;
-    run.click_at_button(p_a, PointerButton::Primary, KeyModifiers { ctrl: true, ..Default::default() })?;
-    let p_b = run.widget_center(&format!("gallery.card.{}", g_b.as_str()))?;
-    run.click_at_button(p_b, PointerButton::Primary, KeyModifiers { ctrl: true, ..Default::default() })?;
+    if run.app().nav.gallery.selected_ids.len() >= 2 {
+        run.click("gallery.clear_selection")?;
+    }
+    for target in [&g_a, &g_b] {
+        if !run.app().nav.gallery.selected_ids.contains(target) {
+            let p = run.widget_center(&format!("gallery.card.{}", target.as_str()))?;
+            run.click_at_button(p, PointerButton::Primary, KeyModifiers { ctrl: true, ..Default::default() })?;
+        }
+    }
     ensure(
         run.app().nav.gallery.selected_ids.len() == 2,
         format!("expected 2 selected graphs in Gallery, got {:?}", run.app().nav.gallery.selected_ids),

@@ -26,7 +26,7 @@ fn help_menu_registers_app_feedback_alongside_about() {
 }
 
 #[test]
-fn human_path_feedback_opens_github_chooser_directly_from_help_and_about() -> TestRes {
+fn human_path_feedback_opens_help_and_feedback_modal_then_github_on_click() -> TestRes {
     let url_stub = Arc::new(StubPlatformUrlOpener::new());
     let clip_stub = Arc::new(StubPlatformClipboardAdapter::new());
     let mut app = UiApp::new();
@@ -36,16 +36,23 @@ fn human_path_feedback_opens_github_chooser_directly_from_help_and_about() -> Te
     let mut driver = make_default_driver(app);
     driver.click_widget_id("menu.help")?;
     driver.click_widget_id("menu.app.feedback")?;
-    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
-    assert_eq!(url_stub.last_url().as_deref(), Some(GITHUB_FEEDBACK_URL));
-    assert!(clip_stub.last_text().is_none(), "feedback redirect must never write to clipboard");
+    assert!(driver.frame_meta().find_by_widget_id("dialog.help").is_some(), "Send Feedback should open Help & Feedback modal");
+    assert!(url_stub.captured_urls().is_empty(), "opening Help & Feedback modal must not auto-launch browser");
+    assert!(clip_stub.last_text().is_none(), "opening Help & Feedback modal must never write to clipboard");
+
+    driver.click_widget_id("dialog.help.github_issues")?;
+    assert_eq!(url_stub.last_url().as_deref(), Some(curvebook_ui_egui::os_integration::GITHUB_ISSUES_URL));
+    driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
 
     driver.click_widget_id("menu.help")?;
     driver.click_widget_id("menu.app.about")?;
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::About);
     driver.click_widget_id("dialog.about.github_link")?;
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::About, "About modal must stay open");
-    assert_eq!(url_stub.captured_urls(), vec![GITHUB_FEEDBACK_URL, curvebook_doc::CURVEBOOK_CITATION.repository_url]);
+    assert_eq!(
+        url_stub.captured_urls(),
+        vec![curvebook_ui_egui::os_integration::GITHUB_ISSUES_URL, curvebook_doc::CURVEBOOK_CITATION.repository_url]
+    );
     assert!(clip_stub.last_text().is_none(), "About GitHub link must never write to clipboard");
     Ok(())
 }
@@ -58,25 +65,19 @@ fn unavailable_and_guarded_openers_record_status_banner_without_clipboard_writes
     app.set_url_opener(Arc::clone(&unavail) as Arc<dyn curvebook_ui_egui::PlatformUrlOpener>);
     app.set_clipboard_adapter(Arc::clone(&clip_stub) as Arc<dyn curvebook_ui_egui::PlatformClipboardAdapter>);
 
-    let resp = call_control(&mut app, &json!({ "id": "fb-unavail", "method": "app.feedback", "params": {} }))?;
-    assert_eq!(resp["ok"].as_bool(), Some(true));
-    assert_eq!(resp.pointer("/result/url").and_then(Value::as_str), Some(GITHUB_FEEDBACK_URL));
-    assert_eq!(resp.pointer("/result/opened").and_then(Value::as_bool), Some(false));
-    assert_eq!(resp.pointer("/result/availability").and_then(Value::as_str), Some("unavailable"));
+    let status = app.open_feedback_on_github().map_err(|e| e.to_string())?;
+    assert!(!status.available);
     assert_eq!(
         app.canvas_dialogs.status_banner.as_deref(),
         Some("Could not open browser. Visit https://github.com/HauserGroup/curvebook/issues/new/choose")
     );
-    assert_eq!(app.canvas_dialogs.active_dialog, ActiveDialog::None);
     assert!(clip_stub.last_text().is_none());
 
     let mut guarded_app = UiApp::new();
     guarded_app.human_path_only = true;
     guarded_app.set_clipboard_adapter(Arc::clone(&clip_stub) as Arc<dyn curvebook_ui_egui::PlatformClipboardAdapter>);
-    let guarded_resp = call_control(&mut guarded_app, &json!({ "id": "fb-guarded", "method": "app.feedback", "params": {} }))?;
-    assert_eq!(guarded_resp["ok"].as_bool(), Some(true));
-    assert_eq!(guarded_resp.pointer("/result/opened").and_then(Value::as_bool), Some(false));
-    assert_eq!(guarded_resp.pointer("/result/availability").and_then(Value::as_str), Some("unavailable"));
+    let guarded_status = guarded_app.open_feedback_on_github().map_err(|e| e.to_string())?;
+    assert!(!guarded_status.available);
     assert_eq!(
         guarded_app.canvas_dialogs.status_banner.as_deref(),
         Some("Could not open browser. Visit https://github.com/HauserGroup/curvebook/issues/new/choose")
@@ -93,13 +94,12 @@ fn control_channel_dispatches_app_feedback() -> TestRes {
 
     let resp = call_control(&mut app, &json!({ "id": "fb-1", "method": "app.feedback", "params": {} }))?;
     assert_eq!(resp["ok"].as_bool(), Some(true));
-    assert_eq!(app.canvas_dialogs.active_dialog, ActiveDialog::None);
+    assert_eq!(resp.pointer("/result/dialog").and_then(Value::as_str), Some("HelpAndFeedback"));
+    assert_eq!(resp.pointer("/result/open").and_then(Value::as_bool), Some(true));
     let url = resp.pointer("/result/url").and_then(Value::as_str).ok_or("missing result.url")?;
     assert_eq!(url, GITHUB_FEEDBACK_URL);
     validate_github_issue_url(url)?;
-    assert_eq!(resp.pointer("/result/opened").and_then(Value::as_bool), Some(true));
-    assert_eq!(resp.pointer("/result/availability").and_then(Value::as_str), Some("submitted"));
-    assert_eq!(url_stub.last_url().as_deref(), Some(GITHUB_FEEDBACK_URL));
+    assert!(url_stub.captured_urls().is_empty(), "app.feedback opens Help & Feedback modal rather than launching browser immediately");
     Ok(())
 }
 

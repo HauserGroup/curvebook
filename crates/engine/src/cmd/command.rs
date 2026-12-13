@@ -1756,6 +1756,18 @@ define_engine_commands!(
             effects: Effects::MUTATES_DOCUMENT,
             enabled: helpers::has_layout_sheet,
         },
+        LayoutRemovePanel => {
+            id: "layout.removePanel",
+            params: layout::LayoutRemovePanelParams,
+            exec: layout::exec_layout_remove_panel,
+            path_access: none,
+            label: "Remove Panel",
+            menu_path: "Arrange/Remove Panel",
+            summary: "Remove a graph, table, text callout, or image panel from a layout sheet.",
+            beginner: "Deletes the selected panel from a multi-panel layout without deleting its source graph or table sheet.",
+            effects: Effects::MUTATES_DOCUMENT,
+            enabled: helpers::has_layout_sheet,
+        },
         LayoutInsertImage => {
             id: "layout.insertImage",
             params: layout::LayoutInsertImageParams,

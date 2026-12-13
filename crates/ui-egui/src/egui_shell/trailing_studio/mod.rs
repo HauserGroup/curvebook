@@ -1290,7 +1290,7 @@ pub(crate) fn render_trailing_studio_with_cache(
             let title_budget = (hdr_ui.available_width() - right_reserve).max(40.0);
             let mut job = egui::text::LayoutJob::simple_singleline(
                 title_owned.clone(),
-                egui::FontId::proportional(ctx_in.tokens.metrics.font_ui_body_pt),
+                crate::egui_shell::fonts::section_heading_font_id(hdr_ui.ctx(), ctx_in.tokens),
                 ctx_in.tokens.text_strong,
             );
             job.wrap = egui::text::TextWrapping { max_rows: 1, break_anywhere: true, overflow_character: Some('…'), ..Default::default() };
@@ -1392,39 +1392,6 @@ pub(crate) fn render_trailing_studio_with_cache(
                     }
                 }
             });
-
-            // When pinned in Split Comparison and `doc.active_sheet_id` differs, offer one-click Switch chip.
-            if app.split.enabled
-                && app.split.inspector_pinned
-                && let Some(doc_active) = doc.active_sheet_id.as_ref()
-                && active_id != Some(doc_active)
-                && let Some(active_title) = crate::egui_shell::doc_sheet_title(doc, doc_active)
-            {
-                let switch_lbl = format!("{} {active_title}", tr(locale, "inspector.switch_to"));
-                egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-                    let (_, clicked) = crate::egui_shell::ui_kit::ghost_button(
-                        ui,
-                        ctx_in.tokens,
-                        Some(meta),
-                        crate::egui_shell::ui_kit::ButtonSpec {
-                            widget_id: "inspector.switch_to_active",
-                            enabled: ctx_in.enabled,
-                            accent_text_when_selected: true,
-                            width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
-                                min_w: ctx_in.tokens.metrics.min_hit_target_pt,
-                                max_w: ui.available_width().max(ctx_in.tokens.metrics.min_hit_target_pt),
-                                pad_x: ctx_in.tokens.metrics.space_lg,
-                            },
-                            height: ctx_in.tokens.metrics.min_hit_target_pt,
-                            action_rank: Some(crate::menus::ActionRank::Secondary),
-                            ..crate::egui_shell::ui_kit::ButtonSpec::new(&switch_lbl)
-                        },
-                    );
-                    if clicked {
-                        intents.push(UiIntent::SwitchInspectorTarget { sheet_id: doc_active.clone() });
-                    }
-                });
-            }
 
             // Keep the 5-tab Graph Inspector strip pinned above the vertical ScrollArea so tab switching
             // stays accessible even when scrolled deep into Advanced formatting controls (`R10.40`).

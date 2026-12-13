@@ -626,13 +626,13 @@ mod sheet_delete_confirm_tests {
         assert!(rt.window(wid)?.app.egui_views.leading_dock.delete_confirm.is_some());
         assert!(rt.window(wid)?.app.document().data_sheet(&SheetId::new("ds-1")).is_some());
 
-        // Clear modal, switch to leaf sheet, and verify leaf deletes directly with cascade: false.
+        // Clear modal, switch to leaf sheet, and verify leaf sheets also open confirmation modal before deleting (#18).
         rt.window_mut(wid)?.app.egui_views.leading_dock.delete_confirm = None;
         rt.window_mut(wid)?.app.execute_command("sheet.select", json!({ "sheet_id": "ds-leaf" })).map_err(|e| e.to_string())?;
         let leaf_out = rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("sheet.delete") })?;
         assert!(leaf_out.handled);
-        assert!(rt.window(wid)?.app.egui_views.leading_dock.delete_confirm.is_none());
-        assert!(rt.window(wid)?.app.document().data_sheet(&SheetId::new("ds-leaf")).is_none());
+        assert!(rt.window(wid)?.app.egui_views.leading_dock.delete_confirm.is_some());
+        assert!(rt.window(wid)?.app.document().data_sheet(&SheetId::new("ds-leaf")).is_some());
 
         // With no active sheet (even while ds-1 still exists), native route refuses rather than falling back.
         let mut no_active_doc = rt.window(wid)?.app.document().clone();

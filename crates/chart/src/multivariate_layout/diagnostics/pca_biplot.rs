@@ -467,7 +467,7 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
         } else {
             sc.group_idx.map_or(ungrouped_color, |gi| graph.spec.palette.color_at(gi))
         };
-        let marker = diag_circle_marker(col, 5.2, 0.6);
+        let marker = diag_circle_marker(&graph.spec, col, 5.2, 0.6);
         let center = PointPt::new(px, py);
         emit_marker(&mut scene.primitives, center, &marker, Some(r));
         let style = crate::resolve_figure_style(doc, &graph.spec);
@@ -562,7 +562,7 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
         let mut ly = r.y + 10.0;
         let lx = r.right() - 6.0;
         for (col, gname) in legend_entries {
-            let m = diag_circle_marker(col, 4.6, 0.5);
+            let m = diag_circle_marker(&graph.spec, col, 4.6, 0.5);
             emit_marker(&mut scene.primitives, PointPt::new(lx - 4.0, ly - 2.5), &m, Some(r));
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: RichText::plain(gname),

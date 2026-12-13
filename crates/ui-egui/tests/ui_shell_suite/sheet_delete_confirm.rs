@@ -114,13 +114,16 @@ fn dependent_sheet_delete_confirmation_across_menu_bar_and_command_palette() -> 
     assert!(doc_after.layout_sheet(&SheetId::new("lay-keep")).is_some(), "surviving layout must remain");
     assert!(doc_after.data_sheet(&SheetId::new("ds-leaf")).is_some(), "unrelated leaf must remain");
 
-    // (c) Leaf delete executes directly with cascade: false without opening modal.
+    // (c) Leaf delete also opens confirmation modal (#18) and deletes the leaf on confirm.
     driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "ds-leaf" })).map_err(|e| e.to_string())?;
     driver.run_settled();
     driver.click_widget_id("menu.edit")?;
     driver.click_widget_id("menu.sheet.delete")?;
-    assert!(driver.state().app.egui_views.leading_dock.delete_confirm.is_none(), "leaf delete should not open confirmation modal");
-    assert!(driver.state().app.document().data_sheet(&SheetId::new("ds-leaf")).is_none(), "leaf sheet should be deleted immediately");
+    assert!(driver.state().app.egui_views.leading_dock.delete_confirm.is_some(), "leaf delete must open confirmation modal (#18)");
+    assert!(driver.state().app.document().data_sheet(&SheetId::new("ds-leaf")).is_some(), "leaf sheet must wait for confirmation");
+    driver.click_widget_id("nav.delete_confirm.confirm")?;
+    assert!(driver.state().app.egui_views.leading_dock.delete_confirm.is_none(), "confirm must close delete modal");
+    assert!(driver.state().app.document().data_sheet(&SheetId::new("ds-leaf")).is_none(), "leaf sheet must be deleted after confirmation");
 
     // (d) With no active sheet (even when lay-keep still exists), Menu Bar and Command Palette entries for sheet.delete are disabled.
     let mut no_active_doc = driver.state().app.document().clone();

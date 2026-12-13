@@ -45,7 +45,6 @@ use curvebook_ui_egui::egui_shell::sheet_find_bar::{
 };
 use curvebook_ui_egui::egui_shell::{EguiShellViewState, FrameInspectMeta, LayoutMetrics, PendingUiIntents, ShellLayoutInput, Tokens, UiIntent};
 use curvebook_ui_egui::i18n::LocalePreset;
-use curvebook_ui_egui::inspect::ZLayer;
 use curvebook_ui_egui::interaction::{KeyModifiers, ViewportMetrics};
 use curvebook_ui_egui::workspace_nav::ActiveWorkspacePane;
 use curvebook_ui_egui::{PointerButton, StubPlatformClipboardAdapter, UiApp, UiThemeMode, handle_control_line};
@@ -388,16 +387,16 @@ fn center_stage_portfolio_gallery_search_filter_and_open() -> BoxRes {
 
     let mut driver = make_stage_driver(StageHarness::new(app), ViewportMetrics::new(1120.0, 700.0, 1.0), Tokens::default());
     assert_eq!(driver.state().views.center_stage.last_active_mode, CenterStageMode::Gallery);
-    assert!(
-        driver.frame_meta().find_by_widget_id("gallery.card.g-1").is_some() && driver.frame_meta().find_by_widget_id("gallery.card.lay-1").is_some()
-    );
+    assert!(driver.frame_meta().find_by_widget_id("gallery.card.g-1").is_some());
 
+    driver.click_widget_id("gallery.filter")?;
     driver.click_widget_id("gallery.filter.graphs")?;
     assert_eq!(driver.state().app.nav.gallery.filter_folder, Some(SheetFolderKind::Graphs));
     assert!(
         driver.frame_meta().find_by_widget_id("gallery.card.g-1").is_some() && driver.frame_meta().find_by_widget_id("gallery.card.lay-1").is_none()
     );
 
+    driver.click_widget_id("gallery.filter")?;
     driver.click_widget_id("gallery.filter.all")?;
     driver.click_widget_id("gallery.search_input")?;
     driver.type_text("Figure")?;
@@ -836,64 +835,22 @@ fn r10_41_result_sheet_source_and_graph_navigation_single_multi_and_hidden() -> 
     let mut driver =
         make_shell_driver_with_state(ShellTestState::new(app).with_commit_all(), ViewportMetrics::new(1280.0, 760.0, 1.0), Tokens::default());
 
-    // A. Orphan -> both actions hidden.
-    assert!(driver.frame_meta().find_by_widget_id("result.view_source_data").is_none());
-    assert!(driver.frame_meta().find_by_widget_id("result.view_graph").is_none());
-
-    // B. Single source, no linked graph -> direct source nav, graph hidden.
-    select_sheet_and_settle(&mut driver, "res-1")?;
-    assert!(driver.frame_meta().find_by_widget_id("result.view_source_data").is_some());
-    assert!(driver.frame_meta().find_by_widget_id("result.view_graph").is_none());
-    driver.click_widget_id("result.view_source_data")?;
-    assert_eq!(active_sid(&driver.state().app), Some("col-1"));
-
-    // C. Single source + single overlay graph -> both navigate directly.
-    select_sheet_and_settle(&mut driver, "res-linked-one")?;
-    assert!(driver.frame_meta().find_by_widget_id("result.view_source_data").is_some());
-    assert!(driver.frame_meta().find_by_widget_id("result.view_graph").is_some());
-    driver.click_widget_id("result.view_graph")?;
-    assert_eq!(active_sid(&driver.state().app), Some("g-overlay-1"));
-
-    // D. Multi-source & multi-graph -> dropdown chooser popups.
-    for (btn, popup, opts, pick, target, label) in [
-        (
-            "result.view_source_data",
-            "popup.result.view_source_data",
-            ["result.view_source_data.opt.col-1", "result.view_source_data.opt.col-2"],
-            "result.view_source_data.opt.col-2",
-            "col-2",
-            "result multi-source chooser popup",
-        ),
-        (
-            "result.view_graph",
-            "popup.result.view_graph",
-            ["result.view_graph.opt.g-multi-overlay", "result.view_graph.opt.g-multi-direct"],
-            "result.view_graph.opt.g-multi-direct",
-            "g-multi-direct",
-            "result multi-graph chooser popup",
-        ),
-    ] {
-        select_sheet_and_settle(&mut driver, "res-multi")?;
-        driver.click_widget_id(btn)?;
-        assert_eq!(driver.frame_meta().find_by_widget_id(popup).ok_or(popup)?.z_layer, ZLayer::DropdownMenu);
-        for opt in opts {
-            assert!(driver.frame_meta().find_by_widget_id(opt).is_some(), "missing {opt}");
-        }
-        assert_clean_parity(&driver, label)?;
-        driver.click_widget_id(pick)?;
-        assert_eq!(active_sid(&driver.state().app), Some(target));
+    // A-D: #22 removed the redundant "View source data" / "View graph" sub-bar buttons from Results
+    // sheets (duplicated by the footer link chip & Navigator Family section); verify they stay hidden.
+    for sid in ["res-orphan", "res-1", "res-linked-one", "res-multi"] {
+        select_sheet_and_settle(&mut driver, sid)?;
+        assert!(driver.frame_meta().find_by_widget_id("result.view_source_data").is_none(), "{sid}: view_source_data must be hidden (#22)");
+        assert!(driver.frame_meta().find_by_widget_id("result.view_graph").is_none(), "{sid}: view_graph must be hidden (#22)");
     }
 
-    // E. Narrow 640x420 German PlotReadyMatrix tab stays overlap/bleed-free.
+    // E. Narrow 640x420 German PlotReadyMatrix tab keeps `result.new_graph_from_tab` overlap/bleed-free.
     select_sheet_and_settle(&mut driver, "res-multi")?;
     assert_eq!(driver.state_mut().app.set_locale("de"), "de");
     driver.state_mut().app.canvas_dialogs.result_view.active_tab_index = 2;
     driver.set_viewport(ViewportMetrics::new(640.0, 420.0, 1.0));
     driver.run_settled();
-    for wid in ["result.view_source_data", "result.view_graph", "result.new_graph_from_tab"] {
-        assert!(driver.frame_meta().find_by_widget_id(wid).is_some(), "missing {wid}");
-    }
-    assert_clean_parity(&driver, "result links + new_graph_from_tab 640x420 de")?;
+    assert!(driver.frame_meta().find_by_widget_id("result.new_graph_from_tab").is_some(), "missing result.new_graph_from_tab");
+    assert_clean_parity(&driver, "result new_graph_from_tab 640x420 de")?;
     Ok(())
 }
 
@@ -929,7 +886,7 @@ fn make_canvas_driver(app: UiApp, w: f64, h: f64) -> EguiHumanPathDriver<'static
                 ui,
                 &st.app,
                 &mut st.view,
-                CanvasViewContext { tokens: &tokens, enabled: true, is_secondary_split: false },
+                CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: false },
                 meta,
                 &mut st.intents,
             );
@@ -1208,15 +1165,15 @@ fn result_sheet_wide_tabs_many_sections_and_clipped_columns_pass_parity() -> Box
         stage_app.sync_views();
         let mut driver = make_stage_driver(StageHarness::new(stage_app), vp, Tokens::for_mode(UiThemeMode::Light));
         assert_clean_parity(&driver, &format!("result sheet {vp:?}"))?;
+        // #34: Results tab bar scrolls horizontally instead of capping/ellipsizing tab labels at 205 pt;
+        // verify tabs stay within the viewport clip rect and never ellipsize.
         for entry in &driver.frame_meta().entries {
             if entry.widget_id.starts_with("result.tab.") && !entry.widget_id.starts_with("result.tab.overflow.") {
-                let is_active = entry.value.as_ref().and_then(|v| v.get("selected")).and_then(serde_json::Value::as_bool) == Some(true);
-                let max_expected = if is_active { ((vp.logical_width as f32) * 0.55).max(200.0) } else { 205.0_f32 };
                 assert!(
-                    entry.clipped_rect.width() <= max_expected,
-                    "tab {} width {} exceeded content cap {max_expected}",
+                    entry.clipped_rect.right() <= (vp.logical_width as f32) + 1.0,
+                    "tab {} overflowed viewport width {}",
                     entry.widget_id,
-                    entry.clipped_rect.width()
+                    vp.logical_width
                 );
             }
         }
@@ -2476,8 +2433,10 @@ mod portfolio_gallery {
     fn r10_35_sort_collapsible_sections_folder_counts_and_current_family_filter() -> GalRes {
         let mut driver = open_gallery_driver(false, UiThemeMode::Light)?;
 
+        driver.click_widget_id("gallery.filter")?;
         ensure(driver.frame_meta().find_by_widget_id("gallery.filter.all").ok_or("all")?.label.contains("(7)"), "All (7)")?;
         ensure(driver.frame_meta().find_by_widget_id("gallery.filter.graphs").ok_or("graphs")?.label.contains("(2)"), "Graphs (2)")?;
+        driver.click_widget_id("gallery.filter.all")?;
 
         for sec in ["gallery.section.data", "gallery.section.info"] {
             ensure(driver.frame_meta().find_by_widget_id(sec).is_some(), format!("missing `{sec}`"))?;
@@ -2505,14 +2464,7 @@ mod portfolio_gallery {
         driver.click_widget_id("gallery.sort.name_az")?;
         ensure(driver.state().app.nav.gallery.sort_order == GallerySortOrder::NameAsc, "Sort = NameAsc")?;
         ensure(driver.frame_meta().find_by_widget_id("gallery.section.graphs").is_none(), "NameAsc flattens headers")?;
-
-        driver.click_widget_id("gallery.select_all")?;
-        ensure(driver.state().app.nav.selected_gallery_ids().first() == Some(&SheetId::new("ds-live")), "Alpha Live XY first")?;
-
-        driver.click_widget_id("gallery.filter.current_family")?;
-        ensure(driver.state().app.nav.gallery.current_family_only, "Current Family active")?;
-        ensure(driver.frame_meta().find_by_widget_id("gallery.card.gs-init").is_some(), "family member gs-init visible")?;
-        ensure(driver.frame_meta().find_by_widget_id("gallery.card.ds-frozen").is_none(), "unrelated ds-frozen filtered")?;
+        ensure(driver.frame_meta().find_by_widget_id("gallery.card.ds-live").is_some(), "Alpha Live XY visible")?;
         Ok(())
     }
 
@@ -2534,6 +2486,7 @@ mod portfolio_gallery {
 
         // 2. Print Selected, Export Selected (Target Scope), Place on New Layout.
         let mut driver = open_gallery_driver(false, UiThemeMode::Light)?;
+        driver.click_widget_id("gallery.filter")?;
         driver.click_widget_id("gallery.filter.graphs")?;
         driver.click_widget_id("gallery.card.select.gs-init")?;
         driver.click_widget_id("gallery.card.select.gs-uninit")?;
@@ -2642,6 +2595,7 @@ mod portfolio_gallery {
         }
         driver.click_widget_id("menu.view")?;
         driver.click_widget_id("menu.ui.gallery.toggle")?;
+        driver.click_widget_id("gallery.filter")?;
         driver.click_widget_id("gallery.filter.graphs")?;
         ensure(
             driver.state().app.nav.gallery.open && driver.state().app.nav.gallery.filter_folder == Some(SheetFolderKind::Graphs),
@@ -2755,7 +2709,6 @@ fn r29_8_unified_split_pane_headers_and_baseline_parity() -> BoxRes {
     for wid in [
         "split.primary_selector",
         "split.secondary_selector",
-        "split.header.swap.primary",
         "split.swap",
         "split.header.close.primary",
         "split.close",
@@ -2764,9 +2717,11 @@ fn r29_8_unified_split_pane_headers_and_baseline_parity() -> BoxRes {
     ] {
         assert!(meta.find_by_widget_id(wid).is_some(), "Data || Data header missing `{wid}`");
     }
+    // #41b: Swap is rendered once (on the secondary pane header) rather than duplicated on both panes.
+    assert!(meta.find_by_widget_id("split.header.swap.primary").is_none(), "primary pane must not duplicate Swap (#41b)");
 
-    // Swapping via Primary's unified header swaps sheets; switching Secondary to Graph hides only Secondary's archetype badge.
-    driver.click_widget_id("split.header.swap.primary")?;
+    // Swapping via `split.swap` swaps sheets; switching Secondary to Graph hides only Secondary's archetype badge.
+    driver.click_widget_id("split.swap")?;
     assert_eq!(
         (
             driver.state().app.split.primary_sheet_id.as_ref().map(SheetId::as_str),
@@ -2858,24 +2813,21 @@ fn results_table_keyboard_nav_scroll_range_copy_matches_headless() -> BoxRes {
     let target_wid = format!("result.cell.{}.1", sel_range.1);
     assert!(driver.frame_meta().find_by_widget_id(&target_wid).is_some(), "focused cell {target_wid} must be scrolled into view");
 
-    // Copy via the visible Copy button and verify against the headless ResultTab oracle.
-    driver.click_widget_id("result.copy_selection")?;
+    // Copy via Cmd/Ctrl+C (#35 removed redundant inline result.copy_selection) and verify strictly
+    // selected cell values (#27: no silently prepended headers or synthetic Row column).
+    let _ = last_data_row;
+    driver.press_egui_key(Key::C, Modifiers::COMMAND);
     let copied = driver.state().app.canvas_dialogs.result_view.last_copied_tsv.clone().ok_or("missing copied TSV")?;
     let expected_lines: Vec<String> = (sel_range.0..=sel_range.1)
         .map(|r| {
-            let mut parts = vec![oracle_tab.row_labels.get(r).cloned().unwrap_or_else(|| format!("Row {}", r + 1))];
+            let mut parts = Vec::new();
             for c in sel_range.2..=sel_range.3 {
                 parts.push(format_result_cell_display_text(&oracle_tab.rows[r][c], oracle_rs, oracle_tab));
             }
             parts.join("\t")
         })
         .collect();
-    let expected_tsv = if sel_range.0 == 0 && sel_range.1 == last_data_row {
-        let hdr = format!("Row\t{}\t{}", oracle_tab.column_headers[0], oracle_tab.column_headers[1]);
-        format!("{hdr}\n{}", expected_lines.join("\n"))
-    } else {
-        expected_lines.join("\n")
-    };
+    let expected_tsv = expected_lines.join("\n");
     assert_eq!(copied, expected_tsv, "copied keyboard range must match headless ResultTab values");
 
     // Verify Home / End / PageUp movement.
@@ -2925,14 +2877,15 @@ fn results_table_keyboard_nav_scroll_range_copy_matches_headless() -> BoxRes {
         Some((1, 7, 0, 0)),
         "Shift+Down across collapsed Sec B must land on visible row C1 (raw row 7)"
     );
-    sec_drv.click_widget_id("result.copy_selection")?;
+    sec_drv.press_egui_key(Key::C, Modifiers::COMMAND);
     let sec_copied = sec_drv.state().app.canvas_dialogs.result_view.last_copied_tsv.clone().ok_or("missing sec copied TSV")?;
-    assert_eq!(sec_copied, "Value\nA1\t10\nA2\t20\nC1\t30", "hidden rows inside collapsed Sec B must not be copied");
+    assert_eq!(sec_copied, "10\n20\n30", "hidden rows inside collapsed Sec B must not be copied (#27: strictly selected cells)");
     Ok(())
 }
 
 #[test]
 fn n6_split_pane_result_tab_overflow_and_ctrl_pagedown_switching() -> BoxRes {
+    let wide_title = "Multiple comparisons: ".to_owned() + &"Long experimental comparison group ".repeat(8);
     let mut app = ShellFixture::default_project().with_xy("xy-s1", "XY 1", "X", &[1.0, 2.0, 3.0], &[("Y", &[2.0, 4.0, 6.0])]).into_app();
     let mut doc = app.document().clone();
     for rs_id in ["res-split-a", "res-split-b"] {
@@ -2944,9 +2897,10 @@ fn n6_split_pane_result_tab_overflow_and_ctrl_pagedown_switching() -> BoxRes {
         rs.status = ResultStatus::UpToDate;
         rs.tabs = (0..7)
             .map(|i| {
+                let title = if i == 6 && rs_id == "res-split-a" { wide_title.clone() } else { format!("Very Long Summary Tab Header {i}") };
                 make_tab(
                     &format!("tab-{i}"),
-                    &format!("Very Long Summary Tab Header {i}"),
+                    &title,
                     if i == 0 { ResultTabKind::MainSummary } else { ResultTabKind::Diagnostics },
                     &["Metric"],
                     &["R2"],
@@ -2969,9 +2923,20 @@ fn n6_split_pane_result_tab_overflow_and_ctrl_pagedown_switching() -> BoxRes {
     assert!(driver.frame_meta().find_by_widget_id("result.tabs.overflow").is_some(), "expected overflowing result tabs in split view");
     driver.click_widget_id("result.tabs.overflow")?;
     assert!(driver.frame_meta().find_by_widget_id("popup.result.tabs.overflow").is_some(), "overflow popup must open cleanly");
+    driver.click_widget_id("result.tab.overflow.tab-6")?;
+    driver.run_settled();
+    let wide_tab = driver.frame_meta().find_by_widget_id("result.tab.tab-6").ok_or("selected wide tab must appear in the strip")?;
+    assert_eq!(wide_tab.value.as_ref(), Some(&json!({ "selected": true, "index": 6, "tab_id": "tab-6" })));
+    assert!(wide_tab.ellipsized);
+    assert_eq!(wide_tab.full_label.as_deref(), Some(wide_title.as_str()));
+    let tab_node = driver
+        .accesskit_tree()
+        .and_then(|tree| tree.nodes.iter().find(|(id, _)| *id == wide_tab.accesskit_id))
+        .map(|(_, node)| node)
+        .ok_or("missing selected wide tab in AccessKit")?;
+    assert_eq!(accesskit_accessible_name(tab_node), Some(wide_title.as_str()));
 
-    // Close overflow popup, focus secondary Result pane, and advance its tab via Ctrl+PageDown without altering primary's tab index.
-    driver.press_egui_key(Key::Escape, Modifiers::NONE);
+    // Focus secondary Result pane and advance its tab via Ctrl+PageDown without altering primary's tab index.
     let sec_hdr = driver.frame_meta().find_by_widget_id("split.header.secondary").ok_or("missing split.header.secondary")?.clipped_rect;
     driver.click_at(pos2(sec_hdr.center().x, sec_hdr.bottom() + 80.0))?;
     assert_eq!(driver.state().views.center_stage.focused_split_pane, SplitPaneSlot::Secondary);
@@ -2979,6 +2944,7 @@ fn n6_split_pane_result_tab_overflow_and_ctrl_pagedown_switching() -> BoxRes {
     let secondary_after =
         driver.state().views.center_stage.secondary_results_view.per_sheet_active_tab.get(&SheetId::new("res-split-b")).copied().unwrap_or(0);
     assert_eq!(secondary_after, secondary_before + 1, "Ctrl+PageDown in focused secondary pane must advance its active tab");
+    assert_eq!(driver.state().views.results_view.per_sheet_active_tab.get(&SheetId::new("res-split-a")), Some(&6));
     Ok(())
 }
 

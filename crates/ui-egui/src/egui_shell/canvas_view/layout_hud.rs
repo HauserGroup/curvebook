@@ -2,6 +2,7 @@
 
 use curvebook_chart::{ChartScene, PointPt, RectPt};
 use curvebook_doc::{LayoutItem, LayoutSheet, RectPt as DocRectPt, SheetId};
+use curvebook_math::SafeClamp;
 use curvebook_tools::canvas::{PhysicalUnit, SnapGuide, SnapOrientation, SnapSource};
 use egui::{Color32, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use serde_json::json;
@@ -14,7 +15,7 @@ use super::async_raster::resolve_cached_scene;
 use super::context_menus::render_layout_context_menu_popup;
 use super::embedded_objects::{RectHandleCommit, SelectedImageTarget, image_handle_rects, render_selected_image_handles};
 use super::spatial_hover::paint_hover_hud_card;
-use super::state::{CanvasOverlayCtx, ImageGestureKind, LayoutPanelDragState, active_gesture_bounds, doc_rect_to_screen};
+use super::state::{CanvasOverlayCtx, ImageGestureKind, InlineTextBoxEditState, LayoutPanelDragState, active_gesture_bounds, doc_rect_to_screen};
 use super::{CanvasViewContext, CanvasViewEguiState, CanvasViewFrameReport, RULER_THICKNESS_PT};
 
 pub(super) struct LayoutHudInput<'a> {
@@ -101,6 +102,12 @@ pub(super) fn render_layout_hud_overlays(
         is_secondary_split: ctx_in.is_secondary_split,
     };
 
+    // Validate active inline TextCallout edit state and auto-open newly inserted callouts (#20).
+    sync_newly_inserted_callout_edit(ui, ls, ctx_in.is_secondary_split, ctx_in.enabled, state);
+
+    // Render clickable dashed `+ Add Graph` empty-slot placeholders on empty/partial layout pages (#13).
+    let any_placeholder_clicked = render_empty_layout_slot_placeholders(ui, &ov, ls, state, meta, intents);
+
     let selected_img = state.selected_panel_index.and_then(|sel_idx| match ls.spec.items.get(sel_idx) {
         Some(LayoutItem::EmbeddedImage { bounds_pt, rotation_deg, lock_aspect_ratio, .. }) => {
             Some((sel_idx, *bounds_pt, *rotation_deg, *lock_aspect_ratio))
@@ -129,7 +136,18 @@ pub(super) fn render_layout_hud_overlays(
     let plot_origins = collect_layout_snap_plot_origins(ui.ctx(), app, ls, state);
 
     let mut panel_opened_ctx_menu = false;
+    let mut any_panel_clicked = false;
+    let mut inline_edit_claimed = false;
     for (idx, item, bounds, r) in panel_rects {
+        let is_editing_this = matches!(item, LayoutItem::TextCallout { .. })
+            && state.editing_textbox.as_ref().is_some_and(|e| e.sheet_id == ls.id && e.annotation_index == idx);
+        if is_editing_this {
+            if render_layout_inline_callout_editor(ui, &ov, ls, idx, r, state, meta, intents) {
+                inline_edit_claimed = true;
+            }
+            continue;
+        }
+
         let selected = state.selected_panel_index == Some(idx);
         let suppress_drag = selected && (pointer_in_img_handle || resize_or_rot_active || pointer_in_panel_resize || panel_resize_active);
         let sense = if ctx_in.enabled && !suppress_drag { Sense::click_and_drag() } else { Sense::hover() };
@@ -183,6 +201,7 @@ pub(super) fn render_layout_hud_overlays(
 
         if ctx_in.enabled {
             if p_resp.double_clicked() || p_resp.triple_clicked() {
+                any_panel_clicked = true;
                 match item {
                     LayoutItem::LiveGraph { graph_sheet_id, .. } if doc.graph_sheet(graph_sheet_id).is_some() => {
                         state.slot.layout_return_breadcrumb = Some(ls.id.clone());
@@ -197,14 +216,42 @@ pub(super) fn render_layout_hud_overlays(
                         intents.push_ui("ui.image.format.open", json!({ "sheet_id": ls.id.as_str(), "panel_index": idx }));
                         return;
                     }
+                    LayoutItem::TextCallout { markdown, .. } => {
+                        state.selected_panel_index = Some(idx);
+                        state.editing_textbox = Some(InlineTextBoxEditState {
+                            sheet_id: ls.id.clone(),
+                            annotation_index: idx,
+                            original_markdown: markdown.clone(),
+                            draft_markdown: markdown.clone(),
+                            needs_focus: true,
+                        });
+                        ui.ctx().request_repaint();
+                        return;
+                    }
                     _ => {}
                 }
             }
             if p_resp.clicked() {
-                state.selected_panel_index = Some(idx);
-                intents.push(UiIntent::OpenInspector);
+                any_panel_clicked = true;
+                if selected
+                    && !p_resp.dragged()
+                    && let LayoutItem::TextCallout { markdown, .. } = item
+                {
+                    state.editing_textbox = Some(InlineTextBoxEditState {
+                        sheet_id: ls.id.clone(),
+                        annotation_index: idx,
+                        original_markdown: markdown.clone(),
+                        draft_markdown: markdown.clone(),
+                        needs_focus: true,
+                    });
+                    ui.ctx().request_repaint();
+                } else {
+                    state.selected_panel_index = Some(idx);
+                    intents.push(UiIntent::OpenInspector);
+                }
             }
             if p_resp.secondary_clicked() {
+                any_panel_clicked = true;
                 let anchor = ui.input(|i| i.pointer.interact_pos()).unwrap_or(r.center());
                 state.selected_panel_index = Some(idx);
                 intents.push(UiIntent::OpenInspector);
@@ -212,6 +259,7 @@ pub(super) fn render_layout_hud_overlays(
                 panel_opened_ctx_menu = true;
             }
             if !suppress_drag && p_resp.drag_started() {
+                any_panel_clicked = true;
                 state.selected_panel_index = Some(idx);
                 let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(r.center());
                 let scene_pt =
@@ -272,6 +320,15 @@ pub(super) fn render_layout_hud_overlays(
         state.layout_context_menu = Some((ls.id.clone(), None, anchor));
     }
 
+    let suppress_deselect = any_panel_clicked
+        || any_placeholder_clicked
+        || inline_edit_claimed
+        || pointer_in_img_handle
+        || pointer_in_panel_resize
+        || resize_or_rot_active
+        || panel_resize_active;
+    handle_layout_canvas_deselect_and_delete(ui, ls, canvas_resp, ctx_in, suppress_deselect, state, intents);
+
     if let Some((sel_idx, init_bounds, rot_deg, lock_aspect)) = selected_img {
         render_selected_image_handles(
             ui,
@@ -292,7 +349,22 @@ pub(super) fn render_layout_hud_overlays(
         render_layout_panel_resize_handle(ui, &ov, ls, state, sel_idx, meta, intents);
     }
 
-    // Draw active 0.1 pt snap guides (both internal live drag & CanvasToolState active_snap_guides)
+    paint_layout_snap_guides(painter, app, paper_rect, sx, sy, tokens, state, report);
+
+    render_layout_context_menu_popup(ui, &ov, ls, state, meta, intents);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_layout_snap_guides(
+    painter: &egui::Painter,
+    app: &UiApp,
+    paper_rect: Rect,
+    sx: f32,
+    sy: f32,
+    tokens: &Tokens,
+    state: &CanvasViewEguiState,
+    report: &mut CanvasViewFrameReport,
+) {
     let guides_to_draw = if !state.active_snap_guides.is_empty() { &state.active_snap_guides } else { &app.canvas_dialogs.canvas.active_snap_guides };
     report.snap_guide_count = guides_to_draw.len();
     for guide in guides_to_draw {
@@ -317,8 +389,69 @@ pub(super) fn render_layout_hud_overlays(
     {
         paint_hover_hud_card(painter, pos2(paper_rect.left() + 8.0, paper_rect.top() + 8.0), readout, tokens);
     }
+}
 
-    render_layout_context_menu_popup(ui, &ov, ls, state, meta, intents);
+fn sync_newly_inserted_callout_edit(ui: &egui::Ui, ls: &LayoutSheet, is_secondary_split: bool, enabled: bool, state: &mut CanvasViewEguiState) {
+    if let Some(edit) = state.editing_textbox.as_ref()
+        && edit.sheet_id == ls.id
+        && !matches!(ls.spec.items.get(edit.annotation_index), Some(LayoutItem::TextCallout { .. }))
+    {
+        state.editing_textbox = None;
+    }
+
+    let known_ids_key = Id::unique(("layout_hud.known_item_ids", is_secondary_split, ls.id.as_str()));
+    let current_ids: Vec<String> = ls.spec.items.iter().map(|it| it.id().to_owned()).collect();
+    if let Some(prev_ids) = ui.ctx().data(|d| d.get_temp::<Vec<String>>(known_ids_key))
+        && enabled
+        && state.editing_textbox.is_none()
+    {
+        for (idx, item) in ls.spec.items.iter().enumerate() {
+            if let LayoutItem::TextCallout { id, markdown, .. } = item
+                && !prev_ids.iter().any(|p| p == id)
+            {
+                state.selected_panel_index = Some(idx);
+                state.editing_textbox = Some(InlineTextBoxEditState {
+                    sheet_id: ls.id.clone(),
+                    annotation_index: idx,
+                    original_markdown: markdown.clone(),
+                    draft_markdown: markdown.clone(),
+                    needs_focus: true,
+                });
+                break;
+            }
+        }
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(known_ids_key, current_ids));
+}
+
+fn handle_layout_canvas_deselect_and_delete(
+    ui: &mut egui::Ui,
+    ls: &LayoutSheet,
+    canvas_resp: &egui::Response,
+    ctx_in: &CanvasViewContext<'_>,
+    suppress_deselect: bool,
+    state: &mut CanvasViewEguiState,
+    intents: &mut PendingUiIntents,
+) {
+    if !ctx_in.enabled {
+        return;
+    }
+    if !suppress_deselect && canvas_resp.clicked() {
+        state.selected_panel_index = None;
+        state.selected_graph_annotation = None;
+    }
+    if ctx_in.pane_focused && state.editing_textbox.is_none() && state.layout_context_menu.is_none() && !ui.ctx().egui_wants_keyboard_input() {
+        if state.selected_panel_index.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            state.selected_panel_index = None;
+            state.selected_graph_annotation = None;
+        } else if let Some(sel_idx) = state.selected_panel_index
+            && sel_idx < ls.spec.items.len()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete) || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace))
+        {
+            state.selected_panel_index = None;
+            intents.push_engine("layout.removePanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": sel_idx }));
+        }
+    }
 }
 
 fn snap_panel_with_tenth_precision(
@@ -399,6 +532,49 @@ pub(super) fn set_layout_item_bounds_doc(item: &mut LayoutItem, bounds: DocRectP
     }
 }
 
+/// Active ruler display unit, extending [`PhysicalUnit`] with DPI-scaled pixel coordinates (`#55`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RulerDisplayUnit {
+    Millimeters,
+    Inches,
+    Points,
+    Pixels,
+}
+
+impl From<PhysicalUnit> for RulerDisplayUnit {
+    fn from(unit: PhysicalUnit) -> Self {
+        match unit {
+            PhysicalUnit::Millimeters => Self::Millimeters,
+            PhysicalUnit::Inches => Self::Inches,
+            PhysicalUnit::Points => Self::Points,
+        }
+    }
+}
+
+impl RulerDisplayUnit {
+    /// Short ruler corner label (`mm`, `in`, `pt`, `px`).
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Millimeters => "mm",
+            Self::Inches => "in",
+            Self::Points => "pt",
+            Self::Pixels => "px",
+        }
+    }
+
+    /// Cycle to the next ruler unit on corner click (`mm -> in -> pt -> px -> mm`).
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Millimeters => Self::Inches,
+            Self::Inches => Self::Points,
+            Self::Points => Self::Pixels,
+            Self::Pixels => Self::Millimeters,
+        }
+    }
+}
+
 pub(super) struct CanvasRulersSpec<'a> {
     pub(super) mat_rect: Rect,
     pub(super) top_r: Rect,
@@ -406,38 +582,83 @@ pub(super) struct CanvasRulersSpec<'a> {
     pub(super) paper_rect: Rect,
     pub(super) eff_scale: f32,
     pub(super) unit: PhysicalUnit,
+    pub(super) dpi: f32,
+    pub(super) enabled: bool,
     pub(super) tokens: &'a Tokens,
 }
 
-pub(super) fn render_canvas_rulers(ui: &egui::Ui, spec: CanvasRulersSpec<'_>) {
-    let CanvasRulersSpec { mat_rect, top_r, left_r, paper_rect, eff_scale, unit, tokens } = spec;
+pub(super) fn render_canvas_rulers(ui: &mut egui::Ui, spec: CanvasRulersSpec<'_>, meta: &mut FrameInspectMeta) {
+    let CanvasRulersSpec { mat_rect, top_r, left_r, paper_rect, eff_scale, unit, dpi, enabled, tokens } = spec;
     let outer_clip = ui.painter().clip_rect();
     let corner = Rect::from_min_size(pos2(left_r.left(), top_r.top()), vec2(RULER_THICKNESS_PT, RULER_THICKNESS_PT));
     let corner_clip = outer_clip.intersect(corner);
     let top_clip = outer_clip.intersect(top_r);
     let left_clip = outer_clip.intersect(left_r);
+
+    // Sync user-clicked ruler display unit with app `ruler_unit` (preserving `px` and manual clicks).
+    let unit_state_id = Id::unique("curvebook.canvas.ruler_display_unit");
+    let mut active_unit = ui.ctx().data_mut(|d| {
+        let entry = d.get_temp::<(PhysicalUnit, RulerDisplayUnit)>(unit_state_id);
+        match entry {
+            Some((last_base, chosen)) if last_base == unit => chosen,
+            _ => {
+                let next = RulerDisplayUnit::from(unit);
+                d.insert_temp(unit_state_id, (unit, next));
+                next
+            }
+        }
+    });
+
+    let corner_sense = if enabled { Sense::click() } else { Sense::hover() };
+    let corner_resp = ui.interact(corner, Id::unique("canvas_ruler_unit_corner"), corner_sense);
+    let corner_resp = if enabled { corner_resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { corner_resp };
+    if enabled && (corner_resp.clicked() || corner_resp.secondary_clicked()) {
+        active_unit = active_unit.next();
+        ui.ctx().data_mut(|d| d.insert_temp(unit_state_id, (unit, active_unit)));
+        ui.ctx().request_repaint();
+    }
+
+    let unit_lbl = active_unit.label();
+    let corner_label = format!("Ruler Unit ({unit_lbl})");
+    let corner_ak = corner_label.clone();
+    corner_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, corner_ak.clone()));
+    let corner_resp = corner_resp.on_hover_text(format!("Ruler unit: {unit_lbl} — Click to switch (mm / in / pt / px)"));
+    meta.record_response(
+        ui,
+        &corner_resp,
+        FrameInspectEntryInput {
+            widget_id: "canvas.ruler.unit",
+            role: "button",
+            label: &corner_label,
+            command_id: None,
+            value: Some(json!(unit_lbl)),
+            enabled,
+            disabled_reason: (!enabled).then_some("modal dialog is active"),
+            z_layer: ZLayer::Workspace,
+            ellipsized: false,
+            full_label: None,
+        },
+    );
+
     let corner_painter = ui.painter().with_clip_rect(corner_clip);
     let top_painter = ui.painter().with_clip_rect(top_clip);
     let left_painter = ui.painter().with_clip_rect(left_clip);
-    let unit_lbl = match unit {
-        PhysicalUnit::Points => "pt",
-        PhysicalUnit::Inches => "in",
-        PhysicalUnit::Millimeters => "mm",
-    };
-    corner_painter.rect_filled(corner, CornerRadius::ZERO, tokens.header_bg);
+    let corner_bg = if enabled && corner_resp.hovered() { tokens.hover_bg } else { tokens.header_bg };
+    let corner_fg = if enabled && corner_resp.hovered() { tokens.text_primary } else { tokens.text_muted };
+    corner_painter.rect_filled(corner, CornerRadius::ZERO, corner_bg);
     top_painter.rect_filled(top_r, CornerRadius::ZERO, tokens.header_bg);
     left_painter.rect_filled(left_r, CornerRadius::ZERO, tokens.header_bg);
-    let unit_galley = corner_painter.layout_no_wrap(unit_lbl.to_owned(), FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_muted);
+    let unit_galley = corner_painter.layout_no_wrap(unit_lbl.to_owned(), FontId::proportional(tokens.metrics.font_ui_small_pt), corner_fg);
     let unit_pos = corner.center() - unit_galley.size() * 0.5;
     if unit_pos.x >= corner_clip.left()
         && unit_pos.y >= corner_clip.top()
         && unit_pos.x + unit_galley.size().x <= corner_clip.right()
         && unit_pos.y + unit_galley.size().y <= corner_clip.bottom()
     {
-        corner_painter.galley(unit_pos, unit_galley, tokens.text_muted);
+        corner_painter.galley(unit_pos, unit_galley, corner_fg);
     }
 
-    for (x, val) in compute_ruler_ticks(paper_rect.left(), top_r.left(), mat_rect.right(), eff_scale, unit) {
+    for (x, val) in compute_ruler_ticks_for_display_unit(paper_rect.left(), top_r.left(), mat_rect.right(), eff_scale, active_unit, dpi) {
         if x >= top_r.left() && x <= mat_rect.right() {
             top_painter.line_segment([pos2(x, top_r.bottom() - 6.0), pos2(x, top_r.bottom())], Stroke::new(1.0, tokens.border));
             let galley = top_painter.layout_no_wrap(
@@ -456,7 +677,7 @@ pub(super) fn render_canvas_rulers(ui: &egui::Ui, spec: CanvasRulersSpec<'_>) {
         }
     }
 
-    for (y, val) in compute_ruler_ticks(paper_rect.top(), left_r.top(), mat_rect.bottom(), eff_scale, unit) {
+    for (y, val) in compute_ruler_ticks_for_display_unit(paper_rect.top(), left_r.top(), mat_rect.bottom(), eff_scale, active_unit, dpi) {
         if y >= left_r.top() && y <= mat_rect.bottom() {
             left_painter.line_segment([pos2(left_r.right() - 6.0, y), pos2(left_r.right(), y)], Stroke::new(1.0, tokens.border));
             let label = format!("{val}");
@@ -489,13 +710,29 @@ pub(super) fn render_canvas_rulers(ui: &egui::Ui, spec: CanvasRulersSpec<'_>) {
 /// and cover arbitrary panned/zoomed ranges without a fixed 32-tick cutoff (`AUD-08-06`).
 #[must_use]
 pub fn compute_ruler_ticks(origin_px: f32, visible_min_px: f32, visible_max_px: f32, eff_scale: f32, unit: PhysicalUnit) -> Vec<(f32, i64)> {
+    compute_ruler_ticks_for_display_unit(origin_px, visible_min_px, visible_max_px, eff_scale, RulerDisplayUnit::from(unit), 96.0)
+}
+
+/// Compute `(screen_px, unit_label_value)` ruler ticks for any [`RulerDisplayUnit`], including
+/// clean `10 / 20 / 50 / 100 pt` cadence and DPI-scaled `px` (`pt * dpi / 72.0`).
+#[must_use]
+pub fn compute_ruler_ticks_for_display_unit(
+    origin_px: f32,
+    visible_min_px: f32,
+    visible_max_px: f32,
+    eff_scale: f32,
+    unit: RulerDisplayUnit,
+    dpi: f32,
+) -> Vec<(f32, i64)> {
     if !origin_px.is_finite() || !visible_min_px.is_finite() || !visible_max_px.is_finite() || visible_max_px < visible_min_px {
         return Vec::new();
     }
+    let safe_dpi = if dpi.is_finite() && dpi >= 1.0 { dpi } else { 96.0 };
     let (base_pt, base_val): (f32, i64) = match unit {
-        PhysicalUnit::Points => (72.0, 72),
-        PhysicalUnit::Inches => (72.0, 1),
-        PhysicalUnit::Millimeters => (72.0 / 25.4 * 10.0, 10),
+        RulerDisplayUnit::Points => (10.0, 10),
+        RulerDisplayUnit::Inches => (72.0, 1),
+        RulerDisplayUnit::Millimeters => (72.0 / 25.4 * 10.0, 10),
+        RulerDisplayUnit::Pixels => (10.0 * 72.0 / safe_dpi, 10),
     };
     let safe_scale = if eff_scale.is_finite() && eff_scale > 1e-4 { eff_scale } else { 1.0 };
     let mut mult: i64 = 1;
@@ -643,8 +880,22 @@ fn render_layout_panel_resize_handle(
     {
         let ptr = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos())).unwrap_or(se_rect.center());
         let sc = ov.screen_to_scene(ptr);
-        let new_w = round_tenth_pt((drag.initial_bounds_pt.width + (sc.x - drag.start_scene_pt[0])).max(16.0));
-        let new_h = round_tenth_pt((drag.initial_bounds_pt.height + (sc.y - drag.start_scene_pt[1])).max(16.0));
+        let raw_w = (drag.initial_bounds_pt.width + (sc.x - drag.start_scene_pt[0])).max(16.0);
+        let raw_h = (drag.initial_bounds_pt.height + (sc.y - drag.start_scene_pt[1])).max(16.0);
+        let preserve_aspect = matches!(item, LayoutItem::LiveGraph { .. }) && !ui.input(|i| i.modifiers.shift);
+        let (new_w, new_h) = if preserve_aspect && drag.initial_bounds_pt.width > 1e-4 && drag.initial_bounds_pt.height > 1e-4 {
+            let aspect = drag.initial_bounds_pt.width / drag.initial_bounds_pt.height;
+            let scale_w = raw_w / drag.initial_bounds_pt.width;
+            let scale_h = raw_h / drag.initial_bounds_pt.height;
+            let scale = scale_w.min(scale_h);
+            let min_scale = (16.0 / drag.initial_bounds_pt.width).max(16.0 / drag.initial_bounds_pt.height);
+            let s = scale.max(min_scale);
+            let w = round_tenth_pt((drag.initial_bounds_pt.width * s).max(16.0));
+            let h = round_tenth_pt((w / aspect).max(16.0));
+            (w, h)
+        } else {
+            (round_tenth_pt(raw_w), round_tenth_pt(raw_h))
+        };
         drag.current_bounds_pt = DocRectPt::new(drag.initial_bounds_pt.x, drag.initial_bounds_pt.y, new_w, new_h);
         state.last_snap_readout = Some(format!("Size: W={new_w:.1} pt, H={new_h:.1} pt (0.1 pt)"));
     }
@@ -661,5 +912,280 @@ fn render_layout_panel_resize_handle(
         }
         state.active_snap_guides.clear();
         state.last_snap_readout = None;
+    }
+}
+
+fn paint_dashed_rect(painter: &egui::Painter, rect: Rect, stroke: Stroke, dash_len: f32, gap_len: f32) {
+    let step = (dash_len + gap_len).max(2.0);
+    for (p0, p1) in [
+        (rect.left_top(), rect.right_top()),
+        (rect.right_top(), rect.right_bottom()),
+        (rect.right_bottom(), rect.left_bottom()),
+        (rect.left_bottom(), rect.left_top()),
+    ] {
+        let delta = p1 - p0;
+        let len = delta.length();
+        if len < 1.0 {
+            continue;
+        }
+        let dir = delta / len;
+        let mut t = 0.0_f32;
+        while t < len {
+            let end_t = (t + dash_len).min(len);
+            painter.line_segment([p0 + dir * t, p0 + dir * end_t], stroke);
+            t += step;
+        }
+    }
+}
+
+fn render_empty_layout_slot_placeholders(
+    ui: &mut egui::Ui,
+    ov: &CanvasOverlayCtx<'_>,
+    ls: &LayoutSheet,
+    state: &mut CanvasViewEguiState,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> bool {
+    let Some((rows_u8, cols_u8)) = ls.spec.grid_template.or_else(|| ls.spec.items.is_empty().then_some((1, 2))) else {
+        return false;
+    };
+    let rows = usize::from(rows_u8.max(1));
+    let cols = usize::from(cols_u8.max(1));
+    let page = ls.spec.page_size_pt();
+    let margin = 18.0_f64;
+    let gutter = 12.0_f64;
+    let usable_w = (page.width - 2.0 * margin - gutter * ((cols - 1) as f64)).max(40.0);
+    let usable_h = (page.height - 2.0 * margin - gutter * ((rows - 1) as f64)).max(40.0);
+    let cell_w = usable_w / (cols as f64);
+    let cell_h = usable_h / (rows as f64);
+
+    let graphs = &ov.app.document().graph_sheets;
+    let has_graphs = !graphs.is_empty();
+    let mut clicked_any = false;
+
+    for r in 0..rows {
+        for c in 0..cols {
+            let cell = DocRectPt::new(margin + (c as f64) * (cell_w + gutter), margin + (r as f64) * (cell_h + gutter), cell_w, cell_h);
+            let occupied = ls.spec.items.iter().any(|it| {
+                if !matches!(it, LayoutItem::LiveGraph { .. } | LayoutItem::LiveTable { .. }) {
+                    return false;
+                }
+                let b = layout_item_bounds_doc(it);
+                let cx = b.x + b.width * 0.5;
+                let cy = b.y + b.height * 0.5;
+                cx >= cell.x && cx <= cell.x + cell.width && cy >= cell.y && cy <= cell.y + cell.height
+            });
+            if occupied {
+                continue;
+            }
+            let slot_r = doc_rect_to_screen(ov.paper_rect, ov.sx, ov.sy, cell);
+            if slot_r.width() < 28.0 || slot_r.height() < 24.0 {
+                continue;
+            }
+            let slot_enabled = ov.enabled && has_graphs;
+            let sense = if slot_enabled { Sense::click() } else { Sense::hover() };
+            let resp = ui.interact(slot_r, Id::unique(("layout_empty_slot", ov.is_secondary_split, ls.id.as_str(), r, c)), sense);
+            let resp = if slot_enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+
+            let hovered = slot_enabled && resp.hovered();
+            if hovered {
+                ov.painter.rect_filled(slot_r, CornerRadius::same(ov.tokens.metrics.radius_sm), ov.tokens.hover_bg);
+            }
+            let border_col = if hovered { ov.tokens.accent } else { ov.tokens.border };
+            paint_dashed_rect(ov.painter, slot_r.shrink(1.0), Stroke::new(1.0, border_col), 6.0, 4.0);
+
+            let lbl = if has_graphs { "+ Add Graph" } else { "No Graph Sheets" };
+            let text_col = if hovered {
+                ov.tokens.text_strong
+            } else if has_graphs {
+                ov.tokens.text_muted
+            } else {
+                ov.tokens.text_disabled
+            };
+            ov.painter.text(slot_r.center(), egui::Align2::CENTER_CENTER, lbl, FontId::proportional(ov.tokens.metrics.font_ui_body_pt), text_col);
+
+            let wid = format!("canvas.layout_slot.{r}_{c}");
+            let ak_lbl = format!("Add Graph to Slot ({}, {})", r + 1, c + 1);
+            resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, slot_enabled, ak_lbl.clone()));
+            meta.record_response(
+                ui,
+                &resp,
+                FrameInspectEntryInput {
+                    widget_id: &wid,
+                    role: "button",
+                    label: lbl,
+                    command_id: Some("layout.addPanel"),
+                    value: Some(json!({ "row": r, "col": c })),
+                    enabled: slot_enabled,
+                    disabled_reason: if !ov.enabled {
+                        Some("modal dialog is active")
+                    } else if !has_graphs {
+                        Some("Create a graph sheet first")
+                    } else {
+                        None
+                    },
+                    z_layer: ZLayer::FloatingOverlay,
+                    ellipsized: false,
+                    full_label: None,
+                },
+            );
+
+            if ov.enabled && resp.secondary_clicked() {
+                clicked_any = true;
+                let anchor = ui.input(|i| i.pointer.interact_pos()).unwrap_or(slot_r.center());
+                state.layout_context_menu = Some((ls.id.clone(), None, anchor));
+            }
+            if slot_enabled && resp.clicked() {
+                clicked_any = true;
+                let unplaced = graphs.iter().find(|gs| {
+                    !ls.spec.items.iter().any(|it| matches!(it, LayoutItem::LiveGraph { graph_sheet_id, .. } if graph_sheet_id == &gs.id))
+                });
+                if let Some(gs) = unplaced.or_else(|| (graphs.len() == 1).then(|| &graphs[0])) {
+                    intents.push_engine(
+                        "layout.addPanel",
+                        json!({
+                            "sheet_id": ls.id.as_str(),
+                            "kind": "graph",
+                            "graph_sheet_id": gs.id.as_str(),
+                            "row": r,
+                            "col": c,
+                        }),
+                    );
+                } else {
+                    state.layout_context_menu = Some((ls.id.clone(), None, slot_r.center()));
+                }
+            }
+        }
+    }
+    clicked_any
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_layout_inline_callout_editor(
+    ui: &mut egui::Ui,
+    ov: &CanvasOverlayCtx<'_>,
+    ls: &LayoutSheet,
+    panel_idx: usize,
+    panel_rect: Rect,
+    state: &mut CanvasViewEguiState,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> bool {
+    let Some(edit) = state.editing_textbox.as_mut() else {
+        return false;
+    };
+    if edit.sheet_id != ls.id || edit.annotation_index != panel_idx {
+        return false;
+    }
+    let w = panel_rect.width().max(120.0).min(ov.mat_rect.width().max(24.0));
+    let h = panel_rect.height().max(26.0).min(ov.mat_rect.height().max(20.0));
+    let x = panel_rect.left().clamp_or_lo(ov.mat_rect.left(), (ov.mat_rect.right() - w).max(ov.mat_rect.left()));
+    let y = panel_rect.top().clamp_or_lo(ov.mat_rect.top(), (ov.mat_rect.bottom() - h).max(ov.mat_rect.top()));
+    let edit_rect = Rect::from_min_size(pos2(x, y), vec2(w, h)).intersect(ov.mat_rect);
+    if !edit_rect.is_positive() {
+        state.editing_textbox = None;
+        return false;
+    }
+
+    ov.painter.rect_filled(edit_rect, CornerRadius::same(2), ov.tokens.input_bg);
+    ov.painter.rect_stroke(edit_rect, CornerRadius::same(2), Stroke::new(1.5, ov.tokens.accent), StrokeKind::Inside);
+
+    let editor_id = Id::unique(("layout_callout_editor", ov.is_secondary_split, ls.id.as_str(), panel_idx));
+    let was_just_opened = edit.needs_focus;
+    let undo_unmodified =
+        !was_just_opened && edit.draft_markdown == edit.original_markdown && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z));
+    let escape_pressed = !was_just_opened && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let enter_pressed = !was_just_opened && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+
+    let pad_x = ov.tokens.metrics.space_xs;
+    let inner = edit_rect.shrink2(vec2(pad_x, pad_x * 0.5));
+    let edit_resp = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+            ui.set_clip_rect(inner);
+            ui.add_sized(
+                inner.size(),
+                egui::TextEdit::multiline(&mut edit.draft_markdown)
+                    .id(editor_id)
+                    .frame(egui::Frame::NONE)
+                    .clip_text(true)
+                    .text_color(ov.tokens.text_primary)
+                    .desired_width(inner.width().max(12.0)),
+            )
+        })
+        .inner;
+
+    let editor_wid = format!("canvas.layout_panel.{panel_idx}.editor");
+    edit_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Edit Text Callout"));
+    meta.record_response(
+        ui,
+        &edit_resp,
+        FrameInspectEntryInput {
+            widget_id: &editor_wid,
+            role: "textbox",
+            label: "Edit Text Callout",
+            command_id: Some("layout.setSpec"),
+            value: Some(json!({ "markdown": edit.draft_markdown })),
+            enabled: true,
+            disabled_reason: None,
+            z_layer: ZLayer::FloatingOverlay,
+            ellipsized: false,
+            full_label: None,
+        },
+    );
+
+    let claimed = edit_resp.clicked() || edit_resp.has_focus();
+    if edit.needs_focus {
+        edit_resp.request_focus();
+        edit.needs_focus = false;
+        ui.ctx().request_repaint();
+    }
+
+    if undo_unmodified {
+        ui.memory_mut(|m| m.surrender_focus(editor_id));
+        state.editing_textbox = None;
+        intents.push_engine("edit.undo", json!({}));
+        ui.ctx().request_repaint();
+    } else if escape_pressed {
+        ui.memory_mut(|m| m.surrender_focus(editor_id));
+        state.editing_textbox = None;
+        ui.ctx().request_repaint();
+    } else if enter_pressed || (!was_just_opened && edit_resp.lost_focus()) {
+        if let Some(finished) = state.editing_textbox.take()
+            && finished.draft_markdown != finished.original_markdown
+        {
+            let mut updated_items = ls.spec.items.clone();
+            if let Some(LayoutItem::TextCallout { markdown, .. }) = updated_items.get_mut(panel_idx) {
+                *markdown = finished.draft_markdown;
+                intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": updated_items } }));
+            }
+        }
+        ui.ctx().request_repaint();
+    }
+
+    claimed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ruler_ticks_points_use_clean_decimal_steps_and_pixels_scale_by_dpi() {
+        let pt_ticks = compute_ruler_ticks(0.0, 0.0, 300.0, 1.0, PhysicalUnit::Points);
+        assert!(pt_ticks.len() >= 4, "expected at least 4 pt ticks, got {pt_ticks:?}");
+        let step_pt = pt_ticks[1].1 - pt_ticks[0].1;
+        assert!(matches!(step_pt, 10 | 20 | 50 | 100), "expected clean decimal pt step, got {step_pt}");
+
+        let px_300 = compute_ruler_ticks_for_display_unit(0.0, 0.0, 300.0, 1.0, RulerDisplayUnit::Pixels, 300.0);
+        let px_96 = compute_ruler_ticks_for_display_unit(0.0, 0.0, 300.0, 1.0, RulerDisplayUnit::Pixels, 96.0);
+        assert!(px_300.len() >= 2 && px_96.len() >= 2);
+        let step_300 = px_300[1].1 - px_300[0].1;
+        let step_96 = px_96[1].1 - px_96[0].1;
+        assert!(step_300 > step_96, "300 DPI pixel step ({step_300}) should exceed 96 DPI pixel step ({step_96})");
+
+        assert_eq!(RulerDisplayUnit::Millimeters.next(), RulerDisplayUnit::Inches);
+        assert_eq!(RulerDisplayUnit::Inches.next(), RulerDisplayUnit::Points);
+        assert_eq!(RulerDisplayUnit::Points.next(), RulerDisplayUnit::Pixels);
+        assert_eq!(RulerDisplayUnit::Pixels.next(), RulerDisplayUnit::Millimeters);
     }
 }

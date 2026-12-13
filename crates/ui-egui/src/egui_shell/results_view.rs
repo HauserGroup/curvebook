@@ -96,10 +96,242 @@ fn select_result_tab_for_sheet(
     state.per_sheet_active_tab.insert(sheet_id.clone(), new_idx);
     state.selection_anchor = None;
     state.selected_cell = None;
+    state.discontiguous_cells = None;
     if is_primary_sheet {
         state.last_synced_primary_tab = Some((sheet_id.clone(), new_idx));
     }
     intents.push(UiIntent::SelectResultTab { index: new_idx, sheet_id: Some(sheet_id.clone()) });
+}
+
+/// Shorten verbose repeated tab prefixes so adjacent tabs remain visually distinct without truncation (`#34`).
+fn concise_result_tab_label(title: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(rest) = title.strip_prefix("Multiple comparisons: ") {
+        return std::borrow::Cow::Owned(format!("Comparisons: {rest}"));
+    }
+    std::borrow::Cow::Borrowed(title)
+}
+
+/// Paint a subtle horizontal edge-fade cue at the left or right edge of a scrollable tab strip (`#34`).
+fn paint_tab_strip_edge_fade(painter: &egui::Painter, rect: Rect, bg: Color32, fade_left: bool) {
+    const STEPS: usize = 4;
+    let fade_w = 16.0_f32.min(rect.width() * 0.25);
+    if fade_w < 4.0 {
+        return;
+    }
+    let step_w = fade_w / (STEPS as f32);
+    let alphas: [u8; STEPS] = [215, 145, 80, 28];
+    let [r, g, b, _] = bg.to_array();
+    for (i, &alpha) in alphas.iter().enumerate() {
+        let idx = i as f32;
+        let x0 = if fade_left { rect.left() + idx * step_w } else { rect.right() - (idx + 1.0) * step_w };
+        let strip = Rect::from_min_size(pos2(x0, rect.top()), vec2(step_w + 0.5, rect.height()));
+        painter.rect_filled(strip, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(r, g, b, alpha));
+    }
+}
+
+/// Paint the horizontally scrollable Results tab strip with subtle edge fades and overflow jumper (`#34`).
+#[allow(clippy::too_many_arguments)]
+fn render_results_tab_strip(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    rs: &ResultSheet,
+    state: &mut ResultsViewEguiState,
+    tokens: &Tokens,
+    enabled: bool,
+    is_primary_sheet: bool,
+    active_idx: &mut usize,
+    hdr_rect: Rect,
+    tabs_area_rect: Rect,
+    body_font: &FontId,
+    gap: f32,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let tab_count = rs.tabs.len();
+    let avail_strip_w = tabs_area_rect.width().max(0.0);
+    let bold_tab_font = if super::fonts::has_bold_font(ui.ctx()) {
+        FontId::new(tokens.metrics.font_ui_body_pt, egui::FontFamily::Name(super::fonts::BOLD_FONT_FAMILY.into()))
+    } else {
+        body_font.clone()
+    };
+    let tab_pad_x = tokens.metrics.space_sm.max(8.0);
+    let min_tab_w = tokens.metrics.min_hit_target_pt.max(48.0);
+
+    let mut tab_labels: Vec<String> = Vec::with_capacity(tab_count);
+    let mut natural_widths = Vec::with_capacity(tab_count);
+    for (idx, tab) in rs.tabs.iter().enumerate() {
+        let lbl = concise_result_tab_label(&tab.title);
+        let f = if idx == *active_idx { bold_tab_font.clone() } else { body_font.clone() };
+        let g = ui.fonts_mut(|fonts| fonts.layout_no_wrap(lbl.to_string(), f, tokens.text_primary));
+        let w = (g.size().x + tab_pad_x * 2.0 + 2.0).max(min_tab_w);
+        tab_labels.push(lbl.into_owned());
+        natural_widths.push(w);
+    }
+
+    let gap_sum = gap * (tab_count.saturating_sub(1) as f32);
+    let overflow_btn_w = 54.0_f32;
+    let needs_overflow = tab_count > 1 && natural_widths.iter().sum::<f32>() + gap_sum > avail_strip_w + 0.5;
+    let show_overflow = needs_overflow && avail_strip_w >= overflow_btn_w + gap + min_tab_w;
+    let scroll_strip_rect = if show_overflow {
+        Rect::from_min_max(tabs_area_rect.min, pos2(tabs_area_rect.right() - overflow_btn_w - gap, tabs_area_rect.bottom()))
+    } else {
+        tabs_area_rect
+    };
+    let overflow_rect =
+        if show_overflow { Some(Rect::from_min_max(pos2(scroll_strip_rect.right() + gap, tabs_area_rect.top()), tabs_area_rect.max)) } else { None };
+    let view_w = scroll_strip_rect.width().max(1.0);
+    for width in &mut natural_widths {
+        *width = width.min(view_w.max(tokens.metrics.min_hit_target_pt));
+    }
+    let all_sum = natural_widths.iter().sum::<f32>() + gap_sum;
+
+    let tab_h = hdr_rect.height();
+    let mut overflow_tabs: Vec<(usize, String, String)> = Vec::new();
+    let mut scroll_offset_x = 0.0_f32;
+    let mut scroll_content_w = all_sum;
+    let mut scroll_viewport_w = scroll_strip_rect.width();
+
+    let desired_scroll_x = if state.last_scrolled_tab.as_ref().is_none_or(|(sid, tidx)| sid != &rs.id || *tidx != *active_idx) {
+        state.last_scrolled_tab = Some((rs.id.clone(), *active_idx));
+        let active_x: f32 = natural_widths.iter().take(*active_idx).sum::<f32>() + gap * (*active_idx as f32);
+        let active_w = natural_widths.get(*active_idx).copied().unwrap_or(0.0);
+        let active_right = active_x + active_w;
+        let cur_x = state.tab_strip_scroll_x;
+        let max_scroll = (all_sum - view_w).max(0.0);
+        if active_x < cur_x || active_w >= view_w {
+            Some(active_x.max(0.0).min(max_scroll))
+        } else if active_right > cur_x + view_w {
+            Some((active_right - view_w).max(0.0).min(max_scroll))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_strip_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+        ui.set_clip_rect(scroll_strip_rect.intersect(hdr_rect));
+        let mut scroll_area = egui::ScrollArea::horizontal()
+            .id_salt(("egui_shell.results.tab_strip", rs.id.as_str()))
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .auto_shrink([false, true]);
+        if let Some(target_x) = desired_scroll_x {
+            scroll_area = scroll_area.horizontal_scroll_offset(target_x);
+        }
+        let scroll_out = scroll_area.show_viewport(ui, |ui, viewport| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                let mut x_cursor = 0.0_f32;
+                let mut painted_any = false;
+                for (idx, tab) in rs.tabs.iter().enumerate() {
+                    let selected = idx == *active_idx;
+                    let w = natural_widths[idx];
+                    let tab_right = x_cursor + w;
+                    let fully_in_viewport = x_cursor >= viewport.min.x - 1.0 && tab_right <= viewport.max.x + 1.0;
+                    if fully_in_viewport || (!painted_any && x_cursor >= viewport.min.x - 1.0 && x_cursor < viewport.max.x - 1.0) {
+                        let render_w = if fully_in_viewport { w } else { (viewport.max.x - x_cursor).max(min_tab_w).min(w) };
+                        let wid = format!("result.tab.{}", tab.id);
+                        let (_, clicked) = underline_tab_button(
+                            ui,
+                            tokens,
+                            meta,
+                            &wid,
+                            &tab_labels[idx],
+                            &tab.title,
+                            render_w,
+                            tab_h,
+                            selected,
+                            enabled,
+                            Some(json!({ "selected": selected, "index": idx, "tab_id": tab.id })),
+                        );
+                        if render_w < w {
+                            ui.allocate_space(vec2((w - render_w).max(0.0), tab_h));
+                        }
+                        if clicked && !selected {
+                            *active_idx = idx;
+                            select_result_tab_for_sheet(state, &rs.id, idx, is_primary_sheet, intents);
+                        }
+                        painted_any = true;
+                    } else {
+                        ui.allocate_space(vec2(w, tab_h));
+                        overflow_tabs.push((idx, tab.id.clone(), tab.title.clone()));
+                    }
+                    x_cursor = tab_right + gap;
+                }
+            });
+        });
+        scroll_offset_x = scroll_out.state.clamped_offset().x;
+        scroll_content_w = scroll_out.content_size.x;
+        scroll_viewport_w = scroll_out.inner_rect.width();
+    });
+    state.tab_strip_scroll_x = scroll_offset_x;
+
+    if needs_overflow {
+        let fade_painter = ui.painter().with_clip_rect(scroll_strip_rect.intersect(hdr_rect));
+        if scroll_offset_x > 1.0 {
+            paint_tab_strip_edge_fade(&fade_painter, scroll_strip_rect, tokens.surface_backdrop, true);
+        }
+        if scroll_offset_x + scroll_viewport_w < scroll_content_w - 1.0 {
+            paint_tab_strip_edge_fade(&fade_painter, scroll_strip_rect, tokens.surface_backdrop, false);
+        }
+        if overflow_tabs.is_empty() {
+            for (idx, tab) in rs.tabs.iter().enumerate() {
+                if idx != *active_idx {
+                    overflow_tabs.push((idx, tab.id.clone(), tab.title.clone()));
+                }
+            }
+        }
+    }
+
+    if let Some(ov_rect) = overflow_rect
+        && !overflow_tabs.is_empty()
+    {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(ov_rect).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+            ui.set_clip_rect(ov_rect.intersect(hdr_rect));
+            let badge_lbl = format!("⋯ +{}", overflow_tabs.len());
+            let ov_tip = format!("{} (+{})", tr(&app.locale, "toolbar.overflow"), overflow_tabs.len());
+            let (mut ov_resp, ov_clicked) =
+                ghost_action_button(ui, tokens, meta, "result.tabs.overflow", &badge_lbl, None, state.tab_overflow_open, enabled, ZLayer::Workspace);
+            ov_resp = show_tooltip(
+                &ov_resp,
+                tokens,
+                TooltipSpec {
+                    title: tr(&app.locale, "toolbar.overflow"),
+                    shortcut: None,
+                    summary: Some(&ov_tip),
+                    disabled_reason: (!enabled).then_some("modal dialog is active"),
+                },
+            );
+            let anchor_rect = ov_resp.rect;
+            if ov_clicked {
+                state.tab_overflow_open = !state.tab_overflow_open;
+                if state.tab_overflow_open {
+                    state.source_picker_open_sheet = None;
+                    state.graph_picker_open_sheet = None;
+                }
+            }
+            if !enabled {
+                state.tab_overflow_open = false;
+            } else if state.tab_overflow_open
+                && let Some(picked_idx) = render_result_tabs_overflow_popup(
+                    ui.ctx(),
+                    ui.scope_id(),
+                    rs.id.as_str(),
+                    tokens,
+                    state,
+                    &overflow_tabs,
+                    *active_idx,
+                    anchor_rect,
+                    meta,
+                )
+            {
+                *active_idx = picked_idx;
+                select_result_tab_for_sheet(state, &rs.id, picked_idx, is_primary_sheet, intents);
+            }
+        });
+    } else {
+        state.tab_overflow_open = false;
+    }
 }
 
 /// Render the active [`curvebook_doc::ResultSheet`] with borderless underline tabs, quiet header actions,
@@ -214,8 +446,6 @@ pub(super) fn render_results_view_for_sheet_with_options(
     let edit_lbl = tr_or_fallback(&app.locale, "results.parameters", "Parameters");
     let edit_shortcut = crate::menus::format_shortcut_for_platform(app.shortcuts.active_combo("ui.editParams.open").unwrap_or("Cmd+Alt+P"));
     let edit_summary = crate::menus::command_tooltip(app, "ui.editParams.open").map(|t| t.summary).unwrap_or("");
-    let copy_lbl = tr_or_fallback(&app.locale, "results.methods_copy", "Copy");
-    let copy_tip = tr_or_fallback(&app.locale, "results.copy_selection_tooltip", "Copy selected cells (TSV)");
 
     let body_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
     let measure_action_w = |ctx: &egui::Context, text: &str| -> f32 {
@@ -226,7 +456,6 @@ pub(super) fn render_results_view_for_sheet_with_options(
     // R27.2: Only render a pane-local Parameters button when the toolbar cannot target this editable result (e.g. secondary split pane).
     let show_pane_edit_params = !toolbar_targets_this_result && !rs.is_imported();
     let edit_w = if show_pane_edit_params { measure_action_w(ui.ctx(), edit_lbl) } else { 0.0 };
-    let copy_w = measure_action_w(ui.ctx(), copy_lbl);
     let diag_graph_btn: Option<(&'static str, &str, curvebook_doc::DiagnosticPlotKind)> = if matches!(rs.status, ResultStatus::UpToDate) {
         match &rs.analysis.kind {
             AnalysisKind::Multivariate(curvebook_doc::MultivariateSpec::Pca { .. }) => Some((
@@ -245,14 +474,24 @@ pub(super) fn render_results_view_for_sheet_with_options(
         None
     };
     let gap = tokens.metrics.space_xs;
-    let diag_w = diag_graph_btn.map_or(0.0, |(_, lbl, _)| measure_action_w(ui.ctx(), lbl) + gap);
+    let diag_w = diag_graph_btn.map_or(0.0, |(_, lbl, _)| measure_action_w(ui.ctx(), lbl));
+    let has_right_actions = show_pane_edit_params || diag_graph_btn.is_some();
     let divider_pad = 10.0_f32;
-    let right_group_w = (copy_w + if show_pane_edit_params { edit_w + gap } else { 0.0 } + diag_w).min((hdr_inner.width() * 0.62).max(120.0));
+    let right_group_w = if has_right_actions {
+        let both_gap = if show_pane_edit_params && diag_graph_btn.is_some() { gap } else { 0.0 };
+        (edit_w + diag_w + both_gap).min((hdr_inner.width() * 0.62).max(120.0))
+    } else {
+        0.0
+    };
     let right_rect = Rect::from_min_max(pos2((hdr_inner.right() - right_group_w).max(hdr_inner.left()), hdr_inner.top()), hdr_inner.max);
     let divider_x = (right_rect.left() - divider_pad * 0.5).max(hdr_inner.left());
-    let tabs_area_rect = Rect::from_min_max(hdr_inner.min, pos2((divider_x - divider_pad * 0.5).max(hdr_inner.left()), hdr_inner.bottom()));
+    let tabs_area_rect = if has_right_actions {
+        Rect::from_min_max(hdr_inner.min, pos2((divider_x - divider_pad * 0.5).max(hdr_inner.left()), hdr_inner.bottom()))
+    } else {
+        hdr_inner
+    };
 
-    if right_rect.left() > hdr_inner.left() + 8.0 {
+    if has_right_actions && right_rect.left() > hdr_inner.left() + 8.0 {
         let div_top = hdr_rect.top() + 5.0;
         let div_bot = hdr_rect.bottom() - 5.0;
         if div_bot > div_top {
@@ -260,210 +499,84 @@ pub(super) fn render_results_view_for_sheet_with_options(
         }
     }
 
-    ui.scope_builder(egui::UiBuilder::new().max_rect(right_rect).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-        ui.set_clip_rect(right_rect.intersect(hdr_rect));
-        ui.spacing_mut().item_spacing.x = gap;
-        let has_tabs = !rs.tabs.is_empty();
-        let (mut copy_resp, copy_clicked) =
-            ghost_action_button(ui, tokens, meta, "result.copy_selection", copy_lbl, None, false, enabled && has_tabs, ZLayer::Workspace);
-        let copy_spec = TooltipSpec {
-            title: copy_lbl,
-            shortcut: None,
-            summary: Some(copy_tip),
-            disabled_reason: (!enabled).then_some("modal dialog is active").or_else(|| (!has_tabs).then_some("No result table is available to copy")),
-        };
-        copy_resp = show_tooltip(&copy_resp, tokens, copy_spec);
-        let _ = copy_resp;
-        if copy_clicked {
-            intents.push(UiIntent::CopyResultTable { sheet_id: rs.id.clone(), force_full: false });
-        }
+    if has_right_actions {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(right_rect).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+            ui.set_clip_rect(right_rect.intersect(hdr_rect));
+            ui.spacing_mut().item_spacing.x = gap;
 
-        if show_pane_edit_params {
-            let edit_enabled = enabled && !rs.is_imported();
-            let (mut edit_resp, edit_clicked) = ghost_action_button(
-                ui,
-                tokens,
-                meta,
-                "result.edit_params",
-                edit_lbl,
-                Some("ui.editParams.open"),
-                false,
-                edit_enabled,
-                ZLayer::Workspace,
-            );
-            let edit_disabled_reason = if !enabled {
-                Some("modal dialog is active")
-            } else if rs.is_imported() {
-                Some("imported result snapshots are read-only")
-            } else {
-                None
-            };
-            edit_resp = show_tooltip(
-                &edit_resp,
-                tokens,
-                TooltipSpec {
-                    title: edit_lbl,
-                    shortcut: (!edit_shortcut.is_empty()).then_some(edit_shortcut.as_str()),
-                    summary: (!edit_summary.is_empty()).then_some(edit_summary),
-                    disabled_reason: edit_disabled_reason,
-                },
-            );
-            let _ = edit_resp;
-            if edit_clicked && edit_enabled {
-                intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str() }));
-            }
-        }
-        if let Some((wid, lbl, diag_kind)) = diag_graph_btn {
-            let (diag_resp, diag_clicked) = ghost_action_button(ui, tokens, meta, wid, lbl, Some("graph.create"), false, enabled, ZLayer::Workspace);
-            let _ = show_tooltip(
-                &diag_resp,
-                tokens,
-                TooltipSpec { title: lbl, shortcut: None, summary: Some(lbl), disabled_reason: (!enabled).then_some("modal dialog is active") },
-            );
-            if diag_clicked && enabled {
-                intents.push(UiIntent::EngineCommand {
-                    command_id: String::from("graph.create"),
-                    params: json!({
-                        "data_sheet_id": rs.id.as_str(),
-                        "kind": curvebook_doc::GraphKind::Diagnostic(diag_kind),
-                        "initialized": true,
-                    }),
-                });
-            }
-        }
-    });
-
-    ui.scope_builder(egui::UiBuilder::new().max_rect(tabs_area_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-        ui.set_clip_rect(tabs_area_rect.intersect(hdr_rect));
-        ui.spacing_mut().item_spacing.x = gap;
-        let avail_strip_w = tabs_area_rect.width().max(0.0);
-        let bold_tab_font = if super::fonts::has_bold_font(ui.ctx()) {
-            FontId::new(tokens.metrics.font_ui_body_pt, egui::FontFamily::Name(super::fonts::BOLD_FONT_FAMILY.into()))
-        } else {
-            body_font.clone()
-        };
-        let tab_pad_x = tokens.metrics.space_sm.max(8.0);
-        let active_cap = (avail_strip_w * 0.55).max(180.0);
-        let inactive_cap = 200.0_f32;
-        let min_tab_w = tokens.metrics.min_hit_target_pt.max(48.0);
-
-        let mut natural_widths = Vec::with_capacity(tab_count);
-        for (idx, tab) in rs.tabs.iter().enumerate() {
-            let f = if idx == active_idx { bold_tab_font.clone() } else { body_font.clone() };
-            let g = ui.fonts_mut(|fonts| fonts.layout_no_wrap(tab.title.clone(), f, tokens.text_primary));
-            let cap = if idx == active_idx { active_cap } else { inactive_cap };
-            let w = (g.size().x + tab_pad_x * 2.0 + 1.0).clamp_or_lo(min_tab_w.min(avail_strip_w.max(min_tab_w)), cap);
-            natural_widths.push(w);
-        }
-
-        let all_sum: f32 = natural_widths.iter().sum::<f32>() + gap * (tab_count.saturating_sub(1) as f32);
-        let mut visible_indices: Vec<usize> = Vec::with_capacity(tab_count);
-        let mut hidden_tabs: Vec<(usize, String, String)> = Vec::new();
-        let overflow_btn_w = 48.0_f32;
-        let needs_overflow = tab_count > 1 && all_sum > avail_strip_w + 0.5;
-
-        if !needs_overflow {
-            visible_indices.extend(0..tab_count);
-        } else {
-            let strip_budget = (avail_strip_w - overflow_btn_w - gap).max(0.0);
-            let active_w = natural_widths.get(active_idx).copied().unwrap_or(min_tab_w).min(strip_budget.max(min_tab_w));
-            let mut rem = (strip_budget - active_w).max(0.0);
-            let mut keep = vec![false; tab_count];
-            if active_idx < tab_count {
-                keep[active_idx] = true;
-            }
-            for (idx, &w) in natural_widths.iter().enumerate() {
-                if idx == active_idx {
-                    continue;
-                }
-                let cost = w + gap;
-                if cost <= rem + 0.5 {
-                    keep[idx] = true;
-                    rem = (rem - cost).max(0.0);
-                }
-            }
-            for (idx, tab) in rs.tabs.iter().enumerate() {
-                if keep[idx] {
-                    visible_indices.push(idx);
-                } else {
-                    hidden_tabs.push((idx, tab.id.clone(), tab.title.clone()));
-                }
-            }
-        }
-
-        let tab_h = hdr_rect.height();
-        for idx in visible_indices {
-            let tab = &rs.tabs[idx];
-            let selected = idx == active_idx;
-            let w = if selected && needs_overflow {
-                natural_widths[idx].min((avail_strip_w - overflow_btn_w - gap).max(min_tab_w))
-            } else {
-                natural_widths[idx]
-            };
-            let wid = format!("result.tab.{}", tab.id);
-            let (_, clicked) = underline_tab_button(
-                ui,
-                tokens,
-                meta,
-                &wid,
-                &tab.title,
-                w,
-                tab_h,
-                selected,
-                enabled,
-                Some(json!({ "selected": selected, "index": idx, "tab_id": tab.id })),
-            );
-            if clicked && !selected {
-                active_idx = idx;
-                select_result_tab_for_sheet(state, &rs.id, idx, is_primary_sheet, intents);
-            }
-        }
-
-        if needs_overflow && !hidden_tabs.is_empty() {
-            let badge_lbl = format!("⋯ +{}", hidden_tabs.len());
-            let ov_tip = format!("{} (+{})", tr(&app.locale, "toolbar.overflow"), hidden_tabs.len());
-            let (mut ov_resp, ov_clicked) =
-                ghost_action_button(ui, tokens, meta, "result.tabs.overflow", &badge_lbl, None, state.tab_overflow_open, enabled, ZLayer::Workspace);
-            ov_resp = show_tooltip(
-                &ov_resp,
-                tokens,
-                TooltipSpec {
-                    title: tr(&app.locale, "toolbar.overflow"),
-                    shortcut: None,
-                    summary: Some(&ov_tip),
-                    disabled_reason: (!enabled).then_some("modal dialog is active"),
-                },
-            );
-            let anchor_rect = ov_resp.rect;
-            if ov_clicked {
-                state.tab_overflow_open = !state.tab_overflow_open;
-                if state.tab_overflow_open {
-                    state.source_picker_open_sheet = None;
-                    state.graph_picker_open_sheet = None;
-                }
-            }
-            if !enabled {
-                state.tab_overflow_open = false;
-            } else if state.tab_overflow_open
-                && let Some(picked_idx) = render_result_tabs_overflow_popup(
-                    ui.ctx(),
-                    ui.scope_id(),
-                    rs.id.as_str(),
+            if show_pane_edit_params {
+                let edit_enabled = enabled && !rs.is_imported();
+                let (mut edit_resp, edit_clicked) = ghost_action_button(
+                    ui,
                     tokens,
-                    state,
-                    &hidden_tabs,
-                    active_idx,
-                    anchor_rect,
                     meta,
-                )
-            {
-                active_idx = picked_idx;
-                select_result_tab_for_sheet(state, &rs.id, picked_idx, is_primary_sheet, intents);
+                    "result.edit_params",
+                    edit_lbl,
+                    Some("ui.editParams.open"),
+                    false,
+                    edit_enabled,
+                    ZLayer::Workspace,
+                );
+                let edit_disabled_reason = if !enabled {
+                    Some("modal dialog is active")
+                } else if rs.is_imported() {
+                    Some("imported result snapshots are read-only")
+                } else {
+                    None
+                };
+                edit_resp = show_tooltip(
+                    &edit_resp,
+                    tokens,
+                    TooltipSpec {
+                        title: edit_lbl,
+                        shortcut: (!edit_shortcut.is_empty()).then_some(edit_shortcut.as_str()),
+                        summary: (!edit_summary.is_empty()).then_some(edit_summary),
+                        disabled_reason: edit_disabled_reason,
+                    },
+                );
+                let _ = edit_resp;
+                if edit_clicked && edit_enabled {
+                    intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str() }));
+                }
             }
-        } else {
-            state.tab_overflow_open = false;
-        }
-    });
+            if let Some((wid, lbl, diag_kind)) = diag_graph_btn {
+                let (diag_resp, diag_clicked) =
+                    ghost_action_button(ui, tokens, meta, wid, lbl, Some("graph.create"), false, enabled, ZLayer::Workspace);
+                let _ = show_tooltip(
+                    &diag_resp,
+                    tokens,
+                    TooltipSpec { title: lbl, shortcut: None, summary: Some(lbl), disabled_reason: (!enabled).then_some("modal dialog is active") },
+                );
+                if diag_clicked && enabled {
+                    intents.push(UiIntent::EngineCommand {
+                        command_id: String::from("graph.create"),
+                        params: json!({
+                            "data_sheet_id": rs.id.as_str(),
+                            "kind": curvebook_doc::GraphKind::Diagnostic(diag_kind),
+                            "initialized": true,
+                        }),
+                    });
+                }
+            }
+        });
+    }
+
+    render_results_tab_strip(
+        ui,
+        app,
+        rs,
+        state,
+        tokens,
+        enabled,
+        is_primary_sheet,
+        &mut active_idx,
+        hdr_rect,
+        tabs_area_rect,
+        &body_font,
+        gap,
+        meta,
+        intents,
+    );
     report.active_tab_index = active_idx;
 
     let body_rect = Rect::from_min_max(pos2(avail.left(), hdr_rect.bottom()), avail.max);

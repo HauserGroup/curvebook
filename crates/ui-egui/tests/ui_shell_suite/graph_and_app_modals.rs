@@ -330,6 +330,28 @@ fn secondary_graph_and_layout_modals_render_with_legacy_ids() -> BoxRes {
 }
 
 #[test]
+fn layout_composer_backdrop_keeps_its_callout_draft() -> BoxRes {
+    let SeededFixture { mut app, layout_id, .. } = seed_paired_column_and_graphs()?;
+    let doc = app.document().clone();
+    assert!(app.canvas_dialogs.open_page_layout_composer(&doc, &layout_id));
+    app.sync_views();
+    let mut driver = ShellFixture::driver_at(app, 1440.0, 960.0);
+    let backdrop = Pos2::new(20.0, 150.0);
+    assert!(!driver.frame_meta().find_by_widget_id("dialog.page_layout_composer").ok_or("missing composer")?.clipped_rect.contains(backdrop));
+    driver.click_widget_id("layout.callout_input")?;
+    driver.type_text("Replicates from the second run")?;
+    driver.click_at(backdrop)?;
+    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::PageLayoutComposer { .. }));
+    driver.click_widget_id("layout.add_callout")?;
+    driver.click_widget_id("modal.ok")?;
+    let layout = driver.state().app.document().layout_sheet(&layout_id).ok_or("missing edited layout")?;
+    assert!(layout.spec.items.iter().any(|item| matches!(
+        item, curvebook_doc::LayoutItem::TextCallout { markdown, .. } if markdown == "Replicates from the second run"
+    )));
+    Ok(())
+}
+
+#[test]
 fn export_conditional_formats_print_recovery_unsaved_and_find_replace() -> BoxRes {
     let SeededFixture { app: base_app, col_id, col_gid, layout_id, .. } = seed_paired_column_and_graphs()?;
 

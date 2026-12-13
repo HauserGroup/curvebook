@@ -322,6 +322,7 @@ fn sweep_valid_info_analysis_and_graph_commands(s: &mut Session, covered: &mut B
                 "edit.pasteImage",
                 json!({ "target_sheet_id": "lay-1", "panel_id": "img-sweep-pasted", "bytes_base64": SAMPLE_PNG_2X2_B64, "bounds_pt": [60.0, 170.0, 32.0, 32.0] }),
             ),
+            ("layout.removePanel", json!({ "sheet_id": "lay-1", "panel_id": "img-sweep-pasted" })),
         ],
     )
 }
@@ -549,11 +550,13 @@ fn run_targeted_hostile_cases(base: &Session, command_id: &str) {
             json!({ "sheet_id": "gr-seed", "result_sheet_id": "res-anova-seed", "alpha_override": 1.5 }),
             json!({ "sheet_id": "gr-seed", "result_sheet_id": "res-anova-seed", "font_size_pt": 0.0 }),
         ],
-        "layout.create" | "layout.addPanel" | "layout.alignOrigins" | "layout.equalizeScaling" | "layout.reorderPanel" => vec![
-            json!({ "sheet_id": "", "preset": "nonexistent" }),
-            json!({ "sheet_id": "missing-layout", "kind": "graph", "graph_sheet_id": "gr-seed", "bounds_pt": ["bad"] }),
-            json!({ "sheet_id": "lay-seed", "mode": "explicit_percent", "percent": 0.5, "panel_index": 999, "action": "invalid_action" }),
-        ],
+        "layout.create" | "layout.addPanel" | "layout.alignOrigins" | "layout.equalizeScaling" | "layout.reorderPanel" | "layout.removePanel" => {
+            vec![
+                json!({ "sheet_id": "", "preset": "nonexistent" }),
+                json!({ "sheet_id": "missing-layout", "kind": "graph", "graph_sheet_id": "gr-seed", "bounds_pt": ["bad"] }),
+                json!({ "sheet_id": "lay-seed", "mode": "explicit_percent", "percent": 0.5, "panel_index": 999, "action": "invalid_action" }),
+            ]
+        }
         "edit.pasteResultTable" => vec![
             json!({}),
             json!({ "source_sheet_id": "missing-res", "target_sheet_id": "gr-seed" }),

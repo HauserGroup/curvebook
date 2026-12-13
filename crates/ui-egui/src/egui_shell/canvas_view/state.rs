@@ -243,7 +243,7 @@ impl CanvasOverlayCtx<'_> {
     }
 
     pub(super) fn push_scene_paste_table(&self, target_sheet_id: &SheetId, scene_anchor: [f64; 2], intents: &mut PendingUiIntents) {
-        let Some(copied) = self.app.interaction.last_copied_result_table.as_ref() else {
+        let Some(copied) = self.app.interaction.last_copied_result_table.as_ref().filter(|copied| !copied.has_unselected_cells) else {
             return;
         };
         let mut params = serde_json::Map::new();

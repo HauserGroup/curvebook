@@ -171,7 +171,7 @@ fn in_window_menus_and_native_mode_inspect_coordinate_parity() -> Result<(), Box
     for &use_bundled_fonts in &[false, true] {
         for &in_window_menus in &[true, false] {
             for &scale in &[1.0_f64, 1.5] {
-                let (logical_w, logical_h) = (1120.0_f32, 680.0_f32);
+                let (logical_w, logical_h) = (1200.0_f32, 680.0_f32);
                 let initial = ViewportMetrics::new(f64::from(logical_w), f64::from(logical_h), scale);
                 let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
                     in_window_menus,

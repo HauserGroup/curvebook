@@ -143,7 +143,12 @@ fn resolve_survival_banner(surv: &SurvivalAnalysisSpec) -> (String, String) {
             (String::from("Parameters: Kaplan-Meier Survival"), format!("Product-limit KM ({summary})"))
         }
         SurvivalAnalysisSpec::CoxProportionalHazards { tie_method, predictor_columns, .. } => {
-            (String::from("Parameters: Cox Proportional Hazards"), format!("Cox PH ({} covariates, {:?} ties)", predictor_columns.len(), tie_method))
+            let ties_label = match tie_method {
+                curvebook_doc::CoxTieMethod::Breslow => "Breslow",
+                curvebook_doc::CoxTieMethod::Efron => "Efron",
+                curvebook_doc::CoxTieMethod::Exact => "Exact",
+            };
+            (String::from("Parameters: Cox Proportional Hazards"), format!("Cox PH ({} covariates, {ties_label} ties)", predictor_columns.len()))
         }
     }
 }
@@ -169,10 +174,27 @@ fn resolve_multivariate_banner(mv: &MultivariateSpec, alpha: f64) -> (String, St
             };
             (String::from("Parameters: Correlation Matrix"), format!("{label} pairwise matrix (α={alpha:.3})"))
         }
-        MultivariateSpec::Clustering { k_means_k, distance, linkage, .. } => (
-            String::from("Parameters: Clustering & Dendrogram"),
-            format!("{:?} / {:?}{}", distance, linkage, k_means_k.map_or_else(String::new, |k| format!(" + k-means (k={k})"))),
-        ),
+        MultivariateSpec::Clustering { k_means_k, distance, linkage, .. } => {
+            let dist_label = match distance {
+                curvebook_doc::ClusterDistance::Euclidean => "Euclidean",
+                curvebook_doc::ClusterDistance::Manhattan => "Manhattan",
+                curvebook_doc::ClusterDistance::Pearson => "Pearson",
+                curvebook_doc::ClusterDistance::Cosine => "Cosine",
+            };
+            let link_label = match linkage {
+                curvebook_doc::ClusterLinkage::Ward => "Ward",
+                curvebook_doc::ClusterLinkage::Complete => "Complete",
+                curvebook_doc::ClusterLinkage::Single => "Single",
+                curvebook_doc::ClusterLinkage::Upgma => "Average (UPGMA)",
+                curvebook_doc::ClusterLinkage::Wpgma => "Weighted Average (WPGMA)",
+                curvebook_doc::ClusterLinkage::Centroid => "Centroid (UPGMC)",
+                curvebook_doc::ClusterLinkage::Median => "Median (WPGMC)",
+            };
+            (
+                String::from("Parameters: Clustering & Dendrogram"),
+                format!("{dist_label} / {link_label}{}", k_means_k.map_or_else(String::new, |k| format!(" + k-means (k={k})"))),
+            )
+        }
         MultivariateSpec::MultipleImputation { imputations_m, response_column, .. } => (
             String::from("Parameters: Multiple Imputation (Rubin MICE)"),
             format!("m={imputations_m} imputations{}", if response_column.is_some() { " + pooled GLM" } else { "" }),
@@ -361,12 +383,17 @@ fn resolve_descriptive_banner(d: &curvebook_doc::DescriptiveSpec, is_pre_summari
             None => String::new(),
         }
     };
+    let agg_label = match d.aggregation {
+        curvebook_doc::SubcolumnAggregation::RowMeans => "Row Means",
+        curvebook_doc::SubcolumnAggregation::PerSubcolumn => "Per Subcolumn",
+        curvebook_doc::SubcolumnAggregation::PooledGrandSample => "Pooled Grand Sample",
+    };
     let summary = if d.normality_only {
-        format!("{:?} | Normality & lognormality battery{qq}", d.aggregation)
+        format!("{agg_label} | Normality & lognormality battery{qq}")
     } else if d.run_normality_battery {
-        format!("{:?} + Normality battery{qq}{boot}", d.aggregation)
+        format!("{agg_label} + Normality battery{qq}{boot}")
     } else {
-        format!("{:?}{qq}{boot}", d.aggregation)
+        format!("{agg_label}{qq}{boot}")
     };
     (title, summary)
 }

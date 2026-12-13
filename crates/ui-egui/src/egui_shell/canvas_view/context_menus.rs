@@ -46,8 +46,12 @@ pub(super) fn render_graph_context_menu(
     let target_is_table =
         opt_ann_idx.and_then(|i| gs.spec.annotations.get(i)).is_some_and(|a| matches!(a, GraphAnnotation::EmbeddedResultTable { .. }));
     let target_is_image = opt_ann_idx.and_then(|i| gs.spec.annotations.get(i)).is_some_and(|a| matches!(a, GraphAnnotation::EmbeddedImage { .. }));
-    let has_copied_table = ov.app.interaction.last_copied_result_table.is_some();
     let locale = ov.tokens.locale;
+    let paste_disabled = match ov.app.interaction.last_copied_result_table.as_ref() {
+        Some(copied) if copied.has_unselected_cells => Some(tr(locale, "r13.canvas.paste_table_contiguous")),
+        Some(_) => None,
+        None => Some("Copy a result table selection first"),
+    };
 
     let mut entries = vec![
         ActionMenuEntry::Item(ActionMenuItem::menu_item("canvas.graph_ctx.copy_image", tr(locale, "menu.edit.copy")).command_id(Some("edit.copy"))),
@@ -55,8 +59,8 @@ pub(super) fn render_graph_context_menu(
         ActionMenuEntry::Item(
             ActionMenuItem::menu_item("canvas.graph_ctx.paste_table", tr(locale, "r13.canvas.paste_table"))
                 .command_id(Some("edit.pasteResultTable"))
-                .enabled(has_copied_table)
-                .disabled_reason((!has_copied_table).then_some("Copy a result table selection first")),
+                .enabled(paste_disabled.is_none())
+                .disabled_reason(paste_disabled),
         ),
         ActionMenuEntry::Item(
             ActionMenuItem::menu_item("canvas.graph_ctx.paste_image", tr(locale, "r13.canvas.paste_image")).command_id(Some("edit.pasteImage")),
@@ -142,6 +146,7 @@ pub(super) fn render_graph_context_menu(
 #[derive(Clone, Copy)]
 enum LayoutCtxAction<'a> {
     Reorder(usize, &'a str),
+    RemovePanel(usize),
     CopyImage,
     FormatTable(usize),
     FormatImage(usize),
@@ -218,6 +223,12 @@ pub(super) fn render_layout_context_menu_popup(
             ));
             actions.push(Some(LayoutCtxAction::FormatImage(panel_idx)));
         }
+        entries.push(ActionMenuEntry::Item(
+            ActionMenuItem::menu_item("canvas.layout_ctx.remove_panel", "Remove").command_id(Some("layout.removePanel")),
+        ));
+        actions.push(Some(LayoutCtxAction::RemovePanel(panel_idx)));
+        entries.push(ActionMenuEntry::Separator);
+        actions.push(None);
     }
 
     entries.push(ActionMenuEntry::Item(
@@ -267,6 +278,19 @@ pub(super) fn render_layout_context_menu_popup(
         match *action {
             LayoutCtxAction::Reorder(panel_idx, action_str) => {
                 intents.push_engine("layout.reorderPanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": panel_idx, "action": action_str }));
+            }
+            LayoutCtxAction::RemovePanel(panel_idx) => {
+                if state.selected_panel_index == Some(panel_idx) {
+                    state.selected_panel_index = None;
+                } else if let Some(sel) = state.selected_panel_index
+                    && sel > panel_idx
+                {
+                    state.selected_panel_index = Some(sel - 1);
+                }
+                if state.editing_textbox.as_ref().is_some_and(|e| e.sheet_id == ls.id && e.annotation_index == panel_idx) {
+                    state.editing_textbox = None;
+                }
+                intents.push_engine("layout.removePanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": panel_idx }));
             }
             LayoutCtxAction::CopyImage => intents.push(UiIntent::WorkspaceCopy { dpi: crate::FIGURE_CLIPBOARD_DPI }),
             LayoutCtxAction::FormatTable(panel_idx) => {

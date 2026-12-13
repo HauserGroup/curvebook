@@ -181,7 +181,7 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
                 stroke_width_pt: 0.75,
             }
         } else {
-            diag_circle_marker(primary, 5.0, 0.6)
+            diag_circle_marker(&graph.spec, primary, 5.0, 0.6)
         };
         let center_pt = PointPt::new(px, py);
         emit_marker(&mut scene.primitives, center_pt, &marker, Some(r));

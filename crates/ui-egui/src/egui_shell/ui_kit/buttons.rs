@@ -16,6 +16,8 @@ pub enum ButtonRole {
     Ghost,
     /// `button_bg` fill at rest; `1 pt` border in `HighContrast` (`control_stroke`).
     Secondary,
+    /// Secondary destructive action: `error` text on `button_bg` at rest, `error_bg` on hover/press (`V2.3`).
+    DestructiveSecondary,
     /// On/off toggle: transparent at rest in `Light`/`Dark` (`button_bg` + `1 pt` border in `HighContrast`), `active_bg` fill + `1 pt` `accent` outline when selected across all themes (`V2.3`, `V7.4`).
     Toggle,
     /// Swatch or card picker: `hover_bg` on hover, `active_bg` + `1 pt` accent outline when selected.
@@ -98,7 +100,9 @@ pub(crate) fn role_colors(
                     (Color32::TRANSPARENT, Stroke::NONE)
                 }
             }
-            ButtonRole::Primary | ButtonRole::Secondary => (tokens.panel_bg, control_stroke(tokens, false, false, false)),
+            ButtonRole::Primary | ButtonRole::Secondary | ButtonRole::DestructiveSecondary => {
+                (tokens.panel_bg, control_stroke(tokens, false, false, false))
+            }
         };
     }
     let bg = match role {
@@ -110,7 +114,11 @@ pub(crate) fn role_colors(
             }
         }
         ButtonRole::Ghost | ButtonRole::Toggle | ButtonRole::Picker => {
-            if pressed || selected {
+            if pressed {
+                tokens.active_bg
+            } else if selected && hovered {
+                tokens.hover_bg
+            } else if selected {
                 tokens.active_bg
             } else if hovered {
                 tokens.hover_bg
@@ -129,6 +137,13 @@ pub(crate) fn role_colors(
                 tokens.button_bg
             }
         }
+        ButtonRole::DestructiveSecondary => {
+            if pressed || hovered {
+                tokens.error_bg
+            } else {
+                tokens.button_bg
+            }
+        }
     };
     let stroke = if let Some(ov) = border_override {
         Stroke::new(1.5, ov)
@@ -137,15 +152,31 @@ pub(crate) fn role_colors(
             ButtonRole::Primary => Stroke::NONE,
             ButtonRole::Ghost => {
                 if (pressed || selected || hovered) && high_contrast {
-                    Stroke::new(tokens.metrics.stroke_thin_pt, if selected { tokens.accent } else { tokens.hover_border })
+                    Stroke::new(
+                        tokens.metrics.stroke_thin_pt,
+                        if selected && hovered && !pressed {
+                            tokens.accent_hover
+                        } else if selected {
+                            tokens.accent
+                        } else {
+                            tokens.hover_border
+                        },
+                    )
                 } else {
                     Stroke::NONE
                 }
             }
             ButtonRole::Secondary => control_stroke(tokens, true, false, hovered || pressed),
+            ButtonRole::DestructiveSecondary => {
+                if high_contrast {
+                    Stroke::new(tokens.metrics.stroke_thin_pt, if hovered || pressed { tokens.error } else { tokens.button_border })
+                } else {
+                    Stroke::NONE
+                }
+            }
             ButtonRole::Toggle | ButtonRole::Picker => {
                 if selected {
-                    Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent)
+                    Stroke::new(tokens.metrics.stroke_thin_pt, if hovered && !pressed { tokens.accent_hover } else { tokens.accent })
                 } else {
                     control_stroke(tokens, true, false, hovered || pressed)
                 }
@@ -166,7 +197,11 @@ pub fn paint_interactive_chrome(ui: &Ui, rect: Rect, tokens: &Tokens, spec: Inte
 pub fn paint_interactive_chrome_with_focus(ui: &Ui, rect: Rect, tokens: &Tokens, spec: InteractiveChromeSpec, has_focus: bool) {
     let bg = if !spec.enabled {
         spec.base_bg
-    } else if spec.pressed || spec.selected {
+    } else if spec.pressed {
+        tokens.active_bg
+    } else if spec.selected && spec.hovered {
+        tokens.hover_bg
+    } else if spec.selected {
         tokens.active_bg
     } else if spec.hovered {
         tokens.hover_bg
@@ -340,6 +375,8 @@ fn button_impl(
         tokens.text_disabled
     } else if role == ButtonRole::Primary {
         tokens.on_accent
+    } else if role == ButtonRole::DestructiveSecondary {
+        tokens.error
     } else if spec.selected {
         if spec.accent_text_when_selected { tokens.selected_accent_text() } else { tokens.text_strong }
     } else if spec.strong_text {
@@ -544,6 +581,8 @@ pub fn toolbar_action_button(
         tokens.text_disabled
     } else if spec.role == ButtonRole::Primary {
         tokens.on_accent
+    } else if spec.role == ButtonRole::DestructiveSecondary {
+        tokens.error
     } else if spec.selected {
         tokens.selected_accent_text()
     } else if resp.hovered() {
@@ -555,6 +594,8 @@ pub fn toolbar_action_button(
         tokens.text_disabled
     } else if spec.role == ButtonRole::Primary {
         tokens.on_accent
+    } else if spec.role == ButtonRole::DestructiveSecondary {
+        tokens.error
     } else if spec.selected || resp.hovered() {
         tokens.text_strong
     } else {
@@ -665,34 +706,93 @@ fn finalize_button_response(ui: &mut Ui, tokens: &Tokens, meta: Option<&mut Fram
     resp
 }
 
+/// Hover/press-aware wrapper around `egui::Button` that applies [`role_colors`] via scoped
+/// `ui.visuals_mut().widgets` instead of static `.fill(...)` / `.stroke(...)` overrides.
+pub(crate) struct StyledEguiButton<'a> {
+    inner: egui::Button<'a>,
+    role: ButtonRole,
+    selected: bool,
+    rest_bg_override: Option<Color32>,
+}
+
+impl<'a> StyledEguiButton<'a> {
+    #[must_use]
+    pub(crate) fn corner_radius(mut self, corner_radius: impl Into<CornerRadius>) -> Self {
+        self.inner = self.inner.corner_radius(corner_radius);
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn min_size(mut self, min_size: Vec2) -> Self {
+        self.inner = self.inner.min_size(min_size);
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn shortcut_text(mut self, shortcut_text: impl Into<egui::WidgetText>) -> Self {
+        self.inner = self.inner.shortcut_text(shortcut_text);
+        self
+    }
+
+    /// Override only the resting fill while preserving hover and press feedback.
+    #[must_use]
+    pub(crate) fn fill(mut self, fill: impl Into<Color32>) -> Self {
+        self.rest_bg_override = Some(fill.into());
+        self
+    }
+}
+
+fn role_fg_color(tokens: &Tokens, role: ButtonRole, selected: bool, hovered: bool) -> Color32 {
+    match role {
+        ButtonRole::Primary => tokens.on_accent,
+        ButtonRole::DestructiveSecondary => tokens.error,
+        _ if selected || hovered => tokens.text_strong,
+        _ => tokens.text_primary,
+    }
+}
+
+impl egui::Widget for StyledEguiButton<'_> {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let t = Tokens::get(ui.ctx());
+        let (default_rest_bg, rest_stroke) = role_colors(&t, self.role, self.selected, true, false, false, None);
+        let rest_bg = self.rest_bg_override.unwrap_or(default_rest_bg);
+        let (hover_bg, hover_stroke) = role_colors(&t, self.role, self.selected, true, true, false, None);
+        let (active_bg, active_stroke) = role_colors(&t, self.role, self.selected, true, true, true, None);
+        let (disabled_bg, disabled_stroke) = role_colors(&t, self.role, self.selected, false, false, false, None);
+        let rest_fg = role_fg_color(&t, self.role, self.selected, false);
+        let hover_fg = role_fg_color(&t, self.role, self.selected, true);
+
+        let saved_widgets = ui.visuals().widgets.clone();
+        {
+            let w = &mut ui.visuals_mut().widgets;
+            w.inactive.bg_fill = rest_bg;
+            w.inactive.weak_bg_fill = rest_bg;
+            w.inactive.bg_stroke = rest_stroke;
+            w.inactive.fg_stroke = Stroke::new(1.0, rest_fg);
+
+            w.hovered.bg_fill = hover_bg;
+            w.hovered.weak_bg_fill = hover_bg;
+            w.hovered.bg_stroke = hover_stroke;
+            w.hovered.fg_stroke = Stroke::new(1.0, hover_fg);
+
+            w.active.bg_fill = active_bg;
+            w.active.weak_bg_fill = active_bg;
+            w.active.bg_stroke = active_stroke;
+            w.active.fg_stroke = Stroke::new(1.0, hover_fg);
+
+            w.noninteractive.bg_fill = disabled_bg;
+            w.noninteractive.weak_bg_fill = disabled_bg;
+            w.noninteractive.bg_stroke = disabled_stroke;
+            w.noninteractive.fg_stroke = Stroke::new(1.0, t.text_disabled);
+        }
+        let resp = ui.add(self.inner);
+        ui.visuals_mut().widgets = saved_widgets;
+        resp
+    }
+}
+
 /// Canonical `egui::Button` styled from [`Tokens`] and [`ButtonRole`] for inline `ui.add_enabled`
 /// and `MenuBar` `.shortcut_text()` contexts (`docs/design-language.md` V6.3, §7).
-pub(crate) fn egui_button<'a>(ui: &Ui, text: impl Into<egui::WidgetText>, role: ButtonRole, selected: bool) -> egui::Button<'a> {
-    let t = Tokens::get(ui.ctx());
-    let btn = egui::Button::new(text).selected(selected);
-    match role {
-        ButtonRole::Primary => {
-            let (bg, stroke) = role_colors(&t, ButtonRole::Primary, false, true, false, false, None);
-            btn.fill(bg).stroke(if stroke == Stroke::NONE { Stroke::new(1.0, bg) } else { stroke })
-        }
-        ButtonRole::Toggle | ButtonRole::Picker if selected => {
-            let (bg, stroke) = role_colors(&t, role, true, true, false, false, None);
-            btn.fill(bg).stroke(stroke)
-        }
-        ButtonRole::Ghost => btn.fill(Color32::TRANSPARENT).stroke(Stroke::NONE),
-        ButtonRole::Secondary => {
-            if matches!(t.mode, crate::theme::UiThemeMode::HighContrast) {
-                btn.fill(t.button_bg)
-            } else {
-                btn.fill(t.button_bg).stroke(Stroke::NONE)
-            }
-        }
-        ButtonRole::Toggle | ButtonRole::Picker => {
-            if matches!(t.mode, crate::theme::UiThemeMode::HighContrast) {
-                btn.fill(t.button_bg)
-            } else {
-                btn.fill(Color32::TRANSPARENT).stroke(Stroke::NONE)
-            }
-        }
-    }
+pub(crate) fn egui_button<'a>(_ui: &Ui, text: impl Into<egui::WidgetText>, role: ButtonRole, selected: bool) -> StyledEguiButton<'a> {
+    StyledEguiButton { inner: egui::Button::new(text), role, selected, rest_bg_override: None }
 }

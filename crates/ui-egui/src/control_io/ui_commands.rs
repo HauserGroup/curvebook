@@ -164,18 +164,12 @@ fn dispatch_ui_open_example(app: &mut UiApp, params: &Value) -> Result<Value, Co
 }
 
 fn dispatch_ui_app_feedback(app: &mut UiApp, _params: &Value) -> Result<Value, ControlCallError> {
-    let status = app.open_feedback_on_github().map_err(ControlCallError::from)?;
-    let availability = match status.availability {
-        crate::os_integration::OsAdapterAvailability::Submitted => "submitted",
-        crate::os_integration::OsAdapterAvailability::Read => "read",
-        crate::os_integration::OsAdapterAvailability::Cancelled => "cancelled",
-        crate::os_integration::OsAdapterAvailability::Unavailable => "unavailable",
-    };
+    app.canvas_dialogs.active_dialog = crate::dialogs_canvas::ActiveDialog::None;
+    app.egui_views.app_modals.shell_action = Some(crate::egui_shell::app_modals::ShellActionModal::HelpLinks);
     Ok(json!({
+        "dialog": "HelpAndFeedback",
+        "open": true,
         "url": crate::GITHUB_FEEDBACK_URL,
-        "opened": status.available,
-        "availability": availability,
-        "detail": status.detail,
     }))
 }
 

@@ -516,7 +516,10 @@ pub fn verify_r13_matrix_and_accesskit(
                 let outside = egui::pos2(4.0, (h_pt as f32) * 0.5);
                 drv.wheel_at(outside, egui::vec2(0.0, -60.0))?;
                 drv.click_at(outside)?;
-                ensure(drv.state().outside_click_captured, format!("{cmd_id} `{locale}` click capture"))?;
+                // Either the scrim captured the click while keeping the modal open, or #33 cleanly
+                // dismissed an unchanged modal on outside click.
+                let dismissed_cleanly = drv.state().app.canvas_dialogs.active_dialog == curvebook_ui_egui::dialogs_canvas::ActiveDialog::None;
+                ensure(drv.state().outside_click_captured || dismissed_cleanly, format!("{cmd_id} `{locale}` click capture"))?;
                 ensure(drv.state().outside_wheel_captured, format!("{cmd_id} `{locale}` wheel capture"))?;
             }
         }

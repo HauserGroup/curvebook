@@ -65,8 +65,10 @@ pub(super) fn diag_points_xy_extents(pts: &[DiagPoint]) -> ((f64, f64), (f64, f6
     ((x_min, x_max), (y_min, y_max))
 }
 
-pub(super) fn diag_circle_marker(fill_color: Rgba8, size_pt: f64, stroke_width_pt: f64) -> MarkerStyle {
-    MarkerStyle { shape: MarkerShape::Circle, fill_mode: MarkerFillMode::Filled, size_pt, fill_color, stroke_color: Rgba8::WHITE, stroke_width_pt }
+pub(super) fn diag_circle_marker(spec: &GraphSpec, fill_color: Rgba8, size_pt: f64, legacy_stroke_width_pt: f64) -> MarkerStyle {
+    let legacy_v1 = matches!(spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let (stroke_color, stroke_width_pt) = if legacy_v1 { (Rgba8::WHITE, legacy_stroke_width_pt) } else { (fill_color, 0.0) };
+    MarkerStyle { shape: MarkerShape::Circle, fill_mode: MarkerFillMode::Filled, size_pt, fill_color, stroke_color, stroke_width_pt }
 }
 
 pub(super) struct DiagScatterStyle<'a> {

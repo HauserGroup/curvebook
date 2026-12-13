@@ -27,22 +27,91 @@ pub(super) fn parse_drag_value_localized(raw: &str, suffix: &str, preset: &Local
     parse_localized_number_input(stripped, preset)
 }
 
+struct LocalizedNumericStepper<'a> {
+    val: &'a mut f64,
+    range: std::ops::RangeInclusive<f64>,
+    step: f64,
+    suffix: &'a str,
+    preset: LocalePreset,
+}
+
+impl egui::Widget for LocalizedNumericStepper<'_> {
+    fn ui(self, ui: &mut Ui) -> egui::Response {
+        let lo = *self.range.start();
+        let hi = *self.range.end();
+        let step = if self.step.is_finite() && self.step > 0.0 { self.step } else { 1.0 };
+        let id = ui.next_auto_id().with("localized_stepper");
+        let text_id = id.with("text");
+        let formatted = format!("{}{}", format_drag_value_localized(*self.val, &self.preset), self.suffix);
+        let has_focus = ui.ctx().memory(|m| m.has_focus(text_id));
+        let mut draft = ui.ctx().data_mut(|d| {
+            let stored = d.get_temp_mut_or_insert_with::<String>(id, || formatted.clone());
+            if !has_focus {
+                *stored = formatted.clone();
+            }
+            stored.clone()
+        });
+
+        let mut changed = false;
+        let inner = ui.horizontal(|row| {
+            row.spacing_mut().item_spacing.x = 2.0;
+            let btn_sz = egui::vec2(20.0, 22.0);
+            let dec_resp =
+                row.add(crate::egui_shell::ui_kit::egui_button(row, "−", crate::egui_shell::ui_kit::ButtonRole::Secondary, false).min_size(btn_sz));
+            if dec_resp.clicked() {
+                let next = (*self.val - step).clamp_or_lo(lo, hi);
+                if (next - *self.val).abs() > f64::EPSILON {
+                    *self.val = next;
+                    draft = format!("{}{}", format_drag_value_localized(*self.val, &self.preset), self.suffix);
+                    changed = true;
+                }
+            }
+
+            let text_w = (row.available_width() - 24.0).clamp_or_lo(76.0, 96.0);
+            let te_resp =
+                row.add_sized(egui::vec2(text_w, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut draft).id(text_id).clip_text(true));
+            if te_resp.changed()
+                && let Some(parsed) = parse_drag_value_localized(&draft, self.suffix, &self.preset)
+            {
+                let clamped = parsed.clamp_or_lo(lo, hi);
+                if (clamped - *self.val).abs() > f64::EPSILON {
+                    *self.val = clamped;
+                    changed = true;
+                }
+            }
+
+            let inc_resp =
+                row.add(crate::egui_shell::ui_kit::egui_button(row, "+", crate::egui_shell::ui_kit::ButtonRole::Secondary, false).min_size(btn_sz));
+            if inc_resp.clicked() {
+                let next = (*self.val + step).clamp_or_lo(lo, hi);
+                if (next - *self.val).abs() > f64::EPSILON {
+                    *self.val = next;
+                    draft = format!("{}{}", format_drag_value_localized(*self.val, &self.preset), self.suffix);
+                    changed = true;
+                }
+            }
+
+            te_resp
+        });
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(id, draft);
+        });
+        let mut resp = inner.inner;
+        if changed {
+            resp.mark_changed();
+        }
+        resp
+    }
+}
+
 fn localized_drag_value<'a>(
     val: &'a mut f64,
     range: std::ops::RangeInclusive<f64>,
     speed: f64,
     suffix: &'a str,
     preset: &LocalePreset,
-) -> egui::DragValue<'a> {
-    let fmt_preset = preset.clone();
-    let parse_preset = preset.clone();
-    let suffix_owned = suffix.to_owned();
-    egui::DragValue::new(val)
-        .range(range)
-        .speed(speed)
-        .suffix(suffix)
-        .custom_formatter(move |v, _| format_drag_value_localized(v, &fmt_preset))
-        .custom_parser(move |raw| parse_drag_value_localized(raw, &suffix_owned, &parse_preset))
+) -> LocalizedNumericStepper<'a> {
+    LocalizedNumericStepper { val, range, step: speed, suffix, preset: preset.clone() }
 }
 
 fn localized_fixed1(val: f64, preset: &LocalePreset) -> String {
@@ -773,39 +842,51 @@ fn render_format_image_crop(
     let suffix = format_image_unit_suffix(active_unit);
     let speed = format_image_crop_speed(active_unit);
     ui.label(egui::RichText::new(format!("{} ({unit_short})", tr(gctx.locale, "r13.image.crop_insets"))).strong());
-    ui.horizontal_wrapped(|ui| {
-        ui.set_max_width(gctx.body_w);
-        let max_lr = (draft.bounds_pt.width - 2.0).max(0.0);
-        let max_tb = (draft.bounds_pt.height - 2.0).max(0.0);
-        let prev_crop = draft.crop;
-        let mut crop = draft.crop;
-        let mut changed = false;
+    let max_lr = (draft.bounds_pt.width - 2.0).max(0.0);
+    let max_tb = (draft.bounds_pt.height - 2.0).max(0.0);
+    let prev_crop = draft.crop;
+    let mut crop = draft.crop;
+    let mut changed = false;
 
-        for (wid, lbl, pt_ref, cap_pt) in [
-            ("format_image.crop.left", "L", &mut crop.left_pt, (max_lr - prev_crop.right_pt).max(0.0)),
-            ("format_image.crop.right", "R", &mut crop.right_pt, (max_lr - prev_crop.left_pt).max(0.0)),
-            ("format_image.crop.top", "T", &mut crop.top_pt, (max_tb - prev_crop.bottom_pt).max(0.0)),
-            ("format_image.crop.bottom", "B", &mut crop.bottom_pt, (max_tb - prev_crop.top_pt).max(0.0)),
-        ] {
-            ui.label(format!("{lbl}:"));
-            let mut disp = signed_points_to_unit(*pt_ref, active_unit).max(0.0);
-            let cap_disp = signed_points_to_unit(cap_pt, active_unit).max(0.0);
-            let dv = crate::egui_shell::ui_kit::input_border_scope(ui, gctx.tokens, |ui| {
-                ui.add_sized(egui::vec2(76.0, 24.0), localized_drag_value(&mut disp, 0.0..=cap_disp, speed, suffix, &gctx.app.locale_preset))
-            });
-            let rec_val = format!("{}{suffix}", format_drag_value_localized(disp, &gctx.app.locale_preset));
-            gctx.form(ui).record_input(&dv, wid, lbl, &rec_val, true);
-            if dv.changed() {
-                *pt_ref = signed_unit_to_points(disp, active_unit).max(0.0);
-                changed = true;
+    for pair in [
+        [
+            ("format_image.crop.left", "L", crop.left_pt, (max_lr - prev_crop.right_pt).max(0.0), 0usize),
+            ("format_image.crop.right", "R", crop.right_pt, (max_lr - prev_crop.left_pt).max(0.0), 1usize),
+        ],
+        [
+            ("format_image.crop.top", "T", crop.top_pt, (max_tb - prev_crop.bottom_pt).max(0.0), 2usize),
+            ("format_image.crop.bottom", "B", crop.bottom_pt, (max_tb - prev_crop.top_pt).max(0.0), 3usize),
+        ],
+    ] {
+        ui.horizontal(|ui| {
+            ui.set_max_width(gctx.body_w);
+            for (wid, lbl, cur_pt, cap_pt, slot) in pair {
+                ui.label(format!("{lbl}:"));
+                let mut disp = signed_points_to_unit(cur_pt, active_unit).max(0.0);
+                let cap_disp = signed_points_to_unit(cap_pt, active_unit).max(0.0);
+                let dv = crate::egui_shell::ui_kit::input_border_scope(ui, gctx.tokens, |ui| {
+                    ui.add_sized(egui::vec2(76.0, 24.0), localized_drag_value(&mut disp, 0.0..=cap_disp, speed, suffix, &gctx.app.locale_preset))
+                });
+                let rec_val = format!("{}{suffix}", format_drag_value_localized(disp, &gctx.app.locale_preset));
+                gctx.form(ui).record_input(&dv, wid, lbl, &rec_val, true);
+                if dv.changed() {
+                    let next_pt = signed_unit_to_points(disp, active_unit).max(0.0);
+                    match slot {
+                        0 => crop.left_pt = next_pt,
+                        1 => crop.right_pt = next_pt,
+                        2 => crop.top_pt = next_pt,
+                        _ => crop.bottom_pt = next_pt,
+                    }
+                    changed = true;
+                }
             }
-        }
-        if changed {
-            clamp_image_crop_to_bounds(&mut crop, draft.bounds_pt.width, draft.bounds_pt.height);
-            draft.crop = crop;
-            *dirty = true;
-        }
-    });
+        });
+    }
+    if changed {
+        clamp_image_crop_to_bounds(&mut crop, draft.bounds_pt.width, draft.bounds_pt.height);
+        draft.crop = crop;
+        *dirty = true;
+    }
 
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {

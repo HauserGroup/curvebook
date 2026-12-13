@@ -130,7 +130,7 @@ pub(in crate::multivariate_layout) fn compile_residual_vs_row_plot(
         &pts,
         &x_axis,
         &y_axis,
-        &DiagScatterStyle { base_marker: diag_circle_marker(color, 4.8, 0.5), x_summary_label: "Row", y_summary_label: "Residual" },
+        &DiagScatterStyle { base_marker: diag_circle_marker(&graph.spec, color, 4.8, 0.5), x_summary_label: "Row", y_summary_label: "Residual" },
     );
 
     Ok(())

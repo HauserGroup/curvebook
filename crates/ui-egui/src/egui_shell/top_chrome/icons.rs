@@ -63,8 +63,78 @@ pub(super) fn paint_toolbar_divider(ui: &mut egui::Ui, tokens: &Tokens, height_p
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum BrandHomeGridAction {
     None,
-    OpenAbout,
     ToggleLauncher,
+}
+
+pub(super) fn render_brand_mark_cell(ui: &mut egui::Ui, app: &UiApp, tokens: &Tokens, cell: f32, enabled: bool, meta: &mut FrameInspectMeta) -> bool {
+    let m = tokens.metrics;
+    let about_label = tr(&app.locale, "menu.help.about");
+    let (logo_rect, logo_resp) = ui.allocate_exact_size(Vec2::splat(cell), if enabled { Sense::click() } else { Sense::hover() });
+    let logo_resp = logo_resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
+    let logo_radius = crate::egui_shell::ui_kit::nested_corner_radius(m.radius_lg, 2.0, tokens);
+    paint_interactive_chrome_with_focus(
+        ui,
+        logo_rect,
+        tokens,
+        InteractiveChromeSpec {
+            radius: logo_radius,
+            base_bg: Color32::TRANSPARENT,
+            base_border: None,
+            hovered: logo_resp.hovered(),
+            selected: false,
+            pressed: logo_resp.is_pointer_button_down_on(),
+            enabled,
+        },
+        logo_resp.has_focus(),
+    );
+    let logo_fg = if !enabled {
+        tokens.text_disabled
+    } else if logo_resp.hovered() {
+        tokens.text_strong
+    } else {
+        tokens.text_primary
+    };
+    let logo_icon_rect = Rect::from_center_size(logo_rect.center(), Vec2::splat(ICON_TOOLBAR_PT));
+    let brand_pal = IconPalette::brand_duotone(tokens, logo_fg, enabled);
+    paint_icon_with_palette_at(ui.painter(), logo_icon_rect.center(), logo_icon_rect.width(), IconId::CurveBookMark, IconWeight::Regular, brand_pal);
+    let ak_about = about_label.to_owned();
+    logo_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_about.clone()));
+    let logo_resp = show_tooltip(
+        &logo_resp,
+        tokens,
+        TooltipSpec {
+            title: about_label,
+            shortcut: None,
+            summary: Some("Version, citation, GitHub, and contact"),
+            disabled_reason: modal_reason(enabled),
+        },
+    );
+    if logo_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
+        meta.record_response(
+            ui,
+            &logo_resp,
+            FrameInspectEntryInput {
+                widget_id: "toolbar.brand_mark",
+                role: "button",
+                label: about_label,
+                command_id: Some("app.about"),
+                value: None,
+                enabled,
+                disabled_reason: modal_reason(enabled),
+                z_layer: ZLayer::Workspace,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    meta.toolbar_grid.push(crate::egui_shell::frame_meta::ToolbarGridMark::Cell {
+        widget_id: String::from("toolbar.brand_mark"),
+        rect: logo_rect,
+        icon: logo_icon_rect,
+        glyph: None,
+    });
+    logo_resp.clicked() && enabled
 }
 
 pub(super) fn render_brand_home_grid_column(
@@ -77,9 +147,9 @@ pub(super) fn render_brand_home_grid_column(
 ) -> BrandHomeGridAction {
     let m = tokens.metrics;
     let cell = m.toolbar_cell_pt();
-    let full_h = m.toolbar_caption_pt() + (cell + m.space_xs) * 2.0;
+    let body_h = cell * 2.0 + m.space_xs;
+    let full_h = m.toolbar_caption_pt() + m.space_xs + body_h;
     let home_label = localized_home_label(&app.locale);
-    let about_label = tr(&app.locale, "menu.help.about");
     let caption_w = ui.painter().layout_no_wrap(home_label.to_owned(), FontId::proportional(m.font_ui_small_pt), tokens.text_muted).size().x;
     let col_w = cell.max(caption_w + m.space_xs * 2.0);
     let mut action = BrandHomeGridAction::None;
@@ -91,85 +161,8 @@ pub(super) fn render_brand_home_grid_column(
         #[cfg(any(test, feature = "test-support"))]
         meta.toolbar_grid.push(crate::egui_shell::frame_meta::ToolbarGridMark::Caption { group_id: "toolbar.group.home", rect: cap_rect });
 
-        // Row 1: CurveBook mark (`toolbar.brand_mark`) — opens About CurveBook.
-        let (logo_rect, logo_resp) = ui.allocate_exact_size(Vec2::splat(cell), if enabled { Sense::click() } else { Sense::hover() });
-        let logo_resp = logo_resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
-        let logo_radius = crate::egui_shell::ui_kit::nested_corner_radius(m.radius_lg, 2.0, tokens);
-        paint_interactive_chrome_with_focus(
-            ui,
-            logo_rect,
-            tokens,
-            InteractiveChromeSpec {
-                radius: logo_radius,
-                base_bg: Color32::TRANSPARENT,
-                base_border: None,
-                hovered: logo_resp.hovered(),
-                selected: false,
-                pressed: logo_resp.is_pointer_button_down_on(),
-                enabled,
-            },
-            logo_resp.has_focus(),
-        );
-        let logo_fg = if !enabled {
-            tokens.text_disabled
-        } else if logo_resp.hovered() {
-            tokens.text_strong
-        } else {
-            tokens.text_primary
-        };
-        let logo_icon_rect = Rect::from_center_size(logo_rect.center(), Vec2::splat(ICON_TOOLBAR_PT));
-        let brand_pal = IconPalette::brand_duotone(tokens, logo_fg, enabled);
-        paint_icon_with_palette_at(
-            ui.painter(),
-            logo_icon_rect.center(),
-            logo_icon_rect.width(),
-            IconId::CurveBookMark,
-            IconWeight::Regular,
-            brand_pal,
-        );
-        let ak_about = about_label.to_owned();
-        logo_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_about.clone()));
-        let logo_resp = show_tooltip(
-            &logo_resp,
-            tokens,
-            TooltipSpec {
-                title: about_label,
-                shortcut: None,
-                summary: Some("Version, citation, GitHub, and contact"),
-                disabled_reason: modal_reason(enabled),
-            },
-        );
-        if logo_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
-            meta.record_response(
-                ui,
-                &logo_resp,
-                FrameInspectEntryInput {
-                    widget_id: "toolbar.brand_mark",
-                    role: "button",
-                    label: about_label,
-                    command_id: Some("app.about"),
-                    value: None,
-                    enabled,
-                    disabled_reason: modal_reason(enabled),
-                    z_layer: ZLayer::Workspace,
-                    ellipsized: false,
-                    full_label: None,
-                },
-            );
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        meta.toolbar_grid.push(crate::egui_shell::frame_meta::ToolbarGridMark::Cell {
-            widget_id: String::from("toolbar.brand_mark"),
-            rect: logo_rect,
-            icon: logo_icon_rect,
-            glyph: None,
-        });
-        if logo_resp.clicked() && enabled {
-            action = BrandHomeGridAction::OpenAbout;
-        }
-
-        // Row 2: Phosphor duotone House (`toolbar.home`) button aligned to the second grid row.
-        let (rect, mut resp) = ui.allocate_exact_size(Vec2::splat(cell), if enabled { Sense::click() } else { Sense::hover() });
+        // Single tall Phosphor duotone House (`toolbar.home`) anchor spanning the 2-row grid body (#51).
+        let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(cell, body_h), if enabled { Sense::click() } else { Sense::hover() });
         resp = resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
         let radius = crate::egui_shell::ui_kit::nested_corner_radius(m.radius_lg, 2.0, tokens);
         paint_interactive_chrome_with_focus(

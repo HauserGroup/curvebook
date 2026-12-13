@@ -56,7 +56,13 @@ pub(crate) fn sanitize_diagnostics_only_text(item: &ChecklistItem) -> String {
 pub(crate) fn sanitize_diagnostics_only_text_for_shortcut(item: &ChecklistItem, edit_params_combo: &str) -> String {
     let raw = item.explanation.trim();
     if raw.is_empty() {
-        return format!("Diagnostic status for {} ({:?}); inspect the Diagnostics tab on this ResultSheet.", item.assumption, item.status);
+        let status_label = match item.status {
+            curvebook_doc::ChecklistStatus::Pass => "Pass",
+            curvebook_doc::ChecklistStatus::Warn => "Warning",
+            curvebook_doc::ChecklistStatus::Violated => "Violated",
+            curvebook_doc::ChecklistStatus::Info => "Info",
+        };
+        return format!("Diagnostic status for {} ({status_label}); inspect the Diagnostics tab on this result sheet.", item.assumption);
     }
     let lower = raw.to_ascii_lowercase();
     let prescriptive = [

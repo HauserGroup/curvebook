@@ -246,7 +246,7 @@ fn emit_cumming_contrasts(
         }
         if let Some((_, p_est)) = val_axis.map_value(c.estimate) {
             let center = if is_horizontal { PointPt::new(p_est, base_coord) } else { PointPt::new(base_coord, p_est) };
-            let marker = diag_circle_marker(Rgba8::BLACK, 6.2, 0.85);
+            let marker = diag_circle_marker(&graph.spec, Rgba8::BLACK, 6.2, 0.85);
             emit_marker(&mut scene.primitives, center, &marker, Some(eff_rect));
         }
     }
@@ -456,7 +456,7 @@ fn emit_cumming_raw_group(scene: &mut ChartScene, slot: &CummingRawGroupSlot<'_>
     }
     let dot_r = 2.2_f64;
     let offsets = if slot.paired { vec![0.0_f64; mapped.len()] } else { compute_beeswarm_x_offsets(&mapped, dot_r * 2.1, slot.slot_half_span) };
-    let base_marker = diag_circle_marker(slot.group.color.with_alpha(205), dot_r * 2.0, 0.4);
+    let base_marker = diag_circle_marker(&slot.graph.spec, slot.group.color.with_alpha(205), dot_r * 2.0, 0.4);
     let override_idx = crate::PointOverrideIndex::new(&slot.graph.spec);
     for ((_, pv, obs), off) in mapped.into_iter().zip(offsets) {
         let Some(marker) =

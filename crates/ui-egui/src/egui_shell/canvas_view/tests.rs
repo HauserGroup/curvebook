@@ -301,7 +301,7 @@ fn r20_21_canvas_point_hover_readout_450ms_delay_dismiss_and_zero_idle_repaint()
                 let mut report = CanvasViewFrameReport::default();
                 let painter = ui.painter().clone();
                 let canvas_resp = ui.allocate_rect(paper, Sense::click_and_drag());
-                let ctx_in = CanvasViewContext { tokens: &tokens, enabled: true, is_secondary_split: false };
+                let ctx_in = CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: false };
                 render_graph_hud_overlays(
                     ui,
                     GraphHudInput {
