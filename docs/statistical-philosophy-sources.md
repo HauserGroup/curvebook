@@ -309,7 +309,7 @@ Monte Carlo study of all-pairs multiple comparisons under unequal *n* and hetero
 | SP11.1 | p. 642; p. 649 | The analysis can be run after the data are in, and is most informative then for significant results, but only with an effect size from external information; one estimated from the same data adds nothing. | stated |
 | SP11.1, SPA16 | p. 642 | Effect sizes from pilot data or earlier small studies tend to be overestimates, so planning with them leads to studies that are too small. | stated |
 | SP7.5, SPA16 | pp. 643–644, Fig. 2 | Well below 50 % power, significant estimates are greatly exaggerated; below about 10 %, their sign is unreliable. At 80 % power the exaggeration is about 1.12. | figure |
-| SP7.5 | — | With 4 points per group and a true difference of 1 SD, power is under 20 % and significant estimates overstate the difference more than twofold on average (the paper's normal-approximation method, computed with SciPy). | ours |
+| SP11.1 | Appendix, design calculation | For four independent observations per group, a true difference of 1 SD and two-sided α = 0.05, the shifted central *t* model (fixed scale √(1/4 + 1/4) SD, 6 df) gives 17.5 % power and 2.27× mean absolute exaggeration among significant estimates. Integrating the two tails in the normal limit instead gives 29.3 % and 1.83×. These are different sampling models. | ours |
 | Virtue V5 | p. 648; p. 650, note 4 | Design calculations are one of the few places classical inference formally uses outside information; a Bayesian calculation would be more direct, but the benefit does not require Bayesian inference. | stated |
 
 ## Gelman & Hennig (2017)
@@ -591,7 +591,7 @@ A tutorial on two one-sided tests (TOST) and setting the smallest effect size of
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| SP3.5 | p. 261 | The smallest effect size of interest decides what an equivalence test asks; it should be justified, ideally from an objective criterion or a cost–benefit analysis, and set before looking at the data. | stated |
+| SP3.5, SP7.2 | p. 261 | The smallest effect size of interest decides what an equivalence test asks; it should be justified, ideally from an objective criterion or a cost–benefit analysis, and set before looking at the data. | stated |
 | SP3.5, SPA20 | p. 262 | Using a benchmark such as *d* = 0.5 is the weakest possible justification for the bounds and should be avoided. | stated |
 | SP3.2, SPA20 | pp. 266–267 | A researcher can always look at the data and then choose bounds wide enough to get "equivalent"; bounds chosen from the observed data make the test meaningless. | stated |
 | SP3.5 | p. 263 | Bounds in the data's units and in SD units ask slightly different questions; the choice should be justified. | stated |
@@ -644,7 +644,7 @@ Classic BMJ paper contrasting time-point-by-time-point two-sample testing agains
 | SP2.4, SPA28 | pp. 231–233, Figs. 2–4, 6 | A curve joining group means at each time point can hide wide individual variation in curve shape and peak timing; plotting individual subject trajectories on shared axes is strongly recommended before summarising. | stated; figure |
 | SPA28 | pp. 231–232 | Running separate two-sample tests at each time point ignores within-subject correlation, produces an artificial "significant / not significant" boundary along a smooth biological trajectory, and inflates the count of significant *P* values as sampling becomes denser. | stated |
 | SP3.4, SPA28 | pp. 232–235, Appendices I–II | In the two-stage summary-measures method, each subject's curve is reduced to 1–3 pre-specified, scientifically relevant summaries (e.g. trapezoidal AUC, overall mean, peak $C_{\max}$, time to peak $T_{\max}$ for peaked curves; linear slope—after a linearising transform if needed—final/change value, or time to threshold for growth curves), and those subject-level summaries are compared across groups; *n* is the number of subjects, not total observations. | stated |
-| SP3.4 | p. 235 | Summary measures handle missing values and unequal observation times across subjects where repeated-measures ANOVA fails, though informative early dropout or widely varying follow-up periods still bias any analysis. | stated |
+| SP3.4, SP5.2 | p. 235 | Summary measures handle missing values and unequal observation times across subjects where repeated-measures ANOVA fails, though informative early dropout or widely varying follow-up periods still bias any analysis. | stated |
 | SPA28 (check) | — | CurveBook's `multiple_row_t_tests` reference (`docs/reference/analyses/grouped.md`) now notes that for repeated serial measurements on the same subjects, per-subject summary measures or repeated-measures/mixed models are preferred over separate tests at each time point; `area-under-curve` currently summarises per dataset rather than per subject (subcolumn). | ours |
 
 ## McNeish & Stapleton (2016), clustered data with very few clusters
@@ -913,7 +913,7 @@ Index of resolved design questions raised while drafting [`statistical-philosoph
 | 7 | Rounding convention | SE-driven rounding (2 sig digits on SE; CI matches estimate; fallback 3 sig digits); *P*-value decimal schedule lives in `interface-design.md` `I6.10` | `SP1.6`, `I6.10` |
 | 8 | Default error bar | New-graph default: 95 % CI over points; at *n* ≤ 3 (presentation threshold for the default view only), points + mean/median mark and no error bar | `SP2.2`, `F4.1` |
 | 9 | Small-sample thresholds | New-graph default omits error bars at *n* ≤ 3 (`SP2.2`); combined small-sample instability/skew/exaggeration note appears in the details drawer at *n* ≤ 5 | `SP2.2`, `SP7.5` |
-| 10 | Pre-specified vs exploratory | Optional tag (unset by default) carried into results and methods reports; exploratory analyses still show exact *P* values, clearly labelled | `SP8.5` |
+| 10 | Pre-specified vs exploratory | Optional tag (unset by default) carried into results and methods reports; the tag records user intent and cannot override an observed selection step | `SP8.5` |
 | 11 | Welch's tests at small *n* | Keep Welch's *t* and Welch's ANOVA defaults with separate small-*n* citations; include the Welch variance/skew caveat in the shared *n* ≤ 5 details-drawer note without switching methods | `SP4.2`, `SP7.5` |
 | 12 | Stated reason for FWER default | Default to FWER because follow-up sets are interpreted together and FWER limits the chance of even one false-positive claim; match the family to the question, note approximate small-*n* control for Games–Howell, and keep Rothman / Gelman trade-offs visible | `SP8.4`, `SP4.1` |
 | 13 | Combining independent experiments | Match the unit of assignment: crossed runs with technical wells → one summary value per run × condition blocked by run; independently assigned units within runs → retain units and block by run; nested designs → one value per unit or REML + Kenward–Roger; never pool raw technical wells (`SPA6`). The scientist chooses which runs to combine and identifies separate replications | `SP3.6`, `SP3.7`, `SP7` |
@@ -926,11 +926,12 @@ Thresholds and conventions CurveBook sets itself (plus verified code-status chec
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
+| SP8.4, decision 12 | [Multiple comparisons](implementation/statistics-implementation.md#4-multiple-comparisons--false-discovery-rate) | For treatment versus control without a common variance, apply Holm to the planned Welch comparisons. This keeps the control family intact without pooling variances. Holm adjusts the *P* values and does not by itself supply simultaneous intervals. | ours |
 | SP2.2, decision 8 | — | At *n* ≤ 3 the default new group graph shows points with a mean or median mark and no error bar; the cut-off is a presentation choice, not a statistical boundary. | ours |
 | SP7.5, decision 9 | — | The combined details-drawer note on unstable uncertainty, skew sensitivity, and small-sample exaggeration appears at *n* ≤ 5. | ours |
 | SP6.3 | — | A parameter correlation above \|*r*\| = 0.99 counts as severe. | ours |
 | SP8.1, decision 15 | — | Identical reruns on the same platform (within documented tolerance across platforms) are promised within a release; across releases, algorithm changes are recorded rather than forbidden, so fixes can still land. | ours |
-| SP1.5, SP3.7, SP5.3, SP6 (check) | — | Code baseline verified: exact *P* values are default; excluded cells store reason/note; `crates/fit` already supports `LogEC50`/linear `EC50`, `absolute_ic50_4pl`, parallel potency fold-shift, Extra-SS *F*/LRT/AICc, midpoint extrapolation notices, and `Ambiguous` flagging with omitted CIs; nested tests default to REML + Kenward–Roger df; power tools are prospective only. Remaining gaps are tracked in `SPD1`–`SPD16`. | ours |
+| SP1.5, SP3.7, SP5.3, SP6 (check) | — | Code baseline verified: numeric *P* values are the default; excluded cells store reason/note; `crates/fit` already supports `LogEC50`/linear `EC50`, `absolute_ic50_4pl`, parallel potency fold-shift, Extra-SS *F*/LRT/AICc, midpoint extrapolation notices, and `Ambiguous` flagging with omitted CIs; nested tests default to REML + Kenward–Roger df; power tools are prospective only. Remaining gaps are tracked in `SPD1`–`SPD16`. | ours |
 
 ## Ideas reported
 

@@ -35,7 +35,7 @@ Reopened projects keep their stored result tabs; recalculated sheets gain the ad
 ## Wave 2b — New defaults (6 PRs; depends on 2a)
 
 - **PR 2b.1 Welch defaults (`SPD14`).** `crates/doc/src/analysis/biostats_anova.rs`, `crates/stats/src/anova/`, `crates/ui-egui`: add `OneWayMethod::WelchAnova`; new analyses default to `WelchT` / `WelchAnova`; "Why this default?" disclosure.
-- **PR 2b.2 Family-wise defaults (`SPD15`).** `crates/doc/src/analysis/multiplicity.rs`, `crates/stats/src/anova/`, `crates/ui-egui`: `GamesHowell`, `TukeyHsd`, `Dunnett`, or `HolmBonferroni` by family; screening analyses and *P*-value stacks keep FDR.
+- **PR 2b.2 Family-wise defaults (`SPD15`).** `crates/doc/src/analysis/multiplicity.rs`, `crates/stats/src/anova/`, `crates/ui-egui`: test the family and variance choices in `SP8.4`, including Welch comparisons with a shared control and Holm adjustment. Verify that marginal intervals remain labelled as such. Screening analyses and *P*-value stacks keep FDR.
 - **PR 2b.3 Graph default (`SPD13`).** `crates/doc/src/graph.rs` (`default_gdo_for_archetype`), `crates/chart/src/column_grouped/`: `ErrorBarMetric::ConfidenceInterval95` over points; no bar at *n* ≤ 3 in the default view. Update `figure-design.md` `F4.1` and chart golden tests.
 - **PR 2b.4 Equivalence bounds and RMST horizon (`SPD9`, `SP1.7`).** `crates/doc/src/analysis/biostats.rs`: `reason: Option<String>` on `EquivalenceSpec`; no prefill. `crates/stats/src/survival.rs`, `crates/ui-egui`: median survival with CI beside the hazard ratio; new RMST analyses require `rmst_horizon` (saved projects keep their explicit or data-derived horizon, with provenance determined and preserved in Wave 2a).
 - **PR 2b.5 Rounding (`SPD1`).** `docs/interface-design.md` `I6.10`, `crates/ui-egui`, `crates/engine` formatters: SE-driven estimate rounding and the adaptive *P* schedule; full precision in storage, copy, and export.
@@ -45,7 +45,7 @@ Reopened projects keep their stored result tabs; recalculated sheets gain the ad
 
 ## Wave 3 — Design provenance & unit integrity (5 PRs)
 
-- **PR 3.1 Study fields (`SPD11`, `SP8.5`).** `crates/doc/src/analysis.rs`, `crates/engine`, `crates/ui-egui`: `study_intent: Option<StudyIntent>`, `experimental_unit: Option<String>`, `target_estimand: Option<String>` on `AnalysisSpec`.
+- **PR 3.1 Study fields (`SPD11`, `SP8.5`).** `crates/doc/src/analysis.rs`, `crates/engine`, `crates/ui-egui`: `study_intent: Option<StudyIntent>`, `experimental_unit: Option<String>`, `target_estimand: Option<String>` on `AnalysisSpec`. Check the reported unit count with the labels left blank and retain post-selection labels regardless of declared intent.
 - **PR 3.2 ROC cutpoint (`SPD12`).** `crates/doc/src/analysis/`, `crates/stats/src/roc.rs`, `crates/ui-egui`: optional pre-specified cutpoint; exploratory label on data-chosen cutoffs; optimism note when `min(n_cases, n_controls) <= 50`.
 - **PR 3.3 Nested graphs and legend line (`R24.8`, `SP2.3`).** `crates/chart/src/column_grouped/mod.rs`, `crates/chart/src/scales/`, `crates/engine/src/methods_report/`.
 - **PR 3.4 Independent runs and trajectories (`SP3.6`, `SP3.7`, `SP2.4`).** `crates/stats/src/anova/`, `crates/engine`, `crates/chart`, `crates/ui-egui`: flag singular or unreliable mixed fits without simplifying them.
@@ -59,14 +59,14 @@ Reopened projects keep their stored result tabs; recalculated sheets gain the ad
 - **PR 4.2 Robust-fit uncertainty (`SPD10`).** `crates/fit/src/result.rs`, `crates/fit/src/diagnostics.rs`: replace `NotApplicableInRobustMode` with the estimator chosen in the scope's open call; model comparison stays disabled in robust mode.
 - **PR 4.3 Dose–response guardrails (`SP6.1`–`SP6.7`).** `crates/fit/src/library/pharma.rs`, `crates/fit/src/result.rs`: exact dose 0 on linear-X 4PL/5PL; Sebaugh bend-point notice beside `append_midpoint_extrapolation_checks` (`R13.1`).
 - **PR 4.4 Fit wording (`SPD3`, `SP6.5`, `SP6.6`, `SP7.3`).** Apply the informational status to non-rejecting nonlinear fit diagnostics in `crates/fit/src/result.rs`. Review AICc wording in `crates/engine/src/methods_report/describe_regression.rs` and display-only labels on linearising transforms in `crates/ui-egui/src/egui_shell/transform_modals/transform_values.rs` after verifying the provisional passages.
-- **PR 4.5 / 4.6 Curve contrasts (`R26.16`) and [two-stage curves](ROADMAP.md#r2617-two-stage-comparison-of-independent-experiment-curves) (`R26.17`).** `crates/fit`, `crates/engine`, `crates/ui-egui`. For two-stage curves, verify in the GUI that the screening view retains failed, flagged, and excluded runs. Cover paired and unpaired selections in engine round-trip tests and check that the pooling method, selected runs or pairs, and independent count appear in the report. One PR per roadmap ID.
+- **PR 4.5 / 4.6 Curve contrasts (`R26.16`) and [two-stage curves](ROADMAP.md#r2617-two-stage-comparison-of-independent-experiment-curves) (`R26.17`).** `crates/fit`, `crates/engine`, `crates/ui-egui`. For two-stage curves, verify in the GUI that the screening view retains failed, flagged, and excluded runs. Cover paired and unpaired selections in engine round-trip tests and check that the pooling method, selected runs or pairs, and independent count appear in the report. Check that outcome-driven run selection is labelled post-selection. One PR per roadmap ID.
 
 ---
 
 ## Wave 5 — Fast-follow (2 PRs)
 
 - **PR 5.1 Sensitivity comparison (`R26.12`).** `crates/engine`, `crates/ui-egui`: read-only side-by-side view with typed partial-failure handling.
-- **PR 5.2 Design analysis (`R26.15`).** `crates/stats/src/power.rs`, `crates/doc`, `crates/chart`, `crates/ui-egui`: validate against Gelman & Carlin's normal-limit cases and an independent `scipy` integration oracle for finite *df*.
+- **PR 5.2 Design analysis (`R26.15`).** `crates/stats/src/power.rs`, `crates/doc`, `crates/chart`, `crates/ui-egui`: validate against Gelman & Carlin's normal-limit cases and an independent `scipy` integration oracle for finite *df*. Keep the shifted-*t* approximation separate from exact test power. Verify that each displayed set of three measures uses one sampling model and decision rule (`SP11.1`).
 
 ---
 

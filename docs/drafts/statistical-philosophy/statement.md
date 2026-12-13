@@ -12,9 +12,9 @@
 
 ## Learning from small, noisy experiments, honestly
 
-Statistical software is never neutral. Every default is a claim about what matters, and most lab software makes its claims quietly: bars instead of points, equal variances assumed, outliers dropped, asterisks where the estimate should be. None of these is a crime. Together they make it easy to fool yourself, and the people reading your paper.
+A software default can change which observations count, how large an effect looks and how much uncertainty you see.
 
-We'd rather be upfront. CurveBook has opinions, and here they are.
+CurveBook has opinions about those choices. We explain them so you can judge whether they fit your experiment.
 
 ### 1. Show the data.
 
@@ -24,43 +24,43 @@ A bar with an SEM whisker can hide three points, a skewed cloud, or a single wil
 
 ### 2. Lead with the effect, not the asterisk.
 
-The question is almost never "did it cross 0.05?" It's "how big is it, and how sure are we?" CurveBook reports the estimate and its interval first, in the units you measured. Exact *P* values come after as ordinary numbers. A *P* value isn't proof that the effect matters, and a large one isn't proof of nothing.
+How big was the change? How precisely did you measure it? CurveBook leads with the estimate and its interval, followed by the numeric *P* value. If you know what size of change would matter, compare that with both ends of the interval.
 
 → `SP1`
 
-### 3. Your design picks the test. Your data don't.
+### 3. Start with your question and your design.
 
-If you check normality on a sample and then choose the test from the answer, the test that follows no longer means what it says. Paired, blocked, nested, and repeated-run analyses follow how you ran the experiment, not how one noisy sample happened to look.
+The same paired measurements can tell you how much a response changed or how many times larger it became. Both analyses keep the pairs together. CurveBook never switches tests based on a normality check.
 
 → `SP3.1`, `SP3.2`, `SP3.4`
 
 ### 4. Six wells are not six experiments.
 
-Six wells from one treated dish tell you about that dish, with more precision. They don't give you *n* = 6. Whatever you independently assigned to a treatment sets *n*. Pooling technical readings across runs produces confidence the experiment never earned.
+Six wells from one treated dish help you measure that dish more precisely. For a treatment assigned to the dish, they still represent one experimental unit. CurveBook shows what counted towards *n* and where it assumed independence.
 
 → `SP3.4`, `SP3.6`, `SP3.7`
 
 ### 5. We build for the bench.
 
-Most statistical advice was written for trials with thousands of patients. At *n* = 4 things are different: normality checks can't reassure you, one animal can flip the conclusion, and the results that do reach significance tend to overstate the effect. That last point isn't a scandal. It's what selection on noisy estimates does. CurveBook says so where it matters and otherwise lets you work.
+With four animals per group, one animal can change the estimate substantially. A normality check has little power to detect problems. When only the most extreme results reach significance, those estimates can exaggerate the effect.
 
 → `SP7`
 
 ### 6. A fitted curve is a model, not a decoration.
 
-Potency lives on the log scale. Zero concentration stays exactly zero. If your data never reach the plateau, CurveBook says the parameter is poorly determined and doesn't print an interval the data can't support. Comparing curves means comparing models, not eyeballing two lines.
+A curve can fit the observations closely while leaving potency uncertain. If the experiment never reaches a plateau, CurveBook flags poorly determined estimates. It explains when an interval would be unreliable.
 
 → `SP6` (`SP6.5`, `SP6.6` still provisional)
 
-### 7. Nothing happens to your data unless you do it.
+### 7. You decide what to exclude.
 
-Outlier tools point at candidates. They never delete anything. Software can't tell a dropped pipette tip from a real responder, and you often can. Every exclusion, normalisation, or data-chosen cutpoint is your decision. Each one is written into the report, and the untouched result is always one click away.
+Outlier tools flag points for you to investigate. CurveBook records your choices and, where possible, shows how much the estimate changes when you include all the observations. It flags results that depend on a cutoff chosen from the same data.
 
 → `SP5`, `SP3.2`
 
-### 8. Strong defaults, familiar methods one choice away.
+### 8. We explain our defaults.
 
-"Everyone does it this way" is a habit, not a statistical argument. So CurveBook defaults to tests that don't assume equal variances, and controls the error rate across follow-up comparisons you'll read together. Each default says why it's there and where its evidence runs out. The familiar alternatives stay one click away, labelled with what they assume.
+For independent group means, CurveBook defaults to comparisons that allow unequal variances. It controls the risk of false positives across follow-up comparisons you interpret together. You can see why each default applies and what the alternatives assume.
 
 → `SP4`, `SP8.4`
 
@@ -72,7 +72,7 @@ A CurveBook result records what ran and how it was produced. It names the method
 
 ### 10. Explain once, then get out of the way.
 
-You know your experiment better than any software does. CurveBook won't lecture you, block your work, or cover your results in warnings. It shows the data, fits your design, records your choices, and leaves the science to you.
+Routine caveats stay in the details. If CurveBook cannot calculate a valid test or interval, it explains what is missing. You decide what the evidence means for your experiment.
 
 → `SP10`
 
@@ -99,7 +99,7 @@ Some of this isn't true yet. In places, CurveBook still defaults to SD bars, to 
 | Statement says | CurveBook today | Deviation |
 |---|---|---|
 | Show the data with an honest summary (1) | New group graphs default to SD bars | `SPD13` |
-| Data-chosen cutpoints are your decision (7) | ROC analysis always reports a data-driven "optimal" cutoff | `SPD12` |
+| Selection based on observed data is disclosed (7) | ROC analysis always reports a data-driven "optimal" cutoff | `SPD12` |
 | No equal-variance assumption by default (8) | Unpaired two-group tests and one-way ANOVA default to equal-variance methods | `SPD14` |
 | Error-rate control for follow-up comparisons (8) | Post-hoc comparisons default to no correction | `SPD15` |
 | Assumption checks report what they found | Some nonlinear curve-fit diagnostics still show a "Pass" badge on non-rejection | `SPD3` |
@@ -111,5 +111,5 @@ Some of this isn't true yet. In places, CurveBook still defaults to SD bars, to 
 
 - **This version** blends the earlier punchy statement with a plainer, first-person voice. It deliberately avoids naming statistical schools; tenet 9 describes behaviour instead.
 - **Checked against the code (December 2026):** no effect-size magnitude labels, no observed-power output (`achieved_power` is power at the rounded-up planned *n*; see `SPD8`), and no minimum-*P* cutpoint search exist, so those lines hold today.
-- **Tenet 6** depends on `SP6.5`/`SP6.6`, which are still provisional; confirm the wording before publishing.
+- **Tenet 6** covers parameter uncertainty (`SP6.3`). Keep the provisional fit recommendations out of public guidance until verified.
 - **Open:** whether the published version keeps the "Where we fall short" table (recommended) or only the paragraph above it.
