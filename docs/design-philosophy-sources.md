@@ -35,6 +35,7 @@
 | Apple HIG: Motion | Platform guideline | Apple Developer Documentation, *Human Interface Guidelines: Motion*, <https://developer.apple.com/design/human-interface-guidelines/motion>. Living web doc; checked 2026-12-13. Pair with Windows Fluent / GNOME HIG later. | Best practices, providing feedback, Reduce Motion |
 | Cleveland & McGill 1984 | Empirical study | Journal version, *JASA* 79(387), <https://doi.org/10.1080/01621459.1984.10478080>. **Verdict 3 referral** to Visualisation Philosophy / `figure-design.md`. | pp. 531–554 (§4.2, §4.5, §§5.1–5.2, §6, Figs. 16, 24–28) |
 | Cockburn et al. 2007 | Empirical study | *Proceedings of CHI ’07*, "A Predictive Model of Menu Performance", <https://ir.canterbury.ac.nz/items/fd5ec0a7-03bf-4b08-a1a9-ba211be3d837/full>. Summary verified from secondary bibliographic sources; verify full-PDF page locators before locking policy. | pp. 627–636 (secondary summary) |
+| Deng & Liu 2025 | Empirical study (eye-tracking, n = 20) | Journal version, *Ergonomics* 68(11), "The effects of layout types, visual features and text labels on icon visual search performance", <https://doi.org/10.1080/00140139.2024.2440767> (published online Dec 2024). Read in full apart from the reference list. | pp. 1863–1881 (Figs. 1–9, Tables 1–8) |
 | Findlater & McGrenere 2004 | Empirical study | *Proceedings of CHI ’04*, "A Comparison of Static, Adaptive, and Adaptable Menus", <https://www.cs.ubc.ca/labs/edapt/papers/findlater2004.pdf>. Summary verified from secondary sources; verify section locators against full PDF. | pp. 89–96 (secondary summary) |
 | Freiberg 2023 | Practitioner essay | Rauno Freiberg, *Invisible Details of Interaction Design* (July 2023), <https://rauno.me/craft/interaction-design>. Cites Fitts 1954 and Goodman et al. 2011. Touch/mobile sections out of scope. | Metaphors, Swipe/Responsive Gestures, Frequency & Novelty, Fitts's Law, Scrolling |
 | Green & Petre 1996 | Analytical framework | Author manuscript ([CiteSeerX](https://citeseerx.ist.psu.edu/document?doi=ad745bd2f3147f486f4b447fa80a3d32d75f599a&repid=rep1&type=pdf)); published article *JVLC* 7(2), <https://doi.org/10.1006/jvlc.1996.0009>. | "Hidden Dependencies" and "Visibility" sections |
@@ -42,14 +43,20 @@
 | Grudin 1989 | Critical analysis / design synthesis | Journal version, *Communications of the ACM* 32(10), "The Case Against User Interface Consistency", <https://doi.org/10.1145/67933.67934>. Read in full apart from the reference list. | pp. 1164–1173 (Figs. 1–4) |
 | Hutchins, Hollan & Norman 1985 | Foundational cognitive framework | Journal version, *Human–Computer Interaction* 1(4), "Direct Manipulation Interfaces", <https://doi.org/10.1207/s15327051hci0104_2>. Read in full apart from the reference list. | pp. 311–338 (Figs. 1–7) |
 | Larson & Czerwinski 1998 | Empirical study | *Proceedings of CHI ’98*, "Web Page Design: Implications of Memory, Structure and Scent for Information Retrieval", <https://www.microsoft.com/en-us/research/wp-content/uploads/2016/12/chi98_webdesign.pdf>. Summary verified from secondary sources; verify section locators against full PDF. | pp. 25–32 (secondary summary) |
+| McDougall, de Bruijn & Curry 2000 | Empirical study (5 experiments, 72 icons) | Journal version, *Journal of Experimental Psychology: Applied* 6(4), "Exploring the Effects of Icon Characteristics on User Performance: The Role of Icon Concreteness, Complexity, and Distinctiveness", <https://doi.org/10.1037/1076-898X.6.4.291>. Read in full apart from the reference list. | pp. 291–306 (Figs. 1–8, Tables 1–3, Appendix) |
 | McGrenere & Moore 2000 | Empirical study | *Proceedings of Graphics Interface 2000*, "Are We All in the Same 'Bloat'?", <https://graphicsinterface.org/wp-content/uploads/gi2000-25.pdf>. Summary verified from secondary sources; verify section locators against full PDF. | pp. 187–196 (secondary summary) |
+| Miniukovich & De Angeli 2015 | Empirical study (2 studies, 600 GUIs) | *Proceedings of CHI 2015*, "Computation of Interface Aesthetics", <https://doi.org/10.1145/2702123.2702575>. Read in full apart from the reference list. | pp. 1163–1172 (Figs. 1–2, Tables 1–11) |
+| Miniukovich & Marchese 2020 | Empirical study (1,506 webpages) | *Proceedings of CHI 2020*, Paper 475, "Relationship Between Visual Complexity and Aesthetics of Webpages", <https://doi.org/10.1145/3313831.3376602>. Read in full apart from the reference list. | pp. 1–12 (Figs. 1–6, Tables 1–12) |
 | Ngo, Teo & Byrne 2003 | Theoretical model + small rating study | Journal version, *Information Sciences* 152, "Modelling interface aesthetics", <https://doi.org/10.1016/S0020-0255(02)00404-8>. Read in full apart from the reference list. | pp. 25–46 (Figs. 1–5, Tables 1–4) |
 | Norman 1983 | Analytical framework / design rules | Journal version, *Communications of the ACM* 26(4), "Design Rules Based on Analyses of Human Error", <https://doi.org/10.1145/2163.358092>. Read in full apart from the reference list. | pp. 254–258 (Table I) |
 | Parush, Nadir & Shtub 1998 | Empirical study (2×2×2×2 factorial) | Journal version, *International Journal of Human–Computer Interaction* 10(4), "Evaluating the Layout of Graphical User Interface Screens: Validation of a Numerical Computerized Model", <https://doi.org/10.1207/s15327590ijhc1004_3>. Read in full apart from the reference list. | pp. 343–360 (Figs. 1–4, Tables 1–4) |
+| Scarr, Cockburn, Gutwin & Bunt 2012 | Empirical study (4 studies + model) | *Proceedings of CHI 2012*, "Improving Command Selection with CommandMaps", <https://doi.org/10.1145/2207676.2207713>. Read in full apart from the reference list. | pp. 257–266 (Figs. 1–7, Table 1) |
 | Sellen, Kurtenbach & Buxton 1992 | Empirical study (2 experiments) | Journal version, *Human–Computer Interaction* 7(2), "The Prevention of Mode Errors Through Sensory Feedback", <https://doi.org/10.1207/s15327051hci0702_1>. Read in full apart from the reference list. | pp. 141–164 (Figs. 1–8) |
+| Tuch et al. 2012 | Empirical study (2 studies, n = 59 + 82) | Journal version, *International Journal of Human–Computer Studies* 70(11), "The role of visual complexity and prototypicality regarding first impression of websites: Working towards understanding aesthetic judgments", <https://doi.org/10.1016/j.ijhcs.2012.06.003>. Read in full apart from the reference list. | pp. 794–811 (Figs. 1–6, Tables 1–6) |
 | Tullis 1983 | Literature review / analytical framework | Journal version, *Human Factors* 25(6), "The Formatting of Alphanumeric Displays: A Review and Analysis", <https://doi.org/10.1177/001872088302500604>. Read in full apart from the reference list. | pp. 657–682 (Figs. 1–14, Table 1) |
 | van Nimwegen et al. 2006 | Empirical study | *Proceedings of CHI 2006*, "The Paradox of the Assisted User: Guidance can be Counterproductive", <https://doi.org/10.1145/1124772.1124908>. Read in full apart from the reference list. | pp. 917–926 (Figs. 1–2, Tables 1–3) |
 | Weissgerber et al. 2015 | Perspective | *PLoS Biology* 13(4), e1002128, <https://doi.org/10.1371/journal.pbio.1002128>. **Verdict 3 referral** to Visualisation Philosophy / `figure-design.md`. | Figs. 1–2 |
+| Wiedenbeck 1999 | Empirical study (n = 60, 3 sessions) | Journal version, *Behaviour & Information Technology* 18(2), "The use of icons and labels in an end user application program: an empirical study of learning and retention", <https://doi.org/10.1080/014492999119129>. Read in full apart from the reference list. | pp. 68–82 (Figs. 1–5, Tables 1–2) |
 | Wild & Pfannkuch 1999 | Empirical synthesis / framework | Journal version, *International Statistical Review* 67(3), pp. 223–265, <https://doi.org/10.1111/j.1751-5823.1999.tb00442.x>. Paper proper (pp. 223–247) and start of Smith discussion (p. 248) read; rest of discussion unread. §3 (Variation & Causation) is a **Verdict 3 referral** to `statistical-philosophy.md`. | pp. 223–248 (Figs. 1–10) |
 
 ---
@@ -85,6 +92,17 @@ Models how menu selection time transitions with practice from novice visual sear
 | `DP4` | pp. 627–636 *(verify exact §)* | Menu selection shifts over practice from visual search (linear in menu length) to expert Hick–Hyman decision time plus Fitts's Law pointing time. | stated |
 | `DP4.5` | pp. 627–636 *(verify exact §)* | The model accurately predicted selection times across traditional static menus, frequency/recency split menus, and adaptive morphing menus; moving items resets users toward visual search. | stated |
 | `DP4` | — | Models *pointer menu selection*, not *learning keyboard shortcuts from menu labels*; hotkey adoption is backed separately by Grossman, Dragicevic & Balakrishnan (2007). | ours |
+
+## Deng & Liu (2025), *Icon Layout Types, Visual Features and Text Labels*
+
+Within-subjects eye-tracking experiment (n = 20 industrial-design students, ages 19–22) measuring visual search across 16 monochrome concrete everyday pictograms under 4 layouts (single row, double row, 4×4 matrix, circular), 5 visual styles, and with/without Chinese text labels, using picture-cued template matching. Verdict 1 (nuances `DP8` / toolbar layout in the ledger; hold `design-philosophy.md` icon rule until paired with semantic command-discovery evidence).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP8` | pp. 1871–1876; Table 5; Tables 6, 8 | Compact 2D arrangements outperformed sprawling strips and circles on search time (matrix 2.57 s, double row 2.70 s vs. single row 2.90 s, circular 3.25 s; F(3,57) = 6.54, p = .001) and fixations (2.50 and 3.24 vs. 4.42 and 5.17; F(3,57) = 52.45, p < .001) by fitting more targets within one foveal span. | figure |
+| `DP8` | pp. 1871, 1877; Table 5; Table 6 | Standard dark-on-light and borderless icons (2.63–2.76 s) outperformed inverse-colour white-on-black boxed icons (3.06–3.19 s; F(4,76) = 5.13, p = .001). | figure |
+| `DP4`, `DP8` | pp. 1871, 1877–1879; Table 5; Tables 6–8 | In picture-cued search of already-familiar concrete icons, omitting text labels was faster (2.57 s vs. 3.14 s; F(1,19) = 23.54, p < .001) with fewer fixations (3.40 vs. 4.26), because redundant text added visual load; authors explicitly note that text-cued/semantic search and older users still benefit from labels and suggest optional label visibility. | figure |
+| `DP4`, `DP8` | §3.5, p. 1870; §5.3, pp. 1878–1879 | *Evidence boundary:* Task showed the exact target icon picture beforehand (visual template matching of everyday objects like train/bell/sun, not semantic discovery of abstract scientific commands); supports icon-only only for universally familiar concrete actions, not opaque command icons. | ours |
 
 ## Findlater & McGrenere (2004), static vs. adaptive vs. adaptable menus
 
@@ -172,6 +190,17 @@ Lab experiment testing 512 terminal items across a 3-level (`8×8×8`) and two 2
 | `DP4.7` | pp. 25–32 *(verify exact §)* | Between the two 2-level hierarchies, moderate top-level breadth (`16×32`) outperformed the broadest top level (`32×16`). | stated |
 | `DP4.7` | — | Prefer shallow, clearly named menu groups over deep submenu chains without making top-level menus unbounded. | ours (study tested web-page link hierarchies, not desktop pull-down menus) |
 
+## McDougall, de Bruijn & Curry (2000), *Exploring the Effects of Icon Characteristics on User Performance*
+
+Five experiments using 72 standardized monochrome icons crossed on concreteness (real-world object vs. abstract) and visual complexity (amount of detail) testing pure visual search (Exp. 1, n = 20, 11 blocks), function-matching over 4 days (Exp. 2, n = 20, 21 blocks), distinctiveness ratings (Exp. 3, n = 60), and contextual distinctiveness in search arrays (Exps. 4–5, n = 20 each). Verdict 1 (sharpens `DP8`'s icon rule beyond labels to icon craft).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP8` | Exp. 1, pp. 294–295; Fig. 2 | In pure visual search (picture matching), concreteness had no effect (F < 1), whereas visual complexity slowed search (F(1,19) = 35.47, p < .001, γ = 0.42) and did not diminish with practice. | figure |
+| `DP8` | Exp. 2, pp. 295–296; Fig. 3 | In function-matching, concreteness drove initial accuracy (Block 1: 79% concrete vs. 48% abstract, F(1,19) = 59.15, p < .001) and initial RT (F(1,19) = 74.86, p < .001) before fading after ~9–10 exposures, whereas visual complexity permanently slowed RT across all 21 blocks (F(1,19) = 50.71, p < .001, γ = 0.46). | figure |
+| `DP8` | Exps. 3–5, pp. 296–304; Figs. 4–8; Tables 2–3 | Distinctiveness is contextual and asymmetrical: simple icons stand out in complex arrays and concrete icons stand out in abstract arrays (prolonging the concreteness advantage across all 21 blocks), whereas mixed arrays eliminate distinctiveness contrasts. | stated |
+| `DP8` | pp. 304–305 | Concreteness and simplicity are independent — adding visual detail does not make an icon concrete; prioritize icons that are both visually simple (permanent speed benefit for all users) and concrete (comprehension benefit for novices and infrequent commands). | stated |
+
 ## McGrenere & Moore (2000), *Are We All in the Same "Bloat"?*
 
 Survey and interviews with 53 Microsoft Word 97 users examining how people perceive feature count and unused functionality. Verdict 1 (backs `DP4`).
@@ -181,6 +210,29 @@ Survey and interviews with 53 Microsoft Word 97 users examining how people perce
 | `DP4` | pp. 187–196 *(verify exact §)* | Feature usage varied widely across users with minimal overlap, so "bloat" is subjective rather than a universal list of unwanted features. | stated |
 | `DP4` | pp. 187–196 *(verify exact §)* | Users split roughly in thirds on feeling overwhelmed; only 25 % (13/53) wanted unused features removed, while 45 % (24/53) preferred unused features tucked away yet still available. | figure |
 | `DP4` | — | In scientific software, rare specialist methods should stay available in predictable, labelled drawers (analysis dialogs, structured menus, command palette) without cluttering the common path. | ours |
+
+## Miniukovich & De Angeli (2015), *Computation of Interface Aesthetics*
+
+Two between-subjects empirical studies testing eight automated screenshot metrics of GUI aesthetics across 300 desktop webpages (N = 62) and 300 iPhone app screens (N = 53) at immediate (150 ms) and deliberate (4 s) exposures. Verdict 1 (modern large-sample validation strengthening `DP8` and `DP3`) and Verdict 3 (`design-language.md` / `interface-design.md`).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP8` | pp. 1167–1170; Table 11a | Immediate (150 ms) and deliberate (4 s) aesthetic impressions correlated strongly on both webpages (r = .70, p < .001) and mobile apps (r = .58, p < .001), confirming that visual order is judged almost instantaneously and persists. | figure |
+| `DP8` | pp. 1165–1168; Tables 3, 6–7 | Best-fit regression models explained 49% (150 ms) and 43% (4 s) of webpage aesthetic variance (42% on an independent dataset); lower clutter (r = -.30 / -.48), lower contour congestion / edge crowding (r = -.46 / -.37), higher figure–ground contrast (r = .51 / .37), and cleaner grid quality (block count, alignment points, size diversity, same-size coverage; r = -.22) all predicted higher appeal (all p < .001). | figure |
+| `DP3`, `DP8` | p. 1168; Tables 6–7 | More distinct dominant colours negatively predicted deliberate (4 s) desktop aesthetics (r = -.20, p < .01; β = -.24, p < .001), supporting restrained colour use in UI chrome. | figure |
+| `DP8` | pp. 1169–1171; Fig. 2; Table 9b | On narrow single-column mobile layouts, participants significantly disliked *partial/broken symmetry* relative to both full symmetry (diff = .32, p < .05) and deliberate asymmetry (diff = -.27, p = .05), whereas full symmetry and clean asymmetry did not differ (p = .92). | figure |
+| `DP8` | pp. 1166–1171 | *Evidence boundary:* Stimuli were webpages and mobile apps rather than desktop scientific inspectors, though the narrow single-column mobile findings transfer well to vertical inspector panes. | ours |
+
+## Miniukovich & Marchese (2020), *Relationship Between Visual Complexity and Aesthetics of Webpages*
+
+Re-collects visual complexity, aesthetics, novelty, craftsmanship, and technical-condition ratings across 1,506 webpages from five prior datasets plus one new dataset (Step 1: 390 crowdworkers; Step 2: 530 crowdworkers) to resolve whether the complexity–aesthetics link is linear or inverted-U. Verdict 1 (strengthens `DP8` and `DP3` in the ledger without adding prose to `design-philosophy.md`).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP8` | pp. 7–8; Tables 6, 8 | Apparent inverted-U curves were confounded by low-complexity pages looking broken or archaic (technical condition correlated with aesthetics at r = -.61 GEN / -.50 EDU, p < .001); factoring out technical condition eliminated the quadratic term in 5 of 6 datasets (GEN p = .82, EDU p = .25), leaving a consistent negative linear link (lower visual complexity → higher aesthetics). | figure |
+| `DP3`, `DP8` | pp. 7–8, 10; Table 6; Fig. 6 | Craftsmanship (r = .71 GEN / .64 EDU, p < .001) and looking intact/well-functioning correlated far more strongly with aesthetics than visual complexity alone (complexity explained 4–18% of residual variance); minimizing complexity must not make an interface look bare or broken. | figure |
+| `DP8` | p. 10 | Design practice should strive to minimize visual complexity rather than aim for a "medium" complexity level, while preserving apparent craftsmanship and functional completeness. | stated |
+| `DP8` | p. 10 (Limitations) | *Evidence boundary:* Static English-language webpage homepages viewed for 1–1.5 s by predominantly US English-speaking participants without interactive use. | stated |
 
 ## Ngo, Teo & Byrne (2003), *Modelling Interface Aesthetics*
 
@@ -222,6 +274,18 @@ Fully factorial 2×2×2×2 experiment (75 participants, 32 Windows 95 GUI dialog
 | `DP8` | §4.4, pp. 356–357; Fig. 4, p. 357 | Distribution order (alignment and grouping) had the strongest significant regression effect on search time (p = .02), and the preference-weighted model correlated strongly with mean search times (r = .69). | figure |
 | `DP8` | §5.1–5.2, pp. 357–358 | Visual search degrades nonlinearly when several layout guidelines are violated simultaneously (vs. a single minor violation); element size variation alone did not significantly affect search time. | stated |
 
+## Scarr, Cockburn, Gutwin & Bunt (2012), *Improving Command Selection with CommandMaps*
+
+Four controlled studies plus an SDP performance model comparing flat, spatially stable CommandMaps against the tabbed Microsoft Word Ribbon and traditional pull-down menus across spatial recall (Study 1, n = 12), knowledgeable users (Study 2, n = 18), novices (Study 3, n = 18), and window resizing (Study 4, n = 18). Verdict 1 (sharpens `DP4.5` with 2D spatial stability; reinforces `DP4.7` and `DP7`, and informs §7 Open Question 2).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP4.5`, `DP4.7` | Study 1, pp. 259–260; Fig. 3 | Experienced Word users remembered the 2D spatial locations of ~50% of ~60 familiar commands within 100 px on a blank Ribbon, yet needed >1 tab switch on 28% of trials (mean 1.95) because parent-tab memory is weaker than spatial memory. | figure |
+| `DP4.5`, `DP4.7`, `DP7` | Study 2, pp. 261–263; Fig. 5; Table 1 | For knowledgeable users (90 trials, 50% parent switches), flat CommandMaps were 25% faster than the Ribbon (1.57 s vs. 2.11 s) and 34% faster than menus (2.40 s, F(2,34) = 114.0, p < .001) with one-tenth the errors (0.6% vs. 5% Ribbon, 9% menus, p < .001); the Ribbon matched CommandMaps on same-tab tasks but fell slower than menus on cross-tab switches (F(2,34) = 187.4, p < .001) and induced tab-mode errors (clicking a remembered location on the wrong tab). | figure |
+| `DP4.7` | Study 3, p. 263; Fig. 6 | For novices, CommandMaps (4.45 s, 2.8% errors) matched the Ribbon (4.38 s, 5.1% errors), and both outperformed menus (5.74 s, 16% errors, p < .001). | figure |
+| `DP4.5`, §7 Q2 | Study 4, pp. 263–264; Fig. 7 | Under window resizing (100% / 50% / 25%), constant-size layouts stayed fast (1.54 s), whereas scaling or reflowing command coordinates destroyed spatial memory (2.65 s, p < .001); narrow Ribbons also elide items into extra dropdowns. | figure |
+| `DP4.5`, `DP7`, §7 Q2 | — | Keep CurveBook's top toolbar flat (avoid multi-tab Ribbon switching that creates tab-mode errors) and preserve learned 2D coordinates on window resize via clean overflow rather than reflowing/rescaling icons. | ours |
+
 ## Sellen, Kurtenbach & Buxton (1992), *Prevention of Mode Errors Through Sensory Feedback*
 
 Two controlled experiments on a simulated `vi` editing task with a concurrent distractor comparing visual mode feedback (whole-screen dark pink), keyboard switching, a latching foot pedal, and a sustained (nonlatching) foot pedal. Verdict 2 (adds `DP7`) and Verdict 3 (`interface-design.md`).
@@ -234,6 +298,17 @@ Two controlled experiments on a simulated `vi` editing task with a concurrent di
 | `DP7` | §3.2–3.3, pp. 157–160; Figs. 6–7 | In Experiment 2 (15 `vi` experts), the sustained pedal produced significantly fewer conservative mode errors (mean 1.7 vs. 5.1 latching, 5.9 keyboard) and faster completion (552 s vs. 603 s, 619 s); the latching pedal was no better than the keyboard, proving active user maintenance — not the foot limb itself — drove the gain. | figure |
 | `DP7` | §4, pp. 162–163 | Because even whole-screen visual mode cues are avoidable and weaker than kinesthetic maintenance, subtle visual cues (cursor shape, menu color) are especially fragile; for frequent temporary A–B–A interim tasks, prefer user-maintained (hold-to-engage) modes over latching toggles. | stated |
 | `DP7`, `interface-design.md` | — | Prefer hold-to-engage interactions (e.g., Space-to-pan, Shift-constrained drag) over sticky latching tool modes for frequent temporary canvas/grid tasks, and keep any unavoidable latching mode prominently marked with effortless Escape return. | ours |
+
+## Tuch et al. (2012), *The Role of Visual Complexity and Prototypicality*
+
+Two masked-exposure experiments (Study 1: n = 59 at 50 / 500 / 1000 ms on 119 unfamiliar company homepages; Study 2: n = 82 at 17 / 33 / 50 ms on 80 pages) testing how independently pre-rated visual complexity (VC) and prototypicality (PT; 267 raters, ICC = .82 / .78) shape first-impression beauty ratings. Verdict 1 (strengthens `DP5` and `DP8` and links them via the VC × PT interaction).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP5`, `DP8` | Study 1, pp. 801–802; Fig. 4; Table 3 | Both VC (F(1.8,99.9) = 77.61, p < .001, η²_p = .581; negative linear) and PT (F(1,56) = 241.37, p < .001, η²_p = .812) strongly affected beauty ratings across 50–1000 ms, with a large VC × PT interaction (F(1.7,96.1) = 85.27, p < .001, η²_p = .604): low-VC + high-PT scored highest (~5.52–5.58/9), whereas low PT flattened appeal regardless of VC (~3.9–4.4/9) and high VC blunted the benefit of high PT (d = .24 vs. d = 1.96 at low VC). | figure |
+| `DP5`, `DP8` | Study 2, pp. 803–804; Fig. 5; Tables 4–5 | Both VC and PT influenced aesthetic appraisals even at 17 ms masked exposure, with VC stronger at 17 ms (η²_p = .38 vs. .19) and PT matching VC by 33–50 ms (PT × time F(2,79) = 8.83, p < .05), replicating the VC × PT interaction (F(1,79) = 30.85, p < .05, η²_p = .28). | figure |
+| `DP5`, `DP8` | §6.4, pp. 806, 809 | *Evidence boundary:* Passive viewing of static company website homepages (17–1000 ms) by young Swiss undergraduates without interactive use or manipulation of specific underlying UI elements. | stated |
+| `DP5`, `DP8` | — | Preserve familiar scientific-workspace landmarks (left Navigator, flat top toolbar, right Inspector) while eliminating visual clutter inside them — neither familiarity nor simplicity rescues the other. | ours |
 
 ## Tullis (1983), *The Formatting of Alphanumeric Displays*
 
@@ -261,6 +336,17 @@ Between-subjects 2×2 experiment (n = 43) testing externalized legal-move highli
 | §2 | pp. 923–924; Table 3 | Externalization subjects reported feeling stuck ("sometimes I did not know how to proceed") significantly more often (p < .02); Need for Cognition had no significant effect, and no measure favored externalization. | figure |
 | §2 | pp. 924–925 | Showing only the outcome of rules (which moves are allowed) encourages display-based trial-and-error rather than plan-based thinking; in domains where errors are costly or understanding underlying rules matters, over-assisting interfaces can be counterproductive. | stated |
 | §2, `DP2`, `DP4` | — | Offload mechanical software friction rather than scientific judgment; when CurveBook recommends a default or disables an option, state the underlying constraint/reason rather than silently filtering choices. *(Caveat: lab task used legal-slot highlighting on scheduling problems, not explanatory statistical guidance.)* | ours |
+
+## Wiedenbeck (1999), *The Use of Icons and Labels in an End User Application Program*
+
+Between-subjects study (n = 60 novices; 20 per group: icons-only, labels-only, icons+labels) on an email application across two learning sessions and a one-week retention session with a 25-item post-test. Verdict 1 (extends `DP8` with icon+label pairing; contrasts with Deng & Liu 2025's picture-matching boundary).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP8` | pp. 74–76; Table 1; Figs. 2–3 | In initial learning (Session 1), icons-only users completed significantly fewer tasks, took longer, made more errors, and needed more help than labels-only or icons+labels users, whereas labels-only and icons+labels performed comparably well. | figure |
+| `DP8` | pp. 76–79; Tables 1–2; Figs. 4–5 | By Session 2 and 1-week retention, icons-only users caught up on task completion and speed, but icons-only remained rated hardest and least preferred while icons+labels was rated easiest and most preferred. | figure |
+| `DP8` | pp. 79–81 | On the post-retention recognition test, icons+labels users learned both the labels and the icons effectively, showing that pairing text with icons gives immediate comprehension without preventing icon learning. | stated |
+| `DP8`, `interface-design.md` | — | Pair toolbar icons with visible short text labels for domain-specific, abstract, or infrequent actions; reserve icon-only buttons for universal, high-frequency controls (contrast Deng & Liu 2025, which tested known-target picture matching rather than command comprehension). | ours |
 
 ## Wild & Pfannkuch (1999), *Statistical Thinking in Empirical Enquiry*
 
@@ -327,5 +413,7 @@ Ideas a triage reported that are not yet UX philosophy principles or requirement
 | Check high-precision canvas/inspector interactions and batch workflows against §6: every direct-manipulation drag should have an exact symbolic counterpart in the Inspector, and repetitive multi-sheet tasks should stay scriptable via CLI/MCP | Hutchins, Hollan & Norman 1985 (§6, pp. 335–336) | `interface-design.md` | Open |
 | Review disabled menu/dialog options and setup wizards so they state the underlying statistical or structural constraint (rather than opaque greying-out or hand-holding that hides the rule) | van Nimwegen et al. 2006 (pp. 917, 924–925) | `interface-design.md` | Open |
 | Audit CurveBook's menus and dialogs for "architecture-mirroring consistency" (e.g., grouping commands by engine/crate or data-type taxonomy rather than the scientist's task) | Grudin 1989 (pp. 1170–1171) | `interface-design.md` / `docs/design-philosophy.md` | Open |
-| Audit inspectors and dialogs (starting with Graph Inspector) against `DP8`: enforce a strict alignment grid and spacing unity (outer/inter-section margins wider than intra-group gaps), standardize control widths, replace ragged wrapping pill clouds (color palettes, CVD preview) with aligned pickers/dropdowns, add explicit section boundaries inside expanded disclosures (`Advanced`), unify label conventions, eliminate truncation, and align slider ticks/labels/thumbs to their scale | Tullis 1983 (Figs. 9–12); Ngo, Teo & Byrne 2003 (§2.6, §2.10–2.11) | `design-language.md` / `interface-design.md` | Open |
+| Audit inspectors and dialogs (starting with Graph Inspector) against `DP8`: enforce a strict alignment grid and spacing unity (outer/inter-section margins wider than intra-group gaps), eliminate partial/broken symmetry, standardize control widths, avoid contour/edge crowding, maintain clear figure–ground contrast, limit dominant colours in chrome, replace ragged wrapping pill clouds (color palettes, CVD preview) with aligned pickers/dropdowns, add explicit section boundaries inside expanded disclosures (`Advanced`), unify label conventions, eliminate truncation, and align slider ticks/labels/thumbs to their scale | Tullis 1983 (Figs. 9–12); Ngo, Teo & Byrne 2003 (§2.6, §2.10–2.11); Miniukovich & De Angeli 2015 (Tables 6, 9b) | `design-language.md` / `interface-design.md` | Open |
 | Add a wireframe / bounding-box "squint check" to UI review (checking within/between-group alignment, explicit group boundaries, and local-density balance) before polishing colours or typography | Ngo, Teo & Byrne 2003 (Tables 3–4); Parush, Nadir & Shtub 1998 (§4.2, §5.2) | `interface-design.md` | Open |
+| Audit the top header/ribbon toolbar for unlabelled domain-specific or abstract icons (pair with short text labels unless universal and high-frequency), ornate/abstract symbols, and mixed filled/outline icon styles | Wiedenbeck 1999 (Tables 1–2, Figs. 2–5); McDougall, de Bruijn & Curry 2000 (Exps. 1–5) | `design-language.md` / `interface-design.md` | Open |
+| Verify top toolbar resize/overflow behavior preserves learned 2D coordinates (clean overflow rather than reflowing/rescaling icons) and avoid introducing multi-tab ribbon switching | Scarr, Cockburn, Gutwin & Bunt 2012 (Studies 1–4) | `interface-design.md` / `design-philosophy.md` §7 Q2 | Open |

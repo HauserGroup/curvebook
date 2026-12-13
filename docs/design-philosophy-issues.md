@@ -1,0 +1,39 @@
+# Current Design Issues Spotted During Philosophy Pass *(working log)*
+
+> [!CAUTION]
+> **DRAFT — DO NOT REFERENCE AS POLICY.**
+> This is an informal working log of concrete UI issues spotted in CurveBook while drafting the Design Philosophy. **Agents and contributors MUST NOT treat this file as a binding spec or implement changes directly from it** without converting an item into a scoped issue or roadmap task.
+
+Purpose: capture real, observed interface defects as we encounter them so they stay out of `docs/design-philosophy.md` (which stays architectural) and can later be triaged into `docs/design-language.md`, `docs/interface-design.md`, `docs/ROADMAP.md`, or GitHub issues.
+
+---
+
+## 1. Graph Inspector (`Data` tab)
+
+*Observed 2026-12-13.*
+
+| # | Observed issue | Relevant draft `DP` | Direction for eventual fix |
+|---|---|---|---|
+| 1.1 | **Ragged multi-row wrapping pill clouds for multi-option pickers:** `All Color Palettes` renders 8 variable-width text pills across 4 ragged rows (truncating `Okabe-Ito (Colorbl...` and `Paul Tol High-Contr...`), and `CVD Swatch Preview` wraps onto a second row that clips `Grayscale` in half at the bottom. | `DP8` (alignment stops, size economy, no wrapping pill clouds) | Replace multi-option/long-label pickers with an aligned dropdown/combo box (with inline swatch preview) or a fixed-width segmented control only when options are short and ≤ 4. |
+| 1.2 | **No consistent alignment grid or label convention:** Mixes bold vs. regular labels, colons vs. no colons (`Opacity:` vs. `Bar Border`), stacked vs. 2-column rows, and a 2-column split that truncates `Horizontal Nudg...` to fit an oversized numeric box. | `DP8` (alignment stops, regular spacing), `DP1` | Enforce one label convention per inspector surface and a clean vertical alignment axis with zero label truncation. |
+| 1.3 | **Flat, unbounded `Advanced` dump:** Expanding `Advanced` reveals 8 unrelated controls in one undifferentiated column with no divider, indentation, or section headers, so its scope is unreadable. | `DP8` (explicitly bounded groups, margin > inner gap) | Break controls into small, titled sections with clear visual separation and explicit boundaries for disclosures. |
+| 1.4 | **Inverted task hierarchy:** `Orientation` sits alone at the top while primary graph choices (`Series Display`, `All Color Palettes`) are buried inside `Advanced`. | `DP4` (place by frequency), `DP8` | Promote primary graph-shaping controls (`Series Display`, palette) to top-level sections and reserve `Advanced` for genuinely rare parameters (e.g., nudge, fine stroke overrides). |
+| 1.5 | **Broken slider geometry:** On the `Opacity` slider, the tick marks, percentage labels (`25% 50% 75% 100%`), and thumb position (`82%` sitting nearly above `100%`) do not align. | `DP8` (control geometry & craftsmanship) | Align ticks, scale labels, and thumb position to the same coordinate scale (or drop misleading ticks if the readout already gives exact percentage). |
+| 1.6 | **Accidental partial symmetry & heavy chrome colour:** Mixes 50/50 split buttons (`Orientation`, `Series Display`, `Left Y / Right Y2`) with off-axis 2-column rows and ragged pill clouds, plus bright colour swatches/pills competing with the graph. | `DP8` (no broken symmetry, dominant-colour restraint), `DP3` | Commit to a consistent left-aligned inspector grid and keep swatch previews compact and restrained inside chrome. |
+
+---
+
+## 2. Project Navigator (left sidebar)
+
+*Observed 2026-12-13.*
+
+| # | Observed issue | Relevant draft `DP` | Direction for eventual fix |
+|---|---|---|---|
+| 2.1 | **`Family` masquerades as a 6th sheet category:** `Family` uses the exact same grey pill header, disclosure chevron, icon, and count badge (`4`) as the 5 real sheet types (`Data Tables`, `Info`, `Results`, `Graphs`, `Layouts`, which sum to `All sheets (8)`), even though it is a contextual dependency view rather than a sheet category. | `DP1`, `DP8` (clear semantic & visual grouping) | Visually separate `Family` from the 5 sheet-type sections (e.g., distinct docked bottom sub-pane or clearly differentiated secondary section) so it never reads as a 6th folder. |
+| 2.2 | **Duplicate selection across `Layouts` and `Family`:** Selecting `Figure 1 — Dose-Response & Efficacy` highlights it as selected in two places simultaneously. | `DP2`, `DP3` | Maintain unambiguous single-selection focus (or use a quiet "current focus" indicator inside `Family` rather than full primary selection highlight). |
+| 2.3 | **Misleading tree lines in `Family`:** `L`-connectors draw a single linear staircase (`Summary` → `ANOVA` → `Graph` → `Figure 1`) even though `Figure 1` says `2 sources` and the graph says `3 sources`, contradicting the actual multi-source DAG. | `DP2` (visibility of dependencies) | Represent multi-source relationships honestly (e.g., flat grouped list of upstream/downstream links or explicit parent/child cues) instead of a fake single-parent tree. |
+| 2.4 | **Heavy grey pill headers dominate the sidebar:** All 6 section headers sit inside full-width filled grey pills with white count pills inside them, creating heavy zebra-striping and box-inside-box contour congestion louder than the sheet names themselves. | `DP3` (work carries the weight), `DP8` (contour congestion) | Use lightweight typographic section headers (subtle text/divider + quiet count) so sheet names carry primary visual weight. |
+| 2.5 | **Redundant category icons & 5 dominant chrome colours:** Every sheet-type header shows a saturated coloured icon (blue, teal, purple, orange, brown-orange), and every child row repeats that exact same icon underneath. | `DP3`, `DP8` (clutter, dominant chrome colours) | Omit redundant repeated category icons on child rows inside single-type sections (keep type icons where types are mixed, such as `Family` or flat search results) and tone down chrome colour saturation. |
+| 2.6 | **Every metadata subtitle is truncated at the useful word:** All four 2-line subtitles under `Results` and `Graphs` truncate with `...` (`...Nonlinear ...`, `...One-Way ...`, `...XY + Nonlinear ...`, `...Bar + One-Way ...`), and `Figure 1 — Dose-Response ...` truncates in `Family` due to indentation + `2 sources`. | `DP8` (no crowding/truncation) | Keep navigator rows compact and single-line by default (moving verbose provenance to tooltip/inspector), or format secondary text concisely so it does not systematically truncate. |
+| 2.7 | **Inconsistent `+` affordances and top-bar chrome:** `Info`, `Graphs`, and `Layouts` have `+` buttons while `Data Tables` and `Results` leave empty gaps to the right of their count pills; top-right folder icon is borderless while `<<` has a heavy box; 3 stacked header rows (`Project Navigator`, `Search sheets`, `All sheets (8)` + unlabelled 4-square icon) consume vertical space before the first sheet. | `DP1`, `DP8` (alignment & regular rhythm) | Make header action buttons consistent (either uniform `+` affordance where creation makes sense, or align counts flush right) and tighten top-bar button chrome. |
+| 2.8 | **Low-contrast selected icon (accessibility):** On the selected `Figure 1` rows, the 4-square layout icon turns white on pale ice-blue, making it nearly invisible. | `DP3`, `DP8` (figure–ground contrast) | Keep selected-row icon foreground at full accessible contrast against the selection tint. |
