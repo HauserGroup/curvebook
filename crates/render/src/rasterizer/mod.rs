@@ -37,6 +37,11 @@ pub const DEFAULT_CAPPED_RASTER_HEIGHT_PX: u32 = 640;
 /// Alias for uncompressed RGBA pixel buffers compatible with canvas preview filters.
 pub type RgbaPixmap = RasterImage;
 
+/// Maximum number of scene primitives [`render_scene_with_options_and_typography`] will rasterize.
+pub const MAX_RASTER_PRIMITIVES: usize = 500_000;
+/// Maximum nested `PushClip` depth accepted by the rasterizer.
+pub const MAX_RASTER_CLIP_DEPTH: usize = 256;
+
 /// Uncompressed RGBA pixel buffer paired with resolution and physical DPI metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RasterImage {

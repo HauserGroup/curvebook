@@ -149,7 +149,7 @@ pub fn format_axis_tick_series_with_options(
             match style {
                 AxisTickFormat::Decimal => {
                     if scale == AxisScale::Linear {
-                        format_fixed_decimal_dp(clean, shared_dp, sig_frac, policy)
+                        format_fixed_decimal_dp(clean, shared_dp, policy)
                     } else if clean == 0.0 {
                         String::from("0")
                     } else {
@@ -485,7 +485,7 @@ fn format_decimal_value_sig(value: f64, sig_frac_digits: usize, min_fixed_exp: i
     assemble_decimal(is_neg, &int_digits, &frac_digits, policy)
 }
 
-fn format_fixed_decimal_dp(value: f64, dp: usize, _sig_frac_digits: usize, policy: &LocaleNumberPolicy) -> String {
+fn format_fixed_decimal_dp(value: f64, dp: usize, policy: &LocaleNumberPolicy) -> String {
     format_decimal_fixed(value, dp, policy)
 }
 
@@ -591,7 +591,8 @@ fn format_scientific_e(value: f64, policy: &LocaleNumberPolicy) -> String {
 fn format_scientific_e_dp(value: f64, mantissa_dp: usize, sig_frac_digits: usize, policy: &LocaleNumberPolicy) -> String {
     let is_neg = value.is_sign_negative() && value != 0.0;
     let abs = value.abs();
-    let Some((digits, exp)) = decompose_scientific_abs_with_sig(abs, mantissa_dp.min(sig_frac_digits)) else {
+    let mantissa_dp = mantissa_dp.min(sig_frac_digits);
+    let Some((digits, exp)) = decompose_scientific_abs_with_sig(abs, mantissa_dp) else {
         return String::from("NaN");
     };
     let (int_digits, mut frac_digits) = place_decimal_digits(&digits, 0);
