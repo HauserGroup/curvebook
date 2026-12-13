@@ -437,7 +437,8 @@ pub(super) fn render_results_view_for_sheet_with_options(
     let pad_h = tokens.metrics.space_sm;
     let hdr_inner = Rect::from_min_max(pos2(hdr_rect.left() + pad_h, hdr_rect.top()), pos2(hdr_rect.right() - pad_h, hdr_rect.bottom()));
 
-    let edit_lbl = tr_or_fallback(&app.locale, "results.parameters", "Parameters");
+    // Same short label as the toolbar and inspector buttons for `ui.editParams.open`; this button stands in for the toolbar one (R27.2).
+    let edit_lbl = tr(&app.locale, "results.parameters");
     let edit_shortcut = crate::menus::format_shortcut_for_platform(app.shortcuts.active_combo("ui.editParams.open").unwrap_or("Cmd+Alt+P"));
     let edit_summary = crate::menus::command_tooltip(app, "ui.editParams.open").map(|t| t.summary).unwrap_or("");
 

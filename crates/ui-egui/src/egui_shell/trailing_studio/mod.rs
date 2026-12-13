@@ -1752,7 +1752,7 @@ mod tests {
         let _ = run_pass(Vec::new(), 2.50);
         let (dec_tips, _, _) = run_pass(Vec::new(), 2.55);
         assert!(
-            dec_tips.iter().any(|t| t.to_ascii_lowercase().contains("automatic decimal precision")),
+            dec_tips.iter().any(|t| t.to_ascii_lowercase().contains("decimal places based on the value")),
             "missing Display Decimals tooltip: {dec_tips:?}"
         );
     }

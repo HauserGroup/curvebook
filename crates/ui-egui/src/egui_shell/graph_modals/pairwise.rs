@@ -52,7 +52,7 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label("Display Mode:");
+        ui.label(tr(gctx.locale, "pairwise.display_mode"));
         for (lbl, mode) in [
             ("Brackets Only", PairwiseDisplayMode::BracketsOnly),
             ("CLD Only", PairwiseDisplayMode::CompactLetterDisplayOnly),
@@ -83,7 +83,7 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label("Bracket Style:");
+        ui.label(tr(gctx.locale, "pairwise.bracket_style"));
         for (lbl, st) in [
             ("Square", BracketStyle::Square),
             ("Half Tick", BracketStyle::HalfTick),
@@ -110,7 +110,7 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
                 dirty = true;
             }
         }
-        ui.label("Labels:");
+        ui.label(tr(gctx.locale, "pairwise.labels"));
         for (lbl, lm) in [("Stars", BracketLabelMode::SummaryStars), ("Numeric p/q", BracketLabelMode::NumericPOrQ)] {
             if record_button(
                 ui,
@@ -207,7 +207,7 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
         }
     });
     ui.add_space(4.0);
-    ui.label(format!("Active brackets: {}", draft.brackets.len()));
+    ui.label(format!("{}: {}", tr(gctx.locale, "pairwise.active_brackets"), draft.brackets.len()));
 
     if dirty {
         gctx.intents.push(UiIntent::UpdatePairwiseState(Box::new(draft)));

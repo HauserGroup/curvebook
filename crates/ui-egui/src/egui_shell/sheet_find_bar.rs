@@ -786,23 +786,27 @@ fn render_find_bar_controls(
     intents: &mut PendingUiIntents,
 ) -> FindBarRowOutcome {
     let mut out = FindBarRowOutcome { replace_requested: false, query_or_toggle_changed: false };
+    let locale = tokens.locale;
+    let query_label = crate::i18n::tr(locale, "find.in_sheet");
+    let previous_label = crate::i18n::tr(locale, "find.btn.previous");
+    let next_label = crate::i18n::tr(locale, "find.btn.next");
+    let replace_label = crate::i18n::tr(locale, "find.replace");
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
 
         let query_resp = super::ui_kit::input_border_scope(ui, tokens, |ui| {
-            ui.add(super::ui_kit::singleline_text_edit(&mut state.query).id(flags.query_id).desired_width(156.0).hint_text("Find in sheet"))
+            ui.add(super::ui_kit::singleline_text_edit(&mut state.query).id(flags.query_id).desired_width(156.0).hint_text(query_label))
         });
         if state.request_focus {
             query_resp.request_focus();
             state.request_focus = false;
         }
-        let q_val = state.query.clone();
-        query_resp.widget_info(move || WidgetInfo::labeled(egui::Role::TextInput, true, q_val.clone()));
+        query_resp.widget_info(move || WidgetInfo::labeled(egui::Role::TextInput, true, query_label));
         record_find_widget(
             ui,
             meta,
             &query_resp,
-            FindWidgetMeta { widget_id: "sheet_find.query", role: "textbox", label: "Find in sheet", value: Some(json!(state.query)), enabled: true },
+            FindWidgetMeta { widget_id: "sheet_find.query", role: "textbox", label: query_label, value: Some(json!(state.query)), enabled: true },
         );
         if query_resp.changed() {
             out.query_or_toggle_changed = true;
@@ -831,43 +835,59 @@ fn render_find_bar_controls(
             super::ui_kit::egui_button(ui, RichText::new("↑").size(tokens.metrics.font_ui_body_pt), super::ui_kit::ButtonRole::Ghost, false)
                 .min_size(vec2(24.0, 24.0)),
         );
-        prev_resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, has_matches, String::from("Previous Match")));
+        prev_resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, has_matches, previous_label));
         record_find_widget(
             ui,
             meta,
             &prev_resp,
-            FindWidgetMeta { widget_id: "sheet_find.prev", role: "button", label: "↑", value: None, enabled: has_matches },
+            FindWidgetMeta { widget_id: "sheet_find.prev", role: "button", label: previous_label, value: None, enabled: has_matches },
         );
         if prev_resp.clicked() {
             state.step_prev(match_count);
         }
-        let _ = prev_resp.on_hover_text("Previous match (Shift+Enter)");
+        let _ = prev_resp.on_hover_text(format!("{previous_label} (Shift+Enter)"));
 
         let next_resp = ui.add_enabled(
             has_matches,
             super::ui_kit::egui_button(ui, RichText::new("↓").size(tokens.metrics.font_ui_body_pt), super::ui_kit::ButtonRole::Ghost, false)
                 .min_size(vec2(24.0, 24.0)),
         );
-        next_resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, has_matches, String::from("Next Match")));
+        next_resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, has_matches, next_label));
         record_find_widget(
             ui,
             meta,
             &next_resp,
-            FindWidgetMeta { widget_id: "sheet_find.next", role: "button", label: "↓", value: None, enabled: has_matches },
+            FindWidgetMeta { widget_id: "sheet_find.next", role: "button", label: next_label, value: None, enabled: has_matches },
         );
         if next_resp.clicked() {
             state.step_next(match_count);
         }
-        let _ = next_resp.on_hover_text("Next match (Enter)");
+        let _ = next_resp.on_hover_text(format!("{next_label} (Enter)"));
 
-        if render_toggle_pill(ui, "sheet_find.match_case", "Aa", "Match case", &mut state.match_case, tokens, meta) {
+        if render_toggle_pill(ui, "sheet_find.match_case", "Aa", crate::i18n::tr(locale, "find.match_case"), &mut state.match_case, tokens, meta) {
             out.query_or_toggle_changed = true;
         }
-        if render_toggle_pill(ui, "sheet_find.entire_cell", "[]", "Match entire cell", &mut state.match_entire_cell, tokens, meta) {
+        if render_toggle_pill(
+            ui,
+            "sheet_find.entire_cell",
+            "[]",
+            crate::i18n::tr(locale, "find.match_entire_cell"),
+            &mut state.match_entire_cell,
+            tokens,
+            meta,
+        ) {
             out.query_or_toggle_changed = true;
         }
         if flags.is_result_sheet
-            && render_toggle_pill(ui, "sheet_find.all_tabs", "All Tabs", "Search across all result tabs", &mut state.all_result_tabs, tokens, meta)
+            && render_toggle_pill(
+                ui,
+                "sheet_find.all_tabs",
+                crate::i18n::tr(locale, "find.all_tabs"),
+                crate::i18n::tr(locale, "find.all_tabs_tip"),
+                &mut state.all_result_tabs,
+                tokens,
+                meta,
+            )
         {
             out.query_or_toggle_changed = true;
         }
@@ -876,17 +896,17 @@ fn render_find_bar_controls(
                 vec2(0.0, 24.0),
                 super::ui_kit::egui_button(
                     ui,
-                    RichText::new("Replace").size(tokens.metrics.font_ui_body_pt),
+                    RichText::new(replace_label).size(tokens.metrics.font_ui_body_pt),
                     super::ui_kit::ButtonRole::Ghost,
                     false,
                 ),
             );
-            repl_resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, String::from("Replace")));
+            repl_resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, true, replace_label));
             record_find_widget(
                 ui,
                 meta,
                 &repl_resp,
-                FindWidgetMeta { widget_id: "sheet_find.replace", role: "button", label: "Replace", value: None, enabled: true },
+                FindWidgetMeta { widget_id: "sheet_find.replace", role: "button", label: replace_label, value: None, enabled: true },
             );
             if repl_resp.clicked() {
                 let initial_query = (!state.query.is_empty()).then(|| state.query.clone());

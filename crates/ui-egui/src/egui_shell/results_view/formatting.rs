@@ -3,7 +3,7 @@
 use curvebook_doc::{AnalysisKind, CiBound, PValueFormat, ResultCell, ResultSheet, ResultTab, ResultTabKind};
 
 use crate::dialogs_canvas::ResultSheetViewState;
-use crate::i18n::tr_or_fallback;
+use crate::i18n::{tr, tr_or_fallback};
 
 #[derive(Debug, Clone)]
 pub(super) struct FormattedCellDisplay {
@@ -203,22 +203,17 @@ pub(super) fn diagnostic_metric_summary(locale: &str, label: &str) -> Option<&'s
     } else if lower == "bic" {
         Some(tr_or_fallback(locale, "results.diag.bic.summary", "Bayesian criterion penalizing extra parameters; lower is better"))
     } else if lower == "confidence interval" || lower == "ci" || lower.ends_with("% ci") {
-        Some(tr_or_fallback(locale, "results.diag.ci.summary", "Interval likely containing true value; unbounded means weak ID"))
-    } else if trimmed == "R²"
-        || lower == "r^2"
-        || lower == "r squared"
-        || lower == "adj. r²"
-        || lower == "adjusted r-squared"
-        || lower == "pseudo r²"
-        || lower == "pseudo r-squared"
-    {
-        Some(tr_or_fallback(locale, "results.diag.r2.summary", "Fraction of variance explained (0 to 1); higher is a tighter fit"))
+        Some(tr(locale, "results.diag.ci.summary"))
+    } else if lower.starts_with("pseudo r") {
+        Some(tr(locale, "results.diag.pseudo_r2.summary"))
+    } else if trimmed == "R²" || lower == "r^2" || lower == "r squared" || lower == "adj. r²" || lower == "adjusted r-squared" {
+        Some(tr(locale, "results.diag.r2.summary"))
     } else if lower == "vif" {
         Some(tr_or_fallback(locale, "results.diag.vif.summary", "Variance inflation factor: < 5 low collinearity; > 10 severe overlap"))
     } else if lower == "std. error" || lower == "se" || lower == "std. error of mean" {
         Some(tr_or_fallback(locale, "results.diag.se.summary", "Standard error measuring uncertainty of the parameter estimate"))
     } else if lower.starts_with("p value") || lower == "g-g p" || lower == "h-f p" {
-        Some(tr_or_fallback(locale, "results.diag.pvalue.summary", "Probability of seeing an effect this extreme if null hypothesis holds"))
+        Some(tr(locale, "results.diag.pvalue.summary"))
     } else {
         None
     }

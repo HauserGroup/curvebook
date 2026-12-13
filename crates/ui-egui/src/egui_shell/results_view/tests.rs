@@ -115,11 +115,11 @@ fn r20_10_explicit_ci_and_unstable_formatting_zero_question_marks() {
     let surv_half = ResultCell::ConfidenceInterval { lower: CiBound::Finite(14.0), upper: CiBound::Open };
 
     let d_half = format_result_cell_semantic(&fit_half, PValueFormat::FourDecimal, false, None);
-    assert_eq!(d_half.text, "[0.1753, unbounded]");
+    assert_eq!(d_half.text, "[0.1753, no finite bound]");
     assert!(d_half.is_ambiguous && !d_half.is_muted);
 
     let d_both = format_result_cell_semantic(&fit_both, PValueFormat::FourDecimal, false, None);
-    assert_eq!(d_both.text, "Not bounded");
+    assert_eq!(d_both.text, "Unbounded");
     assert!(d_both.is_ambiguous && !d_both.is_muted);
 
     let d_uh = format_result_cell_semantic(&unavail_half, PValueFormat::FourDecimal, false, None);
