@@ -398,9 +398,14 @@ fn resolve_refresh_source<'a>(
                     (is_auth, display, canon)
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    let is_auth = ext.authorized_paths.contains(&resolved);
+                    // Grants hold canonical paths, so match a deleted file by the canonical path it
+                    // had (canonical parent + leaf); otherwise a symlinked ancestor such as macOS
+                    // `/var` misreports a missing source as unauthorized.
+                    let canon_missing = curvebook_platform::fs::canonical_path_of_missing_leaf(&resolved);
+                    let is_auth =
+                        ext.authorized_paths.contains(&resolved) || canon_missing.as_ref().is_some_and(|canon| ext.authorized_paths.contains(canon));
                     let display = resolved.to_string_lossy().into_owned();
-                    (is_auth, display, resolved)
+                    (is_auth, display, canon_missing.unwrap_or(resolved))
                 }
                 Err(_) => {
                     let display = resolved.to_string_lossy().into_owned();

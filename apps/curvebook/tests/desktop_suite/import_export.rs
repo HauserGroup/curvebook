@@ -239,6 +239,8 @@ fn export_all_tables_existing_file_is_never_replaced_without_asking() -> Result<
     rt.window_mut(wid)?.execute_and_journal("sheet.createData", json!({ "title": "Second Table" }))?;
     let out_dir = tmp.child("exports");
     fs::create_dir_all(&out_dir)?;
+    // The prompt names the resolved folder; compare against the canonical spelling (macOS `/var`).
+    let out_dir = fs::canonicalize(&out_dir)?;
     let (kept, second) = (out_dir.join("Enzyme Activity.csv"), out_dir.join("Second Table.csv"));
     let kept_bytes: &[u8] = b"earlier export the user edited by hand\n\xEF\xBB\xBFnot,regenerated\n";
     fs::write(&kept, kept_bytes)?;
