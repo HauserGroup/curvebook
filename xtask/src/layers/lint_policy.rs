@@ -1,4 +1,4 @@
-//! Workspace lint-policy (`string_slice` / `indexing_slicing`) and integration-test-binary checks.
+//! Workspace lint-policy (`unsafe_code` / `string_slice` / `indexing_slicing`, `[lints] workspace = true`) and integration-test-binary checks.
 
 use std::path::Path;
 
@@ -6,7 +6,7 @@ use std::path::Path;
 use super::sort_dedup_hygiene;
 use super::{HygieneViolation, WorkspaceRsCache, push_hyg};
 use crate::rust_lex::{find_matching_delim, is_ident_byte, is_word_at, skip_ws};
-use crate::scan_util::{TomlEntry, has_ext_ci, is_real_dir, parse_toml_entries, read_dir_paths_sorted, rel_slash, walk_file_paths};
+use crate::scan_util::{TomlEntry, TomlVal, has_ext_ci, is_real_dir, parse_toml_entries, read_dir_paths_sorted, rel_slash, walk_file_paths};
 
 const SPECIAL_INTEGRATION_BINARIES: &[(&str, &str)] = &[
     ("crates/math", "nist_strd"),
@@ -219,12 +219,17 @@ pub fn check_lint_policy(root: &Path) -> Vec<HygieneViolation> {
 }
 
 pub(super) fn check_lint_policy_cached(root: &Path, cache: &mut WorkspaceRsCache, violations: &mut Vec<HygieneViolation>) {
-    let has_string_slice_deny = std::fs::read_to_string(root.join("Cargo.toml")).ok().is_some_and(|src| {
-        parse_toml_entries(&src).into_iter().any(|e| matches!(e, TomlEntry::Leaf { path, value, .. } if path == ["workspace", "lints", "clippy", "string_slice"] && value.as_str() == Some("deny")))
-    });
-    if !has_string_slice_deny {
-        push_hyg(violations, "Cargo.toml", 1, "lint-policy", "string_slice = \"deny\"");
+    let root_lints = std::fs::read_to_string(root.join("Cargo.toml")).map(|src| parse_toml_entries(&src)).unwrap_or_default();
+    for (table, lint, level, pattern) in
+        [("clippy", "string_slice", "deny", "string_slice = \"deny\""), ("rust", "unsafe_code", "forbid", "unsafe_code = \"forbid\"")]
+    {
+        if !root_lints.iter().any(
+            |e| matches!(e, TomlEntry::Leaf { path, value, .. } if *path == ["workspace", "lints", table, lint] && value.as_str() == Some(level)),
+        ) {
+            push_hyg(violations, "Cargo.toml", 1, "lint-policy", pattern);
+        }
     }
+    require_workspace_lints(root, "xtask", violations);
     for group in ["crates", "apps", "tools"] {
         let group_dir = root.join(group);
         let Ok(meta) = std::fs::symlink_metadata(&group_dir) else { continue };
@@ -237,7 +242,12 @@ pub(super) fn check_lint_policy_cached(root: &Path, cache: &mut WorkspaceRsCache
             let pkg_rel = format!("{group}/{dir_str}");
             if emeta.file_type().is_symlink() {
                 push_hyg(violations, pkg_rel, 1, "io-error", "symlinked crate directory");
-            } else if emeta.is_dir() && !LEGACY_INDEXING_ALLOWLIST.contains(&pkg_rel.as_str()) {
+                continue;
+            }
+            if emeta.is_dir() {
+                require_workspace_lints(root, &pkg_rel, violations);
+            }
+            if emeta.is_dir() && !LEGACY_INDEXING_ALLOWLIST.contains(&pkg_rel.as_str()) {
                 for rf in ["src/lib.rs", "src/main.rs"] {
                     let rel = format!("{pkg_rel}/{rf}");
                     if std::fs::symlink_metadata(root.join(&rel)).is_ok() {
@@ -272,6 +282,19 @@ pub(super) fn check_lint_policy_cached(root: &Path, cache: &mut WorkspaceRsCache
             let line = file.src.lines().enumerate().find(|(_, l)| l.contains(m)).map_or(1, |(i, _)| i + 1);
             push_hyg(violations, rel, line, "lint-policy", "allow(clippy::indexing_slicing)");
         }
+    }
+}
+
+/// Every workspace member must inherit `[workspace.lints]` so `unsafe_code = "forbid"` and the
+/// panic denies bind it; a crate without `[lints] workspace = true` silently opts out.
+fn require_workspace_lints(root: &Path, pkg_rel: &str, violations: &mut Vec<HygieneViolation>) {
+    let rel = format!("{pkg_rel}/Cargo.toml");
+    let Ok(src) = std::fs::read_to_string(root.join(&rel)) else { return };
+    if !parse_toml_entries(&src)
+        .iter()
+        .any(|e| matches!(e, TomlEntry::Leaf { path, value: TomlVal::Other(v), .. } if *path == ["lints", "workspace"] && v == "true"))
+    {
+        push_hyg(violations, rel, 1, "lint-policy", "[lints] workspace = true");
     }
 }
 
