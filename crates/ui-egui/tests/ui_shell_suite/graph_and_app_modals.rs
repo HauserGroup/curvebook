@@ -20,12 +20,12 @@ use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BracketLabelMode, BracketStyle, CURRENT_SCHEMA_VERSION, CategoricalTickSource, Cell, CellCoord, CellValue,
     ChecklistItem, ChecklistStatus, ColorChannelMapping, ColumnDesignHint, ColumnTable, ConstantValue, ContingencySpec, ContingencyTable, DataSheet,
     DiagnosticPlotKind, EquationDisplayMode, ErrorBarMetric, ErrorCode, FramePreset, GraphAnnotation, GraphAxisScale, GraphKind, GraphSheet,
-    GraphicalDataObject, GroupedArrangement, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec, HeatmapRowLabelMode, InfoSheet,
-    LayoutItem, LayoutSheet, LayoutSpec, LevelOrderKind, LevelOrderSpec, MAX_SHEETS_PER_PROJECT, MultipleVariablesTable, MultivariateGraphEncoding,
-    MultivariatePlotMode, MultivariateSpec, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, PValueStackSpec, PairwiseBracketSpec,
-    PairwiseComparisonRecord, PowerAnalysisSpec, ProjectDocument, RectPt, RegressionOverlaySpec, ReplicateLineMode, ResultCell, ResultSheet,
-    ResultStatus, ResultTabKind, SheetId, SimulationNoise, SizeChannelMapping, SubcolumnMode, SurvivalDisplayMetric, SurvivalTable, TableArchetype,
-    TickDirection, TickLabelFormat, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, VariableRole, XyTable,
+    GraphicalDataObject, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec, HeatmapRowLabelMode, InfoSheet, LayoutItem, LayoutSheet,
+    LayoutSpec, LevelOrderKind, LevelOrderSpec, MAX_SHEETS_PER_PROJECT, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode,
+    MultivariateSpec, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, PValueStackSpec, PairwiseBracketSpec, PairwiseComparisonRecord,
+    PowerAnalysisSpec, ProjectDocument, RectPt, RegressionOverlaySpec, ReplicateLineMode, ResultCell, ResultSheet, ResultStatus, ResultTabKind,
+    SheetId, SimulationNoise, SizeChannelMapping, SubcolumnMode, SurvivalDisplayMetric, SurvivalTable, TableArchetype, TickDirection,
+    TickLabelFormat, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, VariableRole, XyTable,
 };
 use curvebook_engine::{ExternalPathPolicy, Session};
 use curvebook_format::{ZipArchive, ZipLimits, ingest_image_asset, save_project_bytes};
@@ -183,12 +183,16 @@ fn format_graph_all_three_schemas_and_unit_spinner_single_commit() -> BoxRes {
         assert_eq!(driver.state().app.session().undo_depth(), before_undo + 1);
         assert!(driver.state().views.trailing_studio.graph_inspector.symbol_size_spinner.last_committed_value.is_some());
 
-        for wid in ["inspector.graph.apply_all", "inspector.graph.arr.Stacked"] {
+        assert!(
+            driver.frame_meta().find_by_widget_id("inspector.graph.arr.Stacked").is_none(),
+            "1-way Column chart must hide Grouped Arrangement controls"
+        );
+        for wid in ["inspector.graph.apply_all", "inspector.graph.orientation.horizontal"] {
             inspector_click(&mut driver, wid)?;
         }
         assert_eq!(
-            driver.state().app.document().graph_sheet(&col_gid).ok_or("missing col graph")?.spec.grouped_arrangement,
-            GroupedArrangement::Stacked
+            driver.state().app.document().graph_sheet(&col_gid).ok_or("missing col graph")?.spec.orientation,
+            curvebook_doc::CartesianOrientation::Horizontal
         );
     }
 
@@ -1695,17 +1699,23 @@ fn fa_sec18_12_transform_modals_formula_validation_untruncated_and_hook_gate() -
     driver.click_widget_id("edit.transform.add_derived")?;
     assert!(driver.state().views.transform_modals.validation_error.is_some());
     assert_eq!(
-        (driver.state().views.transform_modals.derived_title_draft.as_str(), driver.state().views.transform_modals.formula_draft.as_str()),
+        (
+            driver.state().views.transform_modals.mv_filter.derived_title_draft.as_str(),
+            driver.state().views.transform_modals.mv_filter.formula_draft.as_str()
+        ),
         ("BadCol", "BAD(((")
     );
 
     let tm = &mut driver.state_mut().views.transform_modals;
     tm.validation_error = None;
-    tm.derived_cols = (0..18).map(|i| (format!("D{i}"), String::from("=[Score]"))).collect();
-    tm.filter_rows =
+    tm.mv_filter.derived_cols = (0..18).map(|i| (format!("D{i}"), String::from("=[Score]"))).collect();
+    tm.mv_filter.filter_rows =
         (0..22).map(|_| MvFilterPredicateRow { left_col: 0, op: ">".into(), right_value_or_col: "0".into(), compare_variable: false }).collect();
     driver.run_settled();
-    assert_eq!((driver.state().views.transform_modals.derived_cols.len(), driver.state().views.transform_modals.filter_rows.len()), (18, 22));
+    assert_eq!(
+        (driver.state().views.transform_modals.mv_filter.derived_cols.len(), driver.state().views.transform_modals.mv_filter.filter_rows.len()),
+        (18, 22)
+    );
 
     driver.click_widget_id("edit.tab.select_rows")?;
     assert!(!has_widget(&driver, "edit.transform.hook_open"));
@@ -1715,7 +1725,10 @@ fn fa_sec18_12_transform_modals_formula_validation_untruncated_and_hook_gate() -
         &mut driver,
         UiIntent::OpenTransformModal { sheet_id: mv_id, kind: TransformModalKind::RemoveBaseline },
     );
-    assert!(driver.state().views.transform_modals.derived_title_draft.is_empty() && !driver.state().views.transform_modals.hook_picker_open);
+    assert!(
+        driver.state().views.transform_modals.mv_filter.derived_title_draft.is_empty()
+            && !driver.state().views.transform_modals.values.hook_picker_open
+    );
     Ok(())
 }
 
@@ -1805,10 +1818,10 @@ fn fa_sec18_14_escape_closes_and_unwinds_all_modal_families() -> TestRes {
         &mut driver,
         UiIntent::OpenTransformModal { sheet_id: mv_id, kind: TransformModalKind::MvFilterAndTransform },
     );
-    driver.state_mut().views.transform_modals.hook_picker_open = true;
+    driver.state_mut().views.transform_modals.values.hook_picker_open = true;
     driver.run_settled();
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
-    assert!(!driver.state().views.transform_modals.hook_picker_open && driver.state().views.transform_modals.open_kind.is_some());
+    assert!(!driver.state().views.transform_modals.values.hook_picker_open && driver.state().views.transform_modals.open_kind.is_some());
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     assert!(driver.state().views.transform_modals.open_kind.is_none());
 
@@ -2622,7 +2635,7 @@ fn fa_sec18_02_import_wizard_next_back_stage_sync_and_all_stage_drafts_commit() 
     let mut driver = ShellFixture::from_doc(build_import_doc()?).into_human_driver();
     open_default_import_wizard(&mut driver);
     assert_eq!(
-        (driver.state().views.import_wizard.active_step, driver.state().app.grid.import.stage),
+        (driver.state().views.import_wizard.wizard.active_step, driver.state().app.grid.import.stage),
         (ImportWizardStep::Source, ImportWizardStage::Source)
     );
 
@@ -2635,7 +2648,7 @@ fn fa_sec18_02_import_wizard_next_back_stage_sync_and_all_stage_drafts_commit() 
         ("modal.back", ImportWizardStep::FilterAndUnstack, ImportWizardStage::Filter),
     ] {
         driver.click_widget_id(btn)?;
-        assert_eq!((driver.state().views.import_wizard.active_step, driver.state().app.grid.import.stage), (step, stage));
+        assert_eq!((driver.state().views.import_wizard.wizard.active_step, driver.state().app.grid.import.stage), (step, stage));
     }
 
     for wid in ["import_paste.tab.source", "import_paste.delim.comma", "import_paste.encoding.utf16"] {
@@ -2643,7 +2656,7 @@ fn fa_sec18_02_import_wizard_next_back_stage_sync_and_all_stage_drafts_commit() 
     }
     set_textbox(&mut driver, "import_paste.input.missing_tokens", "MISS")?;
     driver.click_widget_id("import_paste.input.csv")?;
-    driver.state_mut().views.import_wizard.raw_source_draft =
+    driver.state_mut().views.import_wizard.wizard.raw_source_draft =
         String::from("\0# Assay: Kinase\n# Temp = 37.5\nKEEP_10,MISS,2.5*\nDROP_99,11,12\nKEEP_20,13,MISS\nKEEP_30,14,15");
     driver.run_settled();
 
@@ -2695,12 +2708,12 @@ fn fa_sec18_02_save_preset_persists_across_reopen_and_reset_defaults_clears() ->
     driver.click_widget_id("import_paste.tab.notes")?;
     driver.click_widget_id("import_paste.opt.extract_info_metadata")?;
     driver.click_widget_id("import_paste.btn.save_default")?;
-    assert!(driver.state().views.import_wizard.saved_preset.is_some() && driver.state().views.import_wizard.preset_saved_feedback);
+    assert!(driver.state().views.import_wizard.wizard.saved_preset.is_some() && driver.state().views.import_wizard.wizard.preset_saved_feedback);
 
     driver.click_widget_id("modal.cancel")?;
     assert!(!driver.state().app.grid.import.open);
     open_default_import_wizard(&mut driver);
-    let iw = &driver.state().views.import_wizard;
+    let iw = &driver.state().views.import_wizard.wizard;
     assert_eq!(
         (
             driver.state().app.grid.import.delimiter,
@@ -2715,7 +2728,7 @@ fn fa_sec18_02_save_preset_persists_across_reopen_and_reset_defaults_clears() ->
 
     driver.click_widget_id("import_paste.tab.notes")?;
     driver.click_widget_id("import_paste.btn.reset_defaults")?;
-    let iw = &driver.state().views.import_wizard;
+    let iw = &driver.state().views.import_wizard.wizard;
     assert!(iw.saved_preset.is_none());
     assert_eq!(
         (
@@ -2840,7 +2853,7 @@ fn fa_sec18_04_simulate_xy_standalone_validation_and_edit_params() -> TestRes {
 
     open_edit_params_driver(&mut driver, &sim_rs_id)?;
     let tm = &driver.state().views.transform_modals;
-    assert_eq!((tm.sim_seed_draft.as_str(), tm.sim_row_count_draft.as_str(), tm.sim_noise_kind), ("777", "21", 1));
+    assert_eq!((tm.simulate.seed_draft.as_str(), tm.simulate.row_count_draft.as_str(), tm.simulate.noise_kind), ("777", "21", 1));
     set_textbox(&mut driver, "edit.transform.simulate.seed", "888")?;
     set_textbox(&mut driver, "edit.transform.simulate.row_count", "11")?;
     driver.click_widget_id("edit.transform.simulate.noise.poisson")?;
@@ -2894,7 +2907,12 @@ fn fa_sec18_04_random_sample_and_extract_bindings_round_trip() -> TestRes {
     open_edit_params_driver(&mut driver, &rand_rs_id)?;
     let tm = &driver.state().views.transform_modals;
     assert_eq!(
-        (tm.rand_sample_size_draft.as_str(), tm.rand_seed_draft.as_str(), tm.rand_stratify_col, tm.rand_proportional_allocation),
+        (
+            tm.random_sample.sample_size_draft.as_str(),
+            tm.random_sample.seed_draft.as_str(),
+            tm.random_sample.stratify_col,
+            tm.random_sample.proportional_allocation
+        ),
         ("6", "99", Some(3), false)
     );
     set_textbox(&mut driver, "edit.transform.random_sample.sample_size", "4")?;
@@ -2949,8 +2967,8 @@ fn fa_sec18_04_random_sample_and_extract_bindings_round_trip() -> TestRes {
     select_sheet_and_settle(&mut driver, ext_rs.id.as_str())?;
     driver.state_mut().intents.push_ui("ui.editParams.open", json!({ "sheet_id": ext_rs.id.as_str() }));
     let _ = crate::common::commit_shell_intents(&mut driver);
-    assert_eq!(driver.state().views.transform_modals.extract_roles.x, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Dose"))));
-    assert_eq!(driver.state().views.transform_modals.extract_roles.response, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Response"))));
+    assert_eq!(driver.state().views.transform_modals.extract.roles.x, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Dose"))));
+    assert_eq!(driver.state().views.transform_modals.extract.roles.response, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Response"))));
     driver.click_widget_id("edit.tab.data_arrangement")?;
     assert!(has_widget(&driver, "edit.transform.extract.role.x") && has_widget(&driver, "edit.transform.extract.preview"));
     driver.click_widget_id("modal.cancel")?;
@@ -3421,7 +3439,7 @@ fn r2_s10_10_13_14_15_17_18_line_arrow_formula_discontig_print_wizard_row_labels
     let scene = curvebook_chart::compile_graph(&gs, app.document()).map_err(|e| e.to_string())?;
     let hit = curvebook_tools::canvas::hit_test_graph(&scene, &gs.spec, curvebook_chart::PointPt::new(110.0, 90.0), 8.0);
     ensure(matches!(hit, Some(curvebook_tools::canvas::CanvasHitTarget::Annotation { index: 0 })), format!("arrow hit: {hit:?}"))?;
-    if let Some(GraphAnnotation::LineOrArrow { start_pt, end_pt, arrowhead, dash, color }) = gs.spec.annotations.first() {
+    if let Some(GraphAnnotation::LineOrArrow { start_pt, end_pt, arrowhead, dash, color, width_pt }) = gs.spec.annotations.first() {
         let mut next = gs.spec.annotations.clone();
         next[0] = GraphAnnotation::LineOrArrow {
             start_pt: (start_pt.0 + 20.0, start_pt.1 + 10.0),
@@ -3429,6 +3447,7 @@ fn r2_s10_10_13_14_15_17_18_line_arrow_formula_discontig_print_wizard_row_labels
             arrowhead: *arrowhead,
             dash: *dash,
             color: *color,
+            width_pt: *width_pt,
         };
         exec(&mut app, "graph.setSpec", json!({ "sheet_id": gs_id.as_str(), "spec": { "annotations": next } }))?;
     }

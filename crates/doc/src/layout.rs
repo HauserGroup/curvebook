@@ -5,12 +5,23 @@
 use curvebook_palette::Rgba8;
 
 use crate::error::{DocError, validate_title};
+use crate::figure_style::FigureStyleProfile;
 use crate::graph::EmbeddedTableStyle;
 use crate::ids::{FloatingNote, HookSource, RectPt, SheetId, SizePt, extract_template_hooks};
 use crate::image::{CropInsetsPt, ImageBorderSpec};
 
 const fn default_true() -> bool {
     true
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_legacy_profile(profile: &FigureStyleProfile) -> bool {
+    matches!(profile, FigureStyleProfile::LegacyV1)
 }
 
 /// Physical measurement unit for figure and page dimensions (`docs/implementation/graphing-and-layouts.md` §6).
@@ -380,6 +391,24 @@ pub struct LayoutSpec {
     pub background_fill: Option<Rgba8>,
     /// Ordered z-stack (back-to-front) of placed graphs, tables, and text callouts (`<= MAX_LAYOUT_ITEMS`).
     pub items: Vec<LayoutItem>,
+    /// Layout style profile governing reading-order badges (`F6.5`), layout-level visual vocabulary (`F6.4`),
+    /// and grid-edge axis label sharing (`F6.6`). Saved pre-R24.6b layouts deserialize as `LegacyV1` (`F2.11`).
+    #[serde(default, skip_serializing_if = "is_legacy_profile")]
+    pub style_profile: FigureStyleProfile,
+    /// When `true` (default on new `UnifiedV1` layouts), inner panels on linked grid axes drop repeated
+    /// axis titles and tick labels (`F6.6`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub share_linked_grid_labels: bool,
+    /// Optional user-set row labels placed once at the grid's row edge (`F6.6`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub row_labels: Vec<String>,
+    /// Optional user-set column labels placed once at the grid's column edge (`F6.6`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub col_labels: Vec<String>,
+    /// Panel item IDs that explicitly opt out of shared linked-grid label suppression and keep all
+    /// of their own axis titles and tick labels (`F6.6`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep_own_axis_label_panel_ids: Vec<String>,
 }
 
 impl LayoutSpec {
@@ -398,7 +427,18 @@ impl LayoutSpec {
             panel_badges: PanelBadgeStyle::UpperCaseLetters,
             background_fill: Some(Rgba8::WHITE),
             items: Vec::new(),
+            style_profile: FigureStyleProfile::UnifiedV1,
+            share_linked_grid_labels: true,
+            row_labels: Vec::new(),
+            col_labels: Vec::new(),
+            keep_own_axis_label_panel_ids: Vec::new(),
         }
+    }
+
+    /// Return `true` when panel `panel_id` explicitly opted out of shared grid-edge label suppression (`F6.6`).
+    #[must_use]
+    pub fn panel_keeps_own_axis_labels(&self, panel_id: &str) -> bool {
+        self.keep_own_axis_label_panel_ids.iter().any(|id| id == panel_id)
     }
 
     /// Physical page size converted to typographic points (`MediaBox` / `TrimBox` geometry), honoring [`Self::orientation`].
@@ -543,6 +583,20 @@ impl LayoutSpec {
                 }
             }
         }
+        if self.row_labels.len() > MAX_LAYOUT_ITEMS
+            || self.col_labels.len() > MAX_LAYOUT_ITEMS
+            || self.keep_own_axis_label_panel_ids.len() > MAX_LAYOUT_ITEMS
+        {
+            return Err(DocError::InvalidCellValue {
+                archetype: crate::TableKind::Column,
+                row: 0,
+                col: 0,
+                reason: "layout grid label or opt-out count exceeds MAX_LAYOUT_ITEMS",
+            });
+        }
+        for label in self.row_labels.iter().chain(&self.col_labels).chain(&self.keep_own_axis_label_panel_ids) {
+            validate_title(label)?;
+        }
         Ok(())
     }
 
@@ -580,6 +634,16 @@ struct RawLayoutSpec {
     panel_badges: PanelBadgeStyle,
     background_fill: Option<Rgba8>,
     items: Vec<LayoutItem>,
+    #[serde(default)]
+    style_profile: FigureStyleProfile,
+    #[serde(default)]
+    share_linked_grid_labels: bool,
+    #[serde(default)]
+    row_labels: Vec<String>,
+    #[serde(default)]
+    col_labels: Vec<String>,
+    #[serde(default)]
+    keep_own_axis_label_panel_ids: Vec<String>,
 }
 
 impl<'de> serde::Deserialize<'de> for LayoutSpec {
@@ -598,6 +662,11 @@ impl<'de> serde::Deserialize<'de> for LayoutSpec {
             panel_badges: raw.panel_badges,
             background_fill: raw.background_fill,
             items: raw.items,
+            style_profile: raw.style_profile,
+            share_linked_grid_labels: raw.share_linked_grid_labels,
+            row_labels: raw.row_labels,
+            col_labels: raw.col_labels,
+            keep_own_axis_label_panel_ids: raw.keep_own_axis_label_panel_ids,
         };
         spec.validate().map_err(serde::de::Error::custom)?;
         Ok(spec)

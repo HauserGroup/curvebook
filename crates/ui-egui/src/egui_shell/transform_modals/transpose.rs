@@ -17,7 +17,7 @@ pub(super) fn render_transpose_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>)
     let mut draft_spec = app.canvas_dialogs.edit_params.draft.clone();
     let mut swap_titles = match draft_spec.as_ref().map(|d| &d.kind) {
         Some(AnalysisKind::Transform(TransformAnalysisSpec::Transpose { swap_row_and_column_titles })) => *swap_row_and_column_titles,
-        _ => state.transpose_swap_titles,
+        _ => state.transpose_prune.transpose_swap_titles,
     };
 
     ui.label(RichText::new("Transpose Orientation:").strong().color(tokens.text_primary));
@@ -32,7 +32,7 @@ pub(super) fn render_transpose_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>)
         &ControlEnablement::enabled(),
     );
     if chk.changed() {
-        state.transpose_swap_titles = swap_titles;
+        state.transpose_prune.transpose_swap_titles = swap_titles;
         if from_edit && let Some(spec) = draft_spec.as_mut() {
             spec.kind = AnalysisKind::Transform(TransformAnalysisSpec::Transpose { swap_row_and_column_titles: swap_titles });
             intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });

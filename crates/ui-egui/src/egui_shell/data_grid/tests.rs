@@ -987,3 +987,38 @@ fn duplicating_calculated_mv_column_picks_unique_numbered_copy_title() {
     let titles: Vec<&str> = mv_after.variables.iter().map(|v| v.title.as_str()).collect();
     assert_eq!(titles, vec!["Dose", "Score", "Score (Copy)", "Score (Copy) (2)"]);
 }
+
+#[test]
+fn format_calc_cell_auto_cleans_ieee754_noise_and_uses_compact_precision() {
+    let us = crate::i18n::LocalePreset::for_locale("en-US");
+    let mut buf = String::new();
+    let fmt = |v: f64, preset: &crate::i18n::LocalePreset, buf: &mut String| {
+        super::shared::format_calc_cell_auto_into(&Cell::number(v), preset, buf);
+        buf.clone()
+    };
+
+    // qPCR dCt = 25.1 - 19.0 = 6.100000000000001 -> "6.1"
+    assert_eq!(fmt(25.1_f64 - 19.0_f64, &us, &mut buf), "6.1");
+    assert_eq!(fmt(25.4_f64 - 19.2_f64, &us, &mut buf), "6.2");
+    assert_eq!(fmt(23.1_f64 - 19.1_f64, &us, &mut buf), "4");
+    assert_eq!(fmt(2.0_f64.powf(6.125 - (25.1 - 19.0)), &us, &mut buf), "1.017");
+    assert_eq!(fmt(2.0_f64.powf(6.125 - (25.4 - 19.2)), &us, &mut buf), "0.9493");
+    assert_eq!(fmt(-0.0, &us, &mut buf), "0");
+    assert_eq!(fmt(1.23456e-5, &us, &mut buf), "1.235e-5");
+    assert_eq!(fmt(1.23456e7, &us, &mut buf), "1.235e7");
+    assert_eq!(fmt(123456.0, &us, &mut buf), "123456");
+
+    let de = crate::i18n::LocalePreset::for_locale("de-DE");
+    assert_eq!(fmt(25.1_f64 - 19.0_f64, &de, &mut buf), "6,1");
+}
+
+#[test]
+fn grouped_replicate_subcolumn_headers_label_y1_when_multiple_replicates() {
+    use curvebook_doc::SubcolumnMode;
+
+    assert_eq!(super::headers::column_subcolumn_role_label(SubcolumnMode::Single, 0, "en-US"), "Y");
+    assert_eq!(super::headers::column_subcolumn_role_label(SubcolumnMode::RawReplicates(1), 0, "en-US"), "Y");
+    assert_eq!(super::headers::column_subcolumn_role_label(SubcolumnMode::RawReplicates(3), 0, "en-US"), "Y1");
+    assert_eq!(super::headers::column_subcolumn_role_label(SubcolumnMode::RawReplicates(3), 1, "en-US"), "Y2");
+    assert_eq!(super::headers::column_subcolumn_role_label(SubcolumnMode::RawReplicates(3), 2, "en-US"), "Y3");
+}

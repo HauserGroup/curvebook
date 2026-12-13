@@ -19,16 +19,17 @@ use super::ColumnGridEguiState;
 pub(in crate::egui_shell) use formatting::{
     LinkedRegionIssue, effective_column_display_decimals, format_cell_into_with_decimals, is_linked_region_broken, linked_region_issue,
 };
-pub(in crate::egui_shell) use geometry::{ScrollCellTarget, archetype_badge, scroll_cell_into_view};
+pub(in crate::egui_shell) use geometry::{ScrollCellTarget, scroll_cell_into_view};
 
 pub(super) use drag_selection::{
     GridDragOutcome, is_grid_focus_active, is_multi_click_edit, paint_selection_perimeter_overlay, pending_commit_key,
     prepare_grid_drag_and_autoscroll, pressed_key_event_modifiers, push_select_x_if_needed, set_grid_focus_active,
 };
 pub(super) use formatting::{
-    CellTextStyle, LinkedEdgePaint, ParsedInlineCell, build_data_cell_tooltip, format_cell_into, initial_edit_text_for_cell, multi_text_style,
-    paint_broken_link_glyph, paint_dashed_rect_stroke, paint_exclusion_corner_marker, paint_linked_perimeter_edges, parse_inline_cell_with_exclusion,
-    record_meta_if_enabled, record_meta_with_unclipped_if_enabled, render_ellipsized_text, table_display_decimals,
+    CellTextStyle, LinkedEdgePaint, ParsedInlineCell, build_data_cell_tooltip, format_calc_cell_auto_into, format_cell_into,
+    initial_edit_text_for_cell, multi_text_style, paint_broken_link_glyph, paint_dashed_rect_stroke, paint_exclusion_corner_marker,
+    paint_linked_perimeter_edges, parse_inline_cell_with_exclusion, record_meta_if_enabled, record_meta_with_unclipped_if_enabled,
+    render_ellipsized_text, table_display_decimals,
 };
 pub(super) use geometry::{
     MultiGridGeom, alt_row_fill, any_pointer_click_in, apply_pending_scroll_target, clamp_multi_scroll, compute_multi_geom,

@@ -20,8 +20,8 @@ pub(super) fn render_remove_baseline_body(ui: &mut Ui, cx: &mut TransformModalCt
             (baseline_columns.clone(), *operation)
         }
         _ => (
-            if state.baseline_cols.is_empty() { vec![0] } else { state.baseline_cols.clone() },
-            match state.baseline_op {
+            if state.baseline.cols.is_empty() { vec![0] } else { state.baseline.cols.clone() },
+            match state.baseline.op {
                 1 => BaselineOperation::Ratio,
                 2 => BaselineOperation::PercentChange,
                 3 => BaselineOperation::FractionalChange,
@@ -53,7 +53,7 @@ pub(super) fn render_remove_baseline_body(ui: &mut Ui, cx: &mut TransformModalCt
                 if from_edit {
                     patch_rb(&|cols, _| *cols = next_cols.clone());
                 } else {
-                    state.baseline_cols = next_cols;
+                    state.baseline.cols = next_cols;
                 }
             }
         }
@@ -72,7 +72,7 @@ pub(super) fn render_remove_baseline_body(ui: &mut Ui, cx: &mut TransformModalCt
                 if from_edit {
                     patch_rb(&|_, operation| *operation = op);
                 } else {
-                    state.baseline_op = idx;
+                    state.baseline.op = idx;
                 }
             }
         }
@@ -87,7 +87,7 @@ pub(super) fn render_remove_baseline_body(ui: &mut Ui, cx: &mut TransformModalCt
                 };
                 patch_rb(&|_, operation| *operation = next);
             } else {
-                state.baseline_op = (state.baseline_op + 1) % 4;
+                state.baseline.op = (state.baseline.op + 1) % 4;
             }
         }
     });
