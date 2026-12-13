@@ -699,7 +699,7 @@ mod tests {
     use crate::compile_graph;
 
     #[test]
-    fn issue_cb783_overplotting_ignores_non_finite_and_huge_coordinates() {
+    fn issue_cb920_overplotting_ignores_non_finite_and_huge_coordinates() {
         let mut doc = ProjectDocument::default();
         let mut xy = XyTable::new(SubcolumnMode::Single, 1, 40).expect("xy");
         for r in 0..40 {

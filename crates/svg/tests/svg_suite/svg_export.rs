@@ -842,7 +842,7 @@ fn svg_clip_registry_dedups_negative_zero_rounding_and_scales_deterministically(
 }
 
 #[test]
-fn issue_cb818_outlined_text_skips_transparent_and_enforces_budgets() {
+fn issue_cb955_outlined_text_skips_transparent_and_enforces_budgets() {
     let make_scene = |text: &str, color: Rgba8| {
         let mut s = ChartScene::new("outline-budget", "Outline Budget", 320.0, 240.0, Some(Rgba8::WHITE));
         s.primitives.push(ScenePrimitive::Text(PositionedText {

@@ -1670,7 +1670,7 @@ fn verify_poppler_subset_qa(pdf_bytes: &[u8]) {
 }
 
 #[test]
-fn issue_cb817_with_typography_entrypoints_honor_options_embedded_truetype_font() {
+fn issue_cb954_with_typography_entrypoints_honor_options_embedded_truetype_font() {
     use curvebook_pdf::{render_pdf_page_refs_with_typography, render_pdf_pages_with_typography, render_pdf_with_typography};
     use curvebook_text::ExportTypography;
 

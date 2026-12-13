@@ -566,7 +566,7 @@ fn raster_and_emf_with_typography_apply_custom_metrics_and_record_fallbacks() ->
 }
 
 #[test]
-fn issue_cb819_emf_non_finite_local_clip_draws_nothing() -> TestResult {
+fn issue_cb956_emf_non_finite_local_clip_draws_nothing() -> TestResult {
     use curvebook_chart::SceneRasterImage;
     use curvebook_doc::{CropInsetsPt, ImageMimeKind};
 
@@ -605,7 +605,7 @@ fn issue_cb819_emf_non_finite_local_clip_draws_nothing() -> TestResult {
 }
 
 #[test]
-fn issue_cb820_rasterizer_caps_primitive_count_and_clip_depth() {
+fn issue_cb957_rasterizer_caps_primitive_count_and_clip_depth() {
     use curvebook_render::{MAX_RASTER_CLIP_DEPTH, MAX_RASTER_PRIMITIVES};
     let target = RenderTargetSpec { width_px: 16, height_px: 16, dpi: 72 };
 

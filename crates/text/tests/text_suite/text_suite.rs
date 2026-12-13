@@ -1090,7 +1090,7 @@ fn cb_127_identifiers_keep_literal_underscores_and_chemistry_tokens_parse_cleanl
 }
 
 #[test]
-fn issue_cb775_fixed_tick_series_rounds_and_suppresses_negative_zero() {
+fn issue_cb912_fixed_tick_series_rounds_and_suppresses_negative_zero() {
     use curvebook_text::number::format_axis_tick_series_with_options;
     let policy = LocaleNumberPolicy::default();
     let rounded = format_axis_tick_series_with_options(&[0.1234569, 0.2], AxisScale::Linear, Some(AxisTickFormat::Decimal), None, &policy);
@@ -1101,7 +1101,7 @@ fn issue_cb775_fixed_tick_series_rounds_and_suppresses_negative_zero() {
 }
 
 #[test]
-fn issue_cb779_fraction_denominator_does_not_inherit_numerator_style() {
+fn issue_cb916_fraction_denominator_does_not_inherit_numerator_style() {
     let rich = parse_markup(r"\frac{<b>x}{y}");
     let y = rich.spans.iter().find(|s| s.text.contains('y')).expect("denominator span");
     assert_eq!(y.weight, SpanWeight::Regular, "unclosed <b> in numerator leaked into denominator: {:?}", rich.spans);

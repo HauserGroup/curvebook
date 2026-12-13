@@ -284,7 +284,7 @@ fn wrap_sfnt_in_ttc(sfnt: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn issue_cb774_with_custom_ttf_accepts_ttc_collection() {
+fn issue_cb911_with_custom_ttf_accepts_ttc_collection() {
     let sfnt = build_custom_width_glyf_font("TtcFace", "TtcFace-Regular", &[(0x0041, 640)]);
     let ttc = wrap_sfnt_in_ttc(&sfnt);
     let typo = ExportTypography::with_custom_ttf(&ttc).expect("valid .ttc must load").without_fallbacks();
@@ -294,7 +294,7 @@ fn issue_cb774_with_custom_ttf_accepts_ttc_collection() {
 }
 
 #[test]
-fn issue_cb773_measure_and_outline_share_fallback_without_primary_face() {
+fn issue_cb910_measure_and_outline_share_fallback_without_primary_face() {
     let host_bytes = build_custom_width_glyf_font("HostFallback", "HostFallback-Regular", &[(0x0020, 300), (0x0041, 800)]);
     let host_set = SystemFontSet::from_host_sfnt_bytes(&[("HostFallback-Regular.ttf", &host_bytes)]);
     let typo = ExportTypography::from_export_faces(&[]).with_fallbacks(SystemFontSet::from_sfnt_bytes(&[]), host_set);

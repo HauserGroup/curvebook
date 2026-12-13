@@ -366,7 +366,7 @@ fn dual_y_graph() -> Result<(ProjectDocument, GraphSheet), String> {
 }
 
 #[test]
-fn issue_cb821_y2_min_endpoint_is_reachable_at_shared_bottom_right_corner() -> TestRes {
+fn issue_cb958_y2_min_endpoint_is_reachable_at_shared_bottom_right_corner() -> TestRes {
     use curvebook_tools::canvas::{AxisEndpointKind, AxisKind};
     let (doc, graph) = dual_y_graph()?;
     let scene = compile_graph(&graph, &doc).map_err(|e| format!("{e}"))?;
@@ -379,7 +379,7 @@ fn issue_cb821_y2_min_endpoint_is_reachable_at_shared_bottom_right_corner() -> T
 }
 
 #[test]
-fn issue_cb822_comparison_bracket_intent_carries_exactly_one_bracket() {
+fn issue_cb959_comparison_bracket_intent_carries_exactly_one_bracket() {
     use curvebook_doc::{BracketStyle, PairwiseBracketSpec};
     let spec = PairwiseBracketSpec {
         result_sheet_id: SheetId::new("res-1"),
@@ -400,7 +400,7 @@ fn issue_cb822_comparison_bracket_intent_carries_exactly_one_bracket() {
 }
 
 #[test]
-fn issue_cb823_visible_window_keeps_highlight_when_endpoint_is_out_of_bounds() -> TestRes {
+fn issue_cb960_visible_window_keeps_highlight_when_endpoint_is_out_of_bounds() -> TestRes {
     let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3).map_err(|e| format!("{e}"))?;
     for r in 0..3 {
         xy.x_cells[r] = vec![Cell::number(r as f64)];

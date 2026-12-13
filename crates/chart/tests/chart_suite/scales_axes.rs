@@ -2527,7 +2527,7 @@ fn shared_position_adjustments_and_multivariate_repelled_labels_prevent_overlap(
 }
 
 #[test]
-fn issue_cb791_km_step_path_breaks_across_y_axis_segments() {
+fn issue_cb928_km_step_path_breaks_across_y_axis_segments() {
     let obs = [(1.0, 1.0), (2.0, 1.0), (3.0, 1.0), (4.0, 1.0), (5.0, 1.0)];
     let (doc, mut graph) = surv_single_doc("km-broken-y", &obs);
     graph.spec.y_axis.segments = vec![

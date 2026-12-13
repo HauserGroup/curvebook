@@ -3604,7 +3604,7 @@ fn nested_box_and_violin_keep_unit_level_without_mixing_technical_replicates() -
 }
 
 #[test]
-fn issue_cb785_y2_title_stays_left_of_outside_right_legend() {
+fn issue_cb922_y2_title_stays_left_of_outside_right_legend() {
     let mut doc = ProjectDocument::default();
     let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3).unwrap();
     xy.data_sets[0].title = String::from("Signal A");

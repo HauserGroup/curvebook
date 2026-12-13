@@ -1890,7 +1890,7 @@ mod tests {
     use crate::{ScenePrimitive, compile_graph};
 
     #[test]
-    fn issue_cb790_additional_tick_labels_respect_axis_label_suppression() {
+    fn issue_cb927_additional_tick_labels_respect_axis_label_suppression() {
         use crate::scene::AxisLabelSuppression;
         let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3).expect("xy");
         for r in 0..3 {
@@ -1933,7 +1933,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_cb786_map_clamped_to_nearest_handles_non_finite() {
+    fn issue_cb923_map_clamped_to_nearest_handles_non_finite() {
         let axis = super::SegmentedAxis::build_exact(&curvebook_doc::AxisSpec::linear("X"), 0.0, 100.0, (0.0, 10.0));
         let (_, lo_pt, lo_clip) = axis.map_clamped_to_nearest(f64::NEG_INFINITY);
         let (_, hi_pt, hi_clip) = axis.map_clamped_to_nearest(f64::INFINITY);
