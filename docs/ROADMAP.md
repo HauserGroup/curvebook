@@ -69,8 +69,8 @@ Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-1
 
 Finishes `SPD3` for statistical analyses (`SP7.3`); the curve-fitting part is parked with curve fitting.
 
-- [ ] **Decide what `Pass` means:** keep it only for an explicit criterion that was met (variance inflation, Cook's distance, expected cell counts, minimum *n*), or retire it for `Info`. Record the rule on `ChecklistStatus` (`crates/doc/src/result/mod.rs`).
-- [ ] **Remaining producers:** one-sample *t* and one-sample ratio *t* normality (`crates/stats/src/two_group/sheet.rs`), Passing–Bablok agreement with *Y* = *X* (`crates/stats/src/regression.rs`), and always-`Pass` method notes that fail the rule.
+- [ ] **Retire `Pass` on new results:** stop emitting `ChecklistStatus::Pass` in favour of `Info` on all newly calculated results (retain `Pass` only for deserializing reopened legacy projects), and document the rule on `ChecklistStatus` (`crates/doc/src/result/mod.rs`; decision 17).
+- [ ] **Remaining producers:** one-sample *t* and one-sample ratio *t* normality (`crates/stats/src/two_group/sheet.rs`), Passing–Bablok agreement with *Y* = *X* (`crates/stats/src/regression.rs`), and all remaining `Pass` producers across statistical analyses.
 - [ ] **Badge and counts:** `trailing_studio/results_interpret.rs`, `dialogs_canvas/workspace_dialogs.rs`, `dialogs_canvas/results_hooks.rs`, and the `[PASS]` marker in `crates/engine/src/methods_report/results.rs`. Reopened results keep their saved checklists.
 
 ### R33.2 Intervals for effect sizes presented for inference
@@ -134,7 +134,7 @@ Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-1
 `SP4.3`, `SP8.1`. Saved files already store `TwoGroupSpec.method`, `OneWayAnovaSpec.method` and `.multiplicity`, and `ErrorBarSpec.metric` without `serde(default)`, so changing a Rust default cannot alter a saved project.
 
 - [ ] **Reopen/rerun fixtures:** projects from each schema version reopen with identical stored methods, error bars, and results, and rerun identically on the same platform. Add these fixtures to the existing doc and format suites.
-- [ ] **Headless defaults:** decide whether CLI, MCP, and batch calls that omit `method`, `multiplicity`, or error-bar parameters follow new defaults (release note plus regenerated [`commands.md`](commands.md)) or keep the old ones, and pin the chosen behaviour with tests.
+- [ ] **Headless defaults:** CLI, MCP, and batch calls that omit `method`, `multiplicity`, or error-bar parameters follow the new defaults (one source of truth with the GUI; decision 16), with release notes, regenerated [`commands.md`](commands.md), and explicit echoing of the resolved settings in output; pin this behaviour with tests.
 - [ ] **Skipped-when-default fields:** confirm no field written with `skip_serializing_if` changes its default in Wave 2.
 - [ ] **Resampling seeds:** confirm every bootstrap, permutation, and Monte Carlo path records the seed that ran (bootstrap and two-group permutation already do).
 
@@ -143,7 +143,7 @@ Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-1
 
 Closes `SPD14` (`SP4.2`) and `SPD16` (`SP1.3`).
 
-- [ ] **Decide Welch ANOVA:** add `OneWayMethod::WelchAnova` (persisted variant: schema v13) or show only the Welch row of `BrownForsytheAndWelch`.
+- [ ] **Add `OneWayMethod::WelchAnova`:** persisted variant (schema v13) as the single primary omnibus default; keep `BrownForsytheAndWelch` intact for saved projects and explicit opt-in (decision 14), and decide whether `LognormalWelchBf` gets a parallel `LognormalWelch` variant.
 - [ ] **New analyses default to Welch** in `TwoGroupSpec::default()` and the one-way default, at every creation site (`crates/engine/src/cmd/analysis/compare_groups.rs`, `dialogs_canvas/analysis_catalog.rs`, `stat_anova_modal.rs`, the two-group dialog), plus titles, descriptor, and MCP schema.
 - [ ] **Fold changes:** suggest the existing log-scale methods (ratio paired *t*, lognormal *t* and ANOVA) for positive multiplicative data, without switching on observed data.
 - [ ] **"Why this default?"** text with a reviewer-ready sentence (`SP10.4`).
@@ -441,7 +441,7 @@ Items explicitly deferred, parked, or unlikely:
 - **Niche `R23.3`–`R23.6` desktop GUI forms:** deferred 2026-12-01 until requested by Beta users; all underlying headless `L0`–`L5` capabilities remain complete via CLI, MCP, and `.prism`/`.pzfx` recompute.
 - **Unscheduled desktop usability tweaks:** remembering the last Welcome table setup (`preferences.json` migration), sweeping `remediation` onto every engine error (handled incrementally by the U7 review rule in [`interface-design.md` §11](interface-design.md#11-usability-guidelines-u1u12)), and footers of non-analysis dialogs.
 - **Arabic (`ar`) & Hebrew (`he`) desktop RTL GUI mirroring:** **unlikely / unscheduled** (`fa`/`ur` likewise unscheduled); existing `ar`/`he` catalog columns stay hidden behind `"en"` fallback ([`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review)).
-- **Statistical Philosophy curve-fitting wave (Wave 4 of the [scope](statistical-philosophy-scope.md#wave-4-curve-fitting-and-doseresponse-parked-until-curve-fitting-unpins)):** parked 2026-12-13 until curve fitting unpins. Covers the ROUT all-points fit (`SPD4`; keep the all-points fit when `OutlierHandling::Eliminate` removes points and report the shift, `crates/fit/src/result.rs`), robust-fit uncertainty (`SPD10`; replace `InferenceAvailability::NotApplicableInRobustMode`, model comparison stays disabled in robust mode), dose–response guardrails (`SP6.1`–`SP6.7`; exact dose 0 on linear-X 4PL/5PL, Sebaugh bend-point notice beside `append_midpoint_extrapolation_checks`), and fit wording (`SPD3` curve-fitting checklists, `SP6.5`, `SP6.6`, `SP7.3`; AICc wording in `describe_regression.rs`, display-only labels on linearising transforms once the provisional clauses are verified).
+- **Statistical Philosophy curve-fitting wave (Wave 4 of the [scope](statistical-philosophy-scope.md#wave-4-curve-fitting-and-doseresponse-parked-until-curve-fitting-unpins)):** parked 2026-12-13 until curve fitting unpins. Covers the ROUT all-points fit (`SPD4`; keep the all-points fit when `OutlierHandling::Eliminate` removes points and report the shift, `crates/fit/src/result.rs`), robust-fit uncertainty (`SPD10`; replace `InferenceAvailability::NotApplicableInRobustMode` after a small-sample 4PL coverage/runtime benchmark, model comparison stays disabled in robust mode), dose–response guardrails (`SP6.1`–`SP6.7`; exact dose 0 on linear-X 4PL/5PL, Sebaugh bend-point notice beside `append_midpoint_extrapolation_checks`), and fit wording (`SPD3` curve-fitting checklists, `SP6.5`, `SP6.6`, `SP7.3`; replace `"tested whether ... using AICc"` in `describe_regression.rs`, extend display-only warnings in `transform_values.rs` beyond Lineweaver–Burk to Eadie–Hofstee, Hanes–Woolf, and Scatchard).
 - **Random slopes and other longitudinal covariance structures in mixed models:** deferred 2026-12-01; AR(1) is landed (`R26.10`).
 - **Zero-inflated and hurdle count models (ZIP/ZINB/hurdle, Lambert 1992):** deferred 2026-12-03 during `R26.1`; NB2 negative binomial regression is landed.
 - **Custom Windows title bar (`R29` follow-up):** a merged title bar on Windows (caption buttons on the trailing side) is deferred; Windows and Linux keep native title bars (`R29.12` is macOS-only).

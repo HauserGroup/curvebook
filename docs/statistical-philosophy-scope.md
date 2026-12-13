@@ -21,16 +21,12 @@ flowchart LR
 ## Guardrails
 
 - **Where each disclosure lives (`SP10`):** the result sheet carries only actionable, one-sentence, dismissible notes; routine caveats go in the details drawer (`Assumptions` tab); full provenance goes in the methods report.
-- **Saved projects never shift (`SP4.3`, `SP8.1`, decision 15):** saved files already store the analysis method, multiplicity correction, and error-bar metric explicitly, so a new default reaches only new analyses and graphs. Headless calls that omit a parameter are the remaining path for a silent shift; `R33.9` settles that before any default changes.
+- **Saved projects never shift (`SP4.3`, `SP8.1`, decisions 15–16):** saved files already store the analysis method, multiplicity correction, and error-bar metric explicitly, so a new default reaches only new analyses and graphs. CLI, MCP, and batch calls that omit those parameters follow the new defaults (one source of truth with the GUI), accompanied by release notes, regenerated [`commands.md`](commands.md), and explicit echoing of the resolved settings; `R33.9` pins both guarantees before any default changes.
 - **One schema bump per release:** the first Wave 2 or 3 item that persists a new field or enum variant raises the document schema to v13 so older releases refuse those files cleanly ([`file-formats.md`](file-formats.md)); later items in the same release extend that migration.
 
 ## Open calls
 
-1. **Headless defaults (`R33.9`):** whether CLI, MCP, and batch calls that omit a parameter follow new defaults (with release notes) or keep the old ones.
-2. **Meaning of `Pass` (`R33.1`):** keep `Pass` for explicit criteria (variance inflation, Cook's distance, expected cell counts, minimum *n*), or retire it for `Info` everywhere.
-3. **Welch ANOVA (`R33.10`):** a new `WelchAnova` method, or show only the Welch row of `BrownForsytheAndWelch`.
-4. **Wave 4, robust-fit uncertainty (`SPD10`):** analytic sandwich covariance (Ritz et al., 2015) or design-matched residual bootstrap (Hesterberg, 2015).
-5. **Wave 4, provisional clauses:** verify the textbook-summary parts of `SP6.5`/`SP6.6` against printed text before anything enforces them.
+1. **Wave 4, robust-fit uncertainty (`SPD10`):** analytic sandwich covariance (Ritz et al., 2015) or design-matched residual bootstrap (Hesterberg, 2015); settle with a small-sample 4PL coverage/runtime benchmark when curve fitting unpins.
 
 ---
 
@@ -55,7 +51,7 @@ Stored numbers and executed methods never change; newly computed sheets gain the
 
 | Feature | Users get | IDs | Roadmap |
 |---|---|---|---|
-| Default-change guard | Proof that older projects reopen and rerun unchanged; a stated rule for scripts | `SP4.3`, `SP8.1` | `R33.9` |
+| Default-change guard | Proof that older projects reopen and rerun unchanged; scripts omitting parameters follow the new defaults | `SP4.3`, `SP8.1` | `R33.9` |
 | Welch-first unpaired comparisons | Welch's *t* and a single Welch ANOVA by default; equal-variance tests one choice away; fold-change methods suggested for positive multiplicative data | `SPD14`, `SPD16` | `R33.10` |
 | Family-wise follow-up defaults | The question and variance model determine the correction. Reports show the full family and identify interval coverage. | `SPD15`, `SPD17`, `SP8.6` | `R33.11` |
 | Points + 95 % CI graphs | New group graphs show points with a 95 % CI; no bar at *n* ≤ 3 | `SPD13` | `R33.12` |
@@ -79,9 +75,9 @@ Listed under **Parked** in [`ROADMAP.md`](ROADMAP.md#parked).
 | Feature | Users get | IDs |
 |---|---|---|
 | ROUT all-points comparison | The all-points fit one click away; the filtered fit labelled post-selection | `SPD4` |
-| Robust-fit uncertainty | Parameter SEs and CIs in pure robust mode (method per open call 4) | `SPD10` |
+| Robust-fit uncertainty | Parameter SEs and CIs in pure robust mode (method per open call 1) | `SPD10` |
 | Dose–response guardrails | Exact dose 0, Sebaugh bend-point check, relative vs. absolute EC50, *R*² paired with residual diagnostics | `SP6.1`–`SP6.7` |
-| Fit diagnostics and wording | Neutral status for non-rejecting fit diagnostics. AICc wording and display-only labelling for linearising transforms follow verification of the provisional clauses. | `SPD3` (curve fitting), `SP6.5`, `SP6.6`, `SP7.3` |
+| Fit diagnostics and wording | Neutral status for non-rejecting fit diagnostics; non-hypothesis-testing AICc wording; display-only labelling for all linearising transforms | `SPD3` (curve fitting), `SP6.5`, `SP6.6`, `SP7.3` |
 | Curve parameter contrasts and two-stage curves | Desktop controls for ΔlogEC50 contrasts (`R26.19`); one fit per experiment with a screening view (`R26.17`) | `R26.16`, `R26.17` |
 
 ### Wave 5: Fast-follow
