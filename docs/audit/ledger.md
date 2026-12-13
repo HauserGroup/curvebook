@@ -828,7 +828,7 @@ Append-only ledger for verified code-audit findings. Once findings are remediate
 ### CB-944 — `.prism` rich-text import fails to escape literal CurveBook tags and drops `underline`/`color` from CurveBook's own `.prism` exporter
 - **Severity:** `P1`
 - **Location:** `crates/format/src/prism/schema.rs:1055-1170` (`parse_rich_text_value`) vs `crates/format/src/prism/export/richtext.rs:118-174`
-- **Evidence:** Unformatted return paths (`:1056-1058,1063-1065,1118-1120`) return `plain.to_owned()` without calling `crate::richtext::escape_literal_curvebook_tags(plain)` (violating `CB-519`), and `:1087-1095` only decodes `bold`/`italic`/`superscript`/`subscript`, dropping `underline` and `color` written by `prism/export/richtext.rs:140-150`.
+- **Evidence:** Unformatted return paths (`:1056-1058,1063-1065,1118-1120`) return `plain.to_owned()` without calling `crate::richtext::escape_literal_curvebook_tags(plain)` (violating `CB-519`), and `:1087-1095` only decodes `bold`/`italic`/`superscript`/`subscript`, dropping `underline` and `color` written by `crates/format/src/prism/export/richtext.rs:140-150`.
 - **Trigger / Impact:** Plain text like `"Literal <b>tag</b>"` becomes live formatting on `.prism` import, while `<u>` and `<color=...>` are lost on `.prism` round-trip.
 - **Suggested Fix:** Escape plain return paths with `escape_literal_curvebook_tags` and decode `underline`/`color` in `parse_rich_text_value`.
 
@@ -839,12 +839,12 @@ Append-only ledger for verified code-audit findings. Once findings are remediate
 - **Trigger / Impact:** Extended CurveBook tags (`<u>`, `<color=...>`, `<font=...>`, `<size=...>`, `<scale=...>`, `<align=...>`) are written as literal XML-escaped tags and then backslash-escaped on re-import, permanently corrupting text.
 - **Suggested Fix:** Reuse `crate::richtext::parse_curvebook_inline_tag` in `pzfx/richtext.rs` to strip or map extended tags cleanly.
 
-### CB-946 — Monolithic 4,028-line `prism/analyses.rs` with duplicated 3-hop archive loader
+### CB-946 — Monolithic 4,028-line `crates/format/src/prism/analyses.rs` with duplicated 3-hop archive loader
 - **Severity:** `P2`
 - **Location:** `crates/format/src/prism/analyses.rs:1-4028,3386-3496,3498-3510,3624-3767`
 - **Evidence:** Combines 5 subsystems (mapping tables, crosswalk diagnostics, 12+ parameter translators, 3-hop result-tab import, cached transform-table loading) in one 4K-line file; `load_cached_transform_table` duplicates the 3-hop loader in `load_single_result_tab`, and `read_dataset_replicate_width` duplicates `read_dataset_meta`.
 - **Trigger / Impact:** High maintenance burden and drift risk on 3-hop archive resolution.
-- **Suggested Fix:** Split into `prism/analyses/{registry,crosswalk,translate,import,transform_cache}.rs`, share one 3-hop view-table loader, and implement `read_dataset_replicate_width` via `read_dataset_meta`.
+- **Suggested Fix:** Split into `crates/format/src/prism/analyses/{registry,crosswalk,translate,import,transform_cache}.rs`, share one 3-hop view-table loader, and implement `read_dataset_replicate_width` via `read_dataset_meta`.
 
 ### CB-947 — Silent error swallowing in 3-hop `.prism` cached result-tab loader
 - **Severity:** `P2`
@@ -860,7 +860,7 @@ Append-only ledger for verified code-audit findings. Once findings are remediate
 - **Trigger / Impact:** `.prism` API leaks `.pzfx` type names, drop categories must be maintained twice, and `.prism` export reports emit duplicate warnings.
 - **Suggested Fix:** Extract a format-neutral `ExportPreflight` + shared drop collector (aliasing `PzfxExportPreflight` if needed) and deduplicate the three warnings.
 
-### CB-949 — Duplicated `sheet.json` metadata and raster preview/media ingestion across `prism/graphs.rs` and `prism/layouts.rs`
+### CB-949 — Duplicated `sheet.json` metadata and raster preview/media ingestion across `crates/format/src/prism/graphs.rs` and `crates/format/src/prism/layouts.rs`
 - **Severity:** `P2`
 - **Location:** `crates/format/src/prism/graphs.rs:63-139` (`import_external_graphs`), `crates/format/src/prism/layouts.rs:34-149` (`import_external_layouts`)
 - **Evidence:** Both functions repeat ~70 lines of identical `sheet.json` loading, warning handling, title/highlight fallback, `preview.png`/`media/*` raster ingestion, and `data.bin` presence checks.
@@ -1066,7 +1066,7 @@ Append-only ledger for verified code-audit findings. Once findings are remediate
 
 ### CB-978 — `table.importPrism`, `table.importPzfx`, and `table.importXlsx` (`merge: false`) replace `session.doc` without clearing `file_path` or `authorized_external_link_paths`
 - **Severity:** `P1`
-- **Location:** `crates/engine/src/cmd/table/import.rs:1176-1179,1232-1235,1506-1512` (`finish_project_import_report`, `import_prism_with_params`, `exec_import_xlsx`)
+- **Location:** `crates/engine/src/cmd/table/import.rs:1176-1179,1232-1235,1506-1512` (`finish_project_import_report`, the `.prism` import-with-params entry point, `exec_import_xlsx`)
 - **Evidence:** When `merge` is `false`, all three replace `session.doc` without calling `clear_authorized_external_link_paths()` or `set_file_path(None, false)` (unlike `project.new`, `project.open`, and `project.instantiateTemplate`).
 - **Trigger / Impact:** Importing a `.prism`/`.pzfx`/`.xlsx` file while another `.curvebook` project is open leaves `session.file_path()` pointing to the prior project, so a subsequent Save silently overwrites the prior project; previously authorized external-link paths also carry over to the imported untrusted document.
 - **Suggested Fix:** Route all three through a shared `replace_session_document` helper that clears `file_path` and `authorized_external_link_paths`, checks cell budget, and runs `normalize_loaded_document`.
@@ -1137,7 +1137,7 @@ Append-only ledger for verified code-audit findings. Once findings are remediate
 ### CB-988 — Duplicated unique-sheet-ID generators, redundant `HashMap -> BTreeMap` remap wrappers, and inconsistent `path`+`bytes_base64` handling
 - **Severity:** `P3`
 - **Location:** `crates/engine/src/cmd/helpers.rs:137-165,553-574,697-700`, `crates/engine/src/cmd/sheet/create_delete.rs:23-47`, `crates/engine/src/cmd/project.rs:185-199,568-585,641-655,831-941`, `crates/engine/src/cmd/table/simulate.rs:214-224`
-- **Evidence:** Four separate unique-sheet-ID generators (`table/simulate.rs` returns `Conflict` instead of `AlreadyExists`); 4 remap wrappers in `helpers.rs` copy `&HashMap` into a fresh `BTreeMap` on every call; `exec_project_export_pzfx`/`prism` duplicate export boilerplate; `project.rs` silently prefers `path` when both `path` and `bytes_base64` are supplied (unlike `image.rs:107-113`).
+- **Evidence:** Four separate unique-sheet-ID generators (`table/simulate.rs` returns `Conflict` instead of `AlreadyExists`); 4 remap wrappers in `helpers.rs` copy `&HashMap` into a fresh `BTreeMap` on every call; `exec_project_export_pzfx` and its `.prism` sibling duplicate export boilerplate; `project.rs` silently prefers `path` when both `path` and `bytes_base64` are supplied (unlike `image.rs:107-113`).
 - **Trigger / Impact:** Inconsistent error codes, redundant allocations during cloning, and silent parameter ignoring.
 - **Suggested Fix:** Consolidate unique-ID allocation on `ErrorCode::AlreadyExists`, use `BTreeMap` directly in `clone_family.rs`, share a `.pzfx`/`.prism` export helper, and reject mutually exclusive `path` + `bytes_base64`.
 
@@ -1716,7 +1716,7 @@ Append-only ledger for verified code-audit findings. Once findings are remediate
 - **Location:** `crates/mcp/src/formats/open.rs:93-108,521-565` (`handle_open_file`, `apply_imported_payload_live`)
 - **Evidence:** Live-attached mode calls `import_registered_path_with_policy` (`:103`), reading and fully parsing the file in the MCP process, then sends `resolved_path` to desktop via `table.import*` so desktop reads and parses the file a second time while discarding the local parse.
 - **Trigger / Impact:** Double disk I/O, CPU parsing, and peak memory on large imported files in live-attached MCP sessions.
-- **Suggested Fix:** Short-circuit live-attached `prism`/`pzfx`/`xlsx`/`csv`/`tsv` imports directly to `apply_imported_payload_live` using `resolved_path`.
+- **Suggested Fix:** Short-circuit live-attached `.prism`/`.pzfx`/`xlsx`/`csv`/`tsv` imports directly to `apply_imported_payload_live` using `resolved_path`.
 
 ### CB-1071 — `render_preview` omits inline/wire byte budget enforcement and double-compiles `VisualScene` headlessly
 - **Severity:** `P2`
@@ -1919,7 +1919,7 @@ Append-only ledger for verified code-audit findings. Once findings are remediate
 - **Location:** `tools/interop-corpus/src/conformance/fidelity.rs:553-586` (`elapsed_unit_seconds_factor`, `parse_elapsed_hms_to_unit`) vs `crates/format/src/prism/schema.rs:720-758`
 - **Evidence:** Verbatim copy-paste of `pub(crate)` helpers from `curvebook-format`, which `tools/interop-corpus` already depends on.
 - **Trigger / Impact:** Unit/HMS parsing changes in `curvebook-format` silently drift from the interop fidelity verifier.
-- **Suggested Fix:** Make both helpers `pub` in `curvebook_format::prism::schema` and delete the copies in `fidelity.rs`.
+- **Suggested Fix:** Make both helpers `pub` in `crates/format/src/prism/schema.rs` and delete the copies in `fidelity.rs`.
 
 ### CB-1100 — Dead `#[allow(dead_code)]` public functions in `xtask/src/status/workflow_runs.rs` and raw `read_dir` in `xtask/src/msix.rs`
 - **Severity:** `P3`
