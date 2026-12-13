@@ -1159,6 +1159,14 @@ fn format_import_warning_text(warning: &curvebook_format::ImportWarning) -> Stri
     }
 }
 
+fn replace_session_document(session: &mut crate::Session, doc: ProjectDocument) -> Result<(), EngineError> {
+    validate_project_cells(0, doc.total_allocated_cells()?)?;
+    session.doc = doc;
+    session.clear_authorized_external_link_paths();
+    session.set_file_path(None, false);
+    Ok(())
+}
+
 fn finish_project_import_report(
     ctx: &mut Ctx<'_>,
     command_id: &str,
@@ -1167,16 +1175,15 @@ fn finish_project_import_report(
     merge: bool,
     origin: Option<SheetOrigin>,
 ) -> Result<CommandOutcome, EngineError> {
-    let doc = &mut ctx.session.doc;
     if merge {
         if let Some(ref orig) = origin {
             stamp_document_origin(&mut report.document, orig);
         }
-        merge_imported_document(doc, report.document)?;
+        merge_imported_document(&mut ctx.session.doc, report.document)?;
     } else {
-        validate_project_cells(0, report.document.total_allocated_cells()?)?;
-        *doc = report.document;
+        replace_session_document(ctx.session, report.document)?;
     }
+    let doc = &mut ctx.session.doc;
     sync_info_linked_data_sheets(doc, &HashSet::new());
     let mut outcome = CommandOutcome::mutated(
         command_id,
@@ -1230,8 +1237,7 @@ fn import_prism_with_params(ctx: &mut Ctx<'_>, p: ImportPrismParams) -> Result<C
             }
         }
     } else {
-        validate_project_cells(0, report.document.total_allocated_cells()?)?;
-        ctx.session.doc = report.document;
+        replace_session_document(ctx.session, report.document)?;
     }
     sync_info_linked_data_sheets(&mut ctx.session.doc, &HashSet::new());
 
@@ -1493,8 +1499,8 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
     };
 
     let mut report = import_xlsx_bytes_with_options(&bytes, &opts)?;
-    let doc = &mut ctx.session.doc;
     let (imported_ids, info_sheet_id): (Vec<String>, Option<String>) = if p.merge.unwrap_or(false) {
+        let doc = &mut ctx.session.doc;
         let origin = SheetOrigin::new(extract_source_label(source_path.as_deref(), "inline.xlsx"), "xlsx", merged_at)?;
         stamp_document_origin(&mut report.document, &origin);
         let before_count = doc.data_sheets.len();
@@ -1504,12 +1510,12 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
         let info_id = doc.info_sheets.get(before_info_count).map(|s| s.id.as_str().to_owned());
         (data_ids, info_id)
     } else {
-        validate_project_cells(0, report.document.total_allocated_cells()?)?;
         let data_ids = report.document.data_sheets.iter().map(|s| s.id.as_str().to_owned()).collect();
         let info_id = report.document.info_sheets.first().map(|s| s.id.as_str().to_owned());
-        *doc = report.document;
+        replace_session_document(ctx.session, report.document)?;
         (data_ids, info_id)
     };
+    let doc = &mut ctx.session.doc;
     sync_info_linked_data_sheets(doc, &HashSet::new());
     let mut payload = json!({
         "title": doc.title,

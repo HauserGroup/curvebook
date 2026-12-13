@@ -20,8 +20,8 @@ use super::schema::{
 use super::structure::{remap_after_insert_rows, validate_outbound_live_links_on_insert_rows};
 use crate::cmd::Ctx;
 use crate::cmd::helpers::{
-    bad_input, column_subcolumn_count, ensure_sheet_not_frozen, parse_sheet_id, prune_shortened_series_overrides, require_unfrozen_data_sheet_mut,
-    snapshot_active_series_lengths, x_subcolumn_count,
+    bad_input, check_mcp_inline_return_budget, column_subcolumn_count, ensure_sheet_not_frozen, parse_sheet_id, prune_shortened_series_overrides,
+    require_unfrozen_data_sheet_mut, snapshot_active_series_lengths, x_subcolumn_count,
 };
 use crate::cmd::project::{RecalcSummary, recalculate_dirty_with_links_and_warnings};
 use crate::{CommandOutcome, EngineError, ErrorCode};
@@ -873,6 +873,9 @@ pub struct ExportCsvParams {
     /// Prefix formula-like text (`=`, `+`, `-`, `@`, `\t`, `\r`) with `'` for spreadsheet safety (default `true`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub neutralize_formulas: Option<bool>,
+    /// Whether to return the exported CSV text inline in the result payload (defaults to `true` when `path` is omitted, `false` when `path` is provided).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_bytes: Option<bool>,
 }
 
 pub(crate) fn exec_export_csv(ctx: &mut Ctx<'_>, p: ExportCsvParams) -> Result<CommandOutcome, EngineError> {
@@ -885,19 +888,32 @@ pub(crate) fn exec_export_csv(ctx: &mut Ctx<'_>, p: ExportCsvParams) -> Result<C
         csv_opts.decimal_separator = dec;
     }
     let neutralize_formulas = p.neutralize_formulas.unwrap_or(true);
+    let return_bytes = p.return_bytes.unwrap_or(p.path.is_none());
 
     let doc = ctx.session.document();
-    let csv_text = if let Some(ds) = doc.data_sheet(&id) {
-        export_datasheet_to_csv_with_neutralization(ds, &csv_opts, neutralize_formulas)?
+    let (csv_text, warnings) = if let Some(ds) = doc.data_sheet(&id) {
+        (export_datasheet_to_csv_with_neutralization(ds, &csv_opts, neutralize_formulas)?, Vec::new())
     } else if let Some(res) = doc.result_sheet(&id) {
-        try_export_result_sheet_tidy_csv_with_warnings_and_neutralization(res, &csv_opts, neutralize_formulas)?.0
+        try_export_result_sheet_tidy_csv_with_warnings_and_neutralization(res, &csv_opts, neutralize_formulas)?
     } else {
         return Err(EngineError::with_code(ErrorCode::NotFound, format!("data or result sheet `{id}` not found"))
             .with_remediation("Provide an existing data or result sheet ID."));
     };
 
+    check_mcp_inline_return_budget(ctx.caller, return_bytes, "table.exportCsv", csv_text.len())?;
+
     if let Some(path) = p.path.as_deref() {
         let _ = ctx.session.write_guarded_export(path, csv_text.as_bytes(), "csv")?;
     }
-    Ok(CommandOutcome::read_only("table.exportCsv", "exported CSV", json!({ "sheet_id": id.as_str(), "path": p.path, "csv": csv_text })))
+    let mut payload = json!({
+        "sheet_id": id.as_str(),
+        "path": p.path,
+        "byte_len": csv_text.len(),
+    });
+    if return_bytes && let Some(obj) = payload.as_object_mut() {
+        obj.insert(String::from("csv"), json!(csv_text));
+    }
+    let mut outcome = CommandOutcome::read_only("table.exportCsv", "exported CSV", payload);
+    outcome.warnings = warnings;
+    Ok(outcome)
 }

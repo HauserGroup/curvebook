@@ -1209,7 +1209,7 @@ fn wf66_human_estimation_plot_bootstrap_and_cumming_modes() -> TestRes {
         .ref_graph_id(SheetId::new("ref-g-est-66"))
         .check_graph(|gui_gs, ref_gs| {
             ensure(gui_gs.spec.estimation == ref_gs.spec.estimation, "WF-66 estimation spec mismatch vs ref")?;
-            ensure(gui_gs.spec.estimation_paired_lines == ref_gs.spec.estimation_paired_lines, "WF-66 paired_lines mismatch vs ref")
+            ensure(gui_gs.spec.estimation.paired_lines == ref_gs.spec.estimation.paired_lines, "WF-66 paired_lines mismatch vs ref")
         }),
     )?;
 

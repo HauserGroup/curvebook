@@ -167,10 +167,6 @@ fn parse_x_mode(raw: Option<&Value>) -> Result<XColumnMode, EngineError> {
     serde_json::from_value::<XColumnMode>(val.clone()).map_err(|err| bad_input(format!("invalid x_mode: {err}")))
 }
 
-pub(super) fn document_used_cells(doc: &ProjectDocument) -> usize {
-    doc.data_sheets.iter().fold(0usize, |acc, sheet| acc.saturating_add(sheet.archetype.allocated_cell_slots()))
-}
-
 pub(super) fn validate_sheet_and_project_budget(
     existing_cells: usize,
     rows: usize,
@@ -427,7 +423,7 @@ pub(crate) fn exec_sheet_create_data(ctx: &mut Ctx<'_>, parsed: CreateDataParams
 
     let default_title = format!("Data {}", ctx.session.doc.data_sheets.len() + 1);
     let title = parsed.title.as_deref().unwrap_or(&default_title).to_owned();
-    let existing_cells = document_used_cells(&ctx.session.doc);
+    let existing_cells = ctx.session.doc.total_allocated_cells()?;
     let archetype = build_archetype_from_params(&parsed, existing_cells)?;
     let mut sheet = DataSheet::new(id.clone(), title.clone(), archetype)?;
 

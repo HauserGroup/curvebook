@@ -154,7 +154,7 @@ fn manova_competing_risks_cmh_scheffe_and_estimation_plot_end_to_end() {
     ok_cmd(&mut s, "graph.setKind", json!({ "sheet_id": "g-est", "option_id": "diag.estimation_plot", "kind": { "Diagnostic": "EstimationPlot" } }));
     assert_eq!(s.document().graph_sheet(&SheetId::new("g-est")).unwrap().spec.kind, GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot));
     ok_cmd(&mut s, "graph.setSpec", json!({ "sheet_id": "g-est", "estimation_paired_lines": true }));
-    assert!(s.document().graph_sheet(&SheetId::new("g-est")).unwrap().spec.estimation_paired_lines);
+    assert!(s.document().graph_sheet(&SheetId::new("g-est")).unwrap().spec.estimation.paired_lines);
     ok_cmd(&mut s, "graph.preflightCheck", json!({ "sheet_id": "g-est" }));
 }
 
@@ -170,7 +170,7 @@ fn estimation_and_volcano_set_spec_and_20k_hybrid_svg_pdf_export() {
         json!({ "sheet_id": "g-est", "option_id": "diag.estimation_plot", "kind": { "Diagnostic": "EstimationPlot" } }),
     );
     ok_cmd(&mut s_est, "graph.setSpec", json!({ "sheet_id": "g-est", "estimation_paired_lines": true }));
-    assert!(s_est.document().graph_sheet(&SheetId::new("g-est")).unwrap().spec.estimation_paired_lines);
+    assert!(s_est.document().graph_sheet(&SheetId::new("g-est")).unwrap().spec.estimation.paired_lines);
     assert!(s_est.document().graph_sheet(&SheetId::new("g-est")).unwrap().spec.estimation.paired_lines);
     ok_cmd(
         &mut s_est,
@@ -182,7 +182,7 @@ fn estimation_and_volcano_set_spec_and_20k_hybrid_svg_pdf_export() {
     );
     let est_spec = s_est.document().graph_sheet(&SheetId::new("g-est")).unwrap().spec.estimation;
     assert_eq!(est_spec.effect_size, curvebook_doc::EstimationEffectSize::HedgesG);
-    assert!(!s_est.document().graph_sheet(&SheetId::new("g-est")).unwrap().spec.estimation_paired_lines);
+    assert!(!s_est.document().graph_sheet(&SheetId::new("g-est")).unwrap().spec.estimation.paired_lines);
     assert!(
         s_est.execute("graph.setSpec", json!({ "sheet_id": "g-est", "estimation": { "bootstrap": { "resamples": 0 } } })).is_err(),
         "invalid zero bootstrap resamples must fail validation"

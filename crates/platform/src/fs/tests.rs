@@ -111,6 +111,7 @@ fn read_regular_file_rejects_fifo_symlink_to_fifo_and_char_device_without_blocki
     let start = Instant::now();
     assert!(matches!(read_regular_file_bytes(&fifo, 1024), Err(PlatformError::InvalidPath { .. })));
     assert!(matches!(read_regular_file_bytes_if_exists(&fifo, 1024), Err(PlatformError::InvalidPath { .. })));
+    assert!(matches!(super::open_regular_file_readonly(&fifo), Err(PlatformError::InvalidPath { .. })));
 
     // GAP-04-04: directly exercise the O_NONBLOCK open + fstat path on the raw FIFO without
     // pre-open `metadata()`, proving a TOCTOU swap to a FIFO returns `InvalidPath` immediately
@@ -122,6 +123,7 @@ fn read_regular_file_rejects_fifo_symlink_to_fifo_and_char_device_without_blocki
     let fifo_link = dir.join("link_to_fifo.csv");
     std::os::unix::fs::symlink(&fifo, &fifo_link).unwrap();
     assert!(matches!(read_regular_file_bytes(&fifo_link, 1024), Err(PlatformError::InvalidPath { .. })));
+    assert!(matches!(super::open_regular_file_readonly(&fifo_link), Err(PlatformError::InvalidPath { .. })));
     assert!(matches!(super::open_nonblocking_regular_file(&fifo_link, 1024, false), Err(PlatformError::InvalidPath { .. })));
 
     let dev_zero = Path::new("/dev/zero");
@@ -678,4 +680,25 @@ fn exported_pid_and_unix_flags_work() {
         assert!(super::is_unix_eloop(&err), "expected ELOOP from O_NOFOLLOW, got {err:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+#[test]
+fn read_regular_file_bytes_no_symlink_if_exists_handles_missing_regular_oversized_and_symlink() {
+    let dir = temp_dir("read-no-symlink");
+    let missing = dir.join("missing.json");
+    assert_eq!(super::read_regular_file_bytes_no_symlink_if_exists(&missing, 1024).unwrap(), None);
+
+    let real = dir.join("real.json");
+    std::fs::write(&real, b"hello world").unwrap();
+    assert_eq!(super::read_regular_file_bytes_no_symlink_if_exists(&real, 1024).unwrap().as_deref(), Some(&b"hello world"[..]));
+    assert!(matches!(super::read_regular_file_bytes_no_symlink_if_exists(&real, 4), Err(PlatformError::FileTooLarge { .. })));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let link = dir.join("link.json");
+        symlink(&real, &link).unwrap();
+        assert!(matches!(super::read_regular_file_bytes_no_symlink_if_exists(&link, 1024), Err(PlatformError::PathEscape { .. })));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

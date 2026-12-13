@@ -1,7 +1,7 @@
 //! Shared crate-internal cell, UTF-8 title, and `MultipleVariablesTable` helpers used across
 //! `mv_pivot`, `archetype_convert`, `ops::reshape_select`, and `plate_and_tidy`.
 
-use curvebook_doc::{Cell, CellValue, DataSetColumn, MAX_TITLE_BYTES, MultipleVariablesTable, XyTable, truncate_utf8_to_bytes, validate_title};
+use curvebook_doc::{Cell, DataSetColumn, MAX_TITLE_BYTES, MultipleVariablesTable, XyTable, truncate_utf8_to_bytes, validate_title};
 use curvebook_math::normalize_zero;
 
 use crate::error::TransformError;
@@ -19,22 +19,7 @@ pub(crate) fn count_mv_row_occupied(mv: &MultipleVariablesTable, cols: impl Into
 }
 
 pub(crate) fn mv_cell_level_token(cell: Option<&Cell>) -> Option<String> {
-    let cell = cell?;
-    if cell.excluded {
-        return None;
-    }
-    match &cell.value {
-        CellValue::Empty => None,
-        CellValue::Text(s) => {
-            let trimmed = s.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_owned())
-        }
-        CellValue::Number(v) if v.is_finite() => {
-            let norm = normalize_zero(*v);
-            Some(format!("{norm}"))
-        }
-        CellValue::Number(_) => None,
-    }
+    cell?.categorical_token().map(std::borrow::Cow::into_owned)
 }
 
 pub(crate) fn bounded_prefixed_title(prefix: &str, body: &str, max_bytes: usize) -> String {

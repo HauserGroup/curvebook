@@ -438,29 +438,58 @@ fn parse_override_entries(params: &GraphFormatSelectedPointsParams) -> Result<Ve
     Ok(entries)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PointFormatMode {
+    Merge,
+    Replace,
+    Clear,
+}
+
+impl PointFormatMode {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Merge => "merge",
+            Self::Replace => "replace",
+            Self::Clear => "clear",
+        }
+    }
+
+    fn parse(raw: &str) -> Result<Self, EngineError> {
+        match raw {
+            "merge" => Ok(Self::Merge),
+            "replace" => Ok(Self::Replace),
+            "clear" => Ok(Self::Clear),
+            other => Err(bad_input_ptr(
+                "/mode",
+                format!("invalid `mode` `{other}` for graph.formatSelectedPoints (expected `merge`, `replace`, or `clear`)"),
+            )),
+        }
+    }
+}
+
 pub(crate) fn exec_graph_format_selected_points(ctx: &mut Ctx<'_>, params: GraphFormatSelectedPointsParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
 
     let mode = match params.mode.as_deref() {
-        Some(m) => m,
-        None if params.clear == Some(true) => "clear",
-        None => "merge",
+        Some(m) => PointFormatMode::parse(m)?,
+        None if params.clear == Some(true) => PointFormatMode::Clear,
+        None => PointFormatMode::Merge,
     };
 
     let entries = parse_override_entries(&params)?;
-    if mode != "clear" && entries.is_empty() {
+    if mode != PointFormatMode::Clear && entries.is_empty() {
         return Err(EngineError::with_code(
             ErrorCode::BadInput,
             "graph.formatSelectedPoints requires non-empty `overrides` or `points` unless `mode` is `clear`",
         ));
     }
-    if mode != "clear" && entries.iter().all(|(_, _, _, p)| !p.has_any_change()) {
+    if mode != PointFormatMode::Clear && entries.iter().all(|(_, _, _, p)| !p.has_any_change()) {
         return Err(EngineError::with_code(
             ErrorCode::BadInput,
             "graph.formatSelectedPoints requires at least one style attribute (`color`, `symbol`, `size_pt`, `border_width_pt`, `fill_color`, `fill_mode`, or `hidden`)",
         ));
     }
-    if mode != "clear" {
+    if mode != PointFormatMode::Clear {
         let doc = ctx.session.document();
         let current_spec = &require_graph_sheet(doc, &id)?.spec;
         for (series_index, point_index, subcol, _) in &entries {
@@ -469,32 +498,35 @@ pub(crate) fn exec_graph_format_selected_points(ctx: &mut Ctx<'_>, params: Graph
     }
 
     let graph = require_graph_sheet_mut(&mut ctx.session.doc, &id)?;
-    if mode == "clear" {
-        if entries.is_empty() {
-            graph.spec.point_overrides.clear();
-        } else {
-            graph.spec.point_overrides.retain(|existing| {
-                !entries
-                    .iter()
-                    .any(|(s, p, sc, _)| existing.series_index == *s && existing.point_index == *p && (sc.is_none() || existing.subcol == *sc))
-            });
-        }
-    } else {
-        if mode == "replace" {
-            graph.spec.point_overrides.clear();
-        }
-        for (series_index, point_index, subcol, patch) in entries {
-            if let Some(existing) = graph
-                .spec
-                .point_overrides
-                .iter_mut()
-                .find(|ov| ov.series_index == series_index && ov.point_index == point_index && ov.subcol == subcol)
-            {
-                apply_point_style_patch(existing, &patch);
+    match mode {
+        PointFormatMode::Clear => {
+            if entries.is_empty() {
+                graph.spec.point_overrides.clear();
             } else {
-                let mut ov = PointStyleOverride { series_index, point_index, subcol, ..PointStyleOverride::default() };
-                apply_point_style_patch(&mut ov, &patch);
-                graph.spec.point_overrides.push(ov);
+                graph.spec.point_overrides.retain(|existing| {
+                    !entries
+                        .iter()
+                        .any(|(s, p, sc, _)| existing.series_index == *s && existing.point_index == *p && (sc.is_none() || existing.subcol == *sc))
+                });
+            }
+        }
+        PointFormatMode::Merge | PointFormatMode::Replace => {
+            if mode == PointFormatMode::Replace {
+                graph.spec.point_overrides.clear();
+            }
+            for (series_index, point_index, subcol, patch) in entries {
+                if let Some(existing) = graph
+                    .spec
+                    .point_overrides
+                    .iter_mut()
+                    .find(|ov| ov.series_index == series_index && ov.point_index == point_index && ov.subcol == subcol)
+                {
+                    apply_point_style_patch(existing, &patch);
+                } else {
+                    let mut ov = PointStyleOverride { series_index, point_index, subcol, ..PointStyleOverride::default() };
+                    apply_point_style_patch(&mut ov, &patch);
+                    graph.spec.point_overrides.push(ov);
+                }
             }
         }
     }
@@ -509,7 +541,7 @@ pub(crate) fn exec_graph_format_selected_points(ctx: &mut Ctx<'_>, params: Graph
         format!("updated {override_count} point override(s) on `{id}`"),
         json!({
             "sheet_id": id.as_str(),
-            "mode": mode,
+            "mode": mode.as_str(),
             "override_count": override_count,
             "point_overrides": graph.spec.point_overrides,
         }),
@@ -627,11 +659,9 @@ pub(crate) fn exec_graph_set_spec(ctx: &mut Ctx<'_>, params: GraphSetSpecParams)
         }
         if let Some(est_val) = patch.get("estimation").or_else(|| params.patch_fields.get("estimation")) {
             new_spec.estimation = parse_estimation_plot_spec(est_val, current_spec.estimation)?;
-            new_spec.estimation_paired_lines = new_spec.estimation.paired_lines;
         }
         if let Some(e_val) = patch.get("estimation_paired_lines").or_else(|| params.patch_fields.get("estimation_paired_lines")) {
             let paired = e_val.as_bool().ok_or_else(|| bad_input("`estimation_paired_lines` must be a boolean"))?;
-            new_spec.estimation_paired_lines = paired;
             new_spec.estimation.paired_lines = paired;
         }
         if let Some(volc_val) = patch.get("volcano").or_else(|| params.patch_fields.get("volcano")) {
@@ -1588,6 +1618,12 @@ pub(crate) fn exec_graph_link_axes(ctx: &mut Ctx<'_>, params: GraphLinkAxesParam
         .ok_or_else(|| bad_input_ptr("/sheet_ids", "`sheet_ids` must be non-empty"))?;
     let ref_axis = require_graph_sheet(doc, &ref_graph_id)?.spec.axis_for_slot(slot).clone();
 
+    let will_apply_manual_limits =
+        manual_limits.is_some() || existing_group_idx.and_then(|idx| doc.axis_link_groups.get(idx)).is_some_and(|g| g.manual_limits.is_some());
+    if will_apply_manual_limits && ref_axis.segments.len() != 1 {
+        return Err(bad_input_ptr("/manual_limits", "`manual_limits` cannot be applied to a broken axis (`segments.len() != 1`)"));
+    }
+
     let target_group_id_opt = existing_group_idx.and_then(|idx| doc.axis_link_groups.get(idx).map(|g| g.id.clone()));
     for sid in &member_ids {
         let g = require_graph_sheet(doc, sid)?;
@@ -1660,11 +1696,16 @@ pub(crate) fn exec_graph_link_axes(ctx: &mut Ctx<'_>, params: GraphLinkAxesParam
 
     if let Some((lo, hi)) = effective_manual_limits {
         for sid in &final_members {
-            if let Some(g) = doc.graph_sheet_mut(sid)
-                && let Some(seg) = g.spec.axis_for_slot_mut(slot).segments.first_mut()
-            {
-                seg.min = Some(lo);
-                seg.max = Some(hi);
+            if let Some(g) = doc.graph_sheet_mut(sid) {
+                let axis = g.spec.axis_for_slot_mut(slot);
+                if axis.segments.len() != 1 {
+                    return Err(bad_input_ptr("/manual_limits", "`manual_limits` cannot be applied to a broken axis (`segments.len() != 1`)"));
+                }
+                if let Some(seg) = axis.segments.first_mut() {
+                    seg.min = Some(lo);
+                    seg.max = Some(hi);
+                }
+                g.spec.validate()?;
             }
         }
     }

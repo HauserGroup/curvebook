@@ -16,7 +16,7 @@ use curvebook_doc::{
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_stats::StatsError;
-use curvebook_stats::common::{p_cell_at_alpha, resolve_selected_indices, try_resolve_selected_indices};
+use curvebook_stats::common::{p_cell_at_alpha, try_resolve_selected_indices};
 use curvebook_stats::multiplicity::{
     MultiplicityProcedure, build_multiplicity_tab, build_multiplicity_tab_with_options, compare_groups_with_procedure,
 };
@@ -26,7 +26,6 @@ use curvebook_stats::two_group::unpaired_t_test;
 fn audit_32_unified_selected_data_sets_validation_matrix() {
     assert_eq!(try_resolve_selected_indices(&[], 3).unwrap(), vec![0, 1, 2]);
     assert_eq!(try_resolve_selected_indices(&[2, 0], 3).unwrap(), vec![2, 0]);
-    assert_eq!(resolve_selected_indices(&[99, 1], 3), vec![1]);
     assert!(matches!(try_resolve_selected_indices(&[3], 3), Err(StatsError::MissingColumn { index: 3 })));
     assert!(matches!(try_resolve_selected_indices(&[1, 1], 3), Err(StatsError::InvalidParameter { name: "selected_data_sets", .. })));
 
@@ -1057,4 +1056,101 @@ fn extreme_scale_regimes_two_group_t_tests_are_finite_and_scale_invariant() {
             Err(err) => panic!("scale={scale:e}: unexpected welch_t error: {err:?}"),
         }
     }
+}
+
+#[test]
+fn cb_877_cmh_count_rejects_two_pow_64() {
+    use curvebook_doc::CmhSpec;
+    let t = |s: &str| Cell::text(s);
+    let sheet = mv_cells_sheet(
+        "cmh-big",
+        &[
+            ("exp", Some(VariableRole::Categorical), &[t("a"), t("b")]),
+            ("out", Some(VariableRole::Categorical), &[t("y"), t("n")]),
+            ("str", Some(VariableRole::Categorical), &[t("s"), t("s")]),
+            ("n", None, &[Cell::number(18_446_744_073_709_551_616.0), Cell::number(1.0)]),
+        ],
+    );
+    let spec = CmhSpec { exposure_column: Some(0), outcome_column: Some(1), stratum_column: Some(2), count_column: Some(3), ..CmhSpec::default() };
+    let res = run_kind(&sheet, AnalysisKind::CochranMantelHaenszel(spec));
+    assert!(matches!(res, Err(StatsError::InvalidParameter { name: "cmh_count", .. })), "{res:?}");
+}
+
+#[test]
+fn cb_879_duplicate_or_missing_selected_data_sets_are_rejected_by_ancova() {
+    use curvebook_doc::AncovaSpec;
+    let sheet = xy_multi_sheet("anc", &[1.0, 2.0, 3.0, 4.0], &[("a", &[1.0, 2.1, 2.9, 4.2]), ("b", &[2.0, 3.1, 3.9, 5.2])]);
+    let dup = run_kind_sel(&sheet, AnalysisKind::Ancova(AncovaSpec::default()), vec![0, 0]);
+    assert!(matches!(dup, Err(StatsError::InvalidParameter { name: "selected_data_sets", .. })), "{dup:?}");
+    let missing = run_kind_sel(&sheet, AnalysisKind::Ancova(AncovaSpec::default()), vec![0, 999]);
+    assert!(matches!(missing, Err(StatsError::MissingColumn { index: 999 })), "{missing:?}");
+}
+
+#[test]
+fn cb_880_welch_family_is_scale_invariant() {
+    use curvebook_stats::anova::unequal_variance_one_way_anova;
+    use curvebook_stats::two_group::welch_t_test_with_alternative;
+    let base = [group_input(0, "a", 8.0, 1.0, 0.5), group_input(1, "b", 9.0, 2.0, 1.5), group_input(2, "c", 7.0, 4.0, 2.5)];
+    let reference = unequal_variance_one_way_anova(&base).unwrap();
+    for scale in [1e-150_f64, 1e150] {
+        let scaled: Vec<_> = base.iter().map(|g| group_input(g.index, &g.label, g.n, g.mean * scale, g.sd * scale)).collect();
+        let r = unequal_variance_one_way_anova(&scaled).unwrap();
+        assert_close(r.welch_w, reference.welch_w, 1e-9, "welch W");
+        assert_close(r.welch_df2, reference.welch_df2, 1e-9, "welch df2");
+        assert_close(r.brown_forsythe_f_star, reference.brown_forsythe_f_star, 1e-9, "BF F*");
+        assert_close(r.brown_forsythe_df2, reference.brown_forsythe_df2, 1e-9, "BF df2");
+    }
+
+    let a = [1.0, 2.0, 3.5, 4.0, 6.0];
+    let b = [2.0, 5.0, 7.5, 9.0, 12.0, 15.0];
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let r0 = welch_t_test_with_alternative(&a, &b, curvebook_doc::analysis::AlternativeHypothesis::TwoSided, conf).unwrap();
+    for scale in [1e-150_f64, 1e150] {
+        let (sa, sb): (Vec<f64>, Vec<f64>) = (a.iter().map(|v| v * scale).collect(), b.iter().map(|v| v * scale).collect());
+        let r = welch_t_test_with_alternative(&sa, &sb, curvebook_doc::analysis::AlternativeHypothesis::TwoSided, conf).unwrap();
+        assert_close(r.t_statistic, r0.t_statistic, 1e-9, "welch t");
+        assert_close(r.df, r0.df, 1e-9, "welch df");
+    }
+}
+
+#[test]
+fn cb_881_zero_se_roc_comparison_reports_infinite_z() {
+    use curvebook_stats::roc::{compare_roc_delong_paired, compare_roc_unpaired, roc_curve_analysis};
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let (lo, hi) = ([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]);
+    let perfect = roc_curve_analysis(&lo, &hi, RocCiMethod::DeLong, conf).unwrap();
+    let inverted = roc_curve_analysis(&hi, &lo, RocCiMethod::DeLong, conf).unwrap();
+    for cmp in [compare_roc_unpaired(&perfect, &inverted), compare_roc_delong_paired(&perfect, &inverted).unwrap()] {
+        assert_eq!(cmp.se_diff, 0.0);
+        assert_eq!(cmp.z_statistic, f64::INFINITY);
+        assert_eq!(cmp.p_value, 0.0);
+    }
+    let same = compare_roc_unpaired(&perfect, &perfect);
+    assert_eq!((same.z_statistic, same.p_value), (0.0, 1.0));
+}
+
+#[test]
+fn cb_889_paired_extraction_rejects_wrong_archetype_and_nan_ci_is_empty() {
+    use curvebook_doc::{AnalysisSpec, CiBound, SheetId};
+    use curvebook_stats::common::{extract_paired_values_with_report, sanitize_result_sheet_floats};
+    let sheet = xy_multi_sheet("xy", &[1.0, 2.0], &[("a", &[1.0, 2.0])]);
+    assert!(matches!(extract_paired_values_with_report(&sheet, 0, 1), Err(StatsError::IncompatibleTable { .. })));
+
+    let spec = AnalysisSpec::new(SheetId::new("r"), SheetId::new("xy"), AnalysisKind::DescriptiveStats(Default::default())).unwrap();
+    let mut rs = curvebook_doc::ResultSheet::new(spec).unwrap();
+    rs.tabs.push(curvebook_doc::ResultTab {
+        id: String::from("t"),
+        title: String::from("t"),
+        kind: curvebook_doc::ResultTabKind::MultipleComparisons,
+        column_headers: Vec::new(),
+        row_labels: Vec::new(),
+        rows: vec![vec![
+            ResultCell::ConfidenceInterval { lower: CiBound::Finite(f64::NAN), upper: CiBound::Finite(1.0) },
+            ResultCell::ConfidenceInterval { lower: CiBound::Finite(f64::INFINITY), upper: CiBound::Finite(1.0) },
+        ]],
+        footnotes: Vec::new(),
+    });
+    sanitize_result_sheet_floats(&mut rs).unwrap();
+    assert_eq!(rs.tabs[0].rows[0][0], ResultCell::Empty);
+    assert_eq!(rs.tabs[0].rows[0][1], ResultCell::ConfidenceInterval { lower: CiBound::Open, upper: CiBound::Finite(1.0) });
 }

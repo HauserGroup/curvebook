@@ -52,9 +52,14 @@ impl ArchiveOpenOptions {
     }
 }
 
-pub(super) enum ArchiveSource<'a> {
+pub(crate) enum ArchiveSource<'a> {
     ZipSlice(ZipIndex<'a>),
     ZipFile(ZipFileIndex),
+    InMemory {
+        files: &'a BTreeMap<String, Vec<u8>>,
+        limits: ZipLimits,
+        remaining_budget: u64,
+    },
     UnpackedDir {
         snap_dir: &'a ConfinedDir,
         limits: ZipLimits,
@@ -69,6 +74,29 @@ pub(super) enum ArchiveSource<'a> {
         entry_fps: Option<BTreeMap<String, FileFingerprint>>,
         overlay_paths: HashSet<String>,
     },
+}
+
+fn read_in_memory_entry_with_cap(
+    files: &BTreeMap<String, Vec<u8>>,
+    path: &str,
+    cap: u64,
+    remaining_budget: &mut u64,
+) -> Result<Vec<u8>, FormatError> {
+    let clean = crate::zip::sanitize_zip_path(path)?;
+    let bytes = files.get(&clean).ok_or_else(|| FormatError::MissingArchiveEntry { path: clean.clone() })?;
+    let entry_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if entry_len > cap {
+        return Err(FormatError::ZipBomb {
+            reason: format!("virtual workspace entry `{clean}` exceeds per-entry byte limit ({} > {cap})", bytes.len()),
+        });
+    }
+    if entry_len > *remaining_budget {
+        return Err(FormatError::ZipBomb {
+            reason: format!("virtual workspace entry `{clean}` exceeds total byte budget ({} > {})", bytes.len(), *remaining_budget),
+        });
+    }
+    *remaining_budget = remaining_budget.saturating_sub(entry_len);
+    Ok(bytes.clone())
 }
 
 fn read_unpacked_entry_with_cap(
@@ -117,6 +145,9 @@ impl ArchiveSource<'_> {
         match self {
             Self::ZipSlice(index) => index.read_entry(path)?.ok_or_else(|| FormatError::MissingArchiveEntry { path: path.to_owned() }),
             Self::ZipFile(index) => index.read_entry(path)?.ok_or_else(|| FormatError::MissingArchiveEntry { path: path.to_owned() }),
+            Self::InMemory { files, limits, remaining_budget } => {
+                read_in_memory_entry_with_cap(files, path, limits.max_entry_uncompressed_bytes, remaining_budget)
+            }
             Self::UnpackedDir { snap_dir, limits, remaining_budget, entry_fps } => {
                 read_unpacked_entry_with_cap(snap_dir, path, limits.max_entry_uncompressed_bytes, remaining_budget, entry_fps)
             }
@@ -142,6 +173,10 @@ impl ArchiveSource<'_> {
             Self::ZipFile(index) => {
                 index.read_entry_bounded(path, max_bytes)?.ok_or_else(|| FormatError::MissingArchiveEntry { path: path.to_owned() })
             }
+            Self::InMemory { files, limits, remaining_budget } => {
+                let cap = limits.max_entry_uncompressed_bytes.min(max_bytes);
+                read_in_memory_entry_with_cap(files, path, cap, remaining_budget)
+            }
             Self::UnpackedDir { snap_dir, limits, remaining_budget, entry_fps } => {
                 let cap = limits.max_entry_uncompressed_bytes.min(max_bytes);
                 read_unpacked_entry_with_cap(snap_dir, path, cap, remaining_budget, entry_fps)
@@ -164,7 +199,7 @@ impl ArchiveSource<'_> {
         match self {
             Self::ZipSlice(index) => index.verify_unread_entries_streaming(),
             Self::ZipFile(index) => index.verify_unread_entries_streaming(),
-            Self::UnpackedDir { .. } | Self::UnpackedOverlay { .. } => Ok(()),
+            Self::InMemory { .. } | Self::UnpackedDir { .. } | Self::UnpackedOverlay { .. } => Ok(()),
         }
     }
 
@@ -178,13 +213,13 @@ impl ArchiveSource<'_> {
     }
 }
 
-pub(super) struct LoadedArchive {
-    pub(super) manifest: ArchiveManifest,
-    pub(super) entries: Vec<(String, Vec<u8>)>,
-    pub(super) doc: ProjectDocument,
-    pub(super) warnings: Vec<String>,
-    pub(super) bytes_read: usize,
-    pub(super) unpacked_fingerprint: Option<FileFingerprint>,
+pub(crate) struct LoadedArchive {
+    pub(crate) manifest: ArchiveManifest,
+    pub(crate) entries: Vec<(String, Vec<u8>)>,
+    pub(crate) doc: ProjectDocument,
+    pub(crate) warnings: Vec<String>,
+    pub(crate) bytes_read: usize,
+    pub(crate) unpacked_fingerprint: Option<FileFingerprint>,
 }
 
 pub(super) fn verify_entry_crc(entry: &str, bytes: &[u8], expected: u32) -> Result<(), FormatError> {
@@ -195,7 +230,7 @@ pub(super) fn verify_entry_crc(entry: &str, bytes: &[u8], expected: u32) -> Resu
     Ok(())
 }
 
-pub(super) fn open_from_source(
+pub(crate) fn open_from_source(
     source: &mut ArchiveSource<'_>,
     expected_kind: Option<ArchiveKind>,
     unpacked_max_entries: Option<usize>,
@@ -352,11 +387,11 @@ pub(crate) fn clamp_peek_schema_version(raw: u64) -> u32 {
     u32::try_from(raw).unwrap_or(u32::MAX)
 }
 
-pub(super) fn peek_json_schema_version(bytes: &[u8]) -> Option<u32> {
+pub(crate) fn peek_json_schema_version(bytes: &[u8]) -> Option<u32> {
     serde_json::from_slice::<DocumentSchemaPeek>(bytes).ok()?.schema_version.map(clamp_peek_schema_version)
 }
 
-pub(super) fn ensure_schema_version_supported(version: u32) -> Result<(), FormatError> {
+pub(crate) fn ensure_schema_version_supported(version: u32) -> Result<(), FormatError> {
     if version > CURRENT_SCHEMA_VERSION {
         return Err(FormatError::UnsupportedSchemaVersion { version, max_supported: CURRENT_SCHEMA_VERSION });
     }
@@ -388,12 +423,13 @@ pub fn ensure_existing_archive_not_newer_bytes(bytes: &[u8]) -> Result<(), Forma
         Ok(()) => Ok(()),
         Err(err @ FormatError::UnsupportedSchemaVersion { .. }) => Err(err),
         Err(zip_err) => {
-            // Refuse future compression codecs and ZIP64 archives that could belong to a newer
-            // release (`rv_07`), while allowing genuinely damaged/truncated/non-ZIP files to be
-            // overwritten (`CB-186`).
+            // Refuse future compression codecs, ZIP64 archives, and unsupported/encrypted formats
+            // that could belong to a newer release (`rv_07`, `CB-933`), while allowing genuinely
+            // damaged/truncated/non-ZIP files to be overwritten (`CB-186`).
             match &zip_err {
-                FormatError::UnsupportedCompression { .. } => Err(zip_err),
-                FormatError::InvalidZip { reason } if reason.contains("ZIP64") => Err(zip_err),
+                FormatError::UnsupportedCompression { .. } | FormatError::UnsupportedZip64 { .. } | FormatError::UnsupportedFormat { .. } => {
+                    Err(zip_err)
+                }
                 _ => Ok(()),
             }
         }
@@ -792,10 +828,10 @@ impl ArchiveByteBudget {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct ArchiveEntry<'a> {
-    pub(super) path: String,
-    pub(super) bytes: Cow<'a, [u8]>,
-    pub(super) crc32: Option<u32>,
+pub(crate) struct ArchiveEntry<'a> {
+    pub(crate) path: String,
+    pub(crate) bytes: Cow<'a, [u8]>,
+    pub(crate) crc32: Option<u32>,
 }
 
 struct NonDocArchiveParts<'a> {
@@ -978,7 +1014,7 @@ fn validate_archive_entry_limits(entries: &[ArchiveEntry<'_>], limits: ZipLimits
     Ok(())
 }
 
-pub(super) fn build_archive_entries(doc: &ProjectDocument, kind: ArchiveKind) -> Result<Vec<ArchiveEntry<'_>>, FormatError> {
+pub(crate) fn build_archive_entries(doc: &ProjectDocument, kind: ArchiveKind) -> Result<Vec<ArchiveEntry<'_>>, FormatError> {
     ensure_schema_version_supported(doc.schema_version)?;
     validate_project_document(doc)?;
 

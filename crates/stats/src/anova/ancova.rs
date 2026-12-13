@@ -38,8 +38,8 @@ use crate::anova::posthoc::{ContrastEstimate, ContrastFamilyEval, collect_factor
 use crate::anova::reml::symmetrize_dense;
 use crate::common::{
     append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, build_tab, checklist_item,
-    enforce_summary_mode_matrix, finite_ci_cell, init_result_sheet, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha,
-    push_scalar, record_omitted_row_reason, resolve_selected_indices, sanitize_result_sheet_floats, t_crit_two_sided,
+    enforce_summary_mode_matrix, finite_ci_cell, init_result_sheet, is_ignored_non_numeric_cell, mv_cell_token, num_cell, opt_num_cell,
+    p_cell_at_alpha, push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats, t_crit_two_sided, try_resolve_selected_indices,
 };
 use crate::error::StatsError;
 use crate::multiplicity::{PairwiseComparisonDetail, build_multiplicity_tab_with_options};
@@ -656,25 +656,6 @@ fn compute_homogeneity_of_slopes(
     ))
 }
 
-fn cell_category_label(cell: &Cell) -> Option<String> {
-    if cell.excluded {
-        return None;
-    }
-    match &cell.value {
-        curvebook_doc::CellValue::Empty => None,
-        curvebook_doc::CellValue::Text(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
-        }
-        curvebook_doc::CellValue::Number(v) if v.is_finite() => {
-            let vn = if *v == 0.0 { 0.0 } else { *v };
-            let rounded = vn.round();
-            if (vn - rounded).abs() <= 1e-12 && rounded.abs() < 1e15 { Some(format!("{}", rounded as i64)) } else { Some(format!("{vn}")) }
-        }
-        _ => None,
-    }
-}
-
 struct AncovaExtraction {
     observations: AncovaObservations,
     accounting: ObservationAccounting,
@@ -746,7 +727,7 @@ fn extract_ancova_observations(sheet: &DataSheet, spec: &AnalysisSpec, ancova_sp
                 }
 
                 let y_opt = yc.and_then(Cell::active_number).filter(|v| v.is_finite());
-                let g_opt = gc.and_then(cell_category_label);
+                let g_opt = gc.and_then(mv_cell_token);
                 let mut cov_vals = Vec::with_capacity(cov_cols.len());
                 let mut covs_ok = true;
                 for (j, &c) in cov_cols.iter().enumerate() {
@@ -815,7 +796,7 @@ fn extract_ancova_observations(sheet: &DataSheet, spec: &AnalysisSpec, ancova_sp
             if xy.y_subcolumn_mode.is_pre_summarized() {
                 return Err(StatsError::RequiresRawReplicates);
             }
-            let selected = resolve_selected_indices(&spec.selected_data_sets, xy.data_sets.len());
+            let selected = try_resolve_selected_indices(&spec.selected_data_sets, xy.data_sets.len())?;
             if selected.len() < 2 {
                 return Err(StatsError::InsufficientSampleSize { context: "ANCOVA XY groups", required: 2, actual: selected.len() });
             }
