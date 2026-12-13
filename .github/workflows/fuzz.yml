@@ -57,6 +57,15 @@ jobs:
         timeout-minutes: 10
         run: cargo install --locked cargo-fuzz
 
+      - name: Generate seed inputs
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          # Seeds are re-exported from the tracked .curvebook fixtures on every run, so they
+          # follow the current formats; the run fails if any target's entry point accepts none.
+          git ls-files -z -- '*.curvebook' \
+            | xargs -0 cargo run --manifest-path fuzz/Cargo.toml --example make_seeds -- fuzz/seeds
+
       - name: Restore fuzz corpus
         id: corpus-cache
         timeout-minutes: 5
@@ -79,10 +88,16 @@ jobs:
             exit 1
           fi
           mkdir -p "fuzz/corpus/$TARGET"
-          cargo fuzz run "$TARGET" -- \
+          dict=()
+          if [ -f "fuzz/seeds/$TARGET.dict" ]; then
+            dict=(-dict="fuzz/seeds/$TARGET.dict")
+          fi
+          # New inputs go to the first (cached) corpus directory; the seeds are read-only.
+          cargo fuzz run "$TARGET" "fuzz/corpus/$TARGET" "fuzz/seeds/$TARGET" -- \
             -max_total_time="$RAW_DURATION" \
             -timeout=5 \
-            -rss_limit_mb=2048
+            -rss_limit_mb=2048 \
+            "${dict[@]}"
 
       - name: Minimize fuzz corpus
         if: success()
