@@ -4167,6 +4167,14 @@ fn assert_toolbar_grid_cells_and_splits(
         } else if id == "toolbar.home" {
             // #51: Home is a single-column full-height anchor (36x76 pt) after moving About to Help Row 2.
             assert!(near(rect.width(), 36.0) && near(rect.height(), 76.0) && near(rect.top(), upper), "{id} tall home anchor mismatch: {rect:?}");
+            // A two-row anchor takes the anchor glyph size (`V8.1`), matching Save/Paste/Analyze.
+            assert!(
+                near(icon.width(), 32.0)
+                    && near(icon.height(), 32.0)
+                    && near(icon.center().x, rect.center().x)
+                    && near(icon.center().y, rect.center().y),
+                "{id} home anchor glyph mismatch: {icon:?} in {rect:?}"
+            );
         } else if is_v_anchor_main(id) {
             assert!(anchor_w_ok(rect.width()) && near(rect.height(), 48.0) && near(rect.top(), upper), "{id} split anchor top mismatch: {rect:?}");
             assert!(
