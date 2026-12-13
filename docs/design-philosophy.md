@@ -30,6 +30,15 @@ Use the investigative cycle (Problem, Plan, Data, Analysis, Conclusion) to revie
 
 Finding a command, recovering from a mistake and returning to earlier work matter throughout. The task determines what a surface needs to make possible. The shared principles determine how it makes that clear, predictable and accessible.
 
+### 1.2 Foundations: distance, engagement, and when to stay symbolic
+
+CurveBook evaluates its interface through two cognitive dimensions: **distance** across the Gulfs of Execution and Evaluation, and **direct engagement** with the objects of work. [Hutchins, Hollan and Norman, 1985](design-philosophy-sources.md#hutchins-hollan--norman-1985-direct-manipulation-interfaces)
+
+- **Shorten both gulfs.** On the execution side, express commands and settings in the scientist's domain concepts rather than low-level software mechanics. On the evaluation side, display the quantity the scientist needs to judge directly (for example, fit status, residuals or stale indicators) rather than forcing mental computation from raw intermediates.
+- **Act directly on visible objects.** Where the task is spatial or concrete (the data grid, graph canvas, annotations and page layouts), treat outputs as manipulable objects (*inter-referential I/O*): clicking a series, annotation, result or sheet should let the scientist act on it directly, with rapid, unobtrusive feedback.
+- **Do not confuse practice with short distance.** Experienced users can automate clumsy workflows until they *feel* direct, giving the interface undeserved credit for their practice. Judge semantic distance for returning and occasional users, not only daily experts.
+- **Pair direct manipulation with symbolic controls.** Direct manipulation is weak for exact numeric precision, abstractions over sets or study designs, and repetitive batch work. CurveBook pairs direct canvas manipulation with exact symbolic fields (the Inspector), structured setup dialogs (analyses) and scriptable automation (CLI/MCP).
+
 ---
 
 ## 2. When to take a position
@@ -60,7 +69,7 @@ Use the [source triage and reading notes](design-philosophy-sources.md) to recor
 
 ### DP1 One hand everywhere *(draft)*
 
-**Position.** The same action, word and cue carry the same meaning across dialogs, results, figures and the manual. A scientist who learns how to set up and run one analysis can reuse that knowledge on another.
+**Position.** The same action, word and cue carry the same meaning across dialogs, results, figures and the manual. A scientist who learns how to set up and run one analysis can reuse that knowledge on another. When people do not know an operation, they rederive it by analogy with similar parts of the software — so inconsistent command structures directly induce errors. [Norman, 1983](design-philosophy-sources.md#norman-1983-design-rules-based-on-analyses-of-human-error)
 
 The interface, figure and documentation specs apply this to interaction, exports and label consistency. [Interface design](interface-design.md), [Figure design](figure-design.md), [Documentation design](documentation-design.md)
 
@@ -98,7 +107,8 @@ A reviewer may ask for a rare correction and a journal may require a particular 
 
 ### 7.2 What informs placement
 
-- **Visual search vs. learned selection.** The menu-performance model distinguishes novice visual search (linear in menu length) from expert decision and pointing once locations are learned. CurveBook uses that distinction to keep menus scannable while preserving stable locations for repeat use, and shows keyboard shortcuts alongside menu labels as an additional fast path. [Cockburn, Gutwin and Greenberg, 2007](https://ir.canterbury.ac.nz/items/fd5ec0a7-03bf-4b08-a1a9-ba211be3d837/full), [Interface rationale](interface-design.md#10-why-cognitive-load-information-scent-and-motor-cost)
+- **Visual search vs. learned selection.** The menu-performance model distinguishes novice visual search (linear in menu length) from expert decision and pointing once locations are learned. CurveBook uses that distinction to keep menus scannable while preserving stable locations for repeat use. [Cockburn, Gutwin and Greenberg, 2007](design-philosophy-sources.md#cockburn-gutwin--greenberg-2007-predictive-model-of-menu-performance), [Interface rationale](interface-design.md#10-why-cognitive-load-information-scent-and-motor-cost)
+- **Shortcuts pay off only for frequent commands, and passive labels rarely teach them.** Displaying shortcuts next to menu items makes them discoverable for motivated users, yet in Grossman, Dragicevic and Balakrishnan's experiment half of control users never adopted a single hotkey (and even flashing visual hints failed because attention returns immediately to the primary task), while adoption scaled steeply with command frequency. CurveBook reserves memorable shortcuts for genuinely frequent actions and relies on browsable menus and command-palette search for the long tail. [Grossman, Dragicevic and Balakrishnan, 2007](design-philosophy-sources.md#grossman-dragicevic--balakrishnan-2007-strategies-for-accelerating-on-line-learning-of-hotkeys)
 - **Stable locations.** The static split menu in Findlater and McGrenere's experiment was faster than the version that adapted to the user's activity, while most participants preferred user-controlled adaptability. CurveBook favours stable command locations within a context, with any future customization driven explicitly by the user rather than automatic rearrangement. [Findlater and McGrenere, 2004](https://www.cs.ubc.ca/labs/edapt/papers/findlater2004.pdf)
 - **Shallow groups with meaningful labels.** Deep nesting asks users to make more navigation decisions. In one web navigation experiment, moderate breadth and depth (`16×32`) performed better than both deep nesting (`8×8×8`) and the broadest top level (`32×16`). CurveBook should judge grouping by whether users can find the command they need. [Larson and Czerwinski, 1998](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/12/chi98_webdesign.pdf)
 - **Tucked away, not deleted.** People using the same software differ widely in which functions they use and want; in McGrenere and Moore's Word study, nearly half preferred unused features tucked away rather than removed. Judge the effect of an addition on the common path as well as whether specialists who need it can still find it. [McGrenere and Moore, 2000](https://graphicsinterface.org/wp-content/uploads/gi2000-25.pdf)
@@ -143,6 +153,17 @@ Some infrequent actions will take another step. A stable path makes that step ea
 **Position.** High-frequency, low-novelty desktop actions — opening context menus or the command palette, navigating cells and lists, and recomputing data or results — appear instantaneously (`0 ms`) so repeated use never feels sluggish. Direct manipulation (dragging, zooming, resizing) tracks input immediately and stays interruptible; never lock the user into waiting for a transition to finish.
 
 Use motion only when it clarifies a spatial relationship or guides attention briefly, never as decoration and never as the sole carrier of vital information. When the operating system's Reduce Motion setting is on, transitions and programmatic scrolls become immediate and indeterminate progress holds still. [Motion rules](design-language.md#9-motion), [Freiberg, 2023](design-philosophy-sources.md#freiberg-2023-invisible-details-of-interaction-design-practitioner-essay) *(practitioner craft)*, [Apple HIG: Motion](design-philosophy-sources.md#apple-hig--motion-platform-guideline) *(platform convention)*
+
+---
+
+### DP7 Prevent slips, don't just rely on Undo *(draft)*
+
+**Position.** Distinguish *mistakes* (choosing the wrong method or intention, addressed by §2) from *slips* (carrying out a proper intention wrongly: mode, description, capture and activation errors). Design the interface so common slips are hard to trigger and survivable when they occur. [Norman, 1983](design-philosophy-sources.md#norman-1983-design-rules-based-on-analyses-of-human-error), [Sellen, Kurtenbach and Buxton, 1992](design-philosophy-sources.md#sellen-kurtenbach--buxton-1992-prevention-of-mode-errors-through-sensory-feedback)
+
+- **Minimize latching modes.** For frequent, temporary interim tasks (an A–B–A interruption such as panning a graph or constraining a drag), prefer **user-maintained (hold-to-engage)** controls over latching toggles: even whole-screen visual mode cues are weaker than active kinesthetic maintenance, and experts still make mode errors. Where latching modes are unavoidable, mark them prominently and make returning to neutral effortless.
+- **Keep controls and command sequences distinct.** Organize menus and panels functionally, avoid neat uniform rows of lookalike controls that invite description errors, and keep shortcuts and command patterns for different action classes dissimilar so frequent sequences do not capture infrequent ones.
+- **Look beyond routine confirmations.** Make actions reversible (Undo, deferred deletion) wherever possible. Reserve friction for genuinely irreversible, high-consequence actions — and do not rely on routine "Yes/No" prompts that users learn to click through automatically.
+- **Keep interrupted work visible.** Do not let incomplete operations or unanswered prompts vanish out of sight after an interruption.
 
 ---
 

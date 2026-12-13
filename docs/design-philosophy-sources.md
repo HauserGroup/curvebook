@@ -38,8 +38,12 @@
 | Findlater & McGrenere 2004 | Empirical study | *Proceedings of CHI ’04*, "A Comparison of Static, Adaptive, and Adaptable Menus", <https://www.cs.ubc.ca/labs/edapt/papers/findlater2004.pdf>. Summary verified from secondary sources; verify section locators against full PDF. | pp. 89–96 (secondary summary) |
 | Freiberg 2023 | Practitioner essay | Rauno Freiberg, *Invisible Details of Interaction Design* (July 2023), <https://rauno.me/craft/interaction-design>. Cites Fitts 1954 and Goodman et al. 2011. Touch/mobile sections out of scope. | Metaphors, Swipe/Responsive Gestures, Frequency & Novelty, Fitts's Law, Scrolling |
 | Green & Petre 1996 | Analytical framework | Author manuscript ([CiteSeerX](https://citeseerx.ist.psu.edu/document?doi=ad745bd2f3147f486f4b447fa80a3d32d75f599a&repid=rep1&type=pdf)); published article *JVLC* 7(2), <https://doi.org/10.1006/jvlc.1996.0009>. | "Hidden Dependencies" and "Visibility" sections |
+| Grossman, Dragicevic & Balakrishnan 2007 | Empirical study (pilot + experiment) | *Proceedings of CHI 2007*, "Strategies for Accelerating On-line Learning of Hotkeys", <https://doi.org/10.1145/1240624.1240865>. Read in full apart from the reference list. | pp. 1591–1600 (Figs. 1–7) |
+| Hutchins, Hollan & Norman 1985 | Foundational cognitive framework | Journal version, *Human–Computer Interaction* 1(4), "Direct Manipulation Interfaces", <https://doi.org/10.1207/s15327051hci0104_2>. Read in full apart from the reference list. | pp. 311–338 (Figs. 1–7) |
 | Larson & Czerwinski 1998 | Empirical study | *Proceedings of CHI ’98*, "Web Page Design: Implications of Memory, Structure and Scent for Information Retrieval", <https://www.microsoft.com/en-us/research/wp-content/uploads/2016/12/chi98_webdesign.pdf>. Summary verified from secondary sources; verify section locators against full PDF. | pp. 25–32 (secondary summary) |
 | McGrenere & Moore 2000 | Empirical study | *Proceedings of Graphics Interface 2000*, "Are We All in the Same 'Bloat'?", <https://graphicsinterface.org/wp-content/uploads/gi2000-25.pdf>. Summary verified from secondary sources; verify section locators against full PDF. | pp. 187–196 (secondary summary) |
+| Norman 1983 | Analytical framework / design rules | Journal version, *Communications of the ACM* 26(4), "Design Rules Based on Analyses of Human Error", <https://doi.org/10.1145/2163.358092>. Read in full apart from the reference list. | pp. 254–258 (Table I) |
+| Sellen, Kurtenbach & Buxton 1992 | Empirical study (2 experiments) | Journal version, *Human–Computer Interaction* 7(2), "The Prevention of Mode Errors Through Sensory Feedback", <https://doi.org/10.1207/s15327051hci0702_1>. Read in full apart from the reference list. | pp. 141–164 (Figs. 1–8) |
 | Weissgerber et al. 2015 | Perspective | *PLoS Biology* 13(4), e1002128, <https://doi.org/10.1371/journal.pbio.1002128>. **Verdict 3 referral** to Visualisation Philosophy / `figure-design.md`. | Figs. 1–2 |
 | Wild & Pfannkuch 1999 | Empirical synthesis / framework | Journal version, *International Statistical Review* 67(3), pp. 223–265, <https://doi.org/10.1111/j.1751-5823.1999.tb00442.x>. Paper proper (pp. 223–247) and start of Smith discussion (p. 248) read; rest of discussion unread. §3 (Variation & Causation) is a **Verdict 3 referral** to `statistical-philosophy.md`. | pp. 223–248 (Figs. 1–10) |
 
@@ -111,6 +115,34 @@ Analytical framework for evaluating information structures; the passages read co
 
 *Menu case to review.* From an existing results sheet, find the setting for a reviewer who asks for a different correction. Can the scientist identify the analysis the command acts on before they open it? Check the same command from another sheet and see whether the change in target is clear.
 
+## Grossman, Dragicevic & Balakrishnan (2007), *Strategies for Accelerating On-line Learning of Hotkeys*
+
+Pilot (n = 5) and formal between-subjects experiment (n = 42, Zipfian frequencies across 14 items in 6 menus) testing feedback-based and cost-based menu modifications for accelerating hotkey adoption. Verdict 1 (sharpens and challenges `DP4` / §7.2) and Verdict 3 (Ideas reported).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP4`, §7.2 | pp. 1591–1592 | Printing hotkeys next to menu items is commonly ignored once the menu is open; meaningful mappings run out quickly as command count grows, leaving arbitrary mappings that are hard to learn. | stated |
+| `DP4`, §7.2 | pp. 1595, 1599 | In the pilot (n = 5), aggressive visual hints (hover replacement, blinking, cursor-following) failed to beat traditional menus (50.0% vs. 57.1% hotkey use) and were negatively perceived because visual attention immediately returns to the primary task; a 2 s menu delay was rated a hindrance (2.2/7). | figure |
+| `DP4`, §7.2 | pp. 1597–1598; Fig. 5 | In the formal experiment (n = 42), 7 of 14 control participants had 0% hotkey use despite speed incentives (28.9% overall vs. 66.6% audio and 72.8% disabled, p < .0001). | figure |
+| `DP4`, §7.2 | p. 1598; Fig. 6 | Even among participants who adopted hotkeys, hotkey use rose steeply with item frequency (from ~15% at frequency 1 to ~90% at frequency 12). | figure |
+| `DP4`, §2 | pp. 1598, 1600; Fig. 7 | Learning hotkeys slowed Block 1 before paying off from Block 4 onward (2.55 s disabled / 2.62 s audio vs. 2.93 s control); even a small upfront transition cost causes users to discard faster expert techniques without motivation or a smooth bridge. | stated |
+| `DP4`, §7.2 | — | Reserve memorable hotkeys for genuinely frequent commands and rely on browsable menus and command-palette search for the long tail; keep shortcut labels in menus for motivated users without expecting them alone to teach hotkeys, and do not adopt speech audio, flashing hints, forced delays, or disabled menu items as defaults. | ours |
+
+## Hutchins, Hollan & Norman (1985), *Direct Manipulation Interfaces*
+
+Foundational cognitive account decomposing "directness" into semantic/articulatory distance across the Gulfs of Execution and Evaluation and direct engagement via a model world with inter-referential I/O, alongside an explicit analysis of where direct manipulation fails. Verdict 4 (adds Foundation §1.2) and Verdict 1 (strengthens `DP3`, `DP4`, `DP6`).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| §1.2 | §2.1, pp. 318–319; Fig. 3, p. 319 | Interface distance arises from two unidirectional gulfs: the *Gulf of Execution* (bridging user goals to system actions) and the *Gulf of Evaluation* (bridging system output to user goals). | stated |
+| §1.2 | §3.1–3.3, pp. 321–324; Figs. 4–5 | *Semantic distance* measures how directly and concisely the interface expresses domain intentions on input and shows the concepts the user needs to judge on output (rather than forcing mental computation from raw values). | stated |
+| §1.2 | §3.4–3.5, pp. 329–332; Fig. 6, p. 331 | *Articulatory distance* measures how non-arbitrarily the physical form of an input action or output display maps to its meaning. | stated |
+| §1.2, `DP3`, `DP6` | §2.2, pp. 318–320; §4, pp. 332–334 | *Direct engagement* requires a model-world metaphor with *inter-referential I/O* (an output representation can serve directly as an input target), rapid feedback, and an unobtrusive interface that does not intrude as a third-person intermediary. | stated |
+| §1.2 | §3.3, pp. 326–327 | Automatization through heavy practice can make even a poorly designed interface *feel* direct to experts without reducing semantic distance; practice gives the system undeserved credit for user effort. | stated |
+| `DP4` | §3.3, pp. 325–326 | Pushing an interface closer to specialized domain intentions makes those tasks concise at the cost of generality and vocabulary growth (Lisp/UNIX warning: huge lexicons become hard to learn and maintain). | stated |
+| §1.2 | §6, pp. 335–337 | Direct manipulation is not a panacea: repetitive operations (better scripted), abstractions over sets/variables, and high-precision control (better entered symbolically or system-assisted) are poorly served by mimetic action alone; an invisible interface also cannot overcome poor understanding of the task domain itself. | stated |
+| §1.2 | — | Pair direct manipulation for concrete spatial work (grid, graph canvas, annotations, layouts) with exact symbolic fields (Inspector), structured analysis dialogs, and CLI/MCP scripting for precision, abstraction, and repetition. | ours |
+
 ## Larson & Czerwinski (1998), breadth vs. depth in navigation hierarchies
 
 Lab experiment testing 512 terminal items across a 3-level (`8×8×8`) and two 2-level (`16×32`, `32×16`) web hierarchies. Verdict 1 (applied to desktop menus as `ours`).
@@ -130,6 +162,33 @@ Survey and interviews with 53 Microsoft Word 97 users examining how people perce
 | `DP4`, §7.2 | pp. 187–196 *(verify exact §)* | Feature usage varied widely across users with minimal overlap, so "bloat" is subjective rather than a universal list of unwanted features. | stated |
 | `DP4`, §7.2 | pp. 187–196 *(verify exact §)* | Users split roughly in thirds on feeling overwhelmed; only 25 % (13/53) wanted unused features removed, while 45 % (24/53) preferred unused features tucked away yet still available. | figure |
 | `DP4` | — | In scientific software, rare specialist methods should stay available in predictable, labelled drawers (analysis dialogs, structured menus, command palette) without cluttering the common path. | ours |
+
+## Norman (1983), *Design Rules Based on Analyses of Human Error*
+
+Classifies action slips (mode, description, capture, and activation errors; Table I, p. 255) and derives cognitive-engineering design rules to minimize both their occurrence and their consequences. Verdict 2 (adds `DP7`; extends `DP1`).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP7` | p. 254; Table I, p. 255 | *Mistakes* are errors in forming an intention, whereas *slips* are errors in executing a proper intention; most computer slips are system-induced and fall into mode, description, capture, and activation errors. | stated |
+| `DP7` | p. 255 | Eliminating modes by creating separate controls for every operation can trade mode errors for description errors; designers must balance the tradeoff rather than treating mode elimination as free. | stated |
+| `DP7` | pp. 255–256 (Rules 1C–3C) | Neat uniform rows of identical-looking controls invite description errors; organize screens and menus functionally (1C), make controls and headings perceptually distinct (2C), and make serious irreversible actions hard to do (3C). | stated |
+| `DP1` | p. 256 | When users lack knowledge of an operation they rederive it by analogy with similar parts of the system, so inconsistent command structures directly induce errors. | stated |
+| `DP7` | pp. 256–257 | Overlapping command sequences allow frequent actions to capture infrequent ones (capture errors); keep response sequences and menu patterns dissimilar across different classes of actions. | stated |
+| `DP7`, `DP2` | p. 257 | Routine confirmation dialogs fail because habitual "Yes" responses become part of the same automatic slip ("Yes, yes, yes, yes. Oh dear!"); prefer reversibility (Undo, deferred deletion) and genuine friction for truly irreversible, high-consequence actions. | stated |
+| `DP7`, §9 Q1 | p. 257 | Interrupted action sequences are forgotten when "out of sight, out of mind"; redisplay incomplete sequences or unanswered prompts so reminders remain visible. | stated |
+
+## Sellen, Kurtenbach & Buxton (1992), *Prevention of Mode Errors Through Sensory Feedback*
+
+Two controlled experiments on a simulated `vi` editing task with a concurrent distractor comparing visual mode feedback (whole-screen dark pink), keyboard switching, a latching foot pedal, and a sustained (nonlatching) foot pedal. Verdict 2 (adds `DP7`) and Verdict 3 (`interface-design.md`).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP7` | §1, p. 144 | Mode feedback varies along five dimensions: sensory modality, reactive vs. proactive, transient vs. sustained, demanding vs. avoidable, and user-maintained vs. system-maintained. | stated |
+| `DP7` | §2.2–2.3, pp. 149–153; Figs. 2–5 | In Experiment 1 (12 experts, 12 novices), both sustained kinesthetic and whole-screen visual feedback reduced mode errors, but kinesthetic feedback explained ~3× more variance (11.0%–15.6% vs. 4.1%–4.8%) and was the only condition that significantly cut post-interruption resume time. | figure |
+| `DP7` | §2.3, pp. 155–156; §3.3, p. 161 | Experts did not outgrow mode errors (making more on average than novices, though recovering faster) and developed defensive habits such as hitting extra `Escape` keys when mode state was uncertain. | stated |
+| `DP7` | §3.2–3.3, pp. 157–160; Figs. 6–7 | In Experiment 2 (15 `vi` experts), the sustained pedal produced significantly fewer conservative mode errors (mean 1.7 vs. 5.1 latching, 5.9 keyboard) and faster completion (552 s vs. 603 s, 619 s); the latching pedal was no better than the keyboard, proving active user maintenance — not the foot limb itself — drove the gain. | figure |
+| `DP7` | §4, pp. 162–163 | Because even whole-screen visual mode cues are avoidable and weaker than kinesthetic maintenance, subtle visual cues (cursor shape, menu color) are especially fragile; for frequent temporary A–B–A interim tasks, prefer user-maintained (hold-to-engage) modes over latching toggles. | stated |
+| `DP7`, `interface-design.md` | — | Prefer hold-to-engage interactions (e.g., Space-to-pan, Shift-constrained drag) over sticky latching tool modes for frequent temporary canvas/grid tasks, and keep any unavoidable latching mode prominently marked with effortless Escape return. | ours |
 
 ## Wild & Pfannkuch (1999), *Statistical Thinking in Empirical Enquiry*
 
@@ -208,3 +267,8 @@ Ideas a triage reported that are not yet UX philosophy principles or requirement
 | If menu or toolbar personalization is ever added, make it explicit and user-controlled rather than automatically adaptive | Findlater & McGrenere 2004 | `design-philosophy.md` (`DP4.5`) / `ROADMAP.md` | Open (tracked as Open Question 6 in `design-philosophy.md` §9) |
 | Pair Apple HIG Motion/Feedback with Windows Fluent and GNOME HIG so platform-convention anchors stay cross-platform | Apple HIG: Motion & Feedback | `design-philosophy-sources.md` | Open |
 | Use the Recognise → Apply → Interpret loop (Fig. 4, p. 231) and trigger-question drill-down (§4, p. 243) when reviewing analysis setup dialogs and the Analyze menu | Wild & Pfannkuch 1999 | `design-philosophy.md` (`DP4`) / `interface-design.md` | Open |
+| Audit CurveBook's canvas tools and grid interactions for latching modes that should be hold-to-engage (A–B–A, e.g., Space-to-pan vs. sticky Pan tool) | Sellen, Kurtenbach & Buxton 1992 | `interface-design.md` / `ROADMAP.md` | Open |
+| Audit destructive actions in CurveBook: replace routine Yes/No confirmations with Undo/deferred-delete where reversible, and use explicit friction (e.g., named action button) where truly irreversible | Norman 1983 | `interface-design.md` | Open |
+| Audit CurveBook's shortcut table: reserve memorable hotkeys for genuinely frequent commands and rely on the command palette / menus for the long tail | Grossman, Dragicevic & Balakrishnan 2007 | `interface-design.md` / `crates/ui-egui` | Open |
+| Consider keyboard menu mnemonics (e.g., `Alt` menu-bar access on Windows/Linux) or an opt-in shortcut discovery aid rather than expecting passive menu labels to teach shortcuts | Grossman, Dragicevic & Balakrishnan 2007 (p. 1600) | `interface-design.md` / `ROADMAP.md` | Open |
+| Check high-precision canvas/inspector interactions and batch workflows against §6: every direct-manipulation drag should have an exact symbolic counterpart in the Inspector, and repetitive multi-sheet tasks should stay scriptable via CLI/MCP | Hutchins, Hollan & Norman 1985 (§6, pp. 335–336) | `interface-design.md` | Open |
