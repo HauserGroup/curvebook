@@ -120,7 +120,14 @@ fn tools_list_annotations_match_engine_effects_and_names_are_valid() {
         ("project.inspect", Effects::NONE.with(Effects::IDEMPOTENT)),
         ("sheet.delete", Effects::MUTATES_DOCUMENT.with(Effects::MAY_DISCARD_DATA)),
         ("export.svg", Effects::WRITES_FILESYSTEM.with(Effects::IDEMPOTENT)),
-        ("project.open", Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM).with(Effects::MAY_DISCARD_DATA)),
+        (
+            "project.open",
+            Effects::MUTATES_DOCUMENT
+                .with(Effects::READS_FILESYSTEM)
+                .with(Effects::MAY_DISCARD_DATA)
+                .with(Effects::MODIFIES_CHECKPOINTS)
+                .with(Effects::MODIFIES_IMAGE_ASSETS),
+        ),
     ] {
         let spec = registry().get(cmd_id).expect("spec exists");
         assert_eq!(spec.effects, expected_effects);

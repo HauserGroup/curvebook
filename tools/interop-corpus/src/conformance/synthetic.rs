@@ -387,6 +387,7 @@ pub(super) fn format_error_class(err: &curvebook_format::FormatError) -> &'stati
         FormatError::Json(_) => "Json",
         FormatError::Doc(_) => "Doc",
         FormatError::InvalidZip { .. } => "InvalidZip",
+        FormatError::UnsupportedZip64 { .. } => "UnsupportedZip64",
         FormatError::CorruptCrc { .. } => "CorruptCrc",
         FormatError::UnsupportedCompression { .. } => "UnsupportedCompression",
         FormatError::ZipBomb { .. } => "ZipBomb",
@@ -405,6 +406,7 @@ pub(super) fn format_error_class(err: &curvebook_format::FormatError) -> &'stati
         FormatError::InvalidPipeline { .. } => "InvalidPipeline",
         FormatError::ExportRefused { .. } => "ExportRefused",
         FormatError::InvalidJournal { .. } => "InvalidJournal",
+        FormatError::LeaseContention { .. } => "LeaseContention",
         FormatError::JournalLimitExceeded { .. } => "JournalLimitExceeded",
         FormatError::WorksheetRangeExceeded { .. } => "WorksheetRangeExceeded",
     }
