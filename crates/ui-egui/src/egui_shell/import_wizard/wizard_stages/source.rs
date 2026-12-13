@@ -201,7 +201,7 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail
         let tr_edit = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
             ui.add(
                 crate::egui_shell::ui_kit::multiline_text_edit(&mut state.raw_source_draft)
-                    .hint_text("Paste CSV / TSV table rows")
+                    .hint_text(tr(tokens.locale, "import.paste.rows_hint"))
                     .desired_rows(5)
                     .desired_width((avail_w - 20.0).max(200.0)),
             )
@@ -395,11 +395,12 @@ fn render_source_xlsx_controls(
             dirty = true;
         }
         let load_enabled = external_paths_allowed && !wiz.file_path.trim().is_empty();
+        let load_label = tr(locale, "import.xlsx.load_sheets");
         let load_btn = row.add_enabled(
             load_enabled,
-            crate::egui_shell::ui_kit::egui_button(row, "Load Sheets", crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+            crate::egui_shell::ui_kit::egui_button(row, load_label, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
         );
-        FormCtx::modal(row, tokens, meta).record_modal(&load_btn, "import_wizard.xlsx.load_path", "button", "Load Sheets", None, load_enabled);
+        FormCtx::modal(row, tokens, meta).record_modal(&load_btn, "import_wizard.xlsx.load_path", "button", load_label, None, load_enabled);
         if load_btn.clicked() && load_enabled {
             validate_and_load_xlsx_path(wiz.to_mut(), path_policy);
             dirty = true;

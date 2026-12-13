@@ -626,6 +626,42 @@ fn has_hebrew(s: &str) -> bool {
     s.chars().any(|c| ('\u{0590}'..='\u{05FF}').contains(&c))
 }
 
+/// Named `{token}` placeholders (ASCII lowercase and `_`) in `text`, sorted so that two strings
+/// can be compared as multisets. Call sites fill these with `str::replace`, so a translation
+/// that drops, renames, or duplicates a token would silently show raw braces or lose the value.
+fn placeholder_tokens(text: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut rest = text;
+    while let Some((_, after_open)) = rest.split_once('{') {
+        let Some((inner, after_close)) = after_open.split_once('}') else {
+            break;
+        };
+        if !inner.is_empty() && inner.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+            tokens.push(inner);
+        }
+        rest = after_close;
+    }
+    tokens.sort_unstable();
+    tokens
+}
+
+/// Every locale must carry exactly the English entry's placeholder tokens.
+fn verify_placeholder_tokens() -> Result<(), String> {
+    for entry in all_entries() {
+        let Some((english, others)) = entry.translations.split_first() else {
+            continue;
+        };
+        let expected = placeholder_tokens(english);
+        for (&loc, &text) in LOCALES.iter().skip(1).zip(others) {
+            let found = placeholder_tokens(text);
+            if found != expected {
+                return Err(format!("placeholder mismatch for key `{}` in locale `{loc}`: expected {expected:?}, found {found:?}", entry.key));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn verify_rtl_and_non_latin_scripts() -> Result<(), String> {
     for rtl_tag in ["ar", "he", "fa", "ur", "ar-EG", "AR_SA", "he-IL", "he_IL", "fa-IR", "ur-PK", " ar-EG "] {
         if !is_rtl_locale(rtl_tag) {
@@ -787,6 +823,7 @@ pub fn verify_untranslated_report() -> Result<String, String> {
     verify_catalog_metadata_and_presets()?;
     verify_command_catalog_coverage()?;
     verify_rtl_and_non_latin_scripts()?;
+    verify_placeholder_tokens()?;
     Ok(format!(
         "i18n: {} locale(s) registered ({}); {} locales x {} keys = {} translations verified; 0 missing catalog or command keys",
         LOCALES.len(),

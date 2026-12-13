@@ -185,7 +185,7 @@ fn render_param_bound_inputs(
         .clone();
 
     form.horizontal_wrapped(|row| {
-        let lower_label = crate::i18n::tr(row.tokens.locale, "two_group.tost.lower");
+        let lower_label = crate::i18n::tr(row.tokens.locale, "fit.constraint.lower_bound");
         row.ui.label(lower_label);
         let lo_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
             ui.add_sized(
@@ -197,7 +197,7 @@ fn render_param_bound_inputs(
             &lo_resp,
             &format!("fit.con.lower.{param}"),
             "textbox",
-            &format!("{lower_label} {param}"),
+            &format!("{lower_label} ({param})"),
             None,
             Some(serde_json::json!(lo_text)),
             true,
@@ -211,7 +211,7 @@ fn render_param_bound_inputs(
             }
         }
 
-        let upper_label = crate::i18n::tr(row.tokens.locale, "two_group.tost.upper");
+        let upper_label = crate::i18n::tr(row.tokens.locale, "fit.constraint.upper_bound");
         row.ui.label(upper_label);
         let hi_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
             ui.add_sized(
@@ -223,7 +223,7 @@ fn render_param_bound_inputs(
             &hi_resp,
             &format!("fit.con.upper.{param}"),
             "textbox",
-            &format!("{upper_label} {param}"),
+            &format!("{upper_label} ({param})"),
             None,
             Some(serde_json::json!(hi_text)),
             true,
