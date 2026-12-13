@@ -10,9 +10,9 @@ use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle,
 use super::distribution::{DistributionOverlayMeta, render_distribution_overlay, resolve_direct_distribution_meta};
 use super::fit_overlay::{FittedOverlayData, OverlayDrawTarget, render_fitted_curve_overlay, resolve_fitted_overlay};
 use super::{
-    AxisErrorTarget, LegendItem, SegmentedAxis, configure_plot_rect_for_y_ticks, emit_directional_error_bar, estimate_y_preview_span,
-    format_point_value, is_log_like, preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome,
-    render_legend_and_annotations_with_offset, resolve_data_sheet, stroke_with_dash, summarize_subcells,
+    AxisErrorTarget, SegmentedAxis, configure_plot_rect_for_y_ticks, emit_directional_error_bar, estimate_y_preview_span, format_point_value,
+    is_log_like, preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome, render_legend_and_annotations_with_offset,
+    resolve_data_sheet, stroke_with_dash, summarize_subcells,
 };
 use crate::markers::{MarkerSizingMode, emit_marker, emit_marker_with_mode};
 use crate::scales::{
@@ -138,17 +138,18 @@ pub(crate) fn compile_xy_graph_with_options_and_typography(
     let y_headroom = crate::scales::DEFAULT_AUTORANGE_HEADROOM.default_xy_top_headroom_frac;
 
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, 0.0);
-    let y_preview_axis = SegmentedAxis::build(&graph.spec.y_axis, y_prev_bot, y_prev_top, &y_vals, has_bar_y, y_headroom);
+    let y_preview_axis =
+        SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, y_prev_bot, y_prev_top, &y_vals, has_bar_y, y_headroom);
     let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis, typography);
     configure_plot_rect_for_y_ticks(graph, Some(doc), scene, has_y2, 0.0, legend_reserve, fit_summary_w, &y_preview_ticks, typography);
 
     let r = scene.plot_rect_pt;
-    let x_axis = SegmentedAxis::build(&graph.spec.x_axis, r.x, r.right(), &x_vals, false, 0.0);
-    let y_axis = SegmentedAxis::build(&graph.spec.y_axis, r.bottom(), r.y, &y_vals, has_bar_y, y_headroom);
+    let x_axis = SegmentedAxis::build(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r.x, r.right(), &x_vals, false, 0.0);
+    let y_axis = SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, &y_vals, has_bar_y, y_headroom);
     let y2_axis = if has_y2 {
         let y2_spec = graph.spec.y2_axis.clone().unwrap_or_else(|| AxisSpec::linear("Y2"));
         let source = if y2_vals.is_empty() { &y_vals } else { &y2_vals };
-        Some(SegmentedAxis::build(&y2_spec, r.bottom(), r.y, source, has_bar_y2, y_headroom))
+        Some(SegmentedAxis::build(&y2_spec, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, source, has_bar_y2, y_headroom))
     } else {
         None
     };
@@ -199,7 +200,7 @@ pub(crate) fn compile_xy_graph_with_options_and_typography(
         false
     };
 
-    let effective_legend_items: &[LegendItem] = if direct_placed { &[] } else { &legend_items };
+    let effective_legend_items: &[crate::scales::LegendEntry] = if direct_placed { &[] } else { &legend_items };
     let legend_bounds = render_legend_and_annotations_with_offset(scene, graph, doc, effective_legend_items, 0.0, typography)?;
     if options.fit_summary.enabled {
         let entries = crate::fit_summary::extract_fit_summary_entries(graph, doc, options.fit_summary.max_metrics_per_series);
@@ -323,7 +324,7 @@ fn collect_xy_legend_labels(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -
     labels
 }
 
-fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> Vec<LegendItem> {
+fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> Vec<crate::scales::LegendEntry> {
     let mut legend_items = Vec::new();
     for (series_spec, data) in spec.series.iter().zip(extracted.iter()) {
         if !xy_series_shows_in_legend(series_spec, data) {
@@ -345,59 +346,81 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> V
         } else {
             None
         };
-        legend_items.push(LegendItem {
-            label: data.label.clone(),
-            marker: if is_shade_series || (is_continuous_dist && (data.direct_distribution.is_some() || !series_spec.show_raw_data)) {
-                None
-            } else {
-                match &series_spec.gdo {
-                    GraphicalDataObject::ScatterAndLine { marker, .. } => *marker,
-                    GraphicalDataObject::AlignedDotPlot { marker, .. } => Some(*marker),
-                    _ => None,
-                }
-            },
-            line_color: if is_shade_series || is_discrete_pmf_bar {
-                None
-            } else {
-                match &series_spec.gdo {
-                    GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => Some(l.color),
-                    _ if data.fitted_overlay.as_ref().is_some_and(|ov| ov.curve.converged) || data.direct_distribution.is_some() => Some(curve_color),
-                    _ => None,
-                }
-            },
-            line_dash: match &series_spec.gdo {
-                GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => l.dash_style,
-                _ => LineDashStyle::Solid,
-            },
-            swatch_fill: if let Some(sc) = shade_swatch_color {
-                Some(sc.with_alpha(120))
-            } else {
-                match &series_spec.gdo {
-                    GraphicalDataObject::ScatterAndLine { area_fill: Some(af), .. } => Some(af.fill_color),
-                    GraphicalDataObject::BarWithReplicates { fill_color, .. } => Some(*fill_color),
-                    _ => None,
-                }
-            },
-            swatch_border: if let Some(sc) = shade_swatch_color {
-                Some(sc)
-            } else {
-                match &series_spec.gdo {
-                    GraphicalDataObject::BarWithReplicates { border_color, .. } => Some(*border_color),
-                    _ => None,
-                }
-            },
-        });
+        let marker = if is_shade_series || (is_continuous_dist && (data.direct_distribution.is_some() || !series_spec.show_raw_data)) {
+            None
+        } else {
+            match &series_spec.gdo {
+                GraphicalDataObject::ScatterAndLine { marker, .. } => *marker,
+                GraphicalDataObject::AlignedDotPlot { marker, .. } => Some(*marker),
+                _ => None,
+            }
+        };
+        let line_color = if is_shade_series || is_discrete_pmf_bar {
+            None
+        } else {
+            match &series_spec.gdo {
+                GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => Some(l.color),
+                _ if data.fitted_overlay.as_ref().is_some_and(|ov| ov.curve.converged) || data.direct_distribution.is_some() => Some(curve_color),
+                _ => None,
+            }
+        };
+        let line_dash = match &series_spec.gdo {
+            GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => l.dash_style,
+            _ => LineDashStyle::Solid,
+        };
+        let swatch_fill = if let Some(sc) = shade_swatch_color {
+            Some(sc.with_alpha(120))
+        } else {
+            match &series_spec.gdo {
+                GraphicalDataObject::ScatterAndLine { area_fill: Some(af), .. } => Some(af.fill_color),
+                GraphicalDataObject::BarWithReplicates { fill_color, .. } => Some(*fill_color),
+                _ => None,
+            }
+        };
+        let swatch_border = if let Some(sc) = shade_swatch_color {
+            Some(sc)
+        } else {
+            match &series_spec.gdo {
+                GraphicalDataObject::BarWithReplicates { border_color, .. } => Some(*border_color),
+                _ => None,
+            }
+        };
+        let entry = if let Some(fill) = swatch_fill {
+            crate::scales::LegendEntry {
+                label: data.label.clone(),
+                swatch_color: fill,
+                stroke_color: swatch_border.or(line_color),
+                marker_shape: marker.map(|m| m.shape),
+                marker_fill_mode: marker.map_or(curvebook_palette::MarkerFillMode::Filled, |m| m.fill_mode),
+                dash_style: None,
+                is_box_swatch: true,
+            }
+        } else {
+            let swatch_color = marker.map_or_else(|| line_color.unwrap_or(Rgba8::BLACK), |m| m.fill_color);
+            let stroke_color = line_color.or_else(|| marker.map(|m| m.stroke_color));
+            crate::scales::LegendEntry {
+                label: data.label.clone(),
+                swatch_color,
+                stroke_color,
+                marker_shape: marker.map(|m| m.shape),
+                marker_fill_mode: marker.map_or(curvebook_palette::MarkerFillMode::Filled, |m| m.fill_mode),
+                dash_style: line_color.map(|_| line_dash),
+                is_box_swatch: false,
+            }
+        };
+        legend_items.push(entry);
         if let Some(dm) = dist_meta {
             let shade_col = super::distribution::shade_accent_color(spec.palette, curve_color, None);
             for sh in &dm.auto_shades {
                 if !legend_items.iter().any(|it| it.label == sh.label) {
-                    legend_items.push(LegendItem {
+                    legend_items.push(crate::scales::LegendEntry {
                         label: sh.label.clone(),
-                        marker: None,
-                        line_color: None,
-                        line_dash: LineDashStyle::Solid,
-                        swatch_fill: Some(shade_col.with_alpha(120)),
-                        swatch_border: None,
+                        swatch_color: shade_col.with_alpha(120),
+                        stroke_color: None,
+                        marker_shape: None,
+                        marker_fill_mode: curvebook_palette::MarkerFillMode::Filled,
+                        dash_style: None,
+                        is_box_swatch: true,
                     });
                 }
             }

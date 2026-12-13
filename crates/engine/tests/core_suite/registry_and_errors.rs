@@ -145,6 +145,12 @@ fn expected_doc_code(err: &DocError) -> ErrorCode {
         | DocError::CellOutOfBounds { .. }
         | DocError::InvalidCellValue { .. }
         | DocError::InvalidGraphSpec { .. }
+        | DocError::InvalidLayoutSpec { .. }
+        | DocError::InvalidResultSheet { .. }
+        | DocError::InvalidImageAsset { .. }
+        | DocError::InvalidInfoSheet { .. }
+        | DocError::InvalidFloatingNote { .. }
+        | DocError::InvalidAnalysisSpec { .. }
         | DocError::SheetIndexOutOfBounds { .. }
         | DocError::InvalidConfidenceLevel { .. }
         | DocError::InvalidAxisSegments { .. }
@@ -204,6 +210,12 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
         DocError::CellOutOfBounds { row: 1, col: 2, subcol: 0 },
         DocError::InvalidCellValue { archetype: TableKind::Column, row: 0, col: 0, reason: "bad" },
         DocError::InvalidGraphSpec { field: "axis.stroke_width_pt", reason: "must be >= 0" },
+        DocError::InvalidLayoutSpec { reason: "width must be > 0" },
+        DocError::InvalidResultSheet { reason: "result.scalars.value" },
+        DocError::InvalidImageAsset { reason: "pixel_size must be > 0" },
+        DocError::InvalidInfoSheet { reason: "info_constant.value" },
+        DocError::InvalidFloatingNote { reason: "bounds_pt must be finite" },
+        DocError::InvalidAnalysisSpec { reason: "non-finite float" },
         DocError::SheetNotFound { sheet_id: s.clone() },
         DocError::SheetIndexOutOfBounds { folder: SheetFolderKind::Data, index: 3, len: 1 },
         DocError::DuplicateSheetId { sheet_id: s },

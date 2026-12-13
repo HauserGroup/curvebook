@@ -2,7 +2,7 @@
 //! PNG/JPEG/TIFF commands (`graph.insertImage`, `graph.updateImage`, `layout.insertImage`,
 //! `layout.updateImage`, `edit.pasteImage`).
 
-use curvebook_doc::{CropInsetsPt, ErrorCode, ImageBorderSpec, ImageMimeKind, MAX_IMAGE_ASSET_BYTES, ProjectDocument, RectPt, TableKind};
+use curvebook_doc::{CropInsetsPt, ErrorCode, ImageBorderSpec, ImageMimeKind, MAX_IMAGE_ASSET_BYTES, ProjectDocument, RectPt};
 use curvebook_format::{FormatError, ingest_image_asset};
 use curvebook_math::SafeClamp;
 use curvebook_palette::{LineDashStyle, Rgba8};
@@ -193,7 +193,7 @@ pub(super) fn apply_crop_patch(val: Option<&Value>, bounds: RectPt, base: CropIn
             next.bottom_pt = b;
         }
     }
-    next.validate(TableKind::Xy)?;
+    next.validate()?;
     if next.visible_rect(bounds).is_none() {
         return Err(bad_input_ptr("/crop", "image crop insets exceed `bounds_pt` dimensions"));
     }
@@ -222,7 +222,7 @@ pub(super) fn apply_border_patch(
     if let Some(ref d) = patch.dash {
         next.dash = parse_line_dash_style(d)?;
     }
-    next.validate(TableKind::Xy)?;
+    next.validate()?;
     Ok(Some(next))
 }
 

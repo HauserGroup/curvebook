@@ -7,6 +7,7 @@
 #![deny(clippy::indexing_slicing)]
 
 pub mod advisory;
+pub(crate) mod cartesian;
 pub mod column_grouped;
 pub mod equation_box;
 pub mod figure_style;
@@ -250,19 +251,6 @@ impl<'a> PointOverrideIndex<'a> {
         };
         self.resolve_marker_for_cell(series_index, point_index, subcol, base)
     }
-}
-
-/// High-level graph families corresponding to typed scientific data tables.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum GraphFamily {
-    XyScatterAndLine,
-    ColumnBarBoxViolin,
-    GroupedComparison,
-    ContingencyBar,
-    SurvivalKaplanMeier,
-    PartsOfWhole,
-    MultipleVariablesBubbleHeatmap,
-    NestedSubcolumn,
 }
 
 /// Clamp `value` into `[min, max]` without panicking if `min > max` or any argument is `NaN`.
@@ -597,12 +585,7 @@ pub fn compile_layout_with_typography(layout: &LayoutSheet, doc: &ProjectDocumen
 mod tests {
     use curvebook_doc::{DataSheet, GraphSheet, LayoutSheet, LayoutSpec, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, XyTable};
 
-    use super::{GraphFamily, compile_graph, compile_layout};
-
-    #[test]
-    fn eight_graph_families_defined() {
-        assert_ne!(GraphFamily::XyScatterAndLine, GraphFamily::SurvivalKaplanMeier);
-    }
+    use super::{compile_graph, compile_layout};
 
     #[test]
     fn compile_graph_and_layout_smoke() {

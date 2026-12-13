@@ -12,7 +12,7 @@ use std::ffi::OsString;
 use std::fs::Metadata;
 #[cfg(any(unix, not(feature = "confined-fs")))]
 use std::fs::OpenOptions;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 #[cfg(windows)]
@@ -20,7 +20,7 @@ use std::os::windows::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 #[cfg(any(unix, windows))]
 use std::sync::OnceLock;
-#[cfg(any(test, not(feature = "confined-fs")))]
+#[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(windows)]
 use std::time::Duration;
@@ -30,12 +30,6 @@ use crate::PlatformError;
 use crate::process::ProcessCommand;
 #[cfg(windows)]
 use crate::process::windows_system32_program;
-
-#[cfg(not(feature = "confined-fs"))]
-const MAX_TEMP_CREATE_ATTEMPTS: usize = 64;
-
-#[cfg(not(feature = "confined-fs"))]
-static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
@@ -271,22 +265,26 @@ fn reject_unsafe_confined_target(
     Ok(())
 }
 
+#[cfg(all(unix, feature = "confined-fs"))]
+pub(crate) fn open_verified_unix_confined_dir(
+    dir: &Path,
+    forbidden_mode_bits: u32,
+    label: &str,
+) -> Result<crate::confined_fs::ConfinedDir, PlatformError> {
+    let uid = current_unix_uid()?;
+    let lmeta = std::fs::symlink_metadata(dir).map_err(|err| io_err(&format!("inspect {label} `{}`", dir.display()), &err))?;
+    if lmeta.file_type().is_symlink() || !lmeta.is_dir() {
+        return Err(PlatformError::InvalidPath { reason: format!("refusing unsafe symlink or non-directory {label} `{}`", dir.display()) });
+    }
+    let confined = crate::confined_fs::ConfinedDir::open_ambient(dir)?;
+    confined.verify_unix_dir_handle(uid, forbidden_mode_bits, Some((lmeta.dev(), lmeta.ino())), label)?;
+    Ok(confined)
+}
+
 #[cfg(feature = "confined-fs")]
 fn write_private_secret_file_confined(parent: &Path, raw_name: &std::ffi::OsStr, path: &Path, secret: &[u8]) -> Result<(), PlatformError> {
     #[cfg(unix)]
-    let parent_dir = {
-        let uid = current_unix_uid()?;
-        let lmeta =
-            std::fs::symlink_metadata(parent).map_err(|err| io_err(&format!("inspect control token directory `{}`", parent.display()), &err))?;
-        if lmeta.file_type().is_symlink() || !lmeta.is_dir() {
-            return Err(PlatformError::InvalidPath {
-                reason: format!("refusing unsafe non-directory or symlink control token directory `{}`", parent.display()),
-            });
-        }
-        let dir = crate::confined_fs::ConfinedDir::open_ambient(parent)?;
-        dir.verify_unix_dir_handle(uid, 0o022, Some((lmeta.dev(), lmeta.ino())), "control token directory")?;
-        dir
-    };
+    let parent_dir = open_verified_unix_confined_dir(parent, 0o022, "control token directory")?;
     #[cfg(not(unix))]
     let parent_dir = crate::confined_fs::ConfinedDir::open_ambient(parent)?;
 
@@ -297,7 +295,7 @@ fn write_private_secret_file_confined(parent: &Path, raw_name: &std::ffi::OsStr,
     {
         let sid = current_windows_user_sid()?;
         let tmp_path = staged.display_path();
-        apply_windows_private_file_acl(&tmp_path, &sid)?;
+        apply_windows_private_acl(&tmp_path, &sid, false)?;
         verify_windows_sddl(&tmp_path, &sid, WindowsPrivateObjectKind::TokenFileCreated, "staging control token file")?;
     }
 
@@ -312,45 +310,33 @@ fn write_private_secret_file_confined(parent: &Path, raw_name: &std::ffi::OsStr,
 }
 
 #[cfg(not(feature = "confined-fs"))]
-fn write_private_secret_file_unconfined(parent: &Path, raw_name: &std::ffi::OsStr, path: &Path, secret: &[u8]) -> Result<(), PlatformError> {
+fn write_private_secret_file_unconfined(parent: &Path, _raw_name: &std::ffi::OsStr, path: &Path, secret: &[u8]) -> Result<(), PlatformError> {
     reject_unsafe_target_file(path, "inspect control token file")?;
 
-    let file_name = raw_name.to_str().unwrap_or("control.token");
-    let pid = std::process::id();
-    let (mut file, tmp_path) = {
-        let mut created = None;
-        for _ in 0..MAX_TEMP_CREATE_ATTEMPTS {
-            let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-            let candidate = parent.join(format!(".{file_name}.{pid}.{seq}.tmp"));
-            let mut opts = OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                // Create the staging file with `0600` atomically BEFORE writing any secret byte.
-                opts.mode(0o600);
-            }
-            match opts.open(&candidate) {
-                Ok(f) => {
-                    created = Some((f, candidate));
-                    break;
-                }
-                Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
-                Err(err) => return Err(io_err(&format!("create staging control token file `{}`", candidate.display()), &err)),
-            }
+    let stem = crate::fs::sanitize_sibling_stem(path);
+    let (mut file, tmp_name) = crate::fs::create_unique_sibling_temp_with(parent, &stem, "tmp", |tmp_name| {
+        let candidate = parent.join(tmp_name);
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            // Create the staging file with `0600` atomically BEFORE writing any secret byte.
+            opts.mode(0o600);
         }
-        created.ok_or_else(|| PlatformError::Io {
-            context: format!("allocate staging control token file beside `{}`", path.display()),
-            message: String::from("exhausted unique sibling temp-file attempts"),
-        })?
-    };
-
-    let mut cleanup = TempSecretCleanupGuard { path: tmp_path.clone(), armed: true };
+        match opts.open(&candidate) {
+            Ok(f) => Ok(Some(f)),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(None),
+            Err(err) => Err(io_err(&format!("create staging control token file `{}`", candidate.display()), &err)),
+        }
+    })?;
+    let staged = crate::fs::StagedSibling::new(parent.join(tmp_name));
 
     #[cfg(windows)]
     {
         let sid = current_windows_user_sid()?;
-        apply_windows_private_file_acl(&tmp_path, &sid)?;
-        verify_windows_sddl(&tmp_path, &sid, WindowsPrivateObjectKind::TokenFileCreated, "staging control token file")?;
+        let tmp_path = staged.path();
+        apply_windows_private_acl(tmp_path, &sid, false)?;
+        verify_windows_sddl(tmp_path, &sid, WindowsPrivateObjectKind::TokenFileCreated, "staging control token file")?;
     }
 
     file.write_all(secret).map_err(|err| io_err(&format!("write control token file `{}`", path.display()), &err))?;
@@ -359,8 +345,7 @@ fn write_private_secret_file_unconfined(parent: &Path, raw_name: &std::ffi::OsSt
 
     reject_unsafe_target_file(path, "re-inspect control token file")?;
 
-    std::fs::rename(&tmp_path, path).map_err(|err| io_err(&format!("atomically install control token file `{}`", path.display()), &err))?;
-    cleanup.armed = false;
+    staged.persist_to(path)?;
     let _ = crate::fs::sync_dir(parent);
     Ok(())
 }
@@ -531,21 +516,6 @@ pub fn validate_windows_private_sddl(sddl: &str, current_user_sid: &str, kind: W
         return Err(String::from("created token file DACL contains no Allow ACEs"));
     }
     Ok(())
-}
-
-#[cfg(not(feature = "confined-fs"))]
-struct TempSecretCleanupGuard {
-    path: PathBuf,
-    armed: bool,
-}
-
-#[cfg(not(feature = "confined-fs"))]
-impl Drop for TempSecretCleanupGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
 }
 
 fn io_err(context: &str, err: &std::io::Error) -> PlatformError {
@@ -960,12 +930,7 @@ fn read_private_secret_file_unix(path: &Path, max_bytes: usize) -> Result<Option
         return Err(PlatformError::InvalidPath { reason: format!("control token file `{}` failed safety checks after open", path.display()) });
     }
 
-    let mut buf = Vec::new();
-    let cap = max_bytes_u64.saturating_add(1);
-    file.take(cap).read_to_end(&mut buf).map_err(|err| io_err(&format!("read control token file `{}`", path.display()), &err))?;
-    if buf.len() > max_bytes {
-        return Err(PlatformError::FileTooLarge { path: path.display().to_string(), actual_bytes: None, limit_bytes: max_bytes });
-    }
+    let buf = crate::fs::read_bounded_to_end(file, path, Some(fmeta.len()), max_bytes, "control token file")?;
     Ok(Some(buf))
 }
 
@@ -1039,47 +1004,21 @@ pub(crate) fn verify_windows_sddl(path: &Path, sid: &str, kind: WindowsPrivateOb
 }
 
 #[cfg(windows)]
-fn apply_windows_private_dir_acl(dir: &Path, sid: &str) -> Result<(), PlatformError> {
-    let dir_str = path_to_utf8(dir, "control token directory")?;
-    let grant_arg = format!("*{sid}:(OI)(CI)(F)");
-    let output = ProcessCommand::new(windows_system32_program("icacls.exe"))
-        .args([dir_str, "/inheritance:r", "/grant:r", &grant_arg])
-        .wall_timeout(Duration::from_secs(10))
-        .idle_timeout(Duration::from_secs(10))
-        .max_output_bytes(16 * 1024)
-        .run()
-        .map_err(|err| PlatformError::Io {
-            context: format!("set private ACL on control token directory `{}`", dir.display()),
-            message: err.to_string(),
-        })?;
-    if !output.success {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(PlatformError::Io {
-            context: format!("set private ACL on control token directory `{}`", dir.display()),
-            message: format!("icacls failed (status {:?}): {}", output.status_code, stderr.trim()),
-        });
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn apply_windows_private_file_acl(path: &Path, sid: &str) -> Result<(), PlatformError> {
-    let path_str = path_to_utf8(path, "control token file")?;
-    let grant_arg = format!("*{sid}:(F)");
+pub(crate) fn apply_windows_private_acl(path: &Path, sid: &str, is_dir: bool) -> Result<(), PlatformError> {
+    let label = if is_dir { "control token directory" } else { "control token file" };
+    let path_str = path_to_utf8(path, label)?;
+    let grant_arg = if is_dir { format!("*{sid}:(OI)(CI)(F)") } else { format!("*{sid}:(F)") };
     let output = ProcessCommand::new(windows_system32_program("icacls.exe"))
         .args([path_str, "/inheritance:r", "/grant:r", &grant_arg])
         .wall_timeout(Duration::from_secs(10))
         .idle_timeout(Duration::from_secs(10))
         .max_output_bytes(16 * 1024)
         .run()
-        .map_err(|err| PlatformError::Io {
-            context: format!("set private ACL on control token file `{}`", path.display()),
-            message: err.to_string(),
-        })?;
+        .map_err(|err| PlatformError::Io { context: format!("set private ACL on {label} `{}`", path.display()), message: err.to_string() })?;
     if !output.success {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(PlatformError::Io {
-            context: format!("set private ACL on control token file `{}`", path.display()),
+            context: format!("set private ACL on {label} `{}`", path.display()),
             message: format!("icacls failed (status {:?}): {}", output.status_code, stderr.trim()),
         });
     }
@@ -1150,7 +1089,7 @@ fn ensure_private_secret_dir_windows(dir: &Path) -> Result<(), PlatformError> {
         match std::fs::create_dir(&missing) {
             Ok(()) => {
                 created_dirs.push(missing.clone());
-                if let Err(err) = apply_windows_private_dir_acl(&missing, &sid)
+                if let Err(err) = apply_windows_private_acl(&missing, &sid, true)
                     .and_then(|()| verify_windows_sddl(&missing, &sid, WindowsPrivateObjectKind::Directory, "control token directory"))
                 {
                     cleanup_created(&created_dirs);
@@ -1223,12 +1162,7 @@ fn read_private_secret_file_windows(path: &Path, max_bytes: usize) -> Result<Opt
         return Err(PlatformError::FileTooLarge { path: path.display().to_string(), actual_bytes: Some(fmeta.len()), limit_bytes: max_bytes });
     }
 
-    let mut buf = Vec::new();
-    let cap = max_bytes_u64.saturating_add(1);
-    file.take(cap).read_to_end(&mut buf).map_err(|err| io_err(&format!("read control token file `{}`", path.display()), &err))?;
-    if buf.len() > max_bytes {
-        return Err(PlatformError::FileTooLarge { path: path.display().to_string(), actual_bytes: None, limit_bytes: max_bytes });
-    }
+    let buf = crate::fs::read_bounded_to_end(file, path, Some(fmeta.len()), max_bytes, "control token file")?;
     Ok(Some(buf))
 }
 

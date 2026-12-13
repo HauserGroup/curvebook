@@ -144,7 +144,7 @@ fn parse_embedded_table_style(style_val: Option<&Value>, transpose_shorthand: Op
     if let Some(t) = transpose_shorthand {
         style.transpose = t;
     }
-    style.validate(curvebook_doc::TableKind::Column).map_err(EngineError::from)?;
+    style.validate().map_err(EngineError::from)?;
     Ok(style)
 }
 
