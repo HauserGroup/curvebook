@@ -6,7 +6,7 @@ use curvebook_ui_egui::UiApp;
 use curvebook_ui_egui::egui_shell::top_chrome::submenu_variants_for_command;
 use curvebook_ui_egui::egui_shell::top_chrome::{collect_in_window_menu_sections, effective_menu_item_enabled, is_menu_item_visible};
 #[cfg(target_os = "macos")]
-use curvebook_ui_egui::i18n::BETA_ACTIVE_LOCALES;
+use curvebook_ui_egui::i18n::{BETA_ACTIVE_LOCALES, locale_picker_label};
 use curvebook_ui_egui::i18n::{normalize_locale, tr};
 
 use crate::desktop_host::DesktopMenuChromeState;
@@ -738,7 +738,7 @@ fn build_muda_item_spec(item: &DesktopMenuItem) -> MudaMenuItemSpec {
             .iter()
             .map(|&loc| {
                 let canonical = normalize_locale(loc);
-                (format!("{loc} ({canonical})"), format!("ui.locale.set:{canonical}"))
+                (locale_picker_label(canonical), format!("ui.locale.set:{canonical}"))
             })
             .collect()
     } else {

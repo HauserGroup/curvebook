@@ -138,13 +138,31 @@ pub fn pca_analysis(
     standardize: bool,
     parallel_analysis_seed: Option<u64>,
 ) -> Result<PcaResult, StatsError> {
+    match pca_analysis_cancellable(data, variable_labels, standardize, parallel_analysis_seed, None) {
+        Ok(res) => Ok(res),
+        Err(crate::CancellableStatsError::Stats(e)) => Err(e),
+        Err(crate::CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "pca_cancelled" }),
+    }
+}
+
+/// Cooperative-cancellation variant of [`pca_analysis`].
+pub fn pca_analysis_cancellable(
+    data: &DenseMatrix,
+    variable_labels: &[String],
+    standardize: bool,
+    parallel_analysis_seed: Option<u64>,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<PcaResult, crate::CancellableStatsError> {
+    if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+        return Err(crate::CancellableStatsError::Cancelled);
+    }
     let n = data.nrows();
     let p = data.ncols();
     if n < 3 || p < 2 {
-        return Err(StatsError::InsufficientSampleSize { context: "PCA", required: 3, actual: n });
+        return Err(StatsError::InsufficientSampleSize { context: "PCA", required: 3, actual: n }.into());
     }
     if variable_labels.len() != p {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: p, actual: variable_labels.len() }));
+        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: p, actual: variable_labels.len() }).into());
     }
 
     let mut col_sds = Vec::with_capacity(p);
@@ -154,21 +172,21 @@ pub fn pca_analysis(
         for r in 0..n {
             let v = data.get(r, c).unwrap_or(f64::NAN);
             if !v.is_finite() {
-                return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "pca_x", value: v }));
+                return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "pca_x", value: v }).into());
             }
             col.push(v);
         }
         let m = SummaryMoments::from_slice(&col)?;
         let sd = m.sample_sd().unwrap_or(0.0);
         if standardize && (!sd.is_finite() || sd <= 0.0) {
-            return Err(StatsError::ZeroVariance { context: "standardized PCA constant column" });
+            return Err(StatsError::ZeroVariance { context: "standardized PCA constant column" }.into());
         }
         col_sds.push(sd);
         let denom = if standardize { sd } else { 1.0 };
         scaled_cols.push(col.into_iter().map(|v| (v - m.mean) / denom).collect::<Vec<_>>());
     }
     if !standardize && col_sds.iter().all(|&sd| sd <= 0.0) {
-        return Err(StatsError::ZeroVariance { context: "PCA covariance matrix" });
+        return Err(StatsError::ZeroVariance { context: "PCA covariance matrix" }.into());
     }
 
     // Build X_norm = X_centered / sqrt(n - 1) so singular_values^2 == eigenvalues of Cov/Corr.
@@ -193,7 +211,7 @@ pub fn pca_analysis(
     }
     let total_var: f64 = eigenvalues.iter().sum();
     if !total_var.is_finite() || total_var <= 0.0 {
-        return Err(StatsError::ZeroVariance { context: "PCA covariance matrix" });
+        return Err(StatsError::ZeroVariance { context: "PCA covariance matrix" }.into());
     }
     let variance_proportion: Vec<f64> = eigenvalues.iter().map(|&ev| ev / total_var).collect();
     let mut cumulative_proportion = Vec::with_capacity(k_comp);
@@ -247,7 +265,7 @@ pub fn pca_analysis(
     }
 
     let (pa_thresholds, pa_count) = if let Some(seed) = parallel_analysis_seed {
-        let thresh = horn_parallel_analysis(n, p, k_comp, standardize, &col_sds, seed)?;
+        let thresh = horn_parallel_analysis(n, p, k_comp, standardize, &col_sds, seed, cancelled)?;
         let cnt = eigenvalues.iter().zip(thresh.iter()).take_while(|(ev, th)| **ev > **th).count();
         (Some(thresh), Some(cnt))
     } else {
@@ -275,13 +293,24 @@ pub fn pca_analysis(
 /// threshold: simulate independent Gaussian columns matched to the empirical variance scale
 /// (standardized to unit variance when `standardize = true`; centered and scaled by each observed
 /// variable's sample SD `col_sds[c]` when `standardize = false`).
-fn horn_parallel_analysis(n: usize, p: usize, k_comp: usize, standardize: bool, col_sds: &[f64], seed: u64) -> Result<Vec<f64>, StatsError> {
+fn horn_parallel_analysis(
+    n: usize,
+    p: usize,
+    k_comp: usize,
+    standardize: bool,
+    col_sds: &[f64],
+    seed: u64,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Vec<f64>, crate::CancellableStatsError> {
     let n_iter = 40_usize;
     let mut rng = DeterministicRng::from_seed(seed);
     let mut sim_eigs = vec![Vec::with_capacity(n_iter); k_comp];
     let scale_n = ((n - 1) as f64).sqrt();
 
     for _ in 0..n_iter {
+        if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(crate::CancellableStatsError::Cancelled);
+        }
         let mut mat_data = vec![0.0_f64; n * p];
         for c in 0..p {
             let mut col: Vec<f64> = (0..n).map(|_| rng.standard_normal()).collect();

@@ -165,7 +165,7 @@ pub(super) fn render_data_point_drill_back_studio(
         meta,
         &StudioButtonSpec {
             label: exclude_lbl,
-            tooltip: tr(locale, "studio.tip.drill_exclude"),
+            tooltip: if currently_excluded { tr(locale, "studio.tip.drill_include") } else { tr(locale, "studio.tip.drill_exclude") },
             selected: currently_excluded,
             pick_one: false,
             enabled: exclude_enabled,

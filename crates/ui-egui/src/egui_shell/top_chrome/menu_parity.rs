@@ -7,7 +7,7 @@ use serde_json::json;
 use crate::UiApp;
 use crate::egui_shell::ui_kit::{ButtonRole, TooltipSpec, control_stroke, egui_button, show_tooltip_for_control};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, UiIntent};
-use crate::i18n::{LOCALES, locale_picker_label, normalize_locale};
+use crate::i18n::{BETA_ACTIVE_LOCALES, locale_picker_label, normalize_locale};
 use crate::inspect::ZLayer;
 use crate::menus::{CuratedMenuNode, command_disabled_reason_for_app, curated_menu_bar, format_shortcut_for_platform};
 use crate::tr;
@@ -610,7 +610,7 @@ fn render_menu_leaf_item(
                     apply_menu_popup_style(ui, mctx.tokens);
                     let scroll_out =
                         egui::ScrollArea::vertical().id_salt("popup.menu.ui.locale.set").max_height(LOCALE_SCROLL_MAX_H_PT).show(ui, |ui| {
-                            for (idx, &loc) in LOCALES.iter().enumerate() {
+                            for (idx, &loc) in BETA_ACTIVE_LOCALES.iter().enumerate() {
                                 let canonical = normalize_locale(loc);
                                 let caption = locale_picker_label(loc);
                                 let is_selected = canonical == active_canonical;

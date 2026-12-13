@@ -33,8 +33,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, ChecklistItem, ChecklistStatus, CiBound, DataSetColumn, DataSheet, ErrorCode, LognormalRowTestMode,
     MonteCarloHitOp, MonteCarloHitRule, MonteCarloSpec, MultipleVariablesTable, OneWayMethod, ProjectDocument, RepeatedMeasuresDesign, ResultCell,
-    ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId, TableArchetype, TransformAnalysisSpec, TwoGroupMethod,
-    VariableColumn, VariableRole,
+    ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId, TableArchetype, TransformAnalysisSpec, VariableColumn,
+    VariableRole,
 };
 use curvebook_math::{DeterministicRng, quantile_type6_sorted, sorted_finite};
 use curvebook_transform::{TransformContext, TransformError, execute_analysis_transform_cancellable, wilson_score_ci};
@@ -478,12 +478,7 @@ fn infer_bootstrap_design_context(doc: &ProjectDocument, chain_ids: &[SheetId]) 
             continue;
         };
         match &rs.analysis.kind {
-            AnalysisKind::TwoGroupComparison(tg)
-                if matches!(
-                    tg.method,
-                    TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest
-                ) =>
-            {
+            AnalysisKind::TwoGroupComparison(tg) if tg.method.is_paired() => {
                 column_paired = true;
             }
             AnalysisKind::BlandAltman(_) | AnalysisKind::PassingBablok(_) => {
@@ -2199,5 +2194,22 @@ mod tests {
             matches!(res, Err(MonteCarloExecError::Cancelled(ref err)) if err.code == ErrorCode::Cancelled),
             "expected Cancelled error, got {res:?}"
         );
+    }
+
+    #[test]
+    fn infer_bootstrap_design_context_marks_paired_yuen_t_as_column_paired() {
+        let mut doc = ProjectDocument::new("PairedYuenBoot").expect("doc");
+        let spec = AnalysisSpec::new(
+            "res-pyuen",
+            "d1",
+            AnalysisKind::TwoGroupComparison(curvebook_doc::TwoGroupSpec {
+                method: curvebook_doc::TwoGroupMethod::PairedYuenT,
+                ..Default::default()
+            }),
+        )
+        .expect("spec");
+        doc.add_result_sheet(ResultSheet::new(spec).expect("rs")).expect("add");
+        let ctx = infer_bootstrap_design_context(&doc, &[SheetId::new("res-pyuen")]);
+        assert!(ctx.column_paired, "CB-811: PairedYuenT must enable paired column resampling");
     }
 }

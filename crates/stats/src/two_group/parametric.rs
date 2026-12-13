@@ -234,11 +234,13 @@ fn build_unpaired_t_from_moments(
             actual: nb.max(0.0) as usize,
         });
     }
-    if !mean_a.is_finite() || !sd_a.is_finite() || sd_a < 0.0 || !na.is_finite() {
-        return Err(StatsError::InvalidParameter { name: "group_a_summary", value: sd_a });
+    const MAX_EXACT_INT_F64: f64 = 9_007_199_254_740_992.0; // 2^53
+    let max_n_f64 = MAX_EXACT_INT_F64.min(usize::MAX as f64);
+    if !mean_a.is_finite() || !sd_a.is_finite() || sd_a < 0.0 || !na.is_finite() || na > max_n_f64 {
+        return Err(StatsError::InvalidParameter { name: "group_a_summary", value: if !na.is_finite() || na > max_n_f64 { na } else { sd_a } });
     }
-    if !mean_b.is_finite() || !sd_b.is_finite() || sd_b < 0.0 || !nb.is_finite() {
-        return Err(StatsError::InvalidParameter { name: "group_b_summary", value: sd_b });
+    if !mean_b.is_finite() || !sd_b.is_finite() || sd_b < 0.0 || !nb.is_finite() || nb > max_n_f64 {
+        return Err(StatsError::InvalidParameter { name: "group_b_summary", value: if !nb.is_finite() || nb > max_n_f64 { nb } else { sd_b } });
     }
 
     let df_pool = na + nb - 2.0;
@@ -378,8 +380,10 @@ pub fn one_sample_t_test_from_summary_with_alternative(
     if !hypothetical_mean.is_finite() {
         return Err(StatsError::InvalidParameter { name: "hypothetical_mean", value: hypothetical_mean });
     }
-    if !mean.is_finite() || !sd.is_finite() || sd < 0.0 || !n.is_finite() {
-        return Err(StatsError::InvalidParameter { name: "one_sample_summary", value: sd });
+    const MAX_EXACT_INT_F64: f64 = 9_007_199_254_740_992.0; // 2^53
+    let max_n_f64 = MAX_EXACT_INT_F64.min(usize::MAX as f64);
+    if !mean.is_finite() || !sd.is_finite() || sd < 0.0 || !n.is_finite() || n > max_n_f64 {
+        return Err(StatsError::InvalidParameter { name: "one_sample_summary", value: if !n.is_finite() || n > max_n_f64 { n } else { sd } });
     }
     if n < 2.0 {
         return Err(StatsError::InsufficientSampleSize { context: "one-sample t test", required: 2, actual: n.max(0.0) as usize });

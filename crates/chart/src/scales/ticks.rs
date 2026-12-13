@@ -1207,7 +1207,11 @@ pub fn format_tick_series_rich(values: &[f64], scale: AxisScale, format: TickLab
 #[must_use]
 pub fn format_tick_rich(value: f64, scale: AxisScale, format: TickLabelFormat, policy: &LocaleNumberPolicy) -> RichText {
     let text = format_tick_markup(value, scale, format, policy);
-    if matches!(format, TickLabelFormat::PowerOfTenSuperscript) && value.is_finite() { parse_markup(&text) } else { RichText::plain(text) }
+    if value.is_finite() && (matches!(format, TickLabelFormat::PowerOfTenSuperscript) || text.contains("^{") || text.contains("<sup>")) {
+        parse_markup(&text)
+    } else {
+        RichText::plain(text)
+    }
 }
 
 /// Format all major tick values on a single axis segment using one shared decimal count

@@ -1761,7 +1761,7 @@ fn build_datasheet_from_parsed_csv(
             validate_csv_cell_budget(row_count, ds_count, subs, x_subs, err_line, max_cells)?;
             let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: x_sub_mode }, subcolumn_mode, ds_count, row_count)?;
             xy.x_title = match detected_x {
-                Some((base, _)) => sanitize_title(&base)?,
+                Some((base, _)) => sanitize_title(strip_csv_formula_guard_str(&base))?,
                 None => match x_title_field {
                     Some(f) => header_field_title(f)?,
                     None => String::from("X"),
@@ -1881,6 +1881,7 @@ fn build_datasheet_from_parsed_csv(
             headers,
             data_rows,
             col_offset,
+            raw_col_count,
             row_count,
             has_row_titles,
             subcolumn_mode,
@@ -1897,6 +1898,7 @@ struct CsvNestedContext<'a> {
     headers: &'a [ParsedCsvField],
     data_rows: &'a [Vec<ParsedCsvField>],
     col_offset: usize,
+    raw_col_count: usize,
     row_count: usize,
     has_row_titles: bool,
     subcolumn_mode: SubcolumnMode,
@@ -1906,7 +1908,11 @@ struct CsvNestedContext<'a> {
 }
 
 fn import_csv_nested_table(ctx: &CsvNestedContext<'_>) -> Result<TableArchetype, FormatError> {
-    let value_headers: Vec<String> = ctx.headers.get(ctx.col_offset..).unwrap_or(&[]).iter().map(|f| f.text.clone()).collect();
+    let expected_value_cols = ctx.raw_col_count.saturating_sub(ctx.col_offset);
+    let mut value_headers: Vec<String> = ctx.headers.get(ctx.col_offset..).unwrap_or(&[]).iter().map(|f| f.text.clone()).collect();
+    if value_headers.len() < expected_value_cols {
+        value_headers.resize(expected_value_cols, String::new());
+    }
     let groups_spec = parse_nested_column_groups(&value_headers, ctx.col_offset, ctx.subcolumn_mode);
     let group_count = groups_spec.len();
     validate_data_sets(group_count)?;

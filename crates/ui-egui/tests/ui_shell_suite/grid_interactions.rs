@@ -2933,6 +2933,26 @@ fn fa_sec15_02_empty_selection_and_discontiguous_clear_copy_cut() -> TestRes {
 }
 
 #[test]
+fn cutting_and_pasting_an_x_cell_preserves_its_exclusion() -> TestRes {
+    let (mut app, sheet_id) = seed_xy_app(&[12.5, 2.0], &[10.0, 20.0]);
+    app.set_locale("de");
+    app.set_clipboard_adapter(Arc::new(StubPlatformClipboardAdapter::new()));
+    exec(&mut app, "table.excludeCells", json!({ "sheet_id": sheet_id, "target": "x", "row": 0, "subcol": 0, "excluded": true }))?;
+    app.grid.select_x_cell_for_sheet(&sheet_id, 0, 0);
+
+    commit_single(&mut app, UiIntent::GridCutSelection);
+    assert_eq!(app.interaction.last_clipboard_text.as_deref(), Some("12,5*"));
+    assert!(app.document().data_sheet(&sheet_id).and_then(|sheet| sheet.x_or_time_cell(0, 0)).is_some_and(Cell::is_empty));
+
+    app.grid.select_x_cell_for_sheet(&sheet_id, 1, 0);
+    commit_single(&mut app, UiIntent::GridPasteFromClipboard { start_coord: None });
+    let moved = app.document().data_sheet(&sheet_id).and_then(|sheet| sheet.x_or_time_cell(1, 0)).ok_or("pasted X cell")?;
+    assert_eq!(moved.value.finite_f64(), Some(12.5));
+    assert!(moved.excluded);
+    Ok(())
+}
+
+#[test]
 fn fa_sec15_03_import_paste_row_titles_new_and_existing_sheet() -> TestRes {
     let mut app = UiApp::new();
     app.grid.import_reshape.tidy_delimiter = '\t';

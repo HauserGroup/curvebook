@@ -542,7 +542,7 @@ pub(super) fn render_card_footer(ui: &mut egui::Ui, cx: &mut WelcomeFooterCtx<'_
                 let has_example = !curvebook_engine::EXAMPLE_PROJECTS.is_empty();
                 let label = match state.schema.example_open_mode {
                     curvebook_engine::ExampleOpenMode::CompleteProject => tr(locale, "welcome.btn.open_example"),
-                    curvebook_engine::ExampleOpenMode::StarterData => "Open Starter Data",
+                    curvebook_engine::ExampleOpenMode::StarterData => tr(locale, "welcome.btn.open_starter_data"),
                 };
                 ("welcome.btn.open_example", label, Some("ui.project.openExample"), enabled && has_example, None)
             }

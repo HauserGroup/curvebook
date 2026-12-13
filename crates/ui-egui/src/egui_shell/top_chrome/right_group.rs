@@ -296,7 +296,7 @@ fn consume_inline_search_keys(
     search_input_id: Id,
     intents: &mut PendingUiIntents,
 ) {
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         state.search_dropdown_open = false;
         ctx.memory_mut(|m| m.surrender_focus(search_input_id));
         return;
@@ -307,22 +307,22 @@ fn consume_inline_search_keys(
     }
     if let Some(suffix) = compute_ghost_completion(&state.search_query, items.first())
         && !suffix.is_empty()
-        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab))
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Tab)
     {
         state.search_query.push_str(&suffix);
         state.search_selected_index = 0;
         return;
     }
     if !items.is_empty() {
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown)) {
+        if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::ArrowDown) {
             state.search_selected_index = (state.search_selected_index + 1) % items.len();
             state.search_dropdown_open = true;
-        } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp)) {
+        } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::ArrowUp) {
             state.search_selected_index = if state.search_selected_index == 0 { items.len() - 1 } else { state.search_selected_index - 1 };
             state.search_dropdown_open = true;
         }
     }
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
         && let Some(item) = items.get(state.search_selected_index)
         && item.enabled
     {

@@ -1260,4 +1260,38 @@ mod tests {
         assert!(!published.status.success(), "already-published release must fail even when commit matches");
         assert!(String::from_utf8_lossy(&published.stderr).contains("already-published"), "{}", String::from_utf8_lossy(&published.stderr));
     }
+
+    #[test]
+    fn workflow_permissions_multiline_and_comma_chained_flow_mappings() {
+        for (label, wf) in [
+            (
+                "header-write",
+                "name: CI\non: [push]\npermissions: { packages: write,\n  contents: read }\njobs:\n  g:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n",
+            ),
+            (
+                "comma-chained-cont",
+                "name: CI\non: [push]\npermissions: {\n  contents: read, packages: write\n}\njobs:\n  g:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n",
+            ),
+            (
+                "job-multiline-flow",
+                "name: CI\non: [push]\npermissions:\n  contents: read\njobs:\n  g:\n    runs-on: ubuntu-latest\n    permissions: {\n      contents: read, issues: write\n    }\n    steps:\n      - run: echo ok\n",
+            ),
+        ] {
+            let fx = clean_fixture(&format!("perm-flow-{label}"));
+            fx.write(".github/workflows/ci.yml", wf);
+            let (_, hits) = run_checks(fx.path()).unwrap();
+            assert!(
+                hits.iter().any(|v| v.check == 4 && v.detail.contains("unexpected write permission")),
+                "{label}: expected write permission violation in {hits:?}"
+            );
+        }
+
+        let ok = clean_fixture("perm-flow-ok");
+        ok.write(
+            ".github/workflows/ci.yml",
+            "name: CI\non: [push]\npermissions: {\n  contents: read,\n  metadata: read\n}\njobs:\n  g:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n",
+        );
+        let (_, hits) = run_checks(ok.path()).unwrap();
+        assert!(hits.is_empty(), "valid multiline flow permissions should pass: {hits:?}");
+    }
 }

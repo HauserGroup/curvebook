@@ -1272,6 +1272,7 @@ impl Session {
         let omit_image_assets = !command_may_modify_image_assets(spec.id);
         let before_cp_verified = self.baseline_verified;
         let before_cp_len = self.doc.checkpoints.len();
+        let before_assets_len = self.doc.image_assets.len();
         let taken_checkpoints = omit_checkpoints.then(|| std::mem::take(&mut self.doc.checkpoints));
         let taken_image_assets = omit_image_assets.then(|| std::mem::take(&mut self.doc.image_assets));
         let before = self.doc.clone();
@@ -1312,11 +1313,10 @@ impl Session {
                 }
                 if res.mutated {
                     let cp_len_changed = self.doc.checkpoints.len() != before_cp_len;
-                    let val_res = if may_modify_checkpoints || cp_len_changed {
-                        curvebook_format::validate_project_document(&self.doc)
-                    } else {
-                        curvebook_format::validate_project_document_skip_checkpoints(&self.doc)
-                    };
+                    let assets_len_changed = self.doc.image_assets.len() != before_assets_len;
+                    let validate_checkpoints = may_modify_checkpoints || cp_len_changed;
+                    let validate_image_assets = !self.baseline_verified || !omit_image_assets || assets_len_changed;
+                    let val_res = curvebook_format::validate_project_document_with_flags(&self.doc, validate_checkpoints, validate_image_assets);
                     if let Err(err) = val_res {
                         restore_before(self, before, before_path, before_fingerprint);
                         return Err(err.into());
@@ -1393,20 +1393,12 @@ impl Session {
 
     /// Re-evaluate all upstream-to-downstream dependencies in topological order, returning the full report.
     pub fn recalculate_all_with_report(&mut self) -> Result<dag::RecalcReport, EngineError> {
-        let before_doc = self.doc.clone();
-        match guard::run_guarded("project.recalculate", || {
+        let report = guard::run_guarded("project.recalculate", || {
             let (report, _) = dag::recalculate_project_sanitized_with_report(&mut self.doc)?;
             Ok(report)
-        }) {
-            Ok(report) => {
-                self.cached_cell_text_bytes = None;
-                Ok(report)
-            }
-            Err(err) => {
-                self.doc = before_doc;
-                Err(err)
-            }
-        }
+        })?;
+        self.cached_cell_text_bytes = None;
+        Ok(report)
     }
 
     /// Re-evaluate all upstream-to-downstream dependencies in topological order.

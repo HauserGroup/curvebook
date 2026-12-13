@@ -290,12 +290,13 @@ fn render_info_constant_editor_section(
             _ => json!(raw_val),
         };
         let units_val = if state.info.units_draft.trim().is_empty() { serde_json::Value::Null } else { json!(state.info.units_draft.trim()) };
+        let val_is_null = val_json.is_null();
         let mut payload = serde_json::Map::new();
         payload.insert(String::from("sheet_id"), json!(info.id.as_str()));
         payload.insert(String::from("name"), json!(state.info.name_draft.trim()));
         payload.insert(String::from("value"), val_json);
         payload.insert(String::from("units"), units_val);
-        if !(state.info.kind_draft == 2 && raw_val.is_empty()) {
+        if !val_is_null {
             payload.insert(String::from("kind"), json!(kind_str));
         }
         intents.push_engine("info.setConstant", serde_json::Value::Object(payload));

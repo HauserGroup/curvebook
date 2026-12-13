@@ -295,8 +295,9 @@ pub fn open_document_from_files_with_warnings(files: &[PathBuf]) -> Result<(Sess
     let primary_had_project = primary_project.is_some();
     let (mut doc, pre_merge_doc, primary_archive_path, clean_archive, startup_warnings) = match primary_project {
         Some(primary) => {
-            let baseline = primary.doc.clone();
-            (primary.doc, Some(baseline), primary.archive_path, primary.clean_archive, primary.startup_warnings)
+            let needs_baseline = primary.archive_path.is_some() && (!delimited_files.is_empty() || !primary.clean_archive);
+            let baseline = needs_baseline.then(|| primary.doc.clone());
+            (primary.doc, baseline, primary.archive_path, primary.clean_archive, primary.startup_warnings)
         }
         None => (ProjectDocument::default(), None, None, false, None),
     };

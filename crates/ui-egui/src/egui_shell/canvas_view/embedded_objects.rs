@@ -543,7 +543,8 @@ pub(super) fn render_graph_embedded_objects(
         && !ui.ctx().egui_wants_keyboard_input()
         && let Some(sel_idx) = state.selected_graph_annotation
         && sel_idx < gs.spec.annotations.len()
-        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete) || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace))
+        && (crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Delete)
+            || crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Backspace))
     {
         commit_graph_remove_annotation(gs, sel_idx, state, intents);
     }
@@ -608,6 +609,12 @@ pub(super) fn render_inline_textbox_editor(
     if edit.sheet_id != gs.id || edit.annotation_index != ann_idx {
         return false;
     }
+    let editor_id = Id::unique(("graph_ann_textbox_editor", ov.is_secondary_split, gs.id.as_str(), ann_idx));
+    if !ov.enabled {
+        ui.memory_mut(|m| m.surrender_focus(editor_id));
+        edit.needs_focus = true;
+        return false;
+    }
     let w = ann_rect.width().max(120.0).min(ov.mat_rect.width().max(24.0));
     let h = ann_rect.height().max(24.0).min(ov.mat_rect.height().max(20.0));
     let x = ann_rect.left().clamp_or_lo(ov.mat_rect.left(), (ov.mat_rect.right() - w).max(ov.mat_rect.left()));
@@ -621,12 +628,11 @@ pub(super) fn render_inline_textbox_editor(
     ov.painter.rect_filled(edit_rect, CornerRadius::same(2), ov.tokens.input_bg);
     ov.painter.rect_stroke(edit_rect, CornerRadius::same(2), Stroke::new(1.5, ov.tokens.accent), StrokeKind::Inside);
 
-    let editor_id = Id::unique(("graph_ann_textbox_editor", ov.is_secondary_split, gs.id.as_str(), ann_idx));
     let was_just_opened = edit.needs_focus;
-    let escape_pressed = !was_just_opened && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let escape_pressed = !was_just_opened && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape);
     // Consume unmodified Enter before TextEdit::multiline processes it so Enter commits while
     // Shift+Enter inserts a newline without flattening existing multiline markdown.
-    let enter_pressed = !was_just_opened && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    let enter_pressed = !was_just_opened && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Enter);
 
     let pad_x = ov.tokens.metrics.space_xs;
     let inner = edit_rect.shrink2(vec2(pad_x, pad_x * 0.5));

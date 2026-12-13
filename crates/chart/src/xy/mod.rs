@@ -544,7 +544,7 @@ fn summarize_pre_summarized(
             Err(err) => {
                 warnings.push(ChartWarning::new("invalid_pre_summarized_point", err.to_string()));
                 let center = center_only?;
-                if matches!(eb.metric, ErrorBarMetric::InterquartileRange | ErrorBarMetric::Range) {
+                if !mode.supports_error_bar_metric(eb.metric) {
                     if !warnings.iter().any(|w| w.code == "incompatible_summary_error_bar") {
                         warnings.push(ChartWarning::new(
                             "incompatible_summary_error_bar",
@@ -576,6 +576,17 @@ fn summarize_pre_summarized(
                 "missing_sample_size_for_ci",
                 format!("95% CI requires sample size N, which is absent in {mode:?} mode; error bar omitted"),
             ));
+            (center, center, center)
+        });
+    }
+    if !mode.supports_error_bar_metric(eb.metric) {
+        return center_only.map(|center| {
+            if !warnings.iter().any(|w| w.code == "incompatible_summary_error_bar") {
+                warnings.push(ChartWarning::new(
+                    "incompatible_summary_error_bar",
+                    format!("{:?} cannot be derived from pre-summarized ({mode:?}) data; error bar omitted", eb.metric),
+                ));
+            }
             (center, center, center)
         });
     }

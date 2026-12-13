@@ -458,12 +458,13 @@ fn handle_layout_canvas_deselect_and_delete(
         state.selected_graph_annotation = None;
     }
     if ctx_in.pane_focused && state.editing_textbox.is_none() && state.layout_context_menu.is_none() && !ui.ctx().egui_wants_keyboard_input() {
-        if state.selected_panel_index.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if state.selected_panel_index.is_some() && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape) {
             state.selected_panel_index = None;
             state.selected_graph_annotation = None;
         } else if let Some(sel_idx) = state.selected_panel_index
             && sel_idx < ls.spec.items.len()
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete) || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace))
+            && (crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Delete)
+                || crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Backspace))
         {
             state.selected_panel_index = None;
             intents.push_engine("layout.removePanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": sel_idx }));
@@ -1059,14 +1060,12 @@ fn render_layout_panel_resize_handles(
         let label = format!("Resize Panel ({})", handle.label());
         let ak_label = label.clone();
         let interact_rect = if h_visible { h_vis } else { h_rect };
-        let h_resp = ui
-            .interact(
-                interact_rect,
-                Id::unique(("layout_panel_resize", ov.is_secondary_split, ls.id.as_str(), sel_idx, slug)),
-                Sense::click_and_drag(),
-            )
-            .on_hover_cursor(bbox_cursor_to_egui(handle.cursor()));
         let enabled = ov.enabled;
+        let sense = if enabled { Sense::click_and_drag() } else { Sense::hover() };
+        let mut h_resp = ui.interact(interact_rect, Id::unique(("layout_panel_resize", ov.is_secondary_split, ls.id.as_str(), sel_idx, slug)), sense);
+        if enabled {
+            h_resp = h_resp.on_hover_cursor(bbox_cursor_to_egui(handle.cursor()));
+        }
         h_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_label.clone()));
         if h_visible {
             let fill = if h_resp.hovered() || active_this { ov.tokens.accent } else { ov.tokens.surface_bg };
@@ -1089,7 +1088,7 @@ fn render_layout_panel_resize_handles(
             );
         }
 
-        if h_resp.drag_started() {
+        if enabled && h_resp.drag_started() {
             let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(h_rect.center());
             let sc = ov.screen_to_scene(ptr);
             let base_bounds = layout_item_bounds_doc(item);
@@ -1103,7 +1102,8 @@ fn render_layout_panel_resize_handles(
                 resize_handle: Some(handle),
             });
         }
-        if (h_resp.dragged() || h_resp.drag_stopped())
+        if enabled
+            && (h_resp.dragged() || h_resp.drag_stopped())
             && let Some(drag) = state.layout_drag.as_mut()
             && drag.sheet_id == ls.id
             && drag.item_index == sel_idx
@@ -1152,7 +1152,8 @@ fn render_layout_panel_resize_handles(
             state.last_snap_readout = Some(readout.clone());
             paint_hover_hud_card(ov.painter, ptr + vec2(12.0, -18.0), &readout, ov.tokens);
         }
-        if h_resp.drag_stopped()
+        if enabled
+            && h_resp.drag_stopped()
             && state.layout_drag.as_ref().is_some_and(|d| d.sheet_id == ls.id && d.item_index == sel_idx && d.resize_handle == Some(handle))
             && let Some(drag) = state.layout_drag.take()
         {
@@ -1334,6 +1335,12 @@ fn render_layout_inline_callout_editor(
     if edit.sheet_id != ls.id || edit.annotation_index != panel_idx {
         return false;
     }
+    let editor_id = Id::unique(("layout_callout_editor", ov.is_secondary_split, ls.id.as_str(), panel_idx));
+    if !ov.enabled {
+        ui.memory_mut(|m| m.surrender_focus(editor_id));
+        edit.needs_focus = true;
+        return false;
+    }
     let w = panel_rect.width().max(120.0).min(ov.mat_rect.width().max(24.0));
     let h = panel_rect.height().max(26.0).min(ov.mat_rect.height().max(20.0));
     let x = panel_rect.left().clamp_or_lo(ov.mat_rect.left(), (ov.mat_rect.right() - w).max(ov.mat_rect.left()));
@@ -1347,12 +1354,12 @@ fn render_layout_inline_callout_editor(
     ov.painter.rect_filled(edit_rect, CornerRadius::same(2), ov.tokens.input_bg);
     ov.painter.rect_stroke(edit_rect, CornerRadius::same(2), Stroke::new(1.5, ov.tokens.accent), StrokeKind::Inside);
 
-    let editor_id = Id::unique(("layout_callout_editor", ov.is_secondary_split, ls.id.as_str(), panel_idx));
     let was_just_opened = edit.needs_focus;
-    let undo_unmodified =
-        !was_just_opened && edit.draft_markdown == edit.original_markdown && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z));
-    let escape_pressed = !was_just_opened && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    let enter_pressed = !was_just_opened && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    let undo_unmodified = !was_just_opened
+        && edit.draft_markdown == edit.original_markdown
+        && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::COMMAND, egui::Key::Z);
+    let escape_pressed = !was_just_opened && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape);
+    let enter_pressed = !was_just_opened && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Enter);
 
     let pad_x = ov.tokens.metrics.space_xs;
     let inner = edit_rect.shrink2(vec2(pad_x, pad_x * 0.5));

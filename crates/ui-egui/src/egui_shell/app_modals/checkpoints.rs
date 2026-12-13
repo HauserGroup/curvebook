@@ -25,7 +25,7 @@ pub(super) fn render_checkpoints_modal(
     let title = tr(locale, "cmd.project.listCheckpoints");
     let (inner_w, max_h, body_w) = modal_bounds(ctx, 500.0);
 
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         state.checkpoint_pending_restore_id = None;
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
@@ -232,7 +232,7 @@ pub(super) fn render_checkpoints_modal(
 
     if !app.canvas_dialogs.checkpoints.name_draft.trim().is_empty()
         && !ctx.egui_wants_keyboard_input()
-        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
     {
         state.checkpoint_pending_restore_id = None;
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });

@@ -56,6 +56,19 @@ pub const UI_CRATES: &[&str] = &["egui*", "epaint*", "emath", "ecolor", "eframe"
 pub const UI_MIN_LAYER: u8 = 6;
 pub const ALLOWED_RAW_PROCESS_BASELINE: &[&str] = &[];
 pub const ALLOWED_UI_IO_BASELINE: &[&str] = &[];
+pub const ALLOWED_RAW_AMBIENT_FS_BASELINE: &[&str] = &[
+    "apps/curvebook/src/desktop_host/recovery.rs",
+    "apps/curvebook/src/desktop_host/runtime_events.rs",
+    "apps/curvebook/src/desktop_host/session.rs",
+    "crates/engine/src/dag/links.rs",
+    "crates/engine/src/lib.rs",
+    "crates/engine/src/path_policy.rs",
+    "crates/engine/src/services/equation_library.rs",
+    "crates/engine/src/services/formats.rs",
+    "crates/format/src/recovery/backend_dir.rs",
+    "crates/format/src/recovery/lease.rs",
+    "crates/ui-egui/src/font_discovery.rs",
+];
 
 #[must_use]
 pub fn short_name(pkg: &str) -> &str {

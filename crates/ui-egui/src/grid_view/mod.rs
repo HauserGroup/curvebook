@@ -84,8 +84,8 @@ pub struct GridViewState {
     /// Selection queries against any sheet other than `Some(id)` (including unbound `None`) return
     /// empty so clicking cells in one sheet can never leak into another sheet.
     #[serde(default)]
-    pub(super) selection_sheet_id: Option<SheetId>,
+    pub(in crate::grid_view) selection_sheet_id: Option<SheetId>,
     /// Currently focused/active X (or Time) column cell `(row, subcol)` for XY / Survival sheets.
     #[serde(default)]
-    pub(super) active_x_cell: Option<(usize, usize)>,
+    pub(in crate::grid_view) active_x_cell: Option<(usize, usize)>,
 }

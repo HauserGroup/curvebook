@@ -201,3 +201,33 @@ fn transpose_with_col_window_row_match_or_decimate_gates_live_link_for_parity() 
     std_match_and_decimate.row_filter.decimate_every_k = Some(2);
     assert!(!std_match_and_decimate.supports_live_link());
 }
+
+#[test]
+fn cb760_plate_cell_opt_preserves_english_thousands_and_rejects_ambiguous_comma() {
+    let en = LocalePreset::period_comma("en");
+    assert_eq!(parse_plate_cell_opt("1,234", &en), Some(1234.0));
+    assert_eq!(parse_plate_cell_opt("1,234,567.5", &en), Some(1_234_567.5));
+    assert_eq!(parse_plate_cell_opt("1.234", &en), Some(1.234));
+    assert_eq!(parse_plate_cell_opt("1,2", &en), None);
+
+    let de = LocalePreset::comma_semicolon("de");
+    assert_eq!(parse_plate_cell_opt("1,234", &de), Some(1.234));
+    assert_eq!(parse_plate_cell_opt("1.5", &de), Some(1.5));
+}
+
+#[test]
+fn cb815_subcolumn_suffix_orders_minus_plus_err_and_lower_upper_limits() {
+    let mut grp_err = curvebook_doc::GroupedTable::new(SubcolumnMode::MeanLowHigh, 1, 1).unwrap();
+    grp_err.data_sets[0].title = String::from("A");
+    grp_err.data_sets[0].subcolumn_titles.clear();
+    let ds_err = DataSheet::new("g-err", "Err", TableArchetype::Grouped(grp_err)).unwrap();
+    let preview_err = datasheet_to_preview_table(&ds_err, 5, 10);
+    assert_eq!(preview_err.headers, vec!["A:Mean", "A:-Err", "A:+Err"]);
+
+    let mut grp_lim = curvebook_doc::GroupedTable::new(SubcolumnMode::UpperLowerLimits, 1, 1).unwrap();
+    grp_lim.data_sets[0].title = String::from("A");
+    grp_lim.data_sets[0].subcolumn_titles.clear();
+    let ds_lim = DataSheet::new("g-lim", "Lim", TableArchetype::Grouped(grp_lim)).unwrap();
+    let preview_lim = datasheet_to_preview_table(&ds_lim, 5, 10);
+    assert_eq!(preview_lim.headers, vec!["A:Mean", "A:Lower", "A:Upper"]);
+}

@@ -938,6 +938,17 @@ pub fn chi2_ln_pdf(x: f64, df: f64) -> Result<f64, MathError> {
         return Ok(f64::NEG_INFINITY);
     }
     let k = 0.5 * df;
+    if k >= 12.0 {
+        let half_x = 0.5 * x;
+        let ln_x = x.ln();
+        let deviance = if half_x.is_normal() && (df / x).is_finite() {
+            deviance_bd0(k, half_x)
+        } else {
+            // In the far lower tail, halving x can lose precision and forming df/x can overflow.
+            k * (df.ln() - ln_x - 1.0) + half_x
+        };
+        return Ok(-deviance - ln_x + 0.5 * k.ln() - HALF_LN_2PI - stirling_err(k));
+    }
     Ok((k - 1.0) * x.ln() - 0.5 * x - k * std::f64::consts::LN_2 - ln_gamma(k)?)
 }
 

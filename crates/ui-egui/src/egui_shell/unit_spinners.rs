@@ -256,8 +256,8 @@ fn render_scrub_text_editor(
         edit.request_focus();
         ui.ctx().data_mut(|d| d.remove::<bool>(bounds.focus_edit_flag));
     }
-    let enter_pressed = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
-    let escape_pressed = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+    let enter_pressed = crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Enter);
+    let escape_pressed = crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Escape);
     if escape_pressed {
         state.editing = false;
         state.draft_text.clear();
@@ -368,7 +368,7 @@ fn render_scrub_value_chip(
         } else if has_chip_focus && !val_btn.lost_focus() {
             handle_chip_keyboard(ui, bounds, &cfg, preset, state, committed_value, pending_step_value, step_cancelled);
         } else if state.stepping {
-            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            if crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Escape) {
                 state.drag_current_value = state.drag_anchor_value;
                 state.stepping = false;
                 *step_cancelled = true;
@@ -456,11 +456,13 @@ fn handle_chip_keyboard(
         state.drag_current_value = next;
         *pending_step_value = Some(next);
     } else if state.stepping {
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        if crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Escape) {
             state.drag_current_value = state.drag_anchor_value;
             state.stepping = false;
             *step_cancelled = true;
-        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter) || i.consume_key(egui::Modifiers::NONE, Key::Space)) {
+        } else if crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Enter)
+            || crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Space)
+        {
             state.stepping = false;
             let finalized = state.drag_current_value.clamp_or_lo(bounds.min_val, bounds.max_val);
             if (finalized - bounds.clamped_in).abs() > 1e-9 {
@@ -468,7 +470,9 @@ fn handle_chip_keyboard(
                 *committed_value = Some(finalized);
             }
         }
-    } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter) || i.consume_key(egui::Modifiers::NONE, Key::Space)) {
+    } else if crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Enter)
+        || crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Space)
+    {
         state.editing = true;
         state.draft_text = format_display_number(bounds.clamped_in, bounds.decimals, preset);
         ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_edit_flag, true));

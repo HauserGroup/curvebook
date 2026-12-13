@@ -99,6 +99,24 @@ pub fn doksum_shift_function(
     confidence: ConfidenceLevel,
     boot_spec: BootstrapCiSpec,
 ) -> Result<ShiftFunctionResult, StatsError> {
+    match doksum_shift_function_cancellable(group_a, group_b, confidence, boot_spec, None) {
+        Ok(res) => Ok(res),
+        Err(crate::CancellableStatsError::Stats(e)) => Err(e),
+        Err(crate::CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "shift_function_cancelled" }),
+    }
+}
+
+/// Cooperative-cancellation variant of [`doksum_shift_function`].
+pub fn doksum_shift_function_cancellable(
+    group_a: &[f64],
+    group_b: &[f64],
+    confidence: ConfidenceLevel,
+    boot_spec: BootstrapCiSpec,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<ShiftFunctionResult, crate::CancellableStatsError> {
+    if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+        return Err(crate::CancellableStatsError::Cancelled);
+    }
     validate_finite_slice(group_a)?;
     validate_finite_slice(group_b)?;
     validate_bootstrap_spec(boot_spec)?;
@@ -106,19 +124,19 @@ pub fn doksum_shift_function(
     let n_a = group_a.len();
     let n_b = group_b.len();
     if n_a < 2 {
-        return Err(StatsError::InsufficientSampleSize { context: "Doksum shift function (group A)", required: 2, actual: n_a });
+        return Err(StatsError::InsufficientSampleSize { context: "Doksum shift function (group A)", required: 2, actual: n_a }.into());
     }
     if n_b < 2 {
-        return Err(StatsError::InsufficientSampleSize { context: "Doksum shift function (group B)", required: 2, actual: n_b });
+        return Err(StatsError::InsufficientSampleSize { context: "Doksum shift function (group B)", required: 2, actual: n_b }.into());
     }
     let max_n = n_a.max(n_b);
     if max_n > MAX_BOOTSTRAP_SAMPLE_SIZE {
-        return Err(StatsError::InvalidParameter { name: "bootstrap_sample_size", value: max_n as f64 });
+        return Err(StatsError::InvalidParameter { name: "bootstrap_sample_size", value: max_n as f64 }.into());
     }
     let b_count = boot_spec.resamples as usize;
     let work = u64::from(boot_spec.resamples).saturating_mul((n_a + n_b) as u64);
     if work > MAX_BOOTSTRAP_RESAMPLE_WORK {
-        return Err(StatsError::InvalidParameter { name: "bootstrap_work_budget", value: work as f64 });
+        return Err(StatsError::InvalidParameter { name: "bootstrap_work_budget", value: work as f64 }.into());
     }
 
     let sorted_a = sorted_finite(group_a);
@@ -137,7 +155,7 @@ pub fn doksum_shift_function(
         let qb = harrell_davis_dot_sorted(&sorted_b, &wb)?;
         let diff = qa - qb;
         if !diff.is_finite() {
-            return Err(StatsError::InvalidParameter { name: "shift_function_difference", value: diff });
+            return Err(StatsError::InvalidParameter { name: "shift_function_difference", value: diff }.into());
         }
         obs_qa[m] = qa;
         obs_qb[m] = qb;
@@ -151,7 +169,10 @@ pub fn doksum_shift_function(
     let mut buf_b = vec![0.0_f64; n_b];
     let mut boot_diffs: [Vec<f64>; 9] = std::array::from_fn(|_| Vec::with_capacity(b_count));
 
-    for _ in 0..b_count {
+    for rep in 0..b_count {
+        if (rep & 63) == 0 && cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(crate::CancellableStatsError::Cancelled);
+        }
         for slot in &mut buf_a {
             let idx = rng.gen_index(n_a).ok_or(StatsError::EmptyInput)?;
             *slot = group_a[idx];

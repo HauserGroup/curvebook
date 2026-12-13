@@ -261,12 +261,9 @@ pub fn unequal_variance_one_way_anova(groups: &[GroupComparisonInput]) -> Result
     }
     let kf = k as f64;
     let mut weights = Vec::with_capacity(k);
-    let mut w_sum = 0.0_f64;
-    let mut w_mean_sum = 0.0_f64;
+    let mut s_max = 0.0_f64;
+    let mut se_min = f64::INFINITY;
     let mut total_n = 0.0_f64;
-    let mut ssb_num = 0.0_f64;
-    let mut bf_denom = 0.0_f64;
-    let mut bf_satt_denom = 0.0_f64;
 
     for g in groups {
         if !g.n.is_finite() || g.n < 2.0 || g.n.fract() != 0.0 {
@@ -275,28 +272,46 @@ pub fn unequal_variance_one_way_anova(groups: &[GroupComparisonInput]) -> Result
         if !g.mean.is_finite() || !g.sd.is_finite() || g.sd <= 0.0 {
             return Err(StatsError::InvalidParameter { name: "group_sd", value: g.sd });
         }
-        let v = g.sd * g.sd;
-        let w = g.n / v;
-        weights.push(w);
-        w_sum += w;
-        w_mean_sum += w * g.mean;
+        s_max = s_max.max(g.sd);
+        let se_i = g.sd / g.n.sqrt();
+        if se_i > 0.0 {
+            se_min = se_min.min(se_i);
+        }
         total_n += g.n;
     }
+
+    // Scale Welch precision weights by `se_min = min_i(sd_i / sqrt(n_i))` so every
+    // `w_rel_i = (se_min / se_i)^2` lies in `(0, 1]` and never overflows or underflows all weights.
+    let mut w_rel_sum = 0.0_f64;
+    let mut w_mean_sum = 0.0_f64;
+    for g in groups {
+        let se_i = g.sd / g.n.sqrt();
+        let ratio = se_min / se_i;
+        let wr = ratio * ratio;
+        weights.push(wr);
+        w_rel_sum += wr;
+        w_mean_sum += wr * g.mean;
+    }
     let grand_mean: f64 = groups.iter().map(|g| g.n * g.mean).sum::<f64>() / total_n;
-    let x_bar_w = w_mean_sum / w_sum;
+    let x_bar_w = w_mean_sum / w_rel_sum;
 
     let mut welch_num = 0.0_f64;
     let mut lambda_sum = 0.0_f64;
-    for (g, &w) in groups.iter().zip(weights.iter()) {
-        let dm_w = g.mean - x_bar_w;
-        welch_num += w * dm_w * dm_w;
-        let frac = 1.0 - w / w_sum;
+    let mut ssb_num = 0.0_f64;
+    let mut bf_denom = 0.0_f64;
+    let mut bf_satt_denom = 0.0_f64;
+    for (g, &wr) in groups.iter().zip(weights.iter()) {
+        let se_i = g.sd / g.n.sqrt();
+        let z_w = (g.mean - x_bar_w) / se_i;
+        welch_num += z_w * z_w;
+        let frac = 1.0 - wr / w_rel_sum;
         lambda_sum += (frac * frac) / (g.n - 1.0);
 
-        let dm = g.mean - grand_mean;
-        ssb_num += g.n * dm * dm;
-        let v = g.sd * g.sd;
-        let term = (1.0 - g.n / total_n) * v;
+        let dm_scaled = (g.mean - grand_mean) / s_max;
+        ssb_num += g.n * dm_scaled * dm_scaled;
+        let sd_scaled = g.sd / s_max;
+        let v_scaled = sd_scaled * sd_scaled;
+        let term = (1.0 - g.n / total_n) * v_scaled;
         bf_denom += term;
         bf_satt_denom += (term * term) / (g.n - 1.0);
     }
@@ -345,7 +360,7 @@ pub fn trimmed_means_one_way_anova(groups: &[&[f64]], trim_proportion: f64) -> R
     }
 
     let mut summaries = Vec::with_capacity(j);
-    let mut se_max = 0.0_f64;
+    let mut se_min = f64::INFINITY;
 
     for grp in groups {
         let tm = summarize_trimmed_mean(grp, trim_proportion, ConfidenceLevel::DEFAULT_95)?;
@@ -360,7 +375,7 @@ pub fn trimmed_means_one_way_anova(groups: &[&[f64]], trim_proportion: f64) -> R
         if !se_j.is_finite() || se_j <= 0.0 {
             return Err(StatsError::ZeroVariance { context: "trimmed-means one-way ANOVA (zero Winsorized variance in at least one group)" });
         }
-        se_max = se_max.max(se_j);
+        se_min = se_min.min(se_j);
         summaries.push(TrimmedGroupSummary {
             n: tm.n,
             trimmed_per_tail: tm.trimmed_per_tail,
@@ -372,13 +387,13 @@ pub fn trimmed_means_one_way_anova(groups: &[&[f64]], trim_proportion: f64) -> R
         });
     }
 
-    // Scale-invariant relative precision weights w_rel_j = (se_max / se_j)^2 so F_t and df2
-    // never underflow at ~1e-200 or overflow at ~8e270.
+    // Scale-invariant relative precision weights w_rel_j = (se_min / se_j)^2 in (0, 1] so
+    // extreme spread ratios across groups never overflow to +inf / NaN (CB-698).
     let mut w_rel = Vec::with_capacity(j);
     let mut u_rel = 0.0_f64;
     let mut w_mean_sum = 0.0_f64;
     for s in &summaries {
-        let ratio = se_max / s.trimmed_se;
+        let ratio = se_min / s.trimmed_se;
         let wr = ratio * ratio;
         w_rel.push(wr);
         u_rel += wr;

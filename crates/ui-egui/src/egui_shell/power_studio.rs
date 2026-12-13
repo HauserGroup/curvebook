@@ -279,14 +279,17 @@ pub fn render_power_studio_modal(
         },
     );
 
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         reset_results_transient_state(state);
         if is_edit_mode {
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         } else {
             intents.push(UiIntent::CommitPowerWizard { action: String::from("cancel") });
         }
-    } else if !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+    } else if !wants_kb_before
+        && !ctx.egui_wants_keyboard_input()
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
+    {
         if is_edit_mode {
             if can_ok_edit.enabled {
                 reset_results_transient_state(state);

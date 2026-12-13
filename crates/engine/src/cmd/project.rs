@@ -63,7 +63,7 @@ pub(super) fn recalculate_with_links_under_policy_and_warnings(
     cancelled: Option<&AtomicBool>,
 ) -> Result<(RecalcSummary, Vec<String>), EngineError> {
     let external_links = include_external_links.then_some(dag::ExternalLinkRefreshContext { policy, authorized_paths });
-    let (report, refreshed_links) = dag::recalculate_project_with_links_report(doc, external_links, cancelled)?;
+    let (report, refreshed_links) = dag::recalculate_project_with_links_report(doc, external_links, cancelled, true)?;
     let link_warnings = report.warning_messages();
     let failed_result_sheets = dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
     Ok((RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets }, link_warnings))
@@ -80,7 +80,7 @@ pub(super) fn recalculate_dirty_with_links_and_warnings(
     external_links: Option<dag::ExternalLinkRefreshContext<'_>>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<(RecalcSummary, Vec<String>), EngineError> {
-    let (report, refreshed_links) = dag::recalculate_dirty_with_links_report(doc, dirty_seeds, external_links, cancelled)?;
+    let (report, refreshed_links) = dag::recalculate_dirty_with_links_report(doc, dirty_seeds, external_links, cancelled, true)?;
     let link_warnings = report.warning_messages();
     let failed_result_sheets = dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
     Ok((RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets }, link_warnings))
@@ -1178,19 +1178,35 @@ pub(crate) fn exec_project_create_checkpoint(ctx: &mut Ctx<'_>, parsed: CreateCh
         None => current_utc_timestamp(),
     };
 
-    let mut snapshot_doc = ctx.session.doc.clone();
-    snapshot_doc.checkpoints.clear();
-    validate_project_document(&snapshot_doc)?;
-    let snapshot_json = serde_json::to_string(&snapshot_doc)
-        .map_err(|err| EngineError::with_code(ErrorCode::InternalError, format!("failed serializing checkpoint snapshot: {err}")))?;
-
     let retained_bytes: usize = ctx.session.doc.checkpoints.iter().fold(0usize, |acc, cp| acc.saturating_add(cp.snapshot_json.len()));
+    let budget_exceeded_err = || {
+        EngineError::with_code(ErrorCode::ResourceLimit, format!("checkpoint storage exceeds maximum {MAX_TOTAL_CHECKPOINT_BYTES} byte budget"))
+            .with_remediation("Delete older checkpoints with `project.deleteCheckpoint` to free space.")
+    };
+    if retained_bytes >= MAX_TOTAL_CHECKPOINT_BYTES {
+        return Err(budget_exceeded_err());
+    }
+    let remaining = MAX_TOTAL_CHECKPOINT_BYTES.saturating_sub(retained_bytes);
+
+    let saved_checkpoints = std::mem::take(&mut ctx.session.doc.checkpoints);
+    let validation_res = validate_project_document(&ctx.session.doc);
+    if let Err(err) = validation_res {
+        ctx.session.doc.checkpoints = saved_checkpoints;
+        return Err(err.into());
+    }
+    let mut writer = crate::services::BoundedVecWriter::new(remaining);
+    let serialize_res = serde_json::to_writer(&mut writer, &ctx.session.doc);
+    ctx.session.doc.checkpoints = saved_checkpoints;
+    if let Err(err) = serialize_res {
+        if writer.exceeded() {
+            return Err(budget_exceeded_err());
+        }
+        return Err(EngineError::with_code(ErrorCode::InternalError, format!("failed serializing checkpoint snapshot: {err}")));
+    }
+    let snapshot_json = String::from_utf8(writer.into_inner())
+        .map_err(|err| EngineError::with_code(ErrorCode::InternalError, format!("checkpoint snapshot was not valid UTF-8: {err}")))?;
     if retained_bytes.saturating_add(snapshot_json.len()) > MAX_TOTAL_CHECKPOINT_BYTES {
-        return Err(EngineError::with_code(
-            ErrorCode::ResourceLimit,
-            format!("checkpoint storage exceeds maximum {MAX_TOTAL_CHECKPOINT_BYTES} byte budget"),
-        )
-        .with_remediation("Delete older checkpoints with `project.deleteCheckpoint` to free space."));
+        return Err(budget_exceeded_err());
     }
 
     ctx.session.doc.checkpoints.push(NamedCheckpoint {

@@ -352,45 +352,71 @@ pub fn pairwise_distance_value(a: &[f64], b: &[f64], metric: ClusterDistance) ->
 #[inline]
 pub(super) fn pairwise_distance_unchecked(a: &[f64], b: &[f64], metric: ClusterDistance) -> f64 {
     match metric {
-        ClusterDistance::Euclidean => a.iter().zip(b.iter()).map(|(x, y)| (x - y).powi(2)).sum::<f64>().sqrt(),
+        ClusterDistance::Euclidean => {
+            let max_diff = a.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()).fold(0.0_f64, f64::max);
+            if max_diff == 0.0 {
+                0.0
+            } else if max_diff.is_finite() {
+                let sum_sq: f64 = a.iter().zip(b.iter()).map(|(x, y)| ((x - y) / max_diff).powi(2)).sum();
+                max_diff * sum_sq.sqrt()
+            } else {
+                let half_max = a.iter().zip(b.iter()).map(|(x, y)| (0.5 * x - 0.5 * y).abs()).fold(0.0_f64, f64::max);
+                let sum_sq: f64 = a.iter().zip(b.iter()).map(|(x, y)| ((0.5 * x - 0.5 * y) / half_max).powi(2)).sum();
+                2.0 * (half_max * sum_sq.sqrt())
+            }
+        }
         ClusterDistance::Manhattan => a.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()).sum(),
         ClusterDistance::Pearson => {
             let d = a.len() as f64;
             let ma = a.iter().sum::<f64>() / d;
             let mb = b.iter().sum::<f64>() / d;
-            let mut sxx = 0.0_f64;
-            let mut syy = 0.0_f64;
-            let mut sxy = 0.0_f64;
-            for (x, y) in a.iter().zip(b.iter()) {
-                let dx = *x - ma;
-                let dy = *y - mb;
-                sxx += dx * dx;
-                syy += dy * dy;
-                sxy += dx * dy;
-            }
-            let denom = (sxx * syy).sqrt();
-            if denom <= 1e-15 {
-                if a == b { 0.0 } else { 1.0 }
+            let max_a = a.iter().map(|x| (*x - ma).abs()).fold(0.0_f64, f64::max);
+            let max_b = b.iter().map(|y| (*y - mb).abs()).fold(0.0_f64, f64::max);
+            if max_a == 0.0 || max_b == 0.0 {
+                if a == b || (max_a == 0.0 && max_b == 0.0) { 0.0 } else { 1.0 }
             } else {
-                let r = (sxy / denom).clamp_or_lo(-1.0, 1.0);
-                (1.0 - r).clamp_or_lo(0.0, 2.0)
+                let mut sxx = 0.0_f64;
+                let mut syy = 0.0_f64;
+                let mut sxy = 0.0_f64;
+                for (x, y) in a.iter().zip(b.iter()) {
+                    let dx = (*x - ma) / max_a;
+                    let dy = (*y - mb) / max_b;
+                    sxx += dx * dx;
+                    syy += dy * dy;
+                    sxy += dx * dy;
+                }
+                let denom = (sxx * syy).sqrt();
+                if denom == 0.0 || !denom.is_finite() {
+                    if a == b { 0.0 } else { 1.0 }
+                } else {
+                    let r = (sxy / denom).clamp_or_lo(-1.0, 1.0);
+                    (1.0 - r).clamp_or_lo(0.0, 2.0)
+                }
             }
         }
         ClusterDistance::Cosine => {
-            let mut na2 = 0.0_f64;
-            let mut nb2 = 0.0_f64;
-            let mut dot = 0.0_f64;
-            for (x, y) in a.iter().zip(b.iter()) {
-                na2 += x * x;
-                nb2 += y * y;
-                dot += x * y;
-            }
-            let denom = (na2 * nb2).sqrt();
-            if denom <= 1e-15 {
-                if a == b || (na2 <= 1e-30 && nb2 <= 1e-30) { 0.0 } else { 1.0 }
+            let max_a = a.iter().map(|x| x.abs()).fold(0.0_f64, f64::max);
+            let max_b = b.iter().map(|y| y.abs()).fold(0.0_f64, f64::max);
+            if max_a == 0.0 || max_b == 0.0 {
+                if a == b || (max_a == 0.0 && max_b == 0.0) { 0.0 } else { 1.0 }
             } else {
-                let cos = (dot / denom).clamp_or_lo(-1.0, 1.0);
-                (1.0 - cos).clamp_or_lo(0.0, 2.0)
+                let mut na2 = 0.0_f64;
+                let mut nb2 = 0.0_f64;
+                let mut dot = 0.0_f64;
+                for (x, y) in a.iter().zip(b.iter()) {
+                    let ux = *x / max_a;
+                    let uy = *y / max_b;
+                    na2 += ux * ux;
+                    nb2 += uy * uy;
+                    dot += ux * uy;
+                }
+                let denom = (na2 * nb2).sqrt();
+                if denom == 0.0 || !denom.is_finite() {
+                    if a == b { 0.0 } else { 1.0 }
+                } else {
+                    let cos = (dot / denom).clamp_or_lo(-1.0, 1.0);
+                    (1.0 - cos).clamp_or_lo(0.0, 2.0)
+                }
             }
         }
     }
@@ -433,14 +459,24 @@ fn transform_row_for_centroid(row: &[f64], metric: ClusterDistance) -> Vec<f64> 
     match metric {
         ClusterDistance::Euclidean | ClusterDistance::Manhattan => row.to_vec(),
         ClusterDistance::Cosine => {
-            let norm = row.iter().map(|x| x * x).sum::<f64>().sqrt();
-            if norm > 1e-15 { row.iter().map(|x| x / norm).collect() } else { vec![0.0; d] }
+            let max_abs = row.iter().map(|x| x.abs()).fold(0.0_f64, f64::max);
+            if max_abs > 0.0 {
+                let norm = row.iter().map(|x| (x / max_abs).powi(2)).sum::<f64>().sqrt();
+                if norm > 0.0 && norm.is_finite() { row.iter().map(|x| (x / max_abs) / norm).collect() } else { vec![0.0; d] }
+            } else {
+                vec![0.0; d]
+            }
         }
         ClusterDistance::Pearson => {
             let mean = row.iter().sum::<f64>() / (d as f64);
             let centered: Vec<f64> = row.iter().map(|x| x - mean).collect();
-            let norm = centered.iter().map(|x| x * x).sum::<f64>().sqrt();
-            if norm > 1e-15 { centered.into_iter().map(|x| x / norm).collect() } else { vec![0.0; d] }
+            let max_abs = centered.iter().map(|x| x.abs()).fold(0.0_f64, f64::max);
+            if max_abs > 0.0 {
+                let norm = centered.iter().map(|x| (x / max_abs).powi(2)).sum::<f64>().sqrt();
+                if norm > 0.0 && norm.is_finite() { centered.into_iter().map(|x| (x / max_abs) / norm).collect() } else { vec![0.0; d] }
+            } else {
+                vec![0.0; d]
+            }
         }
     }
 }
@@ -609,9 +645,22 @@ fn lance_williams_distance(linkage: ClusterLinkage, dik: f64, djk: f64, dij: f64
         ClusterLinkage::Complete => dik.max(djk),
         ClusterLinkage::Upgma => (ni * dik + nj * djk) / nij,
         ClusterLinkage::Wpgma => 0.5 * (dik + djk),
-        ClusterLinkage::Centroid => ((ni * dik * dik + nj * djk * djk) / nij - (ni * nj * dij * dij) / (nij * nij)).max(0.0).sqrt(),
-        ClusterLinkage::Median => (0.5 * dik * dik + 0.5 * djk * djk - 0.25 * dij * dij).max(0.0).sqrt(),
-        ClusterLinkage::Ward => (((ni + nk) * dik * dik + (nj + nk) * djk * djk - nk * dij * dij) / (nij + nk)).max(0.0).sqrt(),
+        ClusterLinkage::Centroid | ClusterLinkage::Median | ClusterLinkage::Ward => {
+            let s = dik.max(djk).max(dij);
+            if s <= 0.0 {
+                return 0.0;
+            }
+            let uik = dik / s;
+            let ujk = djk / s;
+            let uij = dij / s;
+            let sq = match linkage {
+                ClusterLinkage::Centroid => (ni * uik * uik + nj * ujk * ujk) / nij - (ni * nj * uij * uij) / (nij * nij),
+                ClusterLinkage::Median => 0.5 * uik * uik + 0.5 * ujk * ujk - 0.25 * uij * uij,
+                ClusterLinkage::Ward => ((ni + nk) * uik * uik + (nj + nk) * ujk * ujk - nk * uij * uij) / (nij + nk),
+                _ => 0.0,
+            };
+            s * sq.max(0.0).sqrt()
+        }
     }
 }
 

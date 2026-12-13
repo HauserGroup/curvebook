@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 
-use curvebook_doc::{DataSheet, GraphSheet, TableArchetype, TwoGroupMethod, VariableRole};
+use curvebook_doc::analysis::AlternativeHypothesis;
+use curvebook_doc::{DataSheet, GraphSheet, PairedTrimmedEstimand, TableArchetype, TwoGroupMethod, VariableRole};
 use curvebook_math::ConfidenceLevel;
-use curvebook_stats::two_group::{paired_sign_test, ratio_paired_t_test, wilcoxon_matched_pairs};
+use curvebook_stats::column::summarize_trimmed_mean;
+use curvebook_stats::two_group::{paired_sign_test, ratio_paired_t_test, wilcoxon_matched_pairs, yuen_paired_test};
 
 use super::super::super::multivariate::{cell_token, column_categorical_levels};
 use super::super::collect_ds_active_values_with_sources;
@@ -60,6 +62,8 @@ pub(super) fn summarize_paired_estimation(
     confidence: ConfidenceLevel,
     effect_mode: EffectMode,
     linked_method: Option<TwoGroupMethod>,
+    trim_proportion: f64,
+    paired_trimmed_estimand: PairedTrimmedEstimand,
 ) -> Option<EstimationStatsTuple> {
     if paired_links.len() < 2 {
         return None;
@@ -91,6 +95,26 @@ pub(super) fn summarize_paired_estimation(
                 (res.hodges_lehmann_pseudomedian, res.hodges_lehmann_ci)
             };
             Some((ma, loa, hia, mb, lob, hib, est, ci))
+        }
+        EffectMode::TrimmedMeanDiff => {
+            let tm_a = summarize_trimmed_mean(&vals_a, trim_proportion, confidence).ok()?;
+            let tm_b = summarize_trimmed_mean(&vals_b, trim_proportion, confidence).ok()?;
+            let (loa, hia) = tm_a.trimmed_mean_ci.unwrap_or((tm_a.trimmed_mean, tm_a.trimmed_mean));
+            let (lob, hib) = tm_b.trimmed_mean_ci.unwrap_or((tm_b.trimmed_mean, tm_b.trimmed_mean));
+            match yuen_paired_test(&vals_b, &vals_a, trim_proportion, paired_trimmed_estimand, AlternativeHypothesis::TwoSided, confidence) {
+                Ok(res) => Some((tm_a.trimmed_mean, loa, hia, tm_b.trimmed_mean, lob, hib, res.estimate, Some(res.ci))),
+                Err(_) => {
+                    let est = match paired_trimmed_estimand {
+                        PairedTrimmedEstimand::WithinPairDifferences => {
+                            let diffs: Vec<f64> = paired_links.iter().map(|&(a, b)| b - a).collect();
+                            summarize_trimmed_mean(&diffs, trim_proportion, confidence)
+                                .map_or(tm_b.trimmed_mean - tm_a.trimmed_mean, |t| t.trimmed_mean)
+                        }
+                        PairedTrimmedEstimand::MarginalTrimmedMeans => tm_b.trimmed_mean - tm_a.trimmed_mean,
+                    };
+                    Some((tm_a.trimmed_mean, loa, hia, tm_b.trimmed_mean, lob, hib, est, None))
+                }
+            }
         }
         EffectMode::ArithmeticMeanDiff => {
             let diffs: Vec<f64> = paired_links.iter().map(|&(a, b)| b - a).collect();

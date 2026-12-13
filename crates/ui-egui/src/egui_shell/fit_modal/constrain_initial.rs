@@ -15,7 +15,7 @@ use super::helpers::{extract_fit_data_points, format_fit_number, parse_fit_numbe
 use super::{FitModalEguiState, FitTabCtx};
 
 pub(super) fn render_fit_constrain_tab(
-    ctx: &Context,
+    _ctx: &Context,
     ui: &mut Ui,
     tab_ctx: &FitTabCtx<'_>,
     state: &mut FitModalEguiState,
@@ -26,8 +26,10 @@ pub(super) fn render_fit_constrain_tab(
     let FitTabCtx { result_sheet_id, doc, spec, nl, param_names, locale_preset } = *tab_ctx;
     let mut form = FormCtx::modal(ui, tokens, meta);
     form.section_title("Parameter Constraints, Sharing & Constant Hooks");
-    let hook_target_key = Id::unique("fit_modal.inline_hook_param");
-    let mut hook_target: Option<String> = ctx.data(|d| d.get_temp(hook_target_key)).flatten();
+    if state.inline_hook_param.as_ref().is_some_and(|p| !param_names.contains(p)) {
+        state.inline_hook_param = None;
+    }
+    let mut hook_target: Option<String> = state.inline_hook_param.clone();
     let en = ControlEnablement::enabled();
 
     for p in param_names {
@@ -70,14 +72,14 @@ pub(super) fn render_fit_constrain_tab(
                     &en,
                 ) {
                     hook_target = if hook_target.as_deref() == Some(p.as_str()) { None } else { Some(p.clone()) };
-                    ctx.data_mut(|d| d.insert_temp(hook_target_key, hook_target.clone()));
+                    state.inline_hook_param.clone_from(&hook_target);
                 }
             });
 
             if let ParameterScope::Constant(val) = rule.scope {
                 let mut text = state.constant_drafts.get(p).cloned().unwrap_or_else(|| format_fit_number(val, locale_preset));
                 grp.horizontal(|row| {
-                    row.ui.label("Constant value:");
+                    row.ui.label(crate::i18n::tr(tokens.locale, "fit.constraint.constant_value"));
                     let ed = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
                         ui.add_sized(
                             Vec2::new(90.0, 20.0),
@@ -122,7 +124,7 @@ pub(super) fn render_fit_constrain_tab(
                 );
                 if link_resp.clicked() {
                     hook_target = Some(p.clone());
-                    ctx.data_mut(|d| d.insert_temp(hook_target_key, hook_target.clone()));
+                    state.inline_hook_param.clone_from(&hook_target);
                 }
             }
 
@@ -130,7 +132,9 @@ pub(super) fn render_fit_constrain_tab(
         });
     }
 
-    if let Some(target_param) = hook_target {
+    if let Some(target_param) = hook_target
+        && param_names.contains(&target_param)
+    {
         form.ui.add_space(6.0);
         egui::Frame::NONE
             .fill(tokens.panel_bg)
@@ -155,7 +159,7 @@ pub(super) fn render_fit_constrain_tab(
                             ) {
                                 let source = opt.source.clone();
                                 update_param_rule(spec, &target_param, move |r| r.scope = ParameterScope::HookedConstant(source), intents);
-                                ctx.data_mut(|d| d.insert_temp::<Option<String>>(hook_target_key, None));
+                                state.inline_hook_param = None;
                             }
                         }
                     },
@@ -185,7 +189,8 @@ fn render_param_bound_inputs(
         .clone();
 
     form.horizontal_wrapped(|row| {
-        row.ui.label("Lower bound:");
+        let lower_label = crate::i18n::tr(row.tokens.locale, "fit.constraint.lower_bound");
+        row.ui.label(lower_label);
         let lo_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
             ui.add_sized(
                 Vec2::new(96.0, 20.0),
@@ -196,7 +201,7 @@ fn render_param_bound_inputs(
             &lo_resp,
             &format!("fit.con.lower.{param}"),
             "textbox",
-            &format!("{param} Lower Bound"),
+            &format!("{lower_label} ({param})"),
             None,
             Some(serde_json::json!(lo_text)),
             true,
@@ -210,7 +215,8 @@ fn render_param_bound_inputs(
             }
         }
 
-        row.ui.label("Upper bound:");
+        let upper_label = crate::i18n::tr(row.tokens.locale, "fit.constraint.upper_bound");
+        row.ui.label(upper_label);
         let hi_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
             ui.add_sized(
                 Vec2::new(96.0, 20.0),
@@ -221,7 +227,7 @@ fn render_param_bound_inputs(
             &hi_resp,
             &format!("fit.con.upper.{param}"),
             "textbox",
-            &format!("{param} Upper Bound"),
+            &format!("{upper_label} ({param})"),
             None,
             Some(serde_json::json!(hi_text)),
             true,

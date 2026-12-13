@@ -442,3 +442,25 @@ fn svg_embed_fonts_records_fallback_when_face_disallows_embedding() {
     assert_eq!(viewer_sub.char_count, 3, "all 3 visible characters in 'ABC' must record viewer substitution: {viewer_sub:?}");
     assert!(viewer_sub.sample_chars.contains(&'A') && viewer_sub.sample_chars.contains(&'B') && viewer_sub.sample_chars.contains(&'C'));
 }
+
+#[test]
+fn cb_746_outlined_svg_text_renders_valid_paths_within_budget() {
+    use curvebook_svg::render_svg_with_typography;
+    use curvebook_text::ExportTypography;
+
+    let typo = ExportTypography::bundled_only();
+    let mut scene = ChartScene::new("svg-outlined-budget", "Budget", 400.0, 100.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("ABCDEFGHIJ".repeat(10)),
+        anchor_pt: PointPt::new(10.0, 50.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let opts = SvgExportOptions { outline_text: true, ..SvgExportOptions::default() };
+    let svg = render_svg_with_typography(&scene, &opts, typo, None).expect("outlined text within budget must render");
+    validate_svg_structure(&svg).expect("valid svg");
+    assert!(svg.contains("<path d=\""), "outlined text must emit glyph path elements");
+}

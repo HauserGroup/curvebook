@@ -595,10 +595,7 @@ fn resolve_cumming_link_context<'a>(
                 ctx.linked_res_opt = Some(res);
                 ctx.linked_method = Some(tg.method);
                 ctx.linked_boot_spec = tg.bootstrap_ci;
-                ctx.linked_two_group_paired = Some(matches!(
-                    tg.method,
-                    TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest
-                ));
+                ctx.linked_two_group_paired = Some(tg.method.is_paired());
                 if graph.spec.estimation.effect_size == EstimationEffectSize::MeanDifference {
                     ctx.is_lognormal =
                         matches!(tg.method, TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT | TwoGroupMethod::RatioPairedT);

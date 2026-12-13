@@ -60,7 +60,7 @@ fn render_office_export_modal(
 ) -> ModalCaptureReport {
     let (inner_w, max_h, body_w) = modal_bounds(ctx, spec.width_pt);
 
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
 
@@ -139,7 +139,7 @@ fn render_office_export_modal(
         },
     );
 
-    if can_export && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+    if can_export && !ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter) {
         intents.push_engine(export_command_id, commit_params);
         intents.push(UiIntent::CloseAllModals);
     }

@@ -30,18 +30,17 @@ Adding or changing a command also means updating its label row in `catalog.tsv`;
 
 ## 3. Placeholders and interpolation
 
-CurveBook's catalog has **no interpolation layer**. `tr` returns a `&'static str` taken verbatim from the entry; there is no `{name}` substitution, plural-rule machinery, or format-argument validation in `i18n.rs`. Consequences for translators and authors:
+`tr` returns a `&'static str` taken verbatim from the catalog. The lookup layer does not substitute values or apply plural rules.
 
-- Write each catalog string as a complete, standalone phrase. Do not put placeholder tokens in catalog text expecting them to be filled in.
-- When a message needs a value, keep a complete translated label separate from the formatted value. Do not concatenate translated sentence fragments in an English-specific order. Messages that require grammatical interpolation need a separately designed formatting mechanism before adding placeholder tokens.
+- Prefer a complete, standalone phrase for each catalog string. When a message needs a value, keep a complete translated label separate from the formatted value (for example `Label: 3`). Do not concatenate translated sentence fragments in an English-specific order.
+- A small number of entries contain named placeholder tokens (lowercase letters and `_` in braces, such as `{name}` or `{n}`) that the calling code fills in with `str::replace`. Search `catalog.tsv` for `{` to find them. Translators must keep every token exactly as written, though they may move it within the sentence. `cargo xtask i18n-report` fails if any locale adds, drops, renames, or repeats a token relative to the English entry (section 8).
+- Add a new placeholder only when the value has to sit inside the sentence. Placeholders do not handle plural forms or grammatical agreement; messages that need those require a separately designed formatting mechanism.
 - Numbers are not formatted by the catalog. Decimal separator, grouping, CSV delimiter, axis ticks and p-value text come from `LocalePreset` (built on `curvebook_text::LocaleNumberPolicy`), selected per locale by `LocalePreset::for_locale`. Format numbers through those helpers rather than embedding digits in translated text.
 - Keep command labels and menu labels free of mnemonics or markup; shortcuts are rendered separately from `UiCommandSpec`.
 
-If a future change adds real placeholders, it must add validation to the report test and update this section in the same PR.
-
 ## 4. Adding a locale
 
-A locale is a new column in `catalog.tsv` (`build.rs` reads its header row dynamically). In `crates/ui-egui/locales/catalog.tsv`, `crates/ui-egui/build.rs`, and `crates/ui-egui/src/i18n.rs`:
+A locale is a new column in `catalog.tsv`. Update the expected header and column count in `build.rs` as part of the change. In `crates/ui-egui/locales/catalog.tsv`, `crates/ui-egui/build.rs`, and `crates/ui-egui/src/i18n.rs`:
 
 1. Append the tag to `LOCALES` in `i18n.rs` (and to `BETA_ACTIVE_LOCALES` if active in the Beta desktop picker).
 2. Add the new tag column to the `catalog.tsv` header row and supply a non-empty translation for **every** row (including every `cmd.*` entry).
@@ -98,6 +97,7 @@ Practical limits to document for users: a locale whose script has no installed f
 - checks the registered locale list, rejects duplicate keys, and fails if any locale has a missing or blank entry for any key;
 - checks that every engine `CommandSpec` and every `UiCommandSpec` has a `cmd.<id>` entry whose English text equals the command's label, and that all locales have a non-blank entry;
 - checks that Russian, Arabic, and Hebrew entries contain characters from their script (skipping the single key `table.xy`), which catches untranslated English left in those columns;
+- checks that every locale keeps exactly the English entry's `{token}` placeholders (section 3);
 - prints a one-line summary of locales, keys, and verified translations.
 
 The same file also contains the `tr` literal-key scan and normalization tests, run by `cargo test -p curvebook-ui-egui`.
