@@ -1781,15 +1781,22 @@ mod tests {
             assert!(matches!(ensure_private_secret_dir(&open_mid.join("leaf")), Err(PlatformError::InvalidPath { .. })));
             assert!(!open_mid.join("leaf").exists());
 
-            // 1b. User-owned 0o775 existing parent (standard Linux UPG umask 0002) is allowed,
-            // and the newly created missing child is still strictly 0o700.
+            // 1b. User-owned 0o775 existing parent: allowed when its group is the user's single-user
+            // private group (standard Linux UPG umask 0002), creating the missing child strictly
+            // 0o700; refused with nothing created under a shared group (macOS `staff`).
             let upg_mid = root.join("upg_mid");
             std::fs::create_dir(&upg_mid).unwrap();
             std::fs::set_permissions(&upg_mid, std::fs::Permissions::from_mode(0o775)).unwrap();
             let upg_leaf = upg_mid.join("nested").join("leaf");
-            ensure_private_secret_dir(&upg_leaf).unwrap();
-            assert_eq!(std::fs::symlink_metadata(upg_mid.join("nested")).unwrap().mode() & 0o777, 0o700);
-            assert_eq!(std::fs::symlink_metadata(&upg_leaf).unwrap().mode() & 0o777, 0o700);
+            let upg_gid = std::fs::symlink_metadata(&upg_mid).unwrap().gid();
+            if is_unix_single_user_private_group(current_unix_uid().unwrap(), upg_gid) {
+                ensure_private_secret_dir(&upg_leaf).unwrap();
+                assert_eq!(std::fs::symlink_metadata(upg_mid.join("nested")).unwrap().mode() & 0o777, 0o700);
+                assert_eq!(std::fs::symlink_metadata(&upg_leaf).unwrap().mode() & 0o777, 0o700);
+            } else {
+                assert!(matches!(ensure_private_secret_dir(&upg_leaf), Err(PlatformError::InvalidPath { .. })));
+                assert!(!upg_mid.join("nested").exists());
+            }
 
             // 2. Deterministic AlreadyExists race loser: symlink planted at intermediate component is rejected.
             let target_sym = root.join("race_sym").join("mid").join("leaf");
