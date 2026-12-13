@@ -49,6 +49,7 @@ First ask what the choice could change, who has the information needed to decide
 - **Ask for the missing fact** when the scientist knows something the software cannot infer. For example, two columns of equal length leave open whether the measurements are paired. Ask about the design before choosing a method that depends on pairing.
 - **Explain the choice** when several consequential options remain defensible. Name the assumption or trade-off that would lead someone to choose each one. A visible, easily reversible default can still help if the choice can be checked before someone relies on the result.
 - **Use the shared pattern** for routine presentation decisions. A panel header can inherit its height from the common layout. A departure that makes a warning easier to see has a reason worth recording.
+- **Beware over-assisting on scientific judgment.** Offload mechanical work (formatting, syntax, bookkeeping), not the scientist's own reasoning. Showing only which actions are "allowed" without exposing the underlying constraint can push users into display-based trial-and-error, leaving them more stuck and with a weaker grasp of the rules. When CurveBook recommends a default or disables an option, state the underlying reason so the scientist stays actively engaged in the choice. [van Nimwegen et al., 2006](design-philosophy-sources.md#van-nimwegen-et-al-2006-paradox-of-the-assisted-user)
 
 Some boundaries protect a route the scientist has learned. Within a sheet type, a command that still applies to that sheet keeps its place when the selection changes. Explain why it is disabled when it cannot act on the current selection. [Interface design, I4.7](interface-design.md#4-commands-and-action-hierarchy)
 
@@ -69,11 +70,11 @@ Use the [source triage and reading notes](design-philosophy-sources.md) to recor
 
 ### DP1 One hand everywhere *(draft)*
 
-**Position.** The same action, word and cue carry the same meaning across dialogs, results, figures and the manual. A scientist who learns how to set up and run one analysis can reuse that knowledge on another. When people do not know an operation, they rederive it by analogy with similar parts of the software — so inconsistent command structures directly induce errors. [Norman, 1983](design-philosophy-sources.md#norman-1983-design-rules-based-on-analyses-of-human-error)
+**Position.** Avoid unmotivated inconsistency: the same action, word and cue carry the same meaning across dialogs, results, figures and the manual so a scientist who learns one workflow can reuse that knowledge on another. When people do not know an operation, they rederive it by analogy with similar parts of the software — so inconsistent command structures directly induce errors. [Norman, 1983](design-philosophy-sources.md#norman-1983-design-rules-based-on-analyses-of-human-error)
+
+Treat consistency as a **default when task needs do not pull apart**, not an end that overrides the scientist's work. Internal consistency, external platform familiarity and real-world analogy routinely collide, and ease of initial learning can conflict with skilled ease of use: when a specific task clearly benefits from a task-tailored pattern (such as different defaults for reversible versus irreversible actions), let the task win and record why. Above all, **never mirror internal software architecture onto the interface** — do not group menus, dialogs or screen regions around internal data types or code boundaries when the scientist's workflow groups them differently. [Grudin, 1989](design-philosophy-sources.md#grudin-1989-the-case-against-user-interface-consistency)
 
 The interface, figure and documentation specs apply this to interaction, exports and label consistency. [Interface design](interface-design.md), [Figure design](figure-design.md), [Documentation design](documentation-design.md)
-
-A local improvement has to justify the cost of making people learn a second pattern.
 
 ---
 

@@ -39,11 +39,13 @@
 | Freiberg 2023 | Practitioner essay | Rauno Freiberg, *Invisible Details of Interaction Design* (July 2023), <https://rauno.me/craft/interaction-design>. Cites Fitts 1954 and Goodman et al. 2011. Touch/mobile sections out of scope. | Metaphors, Swipe/Responsive Gestures, Frequency & Novelty, Fitts's Law, Scrolling |
 | Green & Petre 1996 | Analytical framework | Author manuscript ([CiteSeerX](https://citeseerx.ist.psu.edu/document?doi=ad745bd2f3147f486f4b447fa80a3d32d75f599a&repid=rep1&type=pdf)); published article *JVLC* 7(2), <https://doi.org/10.1006/jvlc.1996.0009>. | "Hidden Dependencies" and "Visibility" sections |
 | Grossman, Dragicevic & Balakrishnan 2007 | Empirical study (pilot + experiment) | *Proceedings of CHI 2007*, "Strategies for Accelerating On-line Learning of Hotkeys", <https://doi.org/10.1145/1240624.1240865>. Read in full apart from the reference list. | pp. 1591–1600 (Figs. 1–7) |
+| Grudin 1989 | Critical analysis / design synthesis | Journal version, *Communications of the ACM* 32(10), "The Case Against User Interface Consistency", <https://doi.org/10.1145/67933.67934>. Read in full apart from the reference list. | pp. 1164–1173 (Figs. 1–4) |
 | Hutchins, Hollan & Norman 1985 | Foundational cognitive framework | Journal version, *Human–Computer Interaction* 1(4), "Direct Manipulation Interfaces", <https://doi.org/10.1207/s15327051hci0104_2>. Read in full apart from the reference list. | pp. 311–338 (Figs. 1–7) |
 | Larson & Czerwinski 1998 | Empirical study | *Proceedings of CHI ’98*, "Web Page Design: Implications of Memory, Structure and Scent for Information Retrieval", <https://www.microsoft.com/en-us/research/wp-content/uploads/2016/12/chi98_webdesign.pdf>. Summary verified from secondary sources; verify section locators against full PDF. | pp. 25–32 (secondary summary) |
 | McGrenere & Moore 2000 | Empirical study | *Proceedings of Graphics Interface 2000*, "Are We All in the Same 'Bloat'?", <https://graphicsinterface.org/wp-content/uploads/gi2000-25.pdf>. Summary verified from secondary sources; verify section locators against full PDF. | pp. 187–196 (secondary summary) |
 | Norman 1983 | Analytical framework / design rules | Journal version, *Communications of the ACM* 26(4), "Design Rules Based on Analyses of Human Error", <https://doi.org/10.1145/2163.358092>. Read in full apart from the reference list. | pp. 254–258 (Table I) |
 | Sellen, Kurtenbach & Buxton 1992 | Empirical study (2 experiments) | Journal version, *Human–Computer Interaction* 7(2), "The Prevention of Mode Errors Through Sensory Feedback", <https://doi.org/10.1207/s15327051hci0702_1>. Read in full apart from the reference list. | pp. 141–164 (Figs. 1–8) |
+| van Nimwegen et al. 2006 | Empirical study | *Proceedings of CHI 2006*, "The Paradox of the Assisted User: Guidance can be Counterproductive", <https://doi.org/10.1145/1124772.1124908>. Read in full apart from the reference list. | pp. 917–926 (Figs. 1–2, Tables 1–3) |
 | Weissgerber et al. 2015 | Perspective | *PLoS Biology* 13(4), e1002128, <https://doi.org/10.1371/journal.pbio.1002128>. **Verdict 3 referral** to Visualisation Philosophy / `figure-design.md`. | Figs. 1–2 |
 | Wild & Pfannkuch 1999 | Empirical synthesis / framework | Journal version, *International Statistical Review* 67(3), pp. 223–265, <https://doi.org/10.1111/j.1751-5823.1999.tb00442.x>. Paper proper (pp. 223–247) and start of Smith discussion (p. 248) read; rest of discussion unread. §3 (Variation & Causation) is a **Verdict 3 referral** to `statistical-philosophy.md`. | pp. 223–248 (Figs. 1–10) |
 
@@ -128,6 +130,20 @@ Pilot (n = 5) and formal between-subjects experiment (n = 42, Zipfian frequencie
 | `DP4`, §2 | pp. 1598, 1600; Fig. 7 | Learning hotkeys slowed Block 1 before paying off from Block 4 onward (2.55 s disabled / 2.62 s audio vs. 2.93 s control); even a small upfront transition cost causes users to discard faster expert techniques without motivation or a smooth bridge. | stated |
 | `DP4`, §7.2 | — | Reserve memorable hotkeys for genuinely frequent commands and rely on browsable menus and command-palette search for the long tail; keep shortcut labels in menus for motivated users without expecting them alone to teach hotkeys, and do not adopt speech audio, flashing hints, forced delays, or disabled menu items as defaults. | ours |
 
+## Grudin (1989), *The Case Against User Interface Consistency*
+
+Critical analysis of internal, external, and analogic consistency across five design cases (household knives, keypads/cursors, keyboards, menu defaults, abbreviations, and "Print Folder"), arguing that task context must outrank blanket consistency. Verdict 2 (qualifies `DP1` and adds the anti-architecture-mirroring guardrail).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP1` | pp. 1164–1165 | Placing objects by formal category (all knives in one drawer) is "consistent" and easy to learn, yet organizing by context of use and task makes them easier to use. | stated |
+| `DP1`, `DP5` | pp. 1165–1166 | Consistency has three often-conflicting forms: internal (self-consistency), external (with other software the user knows), and analogic (correspondence to the world outside computing). | stated |
+| `DP1` | pp. 1166–1168; Figs. 1–2 | Ease of initial learning can conflict with skilled ease of use ("we generally build user interfaces, not learner interfaces"); task- and motor-driven designs (`+` above `Enter`, inverted-T cursor keys) beat more "consistent" layouts. | stated |
+| `DP1`, `DP2` | pp. 1168–1169; Fig. 3 | No blanket menu-default rule works across all tasks: "last item accessed" fits repeated formatting, toggling Copy/Paste fits clipboard work, and irreversible operations must still default to Cancel. | stated |
+| `DP1`, `DP4` | pp. 1170–1171; Fig. 4 | The most available consistency is often the most harmful: mapping internal software architecture onto the UI (e.g., printing a folder as a list of pointers, or grouping menus/regions by implementation or data type) serves developer familiarity at the expense of user tasks. | stated |
+| `DP1` | pp. 1171–1172 | A "fully consistent system" is unachievable; treat consistency as a fallback when task knowledge does not constrain the design and as a guard against unmotivated low-level inconsistency (e.g., `Quit` vs. `Exit`), while letting real task context override it when warranted. | stated |
+| `DP1`, `DP4` | — | Never let CurveBook's internal crate boundaries, command IDs, or data structures dictate menu or dialog organization when the scientist's workflow groups tasks differently. | ours |
+
 ## Hutchins, Hollan & Norman (1985), *Direct Manipulation Interfaces*
 
 Foundational cognitive account decomposing "directness" into semantic/articulatory distance across the Gulfs of Execution and Evaluation and direct engagement via a model world with inter-referential I/O, alongside an explicit analysis of where direct manipulation fails. Verdict 4 (adds Foundation §1.2) and Verdict 1 (strengthens `DP3`, `DP4`, `DP6`).
@@ -189,6 +205,18 @@ Two controlled experiments on a simulated `vi` editing task with a concurrent di
 | `DP7` | §3.2–3.3, pp. 157–160; Figs. 6–7 | In Experiment 2 (15 `vi` experts), the sustained pedal produced significantly fewer conservative mode errors (mean 1.7 vs. 5.1 latching, 5.9 keyboard) and faster completion (552 s vs. 603 s, 619 s); the latching pedal was no better than the keyboard, proving active user maintenance — not the foot limb itself — drove the gain. | figure |
 | `DP7` | §4, pp. 162–163 | Because even whole-screen visual mode cues are avoidable and weaker than kinesthetic maintenance, subtle visual cues (cursor shape, menu color) are especially fragile; for frequent temporary A–B–A interim tasks, prefer user-maintained (hold-to-engage) modes over latching toggles. | stated |
 | `DP7`, `interface-design.md` | — | Prefer hold-to-engage interactions (e.g., Space-to-pan, Shift-constrained drag) over sticky latching tool modes for frequent temporary canvas/grid tasks, and keep any unavoidable latching mode prominently marked with effortless Escape return. | ours |
+
+## van Nimwegen et al. (2006), *Paradox of the Assisted User*
+
+Between-subjects 2×2 experiment (n = 43) testing externalized legal-move highlighting vs. internalization crossed with Need for Cognition on five conference-scheduling constraint tasks. Verdict 2 (adds the over-assistance guardrail in §2).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| §2 | p. 917 | Externalizing operator applicability by greying out menu items relieves working memory but in complex software often frustrates users who do not know *why* an item is disabled. | stated |
+| §2 | pp. 922–923; Tables 1–2 | Internalization subjects paused significantly longer before their first move (18.9 s vs. 14.4 s, p < .05) and between moves (4.8 s vs. 3.9 s, p < .05), and solved the tasks with significantly fewer superfluous moves (2.46 vs. 4.27, p < .05) in similar total time. | figure |
+| §2 | pp. 923–924; Table 3 | Externalization subjects reported feeling stuck ("sometimes I did not know how to proceed") significantly more often (p < .02); Need for Cognition had no significant effect, and no measure favored externalization. | figure |
+| §2 | pp. 924–925 | Showing only the outcome of rules (which moves are allowed) encourages display-based trial-and-error rather than plan-based thinking; in domains where errors are costly or understanding underlying rules matters, over-assisting interfaces can be counterproductive. | stated |
+| §2, `DP2`, `DP4` | — | Offload mechanical software friction rather than scientific judgment; when CurveBook recommends a default or disables an option, state the underlying constraint/reason rather than silently filtering choices. *(Caveat: lab task used legal-slot highlighting on scheduling problems, not explanatory statistical guidance.)* | ours |
 
 ## Wild & Pfannkuch (1999), *Statistical Thinking in Empirical Enquiry*
 
@@ -272,3 +300,5 @@ Ideas a triage reported that are not yet UX philosophy principles or requirement
 | Audit CurveBook's shortcut table: reserve memorable hotkeys for genuinely frequent commands and rely on the command palette / menus for the long tail | Grossman, Dragicevic & Balakrishnan 2007 | `interface-design.md` / `crates/ui-egui` | Open |
 | Consider keyboard menu mnemonics (e.g., `Alt` menu-bar access on Windows/Linux) or an opt-in shortcut discovery aid rather than expecting passive menu labels to teach shortcuts | Grossman, Dragicevic & Balakrishnan 2007 (p. 1600) | `interface-design.md` / `ROADMAP.md` | Open |
 | Check high-precision canvas/inspector interactions and batch workflows against §6: every direct-manipulation drag should have an exact symbolic counterpart in the Inspector, and repetitive multi-sheet tasks should stay scriptable via CLI/MCP | Hutchins, Hollan & Norman 1985 (§6, pp. 335–336) | `interface-design.md` | Open |
+| Review disabled menu/dialog options and setup wizards so they state the underlying statistical or structural constraint (rather than opaque greying-out or hand-holding that hides the rule) | van Nimwegen et al. 2006 (pp. 917, 924–925) | `interface-design.md` | Open |
+| Audit CurveBook's menus and dialogs for "architecture-mirroring consistency" (e.g., grouping commands by engine/crate or data-type taxonomy rather than the scientist's task) | Grudin 1989 (pp. 1170–1171) | `interface-design.md` / `docs/design-philosophy.md` | Open |
