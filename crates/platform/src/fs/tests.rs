@@ -111,6 +111,7 @@ fn read_regular_file_rejects_fifo_symlink_to_fifo_and_char_device_without_blocki
     let start = Instant::now();
     assert!(matches!(read_regular_file_bytes(&fifo, 1024), Err(PlatformError::InvalidPath { .. })));
     assert!(matches!(read_regular_file_bytes_if_exists(&fifo, 1024), Err(PlatformError::InvalidPath { .. })));
+    assert!(matches!(super::open_regular_file_readonly(&fifo), Err(PlatformError::InvalidPath { .. })));
 
     // GAP-04-04: directly exercise the O_NONBLOCK open + fstat path on the raw FIFO without
     // pre-open `metadata()`, proving a TOCTOU swap to a FIFO returns `InvalidPath` immediately
@@ -122,6 +123,7 @@ fn read_regular_file_rejects_fifo_symlink_to_fifo_and_char_device_without_blocki
     let fifo_link = dir.join("link_to_fifo.csv");
     std::os::unix::fs::symlink(&fifo, &fifo_link).unwrap();
     assert!(matches!(read_regular_file_bytes(&fifo_link, 1024), Err(PlatformError::InvalidPath { .. })));
+    assert!(matches!(super::open_regular_file_readonly(&fifo_link), Err(PlatformError::InvalidPath { .. })));
     assert!(matches!(super::open_nonblocking_regular_file(&fifo_link, 1024, false), Err(PlatformError::InvalidPath { .. })));
 
     let dev_zero = Path::new("/dev/zero");
