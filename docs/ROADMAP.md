@@ -26,6 +26,7 @@ Active tracks grouped by horizon.
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout) | `R17.7`, `R17.9`, `R17.12`, `R10.33` done | Post-Beta (non-blocking) |
 | **Post-Beta polish & analysis UX** | [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R31.9`](#r319-contextual-text-toolbar-scientific-text-formatting--toolbarspec-sync), [`R26.12`](#r2612-one-click-sensitivity-comparison-does-the-conclusion-hold) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook) | Post-Beta (non-blocking) |
 | **R26.13–R26.16 desktop GUI wiring** | [`R26.19`](#r2619-desktop-gui-controls-and-companion-graph-for-r2613r2616) (**unwired in desktop GUI — must wire before user-facing release**) | Headless `R26.13`–`R26.16` (done) | Post-Beta (non-blocking) |
+| **Statistical Philosophy implementation** | [`R33.1`](#r331-report-non-rejecting-assumption-checks-as-information-everywhere)–[`R33.8`](#r338-result-note-quietness-pass) (Wave 1) → [`R33.9`](#r339-guard-saved-results-before-defaults-change)–[`R33.14`](#r3314-rounding-that-follows-each-estimates-uncertainty) (Wave 2) → [`R33.15`](#r3315-optional-study-fields-unit-estimand-and-intent)–[`R33.19`](#r3319-stated-nulls-assumptions-and-reasons-for-defaults) (Wave 3) | `R33.9` before any default change; [scope](statistical-philosophy-scope.md) | Post-Beta (non-blocking) |
 | **Curve comparison & independent-run pooling** | [`R26.17`](#r2617-two-stage-comparison-of-independent-experiment-curves) | Builds on `crates/fit` global fitting | Post-Beta (non-blocking) |
 | **GPCR pharmacology** | [`R26.18`](#r2618-gpcr-ligand-bias-workflow-iuphar-review-32) | Builds on `crates/fit` operational models; pairs with `R26.17` | Post-Beta (non-blocking) |
 | **MCP & headless automation** | [`R7.5`](#r75-mcp-20-2026-07-28-protocol-readiness) | `R7.3` (done) | Post-Beta (non-blocking) |
@@ -56,6 +57,169 @@ Owner: maintainers · Status: in progress · Was: Human-GUI audit 2026-11-15 (ri
 - [x] Verified signed/notarized macOS launch on `v0.1.0-beta.3` (including primary recovery-journal isolation from PR `#243`, 2026-12-08).
 - [ ] **Desktop (1.0):** Run and record **10–15 representative end-to-end journeys** on the signed macOS RC build (`R14.1`) using computer-use mouse/screen or a manual human (never `--control`, MCP, `--event-script`, or `dispatch_gui_action`), covering each core table archetype, dose-response fit + live cell edit, microplate/AUC import, page layout, real native open/save/export dialogs (including opening exported `.pptx`/`.docx` files from `R17.9` in Word/PowerPoint/LibreOffice), clipboard paste into Word/PowerPoint/Illustrator, print preview, and crash recovery. File regressions against new `R10` items.
 - [x] **README inspection (1.0, from `R0.27`):** Scored [`README.md`](../README.md) against the [`interface-design.md` §11](interface-design.md#11-usability-guidelines-u1u12) text-applicable U guidelines (`U2`, `U3`, `U5`, `U7`–`U12`), the download-to-first-result path, and terms-before-explanation, and applied fixes (2026-12-08).
+
+---
+
+## Statistical Philosophy implementation (R33)
+
+Brings the shipped product in line with the adopted [statistical specification](statistical-philosophy.md); [`statistical-philosophy-scope.md`](statistical-philosophy-scope.md) says what users get from each wave. Items run in wave order: Wave 1 (`R33.1`–`R33.8`) changes no persisted fields; Wave 2 (`R33.9`–`R33.14`) starts with the `R33.9` guard, and its first item that persists a new field or enum variant bumps the document schema to v13 (later items in the same release extend that migration); Wave 3 (`R33.15`–`R33.19`) follows. Curve-fitting work stays under [Parked](#parked). Every item that changes calculations adds `D1` oracle cases; every item that changes the GUI adds a five-stage `WorkflowRun` test plus `ui_screenshot` and `ui_inspect` ([`interface-design.md` §9.1](interface-design.md#91-known-accessibility-failure-modes)); new user-facing strings go through `crates/ui-egui/locales/catalog.tsv`.
+
+### R33.1 Report non-rejecting assumption checks as information everywhere
+Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Finishes `SPD3` for statistical analyses (`SP7.3`); the curve-fitting part is parked with curve fitting.
+
+- [ ] **Decide what `Pass` means:** keep it only for an explicit criterion that was met (variance inflation, Cook's distance, expected cell counts, minimum *n*), or retire it for `Info`. Record the rule on `ChecklistStatus` (`crates/doc/src/result/mod.rs`).
+- [ ] **Remaining producers:** one-sample *t* and one-sample ratio *t* normality (`crates/stats/src/two_group/sheet.rs`), Passing–Bablok agreement with *Y* = *X* (`crates/stats/src/regression.rs`), and always-`Pass` method notes that fail the rule.
+- [ ] **Badge and counts:** `trailing_studio/results_interpret.rs`, `dialogs_canvas/workspace_dialogs.rs`, `dialogs_canvas/results_hooks.rs`, and the `[PASS]` marker in `crates/engine/src/methods_report/results.rs`. Reopened results keep their saved checklists.
+
+### R33.2 Intervals for effect sizes presented for inference
+Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Closes `SPD7` (`SP1.1`, `SP1.3`, `SP1.4`).
+
+- [ ] **Audit:** decide which effect sizes are presented for inference and which are descriptive supplements, and document the population quantity and interval method for each before implementing.
+- [ ] **Parametric:** intervals for paired Cohen's *d*<sub>z</sub> (`crates/stats/src/two_group/parametric.rs`) and one-way ω² (`crates/stats/src/anova/effect_sizes.rs`), with pinned-R oracles in the statistics `core_suite`.
+- [ ] **Rank-based:** intervals for Cliff's delta and rank-biserial *r* (`two_group/nonparametric.rs`) with an independent oracle, or label them descriptive.
+- [ ] **Labels:** every standardised effect names its standardiser; contrast results show the estimate and its interval.
+
+### R33.3 Explain letter displays and relabel planned power
+Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Closes `SPD6` (`SP7.4`) and `SPD8` (`SP11.1`).
+
+- [ ] **Letter displays:** a generated caption and methods-report sentence stating that means sharing a letter are not significantly different, naming the test and α (`crates/chart/src/column_grouped/brackets_cld.rs`, `crates/engine/src/methods_report/`); the same in `docs/reference/glossary.md`.
+- [ ] **Power label:** replace "Achieved power" with "Power at *n* = …" (or *n*<sub>1</sub>/*n*<sub>2</sub>, *N*) in `crates/stats/src/power.rs`, `egui_shell/power_studio.rs`, and `power_wizard.rs`, moving the hard-coded labels into the locale catalog, with a planning-only note.
+
+### R33.4 Uncheckable assumptions and the small-sample note
+Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Closes `SPD2` (`SP8.3`) and the small-sample half of `SP7.5`.
+
+- [ ] **Uncheckable assumptions:** a block in the Assumptions tab and methods report listing independence of experimental units, sampling, replicate level, and for survival the follow-up extent, built as checklist items by the sheet builders (precedent: the pre-summarized input note in `two_group/sheet.rs`).
+- [ ] **Shared *n* ≤ 5 note:** one helper replacing the scattered small-sample strings, shown in the details drawer only (`SP10.1`).
+
+### R33.5 Note when an exact test cannot reach significance
+Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
+
+The unreachable-α half of `SP7.5`.
+
+- [ ] **Smallest attainable *P*:** compute it for exact rank and permutation tests at the observed sample sizes (after any multiplicity correction), and add a factual note when it exceeds α. `D1` oracle against exact null distributions from R.
+
+### R33.6 Report fixed parameters separately from bounds
+Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
+
+`SP6.2`; methods-report text only, no change to fitting.
+
+- [ ] **Two sentences:** split the "Parameter constraints and sharing rules" list in `crates/engine/src/methods_report/describe_regression.rs` into fixed parameters (constant, hooked, per-dataset constant) and bounded estimation.
+
+### R33.7 State the unit count on nested graphs
+Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R24.8` (done) · Gate: post-Beta (non-blocking)
+
+Closes `SPD18` (`SP2.3`).
+
+- [ ] **Legend and report line:** "*n* = 4 mice; points are wells; bars show 95 % CI of unit means", generated from the nested table's unit and the graph's summary level (`crates/chart/src/column_grouped/`, `crates/engine/src/methods_report/accounting.rs`), with chart reference tests updated.
+
+### R33.8 Result-note quietness pass
+Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.1`, `R33.4` · Gate: post-Beta (non-blocking)
+
+`SP10`.
+
+- [ ] **Audit:** each result banner and note (`center_stage/bottom_banner.rs`, `trailing_studio/results_interpret.rs`, `results_view/`) against `SP10.1`–`SP10.3` and [`interface-design.md` §11](interface-design.md#11-usability-guidelines-u1u12): one plain sentence, actionable, dismissed state kept, no prescription after an assumption check.
+- [ ] **Re-audit** after Wave 3 lands.
+
+### R33.9 Guard saved results before defaults change
+Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking) · Blocks: `R33.10`–`R33.14`
+
+`SP4.3`, `SP8.1`. Saved files already store `TwoGroupSpec.method`, `OneWayAnovaSpec.method` and `.multiplicity`, and `ErrorBarSpec.metric` without `serde(default)`, so changing a Rust default cannot alter a saved project.
+
+- [ ] **Reopen/rerun fixtures:** projects from each schema version reopen with identical stored methods, error bars, and results, and rerun identically on the same platform. Add these fixtures to the existing doc and format suites.
+- [ ] **Headless defaults:** decide whether CLI, MCP, and batch calls that omit `method`, `multiplicity`, or error-bar parameters follow new defaults (release note plus regenerated [`commands.md`](commands.md)) or keep the old ones, and pin the chosen behaviour with tests.
+- [ ] **Skipped-when-default fields:** confirm no field written with `skip_serializing_if` changes its default in Wave 2.
+- [ ] **Resampling seeds:** confirm every bootstrap, permutation, and Monte Carlo path records the seed that ran (bootstrap and two-group permutation already do).
+
+### R33.10 Welch-first unpaired comparisons
+Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
+
+Closes `SPD14` (`SP4.2`) and `SPD16` (`SP1.3`).
+
+- [ ] **Decide Welch ANOVA:** add `OneWayMethod::WelchAnova` (persisted variant: schema v13) or show only the Welch row of `BrownForsytheAndWelch`.
+- [ ] **New analyses default to Welch** in `TwoGroupSpec::default()` and the one-way default, at every creation site (`crates/engine/src/cmd/analysis/compare_groups.rs`, `dialogs_canvas/analysis_catalog.rs`, `stat_anova_modal.rs`, the two-group dialog), plus titles, descriptor, and MCP schema.
+- [ ] **Fold changes:** suggest the existing log-scale methods (ratio paired *t*, lognormal *t* and ANOVA) for positive multiplicative data, without switching on observed data.
+- [ ] **"Why this default?"** text with a reviewer-ready sentence (`SP10.4`).
+
+### R33.11 Family-wise follow-up defaults and interval labels
+Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9`, `R33.10` · Gate: post-Beta (non-blocking)
+
+Closes `SPD15` (`SP8.4`) and `SPD17` (`SP8.6`).
+
+- [ ] **Defaults by question:** Games–Howell for all pairs and Holm-adjusted Welch tests against a control; Tukey–Kramer and Dunnett when equal variances are chosen; screening and *P*-value stacks keep FDR (`crates/doc/src/analysis/multiplicity.rs`, `crates/stats/src/anova/posthoc.rs`).
+- [ ] **Labels:** marginal vs. simultaneous intervals, family size, correction and error rate, adjusted flag, *q* values, and the expected number of false positives for unadjusted families.
+
+### R33.12 Points with 95 % CI as the default group graph
+Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
+
+Closes `SPD13` (`SP2.2`).
+
+- [ ] **Default:** `ErrorBarMetric::ConfidenceInterval95` over points for new group graphs (`ErrorBarSpec::default()`, `crates/doc/src/graph.rs`); points with a mean or median mark and no bar at *n* ≤ 3 in the default view (`crates/chart/src/column_grouped/`).
+- [ ] **Docs and tests:** update [`figure-design.md`](figure-design.md) `F4.1` and chart reference tests; graph presets and examples that rely on SD bars keep them explicitly.
+
+### R33.13 User-set equivalence bounds and survival horizons
+Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
+
+Closes `SPD9` (`SP3.5`); `SP1.7`, `SP3.2`.
+
+- [ ] **Equivalence:** no ±0.5 prefill in the two-group dialog; optional `reason` on `EquivalenceSpec` (schema v13) carried into the result and methods report.
+- [ ] **RMST:** new RMST analyses require a horizon; saved analyses keep their data-derived horizon, already labelled in results by `tau_is_default`.
+- [ ] **Survival summaries:** median survival with its CI beside the hazard ratio.
+
+### R33.14 Rounding that follows each estimate's uncertainty
+Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
+
+Closes `SPD1` (`SP1.6`).
+
+- [ ] **Spec first:** rewrite [`interface-design.md`](interface-design.md#6-micro-copy-and-labels) `I6.10` with the adaptive *P* schedule.
+- [ ] **Display rounding:** two significant digits on the SE, CI matching the estimate's decimals, three significant digits when no SE exists, applied in result and report formatters; storage, copy, and export keep full precision.
+
+### R33.15 Optional study fields: unit, estimand, and intent
+Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
+
+Closes `SPD11` (`SP8.1`, `SP8.5`).
+
+- [ ] **Fields:** `experimental_unit`, `target_estimand`, and `study_intent` (pre-specified / exploratory, unset by default) on `AnalysisSpec` (schema v13), editable in analysis setup and never required (`SP10.4`).
+- [ ] **Report:** the methods report states what counted toward *n* even when the labels are blank, marks blank labels as unspecified, and keeps post-selection labels regardless of declared intent.
+
+### R33.16 Pre-specified ROC cutpoint
+Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
+
+Closes `SPD12` (`SP3.2`).
+
+- [ ] **Cutpoint:** optional user-entered cutpoint on `RocSpec` (schema v13) with its sensitivity and specificity (`crates/stats/src/roc.rs`).
+- [ ] **Labels:** the Youden-optimal cutoff labelled exploratory, with an optimism note when `min(n_cases, n_controls) <= 50`.
+
+### R33.17 Exclusion reasons and normalisation records
+Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
+
+`SP5.1`–`SP5.3`, `SPA18`.
+
+- [ ] **Reasons:** confirm how exclusion justifications are stored today, then list reasons per group in the methods report (`crates/engine/src/methods_report/accounting.rs`).
+- [ ] **Normalisation:** record what was divided by what, and add one quiet note on one-sample tests of control-normalised data.
+
+### R33.18 Run-blocked comparisons and mixed-fit flags
+Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none; coordinate with `R26.17` · Gate: post-Beta (non-blocking)
+
+`SP3.6`, `SP3.7`.
+
+- [ ] **Run-blocked summary:** one value per run and condition, the contrast estimated within runs, individual run contrasts beside the pooled estimate.
+- [ ] **Mixed-fit flags:** singular or boundary fits flagged on every REML path (one-way, nested, factorial, repeated-measures two-way), without simplifying the model.
+
+### R33.19 Stated nulls, assumptions, and reasons for defaults
+Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.4`, `R33.10` · Gate: post-Beta (non-blocking)
+
+`SP8.3`, `SP4.1`, `SP10.4`.
+
+- [ ] **Per test:** the null hypothesis and supporting assumptions in the details drawer and methods report, sourced from [`reference/analyses.md`](reference/analyses.md); Wilcoxon signed-rank's symmetry assumption on its Hodges–Lehmann interval.
+- [ ] **Defaults:** a documented reason for every statistical default, surfaced through "Why this default?".
 
 ---
 
@@ -275,8 +439,9 @@ Items explicitly deferred, parked, or unlikely:
 - **Virtual workspace folder & unpacked `.curvebook.d/` QoL (`R9.10`–`R9.11`):** existing `VirtualWorkspaceFolder`, `.curvebook.d/` I/O, and named checkpoints remain supported; further QoL work is deferred.
 - **Layout placeholder frame on graph delete (`R10.32` Slice 2b):** replacing hard `Conflict` rejection when deleting a `GraphSheet` embedded on a `LayoutSheet` with an unassigned placeholder frame is deferred.
 - **Niche `R23.3`–`R23.6` desktop GUI forms:** deferred 2026-12-01 until requested by Beta users; all underlying headless `L0`–`L5` capabilities remain complete via CLI, MCP, and `.prism`/`.pzfx` recompute.
-- **Unscheduled desktop usability tweaks:** changing statistical defaults (`D1`-reviewed), remembering the last Welcome table setup (`preferences.json` migration), sweeping `remediation` onto every engine error (handled incrementally by the U7 review rule in [`interface-design.md` §11](interface-design.md#11-usability-guidelines-u1u12)), and footers of non-analysis dialogs.
+- **Unscheduled desktop usability tweaks:** remembering the last Welcome table setup (`preferences.json` migration), sweeping `remediation` onto every engine error (handled incrementally by the U7 review rule in [`interface-design.md` §11](interface-design.md#11-usability-guidelines-u1u12)), and footers of non-analysis dialogs.
 - **Arabic (`ar`) & Hebrew (`he`) desktop RTL GUI mirroring:** **unlikely / unscheduled** (`fa`/`ur` likewise unscheduled); existing `ar`/`he` catalog columns stay hidden behind `"en"` fallback ([`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review)).
+- **Statistical Philosophy curve-fitting wave (Wave 4 of the [scope](statistical-philosophy-scope.md#wave-4-curve-fitting-and-doseresponse-parked-until-curve-fitting-unpins)):** parked 2026-12-13 until curve fitting unpins. Covers the ROUT all-points fit (`SPD4`; keep the all-points fit when `OutlierHandling::Eliminate` removes points and report the shift, `crates/fit/src/result.rs`), robust-fit uncertainty (`SPD10`; replace `InferenceAvailability::NotApplicableInRobustMode`, model comparison stays disabled in robust mode), dose–response guardrails (`SP6.1`–`SP6.7`; exact dose 0 on linear-X 4PL/5PL, Sebaugh bend-point notice beside `append_midpoint_extrapolation_checks`), and fit wording (`SPD3` curve-fitting checklists, `SP6.5`, `SP6.6`, `SP7.3`; AICc wording in `describe_regression.rs`, display-only labels on linearising transforms once the provisional clauses are verified).
 - **Random slopes and other longitudinal covariance structures in mixed models:** deferred 2026-12-01; AR(1) is landed (`R26.10`).
 - **Zero-inflated and hurdle count models (ZIP/ZINB/hurdle, Lambert 1992):** deferred 2026-12-03 during `R26.1`; NB2 negative binomial regression is landed.
 - **Custom Windows title bar (`R29` follow-up):** a merged title bar on Windows (caption buttons on the trailing side) is deferred; Windows and Linux keep native title bars (`R29.12` is macOS-only).

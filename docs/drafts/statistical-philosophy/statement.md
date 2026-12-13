@@ -102,7 +102,7 @@ Some of this isn't true yet. In places, CurveBook still defaults to SD bars, to 
 | Selection based on observed data is disclosed (7) | ROC analysis always reports a data-driven "optimal" cutoff | `SPD12` |
 | No equal-variance assumption by default (8) | Unpaired two-group tests and one-way ANOVA default to equal-variance methods | `SPD14` |
 | Error-rate control for follow-up comparisons (8) | Post-hoc comparisons default to no correction | `SPD15` |
-| Assumption checks report what they found | Some nonlinear curve-fit diagnostics still show a "Pass" badge on non-rejection | `SPD3` |
+| Assumption checks report what they found | A few assumption checks, including some nonlinear curve-fit diagnostics, still show a "Pass" badge when a test finds no problem | `SPD3` |
 | No pre-filled equivalence bounds (won't build) | The two-group equivalence test pre-fills −0.5 to +0.5 | `SPD9` |
 
 ---
