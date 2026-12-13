@@ -2758,7 +2758,7 @@ fn fa_sec13_09_all_textbox_nodes_accept_typing_and_sync_including_info_notes() -
     select_s(&mut app, "info-1")?;
     app.focus_widget_id = Some("info.notes".into());
     text_input(&mut app, " note")?;
-    // CB-867: typing is buffered; the engine command is committed on blur / before the next command.
+    // CB-1004: typing is buffered; the engine command is committed on blur / before the next command.
     ensure(
         app.document().info_sheet(&SheetId::from("info-1")).ok_or("missing info-1")?.notes_markdown == "Initial",
         "info.notes must not dispatch an engine command per keystroke",

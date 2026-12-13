@@ -593,7 +593,7 @@ pub struct InteractionControllerState {
     pub open_menu: Option<String>,
     #[serde(default)]
     pub text_field_buffers: TextFieldBufferMap,
-    /// Info-sheet notes widget whose buffered edits have not yet been committed (`CB-867`).
+    /// Info-sheet notes widget whose buffered edits have not yet been committed (`CB-1004`).
     #[serde(skip)]
     pub pending_info_notes_commit: Option<String>,
     #[serde(default)]
@@ -1035,7 +1035,7 @@ fn is_valid_point_color_str(raw: &str) -> bool {
 }
 
 /// Buffered edits stay in `text_field_buffers`; the engine command is committed on blur or
-/// before another command runs (`CB-867`).
+/// before another command runs (`CB-1004`).
 fn sync_info_notes_text_field(app: &mut UiApp, fid: &str, _text: &str) {
     app.interaction.pending_info_notes_commit = Some(fid.to_owned());
 }

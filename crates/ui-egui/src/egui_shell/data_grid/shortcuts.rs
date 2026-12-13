@@ -22,7 +22,7 @@ pub fn is_x_column_readonly(ds: &DataSheet) -> bool {
     ds.frozen || matches!(&ds.archetype, TableArchetype::Xy(xy) if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }))
 }
 
-/// Value of a generated X-column sequence at `row` (`CB-897`); `row` beyond `i32::MAX` falls back to `powf`.
+/// Value of a generated X-column sequence at `row` (`CB-1034`); `row` beyond `i32::MAX` falls back to `powf`.
 #[must_use]
 pub(crate) fn generated_sequence_value(start: f64, step: f64, progression: &curvebook_doc::SequenceProgression, row: usize) -> f64 {
     #[allow(clippy::cast_precision_loss)]
@@ -37,7 +37,7 @@ pub(crate) fn generated_sequence_value(start: f64, step: f64, progression: &curv
 }
 
 /// Canonical X / time cell for display, find and copy: the stored cell, or the generated
-/// number for `GeneratedSequence` X columns (`CB-897`).
+/// number for `GeneratedSequence` X columns (`CB-1034`).
 #[must_use]
 pub(crate) fn effective_x_or_time_cell(ds: &DataSheet, row: usize, subcol: usize) -> Option<curvebook_doc::Cell> {
     if let Some(cell) = ds.archetype.x_or_time_cell(row, subcol) {
