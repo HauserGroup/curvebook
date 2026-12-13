@@ -1400,7 +1400,7 @@ fn concurrent_instances_preserve_other_instance_theme_locale_and_recents() -> Re
 
 #[test]
 fn install_window_session_preserves_preference_baseline_for_three_way_merge_on_first_save() -> Result<(), Box<dyn std::error::Error>> {
-    // CB-941: `install_window_session` hydrates preferences on a stack `UiApp` and then moves it
+    // CB-1078: `install_window_session` hydrates preferences on a stack `UiApp` and then moves it
     // into `DesktopHostRuntime::windows` (`BTreeMap` on the heap). Storing `PreferenceBaseline`
     // directly on `DesktopWindowSession` ensures the window's very first save performs a valid
     // 3-way merge instead of falling back to factory defaults and clobbering another instance's

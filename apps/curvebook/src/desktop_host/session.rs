@@ -336,7 +336,7 @@ pub struct DesktopWindowSession {
     /// Export All Data Tables batch waiting for the user to decide what to do about files that
     /// already exist in the chosen folder. The folder is held here, never taken from UI params.
     pub(super) pending_all_tables_export: Option<PendingAllTablesExport>,
-    /// Last-loaded or last-persisted preference snapshot for 3-way preference merging (`CB-941`).
+    /// Last-loaded or last-persisted preference snapshot for 3-way preference merging (`CB-1078`).
     pub(super) preference_baseline: Option<PreferenceBaseline>,
 }
 

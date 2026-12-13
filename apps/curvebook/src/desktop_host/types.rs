@@ -40,7 +40,7 @@ pub fn capture_desktop_pref_fingerprint(app: &UiApp) -> DesktopPrefFingerprint {
 }
 
 /// Snapshot of the persisted preference values last loaded from or written to `preferences.json`
-/// for a single window, used for 3-way preference merging across concurrent instances (`CB-187`, `CB-941`).
+/// for a single window, used for 3-way preference merging across concurrent instances (`CB-187`, `CB-1078`).
 #[derive(Debug, Clone)]
 pub struct PreferenceBaseline {
     pub locale: String,
