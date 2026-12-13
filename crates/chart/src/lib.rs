@@ -54,9 +54,9 @@ pub use fit_summary::{
 };
 pub use markers::{MarkerSizingMode, build_marker_path, build_marker_path_with_mode, emit_marker, emit_marker_with_mode, marker_effective_radius};
 pub use scene::{
-    ChartError, ChartScene, ChartWarning, ChartWarningSeverity, DirectLabelMeta, FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd,
-    PlottedPointMeta, PointPt, PositionedText, PreflightIssue, RectPt, ScenePrimitive, SceneRasterImage, SourceCellId, StrokePaint, TextAnchor,
-    TextHitKind, TextHitTarget, preflight_check_scene, preflight_check_scene_for_raster,
+    AnnotationPrimitiveSpan, ChartError, ChartScene, ChartWarning, ChartWarningSeverity, DirectLabelMeta, FillPaint, FillRule, LineCap, LineJoin,
+    Path2D, PathCmd, PlottedPointMeta, PointPt, PositionedText, PreflightIssue, RectPt, ScenePrimitive, SceneRasterImage, SourceCellId, StrokePaint,
+    TextAnchor, TextHitKind, TextHitTarget, preflight_check_scene, preflight_check_scene_for_raster,
 };
 
 use serde::{Deserialize, Serialize};
