@@ -209,11 +209,31 @@ pub fn segmented_control(
         if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { Stroke::new(m.stroke_thin_pt, tokens.border) } else { Stroke::NONE };
     paint_rect_snapped(ui.painter(), track_rect, track_r, tokens.surface_recessed, track_stroke, StrokeKind::Inside);
     let inner = track_rect.shrink(m.space_xxs);
-    let seg_w = (inner.width() / (count as f32)).max(m.min_hit_target_pt);
+    let eq_seg_w = (inner.width() / (count as f32)).max(m.min_hit_target_pt);
+    let seg_pad = m.space_sm;
+    let label_font = FontId::proportional(m.font_ui_body_pt);
+    let nat_widths: Vec<f32> = options
+        .iter()
+        .map(|opt| {
+            let text_w = ui.painter().layout_no_wrap(opt.label.to_owned(), label_font.clone(), tokens.text_primary).size().x;
+            (text_w + seg_pad).max(m.min_hit_target_pt)
+        })
+        .collect();
+    let max_nat = nat_widths.iter().copied().fold(0.0_f32, f32::max);
+    let sum_nat: f32 = nat_widths.iter().sum();
+    let seg_widths: Vec<f32> = if max_nat <= eq_seg_w || sum_nat > inner.width() {
+        vec![eq_seg_w; count]
+    } else {
+        let extra = (inner.width() - sum_nat) / (count as f32);
+        nat_widths.iter().map(|&w| w + extra).collect()
+    };
     let seg_r = nested_corner_radius(m.radius_md, m.space_xxs, tokens);
     let mut clicked = None;
+    let mut cursor_x = inner.left();
     for (idx, opt) in options.iter().enumerate() {
-        let seg_rect = Rect::from_min_size(Pos2::new(inner.left() + seg_w * (idx as f32), inner.top()), Vec2::new(seg_w, inner.height()));
+        let seg_w = seg_widths[idx];
+        let seg_rect = Rect::from_min_size(Pos2::new(cursor_x, inner.top()), Vec2::new(seg_w, inner.height()));
+        cursor_x += seg_w;
         let mut resp =
             ui.interact(seg_rect, ui.make_persistent_id(("egui_shell.seg", opt.widget_id)), if enabled { Sense::click() } else { Sense::hover() });
         let is_sel = idx == selected;
@@ -235,8 +255,7 @@ pub fn segmented_control(
         } else {
             tokens.text_primary
         };
-        let (galley, ellipsized) =
-            elided_galley(ui.painter(), opt.label, FontId::proportional(m.font_ui_body_pt), fg, (seg_w - m.space_md).max(8.0), false);
+        let (galley, ellipsized) = elided_galley(ui.painter(), opt.label, label_font.clone(), fg, (seg_w - seg_pad).max(8.0), false);
         ui.painter().with_clip_rect(seg_rect.shrink(m.space_xxs)).galley(
             Pos2::new(seg_rect.center().x - galley.size().x * 0.5, centered_singleline_text_y(seg_rect, &galley)),
             galley,

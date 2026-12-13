@@ -13,11 +13,12 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, UiIntent, widgets};
 use crate::i18n::tr;
 
 use super::super::helpers::{
-    MediaControlsSpec, StudioButtonSpec, StudioChipOption, StudioSegmentedOption, StudioSwitchPatchSpec, StudioTextInputSpec,
-    render_canvas_media_buttons, studio_chip_wrap_row, studio_disclosure_button, studio_full_button, studio_segmented_patch_row,
-    studio_switch_patch_row, studio_text_input,
+    MediaControlsSpec, StudioButtonSpec, StudioChipOption, StudioDropdownOption, StudioMenuPatchSpec, StudioSegmentedOption, StudioSwitchPatchSpec,
+    StudioTextInputSpec, render_canvas_media_buttons, studio_action_grid, studio_disclosure_button, studio_full_button, studio_menu_patch_row,
+    studio_segmented_patch_row, studio_switch_patch_row, studio_text_input,
 };
 use super::super::{TrailingStudioContext, TrailingStudioEguiState};
+use super::GraphInspectorPopup;
 
 const PAPER_CREAM: Rgba8 = Rgba8 { r: 255, g: 251, b: 235, a: 255 };
 const PAPER_SLATE: Rgba8 = Rgba8 { r: 241, g: 245, b: 249, a: 255 };
@@ -58,7 +59,6 @@ pub(super) fn render_legends_tab(
     );
 
     ui.add_space(gap);
-    widgets::dim_name(ui, tr(locale, "inspector.legend.position"));
     let cw = gs.spec.canvas_size_pt.width;
     let ch = gs.spec.canvas_size_pt.height;
     let presets = [
@@ -72,23 +72,49 @@ pub(super) fn render_legends_tab(
         ),
         ("inspector.graph.legend_pos.bottom_left", tr(locale, "inspector.legend.pos.bottom_left"), Some((62.0, (ch - 64.0).max(32.0)))),
     ];
-    let pos_disabled = (!legend.visible).then_some(tr(locale, "studio.tip.legend_show_first"));
-    let pos_tip = tr(locale, "studio.tip.legend_pos");
-    studio_chip_wrap_row(
-        ui,
-        tokens,
-        meta,
-        120.0,
-        true,
-        Some("graph.setSpec"),
-        presets.into_iter().map(|(wid, lbl, pos_opt)| {
+    let pos_tip = if legend.visible { tr(locale, "studio.tip.legend_pos") } else { tr(locale, "studio.tip.legend_show_first") };
+    let cur_pos_lbl = presets
+        .iter()
+        .find_map(|(_, lbl, pos_opt)| {
+            let matched = match (legend.position_pt, *pos_opt) {
+                (None, None) => true,
+                (Some(cur), Some(target)) => (cur.0 - target.0).abs() < 2.0 && (cur.1 - target.1).abs() < 2.0,
+                _ => false,
+            };
+            matched.then_some(*lbl)
+        })
+        .unwrap_or_else(|| tr(locale, "axes.auto"));
+    let pos_opts: Vec<StudioDropdownOption<'_, Option<(f64, f64)>>> = presets
+        .into_iter()
+        .map(|(wid, lbl, pos_opt)| {
             let selected = match (legend.position_pt, pos_opt) {
                 (None, None) => true,
                 (Some(cur), Some(target)) => (cur.0 - target.0).abs() < 2.0 && (cur.1 - target.1).abs() < 2.0,
                 _ => false,
             };
-            StudioChipOption::new(wid, lbl, pos_tip, selected, ctx_in.enabled && legend.visible, pos_opt).with_disabled_reason(pos_disabled)
-        }),
+            StudioDropdownOption::new(wid, lbl, selected, pos_opt)
+        })
+        .collect();
+    studio_menu_patch_row(
+        ui,
+        tokens,
+        meta,
+        &mut state.graph_inspector.active_popup,
+        &StudioMenuPatchSpec {
+            popup_tag: GraphInspectorPopup::LegendPosition,
+            widget_id: "inspector.graph.legend_pos",
+            label: tr(locale, "inspector.legend.position"),
+            value_text: cur_pos_lbl,
+            is_mixed: false,
+            tooltip: pos_tip,
+            swatch: None,
+            enabled: ctx_in.enabled && legend.visible,
+            command_id: Some("graph.setSpec"),
+            popup_id: Id::unique(("inspector_graph_legend_pos_popup", gs.id.as_str())),
+            popup_widget_id: "popup.inspector.graph.legend_pos",
+            popup_title: tr(locale, "inspector.legend.position"),
+        },
+        &pos_opts,
         |pos_opt| {
             let mut next_leg = legend;
             next_leg.position_pt = pos_opt;
@@ -481,11 +507,11 @@ pub(super) fn render_canvas_tab(
 
     ui.add_space(gap);
     let preset_tip = tr(locale, "studio.tip.canvas_preset");
-    studio_chip_wrap_row(
+    studio_action_grid(
         ui,
         tokens,
         meta,
-        104.0,
+        2,
         false,
         Some("graph.applyCanvasPreset"),
         [

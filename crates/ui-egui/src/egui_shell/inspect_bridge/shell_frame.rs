@@ -55,6 +55,7 @@ pub fn render_minimal_shell_and_about(
     // Synchronize the active pass's `Ui` style immediately so pass-0 widgets do not inherit stale context visuals.
     tokens.apply_to_ui(ui);
     meta.begin_pass(&ctx);
+    meta.locale = Some(app.locale.clone());
 
     let mut report = ShellAboutFrameReport::default();
     let modal_open = app.canvas_dialogs.active_dialog != ActiveDialog::None;
@@ -141,6 +142,7 @@ pub fn render_egui_shell_frame_with_host(
     // Synchronize the active pass's `Ui` style immediately so pass-0 widgets do not inherit stale context visuals.
     tokens.apply_to_ui(ui);
     meta.begin_pass(&ctx);
+    meta.locale = Some(app.locale.clone());
 
     let decision = HybridCoexistenceArbiter::evaluate_with_views(app, views, host_close_dialog_open);
     let mut report = ShellAboutFrameReport { decision: Some(decision), ..ShellAboutFrameReport::default() };
