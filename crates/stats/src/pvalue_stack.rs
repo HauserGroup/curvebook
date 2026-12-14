@@ -136,7 +136,19 @@ pub fn analyze_pvalue_stack(raw_p: &[f64], method: PValueStackMethod, threshold:
     let normalized: Vec<f64> = raw_p.iter().map(|&p| if p == 0.0 { 0.0 } else { p }).collect();
     let labels: Vec<String> = (1..=normalized.len()).map(|n| format!("Row {n}")).collect();
     let table_rows: Vec<usize> = (0..normalized.len()).collect();
-    compute_column_result(0, String::from("P values"), &normalized, &table_rows, &labels, method, threshold, 0, 0)
+    compute_column_result(
+        &ExtractedPValueColumn {
+            data_set_index: 0,
+            label: String::from("P values"),
+            raw_p: normalized,
+            table_row_indices: table_rows,
+            row_labels: labels,
+            skipped_excluded_or_empty: 0,
+            ignored_non_numeric: 0,
+        },
+        method,
+        threshold,
+    )
 }
 
 fn pvalue_stack_procedure(method: PValueStackMethod) -> MultiplicityProcedure {
@@ -190,18 +202,14 @@ fn compute_ranks(raw_p: &[f64]) -> (Vec<usize>, Vec<usize>) {
     (sorted_order, competition_rank)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn compute_column_result(
-    data_set_index: usize,
-    column_label: String,
-    raw_p: &[f64],
-    table_row_indices: &[usize],
-    row_labels: &[String],
-    method: PValueStackMethod,
-    threshold: f64,
-    skipped_excluded_or_empty: usize,
-    ignored_non_numeric: usize,
-) -> Result<PValueStackColumnResult, StatsError> {
+fn compute_column_result(col: &ExtractedPValueColumn, method: PValueStackMethod, threshold: f64) -> Result<PValueStackColumnResult, StatsError> {
+    let data_set_index = col.data_set_index;
+    let column_label = col.label.clone();
+    let raw_p = col.raw_p.as_slice();
+    let table_row_indices = col.table_row_indices.as_slice();
+    let row_labels = col.row_labels.as_slice();
+    let skipped_excluded_or_empty = col.skipped_excluded_or_empty;
+    let ignored_non_numeric = col.ignored_non_numeric;
     if raw_p.is_empty() {
         return Err(StatsError::EmptyInput);
     }
@@ -325,11 +333,13 @@ fn extract_one_column(col_idx: usize, src: &ColumnSource<'_>) -> Result<Extracte
                         r,
                         row_lbl,
                         cell,
-                        &mut raw_p,
-                        &mut table_row_indices,
-                        &mut row_labels,
-                        &mut skipped_excluded_or_empty,
-                        &mut ignored_non_numeric,
+                        PValueColAcc {
+                            raw_p: &mut raw_p,
+                            table_row_indices: &mut table_row_indices,
+                            row_labels: &mut row_labels,
+                            skipped_excluded_or_empty: &mut skipped_excluded_or_empty,
+                            ignored_non_numeric: &mut ignored_non_numeric,
+                        },
                     )?;
                 }
             }
@@ -342,11 +352,13 @@ fn extract_one_column(col_idx: usize, src: &ColumnSource<'_>) -> Result<Extracte
                     r,
                     row_lbl,
                     cell,
-                    &mut raw_p,
-                    &mut table_row_indices,
-                    &mut row_labels,
-                    &mut skipped_excluded_or_empty,
-                    &mut ignored_non_numeric,
+                    PValueColAcc {
+                        raw_p: &mut raw_p,
+                        table_row_indices: &mut table_row_indices,
+                        row_labels: &mut row_labels,
+                        skipped_excluded_or_empty: &mut skipped_excluded_or_empty,
+                        ignored_non_numeric: &mut ignored_non_numeric,
+                    },
                 )?;
             }
         }
@@ -363,17 +375,16 @@ fn extract_one_column(col_idx: usize, src: &ColumnSource<'_>) -> Result<Extracte
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_cell(
-    row_idx: usize,
-    row_label: String,
-    cell: &Cell,
-    raw_p: &mut Vec<f64>,
-    table_row_indices: &mut Vec<usize>,
-    row_labels: &mut Vec<String>,
-    skipped_excluded_or_empty: &mut usize,
-    ignored_non_numeric: &mut usize,
-) -> Result<(), StatsError> {
+struct PValueColAcc<'a> {
+    raw_p: &'a mut Vec<f64>,
+    table_row_indices: &'a mut Vec<usize>,
+    row_labels: &'a mut Vec<String>,
+    skipped_excluded_or_empty: &'a mut usize,
+    ignored_non_numeric: &'a mut usize,
+}
+
+fn collect_cell(row_idx: usize, row_label: String, cell: &Cell, acc: PValueColAcc<'_>) -> Result<(), StatsError> {
+    let PValueColAcc { raw_p, table_row_indices, row_labels, skipped_excluded_or_empty, ignored_non_numeric } = acc;
     if cell.excluded {
         *skipped_excluded_or_empty += 1;
         return Ok(());
@@ -509,17 +520,7 @@ pub fn run_pvalue_stack_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ps: &PV
 
     let mut col_results = Vec::with_capacity(extracted_cols.len());
     for col in extracted_cols {
-        col_results.push(compute_column_result(
-            col.data_set_index,
-            col.label,
-            &col.raw_p,
-            &col.table_row_indices,
-            &col.row_labels,
-            ps.method,
-            ps.threshold,
-            col.skipped_excluded_or_empty,
-            col.ignored_non_numeric,
-        )?);
+        col_results.push(compute_column_result(&col, ps.method, ps.threshold)?);
     }
 
     let is_bky = ps.method == PValueStackMethod::TwoStageBky;

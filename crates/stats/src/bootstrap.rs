@@ -625,21 +625,26 @@ where
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+struct TwoSampleBootstrapOpts<'a> {
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+    want_density: bool,
+    cancelled: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
 fn bootstrap_ci_two_sample_core<F, J>(
     group_a: &[f64],
     group_b: &[f64],
-    confidence: ConfidenceLevel,
-    spec: BootstrapCiSpec,
+    opts: TwoSampleBootstrapOpts<'_>,
     mut stat: F,
     jackknife_accel: J,
-    want_density: bool,
-    cancelled: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<(BootstrapCiResult, Option<BootstrapDensityCurve>), crate::CancellableStatsError>
 where
     F: FnMut(&mut [f64], &mut [f64]) -> Result<f64, StatsError>,
     J: FnOnce(&[f64], &[f64]) -> Result<f64, StatsError>,
 {
+    let TwoSampleBootstrapOpts { confidence, spec, want_density, cancelled } = opts;
     if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
         return Err(crate::CancellableStatsError::Cancelled);
     }
@@ -721,7 +726,13 @@ where
     F: FnMut(&mut [f64], &mut [f64]) -> Result<f64, StatsError>,
     J: FnOnce(&[f64], &[f64]) -> Result<f64, StatsError>,
 {
-    match bootstrap_ci_two_sample_core(group_a, group_b, confidence, spec, stat, jackknife_accel, false, None) {
+    match bootstrap_ci_two_sample_core(
+        group_a,
+        group_b,
+        TwoSampleBootstrapOpts { confidence, spec, want_density: false, cancelled: None },
+        stat,
+        jackknife_accel,
+    ) {
         Ok((ci, _)) => Ok(ci),
         Err(crate::CancellableStatsError::Stats(e)) => Err(e),
         Err(crate::CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "bootstrap_cancelled" }),
@@ -1312,8 +1323,7 @@ fn unpaired_effect_dist_raw(
         EstimationEffectSize::MeanDifference => bootstrap_ci_two_sample_core(
             group_a,
             group_b,
-            confidence,
-            spec,
+            TwoSampleBootstrapOpts { confidence, spec, want_density, cancelled },
             |a, b| two_group_mean_diff_stat(a, b),
             |ga, gb| {
                 let mb = SummaryMoments::from_slice(gb)?.mean;
@@ -1322,14 +1332,16 @@ fn unpaired_effect_dist_raw(
                 let jack_b: Vec<f64> = jackknife_one_sample_means(gb)?.into_iter().map(|m| ma - m).collect();
                 bca_two_sample_acceleration_partial(&jack_a, &jack_b)
             },
-            want_density,
-            cancelled,
         ),
         EstimationEffectSize::MedianDifference => bootstrap_ci_two_sample_core(
             group_a,
             group_b,
-            confidence,
-            BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 1), ..spec },
+            TwoSampleBootstrapOpts {
+                confidence,
+                spec: BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 1), ..spec },
+                want_density,
+                cancelled,
+            },
             |a, b| Ok(median_in_place(a)? - median_in_place(b)?),
             |ga, gb| {
                 let med_a = sample_median_stat(ga)?;
@@ -1338,28 +1350,30 @@ fn unpaired_effect_dist_raw(
                 let jack_b: Vec<f64> = jackknife_one_sample_medians(gb).into_iter().map(|m| med_a - m).collect();
                 bca_two_sample_acceleration_partial(&jack_a, &jack_b)
             },
-            want_density,
-            cancelled,
         ),
         EstimationEffectSize::HedgesG => bootstrap_ci_two_sample_core(
             group_a,
             group_b,
-            confidence,
-            BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 2), ..spec },
+            TwoSampleBootstrapOpts {
+                confidence,
+                spec: BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 2), ..spec },
+                want_density,
+                cancelled,
+            },
             |a, b| two_group_hedges_g_stat(a, b),
             jackknife_two_group_hedges_g_accel,
-            want_density,
-            cancelled,
         ),
         EstimationEffectSize::CliffsDelta => bootstrap_ci_two_sample_core(
             group_a,
             group_b,
-            confidence,
-            BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 3), ..spec },
+            TwoSampleBootstrapOpts {
+                confidence,
+                spec: BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 3), ..spec },
+                want_density,
+                cancelled,
+            },
             |a, b| cliffs_delta_in_place(a, b),
             jackknife_two_group_cliffs_delta_accel,
-            want_density,
-            cancelled,
         ),
     }
 }

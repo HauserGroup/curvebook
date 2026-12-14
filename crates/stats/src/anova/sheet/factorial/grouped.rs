@@ -25,7 +25,7 @@ use crate::error::StatsError;
 use crate::formula_design::resolve_factorial_formula_subsets;
 use crate::multivariate::spearman_correlation;
 
-use super::reml::{compact_binary_levels, run_rm_grouped_reml};
+use super::reml::{RmGroupedRemlCtx, compact_binary_levels, run_rm_grouped_reml};
 
 pub(in crate::anova) struct GroupedFactorialOutcome {
     pub(in crate::anova) result: FactorialAnovaResult,
@@ -653,15 +653,17 @@ pub(in crate::anova) fn run_grouped_factorial(
             return run_rm_grouped_reml(
                 grouped,
                 out,
-                &selected_cols,
-                &selected_cols,
-                &active_rows,
-                &active_subs,
-                fac_spec,
-                has_missing_selected,
-                &[],
-                p_fmt,
-                alpha,
+                &RmGroupedRemlCtx {
+                    selected_cols: &selected_cols,
+                    active_cols: &selected_cols,
+                    active_rows: &active_rows,
+                    active_subs: &active_subs,
+                    fac_spec,
+                    has_missing: has_missing_selected,
+                    dropped_tp_labels: &[],
+                    p_fmt,
+                    alpha,
+                },
             );
         }
         let grouping = grouped.three_way_grouping.as_ref();
@@ -795,15 +797,17 @@ pub(in crate::anova) fn run_grouped_factorial(
             return run_rm_grouped_reml(
                 grouped,
                 out,
-                &selected_cols,
-                &active_cols,
-                &active_rows,
-                &active_subs,
-                fac_spec,
-                has_missing_selected,
-                &dropped_tp_labels,
-                p_fmt,
-                alpha,
+                &RmGroupedRemlCtx {
+                    selected_cols: &selected_cols,
+                    active_cols: &active_cols,
+                    active_rows: &active_rows,
+                    active_subs: &active_subs,
+                    fac_spec,
+                    has_missing: has_missing_selected,
+                    dropped_tp_labels: &dropped_tp_labels,
+                    p_fmt,
+                    alpha,
+                },
             );
         }
 

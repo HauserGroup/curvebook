@@ -767,17 +767,21 @@ pub(in crate::anova) fn unstructured_em_warm_start(
     Ok((sigma, iters))
 }
 
-#[allow(clippy::too_many_arguments)]
+struct UnstructuredArmijoCtx<'a> {
+    is_diag: &'a [bool],
+    t_obs: usize,
+    blocks: &'a [UnstructuredClusterBlock],
+    p_eff: usize,
+}
+
 fn unstructured_armijo_search(
     eta: &[f64],
     dir: &[f64],
     g_dot_d: f64,
     ll_curr: f64,
-    is_diag: &[bool],
-    t_obs: usize,
-    blocks: &[UnstructuredClusterBlock],
-    p_eff: usize,
+    ctx: &UnstructuredArmijoCtx<'_>,
 ) -> Option<(Vec<f64>, DenseMatrix, DenseMatrix, UnstructuredEval)> {
+    let UnstructuredArmijoCtx { is_diag, t_obs, blocks, p_eff } = *ctx;
     let k_dim = eta.len();
     let mut alpha = 1.0_f64;
     for _ in 0..24 {
@@ -844,12 +848,13 @@ pub(in crate::anova) fn unstructured_bfgs_optimize(
             used_steepest = true;
         }
 
-        let mut accepted = unstructured_armijo_search(&eta, &dir, g_dot_d, st.ll, &is_diag, t_obs, blocks, p_eff);
+        let armijo_ctx = UnstructuredArmijoCtx { is_diag: &is_diag, t_obs, blocks, p_eff };
+        let mut accepted = unstructured_armijo_search(&eta, &dir, g_dot_d, st.ll, &armijo_ctx);
         if accepted.is_none() && !used_steepest {
             reset_h_inv_identity(&mut h_inv, k_dim);
             dir = g.iter().map(|&gi| -gi).collect();
             g_dot_d = -g.iter().map(|&gi| gi * gi).sum::<f64>();
-            accepted = unstructured_armijo_search(&eta, &dir, g_dot_d, st.ll, &is_diag, t_obs, blocks, p_eff);
+            accepted = unstructured_armijo_search(&eta, &dir, g_dot_d, st.ll, &armijo_ctx);
         }
         let Some((eta_next, l_next, sigma_next, st_next)) = accepted else {
             return Ok((sigma, g_inf <= 1e-4, iter));
@@ -929,7 +934,12 @@ fn validate_unstructured_fisher_budget(t_obs: usize, p_eff: usize) -> Result<usi
     Ok(k_dim)
 }
 
-#[allow(clippy::too_many_arguments)]
+struct UnstructuredBlockInfoAcc<'a> {
+    m_data: &'a mut [Vec<f64>],
+    tr_phi_q: &'a mut [f64],
+    tr_ww: &'a mut [f64],
+}
+
 fn unstructured_accumulate_block_info(
     blk: &UnstructuredBlockFisherCache,
     phi: &DenseMatrix,
@@ -937,10 +947,11 @@ fn unstructured_accumulate_block_info(
     pair_ab: &[(usize, usize)],
     t_obs: usize,
     p_eff: usize,
-    m_data: &mut [Vec<f64>],
-    tr_phi_q: &mut [f64],
-    tr_ww: &mut [f64],
+    acc: &mut UnstructuredBlockInfoAcc<'_>,
 ) -> Result<(), StatsError> {
+    let m_data = &mut *acc.m_data;
+    let tr_phi_q = &mut *acc.tr_phi_q;
+    let tr_ww = &mut *acc.tr_ww;
     let k_dim = pair_ab.len();
     // Precompute `B[s1, s2] = u_rows[s1]^T Phi u_rows[s2]` so `tr(Phi Q_{rs})` accumulates
     // on the fly in O(1) per `(r, s)` pair without storing `k_dim^2` matrices of size `p_eff^2`.
@@ -1102,7 +1113,15 @@ pub(in crate::anova) fn unstructured_build_fisher_mats(
             }
         }
         let blk = UnstructuredBlockFisherCache { w_tilde, u_rows };
-        unstructured_accumulate_block_info(&blk, phi, &block.tps, &pair_ab, t_obs, p_eff, &mut m_data, &mut tr_phi_q, &mut tr_ww)?;
+        unstructured_accumulate_block_info(
+            &blk,
+            phi,
+            &block.tps,
+            &pair_ab,
+            t_obs,
+            p_eff,
+            &mut UnstructuredBlockInfoAcc { m_data: &mut m_data, tr_phi_q: &mut tr_phi_q, tr_ww: &mut tr_ww },
+        )?;
         cache.push(blk);
     }
 

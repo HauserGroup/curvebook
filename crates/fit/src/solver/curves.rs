@@ -136,18 +136,9 @@ pub(in crate::solver) fn build_curve_overlay(ctx: &CurveOverlayContext<'_>) -> F
                 }
             }
             if !grad_ok {
-                grad_ok = delta_grad_at_x_into(
-                    ctx.model,
-                    ctx.layout,
-                    ctx.theta,
-                    ctx.ds_local_idx,
-                    model_ds_idx,
-                    x,
-                    Some(y),
-                    &mut work_theta,
-                    &mut work_params,
-                    &mut g,
-                );
+                let pt = DeltaGradPoint { ds_local_idx: ctx.ds_local_idx, model_ds_idx, x, y0: Some(y) };
+                let mut scratch = DeltaGradScratch { work: &mut work_theta, work_params: &mut work_params, g_out: &mut g };
+                grad_ok = delta_grad_at_x_into(ctx.model, ctx.layout, ctx.theta, pt, &mut scratch);
             }
             let raw_quad = if grad_ok { quadratic_form(cov_u, &g) } else { f64::NAN };
             if raw_quad.is_finite() && ctx.sigma.is_finite() {
@@ -190,19 +181,29 @@ pub(in crate::solver) fn build_curve_overlay(ctx: &CurveOverlayContext<'_>) -> F
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+pub(in crate::solver) struct DeltaGradPoint {
+    pub(in crate::solver) ds_local_idx: usize,
+    pub(in crate::solver) model_ds_idx: usize,
+    pub(in crate::solver) x: f64,
+    pub(in crate::solver) y0: Option<f64>,
+}
+
+pub(in crate::solver) struct DeltaGradScratch<'a> {
+    pub(in crate::solver) work: &'a mut [f64],
+    pub(in crate::solver) work_params: &'a mut [f64],
+    pub(in crate::solver) g_out: &'a mut [f64],
+}
+
 pub(in crate::solver) fn delta_grad_at_x_into(
     model: &dyn ParametricModel,
     layout: &ParameterLayout,
     theta: &[f64],
-    ds_local_idx: usize,
-    model_ds_idx: usize,
-    x: f64,
-    y0: Option<f64>,
-    work: &mut [f64],
-    work_params: &mut [f64],
-    g_out: &mut [f64],
+    pt: DeltaGradPoint,
+    scratch: &mut DeltaGradScratch<'_>,
 ) -> bool {
+    let DeltaGradPoint { ds_local_idx, model_ds_idx, x, y0 } = pt;
+    let DeltaGradScratch { work, work_params, g_out } = scratch;
     let k = layout.k_free();
     g_out.fill(0.0);
     work.copy_from_slice(theta);
@@ -328,7 +329,9 @@ pub(in crate::solver) fn delta_grad_at_x(
     }
     let mut work = theta.to_vec();
     let mut work_params = vec![0.0_f64; p_m];
-    delta_grad_at_x_into(model, layout, theta, ds_local_idx, model_ds_idx, x, None, &mut work, &mut work_params, &mut g).then_some(g)
+    let pt = DeltaGradPoint { ds_local_idx, model_ds_idx, x, y0: None };
+    let mut scratch = DeltaGradScratch { work: &mut work, work_params: &mut work_params, g_out: &mut g };
+    delta_grad_at_x_into(model, layout, theta, pt, &mut scratch).then_some(g)
 }
 
 pub(in crate::solver) fn quadratic_form(m: &DenseMatrix, v: &[f64]) -> f64 {
@@ -483,26 +486,28 @@ pub(in crate::solver) fn inverse_targets(responses: &[UnknownResponse]) -> impl 
     means.chain(responses.iter().copied().map(|response| InverseTarget { response, replicate_mean_count: None }))
 }
 
+/// Shared context for unknown X/Y interpolation and delta-method interval estimation.
+pub(in crate::solver) struct InterpolateCtx<'a> {
+    pub(in crate::solver) model: &'a dyn ParametricModel,
+    pub(in crate::solver) layout: &'a ParameterLayout,
+    pub(in crate::solver) theta: &'a [f64],
+    pub(in crate::solver) ds_params: &'a [f64],
+    pub(in crate::solver) ds: &'a DatasetSeries,
+    pub(in crate::solver) ds_local_idx: usize,
+    pub(in crate::solver) cov_unscaled: Option<&'a DenseMatrix>,
+    pub(in crate::solver) sigma: f64,
+    pub(in crate::solver) t_crit: f64,
+    pub(in crate::solver) inference_availability: InferenceAvailability,
+    pub(in crate::solver) solver: &'a SolverConfig,
+}
+
 /// Interpolate unknown `X` from target `Y` along the fitted curve using scan + `brent_root`,
 /// preferring roots within measured `[x_min, x_max]`, flagging out-of-range extrapolation and
 /// plateau violations (`AboveTopPlateau` / `BelowBottomPlateau`), and returning both:
 /// - `ci_lower..ci_upper`: inverse **mean-response** confidence interval (treats `y_target` as exact)
 /// - `pred_lower..pred_upper`: inverse **calibration / prediction** interval (includes new-observation error variance, Seber & Wild 1989).
-#[allow(clippy::too_many_arguments)]
-pub(in crate::solver) fn interpolate_x_from_y(
-    model: &dyn ParametricModel,
-    layout: &ParameterLayout,
-    theta: &[f64],
-    ds_params: &[f64],
-    ds: &DatasetSeries,
-    ds_local_idx: usize,
-    target: InverseTarget,
-    cov_unscaled: Option<&DenseMatrix>,
-    sigma: f64,
-    t_crit: f64,
-    inference_availability: InferenceAvailability,
-    solver: &SolverConfig,
-) -> InterpolatedUnknown {
+pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: InverseTarget) -> InterpolatedUnknown {
+    let InterpolateCtx { model, layout, theta, ds_params, ds, ds_local_idx, cov_unscaled, sigma, t_crit, inference_availability, solver } = *ctx;
     let (row, replicate_subcolumn) = match target.response {
         UnknownResponse::Single((row, _)) => (row, None),
         UnknownResponse::Replicate { row, subcol, .. } => (row, Some(subcol)),
@@ -666,22 +671,8 @@ pub(in crate::solver) fn interpolate_x_from_y(
 
 /// Predict `Y` at `x_val` with both the pointwise delta-method mean-response confidence interval
 /// (Bates & Watts 1988) and the single-observation prediction interval.
-#[allow(clippy::too_many_arguments)]
-pub(in crate::solver) fn interpolate_y_from_x(
-    model: &dyn ParametricModel,
-    layout: &ParameterLayout,
-    theta: &[f64],
-    ds_params: &[f64],
-    ds: &DatasetSeries,
-    ds_local_idx: usize,
-    row: usize,
-    x_val: f64,
-    cov_unscaled: Option<&DenseMatrix>,
-    sigma: f64,
-    t_crit: f64,
-    inference_availability: InferenceAvailability,
-    solver: &SolverConfig,
-) -> InterpolatedUnknown {
+pub(in crate::solver) fn interpolate_y_from_x(ctx: &InterpolateCtx<'_>, row: usize, x_val: f64) -> InterpolatedUnknown {
+    let InterpolateCtx { model, layout, theta, ds_params, ds, ds_local_idx, cov_unscaled, sigma, t_crit, inference_availability, solver } = *ctx;
     let xb = dataset_x_bounds(ds);
     let has_explicit_weights = ds.points.iter().any(|pt| pt.explicit_weight.is_some());
     let model_ds_idx = layout.model_ds_index(ds_local_idx);

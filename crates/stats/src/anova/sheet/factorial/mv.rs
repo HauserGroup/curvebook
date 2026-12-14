@@ -63,21 +63,34 @@ fn resolve_mv_three_way_subject_column(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn fit_mv_three_way_rm_outcome(
-    out: &mut ResultSheet,
+struct MvThreeWayRmCtx<'a> {
     data: FactorialObservations,
-    obs_subjects: &[String],
-    subj_col_title: &str,
+    obs_subjects: &'a [String],
+    subj_col_title: &'a str,
     rm_flags: [bool; 3],
-    fac_spec: &FactorialAnovaSpec,
+    fac_spec: &'a FactorialAnovaSpec,
     factor_source_indices: Vec<Option<Vec<usize>>>,
     source_factor_radices: Vec<usize>,
     accounting: ObservationAccounting,
     ignored_non_numeric: Vec<(String, usize)>,
     p_fmt: PValueFormat,
     alpha: f64,
-) -> Result<GroupedFactorialOutcome, StatsError> {
+}
+
+fn fit_mv_three_way_rm_outcome(out: &mut ResultSheet, ctx: MvThreeWayRmCtx<'_>) -> Result<GroupedFactorialOutcome, StatsError> {
+    let MvThreeWayRmCtx {
+        data,
+        obs_subjects,
+        subj_col_title,
+        rm_flags,
+        fac_spec,
+        factor_source_indices,
+        source_factor_radices,
+        accounting,
+        ignored_non_numeric,
+        p_fmt,
+        alpha,
+    } = ctx;
     if data.factor_levels.len() != 3 {
         return Err(StatsError::IncompatibleAnalysisSpec {
             expected: "exactly 3 categorical factors for three-way repeated-measures ANOVA on MultipleVariablesTable",
@@ -347,17 +360,19 @@ pub(in crate::anova) fn run_multifactor_mv(
         let subj_col_title = subject_col_idx.and_then(|i| mv.variables.get(i)).map_or("Subject", |v| v.title.as_str());
         return fit_mv_three_way_rm_outcome(
             out,
-            data,
-            &obs_subjects,
-            subj_col_title,
-            rm_flags,
-            fac_spec,
-            factor_source_indices,
-            source_factor_radices,
-            accounting,
-            ignored_non_numeric,
-            p_fmt,
-            alpha,
+            MvThreeWayRmCtx {
+                data,
+                obs_subjects: &obs_subjects,
+                subj_col_title,
+                rm_flags,
+                fac_spec,
+                factor_source_indices,
+                source_factor_radices,
+                accounting,
+                ignored_non_numeric,
+                p_fmt,
+                alpha,
+            },
         );
     }
     let explicit_subsets = fac_spec

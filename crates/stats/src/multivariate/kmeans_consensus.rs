@@ -1071,24 +1071,31 @@ fn compute_gap_statistic_with_distance(
     algorithm: KMeansAlgorithm,
     seed: u64,
 ) -> Result<(Vec<GapCurvePoint>, usize), StatsError> {
-    match compute_gap_statistic_with_distance_and_fits_cancellable(rows, k_max, b_refs, distance, algorithm, seed, None, None) {
+    match compute_gap_statistic_with_distance_and_fits_cancellable(
+        rows,
+        GapStatisticOpts { k_max, b_refs, distance, algorithm, seed, precomputed_fits: None, cancelled: None },
+    ) {
         Ok(res) => Ok(res),
         Err(CancellableStatsError::Stats(e)) => Err(e),
         Err(CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "gap_statistic_cancelled" }),
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn compute_gap_statistic_with_distance_and_fits_cancellable(
-    rows: &[Vec<f64>],
+struct GapStatisticOpts<'a> {
     k_max: usize,
     b_refs: usize,
     distance: ClusterDistance,
     algorithm: KMeansAlgorithm,
     seed: u64,
-    precomputed_fits: Option<&BTreeMap<usize, KMeansResult>>,
-    cancelled: Option<&AtomicBool>,
+    precomputed_fits: Option<&'a BTreeMap<usize, KMeansResult>>,
+    cancelled: Option<&'a AtomicBool>,
+}
+
+fn compute_gap_statistic_with_distance_and_fits_cancellable(
+    rows: &[Vec<f64>],
+    opts: GapStatisticOpts<'_>,
 ) -> Result<(Vec<GapCurvePoint>, usize), CancellableStatsError> {
+    let GapStatisticOpts { k_max, b_refs, distance, algorithm, seed, precomputed_fits, cancelled } = opts;
     if is_cancelled(cancelled) {
         return Err(CancellableStatsError::Cancelled);
     }
@@ -1522,8 +1529,10 @@ pub(super) fn consensus_optimal_k_with_fits_cancellable(
     let metrics_by_k: Vec<KMeansValidityIndices> = extended_metrics.iter().filter(|m| m.k >= eff_min && m.k <= eff_max).cloned().collect();
 
     // Gap statistic (Tibshirani et al. 2001) with deterministic reference draws.
-    let (gap_curve, gap_k_raw) =
-        compute_gap_statistic_with_distance_and_fits_cancellable(rows, eff_max, 25, distance, algorithm, seed, Some(&fits), cancelled)?;
+    let (gap_curve, gap_k_raw) = compute_gap_statistic_with_distance_and_fits_cancellable(
+        rows,
+        GapStatisticOpts { k_max: eff_max, b_refs: 25, distance, algorithm, seed, precomputed_fits: Some(&fits), cancelled },
+    )?;
     let gap_vote = if gap_k_raw >= eff_min && gap_k_raw <= eff_max {
         ConsensusIndexVote { index_name: String::from("Gap"), voted_k: Some(gap_k_raw), skip_reason: None }
     } else {

@@ -1,0 +1,840 @@
+//! Mixed-effects REML for random-intercept and multiple-variance-component models, with
+//! Satterthwaite and Kenward–Roger denominator degrees of freedom for fixed-effect Wald tests.
+//!
+//! References:
+//! - Patterson, H. D., & Thompson, R. (1971). Recovery of inter-block information when block sizes
+//!   are unequal. *Biometrika* 58(3):545–554. doi:10.1093/biomet/58.3.545
+//! - Gilmour, A. R., Thompson, R., & Cullis, B. R. (1995). Average Information REML: an efficient
+//!   algorithm for variance parameter estimation in linear mixed models. *Biometrics*
+//!   51(4):1440–1450. doi:10.2307/2533274
+//! - Self, S. G., & Liang, K.-Y. (1987). Asymptotic properties of maximum likelihood estimators and
+//!   likelihood ratio tests under nonstandard conditions. *Journal of the American Statistical
+//!   Association* 82(398):605–610. doi:10.1080/01621459.1987.10478472
+//! - Satterthwaite, F. E. (1946). An approximate distribution of estimates of variance components.
+//!   *Biometrics Bulletin* 2(6):110–114. doi:10.2307/3002019
+//! - Giesbrecht, F. G., & Burns, J. C. (1985). Two-stage analysis based on a mixed model:
+//!   large-sample asymptotic theory and small-sample simulation results. *Biometrics*
+//!   41(2):477–486. doi:10.2307/2530872
+//! - Kenward, M. G., & Roger, J. H. (1997). Small sample inference for fixed effects from
+//!   restricted maximum likelihood. *Biometrics* 53(3):983–997. doi:10.2307/2533558
+//! - Fai, A. H.-T., & Cornelius, P. L. (1996). Approximate F-tests of multiple degree of freedom
+//!   hypotheses in generalized least squares analyses of unbalanced split-plot experiments.
+//!   *Journal of Statistical Computation and Simulation* 54(4):363–378. doi:10.1080/00949659608811740
+//! - Wolfinger, R. (1993). Covariance structure selection in general mixed models.
+//!   *Communications in Statistics - Simulation and Computation* 22(4):1079–1106.
+//!   doi:10.1080/03610919308813143
+//! - Pinheiro, J. C., & Bates, D. M. (2000). *Mixed-Effects Models in S and S-PLUS*. Springer.
+//! - Kenward, M. G., & Roger, J. H. (2009). An improved approximation to the precision of fixed
+//!   effects from restricted maximum likelihood. *Computational Statistics & Data Analysis*
+//!   53(7):2583–2595. doi:10.1016/j.csda.2008.12.013
+
+use curvebook_doc::MixedModelDfMethod;
+use curvebook_math::SafeClamp;
+use curvebook_math::dist::f_sf;
+use curvebook_math::linalg::{DenseMatrix, cholesky, sym_eigen};
+use curvebook_math::sum::NeumaierSum;
+
+use crate::anova::factorial::checked_dense_vec;
+use crate::anova::results::FactorialAnovaTerm;
+use crate::error::StatsError;
+
+/// Upper bound on $u = \ln(1 + \sigma_u^2 / \sigma_e^2)$ for random-intercept REML profile search
+/// ($\tau \le e^{36} - 1 \approx 4.3 \times 10^{15}$, supporting nested/clustered designs down to
+/// near-zero technical replicate error without truncating high ICC regimes).
+pub(super) const REML_LOG1P_TAU_MAX: f64 = 36.0;
+
+/// Bound on transformed lag-1 autocorrelation $\eta = \operatorname{atanh}(\rho)$ for AR(1) REML
+/// ($|\rho| \le \tanh(5.0) \approx 0.9999092$, preserving strict positive definiteness of $R(\rho)$).
+pub(super) const AR1_ETA_MAX: f64 = 5.0;
+
+/// Default maximum golden-section iterations for AR(1) profile REML optimization.
+pub(super) const AR1_DEFAULT_MAX_ITERS: usize = 80;
+
+mod ar1;
+mod multi_vc;
+mod random_intercept;
+
+pub(in crate::anova) use ar1::{Ar1RemlSpec, fit_ar1_rm_reml_with_options_and_core};
+pub use ar1::{fit_ar1_rm_reml, fit_ar1_rm_reml_with_df_method, fit_ar1_rm_reml_with_options};
+pub(in crate::anova) use multi_vc::{cluster_ids_to_g_matrix, fit_multi_vc_reml_with_policy_and_core};
+pub use multi_vc::{fit_multi_vc_reml, fit_multi_vc_reml_with_df_method, fit_multi_vc_reml_with_policy};
+pub use random_intercept::{fit_random_intercept_reml, fit_random_intercept_reml_with_df_method, fit_random_intercept_reml_with_policy};
+pub(in crate::anova) use random_intercept::{fit_random_intercept_reml_with_method_and_core, fit_random_intercept_reml_with_policy_and_core};
+
+/// Compute REML AIC and BIC (Wolfinger 1993; Pinheiro & Bates 2000, §2.4.2) from CurveBook's
+/// constant-omitted REML log-likelihood `reml_log_lik = -0.5 * (ln|V| + ln|X^T V^{-1} X| + r^T V^{-1} r)`.
+/// Restores the `-0.5 * (N - p) * ln(2*pi)` Gaussian constant so that
+/// `AIC = -2 * ell_REML_full + 2 * k_total` and `BIC = -2 * ell_REML_full + ln(N - p) * k_total`
+/// are directly comparable across covariance structures fitted to the same fixed effects
+/// (`k_total = p_eff + n_cov_params`).
+/// Restore the Gaussian `-0.5 * (N - p) * ln(2*pi)` constant onto CurveBook's constant-omitted REML log-likelihood.
+pub(in crate::anova) fn reml_full_log_lik(reml_log_lik: f64, n_minus_p: f64) -> f64 {
+    reml_log_lik - 0.5 * n_minus_p * std::f64::consts::TAU.ln()
+}
+
+pub(in crate::anova) fn reml_aic_bic(reml_log_lik: f64, n_minus_p: f64, p_eff: usize, n_cov_params: usize) -> (f64, f64) {
+    let ll_full = reml_full_log_lik(reml_log_lik, n_minus_p);
+    let k_total = (p_eff + n_cov_params) as f64;
+    let aic = -2.0 * ll_full + 2.0 * k_total;
+    let bic = -2.0 * ll_full + n_minus_p.max(1.0).ln() * k_total;
+    (aic, bic)
+}
+
+pub(in crate::anova) struct RiClusterStats {
+    pub(in crate::anova) m_c: f64,
+    pub(in crate::anova) y_bar: f64,
+    pub(in crate::anova) x_bar: Vec<f64>,
+    pub(in crate::anova) xy_within: Vec<f64>,
+    pub(in crate::anova) xx_within: Vec<f64>,
+    pub(in crate::anova) within_rows: Vec<(Vec<f64>, f64)>,
+}
+
+#[derive(Debug, Clone)]
+pub(in crate::anova) enum RemlTermContrast {
+    /// Contiguous coordinate slice `beta_red[start..start+len] = 0` (exact when `rank(X) == p`).
+    Slice { name: String, start: usize, len: usize },
+    /// Explicit estimable Type III contrast matrix `L` (`q x p_eff`) mapped to the reduced basis
+    /// (`q == 0` marks an unestimable term emitting `df = 0, F = None, P = None`).
+    Matrix { name: String, l_mat: DenseMatrix },
+}
+
+pub(in crate::anova) enum RemlFisherQ {
+    Grid(Vec<Vec<DenseMatrix>>),
+    Contracted(DenseMatrix),
+    None,
+}
+
+pub(in crate::anova) struct OwnedRemlFisherMats {
+    pub(in crate::anova) info_e: DenseMatrix,
+    pub(in crate::anova) w_info_inv: Option<DenseMatrix>,
+    pub(in crate::anova) m_mats: Vec<DenseMatrix>,
+    pub(in crate::anova) q_term: RemlFisherQ,
+}
+
+pub(in crate::anova) struct KrTermContext<'a> {
+    pub(in crate::anova) phi: &'a DenseMatrix,
+    pub(in crate::anova) phi_a: &'a DenseMatrix,
+    pub(in crate::anova) beta: &'a [f64],
+    pub(in crate::anova) sigma2_e: f64,
+    pub(in crate::anova) w_info_inv: &'a DenseMatrix,
+    pub(in crate::anova) phi_m_phi: &'a [DenseMatrix],
+    pub(in crate::anova) n_minus_p: f64,
+}
+
+pub(in crate::anova) struct MultiVcEvalState {
+    pub(in crate::anova) ll: f64,
+    pub(in crate::anova) score: Vec<f64>,
+    pub(in crate::anova) ai: DenseMatrix,
+    pub(in crate::anova) beta: Vec<f64>,
+    pub(in crate::anova) phi: DenseMatrix,
+    pub(in crate::anova) vi: DenseMatrix,
+    pub(in crate::anova) p_mat: DenseMatrix,
+    pub(in crate::anova) vir: Vec<f64>,
+}
+
+pub(in crate::anova) fn symmetrize_dense(m: &DenseMatrix) -> Result<DenseMatrix, StatsError> {
+    let nr = m.nrows();
+    let nc = m.ncols();
+    if nr != nc {
+        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: nr, actual: nc }));
+    }
+    let mut data = checked_dense_vec(nr, nr)?;
+    for i in 0..nr {
+        data[i * nr + i] = m.get(i, i).unwrap_or(0.0);
+        for j in (i + 1)..nr {
+            let v = 0.5 * (m.get(i, j).unwrap_or(0.0) + m.get(j, i).unwrap_or(0.0));
+            data[i * nr + j] = v;
+            data[j * nr + i] = v;
+        }
+    }
+    Ok(DenseMatrix::from_row_major(nr, nr, data)?)
+}
+
+pub(in crate::anova) fn scale_dense(m: &DenseMatrix, factor: f64) -> Result<DenseMatrix, StatsError> {
+    let data: Vec<f64> = m.as_slice().iter().map(|&v| v * factor).collect();
+    Ok(DenseMatrix::from_row_major(m.nrows(), m.ncols(), data)?)
+}
+
+pub(in crate::anova) fn dense_sub(a: &DenseMatrix, b: &DenseMatrix) -> Result<DenseMatrix, StatsError> {
+    if a.nrows() != b.nrows() || a.ncols() != b.ncols() {
+        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: a.nrows(), actual: b.nrows() }));
+    }
+    let data: Vec<f64> = a.as_slice().iter().zip(b.as_slice().iter()).map(|(&x, &y)| x - y).collect();
+    Ok(DenseMatrix::from_row_major(a.nrows(), a.ncols(), data)?)
+}
+
+pub(in crate::anova) fn trace_product(a: &DenseMatrix, b: &DenseMatrix) -> f64 {
+    let n = a.nrows().min(b.ncols());
+    let k = a.ncols().min(b.nrows());
+    let mut acc = NeumaierSum::new();
+    for i in 0..n {
+        for j in 0..k {
+            acc.add(a.get(i, j).unwrap_or(0.0) * b.get(j, i).unwrap_or(0.0));
+        }
+    }
+    acc.total()
+}
+
+pub(in crate::anova) fn subblock_dense(m: &DenseMatrix, start: usize, len: usize) -> Result<DenseMatrix, StatsError> {
+    let mut data = Vec::with_capacity(len * len);
+    for r in 0..len {
+        for c in 0..len {
+            data.push(m.get(start + r, start + c).unwrap_or(0.0));
+        }
+    }
+    Ok(DenseMatrix::from_row_major(len, len, data)?)
+}
+
+pub(in crate::anova) fn invert_reml_info(info: &DenseMatrix) -> Result<DenseMatrix, StatsError> {
+    let sym = symmetrize_dense(info)?;
+    let r = sym.nrows();
+    // Diagonal equilibration prevents ill-conditioned variance-component scaling (large tau)
+    // from triggering false singularity fallback or dropping small Fisher eigenvalues.
+    let diag_scale: Vec<f64> = (0..r)
+        .map(|i| {
+            let v = sym.get(i, i).unwrap_or(0.0);
+            if v > 0.0 { v.sqrt() } else { 0.0 }
+        })
+        .collect();
+    let mut scaled_data = vec![0.0_f64; r * r];
+    for i in 0..r {
+        if diag_scale[i] == 0.0 {
+            continue;
+        }
+        for j in 0..r {
+            if diag_scale[j] == 0.0 {
+                continue;
+            }
+            scaled_data[i * r + j] = sym.get(i, j).unwrap_or(0.0) / (diag_scale[i] * diag_scale[j]);
+        }
+    }
+    let scaled = DenseMatrix::from_row_major(r, r, scaled_data)?;
+    let scaled_inv = if let Ok(chol) = cholesky(&scaled)
+        && let Ok(inv) = chol.inverse()
+    {
+        inv
+    } else {
+        let eig = sym_eigen(&scaled)?;
+        let max_ev = eig.eigenvalues.iter().copied().fold(0.0_f64, f64::max);
+        let tol = 1e-12 * max_ev.max(1e-30);
+        let mut inv_data = vec![0.0_f64; r * r];
+        for (k, &ev) in eig.eigenvalues.iter().enumerate() {
+            if ev <= tol {
+                continue;
+            }
+            let inv_ev = 1.0 / ev;
+            for i in 0..r {
+                let qi = eig.eigenvectors.get(i, k).unwrap_or(0.0);
+                for j in i..r {
+                    let qj = eig.eigenvectors.get(j, k).unwrap_or(0.0);
+                    let delta = qi * qj * inv_ev;
+                    inv_data[i * r + j] += delta;
+                    if i != j {
+                        inv_data[j * r + i] += delta;
+                    }
+                }
+            }
+        }
+        DenseMatrix::from_row_major(r, r, inv_data)?
+    };
+
+    let mut inv_data = vec![0.0_f64; r * r];
+    for i in 0..r {
+        if diag_scale[i] == 0.0 {
+            continue;
+        }
+        for j in 0..r {
+            if diag_scale[j] == 0.0 {
+                continue;
+            }
+            inv_data[i * r + j] = scaled_inv.get(i, j).unwrap_or(0.0) / (diag_scale[i] * diag_scale[j]);
+        }
+    }
+    Ok(DenseMatrix::from_row_major(r, r, inv_data)?)
+}
+
+pub(in crate::anova) fn ri_precompute_clusters(x: &DenseMatrix, y: &[f64], cluster_ids: &[usize]) -> Vec<RiClusterStats> {
+    let p = x.ncols();
+    let mut grouped = std::collections::BTreeMap::<usize, Vec<usize>>::new();
+    for (row_idx, &cid) in cluster_ids.iter().enumerate() {
+        grouped.entry(cid).or_default().push(row_idx);
+    }
+    let mut clusters = Vec::with_capacity(grouped.len());
+    for rows in grouped.into_values() {
+        let m_c = rows.len() as f64;
+        let mut sum_y = NeumaierSum::new();
+        let mut sum_x = vec![NeumaierSum::new(); p];
+        for &r in &rows {
+            sum_y.add(y[r]);
+            for j in 0..p {
+                sum_x[j].add(x.get(r, j).unwrap_or(0.0));
+            }
+        }
+        let y_bar = sum_y.total() / m_c;
+        let x_bar: Vec<f64> = sum_x.iter().map(|s| s.total() / m_c).collect();
+
+        let mut xy_within = vec![0.0_f64; p];
+        let mut xx_within = vec![0.0_f64; p * p];
+        let mut within_rows = Vec::with_capacity(rows.len());
+        for r in rows {
+            let dy = y[r] - y_bar;
+            let mut dx = Vec::with_capacity(p);
+            for j in 0..p {
+                dx.push(x.get(r, j).unwrap_or(0.0) - x_bar[j]);
+            }
+            for j in 0..p {
+                let dxj = dx[j];
+                xy_within[j] += dxj * dy;
+                for k in j..p {
+                    xx_within[j * p + k] += dxj * dx[k];
+                }
+            }
+            within_rows.push((dx, dy));
+        }
+        for j in 0..p {
+            for k in 0..j {
+                xx_within[j * p + k] = xx_within[k * p + j];
+            }
+        }
+        clusters.push(RiClusterStats { m_c, y_bar, x_bar, xy_within, xx_within, within_rows });
+    }
+    clusters
+}
+
+pub(in crate::anova) type RiProfileEval = (f64, f64, DenseMatrix, Vec<f64>);
+
+pub(in crate::anova) fn ri_eval_profile(
+    clusters: &[RiClusterStats],
+    p: usize,
+    n_minus_p: f64,
+    tau_raw: f64,
+    allow_negative: bool,
+) -> Result<RiProfileEval, StatsError> {
+    let tau = if allow_negative { tau_raw } else { tau_raw.max(0.0) };
+    let mut xtvx = vec![0.0_f64; p * p];
+    let mut xtvy = vec![0.0_f64; p];
+    let mut ln_det_v = 0.0_f64;
+
+    // Orthogonal within/between decomposition avoids catastrophic cancellation in V_c^{-1} = I - (tau / (1 + m_c * tau)) 1 1^T
+    // when cluster means dominate within-cluster spread and tau is very large.
+    for cl in clusters {
+        let factor = 1.0 + cl.m_c * tau;
+        if !factor.is_finite() || factor <= 1e-12 {
+            return Err(StatsError::InvalidParameter { name: "reml_tau", value: tau });
+        }
+        let a_c = 1.0 / factor;
+        let w_bet = cl.m_c * a_c;
+        ln_det_v += factor.ln();
+        for r_row in 0..p {
+            xtvy[r_row] += cl.xy_within[r_row] + w_bet * cl.x_bar[r_row] * cl.y_bar;
+            for c_col in r_row..p {
+                xtvx[r_row * p + c_col] += cl.xx_within[r_row * p + c_col] + w_bet * cl.x_bar[r_row] * cl.x_bar[c_col];
+            }
+        }
+    }
+    for r_row in 0..p {
+        for c_col in 0..r_row {
+            xtvx[r_row * p + c_col] = xtvx[c_col * p + r_row];
+        }
+    }
+    let xtvx_mat = DenseMatrix::from_row_major(p, p, xtvx)?;
+    let chol_x = cholesky(&xtvx_mat)?;
+    let ln_det_xtvx = chol_x.ln_det();
+    let xtvx_inv = chol_x.inverse()?;
+    let beta = chol_x.solve(&xtvy)?;
+
+    let mut rss_acc = NeumaierSum::new();
+    for cl in clusters {
+        let a_c = 1.0 / (1.0 + cl.m_c * tau);
+        let xb: f64 = cl.x_bar.iter().zip(beta.iter()).map(|(&x, &b)| x * b).sum();
+        let r_bar = cl.y_bar - xb;
+        rss_acc.add(cl.m_c * a_c * r_bar * r_bar);
+        for (dx, dy) in &cl.within_rows {
+            let dxb: f64 = dx.iter().zip(beta.iter()).map(|(&x, &b)| x * b).sum();
+            let r_in = *dy - dxb;
+            rss_acc.add(r_in * r_in);
+        }
+    }
+    let rss = rss_acc.total().max(1e-30);
+    let sigma2_e = rss / n_minus_p;
+    let ll = -0.5 * (n_minus_p * sigma2_e.ln() + ln_det_v + ln_det_xtvx + n_minus_p);
+    Ok((ll, sigma2_e, xtvx_inv, beta))
+}
+
+pub(in crate::anova) fn ri_build_fisher_mats(
+    clusters: &[RiClusterStats],
+    p: usize,
+    n_obs: usize,
+    tau: f64,
+    sigma2_e: f64,
+    phi_rel: &DenseMatrix,
+) -> Result<OwnedRemlFisherMats, StatsError> {
+    let mut m0 = vec![0.0_f64; p * p];
+    let mut m1 = vec![0.0_f64; p * p];
+    let mut q00 = vec![0.0_f64; p * p];
+    let mut q01 = vec![0.0_f64; p * p];
+    let mut q11 = vec![0.0_f64; p * p];
+    let mut sum_a2 = 0.0_f64;
+    let mut sum_ma2 = 0.0_f64;
+    let mut sum_m2a2 = 0.0_f64;
+
+    for cl in clusters {
+        let a_c = 1.0 / (1.0 + cl.m_c * tau);
+        let a2 = a_c * a_c;
+        let a3 = a2 * a_c;
+        let w_m0 = cl.m_c * a2;
+        let w_m1 = cl.m_c * cl.m_c * a2;
+        let w_q00 = cl.m_c * a3;
+        let w_q01 = cl.m_c * cl.m_c * a3;
+        let w_q11 = w_q01 * cl.m_c;
+        sum_a2 += a2;
+        sum_ma2 += cl.m_c * a2;
+        sum_m2a2 += cl.m_c * cl.m_c * a2;
+        for r in 0..p {
+            for c in r..p {
+                let idx = r * p + c;
+                let xx_in = cl.xx_within[idx];
+                let xbar_rc = cl.x_bar[r] * cl.x_bar[c];
+                m0[idx] += xx_in + w_m0 * xbar_rc;
+                m1[idx] += w_m1 * xbar_rc;
+                q00[idx] += xx_in + w_q00 * xbar_rc;
+                q01[idx] += w_q01 * xbar_rc;
+                q11[idx] += w_q11 * xbar_rc;
+            }
+        }
+    }
+    for mat in [&mut m0, &mut m1, &mut q00, &mut q01, &mut q11] {
+        for r in 0..p {
+            for c in 0..r {
+                mat[r * p + c] = mat[c * p + r];
+            }
+        }
+    }
+    let m0_mat = DenseMatrix::from_row_major(p, p, m0)?;
+    let m1_mat = DenseMatrix::from_row_major(p, p, m1)?;
+    let q00_mat = DenseMatrix::from_row_major(p, p, q00)?;
+    let q01_mat = DenseMatrix::from_row_major(p, p, q01)?;
+    let q11_mat = DenseMatrix::from_row_major(p, p, q11)?;
+
+    let tr_v2 = ((n_obs - clusters.len()) as f64) + sum_a2;
+    let m_rel = [&m0_mat, &m1_mat];
+    let q_rel = [[&q00_mat, &q01_mat], [&q01_mat, &q11_mat]];
+    let tr_vg_vg = [[tr_v2, sum_ma2], [sum_ma2, sum_m2a2]];
+    let mut ie_data = [0.0_f64; 4];
+    for r in 0..2 {
+        let pm_r = phi_rel.matmul(m_rel[r])?;
+        for s in r..2 {
+            let pm_s = phi_rel.matmul(m_rel[s])?;
+            let ie_rs = 0.5 * (tr_vg_vg[r][s] - 2.0 * trace_product(phi_rel, q_rel[r][s]) + trace_product(&pm_r, &pm_s));
+            ie_data[r * 2 + s] = ie_rs;
+            ie_data[s * 2 + r] = ie_rs;
+        }
+    }
+    let inv_s2 = 1.0 / sigma2_e;
+    let inv_s4 = inv_s2 * inv_s2;
+    let inv_s6 = inv_s4 * inv_s2;
+    let info_e = scale_dense(&DenseMatrix::from_row_major(2, 2, ie_data.to_vec())?, inv_s4)?;
+    let m_mats = vec![scale_dense(&m0_mat, inv_s4)?, scale_dense(&m1_mat, inv_s4)?];
+    let q01_s = scale_dense(&q01_mat, inv_s6)?;
+    let q_mats = vec![vec![scale_dense(&q00_mat, inv_s6)?, q01_s.clone()], vec![q01_s, scale_dense(&q11_mat, inv_s6)?]];
+    Ok(OwnedRemlFisherMats { info_e, w_info_inv: None, m_mats, q_term: RemlFisherQ::Grid(q_mats) })
+}
+
+pub(in crate::anova) fn kr_scale_and_df(qf: f64, a1: f64, a2: f64, nu_sat: f64, n_minus_p: f64) -> (f64, f64) {
+    if a2 <= 1e-14 || 1.0 - a2 / qf <= 1e-6 {
+        return (1.0, nu_sat);
+    }
+    let b_kr = (a1 + 6.0 * a2) / (2.0 * qf);
+    let g_kr = ((qf + 1.0) * a1 - (qf + 4.0) * a2) / ((qf + 2.0) * a2);
+    let den_c = 3.0 * qf + 2.0 * (1.0 - g_kr);
+    if den_c.abs() <= 1e-14 {
+        return (1.0, nu_sat);
+    }
+    let c1 = g_kr / den_c;
+    let c2 = (qf - g_kr) / den_c;
+    let c3 = (qf + 2.0 - g_kr) / den_c;
+    let e_star = 1.0 / (1.0 - a2 / qf);
+    let v_num = 1.0 + c1 * b_kr;
+    let v_den = (1.0 - c2 * b_kr).powi(2) * (1.0 - c3 * b_kr);
+    if v_num <= 0.0 || v_den <= 1e-6 {
+        return (1.0, nu_sat);
+    }
+    let v_star = (2.0 / qf) * (v_num / v_den);
+    let rho = v_star / (2.0 * e_star * e_star);
+    if qf * rho - 1.0 <= 1e-12 {
+        return (1.0 / e_star, n_minus_p);
+    }
+    let nu_kr = (4.0 + (qf + 2.0) / (qf * rho - 1.0)).clamp_or_lo(1.0, n_minus_p);
+    let lambda = if nu_kr > 2.0 { nu_kr / (e_star * (nu_kr - 2.0)) } else { 1.0 / e_star };
+    (lambda.max(0.0), nu_kr)
+}
+
+pub(in crate::anova) struct KrSatTermPair {
+    pub(in crate::anova) kr: FactorialAnovaTerm,
+    pub(in crate::anova) sat: FactorialAnovaTerm,
+    pub(in crate::anova) nu_sat: f64,
+    pub(in crate::anova) nu_kr: f64,
+}
+
+pub(in crate::anova) fn build_wald_term(term_name: &str, qf: f64, f_val: f64, nu: f64, sigma2_e: f64) -> Result<FactorialAnovaTerm, StatsError> {
+    let f_clean = f_val.max(0.0);
+    let p_val = f_sf(f_clean, qf, nu)?;
+    let ms = f_clean * sigma2_e;
+    let part_eta = if qf * f_clean + nu > 0.0 { Some((qf * f_clean) / (qf * f_clean + nu)) } else { Some(0.0) };
+    Ok(FactorialAnovaTerm {
+        name: term_name.to_owned(),
+        ss: ms * qf,
+        df: qf,
+        ms,
+        f_statistic: Some(f_clean),
+        p_value: Some(p_val),
+        den_df: Some(nu),
+        partial_eta_squared: part_eta,
+        eta_squared: None,
+    })
+}
+
+pub(in crate::anova) fn kr_single_term_df1(ctx: &KrTermContext<'_>, term_name: &str, col: usize) -> Result<KrSatTermPair, StatsError> {
+    let v = ctx.phi.get(col, col).unwrap_or(0.0).max(0.0);
+    let v_a_raw = ctx.phi_a.get(col, col).unwrap_or(v);
+    let v_a = if v_a_raw > 1e-12 * v { v_a_raw } else { v };
+    let b = ctx.beta[col];
+    let f_from_var = |var: f64| -> f64 {
+        if var > 0.0 {
+            (b * b) / var
+        } else if b != 0.0 {
+            f64::INFINITY
+        } else {
+            0.0
+        }
+    };
+    let f_kr = f_from_var(v_a);
+    let f_sat = f_from_var(v);
+    let nu = if ctx.phi_m_phi.is_empty() {
+        ctx.n_minus_p
+    } else {
+        let mut grad = Vec::with_capacity(ctx.phi_m_phi.len());
+        for pmp in ctx.phi_m_phi {
+            grad.push(pmp.get(col, col).unwrap_or(0.0));
+        }
+        let wg = ctx.w_info_inv.matvec(&grad)?;
+        let denom: f64 = grad.iter().zip(wg.iter()).map(|(&a, &c)| a * c).sum();
+        if denom > 1e-30 * v * v { (2.0 * v * v / denom).clamp_or_lo(1.0, ctx.n_minus_p) } else { ctx.n_minus_p }
+    };
+    let kr = build_wald_term(term_name, 1.0, f_kr, nu, ctx.sigma2_e)?;
+    let sat = build_wald_term(term_name, 1.0, f_sat, nu, ctx.sigma2_e)?;
+    Ok(KrSatTermPair { kr, sat, nu_sat: nu, nu_kr: nu })
+}
+
+pub(in crate::anova) fn kr_single_contrast_df1(ctx: &KrTermContext<'_>, term_name: &str, l_vec: &[f64]) -> Result<KrSatTermPair, StatsError> {
+    let phi_l = ctx.phi.matvec(l_vec)?;
+    let v: f64 = l_vec.iter().zip(phi_l.iter()).map(|(&a, &b)| a * b).sum::<f64>().max(0.0);
+    let phi_a_l = ctx.phi_a.matvec(l_vec)?;
+    let v_a_raw: f64 = l_vec.iter().zip(phi_a_l.iter()).map(|(&a, &b)| a * b).sum();
+    let v_a = if v_a_raw > 1e-12 * v { v_a_raw } else { v };
+    let b: f64 = l_vec.iter().zip(ctx.beta.iter()).map(|(&a, &c)| a * c).sum();
+    let f_from_var = |var: f64| -> f64 {
+        if var > 0.0 {
+            (b * b) / var
+        } else if b != 0.0 {
+            f64::INFINITY
+        } else {
+            0.0
+        }
+    };
+    let f_kr = f_from_var(v_a);
+    let f_sat = f_from_var(v);
+    let nu = if ctx.phi_m_phi.is_empty() {
+        ctx.n_minus_p
+    } else {
+        let mut grad = Vec::with_capacity(ctx.phi_m_phi.len());
+        for pmp in ctx.phi_m_phi {
+            let pmp_l = pmp.matvec(l_vec)?;
+            grad.push(l_vec.iter().zip(pmp_l.iter()).map(|(&a, &c)| a * c).sum());
+        }
+        let wg = ctx.w_info_inv.matvec(&grad)?;
+        let denom: f64 = grad.iter().zip(wg.iter()).map(|(&a, &c)| a * c).sum();
+        if denom > 1e-30 * v * v { (2.0 * v * v / denom).clamp_or_lo(1.0, ctx.n_minus_p) } else { ctx.n_minus_p }
+    };
+    let kr = build_wald_term(term_name, 1.0, f_kr, nu, ctx.sigma2_e)?;
+    let sat = build_wald_term(term_name, 1.0, f_sat, nu, ctx.sigma2_e)?;
+    Ok(KrSatTermPair { kr, sat, nu_sat: nu, nu_kr: nu })
+}
+
+fn kr_multi_from_projected(
+    ctx: &KrTermContext<'_>,
+    term_name: &str,
+    beta_sub: &[f64],
+    sigma: &DenseMatrix,
+    sigma_a: &DenseMatrix,
+    d_mats: &[DenseMatrix],
+) -> Result<KrSatTermPair, StatsError> {
+    let q = beta_sub.len();
+    let qf = q as f64;
+    let inv_a = match cholesky(sigma_a).and_then(|c| c.inverse()) {
+        Ok(inv) => inv,
+        Err(_) => invert_reml_info(sigma_a)?,
+    };
+    let inv_b = inv_a.matvec(beta_sub)?;
+    let quad: f64 = beta_sub.iter().zip(inv_b.iter()).map(|(&b, &ib)| b * ib).sum();
+    let f_raw = (quad / qf).max(0.0);
+
+    let sigma_inv = invert_reml_info(sigma)?;
+    let inv_b_sat = sigma_inv.matvec(beta_sub)?;
+    let quad_sat: f64 = beta_sub.iter().zip(inv_b_sat.iter()).map(|(&b, &ib)| b * ib).sum();
+    let f_sat = (quad_sat / qf).max(0.0);
+
+    let n_vc = d_mats.len();
+    if n_vc == 0 {
+        let kr = build_wald_term(term_name, qf, f_raw, ctx.n_minus_p, ctx.sigma2_e)?;
+        let sat = build_wald_term(term_name, qf, f_sat, ctx.n_minus_p, ctx.sigma2_e)?;
+        return Ok(KrSatTermPair { kr, sat, nu_sat: ctx.n_minus_p, nu_kr: ctx.n_minus_p });
+    }
+
+    // Fai & Cornelius (1996) Satterthwaite df via spectral decomposition of L Phi L^T.
+    let eig = sym_eigen(sigma)?;
+    let mut nu_modes = Vec::with_capacity(q);
+    for m in 0..q {
+        let v_m = eig.eigenvalues[m];
+        if v_m <= 1e-30 {
+            nu_modes.push(ctx.n_minus_p);
+            continue;
+        }
+        let mut u_m = Vec::with_capacity(q);
+        for r in 0..q {
+            u_m.push(eig.eigenvectors.get(r, m).unwrap_or(0.0));
+        }
+        let mut grad_m = Vec::with_capacity(n_vc);
+        for d_sub in d_mats {
+            let sv = d_sub.matvec(&u_m)?;
+            grad_m.push(u_m.iter().zip(sv.iter()).map(|(&a, &b)| a * b).sum());
+        }
+        let wg = ctx.w_info_inv.matvec(&grad_m)?;
+        let denom_m: f64 = grad_m.iter().zip(wg.iter()).map(|(&a, &b)| a * b).sum();
+        let nu_m = if denom_m > 1e-30 * v_m * v_m { 2.0 * v_m * v_m / denom_m } else { ctx.n_minus_p };
+        nu_modes.push(nu_m);
+    }
+    let nu_sat = if nu_modes.iter().all(|&nm| nm > 2.0) {
+        let e_fc: f64 = nu_modes.iter().map(|&nm| nm / (nm - 2.0)).sum();
+        if e_fc > qf + 1e-12 { (2.0 * e_fc / (e_fc - qf)).clamp_or_lo(1.0, ctx.n_minus_p) } else { ctx.n_minus_p }
+    } else {
+        nu_modes.iter().copied().fold(ctx.n_minus_p, f64::min).clamp_or_lo(1.0, ctx.n_minus_p)
+    };
+
+    // Kenward & Roger (1997, Biometrics 53:985 Eq. (6)) scaled F* and denominator df.
+    let mut t_mats = Vec::with_capacity(n_vc);
+    let mut tr_t = Vec::with_capacity(n_vc);
+    for d_sub in d_mats {
+        let ti = sigma_inv.matmul(d_sub)?;
+        let mut tr = 0.0_f64;
+        for k in 0..q {
+            tr += ti.get(k, k).unwrap_or(0.0);
+        }
+        tr_t.push(tr);
+        t_mats.push(ti);
+    }
+    let mut a1 = 0.0_f64;
+    let mut a2 = 0.0_f64;
+    for i in 0..n_vc {
+        for j in 0..n_vc {
+            let wij = ctx.w_info_inv.get(i, j).unwrap_or(0.0);
+            a1 += wij * tr_t[i] * tr_t[j];
+            a2 += wij * trace_product(&t_mats[i], &t_mats[j]);
+        }
+    }
+    let (lambda_kr, nu_kr) = kr_scale_and_df(qf, a1, a2, nu_sat, ctx.n_minus_p);
+    let f_kr = (lambda_kr * f_raw).max(0.0);
+    let kr = build_wald_term(term_name, qf, f_kr, nu_kr, ctx.sigma2_e)?;
+    let sat = build_wald_term(term_name, qf, f_sat, nu_sat, ctx.sigma2_e)?;
+    Ok(KrSatTermPair { kr, sat, nu_sat, nu_kr })
+}
+
+pub(in crate::anova) fn kr_multi_term_df(ctx: &KrTermContext<'_>, term_name: &str, start: usize, q: usize) -> Result<KrSatTermPair, StatsError> {
+    let sigma = symmetrize_dense(&subblock_dense(ctx.phi, start, q)?)?;
+    let sigma_a = symmetrize_dense(&subblock_dense(ctx.phi_a, start, q)?)?;
+    let beta_sub = &ctx.beta[start..(start + q)];
+    let mut d_mats = Vec::with_capacity(ctx.phi_m_phi.len());
+    for pmp in ctx.phi_m_phi {
+        d_mats.push(subblock_dense(pmp, start, q)?);
+    }
+    kr_multi_from_projected(ctx, term_name, beta_sub, &sigma, &sigma_a, &d_mats)
+}
+
+pub(in crate::anova) fn kr_multi_contrast_df(ctx: &KrTermContext<'_>, term_name: &str, l_mat: &DenseMatrix) -> Result<KrSatTermPair, StatsError> {
+    let lt = l_mat.transpose();
+    let sigma = symmetrize_dense(&l_mat.matmul(ctx.phi)?.matmul(&lt)?)?;
+    let sigma_a = symmetrize_dense(&l_mat.matmul(ctx.phi_a)?.matmul(&lt)?)?;
+    let beta_sub = l_mat.matvec(ctx.beta)?;
+    let mut d_mats = Vec::with_capacity(ctx.phi_m_phi.len());
+    for pmp in ctx.phi_m_phi {
+        d_mats.push(symmetrize_dense(&l_mat.matmul(pmp)?.matmul(&lt)?)?);
+    }
+    kr_multi_from_projected(ctx, term_name, &beta_sub, &sigma, &sigma_a, &d_mats)
+}
+
+pub(in crate::anova) type RemlWaldTermsOut = (Vec<FactorialAnovaTerm>, Vec<f64>, Vec<f64>);
+
+pub(in crate::anova) struct RemlContrastCore {
+    pub(in crate::anova) beta: Vec<f64>,
+    pub(in crate::anova) phi: DenseMatrix,
+    pub(in crate::anova) phi_a: DenseMatrix,
+    pub(in crate::anova) w_info_inv: DenseMatrix,
+    pub(in crate::anova) phi_m_phi: Vec<DenseMatrix>,
+    pub(in crate::anova) n_minus_p: f64,
+    pub(in crate::anova) y_scale: f64,
+    pub(in crate::anova) col_map: Vec<Option<usize>>,
+    pub(in crate::anova) df_method: MixedModelDfMethod,
+}
+
+fn unestimable_wald_term(name: &str) -> FactorialAnovaTerm {
+    FactorialAnovaTerm {
+        name: name.to_owned(),
+        ss: 0.0,
+        df: 0.0,
+        ms: 0.0,
+        f_statistic: None,
+        p_value: None,
+        den_df: None,
+        partial_eta_squared: None,
+        eta_squared: None,
+    }
+}
+
+fn compute_kr_phi_a(phi: &DenseMatrix, w_info_inv: &DenseMatrix, fisher: &OwnedRemlFisherMats) -> Result<DenseMatrix, StatsError> {
+    let p = phi.nrows();
+    let n_vc = fisher.m_mats.len();
+    if n_vc == 0 || matches!(fisher.q_term, RemlFisherQ::None) {
+        return Ok(phi.clone());
+    }
+    let mut q_weighted_data = checked_dense_vec(p, p)?;
+    match &fisher.q_term {
+        RemlFisherQ::Grid(q_mats) => {
+            for r in 0..n_vc {
+                for s in 0..n_vc {
+                    let wrs = w_info_inv.get(r, s).unwrap_or(0.0);
+                    if wrs == 0.0 {
+                        continue;
+                    }
+                    for (dst, &val) in q_weighted_data.iter_mut().zip(q_mats[r][s].as_slice().iter()) {
+                        *dst += wrs * val;
+                    }
+                }
+            }
+        }
+        RemlFisherQ::Contracted(q_w) => {
+            q_weighted_data.copy_from_slice(q_w.as_slice());
+        }
+        RemlFisherQ::None => return Ok(phi.clone()),
+    }
+    // Subtract sum_{r, s} W_{rs} M_r Phi M_s = sum_r M_r Phi (sum_s W_{rs} M_s) in O(n_vc * p^3).
+    let mut m_phi_m_sum = checked_dense_vec(p, p)?;
+    for r in 0..n_vc {
+        let mut s_r_data = checked_dense_vec(p, p)?;
+        let mut any_nz = false;
+        for s in 0..n_vc {
+            let wrs = w_info_inv.get(r, s).unwrap_or(0.0);
+            if wrs == 0.0 {
+                continue;
+            }
+            any_nz = true;
+            for (dst, &val) in s_r_data.iter_mut().zip(fisher.m_mats[s].as_slice().iter()) {
+                *dst += wrs * val;
+            }
+        }
+        if !any_nz {
+            continue;
+        }
+        let s_r = DenseMatrix::from_row_major(p, p, s_r_data)?;
+        let prod = fisher.m_mats[r].matmul(phi)?.matmul(&s_r)?;
+        for (dst, &val) in m_phi_m_sum.iter_mut().zip(prod.as_slice().iter()) {
+            *dst += val;
+        }
+    }
+    let inner_data: Vec<f64> = q_weighted_data.iter().zip(m_phi_m_sum.iter()).map(|(&q, &m)| q - m).collect();
+    let inner = DenseMatrix::from_row_major(p, p, inner_data)?;
+    let lambda = phi.matmul(&inner)?.matmul(phi)?;
+    let phi_a_raw: Vec<f64> = phi.as_slice().iter().zip(lambda.as_slice().iter()).map(|(&a, &l)| a + 2.0 * l).collect();
+    let phi_a_sym = symmetrize_dense(&DenseMatrix::from_row_major(p, p, phi_a_raw)?)?;
+    Ok(if cholesky(&phi_a_sym).is_ok() { phi_a_sym } else { phi.clone() })
+}
+
+pub(in crate::anova) fn eval_reml_wald_terms_for_df(
+    phi: &DenseMatrix,
+    beta: &[f64],
+    sigma2_e: f64,
+    fisher: &OwnedRemlFisherMats,
+    terms: &[RemlTermContrast],
+    n_minus_p: f64,
+    df_method: MixedModelDfMethod,
+) -> Result<(RemlWaldTermsOut, RemlContrastCore), StatsError> {
+    let n_vc = fisher.m_mats.len();
+    let p = phi.nrows();
+    let w_info_inv = if n_vc == 0 {
+        DenseMatrix::zeros(0, 0)?
+    } else if let Some(ref pre_inv) = fisher.w_info_inv {
+        pre_inv.clone()
+    } else {
+        invert_reml_info(&fisher.info_e)?
+    };
+    let mut phi_m_phi = Vec::with_capacity(n_vc);
+    for m_mat in &fisher.m_mats {
+        phi_m_phi.push(symmetrize_dense(&phi.matmul(m_mat)?.matmul(phi)?)?);
+    }
+    let phi_a = compute_kr_phi_a(phi, &w_info_inv, fisher)?;
+    let ctx = KrTermContext { phi, phi_a: &phi_a, beta, sigma2_e, w_info_inv: &w_info_inv, phi_m_phi: &phi_m_phi, n_minus_p };
+
+    let mut fixed_terms = Vec::with_capacity(terms.len());
+    let mut satt_dfs = Vec::with_capacity(terms.len());
+    let mut kr_dfs = Vec::with_capacity(terms.len());
+    for term in terms {
+        let pair_opt = match term {
+            RemlTermContrast::Slice { name, start, len } => {
+                if *len == 0 || start.checked_add(*len).is_none_or(|end| end > p) {
+                    None
+                } else if *len == 1 {
+                    Some(kr_single_term_df1(&ctx, name, *start)?)
+                } else {
+                    Some(kr_multi_term_df(&ctx, name, *start, *len)?)
+                }
+            }
+            RemlTermContrast::Matrix { name, l_mat } => {
+                let q = l_mat.nrows();
+                if q == 0 || l_mat.ncols() != p {
+                    None
+                } else if q == 1 {
+                    let row: Vec<f64> = (0..p).map(|c| l_mat.get(0, c).unwrap_or(0.0)).collect();
+                    Some(kr_single_contrast_df1(&ctx, name, &row)?)
+                } else {
+                    Some(kr_multi_contrast_df(&ctx, name, l_mat)?)
+                }
+            }
+        };
+        if let Some(pair) = pair_opt {
+            fixed_terms.push(match df_method {
+                MixedModelDfMethod::KenwardRoger => pair.kr,
+                MixedModelDfMethod::Satterthwaite => pair.sat,
+            });
+            satt_dfs.push(pair.nu_sat);
+            kr_dfs.push(pair.nu_kr);
+        } else {
+            let name = match term {
+                RemlTermContrast::Slice { name, .. } | RemlTermContrast::Matrix { name, .. } => name.as_str(),
+            };
+            fixed_terms.push(unestimable_wald_term(name));
+            satt_dfs.push(f64::NAN);
+            kr_dfs.push(f64::NAN);
+        }
+    }
+    let core = RemlContrastCore {
+        beta: beta.to_vec(),
+        phi: phi.clone(),
+        phi_a,
+        w_info_inv,
+        phi_m_phi,
+        n_minus_p,
+        y_scale: 1.0,
+        col_map: (0..p).map(Some).collect(),
+        df_method,
+    };
+    Ok(((fixed_terms, satt_dfs, kr_dfs), core))
+}
