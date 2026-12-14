@@ -76,7 +76,8 @@ pub use randomize::{
     sample_row_indices, simulate_distribution_columns,
 };
 pub use simulate::{
-    XySimulationReport, evaluate_equation, simulate_column_sheet, simulate_contingency_2x2, simulate_xy_sheet, simulate_xy_sheet_with_report,
+    XySimulationReport, XySimulationSpec, evaluate_equation, simulate_column_sheet, simulate_contingency_2x2, simulate_xy_sheet,
+    simulate_xy_sheet_with_report,
 };
 pub use spline::{
     CubicPiece, FittedCurveModel, SmoothingSplineFit, execute_spline_lowess, execute_spline_lowess_cancellable, fit_akima_subspline,

@@ -247,21 +247,35 @@ pub struct XySimulationReport {
     pub warnings: Vec<String>,
 }
 
+/// Configuration for deterministic XY curve simulation ([`simulate_xy_sheet`], [`simulate_xy_sheet_with_report`]).
+#[derive(Debug, Clone, Copy)]
+pub struct XySimulationSpec<'a> {
+    /// Number of X rows to generate (`1..=MAX_ROWS`).
+    pub row_count: usize,
+    /// Number of Y replicates per row (`1..=MAX_SUBCOLUMNS`).
+    pub replicates: usize,
+    /// Lower X endpoint (inclusive, finite).
+    pub x_min: f64,
+    /// Upper X endpoint (inclusive, finite).
+    pub x_max: f64,
+    /// Built-in equation identifier or `"expr: ..."` custom formula.
+    pub equation_id: &'a str,
+    /// Named equation parameter values.
+    pub parameters: &'a [(String, f64)],
+    /// Observation noise model.
+    pub noise: SimulationNoise,
+}
+
 /// Deterministically simulate an XY [`DataSheet`] from a built-in equation or `expr:` formula,
 /// returning both the generated sheet and a structured report of any skipped rows/observations.
-#[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
+#[allow(clippy::cast_precision_loss)]
 pub fn simulate_xy_sheet_with_report(
     sheet_id: &str,
     title: &str,
     seed: u64,
-    row_count: usize,
-    replicates: usize,
-    x_min: f64,
-    x_max: f64,
-    equation_id: &str,
-    parameters: &[(String, f64)],
-    noise: SimulationNoise,
+    spec: &XySimulationSpec<'_>,
 ) -> Result<XySimulationReport, TransformError> {
+    let &XySimulationSpec { row_count, replicates, x_min, x_max, equation_id, parameters, noise } = spec;
     if row_count == 0 || row_count > MAX_ROWS {
         validate_rows(row_count)?;
         if row_count == 0 {
@@ -355,20 +369,8 @@ pub fn simulate_xy_sheet_with_report(
 }
 
 /// Deterministically simulate an XY [`DataSheet`] from a built-in equation or `expr:` formula.
-#[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
-pub fn simulate_xy_sheet(
-    sheet_id: &str,
-    title: &str,
-    seed: u64,
-    row_count: usize,
-    replicates: usize,
-    x_min: f64,
-    x_max: f64,
-    equation_id: &str,
-    parameters: &[(String, f64)],
-    noise: SimulationNoise,
-) -> Result<DataSheet, TransformError> {
-    simulate_xy_sheet_with_report(sheet_id, title, seed, row_count, replicates, x_min, x_max, equation_id, parameters, noise).map(|r| r.sheet)
+pub fn simulate_xy_sheet(sheet_id: &str, title: &str, seed: u64, spec: &XySimulationSpec<'_>) -> Result<DataSheet, TransformError> {
+    simulate_xy_sheet_with_report(sheet_id, title, seed, spec).map(|r| r.sheet)
 }
 
 /// Deterministically simulate a `2 × 2` [`ContingencyTable`] [`DataSheet`] under one of the four
@@ -854,7 +856,9 @@ mod tests {
     }
 
     fn sim(seed: u64, shape: (usize, usize), xr: (f64, f64), eq: &str, ps: &[(&str, f64)], noise: Sn) -> Result<DataSheet, TransformError> {
-        simulate_xy_sheet("sim", "Sim", seed, shape.0, shape.1, xr.0, xr.1, eq, &params(ps), noise)
+        let owned = params(ps);
+        let spec = XySimulationSpec { row_count: shape.0, replicates: shape.1, x_min: xr.0, x_max: xr.1, equation_id: eq, parameters: &owned, noise };
+        simulate_xy_sheet("sim", "Sim", seed, &spec)
     }
 
     #[test]
@@ -907,7 +911,21 @@ mod tests {
         th::assert_close(evaluate_equation("one_site_specific_binding", 4.0, &bind_p).unwrap(), 60.0, 1e-12);
         assert!(matches!(evaluate_equation("one_site_specific_binding", -1.0, &bind_p), Err(TransformError::EvalError { .. })));
         assert!(matches!(evaluate_equation("one_site_specific_binding", 1.0, &params(&[("Kd", 0.0)])), Err(TransformError::InvalidSpec { .. })));
-        let s4 = simulate_xy_sheet("sim-4pl", "4PL", 42, 10, 2, -9.0, -3.0, "log_agonist_vs_response_4pl", &p4, Sn::None).unwrap();
+        let s4 = simulate_xy_sheet(
+            "sim-4pl",
+            "4PL",
+            42,
+            &XySimulationSpec {
+                row_count: 10,
+                replicates: 2,
+                x_min: -9.0,
+                x_max: -3.0,
+                equation_id: "log_agonist_vs_response_4pl",
+                parameters: &p4,
+                noise: Sn::None,
+            },
+        )
+        .unwrap();
         assert_eq!(s4.archetype.row_count(), 10);
     }
 

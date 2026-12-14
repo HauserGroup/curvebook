@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::parametric::{unpaired_t_test, welch_t_test};
 use crate::error::StatsError;
-use crate::multiplicity::{MultiplicityProcedure, adjust_p_values};
+use crate::multiplicity::{MultiplicityProcedure, adjust_p_values, validate_raw_p_procedure};
 
 /// Single row comparison entry for multiple *t*-tests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -41,35 +41,6 @@ pub struct MultipleRowTestEntry {
     pub significant: bool,
 }
 
-/// Reject ANOVA-specific pairwise/post-hoc procedures that are undefined for raw-P row families.
-pub(super) fn validate_raw_p_multiplicity_procedure(procedure: MultiplicityProcedure) -> Result<(), StatsError> {
-    match procedure {
-        MultiplicityProcedure::TukeyKramer
-        | MultiplicityProcedure::NewmanKeuls
-        | MultiplicityProcedure::Duncan
-        | MultiplicityProcedure::Scheffe
-        | MultiplicityProcedure::Dunnett { .. }
-        | MultiplicityProcedure::DunnettT3
-        | MultiplicityProcedure::GamesHowell
-        | MultiplicityProcedure::DunnRankSum
-        | MultiplicityProcedure::LinearTrend
-        | MultiplicityProcedure::TamhaneT2 => Err(StatsError::IncompatibleAnalysisSpec {
-            expected: "raw p-value multiplicity procedure (None, Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, BenjaminiHochbergFdr, BenjaminiYekutieliFdr, or TwoStageBkyFdr)",
-        }),
-        MultiplicityProcedure::None
-        | MultiplicityProcedure::FisherLsd
-        | MultiplicityProcedure::Sidak
-        | MultiplicityProcedure::Bonferroni
-        | MultiplicityProcedure::HolmSidak
-        | MultiplicityProcedure::HolmBonferroni
-        | MultiplicityProcedure::Hochberg
-        | MultiplicityProcedure::Hommel
-        | MultiplicityProcedure::BenjaminiHochbergFdr
-        | MultiplicityProcedure::BenjaminiYekutieliFdr
-        | MultiplicityProcedure::TwoStageBkyFdr => Ok(()),
-    }
-}
-
 /// Run one unpaired or Welch *t*-test per row across two replicate groups and apply multiplicity.
 ///
 /// Each row uses [`unpaired_t_test`] (Student 1908) or [`welch_t_test`] (Welch 1947); the adjustment
@@ -85,7 +56,7 @@ pub fn multiple_row_t_tests(
     procedure: MultiplicityProcedure,
     threshold: f64,
 ) -> Result<Vec<MultipleRowTestEntry>, StatsError> {
-    validate_raw_p_multiplicity_procedure(procedure)?;
+    validate_raw_p_procedure(procedure)?;
     if !threshold.is_finite() || threshold <= 0.0 || threshold >= 1.0 {
         return Err(StatsError::InvalidParameter { name: "threshold", value: threshold });
     }

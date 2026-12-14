@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, ChecklistStatus, CurveSamplePoint, DataSheet, FittedCurveOverlay, FormulaTerm, GlmDispersionMode, GlmFamily,
     GlmSpec, GlmWeightSpec, ModelFormulaSpec, ObservationAccounting, ObservationAccountingKind, PValueFormat, PassingBablokSpec, RegressionCiMethod,
-    ResultCell, ResultSheet, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, VariableColumn, VariableRole, WeightingScheme, XColumnMode,
+    ResultCell, ResultSheet, ResultTabKind, SubcolumnMode, TableArchetype, VariableColumn, VariableRole, WeightingScheme, XColumnMode,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
@@ -56,12 +56,12 @@ use crate::formula_design::{
     remap_formula_columns, resolve_mv_categorical_levels, validate_formula_predictor_columns,
 };
 use crate::glm_ext::{
-    GlmRowDiagnostics, LinearTermsContext, accumulate_glm_grad_and_info, accumulate_weighted_xtx, build_linear_terms, compute_glm_sandwich_cov,
-    compute_hosmer_lemeshow_bins, compute_logistic_diagnostics, compute_negbin_diagnostics, compute_poisson_diagnostics, compute_vifs,
-    dense_cov_to_correlation_rows, drop_matrix_columns, multiple_linear_regression_weighted, predict_linear_oos, predict_logistic_oos,
+    GlmRowDiagnostics, HosmerLemeshowBin, LinearTermsContext, accumulate_glm_grad_and_info, accumulate_weighted_xtx, build_linear_terms,
+    compute_glm_sandwich_cov, compute_hosmer_lemeshow_bins, compute_logistic_diagnostics, compute_negbin_diagnostics, compute_poisson_diagnostics,
+    compute_vifs, dense_cov_to_correlation_rows, drop_matrix_columns, multiple_linear_regression_weighted, predict_linear_oos, predict_logistic_oos,
     predict_poisson_oos, profile_ci_logistic_cancellable, profile_ci_negbin_cancellable, profile_ci_poisson_cancellable, resolve_glm_weights,
 };
-use crate::roc::{RocCiMethod, roc_curve_analysis};
+use crate::roc::{RocCiMethod, RocResult, roc_curve_analysis};
 
 // ============================================================================
 // Typed Outputs
@@ -966,6 +966,8 @@ struct LogisticFitBundle {
     beta_cis: Vec<(f64, f64)>,
     used_profile_ci: bool,
     cox_snell_r2: f64,
+    roc: Option<RocResult>,
+    hl_bins: Vec<HosmerLemeshowBin>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1081,11 +1083,12 @@ fn multiple_logistic_regression_with_options(
     let mean_p0: f64 = probs_final.iter().zip(y_binary.iter()).filter(|(_, y)| **y == 0.0).map(|(pr, _)| *pr).sum::<f64>() / ((n - n_events) as f64);
     let tjur_r2 = (mean_p1 - mean_p0).clamp_or_lo(0.0, 1.0);
 
-    let (hl_chi2, hl_df, hl_p) = hosmer_lemeshow_test(y_binary, &probs_final, 10)?;
+    let (hl_chi2, hl_df, hl_p, hl_bins) = hosmer_lemeshow_test(y_binary, &probs_final, 10)?;
 
     let ctrls: Vec<f64> = probs_final.iter().zip(y_binary.iter()).filter(|(_, y)| **y == 0.0).map(|(p, _)| *p).collect();
     let cases: Vec<f64> = probs_final.iter().zip(y_binary.iter()).filter(|(_, y)| **y == 1.0).map(|(p, _)| *p).collect();
-    let roc_auc = roc_curve_analysis(&ctrls, &cases, RocCiMethod::DeLong, confidence).ok().map(|r| r.auc);
+    let roc = roc_curve_analysis(&ctrls, &cases, RocCiMethod::DeLong, confidence).ok();
+    let roc_auc = roc.as_ref().map(|r| r.auc);
 
     let result = MultipleLogisticResult {
         n,
@@ -1112,7 +1115,7 @@ fn multiple_logistic_regression_with_options(
         roc_auc,
         predicted_probs: probs_final,
     };
-    Ok(LogisticFitBundle { result, cov_canonical, cov_effective, beta_cis, used_profile_ci, cox_snell_r2: cox_snell })
+    Ok(LogisticFitBundle { result, cov_canonical, cov_effective, beta_cis, used_profile_ci, cox_snell_r2: cox_snell, roc, hl_bins })
 }
 
 fn resolve_glm_beta_cis(
@@ -1169,10 +1172,10 @@ fn build_glm_term_estimates(
     Ok(terms)
 }
 
-fn hosmer_lemeshow_test(y: &[f64], probs: &[f64], g_groups: usize) -> Result<(f64, f64, f64), StatsError> {
+fn hosmer_lemeshow_test(y: &[f64], probs: &[f64], g_groups: usize) -> Result<(f64, f64, f64, Vec<HosmerLemeshowBin>), StatsError> {
     let bins = compute_hosmer_lemeshow_bins(y, probs, g_groups);
     if bins.len() < 3 {
-        return Ok((f64::NAN, f64::NAN, f64::NAN));
+        return Ok((f64::NAN, f64::NAN, f64::NAN, bins));
     }
     let mut chi2 = 0.0_f64;
     let mut actual_bins = 0_usize;
@@ -1188,11 +1191,11 @@ fn hosmer_lemeshow_test(y: &[f64], probs: &[f64], g_groups: usize) -> Result<(f6
         }
     }
     if actual_bins < 3 {
-        return Ok((f64::NAN, f64::NAN, f64::NAN));
+        return Ok((f64::NAN, f64::NAN, f64::NAN, bins));
     }
     let df = (actual_bins - 2) as f64;
     let p_val = chi2_sf(chi2, df)?;
-    Ok((chi2, df, p_val))
+    Ok((chi2, df, p_val, bins))
 }
 
 fn fisher_null_diagonal(x: &DenseMatrix, w_null: f64) -> Vec<f64> {
@@ -3572,13 +3575,6 @@ pub fn run_passing_bablok_analysis_cancellable(
     Ok(out)
 }
 
-/// Execute Passing–Bablok nonparametric regression against a [`DataSheet`] at confidence `conf`.
-pub fn execute_passing_bablok(sheet: &DataSheet, spec: &PassingBablokSpec, conf: ConfidenceLevel) -> Result<ResultSheet, StatsError> {
-    let mut analysis = AnalysisSpec::new(SheetId::new("passing-bablok"), sheet.id.clone(), AnalysisKind::PassingBablok(*spec))?;
-    analysis.confidence_level = conf;
-    run_passing_bablok_analysis(sheet, &analysis, spec)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn append_linear_type_iii_tab(
     out: &mut ResultSheet,
@@ -4176,14 +4172,12 @@ fn populate_logistic_glm_sheet(
         push_scalar(out, "ROC AUC", None, auc);
     }
 
-    let roc_ctrls: Vec<f64> = res.predicted_probs.iter().zip(design.y_vec.iter()).filter(|(_, y)| **y == 0.0).map(|(p, _)| *p).collect();
-    let roc_cases: Vec<f64> = res.predicted_probs.iter().zip(design.y_vec.iter()).filter(|(_, y)| **y == 1.0).map(|(p, _)| *p).collect();
     let mut roc_tab = TabBuilder::new("glm-logistic-roc", "Logistic ROC curve coordinates", ResultTabKind::CurveCoordinates).headers([
         "1 - Specificity",
         "Sensitivity",
         "Cutoff",
     ]);
-    if let Ok(roc) = roc_curve_analysis(&roc_ctrls, &roc_cases, RocCiMethod::DeLong, confidence) {
+    if let Some(roc) = bundle.roc.as_ref() {
         let mut curve_pts = Vec::with_capacity(roc.points.len());
         for (idx, pt) in roc.points.iter().enumerate() {
             curve_pts.push(CurveSamplePoint {
@@ -4262,7 +4256,6 @@ fn populate_logistic_glm_sheet(
     out.tabs.push(pred_tab.build());
     out.tabs.push(roc_tab.build());
 
-    let cal_bins = compute_hosmer_lemeshow_bins(&design.y_vec, &res.predicted_probs, 10);
     let mut cal_tab = TabBuilder::new("glm-logistic-calibration", "Hosmer-Lemeshow calibration bins", ResultTabKind::Diagnostics).headers([
         "N",
         "Observed events",
@@ -4270,7 +4263,7 @@ fn populate_logistic_glm_sheet(
         "Observed rate",
         "Expected rate",
     ]);
-    for bin in &cal_bins {
+    for bin in &bundle.hl_bins {
         cal_tab.push_row(
             bin.label.clone(),
             [

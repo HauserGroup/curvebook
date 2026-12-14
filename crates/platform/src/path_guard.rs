@@ -79,12 +79,8 @@ impl WorkdirGuard {
     /// [`PlatformError::Io`] if canonicalization or opening the directory handle fails.
     pub fn new(workdir: &Path) -> Result<Self, PlatformError> {
         let root_dir = ConfinedDir::open_ambient(workdir).map_err(|err| match err {
-            PlatformError::InvalidPath { .. } => {
-                if fs::metadata(workdir).is_ok() {
-                    PlatformError::InvalidPath { reason: format!("workdir `{}` must be a directory", workdir.display()) }
-                } else {
-                    PlatformError::InvalidPath { reason: format!("workdir `{}` is inaccessible", workdir.display()) }
-                }
+            PlatformError::InvalidPath { reason } => {
+                PlatformError::InvalidPath { reason: reason.replacen("directory `", "workdir `", 1).replacen("path `", "workdir `", 1) }
             }
             other => other,
         })?;

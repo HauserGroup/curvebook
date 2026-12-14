@@ -35,7 +35,7 @@ use crate::column::{alternative_from_two_tailed, one_sample_t_test_with_alternat
 use crate::common::{exp_ratio_ci, t_ci_for_alternative, validate_finite_slice};
 use crate::error::StatsError;
 use crate::multiplicity::{GroupComparisonInput, MultiplicityProcedure, PairwiseComparisonDetail, try_adjust_p_values};
-use crate::two_group::{PairedTResult, UnpairedTResult, lognormal_unpaired_t_test, ratio_paired_t_test, welch_t_test_with_alternative};
+use crate::two_group::{UnpairedTResult, lognormal_unpaired_t_test, welch_t_test_with_alternative};
 
 /// Count finite values that are impossible under a strictly positive lognormal model (`x <= 0.0`).
 #[must_use]
@@ -400,14 +400,10 @@ pub fn multiple_row_lognormal_t_tests(
     let mut staged = Vec::new();
     for (idx, (ra, rb)) in group_a_rows.iter().zip(group_b_rows.iter()).enumerate() {
         let row_res: Result<LognormalRowEval, StatsError> = if paired {
-            ratio_paired_t_test(ra, rb, true, confidence).and_then(|r: PairedTResult| {
-                let la = validate_and_ln_transform(ra, "lognormal_x")?;
-                let lb = validate_and_ln_transform(rb, "lognormal_x")?;
-                let gm_a = SummaryMoments::from_slice(&la)?.mean.exp();
-                let gm_b = SummaryMoments::from_slice(&lb)?.mean.exp();
+            crate::two_group::ratio_paired_t_test_with_arm_means(ra, rb, AlternativeHypothesis::TwoSided, confidence).map(|(r, gm_a, gm_b)| {
                 let gmr = r.geometric_mean_ratio.unwrap_or_else(|| r.mean_of_differences.exp());
                 let gmr_ci = r.geometric_mean_ratio_ci.unwrap_or_else(|| (r.ci.0.exp(), r.ci.1.exp()));
-                Ok(LognormalRowEval { gm_a, gm_b, log_diff: r.mean_of_differences, gmr, gmr_ci, t_stat: r.t_statistic, df: r.df, p_val: r.p_value })
+                LognormalRowEval { gm_a, gm_b, log_diff: r.mean_of_differences, gmr, gmr_ci, t_stat: r.t_statistic, df: r.df, p_val: r.p_value }
             })
         } else {
             let res = if welch { lognormal_welch_t_test(ra, rb, true, confidence) } else { lognormal_unpaired_t_test(ra, rb, true, confidence) };
