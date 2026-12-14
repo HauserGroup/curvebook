@@ -896,17 +896,9 @@ fn render_glyph_row_button(
             super::ui_kit::paint_rect_snapped(ui.painter(), rect, radius, bg, stroke, StrokeKind::Inside);
         }
     } else {
-        let bg = if spec.selected {
-            tokens.active_bg
-        } else if resp.hovered() && spec.enabled {
-            tokens.hover_bg
-        } else {
-            Color32::TRANSPARENT
-        };
-        let stroke = if spec.selected { super::ui_kit::control_stroke(tokens, spec.enabled, true, false) } else { Stroke::NONE };
-        if bg != Color32::TRANSPARENT || stroke != Stroke::NONE {
-            super::ui_kit::paint_rect_snapped(ui.painter(), rect, radius, bg, stroke, StrokeKind::Inside);
-        }
+        // Mode list rows share the canonical list-row selection (`active_bg` + leading accent bar,
+        // `docs/design-language.md` "List row") with the Navigator and Family pane.
+        crate::egui_shell::widgets::paint_hover_row(ui, rect, radius, resp.hovered() && spec.enabled, spec.selected, tokens);
     }
 
     let glyph_rect = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.center().y - 5.0), Vec2::new(12.0, 10.0));

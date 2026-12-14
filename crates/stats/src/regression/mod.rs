@@ -38,12 +38,12 @@ mod poisson;
 mod sheet;
 
 pub use linear::multiple_linear_regression;
+pub(crate) use linear::solve_linear_regression_core;
 pub use logistic::multiple_logistic_regression;
 pub use negbin::multiple_negbin_regression;
 pub use passing_bablok::{
     PASSING_BABLOK_CANCEL_CHECK_INTERVAL, PASSING_BABLOK_MAX_N, PASSING_BABLOK_MAX_PAIRS, PASSING_BABLOK_MAX_SLOPE_BYTES, PassingBablokResult,
-    execute_passing_bablok, passing_bablok_regression, passing_bablok_regression_cancellable, run_passing_bablok_analysis,
-    run_passing_bablok_analysis_cancellable,
+    passing_bablok_regression, passing_bablok_regression_cancellable, run_passing_bablok_analysis, run_passing_bablok_analysis_cancellable,
 };
 pub use poisson::multiple_poisson_regression;
 pub use sheet::{run_glm_analysis, run_glm_analysis_cancellable};

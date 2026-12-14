@@ -5,6 +5,7 @@
 //! `two_group::{parametric,nonparametric}` with multiplicity control (Benjamini & Hochberg, 1995;
 //! Holm, 1979).
 
+use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BlandAltmanSpec, Cell, ChecklistStatus, CurveSamplePoint, DataSheet, FittedCurveOverlay, LognormalRowTestMode,
     MultipleRowTestsSpec, ObservationAccounting, PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind, TableArchetype, VariableRole,
@@ -14,9 +15,9 @@ use curvebook_math::ConfidenceLevel;
 use curvebook_math::sum::SummaryMoments;
 
 use super::super::bland_altman::bland_altman;
-use super::super::multiple_row::{MultipleRowTestEntry, validate_raw_p_multiplicity_procedure};
+use super::super::multiple_row::MultipleRowTestEntry;
 use super::super::nonparametric::{mann_whitney_u, wilcoxon_matched_pairs};
-use super::super::parametric::{lognormal_unpaired_t_test, paired_t_test, ratio_paired_t_test, unpaired_t_test, welch_t_test};
+use super::super::parametric::{lognormal_unpaired_t_test, paired_t_test, ratio_paired_t_test_with_arm_means, unpaired_t_test, welch_t_test};
 use super::extract::is_mv_numeric_response_candidate;
 use super::populate::format_multiple_row_skipped_summary;
 use crate::common::{
@@ -25,7 +26,7 @@ use crate::common::{
     opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, try_resolve_selected_indices,
 };
 use crate::error::StatsError;
-use crate::lognormal::{lognormal_welch_t_test, validate_and_ln_transform};
+use crate::lognormal::lognormal_welch_t_test;
 use crate::multiplicity::{MultiplicityProcedure, adjust_p_values};
 
 /// Execute [`BlandAltmanSpec`] on a `Column`, `MultipleVariables`, or `Xy` [`DataSheet`] and emit a
@@ -132,7 +133,7 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
         return Err(StatsError::InvalidParameter { name: "multiplicity_threshold", value: threshold });
     }
     let proc_eff = MultiplicityProcedure::from(mr.multiplicity.method);
-    validate_raw_p_multiplicity_procedure(proc_eff)?;
+    crate::multiplicity::validate_raw_p_procedure(proc_eff)?;
 
     let effective_paired = mr.paired || mr.lognormal_mode == LognormalRowTestMode::RatioPaired;
     let is_lognormal_mode = mr.lognormal_mode != LognormalRowTestMode::None;
@@ -812,11 +813,7 @@ fn run_single_row_comparison(ra: &[f64], rb: &[f64], mr: &MultipleRowTestsSpec, 
     if mr.lognormal_mode != LognormalRowTestMode::None {
         let effective_paired = mr.paired || mr.lognormal_mode == LognormalRowTestMode::RatioPaired;
         if effective_paired {
-            let out = ratio_paired_t_test(ra, rb, true, conf)?;
-            let la = validate_and_ln_transform(ra, "lognormal_x")?;
-            let lb = validate_and_ln_transform(rb, "lognormal_x")?;
-            let gm_a = SummaryMoments::from_slice(&la)?.mean.exp();
-            let gm_b = SummaryMoments::from_slice(&lb)?.mean.exp();
+            let (out, gm_a, gm_b) = ratio_paired_t_test_with_arm_means(ra, rb, AlternativeHypothesis::TwoSided, conf)?;
             return Ok(SingleRowOutcome {
                 loc_a: gm_a,
                 loc_b: gm_b,

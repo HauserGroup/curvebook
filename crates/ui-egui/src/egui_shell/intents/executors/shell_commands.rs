@@ -192,29 +192,29 @@ pub(crate) fn execute_split_toggle(app: &mut UiApp, req: SplitToggleRequest) -> 
 
     let doc = app.session.document();
     let (primary, secondary) = if app.split.enabled {
-        let (p, s) = app.split.materialize_sheets(doc);
+        let (p, s) = app.shell.split.materialize_sheets(doc);
         let is_data_graph_pair =
             p.as_ref().is_some_and(|id| doc.data_sheet(id).is_some()) && s.as_ref().is_some_and(|id| doc.graph_sheet(id).is_some());
         if !is_swap && (auto_pin_graph_opt == Some(true) || (!was_enabled && is_data_graph_pair && auto_pin_graph_opt != Some(false))) {
             if ratio_opt.is_none() {
-                app.split.set_ratio(crate::dialogs_canvas::SplitWorkspaceState::DATA_GRAPH_DEFAULT_RATIO);
+                app.shell.split.set_ratio(crate::dialogs_canvas::SplitWorkspaceState::DATA_GRAPH_DEFAULT_RATIO);
             }
             if let Some(graph_id) = s.as_ref().filter(|id| doc.graph_sheet(id).is_some()) {
-                app.split.inspector_target_sheet_id = Some(graph_id.clone());
-                app.split.inspector_pinned = true;
-                app.nav.inspector_open = true;
-                app.egui_views.trailing_collapsed_rail = false;
+                app.shell.split.inspector_target_sheet_id = Some(graph_id.clone());
+                app.shell.split.inspector_pinned = true;
+                app.shell.nav.inspector_open = true;
+                app.shell.egui_views.trailing_collapsed_rail = false;
             }
         } else if !is_swap && auto_pin_graph_opt == Some(false) {
-            app.split.inspector_pinned = false;
-            app.split.inspector_target_sheet_id = doc.active_sheet_id.clone();
+            app.shell.split.inspector_pinned = false;
+            app.shell.split.inspector_target_sheet_id = doc.active_sheet_id.clone();
         }
         if !is_swap {
-            app.split.sync_pin_invariants(doc);
+            app.shell.split.sync_pin_invariants(doc);
         }
         (p, s)
     } else {
-        app.split.sync_pin_invariants(doc);
+        app.shell.split.sync_pin_invariants(doc);
         app.split.resolve_sheets(doc)
     };
 

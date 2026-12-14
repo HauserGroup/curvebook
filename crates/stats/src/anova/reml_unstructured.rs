@@ -386,23 +386,26 @@ pub(in crate::anova) fn unstructured_reduce_design(x: &DenseMatrix, terms: &[(&s
     Ok((x_red, reduced_terms, col_map, p_eff))
 }
 
-pub(in crate::anova) fn unstructured_prepare_clusters(
+#[allow(clippy::too_many_arguments)]
+pub(in crate::anova) fn prepare_longitudinal_reml_clusters(
     x: &DenseMatrix,
     y: &[f64],
     cluster_ids: &[usize],
     timepoint_ids: &[usize],
     timepoint_labels: &[String],
     terms: &[(&str, usize, usize)],
+    compact_timepoints: bool,
+    context: &'static str,
 ) -> Result<UnstructuredPrepared, StatsError> {
     let n = x.nrows();
     if y.len() != n {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: y.len() }));
+        return Err(StatsError::DimensionMismatch { expected: n, actual: y.len() });
     }
     if cluster_ids.len() != n {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: cluster_ids.len() }));
+        return Err(StatsError::DimensionMismatch { expected: n, actual: cluster_ids.len() });
     }
     if timepoint_ids.len() != n {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: timepoint_ids.len() }));
+        return Err(StatsError::DimensionMismatch { expected: n, actual: timepoint_ids.len() });
     }
     if !x.all_finite() {
         return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "x", value: f64::NAN }));
@@ -436,7 +439,7 @@ pub(in crate::anova) fn unstructured_prepare_clusters(
 
     let (x_red, reduced_terms, col_map, p_eff) = unstructured_reduce_design(x, terms)?;
     if n <= p_eff {
-        return Err(StatsError::InsufficientSampleSize { context: "unstructured RM REML", required: p_eff + 1, actual: n });
+        return Err(StatsError::InsufficientSampleSize { context, required: p_eff + 1, actual: n });
     }
 
     let y_moments = SummaryMoments::from_slice(y)?;
@@ -456,11 +459,12 @@ pub(in crate::anova) fn unstructured_prepare_clusters(
         let mut x_c_data = Vec::with_capacity(m * p_eff);
         let mut y_c = Vec::with_capacity(m);
         for &r in &rows {
-            let compact = tp_remap[timepoint_ids[r]].ok_or(StatsError::EmptyInput)?;
-            if tps.last() == Some(&compact) {
-                return Err(StatsError::InvalidParameter { name: "timepoint_id", value: timepoint_ids[r] as f64 });
+            let orig_tp = timepoint_ids[r];
+            let tp_idx = if compact_timepoints { tp_remap[orig_tp].ok_or(StatsError::EmptyInput)? } else { orig_tp };
+            if tps.last() == Some(&tp_idx) {
+                return Err(StatsError::InvalidParameter { name: "timepoint_id", value: orig_tp as f64 });
             }
-            tps.push(compact);
+            tps.push(tp_idx);
             y_c.push(y_scaled[r]);
             for c in 0..p_eff {
                 x_c_data.push(x_red.get(r, c).unwrap_or(0.0));
@@ -1206,7 +1210,7 @@ pub(in crate::anova) fn fit_unstructured_rm_reml_with_method_and_core(
     terms: &[(&str, usize, usize)],
     df_method: MixedModelDfMethod,
 ) -> Result<(UnstructuredRemlResult, RemlContrastCore), StatsError> {
-    let prep = unstructured_prepare_clusters(x, y, cluster_ids, timepoint_ids, timepoint_labels, terms)?;
+    let prep = prepare_longitudinal_reml_clusters(x, y, cluster_ids, timepoint_ids, timepoint_labels, terms, true, "unstructured RM REML")?;
     let t_obs = prep.active_tp_indices.len();
     if t_obs > MAX_UNSTRUCTURED_TIMEPOINTS {
         return Err(StatsError::InvalidParameter { name: "unstructured_timepoints", value: t_obs as f64 });

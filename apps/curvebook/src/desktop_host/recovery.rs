@@ -234,6 +234,58 @@ pub fn open_dir_with_policy_safe_recovery(
         .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to open recovery journal in `{}`: {err}", dir.display())))
 }
 
+/// Outcome of opening a primary recovery directory or isolating into a fresh journal directory.
+pub struct OpenedRecoverySession {
+    /// Directory owning the active recovery journal.
+    pub dir: PathBuf,
+    /// Recovered (or fresh isolated) session.
+    pub session: Session,
+    /// Active crash-recovery journal handle.
+    pub journal: CrashRecoveryJournal<DirectoryJournalBackend>,
+    /// Recovery replay report for `dir`.
+    pub report: RecoveryReport,
+    /// Error message when opening `candidate_dir` failed for a non-contention reason (corrupt or
+    /// newer-schema journal) and recovery isolated into a fresh directory.
+    pub failed_primary_error: Option<String>,
+}
+
+/// Open `candidate_dir` with policy-safe WAL recovery, automatically isolating into a fresh
+/// directory under `root` if `candidate_dir` is actively held by another writer or unreadable.
+///
+/// # Errors
+/// Returns [`DesktopHostError`] if allocating or opening the isolated fallback directory fails.
+pub fn open_or_isolate_recovery_dir(
+    root: &Path,
+    candidate_dir: &Path,
+    window_id: DesktopWindowId,
+    owner_id: &str,
+    ttl_ms: u64,
+    now_epoch_ms: u64,
+    path_policy: &ExternalPathPolicy,
+) -> Result<OpenedRecoverySession, DesktopHostError> {
+    if dir_has_active_lease(candidate_dir, now_epoch_ms) {
+        let isolated_dir = allocate_fresh_isolated_journal_dir(root, window_id, now_epoch_ms)?;
+        let (session, journal, report) = open_dir_with_policy_safe_recovery(&isolated_dir, owner_id, ttl_ms, now_epoch_ms, path_policy)?;
+        return Ok(OpenedRecoverySession { dir: isolated_dir, session, journal, report, failed_primary_error: None });
+    }
+    match open_dir_with_policy_safe_recovery(candidate_dir, owner_id, ttl_ms, now_epoch_ms, path_policy) {
+        Ok((session, journal, report)) => {
+            Ok(OpenedRecoverySession { dir: candidate_dir.to_path_buf(), session, journal, report, failed_primary_error: None })
+        }
+        Err(err) if is_recovery_lease_contention_message(&err.to_string()) => {
+            let isolated_dir = allocate_fresh_isolated_journal_dir(root, window_id, now_epoch_ms)?;
+            let (session, journal, report) = open_dir_with_policy_safe_recovery(&isolated_dir, owner_id, ttl_ms, now_epoch_ms, path_policy)?;
+            Ok(OpenedRecoverySession { dir: isolated_dir, session, journal, report, failed_primary_error: None })
+        }
+        Err(err) => {
+            eprintln!("curvebook recovery warning: {err}");
+            let isolated_dir = allocate_fresh_isolated_journal_dir(root, window_id, now_epoch_ms)?;
+            let (session, journal, report) = open_dir_with_policy_safe_recovery(&isolated_dir, owner_id, ttl_ms, now_epoch_ms, path_policy)?;
+            Ok(OpenedRecoverySession { dir: isolated_dir, session, journal, report, failed_primary_error: Some(err.to_string()) })
+        }
+    }
+}
+
 /// Attach a crash-recovery journal to an already-loaded `session` without replaying any untrusted
 /// prior WAL commands (`AUD-06-12`, `AUD-13-01`).
 ///

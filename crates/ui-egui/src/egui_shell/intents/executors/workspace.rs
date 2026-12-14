@@ -56,7 +56,7 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
         }
         UiIntent::SetFormulaBarInput { text } => {
             let doc = app.session.document();
-            app.grid.formula_bar.set_input(text, None, doc);
+            app.shell.grid.formula_bar.set_input(text, None, doc);
             app.focus_widget_id = Some(String::from("formula_bar.input"));
         }
         UiIntent::CommitFormulaBar => {
@@ -68,7 +68,7 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
         }
         UiIntent::AcceptFormulaBarCompletion => {
             let doc = app.session.document();
-            if app.grid.formula_bar.accept_completion(doc) {
+            if app.shell.grid.formula_bar.accept_completion(doc) {
                 app.focus_widget_id = Some(String::from("formula_bar.input"));
             }
         }
@@ -94,7 +94,7 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
             let doc = app.session.document();
             if app.split.enabled {
                 if app.split.inspector_pinned {
-                    app.split.inspector_pinned = false;
+                    app.shell.split.inspector_pinned = false;
                     app.split.inspector_target_sheet_id = doc.active_sheet_id.clone();
                 } else {
                     let target = app.split.effective_inspector_target(doc).cloned();
@@ -106,16 +106,16 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
                     }
                 }
             } else {
-                app.split.inspector_pinned = false;
+                app.shell.split.inspector_pinned = false;
                 app.split.inspector_target_sheet_id = doc.active_sheet_id.clone();
             }
         }
         UiIntent::SwitchInspectorTarget { sheet_id } => {
             let doc = app.session.document();
             if doc.sheet_section(&sheet_id).is_some() {
-                app.split.inspector_target_sheet_id = Some(sheet_id);
+                app.shell.split.inspector_target_sheet_id = Some(sheet_id);
                 if app.split.enabled {
-                    app.split.sync_pin_invariants(doc);
+                    app.shell.split.sync_pin_invariants(doc);
                 }
             }
         }
@@ -128,7 +128,7 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
         UiIntent::SetPaletteOpen { open } => {
             if open {
                 app.canvas_dialogs.open_command_palette();
-                app.canvas_dialogs.command_palette.sync_shortcuts(&app.shortcuts);
+                app.shell.canvas_dialogs.command_palette.sync_shortcuts(&app.shell.shortcuts);
                 app.egui_views.command_palette.just_opened = true;
             } else if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette) {
                 app.canvas_dialogs.active_dialog = ActiveDialog::None;
@@ -136,7 +136,7 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
         }
         UiIntent::OpenCheckpointsDialog => {
             let doc = app.session.document();
-            app.canvas_dialogs.open_checkpoints(doc);
+            app.shell.canvas_dialogs.open_checkpoints(doc);
         }
         UiIntent::SetLauncherOpen { open } => {
             app.egui_views.launcher_open = open;
@@ -211,7 +211,7 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
         UiIntent::OpenRetargetDialog { result_sheet_id, target_data_sheet_id } => {
             let doc = app.session.document();
             if let Some(rs) = doc.result_sheet(&result_sheet_id) {
-                app.canvas_dialogs.change_data.open_for_result(rs, doc);
+                app.shell.canvas_dialogs.change_data.open_for_result(rs, doc);
                 if let Some(target) = target_data_sheet_id {
                     app.canvas_dialogs.change_data.selected_target_id = Some(target);
                 }

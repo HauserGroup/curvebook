@@ -79,12 +79,10 @@ check_target_idle() {
   local lock_file
   for lock_file in "$target_dir/.cargo-lock" "$target_dir"/*/.cargo-lock; do
     [ -e "$lock_file" ] || continue
-    if command -v flock >/dev/null 2>&1; then
-      if ! flock -n "$lock_file" true 2>/dev/null; then
-        return 1
-      fi
-    else
-      return 2
+    # Without `flock` (macOS), the `lsof` open-handle check below still sees a held Cargo lock.
+    command -v flock >/dev/null 2>&1 || break
+    if ! flock -n "$lock_file" true 2>/dev/null; then
+      return 1
     fi
   done
 

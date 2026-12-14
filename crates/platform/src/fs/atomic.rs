@@ -59,6 +59,10 @@ pub struct StagedSibling {
 }
 
 impl StagedSibling {
+    pub(crate) const fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
     /// Borrow the filesystem path of the staged sibling file.
     #[must_use]
     pub fn path(&self) -> &Path {
@@ -120,7 +124,7 @@ pub fn write_staged_sibling(
     let stem = sanitize_sibling_stem(target);
     let safe_tag = sanitize_temp_tag(tag);
     let (mut file, staged_path) = create_unique_sibling_temp(parent, &stem, &safe_tag, existing_perms.is_some())?;
-    let staged = StagedSibling { path: staged_path, armed: true };
+    let staged = StagedSibling::new(staged_path);
 
     file.write_all(bytes).map_err(|err| io_err(&format!("write temp file `{}`", staged.path.display()), &err))?;
     if let Some(perms) = existing_perms {
@@ -317,16 +321,8 @@ fn preserve_macos_metadata_best_effort(src: &Path, dst: &Path) {
             if entry.is_empty() {
                 continue;
             }
-            // Convert `group:everyone deny delete` / `user:alice allow ...` to `chmod +a` syntax.
-            let chmod_entry = if let Some(after) = entry.strip_prefix("group:") {
-                format!("group:{after}")
-            } else if let Some(after) = entry.strip_prefix("user:") {
-                format!("user:{after}")
-            } else {
-                entry.to_owned()
-            };
             let _ = crate::process::ProcessCommand::new(chmod_bin)
-                .args(["+a", &chmod_entry, dst_str.as_ref()])
+                .args(["+a", entry, dst_str.as_ref()])
                 .env("LC_ALL", "C")
                 .env("LANG", "C")
                 .wall_timeout(Duration::from_secs(5))

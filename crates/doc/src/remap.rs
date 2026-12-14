@@ -4,9 +4,9 @@
 //! Used both by external archive import sanitization and by project-merge collision renumbering
 //! so every `SheetId`-bearing field in the document model is handled in one canonical place.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 
-use crate::analysis::{AnalysisKind, NormalizeAnchor, ParameterScope, TransformAnalysisSpec};
+use crate::analysis::AnalysisKind;
 use crate::graph::{GraphAnnotation, GraphSheet, GraphSpec};
 use crate::ids::{FloatingNote, HookSource, ParsedHookToken, SheetId, parse_hook_token_borrowed};
 use crate::layout::{LayoutItem, LayoutSheet, LayoutSpec};
@@ -125,7 +125,7 @@ pub fn remap_graph_spec_references(spec: &mut GraphSpec, remap: &BTreeMap<SheetI
             | GraphAnnotation::EmbeddedImage { .. } => {}
         }
     }
-    visit_graph_spec_text_fields_mut(spec, |text| remap_inline_hook_tokens(text, remap));
+    spec.visit_text_fields_mut(|text| remap_inline_hook_tokens(text, remap));
 }
 
 /// Remap all internal [`SheetId`] references and inline template hook tokens inside a [`LayoutSpec`].
@@ -186,69 +186,6 @@ pub fn remap_inline_hook_tokens(text: &mut String, remap: &BTreeMap<SheetId, She
     rewrite_inline_hooks(text, |raw_inner| rewrite_hook_token(raw_inner, remap));
 }
 
-fn visit_analysis_kind_hooks_mut(kind: &mut AnalysisKind, mut f: impl FnMut(&mut HookSource)) {
-    match kind {
-        AnalysisKind::Transform(TransformAnalysisSpec::Simulate { simulation_mode: Some(crate::SimulationMode::Column(col_sim)), .. }) => {
-            for hook in col_sim.hooked_means.iter_mut().flatten() {
-                f(hook);
-            }
-        }
-        AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, .. }) => {
-            if let NormalizeAnchor::Hooked(hook) = zero_anchor {
-                f(hook);
-            }
-            if let NormalizeAnchor::Hooked(hook) = hundred_anchor {
-                f(hook);
-            }
-        }
-        AnalysisKind::NonlinearRegression(fit) => {
-            for rule in &mut fit.parameter_rules {
-                if let ParameterScope::HookedConstant(hook) = &mut rule.scope {
-                    f(hook);
-                }
-            }
-            if let Some(dist) = &mut fit.plot_distribution {
-                for hook in dist.parameter_hooks.iter_mut().flatten() {
-                    f(hook);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn visit_graph_spec_text_fields_mut(spec: &mut GraphSpec, mut f: impl FnMut(&mut String)) {
-    f(&mut spec.title);
-    for axis in [&mut spec.x_axis, &mut spec.y_axis].into_iter().chain(spec.y2_axis.as_mut()) {
-        f(&mut axis.title);
-        for tick in &mut axis.additional_ticks {
-            if let Some(ref mut label) = tick.label {
-                f(label);
-            }
-        }
-        for thr in &mut axis.thresholds {
-            if let Some(ref mut label) = thr.label {
-                f(label);
-            }
-        }
-    }
-    for series in &mut spec.series {
-        if let Some(ref mut label) = series.legend_label {
-            f(label);
-        }
-    }
-    for cmp in &mut spec.comparisons {
-        if let crate::BracketLabelMode::Custom(ref mut label) = cmp.label_mode {
-            f(label);
-        }
-    }
-    for ann in &mut spec.annotations {
-        if let GraphAnnotation::TextBox { markdown, .. } = ann {
-            f(markdown);
-        }
-    }
-}
-
 fn visit_layout_spec_text_fields_mut(spec: &mut LayoutSpec, mut f: impl FnMut(&mut String)) {
     for item in &mut spec.items {
         if let LayoutItem::TextCallout { markdown, .. } = item {
@@ -275,32 +212,12 @@ fn apply_opt_sheet_remap(id: &mut Option<SheetId>, remap: &BTreeMap<SheetId, She
     }
 }
 
-fn remap_hook_source(hook: &mut HookSource, remap: &BTreeMap<SheetId, SheetId>) {
-    match hook {
-        HookSource::InfoConstant { info_sheet_id, .. } => apply_opt_sheet_remap(info_sheet_id, remap),
-        HookSource::ResultScalar { result_sheet_id, .. } => apply_sheet_remap(result_sheet_id, remap),
-        HookSource::ColumnTitleValue { data_sheet_id, .. } => apply_sheet_remap(data_sheet_id, remap),
-    }
-}
-
 /// Remap all [`SheetId`] and [`HookSource`] references stored inside an [`AnalysisKind`].
 pub fn remap_analysis_kind_references(kind: &mut AnalysisKind, remap: &BTreeMap<SheetId, SheetId>) {
     if remap.is_empty() {
         return;
     }
-    visit_analysis_kind_hooks_mut(kind, |hook| remap_hook_source(hook, remap));
-    match kind {
-        AnalysisKind::PowerAnalysis(power) => {
-            apply_opt_sheet_remap(&mut power.info_sheet_id, remap);
-        }
-        AnalysisKind::MonteCarloSimulation(mc) => {
-            apply_opt_sheet_remap(&mut mc.downstream_result_sheet_id, remap);
-            for scalar in &mut mc.tracked_scalars {
-                apply_opt_sheet_remap(&mut scalar.result_sheet_id, remap);
-            }
-        }
-        _ => {}
-    }
+    kind.visit_sheet_ids_mut(|id| apply_sheet_remap(id, remap));
 }
 
 fn remap_data_sheet_references(ds: &mut DataSheet, remap: &BTreeMap<SheetId, SheetId>) {
@@ -399,50 +316,6 @@ fn pin_unscoped_info_tokens(text: &mut String, default_info_id: &SheetId) {
     });
 }
 
-struct PairedInfoIndex<'a> {
-    info_ids: HashSet<&'a SheetId>,
-    ds_info: HashMap<&'a SheetId, Option<&'a SheetId>>,
-    rs_links: HashMap<&'a SheetId, (Option<&'a SheetId>, Option<&'a SheetId>)>,
-}
-
-impl<'a> PairedInfoIndex<'a> {
-    fn build(doc: &'a ProjectDocument) -> Self {
-        let info_ids: HashSet<&'a SheetId> = doc.info_sheets.iter().map(|i| &i.id).collect();
-        let ds_info: HashMap<&'a SheetId, Option<&'a SheetId>> = doc.data_sheets.iter().map(|ds| (&ds.id, ds.info_sheet_id.as_ref())).collect();
-        let rs_links: HashMap<&'a SheetId, (Option<&'a SheetId>, Option<&'a SheetId>)> = doc
-            .result_sheets
-            .iter()
-            .map(|rs| (&rs.id, (rs.analyzable_data.as_ref().and_then(|d| d.info_sheet_id.as_ref()), rs.analysis.source_sheet_id.as_ref())))
-            .collect();
-        Self { info_ids, ds_info, rs_links }
-    }
-
-    fn has_valid_info(&self, info_id: Option<&SheetId>) -> bool {
-        info_id.is_some_and(|iid| self.info_ids.contains(iid))
-    }
-
-    fn sheet_has_paired_info(&self, sheet_id: &'a SheetId) -> bool {
-        let mut cursor = sheet_id;
-        let mut seen: HashSet<&'a SheetId> = HashSet::new();
-        while seen.insert(cursor) {
-            if let Some(&opt_info) = self.ds_info.get(cursor) {
-                return self.has_valid_info(opt_info);
-            }
-            if let Some(&(derived_info, source_id)) = self.rs_links.get(cursor) {
-                if self.has_valid_info(derived_info) {
-                    return true;
-                }
-                if let Some(src) = source_id {
-                    cursor = src;
-                    continue;
-                }
-            }
-            break;
-        }
-        false
-    }
-}
-
 /// Before merging `doc` into another project, pin unscoped `{{info:Name}}` tokens and hooks on
 /// sheets without a paired [`crate::InfoSheet`] to `doc.info_sheets[0]` so host Info sheets cannot shadow them.
 pub fn pin_unscoped_info_hooks_in_document(doc: &mut ProjectDocument) {
@@ -458,10 +331,12 @@ pub fn pin_unscoped_info_hooks_in_document(doc: &mut ProjectDocument) {
 pub fn pin_unscoped_info_hooks_with_id(doc: &mut ProjectDocument, fallback_info_id: &SheetId) {
     let default_info_id = fallback_info_id.clone();
     let (ds_unpaired, rs_unpaired, gs_unpaired) = {
-        let index = PairedInfoIndex::build(doc);
-        let ds_flags: Vec<bool> = doc.data_sheets.iter().map(|ds| !index.has_valid_info(ds.info_sheet_id.as_ref())).collect();
-        let rs_flags: Vec<bool> = doc.result_sheets.iter().map(|rs| !index.sheet_has_paired_info(&rs.id)).collect();
-        let gs_flags: Vec<bool> = doc.graph_sheets.iter().map(|gs| !index.sheet_has_paired_info(&gs.spec.primary_source_sheet_id)).collect();
+        let index = doc.sheet_index();
+        let has_valid_info = |info_id: Option<&SheetId>| info_id.is_some_and(|iid| index.info_sheet(iid).is_some());
+        let ds_flags: Vec<bool> = doc.data_sheets.iter().map(|ds| !has_valid_info(ds.info_sheet_id.as_ref())).collect();
+        let rs_flags: Vec<bool> = doc.result_sheets.iter().map(|rs| !has_valid_info(index.paired_info_sheet_id(&rs.id))).collect();
+        let gs_flags: Vec<bool> =
+            doc.graph_sheets.iter().map(|gs| !has_valid_info(index.paired_info_sheet_id(&gs.spec.primary_source_sheet_id))).collect();
         (ds_flags, rs_flags, gs_flags)
     };
 
@@ -480,7 +355,7 @@ pub fn pin_unscoped_info_hooks_with_id(doc: &mut ProjectDocument, fallback_info_
             if let Some(ref mut derived) = rs.analyzable_data {
                 visit_floating_notes_mut(&mut derived.floating_notes, |text| pin_unscoped_info_tokens(text, &default_info_id));
             }
-            visit_analysis_kind_hooks_mut(&mut rs.analysis.kind, |hook| {
+            rs.analysis.kind.visit_hooks_mut(|hook| {
                 if let HookSource::InfoConstant { info_sheet_id, .. } = hook
                     && info_sheet_id.is_none()
                 {
@@ -493,7 +368,7 @@ pub fn pin_unscoped_info_hooks_with_id(doc: &mut ProjectDocument, fallback_info_
         if !unpaired {
             continue;
         }
-        visit_graph_spec_text_fields_mut(&mut gs.spec, |text| pin_unscoped_info_tokens(text, &default_info_id));
+        gs.spec.visit_text_fields_mut(|text| pin_unscoped_info_tokens(text, &default_info_id));
         visit_floating_notes_mut(&mut gs.floating_notes, |text| pin_unscoped_info_tokens(text, &default_info_id));
     }
     for ls in &mut doc.layout_sheets {

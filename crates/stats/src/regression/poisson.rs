@@ -60,9 +60,73 @@ pub(super) struct PoissonIrlsSolution {
     pub(super) converged: bool,
 }
 
-pub(super) fn run_poisson_irls_loop(z_mat: &DenseMatrix, y_counts: &[f64], mut beta_z: Vec<f64>) -> Result<PoissonIrlsSolution, StatsError> {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_count_glm_irls_loop<E, S>(
+    z_mat: &DenseMatrix,
+    y_counts: &[f64],
+    mut beta_z: Vec<f64>,
+    eta_err_name: &'static str,
+    algo_name: &'static str,
+    step_tol: f64,
+    check_separation: bool,
+    eval_half_dev: E,
+    score_and_weight: S,
+) -> Result<PoissonIrlsSolution, StatsError>
+where
+    E: Fn(&[f64]) -> Option<(f64, Vec<f64>, Vec<f64>)>,
+    S: Fn(f64, f64) -> (f64, f64),
+{
     let n = y_counts.len();
     let p = beta_z.len();
+    let (mut hd_curr, mut mus, mut etas) = eval_half_dev(&beta_z).ok_or(StatsError::InvalidParameter { name: eta_err_name, value: beta_z[0] })?;
+    let mut converged = false;
+
+    for _iter in 0..80 {
+        let (grad, info_mat) = accumulate_glm_grad_and_info(z_mat, y_counts, &mus, None, &score_and_weight)?;
+        let step = if let Ok(chol) = cholesky(&info_mat) {
+            chol.solve(&grad)?
+        } else {
+            let (ls, _) = solve_linear_least_squares(&info_mat, &grad)?;
+            ls.coefficients
+        };
+        let max_eta_jump = (0..n).map(|r| (0..p).map(|j| z_mat.get(r, j).unwrap_or(0.0) * step[j]).sum::<f64>().abs()).fold(0.0_f64, f64::max);
+        let max_step = step.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+        if !max_eta_jump.is_finite() || !max_step.is_finite() {
+            return Err(StatsError::NotConverged { algorithm: algo_name });
+        }
+        let mut scale = if max_eta_jump > 10.0 { 10.0 / max_eta_jump } else { 1.0 };
+        let mut accepted = false;
+        let hd_tol = 1.0e-10 * hd_curr.abs().max(1.0);
+        for _ in 0..24 {
+            let cand: Vec<f64> = (0..p).map(|j| beta_z[j] + scale * step[j]).collect();
+            if let Some((hd_cand, mu_cand, eta_cand)) = eval_half_dev(&cand)
+                && hd_cand <= hd_curr + hd_tol
+            {
+                let delta = (hd_cand - hd_curr).abs();
+                beta_z = cand;
+                hd_curr = hd_cand;
+                mus = mu_cand;
+                etas = eta_cand;
+                accepted = true;
+                if delta <= hd_tol && max_step * scale < step_tol && max_eta_jump * scale < step_tol {
+                    converged = true;
+                }
+                break;
+            }
+            scale *= 0.5;
+        }
+        if converged || !accepted {
+            break;
+        }
+    }
+    if check_separation && etas.iter().any(|&e| !e.is_finite() || e < -25.0 || e > 50.0) {
+        converged = false;
+    }
+    Ok(PoissonIrlsSolution { beta_z, hd_curr, mus, etas, converged })
+}
+
+pub(super) fn run_poisson_irls_loop(z_mat: &DenseMatrix, y_counts: &[f64], beta_z: Vec<f64>) -> Result<PoissonIrlsSolution, StatsError> {
+    let n = y_counts.len();
     let eval_poisson_half_dev = |b: &[f64]| -> Option<(f64, Vec<f64>, Vec<f64>)> {
         let mut half_dev = NeumaierSum::new();
         let mut mu_vec = Vec::with_capacity(n);
@@ -89,48 +153,9 @@ pub(super) fn run_poisson_irls_loop(z_mat: &DenseMatrix, y_counts: &[f64], mut b
         }
         Some((half_dev.total().max(0.0), mu_vec, eta_vec))
     };
-
-    let (mut hd_curr, mut mus, mut etas) =
-        eval_poisson_half_dev(&beta_z).ok_or(StatsError::InvalidParameter { name: "poisson_eta", value: beta_z[0] })?;
-    let mut converged = false;
-
-    for _iter in 0..80 {
-        let weights: Vec<f64> = mus.iter().map(|&m| m.max(1e-12)).collect();
-        let (grad, info_mat) = accumulate_glm_grad_and_info(z_mat, y_counts, &mus, &weights, None)?;
-        let step = if let Ok(chol) = cholesky(&info_mat) {
-            chol.solve(&grad)?
-        } else {
-            let (ls, _) = solve_linear_least_squares(&info_mat, &grad)?;
-            ls.coefficients
-        };
-        let max_eta_jump = (0..n).map(|r| (0..p).map(|j| z_mat.get(r, j).unwrap_or(0.0) * step[j]).sum::<f64>().abs()).fold(0.0_f64, f64::max);
-        let max_step = step.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
-        let mut scale = if max_eta_jump > 10.0 { 10.0 / max_eta_jump } else { 1.0 };
-        let mut accepted = false;
-        let hd_tol = 1.0e-10 * hd_curr.abs().max(1.0);
-        for _ in 0..24 {
-            let cand: Vec<f64> = (0..p).map(|j| beta_z[j] + scale * step[j]).collect();
-            if let Some((hd_cand, mu_cand, eta_cand)) = eval_poisson_half_dev(&cand)
-                && hd_cand <= hd_curr + hd_tol
-            {
-                let delta = (hd_cand - hd_curr).abs();
-                beta_z = cand;
-                hd_curr = hd_cand;
-                mus = mu_cand;
-                etas = eta_cand;
-                accepted = true;
-                if delta <= hd_tol && max_step * scale < 1.0e-7 && max_eta_jump * scale < 1.0e-7 {
-                    converged = true;
-                }
-                break;
-            }
-            scale *= 0.5;
-        }
-        if converged || !accepted {
-            break;
-        }
-    }
-    Ok(PoissonIrlsSolution { beta_z, hd_curr, mus, etas, converged })
+    run_count_glm_irls_loop(z_mat, y_counts, beta_z, "poisson_eta", "Poisson GLM IRLS", 1.0e-7, false, eval_poisson_half_dev, |yr, mu| {
+        (yr - mu, mu.max(1e-12))
+    })
 }
 
 pub(super) fn multiple_poisson_regression_with_options(
@@ -142,8 +167,11 @@ pub(super) fn multiple_poisson_regression_with_options(
     let GlmFitOpts { compute_vif, dispersion_mode, ci_method, confidence, cancelled } = opts;
     let n = x.nrows();
     let p = x.ncols();
-    if y_counts.len() != n || term_names.len() != p {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: y_counts.len() }));
+    if y_counts.len() != n {
+        return Err(StatsError::DimensionMismatch { expected: n, actual: y_counts.len() });
+    }
+    if term_names.len() != p {
+        return Err(StatsError::DimensionMismatch { expected: p, actual: term_names.len() });
     }
     if n <= p || p == 0 {
         return Err(StatsError::InsufficientSampleSize { context: "GLM regression", required: p + 1, actual: n });

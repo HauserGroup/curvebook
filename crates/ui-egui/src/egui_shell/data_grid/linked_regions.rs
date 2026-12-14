@@ -12,7 +12,7 @@ use super::super::tokens::Tokens;
 use super::super::ui_kit::{LinkButtonSpec, TooltipMode, TooltipSpec, link_button};
 use super::shared::{
     CellTextStyle, LinkedRegionIssue, MultiGridCtx, MultiGridFrameState, is_linked_region_broken, linked_region_issue, paint_broken_link_glyph,
-    paint_dashed_rect_stroke, record_meta_if_enabled, render_ellipsized_text,
+    record_meta_if_enabled, render_ellipsized_text,
 };
 use super::{ColumnGridEguiState, LinkedRegionPopover};
 
@@ -86,7 +86,7 @@ pub(super) fn render_link_provenance_strip(ui: &mut Ui, mctx: &MultiGridCtx<'_>,
             ui.painter().rect_filled(chip_rect, CornerRadius::same(tokens.metrics.radius_sm), fill);
             let stroke = Stroke::new(tokens.metrics.stroke_thin_pt, color);
             let text_rect = if broken {
-                paint_dashed_rect_stroke(ui.painter(), chip_rect, stroke);
+                crate::egui_shell::ui_kit::paint_dashed_rect_stroke(ui.painter(), chip_rect, stroke);
                 let glyph_r = Rect::from_min_size(pos2(chip_rect.left() + 4.0, chip_rect.center().y - 6.0), vec2(12.0, 12.0));
                 paint_broken_link_glyph(ui.painter(), glyph_r, color);
                 Rect::from_min_max(pos2(chip_rect.left() + 18.0, chip_rect.top()), chip_rect.max)

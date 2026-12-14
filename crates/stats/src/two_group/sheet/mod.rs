@@ -875,7 +875,7 @@ fn append_two_group_bootstrap_tab(
         label: &'a str,
         scalar_prefix: &'a str,
         metric_key: &'a str,
-        outcome: &'a Result<crate::bootstrap::BootstrapDistributionResult, String>,
+        outcome: &'a Result<crate::bootstrap::BootstrapDistributionResult, StatsError>,
     }
 
     fn push_metric(

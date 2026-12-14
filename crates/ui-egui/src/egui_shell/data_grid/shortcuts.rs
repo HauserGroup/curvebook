@@ -617,32 +617,6 @@ pub(crate) const fn is_column_select_space_for_os(is_macos: bool, ctrl: bool, co
     if is_macos { ctrl && alt && !command } else { ctrl && !alt }
 }
 
-fn parse_egui_key_token(token: &str) -> Option<Key> {
-    if token.len() == 1
-        && let Some(ch) = token.chars().next()
-    {
-        return Key::from_name(&ch.to_ascii_uppercase().to_string());
-    }
-    match token {
-        "Space" => Some(Key::Space),
-        "Enter" => Some(Key::Enter),
-        "Tab" => Some(Key::Tab),
-        "Escape" => Some(Key::Escape),
-        "Backspace" => Some(Key::Backspace),
-        "Delete" => Some(Key::Delete),
-        "Insert" => Some(Key::Insert),
-        "Home" => Some(Key::Home),
-        "End" => Some(Key::End),
-        "PageUp" => Some(Key::PageUp),
-        "PageDown" => Some(Key::PageDown),
-        "Up" => Some(Key::ArrowUp),
-        "Down" => Some(Key::ArrowDown),
-        "Left" => Some(Key::ArrowLeft),
-        "Right" => Some(Key::ArrowRight),
-        other => Key::from_name(other),
-    }
-}
-
 fn pressed_shortcut_matches_combo(ui: &Ui, combo: &str) -> bool {
     let trimmed = combo.trim();
     if trimmed.is_empty() {
@@ -662,7 +636,7 @@ fn pressed_shortcut_matches_combo(ui: &Ui, combo: &str) -> bool {
             other => key_tok = Some(other),
         }
     }
-    let Some(target) = key_tok.and_then(parse_egui_key_token) else {
+    let Some(target) = key_tok.and_then(|tok| crate::egui_shell::inspect_bridge::parse_egui_key(tok).or_else(|| Key::from_name(tok))) else {
         return false;
     };
     let Some(m) = pressed_key_event_modifiers(ui, target) else {

@@ -17,10 +17,10 @@ use super::{GlmFitOpts, GlmTermEstimate, MultipleLogisticResult};
 use crate::CancellableStatsError;
 use crate::error::StatsError;
 use crate::glm_ext::{
-    accumulate_glm_grad_and_info, accumulate_weighted_xtx, compute_glm_sandwich_cov, compute_hosmer_lemeshow_bins, compute_vifs,
+    HosmerLemeshowBin, accumulate_glm_grad_and_info, accumulate_weighted_xtx, compute_glm_sandwich_cov, compute_hosmer_lemeshow_bins, compute_vifs,
     profile_ci_logistic_cancellable,
 };
-use crate::roc::{RocCiMethod, roc_curve_analysis};
+use crate::roc::{RocCiMethod, RocResult, roc_curve_analysis};
 
 // ============================================================================
 // Multiple Logistic Regression (IRLS + Separation Safeguard)
@@ -207,13 +207,16 @@ pub(super) fn uncenter_beta(beta_c: &[f64], means: &[f64], scales: &[f64], has_c
 
 fn run_logistic_irls_solver(x: &DenseMatrix, y_binary: &[f64], beta: &mut [f64], ridge: f64, max_iters: usize) -> Result<(bool, bool), StatsError> {
     let p = beta.len();
-    let (mut ll_curr, mut probs, mut weights) = eval_logistic_ll(x, y_binary, beta, ridge);
+    let (mut ll_curr, mut probs, _) = eval_logistic_ll(x, y_binary, beta, ridge);
     let mut converged = false;
     let mut cholesky_failed = false;
 
     for _iter in 0..max_iters {
         let ridge_opt = (ridge > 0.0).then_some((ridge, &*beta));
-        let (grad, info_mat) = accumulate_glm_grad_and_info(x, y_binary, &probs, &weights, ridge_opt)?;
+        let (grad, info_mat) = accumulate_glm_grad_and_info(x, y_binary, &probs, ridge_opt, |yr, mu| {
+            let muc = mu.clamp_or_lo(1e-12, 1.0 - 1e-12);
+            (yr - mu, (muc * (1.0 - muc)).max(1e-12))
+        })?;
         let step = if let Ok(chol) = cholesky(&info_mat) {
             chol.solve(&grad)?
         } else {
@@ -230,13 +233,12 @@ fn run_logistic_irls_solver(x: &DenseMatrix, y_binary: &[f64], beta: &mut [f64],
         let mut accepted = false;
         for _ in 0..16 {
             let cand: Vec<f64> = (0..p).map(|j| beta[j] + scale * step[j]).collect();
-            let (ll_cand, p_cand, w_cand) = eval_logistic_ll(x, y_binary, &cand, ridge);
+            let (ll_cand, p_cand, _) = eval_logistic_ll(x, y_binary, &cand, ridge);
             if ll_cand.is_finite() && ll_cand >= ll_curr - 1.0e-10 {
                 let delta = (ll_cand - ll_curr).abs();
                 beta.copy_from_slice(&cand);
                 ll_curr = ll_cand;
                 probs = p_cand;
-                weights = w_cand;
                 accepted = true;
                 if delta < 1.0e-9 && max_step * scale < 1.0e-7 {
                     converged = true;
@@ -328,6 +330,8 @@ pub(super) struct LogisticFitBundle {
     pub(super) beta_cis: Vec<(f64, f64)>,
     pub(super) used_profile_ci: bool,
     pub(super) cox_snell_r2: f64,
+    pub(super) roc: Option<RocResult>,
+    pub(super) hl_bins: Vec<HosmerLemeshowBin>,
 }
 
 pub(super) fn multiple_logistic_regression_with_options(
@@ -342,8 +346,11 @@ pub(super) fn multiple_logistic_regression_with_options(
     }
     let n = x.nrows();
     let p = x.ncols();
-    if y_binary.len() != n || term_names.len() != p {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: y_binary.len() }));
+    if y_binary.len() != n {
+        return Err(StatsError::DimensionMismatch { expected: n, actual: y_binary.len() });
+    }
+    if term_names.len() != p {
+        return Err(StatsError::DimensionMismatch { expected: p, actual: term_names.len() });
     }
     if n <= p || p == 0 {
         return Err(StatsError::InsufficientSampleSize { context: "GLM regression", required: p + 1, actual: n });
@@ -436,11 +443,12 @@ pub(super) fn multiple_logistic_regression_with_options(
     let mean_p0: f64 = probs_final.iter().zip(y_binary.iter()).filter(|(_, y)| **y == 0.0).map(|(pr, _)| *pr).sum::<f64>() / ((n - n_events) as f64);
     let tjur_r2 = (mean_p1 - mean_p0).clamp_or_lo(0.0, 1.0);
 
-    let (hl_chi2, hl_df, hl_p) = hosmer_lemeshow_test(y_binary, &probs_final, 10)?;
+    let (hl_chi2, hl_df, hl_p, hl_bins) = hosmer_lemeshow_test(y_binary, &probs_final, 10)?;
 
     let ctrls: Vec<f64> = probs_final.iter().zip(y_binary.iter()).filter(|(_, y)| **y == 0.0).map(|(p, _)| *p).collect();
     let cases: Vec<f64> = probs_final.iter().zip(y_binary.iter()).filter(|(_, y)| **y == 1.0).map(|(p, _)| *p).collect();
-    let roc_auc = roc_curve_analysis(&ctrls, &cases, RocCiMethod::DeLong, confidence).ok().map(|r| r.auc);
+    let roc = roc_curve_analysis(&ctrls, &cases, RocCiMethod::DeLong, confidence).ok();
+    let roc_auc = roc.as_ref().map(|r| r.auc);
 
     let result = MultipleLogisticResult {
         n,
@@ -467,7 +475,7 @@ pub(super) fn multiple_logistic_regression_with_options(
         roc_auc,
         predicted_probs: probs_final,
     };
-    Ok(LogisticFitBundle { result, cov_canonical, cov_effective, beta_cis, used_profile_ci, cox_snell_r2: cox_snell })
+    Ok(LogisticFitBundle { result, cov_canonical, cov_effective, beta_cis, used_profile_ci, cox_snell_r2: cox_snell, roc, hl_bins })
 }
 
 pub(super) fn resolve_glm_beta_cis(
@@ -524,10 +532,10 @@ pub(super) fn build_glm_term_estimates(
     Ok(terms)
 }
 
-fn hosmer_lemeshow_test(y: &[f64], probs: &[f64], g_groups: usize) -> Result<(f64, f64, f64), StatsError> {
+fn hosmer_lemeshow_test(y: &[f64], probs: &[f64], g_groups: usize) -> Result<(f64, f64, f64, Vec<HosmerLemeshowBin>), StatsError> {
     let bins = compute_hosmer_lemeshow_bins(y, probs, g_groups);
     if bins.len() < 3 {
-        return Ok((f64::NAN, f64::NAN, f64::NAN));
+        return Ok((f64::NAN, f64::NAN, f64::NAN, bins));
     }
     let mut chi2 = 0.0_f64;
     let mut actual_bins = 0_usize;
@@ -543,11 +551,11 @@ fn hosmer_lemeshow_test(y: &[f64], probs: &[f64], g_groups: usize) -> Result<(f6
         }
     }
     if actual_bins < 3 {
-        return Ok((f64::NAN, f64::NAN, f64::NAN));
+        return Ok((f64::NAN, f64::NAN, f64::NAN, bins));
     }
     let df = (actual_bins - 2) as f64;
     let p_val = chi2_sf(chi2, df)?;
-    Ok((chi2, df, p_val))
+    Ok((chi2, df, p_val, bins))
 }
 
 pub(super) fn fisher_null_diagonal(x: &DenseMatrix, w_null: f64) -> Vec<f64> {

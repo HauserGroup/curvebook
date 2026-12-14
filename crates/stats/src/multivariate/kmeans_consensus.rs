@@ -118,7 +118,7 @@ fn validate_kmeans_matrix(rows: &[Vec<f64>], k: usize) -> Result<(usize, usize),
     }
     for r in rows {
         if r.len() != d {
-            return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: d, actual: r.len() }));
+            return Err(StatsError::DimensionMismatch { expected: d, actual: r.len() });
         }
         validate_finite_slice(r)?;
     }
@@ -365,41 +365,6 @@ fn run_macqueen(rows: &[Vec<f64>], init_centers: &[Vec<f64>], max_iters: usize) 
     (assignments, final_centroids)
 }
 
-fn run_lloyd(rows: &[Vec<f64>], init_centers: &[Vec<f64>], max_iters: usize) -> (Vec<usize>, Vec<Vec<f64>>) {
-    let n = rows.len();
-    let d = rows[0].len();
-    let k = init_centers.len();
-    let mut centroids = init_centers.to_vec();
-    let mut assignments = vec![0_usize; n];
-    for _iter in 0..max_iters.max(1) {
-        let mut changed = false;
-        for (i, r) in rows.iter().enumerate() {
-            let mut best_c = 0_usize;
-            let mut best_d = f64::INFINITY;
-            for (c_idx, cent) in centroids.iter().enumerate() {
-                let d2 = sq_euclidean(r, cent);
-                if d2 < best_d {
-                    best_d = d2;
-                    best_c = c_idx;
-                }
-            }
-            if assignments[i] != best_c {
-                assignments[i] = best_c;
-                changed = true;
-            }
-        }
-        if repair_empty_clusters(rows, &mut assignments, &mut centroids, ClusterDistance::Euclidean) {
-            changed = true;
-        }
-        let (next_c, _) = recompute_euclidean_centroids(rows, &assignments, k, d);
-        centroids = next_c;
-        if !changed {
-            break;
-        }
-    }
-    (assignments, centroids)
-}
-
 fn kmeans_with_centers_unchecked(rows: &[Vec<f64>], init_centers: &[Vec<f64>], algorithm: KMeansAlgorithm, max_iters: usize) -> KMeansResult {
     let n = rows.len();
     let d = rows.first().map_or(0, Vec::len);
@@ -411,7 +376,7 @@ fn kmeans_with_centers_unchecked(rows: &[Vec<f64>], init_centers: &[Vec<f64>], a
         return KMeansResult { k: 1, assignments, centroids, wcss, mean_silhouette: 0.0 };
     }
     let (assignments, centroids) = match algorithm {
-        KMeansAlgorithm::Lloyd => run_lloyd(rows, init_centers, max_iters),
+        KMeansAlgorithm::Lloyd => super::clustering::run_lloyd_with_distance(rows, init_centers.to_vec(), ClusterDistance::Euclidean, max_iters),
         KMeansAlgorithm::HartiganWong => run_hartigan_wong(rows, init_centers, max_iters),
         KMeansAlgorithm::MacQueen => run_macqueen(rows, init_centers, max_iters),
     };
@@ -431,7 +396,7 @@ pub fn kmeans_with_centers(
     let (_n, d) = validate_kmeans_matrix(rows, k)?;
     for c in init_centers {
         if c.len() != d {
-            return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: d, actual: c.len() }));
+            return Err(StatsError::DimensionMismatch { expected: d, actual: c.len() });
         }
         validate_finite_slice(c)?;
     }
@@ -473,7 +438,7 @@ fn kmeans_multistart_core(
     let (n, _d) = validate_kmeans_matrix(rows, k)?;
     if let Some(dm) = dist_mat {
         if dm.len() != n {
-            return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: dm.len() }));
+            return Err(StatsError::DimensionMismatch { expected: n, actual: dm.len() });
         }
         if k > count_distinct_by_dist(dm) {
             return Err(StatsError::InvalidParameter { name: "k_means_k", value: k as f64 });

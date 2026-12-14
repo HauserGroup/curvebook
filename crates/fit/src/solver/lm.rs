@@ -80,49 +80,38 @@ fn eval_predictions_with_flat_params(
         return false;
     }
     let p_m = layout.p_model;
+    let mut eval_count = 0_usize;
+    let mut eval_at = |idx: usize| -> bool {
+        let rec = &obs[idx];
+        if (eval_count & 15) == 0 && (is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some()) {
+            return false;
+        }
+        eval_count += 1;
+        let start = rec.ds_local_idx * p_m;
+        let ds_arg = layout.model_ds_index(rec.ds_local_idx);
+        let Some(pred) = model.eval(&rec.point.x, &flat_params[start..(start + p_m)], ds_arg) else {
+            return false;
+        };
+        if !pred.is_finite() {
+            return false;
+        }
+        y_hat_out[idx] = pred;
+        true
+    };
 
     if let Some(order) = sweep_order {
-        let mut eval_count = 0_usize;
         for &idx in order {
-            let rec = &obs[idx];
-            if slot_ds.is_none_or(|d| d == rec.ds_local_idx) {
-                if (eval_count & 15) == 0 && (is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some()) {
-                    return false;
-                }
-                eval_count += 1;
-                let start = rec.ds_local_idx * p_m;
-                let ds_arg = layout.model_ds_index(rec.ds_local_idx);
-                let Some(pred) = model.eval(&rec.point.x, &flat_params[start..(start + p_m)], ds_arg) else {
-                    let _ = is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some();
-                    return false;
-                };
-                if !pred.is_finite() {
-                    return false;
-                }
-                y_hat_out[idx] = pred;
+            if slot_ds.is_none_or(|d| d == obs[idx].ds_local_idx) && !eval_at(idx) {
+                return false;
             }
         }
         return true;
     }
 
     if obs_is_sweep_ordered(obs, slot_ds) {
-        let mut eval_count = 0_usize;
-        for (dst, rec) in y_hat_out.iter_mut().zip(obs.iter()) {
-            if slot_ds.is_none_or(|d| d == rec.ds_local_idx) {
-                if (eval_count & 15) == 0 && (is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some()) {
-                    return false;
-                }
-                eval_count += 1;
-                let start = rec.ds_local_idx * p_m;
-                let ds_arg = layout.model_ds_index(rec.ds_local_idx);
-                let Some(pred) = model.eval(&rec.point.x, &flat_params[start..(start + p_m)], ds_arg) else {
-                    let _ = is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some();
-                    return false;
-                };
-                if !pred.is_finite() {
-                    return false;
-                }
-                *dst = pred;
+        for (idx, rec) in obs.iter().enumerate() {
+            if slot_ds.is_none_or(|d| d == rec.ds_local_idx) && !eval_at(idx) {
+                return false;
             }
         }
         return true;
@@ -132,21 +121,10 @@ fn eval_predictions_with_flat_params(
     // integration trajectories across points while writing back into original observation indices.
     let mut order: Vec<usize> = obs.iter().enumerate().filter(|(_, rec)| slot_ds.is_none_or(|d| d == rec.ds_local_idx)).map(|(i, _)| i).collect();
     order.sort_by(|&a, &b| obs[a].ds_local_idx.cmp(&obs[b].ds_local_idx).then_with(|| obs[a].point.x0().total_cmp(&obs[b].point.x0())));
-    for (eval_count, idx) in order.into_iter().enumerate() {
-        if (eval_count & 15) == 0 && (is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some()) {
+    for idx in order {
+        if !eval_at(idx) {
             return false;
         }
-        let rec = &obs[idx];
-        let start = rec.ds_local_idx * p_m;
-        let ds_arg = layout.model_ds_index(rec.ds_local_idx);
-        let Some(pred) = model.eval(&rec.point.x, &flat_params[start..(start + p_m)], ds_arg) else {
-            let _ = is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some();
-            return false;
-        };
-        if !pred.is_finite() {
-            return false;
-        }
-        y_hat_out[idx] = pred;
     }
     true
 }

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, ChecklistStatus, CurveSamplePoint, DataSheet, FittedCurveOverlay, ObservationAccounting,
-    ObservationAccountingKind, PassingBablokSpec, ResultSheet, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, XColumnMode,
+    ObservationAccountingKind, PassingBablokSpec, ResultSheet, ResultTabKind, SubcolumnMode, TableArchetype, XColumnMode,
 };
 use curvebook_math::dist::norm_two_sided_isf;
 use curvebook_math::{ConfidenceLevel, SafeClamp};
@@ -680,11 +680,4 @@ pub fn run_passing_bablok_analysis_cancellable(
     append_ignored_text_checklist_and_footnote(&mut out, "Passing-Bablok regression", &ignored_non_numeric);
     sanitize_result_sheet_floats(&mut out)?;
     Ok(out)
-}
-
-/// Execute Passing–Bablok nonparametric regression against a [`DataSheet`] at confidence `conf`.
-pub fn execute_passing_bablok(sheet: &DataSheet, spec: &PassingBablokSpec, conf: ConfidenceLevel) -> Result<ResultSheet, StatsError> {
-    let mut analysis = AnalysisSpec::new(SheetId::new("passing-bablok"), sheet.id.clone(), AnalysisKind::PassingBablok(*spec))?;
-    analysis.confidence_level = conf;
-    run_passing_bablok_analysis(sheet, &analysis, spec)
 }

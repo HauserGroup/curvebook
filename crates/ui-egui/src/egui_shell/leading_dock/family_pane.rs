@@ -76,7 +76,6 @@ fn render_family_header(
             header_fg,
         );
         let badge_rect = Rect::from_min_size(Pos2::new(badge_right - badge_w, rect.center().y - badge_h * 0.5), Vec2::new(badge_w, badge_h));
-        ui.painter().rect_filled(badge_rect, CornerRadius::same(8), tokens.surface_bg);
         ui.painter().galley(
             Pos2::new(badge_rect.center().x - count_galley.size().x * 0.5, badge_rect.center().y - count_galley.size().y * 0.5),
             count_galley,
@@ -206,10 +205,14 @@ pub(super) fn render_family_pane(
 
                     let icon_x = rect.left() + 12.0 + indent;
                     let icon_rect = Rect::from_min_size(Pos2::new(icon_x, line1_y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
-                    paint_nav_sheet_icon(ui.painter(), icon_rect, doc, node.section, &node.sheet_id, tokens, true, node.is_active, in_chain);
+                    paint_nav_sheet_icon(ui.painter(), icon_rect, doc, node.section, &node.sheet_id, tokens, true, node.is_active);
 
                     let multi_dep = multi_dependency_badge(doc, &node.sheet_id);
-                    let badge_reserve = if multi_dep.is_some() { 56.0 } else { 4.0 };
+                    let dep_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
+                    // Reserve the measured badge width plus a gap so an elided title never runs into it.
+                    let badge_reserve = multi_dep.as_deref().map_or(4.0, |lbl| {
+                        ui.painter().layout_no_wrap(lbl.to_owned(), dep_font.clone(), tokens.text_muted).size().x + 4.0 + tokens.metrics.space_sm
+                    });
                     let text_x = icon_rect.right() + 5.0;
                     let max_text_w = (rect.right() - text_x - badge_reserve).max(16.0);
                     let fg = if node.is_active {
@@ -233,13 +236,7 @@ pub(super) fn render_family_pane(
                         .galley(Pos2::new(text_x, line1_y - galley.size().y * 0.5), galley, fg);
 
                     if let Some(dep_lbl) = multi_dep {
-                        ui.painter().text(
-                            Pos2::new(rect.right() - 4.0, line1_y),
-                            egui::Align2::RIGHT_CENTER,
-                            dep_lbl,
-                            FontId::proportional(tokens.metrics.font_ui_small_pt),
-                            tokens.text_muted,
-                        );
+                        ui.painter().text(Pos2::new(rect.right() - 4.0, line1_y), egui::Align2::RIGHT_CENTER, dep_lbl, dep_font, tokens.text_muted);
                     }
 
                     if show_sub && let Some(sub) = node.subtitle.as_deref() {

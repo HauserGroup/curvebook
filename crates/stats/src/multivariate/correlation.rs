@@ -41,7 +41,7 @@ use crate::multiplicity::adjust_benjamini_hochberg;
 /// `z = atanh(r)` with standard error `1 / sqrt(n - 3)`.
 pub fn pearson_correlation(x: &[f64], y: &[f64], confidence: ConfidenceLevel) -> Result<CorrelationPairResult, StatsError> {
     if x.len() != y.len() {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: x.len(), actual: y.len() }));
+        return Err(StatsError::DimensionMismatch { expected: x.len(), actual: y.len() });
     }
     let n = x.len();
     if n < 3 {
@@ -155,7 +155,7 @@ fn spearman_two_sided_p(rx: &[f64], ry: &[f64], rho: f64) -> Result<(f64, bool),
 /// samples with `|rho| < 1` use the Student *t* approximation on `n - 2` df.
 pub fn spearman_correlation(x: &[f64], y: &[f64]) -> Result<CorrelationPairResult, StatsError> {
     if x.len() != y.len() {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: x.len(), actual: y.len() }));
+        return Err(StatsError::DimensionMismatch { expected: x.len(), actual: y.len() });
     }
     let n = x.len();
     if n < 3 {
@@ -241,7 +241,7 @@ fn scan_sorted_tie_moments<T>(sorted: &[T], mut eq: impl FnMut(&T, &T) -> bool) 
 /// with exact joint tie-group accounting and Kendall (1945) / Kendall (1970) variance adjustment.
 pub fn kendall_tau_b(x: &[f64], y: &[f64]) -> Result<CorrelationPairResult, StatsError> {
     if x.len() != y.len() {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: x.len(), actual: y.len() }));
+        return Err(StatsError::DimensionMismatch { expected: x.len(), actual: y.len() });
     }
     validate_finite_slice(x)?;
     validate_finite_slice(y)?;

@@ -185,10 +185,13 @@ pub(super) fn render_plate_map_reshape_section(
     widgets::divider(ui);
     ui.add_space(4.0);
 
-    if let Some(msg) = &ir.plate_status_message
+    if let Some((kind, msg)) = &ir.plate_status_message
         && !msg.trim().is_empty()
     {
-        let msg_col = if msg.contains("failed") || msg.starts_with("Enter ") { tokens.error } else { tokens.text_muted };
+        let msg_col = match kind {
+            crate::import_state::PlateStatusKind::Error => tokens.error,
+            crate::import_state::PlateStatusKind::Info => tokens.text_muted,
+        };
         ui.label(RichText::new(msg).small().color(msg_col));
         ui.add_space(2.0);
     }
@@ -914,15 +917,12 @@ fn render_plate_grids_io_subtab(
                     .desired_width((avail_w - 280.0).clamp_or_lo(140.0, 340.0)),
             )
         });
-        FormCtx::modal(row, tokens, meta).record_modal_full(
+        FormCtx::modal(row, tokens, meta).record_modal_entry(
             &path_ed,
-            "import_plate.input.cbplate_path",
-            "textbox",
-            tr(locale, "plate.cbplate.path"),
-            None,
-            Some(Value::String(state.cbplate_path_draft.clone())),
-            external_allowed,
-            external_disabled_reason,
+            crate::egui_shell::FrameInspectEntryInput::new("import_plate.input.cbplate_path", "textbox", tr(locale, "plate.cbplate.path"))
+                .value(Some(Value::String(state.cbplate_path_draft.clone())))
+                .enabled(external_allowed)
+                .disabled_reason(external_disabled_reason),
         );
         if external_allowed && path_ed.changed() {
             update_ir(ir, intents, |n| n.plate_template_path = state.cbplate_path_draft.clone());
@@ -931,15 +931,11 @@ fn render_plate_grids_io_subtab(
         save_spec.disabled_reason = external_disabled_reason;
         let (save_btn, save_clicked) = ui_kit::secondary_button(row, tokens, None, save_spec);
         if let Some(r) = save_btn.as_ref() {
-            FormCtx::modal(row, tokens, meta).record_modal_full(
+            FormCtx::modal(row, tokens, meta).record_modal_entry(
                 r,
-                "import_plate.btn.save_cbplate",
-                "button",
-                tr(locale, "plate.btn.save_cbplate"),
-                None,
-                None,
-                external_allowed,
-                external_disabled_reason,
+                crate::egui_shell::FrameInspectEntryInput::new("import_plate.btn.save_cbplate", "button", tr(locale, "plate.btn.save_cbplate"))
+                    .enabled(external_allowed)
+                    .disabled_reason(external_disabled_reason),
             );
         }
         if save_clicked && external_allowed {
@@ -949,15 +945,11 @@ fn render_plate_grids_io_subtab(
         load_spec.disabled_reason = external_disabled_reason;
         let (load_btn, load_clicked) = ui_kit::secondary_button(row, tokens, None, load_spec);
         if let Some(r) = load_btn.as_ref() {
-            FormCtx::modal(row, tokens, meta).record_modal_full(
+            FormCtx::modal(row, tokens, meta).record_modal_entry(
                 r,
-                "import_plate.btn.load_cbplate",
-                "button",
-                tr(locale, "plate.btn.load_cbplate"),
-                None,
-                None,
-                external_allowed,
-                external_disabled_reason,
+                crate::egui_shell::FrameInspectEntryInput::new("import_plate.btn.load_cbplate", "button", tr(locale, "plate.btn.load_cbplate"))
+                    .enabled(external_allowed)
+                    .disabled_reason(external_disabled_reason),
             );
         }
         if load_clicked && external_allowed {

@@ -6,9 +6,19 @@ use curvebook_doc::{
 };
 use curvebook_math::dist::student_t_two_sided_p;
 
-use super::NamedSliceContrast;
 use super::families::{CriticalValueMemo, compare_independent_newman_keuls};
+use super::{NamedSliceContrast, welch_two_slice_stats};
 use crate::{StatsError, run_analysis};
+
+/// `CB-1102`: a between-subject level whose SD overflows `f64::MAX` must give a conservative
+/// `se = +Inf` (p = 1), not `se = 0` (p = 0), in the RM Welch between-level contrast.
+#[test]
+fn welch_two_slice_stats_keeps_overflowed_sd_infinite() {
+    let (diff, se, df) = welch_two_slice_stats(&[-1.5e308, 1.5e308], &[0.0, 1.0]).unwrap();
+    assert!(diff.abs() <= 1.0 && se == f64::INFINITY && df == 1.0, "diff={diff}, se={se}, df={df}");
+    let p = student_t_two_sided_p(diff / se, df).unwrap();
+    assert!((p - 1.0).abs() < 1e-12, "p={p}");
+}
 
 #[test]
 fn critical_value_is_computed_once_per_distinct_df_and_errors_are_not_cached() {

@@ -794,6 +794,9 @@ fn render_single_pane_mode(
         }
         CenterStageMode::CanvasViewport => {
             report.handled_natively = true;
+            let preserve_inline_text_session = views.top_chrome.open_dropdown_id.as_deref().is_some_and(|id| id.starts_with("toolbar.text_"))
+                || views.top_chrome.active_in_window_menu.is_some()
+                || views.top_chrome.overflow_menu_open;
             let canvas_state = match slot {
                 SplitPaneSlot::Primary => &mut views.canvas_view,
                 SplitPaneSlot::Secondary => &mut views.center_stage.secondary_canvas_view,
@@ -803,7 +806,13 @@ fn render_single_pane_mode(
                 app,
                 sheet_id,
                 canvas_state,
-                CanvasViewContext { tokens: ctx_in.tokens, enabled, pane_focused, is_secondary_split: slot == SplitPaneSlot::Secondary },
+                CanvasViewContext {
+                    tokens: ctx_in.tokens,
+                    enabled,
+                    pane_focused,
+                    is_secondary_split: slot == SplitPaneSlot::Secondary,
+                    preserve_inline_text_session,
+                },
                 meta,
                 intents,
             );
@@ -1040,6 +1049,10 @@ fn render_progress_modal_if_open(ui: &mut egui::Ui, app: &UiApp, views: &mut Egu
                     body.painter().rect_filled(fill_rect, bar_r, tokens.accent);
                     body.add_space(4.0);
                     body.label(RichText::new(format!("{:.0}%", clamped * 100.0)).small().monospace().color(tokens.text_muted));
+                } else if tokens.reduced_motion {
+                    // V9.4 / D19: under OS reduce-motion the indeterminate bar holds still. A dimmed
+                    // full-width fill reads as "working, amount unknown" without implying a percentage.
+                    body.painter().rect_filled(bar_rect, bar_r, tokens.accent.gamma_multiply(0.35));
                 } else {
                     // chrono-free monotonic pulse driven exclusively by egui input time.
                     let t = body.ctx().input(|i| i.time);

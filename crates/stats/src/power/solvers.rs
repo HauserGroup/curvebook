@@ -294,7 +294,11 @@ fn solve_chi2_lambda(chi2_crit: f64, df: f64, target_power: f64) -> Result<f64, 
     let mut lo = 0.0_f64;
     let mut hi = (df + 8.0).max(4.0);
     for _ in 0..48 {
-        if eval(hi) >= 0.0 {
+        let f_hi = eval(hi);
+        if !f_hi.is_finite() {
+            break;
+        }
+        if f_hi >= 0.0 {
             return Ok(brent_root(eval, lo, hi, ROOT_TOL)?);
         }
         lo = hi;
@@ -303,21 +307,23 @@ fn solve_chi2_lambda(chi2_crit: f64, df: f64, target_power: f64) -> Result<f64, 
     Err(StatsError::NotConverged { algorithm: "solve_chi2_lambda" })
 }
 
-fn solve_t_delta(df: f64, alpha: f64, tail_mode: TailMode, target_power: f64) -> Result<f64, StatsError> {
-    let p_zero = t_power(df, 0.0, alpha, tail_mode, None)?.power;
+fn bracket_and_solve_signed_effect<F: Fn(f64) -> f64>(
+    p_zero: f64,
+    tail_mode: TailMode,
+    target_power: f64,
+    algorithm: &'static str,
+    eval: F,
+) -> Result<f64, StatsError> {
     if (p_zero - target_power).abs() <= 1e-13 && matches!(tail_mode, TailMode::OneSided(_)) {
         return Ok(0.0);
     }
     if matches!(tail_mode, TailMode::TwoSided) && target_power <= p_zero {
         return Err(StatsError::InvalidParameter { name: "target_power", value: target_power });
     }
-
     let search_positive = match tail_mode {
         TailMode::TwoSided | TailMode::OneSided(OneSidedDirection::Greater) => target_power >= p_zero,
         TailMode::OneSided(OneSidedDirection::Less) => target_power < p_zero,
     };
-
-    let eval = |delta: f64| -> f64 { t_power(df, delta, alpha, tail_mode, None).map_or(f64::NAN, |e| e.power - target_power) };
     let f_zero = p_zero - target_power;
     if search_positive {
         let mut lo = 0.0_f64;
@@ -352,60 +358,46 @@ fn solve_t_delta(df: f64, alpha: f64, tail_mode: TailMode, target_power: f64) ->
             lo *= 2.0;
         }
     }
-    Err(StatsError::NotConverged { algorithm: "solve_t_delta" })
+    Err(StatsError::NotConverged { algorithm })
+}
+
+fn solve_bounded_signed_effect<F: Fn(f64) -> f64>(
+    p_zero: f64,
+    tail_mode: TailMode,
+    target_power: f64,
+    max_abs: f64,
+    eval: F,
+) -> Result<f64, StatsError> {
+    if (target_power - p_zero).abs() <= 1e-13 && matches!(tail_mode, TailMode::OneSided(_)) {
+        return Ok(0.0);
+    }
+    if matches!(tail_mode, TailMode::TwoSided) && target_power <= p_zero {
+        return Err(StatsError::InvalidParameter { name: "target_power", value: target_power });
+    }
+    let search_positive = match tail_mode {
+        TailMode::TwoSided | TailMode::OneSided(OneSidedDirection::Greater) => target_power >= p_zero,
+        TailMode::OneSided(OneSidedDirection::Less) => target_power < p_zero,
+    };
+    let (lo, hi) = if search_positive { (0.0, max_abs) } else { (-max_abs, 0.0) };
+    let f_lo = eval(lo);
+    let f_hi = eval(hi);
+    if !f_lo.is_finite() || !f_hi.is_finite() || f_lo * f_hi > 0.0 {
+        return Err(StatsError::InvalidParameter { name: "target_power", value: target_power });
+    }
+    Ok(brent_root(eval, lo, hi, ROOT_TOL)?)
+}
+
+fn solve_t_delta(df: f64, alpha: f64, tail_mode: TailMode, target_power: f64) -> Result<f64, StatsError> {
+    let p_zero = t_power(df, 0.0, alpha, tail_mode, None)?.power;
+    let eval = |delta: f64| -> f64 { t_power(df, delta, alpha, tail_mode, None).map_or(f64::NAN, |e| e.power - target_power) };
+    bracket_and_solve_signed_effect(p_zero, tail_mode, target_power, "solve_t_delta", eval)
 }
 
 fn solve_welch_mean_diff(n1: f64, n2: f64, sd1: f64, sd2: f64, alpha: f64, tail_mode: TailMode, target_power: f64) -> Result<f64, StatsError> {
     let p_zero = welch_exact_power(n1, n2, 0.0, sd1, sd2, alpha, tail_mode)?.power;
-    if (p_zero - target_power).abs() <= 1e-13 && matches!(tail_mode, TailMode::OneSided(_)) {
-        return Ok(0.0);
-    }
-    if matches!(tail_mode, TailMode::TwoSided) && target_power <= p_zero {
-        return Err(StatsError::InvalidParameter { name: "target_power", value: target_power });
-    }
-
-    let search_positive = match tail_mode {
-        TailMode::TwoSided | TailMode::OneSided(OneSidedDirection::Greater) => target_power >= p_zero,
-        TailMode::OneSided(OneSidedDirection::Less) => target_power < p_zero,
-    };
-
     let se = ((sd1 * sd1) / n1 + (sd2 * sd2) / n2).sqrt();
     let eval = |delta: f64| -> f64 { welch_exact_power(n1, n2, delta * se, sd1, sd2, alpha, tail_mode).map_or(f64::NAN, |e| e.power - target_power) };
-    let f_zero = p_zero - target_power;
-    if search_positive {
-        let mut lo = 0.0_f64;
-        let mut f_lo = f_zero;
-        let mut hi = 2.0_f64;
-        for _ in 0..48 {
-            let f_hi = eval(hi);
-            if !f_hi.is_finite() {
-                break;
-            }
-            if f_lo * f_hi <= 0.0 {
-                return Ok(brent_root(eval, lo, hi, ROOT_TOL)? * se);
-            }
-            lo = hi;
-            f_lo = f_hi;
-            hi *= 2.0;
-        }
-    } else {
-        let mut hi = 0.0_f64;
-        let mut f_hi = f_zero;
-        let mut lo = -2.0_f64;
-        for _ in 0..48 {
-            let f_lo = eval(lo);
-            if !f_lo.is_finite() {
-                break;
-            }
-            if f_lo * f_hi <= 0.0 {
-                return Ok(brent_root(eval, lo, hi, ROOT_TOL)? * se);
-            }
-            hi = lo;
-            f_hi = f_lo;
-            lo *= 2.0;
-        }
-    }
-    Err(StatsError::NotConverged { algorithm: "solve_welch_mean_diff" })
+    Ok(bracket_and_solve_signed_effect(p_zero, tail_mode, target_power, "solve_welch_mean_diff", eval)? * se)
 }
 
 fn solve_anova_f(k: usize, n_per_group: f64, alpha: f64, target_power: f64) -> Result<f64, StatsError> {
@@ -425,7 +417,11 @@ fn solve_anova_f(k: usize, n_per_group: f64, alpha: f64, target_power: f64) -> R
     let mut lo = 0.0_f64;
     let mut hi = 1.0_f64;
     for _ in 0..48 {
-        if eval(hi) >= 0.0 {
+        let f_hi = eval(hi);
+        if !f_hi.is_finite() {
+            break;
+        }
+        if f_hi >= 0.0 {
             return Ok(brent_root(eval, lo, hi, ROOT_TOL)?);
         }
         lo = hi;
@@ -436,26 +432,9 @@ fn solve_anova_f(k: usize, n_per_group: f64, alpha: f64, target_power: f64) -> R
 
 fn solve_correlation_r(ctx: &ResolvedContext, n: f64, target_power: f64) -> Result<f64, StatsError> {
     let p_zero = correlation_power(ctx.correlation_method, n, 0.0, ctx.alpha, ctx.tail_mode)?.power;
-    if (target_power - p_zero).abs() <= 1e-13 && matches!(ctx.tail_mode, TailMode::OneSided(_)) {
-        return Ok(0.0);
-    }
-    if matches!(ctx.tail_mode, TailMode::TwoSided) && target_power <= p_zero {
-        return Err(StatsError::InvalidParameter { name: "target_power", value: target_power });
-    }
-    let search_positive = match ctx.tail_mode {
-        TailMode::TwoSided | TailMode::OneSided(OneSidedDirection::Greater) => target_power >= p_zero,
-        TailMode::OneSided(OneSidedDirection::Less) => target_power < p_zero,
-    };
     let eval =
         |r: f64| -> f64 { correlation_power(ctx.correlation_method, n, r, ctx.alpha, ctx.tail_mode).map_or(f64::NAN, |e| e.power - target_power) };
-    let max_r = 1.0 - 1e-12;
-    let (lo, hi) = if search_positive { (0.0, max_r) } else { (-max_r, 0.0) };
-    let f_lo = eval(lo);
-    let f_hi = eval(hi);
-    if !f_lo.is_finite() || !f_hi.is_finite() || f_lo * f_hi > 0.0 {
-        return Err(StatsError::InvalidParameter { name: "target_power", value: target_power });
-    }
-    Ok(brent_root(eval, lo, hi, ROOT_TOL)?)
+    solve_bounded_signed_effect(p_zero, ctx.tail_mode, target_power, 1.0 - 1e-12, eval)
 }
 
 fn solve_two_proportions_p2(
@@ -514,25 +493,8 @@ fn solve_two_proportions_p2(
 /// [`StatsError::InvalidParameter`] when `target_power` cannot be achieved within `|h| <= pi`.
 fn solve_two_proportions_h(ctx: &ResolvedContext, n1: f64, n2: f64, target_power: f64) -> Result<f64, StatsError> {
     let p_zero = two_proportions_h_power(n1, n2, 0.0, ctx.alpha, ctx.tail_mode)?.power;
-    if (target_power - p_zero).abs() <= 1e-13 && matches!(ctx.tail_mode, TailMode::OneSided(_)) {
-        return Ok(0.0);
-    }
-    if matches!(ctx.tail_mode, TailMode::TwoSided) && target_power <= p_zero {
-        return Err(StatsError::InvalidParameter { name: "target_power", value: target_power });
-    }
-    let search_positive = match ctx.tail_mode {
-        TailMode::TwoSided | TailMode::OneSided(OneSidedDirection::Greater) => target_power >= p_zero,
-        TailMode::OneSided(OneSidedDirection::Less) => target_power < p_zero,
-    };
     let eval = |h: f64| -> f64 { two_proportions_h_power(n1, n2, h, ctx.alpha, ctx.tail_mode).map_or(f64::NAN, |e| e.power - target_power) };
-    let max_h = std::f64::consts::PI;
-    let (lo, hi) = if search_positive { (0.0, max_h) } else { (-max_h, 0.0) };
-    let f_lo = eval(lo);
-    let f_hi = eval(hi);
-    if !f_lo.is_finite() || !f_hi.is_finite() || f_lo * f_hi > 0.0 {
-        return Err(StatsError::InvalidParameter { name: "target_power", value: target_power });
-    }
-    Ok(brent_root(eval, lo, hi, ROOT_TOL)?)
+    solve_bounded_signed_effect(p_zero, ctx.tail_mode, target_power, std::f64::consts::PI, eval)
 }
 
 pub(super) fn solve_detectable_effect(ctx: &mut ResolvedContext, n1: f64, n2_explicit: Option<f64>) -> Result<(), StatsError> {

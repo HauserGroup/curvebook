@@ -28,8 +28,8 @@ pub use markup::{
     BidiRun, EquationSegment, RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, TexDelimiter, TextBoxAlign, TextBoxStylePatch, TextDirection,
     apply_text_box_style_patch, contains_rtl_script, expand_template_hooks, extract_braced, extract_braced_opt_ws, is_rtl_locale,
     lookup_greek_escape, lookup_latex_escape, lookup_math_escape, lookup_roman_operator, match_balanced_math_delimiters, parse_equation_segments,
-    parse_markup, parse_tex_delimiter_token, parse_text_box_directives, reorder_visual_bidi, sanitize_metadata_text, shape_bidi_runs,
-    unwrap_outer_math_delimiters,
+    parse_explicit_text_align, parse_markup, parse_tex_delimiter_token, parse_text_box_directives, reorder_visual_bidi, sanitize_metadata_text,
+    shape_bidi_runs, unwrap_outer_math_delimiters,
 };
 pub use metrics::{
     RICH_TEXT_LINE_HEIGHT_MULT, SfntVariationAxis, SfntVerticalMetricsEm, TextMetricsPt, TrueTypeFont, TrueTypeFontInfo,

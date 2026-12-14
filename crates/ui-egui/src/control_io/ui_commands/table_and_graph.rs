@@ -565,6 +565,6 @@ pub(super) fn dispatch_ui_graph_link_constant_open(app: &mut UiApp, params: &Val
             None => return Ok(json!({ "applied": false, "reason": "no graph or layout sheet available" })),
         },
     };
-    app.canvas_dialogs.open_hook_picker_with_locale(&doc, &target_id, None, &app.locale_preset);
+    app.shell.canvas_dialogs.open_hook_picker_with_locale(&doc, &target_id, None, &app.shell.locale_preset);
     Ok(json!({ "dialog": "ConstantHookPicker", "target_sheet_id": target_id.as_str() }))
 }

@@ -12,14 +12,14 @@ use curvebook_doc::{GlmDispersionMode, RegressionCiMethod};
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::{chi2_sf, norm_two_sided_isf};
-use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares, svd};
+use curvebook_math::linalg::{DenseMatrix, svd};
 use curvebook_math::sum::NeumaierSum;
 
 use super::logistic::{
     build_glm_term_estimates, fisher_null_diagonal, invert_glm_fisher_information, resolve_glm_beta_cis, standardize_glm_design,
     transform_cov_from_standardized, uncenter_beta,
 };
-use super::poisson::{PoissonIrlsSolution, run_poisson_irls_loop};
+use super::poisson::{PoissonIrlsSolution, run_count_glm_irls_loop, run_poisson_irls_loop};
 use super::{GlmFitOpts, MultipleNegBinResult};
 use crate::CancellableStatsError;
 use crate::error::StatsError;
@@ -305,122 +305,22 @@ fn eval_negbin_half_dev(z_mat: &DenseMatrix, y_counts: &[f64], theta: f64, b: &[
     Some((half_dev.total().max(0.0), mu_vec, eta_vec))
 }
 
-fn eval_negbin_half_dev_into(
-    z_mat: &DenseMatrix,
-    y_counts: &[f64],
-    theta: f64,
-    beta_z: &[f64],
-    mu_vec: &mut Vec<f64>,
-    eta_vec: &mut Vec<f64>,
-) -> Option<f64> {
-    let n = y_counts.len();
-    let p = beta_z.len();
-    let mut half_dev = NeumaierSum::new();
-    mu_vec.clear();
-    eta_vec.clear();
-    for (r, &yr) in y_counts.iter().enumerate().take(n) {
-        let mut eta = 0.0_f64;
-        for (j, &bj) in beta_z.iter().enumerate().take(p) {
-            eta += z_mat.get(r, j).unwrap_or(0.0) * bj;
-        }
-        if !eta.is_finite() || eta > 700.0 || eta < -700.0 {
-            return None;
-        }
-        let mu = eta.exp();
-        if !mu.is_finite() {
-            return None;
-        }
-        let contrib = if yr > 0.0 { yr * (yr.ln() - eta) - (yr + theta) * ((yr - mu) / (mu + theta)).ln_1p() } else { theta * (mu / theta).ln_1p() };
-        if !contrib.is_finite() {
-            return None;
-        }
-        half_dev.add(contrib);
-        mu_vec.push(mu);
-        eta_vec.push(eta);
-    }
-    Some(half_dev.total().max(0.0))
-}
-
-fn run_negbin_irls_loop(z_mat: &DenseMatrix, y_counts: &[f64], mut beta_z: Vec<f64>, theta: f64) -> Result<PoissonIrlsSolution, StatsError> {
-    let n = y_counts.len();
-    let p = beta_z.len();
-    let (mut hd_curr, mut mus, mut etas) =
-        eval_negbin_half_dev(z_mat, y_counts, theta, &beta_z).ok_or(StatsError::InvalidParameter { name: "negbin_eta", value: beta_z[0] })?;
-    let mut converged = false;
-
-    let mut grad = vec![0.0_f64; p];
-    let mut info = vec![0.0_f64; p * p];
-    let mut cand = vec![0.0_f64; p];
-    let mut mu_cand = Vec::with_capacity(n);
-    let mut eta_cand = Vec::with_capacity(n);
-
-    for _iter in 0..80 {
-        grad.fill(0.0);
-        info.fill(0.0);
-        for r in 0..n {
-            let mu = mus[r].max(1e-12);
-            let denom = theta + mu;
-            let score = (theta / denom) * (y_counts[r] - mu);
-            let w = ((theta * mu) / denom).max(1e-12);
-            for j in 0..p {
-                let zrj = z_mat.get(r, j).unwrap_or(0.0);
-                grad[j] += zrj * score;
-                let wzj = w * zrj;
-                for k in j..p {
-                    let zrk = z_mat.get(r, k).unwrap_or(0.0);
-                    info[j * p + k] += wzj * zrk;
-                }
-            }
-        }
-        for j in 0..p {
-            for k in (j + 1)..p {
-                info[k * p + j] = info[j * p + k];
-            }
-        }
-        let info_mat = DenseMatrix::from_row_major(p, p, info.clone())?;
-        let step = if let Ok(chol) = cholesky(&info_mat) {
-            chol.solve(&grad)?
-        } else {
-            let (ls, _) = solve_linear_least_squares(&info_mat, &grad)?;
-            ls.coefficients
-        };
-        let max_eta_jump = (0..n).map(|r| (0..p).map(|j| z_mat.get(r, j).unwrap_or(0.0) * step[j]).sum::<f64>().abs()).fold(0.0_f64, f64::max);
-        let max_step = step.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
-        if !max_eta_jump.is_finite() || !max_step.is_finite() {
-            return Err(StatsError::NotConverged { algorithm: "Negative Binomial NB2 IRLS" });
-        }
-        let mut scale = if max_eta_jump > 10.0 { 10.0 / max_eta_jump } else { 1.0 };
-        let mut accepted = false;
-        let hd_tol = 1.0e-10 * hd_curr.abs().max(1.0);
-        for _ in 0..24 {
-            for j in 0..p {
-                cand[j] = beta_z[j] + scale * step[j];
-            }
-            if let Some(hd_cand) = eval_negbin_half_dev_into(z_mat, y_counts, theta, &cand, &mut mu_cand, &mut eta_cand)
-                && hd_cand <= hd_curr + hd_tol
-            {
-                let delta = (hd_cand - hd_curr).abs();
-                beta_z.copy_from_slice(&cand);
-                hd_curr = hd_cand;
-                std::mem::swap(&mut mus, &mut mu_cand);
-                std::mem::swap(&mut etas, &mut eta_cand);
-                accepted = true;
-                if delta <= hd_tol && max_step * scale < 1.0e-8 && max_eta_jump * scale < 1.0e-8 {
-                    converged = true;
-                }
-                break;
-            }
-            scale *= 0.5;
-        }
-        if converged || !accepted {
-            break;
-        }
-    }
-    // Check for separation divergence (linear predictor drifting to extreme negative values).
-    if etas.iter().any(|&e| !e.is_finite() || e < -25.0 || e > 50.0) {
-        converged = false;
-    }
-    Ok(PoissonIrlsSolution { beta_z, hd_curr, mus, etas, converged })
+fn run_negbin_irls_loop(z_mat: &DenseMatrix, y_counts: &[f64], beta_z: Vec<f64>, theta: f64) -> Result<PoissonIrlsSolution, StatsError> {
+    run_count_glm_irls_loop(
+        z_mat,
+        y_counts,
+        beta_z,
+        "negbin_eta",
+        "Negative Binomial NB2 IRLS",
+        1.0e-8,
+        true,
+        |b| eval_negbin_half_dev(z_mat, y_counts, theta, b),
+        |yr, mu| {
+            let m = mu.max(1e-12);
+            let denom = theta + m;
+            ((theta / denom) * (yr - m), ((theta * m) / denom).max(1e-12))
+        },
+    )
 }
 
 pub(super) struct NegBinFitBundle {
@@ -463,8 +363,11 @@ pub(super) fn multiple_negbin_regression_with_options(
     }
     let n = x.nrows();
     let p = x.ncols();
-    if y_counts.len() != n || term_names.len() != p {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: y_counts.len() }));
+    if y_counts.len() != n {
+        return Err(StatsError::DimensionMismatch { expected: n, actual: y_counts.len() });
+    }
+    if term_names.len() != p {
+        return Err(StatsError::DimensionMismatch { expected: p, actual: term_names.len() });
     }
     if n <= p || p == 0 {
         return Err(StatsError::InsufficientSampleSize { context: "GLM regression", required: p + 1, actual: n });

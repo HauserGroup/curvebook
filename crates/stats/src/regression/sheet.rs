@@ -26,11 +26,9 @@ use crate::common::{
 };
 use crate::error::StatsError;
 use crate::glm_ext::{
-    GlmRowDiagnostics, compute_hosmer_lemeshow_bins, compute_logistic_diagnostics, compute_negbin_diagnostics, compute_poisson_diagnostics,
-    dense_cov_to_correlation_rows, drop_matrix_columns, multiple_linear_regression_weighted, predict_linear_oos, predict_logistic_oos,
-    predict_poisson_oos,
+    GlmRowDiagnostics, compute_logistic_diagnostics, compute_negbin_diagnostics, compute_poisson_diagnostics, dense_cov_to_correlation_rows,
+    drop_matrix_columns, multiple_linear_regression_weighted, predict_linear_oos, predict_logistic_oos, predict_poisson_oos,
 };
-use crate::roc::{RocCiMethod, roc_curve_analysis};
 
 struct GlmRatioTabMeta<'a> {
     id: &'a str,
@@ -643,14 +641,12 @@ fn populate_logistic_glm_sheet(
         push_scalar(out, "ROC AUC", None, auc);
     }
 
-    let roc_ctrls: Vec<f64> = res.predicted_probs.iter().zip(design.y_vec.iter()).filter(|(_, y)| **y == 0.0).map(|(p, _)| *p).collect();
-    let roc_cases: Vec<f64> = res.predicted_probs.iter().zip(design.y_vec.iter()).filter(|(_, y)| **y == 1.0).map(|(p, _)| *p).collect();
     let mut roc_tab = TabBuilder::new("glm-logistic-roc", "Logistic ROC curve coordinates", ResultTabKind::CurveCoordinates).headers([
         "1 - Specificity",
         "Sensitivity",
         "Cutoff",
     ]);
-    if let Ok(roc) = roc_curve_analysis(&roc_ctrls, &roc_cases, RocCiMethod::DeLong, confidence) {
+    if let Some(roc) = bundle.roc.as_ref() {
         let mut curve_pts = Vec::with_capacity(roc.points.len());
         for (idx, pt) in roc.points.iter().enumerate() {
             curve_pts.push(CurveSamplePoint {
@@ -728,7 +724,6 @@ fn populate_logistic_glm_sheet(
     out.tabs.push(pred_tab.build());
     out.tabs.push(roc_tab.build());
 
-    let cal_bins = compute_hosmer_lemeshow_bins(&design.y_vec, &res.predicted_probs, 10);
     let mut cal_tab = TabBuilder::new("glm-logistic-calibration", "Hosmer-Lemeshow calibration bins", ResultTabKind::Diagnostics).headers([
         "N",
         "Observed events",
@@ -736,7 +731,7 @@ fn populate_logistic_glm_sheet(
         "Observed rate",
         "Expected rate",
     ]);
-    for bin in &cal_bins {
+    for bin in &bundle.hl_bins {
         cal_tab.push_row(
             bin.label.clone(),
             [

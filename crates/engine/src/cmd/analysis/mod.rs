@@ -100,7 +100,7 @@ pub(super) fn strip_keys(val: &Value, ignored: &[&str]) -> Value {
     Value::Object(out)
 }
 
-pub(super) fn parse_u64_json_value(val: &Value, label: &str) -> Result<u64, EngineError> {
+pub(crate) fn parse_u64_json_value(val: &Value, label: &str) -> Result<u64, EngineError> {
     if let Some(raw) = val.as_u64() {
         return Ok(raw);
     }
@@ -1246,6 +1246,8 @@ fn validate_selected_data_sets_for_sheet(source_ds: &DataSheet, spec: &AnalysisS
     Ok(())
 }
 
+/// Route each analysis kind to the module that owns its semantic rules. The match is exhaustive (no
+/// `_ =>`, pitfall #18) so a kind whose rules live in a module can never fall through unchecked (`CB-1110`).
 fn validate_analysis_spec_semantics(spec: &AnalysisSpec) -> Result<(), EngineError> {
     match &spec.kind {
         AnalysisKind::OutlierDetection(_)
@@ -1253,7 +1255,8 @@ fn validate_analysis_spec_semantics(spec: &AnalysisSpec) -> Result<(), EngineErr
         | AnalysisKind::FrequencyDistribution(_)
         | AnalysisKind::DescriptiveStats(_)
         | AnalysisKind::PValueStack(_)
-        | AnalysisKind::MonteCarloSimulation(_) => descriptive::validate_descriptive_spec_semantics(spec),
+        | AnalysisKind::MonteCarloSimulation(_)
+        | AnalysisKind::PowerAnalysis(_) => descriptive::validate_descriptive_spec_semantics(spec),
         AnalysisKind::TwoGroupComparison(_)
         | AnalysisKind::OneWayAnova(_)
         | AnalysisKind::Ancova(_)
@@ -1264,13 +1267,23 @@ fn validate_analysis_spec_semantics(spec: &AnalysisSpec) -> Result<(), EngineErr
         AnalysisKind::CurveCalculus(_)
         | AnalysisKind::NonlinearRegression(_)
         | AnalysisKind::FitSplineLowess(_)
-        | AnalysisKind::AreaUnderCurve(_) => regression_fit::validate_regression_fit_spec_semantics(spec),
+        | AnalysisKind::AreaUnderCurve(_)
+        | AnalysisKind::LinearRegression(_)
+        | AnalysisKind::Transform(_) => regression_fit::validate_regression_fit_spec_semantics(spec),
         AnalysisKind::Multivariate(_)
         | AnalysisKind::GeneralizedLinearModel(_)
         | AnalysisKind::SimpleLogisticRegression(_)
         | AnalysisKind::Survival(_)
         | AnalysisKind::CompetingRisks(_) => survival_multivariate::validate_survival_multivariate_spec_semantics(spec),
-        _ => Ok(()),
+        // Kinds whose parameters are fully checked by their typed spec or by the kernel.
+        AnalysisKind::BlandAltman(_)
+        | AnalysisKind::PassingBablok(_)
+        | AnalysisKind::RocCurve(_)
+        | AnalysisKind::LeveneTest(_)
+        | AnalysisKind::ImportedSnapshot(_)
+        | AnalysisKind::FractionOfTotal(_)
+        | AnalysisKind::Manova(_)
+        | AnalysisKind::CochranMantelHaenszel(_) => Ok(()),
     }
 }
 
@@ -1568,171 +1581,57 @@ fn is_omitted_optional_field(kind: &AnalysisKind, key: &str) -> bool {
     !NON_DIRECT_STRUCT_KEYS.contains(&key) && is_key_allowed_for_kind(kind, key, KeyValidationMode::Create)
 }
 
-const NULLABLE_KIND_FIELDS: &[&str] = &[
-    "fixed_point",
-    "plot_x_min",
-    "plot_x_max",
-    "plot_segments",
-    "custom_upper_percentile",
-    "hypothetical_value",
-    "significant_digits",
-    "mv_group_column",
-    "mv_response_column",
-    "alternative",
-    "permutation_count",
-    "permutation_seed",
-    "equivalence",
-    "bootstrap_ci",
-    "bayes_factor",
-    "rmst_horizon",
-    "mv_time_column",
-    "mv_status_column",
-    "xy_compare_x_vs_y",
-    "column",
-    "target_power",
-    "sample_size",
-    "sample_size_group2",
-    "info_sheet_id",
-    "num_groups",
-    "filter_formula",
-    "stratify_column",
-    "null_proportion",
-    "nnt_treatment_row",
-    "nnt_outcome_column",
-    "nnt_outcome_is_adverse",
-    "parallel_analysis_seed",
-    "pcr_outcome_column",
-    "k_means_k",
-    "k_sweep_max",
-    "response_column",
-    "custom_dsl",
-    "flag_r_squared_below",
-    "mv_y_column",
-    "identifiability_mode",
-    "show_standard_errors",
-    "comparison_question",
-    "comparison_method",
-    "parameter_contrasts",
-    "summary_parameter",
-    "output_significant_digits",
-    "fit_flag_rules",
-    "smoothing_knots",
-    "smoothing_df",
-    "lowess_fraction",
-    "x_min",
-    "x_max",
-    "pharmacology_preset",
-    "zero_x_substitute",
-    "baseline_kind",
-    "subject_column",
-    "row_title_column",
-    "contingency_count_column",
-    "roles",
-    "simulation_mode",
-    "upper_percentile",
-    "downstream_result_sheet_id",
-    "formula",
-    "nested_comparison",
-    "event_code",
-    "censored_code",
-    "classification_cutoff",
-    "cut_height",
-    "target_events",
-    "event_prob_group1",
-    "event_prob_group2",
-    "assumed_true_effect",
-    "assumed_true_effect_range",
-    "assumed_effect_source",
-    "plot_distribution",
-    "three_way_rm_factors",
-    "control_factor",
-    "selected_pairs",
-    "first_bin_center",
-    "last_bin_center",
-    "group_column",
-    "competing_event_code",
-    "exposure_column",
-    "outcome_column",
-    "stratum_column",
-    "count_column",
-];
-
-const STRICT_NON_NULL_USIZE_FIELDS: &[&str] = &[
-    "column_a",
-    "column_b",
-    "x_column",
-    "y_column",
-    "max_interaction_order",
-    "every_k_rows",
-    "sample_size",
-    "row_count",
-    "replicates",
-    "time_column",
-    "status_column",
-    "response_column",
-    "group_column",
-    "imputations_m",
-    "max_iters",
-    "segment_count",
-    "lowess_robustness_iters",
-    "iterations",
-];
-
-const INTEGER_OR_INT_VEC_FIELDS: &[&str] = &[
-    "plot_segments",
-    "segment_count",
-    "smoothing_knots",
-    "lowess_robustness_iters",
-    "mv_group_column",
-    "mv_response_column",
-    "permutation_count",
-    "permutation_seed",
-    "mv_time_column",
-    "mv_status_column",
-    "mv_status_columns",
-    "column_a",
-    "column_b",
-    "x_column",
-    "y_column",
-    "max_interaction_order",
-    "column",
-    "num_groups",
-    "every_k_rows",
-    "sample_size",
-    "stratify_column",
-    "seed",
-    "iterations",
-    "row_count",
-    "replicates",
-    "time_column",
-    "status_column",
-    "response_column",
-    "group_column",
-    "covariate_columns",
-    "parallel_analysis_seed",
-    "pcr_outcome_column",
-    "k_means_k",
-    "k_sweep_max",
-    "imputations_m",
-    "max_iters",
-    "mv_y_column",
-    "baseline_columns",
-    "predictor_columns",
-    "mv_group_columns",
-    "mv_x_columns",
-    "mv_y_columns",
-    "output_significant_digits",
-    "significant_digits",
-    "subject_column",
-    "row_title_column",
-    "contingency_count_column",
-    "control_factor",
-    "response_columns",
-    "exposure_column",
-    "outcome_column",
-    "stratum_column",
-    "count_column",
-];
+/// Return `true` when `key` is an optional or vector integer field on `kind` whose JSON value
+/// should accept whole-number floats (e.g. `5.0`) via [`coerce_whole_int_value`].
+///
+/// Non-`Option` integer fields are detected automatically from the serialized JSON value in
+/// [`patch_analysis_kind_fields`], so this per-variant match only covers `Option<usize>` /
+/// `Option<u64>` / `Vec<usize>` fields and avoids cross-variant name collisions (e.g.
+/// `PowerAnalysis::sample_size: Option<f64>` vs `Transform::RandomSample::sample_size: usize`).
+fn field_expects_whole_int(kind: &AnalysisKind, key: &str) -> bool {
+    match kind {
+        AnalysisKind::LinearRegression(_) => matches!(key, "plot_segments" | "mv_x_columns" | "mv_y_columns"),
+        AnalysisKind::NonlinearRegression(_) => matches!(key, "plot_segments" | "mv_y_column" | "output_significant_digits"),
+        AnalysisKind::TwoGroupComparison(_) | AnalysisKind::OneWayAnova(_) | AnalysisKind::NestedComparison(_) => {
+            matches!(key, "mv_group_column" | "mv_response_column" | "permutation_count" | "permutation_seed")
+        }
+        AnalysisKind::FactorialAnova(_) => {
+            matches!(key, "mv_group_columns" | "mv_response_column" | "control_factor" | "permutation_count" | "permutation_seed")
+        }
+        AnalysisKind::Ancova(_) => {
+            matches!(key, "mv_group_column" | "mv_response_column" | "covariate_columns" | "permutation_count" | "permutation_seed")
+        }
+        AnalysisKind::DescriptiveStats(_) => matches!(key, "significant_digits"),
+        AnalysisKind::Contingency(_) => {
+            matches!(
+                key,
+                "nnt_treatment_row"
+                    | "nnt_outcome_column"
+                    | "contingency_count_column"
+                    | "exposure_column"
+                    | "outcome_column"
+                    | "stratum_column"
+                    | "count_column"
+            )
+        }
+        AnalysisKind::Survival(_) => {
+            matches!(key, "mv_time_column" | "mv_status_column" | "mv_status_columns" | "mv_group_column" | "covariate_columns")
+        }
+        AnalysisKind::CompetingRisks(_) => matches!(key, "time_column" | "status_column" | "group_column"),
+        AnalysisKind::RocCurve(_) => matches!(key, "column_a" | "column_b"),
+        AnalysisKind::GeneralizedLinearModel(_) => matches!(key, "predictor_columns" | "response_columns"),
+        AnalysisKind::Multivariate(_) => {
+            matches!(key, "parallel_analysis_seed" | "pcr_outcome_column" | "k_means_k" | "k_sweep_max" | "predictor_columns")
+        }
+        AnalysisKind::FitSplineLowess(_) => matches!(key, "smoothing_knots"),
+        AnalysisKind::Transform(_) => {
+            matches!(key, "column" | "stratify_column" | "seed" | "baseline_columns" | "subject_column" | "row_title_column")
+        }
+        AnalysisKind::PowerAnalysis(_) => matches!(key, "num_groups"),
+        AnalysisKind::BlandAltman(_) | AnalysisKind::FrequencyDistribution(_) => matches!(key, "column"),
+        _ => false,
+    }
+}
 
 fn coerce_whole_int_value(val: &Value, key: &str) -> Result<Value, EngineError> {
     if let Value::Array(items) = val {
@@ -1814,7 +1713,7 @@ fn apply_custom_kind_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<
     }
 }
 
-pub(super) fn norm_alnum_lower(raw: &str) -> String {
+pub(crate) fn norm_alnum_lower(raw: &str) -> String {
     raw.trim().chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
 }
 
@@ -1876,6 +1775,30 @@ const CUSTOM_HANDLED_PATCH_KEYS: &[&str] = &[
     "ss_type",
 ];
 
+fn target_kind_map_mut(current_json: &mut Value) -> Option<&mut serde_json::Map<String, Value>> {
+    let Value::Object(variant_map) = current_json else {
+        return None;
+    };
+    if variant_map.len() != 1 {
+        return None;
+    }
+    let (outer_key, inner) = variant_map.iter_mut().next()?;
+    let Value::Object(inner_map) = inner else {
+        return None;
+    };
+    let is_nested = matches!(outer_key.as_str(), "Transform" | "OutlierDetection" | "Survival" | "Multivariate")
+        && inner_map.len() == 1
+        && matches!(inner_map.values().next(), Some(Value::Object(_)));
+    if is_nested {
+        match inner_map.iter_mut().next() {
+            Some((_, Value::Object(nested_map))) => Some(nested_map),
+            _ => None,
+        }
+    } else {
+        Some(inner_map)
+    }
+}
+
 fn patch_analysis_kind_fields(kind: &mut AnalysisKind, patch: &Value) -> Result<(), EngineError> {
     let Value::Object(patch_map) = patch else {
         return Ok(());
@@ -1883,19 +1806,8 @@ fn patch_analysis_kind_fields(kind: &mut AnalysisKind, patch: &Value) -> Result<
     let mut current_json = serde_json::to_value(&*kind)
         .map_err(|err| EngineError::with_code(ErrorCode::InternalError, format!("failed serializing analysis kind: {err}")))?;
     let mut patched_any = false;
-    if let Value::Object(ref mut variant_map) = current_json
-        && variant_map.len() == 1
-        && let Some((outer_key, inner)) = variant_map.iter_mut().next()
-        && let Value::Object(inner_map) = inner
-    {
-        let target_map = if matches!(outer_key.as_str(), "Transform" | "OutlierDetection" | "Survival" | "Multivariate")
-            && inner_map.len() == 1
-            && let Some((_, Value::Object(nested_map))) = inner_map.iter_mut().next()
-        {
-            nested_map
-        } else {
-            inner_map
-        };
+    let mut null_candidates: Vec<String> = Vec::new();
+    if let Some(target_map) = target_kind_map_mut(&mut current_json) {
         for (k, v) in patch_map {
             let ks = k.as_str();
             if CUSTOM_HANDLED_PATCH_KEYS.contains(&ks) {
@@ -1904,28 +1816,31 @@ fn patch_analysis_kind_fields(kind: &mut AnalysisKind, patch: &Value) -> Result<
             if !target_map.contains_key(ks) && !is_omitted_optional_field(kind, ks) {
                 continue;
             }
-            let is_nullable = (NULLABLE_KIND_FIELDS.contains(&ks)
-                || (matches!(kind, AnalysisKind::CompetingRisks(_)) && matches!(ks, "time_column" | "status_column")))
-                && !matches!(kind, AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { .. }) if ks == "sample_size")
-                && !matches!(kind, AnalysisKind::GeneralizedLinearModel(_) | AnalysisKind::Ancova(_) if ks == "response_column")
-                && !matches!(kind, AnalysisKind::Transform(TransformAnalysisSpec::Simulate { .. }) if matches!(ks, "x_min" | "x_max"));
             if v.is_null() {
-                if !is_nullable {
-                    if STRICT_NON_NULL_USIZE_FIELDS.contains(&ks) {
+                match target_map.get(ks) {
+                    None | Some(Value::Null) => continue,
+                    Some(cur) if cur.as_u64().is_some() && !field_expects_whole_int(kind, ks) => {
                         return Err(bad_input(format!("`{ks}` must be a non-negative integer")));
                     }
-                    continue;
+                    Some(_) => {
+                        null_candidates.push(k.clone());
+                        continue;
+                    }
                 }
-                target_map.insert(k.clone(), Value::Null);
-                patched_any = true;
-                continue;
             }
-            let coerced = if INTEGER_OR_INT_VEC_FIELDS.contains(&ks) && !matches!(kind, AnalysisKind::PowerAnalysis(_) if ks == "sample_size") {
-                coerce_whole_int_value(v, ks)?
-            } else {
-                v.clone()
-            };
+            let expects_int = target_map.get(ks).is_some_and(|cur| cur.as_u64().is_some()) || field_expects_whole_int(kind, ks);
+            let coerced = if expects_int { coerce_whole_int_value(v, ks)? } else { v.clone() };
             target_map.insert(k.clone(), coerced);
+            patched_any = true;
+        }
+    }
+    for key in null_candidates {
+        let mut probe = current_json.clone();
+        if let Some(target_map) = target_kind_map_mut(&mut probe) {
+            target_map.insert(key, Value::Null);
+        }
+        if serde_json::from_value::<AnalysisKind>(probe.clone()).is_ok() {
+            current_json = probe;
             patched_any = true;
         }
     }

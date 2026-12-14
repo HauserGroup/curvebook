@@ -14,6 +14,29 @@ pub const CONTROL_AUTH_TOKEN_BYTES: usize = 32;
 /// Hard upper bound on accepted control token length in bytes.
 pub const MAX_CONTROL_TOKEN_BYTES: usize = 512;
 
+/// Structured error returned by [`ControlAuth::from_token`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControlAuthError {
+    /// Provided token string was empty.
+    Empty,
+    /// Provided token string exceeded [`MAX_CONTROL_TOKEN_BYTES`].
+    TooLong { max_bytes: usize },
+    /// Provided token string contained whitespace or control characters.
+    InvalidCharacters,
+}
+
+impl fmt::Display for ControlAuthError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("control token must not be empty"),
+            Self::TooLong { max_bytes } => write!(f, "control token exceeds {max_bytes} bytes"),
+            Self::InvalidCharacters => f.write_str("control token must not contain whitespace or control characters"),
+        }
+    }
+}
+
+impl std::error::Error for ControlAuthError {}
+
 /// Per-instance bearer secret enforcing authentication on local control sockets and streams.
 #[derive(Clone, Eq)]
 pub struct ControlAuth {
@@ -39,24 +62,24 @@ impl ControlAuth {
     /// Returns an I/O error if OS entropy cannot be read.
     pub fn generate() -> io::Result<Self> {
         let bytes = generate_entropy_bytes()?;
-        Ok(Self { token: encode_lower_hex(&bytes) })
+        Ok(Self { token: crate::sha256::digest_to_hex(&bytes) })
     }
 
     /// Validate and wrap a caller-supplied control authentication token.
     ///
     /// # Errors
-    /// Returns a descriptive error when `token` is empty, contains whitespace or control
+    /// Returns [`ControlAuthError`] when `token` is empty, contains whitespace or control
     /// characters, or exceeds [`MAX_CONTROL_TOKEN_BYTES`].
-    pub fn from_token(token: impl Into<String>) -> Result<Self, String> {
+    pub fn from_token(token: impl Into<String>) -> Result<Self, ControlAuthError> {
         let candidate = token.into();
         if candidate.is_empty() {
-            return Err(String::from("control token must not be empty"));
+            return Err(ControlAuthError::Empty);
         }
         if candidate.len() > MAX_CONTROL_TOKEN_BYTES {
-            return Err(format!("control token exceeds {MAX_CONTROL_TOKEN_BYTES} bytes"));
+            return Err(ControlAuthError::TooLong { max_bytes: MAX_CONTROL_TOKEN_BYTES });
         }
         if candidate.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
-            return Err(String::from("control token must not contain whitespace or control characters"));
+            return Err(ControlAuthError::InvalidCharacters);
         }
         Ok(Self { token: candidate })
     }
@@ -72,18 +95,6 @@ impl ControlAuth {
     pub fn verify(&self, candidate: &str) -> bool {
         bool::from(self.token.as_bytes().ct_eq(candidate.as_bytes()))
     }
-}
-
-fn encode_lower_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        for nibble in [byte >> 4, byte & 0x0f] {
-            let ch = HEX.get(usize::from(nibble)).copied().unwrap_or(b'0');
-            out.push(char::from(ch));
-        }
-    }
-    out
 }
 
 fn generate_entropy_bytes() -> io::Result<[u8; CONTROL_AUTH_TOKEN_BYTES]> {

@@ -27,6 +27,7 @@ use curvebook_platform::{
 use serde_json::{Value, json};
 
 use crate::EngineError;
+use crate::services::has_unpacked_dir_suffix;
 
 /// Semantic category of an output file written through the shared engine write guard (`R30.1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,43 +141,9 @@ pub(crate) fn capture_unpacked_project_fingerprint_in(dir: &ConfinedDir) -> Resu
 }
 
 /// Canonical JSON parameter keys interpreted as host filesystem paths across engine commands (`AUD-13-23`).
-pub const PATH_PARAM_KEYS: &[&str] = &[
-    "path",
-    "file",
-    "file_path",
-    "filePath",
-    "out",
-    "output",
-    "output_path",
-    "outputPath",
-    "in",
-    "input",
-    "input_path",
-    "inputPath",
-    "source_path",
-    "sourcePath",
-    "target_path",
-    "targetPath",
-    "destination_path",
-    "destinationPath",
-    "template_path",
-    "templatePath",
-    "project",
-    "project_path",
-    "projectPath",
-    "csv_path",
-    "csvPath",
-    "ttf_font",
-    "ttfFont",
-    "font_path",
-    "fontPath",
-    "dir",
-    "directory",
-    "unpacked_dir",
-    "unpackedDir",
-];
-
-const ENGINE_PATH_PARAM_KEYS: &[&str] = PATH_PARAM_KEYS;
+/// Re-exported from `curvebook-platform` so the engine, CLI sandbox, and control-plane routing share one
+/// list instead of drifting copies (`CB-1119`).
+pub use curvebook_platform::path_guard::PATH_PARAM_KEYS;
 
 /// Policy governing external filesystem reads, writes, and stored `ExternalDelimitedFile` links
 /// on an engine [`crate::Session`].
@@ -270,7 +237,7 @@ impl ExternalPathPolicy {
             return Ok(());
         }
         for (key, child) in map.iter_mut() {
-            if ENGINE_PATH_PARAM_KEYS.contains(&key.as_str()) {
+            if PATH_PARAM_KEYS.contains(&key.as_str()) {
                 sanitize_path_field(self, key, child)?;
             } else {
                 sanitize_param_value(self, child)?;
@@ -633,14 +600,7 @@ impl ExternalPathPolicy {
                     || has_unpacked_dir_suffix(&display_path)
                     || guard.open_dir(raw_path).ok().is_some_and(|d| is_unpacked_project_dir_in(&d));
                 if use_unpacked {
-                    if let Some(meta) =
-                        guard.root_dir().symlink_metadata_if_exists(&rel).map_err(|err| map_read_platform_err(err, raw_path, "project directory"))?
-                        && !meta.is_dir
-                        && !meta.is_symlink
-                    {
-                        return Err(EngineError::with_code(ErrorCode::BadInput, format!("unpacked project path `{raw_path}` must be a directory"))
-                            .with_details(json!({ "path": raw_path })));
-                    }
+                    ensure_unpacked_target_is_dir_confined(guard, &rel, raw_path)?;
                     let dir = guard.open_dir(raw_path).map_err(|err| map_read_platform_err(err, raw_path, "project directory"))?;
                     let (doc, warnings, fingerprint) = open_project_unpacked_dir_in_with_warnings_and_fingerprint(&dir)?;
                     Ok(OpenedProjectViaPolicy { doc, warnings, used_unpacked: true, resolved_path: dir.display_root().to_path_buf(), fingerprint })
@@ -682,6 +642,7 @@ impl ExternalPathPolicy {
                     || has_unpacked_dir_suffix(&display_path)
                     || guard.open_dir(raw_path).ok().is_some_and(|d| is_unpacked_project_dir_in(&d));
                 if use_unpacked {
+                    ensure_unpacked_target_is_dir_confined(guard, &rel, raw_path)?;
                     let dir = guard.open_dir(raw_path).map_err(|err| map_read_platform_err(err, raw_path, "project directory"))?;
                     let (doc, warnings) = open_project_unpacked_dir_in_with_warnings(&dir)?;
                     Ok((doc, "curvebook.d", "inline.curvebook.d", true, warnings))
@@ -992,10 +953,21 @@ fn ensure_existing_archive_not_newer_unconstrained(path: &Path, cell: &ExistingA
     }
 }
 
-fn guard_non_project_write_target_confined(
-    guard: &WorkdirGuard,
-    raw_path: &str,
-    display_resolved: &Path,
+fn ensure_unpacked_target_is_dir_confined(guard: &WorkdirGuard, rel: &Path, raw_path: &str) -> Result<(), EngineError> {
+    if let Some(meta) = guard.root_dir().symlink_metadata_if_exists(rel).map_err(|err| map_read_platform_err(err, raw_path, "project directory"))?
+        && !meta.is_dir
+        && !meta.is_symlink
+    {
+        return Err(EngineError::with_code(ErrorCode::BadInput, format!("unpacked project path `{raw_path}` must be a directory"))
+            .with_details(json!({ "path": raw_path })));
+    }
+    Ok(())
+}
+
+fn guard_non_project_write_target_impl(
+    confined: Option<(&WorkdirGuard, &str)>,
+    resolved: &Path,
+    display_path: &str,
     kind: WriteTargetKind,
     active_project_path: Option<&Path>,
     existing: &ExistingArchiveBytes,
@@ -1003,30 +975,33 @@ fn guard_non_project_write_target_confined(
     let label = kind.label();
     if matches!(kind, WriteTargetKind::TemplateArchive | WriteTargetKind::Export(_)) {
         if let Some(active) = active_project_path
-            && paths_refer_to_same_file(display_resolved, active)
+            && paths_refer_to_same_file(resolved, active)
         {
             return Err(cross_format_overwrite_err(
-                raw_path,
+                display_path,
                 format!("cannot overwrite active project file '{}' with '{label}' output", active.display()),
                 kind,
                 Some(active),
             ));
         }
-        let is_unpacked_existing = match guard.open_dir(raw_path) {
-            Ok(dir) => is_unpacked_project_dir_in(&dir),
-            Err(err @ PlatformError::PathEscape { .. }) => return Err(EngineError::from(err)),
-            Err(_) => false,
+        let is_unpacked_existing = match confined {
+            Some((guard, raw_path)) => match guard.open_dir(raw_path) {
+                Ok(dir) => is_unpacked_project_dir_in(&dir),
+                Err(err @ PlatformError::PathEscape { .. }) => return Err(EngineError::from(err)),
+                Err(_) => false,
+            },
+            None => is_unpacked_project_dir(resolved),
         };
-        if has_unpacked_dir_suffix(display_resolved) || is_unpacked_existing {
+        if has_unpacked_dir_suffix(resolved) || is_unpacked_existing {
             return Err(cross_format_overwrite_err(
-                raw_path,
-                format!("cannot overwrite native project directory '{}' with '{label}' output", display_resolved.display()),
+                display_path,
+                format!("cannot overwrite native project directory '{}' with '{label}' output", resolved.display()),
                 kind,
                 active_project_path,
             ));
         }
     }
-    let ext = display_resolved.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    let ext = resolved.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
     let protected_ext = match kind {
         WriteTargetKind::ProjectArchive => ext.as_deref() == Some("cbtemplate"),
         WriteTargetKind::TemplateArchive => ext.as_deref() == Some("curvebook"),
@@ -1035,13 +1010,17 @@ fn guard_non_project_write_target_confined(
     };
     if protected_ext {
         return Err(cross_format_overwrite_err(
-            raw_path,
-            format!("cannot overwrite native archive path '{}' with '{label}' output", display_resolved.display()),
+            display_path,
+            format!("cannot overwrite native archive path '{}' with '{label}' output", resolved.display()),
             kind,
             active_project_path,
         ));
     }
-    if let Some(existing_kind) = inspect_existing_native_archive_kind_confined(guard, raw_path, existing)? {
+    let existing_kind = match confined {
+        Some((guard, raw_path)) => inspect_existing_native_archive_kind_confined(guard, raw_path, existing)?,
+        None => inspect_existing_native_archive_kind(resolved, existing)?,
+    };
+    if let Some(existing_kind) = existing_kind {
         let forbidden = match kind {
             WriteTargetKind::ProjectArchive => existing_kind == ArchiveKind::Template,
             WriteTargetKind::TemplateArchive => existing_kind == ArchiveKind::Project,
@@ -1050,14 +1029,25 @@ fn guard_non_project_write_target_confined(
         };
         if forbidden {
             return Err(cross_format_overwrite_err(
-                raw_path,
-                format!("refused to overwrite existing CurveBook archive '{}' with '{label}' output", display_resolved.display()),
+                display_path,
+                format!("refused to overwrite existing CurveBook archive '{}' with '{label}' output", resolved.display()),
                 kind,
                 active_project_path,
             ));
         }
     }
     Ok(())
+}
+
+fn guard_non_project_write_target_confined(
+    guard: &WorkdirGuard,
+    raw_path: &str,
+    display_resolved: &Path,
+    kind: WriteTargetKind,
+    active_project_path: Option<&Path>,
+    existing: &ExistingArchiveBytes,
+) -> Result<(), EngineError> {
+    guard_non_project_write_target_impl(Some((guard, raw_path)), display_resolved, raw_path, kind, active_project_path, existing)
 }
 
 fn inspect_existing_native_archive_kind_confined(
@@ -1092,59 +1082,7 @@ fn guard_non_project_write_target(
     active_project_path: Option<&Path>,
     existing: &ExistingArchiveBytes,
 ) -> Result<(), EngineError> {
-    let label = kind.label();
-    if matches!(kind, WriteTargetKind::TemplateArchive | WriteTargetKind::Export(_)) {
-        if let Some(active) = active_project_path
-            && paths_refer_to_same_file(resolved, active)
-        {
-            return Err(cross_format_overwrite_err(
-                display_path,
-                format!("cannot overwrite active project file '{}' with '{label}' output", active.display()),
-                kind,
-                Some(active),
-            ));
-        }
-        if has_unpacked_dir_suffix(resolved) || is_unpacked_project_dir(resolved) {
-            return Err(cross_format_overwrite_err(
-                display_path,
-                format!("cannot overwrite native project directory '{}' with '{label}' output", resolved.display()),
-                kind,
-                active_project_path,
-            ));
-        }
-    }
-    let ext = resolved.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-    let protected_ext = match kind {
-        WriteTargetKind::ProjectArchive => ext.as_deref() == Some("cbtemplate"),
-        WriteTargetKind::TemplateArchive => ext.as_deref() == Some("curvebook"),
-        WriteTargetKind::Export(_) => matches!(ext.as_deref(), Some("curvebook" | "cbtemplate")),
-        WriteTargetKind::ProjectUnpacked => false,
-    };
-    if protected_ext {
-        return Err(cross_format_overwrite_err(
-            display_path,
-            format!("cannot overwrite native archive path '{}' with '{label}' output", resolved.display()),
-            kind,
-            active_project_path,
-        ));
-    }
-    if let Some(existing_kind) = inspect_existing_native_archive_kind(resolved, existing)? {
-        let forbidden = match kind {
-            WriteTargetKind::ProjectArchive => existing_kind == ArchiveKind::Template,
-            WriteTargetKind::TemplateArchive => existing_kind == ArchiveKind::Project,
-            WriteTargetKind::Export(_) => true,
-            WriteTargetKind::ProjectUnpacked => false,
-        };
-        if forbidden {
-            return Err(cross_format_overwrite_err(
-                display_path,
-                format!("refused to overwrite existing CurveBook archive '{}' with '{label}' output", resolved.display()),
-                kind,
-                active_project_path,
-            ));
-        }
-    }
-    Ok(())
+    guard_non_project_write_target_impl(None, resolved, display_path, kind, active_project_path, existing)
 }
 
 fn inspect_existing_native_archive_kind(path: &Path, cell: &ExistingArchiveBytes) -> Result<Option<ArchiveKind>, EngineError> {
@@ -1165,15 +1103,11 @@ fn inspect_existing_native_archive_kind(path: &Path, cell: &ExistingArchiveBytes
     Ok(serde_json::from_slice::<ArchiveManifest>(manifest_bytes).ok().map(|manifest| manifest.kind))
 }
 
-fn has_unpacked_dir_suffix(path: &Path) -> bool {
-    path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.to_ascii_lowercase().ends_with(".curvebook.d"))
-}
-
 fn sanitize_param_value(policy: &ExternalPathPolicy, val: &mut Value) -> Result<(), EngineError> {
     match val {
         Value::Object(map) => {
             for (key, child) in map.iter_mut() {
-                if ENGINE_PATH_PARAM_KEYS.contains(&key.as_str()) {
+                if PATH_PARAM_KEYS.contains(&key.as_str()) {
                     sanitize_path_field(policy, key, child)?;
                 } else {
                     sanitize_param_value(policy, child)?;
@@ -1194,18 +1128,7 @@ fn sanitize_param_value(policy: &ExternalPathPolicy, val: &mut Value) -> Result<
 fn sanitize_path_field(policy: &ExternalPathPolicy, key: &str, val: &mut Value) -> Result<(), EngineError> {
     match val {
         Value::Null => Ok(()),
-        Value::String(raw) => {
-            validate_raw_path(raw, key)?;
-            match policy {
-                ExternalPathPolicy::Unconstrained => Ok(()),
-                ExternalPathPolicy::RejectExternal => Err(reject_external_err(raw)),
-                ExternalPathPolicy::Workdir(guard) => {
-                    let resolved = guard.resolve(raw)?;
-                    *raw = resolved.to_string_lossy().into_owned();
-                    Ok(())
-                }
-            }
-        }
+        Value::String(raw) => policy.enforce_path_string(key, raw),
         _ => Err(EngineError::with_code(ErrorCode::BadInput, format!("parameter `{key}` must be a string path"))),
     }
 }

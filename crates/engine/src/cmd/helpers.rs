@@ -247,6 +247,12 @@ pub fn require_info_sheet_mut<'a>(doc: &'a mut ProjectDocument, id: &SheetId) ->
     doc.info_sheet_mut(id).ok_or_else(|| not_found_sheet_err("info sheet", id))
 }
 
+/// Resolve the paired [`InfoSheet`] for a [`DataSheet`], if `ds.info_sheet_id` points to one in `doc`.
+#[must_use]
+pub fn resolve_info_sheet_for_data_sheet<'a>(doc: &'a ProjectDocument, ds: &DataSheet) -> Option<&'a InfoSheet> {
+    ds.info_sheet_id.as_ref().and_then(|iid| doc.info_sheet(iid))
+}
+
 /// Resolve either an [`InfoSheet`] ID directly or a [`DataSheet`] ID whose paired `info_sheet_id` exists.
 ///
 /// # Errors
@@ -521,6 +527,94 @@ pub(crate) fn parse_variable_role(raw: &str) -> Result<VariableRole, EngineError
 pub(crate) fn current_utc_timestamp() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0_u64, |dur| dur.as_secs());
     format!("unix:{secs}")
+}
+
+/// Validate an ISO-8601 UTC/offset timestamp or `unix:<seconds>` token using static per-month
+/// day bounds (`Feb <= 29`, zero hand-rolled leap-year calendar arithmetic).
+#[must_use]
+pub(crate) fn is_valid_iso8601_utc_timestamp(raw: &str) -> bool {
+    if let Some(secs) = raw.strip_prefix("unix:") {
+        return !secs.is_empty() && secs.bytes().all(|b| b.is_ascii_digit());
+    }
+    let bytes = raw.as_bytes();
+    if bytes.len() < 20 {
+        return false;
+    }
+    // Core calendar + time prefix: YYYY-MM-DDTHH:MM:SS (or 't')
+    let [_, _, _, _, b'-', _, _, b'-', _, _, b'T' | b't', _, _, b':', _, _, b':', ..] = bytes else {
+        return false;
+    };
+    let parse_2 = |i: usize| -> Option<u32> {
+        let s = raw.get(i..i + 2)?;
+        if s.bytes().all(|b| b.is_ascii_digit()) { s.parse().ok() } else { None }
+    };
+    let Some(year_str) = raw.get(0..4).filter(|s| s.bytes().all(|b| b.is_ascii_digit())) else {
+        return false;
+    };
+    if year_str.parse::<u32>().is_err() {
+        return false;
+    }
+    let (Some(month), Some(day), Some(hour), Some(min), Some(sec)) = (parse_2(5), parse_2(8), parse_2(11), parse_2(14), parse_2(17)) else {
+        return false;
+    };
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => 29,
+        _ => return false,
+    };
+    if !(1..=max_day).contains(&day) || hour > 23 || min > 59 || sec > 60 {
+        return false;
+    }
+    let Some(mut rest) = raw.get(19..) else {
+        return false;
+    };
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let frac_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+        if frac_len == 0 || frac_len > 9 {
+            return false;
+        }
+        let Some(after_frac) = after_dot.get(frac_len..) else {
+            return false;
+        };
+        rest = after_frac;
+    }
+    if matches!(rest, "Z" | "z") {
+        return true;
+    }
+    if let Some(off) = rest.strip_prefix('+').or_else(|| rest.strip_prefix('-'))
+        && let Some((hh_str, mm_str)) = off.split_once(':')
+        && hh_str.len() == 2
+        && mm_str.len() == 2
+    {
+        let oh = hh_str.bytes().all(|b| b.is_ascii_digit()).then(|| hh_str.parse::<u32>().ok()).flatten();
+        let om = mm_str.bytes().all(|b| b.is_ascii_digit()).then(|| mm_str.parse::<u32>().ok()).flatten();
+        return matches!((oh, om), (Some(h), Some(m)) if h <= 23 && m <= 59);
+    }
+    false
+}
+
+/// Validate an optional caller-supplied UTC timestamp (`unix:<seconds>` or ISO-8601 UTC),
+/// defaulting to [`current_utc_timestamp`] when omitted.
+pub(crate) fn resolve_optional_utc_timestamp(raw: Option<&str>, field_name: &str) -> Result<String, EngineError> {
+    match raw {
+        Some(value) => {
+            let trimmed = value.trim();
+            let pointer = format!("/{field_name}");
+            if trimmed.is_empty() {
+                return Err(bad_input_ptr(&pointer, format!("`{field_name}` cannot be empty")));
+            }
+            validate_title(trimmed)?;
+            if !is_valid_iso8601_utc_timestamp(trimmed) {
+                return Err(bad_input_ptr(
+                    &pointer,
+                    format!("invalid `{field_name}` `{trimmed}`; expected ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) or `unix:<seconds>`"),
+                ));
+            }
+            Ok(trimmed.to_owned())
+        }
+        None => Ok(current_utc_timestamp()),
+    }
 }
 
 fn parse_short_hex(hex: &str, orig: &str) -> Result<Rgba8, EngineError> {

@@ -136,7 +136,7 @@ pub(in crate::anova) fn symmetrize_dense(m: &DenseMatrix) -> Result<DenseMatrix,
     let nr = m.nrows();
     let nc = m.ncols();
     if nr != nc {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: nr, actual: nc }));
+        return Err(StatsError::DimensionMismatch { expected: nr, actual: nc });
     }
     let mut data = checked_dense_vec(nr, nr)?;
     for i in 0..nr {
@@ -157,7 +157,7 @@ pub(in crate::anova) fn scale_dense(m: &DenseMatrix, factor: f64) -> Result<Dens
 
 pub(in crate::anova) fn dense_sub(a: &DenseMatrix, b: &DenseMatrix) -> Result<DenseMatrix, StatsError> {
     if a.nrows() != b.nrows() || a.ncols() != b.ncols() {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: a.nrows(), actual: b.nrows() }));
+        return Err(StatsError::DimensionMismatch { expected: a.nrows(), actual: b.nrows() });
     }
     let data: Vec<f64> = a.as_slice().iter().zip(b.as_slice().iter()).map(|(&x, &y)| x - y).collect();
     Ok(DenseMatrix::from_row_major(a.nrows(), a.ncols(), data)?)

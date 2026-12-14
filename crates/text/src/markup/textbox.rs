@@ -140,6 +140,39 @@ pub fn parse_text_box_directives(input: &str) -> (TextBoxAlign, Option<f64>, &st
     (align, size_pt, rest)
 }
 
+/// Extract an explicit outer `<align="left|center|right">...</align>` directive, if present.
+#[must_use]
+pub fn parse_explicit_text_align(input: &str) -> Option<TextBoxAlign> {
+    let mut rest = input;
+    let mut found = None;
+    loop {
+        let trimmed = rest.trim();
+        if let Some(after_open) = trimmed.strip_prefix("<align=\"")
+            && let Some((val, tail)) = find_bounded_attr_tag_end(after_open)
+            && let Some(stripped_tail) = tail.strip_suffix("</align>")
+            && is_enclosing_tag_body(stripped_tail, "<align=\"", "</align>", true)
+        {
+            found = Some(match val.to_ascii_lowercase().as_str() {
+                "center" => TextBoxAlign::Center,
+                "right" => TextBoxAlign::Right,
+                _ => TextBoxAlign::Left,
+            });
+            rest = stripped_tail;
+            continue;
+        }
+        if let Some(after_open) = trimmed.strip_prefix("<size=\"")
+            && let Some((_, tail)) = find_bounded_attr_tag_end(after_open)
+            && let Some(stripped_tail) = tail.strip_suffix("</size>")
+            && is_enclosing_tag_body(stripped_tail, "<size=\"", "</size>", true)
+        {
+            rest = stripped_tail;
+            continue;
+        }
+        break;
+    }
+    found
+}
+
 fn unwrap_tag_pair<'a>(s: &'a str, open_prefix: &str, close_tag: &str) -> (Option<&'a str>, &'a str) {
     if let Some(after) = s.strip_prefix(open_prefix)
         && let Some((attr, body)) = find_bounded_attr_tag_end(after)

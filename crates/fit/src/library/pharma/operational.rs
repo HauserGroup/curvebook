@@ -12,356 +12,37 @@ use crate::types::{DataPoint, DerivedScalar, EquationCategory};
 use curvebook_doc::ParameterRule;
 use curvebook_math::SafeClamp;
 
-/// Agonist 4PL whose EC50 is shifted by a competitive antagonist at `AntagConc`:
-/// `LogEC50' = LogEC50 + log10(1 + (AntagConc * 10^pA2)^SchildSlope)`.
-/// Reference: Schild equation, Arunlakshana & Schild (1959); global nonlinear-regression form
-/// per Lew & Angus (1995). `pA2` is `-log10` of the antagonist concentration giving a dose ratio
-/// of 2; it equals `pKB` only when `SchildSlope = 1`.
-pub(super) struct GaddumSchild;
+/// Agonist 4PL whose EC50 is shifted by a competitive antagonist at `AntagConc` on `X = log10[A]`
+/// (`log_x = true`) or linear concentration `X = [A] >= 0` (`log_x = false`).
+/// Reference: Arunlakshana & Schild (1959); Lew & Angus (1995).
+pub(super) struct GaddumSchild {
+    pub(super) meta: ModelMeta,
+    pub(super) log_x: bool,
+}
 
 impl ParametricModel for GaddumSchild {
-    impl_static_meta!(
-        "ec50_shift_gaddum_schild",
-        "Gaddum/Schild EC50 shift",
-        EquationCategory::DoseResponseStimulation,
-        ["Bottom", "Top", "LogEC50", "HillSlope", "pA2", "SchildSlope", "AntagConc"]
-    );
+    impl_meta_methods!();
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
         let x0 = x.first().copied()?;
         if !x0.is_finite() || !all_finite_params(params, 7) {
             return None;
         }
-        let (bottom, top, log_ec50, hill, pa2, schild_slope, antag) = (params[0], params[1], params[2], params[3], params[4], params[5], params[6]);
-        if antag < 0.0 {
-            return None;
-        }
-        let log_dr = if antag > 0.0 {
-            let dr = 1.0 + (antag * safe_pow10(pa2)?).powf(schild_slope);
-            if !dr.is_finite() || dr <= 0.0 {
-                return None;
-            }
-            dr.log10()
-        } else {
-            0.0
-        };
-        let (sig, _) = sigmoid_from_log_x(x0, log_ec50 + log_dr, hill)?;
-        let y = bottom + (top - bottom) * sig;
-        y.is_finite().then_some(y)
-    }
-    fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
-        let (ymin, ymax) = data_y_min_max(points);
-        vec![ymin, ymax, estimate_x_at_ymid(points), 1.0, 7.0, 1.0, 0.0]
-    }
-    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
-        vec![(None, None), (None, None), (None, None), (None, None), (None, None), (Some(1e-4), None), (Some(0.0), None)]
-    }
-    fn default_parameter_rules(&self, _points: &[DataPoint]) -> Vec<ParameterRule> {
-        vec![
-            shared_global_rule("Bottom"),
-            shared_global_rule("Top"),
-            shared_global_rule("LogEC50"),
-            shared_global_rule("HillSlope"),
-            shared_global_rule("pA2"),
-            shared_global_rule("SchildSlope"),
-        ]
-    }
-    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
-        Some(format!(
-            "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{({} + \\log(1 + ({} \\cdot 10^{{{}}})^{{{}}}) - X) \\cdot {}}}}}",
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("Top", "\\text{Top}"),
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("LogEC50", "\\log\\text{EC}_{50}"),
-            ctx.val("AntagConc", "\\text{AntagConc}"),
-            ctx.val("pA2", "\\text{pA}_2"),
-            ctx.val("SchildSlope", "\\text{SchildSlope}"),
-            ctx.factor("HillSlope", "\\text{HillSlope}"),
-        ))
-    }
-}
-
-/// Agonist 4PL whose EC50 is shifted by an allosteric modulator parameterized in `LogKB` and
-/// `Logalpha`: `LogEC50' = LogEC50 + log10((1 + ModConc / 10^LogKB) / (1 + 10^Logalpha * ModConc / 10^LogKB))`.
-/// Reference: allosteric ternary complex model, Ehlert (1988); Christopoulos & Kenakin (2002).
-pub(super) struct AllostericEc50Shift;
-
-impl ParametricModel for AllostericEc50Shift {
-    impl_static_meta!(
-        "allosteric_ec50_shift",
-        "Allosteric EC50 shift",
-        EquationCategory::DoseResponseStimulation,
-        ["Bottom", "Top", "LogEC50", "HillSlope", "LogKB", "Logalpha", "ModConc"]
-    );
-    fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let x0 = x.first().copied()?;
-        if !x0.is_finite() || !all_finite_params(params, 7) {
-            return None;
-        }
-        let (bottom, top, log_ec50, hill, log_kb, log_alpha, mod_conc) =
-            (params[0], params[1], params[2], params[3], params[4], params[5], params[6]);
-        if mod_conc < 0.0 {
-            return None;
-        }
-        let shifted = if mod_conc == 0.0 {
-            log_ec50
-        } else {
-            let kb = safe_pow10(log_kb)?;
-            let alpha = safe_pow10(log_alpha)?;
-            if kb <= 0.0 || alpha <= 0.0 {
-                return None;
-            }
-            let ratio = (1.0 + mod_conc / kb) / (1.0 + alpha * mod_conc / kb);
-            if !ratio.is_finite() || ratio <= 0.0 {
-                return None;
-            }
-            log_ec50 + ratio.log10()
-        };
-        let (sig, _) = sigmoid_from_log_x(x0, shifted, hill)?;
-        let y = bottom + (top - bottom) * sig;
-        y.is_finite().then_some(y)
-    }
-    fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
-        let (ymin, ymax) = data_y_min_max(points);
-        vec![ymin, ymax, estimate_x_at_ymid(points), 1.0, -6.0, -0.5, 0.0]
-    }
-    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
-        vec![(None, None), (None, None), (None, None), (None, None), (None, None), (None, None), (Some(0.0), None)]
-    }
-    fn default_parameter_rules(&self, _points: &[DataPoint]) -> Vec<ParameterRule> {
-        vec![
-            shared_global_rule("Bottom"),
-            shared_global_rule("Top"),
-            shared_global_rule("LogEC50"),
-            shared_global_rule("HillSlope"),
-            shared_global_rule("LogKB"),
-            shared_global_rule("Logalpha"),
-        ]
-    }
-    fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
-        let mut out = Vec::new();
-        if params.len() >= 6 {
-            if let Some(ec50) = safe_pow10(params[2]) {
-                push_finite_scalar(&mut out, "EC50", ec50);
-            }
-            if let Some(kb) = safe_pow10(params[4]) {
-                push_finite_scalar(&mut out, "KB", kb);
-            }
-            if let Some(alpha) = safe_pow10(params[5]) {
-                push_finite_scalar(&mut out, "alpha", alpha);
-            }
-            if params[0].is_finite() && params[1].is_finite() {
-                push_finite_scalar(&mut out, "Span", params[1] - params[0]);
-            }
-        }
-        out
-    }
-    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
-        let mod_c = ctx.val("ModConc", "\\text{ModConc}");
-        let log_kb = ctx.val("LogKB", "\\log K_B");
-        let log_alpha = ctx.val("Logalpha", "\\log\\alpha");
-        Some(format!(
-            "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{({} + \\log(\\frac{{1 + {mod_c} / 10^{{{log_kb}}}}}{{1 + 10^{{{log_alpha}}} \\cdot {mod_c} / 10^{{{log_kb}}}}}) - X) \\cdot {}}}}}",
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("Top", "\\text{Top}"),
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("LogEC50", "\\log\\text{EC}_{50}"),
-            ctx.factor("HillSlope", "\\text{HillSlope}"),
-        ))
-    }
-}
-
-/// Black–Leff operational model of partial agonism (`X = log10[A]`):
-/// - Dataset 0 (`<A>`, full agonist reference): `Y = Basal + (EffectMax - Basal) / (1 + 10^((LogEC50 - X) * n))`
-/// - Datasets `>= 1` (`<~A>`, partial agonists): `Y = Basal + (EffectMax - Basal) / (1 + ((10^LogKA + 10^X) / (10^(LogTau + X)))^n)`.
-///
-/// Shares `Basal`, `EffectMax`, and transducer slope `n` globally by default while omitting unused
-/// `<A>` / `<~A>` local slots via [`ParametricModel::param_used_in_dataset`].
-/// Reference: Black & Leff (1983); Black, Leff, Shankley & Wood (1985); Motulsky & Christopoulos (2004).
-pub(super) struct OperationalAgonism;
-
-impl ParametricModel for OperationalAgonism {
-    impl_static_meta!(
-        "operational_model_agonist",
-        "Black–Leff operational model, partial agonist",
-        EquationCategory::DoseResponseStimulation,
-        ["Basal", "EffectMax", "LogEC50", "LogKA", "LogTau", "n"]
-    );
-    fn eval(&self, x: &[f64], params: &[f64], dataset_index: usize) -> Option<f64> {
-        let x0 = x.first().copied()?;
-        if !x0.is_finite() || params.len() < 6 || !params[..6].iter().all(|p| p.is_finite()) {
-            return None;
-        }
-        let (basal, emax, n) = (params[0], params[1], params[5]);
-        if n <= 0.0 {
-            return None;
-        }
-        if dataset_index == 0 {
-            let log_ec50 = params[2];
-            if !log_ec50.is_finite() {
-                return None;
-            }
-            let (sig, _) = sigmoid_from_log_x(x0, log_ec50, n)?;
-            let y = basal + (emax - basal) * sig;
-            y.is_finite().then_some(y)
-        } else {
-            let (log_ka, log_tau) = (params[3], params[4]);
-            if !log_ka.is_finite() || !log_tau.is_finite() {
-                return None;
-            }
-            let a = safe_pow10(x0)?;
-            let ka = safe_pow10(log_ka)?;
-            let tau = safe_pow10(log_tau)?;
-            eval_operational_response(a, basal, emax, ka, tau, n)
-        }
-    }
-    fn grad(&self, x: &[f64], params: &[f64], dataset_index: usize, out: &mut [f64]) -> bool {
-        let Some(&x0) = x.first() else {
-            return false;
-        };
-        if !x0.is_finite() || params.len() < 6 || out.len() < 6 || !params[..6].iter().all(|p| p.is_finite()) {
-            return false;
-        }
-        let (basal, emax, n) = (params[0], params[1], params[5]);
-        if n <= 0.0 {
-            return false;
-        }
-        if dataset_index == 0 {
-            let log_ec50 = params[2];
-            if !log_ec50.is_finite() {
-                return false;
-            }
-            let Some((sig, p)) = sigmoid_from_log_x(x0, log_ec50, n) else {
-                return false;
-            };
-            let sig_deriv = if p.is_infinite() {
-                0.0
-            } else if p <= 1.0 {
-                (p / (1.0 + p)) / (1.0 + p)
-            } else {
-                let inv = 1.0 / p;
-                (inv / (1.0 + inv)) / (1.0 + inv)
-            };
-            let span = emax - basal;
-            let common = -span * sig_deriv * core::f64::consts::LN_10;
-            out[0] = 1.0 - sig;
-            out[1] = sig;
-            out[2] = common * n;
-            out[3] = 0.0;
-            out[4] = 0.0;
-            out[5] = common * (log_ec50 - x0);
-            out[..6].iter().all(|v| v.is_finite())
-        } else {
-            let (log_ka, log_tau) = (params[3], params[4]);
-            if !log_ka.is_finite() || !log_tau.is_finite() {
-                return false;
-            }
-            let (Some(a), Some(ka), Some(tau)) = (safe_pow10(x0), safe_pow10(log_ka), safe_pow10(log_tau)) else {
-                return false;
-            };
-            let mut g5 = [0.0_f64; 5];
-            if !grad_operational_response(a, [basal, emax, ka, tau, n], true, &mut g5) {
-                return false;
-            }
-            out[0] = g5[0];
-            out[1] = g5[1];
-            out[2] = 0.0;
-            out[3] = g5[2];
-            out[4] = g5[3];
-            out[5] = g5[4];
-            out[..6].iter().all(|v| v.is_finite())
-        }
-    }
-    fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
-        let (ymin, ymax) = data_y_min_max(points);
-        let mid = estimate_x_at_ymid(points);
-        vec![ymin, ymax, mid, mid + 1.0, 0.3, 1.0]
-    }
-    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
-        vec![(None, None), (None, None), (None, None), (None, None), (None, None), (Some(1e-4), None)]
-    }
-    fn default_parameter_rules(&self, _points: &[DataPoint]) -> Vec<ParameterRule> {
-        vec![shared_global_rule("Basal"), shared_global_rule("EffectMax"), shared_global_rule("n")]
-    }
-    fn param_used_in_dataset(&self, param_idx: usize, dataset_index: usize) -> bool {
-        match param_idx {
-            2 => dataset_index == 0,
-            3 | 4 => dataset_index > 0,
-            _ => true,
-        }
-    }
-    fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
-        self.derived_transforms_for_dataset(params, 1)
-    }
-    fn derived_transforms_for_dataset(&self, params: &[f64], dataset_index: usize) -> Vec<DerivedScalar> {
-        let mut out = Vec::new();
-        if params.len() < 6 {
-            return out;
-        }
-        if dataset_index == 0 {
-            if let Some(ec50) = safe_pow10(params[2]) {
-                push_finite_scalar(&mut out, "EC50", ec50);
-            }
-        } else {
-            if let Some(ka) = safe_pow10(params[3]) {
-                push_finite_scalar(&mut out, "KA", ka);
-            }
-            if let Some(tau) = safe_pow10(params[4]) {
-                push_finite_scalar(&mut out, "Tau", tau);
-            }
-        }
-        if params[0].is_finite() && params[1].is_finite() {
-            push_finite_scalar(&mut out, "Span", params[1] - params[0]);
-        }
-        out
-    }
-    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
-        let basal = ctx.val("Basal", "\\text{Basal}");
-        let emax = ctx.val("EffectMax", "\\text{Effect}_{\\max}");
-        let log_ec50 = ctx.val("LogEC50", "\\log\\text{EC}_{50}");
-        let log_ka = ctx.val("LogKA", "\\log K_A");
-        let log_tau = ctx.val("LogTau", "\\log\\tau");
-        let n = ctx.val("n", "n");
-        Some(format!(
-            "Y_{{\\text{{full}}}} = {basal} + \\frac{{{emax} - {basal}}}{{1 + 10^{{({log_ec50} - X) \\cdot {n}}}}}, \\quad Y_{{\\text{{partial}}}} = {basal} + \\frac{{{emax} - {basal}}}{{1 + (\\frac{{10^{{{log_ka}}} + 10^{{X}}}}{{10^{{{log_tau} + X}}}})^{{{n}}}}}"
-        ))
-    }
-}
-
-/// Agonist 4PL on linear concentration `X = [C] >= 0` whose EC50 is shifted by a competitive
-/// antagonist at `AntagConc`:
-/// `EC50' = EC50 * (1 + (AntagConc * 10^pA2)^SchildSlope)`.
-///
-/// Reference: Arunlakshana & Schild (1959); Lew & Angus (1995).
-pub(super) struct GaddumSchildConc;
-
-impl ParametricModel for GaddumSchildConc {
-    impl_static_meta!(
-        "ec50_shift_gaddum_schild_conc",
-        "Gaddum/Schild EC50 shift ([Agonist])",
-        EquationCategory::DoseResponseStimulation,
-        ["Bottom", "Top", "EC50", "HillSlope", "pA2", "SchildSlope", "AntagConc"]
-    );
-
-    fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let c = x.first().copied()?;
-        if params.len() < 7 || !params[..7].iter().all(|v| v.is_finite()) {
-            return None;
-        }
-        let [bottom, top, ec50, hill, pa2, schild_slope, antag] = [params[0], params[1], params[2], params[3], params[4], params[5], params[6]];
-        if ec50 <= 0.0 || antag < 0.0 {
+        let (bottom, top, mid, hill, pa2, schild_slope, antag) = (params[0], params[1], params[2], params[3], params[4], params[5], params[6]);
+        if antag < 0.0 || (!self.log_x && mid <= 0.0) {
             return None;
         }
         let dr = if antag > 0.0 { 1.0 + (antag * safe_pow10(pa2)?).powf(schild_slope) } else { 1.0 };
         if !dr.is_finite() || dr <= 0.0 {
             return None;
         }
-        let shifted = ec50 * dr;
-        let sig = sigmoid_from_conc(c, shifted, hill)?;
+        let sig = if self.log_x { sigmoid_from_log_x(x0, mid + dr.log10(), hill)?.0 } else { sigmoid_from_conc(x0, mid * dr, hill)? };
         let y = bottom + (top - bottom) * sig;
         y.is_finite().then_some(y)
     }
-
     fn grad(&self, x: &[f64], params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
+        if self.log_x {
+            return false;
+        }
         let Some(&c) = x.first() else {
             return false;
         };
@@ -420,30 +101,28 @@ impl ParametricModel for GaddumSchildConc {
         }
         out[..7].iter().all(|v| v.is_finite())
     }
-
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, ymax) = data_y_min_max(points);
-        vec![ymin, ymax, estimate_positive_x_midpoint(points, 1e-30), 1.0, 7.0, 1.0, 0.0]
+        let mid = if self.log_x { estimate_x_at_ymid(points) } else { estimate_positive_x_midpoint(points, 1e-30) };
+        vec![ymin, ymax, mid, 1.0, 7.0, 1.0, 0.0]
     }
-
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
-        vec![(None, None), (None, None), (Some(1e-30), None), (None, None), (None, None), (Some(1e-4), None), (Some(0.0), None)]
+        let mid_bound = if self.log_x { (None, None) } else { (Some(1e-30), None) };
+        vec![(None, None), (None, None), mid_bound, (None, None), (None, None), (Some(1e-4), None), (Some(0.0), None)]
     }
-
     fn default_parameter_rules(&self, _points: &[DataPoint]) -> Vec<ParameterRule> {
         vec![
             shared_global_rule("Bottom"),
             shared_global_rule("Top"),
-            shared_global_rule("EC50"),
+            shared_global_rule(if self.log_x { "LogEC50" } else { "EC50" }),
             shared_global_rule("HillSlope"),
             shared_global_rule("pA2"),
             shared_global_rule("SchildSlope"),
         ]
     }
-
     fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
         let mut out = Vec::new();
-        if params.len() >= 3 {
+        if !self.log_x && params.len() >= 3 {
             if params[2].is_finite() && params[2] > 0.0 {
                 push_finite_scalar(&mut out, "LogEC50", params[2].log10());
             }
@@ -454,17 +133,384 @@ impl ParametricModel for GaddumSchildConc {
         out
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
-        Some(format!(
-            "Y = {} + \\frac{{{} - {}}}{{1 + ({} \\cdot (1 + ({} \\cdot 10^{{{}}})^{{{}}}) / X)^{{{}}}}}",
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("Top", "\\text{Top}"),
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("EC50", "\\text{EC}_{50}"),
-            ctx.val("AntagConc", "\\text{AntagConc}"),
-            ctx.val("pA2", "\\text{pA}_2"),
-            ctx.val("SchildSlope", "\\text{SchildSlope}"),
-            ctx.val("HillSlope", "\\text{HillSlope}"),
-        ))
+        let bot = ctx.val("Bottom", "\\text{Bottom}");
+        let top = ctx.val("Top", "\\text{Top}");
+        let antag = ctx.val("AntagConc", "\\text{AntagConc}");
+        let pa2 = ctx.val("pA2", "\\text{pA}_2");
+        let schild = ctx.val("SchildSlope", "\\text{SchildSlope}");
+        if self.log_x {
+            Some(format!(
+                "Y = {bot} + \\frac{{{top} - {bot}}}{{1 + 10^{{({} + \\log(1 + ({antag} \\cdot 10^{{{pa2}}})^{{{schild}}}) - X) \\cdot {}}}}}",
+                ctx.val("LogEC50", "\\log\\text{EC}_{50}"),
+                ctx.factor("HillSlope", "\\text{HillSlope}"),
+            ))
+        } else {
+            Some(format!(
+                "Y = {bot} + \\frac{{{top} - {bot}}}{{1 + ({} \\cdot (1 + ({antag} \\cdot 10^{{{pa2}}})^{{{schild}}}) / X)^{{{}}}}}",
+                ctx.val("EC50", "\\text{EC}_{50}"),
+                ctx.val("HillSlope", "\\text{HillSlope}"),
+            ))
+        }
+    }
+}
+
+/// Agonist 4PL whose EC50 is shifted by an allosteric modulator on `X = log10[A]` (`log_x = true`)
+/// or linear concentration `X = [A] >= 0` (`log_x = false`).
+/// Reference: allosteric ternary complex model, Ehlert (1988); Christopoulos & Kenakin (2002).
+pub(super) struct AllostericEc50Shift {
+    pub(super) meta: ModelMeta,
+    pub(super) log_x: bool,
+}
+
+impl ParametricModel for AllostericEc50Shift {
+    impl_meta_methods!();
+    fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
+        let x0 = x.first().copied()?;
+        if !x0.is_finite() || !all_finite_params(params, 7) {
+            return None;
+        }
+        let (bottom, top, mid, hill, kb_p, alpha_p, mod_conc) = (params[0], params[1], params[2], params[3], params[4], params[5], params[6]);
+        if mod_conc < 0.0 {
+            return None;
+        }
+        let sig = if self.log_x {
+            let shifted = if mod_conc == 0.0 {
+                mid
+            } else {
+                let kb = safe_pow10(kb_p)?;
+                let alpha = safe_pow10(alpha_p)?;
+                if kb <= 0.0 || alpha <= 0.0 {
+                    return None;
+                }
+                let ratio = (1.0 + mod_conc / kb) / (1.0 + alpha * mod_conc / kb);
+                if !ratio.is_finite() || ratio <= 0.0 {
+                    return None;
+                }
+                mid + ratio.log10()
+            };
+            sigmoid_from_log_x(x0, shifted, hill)?.0
+        } else {
+            if mid <= 0.0 || kb_p <= 0.0 || alpha_p <= 0.0 {
+                return None;
+            }
+            let ratio = (1.0 + mod_conc / kb_p) / (1.0 + alpha_p * mod_conc / kb_p);
+            sigmoid_from_conc(x0, mid * ratio, hill)?
+        };
+        let y = bottom + (top - bottom) * sig;
+        y.is_finite().then_some(y)
+    }
+    fn grad(&self, x: &[f64], params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
+        if self.log_x {
+            return false;
+        }
+        let Some(&c) = x.first() else {
+            return false;
+        };
+        if !c.is_finite() || c < 0.0 || params.len() < 7 || out.len() < 7 || !params[..7].iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        let [bottom, top, ec50, hill, kb, alpha, mod_conc] = [params[0], params[1], params[2], params[3], params[4], params[5], params[6]];
+        if ec50 <= 0.0 || kb <= 0.0 || alpha <= 0.0 || mod_conc < 0.0 {
+            return false;
+        }
+        let u = mod_conc / kb;
+        let n = 1.0 + u;
+        let d = 1.0 + alpha * u;
+        let shifted = ec50 * (n / d);
+        let Some(sig) = sigmoid_from_conc(c, shifted, hill) else {
+            return false;
+        };
+        let dsig = sig * (1.0 - sig);
+        let span = top - bottom;
+        out[0] = 1.0 - sig;
+        out[1] = sig;
+        if c == 0.0 {
+            out[2..7].fill(0.0);
+            return true;
+        }
+        let d_ln_ceff = -span * dsig * hill;
+        out[2] = d_ln_ceff / ec50;
+        out[3] = span * dsig * (c.ln() - shifted.ln());
+        out[4] = d_ln_ceff * (u * (alpha - 1.0) / (n * d * kb));
+        out[5] = d_ln_ceff * (-u / d);
+        out[6] = d_ln_ceff * ((1.0 - alpha) / (n * d * kb));
+        out[..7].iter().all(|v| v.is_finite())
+    }
+    fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
+        let (ymin, ymax) = data_y_min_max(points);
+        if self.log_x {
+            vec![ymin, ymax, estimate_x_at_ymid(points), 1.0, -6.0, -0.5, 0.0]
+        } else {
+            vec![ymin, ymax, estimate_positive_x_midpoint(points, 1e-30), 1.0, 1e-6, 0.5, 0.0]
+        }
+    }
+    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
+        if self.log_x {
+            vec![(None, None), (None, None), (None, None), (None, None), (None, None), (None, None), (Some(0.0), None)]
+        } else {
+            vec![(None, None), (None, None), (Some(1e-30), None), (None, None), (Some(1e-30), None), (Some(1e-30), None), (Some(0.0), None)]
+        }
+    }
+    fn default_parameter_rules(&self, _points: &[DataPoint]) -> Vec<ParameterRule> {
+        vec![
+            shared_global_rule("Bottom"),
+            shared_global_rule("Top"),
+            shared_global_rule(if self.log_x { "LogEC50" } else { "EC50" }),
+            shared_global_rule("HillSlope"),
+            shared_global_rule(if self.log_x { "LogKB" } else { "Kb" }),
+            shared_global_rule(if self.log_x { "Logalpha" } else { "alpha" }),
+        ]
+    }
+    fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
+        let mut out = Vec::new();
+        if self.log_x {
+            if params.len() >= 6 {
+                if let Some(ec50) = safe_pow10(params[2]) {
+                    push_finite_scalar(&mut out, "EC50", ec50);
+                }
+                if let Some(kb) = safe_pow10(params[4]) {
+                    push_finite_scalar(&mut out, "KB", kb);
+                }
+                if let Some(alpha) = safe_pow10(params[5]) {
+                    push_finite_scalar(&mut out, "alpha", alpha);
+                }
+                if params[0].is_finite() && params[1].is_finite() {
+                    push_finite_scalar(&mut out, "Span", params[1] - params[0]);
+                }
+            }
+        } else if params.len() >= 3 {
+            if params[2].is_finite() && params[2] > 0.0 {
+                push_finite_scalar(&mut out, "LogEC50", params[2].log10());
+            }
+            if params[0].is_finite() && params[1].is_finite() {
+                push_finite_scalar(&mut out, "Span", params[1] - params[0]);
+            }
+        }
+        out
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let mod_c = ctx.val("ModConc", "\\text{ModConc}");
+        let bot = ctx.val("Bottom", "\\text{Bottom}");
+        let top = ctx.val("Top", "\\text{Top}");
+        if self.log_x {
+            let log_kb = ctx.val("LogKB", "\\log K_B");
+            let log_alpha = ctx.val("Logalpha", "\\log\\alpha");
+            Some(format!(
+                "Y = {bot} + \\frac{{{top} - {bot}}}{{1 + 10^{{({} + \\log(\\frac{{1 + {mod_c} / 10^{{{log_kb}}}}}{{1 + 10^{{{log_alpha}}} \\cdot {mod_c} / 10^{{{log_kb}}}}}) - X) \\cdot {}}}}}",
+                ctx.val("LogEC50", "\\log\\text{EC}_{50}"),
+                ctx.factor("HillSlope", "\\text{HillSlope}"),
+            ))
+        } else {
+            let kb = ctx.denom("Kb", "K_b");
+            let alpha = ctx.val("alpha", "\\alpha");
+            Some(format!(
+                "Y = {bot} + \\frac{{{top} - {bot}}}{{1 + ({} \\cdot \\frac{{1 + {mod_c} / {kb}}}{{1 + {alpha} \\cdot {mod_c} / {kb}}} / X)^{{{}}}}}",
+                ctx.val("EC50", "\\text{EC}_{50}"),
+                ctx.val("HillSlope", "\\text{HillSlope}"),
+            ))
+        }
+    }
+}
+
+/// Black–Leff operational model of partial agonism on `X = log10[A]` (`log_x = true`) or linear
+/// concentration `X = [A] >= 0` (`log_x = false`).
+/// Shares `Basal`, `EffectMax`, and transducer slope `n` globally by default while omitting unused
+/// `<A>` / `<~A>` local slots via [`ParametricModel::param_used_in_dataset`].
+/// Reference: Black & Leff (1983); Black, Leff, Shankley & Wood (1985); Motulsky & Christopoulos (2004).
+pub(super) struct OperationalAgonism {
+    pub(super) meta: ModelMeta,
+    pub(super) log_x: bool,
+}
+
+impl ParametricModel for OperationalAgonism {
+    impl_meta_methods!();
+    fn eval(&self, x: &[f64], params: &[f64], dataset_index: usize) -> Option<f64> {
+        let x0 = x.first().copied()?;
+        if !x0.is_finite() || (!self.log_x && x0 < 0.0) || params.len() < 6 || !params[..6].iter().all(|p| p.is_finite()) {
+            return None;
+        }
+        let (basal, emax, n) = (params[0], params[1], params[5]);
+        if n <= 0.0 {
+            return None;
+        }
+        if dataset_index == 0 {
+            let sig = if self.log_x {
+                sigmoid_from_log_x(x0, params[2], n)?.0
+            } else {
+                let ec50 = params[2];
+                if ec50 <= 0.0 {
+                    return None;
+                }
+                sigmoid_from_conc(x0, ec50, n)?
+            };
+            let y = basal + (emax - basal) * sig;
+            y.is_finite().then_some(y)
+        } else {
+            let (a, ka, tau) =
+                if self.log_x { (safe_pow10(x0)?, safe_pow10(params[3])?, safe_pow10(params[4])?) } else { (x0, params[3], params[4]) };
+            eval_operational_response(a, basal, emax, ka, tau, n)
+        }
+    }
+    fn grad(&self, x: &[f64], params: &[f64], dataset_index: usize, out: &mut [f64]) -> bool {
+        let Some(&x0) = x.first() else {
+            return false;
+        };
+        if !x0.is_finite() || (!self.log_x && x0 < 0.0) || params.len() < 6 || out.len() < 6 || !params[..6].iter().all(|p| p.is_finite()) {
+            return false;
+        }
+        let (basal, emax, n) = (params[0], params[1], params[5]);
+        if n <= 0.0 {
+            return false;
+        }
+        if dataset_index == 0 {
+            if self.log_x {
+                let log_ec50 = params[2];
+                let Some((sig, p)) = sigmoid_from_log_x(x0, log_ec50, n) else {
+                    return false;
+                };
+                let sig_deriv = if p.is_infinite() {
+                    0.0
+                } else if p <= 1.0 {
+                    (p / (1.0 + p)) / (1.0 + p)
+                } else {
+                    let inv = 1.0 / p;
+                    (inv / (1.0 + inv)) / (1.0 + inv)
+                };
+                let span = emax - basal;
+                let common = -span * sig_deriv * core::f64::consts::LN_10;
+                out[0] = 1.0 - sig;
+                out[1] = sig;
+                out[2] = common * n;
+                out[3] = 0.0;
+                out[4] = 0.0;
+                out[5] = common * (log_ec50 - x0);
+                out[..6].iter().all(|v| v.is_finite())
+            } else {
+                let ec50 = params[2];
+                if ec50 <= 0.0 {
+                    return false;
+                }
+                let Some(sig) = sigmoid_from_conc(x0, ec50, n) else {
+                    return false;
+                };
+                out[0] = 1.0 - sig;
+                out[1] = sig;
+                out[3] = 0.0;
+                out[4] = 0.0;
+                if x0 == 0.0 {
+                    out[2] = 0.0;
+                    out[5] = 0.0;
+                    return true;
+                }
+                let dsig = sig * (1.0 - sig);
+                let span = emax - basal;
+                out[2] = -span * dsig * n / ec50;
+                out[5] = span * dsig * (x0.ln() - ec50.ln());
+                out[..6].iter().all(|v| v.is_finite())
+            }
+        } else {
+            let (a, ka, tau) = if self.log_x {
+                let (Some(a), Some(ka), Some(tau)) = (safe_pow10(x0), safe_pow10(params[3]), safe_pow10(params[4])) else {
+                    return false;
+                };
+                (a, ka, tau)
+            } else {
+                (x0, params[3], params[4])
+            };
+            let mut g5 = [0.0_f64; 5];
+            if !grad_operational_response(a, [basal, emax, ka, tau, n], self.log_x, &mut g5) {
+                return false;
+            }
+            out[0] = g5[0];
+            out[1] = g5[1];
+            out[2] = 0.0;
+            out[3] = g5[2];
+            out[4] = g5[3];
+            out[5] = g5[4];
+            out[..6].iter().all(|v| v.is_finite())
+        }
+    }
+    fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
+        let (ymin, ymax) = data_y_min_max(points);
+        if self.log_x {
+            let mid = estimate_x_at_ymid(points);
+            vec![ymin, ymax, mid, mid + 1.0, 0.3, 1.0]
+        } else {
+            let mid = estimate_positive_x_midpoint(points, 1e-30);
+            vec![ymin, ymax, mid, 10.0 * mid, 2.0, 1.0]
+        }
+    }
+    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
+        let pos = if self.log_x { (None, None) } else { (Some(1e-30), None) };
+        vec![(None, None), (None, None), pos, pos, pos, (Some(1e-4), None)]
+    }
+    fn default_parameter_rules(&self, _points: &[DataPoint]) -> Vec<ParameterRule> {
+        vec![shared_global_rule("Basal"), shared_global_rule("EffectMax"), shared_global_rule("n")]
+    }
+    fn param_used_in_dataset(&self, param_idx: usize, dataset_index: usize) -> bool {
+        match param_idx {
+            2 => dataset_index == 0,
+            3 | 4 => dataset_index > 0,
+            _ => true,
+        }
+    }
+    fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
+        self.derived_transforms_for_dataset(params, 1)
+    }
+    fn derived_transforms_for_dataset(&self, params: &[f64], dataset_index: usize) -> Vec<DerivedScalar> {
+        let mut out = Vec::new();
+        if params.len() < 6 {
+            return out;
+        }
+        if self.log_x {
+            if dataset_index == 0 {
+                if let Some(ec50) = safe_pow10(params[2]) {
+                    push_finite_scalar(&mut out, "EC50", ec50);
+                }
+            } else {
+                if let Some(ka) = safe_pow10(params[3]) {
+                    push_finite_scalar(&mut out, "KA", ka);
+                }
+                if let Some(tau) = safe_pow10(params[4]) {
+                    push_finite_scalar(&mut out, "Tau", tau);
+                }
+            }
+        } else if dataset_index == 0 {
+            if params[2].is_finite() && params[2] > 0.0 {
+                push_finite_scalar(&mut out, "LogEC50", params[2].log10());
+            }
+        } else {
+            if params[3].is_finite() && params[3] > 0.0 {
+                push_finite_scalar(&mut out, "LogKA", params[3].log10());
+            }
+            if params[4].is_finite() && params[4] > 0.0 {
+                push_finite_scalar(&mut out, "LogTau", params[4].log10());
+            }
+        }
+        if params[0].is_finite() && params[1].is_finite() {
+            push_finite_scalar(&mut out, "Span", params[1] - params[0]);
+        }
+        out
+    }
+    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let basal = ctx.val("Basal", "\\text{Basal}");
+        let emax = ctx.val("EffectMax", "\\text{Effect}_{\\max}");
+        let n = ctx.val("n", "n");
+        if self.log_x {
+            let log_ec50 = ctx.val("LogEC50", "\\log\\text{EC}_{50}");
+            let log_ka = ctx.val("LogKA", "\\log K_A");
+            let log_tau = ctx.val("LogTau", "\\log\\tau");
+            Some(format!(
+                "Y_{{\\text{{full}}}} = {basal} + \\frac{{{emax} - {basal}}}{{1 + 10^{{({log_ec50} - X) \\cdot {n}}}}}, \\quad Y_{{\\text{{partial}}}} = {basal} + \\frac{{{emax} - {basal}}}{{1 + (\\frac{{10^{{{log_ka}}} + 10^{{X}}}}{{10^{{{log_tau} + X}}}})^{{{n}}}}}"
+            ))
+        } else {
+            let ec50 = ctx.val("EC50", "\\text{EC}_{50}");
+            let ka = ctx.val("KA", "K_A");
+            let tau = ctx.val("Tau", "\\tau");
+            Some(format!(
+                "Y_{{\\text{{full}}}} = {basal} + \\frac{{{emax} - {basal}}}{{1 + ({ec50} / X)^{{{n}}}}}, \\quad Y_{{\\text{{partial}}}} = {basal} + \\frac{{{emax} - {basal}}}{{1 + (\\frac{{{ka} + X}}{{{tau} \\cdot X}})^{{{n}}}}}"
+            ))
+        }
     }
 }
 
@@ -807,119 +853,6 @@ impl ParametricModel for Ec50ShiftRatio {
     }
 }
 
-/// Agonist 4PL on linear concentration `X = [C] >= 0` whose EC50 is shifted by an allosteric
-/// modulator (affinity cooperativity `alpha`, modulator dissociation constant `Kb`):
-/// `EC50' = EC50 * (1 + ModConc / Kb) / (1 + alpha * ModConc / Kb)`.
-///
-/// Reference: Ehlert (1988); Christopoulos & Kenakin (2002).
-pub(super) struct AllostericEc50ShiftConc;
-
-impl ParametricModel for AllostericEc50ShiftConc {
-    impl_static_meta!(
-        "allosteric_ec50_shift_conc",
-        "Allosteric EC50 shift ([Agonist])",
-        EquationCategory::DoseResponseStimulation,
-        ["Bottom", "Top", "EC50", "HillSlope", "Kb", "alpha", "ModConc"]
-    );
-
-    fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let c = x.first().copied()?;
-        if params.len() < 7 || !params[..7].iter().all(|v| v.is_finite()) {
-            return None;
-        }
-        let [bottom, top, ec50, hill, kb, alpha, mod_conc] = [params[0], params[1], params[2], params[3], params[4], params[5], params[6]];
-        if ec50 <= 0.0 || kb <= 0.0 || alpha <= 0.0 || mod_conc < 0.0 {
-            return None;
-        }
-        let ratio = (1.0 + mod_conc / kb) / (1.0 + alpha * mod_conc / kb);
-        let shifted = ec50 * ratio;
-        let sig = sigmoid_from_conc(c, shifted, hill)?;
-        let y = bottom + (top - bottom) * sig;
-        y.is_finite().then_some(y)
-    }
-
-    fn grad(&self, x: &[f64], params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
-        let Some(&c) = x.first() else {
-            return false;
-        };
-        if !c.is_finite() || c < 0.0 || params.len() < 7 || out.len() < 7 || !params[..7].iter().all(|v| v.is_finite()) {
-            return false;
-        }
-        let [bottom, top, ec50, hill, kb, alpha, mod_conc] = [params[0], params[1], params[2], params[3], params[4], params[5], params[6]];
-        if ec50 <= 0.0 || kb <= 0.0 || alpha <= 0.0 || mod_conc < 0.0 {
-            return false;
-        }
-        let u = mod_conc / kb;
-        let n = 1.0 + u;
-        let d = 1.0 + alpha * u;
-        let shifted = ec50 * (n / d);
-        let Some(sig) = sigmoid_from_conc(c, shifted, hill) else {
-            return false;
-        };
-        let dsig = sig * (1.0 - sig);
-        let span = top - bottom;
-        out[0] = 1.0 - sig;
-        out[1] = sig;
-        if c == 0.0 {
-            out[2..7].fill(0.0);
-            return true;
-        }
-        let d_ln_ceff = -span * dsig * hill;
-        out[2] = d_ln_ceff / ec50;
-        out[3] = span * dsig * (c.ln() - shifted.ln());
-        out[4] = d_ln_ceff * (u * (alpha - 1.0) / (n * d * kb));
-        out[5] = d_ln_ceff * (-u / d);
-        out[6] = d_ln_ceff * ((1.0 - alpha) / (n * d * kb));
-        out[..7].iter().all(|v| v.is_finite())
-    }
-
-    fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
-        let (ymin, ymax) = data_y_min_max(points);
-        vec![ymin, ymax, estimate_positive_x_midpoint(points, 1e-30), 1.0, 1e-6, 0.5, 0.0]
-    }
-
-    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
-        vec![(None, None), (None, None), (Some(1e-30), None), (None, None), (Some(1e-30), None), (Some(1e-30), None), (Some(0.0), None)]
-    }
-
-    fn default_parameter_rules(&self, _points: &[DataPoint]) -> Vec<ParameterRule> {
-        vec![
-            shared_global_rule("Bottom"),
-            shared_global_rule("Top"),
-            shared_global_rule("EC50"),
-            shared_global_rule("HillSlope"),
-            shared_global_rule("Kb"),
-            shared_global_rule("alpha"),
-        ]
-    }
-
-    fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
-        let mut out = Vec::new();
-        if params.len() >= 3 {
-            if params[2].is_finite() && params[2] > 0.0 {
-                push_finite_scalar(&mut out, "LogEC50", params[2].log10());
-            }
-            if params[0].is_finite() && params[1].is_finite() {
-                push_finite_scalar(&mut out, "Span", params[1] - params[0]);
-            }
-        }
-        out
-    }
-    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
-        let mod_c = ctx.val("ModConc", "\\text{ModConc}");
-        let kb = ctx.denom("Kb", "K_b");
-        let alpha = ctx.val("alpha", "\\alpha");
-        Some(format!(
-            "Y = {} + \\frac{{{} - {}}}{{1 + ({} \\cdot \\frac{{1 + {mod_c} / {kb}}}{{1 + {alpha} \\cdot {mod_c} / {kb}}} / X)^{{{}}}}}",
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("Top", "\\text{Top}"),
-            ctx.val("Bottom", "\\text{Bottom}"),
-            ctx.val("EC50", "\\text{EC}_{50}"),
-            ctx.val("HillSlope", "\\text{HillSlope}"),
-        ))
-    }
-}
-
 #[inline]
 fn eval_operational_response(a: f64, basal: f64, emax: f64, ka: f64, tau: f64, n: f64) -> Option<f64> {
     if !a.is_finite()
@@ -1021,163 +954,6 @@ fn grad_operational_response(a: f64, params: [f64; 5], log_ka_tau: bool, out: &m
     }
     out[4] = span * dfrac * ln_ratio;
     out[..5].iter().all(|v| v.is_finite())
-}
-
-/// Black–Leff operational model of partial agonism on linear concentration `X = [A] >= 0`:
-/// - Dataset 0 (`<A>`, full agonist reference): `Y = Basal + (EffectMax - Basal) / (1 + (EC50 / X)^n)`
-/// - Datasets `>= 1` (`<~A>`, partial agonists): `Y = Basal + (EffectMax - Basal) / (1 + ((KA + X) / (Tau * X))^n)`.
-///
-/// Shares `Basal`, `EffectMax`, and `n` globally by default while omitting unused `<A>`/`<~A>`
-/// local slots via [`ParametricModel::param_used_in_dataset`].
-///
-/// Reference: Black & Leff (1983); Black, Leff, Shankley & Wood (1985); Motulsky & Christopoulos (2004).
-pub(super) struct OperationalAgonismConc;
-
-impl ParametricModel for OperationalAgonismConc {
-    impl_static_meta!(
-        "operational_model_agonist_conc",
-        "Black\u{2013}Leff operational model, partial agonist ([A])",
-        EquationCategory::DoseResponseStimulation,
-        ["Basal", "EffectMax", "EC50", "KA", "Tau", "n"]
-    );
-
-    fn eval(&self, x: &[f64], params: &[f64], dataset_index: usize) -> Option<f64> {
-        let a = x.first().copied()?;
-        if !a.is_finite() || a < 0.0 || params.len() < 6 || !params[..6].iter().all(|p| p.is_finite()) {
-            return None;
-        }
-        let (basal, emax, n) = (params[0], params[1], params[5]);
-        if n <= 0.0 {
-            return None;
-        }
-        if dataset_index == 0 {
-            let ec50 = params[2];
-            if !ec50.is_finite() || ec50 <= 0.0 {
-                return None;
-            }
-            let sig = sigmoid_from_conc(a, ec50, n)?;
-            let y = basal + (emax - basal) * sig;
-            y.is_finite().then_some(y)
-        } else {
-            let (ka, tau) = (params[3], params[4]);
-            if !ka.is_finite() || !tau.is_finite() {
-                return None;
-            }
-            eval_operational_response(a, basal, emax, ka, tau, n)
-        }
-    }
-
-    fn grad(&self, x: &[f64], params: &[f64], dataset_index: usize, out: &mut [f64]) -> bool {
-        let Some(&a) = x.first() else {
-            return false;
-        };
-        if !a.is_finite() || a < 0.0 || params.len() < 6 || out.len() < 6 || !params[..6].iter().all(|p| p.is_finite()) {
-            return false;
-        }
-        let (basal, emax, n) = (params[0], params[1], params[5]);
-        if n <= 0.0 {
-            return false;
-        }
-        if dataset_index == 0 {
-            let ec50 = params[2];
-            if !ec50.is_finite() || ec50 <= 0.0 {
-                return false;
-            }
-            let Some(sig) = sigmoid_from_conc(a, ec50, n) else {
-                return false;
-            };
-            out[0] = 1.0 - sig;
-            out[1] = sig;
-            out[3] = 0.0;
-            out[4] = 0.0;
-            if a == 0.0 {
-                out[2] = 0.0;
-                out[5] = 0.0;
-                return true;
-            }
-            let dsig = sig * (1.0 - sig);
-            let span = emax - basal;
-            out[2] = -span * dsig * n / ec50;
-            out[5] = span * dsig * (a.ln() - ec50.ln());
-            out[..6].iter().all(|v| v.is_finite())
-        } else {
-            let (ka, tau) = (params[3], params[4]);
-            if !ka.is_finite() || !tau.is_finite() {
-                return false;
-            }
-            let mut g5 = [0.0_f64; 5];
-            if !grad_operational_response(a, [basal, emax, ka, tau, n], false, &mut g5) {
-                return false;
-            }
-            out[0] = g5[0];
-            out[1] = g5[1];
-            out[2] = 0.0;
-            out[3] = g5[2];
-            out[4] = g5[3];
-            out[5] = g5[4];
-            out[..6].iter().all(|v| v.is_finite())
-        }
-    }
-
-    fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
-        let (ymin, ymax) = data_y_min_max(points);
-        let mid = estimate_positive_x_midpoint(points, 1e-30);
-        vec![ymin, ymax, mid, 10.0 * mid, 2.0, 1.0]
-    }
-
-    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
-        vec![(None, None), (None, None), (Some(1e-30), None), (Some(1e-30), None), (Some(1e-30), None), (Some(1e-4), None)]
-    }
-
-    fn default_parameter_rules(&self, _points: &[DataPoint]) -> Vec<ParameterRule> {
-        vec![shared_global_rule("Basal"), shared_global_rule("EffectMax"), shared_global_rule("n")]
-    }
-
-    fn param_used_in_dataset(&self, param_idx: usize, dataset_index: usize) -> bool {
-        match param_idx {
-            2 => dataset_index == 0,
-            3 | 4 => dataset_index > 0,
-            _ => true,
-        }
-    }
-
-    fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
-        self.derived_transforms_for_dataset(params, 1)
-    }
-
-    fn derived_transforms_for_dataset(&self, params: &[f64], dataset_index: usize) -> Vec<DerivedScalar> {
-        let mut out = Vec::new();
-        if params.len() < 6 {
-            return out;
-        }
-        if dataset_index == 0 {
-            if params[2].is_finite() && params[2] > 0.0 {
-                push_finite_scalar(&mut out, "LogEC50", params[2].log10());
-            }
-        } else {
-            if params[3].is_finite() && params[3] > 0.0 {
-                push_finite_scalar(&mut out, "LogKA", params[3].log10());
-            }
-            if params[4].is_finite() && params[4] > 0.0 {
-                push_finite_scalar(&mut out, "LogTau", params[4].log10());
-            }
-        }
-        if params[0].is_finite() && params[1].is_finite() {
-            push_finite_scalar(&mut out, "Span", params[1] - params[0]);
-        }
-        out
-    }
-    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
-        let basal = ctx.val("Basal", "\\text{Basal}");
-        let emax = ctx.val("EffectMax", "\\text{Effect}_{\\max}");
-        let ec50 = ctx.val("EC50", "\\text{EC}_{50}");
-        let ka = ctx.val("KA", "K_A");
-        let tau = ctx.val("Tau", "\\tau");
-        let n = ctx.val("n", "n");
-        Some(format!(
-            "Y_{{\\text{{full}}}} = {basal} + \\frac{{{emax} - {basal}}}{{1 + ({ec50} / X)^{{{n}}}}}, \\quad Y_{{\\text{{partial}}}} = {basal} + \\frac{{{emax} - {basal}}}{{1 + (\\frac{{{ka} + X}}{{{tau} \\cdot X}})^{{{n}}}}}"
-        ))
-    }
 }
 
 /// Black–Leff operational model for receptor depletion (partial receptor alkylation),

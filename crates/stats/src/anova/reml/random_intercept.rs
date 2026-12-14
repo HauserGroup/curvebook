@@ -78,10 +78,10 @@ pub(in crate::anova) fn fit_random_intercept_reml_with_policy_and_core(
     let n = x.nrows();
     let p = x.ncols();
     if y.len() != n {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: y.len() }));
+        return Err(StatsError::DimensionMismatch { expected: n, actual: y.len() });
     }
     if cluster_ids.len() != n {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: cluster_ids.len() }));
+        return Err(StatsError::DimensionMismatch { expected: n, actual: cluster_ids.len() });
     }
     if !x.all_finite() {
         return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "x", value: f64::NAN }));

@@ -1,7 +1,6 @@
 //! `Checkpoints` modal.
 
 use egui::{Context, Key, Stroke};
-use serde_json::json;
 
 use crate::UiApp;
 use crate::i18n::{normalize_locale, tr};
@@ -145,7 +144,9 @@ pub(super) fn render_checkpoints_modal(
                                     .clicked()
                                     {
                                         state.checkpoint_pending_restore_id = None;
-                                        intents.push_engine("project.restoreCheckpoint", json!({ "id": cp.id }));
+                                        intents.push_exec(curvebook_engine::EngineCommand::ProjectRestoreCheckpoint(
+                                            curvebook_engine::cmd::project::CheckpointRefParams { id: Some(cp.id.clone()), name: None },
+                                        ));
                                     }
                                     if app_button(
                                         ui,
@@ -204,7 +205,9 @@ pub(super) fn render_checkpoints_modal(
                                     if state.checkpoint_pending_restore_id.as_deref() == Some(cp.id.as_str()) {
                                         state.checkpoint_pending_restore_id = None;
                                     }
-                                    intents.push_engine("project.deleteCheckpoint", json!({ "id": cp.id }));
+                                    intents.push_exec(curvebook_engine::EngineCommand::ProjectDeleteCheckpoint(
+                                        curvebook_engine::cmd::project::CheckpointRefParams { id: Some(cp.id.clone()), name: None },
+                                    ));
                                 }
                             });
                         });

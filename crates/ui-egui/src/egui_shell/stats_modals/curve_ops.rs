@@ -34,7 +34,10 @@ pub(super) fn render_curve_calculus_design(
     let sid = spec.source_sheet_id.as_ref().map_or("", SheetId::as_str);
     let mut form = FormCtx::modal(ui, tokens, meta);
 
-    form.section_title(tr(locale, "curve_calc.section.operation"));
+    form.section_title_with_tooltip(
+        tr(locale, "curve_calc.section.operation"),
+        "Choose a numerical derivative, cumulative integral, or baseline-corrected curve operation.",
+    );
     if let Some(default_op) = form.radio_grid(
         [
             RadioItem::new(
@@ -202,7 +205,10 @@ pub(super) fn render_spline_lowess_design(
     intents: &mut PendingUiIntents,
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Model-Free Curve Method");
+    form.section_title_with_tooltip(
+        "Model-Free Curve Method",
+        "Smooth or interpolate X-Y curves without assuming a parametric equation (Cubic Spline, Akima, or LOWESS).",
+    );
     if let Some(method) = form
         .radio_grid(SplineLowessMethod::ALL.into_iter().map(|m| RadioItem::new(format!("edit.spline.method.{m:?}"), m.label(), m)), |&m| {
             sp.method == m
@@ -253,7 +259,10 @@ pub(super) fn render_spline_lowess_design(
 
     if sp.method == SplineLowessMethod::Lowess {
         form.ui.add_space(4.0);
-        form.section_title("LOWESS Window Preset");
+        form.section_title_with_tooltip(
+            "LOWESS Window Preset",
+            "Control the local neighborhood fraction used for locally weighted smoothing (smaller = closer to data, larger = smoother).",
+        );
         if let Some(frac) = sp.lowess_fraction {
             form.ui.label(
                 egui::RichText::new(format!("Custom LOWESS window fraction: {frac:.2} (choose a preset below to reset)"))
@@ -287,7 +296,10 @@ pub(super) fn render_spline_lowess_design(
     }
 
     form.ui.add_space(6.0);
-    form.section_title("Output & Standard-Curve Options");
+    form.section_title_with_tooltip(
+        "Output & Standard-Curve Options",
+        "Configure curve sampling density and whether to interpolate unknown X or Y values from the fitted standard curve.",
+    );
     form.check_list(
         [
             CheckItem::new("edit.spline.emit_coords", "Emit curve coordinates (X, Y) tab", sp.emit_curve_coordinates_tab, true),
@@ -325,7 +337,10 @@ pub(super) fn render_area_under_curve_design(
     let sid = spec.source_sheet_id.as_ref().map_or("", SheetId::as_str);
     let mut form = FormCtx::modal(ui, tokens, meta);
 
-    form.section_title(tr(locale, "auc.section.baseline"));
+    form.section_title_with_tooltip(
+        tr(locale, "auc.section.baseline"),
+        "Reference Y level from which positive and negative peak areas are integrated.",
+    );
     let is_fixed = matches!(auc.baseline, AucBaseline::Fixed { .. });
     if let Some(pick_fixed) = form.radio_grid(
         [
@@ -373,7 +388,10 @@ pub(super) fn render_area_under_curve_design(
     }
 
     form.ui.add_space(6.0);
-    form.section_title(tr(locale, "auc.section.bounds"));
+    form.section_title_with_tooltip(
+        tr(locale, "auc.section.bounds"),
+        "Restrict integration to a specific X interval, or leave blank to integrate across the full X range.",
+    );
     form.horizontal_wrapped(|row| {
         if let Some(new_min) = render_optional_numeric_input(
             row,
@@ -411,7 +429,10 @@ pub(super) fn render_area_under_curve_design(
     render_numeric_field_errors(&mut form, state, &["edit.auc.x_min", "edit.auc.x_max"]);
 
     form.ui.add_space(6.0);
-    form.section_title(tr(locale, "auc.section.se_peaks"));
+    form.section_title_with_tooltip(
+        tr(locale, "auc.section.se_peaks"),
+        "Compute standard error of the AUC across replicates and detect individual peaks above the baseline threshold.",
+    );
     if form.modal_checkbox(
         "edit.auc.independent_time_points",
         tr(locale, "auc.independent_time_points"),

@@ -630,80 +630,15 @@ fn solve_profile_bound(f: impl Fn(f64) -> f64, t_mle: f64, dir: f64, init_step: 
     if !t_mle.is_finite() || !init_step.is_finite() || init_step <= 0.0 {
         return None;
     }
-    let mut lo = t_mle;
-    let mut f_lo = f(lo) - target_ll;
-    if !f_lo.is_finite() || f_lo <= 0.0 {
+    let ll_max = f(t_mle);
+    if !ll_max.is_finite() || ll_max - target_ll <= 0.0 {
         return Some(t_mle);
     }
-
-    let mut step = init_step;
-    let mut hi = t_mle + dir * step;
-    let mut f_hi = f(hi) - target_ll;
-    let mut bracketed = f_hi.is_finite() && f_hi <= 0.0;
-
-    for _ in 0..40 {
-        if bracketed {
-            break;
-        }
-        lo = hi;
-        f_lo = f_hi;
-        step *= 2.0;
-        if step > 1e12 * init_step.max(1.0) {
-            break;
-        }
-        hi = t_mle + dir * step;
-        f_hi = f(hi) - target_ll;
-        if f_hi.is_finite() && f_hi <= 0.0 {
-            bracketed = true;
-        }
-    }
-    if !bracketed {
-        return None;
-    }
-
-    // Safeguarded bisection-secant root-finder in [lo, hi] where f_lo >= 0 >= f_hi.
-    let mut a = lo;
-    let mut b = hi;
-    let mut fa = f_lo;
-    let mut fb = f_hi;
-    for _ in 0..80 {
-        if (b - a).abs() <= 1e-11 * (1.0 + a.abs() + b.abs()) {
-            break;
-        }
-        let mid = 0.5 * (a + b);
-        let cand = if (fa - fb).abs() > 1e-15 {
-            let sec = a + fa * (b - a) / (fa - fb);
-            let lo_end = a.min(b);
-            let hi_end = a.max(b);
-            let margin = 0.05 * (hi_end - lo_end);
-            if sec > lo_end + margin && sec < hi_end - margin { sec } else { mid }
-        } else {
-            mid
-        };
-        let fc = f(cand) - target_ll;
-        if !fc.is_finite() {
-            let fm = f(mid) - target_ll;
-            if fm >= 0.0 {
-                a = mid;
-                fa = fm;
-            } else {
-                b = mid;
-                fb = fm;
-            }
-            continue;
-        }
-        if fc.abs() <= 1e-12 {
-            return Some(cand);
-        }
-        if fc >= 0.0 {
-            a = cand;
-            fa = fc;
-        } else {
-            b = cand;
-            fb = fc;
-        }
-    }
-    Some(0.5 * (a + b))
+    let bound = crate::glm_ext::solve_profile_ci_bound(t_mle, init_step, 1.0, ll_max, target_ll, dir, |x| {
+        let diff = f(x) - target_ll;
+        diff.is_finite().then_some(diff)
+    });
+    bound.is_finite().then_some(bound)
 }
 
 fn compute_profile_ci_beta1_std(fit: &StandardizedLogisticFit, y: &[f64], logit_p_bar: f64, z_crit: f64, target_ll: f64) -> ProfileCi {

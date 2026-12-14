@@ -80,14 +80,10 @@ use binding::{
     TwoSiteTotalAndNsGlobal,
 };
 use dose_response::{
-    AbsoluteIc50, AbsoluteIc50Conc, BellShapedDoseResponse, BellShapedDoseResponseConc, BiphasicDoseResponse, BiphasicDoseResponseConc,
-    DoseResponseEcF, DoseResponseEcFConc, LinearDoseResponse, LinearNormalizedDoseResponse, LogDoseResponse, RichardsFivePl, RichardsFivePlConc,
+    AbsoluteIc50, BellShapedDoseResponse, BiphasicDoseResponse, DoseResponseEcF, LinearDoseResponse, LogDoseResponse, RichardsFivePl,
 };
 use enzyme::{AllostericSigmoidal, EnzymeInhibMode, EnzymeInhibition, MichaelisMenten, MorrisonKi, SubstrateInhibition};
-use operational::{
-    AllostericEc50Shift, AllostericEc50ShiftConc, Ec50ShiftRatio, GaddumSchild, GaddumSchildConc, GaddumSchildUnity, OperationalAgonism,
-    OperationalAgonismConc, OperationalDepletion,
-};
+use operational::{AllostericEc50Shift, Ec50ShiftRatio, GaddumSchild, GaddumSchildUnity, OperationalAgonism, OperationalDepletion};
 
 use crate::library::{BuiltinEquationSpec, ModelMeta, ParametricModel, data_x_min_max, estimate_x_at_ymid, resolve_from_specs, spec_ids};
 use crate::types::{DataPoint, EquationCategory};
@@ -158,6 +154,7 @@ pub(crate) const PHARMA_SPECS: &[BuiltinEquationSpec] = &[
             ),
             variable_slope: false,
             is_inhibition: false,
+            normalized: false,
         })
     }),
     BuiltinEquationSpec::new("agonist_vs_response_4pl", &[], || {
@@ -170,10 +167,11 @@ pub(crate) const PHARMA_SPECS: &[BuiltinEquationSpec] = &[
             ),
             variable_slope: true,
             is_inhibition: false,
+            normalized: false,
         })
     }),
     BuiltinEquationSpec::new("agonist_vs_response_normalized", &[], || {
-        Box::new(LinearNormalizedDoseResponse {
+        Box::new(LinearDoseResponse {
             meta: ModelMeta::new(
                 "agonist_vs_response_normalized",
                 "[Agonist] vs. normalized response",
@@ -182,10 +180,11 @@ pub(crate) const PHARMA_SPECS: &[BuiltinEquationSpec] = &[
             ),
             variable_slope: false,
             is_inhibition: false,
+            normalized: true,
         })
     }),
     BuiltinEquationSpec::new("agonist_vs_response_normalized_var", &[], || {
-        Box::new(LinearNormalizedDoseResponse {
+        Box::new(LinearDoseResponse {
             meta: ModelMeta::new(
                 "agonist_vs_response_normalized_var",
                 "[Agonist] vs. normalized response, variable Hill slope",
@@ -194,18 +193,119 @@ pub(crate) const PHARMA_SPECS: &[BuiltinEquationSpec] = &[
             ),
             variable_slope: true,
             is_inhibition: false,
+            normalized: true,
         })
     }),
-    BuiltinEquationSpec::new("log_agonist_vs_response_5pl", &["5pl"], || Box::new(RichardsFivePl)),
-    BuiltinEquationSpec::new("agonist_vs_response_5pl", &[], || Box::new(RichardsFivePlConc)),
-    BuiltinEquationSpec::new("bell_shaped_dose_response", &[], || Box::new(BellShapedDoseResponse)),
-    BuiltinEquationSpec::new("bell_shaped_dose_response_conc", &[], || Box::new(BellShapedDoseResponseConc)),
-    BuiltinEquationSpec::new("biphasic_dose_response", &[], || Box::new(BiphasicDoseResponse)),
-    BuiltinEquationSpec::new("biphasic_dose_response_conc", &[], || Box::new(BiphasicDoseResponseConc)),
-    BuiltinEquationSpec::new("log_agonist_vs_response_ecf", &["ecf"], || Box::new(DoseResponseEcF)),
-    BuiltinEquationSpec::new("agonist_vs_response_ecf", &[], || Box::new(DoseResponseEcFConc)),
-    BuiltinEquationSpec::new("ec50_shift_gaddum_schild", &["gaddum_schild"], || Box::new(GaddumSchild)),
-    BuiltinEquationSpec::new("ec50_shift_gaddum_schild_conc", &[], || Box::new(GaddumSchildConc)),
+    BuiltinEquationSpec::new("log_agonist_vs_response_5pl", &["5pl"], || {
+        Box::new(RichardsFivePl {
+            meta: ModelMeta::new(
+                "log_agonist_vs_response_5pl",
+                "Asymmetric (five parameters) log(agonist) vs. response",
+                EquationCategory::DoseResponseStimulation,
+                &["Bottom", "Top", "LogEC50", "HillSlope", "S"],
+            ),
+            log_x: true,
+        })
+    }),
+    BuiltinEquationSpec::new("agonist_vs_response_5pl", &[], || {
+        Box::new(RichardsFivePl {
+            meta: ModelMeta::new(
+                "agonist_vs_response_5pl",
+                "Asymmetric (five parameters) [Agonist] vs. response",
+                EquationCategory::DoseResponseStimulation,
+                &["Bottom", "Top", "EC50", "HillSlope", "S"],
+            ),
+            log_x: false,
+        })
+    }),
+    BuiltinEquationSpec::new("bell_shaped_dose_response", &[], || {
+        Box::new(BellShapedDoseResponse {
+            meta: ModelMeta::new(
+                "bell_shaped_dose_response",
+                "Bell-shaped dose-response",
+                EquationCategory::DoseResponseStimulation,
+                &["Plateau1", "Plateau2", "Dip", "LogEC50_1", "LogEC50_2", "nH1", "nH2"],
+            ),
+            log_x: true,
+        })
+    }),
+    BuiltinEquationSpec::new("bell_shaped_dose_response_conc", &[], || {
+        Box::new(BellShapedDoseResponse {
+            meta: ModelMeta::new(
+                "bell_shaped_dose_response_conc",
+                "Bell-shaped dose-response ([Agonist])",
+                EquationCategory::DoseResponseStimulation,
+                &["Plateau1", "Plateau2", "Dip", "EC50_1", "EC50_2", "nH1", "nH2"],
+            ),
+            log_x: false,
+        })
+    }),
+    BuiltinEquationSpec::new("biphasic_dose_response", &[], || {
+        Box::new(BiphasicDoseResponse {
+            meta: ModelMeta::new(
+                "biphasic_dose_response",
+                "Biphasic dose-response",
+                EquationCategory::DoseResponseStimulation,
+                &["Bottom", "Top", "Frac", "LogEC50_1", "LogEC50_2", "nH1", "nH2"],
+            ),
+            log_x: true,
+        })
+    }),
+    BuiltinEquationSpec::new("biphasic_dose_response_conc", &[], || {
+        Box::new(BiphasicDoseResponse {
+            meta: ModelMeta::new(
+                "biphasic_dose_response_conc",
+                "Biphasic dose-response ([Agonist])",
+                EquationCategory::DoseResponseStimulation,
+                &["Bottom", "Top", "Frac", "EC50_1", "EC50_2", "nH1", "nH2"],
+            ),
+            log_x: false,
+        })
+    }),
+    BuiltinEquationSpec::new("log_agonist_vs_response_ecf", &["ecf"], || {
+        Box::new(DoseResponseEcF {
+            meta: ModelMeta::new(
+                "log_agonist_vs_response_ecf",
+                "ECanything (log(agonist) vs. response)",
+                EquationCategory::DoseResponseStimulation,
+                &["Bottom", "Top", "LogECF", "HillSlope", "F"],
+            ),
+            log_x: true,
+        })
+    }),
+    BuiltinEquationSpec::new("agonist_vs_response_ecf", &[], || {
+        Box::new(DoseResponseEcF {
+            meta: ModelMeta::new(
+                "agonist_vs_response_ecf",
+                "ECanything ([Agonist] vs. response)",
+                EquationCategory::DoseResponseStimulation,
+                &["Bottom", "Top", "ECF", "HillSlope", "F"],
+            ),
+            log_x: false,
+        })
+    }),
+    BuiltinEquationSpec::new("ec50_shift_gaddum_schild", &["gaddum_schild"], || {
+        Box::new(GaddumSchild {
+            meta: ModelMeta::new(
+                "ec50_shift_gaddum_schild",
+                "Gaddum/Schild EC50 shift",
+                EquationCategory::DoseResponseStimulation,
+                &["Bottom", "Top", "LogEC50", "HillSlope", "pA2", "SchildSlope", "AntagConc"],
+            ),
+            log_x: true,
+        })
+    }),
+    BuiltinEquationSpec::new("ec50_shift_gaddum_schild_conc", &[], || {
+        Box::new(GaddumSchild {
+            meta: ModelMeta::new(
+                "ec50_shift_gaddum_schild_conc",
+                "Gaddum/Schild EC50 shift ([Agonist])",
+                EquationCategory::DoseResponseStimulation,
+                &["Bottom", "Top", "EC50", "HillSlope", "pA2", "SchildSlope", "AntagConc"],
+            ),
+            log_x: false,
+        })
+    }),
     BuiltinEquationSpec::new("ec50_shift_gaddum_schild_unity_log", &[], || {
         Box::new(GaddumSchildUnity {
             meta: ModelMeta::new(
@@ -250,10 +350,50 @@ pub(crate) const PHARMA_SPECS: &[BuiltinEquationSpec] = &[
             log_x: false,
         })
     }),
-    BuiltinEquationSpec::new("allosteric_ec50_shift", &[], || Box::new(AllostericEc50Shift)),
-    BuiltinEquationSpec::new("allosteric_ec50_shift_conc", &[], || Box::new(AllostericEc50ShiftConc)),
-    BuiltinEquationSpec::new("operational_model_agonist", &[], || Box::new(OperationalAgonism)),
-    BuiltinEquationSpec::new("operational_model_agonist_conc", &[], || Box::new(OperationalAgonismConc)),
+    BuiltinEquationSpec::new("allosteric_ec50_shift", &[], || {
+        Box::new(AllostericEc50Shift {
+            meta: ModelMeta::new(
+                "allosteric_ec50_shift",
+                "Allosteric EC50 shift",
+                EquationCategory::DoseResponseStimulation,
+                &["Bottom", "Top", "LogEC50", "HillSlope", "LogKB", "Logalpha", "ModConc"],
+            ),
+            log_x: true,
+        })
+    }),
+    BuiltinEquationSpec::new("allosteric_ec50_shift_conc", &[], || {
+        Box::new(AllostericEc50Shift {
+            meta: ModelMeta::new(
+                "allosteric_ec50_shift_conc",
+                "Allosteric EC50 shift ([Agonist])",
+                EquationCategory::DoseResponseStimulation,
+                &["Bottom", "Top", "EC50", "HillSlope", "Kb", "alpha", "ModConc"],
+            ),
+            log_x: false,
+        })
+    }),
+    BuiltinEquationSpec::new("operational_model_agonist", &[], || {
+        Box::new(OperationalAgonism {
+            meta: ModelMeta::new(
+                "operational_model_agonist",
+                "Black–Leff operational model, partial agonist",
+                EquationCategory::DoseResponseStimulation,
+                &["Basal", "EffectMax", "LogEC50", "LogKA", "LogTau", "n"],
+            ),
+            log_x: true,
+        })
+    }),
+    BuiltinEquationSpec::new("operational_model_agonist_conc", &[], || {
+        Box::new(OperationalAgonism {
+            meta: ModelMeta::new(
+                "operational_model_agonist_conc",
+                "Black\u{2013}Leff operational model, partial agonist ([A])",
+                EquationCategory::DoseResponseStimulation,
+                &["Basal", "EffectMax", "EC50", "KA", "Tau", "n"],
+            ),
+            log_x: false,
+        })
+    }),
     BuiltinEquationSpec::new("operational_model_depletion_log", &[], || {
         Box::new(OperationalDepletion {
             meta: ModelMeta::new(
@@ -339,6 +479,7 @@ pub(crate) const PHARMA_SPECS: &[BuiltinEquationSpec] = &[
             ),
             variable_slope: false,
             is_inhibition: true,
+            normalized: false,
         })
     }),
     BuiltinEquationSpec::new("inhibitor_vs_response_4pl", &[], || {
@@ -351,10 +492,11 @@ pub(crate) const PHARMA_SPECS: &[BuiltinEquationSpec] = &[
             ),
             variable_slope: true,
             is_inhibition: true,
+            normalized: false,
         })
     }),
     BuiltinEquationSpec::new("inhibitor_vs_response_normalized", &[], || {
-        Box::new(LinearNormalizedDoseResponse {
+        Box::new(LinearDoseResponse {
             meta: ModelMeta::new(
                 "inhibitor_vs_response_normalized",
                 "[Inhibitor] vs. normalized response",
@@ -363,10 +505,11 @@ pub(crate) const PHARMA_SPECS: &[BuiltinEquationSpec] = &[
             ),
             variable_slope: false,
             is_inhibition: true,
+            normalized: true,
         })
     }),
     BuiltinEquationSpec::new("inhibitor_vs_response_normalized_var", &[], || {
-        Box::new(LinearNormalizedDoseResponse {
+        Box::new(LinearDoseResponse {
             meta: ModelMeta::new(
                 "inhibitor_vs_response_normalized_var",
                 "[Inhibitor] vs. normalized response, variable Hill slope",
@@ -375,10 +518,31 @@ pub(crate) const PHARMA_SPECS: &[BuiltinEquationSpec] = &[
             ),
             variable_slope: true,
             is_inhibition: true,
+            normalized: true,
         })
     }),
-    BuiltinEquationSpec::new("absolute_ic50_4pl", &[], || Box::new(AbsoluteIc50)),
-    BuiltinEquationSpec::new("absolute_ic50_4pl_conc", &[], || Box::new(AbsoluteIc50Conc)),
+    BuiltinEquationSpec::new("absolute_ic50_4pl", &[], || {
+        Box::new(AbsoluteIc50 {
+            meta: ModelMeta::new(
+                "absolute_ic50_4pl",
+                "Absolute IC50, four parameter",
+                EquationCategory::DoseResponseInhibition,
+                &["Bottom", "Top", "LogIC50", "HillSlope", "Control0", "Control100"],
+            ),
+            log_x: true,
+        })
+    }),
+    BuiltinEquationSpec::new("absolute_ic50_4pl_conc", &[], || {
+        Box::new(AbsoluteIc50 {
+            meta: ModelMeta::new(
+                "absolute_ic50_4pl_conc",
+                "Absolute IC50, four parameter ([Inhibitor])",
+                EquationCategory::DoseResponseInhibition,
+                &["Bottom", "Top", "IC50", "HillSlope", "Control0", "Control100"],
+            ),
+            log_x: false,
+        })
+    }),
     // Receptor Binding
     BuiltinEquationSpec::new("one_site_specific_binding", &[], || {
         Box::new(OneSiteBinding {

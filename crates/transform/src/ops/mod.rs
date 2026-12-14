@@ -4,33 +4,34 @@ use curvebook_math::SafeClamp;
 pub mod fraction_of_total;
 pub mod math;
 pub mod normalize_baseline;
-pub mod reshape_select;
+pub mod prune;
 pub mod row_stats;
+pub mod select;
+pub mod transpose;
 
 pub use fraction_of_total::{clopper_pearson_ci, execute_fraction_of_total, wilson_score_ci};
 pub use math::{MathTransformOp, MathTransformOptions, execute_math_op, execute_math_transform, execute_math_transform_with_options};
 pub use normalize_baseline::{
     BaselineKind, execute_normalize, execute_remove_baseline, execute_remove_baseline_kind, execute_remove_baseline_with_options,
 };
-pub use reshape_select::{
-    PruneMethod, SelectRearrangeOptions, SelectRule, execute_prune, execute_select, execute_select_and_rearrange, execute_select_with_derived,
-    execute_transpose, preview_select_and_rearrange,
-};
+pub use prune::{PruneMethod, execute_prune};
 pub use row_stats::{execute_row_statistics, quantile_type6_sorted};
-
-use std::collections::HashSet;
+pub use select::{
+    SelectRearrangeOptions, SelectRule, execute_select, execute_select_and_rearrange, execute_select_with_derived, preview_select_and_rearrange,
+};
+pub use transpose::execute_transpose;
 
 pub use curvebook_doc::enforce_summary_mode_matrix;
 use curvebook_doc::error::MAX_SHEET_ID_BYTES;
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, CellExclusionNote, ChecklistItem, ChecklistStatus, DataSheet, DocError, HookSource, InfoSheet, MAX_TITLE_BYTES,
-    PartsOfWholeTable, PharmacologyTransformPreset, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind,
-    SimulationMode, TableArchetype, TableKind, TransformAnalysisSpec, VariableRole, VariableSource, parse_column_title_numeric_hook,
+    AnalysisKind, AnalysisSpec, Cell, ChecklistItem, ChecklistStatus, DataSheet, DocError, HookSource, InfoSheet, MAX_TITLE_BYTES, PartsOfWholeTable,
+    PharmacologyTransformPreset, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SimulationMode, TableArchetype,
+    TableKind, TransformAnalysisSpec, VariableRole, VariableSource, parse_column_title_numeric_hook,
 };
 
 use crate::error::TransformError;
 use crate::randomize::{RowSampleConfig, random_sample_rows};
-use crate::simulate::{simulate_column_sheet, simulate_contingency_2x2, simulate_xy_sheet_with_report};
+use crate::simulate::{XySimulationSpec, simulate_column_sheet, simulate_contingency_2x2, simulate_xy_sheet_with_report};
 
 /// External context (linked `InfoSheet`, upstream `ResultSheet`s, `DataSheet`s, and column slice)
 /// supplied when executing a derived data transformation.
@@ -278,8 +279,20 @@ fn execute_transform_with_alpha(
             let (id, title) = ctx.derived_ids(source, "simulate", "Simulated");
             match simulation_mode.as_ref().unwrap_or(&SimulationMode::XyCurve) {
                 SimulationMode::XyCurve => {
-                    let report =
-                        simulate_xy_sheet_with_report(&id, &title, *seed, *row_count, *replicates, *x_min, *x_max, equation_id, parameters, *noise)?;
+                    let report = simulate_xy_sheet_with_report(
+                        &id,
+                        &title,
+                        *seed,
+                        &XySimulationSpec {
+                            row_count: *row_count,
+                            replicates: *replicates,
+                            x_min: *x_min,
+                            x_max: *x_max,
+                            equation_id,
+                            parameters,
+                            noise: *noise,
+                        },
+                    )?;
                     let mut rows = vec![
                         ("Equation", ResultCell::Text(equation_id.clone())),
                         ("Rows", ResultCell::Number { value: *row_count as f64, prefix: None, units: None }),
@@ -385,9 +398,7 @@ pub fn execute_analysis_transform_cancellable(
     ctx: &TransformContext<'_>,
     cancelled: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<ResultSheet, TransformError> {
-    if cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
-        return Err(TransformError::Cancelled);
-    }
+    crate::sheet_helpers::check_cancelled(cancelled)?;
     if matches!(
         analysis.kind,
         AnalysisKind::Transform(_)
@@ -682,41 +693,6 @@ pub(crate) fn validate_parts_of_whole_non_negative(table: &PartsOfWholeTable) ->
     Ok(())
 }
 
-#[cfg(test)]
-pub(crate) fn remap_swapped_error_notes(notes: &mut [CellExclusionNote], swapped_rows: &[usize], col: usize) {
-    if notes.is_empty() || swapped_rows.is_empty() {
-        return;
-    }
-    let row_set: HashSet<usize> = swapped_rows.iter().copied().collect();
-    let mut changed = false;
-    for note in notes.iter_mut() {
-        if note.coord.col == col && (note.coord.subcol == 1 || note.coord.subcol == 2) && row_set.contains(&note.coord.row) {
-            note.coord.subcol = if note.coord.subcol == 1 { 2 } else { 1 };
-            changed = true;
-        }
-    }
-    if changed {
-        notes.sort_by_key(|n| n.coord);
-    }
-}
-
-pub(crate) fn remap_swapped_error_notes_batch(notes: &mut [CellExclusionNote], swapped: &[(usize, usize)]) {
-    if notes.is_empty() || swapped.is_empty() {
-        return;
-    }
-    let swapped_set: HashSet<(usize, usize)> = swapped.iter().copied().collect();
-    let mut changed = false;
-    for note in notes.iter_mut() {
-        if (note.coord.subcol == 1 || note.coord.subcol == 2) && swapped_set.contains(&(note.coord.row, note.coord.col)) {
-            note.coord.subcol = if note.coord.subcol == 1 { 2 } else { 1 };
-            changed = true;
-        }
-    }
-    if changed {
-        notes.sort_by_key(|n| n.coord);
-    }
-}
-
 pub(crate) fn column_title_at(arch: &TableArchetype, idx: usize) -> Option<&str> {
     match arch {
         TableArchetype::Xy(t) => t.data_sets.get(idx).map(|d| d.title.as_str()),
@@ -743,7 +719,8 @@ mod tests {
     use curvebook_doc::error::MAX_SHEET_ID_BYTES;
     use curvebook_doc::{CellCoord, ColumnDesignHint, ColumnTable, DataSheet, MAX_TITLE_BYTES, TableArchetype};
 
-    use super::{TransformContext, bounded_suffixed_str, remap_swapped_error_notes, remap_swapped_error_notes_batch};
+    use super::{TransformContext, bounded_suffixed_str};
+    use crate::sheet_helpers::{remap_swapped_error_coords, remap_swapped_error_coords_batch};
     use crate::test_helpers as th;
 
     #[test]
@@ -751,14 +728,14 @@ mod tests {
         let n = 10_000_usize;
         let mut notes: Vec<_> = (0..n).map(|r| th::excl_note(r, r % 2, if r % 3 == 0 { 1 } else { 2 }, "qc", "note")).collect();
         let swapped: Vec<(usize, usize)> = (0..n).step_by(2).map(|r| (r, r % 2)).collect();
-        remap_swapped_error_notes_batch(&mut notes, &swapped);
+        remap_swapped_error_coords_batch(&mut notes, &swapped);
         assert!(notes.len() == n && notes.windows(2).all(|w| w[0].coord <= w[1].coord));
         for note in &notes {
             let orig_sub = if note.coord.row % 3 == 0 { 1 } else { 2 };
             assert_eq!(note.coord.subcol, if note.coord.row % 2 == 0 { 3 - orig_sub } else { orig_sub });
         }
         let mut single = vec![th::excl_note(4, 0, 1, "qc", "n")];
-        remap_swapped_error_notes(&mut single, &[4], 0);
+        remap_swapped_error_coords(&mut single, &[4], 0);
         assert_eq!(single[0].coord, CellCoord::new(4, 0, 2));
     }
 

@@ -1,6 +1,6 @@
 //! End-to-end execution of [`AnalysisSpec`] (`LinearRegression` & `NonlinearRegression`) against
 //! upstream [`DataSheet`]s, assembling complete multi-tab [`ResultSheet`] artifacts with
-//! `FittedCurveOverlay`s, hookable scalars, and plain-language [`ChecklistItem`] diagnostics.
+//! `FittedCurveOverlay`s, hookable scalars, and plain-language [`curvebook_doc::ChecklistItem`] diagnostics.
 //!
 //! The statistical routines and their references live in [`crate::solver`],
 //! [`crate::diagnostics`], and [`crate::linear`]; this module only formats their output, apart

@@ -623,10 +623,6 @@ pub enum CurveContrastAdjustment {
     BenjaminiHochbergFdr,
 }
 
-const fn default_prefer_profile_ci() -> bool {
-    true
-}
-
 /// Specification for direct parameter contrasts (`Delta_theta = theta_B - theta_A`) and pairwise
 /// comparisons across jointly fitted nonlinear curves (R26.16).
 ///
@@ -641,7 +637,7 @@ pub struct CurveParameterContrastSpec {
     /// Multiplicity adjustment applied across pairs (`Holm` by default).
     pub adjustment: CurveContrastAdjustment,
     /// Prefer reparameterized profile-likelihood CIs over joint-covariance Wald CIs (default `true`).
-    #[serde(default = "default_prefer_profile_ci")]
+    #[serde(default = "crate::default_true")]
     pub prefer_profile_ci: bool,
 }
 

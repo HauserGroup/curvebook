@@ -41,7 +41,13 @@ pub struct CoxSubject {
 const COX_EXACT_MAX_DP_ELEMS: usize = 4_000_000;
 const COX_EXACT_MAX_OPS_PER_EVAL: usize = 50_000_000;
 
-pub(crate) type OrderedCoxSubject = (f64, bool, Vec<f64>, usize);
+#[derive(Debug, Clone)]
+pub(crate) struct OrderedCoxSubject {
+    pub(crate) time: f64,
+    pub(crate) event: bool,
+    pub(crate) x: Vec<f64>,
+    pub(crate) orig_idx: usize,
+}
 
 pub(crate) struct PreparedCoxOrder {
     pub(crate) ordered: Vec<OrderedCoxSubject>,
@@ -78,10 +84,10 @@ fn standardize_cox_subjects(subjects: &[CoxSubject], p: usize) -> Result<(Vec<Or
         .enumerate()
         .map(|(orig_idx, s)| {
             let xs: Vec<f64> = (0..p).map(|j| (s.x[j] - x_means[j]) / x_sds[j]).collect();
-            (normalize_zero(s.time), s.event, xs, orig_idx)
+            OrderedCoxSubject { time: normalize_zero(s.time), event: s.event, x: xs, orig_idx }
         })
         .collect();
-    ordered.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+    ordered.sort_by(|a, b| a.time.total_cmp(&b.time).then_with(|| b.event.cmp(&a.event)));
     Ok((ordered, x_sds))
 }
 
@@ -370,18 +376,18 @@ pub(crate) struct CoxTimeCluster {
     pub(crate) cluster_end: usize,
 }
 
-fn build_cox_clusters(ordered: &[(f64, bool, Vec<f64>, usize)]) -> Vec<CoxTimeCluster> {
+fn build_cox_clusters(ordered: &[OrderedCoxSubject]) -> Vec<CoxTimeCluster> {
     let n = ordered.len();
     let mut clusters = Vec::new();
     let mut idx = 0_usize;
     while idx < n {
-        let t = ordered[idx].0;
+        let t = ordered[idx].time;
         let risk_start = idx;
-        while idx < n && ordered[idx].0 == t && ordered[idx].1 {
+        while idx < n && ordered[idx].time == t && ordered[idx].event {
             idx += 1;
         }
         let event_end = idx;
-        while idx < n && ordered[idx].0 == t {
+        while idx < n && ordered[idx].time == t {
             idx += 1;
         }
         clusters.push(CoxTimeCluster { time: t, risk_start, event_end, cluster_end: idx });
@@ -402,10 +408,10 @@ pub(super) fn log_add_exp(a: f64, b: f64) -> f64 {
     if diff < -750.0 { hi } else { hi + diff.exp().ln_1p() }
 }
 
-fn compute_linear_predictors(ordered: &[(f64, bool, Vec<f64>, usize)], beta: &[f64], offset: Option<&[f64]>) -> Result<Vec<f64>, StatsError> {
+fn compute_linear_predictors(ordered: &[OrderedCoxSubject], beta: &[f64], offset: Option<&[f64]>) -> Result<Vec<f64>, StatsError> {
     let mut lps = Vec::with_capacity(ordered.len());
     for (i, s) in ordered.iter().enumerate() {
-        let mut lp: f64 = s.2.iter().zip(beta.iter()).map(|(x, b)| x * b).sum();
+        let mut lp: f64 = s.x.iter().zip(beta.iter()).map(|(x, b)| x * b).sum();
         if let Some(off) = offset {
             lp += off.get(i).copied().unwrap_or(0.0);
         }
@@ -417,8 +423,8 @@ fn compute_linear_predictors(ordered: &[(f64, bool, Vec<f64>, usize)], beta: &[f
     Ok(lps)
 }
 
-fn max_abs_linear_predictor(ordered: &[(f64, bool, Vec<f64>, usize)], vec: &[f64]) -> f64 {
-    ordered.iter().map(|s| s.2.iter().zip(vec.iter()).map(|(x, b)| x * b).sum::<f64>().abs()).fold(0.0_f64, f64::max)
+fn max_abs_linear_predictor(ordered: &[OrderedCoxSubject], vec: &[f64]) -> f64 {
+    ordered.iter().map(|s| s.x.iter().zip(vec.iter()).map(|(x, b)| x * b).sum::<f64>().abs()).fold(0.0_f64, f64::max)
 }
 
 fn matrix_pivots_well_conditioned(chol: &curvebook_math::linalg::Cholesky, mat: &[f64], p: usize) -> bool {
@@ -430,12 +436,12 @@ fn matrix_pivots_well_conditioned(chol: &curvebook_math::linalg::Cholesky, mat: 
     })
 }
 
-fn has_monotone_separation(ordered: &[(f64, bool, Vec<f64>, usize)], clusters: &[CoxTimeCluster], dir: &[f64], tie_method: CoxTieMethod) -> bool {
+fn has_monotone_separation(ordered: &[OrderedCoxSubject], clusters: &[CoxTimeCluster], dir: &[f64], tie_method: CoxTieMethod) -> bool {
     let dir_norm = dir.iter().map(|v| v * v).sum::<f64>().sqrt();
     if !dir_norm.is_finite() || dir_norm <= 0.0 {
         return false;
     }
-    let lps: Vec<f64> = ordered.iter().map(|s| s.2.iter().zip(dir.iter()).map(|(x, d)| x * d).sum::<f64>()).collect();
+    let lps: Vec<f64> = ordered.iter().map(|s| s.x.iter().zip(dir.iter()).map(|(x, d)| x * d).sum::<f64>()).collect();
     let max_abs = lps.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
     if !max_abs.is_finite() || max_abs == 0.0 {
         return false;
@@ -706,7 +712,7 @@ impl WeightedRiskMoments {
 /// `cov_d = Cov(sum_{S} x)` over all `d`-subsets `S` of the risk set with probability proportional
 /// to `exp(sum_{i in S} lp[i])`. Uses complement symmetry `d_eff = d.min(m - d)` when `d > m / 2`.
 pub(super) fn glr_exact_cluster_dp(
-    ordered: &[(f64, bool, Vec<f64>, usize)],
+    ordered: &[OrderedCoxSubject],
     raw_lp: &[f64],
     risk_start: usize,
     event_end: usize,
@@ -721,7 +727,7 @@ pub(super) fn glr_exact_cluster_dp(
         let mut mu_tot = vec![0.0_f64; p];
         for row in &ordered[risk_start..n] {
             for j in 0..p {
-                mu_tot[j] += row.2[j];
+                mu_tot[j] += row.x[j];
             }
         }
         return (0.0, mu_tot, vec![0.0_f64; p2]);
@@ -744,7 +750,7 @@ pub(super) fn glr_exact_cluster_dp(
 
     for (step_idx, i) in (risk_start..n).enumerate() {
         let eta_item = sign * (raw_lp[i] - lp_ref);
-        let x_item = &ordered[i].2;
+        let x_item = &ordered[i].x;
         let k_max = (step_idx + 1).min(k_target);
         for k in (1..=k_max).rev() {
             let l_prev = dp_l[k - 1];
@@ -805,7 +811,7 @@ pub(super) fn glr_exact_cluster_dp(
         let mut mu_d = vec![0.0_f64; p];
         for row in &ordered[risk_start..n] {
             for j in 0..p {
-                mu_d[j] += row.2[j];
+                mu_d[j] += row.x[j];
             }
         }
         for j in 0..p {
@@ -827,7 +833,7 @@ pub(super) fn glr_exact_cluster_dp(
 /// Exact discrete (Kalbfleisch & Prentice 2002; Gail, Lubin & Rubinstein 1981) tie handling,
 /// stabilized via per-risk-set log-sum-exp. Supports `p == 0` for offset-only partial likelihoods.
 pub(crate) fn cox_eval_ordered_with_offset(
-    ordered: &[(f64, bool, Vec<f64>, usize)],
+    ordered: &[OrderedCoxSubject],
     clusters: &[CoxTimeCluster],
     beta: &[f64],
     offset: Option<&[f64]>,
@@ -849,12 +855,12 @@ pub(crate) fn cox_eval_ordered_with_offset(
         let lp_risk_max = if after.shift.is_finite() { after.shift.max(lp_cluster_max) } else { lp_cluster_max };
         after.rescale_to(lp_risk_max, need_info);
         for i in cl.event_end..cl.cluster_end {
-            after.add_subject(raw_lp[i], &ordered[i].2, need_info);
+            after.add_subject(raw_lp[i], &ordered[i].x, need_info);
         }
 
         evt_moments.reset(lp_risk_max);
         for i in cl.risk_start..cl.event_end {
-            evt_moments.add_subject(raw_lp[i], &ordered[i].2, need_info);
+            evt_moments.add_subject(raw_lp[i], &ordered[i].x, need_info);
         }
 
         let d = cl.event_end - cl.risk_start;
@@ -864,7 +870,7 @@ pub(crate) fn cox_eval_ordered_with_offset(
                 ll += ll_cl;
                 for i in cl.risk_start..cl.event_end {
                     for j in 0..p {
-                        grad[j] += ordered[i].2[j];
+                        grad[j] += ordered[i].x[j];
                     }
                 }
                 for j in 0..p {
@@ -881,7 +887,7 @@ pub(crate) fn cox_eval_ordered_with_offset(
                 for i in cl.risk_start..cl.event_end {
                     ll += raw_lp[i] - lp_risk_max;
                     for j in 0..p {
-                        grad[j] += ordered[i].2[j];
+                        grad[j] += ordered[i].x[j];
                     }
                 }
                 let df_f = d as f64;
@@ -907,7 +913,7 @@ pub(crate) fn cox_eval_ordered_with_offset(
 }
 
 fn cox_eval(
-    ordered: &[(f64, bool, Vec<f64>, usize)],
+    ordered: &[OrderedCoxSubject],
     clusters: &[CoxTimeCluster],
     beta: &[f64],
     tie_method: CoxTieMethod,
@@ -935,7 +941,7 @@ fn solve_quad_form(mat_data: &[f64], vec: &[f64], p: usize) -> Result<f64, Stats
 /// matching `survival::cox.zph` (>= 3.0) with configurable event-time transform (`Km` default or `Rank`):
 /// `U = sum_k (g_k - gbar) r_sum_k`, `I_score = I_{theta,theta} - I_{theta,beta} I_{beta,beta}^{-1} I_{beta,theta}`.
 fn schoenfeld_diagnostics_with_transform(
-    ordered: &[(f64, bool, Vec<f64>, usize)],
+    ordered: &[OrderedCoxSubject],
     clusters: &[CoxTimeCluster],
     beta: &[f64],
     cov_beta: Option<&DenseMatrix>,
@@ -958,11 +964,11 @@ fn schoenfeld_diagnostics_with_transform(
         let lp_risk_max = if after.shift.is_finite() { after.shift.max(lp_cluster_max) } else { lp_cluster_max };
         after.rescale_to(lp_risk_max, true);
         for i in cl.event_end..cl.cluster_end {
-            after.add_subject(raw_lp[i], &ordered[i].2, true);
+            after.add_subject(raw_lp[i], &ordered[i].x, true);
         }
         evt_moments.reset(lp_risk_max);
         for i in cl.risk_start..cl.event_end {
-            evt_moments.add_subject(raw_lp[i], &ordered[i].2, true);
+            evt_moments.add_subject(raw_lp[i], &ordered[i].x, true);
         }
 
         let d = cl.event_end - cl.risk_start;
@@ -1031,7 +1037,7 @@ fn schoenfeld_diagnostics_with_transform(
         for i in cl.risk_start..cl.event_end {
             let mut r_vec = vec![0.0_f64; p];
             for j in 0..p {
-                let rj = ordered[i].2[j] - e_bar[j];
+                let rj = ordered[i].x[j] - e_bar[j];
                 r_vec[j] = rj;
                 r_sum[j] += rj;
             }
@@ -1157,13 +1163,13 @@ fn schoenfeld_schur_score_tests(
 /// `sign(M_i) sqrt(-2 (M_i + delta_i ln(delta_i - M_i)))` (Therneau, Grambsch & Fleming 1990), and
 /// the cumulative baseline hazard at the mean covariates, stabilized in log-space per risk set.
 fn cox_residuals_and_baseline(
-    ordered: &[(f64, bool, Vec<f64>, usize)],
+    ordered: &[OrderedCoxSubject],
     clusters: &[CoxTimeCluster],
     beta: &[f64],
     tie_method: CoxTieMethod,
     n: usize,
 ) -> (Vec<f64>, Vec<f64>, Vec<CoxBaselinePoint>) {
-    let raw_lp: Vec<f64> = ordered.iter().map(|s| s.2.iter().zip(beta.iter()).map(|(x, b)| x * b).sum()).collect();
+    let raw_lp: Vec<f64> = ordered.iter().map(|s| s.x.iter().zip(beta.iter()).map(|(x, b)| x * b).sum()).collect();
     let mut cluster_risk: Vec<(f64, f64, f64)> = vec![(0.0, 0.0, 0.0); clusters.len()];
     let mut shift = f64::NEG_INFINITY;
     let mut w_after = 0.0_f64;
@@ -1214,11 +1220,11 @@ fn cox_residuals_and_baseline(
             baseline.push(CoxBaselinePoint { time: cl.time, cum_hazard: cum_h0, survival });
         }
         for i in cl.risk_start..cl.cluster_end {
-            let delta = if ordered[i].1 { 1.0 } else { 0.0 };
-            let log_h_subj = if ordered[i].1 { log_h0_evt } else { log_h0 };
+            let delta = if ordered[i].event { 1.0 } else { 0.0 };
+            let log_h_subj = if ordered[i].event { log_h0_evt } else { log_h0 };
             let expected = if log_h_subj.is_finite() { (raw_lp[i] + log_h_subj).exp() } else { 0.0 };
             let m = delta - expected;
-            let orig = ordered[i].3;
+            let orig = ordered[i].orig_idx;
             mart[orig] = m;
             let sign = if m >= 0.0 { 1.0 } else { -1.0 };
             let d_sq = (-2.0 * (m + delta * (delta - m).max(1e-18).ln())).max(0.0);
@@ -1236,12 +1242,12 @@ fn cox_residuals_and_baseline(
 /// Computed in `O(N log N)` via a descending-time sweep over a coordinate-compressed Fenwick tree
 /// (binary indexed tree; Fenwick, 1994, *Software: Practice and Experience* 24(3):327–336) with
 /// exact relative tie-tolerance (`1e-12 * max(|lp_i|, |lp_j|, 1.0)`) range queries.
-pub(super) fn harrell_c_index(ordered: &[(f64, bool, Vec<f64>, usize)], beta: &[f64]) -> (Option<f64>, usize) {
+pub(super) fn harrell_c_index(ordered: &[OrderedCoxSubject], beta: &[f64]) -> (Option<f64>, usize) {
     let n = ordered.len();
     if n < 2 {
         return (None, 0);
     }
-    let lp: Vec<f64> = ordered.iter().map(|s| s.2.iter().zip(beta.iter()).map(|(x, b)| x * b).sum()).collect();
+    let lp: Vec<f64> = ordered.iter().map(|s| s.x.iter().zip(beta.iter()).map(|(x, b)| x * b).sum()).collect();
     if !lp.iter().all(|v| v.is_finite()) {
         return (None, 0);
     }
@@ -1270,7 +1276,7 @@ pub(super) fn harrell_c_index(ordered: &[(f64, bool, Vec<f64>, usize)], beta: &[
     };
 
     let mut time_order: Vec<usize> = (0..n).collect();
-    time_order.sort_by(|&a, &b| ordered[b].0.total_cmp(&ordered[a].0));
+    time_order.sort_by(|&a, &b| ordered[b].time.total_cmp(&ordered[a].time));
 
     let mut conc = 0.0_f64;
     let mut pairs = 0_usize;
@@ -1278,16 +1284,16 @@ pub(super) fn harrell_c_index(ordered: &[(f64, bool, Vec<f64>, usize)], beta: &[
     let mut pos = 0_usize;
 
     while pos < n {
-        let t = ordered[time_order[pos]].0;
+        let t = ordered[time_order[pos]].time;
         let group_start = pos;
-        while pos < n && ordered[time_order[pos]].0 == t {
+        while pos < n && ordered[time_order[pos]].time == t {
             pos += 1;
         }
         let group = &time_order[group_start..pos];
 
         // 1. Insert censored subjects at time `t` (comparable to events at time `t`).
         for &idx in group {
-            if !ordered[idx].1 {
+            if !ordered[idx].event {
                 let v = if lp[idx] == 0.0 { 0.0 } else { lp[idx] };
                 let rank = sorted_lp.partition_point(|&u| u < v);
                 bit_add(&mut bit, rank);
@@ -1298,7 +1304,7 @@ pub(super) fn harrell_c_index(ordered: &[(f64, bool, Vec<f64>, usize)], beta: &[
         // 2. Query events at time `t` against all subjects with time > t and censored at time == t.
         if active_count > 0 {
             for &idx in group {
-                if ordered[idx].1 {
+                if ordered[idx].event {
                     let x = lp[idx];
                     let lo = sorted_lp.partition_point(|&y| y < x && (x - y) > 1e-12 * x.abs().max(y.abs()).max(1.0));
                     let hi = sorted_lp.partition_point(|&y| y <= x || (y - x) <= 1e-12 * x.abs().max(y.abs()).max(1.0));
@@ -1312,7 +1318,7 @@ pub(super) fn harrell_c_index(ordered: &[(f64, bool, Vec<f64>, usize)], beta: &[
 
         // 3. Insert events at time `t` for strictly smaller times.
         for &idx in group {
-            if ordered[idx].1 {
+            if ordered[idx].event {
                 let v = if lp[idx] == 0.0 { 0.0 } else { lp[idx] };
                 let rank = sorted_lp.partition_point(|&u| u < v);
                 bit_add(&mut bit, rank);

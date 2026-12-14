@@ -398,7 +398,7 @@ pub(in crate::anova) fn fit_multi_vc_reml_with_policy_and_core(
     let n = x.nrows();
     let p = x.ncols();
     if y.len() != n {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: y.len() }));
+        return Err(StatsError::DimensionMismatch { expected: n, actual: y.len() });
     }
     if !x.all_finite() {
         return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "x", value: f64::NAN }));
@@ -427,7 +427,7 @@ pub(in crate::anova) fn fit_multi_vc_reml_with_policy_and_core(
     dofs.push(n as f64);
     for (name, g_mat, rank_c) in random_effects {
         if g_mat.nrows() != n || g_mat.ncols() != n {
-            return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: g_mat.nrows().min(g_mat.ncols()) }));
+            return Err(StatsError::DimensionMismatch { expected: n, actual: g_mat.nrows().min(g_mat.ncols()) });
         }
         if !g_mat.all_finite() {
             return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "random_effects", value: f64::NAN }));

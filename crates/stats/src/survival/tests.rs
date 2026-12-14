@@ -52,7 +52,8 @@ fn glr_exact_dp_matches_bruteforce_enumeration_and_complement_symmetry() {
     let x_rows =
         [vec![1.5, -0.4], vec![-0.7, 1.2], vec![0.3, 0.8], vec![2.1, -1.5], vec![-1.1, 0.5], vec![0.8, 2.0], vec![-0.2, -0.9], vec![0.9, 0.1]];
     for d in [2_usize, 3, 5, 6, 8] {
-        let ordered: Vec<(f64, bool, Vec<f64>, usize)> = (0..8).map(|i| (1.0, i < d, x_rows[i].clone(), i)).collect();
+        let ordered: Vec<super::OrderedCoxSubject> =
+            (0..8).map(|i| super::OrderedCoxSubject { time: 1.0, event: i < d, x: x_rows[i].clone(), orig_idx: i }).collect();
         let (dp_ll, dp_mu, dp_c) = glr_exact_cluster_dp(&ordered, &raw_lp, 0, d, 2, true);
 
         let mut subset_logs = Vec::new();
@@ -143,7 +144,8 @@ fn harrell_c_index_bit_matches_quadratic_reference_including_near_ties() {
     ];
 
     for &(times, events, lps) in cases {
-        let ordered: Vec<(f64, bool, Vec<f64>, usize)> = (0..times.len()).map(|i| (times[i], events[i], vec![lps[i]], i)).collect();
+        let ordered: Vec<super::OrderedCoxSubject> =
+            (0..times.len()).map(|i| super::OrderedCoxSubject { time: times[i], event: events[i], x: vec![lps[i]], orig_idx: i }).collect();
         let (fast_c, fast_pairs) = super::cox::harrell_c_index(&ordered, &[1.0]);
 
         let mut ref_conc = 0.0_f64;

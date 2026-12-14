@@ -16,9 +16,10 @@
 
 use crate::SafeClamp;
 use crate::error::MathError;
-use crate::roots::safeguarded_halley_step;
+use crate::ln_one_minus_exp;
+use crate::roots::{LogSpaceSolveConfig, safeguarded_halley_step, solve_monotone_log_space};
 use crate::special::erf::{erfc, erfcx, exp_neg_sq, norm_isf_raw};
-use crate::special::gamma::{deviance_bd0, ln_gamma, stirling_err};
+use crate::special::gamma::{deviance_bd0, ln_gamma, stirling_err, zeta_minus_one_table};
 use crate::special::work_budget::charge_math_work_step;
 
 const TEMME_A_THRESHOLD: f64 = 4096.0;
@@ -37,73 +38,22 @@ fn validate_gamma_args(a: f64, x: f64) -> Result<(), MathError> {
     Ok(())
 }
 
-fn zeta_series_coeffs() -> &'static [f64; 11] {
-    static COEFFS: std::sync::OnceLock<[f64; 11]> = std::sync::OnceLock::new();
-    COEFFS.get_or_init(|| {
-        let mut table = [0.0_f64; 11];
-        for (idx, slot) in table.iter_mut().enumerate() {
-            let s = (idx + 2) as i32;
-            let sf = f64::from(s);
-            let mut sum = 0.0_f64;
-            for n in (2..128_u32).rev() {
-                sum += f64::from(n).powi(-s);
-            }
-            let n_tail = 128.0_f64;
-            let n_pow = n_tail.powi(-s);
-            let inv_n2 = 1.0 / (n_tail * n_tail);
-            let em0 = n_tail * n_pow / (sf - 1.0) + 0.5 * n_pow;
-            let em1 = (sf / 12.0) * (n_pow / n_tail);
-            let em2 = -(sf * (sf + 1.0) * (sf + 2.0) / 720.0) * (n_pow / n_tail) * inv_n2;
-            let em3 = (sf * (sf + 1.0) * (sf + 2.0) * (sf + 3.0) * (sf + 4.0) / 30_240.0) * (n_pow / n_tail) * inv_n2 * inv_n2;
-            let zeta_s = 1.0 + sum + em0 + em1 + em2 + em3;
-            let sign = if s % 2 == 0 { 1.0 } else { -1.0 };
-            *slot = sign * zeta_s / sf;
-        }
-        table
-    })
-}
-
 /// Cancellation-free `ln Gamma(1 + a)` for `0 < a <= 0.05`.
 fn ln_gamma_1p_small(a: f64) -> f64 {
-    let coeffs = zeta_series_coeffs();
-    let mut poly = coeffs[10];
-    for &c in coeffs[..10].iter().rev() {
+    let zeta_m1 = zeta_minus_one_table();
+    let mut poly = 0.0_f64;
+    for (idx, &zm1) in zeta_m1.iter().take(11).enumerate().rev() {
+        let s = idx + 2;
+        let sign = if s % 2 == 0 { 1.0 } else { -1.0 };
+        let c = sign * (1.0 + zm1) / (s as f64);
         poly = poly.mul_add(a, c);
     }
     (-std::f64::consts::EULER_GAMMA).mul_add(a, a * a * poly)
 }
 
-/// Series deviance `bd0(a, x) = a * ln(a / x) + x - a` keeping full accuracy for `|a - x| < 0.45 (a + x)`.
-fn gamma_deviance(a: f64, x: f64) -> f64 {
-    let m = a.max(x);
-    if m == 0.0 || !m.is_finite() {
-        return deviance_bd0(a, x);
-    }
-    let diff_s = (a - x) / m;
-    let a_s = a / m;
-    let sum_s = a_s + x / m;
-    if diff_s.abs() < 0.45 * sum_s {
-        let v = diff_s / sum_s;
-        let v2 = v * v;
-        let mut s = diff_s * v;
-        let mut ej = 2.0 * a_s * v * v2;
-        for j in 1..64_u32 {
-            let term = ej / f64::from(2 * j + 1);
-            let next = s + term;
-            if term.abs() <= 0.25 * f64::EPSILON * next.abs() {
-                return (m * next).max(0.0);
-            }
-            s = next;
-            ej *= v2;
-        }
-        return (m * s).max(0.0);
-    }
-    deviance_bd0(a, x)
-}
-
 /// Cancellation-free evaluation of `ln(x^a * exp(-x) / Gamma(a))` for `a > 0, x > 0`.
 fn ln_gamma_kernel(a: f64, x: f64) -> Result<f64, MathError> {
-    if a >= 12.0 { Ok(-gamma_deviance(a, x) + 0.5 * (a / std::f64::consts::TAU).ln() - stirling_err(a)) } else { Ok(a * x.ln() - x - ln_gamma(a)?) }
+    if a >= 12.0 { Ok(-deviance_bd0(a, x) + 0.5 * (a / std::f64::consts::TAU).ln() - stirling_err(a)) } else { Ok(a * x.ln() - x - ln_gamma(a)?) }
 }
 
 /// Cancellation-free `ln P(a, x)` for small `a <= 0.05` and `x < a + 1`:
@@ -188,7 +138,7 @@ fn temme_corr_and_z(a: f64, x: f64) -> (f64, f64, f64) {
     let dx = x - a;
     let mu = dx / a;
     let lambda = x / a;
-    let z_sq = gamma_deviance(a, x);
+    let z_sq = deviance_bd0(a, x);
     let z = z_sq.sqrt().copysign(mu);
     let eta = z * (2.0 / a).sqrt();
 
@@ -284,17 +234,6 @@ fn temme_ln_q(a: f64, x: f64) -> f64 {
 /// in `< 160` iterations regardless of how large `a` is.
 fn use_temme(a: f64, x: f64) -> bool {
     a >= TEMME_A_THRESHOLD && (x - a).abs() <= 0.25 * a
-}
-
-/// Cancellation-free evaluation of `ln(1 - exp(ln_val))` for `ln_val <= 0`.
-fn ln_one_minus_exp(ln_val: f64) -> f64 {
-    if ln_val >= 0.0 {
-        f64::NEG_INFINITY
-    } else if ln_val > -std::f64::consts::LN_2 {
-        (-ln_val.exp_m1()).ln()
-    } else {
-        (-ln_val.exp()).ln_1p()
-    }
 }
 
 /// Lower regularized incomplete gamma function `P(a, x) = gamma(a, x) / Gamma(a)` in `[0, 1]`.
@@ -550,118 +489,19 @@ fn invert_reg_gamma_pair(a: f64, p: f64, q: f64) -> Result<f64, MathError> {
     if target.is_root_below_one(f1) { solve_gamma_log_space(a, u_guess, target) } else { solve_gamma_lin_space(a, u_guess, target) }
 }
 
-fn polish_gamma_log_root(a: f64, x_init: f64, mut x_lo: f64, mut x_hi: f64, target: GammaTarget) -> Result<f64, MathError> {
-    if !x_init.is_finite() || x_init < f64::MIN_POSITIVE || !x_lo.is_finite() || !x_hi.is_finite() || x_lo >= x_hi {
-        return Ok(x_init);
-    }
-    let mut x = x_init.clamp_or_lo(x_lo, x_hi);
-    for _ in 0..4 {
-        charge_math_work_step()?;
-        let (fx, df_du, d2_du) = eval_gamma_objective(a, x, target)?;
-        if fx == 0.0 {
-            return Ok(x);
-        }
-        if target.is_below_root(fx) {
-            x_lo = x_lo.max(x);
-        } else {
-            x_hi = x_hi.min(x);
-        }
-        if !df_du.is_finite() || df_du.abs() <= f64::MIN_POSITIVE {
-            break;
-        }
-        let rel_newton = fx / df_du;
-        let denom = (1.0 - 0.5 * rel_newton * (d2_du - 1.0)).clamp_or_lo(0.2, 5.0);
-        let step = x * (rel_newton / denom);
-        let cand = x - step;
-        if !cand.is_finite() || cand <= x_lo || cand >= x_hi {
-            break;
-        }
-        if step.abs() <= 1.5 * f64::EPSILON * cand {
-            return Ok(cand);
-        }
-        x = cand;
-    }
-    Ok(x)
-}
-
 fn solve_gamma_log_space(a: f64, u_guess: f64, target: GammaTarget) -> Result<f64, MathError> {
-    let mut u_lo = MIN_LN_X;
-    let mut u_hi = 0.0_f64;
-    let x_min = u_lo.exp();
-    let (f_lo, _, _) = eval_gamma_objective(a, x_min, target)?;
-    if f_lo == 0.0 {
-        return Ok(x_min);
-    }
-    if !target.is_below_root(f_lo) {
-        // Root lies strictly below `x_min = exp(MIN_LN_X)`: check the smallest positive subnormal
-        // `f64::from_bits(1)` (~4.94e-324). If even that exceeds the target, the true quantile
-        // rounds to 0.0 in IEEE-754 binary64; otherwise bisect the exact subnormal interval.
-        let x_sub = f64::from_bits(1);
-        let (f_sub, _, _) = eval_gamma_objective(a, x_sub, target)?;
-        if f_sub == 0.0 {
-            return Ok(x_sub);
-        }
-        if !target.is_below_root(f_sub) {
-            return Ok(0.0);
-        }
-        let mut lo_bits = 1_u64;
-        let mut hi_bits = x_min.to_bits();
-        while hi_bits.saturating_sub(lo_bits) > 1 {
-            charge_math_work_step()?;
-            let mid_bits = lo_bits + (hi_bits - lo_bits) / 2;
-            let x_mid = f64::from_bits(mid_bits);
-            let (f_mid, _, _) = eval_gamma_objective(a, x_mid, target)?;
-            if f_mid == 0.0 {
-                return Ok(x_mid);
-            }
-            if target.is_below_root(f_mid) {
-                lo_bits = mid_bits;
-            } else {
-                hi_bits = mid_bits;
-            }
-        }
-        let x_lo_s = f64::from_bits(lo_bits);
-        let x_hi_s = f64::from_bits(hi_bits);
-        let (fl, _, _) = eval_gamma_objective(a, x_lo_s, target)?;
-        let (fh, _, _) = eval_gamma_objective(a, x_hi_s, target)?;
-        return Ok(if fl.abs() <= fh.abs() { x_lo_s } else { x_hi_s });
-    }
-
-    let mut u = if u_guess.is_finite() && u_guess > u_lo && u_guess < u_hi { u_guess } else { 0.5 * (u_lo + u_hi) };
-
-    for _ in 0..MAX_GAMMA_INV_ITERS {
-        charge_math_work_step()?;
-        let x = u.exp();
-        if !x.is_finite() || x <= 0.0 {
-            return Err(MathError::NotConverged { algorithm: "solve_gamma_log_space", iterations: MAX_GAMMA_INV_ITERS });
-        }
-        let (fx, df_du, d2_du) = eval_gamma_objective(a, x, target)?;
-        if fx == 0.0 {
-            return Ok(x);
-        }
-        if target.is_below_root(fx) {
-            u_lo = u_lo.max(u);
-        } else {
-            u_hi = u_hi.min(u);
-        }
-        if (u_hi - u_lo) <= 2.0 * f64::EPSILON * u.abs().max(1.0) {
-            let u_mid = 0.5 * (u_lo + u_hi);
-            return polish_gamma_log_root(a, u_mid.exp(), u_lo.exp(), u_hi.exp(), target);
-        }
-        let mut next_u = safeguarded_halley_step(u, fx, df_du, d2_du, u_lo, u_hi);
-        let used_halley = next_u > u_lo && next_u < u_hi;
-        if !used_halley {
-            next_u = 0.5 * (u_lo + u_hi);
-            if next_u <= u_lo || next_u >= u_hi {
-                return polish_gamma_log_root(a, next_u.exp(), u_lo.exp(), u_hi.exp(), target);
-            }
-        } else if (next_u - u).abs() <= 1.5 * f64::EPSILON * next_u.abs().max(1.0) {
-            return polish_gamma_log_root(a, next_u.exp(), u_lo.exp(), u_hi.exp(), target);
-        }
-        u = next_u;
-    }
-
-    Err(MathError::NotConverged { algorithm: "solve_gamma_log_space", iterations: MAX_GAMMA_INV_ITERS })
+    solve_monotone_log_space(
+        LogSpaceSolveConfig {
+            w_lo: MIN_LN_X,
+            w_hi: 0.0,
+            t_top: 1.0,
+            w_guess: u_guess,
+            max_iters: MAX_GAMMA_INV_ITERS,
+            algorithm: "solve_gamma_log_space",
+        },
+        |x| eval_gamma_objective(a, x, target),
+        |fx| target.is_below_root(fx),
+    )
 }
 
 fn solve_gamma_lin_space(a: f64, u_guess: f64, target: GammaTarget) -> Result<f64, MathError> {
@@ -788,7 +628,7 @@ mod tests {
         // `25/12096` coefficient would deviate by ~1.4e-6 here, while exact `1/378` matches to ~1e-9.
         let mu_hi = 0.05_f64;
         let lam_hi = 1.0 + mu_hi;
-        let eta_hi = (2.0 * super::gamma_deviance(1.0, lam_hi)).sqrt();
+        let eta_hi = (2.0 * crate::special::gamma::deviance_bd0(1.0, lam_hi)).sqrt();
         let c1_exact = eta_hi.powi(-3) - lam_hi * mu_hi.powi(-3) - 1.0 / (12.0 * mu_hi);
         let c1_taylor = -1.0 / 540.0 + eta_hi * (-1.0 / 288.0 + eta_hi * (1.0 / 378.0 + eta_hi * (-77.0 / 77_760.0)));
         assert!((c1_taylor - c1_exact).abs() < 1e-8, "c1_taylor={c1_taylor} vs c1_exact={c1_exact}");

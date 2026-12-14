@@ -190,12 +190,12 @@ pub(in crate::anova) fn fit_rm_two_way_anova_with_posthoc(
 
     for (s, mat) in subject_data.iter().enumerate() {
         if mat.len() != a {
-            return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: a, actual: mat.len() }));
+            return Err(StatsError::DimensionMismatch { expected: a, actual: mat.len() });
         }
         let mut s_acc = NeumaierSum::new();
         for (i, r_vec) in mat.iter().enumerate() {
             if r_vec.len() != b {
-                return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: b, actual: r_vec.len() }));
+                return Err(StatsError::DimensionMismatch { expected: b, actual: r_vec.len() });
             }
             for (j, &v) in r_vec.iter().enumerate() {
                 if !v.is_finite() {
@@ -450,7 +450,7 @@ fn validate_and_summarize_split_plot(groups: &[Vec<Vec<f64>>]) -> Result<SplitPl
         let mut g_sum = NeumaierSum::new();
         for subj in grp {
             if subj.len() != w_count {
-                return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: w_count, actual: subj.len() }));
+                return Err(StatsError::DimensionMismatch { expected: w_count, actual: subj.len() });
             }
             let mut s_sum = NeumaierSum::new();
             for (w, &v) in subj.iter().enumerate() {
@@ -893,15 +893,15 @@ fn validate_three_way_subject_data(subject_data: &[Vec<Vec<Vec<f64>>>]) -> Resul
     let mut data_max_abs = 0.0_f64;
     for subj in subject_data {
         if subj.len() != a {
-            return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: a, actual: subj.len() }));
+            return Err(StatsError::DimensionMismatch { expected: a, actual: subj.len() });
         }
         for plane in subj {
             if plane.len() != b {
-                return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: b, actual: plane.len() }));
+                return Err(StatsError::DimensionMismatch { expected: b, actual: plane.len() });
             }
             for row in plane {
                 if row.len() != c {
-                    return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: c, actual: row.len() }));
+                    return Err(StatsError::DimensionMismatch { expected: c, actual: row.len() });
                 }
                 for &v in row {
                     if !v.is_finite() {
