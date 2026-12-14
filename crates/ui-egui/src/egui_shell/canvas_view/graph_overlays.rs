@@ -81,6 +81,7 @@ pub(super) fn render_graph_hud_overlays(
         tokens,
         enabled: ctx_in.enabled,
         is_secondary_split: ctx_in.is_secondary_split,
+        preserve_inline_text_session: ctx_in.preserve_inline_text_session,
     };
     let (ann_claimed_click, ann_opened_ctx_menu) = render_graph_embedded_objects(ui, &canvas_ov, gs, scene, state, meta, intents);
     if ctx_in.enabled && !ann_claimed_click && canvas_resp.clicked() {
@@ -1038,10 +1039,16 @@ pub(super) fn render_inline_canvas_text_editor(
         })
         .inner;
 
+    let keep_open_for_toolbar = ov.preserve_inline_text_session || intents.has_pending_text_style_command();
+
     if !composing && output.response.changed() {
         session.sync_plain_text(&display_buf);
     }
-    if !composing && let Some(cc_range) = output.state.cursor.char_range() {
+    if !was_just_opened
+        && !composing
+        && !keep_open_for_toolbar
+        && let Some(cc_range) = output.state.cursor.char_range()
+    {
         session.set_selection_chars(cc_range.secondary.index.into(), cc_range.primary.index.into());
     }
 
@@ -1066,6 +1073,12 @@ pub(super) fn render_inline_canvas_text_editor(
 
     if session.needs_focus || strip_interacted || routed_ime_or_clipboard {
         output.response.request_focus();
+        let (anchor_chars, caret_chars) = session.selection_chars();
+        let mut te_state = output.state;
+        te_state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(anchor_chars), egui::text::CCursor::new(caret_chars))));
+        te_state.store(ui.ctx(), output.response.id);
         session.needs_focus = false;
         ui.ctx().request_repaint();
     }
@@ -1088,7 +1101,12 @@ pub(super) fn render_inline_canvas_text_editor(
             ui.ctx().request_repaint();
         }
         InlineTextOutcome::Continue => {
-            if !was_just_opened && !strip_interacted && !state.inline_symbol_popover_open && output.response.lost_focus() {
+            if !was_just_opened
+                && !strip_interacted
+                && !state.inline_symbol_popover_open
+                && !keep_open_for_toolbar
+                && (output.response.lost_focus() || !output.response.has_focus())
+            {
                 if let Some(finished) = state.inline_text_session.take()
                     && let Some(intent) = finished.commit_intent(Some(gs))
                 {

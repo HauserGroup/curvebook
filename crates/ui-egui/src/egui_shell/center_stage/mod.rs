@@ -794,6 +794,9 @@ fn render_single_pane_mode(
         }
         CenterStageMode::CanvasViewport => {
             report.handled_natively = true;
+            let preserve_inline_text_session = views.top_chrome.open_dropdown_id.as_deref().is_some_and(|id| id.starts_with("toolbar.text_"))
+                || views.top_chrome.active_in_window_menu.is_some()
+                || views.top_chrome.overflow_menu_open;
             let canvas_state = match slot {
                 SplitPaneSlot::Primary => &mut views.canvas_view,
                 SplitPaneSlot::Secondary => &mut views.center_stage.secondary_canvas_view,
@@ -803,7 +806,13 @@ fn render_single_pane_mode(
                 app,
                 sheet_id,
                 canvas_state,
-                CanvasViewContext { tokens: ctx_in.tokens, enabled, pane_focused, is_secondary_split: slot == SplitPaneSlot::Secondary },
+                CanvasViewContext {
+                    tokens: ctx_in.tokens,
+                    enabled,
+                    pane_focused,
+                    is_secondary_split: slot == SplitPaneSlot::Secondary,
+                    preserve_inline_text_session,
+                },
                 meta,
                 intents,
             );

@@ -145,6 +145,7 @@ pub(super) fn render_brand_home_grid_column(
     tokens: &Tokens,
     launcher_open: bool,
     enabled: bool,
+    active_easter_egg: Option<crate::search_engine::SearchEasterEgg>,
     meta: &mut FrameInspectMeta,
 ) -> BrandHomeGridAction {
     let m = tokens.metrics;
@@ -184,7 +185,7 @@ pub(super) fn render_brand_home_grid_column(
             resp.has_focus(),
         );
         let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(ICON_TOOLBAR_ANCHOR_PT));
-        if let Some(egg) = app.egui_views.active_easter_egg {
+        if let Some(egg) = active_easter_egg {
             let cutout = if resp.is_pointer_button_down_on() {
                 tokens.pressed_bg
             } else if launcher_open && !resp.hovered() {
@@ -244,6 +245,7 @@ pub(super) fn render_brand_home_grid_column(
     action
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_brand_home_button(
     ui: &mut egui::Ui,
     app: &UiApp,
@@ -251,6 +253,7 @@ pub(super) fn render_brand_home_button(
     launcher_open: bool,
     enabled: bool,
     tile_h: f32,
+    active_easter_egg: Option<crate::search_engine::SearchEasterEgg>,
     meta: &mut FrameInspectMeta,
 ) -> egui::Response {
     let home_label = localized_home_label(&app.locale);
@@ -286,7 +289,7 @@ pub(super) fn render_brand_home_button(
         tokens.text_primary
     };
     let icon_pt = (tile_h - tokens.metrics.space_xs).clamp_or_lo(ICON_TOOLBAR_PT, 30.0);
-    if let Some(egg) = app.egui_views.active_easter_egg {
+    if let Some(egg) = active_easter_egg {
         let cutout = if resp.is_pointer_button_down_on() {
             tokens.pressed_bg
         } else if launcher_open && !resp.hovered() {

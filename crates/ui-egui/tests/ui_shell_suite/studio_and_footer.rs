@@ -1804,7 +1804,7 @@ fn fa_sec17_03_page_margins_snap_toggle_and_table_decimals() -> TestRes {
                 ap,
                 Some(&SheetId::new("lay-1")),
                 vw,
-                CanvasViewContext { tokens: &t, enabled: true, pane_focused: true, is_secondary_split: false },
+                CanvasViewContext { tokens: &t, enabled: true, pane_focused: true, is_secondary_split: false, preserve_inline_text_session: false },
                 meta,
                 &mut intents,
             );
