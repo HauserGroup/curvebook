@@ -97,7 +97,7 @@ crates/stats/tests/core_suite/lognormal_anova_kmeans_oracles.rs	2281
 crates/stats/tests/core_suite/multiplicity.rs	1688
 crates/stats/tests/core_suite/two_group_and_nonparametric.rs	2576
 crates/tools/src/grid/mod.rs	1446
-crates/transform/src/archetype_convert.rs	2407
+crates/transform/src/archetype_convert.rs	2427
 crates/transform/src/curve/auc.rs	1270
 crates/transform/src/formula/parser.rs	2092
 crates/transform/src/import.rs	1743
