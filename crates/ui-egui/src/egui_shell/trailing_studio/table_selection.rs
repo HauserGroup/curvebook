@@ -569,10 +569,8 @@ fn render_subcolumn_mode_section(
                 })
                 .collect();
             if seg_items.len() > 1 {
-                let mut hit_idx = None;
-                studio_two_col_row(ui, tokens, tr_or_fallback(tokens.locale, "inspector.table.subcol.mode_label", "Mode"), enabled, |right_ui, _| {
-                    hit_idx = studio_segmented_bar(right_ui, tokens, meta, &seg_items);
-                });
+                widgets::dim_name(ui, tr_or_fallback(tokens.locale, "inspector.table.subcol.mode_label", "Mode"));
+                let hit_idx = studio_segmented_bar(ui, tokens, meta, &seg_items);
                 if let Some(hit) = hit_idx {
                     let target_mode = seg_modes[hit].0;
                     intents.push(UiIntent::RequestTableSubcolumnMode { sheet_id: ds.id.clone(), target_mode });

@@ -460,6 +460,23 @@ impl<'a> FormCtx<'a> {
         )
     }
 
+    /// Render a self-recording modal checkbox row with an explicit domain hover tooltip (`R31.10`).
+    pub fn modal_checkbox_with_tooltip(
+        &mut self,
+        widget_id: &str,
+        label: &str,
+        checked: bool,
+        enablement: &ControlEnablement,
+        tooltip: &str,
+    ) -> bool {
+        render_modal_choice_row(
+            self.ui,
+            self.tokens,
+            self.meta,
+            ModalChoiceSpec { widget_id, label, checked, is_radio: false, enablement, tooltip: Some(tooltip) },
+        )
+    }
+
     /// Render a self-recording modal radio row.
     pub fn modal_radio(&mut self, widget_id: &str, label: &str, selected: bool, enablement: &ControlEnablement) -> bool {
         render_modal_choice_row(
@@ -467,6 +484,16 @@ impl<'a> FormCtx<'a> {
             self.tokens,
             self.meta,
             ModalChoiceSpec { widget_id, label, checked: selected, is_radio: true, enablement, tooltip: None },
+        )
+    }
+
+    /// Render a self-recording modal radio row with an explicit domain hover tooltip (`R31.10`).
+    pub fn modal_radio_with_tooltip(&mut self, widget_id: &str, label: &str, selected: bool, enablement: &ControlEnablement, tooltip: &str) -> bool {
+        render_modal_choice_row(
+            self.ui,
+            self.tokens,
+            self.meta,
+            ModalChoiceSpec { widget_id, label, checked: selected, is_radio: true, enablement, tooltip: Some(tooltip) },
         )
     }
 
@@ -542,10 +569,27 @@ impl<'a> FormCtx<'a> {
         );
     }
 
+    /// Render a section title with a domain hover tooltip (`R31.10`).
+    pub fn section_title_with_tooltip(&mut self, title: &str, tooltip: &str) {
+        let mode = if self.z_layer == ZLayer::ModalDialog { TooltipMode::ModalAlwaysOpen } else { TooltipMode::Standard };
+        ui_kit::plain_clipped_label_with_tooltip(
+            self.ui,
+            title,
+            self.ui.available_width().max(40.0),
+            18.0,
+            super::fonts::section_heading_font_id(self.ui.ctx(), self.tokens),
+            self.tokens.text_strong,
+            false,
+            Some(tooltip),
+            mode,
+        );
+    }
+
     /// Render a full-width chevron disclosure header (`▸ Label` / `▾ Label`) for progressive
-    /// disclosure inside modal dialogs, recording `FrameInspectMeta` with `expanded` and
-    /// `modified` state. Returns `true` when clicked.
-    pub fn modal_disclosure(&mut self, widget_id: &str, label: &str, open: bool, modified_count: usize) -> bool {
+    /// disclosure inside modal dialogs with an explicit domain hover tooltip (`R31.10`), recording
+    /// `FrameInspectMeta` with `expanded` and `modified` state. Returns `true` when clicked.
+    pub fn modal_disclosure_with_tooltip(&mut self, widget_id: &str, label: &str, open: bool, modified_count: usize, tooltip: &str) -> bool {
+        let tooltip = Some(tooltip);
         let m = self.tokens.metrics;
         self.ui.add_space(m.space_xs);
         let width = self.ui.available_width().max(48.0);
@@ -593,6 +637,14 @@ impl<'a> FormCtx<'a> {
         let acc_lbl = display_label.to_string();
         resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, true, acc_lbl.clone()));
         self.ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(open));
+        let tip = tooltip.map(str::trim).filter(|t| !t.is_empty());
+        if tip.is_some() || ellipsized {
+            let mut spec = ui_kit::TooltipSpec::new(&display_label);
+            if let Some(body) = tip {
+                spec = spec.with_summary(body);
+            }
+            let _ = ui_kit::show_tooltip_with_mode(&resp, self.tokens, spec, TooltipMode::ModalAlwaysOpen);
+        }
         self.record_modal_ellipsized(
             &resp,
             widget_id,

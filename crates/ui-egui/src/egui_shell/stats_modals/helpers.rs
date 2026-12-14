@@ -430,7 +430,10 @@ pub(super) fn render_df_method_picker(
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
     form.ui.add_space(4.0);
-    form.section_title("REML Denominator Degrees of Freedom");
+    form.section_title_with_tooltip(
+        "REML Denominator Degrees of Freedom",
+        "Method for approximating denominator degrees of freedom in mixed-effects F-tests (e.g., Satterthwaite or Kenward-Roger).",
+    );
     if let Some(method) = form.segmented_row([
         SegmentItem::new("edit.rm.df.kr", "Kenward-Roger", MixedModelDfMethod::KenwardRoger, current == MixedModelDfMethod::KenwardRoger)
             .with_enablement(enablement.clone()),
@@ -456,7 +459,10 @@ pub(super) fn render_cov_structure_picker(
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
     form.ui.add_space(4.0);
-    form.section_title("REML Residual Covariance Structure");
+    form.section_title_with_tooltip(
+        "REML Residual Covariance Structure",
+        "Correlation structure assumed across repeated measurements on the same subject (e.g., Compound Symmetry or AR(1)).",
+    );
     if let Some(cov) = form.segmented_row([
         SegmentItem::new("edit.reml.cs", "Compound Symmetry", ResidualCovariance::CompoundSymmetry, current == ResidualCovariance::CompoundSymmetry)
             .with_enablement(enablement.clone()),
@@ -485,7 +491,10 @@ pub(in crate::egui_shell) fn render_dataset_checklist_with_title(
         if titles.is_empty() {
             return;
         }
-        form.section_title("Included Data Sets / Columns");
+        form.section_title_with_tooltip(
+            "Included Data Sets / Columns",
+            "Choose which data columns are included in this analysis. Unchecked columns remain untouched in the source table.",
+        );
     }
     let items = std::iter::once(CheckItem::new("edit.dataset.all", "All Data Sets / Columns", selected_data_sets.is_empty(), None)).chain(
         titles.iter().enumerate().map(|(idx, col_title)| {

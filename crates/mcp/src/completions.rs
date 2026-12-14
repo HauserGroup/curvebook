@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use crate::prompts::{PromptArgCompletion, find_prompt};
 use crate::protocol::{ERR_INTERNAL_ERROR, ERR_INVALID_PARAMS};
 use crate::tools::McpServerState;
 
@@ -47,10 +48,13 @@ pub fn handle_complete(params: &Value, state: &mut McpServerState) -> Result<Val
             let Some(prompt_name) = ref_obj.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
                 return Err((ERR_INVALID_PARAMS, String::from("completions/complete requires non-empty string `ref.name` for `ref/prompt`")));
             };
-            let Some(declared_args) = crate::prompts::prompt_argument_names(prompt_name) else {
+            let Some(spec) = find_prompt(prompt_name) else {
                 return Err((ERR_INVALID_PARAMS, format!("unknown prompt '{prompt_name}'")));
             };
-            if !declared_args.contains(&arg_name) { Vec::new() } else { complete_prompt_argument(arg_name, state)? }
+            match spec.arguments.iter().find(|arg| arg.name == arg_name) {
+                Some(arg_spec) => complete_prompt_argument(arg_spec.completion, state)?,
+                None => Vec::new(),
+            }
         }
         "ref/resource" => {
             let Some(uri) = ref_obj.get("uri").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
@@ -82,18 +86,12 @@ fn static_candidates(values: &[&str]) -> Vec<String> {
     values.iter().map(|s| (*s).to_owned()).collect()
 }
 
-fn complete_prompt_argument(arg_name: &str, state: &mut McpServerState) -> Result<Vec<String>, (i64, String)> {
-    match arg_name {
-        "sheet_id" => collect_sheet_ids(state, SheetIdScope::All),
-        "graph_sheet_id" => collect_sheet_ids(state, SheetIdScope::GraphsAndLayouts),
-        "response_type" => Ok(static_candidates(&["agonist", "antagonist"])),
-        "paired" => Ok(static_candidates(&["true", "false"])),
-        "parametric" => Ok(static_candidates(&["true", "false", "unknown"])),
-        "target_format" => Ok(static_candidates(&["pdf", "svg", "tiff", "png", "jpg", "emf"])),
-        "design" => Ok(static_candidates(&["one_way", "welch", "kruskal_wallis", "two_way"])),
-        "show_cld" => Ok(static_candidates(&["true", "false"])),
-        "compare_test" => Ok(static_candidates(&["log_rank", "gehan_breslow_wilcoxon"])),
-        _ => Ok(Vec::new()),
+fn complete_prompt_argument(completion: PromptArgCompletion, state: &mut McpServerState) -> Result<Vec<String>, (i64, String)> {
+    match completion {
+        PromptArgCompletion::SheetIdAll => collect_sheet_ids(state, SheetIdScope::All),
+        PromptArgCompletion::SheetIdGraphsAndLayouts => collect_sheet_ids(state, SheetIdScope::GraphsAndLayouts),
+        PromptArgCompletion::Static(values) => Ok(static_candidates(values)),
+        PromptArgCompletion::None => Ok(Vec::new()),
     }
 }
 

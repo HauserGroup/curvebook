@@ -130,7 +130,10 @@ pub(super) fn render_two_group_design(
         |wid| intents.push(UiIntent::DialogWidgetClick { widget_id: String::from(wid) }),
     );
     form.ui.add_space(4.0);
-    form.section_title("Test Method");
+    form.section_title_with_tooltip(
+        "Test Method",
+        "Choose a parametric (t-test / Welch) or nonparametric (Mann-Whitney / Wilcoxon / Kolmogorov-Smirnov) comparison.",
+    );
 
     let welch_en = r4_two_group_welch_correction(t.method);
     let lognormal_en = r2_two_group_lognormal_allowed(doc, spec.source_sheet_id.as_ref());
@@ -331,7 +334,10 @@ pub(super) fn render_two_group_design(
         && let TableArchetype::MultipleVariables(mv) = &ds.archetype
     {
         form.ui.add_space(4.0);
-        form.section_title("Multiple Variables Grouping & Outcome Roles");
+        form.section_title_with_tooltip(
+            "Multiple Variables Grouping & Outcome Roles",
+            "Assign the categorical grouping column and numeric outcome column from your Multiple Variables table.",
+        );
         let tokens = form.tokens;
         let meta = &mut *form.meta;
         egui::Grid::new("edit_tg_mv_grid").num_columns(3).spacing([8.0, 4.0]).show(form.ui, |grid_ui| {

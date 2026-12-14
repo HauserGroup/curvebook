@@ -884,7 +884,10 @@ fn render_linear_range_tab(
         return;
     }
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Fit X Range Filter & Curve Plot Window");
+    form.section_title_with_tooltip(
+        "Fit X Range Filter & Curve Plot Window",
+        "Restrict the X range included in fitting or override the X span used to plot the fitted curve.",
+    );
     form.modal_textbox_row(intents, "fit.lr.range.input.x_min", "Restrict fit X >= (optional)", "auto min", &mut state.lin_x_min_draft, 110.0);
     form.modal_textbox_row(intents, "fit.lr.range.input.x_max", "Restrict fit X <= (optional)", "auto max", &mut state.lin_x_max_draft, 110.0);
     form.ui.add_space(4.0);
@@ -906,7 +909,10 @@ fn render_stat_design_tab(
         AnalysisKind::FactorialAnova(_) => render_factorial_anova_design(ui, doc, ep, spec, rcx.tokens, rcx.meta, rcx.intents),
         AnalysisKind::GeneralizedLinearModel(glm) => {
             let (mut form, intents) = rcx.split_form(ui);
-            form.section_title("Exponential Family & Link Function");
+            form.section_title_with_tooltip(
+                "Exponential Family & Link Function",
+                "Choose the response distribution (Gaussian, Binomial, Poisson, Negative Binomial) and its link function.",
+            );
             if let Some(fam) = form.radio_grid(
                 [
                     RadioItem::new("edit.glm.linear", "Gaussian (Identity link: Y = Xβ)", GlmFamily::Linear),
@@ -956,7 +962,10 @@ fn render_stat_rm_tab(
             let rm_active = f.repeated_measures != RepeatedMeasuresDesign::None;
             let fac_reml_ctrl_en = r1_sphericity_or_reml_control(rm_active);
             let sph_en = r1b_sphericity_correction(rm_active, reml_active);
-            form.section_title("Repeated-Measures Matching Axis");
+            form.section_title_with_tooltip(
+                "Repeated-Measures Matching Axis",
+                "Specify whether repeated measurements on the same subject are arranged across rows or columns.",
+            );
             if let Some(rm) = form.radio_grid(
                 [
                     RadioItem::new("edit.fac.rm.none", "No matching (independent cells)", RepeatedMeasuresDesign::None),
@@ -973,7 +982,10 @@ fn render_stat_rm_tab(
                 });
             }
             form.ui.add_space(4.0);
-            form.section_title(tr(form.tokens.locale, "stat_params.fac.sphericity_title"));
+            form.section_title_with_tooltip(
+                tr(form.tokens.locale, "stat_params.fac.sphericity_title"),
+                "Correct within-subject F-test degrees of freedom when variances of differences are unequal (Geisser-Greenhouse).",
+            );
             if let Some(corr) = form.radio_grid(
                 [
                     RadioItem::new(
@@ -1028,7 +1040,10 @@ fn render_stat_rm_tab(
         }
         AnalysisKind::TwoGroupComparison(_) => {
             let paired_en = r1_paired_or_matched_allowed(app.document(), spec.source_sheet_id.as_ref());
-            form.section_title("Within-Subject Matching");
+            form.section_title_with_tooltip(
+                "Within-Subject Matching",
+                "Indicate whether each row represents repeated measurements on the same subject or matched block.",
+            );
             if form.modal_checkbox("edit.paired_or_matched", "Each row is a matched subject pair", ep.paired_or_matched, &paired_en) {
                 intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.paired_or_matched") });
             }
@@ -1061,7 +1076,10 @@ fn render_stat_multiplicity_tab(
         _ => spec.selected_data_sets.first().copied().unwrap_or(ep.control_column),
     };
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Multiplicity Adjustment / Post-Hoc Method");
+    form.section_title_with_tooltip(
+        "Multiplicity Adjustment / Post-Hoc Method",
+        "Choose how p-values and confidence intervals are adjusted when performing multiple pairwise comparisons.",
+    );
     let locale = form.tokens.locale;
     let items = [
         ("tukey", "Tukey HSD (all-pairs)", MultiplicityMethod::TukeyHsd),
@@ -1123,7 +1141,10 @@ fn render_stat_multiplicity_tab(
         let titles = column_titles_for_draft(app.document(), spec.source_sheet_id.as_ref());
         if !titles.is_empty() {
             form.ui.add_space(6.0);
-            form.section_title("Dunnett Control Group Column");
+            form.section_title_with_tooltip(
+                "Dunnett Control Group Column",
+                "Select the reference control group that every other treatment group is compared against.",
+            );
             if let Some(ci) = form.segmented_row(
                 titles
                     .iter()
@@ -1156,7 +1177,10 @@ fn render_stat_options_tab(
     intents: &mut PendingUiIntents,
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Confidence Level & Alpha");
+    form.section_title_with_tooltip(
+        "Confidence Level & Alpha",
+        "Set the significance threshold (alpha) and corresponding confidence interval coverage (1 - alpha).",
+    );
     let conf_pct = spec.confidence_level.percent();
     if let Some(pct) = form.radio_grid(
         [
@@ -1171,13 +1195,19 @@ fn render_stat_options_tab(
     }
 
     form.ui.add_space(6.0);
-    form.section_title("P-Value Display Precision");
+    form.section_title_with_tooltip(
+        "P-Value Display Precision",
+        "Control how p-values are rounded and formatted in result tables (e.g., 4 decimals, APA, NEJM).",
+    );
     render_pvalue_format_controls(&mut form, spec.p_value_format, spec.show_significance_stars, intents);
 
     if let AnalysisKind::DescriptiveStats(d) = &spec.kind {
         let locale = form.tokens.locale;
         form.ui.add_space(6.0);
-        form.section_title(tr(locale, "desc.output_precision"));
+        form.section_title_with_tooltip(
+            tr(locale, "desc.output_precision"),
+            "Choose the number of significant digits or decimal places shown in numeric result tables.",
+        );
         let sig_display = d.significant_digits.map_or_else(|| String::from("Auto"), |n| n.to_string());
         form.horizontal_wrapped(|row| {
             let sig_step = row.stepper_row(StepperRowSpec::new("edit.desc.sig_figs", tr(locale, "desc.sig_figs"), &sig_display));
@@ -1217,7 +1247,10 @@ fn render_stat_diagnostics_tab(
     intents: &mut PendingUiIntents,
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Diagnostic Plots & Residual Checks");
+    form.section_title_with_tooltip(
+        "Diagnostic Plots & Residual Checks",
+        "Enable residual, Q-Q, and assumption checks to inspect model fit and detect influential points.",
+    );
     match &spec.kind {
         AnalysisKind::TwoGroupComparison(t) => {
             let diag_en = r4_two_group_diagnostics(t.method);

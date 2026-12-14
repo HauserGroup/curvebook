@@ -43,22 +43,23 @@ fn map_nested_groups_y(groups: &mut [NestedGroupColumn], f: impl Fn(f64) -> f64 
     }
 }
 
-/// Apply an additive Y shift `y -> y + shift` across numeric Y cells of `sheet`.
-///
-/// For `MultipleVariables` tables, pass `target_cols` (or empty slice to shift all numeric columns).
-#[must_use]
-pub fn transform_shift_y(sheet: &DataSheet, shift: f64, target_cols: &[usize]) -> DataSheet {
+fn map_sheet_y(sheet: &DataSheet, target_cols: &[usize], include_survival_times: bool, f: impl Fn(f64) -> f64) -> DataSheet {
     let mut out = sheet.clone();
     match &mut out.archetype {
-        TableArchetype::Column(t) => map_datasets_y(&mut t.data_sets, |v| v + shift),
-        TableArchetype::Xy(t) => map_datasets_y(&mut t.data_sets, |v| v + shift),
-        TableArchetype::Grouped(t) => map_datasets_y(&mut t.data_sets, |v| v + shift),
-        TableArchetype::Nested(t) => map_nested_groups_y(&mut t.groups, |v| v + shift),
+        TableArchetype::Column(t) => map_datasets_y(&mut t.data_sets, &f),
+        TableArchetype::Xy(t) => map_datasets_y(&mut t.data_sets, &f),
+        TableArchetype::Grouped(t) => map_datasets_y(&mut t.data_sets, &f),
+        TableArchetype::Nested(t) => map_nested_groups_y(&mut t.groups, &f),
+        TableArchetype::Survival(t) if include_survival_times => {
+            for cell in &mut t.times {
+                map_cell_number(cell, &f);
+            }
+        }
         TableArchetype::MultipleVariables(t) => {
             for (idx, col) in t.variables.iter_mut().enumerate() {
                 if target_cols.is_empty() || target_cols.contains(&idx) {
                     for cell in &mut col.cells {
-                        map_cell_number(cell, |v| v + shift);
+                        map_cell_number(cell, &f);
                     }
                 }
             }
@@ -68,34 +69,20 @@ pub fn transform_shift_y(sheet: &DataSheet, shift: f64, target_cols: &[usize]) -
     out
 }
 
+/// Apply an additive Y shift `y -> y + shift` across numeric Y cells of `sheet`.
+///
+/// For `MultipleVariables` tables, pass `target_cols` (or empty slice to shift all numeric columns).
+#[must_use]
+pub fn transform_shift_y(sheet: &DataSheet, shift: f64, target_cols: &[usize]) -> DataSheet {
+    map_sheet_y(sheet, target_cols, false, |v| v + shift)
+}
+
 /// Apply a positive multiplicative Y scale `y -> y * scale` across numeric Y cells of `sheet`.
 ///
 /// For `Survival` tables, scales the survival time column (`times`).
 #[must_use]
 pub fn transform_scale_y(sheet: &DataSheet, scale: f64, target_cols: &[usize]) -> DataSheet {
-    let mut out = sheet.clone();
-    match &mut out.archetype {
-        TableArchetype::Column(t) => map_datasets_y(&mut t.data_sets, |v| v * scale),
-        TableArchetype::Xy(t) => map_datasets_y(&mut t.data_sets, |v| v * scale),
-        TableArchetype::Grouped(t) => map_datasets_y(&mut t.data_sets, |v| v * scale),
-        TableArchetype::Nested(t) => map_nested_groups_y(&mut t.groups, |v| v * scale),
-        TableArchetype::Survival(t) => {
-            for cell in &mut t.times {
-                map_cell_number(cell, |v| v * scale);
-            }
-        }
-        TableArchetype::MultipleVariables(t) => {
-            for (idx, col) in t.variables.iter_mut().enumerate() {
-                if target_cols.is_empty() || target_cols.contains(&idx) {
-                    for cell in &mut col.cells {
-                        map_cell_number(cell, |v| v * scale);
-                    }
-                }
-            }
-        }
-        TableArchetype::Contingency(_) | TableArchetype::PartsOfWhole(_) => {}
-    }
-    out
+    map_sheet_y(sheet, target_cols, true, |v| v * scale)
 }
 
 /// Apply an additive X shift `x -> x + shift` on `Xy` tables (or specified columns of `MultipleVariables`).
@@ -465,15 +452,7 @@ pub fn raw_replicates_to_mean_sd_n(sheet: &DataSheet) -> Result<DataSheet, Strin
 /// # Errors
 /// Returns a string error if constructing the [`ColumnTable`] or [`DataSheet`] fails.
 pub fn build_column_sheet(id: &str, title: &str, hint: curvebook_doc::ColumnDesignHint, cols: &[(&str, &[f64])]) -> Result<DataSheet, String> {
-    let rows = cols.iter().map(|(_, vs)| vs.len()).max().unwrap_or(1).max(1);
-    let mut table = ColumnTable::new(hint, cols.len().max(1), rows).map_err(|e| e.to_string())?;
-    for (ds, (name, vals)) in table.data_sets.iter_mut().zip(cols.iter()) {
-        ds.title = (*name).to_owned();
-        for (row, &v) in ds.cells.iter_mut().zip(vals.iter()) {
-            row[0] = Cell::number(v);
-        }
-    }
-    DataSheet::new(curvebook_doc::SheetId::new(id), title, TableArchetype::Column(table)).map_err(|e| e.to_string())
+    crate::harness::column_sheet_with_hint(id, title, hint, cols).map_err(|e| e.to_string())
 }
 
 /// Build a `MultipleVariables` table from `(name, values)` numeric columns.
@@ -1034,116 +1013,4 @@ pub fn assert_result_sheet_coherent(sheet: &ResultSheet, label: &str) {
 #[must_use]
 pub const fn spec_kind_id(spec: &AnalysisSpec) -> AnalysisKindId {
     AnalysisKindId::from_kind(&spec.kind)
-}
-
-// ---------------------------------------------------------------------------
-// Strict xfail ledger (turns red as soon as a tracked CB-* bug is fixed)
-// ---------------------------------------------------------------------------
-
-/// One tracked expected failure in the strict `xfail` ledger.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct XfailEntry {
-    /// Audit ledger identifier (e.g. `"CB-179"`).
-    pub id: &'static str,
-    /// Stable case key matching the driver's case identifier.
-    pub case_key: &'static str,
-    /// Concise explanation of the open defect.
-    pub reason: &'static str,
-}
-
-/// Outcome of evaluating a single test case against an [`XfailLedger`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum XfailOutcome {
-    /// Case was not in the ledger and passed.
-    Passed,
-    /// Case was in the ledger and failed as expected.
-    ExpectedFailure {
-        /// Audit ledger identifier.
-        id: &'static str,
-        /// Captured failure message.
-        detail: String,
-    },
-    /// Case was not in the ledger and failed.
-    UnexpectedFailure {
-        /// Captured failure message.
-        detail: String,
-    },
-    /// Case was in the ledger but passed — strict xfail turns red so the ledger stays clean.
-    UnexpectedPass {
-        /// Audit ledger identifier that can now be removed.
-        id: &'static str,
-    },
-}
-
-/// Strict `xfail` ledger that treats unexpected passes as test failures.
-#[derive(Debug, Clone, Copy)]
-pub struct XfailLedger {
-    entries: &'static [XfailEntry],
-}
-
-impl XfailLedger {
-    /// Construct a new strict ledger from a static slice of [`XfailEntry`] items.
-    #[must_use]
-    pub const fn new(entries: &'static [XfailEntry]) -> Self {
-        Self { entries }
-    }
-
-    /// Look up an entry by `case_key`.
-    #[must_use]
-    pub fn find(&self, case_key: &str) -> Option<&'static XfailEntry> {
-        self.entries.iter().find(|e| e.case_key == case_key)
-    }
-
-    /// Evaluate a case result against the ledger.
-    #[must_use]
-    pub fn evaluate(&self, case_key: &str, result: Result<(), String>) -> XfailOutcome {
-        match (self.find(case_key), result) {
-            (None, Ok(())) => XfailOutcome::Passed,
-            (None, Err(detail)) => XfailOutcome::UnexpectedFailure { detail },
-            (Some(entry), Err(detail)) => XfailOutcome::ExpectedFailure { id: entry.id, detail },
-            (Some(entry), Ok(())) => XfailOutcome::UnexpectedPass { id: entry.id },
-        }
-    }
-
-    /// Collect strict-xfail errors for one suite: every `UnexpectedFailure` or `UnexpectedPass`, every
-    /// ledger entry under `case_prefix` that no evaluated outcome matched (a renamed or retired case would
-    /// otherwise leave its entry unchecked forever, `CB-1108`), and every duplicated ledger `case_key`.
-    #[must_use]
-    pub fn outcome_errors(&self, outcomes: &[(&str, XfailOutcome)], case_prefix: &str) -> Vec<String> {
-        let mut errors = Vec::new();
-        for (idx, entry) in self.entries.iter().enumerate() {
-            if self.entries.iter().take(idx).any(|e| e.case_key == entry.case_key) {
-                errors.push(format!("DUPLICATE XFAIL [{}] ({}): each case_key may appear in the ledger once", entry.case_key, entry.id));
-            }
-            if entry.case_key.starts_with(case_prefix) && !outcomes.iter().any(|(key, _)| *key == entry.case_key) {
-                errors.push(format!(
-                    "STALE XFAIL [{}] ({}): no case with this key was evaluated; update the key or remove the entry",
-                    entry.case_key, entry.id
-                ));
-            }
-        }
-        for (case_key, outcome) in outcomes {
-            match outcome {
-                XfailOutcome::Passed | XfailOutcome::ExpectedFailure { .. } => {}
-                XfailOutcome::UnexpectedFailure { detail } => {
-                    errors.push(format!("FAIL [{case_key}]: {detail}"));
-                }
-                XfailOutcome::UnexpectedPass { id } => {
-                    errors.push(format!("STRICT XFAIL PASSED [{case_key}] ({id}): remove `{id}` from xfail ledger now that it is fixed"));
-                }
-            }
-        }
-        errors
-    }
-
-    /// Assert that the suite whose case keys start with `case_prefix` has no [`Self::outcome_errors`]:
-    /// every outcome is `Passed` or `ExpectedFailure` and every ledger entry under the prefix was evaluated.
-    #[track_caller]
-    #[allow(clippy::panic)]
-    pub fn assert_outcomes(&self, outcomes: &[(&str, XfailOutcome)], case_prefix: &str, suite_label: &str) {
-        let errors = self.outcome_errors(outcomes, case_prefix);
-        if !errors.is_empty() {
-            panic!("{suite_label}: {} failure(s):\n{}", errors.len(), errors.join("\n"));
-        }
-    }
 }
