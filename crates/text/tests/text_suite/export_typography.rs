@@ -164,7 +164,7 @@ fn export_fallback_order_tracks_sources_and_never_uses_curvebook_symbols() {
             FontFallbackSource::RuntimeFontsDir { face_name } | FontFallbackSource::HostSystemFont { face_name } => {
                 assert!(!face_name.to_ascii_lowercase().contains("curvebook symbols"), "CurveBook Symbols must never be used in exports: {ev:?}");
             }
-            FontFallbackSource::MissingExportFont | FontFallbackSource::CleanroomStrokeOutline => {}
+            FontFallbackSource::MissingExportFont | FontFallbackSource::CleanroomStrokeOutline | FontFallbackSource::RejectedEmbeddedFont => {}
         }
     }
 

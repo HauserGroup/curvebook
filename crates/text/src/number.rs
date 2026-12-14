@@ -174,7 +174,7 @@ pub fn format_axis_tick_series_with_options(
                     if clean == 0.0 {
                         String::from("0")
                     } else {
-                        format_scientific_e_dp(clean, shared_dp, sig_frac, policy)
+                        format_scientific_e_dp(clean, shared_dp, policy)
                     }
                 }
                 AxisTickFormat::EngineeringSi => {
@@ -581,22 +581,20 @@ fn format_scientific_e(value: f64, policy: &LocaleNumberPolicy) -> String {
         return String::from("NaN");
     };
     let dp = digits.len().saturating_sub(1);
-    format_scientific_e_dp(value, dp, 9, policy)
+    format_scientific_e_dp(value, dp, policy)
 }
 
-fn format_scientific_e_dp(value: f64, mantissa_dp: usize, sig_frac_digits: usize, policy: &LocaleNumberPolicy) -> String {
+/// Format `value` as `d.ddde±x` with exactly `mantissa_dp` rounded mantissa digits. Both callers
+/// derive `mantissa_dp` from a decomposition already capped at their significant-digit limit.
+fn format_scientific_e_dp(value: f64, mantissa_dp: usize, policy: &LocaleNumberPolicy) -> String {
     let is_neg = value.is_sign_negative() && value != 0.0;
     let abs = value.abs();
-    let mantissa_dp = mantissa_dp.min(sig_frac_digits);
     let Some((digits, exp)) = decompose_scientific_abs_with_sig(abs, mantissa_dp) else {
         return String::from("NaN");
     };
     let (int_digits, mut frac_digits) = place_decimal_digits(&digits, 0);
     while frac_digits.len() < mantissa_dp {
         frac_digits.push('0');
-    }
-    if frac_digits.len() > mantissa_dp {
-        frac_digits.truncate(mantissa_dp);
     }
     let mut out = String::new();
     if is_neg {

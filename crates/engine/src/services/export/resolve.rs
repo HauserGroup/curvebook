@@ -263,6 +263,9 @@ pub(super) fn append_fallback_warnings(warnings: &mut Vec<ChartWarning>, fallbac
                     event.char_count
                 ),
             ),
+            FontFallbackSource::RejectedEmbeddedFont => {
+                ("rejected_embedded_font", String::from("the embedded TrueType font could not be read; the export used its normal fonts instead"))
+            }
         };
         if !warnings.iter().any(|w| w.code == code && w.message == message) {
             warnings.push(ChartWarning::new(code, message));
