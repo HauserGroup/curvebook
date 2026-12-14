@@ -235,18 +235,48 @@ pub fn passing_bablok_regression_cancellable(
         return Err(CancellableStatsError::Cancelled);
     }
 
-    slopes.sort_by(f64::total_cmp);
-    let k_offset = slopes.iter().take_while(|&&s| s < -1.0).count();
+    let k_offset = slopes.iter().filter(|&&s| s < -1.0).count();
     let n_slopes = slopes.len();
-    let angular_at = |idx: usize| -> Result<f64, StatsError> {
-        slopes.get((k_offset + idx) % n_slopes).copied().ok_or(StatsError::ZeroVariance { context: "Passing-Bablok pairwise slopes" })
+    let angular_idx = |idx: usize| (k_offset + idx) % n_slopes;
+
+    // Select requested order statistics via `select_nth_unstable_by` on successively narrowed
+    // sub-slices, polling cancellation between selections (avoids a full O(N log N) sort).
+    let select_order_stats = |buf: &mut [f64], targets: &[usize]| -> Result<Vec<f64>, CancellableStatsError> {
+        let mut order: Vec<(usize, usize)> = targets.iter().enumerate().map(|(pos, &idx)| (idx, pos)).collect();
+        order.sort_unstable();
+        let mut out = vec![0.0_f64; targets.len()];
+        let mut lo = 0_usize;
+        let mut prev_idx: Option<usize> = None;
+        for (target, pos) in order {
+            if prev_idx == Some(target) {
+                let val = buf.get(target).copied().ok_or(StatsError::ZeroVariance { context: "Passing-Bablok pairwise slopes" })?;
+                out[pos] = val;
+                continue;
+            }
+            if is_cancelled() {
+                return Err(CancellableStatsError::Cancelled);
+            }
+            let Some(sub) = buf.get_mut(lo..) else {
+                return Err(StatsError::ZeroVariance { context: "Passing-Bablok pairwise slopes" }.into());
+            };
+            let rel = target.saturating_sub(lo);
+            if rel >= sub.len() {
+                return Err(StatsError::ZeroVariance { context: "Passing-Bablok pairwise slopes" }.into());
+            }
+            let (_, nth, _) = sub.select_nth_unstable_by(rel, f64::total_cmp);
+            out[pos] = *nth;
+            lo = target.saturating_add(1);
+            prev_idx = Some(target);
+        }
+        Ok(out)
     };
 
     let slope = if n_slopes % 2 == 1 {
-        angular_at(n_slopes / 2)?
+        let vals = select_order_stats(&mut slopes, &[angular_idx(n_slopes / 2)])?;
+        vals[0]
     } else {
-        let left = angular_at(n_slopes / 2 - 1)?;
-        let right = angular_at(n_slopes / 2)?;
+        let vals = select_order_stats(&mut slopes, &[angular_idx(n_slopes / 2 - 1), angular_idx(n_slopes / 2)])?;
+        let (left, right) = (vals[0], vals[1]);
         if !left.is_finite() || !right.is_finite() {
             return Err(StatsError::ZeroVariance { context: "Passing-Bablok vertical median slope" }.into());
         }
@@ -263,8 +293,8 @@ pub fn passing_bablok_regression_cancellable(
     let slope_ci_clamped = m1_raw < 1;
     let m1 = m1_raw.max(1).min(n_slopes as isize) as usize;
     let m2 = (n_slopes + 1 - m1).max(m1).min(n_slopes);
-    let raw_lo = angular_at(m1 - 1)?;
-    let raw_hi = angular_at(m2 - 1)?;
+    let ci_vals = select_order_stats(&mut slopes, &[angular_idx(m1 - 1), angular_idx(m2 - 1)])?;
+    let (raw_lo, raw_hi) = (ci_vals[0], ci_vals[1]);
 
     let mut tmp = Vec::with_capacity(n);
     for (&xi, &yi) in x.iter().zip(y.iter()) {

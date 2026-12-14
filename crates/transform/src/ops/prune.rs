@@ -3,8 +3,9 @@
 use std::collections::{BTreeSet, HashSet};
 
 use curvebook_doc::{
-    Cell, CellCoord, DataSetColumn, DataSheet, ResultCell, SheetId, SubcolumnMode, SummarizedPoint, TableArchetype, TableKind, VariableRole,
-    VariableSource, XColumnMode, validate_cell_grid,
+    Cell, CellCoord, ColumnTable, ContingencyTable, DataSetColumn, DataSheet, GroupedTable, MultipleVariablesTable, NestedGroupColumn, NestedTable,
+    PartsOfWholeTable, ResultCell, SheetId, SubcolumnMode, SummarizedPoint, SurvivalTable, TableArchetype, TableKind, VariableColumn, VariableRole,
+    VariableSource, XColumnMode, XyTable, validate_cell_grid,
 };
 use curvebook_math::sum;
 
@@ -34,60 +35,50 @@ pub fn execute_prune(source: &DataSheet, method: PruneMethod, ctx: &TransformCon
     let row_count = source.archetype.row_count();
     let (id, title) = ctx.derived_ids(source, "prune", "Pruned");
 
-    let mut out = source.clone();
-    out.id = SheetId::new(id);
-    out.title = title;
-    out.frozen = false;
-    out.linked_regions.clear();
-
-    let (kept_rows, warnings) = match method {
+    let (out, kept_rows, warnings) = match method {
         PruneMethod::EveryNth(k) => {
             if k == 0 {
                 return Err(TransformError::InvalidSpec { message: String::from("EveryNth step k must be >= 1") });
             }
             let idxs: Vec<usize> = (0..row_count).step_by(k).collect();
-            try_retain_rows(&mut out.archetype, &idxs)?;
+            let mut out = clone_sheet_subset_rows(source, SheetId::new(id), title, &idxs)?;
             snapshot_calculated_variables(&mut out.archetype);
-            out.exclusion_notes = remap_rows(&out.exclusion_notes, &idxs);
             out.prune_stale_exclusion_notes();
-            out.plate_well_origins = remap_rows(&out.plate_well_origins, &idxs);
-            out.prune_stale_plate_well_origins();
-            (idxs.len(), Vec::new())
+            (out, idxs.len(), Vec::new())
         }
         PruneMethod::LogarithmicSpacing { target_points } => {
             if target_points == 0 {
                 return Err(TransformError::InvalidSpec { message: String::from("LogarithmicSpacing target_points must be >= 1") });
             }
             let idxs = select_log_spaced_indices(&source.archetype, target_points);
-            try_retain_rows(&mut out.archetype, &idxs)?;
+            let mut out = clone_sheet_subset_rows(source, SheetId::new(id), title, &idxs)?;
             snapshot_calculated_variables(&mut out.archetype);
-            out.exclusion_notes = remap_rows(&out.exclusion_notes, &idxs);
             out.prune_stale_exclusion_notes();
-            out.plate_well_origins = remap_rows(&out.plate_well_origins, &idxs);
-            out.prune_stale_plate_well_origins();
-            (idxs.len(), Vec::new())
+            (out, idxs.len(), Vec::new())
         }
         PruneMethod::AverageBins(k) => {
             if k == 0 {
                 return Err(TransformError::InvalidSpec { message: String::from("AverageBins width k must be >= 1") });
             }
-            let res = average_bins_archetype(&mut out.archetype, k)?;
+            let mut out = source.clone();
+            out.id = SheetId::new(id);
+            out.title = title;
+            out.frozen = false;
+            out.linked_regions.clear();
+            let (kept_rows, warnings) = average_bins_archetype(&mut out.archetype, k)?;
             remap_binned_exclusion_notes(&mut out, k);
             out.plate_well_origins.clear();
-            res
+            (out, kept_rows, warnings)
         }
         PruneMethod::MinMaxBins(k) => {
             if k == 0 {
                 return Err(TransformError::InvalidSpec { message: String::from("MinMaxBins width k must be >= 1") });
             }
             let idxs = select_minmax_bin_indices(&source.archetype, k);
-            try_retain_rows(&mut out.archetype, &idxs)?;
+            let mut out = clone_sheet_subset_rows(source, SheetId::new(id), title, &idxs)?;
             snapshot_calculated_variables(&mut out.archetype);
-            out.exclusion_notes = remap_rows(&out.exclusion_notes, &idxs);
             out.prune_stale_exclusion_notes();
-            out.plate_well_origins = remap_rows(&out.plate_well_origins, &idxs);
-            out.prune_stale_plate_well_origins();
-            (idxs.len(), Vec::new())
+            (out, idxs.len(), Vec::new())
         }
     };
 
@@ -577,6 +568,129 @@ fn fallback_excluded_bin_cell(chunk: &[Vec<Cell>], subcol: usize) -> Cell {
     Cell::empty()
 }
 
+fn subset_dataset_column(ds: &DataSetColumn, indices: &[usize]) -> DataSetColumn {
+    DataSetColumn {
+        title: ds.title.clone(),
+        subcolumn_titles: ds.subcolumn_titles.clone(),
+        display_decimals: ds.display_decimals,
+        cells: indices.iter().filter_map(|&r| ds.cells.get(r).cloned()).collect(),
+    }
+}
+
+pub(crate) fn subset_archetype_rows(arch: &TableArchetype, indices: &[usize]) -> Result<TableArchetype, TransformError> {
+    match arch {
+        TableArchetype::Xy(t) => {
+            let (x_mode, x_cells) = if matches!(t.x_mode, XColumnMode::GeneratedSequence { .. }) {
+                let rows = t.row_count();
+                let kept_rows = indices.iter().filter(|&&r| r < rows).count();
+                validate_cell_grid(kept_rows, t.data_sets.len(), t.y_subcolumn_mode.subcolumn_count(), 1)?;
+                let mat: Vec<Vec<Cell>> = indices.iter().filter(|&&r| r < rows).map(|&r| vec![t.materialized_x_cell_at(r)]).collect();
+                (XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, mat.into())
+            } else {
+                (t.x_mode.clone(), indices.iter().filter_map(|&r| t.x_cells.get(r).cloned()).collect())
+            };
+            Ok(TableArchetype::Xy(XyTable {
+                x_title: t.x_title.clone(),
+                x_subcolumn_titles: t.x_subcolumn_titles.clone(),
+                x_display_decimals: t.x_display_decimals,
+                x_mode,
+                x_cells,
+                row_titles: retain_strings(&t.row_titles, indices),
+                row_titles_expanded: t.row_titles_expanded,
+                y_subcolumn_mode: t.y_subcolumn_mode,
+                data_sets: t.data_sets.iter().map(|ds| subset_dataset_column(ds, indices)).collect(),
+            }))
+        }
+        TableArchetype::Column(t) => Ok(TableArchetype::Column(ColumnTable {
+            design_hint: t.design_hint,
+            subcolumn_mode: t.subcolumn_mode,
+            row_titles: retain_strings(&t.row_titles, indices),
+            row_titles_expanded: t.row_titles_expanded,
+            data_sets: t.data_sets.iter().map(|ds| subset_dataset_column(ds, indices)).collect(),
+        })),
+        TableArchetype::Grouped(t) => Ok(TableArchetype::Grouped(GroupedTable {
+            row_factor_title: t.row_factor_title.clone(),
+            column_factor_title: t.column_factor_title.clone(),
+            row_titles: retain_strings(&t.row_titles, indices),
+            row_numeric_spacing: t
+                .row_numeric_spacing
+                .as_ref()
+                .map(|spacing| indices.iter().map(|&r| spacing.get(r).copied().flatten()).collect()),
+            subcolumn_mode: t.subcolumn_mode,
+            replicate_stacking: t.replicate_stacking,
+            three_way_grouping: t.three_way_grouping.clone(),
+            data_sets: t.data_sets.iter().map(|ds| subset_dataset_column(ds, indices)).collect(),
+        })),
+        TableArchetype::Contingency(t) => Ok(TableArchetype::Contingency(ContingencyTable {
+            row_factor_title: t.row_factor_title.clone(),
+            column_factor_title: t.column_factor_title.clone(),
+            row_titles: retain_strings(&t.row_titles, indices),
+            data_sets: t.data_sets.iter().map(|ds| subset_dataset_column(ds, indices)).collect(),
+        })),
+        TableArchetype::Survival(t) => Ok(TableArchetype::Survival(SurvivalTable {
+            time_title: t.time_title.clone(),
+            times: indices.iter().filter_map(|&r| t.times.get(r).cloned()).collect(),
+            event_code: t.event_code,
+            censored_code: t.censored_code,
+            row_titles: retain_strings(&t.row_titles, indices),
+            row_titles_expanded: t.row_titles_expanded,
+            cohorts: t.cohorts.iter().map(|ds| subset_dataset_column(ds, indices)).collect(),
+        })),
+        TableArchetype::PartsOfWhole(t) => Ok(TableArchetype::PartsOfWhole(PartsOfWholeTable {
+            slice_labels: retain_strings(&t.slice_labels, indices),
+            data_sets: t.data_sets.iter().map(|ds| subset_dataset_column(ds, indices)).collect(),
+        })),
+        TableArchetype::MultipleVariables(mv) => Ok(TableArchetype::MultipleVariables(MultipleVariablesTable {
+            row_titles: retain_strings(&mv.row_titles, indices),
+            row_titles_expanded: mv.row_titles_expanded,
+            variables: mv
+                .variables
+                .iter()
+                .map(|var| VariableColumn {
+                    title: var.title.clone(),
+                    role: var.role,
+                    role_inferred: var.role_inferred,
+                    source: var.source.clone(),
+                    level_order: var.level_order.clone(),
+                    display_decimals: var.display_decimals,
+                    cells: indices.iter().filter_map(|&r| var.cells.get(r).cloned()).collect(),
+                })
+                .collect(),
+        })),
+        TableArchetype::Nested(t) => Ok(TableArchetype::Nested(NestedTable {
+            row_titles: retain_strings(&t.row_titles, indices),
+            row_titles_expanded: t.row_titles_expanded,
+            groups: t
+                .groups
+                .iter()
+                .map(|grp| NestedGroupColumn {
+                    title: grp.title.clone(),
+                    subcolumn_titles: grp.subcolumn_titles.clone(),
+                    cells: indices.iter().filter_map(|&r| grp.cells.get(r).cloned()).collect(),
+                })
+                .collect(),
+        })),
+    }
+}
+
+pub(crate) fn clone_sheet_subset_rows(
+    source: &DataSheet,
+    id: SheetId,
+    title: String,
+    indices: &[usize],
+) -> Result<DataSheet, TransformError> {
+    let archetype = subset_archetype_rows(&source.archetype, indices)?;
+    let mut out = DataSheet::new(id, title, archetype)?;
+    out.frozen = false;
+    out.info_sheet_id = source.info_sheet_id.clone();
+    out.floating_notes = source.floating_notes.clone();
+    out.color_tag = source.color_tag;
+    out.exclusion_notes = remap_rows(&source.exclusion_notes, indices);
+    out.plate_well_origins = remap_rows(&source.plate_well_origins, indices);
+    out.prune_stale_plate_well_origins();
+    Ok(out)
+}
+
 pub(crate) fn try_retain_rows(arch: &mut TableArchetype, indices: &[usize]) -> Result<(), TransformError> {
     if let TableArchetype::Xy(t) = arch
         && matches!(t.x_mode, XColumnMode::GeneratedSequence { .. })
@@ -587,6 +701,18 @@ pub(crate) fn try_retain_rows(arch: &mut TableArchetype, indices: &[usize]) -> R
     }
     retain_rows(arch, indices);
     Ok(())
+}
+
+fn retain_strings_in_place(items: &mut Vec<String>, indices: &[usize]) {
+    if indices.windows(2).all(|w| matches!(w, [a, b] if a < b)) {
+        let mut out = Vec::with_capacity(indices.len());
+        for &r in indices {
+            out.push(items.get_mut(r).map(std::mem::take).unwrap_or_default());
+        }
+        *items = out;
+    } else {
+        *items = retain_strings(items, indices);
+    }
 }
 
 pub(crate) fn retain_rows(arch: &mut TableArchetype, indices: &[usize]) {
@@ -600,19 +726,19 @@ pub(crate) fn retain_rows(arch: &mut TableArchetype, indices: &[usize]) {
             } else {
                 t.x_cells = indices.iter().filter_map(|&r| t.x_cells.get(r).cloned()).collect();
             }
-            t.row_titles = retain_strings(&t.row_titles, indices);
+            retain_strings_in_place(&mut t.row_titles, indices);
             for ds in &mut t.data_sets {
                 ds.cells = indices.iter().filter_map(|&r| ds.cells.get(r).cloned()).collect();
             }
         }
         TableArchetype::Column(t) => {
-            t.row_titles = retain_strings(&t.row_titles, indices);
+            retain_strings_in_place(&mut t.row_titles, indices);
             for ds in &mut t.data_sets {
                 ds.cells = indices.iter().filter_map(|&r| ds.cells.get(r).cloned()).collect();
             }
         }
         TableArchetype::Grouped(t) => {
-            t.row_titles = retain_strings(&t.row_titles, indices);
+            retain_strings_in_place(&mut t.row_titles, indices);
             if let Some(spacing) = &mut t.row_numeric_spacing {
                 *spacing = indices.iter().map(|&r| spacing.get(r).copied().flatten()).collect();
             }
@@ -621,32 +747,32 @@ pub(crate) fn retain_rows(arch: &mut TableArchetype, indices: &[usize]) {
             }
         }
         TableArchetype::Contingency(t) => {
-            t.row_titles = retain_strings(&t.row_titles, indices);
+            retain_strings_in_place(&mut t.row_titles, indices);
             for ds in &mut t.data_sets {
                 ds.cells = indices.iter().filter_map(|&r| ds.cells.get(r).cloned()).collect();
             }
         }
         TableArchetype::Survival(t) => {
             t.times = indices.iter().filter_map(|&r| t.times.get(r).cloned()).collect();
-            t.row_titles = retain_strings(&t.row_titles, indices);
+            retain_strings_in_place(&mut t.row_titles, indices);
             for ds in &mut t.cohorts {
                 ds.cells = indices.iter().filter_map(|&r| ds.cells.get(r).cloned()).collect();
             }
         }
         TableArchetype::PartsOfWhole(t) => {
-            t.slice_labels = retain_strings(&t.slice_labels, indices);
+            retain_strings_in_place(&mut t.slice_labels, indices);
             for ds in &mut t.data_sets {
                 ds.cells = indices.iter().filter_map(|&r| ds.cells.get(r).cloned()).collect();
             }
         }
         TableArchetype::MultipleVariables(mv) => {
-            mv.row_titles = retain_strings(&mv.row_titles, indices);
+            retain_strings_in_place(&mut mv.row_titles, indices);
             for var in &mut mv.variables {
                 var.cells = indices.iter().filter_map(|&r| var.cells.get(r).cloned()).collect();
             }
         }
         TableArchetype::Nested(t) => {
-            t.row_titles = retain_strings(&t.row_titles, indices);
+            retain_strings_in_place(&mut t.row_titles, indices);
             for grp in &mut t.groups {
                 grp.cells = indices.iter().filter_map(|&r| grp.cells.get(r).cloned()).collect();
             }

@@ -520,18 +520,7 @@ impl DataSheet {
             if let Some(src_id) = region.spec.source.upstream_sheet_id() {
                 src_id.validate_non_empty_bounded()?;
             }
-            if let Some(coords) = &region.owned_cells {
-                debug_assert!(coords.is_sorted(), "LinkedDataRegion::owned_cells must stay sorted by CellCoord");
-            }
         }
-        debug_assert!(
-            self.exclusion_notes.is_sorted_by_key(|n| n.coord),
-            "DataSheet::exclusion_notes must stay sorted by CellCoord"
-        );
-        debug_assert!(
-            self.plate_well_origins.is_sorted_by_key(|e| e.coord),
-            "DataSheet::plate_well_origins must stay sorted by CellCoord"
-        );
         self.archetype.validate()?;
         if !self.plate_well_origins.is_empty() {
             let mut seen = BTreeSet::new();

@@ -22,15 +22,16 @@ use crate::scales::{
     BubbleMarkKind, BubbleSizeScale, LegendEntry, LegendPlacement, NO_SIZE_STROKE_COLOR, bubble_size_guide_width_pt, draw_bubble_size_guide,
     draw_colorbar, render_legend_with_placement,
 };
+use curvebook_math::SafeClamp;
 use crate::scene::{
-    ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, PositionedText, RectPt, ScenePrimitive, SourceCellId, TextAnchor,
+    ChartError, ChartScene, ChartWarning, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, SourceCellId, TextAnchor,
 };
 use crate::survival_cat::{
     PlotMarginConfig, SegmentedFrameSpec, alpha_fill, draw_empty_open_frame, layout_and_render_segmented_chrome, normalize_domain_fraction,
     path_line, path_move, polygon_path, sanitize_range, solid_stroke,
 };
 use crate::xy::{
-    AxisErrorTarget, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, emit_directional_error_bar, format_point_value, is_log_like,
+    AxisErrorTarget, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, emit_directional_error_bar, is_log_like,
 };
 
 const GROUP_SHAPES: [MarkerShape; 8] = [
@@ -107,6 +108,27 @@ pub(super) fn column_categorical_levels(col: &VariableColumn, override_order: Op
     col.ordered_levels_with(spec).into_iter().map(|s| s.level).collect()
 }
 
+pub(super) fn cell_token_str<'a>(col: &'a VariableColumn, row: usize, scratch: &'a mut String) -> Option<&'a str> {
+    let cell = col.cells.get(row)?;
+    if cell.excluded {
+        return None;
+    }
+    match &cell.value {
+        curvebook_doc::CellValue::Empty => None,
+        curvebook_doc::CellValue::Text(s) => {
+            let tr = s.trim();
+            (!tr.is_empty()).then_some(tr)
+        }
+        curvebook_doc::CellValue::Number(v) if v.is_finite() => {
+            use std::fmt::Write as _;
+            scratch.clear();
+            let _ = write!(scratch, "{v}");
+            Some(scratch.as_str())
+        }
+        curvebook_doc::CellValue::Number(_) => None,
+    }
+}
+
 pub(super) fn cell_token_cow<'a>(col: &'a VariableColumn, row: usize) -> Option<Cow<'a, str>> {
     let cell = col.cells.get(row)?;
     if cell.excluded {
@@ -146,6 +168,11 @@ fn extract_bubble_data(
     let (x_levels, cat_levels) = levels;
     let (x_is_cat, legacy_v1, draw_excluded) = flags;
     let is_cat_color = matches!(enc.color, ColorChannelMapping::Categorical { .. });
+    let x_level_index: HashMap<&str, usize> =
+        if x_is_cat { x_levels.iter().enumerate().map(|(i, l)| (l.as_str(), i)).collect() } else { HashMap::new() };
+    let cat_level_index: HashMap<&str, usize> =
+        if is_cat_color { cat_levels.iter().enumerate().map(|(i, l)| (l.as_str(), i)).collect() } else { HashMap::new() };
+    let mut tok_scratch = String::new();
     let mut unassigned_color_count = 0_usize;
     let mut points = Vec::new();
     let mut excluded_xy: Vec<(f64, f64)> = Vec::new();
@@ -154,7 +181,7 @@ fn extract_bubble_data(
         let y_active = y_cell.and_then(|c| c.active_number());
         let y_excl = y_cell.and_then(|c| c.excluded_number_value());
         let (x_active, x_excl) = if x_is_cat {
-            let active = cell_token(x_col, row).and_then(|tok| x_levels.iter().position(|l| l == &tok).map(|i| i as f64));
+            let active = cell_token_str(x_col, row, &mut tok_scratch).and_then(|tok| x_level_index.get(tok).map(|&i| i as f64));
             (active, None)
         } else {
             let x_cell = x_col.cells.get(row);
@@ -168,7 +195,7 @@ fn extract_bubble_data(
             continue;
         };
 
-        let (cat_idx, col_scalar) = extract_row_color(mv, &enc.color, cat_levels, row);
+        let (cat_idx, col_scalar) = extract_row_color(mv, &enc.color, &cat_level_index, row, &mut tok_scratch);
         if is_cat_color && cat_idx.is_none() {
             unassigned_color_count += 1;
         }
@@ -225,8 +252,9 @@ fn emit_bubble_markers_and_labels(scene: &mut ChartScene, mapped_points: &[(f64,
     let r = scene.plot_rect_pt;
     let is_cat_color = matches!(ctx.enc.color, ColorChannelMapping::Categorical { .. });
     let override_idx = crate::PointOverrideIndex::new(&ctx.graph.spec);
-    let mut point_obstacles: Vec<PointPt> = Vec::with_capacity(mapped_points.len());
+    let mut rendered_centers: Vec<PointPt> = Vec::new();
     let mut pending_labels: Vec<(PointPt, &str, f64)> = Vec::new();
+    let collect_centers = ctx.enc.label_column.is_some() && ctx.style.profile != curvebook_doc::FigureStyleProfile::LegacyV1;
     for &(px, py, pt) in mapped_points {
         let is_unassigned = (is_cat_color && pt.color_cat_idx.is_none()) || (ctx.continuous_ramp.is_some() && pt.color_scalar.is_none());
         let fill = if is_unassigned {
@@ -253,19 +281,21 @@ fn emit_bubble_markers_and_labels(scene: &mut ChartScene, mapped_points: &[(f64,
             continue;
         };
         let center_pt = PointPt::new(px, py);
-        point_obstacles.push(center_pt);
+        if collect_centers && rendered_centers.len() < crate::scales::label_layout::MAX_REPELLED_OBSTACLES {
+            rendered_centers.push(center_pt);
+        }
         emit_marker_with_mode(&mut scene.primitives, center_pt, &marker, Some(r), MarkerSizingMode::from_profile(ctx.style.profile));
-        let series_label = if is_unassigned {
-            String::from("Unassigned")
-        } else {
-            pt.color_cat_idx.and_then(|idx| ctx.cat_levels.get(idx)).cloned().unwrap_or_else(|| ctx.y_col_title.to_owned())
-        };
-        scene.plotted_points.push(PlottedPointMeta {
-            center_pt,
-            radius_pt: (marker.size_pt * 0.5).max(3.0),
-            source_cell: SourceCellId { sheet_id: ctx.graph.spec.primary_source_sheet_id.clone(), row: pt.row, col: ctx.enc.y_column, subcol: 0 },
-            series_label,
-            value_summary: format!("X={}, Y={}", format_point_value(pt.x), format_point_value(pt.y)),
+        scene.push_plotted_point(center_pt, (marker.size_pt * 0.5).max(3.0), || {
+            let series_label = if is_unassigned {
+                String::from("Unassigned")
+            } else {
+                pt.color_cat_idx.and_then(|idx| ctx.cat_levels.get(idx)).cloned().unwrap_or_else(|| ctx.y_col_title.to_owned())
+            };
+            (
+                SourceCellId { sheet_id: ctx.graph.spec.primary_source_sheet_id.clone(), row: pt.row, col: ctx.enc.y_column, subcol: 0 },
+                series_label,
+                crate::xy::format_xy_value_summary(pt.x, pt.y),
+            )
         });
         if let Some(lbl) = &pt.label {
             if ctx.style.profile == curvebook_doc::FigureStyleProfile::LegacyV1 {
@@ -283,7 +313,7 @@ fn emit_bubble_markers_and_labels(scene: &mut ChartScene, mapped_points: &[(f64,
         }
     }
     if !pending_labels.is_empty() {
-        render_repelled_bubble_labels(scene, r, &pending_labels, &point_obstacles, ctx.style, ctx.typography);
+        render_repelled_bubble_labels(scene, r, &pending_labels, &rendered_centers, ctx.style, ctx.typography);
     }
 }
 
@@ -505,13 +535,14 @@ fn resolve_color_channel(
 fn extract_row_color(
     mv: &curvebook_doc::MultipleVariablesTable,
     color: &ColorChannelMapping,
-    cat_levels: &[String],
+    cat_level_index: &HashMap<&str, usize>,
     row: usize,
+    tok_scratch: &mut String,
 ) -> (Option<usize>, Option<f64>) {
     match color {
         ColorChannelMapping::Constant(_) => (Some(0), None),
         ColorChannelMapping::Categorical { column, .. } => {
-            let idx = mv.variables.get(*column).and_then(|c| cell_token(c, row)).and_then(|tok| cat_levels.iter().position(|l| l == &tok));
+            let idx = mv.variables.get(*column).and_then(|c| cell_token_str(c, row, tok_scratch)).and_then(|tok| cat_level_index.get(tok).copied());
             (idx, None)
         }
         ColorChannelMapping::Continuous { column, .. } => {
@@ -1006,9 +1037,10 @@ fn compile_categorical_summary(
     let mut groups: Vec<Vec<RawObs>> = (0..levels.len()).map(|_| Vec::with_capacity(per_bucket)).collect();
     let mut excluded_by_group: Vec<Vec<f64>> = (0..levels.len()).map(|_| Vec::new()).collect();
     let draw_excluded = crate::should_draw_excluded_points(&graph.spec);
+    let mut tok_scratch = String::new();
     for row in 0..mv.row_count() {
-        let Some(tok) = cell_token_cow(x_col, row) else { continue };
-        let Some(&pos) = level_index.get(tok.as_ref()) else { continue };
+        let Some(tok) = cell_token_str(x_col, row, &mut tok_scratch) else { continue };
+        let Some(&pos) = level_index.get(tok) else { continue };
         if let Some(yv) = y_col.cells.get(row).and_then(|c| c.active_number()).filter(|v| v.is_finite()) {
             if let Some(bucket) = groups.get_mut(pos) {
                 bucket.push(RawObs { value: yv, source: SourceCellId { sheet_id: sheet_id.clone(), row, col: enc.y_column, subcol: 0 } });
@@ -1214,22 +1246,97 @@ fn render_repelled_bubble_labels(
     style: &crate::ResolvedFigureStyle,
     typography: &curvebook_text::ExportTypography,
 ) {
-    let repel_inputs: Vec<RepelLabelInput> = pending_labels
-        .iter()
-        .enumerate()
-        .map(|(idx, &(anchor_pt, lbl, radius))| {
-            let metrics = curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(lbl), style.dense_pt, typography, None);
-            RepelLabelInput {
-                anchor_pt,
-                width_pt: metrics.width_pt.max(6.0),
-                height_pt: (metrics.ascent_pt + metrics.descent_pt).max(style.dense_pt),
-                priority: radius * 10.0 - (idx as f64) * 1e-3,
-            }
-        })
-        .collect();
-    let placements = place_repelled_labels(plot_rect, &repel_inputs, point_obstacles, LabelRepelConfig::default());
+    use crate::scales::label_layout::{MAX_REPELLED_LABELS, MAX_REPELLED_OBSTACLES};
     let leader_stroke = solid_stroke(Rgba8::rgba(80, 86, 96, 185), style.leader_pt, LineDashStyle::Solid);
-    for (&(anchor_pt, lbl, _), placed) in pending_labels.iter().zip(placements.iter()) {
+    let cfg = LabelRepelConfig::default();
+
+    // Fast path when all labels fit within the repulsion cap: preserve exact ordering and layout.
+    if pending_labels.len() <= MAX_REPELLED_LABELS {
+        let mut obstacles: Vec<PointPt> = Vec::with_capacity(MAX_REPELLED_OBSTACLES);
+        for &(anchor_pt, _, _) in pending_labels {
+            if obstacles.len() >= MAX_REPELLED_OBSTACLES {
+                break;
+            }
+            obstacles.push(anchor_pt);
+        }
+        for &pt in point_obstacles {
+            if obstacles.len() >= MAX_REPELLED_OBSTACLES {
+                break;
+            }
+            obstacles.push(pt);
+        }
+        let repel_inputs: Vec<RepelLabelInput> = pending_labels
+            .iter()
+            .enumerate()
+            .map(|(idx, &(anchor_pt, lbl, radius))| {
+                let metrics = curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(lbl), style.dense_pt, typography, None);
+                RepelLabelInput {
+                    anchor_pt,
+                    width_pt: metrics.width_pt.max(6.0),
+                    height_pt: (metrics.ascent_pt + metrics.descent_pt).max(style.dense_pt),
+                    priority: radius * 10.0 - (idx as f64) * 1e-3,
+                }
+            })
+            .collect();
+        let placements = place_repelled_labels(plot_rect, &repel_inputs, &obstacles, cfg);
+        for (&(anchor_pt, lbl, _), placed) in pending_labels.iter().zip(placements.iter()) {
+            if let Some(end_pt) = placed.leader_end_pt {
+                scene.primitives.push(ScenePrimitive::Path {
+                    path: Path2D::line(anchor_pt, end_pt),
+                    fill: None,
+                    stroke: Some(leader_stroke),
+                    clip: Some(plot_rect),
+                });
+            }
+            scene.primitives.push(ScenePrimitive::Text(PositionedText {
+                rich: curvebook_text::RichText::plain(lbl),
+                anchor_pt: placed.text_anchor_pt,
+                anchor: TextAnchor::Start,
+                font_size_pt: style.dense_pt,
+                rotation_deg: 0.0,
+                color: Rgba8::rgb(30, 30, 30),
+            }));
+        }
+        return;
+    }
+
+    // Large label set (> MAX_REPELLED_LABELS): select top MAX_REPELLED_LABELS in O(N) and
+    // measure text only for those active labels (`CB-1156`).
+    let mut order: Vec<usize> = (0..pending_labels.len()).collect();
+    let cmp_idx = |&a: &usize, &b: &usize| -> std::cmp::Ordering {
+        match (pending_labels.get(a), pending_labels.get(b)) {
+            (Some(&(aa, _, ra)), Some(&(ab, _, rb))) => {
+                let pa = ra * 10.0 - (a as f64) * 1e-3;
+                let pb = rb * 10.0 - (b as f64) * 1e-3;
+                pb.total_cmp(&pa)
+                    .then_with(|| aa.y.total_cmp(&ab.y))
+                    .then_with(|| aa.x.total_cmp(&ab.x))
+                    .then_with(|| a.cmp(&b))
+            }
+            _ => a.cmp(&b),
+        }
+    };
+    let (active_slice, pivot, overflow_slice) = order.select_nth_unstable_by(MAX_REPELLED_LABELS, cmp_idx);
+    active_slice.sort_by(cmp_idx);
+
+    let mut obstacles: Vec<PointPt> = Vec::with_capacity(MAX_REPELLED_OBSTACLES);
+    let mut active_inputs: Vec<RepelLabelInput> = Vec::with_capacity(active_slice.len());
+    for &idx in active_slice.iter() {
+        let Some(&(anchor_pt, lbl, radius)) = pending_labels.get(idx) else { continue };
+        if obstacles.len() < MAX_REPELLED_OBSTACLES {
+            obstacles.push(anchor_pt);
+        }
+        let metrics = curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(lbl), style.dense_pt, typography, None);
+        active_inputs.push(RepelLabelInput {
+            anchor_pt,
+            width_pt: metrics.width_pt.max(6.0),
+            height_pt: (metrics.ascent_pt + metrics.descent_pt).max(style.dense_pt),
+            priority: radius * 10.0 - (idx as f64) * 1e-3,
+        });
+    }
+    let placements = place_repelled_labels(plot_rect, &active_inputs, &obstacles, cfg);
+    for (&idx, placed) in active_slice.iter().zip(placements.iter()) {
+        let Some(&(anchor_pt, lbl, _)) = pending_labels.get(idx) else { continue };
         if let Some(end_pt) = placed.leader_end_pt {
             scene.primitives.push(ScenePrimitive::Path {
                 path: Path2D::line(anchor_pt, end_pt),
@@ -1241,6 +1348,31 @@ fn render_repelled_bubble_labels(
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: curvebook_text::RichText::plain(lbl),
             anchor_pt: placed.text_anchor_pt,
+            anchor: TextAnchor::Start,
+            font_size_pt: style.dense_pt,
+            rotation_deg: 0.0,
+            color: Rgba8::rgb(30, 30, 30),
+        }));
+    }
+
+    // Place overflow labels in O(1) at their clamped NE anchor box without invoking the text shaper.
+    let off = cfg.anchor_offset_pt.max(2.0);
+    let margin = 2.0_f64;
+    let max_w = (plot_rect.width - 4.0).max(6.0);
+    let max_h = (plot_rect.height - 4.0).max(6.0);
+    let h = (style.dense_pt * 1.15).clamp_or_lo(6.0, max_h);
+    let min_x = plot_rect.x + margin;
+    let min_y = plot_rect.y + margin;
+    let max_y = (plot_rect.bottom() - margin - h).max(min_y);
+    for &idx in std::iter::once(&*pivot).chain(overflow_slice.iter()) {
+        let Some(&(anchor_pt, lbl, _)) = pending_labels.get(idx) else { continue };
+        let w = (lbl.chars().count() as f64 * style.dense_pt * 0.55).clamp_or_lo(6.0, max_w);
+        let max_x = (plot_rect.right() - margin - w).max(min_x);
+        let rx = (anchor_pt.x + off).clamp_or_lo(min_x, max_x);
+        let ry = (anchor_pt.y - off - h).clamp_or_lo(min_y, max_y);
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: curvebook_text::RichText::plain(lbl),
+            anchor_pt: PointPt::new(rx + 1.0, ry + h - 1.5),
             anchor: TextAnchor::Start,
             font_size_pt: style.dense_pt,
             rotation_deg: 0.0,

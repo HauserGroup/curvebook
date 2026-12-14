@@ -178,6 +178,49 @@ impl FittedCurveModel {
     /// Solve `S(x) = y_target` for all real roots `x` inside `[x_lo, x_hi]`, sorted ascending and deduplicated.
     #[must_use]
     pub fn solve_inverse(&self, y_target: f64, x_lo: f64, x_hi: f64) -> Vec<f64> {
+        self.solve_inverse_with_grid(y_target, x_lo, x_hi, None)
+    }
+
+    fn precompute_lowess_inverse_grid(
+        &self,
+        x_lo: f64,
+        x_hi: f64,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<Option<LowessInverseGrid>, TransformError> {
+        let Self::Lowess { xs, ys, fitted_y, .. } = self else {
+            return Ok(None);
+        };
+        if !x_lo.is_finite() || !x_hi.is_finite() || x_hi < x_lo {
+            return Ok(None);
+        }
+        let mut model_y_scale = 0.0_f64;
+        for &y in ys.iter().chain(fitted_y.iter()) {
+            if y.is_finite() {
+                model_y_scale = model_y_scale.max(y.abs());
+            }
+        }
+        let points = if x_hi == x_lo {
+            check_cancelled(cancelled)?;
+            vec![(x_lo, self.eval(x_lo))]
+        } else {
+            let n_steps = (4 * xs.len()).clamp_or_lo(200, 2_000);
+            let step = (x_hi - x_lo) / (n_steps as f64);
+            let mut pts = Vec::with_capacity(n_steps + 1);
+            check_cancelled(cancelled)?;
+            pts.push((x_lo, self.eval(x_lo)));
+            for k in 1..=n_steps {
+                if k % 32 == 0 {
+                    check_cancelled(cancelled)?;
+                }
+                let curr_x = if k == n_steps { x_hi } else { x_lo + (k as f64) * step };
+                pts.push((curr_x, self.eval(curr_x)));
+            }
+            pts
+        };
+        Ok(Some(LowessInverseGrid { model_y_scale, points }))
+    }
+
+    fn solve_inverse_with_grid(&self, y_target: f64, x_lo: f64, x_hi: f64, lowess_grid: Option<&LowessInverseGrid>) -> Vec<f64> {
         if !y_target.is_finite() || !x_lo.is_finite() || !x_hi.is_finite() || x_hi < x_lo {
             return Vec::new();
         }
@@ -211,50 +254,86 @@ impl FittedCurveModel {
                 solve_piecewise_linear_roots(xs, ys, y_target, x_lo, x_hi, x_scale, &mut roots);
             }
             Self::Lowess { xs, ys, fitted_y, .. } => {
-                let mut y_scale = y_target.abs();
-                for &y in ys.iter().chain(fitted_y.iter()) {
-                    if y.is_finite() {
-                        y_scale = y_scale.max(y.abs());
-                    }
-                }
-                let res_tol = 1e-12 * y_scale;
-                if x_hi == x_lo {
-                    let f0 = self.eval(x_lo) - y_target;
-                    if f0.is_finite() && f0.abs() <= res_tol {
-                        roots.push(x_lo);
+                if let Some(grid) = lowess_grid {
+                    let y_scale = y_target.abs().max(grid.model_y_scale);
+                    let res_tol = 1e-12 * y_scale;
+                    if let Some(&(first_x, first_y)) = grid.points.first() {
+                        let mut prev_x = first_x;
+                        let mut prev_f = first_y - y_target;
+                        if prev_f.is_finite() && prev_f.abs() <= res_tol {
+                            roots.push(prev_x);
+                        }
+                        for &(curr_x, curr_y) in grid.points.iter().skip(1) {
+                            let curr_f = curr_y - y_target;
+                            if curr_f.is_finite() && curr_f.abs() <= res_tol {
+                                roots.push(curr_x);
+                            } else if prev_f.is_finite()
+                                && curr_f.is_finite()
+                                && prev_f.abs() > res_tol
+                                && (prev_f > 0.0) != (curr_f > 0.0)
+                                && let Ok(r) = brent_root(
+                                    |x| self.eval(x) - y_target,
+                                    prev_x,
+                                    curr_x,
+                                    RootOptions {
+                                        rel_tol: 4.0 * f64::EPSILON,
+                                        abs_tol: 1e-13 * (curr_x - prev_x).abs().max(prev_x.abs().max(curr_x.abs())),
+                                        max_iters: 100,
+                                    },
+                                )
+                            {
+                                roots.push(r);
+                            }
+                            prev_x = curr_x;
+                            prev_f = curr_f;
+                        }
                     }
                 } else {
-                    let n_steps = (4 * xs.len()).clamp_or_lo(200, 2_000);
-                    let step = (x_hi - x_lo) / (n_steps as f64);
-                    let mut prev_x = x_lo;
-                    let mut prev_f = self.eval(prev_x) - y_target;
-                    if prev_f.is_finite() && prev_f.abs() <= res_tol {
-                        roots.push(prev_x);
-                    }
-                    for k in 1..=n_steps {
-                        let curr_x = if k == n_steps { x_hi } else { x_lo + (k as f64) * step };
-                        let curr_f = self.eval(curr_x) - y_target;
-                        if curr_f.is_finite() && curr_f.abs() <= res_tol {
-                            roots.push(curr_x);
-                        } else if prev_f.is_finite()
-                            && curr_f.is_finite()
-                            && prev_f.abs() > res_tol
-                            && (prev_f > 0.0) != (curr_f > 0.0)
-                            && let Ok(r) = brent_root(
-                                |x| self.eval(x) - y_target,
-                                prev_x,
-                                curr_x,
-                                RootOptions {
-                                    rel_tol: 4.0 * f64::EPSILON,
-                                    abs_tol: 1e-13 * (curr_x - prev_x).abs().max(prev_x.abs().max(curr_x.abs())),
-                                    max_iters: 100,
-                                },
-                            )
-                        {
-                            roots.push(r);
+                    let mut y_scale = y_target.abs();
+                    for &y in ys.iter().chain(fitted_y.iter()) {
+                        if y.is_finite() {
+                            y_scale = y_scale.max(y.abs());
                         }
-                        prev_x = curr_x;
-                        prev_f = curr_f;
+                    }
+                    let res_tol = 1e-12 * y_scale;
+                    if x_hi == x_lo {
+                        let f0 = self.eval(x_lo) - y_target;
+                        if f0.is_finite() && f0.abs() <= res_tol {
+                            roots.push(x_lo);
+                        }
+                    } else {
+                        let n_steps = (4 * xs.len()).clamp_or_lo(200, 2_000);
+                        let step = (x_hi - x_lo) / (n_steps as f64);
+                        let mut prev_x = x_lo;
+                        let mut prev_f = self.eval(prev_x) - y_target;
+                        if prev_f.is_finite() && prev_f.abs() <= res_tol {
+                            roots.push(prev_x);
+                        }
+                        for k in 1..=n_steps {
+                            let curr_x = if k == n_steps { x_hi } else { x_lo + (k as f64) * step };
+                            let curr_f = self.eval(curr_x) - y_target;
+                            if curr_f.is_finite() && curr_f.abs() <= res_tol {
+                                roots.push(curr_x);
+                            } else if prev_f.is_finite()
+                                && curr_f.is_finite()
+                                && prev_f.abs() > res_tol
+                                && (prev_f > 0.0) != (curr_f > 0.0)
+                                && let Ok(r) = brent_root(
+                                    |x| self.eval(x) - y_target,
+                                    prev_x,
+                                    curr_x,
+                                    RootOptions {
+                                        rel_tol: 4.0 * f64::EPSILON,
+                                        abs_tol: 1e-13 * (curr_x - prev_x).abs().max(prev_x.abs().max(curr_x.abs())),
+                                        max_iters: 100,
+                                    },
+                                )
+                            {
+                                roots.push(r);
+                            }
+                            prev_x = curr_x;
+                            prev_f = curr_f;
+                        }
                     }
                 }
             }
@@ -677,7 +756,8 @@ pub fn execute_spline_lowess_cancellable(
                 &inverse_unknowns,
                 &mut interp_row_labels,
                 &mut interp_rows,
-            );
+                cancelled,
+            )?;
         }
 
         summary_cols.push(ds_title);
@@ -1001,6 +1081,11 @@ fn build_curve_coordinates_tab(series: &[(String, Vec<(f64, f64)>)]) -> ResultTa
     }
 }
 
+struct LowessInverseGrid {
+    model_y_scale: f64,
+    points: Vec<(f64, f64)>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn append_interpolated_unknown_rows(
     ds_title: &str,
@@ -1011,8 +1096,10 @@ fn append_interpolated_unknown_rows(
     inverse_unknowns: &[(usize, f64)],
     row_labels: &mut Vec<String>,
     rows: &mut Vec<Vec<ResultCell>>,
-) {
+    cancelled: Option<&AtomicBool>,
+) -> Result<(), TransformError> {
     for &(row_idx, x_unk) in forward_unknowns {
+        check_cancelled(cancelled)?;
         row_labels.push(format!("Row {}", row_idx + 1));
         let in_domain = x_unk >= x_lo && x_unk <= x_hi;
         let y_hat = model.eval(x_unk);
@@ -1032,9 +1119,16 @@ fn append_interpolated_unknown_rows(
         ]);
     }
 
+    let lowess_grid = if inverse_unknowns.is_empty() {
+        None
+    } else {
+        model.precompute_lowess_inverse_grid(x_lo, x_hi, cancelled)?
+    };
+
     for &(row_idx, y_unk) in inverse_unknowns {
+        check_cancelled(cancelled)?;
         row_labels.push(format!("Row {}", row_idx + 1));
-        let roots = model.solve_inverse(y_unk, x_lo, x_hi);
+        let roots = model.solve_inverse_with_grid(y_unk, x_lo, x_hi, lowess_grid.as_ref());
         let (val_cell, status) = match roots.as_slice() {
             [] => (ResultCell::Empty, String::from("Out of curve range")),
             [x_sol] => (num_cell(*x_sol), String::from("Interpolated")),
@@ -1051,6 +1145,7 @@ fn append_interpolated_unknown_rows(
             ResultCell::Text(status),
         ]);
     }
+    Ok(())
 }
 
 fn num_cell(value: f64) -> ResultCell {

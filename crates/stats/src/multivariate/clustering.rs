@@ -548,6 +548,25 @@ pub(super) fn kmeans_pp_from_dist(
         return Err(StatsError::DimensionMismatch { expected: n, actual: dist_mat.len() });
     }
     let n_distinct = count_distinct_rows(rows).min(count_distinct_by_dist(dist_mat));
+    kmeans_pp_from_dist_with_distinct(rows, k, distance, dist_mat, n_distinct, seed)
+}
+
+pub(super) fn kmeans_pp_from_dist_with_distinct(
+    rows: &[Vec<f64>],
+    k: usize,
+    distance: ClusterDistance,
+    dist_mat: &[Vec<f64>],
+    n_distinct: usize,
+    seed: u64,
+) -> Result<KMeansResult, StatsError> {
+    let n = rows.len();
+    let d = rows.first().map_or(0, Vec::len);
+    if n < 2 || d == 0 || k == 0 || k > n {
+        return Err(StatsError::InvalidParameter { name: "k_means_k", value: k as f64 });
+    }
+    if dist_mat.len() != n {
+        return Err(StatsError::DimensionMismatch { expected: n, actual: dist_mat.len() });
+    }
     if k > n_distinct {
         return Err(StatsError::InvalidParameter { name: "k_means_k", value: k as f64 });
     }

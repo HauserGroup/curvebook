@@ -15,6 +15,7 @@ pub use dag::{
     evaluate_data_sheet_calculated_variables, evaluate_data_sheet_calculated_variables_cancellable,
     evaluate_data_sheet_calculated_variables_with_budget, extract_dependencies, unlink_calculated_variable, validate_no_formula_cycle,
 };
+pub(crate) use eval::{eval_column_expr_with_rng, eval_scalar_expr_with_rng};
 pub use eval::{
     FORMULA_CANCEL_CHECK_INTERVAL, FormulaContext, FormulaEvalBudget, FormulaValue, MAX_FORMULA_ROW_OPS, MAX_MATERIALIZED_TEXT_BYTES, ScalarEnv,
     TableEvalContext, estimate_formula_row_ops, eval_column_expr, eval_column_expr_cancellable, eval_column_expr_with_budget, eval_scalar_expr,

@@ -51,6 +51,9 @@ pub(super) fn encode_page_stream<'a, 'b>(
         raw_stream_limit: budgets.raw_stream_limit,
         cumulative_stream_bytes: budgets.cumulative_stream_bytes,
         max_output_bytes: budgets.max_output_bytes,
+        path_group_open: false,
+        path_group_clip: None,
+        path_state: PdfPathGraphicsState::default(),
     };
     let mut clip_depth = 0usize;
 
@@ -60,16 +63,20 @@ pub(super) fn encode_page_stream<'a, 'b>(
                 ctx.emit_path(path, *fill, *stroke, *clip)?;
             }
             ScenePrimitive::Text(text) => {
+                ctx.close_path_group();
                 ctx.emit_text(text)?;
             }
             ScenePrimitive::RasterImage(raster) => {
+                ctx.close_path_group();
                 ctx.emit_raster_image(raster)?;
             }
             ScenePrimitive::PushClip { rect } => {
+                ctx.close_path_group();
                 ctx.push_clip(*rect)?;
                 clip_depth += 1;
             }
             ScenePrimitive::PopClip => {
+                ctx.close_path_group();
                 if clip_depth > 0 {
                     ctx.buf.push_str("Q\n");
                     clip_depth -= 1;
@@ -79,6 +86,7 @@ pub(super) fn encode_page_stream<'a, 'b>(
         ctx.check_raw_stream_budget()?;
     }
 
+    ctx.close_path_group();
     while clip_depth > 0 {
         ctx.buf.push_str("Q\n");
         clip_depth -= 1;
@@ -86,6 +94,34 @@ pub(super) fn encode_page_stream<'a, 'b>(
     ctx.check_raw_stream_budget()?;
 
     Ok((ctx.buf, ctx.used))
+}
+
+/// Tracked PDF graphics state inside an open path `q ... Q` group (`CB-1160`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PdfPathGraphicsState {
+    fill_alpha: u8,
+    stroke_alpha: u8,
+    fill_color: Option<(u8, u8, u8)>,
+    stroke_color: Option<(u8, u8, u8)>,
+    line_width_bits: Option<u64>,
+    line_cap: Option<LineCap>,
+    line_join: Option<LineJoin>,
+    dash: Option<(curvebook_palette::LineDashStyle, u64)>,
+}
+
+impl Default for PdfPathGraphicsState {
+    fn default() -> Self {
+        Self {
+            fill_alpha: 255,
+            stroke_alpha: 255,
+            fill_color: None,
+            stroke_color: None,
+            line_width_bits: None,
+            line_cap: None,
+            line_join: None,
+            dash: None,
+        }
+    }
 }
 
 struct StreamCtx<'a, 'b> {
@@ -104,9 +140,20 @@ struct StreamCtx<'a, 'b> {
     raw_stream_limit: usize,
     cumulative_stream_bytes: &'b mut usize,
     max_output_bytes: usize,
+    path_group_open: bool,
+    path_group_clip: Option<RectPt>,
+    path_state: PdfPathGraphicsState,
 }
 
 impl<'a> StreamCtx<'a, '_> {
+    fn close_path_group(&mut self) {
+        if self.path_group_open {
+            self.buf.push_str("Q\n");
+            self.path_group_open = false;
+            self.path_group_clip = None;
+            self.path_state = PdfPathGraphicsState::default();
+        }
+    }
     fn check_raw_stream_budget(&self) -> Result<(), PdfError> {
         let projected = self.cumulative_raw_stream_bytes.saturating_add(self.buf.len());
         if projected > self.raw_stream_limit {
@@ -195,18 +242,28 @@ impl<'a> StreamCtx<'a, '_> {
             return Ok(());
         }
 
-        self.buf.push_str("q\n");
-        if let Some(r) = clip {
-            let [llx, lly, _, _] = validate_clip_rect(r, self.page_h, "path clip rect")?;
-            let w = norm_zero(r.width);
-            let h = norm_zero(r.height);
-            let _ = writeln!(self.buf, "{llx:.3} {lly:.3} {w:.3} {h:.3} re W n");
+        if !self.path_group_open || self.path_group_clip != clip {
+            self.close_path_group();
+            self.buf.push_str("q\n");
+            if let Some(r) = clip {
+                let [llx, lly, _, _] = validate_clip_rect(r, self.page_h, "path clip rect")?;
+                let w = norm_zero(r.width);
+                let h = norm_zero(r.height);
+                let _ = writeln!(self.buf, "{llx:.3} {lly:.3} {w:.3} {h:.3} re W n");
+            }
+            self.path_group_open = true;
+            self.path_group_clip = clip;
+            self.path_state = PdfPathGraphicsState::default();
         }
 
         self.emit_path_alpha(active_fill, active_stroke);
         if let Some(f) = active_fill {
-            write_fill_color(&mut self.buf, f.color, self.color_space);
-            self.buf.push('\n');
+            let rgb = (f.color.r, f.color.g, f.color.b);
+            if self.path_state.fill_color != Some(rgb) {
+                write_fill_color(&mut self.buf, f.color, self.color_space);
+                self.buf.push('\n');
+                self.path_state.fill_color = Some(rgb);
+            }
         }
         if let Some(st) = active_stroke {
             self.emit_stroke_style(st)?;
@@ -222,59 +279,113 @@ impl<'a> StreamCtx<'a, '_> {
             (false, true, _) => self.buf.push_str("S\n"),
             (false, false, _) => {}
         }
-        self.buf.push_str("Q\n");
         Ok(())
     }
 
     fn emit_path_alpha(&mut self, fill: Option<FillPaint>, stroke: Option<StrokePaint>) {
         match (fill, stroke) {
             (Some(f), Some(st)) => {
-                if f.color.a < 255 {
+                if self.path_state.fill_alpha != f.color.a {
                     self.used.gs_both.insert(f.color.a);
                     let _ = writeln!(self.buf, "/GSa{:03} gs", f.color.a);
+                    self.path_state.fill_alpha = f.color.a;
+                    self.path_state.stroke_alpha = f.color.a;
                 }
-                if st.color.a != f.color.a {
+                if self.path_state.stroke_alpha != st.color.a {
                     self.used.gs_stroke.insert(st.color.a);
                     let _ = writeln!(self.buf, "/GSs{:03} gs", st.color.a);
+                    self.path_state.stroke_alpha = st.color.a;
                 }
             }
-            (Some(f), None) if f.color.a < 255 => {
-                self.used.gs_both.insert(f.color.a);
-                let _ = writeln!(self.buf, "/GSa{:03} gs", f.color.a);
+            (Some(f), None) => {
+                if self.path_state.fill_alpha != f.color.a {
+                    self.used.gs_both.insert(f.color.a);
+                    let _ = writeln!(self.buf, "/GSa{:03} gs", f.color.a);
+                    self.path_state.fill_alpha = f.color.a;
+                    self.path_state.stroke_alpha = f.color.a;
+                }
             }
-            (None, Some(st)) if st.color.a < 255 => {
-                self.used.gs_both.insert(st.color.a);
-                let _ = writeln!(self.buf, "/GSa{:03} gs", st.color.a);
+            (None, Some(st)) => {
+                if self.path_state.stroke_alpha != st.color.a {
+                    self.used.gs_both.insert(st.color.a);
+                    let _ = writeln!(self.buf, "/GSa{:03} gs", st.color.a);
+                    self.path_state.fill_alpha = st.color.a;
+                    self.path_state.stroke_alpha = st.color.a;
+                }
             }
-            _ => {}
+            (None, None) => {}
         }
     }
 
     fn emit_stroke_style(&mut self, st: StrokePaint) -> Result<(), PdfError> {
-        let cap_code = match st.cap {
-            LineCap::Butt => 0,
-            LineCap::Round => 1,
-            LineCap::Square => 2,
-        };
-        let join_code = match st.join {
-            LineJoin::Miter => 0,
-            LineJoin::Round => 1,
-            LineJoin::Bevel => 2,
-        };
         let stroke_w = checked_pdf_scalar(st.width_pt, "stroke width")?;
-        write_stroke_color(&mut self.buf, st.color, self.color_space);
-        let _ = writeln!(self.buf, " {stroke_w:.3} w {cap_code} J {join_code} j");
-        let mults = st.dash.dash_multipliers();
-        if !mults.is_empty() {
-            self.buf.push('[');
-            for (idx, &m) in mults.iter().enumerate() {
-                if idx > 0 {
+        let rgb = (st.color.r, st.color.g, st.color.b);
+        let need_color = self.path_state.stroke_color != Some(rgb);
+        let w_bits = stroke_w.to_bits();
+        let need_w = self.path_state.line_width_bits != Some(w_bits);
+        let need_cap = self.path_state.line_cap != Some(st.cap);
+        let need_join = self.path_state.line_join != Some(st.join);
+
+        if need_color || need_w || need_cap || need_join {
+            let mut wrote_any = false;
+            if need_color {
+                write_stroke_color(&mut self.buf, st.color, self.color_space);
+                self.path_state.stroke_color = Some(rgb);
+                wrote_any = true;
+            }
+            if need_w {
+                if wrote_any {
                     self.buf.push(' ');
                 }
-                let dash_len = checked_pdf_scalar((m * st.width_pt).max(0.1), "stroke dash length")?;
-                let _ = write!(self.buf, "{dash_len:.3}");
+                let _ = write!(self.buf, "{stroke_w:.3} w");
+                self.path_state.line_width_bits = Some(w_bits);
+                wrote_any = true;
             }
-            self.buf.push_str("] 0 d\n");
+            if need_cap {
+                if wrote_any {
+                    self.buf.push(' ');
+                }
+                let cap_code = match st.cap {
+                    LineCap::Butt => 0,
+                    LineCap::Round => 1,
+                    LineCap::Square => 2,
+                };
+                let _ = write!(self.buf, "{cap_code} J");
+                self.path_state.line_cap = Some(st.cap);
+                wrote_any = true;
+            }
+            if need_join {
+                if wrote_any {
+                    self.buf.push(' ');
+                }
+                let join_code = match st.join {
+                    LineJoin::Miter => 0,
+                    LineJoin::Round => 1,
+                    LineJoin::Bevel => 2,
+                };
+                let _ = write!(self.buf, "{join_code} j");
+                self.path_state.line_join = Some(st.join);
+            }
+            self.buf.push('\n');
+        }
+
+        let mults = st.dash.dash_multipliers();
+        let desired_dash = (!mults.is_empty()).then_some((st.dash, w_bits));
+        if self.path_state.dash != desired_dash {
+            if mults.is_empty() {
+                self.buf.push_str("[] 0 d\n");
+            } else {
+                self.buf.push('[');
+                for (idx, &m) in mults.iter().enumerate() {
+                    if idx > 0 {
+                        self.buf.push(' ');
+                    }
+                    let dash_len = checked_pdf_scalar((m * st.width_pt).max(0.1), "stroke dash length")?;
+                    let _ = write!(self.buf, "{dash_len:.3}");
+                }
+                self.buf.push_str("] 0 d\n");
+            }
+            self.path_state.dash = desired_dash;
         }
         Ok(())
     }

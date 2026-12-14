@@ -392,18 +392,37 @@ pub fn kmeans_with_centers(
     algorithm: KMeansAlgorithm,
     max_iters: usize,
 ) -> Result<KMeansResult, StatsError> {
+    kmeans_with_centers_from_dist(rows, init_centers, algorithm, max_iters, None)
+}
+
+pub(super) fn kmeans_with_centers_from_dist(
+    rows: &[Vec<f64>],
+    init_centers: &[Vec<f64>],
+    algorithm: KMeansAlgorithm,
+    max_iters: usize,
+    dist_mat: Option<&[Vec<f64>]>,
+) -> Result<KMeansResult, StatsError> {
     let k = init_centers.len();
-    let (_n, d) = validate_kmeans_matrix(rows, k)?;
+    let (n, d) = validate_kmeans_matrix(rows, k)?;
     for c in init_centers {
         if c.len() != d {
             return Err(StatsError::DimensionMismatch { expected: d, actual: c.len() });
         }
         validate_finite_slice(c)?;
     }
+    if let Some(dm) = dist_mat
+        && dm.len() != n
+    {
+        return Err(StatsError::DimensionMismatch { expected: n, actual: dm.len() });
+    }
     let mut res = kmeans_with_centers_unchecked(rows, init_centers, algorithm, max_iters);
     if k > 1 {
-        let dist_mat = pairwise_distance_matrix(rows, ClusterDistance::Euclidean)?;
-        res.mean_silhouette = compute_mean_silhouette_from_dist(&dist_mat, &res.assignments, k);
+        if let Some(dm) = dist_mat {
+            res.mean_silhouette = compute_mean_silhouette_from_dist(dm, &res.assignments, k);
+        } else {
+            let owned = pairwise_distance_matrix(rows, ClusterDistance::Euclidean)?;
+            res.mean_silhouette = compute_mean_silhouette_from_dist(&owned, &res.assignments, k);
+        }
     }
     Ok(res)
 }
@@ -424,6 +443,25 @@ pub fn kmeans_with_algorithm(
     let _ = validate_kmeans_matrix(rows, k)?;
     let init = seed_kmeans_pp_centroids(rows, k, ClusterDistance::Euclidean, seed);
     kmeans_with_centers(rows, &init, algorithm, 100)
+}
+
+/// Variant of [`kmeans_with_algorithm`] reusing a precomputed `n x n` distance matrix and
+/// `n_distinct` count (avoids rebuilding the matrix on every `k` in a sweep).
+pub(super) fn kmeans_with_algorithm_from_dist(
+    rows: &[Vec<f64>],
+    k: usize,
+    distance: ClusterDistance,
+    algorithm: KMeansAlgorithm,
+    seed: u64,
+    dist_mat: &[Vec<f64>],
+    n_distinct: usize,
+) -> Result<KMeansResult, StatsError> {
+    if distance != ClusterDistance::Euclidean || algorithm == KMeansAlgorithm::Lloyd {
+        return super::clustering::kmeans_pp_from_dist_with_distinct(rows, k, distance, dist_mat, n_distinct, seed);
+    }
+    let _ = validate_kmeans_matrix(rows, k)?;
+    let init = seed_kmeans_pp_centroids(rows, k, ClusterDistance::Euclidean, seed);
+    kmeans_with_centers_from_dist(rows, &init, algorithm, 100, Some(dist_mat))
 }
 
 fn kmeans_multistart_core(

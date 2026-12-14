@@ -53,45 +53,93 @@ pub(crate) fn validate_project_document_with_mode(
     warnings: &mut Vec<String>,
 ) -> Result<(), FormatError> {
     if mode == ValidationMode::Normalize {
-        validate_project_document_inner_with_mode(doc, true, mode, warnings)
+        validate_post_parse_document(doc, true, false, mode, warnings)
     } else {
         validate_project_document_inner(doc, true, true)
     }
 }
 
-pub(super) fn validate_project_document_inner_with_mode(
+pub(super) fn validate_post_parse_document(
     doc: &mut ProjectDocument,
     validate_checkpoint_entries: bool,
+    sheets_already_validated: bool,
     mode: ValidationMode,
     warnings: &mut Vec<String>,
 ) -> Result<(), FormatError> {
-    if mode == ValidationMode::Normalize {
-        if let Some(location) = doc.first_non_finite_float() {
-            return Err(FormatError::NonFiniteFloat { location });
+    if let Some(location) = doc.first_non_finite_float() {
+        return Err(FormatError::NonFiniteFloat { location });
+    }
+    warnings.extend(doc.clear_dangling_selection_ids());
+
+    if !sheets_already_validated {
+        if mode == ValidationMode::Normalize {
+            validate_title_with_mode(&mut doc.title, "project title", mode, warnings)?;
+            for ds in &mut doc.data_sheets {
+                ds.validate_with_mode(mode, warnings)?;
+                ds.validate_finite_metadata_with_mode(mode, warnings)?;
+            }
+            for info in &mut doc.info_sheets {
+                info.validate_with_mode(mode, warnings)?;
+            }
+            for res in &mut doc.result_sheets {
+                res.validate_with_mode(mode, warnings)?;
+            }
+            for graph in &mut doc.graph_sheets {
+                graph.validate_with_mode(mode, warnings)?;
+            }
+            for layout in &mut doc.layout_sheets {
+                layout.validate_with_mode(mode, warnings)?;
+            }
+        } else {
+            for ds in &doc.data_sheets {
+                ds.validate()?;
+                ds.validate_finite_metadata()?;
+            }
+            for info in &doc.info_sheets {
+                info.validate()?;
+            }
+            for res in &doc.result_sheets {
+                res.validate()?;
+            }
+            for graph in &doc.graph_sheets {
+                graph.validate()?;
+            }
+            for layout in &doc.layout_sheets {
+                layout.validate()?;
+            }
         }
-        validate_title_with_mode(&mut doc.title, "project title", mode, warnings)?;
-        warnings.extend(doc.clear_dangling_selection_ids());
-        for ds in &mut doc.data_sheets {
-            ds.validate_with_mode(mode, warnings)?;
-            ds.validate_finite_metadata_with_mode(mode, warnings)?;
+        doc.validate_structural_limits()?;
+        if let Some(style) = &doc.figure_style {
+            style.validate()?;
         }
-        for info in &mut doc.info_sheets {
-            info.validate_with_mode(mode, warnings)?;
-        }
-        for res in &mut doc.result_sheets {
-            res.validate_with_mode(mode, warnings)?;
-        }
-        for graph in &mut doc.graph_sheets {
-            graph.validate_with_mode(mode, warnings)?;
-        }
-        for layout in &mut doc.layout_sheets {
-            layout.validate_with_mode(mode, warnings)?;
-        }
-        if validate_checkpoint_entries {
-            validate_checkpoints_with_mode(doc, mode, warnings)?;
+        doc.validate_axis_link_groups()?;
+    }
+
+    doc.validate_selection_ids()?;
+    for ds in &doc.data_sheets {
+        validate_exclusion_notes(ds)?;
+    }
+    for res in &doc.result_sheets {
+        validate_title(res.title())?;
+        if let Some(data) = &res.analyzable_data {
+            validate_exclusion_notes(data)?;
         }
     }
-    validate_project_document_inner(doc, validate_checkpoint_entries && mode != ValidationMode::Normalize, true)
+
+    let mut seen_asset_ids = HashSet::with_capacity(doc.image_assets.len());
+    for asset in &doc.image_assets {
+        if !seen_asset_ids.insert(asset.asset_id.as_str()) {
+            return Err(FormatError::DuplicateEntry { path: asset.asset_id.clone() });
+        }
+        validate_image_asset(asset)?;
+    }
+
+    if validate_checkpoint_entries {
+        validate_checkpoints_with_mode(doc, mode, warnings)?;
+    } else {
+        validate_checkpoints_structural(&doc.checkpoints)?;
+    }
+    detect_dependency_cycles(doc)
 }
 
 pub(super) fn validate_project_document_inner(
@@ -144,6 +192,8 @@ pub(super) fn validate_project_document_inner(
 
     if validate_checkpoint_entries {
         validate_checkpoints(doc)?;
+    } else {
+        validate_checkpoints_structural(&doc.checkpoints)?;
     }
     detect_dependency_cycles(doc)
 }
@@ -172,7 +222,9 @@ fn validate_checkpoints(doc: &ProjectDocument) -> Result<(), FormatError> {
     validate_checkpoints_strict(&doc.checkpoints)
 }
 
-pub(super) fn validate_checkpoints_strict(checkpoints: &[NamedCheckpoint]) -> Result<(), FormatError> {
+/// Cheap O(checkpoints) structural check (count, total snapshot byte cap, unique/valid IDs and
+/// metadata titles) without re-parsing each immutable `snapshot_json` (`CB-1191`).
+pub(super) fn validate_checkpoints_structural(checkpoints: &[NamedCheckpoint]) -> Result<(), FormatError> {
     if checkpoints.len() > MAX_CHECKPOINTS_PER_PROJECT {
         return Err(FormatError::Json(format!("checkpoint count {} exceeds maximum {MAX_CHECKPOINTS_PER_PROJECT}", checkpoints.len())));
     }
@@ -197,6 +249,13 @@ pub(super) fn validate_checkpoints_strict(checkpoints: &[NamedCheckpoint]) -> Re
         if total_snapshot_bytes > max_total_bytes {
             return Err(FormatError::ZipBomb { reason: format!("checkpoint snapshot_json total size exceeds limit {max_total_bytes}") });
         }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_checkpoints_strict(checkpoints: &[NamedCheckpoint]) -> Result<(), FormatError> {
+    validate_checkpoints_structural(checkpoints)?;
+    for cp in checkpoints {
         let (snapshot_doc, _) =
             decode_and_validate_document_inner(cp.snapshot_json.as_bytes(), CURRENT_SCHEMA_VERSION, false, ValidationMode::Strict)?;
         if !snapshot_doc.checkpoints.is_empty() {

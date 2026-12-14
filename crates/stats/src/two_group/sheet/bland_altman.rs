@@ -17,7 +17,9 @@ use curvebook_math::sum::SummaryMoments;
 use super::super::bland_altman::bland_altman;
 use super::super::multiple_row::MultipleRowTestEntry;
 use super::super::nonparametric::{mann_whitney_u, wilcoxon_matched_pairs};
-use super::super::parametric::{lognormal_unpaired_t_test, paired_t_test, ratio_paired_t_test_with_arm_means, unpaired_t_test, welch_t_test};
+use super::super::parametric::{
+    lognormal_unpaired_t_test_core, paired_t_test_core, ratio_paired_t_test_core_with_arm_means, unpaired_t_test_core, welch_t_test_core,
+};
 use super::extract::is_mv_numeric_response_candidate;
 use super::populate::format_multiple_row_skipped_summary;
 use crate::common::{
@@ -26,7 +28,6 @@ use crate::common::{
     opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, try_resolve_selected_indices,
 };
 use crate::error::StatsError;
-use crate::lognormal::lognormal_welch_t_test;
 use crate::multiplicity::{MultiplicityProcedure, adjust_p_values};
 
 /// Execute [`BlandAltmanSpec`] on a `Column`, `MultipleVariables`, or `Xy` [`DataSheet`] and emit a
@@ -813,25 +814,25 @@ fn run_single_row_comparison(ra: &[f64], rb: &[f64], mr: &MultipleRowTestsSpec, 
     if mr.lognormal_mode != LognormalRowTestMode::None {
         let effective_paired = mr.paired || mr.lognormal_mode == LognormalRowTestMode::RatioPaired;
         if effective_paired {
-            let (out, gm_a, gm_b) = ratio_paired_t_test_with_arm_means(ra, rb, AlternativeHypothesis::TwoSided, conf)?;
+            let (out, ratio_ci, gm_a, gm_b) = ratio_paired_t_test_core_with_arm_means(ra, rb, AlternativeHypothesis::TwoSided, conf)?;
             return Ok(SingleRowOutcome {
                 loc_a: gm_a,
                 loc_b: gm_b,
                 diff: out.mean_of_differences,
-                ratio: out.geometric_mean_ratio.or_else(|| Some(out.mean_of_differences.exp())),
-                ratio_ci: out.geometric_mean_ratio_ci.or_else(|| Some((out.ci.0.exp(), out.ci.1.exp()))),
+                ratio: Some(out.mean_of_differences.exp()),
+                ratio_ci: Some(ratio_ci),
                 stat: out.t_statistic,
                 df: out.df,
                 p_val: out.p_value,
             });
         }
-        let out = if mr.assume_equal_sd { lognormal_unpaired_t_test(ra, rb, true, conf)? } else { lognormal_welch_t_test(ra, rb, true, conf)? };
+        let (out, ratio_ci) = lognormal_unpaired_t_test_core(ra, rb, AlternativeHypothesis::TwoSided, conf, mr.assume_equal_sd)?;
         return Ok(SingleRowOutcome {
             loc_a: out.mean_a.exp(),
             loc_b: out.mean_b.exp(),
             diff: out.difference,
-            ratio: out.geometric_mean_ratio.or_else(|| Some(out.difference.exp())),
-            ratio_ci: out.geometric_mean_ratio_ci.or_else(|| Some((out.ci.0.exp(), out.ci.1.exp()))),
+            ratio: Some(out.difference.exp()),
+            ratio_ci: Some(ratio_ci),
             stat: out.t_statistic,
             df: out.df,
             p_val: out.p_value,
@@ -853,7 +854,7 @@ fn run_single_row_comparison(ra: &[f64], rb: &[f64], mr: &MultipleRowTestsSpec, 
         });
     }
     if mr.paired {
-        let out = paired_t_test(ra, rb, true, conf)?;
+        let out = paired_t_test_core(ra, rb, AlternativeHypothesis::TwoSided)?;
         let ma = SummaryMoments::from_slice(ra)?.mean;
         let mb = SummaryMoments::from_slice(rb)?.mean;
         return Ok(SingleRowOutcome {
@@ -882,7 +883,11 @@ fn run_single_row_comparison(ra: &[f64], rb: &[f64], mr: &MultipleRowTestsSpec, 
             p_val: out.p_value,
         });
     }
-    let out = if mr.assume_equal_sd { unpaired_t_test(ra, rb, true, conf)? } else { welch_t_test(ra, rb, true, conf)? };
+    let out = if mr.assume_equal_sd {
+        unpaired_t_test_core(ra, rb, AlternativeHypothesis::TwoSided)?
+    } else {
+        welch_t_test_core(ra, rb, AlternativeHypothesis::TwoSided)?
+    };
     Ok(SingleRowOutcome {
         loc_a: out.mean_a,
         loc_b: out.mean_b,

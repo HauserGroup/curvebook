@@ -17,7 +17,7 @@ use crate::error::FormatError;
 
 use super::io::clamp_peek_schema_version;
 use super::migration::{migrate_document_json, migrate_v8_streamed_data_sheets};
-use super::validation::{MAX_CHECKPOINTS_PER_PROJECT, validate_project_document_inner, validate_project_document_inner_with_mode};
+use super::validation::{MAX_CHECKPOINTS_PER_PROJECT, validate_post_parse_document};
 use super::{ASSETS_DIR, AssetManifestEntry};
 
 const MAX_MIGRATION_JSON_NODES: usize = 1_000_000;
@@ -36,6 +36,61 @@ const MAX_SINGLE_MAP_KEYS: usize = 100_000;
 pub(super) struct DocumentSchemaPeek {
     #[serde(default)]
     pub(super) schema_version: Option<u64>,
+}
+
+/// Fast bounded prefix scan for `"schema_version": <uint>` as the first key of a JSON object
+/// (`CB-1195`). Returns `None` if not found within the leading 512 bytes so callers fall back to
+/// full `DocumentSchemaPeek` parsing.
+pub(super) fn peek_schema_version_prefix(bytes: &[u8]) -> Option<u32> {
+    let slice = bytes.get(..bytes.len().min(512))?;
+    let mut i = 0_usize;
+    if slice.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        i = 3;
+    }
+    let skip_ws = |idx: &mut usize| {
+        while let Some(&b) = slice.get(*idx) {
+            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                *idx += 1;
+            } else {
+                break;
+            }
+        }
+    };
+    skip_ws(&mut i);
+    if slice.get(i).copied() != Some(b'{') {
+        return None;
+    }
+    i += 1;
+    skip_ws(&mut i);
+    const KEY: &[u8] = b"\"schema_version\"";
+    if !slice.get(i..)?.starts_with(KEY) {
+        return None;
+    }
+    i += KEY.len();
+    skip_ws(&mut i);
+    if slice.get(i).copied() != Some(b':') {
+        return None;
+    }
+    i += 1;
+    skip_ws(&mut i);
+    let num_start = i;
+    while let Some(&b) = slice.get(i) {
+        if b.is_ascii_digit() {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    if i == num_start {
+        return None;
+    }
+    let digits = std::str::from_utf8(slice.get(num_start..i)?).ok()?;
+    let next = slice.get(i).copied()?;
+    if !matches!(next, b',' | b'}' | b' ' | b'\t' | b'\r' | b'\n') {
+        return None;
+    }
+    let raw = digits.parse::<u64>().ok().unwrap_or(u64::MAX);
+    Some(clamp_peek_schema_version(raw))
 }
 
 struct JsonDomBudget {
@@ -1465,7 +1520,16 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentDocumentSeed<'_> {
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
-                        "schema_version" => schema_version = Some(map.next_value()?),
+                        "schema_version" => {
+                            let raw: u64 = map.next_value()?;
+                            let v = clamp_peek_schema_version(raw);
+                            if v > CURRENT_SCHEMA_VERSION {
+                                return Err(serde::de::Error::custom(format!(
+                                    "unsupported schema_version {v} (max supported {CURRENT_SCHEMA_VERSION})"
+                                )));
+                            }
+                            schema_version = Some(v);
+                        }
                         "title" => title = Some(map.next_value()?),
                         "data_sheets" => {
                             self.0.saw_data_sheets_key = true;
@@ -1709,16 +1773,21 @@ pub(super) fn parse_and_migrate_document_with_mode(
     doc_bytes: &[u8],
     manifest_schema_version: u32,
     mode: ValidationMode,
-) -> Result<(ProjectDocument, Vec<String>), FormatError> {
+) -> Result<(ProjectDocument, Vec<String>, bool), FormatError> {
     let mut warnings = Vec::new();
-    let peek: DocumentSchemaPeek = serde_json::from_slice(doc_bytes).map_err(|err| FormatError::json_context(super::DOCUMENT_PATH, &err))?;
-    let doc_version = peek.schema_version.map(clamp_peek_schema_version).unwrap_or(manifest_schema_version);
+    let prefix_version = peek_schema_version_prefix(doc_bytes);
+    let (doc_version, has_explicit_version) = if let Some(v) = prefix_version {
+        (v, true)
+    } else {
+        let peek: DocumentSchemaPeek = serde_json::from_slice(doc_bytes).map_err(|err| FormatError::json_context(super::DOCUMENT_PATH, &err))?;
+        (peek.schema_version.map(clamp_peek_schema_version).unwrap_or(manifest_schema_version), peek.schema_version.is_some())
+    };
     if doc_version > CURRENT_SCHEMA_VERSION {
         return Err(FormatError::UnsupportedSchemaVersion { version: doc_version, max_supported: CURRENT_SCHEMA_VERSION });
     }
-    if doc_version == CURRENT_SCHEMA_VERSION && peek.schema_version.is_some() {
+    if doc_version == CURRENT_SCHEMA_VERSION && has_explicit_version {
         let doc = parse_current_document(doc_bytes, mode, &mut warnings)?;
-        Ok((doc, warnings))
+        Ok((doc, warnings, true))
     } else {
         let streamed = match parse_streamed_document_outcome_with_mode(doc_bytes, mode) {
             StreamedDocumentOutcome::Parsed(doc) => *doc,
@@ -1736,7 +1805,7 @@ pub(super) fn parse_and_migrate_document_with_mode(
         }
         let migrated_value = migrate_document_json(streamed.meta_doc, doc_version)?;
         let doc = finalize_and_migrate_streamed_document(migrated_value, streamed.heavy, doc_version, mode, &mut warnings)?;
-        Ok((doc, warnings))
+        Ok((doc, warnings, false))
     }
 }
 
@@ -1791,12 +1860,7 @@ pub(super) fn decode_and_validate_document_inner(
     validate_checkpoint_entries: bool,
     mode: ValidationMode,
 ) -> Result<(ProjectDocument, Vec<String>), FormatError> {
-    let (mut doc, mut warnings) = parse_and_migrate_document_with_mode(doc_bytes, manifest_schema_version, mode)?;
-    if mode == ValidationMode::Normalize {
-        validate_project_document_inner_with_mode(&mut doc, validate_checkpoint_entries, mode, &mut warnings)?;
-    } else {
-        warnings.extend(doc.clear_dangling_selection_ids());
-        validate_project_document_inner(&doc, validate_checkpoint_entries, true)?;
-    }
+    let (mut doc, mut warnings, sheets_already_validated) = parse_and_migrate_document_with_mode(doc_bytes, manifest_schema_version, mode)?;
+    validate_post_parse_document(&mut doc, validate_checkpoint_entries, sheets_already_validated, mode, &mut warnings)?;
     Ok((doc, warnings))
 }

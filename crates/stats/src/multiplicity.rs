@@ -43,6 +43,8 @@
 //!   replications. *Biometrics*, 12(3), 307-310. doi:10.2307/3001469.
 //! - Maxwell, S. E., & Delaney, H. D. (2004). *Designing Experiments and Analyzing Data: A Model
 //!   Comparison Perspective* (2nd ed.). Lawrence Erlbaum Associates.
+//! - Meijer, R. J., Krebs, T. J. P., & Goeman, J. J. (2019). Hommel's procedure in linear time.
+//!   *Biometrical Journal*, 61(3), 735-747. doi:10.1002/bimj.201700316.
 //! - Newman, D. (1939). The distribution of range in samples from a normal population, expressed in
 //!   terms of an independent estimate of standard deviation. *Biometrika*, 31(1-2), 20-30.
 //!   doi:10.1093/biomet/31.1-2.20.
@@ -498,15 +500,23 @@ fn hochberg_adjust_finite(raw_p: &[f64]) -> Vec<f64> {
 /// `j in 1..=m`, the maximizing subset containing `r` is `{m - j + 1, ..., m}` when
 /// `r >= m - j + 1` (yielding `c_j = min_{1 <= k <= j} j * p_(m - j + k) / k`) and
 /// `{r} U {m - j + 2, ..., m}` when `r < m - j + 1` (yielding `min(j * p_(r), d_j)` where
-/// `d_j = min_{2 <= k <= j} j * p_(m - j + k) / k`). Controls FWER under independent or
-/// positively dependent tests (Sarkar & Chang 1997; Sarkar 1998); use [`adjust_holm_bonferroni`]
-/// under arbitrary dependence. Non-finite entries (`NaN`, `±Inf`) remain `NaN` and are excluded
-/// from `m`.
+/// `d_j = min_{2 <= k <= j} j * p_(m - j + k) / k`). Evaluated in `O(m)` time after sorting via
+/// the lower-convex-hull algorithm of Meijer, Krebs & Goeman (2019). Controls FWER under
+/// independent or positively dependent tests (Sarkar & Chang 1997; Sarkar 1998); use
+/// [`adjust_holm_bonferroni`] under arbitrary dependence. Non-finite entries (`NaN`, `±Inf`)
+/// remain `NaN` and are excluded from `m`.
 #[must_use]
 pub fn adjust_hommel(raw_p: &[f64]) -> Vec<f64> {
     with_finite_pvalues(raw_p, hommel_adjust_finite)
 }
 
+/// Linear-time (post-sort) Hommel adjustment (Meijer, Krebs & Goeman 2019).
+///
+/// Phase 1 computes `d_j = min_{2 <= k <= j} j * p_(m - j + k) / k` and `c_j = min(j * p_(m - j), d_j)`
+/// for `j = 2..=m` in `O(m)` time by maintaining the lower convex hull of `(idx, p_idx)` from right
+/// to left and advancing the minimum-slope tangent pointer monotonically leftward.
+/// Phase 2 computes `max_{1 <= j <= m - r} min(j * p_r, d_j)` for all `r` in `O(m)` time using a
+/// monotone decreasing stack of `(j, d_j)` pairs and a monotone crossover pointer as `p_r` decreases.
 fn hommel_adjust_finite(raw_p: &[f64]) -> Vec<f64> {
     let m = raw_p.len();
     if m == 0 {
@@ -515,7 +525,8 @@ fn hommel_adjust_finite(raw_p: &[f64]) -> Vec<f64> {
     let mut order: Vec<(usize, f64)> = raw_p.iter().copied().enumerate().map(|(i, p)| (i, p.clamp_or_lo(0.0, 1.0))).collect();
     order.sort_by(|a, b| a.1.total_cmp(&b.1));
 
-    let mut sorted_adj: Vec<f64> = order.iter().map(|&(_, p)| p).collect();
+    // Phase 1: lower convex hull for `d_j` and `c_by_start[m - j]`.
+    let mut d_by_j = vec![f64::INFINITY; m + 1];
     let mut c_by_start = vec![0.0_f64; m];
     if let Some(&(_, p_last)) = order.last()
         && let Some(slot) = c_by_start.last_mut()
@@ -523,34 +534,90 @@ fn hommel_adjust_finite(raw_p: &[f64]) -> Vec<f64> {
         *slot = p_last;
     }
 
+    let mut hull: Vec<usize> = Vec::with_capacity(m);
+    let mut head = 0_usize;
     for j in 2..=m {
         let start = m - j;
-        let jf = j as f64;
-        let mut d_j = f64::INFINITY;
-        for k in 2..=j {
-            if let Some(&(_, pk)) = order.get(start + k - 1) {
-                d_j = d_j.min(jf * pk / (k as f64));
+        let new_idx = start + 1;
+        let p_new = order[new_idx].1;
+        // Pop points lying on or above the segment from `(new_idx, p_new)` to `(prev, p_prev)`.
+        while hull.len() >= head + 2 {
+            let mid = hull[hull.len() - 1];
+            let prev = hull[hull.len() - 2];
+            let p_mid = order[mid].1;
+            let p_prev = order[prev].1;
+            let lhs = (p_mid - p_new) * ((prev - new_idx) as f64);
+            let rhs = (p_prev - p_new) * ((mid - new_idx) as f64);
+            if lhs >= rhs {
+                hull.pop();
+            } else {
+                break;
             }
         }
-        let c_j = order.get(start).map_or(d_j, |&(_, p_start)| (jf * p_start).min(d_j));
-        if let Some(slot) = c_by_start.get_mut(start) {
-            *slot = c_j;
+        hull.push(new_idx);
+
+        // Advance tangent pointer `head` leftward while the next hull point has <= slope from `(start - 1, 0)`.
+        while head + 1 < hull.len() {
+            let h0 = hull[head];
+            let h1 = hull[head + 1];
+            let s0 = order[h0].1 / ((h0 - start + 1) as f64);
+            let s1 = order[h1].1 / ((h1 - start + 1) as f64);
+            if s1 <= s0 {
+                head += 1;
+            } else {
+                break;
+            }
         }
-        for r in 0..start {
-            if let (Some(&(_, pr)), Some(adj_r)) = (order.get(r), sorted_adj.get_mut(r)) {
-                let cand = (jf * pr).min(d_j);
-                if cand > *adj_r {
-                    *adj_r = cand;
+
+        let best = hull[head];
+        let jf = j as f64;
+        let d_j = jf * order[best].1 / ((best - start + 1) as f64);
+        d_by_j[j] = d_j;
+        c_by_start[start] = (jf * order[start].1).min(d_j);
+    }
+
+    // Phase 2: for `r` from `m - 1` down to `0` (`J = m - r` from `1` up to `m`),
+    // maintain stack of `(j, d_j)` with strictly increasing `j` and strictly decreasing `d_j`.
+    let mut sorted_adj = vec![0.0_f64; m];
+    let mut stack: Vec<(usize, f64)> = Vec::with_capacity(m);
+    stack.push((1_usize, f64::INFINITY));
+    let mut u_ptr = 0_usize;
+
+    for r in (0..m).rev() {
+        let j_cur = m - r;
+        if j_cur >= 2 {
+            let d_cur = d_by_j[j_cur];
+            while let Some(&(_, d_top)) = stack.last() {
+                if d_top <= d_cur {
+                    stack.pop();
+                } else {
+                    break;
                 }
             }
+            stack.push((j_cur, d_cur));
+            if u_ptr >= stack.len() {
+                u_ptr = stack.len().saturating_sub(1);
+            }
         }
+        let pr = order[r].1;
+        while u_ptr + 1 < stack.len() {
+            let (j_next, d_next) = stack[u_ptr + 1];
+            if (j_next as f64) * pr <= d_next {
+                u_ptr += 1;
+            } else {
+                break;
+            }
+        }
+        let mut best = (stack[u_ptr].0 as f64) * pr;
+        if let Some(&(_, d_next)) = stack.get(u_ptr + 1) {
+            best = best.max(d_next);
+        }
+        sorted_adj[r] = best;
     }
 
     let mut prefix_max_c = 0.0_f64;
     for (r, adj_r) in sorted_adj.iter_mut().enumerate() {
-        if let Some(&c_val) = c_by_start.get(r) {
-            prefix_max_c = prefix_max_c.max(c_val);
-        }
+        prefix_max_c = prefix_max_c.max(c_by_start[r]);
         *adj_r = (*adj_r).max(prefix_max_c).clamp_or_lo(0.0, 1.0);
     }
 
@@ -1911,5 +1978,92 @@ mod holm_duncan_tests {
             ],
         );
         Ok(())
+    }
+
+    /// Reference `O(m^2)` Hommel (1988) closed-testing implementation kept as a test oracle for
+    /// the linear-time Meijer, Krebs & Goeman (2019) implementation.
+    fn hommel_adjust_quadratic_oracle(raw_p: &[f64]) -> Vec<f64> {
+        use curvebook_math::SafeClamp;
+        let m = raw_p.len();
+        if m == 0 {
+            return Vec::new();
+        }
+        let mut order: Vec<(usize, f64)> = raw_p.iter().copied().enumerate().map(|(i, p)| (i, p.clamp_or_lo(0.0, 1.0))).collect();
+        order.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let mut sorted_adj: Vec<f64> = order.iter().map(|&(_, p)| p).collect();
+        let mut c_by_start = vec![0.0_f64; m];
+        c_by_start[m - 1] = order[m - 1].1;
+        for j in 2..=m {
+            let start = m - j;
+            let jf = j as f64;
+            let mut d_j = f64::INFINITY;
+            for k in 2..=j {
+                d_j = d_j.min(jf * order[start + k - 1].1 / (k as f64));
+            }
+            c_by_start[start] = (jf * order[start].1).min(d_j);
+            for r in 0..start {
+                let cand = (jf * order[r].1).min(d_j);
+                if cand > sorted_adj[r] {
+                    sorted_adj[r] = cand;
+                }
+            }
+        }
+        let mut prefix_max_c = 0.0_f64;
+        for (r, adj_r) in sorted_adj.iter_mut().enumerate() {
+            prefix_max_c = prefix_max_c.max(c_by_start[r]);
+            *adj_r = (*adj_r).max(prefix_max_c).clamp_or_lo(0.0, 1.0);
+        }
+        let mut out = vec![0.0_f64; m];
+        for (&(orig_idx, _), adj) in order.iter().zip(sorted_adj) {
+            out[orig_idx] = adj;
+        }
+        out
+    }
+
+    #[test]
+    fn linear_hommel_matches_quadratic_oracle_on_random_tied_and_edge_cases() {
+        let edge_cases: &[&[f64]] = &[
+            &[],
+            &[0.03],
+            &[0.0, 0.0, 0.0],
+            &[1.0, 1.0, 1.0, 1.0],
+            &[0.001, 0.002, 0.9],
+            &[0.01, 0.01, 0.01, 0.04, 0.04, 0.5, 0.5, 0.99],
+            &[0.05, 0.001, 0.02, 0.02, 0.8, 0.0001, 0.3, 0.04],
+        ];
+        for (case_idx, case) in edge_cases.iter().enumerate() {
+            let fast = super::hommel_adjust_finite(case);
+            let slow = hommel_adjust_quadratic_oracle(case);
+            assert_eq!(fast.len(), slow.len(), "case {case_idx}");
+            for (i, (&f, &s)) in fast.iter().zip(&slow).enumerate() {
+                assert!((f - s).abs() <= 1e-14, "case {case_idx} idx {i}: fast={f} slow={s}");
+            }
+        }
+
+        // Deterministic PRNG tests across varied sizes and distributions (uniform, log-uniform, heavy ties).
+        let mut state: u64 = 0x5EED_C0DE_1243_0001;
+        let mut next_u64 = || -> u64 {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            state
+        };
+        for m in [2_usize, 3, 5, 10, 25, 64, 150] {
+            for mode in 0..3 {
+                let mut raw = Vec::with_capacity(m);
+                for _ in 0..m {
+                    let u = ((next_u64() >> 11) as f64) / ((1_u64 << 53) as f64);
+                    let p = match mode {
+                        0 => u,
+                        1 => 10.0_f64.powf(-6.0 * u),
+                        _ => ((u * 8.0).floor() / 8.0).min(1.0),
+                    };
+                    raw.push(p);
+                }
+                let fast = super::hommel_adjust_finite(&raw);
+                let slow = hommel_adjust_quadratic_oracle(&raw);
+                for (i, (&f, &s)) in fast.iter().zip(&slow).enumerate() {
+                    assert!((f - s).abs() <= 1e-14, "m={m} mode={mode} idx={i}: fast={f} slow={s}");
+                }
+            }
+        }
     }
 }

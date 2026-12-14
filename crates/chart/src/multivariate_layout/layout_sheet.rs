@@ -486,6 +486,15 @@ pub(crate) fn compile_layout_scene_with_typography(
         align_placed_panel_origins(&mut panels, &compiled_graphs, legacy_v1);
     }
 
+    let mut remaining_uses = vec![0_usize; compiled_graphs.len()];
+    for panel in &panels {
+        if let Some(idx) = panel.cache_idx
+            && let Some(slot) = remaining_uses.get_mut(idx)
+        {
+            *slot += 1;
+        }
+    }
+
     let mut extra_table_work: usize = 0;
     let mut layout_image_pixels: u64 = 0;
     let mut image_cache = crate::image_decode::DecodedImageCache::default();
@@ -493,8 +502,16 @@ pub(crate) fn compile_layout_scene_with_typography(
         match entry {
             LayoutPaintOrder::Panel(p_idx) => {
                 let Some(panel) = panels.get(p_idx) else { continue };
-                let sub = panel.cache_idx.and_then(|idx| compiled_graphs.get(idx)).and_then(|entry| entry.scene.as_ref());
-                emit_placed_panel(&mut scene, doc, panel, sub, &mut layout_image_pixels)?;
+                let is_last_use = panel.cache_idx.is_some_and(|idx| {
+                    if let Some(slot) = remaining_uses.get_mut(idx) {
+                        *slot = slot.saturating_sub(1);
+                        *slot == 0
+                    } else {
+                        false
+                    }
+                });
+                let sub = panel.cache_idx.and_then(|idx| compiled_graphs.get_mut(idx)).and_then(|entry| entry.scene.as_mut());
+                emit_placed_panel(&mut scene, doc, panel, sub, is_last_use, &mut layout_image_pixels)?;
             }
             LayoutPaintOrder::Other(LayoutItem::LiveTable { source_sheet_id, tab_id, bounds_pt, selected_rows, selected_cols, style, .. }) => {
                 render_styled_embedded_table_with_typography(
@@ -716,15 +733,16 @@ fn emit_placed_panel(
     scene: &mut ChartScene,
     doc: &ProjectDocument,
     panel: &PlacedPanel,
-    sub_scene: Option<&ChartScene>,
+    sub_scene: Option<&mut ChartScene>,
+    is_last_use: bool,
     image_pixels: &mut u64,
 ) -> Result<(), ChartError> {
     let badge_prims = usize::from(panel.badge.is_some());
-    let content_prims = sub_scene.map_or(1, |sub| usize::from(sub.background.is_some()).saturating_add(sub.primitives.len()));
+    let content_prims = sub_scene.as_deref().map_or(1, |sub| usize::from(sub.background.is_some()).saturating_add(sub.primitives.len()));
     let added_prims = 2_usize.saturating_add(content_prims).saturating_add(badge_prims);
     check_layout_primitive_budget(scene.primitives.len(), added_prims, "layout panel")?;
 
-    if let Some(sub) = sub_scene {
+    if let Some(sub) = sub_scene.as_deref() {
         let next_points = scene.plotted_points.len().saturating_add(sub.plotted_points.len());
         if next_points > MAX_LAYOUT_PRIMITIVES {
             return Err(ChartError::ResourceLimit {
@@ -745,36 +763,82 @@ fn emit_placed_panel(
                 clip: None,
             });
         }
-        for prim in &sub.primitives {
-            if let ScenePrimitive::RasterImage(img) = prim {
-                let declared_px = u64::from(img.pixel_size.0).saturating_mul(u64::from(img.pixel_size.1));
-                let buf_px = (img.rgba.len() / 4) as u64;
-                let px = declared_px.max(buf_px);
-                let next = image_pixels.saturating_add(px);
-                if next > MAX_IMAGE_PIXELS {
-                    scene.warnings.push(ChartWarning::new(
-                        "embedded_image_budget_exceeded",
-                        format!("panel {} embedded image `{}` exceeds cumulative pixel budget {MAX_IMAGE_PIXELS}", panel.panel_idx + 1, img.asset_id),
-                    ));
-                    continue;
+        if is_last_use {
+            // Move primitives, raster buffers, hover metadata, and warnings in place (`CB-1163`).
+            // Keep `sub.plot_rect_pt`, `width_pt`, `height_pt` intact for `emit_grid_edge_labels`.
+            let sub_prims = std::mem::take(&mut sub.primitives);
+            scene.primitives.reserve(sub_prims.len());
+            for mut prim in sub_prims {
+                if let ScenePrimitive::RasterImage(ref img) = prim {
+                    let declared_px = u64::from(img.pixel_size.0).saturating_mul(u64::from(img.pixel_size.1));
+                    let buf_px = (img.rgba.len() / 4) as u64;
+                    let px = declared_px.max(buf_px);
+                    let next = image_pixels.saturating_add(px);
+                    if next > MAX_IMAGE_PIXELS {
+                        scene.warnings.push(ChartWarning::new(
+                            "embedded_image_budget_exceeded",
+                            format!(
+                                "panel {} embedded image `{}` exceeds cumulative pixel budget {MAX_IMAGE_PIXELS}",
+                                panel.panel_idx + 1,
+                                img.asset_id
+                            ),
+                        ));
+                        continue;
+                    }
+                    *image_pixels = next;
                 }
-                *image_pixels = next;
+                transform_primitive_in_place(&mut prim, panel.tx, panel.ty, panel.scale);
+                scene.primitives.push(prim);
             }
-            scene.primitives.push(transform_primitive(prim, panel.tx, panel.ty, panel.scale));
+            let sub_points = std::mem::take(&mut sub.plotted_points);
+            scene.plotted_points.reserve(sub_points.len());
+            for mut p in sub_points {
+                p.center_pt = transform_point(p.center_pt, panel.tx, panel.ty, panel.scale);
+                p.radius_pt = (p.radius_pt * panel.scale).max(2.0);
+                scene.plotted_points.push(p);
+            }
+            for w in std::mem::take(&mut sub.warnings) {
+                scene.warnings.push(ChartWarning::new(w.code, format!("panel {}: {}", panel.panel_idx + 1, w.message)));
+            }
+            scene.custom_bracket_labels.extend(std::mem::take(&mut sub.custom_bracket_labels));
+        } else {
+            scene.primitives.reserve(sub.primitives.len());
+            for prim in &sub.primitives {
+                if let ScenePrimitive::RasterImage(img) = prim {
+                    let declared_px = u64::from(img.pixel_size.0).saturating_mul(u64::from(img.pixel_size.1));
+                    let buf_px = (img.rgba.len() / 4) as u64;
+                    let px = declared_px.max(buf_px);
+                    let next = image_pixels.saturating_add(px);
+                    if next > MAX_IMAGE_PIXELS {
+                        scene.warnings.push(ChartWarning::new(
+                            "embedded_image_budget_exceeded",
+                            format!(
+                                "panel {} embedded image `{}` exceeds cumulative pixel budget {MAX_IMAGE_PIXELS}",
+                                panel.panel_idx + 1,
+                                img.asset_id
+                            ),
+                        ));
+                        continue;
+                    }
+                    *image_pixels = next;
+                }
+                scene.primitives.push(transform_primitive(prim, panel.tx, panel.ty, panel.scale));
+            }
+            scene.plotted_points.reserve(sub.plotted_points.len());
+            for p in &sub.plotted_points {
+                scene.plotted_points.push(PlottedPointMeta {
+                    center_pt: transform_point(p.center_pt, panel.tx, panel.ty, panel.scale),
+                    radius_pt: (p.radius_pt * panel.scale).max(2.0),
+                    source_cell: p.source_cell.clone(),
+                    series_label: p.series_label.clone(),
+                    value_summary: p.value_summary.clone(),
+                });
+            }
+            for w in &sub.warnings {
+                scene.warnings.push(ChartWarning::new(w.code.clone(), format!("panel {}: {}", panel.panel_idx + 1, w.message)));
+            }
+            scene.custom_bracket_labels.extend(sub.custom_bracket_labels.iter().cloned());
         }
-        for p in &sub.plotted_points {
-            scene.plotted_points.push(PlottedPointMeta {
-                center_pt: transform_point(p.center_pt, panel.tx, panel.ty, panel.scale),
-                radius_pt: (p.radius_pt * panel.scale).max(2.0),
-                source_cell: p.source_cell.clone(),
-                series_label: p.series_label.clone(),
-                value_summary: p.value_summary.clone(),
-            });
-        }
-        for w in &sub.warnings {
-            scene.warnings.push(ChartWarning::new(w.code.clone(), format!("panel {}: {}", panel.panel_idx + 1, w.message)));
-        }
-        scene.custom_bracket_labels.extend(sub.custom_bracket_labels.iter().cloned());
     } else {
         scene.primitives.push(ScenePrimitive::Path {
             path: Path2D::rect(bounds),
@@ -806,6 +870,52 @@ fn transform_point(p: PointPt, tx: f64, ty: f64, s: f64) -> PointPt {
 
 fn transform_rect(r: RectPt, tx: f64, ty: f64, s: f64) -> RectPt {
     RectPt::new(tx + r.x * s, ty + r.y * s, r.width * s, r.height * s)
+}
+
+fn transform_primitive_in_place(prim: &mut ScenePrimitive, tx: f64, ty: f64, s: f64) {
+    match prim {
+        ScenePrimitive::Path { path, stroke, clip, .. } => {
+            for cmd in &mut path.commands {
+                match cmd {
+                    PathCmd::MoveTo(p) | PathCmd::LineTo(p) => *p = transform_point(*p, tx, ty, s),
+                    PathCmd::QuadTo { control, to } => {
+                        *control = transform_point(*control, tx, ty, s);
+                        *to = transform_point(*to, tx, ty, s);
+                    }
+                    PathCmd::CubicTo { c1, c2, to } => {
+                        *c1 = transform_point(*c1, tx, ty, s);
+                        *c2 = transform_point(*c2, tx, ty, s);
+                        *to = transform_point(*to, tx, ty, s);
+                    }
+                    PathCmd::Close => {}
+                }
+            }
+            if let Some(st) = stroke {
+                st.width_pt = (st.width_pt * s).max(0.25);
+            }
+            if let Some(c) = clip {
+                *c = transform_rect(*c, tx, ty, s);
+            }
+        }
+        ScenePrimitive::Text(t) => {
+            t.anchor_pt = transform_point(t.anchor_pt, tx, ty, s);
+            t.font_size_pt = (t.font_size_pt * s).max(4.0);
+        }
+        ScenePrimitive::RasterImage(img) => {
+            img.bounds_pt = transform_rect(img.bounds_pt, tx, ty, s);
+            img.crop.left_pt *= s;
+            img.crop.right_pt *= s;
+            img.crop.top_pt *= s;
+            img.crop.bottom_pt *= s;
+            if let Some(c) = &mut img.clip {
+                *c = transform_rect(*c, tx, ty, s);
+            }
+        }
+        ScenePrimitive::PushClip { rect } => {
+            *rect = transform_rect(*rect, tx, ty, s);
+        }
+        ScenePrimitive::PopClip => {}
+    }
 }
 
 fn transform_primitive(prim: &ScenePrimitive, tx: f64, ty: f64, s: f64) -> ScenePrimitive {

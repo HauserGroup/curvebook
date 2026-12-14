@@ -93,19 +93,38 @@ pub fn exact_binomial_median_ci(values: &[f64], confidence: ConfidenceLevel) -> 
         return Err(StatsError::InsufficientSampleSize { context: "exact binomial median CI", required: 3, actual: n });
     }
     let sorted = sorted_finite(values);
+    exact_binomial_median_ci_sorted(&sorted, confidence)
+}
+
+/// Compute the exact nonparametric binomial confidence interval for the median from an
+/// already-sorted ascending finite slice in `O(log n)` incomplete-beta evaluations.
+pub fn exact_binomial_median_ci_sorted(sorted: &[f64], confidence: ConfidenceLevel) -> Result<MedianCi, StatsError> {
+    validate_finite_slice(sorted)?;
+    let n = sorted.len();
+    if n < 3 {
+        return Err(StatsError::InsufficientSampleSize { context: "exact binomial median CI", required: 3, actual: n });
+    }
     let target = confidence.percent() / 100.0;
 
     let half_n = n / 2;
     let mut best_r = 0_usize;
     let mut best_cov = (1.0 - 2.0 * binomial_half_cdf(0, n)?).clamp_or_lo(0.0, 1.0);
 
-    for r in 1..half_n {
-        let cov = (1.0 - 2.0 * binomial_half_cdf(r, n)?).clamp_or_lo(0.0, 1.0);
-        if cov >= target {
-            best_r = r;
-            best_cov = cov;
-        } else {
-            break;
+    // Coverage `1 - 2 * P(Bin(n, 0.5) <= r)` is monotone non-increasing in `r`, so bisect
+    // for the largest `r in [0, half_n)` with `cov(r) >= target`.
+    if half_n > 1 && best_cov >= target {
+        let mut lo = 0_usize;
+        let mut hi = half_n;
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2;
+            let cov = (1.0 - 2.0 * binomial_half_cdf(mid, n)?).clamp_or_lo(0.0, 1.0);
+            if cov >= target {
+                lo = mid;
+                best_r = mid;
+                best_cov = cov;
+            } else {
+                hi = mid;
+            }
         }
     }
 
@@ -424,31 +443,44 @@ pub fn summarize_column_with_options(
     quantile_estimator: QuantileEstimator,
 ) -> Result<DescriptiveSummary, StatsError> {
     validate_finite_slice(values)?;
+    let sorted = sorted_finite(values);
+    summarize_column_with_sorted(label, values, &sorted, excluded_count, confidence, custom_upper_percentile, quantile_estimator)
+}
+
+/// Internal variant of [`summarize_column_with_options`] reusing an already-sorted copy of `values`.
+pub(crate) fn summarize_column_with_sorted(
+    label: impl Into<String>,
+    values: &[f64],
+    sorted: &[f64],
+    excluded_count: usize,
+    confidence: ConfidenceLevel,
+    custom_upper_percentile: Option<f64>,
+    quantile_estimator: QuantileEstimator,
+) -> Result<DescriptiveSummary, StatsError> {
     let label = label.into();
     let n = values.len();
-    let sorted = sorted_finite(values);
     let min = sorted[0];
     let max = sorted[n - 1];
     let range = max - min;
     let (q1, median, q3) = match quantile_estimator {
-        QuantileEstimator::HyndmanFanType6 => quartiles_hinge(&sorted).ok_or(StatsError::EmptyInput)?,
+        QuantileEstimator::HyndmanFanType6 => quartiles_hinge(sorted).ok_or(StatsError::EmptyInput)?,
         QuantileEstimator::HarrellDavis => (
-            quantile_harrell_davis_sorted(&sorted, 0.25)?,
-            quantile_harrell_davis_sorted(&sorted, 0.5)?,
-            quantile_harrell_davis_sorted(&sorted, 0.75)?,
+            quantile_harrell_davis_sorted(sorted, 0.25)?,
+            quantile_harrell_davis_sorted(sorted, 0.5)?,
+            quantile_harrell_davis_sorted(sorted, 0.75)?,
         ),
     };
     let iqr = q3 - q1;
 
-    let (custom_lower_percentile, custom_upper_percentile) = compute_custom_percentiles(&sorted, custom_upper_percentile, quantile_estimator)?;
-    let robust_spread = robust_spread_summary_from_sorted(&sorted).ok();
+    let (custom_lower_percentile, custom_upper_percentile) = compute_custom_percentiles(sorted, custom_upper_percentile, quantile_estimator)?;
+    let robust_spread = robust_spread_summary_from_sorted(sorted).ok();
 
     let moments = SummaryMoments::from_slice(values)?;
     let sd = moments.sample_sd().ok();
     let sd_ci = compute_sd_ci(sd, n, confidence)?;
     let sem = moments.sem().ok();
     let mean_ci = compute_mean_ci(moments.mean, sem, n, confidence)?;
-    let median_ci = exact_binomial_median_ci(values, confidence).ok();
+    let median_ci = exact_binomial_median_ci_sorted(sorted, confidence).ok();
 
     let cv_percent = match sd {
         Some(s) if moments.mean != 0.0 => Some(100.0 * s / moments.mean.abs()),
@@ -866,7 +898,16 @@ pub fn anderson_darling(values: &[f64], alpha: f64) -> Result<NormalityTestOutco
     if n < 8 {
         return Err(StatsError::InsufficientSampleSize { context: "Anderson-Darling", required: 8, actual: n });
     }
-    let res = curvebook_math::normality::anderson_darling(values).map_err(|err| match err {
+    let sorted = sorted_finite(values);
+    anderson_darling_sorted(&sorted, alpha)
+}
+
+pub(crate) fn anderson_darling_sorted(sorted: &[f64], alpha: f64) -> Result<NormalityTestOutcome, StatsError> {
+    let n = sorted.len();
+    if n < 8 {
+        return Err(StatsError::InsufficientSampleSize { context: "Anderson-Darling", required: 8, actual: n });
+    }
+    let res = curvebook_math::normality::anderson_darling_sorted(sorted).map_err(|err| match err {
         MathError::DomainError { name: "sd", .. } => StatsError::ZeroVariance { context: "Anderson-Darling" },
         other => StatsError::Math(other),
     })?;
@@ -887,11 +928,19 @@ pub fn lilliefors_ks(values: &[f64], alpha: f64) -> Result<NormalityTestOutcome,
         return Err(StatsError::InsufficientSampleSize { context: "Kolmogorov-Smirnov (Lilliefors)", required: 5, actual: n });
     }
     let sorted = sorted_finite(values);
-    let moments = SummaryMoments::from_slice(&sorted)?;
+    lilliefors_ks_sorted(&sorted, alpha)
+}
+
+pub(crate) fn lilliefors_ks_sorted(sorted: &[f64], alpha: f64) -> Result<NormalityTestOutcome, StatsError> {
+    let n = sorted.len();
+    if n < 5 {
+        return Err(StatsError::InsufficientSampleSize { context: "Kolmogorov-Smirnov (Lilliefors)", required: 5, actual: n });
+    }
+    let moments = SummaryMoments::from_slice(sorted)?;
     if moments.sample_sd()? == 0.0 {
         return Err(StatsError::ZeroVariance { context: "Kolmogorov-Smirnov (Lilliefors)" });
     }
-    let d_max = lilliefors_d_from_sorted(&sorted)?;
+    let d_max = lilliefors_d_from_sorted(sorted)?;
     let p_value = lilliefors_p_value(d_max, n)?;
 
     Ok(NormalityTestOutcome { test_name: String::from("Kolmogorov-Smirnov (Lilliefors)"), statistic: d_max, p_value, passed: p_value > alpha })
@@ -920,15 +969,23 @@ fn safe_log_mle_variance(values: &[f64]) -> Option<f64> {
 /// together with the Normal vs. Lognormal maximized log-likelihood ratio and relative probabilities.
 pub fn normality_battery(values: &[f64], alpha: f64) -> Result<NormalityBatteryResult, StatsError> {
     validate_finite_slice(values)?;
+    let sorted = sorted_finite(values);
+    normality_battery_with_sorted(values, &sorted, alpha)
+}
+
+/// Internal variant of [`normality_battery`] reusing an already-sorted copy of `values`.
+pub(crate) fn normality_battery_with_sorted(values: &[f64], sorted: &[f64], alpha: f64) -> Result<NormalityBatteryResult, StatsError> {
     let n = values.len();
-    let n_impossible_nonpositive = values.iter().filter(|&&v| v <= 0.0).count();
+    let n_impossible_nonpositive = sorted.partition_point(|&v| v <= 0.0);
     let dagostino_pearson = dagostino_pearson_k2(values, alpha).ok();
     let shapiro_wilk_res = shapiro_wilk(values, alpha).ok();
-    let anderson_darling_res = anderson_darling(values, alpha).ok();
-    let ks_res = lilliefors_ks(values, alpha).ok();
+    let anderson_darling_res = anderson_darling_sorted(sorted, alpha).ok();
+    let ks_res = lilliefors_ks_sorted(sorted, alpha).ok();
 
     let (ln_dp, ln_sw, ln_ad, ln_ks, ll_pair) = if n_impossible_nonpositive == 0 && n >= 3 {
         let logs: Vec<f64> = values.iter().map(|v| v.ln()).collect();
+        // `ln` is strictly monotone increasing on `(0, +inf)`, so `ln(x_(i))` is already sorted.
+        let sorted_logs: Vec<f64> = sorted.iter().map(|v| v.ln()).collect();
         let m_l = SummaryMoments::from_slice(&logs)?;
         let ll = if let (Some(log_var_x), Some(log_var_l)) = (safe_log_mle_variance(values), safe_log_mle_variance(&logs)) {
             let nf = n as f64;
@@ -941,8 +998,8 @@ pub fn normality_battery(values: &[f64], alpha: f64) -> Result<NormalityBatteryR
         (
             dagostino_pearson_k2(&logs, alpha).ok(),
             shapiro_wilk(&logs, alpha).ok(),
-            anderson_darling(&logs, alpha).ok(),
-            lilliefors_ks(&logs, alpha).ok(),
+            anderson_darling_sorted(&sorted_logs, alpha).ok(),
+            lilliefors_ks_sorted(&sorted_logs, alpha).ok(),
             ll,
         )
     } else {
@@ -987,6 +1044,29 @@ pub fn normality_battery(values: &[f64], alpha: f64) -> Result<NormalityBatteryR
     })
 }
 
+/// Blom (1958) standard normal plotting quantiles `Phi^{-1}((i + 0.625) / (n + 0.25))` for `i in 0..n`.
+pub(crate) fn blom_normal_quantiles(n: usize) -> Result<Vec<f64>, StatsError> {
+    let nf = n as f64;
+    let mut z = Vec::with_capacity(n);
+    for i in 0..n {
+        let p = ((i as f64) + 0.625) / (nf + 0.25);
+        z.push(norm_ppf(p)?);
+    }
+    Ok(z)
+}
+
+/// Pair expected normal quantiles `(mean + sd * z_i, x_(i))` from an already-sorted slice and
+/// precomputed Blom `z_i`.
+pub(crate) fn qq_pairs_from_sorted_and_z(sorted: &[f64], blom_z: &[f64]) -> Result<Vec<(f64, f64)>, StatsError> {
+    let moments = SummaryMoments::from_slice(sorted)?;
+    let sd = moments.sample_sd().unwrap_or(0.0);
+    let mut out = Vec::with_capacity(sorted.len());
+    for (&z, &obs) in blom_z.iter().zip(sorted.iter()) {
+        out.push((moments.mean + sd * z, obs));
+    }
+    Ok(out)
+}
+
 /// Generate Q–Q expected normal (or lognormal) quantiles paired with sorted sample values.
 ///
 /// Plotting positions are Blom's (1958) `(i - 3/8) / (n + 1/4)` for 1-based rank `i`.
@@ -997,16 +1077,6 @@ pub fn qq_expected_quantiles(values: &[f64], lognormal: bool) -> Result<Vec<(f64
     }
     let transformed: Vec<f64> = if lognormal { values.iter().map(|v| v.ln()).collect() } else { values.to_vec() };
     let sorted = sorted_finite(&transformed);
-    let n = sorted.len();
-    let moments = SummaryMoments::from_slice(&sorted)?;
-    let sd = moments.sample_sd().unwrap_or(0.0);
-    let nf = n as f64;
-    let mut out = Vec::with_capacity(n);
-    for (i, &obs) in sorted.iter().enumerate() {
-        let p = ((i as f64) + 0.625) / (nf + 0.25);
-        let z = norm_ppf(p)?;
-        let expected = moments.mean + sd * z;
-        out.push((expected, obs));
-    }
-    Ok(out)
+    let blom_z = blom_normal_quantiles(sorted.len())?;
+    qq_pairs_from_sorted_and_z(&sorted, &blom_z)
 }

@@ -1386,6 +1386,39 @@ pub(crate) fn format_point_value(value: f64) -> String {
     format_axis_tick(value, AxisScale::Linear, &LocaleNumberPolicy::default())
 }
 
+/// Append a formatted point value into `out`, avoiding intermediate `String` allocations
+/// for common finite non-negative integers and simple decimals (`CB-1157`).
+pub(crate) fn push_formatted_point_value(out: &mut String, value: f64) {
+    use std::fmt::Write as _;
+    if value == 0.0 {
+        out.push('0');
+        return;
+    }
+    if value.is_finite() && value > 0.0 && value < 1e6 && value.fract() == 0.0 {
+        let _ = write!(out, "{}", value as u64);
+        return;
+    }
+    out.push_str(&format_point_value(value));
+}
+
+/// Format `"<x_label>=<vx>, <y_label>=<vy>"` into a single pre-sized `String` (`CB-1157`).
+pub(crate) fn format_labeled_xy_summary(x_label: &str, vx: f64, y_label: &str, vy: f64) -> String {
+    let mut out = String::with_capacity(x_label.len() + y_label.len() + 24);
+    out.push_str(x_label);
+    out.push('=');
+    push_formatted_point_value(&mut out, vx);
+    out.push_str(", ");
+    out.push_str(y_label);
+    out.push('=');
+    push_formatted_point_value(&mut out, vy);
+    out
+}
+
+/// Format `"X=<vx>, Y=<vy>"` into a single pre-sized `String` (`CB-1157`).
+pub(crate) fn format_xy_value_summary(vx: f64, vy: f64) -> String {
+    format_labeled_xy_summary("X", vx, "Y", vy)
+}
+
 /// Emit `LegendSpec` and `GraphAnnotation` items via shared `scales` helpers.
 pub(crate) fn render_legend_and_annotations(
     scene: &mut ChartScene,
@@ -2059,5 +2092,58 @@ mod tests {
                 .expect("tied path");
             assert!(tied_path.commands.iter().all(|c| matches!(c, PathCmd::MoveTo(_) | PathCmd::LineTo(_))));
         }
+    }
+
+    #[test]
+    fn dense_xy_line_decimates_to_column_envelope_and_export_skips_hover_meta() {
+        use curvebook_doc::{ConnectingLineStyle, LineConnectionKind};
+        use curvebook_palette::LineDashStyle;
+
+        let n = 20_000_usize;
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, n).expect("xy");
+        for r in 0..n {
+            xy.set_x_cell(r, Cell::number(r as f64)).expect("set x");
+            let v = if r % 2 == 0 { (r as f64 * 0.01).sin() } else { -(r as f64 * 0.01).sin() };
+            xy.data_sets[0].cells[r][0] = Cell::number(v);
+        }
+        let ds = DataSheet::new(SheetId::new("ds-dense"), "Dense", TableArchetype::Xy(xy)).expect("ds");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-dense"), &ds).expect("gs");
+        gs.initialized = true;
+        gs.spec.series[0].gdo = GraphicalDataObject::ScatterAndLine {
+            marker: None,
+            line: Some(ConnectingLineStyle {
+                kind: LineConnectionKind::PointToPoint,
+                color: Rgba8::BLACK,
+                stroke_width_pt: 1.0,
+                dash_style: LineDashStyle::Solid,
+            }),
+            area_fill: None,
+            replicate_lines: curvebook_doc::ReplicateLineMode::default(),
+        };
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds).expect("add data");
+        doc.add_graph_sheet(gs.clone()).expect("add graph");
+
+        let scene = crate::compile_graph(&gs, &doc).expect("compile dense xy");
+        let line_cmds = scene
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Path { path, clip: Some(_), stroke: Some(_), fill: None } => Some(path.commands.len()),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        assert!(line_cmds > 10 && line_cmds < 4_000, "20k-point line should decimate to O(plot_width) commands, got {line_cmds}");
+
+        let export_scene = crate::compile_graph_for_export(
+            &gs,
+            &doc,
+            &crate::CompileOptions::default(),
+            curvebook_text::ExportTypography::bundled_only(),
+        )
+        .expect("compile_graph_for_export");
+        assert!(export_scene.plotted_points.is_empty(), "export compile without fit_summary should skip hover metadata");
+        assert_eq!(export_scene.primitives, scene.primitives, "export compile must emit identical primitives");
     }
 }

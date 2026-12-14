@@ -17,12 +17,26 @@ use super::{
     SNAPSHOT_PENDING_META_FILE_NAME, SnapshotMeta, SnapshotPublishOutcome, is_dead_same_host_owner, is_lease_reclaimable,
 };
 
+#[derive(Debug)]
+struct OpenJournalHandle {
+    file: std::fs::File,
+    len: u64,
+    ends_with_newline: bool,
+}
+
 /// Native filesystem crash-recovery backend storing `curvebook.lock`, `snapshot.curvebook`, and
 /// `ops.journal` inside a dedicated recovery directory.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct DirectoryJournalBackend {
     dir: PathBuf,
     pending_warnings: Vec<JournalRecoveryWarning>,
+    open_journal: Option<OpenJournalHandle>,
+}
+
+impl Clone for DirectoryJournalBackend {
+    fn clone(&self) -> Self {
+        Self { dir: self.dir.clone(), pending_warnings: self.pending_warnings.clone(), open_journal: None }
+    }
 }
 
 struct TempFileUnlinkGuard {
@@ -276,7 +290,7 @@ impl DirectoryJournalBackend {
     pub fn open_dir(dir: impl AsRef<Path>) -> Result<Self, FormatError> {
         let dir_path = dir.as_ref().to_path_buf();
         ensure_non_symlink_journal_dir(&dir_path)?;
-        Ok(Self { dir: dir_path, pending_warnings: Vec::new() })
+        Ok(Self { dir: dir_path, pending_warnings: Vec::new(), open_journal: None })
     }
 
     /// Root directory backing this journal.
@@ -329,14 +343,26 @@ impl DirectoryJournalBackend {
         Ok(None)
     }
 
+    #[cfg(test)]
     pub(super) fn write_snapshot_with_seq_impl(
         &mut self,
         bytes: &[u8],
         covered_seq: u64,
         finalize_meta: impl FnOnce(&Path, &Path, &Path) -> Result<(), FormatError>,
     ) -> Result<SnapshotPublishOutcome, FormatError> {
+        let snapshot_crc = crc32fast::hash(bytes);
+        self.write_snapshot_with_seq_and_crc_impl(bytes, snapshot_crc, covered_seq, finalize_meta)
+    }
+
+    fn write_snapshot_with_seq_and_crc_impl(
+        &mut self,
+        bytes: &[u8],
+        snapshot_crc: u32,
+        covered_seq: u64,
+        finalize_meta: impl FnOnce(&Path, &Path, &Path) -> Result<(), FormatError>,
+    ) -> Result<SnapshotPublishOutcome, FormatError> {
         let snapshot_len = u64::try_from(bytes.len()).map_err(|_| FormatError::Io(String::from("snapshot length overflow")))?;
-        let meta = SnapshotMeta { format_version: CURRENT_SNAPSHOT_META_VERSION, covered_seq, snapshot_crc32: crc32fast::hash(bytes), snapshot_len };
+        let meta = SnapshotMeta { format_version: CURRENT_SNAPSHOT_META_VERSION, covered_seq, snapshot_crc32: snapshot_crc, snapshot_len };
         let meta_bytes = serde_json::to_vec(&meta)?;
         let pending_path = self.pending_snapshot_meta_path();
         let meta_path = self.snapshot_meta_path();
@@ -346,7 +372,7 @@ impl DirectoryJournalBackend {
         let mut warnings = Vec::new();
         if let Err(err) = write_non_symlink_atomic(&self.snapshot_path(), bytes) {
             let recognized = matches!(self.read_snapshot(), Ok(Some(ref on_disk)) if on_disk.as_slice() == bytes)
-                && matches!(self.read_snapshot_covered_seq_for(bytes), Ok(Some(seq)) if seq == covered_seq);
+                && matches!(self.read_snapshot_covered_seq_with_crc(snapshot_crc, snapshot_len), Ok(Some(seq)) if seq == covered_seq);
             if !recognized {
                 return Err(err);
             }
@@ -369,6 +395,54 @@ impl DirectoryJournalBackend {
             });
         }
         Ok(SnapshotPublishOutcome { warnings })
+    }
+
+    fn read_snapshot_covered_seq_with_crc(&self, actual_crc: u32, actual_len: u64) -> Result<Option<u64>, FormatError> {
+        let finalized = self.read_matching_snapshot_meta(&self.snapshot_meta_path(), actual_crc, actual_len)?;
+        let pending = self.read_matching_snapshot_meta(&self.pending_snapshot_meta_path(), actual_crc, actual_len)?;
+        Ok(match (finalized, pending) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        })
+    }
+
+    fn open_or_get_journal_handle(&mut self) -> Result<&mut OpenJournalHandle, FormatError> {
+        if self.open_journal.is_none() {
+            let journal_path = self.journal_path();
+            let pre_meta = inspect_missing_or_non_symlink_regular_file(&journal_path)?;
+            let mut opts = OpenOptions::new();
+            opts.create(true).read(true).append(true);
+            #[cfg(unix)]
+            apply_no_symlink_nonblock(&mut opts);
+            let mut file = match opts.open(&journal_path) {
+                Ok(f) => f,
+                #[cfg(unix)]
+                Err(err) if is_unix_eloop(&err) => {
+                    return Err(FormatError::Io(format!("journal path `{}` must be a regular non-symlink file", journal_path.display())));
+                }
+                Err(err) => return Err(FormatError::from(err)),
+            };
+            let fd_meta = file.metadata()?;
+            if !fd_meta.file_type().is_file() {
+                return Err(FormatError::Io(format!("journal path `{}` must be a regular non-symlink file", journal_path.display())));
+            }
+            if let Some(ref pre) = pre_meta {
+                verify_same_file_identity(&journal_path, pre, &fd_meta)?;
+            }
+            let pre_len = fd_meta.len();
+            let ends_with_newline = if pre_len > 0 {
+                file.seek(SeekFrom::Start(pre_len - 1))?;
+                let mut last = [0u8; 1];
+                file.read_exact(&mut last)?;
+                last[0] == b'\n'
+            } else {
+                true
+            };
+            file.seek(SeekFrom::End(0))?;
+            self.open_journal = Some(OpenJournalHandle { file, len: pre_len, ends_with_newline });
+        }
+        self.open_journal.as_mut().ok_or_else(|| FormatError::Io(String::from("failed to initialize journal file handle")))
     }
 
     fn try_create_file_exclusively(&self, target_path: &Path, stem: &str, bytes: &[u8], durable: bool) -> Result<bool, FormatError> {
@@ -668,7 +742,17 @@ impl JournalBackend for DirectoryJournalBackend {
     }
 
     fn write_snapshot_with_seq_outcome(&mut self, bytes: &[u8], covered_seq: u64) -> Result<SnapshotPublishOutcome, FormatError> {
-        self.write_snapshot_with_seq_impl(bytes, covered_seq, |pending_path, meta_path, dir| {
+        let snapshot_crc = crc32fast::hash(bytes);
+        self.write_snapshot_with_seq_and_crc_outcome(bytes, snapshot_crc, covered_seq)
+    }
+
+    fn write_snapshot_with_seq_and_crc_outcome(
+        &mut self,
+        bytes: &[u8],
+        snapshot_crc32: u32,
+        covered_seq: u64,
+    ) -> Result<SnapshotPublishOutcome, FormatError> {
+        self.write_snapshot_with_seq_and_crc_impl(bytes, snapshot_crc32, covered_seq, |pending_path, meta_path, dir| {
             std::fs::rename(pending_path, meta_path)?;
             curvebook_platform::fs::sync_dir(dir)?;
             Ok(())
@@ -688,14 +772,12 @@ impl JournalBackend for DirectoryJournalBackend {
 
     fn read_snapshot_covered_seq_for(&self, snapshot_bytes: &[u8]) -> Result<Option<u64>, FormatError> {
         let actual_crc = crc32fast::hash(snapshot_bytes);
+        self.read_snapshot_covered_seq_for_crc(snapshot_bytes, actual_crc)
+    }
+
+    fn read_snapshot_covered_seq_for_crc(&self, snapshot_bytes: &[u8], snapshot_crc32: u32) -> Result<Option<u64>, FormatError> {
         let actual_len = u64::try_from(snapshot_bytes.len()).map_err(|_| FormatError::Io(String::from("snapshot length overflow")))?;
-        let finalized = self.read_matching_snapshot_meta(&self.snapshot_meta_path(), actual_crc, actual_len)?;
-        let pending = self.read_matching_snapshot_meta(&self.pending_snapshot_meta_path(), actual_crc, actual_len)?;
-        Ok(match (finalized, pending) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (Some(a), None) | (None, Some(a)) => Some(a),
-            (None, None) => None,
-        })
+        self.read_snapshot_covered_seq_with_crc(snapshot_crc32, actual_len)
     }
 
     fn clear_snapshot_covered_seq(&mut self) -> Result<(), FormatError> {
@@ -714,52 +796,48 @@ impl JournalBackend for DirectoryJournalBackend {
     }
 
     fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), FormatError> {
-        let journal_path = self.journal_path();
-        let pre_meta = inspect_missing_or_non_symlink_regular_file(&journal_path)?;
-        let mut opts = OpenOptions::new();
-        opts.create(true).read(true).append(true);
-        #[cfg(unix)]
-        apply_no_symlink_nonblock(&mut opts);
-        let mut file = match opts.open(&journal_path) {
-            Ok(f) => f,
-            #[cfg(unix)]
-            Err(err) if is_unix_eloop(&err) => {
-                return Err(FormatError::Io(format!("journal path `{}` must be a regular non-symlink file", journal_path.display())));
-            }
-            Err(err) => return Err(FormatError::from(err)),
-        };
-        let fd_meta = file.metadata()?;
-        if !fd_meta.file_type().is_file() {
-            return Err(FormatError::Io(format!("journal path `{}` must be a regular non-symlink file", journal_path.display())));
+        // Keep the journal file descriptor open in append mode and track trailing-newline state
+        // in memory instead of repeating lstat + open + seek + 1-byte read per edit (`CB-1197`).
+        // A single `fstat` on the open fd detects any external partial write/truncation.
+        let handle = self.open_or_get_journal_handle()?;
+        let disk_len = handle.file.metadata()?.len();
+        if disk_len != handle.len {
+            handle.ends_with_newline = if disk_len > 0 {
+                handle.file.seek(SeekFrom::Start(disk_len - 1))?;
+                let mut last = [0u8; 1];
+                handle.file.read_exact(&mut last)?;
+                last[0] == b'\n'
+            } else {
+                true
+            };
+            handle.file.seek(SeekFrom::End(0))?;
+            handle.len = disk_len;
         }
-        if let Some(ref pre) = pre_meta {
-            verify_same_file_identity(&journal_path, pre, &fd_meta)?;
-        }
-        let pre_len = fd_meta.len();
-        let needs_leading_newline = if pre_len > 0 {
-            file.seek(SeekFrom::Start(pre_len - 1))?;
-            let mut last = [0u8; 1];
-            file.read_exact(&mut last)?;
-            last[0] != b'\n'
-        } else {
-            false
-        };
-        file.seek(SeekFrom::End(0))?;
+        let pre_len = handle.len;
+        let needs_leading_newline = pre_len > 0 && !handle.ends_with_newline;
+        let needs_trailing_newline = !ndjson_line.ends_with('\n');
+        let added_bytes = (ndjson_line.len() as u64)
+            .saturating_add(u64::from(needs_leading_newline))
+            .saturating_add(u64::from(needs_trailing_newline));
+
         let write_result = (|| -> std::io::Result<()> {
             if needs_leading_newline {
-                file.write_all(b"\n")?;
+                handle.file.write_all(b"\n")?;
             }
-            file.write_all(ndjson_line.as_bytes())?;
-            if !ndjson_line.ends_with('\n') {
-                file.write_all(b"\n")?;
+            handle.file.write_all(ndjson_line.as_bytes())?;
+            if needs_trailing_newline {
+                handle.file.write_all(b"\n")?;
             }
-            file.sync_data()?;
+            handle.file.sync_data()?;
             Ok(())
         })();
         if let Err(err) = write_result {
-            let _ = file.set_len(pre_len);
+            let _ = handle.file.set_len(pre_len);
+            self.open_journal = None;
             return Err(FormatError::from(err));
         }
+        handle.len = pre_len.saturating_add(added_bytes);
+        handle.ends_with_newline = true;
         Ok(())
     }
 
@@ -768,10 +846,12 @@ impl JournalBackend for DirectoryJournalBackend {
     }
 
     fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+        self.open_journal = None;
         write_non_symlink_atomic(&self.journal_path(), bytes)
     }
 
     fn clear_journal(&mut self) -> Result<(), FormatError> {
+        self.open_journal = None;
         match std::fs::remove_file(self.journal_path()) {
             Ok(()) => {
                 curvebook_platform::fs::sync_dir(&self.dir)?;

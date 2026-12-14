@@ -5,19 +5,80 @@ use curvebook_doc::{
 
 use crate::error::FormatError;
 
-use super::{CsvOptions, CsvStreamWriter};
+use super::{CountingCsvSink, CsvOptions, CsvSink, CsvStreamWriter};
 
 /// Export a [`DataSheet`] into RFC-4180 CSV/TSV text, preserving headers, titles, and `*` exclusions.
 pub fn export_datasheet_to_csv(sheet: &DataSheet, opts: &CsvOptions) -> Result<String, FormatError> {
     export_datasheet_to_csv_with_neutralization(sheet, opts, true)
 }
 
+/// Measure the exact UTF-8 byte length that [`export_datasheet_to_csv`] would emit for `sheet`
+/// without allocating the serialized CSV output string (`CB-1198`).
+pub(crate) fn measure_datasheet_csv_bytes(sheet: &DataSheet, opts: &CsvOptions) -> Result<u64, FormatError> {
+    sheet.archetype.validate()?;
+    let mut writer = CsvStreamWriter::with_sink(CountingCsvSink::default(), opts, true);
+    write_datasheet_csv_into(&mut writer, sheet);
+    Ok(writer.finish().bytes())
+}
+
 /// Export a [`DataSheet`] into RFC-4180 CSV/TSV text with configurable spreadsheet formula neutralization.
 pub fn export_datasheet_to_csv_with_neutralization(sheet: &DataSheet, opts: &CsvOptions, neutralize_formulas: bool) -> Result<String, FormatError> {
     sheet.archetype.validate()?;
-    let out = match &sheet.archetype {
-        TableArchetype::Xy(t) => export_xy_csv(t, opts, neutralize_formulas),
-        TableArchetype::Column(t) => export_dataset_table_csv(
+    let (row_count, total_cols) = estimate_csv_grid_dims(&sheet.archetype);
+    let mut writer = CsvStreamWriter::with_estimated_cells(row_count, total_cols, opts, neutralize_formulas);
+    write_datasheet_csv_into(&mut writer, sheet);
+    Ok(writer.finish())
+}
+
+fn estimate_csv_grid_dims(archetype: &TableArchetype) -> (usize, usize) {
+    match archetype {
+        TableArchetype::Xy(t) => {
+            let include_row_titles = t.row_titles_expanded || t.row_titles.iter().any(|s| !s.is_empty());
+            let x_cols = if matches!(t.x_mode, XColumnMode::GeneratedSequence { .. }) { 1 } else { t.x_mode.subcolumn_count() };
+            let y_cols: usize = t.data_sets.iter().map(DataSetColumn::subcolumn_count).sum();
+            (t.row_count(), usize::from(include_row_titles) + x_cols + y_cols)
+        }
+        TableArchetype::Column(t) => {
+            let include_row_titles = t.row_titles_expanded || t.row_titles.iter().any(|s| !s.is_empty());
+            let data_cols: usize = t.data_sets.iter().map(DataSetColumn::subcolumn_count).sum();
+            (t.row_count(), usize::from(include_row_titles) + data_cols)
+        }
+        TableArchetype::Grouped(t) => {
+            let include_row_titles = t.row_titles.iter().any(|s| !s.is_empty());
+            let data_cols: usize = t.data_sets.iter().map(DataSetColumn::subcolumn_count).sum();
+            (t.row_count(), usize::from(include_row_titles) + data_cols)
+        }
+        TableArchetype::Contingency(t) => {
+            let include_row_titles = t.row_titles.iter().any(|s| !s.is_empty());
+            let data_cols: usize = t.data_sets.iter().map(DataSetColumn::subcolumn_count).sum();
+            (t.row_count(), usize::from(include_row_titles) + data_cols)
+        }
+        TableArchetype::Survival(t) => {
+            let include_row_titles = t.row_titles_expanded || t.row_titles.iter().any(|s| !s.is_empty());
+            let cohort_cols: usize = t.cohorts.iter().map(DataSetColumn::subcolumn_count).sum();
+            (t.row_count(), usize::from(include_row_titles) + 1 + cohort_cols)
+        }
+        TableArchetype::PartsOfWhole(t) => {
+            let data_cols: usize = t.data_sets.iter().map(DataSetColumn::subcolumn_count).sum();
+            (t.row_count(), 1 + data_cols)
+        }
+        TableArchetype::MultipleVariables(t) => {
+            let include_row_titles = t.row_titles_expanded || t.row_titles.iter().any(|s| !s.is_empty());
+            (t.row_count(), usize::from(include_row_titles) + t.variables.len())
+        }
+        TableArchetype::Nested(t) => {
+            let include_row_titles = t.row_titles_expanded || t.row_titles.iter().any(|s| !s.is_empty());
+            let group_cols: usize = t.groups.iter().map(|g| g.biological_unit_count().max(g.subcolumn_titles.len())).sum();
+            (t.row_count(), usize::from(include_row_titles) + group_cols)
+        }
+    }
+}
+
+fn write_datasheet_csv_into<W: CsvSink>(writer: &mut CsvStreamWriter<'_, W>, sheet: &DataSheet) {
+    match &sheet.archetype {
+        TableArchetype::Xy(t) => write_xy_csv(writer, t),
+        TableArchetype::Column(t) => write_dataset_table_csv(
+            writer,
             &DatasetCsvExportSpec {
                 row_title_header: "Row Title",
                 include_row_titles: t.row_titles_expanded || t.row_titles.iter().any(|s| !s.is_empty()),
@@ -26,10 +87,9 @@ pub fn export_datasheet_to_csv_with_neutralization(sheet: &DataSheet, opts: &Csv
                 mode: t.subcolumn_mode,
                 row_count: t.row_count(),
             },
-            opts,
-            neutralize_formulas,
         ),
-        TableArchetype::Grouped(t) => export_dataset_table_csv(
+        TableArchetype::Grouped(t) => write_dataset_table_csv(
+            writer,
             &DatasetCsvExportSpec {
                 row_title_header: &t.row_factor_title,
                 include_row_titles: t.row_titles.iter().any(|s| !s.is_empty()),
@@ -38,10 +98,9 @@ pub fn export_datasheet_to_csv_with_neutralization(sheet: &DataSheet, opts: &Csv
                 mode: t.subcolumn_mode,
                 row_count: t.row_count(),
             },
-            opts,
-            neutralize_formulas,
         ),
-        TableArchetype::Contingency(t) => export_dataset_table_csv(
+        TableArchetype::Contingency(t) => write_dataset_table_csv(
+            writer,
             &DatasetCsvExportSpec {
                 row_title_header: &t.row_factor_title,
                 include_row_titles: t.row_titles.iter().any(|s| !s.is_empty()),
@@ -50,25 +109,18 @@ pub fn export_datasheet_to_csv_with_neutralization(sheet: &DataSheet, opts: &Csv
                 mode: SubcolumnMode::Single,
                 row_count: t.row_count(),
             },
-            opts,
-            neutralize_formulas,
         ),
-        TableArchetype::Survival(t) => export_survival_csv(t, opts, neutralize_formulas),
-        TableArchetype::PartsOfWhole(t) => export_parts_of_whole_csv(t, opts, neutralize_formulas),
-        TableArchetype::MultipleVariables(t) => export_multivar_csv(t, opts, neutralize_formulas),
-        TableArchetype::Nested(t) => export_nested_csv(t, opts, neutralize_formulas),
-    };
-    Ok(out)
+        TableArchetype::Survival(t) => write_survival_csv(writer, t),
+        TableArchetype::PartsOfWhole(t) => write_parts_of_whole_csv(writer, t),
+        TableArchetype::MultipleVariables(t) => write_multivar_csv(writer, t),
+        TableArchetype::Nested(t) => write_nested_csv(writer, t),
+    }
 }
 
-fn export_xy_csv(t: &XyTable, opts: &CsvOptions, neutralize_formulas: bool) -> String {
+fn write_xy_csv<W: CsvSink>(writer: &mut CsvStreamWriter<'_, W>, t: &XyTable) {
     let include_row_titles = t.row_titles_expanded || t.row_titles.iter().any(|s| !s.is_empty());
     let is_gen_seq = matches!(t.x_mode, XColumnMode::GeneratedSequence { .. });
-    let x_cols = if is_gen_seq { 1 } else { t.x_mode.subcolumn_count() };
-    let y_cols: usize = t.data_sets.iter().map(DataSetColumn::subcolumn_count).sum();
-    let total_cols = usize::from(include_row_titles) + x_cols + y_cols;
     let row_count = t.row_count();
-    let mut writer = CsvStreamWriter::with_estimated_cells(row_count, total_cols, opts, neutralize_formulas);
 
     writer.start_row();
     if include_row_titles {
@@ -98,7 +150,7 @@ fn export_xy_csv(t: &XyTable, opts: &CsvOptions, neutralize_formulas: bool) -> S
             }
         }
     }
-    write_dataset_headers(&mut writer, &t.data_sets, t.y_subcolumn_mode);
+    write_dataset_headers(writer, &t.data_sets, t.y_subcolumn_mode);
 
     for r in 0..row_count {
         writer.start_row();
@@ -120,9 +172,8 @@ fn export_xy_csv(t: &XyTable, opts: &CsvOptions, neutralize_formulas: bool) -> S
                 }
             }
         }
-        write_dataset_row(&mut writer, &t.data_sets, r);
+        write_dataset_row(writer, &t.data_sets, r);
     }
-    writer.finish()
 }
 
 struct DatasetCsvExportSpec<'a> {
@@ -134,41 +185,34 @@ struct DatasetCsvExportSpec<'a> {
     row_count: usize,
 }
 
-fn export_dataset_table_csv(spec: &DatasetCsvExportSpec<'_>, opts: &CsvOptions, neutralize_formulas: bool) -> String {
+fn write_dataset_table_csv<W: CsvSink>(writer: &mut CsvStreamWriter<'_, W>, spec: &DatasetCsvExportSpec<'_>) {
     let DatasetCsvExportSpec { row_title_header, include_row_titles, row_titles, data_sets, mode, row_count } = *spec;
-    let data_cols: usize = data_sets.iter().map(DataSetColumn::subcolumn_count).sum();
-    let total_cols = usize::from(include_row_titles) + data_cols;
-    let mut writer = CsvStreamWriter::with_estimated_cells(row_count, total_cols, opts, neutralize_formulas);
 
     writer.start_row();
     if include_row_titles {
         writer.write_header(row_title_header);
     }
-    write_dataset_headers(&mut writer, data_sets, mode);
+    write_dataset_headers(writer, data_sets, mode);
 
     for r in 0..row_count {
         writer.start_row();
         if include_row_titles {
             writer.write_label(row_titles.get(r).map(String::as_str).unwrap_or(""));
         }
-        write_dataset_row(&mut writer, data_sets, r);
+        write_dataset_row(writer, data_sets, r);
     }
-    writer.finish()
 }
 
-fn export_survival_csv(t: &SurvivalTable, opts: &CsvOptions, neutralize_formulas: bool) -> String {
+fn write_survival_csv<W: CsvSink>(writer: &mut CsvStreamWriter<'_, W>, t: &SurvivalTable) {
     let include_row_titles = t.row_titles_expanded || t.row_titles.iter().any(|s| !s.is_empty());
-    let cohort_cols: usize = t.cohorts.iter().map(DataSetColumn::subcolumn_count).sum();
-    let total_cols = usize::from(include_row_titles) + 1 + cohort_cols;
     let row_count = t.row_count();
-    let mut writer = CsvStreamWriter::with_estimated_cells(row_count, total_cols, opts, neutralize_formulas);
 
     writer.start_row();
     if include_row_titles {
         writer.write_header("Row Title");
     }
     writer.write_header(&t.time_title);
-    write_dataset_headers(&mut writer, &t.cohorts, SubcolumnMode::Single);
+    write_dataset_headers(writer, &t.cohorts, SubcolumnMode::Single);
 
     for r in 0..row_count {
         writer.start_row();
@@ -179,34 +223,27 @@ fn export_survival_csv(t: &SurvivalTable, opts: &CsvOptions, neutralize_formulas
             Some(cell) => writer.write_cell(cell),
             None => writer.write_empty_cell(),
         }
-        write_dataset_row(&mut writer, &t.cohorts, r);
+        write_dataset_row(writer, &t.cohorts, r);
     }
-    writer.finish()
 }
 
-fn export_parts_of_whole_csv(t: &PartsOfWholeTable, opts: &CsvOptions, neutralize_formulas: bool) -> String {
-    let data_cols: usize = t.data_sets.iter().map(DataSetColumn::subcolumn_count).sum();
-    let total_cols = 1 + data_cols;
+fn write_parts_of_whole_csv<W: CsvSink>(writer: &mut CsvStreamWriter<'_, W>, t: &PartsOfWholeTable) {
     let row_count = t.row_count();
-    let mut writer = CsvStreamWriter::with_estimated_cells(row_count, total_cols, opts, neutralize_formulas);
 
     writer.start_row();
     writer.write_header("Slice");
-    write_dataset_headers(&mut writer, &t.data_sets, SubcolumnMode::Single);
+    write_dataset_headers(writer, &t.data_sets, SubcolumnMode::Single);
 
     for r in 0..row_count {
         writer.start_row();
         writer.write_label(t.slice_labels.get(r).map(String::as_str).unwrap_or(""));
-        write_dataset_row(&mut writer, &t.data_sets, r);
+        write_dataset_row(writer, &t.data_sets, r);
     }
-    writer.finish()
 }
 
-fn export_multivar_csv(t: &MultipleVariablesTable, opts: &CsvOptions, neutralize_formulas: bool) -> String {
+fn write_multivar_csv<W: CsvSink>(writer: &mut CsvStreamWriter<'_, W>, t: &MultipleVariablesTable) {
     let include_row_titles = t.row_titles_expanded || t.row_titles.iter().any(|s| !s.is_empty());
-    let total_cols = usize::from(include_row_titles) + t.variables.len();
     let row_count = t.row_count();
-    let mut writer = CsvStreamWriter::with_estimated_cells(row_count, total_cols, opts, neutralize_formulas);
 
     writer.start_row();
     if include_row_titles {
@@ -228,10 +265,9 @@ fn export_multivar_csv(t: &MultipleVariablesTable, opts: &CsvOptions, neutralize
             }
         }
     }
-    writer.finish()
 }
 
-fn write_nested_subcolumn_header(writer: &mut CsvStreamWriter<'_>, group_title: &str, sub_title: &str, s_idx: usize) {
+fn write_nested_subcolumn_header<W: CsvSink>(writer: &mut CsvStreamWriter<'_, W>, group_title: &str, sub_title: &str, s_idx: usize) {
     let raw_prefix = format!("{group_title}:");
     if let Some(rest) = sub_title.strip_prefix(&raw_prefix)
         && !rest.trim().is_empty()
@@ -258,12 +294,9 @@ fn write_nested_subcolumn_header(writer: &mut CsvStreamWriter<'_>, group_title: 
     writer.write_header(&format!("{trimmed_prefix}{effective_sub}"));
 }
 
-fn export_nested_csv(t: &NestedTable, opts: &CsvOptions, neutralize_formulas: bool) -> String {
+fn write_nested_csv<W: CsvSink>(writer: &mut CsvStreamWriter<'_, W>, t: &NestedTable) {
     let include_row_titles = t.row_titles_expanded || t.row_titles.iter().any(|s| !s.is_empty());
-    let group_cols: usize = t.groups.iter().map(|g| g.biological_unit_count().max(g.subcolumn_titles.len())).sum();
-    let total_cols = usize::from(include_row_titles) + group_cols;
     let row_count = t.row_count();
-    let mut writer = CsvStreamWriter::with_estimated_cells(row_count, total_cols, opts, neutralize_formulas);
 
     writer.start_row();
     if include_row_titles {
@@ -271,7 +304,7 @@ fn export_nested_csv(t: &NestedTable, opts: &CsvOptions, neutralize_formulas: bo
     }
     for g in &t.groups {
         for (s_idx, sub_title) in g.subcolumn_titles.iter().enumerate() {
-            write_nested_subcolumn_header(&mut writer, &g.title, sub_title, s_idx);
+            write_nested_subcolumn_header(writer, &g.title, sub_title, s_idx);
         }
     }
 
@@ -289,10 +322,9 @@ fn export_nested_csv(t: &NestedTable, opts: &CsvOptions, neutralize_formulas: bo
             }
         }
     }
-    writer.finish()
 }
 
-fn write_dataset_headers(writer: &mut CsvStreamWriter<'_>, data_sets: &[DataSetColumn], mode: SubcolumnMode) {
+fn write_dataset_headers<W: CsvSink>(writer: &mut CsvStreamWriter<'_, W>, data_sets: &[DataSetColumn], mode: SubcolumnMode) {
     let sub_labels = mode.subcolumn_labels();
     let subs = mode.subcolumn_count();
     for ds in data_sets {
@@ -307,7 +339,7 @@ fn write_dataset_headers(writer: &mut CsvStreamWriter<'_>, data_sets: &[DataSetC
     }
 }
 
-fn write_dataset_row(writer: &mut CsvStreamWriter<'_>, data_sets: &[DataSetColumn], r: usize) {
+fn write_dataset_row<W: CsvSink>(writer: &mut CsvStreamWriter<'_, W>, data_sets: &[DataSetColumn], r: usize) {
     for ds in data_sets {
         let subs = ds.subcolumn_count();
         for s in 0..subs {

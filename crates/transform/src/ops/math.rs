@@ -27,6 +27,8 @@
 //! - Zar, J. H. (2010). *Biostatistical Analysis* (5th ed.). Prentice Hall (logit, probit, and
 //!   angular arcsine square-root transformations).
 
+use std::collections::HashMap;
+
 use curvebook_doc::{
     AsymmetricCiTransformPolicy, Cell, CellValue, DataSetColumn, DataSheet, DocError, ErrorPropagationMode, InfoSheet, MathTransformPreset,
     PharmacologyTransformPreset, ResultCell, SubcolumnMode, TableArchetype, TableKind, XColumnMode, default_column_label,
@@ -34,9 +36,11 @@ use curvebook_doc::{
 use curvebook_math::{dist, sum};
 
 use crate::error::TransformError;
-use crate::formula::{Expr, ScalarEnv, eval_scalar_expr, parse_formula};
+use crate::formula::{
+    Expr, FormulaContext, FormulaEvalBudget, FormulaValue, ScalarEnv, eval_column_expr_with_rng, eval_scalar_expr_with_rng, parse_formula,
+};
 use crate::ops::{
-    TransformContext, TransformOutput, build_summary_tab, format_cell_warning, snapshot_calculated_variables, swap_error_bound_cells,
+    TransformContext, TransformOutput, WarningAggregator, build_summary_tab, snapshot_calculated_variables, swap_error_bound_cells,
     validate_parts_of_whole_non_negative,
 };
 use crate::sheet_helpers::remap_swapped_error_coords_batch;
@@ -162,7 +166,7 @@ impl CompiledOp {
         Ok(compiled)
     }
 
-    fn eval(&self, v: f64, x_ctx: Option<f64>, is_x_axis: bool, info: Option<&InfoSheet>) -> Option<f64> {
+    fn eval(&self, v: f64, x_ctx: Option<f64>, is_x_axis: bool, info: Option<&InfoSheet>, rng_counter: &mut u64) -> Option<f64> {
         if !v.is_finite() {
             return None;
         }
@@ -173,7 +177,7 @@ impl CompiledOp {
             Self::Add(c) => v + c,
             Self::Subtract(c) => v - c,
             Self::Antilog(base) => base.powf(v),
-            Self::UserExpr(expr) => eval_user_expr(expr, v, x_ctx, is_x_axis, info)?,
+            Self::UserExpr(expr) => eval_user_expr(expr, v, x_ctx, is_x_axis, info, rng_counter)?,
             Self::HanesWoolfY => {
                 let x = x_ctx?;
                 (x.is_finite() && v != 0.0).then(|| x / v)?
@@ -190,7 +194,7 @@ impl CompiledOp {
         out.is_finite().then_some(out)
     }
 
-    fn derivative(&self, v: f64, x_ctx: Option<f64>, is_x_axis: bool, info: Option<&InfoSheet>) -> Option<f64> {
+    fn derivative(&self, v: f64, x_ctx: Option<f64>, is_x_axis: bool, info: Option<&InfoSheet>, rng_counter: &mut u64) -> Option<f64> {
         if !v.is_finite() {
             return None;
         }
@@ -217,16 +221,20 @@ impl CompiledOp {
                 if h == 0.0 || !h.is_finite() {
                     return None;
                 }
-                let f_hi = eval_user_expr(expr, v + h, x_ctx, is_x_axis, info);
-                let f_lo = eval_user_expr(expr, v - h, x_ctx, is_x_axis, info);
+                let mut c_hi = *rng_counter;
+                let mut c_lo = *rng_counter;
+                let f_hi = eval_user_expr(expr, v + h, x_ctx, is_x_axis, info, &mut c_hi);
+                let f_lo = eval_user_expr(expr, v - h, x_ctx, is_x_axis, info, &mut c_lo);
                 match (f_hi, f_lo) {
                     (Some(hi), Some(lo)) => (hi - lo) / (2.0 * h),
                     (Some(hi), None) => {
-                        let f_mid = eval_user_expr(expr, v, x_ctx, is_x_axis, info)?;
+                        let mut c_mid = *rng_counter;
+                        let f_mid = eval_user_expr(expr, v, x_ctx, is_x_axis, info, &mut c_mid)?;
                         (hi - f_mid) / h
                     }
                     (None, Some(lo)) => {
-                        let f_mid = eval_user_expr(expr, v, x_ctx, is_x_axis, info)?;
+                        let mut c_mid = *rng_counter;
+                        let f_mid = eval_user_expr(expr, v, x_ctx, is_x_axis, info, &mut c_mid)?;
                         (f_mid - lo) / h
                     }
                     (None, None) => return None,
@@ -315,7 +323,7 @@ fn eval_preset_derivative(preset: MathTransformPreset, v: f64) -> Option<f64> {
     }
 }
 
-fn eval_user_expr(expr: &Expr, v: f64, x_ctx: Option<f64>, is_x_axis: bool, info: Option<&InfoSheet>) -> Option<f64> {
+fn eval_user_expr(expr: &Expr, v: f64, x_ctx: Option<f64>, is_x_axis: bool, info: Option<&InfoSheet>, rng_counter: &mut u64) -> Option<f64> {
     let mut bindings = Vec::with_capacity(4);
     if is_x_axis {
         bindings.push(("x", v));
@@ -330,7 +338,55 @@ fn eval_user_expr(expr: &Expr, v: f64, x_ctx: Option<f64>, is_x_axis: bool, info
         }
     }
     let env = ScalarEnv::new(bindings, info);
-    eval_scalar_expr(expr, &env).ok()?.as_finite_f64()
+    eval_scalar_expr_with_rng(expr, &env, rng_counter).ok()?.as_finite_f64()
+}
+
+struct MathColumnEnv<'a> {
+    vals: &'a [Option<f64>],
+    x_vals: Option<&'a [Option<f64>]>,
+    is_x_axis: bool,
+    info: Option<&'a InfoSheet>,
+}
+
+impl FormulaContext for MathColumnEnv<'_> {
+    fn row_count(&self) -> usize {
+        self.vals.len()
+    }
+
+    fn resolve_column_index(&self, name: &str) -> Option<usize> {
+        let needle = name.trim();
+        if self.is_x_axis {
+            (needle.eq_ignore_ascii_case("x") || needle.eq_ignore_ascii_case("val") || needle.eq_ignore_ascii_case("v")).then_some(0)
+        } else if needle.eq_ignore_ascii_case("y") || needle.eq_ignore_ascii_case("val") || needle.eq_ignore_ascii_case("v") {
+            Some(0)
+        } else if needle.eq_ignore_ascii_case("x") && self.x_vals.is_some() {
+            Some(1)
+        } else {
+            None
+        }
+    }
+
+    fn column_count(&self) -> usize {
+        if !self.is_x_axis && self.x_vals.is_some() { 2 } else { 1 }
+    }
+
+    fn column_values(&self, col_idx: usize) -> Option<Vec<FormulaValue>> {
+        match col_idx {
+            0 => Some(self.vals.iter().map(|v| v.map_or(FormulaValue::Missing, FormulaValue::from_f64)).collect()),
+            1 if !self.is_x_axis => {
+                self.x_vals.map(|xs| xs.iter().map(|v| v.map_or(FormulaValue::Missing, FormulaValue::from_f64)).collect())
+            }
+            _ => None,
+        }
+    }
+
+    fn resolve_x_column(&self) -> Option<Vec<FormulaValue>> {
+        if self.is_x_axis { self.column_values(0) } else { self.column_values(1) }
+    }
+
+    fn resolve_info_constant(&self, name: &str) -> Option<FormulaValue> {
+        ScalarEnv::new(Vec::new(), self.info).resolve_info_constant(name)
+    }
 }
 
 /// Apply a single [`MathTransformOp`] to Y (and optionally X) columns.
@@ -418,7 +474,9 @@ pub(crate) fn execute_math_transform_with_options_alpha(
         ci_alpha,
         info: ctx.primary_info_sheet(),
         count: 0,
-        warnings: Vec::new(),
+        warnings: WarningAggregator::default(),
+        t_cache: HashMap::new(),
+        rng_counter: 0,
     };
 
     if let Some(sub) = options.zero_x_substitute {
@@ -483,16 +541,17 @@ pub(crate) fn execute_math_transform_with_options_alpha(
 
     out.prune_stale_plate_well_origins();
     out.validate()?;
+    let warnings = state.warnings.into_warnings();
     let summary_tab = build_summary_tab(
         "Math transform summary",
         vec![
             ("Transformed cells", ResultCell::Number { value: state.count as f64, prefix: None, units: None }),
-            ("Warnings", ResultCell::Number { value: state.warnings.len() as f64, prefix: None, units: None }),
+            ("Warnings", ResultCell::Number { value: warnings.len() as f64, prefix: None, units: None }),
         ],
-        state.warnings.clone(),
+        warnings.clone(),
     );
 
-    Ok(TransformOutput { data_sheet: out, summary_tab, scalars: Vec::new(), warnings: state.warnings })
+    Ok(TransformOutput { data_sheet: out, summary_tab, scalars: Vec::new(), warnings })
 }
 
 fn materialize_xy_x_cells(xy: &mut curvebook_doc::XyTable) -> SubcolumnMode {
@@ -607,7 +666,9 @@ struct MathTransformState<'a> {
     ci_alpha: f64,
     info: Option<&'a InfoSheet>,
     count: usize,
-    warnings: Vec<String>,
+    warnings: WarningAggregator,
+    t_cache: HashMap<u64, Option<f64>>,
+    rng_counter: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -690,7 +751,9 @@ impl MathTransformState<'_> {
                             vec![Cell::number(y / x)]
                         }
                         (Some(_), Some(_)) => {
-                            self.warnings.push(format_cell_warning(r, &x_title, "Eadie-Hofstee X = Y / X undefined for X = 0; cell blanked"));
+                            self.warnings.push_cell(r, &x_title, "Eadie-Hofstee X = Y / X undefined for X = 0; cell blanked", || {
+                                String::from("Eadie-Hofstee X = Y / X undefined for X = 0; cell blanked")
+                            });
                             vec![Cell::empty()]
                         }
                         _ => vec![Cell::empty()],
@@ -729,6 +792,43 @@ impl MathTransformState<'_> {
         }
     }
 
+    fn t_crit_for_df(&mut self, df: f64) -> Option<f64> {
+        let key = df.to_bits();
+        if let Some(&cached) = self.t_cache.get(&key) {
+            return cached;
+        }
+        let val = dist::student_t_two_sided_isf(self.ci_alpha, df).ok();
+        self.t_cache.insert(key, val);
+        val
+    }
+
+    fn eval_user_expr_column(&mut self, expr: &Expr, vals: &[Option<f64>], x_vals: Option<&[Option<f64>]>, is_x_axis: bool) -> Vec<Option<f64>> {
+        if vals.is_empty() {
+            return Vec::new();
+        }
+        let env = MathColumnEnv { vals, x_vals, is_x_axis, info: self.info };
+        let mut budget = FormulaEvalBudget::default();
+        match eval_column_expr_with_rng(expr, &env, None, &mut budget, &mut self.rng_counter) {
+            Ok(out) => out.into_iter().map(|v| v.as_finite_f64()).collect(),
+            Err(_) => vec![None; vals.len()],
+        }
+    }
+
+    fn apply_eval_result_to_cell(&mut self, cell: &mut Cell, res: Option<f64>, row_idx: usize, col_title: &str) {
+        let Some(v) = cell.value.finite_f64() else {
+            return;
+        };
+        if let Some(out) = res {
+            cell.value = CellValue::Number(out);
+            self.count += 1;
+        } else {
+            cell.value = CellValue::Empty;
+            if !cell.excluded {
+                self.warnings.push_cell(row_idx, col_title, "outside transform domain; blanked", || format!("value {v} outside transform domain"));
+            }
+        }
+    }
+
     fn transform_xy_x_axis(&mut self, xy: &mut curvebook_doc::XyTable, op: &CompiledOp) {
         let sub_mode = materialize_xy_x_cells(xy);
         let x_title = if xy.x_title.trim().is_empty() { String::from("X") } else { xy.x_title.trim().to_owned() };
@@ -739,6 +839,19 @@ impl MathTransformState<'_> {
             }
             xy.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::UpperLowerLimits };
             xy.x_subcolumn_titles.clear();
+            return;
+        }
+
+        if sub_mode == SubcolumnMode::Single
+            && let CompiledOp::UserExpr(expr) = op
+        {
+            let vals: Vec<Option<f64>> = xy.x_cells.iter().map(|row| row.first().and_then(|c| c.value.finite_f64())).collect();
+            let results = self.eval_user_expr_column(expr, &vals, None, true);
+            for (r, (row_cells, res)) in xy.x_cells.iter_mut().zip(results).enumerate() {
+                if let Some(cell) = row_cells.first_mut() {
+                    self.apply_eval_result_to_cell(cell, res, r, &x_title);
+                }
+            }
             return;
         }
 
@@ -859,9 +972,17 @@ impl MathTransformState<'_> {
                     for &c in selected {
                         if let Some(var) = mv.variables.get_mut(c) {
                             let col_title = if var.title.trim().is_empty() { default_column_label(c) } else { var.title.trim().to_owned() };
-                            for (r, cell) in var.cells.iter_mut().enumerate() {
-                                let loc = RowTransformLoc { x_val: None, is_x_axis: false, row_idx: r, col_title: &col_title };
-                                self.transform_row_slice(std::slice::from_mut(cell), SubcolumnMode::Single, op, loc);
+                            if let CompiledOp::UserExpr(expr) = op {
+                                let vals: Vec<Option<f64>> = var.cells.iter().map(|cell| cell.value.finite_f64()).collect();
+                                let results = self.eval_user_expr_column(expr, &vals, None, false);
+                                for (r, (cell, res)) in var.cells.iter_mut().zip(results).enumerate() {
+                                    self.apply_eval_result_to_cell(cell, res, r, &col_title);
+                                }
+                            } else {
+                                for (r, cell) in var.cells.iter_mut().enumerate() {
+                                    let loc = RowTransformLoc { x_val: None, is_x_axis: false, row_idx: r, col_title: &col_title };
+                                    self.transform_row_slice(std::slice::from_mut(cell), SubcolumnMode::Single, op, loc);
+                                }
                             }
                         }
                     }
@@ -891,12 +1012,14 @@ impl MathTransformState<'_> {
             c2.value = CellValue::Empty;
             return false;
         };
-        let Some(mean_out) = op.eval(mean_in, loc.x_val, loc.is_x_axis, self.info) else {
+        let Some(mean_out) = op.eval(mean_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter) else {
             c0.value = CellValue::Empty;
             c1.value = CellValue::Empty;
             c2.value = CellValue::Empty;
             if !mean_excl {
-                self.warnings.push(format_cell_warning(loc.row_idx, loc.col_title, &format!("mean {mean_in} outside transform domain")));
+                self.warnings.push_cell(loc.row_idx, loc.col_title, "mean outside transform domain; blanked", || {
+                    format!("mean {mean_in} outside transform domain")
+                });
             }
             return false;
         };
@@ -919,16 +1042,16 @@ impl MathTransformState<'_> {
             *c2 = Cell { value: CellValue::Empty, excluded: n_excl };
             return false;
         };
-        let Ok(t_crit) = dist::student_t_two_sided_isf(self.ci_alpha, n - 1.0) else {
+        let Some(t_crit) = self.t_crit_for_df(n - 1.0) else {
             *c1 = Cell { value: CellValue::Empty, excluded: spread_excl };
             *c2 = Cell { value: CellValue::Empty, excluded: n_excl };
             return false;
         };
         let ci_lo_in = mean_in - t_crit * sem;
         let ci_hi_in = mean_in + t_crit * sem;
-        let t_lo = op.eval(ci_lo_in, loc.x_val, loc.is_x_axis, self.info);
-        let t_hi = op.eval(ci_hi_in, loc.x_val, loc.is_x_axis, self.info);
-        let reverses = op.derivative(mean_in, loc.x_val, loc.is_x_axis, self.info).is_some_and(|d| d < 0.0);
+        let t_lo = op.eval(ci_lo_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter);
+        let t_hi = op.eval(ci_hi_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter);
+        let reverses = op.derivative(mean_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter).is_some_and(|d| d < 0.0);
         let (lo_out, hi_out, swapped) = match (t_lo, t_hi) {
             (Some(a), Some(b)) if a > b => (Some(b), Some(a), true),
             (Some(a), Some(b)) => (Some(a), Some(b), false),
@@ -937,12 +1060,11 @@ impl MathTransformState<'_> {
             (lo, hi) => (lo, hi, false),
         };
         if lo_out.is_none() || hi_out.is_none() {
-            let pct = format_confidence_pct(self.ci_alpha);
-            self.warnings.push(format_cell_warning(
-                loc.row_idx,
-                loc.col_title,
-                &format!("asymmetric {pct} CI endpoint outside transform domain; bound blanked"),
-            ));
+            let ci_alpha = self.ci_alpha;
+            self.warnings.push_cell(loc.row_idx, loc.col_title, "asymmetric CI endpoint outside transform domain; bound blanked", || {
+                let pct = format_confidence_pct(ci_alpha);
+                format!("asymmetric {pct} CI endpoint outside transform domain; bound blanked")
+            });
         }
         let (lo_excl, hi_excl) = if swapped { (n_excl, spread_excl) } else { (spread_excl, n_excl) };
         *c1 = Cell { value: lo_out.map_or(CellValue::Empty, CellValue::Number), excluded: lo_excl };
@@ -958,6 +1080,33 @@ impl MathTransformState<'_> {
         op: &CompiledOp,
         x_ctx: &[Option<f64>],
     ) -> Vec<(usize, usize)> {
+        if matches!(mode, SubcolumnMode::Single | SubcolumnMode::RawReplicates(_))
+            && let CompiledOp::UserExpr(expr) = op
+        {
+            let x_slice = (!x_ctx.is_empty()).then_some(x_ctx);
+            let subcols = mode.subcolumn_count().max(1);
+            for &c in selected {
+                let Some(ds) = data_sets.get_mut(c) else {
+                    continue;
+                };
+                let col_title = dataset_display_title(ds, c);
+                let row_count = ds.cells.len();
+                let mut vals = Vec::with_capacity(row_count);
+                for s in 0..subcols {
+                    vals.clear();
+                    for row_cells in ds.cells.iter() {
+                        vals.push(row_cells.get(s).and_then(|cell| cell.value.finite_f64()));
+                    }
+                    let results = self.eval_user_expr_column(expr, &vals, x_slice, false);
+                    for (r, (row_cells, res)) in ds.cells.iter_mut().zip(results).enumerate() {
+                        if let Some(cell) = row_cells.get_mut(s) {
+                            self.apply_eval_result_to_cell(cell, res, r, &col_title);
+                        }
+                    }
+                }
+            }
+            return Vec::new();
+        }
         let mut swapped = Vec::new();
         for &c in selected {
             let Some(ds) = data_sets.get_mut(c) else {
@@ -994,11 +1143,12 @@ impl MathTransformState<'_> {
                 omitted = true;
             }
             if omitted {
-                self.warnings.push(format_cell_warning(
+                self.warnings.push_cell(
                     loc.row_idx,
                     loc.col_title,
                     "error/CI subcolumns omitted under AsymmetricCiTransformPolicy::Omit",
-                ));
+                    || String::from("error/CI subcolumns omitted under AsymmetricCiTransformPolicy::Omit"),
+                );
             }
             return false;
         }
@@ -1025,15 +1175,8 @@ impl MathTransformState<'_> {
         let Some(v) = cell.value.finite_f64() else {
             return;
         };
-        if let Some(res) = op.eval(v, loc.x_val, loc.is_x_axis, self.info) {
-            cell.value = CellValue::Number(res);
-            self.count += 1;
-        } else {
-            cell.value = CellValue::Empty;
-            if !cell.excluded {
-                self.warnings.push(format_cell_warning(loc.row_idx, loc.col_title, &format!("value {v} outside transform domain")));
-            }
-        }
+        let res = op.eval(v, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter);
+        self.apply_eval_result_to_cell(cell, res, loc.row_idx, loc.col_title);
     }
 
     fn transform_parametric_summary(
@@ -1051,11 +1194,13 @@ impl MathTransformState<'_> {
         let Some(mean_in) = c0.value.finite_f64() else {
             return;
         };
-        let Some(mean_out) = op.eval(mean_in, loc.x_val, loc.is_x_axis, self.info) else {
+        let Some(mean_out) = op.eval(mean_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter) else {
             c0.value = CellValue::Empty;
             c1.value = CellValue::Empty;
             if !mean_excluded {
-                self.warnings.push(format_cell_warning(loc.row_idx, loc.col_title, &format!("mean {mean_in} outside transform domain")));
+                self.warnings.push_cell(loc.row_idx, loc.col_title, "mean outside transform domain; blanked", || {
+                    format!("mean {mean_in} outside transform domain")
+                });
             }
             return;
         };
@@ -1069,7 +1214,9 @@ impl MathTransformState<'_> {
         if mode == SubcolumnMode::MeanCvN && mean_in == 0.0 {
             *c1 = Cell { value: CellValue::Empty, excluded: spread_excluded };
             if !spread_excluded {
-                self.warnings.push(format_cell_warning(loc.row_idx, loc.col_title, "input mean is zero; CV% spread is undefined and blanked"));
+                self.warnings.push_cell(loc.row_idx, loc.col_title, "input mean is zero; CV% spread is undefined and blanked", || {
+                    String::from("input mean is zero; CV% spread is undefined and blanked")
+                });
             }
             return;
         }
@@ -1080,11 +1227,11 @@ impl MathTransformState<'_> {
 
         let abs_spread_out = match err_mode {
             ErrorPropagationMode::FirstOrderDeltaMethod => {
-                op.derivative(mean_in, loc.x_val, loc.is_x_axis, self.info).map(|d| d.abs() * abs_spread_in)
+                op.derivative(mean_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter).map(|d| d.abs() * abs_spread_in)
             }
             ErrorPropagationMode::ReplicateEndpoints => {
-                let lo = op.eval(mean_in - abs_spread_in, loc.x_val, loc.is_x_axis, self.info);
-                let hi = op.eval(mean_in + abs_spread_in, loc.x_val, loc.is_x_axis, self.info);
+                let lo = op.eval(mean_in - abs_spread_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter);
+                let hi = op.eval(mean_in + abs_spread_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter);
                 match (lo, hi) {
                     (Some(a), Some(b)) => {
                         let diff = b - a;
@@ -1104,13 +1251,17 @@ impl MathTransformState<'_> {
                         Some(cv)
                     } else {
                         if !spread_excluded {
-                            self.warnings.push(format_cell_warning(loc.row_idx, loc.col_title, "transformed CV% overflowed; spread blanked"));
+                            self.warnings.push_cell(loc.row_idx, loc.col_title, "transformed CV% overflowed; spread blanked", || {
+                                String::from("transformed CV% overflowed; spread blanked")
+                            });
                         }
                         None
                     }
                 } else {
                     if !spread_excluded {
-                        self.warnings.push(format_cell_warning(loc.row_idx, loc.col_title, "transformed mean is zero; CV% spread blanked"));
+                        self.warnings.push_cell(loc.row_idx, loc.col_title, "transformed mean is zero; CV% spread blanked", || {
+                            String::from("transformed mean is zero; CV% spread blanked")
+                        });
                     }
                     None
                 }
@@ -1118,11 +1269,12 @@ impl MathTransformState<'_> {
             (_, Some(s)) if s.is_finite() => Some(s),
             (_, _) => {
                 if !spread_excluded {
-                    self.warnings.push(format_cell_warning(
+                    self.warnings.push_cell(
                         loc.row_idx,
                         loc.col_title,
                         "spread endpoint or derivative outside transform domain; spread blanked",
-                    ));
+                        || String::from("spread endpoint or derivative outside transform domain; spread blanked"),
+                    );
                 }
                 None
             }
@@ -1142,12 +1294,14 @@ impl MathTransformState<'_> {
             return false;
         };
         let mean_excluded = c0.excluded;
-        let Some(mean_out) = op.eval(mean_in, loc.x_val, loc.is_x_axis, self.info) else {
+        let Some(mean_out) = op.eval(mean_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter) else {
             c0.value = CellValue::Empty;
             c1.value = CellValue::Empty;
             c2.value = CellValue::Empty;
             if !mean_excluded {
-                self.warnings.push(format_cell_warning(loc.row_idx, loc.col_title, &format!("mean {mean_in} outside transform domain")));
+                self.warnings.push_cell(loc.row_idx, loc.col_title, "mean outside transform domain; blanked", || {
+                    format!("mean {mean_in} outside transform domain")
+                });
             }
             return false;
         };
@@ -1160,7 +1314,7 @@ impl MathTransformState<'_> {
         let high_excluded = c2.excluded;
         match err_mode {
             ErrorPropagationMode::FirstOrderDeltaMethod => {
-                let deriv = op.derivative(mean_in, loc.x_val, loc.is_x_axis, self.info);
+                let deriv = op.derivative(mean_in, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter);
                 let reverses = deriv.is_some_and(|d| d < 0.0);
                 let slope = deriv.map(f64::abs);
                 let out_lo = match (low_in, slope) {
@@ -1178,26 +1332,32 @@ impl MathTransformState<'_> {
                     _ => None,
                 };
                 if (!low_excluded && low_in.is_some() && out_lo.is_none()) || (!high_excluded && high_in.is_some() && out_hi.is_none()) {
-                    self.warnings.push(format_cell_warning(loc.row_idx, loc.col_title, "derivative outside transform domain; error bounds blanked"));
+                    self.warnings.push_cell(
+                        loc.row_idx,
+                        loc.col_title,
+                        "derivative outside transform domain; error bounds blanked",
+                        || String::from("derivative outside transform domain; error bounds blanked"),
+                    );
                 }
                 c1.value = out_lo.map_or(CellValue::Empty, CellValue::Number);
                 c2.value = out_hi.map_or(CellValue::Empty, CellValue::Number);
                 reverses && swap_error_bound_cells(row_cells)
             }
             ErrorPropagationMode::ReplicateEndpoints => {
-                let t_lo = low_in.and_then(|d| op.eval(mean_in - d, loc.x_val, loc.is_x_axis, self.info));
-                let t_hi = high_in.and_then(|u| op.eval(mean_in + u, loc.x_val, loc.is_x_axis, self.info));
+                let t_lo = low_in.and_then(|d| op.eval(mean_in - d, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter));
+                let t_hi = high_in.and_then(|u| op.eval(mean_in + u, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter));
                 let lo_failed = low_in.is_some() && t_lo.is_none();
                 let hi_failed = high_in.is_some() && t_hi.is_none();
                 if lo_failed || hi_failed {
                     c1.value = CellValue::Empty;
                     c2.value = CellValue::Empty;
                     if (!low_excluded && lo_failed) || (!high_excluded && hi_failed) {
-                        self.warnings.push(format_cell_warning(
+                        self.warnings.push_cell(
                             loc.row_idx,
                             loc.col_title,
                             "error endpoint outside transform domain; error bounds blanked",
-                        ));
+                            || String::from("error endpoint outside transform domain; error bounds blanked"),
+                        );
                     }
                     return false;
                 }
@@ -1215,22 +1375,24 @@ impl MathTransformState<'_> {
                         c1.value = CellValue::from_finite_or_empty(lo_off);
                         c2.value = CellValue::from_finite_or_empty(hi_off);
                         if (!c1.excluded && lo_overflow) || (!c2.excluded && hi_overflow) {
-                            self.warnings.push(format_cell_warning(
+                            self.warnings.push_cell(
                                 loc.row_idx,
                                 loc.col_title,
                                 "transformed error offset overflowed finite f64 range; error bound blanked",
-                            ));
+                                || String::from("transformed error offset overflowed finite f64 range; error bound blanked"),
+                            );
                         }
                         swapped
                     }
                     (Some(a), None) => {
                         let off = (mean_out - a).abs();
                         if !off.is_finite() && !c1.excluded {
-                            self.warnings.push(format_cell_warning(
+                            self.warnings.push_cell(
                                 loc.row_idx,
                                 loc.col_title,
                                 "transformed error offset overflowed finite f64 range; error bound blanked",
-                            ));
+                                || String::from("transformed error offset overflowed finite f64 range; error bound blanked"),
+                            );
                         }
                         c1.value = CellValue::from_finite_or_empty(off);
                         c2.value = CellValue::Empty;
@@ -1239,11 +1401,12 @@ impl MathTransformState<'_> {
                     (None, Some(b)) => {
                         let off = (b - mean_out).abs();
                         if !off.is_finite() && !c2.excluded {
-                            self.warnings.push(format_cell_warning(
+                            self.warnings.push_cell(
                                 loc.row_idx,
                                 loc.col_title,
                                 "transformed error offset overflowed finite f64 range; error bound blanked",
-                            ));
+                                || String::from("transformed error offset overflowed finite f64 range; error bound blanked"),
+                            );
                         }
                         c1.value = CellValue::Empty;
                         c2.value = CellValue::from_finite_or_empty(off);
@@ -1262,7 +1425,7 @@ impl MathTransformState<'_> {
         let reverses = row_cells
             .iter()
             .take(3)
-            .find_map(|c| c.value.finite_f64().and_then(|v| op.derivative(v, loc.x_val, loc.is_x_axis, self.info)))
+            .find_map(|c| c.value.finite_f64().and_then(|v| op.derivative(v, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter)))
             .is_some_and(|d| d < 0.0);
         let [c0, c1, c2, ..] = row_cells else {
             return false;
@@ -1270,27 +1433,23 @@ impl MathTransformState<'_> {
         self.transform_single_cell(c0, op, loc);
         let v1 = c1.value.finite_f64();
         let v2 = c2.value.finite_f64();
-        let t1 = v1.and_then(|v| op.eval(v, loc.x_val, loc.is_x_axis, self.info));
-        let t2 = v2.and_then(|v| op.eval(v, loc.x_val, loc.is_x_axis, self.info));
+        let t1 = v1.and_then(|v| op.eval(v, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter));
+        let t2 = v2.and_then(|v| op.eval(v, loc.x_val, loc.is_x_axis, self.info, &mut self.rng_counter));
         if let Some(in1) = v1
             && t1.is_none()
             && !c1.excluded
         {
-            self.warnings.push(format_cell_warning(
-                loc.row_idx,
-                loc.col_title,
-                &format!("lower bound {in1} outside transform domain; bound blanked"),
-            ));
+            self.warnings.push_cell(loc.row_idx, loc.col_title, "lower bound outside transform domain; bound blanked", || {
+                format!("lower bound {in1} outside transform domain; bound blanked")
+            });
         }
         if let Some(in2) = v2
             && t2.is_none()
             && !c2.excluded
         {
-            self.warnings.push(format_cell_warning(
-                loc.row_idx,
-                loc.col_title,
-                &format!("upper bound {in2} outside transform domain; bound blanked"),
-            ));
+            self.warnings.push_cell(loc.row_idx, loc.col_title, "upper bound outside transform domain; bound blanked", || {
+                format!("upper bound {in2} outside transform domain; bound blanked")
+            });
         }
         c1.value = t1.map_or(CellValue::Empty, CellValue::from_finite_or_empty);
         c2.value = t2.map_or(CellValue::Empty, CellValue::from_finite_or_empty);
@@ -1503,5 +1662,33 @@ mod tests {
         let xy = th::as_xy(&out.data_sheet);
         assert_eq!(xy.x_display_decimals, Some(1));
         assert_eq!(xy.data_sets[0].display_decimals, Some(4));
+    }
+
+    #[test]
+    fn user_expression_gauss_and_rnd_draw_independent_values_per_row() {
+        let xs: Vec<f64> = (1..=100).map(|i| i as f64).collect();
+        let ys: Vec<Vec<Cell>> = (1..=100).map(|i| vec![Cell::number(i as f64 * 10.0)]).collect();
+        let sheet = th::xy_sheet("gauss-rng", SubcolumnMode::Single, &xs, &[ys]);
+
+        let out = delta(&sheet, Op::UserExpression(String::from("y + gauss(0, 1)"))).unwrap();
+        let out_xy = th::as_xy(&out.data_sheet);
+        let diffs: Vec<f64> = (0..100).map(|r| th::num(&out_xy.data_sets[0].cells[r][0]) - ((r + 1) as f64 * 10.0)).collect();
+        let first = diffs[0];
+        let distinct = diffs.iter().filter(|&&d| (d - first).abs() > 1e-12).count();
+        assert!(distinct >= 90, "expected independent gauss() draws across 100 rows, got only {distinct} distinct differences");
+    }
+
+    #[test]
+    fn large_out_of_domain_burst_aggregates_warnings_per_column_and_caps_footnotes() {
+        let xs: Vec<f64> = (1..=200).map(|i| i as f64).collect();
+        let col_a: Vec<Vec<Cell>> = (0..200).map(|_| vec![Cell::number(-1.0)]).collect();
+        let col_b: Vec<Vec<Cell>> = (0..200).map(|_| vec![Cell::number(0.0)]).collect();
+        let sheet = th::xy_sheet("ood-burst", SubcolumnMode::Single, &xs, &[col_a, col_b]);
+
+        let out = delta(&sheet, Op::Log10).unwrap();
+        assert_eq!(out.warnings.len(), 2, "expected 1 aggregated warning per column, got {:?}", out.warnings);
+        assert!(out.warnings[0].contains("200 cells"), "{:?}", out.warnings);
+        assert!(out.warnings[1].contains("200 cells"), "{:?}", out.warnings);
+        assert!(out.summary_tab.footnotes.len() <= crate::ops::MAX_SUMMARY_FOOTNOTES);
     }
 }

@@ -36,6 +36,35 @@ pub(in crate::solver) fn obs_y_ss(obs: &[ObsRecord]) -> f64 {
     acc.total().max(f64::MIN_POSITIVE)
 }
 
+/// Centred weighted total sum of squares `Σ w_i (y_i - y_bar_w)^2`, where
+/// `y_bar_w = (Σ w_i y_i) / (Σ w_i)`. Falls back to [`obs_y_ss`] when responses are constant
+/// or total weight is non-positive so zero-variance datasets do not collapse the denominator.
+pub(in crate::solver) fn obs_y_centered_ss(obs: &[ObsRecord]) -> f64 {
+    let mut w_sum = NeumaierSum::new();
+    let mut wy_sum = NeumaierSum::new();
+    for o in obs {
+        let w = o.sqrt_weight * o.sqrt_weight;
+        w_sum.add(w);
+        wy_sum.add(w * o.point.y);
+    }
+    let total_w = w_sum.total();
+    if !total_w.is_finite() || total_w <= 0.0 {
+        return obs_y_ss(obs);
+    }
+    let y_bar = wy_sum.total() / total_w;
+    if !y_bar.is_finite() {
+        return obs_y_ss(obs);
+    }
+    let mut tss = NeumaierSum::new();
+    for o in obs {
+        let w = o.sqrt_weight * o.sqrt_weight;
+        let d = o.point.y - y_bar;
+        tss.add(w * d * d);
+    }
+    let total_tss = tss.total();
+    if total_tss.is_finite() && total_tss > 0.0 { total_tss } else { obs_y_ss(obs) }
+}
+
 /// Symmetric Wald intervals `theta_j +/- t_{df, alpha/2} * SE_j` from the linearised covariance
 /// (Bates & Watts 1988; Seber & Wild 1989), reported as open when the fit is ambiguous.
 pub(in crate::solver) fn wald_ci_bounds(cov: &CovarianceDiagnostics, df: usize) -> Vec<(CiBound, CiBound)> {
@@ -579,5 +608,36 @@ pub(in crate::solver) fn compute_residual_diagnostics(
         normality_anderson_darling: norm_ad,
         normality_lilliefors_ks: norm_ks,
         homoscedasticity: homo_res,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_obs(ys: &[f64]) -> Vec<ObsRecord> {
+        ys.iter()
+            .enumerate()
+            .map(|(i, &y)| ObsRecord {
+                ds_local_idx: 0,
+                point: DataPoint::xy(i as f64, y),
+                sqrt_weight: 1.0,
+                rep_n: 1,
+                ss_within: 0.0,
+                raw_ss_within: 0.0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn obs_y_centered_ss_is_shift_invariant_and_falls_back_on_constant_y() {
+        let base = make_obs(&[1.0, 2.0, 3.0, 4.0, 5.0]);
+        let shifted = make_obs(&[1001.0, 1002.0, 1003.0, 1004.0, 1005.0]);
+        assert!((obs_y_centered_ss(&base) - 10.0).abs() < 1e-12);
+        assert!((obs_y_centered_ss(&shifted) - 10.0).abs() < 1e-9);
+        assert!(obs_y_ss(&shifted) > 5_000_000.0);
+
+        let constant = make_obs(&[7.0, 7.0, 7.0]);
+        assert!((obs_y_centered_ss(&constant) - obs_y_ss(&constant)).abs() < 1e-12);
     }
 }

@@ -5,7 +5,7 @@
 //! cell `excluded` masks, and remapping [`CellExclusionNote`] coordinates to their new [`CellCoord`]
 //! positions.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use curvebook_doc::{
     Cell, CellCoord, CellExclusionNote, CellValue, ColumnDesignHint, ColumnTable, ContingencyTable, DataSetColumn, DataSheet, GroupedTable,
@@ -17,10 +17,10 @@ use curvebook_math::normalize_zero;
 
 use crate::error::TransformError;
 use crate::import::validate_cell_budget;
-use crate::mv_pivot::{GroupedSubcolAlign, MvPivotOptions, MvPivotOutput, MvPivotPlan, execute_mv_pivot};
+use crate::mv_pivot::{CoordFilter, GroupedSubcolAlign, MvPivotOptions, MvPivotOutput, MvPivotPlan, execute_mv_pivot_filtered};
 use crate::sheet_helpers::{
-    count_mv_row_occupied, is_occupied, mv_cell_level_token, mv_row_count, non_empty_or, parse_numeric_row_spacing, set_dataset_cell, set_mv_cell,
-    set_x_cell, validate_title_slice,
+    collect_tracked_source_coords, count_mv_row_occupied, is_occupied, mv_cell_level_token, mv_row_count, non_empty_or, parse_numeric_row_spacing,
+    set_dataset_cell, set_mv_cell, set_x_cell, validate_title_slice,
 };
 
 /// Target table archetype supported by non-destructive table conversion (`QOL-1`).
@@ -119,8 +119,8 @@ pub fn convert_datasheet_archetype(
 
 type SlottedBucketMap<T> = BTreeMap<(usize, usize), Vec<(usize, usize, T)>>;
 
-#[derive(Default)]
-struct ConversionAcc {
+struct ConversionAcc<'a> {
+    tracked: &'a HashSet<CellCoord>,
     coord_map: BTreeMap<CellCoord, CellCoord>,
     preserved: usize,
     dropped: usize,
@@ -128,7 +128,11 @@ struct ConversionAcc {
     schema_lossy: bool,
 }
 
-impl ConversionAcc {
+impl<'a> ConversionAcc<'a> {
+    fn new(tracked: &'a HashSet<CellCoord>) -> Self {
+        Self { tracked, coord_map: BTreeMap::new(), preserved: 0, dropped: 0, warnings: Vec::new(), schema_lossy: false }
+    }
+
     fn record_preserved(&mut self, cell: &Cell) {
         if is_occupied(cell) {
             self.preserved += 1;
@@ -170,28 +174,21 @@ impl ConversionAcc {
     }
 
     fn map_coord(&mut self, src: CellCoord, dst: CellCoord) {
-        self.coord_map.insert(src, dst);
+        if !self.tracked.is_empty() && self.tracked.contains(&src) {
+            self.coord_map.insert(src, dst);
+        }
     }
-
-    fn finish(self, archetype: TableArchetype) -> BuiltArchetype {
-        BuiltArchetype { archetype, acc: self }
-    }
-}
-
-struct BuiltArchetype {
-    archetype: TableArchetype,
-    acc: ConversionAcc,
 }
 
 /// Shared dataset/subcolumn copier and unpacker keeping `CellCoord` remapping and
 /// occupied/dropped cell accounting consistent across all pairwise converters.
-struct DataSetSubcolumnUnpacker<'a> {
-    acc: &'a mut ConversionAcc,
+struct DataSetSubcolumnUnpacker<'a, 't> {
+    acc: &'a mut ConversionAcc<'t>,
     rows: usize,
 }
 
-impl<'a> DataSetSubcolumnUnpacker<'a> {
-    const fn new(acc: &'a mut ConversionAcc, rows: usize) -> Self {
+impl<'a, 't> DataSetSubcolumnUnpacker<'a, 't> {
+    const fn new(acc: &'a mut ConversionAcc<'t>, rows: usize) -> Self {
         Self { acc, rows }
     }
 
@@ -340,27 +337,29 @@ fn build_converted_datasheet(sheet: &DataSheet, target: TargetArchetypeKind) -> 
         return Ok(build_identity_result(sheet, target));
     }
 
-    let built = match (&sheet.archetype, target) {
-        (TableArchetype::Column(col), TargetArchetypeKind::Grouped) => convert_column_to_grouped(col)?,
-        (TableArchetype::Grouped(grp), TargetArchetypeKind::Column) => convert_grouped_to_column(grp)?,
-        (TableArchetype::Column(col), TargetArchetypeKind::Xy) => convert_column_to_xy(col)?,
-        (TableArchetype::Xy(xy), TargetArchetypeKind::Column) => convert_xy_to_column(xy)?,
-        (TableArchetype::Grouped(grp), TargetArchetypeKind::MultipleVariables) => convert_grouped_to_mv(grp)?,
-        (TableArchetype::MultipleVariables(mv), TargetArchetypeKind::Grouped) => convert_mv_to_grouped(mv)?,
-        (TableArchetype::Xy(xy), TargetArchetypeKind::MultipleVariables) => convert_xy_to_mv(xy)?,
-        (TableArchetype::MultipleVariables(mv), TargetArchetypeKind::Xy) => convert_mv_to_xy(mv)?,
-        (TableArchetype::Column(col), TargetArchetypeKind::MultipleVariables) => convert_column_to_mv(col)?,
-        (TableArchetype::MultipleVariables(mv), TargetArchetypeKind::Column) => convert_mv_to_column(mv)?,
-        (TableArchetype::Grouped(grp), TargetArchetypeKind::Xy) => convert_grouped_to_xy(grp)?,
-        (TableArchetype::Xy(xy), TargetArchetypeKind::Grouped) => convert_xy_to_grouped(xy)?,
-        (TableArchetype::Column(col), TargetArchetypeKind::Contingency) => convert_column_to_contingency(col)?,
-        (TableArchetype::Grouped(grp), TargetArchetypeKind::Contingency) => convert_grouped_to_contingency(grp)?,
-        (TableArchetype::Xy(xy), TargetArchetypeKind::Contingency) => convert_xy_to_contingency(xy)?,
-        (TableArchetype::MultipleVariables(mv), TargetArchetypeKind::Contingency) => convert_mv_to_contingency(mv)?,
+    let tracked = collect_tracked_source_coords(&sheet.exclusion_notes, &sheet.plate_well_origins);
+    let mut acc = ConversionAcc::new(&tracked);
+    let archetype = match (&sheet.archetype, target) {
+        (TableArchetype::Column(col), TargetArchetypeKind::Grouped) => convert_column_to_grouped(col, &mut acc)?,
+        (TableArchetype::Grouped(grp), TargetArchetypeKind::Column) => convert_grouped_to_column(grp, &mut acc)?,
+        (TableArchetype::Column(col), TargetArchetypeKind::Xy) => convert_column_to_xy(col, &mut acc)?,
+        (TableArchetype::Xy(xy), TargetArchetypeKind::Column) => convert_xy_to_column(xy, &mut acc)?,
+        (TableArchetype::Grouped(grp), TargetArchetypeKind::MultipleVariables) => convert_grouped_to_mv(grp, &mut acc)?,
+        (TableArchetype::MultipleVariables(mv), TargetArchetypeKind::Grouped) => convert_mv_to_grouped(mv, &mut acc)?,
+        (TableArchetype::Xy(xy), TargetArchetypeKind::MultipleVariables) => convert_xy_to_mv(xy, &mut acc)?,
+        (TableArchetype::MultipleVariables(mv), TargetArchetypeKind::Xy) => convert_mv_to_xy(mv, &mut acc)?,
+        (TableArchetype::Column(col), TargetArchetypeKind::MultipleVariables) => convert_column_to_mv(col, &mut acc)?,
+        (TableArchetype::MultipleVariables(mv), TargetArchetypeKind::Column) => convert_mv_to_column(mv, &mut acc)?,
+        (TableArchetype::Grouped(grp), TargetArchetypeKind::Xy) => convert_grouped_to_xy(grp, &mut acc)?,
+        (TableArchetype::Xy(xy), TargetArchetypeKind::Grouped) => convert_xy_to_grouped(xy, &mut acc)?,
+        (TableArchetype::Column(col), TargetArchetypeKind::Contingency) => convert_column_to_contingency(col, &mut acc)?,
+        (TableArchetype::Grouped(grp), TargetArchetypeKind::Contingency) => convert_grouped_to_contingency(grp, &mut acc)?,
+        (TableArchetype::Xy(xy), TargetArchetypeKind::Contingency) => convert_xy_to_contingency(xy, &mut acc)?,
+        (TableArchetype::MultipleVariables(mv), TargetArchetypeKind::Contingency) => convert_mv_to_contingency(mv, &mut acc)?,
         _ => return Err(TransformError::IncompatibleTable { operation: "convert_datasheet_archetype", kind: source_kind }),
     };
 
-    assemble_datasheet(sheet, target, built)
+    assemble_datasheet(sheet, target, archetype, acc)
 }
 
 fn build_identity_result(sheet: &DataSheet, target: TargetArchetypeKind) -> (DataSheet, ConversionPreview) {
@@ -379,10 +378,10 @@ fn build_identity_result(sheet: &DataSheet, target: TargetArchetypeKind) -> (Dat
 fn assemble_datasheet(
     source: &DataSheet,
     target: TargetArchetypeKind,
-    built: BuiltArchetype,
+    archetype: TableArchetype,
+    mut acc: ConversionAcc<'_>,
 ) -> Result<(DataSheet, ConversionPreview), TransformError> {
-    let mut acc = built.acc;
-    let mut out = DataSheet::new(source.id.clone(), source.title.clone(), built.archetype)?;
+    let mut out = DataSheet::new(source.id.clone(), source.title.clone(), archetype)?;
     out.frozen = source.frozen;
     out.info_sheet_id = source.info_sheet_id.clone();
     out.floating_notes = source.floating_notes.clone();
@@ -470,19 +469,18 @@ fn require_non_empty_datasets(data_sets: &[DataSetColumn], msg: &str) -> Result<
 // Column <-> Grouped
 // ============================================================================
 
-fn convert_column_to_grouped(col: &ColumnTable) -> Result<BuiltArchetype, TransformError> {
+fn convert_column_to_grouped(col: &ColumnTable, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     require_non_empty_datasets(&col.data_sets, "Column table has no data columns")?;
     let rows = column_row_count(&col.data_sets, col.row_titles.len());
     let target_mode = if col.subcolumn_mode == SubcolumnMode::Single { SubcolumnMode::RawReplicates(1) } else { col.subcolumn_mode };
     let mut grouped = GroupedTable::new(target_mode, col.data_sets.len(), rows)?;
     grouped.row_titles = resized_titles(&col.row_titles, rows);
 
-    let mut acc = ConversionAcc::default();
-    DataSetSubcolumnUnpacker::new(&mut acc, rows).copy_direct(&col.data_sets, &mut grouped.data_sets, 0, 0, target_mode.subcolumn_count());
+    DataSetSubcolumnUnpacker::new(acc, rows).copy_direct(&col.data_sets, &mut grouped.data_sets, 0, 0, target_mode.subcolumn_count());
     if col.design_hint == ColumnDesignHint::UnpairedReplicates {
         acc.warn("Unpaired Column rows mapped 1:1 to Grouped row levels");
     }
-    Ok(acc.finish(TableArchetype::Grouped(grouped)))
+    Ok(TableArchetype::Grouped(grouped))
 }
 
 fn warn_grouped_metadata_loss(grp: &GroupedTable, include_row_spacing: bool, target_label: &str, acc: &mut ConversionAcc) {
@@ -500,7 +498,7 @@ fn warn_grouped_metadata_loss(grp: &GroupedTable, include_row_spacing: bool, tar
     }
 }
 
-fn convert_grouped_to_column(grp: &GroupedTable) -> Result<BuiltArchetype, TransformError> {
+fn convert_grouped_to_column(grp: &GroupedTable, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     require_non_empty_datasets(&grp.data_sets, "Grouped table has no data columns")?;
     let cols = grp.data_sets.len();
     let rows = column_row_count(&grp.data_sets, grp.row_titles.len());
@@ -509,12 +507,11 @@ fn convert_grouped_to_column(grp: &GroupedTable) -> Result<BuiltArchetype, Trans
         SubcolumnMode::Single | SubcolumnMode::RawReplicates(1) => {
             let hint =
                 if has_non_empty_title(&grp.row_titles) { ColumnDesignHint::PairedRepeatedMeasures } else { ColumnDesignHint::UnpairedReplicates };
-            let mut acc = ConversionAcc::default();
-            let out = copy_grouped_direct_to_column(grp, hint, SubcolumnMode::Single, rows, &mut acc)?;
-            warn_grouped_metadata_loss(grp, true, "Column", &mut acc);
-            Ok(acc.finish(TableArchetype::Column(out)))
+            let out = copy_grouped_direct_to_column(grp, hint, SubcolumnMode::Single, rows, acc)?;
+            warn_grouped_metadata_loss(grp, true, "Column", acc);
+            Ok(TableArchetype::Column(out))
         }
-        SubcolumnMode::RawReplicates(n) => convert_grouped_multi_rep_to_column(grp, cols, rows, n),
+        SubcolumnMode::RawReplicates(n) => convert_grouped_multi_rep_to_column(grp, cols, rows, n, acc),
         SubcolumnMode::MeanSdN
         | SubcolumnMode::MeanSemN
         | SubcolumnMode::MeanCvN
@@ -523,10 +520,9 @@ fn convert_grouped_to_column(grp: &GroupedTable) -> Result<BuiltArchetype, Trans
         | SubcolumnMode::MeanLowHigh
         | SubcolumnMode::UpperLowerLimits
         | SubcolumnMode::MedianIqr => {
-            let mut acc = ConversionAcc::default();
-            let out = copy_grouped_direct_to_column(grp, ColumnDesignHint::PrecomputedError, grp.subcolumn_mode, rows, &mut acc)?;
-            warn_grouped_metadata_loss(grp, true, "Column", &mut acc);
-            Ok(acc.finish(TableArchetype::Column(out)))
+            let out = copy_grouped_direct_to_column(grp, ColumnDesignHint::PrecomputedError, grp.subcolumn_mode, rows, acc)?;
+            warn_grouped_metadata_loss(grp, true, "Column", acc);
+            Ok(TableArchetype::Column(out))
         }
     }
 }
@@ -545,18 +541,27 @@ fn copy_grouped_direct_to_column(
     Ok(out)
 }
 
-fn build_grouped_truncated_column(grp: &GroupedTable, rows: usize, warning: String) -> Result<BuiltArchetype, TransformError> {
+fn build_grouped_truncated_column(
+    grp: &GroupedTable,
+    rows: usize,
+    warning: String,
+    acc: &mut ConversionAcc<'_>,
+) -> Result<TableArchetype, TransformError> {
     let mut out = ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::Single, grp.data_sets.len(), rows)?;
     out.row_titles = resized_titles(&grp.row_titles, rows);
-    let mut acc = ConversionAcc::default();
-    DataSetSubcolumnUnpacker::new(&mut acc, rows).copy_primary_only(&grp.data_sets, &mut out.data_sets, 0);
+    DataSetSubcolumnUnpacker::new(acc, rows).copy_primary_only(&grp.data_sets, &mut out.data_sets, 0);
     acc.warn_lossy(warning);
-    warn_grouped_metadata_loss(grp, true, "Column", &mut acc);
-    Ok(acc.finish(TableArchetype::Column(out)))
+    warn_grouped_metadata_loss(grp, true, "Column", acc);
+    Ok(TableArchetype::Column(out))
 }
 
-fn convert_grouped_multi_rep_to_column(grp: &GroupedTable, cols: usize, rows: usize, n: usize) -> Result<BuiltArchetype, TransformError> {
-    let mut acc = ConversionAcc::default();
+fn convert_grouped_multi_rep_to_column(
+    grp: &GroupedTable,
+    cols: usize,
+    rows: usize,
+    n: usize,
+    acc: &mut ConversionAcc<'_>,
+) -> Result<TableArchetype, TransformError> {
     if rows <= 1 {
         let mut out = ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::Single, cols, n)?;
         for (c, src_ds) in grp.data_sets.iter().enumerate() {
@@ -565,12 +570,12 @@ fn convert_grouped_multi_rep_to_column(grp: &GroupedTable, cols: usize, rows: us
                 dst_ds.display_decimals = src_ds.display_decimals;
             }
             if let Some(row_cells) = src_ds.cells.first() {
-                stack_replicates_into_column(&mut out.data_sets, row_cells, c, (0, c), n, &mut acc);
+                stack_replicates_into_column(&mut out.data_sets, row_cells, c, (0, c), n, acc);
             }
         }
         acc.warn("Grouped replicate subcolumns stacked vertically down Column rows");
-        warn_grouped_metadata_loss(grp, true, "Column", &mut acc);
-        return Ok(acc.finish(TableArchetype::Column(out)));
+        warn_grouped_metadata_loss(grp, true, "Column", acc);
+        return Ok(TableArchetype::Column(out));
     }
 
     if let Some(total_cols) = cols.checked_mul(rows)
@@ -599,17 +604,17 @@ fn convert_grouped_multi_rep_to_column(grp: &GroupedTable, cols: usize, rows: us
                     dst_ds.display_decimals = src_ds.display_decimals;
                 }
                 if let Some(row_cells) = src_ds.cells.get(r) {
-                    stack_replicates_into_column(&mut out.data_sets, row_cells, dst_col, (r, c), n, &mut acc);
+                    stack_replicates_into_column(&mut out.data_sets, row_cells, dst_col, (r, c), n, acc);
                 }
             }
         }
         acc.warn("Grouped (Row x Column) cells expanded into Column groups with stacked replicates");
-        warn_grouped_metadata_loss(grp, true, "Column", &mut acc);
-        return Ok(acc.finish(TableArchetype::Column(out)));
+        warn_grouped_metadata_loss(grp, true, "Column", acc);
+        return Ok(TableArchetype::Column(out));
     }
 
     // Exceeds MAX_DATA_SETS if expanded; fall back to keeping subcolumn 0 only (lossy).
-    build_grouped_truncated_column(grp, rows, format!("Expanded column count exceeds {MAX_DATA_SETS}; truncated replicate subcolumns beyond Y1"))
+    build_grouped_truncated_column(grp, rows, format!("Expanded column count exceeds {MAX_DATA_SETS}; truncated replicate subcolumns beyond Y1"), acc)
 }
 
 fn stack_replicates_into_column(
@@ -634,21 +639,20 @@ fn stack_replicates_into_column(
 // Column <-> XY
 // ============================================================================
 
-fn convert_column_to_xy(col: &ColumnTable) -> Result<BuiltArchetype, TransformError> {
+fn convert_column_to_xy(col: &ColumnTable, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     require_non_empty_datasets(&col.data_sets, "Column table has no data columns")?;
     let cols = col.data_sets.len();
     let rows = column_row_count(&col.data_sets, col.row_titles.len());
     let subs = col.subcolumn_mode.subcolumn_count();
-    let mut acc = ConversionAcc::default();
 
     if cols == 1 {
         let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, col.subcolumn_mode, 1, rows)?;
         xy.row_titles = resized_titles(&col.row_titles, rows);
         xy.row_titles_expanded = col.row_titles_expanded;
         populate_generated_or_titled_x(&mut xy, &col.row_titles, rows);
-        DataSetSubcolumnUnpacker::new(&mut acc, rows).copy_direct(col.data_sets.get(..1).unwrap_or_default(), &mut xy.data_sets, 0, 0, subs);
+        DataSetSubcolumnUnpacker::new(acc, rows).copy_direct(col.data_sets.get(..1).unwrap_or_default(), &mut xy.data_sets, 0, 0, subs);
         acc.warn("Single Column series mapped to Y with sequential/parsed X coordinates");
-        return Ok(acc.finish(TableArchetype::Xy(xy)));
+        return Ok(TableArchetype::Xy(xy));
     }
 
     let Some((first_ds, rest_ds)) = col.data_sets.split_first() else {
@@ -683,8 +687,8 @@ fn convert_column_to_xy(col: &ColumnTable) -> Result<BuiltArchetype, TransformEr
         acc.warn_lossy(format!("Column 0 contains {text_in_x} non-numeric text cell(s) incompatible with numeric XY X coordinates"));
     }
 
-    DataSetSubcolumnUnpacker::new(&mut acc, rows).copy_direct(rest_ds, &mut xy.data_sets, 1, 0, subs);
-    Ok(acc.finish(TableArchetype::Xy(xy)))
+    DataSetSubcolumnUnpacker::new(acc, rows).copy_direct(rest_ds, &mut xy.data_sets, 1, 0, subs);
+    Ok(TableArchetype::Xy(xy))
 }
 
 fn populate_generated_or_titled_x(xy: &mut XyTable, row_titles: &[String], rows: usize) {
@@ -706,7 +710,7 @@ fn populate_generated_or_titled_x(xy: &mut XyTable, row_titles: &[String], rows:
     }
 }
 
-fn convert_xy_to_column(xy: &XyTable) -> Result<BuiltArchetype, TransformError> {
+fn convert_xy_to_column(xy: &XyTable, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     require_non_empty_datasets(&xy.data_sets, "XY table has no Y data columns")?;
     let rows = xy_row_count(xy);
     let y_cols = xy.data_sets.len();
@@ -714,16 +718,16 @@ fn convert_xy_to_column(xy: &XyTable) -> Result<BuiltArchetype, TransformError> 
     if let SubcolumnMode::RawReplicates(n) = xy.y_subcolumn_mode
         && n >= 2
     {
-        return convert_xy_replicates_to_column(xy, rows, y_cols, n);
+        return convert_xy_replicates_to_column(xy, rows, y_cols, n, acc);
     }
     if xy.y_subcolumn_mode.is_pre_summarized() {
-        return convert_xy_parametric_to_column(xy, rows, y_cols);
+        return convert_xy_parametric_to_column(xy, rows, y_cols, acc);
     }
 
-    let mut acc = ConversionAcc { schema_lossy: xy.x_mode.subcolumn_count() > 1, ..ConversionAcc::default() };
-    let mut col = init_xy_to_column_table(xy, 1 + y_cols, rows, &mut acc)?;
-    DataSetSubcolumnUnpacker::new(&mut acc, rows).copy_direct(&xy.data_sets, &mut col.data_sets, 0, 1, 1);
-    Ok(acc.finish(TableArchetype::Column(col)))
+    acc.schema_lossy |= xy.x_mode.subcolumn_count() > 1;
+    let mut col = init_xy_to_column_table(xy, 1 + y_cols, rows, acc)?;
+    DataSetSubcolumnUnpacker::new(acc, rows).copy_direct(&xy.data_sets, &mut col.data_sets, 0, 1, 1);
+    Ok(TableArchetype::Column(col))
 }
 
 fn init_xy_to_column_table(xy: &XyTable, total_cols: usize, rows: usize, acc: &mut ConversionAcc) -> Result<ColumnTable, TransformError> {
@@ -738,10 +742,16 @@ fn init_xy_to_column_table(xy: &XyTable, total_cols: usize, rows: usize, acc: &m
     Ok(col)
 }
 
-fn convert_xy_replicates_to_column(xy: &XyTable, rows: usize, y_cols: usize, n: usize) -> Result<BuiltArchetype, TransformError> {
+fn convert_xy_replicates_to_column(
+    xy: &XyTable,
+    rows: usize,
+    y_cols: usize,
+    n: usize,
+    acc: &mut ConversionAcc<'_>,
+) -> Result<TableArchetype, TransformError> {
     let needed = y_cols.checked_mul(n).and_then(|v| v.checked_add(1));
     if needed.is_none_or(|tot| tot > MAX_DATA_SETS) {
-        return convert_xy_lossy_single_column(xy, rows, y_cols);
+        return convert_xy_lossy_single_column(xy, rows, y_cols, acc);
     }
     let mut expanded_titles = Vec::with_capacity(y_cols * n);
     for src_ds in &xy.data_sets {
@@ -752,9 +762,9 @@ fn convert_xy_replicates_to_column(xy: &XyTable, rows: usize, y_cols: usize, n: 
         }
     }
 
-    let mut acc = ConversionAcc { schema_lossy: xy.x_mode.subcolumn_count() > 1, ..ConversionAcc::default() };
+    acc.schema_lossy |= xy.x_mode.subcolumn_count() > 1;
     acc.warn("XY replicate subcolumns expanded into individual Column columns");
-    let mut col = init_xy_to_column_table(xy, 1 + y_cols * n, rows, &mut acc)?;
+    let mut col = init_xy_to_column_table(xy, 1 + y_cols * n, rows, acc)?;
 
     for (c, src_ds) in xy.data_sets.iter().enumerate() {
         for s in 0..n {
@@ -775,12 +785,11 @@ fn convert_xy_replicates_to_column(xy: &XyTable, rows: usize, y_cols: usize, n: 
         }
     }
 
-    Ok(acc.finish(TableArchetype::Column(col)))
+    Ok(TableArchetype::Column(col))
 }
 
-fn convert_xy_parametric_to_column(xy: &XyTable, rows: usize, y_cols: usize) -> Result<BuiltArchetype, TransformError> {
+fn convert_xy_parametric_to_column(xy: &XyTable, rows: usize, y_cols: usize, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     let y_subs = xy.y_subcolumn_mode.subcolumn_count();
-    let mut acc = ConversionAcc::default();
 
     if let XColumnMode::Numbers { subcolumn_mode } = &xy.x_mode
         && *subcolumn_mode == xy.y_subcolumn_mode
@@ -801,8 +810,8 @@ fn convert_xy_parametric_to_column(xy: &XyTable, rows: usize, y_cols: usize) -> 
                 }
             }
         }
-        DataSetSubcolumnUnpacker::new(&mut acc, rows).copy_direct(&xy.data_sets, &mut col.data_sets, 0, 1, y_subs);
-        return Ok(acc.finish(TableArchetype::Column(col)));
+        DataSetSubcolumnUnpacker::new(acc, rows).copy_direct(&xy.data_sets, &mut col.data_sets, 0, 1, y_subs);
+        return Ok(TableArchetype::Column(col));
     }
 
     // X does not carry matching (Mean, Spread, N) subcolumns: place only Y arms in PrecomputedError
@@ -828,20 +837,19 @@ fn convert_xy_parametric_to_column(xy: &XyTable, rows: usize, y_cols: usize) -> 
     let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, xy.y_subcolumn_mode, y_cols, rows)?;
     col.row_titles_expanded = has_non_empty_title(&xy_rows.titles);
     col.row_titles = xy_rows.titles;
-    DataSetSubcolumnUnpacker::new(&mut acc, rows).copy_direct(&xy.data_sets, &mut col.data_sets, 0, 0, y_subs);
+    DataSetSubcolumnUnpacker::new(acc, rows).copy_direct(&xy.data_sets, &mut col.data_sets, 0, 0, y_subs);
     acc.warn_lossy("XY X values moved to Column row titles (numeric X spacing dropped to preserve valid PrecomputedError Y columns)");
-    Ok(acc.finish(TableArchetype::Column(col)))
+    Ok(TableArchetype::Column(col))
 }
 
-fn convert_xy_lossy_single_column(xy: &XyTable, rows: usize, y_cols: usize) -> Result<BuiltArchetype, TransformError> {
-    let mut acc = ConversionAcc::default();
+fn convert_xy_lossy_single_column(xy: &XyTable, rows: usize, y_cols: usize, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     acc.warn_lossy(format!(
         "Expanded column count for {:?} exceeds {MAX_DATA_SETS}; subcolumns beyond subcolumn 0 will be dropped",
         xy.y_subcolumn_mode
     ));
-    let mut col = init_xy_to_column_table(xy, 1 + y_cols, rows, &mut acc)?;
-    DataSetSubcolumnUnpacker::new(&mut acc, rows).copy_primary_only(&xy.data_sets, &mut col.data_sets, 1);
-    Ok(acc.finish(TableArchetype::Column(col)))
+    let mut col = init_xy_to_column_table(xy, 1 + y_cols, rows, acc)?;
+    DataSetSubcolumnUnpacker::new(acc, rows).copy_primary_only(&xy.data_sets, &mut col.data_sets, 1);
+    Ok(TableArchetype::Column(col))
 }
 
 fn copy_xy_x_into_column0(xy: &XyTable, col: &mut ColumnTable, rows: usize, acc: &mut ConversionAcc) {
@@ -876,15 +884,15 @@ fn copy_xy_x_into_column0(xy: &XyTable, col: &mut ColumnTable, rows: usize, acc:
 // Grouped <-> MultipleVariables
 // ============================================================================
 
-fn convert_grouped_to_mv(grp: &GroupedTable) -> Result<BuiltArchetype, TransformError> {
+fn convert_grouped_to_mv(grp: &GroupedTable, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     require_non_empty_datasets(&grp.data_sets, "Grouped table has no data columns")?;
     let rows = column_row_count(&grp.data_sets, grp.row_titles.len());
     let row_title = non_empty_or(&grp.row_factor_title, "Row Factor");
     let col_title = non_empty_or(&grp.column_factor_title, "Column Factor");
 
     match grp.subcolumn_mode {
-        SubcolumnMode::RawReplicates(n) => convert_grouped_reps_to_mv(grp, rows, n, row_title, col_title),
-        _ => convert_grouped_summary_to_mv(grp, rows, row_title, col_title),
+        SubcolumnMode::RawReplicates(n) => convert_grouped_reps_to_mv(grp, rows, n, row_title, col_title, acc),
+        _ => convert_grouped_summary_to_mv(grp, rows, row_title, col_title, acc),
     }
 }
 
@@ -947,7 +955,8 @@ fn convert_grouped_reps_to_mv(
     n: usize,
     row_title: String,
     col_title: String,
-) -> Result<BuiltArchetype, TransformError> {
+    acc: &mut ConversionAcc<'_>,
+) -> Result<TableArchetype, TransformError> {
     let mut out_rows = 0_usize;
     for r in 0..rows {
         for ds in &grp.data_sets {
@@ -968,9 +977,8 @@ fn convert_grouped_reps_to_mv(
     let extra_titles = if n > 1 { vec![String::from("Replicate"), String::from("Value")] } else { vec![String::from("Value")] };
     let val_col_idx = 1 + extra_titles.len();
     let mut mv = init_grouped_factor_mv(out_rows, row_title, col_title, extra_titles, "Grouped-to-MultipleVariables replicate reshape")?;
-    let mut acc = ConversionAcc::default();
     if let Some(val_var) = mv.variables.get_mut(val_col_idx) {
-        val_var.display_decimals = resolve_stacked_display_decimals(&grp.data_sets, rows, n, &mut acc);
+        val_var.display_decimals = resolve_stacked_display_decimals(&grp.data_sets, rows, n, acc);
     }
     let col_labels: Vec<String> = grp.data_sets.iter().enumerate().map(|(c, ds)| non_empty_or(&ds.title, &default_column_label(c))).collect();
 
@@ -1005,11 +1013,17 @@ fn convert_grouped_reps_to_mv(
         }
     }
     finalize_grouped_mv(&mut mv);
-    warn_grouped_metadata_loss(grp, false, "MultipleVariables", &mut acc);
-    Ok(acc.finish(TableArchetype::MultipleVariables(mv)))
+    warn_grouped_metadata_loss(grp, false, "MultipleVariables", acc);
+    Ok(TableArchetype::MultipleVariables(mv))
 }
 
-fn convert_grouped_summary_to_mv(grp: &GroupedTable, rows: usize, row_title: String, col_title: String) -> Result<BuiltArchetype, TransformError> {
+fn convert_grouped_summary_to_mv(
+    grp: &GroupedTable,
+    rows: usize,
+    row_title: String,
+    col_title: String,
+    acc: &mut ConversionAcc<'_>,
+) -> Result<TableArchetype, TransformError> {
     let sub_labels = grp.subcolumn_mode.subcolumn_labels();
     let sub_count = sub_labels.len();
     let mut out_rows = 0_usize;
@@ -1029,7 +1043,6 @@ fn convert_grouped_summary_to_mv(grp: &GroupedTable, rows: usize, row_title: Str
     }
 
     let mut mv = init_grouped_factor_mv(out_rows, row_title, col_title, sub_labels, "Grouped-to-MultipleVariables summary reshape")?;
-    let mut acc = ConversionAcc::default();
     let col_labels: Vec<String> = grp.data_sets.iter().enumerate().map(|(c, ds)| non_empty_or(&ds.title, &default_column_label(c))).collect();
 
     let mut out_r = 0_usize;
@@ -1061,8 +1074,8 @@ fn convert_grouped_summary_to_mv(grp: &GroupedTable, rows: usize, row_title: Str
             grp.subcolumn_mode
         ));
     }
-    warn_grouped_metadata_loss(grp, false, "MultipleVariables", &mut acc);
-    Ok(acc.finish(TableArchetype::MultipleVariables(mv)))
+    warn_grouped_metadata_loss(grp, false, "MultipleVariables", acc);
+    Ok(TableArchetype::MultipleVariables(mv))
 }
 
 fn grouped_row_factor_cell(grp: &GroupedTable, r: usize) -> Cell {
@@ -1077,22 +1090,21 @@ fn grouped_row_factor_cell(grp: &GroupedTable, r: usize) -> Cell {
     }
 }
 
-fn convert_mv_to_grouped(mv: &MultipleVariablesTable) -> Result<BuiltArchetype, TransformError> {
+fn convert_mv_to_grouped(mv: &MultipleVariablesTable, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     let part = MvPartition::from_table(mv)?;
     if part.cat_cols.len() >= 2 && !part.num_cols.is_empty() {
-        return pivot_mv_two_way_to_grouped(mv, &part);
+        return pivot_mv_two_way_to_grouped(mv, &part, acc);
     }
     if part.cat_cols.len() == 1 && !part.num_cols.is_empty() {
-        return pivot_mv_one_factor_to_grouped(mv, &part);
+        return pivot_mv_one_factor_to_grouped(mv, &part, acc);
     }
 
     // No categorical grouping columns (or only categorical/label columns): direct column projection.
     let mut grouped = GroupedTable::new(SubcolumnMode::RawReplicates(1), mv.variables.len(), part.rows)?;
     grouped.row_titles = resized_titles(&mv.row_titles, part.rows);
-    let mut acc = ConversionAcc::default();
     let all_cols: Vec<usize> = (0..mv.variables.len()).collect();
-    DataSetSubcolumnUnpacker::new(&mut acc, part.rows).copy_mv_vars_to_datasets(mv, &all_cols, &mut grouped.data_sets);
-    Ok(acc.finish(TableArchetype::Grouped(grouped)))
+    DataSetSubcolumnUnpacker::new(acc, part.rows).copy_mv_vars_to_datasets(mv, &all_cols, &mut grouped.data_sets);
+    Ok(TableArchetype::Grouped(grouped))
 }
 
 fn build_grouped_shell(
@@ -1124,18 +1136,21 @@ fn build_grouped_shell(
     Ok(grouped)
 }
 
-fn pivot_mv_two_way_to_grouped(mv: &MultipleVariablesTable, part: &MvPartition) -> Result<BuiltArchetype, TransformError> {
+fn pivot_mv_two_way_to_grouped(
+    mv: &MultipleVariablesTable,
+    part: &MvPartition,
+    acc: &mut ConversionAcc<'_>,
+) -> Result<TableArchetype, TransformError> {
     let [row_fac_col, col_fac_col, ..] = part.cat_cols.as_slice() else {
         return Err(TransformError::InvalidSpec { message: String::from("two-way Grouped pivot requires at least 2 categorical columns") });
     };
     let (row_fac_col, col_fac_col) = (*row_fac_col, *col_fac_col);
 
     if let Some((mode, summary_cols)) = detect_mv_summary_triple(mv, &part.num_cols) {
-        return pivot_mv_summary_to_grouped(mv, (row_fac_col, col_fac_col), &summary_cols, mode, part);
+        return pivot_mv_summary_to_grouped(mv, (row_fac_col, col_fac_col), &summary_cols, mode, part, acc);
     }
 
     let (rep_col, val_col, extra_num_cols) = split_replicate_and_value(mv, &part.num_cols);
-    let mut acc = ConversionAcc::default();
     let mut extra_warnings = Vec::new();
     let extra_cols = part.cat_cols.iter().skip(2).chain(part.label_cols.iter()).chain(extra_num_cols.iter()).copied();
     if acc.drop_mv_columns(mv, extra_cols, part.rows) {
@@ -1144,7 +1159,7 @@ fn pivot_mv_two_way_to_grouped(mv: &MultipleVariablesTable, part: &MvPartition) 
         ));
     }
 
-    let pivot_out = execute_mv_pivot(
+    let pivot_out = execute_mv_pivot_filtered(
         mv,
         MvPivotPlan::Grouped {
             row_factor_col: row_fac_col,
@@ -1153,20 +1168,23 @@ fn pivot_mv_two_way_to_grouped(mv: &MultipleVariablesTable, part: &MvPartition) 
             subcol_align: rep_col.map(GroupedSubcolAlign::Replicate),
         },
         &MvPivotOptions::default(),
+        CoordFilter::Only(acc.tracked),
     )?;
     Ok(merge_mv_pivot_into_built(acc, extra_warnings, pivot_out))
 }
 
-fn merge_mv_pivot_into_built(mut acc: ConversionAcc, extra_warnings: Vec<String>, out: MvPivotOutput) -> BuiltArchetype {
+fn merge_mv_pivot_into_built(acc: &mut ConversionAcc<'_>, extra_warnings: Vec<String>, mut out: MvPivotOutput) -> TableArchetype {
     acc.preserved += out.preserved_cells;
     acc.dropped += out.dropped_cells;
     acc.schema_lossy |= out.schema_lossy;
-    for (src, dst) in out.coord_map {
-        acc.map_coord(src, dst);
+    if acc.coord_map.is_empty() {
+        acc.coord_map = out.coord_map;
+    } else {
+        acc.coord_map.append(&mut out.coord_map);
     }
     acc.warnings.extend(extra_warnings);
     acc.warnings.extend(out.warnings);
-    acc.finish(out.archetype)
+    out.archetype
 }
 
 fn pivot_mv_summary_to_grouped(
@@ -1175,9 +1193,9 @@ fn pivot_mv_summary_to_grouped(
     summary_cols: &[usize; 3],
     mode: SubcolumnMode,
     part: &MvPartition,
-) -> Result<BuiltArchetype, TransformError> {
+    acc: &mut ConversionAcc<'_>,
+) -> Result<TableArchetype, TransformError> {
     let (row_fac_col, col_fac_col) = factors;
-    let mut acc = ConversionAcc::default();
     let extra_cols =
         part.cat_cols.iter().skip(2).chain(part.label_cols.iter()).chain(part.num_cols.iter().filter(|c| !summary_cols.contains(c))).copied();
     acc.drop_mv_columns(mv, extra_cols, part.rows);
@@ -1238,15 +1256,18 @@ fn pivot_mv_summary_to_grouped(
     if acc.schema_lossy {
         acc.warn("Extra columns or duplicate factor pairs were dropped during Grouped summary pivot");
     }
-    Ok(acc.finish(TableArchetype::Grouped(grouped)))
+    Ok(TableArchetype::Grouped(grouped))
 }
 
-fn pivot_mv_one_factor_to_grouped(mv: &MultipleVariablesTable, part: &MvPartition) -> Result<BuiltArchetype, TransformError> {
+fn pivot_mv_one_factor_to_grouped(
+    mv: &MultipleVariablesTable,
+    part: &MvPartition,
+    acc: &mut ConversionAcc<'_>,
+) -> Result<TableArchetype, TransformError> {
     let Some(&row_fac_col) = part.cat_cols.first() else {
         return Err(TransformError::InvalidSpec { message: String::from("one-factor Grouped pivot requires at least 1 categorical column") });
     };
     let row_fac_var = mv.variables.get(row_fac_col);
-    let mut acc = ConversionAcc::default();
     acc.drop_mv_columns(mv, part.label_cols.iter().copied(), part.rows);
 
     let mut row_levels = LevelInterner::default();
@@ -1297,7 +1318,7 @@ fn pivot_mv_one_factor_to_grouped(mv: &MultipleVariablesTable, part: &MvPartitio
     if acc.schema_lossy {
         acc.warn("Unmatched label/missing-factor cells were dropped during Grouped pivot");
     }
-    Ok(acc.finish(TableArchetype::Grouped(grouped)))
+    Ok(TableArchetype::Grouped(grouped))
 }
 
 fn detect_mv_summary_triple(mv: &MultipleVariablesTable, num_cols: &[usize]) -> Option<(SubcolumnMode, [usize; 3])> {
@@ -1348,24 +1369,24 @@ fn split_replicate_and_value(mv: &MultipleVariablesTable, num_cols: &[usize]) ->
 // XY <-> MultipleVariables
 // ============================================================================
 
-fn convert_xy_to_mv(xy: &XyTable) -> Result<BuiltArchetype, TransformError> {
+fn convert_xy_to_mv(xy: &XyTable, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     require_non_empty_datasets(&xy.data_sets, "XY table has no Y data columns")?;
     let rows = xy_row_count(xy);
     let x_subs = xy.x_mode.subcolumn_count();
 
     if xy.y_subcolumn_mode == SubcolumnMode::Single && x_subs <= 1 {
-        return convert_xy_single_to_mv(xy, rows);
+        return convert_xy_single_to_mv(xy, rows, acc);
     }
     if let SubcolumnMode::RawReplicates(n) = xy.y_subcolumn_mode
         && n >= 2
         && x_subs <= 1
     {
-        return convert_xy_reps_to_mv(xy, rows, n);
+        return convert_xy_reps_to_mv(xy, rows, n, acc);
     }
-    convert_xy_wide_to_mv(xy, rows, x_subs)
+    convert_xy_wide_to_mv(xy, rows, x_subs, acc)
 }
 
-fn convert_xy_single_to_mv(xy: &XyTable, rows: usize) -> Result<BuiltArchetype, TransformError> {
+fn convert_xy_single_to_mv(xy: &XyTable, rows: usize, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     let var_count = 1 + xy.data_sets.len();
     validate_cell_budget(rows, var_count, 1, 0, "XY-to-MultipleVariables reshape")?;
     let mut mv = MultipleVariablesTable::new(var_count, rows)?;
@@ -1379,16 +1400,15 @@ fn convert_xy_single_to_mv(xy: &XyTable, rows: usize) -> Result<BuiltArchetype, 
         }
     }
 
-    let mut acc = ConversionAcc::default();
     if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }) {
         acc.warn("Generated X sequence materialized into Continuous variable column");
     }
     acc.preserved += populate_xy_mv_x_cells(xy, &mut mv, rows, 1);
-    DataSetSubcolumnUnpacker::new(&mut acc, rows).unpack_to_mv(&xy.data_sets, &mut mv, 1, 1);
+    DataSetSubcolumnUnpacker::new(acc, rows).unpack_to_mv(&xy.data_sets, &mut mv, 1, 1);
     for var in &mut mv.variables {
         var.refresh_inferred_role();
     }
-    Ok(acc.finish(TableArchetype::MultipleVariables(mv)))
+    Ok(TableArchetype::MultipleVariables(mv))
 }
 
 fn xy_row_has_unpaired_x_only(xy: &XyTable, row: usize) -> bool {
@@ -1427,7 +1447,7 @@ fn count_xy_reps_mv_rows(xy: &XyTable, rows: usize, n: usize) -> Result<usize, T
     Ok(out_rows)
 }
 
-fn convert_xy_reps_to_mv(xy: &XyTable, rows: usize, n: usize) -> Result<BuiltArchetype, TransformError> {
+fn convert_xy_reps_to_mv(xy: &XyTable, rows: usize, n: usize, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     let out_rows = count_xy_reps_mv_rows(xy, rows, n)?;
     validate_rows(out_rows)?;
     validate_cell_budget(out_rows, 4, 1, 0, "XY-to-MultipleVariables replicate reshape")?;
@@ -1441,9 +1461,8 @@ fn convert_xy_reps_to_mv(xy: &XyTable, rows: usize, n: usize) -> Result<BuiltArc
         v3.title = String::from("Value");
     }
 
-    let mut acc = ConversionAcc::default();
     if let Some(val_var) = mv.variables.get_mut(3) {
-        val_var.display_decimals = resolve_stacked_display_decimals(&xy.data_sets, rows, n, &mut acc);
+        val_var.display_decimals = resolve_stacked_display_decimals(&xy.data_sets, rows, n, acc);
     }
     let mut paired_y_rows = BTreeSet::new();
     let mut counted_x_rows = BTreeSet::new();
@@ -1518,7 +1537,7 @@ fn convert_xy_reps_to_mv(xy: &XyTable, rows: usize, n: usize) -> Result<BuiltArc
         var.refresh_inferred_role();
     }
     acc.warn("XY replicate subcolumns reshaped to tidy long (X, Group, Replicate, Value) variables");
-    Ok(acc.finish(TableArchetype::MultipleVariables(mv)))
+    Ok(TableArchetype::MultipleVariables(mv))
 }
 
 fn push_dataset_subcolumn_titles(data_sets: &[DataSetColumn], mode: SubcolumnMode, out: &mut Vec<String>) -> Result<(), TransformError> {
@@ -1576,7 +1595,7 @@ fn populate_xy_mv_x_cells(xy: &XyTable, mv: &mut MultipleVariablesTable, rows: u
     preserved
 }
 
-fn convert_xy_wide_to_mv(xy: &XyTable, rows: usize, x_subs: usize) -> Result<BuiltArchetype, TransformError> {
+fn convert_xy_wide_to_mv(xy: &XyTable, rows: usize, x_subs: usize, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     let x_var_count = if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }) { 1 } else { x_subs };
     let y_subs = xy.y_subcolumn_mode.subcolumn_count();
     let total_vars = xy
@@ -1598,9 +1617,8 @@ fn convert_xy_wide_to_mv(xy: &XyTable, rows: usize, x_subs: usize) -> Result<Bui
         }
     }
 
-    let mut acc = ConversionAcc::default();
     acc.preserved += populate_xy_mv_x_cells(xy, &mut mv, rows, x_subs);
-    DataSetSubcolumnUnpacker::new(&mut acc, rows).unpack_to_mv(&xy.data_sets, &mut mv, x_var_count, y_subs);
+    DataSetSubcolumnUnpacker::new(acc, rows).unpack_to_mv(&xy.data_sets, &mut mv, x_var_count, y_subs);
     for var in &mut mv.variables {
         var.refresh_inferred_role();
     }
@@ -1613,23 +1631,22 @@ fn convert_xy_wide_to_mv(xy: &XyTable, rows: usize, x_subs: usize) -> Result<Bui
             xy.y_subcolumn_mode
         ));
     }
-    Ok(acc.finish(TableArchetype::MultipleVariables(mv)))
+    Ok(TableArchetype::MultipleVariables(mv))
 }
 
-fn convert_mv_to_xy(mv: &MultipleVariablesTable) -> Result<BuiltArchetype, TransformError> {
+fn convert_mv_to_xy(mv: &MultipleVariablesTable, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     let part = MvPartition::from_table(mv)?;
     if part.cat_cols.len() == 1 && part.num_cols.len() >= 2 {
-        return pivot_mv_grouped_xy(mv, &part);
+        return pivot_mv_grouped_xy(mv, &part, acc);
     }
 
-    let mut acc = ConversionAcc::default();
     acc.drop_mv_columns(mv, part.cat_cols.iter().copied(), part.rows);
 
     let mut row_titles = resized_titles(&mv.row_titles, part.rows);
     if let [label_col] = part.label_cols.as_slice()
         && !has_non_empty_title(&row_titles)
     {
-        fill_mv_label_row_titles(mv, *label_col, &mut row_titles, &mut acc)?;
+        fill_mv_label_row_titles(mv, *label_col, &mut row_titles, acc)?;
     } else {
         acc.drop_mv_columns(mv, part.label_cols.iter().copied(), part.rows);
     }
@@ -1672,7 +1689,7 @@ fn convert_mv_to_xy(mv: &MultipleVariablesTable) -> Result<BuiltArchetype, Trans
                 let mut text_in_x = 0_usize;
                 for (r, cell) in x_var.cells.iter().enumerate().take(part.rows) {
                     if let Some(slot) = xy.x_cells.get_mut(r).and_then(|row| row.first_mut())
-                        && copy_mv_cell_to_xy_numeric(slot, cell, &mut acc)
+                        && copy_mv_cell_to_xy_numeric(slot, cell, acc)
                     {
                         text_in_x += 1;
                     }
@@ -1703,7 +1720,7 @@ fn convert_mv_to_xy(mv: &MultipleVariablesTable) -> Result<BuiltArchetype, Trans
         [] => {}
     }
 
-    Ok(acc.finish(TableArchetype::Xy(xy)))
+    Ok(TableArchetype::Xy(xy))
 }
 
 fn copy_mv_cell_to_xy_numeric(dst: &mut Cell, src: &Cell, acc: &mut ConversionAcc) -> bool {
@@ -1721,7 +1738,7 @@ fn copy_mv_cell_to_xy_numeric(dst: &mut Cell, src: &Cell, acc: &mut ConversionAc
     }
 }
 
-fn pivot_mv_grouped_xy(mv: &MultipleVariablesTable, part: &MvPartition) -> Result<BuiltArchetype, TransformError> {
+fn pivot_mv_grouped_xy(mv: &MultipleVariablesTable, part: &MvPartition, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     let Some(&group_col) = part.cat_cols.first() else {
         return Err(TransformError::InvalidSpec { message: String::from("grouped XY pivot requires a categorical grouping column") });
     };
@@ -1730,16 +1747,16 @@ fn pivot_mv_grouped_xy(mv: &MultipleVariablesTable, part: &MvPartition) -> Resul
     };
     let (rep_col, y_col, extra_nums) = split_replicate_and_value(mv, rest_nums);
 
-    let mut acc = ConversionAcc::default();
     let mut extra_warnings = Vec::new();
     if acc.drop_mv_columns(mv, part.label_cols.iter().chain(extra_nums.iter()).copied(), part.rows) {
         extra_warnings.push(String::from("Extra numeric/label variables cannot fit in a single grouped XY pivot and will be dropped"));
     }
 
-    let pivot_out = execute_mv_pivot(
+    let pivot_out = execute_mv_pivot_filtered(
         mv,
         MvPivotPlan::Xy { x_col, response_col: y_col, group_col: Some(group_col), replicate_col: rep_col },
         &MvPivotOptions::default(),
+        CoordFilter::Only(acc.tracked),
     )?;
     Ok(merge_mv_pivot_into_built(acc, extra_warnings, pivot_out))
 }
@@ -1748,7 +1765,7 @@ fn pivot_mv_grouped_xy(mv: &MultipleVariablesTable, part: &MvPartition) -> Resul
 // Column <-> MultipleVariables
 // ============================================================================
 
-fn convert_column_to_mv(col: &ColumnTable) -> Result<BuiltArchetype, TransformError> {
+fn convert_column_to_mv(col: &ColumnTable, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     require_non_empty_datasets(&col.data_sets, "Column table has no data columns")?;
     let rows = column_row_count(&col.data_sets, col.row_titles.len());
     let subs = col.subcolumn_mode.subcolumn_count();
@@ -1772,8 +1789,7 @@ fn convert_column_to_mv(col: &ColumnTable) -> Result<BuiltArchetype, TransformEr
         }
     }
 
-    let mut acc = ConversionAcc::default();
-    DataSetSubcolumnUnpacker::new(&mut acc, rows).unpack_to_mv(&col.data_sets, &mut mv, 0, subs);
+    DataSetSubcolumnUnpacker::new(acc, rows).unpack_to_mv(&col.data_sets, &mut mv, 0, subs);
     for var in &mut mv.variables {
         var.refresh_inferred_role();
     }
@@ -1784,34 +1800,40 @@ fn convert_column_to_mv(col: &ColumnTable) -> Result<BuiltArchetype, TransformEr
             col.subcolumn_mode
         ));
     }
-    Ok(acc.finish(TableArchetype::MultipleVariables(mv)))
+    Ok(TableArchetype::MultipleVariables(mv))
 }
 
-fn convert_mv_to_column(mv: &MultipleVariablesTable) -> Result<BuiltArchetype, TransformError> {
+fn convert_mv_to_column(mv: &MultipleVariablesTable, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     let part = MvPartition::from_table(mv)?;
     if let (&[cat_col], &[num_col]) = (part.cat_cols.as_slice(), part.num_cols.as_slice())
         && mv.variables.len() == 2
     {
-        return unstack_mv_to_column(mv, cat_col, num_col, part.rows);
+        return unstack_mv_to_column(mv, cat_col, num_col, part.rows, acc);
     }
 
     let mut col_tbl = ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::Single, mv.variables.len(), part.rows)?;
     col_tbl.row_titles = resized_titles(&mv.row_titles, part.rows);
     col_tbl.row_titles_expanded = mv.row_titles_expanded;
-    let mut acc = ConversionAcc::default();
     let all_cols: Vec<usize> = (0..mv.variables.len()).collect();
-    DataSetSubcolumnUnpacker::new(&mut acc, part.rows).copy_mv_vars_to_datasets(mv, &all_cols, &mut col_tbl.data_sets);
-    Ok(acc.finish(TableArchetype::Column(col_tbl)))
+    DataSetSubcolumnUnpacker::new(acc, part.rows).copy_mv_vars_to_datasets(mv, &all_cols, &mut col_tbl.data_sets);
+    Ok(TableArchetype::Column(col_tbl))
 }
 
-fn unstack_mv_to_column(mv: &MultipleVariablesTable, grp_col: usize, val_col: usize, _rows: usize) -> Result<BuiltArchetype, TransformError> {
-    let pivot_out = execute_mv_pivot(
+fn unstack_mv_to_column(
+    mv: &MultipleVariablesTable,
+    grp_col: usize,
+    val_col: usize,
+    _rows: usize,
+    acc: &mut ConversionAcc<'_>,
+) -> Result<TableArchetype, TransformError> {
+    let pivot_out = execute_mv_pivot_filtered(
         mv,
         MvPivotPlan::Column { group_col: grp_col, response_col: val_col, subject_col: None, row_title_col: None },
         &MvPivotOptions::default(),
+        CoordFilter::Only(acc.tracked),
     )?;
     Ok(merge_mv_pivot_into_built(
-        ConversionAcc::default(),
+        acc,
         vec![String::from("Unstacked tidy (Group, Value) pairs into Column data sets")],
         pivot_out,
     ))
@@ -1821,7 +1843,7 @@ fn unstack_mv_to_column(mv: &MultipleVariablesTable, grp_col: usize, val_col: us
 // Grouped <-> XY
 // ============================================================================
 
-fn convert_grouped_to_xy(grp: &GroupedTable) -> Result<BuiltArchetype, TransformError> {
+fn convert_grouped_to_xy(grp: &GroupedTable, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     require_non_empty_datasets(&grp.data_sets, "Grouped table has no data columns")?;
     let rows = column_row_count(&grp.data_sets, grp.row_titles.len());
     let mut xy =
@@ -1830,7 +1852,6 @@ fn convert_grouped_to_xy(grp: &GroupedTable) -> Result<BuiltArchetype, Transform
     xy.row_titles = resized_titles(&grp.row_titles, rows);
     xy.row_titles_expanded = has_non_empty_title(&xy.row_titles);
 
-    let mut acc = ConversionAcc::default();
     if let Some(spacing) = &grp.row_numeric_spacing {
         for r in 0..rows {
             set_x_cell(&mut xy, r, 0, spacing.get(r).and_then(|&v| v).filter(|v| v.is_finite()).map_or_else(Cell::empty, Cell::number));
@@ -1840,12 +1861,12 @@ fn convert_grouped_to_xy(grp: &GroupedTable) -> Result<BuiltArchetype, Transform
         acc.warn("Grouped row factor mapped to parsed or sequential X coordinates");
     }
 
-    DataSetSubcolumnUnpacker::new(&mut acc, rows).copy_direct(&grp.data_sets, &mut xy.data_sets, 0, 0, grp.subcolumn_mode.subcolumn_count());
-    warn_grouped_metadata_loss(grp, false, "XY", &mut acc);
-    Ok(acc.finish(TableArchetype::Xy(xy)))
+    DataSetSubcolumnUnpacker::new(acc, rows).copy_direct(&grp.data_sets, &mut xy.data_sets, 0, 0, grp.subcolumn_mode.subcolumn_count());
+    warn_grouped_metadata_loss(grp, false, "XY", acc);
+    Ok(TableArchetype::Xy(xy))
 }
 
-fn convert_xy_to_grouped(xy: &XyTable) -> Result<BuiltArchetype, TransformError> {
+fn convert_xy_to_grouped(xy: &XyTable, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     require_non_empty_datasets(&xy.data_sets, "XY table has no Y data columns")?;
     let rows = xy_row_count(xy);
     let target_mode = if xy.y_subcolumn_mode == SubcolumnMode::Single { SubcolumnMode::RawReplicates(1) } else { xy.y_subcolumn_mode };
@@ -1856,7 +1877,6 @@ fn convert_xy_to_grouped(xy: &XyTable) -> Result<BuiltArchetype, TransformError>
     grouped.row_titles = xy_rows.titles;
     grouped.row_numeric_spacing = Some(xy_rows.spacing);
 
-    let mut acc = ConversionAcc::default();
     if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }) {
         let excluded_gen_x = count_excluded_generated_x(xy, rows);
         if excluded_gen_x > 0 {
@@ -1891,29 +1911,30 @@ fn convert_xy_to_grouped(xy: &XyTable) -> Result<BuiltArchetype, TransformError>
         }
     }
 
-    DataSetSubcolumnUnpacker::new(&mut acc, rows).copy_direct(&xy.data_sets, &mut grouped.data_sets, 0, 0, target_mode.subcolumn_count());
-    Ok(acc.finish(TableArchetype::Grouped(grouped)))
+    DataSetSubcolumnUnpacker::new(acc, rows).copy_direct(&xy.data_sets, &mut grouped.data_sets, 0, 0, target_mode.subcolumn_count());
+    Ok(TableArchetype::Grouped(grouped))
 }
 
 // ============================================================================
 // * -> Contingency
 // ============================================================================
 
-fn convert_column_to_contingency(col: &ColumnTable) -> Result<BuiltArchetype, TransformError> {
+fn convert_column_to_contingency(col: &ColumnTable, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     require_non_empty_datasets(&col.data_sets, "Column table has no data columns")?;
-    build_contingency_from_datasets(&col.data_sets, &col.row_titles, None, None)
+    build_contingency_from_datasets(&col.data_sets, &col.row_titles, None, None, acc)
 }
 
-fn convert_grouped_to_contingency(grp: &GroupedTable) -> Result<BuiltArchetype, TransformError> {
+fn convert_grouped_to_contingency(grp: &GroupedTable, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     require_non_empty_datasets(&grp.data_sets, "Grouped table has no data columns")?;
-    let mut built = build_contingency_from_datasets(
+    let archetype = build_contingency_from_datasets(
         &grp.data_sets,
         &grp.row_titles,
         Some(grp.row_factor_title.as_str()),
         Some(grp.column_factor_title.as_str()),
+        acc,
     )?;
-    warn_grouped_metadata_loss(grp, true, "Contingency", &mut built.acc);
-    Ok(built)
+    warn_grouped_metadata_loss(grp, true, "Contingency", acc);
+    Ok(archetype)
 }
 
 fn build_contingency_from_datasets(
@@ -1921,7 +1942,8 @@ fn build_contingency_from_datasets(
     row_titles: &[String],
     row_factor: Option<&str>,
     col_factor: Option<&str>,
-) -> Result<BuiltArchetype, TransformError> {
+    acc: &mut ConversionAcc<'_>,
+) -> Result<TableArchetype, TransformError> {
     let rows = column_row_count(data_sets, row_titles.len());
     let mut cont = ContingencyTable::new(data_sets.len(), rows)?;
     cont.row_titles = resized_titles(row_titles, rows);
@@ -1932,30 +1954,29 @@ fn build_contingency_from_datasets(
         cont.column_factor_title = non_empty_or(cf, "Group");
     }
 
-    let mut acc = ConversionAcc::default();
-    if DataSetSubcolumnUnpacker::new(&mut acc, rows).copy_primary_only(data_sets, &mut cont.data_sets, 0) {
+    if DataSetSubcolumnUnpacker::new(acc, rows).copy_primary_only(data_sets, &mut cont.data_sets, 0) {
         acc.warn_lossy("Extra subcolumns beyond primary value column cannot be stored in Contingency count cells and were dropped");
     }
     cont.validate_counts()?;
-    Ok(acc.finish(TableArchetype::Contingency(cont)))
+    Ok(TableArchetype::Contingency(cont))
 }
 
-fn convert_xy_to_contingency(xy: &XyTable) -> Result<BuiltArchetype, TransformError> {
+fn convert_xy_to_contingency(xy: &XyTable, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     require_non_empty_datasets(&xy.data_sets, "XY table has no Y data columns")?;
     let rows = xy_row_count(xy);
     let xy_rows = build_xy_row_titles(xy, rows)?;
 
-    let mut extra_acc = ConversionAcc::default();
+    let archetype = build_contingency_from_datasets(&xy.data_sets, &xy_rows.titles, Some(xy.x_title.as_str()), None, acc)?;
     if xy_rows.x_used_as_label {
-        extra_acc.warn_lossy("XY X values converted to Contingency row labels (numeric X spacing dropped)");
+        acc.warn_lossy("XY X values converted to Contingency row labels (numeric X spacing dropped)");
     } else if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }) && rows > 0 {
-        extra_acc.warn_lossy("XY generated X sequence cannot be represented in Contingency tables and will be discarded");
+        acc.warn_lossy("XY generated X sequence cannot be represented in Contingency tables and will be discarded");
     }
     if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }) {
         let excluded_gen_x = count_excluded_generated_x(xy, rows);
         if excluded_gen_x > 0 {
-            extra_acc.drop_cells(excluded_gen_x);
-            extra_acc.warn_lossy(format!("Dropped {excluded_gen_x} excluded generated X value(s) unsupported by Contingency row labels"));
+            acc.drop_cells(excluded_gen_x);
+            acc.warn_lossy(format!("Dropped {excluded_gen_x} excluded generated X value(s) unsupported by Contingency row labels"));
         }
     } else {
         let mut x_primary_dropped = 0_usize;
@@ -1967,7 +1988,7 @@ fn convert_xy_to_contingency(xy: &XyTable) -> Result<BuiltArchetype, TransformEr
                 }
                 let mapped_to_label = s == 0 && xy.row_titles.get(r).is_none_or(|t| t.trim().is_empty()) && cell.active_number().is_some();
                 if !mapped_to_label {
-                    extra_acc.drop_cells(1);
+                    acc.drop_cells(1);
                     if s > 0 {
                         x_extra += 1;
                     } else {
@@ -1977,35 +1998,31 @@ fn convert_xy_to_contingency(xy: &XyTable) -> Result<BuiltArchetype, TransformEr
             }
         }
         if x_primary_dropped > 0 {
-            extra_acc.warn(format!(
+            acc.warn(format!(
                 "Dropped {x_primary_dropped} X cell(s) (excluded, non-numeric, or overridden by row titles) unsupported by Contingency row labels"
             ));
         }
         if x_extra > 0 {
-            extra_acc.warn(format!("Dropped {x_extra} X subcolumn cell(s) unsupported by Contingency row labels"));
+            acc.warn(format!("Dropped {x_extra} X subcolumn cell(s) unsupported by Contingency row labels"));
         }
     }
 
-    let mut built = build_contingency_from_datasets(&xy.data_sets, &xy_rows.titles, Some(xy.x_title.as_str()), None)?;
-    built.acc.dropped += extra_acc.dropped;
-    built.acc.schema_lossy |= extra_acc.schema_lossy;
-    built.acc.warnings.extend(extra_acc.warnings);
-    Ok(built)
+    Ok(archetype)
 }
 
-fn convert_mv_to_contingency(mv: &MultipleVariablesTable) -> Result<BuiltArchetype, TransformError> {
+fn convert_mv_to_contingency(mv: &MultipleVariablesTable, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     let part = MvPartition::from_table(mv)?;
     if let &[cat0, cat1] = part.cat_cols.as_slice()
         && mv.variables.get(cat0).is_some_and(|v| v.role == VariableRole::Categorical)
         && mv.variables.get(cat1).is_some_and(|v| v.role == VariableRole::Categorical)
     {
         if part.num_cols.is_empty() {
-            return crosstab_mv_to_contingency(mv, &part, None);
+            return crosstab_mv_to_contingency(mv, &part, None, acc);
         }
         if let &[count_col] = part.num_cols.as_slice()
             && mv.variables.len() == 3 + part.label_cols.len()
         {
-            return crosstab_mv_to_contingency(mv, &part, Some(count_col));
+            return crosstab_mv_to_contingency(mv, &part, Some(count_col), acc);
         }
     }
 
@@ -2020,34 +2037,38 @@ fn convert_mv_to_contingency(mv: &MultipleVariablesTable) -> Result<BuiltArchety
     validate_data_sets(data_indices.len())?;
 
     let mut cont = ContingencyTable::new(data_indices.len(), part.rows)?;
-    let mut acc = ConversionAcc::default();
     if let Some(lc) = label_col {
         let label_title = mv.variables.get(lc).map_or("", |v| v.title.as_str());
         cont.row_factor_title = non_empty_or(label_title, "Outcome / Exposure");
-        fill_mv_label_row_titles(mv, lc, &mut cont.row_titles, &mut acc)?;
+        fill_mv_label_row_titles(mv, lc, &mut cont.row_titles, acc)?;
     } else {
         cont.row_titles = resized_titles(&mv.row_titles, part.rows);
     }
 
-    DataSetSubcolumnUnpacker::new(&mut acc, part.rows).copy_mv_vars_to_datasets(mv, &data_indices, &mut cont.data_sets);
+    DataSetSubcolumnUnpacker::new(acc, part.rows).copy_mv_vars_to_datasets(mv, &data_indices, &mut cont.data_sets);
     cont.validate_counts()?;
-    Ok(acc.finish(TableArchetype::Contingency(cont)))
+    Ok(TableArchetype::Contingency(cont))
 }
 
-fn crosstab_mv_to_contingency(mv: &MultipleVariablesTable, part: &MvPartition, count_col: Option<usize>) -> Result<BuiltArchetype, TransformError> {
+fn crosstab_mv_to_contingency(
+    mv: &MultipleVariablesTable,
+    part: &MvPartition,
+    count_col: Option<usize>,
+    acc: &mut ConversionAcc<'_>,
+) -> Result<TableArchetype, TransformError> {
     let [row_fac_col, col_fac_col, ..] = part.cat_cols.as_slice() else {
         return Err(TransformError::InvalidSpec { message: String::from("Contingency cross-tabulation requires 2 categorical columns") });
     };
     let (row_fac_col, col_fac_col) = (*row_fac_col, *col_fac_col);
-    let mut acc = ConversionAcc::default();
     let mut extra_warnings = Vec::new();
     if acc.drop_mv_columns(mv, part.label_cols.iter().copied(), part.rows) {
         extra_warnings.push(String::from("Label variable(s) cannot be represented in Contingency cross-tabulation and will be dropped"));
     }
-    let pivot_out = execute_mv_pivot(
+    let pivot_out = execute_mv_pivot_filtered(
         mv,
         MvPivotPlan::Contingency { row_factor_col: row_fac_col, col_factor_col: col_fac_col, count_col },
         &MvPivotOptions::default(),
+        CoordFilter::Only(acc.tracked),
     )?;
     Ok(merge_mv_pivot_into_built(acc, extra_warnings, pivot_out))
 }

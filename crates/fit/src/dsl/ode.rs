@@ -6,6 +6,7 @@
 
 use curvebook_math::SafeClamp;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
 
 use crate::dsl::budget::{BudgetOverrideGuard, BudgetState, ScopedBudget, ScopedBudgetGuard};
@@ -76,7 +77,7 @@ pub(in crate::dsl) struct TrajectorySide {
     pub(in crate::dsl) y_ref: f64,
     pub(in crate::dsl) steps: usize,
     pub(in crate::dsl) failed_beyond_dist: Option<f64>,
-    pub(in crate::dsl) cached_points: Vec<(u64, f64)>,
+    pub(in crate::dsl) cached_points: HashMap<u64, f64>,
 }
 
 impl TrajectorySide {
@@ -103,14 +104,14 @@ impl TrajectorySide {
     }
 
     pub(in crate::dsl) fn lookup_point(&self, t_bits: u64) -> Option<f64> {
-        self.cached_points.iter().find_map(|&(bits, y)| (bits == t_bits).then_some(y))
+        self.cached_points.get(&t_bits).copied()
     }
 
     pub(in crate::dsl) fn record_point(&mut self, t_bits: u64, y: f64) {
         if self.cached_points.len() >= MAX_CACHED_ODE_KNOTS {
-            self.cached_points.drain(..MAX_CACHED_ODE_KNOTS / 2);
+            self.cached_points.clear();
         }
-        self.cached_points.push((t_bits, y));
+        self.cached_points.insert(t_bits, y);
     }
 }
 
@@ -141,8 +142,8 @@ impl CachedOdeTrajectory {
             y0,
             params: params.to_vec(),
             x_tail: x_tail.to_vec(),
-            pos: TrajectorySide { frontier: vec![init_knot.clone()], y_ref, steps: 0, failed_beyond_dist: None, cached_points: Vec::new() },
-            neg: TrajectorySide { frontier: vec![init_knot], y_ref, steps: 0, failed_beyond_dist: None, cached_points: Vec::new() },
+            pos: TrajectorySide { frontier: vec![init_knot.clone()], y_ref, steps: 0, failed_beyond_dist: None, cached_points: HashMap::new() },
+            neg: TrajectorySide { frontier: vec![init_knot], y_ref, steps: 0, failed_beyond_dist: None, cached_points: HashMap::new() },
         }
     }
 
@@ -162,6 +163,13 @@ std::thread_local! {
     static ODE_TRAJECTORY_CACHE: RefCell<Vec<CachedOdeTrajectory>> = const { RefCell::new(Vec::new()) };
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::dsl) enum CachedOdePointLookup {
+    Hit(f64),
+    MissOnTrajectory { y0_bits: u64 },
+    NoTrajectory,
+}
+
 pub(in crate::dsl) fn lookup_cached_ode_point(
     model_id: u64,
     ds_idx: usize,
@@ -170,8 +178,8 @@ pub(in crate::dsl) fn lookup_cached_ode_point(
     t_end: f64,
     params: &[f64],
     x_tail: &[f64],
-) -> Option<f64> {
-    let mut out = None;
+) -> CachedOdePointLookup {
+    let mut out = CachedOdePointLookup::NoTrajectory;
     let _ = ODE_TRAJECTORY_CACHE.try_with(|slot| {
         if let Ok(entries) = slot.try_borrow()
             && let Some(entry) = entries.iter().find(|e| {
@@ -183,7 +191,10 @@ pub(in crate::dsl) fn lookup_cached_ode_point(
             })
         {
             let side = if dir > 0.0 { &entry.pos } else { &entry.neg };
-            out = side.lookup_point(t_end.to_bits());
+            out = match side.lookup_point(t_end.to_bits()) {
+                Some(y) => CachedOdePointLookup::Hit(y),
+                None => CachedOdePointLookup::MissOnTrajectory { y0_bits: entry.y0.to_bits() },
+            };
         }
     });
     out
@@ -707,5 +718,29 @@ fn integrate_rk45_segment_src(
         Rk45Outcome::BudgetExceeded
     } else {
         Rk45Outcome::IntrinsicFailed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trajectory_side_cache_lookup_record_and_eviction() {
+        let mut side = TrajectorySide::default();
+        for i in (0..64).rev() {
+            let t = (i as f64) * 0.25;
+            side.record_point(t.to_bits(), t * t);
+        }
+        assert_eq!(side.lookup_point((10.0_f64 * 0.25).to_bits()), Some(6.25));
+        assert_eq!(side.lookup_point(999.0_f64.to_bits()), None);
+
+        for i in 0..=MAX_CACHED_ODE_KNOTS {
+            let t = 100.0 + (i as f64);
+            side.record_point(t.to_bits(), t);
+        }
+        assert!(side.cached_points.len() <= MAX_CACHED_ODE_KNOTS);
+        let last_t = 100.0 + (MAX_CACHED_ODE_KNOTS as f64);
+        assert_eq!(side.lookup_point(last_t.to_bits()), Some(last_t));
     }
 }

@@ -54,3 +54,44 @@ fn aud11_15_pdf_image_registry_verifies_byte_equality_on_hash_bucket_collision()
     assert_eq!(idx_b2, idx_b);
     assert_eq!(reg.entries.len(), 2);
 }
+
+#[test]
+fn pdf_path_group_deduplicates_clip_and_paint_and_resets_dash() {
+    use curvebook_chart::FillPaint;
+    use curvebook_palette::LineDashStyle;
+
+    let clip = Some(RectPt::new(10.0, 10.0, 180.0, 180.0));
+    let fill = Some(FillPaint::solid(Rgba8::rgba(20, 90, 200, 180)));
+    let stroke = Some(StrokePaint::solid(Rgba8::rgb(10, 20, 30), 1.0));
+    let dashed = Some(StrokePaint { dash: LineDashStyle::Dashed, ..StrokePaint::solid(Rgba8::rgb(10, 20, 30), 1.0) });
+
+    let mut scene = ChartScene::new("pdf-state", "State", 200.0, 200.0, None);
+    for i in 0..20 {
+        let x = 20.0 + f64::from(i) * 5.0;
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(RectPt::new(x, 40.0, 3.0, 3.0)),
+            fill,
+            stroke,
+            clip,
+        });
+    }
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(20.0, 60.0), PointPt::new(100.0, 60.0)),
+        fill: None,
+        stroke: dashed,
+        clip,
+    });
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(20.0, 80.0), PointPt::new(100.0, 80.0)),
+        fill: None,
+        stroke,
+        clip,
+    });
+
+    let opts = PdfExportOptions { compress_streams: false, ..PdfExportOptions::default() };
+    let bytes = render_pdf_page_refs_with_limits(&[&scene], &opts, 2 * 1024 * 1024, MAX_PDF_OUTPUT_BYTES).expect("render pdf");
+    let text = String::from_utf8_lossy(&bytes);
+    assert_eq!(text.matches("re W n").count(), 1, "consecutive same-clip paths must share one clip group");
+    assert_eq!(text.matches("/GSa180 gs").count(), 1, "identical alpha must be emitted once for the marker run");
+    assert!(text.contains("[] 0 d\n"), "transition from dashed to solid stroke in same group must reset dash");
+}

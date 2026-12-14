@@ -127,7 +127,6 @@ pub(in crate::anova) struct MultiVcEvalState {
     pub(in crate::anova) ai: DenseMatrix,
     pub(in crate::anova) beta: Vec<f64>,
     pub(in crate::anova) phi: DenseMatrix,
-    pub(in crate::anova) vi: DenseMatrix,
     pub(in crate::anova) p_mat: DenseMatrix,
     pub(in crate::anova) vir: Vec<f64>,
 }
@@ -153,14 +152,6 @@ pub(in crate::anova) fn symmetrize_dense(m: &DenseMatrix) -> Result<DenseMatrix,
 pub(in crate::anova) fn scale_dense(m: &DenseMatrix, factor: f64) -> Result<DenseMatrix, StatsError> {
     let data: Vec<f64> = m.as_slice().iter().map(|&v| v * factor).collect();
     Ok(DenseMatrix::from_row_major(m.nrows(), m.ncols(), data)?)
-}
-
-pub(in crate::anova) fn dense_sub(a: &DenseMatrix, b: &DenseMatrix) -> Result<DenseMatrix, StatsError> {
-    if a.nrows() != b.nrows() || a.ncols() != b.ncols() {
-        return Err(StatsError::DimensionMismatch { expected: a.nrows(), actual: b.nrows() });
-    }
-    let data: Vec<f64> = a.as_slice().iter().zip(b.as_slice().iter()).map(|(&x, &y)| x - y).collect();
-    Ok(DenseMatrix::from_row_major(a.nrows(), a.ncols(), data)?)
 }
 
 pub(in crate::anova) fn trace_product(a: &DenseMatrix, b: &DenseMatrix) -> f64 {

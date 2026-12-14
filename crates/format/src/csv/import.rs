@@ -204,7 +204,7 @@ pub fn import_csv_sheets_with_filter(
     let header_slack = parse_opts.header_rows.saturating_mul(max_cols).min(65_536);
     let max_fields =
         MAX_IMPORT_CELLS.saturating_add(MAX_IMPORT_CELLS.min(MAX_ROWS).saturating_mul(prefix_cols)).saturating_add(header_slack).max(4_096);
-    let records = parse_delimited_records_with_quotes_and_limits(input, &parse_opts, max_cols, max_fields)?;
+    let mut records = parse_delimited_records_with_quotes_and_limits(input, &parse_opts, max_cols, max_fields)?;
 
     let (r_start, r_end_opt) = match filter.row_window {
         Some((s, e)) if e < s => return Err(FormatError::InvalidPipeline { reason: String::from("row_window end < start") }),
@@ -227,13 +227,14 @@ pub fn import_csv_sheets_with_filter(
         None
     };
 
-    let after_start = match r_end_opt {
+    let r_exclusive_end = match r_end_opt {
         Some(e) => {
             let inclusive_end = e.min(records.len().saturating_sub(1));
-            if r_start >= records.len() || inclusive_end < r_start { &[][..] } else { records.get(r_start..=inclusive_end).unwrap_or(&[]) }
+            if r_start >= records.len() || inclusive_end < r_start { r_start } else { inclusive_end.saturating_add(1) }
         }
-        None => records.get(r_start..).unwrap_or(&[]),
+        None => records.len(),
     };
+    let after_start = records.get(r_start..r_exclusive_end).unwrap_or(&[]);
 
     let max_raw_cols = after_start.iter().map(Vec::len).max().unwrap_or(0);
     let (c_start, c_end_opt) = match filter.col_window {
@@ -241,36 +242,52 @@ pub fn import_csv_sheets_with_filter(
         Some((s, e)) => (s, Some(e.min(max_raw_cols.saturating_sub(1)))),
         None => (0, None),
     };
-    let windowed_records: Vec<Vec<ParsedCsvField>> = if c_start == 0 && c_end_opt.is_none() {
-        after_start.to_vec()
-    } else if max_raw_cols == 0 || c_start >= max_raw_cols {
-        Vec::new()
-    } else {
-        let c_end = c_end_opt.unwrap_or_else(|| max_raw_cols.saturating_sub(1));
-        after_start
-            .iter()
-            .map(|row| (c_start..=c_end).map(|c| row.get(c).cloned().unwrap_or(ParsedCsvField { text: String::new(), quoted: false })).collect())
-            .collect()
-    };
-
-    let header_count = parse_opts.header_rows.min(windowed_records.len());
-    let headers = collapse_delimited_headers(windowed_records.get(..header_count).unwrap_or(&[]));
-    let raw_data_rows = windowed_records.get(header_count..).unwrap_or(&[]);
 
     let step = match filter.decimate_every_k {
         Some(0) => return Err(FormatError::InvalidPipeline { reason: String::from("decimate_every_k must be >= 1") }),
         Some(k) => k,
         None => 1,
     };
+
+    // Only materialize a windowed copy when `col_window` is set; otherwise borrow directly from
+    // `records` (or move rows out via `into_iter` for `split`/`row_match`), eliminating the two
+    // full-grid deep clones on default CSV/TSV imports (`CB-1192`).
+    let mut windowed_owned: Option<Vec<Vec<ParsedCsvField>>> = if c_start == 0 && c_end_opt.is_none() {
+        None
+    } else if max_raw_cols == 0 || c_start >= max_raw_cols {
+        Some(Vec::new())
+    } else {
+        let c_end = c_end_opt.unwrap_or_else(|| max_raw_cols.saturating_sub(1));
+        Some(
+            after_start
+                .iter()
+                .map(|row| (c_start..=c_end).map(|c| row.get(c).cloned().unwrap_or(ParsedCsvField { text: String::new(), quoted: false })).collect())
+                .collect(),
+        )
+    };
+
+    let active_slice: &[Vec<ParsedCsvField>] = match windowed_owned.as_deref() {
+        Some(w) => w,
+        None => records.get(r_start..r_exclusive_end).unwrap_or(&[]),
+    };
+    let header_count = parse_opts.header_rows.min(active_slice.len());
+    let headers = collapse_delimited_headers(active_slice.get(..header_count).unwrap_or(&[]));
+    let raw_data_rows = active_slice.get(header_count..).unwrap_or(&[]);
     let total_cols = headers.len().max(raw_data_rows.iter().map(Vec::len).max().unwrap_or(0));
 
     if let Some(raw_disc_col) = split_by_column {
         let disc_col = raw_disc_col
             .checked_sub(c_start)
             .ok_or_else(|| FormatError::InvalidPipeline { reason: format!("`split_by_column` index {raw_disc_col} lies outside `col_window`") })?;
+        let owned_data_rows: Vec<Vec<ParsedCsvField>> = if let Some(mut w) = windowed_owned.take() {
+            w.drain(header_count..).collect()
+        } else {
+            records.truncate(r_exclusive_end);
+            records.into_iter().skip(r_start.saturating_add(header_count)).collect()
+        };
         let (split_headers, blocks) = split_tabular_rows_by_column(
             headers,
-            raw_data_rows.to_vec(),
+            owned_data_rows,
             disc_col,
             raw_disc_col,
             total_cols,
@@ -310,14 +327,21 @@ pub fn import_csv_sheets_with_filter(
         return Ok(CsvMultiImportResult { sheets, info_sheet: final_info, warnings });
     }
 
-    let (eff_headers, eff_rows) = if let Some(ref rm) = filter.row_match {
+    let import_ctx = CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode: None, opts: &parse_opts, max_cells: MAX_IMPORT_CELLS };
+    let mut ds = if let Some(ref rm) = filter.row_match {
         let rel_col = rm
             .column
             .checked_sub(c_start)
             .ok_or_else(|| FormatError::InvalidPipeline { reason: format!("`row_match.column` index {} lies outside `col_window`", rm.column) })?;
-        let (h, rows, _) = filter_tabular_rows_by_match(
+        let owned_data_rows: Vec<Vec<ParsedCsvField>> = if let Some(mut w) = windowed_owned.take() {
+            w.drain(header_count..).collect()
+        } else {
+            records.truncate(r_exclusive_end);
+            records.into_iter().skip(r_start.saturating_add(header_count)).collect()
+        };
+        let (eff_headers, eff_rows, _) = filter_tabular_rows_by_match(
             headers,
-            raw_data_rows.to_vec(),
+            owned_data_rows,
             rm,
             rel_col,
             total_cols,
@@ -330,15 +354,10 @@ pub fn import_csv_sheets_with_filter(
                 }
             },
         )?;
-        (h, rows)
+        build_datasheet_from_parsed_csv(base_id.clone(), base_title, &eff_headers, &eff_rows, header_count, &import_ctx)?
     } else {
-        let decimated: Vec<Vec<ParsedCsvField>> = raw_data_rows.iter().step_by(step).cloned().collect();
-        (headers, decimated)
+        build_datasheet_from_parsed_csv_with_step(base_id.clone(), base_title, &headers, raw_data_rows, step, header_count, &import_ctx)?
     };
-
-    let import_ctx =
-        CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode: None, opts: &parse_opts, max_cells: MAX_IMPORT_CELLS };
-    let mut ds = build_datasheet_from_parsed_csv(base_id.clone(), base_title, &eff_headers, &eff_rows, header_count, &import_ctx)?;
     if target_kind == TableKind::Xy {
         warnings.extend(collect_xy_temporal_x_warnings(&ds));
     }
@@ -479,6 +498,7 @@ fn import_csv_to_datasheet_with_context(
 struct CsvGridSource<'a> {
     headers: &'a [ParsedCsvField],
     data_rows: &'a [Vec<ParsedCsvField>],
+    step: usize,
     raw_col_count: usize,
     opts: &'a CsvOptions,
     err_line: usize,
@@ -487,7 +507,7 @@ struct CsvGridSource<'a> {
 
 impl TabularGridSource for CsvGridSource<'_> {
     fn row_count(&self) -> usize {
-        self.data_rows.len()
+        self.data_rows.len().div_ceil(self.step.max(1))
     }
 
     fn raw_col_count(&self) -> usize {
@@ -519,11 +539,14 @@ impl TabularGridSource for CsvGridSource<'_> {
     }
 
     fn cell_at(&self, row: usize, col: usize) -> Option<Cell> {
-        self.data_rows.get(row).and_then(|rec| rec.get(col)).map(|tok| parse_csv_field_cell(tok, self.opts))
+        self.data_rows.get(row.saturating_mul(self.step)).and_then(|rec| rec.get(col)).map(|tok| parse_csv_field_cell(tok, self.opts))
     }
 
     fn label_at(&self, row: usize, col: usize) -> Option<String> {
-        self.data_rows.get(row).and_then(|rec| rec.get(col)).map(|f| strip_csv_formula_guard_str(&f.text).to_owned())
+        self.data_rows
+            .get(row.saturating_mul(self.step))
+            .and_then(|rec| rec.get(col))
+            .map(|f| strip_csv_formula_guard_str(&f.text).to_owned())
     }
 
     fn check_cell_budget(&self, total_cells: usize) -> Result<(), FormatError> {
@@ -543,9 +566,22 @@ fn build_datasheet_from_parsed_csv(
     header_count: usize,
     ctx: &CsvImportContext<'_>,
 ) -> Result<DataSheet, FormatError> {
+    build_datasheet_from_parsed_csv_with_step(id, title, headers, data_rows, 1, header_count, ctx)
+}
+
+fn build_datasheet_from_parsed_csv_with_step(
+    id: SheetId,
+    title: String,
+    headers: &[ParsedCsvField],
+    data_rows: &[Vec<ParsedCsvField>],
+    step: usize,
+    header_count: usize,
+    ctx: &CsvImportContext<'_>,
+) -> Result<DataSheet, FormatError> {
     let CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode, opts, max_cells } = *ctx;
-    let raw_col_count = headers.len().max(data_rows.iter().map(Vec::len).max().unwrap_or(0));
-    let src = CsvGridSource { headers, data_rows, raw_col_count, opts, err_line: header_count.saturating_add(1), max_cells };
+    let eff_step = step.max(1);
+    let raw_col_count = headers.len().max(data_rows.iter().step_by(eff_step).map(Vec::len).max().unwrap_or(0));
+    let src = CsvGridSource { headers, data_rows, step: eff_step, raw_col_count, opts, err_line: header_count.saturating_add(1), max_cells };
     assemble_tabular_datasheet(id, title, target_kind, subcolumn_mode, explicit_x_subcolumn_mode, opts.has_row_titles, &src)
 }
 

@@ -462,6 +462,12 @@ impl ZipFileIndex {
         Ok(Self { core: ZipIndexCore::from_cd_entries(FileBackend { archive, file_len }, limits, cd_entries) })
     }
 
+    /// Inspect central-directory metadata for `path` without decompressing it.
+    #[must_use]
+    pub(crate) fn entry_info(&self, path: &str) -> Option<ZipEntryInfo> {
+        self.core.entries.get(path).map(|entry| entry.cd.to_info())
+    }
+
     /// Decompress and CRC-verify `path` on demand directly from the backing file descriptor.
     pub(crate) fn read_entry(&mut self, path: &str) -> Result<Option<Vec<u8>>, FormatError> {
         self.core.read_entry_bounded(path, self.core.limits.max_entry_uncompressed_bytes)

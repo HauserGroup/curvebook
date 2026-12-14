@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use curvebook_doc::{MultiplicityMethod, MultiplicitySpec, PValueFormat, ResultSheet};
 use curvebook_math::ConfidenceLevel;
@@ -346,44 +346,42 @@ pub(in crate::anova) fn compare_independent_contrast_family_with_memo(
     }
 }
 
-/// Memo for simultaneous Studentized-range critical values and batched *p*-value caches at one
-/// confidence level.
+/// Memo for simultaneous Studentized-range critical values and batched *p*-value caches.
 ///
 /// Inverting the Studentized-range family takes a root search over nested quadrature, and
 /// evaluating thousands of adjusted *p*-values per pair repeats outer chi-scale and inner Gaussian
 /// range integrals. Sharing both the critical-value map and [`StudentizedRangeCache`] across every
 /// pair under a pooled error term and across every slice of a simple-effects family keeps every
-/// interval sharing `(r, c, df)` bit-identical to one another (and within `1e-11` relative of
-/// uncached scalar quadrature) while reducing per-pair *p*-value work to microseconds. One memo
-/// must only serve a single confidence level.
+/// interval sharing `(alpha, r, c, df)` bit-identical to one another (and within `1e-11` relative
+/// of uncached scalar quadrature) while reducing per-pair *p*-value work to microseconds.
 pub(in crate::anova) struct CriticalValueMemo {
-    cached: Vec<((usize, usize, u64), f64)>,
+    cached: HashMap<(u64, usize, usize, u64), f64>,
     range_cache: StudentizedRangeCache,
 }
 
 impl CriticalValueMemo {
     pub(in crate::anova) fn new() -> Self {
-        Self { cached: Vec::new(), range_cache: StudentizedRangeCache::new() }
+        Self { cached: HashMap::new(), range_cache: StudentizedRangeCache::new() }
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn get(&mut self, r: usize, c: usize, df: f64, compute: impl FnOnce(f64) -> Result<f64, StatsError>) -> Result<f64, StatsError> {
-        let key = (r, c, df.to_bits());
-        if let Some(&(_, value)) = self.cached.iter().find(|(k, _)| *k == key) {
+        let key = (0_u64, r, c, df.to_bits());
+        if let Some(&value) = self.cached.get(&key) {
             return Ok(value);
         }
         let value = compute(df)?;
-        self.cached.push((key, value));
+        self.cached.insert(key, value);
         Ok(value)
     }
 
-    fn max_isf(&mut self, alpha: f64, r: usize, c: usize, df: f64) -> Result<f64, StatsError> {
-        let key = (r, c, df.to_bits());
-        if let Some(&(_, value)) = self.cached.iter().find(|(k, _)| *k == key) {
+    pub(super) fn max_isf(&mut self, alpha: f64, r: usize, c: usize, df: f64) -> Result<f64, StatsError> {
+        let key = (alpha.to_bits(), r, c, df.to_bits());
+        if let Some(&value) = self.cached.get(&key) {
             return Ok(value);
         }
         let value = self.range_cache.max_isf(alpha, r, c, df)?;
-        self.cached.push((key, value));
+        self.cached.insert(key, value);
         Ok(value)
     }
 

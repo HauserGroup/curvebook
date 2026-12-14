@@ -716,14 +716,38 @@ fn apply_stage2_filter(
     Ok(grid)
 }
 
+fn contains_ignore_ascii_case(haystack: &str, needle_bytes: &[u8]) -> bool {
+    if needle_bytes.is_empty() {
+        return true;
+    }
+    haystack.as_bytes().windows(needle_bytes.len()).any(|w| w.eq_ignore_ascii_case(needle_bytes))
+}
+
 fn apply_filter_pattern(grid: &mut [Vec<Cell>], pattern: Option<&str>) {
+    use std::fmt::Write as _;
+
     let Some(pat) = pattern.map(str::trim).filter(|s| !s.is_empty()) else {
         return;
     };
     let needle = pat.to_ascii_lowercase();
+    let needle_bytes = needle.as_bytes();
+    let mut num_buf = String::with_capacity(32);
     for row in grid {
         for cell in row.iter_mut() {
-            if !cell.is_empty() && cell_display_trimmed(cell).to_ascii_lowercase().contains(&needle) {
+            if cell.is_empty() {
+                continue;
+            }
+            let matched = match &cell.value {
+                CellValue::Text(s) => contains_ignore_ascii_case(s.trim(), needle_bytes),
+                CellValue::Number(v) if v.is_finite() => {
+                    num_buf.clear();
+                    let norm = if *v == 0.0 { 0.0 } else { *v };
+                    let _ = write!(&mut num_buf, "{norm}");
+                    contains_ignore_ascii_case(&num_buf, needle_bytes)
+                }
+                CellValue::Empty | CellValue::Number(_) => false,
+            };
+            if matched {
                 cell.excluded = true;
             }
         }

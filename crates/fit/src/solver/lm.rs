@@ -20,7 +20,7 @@ use curvebook_math::sum::NeumaierSum;
 use crate::dsl::explicit_fit_budget_exceeded;
 use crate::error::{FitError, FitStatus};
 use crate::library::ParametricModel;
-use crate::solver::inference::obs_y_ss;
+use crate::solver::inference::{obs_y_centered_ss, obs_y_ss};
 use crate::solver::layout::{
     ObsRecord, ParamBinding, ParameterLayout, SolverEvalCtx, check_fit_abort, dsl_budget_error, is_cancelled, is_hard_fit_abort,
     obs_is_sweep_ordered, project_theta,
@@ -459,6 +459,7 @@ pub(in crate::solver) struct LmRunOutput {
     pub(in crate::solver) j_mat: DenseMatrix,
     pub(in crate::solver) status: FitStatus,
     pub(in crate::solver) iterations: usize,
+    pub(in crate::solver) final_max_g_cos: f64,
 }
 
 /// Core Moré (1978) trust-region Levenberg–Marquardt solver using QR decomposition on the
@@ -541,6 +542,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
             j_mat: DenseMatrix::zeros(n, 0)?,
             status: FitStatus::Converged,
             iterations: 0,
+            final_max_g_cos: 0.0,
         });
     }
 
@@ -583,6 +585,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
                 j_mat,
                 status: FitStatus::Converged,
                 iterations: iter,
+                final_max_g_cos: 0.0,
             });
         }
         let max_g_cos = update_lm_diag_and_projected_grad_with_layout(layout, &j_mat, &w_res, &theta, &bounds, ss_curr, &mut diag);
@@ -600,6 +603,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
                 j_mat,
                 status: FitStatus::Converged,
                 iterations: iter,
+                final_max_g_cos: max_g_cos,
             });
         }
 
@@ -681,20 +685,29 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
                             j_mat
                         }
                     };
+                    let mut diag_final = diag.clone();
+                    let g_cos_final =
+                        update_lm_diag_and_projected_grad_with_layout(layout, &j_final, &w_res, &theta, &bounds, ss_curr, &mut diag_final);
                     let status = if preset_converged {
                         FitStatus::Converged
                     } else if xtol_hit && !ftol_hit {
                         // A tiny accepted step caused by trust-region collapse at an implicit
                         // domain wall must verify projected-gradient stationarity before declaring
                         // `Converged`.
-                        let mut diag_final = diag.clone();
-                        let g_cos_final =
-                            update_lm_diag_and_projected_grad_with_layout(layout, &j_final, &w_res, &theta, &bounds, ss_curr, &mut diag_final);
                         stalled_lm_status(g_cos_final, ss_curr, y_norm, stall_gtol)
                     } else {
                         FitStatus::Converged
                     };
-                    return Ok(LmRunOutput { theta, weighted_res: w_res, y_hat, weighted_ss: ss_curr, j_mat: j_final, status, iterations: iter });
+                    return Ok(LmRunOutput {
+                        theta,
+                        weighted_res: w_res,
+                        y_hat,
+                        weighted_ss: ss_curr,
+                        j_mat: j_final,
+                        status,
+                        iterations: iter,
+                        final_max_g_cos: g_cos_final,
+                    });
                 }
                 break;
             }
@@ -703,7 +716,16 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
             let x_norm = if raw_xnorm > 0.0 { raw_xnorm } else { 1.0 };
             if p_norm <= xtol * x_norm || delta <= 1e-15 * x_norm {
                 let status = stalled_lm_status(max_g_cos, ss_curr, y_norm, stall_gtol);
-                return Ok(LmRunOutput { theta, weighted_res: w_res, y_hat, weighted_ss: ss_curr, j_mat, status, iterations: iter });
+                return Ok(LmRunOutput {
+                    theta,
+                    weighted_res: w_res,
+                    y_hat,
+                    weighted_ss: ss_curr,
+                    j_mat,
+                    status,
+                    iterations: iter,
+                    final_max_g_cos: max_g_cos,
+                });
             }
         }
 
@@ -720,7 +742,16 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
         }
     };
     let status = if iter >= max_iters { FitStatus::HitMaxIters } else { stalled_lm_status(last_max_g_cos, ss_curr, y_norm, stall_gtol) };
-    Ok(LmRunOutput { theta, weighted_res: w_res, y_hat, weighted_ss: ss_curr, j_mat: j_final, status, iterations: iter })
+    Ok(LmRunOutput {
+        theta,
+        weighted_res: w_res,
+        y_hat,
+        weighted_ss: ss_curr,
+        j_mat: j_final,
+        status,
+        iterations: iter,
+        final_max_g_cos: last_max_g_cos,
+    })
 }
 
 pub(in crate::solver) fn update_lm_diag_and_projected_grad(
@@ -1495,9 +1526,18 @@ pub(in crate::solver) fn solve_with_warm_start_with_domain(
         cancelled,
     };
     let mut best = run_trust_region_lm_with_options(model, layout, obs, &start, make_opts(100.0))?;
-    // If primary run hit max iters or suspiciously poor gradient / flat plateau, try smaller step
-    // trust-region factor `1.0` and optional Nelder-Mead restart purely from `start` or `best.theta`.
-    if config.use_simplex_warm_start && (best.status != FitStatus::Converged || best.weighted_ss > 1e-3 * obs_y_ss(obs)) {
+    // Multi-start rescue (`CB-1237`): skip redundant retries when the primary LM run already
+    // converged to a strongly stationary point (`final_max_g_cos <= 1e-8`) with a reasonable
+    // centred fit (`weighted_ss <= 0.25 * centred_tss`). Still trigger rescue if LM did not
+    // converge, stalled away from stationarity, or landed on a poor local minimum.
+    let centered_tss = obs_y_centered_ss(obs);
+    let needs_rescue = |out: &LmRunOutput, ss_frac: f64, g_tol: f64| -> bool {
+        out.status != FitStatus::Converged
+            || !out.final_max_g_cos.is_finite()
+            || out.final_max_g_cos > g_tol
+            || out.weighted_ss > ss_frac * centered_tss
+    };
+    if config.use_simplex_warm_start && needs_rescue(&best, 0.25, 1e-8) {
         match run_trust_region_lm_with_options(model, layout, obs, &start, make_opts(1.0)) {
             Ok(alt1)
                 if alt1.weighted_ss < best.weighted_ss
@@ -1522,7 +1562,7 @@ pub(in crate::solver) fn solve_with_warm_start_with_domain(
         } else {
             check_fit_abort(cancelled)?;
         }
-        if best.weighted_ss > 1e-2 * obs_y_ss(obs) || best.status != FitStatus::Converged {
+        if needs_rescue(&best, 0.5, 1e-6) {
             if let Some(nm_start) = nelder_mead_rescue_with_domain(model, layout, obs, &start, 600, require_positive_mean, cancelled) {
                 match run_trust_region_lm_with_options(model, layout, obs, &nm_start, make_opts(0.5)) {
                     Ok(alt3)

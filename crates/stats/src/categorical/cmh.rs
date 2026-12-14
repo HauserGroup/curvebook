@@ -15,7 +15,7 @@
 //!   91-95. `doi:10.1093/biomet/72.1.91`.
 
 use curvebook_math::SafeClamp;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use curvebook_doc::{
     AnalysisSpec, ChecklistStatus, CmhSpec, DataSheet, ObservationAccounting, ObservationAccountingKind, ResultCell, ResultSheet, ResultTabKind,
@@ -462,13 +462,17 @@ fn column_is_valid_auto_count(col: &VariableColumn) -> bool {
 
 fn order_active_levels(col: &VariableColumn, active_first_seen: Vec<String>) -> Vec<String> {
     let mut ordered = Vec::with_capacity(active_first_seen.len());
-    for s in col.ordered_levels() {
-        if active_first_seen.contains(&s.level) && !ordered.contains(&s.level) {
-            ordered.push(s.level);
+    let mut ordered_set: HashSet<String> = HashSet::with_capacity(active_first_seen.len());
+    {
+        let active_set: HashSet<&str> = active_first_seen.iter().map(String::as_str).collect();
+        for s in col.ordered_levels() {
+            if active_set.contains(s.level.as_str()) && ordered_set.insert(s.level.clone()) {
+                ordered.push(s.level);
+            }
         }
     }
     for lvl in active_first_seen {
-        if !ordered.contains(&lvl) {
+        if ordered_set.insert(lvl.clone()) {
             ordered.push(lvl);
         }
     }
@@ -491,8 +495,11 @@ fn extract_cmh_mv_strata(mv: &curvebook_doc::MultipleVariablesTable, cmh_spec: &
     };
 
     let mut exp_seen: Vec<String> = Vec::new();
+    let mut exp_set: HashSet<String> = HashSet::new();
     let mut out_seen: Vec<String> = Vec::new();
+    let mut out_set: HashSet<String> = HashSet::new();
     let mut str_seen: Vec<String> = Vec::new();
+    let mut str_set: HashSet<String> = HashSet::new();
 
     let mut rows_parsed: Vec<(String, String, String, u64)> = Vec::new();
     let mut omitted_rows = 0_usize;
@@ -538,13 +545,16 @@ fn extract_cmh_mv_strata(mv: &curvebook_doc::MultipleVariablesTable, cmh_spec: &
             None => Some(1_u64),
         };
         if let (Some(e), Some(o), Some(s), Some(cnt)) = (e_tok, o_tok, s_tok, c_val) {
-            if !exp_seen.contains(&e) {
+            if !exp_set.contains(&e) {
+                exp_set.insert(e.clone());
                 exp_seen.push(e.clone());
             }
-            if !out_seen.contains(&o) {
+            if !out_set.contains(&o) {
+                out_set.insert(o.clone());
                 out_seen.push(o.clone());
             }
-            if !str_seen.contains(&s) {
+            if !str_set.contains(&s) {
+                str_set.insert(s.clone());
                 str_seen.push(s.clone());
             }
             rows_parsed.push((e, o, s, cnt));

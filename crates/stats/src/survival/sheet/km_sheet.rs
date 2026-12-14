@@ -1,13 +1,13 @@
 use curvebook_doc::{
     Cell, CellValue, ChecklistStatus, MultipleVariablesTable, ObservationAccounting, ObservationAccountingKind, PValueFormat,
-    PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind, SurvivalObservation, VariableRole,
+    PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind, SurvivalObservation, SurvivalStatus, VariableRole,
 };
 use curvebook_math::ConfidenceLevel;
 
-use super::super::{
-    KaplanMeierCohortResult, SurvivalComparisonResult, compare_rmst_groups, compare_survival_curves, kaplan_meier_rmst_group, log_rank_trend_test,
-    resolve_rmst_horizon, two_cohort_hazard_ratio,
+use super::super::km::{
+    compare_from_weighted_stats, hazard_ratio_from_stats, prepare_sorted_cohort, sweep_sorted_cohorts, trend_from_log_rank_stats,
 };
+use super::super::{KaplanMeierCohortResult, SurvivalComparisonResult, compare_rmst_groups, kaplan_meier_rmst_group, resolve_rmst_horizon};
 use super::SurvivalStatusCoding;
 use super::cox_sheet::cell_has_entry;
 use crate::common::{
@@ -65,7 +65,7 @@ struct MvKmStatusCollectCtx<'a> {
 struct KmPairwiseEndpoint<'a> {
     indices: &'a [usize],
     km_results: &'a [KaplanMeierCohortResult],
-    cohort_obs: &'a [Vec<SurvivalObservation>],
+    sorted_cohorts: &'a [&'a [(f64, SurvivalStatus)]],
     mult: &'a curvebook_doc::MultiplicitySpec,
     fmt: KmFormatOpts,
 }
@@ -561,6 +561,57 @@ pub(super) fn append_km_rmst_tab(
     Ok(())
 }
 
+fn validate_multi_status_family_selection(
+    mult_family: &crate::multiplicity::MultiplicityFamilySelection,
+    indices: &[usize],
+    endpoint_groups: &[(Option<String>, Vec<usize>)],
+) -> Result<(), StatsError> {
+    match mult_family {
+        crate::multiplicity::MultiplicityFamilySelection::SelectedPairs(pairs) => {
+            for &(a, b) in pairs.iter() {
+                let Some(pos_a) = indices.iter().position(|&idx| idx == a) else {
+                    return Err(StatsError::InvalidParameter { name: "selected_pairs", value: a as f64 });
+                };
+                let Some(pos_b) = indices.iter().position(|&idx| idx == b) else {
+                    return Err(StatsError::InvalidParameter { name: "selected_pairs", value: b as f64 });
+                };
+                let ep_a = endpoint_groups.iter().position(|(_, ps)| ps.contains(&pos_a));
+                let ep_b = endpoint_groups.iter().position(|(_, ps)| ps.contains(&pos_b));
+                if ep_a.is_none() || ep_a != ep_b {
+                    return Err(StatsError::InvalidParameter { name: "selected_pairs", value: a as f64 });
+                }
+            }
+        }
+        crate::multiplicity::MultiplicityFamilySelection::ControlVsAll(ctrl) => {
+            if !indices.contains(ctrl) {
+                return Err(StatsError::InvalidParameter { name: "control_column", value: *ctrl as f64 });
+            }
+        }
+        crate::multiplicity::MultiplicityFamilySelection::AllPairs => {}
+    }
+    Ok(())
+}
+
+fn push_two_cohort_hr_rows(
+    out: &mut ResultSheet,
+    hr_tab: &mut TabBuilder,
+    prefix_label: &impl Fn(&str) -> String,
+    hr: &super::super::HazardRatioResult,
+) {
+    if let Some(v) = hr.log_rank_hr_opt() {
+        push_scalar(out, prefix_label("Hazard ratio (log-rank)"), None, v);
+    }
+    if let Some(v) = hr.mantel_haenszel_hr_opt() {
+        push_scalar(out, prefix_label("Hazard ratio (Mantel-Haenszel)"), None, v);
+    }
+    if let Some(v) = hr.peto_one_step_hr_opt() {
+        push_scalar(out, prefix_label("Hazard ratio (Peto one-step)"), None, v);
+    }
+    hr_tab.push_row(prefix_label("Log-rank"), [opt_num_cell(hr.log_rank_hr_opt()), opt_ci_cell(hr.log_rank_ci)]);
+    hr_tab.push_row(prefix_label("Mantel-Haenszel"), [opt_num_cell(hr.mantel_haenszel_hr_opt()), opt_ci_cell(hr.mantel_haenszel_ci)]);
+    hr_tab.push_row(prefix_label("Peto one-step"), [opt_num_cell(hr.peto_one_step_hr_opt()), opt_ci_cell(hr.peto_one_step_ci)]);
+}
+
 pub(super) fn append_km_endpoint_comparisons(
     out: &mut ResultSheet,
     data: &KmEndpointData<'_>,
@@ -600,29 +651,12 @@ pub(super) fn append_km_endpoint_comparisons(
 
     let mult_family = crate::multiplicity::validate_multiplicity_family_spec(multiplicity)?;
     if multi_status {
-        match &mult_family {
-            crate::multiplicity::MultiplicityFamilySelection::SelectedPairs(pairs) => {
-                for &(a, b) in pairs.iter() {
-                    let Some(pos_a) = indices.iter().position(|&idx| idx == a) else {
-                        return Err(StatsError::InvalidParameter { name: "selected_pairs", value: a as f64 });
-                    };
-                    let Some(pos_b) = indices.iter().position(|&idx| idx == b) else {
-                        return Err(StatsError::InvalidParameter { name: "selected_pairs", value: b as f64 });
-                    };
-                    let ep_a = endpoint_groups.iter().position(|(_, ps)| ps.contains(&pos_a));
-                    let ep_b = endpoint_groups.iter().position(|(_, ps)| ps.contains(&pos_b));
-                    if ep_a.is_none() || ep_a != ep_b {
-                        return Err(StatsError::InvalidParameter { name: "selected_pairs", value: a as f64 });
-                    }
-                }
-            }
-            crate::multiplicity::MultiplicityFamilySelection::ControlVsAll(ctrl) => {
-                if !indices.contains(ctrl) {
-                    return Err(StatsError::InvalidParameter { name: "control_column", value: *ctrl as f64 });
-                }
-            }
-            crate::multiplicity::MultiplicityFamilySelection::AllPairs => {}
-        }
+        validate_multi_status_family_selection(&mult_family, indices, endpoint_groups)?;
+    }
+
+    let mut sorted_cohorts: Vec<Vec<(f64, SurvivalStatus)>> = Vec::with_capacity(cohort_obs.len());
+    for obs in cohort_obs {
+        sorted_cohorts.push(prepare_sorted_cohort(obs)?);
     }
 
     for (ep_title, positions) in endpoint_groups {
@@ -632,7 +666,16 @@ pub(super) fn append_km_endpoint_comparisons(
                 None => base.to_owned(),
             }
         };
-        let refs: Vec<&[SurvivalObservation]> = positions.iter().map(|&p| cohort_obs[p].as_slice()).collect();
+        let sorted_refs: Vec<&[(f64, SurvivalStatus)]> = positions.iter().map(|&p| sorted_cohorts[p].as_slice()).collect();
+        let k_ep = sorted_refs.len();
+        let want_trend = trend_test && k_ep >= 3;
+        let want_hr = positions.len() == 2;
+        let want_lr = log_rank_mantel_cox || want_trend || want_hr;
+        let sweep = if want_lr || gehan_breslow_wilcoxon {
+            Some(sweep_sorted_cohorts(&sorted_refs, want_lr, gehan_breslow_wilcoxon, want_hr)?)
+        } else {
+            None
+        };
         let mut record_cmp = |cmp: SurvivalComparisonResult| {
             let name = prefix_label(&cmp.test_name);
             if !cmp.chi_square.is_finite() {
@@ -641,37 +684,29 @@ pub(super) fn append_km_endpoint_comparisons(
             cmp_tab.push_row(name, [num_cell(cmp.chi_square), num_cell(cmp.df), p_cell_at_alpha(cmp.p_value, p_fmt, confidence.alpha())]);
             cmp_count += 1;
         };
-        if log_rank_mantel_cox {
-            let lr = compare_survival_curves(&refs, false)?;
+        if log_rank_mantel_cox && let Some((u, cov, obs_tot, exp_tot)) = sweep.as_ref().and_then(|s| s.log_rank.as_ref()) {
+            let lr = compare_from_weighted_stats("Log-rank (Mantel-Cox) test", k_ep, u, cov, obs_tot, exp_tot)?;
             push_scalar(out, prefix_label("Log-rank chi-square"), None, lr.chi_square);
             push_scalar(out, prefix_label("Log-rank P value"), None, lr.p_value);
             record_cmp(lr);
         }
-        if gehan_breslow_wilcoxon {
-            let gbw = compare_survival_curves(&refs, true)?;
+        if gehan_breslow_wilcoxon && let Some((u, cov, obs_tot, exp_tot)) = sweep.as_ref().and_then(|s| s.gehan.as_ref()) {
+            let gbw = compare_from_weighted_stats("Gehan-Breslow-Wilcoxon test", k_ep, u, cov, obs_tot, exp_tot)?;
             push_scalar(out, prefix_label("Gehan-Breslow-Wilcoxon chi-square"), None, gbw.chi_square);
             push_scalar(out, prefix_label("Gehan-Breslow-Wilcoxon P"), None, gbw.p_value);
             record_cmp(gbw);
         }
-        if trend_test && refs.len() >= 3 {
-            record_cmp(log_rank_trend_test(&refs)?);
+        if want_trend && let Some((u, cov, obs_tot, _)) = sweep.as_ref().and_then(|s| s.log_rank.as_ref()) {
+            record_cmp(trend_from_log_rank_stats(k_ep, u, cov, obs_tot)?);
         }
 
-        if positions.len() == 2 {
+        if positions.len() == 2
+            && let Some((_, cov, obs_tot, exp_tot)) = sweep.as_ref().and_then(|s| s.log_rank.as_ref())
+            && let Some(mh) = sweep.as_ref().and_then(|s| s.mh)
+        {
             let (i0, i1) = (positions[0], positions[1]);
-            let hr = two_cohort_hazard_ratio(&cohort_obs[i0], &cohort_obs[i1], confidence)?;
-            if let Some(v) = hr.log_rank_hr_opt() {
-                push_scalar(out, prefix_label("Hazard ratio (log-rank)"), None, v);
-            }
-            if let Some(v) = hr.mantel_haenszel_hr_opt() {
-                push_scalar(out, prefix_label("Hazard ratio (Mantel-Haenszel)"), None, v);
-            }
-            if let Some(v) = hr.peto_one_step_hr_opt() {
-                push_scalar(out, prefix_label("Hazard ratio (Peto one-step)"), None, v);
-            }
-            hr_tab.push_row(prefix_label("Log-rank"), [opt_num_cell(hr.log_rank_hr_opt()), opt_ci_cell(hr.log_rank_ci)]);
-            hr_tab.push_row(prefix_label("Mantel-Haenszel"), [opt_num_cell(hr.mantel_haenszel_hr_opt()), opt_ci_cell(hr.mantel_haenszel_ci)]);
-            hr_tab.push_row(prefix_label("Peto one-step"), [opt_num_cell(hr.peto_one_step_hr_opt()), opt_ci_cell(hr.peto_one_step_ci)]);
+            let hr = hazard_ratio_from_stats(obs_tot, exp_tot, cov, mh, confidence)?;
+            push_two_cohort_hr_rows(out, &mut hr_tab, &prefix_label, &hr);
             hr_rows += 3;
 
             if ratio_median_ci {
@@ -698,7 +733,7 @@ pub(super) fn append_km_endpoint_comparisons(
         } else if positions.len() >= 3 {
             let ep_indices: Vec<usize> = positions.iter().map(|&p| indices[p]).collect();
             let ep_km: Vec<KaplanMeierCohortResult> = positions.iter().map(|&p| km_results[p].clone()).collect();
-            let ep_obs: Vec<Vec<SurvivalObservation>> = positions.iter().map(|&p| cohort_obs[p].clone()).collect();
+            let ep_sorted: Vec<&[(f64, SurvivalStatus)]> = positions.iter().map(|&p| sorted_cohorts[p].as_slice()).collect();
             let ep_mult = match &mult_family {
                 crate::multiplicity::MultiplicityFamilySelection::SelectedPairs(pairs) if multi_status => {
                     let filtered: Vec<(usize, usize)> =
@@ -722,7 +757,7 @@ pub(super) fn append_km_endpoint_comparisons(
                 out,
                 &mut pw_tab,
                 &mut pw_non_estimable,
-                &KmPairwiseEndpoint { indices: &ep_indices, km_results: &ep_km, cohort_obs: &ep_obs, mult: &ep_mult, fmt },
+                &KmPairwiseEndpoint { indices: &ep_indices, km_results: &ep_km, sorted_cohorts: &ep_sorted, mult: &ep_mult, fmt },
             )?;
             pw_rows += added;
             if let Some(n) = note {
@@ -930,13 +965,16 @@ fn append_survival_pairwise_rows(
     non_estimable_pairs: &mut Vec<String>,
     endpoint: &KmPairwiseEndpoint<'_>,
 ) -> Result<(usize, Option<String>), StatsError> {
-    let KmPairwiseEndpoint { indices, km_results, cohort_obs, mult, fmt: KmFormatOpts { p_fmt, confidence } } = *endpoint;
+    let KmPairwiseEndpoint { indices, km_results, sorted_cohorts, mult, fmt: KmFormatOpts { p_fmt, confidence } } = *endpoint;
     let plan = resolve_survival_pairwise_plan(indices, km_results, mult)?;
     let mut pairs = Vec::with_capacity(plan.pair_indices.len());
     let mut raw_p = Vec::with_capacity(plan.pair_indices.len());
     for (i, j) in plan.pair_indices {
-        let cmp = compare_survival_curves(&[&cohort_obs[i], &cohort_obs[j]], false)?;
-        let hr = two_cohort_hazard_ratio(&cohort_obs[i], &cohort_obs[j], confidence)?;
+        let sweep = sweep_sorted_cohorts(&[sorted_cohorts[i], sorted_cohorts[j]], true, false, true)?;
+        let (u, cov, obs_tot, exp_tot) = sweep.log_rank.ok_or(StatsError::EmptyInput)?;
+        let mh = sweep.mh.ok_or(StatsError::EmptyInput)?;
+        let cmp = compare_from_weighted_stats("Log-rank (Mantel-Cox) test", 2, &u, &cov, &obs_tot, &exp_tot)?;
+        let hr = hazard_ratio_from_stats(&obs_tot, &exp_tot, &cov, mh, confidence)?;
         raw_p.push(cmp.p_value);
         pairs.push((i, j, cmp.chi_square, cmp.p_value, hr));
     }

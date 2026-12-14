@@ -30,7 +30,7 @@ use crate::markers::{MarkerSizingMode, emit_marker};
 use crate::scales::label_layout::{LabelRepelConfig, RepelLabelInput, place_repelled_labels};
 use crate::scales::{LegendEntry, LegendPlacement, render_legend_with_placement};
 use crate::scene::{
-    ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, SourceCellId,
+    ChartError, ChartScene, ChartWarning, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, SourceCellId,
     TextAnchor,
 };
 use crate::survival_cat::{PlotMarginConfig, solid_stroke, text_metrics};
@@ -331,7 +331,9 @@ pub(in crate::multivariate_layout) fn compile_volcano(
     let mut ns_raster_coords: Vec<(f64, f64)> = Vec::new();
     let mut vector_indices: Vec<usize> = Vec::new();
     let mut mapped_xy: Vec<Option<(f64, f64)>> = Vec::with_capacity(pts.len());
-    scene.plotted_points.reserve(pts.len());
+    if crate::scene::active_hover_meta_mode() != crate::scene::HoverMetaMode::Disabled {
+        scene.plotted_points.reserve(pts.len());
+    }
 
     for (idx, (pt, &cls)) in pts.iter().zip(classes.iter()).enumerate() {
         let (Some((_, px)), Some((_, py))) = (x_axis.map_value(pt.diag.x), y_axis.map_value(pt.diag.y)) else {
@@ -347,17 +349,13 @@ pub(in crate::multivariate_layout) fn compile_volcano(
             ns_raster_coords.push((px, py));
         }
         if !has_override {
-            let summary = if pt.p_zero_capped {
-                format!("{x_summary_prefix}={}, p = 0 (capped)", format_point_value(pt.diag.x))
-            } else {
-                format!("{x_summary_prefix}={}, {y_summary_prefix}={}", format_point_value(pt.diag.x), format_point_value(pt.diag.y))
-            };
-            scene.plotted_points.push(PlottedPointMeta {
-                center_pt: PointPt::new(px, py),
-                radius_pt: if cls == VolcanoClass::Ns { 3.0 } else { 3.5 },
-                source_cell: pt.diag.source.clone(),
-                series_label: pt.diag.series_label.clone(),
-                value_summary: summary,
+            scene.push_plotted_point(PointPt::new(px, py), if cls == VolcanoClass::Ns { 3.0 } else { 3.5 }, || {
+                let summary = if pt.p_zero_capped {
+                    format!("{x_summary_prefix}={}, p = 0 (capped)", format_point_value(pt.diag.x))
+                } else {
+                    crate::xy::format_labeled_xy_summary(x_summary_prefix, pt.diag.x, y_summary_prefix, pt.diag.y)
+                };
+                (pt.diag.source.clone(), pt.diag.series_label.clone(), summary)
             });
         }
     }
@@ -404,17 +402,13 @@ pub(in crate::multivariate_layout) fn compile_volcano(
         let center_pt = PointPt::new(px, py);
         emit_marker(&mut scene.primitives, center_pt, &marker, Some(r));
         if override_idx.has_override_for_col(&pt.diag.source.sheet_id, pt.diag.source.col, pt.diag.source.row, Some(pt.diag.source.subcol)) {
-            let summary = if pt.p_zero_capped {
-                format!("{x_summary_prefix}={}, p = 0 (capped)", format_point_value(pt.diag.x))
-            } else {
-                format!("{x_summary_prefix}={}, {y_summary_prefix}={}", format_point_value(pt.diag.x), format_point_value(pt.diag.y))
-            };
-            scene.plotted_points.push(PlottedPointMeta {
-                center_pt,
-                radius_pt: (marker.size_pt * 0.5).max(3.0),
-                source_cell: pt.diag.source.clone(),
-                series_label: pt.diag.series_label.clone(),
-                value_summary: summary,
+            scene.push_plotted_point(center_pt, (marker.size_pt * 0.5).max(3.0), || {
+                let summary = if pt.p_zero_capped {
+                    format!("{x_summary_prefix}={}, p = 0 (capped)", format_point_value(pt.diag.x))
+                } else {
+                    crate::xy::format_labeled_xy_summary(x_summary_prefix, pt.diag.x, y_summary_prefix, pt.diag.y)
+                };
+                (pt.diag.source.clone(), pt.diag.series_label.clone(), summary)
             });
         }
     }

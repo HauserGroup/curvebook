@@ -1103,11 +1103,15 @@ pub fn bootstrap_one_sample_median(values: &[f64], confidence: ConfidenceLevel, 
 /// Exact `O(n log n)` leave-one-out jackknife vector for the Harrell–Davis (1982) quantile
 /// estimator at probability `p`, computed via prefix/suffix weighted sums over sorted values.
 fn jackknife_one_sample_harrell_davis(values: &[f64], p: f64) -> Result<Vec<f64>, StatsError> {
-    let n = values.len();
+    let sorted = sorted_finite(values);
+    jackknife_one_sample_harrell_davis_sorted(&sorted, p)
+}
+
+fn jackknife_one_sample_harrell_davis_sorted(sorted: &[f64], p: f64) -> Result<Vec<f64>, StatsError> {
+    let n = sorted.len();
     if n < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "Harrell-Davis jackknife", required: 2, actual: n });
     }
-    let sorted = sorted_finite(values);
     let first = sorted[0];
     let last = sorted[n - 1];
     if first == last {
@@ -1175,6 +1179,128 @@ pub fn bootstrap_one_sample_harrell_davis_quantile(
             bca_one_sample_acceleration_partial(&jack)
         },
     )
+}
+
+/// Multi-quantile Harrell–Davis bootstrap sharing one resample draw and one sort per replicate
+/// across all requested probabilities `ps`.
+///
+/// Produces bit-identical results to calling [`bootstrap_one_sample_harrell_davis_quantile`]
+/// separately for each `p` with the same `spec`, while sorting each resample once instead of
+/// `ps.len()` times.
+pub(crate) fn bootstrap_one_sample_harrell_davis_quantiles_sorted(
+    values: &[f64],
+    sorted: &[f64],
+    ps: &[f64],
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+) -> Result<Vec<Result<BootstrapCiResult, StatsError>>, StatsError> {
+    validate_bootstrap_spec(spec)?;
+    validate_finite_slice(values)?;
+    let n = values.len();
+    if n < 2 {
+        return Err(StatsError::InsufficientSampleSize { context: "bootstrap CI", required: 2, actual: n });
+    }
+    validate_bootstrap_budget(spec, n, n)?;
+
+    struct QuantileState {
+        p: f64,
+        weights: Vec<f64>,
+        estimate: f64,
+        replicates: Vec<f64>,
+        dropped: u32,
+        last_err: Option<StatsError>,
+    }
+
+    let b = spec.resamples as usize;
+    let mut states: Vec<Result<QuantileState, StatsError>> = Vec::with_capacity(ps.len());
+    for &p in ps {
+        if !p.is_finite() || !(0.0..=1.0).contains(&p) {
+            states.push(Err(StatsError::InvalidParameter { name: "p", value: p }));
+            continue;
+        }
+        let weights = match harrell_davis_weights(n, p) {
+            Ok(w) => w,
+            Err(err) => {
+                states.push(Err(err.into()));
+                continue;
+            }
+        };
+        let estimate = match harrell_davis_dot_sorted(sorted, &weights) {
+            Ok(est) if est.is_finite() => est,
+            Ok(est) => {
+                states.push(Err(StatsError::InvalidParameter { name: "bootstrap_estimate", value: est }));
+                continue;
+            }
+            Err(err) => {
+                states.push(Err(err.into()));
+                continue;
+            }
+        };
+        states.push(Ok(QuantileState { p, weights, estimate, replicates: Vec::with_capacity(b), dropped: 0, last_err: None }));
+    }
+
+    if states.iter().any(Result::is_ok) {
+        let mut rng = DeterministicRng::from_seed(spec.seed);
+        let mut sample_buf = vec![0.0_f64; n];
+        for _rep in 0..b {
+            for slot in &mut sample_buf {
+                let idx = rng.gen_index(n).ok_or(StatsError::EmptyInput)?;
+                *slot = values[idx];
+            }
+            sample_buf.sort_by(f64::total_cmp);
+            for state_res in &mut states {
+                let Ok(st) = state_res else {
+                    continue;
+                };
+                match harrell_davis_dot_sorted(&sample_buf, &st.weights) {
+                    Ok(val) if val.is_finite() => st.replicates.push(val),
+                    Ok(val) => {
+                        st.dropped = st.dropped.saturating_add(1);
+                        st.last_err = Some(StatsError::InvalidParameter { name: "bootstrap_resample_stat", value: val });
+                    }
+                    Err(err) => {
+                        st.dropped = st.dropped.saturating_add(1);
+                        st.last_err = Some(err.into());
+                    }
+                }
+            }
+        }
+    }
+
+    let min_valid = min_valid_bootstrap_replicates(b);
+    let mut out = Vec::with_capacity(states.len());
+    for state_res in states {
+        match state_res {
+            Err(err) => out.push(Err(err)),
+            Ok(st) => {
+                if st.replicates.len() < min_valid {
+                    out.push(Err(st.last_err.unwrap_or(StatsError::InsufficientSampleSize {
+                        context: "valid bootstrap replicates",
+                        required: min_valid,
+                        actual: st.replicates.len(),
+                    })));
+                    continue;
+                }
+                let acceleration = match spec.method {
+                    BootstrapCiMethod::Percentile => None,
+                    BootstrapCiMethod::Bca => match jackknife_one_sample_harrell_davis_sorted(sorted, st.p)
+                        .and_then(|jack| bca_one_sample_acceleration_partial(&jack))
+                    {
+                        Ok(a) => Some(a),
+                        Err(err) => {
+                            out.push(Err(err));
+                            continue;
+                        }
+                    },
+                };
+                out.push(
+                    finalize_bootstrap_interval_core(st.estimate, st.replicates, st.dropped, confidence, spec, acceleration, false)
+                        .map(|(ci, _)| ci),
+                );
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn paired_hedges_gz_from_diffs(diffs: &[f64]) -> Result<f64, StatsError> {
@@ -2010,5 +2136,25 @@ mod tests {
         let paired_g = paired.hedges_g.expect("paired Hedges' gz BCa should succeed");
         let a_paired = paired_g.acceleration_a.unwrap();
         assert!(a_paired.abs() < 1e-12, "cancellation phantom saturated paired acceleration_a: {a_paired}");
+    }
+
+    #[test]
+    fn multi_quantile_harrell_davis_bootstrap_is_bit_identical_to_single_calls() {
+        let values = [1.4, 2.1, 2.1, 3.8, 5.2, 7.9, 8.4, 11.3, 14.0, 19.6, 22.5, 31.2];
+        let sorted = sorted_finite(&values);
+        let ps = [0.5, 0.25, 0.75];
+        for method in [BootstrapCiMethod::Percentile, BootstrapCiMethod::Bca] {
+            let spec = BootstrapCiSpec { method, resamples: 250, seed: 1245 };
+            let multi = bootstrap_one_sample_harrell_davis_quantiles_sorted(&values, &sorted, &ps, ConfidenceLevel::DEFAULT_95, spec).unwrap();
+            assert_eq!(multi.len(), ps.len());
+            for (&p, res) in ps.iter().zip(multi) {
+                let single = bootstrap_one_sample_harrell_davis_quantile(&values, p, ConfidenceLevel::DEFAULT_95, spec).unwrap();
+                let batch = res.unwrap();
+                assert_eq!(batch.estimate.to_bits(), single.estimate.to_bits());
+                assert_eq!(batch.lower.to_bits(), single.lower.to_bits());
+                assert_eq!(batch.upper.to_bits(), single.upper.to_bits());
+                assert_eq!(batch.bootstrap_se.to_bits(), single.bootstrap_se.to_bits());
+            }
+        }
     }
 }

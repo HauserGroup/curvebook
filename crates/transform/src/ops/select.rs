@@ -10,15 +10,17 @@ use curvebook_doc::{
 };
 use curvebook_math::sum;
 
-use super::prune::{dataset_row_active_scalar, dataset_row_has_active, try_retain_rows};
+use super::prune::{clone_sheet_subset_rows, dataset_row_active_scalar, dataset_row_has_active, subset_archetype_rows, try_retain_rows};
 use super::{TransformContext, TransformOutput, build_summary_tab};
 use crate::error::TransformError;
 use crate::formula::{DependencyTarget, Expr, FormulaValue, TableEvalContext, eval_column_expr, extract_dependencies, parse_formula};
 use crate::mv_pivot::{
-    GroupedSubcolAlign, MvPivotOptions, MvPivotPlan, MvPivotShapePreview, execute_legacy_subject_pivot, execute_mv_pivot, mv_pivot_plan_bound_cols,
-    preview_mv_pivot, resolve_mv_pivot_plan,
+    CoordFilter, GroupedSubcolAlign, MvPivotOptions, MvPivotPlan, MvPivotShapePreview, execute_legacy_subject_pivot, execute_mv_pivot_filtered,
+    mv_pivot_plan_bound_cols, preview_mv_pivot, resolve_mv_pivot_plan,
 };
-use crate::sheet_helpers::{HasCellCoord, bounded_prefixed_title, remap_rows, remap_selected_column_coords, remap_via_coord_map};
+use crate::sheet_helpers::{
+    HasCellCoord, bounded_prefixed_title, collect_tracked_source_coords, remap_rows, remap_selected_column_coords, remap_via_coord_map,
+};
 
 /// Subset selection rule for [`execute_select`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -103,11 +105,16 @@ pub fn execute_select_and_rearrange(
 
     if options.roles.as_ref().is_some_and(|roles| !roles.is_empty()) {
         let plan = prepare_explicit_mv_pivot(&mut working, target_archetype, options, rules)?;
+        let tracked = collect_tracked_source_coords(&working.exclusion_notes, &working.plate_well_origins);
         let TableArchetype::MultipleVariables(mv_filtered) = &working.archetype else {
             return Err(TransformError::IncompatibleTable { operation: "Extract & Rearrange", kind: working.kind() });
         };
-        let pivot_out =
-            execute_mv_pivot(mv_filtered, plan, &MvPivotOptions { include_variable_name_prefixes: options.include_variable_name_prefixes })?;
+        let pivot_out = execute_mv_pivot_filtered(
+            mv_filtered,
+            plan,
+            &MvPivotOptions { include_variable_name_prefixes: options.include_variable_name_prefixes },
+            CoordFilter::Only(&tracked),
+        )?;
         let remapped_notes = remap_via_coord_map(&working.exclusion_notes, &pivot_out.coord_map);
         let remapped_origins = remap_via_coord_map(&working.plate_well_origins, &pivot_out.coord_map);
         return finalize_select_output(
@@ -127,8 +134,11 @@ pub fn execute_select_and_rearrange(
     let custom_row_titles = options.row_title_column.map(|c| extract_column_labels(&working.archetype, c));
     let subject_row_titles = options.subject_column.map(|c| extract_column_labels(&working.archetype, c));
     let mut warnings = Vec::new();
+    let tracked = collect_tracked_source_coords(&working.exclusion_notes, &working.plate_well_origins);
 
-    if let Some((projected, coord_map)) = try_mv_specialized_rearrange(&working.archetype, &output_cols, target_archetype, options, &mut warnings)? {
+    if let Some((projected, coord_map)) =
+        try_mv_specialized_rearrange(&working.archetype, &output_cols, target_archetype, options, CoordFilter::Only(&tracked), &mut warnings)?
+    {
         let remapped_notes = remap_via_coord_map(&working.exclusion_notes, &coord_map);
         let remapped_origins = remap_via_coord_map(&working.plate_well_origins, &coord_map);
         return finalize_select_output(
@@ -217,11 +227,10 @@ fn prepare_select_input(
 
     let predicate_needs_derived = predicate_depends_on_derived(&effective_rules, &source.archetype, &parsed_derived);
 
-    let mut working = source.clone();
     let mut output_cols = base_selected_cols.clone();
     let kept_indices: Vec<usize>;
-
-    if predicate_needs_derived {
+    let working = if predicate_needs_derived {
+        let mut working = source.clone();
         for (title, expr) in &parsed_derived {
             let col_idx = apply_derived_column(&mut working, title, expr, ctx.primary_info_sheet())?;
             working.plate_well_origins.retain(|o| o.coord.col != col_idx);
@@ -239,17 +248,15 @@ fn prepare_select_input(
         working.prune_stale_exclusion_notes();
         working.plate_well_origins = remap_rows(&working.plate_well_origins, &kept_indices);
         working.prune_stale_plate_well_origins();
+        working
     } else {
         let mut keep_mask = vec![true; row_count];
         for rule in &effective_rules {
             apply_select_rule(source, rule, &base_selected_cols, &mut keep_mask, ctx)?;
         }
         kept_indices = keep_mask.iter().enumerate().filter_map(|(r, &k)| k.then_some(r)).collect();
-        try_retain_rows(&mut working.archetype, &kept_indices)?;
-        working.exclusion_notes = remap_rows(&working.exclusion_notes, &kept_indices);
+        let mut working = clone_sheet_subset_rows(source, source.id.clone(), source.title.clone(), &kept_indices)?;
         working.prune_stale_exclusion_notes();
-        working.plate_well_origins = remap_rows(&working.plate_well_origins, &kept_indices);
-        working.prune_stale_plate_well_origins();
         for (title, expr) in &parsed_derived {
             let col_idx = apply_derived_column(&mut working, title, expr, ctx.primary_info_sheet())?;
             working.plate_well_origins.retain(|o| o.coord.col != col_idx);
@@ -257,7 +264,8 @@ fn prepare_select_input(
                 output_cols.push(col_idx);
             }
         }
-    }
+        working
+    };
 
     validate_rearrange_column_indices(options, working.archetype.column_count())?;
     Ok((working, output_cols, kept_indices.len()))
@@ -298,14 +306,38 @@ pub fn preview_select_and_rearrange(
     ctx: &TransformContext<'_>,
 ) -> Result<MvPivotShapePreview, TransformError> {
     let pivot_options = MvPivotOptions { include_variable_name_prefixes: options.include_variable_name_prefixes };
-    if rules.is_empty()
-        && derived_columns.is_empty()
-        && !options.complete_rows_only
+    if derived_columns.is_empty()
         && let (TableArchetype::MultipleVariables(mv), Some(roles)) = (&source.archetype, &options.roles)
+        && !roles.is_empty()
     {
+        source.archetype.validate()?;
+        let base_selected_cols = ctx.active_columns(mv.variables.len())?;
         validate_rearrange_column_indices(options, mv.variables.len())?;
         let plan = resolve_mv_pivot_plan(mv, target_archetype, roles, options.row_title_column)?;
-        return preview_mv_pivot(mv, plan, &pivot_options);
+        let row_count = mv.row_count();
+        let mut keep_mask = vec![true; row_count];
+        for rule in rules {
+            if !matches!(rule, SelectRule::ExcludeMissing) {
+                apply_select_rule(source, rule, &base_selected_cols, &mut keep_mask, ctx)?;
+            }
+        }
+        if options.complete_rows_only || rules.contains(&SelectRule::ExcludeMissing) {
+            let bound_cols = mv_pivot_plan_bound_cols(&plan);
+            for (r, keep) in keep_mask.iter_mut().enumerate() {
+                if *keep && !bound_cols.iter().all(|&c| row_col_has_active(&source.archetype, r, c)) {
+                    *keep = false;
+                }
+            }
+        }
+        if keep_mask.iter().all(|&k| k) {
+            return preview_mv_pivot(mv, plan, &pivot_options);
+        }
+        let kept_indices: Vec<usize> = keep_mask.iter().enumerate().filter_map(|(r, &k)| k.then_some(r)).collect();
+        let filtered_arch = subset_archetype_rows(&source.archetype, &kept_indices)?;
+        let TableArchetype::MultipleVariables(filtered_mv) = filtered_arch else {
+            return Err(TransformError::IncompatibleTable { operation: "Extract & Rearrange", kind: source.kind() });
+        };
+        return preview_mv_pivot(&filtered_mv, plan, &pivot_options);
     }
     let (mut working, _, _) = prepare_select_input(source, rules, derived_columns, options, ctx)?;
     let plan = prepare_explicit_mv_pivot(&mut working, target_archetype, options, rules)?;
@@ -337,6 +369,7 @@ fn try_mv_specialized_rearrange(
     output_cols: &[usize],
     target_archetype: TableKind,
     options: &SelectRearrangeOptions,
+    coord_filter: CoordFilter<'_>,
     warnings: &mut Vec<String>,
 ) -> Result<MvRearrangeResult, TransformError> {
     let TableArchetype::MultipleVariables(mv) = arch else {
@@ -345,7 +378,14 @@ fn try_mv_specialized_rearrange(
     if target_archetype == TableKind::Contingency
         && let Some(count_col) = options.contingency_count_column
     {
-        return Ok(Some(rearrange_mv_to_contingency(mv, output_cols, count_col, options.row_title_column, options.include_variable_name_prefixes)?));
+        return Ok(Some(rearrange_mv_to_contingency(
+            mv,
+            output_cols,
+            count_col,
+            options.row_title_column,
+            options.include_variable_name_prefixes,
+            coord_filter,
+        )?));
     }
     if let Some(subj_col) = options.subject_column
         && matches!(target_archetype, TableKind::Column | TableKind::Grouped)
@@ -357,6 +397,7 @@ fn try_mv_specialized_rearrange(
             options.row_title_column,
             target_archetype,
             options.include_variable_name_prefixes,
+            coord_filter,
             warnings,
         )?));
     }
@@ -570,6 +611,7 @@ fn rearrange_mv_to_contingency(
     count_col: usize,
     row_title_col: Option<usize>,
     include_prefixes: bool,
+    coord_filter: CoordFilter<'_>,
 ) -> Result<(TableArchetype, BTreeMap<CellCoord, CellCoord>), TransformError> {
     let factor_cols: Vec<usize> = output_cols.iter().copied().filter(|&c| c != count_col && Some(c) != row_title_col).collect();
     let [row_factor_col, col_factor_col, ..] = factor_cols.as_slice() else {
@@ -577,14 +619,16 @@ fn rearrange_mv_to_contingency(
             message: String::from("Contingency rearrangement with contingency_count_column requires 2 grouping columns plus the count column"),
         });
     };
-    let out = execute_mv_pivot(
+    let out = execute_mv_pivot_filtered(
         mv,
         MvPivotPlan::Contingency { row_factor_col: *row_factor_col, col_factor_col: *col_factor_col, count_col: Some(count_col) },
         &MvPivotOptions { include_variable_name_prefixes: include_prefixes },
+        coord_filter,
     )?;
     Ok((out.archetype, out.coord_map))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rearrange_mv_by_subject(
     mv: &MultipleVariablesTable,
     output_cols: &[usize],
@@ -592,6 +636,7 @@ fn rearrange_mv_by_subject(
     row_title_col: Option<usize>,
     target: TableKind,
     include_prefixes: bool,
+    coord_filter: CoordFilter<'_>,
     warnings: &mut Vec<String>,
 ) -> Result<(TableArchetype, BTreeMap<CellCoord, CellCoord>), TransformError> {
     let remaining: Vec<usize> = output_cols.iter().copied().filter(|&c| c != subject_col && Some(c) != row_title_col).collect();
@@ -644,7 +689,7 @@ fn rearrange_mv_by_subject(
         }
     };
 
-    let out = execute_legacy_subject_pivot(mv, plan, &MvPivotOptions { include_variable_name_prefixes: include_prefixes })?;
+    let out = execute_legacy_subject_pivot(mv, plan, &MvPivotOptions { include_variable_name_prefixes: include_prefixes }, coord_filter)?;
     warnings.extend(out.warnings);
     Ok((out.archetype, BTreeMap::new()))
 }
@@ -971,8 +1016,34 @@ fn row_col_active_number(arch: &TableArchetype, row: usize, col: usize) -> Optio
     }
 }
 
-fn retain_col_vec<T: Clone>(items: &[T], selected: &[usize]) -> Vec<T> {
-    selected.iter().filter_map(|&c| items.get(c).cloned()).collect()
+fn has_unique_indices(indices: &[usize], len: usize) -> bool {
+    let mut seen = vec![false; len];
+    for &idx in indices {
+        if let Some(slot) = seen.get_mut(idx) {
+            if *slot {
+                return false;
+            }
+            *slot = true;
+        }
+    }
+    true
+}
+
+fn retain_col_vec_in_place<T: Clone>(items: &mut Vec<T>, selected: &[usize]) {
+    if has_unique_indices(selected, items.len()) {
+        let mut slots: Vec<Option<T>> = std::mem::take(items).into_iter().map(Some).collect();
+        let mut out = Vec::with_capacity(selected.len());
+        for &c in selected {
+            if let Some(slot) = slots.get_mut(c)
+                && let Some(val) = slot.take()
+            {
+                out.push(val);
+            }
+        }
+        *items = out;
+    } else {
+        *items = selected.iter().filter_map(|&c| items.get(c).cloned()).collect();
+    }
 }
 
 pub(crate) fn retain_sheet_columns_in_place(sheet: &mut DataSheet, selected: &[usize]) -> Result<(), TransformError> {
@@ -986,39 +1057,37 @@ pub(crate) fn retain_sheet_columns_in_place(sheet: &mut DataSheet, selected: &[u
 
 fn retain_columns(arch: &mut TableArchetype, selected: &[usize]) -> Result<(), TransformError> {
     match arch {
-        TableArchetype::Xy(t) => t.data_sets = retain_col_vec(&t.data_sets, selected),
-        TableArchetype::Column(t) => t.data_sets = retain_col_vec(&t.data_sets, selected),
+        TableArchetype::Xy(t) => retain_col_vec_in_place(&mut t.data_sets, selected),
+        TableArchetype::Column(t) => retain_col_vec_in_place(&mut t.data_sets, selected),
         TableArchetype::Grouped(t) => {
             let full_keep = selected.len() == t.data_sets.len() && selected.iter().enumerate().all(|(i, &c)| i == c);
-            t.data_sets = retain_col_vec(&t.data_sets, selected);
+            retain_col_vec_in_place(&mut t.data_sets, selected);
             if !full_keep {
                 t.three_way_grouping = None;
             }
         }
         TableArchetype::Contingency(t) => {
-            t.data_sets = retain_col_vec(&t.data_sets, selected);
+            retain_col_vec_in_place(&mut t.data_sets, selected);
             t.validate_counts()?;
         }
-        TableArchetype::Survival(t) => t.cohorts = retain_col_vec(&t.cohorts, selected),
-        TableArchetype::PartsOfWhole(t) => t.data_sets = retain_col_vec(&t.data_sets, selected),
+        TableArchetype::Survival(t) => retain_col_vec_in_place(&mut t.cohorts, selected),
+        TableArchetype::PartsOfWhole(t) => retain_col_vec_in_place(&mut t.data_sets, selected),
         TableArchetype::MultipleVariables(mv) => {
             let full_keep = selected.len() == mv.variables.len() && selected.iter().enumerate().all(|(i, &c)| i == c);
-            mv.variables = selected
-                .iter()
-                .filter_map(|&c| {
-                    let mut var = mv.variables.get(c)?.clone();
-                    if !full_keep && (matches!(var.source, VariableSource::Calculated { .. }) || var.role == VariableRole::Calculated) {
+            retain_col_vec_in_place(&mut mv.variables, selected);
+            if !full_keep {
+                for var in &mut mv.variables {
+                    if matches!(var.source, VariableSource::Calculated { .. }) || var.role == VariableRole::Calculated {
                         // Subsetting/reordering variables can drop or re-index formula inputs; snapshot evaluated cells.
                         var.source = VariableSource::Entered;
                         var.role = VariableRole::Continuous;
                         var.role_inferred = true;
                         var.refresh_inferred_role();
                     }
-                    Some(var)
-                })
-                .collect();
+                }
+            }
         }
-        TableArchetype::Nested(t) => t.groups = retain_col_vec(&t.groups, selected),
+        TableArchetype::Nested(t) => retain_col_vec_in_place(&mut t.groups, selected),
     }
     Ok(())
 }

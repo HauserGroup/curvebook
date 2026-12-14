@@ -73,6 +73,7 @@ pub(crate) mod poly;
 mod profile;
 mod results;
 
+pub(crate) use comparison::comparison_refit_config;
 pub use comparison::{
     HorizontalLineClassification, HorizontalLineComparisonReport, HorizontalLineDatasetDiagnostic, HorizontalLineModel,
     ModelComparisonQuestionRequest, ModelComparisonQuestionResult, SynchronizedComparisonRequest, compare_models, compare_models_checked,

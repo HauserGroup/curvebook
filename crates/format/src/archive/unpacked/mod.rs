@@ -25,7 +25,7 @@ use self::tx::{
     preflight_unpacked_save, reconcile_pending_unpacked_tx, verify_and_read_overlay_snapshot_opts, verify_and_read_snapshot_opts,
     write_unpacked_tx_commit_marker,
 };
-use super::io::{LoadedArchive, build_archive_entries};
+use super::io::{LoadedArchive, build_unpacked_archive_entries};
 use super::{ASSETS_DIR, ArchiveKind, MANIFEST_PATH, SHEETS_DIR, native_archive_zip_limits, validate_tracked_subpath};
 
 pub(in crate::archive) const UNPACKED_TX_DIR: &str = ".curvebook.tx";
@@ -197,7 +197,7 @@ where
     F: FnMut(&str) -> MidCommitDirective,
     R: FnMut(&ConfinedDir, &str, &[u8]) -> Result<(), FormatError>,
 {
-    let entries = build_archive_entries(doc, ArchiveKind::Project)?;
+    let entries = build_unpacked_archive_entries(doc, ArchiveKind::Project)?;
     // Bytes of the project entries the directory holds after this save (unchanged or rewritten), so callers
     // report the project's size without walking the target, which may hold `.git` or user files (`CB-1116`).
     let project_bytes = entries.iter().map(|entry| entry.bytes.len()).sum::<usize>();

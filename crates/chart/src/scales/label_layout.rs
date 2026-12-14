@@ -49,6 +49,9 @@ pub(crate) struct RepelLabelPlacement {
 /// Hard cap on labels participating in pairwise `O(k^2)` overlap repulsion.
 pub(crate) const MAX_REPELLED_LABELS: usize = 256;
 
+/// Hard cap on point obstacles checked per label during repulsion (`CB-1156`).
+pub(crate) const MAX_REPELLED_OBSTACLES: usize = 128;
+
 /// Place label boxes deterministically inside `plot_rect` without overlapping each other or
 /// nearby `obstacles` (significant hit anchors), returning placements ordered identically to `inputs`.
 pub(crate) fn place_repelled_labels(
@@ -61,6 +64,7 @@ pub(crate) fn place_repelled_labels(
     if k == 0 {
         return Vec::new();
     }
+    let obstacles = obstacles.get(..obstacles.len().min(MAX_REPELLED_OBSTACLES)).unwrap_or(obstacles);
 
     let mut order: Vec<usize> = (0..k).collect();
     order.sort_by(|&a, &b| match (inputs.get(a), inputs.get(b)) {

@@ -433,7 +433,17 @@ pub fn compare_survival_curves(cohorts: &[&[SurvivalObservation]], gehan_wilcoxo
     let test_name = if gehan_wilcoxon { "Gehan-Breslow-Wilcoxon test" } else { "Log-rank (Mantel-Cox) test" };
     let weight_kind = if gehan_wilcoxon { SurvivalWeight::GehanWilcoxon } else { SurvivalWeight::LogRank };
     let (u, cov, obs_tot, exp_tot) = weighted_log_rank_stats(cohorts, weight_kind)?;
+    compare_from_weighted_stats(test_name, k, &u, &cov, &obs_tot, &exp_tot)
+}
 
+pub(super) fn compare_from_weighted_stats(
+    test_name: &str,
+    k: usize,
+    u: &[f64],
+    cov: &[f64],
+    obs_tot: &[f64],
+    exp_tot: &[f64],
+) -> Result<SurvivalComparisonResult, StatsError> {
     if obs_tot.iter().sum::<f64>() <= 0.0 {
         return Ok(unavailable_survival_comparison(test_name));
     }
@@ -508,8 +518,12 @@ pub fn log_rank_trend_test(cohorts: &[&[SurvivalObservation]]) -> Result<Surviva
     if k < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "survival curve comparison", required: 2, actual: k });
     }
-    let test_name = "Log-rank test for trend";
     let (u, cov, obs_tot, _) = weighted_log_rank_stats(cohorts, SurvivalWeight::LogRank)?;
+    trend_from_log_rank_stats(k, &u, &cov, &obs_tot)
+}
+
+pub(super) fn trend_from_log_rank_stats(k: usize, u: &[f64], cov: &[f64], obs_tot: &[f64]) -> Result<SurvivalComparisonResult, StatsError> {
+    let test_name = "Log-rank test for trend";
     if obs_tot.iter().sum::<f64>() <= 0.0 {
         return Ok(unavailable_survival_comparison(test_name));
     }
@@ -556,8 +570,21 @@ pub fn two_cohort_hazard_ratio(
     cohort_b: &[SurvivalObservation],
     confidence: ConfidenceLevel,
 ) -> Result<HazardRatioResult, StatsError> {
-    let (_, cov, obs, exp) = weighted_log_rank_stats(&[cohort_a, cohort_b], SurvivalWeight::LogRank)?;
-    let (r_mh, s_mh, gr_num) = mh_strata_sums(cohort_a, cohort_b);
+    let sa = prepare_sorted_cohort(cohort_a)?;
+    let sb = prepare_sorted_cohort(cohort_b)?;
+    let sweep = sweep_sorted_cohorts(&[&sa, &sb], true, false, true)?;
+    let (_, cov, obs, exp) = sweep.log_rank.ok_or(StatsError::EmptyInput)?;
+    let mh = sweep.mh.ok_or(StatsError::EmptyInput)?;
+    hazard_ratio_from_stats(&obs, &exp, &cov, mh, confidence)
+}
+
+pub(super) fn hazard_ratio_from_stats(
+    obs: &[f64],
+    exp: &[f64],
+    cov: &[f64],
+    (r_mh, s_mh, gr_num): (f64, f64, f64),
+    confidence: ConfidenceLevel,
+) -> Result<HazardRatioResult, StatsError> {
     let o1 = obs[0];
     let o2 = obs[1];
     let e1 = exp[0];
@@ -611,117 +638,168 @@ fn log_scale_hr_ci(hr: f64, se_log: f64, z_crit: f64) -> Option<(f64, f64)> {
     (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
 }
 
-fn mh_strata_sums(cohort_a: &[SurvivalObservation], cohort_b: &[SurvivalObservation]) -> (f64, f64, f64) {
-    let mut recs: Vec<(f64, usize, SurvivalStatus)> = Vec::with_capacity(cohort_a.len() + cohort_b.len());
-    for o in cohort_a {
-        recs.push((normalize_zero(o.time), 0, o.status));
-    }
-    for o in cohort_b {
-        recs.push((normalize_zero(o.time), 1, o.status));
-    }
-    recs.sort_by(|a, b| a.0.total_cmp(&b.0));
+pub(super) type WeightedLogRankStats = (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>);
 
-    let mut at_risk = [cohort_a.len(), cohort_b.len()];
-    let mut r_sum = 0.0_f64;
-    let mut s_sum = 0.0_f64;
-    let mut gr_num = 0.0_f64;
-    let mut idx = 0_usize;
-    while idx < recs.len() {
-        let t = recs[idx].0;
-        let mut d = [0_usize; 2];
-        let mut c = [0_usize; 2];
-        while idx < recs.len() && recs[idx].0 == t {
-            let (_, g, st) = recs[idx];
-            match st {
-                SurvivalStatus::Event => d[g] += 1,
-                SurvivalStatus::Censored => c[g] += 1,
-            }
-            idx += 1;
-        }
-        let d_tot = d[0] + d[1];
-        let n_tot = at_risk[0] + at_risk[1];
-        if d_tot > 0 && n_tot > 0 {
-            let nf = n_tot as f64;
-            let na = at_risk[0] as f64;
-            let nb = at_risk[1] as f64;
-            r_sum += (d[0] as f64) * nb / nf;
-            s_sum += (d[1] as f64) * na / nf;
-            gr_num += (d_tot as f64) * na * nb / (nf * nf);
-        }
-        at_risk[0] = at_risk[0].saturating_sub(d[0] + c[0]);
-        at_risk[1] = at_risk[1].saturating_sub(d[1] + c[1]);
-    }
-    (r_sum, s_sum, gr_num)
+pub(super) struct CombinedSurvivalSweep {
+    pub(super) log_rank: Option<WeightedLogRankStats>,
+    pub(super) gehan: Option<WeightedLogRankStats>,
+    pub(super) mh: Option<(f64, f64, f64)>,
 }
 
-type WeightedLogRankStats = (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>);
+/// Validate and sort a single survival cohort once by normalized event time.
+pub(super) fn prepare_sorted_cohort(obs: &[SurvivalObservation]) -> Result<Vec<(f64, SurvivalStatus)>, StatsError> {
+    if obs.is_empty() {
+        return Err(StatsError::EmptyInput);
+    }
+    let mut recs = Vec::with_capacity(obs.len());
+    for o in obs {
+        if !o.time.is_finite() || o.time < 0.0 {
+            return Err(StatsError::InvalidParameter { name: "survival_time", value: o.time });
+        }
+        recs.push((normalize_zero(o.time), o.status));
+    }
+    recs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok(recs)
+}
 
-pub(super) fn weighted_log_rank_stats(cohorts: &[&[SurvivalObservation]], weight_kind: SurvivalWeight) -> Result<WeightedLogRankStats, StatsError> {
+#[allow(clippy::too_many_arguments)]
+fn accumulate_weighted_step(
+    u: &mut [f64],
+    obs: &mut [f64],
+    exp: &mut [f64],
+    cov: &mut [f64],
+    at_risk: &[usize],
+    d_g: &[usize],
+    d_total: usize,
+    n_total: usize,
+    w: f64,
+) {
+    let k = at_risk.len();
+    let nf = n_total as f64;
+    let df = d_total as f64;
+    let var_mult = if n_total > 1 { w * w * df * (nf - df) / (nf * (nf - 1.0)) } else { 0.0 };
+    for g in 0..k {
+        let ng = at_risk[g] as f64;
+        let dg = d_g[g] as f64;
+        let eg = (ng / nf) * df;
+        obs[g] += dg;
+        exp[g] += eg;
+        u[g] += w * (dg - eg);
+        if var_mult > 0.0 {
+            for h in 0..k {
+                let nh = at_risk[h] as f64;
+                let delta = if g == h { 1.0 } else { 0.0 };
+                cov[g * k + h] += var_mult * ng * (delta - nh / nf);
+            }
+        }
+    }
+}
+
+/// Single-pass k-way merge sweep over pre-sorted cohorts computing any combination of log-rank,
+/// Gehan–Breslow–Wilcoxon, and two-cohort Mantel–Haenszel statistics in increasing time order.
+pub(super) fn sweep_sorted_cohorts(
+    cohorts: &[&[(f64, SurvivalStatus)]],
+    want_log_rank: bool,
+    want_gehan: bool,
+    want_mh: bool,
+) -> Result<CombinedSurvivalSweep, StatsError> {
     let k = cohorts.len();
-    let mut all_recs: Vec<(f64, usize, SurvivalStatus)> = Vec::new();
     let mut at_risk = vec![0_usize; k];
     for (g, obs) in cohorts.iter().enumerate() {
         if obs.is_empty() {
             return Err(StatsError::EmptyInput);
         }
         at_risk[g] = obs.len();
-        for o in *obs {
-            if !o.time.is_finite() || o.time < 0.0 {
-                return Err(StatsError::InvalidParameter { name: "survival_time", value: o.time });
-            }
-            all_recs.push((normalize_zero(o.time), g, o.status));
-        }
     }
-    all_recs.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-    let mut u = vec![0.0_f64; k];
-    let mut obs_tot = vec![0.0_f64; k];
-    let mut exp_tot = vec![0.0_f64; k];
-    let mut cov = vec![0.0_f64; k * k];
+    let mut lr_u = if want_log_rank { vec![0.0_f64; k] } else { Vec::new() };
+    let mut lr_obs = if want_log_rank { vec![0.0_f64; k] } else { Vec::new() };
+    let mut lr_exp = if want_log_rank { vec![0.0_f64; k] } else { Vec::new() };
+    let mut lr_cov = if want_log_rank { vec![0.0_f64; k * k] } else { Vec::new() };
 
-    let mut idx = 0_usize;
-    while idx < all_recs.len() {
-        let t = all_recs[idx].0;
-        let mut d_g = vec![0_usize; k];
-        let mut c_g = vec![0_usize; k];
-        while idx < all_recs.len() && all_recs[idx].0 == t {
-            let (_, g, st) = all_recs[idx];
-            match st {
-                SurvivalStatus::Event => d_g[g] += 1,
-                SurvivalStatus::Censored => c_g[g] += 1,
+    let mut gbw_u = if want_gehan { vec![0.0_f64; k] } else { Vec::new() };
+    let mut gbw_obs = if want_gehan { vec![0.0_f64; k] } else { Vec::new() };
+    let mut gbw_exp = if want_gehan { vec![0.0_f64; k] } else { Vec::new() };
+    let mut gbw_cov = if want_gehan { vec![0.0_f64; k * k] } else { Vec::new() };
+
+    let compute_mh = want_mh && k == 2;
+    let mut r_sum = 0.0_f64;
+    let mut s_sum = 0.0_f64;
+    let mut gr_num = 0.0_f64;
+
+    let mut cursors = vec![0_usize; k];
+    let mut d_g = vec![0_usize; k];
+    let mut c_g = vec![0_usize; k];
+
+    loop {
+        let mut t_min: Option<f64> = None;
+        for g in 0..k {
+            if let Some(&(t, _)) = cohorts[g].get(cursors[g]) {
+                t_min = Some(t_min.map_or(t, |cur| cur.min(t)));
             }
-            idx += 1;
         }
+        let Some(t) = t_min else {
+            break;
+        };
+
+        d_g.fill(0);
+        c_g.fill(0);
+        for g in 0..k {
+            let slice = cohorts[g];
+            let mut idx = cursors[g];
+            while idx < slice.len() && slice[idx].0 == t {
+                match slice[idx].1 {
+                    SurvivalStatus::Event => d_g[g] += 1,
+                    SurvivalStatus::Censored => c_g[g] += 1,
+                }
+                idx += 1;
+            }
+            cursors[g] = idx;
+        }
+
         let d_total: usize = d_g.iter().sum();
         let n_total: usize = at_risk.iter().sum();
 
         if d_total > 0 && n_total > 0 {
             let nf = n_total as f64;
-            let df = d_total as f64;
-            let w = match weight_kind {
-                SurvivalWeight::LogRank => 1.0,
-                SurvivalWeight::GehanWilcoxon => nf,
-            };
-            let var_mult = if n_total > 1 { w * w * df * (nf - df) / (nf * (nf - 1.0)) } else { 0.0 };
-            for g in 0..k {
-                let ng = at_risk[g] as f64;
-                let dg = d_g[g] as f64;
-                let eg = (ng / nf) * df;
-                obs_tot[g] += dg;
-                exp_tot[g] += eg;
-                u[g] += w * (dg - eg);
-                if var_mult > 0.0 {
-                    for h in 0..k {
-                        let nh = at_risk[h] as f64;
-                        let delta = if g == h { 1.0 } else { 0.0 };
-                        cov[g * k + h] += var_mult * ng * (delta - nh / nf);
-                    }
-                }
+            if want_log_rank {
+                accumulate_weighted_step(&mut lr_u, &mut lr_obs, &mut lr_exp, &mut lr_cov, &at_risk, &d_g, d_total, n_total, 1.0);
+            }
+            if want_gehan {
+                accumulate_weighted_step(&mut gbw_u, &mut gbw_obs, &mut gbw_exp, &mut gbw_cov, &at_risk, &d_g, d_total, n_total, nf);
+            }
+            if compute_mh {
+                let na = at_risk[0] as f64;
+                let nb = at_risk[1] as f64;
+                r_sum += (d_g[0] as f64) * nb / nf;
+                s_sum += (d_g[1] as f64) * na / nf;
+                gr_num += (d_total as f64) * na * nb / (nf * nf);
             }
         }
         for g in 0..k {
             at_risk[g] = at_risk[g].saturating_sub(d_g[g] + c_g[g]);
         }
     }
-    Ok((u, cov, obs_tot, exp_tot))
+
+    Ok(CombinedSurvivalSweep {
+        log_rank: want_log_rank.then_some((lr_u, lr_cov, lr_obs, lr_exp)),
+        gehan: want_gehan.then_some((gbw_u, gbw_cov, gbw_obs, gbw_exp)),
+        mh: compute_mh.then_some((r_sum, s_sum, gr_num)),
+    })
+}
+
+pub(super) fn weighted_log_rank_stats(cohorts: &[&[SurvivalObservation]], weight_kind: SurvivalWeight) -> Result<WeightedLogRankStats, StatsError> {
+    let mut sorted = Vec::with_capacity(cohorts.len());
+    for obs in cohorts {
+        sorted.push(prepare_sorted_cohort(obs)?);
+    }
+    let refs: Vec<&[(f64, SurvivalStatus)]> = sorted.iter().map(Vec::as_slice).collect();
+    let sweep = match weight_kind {
+        SurvivalWeight::LogRank => sweep_sorted_cohorts(&refs, true, false, false)?,
+        SurvivalWeight::GehanWilcoxon => sweep_sorted_cohorts(&refs, false, true, false)?,
+    };
+    match weight_kind {
+        SurvivalWeight::LogRank => sweep.log_rank.ok_or(StatsError::EmptyInput),
+        SurvivalWeight::GehanWilcoxon => sweep.gehan.ok_or(StatsError::EmptyInput),
+    }
 }

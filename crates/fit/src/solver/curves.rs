@@ -108,6 +108,7 @@ pub(in crate::solver) fn build_curve_overlay(ctx: &CurveOverlayContext<'_>) -> F
 
     let has_explicit_weights = ctx.ds.points.iter().any(|pt| pt.explicit_weight.is_some());
     let model_ds_idx = ctx.layout.model_ds_index(ctx.ds_local_idx);
+    let active_slots = active_cov.map(|cov_u| dataset_active_slots(ctx.layout, cov_u, ctx.ds_local_idx));
 
     for i in 0..n_grid {
         let frac = (i as f64) / ((n_grid - 1) as f64);
@@ -118,7 +119,7 @@ pub(in crate::solver) fn build_curve_overlay(ctx: &CurveOverlayContext<'_>) -> F
         if !y.is_finite() {
             continue;
         }
-        let (band_lo, band_hi, pred_lo, pred_hi) = if let Some(cov_u) = active_cov {
+        let (band_lo, band_hi, pred_lo, pred_hi) = if let (Some(cov_u), Some(active)) = (active_cov, active_slots.as_deref()) {
             grad_buf.fill(0.0);
             g.fill(0.0);
             let mut grad_ok = false;
@@ -140,7 +141,7 @@ pub(in crate::solver) fn build_curve_overlay(ctx: &CurveOverlayContext<'_>) -> F
                 let mut scratch = DeltaGradScratch { work: &mut work_theta, work_params: &mut work_params, g_out: &mut g };
                 grad_ok = delta_grad_at_x_into(ctx.model, ctx.layout, ctx.theta, pt, &mut scratch);
             }
-            let raw_quad = if grad_ok { quadratic_form(cov_u, &g) } else { f64::NAN };
+            let raw_quad = if grad_ok { quadratic_form_active(cov_u, &g, active) } else { f64::NAN };
             if raw_quad.is_finite() && ctx.sigma.is_finite() {
                 let quad = raw_quad.max(0.0);
                 let se_f = ctx.sigma * quad.sqrt();
@@ -334,15 +335,38 @@ pub(in crate::solver) fn delta_grad_at_x(
     delta_grad_at_x_into(model, layout, theta, pt, &mut scratch).then_some(g)
 }
 
-pub(in crate::solver) fn quadratic_form(m: &DenseMatrix, v: &[f64]) -> f64 {
-    let n = v.len().min(m.nrows()).min(m.ncols());
+pub(in crate::solver) fn dataset_active_slots(layout: &ParameterLayout, cov_u: &DenseMatrix, ds_local_idx: usize) -> Vec<usize> {
+    let n = layout.k_free().min(cov_u.nrows()).min(cov_u.ncols());
+    (0..n).filter(|&slot| layout.free_slots[slot].ds_local_idx.is_none_or(|local_d| local_d == ds_local_idx)).collect()
+}
+
+pub(in crate::solver) fn quadratic_form_active(m: &DenseMatrix, v: &[f64], active: &[usize]) -> f64 {
     let mut acc = NeumaierSum::new();
-    for i in 0..n {
-        for j in 0..n {
-            acc.add(v[i] * mat_get(m, i, j) * v[j]);
+    for &i in active {
+        let vi = v[i];
+        if vi == 0.0 {
+            continue;
+        }
+        for &j in active {
+            let vj = v[j];
+            if vj == 0.0 {
+                continue;
+            }
+            acc.add(vi * mat_get(m, i, j) * vj);
         }
     }
     acc.total()
+}
+
+pub(in crate::solver) fn quadratic_form(m: &DenseMatrix, v: &[f64]) -> f64 {
+    let n = v.len().min(m.nrows()).min(m.ncols());
+    let mut active = Vec::new();
+    for (i, &vi) in v.iter().enumerate().take(n) {
+        if vi != 0.0 {
+            active.push(i);
+        }
+    }
+    quadratic_form_active(m, v, &active)
 }
 
 pub(in crate::solver) struct DatasetXBounds {
@@ -421,38 +445,104 @@ pub(in crate::solver) fn plateau_tag_for_target(
     }
 }
 
-/// Bracket the inverse confidence/prediction interval around `x_hat` by finding the nearest
-/// band crossing in `[scan_lo, x_hat]` for the lower bound and the nearest band crossing in
-/// `[x_hat, scan_hi]` for the upper bound, guaranteeing `lower <= x_hat <= upper` even on
-/// non-monotone curves (`AUD-03-11`).
-pub(in crate::solver) fn band_crossing_interval<F1, F2>(
-    band_lo_fn: F1,
-    band_hi_fn: F2,
+/// Reusable scratch buffers for evaluating delta-method `(y, g^T C g)` at arbitrary `x`
+/// without per-call heap allocations.
+struct DeltaMeanSeScratch {
+    g: Vec<f64>,
+    grad_buf: Vec<f64>,
+    work: Vec<f64>,
+    work_params: Vec<f64>,
+    active_slots: Vec<usize>,
+}
+
+impl DeltaMeanSeScratch {
+    fn new(layout: &ParameterLayout, cov_u: &DenseMatrix, ds_local_idx: usize) -> Self {
+        let k = layout.k_free();
+        let p_m = layout.p_model;
+        Self {
+            g: vec![0.0_f64; k],
+            grad_buf: vec![0.0_f64; p_m],
+            work: vec![0.0_f64; k],
+            work_params: vec![0.0_f64; p_m],
+            active_slots: dataset_active_slots(layout, cov_u, ds_local_idx),
+        }
+    }
+
+    fn eval(&mut self, ctx: &InterpolateCtx<'_>, model_ds_idx: usize, cov_u: &DenseMatrix, x: f64) -> Option<(f64, f64)> {
+        let y = ctx.model.eval(&[x], ctx.ds_params, model_ds_idx).filter(|v| v.is_finite())?;
+        let p_m = ctx.layout.p_model;
+        self.grad_buf.fill(0.0);
+        self.g.fill(0.0);
+        let mut grad_ok = false;
+        if ctx.model.grad(&[x], ctx.ds_params, model_ds_idx, &mut self.grad_buf) {
+            grad_ok = true;
+            for (p_idx, &gv) in self.grad_buf.iter().enumerate().take(p_m) {
+                if let ParamBinding::Free(slot) = ctx.layout.bindings[ctx.ds_local_idx][p_idx] {
+                    let next_g = self.g[slot] + gv;
+                    if !gv.is_finite() || !next_g.is_finite() {
+                        grad_ok = false;
+                        break;
+                    }
+                    self.g[slot] = next_g;
+                }
+            }
+        }
+        if !grad_ok {
+            let pt = DeltaGradPoint { ds_local_idx: ctx.ds_local_idx, model_ds_idx, x, y0: Some(y) };
+            let mut scratch = DeltaGradScratch { work: &mut self.work, work_params: &mut self.work_params, g_out: &mut self.g };
+            grad_ok = delta_grad_at_x_into(ctx.model, ctx.layout, ctx.theta, pt, &mut scratch);
+        }
+        if !grad_ok {
+            return None;
+        }
+        let raw_quad = quadratic_form_active(cov_u, &self.g, &self.active_slots);
+        if !raw_quad.is_finite() {
+            return None;
+        }
+        Some((y, raw_quad.max(0.0)))
+    }
+}
+
+struct BandScanContext<'a> {
+    left_samples: &'a [(f64, Option<(f64, f64)>)],
+    right_samples: &'a [(f64, Option<(f64, f64)>)],
     x_hat: f64,
     scan_lo: f64,
     scan_hi: f64,
     y_scale: f64,
+}
+
+/// Bracket the inverse confidence/prediction interval around `x_hat` using pre-tabulated
+/// `(x, (y, quad))` samples on `[scan_lo, x_hat]` and `[x_hat, scan_hi]`, guaranteeing
+/// `lower <= x_hat <= upper` even on non-monotone curves (`AUD-03-11`).
+fn band_crossing_interval_tabulated<F1, F2, Eval>(
+    scan: &BandScanContext<'_>,
+    band_lo_val: F1,
+    band_hi_val: F2,
+    eval_sample: &mut Eval,
 ) -> (CiBound, CiBound)
 where
-    F1: Fn(f64) -> f64,
-    F2: Fn(f64) -> f64,
+    F1: Fn(f64, Option<(f64, f64)>) -> f64,
+    F2: Fn(f64, Option<(f64, f64)>) -> f64,
+    Eval: FnMut(f64) -> Option<(f64, f64)>,
 {
+    let x_hat = scan.x_hat;
     let nearest_of = |a: Option<f64>, b: Option<f64>| match (a, b) {
         (Some(va), Some(vb)) => Some(if (va - x_hat).abs() <= (vb - x_hat).abs() { va } else { vb }),
         (Some(va), None) => Some(va),
         (None, Some(vb)) => Some(vb),
         (None, None) => None,
     };
-    let lower = if scan_lo < x_hat {
-        let l1 = find_nearest_root(&band_lo_fn, x_hat, scan_lo, x_hat, y_scale);
-        let l2 = find_nearest_root(&band_hi_fn, x_hat, scan_lo, x_hat, y_scale);
+    let lower = if scan.scan_lo < x_hat {
+        let l1 = find_nearest_root_tabulated(scan.left_samples, x_hat, scan.scan_lo, x_hat, scan.y_scale, eval_sample, &band_lo_val);
+        let l2 = find_nearest_root_tabulated(scan.left_samples, x_hat, scan.scan_lo, x_hat, scan.y_scale, eval_sample, &band_hi_val);
         nearest_of(l1, l2).map_or(CiBound::Open, CiBound::Finite)
     } else {
         CiBound::Open
     };
-    let upper = if x_hat < scan_hi {
-        let r1 = find_nearest_root(&band_lo_fn, x_hat, x_hat, scan_hi, y_scale);
-        let r2 = find_nearest_root(&band_hi_fn, x_hat, x_hat, scan_hi, y_scale);
+    let upper = if x_hat < scan.scan_hi {
+        let r1 = find_nearest_root_tabulated(scan.right_samples, x_hat, x_hat, scan.scan_hi, scan.y_scale, eval_sample, &band_lo_val);
+        let r2 = find_nearest_root_tabulated(scan.right_samples, x_hat, x_hat, scan.scan_hi, scan.y_scale, eval_sample, &band_hi_val);
         nearest_of(r1, r2).map_or(CiBound::Open, CiBound::Finite)
     } else {
         CiBound::Open
@@ -507,7 +597,7 @@ pub(in crate::solver) struct InterpolateCtx<'a> {
 /// - `ci_lower..ci_upper`: inverse **mean-response** confidence interval (treats `y_target` as exact)
 /// - `pred_lower..pred_upper`: inverse **calibration / prediction** interval (includes new-observation error variance, Seber & Wild 1989).
 pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: InverseTarget) -> InterpolatedUnknown {
-    let InterpolateCtx { model, layout, theta, ds_params, ds, ds_local_idx, cov_unscaled, sigma, t_crit, inference_availability, solver } = *ctx;
+    let InterpolateCtx { model, layout, theta: _, ds_params, ds, ds_local_idx, cov_unscaled, sigma, t_crit, inference_availability, solver } = *ctx;
     let (row, replicate_subcolumn) = match target.response {
         UnknownResponse::Single((row, _)) => (row, None),
         UnknownResponse::Replicate { row, subcol, .. } => (row, Some(subcol)),
@@ -586,23 +676,34 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
     {
         let band_lo = scan_lo.min(x_hat - xb.span);
         let band_hi = scan_hi.max(x_hat + xb.span);
-        let eval_mean_se = |x: f64| -> Option<(f64, f64)> {
-            let y = model.eval(&[x], ds_params, model_ds_idx).filter(|v| v.is_finite())?;
-            let g = delta_grad_at_x(model, layout, theta, ds_params, ds_local_idx, ds, x)?;
-            let raw_quad = quadratic_form(cov_u, &g);
-            if !raw_quad.is_finite() {
-                return None;
-            }
-            Some((y, raw_quad.max(0.0)))
+        let mut scratch = DeltaMeanSeScratch::new(layout, cov_u, ds_local_idx);
+        let mut eval_mean_se = |x: f64| -> Option<(f64, f64)> { scratch.eval(ctx, model_ds_idx, cov_u, x) };
+        let left_samples: Vec<(f64, Option<(f64, f64)>)> = if band_lo < x_hat {
+            build_scan_grid(band_lo, x_hat, Some(x_hat)).into_iter().map(|x| (x, eval_mean_se(x))).collect()
+        } else {
+            Vec::new()
         };
-        let mean_lo_fn = |x: f64| -> f64 {
-            let Some((y, quad)) = eval_mean_se(x) else {
+        let right_samples: Vec<(f64, Option<(f64, f64)>)> = if x_hat < band_hi {
+            build_scan_grid(x_hat, band_hi, Some(x_hat)).into_iter().map(|x| (x, eval_mean_se(x))).collect()
+        } else {
+            Vec::new()
+        };
+        let scan_ctx = BandScanContext {
+            left_samples: &left_samples,
+            right_samples: &right_samples,
+            x_hat,
+            scan_lo: band_lo,
+            scan_hi: band_hi,
+            y_scale,
+        };
+        let mean_lo_val = |_x: f64, sample: Option<(f64, f64)>| -> f64 {
+            let Some((y, quad)) = sample else {
                 return f64::NAN;
             };
             (y - t_crit * sigma * quad.sqrt()) - y_target
         };
-        let mean_hi_fn = |x: f64| -> f64 {
-            let Some((y, quad)) = eval_mean_se(x) else {
+        let mean_hi_val = |_x: f64, sample: Option<(f64, f64)>| -> f64 {
+            let Some((y, quad)) = sample else {
                 return f64::NAN;
             };
             (y + t_crit * sigma * quad.sqrt()) - y_target
@@ -610,8 +711,8 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
         let has_pred_variance = solver.method == FitMethod::PoissonDeviance
             || new_observation_inv_weight(solver.weighting, x_hat, y_target, has_explicit_weights).is_some();
         let pred_bounds = if has_pred_variance {
-            let pred_lo_fn = |x: f64| -> f64 {
-                let Some((y, quad)) = eval_mean_se(x) else {
+            let pred_lo_val = |x: f64, sample: Option<(f64, f64)>| -> f64 {
+                let Some((y, quad)) = sample else {
                     return f64::NAN;
                 };
                 let se_p = if solver.method == FitMethod::PoissonDeviance {
@@ -624,8 +725,8 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
                 };
                 (y - t_crit * se_p) - y_target
             };
-            let pred_hi_fn = |x: f64| -> f64 {
-                let Some((y, quad)) = eval_mean_se(x) else {
+            let pred_hi_val = |x: f64, sample: Option<(f64, f64)>| -> f64 {
+                let Some((y, quad)) = sample else {
                     return f64::NAN;
                 };
                 let se_p = if solver.method == FitMethod::PoissonDeviance {
@@ -638,11 +739,11 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
                 };
                 (y + t_crit * se_p) - y_target
             };
-            band_crossing_interval(pred_lo_fn, pred_hi_fn, x_hat, band_lo, band_hi, y_scale)
+            band_crossing_interval_tabulated(&scan_ctx, pred_lo_val, pred_hi_val, &mut eval_mean_se)
         } else {
             (CiBound::Open, CiBound::Open)
         };
-        (band_crossing_interval(mean_lo_fn, mean_hi_fn, x_hat, band_lo, band_hi, y_scale), pred_bounds)
+        (band_crossing_interval_tabulated(&scan_ctx, mean_lo_val, mean_hi_val, &mut eval_mean_se), pred_bounds)
     } else {
         ((CiBound::Open, CiBound::Open), (CiBound::Open, CiBound::Open))
     };
@@ -797,8 +898,8 @@ fn build_scan_grid(lo: f64, hi: f64, anchor: Option<f64>) -> Vec<f64> {
     grid
 }
 
-fn verified_brent_root<F: Fn(f64) -> f64>(f: &F, a: f64, b: f64, abs_tol: f64, rel_tol: f64, y_tol: f64) -> Option<f64> {
-    let root = brent_root(f, a, b, RootOptions { abs_tol, rel_tol, max_iters: 80 }).ok()?;
+fn verified_brent_root<F: FnMut(f64) -> f64>(mut f: F, a: f64, b: f64, abs_tol: f64, rel_tol: f64, y_tol: f64) -> Option<f64> {
+    let root = brent_root(&mut f, a, b, RootOptions { abs_tol, rel_tol, max_iters: 80 }).ok()?;
     if !root.is_finite() {
         return None;
     }
@@ -845,29 +946,85 @@ pub(in crate::solver) fn scan_interval_first_root_and_crossings<F: Fn(f64) -> f6
     (first_root, sign_flips)
 }
 
-pub(in crate::solver) fn find_nearest_root<F: Fn(f64) -> f64>(f: F, anchor: f64, lo: f64, hi: f64, y_scale: f64) -> Option<f64> {
-    let grid = build_scan_grid(lo, hi, Some(anchor));
-    let &first_x = grid.first()?;
+fn find_nearest_root_tabulated<G, Eval>(
+    samples: &[(f64, Option<(f64, f64)>)],
+    anchor: f64,
+    lo: f64,
+    hi: f64,
+    y_scale: f64,
+    eval_sample: &mut Eval,
+    band_value: &G,
+) -> Option<f64>
+where
+    G: Fn(f64, Option<(f64, f64)>) -> f64,
+    Eval: FnMut(f64) -> Option<(f64, f64)>,
+{
+    let &(first_x, first_sample) = samples.first()?;
     let y_tol = 1e-6 * y_scale.max(1e-12);
     let x_tol = (1e-10 * (hi - lo).abs().max(1e-12)).min(1e-10);
     let mut best: Option<f64> = None;
     let mut prev_x = first_x;
-    let mut prev_y = f(prev_x);
+    let mut prev_sample = first_sample;
+    let mut prev_y = band_value(prev_x, prev_sample);
     if prev_y.is_finite() && prev_y.abs() <= 1e-13 * y_scale.max(f64::MIN_POSITIVE) {
         best = Some(prev_x);
     }
-    for &x in grid.iter().skip(1) {
-        let y = f(x);
-        if prev_y.is_finite()
-            && y.is_finite()
-            && (prev_y == 0.0 || y == 0.0 || (prev_y < 0.0) != (y < 0.0))
-            && let Some(root) = verified_brent_root(&f, prev_x, x, x_tol, 1e-10, y_tol)
-            && best.is_none_or(|b| (root - anchor).abs() < (b - anchor).abs())
-        {
-            best = Some(root);
+    for &(x, sample) in samples.iter().skip(1) {
+        let y = band_value(x, sample);
+        if prev_y.is_finite() && y.is_finite() && (prev_y == 0.0 || y == 0.0 || (prev_y < 0.0) != (y < 0.0)) {
+            let f = |xr: f64| -> f64 {
+                let s = if xr == prev_x {
+                    prev_sample
+                } else if xr == x {
+                    sample
+                } else {
+                    eval_sample(xr)
+                };
+                band_value(xr, s)
+            };
+            if let Some(root) = verified_brent_root(f, prev_x, x, x_tol, 1e-10, y_tol)
+                && best.is_none_or(|b| (root - anchor).abs() < (b - anchor).abs())
+            {
+                best = Some(root);
+            }
         }
         prev_x = x;
+        prev_sample = sample;
         prev_y = y;
     }
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::solver::lm::mat_set;
+
+    #[test]
+    fn sparse_quadratic_form_matches_dense_bit_identically() {
+        let Ok(mut cov) = DenseMatrix::zeros(6, 6) else {
+            return;
+        };
+        for i in 0_usize..6 {
+            for j in 0_usize..6 {
+                let val = if i == j { 2.5 + (i as f64) * 0.3 } else { 0.17 / ((i.abs_diff(j) + 1) as f64) };
+                mat_set(&mut cov, i, j, val);
+            }
+        }
+        let v = [1.25_f64, 0.0, -0.75, 0.0, 0.0, 0.5];
+        let mut dense = NeumaierSum::new();
+        for (i, &vi) in v.iter().enumerate() {
+            for (j, &vj) in v.iter().enumerate() {
+                dense.add(vi * mat_get(&cov, i, j) * vj);
+            }
+        }
+        let expected = dense.total();
+        let got_sparse = quadratic_form(&cov, &v);
+        let got_active = quadratic_form_active(&cov, &v, &[0, 2, 5]);
+        assert_eq!(got_sparse.to_bits(), expected.to_bits());
+        assert_eq!(got_active.to_bits(), expected.to_bits());
+
+        let v_nan = [1.0, f64::NAN, 0.0, 0.0, 0.0, 0.0];
+        assert!(quadratic_form(&cov, &v_nan).is_nan());
+    }
 }

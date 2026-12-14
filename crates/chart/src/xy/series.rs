@@ -1057,20 +1057,18 @@ fn render_xy_bars(
             stroke_color: dot_stroke_color,
             stroke_width_pt: dot_stroke_width,
         };
-        let x_ax_pt = |rx: f64, ry: f64| -> Option<PointPt> {
-            let (_, py) = y_axis.map_value(ry)?;
-            let mapped = summary_markers.iter().find(|m| (m.2 - rx).abs() <= 1e-12).map(|m| m.0.x);
-            mapped.map(|px| PointPt::new(px, py + dy_pt))
-        };
+        let row_x_pt: std::collections::HashMap<usize, f64> = summary_markers.iter().map(|&(pt, row, _, _)| (row, pt.x)).collect();
         for &(rx, ry, row, subcol) in &data.replicates {
             let Some(marker) = override_idx.resolve_marker_for_cell(data.series_index, row, Some(subcol), dot_style) else {
                 continue;
             };
-            let pt = if let Some(p) = x_ax_pt(rx, ry) {
-                p
-            } else {
+            let Some(&px) = row_x_pt.get(&row) else {
                 continue;
             };
+            let Some((_, py)) = y_axis.map_value(ry) else {
+                continue;
+            };
+            let pt = PointPt::new(px, py + dy_pt);
             emit_marker(&mut scene.primitives, pt, &marker, Some(clip));
             push_xy_point_meta(scene, data, pt, marker.size_pt, (row, subcol, rx, ry));
         }
@@ -1250,17 +1248,23 @@ fn push_xy_point_meta(
     cell_info: (usize, usize, f64, f64),
 ) {
     let (row, subcol, vx, vy) = cell_info;
-    scene.plotted_points.push(PlottedPointMeta {
-        center_pt,
-        radius_pt: (marker_size_pt * 0.5).max(3.0),
-        source_cell: SourceCellId { sheet_id: data.sheet_id.clone(), row, col: data.col_index, subcol },
-        series_label: data.label.clone(),
-        value_summary: format!("X={}, Y={}", format_point_value(vx), format_point_value(vy)),
+    scene.push_plotted_point(center_pt, (marker_size_pt * 0.5).max(3.0), || {
+        (
+            SourceCellId { sheet_id: data.sheet_id.clone(), row, col: data.col_index, subcol },
+            data.label.clone(),
+            super::format_xy_value_summary(vx, vy),
+        )
     });
 }
 
+/// Quantization threshold above which `emit_xy_markers` drops exact 0.25 pt duplicate markers (`CB-1159`).
+const XY_MARKER_DEDUP_THRESHOLD: usize = 4_096;
+
 fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_markers: &[(PointPt, usize, f64, f64)], ctx: &XyMarkerCtx<'_>) {
     if ctx.use_replicates {
+        let dedup = data.replicates.len() > XY_MARKER_DEDUP_THRESHOLD;
+        let mut seen_q: std::collections::HashSet<(i64, i64)> =
+            if dedup { std::collections::HashSet::with_capacity(data.replicates.len().min(65_536)) } else { std::collections::HashSet::new() };
         for &(rx, ry, row, subcol) in &data.replicates {
             let Some(marker) = ctx.override_idx.resolve_marker_for_cell(data.series_index, row, Some(subcol), ctx.marker) else {
                 continue;
@@ -1273,14 +1277,23 @@ fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_mar
                 continue;
             };
             let pt = PointPt::new(px + ctx.dx_pt, py + ctx.dy_pt);
+            if dedup && marker == ctx.marker && !seen_q.insert(((pt.x * 4.0).round() as i64, (pt.y * 4.0).round() as i64)) {
+                continue;
+            }
             emit_marker_with_mode(&mut scene.primitives, pt, &marker, Some(ctx.clip), ctx.marker_sizing);
             push_xy_point_meta(scene, data, pt, marker.size_pt, (row, subcol, rx, ry));
         }
     } else {
+        let dedup = summary_markers.len() > XY_MARKER_DEDUP_THRESHOLD;
+        let mut seen_q: std::collections::HashSet<(i64, i64)> =
+            if dedup { std::collections::HashSet::with_capacity(summary_markers.len().min(65_536)) } else { std::collections::HashSet::new() };
         for &(pt, row, vx, vy) in summary_markers {
             let Some(marker) = ctx.override_idx.resolve_marker_for_cell(data.series_index, row, Some(0), ctx.marker) else {
                 continue;
             };
+            if dedup && marker == ctx.marker && !seen_q.insert(((pt.x * 4.0).round() as i64, (pt.y * 4.0).round() as i64)) {
+                continue;
+            }
             emit_marker_with_mode(&mut scene.primitives, pt, &marker, Some(ctx.clip), ctx.marker_sizing);
             push_xy_point_meta(scene, data, pt, marker.size_pt, (row, 0, vx, vy));
         }
@@ -1701,6 +1714,108 @@ fn append_clipped_spline_run(cell_path: &mut Path2D, last_pt: &mut Option<PointP
     }
 }
 
+/// Streaming 0.5 pt X-column min/max polyline decimator (`CB-1159`).
+///
+/// Within each contiguous run of points falling in the same 0.5 pt X bucket, retains only
+/// `(first, min_y, max_y, last)` in chronological order, collapsing 10^6-vertex dense time series
+/// to O(plot_width_pt) vertices while preserving exact visual envelope and any X reversals.
+struct MinMaxXDecimator {
+    bucket: Option<XColumnBucket>,
+    last_emitted: Option<PointPt>,
+}
+
+struct XColumnBucket {
+    bx: i64,
+    first: PointPt,
+    min_pt: PointPt,
+    min_ord: usize,
+    max_pt: PointPt,
+    max_ord: usize,
+    last: PointPt,
+    count: usize,
+}
+
+impl MinMaxXDecimator {
+    fn new() -> Self {
+        Self { bucket: None, last_emitted: None }
+    }
+
+    fn push_segment(&mut self, path: &mut Path2D, c0: PointPt, c1: PointPt) {
+        let contiguous = self
+            .bucket
+            .as_ref()
+            .is_some_and(|b| (b.last.x - c0.x).abs() <= 1e-6 && (b.last.y - c0.y).abs() <= 1e-6);
+        if !contiguous {
+            self.flush_and_break(path);
+            self.push_point(path, c0);
+        }
+        self.push_point(path, c1);
+    }
+
+    fn push_point(&mut self, path: &mut Path2D, pt: PointPt) {
+        let bx = (pt.x * 2.0).floor() as i64;
+        if let Some(ref mut b) = self.bucket {
+            if b.bx == bx {
+                let ord = b.count;
+                if pt.y < b.min_pt.y {
+                    b.min_pt = pt;
+                    b.min_ord = ord;
+                }
+                if pt.y > b.max_pt.y {
+                    b.max_pt = pt;
+                    b.max_ord = ord;
+                }
+                b.last = pt;
+                b.count += 1;
+                return;
+            }
+            self.flush_bucket(path);
+        }
+        self.bucket = Some(XColumnBucket {
+            bx,
+            first: pt,
+            min_pt: pt,
+            min_ord: 0,
+            max_pt: pt,
+            max_ord: 0,
+            last: pt,
+            count: 1,
+        });
+    }
+
+    fn flush_bucket(&mut self, path: &mut Path2D) {
+        let Some(b) = self.bucket.take() else { return };
+        let mut emit = |pt: PointPt| match self.last_emitted {
+            None => {
+                path.commands.push(PathCmd::MoveTo(pt));
+                self.last_emitted = Some(pt);
+            }
+            Some(prev) => {
+                if (prev.x - pt.x).abs() > 1e-6 || (prev.y - pt.y).abs() > 1e-6 {
+                    path.commands.push(PathCmd::LineTo(pt));
+                    self.last_emitted = Some(pt);
+                }
+            }
+        };
+        emit(b.first);
+        if b.count > 2 {
+            if b.min_ord <= b.max_ord {
+                emit(b.min_pt);
+                emit(b.max_pt);
+            } else {
+                emit(b.max_pt);
+                emit(b.min_pt);
+            }
+        }
+        emit(b.last);
+    }
+
+    fn flush_and_break(&mut self, path: &mut Path2D) {
+        self.flush_bucket(path);
+        self.last_emitted = None;
+    }
+}
+
 /// Analytically clip XY connecting line runs per `(x_seg, y_seg)` cell, returning `(y_seg_idx, clip_rect, path)`.
 fn build_clipped_xy_cell_paths(
     data_runs: &[Vec<(f64, f64)>],
@@ -1716,36 +1831,70 @@ fn build_clipped_xy_cell_paths(
         for (yi, y_seg) in y_axis.segments.iter().enumerate() {
             let seg_rect = segment_cell_rect(x_seg, y_seg);
             let cell_clip = if has_pt_offset { plot_clip } else { seg_rect };
+            let decimate_threshold = ((seg_rect.width.max(1.0) * 4.0) as usize).max(2_048);
             for run in data_runs {
                 if run.len() < 2 {
                     continue;
                 }
                 let mut run_path = Path2D::new();
                 let mut last_pt: Option<PointPt> = None;
+                let use_decimator = run.len() > decimate_threshold;
                 match kind {
                     LineConnectionKind::PointToPoint => {
-                        for pair in run.windows(2) {
-                            let &[p0, p1] = pair else { continue };
-                            if let Some((c0, c1)) = clip_edge_with_pt_offset(p0, p1, x_seg, y_seg, pt_offset, plot_clip) {
-                                append_clipped_segment(&mut run_path, &mut last_pt, c0, c1);
-                            } else {
-                                last_pt = None;
+                        if use_decimator {
+                            let mut dec = MinMaxXDecimator::new();
+                            for pair in run.windows(2) {
+                                let &[p0, p1] = pair else { continue };
+                                if let Some((c0, c1)) = clip_edge_with_pt_offset(p0, p1, x_seg, y_seg, pt_offset, plot_clip) {
+                                    dec.push_segment(&mut run_path, c0, c1);
+                                } else {
+                                    dec.flush_and_break(&mut run_path);
+                                }
+                            }
+                            dec.flush_and_break(&mut run_path);
+                        } else {
+                            for pair in run.windows(2) {
+                                let &[p0, p1] = pair else { continue };
+                                if let Some((c0, c1)) = clip_edge_with_pt_offset(p0, p1, x_seg, y_seg, pt_offset, plot_clip) {
+                                    append_clipped_segment(&mut run_path, &mut last_pt, c0, c1);
+                                } else {
+                                    last_pt = None;
+                                }
                             }
                         }
                     }
                     LineConnectionKind::Staircase => {
-                        for pair in run.windows(2) {
-                            let &[p0, p1] = pair else { continue };
-                            let corner = (p1.0, p0.1);
-                            if let Some((c0, c1)) = clip_edge_with_pt_offset(p0, corner, x_seg, y_seg, pt_offset, plot_clip) {
-                                append_clipped_segment(&mut run_path, &mut last_pt, c0, c1);
-                            } else {
-                                last_pt = None;
+                        if use_decimator {
+                            let mut dec = MinMaxXDecimator::new();
+                            for pair in run.windows(2) {
+                                let &[p0, p1] = pair else { continue };
+                                let corner = (p1.0, p0.1);
+                                if let Some((c0, c1)) = clip_edge_with_pt_offset(p0, corner, x_seg, y_seg, pt_offset, plot_clip) {
+                                    dec.push_segment(&mut run_path, c0, c1);
+                                } else {
+                                    dec.flush_and_break(&mut run_path);
+                                }
+                                if let Some((c0, c1)) = clip_edge_with_pt_offset(corner, p1, x_seg, y_seg, pt_offset, plot_clip) {
+                                    dec.push_segment(&mut run_path, c0, c1);
+                                } else {
+                                    dec.flush_and_break(&mut run_path);
+                                }
                             }
-                            if let Some((c0, c1)) = clip_edge_with_pt_offset(corner, p1, x_seg, y_seg, pt_offset, plot_clip) {
-                                append_clipped_segment(&mut run_path, &mut last_pt, c0, c1);
-                            } else {
-                                last_pt = None;
+                            dec.flush_and_break(&mut run_path);
+                        } else {
+                            for pair in run.windows(2) {
+                                let &[p0, p1] = pair else { continue };
+                                let corner = (p1.0, p0.1);
+                                if let Some((c0, c1)) = clip_edge_with_pt_offset(p0, corner, x_seg, y_seg, pt_offset, plot_clip) {
+                                    append_clipped_segment(&mut run_path, &mut last_pt, c0, c1);
+                                } else {
+                                    last_pt = None;
+                                }
+                                if let Some((c0, c1)) = clip_edge_with_pt_offset(corner, p1, x_seg, y_seg, pt_offset, plot_clip) {
+                                    append_clipped_segment(&mut run_path, &mut last_pt, c0, c1);
+                                } else {
+                                    last_pt = None;
+                                }
                             }
                         }
                     }

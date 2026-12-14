@@ -4,7 +4,7 @@
 //! Software, `doi:10.18637/jss.v059.i10`) shared by both Extract & Rearrange
 //! (`TransformAnalysisSpec::SelectAndTransform`) and `table.convertArchetype`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use curvebook_doc::{
     Cell, CellCoord, CellValue, ColumnDesignHint, ColumnTable, ContingencyTable, DataSetColumn, DocError, ExtractColumnRef, ExtractRoleBindings,
@@ -327,10 +327,37 @@ pub(crate) fn preview_mv_pivot(
     }
 }
 
+/// Optional filter of source coordinates whose destination mappings are needed
+/// (typically `exclusion_notes` ∪ `plate_well_origins`).
+#[derive(Clone, Copy)]
+pub(crate) enum CoordFilter<'a> {
+    All,
+    Only(&'a HashSet<CellCoord>),
+}
+
+impl CoordFilter<'_> {
+    #[inline]
+    fn tracks(self, src: CellCoord) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(set) => !set.is_empty() && set.contains(&src),
+        }
+    }
+}
+
 /// Execute a validated [`MvPivotPlan`] against `mv` and return the pivoted archetype with coordinate
 /// remapping, cell-preservation accounting, and diagnostics.
 pub fn execute_mv_pivot(mv: &MultipleVariablesTable, plan: MvPivotPlan, options: &MvPivotOptions) -> Result<MvPivotOutput, TransformError> {
-    execute_mv_pivot_with_subject_policy(mv, plan, options, false)
+    execute_mv_pivot_with_subject_policy(mv, plan, options, false, CoordFilter::All)
+}
+
+pub(crate) fn execute_mv_pivot_filtered(
+    mv: &MultipleVariablesTable,
+    plan: MvPivotPlan,
+    options: &MvPivotOptions,
+    coord_filter: CoordFilter<'_>,
+) -> Result<MvPivotOutput, TransformError> {
+    execute_mv_pivot_with_subject_policy(mv, plan, options, false, coord_filter)
 }
 
 // Role-free saved analyses use the original active observations and entry ordering.
@@ -338,8 +365,9 @@ pub(crate) fn execute_legacy_subject_pivot(
     mv: &MultipleVariablesTable,
     plan: MvPivotPlan,
     options: &MvPivotOptions,
+    coord_filter: CoordFilter<'_>,
 ) -> Result<MvPivotOutput, TransformError> {
-    execute_mv_pivot_with_subject_policy(mv, plan, options, true)
+    execute_mv_pivot_with_subject_policy(mv, plan, options, true, coord_filter)
 }
 
 fn execute_mv_pivot_with_subject_policy(
@@ -347,6 +375,7 @@ fn execute_mv_pivot_with_subject_policy(
     plan: MvPivotPlan,
     options: &MvPivotOptions,
     legacy_subjects: bool,
+    coord_filter: CoordFilter<'_>,
 ) -> Result<MvPivotOutput, TransformError> {
     if mv.variables.is_empty() {
         return Err(TransformError::InvalidInput { message: String::from("MultipleVariables table has no variables") });
@@ -354,16 +383,16 @@ fn execute_mv_pivot_with_subject_policy(
     validate_plan_indices(mv, &plan)?;
     match plan {
         MvPivotPlan::Xy { x_col, response_col, group_col, replicate_col } => {
-            execute_xy_pivot(mv, x_col, response_col, group_col, replicate_col, options)
+            execute_xy_pivot(mv, x_col, response_col, group_col, replicate_col, options, coord_filter)
         }
         MvPivotPlan::Column { group_col, response_col, subject_col, row_title_col } => {
-            execute_column_pivot(mv, group_col, response_col, subject_col, row_title_col, options, legacy_subjects)
+            execute_column_pivot(mv, group_col, response_col, subject_col, row_title_col, options, legacy_subjects, coord_filter)
         }
         MvPivotPlan::Grouped { row_factor_col, col_factor_col, response_col, subcol_align } => {
-            execute_grouped_pivot(mv, row_factor_col, col_factor_col, response_col, subcol_align, options, legacy_subjects)
+            execute_grouped_pivot(mv, row_factor_col, col_factor_col, response_col, subcol_align, options, legacy_subjects, coord_filter)
         }
         MvPivotPlan::Contingency { row_factor_col, col_factor_col, count_col } => {
-            execute_contingency_pivot(mv, row_factor_col, col_factor_col, count_col, options)
+            execute_contingency_pivot(mv, row_factor_col, col_factor_col, count_col, options, coord_filter)
         }
     }
 }
@@ -1087,6 +1116,7 @@ fn execute_xy_pivot(
     group_col: Option<usize>,
     replicate_col: Option<usize>,
     options: &MvPivotOptions,
+    coord_filter: CoordFilter<'_>,
 ) -> Result<MvPivotOutput, TransformError> {
     let mut prep = prepare_xy_pivot(mv, x_col, response_col, group_col, replicate_col, options)?;
     warn_calculated_if_any(mv, response_col, &mut prep.warnings);
@@ -1117,14 +1147,20 @@ fn execute_xy_pivot(
             if x_excluded && !shared_x_excluded {
                 cell.excluded = true;
                 if !y_was_excluded {
-                    coord_map.entry(CellCoord::new(old_r, x_col, 0)).or_insert(CellCoord::new(dst_r, gi, s));
+                    let src = CellCoord::new(old_r, x_col, 0);
+                    if coord_filter.tracks(src) {
+                        coord_map.entry(src).or_insert(CellCoord::new(dst_r, gi, s));
+                    }
                 }
             }
             if is_occupied(&cell) {
                 preserved += 1;
             }
             set_dataset_cell(&mut xy.data_sets, gi, dst_r, s, cell);
-            coord_map.insert(CellCoord::new(old_r, response_col, 0), CellCoord::new(dst_r, gi, s));
+            let src = CellCoord::new(old_r, response_col, 0);
+            if coord_filter.tracks(src) {
+                coord_map.insert(src, CellCoord::new(dst_r, gi, s));
+            }
         }
     }
 
@@ -1340,6 +1376,7 @@ fn prepare_column_pivot(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_column_pivot(
     mv: &MultipleVariablesTable,
     group_col: usize,
@@ -1348,6 +1385,7 @@ fn execute_column_pivot(
     row_title_col: Option<usize>,
     options: &MvPivotOptions,
     legacy_subjects: bool,
+    coord_filter: CoordFilter<'_>,
 ) -> Result<MvPivotOutput, TransformError> {
     let mut prep = prepare_column_pivot(mv, group_col, response_col, subject_col, row_title_col, options, legacy_subjects)?;
     if !legacy_subjects {
@@ -1378,7 +1416,10 @@ fn execute_column_pivot(
                             *rt_slot = truncate_utf8_to_bytes(lbl, MAX_TITLE_BYTES).to_owned();
                         }
                         set_dataset_cell(&mut tbl.data_sets, ci, dst_r, 0, cell.clone());
-                        coord_map.insert(CellCoord::new(*old_r, response_col, 0), CellCoord::new(dst_r, ci, 0));
+                        let src = CellCoord::new(*old_r, response_col, 0);
+                        if coord_filter.tracks(src) {
+                            coord_map.insert(src, CellCoord::new(dst_r, ci, 0));
+                        }
                     }
                 }
             }
@@ -1401,7 +1442,10 @@ fn execute_column_pivot(
                 }
                 set_dataset_cell(&mut tbl.data_sets, g_idx, s_idx, 0, cell);
                 if let Some(old_r) = src_row_opt {
-                    coord_map.insert(CellCoord::new(old_r, response_col, 0), CellCoord::new(s_idx, g_idx, 0));
+                    let src = CellCoord::new(old_r, response_col, 0);
+                    if coord_filter.tracks(src) {
+                        coord_map.insert(src, CellCoord::new(s_idx, g_idx, 0));
+                    }
                 }
             }
             tbl
@@ -1689,6 +1733,7 @@ fn prepare_grouped_replicate_pivot(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_grouped_pivot(
     mv: &MultipleVariablesTable,
     row_factor_col: usize,
@@ -1697,6 +1742,7 @@ fn execute_grouped_pivot(
     subcol_align: Option<GroupedSubcolAlign>,
     options: &MvPivotOptions,
     legacy_subjects: bool,
+    coord_filter: CoordFilter<'_>,
 ) -> Result<MvPivotOutput, TransformError> {
     let mut prep = prepare_grouped_pivot(mv, row_factor_col, col_factor_col, response_col, subcol_align, options, legacy_subjects)?;
     if !legacy_subjects {
@@ -1725,7 +1771,10 @@ fn execute_grouped_pivot(
                         preserved += 1;
                     }
                     set_dataset_cell(&mut grouped.data_sets, ci, ri, s, cell);
-                    coord_map.insert(CellCoord::new(old_r, response_col, 0), CellCoord::new(ri, ci, s));
+                    let src = CellCoord::new(old_r, response_col, 0);
+                    if coord_filter.tracks(src) {
+                        coord_map.insert(src, CellCoord::new(ri, ci, s));
+                    }
                 }
             }
         }
@@ -1736,7 +1785,10 @@ fn execute_grouped_pivot(
                 }
                 set_dataset_cell(&mut grouped.data_sets, ci, ri, si, cell);
                 if let Some(old_r) = src_row_opt {
-                    coord_map.insert(CellCoord::new(old_r, response_col, 0), CellCoord::new(ri, ci, si));
+                    let src = CellCoord::new(old_r, response_col, 0);
+                    if coord_filter.tracks(src) {
+                        coord_map.insert(src, CellCoord::new(ri, ci, si));
+                    }
                 }
             }
         }
@@ -1917,6 +1969,7 @@ fn execute_contingency_pivot(
     col_factor_col: usize,
     count_col: Option<usize>,
     options: &MvPivotOptions,
+    coord_filter: CoordFilter<'_>,
 ) -> Result<MvPivotOutput, TransformError> {
     let prep = prepare_contingency_pivot(mv, row_factor_col, col_factor_col, count_col, options)?;
     let mut cont = ContingencyTable::new(prep.col_titles.len(), prep.row_titles.len())?;
@@ -1936,7 +1989,10 @@ fn execute_contingency_pivot(
                 set_dataset_cell(&mut cont.data_sets, ci, ri, 0, Cell::number(val as f64));
             }
             if let (Some(cc), Some(&old_r)) = (count_col, prep.source_coords.get(&(ri, ci))) {
-                coord_map.insert(CellCoord::new(old_r, cc, 0), CellCoord::new(ri, ci, 0));
+                let src = CellCoord::new(old_r, cc, 0);
+                if coord_filter.tracks(src) {
+                    coord_map.insert(src, CellCoord::new(ri, ci, 0));
+                }
             }
         }
     }
