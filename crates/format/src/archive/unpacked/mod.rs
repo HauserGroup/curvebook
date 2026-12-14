@@ -410,17 +410,17 @@ pub(super) fn verify_contained_entry(root: &ConfinedDir, rel: &str, must_exist: 
     Ok(())
 }
 
-pub(super) fn read_contained_file_if_exists(
-    root: &ConfinedDir,
+fn read_contained_inner<T>(
     rel: &str,
     max_entry_bytes: u64,
     remaining_budget: &mut u64,
-) -> Result<Option<Vec<u8>>, FormatError> {
+    read_fn: impl FnOnce(&Path, usize) -> Result<Option<(T, usize)>, PlatformError>,
+) -> Result<Option<T>, FormatError> {
     validate_unpacked_relative_path(rel)?;
     let entry_cap = max_entry_bytes.min(*remaining_budget);
     let cap_usize = usize::try_from(entry_cap).unwrap_or(usize::MAX);
-    let buf = match root.read_regular_file_bytes_if_exists(Path::new(rel), cap_usize) {
-        Ok(Some(bytes)) => bytes,
+    let (val, len) = match read_fn(Path::new(rel), cap_usize) {
+        Ok(Some(pair)) => pair,
         Ok(None) => return Ok(None),
         Err(PlatformError::PathEscape { .. }) => return Err(FormatError::UnsafePath { path: rel.to_owned() }),
         Err(PlatformError::FileTooLarge { actual_bytes: Some(actual), .. }) => {
@@ -431,8 +431,22 @@ pub(super) fn read_contained_file_if_exists(
         }
         Err(err) => return Err(FormatError::from(err)),
     };
-    *remaining_budget = remaining_budget.saturating_sub(buf.len() as u64);
-    Ok(Some(buf))
+    *remaining_budget = remaining_budget.saturating_sub(len as u64);
+    Ok(Some(val))
+}
+
+pub(super) fn read_contained_file_if_exists(
+    root: &ConfinedDir,
+    rel: &str,
+    max_entry_bytes: u64,
+    remaining_budget: &mut u64,
+) -> Result<Option<Vec<u8>>, FormatError> {
+    read_contained_inner(rel, max_entry_bytes, remaining_budget, |p, cap| {
+        Ok(root.read_regular_file_bytes_if_exists(p, cap)?.map(|buf| {
+            let len = buf.len();
+            (buf, len)
+        }))
+    })
 }
 
 pub(super) fn read_contained_file(root: &ConfinedDir, rel: &str, max_entry_bytes: u64, remaining_budget: &mut u64) -> Result<Vec<u8>, FormatError> {
@@ -446,23 +460,12 @@ pub(super) fn read_contained_file_with_fingerprint_if_exists(
     max_entry_bytes: u64,
     remaining_budget: &mut u64,
 ) -> Result<Option<(Vec<u8>, FileFingerprint)>, FormatError> {
-    validate_unpacked_relative_path(rel)?;
-    let entry_cap = max_entry_bytes.min(*remaining_budget);
-    let cap_usize = usize::try_from(entry_cap).unwrap_or(usize::MAX);
-    let (buf, fp) = match root.read_regular_file_bytes_with_fingerprint_if_exists(Path::new(rel), cap_usize) {
-        Ok(Some(pair)) => pair,
-        Ok(None) => return Ok(None),
-        Err(PlatformError::PathEscape { .. }) => return Err(FormatError::UnsafePath { path: rel.to_owned() }),
-        Err(PlatformError::FileTooLarge { actual_bytes: Some(actual), .. }) => {
-            return Err(FormatError::ZipBomb { reason: format!("entry `{rel}` size {actual} exceeds security limit {entry_cap}") });
-        }
-        Err(PlatformError::FileTooLarge { actual_bytes: None, .. }) => {
-            return Err(FormatError::ZipBomb { reason: format!("entry `{rel}` payload exceeds security limit") });
-        }
-        Err(err) => return Err(FormatError::from(err)),
-    };
-    *remaining_budget = remaining_budget.saturating_sub(buf.len() as u64);
-    Ok(Some((buf, fp)))
+    read_contained_inner(rel, max_entry_bytes, remaining_budget, |p, cap| {
+        Ok(root.read_regular_file_bytes_with_fingerprint_if_exists(p, cap)?.map(|(buf, fp)| {
+            let len = buf.len();
+            ((buf, fp), len)
+        }))
+    })
 }
 
 pub(super) fn read_contained_file_with_fingerprint(

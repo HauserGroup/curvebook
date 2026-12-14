@@ -429,6 +429,11 @@ impl Importer for CurveBookArchiveAdapter {
         let (doc, warnings) = open_project_bytes_with_warnings(bytes)?;
         Ok(archive_load_report(doc, warnings))
     }
+
+    fn import_path(&self, path: &Path, _opts: &ImportOptions) -> Result<ImportPayload, FormatError> {
+        let (doc, warnings) = crate::archive::open_project_file_with_warnings(path)?;
+        Ok(archive_load_report(doc, warnings))
+    }
 }
 impl Exporter for CurveBookArchiveAdapter {
     fn descriptor(&self) -> FormatDescriptor {
@@ -485,6 +490,11 @@ impl Importer for CbtemplateAdapter {
 
     fn import_bytes(&self, bytes: &[u8], _opts: &ImportOptions) -> Result<ImportPayload, FormatError> {
         let (doc, warnings) = open_template_bytes_with_warnings(bytes)?;
+        Ok(archive_load_report(doc, warnings))
+    }
+
+    fn import_path(&self, path: &Path, _opts: &ImportOptions) -> Result<ImportPayload, FormatError> {
+        let (doc, warnings) = crate::archive::open_template_file_with_warnings(path)?;
         Ok(archive_load_report(doc, warnings))
     }
 }

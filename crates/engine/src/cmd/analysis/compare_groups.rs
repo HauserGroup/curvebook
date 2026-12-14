@@ -173,12 +173,12 @@ pub(super) fn validate_multiplicity_spec_semantics(
             return Err(bad_input("`control_column` disagrees with Dunnett control index"));
         }
     } else if mult.control_column.is_some() && !MultiplicitySpec::supports_control_column(mult.method) {
-        return Err(bad_input(
-            "`control_column` is only supported for Dunnett, Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, DunnRankSum, FisherLsd, DunnettT3, TamhaneT2, or FDR multiplicity methods",
-        ));
+        return Err(bad_input(CONTROL_COLUMN_UNSUPPORTED_MSG));
     }
     Ok(())
 }
+
+const CONTROL_COLUMN_UNSUPPORTED_MSG: &str = "`control_column` is only supported for Dunnett, Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, DunnRankSum, FisherLsd, Scheffe, DunnettT3, TamhaneT2, or FDR multiplicity methods";
 
 fn select_default_mv_response_col(mv: &MultipleVariablesTable, candidates: &[usize]) -> Option<usize> {
     if candidates.len() <= 1 {
@@ -630,9 +630,7 @@ pub(super) fn apply_multiplicity_override(
             mult.control_column = Some(parse_usize_json_value(ctrl_val, "control_column")?);
             mult.selected_pairs = None;
         } else {
-            return Err(bad_input(
-                "`control_column` is only supported for Dunnett, Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, DunnRankSum, FisherLsd, Scheffe, DunnettT3, TamhaneT2, or FDR multiplicity methods",
-            ));
+            return Err(bad_input(CONTROL_COLUMN_UNSUPPORTED_MSG));
         }
     }
     if let Some(pairs_val) = params.get("selected_pairs") {
@@ -698,7 +696,7 @@ fn parse_opt_expected_proportions(val: &Value) -> Result<Option<Vec<f64>>, Engin
     if val.is_null() {
         return Ok(None);
     }
-    let arr = val.as_array().ok_or_else(|| bad_input("`expected_proportions` must be an array of non-negative numbers or null"))?;
+    let arr = val.as_array().ok_or_else(|| bad_input("`expected_proportions` must be an array of positive numbers or null"))?;
     if arr.is_empty() {
         return Err(bad_input("`expected_proportions` must not be empty"));
     }
@@ -706,8 +704,8 @@ fn parse_opt_expected_proportions(val: &Value) -> Result<Option<Vec<f64>>, Engin
     for (idx, item) in arr.iter().enumerate() {
         let num = item
             .as_f64()
-            .filter(|x| x.is_finite() && *x >= 0.0)
-            .ok_or_else(|| bad_input(format!("`expected_proportions[{idx}]` must be finite and >= 0")))?;
+            .filter(|x| x.is_finite() && *x > 0.0)
+            .ok_or_else(|| bad_input(format!("`expected_proportions[{idx}]` must be finite and > 0")))?;
         out.push(num);
     }
     let sum: f64 = out.iter().sum();

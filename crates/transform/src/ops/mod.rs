@@ -4,19 +4,22 @@ use curvebook_math::SafeClamp;
 pub mod fraction_of_total;
 pub mod math;
 pub mod normalize_baseline;
-pub mod reshape_select;
+pub mod prune;
 pub mod row_stats;
+pub mod select;
+pub mod transpose;
 
 pub use fraction_of_total::{clopper_pearson_ci, execute_fraction_of_total, wilson_score_ci};
 pub use math::{MathTransformOp, MathTransformOptions, execute_math_op, execute_math_transform, execute_math_transform_with_options};
 pub use normalize_baseline::{
     BaselineKind, execute_normalize, execute_remove_baseline, execute_remove_baseline_kind, execute_remove_baseline_with_options,
 };
-pub use reshape_select::{
-    PruneMethod, SelectRearrangeOptions, SelectRule, execute_prune, execute_select, execute_select_and_rearrange, execute_select_with_derived,
-    execute_transpose, preview_select_and_rearrange,
-};
+pub use prune::{PruneMethod, execute_prune};
 pub use row_stats::{execute_row_statistics, quantile_type6_sorted};
+pub use select::{
+    SelectRearrangeOptions, SelectRule, execute_select, execute_select_and_rearrange, execute_select_with_derived, preview_select_and_rearrange,
+};
+pub use transpose::execute_transpose;
 
 pub use curvebook_doc::enforce_summary_mode_matrix;
 use curvebook_doc::error::MAX_SHEET_ID_BYTES;
