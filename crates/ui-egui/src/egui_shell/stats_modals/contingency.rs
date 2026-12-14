@@ -158,7 +158,7 @@ pub(super) fn render_contingency_design(
     if let Some(err) = ep.unsupported_contingency_ci_error() {
         form.ui.add_space(4.0);
         let resp = form.ui.add(egui::Label::new(egui::RichText::new(&err).small().color(form.tokens.error)).wrap().selectable(true));
-        form.record_visible(&resp, "edit.contingency.ci.error", "alert", &err, None, None, true, None);
+        form.record_visible(&resp, crate::egui_shell::FrameInspectEntryInput::new("edit.contingency.ci.error", "alert", &err));
     }
 }
 

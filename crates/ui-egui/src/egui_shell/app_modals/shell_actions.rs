@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use curvebook_doc::{AnalysisKind, PValueFormat, ProjectDocument, SheetId, SheetSection, TableArchetype, VariableRole};
+use curvebook_math::SafeClamp;
 use egui::{Context, Key, Ui, Vec2};
 use serde_json::{Map, Value, json};
 
@@ -29,7 +30,6 @@ pub enum ShellActionModal {
     },
     RenameSheet {
         sheet_id: SheetId,
-        original_title: String,
         title: String,
     },
     DecimalFormat(DecimalFormatModalState),
@@ -78,26 +78,6 @@ pub enum DecimalFormatModalState {
         sig_digits: u8,
         p_value_format: PValueFormat,
     },
-}
-
-const fn bound_u8(value: u8, lo: u8, hi: u8) -> u8 {
-    if value < lo {
-        lo
-    } else if value > hi {
-        hi
-    } else {
-        value
-    }
-}
-
-const fn bound_usize(value: usize, lo: usize, hi: usize) -> usize {
-    if value < lo {
-        lo
-    } else if value > hi {
-        hi
-    } else {
-        value
-    }
 }
 
 const ALL_SECTIONS: [SheetSection; 5] = [SheetSection::Data, SheetSection::Info, SheetSection::Analyses, SheetSection::Graphs, SheetSection::Layouts];
@@ -169,8 +149,8 @@ pub fn build_reorder_sheets_modal(doc: &ProjectDocument) -> ShellActionModal {
 /// Build [`ShellActionModal::RenameSheet`] for `sheet_id`.
 #[must_use]
 pub fn build_rename_sheet_modal(doc: &ProjectDocument, sheet_id: &SheetId) -> Option<ShellActionModal> {
-    let original_title = super::super::doc_sheet_title(doc, sheet_id)?.to_owned();
-    Some(ShellActionModal::RenameSheet { sheet_id: sheet_id.clone(), title: original_title.clone(), original_title })
+    let title = super::super::doc_sheet_title(doc, sheet_id)?.to_owned();
+    Some(ShellActionModal::RenameSheet { sheet_id: sheet_id.clone(), title })
 }
 
 /// Build [`ShellActionModal::DecimalFormat`] for an active Data or Result sheet.
@@ -243,7 +223,7 @@ pub fn build_decimal_format_modal(doc: &ProjectDocument, sheet_id: &SheetId, pre
             supports_sig_digits: is_nonlinear || is_descriptive,
             is_nonlinear,
             automatic_sig: current_sig.is_none(),
-            sig_digits: bound_u8(current_sig.unwrap_or(4), 1, 15),
+            sig_digits: current_sig.unwrap_or(4).clamp_or_lo(1, 15),
             p_value_format: rs.analysis.p_value_format,
         }));
     }
@@ -744,9 +724,9 @@ fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInsp
                         &sig_text,
                     ));
                     if step < 0 {
-                        *sig_digits = bound_u8(sig_digits.saturating_sub(1), 1, 15);
+                        *sig_digits = sig_digits.saturating_sub(1).clamp_or_lo(1, 15);
                     } else if step > 0 {
-                        *sig_digits = bound_u8(sig_digits.saturating_add(1), 1, 15);
+                        *sig_digits = sig_digits.saturating_add(1).clamp_or_lo(1, 15);
                     }
                 }
                 ui.add_space(6.0);
@@ -787,9 +767,9 @@ fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInsp
                     &p_text,
                 ));
                 if step < 0 {
-                    *decimals = bound_u8(decimals.saturating_sub(1), 1, 15);
+                    *decimals = decimals.saturating_sub(1).clamp_or_lo(1, 15);
                 } else if step > 0 {
-                    *decimals = bound_u8(decimals.saturating_add(1), 1, 15);
+                    *decimals = decimals.saturating_add(1).clamp_or_lo(1, 15);
                 }
             }
             true
@@ -887,9 +867,9 @@ fn render_insert_body(
         let step =
             FormCtx::modal(ui, tokens, meta).stepper_row(StepperRowSpec::new("dialog.table.insert.row_count", "Number of blank rows", &count_text));
         if step < 0 {
-            *row_count = bound_usize(row_count.saturating_sub(1), 1, 500);
+            *row_count = row_count.saturating_sub(1).clamp_or_lo(1, 500);
         } else if step > 0 {
-            *row_count = bound_usize(row_count.saturating_add(1), 1, 500);
+            *row_count = row_count.saturating_add(1).clamp_or_lo(1, 500);
         }
         if let Some(sel_r) = at_row {
             let label = format!("Insert above selected row {}", sel_r + 1);
@@ -1191,33 +1171,42 @@ fn render_help_links_body(ui: &mut egui::Ui, app: &UiApp, tokens: &Tokens, body_
 fn emit_shell_action_commit(dialog: &ShellActionModal, intents: &mut PendingUiIntents) {
     match dialog {
         ShellActionModal::ReorderSheets { section, items, .. } => {
-            let order: Vec<&str> = items.iter().map(|(id, _)| id.as_str()).collect();
-            intents.push_engine("sheet.reorder", json!({ "section": section_api_name(*section), "order": order }));
+            let order: Vec<String> = items.iter().map(|(id, _)| id.as_str().to_owned()).collect();
+            intents.push_exec(curvebook_engine::EngineCommand::SheetReorder(curvebook_engine::cmd::sheet::ReorderSheetParams {
+                folder: None,
+                section: Some(section_api_name(*section).to_owned()),
+                from_index: None,
+                to_index: None,
+                sheet_id: None,
+                index: None,
+                order: Some(order),
+            }));
         }
-        ShellActionModal::RenameSheet { sheet_id, title, .. } => {
+        ShellActionModal::RenameSheet { sheet_id, title } => {
             let trimmed = title.trim();
             if !trimmed.is_empty() {
-                intents.push_engine("sheet.rename", json!({ "sheet_id": sheet_id.as_str(), "title": trimmed }));
+                intents.push_exec(curvebook_engine::EngineCommand::SheetRename(curvebook_engine::cmd::sheet::RenameSheetParams {
+                    sheet_id: sheet_id.as_str().to_owned(),
+                    title: trimmed.to_owned(),
+                }));
             }
         }
         ShellActionModal::DecimalFormat(DecimalFormatModalState::DataTable { sheet_id, is_xy, selected_target, automatic, decimals, .. }) => {
             let dec_val = (!*automatic).then_some(*decimals);
-            let mut payload = json!({
-                "sheet_id": sheet_id.as_str(),
-                "decimals": dec_val,
-            });
-            if let Some(obj) = payload.as_object_mut() {
-                if *is_xy && *selected_target == 1 {
-                    obj.insert(String::from("x_column"), json!(true));
-                } else if *selected_target > usize::from(*is_xy) {
-                    let col_idx = selected_target.saturating_sub(1 + usize::from(*is_xy));
-                    obj.insert(String::from("col"), json!(col_idx));
-                    if *is_xy {
-                        obj.insert(String::from("x_column"), json!(false));
-                    }
-                }
-            }
-            intents.push_engine("table.setDisplayDecimals", payload);
+            let (col, x_column) = if *is_xy && *selected_target == 1 {
+                (None, Some(true))
+            } else if *selected_target > usize::from(*is_xy) {
+                let col_idx = selected_target.saturating_sub(1 + usize::from(*is_xy));
+                (Some(col_idx), (*is_xy).then_some(false))
+            } else {
+                (None, None)
+            };
+            intents.push_exec(curvebook_engine::EngineCommand::TableSetDisplayDecimals(curvebook_engine::cmd::table::SetDisplayDecimalsParams {
+                sheet_id: sheet_id.as_str().to_owned(),
+                col,
+                decimals: dec_val,
+                x_column,
+            }));
         }
         ShellActionModal::DecimalFormat(DecimalFormatModalState::ResultSheet {
             sheet_id,
@@ -1227,30 +1216,44 @@ fn emit_shell_action_commit(dialog: &ShellActionModal, intents: &mut PendingUiIn
             sig_digits,
             p_value_format,
         }) => {
-            let mut payload = json!({
-                "sheet_id": sheet_id.as_str(),
-                "p_value_format": p_value_format,
-            });
-            if *supports_sig_digits && let Some(obj) = payload.as_object_mut() {
+            let params = if *supports_sig_digits {
                 let sig_val = if *automatic_sig { Value::Null } else { json!(*sig_digits) };
                 let key = if *is_nonlinear { "output_significant_digits" } else { "significant_digits" };
                 let mut inner = Map::new();
                 inner.insert(String::from(key), sig_val);
-                obj.insert(String::from("params"), Value::Object(inner));
-            }
-            intents.push_engine("analysis.updateParams", payload);
+                Some(Value::Object(inner))
+            } else {
+                None
+            };
+            intents.push_exec(curvebook_engine::EngineCommand::AnalysisUpdateParams(curvebook_engine::cmd::analysis::AnalysisUpdateParams {
+                sheet_id: sheet_id.as_str().to_owned(),
+                kind: None,
+                title: None,
+                confidence_percent: None,
+                selected_data_sets: None,
+                p_value_format: serde_json::to_value(p_value_format).ok(),
+                show_significance_stars: None,
+                params,
+                allow_failed: None,
+                extra: Map::new(),
+            }));
         }
         ShellActionModal::RecodeLevels { sheet_id, columns, selected_col_pos, mappings } => {
             if let Some((col_idx, _)) = columns.get(*selected_col_pos) {
-                let mut map = Map::new();
+                let mut map = std::collections::BTreeMap::new();
                 for (from, to) in mappings {
                     let next = to.trim();
                     if !next.is_empty() && next != from.trim() {
-                        map.insert(from.clone(), Value::String(next.to_owned()));
+                        map.insert(from.clone(), next.to_owned());
                     }
                 }
                 if !map.is_empty() {
-                    intents.push_engine("table.recodeLevels", json!({ "sheet_id": sheet_id.as_str(), "col": *col_idx, "mappings": map }));
+                    intents.push_exec(curvebook_engine::EngineCommand::TableRecodeLevels(curvebook_engine::cmd::table::RecodeLevelsParams {
+                        sheet_id: sheet_id.as_str().to_owned(),
+                        col: Some(curvebook_engine::cmd::table::ColRef::Index(*col_idx)),
+                        title: None,
+                        mappings: curvebook_engine::cmd::table::RecodeMappingsInput::Map(map),
+                    }));
                 }
             }
         }
@@ -1267,30 +1270,23 @@ fn emit_shell_action_commit(dialog: &ShellActionModal, intents: &mut PendingUiIn
             mv_role_idx,
         } => {
             if !*insert_column {
-                let mut payload = json!({ "sheet_id": sheet_id.as_str(), "count": (*row_count).max(1) });
-                if *insert_rows_at_selection
-                    && let Some(r) = at_row
-                    && let Some(obj) = payload.as_object_mut()
-                {
-                    obj.insert(String::from("at_row"), json!(*r));
-                }
-                intents.push_engine("table.insertRows", payload);
+                intents.push_exec(curvebook_engine::EngineCommand::TableInsertRows(curvebook_engine::cmd::table::InsertRowsParams {
+                    sheet_id: sheet_id.as_str().to_owned(),
+                    at_row: (*insert_rows_at_selection).then_some(*at_row).flatten(),
+                    count: Some((*row_count).max(1)),
+                }));
             } else {
-                let mut payload = json!({ "sheet_id": sheet_id.as_str() });
-                if let Some(obj) = payload.as_object_mut() {
-                    let trimmed = col_title.trim();
-                    if !trimmed.is_empty() {
-                        obj.insert(String::from("title"), json!(trimmed));
-                    }
-                    if *insert_col_at_selection && let Some(c) = at_col {
-                        obj.insert(String::from("at_col"), json!(*c));
-                    }
-                    if *is_mv && *mv_role_idx > 0 {
-                        let role = if *mv_role_idx == 1 { "categorical" } else { "label" };
-                        obj.insert(String::from("role"), json!(role));
-                    }
-                }
-                intents.push_engine("table.insertColumn", payload);
+                let trimmed = col_title.trim();
+                let title = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+                let at_col = (*insert_col_at_selection).then_some(*at_col).flatten();
+                let role =
+                    if *is_mv && *mv_role_idx > 0 { Some(String::from(if *mv_role_idx == 1 { "categorical" } else { "label" })) } else { None };
+                intents.push_exec(curvebook_engine::EngineCommand::TableInsertColumn(curvebook_engine::cmd::table::InsertColumnParams {
+                    sheet_id: sheet_id.as_str().to_owned(),
+                    at_col,
+                    title,
+                    role,
+                }));
             }
         }
         ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks => {}

@@ -107,16 +107,18 @@ pub(in crate::egui_shell) fn modal_button(ui: &mut Ui, meta: &mut FrameInspectMe
     resp
 }
 
-/// Draw a dashed 4 pt / 3 pt rectangular outline around `rect` (used for High Contrast unfocused emphasis).
-pub(in crate::egui_shell) fn paint_dashed_rect_stroke(painter: &egui::Painter, rect: egui::Rect, stroke: Stroke) {
-    let r = rect.shrink(stroke.width * 0.5);
-    if r.width() <= 0.0 || r.height() <= 0.0 {
+/// Draw a dashed rectangular outline around `rect` with configurable `dash_len` and `gap_len`.
+pub(in crate::egui_shell) fn paint_dashed_rect(painter: &egui::Painter, rect: egui::Rect, stroke: Stroke, dash_len: f32, gap_len: f32) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
     }
-    let dash = 4.0_f32;
-    let step = dash + 3.0_f32;
-    let edges =
-        [(r.left_top(), r.right_top()), (r.right_top(), r.right_bottom()), (r.right_bottom(), r.left_bottom()), (r.left_bottom(), r.left_top())];
+    let step = (dash_len + gap_len).max(2.0);
+    let edges = [
+        (rect.left_top(), rect.right_top()),
+        (rect.right_top(), rect.right_bottom()),
+        (rect.right_bottom(), rect.left_bottom()),
+        (rect.left_bottom(), rect.left_top()),
+    ];
     for (p0, p1) in edges {
         let delta = p1 - p0;
         let len = delta.length();
@@ -126,11 +128,16 @@ pub(in crate::egui_shell) fn paint_dashed_rect_stroke(painter: &egui::Painter, r
         let dir = delta / len;
         let mut t = 0.0_f32;
         while t < len {
-            let t1 = (t + dash).min(len);
+            let t1 = (t + dash_len).min(len);
             painter.line_segment([p0 + dir * t, p0 + dir * t1], stroke);
             t += step;
         }
     }
+}
+
+/// Draw a dashed 4 pt / 3 pt rectangular outline around `rect` (used for High Contrast unfocused emphasis).
+pub(in crate::egui_shell) fn paint_dashed_rect_stroke(painter: &egui::Painter, rect: egui::Rect, stroke: Stroke) {
+    paint_dashed_rect(painter, rect.shrink(stroke.width * 0.5), stroke, 4.0, 3.0);
 }
 
 /// Render a borderless underline tab button of width `width_pt` with active `2.0 pt` accent underline.

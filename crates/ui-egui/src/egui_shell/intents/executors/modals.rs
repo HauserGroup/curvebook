@@ -629,7 +629,7 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
                         // Return cleanly to the still-open unified Import Data preview.
                     }
                     crate::egui_shell::app_modals::UnsavedCloseAction::DontSave => {
-                        return crate::import_preview_state::commit_spreadsheet_import_preview(app);
+                        return crate::import_state::commit_spreadsheet_import_preview(app);
                     }
                     crate::egui_shell::app_modals::UnsavedCloseAction::Save => {
                         if let Some(save_path) = app.session.file_path().map(|p| p.to_string_lossy().into_owned()) {
@@ -642,7 +642,7 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
                                     overwrite: None,
                                 }))?;
                             if !app.session.is_dirty() {
-                                return crate::import_preview_state::commit_spreadsheet_import_preview(app);
+                                return crate::import_state::commit_spreadsheet_import_preview(app);
                             }
                         } else {
                             // Hand off to desktop host Save As, then commit ImportDataOpenAsNewProject once clean.

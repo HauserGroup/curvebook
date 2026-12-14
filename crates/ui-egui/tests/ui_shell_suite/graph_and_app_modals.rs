@@ -42,11 +42,11 @@ use curvebook_tools::canvas::PhysicalUnit;
 use curvebook_ui_egui::control_io::host_routing::{
     contextual_command_params, has_non_null_path_param, is_command_read_only, is_read_only_control_method,
 };
+use curvebook_ui_egui::dialogs_canvas::InsertModelEquationDialogState;
 use curvebook_ui_egui::dialogs_canvas::{
     ActiveDialog, AnalyzeDialogState, BubblePlotInspectorState, CommandPaletteState, EditAnalysisParametersState, ExportFigureFormat,
     PairwiseComparisonsState, PrintDialogState,
 };
-use curvebook_ui_egui::dialogs_r9::InsertModelEquationDialogState;
 use curvebook_ui_egui::egui_shell::app_modals::{PreferencesCategory, UnsavedCloseAction};
 use curvebook_ui_egui::egui_shell::center_stage::{CenterStageContext, render_center_stage};
 use curvebook_ui_egui::egui_shell::driver::{BETA_LOCALE_CODES, EguiHumanPathDriver, TextBleedPolicy, build_driver_font_definitions};

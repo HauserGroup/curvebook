@@ -530,13 +530,10 @@ pub(super) fn studio_disclosure_button(
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, acc_lbl.clone()));
     FormCtx::workspace(ui, tokens, meta).record_visible(
         &resp,
-        widget_id,
-        "button",
-        label,
-        None,
-        Some(json!({ "expanded": open })),
-        enabled,
-        (!enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active")),
+        crate::egui_shell::FrameInspectEntryInput::new(widget_id, "button", label)
+            .value(Some(json!({ "expanded": open })))
+            .enabled(enabled)
+            .disabled_reason((!enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active"))),
     );
     enabled && resp.clicked()
 }
@@ -650,16 +647,13 @@ pub(super) fn studio_series_chip(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut 
         }
         resp = crate::egui_shell::ui_kit::show_tooltip_for_control(&resp, tokens, spec.label, ellipsized, tip);
     }
-    FormCtx::workspace(ui, tokens, meta).record_visible_ellipsized(
+    FormCtx::workspace(ui, tokens, meta).record_visible(
         &resp,
-        spec.widget_id,
-        "button",
-        spec.label,
-        None,
-        Some(json!({ "selected": spec.selected })),
-        spec.enabled,
-        (!spec.enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active")),
-        ellipsized,
+        crate::egui_shell::FrameInspectEntryInput::new(spec.widget_id, "button", spec.label)
+            .value(Some(json!({ "selected": spec.selected })))
+            .enabled(spec.enabled)
+            .disabled_reason((!spec.enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active")))
+            .ellipsized(ellipsized),
     );
     spec.enabled && !spec.selected && resp.clicked()
 }
@@ -835,13 +829,11 @@ fn studio_trigger_shell(
     };
     FormCtx::workspace(ui, tokens, meta).record_visible(
         &resp,
-        spec.widget_id,
-        "combobox",
-        &combined_label,
-        spec.command_id,
-        Some(json!(spec.value_text)),
-        spec.enabled,
-        (!spec.enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active")),
+        crate::egui_shell::FrameInspectEntryInput::new(spec.widget_id, "combobox", &combined_label)
+            .command_id(spec.command_id)
+            .value(Some(json!(spec.value_text)))
+            .enabled(spec.enabled)
+            .disabled_reason((!spec.enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active"))),
     );
     let clicked = spec.enabled && resp.clicked();
     (resp, clicked)
@@ -952,13 +944,10 @@ pub(super) fn studio_text_input(
     let resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| ui.add_enabled(spec.enabled, edit));
     FormCtx::workspace(ui, tokens, meta).record_visible(
         &resp,
-        spec.widget_id,
-        "textbox",
-        spec.label,
-        None,
-        Some(json!(text.as_str())),
-        spec.enabled,
-        (!spec.enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active")),
+        crate::egui_shell::FrameInspectEntryInput::new(spec.widget_id, "textbox", spec.label)
+            .value(Some(json!(text.as_str())))
+            .enabled(spec.enabled)
+            .disabled_reason((!spec.enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active"))),
     );
     resp
 }
@@ -1054,7 +1043,7 @@ pub(super) fn studio_numeric_spinner(
 
 pub(super) fn record_studio_error_label(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, widget_id: &str, text: &str) {
     let resp = ui.add(egui::Label::new(egui::RichText::new(text).color(tokens.link_red)).wrap());
-    FormCtx::workspace(ui, tokens, meta).record_visible(&resp, widget_id, "text", text, None, None, true, None);
+    FormCtx::workspace(ui, tokens, meta).record_visible(&resp, crate::egui_shell::FrameInspectEntryInput::new(widget_id, "text", text));
 }
 
 /// Shared right-column width matching `studio_menu_trigger` and `render_scrub_unit_field`.
@@ -1248,23 +1237,17 @@ pub(super) fn studio_stepper(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut Fram
     }
     FormCtx::workspace(ui, tokens, meta).record_visible(
         &dec_resp,
-        spec.dec_widget_id,
-        "button",
-        "-",
-        spec.command_id,
-        None,
-        spec.can_dec,
-        spec.dec_disabled_reason,
+        crate::egui_shell::FrameInspectEntryInput::new(spec.dec_widget_id, "button", "-")
+            .command_id(spec.command_id)
+            .enabled(spec.can_dec)
+            .disabled_reason(spec.dec_disabled_reason),
     );
     FormCtx::workspace(ui, tokens, meta).record_visible(
         &inc_resp,
-        spec.inc_widget_id,
-        "button",
-        "+",
-        spec.command_id,
-        None,
-        spec.can_inc,
-        spec.inc_disabled_reason,
+        crate::egui_shell::FrameInspectEntryInput::new(spec.inc_widget_id, "button", "+")
+            .command_id(spec.command_id)
+            .enabled(spec.can_inc)
+            .disabled_reason(spec.inc_disabled_reason),
     );
     (spec.can_dec && dec_resp.clicked(), spec.can_inc && inc_resp.clicked())
 }

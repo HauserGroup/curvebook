@@ -273,11 +273,13 @@ pub(super) fn render_export_docx_modal(
             let title_before = draft.title.clone();
             form.modal_textbox_row(
                 intents,
-                "export_docx.title",
-                tr(locale, "export.docx.doc_title"),
-                tr(locale, "export.docx.doc_title_hint"),
+                crate::egui_shell::form_ctx::ModalTextboxSpec {
+                    widget_id: "export_docx.title",
+                    label: tr(locale, "export.docx.doc_title"),
+                    hint: tr(locale, "export.docx.doc_title_hint"),
+                    width: (body_w - 150.0).max(160.0),
+                },
                 &mut draft.title,
-                (body_w - 150.0).max(160.0),
             );
             if draft.title != title_before {
                 dirty = true;

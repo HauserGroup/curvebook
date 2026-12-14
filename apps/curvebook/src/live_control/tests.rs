@@ -636,15 +636,15 @@ fn live_pre_auth_slot_cap_rejects_inline_token_mutation_and_quit_before_dispatch
     let pool = ControlClientPool::new();
     let mut held_slots = Vec::with_capacity(MAX_CONCURRENT_CONTROL_CLIENTS);
     for _ in 0..(MAX_CONCURRENT_CONTROL_CLIENTS - 1) {
-        let mut slot = pool.admit_pre_auth(None).map_err(|()| "admit failed")?;
+        let mut slot = pool.admit_pre_auth(None)?;
         assert!(slot.promote_to_authenticated());
         held_slots.push(slot);
     }
-    let mut slot_32 = pool.admit_pre_auth(None).map_err(|()| "admit 32 failed")?;
-    let mut slot_bad = pool.admit_pre_auth(None).map_err(|()| "admit bad failed")?;
-    let mut slot_mut = pool.admit_pre_auth(None).map_err(|()| "admit mut failed")?;
-    let mut slot_quit = pool.admit_pre_auth(None).map_err(|()| "admit quit failed")?;
-    let mut slot_auth = pool.admit_pre_auth(None).map_err(|()| "admit auth failed")?;
+    let mut slot_32 = pool.admit_pre_auth(None)?;
+    let mut slot_bad = pool.admit_pre_auth(None)?;
+    let mut slot_mut = pool.admit_pre_auth(None)?;
+    let mut slot_quit = pool.admit_pre_auth(None)?;
+    let mut slot_auth = pool.admit_pre_auth(None)?;
     assert!(slot_32.promote_to_authenticated());
     assert_eq!(pool.authenticated_count(), MAX_CONCURRENT_CONTROL_CLIENTS);
 
@@ -710,7 +710,7 @@ fn live_promoted_inline_token_quit_and_conn_auth_semantics() -> Result<(), Box<d
     let (bridge, channel) = LiveControlBridge::new(auth.clone());
     let mut app = build_test_live_window(channel)?;
     let pool = ControlClientPool::new();
-    let mut slot_ok_quit = pool.admit_pre_auth(None).map_err(|()| "admit ok quit failed")?;
+    let mut slot_ok_quit = pool.admit_pre_auth(None)?;
     let bridge_bg = bridge.clone();
     let quit_wire = format!("{{\"id\":\"q-ok\",\"method\":\"app.quit\",\"token\":\"{tok}\"}}\n").into_bytes();
     let quit_thread = std::thread::spawn(move || -> io::Result<Vec<u8>> {

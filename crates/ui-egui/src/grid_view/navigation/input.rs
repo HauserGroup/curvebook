@@ -16,9 +16,9 @@ use super::{GridClipboardTarget, MoveDirection};
 pub(super) fn single_step(row: usize, flat_col: usize, total_rows: usize, total_flat: usize, dir: MoveDirection) -> (usize, usize) {
     match dir {
         MoveDirection::Up => (row.saturating_sub(1), flat_col),
-        MoveDirection::Down => ((row + 1).min(total_rows - 1), flat_col),
+        MoveDirection::Down => ((row + 1).min(total_rows.saturating_sub(1)), flat_col),
         MoveDirection::Left => (row, flat_col.saturating_sub(1)),
-        MoveDirection::Right => (row, (flat_col + 1).min(total_flat - 1)),
+        MoveDirection::Right => (row, (flat_col + 1).min(total_flat.saturating_sub(1))),
     }
 }
 
@@ -413,10 +413,12 @@ fn step_tab_cell(grid: &mut GridViewState, ds: &DataSheet, backward: bool) {
         }
         if !backward && before.row + 1 < total_rows {
             grid.select_single_for_sheet(&ds.id, GridCellCoord::new(before.row + 1, 0, 0));
+            grid.refresh_selection_stats_for_sheet(ds);
         } else if backward && before.row > 0 {
             let last_col = total_cols.saturating_sub(1);
             let last_sub = data_set_subcolumn_count(&ds.archetype, last_col).saturating_sub(1);
             grid.select_single_for_sheet(&ds.id, GridCellCoord::new(before.row - 1, last_col, last_sub));
+            grid.refresh_selection_stats_for_sheet(ds);
         }
     }
 }
@@ -474,29 +476,21 @@ fn apply_grid_nav_event(app: &mut crate::UiApp, event: GridNavEvent) -> Result<c
             GridNavEvent::Arrow { dir, extend, jump } => {
                 app.grid.navigate(ds, dir, extend, jump);
                 let cur = app.grid.active_cell_for_sheet(&ds.id).unwrap_or_default();
-                if extend {
-                    app.grid.extend_shift_range(ds, cur);
-                } else {
-                    app.grid.select_single_for_sheet(&ds.id, cur);
-                }
                 outcome.action = format!("grid_core.arrow:{dir:?}:extend={extend}:jump={jump}->({},{},{})", cur.row, cur.col, cur.subcol);
             }
             GridNavEvent::Tab { backward } => {
                 step_tab_cell(&mut app.grid, ds, backward);
                 let cur = app.grid.active_cell_for_sheet(&ds.id).unwrap_or_default();
-                app.grid.select_single_for_sheet(&ds.id, cur);
                 outcome.action = format!("grid_core.tab:backward={backward}->({},{},{})", cur.row, cur.col, cur.subcol);
             }
             GridNavEvent::Enter { backward } => {
                 let dir = if backward { MoveDirection::Up } else { MoveDirection::Down };
                 app.grid.navigate(ds, dir, false, false);
                 let cur = app.grid.active_cell_for_sheet(&ds.id).unwrap_or_default();
-                app.grid.select_single_for_sheet(&ds.id, cur);
                 outcome.action = format!("grid_core.enter:backward={backward}->({},{},{})", cur.row, cur.col, cur.subcol);
             }
             GridNavEvent::ClearSelection => {}
         }
-        app.grid.refresh_selection_stats(doc);
     }
 
     Ok(outcome)

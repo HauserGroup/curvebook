@@ -201,13 +201,8 @@ pub(super) fn render_fit_model_tab(
         });
         form.record_response(
             &edit_resp,
-            "fit.eq.custom_dsl",
-            "textbox",
-            "Custom DSL Equation",
-            None,
-            Some(serde_json::json!(state.custom_equation_draft)),
-            true,
-            None,
+            crate::egui_shell::FrameInspectEntryInput::new("fit.eq.custom_dsl", "textbox", "Custom DSL Equation")
+                .value(Some(serde_json::json!(state.custom_equation_draft))),
         );
         if edit_resp.changed() {
             edit_fit_draft(spec, intents, |fit| fit.custom_dsl = Some(state.custom_equation_draft.clone()));
@@ -244,13 +239,8 @@ pub(super) fn render_fit_model_tab(
             });
             row.record_response(
                 &q_resp,
-                "fit.eq.search",
-                "textbox",
-                "Search Equations",
-                None,
-                Some(serde_json::json!(state.model_search)),
-                true,
-                None,
+                crate::egui_shell::FrameInspectEntryInput::new("fit.eq.search", "textbox", "Search Equations")
+                    .value(Some(serde_json::json!(state.model_search))),
             );
             if row.modal_seg_btn("fit.eq.search.clear", "Clear", false, &ControlEnablement::enabled()) {
                 state.model_search.clear();

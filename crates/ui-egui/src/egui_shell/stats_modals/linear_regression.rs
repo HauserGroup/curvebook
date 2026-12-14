@@ -8,31 +8,11 @@ use crate::i18n::{LocalePreset, tr};
 use crate::modal_predicates::ControlEnablement;
 
 use crate::egui_shell::PendingUiIntents;
-use crate::egui_shell::form_ctx::{CheckItem, FormCtx, NumericBounds as FormNumericBounds, RadioItem, edit_analysis_draft};
+pub(super) use crate::egui_shell::form_ctx::NumericBounds;
+use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, edit_analysis_draft};
 
 use super::StatsModalsEguiState;
 use super::helpers::render_dataset_checklist;
-
-#[derive(Clone, Copy)]
-pub(super) enum NumericBounds {
-    AnyFinite,
-    NonNegative,
-    Positive,
-    OpenRange(f64, f64),
-    ClosedRange(f64, f64),
-}
-
-impl From<NumericBounds> for FormNumericBounds {
-    fn from(bounds: NumericBounds) -> Self {
-        match bounds {
-            NumericBounds::AnyFinite => Self::AnyFinite,
-            NumericBounds::NonNegative => Self::NonNegative,
-            NumericBounds::Positive => Self::StrictlyPositive,
-            NumericBounds::OpenRange(lo, hi) => Self::OpenRange(lo, hi),
-            NumericBounds::ClosedRange(lo, hi) => Self::ClosedRange(lo, hi),
-        }
-    }
-}
 
 pub(super) struct NumericInputSpec<'a> {
     pub(super) salt: (&'a str, &'a str),
@@ -51,13 +31,15 @@ pub(super) fn render_linear_numeric_input(
     let session_tag = state.open_session_sheet_id.as_deref().unwrap_or("");
     let key = Id::unique((input.salt.0, session_tag, state.open_generation, input.salt.1));
     form.f64_input_validated(
-        input.widget_id,
-        key,
-        input.label,
-        72.0,
-        24.0,
-        input.current,
-        input.bounds.into(),
+        crate::egui_shell::form_ctx::ValidatedF64Spec {
+            widget_id: input.widget_id,
+            draft_id: key,
+            label: input.label,
+            width_pt: 72.0,
+            height_pt: 24.0,
+            current_value: input.current,
+            bounds: input.bounds,
+        },
         locale_preset,
         &mut state.numeric_field_errors,
     )
@@ -84,7 +66,19 @@ pub(super) fn render_optional_numeric_input(
 ) -> Option<Option<f64>> {
     let session_tag = state.open_session_sheet_id.as_deref().unwrap_or("");
     let key = Id::unique((salt.0, session_tag, state.open_generation, salt.1));
-    form.optional_f64_input(widget_id, widget_id, key, label, hint, 82.0, current, locale_preset, &mut state.numeric_field_errors)
+    form.optional_f64_input(
+        crate::egui_shell::form_ctx::OptionalF64Spec {
+            widget_id,
+            error_key: widget_id,
+            draft_id: key,
+            label,
+            hint,
+            width_pt: 82.0,
+            current_value: current,
+        },
+        locale_preset,
+        &mut state.numeric_field_errors,
+    )
 }
 
 pub(super) fn render_linear_regression_design(
@@ -274,7 +268,7 @@ fn render_deming_error_controls(
                     widget_id: "edit.lin.deming.sd_x",
                     label: tr(locale, "linear.deming_sd_x"),
                     current: sd_x,
-                    bounds: NumericBounds::Positive,
+                    bounds: NumericBounds::StrictlyPositive,
                 },
             ) {
                 edit_analysis_draft(spec, intents, |kind| {
@@ -292,7 +286,7 @@ fn render_deming_error_controls(
                     widget_id: "edit.lin.deming.sd_y",
                     label: tr(locale, "linear.deming_sd_y"),
                     current: sd_y,
-                    bounds: NumericBounds::Positive,
+                    bounds: NumericBounds::StrictlyPositive,
                 },
             ) {
                 edit_analysis_draft(spec, intents, |kind| {
@@ -327,7 +321,7 @@ fn render_deming_error_controls(
                     widget_id: "edit.lin.deming.lambda",
                     label: tr(locale, "linear.deming_lambda"),
                     current: lambda,
-                    bounds: NumericBounds::Positive,
+                    bounds: NumericBounds::StrictlyPositive,
                 },
             ) {
                 edit_analysis_draft(spec, intents, |kind| {

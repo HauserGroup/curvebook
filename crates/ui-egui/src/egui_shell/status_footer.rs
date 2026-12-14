@@ -595,12 +595,11 @@ fn format_compact_stat(val: f64) -> String {
     }
 }
 
-/// Persistent UI state for Footer popups (sheet switcher, kind menu, preview filter, zoom menu,
+/// Persistent UI state for Footer popups (sheet switcher, preview filter, zoom menu,
 /// link details, stats details) and pre-Fit manual zoom restoration (`R27.8`, `I3.5`, `R31.4`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StatusFooterEguiState {
     pub sheet_switcher_open: bool,
-    pub kind_menu_open: bool,
     pub preview_filter_open: bool,
     pub zoom_menu_open: bool,
     pub link_popover_open: bool,
@@ -633,7 +632,6 @@ pub struct FooterCollapseState {
     pub hide_rulers: bool,
     pub preview_filter: PreviewFilterCollapse,
     pub quick_stats: QuickStatsVerbosity,
-    pub collapse_kind_buttons: bool,
     pub hide_gallery: bool,
     pub zoom_menu_only: bool,
     pub truncate_sheet_selector: bool,
@@ -656,7 +654,6 @@ pub struct StatusFooterContext<'a> {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StatusFooterFrameReport {
     pub footer_rect_pt: Option<egui::Rect>,
-    pub section_pills_shown: bool,
     pub quick_stats_shown: bool,
     pub cursor_readout_shown: bool,
     pub zoom_controls_visible: bool,
@@ -827,16 +824,6 @@ fn build_data_links_summary(doc: &ProjectDocument, ds: &DataSheet, tokens: &Toke
     };
     let tooltip = upstream_links.iter().map(|(name, st, _, _)| format!("{name} ({st})")).collect::<Vec<_>>().join(" • ");
     LinkHealthSummary { badge_text, tooltip, accent, broken: has_broken || has_red, upstream_links }
-}
-
-fn first_sheet_in_section(doc: &ProjectDocument, section: SheetSection) -> Option<&SheetId> {
-    match section {
-        SheetSection::Data => doc.data_sheets.first().map(|s| &s.id),
-        SheetSection::Info => doc.info_sheets.first().map(|s| &s.id),
-        SheetSection::Analyses => doc.result_sheets.first().map(|s| &s.id),
-        SheetSection::Graphs => doc.graph_sheets.first().map(|s| &s.id),
-        SheetSection::Layouts => doc.layout_sheets.first().map(|s| &s.id),
-    }
 }
 
 #[must_use]
@@ -1289,7 +1276,6 @@ fn show_stats_popover(ctx: &egui::Context, tokens: &Tokens, anchor: Rect, stats:
 
 #[derive(Default)]
 struct FooterAnchors {
-    kind_menu: Option<Rect>,
     sheet: Option<Rect>,
     link: Option<Rect>,
     stats: Option<Rect>,
@@ -1318,27 +1304,6 @@ struct FooterPopoverData<'a> {
     focused_secondary: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct FooterKindDef {
-    section: SheetSection,
-    menu_item_id: &'static str,
-    short_label: &'static str,
-    full_label_key: &'static str,
-}
-
-const FOOTER_KIND_DEFS: [FooterKindDef; 5] = [
-    FooterKindDef { section: SheetSection::Data, menu_item_id: "status.kind.menu.data", short_label: "Data", full_label_key: "nav.data_tables" },
-    FooterKindDef { section: SheetSection::Info, menu_item_id: "status.kind.menu.info", short_label: "Info", full_label_key: "nav.info" },
-    FooterKindDef {
-        section: SheetSection::Analyses,
-        menu_item_id: "status.kind.menu.results",
-        short_label: "Results",
-        full_label_key: "nav.results",
-    },
-    FooterKindDef { section: SheetSection::Graphs, menu_item_id: "status.kind.menu.graphs", short_label: "Graphs", full_label_key: "nav.graphs" },
-    FooterKindDef { section: SheetSection::Layouts, menu_item_id: "status.kind.menu.layouts", short_label: "Layouts", full_label_key: "nav.layouts" },
-];
-
 const PREVIEW_FILTER_DEFS: [(CanvasPreviewFilter, &str, &str, &str); 5] = [
     (CanvasPreviewFilter::Normal, "normal", "status.preview_filter.item.normal", "Normal Vision"),
     (CanvasPreviewFilter::Deuteranopia, "deuteranopia", "status.preview_filter.item.deuteranopia", "Deuteranopia"),
@@ -1357,13 +1322,6 @@ fn preview_filter_short_label(filter: CanvasPreviewFilter) -> &'static str {
         CanvasPreviewFilter::Tritanopia => "Tritanopia",
         CanvasPreviewFilter::GrayscalePrint => "Grayscale",
     }
-}
-
-fn resolve_kind_target_sheet(doc: &ProjectDocument, views: &EguiShellViewState, section: SheetSection) -> Option<SheetId> {
-    if let Some(mru) = views.mru_sheet_for_kind(doc, section) {
-        return Some(mru.clone());
-    }
-    first_sheet_in_section(doc, section).cloned()
 }
 
 fn emit_select_sheet_from_footer(gallery_open: bool, target_id: &SheetId, intents: &mut PendingUiIntents) {
@@ -1472,7 +1430,6 @@ fn required_footer_eff_w(state: FooterCollapseState, inp: &FooterCollapseInputs)
 /// -> `Gallery (hide)` -> `Zoom shrinks to Fit/% menu only` -> `Sheet selector truncates to minimum width`.
 fn solve_footer_collapse_state(inp: &FooterCollapseInputs) -> FooterCollapseState {
     let mut state = FooterCollapseState {
-        collapse_kind_buttons: true,
         preview_filter: if inp.show_preview_filter { PreviewFilterCollapse::IconAndLabel } else { PreviewFilterCollapse::Hidden },
         ..FooterCollapseState::default()
     };
@@ -1564,14 +1521,13 @@ fn render_footer_navigation_cluster(
     nav_layout: FooterNavLayout,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> (Option<Rect>, Option<Rect>, Option<LinkHealthSummary>) {
+) -> Option<Rect> {
     let FooterNavLayout { collapse, extra_eff_w } = nav_layout;
     let doc = app.document();
     let locale = &ctx_in.tokens.locale;
     let is_rtl = is_rtl_locale(locale);
     let gallery_open = app.nav.gallery.open;
     let is_welcome = (app.nav.welcome.open || views.launcher_open || ctx_in.focused_sheet_id.is_none()) && !gallery_open;
-    let active_section = if gallery_open || is_welcome { None } else { ctx_in.focused_sheet_id.and_then(|sid| doc.sheet_section(sid)) };
 
     // 1. Back, Forward history buttons
     let back_resp = draw_footer_chip(
@@ -1654,10 +1610,7 @@ fn render_footer_navigation_cluster(
         }
     }
 
-    // 4. Permanent Sheet selector dropdown (always shown; 5 redundant kind buttons removed per #6 Option A)
-    views.status_footer.kind_menu_open = false;
-    let kind_menu_anchor = None;
-    let _ = (active_section, locale);
+    // 4. Permanent Sheet selector dropdown (always shown)
     draw_footer_divider(ui, ctx_in.tokens);
     let active_label = if gallery_open {
         String::from("Gallery ▾")
@@ -1705,8 +1658,7 @@ fn render_footer_navigation_cluster(
         views.status_footer.sheet_switcher_open = next;
     }
 
-    let link_summary = if !gallery_open { summarize_sheet_links(app, ctx_in.focused_sheet_id, ctx_in.tokens) } else { None };
-    (kind_menu_anchor, sheet_anchor, link_summary)
+    sheet_anchor
 }
 
 #[derive(Clone, Copy)]
@@ -2196,7 +2148,6 @@ fn render_footer_trailing_controls(
 
 fn close_all_footer_popovers(state: &mut StatusFooterEguiState) {
     state.sheet_switcher_open = false;
-    state.kind_menu_open = false;
     state.preview_filter_open = false;
     state.zoom_menu_open = false;
     state.link_popover_open = false;
@@ -2219,55 +2170,6 @@ fn render_footer_popovers(
     let anchors = data.anchors;
     let doc = app.document();
     let gallery_open = data.gallery_open;
-
-    if views.status_footer.kind_menu_open
-        && let Some(anchor) = anchors.kind_menu
-    {
-        let active_section = if gallery_open { None } else { data.focused_sheet_id.and_then(|sid| doc.sheet_section(sid)) };
-        let rows: Vec<(SheetSection, &'static str, String, Option<SheetId>, bool)> = FOOTER_KIND_DEFS
-            .iter()
-            .map(|&def| {
-                let target = resolve_kind_target_sheet(doc, views, def.section);
-                let lbl = tr_or_fallback(tokens.locale, def.full_label_key, def.short_label).to_owned();
-                let selected = active_section == Some(def.section);
-                (def.section, def.menu_item_id, lbl, target, selected)
-            })
-            .collect();
-        let entries: Vec<ActionMenuEntry<'_>> = rows
-            .iter()
-            .map(|(_, wid, lbl, target, selected)| {
-                ActionMenuEntry::Item(
-                    ActionMenuItem::menu_item(wid, lbl)
-                        .command_id(Some("sheet.select"))
-                        .icon(Some(ActionMenuIcon::Check(*selected)))
-                        .selected(*selected)
-                        .enabled(target.is_some()),
-                )
-            })
-            .collect();
-        let out = action_menu_popup(
-            ui.ctx(),
-            tokens,
-            Some(meta),
-            ActionMenuSpec::dropdown(
-                egui::Id::unique("egui_shell.footer.kind_menu"),
-                "popup.status.kind_menu",
-                "Sheet Kinds",
-                ActionMenuAnchor::TriggerAbove(anchor),
-            ),
-            &entries,
-        );
-        if let Some(hit) = out.clicked_entry
-            && let Some((_, _, _, Some(sid), _)) = rows.get(hit)
-        {
-            emit_select_sheet_from_footer(gallery_open, sid, intents);
-            views.status_footer.kind_menu_open = false;
-        } else if out.dismissed {
-            views.status_footer.kind_menu_open = false;
-        }
-    } else {
-        views.status_footer.kind_menu_open = false;
-    }
 
     if views.status_footer.sheet_switcher_open
         && let Some(anchor) = anchors.sheet
@@ -2529,7 +2431,8 @@ pub fn render_status_footer(
         && ctx_in
             .focused_sheet_id
             .is_some_and(|sid| doc.data_sheet(sid).is_some() || doc.result_sheet(sid).is_some_and(|r| r.analyzable_data.is_some()));
-    let has_link = !gallery_open && summarize_sheet_links(app, ctx_in.focused_sheet_id, ctx_in.tokens).is_some();
+    let link_summary = if !gallery_open { summarize_sheet_links(app, ctx_in.focused_sheet_id, ctx_in.tokens) } else { None };
+    let has_link = link_summary.is_some();
 
     report.zoom_controls_visible = show_zoom;
     report.rulers_toggle_visible = show_rulers;
@@ -2568,7 +2471,6 @@ pub fn render_status_footer(
             let collapse = solve_footer_collapse_state(&collapse_inputs);
             let extra_eff_w = (eff_w - required_footer_eff_w(collapse, &collapse_inputs)).max(0.0);
             report.collapse_state = collapse;
-            report.section_pills_shown = !collapse.collapse_kind_buttons;
 
             let focused_secondary = app.split.enabled && views.center_stage.focused_split_pane == super::center_stage::SplitPaneSlot::Secondary;
             let fit_zoom_active = super::canvas_view::focused_canvas_view(app, views).fit_zoom_active;
@@ -2577,12 +2479,10 @@ pub fn render_status_footer(
 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0 * s;
-                let mut anchors = FooterAnchors::default();
-
-                let (kind_menu_anchor, sheet_anchor, link_summary) =
-                    render_footer_navigation_cluster(ui, app, views, ctx_in, FooterNavLayout { collapse, extra_eff_w }, meta, intents);
-                anchors.kind_menu = kind_menu_anchor;
-                anchors.sheet = sheet_anchor;
+                let mut anchors = FooterAnchors {
+                    sheet: render_footer_navigation_cluster(ui, app, views, ctx_in, FooterNavLayout { collapse, extra_eff_w }, meta, intents),
+                    ..Default::default()
+                };
 
                 if let Some(ref link_info) = link_summary {
                     report.link_indicator_shown = true;

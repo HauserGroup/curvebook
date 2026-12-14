@@ -46,7 +46,10 @@ pub(super) fn render_fit_range_tab(
                     crate::egui_shell::ui_kit::singleline_text_edit(&mut state.x_min_draft).id(Id::unique("fit.wr.x_min")).hint_text("Min X"),
                 )
             });
-            row.record_response(&min_resp, "fit.wr.x_min", "textbox", "X min", None, Some(serde_json::json!(state.x_min_draft)), true, None);
+            row.record_response(
+                &min_resp,
+                crate::egui_shell::FrameInspectEntryInput::new("fit.wr.x_min", "textbox", "X min").value(Some(serde_json::json!(state.x_min_draft))),
+            );
 
             row.ui.label("X max:");
             let max_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
@@ -55,7 +58,10 @@ pub(super) fn render_fit_range_tab(
                     crate::egui_shell::ui_kit::singleline_text_edit(&mut state.x_max_draft).id(Id::unique("fit.wr.x_max")).hint_text("Max X"),
                 )
             });
-            row.record_response(&max_resp, "fit.wr.x_max", "textbox", "X max", None, Some(serde_json::json!(state.x_max_draft)), true, None);
+            row.record_response(
+                &max_resp,
+                crate::egui_shell::FrameInspectEntryInput::new("fit.wr.x_max", "textbox", "X max").value(Some(serde_json::json!(state.x_max_draft))),
+            );
 
             if min_resp.changed() || max_resp.changed() {
                 let next_lo =

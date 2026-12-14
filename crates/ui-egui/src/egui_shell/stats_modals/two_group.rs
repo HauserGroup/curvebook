@@ -469,15 +469,17 @@ fn render_brunner_munzel_permutation_controls(
 
     form.horizontal_wrapped(|row| {
         if let Some(parsed) = row.u32_input(
-            TWO_GROUP_BM_COUNT_ERR_KEY,
-            TWO_GROUP_BM_COUNT_ERR_KEY,
-            count_key,
-            count_label,
-            76.0,
-            cur_count,
-            BM_MIN_PERMS,
-            BM_MAX_PERMS,
-            tr(locale, "two_group.bm.permutation_count_err"),
+            crate::egui_shell::form_ctx::U32InputSpec {
+                widget_id: TWO_GROUP_BM_COUNT_ERR_KEY,
+                error_key: TWO_GROUP_BM_COUNT_ERR_KEY,
+                draft_id: count_key,
+                label: count_label,
+                width_pt: 76.0,
+                current_value: cur_count,
+                min: BM_MIN_PERMS,
+                max: BM_MAX_PERMS,
+                invalid_message: tr(locale, "two_group.bm.permutation_count_err"),
+            },
             &mut state.numeric_field_errors,
         ) {
             edit_two_group(spec, intents, |tg| tg.permutation_count = Some(parsed));
@@ -485,13 +487,15 @@ fn render_brunner_munzel_permutation_controls(
 
         row.ui.add_space(8.0);
         if let Some(new_seed) = row.optional_u64_input(
-            TWO_GROUP_BM_SEED_ERR_KEY,
-            TWO_GROUP_BM_SEED_ERR_KEY,
-            seed_key,
-            seed_label,
-            88.0,
-            t.permutation_seed,
-            tr(locale, "two_group.bm.permutation_seed_err"),
+            crate::egui_shell::form_ctx::OptionalU64Spec {
+                widget_id: TWO_GROUP_BM_SEED_ERR_KEY,
+                error_key: TWO_GROUP_BM_SEED_ERR_KEY,
+                draft_id: seed_key,
+                label: seed_label,
+                width_pt: 88.0,
+                current_value: t.permutation_seed,
+                invalid_message: tr(locale, "two_group.bm.permutation_seed_err"),
+            },
             &mut state.numeric_field_errors,
         ) {
             edit_two_group(spec, intents, |tg| tg.permutation_seed = new_seed);
@@ -503,7 +507,7 @@ fn render_brunner_munzel_permutation_controls(
     {
         if let Some(err) = state.numeric_field_errors.get(err_key) {
             let err_resp = form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(form.tokens.error)).wrap().selectable(true));
-            form.record_visible(&err_resp, wid, "alert", err, None, None, true, None);
+            form.record_visible(&err_resp, crate::egui_shell::FrameInspectEntryInput::new(wid, "alert", err));
         }
     }
 }
@@ -551,12 +555,32 @@ fn render_tost_equivalence_fields(
     let mut hi_draft = String::new();
     let mut bounds_changed = false;
     form.horizontal_wrapped(|row| {
-        let (ld, l_changed) = row.f64_draft_textbox(TWO_GROUP_TOST_LOWER_ERR_KEY, lo_key, lo_label, 72.0, eq.lower, &app.locale_preset, lo_has_err);
+        let (ld, l_changed) = row.f64_draft_textbox(
+            crate::egui_shell::form_ctx::DraftF64Spec {
+                widget_id: TWO_GROUP_TOST_LOWER_ERR_KEY,
+                draft_id: lo_key,
+                label: lo_label,
+                width_pt: 72.0,
+                current_value: eq.lower,
+            },
+            &app.locale_preset,
+            lo_has_err,
+        );
         lo_draft = ld;
         bounds_changed |= l_changed;
 
         row.ui.add_space(6.0);
-        let (hd, h_changed) = row.f64_draft_textbox(TWO_GROUP_TOST_UPPER_ERR_KEY, hi_key, hi_label, 72.0, eq.upper, &app.locale_preset, hi_has_err);
+        let (hd, h_changed) = row.f64_draft_textbox(
+            crate::egui_shell::form_ctx::DraftF64Spec {
+                widget_id: TWO_GROUP_TOST_UPPER_ERR_KEY,
+                draft_id: hi_key,
+                label: hi_label,
+                width_pt: 72.0,
+                current_value: eq.upper,
+            },
+            &app.locale_preset,
+            hi_has_err,
+        );
         hi_draft = hd;
         bounds_changed |= h_changed;
 
@@ -616,7 +640,7 @@ fn render_tost_equivalence_fields(
     ] {
         if let Some(err) = state.numeric_field_errors.get(err_key) {
             let err_resp = form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(form.tokens.error)).wrap().selectable(true));
-            form.record_visible(&err_resp, wid, "alert", err, None, None, true, None);
+            form.record_visible(&err_resp, crate::egui_shell::FrameInspectEntryInput::new(wid, "alert", err));
         }
     }
 }
@@ -704,7 +728,11 @@ fn render_bootstrap_ci_fields(
         let resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
             ui.add_sized(Vec2::new(76.0, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut resamples_draft).id(resamples_key))
         });
-        row.record_visible(&resp, &resamples_err_key, "textbox", resamples_label, None, Some(serde_json::json!(resamples_draft)), true, None);
+        row.record_visible(
+            &resp,
+            crate::egui_shell::FrameInspectEntryInput::new(&resamples_err_key, "textbox", resamples_label)
+                .value(Some(serde_json::json!(resamples_draft))),
+        );
         if resp.changed() {
             row.ui.ctx().data_mut(|d| d.insert_temp(resamples_key, resamples_draft.clone()));
             let trimmed = resamples_draft.trim();
@@ -728,7 +756,10 @@ fn render_bootstrap_ci_fields(
         let s_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
             ui.add_sized(Vec2::new(88.0, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut seed_draft).id(seed_key))
         });
-        row.record_visible(&s_resp, &seed_err_key, "textbox", seed_label, None, Some(serde_json::json!(seed_draft)), true, None);
+        row.record_visible(
+            &s_resp,
+            crate::egui_shell::FrameInspectEntryInput::new(&seed_err_key, "textbox", seed_label).value(Some(serde_json::json!(seed_draft))),
+        );
         if s_resp.changed() {
             row.ui.ctx().data_mut(|d| d.insert_temp(seed_key, seed_draft.clone()));
             let trimmed = seed_draft.trim();
@@ -755,7 +786,7 @@ fn render_bootstrap_ci_fields(
     {
         if let Some(err) = state.numeric_field_errors.get(err_key.as_str()) {
             let err_resp = form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(form.tokens.error)).wrap().selectable(true));
-            form.record_visible(&err_resp, &wid, "alert", err, None, None, true, None);
+            form.record_visible(&err_resp, crate::egui_shell::FrameInspectEntryInput::new(&wid, "alert", err));
         }
     }
 }
@@ -844,7 +875,7 @@ fn render_bayes_factor_controls(
     }
     if let Some(err) = state.numeric_field_errors.get(TWO_GROUP_BF_SCALE_ERR_KEY) {
         let err_resp = form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(form.tokens.error)).wrap().selectable(true));
-        form.record_visible(&err_resp, "edit.tg.bf_prior_scale.error", "alert", err, None, None, true, None);
+        form.record_visible(&err_resp, crate::egui_shell::FrameInspectEntryInput::new("edit.tg.bf_prior_scale.error", "alert", err));
     }
 }
 

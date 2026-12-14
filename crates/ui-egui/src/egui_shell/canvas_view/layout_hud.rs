@@ -1170,29 +1170,6 @@ fn render_layout_panel_resize_handles(
     }
 }
 
-fn paint_dashed_rect(painter: &egui::Painter, rect: Rect, stroke: Stroke, dash_len: f32, gap_len: f32) {
-    let step = (dash_len + gap_len).max(2.0);
-    for (p0, p1) in [
-        (rect.left_top(), rect.right_top()),
-        (rect.right_top(), rect.right_bottom()),
-        (rect.right_bottom(), rect.left_bottom()),
-        (rect.left_bottom(), rect.left_top()),
-    ] {
-        let delta = p1 - p0;
-        let len = delta.length();
-        if len < 1.0 {
-            continue;
-        }
-        let dir = delta / len;
-        let mut t = 0.0_f32;
-        while t < len {
-            let end_t = (t + dash_len).min(len);
-            painter.line_segment([p0 + dir * t, p0 + dir * end_t], stroke);
-            t += step;
-        }
-    }
-}
-
 fn render_empty_layout_slot_placeholders(
     ui: &mut egui::Ui,
     ov: &CanvasOverlayCtx<'_>,
@@ -1250,7 +1227,7 @@ fn render_empty_layout_slot_placeholders(
                 ov.painter.rect_filled(slot_r, CornerRadius::same(ov.tokens.metrics.radius_sm), paper_tokens.hover_bg);
             }
             let border_col = if hovered { ov.tokens.accent } else { paper_tokens.border };
-            paint_dashed_rect(ov.painter, slot_r.shrink(1.0), Stroke::new(1.0, border_col), 6.0, 4.0);
+            super::super::ui_kit::paint_dashed_rect(ov.painter, slot_r.shrink(1.0), Stroke::new(1.0, border_col), 6.0, 4.0);
 
             let lbl = if has_graphs { "+ Add Graph" } else { "No Graph Sheets" };
             let text_col = if hovered {

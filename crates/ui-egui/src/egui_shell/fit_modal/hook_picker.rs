@@ -105,13 +105,8 @@ pub fn render_hook_constant_modal(
                 });
                 row.record_response(
                     &s_resp,
-                    "hook.search_input",
-                    "textbox",
-                    "Search Hooks",
-                    None,
-                    Some(serde_json::json!(state.hook_search_draft)),
-                    true,
-                    None,
+                    crate::egui_shell::FrameInspectEntryInput::new("hook.search_input", "textbox", "Search Hooks")
+                        .value(Some(serde_json::json!(state.hook_search_draft))),
                 );
                 if s_resp.changed() {
                     intents.push(UiIntent::SetHookPickerSearch { query: state.hook_search_draft.clone() });

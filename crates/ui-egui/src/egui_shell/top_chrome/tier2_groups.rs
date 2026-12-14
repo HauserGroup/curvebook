@@ -426,10 +426,6 @@ pub(super) fn collect_captioned_groups(
             )
             .with_anchor(analyze_btn.clone(), [vec![params_btn, retarget_btn, analyze_btn], vec![recalculate_btn, clone_btn, power_btn]])
         } else {
-            let params_btn = BandItemSpec::flat(make_ui_action(
-                app,
-                Tier2ActionInput::new("toolbar.edit_params", IconId::Sliders, "Params", "ui.editParams.open", edit_en).disabled_reason(edit_reason),
-            ));
             let clone_btn = b.ui_act("toolbar.clone_pipeline", IconId::FlowArrow, "Clone", "ui.clonePipeline.open", true, false);
             let mut quick_btns: Vec<BandItemSpec> = if matches!(context, Tier2SheetContext::DataStructured | Tier2SheetContext::DataMultipleVariables)
                 && let Some(active_ds) = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id))
@@ -462,7 +458,6 @@ pub(super) fn collect_captioned_groups(
                 false,
             );
             let power_btn = b.ui_act("toolbar.power_wizard", IconId::Bolt, tr(locale, "cmd.ui.powerWizard.open"), "ui.powerWizard.open", true, false);
-            let _ = params_btn;
             let include_transform = primary_analyze && !matches!(context, Tier2SheetContext::DataMultipleVariables);
             let (anchor_rows, icon_rows) = if primary_analyze && quick_btns.len() >= 2 {
                 let q: Vec<BandItemSpec> = quick_btns.drain(..2).collect();

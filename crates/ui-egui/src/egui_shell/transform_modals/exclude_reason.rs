@@ -96,13 +96,7 @@ pub fn render_exclude_with_reason_modal(
                 close_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, close_a11y.clone()));
                 FormCtx::modal(hdr, tokens, meta).record_if_visible(
                     &close_resp,
-                    "dialog.exclude_with_reason.close",
-                    "button",
-                    close_lbl,
-                    None,
-                    None,
-                    true,
-                    None,
+                    crate::egui_shell::FrameInspectEntryInput::new("dialog.exclude_with_reason.close", "button", close_lbl),
                 );
                 if close_resp.clicked() {
                     intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });

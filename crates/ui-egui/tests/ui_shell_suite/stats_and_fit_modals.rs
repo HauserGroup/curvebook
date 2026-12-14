@@ -584,7 +584,7 @@ fn aud_07_08_09_10_ext01_stats_fit_power_modals_regressions() -> BoxRes {
     use crate::helpers::{click_input, run_egui_pass_with_ctx, seed_column_app};
     use curvebook_doc::{FactorialAnovaSpec, GroupedTable};
     use curvebook_stats::power::{PowerSolveTarget, PowerTestFamily};
-    use curvebook_ui_egui::dialogs_r9::RandomSampleRowsDialogState;
+    use curvebook_ui_egui::dialogs_canvas::RandomSampleRowsDialogState;
     use curvebook_ui_egui::egui_shell::power_studio::{
         PowerStudioEguiState, build_narrative_paragraph, render_power_studio_modal, sync_anova_group_means,
     };

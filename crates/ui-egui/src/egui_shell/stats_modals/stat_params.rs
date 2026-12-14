@@ -620,12 +620,10 @@ pub fn render_stat_params_modal(
         state.anova.active_tab = crate::egui_shell::stat_anova_modal::AnovaModalTab::from_slug(&state.active_tab).unwrap_or_default();
         state.anova.open_session_sheet_id = state.open_session_sheet_id.clone();
         state.anova.show_method_reference = state.show_method_reference;
-        state.anova.custom_title_draft = state.custom_title_draft.clone();
         let rep = crate::egui_shell::stat_anova_modal::render_one_way_anova_modal(ctx, app, &mut state.anova, tokens, meta, intents);
         state.active_tab = state.anova.active_tab.slug().to_owned();
         state.open_session_sheet_id = state.anova.open_session_sheet_id.clone();
         state.show_method_reference = state.anova.show_method_reference;
-        state.custom_title_draft = state.anova.custom_title_draft.clone();
         state.last_resolved_banner.clone_from(&rep.resolved_test_banner);
         return rep;
     }
@@ -736,11 +734,13 @@ pub fn render_stat_params_modal(
             let before_custom = state.custom_title_draft.clone();
             form.modal_textbox_row(
                 intents,
-                "edit.custom_title",
-                "Custom Title",
-                "Optional custom result title",
+                crate::egui_shell::form_ctx::ModalTextboxSpec {
+                    widget_id: "edit.custom_title",
+                    label: "Custom Title",
+                    hint: "Optional custom result title",
+                    width: 220.0,
+                },
                 &mut state.custom_title_draft,
-                220.0,
             );
             if state.custom_title_draft != before_custom {
                 intents.push(UiIntent::StatParams(StatParamsIntent::SetCustomTitle { title: state.custom_title_draft.clone() }));
@@ -904,12 +904,57 @@ fn render_linear_range_tab(
     }
     let mut form = FormCtx::modal(ui, tokens, meta);
     form.section_title("Fit X Range Filter & Curve Plot Window");
-    form.modal_textbox_row(intents, "fit.lr.range.input.x_min", "Restrict fit X >= (optional)", "auto min", &mut state.lin_x_min_draft, 110.0);
-    form.modal_textbox_row(intents, "fit.lr.range.input.x_max", "Restrict fit X <= (optional)", "auto max", &mut state.lin_x_max_draft, 110.0);
+    form.modal_textbox_row(
+        intents,
+        crate::egui_shell::form_ctx::ModalTextboxSpec {
+            widget_id: "fit.lr.range.input.x_min",
+            label: "Restrict fit X >= (optional)",
+            hint: "auto min",
+            width: 110.0,
+        },
+        &mut state.lin_x_min_draft,
+    );
+    form.modal_textbox_row(
+        intents,
+        crate::egui_shell::form_ctx::ModalTextboxSpec {
+            widget_id: "fit.lr.range.input.x_max",
+            label: "Restrict fit X <= (optional)",
+            hint: "auto max",
+            width: 110.0,
+        },
+        &mut state.lin_x_max_draft,
+    );
     form.ui.add_space(4.0);
-    form.modal_textbox_row(intents, "fit.lr.range.input.plot_min", "Plot curve start X (optional)", "data min", &mut state.lin_plot_min_draft, 110.0);
-    form.modal_textbox_row(intents, "fit.lr.range.input.plot_max", "Plot curve end X (optional)", "data max", &mut state.lin_plot_max_draft, 110.0);
-    form.modal_textbox_row(intents, "fit.lr.range.input.segments", "Curve segments (blank = auto)", "auto", &mut state.lin_segments_draft, 110.0);
+    form.modal_textbox_row(
+        intents,
+        crate::egui_shell::form_ctx::ModalTextboxSpec {
+            widget_id: "fit.lr.range.input.plot_min",
+            label: "Plot curve start X (optional)",
+            hint: "data min",
+            width: 110.0,
+        },
+        &mut state.lin_plot_min_draft,
+    );
+    form.modal_textbox_row(
+        intents,
+        crate::egui_shell::form_ctx::ModalTextboxSpec {
+            widget_id: "fit.lr.range.input.plot_max",
+            label: "Plot curve end X (optional)",
+            hint: "data max",
+            width: 110.0,
+        },
+        &mut state.lin_plot_max_draft,
+    );
+    form.modal_textbox_row(
+        intents,
+        crate::egui_shell::form_ctx::ModalTextboxSpec {
+            widget_id: "fit.lr.range.input.segments",
+            label: "Curve segments (blank = auto)",
+            hint: "auto",
+            width: 110.0,
+        },
+        &mut state.lin_segments_draft,
+    );
 }
 
 fn render_stat_design_tab(

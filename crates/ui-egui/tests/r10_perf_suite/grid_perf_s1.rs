@@ -17,7 +17,7 @@ use curvebook_engine::Session;
 use curvebook_tools::{GridCellCoord, GridViewportSpec, ToolCommandIntent};
 use curvebook_ui_egui::UiApp;
 use curvebook_ui_egui::grid_view::{
-    GridQuickStats, GridViewState, ImportOriginKind, ImportWizardStage, MoveDirection, provenance_border_rgba, total_flat_data_subcolumns,
+    GridViewState, ImportOriginKind, ImportWizardStage, MoveDirection, provenance_border_rgba, total_flat_data_subcolumns,
 };
 use curvebook_ui_egui::workspace_nav::{
     ClonePipelineDraft, FamilyRelation, NavigatorBadgeColor, NavigatorBadgeKind, NavigatorNestingMode, SAMPLE_FIXTURES, TableCreationDraft,
@@ -176,7 +176,7 @@ fn spike_s1_grouped_one_million_cells_select_all_and_exclude_budget() {
     if !cfg!(debug_assertions) {
         assert!(select_all_ms < 16.67, "Select All frame time {select_all_ms:.3}ms exceeded 16.67ms release budget");
     }
-    assert!(app.grid.quick_stats.is_none() && app.grid.extended_stats.expect("extended stats").selected_cells == 1_000_000);
+    assert!(app.grid.quick_stats.is_none());
     assert_eq!((frame.total_rows, emitted, app.grid.tool.pending_intents.len()), (1_000, 1, 1));
     let p = &app.grid.tool.pending_intents[0];
     assert_eq!(
@@ -547,15 +547,14 @@ fn multivar_variables_formula_bar_import_wizard_and_quick_stats() {
     assert_eq!(grid.import.preview_border_color(Some(&doc)), Some(LinkBorderColor::Red));
     assert_eq!(grid.import.build_command_intent(&ds.id, Some(&doc)).command_id, "table.pasteLink");
 
-    let stats = GridQuickStats::from_data_sheet(ds, GridCellCoord::new(0, 1, 0), GridCellCoord::new(5, 1, 0));
-    assert_eq!((stats.n, stats.excluded), (5, 1));
+    let stats = curvebook_tools::SelectionQuickStats::from_data_sheet(ds, GridCellCoord::new(0, 1, 0), GridCellCoord::new(5, 1, 0));
+    assert_eq!((stats.numeric_count, stats.excluded_count), (5, 1));
     assert!(
         (stats.sum.expect("sum") - 160.0).abs() < 1e-12
             && (stats.mean.expect("mean") - 32.0).abs() < 1e-12
             && (stats.median.expect("median") - 30.0).abs() < 1e-12
+            && stats.sem.is_some()
     );
-    let footer = stats.format_footer();
-    assert!(footer.contains("n=5") && footer.contains("excluded=1") && footer.contains("SEM="));
 
     grid.tool.select_single(GridCellCoord::new(0, 0, 0));
     grid.navigate(ds, MoveDirection::Down, false, true);

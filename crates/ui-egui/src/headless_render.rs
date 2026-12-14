@@ -7,38 +7,40 @@ use curvebook_render::{RasterImage, RenderError, RenderTargetSpec};
 
 use crate::{UiApp, UiTreeSnapshot, ViewportMetrics, egui_shell, inspect};
 
-/// Equality-transparent holder for a persistent headless `egui::Context` and simulation clock.
-///
-/// Cloning produces a fresh empty slot so cloned `UiApp` instances stay strictly isolated (`F8`).
-pub(crate) struct HeadlessEguiCtxSlot {
-    pub inner: std::sync::Arc<curvebook_platform::sync::Mutex<Option<(egui::Context, f64)>>>,
+/// Equality-transparent holder for a lazily-initialized mutex slot that resets to empty on clone,
+/// keeping cloned [`UiApp`] instances strictly isolated (`F8`).
+pub(crate) struct CloneFreshSlot<T> {
+    pub inner: std::sync::Arc<curvebook_platform::sync::Mutex<Option<T>>>,
 }
 
-impl Default for HeadlessEguiCtxSlot {
+impl<T> Default for CloneFreshSlot<T> {
     fn default() -> Self {
         Self { inner: std::sync::Arc::new(curvebook_platform::sync::Mutex::new(None)) }
     }
 }
 
-impl Clone for HeadlessEguiCtxSlot {
+impl<T> Clone for CloneFreshSlot<T> {
     fn clone(&self) -> Self {
         Self::default()
     }
 }
 
-impl std::fmt::Debug for HeadlessEguiCtxSlot {
+impl<T> std::fmt::Debug for CloneFreshSlot<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("HeadlessEguiCtxSlot").finish()
+        f.debug_tuple("CloneFreshSlot").finish()
     }
 }
 
-impl PartialEq for HeadlessEguiCtxSlot {
+impl<T> PartialEq for CloneFreshSlot<T> {
     fn eq(&self, _other: &Self) -> bool {
         true
     }
 }
 
-struct ScreenshotEguiCache {
+/// Persistent headless `egui::Context` and simulation clock slot.
+pub(crate) type HeadlessEguiCtxSlot = CloneFreshSlot<(egui::Context, f64)>;
+
+pub(crate) struct ScreenshotEguiCache {
     ctx: egui::Context,
     rasterizer: egui_shell::rasterizer::EguiSoftwareRasterizer,
     time_sec: f64,
@@ -49,36 +51,8 @@ struct ScreenshotEguiCache {
     secondary_fit_scale: f32,
 }
 
-/// Equality-transparent holder for a reusable offscreen screenshot `egui::Context` and
-/// software rasterizer. Keeps font atlas and icon textures warm across screenshots on the
-/// same [`UiApp`]; cloning produces a fresh empty slot so cloned apps stay isolated.
-pub(crate) struct ScreenshotEguiSlot {
-    inner: std::sync::Arc<curvebook_platform::sync::Mutex<Option<ScreenshotEguiCache>>>,
-}
-
-impl Default for ScreenshotEguiSlot {
-    fn default() -> Self {
-        Self { inner: std::sync::Arc::new(curvebook_platform::sync::Mutex::new(None)) }
-    }
-}
-
-impl Clone for ScreenshotEguiSlot {
-    fn clone(&self) -> Self {
-        Self::default()
-    }
-}
-
-impl std::fmt::Debug for ScreenshotEguiSlot {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("ScreenshotEguiSlot").finish()
-    }
-}
-
-impl PartialEq for ScreenshotEguiSlot {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
+/// Reusable offscreen screenshot `egui::Context` and software rasterizer slot.
+pub(crate) type ScreenshotEguiSlot = CloneFreshSlot<ScreenshotEguiCache>;
 
 /// Per-canvas screenshot-only flags saved before a screenshot pass and restored afterwards, so the
 /// rest of `egui_views` is never cloned or clobbered.
