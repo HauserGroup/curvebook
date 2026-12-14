@@ -193,7 +193,7 @@ pub(super) fn compile_gardner_altman(
             clip: left_r,
             color: col_a,
             dot_r: 2.4,
-            stroke_width_pt: 0.45,
+            stroke_width_pt: 0.45, // design-token-exempt: estimation plot observation marker outline
             legacy_spacing_mult: 2.15,
             paired: data.draw_paired_lines,
             is_horizontal: false,
@@ -212,7 +212,7 @@ pub(super) fn compile_gardner_altman(
             clip: left_r,
             color: col_b,
             dot_r: 2.4,
-            stroke_width_pt: 0.45,
+            stroke_width_pt: 0.45, // design-token-exempt: estimation plot observation marker outline
             legacy_spacing_mult: 2.15,
             paired: data.draw_paired_lines,
             is_horizontal: false,

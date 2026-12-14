@@ -484,7 +484,7 @@ fn emit_cumming_raw_group(scene: &mut ChartScene, slot: &CummingRawGroupSlot<'_>
             clip: slot.clip,
             color: slot.group.color,
             dot_r: 2.2,
-            stroke_width_pt: 0.4,
+            stroke_width_pt: 0.4, // design-token-exempt: estimation plot observation marker outline
             legacy_spacing_mult: 2.1,
             paired: slot.paired,
             is_horizontal: slot.is_horizontal,
