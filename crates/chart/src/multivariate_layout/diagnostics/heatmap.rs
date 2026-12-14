@@ -132,7 +132,18 @@ pub(in crate::multivariate_layout) fn compile_heatmap(
         ));
     }
 
-    let label_metrics = measure_heatmap_labels(lbl_spec, &hm.row_labels, &hm.col_labels, n_rows, n_cols, 14.0, 16.0, typography);
+    let label_metrics = measure_heatmap_labels(
+        &super::heatmap_grid::HeatmapLabelInputs {
+            spec: lbl_spec,
+            row_labels: &hm.row_labels,
+            col_labels: &hm.col_labels,
+            n_rows,
+            n_cols,
+            horiz_h: 14.0,
+            min_rot_h: 16.0,
+        },
+        typography,
+    );
     let cue_extra = if has_dendro && hm.clustering_cue.is_some() { 13.0 } else { 0.0 };
     let desired_bottom_extra =
         (label_metrics.col_lbl_proj_h + cue_extra - 10.0).max(if has_dendro && hm.clustering_cue.is_some() { 26.0 } else { 18.0 });

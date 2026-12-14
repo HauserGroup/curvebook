@@ -538,18 +538,22 @@ pub(in crate::egui_shell::data_grid) fn push_select_x_if_needed(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct DiscontigPerimeterStyle {
+    origin: Pos2,
+    pane_focused: bool,
+    high_contrast: bool,
+}
+
 fn paint_discontig_selection_perimeter(
     body_ui: &Ui,
     geom: &MultiGridGeom,
     tokens: &Tokens,
-    origin: Pos2,
     vis_rows: &Range<usize>,
     vis_all_flat: &Range<usize>,
     sel: &SelectionFastLookup<'_>,
-    pane_focused: bool,
-    high_contrast: bool,
+    style: DiscontigPerimeterStyle,
 ) {
+    let DiscontigPerimeterStyle { origin, pane_focused, high_contrast } = style;
     let (stroke, dashed) = if pane_focused {
         (Stroke::new(1.5, tokens.accent), false)
     } else if high_contrast {
@@ -680,7 +684,15 @@ pub(in crate::egui_shell::data_grid) fn paint_selection_perimeter_overlay(
             paint_range_perim(perim_r);
         }
     } else if sel.has_discontiguous() {
-        paint_discontig_selection_perimeter(body_ui, geom, tokens, origin, vis_rows, vis_all_flat, sel, focused, high_contrast);
+        paint_discontig_selection_perimeter(
+            body_ui,
+            geom,
+            tokens,
+            vis_rows,
+            vis_all_flat,
+            sel,
+            DiscontigPerimeterStyle { origin, pane_focused: focused, high_contrast },
+        );
     }
 
     if let Some(active) = sel.active {

@@ -2,8 +2,10 @@ use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSheet, ErrorCode, P
 use serde_json::json;
 
 use super::*;
+use crate::ExternalPathPolicy;
 use crate::Session;
 use crate::cmd::CommandGroup;
+use curvebook_doc::TableKind;
 
 fn session_with_col_data() -> Session {
     let mut doc = ProjectDocument::new("Analysis Unit Test").unwrap();

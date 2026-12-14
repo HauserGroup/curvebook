@@ -15,10 +15,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use self::col_plan::{ColMapTarget, ConversionColPlan};
+use self::col_plan::ColMapTarget;
+pub(crate) use self::col_plan::ConversionColPlan;
 use self::impact::{ConversionImpact, build_enriched_conversion_preview, plan_conversion_impacts, preserve_mappable_incoming_links};
-use self::remap_analysis::{analysis_references_sheet, remap_analysis_spec_for_conversion};
-use self::remap_graph::{ConvertedSheetBounds, graph_references_sheet, remap_graph_spec_for_conversion};
+use self::remap_analysis::analysis_references_sheet;
+pub(crate) use self::remap_analysis::remap_analysis_spec_for_conversion;
+pub(crate) use self::remap_graph::remap_graph_spec_for_conversion;
+use self::remap_graph::{ConvertedSheetBounds, graph_references_sheet};
 use super::super::Ctx;
 use super::super::helpers::{bad_input, ensure_sheet_not_frozen, parse_sheet_id};
 use super::super::project::recalculate_dirty_with_links_and_warnings;

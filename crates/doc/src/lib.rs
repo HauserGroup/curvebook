@@ -244,6 +244,21 @@ impl TableKind {
         }
     }
 
+    /// Canonical wire name accepted by engine table and import commands.
+    #[must_use]
+    pub const fn as_wire_name(self) -> &'static str {
+        match self {
+            Self::Xy => "XY",
+            Self::Column => "Column",
+            Self::Grouped => "Grouped",
+            Self::Contingency => "Contingency",
+            Self::Survival => "Survival",
+            Self::PartsOfWhole => "PartsOfWhole",
+            Self::MultipleVariables => "MultipleVariables",
+            Self::Nested => "Nested",
+        }
+    }
+
     /// Check whether `mode` is permitted as a primary subcolumn layout on this table family
     /// (`docs/implementation/data-tables-and-transforms.md` §2).
     #[must_use]
@@ -319,6 +334,7 @@ mod tests {
 
         for (expected, arch) in TableKind::ALL.iter().zip(archetypes.iter()) {
             assert_eq!(arch.kind(), *expected);
+            assert!(!expected.as_wire_name().is_empty());
             assert!(arch.row_count() >= 2);
             assert!(arch.column_count() >= 1);
         }

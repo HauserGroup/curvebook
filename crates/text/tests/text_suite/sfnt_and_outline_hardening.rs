@@ -7,14 +7,15 @@ use super::sfnt_fixture::{
 use curvebook_palette::Rgba8;
 use curvebook_testkit::TempDirGuard;
 use curvebook_text::glyph_paths::{
-    GlyphOutlineCmd, outline_rich_text_rotated, outline_rich_text_with_fonts, outline_ttf_glyph, outline_visual_rich_text_rotated_with_fonts_and_ttf,
+    GlyphOutlineCmd, outline_rich_text_rotated, outline_rich_text_with_typography, outline_ttf_glyph,
+    outline_visual_rich_text_rotated_with_typography,
 };
 use curvebook_text::metrics::{
     core14_advance_em, is_combining_mark, reorder_rich_text_bidi, reorder_rich_text_bidi_with_direction, rich_contains_rtl, split_rich_text_lines,
 };
 use curvebook_text::{
-    EquationSegment, RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, SystemFontSet, TextDirection, TrueTypeFont, measure_text_pt,
-    parse_equation_segments, parse_markup, parse_truetype_font_info,
+    EquationSegment, ExportTypography, RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, SystemFontSet, TextDirection, TrueTypeFont,
+    measure_text_pt, parse_equation_segments, parse_markup, parse_truetype_font_info,
 };
 use std::time::Instant;
 
@@ -35,9 +36,10 @@ fn sec10_04_non_latin_outlining_uses_system_font_set_while_cleanroom_stays_deter
     let custom_fonts = SystemFontSet::from_fonts_dir(dir);
     assert_eq!(custom_fonts.face_count(), 1);
 
-    let cleanroom = SystemFontSet::cleanroom_only();
-    let glyphs = outline_rich_text_with_fonts(&RichText::plain("A中"), 0.0, 0.0, 12.0, &custom_fonts);
-    let clean_a = outline_rich_text_with_fonts(&RichText::plain("A"), 0.0, 0.0, 12.0, &cleanroom);
+    let cleanroom = ExportTypography::from_export_faces(&[]).without_fallbacks();
+    let custom_typo = ExportTypography::from_export_faces(&[]).with_fallbacks(custom_fonts, SystemFontSet::cleanroom_only());
+    let glyphs = outline_rich_text_with_typography(&RichText::plain("A中"), 0.0, 0.0, 12.0, &custom_typo, None);
+    let clean_a = outline_rich_text_with_typography(&RichText::plain("A"), 0.0, 0.0, 12.0, &cleanroom, None);
     assert_eq!(glyphs.len(), 2);
     // Cleanroom Latin 'A' remains deterministic (matches cleanroom_only identically).
     assert_eq!(glyphs[0].commands, clean_a[0].commands);
@@ -46,7 +48,7 @@ fn sec10_04_non_latin_outlining_uses_system_font_set_while_cleanroom_stays_deter
     assert_eq!(glyphs[1].commands.len(), 5, "expected synthetic triangle SFNT contour: {:?}", glyphs[1].commands);
 
     // Without host/custom fonts, `cleanroom_only()` falls back deterministically to the 2-contour hollow box (10 cmds).
-    let fallback = outline_rich_text_with_fonts(&RichText::plain("中"), 0.0, 0.0, 12.0, &cleanroom);
+    let fallback = outline_rich_text_with_typography(&RichText::plain("中"), 0.0, 0.0, 12.0, &cleanroom, None);
     assert_eq!(fallback.len(), 1);
     assert_eq!(fallback[0].commands.len(), 10, "expected cleanroom hollow tofu box (10 cmds): {:?}", fallback[0].commands);
     assert_ne!(glyphs[1].commands, fallback[0].commands, "custom SFNT triangle must replace cleanroom tofu box");
@@ -55,13 +57,12 @@ fn sec10_04_non_latin_outlining_uses_system_font_set_while_cleanroom_stays_deter
     let empty_macron = build_glyf_font("EmptyMacron", "EmptyMacron", -200, 0x0304, 0);
     let empty_ttf = TrueTypeFont::parse_checked(&empty_macron).expect("parse empty macron font");
     assert!(outline_ttf_glyph(&empty_ttf, '\u{0304}', 0.0, 0.0, 12.0, false).expect("mapped empty").is_empty());
-    let attached =
-        outline_visual_rich_text_rotated_with_fonts_and_ttf(&RichText::plain("x\u{0304}"), 0.0, 0.0, 12.0, 0.0, &cleanroom, Some(&empty_ttf));
+    let empty_typo = ExportTypography::with_custom_ttf(&empty_macron).expect("build empty macron typo").without_fallbacks();
+    let attached = outline_visual_rich_text_rotated_with_typography(&RichText::plain("x\u{0304}"), 0.0, 0.0, 12.0, 0.0, &empty_typo, None);
     assert_eq!(attached.len(), 2);
     assert_eq!(attached[1].codepoint, '\u{0304}');
     assert!(!attached[1].commands.is_empty(), "combining macron must fall back to cleanroom outline");
-    let standalone =
-        outline_visual_rich_text_rotated_with_fonts_and_ttf(&RichText::plain("\u{0304}"), 0.0, 0.0, 12.0, 0.0, &cleanroom, Some(&empty_ttf));
+    let standalone = outline_visual_rich_text_rotated_with_typography(&RichText::plain("\u{0304}"), 0.0, 0.0, 12.0, 0.0, &empty_typo, None);
     assert_eq!(standalone.len(), 1);
     assert!(!standalone[0].commands.is_empty(), "standalone combining macron must fall back when TTF glyph is empty");
 }
@@ -256,11 +257,12 @@ fn host_tier_sans_face_supplies_latin_outlines_ahead_of_cleanroom_strokes() {
     let host_a_bytes = build_synthetic_glyf_sfnt("HostSans", 0x0041, 1);
     let host_mark_bytes = build_synthetic_glyf_sfnt("HostMarkSans", 0x0301, 1);
     let host_fonts = SystemFontSet::from_host_sfnt_bytes(&[("HostSans.ttf", &host_a_bytes), ("HostMarkSans.ttf", &host_mark_bytes)]);
-    let cleanroom = SystemFontSet::cleanroom_only();
+    let cleanroom = ExportTypography::from_export_faces(&[]).without_fallbacks();
+    let host_typo = ExportTypography::from_export_faces(&[]).with_fallbacks(SystemFontSet::cleanroom_only(), host_fonts.clone());
 
     // Host-tier sans face supplies Latin 'A' ahead of built-in single-stroke outlines.
-    let host_ab = outline_rich_text_with_fonts(&RichText::plain("AB"), 0.0, 20.0, 12.0, &host_fonts);
-    let clean_ab = outline_rich_text_with_fonts(&RichText::plain("AB"), 0.0, 20.0, 12.0, &cleanroom);
+    let host_ab = outline_rich_text_with_typography(&RichText::plain("AB"), 0.0, 20.0, 12.0, &host_typo, None);
+    let clean_ab = outline_rich_text_with_typography(&RichText::plain("AB"), 0.0, 20.0, 12.0, &cleanroom, None);
     assert_eq!(host_ab.len(), 2);
     assert_eq!(host_ab[0].codepoint, 'A');
     assert_eq!(host_ab[0].commands.len(), 5, "host-tier synthetic triangle contour (5 cmds) must win over cleanroom stroke");
@@ -273,12 +275,12 @@ fn host_tier_sans_face_supplies_latin_outlines_ahead_of_cleanroom_strokes() {
     assert!((host_ab[1].origin_x_pt - expected_adv_pt).abs() < 1e-6, "next glyph pen_x must use host face advance");
 
     // Uncovered Latin 'B' falls back to the built-in single-stroke outline (shifted by 'A''s host advance).
-    let clean_b_at_pen = outline_rich_text_with_fonts(&RichText::plain("B"), expected_adv_pt, 20.0, 12.0, &cleanroom);
+    let clean_b_at_pen = outline_rich_text_with_typography(&RichText::plain("B"), expected_adv_pt, 20.0, 12.0, &cleanroom, None);
     assert_eq!(host_ab[1].commands, clean_b_at_pen[0].commands, "uncovered glyph must fall back to cleanroom stroke");
 
     // Combining-mark branch also prefers host-tier faces ahead of built-in single-stroke outlines.
-    let host_mark = outline_rich_text_with_fonts(&RichText::plain("A\u{0301}"), 0.0, 20.0, 12.0, &host_fonts);
-    let clean_mark = outline_rich_text_with_fonts(&RichText::plain("A\u{0301}"), 0.0, 20.0, 12.0, &cleanroom);
+    let host_mark = outline_rich_text_with_typography(&RichText::plain("A\u{0301}"), 0.0, 20.0, 12.0, &host_typo, None);
+    let clean_mark = outline_rich_text_with_typography(&RichText::plain("A\u{0301}"), 0.0, 20.0, 12.0, &cleanroom, None);
     assert_eq!(host_mark.len(), 2);
     assert_eq!(host_mark[1].commands.len(), 5, "combining mark must use host-tier SFNT contour");
     assert_ne!(host_mark[1].commands, clean_mark[1].commands);
@@ -289,24 +291,27 @@ fn host_tier_sans_face_supplies_latin_outlines_ahead_of_cleanroom_strokes() {
     let env_override_bytes = build_synthetic_glyf_sfnt("EnvOverrideSans", 0x0041, 3);
     let env_fonts = SystemFontSet::from_sfnt_bytes(&[("EnvOverrideSans.ttf", &env_override_bytes)]);
 
-    let from_embedded =
-        outline_visual_rich_text_rotated_with_fonts_and_ttf(&RichText::plain("A"), 0.0, 20.0, 12.0, 0.0, &host_fonts, Some(&embedded_ttf));
+    let embedded_over_host =
+        ExportTypography::with_custom_ttf(&embedded_bytes).expect("build embedded typo").with_fallbacks(SystemFontSet::cleanroom_only(), host_fonts);
+    let from_embedded = outline_visual_rich_text_rotated_with_typography(&RichText::plain("A"), 0.0, 20.0, 12.0, 0.0, &embedded_over_host, None);
     assert_eq!(from_embedded[0].commands.len(), 10, "embedded TTF (2 contours = 10 cmds) must beat host-tier face");
     let expected_embedded_adv = embedded_ttf.advance_em('A').expect("embedded 'A' advance") * 12.0;
     assert!((from_embedded[0].advance_x_pt - expected_embedded_adv).abs() < 1e-6);
 
+    let embedded_over_env =
+        ExportTypography::with_custom_ttf(&embedded_bytes).expect("build embedded typo").with_fallbacks(env_fonts, SystemFontSet::cleanroom_only());
     let from_embedded_over_env =
-        outline_visual_rich_text_rotated_with_fonts_and_ttf(&RichText::plain("A"), 0.0, 20.0, 12.0, 0.0, &env_fonts, Some(&embedded_ttf));
+        outline_visual_rich_text_rotated_with_typography(&RichText::plain("A"), 0.0, 20.0, 12.0, 0.0, &embedded_over_env, None);
     assert_eq!(from_embedded_over_env[0].commands.len(), 10, "embedded TTF must beat CURVEBOOK_FONTS_DIR/env-override face");
 }
 
 #[test]
 fn r1_s09_07_accented_latin_and_combining_marks_do_not_collapse_to_fallback_box() {
-    let cleanroom = SystemFontSet::cleanroom_only();
-    let box_cmds = outline_rich_text_with_fonts(&RichText::plain("\u{4E2D}"), 0.0, 20.0, 12.0, &cleanroom)[0].commands.len();
+    let cleanroom = ExportTypography::from_export_faces(&[]).without_fallbacks();
+    let box_cmds = outline_rich_text_with_typography(&RichText::plain("\u{4E2D}"), 0.0, 20.0, 12.0, &cleanroom, None)[0].commands.len();
     for ch in ['é', 'ü', 'ñ', 'ç', 'ß', 'ö', 'Á', 'Č', 'ğ', 'Ł', 'ł', 'Œ', 'œ', 'ř', 'š', 'ž', 'ð', 'þ', 'ø', 'Æ', 'æ'] {
         let s = ch.to_string();
-        let glyphs = outline_rich_text_with_fonts(&RichText::plain(&s), 0.0, 20.0, 12.0, &cleanroom);
+        let glyphs = outline_rich_text_with_typography(&RichText::plain(&s), 0.0, 20.0, 12.0, &cleanroom, None);
         assert_eq!(glyphs.len(), 1, "single glyph for {ch}");
         assert!(!glyphs[0].commands.is_empty(), "non-empty contour for {ch}");
         assert_ne!(glyphs[0].commands.len(), box_cmds, "glyph {ch} ({s}) must not use 4-corner fallback box");
@@ -316,7 +321,7 @@ fn r1_s09_07_accented_latin_and_combining_marks_do_not_collapse_to_fallback_box(
     // Combining marks must carry zero advance and sit above their base glyph rather than after advance.
     assert!(is_combining_mark('\u{0301}'));
     assert_eq!(core14_advance_em('\u{0301}', curvebook_text::SpanWeight::Regular, curvebook_text::SpanSlope::Upright), 0.0);
-    let combined = outline_rich_text_with_fonts(&RichText::plain("e\u{0301}"), 0.0, 20.0, 12.0, &cleanroom);
+    let combined = outline_rich_text_with_typography(&RichText::plain("e\u{0301}"), 0.0, 20.0, 12.0, &cleanroom, None);
     assert_eq!(combined.len(), 2);
     assert_eq!(combined[1].advance_x_pt, 0.0);
     let Some(base_box) = bbox_of_cmds(&combined[0].commands) else {
@@ -330,7 +335,7 @@ fn r1_s09_07_accented_latin_and_combining_marks_do_not_collapse_to_fallback_box(
     assert_eq!(measure_text_pt(&RichText::plain("e\u{0301}"), 12.0).width_pt, measure_text_pt(&RichText::plain("é"), 12.0).width_pt);
 
     // Combining mark over uppercase sits cleanly above cap height.
-    let cap_combined = outline_rich_text_with_fonts(&RichText::plain("E\u{0301}"), 0.0, 20.0, 12.0, &cleanroom);
+    let cap_combined = outline_rich_text_with_typography(&RichText::plain("E\u{0301}"), 0.0, 20.0, 12.0, &cleanroom, None);
     let Some(cap_box) = bbox_of_cmds(&cap_combined[0].commands) else {
         panic!("cap E bbox");
     };
@@ -340,7 +345,7 @@ fn r1_s09_07_accented_latin_and_combining_marks_do_not_collapse_to_fallback_box(
     assert!(cap_mark.3 <= cap_box.2 + 0.5, "cap accent {cap_mark:?} must clear cap height {cap_box:?}");
 
     // Standalone combining mark renders with finite closed contour without collapsing to degenerate sliver.
-    let solo = outline_rich_text_with_fonts(&RichText::plain("\u{0308}"), 10.0, 20.0, 12.0, &cleanroom);
+    let solo = outline_rich_text_with_typography(&RichText::plain("\u{0308}"), 10.0, 20.0, 12.0, &cleanroom, None);
     let Some(solo_box) = bbox_of_cmds(&solo[0].commands) else {
         panic!("standalone mark bbox");
     };
@@ -692,11 +697,10 @@ fn r2_s09_03_equation_segments_preserve_math_multiplication_braces_and_script_fr
 fn preferred_ttf_and_combining_mark_outline_cache_parity_and_no_aba() {
     // 1. Combining mark mapped in preferred_ttf (1 contour) caches and scales cleanly across sizes/slants.
     let macron_bytes = build_synthetic_glyf_sfnt("MacronOne", 0x0304, 1);
-    let macron_ttf = TrueTypeFont::parse_checked(&macron_bytes).expect("parse macron ttf");
-    let cleanroom = SystemFontSet::cleanroom_only();
+    let macron_typo = ExportTypography::with_custom_ttf(&macron_bytes).expect("build macron typo").without_fallbacks();
     let rich_plain = RichText::plain("x\u{0304}x\u{0304}");
-    let out_12 = outline_visual_rich_text_rotated_with_fonts_and_ttf(&rich_plain, 0.0, 0.0, 12.0, 0.0, &cleanroom, Some(&macron_ttf));
-    let out_24 = outline_visual_rich_text_rotated_with_fonts_and_ttf(&rich_plain, 0.0, 0.0, 24.0, 0.0, &cleanroom, Some(&macron_ttf));
+    let out_12 = outline_visual_rich_text_rotated_with_typography(&rich_plain, 0.0, 0.0, 12.0, 0.0, &macron_typo, None);
+    let out_24 = outline_visual_rich_text_rotated_with_typography(&rich_plain, 0.0, 0.0, 24.0, 0.0, &macron_typo, None);
     assert_eq!(out_12.len(), 4);
     assert_eq!(out_12[1].commands.len(), 5, "preferred_ttf combining mark must emit 1-contour triangle (5 cmds)");
     assert_eq!(out_12[3].commands.len(), 5, "second combining mark hit must emit identical contour count");

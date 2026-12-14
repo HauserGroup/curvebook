@@ -616,6 +616,28 @@ fn is_fixed_parameter_for_model(
     matches!((lb, ub), (Some(l), Some(u)) if l == u)
 }
 
+/// Request bundle for [`compare_models_question_cancellable`].
+pub struct ModelComparisonQuestionRequest<'a> {
+    /// Primary fitted parametric model.
+    pub primary_model: &'a dyn ParametricModel,
+    /// Primary fit result to compare against the alternative hypothesis.
+    pub primary_fit: &'a NonlinearFitResult,
+    /// Input datasets used for the fit.
+    pub datasets: &'a [DatasetSeries],
+    /// External hook context for fixed/constrained parameters.
+    pub hooks: &'a HookContext<'a>,
+    /// Solver configuration used to refit alternative hypotheses.
+    pub config: &'a SolverConfig,
+    /// Statistical comparison method (`ExtraSumOfSquaresF`, `Aicc`, or `LikelihoodRatioTest`).
+    pub method: ModelComparisonMethod,
+    /// Scientific model-comparison question to evaluate.
+    pub question: &'a ModelComparisonQuestion,
+    /// Whether to prefer the well-defined fit when one model fails identifiability/flag checks.
+    pub prefer_well_defined_fit: bool,
+    /// Optional fit quality flag rules evaluated when `prefer_well_defined_fit` is enabled.
+    pub flag_rules: Option<&'a FitFlagRules>,
+}
+
 /// Evaluate any of the 4 scientific [`ModelComparisonQuestion`] hypotheses (`AlternativeEquation`,
 /// `ParameterInvarianceAcrossDatasets`, `SingleGlobalCurveVsSeparate`, `ParameterEqualsTheoretical`)
 /// with optional `prefer_well_defined_fit` pre-check (§2.5.2).
@@ -632,33 +654,28 @@ pub fn compare_models_question(
     flag_rules: Option<&FitFlagRules>,
 ) -> Result<ModelComparisonQuestionResult, FitError> {
     compare_models_question_cancellable(
-        primary_model,
-        primary_fit,
-        datasets,
-        hooks,
-        config,
-        method,
-        question,
-        prefer_well_defined_fit,
-        flag_rules,
+        &ModelComparisonQuestionRequest {
+            primary_model,
+            primary_fit,
+            datasets,
+            hooks,
+            config,
+            method,
+            question,
+            prefer_well_defined_fit,
+            flag_rules,
+        },
         None,
     )
 }
 
 /// Cancellable variant of [`compare_models_question`].
-#[allow(clippy::too_many_arguments)]
 pub fn compare_models_question_cancellable(
-    primary_model: &dyn ParametricModel,
-    primary_fit: &NonlinearFitResult,
-    datasets: &[DatasetSeries],
-    hooks: &HookContext,
-    config: &SolverConfig,
-    method: ModelComparisonMethod,
-    question: &ModelComparisonQuestion,
-    prefer_well_defined_fit: bool,
-    flag_rules: Option<&FitFlagRules>,
+    req: &ModelComparisonQuestionRequest<'_>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<ModelComparisonQuestionResult, FitError> {
+    let ModelComparisonQuestionRequest { primary_model, primary_fit, datasets, hooks, config, method, question, prefer_well_defined_fit, flag_rules } =
+        *req;
     check_fit_abort(cancelled)?;
     if config.method == FitMethod::PoissonDeviance && method == ModelComparisonMethod::ExtraSumOfSquaresF {
         return Err(FitError::InvalidParameter {
@@ -1035,8 +1052,7 @@ fn format_diag_delta_aicc(delta: Option<f64>) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn classify_vs_horizontal(
+struct PrimaryHorizontalSummary {
     data_set_index: usize,
     label: String,
     primary_ambiguous: bool,
@@ -1046,10 +1062,25 @@ fn classify_vs_horizontal(
     primary_n_obs: usize,
     primary_aicc: Option<f64>,
     primary_poisson_ll: Option<f64>,
+}
+
+fn classify_vs_horizontal(
+    primary: PrimaryHorizontalSummary,
     horiz_fit: &NonlinearFitResult,
     method: FitMethod,
     alpha: f64,
 ) -> HorizontalLineDatasetDiagnostic {
+    let PrimaryHorizontalSummary {
+        data_set_index,
+        label,
+        primary_ambiguous,
+        primary_ss,
+        primary_k,
+        primary_df,
+        primary_n_obs,
+        primary_aicc,
+        primary_poisson_ll,
+    } = primary;
     let horiz_mean = horiz_fit.parameters.first().map_or(f64::NAN, |p| p.estimate);
     if method == FitMethod::RobustCauchy || horiz_fit.is_robust_cauchy() {
         return HorizontalLineDatasetDiagnostic {
@@ -1284,15 +1315,17 @@ pub fn compare_vs_horizontal_line(
             let n_obs = if ds_fit.n_obs > 0 { ds_fit.n_obs } else { horiz_fit.n_obs };
             let primary_ss = if ds_fit.weighted_ss.is_finite() { ds_fit.weighted_ss } else { ds_fit.ss_residual };
             out.push(classify_vs_horizontal(
-                ds.data_set_index,
-                ds.label.clone(),
-                ds_fit.ambiguous,
-                primary_ss,
-                ds_fit.k_free,
-                ds_fit.df,
-                n_obs,
-                ds_fit.aic_c,
-                ds_fit.poisson_ll,
+                PrimaryHorizontalSummary {
+                    data_set_index: ds.data_set_index,
+                    label: ds.label.clone(),
+                    primary_ambiguous: ds_fit.ambiguous,
+                    primary_ss,
+                    primary_k: ds_fit.k_free,
+                    primary_df: ds_fit.df,
+                    primary_n_obs: n_obs,
+                    primary_aicc: ds_fit.aic_c,
+                    primary_poisson_ll: ds_fit.poisson_ll,
+                },
                 &horiz_fit,
                 primary_fit.fit_method,
                 alpha,
@@ -1304,15 +1337,18 @@ pub fn compare_vs_horizontal_line(
         let label = if active_datasets.len() == 1 { active_datasets[0].label.clone() } else { String::from("Pooled datasets") };
         let ds_idx = active_datasets.first().map_or(0, |d| d.data_set_index);
         let entry = classify_vs_horizontal(
-            ds_idx,
-            label,
-            primary_fit.covariance.ambiguous || matches!(primary_fit.identifiability, crate::error::FitIdentifiability::Ambiguous { .. }),
-            primary_fit.weighted_ss,
-            primary_fit.k_free,
-            primary_fit.df,
-            primary_fit.n_obs,
-            primary_fit.aic_c,
-            None,
+            PrimaryHorizontalSummary {
+                data_set_index: ds_idx,
+                label,
+                primary_ambiguous: primary_fit.covariance.ambiguous
+                    || matches!(primary_fit.identifiability, crate::error::FitIdentifiability::Ambiguous { .. }),
+                primary_ss: primary_fit.weighted_ss,
+                primary_k: primary_fit.k_free,
+                primary_df: primary_fit.df,
+                primary_n_obs: primary_fit.n_obs,
+                primary_aicc: primary_fit.aic_c,
+                primary_poisson_ll: None,
+            },
             &horiz_fit,
             primary_fit.fit_method,
             alpha,

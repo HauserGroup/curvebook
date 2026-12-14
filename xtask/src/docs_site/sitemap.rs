@@ -774,34 +774,38 @@ pub fn assemble_site(root: &Path, meta: SiteMeta) -> Result<GeneratedSite, Strin
     let (sidebar_groups, az_sorted) = (build_sidebar_groups(&by_section), sort_and_dedup_az(&az_entries));
     let mut ordered = vec![
         build_grouped_hub(
-            "index.html",
-            "CurveBook reference manual",
-            "Section map and typed reference manual for CurveBook statistical analyses, curve fitting, graphics, MCP, and CLI automation.",
-            None,
-            "Complete static reference manual for CurveBook scientific tables, statistical methods, nonlinear regression, publication graphics, MCP/CLI automation, and contributor guides on GitHub.",
-            &[
-                ("group-start-here", "Start Here", &["get-started", "workflows", "using-the-app", "concepts"]),
-                ("group-scientific-reference", "Scientific & Graphing Reference", &["tables", "analyses", "fitting", "graphs"]),
-                ("group-files-automation-settings", "Files, Automation & Settings", &["files", "automation", "settings"]),
-                ("group-support-contribute", "Support & Contribute", &["privacy-security", "troubleshooting", "glossary", "contribute"]),
-            ],
+            &GroupedHubSpec {
+                rel: "index.html",
+                title: "CurveBook reference manual",
+                desc: "Section map and typed reference manual for CurveBook statistical analyses, curve fitting, graphics, MCP, and CLI automation.",
+                nav_group: None,
+                lead: "Complete static reference manual for CurveBook scientific tables, statistical methods, nonlinear regression, publication graphics, MCP/CLI automation, and contributor guides on GitHub.",
+                groups: &[
+                    ("group-start-here", "Start Here", &["get-started", "workflows", "using-the-app", "concepts"]),
+                    ("group-scientific-reference", "Scientific & Graphing Reference", &["tables", "analyses", "fitting", "graphs"]),
+                    ("group-files-automation-settings", "Files, Automation & Settings", &["files", "automation", "settings"]),
+                    ("group-support-contribute", "Support & Contribute", &["privacy-security", "troubleshooting", "glossary", "contribute"]),
+                ],
+                az_group: None,
+            },
             &by_section,
-            None,
         ),
         build_grouped_hub(
-            "reference.html",
-            "Reference",
-            "Grouped reference directory for CurveBook desktop usage, concepts, data tables, statistical analyses, curve fitting, graphs, files, settings, and glossary.",
-            Some(RF),
-            "Scientific and workspace reference across desktop usage, core concepts, data tables, statistical analyses, curve fitting, graphs, files, settings, and terminology.",
-            &[
-                ("group-core-concepts-data", "Core concepts & data", &["using-the-app", "concepts", "tables"]),
-                ("group-stats-fitting", "Statistics & curve fitting", &["analyses", "fitting"]),
-                ("group-graphs-files-settings", "Graphs, files & settings", &["graphs", "files", "settings"]),
-                ("group-terminology", "Terminology", &["glossary"]),
-            ],
+            &GroupedHubSpec {
+                rel: "reference.html",
+                title: "Reference",
+                desc: "Grouped reference directory for CurveBook desktop usage, concepts, data tables, statistical analyses, curve fitting, graphs, files, settings, and glossary.",
+                nav_group: Some(RF),
+                lead: "Scientific and workspace reference across desktop usage, core concepts, data tables, statistical analyses, curve fitting, graphs, files, settings, and terminology.",
+                groups: &[
+                    ("group-core-concepts-data", "Core concepts & data", &["using-the-app", "concepts", "tables"]),
+                    ("group-stats-fitting", "Statistics & curve fitting", &["analyses", "fitting"]),
+                    ("group-graphs-files-settings", "Graphs, files & settings", &["graphs", "files", "settings"]),
+                    ("group-terminology", "Terminology", &["glossary"]),
+                ],
+                az_group: Some(("group-terminology", az_sorted.len())),
+            },
             &by_section,
-            Some(("group-terminology", az_sorted.len())),
         ),
         build_support_page(&by_section),
     ];
@@ -1060,17 +1064,18 @@ fn hub_page(rel: &str, title: &str, desc: &str, nav_group: Option<NavGroup>, bod
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_grouped_hub(
-    rel: &str,
-    title: &str,
-    desc: &str,
+struct GroupedHubSpec<'a> {
+    rel: &'a str,
+    title: &'a str,
+    desc: &'a str,
     nav_group: Option<NavGroup>,
-    lead: &str,
-    groups: &[(&str, &str, &[&str])],
-    by_sec: &BTreeMap<&'static str, Vec<PageItem>>,
-    az_group: Option<(&str, usize)>,
-) -> PageItem {
+    lead: &'a str,
+    groups: &'a [(&'a str, &'a str, &'a [&'a str])],
+    az_group: Option<(&'a str, usize)>,
+}
+
+fn build_grouped_hub(spec: &GroupedHubSpec<'_>, by_sec: &BTreeMap<&'static str, Vec<PageItem>>) -> PageItem {
+    let GroupedHubSpec { rel, title, desc, nav_group, lead, groups, az_group } = *spec;
     let mut body = format!("<p class=\"lead\">{lead}</p>\n");
     for &(gid, gtitle, ids) in groups {
         let _ = writeln!(

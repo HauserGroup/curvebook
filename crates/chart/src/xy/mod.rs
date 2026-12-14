@@ -104,16 +104,14 @@ impl SegmentedAxis {
         let mut out = Vec::new();
         let is_horizontal = self.resolved.orientation == AxisOrientation::Horizontal;
         for seg in &self.resolved.segments {
-            let (majors, _) = compute_segment_major_ticks_with_labels(
-                seg,
+            let label_spec = crate::scales::SegmentTickLabelSpec {
                 is_horizontal,
-                self.tick_angle_deg,
-                self.tick_format,
+                tick_angle_deg: self.tick_angle_deg,
+                tick_format: self.tick_format,
                 policy,
-                false,
-                &mut dummy,
-                typography,
-            );
+                auto_log_minor_ticks: false,
+            };
+            let (majors, _) = compute_segment_major_ticks_with_labels(seg, &label_spec, &mut dummy, typography);
             for (_, _, rich) in majors {
                 out.push(rich.plain_text());
             }
@@ -269,47 +267,27 @@ pub(crate) fn estimate_categorical_x_extra_bottom_pt(
     if eff_angle.abs() > 15.0 { crate::clamp_f64_safe(drop_pt - 16.0, 0.0, 44.0) } else { 0.0 }
 }
 
+/// Dynamic margin configuration for [`configure_plot_rect_for_y_ticks`].
+#[derive(Clone, Copy, Default)]
+pub(crate) struct YTickMarginLayout<'a> {
+    pub has_y2: bool,
+    pub top_bracket_extra_pt: f64,
+    pub extra_bottom_pt: f64,
+    pub legend_reserve: Option<crate::scales::AutoLegendReserve>,
+    pub fit_summary_w_pt: Option<f64>,
+    pub y_ticks: &'a [(f64, String)],
+}
+
 /// Configure `scene.plot_rect_pt` with dynamic margins for right-gutter or bottom-band legends,
 /// adjacent fit summary tables, and formatted Y tick label / Y axis title widths.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn configure_plot_rect_for_y_ticks(
     graph: &GraphSheet,
     doc: Option<&ProjectDocument>,
     scene: &mut ChartScene,
-    has_y2: bool,
-    top_bracket_extra_pt: f64,
-    legend_reserve: Option<crate::scales::AutoLegendReserve>,
-    fit_summary_w_pt: Option<f64>,
-    y_ticks: &[(f64, String)],
+    layout: &YTickMarginLayout<'_>,
     typography: &ExportTypography,
 ) {
-    configure_plot_rect_for_y_ticks_with_bottom(
-        graph,
-        doc,
-        scene,
-        has_y2,
-        top_bracket_extra_pt,
-        0.0,
-        legend_reserve,
-        fit_summary_w_pt,
-        y_ticks,
-        typography,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn configure_plot_rect_for_y_ticks_with_bottom(
-    graph: &GraphSheet,
-    doc: Option<&ProjectDocument>,
-    scene: &mut ChartScene,
-    has_y2: bool,
-    top_bracket_extra_pt: f64,
-    extra_bottom_pt: f64,
-    legend_reserve: Option<crate::scales::AutoLegendReserve>,
-    fit_summary_w_pt: Option<f64>,
-    y_ticks: &[(f64, String)],
-    typography: &ExportTypography,
-) {
+    let YTickMarginLayout { has_y2, top_bracket_extra_pt, extra_bottom_pt, legend_reserve, fit_summary_w_pt, y_ticks } = *layout;
     let w = scene.width_pt;
     let h = scene.height_pt;
     let has_title = !graph.spec.title.trim().is_empty();
@@ -754,27 +732,6 @@ fn segmented_axis_domain_span(axis: &SegmentedAxis) -> Option<(f64, f64)> {
     (lo.is_finite() && hi.is_finite() && lo < hi).then_some((lo, hi))
 }
 
-/// Emit axes, frames, ticks, break marks, thresholds, and axis titles shared across cartesian figures.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn render_cartesian_chrome(
-    scene: &mut ChartScene,
-    graph: &GraphSheet,
-    doc: &ProjectDocument,
-    x_axis: &SegmentedAxis,
-    y_axis: &SegmentedAxis,
-    y2_axis: Option<&SegmentedAxis>,
-    categorical_x_ticks: Option<&[(f64, String)]>,
-    typography: &ExportTypography,
-) {
-    render_cartesian_chrome_full(
-        scene,
-        graph,
-        doc,
-        &ChromeAxes { x: x_axis, y: y_axis, y2: y2_axis, cat_x: categorical_x_ticks, cat_y: None },
-        typography,
-    );
-}
-
 /// Emit axes, frames, ticks (with optional X or Y categorical labels), break marks, thresholds, and titles.
 pub(crate) fn render_cartesian_chrome_full(
     scene: &mut ChartScene,
@@ -821,26 +778,7 @@ pub(crate) fn render_cartesian_chrome_full(
         emit_thresholds(&mut scene.primitives, &thresh_ctx, y2, &y2_spec.thresholds, false);
     }
 
-    let offset = if matches!(graph.spec.frame_preset, FramePreset::OffsetRangeTufte) { 4.0 } else { 0.0 };
-    let (x_spine_y, y_spine_x) = if matches!(graph.spec.frame_preset, FramePreset::OriginCrossing) {
-        let x_pos = match y_axis.map_value(0.0) {
-            Some((_, pt)) => pt,
-            None => {
-                scene.warnings.push(ChartWarning::new("origin_outside_y_domain", "Y=0 lies outside domain; crosshair X spine placed at plot bottom"));
-                r.bottom()
-            }
-        };
-        let y_pos = match x_axis.map_value(0.0) {
-            Some((_, pt)) => pt,
-            None => {
-                scene.warnings.push(ChartWarning::new("origin_outside_x_domain", "X=0 lies outside domain; crosshair Y spine placed at plot left"));
-                r.x
-            }
-        };
-        (x_pos, y_pos)
-    } else {
-        (r.bottom() + offset, r.x - offset)
-    };
+    let (x_spine_y, y_spine_x) = resolve_frame_spine_positions(r, graph.spec.frame_preset, x_axis, y_axis, &mut scene.warnings);
 
     let x_axis_draw = if suppression.suppress_x_tick_labels && x_axis.show_tick_labels {
         let mut cloned = x_axis.clone();
@@ -940,21 +878,69 @@ pub(crate) fn render_cartesian_chrome_full(
         },
     );
 
-    // Axis titles (expanded + parsed for Greek / sub / superscript)
-    if !suppression.suppress_x_title && !graph.spec.x_axis.title.trim().is_empty() {
-        let rich = expand_doc_text(&graph.spec.x_axis.title, doc, info_id);
-        let default_title_off: f64 = if x_axis.tick_angle_deg.abs() > 15.0 { 36.0 } else { 26.0 };
-        let dynamic_title_off = if x_label_drop_pt > 0.0 { x_label_drop_pt + style.axis_title_pt + 2.0 } else { 0.0 };
+    emit_cartesian_axis_titles(
+        scene,
+        graph,
+        doc,
+        &AxisTitlesCtx { info_id, x_axis, has_cat_y: axes.cat_y.is_some(), x_label_drop_pt, suppression, style: &style, typography },
+    );
+}
+
+fn resolve_frame_spine_positions(
+    r: RectPt,
+    preset: FramePreset,
+    x_axis: &SegmentedAxis,
+    y_axis: &SegmentedAxis,
+    warnings: &mut Vec<ChartWarning>,
+) -> (f64, f64) {
+    let offset = if matches!(preset, FramePreset::OffsetRangeTufte) { 4.0 } else { 0.0 };
+    if matches!(preset, FramePreset::OriginCrossing) {
+        let x_pos = match y_axis.map_value(0.0) {
+            Some((_, pt)) => pt,
+            None => {
+                warnings.push(ChartWarning::new("origin_outside_y_domain", "Y=0 lies outside domain; crosshair X spine placed at plot bottom"));
+                r.bottom()
+            }
+        };
+        let y_pos = match x_axis.map_value(0.0) {
+            Some((_, pt)) => pt,
+            None => {
+                warnings.push(ChartWarning::new("origin_outside_x_domain", "X=0 lies outside domain; crosshair Y spine placed at plot left"));
+                r.x
+            }
+        };
+        (x_pos, y_pos)
+    } else {
+        (r.bottom() + offset, r.x - offset)
+    }
+}
+
+struct AxisTitlesCtx<'a> {
+    info_id: Option<&'a SheetId>,
+    x_axis: &'a SegmentedAxis,
+    has_cat_y: bool,
+    x_label_drop_pt: f64,
+    suppression: crate::scene::AxisLabelSuppression,
+    style: &'a crate::ResolvedFigureStyle,
+    typography: &'a ExportTypography,
+}
+
+fn emit_cartesian_axis_titles(scene: &mut ChartScene, graph: &GraphSheet, doc: &ProjectDocument, ctx: &AxisTitlesCtx<'_>) {
+    let r = scene.plot_rect_pt;
+    if !ctx.suppression.suppress_x_title && !graph.spec.x_axis.title.trim().is_empty() {
+        let rich = expand_doc_text(&graph.spec.x_axis.title, doc, ctx.info_id);
+        let default_title_off: f64 = if ctx.x_axis.tick_angle_deg.abs() > 15.0 { 36.0 } else { 26.0 };
+        let dynamic_title_off = if ctx.x_label_drop_pt > 0.0 { ctx.x_label_drop_pt + ctx.style.axis_title_pt + 2.0 } else { 0.0 };
         let y_title = r.bottom() + default_title_off.max(dynamic_title_off);
         let positioned = PositionedText {
             rich,
             anchor_pt: PointPt::new(r.x + 0.5 * r.width, y_title.min(scene.height_pt - 4.0)),
             anchor: TextAnchor::Middle,
-            font_size_pt: style.axis_title_pt,
+            font_size_pt: ctx.style.axis_title_pt,
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
         };
-        if let Some(bounds_pt) = crate::scene::text_primitive_bounds_pt(&positioned, typography) {
+        if let Some(bounds_pt) = crate::scene::text_primitive_bounds_pt(&positioned, ctx.typography) {
             scene.text_hit_targets.push(crate::TextHitTarget {
                 kind: crate::TextHitKind::XAxisTitle,
                 bounds_pt,
@@ -964,23 +950,22 @@ pub(crate) fn render_cartesian_chrome_full(
         }
         scene.primitives.push(ScenePrimitive::Text(positioned));
     }
-    if !suppression.suppress_y_title && !graph.spec.y_axis.title.trim().is_empty() {
-        let rich = expand_doc_text(&graph.spec.y_axis.title, doc, info_id);
-        let (title_left_ext, title_right_ext) = crate::cartesian::y_title_horizontal_extents_pt(&rich, style.axis_title_pt, typography);
-        let base_x: f64 = if axes.cat_y.is_some() { 11.0 } else { 14.0 };
+    if !ctx.suppression.suppress_y_title && !graph.spec.y_axis.title.trim().is_empty() {
+        let rich = expand_doc_text(&graph.spec.y_axis.title, doc, ctx.info_id);
+        let (title_left_ext, title_right_ext) = crate::cartesian::y_title_horizontal_extents_pt(&rich, ctx.style.axis_title_pt, ctx.typography);
+        let base_x: f64 = if ctx.has_cat_y { 11.0 } else { 14.0 };
         let min_x = (title_left_ext + 3.0).min(r.x * 0.5);
         let max_x = (r.x - title_right_ext - 2.0).max(min_x);
-        let y_title_x =
-            if axes.cat_y.is_some() { base_x.min(r.x * 0.25).max(min_x).min(max_x) } else { base_x.min(r.x * 0.35).max(min_x).min(max_x) };
+        let y_title_x = if ctx.has_cat_y { base_x.min(r.x * 0.25).max(min_x).min(max_x) } else { base_x.min(r.x * 0.35).max(min_x).min(max_x) };
         let positioned = PositionedText {
             rich,
             anchor_pt: PointPt::new(y_title_x, r.y + 0.5 * r.height),
             anchor: TextAnchor::Middle,
-            font_size_pt: style.axis_title_pt,
+            font_size_pt: ctx.style.axis_title_pt,
             rotation_deg: -90.0,
             color: Rgba8::BLACK,
         };
-        if let Some(bounds_pt) = crate::scene::text_primitive_bounds_pt(&positioned, typography) {
+        if let Some(bounds_pt) = crate::scene::text_primitive_bounds_pt(&positioned, ctx.typography) {
             scene.text_hit_targets.push(crate::TextHitTarget {
                 kind: crate::TextHitKind::YAxisTitle,
                 bounds_pt,
@@ -993,16 +978,16 @@ pub(crate) fn render_cartesian_chrome_full(
     if let Some(y2_spec) = &graph.spec.y2_axis
         && !y2_spec.title.trim().is_empty()
     {
-        let rich = expand_doc_text(&y2_spec.title, doc, info_id);
+        let rich = expand_doc_text(&y2_spec.title, doc, ctx.info_id);
         let positioned = PositionedText {
             rich,
             anchor_pt: PointPt::new(r.right() + Y2_TITLE_OFFSET_PT, r.y + 0.5 * r.height),
             anchor: TextAnchor::Middle,
-            font_size_pt: style.axis_title_pt,
+            font_size_pt: ctx.style.axis_title_pt,
             rotation_deg: 90.0,
             color: Rgba8::BLACK,
         };
-        if let Some(bounds_pt) = crate::scene::text_primitive_bounds_pt(&positioned, typography) {
+        if let Some(bounds_pt) = crate::scene::text_primitive_bounds_pt(&positioned, ctx.typography) {
             scene.text_hit_targets.push(crate::TextHitTarget {
                 kind: crate::TextHitKind::Y2AxisTitle,
                 bounds_pt,
@@ -1257,8 +1242,14 @@ fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
     }
 
     for seg in &axis.segments {
-        let (majors, minors) =
-            compute_segment_major_ticks_with_labels(seg, true, axis.tick_angle_deg, axis.tick_format, policy, true, warnings, typography);
+        let label_spec = crate::scales::SegmentTickLabelSpec {
+            is_horizontal: true,
+            tick_angle_deg: axis.tick_angle_deg,
+            tick_format: axis.tick_format,
+            policy,
+            auto_log_minor_ticks: true,
+        };
+        let (majors, minors) = compute_segment_major_ticks_with_labels(seg, &label_spec, warnings, typography);
         if let Some((o0, o1)) = minor_span {
             for m in minors {
                 if let Some(x_pt) = seg.map_strict(m) {
@@ -1346,8 +1337,14 @@ fn emit_y_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
     }
 
     for seg in &axis.segments {
-        let (majors, minors) =
-            compute_segment_major_ticks_with_labels(seg, false, axis.tick_angle_deg, axis.tick_format, ctx.policy, true, warnings, ctx.typography);
+        let label_spec = crate::scales::SegmentTickLabelSpec {
+            is_horizontal: false,
+            tick_angle_deg: axis.tick_angle_deg,
+            tick_format: axis.tick_format,
+            policy: ctx.policy,
+            auto_log_minor_ticks: true,
+        };
+        let (majors, minors) = compute_segment_major_ticks_with_labels(seg, &label_spec, warnings, ctx.typography);
         if let Some((o0, o1)) = minor_span {
             for m in minors {
                 if let Some(y_pt) = seg.map_strict(m) {

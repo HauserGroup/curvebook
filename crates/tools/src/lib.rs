@@ -31,6 +31,18 @@ pub use readout::GestureReadout;
 pub use text_edit::{ImeEvent, InlineTextKey, InlineTextModifiers, InlineTextOutcome, InlineTextSession, InlineTextTarget};
 pub use unit_expr::{DecimalLocale, DimensionUnit, UnitExprError, UnitExprOptions, eval_dimension_pt};
 
+/// Return `value` when finite, otherwise `0.0`.
+#[inline]
+pub(crate) const fn finite_or_zero(value: f64) -> f64 {
+    if value.is_finite() { value } else { 0.0 }
+}
+
+/// Return `value.max(0.0)` when finite, otherwise `0.0`.
+#[inline]
+pub(crate) fn finite_non_neg(value: f64) -> f64 {
+    if value.is_finite() { value.max(0.0) } else { 0.0 }
+}
+
 /// Logical cursor shapes requested by interactive tools. Every variant is documented in
 /// `crates/tools/src/cursors.toml` (checked by `cursor_enum_matches_cursors_toml` test).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

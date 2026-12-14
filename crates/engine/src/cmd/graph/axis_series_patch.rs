@@ -567,7 +567,7 @@ fn patch_error_bars(current: Option<ErrorBarSpec>, val: &Value) -> Result<Option
     if clear_bars { Ok(None) } else { Ok(Some(eb)) }
 }
 
-pub(super) fn default_series_like(spec: &GraphSpec, data_set_index: usize) -> SeriesSpec {
+pub(crate) fn default_series_like(spec: &GraphSpec, data_set_index: usize) -> SeriesSpec {
     SeriesSpec {
         source_sheet_id: spec.primary_source_sheet_id.clone(),
         data_set_index,

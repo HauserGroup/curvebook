@@ -9,7 +9,7 @@ use curvebook_doc::{
 use curvebook_transform::TargetArchetypeKind;
 
 #[derive(Debug, Clone)]
-pub(super) enum ColMapTarget {
+pub(crate) enum ColMapTarget {
     Exact(usize),
     Expanded(Vec<usize>),
     MovedToX,
@@ -17,13 +17,13 @@ pub(super) enum ColMapTarget {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct ConversionColPlan {
-    pub(super) cols: Vec<ColMapTarget>,
+pub(crate) struct ConversionColPlan {
+    pub(crate) cols: Vec<ColMapTarget>,
     pub(super) x_injected_at_col0: bool,
     pub(super) preserves_cell_shape: bool,
     pub(super) transposes_row_subcol: bool,
     pub(super) target_table_kind: TableKind,
-    pub(super) converted_col_count: usize,
+    pub(crate) converted_col_count: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +67,121 @@ const fn target_table_kind_from(target: TargetArchetypeKind) -> TableKind {
 }
 
 impl ConversionColPlan {
+    /// Build a column-index mapping from `donor` to an already-populated `target` of the same [`TableKind`].
+    ///
+    /// For [`TableArchetype::MultipleVariables`], columns are matched by trimmed case-insensitive header title
+    /// when unambiguous, falling back to positional index for blank or generic (`"Var N"`) headers.
+    /// Structured archetypes map positionally (`0..min(donor_cols, target_cols)`), marking excess donor columns
+    /// as [`ColMapTarget::Unmappable`].
+    pub(crate) fn between_same_kind_sheets(donor: &DataSheet, target: &DataSheet) -> (Self, Vec<String>) {
+        let donor_cols = donor.archetype.column_count();
+        let target_cols = target.archetype.column_count();
+        let target_table_kind = target.kind();
+        let mut warnings = Vec::new();
+
+        if let (TableArchetype::MultipleVariables(d_mv), TableArchetype::MultipleVariables(t_mv)) = (&donor.archetype, &target.archetype) {
+            let mut cols = vec![ColMapTarget::Unmappable; donor_cols];
+            let mut used_target: HashSet<usize> = HashSet::new();
+
+            // Count normalized non-generic titles on donor and target to ensure unambiguous matches.
+            let norm_title = |raw: &str| -> Option<String> {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return None;
+                }
+                let lower = trimmed.to_lowercase();
+                if let Some(rest) = lower.strip_prefix("var ")
+                    && !rest.is_empty()
+                    && rest.chars().all(|c| c.is_ascii_digit())
+                {
+                    return None;
+                }
+                Some(lower)
+            };
+
+            let mut target_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+            for var in &t_mv.variables {
+                if let Some(key) = norm_title(&var.title) {
+                    *target_counts.entry(key).or_insert(0) += 1;
+                }
+            }
+            let mut donor_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+            for var in &d_mv.variables {
+                if let Some(key) = norm_title(&var.title) {
+                    *donor_counts.entry(key).or_insert(0) += 1;
+                }
+            }
+
+            // Pass 1: exact unambiguous header-name match.
+            for (di, d_var) in d_mv.variables.iter().enumerate() {
+                let Some(key) = norm_title(&d_var.title) else {
+                    continue;
+                };
+                if donor_counts.get(&key).copied().unwrap_or(0) == 1
+                    && target_counts.get(&key).copied().unwrap_or(0) == 1
+                    && let Some(ti) = t_mv
+                        .variables
+                        .iter()
+                        .enumerate()
+                        .position(|(idx, tv)| !used_target.contains(&idx) && norm_title(&tv.title).as_deref() == Some(key.as_str()))
+                    && let Some(slot) = cols.get_mut(di)
+                {
+                    *slot = ColMapTarget::Exact(ti);
+                    used_target.insert(ti);
+                }
+            }
+
+            // Pass 2: positional fallback for blank/generic or unmatched donor columns when target slot is free.
+            for (di, d_var) in d_mv.variables.iter().enumerate() {
+                if !matches!(cols.get(di), Some(ColMapTarget::Unmappable)) {
+                    continue;
+                }
+                if di < target_cols
+                    && !used_target.contains(&di)
+                    && let Some(slot) = cols.get_mut(di)
+                {
+                    if norm_title(&d_var.title).is_some()
+                        && let Some(t_var) = t_mv.variables.get(di)
+                    {
+                        warnings.push(format!(
+                            "MultipleVariables table `{}`: donor column `{}` (index {di}) had no header match; mapped positionally to `{}`",
+                            target.id.as_str(),
+                            d_var.title.trim(),
+                            t_var.title.trim()
+                        ));
+                    }
+                    *slot = ColMapTarget::Exact(di);
+                    used_target.insert(di);
+                }
+            }
+
+            return (
+                Self {
+                    cols,
+                    x_injected_at_col0: false,
+                    preserves_cell_shape: false,
+                    transposes_row_subcol: false,
+                    target_table_kind,
+                    converted_col_count: target_cols,
+                },
+                warnings,
+            );
+        }
+
+        let cols = (0..donor_cols).map(|c| if c < target_cols { ColMapTarget::Exact(c) } else { ColMapTarget::Unmappable }).collect();
+        (
+            Self {
+                cols,
+                x_injected_at_col0: false,
+                preserves_cell_shape: false,
+                transposes_row_subcol: false,
+                target_table_kind,
+                converted_col_count: target_cols,
+            },
+            warnings,
+        )
+    }
+
     pub(super) fn build(old_ds: &DataSheet, target: TargetArchetypeKind) -> Self {
         let old_cols = old_ds.archetype.column_count();
         let target_table_kind = target_table_kind_from(target);

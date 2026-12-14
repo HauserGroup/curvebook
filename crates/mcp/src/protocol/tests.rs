@@ -977,6 +977,38 @@ fn dispatch_batch_with_max_response_bytes_rejects_oversized_batch_and_stops_earl
         state.session().document().data_sheet(&curvebook_doc::SheetId::new("should_not_exist")).is_none(),
         "remaining batch items after budget overflow must not be dispatched"
     );
+
+    // CB-1125: with room for the per-id errors, an overflowing batch still answers every id. The
+    // mutating element before the overflow keeps its reply, the overflowing element (which ran) gets
+    // a ResourceLimit error marked executed, and later elements are not run and say so.
+    let create = |id: u64, sheet_id: &str| {
+        json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": "command_run", "arguments": {
+                "command_id": "sheet.createData", "params": { "sheet_id": sheet_id, "title": sheet_id, "kind": "xy" }
+            } }
+        })
+    };
+    let batch = vec![
+        create(10, "before_overflow"),
+        json!({ "jsonrpc": "2.0", "id": 11, "method": "tools/list" }),
+        create(12, "after_overflow"),
+        json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": {} }),
+    ];
+    let reply = super::dispatch_batch_with_max_response_bytes(&batch, &mut state, 8 * 1024).expect("batch reply");
+    let replies = reply.as_array().unwrap_or_else(|| panic!("overflowing batch must still reply with an array: {reply}"));
+    assert!(serde_json::to_vec(&reply).expect("encode").len() <= 8 * 1024);
+    let ids: Vec<&Value> = replies.iter().map(|r| &r["id"]).collect();
+    assert_eq!(ids, [&json!(10), &json!(11), &json!(12)], "every request id must be answered once: {reply}");
+    assert_eq!(replies[0]["result"]["isError"], json!(false), "pre-overflow mutating reply must be kept: {reply}");
+    assert_eq!(replies[1]["error"]["data"]["code"], json!("resource_limit"));
+    assert_eq!(replies[1]["error"]["data"]["details"]["executed"], json!(true));
+    assert_eq!(replies[2]["error"]["data"]["code"], json!("resource_limit"));
+    assert_eq!(replies[2]["error"]["data"]["details"]["executed"], json!(false));
+    assert_eq!(replies[2]["error"]["data"]["retryable"], json!(true));
+    let doc = state.session().document();
+    assert!(doc.data_sheet(&curvebook_doc::SheetId::new("before_overflow")).is_some());
+    assert!(doc.data_sheet(&curvebook_doc::SheetId::new("after_overflow")).is_none(), "elements after the overflow must not run");
 }
 
 #[test]
@@ -1340,6 +1372,16 @@ fn async_tasks_regressions_ttl_cancel_generation_eligibility_and_session_cap() {
     assert!(is_task_eligible_tool("project_recalculate", &json!({})));
     assert!(!is_task_eligible_tool("command_run", &json!({ "command_id": "project.recompute", "params": {} })));
 
+    // CB-1112: a batch is task-eligible only when no step writes files or launches a process,
+    // because a cancelled or conflicting task cannot roll back a file it already wrote.
+    let batch = |ids: &[&str]| json!({ "commands": ids.iter().map(|id| json!({ "command_id": id, "params": {} })).collect::<Vec<_>>() });
+    assert!(is_task_eligible_tool("command_batch", &batch(&["sheet.createData", "project.recalculate"])));
+    assert!(!is_task_eligible_tool("command_batch", &batch(&["project.recalculate", "project.save"])));
+    assert!(!is_task_eligible_tool("command_batch", &batch(&["sheet.createData", "table.exportCsv"])));
+    assert!(!is_task_eligible_tool("command_batch", &batch(&["no.such.command"])));
+    assert!(!is_task_eligible_tool("command_batch", &json!({ "commands": "project.save" })));
+    assert!(!is_task_eligible_tool("command_run", &json!({ "command_id": "project.save", "params": {} })));
+
     let mut state = McpServerState::new();
     let _ = super::dispatch_json_value(
         json!({
@@ -1507,6 +1549,35 @@ fn async_tasks_regressions_ttl_cancel_generation_eligibility_and_session_cap() {
             .expect("poll evicted task");
     assert_eq!(first_poll["result"]["status"], json!("failed"), "oldest unpolled session should be evicted: {first_poll}");
     assert_eq!(first_poll["result"]["error"]["code"], json!("conflict"));
+}
+
+#[test]
+fn async_task_opt_in_on_file_writing_command_batch_runs_synchronously() {
+    // CB-1112: a task-opted `command_batch` with a `project.save` step must not run in a background
+    // task, where a later conflict or cancel would discard the session but keep the written file.
+    let temp = curvebook_testkit::harness::TempDirGuard::new("mcp-async-batch-save").unwrap();
+    let mut state = McpServerState::with_workdir(temp.path()).expect("workdir");
+    state.session_mut().execute("project.new", json!({ "title": "Batch save" })).expect("create project");
+    let created = super::dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "name": "command_batch", "task": { "ttlMs": 60000 },
+                "arguments": { "commands": [
+                    { "command_id": "sheet.createData", "params": { "sheet_id": "batch-sheet", "kind": "column" } },
+                    { "command_id": "project.save", "params": { "path": "batch.curvebook" } }
+                ] }
+            }
+        }),
+        &mut state,
+    )
+    .expect("response");
+    assert!(created["result"].get("taskId").is_none(), "file-writing batch must not become a task: {created}");
+    assert_eq!(created["result"]["isError"], false, "{created}");
+    assert_eq!(state.task_registry().active_count(), 0);
+    assert!(state.session().document().data_sheets.iter().any(|s| s.id.as_str() == "batch-sheet"));
+    assert!(state.session().file_path().is_some_and(|p| p.ends_with("batch.curvebook")));
+    assert!(!state.session().is_dirty());
 }
 
 #[test]

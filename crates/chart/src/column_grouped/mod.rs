@@ -27,9 +27,9 @@ use items::{ItemRenderFlags, render_before_after_connectors_oriented, render_sin
 
 use crate::scene::{ChartError, ChartScene, ChartWarning, SourceCellId};
 use crate::xy::{
-    ChromeAxes, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, configure_plot_rect_for_y_ticks,
-    configure_plot_rect_for_y_ticks_with_bottom, estimate_categorical_x_extra_bottom_pt, estimate_y_preview_span, preview_y_ticks_for_axis,
-    primary_info_sheet_id, render_cartesian_chrome_full, render_legend_and_annotations_with_offset, resolve_data_sheet, summarize_subcells,
+    ChromeAxes, SegmentedAxis, YTickMarginLayout, compute_central_tendency, compute_raw_error_bounds, configure_plot_rect_for_y_ticks,
+    estimate_categorical_x_extra_bottom_pt, estimate_y_preview_span, preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome_full,
+    render_legend_and_annotations_with_offset, resolve_data_sheet, summarize_subcells,
 };
 
 #[derive(Debug, Clone)]
@@ -148,7 +148,13 @@ fn configure_horizontal_plot_rect(
     layout: HorizontalPlotLayout<'_>,
     typography: &curvebook_text::ExportTypography,
 ) -> f64 {
-    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, layout.has_y2, 0.0, layout.legend_reserve, None, layout.tick_positions, typography);
+    configure_plot_rect_for_y_ticks(
+        graph,
+        Some(doc),
+        scene,
+        &YTickMarginLayout { has_y2: layout.has_y2, legend_reserve: layout.legend_reserve, y_ticks: layout.tick_positions, ..Default::default() },
+        typography,
+    );
     let has_y_title = !graph.spec.y_axis.title.trim().is_empty();
     let max_cat_w_pt = layout
         .tick_positions
@@ -202,31 +208,18 @@ fn configure_vertical_plot_rect(
         layout.headroom,
     );
     let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis, typography);
-    configure_plot_rect_for_y_ticks(
-        graph,
-        Some(doc),
-        scene,
-        layout.has_y2,
-        layout.top_extra_pt,
-        layout.legend_reserve,
-        None,
-        &y_preview_ticks,
-        typography,
-    );
+    let mut y_margin_layout = YTickMarginLayout {
+        has_y2: layout.has_y2,
+        top_bracket_extra_pt: layout.top_extra_pt,
+        legend_reserve: layout.legend_reserve,
+        y_ticks: &y_preview_ticks,
+        ..Default::default()
+    };
+    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &y_margin_layout, typography);
     let cat_x_extra_bottom = estimate_categorical_x_extra_bottom_pt(graph, doc, scene.plot_rect_pt.width, layout.tick_positions, typography);
     if cat_x_extra_bottom > 0.0 {
-        configure_plot_rect_for_y_ticks_with_bottom(
-            graph,
-            Some(doc),
-            scene,
-            layout.has_y2,
-            layout.top_extra_pt,
-            cat_x_extra_bottom,
-            layout.legend_reserve,
-            None,
-            &y_preview_ticks,
-            typography,
-        );
+        y_margin_layout.extra_bottom_pt = cat_x_extra_bottom;
+        configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &y_margin_layout, typography);
     }
 }
 
@@ -391,9 +384,7 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
         legend_items.iter().map(|it| it.label.as_str()),
         doc,
         info_id,
-        scene.width_pt,
-        scene.height_pt,
-        has_y2,
+        crate::scales::LegendReserveCanvas { canvas_w_pt: scene.width_pt, canvas_h_pt: scene.height_pt, has_y2 },
         typography,
     );
 
@@ -411,7 +402,13 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
 
     let Some(primary) = primary_opt else {
         if !is_horizontal {
-            configure_plot_rect_for_y_ticks(graph, Some(doc), scene, has_y2, top_extra_pt, legend_reserve, None, &[], typography);
+            configure_plot_rect_for_y_ticks(
+                graph,
+                Some(doc),
+                scene,
+                &YTickMarginLayout { has_y2, top_bracket_extra_pt: top_extra_pt, legend_reserve, ..Default::default() },
+                typography,
+            );
         }
         render_empty_axes(graph, doc, scene, has_y2, typography);
         return Ok(());

@@ -566,6 +566,114 @@ fn render_horizontal_pairwise_brackets(
     }
 }
 
+fn plan_vertical_brackets(
+    resolved: Vec<ResolvedBracket>,
+    bounds: &[RenderedSlotBound],
+    plot_bottom_y: f64,
+    legacy_v1: bool,
+    typography: &ExportTypography,
+) -> Vec<PlannedVerticalBracket> {
+    let mut planned: Vec<PlannedVerticalBracket> = Vec::with_capacity(resolved.len());
+    // Each placed entry stores `(eff_x_lo, eff_x_hi, bar_y, label_top_y, leg_h)`.
+    let mut placed_v: Vec<(f64, f64, f64, f64, f64)> = Vec::with_capacity(resolved.len());
+    let default_label_gap = if legacy_v1 { 3.0_f64 } else { 2.5_f64 };
+    let tier_clearance = if legacy_v1 { 3.5_f64 } else { 4.0_f64 };
+
+    for br in resolved {
+        let metrics = measure_text_pt_with_typography(&br.label, br.font_size_pt, typography, None);
+        let label_w = metrics.width_pt.max(br.font_size_pt * 0.8);
+        let label_h = metrics.height_pt().max(br.font_size_pt);
+        let leg_h = bracket_leg_height(br.style);
+        let cx = 0.5 * (br.x_lo + br.x_hi);
+        let eff_lo = br.x_lo.min(cx - 0.5 * label_w);
+        let eff_hi = br.x_hi.max(cx + 0.5 * label_w);
+
+        let data_top_y = bounds
+            .iter()
+            .filter(|b| b.cat_pt >= br.x_lo - 1.0 && b.cat_pt <= br.x_hi + 1.0)
+            .map(|b| b.val_ext_pt)
+            .fold(f64::INFINITY, f64::min)
+            .min(plot_bottom_y);
+
+        let initial_bar_y = (data_top_y - (leg_h + 3.0)).min(plot_bottom_y - 12.0);
+        let mut bar_y = initial_bar_y;
+        if legacy_v1 {
+            for &(p_lo, p_hi, p_bar_y, p_top_y, _) in &placed_v {
+                if p_hi >= eff_lo - 2.0 && p_lo <= eff_hi + 2.0 {
+                    let clear_prev = (p_top_y - leg_h - tier_clearance).min(p_bar_y - br.step_pt);
+                    bar_y = bar_y.min(clear_prev);
+                }
+            }
+        } else {
+            for _ in 0..=placed_v.len() {
+                let mut bumped = false;
+                let cand_top_y = bar_y - default_label_gap - label_h;
+                let cand_bot_y = bar_y + leg_h;
+                for &(p_lo, p_hi, p_bar_y, p_top_y, p_leg_h) in &placed_v {
+                    if p_hi >= eff_lo - 2.0 && p_lo <= eff_hi + 2.0 {
+                        let p_bot_y = p_bar_y + p_leg_h;
+                        if cand_top_y < p_bot_y + tier_clearance && p_top_y < cand_bot_y + tier_clearance {
+                            let clear_prev = (p_top_y - leg_h - tier_clearance).min(p_bar_y - br.step_pt);
+                            if clear_prev < bar_y - 1e-6 {
+                                bar_y = clear_prev;
+                                bumped = true;
+                            }
+                        }
+                    }
+                }
+                if !bumped {
+                    break;
+                }
+            }
+        }
+        let label_top_y = bar_y - default_label_gap - label_h;
+        placed_v.push((eff_lo, eff_hi, bar_y, label_top_y, leg_h));
+        planned.push(PlannedVerticalBracket { br, initial_bar_y, raw_bar_y: bar_y, label_h });
+    }
+    planned
+}
+
+fn compute_vertical_bracket_compression(planned: &[PlannedVerticalBracket], ceiling_y: f64, legacy_v1: bool) -> ModernBracketLayoutParams {
+    let default_label_gap = if legacy_v1 { 3.0_f64 } else { 2.5_f64 };
+    let tier_clearance = if legacy_v1 { 3.5_f64 } else { 4.0_f64 };
+    let highest_top_y = planned.iter().map(|p| p.raw_bar_y - default_label_gap - p.label_h).fold(f64::INFINITY, f64::min);
+    let min_raw_bar_y = planned.iter().map(|p| p.raw_bar_y).fold(f64::INFINITY, f64::min);
+    let max_label_h = planned.iter().map(|p| p.label_h).fold(0.0_f64, f64::max);
+    let max_font_pt = planned.iter().map(|p| p.br.font_size_pt).fold(0.0_f64, f64::max);
+    let anchor_y = if legacy_v1 {
+        planned.iter().map(|p| p.raw_bar_y).fold(f64::NEG_INFINITY, f64::max)
+    } else {
+        planned.iter().map(|p| p.initial_bar_y).fold(f64::INFINITY, f64::min)
+    };
+
+    let compress = if highest_top_y < ceiling_y && anchor_y > ceiling_y + 6.0 {
+        let prelim_avail = (anchor_y - ceiling_y).max(4.0);
+        let prelim_needed = (anchor_y - highest_top_y).max(prelim_avail);
+        let prelim_c = (prelim_avail / prelim_needed).clamp_or_lo(0.35, 1.0);
+        let est_top_label_h = if legacy_v1 {
+            (max_label_h * prelim_c.sqrt().clamp_or_lo(0.68, 1.0)).max(5.5)
+        } else {
+            (max_font_pt * prelim_c.clamp_or_lo(0.68, 1.0)).max(5.5)
+        };
+        let est_gap = (default_label_gap * prelim_c).max(if legacy_v1 { 1.5 } else { 1.8 });
+        let target_min_bar_y = ceiling_y + est_top_label_h + est_gap;
+        if anchor_y > target_min_bar_y + 2.0 && min_raw_bar_y < target_min_bar_y {
+            let avail_bars = (anchor_y - target_min_bar_y).max(2.0);
+            let needed_bars = (anchor_y - min_raw_bar_y).max(avail_bars);
+            (avail_bars / needed_bars).clamp_or_lo(0.30, 1.0)
+        } else {
+            prelim_c
+        }
+    } else {
+        1.0
+    };
+
+    let leg_scale = compress.clamp_or_lo(if legacy_v1 { 0.5 } else { 0.45 }, 1.0);
+    let font_scale = if legacy_v1 { compress.sqrt().clamp_or_lo(0.68, 1.0) } else { compress.clamp_or_lo(0.68, 1.0) };
+    let label_gap = (default_label_gap * compress).max(if legacy_v1 { 1.5 } else { 1.8 });
+    ModernBracketLayoutParams { anchor_y, ceiling_y, compress, font_scale, label_gap, leg_scale, tier_clearance }
+}
+
 pub(super) fn render_pairwise_brackets_oriented(
     scene: &mut ChartScene,
     graph: &GraphSheet,
@@ -604,120 +712,24 @@ pub(super) fn render_pairwise_brackets_oriented(
 
     let style = crate::resolve_figure_style(doc, &graph.spec);
     let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-
-    // Two-pass vertical bracket layout:
-    // Pass 1 computes unclamped tier Y positions checking both bracket-span and label-width overlap,
-    // without double-counting `label_h`. Pass 2 proportionally compresses tiers if the stack would
-    // otherwise exceed the top ceiling so brackets never collapse onto the same Y coordinate.
-    let mut planned: Vec<PlannedVerticalBracket> = Vec::with_capacity(resolved.len());
-    // Each placed entry stores `(eff_x_lo, eff_x_hi, bar_y, label_top_y, leg_h)`.
-    let mut placed_v: Vec<(f64, f64, f64, f64, f64)> = Vec::with_capacity(resolved.len());
-    let default_label_gap = if legacy_v1 { 3.0_f64 } else { 2.5_f64 };
-    let tier_clearance = if legacy_v1 { 3.5_f64 } else { 4.0_f64 };
-
-    for br in resolved {
-        let metrics = measure_text_pt_with_typography(&br.label, br.font_size_pt, typography, None);
-        let label_w = metrics.width_pt.max(br.font_size_pt * 0.8);
-        let label_h = metrics.height_pt().max(br.font_size_pt);
-        let leg_h = bracket_leg_height(br.style);
-        let cx = 0.5 * (br.x_lo + br.x_hi);
-        let eff_lo = br.x_lo.min(cx - 0.5 * label_w);
-        let eff_hi = br.x_hi.max(cx + 0.5 * label_w);
-
-        let data_top_y = bounds
-            .iter()
-            .filter(|b| b.cat_pt >= br.x_lo - 1.0 && b.cat_pt <= br.x_hi + 1.0)
-            .map(|b| b.val_ext_pt)
-            .fold(f64::INFINITY, f64::min)
-            .min(scene.plot_rect_pt.bottom());
-
-        let initial_bar_y = (data_top_y - (leg_h + 3.0)).min(scene.plot_rect_pt.bottom() - 12.0);
-        let mut bar_y = initial_bar_y;
-        if legacy_v1 {
-            for &(p_lo, p_hi, p_bar_y, p_top_y, _) in &placed_v {
-                if p_hi >= eff_lo - 2.0 && p_lo <= eff_hi + 2.0 {
-                    let clear_prev = (p_top_y - leg_h - tier_clearance).min(p_bar_y - br.step_pt);
-                    bar_y = bar_y.min(clear_prev);
-                }
-            }
-        } else {
-            for _ in 0..=placed_v.len() {
-                let mut bumped = false;
-                let cand_top_y = bar_y - default_label_gap - label_h;
-                let cand_bot_y = bar_y + leg_h;
-                for &(p_lo, p_hi, p_bar_y, p_top_y, p_leg_h) in &placed_v {
-                    if p_hi >= eff_lo - 2.0 && p_lo <= eff_hi + 2.0 {
-                        let p_bot_y = p_bar_y + p_leg_h;
-                        if cand_top_y < p_bot_y + tier_clearance && p_top_y < cand_bot_y + tier_clearance {
-                            let clear_prev = (p_top_y - leg_h - tier_clearance).min(p_bar_y - br.step_pt);
-                            if clear_prev < bar_y - 1e-6 {
-                                bar_y = clear_prev;
-                                bumped = true;
-                            }
-                        }
-                    }
-                }
-                if !bumped {
-                    break;
-                }
-            }
-        }
-        let label_top_y = bar_y - default_label_gap - label_h;
-        placed_v.push((eff_lo, eff_hi, bar_y, label_top_y, leg_h));
-        planned.push(PlannedVerticalBracket { br, initial_bar_y, raw_bar_y: bar_y, label_h });
-    }
-
+    let planned = plan_vertical_brackets(resolved, bounds, scene.plot_rect_pt.bottom(), legacy_v1, typography);
     let ceiling_y = title_floor_y + 3.0;
-    let highest_top_y = planned.iter().map(|p| p.raw_bar_y - default_label_gap - p.label_h).fold(f64::INFINITY, f64::min);
-    let min_raw_bar_y = planned.iter().map(|p| p.raw_bar_y).fold(f64::INFINITY, f64::min);
-    let max_label_h = planned.iter().map(|p| p.label_h).fold(0.0_f64, f64::max);
-    let max_font_pt = planned.iter().map(|p| p.br.font_size_pt).fold(0.0_f64, f64::max);
-    let anchor_y = if legacy_v1 {
-        planned.iter().map(|p| p.raw_bar_y).fold(f64::NEG_INFINITY, f64::max)
-    } else {
-        planned.iter().map(|p| p.initial_bar_y).fold(f64::INFINITY, f64::min)
-    };
-
-    let compress = if highest_top_y < ceiling_y && anchor_y > ceiling_y + 6.0 {
-        let prelim_avail = (anchor_y - ceiling_y).max(4.0);
-        let prelim_needed = (anchor_y - highest_top_y).max(prelim_avail);
-        let prelim_c = (prelim_avail / prelim_needed).clamp_or_lo(0.35, 1.0);
-        let est_top_label_h = if legacy_v1 {
-            (max_label_h * prelim_c.sqrt().clamp_or_lo(0.68, 1.0)).max(5.5)
-        } else {
-            (max_font_pt * prelim_c.clamp_or_lo(0.68, 1.0)).max(5.5)
-        };
-        let est_gap = (default_label_gap * prelim_c).max(if legacy_v1 { 1.5 } else { 1.8 });
-        let target_min_bar_y = ceiling_y + est_top_label_h + est_gap;
-        if anchor_y > target_min_bar_y + 2.0 && min_raw_bar_y < target_min_bar_y {
-            let avail_bars = (anchor_y - target_min_bar_y).max(2.0);
-            let needed_bars = (anchor_y - min_raw_bar_y).max(avail_bars);
-            (avail_bars / needed_bars).clamp_or_lo(0.30, 1.0)
-        } else {
-            prelim_c
-        }
-    } else {
-        1.0
-    };
-
-    let leg_scale = compress.clamp_or_lo(if legacy_v1 { 0.5 } else { 0.45 }, 1.0);
-    let font_scale = if legacy_v1 { compress.sqrt().clamp_or_lo(0.68, 1.0) } else { compress.clamp_or_lo(0.68, 1.0) };
-    let label_gap = (default_label_gap * compress).max(if legacy_v1 { 1.5 } else { 1.8 });
+    let params = compute_vertical_bracket_compression(&planned, ceiling_y, legacy_v1);
 
     if legacy_v1 {
         for item in planned {
-            let font_size_pt = (item.br.font_size_pt * font_scale).max(5.5);
-            let min_bar_y = ceiling_y + font_size_pt + label_gap;
+            let font_size_pt = (item.br.font_size_pt * params.font_scale).max(5.5);
+            let min_bar_y = ceiling_y + font_size_pt + params.label_gap;
             let max_bar_y = (scene.plot_rect_pt.bottom() - 8.0).max(min_bar_y);
-            let bar_y = if compress < 1.0 {
-                let scaled = anchor_y - (anchor_y - item.raw_bar_y) * compress;
+            let bar_y = if params.compress < 1.0 {
+                let scaled = params.anchor_y - (params.anchor_y - item.raw_bar_y) * params.compress;
                 crate::clamp_f64_safe(scaled, min_bar_y, max_bar_y)
             } else {
                 crate::clamp_f64_safe(item.raw_bar_y, min_bar_y, max_bar_y)
             };
 
-            emit_bracket_geometry(&mut scene.primitives, &item.br, bar_y, leg_scale);
-            let label_y = bar_y - label_gap;
+            emit_bracket_geometry(&mut scene.primitives, &item.br, bar_y, params.leg_scale);
+            let label_y = bar_y - params.label_gap;
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: item.br.label,
                 anchor_pt: PointPt::new(0.5 * (item.br.x_lo + item.br.x_hi), label_y),
@@ -730,12 +742,7 @@ pub(super) fn render_pairwise_brackets_oriented(
         return;
     }
 
-    finalize_and_emit_modern_vertical_brackets(
-        scene,
-        planned,
-        ModernBracketLayoutParams { anchor_y, ceiling_y, compress, font_scale, label_gap, leg_scale, tier_clearance },
-        typography,
-    );
+    finalize_and_emit_modern_vertical_brackets(scene, planned, params, typography);
 }
 
 struct PlannedVerticalBracket {

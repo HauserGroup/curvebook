@@ -13,9 +13,9 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, UiIntent, widgets};
 use crate::i18n::tr;
 
 use super::super::helpers::{
-    MediaControlsSpec, StudioButtonSpec, StudioChipOption, StudioDropdownOption, StudioMenuPatchSpec, StudioSegmentedOption, StudioSwitchPatchSpec,
-    StudioTextInputSpec, render_canvas_media_buttons, studio_action_grid, studio_disclosure_button, studio_full_button, studio_menu_patch_row,
-    studio_segmented_patch_row, studio_switch_patch_row, studio_text_input,
+    MediaControlsSpec, StudioButtonSpec, StudioChipOption, StudioCtx, StudioDropdownOption, StudioMenuPatchSpec, StudioSegmentedOption,
+    StudioSwitchPatchSpec, StudioTextInputSpec, render_canvas_media_buttons, studio_action_grid, studio_disclosure_button, studio_full_button,
+    studio_menu_patch_row, studio_segmented_patch_row, studio_switch_patch_row, studio_text_input,
 };
 use super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::GraphInspectorPopup;
@@ -97,8 +97,7 @@ pub(super) fn render_legends_tab(
         .collect();
     studio_menu_patch_row(
         ui,
-        tokens,
-        meta,
+        &mut StudioCtx::new(tokens, meta),
         &mut state.graph_inspector.active_popup,
         &StudioMenuPatchSpec {
             popup_tag: GraphInspectorPopup::LegendPosition,
@@ -300,8 +299,7 @@ pub(super) fn render_annotations_tab(
     ];
     studio_segmented_patch_row(
         ui,
-        tokens,
-        meta,
+        &mut StudioCtx::new(tokens, meta),
         &pw_opts,
         Some(gs.spec.pairwise_display_mode),
         Some(tr(locale, "studio.tip.pairwise_mode")),
@@ -448,8 +446,7 @@ fn render_annotations_advanced_section(
         ];
         studio_segmented_patch_row(
             ui,
-            tokens,
-            meta,
+            &mut StudioCtx::new(tokens, meta),
             &eq_opts,
             Some(active_mode),
             Some(tr(locale, "studio.tip.eq_display_mode")),
@@ -493,8 +490,7 @@ pub(super) fn render_canvas_tab(
     ];
     studio_segmented_patch_row(
         ui,
-        tokens,
-        meta,
+        &mut StudioCtx::new(tokens, meta),
         &fill_opts,
         Some(gs.spec.paper_fill),
         Some(tr(locale, "studio.tip.paper_bg")),
@@ -509,8 +505,7 @@ pub(super) fn render_canvas_tab(
     let preset_tip = tr(locale, "studio.tip.canvas_preset");
     studio_action_grid(
         ui,
-        tokens,
-        meta,
+        &mut StudioCtx::new(tokens, meta),
         2,
         false,
         Some("graph.applyCanvasPreset"),

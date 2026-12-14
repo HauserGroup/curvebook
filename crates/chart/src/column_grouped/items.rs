@@ -27,6 +27,183 @@ use crate::xy::{
 
 pub(crate) const KDE_SAMPLES: usize = 65;
 
+struct BaObsPoint<'a> {
+    slot_idx: usize,
+    col_index: usize,
+    row: usize,
+    subcol: usize,
+    item: &'a CategorySlotItem,
+    val: f64,
+}
+
+struct BaTrajectoryCtx<'a> {
+    override_idx: &'a crate::PointOverrideIndex<'a>,
+    sheet_id: &'a curvebook_doc::SheetId,
+    axes: ConnectorAxes<'a>,
+    clip: RectPt,
+    stroke: StrokePaint,
+    default_marker: Option<MarkerStyle>,
+    is_horizontal: bool,
+}
+
+fn emit_before_after_trajectory(scene: &mut ChartScene, ctx: &BaTrajectoryCtx<'_>, traj: &[BaObsPoint<'_>], ext_per_slot: &mut [f64]) {
+    let mut pts: Vec<(usize, usize, usize, &CategorySlotItem, PointPt, f64)> = Vec::with_capacity(traj.len());
+    for obs in traj {
+        let item = obs.item;
+        let target_val = if !ctx.is_horizontal && item.bind_to_right_y2 { ctx.axes.y2.unwrap_or(ctx.axes.y) } else { ctx.axes.y };
+        let mapped = if ctx.is_horizontal {
+            match (target_val.map_value(obs.val), ctx.axes.x.map_value(item.x_pos)) {
+                (Some((_, px)), Some((_, py))) => Some(PointPt::new(px, py)),
+                _ => None,
+            }
+        } else {
+            match (ctx.axes.x.map_value(item.x_pos), target_val.map_value(obs.val)) {
+                (Some((_, px)), Some((_, py))) => Some(PointPt::new(px, py)),
+                _ => None,
+            }
+        };
+        if let Some(pt) = mapped {
+            if let Some(ext) = ext_per_slot.get_mut(obs.slot_idx) {
+                *ext = if ctx.is_horizontal { ext.max(pt.x) } else { ext.min(pt.y) };
+            }
+            pts.push((obs.col_index, obs.row, obs.subcol, item, pt, obs.val));
+        }
+    }
+    if let [first, rest @ ..] = pts.as_slice()
+        && !rest.is_empty()
+    {
+        let mut cmds = Vec::with_capacity(pts.len());
+        cmds.push(PathCmd::MoveTo(first.4));
+        for &(_, _, _, _, p, _) in rest {
+            cmds.push(PathCmd::LineTo(p));
+        }
+        scene.primitives.push(ScenePrimitive::Path { path: Path2D { commands: cmds }, fill: None, stroke: Some(ctx.stroke), clip: Some(ctx.clip) });
+    }
+    for &(data_col, row, subcol, item, p, val) in &pts {
+        let item_marker = match &item.gdo {
+            GraphicalDataObject::BeforeAfterLines { marker, .. } => *marker,
+            _ => ctx.default_marker,
+        };
+        let Some(m) = item_marker else {
+            continue;
+        };
+        let resolved = if let Some(series_index) = item.override_series_index {
+            let Some(m) = ctx.override_idx.resolve_marker_for_cell(series_index, row, Some(subcol), m) else {
+                continue;
+            };
+            m
+        } else {
+            m
+        };
+        emit_marker(&mut scene.primitives, p, &resolved, Some(ctx.clip));
+        scene.plotted_points.push(PlottedPointMeta {
+            center_pt: p,
+            radius_pt: (resolved.size_pt * 0.5).max(3.0),
+            source_cell: SourceCellId { sheet_id: ctx.sheet_id.clone(), row, col: data_col, subcol },
+            series_label: item.match_label.clone(),
+            value_summary: format_point_value(val),
+        });
+    }
+}
+
+fn emit_grouped_before_after_trajectories(
+    scene: &mut ChartScene,
+    grp_table: &curvebook_doc::GroupedTable,
+    ba_cols: &mut [(usize, &CategorySlotItem)],
+    ctx: &BaTrajectoryCtx<'_>,
+    ext_per_slot: &mut [f64],
+) -> bool {
+    if grp_table.data_sets.len() >= 2 {
+        let mut by_row: BTreeMap<usize, Vec<(usize, &CategorySlotItem)>> = BTreeMap::new();
+        for &(slot_idx, item) in ba_cols.iter() {
+            if let Some(r) = item.row_index {
+                by_row.entry(r).or_default().push((slot_idx, item));
+            }
+        }
+        let mut connected_any = false;
+        for (row, mut row_slots) in by_row {
+            row_slots.sort_by(|(_, a), (_, b)| a.x_pos.total_cmp(&b.x_pos).then_with(|| a.col_index.cmp(&b.col_index)));
+            let distinct_x = row_slots.windows(2).any(|w| matches!(w, [a, b] if (a.1.x_pos - b.1.x_pos).abs() > 1e-6));
+            if row_slots.len() < 2 || !distinct_x {
+                continue;
+            }
+            connected_any = true;
+            if grp_table.subcolumn_mode.is_pre_summarized() {
+                let traj: Vec<BaObsPoint<'_>> = row_slots
+                    .iter()
+                    .filter_map(|&(slot_idx, item)| match &item.payload {
+                        ExtractedKind::PreSummarized { center, .. } if center.is_finite() => {
+                            Some(BaObsPoint { slot_idx, col_index: item.col_index, row, subcol: 0, item, val: *center })
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                emit_before_after_trajectory(scene, ctx, &traj, ext_per_slot);
+            } else {
+                let max_sub = row_slots
+                    .iter()
+                    .map(|(_, it)| grp_table.data_sets.get(it.col_index).and_then(|d| d.cells.get(row)).map_or(0, Vec::len))
+                    .max()
+                    .unwrap_or(0);
+                for subcol in 0..max_sub {
+                    let mut traj = Vec::new();
+                    for &(slot_idx, item) in &row_slots {
+                        if let Some(val) =
+                            grp_table.data_sets.get(item.col_index).and_then(|d| d.cell(row, subcol)).and_then(curvebook_doc::Cell::active_number)
+                        {
+                            traj.push(BaObsPoint { slot_idx, col_index: item.col_index, row, subcol, item, val });
+                        }
+                    }
+                    emit_before_after_trajectory(scene, ctx, &traj, ext_per_slot);
+                }
+            }
+        }
+        if !connected_any {
+            scene.warnings.push(ChartWarning::new(
+                "unsupported_before_after_pairing",
+                "Grouped Before/After lines require distinct category positions across paired columns (e.g. Interleaved or Separated)",
+            ));
+            return false;
+        }
+        return true;
+    }
+
+    ba_cols.sort_by(|(_, a), (_, b)| a.x_pos.total_cmp(&b.x_pos).then_with(|| a.row_index.cmp(&b.row_index)));
+    let distinct_x = ba_cols.windows(2).any(|w| matches!(w, [a, b] if (a.1.x_pos - b.1.x_pos).abs() > 1e-6));
+    if !distinct_x {
+        scene.warnings.push(ChartWarning::new("unsupported_before_after_pairing", "Before/After pairing requires distinct category positions"));
+        return false;
+    }
+    let max_sub = if grp_table.subcolumn_mode.is_pre_summarized() {
+        1
+    } else {
+        ba_cols
+            .iter()
+            .filter_map(|(_, it)| it.row_index.and_then(|r| grp_table.data_sets.get(it.col_index)?.cells.get(r).map(Vec::len)))
+            .max()
+            .unwrap_or(0)
+    };
+    for subcol in 0..max_sub {
+        let mut traj = Vec::new();
+        for &(slot_idx, item) in ba_cols.iter() {
+            let Some(row) = item.row_index else { continue };
+            let val_opt = if grp_table.subcolumn_mode.is_pre_summarized() {
+                match &item.payload {
+                    ExtractedKind::PreSummarized { center, .. } if center.is_finite() => Some(*center),
+                    _ => None,
+                }
+            } else {
+                grp_table.data_sets.get(item.col_index).and_then(|d| d.cell(row, subcol)).and_then(curvebook_doc::Cell::active_number)
+            };
+            if let Some(val) = val_opt {
+                traj.push(BaObsPoint { slot_idx, col_index: item.col_index, row, subcol, item, val });
+            }
+        }
+        emit_before_after_trajectory(scene, ctx, &traj, ext_per_slot);
+    }
+    true
+}
+
 pub(super) fn render_before_after_connectors_oriented(
     scene: &mut ChartScene,
     override_idx: &crate::PointOverrideIndex<'_>,
@@ -56,75 +233,7 @@ pub(super) fn render_before_after_connectors_oriented(
     let clip = scene.plot_rect_pt;
     let stroke = StrokePaint::solid(line_color, width_pt.max(0.75));
     let mut ext_per_slot: Vec<f64> = vec![if is_horizontal { clip.x } else { clip.bottom() }; items.len()];
-
-    struct BaObsPoint<'a> {
-        slot_idx: usize,
-        col_index: usize,
-        row: usize,
-        subcol: usize,
-        item: &'a CategorySlotItem,
-        val: f64,
-    }
-
-    let mut emit_trajectory = |traj: &[BaObsPoint<'_>]| {
-        let mut pts: Vec<(usize, usize, usize, &CategorySlotItem, PointPt, f64)> = Vec::with_capacity(traj.len());
-        for obs in traj {
-            let item = obs.item;
-            let target_val = if !is_horizontal && item.bind_to_right_y2 { axes.y2.unwrap_or(axes.y) } else { axes.y };
-            let mapped = if is_horizontal {
-                match (target_val.map_value(obs.val), axes.x.map_value(item.x_pos)) {
-                    (Some((_, px)), Some((_, py))) => Some(PointPt::new(px, py)),
-                    _ => None,
-                }
-            } else {
-                match (axes.x.map_value(item.x_pos), target_val.map_value(obs.val)) {
-                    (Some((_, px)), Some((_, py))) => Some(PointPt::new(px, py)),
-                    _ => None,
-                }
-            };
-            if let Some(pt) = mapped {
-                if let Some(ext) = ext_per_slot.get_mut(obs.slot_idx) {
-                    *ext = if is_horizontal { ext.max(pt.x) } else { ext.min(pt.y) };
-                }
-                pts.push((obs.col_index, obs.row, obs.subcol, item, pt, obs.val));
-            }
-        }
-        if let [first, rest @ ..] = pts.as_slice()
-            && !rest.is_empty()
-        {
-            let mut cmds = Vec::with_capacity(pts.len());
-            cmds.push(PathCmd::MoveTo(first.4));
-            for &(_, _, _, _, p, _) in rest {
-                cmds.push(PathCmd::LineTo(p));
-            }
-            scene.primitives.push(ScenePrimitive::Path { path: Path2D { commands: cmds }, fill: None, stroke: Some(stroke), clip: Some(clip) });
-        }
-        for &(data_col, row, subcol, item, p, val) in &pts {
-            let item_marker = match &item.gdo {
-                GraphicalDataObject::BeforeAfterLines { marker, .. } => *marker,
-                _ => default_marker,
-            };
-            let Some(m) = item_marker else {
-                continue;
-            };
-            let resolved = if let Some(series_index) = item.override_series_index {
-                let Some(m) = override_idx.resolve_marker_for_cell(series_index, row, Some(subcol), m) else {
-                    continue;
-                };
-                m
-            } else {
-                m
-            };
-            emit_marker(&mut scene.primitives, p, &resolved, Some(clip));
-            scene.plotted_points.push(PlottedPointMeta {
-                center_pt: p,
-                radius_pt: (resolved.size_pt * 0.5).max(3.0),
-                source_cell: SourceCellId { sheet_id: sheet.id.clone(), row, col: data_col, subcol },
-                series_label: item.match_label.clone(),
-                value_summary: format_point_value(val),
-            });
-        }
-    };
+    let traj_ctx = BaTrajectoryCtx { override_idx, sheet_id: &sheet.id, axes, clip, stroke, default_marker, is_horizontal };
 
     match &sheet.archetype {
         TableArchetype::Column(col_table) => {
@@ -138,101 +247,12 @@ pub(super) fn render_before_after_connectors_oriented(
                         traj.push(BaObsPoint { slot_idx, col_index: item.col_index, row, subcol: 0, item, val });
                     }
                 }
-                emit_trajectory(&traj);
+                emit_before_after_trajectory(scene, &traj_ctx, &traj, &mut ext_per_slot);
             }
         }
         TableArchetype::Grouped(grp_table) => {
-            if grp_table.data_sets.len() >= 2 {
-                let mut by_row: BTreeMap<usize, Vec<(usize, &CategorySlotItem)>> = BTreeMap::new();
-                for &(slot_idx, item) in &ba_cols {
-                    if let Some(r) = item.row_index {
-                        by_row.entry(r).or_default().push((slot_idx, item));
-                    }
-                }
-                let mut connected_any = false;
-                for (row, mut row_slots) in by_row {
-                    row_slots.sort_by(|(_, a), (_, b)| a.x_pos.total_cmp(&b.x_pos).then_with(|| a.col_index.cmp(&b.col_index)));
-                    let distinct_x = row_slots.windows(2).any(|w| matches!(w, [a, b] if (a.1.x_pos - b.1.x_pos).abs() > 1e-6));
-                    if row_slots.len() < 2 || !distinct_x {
-                        continue;
-                    }
-                    connected_any = true;
-                    if grp_table.subcolumn_mode.is_pre_summarized() {
-                        let traj: Vec<BaObsPoint<'_>> = row_slots
-                            .iter()
-                            .filter_map(|&(slot_idx, item)| match &item.payload {
-                                ExtractedKind::PreSummarized { center, .. } if center.is_finite() => {
-                                    Some(BaObsPoint { slot_idx, col_index: item.col_index, row, subcol: 0, item, val: *center })
-                                }
-                                _ => None,
-                            })
-                            .collect();
-                        emit_trajectory(&traj);
-                    } else {
-                        let max_sub = row_slots
-                            .iter()
-                            .map(|(_, it)| grp_table.data_sets.get(it.col_index).and_then(|d| d.cells.get(row)).map_or(0, Vec::len))
-                            .max()
-                            .unwrap_or(0);
-                        for subcol in 0..max_sub {
-                            let mut traj = Vec::new();
-                            for &(slot_idx, item) in &row_slots {
-                                if let Some(val) = grp_table
-                                    .data_sets
-                                    .get(item.col_index)
-                                    .and_then(|d| d.cell(row, subcol))
-                                    .and_then(curvebook_doc::Cell::active_number)
-                                {
-                                    traj.push(BaObsPoint { slot_idx, col_index: item.col_index, row, subcol, item, val });
-                                }
-                            }
-                            emit_trajectory(&traj);
-                        }
-                    }
-                }
-                if !connected_any {
-                    scene.warnings.push(ChartWarning::new(
-                        "unsupported_before_after_pairing",
-                        "Grouped Before/After lines require distinct category positions across paired columns (e.g. Interleaved or Separated)",
-                    ));
-                    return;
-                }
-            } else {
-                ba_cols.sort_by(|(_, a), (_, b)| a.x_pos.total_cmp(&b.x_pos).then_with(|| a.row_index.cmp(&b.row_index)));
-                let distinct_x = ba_cols.windows(2).any(|w| matches!(w, [a, b] if (a.1.x_pos - b.1.x_pos).abs() > 1e-6));
-                if !distinct_x {
-                    scene
-                        .warnings
-                        .push(ChartWarning::new("unsupported_before_after_pairing", "Before/After pairing requires distinct category positions"));
-                    return;
-                }
-                let max_sub = if grp_table.subcolumn_mode.is_pre_summarized() {
-                    1
-                } else {
-                    ba_cols
-                        .iter()
-                        .filter_map(|(_, it)| it.row_index.and_then(|r| grp_table.data_sets.get(it.col_index)?.cells.get(r).map(Vec::len)))
-                        .max()
-                        .unwrap_or(0)
-                };
-                for subcol in 0..max_sub {
-                    let mut traj = Vec::new();
-                    for &(slot_idx, item) in &ba_cols {
-                        let Some(row) = item.row_index else { continue };
-                        let val_opt = if grp_table.subcolumn_mode.is_pre_summarized() {
-                            match &item.payload {
-                                ExtractedKind::PreSummarized { center, .. } if center.is_finite() => Some(*center),
-                                _ => None,
-                            }
-                        } else {
-                            grp_table.data_sets.get(item.col_index).and_then(|d| d.cell(row, subcol)).and_then(curvebook_doc::Cell::active_number)
-                        };
-                        if let Some(val) = val_opt {
-                            traj.push(BaObsPoint { slot_idx, col_index: item.col_index, row, subcol, item, val });
-                        }
-                    }
-                    emit_trajectory(&traj);
-                }
+            if !emit_grouped_before_after_trajectories(scene, grp_table, &mut ba_cols, &traj_ctx, &mut ext_per_slot) {
+                return;
             }
         }
         _ => {
@@ -242,7 +262,7 @@ pub(super) fn render_before_after_connectors_oriented(
     }
 
     for &(slot_idx, item) in &ba_cols {
-        if let Some((_, cat_pt)) = axes.x.map_value(item.x_pos) {
+        if let Some((_, cat_pt)) = traj_ctx.axes.x.map_value(item.x_pos) {
             let ext = ext_per_slot.get(slot_idx).copied().unwrap_or(if is_horizontal { clip.x } else { clip.bottom() });
             out_bounds.push(RenderedSlotBound {
                 group_key: item.group_key,

@@ -200,6 +200,7 @@ fn resolve_dialog_target_sheet_id(app: &UiApp) -> Option<String> {
         | ActiveDialog::FormatSelectedPoints { graph_sheet_id }
         | ActiveDialog::InsertModelEquation { graph_sheet_id } => Some(graph_sheet_id),
         ActiveDialog::ApplyStyleFrom { target_graph_id } => Some(target_graph_id),
+        ActiveDialog::ApplyPipeline { target_sheet_id } => Some(target_sheet_id),
         ActiveDialog::PageLayoutComposer { layout_sheet_id } | ActiveDialog::EqualizeScaling { layout_sheet_id } => Some(layout_sheet_id),
         ActiveDialog::CreateGraph { source_sheet_id } | ActiveDialog::RandomSampleRows { source_sheet_id } => source_sheet_id.as_ref(),
         ActiveDialog::Print { sheet_id } => sheet_id.as_ref(),

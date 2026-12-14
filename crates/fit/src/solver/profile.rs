@@ -4,16 +4,13 @@
 //! - Bates, D. M. & Watts, D. G. (1988). *Nonlinear Regression Analysis and Its Applications*. Wiley.
 //! - Seber, G. A. F. & Wild, C. J. (1989). *Nonlinear Regression*. Wiley.
 
-use std::sync::atomic::AtomicBool;
-
 use curvebook_math::linalg::DenseMatrix;
 
 use crate::diagnostics::ProfileStep;
 use crate::error::FitStatus;
-use crate::library::ParametricModel;
 use crate::solver::inference::obs_y_ss;
-use crate::solver::irls::{assign_poisson_irls_weights, poisson_deviance, poisson_deviance_step_halving_reduced};
-use crate::solver::layout::{ObsRecord, ParameterLayout, is_cancelled, project_theta};
+use crate::solver::irls::{PoissonStepHalvingSpec, assign_poisson_irls_weights, poisson_deviance, poisson_deviance_step_halving_reduced};
+use crate::solver::layout::{ObsRecord, ParameterLayout, SolverEvalCtx, is_cancelled, project_theta};
 use crate::solver::lm::{
     LmDampWorkspace, LmStepContext, LmSubproblemFactor, TrStepOutcome, compute_jacobian_subset_ordered, compute_sweep_order, eval_residuals,
     eval_residuals_with_domain_ordered, project_tr_trial, quadratic_pred_num, scaled_l2_norm, stalled_lm_status, update_lm_diag_and_projected_grad,
@@ -57,24 +54,25 @@ fn reduced_projected_grad(
     }
 }
 
+/// Configuration for a reduced-coordinate trust-region LM solve.
+pub(in crate::solver) struct ReducedLmSpec<'a> {
+    pub(in crate::solver) init_sub_theta: &'a [f64],
+    pub(in crate::solver) sub_bounds: &'a [(Option<f64>, Option<f64>)],
+    pub(in crate::solver) max_iters: usize,
+    pub(in crate::solver) require_positive_mean: bool,
+    pub(in crate::solver) rel_layout: Option<&'a ParameterLayout>,
+}
+
 /// Shared Moré (1978) trust-region Levenberg–Marquardt driver for reduced profile and contrast
 /// subproblems, parameterized by `scatter` (mapping reduced `sub_theta` into full `work`) and
 /// `build_jac` (computing the reduced Jacobian at `(obs, work, y_hat, sweep_ref)`).
 ///
-/// `rel_layout` selects relational-feasible projection (see [`reduced_uses_relational_layout`]);
-/// `cancelled` aborts the solve cooperatively, returning `None`.
-#[allow(clippy::too_many_arguments)]
+/// `spec.rel_layout` selects relational-feasible projection (see [`reduced_uses_relational_layout`]);
+/// `eval.cancelled` aborts the solve cooperatively, returning `None`.
 pub(in crate::solver) fn run_reduced_trust_region_lm<FScatter, FJac>(
-    model: &dyn ParametricModel,
-    layout: &ParameterLayout,
-    obs: &[ObsRecord],
+    eval: SolverEvalCtx<'_>,
     work: &mut [f64],
-    init_sub_theta: &[f64],
-    sub_bounds: &[(Option<f64>, Option<f64>)],
-    max_iters: usize,
-    require_positive_mean: bool,
-    rel_layout: Option<&ParameterLayout>,
-    cancelled: Option<&AtomicBool>,
+    spec: &ReducedLmSpec<'_>,
     mut scatter: FScatter,
     mut build_jac: FJac,
 ) -> Option<ReducedLmState>
@@ -82,6 +80,8 @@ where
     FScatter: FnMut(&[f64], &mut [f64]),
     FJac: FnMut(&[ObsRecord], &[f64], &[f64], Option<&[usize]>) -> Option<DenseMatrix>,
 {
+    let SolverEvalCtx { model, layout, obs, cancelled } = eval;
+    let ReducedLmSpec { init_sub_theta, sub_bounds, max_iters, require_positive_mean, rel_layout } = *spec;
     if is_cancelled(cancelled) {
         return None;
     }
@@ -218,58 +218,42 @@ where
     Some(ReducedLmState { y_hat, ss_curr, converged })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(in crate::solver) fn run_reduced_lm_with_domain(
-    model: &dyn ParametricModel,
-    layout: &ParameterLayout,
-    obs: &[ObsRecord],
+    eval: SolverEvalCtx<'_>,
     work: &mut [f64],
     map_indices: &[usize],
     full_bounds: &[(Option<f64>, Option<f64>)],
     max_iters: usize,
     require_positive_mean: bool,
-    cancelled: Option<&AtomicBool>,
 ) -> Option<ReducedLmState> {
-    let rel_layout = reduced_uses_relational_layout(layout, map_indices).then_some(layout);
+    let rel_layout = reduced_uses_relational_layout(eval.layout, map_indices).then_some(eval.layout);
     let sub_bounds: Vec<(Option<f64>, Option<f64>)> = map_indices.iter().map(|&i| full_bounds[i]).collect();
     let init_sub_theta: Vec<f64> = map_indices.iter().map(|&i| work[i]).collect();
+    let spec = ReducedLmSpec { init_sub_theta: &init_sub_theta, sub_bounds: &sub_bounds, max_iters, require_positive_mean, rel_layout };
     run_reduced_trust_region_lm(
-        model,
-        layout,
-        obs,
+        eval,
         work,
-        &init_sub_theta,
-        &sub_bounds,
-        max_iters,
-        require_positive_mean,
-        rel_layout,
-        cancelled,
+        &spec,
         |sub, w| {
             for (&orig, &v) in map_indices.iter().zip(sub.iter()) {
                 w[orig] = v;
             }
         },
         // Compute only the active nuisance columns without perturbing held-fixed parameters (`AUD-03-10`).
-        |cur_obs, w, y_hat, sweep_ref| {
-            compute_jacobian_subset_ordered(model, layout, cur_obs, w, y_hat, full_bounds, map_indices, sweep_ref, cancelled)
-        },
+        |cur_obs, w, y_hat, sweep_ref| compute_jacobian_subset_ordered(eval.with_obs(cur_obs), w, y_hat, full_bounds, map_indices, sweep_ref),
     )
 }
 
 /// Shared reduced Poisson IRLS driver for profile-likelihood and contrast-profile subproblems.
 ///
-/// `rel_layout` and `cancelled` are forwarded to [`run_reduced_trust_region_lm`] and the
+/// `rel_layout` and `eval.cancelled` are forwarded to [`run_reduced_trust_region_lm`] and the
 /// reduced step-halving line search.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::solver) fn run_reduced_poisson_irls<FScatter, FJac>(
-    model: &dyn ParametricModel,
-    layout: &ParameterLayout,
-    obs: &[ObsRecord],
+    eval: SolverEvalCtx<'_>,
     work: &mut Vec<f64>,
     active_indices: &[usize],
     sub_bounds: &[(Option<f64>, Option<f64>)],
     rel_layout: Option<&ParameterLayout>,
-    cancelled: Option<&AtomicBool>,
     mut scatter: FScatter,
     mut build_jac: FJac,
 ) -> Option<(f64, bool)>
@@ -277,6 +261,7 @@ where
     FScatter: FnMut(&[f64], &mut [f64]),
     FJac: FnMut(&[ObsRecord], &[f64], &[f64], Option<&[usize]>) -> Option<DenseMatrix>,
 {
+    let SolverEvalCtx { model, layout, obs, cancelled } = eval;
     if is_cancelled(cancelled) {
         return None;
     }
@@ -301,20 +286,9 @@ where
         }
         let curr_sub: Vec<f64> = active_indices.iter().map(|&i| work[i]).collect();
         let mut trial = work.clone();
-        let Some(state) = run_reduced_trust_region_lm(
-            model,
-            layout,
-            &work_obs,
-            &mut trial,
-            &curr_sub,
-            sub_bounds,
-            80,
-            true,
-            rel_layout,
-            cancelled,
-            &mut scatter,
-            &mut build_jac,
-        ) else {
+        let work_eval = eval.with_obs(&work_obs);
+        let lm_spec = ReducedLmSpec { init_sub_theta: &curr_sub, sub_bounds, max_iters: 80, require_positive_mean: true, rel_layout };
+        let Some(state) = run_reduced_trust_region_lm(work_eval, &mut trial, &lm_spec, &mut scatter, &mut build_jac) else {
             irls_converged = false;
             break;
         };
@@ -333,20 +307,16 @@ where
         }
         // Step-halving line search in reduced coordinates if linearization briefly overshot deviance.
         let trial_sub: Vec<f64> = active_indices.iter().map(|&i| trial[i]).collect();
-        if let Some(hit) = poisson_deviance_step_halving_reduced(
-            model,
-            layout,
-            &work_obs,
-            work,
-            &curr_sub,
-            &trial_sub,
+        let step_spec = PoissonStepHalvingSpec {
+            curr_theta: work,
+            curr_sub: &curr_sub,
+            trial_sub: &trial_sub,
             sub_bounds,
             curr_dev,
-            sweep_ref,
+            sweep_order: sweep_ref,
             rel_layout,
-            cancelled,
-            &mut scatter,
-        ) {
+        };
+        if let Some(hit) = poisson_deviance_step_halving_reduced(work_eval, &step_spec, &mut scatter) {
             let rel_change = (curr_dev - hit.deviance).abs() / curr_dev.max(1.0);
             *work = hit.theta;
             curr_y_hat = hit.y_hat;
@@ -471,79 +441,64 @@ impl<'a> ProfileTarget<'a> {
 /// Returns the profile sum of squares `S~(theta_k)` of Bates & Watts (1988) along with
 /// reduced-LM convergence status via [`run_reduced_lm_with_domain`] (Moré 1978 trust-region
 /// gain-ratio step acceptance and `ftol`/`xtol`/`gtol` stopping).
-#[allow(clippy::too_many_arguments)]
 pub(in crate::solver) fn solve_profile_subproblem(
-    model: &dyn ParametricModel,
-    layout: &ParameterLayout,
-    obs: &[ObsRecord],
+    eval: SolverEvalCtx<'_>,
     seed: &[f64],
     fixed_idx: usize,
     fixed_val: f64,
     extra_fixed: &[usize],
     ss_within: f64,
-    cancelled: Option<&AtomicBool>,
 ) -> Option<ProfileStep> {
-    if is_cancelled(cancelled) {
+    if is_cancelled(eval.cancelled) {
         return None;
     }
-    let mut target = ProfileTarget::new(layout, seed, fixed_idx, fixed_val, extra_fixed)?;
+    let mut target = ProfileTarget::new(eval.layout, seed, fixed_idx, fixed_val, extra_fixed)?;
     if target.map_indices.is_empty() {
-        let (_, _, ss) = eval_residuals(model, target.eval_layout.as_ref(), obs, &target.params)?;
+        let (_, _, ss) = eval_residuals(eval.model, target.eval_layout.as_ref(), eval.obs, &target.params)?;
         return Some(ProfileStep { objective: ss + ss_within, theta: target.into_full_theta(), converged: true });
     }
     let state = run_reduced_lm_with_domain(
-        model,
-        target.eval_layout.as_ref(),
-        obs,
+        eval.with_layout(target.eval_layout.as_ref()),
         &mut target.params,
         &target.map_indices,
         &target.bounds,
         200,
         false,
-        cancelled,
     )?;
     Some(ProfileStep { objective: state.ss_curr + ss_within, theta: target.into_full_theta(), converged: state.converged })
 }
 
 /// Optimize the remaining free nuisance parameters under Poisson deviance with `theta[fixed_idx] = fixed_val`
 /// (and any `extra_fixed` unstable indices) held constant via reduced IRLS + deviance monotonicity guard.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::solver) fn solve_profile_subproblem_poisson(
-    model: &dyn ParametricModel,
-    layout: &ParameterLayout,
-    obs: &[ObsRecord],
+    eval: SolverEvalCtx<'_>,
     seed: &[f64],
     fixed_idx: usize,
     fixed_val: f64,
     extra_fixed: &[usize],
-    cancelled: Option<&AtomicBool>,
 ) -> Option<ProfileStep> {
-    if is_cancelled(cancelled) {
+    if is_cancelled(eval.cancelled) {
         return None;
     }
-    let mut target = ProfileTarget::new(layout, seed, fixed_idx, fixed_val, extra_fixed)?;
+    let mut target = ProfileTarget::new(eval.layout, seed, fixed_idx, fixed_val, extra_fixed)?;
     let sub_bounds: Vec<(Option<f64>, Option<f64>)> = target.map_indices.iter().map(|&i| target.bounds[i]).collect();
     let map_indices = &target.map_indices;
     let full_bounds = &target.bounds;
     let eval_layout = target.eval_layout.as_ref();
+    let target_eval = eval.with_layout(eval_layout);
     let rel_layout = reduced_uses_relational_layout(eval_layout, map_indices).then_some(eval_layout);
     let (dev, converged) = run_reduced_poisson_irls(
-        model,
-        eval_layout,
-        obs,
+        target_eval,
         &mut target.params,
         map_indices,
         &sub_bounds,
         rel_layout,
-        cancelled,
         |sub, w| {
             for (&orig, &v) in map_indices.iter().zip(sub.iter()) {
                 w[orig] = v;
             }
         },
-        |cur_obs, w, y_hat, sweep_ref| {
-            compute_jacobian_subset_ordered(model, eval_layout, cur_obs, w, y_hat, full_bounds, map_indices, sweep_ref, cancelled)
-        },
+        |cur_obs, w, y_hat, sweep_ref| compute_jacobian_subset_ordered(target_eval.with_obs(cur_obs), w, y_hat, full_bounds, map_indices, sweep_ref),
     )?;
     Some(ProfileStep { objective: dev, theta: target.into_full_theta(), converged })
 }
@@ -551,6 +506,7 @@ pub(in crate::solver) fn solve_profile_subproblem_poisson(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library::ParametricModel;
     use crate::solver::layout::build_observations;
     use crate::types::{DataPoint, DatasetSeries, EquationCategory, HookContext};
     use curvebook_doc::WeightingScheme;
@@ -606,7 +562,8 @@ mod tests {
         // Hold `a = 10.0` fixed and optimize `b` starting close to the implicit domain wall `b > 1.0`
         // (true unconstrained slope is 0.9, so the projected gradient is strongly nonzero at `b -> 1+`).
         let mut work = vec![10.0, 1.0 + 1e-4];
-        let state = run_reduced_lm_with_domain(&model, &layout, &obs, &mut work, &[1], &full_bounds, 50, false, None).expect("reduced lm state");
+        let state = run_reduced_lm_with_domain(SolverEvalCtx::new(&model, &layout, &obs, None), &mut work, &[1], &full_bounds, 50, false)
+            .expect("reduced lm state");
         assert!(
             !state.converged,
             "reduced LM collapsing at implicit domain wall with nonzero projected gradient must not report converged=true (work={work:?})"

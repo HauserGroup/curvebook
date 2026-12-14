@@ -185,9 +185,9 @@ fn write_outlined_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
             ctx.total_path_commands = ctx
                 .total_path_commands
                 .checked_add(glyph.commands.len())
-                .ok_or_else(|| SvgError::InvalidScene { message: format!("SVG path command count overflows maximum {MAX_SVG_PATH_COMMANDS}") })?;
+                .ok_or_else(|| SvgError::ResourceLimit { message: format!("SVG path command count overflows maximum {MAX_SVG_PATH_COMMANDS}") })?;
             if ctx.total_path_commands > MAX_SVG_PATH_COMMANDS {
-                return Err(SvgError::InvalidScene {
+                return Err(SvgError::ResourceLimit {
                     message: format!("SVG cumulative path command count {} exceeds maximum {MAX_SVG_PATH_COMMANDS}", ctx.total_path_commands),
                 });
             }

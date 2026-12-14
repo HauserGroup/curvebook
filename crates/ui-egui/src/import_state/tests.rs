@@ -1,7 +1,10 @@
-use curvebook_doc::{CellCoord, DataSheet, TableArchetype};
+use curvebook_doc::{CellCoord, DataSheet, SubcolumnMode, TableArchetype};
 
+use super::preview_eval::parse_plate_cell_opt;
 use super::*;
+use crate::UiApp;
 use crate::egui_shell::UiIntentOutcome;
+use crate::i18n::LocalePreset;
 
 #[test]
 fn delta_ui_1_2_7_import_preview_plate_window_and_raw_filter() {

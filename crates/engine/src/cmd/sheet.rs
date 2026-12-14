@@ -1,5 +1,6 @@
 //! Sheet creation, renaming, deletion, duplication, pipeline cloning, freezing, reordering, and selection commands.
 
+mod apply_pipeline;
 mod clone_family;
 mod create_delete;
 mod floating_notes;
@@ -7,6 +8,8 @@ mod order_extract;
 #[cfg(test)]
 mod tests;
 
+pub use apply_pipeline::ApplyPipelineParams;
+pub(crate) use apply_pipeline::exec_sheet_apply_pipeline;
 pub use clone_family::{ClonePipelineParams, DuplicateFamilyParams, DuplicateSheetParams};
 pub(crate) use clone_family::{exec_sheet_clone_pipeline, exec_sheet_duplicate, exec_sheet_duplicate_family};
 pub use create_delete::{

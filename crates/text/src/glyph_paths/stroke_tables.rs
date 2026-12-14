@@ -1,0 +1,1050 @@
+use super::is_below_combining_mark;
+use super::stroke_geom::{StrokeItem, arc, make_circle_cw_yup};
+
+/// Return `true` when the cleanroom vector outline generator has an explicit glyph recipe for
+/// `ch` (rather than falling back to a generic missing-glyph rectangle).
+#[must_use]
+pub fn has_cleanroom_vector_outline(ch: char) -> bool {
+    try_build_glyph_strokes(ch).is_some()
+}
+
+pub(super) fn build_glyph_strokes(ch: char) -> Vec<StrokeItem> {
+    if let Some(items) = try_build_glyph_strokes(ch) {
+        return items;
+    }
+    // Fallback box for arbitrary unmapped glyphs
+    vec![StrokeItem::Ring(vec![(0.12, 0.04), (0.12, 0.68), (0.88, 0.68), (0.88, 0.04)])]
+}
+
+fn try_build_glyph_strokes(ch: char) -> Option<Vec<StrokeItem>> {
+    if let Some(items) = ascii_upper_strokes(ch) {
+        return Some(items);
+    }
+    if let Some(items) = ascii_lower_strokes(ch) {
+        return Some(items);
+    }
+    if let Some(items) = ascii_digit_punct_strokes(ch) {
+        return Some(items);
+    }
+    if let Some(items) = greek_upper_strokes(ch) {
+        return Some(items);
+    }
+    if let Some(items) = greek_lower_strokes(ch) {
+        return Some(items);
+    }
+    if let Some(items) = math_symbol_strokes(ch) {
+        return Some(items);
+    }
+    if let Some(items) = sub_super_strokes(ch) {
+        return Some(items);
+    }
+    if let Some(items) = latin_extended_strokes(ch) {
+        return Some(items);
+    }
+    if let Some(items) = cyrillic_strokes(ch) {
+        return Some(items);
+    }
+    combining_diacritic_strokes(ch)
+}
+
+#[derive(Clone, Copy)]
+enum DiacriticKind {
+    Grave,
+    Acute,
+    Circumflex,
+    Tilde,
+    Macron,
+    Breve,
+    DotAbove,
+    Diaeresis,
+    RingAbove,
+    DoubleAcute,
+    Caron,
+    Cedilla,
+    Ogonek,
+    DotBelow,
+    RingBelow,
+    MacronBelow,
+}
+
+fn diacritic_strokes(kind: DiacriticKind, y_shift: f64) -> Vec<StrokeItem> {
+    use StrokeItem::{Dot, Open, Ring};
+    let shift = |pts: Vec<(f64, f64)>| -> Vec<(f64, f64)> { pts.into_iter().map(|(x, y)| (x, y + y_shift)).collect() };
+    match kind {
+        DiacriticKind::Grave => vec![Open(shift(vec![(0.36, 0.78), (0.58, 0.62)]))],
+        DiacriticKind::Acute => vec![Open(shift(vec![(0.64, 0.78), (0.42, 0.62)]))],
+        DiacriticKind::Circumflex => vec![Open(shift(vec![(0.28, 0.62), (0.50, 0.78), (0.72, 0.62)]))],
+        DiacriticKind::Tilde => vec![Open(shift(vec![(0.24, 0.66), (0.38, 0.74), (0.62, 0.62), (0.76, 0.70)]))],
+        DiacriticKind::Macron => vec![Open(shift(vec![(0.24, 0.68), (0.76, 0.68)]))],
+        DiacriticKind::Breve => vec![Open(shift(arc(0.50, 0.76, 0.24, 0.14, 195.0, 345.0, 6)))],
+        DiacriticKind::DotAbove => vec![Dot(0.50, 0.68 + y_shift, 1.15)],
+        DiacriticKind::Diaeresis => vec![Dot(0.32, 0.68 + y_shift, 1.05), Dot(0.68, 0.68 + y_shift, 1.05)],
+        DiacriticKind::RingAbove => vec![Ring(shift(arc(0.50, 0.68, 0.14, 0.09, 0.0, 360.0, 8)))],
+        DiacriticKind::DoubleAcute => {
+            vec![Open(shift(vec![(0.46, 0.78), (0.30, 0.62)])), Open(shift(vec![(0.72, 0.78), (0.56, 0.62)]))]
+        }
+        DiacriticKind::Caron => vec![Open(shift(vec![(0.28, 0.78), (0.50, 0.62), (0.72, 0.78)]))],
+        DiacriticKind::Cedilla => vec![Open(vec![(0.52, 0.0), (0.50, -0.10), (0.62, -0.14), (0.56, -0.22), (0.42, -0.22)])],
+        DiacriticKind::Ogonek => vec![Open(vec![(0.70, 0.0), (0.60, -0.14), (0.74, -0.22), (0.86, -0.18)])],
+        DiacriticKind::DotBelow => vec![Dot(0.50, -0.14, 1.10)],
+        DiacriticKind::RingBelow => vec![Ring(arc(0.50, -0.14, 0.13, 0.08, 0.0, 360.0, 8))],
+        DiacriticKind::MacronBelow => vec![Open(vec![(0.24, -0.14), (0.76, -0.14)])],
+    }
+}
+
+fn combining_diacritic_strokes(ch: char) -> Option<Vec<StrokeItem>> {
+    use DiacriticKind as D;
+    use StrokeItem::{Open, Ring};
+    let kind = match ch {
+        '\u{0300}' => D::Grave,
+        '\u{0301}' => D::Acute,
+        '\u{0302}' => D::Circumflex,
+        '\u{0303}' => D::Tilde,
+        '\u{0304}' | '\u{0305}' => D::Macron,
+        '\u{0306}' => D::Breve,
+        '\u{0307}' => D::DotAbove,
+        '\u{0308}' => D::Diaeresis,
+        '\u{030A}' => D::RingAbove,
+        '\u{030B}' => D::DoubleAcute,
+        '\u{030C}' => D::Caron,
+        '\u{0323}' => D::DotBelow,
+        '\u{0325}' => D::RingBelow,
+        '\u{0327}' => D::Cedilla,
+        '\u{0328}' => D::Ogonek,
+        '\u{0331}' | '\u{0332}' => D::MacronBelow,
+        '\u{0309}' | '\u{0313}'..='\u{0315}' => return Some(vec![Open(arc(0.50, 0.70, 0.16, 0.10, 0.0, 220.0, 6))]),
+        '\u{030D}' | '\u{030E}' => return Some(vec![Open(vec![(0.50, 0.62), (0.50, 0.78)])]),
+        '\u{030F}' => return Some(vec![Open(vec![(0.30, 0.78), (0.48, 0.62)]), Open(vec![(0.54, 0.78), (0.72, 0.62)])]),
+        '\u{0311}' => return Some(vec![Open(arc(0.50, 0.64, 0.24, 0.14, 15.0, 165.0, 6))]),
+        '\u{0334}'..='\u{0338}' => return Some(vec![Open(vec![(0.20, 0.26), (0.80, 0.44)])]),
+        '\u{0300}'..='\u{036F}' => {
+            return Some(if is_below_combining_mark(ch) {
+                vec![Open(vec![(0.28, -0.14), (0.72, -0.14)])]
+            } else {
+                vec![Ring(arc(0.50, 0.68, 0.14, 0.08, 0.0, 360.0, 6))]
+            });
+        }
+        _ => return None,
+    };
+    Some(diacritic_strokes(kind, 0.0))
+}
+
+fn latin_decomposed(ch: char) -> Option<(char, DiacriticKind, bool)> {
+    use DiacriticKind as D;
+    let spec = match ch {
+        'À' => ('A', D::Grave, true),
+        'Á' => ('A', D::Acute, true),
+        'Â' => ('A', D::Circumflex, true),
+        'Ã' => ('A', D::Tilde, true),
+        'Ä' => ('A', D::Diaeresis, true),
+        'Ç' => ('C', D::Cedilla, false),
+        'È' => ('E', D::Grave, true),
+        'É' => ('E', D::Acute, true),
+        'Ê' => ('E', D::Circumflex, true),
+        'Ë' => ('E', D::Diaeresis, true),
+        'Ì' => ('I', D::Grave, true),
+        'Í' => ('I', D::Acute, true),
+        'Î' => ('I', D::Circumflex, true),
+        'Ï' => ('I', D::Diaeresis, true),
+        'Ñ' => ('N', D::Tilde, true),
+        'Ò' => ('O', D::Grave, true),
+        'Ó' => ('O', D::Acute, true),
+        'Ô' => ('O', D::Circumflex, true),
+        'Õ' => ('O', D::Tilde, true),
+        'Ö' => ('O', D::Diaeresis, true),
+        'Ù' => ('U', D::Grave, true),
+        'Ú' => ('U', D::Acute, true),
+        'Û' => ('U', D::Circumflex, true),
+        'Ü' => ('U', D::Diaeresis, true),
+        'Ý' => ('Y', D::Acute, true),
+        'à' => ('a', D::Grave, false),
+        'á' => ('a', D::Acute, false),
+        'â' => ('a', D::Circumflex, false),
+        'ã' => ('a', D::Tilde, false),
+        'ä' => ('a', D::Diaeresis, false),
+        'å' => ('a', D::RingAbove, false),
+        'ç' => ('c', D::Cedilla, false),
+        'è' => ('e', D::Grave, false),
+        'é' => ('e', D::Acute, false),
+        'ê' => ('e', D::Circumflex, false),
+        'ë' => ('e', D::Diaeresis, false),
+        'ì' => ('\u{0131}', D::Grave, false),
+        'í' => ('\u{0131}', D::Acute, false),
+        'î' => ('\u{0131}', D::Circumflex, false),
+        'ï' => ('\u{0131}', D::Diaeresis, false),
+        'ñ' => ('n', D::Tilde, false),
+        'ò' => ('o', D::Grave, false),
+        'ó' => ('o', D::Acute, false),
+        'ô' => ('o', D::Circumflex, false),
+        'õ' => ('o', D::Tilde, false),
+        'ö' => ('o', D::Diaeresis, false),
+        'ù' => ('u', D::Grave, false),
+        'ú' => ('u', D::Acute, false),
+        'û' => ('u', D::Circumflex, false),
+        'ü' => ('u', D::Diaeresis, false),
+        'ý' => ('y', D::Acute, false),
+        'ÿ' => ('y', D::Diaeresis, false),
+        // Latin Extended-A (`0x0100..=0x017F`)
+        'Ā' => ('A', D::Macron, true),
+        'ā' => ('a', D::Macron, false),
+        'Ă' => ('A', D::Breve, true),
+        'ă' => ('a', D::Breve, false),
+        'Ą' => ('A', D::Ogonek, false),
+        'ą' => ('a', D::Ogonek, false),
+        'Ć' => ('C', D::Acute, true),
+        'ć' => ('c', D::Acute, false),
+        'Ĉ' => ('C', D::Circumflex, true),
+        'ĉ' => ('c', D::Circumflex, false),
+        'Ċ' => ('C', D::DotAbove, true),
+        'ċ' => ('c', D::DotAbove, false),
+        'Č' => ('C', D::Caron, true),
+        'č' => ('c', D::Caron, false),
+        'Ď' => ('D', D::Caron, true),
+        'ď' => ('d', D::Caron, true),
+        'Ē' => ('E', D::Macron, true),
+        'ē' => ('e', D::Macron, false),
+        'Ĕ' => ('E', D::Breve, true),
+        'ĕ' => ('e', D::Breve, false),
+        'Ė' => ('E', D::DotAbove, true),
+        'ė' => ('e', D::DotAbove, false),
+        'Ę' => ('E', D::Ogonek, false),
+        'ę' => ('e', D::Ogonek, false),
+        'Ě' => ('E', D::Caron, true),
+        'ě' => ('e', D::Caron, false),
+        'Ĝ' => ('G', D::Circumflex, true),
+        'ĝ' => ('g', D::Circumflex, false),
+        'Ğ' => ('G', D::Breve, true),
+        'ğ' => ('g', D::Breve, false),
+        'Ġ' => ('G', D::DotAbove, true),
+        'ġ' => ('g', D::DotAbove, false),
+        'Ģ' => ('G', D::Cedilla, false),
+        'ģ' => ('g', D::Cedilla, false),
+        'Ĥ' => ('H', D::Circumflex, true),
+        'ĥ' => ('h', D::Circumflex, true),
+        'Ĩ' => ('I', D::Tilde, true),
+        'ĩ' => ('\u{0131}', D::Tilde, false),
+        'Ī' => ('I', D::Macron, true),
+        'ī' => ('\u{0131}', D::Macron, false),
+        'Ĭ' => ('I', D::Breve, true),
+        'ĭ' => ('\u{0131}', D::Breve, false),
+        'Į' => ('I', D::Ogonek, false),
+        'į' => ('\u{0131}', D::Ogonek, false),
+        'İ' => ('I', D::DotAbove, true),
+        'Ĵ' => ('J', D::Circumflex, true),
+        'ĵ' => ('\u{0237}', D::Circumflex, false),
+        'Ķ' => ('K', D::Cedilla, false),
+        'ķ' => ('k', D::Cedilla, false),
+        'Ĺ' => ('L', D::Acute, true),
+        'ĺ' => ('l', D::Acute, true),
+        'Ļ' => ('L', D::Cedilla, false),
+        'ļ' => ('l', D::Cedilla, false),
+        'Ľ' => ('L', D::Caron, true),
+        'ľ' => ('l', D::Caron, true),
+        'Ń' => ('N', D::Acute, true),
+        'ń' => ('n', D::Acute, false),
+        'Ņ' => ('N', D::Cedilla, false),
+        'ņ' => ('n', D::Cedilla, false),
+        'Ň' => ('N', D::Caron, true),
+        'ň' => ('n', D::Caron, false),
+        'Ō' => ('O', D::Macron, true),
+        'ō' => ('o', D::Macron, false),
+        'Ŏ' => ('O', D::Breve, true),
+        'ŏ' => ('o', D::Breve, false),
+        'Ő' => ('O', D::DoubleAcute, true),
+        'ő' => ('o', D::DoubleAcute, false),
+        'Ŕ' => ('R', D::Acute, true),
+        'ŕ' => ('r', D::Acute, false),
+        'Ŗ' => ('R', D::Cedilla, false),
+        'ŗ' => ('r', D::Cedilla, false),
+        'Ř' => ('R', D::Caron, true),
+        'ř' => ('r', D::Caron, false),
+        'Ś' => ('S', D::Acute, true),
+        'ś' => ('s', D::Acute, false),
+        'Ŝ' => ('S', D::Circumflex, true),
+        'ŝ' => ('s', D::Circumflex, false),
+        'Ş' => ('S', D::Cedilla, false),
+        'ş' => ('s', D::Cedilla, false),
+        'Š' => ('S', D::Caron, true),
+        'š' => ('s', D::Caron, false),
+        'Ţ' => ('T', D::Cedilla, false),
+        'ţ' => ('t', D::Cedilla, false),
+        'Ť' => ('T', D::Caron, true),
+        'ť' => ('t', D::Caron, true),
+        'Ũ' => ('U', D::Tilde, true),
+        'ũ' => ('u', D::Tilde, false),
+        'Ū' => ('U', D::Macron, true),
+        'ū' => ('u', D::Macron, false),
+        'Ŭ' => ('U', D::Breve, true),
+        'ŭ' => ('u', D::Breve, false),
+        'Ů' => ('U', D::RingAbove, true),
+        'ů' => ('u', D::RingAbove, false),
+        'Ű' => ('U', D::DoubleAcute, true),
+        'ű' => ('u', D::DoubleAcute, false),
+        'Ų' => ('U', D::Ogonek, false),
+        'ų' => ('u', D::Ogonek, false),
+        'Ŵ' => ('W', D::Circumflex, true),
+        'ŵ' => ('w', D::Circumflex, false),
+        'Ŷ' => ('Y', D::Circumflex, true),
+        'ŷ' => ('y', D::Circumflex, false),
+        'Ÿ' => ('Y', D::Diaeresis, true),
+        'Ź' => ('Z', D::Acute, true),
+        'ź' => ('z', D::Acute, false),
+        'Ż' => ('Z', D::DotAbove, true),
+        'ż' => ('z', D::DotAbove, false),
+        'Ž' => ('Z', D::Caron, true),
+        'ž' => ('z', D::Caron, false),
+        _ => return None,
+    };
+    Some(spec)
+}
+
+fn latin_extended_strokes(ch: char) -> Option<Vec<StrokeItem>> {
+    use StrokeItem::{Dot, Open, Ring};
+    if let Some((base, kind, tall)) = latin_decomposed(ch) {
+        let mut strokes = build_glyph_strokes(base);
+        strokes.extend(diacritic_strokes(kind, if tall { 0.20 } else { 0.0 }));
+        return Some(strokes);
+    }
+    let items = match ch {
+        '\u{0131}' => vec![Open(vec![(0.50, 0.0), (0.50, 0.50)])],
+        '\u{0237}' => vec![Open(chain(vec![(0.60, 0.50), (0.60, -0.04)], arc(0.32, -0.04, 0.28, 0.16, 0.0, -145.0, 6), vec![]))],
+        '¡' => vec![Dot(0.50, 0.56, 1.2), Open(vec![(0.50, 0.40), (0.50, -0.10)])],
+        '¢' => vec![Open(arc(0.54, 0.26, 0.40, 0.26, 40.0, 320.0, 12)), Open(vec![(0.54, -0.08), (0.54, 0.60)])],
+        '£' => vec![
+            Open(chain(arc(0.56, 0.56, 0.28, 0.16, 20.0, 200.0, 8), vec![(0.28, 0.0), (0.86, 0.0)], vec![])),
+            Open(vec![(0.14, 0.34), (0.64, 0.34)]),
+        ],
+        '¤' => vec![
+            Ring(arc(0.50, 0.36, 0.26, 0.24, 0.0, 360.0, 12)),
+            Open(vec![(0.20, 0.10), (0.32, 0.20)]),
+            Open(vec![(0.80, 0.10), (0.68, 0.20)]),
+            Open(vec![(0.20, 0.62), (0.32, 0.52)]),
+            Open(vec![(0.80, 0.62), (0.68, 0.52)]),
+        ],
+        '¥' => vec![
+            Open(vec![(0.10, 0.72), (0.50, 0.36), (0.90, 0.72)]),
+            Open(vec![(0.50, 0.36), (0.50, 0.0)]),
+            Open(vec![(0.16, 0.32), (0.84, 0.32)]),
+            Open(vec![(0.16, 0.18), (0.84, 0.18)]),
+        ],
+        '¦' => vec![Open(vec![(0.50, 0.72), (0.50, 0.42)]), Open(vec![(0.50, 0.30), (0.50, 0.0)])],
+        '¨' => diacritic_strokes(DiacriticKind::Diaeresis, 0.0),
+        'ª' => {
+            vec![Ring(arc(0.50, 0.56, 0.20, 0.14, 0.0, 360.0, 10)), Open(vec![(0.70, 0.68), (0.70, 0.42)]), Open(vec![(0.22, 0.32), (0.78, 0.32)])]
+        }
+        '«' => vec![Open(vec![(0.48, 0.46), (0.14, 0.26), (0.48, 0.06)]), Open(vec![(0.86, 0.46), (0.52, 0.26), (0.86, 0.06)])],
+        '¬' => vec![Open(vec![(0.12, 0.44), (0.88, 0.44), (0.88, 0.18)])],
+        '\u{00AD}' => vec![Open(vec![(0.20, 0.30), (0.80, 0.30)])],
+        '¯' => diacritic_strokes(DiacriticKind::Macron, 0.06),
+        '´' => diacritic_strokes(DiacriticKind::Acute, 0.0),
+        '¶' => vec![
+            Open(vec![(0.60, 0.0), (0.60, 0.72), (0.88, 0.72)]),
+            Open(vec![(0.80, 0.0), (0.80, 0.72)]),
+            Open(arc(0.54, 0.54, 0.32, 0.18, 90.0, 270.0, 8)),
+        ],
+        '¸' => vec![Open(vec![(0.52, 0.08), (0.50, -0.02), (0.62, -0.06), (0.56, -0.14), (0.42, -0.14)])],
+        'º' => vec![Ring(arc(0.50, 0.56, 0.22, 0.14, 0.0, 360.0, 10)), Open(vec![(0.22, 0.32), (0.78, 0.32)])],
+        '»' => vec![Open(vec![(0.14, 0.46), (0.48, 0.26), (0.14, 0.06)]), Open(vec![(0.52, 0.46), (0.86, 0.26), (0.52, 0.06)])],
+        '¼' | '½' | '¾' => vec![Open(vec![(0.16, 0.04), (0.84, 0.68)]), Dot(0.26, 0.56, 1.25), Dot(0.74, 0.16, 1.25)],
+        '¿' => vec![Dot(0.50, 0.56, 1.2), Open(chain(vec![(0.50, 0.38)], arc(0.52, 0.08, 0.36, 0.18, 135.0, -45.0, 8), vec![]))],
+        'Æ' => vec![
+            Open(vec![(0.06, 0.0), (0.44, 0.72), (0.44, 0.0)]),
+            Open(vec![(0.18, 0.26), (0.44, 0.26)]),
+            Open(vec![(0.92, 0.72), (0.44, 0.72)]),
+            Open(vec![(0.44, 0.38), (0.84, 0.38)]),
+            Open(vec![(0.44, 0.0), (0.92, 0.0)]),
+        ],
+        'æ' => vec![
+            Ring(arc(0.28, 0.22, 0.22, 0.18, 0.0, 360.0, 10)),
+            Open(vec![(0.50, 0.0), (0.50, 0.50)]),
+            Open(vec![(0.50, 0.26), (0.94, 0.26)]),
+            Open(arc(0.72, 0.26, 0.22, 0.24, 0.0, 320.0, 10)),
+        ],
+        'Ð' | 'Đ' => {
+            let mut d = build_glyph_strokes('D');
+            d.push(Open(vec![(0.02, 0.36), (0.38, 0.36)]));
+            d
+        }
+        'ð' => vec![
+            Ring(arc(0.50, 0.24, 0.36, 0.24, 0.0, 360.0, 12)),
+            Open(arc(0.50, 0.44, 0.36, 0.28, -10.0, 135.0, 8)),
+            Open(vec![(0.32, 0.56), (0.84, 0.72)]),
+        ],
+        'đ' => {
+            let mut d = build_glyph_strokes('d');
+            d.push(Open(vec![(0.60, 0.58), (0.96, 0.58)]));
+            d
+        }
+        'Ø' => {
+            let mut o = build_glyph_strokes('O');
+            o.push(Open(vec![(0.12, -0.04), (0.88, 0.76)]));
+            o
+        }
+        'ø' => {
+            let mut o = build_glyph_strokes('o');
+            o.push(Open(vec![(0.12, -0.04), (0.88, 0.56)]));
+            o
+        }
+        'Þ' => vec![
+            Open(vec![(0.16, 0.0), (0.16, 0.72)]),
+            Open(chain(vec![(0.16, 0.56)], arc(0.56, 0.38, 0.36, 0.18, 90.0, -90.0, 8), vec![(0.16, 0.20)])),
+        ],
+        'þ' => vec![Open(vec![(0.16, -0.20), (0.16, 0.72)]), Ring(arc(0.54, 0.26, 0.36, 0.26, 0.0, 360.0, 12))],
+        'ß' => vec![
+            Open(chain(vec![(0.20, 0.0), (0.20, 0.56)], arc(0.48, 0.56, 0.28, 0.16, 180.0, 0.0, 6), arc(0.56, 0.22, 0.34, 0.22, 90.0, -110.0, 8))),
+            Open(arc(0.54, 0.52, 0.24, 0.16, 0.0, -110.0, 6)),
+        ],
+        'Ħ' => {
+            let mut h = build_glyph_strokes('H');
+            h.push(Open(vec![(0.02, 0.54), (0.98, 0.54)]));
+            h
+        }
+        'ħ' => {
+            let mut h = build_glyph_strokes('h');
+            h.push(Open(vec![(0.02, 0.60), (0.58, 0.60)]));
+            h
+        }
+        'Ĳ' => vec![Open(vec![(0.24, 0.0), (0.24, 0.72)]), Open(chain(vec![(0.82, 0.72)], arc(0.62, 0.22, 0.20, 0.22, 0.0, -170.0, 6), vec![]))],
+        'ĳ' => vec![
+            Dot(0.24, 0.68, 1.1),
+            Open(vec![(0.24, 0.0), (0.24, 0.50)]),
+            Dot(0.74, 0.68, 1.1),
+            Open(chain(vec![(0.74, 0.50), (0.74, -0.04)], arc(0.54, -0.04, 0.20, 0.16, 0.0, -145.0, 5), vec![])),
+        ],
+        'ĸ' => vec![Open(vec![(0.14, 0.52), (0.14, 0.0)]), Open(vec![(0.86, 0.52), (0.18, 0.24), (0.88, 0.0)])],
+        'Ŀ' => {
+            let mut l = build_glyph_strokes('L');
+            l.push(Dot(0.68, 0.36, 1.15));
+            l
+        }
+        'ŀ' => {
+            let mut l = build_glyph_strokes('l');
+            l.push(Dot(0.78, 0.36, 1.15));
+            l
+        }
+        'Ł' => {
+            let mut l = build_glyph_strokes('L');
+            l.push(Open(vec![(0.02, 0.26), (0.46, 0.48)]));
+            l
+        }
+        'ł' => {
+            let mut l = build_glyph_strokes('l');
+            l.push(Open(vec![(0.22, 0.28), (0.78, 0.48)]));
+            l
+        }
+        'ŉ' => {
+            let mut n = build_glyph_strokes('n');
+            n.push(Open(vec![(0.18, 0.74), (0.18, 0.56)]));
+            n
+        }
+        'Ŋ' => vec![Open(vec![(0.12, 0.0), (0.12, 0.72), (0.86, 0.0), (0.86, 0.72)]), Open(arc(0.68, 0.0, 0.18, 0.20, 0.0, -150.0, 6))],
+        'ŋ' => vec![
+            Open(vec![(0.12, 0.0), (0.12, 0.52)]),
+            Open(chain(arc(0.48, 0.36, 0.36, 0.16, 175.0, 0.0, 8), vec![(0.84, -0.06)], arc(0.66, -0.06, 0.18, 0.14, 0.0, -150.0, 6))),
+        ],
+        'Œ' => vec![
+            Ring(arc(0.32, 0.36, 0.26, 0.36, 0.0, 360.0, 12)),
+            Open(vec![(0.94, 0.72), (0.58, 0.72), (0.58, 0.0), (0.94, 0.0)]),
+            Open(vec![(0.58, 0.36), (0.88, 0.36)]),
+        ],
+        'œ' => vec![
+            Ring(arc(0.30, 0.26, 0.22, 0.24, 0.0, 360.0, 10)),
+            Open(vec![(0.52, 0.26), (0.94, 0.26)]),
+            Open(arc(0.72, 0.26, 0.22, 0.24, 0.0, 320.0, 10)),
+        ],
+        'Ŧ' => {
+            let mut t = build_glyph_strokes('T');
+            t.push(Open(vec![(0.22, 0.38), (0.78, 0.38)]));
+            t
+        }
+        'ŧ' => {
+            let mut t = build_glyph_strokes('t');
+            t.push(Open(vec![(0.20, 0.30), (0.74, 0.30)]));
+            t
+        }
+        'ſ' => vec![Open(chain(arc(0.76, 0.60, 0.26, 0.12, 30.0, 180.0, 6), vec![(0.50, 0.0)], vec![]))],
+        'ƒ' => vec![
+            Open(chain(arc(0.74, 0.60, 0.22, 0.12, 20.0, 180.0, 6), vec![(0.46, -0.10)], arc(0.24, -0.10, 0.22, 0.10, 0.0, -160.0, 5))),
+            Open(vec![(0.18, 0.44), (0.80, 0.44)]),
+        ],
+        '€' => {
+            vec![Open(arc(0.58, 0.36, 0.38, 0.36, 40.0, 320.0, 14)), Open(vec![(0.08, 0.42), (0.72, 0.42)]), Open(vec![(0.08, 0.28), (0.68, 0.28)])]
+        }
+        _ => return None,
+    };
+    Some(items)
+}
+
+fn ascii_upper_strokes(ch: char) -> Option<Vec<StrokeItem>> {
+    use StrokeItem::{Open, Ring};
+    let items = match ch {
+        'A' => vec![Open(vec![(0.05, 0.0), (0.50, 0.72), (0.95, 0.0)]), Open(vec![(0.20, 0.24), (0.80, 0.24)])],
+        'B' => vec![
+            Open(vec![(0.10, 0.0), (0.10, 0.72)]),
+            Open(chain(vec![(0.10, 0.72)], arc(0.55, 0.55, 0.35, 0.17, 90.0, -90.0, 8), vec![(0.10, 0.38)])),
+            Open(chain(vec![(0.10, 0.38)], arc(0.58, 0.19, 0.36, 0.19, 90.0, -90.0, 8), vec![(0.10, 0.0)])),
+        ],
+        'C' => vec![Open(arc(0.54, 0.36, 0.44, 0.36, 40.0, 320.0, 14))],
+        'D' => vec![Ring(chain(vec![(0.10, 0.0), (0.10, 0.72)], arc(0.48, 0.36, 0.44, 0.36, 90.0, -90.0, 10), vec![]))],
+        'E' => vec![Open(vec![(0.90, 0.72), (0.12, 0.72), (0.12, 0.0), (0.90, 0.0)]), Open(vec![(0.12, 0.38), (0.78, 0.38)])],
+        'F' => vec![Open(vec![(0.90, 0.72), (0.12, 0.72), (0.12, 0.0)]), Open(vec![(0.12, 0.38), (0.76, 0.38)])],
+        'G' => vec![Open(arc(0.54, 0.36, 0.44, 0.36, 40.0, 355.0, 14)), Open(vec![(0.56, 0.36), (0.96, 0.36), (0.96, 0.0)])],
+        'H' => vec![Open(vec![(0.12, 0.0), (0.12, 0.72)]), Open(vec![(0.88, 0.0), (0.88, 0.72)]), Open(vec![(0.12, 0.38), (0.88, 0.38)])],
+        'I' => vec![Open(vec![(0.50, 0.0), (0.50, 0.72)])],
+        'J' => vec![Open(chain(vec![(0.82, 0.72)], arc(0.46, 0.22, 0.36, 0.22, 0.0, -170.0, 8), vec![]))],
+        'K' => vec![Open(vec![(0.12, 0.0), (0.12, 0.72)]), Open(vec![(0.88, 0.72), (0.14, 0.34), (0.90, 0.0)])],
+        'L' => vec![Open(vec![(0.12, 0.72), (0.12, 0.0), (0.90, 0.0)])],
+        'M' => vec![Open(vec![(0.08, 0.0), (0.08, 0.72), (0.50, 0.14), (0.92, 0.72), (0.92, 0.0)])],
+        'N' => vec![Open(vec![(0.12, 0.0), (0.12, 0.72), (0.88, 0.0), (0.88, 0.72)])],
+        'O' => vec![Ring(arc(0.50, 0.36, 0.44, 0.36, 0.0, 360.0, 16))],
+        'P' => vec![
+            Open(vec![(0.12, 0.0), (0.12, 0.72)]),
+            Open(chain(vec![(0.12, 0.72)], arc(0.56, 0.54, 0.36, 0.18, 90.0, -90.0, 8), vec![(0.12, 0.36)])),
+        ],
+        'Q' => vec![Ring(arc(0.50, 0.37, 0.44, 0.35, 0.0, 360.0, 16)), Open(vec![(0.58, 0.20), (0.94, -0.06)])],
+        'R' => vec![
+            Open(vec![(0.12, 0.0), (0.12, 0.72)]),
+            Open(chain(vec![(0.12, 0.72)], arc(0.56, 0.54, 0.36, 0.18, 90.0, -90.0, 8), vec![(0.12, 0.36)])),
+            Open(vec![(0.52, 0.36), (0.90, 0.0)]),
+        ],
+        'S' => vec![Open(chain(arc(0.50, 0.54, 0.38, 0.18, 25.0, 265.0, 8), arc(0.50, 0.18, 0.40, 0.18, 90.0, -155.0, 8), vec![]))],
+        'T' => vec![Open(vec![(0.05, 0.72), (0.95, 0.72)]), Open(vec![(0.50, 0.72), (0.50, 0.0)])],
+        'U' => vec![Open(chain(vec![(0.12, 0.72)], arc(0.50, 0.24, 0.38, 0.24, 180.0, 360.0, 8), vec![(0.88, 0.72)]))],
+        'V' => vec![Open(vec![(0.06, 0.72), (0.50, 0.0), (0.94, 0.72)])],
+        'W' => vec![Open(vec![(0.04, 0.72), (0.27, 0.0), (0.50, 0.50), (0.73, 0.0), (0.96, 0.72)])],
+        'X' => vec![Open(vec![(0.08, 0.72), (0.92, 0.0)]), Open(vec![(0.92, 0.72), (0.08, 0.0)])],
+        'Y' => vec![Open(vec![(0.08, 0.72), (0.50, 0.36), (0.92, 0.72)]), Open(vec![(0.50, 0.36), (0.50, 0.0)])],
+        'Z' => vec![Open(vec![(0.08, 0.72), (0.92, 0.72), (0.08, 0.0), (0.92, 0.0)])],
+        _ => return None,
+    };
+    Some(items)
+}
+
+fn ascii_lower_strokes(ch: char) -> Option<Vec<StrokeItem>> {
+    use StrokeItem::{Dot, Open, Ring};
+    let items = match ch {
+        'a' => vec![
+            Open(chain(arc(0.50, 0.44, 0.36, 0.10, 150.0, 0.0, 6), vec![(0.86, 0.0)], vec![])),
+            Ring(arc(0.48, 0.16, 0.38, 0.16, 0.0, 360.0, 12)),
+        ],
+        'b' => vec![Open(vec![(0.12, 0.72), (0.12, 0.0)]), Ring(arc(0.52, 0.26, 0.38, 0.26, 0.0, 360.0, 14))],
+        'c' => vec![Open(arc(0.54, 0.26, 0.40, 0.26, 40.0, 320.0, 12))],
+        'd' => vec![Open(vec![(0.88, 0.72), (0.88, 0.0)]), Ring(arc(0.48, 0.26, 0.38, 0.26, 0.0, 360.0, 14))],
+        'e' => vec![Open(vec![(0.12, 0.27), (0.90, 0.27)]), Open(arc(0.51, 0.26, 0.40, 0.26, 0.0, 320.0, 14))],
+        'f' => vec![Open(chain(arc(0.76, 0.60, 0.26, 0.12, 30.0, 180.0, 6), vec![(0.50, 0.0)], vec![])), Open(vec![(0.14, 0.48), (0.84, 0.48)])],
+        'g' => vec![
+            Ring(arc(0.48, 0.28, 0.38, 0.24, 0.0, 360.0, 12)),
+            Open(chain(vec![(0.86, 0.52), (0.86, -0.04)], arc(0.48, -0.04, 0.38, 0.16, 0.0, -155.0, 8), vec![])),
+        ],
+        'h' => vec![Open(vec![(0.12, 0.72), (0.12, 0.0)]), Open(chain(arc(0.50, 0.36, 0.38, 0.16, 170.0, 0.0, 8), vec![(0.88, 0.0)], vec![]))],
+        'i' => vec![Dot(0.50, 0.68, 1.15), Open(vec![(0.50, 0.0), (0.50, 0.50)])],
+        'j' => vec![Dot(0.60, 0.68, 1.15), Open(chain(vec![(0.60, 0.50), (0.60, -0.04)], arc(0.32, -0.04, 0.28, 0.16, 0.0, -145.0, 6), vec![]))],
+        'k' => vec![Open(vec![(0.12, 0.72), (0.12, 0.0)]), Open(vec![(0.88, 0.50), (0.16, 0.24), (0.90, 0.0)])],
+        'l' => vec![Open(vec![(0.50, 0.0), (0.50, 0.72)])],
+        'm' => vec![
+            Open(vec![(0.08, 0.0), (0.08, 0.52)]),
+            Open(chain(arc(0.29, 0.38, 0.21, 0.14, 175.0, 0.0, 6), vec![(0.50, 0.0)], vec![])),
+            Open(chain(arc(0.71, 0.38, 0.21, 0.14, 175.0, 0.0, 6), vec![(0.92, 0.0)], vec![])),
+        ],
+        'n' => vec![Open(vec![(0.12, 0.0), (0.12, 0.52)]), Open(chain(arc(0.50, 0.36, 0.38, 0.16, 175.0, 0.0, 8), vec![(0.88, 0.0)], vec![]))],
+        'o' => vec![Ring(arc(0.50, 0.26, 0.42, 0.26, 0.0, 360.0, 14))],
+        'p' => vec![Open(vec![(0.12, -0.20), (0.12, 0.52)]), Ring(arc(0.52, 0.26, 0.38, 0.26, 0.0, 360.0, 14))],
+        'q' => vec![Open(vec![(0.88, -0.20), (0.88, 0.52)]), Ring(arc(0.48, 0.26, 0.38, 0.26, 0.0, 360.0, 14))],
+        'r' => vec![Open(vec![(0.20, 0.0), (0.20, 0.52)]), Open(arc(0.62, 0.36, 0.42, 0.16, 175.0, 30.0, 6))],
+        's' => vec![Open(chain(arc(0.50, 0.39, 0.36, 0.13, 25.0, 265.0, 7), arc(0.50, 0.13, 0.38, 0.13, 90.0, -155.0, 7), vec![]))],
+        't' => vec![
+            Open(chain(vec![(0.44, 0.68), (0.44, 0.12)], arc(0.66, 0.12, 0.22, 0.12, 180.0, 300.0, 5), vec![])),
+            Open(vec![(0.14, 0.48), (0.86, 0.48)]),
+        ],
+        'u' => vec![Open(chain(vec![(0.12, 0.52)], arc(0.50, 0.18, 0.38, 0.18, 180.0, 360.0, 8), vec![(0.88, 0.52), (0.88, 0.0)]))],
+        'v' => vec![Open(vec![(0.08, 0.52), (0.50, 0.0), (0.92, 0.52)])],
+        'w' => vec![Open(vec![(0.06, 0.52), (0.28, 0.0), (0.50, 0.42), (0.72, 0.0), (0.94, 0.52)])],
+        'x' => vec![Open(vec![(0.10, 0.52), (0.90, 0.0)]), Open(vec![(0.90, 0.52), (0.10, 0.0)])],
+        'y' => vec![Open(vec![(0.10, 0.52), (0.50, 0.0)]), Open(vec![(0.90, 0.52), (0.34, -0.20)])],
+        'z' => vec![Open(vec![(0.10, 0.52), (0.90, 0.52), (0.10, 0.0), (0.90, 0.0)])],
+        _ => return None,
+    };
+    Some(items)
+}
+
+fn ascii_digit_punct_strokes(ch: char) -> Option<Vec<StrokeItem>> {
+    use StrokeItem::{Dot, Open, Ring};
+    let items = match ch {
+        '0' => vec![Ring(arc(0.50, 0.36, 0.40, 0.36, 0.0, 360.0, 16))],
+        '1' => vec![Open(vec![(0.24, 0.56), (0.56, 0.72), (0.56, 0.0)]), Open(vec![(0.22, 0.0), (0.84, 0.0)])],
+        '2' => vec![Open(chain(arc(0.48, 0.52, 0.38, 0.20, 165.0, -35.0, 9), vec![(0.10, 0.0), (0.90, 0.0)], vec![]))],
+        '3' => vec![Open(chain(arc(0.48, 0.54, 0.38, 0.18, 155.0, -90.0, 8), arc(0.50, 0.18, 0.40, 0.18, 90.0, -155.0, 8), vec![]))],
+        '4' => vec![Open(vec![(0.72, 0.0), (0.72, 0.72), (0.10, 0.22), (0.92, 0.22)])],
+        '5' => vec![Open(chain(vec![(0.86, 0.72), (0.18, 0.72), (0.14, 0.38)], arc(0.50, 0.22, 0.40, 0.22, 130.0, -145.0, 9), vec![]))],
+        '6' => vec![Open(arc(0.52, 0.36, 0.40, 0.36, 40.0, 220.0, 10)), Ring(arc(0.50, 0.22, 0.38, 0.22, 0.0, 360.0, 12))],
+        '7' => vec![Open(vec![(0.08, 0.72), (0.90, 0.72), (0.34, 0.0)])],
+        '8' => vec![Ring(arc(0.50, 0.54, 0.34, 0.18, 0.0, 360.0, 12)), Ring(arc(0.50, 0.18, 0.38, 0.18, 0.0, 360.0, 12))],
+        '9' => vec![Ring(arc(0.50, 0.50, 0.38, 0.22, 0.0, 360.0, 12)), Open(arc(0.48, 0.36, 0.40, 0.36, 30.0, -140.0, 10))],
+        '!' => vec![Open(vec![(0.50, 0.72), (0.50, 0.20)]), Dot(0.50, 0.04, 1.2)],
+        '"' => vec![Open(vec![(0.30, 0.72), (0.30, 0.52)]), Open(vec![(0.70, 0.72), (0.70, 0.52)])],
+        '#' => vec![
+            Open(vec![(0.32, 0.04), (0.44, 0.68)]),
+            Open(vec![(0.62, 0.04), (0.74, 0.68)]),
+            Open(vec![(0.12, 0.46), (0.92, 0.46)]),
+            Open(vec![(0.08, 0.24), (0.88, 0.24)]),
+        ],
+        '$' => vec![
+            Open(chain(arc(0.50, 0.52, 0.36, 0.16, 25.0, 265.0, 7), arc(0.50, 0.20, 0.38, 0.16, 90.0, -155.0, 7), vec![])),
+            Open(vec![(0.50, -0.06), (0.50, 0.78)]),
+        ],
+        '%' => vec![
+            Ring(arc(0.24, 0.56, 0.14, 0.14, 0.0, 360.0, 10)),
+            Open(vec![(0.18, 0.0), (0.82, 0.72)]),
+            Ring(arc(0.76, 0.16, 0.14, 0.14, 0.0, 360.0, 10)),
+        ],
+        '&' => vec![
+            Ring(arc(0.44, 0.56, 0.20, 0.14, 0.0, 360.0, 10)),
+            Open(chain(arc(0.44, 0.20, 0.32, 0.20, 120.0, 330.0, 8), vec![(0.88, 0.34)], vec![])),
+            Open(vec![(0.42, 0.42), (0.90, 0.0)]),
+        ],
+        '\'' => vec![Open(vec![(0.50, 0.72), (0.50, 0.50)])],
+        '(' => vec![Open(arc(0.82, 0.30, 0.52, 0.48, 125.0, 235.0, 10))],
+        ')' => vec![Open(arc(0.18, 0.30, 0.52, 0.48, -55.0, 55.0, 10))],
+        '*' => vec![Open(vec![(0.50, 0.70), (0.50, 0.36)]), Open(vec![(0.22, 0.62), (0.78, 0.44)]), Open(vec![(0.78, 0.62), (0.22, 0.44)])],
+        '+' => vec![Open(vec![(0.10, 0.34), (0.90, 0.34)]), Open(vec![(0.50, 0.04), (0.50, 0.64)])],
+        ',' => vec![Dot(0.52, 0.06, 1.15), Open(vec![(0.54, 0.04), (0.36, -0.14)])],
+        '-' => vec![Open(vec![(0.14, 0.30), (0.86, 0.30)])],
+        '.' => vec![Dot(0.50, 0.04, 1.25)],
+        '/' => vec![Open(vec![(0.12, -0.06), (0.88, 0.74)])],
+        ':' => vec![Dot(0.50, 0.44, 1.2), Dot(0.50, 0.04, 1.2)],
+        ';' => vec![Dot(0.50, 0.44, 1.2), Dot(0.50, 0.04, 1.15), Open(vec![(0.52, 0.02), (0.36, -0.14)])],
+        '<' => vec![Open(vec![(0.88, 0.56), (0.12, 0.34), (0.88, 0.12)])],
+        '=' => vec![Open(vec![(0.10, 0.44), (0.90, 0.44)]), Open(vec![(0.10, 0.24), (0.90, 0.24)])],
+        '>' => vec![Open(vec![(0.12, 0.56), (0.88, 0.34), (0.12, 0.12)])],
+        '?' => vec![Open(chain(arc(0.48, 0.54, 0.38, 0.18, 165.0, -45.0, 8), vec![(0.50, 0.22)], vec![])), Dot(0.50, 0.04, 1.2)],
+        '@' => vec![Ring(arc(0.50, 0.32, 0.22, 0.20, 0.0, 360.0, 10)), Open(arc(0.50, 0.32, 0.42, 0.38, -25.0, 315.0, 14))],
+        '[' => vec![Open(vec![(0.80, 0.74), (0.28, 0.74), (0.28, -0.14), (0.80, -0.14)])],
+        '\\' => vec![Open(vec![(0.12, 0.74), (0.88, -0.06)])],
+        ']' => vec![Open(vec![(0.20, 0.74), (0.72, 0.74), (0.72, -0.14), (0.20, -0.14)])],
+        '^' => vec![Open(vec![(0.12, 0.44), (0.50, 0.72), (0.88, 0.44)])],
+        '_' => vec![Open(vec![(0.06, -0.12), (0.94, -0.12)])],
+        '`' => vec![Open(vec![(0.32, 0.72), (0.64, 0.52)])],
+        '{' => vec![Open(vec![(0.80, 0.74), (0.52, 0.70), (0.52, 0.38), (0.24, 0.30), (0.52, 0.22), (0.52, -0.10), (0.80, -0.14)])],
+        '|' => vec![Open(vec![(0.50, -0.14), (0.50, 0.74)])],
+        '}' => vec![Open(vec![(0.20, 0.74), (0.48, 0.70), (0.48, 0.38), (0.76, 0.30), (0.48, 0.22), (0.48, -0.10), (0.20, -0.14)])],
+        '~' => vec![Open(vec![(0.08, 0.32), (0.30, 0.44), (0.70, 0.24), (0.92, 0.36)])],
+        _ => return None,
+    };
+    Some(items)
+}
+
+fn greek_upper_strokes(ch: char) -> Option<Vec<StrokeItem>> {
+    use StrokeItem::{Open, Ring};
+    let items = match ch {
+        '\u{0391}' => ascii_upper_strokes('A')?,
+        '\u{0392}' => ascii_upper_strokes('B')?,
+        '\u{0393}' => vec![Open(vec![(0.14, 0.0), (0.14, 0.72), (0.92, 0.72)])],
+        '\u{0394}' => vec![Ring(vec![(0.06, 0.0), (0.50, 0.72), (0.94, 0.0)])],
+        '\u{0395}' => ascii_upper_strokes('E')?,
+        '\u{0396}' => ascii_upper_strokes('Z')?,
+        '\u{0397}' => ascii_upper_strokes('H')?,
+        '\u{0398}' => vec![Ring(arc(0.50, 0.36, 0.44, 0.36, 0.0, 360.0, 16)), Open(vec![(0.24, 0.36), (0.76, 0.36)])],
+        '\u{0399}' => ascii_upper_strokes('I')?,
+        '\u{039A}' => ascii_upper_strokes('K')?,
+        '\u{039B}' => vec![Open(vec![(0.06, 0.0), (0.50, 0.72), (0.94, 0.0)])],
+        '\u{039C}' => ascii_upper_strokes('M')?,
+        '\u{039D}' => ascii_upper_strokes('N')?,
+        '\u{039E}' => vec![Open(vec![(0.10, 0.72), (0.90, 0.72)]), Open(vec![(0.22, 0.38), (0.78, 0.38)]), Open(vec![(0.10, 0.0), (0.90, 0.0)])],
+        '\u{039F}' => ascii_upper_strokes('O')?,
+        '\u{03A0}' => vec![Open(vec![(0.12, 0.0), (0.12, 0.72), (0.88, 0.72), (0.88, 0.0)])],
+        '\u{03A1}' => ascii_upper_strokes('P')?,
+        '\u{03A3}' => vec![Open(vec![(0.90, 0.72), (0.10, 0.72), (0.54, 0.36), (0.10, 0.0), (0.90, 0.0)])],
+        '\u{03A4}' => ascii_upper_strokes('T')?,
+        '\u{03A5}' => ascii_upper_strokes('Y')?,
+        '\u{03A6}' => vec![Ring(arc(0.50, 0.36, 0.42, 0.24, 0.0, 360.0, 14)), Open(vec![(0.50, 0.0), (0.50, 0.72)])],
+        '\u{03A7}' => ascii_upper_strokes('X')?,
+        '\u{03A8}' => vec![
+            Open(vec![(0.50, 0.0), (0.50, 0.72)]),
+            Open(chain(vec![(0.12, 0.64)], arc(0.50, 0.36, 0.38, 0.18, 180.0, 360.0, 8), vec![(0.88, 0.64)])),
+        ],
+        '\u{03A9}' => {
+            vec![Open(chain(vec![(0.08, 0.0), (0.34, 0.0)], arc(0.50, 0.40, 0.40, 0.32, 235.0, -55.0, 12), vec![(0.66, 0.0), (0.92, 0.0)]))]
+        }
+        _ => return None,
+    };
+    Some(items)
+}
+
+fn greek_lower_strokes(ch: char) -> Option<Vec<StrokeItem>> {
+    use StrokeItem::{Open, Ring};
+    let items = match ch {
+        '\u{03B1}' => vec![Open(chain(vec![(0.90, 0.50)], arc(0.42, 0.26, 0.34, 0.24, -40.0, -320.0, 12), vec![(0.92, 0.02)]))],
+        '\u{03B2}' => vec![
+            Open(chain(vec![(0.14, -0.20), (0.14, 0.56)], arc(0.48, 0.56, 0.34, 0.16, 175.0, -90.0, 8), vec![(0.28, 0.40)])),
+            Open(chain(vec![(0.28, 0.40)], arc(0.52, 0.20, 0.38, 0.20, 90.0, -140.0, 8), vec![(0.16, 0.04)])),
+        ],
+        '\u{03B3}' => vec![Open(vec![(0.10, 0.50), (0.52, -0.18), (0.90, 0.50)])],
+        '\u{03B4}' => vec![Ring(arc(0.50, 0.24, 0.38, 0.24, 0.0, 360.0, 12)), Open(vec![(0.52, 0.48), (0.24, 0.66), (0.76, 0.72)])],
+        '\u{03B5}' | '\u{03F5}' => vec![Open(arc(0.52, 0.39, 0.36, 0.13, 30.0, 265.0, 8)), Open(arc(0.52, 0.13, 0.38, 0.13, 95.0, 330.0, 8))],
+        '\u{03B6}' => vec![Open(vec![(0.20, 0.72), (0.82, 0.72), (0.16, 0.12), (0.80, 0.04), (0.58, -0.20)])],
+        '\u{03B7}' => {
+            vec![Open(vec![(0.14, 0.0), (0.14, 0.52)]), Open(chain(arc(0.50, 0.36, 0.36, 0.16, 175.0, 0.0, 8), vec![(0.86, -0.20)], vec![]))]
+        }
+        '\u{03B8}' | '\u{03D1}' => vec![Ring(arc(0.50, 0.36, 0.38, 0.36, 0.0, 360.0, 14)), Open(vec![(0.14, 0.36), (0.86, 0.36)])],
+        '\u{03B9}' => vec![Open(vec![(0.50, 0.52), (0.50, 0.06), (0.74, 0.0)])],
+        '\u{03BA}' | '\u{03F0}' => ascii_lower_strokes('k')?,
+        '\u{03BB}' => vec![Open(vec![(0.12, 0.72), (0.34, 0.72), (0.88, 0.0)]), Open(vec![(0.50, 0.44), (0.12, 0.0)])],
+        '\u{03BC}' | '\u{00B5}' => vec![
+            Open(vec![(0.14, -0.20), (0.14, 0.52)]),
+            Open(chain(vec![(0.14, 0.18)], arc(0.48, 0.18, 0.34, 0.18, 180.0, 360.0, 8), vec![(0.82, 0.52), (0.82, 0.0)])),
+        ],
+        '\u{03BD}' => ascii_lower_strokes('v')?,
+        '\u{03BE}' => vec![
+            Open(vec![(0.24, 0.72), (0.78, 0.72)]),
+            Open(arc(0.50, 0.52, 0.32, 0.16, 110.0, 265.0, 6)),
+            Open(chain(arc(0.50, 0.22, 0.34, 0.18, 110.0, 270.0, 6), vec![(0.76, -0.06), (0.56, -0.20)], vec![])),
+        ],
+        '\u{03BF}' => ascii_lower_strokes('o')?,
+        '\u{03C0}' | '\u{03D6}' => {
+            vec![Open(vec![(0.06, 0.50), (0.94, 0.50)]), Open(vec![(0.30, 0.50), (0.30, 0.0)]), Open(vec![(0.70, 0.50), (0.70, 0.0)])]
+        }
+        '\u{03C1}' | '\u{03F1}' => vec![Open(vec![(0.16, -0.20), (0.16, 0.28)]), Ring(arc(0.52, 0.28, 0.36, 0.24, 0.0, 360.0, 12))],
+        '\u{03C2}' => vec![Open(chain(arc(0.50, 0.28, 0.36, 0.24, 30.0, 270.0, 10), vec![(0.76, -0.08), (0.52, -0.20)], vec![]))],
+        '\u{03C3}' => vec![Ring(arc(0.44, 0.26, 0.36, 0.26, 0.0, 360.0, 12)), Open(vec![(0.44, 0.52), (0.94, 0.52)])],
+        '\u{03C4}' => vec![Open(vec![(0.08, 0.50), (0.92, 0.50)]), Open(vec![(0.50, 0.50), (0.50, 0.04), (0.74, 0.0)])],
+        '\u{03C5}' => vec![Open(chain(vec![(0.14, 0.52)], arc(0.50, 0.20, 0.36, 0.20, 180.0, 360.0, 8), vec![(0.86, 0.52)]))],
+        '\u{03C6}' | '\u{03D5}' => vec![Ring(arc(0.50, 0.28, 0.40, 0.22, 0.0, 360.0, 12)), Open(vec![(0.50, -0.20), (0.50, 0.60)])],
+        '\u{03C7}' => vec![Open(vec![(0.12, 0.52), (0.88, -0.20)]), Open(vec![(0.88, 0.52), (0.12, -0.20)])],
+        '\u{03C8}' => vec![
+            Open(vec![(0.50, -0.20), (0.50, 0.56)]),
+            Open(chain(vec![(0.12, 0.52)], arc(0.50, 0.24, 0.38, 0.20, 180.0, 360.0, 8), vec![(0.88, 0.52)])),
+        ],
+        '\u{03C9}' => vec![Open(chain(arc(0.30, 0.24, 0.22, 0.24, 130.0, 360.0, 7), arc(0.70, 0.24, 0.22, 0.24, 180.0, 410.0, 7), vec![]))],
+        _ => return None,
+    };
+    Some(items)
+}
+
+fn math_symbol_strokes(ch: char) -> Option<Vec<StrokeItem>> {
+    use StrokeItem::{Dot, Open, Ring, Solid};
+    let items = match ch {
+        '\u{2212}' | '\u{2013}' => vec![Open(vec![(0.10, 0.34), (0.90, 0.34)])],
+        '\u{2014}' => vec![Open(vec![(0.02, 0.34), (0.98, 0.34)])],
+        '\u{00B1}' => vec![Open(vec![(0.12, 0.44), (0.88, 0.44)]), Open(vec![(0.50, 0.18), (0.50, 0.70)]), Open(vec![(0.12, 0.06), (0.88, 0.06)])],
+        '\u{2213}' => vec![Open(vec![(0.12, 0.64), (0.88, 0.64)]), Open(vec![(0.12, 0.28), (0.88, 0.28)]), Open(vec![(0.50, 0.02), (0.50, 0.54)])],
+        '\u{00D7}' => vec![Open(vec![(0.14, 0.58), (0.86, 0.10)]), Open(vec![(0.86, 0.58), (0.14, 0.10)])],
+        '\u{00F7}' => vec![Open(vec![(0.10, 0.34), (0.90, 0.34)]), Dot(0.50, 0.58, 1.25), Dot(0.50, 0.10, 1.25)],
+        '\u{00B7}' => vec![Dot(0.50, 0.34, 1.3)],
+        '\u{2022}' => vec![Dot(0.50, 0.34, 2.2)],
+        '\u{2264}' => vec![Open(vec![(0.86, 0.66), (0.14, 0.42), (0.86, 0.18)]), Open(vec![(0.14, 0.06), (0.86, 0.06)])],
+        '\u{2265}' => vec![Open(vec![(0.14, 0.66), (0.86, 0.42), (0.14, 0.18)]), Open(vec![(0.14, 0.06), (0.86, 0.06)])],
+        '\u{2260}' => vec![Open(vec![(0.10, 0.44), (0.90, 0.44)]), Open(vec![(0.10, 0.24), (0.90, 0.24)]), Open(vec![(0.24, 0.02), (0.76, 0.68)])],
+        '\u{2248}' => vec![
+            Open(vec![(0.08, 0.44), (0.30, 0.54), (0.70, 0.34), (0.92, 0.44)]),
+            Open(vec![(0.08, 0.20), (0.30, 0.30), (0.70, 0.10), (0.92, 0.20)]),
+        ],
+        '\u{2261}' => vec![Open(vec![(0.10, 0.54), (0.90, 0.54)]), Open(vec![(0.10, 0.34), (0.90, 0.34)]), Open(vec![(0.10, 0.14), (0.90, 0.14)])],
+        '\u{223C}' => vec![Open(vec![(0.08, 0.32), (0.30, 0.44), (0.70, 0.22), (0.92, 0.34)])],
+        '\u{221D}' => {
+            vec![Open(chain(arc(0.32, 0.34, 0.24, 0.18, 45.0, 315.0, 10), vec![(0.92, 0.50)], vec![])), Open(vec![(0.46, 0.22), (0.92, 0.18)])]
+        }
+        '\u{226A}' => vec![Open(vec![(0.54, 0.56), (0.08, 0.34), (0.54, 0.12)]), Open(vec![(0.92, 0.56), (0.46, 0.34), (0.92, 0.12)])],
+        '\u{226B}' => vec![Open(vec![(0.08, 0.56), (0.54, 0.34), (0.08, 0.12)]), Open(vec![(0.46, 0.56), (0.92, 0.34), (0.46, 0.12)])],
+        '\u{221E}' => vec![Ring(arc(0.27, 0.34, 0.22, 0.18, 0.0, 360.0, 10)), Ring(arc(0.73, 0.34, 0.22, 0.18, 0.0, 360.0, 10))],
+        '\u{00B0}' | '\u{2218}' => vec![Ring(arc(0.50, 0.58, 0.28, 0.12, 0.0, 360.0, 10))],
+        '\u{00C5}' => vec![
+            Open(vec![(0.06, 0.0), (0.50, 0.68), (0.94, 0.0)]),
+            Open(vec![(0.22, 0.22), (0.78, 0.22)]),
+            Ring(arc(0.50, 0.78, 0.14, 0.07, 0.0, 360.0, 8)),
+        ],
+        '\u{2032}' => vec![Open(vec![(0.38, 0.42), (0.64, 0.72)])],
+        '\u{2033}' => vec![Open(vec![(0.22, 0.42), (0.44, 0.72)]), Open(vec![(0.58, 0.42), (0.80, 0.72)])],
+        '\u{2030}' => vec![
+            Ring(arc(0.20, 0.56, 0.12, 0.12, 0.0, 360.0, 8)),
+            Open(vec![(0.14, 0.0), (0.66, 0.72)]),
+            Ring(arc(0.54, 0.16, 0.11, 0.12, 0.0, 360.0, 8)),
+            Ring(arc(0.84, 0.16, 0.11, 0.12, 0.0, 360.0, 8)),
+        ],
+        '\u{2026}' => vec![Dot(0.18, 0.04, 1.15), Dot(0.50, 0.04, 1.15), Dot(0.82, 0.04, 1.15)],
+        '\u{2202}' => vec![Ring(arc(0.50, 0.24, 0.36, 0.24, 0.0, 360.0, 12)), Open(arc(0.50, 0.44, 0.36, 0.28, -10.0, 135.0, 8))],
+        '\u{2207}' => vec![Ring(vec![(0.06, 0.70), (0.94, 0.70), (0.50, 0.0)])],
+        '\u{2211}' => vec![Open(vec![(0.90, 0.72), (0.10, 0.72), (0.54, 0.36), (0.10, 0.0), (0.90, 0.0)])],
+        '\u{220F}' => vec![Open(vec![(0.12, 0.0), (0.12, 0.72), (0.88, 0.72), (0.88, 0.0)])],
+        '\u{222B}' => {
+            vec![Open(chain(arc(0.72, 0.64, 0.24, 0.12, 30.0, 180.0, 5), vec![(0.48, -0.06)], arc(0.28, -0.06, 0.20, 0.12, 0.0, -150.0, 5)))]
+        }
+        '\u{221A}' => vec![Open(vec![(0.06, 0.34), (0.28, 0.0), (0.58, 0.72), (0.94, 0.72)])],
+        '\u{2192}' => vec![Open(vec![(0.06, 0.34), (0.92, 0.34)]), Open(vec![(0.66, 0.54), (0.92, 0.34), (0.66, 0.14)])],
+        '\u{2190}' => vec![Open(vec![(0.08, 0.34), (0.94, 0.34)]), Open(vec![(0.34, 0.54), (0.08, 0.34), (0.34, 0.14)])],
+        '\u{2194}' => vec![
+            Open(vec![(0.08, 0.34), (0.92, 0.34)]),
+            Open(vec![(0.30, 0.52), (0.08, 0.34), (0.30, 0.16)]),
+            Open(vec![(0.70, 0.52), (0.92, 0.34), (0.70, 0.16)]),
+        ],
+        '\u{2191}' => vec![Open(vec![(0.50, 0.0), (0.50, 0.72)]), Open(vec![(0.22, 0.48), (0.50, 0.72), (0.78, 0.48)])],
+        '\u{2193}' => vec![Open(vec![(0.50, 0.72), (0.50, 0.0)]), Open(vec![(0.22, 0.24), (0.50, 0.0), (0.78, 0.24)])],
+        '\u{2200}' => vec![Open(vec![(0.08, 0.72), (0.50, 0.0), (0.92, 0.72)]), Open(vec![(0.26, 0.42), (0.74, 0.42)])],
+        '\u{2203}' => vec![Open(vec![(0.14, 0.72), (0.86, 0.72), (0.86, 0.0), (0.14, 0.0)]), Open(vec![(0.24, 0.36), (0.86, 0.36)])],
+        '\u{2208}' => vec![Open(arc(0.54, 0.36, 0.40, 0.30, 60.0, 300.0, 10)), Open(vec![(0.14, 0.36), (0.84, 0.36)])],
+        '\u{2209}' => {
+            vec![Open(arc(0.54, 0.36, 0.40, 0.30, 60.0, 300.0, 10)), Open(vec![(0.14, 0.36), (0.84, 0.36)]), Open(vec![(0.24, 0.0), (0.78, 0.72)])]
+        }
+        '\u{2282}' => vec![Open(arc(0.54, 0.36, 0.40, 0.30, 60.0, 300.0, 10))],
+        '\u{2286}' => vec![Open(arc(0.54, 0.42, 0.40, 0.26, 60.0, 300.0, 10)), Open(vec![(0.16, 0.04), (0.88, 0.04)])],
+        '\u{222A}' => vec![Open(chain(vec![(0.14, 0.68)], arc(0.50, 0.26, 0.36, 0.24, 180.0, 360.0, 8), vec![(0.86, 0.68)]))],
+        '\u{2229}' => vec![Open(chain(vec![(0.14, 0.0)], arc(0.50, 0.44, 0.36, 0.24, 180.0, 0.0, 8), vec![(0.86, 0.0)]))],
+        '\u{2205}' => vec![Ring(arc(0.50, 0.36, 0.38, 0.32, 0.0, 360.0, 14)), Open(vec![(0.14, 0.0), (0.86, 0.72)])],
+        '\u{2234}' => vec![Dot(0.50, 0.56, 1.25), Dot(0.20, 0.12, 1.25), Dot(0.80, 0.12, 1.25)],
+        '\u{2020}' => vec![Open(vec![(0.50, -0.08), (0.50, 0.72)]), Open(vec![(0.14, 0.48), (0.86, 0.48)])],
+        '\u{2021}' => vec![Open(vec![(0.50, -0.08), (0.50, 0.72)]), Open(vec![(0.14, 0.52), (0.86, 0.52)]), Open(vec![(0.14, 0.20), (0.86, 0.20)])],
+        '\u{00A7}' => vec![Open(chain(arc(0.50, 0.56, 0.32, 0.16, 30.0, 250.0, 8), arc(0.50, 0.16, 0.32, 0.16, 90.0, -150.0, 8), vec![]))],
+        '\u{00A9}' => vec![Ring(arc(0.50, 0.36, 0.42, 0.36, 0.0, 360.0, 14)), Open(arc(0.54, 0.36, 0.20, 0.18, 45.0, 315.0, 8))],
+        '\u{00AE}' => vec![
+            Ring(arc(0.50, 0.36, 0.42, 0.36, 0.0, 360.0, 14)),
+            Open(vec![(0.36, 0.18), (0.36, 0.54), (0.62, 0.54), (0.62, 0.36), (0.36, 0.36), (0.64, 0.18)]),
+        ],
+        '\u{2122}' => vec![
+            Open(vec![(0.06, 0.72), (0.44, 0.72)]),
+            Open(vec![(0.25, 0.72), (0.25, 0.40)]),
+            Open(vec![(0.54, 0.40), (0.54, 0.72), (0.74, 0.50), (0.94, 0.72), (0.94, 0.40)]),
+        ],
+        '\u{00B9}' => vec![Open(vec![(0.32, 0.58), (0.54, 0.72), (0.54, 0.32)])],
+        '\u{00B2}' => vec![Open(chain(arc(0.50, 0.60, 0.28, 0.12, 165.0, -30.0, 7), vec![(0.22, 0.32), (0.80, 0.32)], vec![]))],
+        '\u{00B3}' => vec![Open(chain(arc(0.48, 0.60, 0.26, 0.11, 150.0, -90.0, 6), arc(0.50, 0.42, 0.28, 0.11, 90.0, -150.0, 6), vec![]))],
+        '\u{2070}' => vec![Ring(arc(0.50, 0.52, 0.28, 0.20, 0.0, 360.0, 10))],
+        '\u{25CF}' => vec![Solid(make_circle_cw_yup(0.50, 0.36, 0.38, 14))],
+        '\u{2018}' => vec![Open(vec![(0.56, 0.72), (0.42, 0.56)]), Dot(0.54, 0.54, 0.9)],
+        '\u{2019}' => vec![Open(vec![(0.54, 0.72), (0.40, 0.54)]), Dot(0.52, 0.68, 0.9)],
+        '\u{201C}' => vec![Open(vec![(0.34, 0.72), (0.24, 0.54)]), Open(vec![(0.66, 0.72), (0.56, 0.54)])],
+        '\u{201D}' => vec![Open(vec![(0.38, 0.72), (0.28, 0.54)]), Open(vec![(0.70, 0.72), (0.60, 0.54)])],
+        '\u{2039}' => vec![Open(vec![(0.68, 0.46), (0.30, 0.26), (0.68, 0.06)])],
+        '\u{203A}' => vec![Open(vec![(0.32, 0.46), (0.70, 0.26), (0.32, 0.06)])],
+        '\u{2500}' => vec![Open(vec![(0.0, 0.36), (1.0, 0.36)])],
+        '\u{FF08}' => ascii_digit_punct_strokes('(')?,
+        '\u{FF09}' => ascii_digit_punct_strokes(')')?,
+        '\u{FF0B}' => ascii_digit_punct_strokes('+')?,
+        '\u{FF0C}' => ascii_digit_punct_strokes(',')?,
+        '\u{FF0E}' => ascii_digit_punct_strokes('.')?,
+        '\u{FF0F}' => ascii_digit_punct_strokes('/')?,
+        '\u{25B6}' => vec![Solid(vec![(0.16, 0.66), (0.86, 0.36), (0.16, 0.06)])],
+        '\u{25B8}' => vec![Solid(vec![(0.24, 0.58), (0.76, 0.36), (0.24, 0.14)])],
+        '\u{25BC}' => vec![Solid(vec![(0.12, 0.62), (0.88, 0.62), (0.50, 0.08)])],
+        '\u{25BE}' => vec![Solid(vec![(0.18, 0.54), (0.82, 0.54), (0.50, 0.16)])],
+        '\u{FF1A}' => ascii_digit_punct_strokes(':')?,
+        _ => return None,
+    };
+    Some(items)
+}
+
+fn transform_stroke_items(items: Vec<StrokeItem>, y_scale: f64, y_shift: f64) -> Vec<StrokeItem> {
+    let tx = |pts: Vec<(f64, f64)>| -> Vec<(f64, f64)> { pts.into_iter().map(|(x, y)| (x, y * y_scale + y_shift)).collect() };
+    items
+        .into_iter()
+        .map(|item| match item {
+            StrokeItem::Open(pts) => StrokeItem::Open(tx(pts)),
+            StrokeItem::Ring(pts) => StrokeItem::Ring(tx(pts)),
+            StrokeItem::Dot(x, y, r) => StrokeItem::Dot(x, y * y_scale + y_shift, r * 0.75),
+            StrokeItem::Solid(pts) => StrokeItem::Solid(tx(pts)),
+        })
+        .collect()
+}
+
+fn sub_super_strokes(ch: char) -> Option<Vec<StrokeItem>> {
+    let (base, is_sup) = match ch {
+        '\u{1D62}' => ('i', false),
+        '\u{1D63}' => ('r', false),
+        '\u{1D64}' => ('u', false),
+        '\u{1D65}' => ('v', false),
+        '\u{2071}' => ('i', true),
+        '\u{2074}' => ('4', true),
+        '\u{2075}' => ('5', true),
+        '\u{2076}' => ('6', true),
+        '\u{2077}' => ('7', true),
+        '\u{2078}' => ('8', true),
+        '\u{2079}' => ('9', true),
+        '\u{207A}' => ('+', true),
+        '\u{207B}' => ('-', true),
+        '\u{207C}' => ('=', true),
+        '\u{207D}' => ('(', true),
+        '\u{207E}' => (')', true),
+        '\u{207F}' => ('n', true),
+        '\u{2080}' => ('0', false),
+        '\u{2081}' => ('1', false),
+        '\u{2082}' => ('2', false),
+        '\u{2083}' => ('3', false),
+        '\u{2084}' => ('4', false),
+        '\u{2085}' => ('5', false),
+        '\u{2086}' => ('6', false),
+        '\u{2087}' => ('7', false),
+        '\u{2088}' => ('8', false),
+        '\u{2089}' => ('9', false),
+        '\u{208A}' => ('+', false),
+        '\u{208B}' => ('-', false),
+        '\u{208C}' => ('=', false),
+        '\u{208D}' => ('(', false),
+        '\u{208E}' => (')', false),
+        '\u{2090}' => ('a', false),
+        '\u{2091}' => ('e', false),
+        '\u{2092}' => ('o', false),
+        '\u{2093}' => ('x', false),
+        '\u{2095}' => ('h', false),
+        '\u{2096}' => ('k', false),
+        '\u{2097}' => ('l', false),
+        '\u{2098}' => ('m', false),
+        '\u{2099}' => ('n', false),
+        '\u{209A}' => ('p', false),
+        '\u{209B}' => ('s', false),
+        '\u{209C}' => ('t', false),
+        _ => return None,
+    };
+    let raw = ascii_digit_punct_strokes(base).or_else(|| ascii_lower_strokes(base))?;
+    let (y_scale, y_shift) = if is_sup { (0.56, 0.34) } else { (0.56, -0.18) };
+    Some(transform_stroke_items(raw, y_scale, y_shift))
+}
+
+fn cyrillic_strokes(ch: char) -> Option<Vec<StrokeItem>> {
+    if let Some(upper) = cyrillic_upper_strokes(ch) {
+        return Some(upper);
+    }
+    cyrillic_lower_strokes(ch)
+}
+
+fn cyrillic_upper_strokes(ch: char) -> Option<Vec<StrokeItem>> {
+    use StrokeItem::{Dot, Open, Ring};
+    let items = match ch {
+        'А' => ascii_upper_strokes('A')?,
+        'Б' => vec![
+            Open(vec![(0.86, 0.72), (0.14, 0.72), (0.14, 0.0)]),
+            Open(chain(vec![(0.14, 0.38)], arc(0.52, 0.19, 0.38, 0.19, 90.0, -90.0, 8), vec![(0.14, 0.0)])),
+        ],
+        'В' => ascii_upper_strokes('B')?,
+        'Г' => greek_upper_strokes('\u{0393}')?,
+        'Д' => vec![
+            Open(vec![(0.14, 0.06), (0.28, 0.72), (0.82, 0.72), (0.82, 0.06)]),
+            Open(vec![(0.06, 0.06), (0.94, 0.06)]),
+            Open(vec![(0.08, 0.06), (0.08, -0.10)]),
+            Open(vec![(0.92, 0.06), (0.92, -0.10)]),
+        ],
+        'Е' => ascii_upper_strokes('E')?,
+        'Ё' => {
+            let mut e = ascii_upper_strokes('E')?;
+            e.push(Dot(0.32, 0.86, 1.0));
+            e.push(Dot(0.68, 0.86, 1.0));
+            e
+        }
+        'Ж' => vec![
+            Open(vec![(0.50, 0.0), (0.50, 0.72)]),
+            Open(vec![(0.08, 0.72), (0.50, 0.36), (0.92, 0.72)]),
+            Open(vec![(0.08, 0.0), (0.50, 0.36), (0.92, 0.0)]),
+        ],
+        'З' => vec![Open(chain(arc(0.48, 0.54, 0.38, 0.18, 155.0, -90.0, 8), arc(0.50, 0.18, 0.40, 0.18, 90.0, -155.0, 8), vec![]))],
+        'И' => vec![Open(vec![(0.12, 0.72), (0.12, 0.0), (0.88, 0.72), (0.88, 0.0)])],
+        'Й' => {
+            let mut i = vec![Open(vec![(0.12, 0.72), (0.12, 0.0), (0.88, 0.72), (0.88, 0.0)])];
+            i.extend(diacritic_strokes(DiacriticKind::Breve, 0.12));
+            i
+        }
+        'К' => ascii_upper_strokes('K')?,
+        'Л' => vec![Open(vec![(0.08, 0.0), (0.28, 0.72), (0.86, 0.72), (0.86, 0.0)])],
+        'М' => ascii_upper_strokes('M')?,
+        'Н' => ascii_upper_strokes('H')?,
+        'О' => ascii_upper_strokes('O')?,
+        'П' => greek_upper_strokes('\u{03A0}')?,
+        'Р' => ascii_upper_strokes('P')?,
+        'С' => ascii_upper_strokes('C')?,
+        'Т' => ascii_upper_strokes('T')?,
+        'У' => vec![Open(vec![(0.12, 0.72), (0.50, 0.24)]), Open(vec![(0.88, 0.72), (0.36, 0.0), (0.16, 0.0)])],
+        'Ф' => greek_upper_strokes('\u{03A6}')?,
+        'Х' => ascii_upper_strokes('X')?,
+        'Ц' => vec![Open(vec![(0.12, 0.72), (0.12, 0.04), (0.82, 0.04), (0.82, 0.72)]), Open(vec![(0.82, 0.04), (0.94, 0.04), (0.94, -0.10)])],
+        'Ч' => vec![Open(chain(vec![(0.14, 0.72)], arc(0.50, 0.42, 0.36, 0.14, 180.0, 360.0, 6), vec![(0.86, 0.72), (0.86, 0.0)]))],
+        'Ш' => vec![Open(vec![(0.08, 0.72), (0.08, 0.0), (0.92, 0.0), (0.92, 0.72)]), Open(vec![(0.50, 0.72), (0.50, 0.0)])],
+        'Щ' => vec![
+            Open(vec![(0.08, 0.72), (0.08, 0.04), (0.84, 0.04), (0.84, 0.72)]),
+            Open(vec![(0.46, 0.72), (0.46, 0.04)]),
+            Open(vec![(0.84, 0.04), (0.96, 0.04), (0.96, -0.10)]),
+        ],
+        'Ъ' => vec![
+            Open(vec![(0.08, 0.72), (0.34, 0.72), (0.34, 0.0)]),
+            Open(chain(vec![(0.34, 0.38)], arc(0.64, 0.19, 0.28, 0.19, 90.0, -90.0, 8), vec![(0.34, 0.0)])),
+        ],
+        'Ы' => vec![
+            Open(vec![(0.10, 0.72), (0.10, 0.0)]),
+            Open(chain(vec![(0.10, 0.36)], arc(0.38, 0.18, 0.24, 0.18, 90.0, -90.0, 8), vec![(0.10, 0.0)])),
+            Open(vec![(0.86, 0.72), (0.86, 0.0)]),
+        ],
+        'Ь' => vec![
+            Open(vec![(0.16, 0.72), (0.16, 0.0)]),
+            Open(chain(vec![(0.16, 0.38)], arc(0.54, 0.19, 0.36, 0.19, 90.0, -90.0, 8), vec![(0.16, 0.0)])),
+        ],
+        'Э' => vec![Open(arc(0.44, 0.36, 0.44, 0.36, 140.0, -140.0, 14)), Open(vec![(0.42, 0.36), (0.88, 0.36)])],
+        'Ю' => {
+            vec![Open(vec![(0.10, 0.72), (0.10, 0.0)]), Open(vec![(0.10, 0.36), (0.36, 0.36)]), Ring(arc(0.64, 0.36, 0.28, 0.36, 0.0, 360.0, 14))]
+        }
+        'Я' => vec![
+            Open(vec![(0.88, 0.0), (0.88, 0.72)]),
+            Open(chain(vec![(0.88, 0.72)], arc(0.44, 0.54, 0.36, 0.18, 90.0, 270.0, 8), vec![(0.88, 0.36)])),
+            Open(vec![(0.48, 0.36), (0.10, 0.0)]),
+        ],
+        _ => return None,
+    };
+    Some(items)
+}
+
+fn cyrillic_lower_strokes(ch: char) -> Option<Vec<StrokeItem>> {
+    use StrokeItem::Dot;
+    let items = match ch {
+        'а' => ascii_lower_strokes('a')?,
+        'б' => vec![StrokeItem::Ring(arc(0.50, 0.24, 0.36, 0.24, 0.0, 360.0, 12)), StrokeItem::Open(vec![(0.52, 0.48), (0.24, 0.66), (0.78, 0.72)])],
+        'е' => ascii_lower_strokes('e')?,
+        'ё' => {
+            let mut e = ascii_lower_strokes('e')?;
+            e.push(Dot(0.32, 0.68, 1.0));
+            e.push(Dot(0.68, 0.68, 1.0));
+            e
+        }
+        'о' => ascii_lower_strokes('o')?,
+        'р' => ascii_lower_strokes('p')?,
+        'с' => ascii_lower_strokes('c')?,
+        'у' => ascii_lower_strokes('y')?,
+        'х' => ascii_lower_strokes('x')?,
+        'в' | 'г' | 'д' | 'ж' | 'з' | 'и' | 'й' | 'к' | 'л' | 'м' | 'н' | 'п' | 'т' | 'ф' | 'ц' | 'ч' | 'ш' | 'щ' | 'ъ' | 'ы' | 'ь' | 'э' | 'ю'
+        | 'я' => {
+            let upper = cyrillic_upper_for_lower(ch)?;
+            transform_stroke_items(cyrillic_upper_strokes(upper)?, 0.72, 0.0)
+        }
+        _ => return None,
+    };
+    Some(items)
+}
+
+const fn cyrillic_upper_for_lower(ch: char) -> Option<char> {
+    match ch {
+        'в' => Some('В'),
+        'г' => Some('Г'),
+        'д' => Some('Д'),
+        'ж' => Some('Ж'),
+        'з' => Some('З'),
+        'и' => Some('И'),
+        'й' => Some('Й'),
+        'к' => Some('К'),
+        'л' => Some('Л'),
+        'м' => Some('М'),
+        'н' => Some('Н'),
+        'п' => Some('П'),
+        'т' => Some('Т'),
+        'ф' => Some('Ф'),
+        'ц' => Some('Ц'),
+        'ч' => Some('Ч'),
+        'ш' => Some('Ш'),
+        'щ' => Some('Щ'),
+        'ъ' => Some('Ъ'),
+        'ы' => Some('Ы'),
+        'ь' => Some('Ь'),
+        'э' => Some('Э'),
+        'ю' => Some('Ю'),
+        'я' => Some('Я'),
+        _ => None,
+    }
+}
+
+fn chain(mut a: Vec<(f64, f64)>, b: Vec<(f64, f64)>, c: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    a.extend(b);
+    a.extend(c);
+    a
+}

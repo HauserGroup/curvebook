@@ -5,11 +5,16 @@ use curvebook_doc::{AnalysisKind, BootstrapCiSpec, EstimationEffectSize, GraphSh
 use curvebook_math::dist::student_t_two_sided_isf;
 use curvebook_math::sum::SummaryMoments;
 use curvebook_math::{ConfidenceLevel, quantile_type6_sorted, sorted_finite};
+use curvebook_palette::Rgba8;
 use curvebook_stats::bootstrap::{BootstrapDensityCurve, BootstrapDistributionResult, bootstrap_two_group_effect_distribution};
 use curvebook_stats::column::exact_binomial_median_ci;
 use curvebook_stats::common::quartiles_hinge;
 
-use crate::scene::SourceCellId;
+use super::super::scatter_common::diag_circle_marker;
+use crate::PointOverrideIndex;
+use crate::markers::emit_marker;
+use crate::scene::{ChartScene, PlottedPointMeta, PointPt, RectPt, SourceCellId};
+use crate::xy::{SegmentedAxis, format_point_value};
 
 const BOOTSTRAP_CACHE_CAPACITY: usize = 64;
 
@@ -18,14 +23,6 @@ type BootstrapCacheEntry = (u64, Result<BootstrapDistributionResult, String>);
 thread_local! {
     static BOOTSTRAP_DIST_CACHE: RefCell<VecDeque<BootstrapCacheEntry>> =
         RefCell::new(VecDeque::with_capacity(BOOTSTRAP_CACHE_CAPACITY));
-}
-
-fn fnv1a_step(mut h: u64, bytes: &[u8]) -> u64 {
-    for &b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    h
 }
 
 fn bootstrap_cache_key(
@@ -37,18 +34,19 @@ fn bootstrap_cache_key(
     a: &[f64],
     b: &[f64],
 ) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    h = fnv1a_step(h, &[u8::from(paired), effect as u8, u8::from(is_lognormal), spec.method as u8]);
-    h = fnv1a_step(h, &confidence.percent().to_bits().to_le_bytes());
-    h = fnv1a_step(h, &spec.resamples.to_le_bytes());
-    h = fnv1a_step(h, &spec.seed.to_le_bytes());
-    h = fnv1a_step(h, &(a.len() as u64).to_le_bytes());
+    use crate::scene::{FNV1A_64_OFFSET_BASIS, fnv1a_64_step};
+    let mut h: u64 = FNV1A_64_OFFSET_BASIS;
+    h = fnv1a_64_step(h, &[u8::from(paired), effect as u8, u8::from(is_lognormal), spec.method as u8]);
+    h = fnv1a_64_step(h, &confidence.percent().to_bits().to_le_bytes());
+    h = fnv1a_64_step(h, &spec.resamples.to_le_bytes());
+    h = fnv1a_64_step(h, &spec.seed.to_le_bytes());
+    h = fnv1a_64_step(h, &(a.len() as u64).to_le_bytes());
     for &v in a {
-        h = fnv1a_step(h, &v.to_bits().to_le_bytes());
+        h = fnv1a_64_step(h, &v.to_bits().to_le_bytes());
     }
-    h = fnv1a_step(h, &(b.len() as u64).to_le_bytes());
+    h = fnv1a_64_step(h, &(b.len() as u64).to_le_bytes());
     for &v in b {
-        h = fnv1a_step(h, &v.to_bits().to_le_bytes());
+        h = fnv1a_64_step(h, &v.to_bits().to_le_bytes());
     }
     h
 }
@@ -305,4 +303,57 @@ pub(super) fn unpaired_diff_ci(a: &[f64], b: &[f64], confidence: ConfidenceLevel
     let t_crit = student_t_two_sided_isf(confidence.alpha(), df).ok()?;
     let half = t_crit * se;
     Some((diff, Some((diff - half, diff + half))))
+}
+
+pub(super) struct EstimationObsStrip<'a> {
+    pub graph: &'a GraphSheet,
+    pub override_idx: &'a PointOverrideIndex<'a>,
+    pub obs: &'a [ObsPoint],
+    pub group_label: &'a str,
+    pub val_axis: &'a SegmentedAxis,
+    pub center_coord: f64,
+    pub max_half_span: f64,
+    pub clip: RectPt,
+    pub color: Rgba8,
+    pub dot_r: f64,
+    pub stroke_width_pt: f64,
+    pub legacy_spacing_mult: f64,
+    pub paired: bool,
+    pub is_horizontal: bool,
+}
+
+pub(super) fn emit_estimation_obs_strip(scene: &mut ChartScene, strip: &EstimationObsStrip<'_>) {
+    let mut mapped: Vec<(usize, f64, &ObsPoint)> = Vec::with_capacity(strip.obs.len());
+    for (idx, obs) in strip.obs.iter().enumerate() {
+        if let Some((_, pv)) = strip.val_axis.map_value(obs.value) {
+            mapped.push((idx, pv, obs));
+        }
+    }
+    let offsets = if strip.paired {
+        vec![0.0_f64; mapped.len()]
+    } else {
+        let ys: Vec<f64> = mapped.iter().map(|&(_, py, _)| py).collect();
+        if strip.graph.spec.figure_style.profile == curvebook_doc::FigureStyleProfile::LegacyV1 {
+            crate::scales::position::legacy_estimation_beeswarm_offsets(&ys, strip.dot_r * strip.legacy_spacing_mult, strip.max_half_span)
+        } else {
+            crate::scales::position::deterministic_beeswarm_offsets(&ys, strip.max_half_span, strip.dot_r)
+        }
+    };
+    let base_marker = diag_circle_marker(&strip.graph.spec, strip.color.with_alpha(205), strip.dot_r * 2.0, strip.stroke_width_pt);
+    for ((_, pv, obs), off) in mapped.into_iter().zip(offsets) {
+        let Some(marker) =
+            strip.override_idx.resolve_marker_for_col(&obs.source.sheet_id, obs.source.col, obs.source.row, Some(obs.source.subcol), base_marker)
+        else {
+            continue;
+        };
+        let center_pt = if strip.is_horizontal { PointPt::new(pv, strip.center_coord + off) } else { PointPt::new(strip.center_coord + off, pv) };
+        emit_marker(&mut scene.primitives, center_pt, &marker, Some(strip.clip));
+        scene.plotted_points.push(PlottedPointMeta {
+            center_pt,
+            radius_pt: (marker.size_pt * 0.5).max(3.0),
+            source_cell: obs.source.clone(),
+            series_label: strip.group_label.to_owned(),
+            value_summary: format!("{} = {}", strip.group_label, format_point_value(obs.value)),
+        });
+    }
 }

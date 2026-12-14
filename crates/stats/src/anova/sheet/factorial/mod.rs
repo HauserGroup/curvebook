@@ -16,7 +16,7 @@ use curvebook_doc::{
 };
 
 use crate::anova::factorial::finalize_term_p_values;
-use crate::anova::posthoc::{FactorialPostHocContext, run_factorial_multiplicity_with_options};
+use crate::anova::posthoc::{FactorialMultiplicityOpts, FactorialPostHocContext, run_factorial_multiplicity_with_options};
 use crate::anova::results::FactorialAnovaResult;
 use crate::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item,
@@ -231,13 +231,15 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
         &obs,
         &post_hoc,
         &result,
-        &effective_mult,
-        effective_control_factor,
-        fac_spec.comparison_family_mode,
-        &effective_preselected_pairs,
-        fac_spec.swap_direction,
-        p_fmt,
-        confidence,
+        &FactorialMultiplicityOpts {
+            mult_spec: &effective_mult,
+            control_factor: effective_control_factor,
+            family_mode: fac_spec.comparison_family_mode,
+            preselected_pairs: &effective_preselected_pairs,
+            swap_direction: fac_spec.swap_direction,
+            p_fmt,
+            confidence,
+        },
     )?;
 
     out.checklist.push(checklist_item(

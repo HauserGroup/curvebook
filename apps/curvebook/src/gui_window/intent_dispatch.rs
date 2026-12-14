@@ -10,9 +10,7 @@ use eframe::egui;
 use super::CurveBookNativeApp;
 use super::file_dialog_adapter::should_bypass_native_file_picker;
 use super::scale_and_app::UiScaleAdjust;
-use crate::desktop_host::{
-    DesktopEventOutcome, DesktopHostEvent, DesktopWindowId, match_routed_desktop_shortcut, menu_action_triggers_native_file_dialog,
-};
+use crate::desktop_host::{DesktopEventOutcome, DesktopHostEvent, DesktopWindowId, match_routed_desktop_shortcut};
 
 struct RemainingUiIntentOutcome {
     committed: bool,
@@ -124,12 +122,12 @@ impl CurveBookNativeApp {
         match win.commit_ui_intent_batch(&mut remaining_intents) {
             Ok(batch) => {
                 win.app_mut().egui_views.trailing_studio.acknowledge_flushed_edits();
-                if self.pending_live_action.is_some() {
-                    self.pending_live_outcomes.extend(batch.outcomes().iter().cloned());
-                    if self.pending_live_error.is_none()
+                if self.live.pending_live_action.is_some() {
+                    self.live.pending_live_outcomes.extend(batch.outcomes().iter().cloned());
+                    if self.live.pending_live_error.is_none()
                         && let Some(err) = batch.first_error()
                     {
-                        self.pending_live_error = Some(err.clone());
+                        self.live.pending_live_error = Some(err.clone());
                     }
                 }
                 let batch_had_error = batch.first_error().is_some();
@@ -147,8 +145,8 @@ impl CurveBookNativeApp {
             }
             Err(journal_err) => {
                 win.app_mut().egui_views.trailing_studio.restore_failed_flush(Some(now_secs));
-                if self.pending_live_action.is_some() && self.pending_live_error.is_none() {
-                    self.pending_live_error =
+                if self.live.pending_live_action.is_some() && self.live.pending_live_error.is_none() {
+                    self.live.pending_live_error =
                         Some(curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, journal_err.to_string()));
                 }
                 self.set_window_notice(window_id, NoticeSeverity::Error, journal_err, None, Some(NoticeKey::RecoveryJournal));
@@ -158,7 +156,7 @@ impl CurveBookNativeApp {
     }
 
     pub(super) fn commit_pending_intents(&mut self, ctx: &egui::Context, window_id: DesktopWindowId, will_discard: bool) -> bool {
-        if self.pending_intents.is_empty() || will_discard {
+        if self.live.pending_intents.is_empty() || will_discard {
             // Preserve pass-0 intents across discarded layout passes (`R15-GUI-05`) until settled.
             return false;
         }
@@ -169,10 +167,10 @@ impl CurveBookNativeApp {
             if let Ok(win) = self.runtime.window_mut(window_id) {
                 win.app_mut().egui_views.trailing_studio.restore_failed_flush(Some(now_secs));
             }
-            self.pending_intents = PendingUiIntents::default();
+            self.live.pending_intents = PendingUiIntents::default();
             return true;
         }
-        let raw_intents = std::mem::take(&mut self.pending_intents);
+        let raw_intents = std::mem::take(&mut self.live.pending_intents);
 
         let mut remaining_intents = PendingUiIntents::default();
         let mut host_commands: Vec<(String, serde_json::Value)> = Vec::new();
@@ -321,14 +319,14 @@ impl CurveBookNativeApp {
                 || win.app().saved_export_figure_default() != prev_export.as_ref();
             let workspace_changed = cur_fp.host.workspace_layout != prev_fp.host.workspace_layout;
             if workspace_changed && pointer_down && !other_changed {
-                self.pending_workspace_layout_persist = true;
+                self.frame.pending_workspace_layout_persist = true;
             } else if other_changed || workspace_changed {
-                self.pending_workspace_layout_persist = false;
+                self.frame.pending_workspace_layout_persist = false;
                 notify_now = true;
             }
         }
-        if self.pending_workspace_layout_persist && !pointer_down {
-            self.pending_workspace_layout_persist = false;
+        if self.frame.pending_workspace_layout_persist && !pointer_down {
+            self.frame.pending_workspace_layout_persist = false;
             notify_now = true;
         }
         if notify_now {
@@ -357,7 +355,7 @@ impl CurveBookNativeApp {
             && let Some(ctx_ref) = ctx
             && (ctx_ref.text_edit_focused() || curvebook_ui_egui::egui_shell::has_label_text_selection(ctx_ref))
         {
-            self.pending_synthetic_egui_batches.push_back(vec![egui::Event::Copy]);
+            self.live.pending_synthetic_egui_batches.push_back(vec![egui::Event::Copy]);
             ctx_ref.request_repaint();
             return true;
         }
@@ -388,16 +386,16 @@ impl CurveBookNativeApp {
                     return false;
                 }
             }
-            self.quit_in_progress = true;
+            self.lifecycle.quit_in_progress = true;
         } else if matches!(command_id, "window.close" | "file.close") {
-            self.quit_in_progress = false;
+            self.lifecycle.quit_in_progress = false;
         }
         match self.runtime.dispatch(DesktopHostEvent::MenuAction { window_id, command_id: command_id.to_string() }) {
             Ok(outcome) => {
                 if outcome.close_disposition.is_some() {
                     self.apply_close_outcome(ctx, &outcome);
                 } else if outcome.opened_window_id.is_some() {
-                    self.quit_in_progress = false;
+                    self.lifecycle.quit_in_progress = false;
                     self.on_active_window_switched();
                 }
                 if outcome.command_id.as_deref().is_some_and(|c| matches!(c, "edit.copy" | "edit.cut")) {
@@ -411,7 +409,7 @@ impl CurveBookNativeApp {
                 true
             }
             Err(err) => {
-                self.quit_in_progress = false;
+                self.lifecycle.quit_in_progress = false;
                 self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(notice_key_for_command(command_id)));
                 false
             }
@@ -450,7 +448,7 @@ impl CurveBookNativeApp {
         window_id: DesktopWindowId,
         key_events: &[(egui::Key, bool, egui::Modifiers)],
     ) -> bool {
-        let popup_open = self.menu_popup_was_open || egui::Popup::is_any_open(ctx);
+        let popup_open = self.frame.menu_popup_was_open || egui::Popup::is_any_open(ctx);
         let mut acted = false;
         for &(key, pressed, modifiers) in key_events {
             acted |= self.dispatch_filtered_key(ctx, window_id, popup_open, key, pressed, modifiers);
@@ -460,7 +458,7 @@ impl CurveBookNativeApp {
 
     #[cfg(test)]
     pub(super) fn dispatch_egui_events(&mut self, ctx: &egui::Context, window_id: DesktopWindowId, events: &[egui::Event]) -> bool {
-        let popup_open = self.menu_popup_was_open || egui::Popup::is_any_open(ctx);
+        let popup_open = self.frame.menu_popup_was_open || egui::Popup::is_any_open(ctx);
         let mut acted = false;
 
         for event in events {
@@ -544,7 +542,7 @@ impl CurveBookNativeApp {
         let (dialog_inactive, inline_active, shortcut_cmd, should_fit_sheet_on_cmd_zero) =
             self.runtime.window(window_id).ok().map_or((false, false, None, false), |w| {
                 let app = w.app();
-                let dialog_ok = !self.close_dialog_open && !app.has_open_modal() && !app.nav.welcome.open;
+                let dialog_ok = !self.lifecycle.close_dialog_open && !app.has_open_modal() && !app.nav.welcome.open;
                 if !dialog_ok {
                     return (false, app.inline_editor.active, None, false);
                 }
@@ -583,31 +581,10 @@ impl CurveBookNativeApp {
                 return true;
             }
             let already_queued_edit_params = cmd == "ui.editParams.open"
-                && self.pending_intents.intents().iter().any(|intent| {
+                && self.live.pending_intents.intents().iter().any(|intent| {
                     matches!(intent, curvebook_ui_egui::egui_shell::UiIntent::UiCommand { command_id, .. } if command_id == "ui.editParams.open")
                 });
-            if !already_queued_edit_params
-                && (menu_action_triggers_native_file_dialog(&cmd)
-                    || matches!(
-                        cmd.as_str(),
-                        "window.close"
-                            | "file.close"
-                            | "app.quit"
-                            | "file.quit"
-                            | "window.new"
-                            | "file.newWindow"
-                            | "app.preferences"
-                            | "ui.editParams.open"
-                            | "ui.analyze.open"
-                            | "ui.print.open"
-                            | "ui.changeGraphType.open"
-                            | "ui.zoom.fitSheet"
-                    ))
-            {
-                self.execute_menu_command(Some(ctx), window_id, &cmd);
-                return true;
-            }
-            if cmd != "ui.editParams.open" {
+            if !already_queued_edit_params {
                 self.execute_menu_command(Some(ctx), window_id, &cmd);
                 return true;
             }

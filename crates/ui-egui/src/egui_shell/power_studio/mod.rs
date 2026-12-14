@@ -1,0 +1,392 @@
+//! Four-stage `Power & Sample Size Studio` (`65%` left 3-tab narrative/curve/sensitivity matrix +
+//! `35%` live sensitivity sidebar) in `egui 0.37` (`R15.4`, `gui-layout-spec.md` §8.13).
+
+mod inputs;
+mod results;
+mod sidebar;
+mod stages;
+
+use curvebook_doc::AnalysisKind;
+use curvebook_stats::power::PowerTestFamily;
+use egui::{Context, CornerRadius, Key, Modifiers, Stroke, Ui, Vec2, scroll_area::ScrollBarVisibility};
+
+use crate::UiApp;
+use crate::dialogs_canvas::ActiveDialog;
+use crate::i18n::{normalize_locale, tr};
+use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button};
+use crate::power_wizard::{PowerWizardStage, PowerWizardState};
+
+use super::form_ctx::{FormCtx, SegmentItem};
+use super::inspect_bridge::ModalCaptureReport;
+use super::stats_modals::{AnalysisModalHost, ModalActionButtonSpec, render_modal_action_button, show_analysis_modal};
+use super::ui_kit::ModalShellSpec;
+use super::unit_spinners::{ScrubUnitFieldState, ScrubUnitKind};
+use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+
+pub use inputs::sync_anova_group_means;
+pub use results::build_narrative_paragraph;
+
+use results::render_stage4_results;
+use sidebar::render_live_sidebar;
+use stages::{render_stage1_design, render_stage2_effect, render_stage3_alpha_power};
+
+/// Clone `pw`, mutate it, recalculate, and enqueue [`UiIntent::UpdatePowerWizardState`].
+fn edit_power_state(pw: &PowerWizardState, intents: &mut PendingUiIntents, mutate: impl FnOnce(&mut PowerWizardState)) {
+    let mut next = pw.clone();
+    mutate(&mut next);
+    let _ = next.recalculate();
+    intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
+}
+
+/// Three tabs rendered inside the `65%` Stage 4 results pane of `Power & Sample Size Studio`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PowerResultsSubTab {
+    #[default]
+    NarrativeReport,
+    PowerCurve,
+    SensitivityMatrix,
+}
+
+/// Persistent transient UI state for `render_power_studio_modal`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PowerStudioEguiState {
+    pub results_tab: PowerResultsSubTab,
+    pub alpha_spinner: ScrubUnitFieldState,
+    pub power_spinner: ScrubUnitFieldState,
+    pub hover_n: Option<u32>,
+    pub narrative_copied: bool,
+    pub last_copied_narrative: Option<String>,
+    pub narrative_copy_error: Option<String>,
+    pub last_edit_result_sheet_id: Option<curvebook_doc::SheetId>,
+}
+
+/// Clear transient Results sub-tab and hover state when the modal closes or commits.
+pub(crate) fn reset_results_transient_state(state: &mut PowerStudioEguiState) {
+    state.results_tab = PowerResultsSubTab::default();
+    state.hover_n = None;
+    state.narrative_copied = false;
+    state.last_copied_narrative = None;
+    state.narrative_copy_error = None;
+    state.last_edit_result_sheet_id = None;
+}
+
+/// Return `true` when `ActiveDialog::PowerAndSampleSize` OR `EditAnalysisParameters` (`PowerAnalysis`) is open.
+#[must_use]
+pub fn is_power_studio_dialog_active(app: &UiApp) -> bool {
+    match &app.canvas_dialogs.active_dialog {
+        ActiveDialog::PowerAndSampleSize => true,
+        ActiveDialog::EditAnalysisParameters { result_sheet_id } => {
+            if let Some(spec) = app.canvas_dialogs.edit_params.draft.as_ref() {
+                return matches!(spec.kind, AnalysisKind::PowerAnalysis(_));
+            }
+            app.document().result_sheet(result_sheet_id).is_some_and(|rs| matches!(rs.analysis.kind, AnalysisKind::PowerAnalysis(_)))
+        }
+        _ => false,
+    }
+}
+
+/// Render the 4-stage `Power & Sample Size Studio` modal when active.
+pub fn render_power_studio_modal(
+    ctx: &Context,
+    app: &UiApp,
+    state: &mut PowerStudioEguiState,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> ModalCaptureReport {
+    if !is_power_studio_dialog_active(app) {
+        reset_results_transient_state(state);
+        return ModalCaptureReport::default();
+    }
+
+    // Initialize clean units for sidebar scrub fields once.
+    if state.alpha_spinner.unit != ScrubUnitKind::Generic {
+        state.alpha_spinner = ScrubUnitFieldState::new(ScrubUnitKind::Generic);
+    }
+    if state.power_spinner.unit != ScrubUnitKind::Percent {
+        state.power_spinner = ScrubUnitFieldState::new(ScrubUnitKind::Percent);
+    }
+
+    if let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog {
+        if state.last_edit_result_sheet_id.as_ref() != Some(result_sheet_id) {
+            state.last_edit_result_sheet_id = Some(result_sheet_id.clone());
+            let pw_cur = &app.canvas_dialogs.power_wizard;
+            if pw_cur.family == PowerTestFamily::TwoProportions && pw_cur.survival_log_rank {
+                edit_power_state(pw_cur, intents, |fixed| fixed.survival_log_rank = false);
+            }
+        }
+    } else {
+        state.last_edit_result_sheet_id = None;
+    }
+
+    let is_edit_mode = matches!(app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. });
+    let pw = &app.canvas_dialogs.power_wizard;
+    let locale = normalize_locale(&app.locale);
+    let title = tr(locale, "w6.view.modal.power_and_sample_size");
+    let solved_summary = format_power_banner(pw);
+
+    let can_next = if is_edit_mode {
+        if pw.stage.next().is_some() && pw.can_advance().is_ok() {
+            ControlEnablement::enabled()
+        } else {
+            ControlEnablement::disabled("Complete current stage parameters before advancing.")
+        }
+    } else {
+        evaluate_dialog_button(&app.canvas_dialogs, app.document(), "next").unwrap_or_else(ControlEnablement::enabled)
+    };
+    let can_back = if is_edit_mode {
+        if pw.stage.prev().is_some() { ControlEnablement::enabled() } else { ControlEnablement::disabled("Already on the first stage.") }
+    } else {
+        evaluate_dialog_button(&app.canvas_dialogs, app.document(), "back").unwrap_or_else(ControlEnablement::enabled)
+    };
+    let can_create = evaluate_dialog_button(&app.canvas_dialogs, app.document(), "create").unwrap_or_else(ControlEnablement::enabled);
+    let can_ok_edit = match &pw.validation_error {
+        Some(err) => ControlEnablement::disabled(err.clone()),
+        None => ControlEnablement::enabled(),
+    };
+
+    let wants_kb_before = ctx.egui_wants_keyboard_input();
+    let capture = show_analysis_modal(
+        AnalysisModalHost { ctx, tokens, meta, intents, state },
+        ModalShellSpec::analysis_dialog(ctx, "dialog.power_and_sample_size", title, 880.0, 590.0)
+            .with_banner(Some(&solved_summary), "power.status_banner")
+            .with_body_scroll(false)
+            .with_footer_reserve(42.0),
+        |ui, _state, meta, intents| {
+            ui.add_space(4.0);
+            render_power_stage_stepper(ui, pw, tokens, meta, intents);
+        },
+        |ui, state, avail_w, avail_h, meta, intents| {
+            let gap = 10.0;
+            let left_w = ((avail_w - gap) * 0.65).floor().max(260.0);
+            let right_w = (avail_w - left_w - gap).max(160.0);
+
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                // 65% Primary Left Stage Pane
+                ui.allocate_ui_with_layout(Vec2::new(left_w, avail_h), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    let scroll_w = (left_w - 18.0).max(140.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("power_studio.left_scroll")
+                        .max_height(avail_h)
+                        .min_scrolled_height(avail_h)
+                        .auto_shrink([false, false])
+                        .scroll_source(egui::scroll_area::ScrollSource {
+                            mouse_wheel: true,
+                            scroll_bar: true,
+                            ..egui::scroll_area::ScrollSource::NONE
+                        })
+                        .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
+                        .show(ui, |ui| {
+                            ui.set_width(scroll_w);
+                            ui.set_max_width(scroll_w);
+                            match pw.stage {
+                                PowerWizardStage::ExperimentDesign => render_stage1_design(ui, app, pw, state, tokens, meta, intents),
+                                PowerWizardStage::EffectSize => render_stage2_effect(ui, app, pw, tokens, meta, intents),
+                                PowerWizardStage::SignificanceAndSolve => render_stage3_alpha_power(ui, app, pw, tokens, meta, intents),
+                                PowerWizardStage::Results => render_stage4_results(ui, app, pw, state, tokens, meta, intents),
+                            }
+                        });
+                });
+
+                // 35% Persistent Live Sensitivity Sidebar
+                ui.allocate_ui_with_layout(Vec2::new(right_w, avail_h), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    let scroll_w = (right_w - 18.0).max(120.0);
+                    egui::Frame::NONE
+                        .fill(tokens.panel_bg)
+                        .stroke(Stroke::new(1.0, tokens.border))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Vec2::new(6.0, 6.0))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("power_studio.sidebar_scroll")
+                                .max_height((avail_h - 12.0).max(60.0))
+                                .min_scrolled_height((avail_h - 12.0).max(60.0))
+                                .auto_shrink([false, false])
+                                .scroll_source(egui::scroll_area::ScrollSource {
+                                    mouse_wheel: true,
+                                    scroll_bar: true,
+                                    ..egui::scroll_area::ScrollSource::NONE
+                                })
+                                .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
+                                .show(ui, |ui| {
+                                    let inner_side_w = (scroll_w - 12.0).max(100.0);
+                                    ui.set_width(inner_side_w);
+                                    ui.set_max_width(inner_side_w);
+                                    render_live_sidebar(ui, pw, state, tokens, meta, intents);
+                                });
+                        });
+                });
+            });
+        },
+        |ui, footer_state, meta, intents| {
+            ui.horizontal(|ui| {
+                if render_modal_action_button(
+                    ui,
+                    tokens,
+                    meta,
+                    ModalActionButtonSpec { widget_id: "modal.back", label: "← Back", primary: false, selected: false, enablement: &can_back },
+                ) {
+                    if is_edit_mode {
+                        let mut prev = pw.clone();
+                        if prev.go_back().is_ok() {
+                            intents.push(UiIntent::UpdatePowerWizardState(Box::new(prev)));
+                        }
+                    } else {
+                        intents.push(UiIntent::CommitPowerWizard { action: String::from("back") });
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if is_edit_mode {
+                        if render_modal_action_button(
+                            ui,
+                            tokens,
+                            meta,
+                            ModalActionButtonSpec {
+                                widget_id: "modal.ok",
+                                label: tr(locale, "btn.ok"),
+                                primary: true,
+                                selected: false,
+                                enablement: &can_ok_edit,
+                            },
+                        ) {
+                            reset_results_transient_state(footer_state);
+                            intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+                        }
+                        if pw.stage != PowerWizardStage::Results
+                            && render_modal_action_button(
+                                ui,
+                                tokens,
+                                meta,
+                                ModalActionButtonSpec {
+                                    widget_id: "modal.next",
+                                    label: "Next →",
+                                    primary: false,
+                                    selected: false,
+                                    enablement: &can_next,
+                                },
+                            )
+                        {
+                            let mut next = pw.clone();
+                            if next.advance().is_ok() {
+                                intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
+                            }
+                        }
+                    } else if pw.stage == PowerWizardStage::Results {
+                        if render_modal_action_button(
+                            ui,
+                            tokens,
+                            meta,
+                            ModalActionButtonSpec {
+                                widget_id: "modal.ok",
+                                label: tr(locale, "w6.view.btn.create"),
+                                primary: true,
+                                selected: false,
+                                enablement: &can_create,
+                            },
+                        ) {
+                            reset_results_transient_state(footer_state);
+                            intents.push(UiIntent::CommitPowerWizard { action: String::from("create") });
+                        }
+                    } else if render_modal_action_button(
+                        ui,
+                        tokens,
+                        meta,
+                        ModalActionButtonSpec { widget_id: "modal.next", label: "Next →", primary: true, selected: false, enablement: &can_next },
+                    ) {
+                        intents.push(UiIntent::CommitPowerWizard { action: String::from("next") });
+                    }
+                    if render_modal_action_button(
+                        ui,
+                        tokens,
+                        meta,
+                        ModalActionButtonSpec {
+                            widget_id: "modal.cancel",
+                            label: tr(locale, "btn.cancel"),
+                            primary: false,
+                            selected: false,
+                            enablement: &ControlEnablement::enabled(),
+                        },
+                    ) {
+                        reset_results_transient_state(footer_state);
+                        if is_edit_mode {
+                            intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+                        } else {
+                            intents.push(UiIntent::CommitPowerWizard { action: String::from("cancel") });
+                        }
+                    }
+                });
+            });
+        },
+    );
+
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
+        reset_results_transient_state(state);
+        if is_edit_mode {
+            intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+        } else {
+            intents.push(UiIntent::CommitPowerWizard { action: String::from("cancel") });
+        }
+    } else if !wants_kb_before
+        && !ctx.egui_wants_keyboard_input()
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
+    {
+        if is_edit_mode {
+            if can_ok_edit.enabled {
+                reset_results_transient_state(state);
+                intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+            }
+        } else if pw.stage == PowerWizardStage::Results {
+            if can_create.enabled {
+                reset_results_transient_state(state);
+                intents.push(UiIntent::CommitPowerWizard { action: String::from("create") });
+            }
+        } else if can_next.enabled {
+            intents.push(UiIntent::CommitPowerWizard { action: String::from("next") });
+        }
+    }
+
+    capture
+}
+
+fn format_power_banner(pw: &PowerWizardState) -> String {
+    if let Some(res) = &pw.result {
+        let mut s = format!(
+            "{}  |  N/group = {} (Total N = {})  |  Power = {:.1}%  |  Effect = {:.3}",
+            res.family.label(),
+            res.n_per_group,
+            res.total_n,
+            res.achieved_power * 100.0,
+            res.effect_size
+        );
+        if let Some(n2) = res.n_group2
+            && n2 != res.n_per_group
+        {
+            s.push_str(&format!(" (n₂={n2})"));
+        }
+        s
+    } else if let Some(err) = pw.validation_error.as_deref() {
+        format!("{}  |  Error: {err}", pw.family.label())
+    } else {
+        format!("{}  |  α = {:.3}  |  Target Power = {:.0}%", pw.family.label(), pw.alpha, pw.target_power * 100.0)
+    }
+}
+
+fn render_power_stage_stepper(ui: &mut Ui, pw: &PowerWizardState, tokens: &Tokens, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    let can_advance = pw.can_advance().is_ok();
+    let stage_keys = ["pw.stage.1", "pw.stage.2", "pw.stage.3", "pw.stage.4"];
+    if let Some(stage) = form.segmented_row(PowerWizardStage::ALL.iter().enumerate().map(|(idx, &stage)| {
+        let en = if stage.index() <= pw.stage.index() || can_advance {
+            ControlEnablement::enabled()
+        } else {
+            ControlEnablement::disabled(pw.can_advance().err().unwrap_or_else(|| String::from("Complete current stage parameters first.")))
+        };
+        SegmentItem::new(format!("power.stage.{}", idx + 1), tr(tokens.locale, stage_keys[idx]), stage, pw.stage == stage).with_enablement(en)
+    })) {
+        let mut next = pw.clone();
+        if next.step_to_stage(stage).is_ok() {
+            intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
+        }
+    }
+}

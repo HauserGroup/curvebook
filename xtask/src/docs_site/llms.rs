@@ -355,21 +355,7 @@ pub fn build_mcp_server_card_json(_root: &Path) -> Result<String, String> {
         },
         "protocolVersion": curvebook_mcp::MCP_PROTOCOL_VERSION,
         "supportedProtocolVersions": curvebook_mcp::SUPPORTED_PROTOCOL_VERSIONS,
-        "capabilities": {
-            "tools": { "listChanged": true },
-            "resources": { "subscribe": false, "listChanged": true },
-            "prompts": { "listChanged": false },
-            "completions": {},
-            "logging": {},
-            "extensions": {
-                curvebook_mcp::EXT_TASKS: {
-                    "cancel": true,
-                    "requests": {
-                        "tools": { "call": {} }
-                    }
-                }
-            },
-        },
+        "capabilities": curvebook_mcp::server_capabilities(),
         "instructions": curvebook_mcp::SERVER_INSTRUCTIONS,
         "transport": {
             "type": "stdio",
@@ -477,6 +463,14 @@ mod tests {
         assert_eq!(card["serverInfo"]["name"], curvebook_mcp::SERVER_NAME);
         assert_eq!(card["protocolVersion"], curvebook_mcp::MCP_PROTOCOL_VERSION);
         assert_eq!(card["transport"]["type"], "stdio");
+        // CB-1141: the card's capabilities are exactly what `initialize` returns.
+        let mut state = curvebook_mcp::McpServerState::new();
+        let init = curvebook_mcp::dispatch_json_value(
+            serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": curvebook_mcp::MCP_PROTOCOL_VERSION } }),
+            &mut state,
+        )
+        .unwrap();
+        assert_eq!(card["capabilities"], init["result"]["capabilities"]);
         assert!(card["coreTools"].as_array().is_some_and(|a| !a.is_empty()));
         assert!(card["prompts"].as_array().is_some_and(|a| !a.is_empty()));
         assert!(card["resourceTemplates"].as_array().is_some_and(|a| !a.is_empty()));

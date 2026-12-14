@@ -330,8 +330,8 @@ pub fn format_axis_tick_with_format(value: f64, _scale: AxisScale, tick_format: 
         return String::from("0");
     }
     match tick_format {
-        AxisTickFormat::Decimal => format_decimal_value(clean, 10, -9, 12, policy),
-        AxisTickFormat::Antilog => format_decimal_value(clean, 10, -12, 12, policy),
+        AxisTickFormat::Decimal => format_decimal_value_sig(clean, 9, -9, 12, policy),
+        AxisTickFormat::Antilog => format_decimal_value_sig(clean, 9, -12, 12, policy),
         AxisTickFormat::PowerOfTenSuperscript => format_power_of_ten(clean, policy),
         AxisTickFormat::ScientificE => format_scientific_e(clean, policy),
         AxisTickFormat::EngineeringSi => format_engineering_si(clean, policy),
@@ -465,10 +465,6 @@ fn decompose_scientific_abs_with_sig(abs: f64, sig_frac_digits: usize) -> Option
         digits.push('0');
     }
     Some((digits, exp))
-}
-
-fn format_decimal_value(value: f64, _sig_digits: usize, min_fixed_exp: i32, max_fixed_exp: i32, policy: &LocaleNumberPolicy) -> String {
-    format_decimal_value_sig(value, 9, min_fixed_exp, max_fixed_exp, policy)
 }
 
 fn format_decimal_value_sig(value: f64, sig_frac_digits: usize, min_fixed_exp: i32, max_fixed_exp: i32, policy: &LocaleNumberPolicy) -> String {
