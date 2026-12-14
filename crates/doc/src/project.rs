@@ -665,12 +665,7 @@ impl ProjectDocument {
     pub fn upsert_image_asset(&mut self, asset: ProjectImageAsset) -> Result<String, DocError> {
         if let Some(existing) = self.image_asset(&asset.asset_id) {
             if existing.media_type != asset.media_type || existing.pixel_size != asset.pixel_size || existing.bytes != asset.bytes {
-                return Err(DocError::InvalidCellValue {
-                    archetype: crate::TableKind::Xy,
-                    row: 0,
-                    col: 0,
-                    reason: "image asset id collision with mismatched payload",
-                });
+                return Err(DocError::InvalidImageAsset { reason: "image asset id collision with mismatched payload" });
             }
             return Ok(existing.asset_id.clone());
         }
@@ -1140,28 +1135,15 @@ where
     if let Some(src) = &rs.analysis.source_sheet_id {
         deps.push(src.clone());
     }
-    let hooks = rs.analysis.kind.hooked_sources();
-    if !hooks.is_empty() {
-        let needs_fallback = hooks.iter().any(|h| matches!(h, HookSource::InfoConstant { info_sheet_id: None, .. }));
-        let paired_info = if needs_fallback { rs.analysis.source_sheet_id.as_ref().and_then(resolve_paired).or(default_info) } else { None };
-        for hook in &hooks {
-            push_hook_dep(deps, hook, paired_info);
+    rs.analysis.kind.visit_sheet_ids(|id| deps.push(id.clone()));
+    let mut needs_fallback = false;
+    rs.analysis.kind.visit_hooks(|h| {
+        if matches!(h, HookSource::InfoConstant { info_sheet_id: None, .. }) {
+            needs_fallback = true;
         }
-    }
-    if let crate::AnalysisKind::PowerAnalysis(p) = &rs.analysis.kind
-        && let Some(info_id) = &p.info_sheet_id
-    {
+    });
+    if needs_fallback && let Some(info_id) = rs.analysis.source_sheet_id.as_ref().and_then(resolve_paired).or(default_info) {
         deps.push(info_id.clone());
-    }
-    if let crate::AnalysisKind::MonteCarloSimulation(mc) = &rs.analysis.kind {
-        if let Some(down_id) = &mc.downstream_result_sheet_id {
-            deps.push(down_id.clone());
-        }
-        for scalar in &mc.tracked_scalars {
-            if let Some(res_id) = &scalar.result_sheet_id {
-                deps.push(res_id.clone());
-            }
-        }
     }
 }
 

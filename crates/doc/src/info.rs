@@ -87,7 +87,7 @@ impl InfoConstant {
         }
         match &self.value {
             ConstantValue::Number(v) if !v.is_finite() => {
-                return Err(DocError::InvalidCellValue { archetype: crate::TableKind::Column, row: 0, col: 0, reason: "info_constant.value" });
+                return Err(DocError::InvalidInfoSheet { reason: "info_constant.value" });
             }
             ConstantValue::Text(s) if s.len() > MAX_INFO_CONSTANT_TEXT_BYTES => {
                 return Err(DocError::TitleTooLong { byte_len: s.len(), max: MAX_INFO_CONSTANT_TEXT_BYTES });
@@ -175,12 +175,7 @@ impl InfoSheet {
             ds_id.validate_non_empty_bounded()?;
         }
         if self.constants.len() > MAX_INFO_CONSTANTS {
-            return Err(DocError::InvalidCellValue {
-                archetype: crate::TableKind::Column,
-                row: 0,
-                col: 0,
-                reason: "info sheet exceeds maximum constants count",
-            });
+            return Err(DocError::InvalidInfoSheet { reason: "info sheet exceeds maximum constants count" });
         }
         for constant in &self.constants {
             constant.validate()?;
@@ -230,12 +225,7 @@ impl InfoSheet {
             }
         } else {
             if self.constants.len() >= MAX_INFO_CONSTANTS {
-                return Err(DocError::InvalidCellValue {
-                    archetype: crate::TableKind::Column,
-                    row: 0,
-                    col: 0,
-                    reason: "info sheet exceeds maximum constants count",
-                });
+                return Err(DocError::InvalidInfoSheet { reason: "info sheet exceeds maximum constants count" });
             }
             self.constants.push(entry);
         }

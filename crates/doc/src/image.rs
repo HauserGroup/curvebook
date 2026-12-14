@@ -8,7 +8,6 @@ use std::fmt::Write as _;
 
 use curvebook_palette::{LineDashStyle, Rgba8};
 
-use crate::TableKind;
 use crate::error::DocError;
 use crate::ids::RectPt;
 
@@ -137,9 +136,9 @@ impl CropInsetsPt {
     }
 
     /// Validate that all four crop insets are finite and non-negative.
-    pub fn validate(self, archetype: TableKind) -> Result<(), DocError> {
+    pub fn validate(self) -> Result<(), DocError> {
         if !self.is_finite_non_negative() {
-            return Err(DocError::InvalidCellValue { archetype, row: 0, col: 0, reason: "embedded image crop insets must be finite and >= 0" });
+            return Err(DocError::InvalidImageAsset { reason: "embedded image crop insets must be finite and >= 0" });
         }
         Ok(())
     }
@@ -182,9 +181,9 @@ impl Default for ImageBorderSpec {
 
 impl ImageBorderSpec {
     /// Validate border width finiteness and non-negativity.
-    pub fn validate(self, archetype: TableKind) -> Result<(), DocError> {
+    pub fn validate(self) -> Result<(), DocError> {
         if !self.width_pt.is_finite() || self.width_pt < 0.0 {
-            return Err(DocError::InvalidCellValue { archetype, row: 0, col: 0, reason: "embedded image border width_pt must be finite and >= 0" });
+            return Err(DocError::InvalidImageAsset { reason: "embedded image border width_pt must be finite and >= 0" });
         }
         Ok(())
     }
@@ -275,15 +274,15 @@ impl ProjectImageAsset {
             return Err(crate::error::DocError::InvalidIdentifier { reason: "asset_id must match `img-<16 lowercase hex>`" });
         }
         if self.pixel_size.0 == 0 || self.pixel_size.1 == 0 || self.pixel_size.0 > MAX_IMAGE_DIM_PX || self.pixel_size.1 > MAX_IMAGE_DIM_PX {
-            return Err(crate::error::DocError::InvalidIdentifier {
+            return Err(crate::error::DocError::InvalidImageAsset {
                 reason: "image asset pixel_size dimensions must lie in 1..=MAX_IMAGE_DIM_PX (16,384)",
             });
         }
         if u64::from(self.pixel_size.0).saturating_mul(u64::from(self.pixel_size.1)) > MAX_IMAGE_PIXELS {
-            return Err(crate::error::DocError::InvalidIdentifier { reason: "image asset total pixel count exceeds MAX_IMAGE_PIXELS (67,108,864)" });
+            return Err(crate::error::DocError::InvalidImageAsset { reason: "image asset total pixel count exceeds MAX_IMAGE_PIXELS (67,108,864)" });
         }
         if self.bytes.len() > MAX_IMAGE_ASSET_BYTES {
-            return Err(crate::error::DocError::InvalidIdentifier { reason: "image asset byte payload exceeds MAX_IMAGE_ASSET_BYTES" });
+            return Err(crate::error::DocError::InvalidImageAsset { reason: "image asset byte payload exceeds MAX_IMAGE_ASSET_BYTES" });
         }
         Ok(())
     }

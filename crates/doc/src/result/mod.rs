@@ -567,7 +567,7 @@ impl ResultSheet {
         analysis.id.validate_non_empty_bounded()?;
         analysis.validate_structural()?;
         if matches!(analysis.kind, AnalysisKind::ImportedSnapshot(_)) {
-            return Err(DocError::InvalidIdentifier { reason: "ImportedSnapshot analysis requires ResultSheet::new_imported" });
+            return Err(DocError::InvalidResultSheet { reason: "ImportedSnapshot analysis requires ResultSheet::new_imported" });
         }
         Ok(Self::with_status_and_provenance(analysis, ResultStatus::Dirty, ResultProvenance::Computed))
     }
@@ -683,17 +683,17 @@ impl ResultSheet {
         }
         if self.provenance.is_imported() {
             if self.analyzable_data.is_some() {
-                return Err(DocError::InvalidIdentifier { reason: "imported result sheet cannot populate analyzable_data" });
+                return Err(DocError::InvalidResultSheet { reason: "imported result sheet cannot populate analyzable_data" });
             }
             if !matches!(self.status, ResultStatus::Imported | ResultStatus::ImportedStale) {
-                return Err(DocError::InvalidIdentifier { reason: "imported result sheet must have Imported or ImportedStale status" });
+                return Err(DocError::InvalidResultSheet { reason: "imported result sheet must have Imported or ImportedStale status" });
             }
         } else {
             if matches!(self.status, ResultStatus::Imported | ResultStatus::ImportedStale) {
-                return Err(DocError::InvalidIdentifier { reason: "computed result sheet cannot have Imported or ImportedStale status" });
+                return Err(DocError::InvalidResultSheet { reason: "computed result sheet cannot have Imported or ImportedStale status" });
             }
             if matches!(self.analysis.kind, AnalysisKind::ImportedSnapshot(_)) {
-                return Err(DocError::InvalidIdentifier { reason: "ImportedSnapshot analysis requires Imported result provenance" });
+                return Err(DocError::InvalidResultSheet { reason: "ImportedSnapshot analysis requires Imported result provenance" });
             }
         }
         if let Some(ds) = &self.analyzable_data {
@@ -705,7 +705,7 @@ impl ResultSheet {
         }
         for s in &self.scalars {
             if !s.value.is_finite() {
-                return Err(DocError::InvalidCellValue { archetype: crate::TableKind::Column, row: 0, col: 0, reason: "result.scalars.value" });
+                return Err(DocError::InvalidResultSheet { reason: "result.scalars.value" });
             }
         }
         if self.tabs.len() > MAX_RESULT_TABS {
@@ -746,41 +746,21 @@ impl ResultSheet {
                 for cell in row {
                     match cell {
                         ResultCell::Number { value, .. } if !value.is_finite() => {
-                            return Err(DocError::InvalidCellValue {
-                                archetype: crate::TableKind::Column,
-                                row: 0,
-                                col: 0,
-                                reason: "result.tabs.rows.number",
-                            });
+                            return Err(DocError::InvalidResultSheet { reason: "result.tabs.rows.number" });
                         }
                         ResultCell::PValue { raw, .. } if !(0.0..=1.0).contains(raw) => {
-                            return Err(DocError::InvalidCellValue {
-                                archetype: crate::TableKind::Column,
-                                row: 0,
-                                col: 0,
-                                reason: "result.tabs.rows.p_value",
-                            });
+                            return Err(DocError::InvalidResultSheet { reason: "result.tabs.rows.p_value" });
                         }
                         ResultCell::ConfidenceInterval { lower, upper } => {
                             if let CiBound::Finite(v) = lower
                                 && !v.is_finite()
                             {
-                                return Err(DocError::InvalidCellValue {
-                                    archetype: crate::TableKind::Column,
-                                    row: 0,
-                                    col: 0,
-                                    reason: "result.tabs.rows.ci_lower",
-                                });
+                                return Err(DocError::InvalidResultSheet { reason: "result.tabs.rows.ci_lower" });
                             }
                             if let CiBound::Finite(v) = upper
                                 && !v.is_finite()
                             {
-                                return Err(DocError::InvalidCellValue {
-                                    archetype: crate::TableKind::Column,
-                                    row: 0,
-                                    col: 0,
-                                    reason: "result.tabs.rows.ci_upper",
-                                });
+                                return Err(DocError::InvalidResultSheet { reason: "result.tabs.rows.ci_upper" });
                             }
                         }
                         _ => {}
@@ -793,12 +773,7 @@ impl ResultSheet {
         }
         for detail in &self.cell_details {
             if detail.raw_value.is_some_and(|v| !v.is_finite()) {
-                return Err(DocError::InvalidCellValue {
-                    archetype: crate::TableKind::Column,
-                    row: detail.row,
-                    col: detail.col,
-                    reason: "result.cell_details.raw_value",
-                });
+                return Err(DocError::InvalidResultSheet { reason: "result.cell_details.raw_value" });
             }
         }
         if self.pairwise_comparisons.len() > MAX_RESULT_PAIRWISE_COMPARISONS {
@@ -806,12 +781,7 @@ impl ResultSheet {
         }
         for pc in &self.pairwise_comparisons {
             if !(0.0..=1.0).contains(&pc.raw_p_or_q) || pc.estimate_diff.is_some_and(|v| !v.is_finite()) {
-                return Err(DocError::InvalidCellValue {
-                    archetype: crate::TableKind::Column,
-                    row: 0,
-                    col: 0,
-                    reason: "result.pairwise_comparisons",
-                });
+                return Err(DocError::InvalidResultSheet { reason: "result.pairwise_comparisons" });
             }
         }
         if self.fitted_curves.len() > MAX_RESULT_FITTED_CURVES {
@@ -829,17 +799,12 @@ impl ResultSheet {
                     || pt.pred_lower.is_some_and(|v| !v.is_finite())
                     || pt.pred_upper.is_some_and(|v| !v.is_finite())
                 {
-                    return Err(DocError::InvalidCellValue {
-                        archetype: crate::TableKind::Column,
-                        row: 0,
-                        col: 0,
-                        reason: "result.fitted_curves.points",
-                    });
+                    return Err(DocError::InvalidResultSheet { reason: "result.fitted_curves.points" });
                 }
             }
         }
         if self.id != self.analysis.id {
-            return Err(DocError::InvalidIdentifier { reason: "ResultSheet id must equal analysis.id" });
+            return Err(DocError::InvalidResultSheet { reason: "ResultSheet id must equal analysis.id" });
         }
         if self.eliminated_outliers.len() > MAX_RESULT_ELIMINATED_OUTLIERS {
             return Err(DocError::TooManyCells { count: self.eliminated_outliers.len(), max: MAX_RESULT_ELIMINATED_OUTLIERS });
@@ -855,7 +820,7 @@ impl ResultSheet {
         }
         for dist in &self.bootstrap_distributions {
             if dist.metric.trim().is_empty() || dist.metric.len() > crate::error::MAX_TITLE_BYTES {
-                return Err(DocError::InvalidIdentifier { reason: "result.bootstrap_distributions.metric" });
+                return Err(DocError::InvalidResultSheet { reason: "result.bootstrap_distributions.metric" });
             }
             if !dist.estimate.is_finite()
                 || !dist.lower.is_finite()
@@ -870,24 +835,14 @@ impl ResultSheet {
                 || !dist.support_max.is_finite()
                 || dist.support_min > dist.support_max
             {
-                return Err(DocError::InvalidCellValue {
-                    archetype: crate::TableKind::Column,
-                    row: 0,
-                    col: 0,
-                    reason: "result.bootstrap_distributions",
-                });
+                return Err(DocError::InvalidResultSheet { reason: "result.bootstrap_distributions" });
             }
             if dist.density_points.len() > MAX_BOOTSTRAP_DENSITY_POINTS {
                 return Err(DocError::TooManyCells { count: dist.density_points.len(), max: MAX_BOOTSTRAP_DENSITY_POINTS });
             }
             for &(x, d) in &dist.density_points {
                 if !x.is_finite() || !d.is_finite() || !(0.0..=1.0 + 1e-9).contains(&d) {
-                    return Err(DocError::InvalidCellValue {
-                        archetype: crate::TableKind::Column,
-                        row: 0,
-                        col: 0,
-                        reason: "result.bootstrap_distributions.density_points",
-                    });
+                    return Err(DocError::InvalidResultSheet { reason: "result.bootstrap_distributions.density_points" });
                 }
             }
         }

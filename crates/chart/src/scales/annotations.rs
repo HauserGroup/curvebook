@@ -116,7 +116,7 @@ pub fn legend_entries_from_graph_spec(graph: &GraphSpec, doc: &ProjectDocument) 
     entries
 }
 
-fn data_set_title(archetype: &TableArchetype, idx: usize) -> Option<&str> {
+pub(crate) fn data_set_title(archetype: &TableArchetype, idx: usize) -> Option<&str> {
     match archetype {
         TableArchetype::Xy(t) => t.data_sets.get(idx).map(|c| c.title.as_str()),
         TableArchetype::Column(t) => t.data_sets.get(idx).map(|c| c.title.as_str()),
@@ -129,7 +129,7 @@ fn data_set_title(archetype: &TableArchetype, idx: usize) -> Option<&str> {
     }
 }
 
-fn entry_from_gdo(label: String, gdo: &curvebook_doc::GraphicalDataObject, fallback: Rgba8) -> LegendEntry {
+pub(crate) fn entry_from_gdo(label: String, gdo: &curvebook_doc::GraphicalDataObject, fallback: Rgba8) -> LegendEntry {
     use curvebook_doc::GraphicalDataObject as Gdo;
     match gdo {
         Gdo::ScatterAndLine { marker, line, .. } => LegendEntry {

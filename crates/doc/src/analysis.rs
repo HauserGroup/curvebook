@@ -334,60 +334,265 @@ impl AnalysisKind {
         }
     }
 
-    /// Collect all explicit upstream [`HookSource`] references embedded inside this analysis configuration.
-    #[must_use]
-    pub fn hooked_sources(&self) -> Vec<HookSource> {
-        let mut out = Vec::new();
+    /// Visit every explicit upstream [`HookSource`] embedded inside this analysis configuration.
+    pub fn visit_hooks(&self, mut f: impl FnMut(&HookSource)) {
         match self {
             Self::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, .. }) => {
                 if let NormalizeAnchor::Hooked(h) = zero_anchor {
-                    out.push(h.clone());
+                    f(h);
                 }
                 if let NormalizeAnchor::Hooked(h) = hundred_anchor {
-                    out.push(h.clone());
+                    f(h);
                 }
             }
             Self::Transform(TransformAnalysisSpec::Simulate { simulation_mode: Some(SimulationMode::Column(col_sim)), .. }) => {
                 for hook in col_sim.hooked_means.iter().flatten() {
-                    out.push(hook.clone());
+                    f(hook);
                 }
             }
             Self::NonlinearRegression(fit) => {
                 for rule in &fit.parameter_rules {
                     if let ParameterScope::HookedConstant(h) = &rule.scope {
-                        out.push(h.clone());
+                        f(h);
                     }
                 }
                 if let Some(dist) = &fit.plot_distribution {
                     for hook in dist.parameter_hooks.iter().flatten() {
-                        out.push(hook.clone());
+                        f(hook);
                     }
                 }
             }
-            _ => {}
+            Self::Transform(_)
+            | Self::DescriptiveStats(_)
+            | Self::OutlierDetection(_)
+            | Self::TwoGroupComparison(_)
+            | Self::BlandAltman(_)
+            | Self::MultipleRowTTests(_)
+            | Self::PassingBablok(_)
+            | Self::OneWayAnova(_)
+            | Self::FactorialAnova(_)
+            | Self::NestedComparison(_)
+            | Self::Contingency(_)
+            | Self::Survival(_)
+            | Self::RocCurve(_)
+            | Self::GeneralizedLinearModel(_)
+            | Self::Multivariate(_)
+            | Self::LinearRegression(_)
+            | Self::FitSplineLowess(_)
+            | Self::PValueStack(_)
+            | Self::PowerAnalysis(_)
+            | Self::SimpleLogisticRegression(_)
+            | Self::LeveneTest(_)
+            | Self::AreaUnderCurve(_)
+            | Self::ImportedSnapshot(_)
+            | Self::RowStatistics(_)
+            | Self::FractionOfTotal(_)
+            | Self::CurveCalculus(_)
+            | Self::MonteCarloSimulation(_)
+            | Self::FrequencyDistribution(_)
+            | Self::Ancova(_)
+            | Self::Manova(_)
+            | Self::CompetingRisks(_)
+            | Self::CochranMantelHaenszel(_) => {}
         }
+    }
+
+    /// Visit every explicit upstream [`HookSource`] embedded inside this analysis configuration mutably.
+    pub fn visit_hooks_mut(&mut self, mut f: impl FnMut(&mut HookSource)) {
+        match self {
+            Self::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, .. }) => {
+                if let NormalizeAnchor::Hooked(h) = zero_anchor {
+                    f(h);
+                }
+                if let NormalizeAnchor::Hooked(h) = hundred_anchor {
+                    f(h);
+                }
+            }
+            Self::Transform(TransformAnalysisSpec::Simulate { simulation_mode: Some(SimulationMode::Column(col_sim)), .. }) => {
+                for hook in col_sim.hooked_means.iter_mut().flatten() {
+                    f(hook);
+                }
+            }
+            Self::NonlinearRegression(fit) => {
+                for rule in &mut fit.parameter_rules {
+                    if let ParameterScope::HookedConstant(h) = &mut rule.scope {
+                        f(h);
+                    }
+                }
+                if let Some(dist) = &mut fit.plot_distribution {
+                    for hook in dist.parameter_hooks.iter_mut().flatten() {
+                        f(hook);
+                    }
+                }
+            }
+            Self::Transform(_)
+            | Self::DescriptiveStats(_)
+            | Self::OutlierDetection(_)
+            | Self::TwoGroupComparison(_)
+            | Self::BlandAltman(_)
+            | Self::MultipleRowTTests(_)
+            | Self::PassingBablok(_)
+            | Self::OneWayAnova(_)
+            | Self::FactorialAnova(_)
+            | Self::NestedComparison(_)
+            | Self::Contingency(_)
+            | Self::Survival(_)
+            | Self::RocCurve(_)
+            | Self::GeneralizedLinearModel(_)
+            | Self::Multivariate(_)
+            | Self::LinearRegression(_)
+            | Self::FitSplineLowess(_)
+            | Self::PValueStack(_)
+            | Self::PowerAnalysis(_)
+            | Self::SimpleLogisticRegression(_)
+            | Self::LeveneTest(_)
+            | Self::AreaUnderCurve(_)
+            | Self::ImportedSnapshot(_)
+            | Self::RowStatistics(_)
+            | Self::FractionOfTotal(_)
+            | Self::CurveCalculus(_)
+            | Self::MonteCarloSimulation(_)
+            | Self::FrequencyDistribution(_)
+            | Self::Ancova(_)
+            | Self::Manova(_)
+            | Self::CompetingRisks(_)
+            | Self::CochranMantelHaenszel(_) => {}
+        }
+    }
+
+    /// Visit every explicit upstream [`SheetId`] referenced inside this analysis configuration
+    /// (both inside embedded [`HookSource`]s and direct `SheetId` fields).
+    pub fn visit_sheet_ids(&self, mut f: impl FnMut(&SheetId)) {
+        self.visit_hooks(|hook| {
+            if let Some(id) = hook.upstream_sheet_id() {
+                f(id);
+            }
+        });
+        match self {
+            Self::PowerAnalysis(p) => {
+                if let Some(info_id) = &p.info_sheet_id {
+                    f(info_id);
+                }
+            }
+            Self::MonteCarloSimulation(mc) => {
+                if let Some(down_id) = &mc.downstream_result_sheet_id {
+                    f(down_id);
+                }
+                for scalar in &mc.tracked_scalars {
+                    if let Some(res_id) = &scalar.result_sheet_id {
+                        f(res_id);
+                    }
+                }
+            }
+            Self::Transform(_)
+            | Self::DescriptiveStats(_)
+            | Self::OutlierDetection(_)
+            | Self::TwoGroupComparison(_)
+            | Self::BlandAltman(_)
+            | Self::MultipleRowTTests(_)
+            | Self::PassingBablok(_)
+            | Self::OneWayAnova(_)
+            | Self::FactorialAnova(_)
+            | Self::NestedComparison(_)
+            | Self::Contingency(_)
+            | Self::Survival(_)
+            | Self::RocCurve(_)
+            | Self::GeneralizedLinearModel(_)
+            | Self::Multivariate(_)
+            | Self::LinearRegression(_)
+            | Self::NonlinearRegression(_)
+            | Self::FitSplineLowess(_)
+            | Self::PValueStack(_)
+            | Self::SimpleLogisticRegression(_)
+            | Self::LeveneTest(_)
+            | Self::AreaUnderCurve(_)
+            | Self::ImportedSnapshot(_)
+            | Self::RowStatistics(_)
+            | Self::FractionOfTotal(_)
+            | Self::CurveCalculus(_)
+            | Self::FrequencyDistribution(_)
+            | Self::Ancova(_)
+            | Self::Manova(_)
+            | Self::CompetingRisks(_)
+            | Self::CochranMantelHaenszel(_) => {}
+        }
+    }
+
+    /// Visit every explicit upstream [`SheetId`] referenced inside this analysis configuration mutably
+    /// (both inside embedded [`HookSource`]s and direct `SheetId` fields).
+    pub fn visit_sheet_ids_mut(&mut self, mut f: impl FnMut(&mut SheetId)) {
+        self.visit_hooks_mut(|hook| match hook {
+            HookSource::InfoConstant { info_sheet_id, .. } => {
+                if let Some(id) = info_sheet_id {
+                    f(id);
+                }
+            }
+            HookSource::ResultScalar { result_sheet_id, .. } => f(result_sheet_id),
+            HookSource::ColumnTitleValue { data_sheet_id, .. } => f(data_sheet_id),
+        });
+        match self {
+            Self::PowerAnalysis(p) => {
+                if let Some(info_id) = &mut p.info_sheet_id {
+                    f(info_id);
+                }
+            }
+            Self::MonteCarloSimulation(mc) => {
+                if let Some(down_id) = &mut mc.downstream_result_sheet_id {
+                    f(down_id);
+                }
+                for scalar in &mut mc.tracked_scalars {
+                    if let Some(res_id) = &mut scalar.result_sheet_id {
+                        f(res_id);
+                    }
+                }
+            }
+            Self::Transform(_)
+            | Self::DescriptiveStats(_)
+            | Self::OutlierDetection(_)
+            | Self::TwoGroupComparison(_)
+            | Self::BlandAltman(_)
+            | Self::MultipleRowTTests(_)
+            | Self::PassingBablok(_)
+            | Self::OneWayAnova(_)
+            | Self::FactorialAnova(_)
+            | Self::NestedComparison(_)
+            | Self::Contingency(_)
+            | Self::Survival(_)
+            | Self::RocCurve(_)
+            | Self::GeneralizedLinearModel(_)
+            | Self::Multivariate(_)
+            | Self::LinearRegression(_)
+            | Self::NonlinearRegression(_)
+            | Self::FitSplineLowess(_)
+            | Self::PValueStack(_)
+            | Self::SimpleLogisticRegression(_)
+            | Self::LeveneTest(_)
+            | Self::AreaUnderCurve(_)
+            | Self::ImportedSnapshot(_)
+            | Self::RowStatistics(_)
+            | Self::FractionOfTotal(_)
+            | Self::CurveCalculus(_)
+            | Self::FrequencyDistribution(_)
+            | Self::Ancova(_)
+            | Self::Manova(_)
+            | Self::CompetingRisks(_)
+            | Self::CochranMantelHaenszel(_) => {}
+        }
+    }
+
+    /// Collect all explicit upstream [`HookSource`] references embedded inside this analysis configuration.
+    #[must_use]
+    pub fn hooked_sources(&self) -> Vec<HookSource> {
+        let mut out = Vec::new();
+        self.visit_hooks(|h| out.push(h.clone()));
         out
     }
 
     /// Collect sorted, deduplicated explicit upstream [`SheetId`] references embedded inside this analysis configuration.
     #[must_use]
     pub fn upstream_sheet_ids(&self) -> Vec<SheetId> {
-        let mut ids: Vec<SheetId> = self.hooked_sources().into_iter().filter_map(|h| h.upstream_sheet_id().cloned()).collect();
-        if let Self::PowerAnalysis(p) = self
-            && let Some(info_id) = &p.info_sheet_id
-        {
-            ids.push(info_id.clone());
-        }
-        if let Self::MonteCarloSimulation(mc) = self {
-            if let Some(down_id) = &mc.downstream_result_sheet_id {
-                ids.push(down_id.clone());
-            }
-            for scalar in &mc.tracked_scalars {
-                if let Some(res_id) = &scalar.result_sheet_id {
-                    ids.push(res_id.clone());
-                }
-            }
-        }
+        let mut ids = Vec::new();
+        self.visit_sheet_ids(|id| ids.push(id.clone()));
         ids.sort();
         ids.dedup();
         ids
@@ -480,19 +685,14 @@ impl AnalysisSpec {
                 src.validate_non_empty_bounded()?;
             }
             (_, None) => {
-                return Err(DocError::InvalidIdentifier { reason: "source_sheet_id is required for non-imported analyses" });
+                return Err(DocError::InvalidAnalysisSpec { reason: "source_sheet_id is required for non-imported analyses" });
             }
         }
         if let Some(custom) = &self.custom_title {
             validate_title(custom)?;
         }
         if self.first_non_finite_float().is_some() {
-            return Err(DocError::InvalidCellValue {
-                archetype: TableKind::Column,
-                row: 0,
-                col: 0,
-                reason: "analysis specification contains a non-finite float",
-            });
+            return Err(DocError::InvalidAnalysisSpec { reason: "analysis specification contains a non-finite float" });
         }
         if let AnalysisKind::PowerAnalysis(ref p) = self.kind {
             p.validate_domain()?;
@@ -501,10 +701,7 @@ impl AnalysisSpec {
             && mr.nonparametric
             && !mr.lognormal_mode.is_none()
         {
-            return Err(DocError::InvalidCellValue {
-                archetype: TableKind::Grouped,
-                row: 0,
-                col: 0,
+            return Err(DocError::InvalidAnalysisSpec {
                 reason: "nonparametric row-wise rank tests cannot be combined with lognormal or ratio-paired parametric tests",
             });
         }
