@@ -18,9 +18,9 @@ use serde::{Deserialize, Serialize};
 use crate::glyph_paths::{GlyphOutlineCmd, has_cleanroom_vector_outline, materialize_unit_em_outline, outline_ttf_glyph_unit_em_by_gid};
 use crate::markup::{RichText, SpanSlope, SpanWeight, TextDirection, contains_rtl_script, parse_markup, reorder_visual_bidi};
 use crate::metrics::{
-    SfntFaceMeta, TrueTypeFaceHeader, TrueTypeFont, bundled_style_slot, core14_advance_em, effective_span_scale, infer_base_direction,
-    infer_text_direction, inspect_sfnt_face_meta, is_combining_mark, is_invisible_ignorable_char, is_wide_cjk, next_font_cache_id,
-    reorder_rich_text_bidi_with_direction, rich_contains_rtl, script_baseline_offset_pt, split_rich_text_lines,
+    RICH_TEXT_LINE_HEIGHT_MULT, SfntFaceMeta, TrueTypeFaceHeader, TrueTypeFont, bundled_style_slot, core14_advance_em, effective_span_scale,
+    infer_base_direction, infer_text_direction, inspect_sfnt_face_meta, is_combining_mark, is_invisible_ignorable_char, is_wide_cjk,
+    next_font_cache_id, reorder_rich_text_bidi_with_direction, rich_contains_rtl, script_baseline_offset_pt, split_rich_text_lines,
 };
 use crate::{BUNDLED_FONTS, EXPORT_FONTS};
 
@@ -319,7 +319,7 @@ impl LoadedFontFace {
             return lut.get(idx).copied().flatten();
         }
         let key = (self.face_uid, ch);
-        if let Some(cached) = NON_ASCII_CHAR_CACHE.with(|cell| cell.borrow().get(&key).copied()) {
+        if let Some(cached) = NON_ASCII_CHAR_CACHE.with(|cell| cell.borrow().get(key)) {
             return cached;
         }
         let resolved = self.parsed().and_then(|ttf| {
@@ -328,11 +328,7 @@ impl LoadedFontFace {
             Some((gid, adv_em))
         });
         NON_ASCII_CHAR_CACHE.with(|cell| {
-            let mut map = cell.borrow_mut();
-            if map.len() >= MAX_NON_ASCII_CHAR_CACHE_ENTRIES {
-                map.clear();
-            }
-            map.insert(key, resolved);
+            cell.borrow_mut().insert(key, resolved);
         });
         resolved
     }
@@ -353,23 +349,29 @@ impl LoadedFontFace {
 
 type OutlineCacheKey = (u64, u16);
 
-#[derive(Debug, Default)]
-struct OutlineCache {
-    entries: HashMap<OutlineCacheKey, Option<Arc<[GlyphOutlineCmd]>>>,
-    order: VecDeque<OutlineCacheKey>,
+#[derive(Debug)]
+struct BoundedFifoCache<K, V, const CAP: usize> {
+    entries: HashMap<K, V>,
+    order: VecDeque<K>,
 }
 
-impl OutlineCache {
-    fn get(&self, key: OutlineCacheKey) -> Option<Option<Arc<[GlyphOutlineCmd]>>> {
+impl<K, V, const CAP: usize> Default for BoundedFifoCache<K, V, CAP> {
+    fn default() -> Self {
+        Self { entries: HashMap::new(), order: VecDeque::new() }
+    }
+}
+
+impl<K: Eq + std::hash::Hash + Copy, V: Clone, const CAP: usize> BoundedFifoCache<K, V, CAP> {
+    fn get(&self, key: K) -> Option<V> {
         self.entries.get(&key).cloned()
     }
 
-    fn insert(&mut self, key: OutlineCacheKey, value: Option<Arc<[GlyphOutlineCmd]>>) {
+    fn insert(&mut self, key: K, value: V) {
         if let Entry::Occupied(mut occupied) = self.entries.entry(key) {
             occupied.insert(value);
             return;
         }
-        if self.entries.len() >= MAX_OUTLINE_CACHE_ENTRIES
+        if self.entries.len() >= CAP
             && let Some(evicted) = self.order.pop_front()
         {
             self.entries.remove(&evicted);
@@ -379,10 +381,11 @@ impl OutlineCache {
     }
 }
 
-type NonAsciiCharCache = HashMap<(u64, char), Option<(u16, f64)>>;
+type NonAsciiCharCache = BoundedFifoCache<(u64, char), Option<(u16, f64)>, MAX_NON_ASCII_CHAR_CACHE_ENTRIES>;
+type OutlineCache = BoundedFifoCache<OutlineCacheKey, Option<Arc<[GlyphOutlineCmd]>>, MAX_OUTLINE_CACHE_ENTRIES>;
 
 thread_local! {
-    static NON_ASCII_CHAR_CACHE: RefCell<NonAsciiCharCache> = RefCell::new(HashMap::new());
+    static NON_ASCII_CHAR_CACHE: RefCell<NonAsciiCharCache> = RefCell::new(NonAsciiCharCache::default());
     static UNIT_OUTLINE_CACHE: RefCell<OutlineCache> = RefCell::new(OutlineCache::default());
 }
 
@@ -579,48 +582,6 @@ impl SystemFontSet {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn outline_char(
-        &self,
-        family: FontFamilyKind,
-        weight: SpanWeight,
-        slope: SpanSlope,
-        ch: char,
-        origin_x_pt: f64,
-        origin_y_pt: f64,
-        font_size_pt: f64,
-        primary_tiers_only: bool,
-    ) -> Option<(Vec<GlyphOutlineCmd>, f64)> {
-        let order = self.face_order(family, weight, slope);
-        for &idx in order {
-            let face = self.faces.get(idx)?;
-            let is_primary = matches!(face.source_tier, FontSourceTier::EnvOverride | FontSourceTier::Bundled);
-            if primary_tiers_only != is_primary {
-                continue;
-            }
-            if let Some(outlined) = face.outline_char(ch, slope, origin_x_pt, origin_y_pt, font_size_pt) {
-                return Some(outlined);
-            }
-        }
-        None
-    }
-
-    pub(crate) fn advance_em(&self, family: FontFamilyKind, weight: SpanWeight, slope: SpanSlope, ch: char) -> Option<f64> {
-        let order = self.face_order(family, weight, slope);
-        for primary_only in [true, false] {
-            for &idx in order {
-                let face = self.faces.get(idx)?;
-                let is_primary = matches!(face.source_tier, FontSourceTier::EnvOverride | FontSourceTier::Bundled);
-                if primary_only != is_primary {
-                    continue;
-                }
-                if let Some((_, adv)) = face.lookup_char(ch) {
-                    return Some(adv);
-                }
-            }
-        }
-        None
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn outline_char_with_face_name(
         &self,
@@ -689,7 +650,7 @@ impl SystemFontSet {
         let em = self.primary_metrics_em(style.family, style.weight, style.slope);
         let base_ascent = em.ascent_em * eff_px;
         let base_descent = em.descent_em * eff_px;
-        let base_line_height = ((em.ascent_em + em.descent_em + em.line_gap_em).max(1.20)) * eff_px;
+        let base_line_height = ((em.ascent_em + em.descent_em + em.line_gap_em).max(RICH_TEXT_LINE_HEIGHT_MULT)) * eff_px;
 
         if text.is_empty() {
             return ShapedTextLine {
@@ -719,7 +680,7 @@ impl SystemFontSet {
     ) -> ShapedTextLine {
         let base_ascent = em.ascent_em * eff_px;
         let base_descent = em.descent_em * eff_px;
-        let line_height = ((em.ascent_em + em.descent_em + em.line_gap_em).max(1.20)) * eff_px;
+        let line_height = ((em.ascent_em + em.descent_em + em.line_gap_em).max(RICH_TEXT_LINE_HEIGHT_MULT)) * eff_px;
 
         let mut visual_text = if collect_glyphs { String::with_capacity(text.len()) } else { String::new() };
         let mut glyphs = if collect_glyphs { Vec::with_capacity(text.len()) } else { Vec::new() };
@@ -807,7 +768,7 @@ impl SystemFontSet {
         let lines = split_rich_text_lines(&parsed);
         let base_ascent = em.ascent_em * eff_px;
         let base_descent = em.descent_em * eff_px;
-        let base_line_height = ((em.ascent_em + em.descent_em + em.line_gap_em).max(1.20)) * eff_px;
+        let base_line_height = ((em.ascent_em + em.descent_em + em.line_gap_em).max(RICH_TEXT_LINE_HEIGHT_MULT)) * eff_px;
 
         if lines.is_empty() {
             return ShapedTextLine {

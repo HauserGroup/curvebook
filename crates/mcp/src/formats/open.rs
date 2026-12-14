@@ -104,7 +104,18 @@ pub(crate) fn handle_open_file(state: &mut McpServerState, args: &Map<String, Va
             Ok(res) => res,
             Err(err) => return Ok(errors::result_from_engine_error(&err)),
         };
-        apply_imported_payload(state, &resolved_path, format_id, payload, raw_bytes, title_override.as_deref(), &import_opts, append)?
+        apply_imported_payload(
+            state,
+            ImportedPayloadApplyCtx {
+                resolved_path: &resolved_path,
+                format_id,
+                payload,
+                raw_bytes,
+                title_override: title_override.as_deref(),
+                import_opts: &import_opts,
+                append,
+            },
+        )?
     };
     emit_warning_log_from_result(state, "curvebook.import", "open_file", Some(format_id), &result);
     Ok(result)
@@ -326,20 +337,21 @@ fn parse_optional_usize_array(args: &Map<String, Value>, key: &str) -> Result<Op
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn apply_imported_payload(
-    state: &mut McpServerState,
-    resolved_path: &Path,
-    format_id: &str,
+struct ImportedPayloadApplyCtx<'a> {
+    resolved_path: &'a Path,
+    format_id: &'a str,
     payload: ImportPayload,
     raw_bytes: Option<Vec<u8>>,
-    title_override: Option<&str>,
-    import_opts: &ImportOptions,
+    title_override: Option<&'a str>,
+    import_opts: &'a ImportOptions,
     append: bool,
-) -> Result<ToolCallResult, ToolCallError> {
+}
+
+fn apply_imported_payload(state: &mut McpServerState, ctx: ImportedPayloadApplyCtx<'_>) -> Result<ToolCallResult, ToolCallError> {
     if let Some(port) = state.control_port() {
-        return apply_imported_payload_live(state, port, resolved_path, format_id, payload, raw_bytes, title_override, import_opts, append);
+        return apply_imported_payload_live(state, port, ctx);
     }
+    let ImportedPayloadApplyCtx { resolved_path, format_id, payload, raw_bytes, title_override, import_opts, append } = ctx;
 
     match (format_id, payload) {
         ("curvebook" | "curvebook.d" | "cbtemplate", ImportPayload::Document(_) | ImportPayload::Report(_)) if append => {
@@ -517,18 +529,8 @@ fn extract_live_import_warnings(send_res: &Value, append: bool) -> Option<Value>
     candidate.filter(|v| v.is_array()).cloned()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn apply_imported_payload_live(
-    state: &mut McpServerState,
-    port: u16,
-    resolved_path: &Path,
-    format_id: &str,
-    payload: ImportPayload,
-    raw_bytes: Option<Vec<u8>>,
-    title_override: Option<&str>,
-    import_opts: &ImportOptions,
-    append: bool,
-) -> Result<ToolCallResult, ToolCallError> {
+fn apply_imported_payload_live(state: &mut McpServerState, port: u16, ctx: ImportedPayloadApplyCtx<'_>) -> Result<ToolCallResult, ToolCallError> {
+    let ImportedPayloadApplyCtx { resolved_path, format_id, payload, raw_bytes, title_override, import_opts, append } = ctx;
     match (format_id, payload) {
         ("prism" | "pzfx" | "xlsx", ImportPayload::Report(report)) => {
             let cmd_id = report_import_command_id(format_id);

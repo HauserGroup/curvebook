@@ -126,5 +126,5 @@ fn aud11_07_svg_output_byte_budget_enforced_incrementally() {
         });
     }
     let err = render_svg_with_limits(&scene, &SvgExportOptions::default(), &[], 1024).expect_err("must reject over-budget SVG");
-    assert!(matches!(err, SvgError::InvalidScene { .. }));
+    assert!(matches!(err, SvgError::ResourceLimit { .. }));
 }

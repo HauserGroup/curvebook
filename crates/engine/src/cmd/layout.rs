@@ -708,12 +708,7 @@ fn collect_layout_out_of_bounds_warnings(spec: &LayoutSpec) -> Vec<String> {
     let page = spec.page_size_pt();
     let mut warnings = Vec::new();
     for item in &spec.items {
-        let b = match item {
-            LayoutItem::LiveGraph { bounds_pt, .. }
-            | LayoutItem::LiveTable { bounds_pt, .. }
-            | LayoutItem::TextCallout { bounds_pt, .. }
-            | LayoutItem::EmbeddedImage { bounds_pt, .. } => *bounds_pt,
-        };
+        let b = layout_item_bounds_ref(item);
         if b.x < -0.5 || b.y < -0.5 || b.x + b.width > page.width + 0.5 || b.y + b.height > page.height + 0.5 {
             warnings.push(format!(
                 "layout_item_out_of_bounds: layout item '{}' ({:.1},{:.1} {:.1}x{:.1} pt) extends outside page bounds ({:.1}x{:.1} pt)",
@@ -728,10 +723,6 @@ fn collect_layout_out_of_bounds_warnings(spec: &LayoutSpec) -> Vec<String> {
         }
     }
     warnings
-}
-
-fn layout_item_id(item: &LayoutItem) -> &str {
-    item.id()
 }
 
 pub(crate) fn exec_layout_equalize_scaling(ctx: &mut Ctx<'_>, params: LayoutEqualizeScalingParams) -> Result<CommandOutcome, EngineError> {
@@ -757,7 +748,7 @@ pub(crate) fn exec_layout_equalize_scaling(ctx: &mut Ctx<'_>, params: LayoutEqua
     }
     if let Some(ref ids) = params.panel_ids {
         for pid in ids {
-            let Some(idx) = candidate_spec.items.iter().position(|it| layout_item_id(it) == pid) else {
+            let Some(idx) = candidate_spec.items.iter().position(|it| it.id() == pid) else {
                 return Err(EngineError::with_code(ErrorCode::NotFound, format!("panel `{pid}` not found on layout `{id}`")));
             };
             if !matches!(candidate_spec.items.get(idx), Some(LayoutItem::LiveGraph { .. })) {
