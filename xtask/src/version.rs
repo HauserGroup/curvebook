@@ -80,24 +80,15 @@ pub fn check_citation_cff(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Shape check only (`YYYY-MM-DD`, month 01-12, day 01-31): AGENTS.md bans hand-rolled calendar and
+/// leap-year math, so day-of-month validity is left to the release reviewer (CB-1150).
 fn is_iso_date_yyyy_mm_dd(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' || !bytes.iter().enumerate().all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit()) {
-        return false;
-    }
-    let parse_digits = |bs: &[u8]| bs.iter().fold(0u32, |acc, &b| acc * 10 + u32::from(b - b'0'));
-    let (Some(y_bs), Some(m_bs), Some(d_bs)) = (bytes.get(0..4), bytes.get(5..7), bytes.get(8..10)) else {
-        return false;
-    };
-    let (year, month, day) = (parse_digits(y_bs), parse_digits(m_bs), parse_digits(d_bs));
-    let max_day = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400) => 29,
-        2 => 28,
-        _ => return false,
-    };
-    (1..=max_day).contains(&day)
+    let b = s.as_bytes();
+    let two = |i: usize| b.get(i..i + 2).and_then(|d| std::str::from_utf8(d).ok()).and_then(|d| d.parse::<u8>().ok());
+    b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
+        && two(5).is_some_and(|m| (1..=12).contains(&m))
+        && two(8).is_some_and(|d| (1..=31).contains(&d))
 }
 
 fn strip_yaml_inline_comment(raw: &str) -> &str {
@@ -295,7 +286,8 @@ mod tests {
         dir.write("CITATION.cff", &bumped);
         assert!(check_citation_cff(dir.path()).unwrap_err().contains("does not match"));
 
-        for bad_date in ["2026-13-01", "2026-02-29", "2026-04-31", "2026-00-10", "2026-01-00"] {
+        // CB-1150: shape only; calendar validity (`2026-02-30`) is not checked, by design.
+        for bad_date in ["2026-13-01", "2026-00-10", "2026-01-00", "2026-01-32", "2026-1-01", "2026/01/01", "２026-01-01", "26-01-01"] {
             dir.write("CITATION.cff", &cff.replace("2026-11-29", bad_date));
             assert!(check_citation_cff(dir.path()).unwrap_err().contains("invalid `date-released`"), "expected date rejection for {bad_date}");
         }

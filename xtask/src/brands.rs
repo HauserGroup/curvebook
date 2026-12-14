@@ -439,14 +439,20 @@ pub(crate) fn check_gif_metadata_checked(source: &str, bytes: &[u8]) -> Result<V
     }
     let gct_len = if (bytes[10] & 0x80) != 0 { 3usize * (1usize << ((bytes[10] & 0x07) + 1)) } else { 0 };
     let (mut out, mut pos, mut ext_idx) = (Vec::new(), 13usize.saturating_add(gct_len), 0usize);
+    // CB-1138: fail closed on unknown or truncated blocks (as the PNG/WebP/ICO walkers do), and scan any
+    // bytes after the trailer, so metadata past a malformed block is never skipped silently.
+    let truncated = |what: &str| format!("cannot scan {source}: truncated GIF {what}");
     while let Some(&intro) = bytes.get(pos) {
         pos += 1;
         match intro {
-            0x3B => break,
+            0x3B => {
+                scan_binary_ascii_runs(&format!("{source}#gif_trailer"), 1, &bytes[pos..], &mut out);
+                break;
+            }
             0x21 => {
-                let Some(&label) = bytes.get(pos) else { break };
+                let &label = bytes.get(pos).ok_or_else(|| truncated("extension label"))?;
                 pos += 1;
-                let data = read_gif_subblocks(bytes, &mut pos);
+                let data = read_gif_subblocks(bytes, &mut pos).ok_or_else(|| truncated("extension sub-block"))?;
                 if matches!(label, 0xFE | 0xFF) {
                     ext_idx += 1;
                     check_single_string_with_extra(
@@ -460,37 +466,32 @@ pub(crate) fn check_gif_metadata_checked(source: &str, bytes: &[u8]) -> Result<V
                 }
             }
             0x2C => {
-                let Some(desc) = bytes.get(pos..pos + 9) else { break };
+                let desc = bytes.get(pos..pos + 9).ok_or_else(|| truncated("image descriptor"))?;
                 let lct_len = if (desc[8] & 0x80) != 0 { 3usize * (1usize << ((desc[8] & 0x07) + 1)) } else { 0 };
                 pos = pos.saturating_add(9).saturating_add(lct_len);
                 if pos >= bytes.len() {
-                    break;
+                    return Err(truncated("image data"));
                 }
                 pos += 1;
-                let _ = read_gif_subblocks(bytes, &mut pos);
+                read_gif_subblocks(bytes, &mut pos).ok_or_else(|| truncated("image sub-block"))?;
             }
-            _ => break,
+            other => return Err(format!("cannot scan {source}: unrecognised GIF block 0x{other:02X} at byte {}", pos - 1)),
         }
     }
     Ok(out)
 }
 
-fn read_gif_subblocks(bytes: &[u8], pos: &mut usize) -> Vec<u8> {
+fn read_gif_subblocks(bytes: &[u8], pos: &mut usize) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
-    while let Some(&sub_len) = bytes.get(*pos) {
+    loop {
+        let n = usize::from(*bytes.get(*pos)?);
         *pos += 1;
-        if sub_len == 0 {
-            break;
+        if n == 0 {
+            return Some(buf);
         }
-        let n = usize::from(sub_len);
-        let Some(chunk) = bytes.get(*pos..*pos + n) else {
-            *pos = bytes.len();
-            break;
-        };
-        buf.extend_from_slice(chunk);
+        buf.extend_from_slice(bytes.get(*pos..*pos + n)?);
         *pos += n;
     }
-    buf
 }
 
 pub(crate) fn check_raster_metadata_checked(source: &str, ext: &str, bytes: &[u8]) -> Result<Vec<BrandHit>, String> {
@@ -524,10 +525,9 @@ fn check_jpeg_metadata(source: &str, bytes: &[u8]) -> Result<Vec<BrandHit>, Stri
         }
         let Some(&marker) = bytes.get(pos) else { break };
         pos += 1;
-        if matches!(marker, 0xD9 | 0xDA) {
-            break;
-        }
-        if matches!(marker, 0x00 | 0x01 | 0xD0..=0xD8) {
+        // CB-1138: keep walking after SOS and EOI. The loop above skips entropy-coded bytes (`FF 00`
+        // stuffing, RSTn), so COM/APPn segments between scans or after EOI are still inspected.
+        if matches!(marker, 0x00 | 0x01 | 0xD0..=0xD9) {
             continue;
         }
         let len_b = bytes.get(pos..pos + 2).ok_or_else(|| format!("cannot scan {source}: truncated JPEG segment length for 0x{marker:02X}"))?;
@@ -2236,11 +2236,11 @@ pub fn scan_dist_artefacts(dist_dir: &Path) -> Result<Vec<BrandHit>, String> {
     Ok(scan_dist_artefacts_with_stats(dist_dir)?.1)
 }
 pub fn scan_dist_artefacts_with_stats(dist_dir: &Path) -> Result<(DistScanStats, Vec<BrandHit>), String> {
-    scan_dir_files(dist_dir, None, true)
+    scan_dir_files(dist_dir, None, true, true)
 }
 #[cfg(feature = "docs-site")]
 fn scan_docs_dir_dedup(dir: &Path, prefix: &str) -> Result<Vec<BrandHit>, String> {
-    let mut hits = scan_dir_files(dir, Some(prefix), false)?.1;
+    let mut hits = scan_dir_files(dir, Some(prefix), false, false)?.1;
     hits.sort();
     hits.dedup();
     Ok(hits)
@@ -2348,10 +2348,19 @@ fn scan_brand_bytes_checked(display: &str, bytes: &[u8], zip_only: bool, hits: &
     }
 }
 
-fn scan_dir_files(dir: &Path, brand_display_prefix: Option<&str>, strict_dist_brands: bool) -> Result<(DistScanStats, Vec<BrandHit>), String> {
+fn scan_dir_files(
+    dir: &Path,
+    brand_display_prefix: Option<&str>,
+    strict_dist_brands: bool,
+    release_dist: bool,
+) -> Result<(DistScanStats, Vec<BrandHit>), String> {
     let mut hits = Vec::new();
     let mut visitor = BrandDistVisitor { display_prefix: brand_display_prefix, strict_dist_brands, hits: &mut hits };
-    let stats = crate::dist_walker::walk_dist_tree(dir, |_| true, &mut visitor)?;
+    let stats = if release_dist {
+        crate::dist_walker::walk_dist_tree_except_release_tarballs(dir, &mut visitor)?
+    } else {
+        crate::dist_walker::walk_dist_tree(dir, |_| true, &mut visitor)?
+    };
     Ok((stats, hits))
 }
 
@@ -2506,6 +2515,10 @@ mod tests {
             check_html_metadata("ok.html", "<html><head><title>Open .prism</title></head></html>").is_empty()
                 && !check_html_metadata("bad.html", "<html><head><title>Prism</title><meta name=author content=OriginLab></head></html>").is_empty()
         );
+        // CB-1145: a raw-text open tag at EOF is an unclosed tail (Lenient), not an out-of-bounds panic.
+        for tail in ["<script>", "<script><", "<style></"] {
+            assert!(!check_html_metadata("eof.html", &format!("<title>OriginLab</title>{tail}")).is_empty(), "{tail}");
+        }
         assert!(!check_manifest_metadata("m.json", r#"{"generator":"GraphPad"}"#).is_empty());
         let clean = serde_json::json!({"result":{"tools":[{"name":"open_file","description":"Open .prism","inputSchema":{"properties":{"format":{"enum":["curvebook","prism"]}}}},{"name":"table_import_prism","description":"[table.importPrism] Import"}]}});
         let dirty = serde_json::json!({"result":{"tools":[{"name":"doc_inspect","description":"GraphPad Prism"}]}});
@@ -2906,6 +2919,25 @@ mod tests {
         out.extend_from_slice(&u32::try_from(8 + body.len()).unwrap().to_be_bytes());
         out.extend_from_slice(body);
         out
+    }
+
+    #[test]
+    fn gif_and_jpeg_walkers_fail_closed_and_scan_past_sos_and_trailer() {
+        // CB-1138: unknown or truncated blocks fail closed; bytes after the trailer are still scanned.
+        let gif_head = b"GIF89a\x01\x00\x01\x00\x00\x00\x00";
+        for tail in [&b"\x00\x21\xFE\x06Systat\x00\x3B"[..], b"\x2C\x00\x00", b"\x21\xFE\x06Sys", b"\x21"] {
+            assert!(super::check_gif_metadata_checked("bad.gif", &[&gif_head[..], tail].concat()).is_err(), "{tail:?}");
+        }
+        let after_trailer = [&gif_head[..], b"\x3B\x21\xFE\x06Systat\x00"].concat();
+        assert!(super::check_gif_metadata_checked("tail.gif", &after_trailer).unwrap().iter().any(|h| h.brand == "systat"));
+        let com = b"JMP Plot";
+        // CB-1138: COM segments after the first SOS (between scans, with `FF 00` stuffing and RSTn in the
+        // entropy-coded data) and after EOI are still inspected.
+        let com_seg = [&[0xFF, 0xFE][..], &u16::try_from(2 + com.len()).unwrap().to_be_bytes(), com].concat();
+        let scan = [0xFF, 0xDA, 0x00, 0x03, 0x01, 0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56];
+        for jpg in [[&[0xFF, 0xD8][..], &scan, &com_seg, &[0xFF, 0xD9]].concat(), [&[0xFF, 0xD8][..], &scan, &[0xFF, 0xD9], &com_seg].concat()] {
+            assert!(super::check_raster_metadata_checked("scan.jpg", "jpg", &jpg).unwrap().iter().any(|h| h.brand == "jmp"), "{jpg:02X?}");
+        }
     }
 
     #[test]

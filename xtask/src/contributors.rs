@@ -47,6 +47,12 @@ pub fn run(root: &Path) -> Result<(), String> {
     if inside != "true" {
         return Err(format!("contributors: `{}` is not inside a git work tree (refusing to overwrite {OUT_REL})", root.display()));
     }
+    // CB-1140: a shallow clone's log is truncated, so the roster would drop contributor credits.
+    let shallow = git_stdout(root, &["rev-parse", "--is-shallow-repository"])
+        .map_err(|e| format!("contributors: shallow-clone check failed (refusing to overwrite {OUT_REL}): {e}"))?;
+    if shallow != "false" {
+        return Err(format!("contributors: refusing to overwrite {OUT_REL} from a shallow clone (fetch full history, e.g. `git fetch --unshallow`)"));
+    }
     let branch = git_stdout(root, &["symbolic-ref", "--short", "HEAD"]).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| String::from("main"));
     let out_path = root.join(OUT_REL);
     let fallback_date = std::fs::read_to_string(&out_path)
@@ -287,6 +293,19 @@ mod tests {
         non_git.write("contributors/contributors.json", existing);
         assert!(run(non_git.path()).unwrap_err().contains("refusing to overwrite"));
         assert_eq!(std::fs::read_to_string(non_git.join("contributors/contributors.json")).unwrap(), existing);
+
+        // CB-1140: a shallow clone must not rewrite the roster from its truncated history.
+        let full = TestDir::git_repo("contributors-full");
+        for n in ["1", "2"] {
+            full.write("f.txt", n);
+            full.git_add_all();
+            full.run_git(&["commit", "-qm", n]);
+        }
+        let shallow = TestDir::new("contributors-shallow");
+        shallow.run_git(&["clone", "-q", "--depth", "1", &format!("file://{}", full.path().display()), "."]);
+        shallow.write("contributors/contributors.json", existing);
+        assert!(run(shallow.path()).unwrap_err().contains("shallow clone"));
+        assert_eq!(std::fs::read_to_string(shallow.join("contributors/contributors.json")).unwrap(), existing);
 
         let unborn = TestDir::git_repo("contributors-unborn");
         run(unborn.path()).unwrap();

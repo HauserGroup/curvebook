@@ -112,6 +112,26 @@ pub(crate) fn walk_dist_tree<V: DistScanVisitor>(
     Ok(stats)
 }
 
+/// [`walk_dist_tree`] for the `cleanroom`/`brands` gates' `dist/` scans, minus release tarballs
+/// (`*.tar.gz`/`*.tgz`): `cargo xtask release-scan` unpacks those and scans every member, while these
+/// gates can only see the compressed stream and failed on every real package (CB-1131).
+pub(crate) fn walk_dist_tree_except_release_tarballs<V: DistScanVisitor>(dist_dir: &Path, visitor: &mut V) -> Result<DistScanStats, String> {
+    let skipped = std::cell::Cell::new(0usize);
+    let stats = walk_dist_tree(
+        dist_dir,
+        |rel| {
+            let tarball = [".tar.gz", ".tgz"].iter().any(|ext| rel.to_ascii_lowercase().ends_with(ext));
+            skipped.set(skipped.get() + usize::from(tarball));
+            !tarball
+        },
+        visitor,
+    )?;
+    if skipped.get() > 0 {
+        eprintln!("note: skipped {} release tarball(s) in {}; scan them with `cargo xtask release-scan <dir>`", skipped.get(), dist_dir.display());
+    }
+    Ok(stats)
+}
+
 /// Open `bytes` directly as a ZIP container at `depth` and walk its children with `visitor`.
 pub(crate) fn walk_zip_bytes<V: DistScanVisitor>(
     display: &str,

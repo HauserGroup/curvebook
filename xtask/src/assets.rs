@@ -49,17 +49,24 @@ pub fn has_font_magic(bytes: &[u8]) -> bool {
     if [b"OTTO", b"ttcf", b"wOFF", b"wOF2"].iter().any(|m| bytes.starts_with(*m)) {
         return true;
     }
-    if bytes.len() >= 12 && bytes.starts_with(&[0x00, 0x01, 0x00, 0x00]) {
-        let num_tables = u16::from_be_bytes([bytes[4], bytes[5]]);
-        if (4..=64).contains(&num_tables) {
-            let sel = (15 - num_tables.leading_zeros()) as u16;
-            let search = (1u16 << sel).saturating_mul(16);
-            return u16::from_be_bytes([bytes[6], bytes[7]]) == search
-                && u16::from_be_bytes([bytes[8], bytes[9]]) == sel
-                && u16::from_be_bytes([bytes[10], bytes[11]]) == num_tables.saturating_mul(16).saturating_sub(search);
-        }
+    // CB-1139: also sniff Apple `true` and `typ1` SFNTs, and check the table directory structurally
+    // (sane `numTables`, records in bounds with ASCII tags, a `head`/`bhed`/`cmap` table) rather than
+    // requiring exact binary-search header fields that some font tools write wrongly.
+    if bytes.len() < 12 || ![&[0x00, 0x01, 0x00, 0x00][..], b"true", b"typ1"].iter().any(|m| bytes.starts_with(m)) {
+        return false;
     }
-    false
+    let num_tables = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
+    let Some(records) = bytes.get(12..12 + num_tables * 16).filter(|_| (1..=256).contains(&num_tables)) else {
+        return false;
+    };
+    let mut tags = records.as_chunks::<16>().0.iter().map(|r| &r[..4]);
+    tags.clone().all(|t| t.iter().all(|b| (0x20..=0x7E).contains(b))) && tags.any(|t| matches!(t, b"head" | b"bhed" | b"cmap"))
+}
+
+/// `GPL-*`, `AGPL-*` and `LGPL-*` SPDX ids, in any version or `WITH` variant, are banned (`docs/licences.md`).
+pub(crate) fn is_copyleft_spdx(id: &str) -> bool {
+    let upper = id.to_ascii_uppercase();
+    ["GPL", "AGPL", "LGPL"].iter().any(|p| upper.starts_with(p))
 }
 
 #[must_use]
@@ -148,8 +155,7 @@ fn validate_licence_expression(raw: &str) -> Result<Vec<String>, String> {
     let (mut ids, mut expect_id) = (Vec::new(), true);
     for tok in expr.split_whitespace().map(|t| t.trim_matches(['(', ')'])).filter(|t| !t.is_empty()) {
         if expect_id {
-            let upper = tok.to_ascii_uppercase();
-            if upper.starts_with("GPL") || upper.starts_with("AGPL") || upper.starts_with("LGPL") {
+            if is_copyleft_spdx(tok) {
                 return Err(format!("copyleft licence `{tok}` is forbidden"));
             }
             if !words_has(ALLOWED_ASSET_LICENCES, tok) {
@@ -656,6 +662,21 @@ mod tests {
             assert!(is_font_file(font) && verify_assets(&[font.to_owned()], "", "").unwrap_err().contains("committed font file"));
         }
         assert!(has_font_magic(b"OTTO\x00\x01") && has_font_magic(b"wOF2\x00\x01") && is_asset("ASSETS/APP-ICON/ICON.PNG"));
+        // CB-1139: Apple `true`/`typ1` tags and off-spec binary-search fields are still fonts; text and
+        // directories with non-ASCII tags or no `head`/`cmap` are not.
+        let sfnt = |tag: &[u8], search: [u8; 6], tables: &[&[u8; 4]]| {
+            let mut b = [tag, &u16::try_from(tables.len()).unwrap().to_be_bytes()[..], &search].concat();
+            tables.iter().for_each(|t| b.extend_from_slice(&[&t[..], &[0u8; 12]].concat()));
+            b
+        };
+        for tag in [&[0u8, 1, 0, 0][..], b"true", b"typ1"] {
+            assert!(has_font_magic(&sfnt(tag, [0, 32, 0, 1, 0, 0], &[b"cmap", b"glyf"])), "{tag:?}");
+            assert!(has_font_magic(&sfnt(tag, [0xFF; 6], &[b"head", b"maxp", b"cmap", b"glyf", b"loca"])), "{tag:?} off-spec search fields");
+            assert!(!has_font_magic(&sfnt(tag, [0, 32, 0, 1, 0, 0], &[b"abcd", b"efgh"])), "{tag:?} without head/cmap");
+            assert!(!has_font_magic(&sfnt(tag, [0, 32, 0, 1, 0, 0], &[b"he\0d", b"cmap"])), "{tag:?} non-ASCII tag");
+            assert!(!has_font_magic(&sfnt(tag, [0, 32, 0, 1, 0, 0], &[b"cmap"])[..20]), "{tag:?} truncated directory");
+        }
+        assert!(!has_font_magic(b"true, \"cmap\": \"head\" is not a font"));
         assert!(is_original_only_visual_asset("docs/images/welcome.png") && is_forbidden_bundled_dir("docs/history/audit/x"));
 
         let good_files: Vec<_> = ["assets/ui/xy.svg", "assets/thumbnails/t.png", "docs/images/w.png"].into_iter().map(String::from).collect();

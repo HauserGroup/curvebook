@@ -336,10 +336,17 @@ fn is_test_identifier(tok: &str) -> bool {
 fn has_recorded_manual_run(text: &str) -> bool {
     const COLON: &str = "manual:|manual run:|manual walkthrough:|manual-verified:|recorded manual:|manual qa:|computer-use:|computer-use run:|computer-use walkthrough:|computer-use qa:|recorded computer-use:|computer use:|computer use walkthrough:|computer use qa:";
     const PAREN: &str = "manual (|manual run (|manual walkthrough (|computer-use (|computer-use run (|computer-use walkthrough (|computer-use qa (|computer use (|computer use walkthrough (";
+    // CB-1147: both marker forms need a `20YY-MM-DD` date (shape only); a bare `manual: ok` records nothing.
+    let has_date = |s: &str| {
+        s.as_bytes()
+            .windows(10)
+            .any(|w| w.starts_with(b"20") && w.iter().enumerate().all(|(i, b)| if i == 4 || i == 7 { *b == b'-' } else { b.is_ascii_digit() }))
+    };
     let lower = text.to_ascii_lowercase();
     let not_neg = |before: &str| !matches!(before.split_whitespace().next_back().unwrap_or(""), "no" | "without");
     COLON.split('|').any(|pfx| {
         lower.split_once(pfx).is_some_and(|(b, a)| {
+            let a = a.split(['\n', '|']).next().unwrap_or("");
             let first = a
                 .trim()
                 .split(|c: char| c.is_whitespace() || matches!(c, ')' | ',' | ';'))
@@ -347,14 +354,14 @@ fn has_recorded_manual_run(text: &str) -> bool {
                 .unwrap_or("")
                 .trim_matches(['`', '*', '_', '.', ':', ';', ',', '!', '?']);
             not_neg(b)
-                && !first.is_empty()
+                && has_date(a)
                 && !matches!(first, "none" | "no" | "todo" | "n/a" | "pending" | "tbd" | "planned" | "missing" | "needed" | "untested")
         })
     }) || PAREN.split('|').any(|m| {
         lower.split_once(m).is_some_and(|(b, a)| {
             not_neg(b)
                 && a.split_once(')')
-                    .is_some_and(|(in_, _)| in_.trim().contains("202") && !["todo", "pending", "no ", "none"].iter().any(|k| in_.trim().contains(k)))
+                    .is_some_and(|(in_, _)| has_date(in_) && !["todo", "pending", "no ", "none"].iter().any(|k| in_.trim().contains(k)))
         })
     })
 }
