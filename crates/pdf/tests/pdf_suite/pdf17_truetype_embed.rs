@@ -212,6 +212,50 @@ fn invalid_embedded_ttf_falls_back_cleanly_to_core14() {
 }
 
 #[test]
+fn invalid_embedded_ttf_keeps_caller_typography_and_reports_it() {
+    // CB-1135: the `*_with_typography` entrypoints must not swap the caller's faces for Core-14
+    // when `embedded_truetype_font` is unparsable, and a valid override keeps caller fallbacks.
+    use curvebook_pdf::render_pdf_with_typography;
+    use curvebook_text::{ExportFallbackEvent, ExportTypography, FontFallbackSource};
+
+    let caller_font = build_synthetic_sfnt("CallerSans", "CallerSans-Regular", &[(0x0020, 280), (0x0041, 600), (0x0042, 620)], false, false);
+    let caller = ExportTypography::from_export_faces(&[("CallerSans-Regular.ttf", &caller_font)]).without_fallbacks();
+    let text_scene = |text: &str| {
+        let mut scene = ChartScene::new("cb-1135", "Caller typography", 300.0, 120.0, Some(Rgba8::WHITE));
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: RichText::plain(text),
+            anchor_pt: PointPt::new(20.0, 60.0),
+            anchor: TextAnchor::Start,
+            font_size_pt: 12.0,
+            rotation_deg: 0.0,
+            color: Rgba8::BLACK,
+        }));
+        scene
+    };
+    let base_opts = PdfExportOptions { compress_streams: false, outline_text: false, ..PdfExportOptions::default() };
+
+    let bad_opts = PdfExportOptions { embedded_truetype_font: Some(b"not-a-valid-sfnt".to_vec()), ..base_opts.clone() };
+    let mut events: Vec<ExportFallbackEvent> = Vec::new();
+    let pdf = render_pdf_with_typography(&text_scene("AB"), &bad_opts, &caller, Some(&mut events)).expect("render with rejected font");
+    let parsed = parse_pdf_strict(&pdf, b"%PDF-1.7\n").expect("parse rejected-font PDF");
+    let objs: String = parsed.objects.values().map(|b| String::from_utf8_lossy(b).into_owned()).collect::<Vec<_>>().join("\n");
+    assert!(objs.contains("CallerSans-Regular") && objs.contains("/FontFile2"), "caller typography must be embedded:\n{objs}");
+    assert!(!objs.contains("/BaseFont /Helvetica"), "must not fall back to Core-14 Helvetica");
+    let rejected: Vec<_> = events.iter().filter(|ev| ev.source == FontFallbackSource::RejectedEmbeddedFont).collect();
+    assert_eq!(rejected.len(), 1, "rejected font must be reported once: {events:?}");
+    assert_eq!(rejected.first().map(|ev| ev.char_count), Some(0));
+
+    // A valid override replaces the primary face but keeps the caller's `without_fallbacks()`.
+    let good_opts = PdfExportOptions { embedded_truetype_font: Some(caller_font.clone()), ..base_opts };
+    let mut good_events: Vec<ExportFallbackEvent> = Vec::new();
+    let _ = render_pdf_with_typography(&text_scene("A\u{4e2d}"), &good_opts, &caller, Some(&mut good_events)).expect("render with valid font");
+    assert!(
+        good_events.iter().all(|ev| !matches!(ev.source, FontFallbackSource::HostSystemFont { .. } | FontFallbackSource::RuntimeFontsDir { .. })),
+        "valid override must keep the caller's cleanroom-only fallbacks: {good_events:?}"
+    );
+}
+
+#[test]
 fn empty_bundled_fonts_core14_and_outlined_fallback_is_fast() {
     let scene1 = sample_scientific_scene("Fallback Page 1");
     let scene2 = sample_scientific_scene("Fallback Page 2");

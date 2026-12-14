@@ -1565,6 +1565,9 @@ pub enum FontFallbackSource {
     HostSystemFont { face_name: String },
     /// Uncovered character fell back to built-in cleanroom vector stroke outlines.
     CleanroomStrokeOutline,
+    /// A caller-supplied embedded TrueType font could not be parsed, so the export kept the
+    /// caller's typography instead (`char_count` is `0`; the event applies to the whole export).
+    RejectedEmbeddedFont,
 }
 
 /// Aggregated fallback record emitted during export measurement or outlining (`R32.1`).
@@ -1693,6 +1696,32 @@ impl ExportTypography {
     /// # Errors
     /// Returns [`crate::TextError`] if `bytes` is not a valid SFNT/TrueType font.
     pub fn with_custom_ttf(bytes: &[u8]) -> Result<Self, crate::TextError> {
+        let face = Self::custom_ttf_face(bytes)?;
+        Ok(Self::custom_ttf_with_fallbacks(face, SystemFontSet::from_runtime_env_dir(), SystemFontSet::from_host_system()))
+    }
+
+    /// Like [`Self::with_custom_ttf`], but keep this typography's runtime-directory and host
+    /// fallback fonts (for example a [`Self::without_fallbacks`] setting) instead of rescanning them.
+    ///
+    /// # Errors
+    /// Returns [`crate::TextError`] if `bytes` is not a valid SFNT/TrueType font.
+    pub fn with_custom_ttf_primary(&self, bytes: &[u8]) -> Result<Self, crate::TextError> {
+        let face = Self::custom_ttf_face(bytes)?;
+        Ok(Self::custom_ttf_with_fallbacks(face, self.runtime_dir_fonts.clone(), self.host_fonts.clone()))
+    }
+
+    fn custom_ttf_with_fallbacks(face: Arc<LoadedFontFace>, runtime_dir_fonts: SystemFontSet, host_fonts: SystemFontSet) -> Self {
+        Self {
+            primary_faces: vec![face],
+            primary_slots: [Some(0); 4],
+            is_custom_ttf: true,
+            uses_bundled_export_faces: false,
+            runtime_dir_fonts,
+            host_fonts,
+        }
+    }
+
+    fn custom_ttf_face(bytes: &[u8]) -> Result<Arc<LoadedFontFace>, crate::TextError> {
         let (sfnt_offset, face_index, font_ref) = if let Ok(collection) = CollectionRef::new(bytes) {
             let ttc = TTCHeader::read(FontData::new(bytes)).map_err(|e| crate::TextError::InvalidSfnt { message: e.to_string() })?;
             let offset = ttc
@@ -1709,17 +1738,8 @@ impl ExportTypography {
         let meta = inspect_sfnt_face_meta(&font_ref, "custom.ttf");
         let face_name = if meta.family_name.is_empty() { String::from("custom.ttf") } else { meta.family_name };
         let shared = FontBytes::Shared(Arc::new(bytes.to_vec()));
-        let Some(face) = build_loaded_face(&face_name, &shared, sfnt_offset, face_index, font_ref, FontSourceTier::EnvOverride, false) else {
-            return Err(crate::TextError::InvalidSfnt { message: String::from("failed to build export face from custom TTF") });
-        };
-        Ok(Self {
-            primary_faces: vec![face],
-            primary_slots: [Some(0); 4],
-            is_custom_ttf: true,
-            uses_bundled_export_faces: false,
-            runtime_dir_fonts: SystemFontSet::from_runtime_env_dir(),
-            host_fonts: SystemFontSet::from_host_system(),
-        })
+        build_loaded_face(&face_name, &shared, sfnt_offset, face_index, font_ref, FontSourceTier::EnvOverride, false)
+            .ok_or_else(|| crate::TextError::InvalidSfnt { message: String::from("failed to build export face from custom TTF") })
     }
 
     /// Construct an [`ExportTypography`] from caller-supplied `(name, sfnt_bytes)` export faces

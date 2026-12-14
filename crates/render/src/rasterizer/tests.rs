@@ -108,6 +108,33 @@ fn dense_in_canvas_dashed_polyline_hits_segment_cap_cleanly() {
     assert!(img.rgba.as_chunks::<4>().0.iter().any(|px| px[0] < 128));
 }
 
+#[test]
+fn dashed_polyline_with_more_dashes_than_one_batch_is_drawn_to_the_end() {
+    // CB-1132: a dotted zigzag with ~76k visible dots must be drawn completely. The hand
+    // dasher used to stop silently after 65,536 per-vertex pieces (about row 130 here).
+    let mut scene = ChartScene::new("dense-dots", "Dense dots", 400.0, 400.0, Some(Rgba8::WHITE));
+    let mut commands = vec![PathCmd::MoveTo(PointPt::new(10.0, 50.0))];
+    for row in 0..300u32 {
+        let y = 50.0 + f64::from(row);
+        let (from, to) = if row % 2 == 0 { (10.0, 390.0) } else { (390.0, 10.0) };
+        if row > 0 {
+            commands.push(PathCmd::LineTo(PointPt::new(from, y)));
+        }
+        commands.push(PathCmd::LineTo(PointPt::new(to, y)));
+    }
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D { commands },
+        fill: None,
+        stroke: Some(StrokePaint { color: Rgba8::BLACK, width_pt: 0.5, dash: LineDashStyle::Dotted, cap: LineCap::Butt, join: LineJoin::Miter }),
+        clip: None,
+    });
+    let img = render_scene(&scene, RenderTargetSpec { width_px: 400, height_px: 400, dpi: 72 }).expect("dense dotted render");
+    let red_at = |x: u32, y: u32| img.rgba.get(((y * img.width_px + x) * 4) as usize).copied().unwrap_or(255);
+    let inked_rows_in = |y0: u32, y1: u32| (y0..y1).filter(|&y| (20..380).any(|x| red_at(x, y) < 200)).count();
+    assert!(inked_rows_in(60, 70) >= 8, "early rows must be dotted");
+    assert!(inked_rows_in(330, 345) >= 12, "rows after the first 65,536 dots must still be drawn, got {}", inked_rows_in(330, 345));
+}
+
 fn cubic_circle_path(cx: f64, cy: f64, r: f64, start_top: bool) -> Path2D {
     let k = CIRCLE_KAPPA * r;
     if start_top {

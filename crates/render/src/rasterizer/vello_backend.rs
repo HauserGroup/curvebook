@@ -23,7 +23,8 @@ use crate::RenderTargetSpec;
 use super::{ClipRectPx, RasterImage, RenderError, RenderOptions, apply_canvas_preview_filter, initial_background_fill, validate_raster_target_dims};
 
 const MITER_LIMIT: f64 = 4.0;
-const MAX_DASH_SEGMENTS: usize = 65_536;
+/// Emitted dashes per stroke batch for hand-dashed polylines (bounds the batch `BezPath`, never the output).
+const MAX_DASHES_PER_BATCH: usize = 65_536;
 const MAX_GLYPH_COORD_PX: f64 = 1.0e6;
 const MAX_CURVE_COORD_PX: f64 = 1.0e6;
 
@@ -1010,15 +1011,12 @@ fn draw_path(
             }
         } else if !path_has_curves(path) {
             // Clip straight dashed polylines analytically against the expanded clip rectangle so
-            // huge off-canvas lines preserve exact dash phase in O(1) time and dense polylines
-            // stay within MAX_DASH_SEGMENTS.
+            // huge off-canvas lines preserve exact dash phase in O(1) time. Dense polylines are
+            // stroked in batches of MAX_DASHES_PER_BATCH dashes, so the whole line is drawn.
             let margin = (MITER_LIMIT * 0.5 * width_px).max(width_px) + 2.0;
             let dash_clip = clip.expand(margin);
-            let dashed_bez = build_clipped_dashed_polyline(path, view, width_px, mults, dash_clip);
-            if !dashed_bez.is_empty() {
-                ctx.set_stroke(base_stroke);
-                ctx.stroke_path(&dashed_bez);
-            }
+            ctx.set_stroke(base_stroke);
+            build_clipped_dashed_polyline(path, view, width_px, mults, dash_clip, &mut |batch| ctx.stroke_path(batch));
         } else if has_bez {
             let pattern: Vec<f64> = mults.iter().map(|&m| (m * width_px).max(0.25)).collect();
             ctx.set_stroke(base_stroke.with_dashes(0.0, pattern));
@@ -1371,14 +1369,16 @@ pub(super) fn advance_dash_state(pattern: &[f64], period: f64, pat_idx: &mut usi
     *pat_rem = pattern.first().copied().unwrap_or(0.25);
 }
 
-fn build_clipped_dashed_polyline(path: &Path2D, view: Affine, width_px: f64, mults: &[f64], clip: ClipRectPx) -> BezPath {
+/// Dash the straight polyline `path` by hand, clipped to `clip`, and hand the dashes to `emit`
+/// in batches of at most [`MAX_DASHES_PER_BATCH`]. Every visible dash is emitted (CB-1132).
+fn build_clipped_dashed_polyline(path: &Path2D, view: Affine, width_px: f64, mults: &[f64], clip: ClipRectPx, emit: &mut dyn FnMut(&BezPath)) {
     let pattern: Vec<f64> = mults.iter().map(|&m| (m * width_px).max(0.25)).collect();
     let period: f64 = pattern.iter().copied().sum();
     if pattern.is_empty() || !period.is_finite() || period <= 0.0 {
-        return BezPath::new();
+        return;
     }
 
-    let mut out = BezPath::new();
+    let mut out = DashBatch { path: BezPath::new(), dashes: 0, emit };
     let mut subpaths: Vec<(Vec<PointPx>, bool)> = Vec::new();
     let mut current: Vec<PointPx> = Vec::new();
 
@@ -1413,22 +1413,15 @@ fn build_clipped_dashed_polyline(path: &Path2D, view: Affine, width_px: f64, mul
         subpaths.push((current, false));
     }
 
-    let mut dash_segments = 0usize;
     let mut dash_pts: Vec<PointPx> = Vec::new();
 
     for (points, closed) in subpaths {
-        if dash_segments >= MAX_DASH_SEGMENTS {
-            break;
-        }
         let mut pat_idx = 0usize;
         let mut pat_rem = pattern.first().copied().unwrap_or(width_px);
         dash_pts.clear();
         let seg_count = if closed { points.len() } else { points.len().saturating_sub(1) };
 
         for i in 0..seg_count {
-            if dash_segments >= MAX_DASH_SEGMENTS {
-                break;
-            }
             let Some(&a) = points.get(i) else {
                 continue;
             };
@@ -1462,16 +1455,11 @@ fn build_clipped_dashed_polyline(path: &Path2D, view: Affine, width_px: f64, mul
 
             let mut u = 0.0f64;
             while u < vis_len - 1e-9 {
-                if dash_segments >= MAX_DASH_SEGMENTS {
-                    flush_dash_pts(&mut dash_pts, &mut out);
-                    return out;
-                }
                 let take = (vis_len - u).min(pat_rem);
                 let next_u = u + take;
                 if next_u <= u {
                     break;
                 }
-                dash_segments += 1;
                 let p_start = PointPx::new(clipped.start.x + dir_x * u, clipped.start.y + dir_y * u);
                 let p_end = PointPx::new(clipped.start.x + dir_x * next_u, clipped.start.y + dir_y * next_u);
                 if pat_idx.is_multiple_of(2) {
@@ -1500,16 +1488,37 @@ fn build_clipped_dashed_polyline(path: &Path2D, view: Affine, width_px: f64, mul
         flush_dash_pts(&mut dash_pts, &mut out);
     }
 
-    out
+    out.finish();
 }
 
-fn flush_dash_pts(dash_pts: &mut Vec<PointPx>, out: &mut BezPath) {
+/// Dashes collected for one stroke call; counts emitted dashes ("on" runs), not per-vertex pieces.
+struct DashBatch<'a> {
+    path: BezPath,
+    dashes: usize,
+    emit: &'a mut dyn FnMut(&BezPath),
+}
+
+impl DashBatch<'_> {
+    fn finish(&mut self) {
+        if !self.path.is_empty() {
+            (self.emit)(&self.path);
+        }
+        self.path.truncate(0);
+        self.dashes = 0;
+    }
+}
+
+fn flush_dash_pts(dash_pts: &mut Vec<PointPx>, out: &mut DashBatch<'_>) {
     if let Some(&first) = dash_pts.first()
         && dash_pts.len() >= 2
     {
-        out.move_to(Point::new(first.x, first.y));
+        out.path.move_to(Point::new(first.x, first.y));
         for &pt in dash_pts.iter().skip(1) {
-            out.line_to(Point::new(pt.x, pt.y));
+            out.path.line_to(Point::new(pt.x, pt.y));
+        }
+        out.dashes += 1;
+        if out.dashes >= MAX_DASHES_PER_BATCH {
+            out.finish();
         }
     }
     dash_pts.clear();

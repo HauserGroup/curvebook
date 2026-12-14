@@ -468,7 +468,9 @@ impl CanvasToolState {
         Some(build_set_layout_spec_intent(sheet_id, &updated))
     }
 
-    /// Resize a discontinuous axis break segment on `sheet` and emit `graph.setAxes`.
+    /// Move the axis break `segment_index` (between segments `segment_index - 1` and
+    /// `segment_index`, as in [`CanvasHitTarget::AxisBreak`]) so segment `segment_index` takes
+    /// `new_share`, trading length with segment `segment_index - 1`, and emit `graph.setAxes`.
     #[must_use]
     pub fn apply_axis_break_resize(
         &self,
@@ -876,7 +878,11 @@ fn adjust_axis_segment_share(axis: &mut AxisSpec, segment_index: usize, new_shar
     if !new_share.is_finite() || axis.segments.len() <= 1 || segment_index >= axis.segments.len() {
         return false;
     }
-    let neighbor_idx = if segment_index + 1 < axis.segments.len() { segment_index + 1 } else { segment_index - 1 };
+    // `segment_index` names the break between segments `segment_index - 1` and `segment_index`
+    // (as reported by `hit_test_axis_breaks`), so the share is traded with the segment before it.
+    let Some(neighbor_idx) = segment_index.checked_sub(1) else {
+        return false;
+    };
     let Some(curr_share) = axis.segments.get(segment_index).map(|seg| seg.length_share) else {
         return false;
     };
@@ -1712,6 +1718,40 @@ mod tests {
         let axes_intent = state.apply_axis_break_resize(&sheet, AxisKind::Y, 1, 0.7, Some(10.0)).expect("axis intent");
         assert_eq!(axes_intent.command_id, "graph.setAxes");
         assert_eq!(axes_intent.params["y_axis"]["gap_width_pt"], 10.0);
+    }
+
+    #[test]
+    fn axis_break_resize_trades_share_across_the_dragged_break_on_three_segment_axis() {
+        // CB-1137: break 1 sits between segments 0 and 1, so dragging it must leave segment 2 alone.
+        let ds = sample_data_sheet();
+        let mut sheet = GraphSheet::new_uninitialized_for_data(SheetId::new("g-three"), &ds).expect("graph sheet");
+        sheet.spec = broken_y_graph_spec();
+        sheet.spec.y_axis.segments = [(0.0, 10.0, 0.2), (20.0, 50.0, 0.3), (100.0, 500.0, 0.5)]
+            .into_iter()
+            .map(|(min, max, share)| AxisSegment {
+                min: Some(min),
+                max: Some(max),
+                scale: GraphAxisScale::Linear,
+                length_share: share,
+                ..AxisSegment::default()
+            })
+            .collect();
+        let state = CanvasToolState::default();
+        let shares = |intent: &ToolCommandIntent| -> Vec<f64> {
+            intent.params["y_axis"]["segments"].as_array().expect("segments").iter().map(|seg| seg["length_share"].as_f64().expect("share")).collect()
+        };
+        let close = |got: &[f64], want: &[f64]| got.len() == want.len() && got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-12);
+
+        let lower = state.apply_axis_break_resize(&sheet, AxisKind::Y, 1, 0.4, None).expect("lower break intent");
+        assert!(close(&shares(&lower), &[0.1, 0.4, 0.5]), "lower break: {:?}", shares(&lower));
+        let upper = state.apply_axis_break_resize(&sheet, AxisKind::Y, 2, 0.2, None).expect("upper break intent");
+        assert!(close(&shares(&upper), &[0.2, 0.6, 0.2]), "upper break: {:?}", shares(&upper));
+
+        // Index 0 is not a break; a non-finite share on either side of the break is refused.
+        assert!(state.apply_axis_break_resize(&sheet, AxisKind::Y, 0, 0.4, None).is_none());
+        assert!(state.apply_axis_break_resize(&sheet, AxisKind::Y, 3, 0.4, None).is_none());
+        sheet.spec.y_axis.segments[0].length_share = f64::NAN;
+        assert!(state.apply_axis_break_resize(&sheet, AxisKind::Y, 1, 0.4, None).is_none());
     }
 
     #[test]
