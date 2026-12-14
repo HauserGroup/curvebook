@@ -780,8 +780,7 @@ impl Session {
                 self.file_fingerprint = fingerprint;
             }
             Some(p) if mark_clean || path_changed => {
-                let is_unpacked = curvebook_format::is_unpacked_project_dir(p)
-                    || p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().ends_with(".curvebook.d"));
+                let is_unpacked = curvebook_format::is_unpacked_project_dir(p) || crate::services::has_unpacked_dir_suffix(p);
                 self.file_fingerprint = capture_project_fingerprint(p, is_unpacked);
             }
             Some(_) => {}
