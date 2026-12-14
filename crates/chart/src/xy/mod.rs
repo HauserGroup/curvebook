@@ -1865,11 +1865,11 @@ mod tests {
     fn xy_point_overrides_and_superimposed_z_order() {
         let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3).expect("xy");
         xy.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single };
-        xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]];
+        xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]].into();
         xy.data_sets[0].title = String::from("SmallMarkers");
-        xy.data_sets[0].cells = vec![vec![Cell::number(5.0)], vec![Cell::number(6.0)], vec![Cell::number(7.0)]];
+        xy.data_sets[0].cells = vec![vec![Cell::number(5.0)], vec![Cell::number(6.0)], vec![Cell::number(7.0)]].into();
         xy.data_sets[1].title = String::from("BigMarkers");
-        xy.data_sets[1].cells = vec![vec![Cell::number(5.0)], vec![Cell::number(6.0)], vec![Cell::number(7.0)]];
+        xy.data_sets[1].cells = vec![vec![Cell::number(5.0)], vec![Cell::number(6.0)], vec![Cell::number(7.0)]].into();
 
         let ds = DataSheet::new(SheetId::new("xy_1"), "XY", TableArchetype::Xy(xy)).expect("sheet");
         let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_xy"), &ds).expect("graph");

@@ -770,7 +770,7 @@ fn apply_derived_column(working: &mut DataSheet, title: &str, expr: &Expr, info_
             if let Some(idx) = find_matching_column_title(&titles, title) {
                 if let Some(var) = mv.variables.get_mut(idx) {
                     var.source = VariableSource::Entered;
-                    var.cells = cells;
+                    var.cells = cells.into();
                     var.role = VariableRole::Continuous;
                     var.role_inferred = true;
                     var.refresh_inferred_role();
@@ -779,7 +779,7 @@ fn apply_derived_column(working: &mut DataSheet, title: &str, expr: &Expr, info_
             } else {
                 validate_data_sets(mv.variables.len() + 1)?;
                 let mut var = VariableColumn::new(title.to_owned(), rows)?;
-                var.cells = cells;
+                var.cells = cells.into();
                 var.refresh_inferred_role();
                 mv.variables.push(var);
                 Ok(mv.variables.len() - 1)
@@ -1329,7 +1329,7 @@ mod tests {
     fn aud04_14_prune_and_average_bins_snapshot_calculated_mv_variables() {
         let mut mv = MultipleVariablesTable::new(2, 4).unwrap();
         (mv.variables[0].title, mv.variables[1].title) = (String::from("X"), String::from("Doubled"));
-        mv.variables[0].cells = th::nums(&[1.0, 2.0, 3.0, 4.0]);
+        mv.variables[0].cells = th::nums(&[1.0, 2.0, 3.0, 4.0]).into();
         mv.variables[1].set_calculated_formula("=X * 2");
         evaluate_calculated_variables(&mut mv, None).unwrap();
         let sheet = DataSheet::new("mv-prune", "MV Prune", TableArchetype::MultipleVariables(mv)).unwrap();
@@ -1351,7 +1351,7 @@ mod tests {
     #[test]
     fn aud04_30_average_bins_overflow_safe_means_and_parametric_pooling_no_orphan_n() {
         let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 1, 2).unwrap();
-        (grp.row_numeric_spacing, grp.data_sets[0].cells) = (Some(vec![Some(1e308), Some(1e308)]), vec![vec![Cell::number(1e308)]; 2]);
+        (grp.row_numeric_spacing, grp.data_sets[0].cells) = (Some(vec![Some(1e308), Some(1e308)]), vec![vec![Cell::number(1e308)]; 2].into());
         let binned = prune(&DataSheet::new("grp-big", "Grp Big", TableArchetype::Grouped(grp)).unwrap(), PruneMethod::AverageBins(2));
         let b_grp = th::as_grp(&binned.data_sheet);
         assert_eq!((&b_grp.row_numeric_spacing, b_grp.data_sets[0].cells[0][0].active_number()), (&Some(vec![Some(1e308)]), Some(1e308)));
@@ -1376,7 +1376,7 @@ mod tests {
     fn aud04_32_presummarized_subcolumns_in_topn_exclude_missing_and_minmax_bins() {
         let mut grp = GroupedTable::new(SubcolumnMode::MeanSdN, 1, 3).unwrap();
         grp.data_sets[0].cells =
-            vec![th::nums(&[10.0, 1.0, 100.0]), th::nums(&[50.0, 2.0, 3.0]), vec![Cell::empty(), Cell::empty(), Cell::number(500.0)]];
+            vec![th::nums(&[10.0, 1.0, 100.0]), th::nums(&[50.0, 2.0, 3.0]), vec![Cell::empty(), Cell::empty(), Cell::number(500.0)]].into();
         let sheet = DataSheet::new("grp-sum", "Grp Sum", TableArchetype::Grouped(grp)).unwrap();
 
         let top_g = th::into_grp(sel(&sheet, &[SelectRule::TopN { column: 0, n: 1 }], TableKind::Grouped));
@@ -1405,7 +1405,7 @@ mod tests {
     #[test]
     fn aud04_45_prune_validates_output_sheet_and_guards_generated_sequence_cells() {
         let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap();
-        col.data_sets[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]];
+        col.data_sets[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]].into();
         let sheet = DataSheet::new("pr-long", "P".repeat(MAX_TITLE_BYTES), TableArchetype::Column(col)).unwrap();
         let pruned = prune(&sheet, PruneMethod::EveryNth(1));
         assert!(pruned.data_sheet.validate().is_ok() && pruned.data_sheet.title.len() <= MAX_TITLE_BYTES);

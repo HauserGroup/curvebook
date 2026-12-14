@@ -293,11 +293,21 @@ impl LinkedDataRegion {
         self.owns_coord(coord)
     }
 
+    /// Sort and deduplicate sparse [`Self::owned_cells`] coordinates so lookups use binary search (`CB-1185`).
+    pub fn sort_owned_cells(&mut self) {
+        if let Some(coords) = &mut self.owned_cells {
+            if !coords.is_sorted() {
+                coords.sort_unstable();
+            }
+            coords.dedup();
+        }
+    }
+
     /// Whether `coord` is owned by this linked region (respecting empty and sparse/ragged footprints).
     #[must_use]
     pub fn owns_coord(&self, coord: CellCoord) -> bool {
         if let Some(coords) = &self.owned_cells {
-            return coords.contains(&coord);
+            return coords.binary_search(&coord).is_ok();
         }
         let min_r = self.target_range.start.row.min(self.target_range.end.row);
         let max_r = self.target_range.start.row.max(self.target_range.end.row);
@@ -319,9 +329,18 @@ impl LinkedDataRegion {
         let s0 = range.start.subcol.min(range.end.subcol);
         let s1 = range.start.subcol.max(range.end.subcol);
         if let Some(coords) = &self.owned_cells {
-            return coords
-                .iter()
-                .any(|&coord| coord.row >= r0 && coord.row <= r1 && coord.col >= c0 && coord.col <= c1 && coord.subcol >= s0 && coord.subcol <= s1);
+            let start = coords.partition_point(|c| c.row < r0);
+            if let Some(tail) = coords.get(start..) {
+                for &coord in tail {
+                    if coord.row > r1 {
+                        break;
+                    }
+                    if coord.col >= c0 && coord.col <= c1 && coord.subcol >= s0 && coord.subcol <= s1 {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
         let min_r = self.target_range.start.row.min(self.target_range.end.row);
         let max_r = self.target_range.start.row.max(self.target_range.end.row);
@@ -421,7 +440,16 @@ pub(crate) struct RawDataSheet {
 }
 
 impl DataSheet {
-    pub(crate) fn from_raw(raw: RawDataSheet) -> Self {
+    pub(crate) fn from_raw(mut raw: RawDataSheet) -> Self {
+        for region in &mut raw.linked_regions {
+            region.sort_owned_cells();
+        }
+        if !raw.exclusion_notes.is_sorted_by_key(|n| n.coord) {
+            raw.exclusion_notes.sort_by_key(|n| n.coord);
+        }
+        if !raw.plate_well_origins.is_sorted_by_key(|e| e.coord) {
+            raw.plate_well_origins.sort_by_key(|e| e.coord);
+        }
         Self {
             id: raw.id,
             title: raw.title,
@@ -492,7 +520,18 @@ impl DataSheet {
             if let Some(src_id) = region.spec.source.upstream_sheet_id() {
                 src_id.validate_non_empty_bounded()?;
             }
+            if let Some(coords) = &region.owned_cells {
+                debug_assert!(coords.is_sorted(), "LinkedDataRegion::owned_cells must stay sorted by CellCoord");
+            }
         }
+        debug_assert!(
+            self.exclusion_notes.is_sorted_by_key(|n| n.coord),
+            "DataSheet::exclusion_notes must stay sorted by CellCoord"
+        );
+        debug_assert!(
+            self.plate_well_origins.is_sorted_by_key(|e| e.coord),
+            "DataSheet::plate_well_origins must stay sorted by CellCoord"
+        );
         self.archetype.validate()?;
         if !self.plate_well_origins.is_empty() {
             let mut seen = BTreeSet::new();
@@ -745,19 +784,27 @@ impl DataSheet {
         validate_title(&timestamp_utc)?;
         self.set_excluded(coord, true)?;
         let entry = CellExclusionNote { coord, reason_tag, note, timestamp_utc };
-        if let Some(existing) = self.exclusion_notes.iter_mut().find(|n| n.coord == coord) {
-            *existing = entry;
-        } else {
-            self.exclusion_notes.push(entry);
+        if !self.exclusion_notes.is_sorted_by_key(|n| n.coord) {
             self.exclusion_notes.sort_by_key(|n| n.coord);
+        }
+        match self.exclusion_notes.binary_search_by_key(&coord, |n| n.coord) {
+            Ok(idx) => {
+                if let Some(existing) = self.exclusion_notes.get_mut(idx) {
+                    *existing = entry;
+                }
+            }
+            Err(idx) => self.exclusion_notes.insert(idx, entry),
         }
         Ok(())
     }
 
-    /// Look up the exclusion reason note attached to `coord`, if any (`QOL-3`).
+    /// Look up the exclusion reason note attached to `coord`, if any (`QOL-3`, `CB-1190`).
     #[must_use]
     pub fn exclusion_note(&self, coord: CellCoord) -> Option<&CellExclusionNote> {
-        self.exclusion_notes.iter().find(|n| n.coord == coord)
+        if self.exclusion_notes.len() <= 16 {
+            return self.exclusion_notes.iter().find(|n| n.coord == coord);
+        }
+        self.exclusion_notes.binary_search_by_key(&coord, |n| n.coord).ok().and_then(|idx| self.exclusion_notes.get(idx))
     }
 
     /// Remove any `exclusion_notes` entry whose target cell is missing or no longer excluded.
@@ -765,10 +812,17 @@ impl DataSheet {
         self.exclusion_notes.retain(|entry| self.archetype.data_cell(entry.coord).is_some_and(|c| c.excluded));
     }
 
-    /// Look up the source microplate well ID mapped to `coord`, if any (`R17.7`).
+    /// Look up the source microplate well ID mapped to `coord`, if any (`R17.7`, `CB-1190`).
     #[must_use]
     pub fn plate_well_origin(&self, coord: CellCoord) -> Option<&str> {
-        self.plate_well_origins.iter().find(|entry| entry.coord == coord).map(|entry| entry.well.as_str())
+        if self.plate_well_origins.len() <= 16 {
+            return self.plate_well_origins.iter().find(|entry| entry.coord == coord).map(|entry| entry.well.as_str());
+        }
+        self.plate_well_origins
+            .binary_search_by_key(&coord, |entry| entry.coord)
+            .ok()
+            .and_then(|idx| self.plate_well_origins.get(idx))
+            .map(|entry| entry.well.as_str())
     }
 
     /// Remove any `plate_well_origins` entry whose target cell is out of bounds or empty, preserving
@@ -838,7 +892,7 @@ impl DataSheet {
                         materialized.push(vec![xy.materialized_x_cell_at(r)]);
                     }
                 }
-                xy.x_cells = materialized;
+                xy.x_cells = materialized.into();
             }
             if let Some(slot) = xy.x_cells.get_mut(row).and_then(|v| v.get_mut(0)) {
                 slot.excluded = excluded;
@@ -1181,7 +1235,7 @@ fn reset_nested_groups(t: &mut crate::archetypes::NestedTable, opts: &CloneDataS
             g.subcolumn_titles = (1..=units).map(|i| crate::archetypes::format_nested_subcolumn_title(&g.title, i)).collect();
         }
         if opts.clear_y_values {
-            g.cells = vec![vec![Cell::empty(); units]; g.cells.len()];
+            g.cells = vec![vec![Cell::empty(); units]; g.cells.len()].into();
         } else {
             for row in &mut g.cells {
                 if row.len() != units {
@@ -1222,7 +1276,7 @@ fn reset_data_sets(
             ds.subcolumn_titles.clear();
         }
         if clear_values {
-            ds.cells = vec![vec![Cell::empty(); subcolumn_count]; ds.row_count()];
+            ds.cells = vec![vec![Cell::empty(); subcolumn_count]; ds.row_count()].into();
         } else if ds.subcolumn_count() != subcolumn_count {
             for row in &mut ds.cells {
                 row.resize(subcolumn_count, Cell::empty());
@@ -1314,5 +1368,108 @@ mod batch_and_metadata_tests {
         assert_eq!(ds.exclusion_note(CellCoord::new(3, 0, 0)).map(|n| n.note.as_str()), Some("r3"));
         ds.set_excluded_with_reason(CellCoord::new(1, 0, 0), "outlier", "r1-updated", "unix:6").expect("update unsorted");
         assert_eq!(ds.exclusion_note(CellCoord::new(1, 0, 0)).map(|n| n.note.as_str()), Some("r1-updated"));
+    }
+
+    #[test]
+    fn linked_region_sparse_owned_cells_binary_search_and_partition_point() {
+        let mut region = LinkedDataRegion {
+            id: String::from("lnk-sparse"),
+            spec: ImportLinkSpec { source: LinkSource::Clipboard, filter: ImportFilterSpec::default(), placement: ImportPlacementSpec::default() },
+            target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(100, 3, 1)),
+            provenance_summary: String::from("sparse test"),
+            owned_cells: Some(vec![
+                CellCoord::new(50, 2, 1),
+                CellCoord::new(10, 1, 0),
+                CellCoord::new(10, 1, 0), // duplicate
+                CellCoord::new(25, 0, 0),
+                CellCoord::new(50, 2, 0),
+            ]),
+        };
+        region.sort_owned_cells();
+        assert_eq!(
+            region.owned_cells.as_deref(),
+            Some([CellCoord::new(10, 1, 0), CellCoord::new(25, 0, 0), CellCoord::new(50, 2, 0), CellCoord::new(50, 2, 1)].as_slice())
+        );
+
+        // owns_coord hits and misses via binary search
+        assert!(region.owns_coord(CellCoord::new(10, 1, 0)));
+        assert!(region.owns_coord(CellCoord::new(25, 0, 0)));
+        assert!(region.owns_coord(CellCoord::new(50, 2, 1)));
+        assert!(!region.owns_coord(CellCoord::new(10, 0, 0)));
+        assert!(!region.owns_coord(CellCoord::new(26, 0, 0)));
+        assert!(!region.owns_coord(CellCoord::new(99, 3, 1)));
+
+        // overlaps_cell_box via partition_point across row/col/subcol boundaries
+        assert!(!region.overlaps_cell_box(SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(9, 3, 1))));
+        assert!(region.overlaps_cell_box(SheetCellRange::new(CellCoord::new(10, 1, 0), CellCoord::new(10, 1, 0))));
+        assert!(!region.overlaps_cell_box(SheetCellRange::new(CellCoord::new(10, 2, 0), CellCoord::new(24, 3, 1))));
+        assert!(region.overlaps_cell_box(SheetCellRange::new(CellCoord::new(20, 0, 0), CellCoord::new(30, 0, 0))));
+        assert!(!region.overlaps_cell_box(SheetCellRange::new(CellCoord::new(50, 2, 2), CellCoord::new(50, 2, 3))));
+        assert!(region.overlaps_cell_box(SheetCellRange::new(CellCoord::new(50, 2, 1), CellCoord::new(60, 3, 1))));
+        assert!(!region.overlaps_cell_box(SheetCellRange::new(CellCoord::new(51, 0, 0), CellCoord::new(100, 3, 1))));
+
+        // Empty sparse footprint owns nothing and overlaps nothing
+        let empty = LinkedDataRegion { owned_cells: Some(Vec::new()), ..region.clone() };
+        assert!(empty.is_empty_footprint());
+        assert!(!empty.owns_coord(CellCoord::new(10, 1, 0)));
+        assert!(!empty.overlaps_cell_box(SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(100, 3, 1))));
+
+        // DataSheet deserialization normalizes unsorted owned_cells so validate + lookups work
+        let col = crate::archetypes::ColumnTable::new(crate::archetypes::ColumnDesignHint::UnpairedReplicates, 4, 60).expect("col");
+        let mut ds = DataSheet::new("ds-lnk", "Linked", TableArchetype::Column(col)).expect("ds");
+        ds.linked_regions.push(LinkedDataRegion {
+            owned_cells: Some(vec![CellCoord::new(50, 2, 0), CellCoord::new(10, 1, 0)]),
+            ..region
+        });
+        let json = serde_json::to_string(&ds).expect("serialize");
+        let rt: DataSheet = serde_json::from_str(&json).expect("deserialize");
+        rt.validate().expect("validate sorted");
+        let rt_reg = rt.linked_regions.first().expect("region");
+        assert!(rt_reg.owns_coord(CellCoord::new(10, 1, 0)));
+        assert!(rt_reg.owns_coord(CellCoord::new(50, 2, 0)));
+        assert!(!rt_reg.owns_coord(CellCoord::new(25, 0, 0)));
+    }
+
+    #[test]
+    fn large_exclusion_notes_and_plate_well_origins_use_binary_search() {
+        let rows = 64_usize;
+        let mut col = crate::archetypes::ColumnTable::new(crate::archetypes::ColumnDesignHint::UnpairedReplicates, 2, rows).expect("col");
+        for ds_col in &mut col.data_sets {
+            for (r, row_cells) in ds_col.cells.iter_mut().enumerate() {
+                if let Some(cell) = row_cells.first_mut() {
+                    *cell = Cell::number(r as f64);
+                }
+            }
+        }
+        let mut ds = DataSheet::new("ds-plate-bs", "Plate Binary Search", TableArchetype::Column(col)).expect("ds");
+
+        // Insert >16 exclusion notes in reverse order; set_excluded_with_reason keeps them sorted.
+        for r in (0..rows).step_by(2).rev() {
+            ds.set_excluded_with_reason(CellCoord::new(r, 0, 0), "outlier", format!("note-{r}"), "unix:1").expect("set excl");
+        }
+        assert_eq!(ds.exclusion_notes.len(), 32);
+        assert!(ds.exclusion_notes.is_sorted_by_key(|n| n.coord));
+
+        // Populate >16 plate well origins in unsorted order and verify serde roundtrip sorts them.
+        for r in (0..rows).step_by(2).rev() {
+            ds.plate_well_origins.push(PlateCellOrigin { coord: CellCoord::new(r, 1, 0), well: format!("W{r:02}") });
+        }
+        let json = serde_json::to_string(&ds).expect("serialize");
+        let rt: DataSheet = serde_json::from_str(&json).expect("deserialize");
+        rt.validate().expect("validate");
+        assert!(rt.plate_well_origins.is_sorted_by_key(|e| e.coord));
+
+        // Verify binary-search hits and misses across start, middle, and end
+        for r in 0..rows {
+            if r % 2 == 0 {
+                assert_eq!(rt.exclusion_note(CellCoord::new(r, 0, 0)).map(|n| n.note.as_str()), Some(format!("note-{r}").as_str()));
+                assert_eq!(rt.plate_well_origin(CellCoord::new(r, 1, 0)), Some(format!("W{r:02}").as_str()));
+            } else {
+                assert_eq!(rt.exclusion_note(CellCoord::new(r, 0, 0)), None);
+                assert_eq!(rt.plate_well_origin(CellCoord::new(r, 1, 0)), None);
+            }
+        }
+        assert_eq!(rt.exclusion_note(CellCoord::new(rows + 5, 0, 0)), None);
+        assert_eq!(rt.plate_well_origin(CellCoord::new(rows + 5, 1, 0)), None);
     }
 }

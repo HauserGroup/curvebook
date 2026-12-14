@@ -398,7 +398,7 @@ fn fa_sec02_10_generated_sequence_validation_and_exclusion_plus_grouped_spacing(
 
     let mut xy = XyTable::new(curvebook_doc::SubcolumnMode::Single, 1, 4)?;
     xy.x_mode = XColumnMode::GeneratedSequence { start: 10.0, step: 5.0, progression: SequenceProgression::Arithmetic };
-    xy.x_cells = vec![Vec::new(); 4];
+    xy.x_cells = vec![Vec::new(); 4].into();
     let mut ds = DataSheet::new("xy-seq", "Seq", TableArchetype::Xy(xy))?;
     ds.set_x_or_time_excluded(2, 0, true)?;
     ds.validate()?;

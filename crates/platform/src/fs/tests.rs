@@ -416,6 +416,39 @@ fn simultaneous_guarded_writes_serialize_and_reject_losing_writer() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn guarded_write_fast_fails_on_length_mismatch_before_staging_and_catches_same_length_conflict() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::{AtomicWriteGuard, FileFingerprint, write_atomic_guarded_with_hook};
+
+    let dir = temp_dir("guarded-fast-fail");
+    let target = dir.join("doc.curvebook");
+    write_atomic(&target, b"aaaa").unwrap();
+    let fp_v1 = FileFingerprint::capture(&target).unwrap().expect("v1 fingerprint");
+
+    // 1. Different-length external modification must fast-fail before staging / before_rename.
+    write_atomic(&target, b"aaaa-longer").unwrap();
+    let hook_called = AtomicBool::new(false);
+    let err = write_atomic_guarded_with_hook(&target, b"new-payload", &AtomicWriteGuard::default().with_expected_fingerprint(Some(fp_v1.clone())), |_| {
+        hook_called.store(true, Ordering::SeqCst);
+        Ok(())
+    })
+    .unwrap_err();
+    assert!(matches!(err, PlatformError::ModifiedExternally { .. }), "expected ModifiedExternally, got {err:?}");
+    assert!(!hook_called.load(Ordering::SeqCst), "length-mismatch fast-fail must abort before staging/before_rename");
+
+    // 2. Same-length external modification is still caught by the authoritative hash under the lock.
+    write_atomic(&target, b"bbbb").unwrap();
+    let err2 = write_atomic_guarded_with_hook(&target, b"new-payload", &AtomicWriteGuard::default().with_expected_fingerprint(Some(fp_v1)), |_| Ok(()))
+        .unwrap_err();
+    assert!(matches!(err2, PlatformError::ModifiedExternally { .. }), "expected ModifiedExternally on same-length edit, got {err2:?}");
+    assert_eq!(std::fs::read(&target).unwrap(), b"bbbb");
+    assert_eq!(list_dir_entries(&dir), vec![String::from("doc.curvebook")]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn write_atomic_preserves_macos_xattrs_and_finder_tags() {
@@ -437,7 +470,9 @@ fn write_atomic_preserves_macos_xattrs_and_finder_tags() {
         .unwrap();
     assert!(status3.success());
 
-    write_atomic(&target, b"v2").unwrap();
+    use super::{AtomicWriteGuard, write_atomic_guarded};
+    let guard = AtomicWriteGuard::default().with_preserve_os_metadata(true);
+    let _ = write_atomic_guarded(&target, b"v2", &guard).unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"v2");
 
     let note_out = std::process::Command::new("/usr/bin/xattr").args(["-p", "user.note", target.to_str().unwrap()]).output().unwrap();

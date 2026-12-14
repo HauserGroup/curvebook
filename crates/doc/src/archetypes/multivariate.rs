@@ -124,7 +124,7 @@ pub struct VariableColumn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_decimals: Option<u8>,
     /// Per-subject cells (`len() == row_count()`).
-    pub cells: Vec<Cell>,
+    pub cells: crate::SharedVec<Cell>,
 }
 
 impl VariableColumn {
@@ -140,7 +140,7 @@ impl VariableColumn {
             source: VariableSource::Entered,
             level_order: LevelOrderSpec::default(),
             display_decimals: None,
-            cells: vec![Cell::empty(); row_count],
+            cells: crate::SharedVec::from_vec(vec![Cell::empty(); row_count]),
         })
     }
 

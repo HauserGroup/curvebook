@@ -58,7 +58,7 @@ fn build_nonlinear_result_sheet(
     sheet.status = ResultStatus::UpToDate;
     sheet.scalars = scalars;
     sheet.fitted_curves =
-        vec![FittedCurveOverlay { data_set_index: 0, equation_id: equation_id.to_owned(), converged: true, ambiguous: false, points: Vec::new() }];
+        vec![FittedCurveOverlay { data_set_index: 0, equation_id: equation_id.to_owned(), converged: true, ambiguous: false, points: Vec::new() }].into();
     Ok(sheet)
 }
 
@@ -1500,7 +1500,7 @@ fn r2_s08_01_model_equation_never_fabricates_defaults_or_uses_summary_scalars() 
         converged: true,
         ambiguous: false,
         points: Vec::new(),
-    }];
+    }].into();
     let nl_id = nl_res.id.clone();
     doc.result_sheets.push(nl_res);
 

@@ -528,7 +528,7 @@ fn cld_compiled_graph_exports_deterministic_pdf17_with_selectable_and_outlined_l
     table.data_sets[2].title = String::from("High");
     for (c, base) in [(0, 10.0), (1, 14.0), (2, 22.0)] {
         table.data_sets[c].cells =
-            vec![vec![Cell::number(base - 1.0)], vec![Cell::number(base)], vec![Cell::number(base + 1.0)], vec![Cell::number(base)]];
+            vec![vec![Cell::number(base - 1.0)], vec![Cell::number(base)], vec![Cell::number(base + 1.0)], vec![Cell::number(base)]].into();
     }
     let ds = DataSheet::new(SheetId::new("col-cld"), "Treatment", TableArchetype::Column(table)).expect("ds");
     let spec =

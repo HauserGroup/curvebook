@@ -558,7 +558,7 @@ fn fallback_promoted_result_sheet(rs: &mut ResultSheet, pref: &PromotedAnalysisR
     let canonical_format = ".prism".trim_start_matches('.').to_owned();
     rs.provenance = ResultProvenance::Imported { source_format: canonical_format, original_kind_label: kind_label, reason };
     rs.status = ResultStatus::Imported;
-    rs.tabs = pref.fallback.tabs.clone();
+    rs.tabs = pref.fallback.tabs.clone().into();
     rs.scalars = pref.fallback.scalars.clone();
     rs.pairwise_comparisons.clear();
     rs.fitted_curves.clear();

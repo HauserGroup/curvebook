@@ -21,7 +21,7 @@ pub struct NestedGroupColumn {
     /// Second-level biological sub-unit labels (`len() == biological_unit_count()`, for example `["A:1", "A:2", "A:3"]`).
     pub subcolumn_titles: Vec<String>,
     /// Technical replicate grid indexed as `cells[tech_replicate_row][bio_unit_subcol]`.
-    pub cells: Vec<Vec<Cell>>,
+    pub cells: crate::SharedVec<Vec<Cell>>,
 }
 
 /// Format a default nested subcolumn label `"{group_title}:{unit_one_based}"` bounded to
@@ -42,7 +42,7 @@ impl NestedGroupColumn {
         validate_rows(row_count)?;
         validate_cell_grid(row_count, 1, biological_unit_count, 0)?;
         let subcolumn_titles = (1..=biological_unit_count).map(|i| format_nested_subcolumn_title(&title, i)).collect();
-        Ok(Self { title, subcolumn_titles, cells: vec![vec![Cell::empty(); biological_unit_count]; row_count] })
+        Ok(Self { title, subcolumn_titles, cells: crate::SharedVec::from_vec(vec![vec![Cell::empty(); biological_unit_count]; row_count]) })
     }
 
     /// Number of nested biological experimental units (subcolumns) inside this group.

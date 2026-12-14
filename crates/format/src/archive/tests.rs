@@ -399,7 +399,7 @@ fn issue_80_fast_path_upper_bound_catches_csv_header_and_sequence_expansion() {
         x_mode: XColumnMode::GeneratedSequence { start: 1.0, step: 1.0, progression: SequenceProgression::Arithmetic },
         x_subcolumn_titles: Vec::new(),
         x_display_decimals: None,
-        x_cells: vec![Vec::new(); 400_000],
+        x_cells: vec![Vec::new(); 400_000].into(),
         row_titles: Vec::new(),
         row_titles_expanded: false,
         y_subcolumn_mode: SubcolumnMode::Single,

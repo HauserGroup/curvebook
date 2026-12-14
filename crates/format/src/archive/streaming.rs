@@ -1355,16 +1355,16 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                     status: status.ok_or_else(|| serde::de::Error::missing_field("status"))?,
                     provenance: provenance.unwrap_or_default(),
                     analyzable_data: analyzable_data.unwrap_or(None),
-                    tabs: tabs.ok_or_else(|| serde::de::Error::missing_field("tabs"))?,
+                    tabs: tabs.ok_or_else(|| serde::de::Error::missing_field("tabs"))?.into(),
                     scalars: scalars.ok_or_else(|| serde::de::Error::missing_field("scalars"))?,
                     pairwise_comparisons: pairwise_comparisons.ok_or_else(|| serde::de::Error::missing_field("pairwise_comparisons"))?,
-                    fitted_curves: fitted_curves.ok_or_else(|| serde::de::Error::missing_field("fitted_curves"))?,
+                    fitted_curves: fitted_curves.ok_or_else(|| serde::de::Error::missing_field("fitted_curves"))?.into(),
                     eliminated_outliers: eliminated_outliers.unwrap_or_default(),
                     checklist: checklist.ok_or_else(|| serde::de::Error::missing_field("checklist"))?,
                     cell_details: cell_details.unwrap_or_default(),
                     observation_accounting: observation_accounting.unwrap_or(None),
                     p_value_method: p_value_method.unwrap_or(None),
-                    bootstrap_distributions: bootstrap_distributions.unwrap_or_default(),
+                    bootstrap_distributions: bootstrap_distributions.unwrap_or_default().into(),
                     floating_notes: floating_notes.ok_or_else(|| serde::de::Error::missing_field("floating_notes"))?,
                     color_tag: color_tag.unwrap_or(None),
                     origin: origin.unwrap_or(None),
@@ -1654,16 +1654,16 @@ fn finalize_migrated_document_with_mode(
     for (rs, parts) in doc.result_sheets.iter_mut().zip(heavy.result_heavy_parts) {
         rs.analyzable_data = parts.analyzable_data;
         if parts.has_tabs {
-            rs.tabs = parts.tabs;
+            rs.tabs = parts.tabs.into();
         }
         if parts.has_fitted_curves {
-            rs.fitted_curves = parts.fitted_curves;
+            rs.fitted_curves = parts.fitted_curves.into();
         }
         if parts.has_eliminated_outliers {
             rs.eliminated_outliers = parts.eliminated_outliers;
         }
         if parts.has_bootstrap_distributions {
-            rs.bootstrap_distributions = parts.bootstrap_distributions;
+            rs.bootstrap_distributions = parts.bootstrap_distributions.into();
         }
         rs.validate_with_mode(mode, warnings)?;
     }

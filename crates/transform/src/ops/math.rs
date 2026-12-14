@@ -504,7 +504,7 @@ fn materialize_xy_x_cells(xy: &mut curvebook_doc::XyTable) -> SubcolumnMode {
             for r in 0..rows {
                 materialized.push(vec![xy.materialized_x_cell_at(r)]);
             }
-            xy.x_cells = materialized;
+            xy.x_cells = materialized.into();
             xy.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single };
             xy.x_subcolumn_titles.clear();
             SubcolumnMode::Single
@@ -1370,8 +1370,8 @@ mod tests {
     fn aud04_09_math_rejects_survival_y_allows_nonneg_survival_time_and_rejects_negative_pow() {
         let ctx = TransformContext::default();
         let mut srv = SurvivalTable::new(1, 3).unwrap();
-        srv.times = th::nums(&[10.0, 20.0, 30.0]);
-        srv.cohorts[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(0.0)], vec![Cell::number(1.0)]];
+        srv.times = th::nums(&[10.0, 20.0, 30.0]).into();
+        srv.cohorts[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(0.0)], vec![Cell::number(1.0)]].into();
         let srv_s = DataSheet::new("srv-1", "Survival", TableArchetype::Survival(srv)).unwrap();
 
         assert!(matches!(
@@ -1388,7 +1388,7 @@ mod tests {
         assert!(matches!(bad_x, Err(TransformError::Doc(DocError::InvalidCellValue { archetype: TableKind::Survival, row: 0, .. }))));
 
         let mut pow = PartsOfWholeTable::new(1, 2).unwrap();
-        pow.data_sets[0].cells = vec![vec![Cell::number(5.0)], vec![Cell::number(15.0)]];
+        pow.data_sets[0].cells = vec![vec![Cell::number(5.0)], vec![Cell::number(15.0)]].into();
         let pow_s = DataSheet::new("pow-1", "Slices", TableArchetype::PartsOfWhole(pow)).unwrap();
         assert!(matches!(
             delta(&pow_s, Op::SubtractConstant(10.0)),
@@ -1418,7 +1418,7 @@ mod tests {
         for (i, t) in ["A", "B", "Tag"].into_iter().enumerate() {
             mv.variables[i].title = String::from(t);
         }
-        mv.variables[0].cells = th::nums(&[10.0, 100.0]);
+        mv.variables[0].cells = th::nums(&[10.0, 100.0]).into();
         mv.variables[1].set_calculated_formula("=A * 2");
         mv.variables[2].set_calculated_formula("=if(A > 50, \"Hi\", \"Lo\")");
         evaluate_calculated_variables(&mut mv, None).unwrap();

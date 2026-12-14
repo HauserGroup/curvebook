@@ -10,7 +10,7 @@ pub use self::vello_backend::render_scene_viewport;
 
 use curvebook_chart::ChartScene;
 use curvebook_math::SafeClamp;
-use curvebook_palette::{CanvasPreviewFilter, Rgba8, simulate_preview_filter};
+use curvebook_palette::{CanvasPreviewFilter, Rgba8, apply_preview_filter_rgba};
 use curvebook_text::{ExportFallbackEvent, ExportTypography};
 use serde::{Deserialize, Serialize};
 
@@ -382,13 +382,7 @@ pub enum RenderError {
 
 /// Apply a canvas CVD or grayscale print simulation filter across every pixel of `pixmap`.
 pub fn apply_canvas_preview_filter(pixmap: &mut RgbaPixmap, filter: CanvasPreviewFilter) {
-    for [r, g, b, a] in pixmap.rgba.as_chunks_mut::<4>().0 {
-        let filtered = simulate_preview_filter(Rgba8 { r: *r, g: *g, b: *b, a: *a }, filter);
-        *r = filtered.r;
-        *g = filtered.g;
-        *b = filtered.b;
-        *a = filtered.a;
-    }
+    apply_preview_filter_rgba(&mut pixmap.rgba, filter);
 }
 
 impl std::fmt::Display for RenderError {
@@ -505,5 +499,20 @@ impl ClipRectPx {
     pub(super) fn expand(self, margin: f64) -> Self {
         let m = if margin.is_finite() { margin.max(0.0) } else { 0.0 };
         Self { min_x: self.min_x - m, min_y: self.min_y - m, max_x: self.max_x + m, max_y: self.max_y + m }
+    }
+
+    #[inline]
+    pub(super) fn intersects(self, other: Self) -> bool {
+        !self.is_empty()
+            && !other.is_empty()
+            && self.max_x >= other.min_x
+            && self.min_x <= other.max_x
+            && self.max_y >= other.min_y
+            && self.min_y <= other.max_y
+    }
+
+    #[inline]
+    pub(super) fn contains_rect(self, inner: Self) -> bool {
+        inner.min_x >= self.min_x && inner.max_x <= self.max_x && inner.min_y >= self.min_y && inner.max_y <= self.max_y
     }
 }

@@ -45,7 +45,7 @@ fn make_imported_result(id: &str, source: Option<&str>, kind_label: &str) -> Res
 fn v9_dag_preserves_clean_imported_flips_stale_on_edit_or_delete_and_undo_restores() {
     let mut doc = ProjectDocument::new("Imported DAG Lifecycle").unwrap();
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).unwrap();
-    col.data_sets[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]];
+    col.data_sets[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]].into();
     doc.add_data_sheet(DataSheet::new("data-1", "Cohort", TableArchetype::Column(col)).unwrap()).unwrap();
     doc.add_result_sheet(make_imported_result("imp-linked", Some("data-1"), "Legacy Regression")).unwrap();
     doc.add_result_sheet(make_imported_result("imp-unlinked", None, "Orphan Summary")).unwrap();
@@ -90,7 +90,7 @@ fn v9_dag_preserves_clean_imported_flips_stale_on_edit_or_delete_and_undo_restor
 fn v9_dag_blocks_downstream_consumption_and_commands_refuse_imported_mutation() {
     let mut doc = ProjectDocument::new("Imported Isolation").unwrap();
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).unwrap();
-    col.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::number(30.0)]];
+    col.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::number(30.0)]].into();
     doc.add_data_sheet(DataSheet::new("data-1", "Group A", TableArchetype::Column(col)).unwrap()).unwrap();
     doc.add_result_sheet(make_imported_result("imp-1", Some("data-1"), "Imported Stats")).unwrap();
 
@@ -207,8 +207,8 @@ fn v9_merge_imported_document_remaps_floating_notes_info_notes_and_legend_hooks(
     let make_doc = |title: &str| {
         let mut doc = ProjectDocument::new(title).unwrap();
         let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2).unwrap();
-        xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]];
-        xy.data_sets[0].cells = vec![vec![Cell::number(3.0)], vec![Cell::number(6.0)]];
+        xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]].into();
+        xy.data_sets[0].cells = vec![vec![Cell::number(3.0)], vec![Cell::number(6.0)]].into();
         let mut ds = DataSheet::new("d1", "Dose", TableArchetype::Xy(xy)).unwrap();
         ds.info_sheet_id = Some(SheetId::new("i1"));
         ds.floating_notes.push(FloatingNote {
@@ -273,8 +273,8 @@ fn v9_dag_clean_recalculate_all_preserves_imported_linked_to_up_to_date_computed
 
     let mut doc = ProjectDocument::new("Imported Downstream Of Computed").unwrap();
     let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2).unwrap();
-    xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]];
-    xy.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)]];
+    xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]].into();
+    xy.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)]].into();
     doc.add_data_sheet(DataSheet::new("xy-1", "Raw", TableArchetype::Xy(xy)).unwrap()).unwrap();
 
     // Computed transform result producing analyzable_data.
@@ -316,11 +316,11 @@ fn v9_dag_clean_recalculate_all_preserves_imported_linked_to_up_to_date_computed
 fn v9_xy_mean_sd_to_column_conversion_keeps_downstream_graph_column_indices_aligned() {
     let mut doc = ProjectDocument::new("XY MeanSd Convert").unwrap();
     let mut xy = XyTable::new(SubcolumnMode::MeanSd, 2, 2).unwrap();
-    xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]];
+    xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]].into();
     xy.data_sets[0].title = String::from("Ctrl");
     xy.data_sets[1].title = String::from("Drug");
-    xy.data_sets[0].cells = vec![vec![Cell::number(10.0), Cell::number(1.0)], vec![Cell::number(12.0), Cell::number(1.2)]];
-    xy.data_sets[1].cells = vec![vec![Cell::number(20.0), Cell::number(2.0)], vec![Cell::number(22.0), Cell::number(2.2)]];
+    xy.data_sets[0].cells = vec![vec![Cell::number(10.0), Cell::number(1.0)], vec![Cell::number(12.0), Cell::number(1.2)]].into();
+    xy.data_sets[1].cells = vec![vec![Cell::number(20.0), Cell::number(2.0)], vec![Cell::number(22.0), Cell::number(2.2)]].into();
     doc.add_data_sheet(DataSheet::new("xy-1", "Dose", TableArchetype::Xy(xy)).unwrap()).unwrap();
 
     let gspec = GraphSpec::default_for_data_sheet(&doc.data_sheets[0]);

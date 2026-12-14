@@ -1815,8 +1815,8 @@ fn schema_v11_to_v12_multi_family_and_layout_scene_equivalence() -> TestResult {
 
     // Grouped
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 2)?;
-    grp.data_sets[0].cells = vec![vec![Cell::number(3.0), Cell::number(3.4)], vec![Cell::number(4.0), Cell::number(4.5)]];
-    grp.data_sets[1].cells = vec![vec![Cell::number(3.2), Cell::number(3.6)], vec![Cell::number(7.1), Cell::number(7.5)]];
+    grp.data_sets[0].cells = vec![vec![Cell::number(3.0), Cell::number(3.4)], vec![Cell::number(4.0), Cell::number(4.5)]].into();
+    grp.data_sets[1].cells = vec![vec![Cell::number(3.2), Cell::number(3.6)], vec![Cell::number(7.1), Cell::number(7.5)]].into();
     let grp_ds = DataSheet::new("d-grp", "Grouped", TableArchetype::Grouped(grp))?;
     let grp_gs = GraphSheet::new_uninitialized_for_data("g-grp", &grp_ds)?;
     doc.add_data_sheet(grp_ds)?;
@@ -1824,8 +1824,8 @@ fn schema_v11_to_v12_multi_family_and_layout_scene_equivalence() -> TestResult {
 
     // Contingency
     let mut cont = ContingencyTable::new(2, 2)?;
-    cont.data_sets[0].cells = vec![vec![Cell::number(14.0)], vec![Cell::number(26.0)]];
-    cont.data_sets[1].cells = vec![vec![Cell::number(31.0)], vec![Cell::number(9.0)]];
+    cont.data_sets[0].cells = vec![vec![Cell::number(14.0)], vec![Cell::number(26.0)]].into();
+    cont.data_sets[1].cells = vec![vec![Cell::number(31.0)], vec![Cell::number(9.0)]].into();
     let cont_ds = DataSheet::new("d-cont", "Contingency", TableArchetype::Contingency(cont))?;
     let cont_gs = GraphSheet::new_uninitialized_for_data("g-cont", &cont_ds)?;
     doc.add_data_sheet(cont_ds)?;
@@ -1833,7 +1833,7 @@ fn schema_v11_to_v12_multi_family_and_layout_scene_equivalence() -> TestResult {
 
     // PartsOfWhole
     let mut pow = PartsOfWholeTable::new(1, 3)?;
-    pow.data_sets[0].cells = vec![vec![Cell::number(50.0)], vec![Cell::number(30.0)], vec![Cell::number(20.0)]];
+    pow.data_sets[0].cells = vec![vec![Cell::number(50.0)], vec![Cell::number(30.0)], vec![Cell::number(20.0)]].into();
     let pow_ds = DataSheet::new("d-pow", "Parts", TableArchetype::PartsOfWhole(pow))?;
     let pow_gs = GraphSheet::new_uninitialized_for_data("g-pow", &pow_ds)?;
     doc.add_data_sheet(pow_ds)?;
@@ -1854,13 +1854,13 @@ fn schema_v11_to_v12_multi_family_and_layout_scene_equivalence() -> TestResult {
     // Multivariate bubble + categorical + Volcano diagnostic
     let mut mv = MultipleVariablesTable::new(4, 4)?;
     mv.variables[0].role = VariableRole::Continuous;
-    mv.variables[0].cells = vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0), Cell::number(4.0)];
+    mv.variables[0].cells = vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0), Cell::number(4.0)].into();
     mv.variables[1].role = VariableRole::Continuous;
-    mv.variables[1].cells = vec![Cell::number(2.0), Cell::number(5.0), Cell::number(7.0), Cell::number(9.0)];
+    mv.variables[1].cells = vec![Cell::number(2.0), Cell::number(5.0), Cell::number(7.0), Cell::number(9.0)].into();
     mv.variables[2].role = VariableRole::Continuous;
-    mv.variables[2].cells = vec![Cell::number(10.0), Cell::number(25.0), Cell::number(40.0), Cell::number(60.0)];
+    mv.variables[2].cells = vec![Cell::number(10.0), Cell::number(25.0), Cell::number(40.0), Cell::number(60.0)].into();
     mv.variables[3].role = VariableRole::Categorical;
-    mv.variables[3].cells = vec![Cell::text("WT"), Cell::text("WT"), Cell::text("KO"), Cell::text("KO")];
+    mv.variables[3].cells = vec![Cell::text("WT"), Cell::text("WT"), Cell::text("KO"), Cell::text("KO")].into();
     let mv_ds = DataSheet::new("d-mv", "MV", TableArchetype::MultipleVariables(mv))?;
     let mut mv_bubble = GraphSheet::new_uninitialized_for_data("g-mv-bubble", &mv_ds)?;
     mv_bubble.spec.multivariate = Some(MultivariateGraphEncoding {

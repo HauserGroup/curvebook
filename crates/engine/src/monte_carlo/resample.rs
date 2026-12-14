@@ -40,8 +40,8 @@ fn resample_xy_table(rng: &mut DeterministicRng, xy: &mut curvebook_doc::XyTable
     if n == 0 {
         return Err(String::from("cannot bootstrap empty XY table"));
     }
-    let orig_x: Vec<Vec<Cell>> = if matches!(xy.x_mode, curvebook_doc::XColumnMode::GeneratedSequence { .. }) {
-        let mat: Vec<Vec<Cell>> = (0..n).map(|r| vec![xy.materialized_x_cell_at(r)]).collect();
+    let orig_x: curvebook_doc::SharedVec<Vec<Cell>> = if matches!(xy.x_mode, curvebook_doc::XColumnMode::GeneratedSequence { .. }) {
+        let mat: curvebook_doc::SharedVec<Vec<Cell>> = (0..n).map(|r| vec![xy.materialized_x_cell_at(r)]).collect();
         xy.x_cells = mat.clone();
         xy.x_mode = curvebook_doc::XColumnMode::Numbers { subcolumn_mode: curvebook_doc::SubcolumnMode::Single };
         mat
@@ -49,7 +49,7 @@ fn resample_xy_table(rng: &mut DeterministicRng, xy: &mut curvebook_doc::XyTable
         xy.x_cells.clone()
     };
     let orig_titles = xy.row_titles.clone();
-    let orig_sets: Vec<Vec<Vec<Cell>>> = xy.data_sets.iter().map(|c| c.cells.clone()).collect();
+    let orig_sets: Vec<_> = xy.data_sets.iter().map(|c| c.cells.clone()).collect();
     let picks = sample_bootstrap_indices(rng, n);
     for (dst_r, &src_r) in picks.iter().enumerate() {
         if let (Some(dst), Some(src)) = (xy.x_cells.get_mut(dst_r), orig_x.get(src_r)) {
@@ -76,7 +76,7 @@ fn resample_column_paired(rng: &mut DeterministicRng, col: &mut curvebook_doc::C
         return Err(String::from("cannot bootstrap empty paired Column table"));
     }
     let orig_titles = col.row_titles.clone();
-    let orig_cols: Vec<Vec<Vec<Cell>>> = col.data_sets.iter().map(|c| c.cells.clone()).collect();
+    let orig_cols: Vec<_> = col.data_sets.iter().map(|c| c.cells.clone()).collect();
     for (dst_r, src_r) in sample_bootstrap_pairs(rng, &active_rows) {
         if let (Some(dst), Some(src)) = (col.row_titles.get_mut(dst_r), orig_titles.get(src_r)) {
             *dst = src.clone();
@@ -294,7 +294,7 @@ fn resample_survival_table(rng: &mut DeterministicRng, surv: &mut curvebook_doc:
         return Err(String::from("cannot bootstrap empty Survival table"));
     }
     let orig_times = surv.times.clone();
-    let orig_cohorts: Vec<Vec<Vec<Cell>>> = surv.cohorts.iter().map(|c| c.cells.clone()).collect();
+    let orig_cohorts: Vec<_> = surv.cohorts.iter().map(|c| c.cells.clone()).collect();
     let picks = sample_bootstrap_indices(rng, n);
     for (dst_r, &src_r) in picks.iter().enumerate() {
         if let (Some(dst), Some(src)) = (surv.times.get_mut(dst_r), orig_times.get(src_r)) {
@@ -315,7 +315,7 @@ fn resample_mv_table(rng: &mut DeterministicRng, mv: &mut MultipleVariablesTable
         return Err(String::from("cannot bootstrap empty MultipleVariables table"));
     }
     let orig_titles = mv.row_titles.clone();
-    let orig_vars: Vec<Vec<Cell>> = mv.variables.iter().map(|v| v.cells.clone()).collect();
+    let orig_vars: Vec<_> = mv.variables.iter().map(|v| v.cells.clone()).collect();
     let picks = sample_bootstrap_indices(rng, n);
     for (dst_r, &src_r) in picks.iter().enumerate() {
         if let (Some(dst), Some(src)) = (mv.row_titles.get_mut(dst_r), orig_titles.get(src_r)) {
@@ -439,7 +439,7 @@ fn resample_grouped_table(rng: &mut DeterministicRng, grp: &mut curvebook_doc::G
             if active_subs.len() <= 1 {
                 return;
             }
-            let orig_cols: Vec<Vec<Vec<Cell>>> = grp.data_sets.iter().map(|c| c.cells.clone()).collect();
+            let orig_cols: Vec<_> = grp.data_sets.iter().map(|c| c.cells.clone()).collect();
             for (dst_s, src_s) in sample_bootstrap_pairs(rng, &active_subs) {
                 for (c_idx, col) in grp.data_sets.iter_mut().enumerate() {
                     for (r, row) in col.cells.iter_mut().enumerate() {

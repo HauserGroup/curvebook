@@ -1295,7 +1295,7 @@ fn fa_x2_08_confidence_interval_cells_place_accurately_across_filter_decimate_un
             ],
         ],
         footnotes: Vec::new(),
-    }];
+    }].into();
     doc.add_result_sheet(r).unwrap();
     for (id, cols, rows) in [("dst-dec", 3, 6), ("dst-tr", 6, 3), ("dst-un", 6, 4)] {
         doc.add_data_sheet(DataSheet::new(id, id, TableArchetype::MultipleVariables(MultipleVariablesTable::new(cols, rows).unwrap())).unwrap())
@@ -2258,7 +2258,7 @@ fn r17_12_extract_roles_dispatch_canonicalize_insert_and_categorical_order() {
     let mv_ds = shifted_doc.data_sheet_mut(&SheetId::new("mv1")).unwrap();
     let TableArchetype::MultipleVariables(mv) = &mut mv_ds.archetype else { panic!("expected MV") };
     let mut inserted = VariableColumn::new("Batch", 8).unwrap();
-    inserted.cells = txt_cells(&["B1"; 8]);
+    inserted.cells = txt_cells(&["B1"; 8]).into();
     mv.variables.insert(0, inserted);
     let mut shifted_session = Session::from_document(shifted_doc);
     ok_cmd(&mut shifted_session, "analysis.run", json!({ "sheet_id": "tr-xy-idx" }));
@@ -2959,9 +2959,9 @@ fn structural_mutation_matrix_preserves_links_graphs_formulas_roles_and_legacy_m
     let col_src = col_sheet("col-src", "MatrixColSrc", &[("A", &[50.0, 150.0])]);
     let mut dst_t = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
     dst_t.data_sets[0].title = String::from("LinkedResp");
-    dst_t.data_sets[0].cells = vec![vec![Cell::number(100.0)], vec![Cell::number(200.0)], vec![Cell::number(999.0)]];
+    dst_t.data_sets[0].cells = vec![vec![Cell::number(100.0)], vec![Cell::number(200.0)], vec![Cell::number(999.0)]].into();
     dst_t.data_sets[1].title = String::from("LinkedCol");
-    dst_t.data_sets[1].cells = vec![vec![Cell::number(50.0)], vec![Cell::number(150.0)], vec![Cell::empty()]];
+    dst_t.data_sets[1].cells = vec![vec![Cell::number(50.0)], vec![Cell::number(150.0)], vec![Cell::empty()]].into();
     let mut dst_out = DataSheet::new("dst-out", "DestOut", TableArchetype::Column(dst_t)).unwrap();
     dst_out.linked_regions.push(LinkedDataRegion {
         id: String::from("lnk-matrix"),

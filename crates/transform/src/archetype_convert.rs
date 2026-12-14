@@ -2174,7 +2174,7 @@ mod conversion_tests {
     #[test]
     fn aud_04_11_generated_sequence_x_exclusions_preserved_or_flagged_lossy() {
         let mut xy = th::xy_gen_seq(0.0, 10.0, SequenceProgression::Arithmetic, SubcolumnMode::Single, 1, 3);
-        xy.data_sets[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]];
+        xy.data_sets[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]].into();
         let mut sheet = DataSheet::new("xy-gen-excl", "GenSeq", TableArchetype::Xy(xy)).unwrap();
         sheet.set_x_or_time_excluded(1, 0, true).unwrap();
 
@@ -2206,8 +2206,8 @@ mod conversion_tests {
         let mut xy =
             XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, SubcolumnMode::RawReplicates(2), 1, 2).unwrap();
         xy.data_sets[0].title = String::new();
-        xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]];
-        xy.data_sets[0].cells = vec![th::nums(&[10.0, 11.0]), th::nums(&[20.0, 21.0])];
+        xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]].into();
+        xy.data_sets[0].cells = vec![th::nums(&[10.0, 11.0]), th::nums(&[20.0, 21.0])].into();
         let s = DataSheet::new("xy-blank", "BlankTitle", TableArchetype::Xy(xy)).unwrap();
         let (mv_s, p) = conv(&s, K::MultipleVariables, false).unwrap();
         assert!(!p.lossy);
@@ -2231,7 +2231,7 @@ mod conversion_tests {
             factor_2_levels: [String::from("F"), String::from("M")],
         });
         for ds in &mut grp.data_sets {
-            ds.cells = vec![vec![Cell::number(5.0)], vec![Cell::number(6.0)]];
+            ds.cells = vec![vec![Cell::number(5.0)], vec![Cell::number(6.0)]].into();
         }
         let s = DataSheet::new("grp-3way", "3Way", TableArchetype::Grouped(grp)).unwrap();
         for k in [K::Column, K::Xy, K::MultipleVariables, K::Contingency] {
@@ -2248,7 +2248,7 @@ mod conversion_tests {
         assert!(!p.lossy && th::as_xy(&xy_s).data_sets[0].cells[1][0].active_text() == Some("BLQ"));
 
         let mut xy_gen = th::xy_gen_seq(1.0, 2.0, SequenceProgression::Arithmetic, SubcolumnMode::Single, 1, 2);
-        xy_gen.data_sets[0].cells = vec![vec![Cell::number(4.0)], vec![Cell::number(9.0)]];
+        xy_gen.data_sets[0].cells = vec![vec![Cell::number(4.0)], vec![Cell::number(9.0)]].into();
         assert_lossy(&prev(&DataSheet::new("xy-gen-cnt", "GenCnt", TableArchetype::Xy(xy_gen)).unwrap(), K::Contingency).unwrap(), 0);
 
         let cat = Some(VariableRole::Categorical);
@@ -2305,7 +2305,7 @@ mod conversion_tests {
 
         let mut xy_gen = th::xy_gen_seq(1.0, 2.0, SequenceProgression::Arithmetic, SubcolumnMode::Single, 1, 2);
         xy_gen.row_titles = vec![String::from("R1"), String::from("R2")];
-        xy_gen.data_sets[0].cells = vec![vec![Cell::number(4.0)], vec![Cell::number(9.0)]];
+        xy_gen.data_sets[0].cells = vec![vec![Cell::number(4.0)], vec![Cell::number(9.0)]].into();
         assert_lossy(&prev(&DataSheet::new("xy-gen-titled", "GenTitled", TableArchetype::Xy(xy_gen)).unwrap(), K::Contingency).unwrap(), 0);
     }
 
@@ -2343,10 +2343,10 @@ mod conversion_tests {
         let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 2).unwrap();
         grp.data_sets[0].title = String::from("G1");
         grp.data_sets[0].display_decimals = Some(2);
-        grp.data_sets[0].cells = vec![th::nums(&[1.25, 1.5]), th::nums(&[2.25, 2.5])];
+        grp.data_sets[0].cells = vec![th::nums(&[1.25, 1.5]), th::nums(&[2.25, 2.5])].into();
         grp.data_sets[1].title = String::from("G2");
         grp.data_sets[1].display_decimals = None;
-        grp.data_sets[1].cells = vec![th::nums(&[3.125, 3.375]), th::nums(&[4.125, 4.375])];
+        grp.data_sets[1].cells = vec![th::nums(&[3.125, 3.375]), th::nums(&[4.125, 4.375])].into();
         let sheet = DataSheet::new("grp-dec", "MixedDec", TableArchetype::Grouped(grp)).unwrap();
 
         let preview = prev(&sheet, K::MultipleVariables).unwrap();
@@ -2362,11 +2362,11 @@ mod conversion_tests {
     #[test]
     fn xy_reps_to_mv_flags_same_titled_series_pooling_lossy() {
         let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 2, 2).unwrap();
-        xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]];
+        xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]].into();
         xy.data_sets[0].title = String::from("Control");
-        xy.data_sets[0].cells = vec![th::nums(&[10.0, 12.0]), th::nums(&[20.0, 22.0])];
+        xy.data_sets[0].cells = vec![th::nums(&[10.0, 12.0]), th::nums(&[20.0, 22.0])].into();
         xy.data_sets[1].title = String::from("Control");
-        xy.data_sets[1].cells = vec![th::nums(&[100.0, 102.0]), th::nums(&[200.0, 202.0])];
+        xy.data_sets[1].cells = vec![th::nums(&[100.0, 102.0]), th::nums(&[200.0, 202.0])].into();
         let sheet = DataSheet::new("xy-dup-title", "DupTitle", TableArchetype::Xy(xy)).unwrap();
 
         let preview = prev(&sheet, K::MultipleVariables).unwrap();
@@ -2383,13 +2383,13 @@ mod conversion_tests {
     fn xy_reps_to_mv_preserves_shared_y_display_decimals_and_warns_when_mixed() {
         let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 2, 2).unwrap();
         xy.x_display_decimals = Some(2);
-        xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]];
+        xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]].into();
         xy.data_sets[0].title = String::from("Control");
         xy.data_sets[0].display_decimals = Some(4);
-        xy.data_sets[0].cells = vec![th::nums(&[1.1234, 1.2345]), th::nums(&[2.1234, 2.2345])];
+        xy.data_sets[0].cells = vec![th::nums(&[1.1234, 1.2345]), th::nums(&[2.1234, 2.2345])].into();
         xy.data_sets[1].title = String::from("Treated");
         xy.data_sets[1].display_decimals = Some(4);
-        xy.data_sets[1].cells = vec![th::nums(&[3.1234, 3.2345]), th::nums(&[4.1234, 4.2345])];
+        xy.data_sets[1].cells = vec![th::nums(&[3.1234, 3.2345]), th::nums(&[4.1234, 4.2345])].into();
         let sheet = DataSheet::new("xy-dec-shared", "SharedDec", TableArchetype::Xy(xy.clone())).unwrap();
 
         let (converted, preview) = conv(&sheet, K::MultipleVariables, false).unwrap();

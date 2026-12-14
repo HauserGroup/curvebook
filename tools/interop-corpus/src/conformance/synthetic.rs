@@ -299,12 +299,12 @@ fn push_synthetic_grouped_and_other_archetypes(cases: &mut Vec<(&'static str, cu
         if let Some(v0) = mv.variables.first_mut() {
             v0.title = String::from("Age");
             v0.role = VariableRole::Continuous;
-            v0.cells = vec![Cell::number(34.0), Cell::number(41.0)];
+            v0.cells = vec![Cell::number(34.0), Cell::number(41.0)].into();
         }
         if let Some(v1) = mv.variables.get_mut(1) {
             v1.title = String::from("Cohort");
             v1.role = VariableRole::Categorical;
-            v1.cells = vec![Cell::text("Alpha"), Cell::text("Beta")];
+            v1.cells = vec![Cell::text("Alpha"), Cell::text("Beta")].into();
         }
         if let Some(doc) = single_sheet_doc("Synthetic MV", "Multivariable", TableArchetype::MultipleVariables(mv)) {
             cases.push(("multivariable", doc));

@@ -468,3 +468,41 @@ fn keyed_lock_table_evicts_shrinks_and_supports_nested_distinct_keys() {
     assert_eq!(table.active_len(), 0);
     assert_eq!(table.capacity(), 0, "idle KeyedLockTable must shrink back to 0");
 }
+
+#[test]
+fn parallel_rwlock_readers_and_uncontended_fast_path_preserve_cycle_detection() {
+    let rw = Arc::new(RwLock::named("test.parallel.readers", 42_u64));
+    let reader_count = 4;
+    let barrier = Arc::new(Barrier::new(reader_count));
+    let handles: Vec<_> = (0..reader_count)
+        .map(|_| {
+            let rw = Arc::clone(&rw);
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                // All readers hold the shared lock simultaneously across the barrier.
+                let guard = rw.read().unwrap();
+                assert_eq!(*guard, 42);
+                barrier.wait();
+                drop(guard);
+
+                // Repeated uncontended read / try_read cycles succeed without contention.
+                for _ in 0..256 {
+                    let g = rw.try_read().unwrap();
+                    assert_eq!(*g, 42);
+                }
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+    assert_eq!(rw.contention_reports(), 0);
+
+    // After uncontended fast-path usage, self-reentry and writer acquisition still work cleanly.
+    {
+        let mut w = rw.write().unwrap();
+        *w = 99;
+        assert!(matches!(rw.try_read(), Err(TryLockError::WouldDeadlock { .. })));
+    }
+    assert_eq!(*rw.read().unwrap(), 99);
+}

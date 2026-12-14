@@ -1473,7 +1473,7 @@ mod tests {
         assert!(matches!(random_sample_rows(&ragged_sheet, &cfg), Err(TransformError::Doc(_))));
 
         let mut mv = MultipleVariablesTable::new(1, 3).unwrap();
-        mv.variables[0].cells = th::nums(&[1.0, 2.0, 3.0]);
+        mv.variables[0].cells = th::nums(&[1.0, 2.0, 3.0]).into();
         let long_sheet = DataSheet::new("samp-long", "S".repeat(MAX_TITLE_BYTES), TableArchetype::MultipleVariables(mv)).unwrap();
         let sampled = random_sample_rows(&long_sheet, &cfg).unwrap();
         assert!(sampled.validate().is_ok() && sampled.title.len() <= MAX_TITLE_BYTES);

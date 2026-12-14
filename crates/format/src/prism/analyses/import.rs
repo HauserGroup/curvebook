@@ -186,7 +186,7 @@ pub(crate) fn import_external_analyses(
             // Strip leading extension dot so canonical provenance matches `imported:<format_id>`.
             let canonical_format = ".prism".trim_start_matches('.');
             let mut rs = ResultSheet::new_imported(spec, canonical_format, clamped_kind, clamped_reason)?;
-            rs.tabs = import_result_tabs_3hop(zip_index, ctx.id_index, analysis_uid, sheet_obj, ctx.warnings)?;
+            rs.tabs = import_result_tabs_3hop(zip_index, ctx.id_index, analysis_uid, sheet_obj, ctx.warnings)?.into();
             if let Some(results_val) = load_analysis_json(zip_index, ctx.id_index, analysis_uid, "results.json", ctx.warnings)? {
                 rs.scalars = extract_cached_scalars(&results_val);
             }

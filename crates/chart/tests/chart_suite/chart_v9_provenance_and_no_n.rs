@@ -23,9 +23,9 @@ fn collect_scene_text(scene: &curvebook_chart::ChartScene) -> Vec<String> {
 fn v9_imported_overlay_renders_with_visible_imported_and_stale_labels_and_blocks_hooks() {
     let mut doc = ProjectDocument::new("Imported Overlay Chart").unwrap();
     let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3).unwrap();
-    xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]];
+    xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]].into();
     xy.data_sets[0].title = String::from("Compound A");
-    xy.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(25.0)], vec![Cell::number(40.0)]];
+    xy.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(25.0)], vec![Cell::number(40.0)]].into();
     doc.add_data_sheet(DataSheet::new("xy-1", "Dose", TableArchetype::Xy(xy)).unwrap()).unwrap();
 
     let mut imp = ResultSheet::new_imported(
@@ -95,9 +95,9 @@ fn v9_mean_sd_and_mean_sem_plot_error_bars_and_warn_when_ci95_requested() {
     let mut xy = XyTable::new(SubcolumnMode::MeanSd, 1, 3).unwrap();
     xy.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSem };
     xy.x_cells =
-        vec![vec![Cell::number(1.0), Cell::number(0.1)], vec![Cell::number(2.0), Cell::number(0.15)], vec![Cell::number(3.0), Cell::number(0.2)]];
+        vec![vec![Cell::number(1.0), Cell::number(0.1)], vec![Cell::number(2.0), Cell::number(0.15)], vec![Cell::number(3.0), Cell::number(0.2)]].into();
     xy.data_sets[0].cells =
-        vec![vec![Cell::number(10.0), Cell::number(1.2)], vec![Cell::number(20.0), Cell::number(1.8)], vec![Cell::number(30.0), Cell::number(2.4)]];
+        vec![vec![Cell::number(10.0), Cell::number(1.2)], vec![Cell::number(20.0), Cell::number(1.8)], vec![Cell::number(30.0), Cell::number(2.4)]].into();
     doc.add_data_sheet(DataSheet::new("xy-sd", "XY MeanSd", TableArchetype::Xy(xy)).unwrap()).unwrap();
 
     let mut gspec = GraphSpec::default_for_data_sheet(&doc.data_sheets[0]);
@@ -158,8 +158,8 @@ fn v9_mean_sd_and_mean_sem_plot_error_bars_and_warn_when_ci95_requested() {
 
     // Column table with MeanSem compiles cleanly.
     let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSem, 2, 1).unwrap();
-    col.data_sets[0].cells = vec![vec![Cell::number(15.0), Cell::number(1.5)]];
-    col.data_sets[1].cells = vec![vec![Cell::number(22.0), Cell::number(2.1)]];
+    col.data_sets[0].cells = vec![vec![Cell::number(15.0), Cell::number(1.5)]].into();
+    col.data_sets[1].cells = vec![vec![Cell::number(22.0), Cell::number(2.1)]].into();
     doc.add_data_sheet(DataSheet::new("col-sem", "Col MeanSem", TableArchetype::Column(col)).unwrap()).unwrap();
     let mut gspec_col = GraphSpec::default_for_data_sheet(&doc.data_sheets[1]);
     for s in &mut gspec_col.series {

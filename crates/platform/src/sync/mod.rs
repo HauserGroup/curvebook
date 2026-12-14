@@ -17,7 +17,7 @@ mod tests;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// Default wait duration before a non-long-job holder triggers a contention report (`2 s`).
@@ -245,11 +245,14 @@ fn fmt_lock_debug<T: ?Sized + fmt::Debug, G: Deref<Target = T>>(
 #[derive(Debug)]
 struct LockRegistrySlot {
     id: LockId,
+    had_contention: AtomicBool,
 }
 
 impl Drop for LockRegistrySlot {
     fn drop(&mut self) {
-        graph::remove_lock(self.id);
+        if self.had_contention.load(Ordering::Acquire) {
+            graph::remove_lock(self.id);
+        }
     }
 }
 
@@ -260,6 +263,7 @@ struct SyncCore {
     contention_reports: AtomicU64,
     on_contention: Option<ContentionCallback>,
     waiter_count: AtomicUsize,
+    waiting_writers: AtomicUsize,
     #[allow(clippy::disallowed_types)]
     wait_mu: std::sync::Mutex<u64>,
     wait_cv: std::sync::Condvar,
@@ -269,12 +273,13 @@ impl SyncCore {
     fn new(name: String, limits: LockLimits) -> Self {
         let id = LockId(NEXT_LOCK_ID.fetch_add(1, Ordering::Relaxed));
         Self {
-            slot: LockRegistrySlot { id },
+            slot: LockRegistrySlot { id, had_contention: AtomicBool::new(false) },
             name,
             limits,
             contention_reports: AtomicU64::new(0),
             on_contention: None,
             waiter_count: AtomicUsize::new(0),
+            waiting_writers: AtomicUsize::new(0),
             wait_mu: {
                 #[allow(clippy::disallowed_types)]
                 std::sync::Mutex::new(0)
@@ -325,6 +330,7 @@ impl SyncCore {
     fn release_hold(&self, is_long_job: bool) {
         graph::release_hold(self.slot.id, is_long_job);
         if self.waiter_count.load(Ordering::SeqCst) > 0 {
+            graph::bump_edge_gen();
             self.bump_seq_and_notify_all();
         }
     }

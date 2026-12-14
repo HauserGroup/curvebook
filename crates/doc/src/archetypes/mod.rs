@@ -248,13 +248,15 @@ impl TableArchetype {
     /// (`G10` single source of truth for import budget checks).
     #[must_use]
     pub fn allocated_cell_slots(&self) -> usize {
-        let dataset_slots: usize = self.data_set_columns().map_or(0, |cols| cols.iter().map(|c| c.cells.iter().map(Vec::len).sum::<usize>()).sum());
+        let dataset_slots: usize = self
+            .data_set_columns()
+            .map_or(0, |cols| cols.iter().map(|c| c.cells.len().saturating_mul(c.subcolumn_count())).sum());
         match self {
-            Self::Xy(t) => t.x_cells.iter().map(Vec::len).sum::<usize>() + dataset_slots,
-            Self::Survival(t) => t.times.len() + dataset_slots,
+            Self::Xy(t) => t.x_cells.len().saturating_mul(t.x_cells.first().map_or(0, Vec::len)).saturating_add(dataset_slots),
+            Self::Survival(t) => t.times.len().saturating_add(dataset_slots),
             Self::Column(_) | Self::Grouped(_) | Self::Contingency(_) | Self::PartsOfWhole(_) => dataset_slots,
             Self::MultipleVariables(t) => t.variables.iter().map(|v| v.cells.len()).sum(),
-            Self::Nested(t) => t.groups.iter().map(|g| g.cells.iter().map(Vec::len).sum::<usize>()).sum(),
+            Self::Nested(t) => t.groups.iter().map(|g| g.cells.len().saturating_mul(g.cells.first().map_or(0, Vec::len))).sum(),
         }
     }
 
@@ -353,7 +355,7 @@ impl TableArchetype {
         {
             validate_cell_grid(row_count, t.data_sets.len(), t.y_subcolumn_mode.subcolumn_count(), 1)?;
             let materialized: Vec<Vec<Cell>> = (0..row_count).map(|r| vec![t.materialized_x_cell_at(r)]).collect();
-            t.x_cells = materialized;
+            t.x_cells = materialized.into();
             t.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single };
         }
         if let Some(cols) = self.data_set_columns_mut() {
@@ -511,7 +513,7 @@ mod shift_rows_tests {
 
         // Survival
         let mut surv = SurvivalTable::new(1, 3).unwrap();
-        surv.times = vec![Cell::number(5.0), Cell::number(10.0), Cell::empty()];
+        surv.times = vec![Cell::number(5.0), Cell::number(10.0), Cell::empty()].into();
         surv.row_titles = vec!["r0".into(), "r1".into(), String::new()];
         surv.cohorts[0].cells[0][0] = Cell::number(1.0);
         surv.cohorts[0].cells[1][0] = Cell::number(0.0);
@@ -578,9 +580,9 @@ mod shift_rows_tests {
         let perm = [2, 0, 1];
 
         let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3).unwrap();
-        xy.x_cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::number(30.0)]];
+        xy.x_cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::number(30.0)]].into();
         xy.row_titles = vec!["r0".into(), "r1".into(), "r2".into()];
-        xy.data_sets[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]];
+        xy.data_sets[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]].into();
         let mut arch = TableArchetype::Xy(xy);
         arch.permute_rows(&perm).unwrap();
         if let TableArchetype::Xy(t) = arch {
@@ -591,7 +593,7 @@ mod shift_rows_tests {
 
         let mut col = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 1, 3).unwrap();
         col.row_titles = vec!["s0".into(), "s1".into(), "s2".into()];
-        col.data_sets[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]];
+        col.data_sets[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]].into();
         let mut arch = TableArchetype::Column(col);
         arch.permute_rows(&perm).unwrap();
         if let TableArchetype::Column(t) = arch {
@@ -603,7 +605,7 @@ mod shift_rows_tests {
         grp.row_titles = vec!["g0".into(), "g1".into(), "g2".into()];
         grp.row_numeric_spacing = Some(vec![Some(0.0), Some(15.0), Some(60.0)]);
         grp.data_sets[0].cells =
-            vec![vec![Cell::number(1.0), Cell::number(1.5)], vec![Cell::number(2.0), Cell::number(2.5)], vec![Cell::number(3.0), Cell::number(3.5)]];
+            vec![vec![Cell::number(1.0), Cell::number(1.5)], vec![Cell::number(2.0), Cell::number(2.5)], vec![Cell::number(3.0), Cell::number(3.5)]].into();
         let mut arch = TableArchetype::Grouped(grp);
         arch.permute_rows(&perm).unwrap();
         if let TableArchetype::Grouped(t) = arch {
@@ -614,7 +616,7 @@ mod shift_rows_tests {
 
         let mut cont = ContingencyTable::new(1, 3).unwrap();
         cont.row_titles = vec!["c0".into(), "c1".into(), "c2".into()];
-        cont.data_sets[0].cells = vec![vec![Cell::number(5.0)], vec![Cell::number(10.0)], vec![Cell::number(15.0)]];
+        cont.data_sets[0].cells = vec![vec![Cell::number(5.0)], vec![Cell::number(10.0)], vec![Cell::number(15.0)]].into();
         let mut arch = TableArchetype::Contingency(cont);
         arch.permute_rows(&perm).unwrap();
         if let TableArchetype::Contingency(t) = arch {
@@ -628,9 +630,9 @@ mod shift_rows_tests {
         let perm = [2, 0, 1];
 
         let mut surv = SurvivalTable::new(1, 3).unwrap();
-        surv.times = vec![Cell::number(4.0), Cell::number(8.0), Cell::number(12.0)];
+        surv.times = vec![Cell::number(4.0), Cell::number(8.0), Cell::number(12.0)].into();
         surv.row_titles = vec!["p0".into(), "p1".into(), "p2".into()];
-        surv.cohorts[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(0.0)], vec![Cell::number(1.0)]];
+        surv.cohorts[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(0.0)], vec![Cell::number(1.0)]].into();
         let mut arch = TableArchetype::Survival(surv);
         arch.permute_rows(&perm).unwrap();
         if let TableArchetype::Survival(t) = arch {
@@ -641,7 +643,7 @@ mod shift_rows_tests {
 
         let mut pow = PartsOfWholeTable::new(1, 3).unwrap();
         pow.slice_labels = vec!["A".into(), "B".into(), "C".into()];
-        pow.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::number(70.0)]];
+        pow.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::number(70.0)]].into();
         let mut arch = TableArchetype::PartsOfWhole(pow);
         arch.permute_rows(&perm).unwrap();
         if let TableArchetype::PartsOfWhole(t) = arch {
@@ -651,8 +653,8 @@ mod shift_rows_tests {
 
         let mut mv = MultipleVariablesTable::new(2, 3).unwrap();
         mv.row_titles = vec!["u0".into(), "u1".into(), "u2".into()];
-        mv.variables[0].cells = vec![Cell::text("low"), Cell::text("mid"), Cell::text("high")];
-        mv.variables[1].cells = vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0)];
+        mv.variables[0].cells = vec![Cell::text("low"), Cell::text("mid"), Cell::text("high")].into();
+        mv.variables[1].cells = vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0)].into();
         let mut arch = TableArchetype::MultipleVariables(mv);
         arch.permute_rows(&perm).unwrap();
         if let TableArchetype::MultipleVariables(t) = arch {
@@ -667,7 +669,8 @@ mod shift_rows_tests {
             vec![Cell::number(1.0), Cell::number(10.0)],
             vec![Cell::number(2.0), Cell::number(20.0)],
             vec![Cell::number(3.0), Cell::number(30.0)],
-        ];
+        ]
+        .into();
         let mut arch = TableArchetype::Nested(nested);
         arch.permute_rows(&perm).unwrap();
         if let TableArchetype::Nested(t) = arch {
@@ -689,7 +692,7 @@ mod shift_rows_tests {
             3,
         )
         .unwrap();
-        xy_gen.data_sets[0].cells = vec![vec![Cell::number(100.0)], vec![Cell::number(200.0)], vec![Cell::number(300.0)]];
+        xy_gen.data_sets[0].cells = vec![vec![Cell::number(100.0)], vec![Cell::number(200.0)], vec![Cell::number(300.0)]].into();
         let mut gen_sheet = DataSheet::new("xy-gen", "Generated", TableArchetype::Xy(xy_gen)).unwrap();
         gen_sheet.set_x_or_time_excluded(1, 0, true).unwrap();
         gen_sheet.permute_rows(&[0, 1, 2]).unwrap();
@@ -713,7 +716,7 @@ mod shift_rows_tests {
         }
 
         let mut col_ds = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).unwrap();
-        col_ds.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::number(30.0)]];
+        col_ds.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::number(30.0)]].into();
         let mut ds = DataSheet::new("ds-perm", "Permute Metadata", TableArchetype::Column(col_ds)).unwrap();
         ds.set_excluded_with_reason(CellCoord::new(0, 0, 0), "outlier", "row 0 note", "unix:1").unwrap();
         ds.set_excluded_with_reason(CellCoord::new(2, 0, 0), "fault", "row 2 note", "unix:2").unwrap();

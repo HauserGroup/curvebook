@@ -105,6 +105,34 @@ pub fn quantile_type7_sorted(sorted: &[f64], p: f64) -> Option<f64> {
     if diff.is_finite() { Some(lo_v + frac * diff) } else { Some((1.0 - frac) * lo_v + frac * hi_v) }
 }
 
+/// Locate the first 0-based order-statistic index whose regularized incomplete-beta CDF
+/// `I_{(idx + 1) / n}(a, b)` is strictly positive, returning `(start_idx, cdf_at_start_idx)`.
+///
+/// Because `I_x(a, b)` is monotone non-decreasing in `x`, all weights before `start_idx` are
+/// identically `0.0`. Bisecting avoids evaluating `reg_beta` across the zero-weight left tail.
+fn find_hd_first_nonzero_cdf(n: usize, a: f64, b: f64) -> Result<(usize, f64), MathError> {
+    let nf = n as f64;
+    let c1 = reg_beta(1.0 / nf, a, b)?.clamp_or_lo(0.0, 1.0);
+    if c1 > 0.0 {
+        return Ok((0, c1));
+    }
+    // Invariant: cdf(lo) == 0.0, cdf(hi) == hi_cdf > 0.0.
+    let mut lo = 1usize;
+    let mut hi = n;
+    let mut hi_cdf = 1.0_f64;
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        let c = reg_beta((mid as f64) / nf, a, b)?.clamp_or_lo(0.0, 1.0);
+        if c > 0.0 {
+            hi = mid;
+            hi_cdf = c;
+        } else {
+            lo = mid;
+        }
+    }
+    Ok((hi - 1, hi_cdf))
+}
+
 /// Compute the Harrell–Davis (1982) order-statistic weight vector of length `n` for quantile
 /// probability `p` in `[0.0, 1.0]`.
 ///
@@ -148,12 +176,23 @@ pub fn harrell_davis_weights(n: usize, p: f64) -> Result<Vec<f64>, MathError> {
     let np1 = (n + 1) as f64;
     let a = np1 * p;
     let b = np1 * (1.0 - p);
+    let (start_idx, first_cdf) = find_hd_first_nonzero_cdf(n, a, b)?;
     let mut prev_cdf = 0.0_f64;
-    for (idx, slot) in weights.iter_mut().enumerate() {
+    for (offset, slot) in weights.get_mut(start_idx..).into_iter().flatten().enumerate() {
+        let idx = start_idx + offset;
         let i1 = idx + 1;
-        let next_cdf = if i1 == n { 1.0 } else { reg_beta((i1 as f64) / nf, a, b)?.clamp_or_lo(0.0, 1.0) };
+        let next_cdf = if offset == 0 {
+            first_cdf
+        } else if i1 == n {
+            1.0
+        } else {
+            reg_beta((i1 as f64) / nf, a, b)?.clamp_or_lo(0.0, 1.0)
+        };
         *slot = (next_cdf - prev_cdf).max(0.0);
         prev_cdf = next_cdf;
+        if prev_cdf >= 1.0 {
+            break;
+        }
     }
     Ok(weights)
 }
@@ -254,17 +293,28 @@ pub fn quantile_harrell_davis_sorted(sorted: &[f64], p: f64) -> Result<f64, Math
     let span = last - first;
     let use_anchor = span.is_finite();
     let anchor = if use_anchor { *sorted.get(n / 2).ok_or(MathError::EmptyInput)? } else { 0.0 };
+    let (start_idx, first_cdf) = find_hd_first_nonzero_cdf(n, a, b)?;
     let mut prev_cdf = 0.0_f64;
     let mut acc = NeumaierSum::new();
-    for (idx, &x) in sorted.iter().enumerate() {
+    for (offset, &x) in sorted.get(start_idx..).into_iter().flatten().enumerate() {
+        let idx = start_idx + offset;
         let i1 = idx + 1;
-        let next_cdf = if i1 == n { 1.0 } else { reg_beta((i1 as f64) / nf, a, b)?.clamp_or_lo(0.0, 1.0) };
+        let next_cdf = if offset == 0 {
+            first_cdf
+        } else if i1 == n {
+            1.0
+        } else {
+            reg_beta((i1 as f64) / nf, a, b)?.clamp_or_lo(0.0, 1.0)
+        };
         let w = (next_cdf - prev_cdf).max(0.0);
         prev_cdf = next_cdf;
         if use_anchor {
             acc.add(w * (x - anchor));
         } else {
             acc.add(w * x);
+        }
+        if prev_cdf >= 1.0 {
+            break;
         }
     }
     let est = if use_anchor { anchor + acc.total() } else { acc.total() };
@@ -411,5 +461,49 @@ mod tests {
         // Constant and single-element inputs must not bypass weight validation either.
         assert!(matches!(harrell_davis_dot_sorted(&[2.0], &[f64::NAN]), Err(MathError::DomainError { name: "weights", .. })));
         assert!(matches!(harrell_davis_dot_sorted(&[2.0, 2.0], &[f64::NAN, 0.5]), Err(MathError::DomainError { name: "weights", .. })));
+    }
+
+    #[test]
+    fn harrell_davis_weights_bisected_is_bit_identical_to_full_scan() {
+        use crate::SafeClamp;
+        use crate::special::inc_beta::reg_beta;
+
+        fn full_scan_weights(n: usize, p: f64) -> Vec<f64> {
+            let nf = n as f64;
+            let np1 = (n + 1) as f64;
+            let a = np1 * p;
+            let b = np1 * (1.0 - p);
+            let mut out = vec![0.0_f64; n];
+            let mut prev = 0.0_f64;
+            for (idx, slot) in out.iter_mut().enumerate() {
+                let i1 = idx + 1;
+                let next = if i1 == n { 1.0 } else { reg_beta((i1 as f64) / nf, a, b).unwrap().clamp_or_lo(0.0, 1.0) };
+                *slot = (next - prev).max(0.0);
+                prev = next;
+            }
+            out
+        }
+
+        for n in [2usize, 3, 5, 17, 100, 1_000, 10_000] {
+            for p in [1e-6, 0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 0.99, 1.0 - 1e-6] {
+                let got = harrell_davis_weights(n, p).unwrap();
+                let want = full_scan_weights(n, p);
+                assert_eq!(got.len(), want.len(), "n={n}, p={p}");
+                for (idx, (&g, &w)) in got.iter().zip(want.iter()).enumerate() {
+                    assert_eq!(g.to_bits(), w.to_bits(), "bit mismatch at n={n}, p={p}, idx={idx}: got={g:e} want={w:e}");
+                }
+            }
+        }
+
+        // Verify direct `quantile_harrell_davis_sorted` agrees with dot product on a large sample
+        // where both tails are skipped.
+        let n = 10_000usize;
+        let data: Vec<f64> = (0..n).map(|i| (i as f64) * 0.25 - 500.0).collect();
+        for p in [0.05, 0.25, 0.5, 0.75, 0.95] {
+            let w = harrell_davis_weights(n, p).unwrap();
+            let q_direct = quantile_harrell_davis_sorted(&data, p).unwrap();
+            let q_dot = harrell_davis_dot_sorted(&data, &w).unwrap();
+            assert!((q_direct - q_dot).abs() <= 1e-12, "p={p}: direct={q_direct} dot={q_dot}");
+        }
     }
 }

@@ -279,25 +279,25 @@ fn average_bins_archetype(arch: &mut TableArchetype, k: usize) -> Result<(usize,
                         )]);
                         start = end;
                     }
-                    t.x_cells = binned_x;
+                    t.x_cells = binned_x.into();
                     t.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single };
                     t.row_titles = bin_titles(&t.row_titles, k);
                     for ds in &mut t.data_sets {
-                        ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, t.y_subcolumn_mode, &ds.title, &mut warnings);
+                        ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, t.y_subcolumn_mode, &ds.title, &mut warnings).into();
                     }
                     return Ok((bin_count, warnings));
                 }
             };
-            t.x_cells = average_cell_grid_bins_with_mode(&t.x_cells, k, x_mode, &t.x_title, &mut warnings);
+            t.x_cells = average_cell_grid_bins_with_mode(&t.x_cells, k, x_mode, &t.x_title, &mut warnings).into();
             t.row_titles = bin_titles(&t.row_titles, k);
             for ds in &mut t.data_sets {
-                ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, t.y_subcolumn_mode, &ds.title, &mut warnings);
+                ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, t.y_subcolumn_mode, &ds.title, &mut warnings).into();
             }
         }
         TableArchetype::Column(t) => {
             t.row_titles = bin_titles(&t.row_titles, k);
             for ds in &mut t.data_sets {
-                ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, t.subcolumn_mode, &ds.title, &mut warnings);
+                ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, t.subcolumn_mode, &ds.title, &mut warnings).into();
             }
         }
         TableArchetype::Grouped(t) => {
@@ -312,20 +312,20 @@ fn average_bins_archetype(arch: &mut TableArchetype, k: usize) -> Result<(usize,
                     .collect();
             }
             for ds in &mut t.data_sets {
-                ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, t.subcolumn_mode, &ds.title, &mut warnings);
+                ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, t.subcolumn_mode, &ds.title, &mut warnings).into();
             }
         }
         TableArchetype::Contingency(t) => {
             t.row_titles = bin_titles(&t.row_titles, k);
             for ds in &mut t.data_sets {
-                ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, SubcolumnMode::Single, &ds.title, &mut warnings);
+                ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, SubcolumnMode::Single, &ds.title, &mut warnings).into();
             }
             t.validate_counts()?;
         }
         TableArchetype::PartsOfWhole(t) => {
             t.slice_labels = bin_titles(&t.slice_labels, k);
             for ds in &mut t.data_sets {
-                ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, SubcolumnMode::Single, &ds.title, &mut warnings);
+                ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, SubcolumnMode::Single, &ds.title, &mut warnings).into();
             }
         }
         TableArchetype::Survival(_) => {
@@ -350,7 +350,7 @@ fn average_bins_archetype(arch: &mut TableArchetype, k: usize) -> Result<(usize,
         TableArchetype::Nested(t) => {
             t.row_titles = bin_titles(&t.row_titles, k);
             for grp in &mut t.groups {
-                grp.cells = average_cell_grid_bins_with_mode(&grp.cells, k, SubcolumnMode::Single, &grp.title, &mut warnings);
+                grp.cells = average_cell_grid_bins_with_mode(&grp.cells, k, SubcolumnMode::Single, &grp.title, &mut warnings).into();
             }
         }
     }
@@ -595,7 +595,7 @@ pub(crate) fn retain_rows(arch: &mut TableArchetype, indices: &[usize]) {
             if matches!(t.x_mode, XColumnMode::GeneratedSequence { .. }) {
                 let rows = t.row_count();
                 let mat: Vec<Vec<Cell>> = indices.iter().filter(|&&r| r < rows).map(|&r| vec![t.materialized_x_cell_at(r)]).collect();
-                t.x_cells = mat;
+                t.x_cells = mat.into();
                 t.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single };
             } else {
                 t.x_cells = indices.iter().filter_map(|&r| t.x_cells.get(r).cloned()).collect();

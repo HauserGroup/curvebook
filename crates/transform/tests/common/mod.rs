@@ -218,7 +218,7 @@ pub fn mv_table(cols: &[(&str, &[Cell])]) -> MultipleVariablesTable {
         if !title.is_empty() {
             mv.variables[c].title = (*title).to_owned();
         }
-        mv.variables[c].cells = cells.to_vec();
+        mv.variables[c].cells = cells.to_vec().into();
     }
     mv
 }
@@ -243,7 +243,7 @@ pub fn mv_sheet_roles(id: &str, cols: &[(&str, VariableRole, &[Cell])]) -> DataS
             mv.variables[c].title = (*title).to_owned();
         }
         mv.variables[c].lock_role(*role);
-        mv.variables[c].cells = cells.to_vec();
+        mv.variables[c].cells = cells.to_vec().into();
     }
     sheet(id, TableArchetype::MultipleVariables(mv))
 }

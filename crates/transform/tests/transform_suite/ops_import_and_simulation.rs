@@ -83,7 +83,7 @@ fn r1_s04_06_insert_rows_shifts_existing_data_x_times_titles_and_spacing() {
 
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 1, 2).unwrap();
     grp.row_numeric_spacing = Some(vec![Some(1.0), Some(2.0)]);
-    grp.data_sets[0].cells = vec![vec![num(10.0), num(11.0)], vec![num(20.0), num(21.0)]];
+    grp.data_sets[0].cells = vec![vec![num(10.0), num(11.0)], vec![num(20.0), num(21.0)]].into();
     let mut grp_sheet = sheet("grp", TableArchetype::Grouped(grp));
     import_csv(&mut grp_sheet, "15,16\n", &spec).unwrap();
     let after_grp = as_grouped(&grp_sheet);
@@ -600,8 +600,8 @@ fn fa_sec03_02_transpose_guards_notes_dates_and_warnings() {
     // 3. Xy DateOrElapsedTime preserves text labels & emits X-discard warning when !swap_titles.
     let mut xy_dt =
         XyTable::new_with_x_mode(XColumnMode::DateOrElapsedTime { unit_label: String::from("day") }, SubcolumnMode::Single, 1, 2).unwrap();
-    xy_dt.x_cells = vec![vec![txt("2026-01-01")], vec![txt("2026-01-02")]];
-    xy_dt.data_sets[0].cells = vec![vec![num(5.0)], vec![num(6.0)]];
+    xy_dt.x_cells = vec![vec![txt("2026-01-01")], vec![txt("2026-01-02")]].into();
+    xy_dt.data_sets[0].cells = vec![vec![num(5.0)], vec![num(6.0)]].into();
     let dt_sheet = sheet("xy-dt", TableArchetype::Xy(xy_dt));
 
     let tr_swap = execute_transpose(&dt_sheet, true, &ctx).unwrap();
@@ -1281,8 +1281,8 @@ fn rv63_materialize_x_preserves_excluded_value_and_mask_across_math_and_prune() 
     // 1. DateOrElapsedTime with excluded X cells preserves transformed values & masks across Math and Prune.
     let mut xy_time =
         XyTable::new_with_x_mode(XColumnMode::DateOrElapsedTime { unit_label: String::from("min") }, SubcolumnMode::Single, 1, 4).unwrap();
-    xy_time.x_cells = vec![vec![num(10.0)], vec![excl(100.0)], vec![excl(200.0)], vec![num(1000.0)]];
-    xy_time.data_sets[0].cells = vec![vec![num(50.0)], vec![excl(500.0)], vec![num(600.0)], vec![num(5000.0)]];
+    xy_time.x_cells = vec![vec![num(10.0)], vec![excl(100.0)], vec![excl(200.0)], vec![num(1000.0)]].into();
+    xy_time.data_sets[0].cells = vec![vec![num(50.0)], vec![excl(500.0)], vec![num(600.0)], vec![num(5000.0)]].into();
     let time_sheet = sheet("xy-time", TableArchetype::Xy(xy_time));
 
     let math_out = execute_math_transform(
@@ -1302,8 +1302,8 @@ fn rv63_materialize_x_preserves_excluded_value_and_mask_across_math_and_prune() 
 
     let mut xy_all_excl =
         XyTable::new_with_x_mode(XColumnMode::DateOrElapsedTime { unit_label: String::from("s") }, SubcolumnMode::Single, 1, 2).unwrap();
-    xy_all_excl.x_cells = vec![vec![excl(100.0)], vec![excl(200.0)]];
-    xy_all_excl.data_sets[0].cells = vec![vec![num(10.0)], vec![num(30.0)]];
+    xy_all_excl.x_cells = vec![vec![excl(100.0)], vec![excl(200.0)]].into();
+    xy_all_excl.data_sets[0].cells = vec![vec![num(10.0)], vec![num(30.0)]].into();
     let bin2_out = execute_prune(&sheet("xy-excl", TableArchetype::Xy(xy_all_excl)), PruneMethod::AverageBins(2), &ctx).unwrap();
     let bin2_xy = as_xy(&bin2_out.data_sheet);
     assert_eq!((&bin2_xy.x_cells[0][0], &bin2_xy.data_sets[0].cells[0][0]), (&excl(150.0), &num(20.0)));
@@ -1320,8 +1320,9 @@ fn rv63_materialize_x_preserves_excluded_value_and_mask_across_math_and_prune() 
         vec![Cell { value: CellValue::Empty, excluded: false }],
         vec![Cell { value: CellValue::Empty, excluded: true }],
         vec![Cell { value: CellValue::Empty, excluded: false }],
-    ];
-    xy_seq.data_sets[0].cells = vec![vec![num(1.0)], vec![num(2.0)], vec![num(3.0)]];
+    ]
+    .into();
+    xy_seq.data_sets[0].cells = vec![vec![num(1.0)], vec![num(2.0)], vec![num(3.0)]].into();
     let seq_math = execute_math_transform(
         &sheet("xy-seq", TableArchetype::Xy(xy_seq)),
         Some(&MathTransformOp::UserExpression(String::from("X * 2"))),
@@ -1498,7 +1499,7 @@ fn random_sample_rows_generated_x_respects_exclusions_and_overflow() {
         3,
     )
     .unwrap();
-    xy.x_cells = vec![vec![Cell::empty()], vec![Cell::excluded_number(2.0)], vec![Cell::empty()]];
+    xy.x_cells = vec![vec![Cell::empty()], vec![Cell::excluded_number(2.0)], vec![Cell::empty()]].into();
     let sheet = DataSheet::new("gen-excl", "Gen Excl", TableArchetype::Xy(xy)).unwrap();
 
     // Requesting 3 rows must fail because only 2 rows are eligible (row 1 is excluded).

@@ -483,7 +483,7 @@ fn plate_well_origins_lifecycle_transpose_prune_select_and_sample() -> TestResul
 
     let mut xy_rep = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 2)?;
     (xy_rep.x_cells[0][0], xy_rep.x_cells[1][0]) = (Cell::number(1.0), Cell::number(2.0));
-    xy_rep.data_sets[0].cells = vec![vec![Cell::number(10.0), Cell::number(11.0)], vec![Cell::number(20.0), Cell::number(21.0)]];
+    xy_rep.data_sets[0].cells = vec![vec![Cell::number(10.0), Cell::number(11.0)], vec![Cell::number(20.0), Cell::number(21.0)]].into();
     let mut xy_rep_sheet = sheet("xy-rep", TableArchetype::Xy(xy_rep));
     xy_rep_sheet.plate_well_origins = origins(&[(0, 0, 0, "A01"), (0, 0, 1, "A02"), (1, 0, 1, "B02")]);
     let tx_xy_rep = execute_transpose(&xy_rep_sheet, true, &ctx)?;
@@ -685,7 +685,7 @@ fn r2_s04_04_grouped_mv_roundtrip_roles_and_row_numeric_spacing() {
 fn r2_s04_05_presummarized_conversions_lossy_and_valid_schema() {
     let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::MeanSemN, 1, 2).unwrap();
     col.data_sets[0].title = String::from("Drug");
-    col.data_sets[0].cells = vec![vec![num(12.0), num(0.8), num(6.0)], vec![num(18.0), num(1.2), num(6.0)]];
+    col.data_sets[0].cells = vec![vec![num(12.0), num(0.8), num(6.0)], vec![num(18.0), num(1.2), num(6.0)]].into();
     let (mv_col, col_prev) = assert_lossy_convert(&sheet("col_sem", TableArchetype::Column(col)), TargetArchetypeKind::MultipleVariables);
     assert!(!col_prev.warnings.is_empty());
     let mvc = as_mv(&mv_col);
@@ -1047,7 +1047,7 @@ fn audit_56_grouped_xy_mv_roundtrips_preserve_replicate_slots_and_warn_presummar
     (xy.x_title, xy.data_sets[0].title) = (String::from("Conc"), String::from("Signal"));
     xy.set_x_cell(0, num(1.0)).unwrap();
     xy.set_x_cell(1, num(2.0)).unwrap();
-    xy.data_sets[0].cells = vec![vec![empty(), num(15.0), empty()], vec![num(5.0), empty(), num(25.0)]];
+    xy.data_sets[0].cells = vec![vec![empty(), num(15.0), empty()], vec![num(5.0), empty(), num(25.0)]].into();
     let (mv_x, _) = convert_datasheet_archetype(&sheet("xy-slots", TableArchetype::Xy(xy)), TargetArchetypeKind::MultipleVariables, false).unwrap();
     let (xy_back, _) = convert_datasheet_archetype(&mv_x, TargetArchetypeKind::Xy, false).unwrap();
     let xb = as_xy(&xy_back);

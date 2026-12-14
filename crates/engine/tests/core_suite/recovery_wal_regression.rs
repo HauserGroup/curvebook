@@ -215,7 +215,7 @@ fn s10_4_project_merge_and_merge_imports_wal_checkpoint_survive_mutated_or_delet
     let dir = TempDir::try_new("s10-4-merge-wal")?;
     let mut source_doc = curvebook_doc::ProjectDocument::new("Merge Source").unwrap();
     let mut col = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap();
-    col.data_sets[0].cells = vec![vec![curvebook_doc::Cell::number(11.0)], vec![curvebook_doc::Cell::number(22.0)]];
+    col.data_sets[0].cells = vec![vec![curvebook_doc::Cell::number(11.0)], vec![curvebook_doc::Cell::number(22.0)]].into();
     source_doc.add_data_sheet(curvebook_doc::DataSheet::new("d1", "Merged Study", TableArchetype::Column(col)).unwrap()).unwrap();
     let merge_proj_path = dir.path.join("incoming.curvebook");
     curvebook_format::save_project_file(&merge_proj_path, &source_doc)?;

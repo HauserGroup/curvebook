@@ -1363,7 +1363,7 @@ fn aud_10_r9_defaults_spline_viewer_and_contingency_ci_regressions() -> BoxRes {
             rows: vec![vec![ResultCell::Number { value: 99.0, units: None, prefix: None }]],
             footnotes: vec![],
         },
-    ];
+    ].into();
     doc_rv.result_sheets.push(rrv);
     let mut arv = UiApp::from_session(Session::from_document(doc_rv));
     arv.canvas_dialogs.result_view.active_tab_index = 99;

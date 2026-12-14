@@ -217,7 +217,7 @@ fn fixture_add_all_eight_archetype_sheets(proj: &mut ProjectDocument) -> DataShe
 
     // 5. Survival
     let mut surv_tbl = SurvivalTable::new(2, 2).unwrap();
-    surv_tbl.times = vec![Cell::number(4.5), Cell::number(12.0)];
+    surv_tbl.times = vec![Cell::number(4.5), Cell::number(12.0)].into();
     proj.add_data_sheet(DataSheet::new("ds-surv", "Survival", TableArchetype::Survival(surv_tbl)).unwrap()).unwrap();
 
     // 6. Parts of Whole

@@ -1000,7 +1000,7 @@ fn table_sort_rows_generated_x_calculated_mv_parts_and_link_guards() {
         3,
     )
     .expect("gen xy");
-    gen_xy.data_sets[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]];
+    gen_xy.data_sets[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]].into();
     let mut gen_doc = ProjectDocument::new("Sort Archetypes").expect("doc");
     gen_doc.add_data_sheet(curvebook_doc::DataSheet::new("xy-gen", "Gen XY", TableArchetype::Xy(gen_xy)).expect("ds")).expect("add");
     let mut s_arch = Session::from_document(gen_doc);

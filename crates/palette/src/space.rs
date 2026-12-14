@@ -1,6 +1,8 @@
 //! Perceptual colour spaces (sRGB, linear RGB, Oklab, OkLCH), print CMYK conversion, and WCAG 2.1
 //! contrast helpers.
 
+use std::sync::OnceLock;
+
 use crate::clamp::SafeClamp;
 
 /// RGBA colour in 8-bit sRGB channels.
@@ -422,11 +424,67 @@ pub fn srgb_channel_to_linear(channel: f64) -> f64 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
-///IEC 61966-2-1 linear-light to sRGB transfer function.
+/// IEC 61966-2-1 linear-light to sRGB transfer function.
 #[must_use]
 pub fn linear_channel_to_srgb(channel: f64) -> f64 {
     let c = sanitize_unit(channel);
     if c <= 0.003_130_8 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+}
+
+/// 256-entry lookup table mapping 8-bit sRGB channels to linear-light `f32` in `[0.0, 1.0]`.
+#[must_use]
+pub fn srgb_u8_to_linear_lut() -> &'static [f32; 256] {
+    static LUT: OnceLock<[f32; 256]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut table = [0.0_f32; 256];
+        for (i, slot) in table.iter_mut().enumerate() {
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                *slot = srgb_channel_to_linear(i as f64 / 255.0) as f32;
+            }
+        }
+        table
+    })
+}
+
+/// 4097-entry lookup table mapping linear-light values in `[0.0, 1.0]` to scaled sRGB `[0.0, 255.0]`
+/// for fast piecewise-linear interpolation in [`linear_f32_to_srgb_u8`].
+#[must_use]
+pub(crate) fn linear_to_srgb_f32_lut() -> &'static [f32; 4097] {
+    static LUT: OnceLock<[f32; 4097]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut table = [0.0_f32; 4097];
+        for (i, slot) in table.iter_mut().enumerate() {
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                *slot = (linear_channel_to_srgb(i as f64 / 4096.0) * 255.0) as f32;
+            }
+        }
+        table
+    })
+}
+
+/// Fast LUT-backed linear-light `f32` to 8-bit sRGB conversion using piecewise-linear interpolation
+/// over 4096 intervals (no `powf`, within `<= 1/255` and virtually exact across `[0, 1]`).
+#[inline]
+#[must_use]
+pub(crate) fn linear_f32_to_srgb_u8(lut: &[f32; 4097], linear: f32) -> u8 {
+    if !linear.is_finite() || linear <= 0.0 {
+        return 0;
+    }
+    if linear >= 1.0 {
+        return u8::MAX;
+    }
+    let scaled = linear * 4096.0;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let idx = (scaled as usize).min(4095);
+    #[allow(clippy::cast_precision_loss)]
+    let frac = scaled - (idx as f32);
+    let lo = lut.get(idx).copied().unwrap_or(255.0);
+    let hi = lut.get(idx + 1).copied().unwrap_or(255.0);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let out = (lo + (hi - lo) * frac + 0.5).min(255.0) as u8;
+    out
 }
 
 fn sanitize_finite(v: f64) -> f64 {

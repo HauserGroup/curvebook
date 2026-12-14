@@ -76,19 +76,19 @@ fn build_rich_eight_archetype_project() -> ProjectDocument {
     doc.add_data_sheet(DataSheet::new("data-cont", "Responder Counts", TableArchetype::Contingency(cont)).unwrap()).unwrap();
 
     let mut surv = SurvivalTable::new(2, 2).unwrap();
-    surv.times = vec![Cell::number(5.0), Cell::number(12.0)];
-    surv.cohorts[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(0.0)]];
+    surv.times = vec![Cell::number(5.0), Cell::number(12.0)].into();
+    surv.cohorts[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(0.0)]].into();
     doc.add_data_sheet(DataSheet::new("data-surv", "Survival Cohort", TableArchetype::Survival(surv)).unwrap()).unwrap();
 
     let mut pow = PartsOfWholeTable::new(1, 2).unwrap();
     pow.slice_labels = vec![String::from("CD4"), String::from("CD8")];
-    pow.data_sets[0].cells = vec![vec![Cell::number(40.0)], vec![Cell::number(60.0)]];
+    pow.data_sets[0].cells = vec![vec![Cell::number(40.0)], vec![Cell::number(60.0)]].into();
     doc.add_data_sheet(DataSheet::new("data-pow", "Cell Fractions", TableArchetype::PartsOfWhole(pow)).unwrap()).unwrap();
 
     let mut mv = MultipleVariablesTable::new(2, 2).unwrap();
-    mv.variables[0].cells = vec![Cell::text("Ctrl"), Cell::text("Drug")];
+    mv.variables[0].cells = vec![Cell::text("Ctrl"), Cell::text("Drug")].into();
     mv.variables[0].refresh_inferred_role();
-    mv.variables[1].cells = vec![Cell::number(12.3), Cell::number(28.7)];
+    mv.variables[1].cells = vec![Cell::number(12.3), Cell::number(28.7)].into();
     doc.add_data_sheet(DataSheet::new("data-mv", "Cohort Frame", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
 
     let mut nest = NestedTable::new(2, 2, 2).unwrap();
@@ -770,7 +770,7 @@ proptest! {
         let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 3).unwrap();
         if use_geom_x {
             xy.x_mode = XColumnMode::GeneratedSequence { start: 1.0, step: 2.0, progression: SequenceProgression::Geometric };
-            xy.x_cells = vec![Vec::new(); 3];
+            xy.x_cells = vec![Vec::new(); 3].into();
         } else {
             for r in 0..3 {
                 xy.set_x_cell(r, Cell::number(r as f64)).unwrap();

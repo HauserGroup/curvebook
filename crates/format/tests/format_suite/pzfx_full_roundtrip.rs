@@ -257,14 +257,14 @@ fn pzfx_export_preflight_and_report_list_every_dropped_and_unrepresentable_categ
     let mut mv = MultipleVariablesTable::new(3, 2).unwrap();
     mv.variables[0].title = String::from("ID");
     mv.variables[0].lock_role(VariableRole::Label);
-    mv.variables[0].cells = vec![Cell::text("S1"), Cell::text("S2")];
+    mv.variables[0].cells = vec![Cell::text("S1"), Cell::text("S2")].into();
     mv.variables[1].title = String::from("Arm");
     mv.variables[1].lock_role(VariableRole::Categorical);
     mv.variables[1].level_order.order = LevelOrderKind::Alphabetical;
-    mv.variables[1].cells = vec![Cell::text("Ctrl"), Cell::text("Drug")];
+    mv.variables[1].cells = vec![Cell::text("Ctrl"), Cell::text("Drug")].into();
     mv.variables[2].title = String::from("LogConc");
     mv.variables[2].set_calculated_formula("log10([Dose])");
-    mv.variables[2].cells = vec![Cell::number(0.0), Cell::number(1.0)];
+    mv.variables[2].cells = vec![Cell::number(0.0), Cell::number(1.0)].into();
     doc.add_data_sheet(DataSheet::new("d-mv", "MV Table", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
 
     // 3. Grouped with Stacked + row_numeric_spacing + 3-way grouping + custom factor titles
@@ -546,13 +546,13 @@ fn arb_representable_table(idx: usize) -> impl Strategy<Value = DataSheet> {
                                 _ => String::from("X"),
                             };
                             xy.x_display_decimals = dec;
-                            xy.x_cells = x_cells;
+                            xy.x_cells = x_cells.into();
                             if has_row_titles {
                                 xy.row_titles = rt;
                                 xy.row_titles_expanded = true;
                             }
                             for (c, col_rows) in y_grid.into_iter().enumerate() {
-                                xy.data_sets[c].cells = col_rows;
+                                xy.data_sets[c].cells = col_rows.into();
                                 xy.data_sets[c].display_decimals = dec;
                             }
                             DataSheet::new(id.clone(), title.clone(), TableArchetype::Xy(xy)).unwrap()
@@ -586,7 +586,7 @@ fn arb_representable_table(idx: usize) -> impl Strategy<Value = DataSheet> {
                                 col.row_titles_expanded = true;
                             }
                             for (c, col_rows) in y_grid.into_iter().enumerate() {
-                                col.data_sets[c].cells = col_rows;
+                                col.data_sets[c].cells = col_rows.into();
                             }
                             DataSheet::new(id.clone(), title.clone(), TableArchetype::Column(col)).unwrap()
                         })
@@ -617,7 +617,7 @@ fn arb_representable_table(idx: usize) -> impl Strategy<Value = DataSheet> {
                                 grp.row_titles = rt;
                             }
                             for (c, col_rows) in y_grid.into_iter().enumerate() {
-                                grp.data_sets[c].cells = col_rows;
+                                grp.data_sets[c].cells = col_rows.into();
                             }
                             DataSheet::new(id.clone(), title.clone(), TableArchetype::Grouped(grp)).unwrap()
                         })
@@ -644,7 +644,7 @@ fn arb_representable_table(idx: usize) -> impl Strategy<Value = DataSheet> {
                 )
                     .prop_map(move |(rt, times, cohorts)| {
                         let mut surv = SurvivalTable::new(cols, rows).unwrap();
-                        surv.times = times;
+                        surv.times = times.into();
                         if has_row_titles {
                             surv.row_titles = rt;
                             surv.row_titles_expanded = true;
@@ -679,7 +679,7 @@ fn arb_representable_table(idx: usize) -> impl Strategy<Value = DataSheet> {
                             mv.row_titles_expanded = true;
                         }
                         for (c, col_cells) in grid.into_iter().enumerate() {
-                            mv.variables[c].cells = col_cells;
+                            mv.variables[c].cells = col_cells.into();
                             mv.variables[c].refresh_inferred_role();
                         }
                         DataSheet::new(id.clone(), title.clone(), TableArchetype::MultipleVariables(mv)).unwrap()
@@ -695,7 +695,7 @@ fn arb_representable_table(idx: usize) -> impl Strategy<Value = DataSheet> {
                         for (g, grp_rows) in grid.into_iter().enumerate() {
                             let mut grp = NestedGroupColumn::new(format!("Grp{g}"), 2, rows).unwrap();
                             grp.subcolumn_titles = vec![format!("U{g}A"), format!("U{g}B")];
-                            grp.cells = grp_rows;
+                            grp.cells = grp_rows.into();
                             nested.groups[g] = grp;
                         }
                         DataSheet::new(id.clone(), title.clone(), TableArchetype::Nested(nested)).unwrap()
@@ -944,14 +944,14 @@ fn pzfx_preflight_reports_numeric_looking_text_and_preserves_unset_decimals() {
     mv.variables[0].title = String::from("Subject");
     mv.variables[0].role = curvebook_doc::VariableRole::Categorical;
     mv.variables[0].role_inferred = false;
-    mv.variables[0].cells = vec![Cell::text("001"), Cell::text("002"), Cell::text("010")];
+    mv.variables[0].cells = vec![Cell::text("001"), Cell::text("002"), Cell::text("010")].into();
     doc.add_data_sheet(DataSheet::new("mv-subj", "Subjects", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
 
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2).unwrap();
     col.data_sets[0].display_decimals = None;
-    col.data_sets[0].cells = vec![vec![Cell::number(1.25)], vec![Cell::number(2.5)]];
+    col.data_sets[0].cells = vec![vec![Cell::number(1.25)], vec![Cell::number(2.5)]].into();
     col.data_sets[1].display_decimals = Some(4);
-    col.data_sets[1].cells = vec![vec![Cell::number(3.0)], vec![Cell::number(4.0)]];
+    col.data_sets[1].cells = vec![vec![Cell::number(3.0)], vec![Cell::number(4.0)]].into();
     doc.add_data_sheet(DataSheet::new("col-dec", "Decimals", TableArchetype::Column(col)).unwrap()).unwrap();
 
     let report = export_pzfx_bytes(&doc).unwrap();

@@ -803,7 +803,7 @@ fn aud_07_08_13_control_routing_batch_budget_raster_and_headless_guards() -> Res
     let mut cdoc = ProjectDocument::new("ClusterDup")?;
     let mut mv = MultipleVariablesTable::new(1, 3)?;
     mv.row_titles = vec!["Ctrl".into(), "Ctrl".into(), "Treated".into()];
-    mv.variables[0].cells = vec![Cell::number(1.0), Cell::number(2.0), Cell::number(10.0)];
+    mv.variables[0].cells = vec![Cell::number(1.0), Cell::number(2.0), Cell::number(10.0)].into();
     cdoc.data_sheets.push(DataSheet::new(SheetId::new("mv-1"), "MV", TableArchetype::MultipleVariables(mv))?);
     let mut rs = ResultSheet::new(AnalysisSpec::new(
         "res-cl",

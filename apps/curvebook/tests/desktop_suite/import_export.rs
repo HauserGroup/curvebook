@@ -1289,7 +1289,7 @@ fn embedded_v8_archive_import_migrates_formula_recomputes_and_roundtrips() -> Re
         role: VariableRole::Continuous,
         role_inferred: false,
         source: VariableSource::Entered,
-        cells: vec![Cell::number(10.0)],
+        cells: vec![Cell::number(10.0)].into(),
         display_decimals: None,
         level_order: Default::default(),
     });
@@ -1298,7 +1298,7 @@ fn embedded_v8_archive_import_migrates_formula_recomputes_and_roundtrips() -> Re
         role: VariableRole::Calculated,
         role_inferred: false,
         source: VariableSource::Calculated { formula: String::from("log(A) + int(-1.5)") },
-        cells: vec![Cell::number(0.0)],
+        cells: vec![Cell::number(0.0)].into(),
         display_decimals: None,
         level_order: Default::default(),
     });

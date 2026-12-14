@@ -434,13 +434,13 @@ fn build_v9_provenance_fixture() -> ProjectDocument {
 
     let mut xy = XyTable::new(SubcolumnMode::MeanSd, 1, 2).unwrap();
     xy.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSem };
-    xy.x_cells = vec![vec![Cell::number(1.0), Cell::number(0.1)], vec![Cell::number(2.0), Cell::number(0.2)]];
+    xy.x_cells = vec![vec![Cell::number(1.0), Cell::number(0.1)], vec![Cell::number(2.0), Cell::number(0.2)]].into();
     xy.x_subcolumn_titles = vec![String::from("X Mean"), String::from("X SEM")];
     xy.x_display_decimals = Some(2);
     xy.data_sets[0].title = String::from("Drug A");
     xy.data_sets[0].subcolumn_titles = vec![String::from("Mean"), String::from("SD")];
     xy.data_sets[0].display_decimals = Some(3);
-    xy.data_sets[0].cells = vec![vec![Cell::number(10.0), Cell::number(1.2)], vec![Cell::number(20.0), Cell::number(1.8)]];
+    xy.data_sets[0].cells = vec![vec![Cell::number(10.0), Cell::number(1.2)], vec![Cell::number(20.0), Cell::number(1.8)]].into();
     let mut ds = DataSheet::new("xy-1", "Dose Curve", TableArchetype::Xy(xy)).unwrap();
     ds.origin = Some(origin.clone());
     doc.add_data_sheet(ds).unwrap();
@@ -959,7 +959,7 @@ fn v8_to_v9_streamed_mv_formula_migration_preserves_v9_verbatim() {
         role: VariableRole::Continuous,
         role_inferred: false,
         source: VariableSource::Entered,
-        cells: vec![curvebook_doc::Cell::number(10.0)],
+        cells: vec![curvebook_doc::Cell::number(10.0)].into(),
         display_decimals: None,
         level_order: Default::default(),
     });
@@ -968,7 +968,7 @@ fn v8_to_v9_streamed_mv_formula_migration_preserves_v9_verbatim() {
         role: VariableRole::Calculated,
         role_inferred: false,
         source: VariableSource::Calculated { formula: String::from("log(A) + int(A)") },
-        cells: vec![curvebook_doc::Cell::number(1.0)],
+        cells: vec![curvebook_doc::Cell::number(1.0)].into(),
         display_decimals: None,
         level_order: Default::default(),
     });

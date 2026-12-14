@@ -1124,7 +1124,11 @@ fn place_grid(
     target.prune_stale_plate_well_origins();
 
     let is_ragged = grid.iter().any(|row| row.len() != max_row_width);
-    let owned_cells = is_ragged.then_some(written_coords);
+    let owned_cells = is_ragged.then(|| {
+        written_coords.sort_unstable();
+        written_coords.dedup();
+        written_coords
+    });
     Ok((
         SheetCellRange::new(
             CellCoord::new(start_row, start_col, anchor.subcol),

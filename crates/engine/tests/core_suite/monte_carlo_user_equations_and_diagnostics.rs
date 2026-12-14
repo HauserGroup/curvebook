@@ -1209,7 +1209,7 @@ fn cb078_monte_carlo_bootstrap_preserves_experimental_units() {
     let mut pow = PartsOfWholeTable::new(1, 4).unwrap();
     pow.slice_labels = vec![String::from("A"), String::from("B"), String::from("C"), String::from("D")];
     pow.data_sets[0].title = String::from("Counts");
-    pow.data_sets[0].cells = vec![vec![Cell::number(40.0)], vec![Cell::number(30.0)], vec![Cell::number(20.0)], vec![Cell::number(10.0)]];
+    pow.data_sets[0].cells = vec![vec![Cell::number(40.0)], vec![Cell::number(30.0)], vec![Cell::number(20.0)], vec![Cell::number(10.0)]].into();
 
     let mut session = session_with(
         "CB-078 Bootstrap Units",

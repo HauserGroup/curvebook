@@ -110,7 +110,7 @@ validated_serde_struct! {
         /// Storage and evaluation mode of the independent *X* column.
         pub x_mode: XColumnMode,
         /// Per-row *X* cells (`x_cells[row][subcol]`; width matches [`XColumnMode::subcolumn_count`], or optional `0..=1` exclusion-carrier cells under `GeneratedSequence`).
-        pub x_cells: Vec<Vec<Cell>>,
+        pub x_cells: crate::SharedVec<Vec<Cell>>,
         /// Optional per-row stub labels (`empty` or `len() == row_count()`).
         pub row_titles: Vec<String>,
         /// Whether the `Row Titles` stub column is visibly expanded in the spreadsheet UI.
@@ -147,7 +147,7 @@ impl XyTable {
             x_subcolumn_titles: Vec::new(),
             x_display_decimals: None,
             x_mode,
-            x_cells: vec![vec![Cell::empty(); x_subs]; row_count],
+            x_cells: vec![vec![Cell::empty(); x_subs]; row_count].into(),
             row_titles: vec![String::new(); row_count],
             row_titles_expanded: false,
             y_subcolumn_mode,

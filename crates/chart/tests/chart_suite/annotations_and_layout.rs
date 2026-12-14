@@ -1074,9 +1074,9 @@ fn r2_s08_03_point_override_subcol_targets_single_replicate() -> TestResult {
     // and override on (series=0, point=1, subcol=Some(2)) restyles ONLY replicate 2.
     let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, 2)?;
     xy.x_mode = curvebook_doc::XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single };
-    xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]];
+    xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]].into();
     xy.data_sets[0].cells =
-        vec![vec![Cell::number(10.0), Cell::number(11.0), Cell::number(12.0)], vec![Cell::number(20.0), Cell::number(25.0), Cell::number(30.0)]];
+        vec![vec![Cell::number(10.0), Cell::number(11.0), Cell::number(12.0)], vec![Cell::number(20.0), Cell::number(25.0), Cell::number(30.0)]].into();
     let xy_ds = DataSheet::new(SheetId::new("xy_rep"), "XYRep", TableArchetype::Xy(xy))?;
     let mut xy_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_xy_rep"), &xy_ds)?;
     let highlight = Rgba8::rgb(213, 94, 0);
@@ -1121,7 +1121,7 @@ fn r2_s08_03_point_override_subcol_targets_single_replicate() -> TestResult {
 
     // 2. Grouped replicates (k = 3) with AlignedDotPlot: hiding subcol=Some(0) on (series=0, point=0) hides only replicate 0.
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 1, 1)?;
-    grp.data_sets[0].cells = vec![vec![Cell::number(5.0), Cell::number(8.0), Cell::number(11.0)]];
+    grp.data_sets[0].cells = vec![vec![Cell::number(5.0), Cell::number(8.0), Cell::number(11.0)]].into();
     let grp_ds = DataSheet::new(SheetId::new("grp_rep"), "GrpRep", TableArchetype::Grouped(grp))?;
     let mut grp_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_grp_rep"), &grp_ds)?;
     grp_gs.spec.series[0].gdo =
@@ -1167,7 +1167,7 @@ fn embedded_result_table_and_live_table_unified_features() {
             ],
         ],
         footnotes: Vec::new(),
-    }];
+    }].into();
 
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-1"), &ds).expect("gs");
     gs.initialized = true;
@@ -1279,7 +1279,7 @@ fn cb_062_cb_123_cb_127_missing_tab_omission_orientation_and_literal_underscores
         rows: vec![vec![ResultCell::Text(String::from("P value")), ResultCell::Text(String::from("0.3240 ns"))]],
         footnotes: Vec::new(),
         kind: ResultTabKind::ParametersAndConfidenceIntervals,
-    }];
+    }].into();
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-62"), &ds).unwrap();
     gs.spec.annotations.push(GraphAnnotation::EmbeddedResultTable {
         result_sheet_id: SheetId::new("res-62"),

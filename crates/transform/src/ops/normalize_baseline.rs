@@ -1049,7 +1049,7 @@ mod tests {
     #[test]
     fn aud04_09_normalize_and_baseline_reject_survival_and_negative_parts_of_whole() {
         let mut srv = SurvivalTable::new(1, 2).unwrap();
-        (srv.times, srv.cohorts[0].cells) = (th::nums(&[5.0, 10.0]), vec![vec![Cell::number(1.0)], vec![Cell::number(0.0)]]);
+        (srv.times, srv.cohorts[0].cells) = (th::nums(&[5.0, 10.0]).into(), vec![vec![Cell::number(1.0)], vec![Cell::number(0.0)]].into());
         let srv_s = DataSheet::new("srv", "Survival", TableArchetype::Survival(srv)).unwrap();
         assert!(matches!(
             norm(&srv_s, Na::ColumnMin, Na::ColumnMax, false, true),
@@ -1061,7 +1061,7 @@ mod tests {
         ));
 
         let mut pow = PartsOfWholeTable::new(1, 2).unwrap();
-        pow.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(30.0)]];
+        pow.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(30.0)]].into();
         let pow_s = DataSheet::new("pow", "Slices", TableArchetype::PartsOfWhole(pow)).unwrap();
         assert!(matches!(
             norm(&pow_s, Na::FixedValue(20.0), Na::FixedValue(30.0), true, true),
@@ -1091,7 +1091,7 @@ mod tests {
     fn aud04_14_normalize_and_baseline_snapshot_all_calculated_mv_variables() {
         let mut mv = MultipleVariablesTable::new(2, 2).unwrap();
         (mv.variables[0].title, mv.variables[1].title) = (String::from("X"), String::from("Double"));
-        mv.variables[0].cells = th::nums(&[10.0, 20.0]);
+        mv.variables[0].cells = th::nums(&[10.0, 20.0]).into();
         mv.variables[1].set_calculated_formula("=X * 2");
         evaluate_calculated_variables(&mut mv, None).unwrap();
         let sheet = DataSheet::new("mv-nb", "MV NB", TableArchetype::MultipleVariables(mv)).unwrap();
@@ -1140,7 +1140,7 @@ mod tests {
     #[test]
     fn aud04_45_normalize_and_baseline_validate_output_sheet_and_bound_long_titles() {
         let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap();
-        col.data_sets[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]];
+        col.data_sets[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]].into();
         let sheet = DataSheet::new("nb-long", "T".repeat(MAX_TITLE_BYTES), TableArchetype::Column(col)).unwrap();
         let out = norm(&sheet, Na::ColumnMin, Na::ColumnMax, true, true).unwrap();
         assert!(out.data_sheet.validate().is_ok() && out.data_sheet.title.len() <= MAX_TITLE_BYTES);

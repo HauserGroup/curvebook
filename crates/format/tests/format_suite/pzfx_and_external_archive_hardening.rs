@@ -438,7 +438,7 @@ fn audit_29_pzfx_and_prism_validate_and_sanitize_invalid_sheet_ids() {
     up_col.data_sets[0].cells[0][0] = Cell::number(9.0);
     let up_ds = DataSheet::new(bad_up.clone(), "Upstream", TableArchetype::Column(up_col)).unwrap();
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap();
-    col.data_sets[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]];
+    col.data_sets[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]].into();
     let mut ds = DataSheet::new(bad_data.clone(), "Data", TableArchetype::Column(col)).unwrap();
     ds.info_sheet_id = Some(bad_info);
     let zero_range = SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0));

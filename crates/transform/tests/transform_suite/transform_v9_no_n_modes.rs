@@ -13,8 +13,8 @@ use curvebook_transform::{
 
 fn check_xy_math_and_normalize(mode: SubcolumnMode, ctx: &TransformContext<'_>) {
     let mut xy = XyTable::new(mode, 1, 2).unwrap();
-    xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]];
-    xy.data_sets[0].cells = vec![vec![Cell::number(10.0), Cell::number(2.0)], vec![Cell::number(100.0), Cell::number(10.0)]];
+    xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]].into();
+    xy.data_sets[0].cells = vec![vec![Cell::number(10.0), Cell::number(2.0)], vec![Cell::number(100.0), Cell::number(10.0)]].into();
     let xy_sheet = DataSheet::new("xy-m", "XY", TableArchetype::Xy(xy)).unwrap();
 
     let linear_op = MathTransformOp::Preset(MathTransformPreset::LinearScale { slope: 2.0, intercept: 5.0 });
@@ -42,8 +42,8 @@ fn check_grouped_ops_and_conversions(mode: SubcolumnMode, ctx: &TransformContext
     grp.row_titles = vec![String::from("R1"), String::from("R2")];
     grp.data_sets[0].title = String::from("Base");
     grp.data_sets[1].title = String::from("Drug");
-    grp.data_sets[0].cells = vec![vec![Cell::number(10.0), Cell::number(1.0)], vec![Cell::number(20.0), Cell::number(2.0)]];
-    grp.data_sets[1].cells = vec![vec![Cell::number(15.0), Cell::number(3.0)], vec![Cell::number(30.0), Cell::number(4.0)]];
+    grp.data_sets[0].cells = vec![vec![Cell::number(10.0), Cell::number(1.0)], vec![Cell::number(20.0), Cell::number(2.0)]].into();
+    grp.data_sets[1].cells = vec![vec![Cell::number(15.0), Cell::number(3.0)], vec![Cell::number(30.0), Cell::number(4.0)]].into();
     let grp_sheet = DataSheet::new("grp-m", "Grouped", TableArchetype::Grouped(grp)).unwrap();
 
     let base_out = execute_remove_baseline(&grp_sheet, &[0], BaselineOperation::Difference, ctx).unwrap();
@@ -82,8 +82,8 @@ fn check_grouped_ops_and_conversions(mode: SubcolumnMode, ctx: &TransformContext
     assert_eq!(col_t.data_sets[1].cells[1][1].active_number(), Some(4.0));
 
     let mut col_tbl = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, mode, 2, 2).unwrap();
-    col_tbl.data_sets[0].cells = vec![vec![Cell::number(11.0), Cell::number(1.5)], vec![Cell::number(22.0), Cell::number(2.5)]];
-    col_tbl.data_sets[1].cells = vec![vec![Cell::number(33.0), Cell::number(3.5)], vec![Cell::number(44.0), Cell::number(4.5)]];
+    col_tbl.data_sets[0].cells = vec![vec![Cell::number(11.0), Cell::number(1.5)], vec![Cell::number(22.0), Cell::number(2.5)]].into();
+    col_tbl.data_sets[1].cells = vec![vec![Cell::number(33.0), Cell::number(3.5)], vec![Cell::number(44.0), Cell::number(4.5)]].into();
     let col_orig = DataSheet::new("col-orig", "Col", TableArchetype::Column(col_tbl)).unwrap();
     let (conv_grp, _) = convert_datasheet_archetype(&col_orig, TargetArchetypeKind::Grouped, false).unwrap();
     let TableArchetype::Grouped(g_back) = &conv_grp.archetype else {

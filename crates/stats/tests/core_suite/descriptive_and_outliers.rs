@@ -120,7 +120,7 @@ fn audit_67_68_69_93_100_descriptive_normality_outliers_and_empty_guards() {
     let (u_b, o_b) = (run_kind(&sh_b, k_unp.clone()).unwrap(), run_kind(&sh_b, k_one.clone()).unwrap());
     let mut delta = VariableColumn::new("Delta", 6).unwrap();
     delta.set_calculated_formula("=[Followup]-[Baseline]");
-    delta.cells = vec![Cell::number(90.0), Cell::number(90.0), Cell::number(90.0), Cell::number(80.0), Cell::number(80.0), Cell::number(80.0)];
+    delta.cells = vec![Cell::number(90.0), Cell::number(90.0), Cell::number(90.0), Cell::number(80.0), Cell::number(80.0), Cell::number(80.0)].into();
     mv.variables.push(delta);
     let sh_a = DataSheet::new("mv93", "MV93", TableArchetype::MultipleVariables(mv)).unwrap();
     let (u_a, o_a) = (run_kind(&sh_a, k_unp).unwrap(), run_kind(&sh_a, k_one).unwrap());

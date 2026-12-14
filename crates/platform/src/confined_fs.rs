@@ -321,6 +321,27 @@ impl ConfinedDir {
         })
     }
 
+    fn matches_file_fingerprint_if_exists(&self, rel: &Path, expected: &FileFingerprint) -> Result<bool, PlatformError> {
+        let clean = validate_relative_subpath(rel, &self.display_root, false)?;
+        let display_path = self.display_root.join(&clean);
+        let pre_meta = match self.dir.metadata(&clean) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(true),
+            Err(err) => return Err(self.map_err(&err, "inspect file", &clean)),
+        };
+        if !pre_meta.file_type().is_file() {
+            return Err(PlatformError::InvalidPath { reason: format!("path `{}` must be a regular file", display_path.display()) });
+        }
+        let Some((file, fd_meta)) = self.open_nonblocking_regular_file(&clean, usize::MAX, true)? else {
+            return Ok(true);
+        };
+        if fd_meta.len() != expected.len {
+            return Ok(false);
+        }
+        let actual = fingerprint_open_file(file, &fd_meta, &display_path)?;
+        Ok(expected.matches_on_disk(&actual))
+    }
+
     /// Capture a [`FileFingerprint`] for `rel` strictly beneath this handle, returning `Ok(None)`
     /// if `rel` does not exist.
     ///
@@ -597,13 +618,15 @@ impl ConfinedDir {
         F: FnOnce(&Path) -> Result<(), std::io::Error>,
     {
         let clean = validate_relative_subpath(rel, &self.display_root, false)?;
-        let (parent_dir, target_name, existing_perms) = self.resolve_anchored_write_parent(&clean, guard.refuse_readonly)?;
+        let (parent_dir, target_name, existing_perms, existing_len) = self.resolve_anchored_write_parent(&clean, guard.refuse_readonly)?;
         let target_name_path = Path::new(&target_name);
         let display_target = parent_dir.display_root.join(target_name_path);
 
+        // Fast-fail on length mismatch before staging a sibling temp file; the single authoritative
+        // content digest check runs under `_write_lock` immediately before rename.
         if let Some(expected) = guard.expected_fingerprint.as_ref()
-            && let Some(actual) = parent_dir.capture_file_fingerprint(target_name_path)?
-            && !expected.matches_on_disk(&actual)
+            && let Some(actual_len) = existing_len
+            && actual_len != expected.len
         {
             return Err(PlatformError::ModifiedExternally { path: display_target.display().to_string() });
         }
@@ -632,8 +655,7 @@ impl ConfinedDir {
             }
         }
         if let Some(expected) = guard.expected_fingerprint.as_ref()
-            && let Some(actual) = parent_dir.capture_file_fingerprint(target_name_path)?
-            && !expected.matches_on_disk(&actual)
+            && !parent_dir.matches_file_fingerprint_if_exists(target_name_path, expected)?
         {
             return Err(PlatformError::ModifiedExternally { path: display_target.display().to_string() });
         }
@@ -778,7 +800,7 @@ impl ConfinedDir {
         &self,
         clean: &Path,
         refuse_readonly: bool,
-    ) -> Result<(Self, std::ffi::OsString, Option<ConfinedPermissions>), PlatformError> {
+    ) -> Result<(Self, std::ffi::OsString, Option<ConfinedPermissions>, Option<u64>), PlatformError> {
         let Some(target_name) = clean.file_name().map(OsStr::to_os_string) else {
             return Err(PlatformError::InvalidPath { reason: format!("target path `{}` has no file name", self.display_root.join(clean).display()) });
         };
@@ -790,7 +812,7 @@ impl ConfinedDir {
         let display_target = parent_dir.display_root.join(target_path);
 
         match parent_dir.symlink_metadata_if_exists(target_path)? {
-            None => Ok((parent_dir, target_name, None)),
+            None => Ok((parent_dir, target_name, None, None)),
             Some(lmeta) if !lmeta.is_symlink => {
                 if !lmeta.is_file {
                     return Err(PlatformError::InvalidPath {
@@ -800,7 +822,7 @@ impl ConfinedDir {
                 if refuse_readonly && lmeta.permissions.readonly() {
                     return Err(PlatformError::ReadOnlyTarget { path: display_target.display().to_string() });
                 }
-                Ok((parent_dir, target_name, Some(lmeta.permissions)))
+                Ok((parent_dir, target_name, Some(lmeta.permissions), Some(lmeta.len)))
             }
             Some(_) => {
                 // Target leaf is a symlink: resolve strictly inside `self` via `cap_std::fs::Dir::canonicalize`.
@@ -827,7 +849,7 @@ impl ConfinedDir {
                 if refuse_readonly && meta.permissions.readonly() {
                     return Err(PlatformError::ReadOnlyTarget { path: resolved_display.display().to_string() });
                 }
-                Ok((resolved_parent, resolved_name, Some(meta.permissions)))
+                Ok((resolved_parent, resolved_name, Some(meta.permissions), Some(meta.len)))
             }
         }
     }

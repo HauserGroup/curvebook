@@ -2248,7 +2248,8 @@ mod tests {
             th::nums(&[2.0, -0.5, 3.0]),
             th::nums(&[3.0, 0.2, 3.0]),
             vec![Cell::number(1.5), Cell::empty(), Cell::empty()],
-        ];
+        ]
+        .into();
         let spec = Spec { method: Method::NaturalCubicSpline, interpolate_unknowns: true, ..Spec::default() };
         assert!(matches!(
             run_spline(&DataSheet::new("ps-bad", "Bad", TableArchetype::Xy(xy.clone())).unwrap(), &spec),

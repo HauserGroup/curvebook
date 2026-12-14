@@ -31,7 +31,7 @@ fn v9_display_metadata_roundtrip_and_validation() {
 
     let mut xy = XyTable::new(SubcolumnMode::MeanSd, 1, 2).unwrap();
     xy.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSem };
-    xy.x_cells = vec![vec![Cell::number(1.0), Cell::number(0.1)], vec![Cell::number(2.0), Cell::number(0.2)]];
+    xy.x_cells = vec![vec![Cell::number(1.0), Cell::number(0.1)], vec![Cell::number(2.0), Cell::number(0.2)]].into();
     xy.x_subcolumn_titles = vec![String::from("X Mean"), String::from("X SEM")];
     xy.x_display_decimals = Some(3);
     xy.data_sets[0].subcolumn_titles = vec![String::from("Mean"), String::from("SD")];

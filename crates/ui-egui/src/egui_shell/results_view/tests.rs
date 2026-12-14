@@ -684,7 +684,7 @@ fn r27_5_narrow_split_never_hides_pvalues_statistics_integers_or_long_ci() {
         row_labels,
         rows,
         footnotes: Vec::new(),
-    }];
+    }].into();
 
     let mut doc = ProjectDocument::default();
     doc.result_sheets.push(rs);

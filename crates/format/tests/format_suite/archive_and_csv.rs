@@ -643,11 +643,11 @@ fn csv_quoted_asterisks_and_detect_bounds() {
 fn multi_subcolumn_x_and_quoted_locale_numbers_roundtrip() {
     let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSdN }, SubcolumnMode::MeanSdN, 2, 2).unwrap();
     (xy.x_title, xy.data_sets[0].title, xy.data_sets[1].title) = (String::from("Dose"), String::from("DrugA"), String::from("DrugB"));
-    xy.x_cells = vec![vec![Cell::number(1.0), Cell::number(0.1), Cell::number(3.0)], vec![Cell::number(2.0), Cell::number(0.2), Cell::number(3.0)]];
+    xy.x_cells = vec![vec![Cell::number(1.0), Cell::number(0.1), Cell::number(3.0)], vec![Cell::number(2.0), Cell::number(0.2), Cell::number(3.0)]].into();
     xy.data_sets[0].cells =
-        vec![vec![Cell::number(10.0), Cell::number(1.0), Cell::number(3.0)], vec![Cell::number(20.0), Cell::number(2.0), Cell::number(3.0)]];
+        vec![vec![Cell::number(10.0), Cell::number(1.0), Cell::number(3.0)], vec![Cell::number(20.0), Cell::number(2.0), Cell::number(3.0)]].into();
     xy.data_sets[1].cells =
-        vec![vec![Cell::number(30.0), Cell::number(3.0), Cell::number(4.0)], vec![Cell::number(40.0), Cell::number(4.0), Cell::number(4.0)]];
+        vec![vec![Cell::number(30.0), Cell::number(3.0), Cell::number(4.0)], vec![Cell::number(40.0), Cell::number(4.0), Cell::number(4.0)]].into();
     let csv = export_datasheet_to_csv(&DataSheet::new("xy-mx", "Multi X", TableArchetype::Xy(xy)).unwrap(), &CsvOptions::csv()).unwrap();
     let TableArchetype::Xy(ref re_xy) =
         import_csv_to_datasheet("xy-re", "Multi X", &csv, TableKind::Xy, SubcolumnMode::MeanSdN, &CsvOptions::csv()).unwrap().archetype

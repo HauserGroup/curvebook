@@ -1008,13 +1008,13 @@ mod tests {
         let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).expect("column table");
         table.data_sets[0] = DataSetColumn {
             title: String::from("Control"),
-            cells: vec![vec![Cell::number(12.5)], vec![Cell::text("Alpha")], vec![Cell::text("alpha")]],
+            cells: vec![vec![Cell::number(12.5)], vec![Cell::text("Alpha")], vec![Cell::text("alpha")]].into(),
             subcolumn_titles: Vec::new(),
             display_decimals: None,
         };
         table.data_sets[1] = DataSetColumn {
             title: String::from("Treated"),
-            cells: vec![vec![Cell::number(125.0)], vec![Cell::text("Beta")], vec![Cell::text("AlphaBeta")]],
+            cells: vec![vec![Cell::number(125.0)], vec![Cell::text("Beta")], vec![Cell::text("AlphaBeta")]].into(),
             subcolumn_titles: Vec::new(),
             display_decimals: None,
         };
@@ -1047,7 +1047,7 @@ mod tests {
         let spec = AnalysisSpec::new("rs_find", "ds_find", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("analysis spec");
         let mut rs = ResultSheet::new(spec).expect("result sheet");
         rs.status = ResultStatus::UpToDate;
-        rs.tabs = vec![tab0, tab1];
+        rs.tabs = vec![tab0, tab1].into();
         rs
     }
 

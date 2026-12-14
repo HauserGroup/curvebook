@@ -1530,7 +1530,7 @@ fn experimental_archive_writer_fail_closed_deterministic_and_round_trips_all_arc
     doc.add_data_sheet(DataSheet::new("grp-1", "Two-Way", TableArchetype::Grouped(grp)).unwrap()).unwrap();
 
     let mut surv = SurvivalTable::new(1, 2).unwrap();
-    surv.times = vec![Cell::number(3.0), Cell::number(9.0)];
+    surv.times = vec![Cell::number(3.0), Cell::number(9.0)].into();
     surv.cohorts[0].cells[0] = vec![Cell::number(1.0)];
     surv.cohorts[0].cells[1] = vec![Cell::number(0.0)];
     doc.add_data_sheet(DataSheet::new("surv-1", "KM", TableArchetype::Survival(surv)).unwrap()).unwrap();
@@ -2737,13 +2737,13 @@ fn issue_79_transform_cached_view_table_crosswalk_verification() {
         x_mode: XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single },
         x_subcolumn_titles: Vec::new(),
         x_display_decimals: None,
-        x_cells: vec![vec![Cell::number(0.5)], vec![Cell::number(0.25)]],
+        x_cells: vec![vec![Cell::number(0.5)], vec![Cell::number(0.25)]].into(),
         row_titles: vec![String::from("r1"), String::from("r2")],
         row_titles_expanded: true,
         y_subcolumn_mode: SubcolumnMode::RawReplicates(2),
         data_sets: vec![DataSetColumn::new("A (unselected)", 2, 2).unwrap(), DataSetColumn::new("B", 2, 2).unwrap()],
     };
-    xy.data_sets[1].cells = vec![vec![Cell::number(0.1), Cell::number(0.05)], vec![Cell::number(0.2), Cell::empty()]];
+    xy.data_sets[1].cells = vec![vec![Cell::number(0.1), Cell::number(0.05)], vec![Cell::number(0.2), Cell::empty()]].into();
     let recomputed_ds = DataSheet::new("diag-res", "Transformed", TableArchetype::Xy(xy)).unwrap();
     let spec = AnalysisSpec::new(
         "diag-res",
@@ -3193,10 +3193,10 @@ fn experimental_archive_writer_emits_verified_decimals_multivar_timespan_nested_
         Cell { value: CellValue::Text(String::from("NA")), excluded: true },
         Cell { value: CellValue::Number(2.0), excluded: true },
         Cell::empty(),
-    ];
+    ].into();
     mv.variables[1].title = String::from("Score");
     mv.variables[1].role = VariableRole::Continuous;
-    mv.variables[1].cells = vec![Cell::number(88.5), Cell::number(72.0), Cell::number(91.2), Cell::empty(), Cell::empty()];
+    mv.variables[1].cells = vec![Cell::number(88.5), Cell::number(72.0), Cell::number(91.2), Cell::empty(), Cell::empty()].into();
     doc.add_data_sheet(DataSheet::new("s-mv", "MultiVar", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
 
     // 3. XY timeSpan in Minutes -> hh:mm:ss CSV round-trip.
@@ -3385,28 +3385,28 @@ fn archive_writer_shares_max_decimals_across_x_errorbar_replicates() {
     // 1. X has 1 decimal place (1.0, 2.5, 5.0) while Err. Bar has 2 (0.15, 0.25, 0.5).
     let mut xy_mixed = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd }, SubcolumnMode::Single, 1, 3).unwrap();
     xy_mixed.x_cells =
-        vec![vec![Cell::number(1.0), Cell::number(0.15)], vec![Cell::number(2.5), Cell::number(0.25)], vec![Cell::number(5.0), Cell::number(0.5)]];
-    xy_mixed.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::number(30.0)]];
+        vec![vec![Cell::number(1.0), Cell::number(0.15)], vec![Cell::number(2.5), Cell::number(0.25)], vec![Cell::number(5.0), Cell::number(0.5)]].into();
+    xy_mixed.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::number(30.0)]].into();
     doc.add_data_sheet(DataSheet::new("s-mixed", "Mixed X Err", TableArchetype::Xy(xy_mixed)).unwrap()).unwrap();
 
     // 2. Integer X with finer Err. Bar (3 decimals).
     let mut xy_int_x = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd }, SubcolumnMode::Single, 1, 2).unwrap();
-    xy_int_x.x_cells = vec![vec![Cell::number(1.0), Cell::number(0.125)], vec![Cell::number(2.0), Cell::number(0.25)]];
-    xy_int_x.data_sets[0].cells = vec![vec![Cell::number(5.0)], vec![Cell::number(8.0)]];
+    xy_int_x.x_cells = vec![vec![Cell::number(1.0), Cell::number(0.125)], vec![Cell::number(2.0), Cell::number(0.25)]].into();
+    xy_int_x.data_sets[0].cells = vec![vec![Cell::number(5.0)], vec![Cell::number(8.0)]].into();
     doc.add_data_sheet(DataSheet::new("s-int-x", "Int X Err", TableArchetype::Xy(xy_int_x)).unwrap()).unwrap();
 
     // 3. Finer X (3 decimals) with integer Err. Bar.
     let mut xy_int_err =
         XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd }, SubcolumnMode::Single, 1, 2).unwrap();
-    xy_int_err.x_cells = vec![vec![Cell::number(1.125), Cell::number(1.0)], vec![Cell::number(2.5), Cell::number(2.0)]];
-    xy_int_err.data_sets[0].cells = vec![vec![Cell::number(5.0)], vec![Cell::number(8.0)]];
+    xy_int_err.x_cells = vec![vec![Cell::number(1.125), Cell::number(1.0)], vec![Cell::number(2.5), Cell::number(2.0)]].into();
+    xy_int_err.data_sets[0].cells = vec![vec![Cell::number(5.0)], vec![Cell::number(8.0)]].into();
     doc.add_data_sheet(DataSheet::new("s-int-err", "Int Err", TableArchetype::Xy(xy_int_err)).unwrap()).unwrap();
 
     // 4. All-integer X and Err. Bar omits decimalsLength on both replicates.
     let mut xy_all_int =
         XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd }, SubcolumnMode::Single, 1, 2).unwrap();
-    xy_all_int.x_cells = vec![vec![Cell::number(1.0), Cell::number(1.0)], vec![Cell::number(2.0), Cell::number(2.0)]];
-    xy_all_int.data_sets[0].cells = vec![vec![Cell::number(5.0)], vec![Cell::number(8.0)]];
+    xy_all_int.x_cells = vec![vec![Cell::number(1.0), Cell::number(1.0)], vec![Cell::number(2.0), Cell::number(2.0)]].into();
+    xy_all_int.data_sets[0].cells = vec![vec![Cell::number(5.0)], vec![Cell::number(8.0)]].into();
     doc.add_data_sheet(DataSheet::new("s-all-int", "All Int", TableArchetype::Xy(xy_all_int)).unwrap()).unwrap();
 
     let exported = curvebook_format::export_prism_bytes(&doc).unwrap();
@@ -3449,7 +3449,7 @@ fn import_prism_embedded_v8_mv_formula_migrates_and_roundtrips() {
         role: VariableRole::Continuous,
         role_inferred: false,
         source: VariableSource::Entered,
-        cells: vec![Cell::number(10.0)],
+        cells: vec![Cell::number(10.0)].into(),
         display_decimals: None,
         level_order: Default::default(),
     });
@@ -3459,7 +3459,7 @@ fn import_prism_embedded_v8_mv_formula_migrates_and_roundtrips() {
         role: VariableRole::Calculated,
         role_inferred: false,
         source: VariableSource::Calculated { formula: String::from("log(A) + int(-1.5)") },
-        cells: vec![Cell::number(expected_val)],
+        cells: vec![Cell::number(expected_val)].into(),
         display_decimals: None,
         level_order: Default::default(),
     });

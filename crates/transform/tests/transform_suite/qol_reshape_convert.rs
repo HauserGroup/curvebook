@@ -107,8 +107,8 @@ fn qol1_grouped_and_xy_with_multiple_variables_roundtrip_and_remap_notes() {
     (grp.row_factor_title, grp.column_factor_title) = ("Media".into(), "Genotype".into());
     grp.row_titles = str_vec(&["DMEM", "RPMI"]);
     (grp.data_sets[0].title, grp.data_sets[1].title) = ("Control".into(), "Mutant".into());
-    grp.data_sets[0].cells = vec![vec![num(11.0), num(12.0)], vec![num(21.0), empty()]];
-    grp.data_sets[1].cells = vec![vec![num(31.0), empty()], vec![num(41.0), num(42.0)]];
+    grp.data_sets[0].cells = vec![vec![num(11.0), num(12.0)], vec![num(21.0), empty()]].into();
+    grp.data_sets[1].cells = vec![vec![num(31.0), empty()], vec![num(41.0), num(42.0)]].into();
     let mut grp_s = sheet("grp-mv", TableArchetype::Grouped(grp));
     add_excl(&mut grp_s, CellCoord::new(1, 1, 1), "qc", "RPMI Mutant rep 2 contaminated");
 

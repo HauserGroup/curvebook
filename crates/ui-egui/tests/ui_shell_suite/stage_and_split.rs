@@ -179,7 +179,7 @@ fn make_full_project_app() -> Result<UiApp, Box<dyn std::error::Error>> {
                     vec![vec![num_cell(0.0), num_cell(10.0)], vec![num_cell(1.0), num_cell(25.0)]],
                     &[],
                 ),
-            ];
+            ].into();
         })
         .with_graph_custom("g-1", "Dose Response Plot", "col-1", |gs| {
             gs.initialized = true;
@@ -796,7 +796,7 @@ fn r10_41_result_sheet_source_and_graph_navigation_single_multi_and_hidden() -> 
         .with_doc_mut(|doc| {
             let orphan_spec = AnalysisSpec::new_imported_snapshot("res-orphan", None, "Imported Summary").unwrap();
             let mut res_orphan = ResultSheet::new_imported(orphan_spec, "pzfx", "Imported Summary", "Read-only snapshot").unwrap();
-            res_orphan.tabs = base_tabs[..1].to_vec();
+            res_orphan.tabs = base_tabs[..1].to_vec().into();
             doc.result_sheets.push(res_orphan);
         })
         .with_result("res-linked-one", "res-linked-one", "col-1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()), |rs| {
@@ -940,7 +940,7 @@ fn canvas_view_async_raster_hover_pairwise_cld_km_tex_layout_drilldown() -> BoxR
                     ambiguous: false,
                     data_set_index: 0,
                     points: vec![CurveSamplePoint { x: 0.0, y: 95.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None }],
-                }];
+                }].into();
             },
         )
         .with_doc_mut(|doc| {
@@ -1160,7 +1160,7 @@ fn result_sheet_wide_tabs_many_sections_and_clipped_columns_pass_parity() -> Box
     let app = ShellFixture::from_doc(make_full_project_app()?.document().clone())
         .with_doc_mut(|doc| {
             if let Some(rs) = doc.result_sheet_mut(&SheetId::new("res-1")) {
-                rs.tabs = wide_tabs;
+                rs.tabs = wide_tabs.into();
             }
         })
         .with_active_sheet("res-1")
@@ -1218,7 +1218,7 @@ fn da_05_06_result_tabs_overflow_escape_disabled_reset_and_scroll() -> BoxRes {
     let app = ShellFixture::from_doc(make_full_project_app()?.document().clone())
         .with_doc_mut(|doc| {
             if let Some(rs) = doc.result_sheet_mut(&SheetId::new("res-1")) {
-                rs.tabs = many_tabs;
+                rs.tabs = many_tabs.into();
             }
         })
         .with_active_sheet("res-1")
@@ -1449,7 +1449,7 @@ fn aud_08_09_13_canvas_rulers_equation_tex_find_bar_and_split_results() -> BoxRe
             ],
             &[],
         ),
-    ];
+    ].into();
     assert!(
         find_matches_in_result_sheet(&rs, 0, false, "Est", false, false).is_empty()
             && find_matches_in_result_sheet(&rs, 1, false, "NaN", false, false).is_empty()
@@ -1491,7 +1491,7 @@ fn aud_08_09_13_canvas_rulers_equation_tex_find_bar_and_split_results() -> BoxRe
             r.tabs = vec![
                 make_tab("t0", "T0", ResultTabKind::MainSummary, &["V"], &["R0"], vec![vec![ResultCell::Text("STALE_0".into())]], &[]),
                 make_tab("t1", "T1", ResultTabKind::Diagnostics, &["V"], &["R0"], vec![vec![ResultCell::Text("FRESH_1".into())]], &[]),
-            ];
+            ].into();
         })
         .with_active_sheet("ds-sw")
         .into_app();
@@ -2033,7 +2033,7 @@ fn r20_13_data_results_content_aware_initial_split_ratio_and_manual_drag_preserv
                     vec![vec![num_cell(1.0); 5]],
                     &[],
                 ),
-            ];
+            ].into();
         })
         .with_result("res-wide", "res-wide", "col-wide", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()), |rs| {
             rs.analysis.set_custom_title(Some(String::from("Wide Summary Results"))).unwrap();
@@ -2046,7 +2046,7 @@ fn r20_13_data_results_content_aware_initial_split_ratio_and_manual_drag_preserv
                 &["Parameter Estimate"],
                 vec![vec![ResultCell::ConfidenceInterval { lower: CiBound::Finite(1.23), upper: CiBound::Finite(4.56) }; 5]],
                 &[],
-            )];
+            )].into();
         })
         .select_in_navigator("col-wide")
         .into_app();
@@ -2867,7 +2867,7 @@ fn results_table_keyboard_nav_scroll_range_copy_matches_headless() -> BoxRes {
                     vec![num_cell(30.0)],
                 ],
                 &[],
-            )];
+            )].into();
         })
         .with_active_sheet("res-c")
         .into_app();
@@ -2968,7 +2968,7 @@ fn results_table_accesskit_headers_cells_indices_and_selection() -> BoxRes {
                 &["Group Stats", "Control", "Treated"],
                 vec![vec![ResultCell::Empty, ResultCell::Empty], vec![num_cell(12.5), num_cell(1.25)], vec![num_cell(18.0), ResultCell::Empty]],
                 &[],
-            )];
+            )].into();
         })
         .with_active_sheet("res-ak")
         .into_app();
@@ -3113,7 +3113,7 @@ fn n11_diagnostic_banner_excludes_summary_headers_and_deleted_upstream_links() -
             num_cell(4.2),
         ]],
         &[],
-    )];
+    )].into();
     let banner = AssumptionDiagnosticBanner::from_result_localized(&rs, "en").ok_or("expected ambiguity banner")?;
     assert!(
         banner.summary.contains("1 of 2 datasets") && banner.summary.contains("Vehicle"),

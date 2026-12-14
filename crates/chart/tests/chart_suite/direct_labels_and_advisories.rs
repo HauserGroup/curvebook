@@ -212,13 +212,13 @@ fn all_eight_advisory_warnings_trigger_and_can_be_dismissed_per_graph() {
     let mut mv_tbl = MultipleVariablesTable::new(3, 4).expect("mv");
     mv_tbl.variables[0].title = String::from("X");
     mv_tbl.variables[0].role = VariableRole::Continuous;
-    mv_tbl.variables[0].cells = vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0), Cell::number(4.0)];
+    mv_tbl.variables[0].cells = vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0), Cell::number(4.0)].into();
     mv_tbl.variables[1].title = String::from("Y");
     mv_tbl.variables[1].role = VariableRole::Continuous;
-    mv_tbl.variables[1].cells = vec![Cell::number(2.0), Cell::number(3.0), Cell::number(4.0), Cell::number(5.0)];
+    mv_tbl.variables[1].cells = vec![Cell::number(2.0), Cell::number(3.0), Cell::number(4.0), Cell::number(5.0)].into();
     mv_tbl.variables[2].title = String::from("Z");
     mv_tbl.variables[2].role = VariableRole::Continuous;
-    mv_tbl.variables[2].cells = vec![Cell::number(1.0), Cell::number(2.0), Cell::number(4.0), Cell::number(8.0)];
+    mv_tbl.variables[2].cells = vec![Cell::number(1.0), Cell::number(2.0), Cell::number(4.0), Cell::number(8.0)].into();
     let ds_div = DataSheet::new(SheetId::new("data-div"), "MV", TableArchetype::MultipleVariables(mv_tbl)).expect("ds");
     let mut gr_div = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-div"), &ds_div).expect("gr");
     gr_div.spec.multivariate = Some(MultivariateGraphEncoding {

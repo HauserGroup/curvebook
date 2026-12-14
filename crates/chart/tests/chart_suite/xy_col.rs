@@ -864,7 +864,7 @@ fn auto_legend_respects_parts_of_whole_horizontal_overlays_grouped_and_y2() {
     // 1. Parts-of-Whole: formatted "Name (XX.X%)" legend must fit outside-right at full font size.
     let mut pow = PartsOfWholeTable::new(1, 2).unwrap();
     pow.slice_labels = vec![String::from("Responder"), String::from("Non-responder")];
-    pow.data_sets[0].cells = vec![vec![Cell::number(65.0)], vec![Cell::number(35.0)]];
+    pow.data_sets[0].cells = vec![vec![Cell::number(65.0)], vec![Cell::number(35.0)]].into();
     let ds_pow = DataSheet::new("ds-pow", "Response", TableArchetype::PartsOfWhole(pow)).unwrap();
     doc.add_data_sheet(ds_pow.clone()).unwrap();
     let mut g_pow = GraphSheet::new_uninitialized_for_data("g-pow", &ds_pow).unwrap();
@@ -2006,7 +2006,7 @@ fn xy_offsets_bars_hide_raw_and_spaghetti_trajectories() {
         vec![Cell::number(18.0), Cell::empty()],
         vec![Cell::number(22.0), Cell::number(28.0)],
         vec![Cell::number(26.0), Cell::number(31.0)],
-    ];
+    ].into();
     let ds_sp = DataSheet::new(SheetId::new("xy-sp"), "Spaghetti", TableArchetype::Xy(sp2)).expect("ds sp");
     let mut doc_sp = ProjectDocument::default();
     doc_sp.add_data_sheet(ds_sp.clone()).expect("add");
@@ -2350,12 +2350,12 @@ fn sec09_02_categorical_summary_geom_mean_capless_log_clamp_before_after_and_ove
 fn xy_hidden_point_override_omits_marker_error_bars_and_line_vertex() -> TestResult {
     // 1. Pre-summarized XY series with markers, connecting line, Y error bars + caps, and upstream regression.
     let mut xy = XyTable::new(SubcolumnMode::MeanSdN, 1, 3)?;
-    xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]];
+    xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]].into();
     xy.data_sets[0].cells = vec![
         vec![Cell::number(10.0), Cell::number(2.0), Cell::number(3.0)],
         vec![Cell::number(30.0), Cell::number(4.0), Cell::number(3.0)],
         vec![Cell::number(50.0), Cell::number(3.0), Cell::number(3.0)],
-    ];
+    ].into();
     let ds = DataSheet::new("xy-hide-ds", "XY Hide", TableArchetype::Xy(xy))?;
 
     let mut reg_spec = AnalysisSpec::new("res-hide-reg", "xy-hide-ds", AnalysisKind::LinearRegression(LinearRegressionSpec::default()))?;
@@ -2492,12 +2492,12 @@ fn xy_hidden_point_override_omits_marker_error_bars_and_line_vertex() -> TestRes
 
     // 2. Spaghetti replicate trajectory: hiding (row=1, subcol=0) omits vertex & breaks only subcol=0's trajectory.
     let mut xy_rep = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 3)?;
-    xy_rep.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]];
+    xy_rep.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]].into();
     xy_rep.data_sets[0].cells = vec![
         vec![Cell::number(10.0), Cell::number(20.0)],
         vec![Cell::number(25.0), Cell::number(35.0)],
         vec![Cell::number(40.0), Cell::number(50.0)],
-    ];
+    ].into();
     let ds_rep = DataSheet::new("xy-spag-ds", "XY Spag", TableArchetype::Xy(xy_rep))?;
     let spag_line_color = Rgba8::rgb(130, 50, 170);
     let mut gs_spag = GraphSheet::new_uninitialized_for_data("g-xy-spag", &ds_rep)?;
