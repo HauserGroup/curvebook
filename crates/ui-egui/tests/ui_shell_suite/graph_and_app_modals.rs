@@ -225,9 +225,9 @@ fn format_graph_all_three_schemas_and_unit_spinner_single_commit() -> BoxRes {
         app.sync_views();
         let mut driver = ShellFixture::driver_at(app, 1440.0, 600.0);
         inspector_click(&mut driver, "inspector.graph.data.advanced_toggle")?;
-        for wid in ["inspector.graph.heatmap.cmap.Cividis", "inspector.graph.heatmap.angle.45"] {
-            inspector_click(&mut driver, wid)?;
-        }
+        inspector_click(&mut driver, "inspector.graph.heatmap.cmap")?;
+        driver.click_widget_id("inspector.graph.heatmap.cmap.Cividis")?;
+        inspector_click(&mut driver, "inspector.graph.heatmap.angle.45")?;
         let gs = driver.state().app.document().graph_sheet(&hm_gid).ok_or("heatmap")?;
         assert!((gs.spec.x_axis.tick_angle_deg - 45.0).abs() < 1e-6);
         let mv_enc = gs.spec.multivariate.as_ref().ok_or("heatmap color channel")?;
@@ -753,7 +753,8 @@ fn aud_10_13_31_and_13_16_17_format_axes_overlays_and_heatmap_graph_modals() -> 
     )?;
     let mut dhm = make_commit_driver(ahm);
     inspector_click(&mut dhm, "inspector.graph.data.advanced_toggle")?;
-    inspector_click(&mut dhm, "inspector.graph.heatmap.cmap.Viridis")?;
+    inspector_click(&mut dhm, "inspector.graph.heatmap.cmap")?;
+    dhm.click_widget_id("inspector.graph.heatmap.cmap.Viridis")?;
     assert!(dhm.state().last_intent_error.is_none());
     Ok(())
 }
@@ -2759,8 +2760,14 @@ fn fa_sec18_03_heatmap_modal_loads_existing_preserves_unmodified_and_cancels_cle
     inspector_click(&mut driver, "inspector.graph.data.advanced_toggle")?;
     let gi = &driver.state().views.trailing_studio.graph_inspector;
     assert_eq!((gi.heatmap_auto_range, gi.heatmap_min_draft.as_str(), gi.heatmap_max_draft.as_str()), (false, "2", "42"));
-    scroll_inspector_to(&mut driver, "inspector.graph.heatmap.cmap.Plasma")?;
-    assert_eq!(widget_selected(&driver, "inspector.graph.heatmap.cmap.Plasma"), Some(true));
+    scroll_inspector_to(&mut driver, "inspector.graph.heatmap.cmap")?;
+    let cmap_trigger = driver.frame_meta().find_by_widget_id("inspector.graph.heatmap.cmap").ok_or("missing heatmap cmap dropdown")?;
+    assert!(
+        cmap_trigger.value.as_ref().and_then(|v| v.as_str()).is_some_and(|s| s.contains("Plasma")) || cmap_trigger.label.contains("Plasma"),
+        "expected Plasma in heatmap colormap dropdown, got label={:?} value={:?}",
+        cmap_trigger.label,
+        cmap_trigger.value
+    );
     scroll_inspector_to(&mut driver, "inspector.graph.heatmap.reversed")?;
     assert_eq!(widget_value(&driver, "inspector.graph.heatmap.reversed")?, Some(json!(true)));
     scroll_inspector_to(&mut driver, "inspector.graph.heatmap.angle.45")?;
@@ -2786,9 +2793,11 @@ fn fa_sec18_03_heatmap_modal_loads_existing_preserves_unmodified_and_cancels_cle
             && matches!(gs2.spec.multivariate.as_ref().map(|m| &m.color), Some(ColorChannelMapping::Categorical { .. }))
     );
 
-    for wid in ["inspector.graph.heatmap.cmap.DivergingBlueRed", "inspector.graph.heatmap.angle.90", "inspector.graph.heatmap.cmap.Grayscale"] {
-        inspector_click(&mut driver, wid)?;
-    }
+    inspector_click(&mut driver, "inspector.graph.heatmap.cmap")?;
+    driver.click_widget_id("inspector.graph.heatmap.cmap.DivergingBlueRed")?;
+    inspector_click(&mut driver, "inspector.graph.heatmap.angle.90")?;
+    inspector_click(&mut driver, "inspector.graph.heatmap.cmap")?;
+    driver.click_widget_id("inspector.graph.heatmap.cmap.Grayscale")?;
     exec(&mut driver.state_mut().app, "edit.undo", json!({}))?;
     let gs3 = driver.state().app.document().graph_sheet(&gid).ok_or("g-heat")?;
     assert!(
@@ -4175,6 +4184,7 @@ fn r13_5_axes_ticks_paper_fill_equalize_scaling_studio_zorder_and_context_menu()
         &mut drv,
         &[
             "inspector.graph.axes.advanced_toggle",
+            "inspector.graph.axes.tick_format",
             "inspector.graph.axes.tick_format.abs_decimal",
             "inspector.graph.axes.tick_dir.inside",
             "inspector.graph.axes.show_tick_labels",

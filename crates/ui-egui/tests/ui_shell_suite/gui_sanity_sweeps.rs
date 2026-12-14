@@ -839,7 +839,7 @@ fn truncation_collision_sweep() -> TestRes {
                     continue;
                 }
                 let role_lc = n.role.to_ascii_lowercase();
-                if matches!(role_lc.as_str(), "tab" | "button" | "radio") {
+                if matches!(role_lc.as_str(), "tab" | "button" | "radio" | "spinbutton" | "combobox") {
                     issues.push(format!("[{surface}/{cfg}] ellipsized {} `{}`: `{}`", n.role, n.widget_id, n.label));
                 }
             }

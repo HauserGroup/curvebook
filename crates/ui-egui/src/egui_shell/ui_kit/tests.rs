@@ -1526,3 +1526,71 @@ fn modal_section_title_and_analysis_catalog_tooltips_render_on_dwell() {
         "modal section_title_with_tooltip must show domain tooltip on dwell: {after_dwell:?}"
     );
 }
+
+#[test]
+fn issue_390_tick_slider_stop_labels_align_with_tick_marks() {
+    let ctx = egui::Context::default();
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+    let stops = [
+        TickSliderStop { value: 25.0, label: "25%", widget_id: Some("test.alpha.25") },
+        TickSliderStop { value: 50.0, label: "50%", widget_id: Some("test.alpha.50") },
+        TickSliderStop { value: 75.0, label: "75%", widget_id: Some("test.alpha.75") },
+        TickSliderStop { value: 100.0, label: "100%", widget_id: Some("test.alpha.100") },
+    ];
+
+    let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(260.0, 140.0))), ..Default::default() };
+    let mut meta = FrameInspectMeta::new();
+    let mut out = ctx.run_ui(raw, |ui| {
+        meta.begin_pass(ui.ctx());
+        egui::CentralPanel::default().show(ui, |ui| {
+            let _ = tick_slider(
+                ui,
+                &tokens,
+                &mut meta,
+                &TickSliderSpec {
+                    widget_id: "test.alpha.slider",
+                    label: "Opacity",
+                    value: 82.0,
+                    min: 0.0,
+                    max: 100.0,
+                    step: 5.0,
+                    value_text: "82%",
+                    ticks: &stops,
+                    width: Some(240.0),
+                    compact: false,
+                    enabled: true,
+                    disabled_reason: None,
+                    tooltip: None,
+                    z_layer: ZLayer::Workspace,
+                },
+            );
+        });
+    });
+    out.textures_delta.clear();
+
+    let slider = meta.find_by_widget_id("test.alpha.slider").expect("slider recorded");
+    let thumb_r = 6.0_f32;
+    let rail_left = slider.clipped_rect.left() + thumb_r;
+    let rail_right = slider.clipped_rect.right() - thumb_r;
+    let rail_w = rail_right - rail_left;
+
+    // 25%, 50%, 75% are interior stops — their rendered text center must sit directly under their tick mark.
+    for (wid, frac) in [("test.alpha.25", 0.25_f32), ("test.alpha.50", 0.50_f32), ("test.alpha.75", 0.75_f32)] {
+        let stop = meta.find_by_widget_id(wid).expect("stop recorded");
+        let expected_x = rail_left + frac * rail_w;
+        let dx = (stop.clipped_rect.center().x - expected_x).abs();
+        assert!(
+            dx <= 3.0,
+            "tick stop `{wid}` center x={:.1} misaligned from tick mark x={expected_x:.1} (delta={dx:.1}pt)",
+            stop.clipped_rect.center().x
+        );
+    }
+    // 100% is at the trailing end of the rail; its right edge must align near rail_right (not stranded under 82%).
+    let stop100 = meta.find_by_widget_id("test.alpha.100").expect("100% stop recorded");
+    assert!(
+        stop100.clipped_rect.right() >= rail_right - 4.0,
+        "100% stop right edge {:.1} must reach rail_right {rail_right:.1}",
+        stop100.clipped_rect.right()
+    );
+}
