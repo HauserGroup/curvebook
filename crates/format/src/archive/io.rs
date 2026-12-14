@@ -426,10 +426,13 @@ pub fn ensure_existing_archive_not_newer_bytes(bytes: &[u8]) -> Result<(), Forma
             // Refuse future compression codecs, ZIP64 archives, and unsupported/encrypted formats
             // that could belong to a newer release (`rv_07`, `CB-933`), while allowing genuinely
             // damaged/truncated/non-ZIP files to be overwritten (`CB-186`).
-            match &zip_err {
+            // A ZIP64-sentinel archive that fails to parse is refused here through its own predicate, so the
+            // open path can keep reporting it as corrupt data (`CB-1121`).
+            match zip_err {
                 FormatError::UnsupportedCompression { .. } | FormatError::UnsupportedZip64 { .. } | FormatError::UnsupportedFormat { .. } => {
                     Err(zip_err)
                 }
+                FormatError::InvalidZip { reason } if crate::zip::has_zip64_eocd_sentinel(bytes) => Err(FormatError::UnsupportedZip64 { reason }),
                 _ => Ok(()),
             }
         }

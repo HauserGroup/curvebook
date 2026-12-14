@@ -21,11 +21,9 @@ use super::super::{
 use super::shared::{BootstrapQuery, ObsPoint, effective_paired_lines, resolve_bootstrap_distribution};
 use crate::column_grouped::{HalfViolinSpec, emit_half_violin_polygon};
 use crate::markers::emit_marker;
-use crate::scene::{
-    ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PlottedPointMeta, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint,
-};
+use crate::scene::{ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint};
 use crate::survival_cat::{PlotMarginConfig, solid_stroke, update_plot_rect_for_labels};
-use crate::xy::{ChromeAxes, SegmentedAxis, format_point_value, render_cartesian_chrome_full};
+use crate::xy::{ChromeAxes, SegmentedAxis, render_cartesian_chrome_full};
 
 // ============================================================================
 // Cumming Multi-Group & Standardized Contrast Estimation Layout (R26.7)
@@ -276,8 +274,10 @@ fn compile_cumming_horizontal(
     let mut left_graph = frame_cfg.clone();
     left_graph.spec.x_axis.segments = vec![AxisSegment::default()];
     left_graph.spec.y_axis.segments = vec![AxisSegment::default()];
-    let raw_x_axis = SegmentedAxis::build_exact(&left_graph.spec.x_axis, raw_rect.x, raw_rect.right(), raw_bounds);
-    let cat_y_axis = SegmentedAxis::build_exact(&left_graph.spec.y_axis, raw_rect.bottom(), raw_rect.y, data.x_bounds);
+    let raw_x_axis =
+        SegmentedAxis::build_exact(&left_graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, raw_rect.x, raw_rect.right(), raw_bounds);
+    let cat_y_axis =
+        SegmentedAxis::build_exact(&left_graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, raw_rect.bottom(), raw_rect.y, data.x_bounds);
     scene.plot_rect_pt = raw_rect;
     render_cartesian_chrome_full(
         scene,
@@ -293,8 +293,10 @@ fn compile_cumming_horizontal(
     right_graph.spec.x_axis.segments = vec![AxisSegment::default()];
     right_graph.spec.y_axis.segments = vec![AxisSegment::default()];
     right_graph.spec.y_axis.show_tick_labels = false;
-    let eff_x_axis = SegmentedAxis::build_exact(&right_graph.spec.x_axis, eff_rect.x, eff_rect.right(), eff_bounds);
-    let eff_y_axis = SegmentedAxis::build_exact(&right_graph.spec.y_axis, eff_rect.bottom(), eff_rect.y, data.x_bounds);
+    let eff_x_axis =
+        SegmentedAxis::build_exact(&right_graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, eff_rect.x, eff_rect.right(), eff_bounds);
+    let eff_y_axis =
+        SegmentedAxis::build_exact(&right_graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, eff_rect.bottom(), eff_rect.y, data.x_bounds);
     scene.plot_rect_pt = eff_rect;
     render_cartesian_chrome_full(
         scene,
@@ -305,6 +307,7 @@ fn compile_cumming_horizontal(
     );
 
     emit_cumming_paired_trajectories(scene, data, &raw_x_axis, &cat_y_axis, true, raw_rect);
+    let override_idx = crate::PointOverrideIndex::new(&graph.spec);
     let slot_h = if data.groups.len() >= 2 { ((raw_rect.height / (data.groups.len() as f64)) * 0.28).clamp_or_lo(5.0, 18.0) } else { 12.0 };
     for g in &data.groups {
         if let Some((_, cy)) = cat_y_axis.map_value(g.x_pos) {
@@ -312,6 +315,7 @@ fn compile_cumming_horizontal(
                 scene,
                 &CummingRawGroupSlot {
                     graph,
+                    override_idx: &override_idx,
                     group: g,
                     val_axis: &raw_x_axis,
                     center_coord: cy,
@@ -357,8 +361,20 @@ pub(super) fn compile_cumming_estimation(
     preview_spec.y2_axis = None;
     preview_spec.y_axis.title = raw_y_title.clone();
     preview_spec.x_axis.title.clear();
-    let y_raw_preview = SegmentedAxis::build_exact(&AxisSpec::linear(&raw_y_title), scene.height_pt - 40.0, 20.0, raw_bounds);
-    let y_eff_preview = SegmentedAxis::build_exact(&AxisSpec::linear(&contrast_title), scene.height_pt - 40.0, 20.0, eff_bounds);
+    let y_raw_preview = SegmentedAxis::build_exact(
+        &AxisSpec::linear(&raw_y_title),
+        crate::scales::AxisOrientation::Vertical,
+        scene.height_pt - 40.0,
+        20.0,
+        raw_bounds,
+    );
+    let y_eff_preview = SegmentedAxis::build_exact(
+        &AxisSpec::linear(&contrast_title),
+        crate::scales::AxisOrientation::Vertical,
+        scene.height_pt - 40.0,
+        20.0,
+        eff_bounds,
+    );
     let y_preview_ticks: Vec<(f64, String)> = y_raw_preview
         .preview_tick_labels(&policy, typography)
         .into_iter()
@@ -381,8 +397,10 @@ pub(super) fn compile_cumming_estimation(
     top_graph.spec.x_axis.title.clear();
     top_graph.spec.x_axis.show_tick_labels = false;
     top_graph.spec.x_axis.segments = vec![AxisSegment::default()];
-    let top_x_axis = SegmentedAxis::build_exact(&top_graph.spec.x_axis, raw_rect.x, raw_rect.right(), data.x_bounds);
-    let top_y_axis = SegmentedAxis::build_exact(&top_graph.spec.y_axis, raw_rect.bottom(), raw_rect.y, raw_bounds);
+    let top_x_axis =
+        SegmentedAxis::build_exact(&top_graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, raw_rect.x, raw_rect.right(), data.x_bounds);
+    let top_y_axis =
+        SegmentedAxis::build_exact(&top_graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, raw_rect.bottom(), raw_rect.y, raw_bounds);
     scene.plot_rect_pt = raw_rect;
     render_cartesian_chrome_full(
         scene,
@@ -401,8 +419,10 @@ pub(super) fn compile_cumming_estimation(
         bot_graph.spec.x_axis.title.clear();
     }
     bot_graph.spec.x_axis.segments = vec![AxisSegment::default()];
-    let bot_x_axis = SegmentedAxis::build_exact(&bot_graph.spec.x_axis, eff_rect.x, eff_rect.right(), data.x_bounds);
-    let bot_y_axis = SegmentedAxis::build_exact(&bot_graph.spec.y_axis, eff_rect.bottom(), eff_rect.y, eff_bounds);
+    let bot_x_axis =
+        SegmentedAxis::build_exact(&bot_graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, eff_rect.x, eff_rect.right(), data.x_bounds);
+    let bot_y_axis =
+        SegmentedAxis::build_exact(&bot_graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, eff_rect.bottom(), eff_rect.y, eff_bounds);
     scene.plot_rect_pt = eff_rect;
     render_cartesian_chrome_full(
         scene,
@@ -413,6 +433,7 @@ pub(super) fn compile_cumming_estimation(
     );
 
     emit_cumming_paired_trajectories(scene, &data, &top_x_axis, &top_y_axis, false, raw_rect);
+    let override_idx = crate::PointOverrideIndex::new(&graph.spec);
     let slot_half_w = ((raw_rect.width / (data.groups.len().max(2) as f64)) * 0.24).clamp_or_lo(5.0, 18.0);
     for g in &data.groups {
         if let Some((_, cx)) = top_x_axis.map_value(g.x_pos) {
@@ -420,6 +441,7 @@ pub(super) fn compile_cumming_estimation(
                 scene,
                 &CummingRawGroupSlot {
                     graph,
+                    override_idx: &override_idx,
                     group: g,
                     val_axis: &top_y_axis,
                     center_coord: cx,
@@ -438,6 +460,7 @@ pub(super) fn compile_cumming_estimation(
 
 struct CummingRawGroupSlot<'a> {
     graph: &'a GraphSheet,
+    override_idx: &'a crate::PointOverrideIndex<'a>,
     group: &'a CummingGroup,
     val_axis: &'a SegmentedAxis,
     center_coord: f64,
@@ -448,41 +471,25 @@ struct CummingRawGroupSlot<'a> {
 }
 
 fn emit_cumming_raw_group(scene: &mut ChartScene, slot: &CummingRawGroupSlot<'_>) {
-    let mut mapped: Vec<(usize, f64, &ObsPoint)> = Vec::with_capacity(slot.group.obs.len());
-    for (idx, obs) in slot.group.obs.iter().enumerate() {
-        if let Some((_, pv)) = slot.val_axis.map_value(obs.value) {
-            mapped.push((idx, pv, obs));
-        }
-    }
-    let dot_r = 2.2_f64;
-    let offsets = if slot.paired {
-        vec![0.0_f64; mapped.len()]
-    } else {
-        let ys: Vec<f64> = mapped.iter().map(|&(_, py, _)| py).collect();
-        if slot.graph.spec.figure_style.profile == curvebook_doc::FigureStyleProfile::LegacyV1 {
-            crate::scales::position::legacy_estimation_beeswarm_offsets(&ys, dot_r * 2.1, slot.slot_half_span)
-        } else {
-            crate::scales::position::deterministic_beeswarm_offsets(&ys, slot.slot_half_span, dot_r)
-        }
-    };
-    let base_marker = diag_circle_marker(&slot.graph.spec, slot.group.color.with_alpha(205), dot_r * 2.0, 0.4);
-    let override_idx = crate::PointOverrideIndex::new(&slot.graph.spec);
-    for ((_, pv, obs), off) in mapped.into_iter().zip(offsets) {
-        let Some(marker) =
-            override_idx.resolve_marker_for_col(&obs.source.sheet_id, obs.source.col, obs.source.row, Some(obs.source.subcol), base_marker)
-        else {
-            continue;
-        };
-        let center_pt = if slot.is_horizontal { PointPt::new(pv, slot.center_coord + off) } else { PointPt::new(slot.center_coord + off, pv) };
-        emit_marker(&mut scene.primitives, center_pt, &marker, Some(slot.clip));
-        scene.plotted_points.push(PlottedPointMeta {
-            center_pt,
-            radius_pt: (marker.size_pt * 0.5).max(3.0),
-            source_cell: obs.source.clone(),
-            series_label: slot.group.label.clone(),
-            value_summary: format!("{} = {}", slot.group.label, format_point_value(obs.value)),
-        });
-    }
+    super::shared::emit_estimation_obs_strip(
+        scene,
+        &super::shared::EstimationObsStrip {
+            graph: slot.graph,
+            override_idx: slot.override_idx,
+            obs: &slot.group.obs,
+            group_label: &slot.group.label,
+            val_axis: slot.val_axis,
+            center_coord: slot.center_coord,
+            max_half_span: slot.slot_half_span,
+            clip: slot.clip,
+            color: slot.group.color,
+            dot_r: 2.2,
+            stroke_width_pt: 0.4, // design-token-exempt: estimation plot observation marker outline
+            legacy_spacing_mult: 2.1,
+            paired: slot.paired,
+            is_horizontal: slot.is_horizontal,
+        },
+    );
 
     let gap_half = 2.2_f64;
     let bar_stroke = StrokePaint::solid(Rgba8::rgb(35, 40, 48), 1.4);

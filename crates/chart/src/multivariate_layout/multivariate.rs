@@ -1130,8 +1130,8 @@ fn compile_categorical_summary(
             alt_label: level_label.clone(),
             row_label: None,
             col_label: level_label.clone(),
-            x_pt: cx,
-            top_y_pt,
+            cat_pt: cx,
+            val_ext_pt: top_y_pt,
         });
         if let Some(center_y) = slot.center_opt
             && let Some((_, yc)) = y_axis.map_value(center_y)

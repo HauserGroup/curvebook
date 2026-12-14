@@ -43,22 +43,23 @@ fn map_nested_groups_y(groups: &mut [NestedGroupColumn], f: impl Fn(f64) -> f64 
     }
 }
 
-/// Apply an additive Y shift `y -> y + shift` across numeric Y cells of `sheet`.
-///
-/// For `MultipleVariables` tables, pass `target_cols` (or empty slice to shift all numeric columns).
-#[must_use]
-pub fn transform_shift_y(sheet: &DataSheet, shift: f64, target_cols: &[usize]) -> DataSheet {
+fn map_sheet_y(sheet: &DataSheet, target_cols: &[usize], include_survival_times: bool, f: impl Fn(f64) -> f64) -> DataSheet {
     let mut out = sheet.clone();
     match &mut out.archetype {
-        TableArchetype::Column(t) => map_datasets_y(&mut t.data_sets, |v| v + shift),
-        TableArchetype::Xy(t) => map_datasets_y(&mut t.data_sets, |v| v + shift),
-        TableArchetype::Grouped(t) => map_datasets_y(&mut t.data_sets, |v| v + shift),
-        TableArchetype::Nested(t) => map_nested_groups_y(&mut t.groups, |v| v + shift),
+        TableArchetype::Column(t) => map_datasets_y(&mut t.data_sets, &f),
+        TableArchetype::Xy(t) => map_datasets_y(&mut t.data_sets, &f),
+        TableArchetype::Grouped(t) => map_datasets_y(&mut t.data_sets, &f),
+        TableArchetype::Nested(t) => map_nested_groups_y(&mut t.groups, &f),
+        TableArchetype::Survival(t) if include_survival_times => {
+            for cell in &mut t.times {
+                map_cell_number(cell, &f);
+            }
+        }
         TableArchetype::MultipleVariables(t) => {
             for (idx, col) in t.variables.iter_mut().enumerate() {
                 if target_cols.is_empty() || target_cols.contains(&idx) {
                     for cell in &mut col.cells {
-                        map_cell_number(cell, |v| v + shift);
+                        map_cell_number(cell, &f);
                     }
                 }
             }
@@ -68,34 +69,20 @@ pub fn transform_shift_y(sheet: &DataSheet, shift: f64, target_cols: &[usize]) -
     out
 }
 
+/// Apply an additive Y shift `y -> y + shift` across numeric Y cells of `sheet`.
+///
+/// For `MultipleVariables` tables, pass `target_cols` (or empty slice to shift all numeric columns).
+#[must_use]
+pub fn transform_shift_y(sheet: &DataSheet, shift: f64, target_cols: &[usize]) -> DataSheet {
+    map_sheet_y(sheet, target_cols, false, |v| v + shift)
+}
+
 /// Apply a positive multiplicative Y scale `y -> y * scale` across numeric Y cells of `sheet`.
 ///
 /// For `Survival` tables, scales the survival time column (`times`).
 #[must_use]
 pub fn transform_scale_y(sheet: &DataSheet, scale: f64, target_cols: &[usize]) -> DataSheet {
-    let mut out = sheet.clone();
-    match &mut out.archetype {
-        TableArchetype::Column(t) => map_datasets_y(&mut t.data_sets, |v| v * scale),
-        TableArchetype::Xy(t) => map_datasets_y(&mut t.data_sets, |v| v * scale),
-        TableArchetype::Grouped(t) => map_datasets_y(&mut t.data_sets, |v| v * scale),
-        TableArchetype::Nested(t) => map_nested_groups_y(&mut t.groups, |v| v * scale),
-        TableArchetype::Survival(t) => {
-            for cell in &mut t.times {
-                map_cell_number(cell, |v| v * scale);
-            }
-        }
-        TableArchetype::MultipleVariables(t) => {
-            for (idx, col) in t.variables.iter_mut().enumerate() {
-                if target_cols.is_empty() || target_cols.contains(&idx) {
-                    for cell in &mut col.cells {
-                        map_cell_number(cell, |v| v * scale);
-                    }
-                }
-            }
-        }
-        TableArchetype::Contingency(_) | TableArchetype::PartsOfWhole(_) => {}
-    }
-    out
+    map_sheet_y(sheet, target_cols, true, |v| v * scale)
 }
 
 /// Apply an additive X shift `x -> x + shift` on `Xy` tables (or specified columns of `MultipleVariables`).
@@ -465,15 +452,7 @@ pub fn raw_replicates_to_mean_sd_n(sheet: &DataSheet) -> Result<DataSheet, Strin
 /// # Errors
 /// Returns a string error if constructing the [`ColumnTable`] or [`DataSheet`] fails.
 pub fn build_column_sheet(id: &str, title: &str, hint: curvebook_doc::ColumnDesignHint, cols: &[(&str, &[f64])]) -> Result<DataSheet, String> {
-    let rows = cols.iter().map(|(_, vs)| vs.len()).max().unwrap_or(1).max(1);
-    let mut table = ColumnTable::new(hint, cols.len().max(1), rows).map_err(|e| e.to_string())?;
-    for (ds, (name, vals)) in table.data_sets.iter_mut().zip(cols.iter()) {
-        ds.title = (*name).to_owned();
-        for (row, &v) in ds.cells.iter_mut().zip(vals.iter()) {
-            row[0] = Cell::number(v);
-        }
-    }
-    DataSheet::new(curvebook_doc::SheetId::new(id), title, TableArchetype::Column(table)).map_err(|e| e.to_string())
+    crate::harness::column_sheet_with_hint(id, title, hint, cols).map_err(|e| e.to_string())
 }
 
 /// Build a `MultipleVariables` table from `(name, values)` numeric columns.
@@ -599,7 +578,9 @@ pub fn check_scalar_relation(base: &ResultSheet, transformed: &ResultSheet, chec
         }
         ScalarExpectation::ScaledBy(factor) => {
             let expected = base_val * factor;
-            if !approx_eq(actual, expected, check.abs_tol, check.rel_tol) {
+            // The absolute tolerance is stated in base units, so it scales with the quantity: an unscaled
+            // `abs_tol` would accept any value near zero once `|factor|` is tiny (`CB-1105`).
+            if !approx_eq(actual, expected, check.abs_tol * factor.abs(), check.rel_tol) {
                 return Err(format!("{label}: scalar {:?} expected base*({factor:.3e})={expected:.12e}, got {actual:.12e}", check.key));
             }
         }
@@ -712,7 +693,7 @@ fn check_tab_cells(sheet: &ResultSheet, violations: &mut Vec<CoherenceViolation>
                         ));
                     }
                     ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(lo), upper: curvebook_doc::CiBound::Finite(hi) }
-                        if !lo.is_finite() || !hi.is_finite() || *lo > *hi + 1e-12 =>
+                        if !lo.is_finite() || !hi.is_finite() || *lo > *hi + 1e-12 * lo.abs().max(hi.abs()) =>
                     {
                         violations
                             .push(CoherenceViolation::new("ci_inverted", format!("tab `{}`[{r_idx},{c_idx}] has invalid CI [{lo}, {hi}]", tab.id)));
@@ -899,14 +880,17 @@ fn check_finite_sample_rank_p_positive(sheet: &ResultSheet, violations: &mut Vec
 fn check_correlation_diagonal_sanity(sheet: &ResultSheet, violations: &mut Vec<CoherenceViolation>) {
     if let Some(tab_r) = sheet.tabs.iter().find(|t| t.id == "corr-matrix-r") {
         let n = tab_r.rows.len();
-        for i in 0..n {
-            if tab_r.rows[i].len() != n {
-                violations.push(CoherenceViolation::new(
-                    "corr_matrix_not_square",
-                    format!("corr-matrix-r row {i} has len {}, expected {n}", tab_r.rows[i].len()),
-                ));
-                continue;
+        // Check every row's length first: the symmetry pass reads `rows[j][i]` for later rows, so a ragged
+        // matrix is reported as a violation instead of indexing out of bounds (`CB-1107`).
+        let mut ragged = false;
+        for (i, row) in tab_r.rows.iter().enumerate() {
+            if row.len() != n {
+                ragged = true;
+                violations
+                    .push(CoherenceViolation::new("corr_matrix_not_square", format!("corr-matrix-r row {i} has len {}, expected {n}", row.len())));
             }
+        }
+        for i in 0..if ragged { 0 } else { n } {
             if let Some(diag) = tab_r.rows[i][i].as_f64()
                 && (diag - 1.0).abs() > 1e-12
             {
@@ -1029,96 +1013,4 @@ pub fn assert_result_sheet_coherent(sheet: &ResultSheet, label: &str) {
 #[must_use]
 pub const fn spec_kind_id(spec: &AnalysisSpec) -> AnalysisKindId {
     AnalysisKindId::from_kind(&spec.kind)
-}
-
-// ---------------------------------------------------------------------------
-// Strict xfail ledger (turns red as soon as a tracked CB-* bug is fixed)
-// ---------------------------------------------------------------------------
-
-/// One tracked expected failure in the strict `xfail` ledger.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct XfailEntry {
-    /// Audit ledger identifier (e.g. `"CB-179"`).
-    pub id: &'static str,
-    /// Stable case key matching the driver's case identifier.
-    pub case_key: &'static str,
-    /// Concise explanation of the open defect.
-    pub reason: &'static str,
-}
-
-/// Outcome of evaluating a single test case against an [`XfailLedger`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum XfailOutcome {
-    /// Case was not in the ledger and passed.
-    Passed,
-    /// Case was in the ledger and failed as expected.
-    ExpectedFailure {
-        /// Audit ledger identifier.
-        id: &'static str,
-        /// Captured failure message.
-        detail: String,
-    },
-    /// Case was not in the ledger and failed.
-    UnexpectedFailure {
-        /// Captured failure message.
-        detail: String,
-    },
-    /// Case was in the ledger but passed — strict xfail turns red so the ledger stays clean.
-    UnexpectedPass {
-        /// Audit ledger identifier that can now be removed.
-        id: &'static str,
-    },
-}
-
-/// Strict `xfail` ledger that treats unexpected passes as test failures.
-#[derive(Debug, Clone, Copy)]
-pub struct XfailLedger {
-    entries: &'static [XfailEntry],
-}
-
-impl XfailLedger {
-    /// Construct a new strict ledger from a static slice of [`XfailEntry`] items.
-    #[must_use]
-    pub const fn new(entries: &'static [XfailEntry]) -> Self {
-        Self { entries }
-    }
-
-    /// Look up an entry by `case_key`.
-    #[must_use]
-    pub fn find(&self, case_key: &str) -> Option<&'static XfailEntry> {
-        self.entries.iter().find(|e| e.case_key == case_key)
-    }
-
-    /// Evaluate a case result against the ledger.
-    #[must_use]
-    pub fn evaluate(&self, case_key: &str, result: Result<(), String>) -> XfailOutcome {
-        match (self.find(case_key), result) {
-            (None, Ok(())) => XfailOutcome::Passed,
-            (None, Err(detail)) => XfailOutcome::UnexpectedFailure { detail },
-            (Some(entry), Err(detail)) => XfailOutcome::ExpectedFailure { id: entry.id, detail },
-            (Some(entry), Ok(())) => XfailOutcome::UnexpectedPass { id: entry.id },
-        }
-    }
-
-    /// Assert that all evaluated outcomes are either `Passed` or `ExpectedFailure`, and fail loudly
-    /// on any `UnexpectedFailure` or `UnexpectedPass` (strict xfail).
-    #[track_caller]
-    #[allow(clippy::panic)]
-    pub fn assert_outcomes(&self, outcomes: &[(&str, XfailOutcome)], suite_label: &str) {
-        let mut errors = Vec::new();
-        for (case_key, outcome) in outcomes {
-            match outcome {
-                XfailOutcome::Passed | XfailOutcome::ExpectedFailure { .. } => {}
-                XfailOutcome::UnexpectedFailure { detail } => {
-                    errors.push(format!("FAIL [{case_key}]: {detail}"));
-                }
-                XfailOutcome::UnexpectedPass { id } => {
-                    errors.push(format!("STRICT XFAIL PASSED [{case_key}] ({id}): remove `{id}` from xfail ledger now that it is fixed"));
-                }
-            }
-        }
-        if !errors.is_empty() {
-            panic!("{suite_label}: {} failure(s):\n{}", errors.len(), errors.join("\n"));
-        }
-    }
 }

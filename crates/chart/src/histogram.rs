@@ -19,7 +19,7 @@ use crate::scene::{
     ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PlottedPointMeta, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint,
 };
 use crate::xy::{
-    ChromeAxes, LegendItem, SegmentedAxis, YTickMarginLayout, configure_plot_rect_for_y_ticks, estimate_y_preview_span, format_point_value,
+    ChromeAxes, SegmentedAxis, YTickMarginLayout, configure_plot_rect_for_y_ticks, estimate_y_preview_span, format_point_value,
     preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome_full, render_legend_and_annotations, stroke_with_dash,
 };
 
@@ -320,41 +320,46 @@ fn build_aligned_x_ticks(graph: &GraphSheet, data: &CompiledHistogramData) -> Op
     Some(ticks)
 }
 
-fn build_histogram_legend_items(graph: &GraphSheet, data: &CompiledHistogramData) -> Vec<LegendItem> {
+fn build_histogram_legend_items(graph: &GraphSheet, data: &CompiledHistogramData) -> Vec<crate::scales::LegendEntry> {
     let style = graph.spec.histogram.display_style;
     let alpha_u8 = effective_bar_alpha_u8(graph.spec.histogram.bar_alpha, data.series.len(), graph.spec.histogram.multi_series_mode);
     let mut items = Vec::new();
     for s in &data.series {
         match style {
             HistogramDisplayStyle::Bars => {
-                items.push(LegendItem {
+                items.push(crate::scales::LegendEntry {
                     label: s.label.clone(),
-                    marker: None,
-                    line_color: None,
-                    line_dash: LineDashStyle::Solid,
-                    swatch_fill: Some(s.color.with_alpha(alpha_u8)),
-                    swatch_border: Some(s.border_color),
+                    swatch_color: s.color.with_alpha(alpha_u8),
+                    stroke_color: Some(s.border_color),
+                    marker_shape: None,
+                    marker_fill_mode: curvebook_palette::MarkerFillMode::Filled,
+                    dash_style: None,
+                    is_box_swatch: true,
                 });
             }
             HistogramDisplayStyle::XyCurve | HistogramDisplayStyle::StepOutline => {
-                items.push(LegendItem {
+                let col = s.color.with_alpha(255);
+                items.push(crate::scales::LegendEntry {
                     label: s.label.clone(),
-                    marker: None,
-                    line_color: Some(s.color.with_alpha(255)),
-                    line_dash: LineDashStyle::Solid,
-                    swatch_fill: None,
-                    swatch_border: None,
+                    swatch_color: col,
+                    stroke_color: Some(col),
+                    marker_shape: None,
+                    marker_fill_mode: curvebook_palette::MarkerFillMode::Filled,
+                    dash_style: Some(LineDashStyle::Solid),
+                    is_box_swatch: false,
                 });
             }
         }
         if s.gaussian.is_some() {
-            items.push(LegendItem {
+            let col = s.color.with_alpha(255);
+            items.push(crate::scales::LegendEntry {
                 label: format!("{} (Gaussian)", s.label),
-                marker: None,
-                line_color: Some(s.color.with_alpha(255)),
-                line_dash: gaussian_overlay_dash(style),
-                swatch_fill: None,
-                swatch_border: None,
+                swatch_color: col,
+                stroke_color: Some(col),
+                marker_shape: None,
+                marker_fill_mode: curvebook_palette::MarkerFillMode::Filled,
+                dash_style: Some(gaussian_overlay_dash(style)),
+                is_box_swatch: false,
             });
         }
     }
@@ -414,8 +419,8 @@ pub(crate) fn compile_histogram_graph_with_typography(
     let Some(data) = hist_opt else {
         configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &YTickMarginLayout { legend_reserve, ..Default::default() }, typography);
         let r = scene.plot_rect_pt;
-        let x_axis = SegmentedAxis::build_exact(&graph.spec.x_axis, r.x, r.right(), (0.0, 1.0));
-        let y_axis = SegmentedAxis::build_exact(&graph.spec.y_axis, r.bottom(), r.y, (0.0, 1.0));
+        let x_axis = SegmentedAxis::build_exact(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r.x, r.right(), (0.0, 1.0));
+        let y_axis = SegmentedAxis::build_exact(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, (0.0, 1.0));
         render_cartesian_chrome_full(scene, graph, doc, &ChromeAxes { x: &x_axis, y: &y_axis, y2: None, cat_x: None, cat_y: None }, typography);
         render_legend_and_annotations(scene, graph, doc, &[], typography)?;
         return Ok(());
@@ -437,7 +442,8 @@ pub(crate) fn compile_histogram_graph_with_typography(
         }
     }
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, 0.0);
-    let y_preview_axis = SegmentedAxis::build(&graph.spec.y_axis, y_prev_bot, y_prev_top, &y_samples, true, 0.08);
+    let y_preview_axis =
+        SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, y_prev_bot, y_prev_top, &y_samples, true, 0.08);
     let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis, typography);
     configure_plot_rect_for_y_ticks(
         graph,
@@ -455,8 +461,9 @@ pub(crate) fn compile_histogram_graph_with_typography(
     let span = e_last - e_first;
     let safe_bw = if data.bin_width.is_finite() && data.bin_width > 0.0 { data.bin_width } else { span * 0.02 };
     let x_pad = 0.15 * safe_bw.clamp_or_lo(span * 0.02, span.max(1e-12) * 2.0);
-    let x_axis = SegmentedAxis::build_exact(&graph.spec.x_axis, r.x, r.right(), (e_first - x_pad, e_last + x_pad));
-    let y_axis = SegmentedAxis::build(&graph.spec.y_axis, r.bottom(), r.y, &y_samples, true, 0.08);
+    let x_axis =
+        SegmentedAxis::build_exact(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r.x, r.right(), (e_first - x_pad, e_last + x_pad));
+    let y_axis = SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, &y_samples, true, 0.08);
     let (_, y_zero_pt, _) = y_axis.map_clamped_to_nearest(0.0);
 
     let x_ticks = build_aligned_x_ticks(graph, &data);

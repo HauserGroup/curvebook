@@ -618,15 +618,10 @@ impl SubcolumnMode {
         }
     }
 
-    /// Semantic roles for each physical subcolumn position in this mode.
-    ///
-    /// For [`Self::RawReplicates`] with `n > MAX_SUBCOLUMNS`, the returned slice is clamped to
-    /// [`MAX_SUBCOLUMNS`]; use [`Self::role_at`] for unbounded index queries.
-    #[must_use]
-    pub fn subcolumn_roles(self) -> &'static [SubcolumnRole] {
+    const fn fixed_roles(self) -> &'static [SubcolumnRole] {
         match self {
             Self::Single => &[SubcolumnRole::RawValue],
-            Self::RawReplicates(n) => RAW_VALUE_ROLES.get(..n).unwrap_or(&RAW_VALUE_ROLES),
+            Self::RawReplicates(_) => &[],
             Self::MeanSd => &[SubcolumnRole::Mean, SubcolumnRole::Sd],
             Self::MeanSem => &[SubcolumnRole::Mean, SubcolumnRole::Sem],
             Self::MeanSdN => &[SubcolumnRole::Mean, SubcolumnRole::Sd, SubcolumnRole::SampleSizeN],
@@ -638,14 +633,22 @@ impl SubcolumnMode {
         }
     }
 
+    /// Semantic roles for each physical subcolumn position in this mode.
+    ///
+    /// For [`Self::RawReplicates`] with `n > MAX_SUBCOLUMNS`, the returned slice is clamped to
+    /// [`MAX_SUBCOLUMNS`]; use [`Self::role_at`] for unbounded index queries.
+    #[must_use]
+    pub fn subcolumn_roles(self) -> &'static [SubcolumnRole] {
+        match self {
+            Self::RawReplicates(n) => RAW_VALUE_ROLES.get(..n).unwrap_or(&RAW_VALUE_ROLES),
+            other => other.fixed_roles(),
+        }
+    }
+
     /// Semantic role of the subcolumn at zero-based index `idx`, or `None` if `idx >= self.subcolumn_count()`.
     #[must_use]
     pub const fn role_at(self, idx: usize) -> Option<SubcolumnRole> {
         match self {
-            Self::Single => match idx {
-                0 => Some(SubcolumnRole::RawValue),
-                _ => None,
-            },
             Self::RawReplicates(n) => {
                 if idx < n {
                     Some(SubcolumnRole::RawValue)
@@ -653,52 +656,15 @@ impl SubcolumnMode {
                     None
                 }
             }
-            Self::MeanSd => match idx {
-                0 => Some(SubcolumnRole::Mean),
-                1 => Some(SubcolumnRole::Sd),
-                _ => None,
-            },
-            Self::MeanSem => match idx {
-                0 => Some(SubcolumnRole::Mean),
-                1 => Some(SubcolumnRole::Sem),
-                _ => None,
-            },
-            Self::MeanSdN => match idx {
-                0 => Some(SubcolumnRole::Mean),
-                1 => Some(SubcolumnRole::Sd),
-                2 => Some(SubcolumnRole::SampleSizeN),
-                _ => None,
-            },
-            Self::MeanSemN => match idx {
-                0 => Some(SubcolumnRole::Mean),
-                1 => Some(SubcolumnRole::Sem),
-                2 => Some(SubcolumnRole::SampleSizeN),
-                _ => None,
-            },
-            Self::MeanCvN => match idx {
-                0 => Some(SubcolumnRole::Mean),
-                1 => Some(SubcolumnRole::CvPercent),
-                2 => Some(SubcolumnRole::SampleSizeN),
-                _ => None,
-            },
-            Self::MeanLowHigh => match idx {
-                0 => Some(SubcolumnRole::Mean),
-                1 => Some(SubcolumnRole::MinusError),
-                2 => Some(SubcolumnRole::PlusError),
-                _ => None,
-            },
-            Self::UpperLowerLimits => match idx {
-                0 => Some(SubcolumnRole::Mean),
-                1 => Some(SubcolumnRole::LowerLimit),
-                2 => Some(SubcolumnRole::UpperLimit),
-                _ => None,
-            },
-            Self::MedianIqr => match idx {
-                0 => Some(SubcolumnRole::Median),
-                1 => Some(SubcolumnRole::Q1),
-                2 => Some(SubcolumnRole::Q3),
-                _ => None,
-            },
+            other => {
+                let Some((_, rest)) = other.fixed_roles().split_at_checked(idx) else {
+                    return None;
+                };
+                match rest.first() {
+                    Some(&role) => Some(role),
+                    None => None,
+                }
+            }
         }
     }
 

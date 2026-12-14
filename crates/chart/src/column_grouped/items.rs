@@ -270,8 +270,8 @@ pub(super) fn render_before_after_connectors_oriented(
                 alt_label: item.alt_label.clone(),
                 row_label: item.row_label.clone(),
                 col_label: item.col_label.clone(),
-                x_pt: cat_pt,
-                top_y_pt: ext,
+                cat_pt,
+                val_ext_pt: ext,
             });
         }
     }

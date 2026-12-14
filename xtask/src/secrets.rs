@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use crate::rust_lex::{find_raw_string_span, skip_quoted_string_end};
+use crate::rust_lex::{RustLexer, find_raw_string_span, skip_quoted_string_end};
 use crate::scan_util::{
     PrefixedTokenRule, decode_scannable_text, has_common_binary_magic, lower_ext, match_prefixed_token_rules, report_gate_result, words_has,
 };
@@ -244,6 +244,9 @@ impl Location<'_> {
 
 pub fn scan_text(location: &str, text: &str, out: &mut Vec<SecretHit>) {
     text.lines().enumerate().for_each(|(idx, line)| scan_line(Location::Direct(location), idx + 1, line, out));
+    if location.ends_with(".rs") {
+        scan_rust_inline_secrets(location, text, out);
+    }
 }
 
 fn scan_line(location: Location<'_>, line_no: usize, line: &str, out: &mut Vec<SecretHit>) {
@@ -348,6 +351,92 @@ fn has_aws_access_key(line: &str) -> bool {
     })
 }
 
+fn is_secret_key_name(lhs: &str, allow_lowercase: bool) -> bool {
+    if lhs.len() < 5 || (!allow_lowercase && !lhs.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')) {
+        return false;
+    }
+    let upper = lhs.to_ascii_uppercase();
+    words_has(EXACT_SECRET_KEYS, &upper) || SECRET_KEY_SUFFIXES.iter().any(|s| upper.ends_with(s))
+}
+
+fn scan_rust_inline_secrets(location: &str, text: &str, out: &mut Vec<SecretHit>) {
+    let mut lex = RustLexer::new(text);
+    while !lex.is_eof() {
+        if lex.skip_whitespace() || lex.try_read_comment().is_some() || lex.try_skip_string_or_char().is_some() {
+            continue;
+        }
+        let Some((_, kw)) = lex.try_read_identifier() else {
+            lex.advance_char();
+            continue;
+        };
+        if !matches!(kw, "const" | "static" | "let") {
+            continue;
+        }
+        while lex.skip_whitespace() || lex.try_read_comment().is_some() {}
+        let Some((mut bind_line, mut lhs)) = lex.try_read_identifier() else { continue };
+        if lhs == "mut" {
+            while lex.skip_whitespace() || lex.try_read_comment().is_some() {}
+            let Some(pair) = lex.try_read_identifier() else { continue };
+            (bind_line, lhs) = pair;
+        }
+        if !is_secret_key_name(lhs, true) {
+            continue;
+        }
+        let (mut depth, mut saw_eq) = (0usize, false);
+        while !lex.is_eof() {
+            if lex.skip_whitespace() || lex.try_read_comment().is_some() || lex.try_skip_string_or_char().is_some() {
+                continue;
+            }
+            match lex.peek() {
+                Some(b'(' | b'[' | b'{' | b'<') => (depth += 1, _ = lex.advance_one()).0,
+                Some(b')' | b']' | b'}' | b'>') if depth > 0 => (depth -= 1, _ = lex.advance_one()).0,
+                Some(b'=') if depth == 0 && lex.peek_bytes(2) != Some(b"==") => {
+                    lex.advance_one();
+                    saw_eq = true;
+                    break;
+                }
+                Some(b';' | b'}') if depth == 0 => break,
+                _ => _ = lex.advance_char(),
+            }
+        }
+        if saw_eq
+            && let Some(lit) = extract_rhs_secret_literal(&mut lex)
+            && !is_placeholder_value(&lit, true)
+            && !out.iter().any(|h| h.location == location && h.line == bind_line && h.kind == "inline secret env assignment")
+        {
+            out.push(SecretHit { location: location.to_owned(), line: bind_line, kind: "inline secret env assignment" });
+        }
+    }
+}
+
+fn extract_rhs_secret_literal(lex: &mut RustLexer<'_>) -> Option<String> {
+    for _ in 0..4 {
+        while lex.skip_whitespace() || lex.try_read_comment().is_some() {}
+        if let Some(lit) = lex.try_read_raw_string().or_else(|| lex.try_read_quoted_string()) {
+            return Some(lit.text);
+        }
+        if matches!(lex.peek(), Some(b'&' | b'(')) {
+            lex.advance_one();
+            continue;
+        }
+        let mut last = lex.try_read_identifier()?.1;
+        while {
+            while lex.skip_whitespace() || lex.try_read_comment().is_some() {}
+            lex.peek_bytes(2) == Some(b"::")
+        } {
+            lex.pos += 2;
+            while lex.skip_whitespace() || lex.try_read_comment().is_some() {}
+            last = lex.try_read_identifier()?.1;
+        }
+        if lex.peek() == Some(b'(') && words_has("from new Borrowed Owned Some Ok", last) {
+            lex.advance_one();
+            continue;
+        }
+        return None;
+    }
+    None
+}
+
 fn detect_inline_secret_assignment(line: &str) -> bool {
     let trimmed = line.trim();
     if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
@@ -374,10 +463,7 @@ fn detect_inline_secret_assignment(line: &str) -> bool {
         return false;
     };
     let lhs = (if is_rust { raw_lhs.split(':').next().unwrap_or(raw_lhs) } else { raw_lhs }).trim().trim_matches(['"', '\'']);
-    if lhs.len() < 5
-        || !lhs.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-        || !(words_has(EXACT_SECRET_KEYS, lhs) || SECRET_KEY_SUFFIXES.iter().any(|s| lhs.ends_with(s)))
-    {
+    if !is_secret_key_name(lhs, false) {
         return false;
     }
     let r = raw_rhs.trim();
@@ -408,6 +494,7 @@ fn is_placeholder_value(val: &str, was_quoted: bool) -> bool {
         || (!was_quoted && (t.contains(char::is_whitespace) || t.contains('(') || t.contains(')') || t.contains("::")))
         || t.starts_with(['$', '<', '{'])
         || t.starts_with("secrets.")
+        || (t.starts_with("O:") && t.contains("D:") && t.contains('('))
         || t.bytes().all(|b| matches!(b, b'*' | b'x' | b'X' | b'.'))
     {
         return true;
@@ -495,6 +582,9 @@ mod tests {
             concat!("-----", "BEGIN PGP ", "PRIVATE ", "KEY BLOCK-----"),
             concat!("OPENAI_API", "_KEY=", "super_secret_token_999"),
             concat!("pub const API_", "SECRET: &[u8] = br#\"prod_sec", "ret_987654\"#;"),
+            concat!("const API_", "KEY: &str =\n    \"prod_sec", "ret_multiline_9876\";"),
+            concat!("let api_", "key = String::from(\"prod_sec", "ret_string_from_9876\");"),
+            concat!("let auth_", "token = \"prod_sec", "ret_lower_9876\";"),
             concat!("/Us", "ers/alice/work/file.txt"),
             concat!("/ho", "me/bob/.ssh/id"),
             concat!("C:\\\\Us", "ers\\\\carol\\\\Documents\\\\x"),

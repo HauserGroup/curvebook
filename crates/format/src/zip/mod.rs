@@ -19,6 +19,7 @@ mod writer;
 
 pub(crate) use index::ZipFileIndex;
 pub use index::{ZipArchive, ZipIndex};
+pub(crate) use parse::has_zip64_eocd_sentinel;
 pub(crate) use writer::BorrowedZipWriter;
 pub use writer::ZipWriter;
 

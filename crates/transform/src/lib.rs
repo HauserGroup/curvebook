@@ -30,11 +30,12 @@ pub mod formula;
 pub mod import;
 pub mod mv_pivot;
 pub mod ops;
-pub mod plate_and_tidy;
+pub mod plate;
 pub mod randomize;
 pub(crate) mod sheet_helpers;
 pub mod simulate;
 pub mod spline;
+pub mod tidy;
 
 pub use archetype_convert::{ConversionPreview, TargetArchetypeKind, convert_datasheet_archetype, preview_datasheet_conversion};
 pub use curve::{
@@ -64,11 +65,10 @@ pub use ops::{
     execute_remove_baseline_kind, execute_remove_baseline_with_options, execute_row_statistics, execute_select, execute_select_and_rearrange,
     execute_select_with_derived, execute_transform, execute_transpose, preview_select_and_rearrange, quantile_type6_sorted, wilson_score_ci,
 };
-pub use plate_and_tidy::{
+pub use plate::{
     ExtractedPlateValues, PlateGeometry, PlateGridBuildOptions, PlateKineticReducer, PlateMapOutput, PlateMapTemplate, PlateSourceExtraction,
-    PlateWellCellEntry, PlateWellMatchMode, PlateWellRole, PlateXGrid, TidyColumnMapping, build_plate_template_from_grids,
-    extract_plate_grid_from_datasheet, extract_plate_values_from_analyzable_sheet, extract_plate_x_grid_from_datasheet, map_plate_to_datasheet,
-    map_plate_to_datasheet_with_origins, pivot_tidy_long_to_datasheet, pivot_tidy_long_to_datasheet_with_warnings,
+    PlateWellCellEntry, PlateWellMatchMode, PlateWellRole, PlateXGrid, build_plate_template_from_grids, extract_plate_grid_from_datasheet,
+    extract_plate_values_from_analyzable_sheet, extract_plate_x_grid_from_datasheet, map_plate_to_datasheet, map_plate_to_datasheet_with_origins,
 };
 pub use randomize::{
     AllocationScheme, DistributionSimulationConfig, GroupAllocationWeight, RandomizationOutput, RowSampleConfig, SimulatedColumnSpec,
@@ -76,12 +76,14 @@ pub use randomize::{
     sample_row_indices, simulate_distribution_columns,
 };
 pub use simulate::{
-    XySimulationReport, evaluate_equation, simulate_column_sheet, simulate_contingency_2x2, simulate_xy_sheet, simulate_xy_sheet_with_report,
+    XySimulationReport, XySimulationSpec, evaluate_equation, simulate_column_sheet, simulate_contingency_2x2, simulate_xy_sheet,
+    simulate_xy_sheet_with_report,
 };
 pub use spline::{
     CubicPiece, FittedCurveModel, SmoothingSplineFit, execute_spline_lowess, execute_spline_lowess_cancellable, fit_akima_subspline,
     fit_lowess_curve, fit_natural_cubic_spline, fit_point_to_point, fit_smoothing_spline, sample_curve,
 };
+pub use tidy::{TidyColumnMapping, pivot_tidy_long_to_datasheet, pivot_tidy_long_to_datasheet_with_warnings};
 
 /// Built-in families of table transformations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -2,8 +2,6 @@ use crate::markup::SpanWeight;
 
 use super::core14::{core14_ascii_width_1000, core14_symbol_width_1000};
 #[cfg(test)]
-use super::font_vertical_em;
-#[cfg(test)]
 use super::sfnt_parse::TrueTypeFont;
 
 /// printable ASCII (`32..=126`), Latin-1 (`160..=255`), and scientific Greek
@@ -566,7 +564,8 @@ mod symbol_fallback_tests {
         bytes[off + 6..off + 8].copy_from_slice(&i16::MIN.to_be_bytes());
         let parsed = TrueTypeFont::parse_checked(&bytes).expect("parse patched i16::MIN hhea font");
         assert_eq!(parsed.descent(), i16::MIN);
-        let (_asc, desc) = super::font_vertical_em(Some(&parsed));
+        let typo = crate::ExportTypography::with_custom_ttf(&bytes).expect("build ExportTypography from patched font");
+        let (_asc, desc) = typo.primary_vertical_em(crate::SpanWeight::Regular, crate::SpanSlope::Upright);
         assert!((desc - 0.6).abs() < 1e-9, "expected clamped 0.6 descent_em for i16::MIN descender, got {desc}");
     }
 }

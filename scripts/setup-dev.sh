@@ -75,7 +75,7 @@ has_exact_version() {
   case "$cmd" in
     cargo-nextest)
       command -v cargo-nextest >/dev/null 2>&1 \
-        && cargo-nextest --version 2>/dev/null | head -n1 | grep -Eq "^cargo-nextest ${expected//./\\.}( |$)"
+        && grep -Eq "^cargo-nextest ${expected//./\\.}( |$)" <<<"$(cargo-nextest --version 2>/dev/null | head -n1)"
       ;;
     actionlint)
       command -v actionlint >/dev/null 2>&1 \

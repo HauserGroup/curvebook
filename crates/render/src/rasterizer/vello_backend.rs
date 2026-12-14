@@ -12,9 +12,10 @@ use curvebook_text::metrics::split_rich_text_lines;
 use curvebook_text::{ExportFallbackEvent, ExportTypography, GlyphOutlineCmd, RICH_TEXT_LINE_HEIGHT_MULT, outline_rich_text_rotated_with_typography};
 use vello_cpu::color::{AlphaColor, PremulRgba8, Srgb};
 use vello_cpu::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Stroke};
-use vello_cpu::peniko::{Extend, Fill, ImageQuality, ImageSampler};
+use vello_cpu::peniko::{Extend, Fill, ImageAlphaType, ImageQuality, ImageSampler};
 use vello_cpu::{
-    CompositeMode, Image, ImageSource, Level, PixelFormat, Pixmap, RasterizerSettings, RenderContext, RenderMode, RenderSettings, Resources,
+    Image, ImageSource, Level, PixelFormat, PixelMetadata, Pixmap, RasterizerSettings, RenderContext, RenderMode, RenderSettings, Resources,
+    TargetInit,
 };
 
 use crate::RenderTargetSpec;
@@ -223,7 +224,7 @@ fn render_scene_with_affine(
 
     circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
     if active_vello_clip.is_some() {
-        ctx.pop_clip_path();
+        ctx.pop_clip();
     }
 
     ctx.flush();
@@ -231,7 +232,7 @@ fn render_scene_with_affine(
     let mut pixmap = Pixmap::new(width_u16, height_u16);
     let raster_settings = RasterizerSettings {
         render_mode: RenderMode::OptimizeSpeed,
-        composite_mode: CompositeMode::Replace,
+        target_init: TargetInit::Clear(AlphaColor::TRANSPARENT),
         pixel_format: PixelFormat::Rgba8,
         offset: (0, 0),
     };
@@ -327,7 +328,7 @@ fn sync_vello_clip(ctx: &mut RenderContext, active: &mut Option<ClipRectPx>, tar
         return;
     }
     if active.is_some() {
-        ctx.pop_clip_path();
+        ctx.pop_clip();
         *active = None;
     }
     if let Some(clip) = desired {
@@ -818,7 +819,8 @@ impl OpaqueCircleBatch {
             return false;
         }
 
-        let mut pixels = vec![PremulRgba8 { r: 0, g: 0, b: 0, a: 0 }; pixel_count];
+        let mut pixmap = Pixmap::new(bw, bh);
+        let pixels = pixmap.data_mut();
         let bw_usize = usize::from(bw);
         let bh_usize = usize::from(bh);
         let same_color = fill_color == stroke_color;
@@ -919,7 +921,6 @@ impl OpaqueCircleBatch {
             }
         }
 
-        let pixmap = Pixmap::from_parts_with_opacity(pixels, bw, bh, true);
         ctx.set_transform(Affine::IDENTITY);
         ctx.set_paint_transform(Affine::translate((x0, y0)));
         ctx.set_fill_rule(Fill::NonZero);
@@ -1167,13 +1168,7 @@ fn draw_raster_image(ctx: &mut RenderContext, prim: &SceneRasterImage, view: Aff
         return;
     }
 
-    let mut may_have_transparency = false;
-    let mut pixels = Vec::with_capacity((src_w as usize).saturating_mul(src_h as usize));
-    for &[r, g, b, a] in prim.rgba.as_chunks::<4>().0 {
-        may_have_transparency |= a != u8::MAX;
-        pixels.push(premultiply_rgba8(r, g, b, a));
-    }
-    let pixmap = Pixmap::from_parts_with_opacity(pixels, w_u16, h_u16, may_have_transparency);
+    let pixmap = Pixmap::from_parts(prim.rgba.clone(), w_u16, h_u16, PixelMetadata::new(ImageAlphaType::Alpha, true));
 
     let cx = bounds.x + 0.5 * bounds.width;
     let cy = bounds.y + 0.5 * bounds.height;
@@ -1191,20 +1186,6 @@ fn draw_raster_image(ctx: &mut RenderContext, prim: &SceneRasterImage, view: Aff
     ctx.fill_rect(&Rect::new(vis.x, vis.y, vis.right(), vis.bottom()));
     ctx.reset_paint_transform();
     ctx.reset_transform();
-}
-
-#[inline]
-#[allow(clippy::cast_possible_truncation)]
-fn premultiply_rgba8(r: u8, g: u8, b: u8, a: u8) -> PremulRgba8 {
-    match a {
-        0 => PremulRgba8 { r: 0, g: 0, b: 0, a: 0 },
-        255 => PremulRgba8 { r, g, b, a: 255 },
-        _ => {
-            let a16 = u16::from(a);
-            let mul = |c: u8| ((u16::from(c) * a16 + 127) / 255) as u8;
-            PremulRgba8 { r: mul(r), g: mul(g), b: mul(b), a }
-        }
-    }
 }
 
 #[derive(Clone, Copy)]

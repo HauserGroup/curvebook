@@ -82,10 +82,10 @@ is_adhoc_signed() {
     echo "error: codesign -dv failed for $target (exit $rc): $info" >&2
     exit 1
   fi
-  if printf '%s\n' "$info" | grep -q '^Signature=adhoc'; then
+  if grep -q '^Signature=adhoc' <<<"$info"; then
     return 0
   fi
-  if ! printf '%s\n' "$info" | grep -q '^Authority='; then
+  if ! grep -q '^Authority=' <<<"$info"; then
     return 0
   fi
   return 1
@@ -155,11 +155,11 @@ verify_bundled_cli() {
     warn "$bin is ad-hoc signed; skipping hardened-runtime and notarization checks"
   else
     cs_info="$(codesign -dv --verbose=4 "$bin" 2>&1 || true)"
-    if ! printf '%s\n' "$cs_info" | grep -q 'flags=.*runtime'; then
+    if ! grep -q 'flags=.*runtime' <<<"$cs_info"; then
       echo "error: $bin lacks Hardened Runtime flag required for notarization" >&2
       exit 1
     fi
-    if ! printf '%s\n' "$cs_info" | grep -q '^Timestamp='; then
+    if ! grep -q '^Timestamp=' <<<"$cs_info"; then
       echo "error: $bin lacks a secure signing timestamp required for notarization" >&2
       exit 1
     fi

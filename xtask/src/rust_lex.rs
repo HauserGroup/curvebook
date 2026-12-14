@@ -809,6 +809,66 @@ pub(crate) fn tokenize_blanked_code(code: &str) -> Vec<Tok<'_>> {
     out
 }
 
+/// Split `s` on top-level ASCII delimiter `sep`, respecting `()`, `[]`, and `{}` nesting.
+/// Trims each segment and omits an empty trailing segment.
+#[must_use]
+pub(crate) fn split_top_level_delim(s: &str, sep: u8) -> Vec<&str> {
+    let (mut out, mut start, mut paren, mut bracket, mut brace) = (Vec::new(), 0usize, 0usize, 0usize, 0usize);
+    for (i, b) in s.bytes().enumerate() {
+        match b {
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.saturating_sub(1),
+            b'{' => brace += 1,
+            b'}' => brace = brace.saturating_sub(1),
+            _ if b == sep && paren == 0 && bracket == 0 && brace == 0 => {
+                out.push(s.get(start..i).unwrap_or("").trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = s.get(start..).unwrap_or("").trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
+/// Repeatedly unwrap balanced outer parentheses around `raw`, trimming surrounding whitespace.
+#[must_use]
+pub(crate) fn unwrap_outer_parens(raw: &str) -> &str {
+    let mut cur = raw.trim();
+    while cur.starts_with('(') && find_matching_delim(cur.as_bytes(), 0, b'(', b')') == Some(cur.len() - 1) {
+        cur = cur.get(1..cur.len() - 1).unwrap_or(cur).trim();
+    }
+    cur
+}
+
+/// Strip a trailing top-level `as <Ident>` cast from a Rust expression, returning the trimmed LHS.
+#[must_use]
+pub(crate) fn strip_trailing_as_cast(s: &str) -> Option<&str> {
+    let (b, mut depth, mut last_as) = (s.as_bytes(), 0usize, None);
+    for (i, &c) in b.iter().enumerate() {
+        match c {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b'a' if depth == 0
+                && b.get(i + 1) == Some(&b's')
+                && (i == 0 || !is_ident_byte(b[i - 1]))
+                && b.get(i + 2).is_none_or(|&n| !is_ident_byte(n)) =>
+            {
+                last_as = Some(i)
+            }
+            _ => {}
+        }
+    }
+    let pos = last_as?;
+    let rhs = s.get(pos + 2..)?.trim();
+    (!rhs.is_empty() && rhs.bytes().all(is_ident_byte)).then(|| s.get(..pos).map(str::trim)).flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

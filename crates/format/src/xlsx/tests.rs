@@ -1,6 +1,8 @@
+use curvebook_doc::TableArchetype;
+
 use super::merge::{collect_overlapping_merge_anchors, expand_merged_cells_with_sparse_limit, find_fast_merge_cells_slice};
 use super::styles::XlsxStyles;
-use super::worksheet::{WorksheetParseConfig, excel_col_label, parse_worksheet_xml};
+use super::worksheet::{WorksheetParseConfig, WorksheetParser, excel_col_label, parse_worksheet_xml};
 use super::*;
 use crate::zip::ZipWriter;
 
@@ -542,4 +544,72 @@ fn merge_cells_fast_slice_hits_clean_xml10_and_falls_back_on_comments_cdata_pi_o
         r#"<worksheet><sheetData/><mergeCells><mergeCell ref="A1:B1"/></mergeCells><mergeCells><mergeCell ref="A2:C2"/></mergeCells></worksheet>"#;
     assert!(find_fast_merge_cells_slice(multi_blocks).is_none());
     assert_eq!(collect_overlapping_merge_anchors(multi_blocks, mr).expect("multi-block fallback"), HashSet::from([(0, 0), (1, 0)]));
+}
+
+#[test]
+fn xlsx_worksheet_ignores_out_of_range_payload_and_enforces_incremental_text_budget() {
+    let styles = XlsxStyles::default();
+    let mr = Some(MergeRange { r1: 0, c1: 0, r2: 0, c2: 0 });
+    let big = "x".repeat(128);
+    // Out-of-range cell B1 has a payload larger than remaining budget; it must be ignored without error.
+    let xml_oor = format!(
+        r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>ok</t></is></c><c r="B1" t="inlineStr"><is><t>{big}</t></is></c></row></sheetData></worksheet>"#
+    );
+    let mut used = MAX_IMPORT_TEXT_BYTES - 16;
+    let cfg = WorksheetParseConfig {
+        sheet_name: "S1",
+        shared_strings: &[],
+        styles: &styles,
+        date_1904: false,
+        parsed_range: mr,
+        anchor_range: None,
+        max_sparse_bytes: 64 * 1024,
+    };
+    let ws = WorksheetParser::parse(&xml_oor, &cfg, &mut used).expect("out-of-range ignored");
+    assert_eq!(ws.cells.len(), 1);
+
+    // In-range cell A1 exceeding remaining MAX_IMPORT_TEXT_BYTES must fail immediately during streaming capture.
+    let xml_in = format!(r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>{big}</t></is></c></row></sheetData></worksheet>"#);
+    let mut used2 = MAX_IMPORT_TEXT_BYTES - 16;
+    assert!(matches!(WorksheetParser::parse(&xml_in, &cfg, &mut used2), Err(FormatError::ZipBomb { .. })));
+}
+
+#[test]
+fn xlsx_nested_colon_grouping_and_subcolumn_suffix_stripping_match_csv() {
+    let headers = vec![String::from("Control:Rep1"), String::from("Control:Rep2"), String::from("Drug:Rep1"), String::from("Drug:Rep2")];
+    let rows = vec![vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0), Cell::number(4.0)]];
+    let nested_ds = assemble_datasheet(
+        SheetId::new("n1"),
+        String::from("Nested"),
+        AssembleDatasheetSpec {
+            target_kind: TableKind::Nested,
+            subcolumn_mode: SubcolumnMode::RawReplicates(2),
+            has_row_titles: false,
+            raw_col_count: 4,
+        },
+        &headers,
+        &rows,
+    )
+    .expect("assemble nested");
+    let TableArchetype::Nested(nested) = &nested_ds.archetype else { panic!("expected Nested") };
+    assert_eq!(nested.groups.len(), 2);
+    assert_eq!(nested.groups[0].title, "Control");
+    assert_eq!(nested.groups[1].title, "Drug");
+
+    let grp_ds = assemble_datasheet(
+        SheetId::new("g1"),
+        String::from("Grouped"),
+        AssembleDatasheetSpec {
+            target_kind: TableKind::Grouped,
+            subcolumn_mode: SubcolumnMode::RawReplicates(2),
+            has_row_titles: false,
+            raw_col_count: 4,
+        },
+        &headers,
+        &rows,
+    )
+    .expect("assemble grouped");
+    let TableArchetype::Grouped(grp) = &grp_ds.archetype else { panic!("expected Grouped") };
+    assert_eq!(grp.data_sets[0].title, "Control");
+    assert_eq!(grp.data_sets[1].title, "Drug");
 }

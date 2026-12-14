@@ -592,20 +592,10 @@ pub(crate) fn inspect_sfnt_face_meta(font: &FontRef<'_>, fallback_name: &str) ->
         || post.is_some_and(|p| p.italic_angle.abs() > 1e-6)
         || combined_label.contains("italic")
         || combined_label.contains("oblique");
-    let is_fixed_pitch = post.is_some_and(|p| p.is_fixed_pitch)
-        || combined_label.contains("mono")
-        || combined_label.contains("courier")
-        || combined_label.contains("consola")
-        || combined_label.contains("menlo")
-        || combined_label.contains("monaco");
+    let name_family = crate::shaping::FontFamilyKind::from_family_name(&combined_label);
+    let is_fixed_pitch = post.is_some_and(|p| p.is_fixed_pitch) || name_family == crate::shaping::FontFamilyKind::UiMono;
     let is_serif = !is_fixed_pitch
-        && (os2.is_some_and(|m| (1..=7).contains(&((m.family_class >> 8) & 0xFF)))
-            || combined_label.contains("serif")
-            || combined_label.contains("times")
-            || combined_label.contains("new york")
-            || combined_label.contains("newyork")
-            || combined_label.contains("georgia")
-            || combined_label.contains("cambria"));
+        && (os2.is_some_and(|m| (1..=7).contains(&((m.family_class >> 8) & 0xFF))) || name_family == crate::shaping::FontFamilyKind::ScientificSerif);
 
     SfntFaceMeta { family_name, is_bold, is_italic, is_fixed_pitch, is_serif, is_variable }
 }

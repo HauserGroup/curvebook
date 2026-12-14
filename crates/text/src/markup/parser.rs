@@ -1036,28 +1036,22 @@ fn push_styled(spans: &mut Vec<RichSpan>, text: &str, state: &StyleState) {
         return;
     }
     let script = state.current_script();
-    let weight = state.current_weight();
-    let slope = state.current_slope();
-    let underline = state.current_underline();
-    let color = state.color_stack.last().copied();
-    let font_family_ref = state.font_stack.last().map(String::as_str);
     let base_scale = state.scale_stack.last().copied().unwrap_or(1.0);
     let script_scale = match script {
         SpanScript::Baseline => 1.0,
         SpanScript::Superscript | SpanScript::Subscript => 0.7,
     };
-    let scale = base_scale * script_scale;
-    if let Some(last) = spans.last_mut()
-        && last.script == script
-        && last.weight == weight
-        && last.slope == slope
-        && last.underline == underline
-        && last.color == color
-        && last.font_family.as_deref() == font_family_ref
-        && (last.scale - scale).abs() <= 1e-9
-    {
-        last.text.push_str(text);
-        return;
-    }
-    spans.push(RichSpan { text: text.to_owned(), script, weight, slope, underline, color, font_family: font_family_ref.map(str::to_owned), scale });
+    push_rich_span(
+        spans,
+        RichSpan {
+            text: text.to_owned(),
+            script,
+            weight: state.current_weight(),
+            slope: state.current_slope(),
+            underline: state.current_underline(),
+            color: state.color_stack.last().copied(),
+            font_family: state.font_stack.last().cloned(),
+            scale: base_scale * script_scale,
+        },
+    );
 }

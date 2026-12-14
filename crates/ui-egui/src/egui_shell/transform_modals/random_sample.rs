@@ -2,28 +2,27 @@
 
 use crate::modal_predicates::ControlEnablement;
 use curvebook_doc::{AnalysisKind, DataSheet, TransformAnalysisSpec};
-use egui::{RichText, Ui};
+use egui::RichText;
 
 use super::super::UiIntent;
+use super::super::form_ctx::FormCtx;
 use super::helpers::{TitleAtExt, TransformModalCtx, modal_checkbox, modal_radio_pill, modal_text_field};
 use super::state::TransformModalsEguiState;
 
-pub(super) fn render_random_sample_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
+pub(super) fn render_random_sample_body(form: &mut FormCtx<'_>, cx: &mut TransformModalCtx<'_>) {
     let app = cx.app;
     let ds = cx.ds;
     let from_edit = cx.from_edit;
-    let tokens = cx.tokens;
+    let tokens = form.tokens;
     let state = &mut *cx.state;
-    let meta = &mut *cx.meta;
     let mut changed = false;
 
-    ui.label(RichText::new("Deterministic Random / Stratified Row Sampling").strong().color(tokens.text_primary));
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|row| {
-        row.label("Sample size (rows):");
+    form.ui.label(RichText::new("Deterministic Random / Stratified Row Sampling").strong().color(tokens.text_primary));
+    form.ui.add_space(4.0);
+    form.horizontal_wrapped(|row| {
+        row.ui.label("Sample size (rows):");
         changed |= modal_text_field(
             row,
-            meta,
             "edit.transform.random_sample.sample_size",
             "Sample Size",
             &mut state.random_sample.sample_size_draft,
@@ -31,37 +30,23 @@ pub(super) fn render_random_sample_body(ui: &mut Ui, cx: &mut TransformModalCtx<
             72.0,
         )
         .changed();
-        row.label("RNG seed:");
+        row.ui.label("RNG seed:");
         changed |=
-            modal_text_field(row, meta, "edit.transform.random_sample.seed", "RNG Seed", &mut state.random_sample.seed_draft, Some("42"), 80.0)
-                .changed();
+            modal_text_field(row, "edit.transform.random_sample.seed", "RNG Seed", &mut state.random_sample.seed_draft, Some("42"), 80.0).changed();
     });
 
-    ui.add_space(6.0);
-    ui.label("Stratification column:");
-    ui.horizontal_wrapped(|row| {
-        if modal_radio_pill(
-            row,
-            tokens,
-            meta,
-            "edit.transform.random_sample.stratify.none",
-            "None (Simple Random)",
-            state.random_sample.stratify_col.is_none(),
-        ) {
+    form.ui.add_space(6.0);
+    form.ui.label("Stratification column:");
+    form.horizontal_wrapped(|row| {
+        if modal_radio_pill(row, "edit.transform.random_sample.stratify.none", "None (Simple Random)", state.random_sample.stratify_col.is_none()) {
             state.random_sample.stratify_col = None;
             changed = true;
         }
         if let Some(sheet) = ds {
             for col in 0..sheet.archetype.column_count() {
                 let lbl = sheet.title_at(col);
-                if modal_radio_pill(
-                    row,
-                    tokens,
-                    meta,
-                    &format!("edit.transform.random_sample.stratify.{col}"),
-                    &lbl,
-                    state.random_sample.stratify_col == Some(col),
-                ) {
+                if modal_radio_pill(row, &format!("edit.transform.random_sample.stratify.{col}"), &lbl, state.random_sample.stratify_col == Some(col))
+                {
                     state.random_sample.stratify_col = Some(col);
                     changed = true;
                 }
@@ -69,15 +54,14 @@ pub(super) fn render_random_sample_body(ui: &mut Ui, cx: &mut TransformModalCtx<
         }
     });
 
-    ui.add_space(4.0);
+    form.ui.add_space(4.0);
     let proportional_enablement = if state.random_sample.stratify_col.is_some() {
         ControlEnablement::enabled()
     } else {
         ControlEnablement::disabled("Choose a stratification column to allocate samples across strata.")
     };
     changed |= modal_checkbox(
-        ui,
-        meta,
+        form,
         "edit.transform.random_sample.proportional",
         "Proportional allocation across strata",
         &mut state.random_sample.proportional_allocation,

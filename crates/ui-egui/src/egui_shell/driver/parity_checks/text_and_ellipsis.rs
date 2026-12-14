@@ -394,3 +394,84 @@ pub fn check_button_no_trailing_ellipsis(meta: &FrameInspectMeta) -> Vec<ParityV
     }
     violations
 }
+
+fn is_user_content_widget(widget_id: &str) -> bool {
+    const USER_CONTENT_PREFIXES: &[&str] = &[
+        "nav.sheet.",
+        "nav.item.",
+        "nav.row.",
+        "status.sheet",
+        "status.banner_notice",
+        "status.figure_export_warning",
+        "result.tabs.",
+        "gallery.card.",
+        "welcome.recent.",
+        "split.pane.",
+        "split.primary_selector",
+        "split.secondary_selector",
+        "studio.layout.add_panel.",
+        "canvas.tab.",
+        "grid.col_hdr.",
+        "grid.col_title.",
+        "grid.link_badge.",
+        "toolbar.graph_type.card.",
+        "inspector.graph.overlay.attach.",
+        "inspector.mv.insert_var.",
+        "info.const.",
+    ];
+    USER_CONTENT_PREFIXES.iter().any(|p| widget_id.starts_with(p))
+}
+
+/// Enforce `docs/design-language.md` V5.7 universally on standard desktop viewports (`width >= 1024 pt`):
+/// visible interactive UI controls (`button`, `tab`, `radio`, `spinbutton`, `combobox`) must not
+/// silently truncate their labels (user-content rows such as sheet/file names are excluded).
+#[must_use]
+pub fn check_interactive_controls_never_truncate(meta: &FrameInspectMeta, viewport_rect: Rect) -> Vec<ParityViolation> {
+    if viewport_rect.width() < 1024.0 || meta.locale.as_deref().is_some_and(|l| l != "en") {
+        return Vec::new();
+    }
+    let mut violations = Vec::new();
+    for entry in &meta.entries {
+        if !entry.ellipsized || !entry.clipped_rect.is_positive() || !viewport_rect.contains(entry.clipped_rect.center()) {
+            continue;
+        }
+        let role_lc = entry.role.to_ascii_lowercase();
+        if !matches!(role_lc.as_str(), "button" | "tab" | "radio" | "spinbutton" | "combobox") {
+            continue;
+        }
+        if is_user_content_widget(&entry.widget_id) {
+            continue;
+        }
+        violations.push(ParityViolation {
+            widget_id: entry.widget_id.clone(),
+            check: String::from("interactive_control_truncated"),
+            detail: format!("{} `{}` truncated its label `{}` (`V5.7`)", entry.role, entry.widget_id, entry.label),
+        });
+    }
+    violations
+}
+
+/// Enforce consistent form/inspector control label punctuation: interactive field controls must not
+/// carry trailing ASCII `:` or CJK `：` colons.
+#[must_use]
+pub fn check_control_labels_no_trailing_colon(meta: &FrameInspectMeta) -> Vec<ParityViolation> {
+    let mut violations = Vec::new();
+    for entry in &meta.entries {
+        if !entry.clipped_rect.is_positive() {
+            continue;
+        }
+        let role_lc = entry.role.to_ascii_lowercase();
+        if !matches!(role_lc.as_str(), "spinbutton" | "combobox" | "slider" | "switch" | "checkbox" | "radio") {
+            continue;
+        }
+        let trimmed = entry.label.trim();
+        if trimmed.ends_with(':') || trimmed.ends_with('：') {
+            violations.push(ParityViolation {
+                widget_id: entry.widget_id.clone(),
+                check: String::from("control_label_trailing_colon"),
+                detail: format!("{} `{}` label `{}` must not end with a trailing colon", entry.role, entry.widget_id, entry.label),
+            });
+        }
+    }
+    violations
+}

@@ -265,9 +265,43 @@ impl ResolvedAxis {
         Self::resolve_with_source(spec, orientation, axis_start_pt, axis_end_pt, DomainResolveSource::Bounds(data_bounds), warnings)
     }
 
-    /// Resolve an [`AxisSpec`] over an explicit point span `span_pt = (start_pt, end_pt)` using raw data samples.
+    /// Resolve an [`AxisSpec`] over an explicit point span `span_pt = (start_pt, end_pt)` using exact domain bounds.
     #[must_use]
+    pub(crate) fn resolve_exact(
+        spec: &AxisSpec,
+        orientation: AxisOrientation,
+        span_pt: (f64, f64),
+        exact_bounds: (f64, f64),
+        warnings: &mut Vec<ChartWarning>,
+    ) -> Self {
+        if spec.segments.len() <= 1 {
+            let (domain_min, domain_max) = resolve_exact_domain_with_warnings(spec, exact_bounds.0, exact_bounds.1, warnings);
+            let seg = spec.segments.first();
+            Self {
+                orientation,
+                segments: vec![ResolvedSegment {
+                    segment_index: 0,
+                    domain_min,
+                    domain_max,
+                    scale: seg.map_or(AxisScale::Linear, |s| s.scale),
+                    length_fraction: 1.0,
+                    span_start_pt: span_pt.0,
+                    span_end_pt: span_pt.1,
+                    major_tick_interval: seg.and_then(|s| s.major_tick_interval),
+                    minor_ticks_per_interval: seg.map_or(0, |s| s.minor_ticks_per_interval),
+                    auto_log_minor_ticks: seg.is_none_or(|s| s.auto_log_minor_ticks),
+                }],
+                breaks: Vec::new(),
+                axis_start_pt: span_pt.0,
+                axis_end_pt: span_pt.1,
+            }
+        } else {
+            Self::resolve_with_source(spec, orientation, span_pt.0, span_pt.1, DomainResolveSource::Bounds(Some(exact_bounds)), warnings)
+        }
+    }
+
     /// Resolve a segmented axis directly from raw data samples with explicit headroom and zero-inclusion rules.
+    #[must_use]
     pub fn resolve_from_samples(
         spec: &AxisSpec,
         orientation: AxisOrientation,
@@ -340,6 +374,68 @@ impl ResolvedAxis {
         }
 
         Self { orientation, segments: resolved, breaks, axis_start_pt, axis_end_pt }
+    }
+
+    /// Map `value` onto the first matching segment in transformed space, returning `(segment_index, coord_pt)`.
+    #[must_use]
+    pub(crate) fn map_strict_value(&self, value: f64) -> Option<(usize, f64)> {
+        for seg in &self.segments {
+            if let Some(pt) = seg.map_strict(value) {
+                return Some((seg.segment_index, pt));
+            }
+        }
+        None
+    }
+
+    /// Map `value` onto the nearest segment (clamping `NaN`, `±Inf`, and out-of-range values).
+    #[must_use]
+    pub(crate) fn map_clamped_to_nearest(&self, value: f64) -> (usize, f64, bool) {
+        if let Some((idx, pt)) = self.map_strict_value(value) {
+            return (idx, pt, false);
+        }
+        if value.is_nan() {
+            let first = self.segments.first();
+            return (first.map_or(0, |s| s.segment_index), first.map_or(0.0, |s| s.span_start_pt), true);
+        }
+        if value.is_infinite() {
+            // ±Inf clamps to the outermost segment end on that side.
+            let want_high = value > 0.0;
+            let pick = self.segments.iter().max_by(|a, b| {
+                let key = |s: &ResolvedSegment| if want_high { s.domain_min.max(s.domain_max) } else { -s.domain_min.min(s.domain_max) };
+                key(a).total_cmp(&key(b))
+            });
+            return match pick {
+                Some(seg) => {
+                    let bound = if want_high { seg.domain_min.max(seg.domain_max) } else { seg.domain_min.min(seg.domain_max) };
+                    let (pt, _) = seg.map_clamped(bound);
+                    (seg.segment_index, pt, true)
+                }
+                None => (0, 0.0, true),
+            };
+        }
+        let mut best_idx = 0;
+        let mut best_dist = f64::INFINITY;
+        for seg in &self.segments {
+            let seg_lo = seg.domain_min.min(seg.domain_max);
+            let seg_hi = seg.domain_min.max(seg.domain_max);
+            let d = if value < seg_lo {
+                (seg_lo - value).abs()
+            } else if value > seg_hi {
+                (value - seg_hi).abs()
+            } else {
+                0.0
+            };
+            if d < best_dist {
+                best_dist = d;
+                best_idx = seg.segment_index;
+            }
+        }
+        if let Some(seg) = self.segments.get(best_idx) {
+            let (pt, clipped) = seg.map_clamped(value);
+            (best_idx, pt, clipped)
+        } else {
+            (0, 0.0, true)
+        }
     }
 
     /// Map `value` onto the first matching segment, returning `None` if it falls in a break gap

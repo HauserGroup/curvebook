@@ -232,11 +232,11 @@ fn handle_schematic_toggle(app: &mut UiApp) -> Result<(), EngineError> {
 }
 
 fn set_one_way_method(app: &mut UiApp, method_name: &str) -> Result<(), EngineError> {
-    app.canvas_dialogs.edit_params.set_one_way_method_named(app.session.document(), method_name).map_err(conflict)
+    app.shell.canvas_dialogs.edit_params.set_one_way_method_named(app.session.document(), method_name).map_err(conflict)
 }
 
 fn handle_toggle_gg(app: &mut UiApp) -> Result<(), EngineError> {
-    app.canvas_dialogs.edit_params.toggle_geisser_greenhouse_for_doc(app.session.document()).map_err(conflict)
+    app.shell.canvas_dialogs.edit_params.toggle_geisser_greenhouse_for_doc(app.session.document()).map_err(conflict)
 }
 
 fn set_factorial_residual_cov(app: &mut UiApp, raw: &str) -> Result<(), EngineError> {
@@ -256,7 +256,7 @@ fn set_factorial_residual_cov(app: &mut UiApp, raw: &str) -> Result<(), EngineEr
 
 fn set_multiplicity_method(app: &mut UiApp, raw: &str) -> Result<(), EngineError> {
     let method = parse_mult_method(raw, app.canvas_dialogs.edit_params.control_column)?;
-    app.canvas_dialogs.edit_params.set_multiplicity_method_for_doc(app.session.document(), method).map_err(conflict)
+    app.shell.canvas_dialogs.edit_params.set_multiplicity_method_for_doc(app.session.document(), method).map_err(conflict)
 }
 
 fn step_multiplicity_threshold(app: &mut UiApp, delta: f64) {

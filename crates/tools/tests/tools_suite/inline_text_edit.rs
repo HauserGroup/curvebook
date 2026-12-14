@@ -190,3 +190,46 @@ fn copy_cut_paste_and_equals_script_shortcuts_work() {
     assert_eq!(session.handle_key(InlineTextKey::Char('='), cmd_only), InlineTextOutcome::Continue);
     assert!(session.has_style(StyleToggle::Subscript));
 }
+
+#[test]
+fn apply_style_patch_handles_selection_collapsed_caret_and_title_alignment() {
+    use curvebook_palette::Rgba8;
+    use curvebook_text::{TextBoxAlign, TextBoxStylePatch};
+
+    let target = InlineTextTarget::GraphTitle { sheet_id: SheetId::new("g-1") };
+    let mut session = InlineTextSession::start(target, "Dose-Response 4PL");
+
+    // Partial selection: highlight "4PL" (chars 14..17) and apply bold + blue color.
+    session.set_selection_chars(14, 17);
+    assert_eq!(session.selection_chars(), (14, 17));
+    session.apply_style_patch(12.0, &TextBoxStylePatch { toggle_bold: true, color: Some(Rgba8::rgb(0x00, 0x72, 0xB2)), ..Default::default() });
+    let partial_md = session.serialized_markup();
+    assert!(partial_md.contains("<color=\"#0072B2\"><b>4PL</b></color>"), "unexpected markup: {partial_md}");
+    assert!(partial_md.starts_with("Dose-Response "));
+
+    // Collapsed caret at end of non-empty title applies font/size/alignment across the whole title.
+    session.set_selection_chars(17, 17);
+    session.apply_style_patch(
+        12.0,
+        &TextBoxStylePatch {
+            font_family: Some(String::from("ChartSerif")),
+            font_size_pt: Some(15.0),
+            align: Some(TextBoxAlign::Left),
+            ..Default::default()
+        },
+    );
+    let styled_md = session.serialized_markup();
+    assert!(styled_md.starts_with("<align=\"left\">") && styled_md.ends_with("</align>"), "expected explicit left align: {styled_md}");
+    assert!(styled_md.contains("<font=\"ChartSerif\">"), "expected font tag: {styled_md}");
+    assert!(styled_md.contains("<scale=\"1.2500\">"), "expected 15/12 = 1.25 scale tag: {styled_md}");
+    assert!(session.is_dirty());
+
+    // Axis title rejects alignment patches and preserves UTF-8 char index round-trip.
+    let mut axis_session = InlineTextSession::start(InlineTextTarget::AxisTitle { sheet_id: SheetId::new("g-1"), axis: AxisKind::X }, "Dose (μM)");
+    assert!(!axis_session.supports_align());
+    axis_session.set_selection_chars(6, 8);
+    assert_eq!(axis_session.selection_chars(), (6, 8));
+    axis_session.apply_style_patch(10.0, &TextBoxStylePatch { align: Some(TextBoxAlign::Right), ..Default::default() });
+    assert_eq!(axis_session.align, None);
+    assert!(!axis_session.is_dirty());
+}

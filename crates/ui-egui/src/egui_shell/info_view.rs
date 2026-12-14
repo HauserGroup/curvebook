@@ -465,7 +465,7 @@ pub fn render_info_view_for_sheet(
     report.divider_rect_pt = divider_rect.is_positive().then_some(divider_rect);
     report.notes_rect_pt = notes_rect.is_positive().then_some(notes_rect);
 
-    ensure_solid_scrollbar_style(ui, tokens);
+    super::ui_kit::apply_platform_scroll_style(ui, tokens);
 
     // Left Pane (38%): Structured Constants Table with Hook Badges + Typed Inline Edit
     let pane_ctx = InfoPaneRenderCtx { app, doc, info, tokens, enabled };
@@ -1338,10 +1338,6 @@ fn paint_ellipsized_cell_text(ui: &egui::Ui, rect: Rect, text: &str, color: egui
 
 fn sanitize_split_ratio(ratio: f32) -> f32 {
     if ratio.is_finite() { ratio.clamp_or_lo(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO) } else { DEFAULT_SPLIT_RATIO }
-}
-
-fn ensure_solid_scrollbar_style(ui: &mut egui::Ui, tokens: &Tokens) {
-    super::ui_kit::apply_platform_scroll_style(ui, tokens);
 }
 
 #[cfg(test)]

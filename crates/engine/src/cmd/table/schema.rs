@@ -309,36 +309,24 @@ pub(super) fn parse_import_filter_val(val: Option<&Value>) -> Result<ImportFilte
     if let Ok(parsed) = deserialize_strict::<ImportFilterSpec>(v, "/filter") {
         return Ok(parsed);
     }
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct FilterObj {
-        row_start: Option<usize>,
-        row_end: Option<usize>,
-        col_start: Option<usize>,
-        col_end: Option<usize>,
-        row_window: Option<(usize, usize)>,
-        col_window: Option<(usize, usize)>,
-        decimate_every_k: Option<usize>,
-        unstack_group_column: Option<usize>,
-        parse_asterisk_exclusions: Option<bool>,
-        baseline: Option<(usize, BaselineOperation)>,
-        exclude_row_predicate: Option<String>,
-        row_match: Option<ColumnEqualsFilterSchema>,
-    }
-    let obj: FilterObj = deserialize_strict(v, "/filter")?;
+    let obj: ImportFilterSchema = deserialize_strict(v, "/filter")?;
     let mut filter = ImportFilterSpec::default();
     if let Some(rw) = obj.row_window {
-        filter.row_window = Some(rw);
+        filter.row_window = Some((rw[0], rw[1]));
     } else if obj.row_start.is_some() || obj.row_end.is_some() {
         filter.row_window = Some((obj.row_start.unwrap_or(0), obj.row_end.unwrap_or(usize::MAX)));
     }
     if let Some(cw) = obj.col_window {
-        filter.col_window = Some(cw);
+        filter.col_window = Some((cw[0], cw[1]));
     } else if obj.col_start.is_some() || obj.col_end.is_some() {
         filter.col_window = Some((obj.col_start.unwrap_or(0), obj.col_end.unwrap_or(usize::MAX)));
     }
     if let Some(k) = obj.decimate_every_k {
-        filter.decimate_every_k = Some(k.max(1));
+        if k == 0 {
+            return Err(EngineError::with_code(ErrorCode::BadInput, "`filter.decimate_every_k` must be >= 1")
+                .with_details(json!({ "pointer": "/filter/decimate_every_k" })));
+        }
+        filter.decimate_every_k = Some(k);
     }
     filter.unstack_group_column = obj.unstack_group_column;
     filter.parse_asterisk_exclusions = obj.parse_asterisk_exclusions.unwrap_or(true);
@@ -402,8 +390,7 @@ impl ColumnEqualsFilterSchema {
     }
 }
 
-#[derive(Debug, JsonSchema)]
-#[allow(dead_code)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ImportFilterSchema {
     /// First zero-based source row to include.
@@ -426,7 +413,8 @@ pub(crate) struct ImportFilterSchema {
     /// Interpret `*` suffix tokens as excluded cells.
     parse_asterisk_exclusions: Option<bool>,
     /// Optional ImportFilterSpec baseline tuple `[col, operation]`.
-    baseline: Option<Value>,
+    #[schemars(with = "Option<Value>")]
+    baseline: Option<(usize, BaselineOperation)>,
     /// Optional row-level exclusion predicate formula.
     exclude_row_predicate: Option<String>,
     /// Optional exact trimmed text-equality row filter targeting one zero-based column.

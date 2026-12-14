@@ -43,8 +43,7 @@ use crate::cmd::helpers::{
 use crate::cmd::params::deserialize_strict;
 use crate::cmd::project::{
     RecalcSummary, collect_all_sheet_ids, extract_source_label, merge_imported_document, merge_imported_document_with_remap,
-    next_collision_free_sheet_id, recalculate_dirty_with_links, recalculate_dirty_with_links_and_warnings, resolve_optional_merged_at,
-    stamp_document_origin,
+    next_collision_free_sheet_id, recalculate_dirty_with_links_and_warnings, resolve_optional_merged_at, stamp_document_origin,
 };
 use crate::services::finalize_promoted_imported_analyses;
 
@@ -1280,11 +1279,14 @@ fn import_prism_with_params(ctx: &mut Ctx<'_>, p: ImportPrismParams) -> Result<C
         .filter(|rs| !handled_ids.contains(&rs.id) && !matches!(rs.analysis.kind, AnalysisKind::ImportedSnapshot(_)) && !rs.is_imported())
         .map(|rs| rs.id.clone())
         .collect();
+    let mut recalc_link_warnings: Vec<String> = Vec::new();
     if !remaining_live_ids.is_empty() {
-        let recalc = recalculate_dirty_with_links(&mut ctx.session.doc, &remaining_live_ids, None, Some(ctx.cancelled))?;
+        let (recalc, link_warnings) =
+            recalculate_dirty_with_links_and_warnings(&mut ctx.session.doc, &remaining_live_ids, None, Some(ctx.cancelled))?;
         any_recalc = true;
         recalculated_sheets = recalculated_sheets.saturating_add(recalc.recalculated_sheets);
         refreshed_links = refreshed_links.saturating_add(recalc.refreshed_links);
+        recalc_link_warnings.extend(link_warnings);
         for failed in recalc.failed_result_sheets {
             if !failed_ids.contains(&failed.sheet_id) {
                 failed_ids.push(failed.sheet_id);
@@ -1314,6 +1316,7 @@ fn import_prism_with_params(ctx: &mut Ctx<'_>, p: ImportPrismParams) -> Result<C
     }
     let mut outcome = CommandOutcome::mutated("table.importPrism", message, payload);
     outcome.warnings = report.warnings.iter().map(format_import_warning_text).collect();
+    outcome.warnings.extend(recalc_link_warnings);
     Ok(outcome)
 }
 

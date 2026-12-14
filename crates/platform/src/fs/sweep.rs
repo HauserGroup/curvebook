@@ -95,7 +95,7 @@ pub fn is_pid_alive(pid: u32) -> Option<bool> {
         return Some(Path::new(&format!("/proc/{pid}")).exists());
     }
     let pid_str = pid.to_string();
-    for bin in ["/bin/kill", "/usr/bin/kill", "/run/current-system/sw/bin/kill", "/run/current-system/profile/bin/kill"] {
+    for bin in crate::process::UNIX_KILL_BINS {
         if !Path::new(bin).exists() {
             continue;
         }

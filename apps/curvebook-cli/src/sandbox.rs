@@ -80,12 +80,12 @@ impl PathResolver {
                 guard.inner().read_regular_file_bytes(&raw, max_bytes).map_err(|err| match err {
                     PlatformError::PathEscape { .. } => CliError::PathEscape(err.to_string()),
                     PlatformError::FileTooLarge { .. } => CliError::from(err),
-                    other => CliError::Runtime(format!("failed to read {label} `{}`: {other}", path.display())),
+                    other => CliError::with_context(other, &format!("failed to read {label} `{}`", path.display())),
                 })
             }
             Self::Unconstrained { .. } => curvebook_platform::fs::read_regular_file_bytes(path, max_bytes).map_err(|err| match err {
                 PlatformError::FileTooLarge { .. } => CliError::from(err),
-                other => CliError::Runtime(format!("failed to read {label} `{}`: {other}", path.display())),
+                other => CliError::with_context(other, &format!("failed to read {label} `{}`", path.display())),
             }),
         }
     }

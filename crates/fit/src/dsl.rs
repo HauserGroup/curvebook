@@ -55,7 +55,6 @@ pub(crate) use implicit::{enter_implicit_fit_budget, implicit_fit_budget_exceede
 pub use limits::MAX_DSL_PARAMETERS;
 pub(crate) use limits::{
     DEFAULT_MAX_EXPLICIT_VM_OPS_PER_FIT, DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT, DEFAULT_MAX_ODE_STEPS_PER_FIT, MAX_DSL_SOURCE_BYTES,
-    MAX_TOTAL_DATASET_INDICES,
 };
 pub use model::CompiledDslModel;
 pub use ode::integrate_rk45;
@@ -64,7 +63,7 @@ pub use ode::{OdeFitBudgetOverrideGuard, enter_ode_fit_budget_override};
 pub(crate) use ode::{enter_ode_fit_budget, ode_fit_budget_exceeded};
 pub(crate) use parser::parse_expr_collecting_locs;
 pub(crate) use statements::{
-    DslSection, expr_references_y, is_valid_ident, join_continued_lines, parse_dataset_prefix, parse_section_header, split_top_level_assignment,
+    DslSection, OdeDerivativeLhs, classify_ode_derivative_lhs, expr_references_y, is_valid_ident, preprocess_dsl_source, split_top_level_assignment,
 };
 #[doc(hidden)]
 pub use vm::{ExplicitFitBudgetOverrideGuard, enter_explicit_fit_budget_override};

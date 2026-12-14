@@ -296,7 +296,9 @@ mod desktop_host_tests {
         let dir = std::env::temp_dir().join(format!("cb-r036-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        Ok(dir)
+        // The exporter reports resolved target paths; hand out the canonical spelling so paths
+        // compare equal on hosts whose temp dir sits behind a symlink (macOS `/var`).
+        std::fs::canonicalize(&dir).map_err(|e| e.to_string())
     }
 
     /// `R0.36`: replacing files never moves the original away, so every replaced target exists at

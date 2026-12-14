@@ -11,15 +11,12 @@ mod sfnt_parse;
 
 pub use core14::core14_advance_em;
 pub(crate) use core14::is_wide_cjk;
-use core14::{core14_accented_latin_width_1000, core14_ascii_width_1000, core14_cyrillic_width_1000, core14_symbol_width_1000};
 pub use sfnt_builder::{build_minimal_truetype_font, build_symbol_fallback_truetype_font};
 pub(crate) use sfnt_parse::{SfntFaceMeta, TrueTypeFaceHeader, bundled_style_slot, inspect_sfnt_face_meta, next_font_cache_id};
 pub use sfnt_parse::{
     SfntVariationAxis, SfntVerticalMetricsEm, TrueTypeFont, TrueTypeFontInfo, parse_truetype_font_info, sfnt_variation_axes, sfnt_vertical_metrics_em,
 };
 
-#[cfg(test)]
-use curvebook_math::SafeClamp;
 use serde::{Deserialize, Serialize};
 
 use crate::BUNDLED_FONTS;
@@ -74,32 +71,6 @@ pub const fn script_baseline_offset_pt(script: SpanScript, base_size_pt: f64) ->
     }
 }
 
-/// Single-switch seam (`R32.1` -> `R32.2`): when `true`, characters covered by the
-/// Core-14 Symbol table (Greek and mathematical operators) read their advance widths from
-/// the active export font's `hmtx` table so scene compilation and every writer (including
-/// R32.2 Unicode `Type0` PDF fonts) share a single Greek/math width source.
-pub const USE_EXPORT_FONT_FOR_SYMBOL_WIDTHS: bool = true;
-
-/// Returns whether Symbol-range (Greek/math) advance widths should be read from the active
-/// export font rather than the Core-14 Symbol table (`R32.1` -> `R32.2` seam).
-#[must_use]
-pub const fn use_export_font_for_symbol_widths() -> bool {
-    USE_EXPORT_FONT_FOR_SYMBOL_WIDTHS
-}
-
-pub(crate) fn symbol_override_advance_em(ch: char) -> Option<f64> {
-    if use_export_font_for_symbol_widths() {
-        return None;
-    }
-    if core14_ascii_width_1000(ch, SpanWeight::Regular).is_some()
-        || core14_accented_latin_width_1000(ch, SpanWeight::Regular).is_some()
-        || core14_cyrillic_width_1000(ch, SpanWeight::Regular).is_some()
-    {
-        return None;
-    }
-    core14_symbol_width_1000(ch).map(|w| f64::from(w) / 1000.0)
-}
-
 /// Measure deterministic typographic bounds in PostScript points for `rich` at `font_size_pt`
 /// using [`ExportTypography::global_default`].
 ///
@@ -140,7 +111,7 @@ pub fn measure_text_pt_with_typography(
         let glyph_size = base_size * scale;
         let y_offset = script_baseline_offset_pt(span.script, base_size);
         let (asc_em, desc_em) = typography.primary_vertical_em(span.weight, span.slope);
-        let family = span_font_family_kind(span);
+        let family = span.font_family.as_deref().map_or(FontFamilyKind::UiSans, FontFamilyKind::from_family_name);
         max_ascent = max_ascent.max(-y_offset + asc_em * glyph_size);
         max_descent = max_descent.max(y_offset + desc_em * glyph_size);
 
@@ -194,22 +165,6 @@ pub fn char_advance_pt_with_typography(ch: char, font_size_pt: f64, weight: Span
     font_size_pt * char_advance_em_with_typography(ch, weight, slope, FontFamilyKind::UiSans, typography, &mut no_fallbacks)
 }
 
-fn span_font_family_kind(span: &RichSpan) -> FontFamilyKind {
-    let Some(raw) = span.font_family.as_deref() else {
-        return FontFamilyKind::UiSans;
-    };
-    let lower = raw.to_ascii_lowercase();
-    if lower.contains("mono") || lower.contains("courier") || lower.contains("consola") || lower.contains("menlo") || lower.contains("monaco") {
-        FontFamilyKind::UiMono
-    } else if lower.contains("sans") {
-        FontFamilyKind::UiSans
-    } else if lower.contains("serif") || lower.contains("times") || lower.contains("georgia") || lower.contains("cambria") {
-        FontFamilyKind::ScientificSerif
-    } else {
-        FontFamilyKind::UiSans
-    }
-}
-
 fn char_advance_em_with_typography(
     ch: char,
     weight: SpanWeight,
@@ -223,9 +178,6 @@ fn char_advance_em_with_typography(
     }
     if ch == '\t' {
         return 4.0 * char_advance_em_with_typography(' ', weight, slope, family, typography, fallbacks);
-    }
-    if let Some(sym_adv) = symbol_override_advance_em(ch) {
-        return sym_adv;
     }
     let (adv, source) = typography.resolve_advance_em(family, weight, slope, ch);
     if let Some(source) = source
@@ -414,39 +366,12 @@ pub fn reorder_rich_text_bidi_with_direction(rich: &RichText, base_dir: TextDire
     RichText::new(visual_spans)
 }
 
-pub(crate) fn char_advance_em_with_font(ch: char, weight: SpanWeight, slope: SpanSlope, bundled: Option<&TrueTypeFont<'_>>) -> f64 {
-    if matches!(ch, '\n' | '\r') || is_invisible_ignorable_char(ch) {
-        return 0.0;
-    }
-    if ch == '\t' {
-        return 4.0 * char_advance_em_with_font(' ', weight, slope, bundled);
-    }
-    if let Some(ttf) = bundled
-        && let Some(adv) = ttf.advance_em(ch)
-    {
-        return adv;
-    }
-    core14_advance_em(ch, weight, slope)
-}
-
-#[cfg(test)]
-fn font_vertical_em(bundled: Option<&TrueTypeFont<'_>>) -> (f64, f64) {
-    if let Some(ttf) = bundled {
-        let upem = f64::from(ttf.units_per_em());
-        if upem > 0.0 {
-            let asc = (f64::from(ttf.ascent()) / upem).clamp_or_lo(0.5, 1.2);
-            let desc = (-f64::from(ttf.descent()) / upem).clamp_or_lo(0.1, 0.6);
-            return (asc, desc);
-        }
-    }
-    (0.80, 0.20)
-}
-
 /// Return `true` when at least one valid bundled TrueType/OpenType font is compiled into
 /// [`BUNDLED_FONTS`].
 #[must_use]
 pub fn has_bundled_or_ttf_font() -> bool {
-    BUNDLED_FONTS.iter().any(|&(_, bytes)| TrueTypeFont::parse(bytes).is_some())
+    static HAS_FONT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HAS_FONT.get_or_init(|| BUNDLED_FONTS.iter().any(|&(_, bytes)| TrueTypeFont::parse(bytes).is_some()))
 }
 
 /// Standard macOS, Windows, and Linux CJK fallback font family names ordered by `locale`.

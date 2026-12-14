@@ -451,6 +451,18 @@ fn render_rail_icon_button(ui: &mut egui::Ui, app: &UiApp, spec: RailIconButtonS
             enabled,
         },
     );
+    if selected && enabled && !is_expand_toggle {
+        // Selected rail sections are toggles: fill plus a `1 pt` accent outline, like toolbar
+        // toggles and pickers.
+        crate::egui_shell::ui_kit::paint_rect_snapped(
+            ui.painter(),
+            rect,
+            CornerRadius::same(tokens.metrics.radius_md),
+            Color32::TRANSPARENT,
+            Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
     let fg = if !enabled {
         tokens.text_disabled
     } else if is_expand_toggle {

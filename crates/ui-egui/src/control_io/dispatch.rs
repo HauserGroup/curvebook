@@ -303,7 +303,7 @@ struct AtomicBatchRollbackState {
     active: bool,
     prev_tracker: Option<crate::BatchUndoTracker>,
     baseline_session: Option<Session>,
-    ui_shell: Option<crate::UiShellSnapshot>,
+    ui_shell: Option<crate::UiShellState>,
 }
 
 fn is_pure_engine_batch_step(cmd_id: &str) -> bool {

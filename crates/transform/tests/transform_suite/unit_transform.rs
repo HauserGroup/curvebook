@@ -8,7 +8,7 @@ use curvebook_doc::{
 use curvebook_transform::import::MAX_IMPORT_CELLS;
 use curvebook_transform::{
     AucOptions, BaselineKind, CurveSheetOp, DependencyTarget, DerivativeOrder, FormulaContext, FormulaValue, ImportPipelineOptions,
-    ImportSourcePayload, MathTransformOp, PruneMethod, ScalarEnv, SelectRule, SmoothMethod, TransformContext, TransformError,
+    ImportSourcePayload, MathTransformOp, PruneMethod, ScalarEnv, SelectRule, SmoothMethod, TransformContext, TransformError, XySimulationSpec,
     apply_curve_calculus_to_sheet, apply_import_link_pipeline, compute_auc, compute_auc_with_se, compute_sheet_auc, detect_link_cycles,
     differentiate_xy, eval_column_expr, eval_scalar_expr, evaluate_calculated_variables, evaluate_data_sheet_calculated_variables, evaluate_equation,
     evaluate_formula_for_sheet, execute_analysis_transform, execute_math_transform, execute_prune, execute_remove_baseline_kind, execute_select,
@@ -326,8 +326,17 @@ fn simulate_deterministic_equations_and_noise() {
     }
 
     let decay_p = vec![(String::from("y0"), 100.0), (String::from("k"), 0.2), (String::from("plateau"), 10.0)];
-    let s1 = simulate_xy_sheet("sim1", "Sim", 42, 10, 3, 0.0, 9.0, "exponential_decay", &decay_p, SimulationNoise::Gaussian { sd: 1.5 }).unwrap();
-    let s2 = simulate_xy_sheet("sim1", "Sim", 42, 10, 3, 0.0, 9.0, "exponential_decay", &decay_p, SimulationNoise::Gaussian { sd: 1.5 }).unwrap();
+    let decay_spec = XySimulationSpec {
+        row_count: 10,
+        replicates: 3,
+        x_min: 0.0,
+        x_max: 9.0,
+        equation_id: "exponential_decay",
+        parameters: &decay_p,
+        noise: SimulationNoise::Gaussian { sd: 1.5 },
+    };
+    let s1 = simulate_xy_sheet("sim1", "Sim", 42, &decay_spec).unwrap();
+    let s2 = simulate_xy_sheet("sim1", "Sim", 42, &decay_spec).unwrap();
     assert_eq!(s1, s2);
 
     let spec = TransformAnalysisSpec::Simulate {

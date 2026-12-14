@@ -5,9 +5,9 @@ use read_fonts::{CollectionRef, FontData, FontRead, FontRef, TTCHeader};
 use serde::{Deserialize, Serialize};
 
 use crate::EXPORT_FONTS;
-use crate::glyph_paths::{GlyphOutlineCmd, materialize_unit_em_outline};
+use crate::glyph_paths::GlyphOutlineCmd;
 use crate::markup::{SpanSlope, SpanWeight};
-use crate::metrics::{TrueTypeFont, bundled_style_slot, core14_advance_em, inspect_sfnt_face_meta, is_combining_mark, is_invisible_ignorable_char};
+use crate::metrics::{TrueTypeFont, bundled_style_slot, core14_advance_em, inspect_sfnt_face_meta};
 
 use super::{FontBytes, FontFamilyKind, FontSourceTier, LoadedFontFace, SystemFontSet, append_faces_from_bytes, build_loaded_face};
 
@@ -319,17 +319,7 @@ impl ExportTypography {
         origin_y_pt: f64,
         font_size_pt: f64,
     ) -> Option<(Vec<GlyphOutlineCmd>, f64)> {
-        let face = self.primary_loaded_face(weight, slope)?;
-        let (gid, face_adv_em) = face.lookup_char(ch)?;
-        let unit_cmds = SystemFontSet::cached_unit_em_outline(gid, face)?;
-        let visible = !ch.is_whitespace() && !ch.is_control() && !is_invisible_ignorable_char(ch);
-        if visible && unit_cmds.is_empty() {
-            return None;
-        }
-        let slant = slope == SpanSlope::Italic && !face.meta.is_italic;
-        let cmds = materialize_unit_em_outline(&unit_cmds, origin_x_pt, origin_y_pt, font_size_pt, slant)?;
-        let adv_em = if is_combining_mark(ch) || is_invisible_ignorable_char(ch) || ch.is_control() { 0.0 } else { face_adv_em };
-        Some((cmds, adv_em))
+        self.primary_loaded_face(weight, slope)?.outline_char(ch, slope, origin_x_pt, origin_y_pt, font_size_pt)
     }
 
     pub(crate) const fn runtime_dir_fonts(&self) -> &SystemFontSet {

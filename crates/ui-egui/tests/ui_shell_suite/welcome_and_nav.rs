@@ -992,7 +992,13 @@ fn r1_s11_12_bracket_pointer_drag_resolves_real_category_slots() -> TestRes {
         800.0,
         |ui, meta, (ap, vw, ints, rect)| {
             let tokens = Tokens::for_mode(ap.theme.mode);
-            let ctx = CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: false };
+            let ctx = CanvasViewContext {
+                tokens: &tokens,
+                enabled: true,
+                pane_focused: true,
+                is_secondary_split: false,
+                preserve_inline_text_session: false,
+            };
             *rect = render_canvas_view(ui, ap, vw, ctx, meta, ints).paper_rect_pt;
         },
     );
@@ -1127,7 +1133,8 @@ fn fa_sec13_11_live_egui_shell_enables_newcombe_wilson_when_odds_ratio_active() 
         )
         .with_result("res-cont", "res-cont", "cont-1", AnalysisKind::Contingency(cont), |_| {})
         .into_app();
-    app.canvas_dialogs.open_edit_parameters(&app.document().clone(), &SheetId::from("res-cont"));
+    let __doc_snap = app.document().clone();
+    app.canvas_dialogs.open_edit_parameters(&__doc_snap, &SheetId::from("res-cont"));
 
     for (disable_ratios, expect_enabled) in [(false, true), (true, false)] {
         if disable_ratios {

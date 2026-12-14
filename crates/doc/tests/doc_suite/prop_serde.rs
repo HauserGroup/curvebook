@@ -150,11 +150,7 @@ fn invalid_confidence_levels_rejected_on_json_deserialize() {
     }
 }
 
-#[test]
-fn full_project_document_covers_all_eight_archetypes_specs_results_graphs_layouts_and_palette() {
-    let mut proj = ProjectDocument::new("Comprehensive Schema Project").unwrap();
-
-    // InfoSheet
+fn fixture_info_sheet() -> InfoSheet {
     let mut info = InfoSheet::new_preseeded("info-1", "Lab Notes").unwrap();
     info.set_constant("HotNM", ConstantValue::Number(2.5), Some(String::from("nM"))).unwrap();
     info.set_constant("Operator", ConstantValue::Text(String::from("Dr. Ada")), None).unwrap();
@@ -162,8 +158,10 @@ fn full_project_document_covers_all_eight_archetypes_specs_results_graphs_layout
     info.notes_markdown = String::from("# Assay\nAll controls verified.");
     info.color_tag = Some(Rgba8::rgb(0x00, 0x72, 0xB2));
     info.floating_notes.push(FloatingNote::new("note-info", RectPt::new(10.0, 20.0, 150.0, 80.0), "Pinned note"));
-    proj.add_info_sheet(info).unwrap();
+    info
+}
 
+fn fixture_add_all_eight_archetype_sheets(proj: &mut ProjectDocument) -> DataSheet {
     // 1. XY
     let mut xy =
         XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSdN }, SubcolumnMode::RawReplicates(3), 2, 3).unwrap();
@@ -237,7 +235,10 @@ fn full_project_document_covers_all_eight_archetypes_specs_results_graphs_layout
     let nest_tbl = NestedTable::new(2, 3, 4).unwrap();
     proj.add_data_sheet(DataSheet::new("ds-nest", "Nested", TableArchetype::Nested(nest_tbl)).unwrap()).unwrap();
 
-    // Analyses & ResultSheet
+    xy_sheet
+}
+
+fn fixture_result_sheet() -> ResultSheet {
     let mut sim_spec = AnalysisSpec::new(
         "res-sim",
         "ds-xy",
@@ -308,10 +309,11 @@ fn full_project_document_covers_all_eight_archetypes_specs_results_graphs_layout
         explanation: String::from("No evidence of non-normality."),
         remediation: None,
     });
-    proj.add_result_sheet(res_sheet).unwrap();
+    res_sheet
+}
 
-    // GraphSheet covering palette, axis scales, GDOs, multivariate, brackets, annotations
-    let mut gsheet = GraphSheet::new_uninitialized_for_data("graph-1", &xy_sheet).unwrap();
+fn fixture_graph_sheet(xy_sheet: &DataSheet) -> GraphSheet {
+    let mut gsheet = GraphSheet::new_uninitialized_for_data("graph-1", xy_sheet).unwrap();
     gsheet.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Volcano);
     gsheet.spec.palette = PaletteId::PaulTolVibrant;
     gsheet.spec.x_axis = AxisSpec {
@@ -409,9 +411,10 @@ fn full_project_document_covers_all_eight_archetypes_specs_results_graphs_layout
         bordered: true,
     });
     gsheet.spec.legend = LegendSpec { visible: true, position_pt: Some((220.0, 30.0)), bordered: true, ..LegendSpec::default() };
-    proj.add_graph_sheet(gsheet).unwrap();
+    gsheet
+}
 
-    // LayoutSheet
+fn fixture_layout_sheet() -> LayoutSheet {
     let mut lspec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
     lspec.unit = PhysicalUnit::Millimeters;
     lspec.panel_badges = PanelBadgeStyle::LowerCaseLetters;
@@ -437,27 +440,11 @@ fn full_project_document_covers_all_eight_archetypes_specs_results_graphs_layout
         bounds_pt: RectPt::new(10.0, 180.0, 200.0, 40.0),
         font_size_pt: 10.0,
     });
-    proj.add_layout_sheet(LayoutSheet::new("layout-1", "Main Figure", lspec).unwrap()).unwrap();
+    LayoutSheet::new("layout-1", "Main Figure", lspec).unwrap()
+}
 
-    assert_json_roundtrip(&proj);
-
-    // Palette standalone types
-    assert_json_roundtrip(&Rgba8::BLACK.to_linear());
-    assert_json_roundtrip(&Rgba8::BLACK.to_oklab());
-    assert_json_roundtrip(&Rgba8::BLACK.to_oklch());
-    assert_json_roundtrip(&Cmyk::from_srgb(Rgba8::rgb(12, 34, 56)));
-    assert_json_roundtrip(&CategoricalPalette::custom("MyPalette", vec![Rgba8::WHITE]));
-    assert_json_roundtrip(&ColormapId::Cividis);
-    assert_json_roundtrip(&CvdKind::Tritanopia);
-    assert_json_roundtrip(&SummaryMeasure::GeometricMean);
-    assert_json_roundtrip(&PartsOfWholeLayout::Pie);
-    assert_json_roundtrip(&PartsOfWholeLayout::Donut);
-    assert_json_roundtrip(&PartsOfWholeLayout::StackedFractionBar);
-    assert_json_roundtrip(&SizePt::default());
-    assert_json_roundtrip(&NoteId::new("note-1"));
-
-    // Exercise additional AnalysisKind variants to ensure every nested enum serializes cleanly.
-    let extra_analyses = [
+fn fixture_extra_analysis_kinds() -> Vec<AnalysisKind> {
+    vec![
         AnalysisKind::Transform(TransformAnalysisSpec::Math {
             x_transform: Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-9 }),
             y_transform: Some(MathTransformPreset::LinearScale { slope: 2.0, intercept: -1.0 }),
@@ -570,8 +557,36 @@ fn full_project_document_covers_all_eight_archetypes_specs_results_graphs_layout
             comparison: Some(ModelComparisonSpec::Aicc { alternative_equation_id: String::from("three_pl") }),
             ..NonlinearFitSpec::new("four_pl")
         })),
-    ];
-    for kind in extra_analyses {
+    ]
+}
+
+#[test]
+fn full_project_document_covers_all_eight_archetypes_specs_results_graphs_layouts_and_palette() {
+    let mut proj = ProjectDocument::new("Comprehensive Schema Project").unwrap();
+    proj.add_info_sheet(fixture_info_sheet()).unwrap();
+    let xy_sheet = fixture_add_all_eight_archetype_sheets(&mut proj);
+    proj.add_result_sheet(fixture_result_sheet()).unwrap();
+    proj.add_graph_sheet(fixture_graph_sheet(&xy_sheet)).unwrap();
+    proj.add_layout_sheet(fixture_layout_sheet()).unwrap();
+
+    assert_json_roundtrip(&proj);
+
+    // Palette standalone types
+    assert_json_roundtrip(&Rgba8::BLACK.to_linear());
+    assert_json_roundtrip(&Rgba8::BLACK.to_oklab());
+    assert_json_roundtrip(&Rgba8::BLACK.to_oklch());
+    assert_json_roundtrip(&Cmyk::from_srgb(Rgba8::rgb(12, 34, 56)));
+    assert_json_roundtrip(&CategoricalPalette::custom("MyPalette", vec![Rgba8::WHITE]));
+    assert_json_roundtrip(&ColormapId::Cividis);
+    assert_json_roundtrip(&CvdKind::Tritanopia);
+    assert_json_roundtrip(&SummaryMeasure::GeometricMean);
+    assert_json_roundtrip(&PartsOfWholeLayout::Pie);
+    assert_json_roundtrip(&PartsOfWholeLayout::Donut);
+    assert_json_roundtrip(&PartsOfWholeLayout::StackedFractionBar);
+    assert_json_roundtrip(&SizePt::default());
+    assert_json_roundtrip(&NoteId::new("note-1"));
+
+    for kind in fixture_extra_analysis_kinds() {
         assert_json_roundtrip(&kind);
     }
 }

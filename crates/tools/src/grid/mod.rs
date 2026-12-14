@@ -6,7 +6,7 @@ mod clipboard;
 mod quick_stats;
 
 use crate::{finite_non_neg, finite_or_zero};
-use clipboard::{build_exclude_box_intent, format_cell_display};
+use clipboard::{build_exclude_box_intent, format_cell_display, validate_tsv_clipboard};
 pub use clipboard::{format_cell_tsv_token, format_grid_tsv, format_selection_tsv, parse_tsv_clipboard};
 pub use quick_stats::SelectionQuickStats;
 
@@ -32,6 +32,7 @@ const DEFAULT_COL_WIDTH_PX: f64 = 96.0;
 const ROW_NUMBER_GUTTER_WIDTH_PX: f64 = 48.0;
 const ROW_TITLE_DEFAULT_WIDTH_PX: f64 = 112.0;
 const MAX_CLIPBOARD_CELLS: usize = curvebook_doc::MAX_ROWS;
+const MAX_CLIPBOARD_BYTES: usize = 16 * 1024 * 1024;
 
 const fn default_decimal_separator() -> char {
     '.'
@@ -248,6 +249,7 @@ pub enum GridNavAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GridToolError {
     ClipboardTooLarge { cell_count: usize, max: usize },
+    ClipboardBytesTooLarge { byte_len: usize, max_bytes: usize },
     EmptyClipboard,
     NoSelection,
 }
@@ -257,6 +259,9 @@ impl fmt::Display for GridToolError {
         match self {
             Self::ClipboardTooLarge { cell_count, max } => {
                 write!(f, "clipboard paste contains {cell_count} cells, exceeding cap {max}")
+            }
+            Self::ClipboardBytesTooLarge { byte_len, max_bytes } => {
+                write!(f, "clipboard paste payload is {byte_len} bytes, exceeding cap {max_bytes}")
             }
             Self::EmptyClipboard => f.write_str("clipboard payload contains no cells"),
             Self::NoSelection => f.write_str("no active grid selection"),
@@ -829,7 +834,7 @@ impl GridToolState {
         intents
     }
 
-    /// Parse TSV clipboard text and emit a `table.paste` command intent anchored at `active`/`anchor`.
+    /// Validate TSV clipboard text and emit a `table.paste` command intent anchored at `active`/`anchor`.
     pub fn emit_paste_intent(
         &mut self,
         sheet_id: &SheetId,
@@ -837,10 +842,7 @@ impl GridToolState {
         transpose: bool,
         parse_asterisk_exclusions: bool,
     ) -> Result<ToolCommandIntent, GridToolError> {
-        let cells = parse_tsv_clipboard(raw_tsv, self.decimal_separator, parse_asterisk_exclusions)?;
-        if cells.is_empty() {
-            return Err(GridToolError::EmptyClipboard);
-        }
+        validate_tsv_clipboard(raw_tsv)?;
         let anchor = self.active.or(self.anchor).unwrap_or_default();
         let intent = ToolCommandIntent::new(
             "table.paste",

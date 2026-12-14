@@ -1327,13 +1327,7 @@ pub(crate) fn render_trailing_studio_with_cache(
             );
             FormCtx::workspace(ui, ctx_in.tokens, meta).record_response(
                 &hdr_region,
-                "inspector.panel_header",
-                "region",
-                hdr_label,
-                None,
-                None,
-                ctx_in.enabled,
-                None,
+                crate::egui_shell::FrameInspectEntryInput::new("inspector.panel_header", "region", hdr_label).enabled(ctx_in.enabled),
             );
             crate::egui_shell::ui_kit::register_pane_header_rect(ui.ctx(), header_rect);
 
@@ -1371,16 +1365,11 @@ pub(crate) fn render_trailing_studio_with_cache(
             } else {
                 t_resp
             };
-            FormCtx::workspace(&mut hdr_ui, ctx_in.tokens, meta).record_visible_ellipsized(
+            FormCtx::workspace(&mut hdr_ui, ctx_in.tokens, meta).record_visible(
                 &t_resp,
-                "inspector.surface_title",
-                "heading",
-                &title_owned,
-                None,
-                Some(json!(surface.slug())),
-                true,
-                None,
-                elided,
+                crate::egui_shell::FrameInspectEntryInput::new("inspector.surface_title", "heading", &title_owned)
+                    .value(Some(json!(surface.slug())))
+                    .ellipsized(elided),
             );
 
             hdr_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1636,13 +1625,10 @@ fn render_trailing_dock_splitter(ui: &mut egui::Ui, ctx_in: TrailingStudioContex
 
         FormCtx::new(ui, ctx_in.tokens, meta, ZLayer::SplitHandle).record_response(
             &resp,
-            "inspector.dock_splitter",
-            "splitter",
-            splitter_label,
-            None,
-            Some(json!({ "width_pt": ctx_in.layout.trailing_dock_w_pt })),
-            enabled,
-            (!enabled).then_some(tr(ctx_in.tokens.locale, "studio.disabled.modal_dialog_active")),
+            crate::egui_shell::FrameInspectEntryInput::new("inspector.dock_splitter", "splitter", splitter_label)
+                .value(Some(json!({ "width_pt": ctx_in.layout.trailing_dock_w_pt })))
+                .enabled(enabled)
+                .disabled_reason((!enabled).then_some(tr(ctx_in.tokens.locale, "studio.disabled.modal_dialog_active"))),
         );
     });
 }

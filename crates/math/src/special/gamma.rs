@@ -26,7 +26,7 @@ static ZETA_MINUS_ONE: OnceLock<[f64; 32]> = OnceLock::new();
 static FACTORIAL_TABLE: OnceLock<[f64; 171]> = OnceLock::new();
 static LN_FACTORIAL_TABLE: OnceLock<[f64; 171]> = OnceLock::new();
 
-fn zeta_minus_one_table() -> &'static [f64; 32] {
+pub(crate) fn zeta_minus_one_table() -> &'static [f64; 32] {
     ZETA_MINUS_ONE.get_or_init(|| {
         let mut table = [0.0_f64; 32];
         for (idx, slot) in table.iter_mut().enumerate() {
@@ -116,15 +116,15 @@ pub fn deviance_bd0(x: f64, np: f64) -> f64 {
     let diff_s = (x - np) / m;
     let x_s = x / m;
     let sum_s = x_s + np / m;
-    if diff_s.abs() < 0.1 * sum_s {
+    if diff_s.abs() < 0.45 * sum_s {
         let v = diff_s / sum_s;
         let v2 = v * v;
         let mut s = diff_s * v;
         let mut ej = 2.0 * x_s * v * v2;
-        for j in 1..40_u32 {
+        for j in 1..64_u32 {
             let term = ej / f64::from(2 * j + 1);
             let next = s + term;
-            if (next - s).abs() <= 0.5 * f64::EPSILON * s.abs() {
+            if term.abs() <= 0.25 * f64::EPSILON * next.abs() {
                 return (m * next).max(0.0);
             }
             s = next;

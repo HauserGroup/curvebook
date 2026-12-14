@@ -73,6 +73,8 @@ impl Default for SvgExportOptions {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SvgError {
     InvalidScene { message: String },
+    ResourceLimit { message: String },
+    EncodingFailed { message: String },
     ValidationFailed { message: String },
 }
 
@@ -80,6 +82,8 @@ impl std::fmt::Display for SvgError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidScene { message } => write!(f, "invalid scene for SVG export: {message}"),
+            Self::ResourceLimit { message } => write!(f, "SVG export resource limit exceeded: {message}"),
+            Self::EncodingFailed { message } => write!(f, "SVG asset encoding failed: {message}"),
             Self::ValidationFailed { message } => write!(f, "SVG validation failed: {message}"),
         }
     }
@@ -243,9 +247,9 @@ impl<'a> SvgRenderCtx<'a> {
             .len()
             .checked_add(self.defs_estimated_bytes)
             .and_then(|n| n.checked_add(additional_bytes))
-            .ok_or_else(|| SvgError::InvalidScene { message: String::from("SVG output byte length overflows usize") })?;
+            .ok_or_else(|| SvgError::ResourceLimit { message: String::from("SVG output byte length overflows usize") })?;
         if projected > self.max_output_bytes {
-            return Err(SvgError::InvalidScene {
+            return Err(SvgError::ResourceLimit {
                 message: format!("SVG output size {projected} bytes exceeds maximum {} bytes", self.max_output_bytes),
             });
         }
@@ -258,11 +262,11 @@ impl<'a> SvgRenderCtx<'a> {
             return Err(SvgError::InvalidScene { message: String::from("invalid raster image pixel buffer in SVG scene") });
         }
         if w > MAX_IMAGE_DIM_PX || h > MAX_IMAGE_DIM_PX {
-            return Err(SvgError::InvalidScene { message: format!("SVG raster image dimension {w}x{h} exceeds maximum {MAX_IMAGE_DIM_PX}px") });
+            return Err(SvgError::ResourceLimit { message: format!("SVG raster image dimension {w}x{h} exceeds maximum {MAX_IMAGE_DIM_PX}px") });
         }
         let px_count_u64 = u64::from(w) * u64::from(h);
         if px_count_u64 > MAX_IMAGE_PIXELS {
-            return Err(SvgError::InvalidScene {
+            return Err(SvgError::ResourceLimit {
                 message: format!("SVG raster image pixel count {px_count_u64} exceeds maximum {MAX_IMAGE_PIXELS}"),
             });
         }
@@ -355,15 +359,12 @@ fn render_svg_with_bundled_fonts(scene: &ChartScene, options: &SvgExportOptions,
 }
 
 fn scene_id_prefix(scene: &ChartScene) -> String {
+    use curvebook_chart::scene::{FNV1A_64_OFFSET_BASIS, fnv1a_64_step};
     struct SceneHasher(u64, String);
     impl SceneHasher {
         fn feed(&mut self, bytes: &[u8]) {
-            for &b in bytes {
-                self.0 ^= u64::from(b);
-                self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
-            }
-            self.0 ^= 0xff;
-            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+            self.0 = fnv1a_64_step(self.0, bytes);
+            self.0 = fnv1a_64_step(self.0, &[0xff]);
         }
         fn feed_f64(&mut self, v: f64) {
             // Quantize to 1e-3 pt (matching SVG coordinate precision) so 1-ULP
@@ -380,7 +381,7 @@ fn scene_id_prefix(scene: &ChartScene) -> String {
             self.1 = buf;
         }
     }
-    let mut h = SceneHasher(0xcbf2_9ce4_8422_2325, String::new());
+    let mut h = SceneHasher(FNV1A_64_OFFSET_BASIS, String::new());
     h.feed(scene.sheet_id.as_bytes());
     h.feed(scene.title.as_bytes());
     h.feed_f64(scene.width_pt);
@@ -594,7 +595,7 @@ fn render_svg_core(
         return Err(SvgError::InvalidScene { message: String::from("scene dimensions must be finite and positive") });
     }
     if scene.primitives.len() > MAX_SVG_PRIMITIVES {
-        return Err(SvgError::InvalidScene {
+        return Err(SvgError::ResourceLimit {
             message: format!("SVG scene primitive count {} exceeds maximum {MAX_SVG_PRIMITIVES}", scene.primitives.len()),
         });
     }
@@ -698,7 +699,7 @@ fn render_svg_core(
     )?;
     let final_len = out.len().saturating_add(ctx.body.len()).saturating_add("</svg>\n".len());
     if final_len > max_output_bytes {
-        return Err(SvgError::InvalidScene { message: format!("SVG output size {final_len} bytes exceeds maximum {max_output_bytes} bytes") });
+        return Err(SvgError::ResourceLimit { message: format!("SVG output size {final_len} bytes exceeds maximum {max_output_bytes} bytes") });
     }
     out.push_str(&ctx.body);
     out.push_str("</svg>\n");

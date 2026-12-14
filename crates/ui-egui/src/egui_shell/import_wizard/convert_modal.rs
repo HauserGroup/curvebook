@@ -36,7 +36,7 @@ fn bordered_choice_pill(ui: &mut Ui, tokens: &crate::egui_shell::Tokens, label: 
     resp
 }
 
-pub(super) fn render_convert_archetype_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, body_h: f32) {
+pub(super) fn render_convert_archetype_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, body_h: f32) {
     let app = cx.app;
     let tokens = cx.tokens;
     let meta = &mut *cx.meta;

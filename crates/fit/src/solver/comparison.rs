@@ -16,7 +16,7 @@ use curvebook_doc::{
 use crate::diagnostics::{compare_models_aicc, compare_models_f_test, compare_models_lrt, compare_models_lrt_deviance, compute_information_criteria};
 use crate::error::{FitError, FitStatus};
 use crate::library::{NestingRelation, ParametricModel, builtin_nesting_relation, get_builtin_model};
-use crate::solver::fit::{fit_nonlinear, fit_nonlinear_cancellable};
+use crate::solver::fit::{fit_nonlinear, fit_nonlinear_cancellable, preprocess_datasets};
 use crate::solver::identifiability::is_fit_well_defined;
 use crate::solver::inference::{compare_poisson_aicc, information_criteria_from_poisson_ll};
 use crate::solver::layout::check_fit_abort;
@@ -1245,21 +1245,8 @@ pub fn compare_vs_horizontal_line(
     {
         let set: BTreeSet<usize> = rout.outlier_indices.iter().copied().collect();
         Some(remove_union_outliers(datasets, config, &set)?)
-    } else if config.replicate_fit_mode == ReplicateFitMode::RowMeansOnly || config.x_range_filter.is_some() || config.y_range_filter.is_some() {
-        let mut copy = datasets.to_vec();
-        if config.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
-            if config.method == FitMethod::PoissonDeviance {
-                collapse_datasets_to_row_means_preserving_n(&mut copy);
-            } else {
-                collapse_datasets_to_row_means(&mut copy);
-            }
-        }
-        if config.x_range_filter.is_some() || config.y_range_filter.is_some() {
-            filter_datasets_by_range(&mut copy, config.x_range_filter, config.y_range_filter);
-        }
-        Some(copy)
     } else {
-        None
+        preprocess_datasets(datasets, config)
     };
     let active_datasets = cleaned_storage.as_deref().unwrap_or(datasets);
     let null_model = HorizontalLineModel;

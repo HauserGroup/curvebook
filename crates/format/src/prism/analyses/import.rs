@@ -410,15 +410,27 @@ pub(super) fn load_three_hop_view_table(
     rs_uid: &str,
     warnings: Option<&mut BoundedImportWarnings>,
 ) -> Result<Option<ResolvedViewTable>, FormatError> {
+    let rs_loc = format!("analyses/{analysis_uid}/result_sheets/{rs_uid}");
     let rs_path = match id_index.find_analysis_result_sheet_json(analysis_uid, rs_uid) {
         IdLookup::Found(p) => p,
-        IdLookup::Missing => return Ok(None),
+        IdLookup::Missing => {
+            if let Some(w) = warnings {
+                w.push_with(|| {
+                    ImportWarning::new(
+                        ImportWarningKind::MissingMetadata,
+                        rs_loc.clone(),
+                        format!("missing result sheet JSON for `{rs_uid}`; skipping tab"),
+                    )
+                });
+            }
+            return Ok(None);
+        }
         IdLookup::Ambiguous(candidates) => {
             if let Some(w) = warnings {
                 w.push_with(|| {
                     ImportWarning::new(
                         ImportWarningKind::MissingMetadata,
-                        format!("analyses/{analysis_uid}/result_sheets/{rs_uid}"),
+                        rs_loc.clone(),
                         format!("ambiguous result sheet `{rs_uid}` ({} candidates); skipping tab", candidates.len()),
                     )
                 });
@@ -427,49 +439,206 @@ pub(super) fn load_three_hop_view_table(
         }
     };
     let Some(rs_bytes) = zip_index.read_entry(&rs_path)? else {
+        if let Some(w) = warnings {
+            w.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    rs_path.clone(),
+                    format!("could not read result sheet JSON `{rs_path}` for `{rs_uid}`; skipping tab"),
+                )
+            });
+        }
         return Ok(None);
     };
     let rs_val = match parse_bounded_json_outcome(&rs_bytes) {
         BoundedJsonOutcome::Value(v) => v,
         BoundedJsonOutcome::BudgetExceeded(err) => return Err(err),
-        BoundedJsonOutcome::SyntaxOrType(_) => return Ok(None),
+        BoundedJsonOutcome::SyntaxOrType(err) => {
+            if let Some(w) = warnings {
+                w.push_with(|| {
+                    ImportWarning::new(
+                        ImportWarningKind::UnsupportedChunk,
+                        rs_path.clone(),
+                        format!("malformed result sheet JSON for `{rs_uid}`: {err}; skipping tab"),
+                    )
+                });
+            }
+            return Ok(None);
+        }
     };
     let Some(rs_obj) = rs_val.as_object().cloned() else {
+        if let Some(w) = warnings {
+            w.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::UnsupportedChunk,
+                    rs_path.clone(),
+                    format!("result sheet JSON for `{rs_uid}` is not an object; skipping tab"),
+                )
+            });
+        }
         return Ok(None);
     };
     let Some(view_uid) = rs_obj.get("dataSheet").and_then(serde_json::Value::as_str).filter(|s| !s.trim().is_empty()) else {
+        if let Some(w) = warnings {
+            w.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    rs_path.clone(),
+                    format!("result sheet `{rs_uid}` is missing a `dataSheet` reference; skipping tab"),
+                )
+            });
+        }
         return Ok(None);
     };
 
-    let IdLookup::Found(view_sheet_path) = id_index.find_data_sheet_json(view_uid) else {
-        return Ok(None);
+    let view_sheet_path = match id_index.find_data_sheet_json(view_uid) {
+        IdLookup::Found(p) => p,
+        IdLookup::Missing => {
+            if let Some(w) = warnings {
+                w.push_with(|| {
+                    ImportWarning::new(
+                        ImportWarningKind::MissingMetadata,
+                        rs_loc.clone(),
+                        format!("missing view sheet JSON `{view_uid}` referenced by result sheet `{rs_uid}`; skipping tab"),
+                    )
+                });
+            }
+            return Ok(None);
+        }
+        IdLookup::Ambiguous(candidates) => {
+            if let Some(w) = warnings {
+                w.push_with(|| {
+                    ImportWarning::new(
+                        ImportWarningKind::MissingMetadata,
+                        rs_loc.clone(),
+                        format!("ambiguous view sheet JSON `{view_uid}` ({} candidates) for result sheet `{rs_uid}`; skipping tab", candidates.len()),
+                    )
+                });
+            }
+            return Ok(None);
+        }
     };
     let Some(view_bytes) = zip_index.read_entry(&view_sheet_path)? else {
+        if let Some(w) = warnings {
+            w.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    view_sheet_path.clone(),
+                    format!("could not read view sheet JSON `{view_sheet_path}` for result sheet `{rs_uid}`; skipping tab"),
+                )
+            });
+        }
         return Ok(None);
     };
     let view_val = match parse_bounded_json_outcome(&view_bytes) {
         BoundedJsonOutcome::Value(v) => v,
         BoundedJsonOutcome::BudgetExceeded(err) => return Err(err),
-        BoundedJsonOutcome::SyntaxOrType(_) => return Ok(None),
+        BoundedJsonOutcome::SyntaxOrType(err) => {
+            if let Some(w) = warnings {
+                w.push_with(|| {
+                    ImportWarning::new(
+                        ImportWarningKind::UnsupportedChunk,
+                        view_sheet_path.clone(),
+                        format!("malformed view sheet JSON `{view_uid}` for result sheet `{rs_uid}`: {err}; skipping tab"),
+                    )
+                });
+            }
+            return Ok(None);
+        }
     };
     let Some(view_sheet) = ExternalDataSheetJson::from_json(&view_val) else {
+        if let Some(w) = warnings {
+            w.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::UnsupportedChunk,
+                    view_sheet_path.clone(),
+                    format!("unsupported view sheet schema `{view_uid}` for result sheet `{rs_uid}`; skipping tab"),
+                )
+            });
+        }
         return Ok(None);
     };
     let Some(table_uid) = view_sheet.table.uid.as_deref() else {
+        if let Some(w) = warnings {
+            w.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    view_sheet_path.clone(),
+                    format!("view sheet `{view_uid}` for result sheet `{rs_uid}` is missing `table.uid`; skipping tab"),
+                )
+            });
+        }
         return Ok(None);
     };
-    let IdLookup::Found(csv_path) = id_index.find_table_csv(table_uid) else {
-        return Ok(None);
+    let csv_path = match id_index.find_table_csv(table_uid) {
+        IdLookup::Found(p) => p,
+        IdLookup::Missing => {
+            if let Some(w) = warnings {
+                w.push_with(|| {
+                    ImportWarning::new(
+                        ImportWarningKind::MissingMetadata,
+                        rs_loc.clone(),
+                        format!("missing cached result CSV for table `{table_uid}` (result sheet `{rs_uid}`); skipping tab"),
+                    )
+                });
+            }
+            return Ok(None);
+        }
+        IdLookup::Ambiguous(candidates) => {
+            if let Some(w) = warnings {
+                w.push_with(|| {
+                    ImportWarning::new(
+                        ImportWarningKind::MissingMetadata,
+                        rs_loc.clone(),
+                        format!(
+                            "ambiguous cached result CSV for table `{table_uid}` ({} candidates, result sheet `{rs_uid}`); skipping tab",
+                            candidates.len()
+                        ),
+                    )
+                });
+            }
+            return Ok(None);
+        }
     };
     let Some(csv_bytes) = zip_index.read_entry(&csv_path)? else {
+        if let Some(w) = warnings {
+            w.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    csv_path.clone(),
+                    format!("could not read cached result CSV `{csv_path}` for result sheet `{rs_uid}`; skipping tab"),
+                )
+            });
+        }
         return Ok(None);
     };
     let Ok(csv_text) = std::str::from_utf8(&csv_bytes) else {
+        if let Some(w) = warnings {
+            w.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::UnsupportedChunk,
+                    csv_path.clone(),
+                    format!("cached result CSV `{csv_path}` for result sheet `{rs_uid}` is not valid UTF-8; skipping tab"),
+                )
+            });
+        }
         return Ok(None);
     };
     let opts = CsvOptions { header_rows: 0, parse_asterisk_exclusions: false, ..CsvOptions::csv() };
-    let Ok(records) = parse_delimited_records(csv_text, &opts) else {
-        return Ok(None);
+    let records = match parse_delimited_records(csv_text, &opts) {
+        Ok(records) => records,
+        Err(err) => {
+            if let Some(w) = warnings {
+                w.push_with(|| {
+                    ImportWarning::new(
+                        ImportWarningKind::UnsupportedChunk,
+                        csv_path.clone(),
+                        format!("could not parse cached result CSV `{csv_path}` for result sheet `{rs_uid}`: {err}; skipping tab"),
+                    )
+                });
+            }
+            return Ok(None);
+        }
     };
     Ok(Some(ResolvedViewTable { rs_obj, view_sheet, records }))
 }

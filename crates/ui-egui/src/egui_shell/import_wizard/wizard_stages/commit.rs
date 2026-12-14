@@ -12,7 +12,7 @@ use super::super::{ImportModalCtx, PendingImportWizardCommit};
 use super::preview::{prepare_wizard_import_data, serialize_grid_for_import};
 use super::steps::sync_wizard_filter_from_drafts;
 
-pub(in crate::egui_shell::import_wizard) fn commit_wizard_import(cx: &mut ImportModalCtx<'_>) {
+pub(in crate::egui_shell::import_wizard) fn commit_wizard_import(cx: &mut ImportModalCtx<'_, '_>) {
     sync_wizard_filter_from_drafts(cx.wiz.to_mut(), &cx.state.wizard);
     if cx.wiz.origin_kind == ImportOriginKind::XlsxWorkbook {
         let commit_wiz = cx.wiz.as_ref().clone();

@@ -2,7 +2,6 @@
 //! before/after paired lines, and auto-stacked collision-free significance brackets.
 
 mod brackets_cld;
-mod horizontal;
 mod items;
 
 use curvebook_doc::{
@@ -12,7 +11,7 @@ use curvebook_doc::{
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::sum::SummaryMoments;
-use curvebook_palette::{LineDashStyle, MarkerStyle, Rgba8};
+use curvebook_palette::{MarkerStyle, Rgba8};
 use curvebook_stats::column::summarize_pre_summarized_points;
 
 use crate::xy::is_log_like;
@@ -23,15 +22,14 @@ pub(crate) use items::{
     emit_replicate_dots_oriented, render_box_whisker_obs, render_floating_bar_bounds, render_violin_obs,
 };
 
-use brackets_cld::{count_active_brackets, item_summary_value, render_pairwise_brackets_oriented};
-use horizontal::compile_horizontal_column_or_grouped;
+use brackets_cld::{count_active_brackets, item_summary_value, render_cld_labels_oriented, render_pairwise_brackets_oriented};
 use items::{ItemRenderFlags, render_before_after_connectors_oriented, render_single_item_oriented};
 
 use crate::scene::{ChartError, ChartScene, ChartWarning, SourceCellId};
 use crate::xy::{
-    ChromeAxes, LegendItem, SegmentedAxis, YTickMarginLayout, compute_central_tendency, compute_raw_error_bounds, configure_plot_rect_for_y_ticks,
+    ChromeAxes, SegmentedAxis, YTickMarginLayout, compute_central_tendency, compute_raw_error_bounds, configure_plot_rect_for_y_ticks,
     estimate_categorical_x_extra_bottom_pt, estimate_y_preview_span, preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome_full,
-    render_legend_and_annotations, resolve_data_sheet, summarize_subcells,
+    render_legend_and_annotations_with_offset, resolve_data_sheet, summarize_subcells,
 };
 
 #[derive(Debug, Clone)]
@@ -71,10 +69,9 @@ struct CategorySlotItem {
 
 /// Rendered slot geometry bound used by CLD label and pairwise comparison bracket layout.
 ///
-/// In vertical orientation, `x_pt` is the horizontal category coordinate and `top_y_pt` is the
-/// topmost visual extent (smaller `y` is higher). In horizontal orientation, `x_pt` stores the
-/// vertical category coordinate (`y_pt`) and `top_y_pt` stores the rightmost visual extent
-/// (`right_x_pt`).
+/// `cat_pt` is the screen coordinate along the category axis (`x` in vertical orientation, `y` in
+/// horizontal orientation). `val_ext_pt` is the farthest visual extent along the value axis
+/// (topmost `y` in vertical orientation, rightmost `x` in horizontal orientation).
 #[derive(Debug, Clone)]
 pub(crate) struct RenderedSlotBound {
     pub(crate) group_key: usize,
@@ -82,8 +79,8 @@ pub(crate) struct RenderedSlotBound {
     pub(crate) alt_label: String,
     pub(crate) row_label: Option<String>,
     pub(crate) col_label: String,
-    pub(crate) x_pt: f64,
-    pub(crate) top_y_pt: f64,
+    pub(crate) cat_pt: f64,
+    pub(crate) val_ext_pt: f64,
 }
 
 #[derive(Default)]
@@ -136,6 +133,206 @@ fn bracket_headroom_fraction(active_bracket_est: usize, has_cld: bool, legacy_v1
     if has_cld { if active_bracket_est > 0 { (bracket_headroom + 0.05).min(0.30) } else { 0.12 } } else { bracket_headroom }
 }
 
+struct HorizontalPlotLayout<'a> {
+    has_y2: bool,
+    legend_reserve: Option<crate::scales::AutoLegendReserve>,
+    tick_positions: &'a [(f64, String)],
+    active_bracket_est: usize,
+    has_cld: bool,
+}
+
+fn configure_horizontal_plot_rect(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    scene: &mut ChartScene,
+    layout: HorizontalPlotLayout<'_>,
+    typography: &curvebook_text::ExportTypography,
+) -> f64 {
+    configure_plot_rect_for_y_ticks(
+        graph,
+        Some(doc),
+        scene,
+        &YTickMarginLayout { has_y2: layout.has_y2, legend_reserve: layout.legend_reserve, y_ticks: layout.tick_positions, ..Default::default() },
+        typography,
+    );
+    let has_y_title = !graph.spec.y_axis.title.trim().is_empty();
+    let max_cat_w_pt = layout
+        .tick_positions
+        .iter()
+        .map(|(_, lbl)| curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(lbl), 8.0, typography, None).width_pt)
+        .fold(0.0_f64, f64::max);
+    if max_cat_w_pt > 0.0 {
+        let min_left = if has_y_title { 28.0 + max_cat_w_pt + 10.0 } else { 14.0 + max_cat_w_pt + 8.0 };
+        let right = scene.plot_rect_pt.right();
+        let max_left = (scene.width_pt * 0.42).min((right - 40.0).max(scene.plot_rect_pt.x));
+        let new_left = scene.plot_rect_pt.x.max(min_left).min(max_left);
+        scene.plot_rect_pt.x = new_left;
+        scene.plot_rect_pt.width = (right - new_left).max(40.0);
+    }
+    let extra_right = (if layout.active_bracket_est > 0 { ((layout.active_bracket_est.min(4) as f64) * 18.0).min(72.0) } else { 0.0 })
+        + if layout.has_cld { 24.0 } else { 0.0 };
+    if extra_right > 0.0 {
+        let shrink = extra_right.min((scene.plot_rect_pt.width - 40.0).max(0.0));
+        scene.plot_rect_pt.width -= shrink;
+        shrink
+    } else {
+        0.0
+    }
+}
+
+struct VerticalPlotLayout<'a> {
+    has_y2: bool,
+    top_extra_pt: f64,
+    legend_reserve: Option<crate::scales::AutoLegendReserve>,
+    tick_positions: &'a [(f64, String)],
+    val_vals: &'a [f64],
+    include_zero: bool,
+    headroom: f64,
+}
+
+fn configure_vertical_plot_rect(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    scene: &mut ChartScene,
+    layout: VerticalPlotLayout<'_>,
+    typography: &curvebook_text::ExportTypography,
+) {
+    let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, layout.top_extra_pt);
+    let y_preview_axis = SegmentedAxis::build(
+        &graph.spec.y_axis,
+        crate::scales::AxisOrientation::Vertical,
+        y_prev_bot,
+        y_prev_top,
+        layout.val_vals,
+        layout.include_zero,
+        layout.headroom,
+    );
+    let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis, typography);
+    let mut y_margin_layout = YTickMarginLayout {
+        has_y2: layout.has_y2,
+        top_bracket_extra_pt: layout.top_extra_pt,
+        legend_reserve: layout.legend_reserve,
+        y_ticks: &y_preview_ticks,
+        ..Default::default()
+    };
+    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &y_margin_layout, typography);
+    let cat_x_extra_bottom = estimate_categorical_x_extra_bottom_pt(graph, doc, scene.plot_rect_pt.width, layout.tick_positions, typography);
+    if cat_x_extra_bottom > 0.0 {
+        y_margin_layout.extra_bottom_pt = cat_x_extra_bottom;
+        configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &y_margin_layout, typography);
+    }
+}
+
+struct OrientedAxisDomains<'a> {
+    is_horizontal: bool,
+    has_y2: bool,
+    cat_vals: &'a [f64],
+    val_vals: &'a [f64],
+    y2_vals: &'a [f64],
+    include_zero: bool,
+    headroom: f64,
+}
+
+fn build_oriented_axes(
+    graph: &GraphSheet,
+    r: crate::scene::RectPt,
+    domains: &OrientedAxisDomains<'_>,
+) -> (SegmentedAxis, SegmentedAxis, Option<SegmentedAxis>) {
+    if domains.is_horizontal {
+        let x_axis = SegmentedAxis::build(
+            &graph.spec.x_axis,
+            crate::scales::AxisOrientation::Horizontal,
+            r.x,
+            r.right(),
+            domains.val_vals,
+            domains.include_zero,
+            domains.headroom,
+        );
+        let y_axis =
+            SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, domains.cat_vals, false, 0.0);
+        let y2_axis = domains.has_y2.then(|| {
+            let y2_spec = graph.spec.y2_axis.clone().unwrap_or_else(|| AxisSpec::linear("Y2"));
+            SegmentedAxis::build(&y2_spec, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, domains.cat_vals, false, 0.0)
+        });
+        (x_axis, y_axis, y2_axis)
+    } else {
+        let x_axis =
+            SegmentedAxis::build(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r.x, r.right(), domains.cat_vals, false, 0.0);
+        let y_axis = SegmentedAxis::build(
+            &graph.spec.y_axis,
+            crate::scales::AxisOrientation::Vertical,
+            r.bottom(),
+            r.y,
+            domains.val_vals,
+            domains.include_zero,
+            domains.headroom,
+        );
+        let y2_axis = domains.has_y2.then(|| {
+            let y2_spec = graph.spec.y2_axis.clone().unwrap_or_else(|| AxisSpec::linear("Y2"));
+            let source = if domains.y2_vals.is_empty() { domains.val_vals } else { domains.y2_vals };
+            SegmentedAxis::build(&y2_spec, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, source, domains.include_zero, domains.headroom)
+        });
+        (x_axis, y_axis, y2_axis)
+    }
+}
+
+fn emit_excluded_category_points(
+    scene: &mut ChartScene,
+    items: &[CategorySlotItem],
+    axes: ConnectorAxes<'_>,
+    is_horizontal: bool,
+    marker_diameter_pt: f64,
+) {
+    let r = scene.plot_rect_pt;
+    let excl_marker = crate::excluded_point_marker_style(marker_diameter_pt);
+    for item in items {
+        if item.excluded_values.is_empty() {
+            continue;
+        }
+        let Some((_, cat_pt)) = axes.x.map_value(item.x_pos) else {
+            continue;
+        };
+        let target_val = if !is_horizontal && item.bind_to_right_y2 { axes.y2.unwrap_or(axes.y) } else { axes.y };
+        for &val in &item.excluded_values {
+            if let Some((_, val_pt)) = target_val.map_value(val) {
+                let pt = if is_horizontal { crate::scene::PointPt::new(val_pt, cat_pt) } else { crate::scene::PointPt::new(cat_pt, val_pt) };
+                crate::markers::emit_marker(&mut scene.primitives, pt, &excl_marker, Some(r));
+            }
+        }
+    }
+}
+
+fn render_non_connector_items(
+    scene: &mut ChartScene,
+    override_idx: &crate::PointOverrideIndex,
+    items: &mut [CategorySlotItem],
+    axes: ConnectorAxes<'_>,
+    flags: ItemRenderFlags,
+    bounds: &mut Vec<RenderedSlotBound>,
+) {
+    let r = scene.plot_rect_pt;
+    let mut stacks = StackAccum::default();
+    let default_val_ext = if flags.is_horizontal { r.x } else { r.bottom() };
+    for item in items {
+        if matches!(item.gdo, GraphicalDataObject::BeforeAfterLines { .. }) {
+            continue;
+        }
+        let target_val = if !flags.is_horizontal && item.bind_to_right_y2 { axes.y2.unwrap_or(axes.y) } else { axes.y };
+        let val_ext = render_single_item_oriented(scene, override_idx, item, axes.x, target_val, &mut stacks, flags);
+        if let Some((_, cat_pt)) = axes.x.map_value(item.x_pos) {
+            bounds.push(RenderedSlotBound {
+                group_key: item.group_key,
+                label: item.match_label.clone(),
+                alt_label: item.alt_label.clone(),
+                row_label: item.row_label.clone(),
+                col_label: item.col_label.clone(),
+                cat_pt,
+                val_ext_pt: val_ext.unwrap_or(default_val_ext),
+            });
+        }
+    }
+}
+
 pub(crate) fn compile_column_or_grouped_graph_with_typography(
     graph: &GraphSheet,
     doc: &ProjectDocument,
@@ -148,9 +345,7 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
             .warnings
             .push(ChartWarning::new("missing_source_sheet", format!("primary data sheet '{}' not found", graph.spec.primary_source_sheet_id)));
     }
-    if matches!(graph.spec.orientation, CartesianOrientation::Horizontal) {
-        return compile_horizontal_column_or_grouped(graph, doc, scene, primary_opt, typography);
-    }
+    let is_horizontal = matches!(graph.spec.orientation, CartesianOrientation::Horizontal);
 
     let has_y2 = graph.spec.y2_axis.is_some()
         || graph.spec.series.iter().any(|s| s.bind_to_right_y2)
@@ -176,8 +371,12 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
     let resolved_cld = resolve_cld_overlay(graph, doc, &slot_metas, &mut scene.warnings);
     let style = crate::resolve_figure_style(doc, &graph.spec);
     let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let bracket_margin_pt = bracket_top_margin_pt(active_bracket_est, legacy_v1, scene.height_pt);
-    let cld_margin_pt = if resolved_cld.is_some() { cld_reserved_top_margin_pt(&graph.spec) } else { 0.0 };
+    let top_extra_pt = if is_horizontal {
+        0.0
+    } else {
+        bracket_top_margin_pt(active_bracket_est, legacy_v1, scene.height_pt)
+            + if resolved_cld.is_some() { cld_reserved_top_margin_pt(&graph.spec) } else { 0.0 }
+    };
     let legend_items = primary_opt.map(|primary| build_legend_items(graph, primary)).unwrap_or_default();
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
     let legend_reserve = crate::scales::auto_legend_reserve(
@@ -188,133 +387,128 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
         crate::scales::LegendReserveCanvas { canvas_w_pt: scene.width_pt, canvas_h_pt: scene.height_pt, has_y2 },
         typography,
     );
-    let Some(primary) = primary_opt else {
-        configure_plot_rect_for_y_ticks(
+
+    let applied_extra_right = if is_horizontal {
+        configure_horizontal_plot_rect(
             graph,
-            Some(doc),
+            doc,
             scene,
-            &YTickMarginLayout { has_y2, top_bracket_extra_pt: bracket_margin_pt + cld_margin_pt, legend_reserve, ..Default::default() },
+            HorizontalPlotLayout { has_y2, legend_reserve, tick_positions: &tick_positions, active_bracket_est, has_cld: resolved_cld.is_some() },
             typography,
-        );
+        )
+    } else {
+        0.0
+    };
+
+    let Some(primary) = primary_opt else {
+        if !is_horizontal {
+            configure_plot_rect_for_y_ticks(
+                graph,
+                Some(doc),
+                scene,
+                &YTickMarginLayout { has_y2, top_bracket_extra_pt: top_extra_pt, legend_reserve, ..Default::default() },
+                typography,
+            );
+        }
         render_empty_axes(graph, doc, scene, has_y2, typography);
         return Ok(());
     };
 
-    let (x_vals, y_vals, y2_vals) = collect_domain_values(graph, &mut items, &tick_positions, &mut scene.warnings);
+    if is_horizontal && items.iter().any(|it| it.bind_to_right_y2) {
+        scene.warnings.push(ChartWarning::new(
+            "horizontal_y2_unsupported",
+            "right Y2 series binding is not supported in horizontal orientation; plotted against horizontal value axis",
+        ));
+    }
+
+    let (cat_vals, mut val_vals, y2_vals) = collect_domain_values(graph, &mut items, &tick_positions, &mut scene.warnings);
+    if is_horizontal {
+        val_vals.extend(y2_vals.iter().copied());
+    }
     if matches!(graph.spec.grouped_arrangement, GroupedArrangement::Superimposed) {
         prepare_superimposed_items(&mut items);
     }
 
-    let include_zero_y = items.iter().any(|it| matches!(it.gdo, GraphicalDataObject::BarWithReplicates { .. }));
-    let headroom = bracket_headroom_fraction(active_bracket_est, resolved_cld.is_some(), legacy_v1);
-    let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, bracket_margin_pt + cld_margin_pt);
-    let y_preview_axis = SegmentedAxis::build(&graph.spec.y_axis, y_prev_bot, y_prev_top, &y_vals, include_zero_y, headroom);
-    let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis, typography);
-    let mut y_margin_layout = YTickMarginLayout {
-        has_y2,
-        top_bracket_extra_pt: bracket_margin_pt + cld_margin_pt,
-        legend_reserve,
-        y_ticks: &y_preview_ticks,
-        ..Default::default()
+    let include_zero = items.iter().any(|it| matches!(it.gdo, GraphicalDataObject::BarWithReplicates { .. }));
+    let headroom = if is_horizontal {
+        if active_bracket_est > 0 || resolved_cld.is_some() { 0.14 } else { 0.05 }
+    } else {
+        bracket_headroom_fraction(active_bracket_est, resolved_cld.is_some(), legacy_v1)
     };
-    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &y_margin_layout, typography);
-    let cat_x_extra_bottom = estimate_categorical_x_extra_bottom_pt(graph, doc, scene.plot_rect_pt.width, &tick_positions, typography);
-    if cat_x_extra_bottom > 0.0 {
-        y_margin_layout.extra_bottom_pt = cat_x_extra_bottom;
-        configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &y_margin_layout, typography);
+    if !is_horizontal {
+        configure_vertical_plot_rect(
+            graph,
+            doc,
+            scene,
+            VerticalPlotLayout { has_y2, top_extra_pt, legend_reserve, tick_positions: &tick_positions, val_vals: &val_vals, include_zero, headroom },
+            typography,
+        );
     }
     let r = scene.plot_rect_pt;
-    let x_axis = SegmentedAxis::build(&graph.spec.x_axis, r.x, r.right(), &x_vals, false, 0.0);
-    let y_axis = SegmentedAxis::build(&graph.spec.y_axis, r.bottom(), r.y, &y_vals, include_zero_y, headroom);
-    let y2_axis = if has_y2 {
-        let y2_spec = graph.spec.y2_axis.clone().unwrap_or_else(|| curvebook_doc::AxisSpec::linear("Y2"));
-        let source = if y2_vals.is_empty() { &y_vals } else { &y2_vals };
-        Some(SegmentedAxis::build(&y2_spec, r.bottom(), r.y, source, include_zero_y, headroom))
-    } else {
-        None
-    };
+    let (x_axis, y_axis, y2_axis) = build_oriented_axes(
+        graph,
+        r,
+        &OrientedAxisDomains { is_horizontal, has_y2, cat_vals: &cat_vals, val_vals: &val_vals, y2_vals: &y2_vals, include_zero, headroom },
+    );
 
-    let cat_ticks_opt = if tick_positions.is_empty() { None } else { Some(tick_positions.as_slice()) };
+    let cat_ticks_opt = (!tick_positions.is_empty()).then_some(tick_positions.as_slice());
     render_cartesian_chrome_full(
         scene,
         graph,
         doc,
-        &ChromeAxes { x: &x_axis, y: &y_axis, y2: y2_axis.as_ref(), cat_x: cat_ticks_opt, cat_y: None },
+        &ChromeAxes {
+            x: &x_axis,
+            y: &y_axis,
+            y2: y2_axis.as_ref(),
+            cat_x: if is_horizontal { None } else { cat_ticks_opt },
+            cat_y: if is_horizontal { cat_ticks_opt } else { None },
+        },
         typography,
     );
 
+    let (cat_axis, val_axis) = if is_horizontal { (&y_axis, &x_axis) } else { (&x_axis, &y_axis) };
     let override_idx = crate::PointOverrideIndex::new(&graph.spec);
     let mut bounds: Vec<RenderedSlotBound> = Vec::with_capacity(items.len());
-    let connector_axes = ConnectorAxes { x: &x_axis, y: &y_axis, y2: y2_axis.as_ref() };
-    render_before_after_connectors_oriented(scene, &override_idx, primary, &items, connector_axes, &mut bounds, false);
+    let connector_axes = ConnectorAxes { x: cat_axis, y: val_axis, y2: if is_horizontal { None } else { y2_axis.as_ref() } };
+    render_before_after_connectors_oriented(scene, &override_idx, primary, &items, connector_axes, &mut bounds, is_horizontal);
 
-    // Track cumulative positive/negative stack heights per row for Stacked arrangement.
-    let mut stacks = StackAccum::default();
-
-    for item in &mut items {
-        if matches!(item.gdo, GraphicalDataObject::BeforeAfterLines { .. }) {
-            continue;
-        }
-        let target_y = if item.bind_to_right_y2 { y2_axis.as_ref().unwrap_or(&y_axis) } else { &y_axis };
-        let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-        let top_y = render_single_item_oriented(
-            scene,
-            &override_idx,
-            item,
-            &x_axis,
-            target_y,
-            &mut stacks,
-            ItemRenderFlags { is_horizontal: false, legacy_v1 },
-        );
-        if let Some((_, x_pt)) = x_axis.map_value(item.x_pos) {
-            bounds.push(RenderedSlotBound {
-                group_key: item.group_key,
-                label: item.match_label.clone(),
-                alt_label: item.alt_label.clone(),
-                row_label: item.row_label.clone(),
-                col_label: item.col_label.clone(),
-                x_pt,
-                top_y_pt: top_y.unwrap_or(r.bottom()),
-            });
-        }
-    }
+    let item_legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    render_non_connector_items(
+        scene,
+        &override_idx,
+        &mut items,
+        ConnectorAxes { x: cat_axis, y: val_axis, y2: y2_axis.as_ref() },
+        ItemRenderFlags { is_horizontal, legacy_v1: item_legacy_v1 },
+        &mut bounds,
+    );
 
     if crate::should_draw_excluded_points(&graph.spec) {
-        let style = crate::resolve_figure_style(doc, &graph.spec);
-        let excl_marker = crate::excluded_point_marker_style(style.marker_diameter_pt);
-        for item in &items {
-            if item.excluded_values.is_empty() {
-                continue;
-            }
-            let Some((_, x_pt)) = x_axis.map_value(item.x_pos) else {
-                continue;
-            };
-            let target_y = if item.bind_to_right_y2 { y2_axis.as_ref().unwrap_or(&y_axis) } else { &y_axis };
-            for &val in &item.excluded_values {
-                if let Some((_, y_pt)) = target_y.map_value(val) {
-                    crate::markers::emit_marker(&mut scene.primitives, crate::scene::PointPt::new(x_pt, y_pt), &excl_marker, Some(r));
-                }
-            }
-        }
+        emit_excluded_category_points(
+            scene,
+            &items,
+            ConnectorAxes { x: cat_axis, y: val_axis, y2: y2_axis.as_ref() },
+            is_horizontal,
+            style.marker_diameter_pt,
+        );
     }
 
     if let Some(cld) = &resolved_cld {
-        render_cld_labels(scene, graph, cld, &mut bounds, typography);
+        render_cld_labels_oriented(scene, graph, cld, &mut bounds, is_horizontal, typography);
     }
     if draw_brackets {
-        render_pairwise_brackets_oriented(scene, graph, doc, &bounds, false, typography);
+        render_pairwise_brackets_oriented(scene, graph, doc, &bounds, is_horizontal, typography);
     }
-    render_legend_and_annotations(scene, graph, doc, &legend_items, typography)?;
+    let _ = render_legend_and_annotations_with_offset(scene, graph, doc, &legend_items, applied_extra_right, typography)?;
     Ok(())
 }
 
 fn render_empty_axes(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene, has_y2: bool, typography: &curvebook_text::ExportTypography) {
     let r = scene.plot_rect_pt;
-    let x_axis = SegmentedAxis::build(&graph.spec.x_axis, r.x, r.right(), &[0.0, 1.0], false, 0.0);
-    let y_axis = SegmentedAxis::build(&graph.spec.y_axis, r.bottom(), r.y, &[0.0, 1.0], false, 0.0);
+    let x_axis = SegmentedAxis::build(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r.x, r.right(), &[0.0, 1.0], false, 0.0);
+    let y_axis = SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, &[0.0, 1.0], false, 0.0);
     let y2_axis = if has_y2 {
         let y2_spec = graph.spec.y2_axis.clone().unwrap_or_else(|| curvebook_doc::AxisSpec::linear("Y2"));
-        Some(SegmentedAxis::build(&y2_spec, r.bottom(), r.y, &[0.0, 1.0], false, 0.0))
+        Some(SegmentedAxis::build(&y2_spec, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, &[0.0, 1.0], false, 0.0))
     } else {
         None
     };
@@ -1199,17 +1393,7 @@ const fn gdo_summary_measure(gdo: &GraphicalDataObject) -> SummaryMeasure {
     }
 }
 
-fn data_set_title(archetype: &TableArchetype, data_set_index: usize) -> Option<String> {
-    let title = match archetype {
-        TableArchetype::Column(t) => t.data_sets.get(data_set_index).map(|ds| ds.title.as_str()),
-        TableArchetype::Nested(t) => t.groups.get(data_set_index).map(|g| g.title.as_str()),
-        TableArchetype::Contingency(t) => t.data_sets.get(data_set_index).map(|ds| ds.title.as_str()),
-        _ => None,
-    }?;
-    (!title.trim().is_empty()).then(|| title.to_owned())
-}
-
-fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet) -> Vec<LegendItem> {
+fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet) -> Vec<crate::scales::LegendEntry> {
     if !matches!(sheet.archetype, TableArchetype::Grouped(_)) && graph.spec.series.len() <= 1 {
         return Vec::new();
     }
@@ -1230,7 +1414,7 @@ fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet) -> V
                     return None;
                 }
                 let style = resolve_series_style(graph, c);
-                Some(legend_item_from_gdo(label, &style.gdo))
+                Some(crate::scales::annotations::entry_from_gdo(label, &style.gdo, graph.spec.palette.color_at(c)))
             })
             .collect();
     }
@@ -1243,50 +1427,19 @@ fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet) -> V
             if (!s.show_raw_data && s.regression_overlay.is_none()) || s.legend_label.as_ref().is_some_and(|l| l.trim().is_empty()) {
                 return None;
             }
-            let label =
-                s.legend_label.clone().or_else(|| data_set_title(&sheet.archetype, s.data_set_index)).unwrap_or_else(|| format!("Group {}", idx + 1));
+            let label = s
+                .legend_label
+                .clone()
+                .or_else(|| {
+                    crate::scales::annotations::data_set_title(&sheet.archetype, s.data_set_index).filter(|t| !t.trim().is_empty()).map(str::to_owned)
+                })
+                .unwrap_or_else(|| format!("Group {}", idx + 1));
             if label.trim().is_empty() {
                 return None;
             }
-            Some(legend_item_from_gdo(label, &s.gdo))
+            Some(crate::scales::annotations::entry_from_gdo(label, &s.gdo, graph.spec.palette.color_at(idx)))
         })
         .collect()
-}
-
-fn legend_item_from_gdo(label: String, gdo: &GraphicalDataObject) -> LegendItem {
-    match gdo {
-        GraphicalDataObject::BarWithReplicates { fill_color, border_color, .. }
-        | GraphicalDataObject::FloatingBar { fill_color, border_color, .. } => LegendItem {
-            label,
-            marker: None,
-            line_color: None,
-            line_dash: LineDashStyle::Solid,
-            swatch_fill: Some(*fill_color),
-            swatch_border: Some(*border_color),
-        },
-        GraphicalDataObject::BoxAndWhisker { fill_color, stroke_color, .. } | GraphicalDataObject::Violin { fill_color, stroke_color, .. } => {
-            LegendItem {
-                label,
-                marker: None,
-                line_color: None,
-                line_dash: LineDashStyle::Solid,
-                swatch_fill: Some(*fill_color),
-                swatch_border: Some(*stroke_color),
-            }
-        }
-        GraphicalDataObject::AlignedDotPlot { marker, .. } => {
-            LegendItem { label, marker: Some(*marker), line_color: None, line_dash: LineDashStyle::Solid, swatch_fill: None, swatch_border: None }
-        }
-        GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => LegendItem {
-            label,
-            marker: *marker,
-            line_color: Some(*line_color),
-            line_dash: LineDashStyle::Solid,
-            swatch_fill: None,
-            swatch_border: None,
-        },
-        _ => LegendItem { label, marker: None, line_color: None, line_dash: LineDashStyle::Solid, swatch_fill: None, swatch_border: None },
-    }
 }
 
 #[cfg(test)]

@@ -75,7 +75,9 @@ fn read_u64_le(bytes: &[u8], offset: usize) -> Option<u64> {
     Some(u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7]))
 }
 
-fn has_zip64_eocd_sentinel(bytes: &[u8]) -> bool {
+/// Whether the standard EOCD at the end of `bytes` carries a ZIP64 sentinel (`0xFFFF`/`0xFFFF_FFFF`) in a
+/// count, size, or offset field.
+pub(crate) fn has_zip64_eocd_sentinel(bytes: &[u8]) -> bool {
     let Some(eocd_pos) = bytes.len().checked_sub(22) else {
         return false;
     };
@@ -243,11 +245,8 @@ pub(super) fn open_raw_archive_with_comment_fallback<'a>(
             if let Some(stripped) = strip_comment_with_false_eocd(bytes) {
                 return open_raw_archive(Cow::Owned(stripped), max_entries);
             }
-            if has_zip64_eocd_sentinel(bytes)
-                && let FormatError::InvalidZip { reason } = first_err
-            {
-                return Err(FormatError::UnsupportedZip64 { reason });
-            }
+            // A damaged ZIP64 archive is corrupt data, not an unsupported feature: the reader supports
+            // ZIP64. Only the overwrite guard treats a ZIP64-sentinel failure as "may be newer" (`CB-1121`).
             Err(first_err)
         }
     }
@@ -282,20 +281,16 @@ pub(super) fn open_raw_file_archive_with_comment_fallback(
     let tail_len = usize::try_from(file_len.min(22 + u64::from(u16::MAX))).unwrap_or(0);
     let tail_start = file_len.saturating_sub(tail_len as u64);
     let mut tail = vec![0_u8; tail_len];
-    if tail_len >= 22 && reader.read_exact_at(&mut tail, tail_start).is_ok() {
-        if let Some(pos) = find_earlier_eocd_in_tail(&tail) {
-            let earlier_end = tail_start.saturating_add(pos as u64).saturating_add(22);
-            let retry = ZipLocator::new()
-                .locate_in_reader(reader, buf, earlier_end)
-                .map_err(|(_, err)| FormatError::InvalidZip { reason: format!("invalid ZIP archive: {err}") })?;
-            validate_raw_file_archive(&retry, file_len, max_entries)?;
-            return Ok(retry);
-        }
-        if has_zip64_eocd_sentinel(&tail)
-            && let FormatError::InvalidZip { reason } = first_err
-        {
-            return Err(FormatError::UnsupportedZip64 { reason });
-        }
+    if tail_len >= 22
+        && reader.read_exact_at(&mut tail, tail_start).is_ok()
+        && let Some(pos) = find_earlier_eocd_in_tail(&tail)
+    {
+        let earlier_end = tail_start.saturating_add(pos as u64).saturating_add(22);
+        let retry = ZipLocator::new()
+            .locate_in_reader(reader, buf, earlier_end)
+            .map_err(|(_, err)| FormatError::InvalidZip { reason: format!("invalid ZIP archive: {err}") })?;
+        validate_raw_file_archive(&retry, file_len, max_entries)?;
+        return Ok(retry);
     }
     Err(first_err)
 }

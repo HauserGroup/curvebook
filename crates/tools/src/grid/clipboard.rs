@@ -3,7 +3,7 @@ use serde_json::json;
 
 use crate::canvas::ToolCommandIntent;
 
-use super::{GridCellCoord, GridToolError, GridToolState, MAX_CLIPBOARD_CELLS, normalized_flat_rect};
+use super::{GridCellCoord, GridToolError, GridToolState, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_CELLS, normalized_flat_rect};
 
 pub(super) fn build_exclude_box_intent(sheet_id: &SheetId, start: GridCellCoord, end: GridCellCoord, excluded: bool) -> ToolCommandIntent {
     ToolCommandIntent::new(
@@ -77,11 +77,75 @@ pub fn format_selection_tsv(sheet: &DataSheet, a: GridCellCoord, b: GridCellCoor
     out
 }
 
+fn strip_clipboard_bom_and_trailing_newline(raw: &str) -> &str {
+    let cleaned = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    cleaned.strip_suffix("\r\n").or_else(|| cleaned.strip_suffix('\n')).or_else(|| cleaned.strip_suffix('\r')).unwrap_or(cleaned)
+}
+
+pub(super) fn validate_tsv_clipboard(raw: &str) -> Result<(), GridToolError> {
+    if raw.len() > MAX_CLIPBOARD_BYTES {
+        return Err(GridToolError::ClipboardBytesTooLarge { byte_len: raw.len(), max_bytes: MAX_CLIPBOARD_BYTES });
+    }
+    let trimmed_end = strip_clipboard_bom_and_trailing_newline(raw);
+    if trimmed_end.is_empty() {
+        return Err(GridToolError::EmptyClipboard);
+    }
+    let mut cell_count = 0usize;
+    let mut at_field_start = true;
+    let mut in_quotes = false;
+    let mut chars = trimmed_end.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    let _ = chars.next();
+                } else {
+                    in_quotes = false;
+                }
+            }
+            continue;
+        }
+        match ch {
+            '"' if at_field_start => {
+                in_quotes = true;
+                at_field_start = false;
+            }
+            '\t' | '\n' => {
+                cell_count = cell_count.saturating_add(1);
+                if cell_count > MAX_CLIPBOARD_CELLS {
+                    return Err(GridToolError::ClipboardTooLarge { cell_count, max: MAX_CLIPBOARD_CELLS });
+                }
+                at_field_start = true;
+            }
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    let _ = chars.next();
+                }
+                cell_count = cell_count.saturating_add(1);
+                if cell_count > MAX_CLIPBOARD_CELLS {
+                    return Err(GridToolError::ClipboardTooLarge { cell_count, max: MAX_CLIPBOARD_CELLS });
+                }
+                at_field_start = true;
+            }
+            _ => {
+                at_field_start = false;
+            }
+        }
+    }
+    cell_count = cell_count.saturating_add(1);
+    if cell_count > MAX_CLIPBOARD_CELLS {
+        return Err(GridToolError::ClipboardTooLarge { cell_count, max: MAX_CLIPBOARD_CELLS });
+    }
+    Ok(())
+}
+
 /// Parse TSV clipboard text (supporting RFC-4180 quotes, CRLF/CR/LF, regional decimals,
 /// thousands grouping, ragged rows, and `*` exclusions).
 pub fn parse_tsv_clipboard(raw: &str, decimal_separator: char, parse_asterisk_exclusions: bool) -> Result<Vec<Vec<Cell>>, GridToolError> {
-    let cleaned = raw.strip_prefix('\u{feff}').unwrap_or(raw);
-    let trimmed_end = cleaned.strip_suffix("\r\n").or_else(|| cleaned.strip_suffix('\n')).or_else(|| cleaned.strip_suffix('\r')).unwrap_or(cleaned);
+    if raw.len() > MAX_CLIPBOARD_BYTES {
+        return Err(GridToolError::ClipboardBytesTooLarge { byte_len: raw.len(), max_bytes: MAX_CLIPBOARD_BYTES });
+    }
+    let trimmed_end = strip_clipboard_bom_and_trailing_newline(raw);
     if trimmed_end.is_empty() {
         return Ok(Vec::new());
     }

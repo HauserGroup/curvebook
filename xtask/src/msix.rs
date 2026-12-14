@@ -102,19 +102,15 @@ fn copy_export_font_notices(fonts_dir: Option<&Path>, fonts_required: bool, dire
     if let Some(dir) = fonts_dir {
         let fonts_root = dir.join("fonts");
         if fonts_root.is_dir() {
-            let mut entries: Vec<_> = std::fs::read_dir(&fonts_root)
-                .map_err(|e| format!("read {}: {e}", fonts_root.display()))?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| format!("read {}: {e}", fonts_root.display()))?;
-            entries.sort_by_key(std::fs::DirEntry::file_name);
-            for entry in entries {
-                let family_dir = entry.path();
+            for family_dir in crate::scan_util::read_dir_paths_sorted(&fonts_root)? {
                 if !family_dir.is_dir() {
                     continue;
                 }
                 let ofl = family_dir.join("OFL.txt");
-                if crate::scan_util::is_regular_file(&ofl) {
-                    let family = entry.file_name().to_string_lossy().into_owned();
+                if crate::scan_util::is_regular_file(&ofl)
+                    && let Some(family_name) = family_dir.file_name()
+                {
+                    let family = family_name.to_string_lossy().into_owned();
                     let bytes =
                         curvebook_platform::read_regular_file_bytes(&ofl, MAX_NOTICE_BYTES).map_err(|e| format!("read {}: {e}", ofl.display()))?;
                     write(&directory.join(format!("OFL-{family}.txt")), &bytes)?;
@@ -158,10 +154,10 @@ fn makeappx() -> Result<PathBuf, String> {
     let pf = std::env::var_os("ProgramFiles(x86)").ok_or("missing ProgramFiles(x86); run this command on Windows with the Windows SDK installed")?;
     let bin = PathBuf::from(pf).join("Windows Kits/10/bin");
     let mut tools = Vec::new();
-    for entry in std::fs::read_dir(&bin).map_err(|e| format!("read {}: {e}", bin.display()))? {
-        let entry = entry.map_err(|e| format!("SDK directory: {e}"))?;
-        let path = entry.path().join("x64/MakeAppx.exe");
-        if let Ok(ver) = entry.file_name().to_string_lossy().split('.').map(str::parse::<u32>).collect::<Result<Vec<_>, _>>()
+    for dir_path in crate::scan_util::read_dir_paths_sorted(&bin)? {
+        let path = dir_path.join("x64/MakeAppx.exe");
+        if let Some(name) = dir_path.file_name()
+            && let Ok(ver) = name.to_string_lossy().split('.').map(str::parse::<u32>).collect::<Result<Vec<_>, _>>()
             && path.is_file()
         {
             tools.push((ver, path));

@@ -55,13 +55,13 @@ pub fn format_significant_digits(value: f64, sig_figs: u8) -> String {
         }
         return format!("{:.prec$}", 0.0_f64, prec = digits - 1);
     }
-    let abs_v = value.abs();
-    let exp = abs_v.log10().floor() as i32;
     let sci = format!("{value:.prec$e}", prec = digits - 1);
     let Some((mantissa_str, exp_str)) = sci.split_once('e') else {
         return sci;
     };
-    let rounded_exp = exp_str.parse::<i32>().unwrap_or(exp);
+    let Ok(rounded_exp) = exp_str.parse::<i32>() else {
+        return sci;
+    };
     let max_fixed_exp = (digits as i32).max(6) - 1;
     if rounded_exp < -4 || rounded_exp > max_fixed_exp {
         return format!("{mantissa_str}e{rounded_exp}");

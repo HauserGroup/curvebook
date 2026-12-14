@@ -29,8 +29,8 @@ pub use categorical::{
     PAUL_TOL_MUTED, PAUL_TOL_VIBRANT, PaletteId,
 };
 pub use colormap::{
-    BAM_STOPS, BATLOW_STOPS, BERLIN_STOPS, CIVIDIS_STOPS, ColorRamp, ColorStop, ColormapId, ColormapKind, DIVERGING_BLUE_RED_STOPS, GRAYSCALE_STOPS,
-    LIPARI_STOPS, MAX_DISCRETE_SAMPLES, PLASMA_STOPS, PUOR_STOPS, VIRIDIS_STOPS,
+    BAM_STOPS, BATLOW_STOPS, BERLIN_STOPS, CIVIDIS_STOPS, ColorRamp, ColorRampError, ColorStop, ColormapId, ColormapKind, DIVERGING_BLUE_RED_STOPS,
+    GRAYSCALE_STOPS, LIPARI_STOPS, MAX_CUSTOM_STOPS, MAX_DISCRETE_SAMPLES, PLASMA_STOPS, PUOR_STOPS, VIRIDIS_STOPS,
 };
 pub use cvd::{CanvasPreviewFilter, CvdKind, simulate_cvd, simulate_preview_filter};
 pub use space::{Cmyk, LinearRgba, Oklab, Oklch, Rgba8, lerp_oklab, linear_channel_to_srgb, oklab_even_steps, srgb_channel_to_linear};
@@ -60,6 +60,10 @@ mod tests {
         assert_eq!(with_alpha, Rgba8::rgba(0xD5, 0x5E, 0x00, 0x80));
         assert_eq!(with_alpha.to_hex_rgba(), "#D55E0080");
         assert!(Rgba8::from_hex("#XYZ").is_none());
+        // A leading `+` in a byte pair is not a hex digit, even though `u8::from_str_radix` accepts it.
+        for bad in ["#+F+F+F", "+0+0+0+0", "#0072+2", "00 72B2"] {
+            assert!(Rgba8::from_hex(bad).is_none(), "{bad:?} must be rejected");
+        }
     }
 
     #[test]

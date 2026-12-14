@@ -1900,24 +1900,36 @@ fn append_welch_linear_trend(out: &mut ResultSheet, inputs: &[GroupComparisonInp
     }
     let kf = k as f64;
     let mut est = 0.0_f64;
-    let s_max = inputs.iter().map(|g| g.sd).filter(|s| s.is_finite()).fold(0.0_f64, f64::max);
+    // Scale by the largest finite SD; an overflowed (`+Inf`) or `NaN` SD stays non-finite so the
+    // Satterthwaite combination reports `se = +Inf` (F = 0, P = 1) or `NaN` instead of dropping it.
+    let finite_max = inputs.iter().map(|g| g.sd).filter(|s| s.is_finite()).fold(0.0_f64, f64::max);
+    let scale = if finite_max > 0.0 { finite_max } else { 1.0 };
     let mut terms = Vec::with_capacity(k);
     for (j, g) in inputs.iter().enumerate() {
         let c = (j as f64) - 0.5 * (kf - 1.0);
-        let sd_s = if s_max > 0.0 { g.sd / s_max } else { 0.0 };
-        terms.push((c * c * (sd_s * sd_s) / g.n, (g.n - 1.0).max(1.0)));
+        let sd_s = g.sd / scale;
+        let v = if c == 0.0 { 0.0 } else { c * c * (sd_s * sd_s) / g.n };
+        terms.push((v, (g.n - 1.0).max(1.0)));
         est += c * g.mean;
     }
     let (se_scaled, df) = welch_satterthwaite_terms(&terms);
-    let se = s_max * se_scaled;
-    let f_stat = if se > 0.0 {
+    let se = scale * se_scaled;
+    let f_stat = if se.is_nan() || est.is_nan() {
+        f64::NAN
+    } else if se > 0.0 {
         (est / se).powi(2)
     } else if est.abs() > 0.0 {
         f64::INFINITY
     } else {
         0.0
     };
-    let p_val = if f_stat.is_infinite() { 0.0 } else { f_sf(f_stat, 1.0, df)? };
+    let p_val = if f_stat.is_nan() {
+        f64::NAN
+    } else if f_stat.is_infinite() {
+        0.0
+    } else {
+        f_sf(f_stat, 1.0, df)?
+    };
     push_scalar(out, "Linear trend F", None, f_stat);
     push_scalar(out, "Linear trend P", None, p_val);
     out.tabs.push(
@@ -2570,4 +2582,42 @@ pub(in crate::anova) fn append_one_way_checklist(
         Some(format!("min n = {min_n}, total N = {}", res.total_n)),
         "ANOVA is moderately robust to mild non-normality when group sizes are balanced and n >= 5.",
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, OneWayAnovaSpec, PValueFormat, ResultSheet, SheetId};
+
+    use super::append_welch_linear_trend;
+    use crate::multiplicity::GroupComparisonInput;
+
+    fn trend(sds: &[f64]) -> (Option<f64>, Option<f64>) {
+        let spec = AnalysisSpec::new(SheetId::new("res"), SheetId::new("data"), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap();
+        let mut out = ResultSheet::new(spec).unwrap();
+        let inputs: Vec<GroupComparisonInput> = sds
+            .iter()
+            .enumerate()
+            .map(|(i, &sd)| GroupComparisonInput { index: i, label: format!("G{i}"), n: 5.0, mean: 10.0 * i as f64, sd })
+            .collect();
+        append_welch_linear_trend(&mut out, &inputs, PValueFormat::default(), 0.05).unwrap();
+        let get = |key: &str| out.scalars.iter().find(|s| s.key == key).map(|s| s.value);
+        (get("Linear trend F"), get("Linear trend P"))
+    }
+
+    /// `CB-1102`: an overflowed group SD makes the Welch trend contrast's SE infinite (F = 0, P = 1)
+    /// instead of being dropped (inflated F) or, when every SD overflows, read as zero (F = Inf, P = 0).
+    #[test]
+    fn welch_linear_trend_treats_overflowed_sd_as_infinite_variance() {
+        let (f, p) = trend(&[1.0, 2.0, f64::INFINITY]);
+        assert_eq!((f, p), (Some(0.0), Some(1.0)));
+        let (f, p) = trend(&[f64::INFINITY, f64::INFINITY, f64::INFINITY]);
+        assert_eq!((f, p), (Some(0.0), Some(1.0)));
+        // A NaN SD propagates: neither statistic is reported as a finite number.
+        assert_eq!(trend(&[f64::NAN, 1.0, 2.0]), (None, None));
+        // Finite SDs still give a finite, significant trend for means 0, 10, 20.
+        let (f, p) = trend(&[1.0, 2.0, 3.0]);
+        assert!(f.unwrap() > 100.0 && p.unwrap() < 1e-3, "f={f:?}, p={p:?}");
+    }
 }

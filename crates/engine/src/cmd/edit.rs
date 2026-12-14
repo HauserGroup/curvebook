@@ -3,7 +3,7 @@
 use curvebook_doc::{DocError, EmbeddedTableStyle, ErrorCode, GraphAnnotation, LayoutItem, MAX_LAYOUT_ITEMS, RectPt, SheetSection};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::analysis::de_present_opt;
 use crate::cmd::graph::{GraphImageInsertArgs, insert_image_on_graph, parse_rect_pt, parse_rgba8, validate_graph_spec_in_doc};
@@ -67,8 +67,7 @@ pub struct EditPasteResultTableParams {
     pub selected_cols: Option<Vec<usize>>,
     /// Optional EmbeddedTableStyle overrides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "Option<Map<String, Value>>")]
-    pub style: Option<Value>,
+    pub style: Option<EmbeddedTableStylePatch>,
     /// Transpose rows and columns when rendering the pasted table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transpose: Option<bool>,
@@ -77,74 +76,88 @@ pub struct EditPasteResultTableParams {
     pub panel_id: Option<String>,
 }
 
-fn parse_embedded_table_style(style_val: Option<&Value>, transpose_shorthand: Option<bool>) -> Result<EmbeddedTableStyle, EngineError> {
+/// Typed style overrides for `edit.pasteResultTable`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EmbeddedTableStylePatch {
+    /// Show column titles header row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_column_titles: Option<bool>,
+    /// Show row titles header column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_row_titles: Option<bool>,
+    /// Transpose rows and columns when rendering the table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transpose: Option<bool>,
+    /// Bold table header text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bold_headers: Option<bool>,
+    /// Table font size in points (> 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size_pt: Option<f64>,
+    /// Outer border stroke width in points (>= 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0))]
+    pub outer_border_width_pt: Option<f64>,
+    /// Inner gridline stroke width in points (>= 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0))]
+    pub gridline_width_pt: Option<f64>,
+    /// Border stroke color (`#RRGGBB` / `#RRGGBBAA` or `[r, g, b, a]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_color: Option<Value>,
+    /// Optional background fill color (`#RRGGBB` / `#RRGGBBAA`, `[r, g, b, a]`, or `null`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_color: Option<Value>,
+}
+
+fn parse_embedded_table_style(
+    style_patch: Option<&EmbeddedTableStylePatch>,
+    transpose_shorthand: Option<bool>,
+) -> Result<EmbeddedTableStyle, EngineError> {
     let mut style = EmbeddedTableStyle::default();
-    if let Some(val) = style_val {
-        let Some(obj) = val.as_object() else {
-            return Err(bad_input("`style` must be an object"));
-        };
-        for key in obj.keys() {
-            if !matches!(
-                key.as_str(),
-                "show_column_titles"
-                    | "show_row_titles"
-                    | "transpose"
-                    | "bold_headers"
-                    | "font_size_pt"
-                    | "outer_border_width_pt"
-                    | "gridline_width_pt"
-                    | "border_color"
-                    | "fill_color"
-            ) {
-                return Err(bad_input_ptr(&format!("/style/{key}"), format!("unknown `style` field `{key}`")).with_remediation(
-                    "Allowed `style` fields: `show_column_titles`, `show_row_titles`, `transpose`, `bold_headers`, `font_size_pt`, `outer_border_width_pt`, `gridline_width_pt`, `border_color`, `fill_color`.",
-                ));
-            }
+    if let Some(patch) = style_patch {
+        if let Some(v) = patch.show_column_titles {
+            style.show_column_titles = v;
         }
-        if let Some(v) = obj.get("show_column_titles") {
-            style.show_column_titles = v.as_bool().ok_or_else(|| bad_input("`style.show_column_titles` must be bool"))?;
+        if let Some(v) = patch.show_row_titles {
+            style.show_row_titles = v;
         }
-        if let Some(v) = obj.get("show_row_titles") {
-            style.show_row_titles = v.as_bool().ok_or_else(|| bad_input("`style.show_row_titles` must be bool"))?;
+        if let Some(v) = patch.transpose {
+            style.transpose = v;
         }
-        if let Some(v) = obj.get("transpose") {
-            style.transpose = v.as_bool().ok_or_else(|| bad_input("`style.transpose` must be bool"))?;
+        if let Some(v) = patch.bold_headers {
+            style.bold_headers = v;
         }
-        if let Some(v) = obj.get("bold_headers") {
-            style.bold_headers = v.as_bool().ok_or_else(|| bad_input("`style.bold_headers` must be bool"))?;
-        }
-        if let Some(v) = obj.get("font_size_pt") {
-            let f = v.as_f64().ok_or_else(|| bad_input("`style.font_size_pt` must be numeric"))?;
+        if let Some(f) = patch.font_size_pt {
             if !f.is_finite() || f <= 0.0 {
                 return Err(bad_input("`style.font_size_pt` must be finite and > 0"));
             }
             style.font_size_pt = f;
         }
-        if let Some(v) = obj.get("outer_border_width_pt") {
-            let f = v.as_f64().ok_or_else(|| bad_input("`style.outer_border_width_pt` must be numeric"))?;
+        if let Some(f) = patch.outer_border_width_pt {
             if !f.is_finite() || f < 0.0 {
                 return Err(bad_input("`style.outer_border_width_pt` must be finite and >= 0"));
             }
             style.outer_border_width_pt = f;
         }
-        if let Some(v) = obj.get("gridline_width_pt") {
-            let f = v.as_f64().ok_or_else(|| bad_input("`style.gridline_width_pt` must be numeric"))?;
+        if let Some(f) = patch.gridline_width_pt {
             if !f.is_finite() || f < 0.0 {
                 return Err(bad_input("`style.gridline_width_pt` must be finite and >= 0"));
             }
             style.gridline_width_pt = f;
         }
-        if let Some(v) = obj.get("border_color") {
+        if let Some(ref v) = patch.border_color {
             style.border_color = parse_rgba8(v)?;
         }
-        if let Some(v) = obj.get("fill_color") {
+        if let Some(ref v) = patch.fill_color {
             style.fill_color = if v.is_null() { None } else { Some(parse_rgba8(v)?) };
         }
     }
     if let Some(t) = transpose_shorthand {
         style.transpose = t;
     }
-    style.validate(curvebook_doc::TableKind::Column).map_err(EngineError::from)?;
+    style.validate().map_err(EngineError::from)?;
     Ok(style)
 }
 

@@ -37,6 +37,21 @@ pub fn parse_preamble_constant_value(raw: &str, decimal_separator: char) -> Cons
     ConstantValue::Text(trimmed.to_owned())
 }
 
+fn is_valid_preamble_key(key: &str) -> bool {
+    if key.is_empty() || key.len() > 64 || key.contains('/') || key.contains('\\') {
+        return false;
+    }
+    key.chars().next().is_some_and(|ch| !ch.is_ascii_digit() && ch != '-' && ch != '+' && ch.is_alphanumeric())
+}
+
+fn format_constant_value_for_notes(val: &ConstantValue) -> String {
+    match val {
+        ConstantValue::Empty => String::new(),
+        ConstantValue::Number(v) => v.to_string(),
+        ConstantValue::Text(s) | ConstantValue::Date(s) => s.clone(),
+    }
+}
+
 /// Attempt to parse a single preamble line as `(key, value)` (`Key: Value` or `Key = Value`),
 /// stripping optional leading `#` / `//` comment prefixes.
 ///
@@ -63,11 +78,7 @@ pub fn try_parse_preamble_kv(line: &str) -> Option<(String, String)> {
     }
     let key = body.get(..sep_pos)?.trim();
     let val = body.get(sep_pos + 1..)?.trim();
-    if key.is_empty() || val.is_empty() || key.len() > 64 {
-        return None;
-    }
-    let first = key.chars().next()?;
-    if key.contains('/') || key.contains('\\') || first.is_ascii_digit() || first == '-' || first == '+' || !first.is_alphanumeric() {
+    if val.is_empty() || !is_valid_preamble_key(key) {
         return None;
     }
     Some((key.to_owned(), val.to_owned()))
@@ -102,14 +113,7 @@ pub fn extract_preamble_info(rows: &[Vec<String>], decimal_separator: char) -> P
             let second = non_empty.get(1).copied().unwrap_or("");
             let stripped_first = first.trim_start_matches('#').trim_start_matches('/').trim();
             let cleaned_key = stripped_first.trim_end_matches([':', '=']).trim();
-            let first_ch = cleaned_key.chars().next();
-            if (stripped_first.ends_with(':') || stripped_first.ends_with('='))
-                && !cleaned_key.is_empty()
-                && cleaned_key.len() <= 64
-                && !cleaned_key.contains('/')
-                && !cleaned_key.contains('\\')
-                && first_ch.is_some_and(|ch| !ch.is_ascii_digit() && ch.is_alphanumeric())
-            {
+            if (stripped_first.ends_with(':') || stripped_first.ends_with('=')) && is_valid_preamble_key(cleaned_key) {
                 let parsed_val = parse_preamble_constant_value(second, decimal_separator);
                 upsert_preamble_constant(&mut constants, cleaned_key.to_owned(), parsed_val);
             } else {
@@ -146,13 +150,25 @@ pub fn build_preamble_info_sheet(
     validate_title(&title_str)?;
     let mut info = InfoSheet::new_preseeded(id, title_str)?;
     info.linked_data_sheets = linked_data_sheets;
+    let mut overflow_notes: Vec<String> = Vec::new();
     for (key, val) in &preamble.constants {
-        if validate_title(key).is_ok() {
-            let _ = info.set_constant(key.clone(), val.clone(), None);
+        let accepted = validate_title(key).is_ok() && info.set_constant(key.clone(), val.clone(), None).is_ok();
+        if !accepted {
+            overflow_notes.push(format!("{key}: {}", format_constant_value_for_notes(val)));
         }
     }
+    let mut notes = String::new();
     if !preamble.notes_markdown.trim().is_empty() {
-        info.notes_markdown = preamble.notes_markdown.clone();
+        notes.push_str(&preamble.notes_markdown);
+    }
+    for line in overflow_notes {
+        if !notes.is_empty() {
+            notes.push('\n');
+        }
+        notes.push_str(&line);
+    }
+    if !notes.is_empty() {
+        info.notes_markdown = notes;
     }
     Ok(Some(info))
 }

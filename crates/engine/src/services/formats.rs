@@ -152,25 +152,7 @@ pub fn resolve_open_importer<'a>(
     path: &Path,
     allow_txt_as_csv: bool,
 ) -> Result<&'a dyn Importer, EngineError> {
-    if let Some(fmt) = explicit {
-        if fmt.trim().trim_start_matches('.').eq_ignore_ascii_case("pzf") {
-            return Err(EngineError::from(binary_pzf_unsupported_error()));
-        }
-        return registry
-            .importer_by_format(fmt)
-            .ok_or_else(|| EngineError::with_code(ErrorCode::UnsupportedFormat, format!("unsupported open format '{fmt}'")));
-    }
-    if let Some(found) = registry.importer_for_path(path) {
-        return Ok(found);
-    }
-    match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
-        Some("pzf") => Err(EngineError::from(binary_pzf_unsupported_error())),
-        Some("txt") if allow_txt_as_csv => {
-            registry.importer_by_format("csv").ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "CSV importer unavailable"))
-        }
-        None | Some("") => Err(EngineError::with_code(ErrorCode::BadInput, "cannot infer file format without extension; specify \"format\"")),
-        Some(other) => Err(EngineError::with_code(ErrorCode::UnsupportedFormat, format!("unsupported file extension '.{other}'"))),
-    }
+    resolve_open_importer_with_policy(&ExternalPathPolicy::Unconstrained, registry, explicit, &path.to_string_lossy(), allow_txt_as_csv)
 }
 
 /// Resolve an [`Importer`] from `registry` using an explicit format keyword or path matching while
@@ -219,29 +201,7 @@ pub fn resolve_open_importer_with_policy<'a>(
 /// Returns [`EngineError`] with [`ErrorCode::UnsupportedFormat`] or [`ErrorCode::BadInput`] if an
 /// explicit format is unsupported or `path` is an existing non-project directory.
 pub fn resolve_project_save_exporter<'a>(registry: &'a FormatRegistry, explicit: Option<&str>, path: &Path) -> Result<&'a dyn Exporter, EngineError> {
-    if let Some(fmt) = explicit {
-        if !matches!(fmt, "curvebook" | "curvebook.d" | "cbtemplate") {
-            return Err(EngineError::with_code(ErrorCode::UnsupportedFormat, format!("unsupported save format '{fmt}'")));
-        }
-        return registry
-            .exporter_by_format(fmt)
-            .ok_or_else(|| EngineError::with_code(ErrorCode::UnsupportedFormat, format!("unsupported save format '{fmt}'")));
-    }
-    if !has_unpacked_dir_suffix(path) && !is_unpacked_project_dir(path) && path.is_dir() {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            format!("save_file target `{}` is a directory without a `.curvebook.d` suffix", path.display()),
-        ));
-    }
-    let allow_unpacked = has_unpacked_dir_suffix(path) || is_unpacked_project_dir(path);
-
-    if let Some(found) = registry.exporter_for_path(path)
-        && matches!(found.descriptor().id, "curvebook" | "curvebook.d" | "cbtemplate")
-        && (found.descriptor().id != "curvebook.d" || allow_unpacked)
-    {
-        return Ok(found);
-    }
-    registry.exporter_by_format("curvebook").ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "curvebook exporter unavailable"))
+    resolve_project_save_exporter_with_policy(&ExternalPathPolicy::Unconstrained, registry, explicit, &path.to_string_lossy())
 }
 
 /// Resolve a project save [`Exporter`] (`curvebook`, `curvebook.d`, or `cbtemplate`) from
@@ -301,13 +261,7 @@ pub fn import_registered_path(
     resolved_path: &Path,
     import_opts: &ImportOptions,
 ) -> Result<(ImportPayload, Option<Vec<u8>>), EngineError> {
-    if importer.descriptor().id == "curvebook.d" {
-        let payload = importer.import_path(resolved_path, import_opts)?;
-        return Ok((payload, None));
-    }
-    let raw_bytes = read_regular_file_for_import(resolved_path, importer.max_input_bytes())?;
-    let payload = importer.import_bytes(&raw_bytes, import_opts)?;
-    Ok((payload, Some(raw_bytes)))
+    import_registered_path_with_policy(&ExternalPathPolicy::Unconstrained, importer, &resolved_path.to_string_lossy(), import_opts)
 }
 
 /// Dispatch an [`Importer`] against `raw_path` strictly through `policy`, returning the decoded

@@ -1,43 +1,24 @@
-//! Table transposition, row pruning/decimation, and subset/archetype projection
-//! (`TransformAnalysisSpec::Transpose`, `PruneRows`, `SelectAndTransform`,
-//! `docs/implementation/data-tables-and-transforms.md` §5.4).
+//! Row/column selection, predicate filtering, derived formula columns, and Extract & Rearrange.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use curvebook_doc::{
     Cell, CellCoord, CellExclusionNote, CellValue, ColumnDesignHint, ColumnTable, ContingencyTable, DataSetColumn, DataSheet, DerivedColumnFormula,
     DocError, ExtractRoleBindings, GroupedTable, InfoSheet, MAX_SHEET_CELLS, MAX_TITLE_BYTES, MultipleVariablesTable, NestedTable, PartsOfWholeTable,
-    PlateCellOrigin, ReplicateStacking, ResultCell, SheetId, SubcolumnMode, SummarizedPoint, SummaryModeRefusalReason, SurvivalTable, TableArchetype,
-    TableKind, VariableColumn, VariableRole, VariableSource, XColumnMode, XyTable, default_column_label, transpose_cell_grid, truncate_utf8_to_bytes,
-    validate_cell_grid, validate_data_sets, validate_rows, validate_sheet_cells, validate_title,
+    PlateCellOrigin, ResultCell, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, VariableColumn, VariableRole, VariableSource, XyTable,
+    default_column_label, truncate_utf8_to_bytes, validate_data_sets, validate_sheet_cells, validate_title,
 };
 use curvebook_math::sum;
 
+use super::prune::{dataset_row_active_scalar, dataset_row_has_active, try_retain_rows};
+use super::{TransformContext, TransformOutput, build_summary_tab};
 use crate::error::TransformError;
 use crate::formula::{DependencyTarget, Expr, FormulaValue, TableEvalContext, eval_column_expr, extract_dependencies, parse_formula};
-use crate::import::validate_cell_budget;
 use crate::mv_pivot::{
     GroupedSubcolAlign, MvPivotOptions, MvPivotPlan, MvPivotShapePreview, execute_legacy_subject_pivot, execute_mv_pivot, mv_pivot_plan_bound_cols,
     preview_mv_pivot, resolve_mv_pivot_plan,
 };
-use crate::ops::{TransformContext, TransformOutput, build_summary_tab, snapshot_calculated_variables};
-use crate::sheet_helpers::bounded_prefixed_title;
-
-/// Decimation strategy for [`execute_prune`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub enum PruneMethod {
-    /// Retain every `k`-th row (`k >= 1`) without averaging intermediate rows.
-    EveryNth(usize),
-    /// Select approximately `target_points` rows spaced uniformly in `log10(X)` across strictly positive *X* coordinates.
-    LogarithmicSpacing {
-        /// Desired approximate number of retained *X* grid points (`>= 2`).
-        target_points: usize,
-    },
-    /// Partition rows into consecutive windows of width `k` (`k >= 1`) and emit the mean *X* and *Y* per window.
-    AverageBins(usize),
-    /// Partition rows into consecutive windows of width `k` (`k >= 1`) and retain both the minimum-*Y* and maximum-*Y* envelope points per bin (preserving sharp peaks during downsampling).
-    MinMaxBins(usize),
-}
+use crate::sheet_helpers::{HasCellCoord, bounded_prefixed_title, remap_rows, remap_selected_column_coords, remap_via_coord_map};
 
 /// Subset selection rule for [`execute_select`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -62,1029 +43,6 @@ pub enum SelectRule {
         /// Maximum number of bottom rows retained.
         n: usize,
     },
-}
-
-/// Transpose rows and data-set columns using [`curvebook_doc::transpose_cell_grid`].
-pub fn execute_transpose(source: &DataSheet, swap_titles: bool, ctx: &TransformContext<'_>) -> Result<TransformOutput, TransformError> {
-    let (id, title) = ctx.derived_ids(source, "transpose", "Transposed");
-    let (archetype, warnings) = transpose_archetype(&source.archetype, swap_titles)?;
-    let mut out = DataSheet::new(id, title, archetype)?;
-    out.exclusion_notes = remap_transposed_exclusion_notes(source);
-    out.prune_stale_exclusion_notes();
-    out.plate_well_origins = remap_transposed_plate_well_origins(source);
-    out.prune_stale_plate_well_origins();
-    out.archetype.validate()?;
-
-    let summary_tab = build_summary_tab(
-        "Transpose summary",
-        vec![
-            ("Output rows", ResultCell::Number { value: out.archetype.row_count() as f64, prefix: None, units: None }),
-            ("Output columns", ResultCell::Number { value: out.archetype.column_count() as f64, prefix: None, units: None }),
-            ("Swapped titles", ResultCell::Boolean(swap_titles)),
-        ],
-        warnings.clone(),
-    );
-    Ok(TransformOutput { data_sheet: out, summary_tab, scalars: Vec::new(), warnings })
-}
-
-fn remap_transposed_exclusion_notes(source: &DataSheet) -> Vec<CellExclusionNote> {
-    if source.exclusion_notes.is_empty() {
-        return Vec::new();
-    }
-    let src_rows = source.archetype.row_count();
-    let src_cols = source.archetype.column_count();
-    let xy_rep_stride = match &source.archetype {
-        TableArchetype::Xy(t) => match t.y_subcolumn_mode {
-            SubcolumnMode::RawReplicates(n) if n >= 2 => Some(n),
-            _ => None,
-        },
-        _ => None,
-    };
-    let mut out: Vec<CellExclusionNote> = source
-        .exclusion_notes
-        .iter()
-        .filter_map(|note| {
-            if note.coord.col >= src_cols || note.coord.row >= src_rows {
-                return None;
-            }
-            let new_coord = if let Some(stride) = xy_rep_stride {
-                if note.coord.subcol >= stride {
-                    return None;
-                }
-                let new_row = note.coord.col.checked_mul(stride)?.checked_add(note.coord.subcol)?;
-                CellCoord::new(new_row, note.coord.row, 0)
-            } else {
-                CellCoord::new(note.coord.col, note.coord.row, note.coord.subcol)
-            };
-            Some(CellExclusionNote {
-                coord: new_coord,
-                reason_tag: note.reason_tag.clone(),
-                note: note.note.clone(),
-                timestamp_utc: note.timestamp_utc.clone(),
-            })
-        })
-        .collect();
-    out.sort_by_key(|n| n.coord);
-    out
-}
-
-fn remap_transposed_plate_well_origins(source: &DataSheet) -> Vec<PlateCellOrigin> {
-    if source.plate_well_origins.is_empty() {
-        return Vec::new();
-    }
-    let src_rows = source.archetype.row_count();
-    let src_cols = source.archetype.column_count();
-    let xy_rep_stride = match &source.archetype {
-        TableArchetype::Xy(t) => match t.y_subcolumn_mode {
-            SubcolumnMode::RawReplicates(n) if n >= 2 => Some(n),
-            _ => None,
-        },
-        _ => None,
-    };
-
-    let mut out: Vec<PlateCellOrigin> = source
-        .plate_well_origins
-        .iter()
-        .filter_map(|origin| {
-            if origin.coord.col >= src_cols || origin.coord.row >= src_rows {
-                return None;
-            }
-            let new_coord = if let Some(stride) = xy_rep_stride {
-                if origin.coord.subcol >= stride {
-                    return None;
-                }
-                let new_row = origin.coord.col.checked_mul(stride)?.checked_add(origin.coord.subcol)?;
-                CellCoord::new(new_row, origin.coord.row, 0)
-            } else {
-                CellCoord::new(origin.coord.col, origin.coord.row, origin.coord.subcol)
-            };
-            Some(PlateCellOrigin { coord: new_coord, well: origin.well.clone() })
-        })
-        .collect();
-    out.sort_by_key(|o| o.coord);
-    out.dedup_by_key(|o| o.coord);
-    out
-}
-
-fn transpose_archetype(arch: &TableArchetype, swap_titles: bool) -> Result<(TableArchetype, Vec<String>), TransformError> {
-    arch.validate()?;
-    if arch.row_count() == 0 || arch.column_count() == 0 {
-        return Err(TransformError::InvalidInput { message: String::from("cannot transpose a table with 0 rows or 0 columns") });
-    }
-    match arch {
-        TableArchetype::Column(t) => {
-            if t.subcolumn_mode != SubcolumnMode::Single {
-                return Err(TransformError::UnsupportedSubcolumnMode {
-                    operation: "Transform: Transpose (Column)",
-                    table_kind: TableKind::Column,
-                    mode: t.subcolumn_mode,
-                    reason: SummaryModeRefusalReason::UnsupportedSummaryMode.message(),
-                });
-            }
-            let tc = transpose_single_columns(&t.data_sets, &t.row_titles, swap_titles)?;
-            let row_titles_expanded = !tc.row_titles.iter().all(String::is_empty);
-            let out = ColumnTable {
-                design_hint: t.design_hint,
-                subcolumn_mode: SubcolumnMode::Single,
-                row_titles: tc.row_titles,
-                row_titles_expanded,
-                data_sets: tc.data_sets,
-            };
-            out.validate()?;
-            Ok((TableArchetype::Column(out), Vec::new()))
-        }
-        TableArchetype::Contingency(t) => {
-            let tc = transpose_single_columns(&t.data_sets, &t.row_titles, swap_titles)?;
-            let out = ContingencyTable {
-                row_factor_title: t.column_factor_title.clone(),
-                column_factor_title: t.row_factor_title.clone(),
-                row_titles: tc.row_titles,
-                data_sets: tc.data_sets,
-            };
-            out.validate()?;
-            Ok((TableArchetype::Contingency(out), Vec::new()))
-        }
-        TableArchetype::PartsOfWhole(t) => {
-            let tc = transpose_single_columns(&t.data_sets, &t.slice_labels, swap_titles)?;
-            let out = PartsOfWholeTable { slice_labels: tc.row_titles, data_sets: tc.data_sets };
-            out.validate()?;
-            Ok((TableArchetype::PartsOfWhole(out), Vec::new()))
-        }
-        TableArchetype::MultipleVariables(mv) => Ok((transpose_multivariate(mv, swap_titles)?, Vec::new())),
-        TableArchetype::Grouped(t) => Ok((transpose_grouped(t, swap_titles)?, Vec::new())),
-        TableArchetype::Xy(t) => transpose_xy(t, swap_titles),
-        TableArchetype::Survival(_) | TableArchetype::Nested(_) => {
-            Err(TransformError::IncompatibleTable { operation: "Transpose", kind: arch.kind() })
-        }
-    }
-}
-
-struct TransposedColumns {
-    data_sets: Vec<DataSetColumn>,
-    row_titles: Vec<String>,
-}
-
-fn transpose_subcolumn_datasets(
-    data_sets: &[DataSetColumn],
-    row_titles: &[String],
-    subs: usize,
-    swap_titles: bool,
-) -> Result<TransposedColumns, TransformError> {
-    let rows = data_sets.first().map_or(row_titles.len(), DataSetColumn::row_count);
-    let cols = data_sets.len();
-    let new_rows = cols;
-    let new_cols = rows;
-    validate_rows(new_rows)?;
-    validate_data_sets(new_cols)?;
-    validate_cell_budget(new_rows, new_cols, subs, 0, "transpose")?;
-
-    let mut sub_grids = Vec::with_capacity(subs);
-    for s in 0..subs {
-        let mut grid = vec![vec![Cell::empty(); cols]; rows];
-        for (c, ds) in data_sets.iter().enumerate() {
-            for (r, row_cells) in ds.cells.iter().enumerate() {
-                if let Some(cell) = row_cells.get(s)
-                    && let Some(slot) = grid.get_mut(r).and_then(|gr| gr.get_mut(c))
-                {
-                    *slot = cell.clone();
-                }
-            }
-        }
-        sub_grids.push(transpose_cell_grid(&grid));
-    }
-
-    let new_col_titles: Vec<String> = if swap_titles {
-        (0..new_cols).map(|c| row_titles.get(c).cloned().unwrap_or_else(|| default_column_label(c))).collect()
-    } else {
-        (0..new_cols).map(default_column_label).collect()
-    };
-    let new_row_titles: Vec<String> = if new_cols == 0 {
-        Vec::new()
-    } else if swap_titles {
-        data_sets.iter().map(|ds| ds.title.clone()).collect()
-    } else {
-        vec![String::new(); new_rows]
-    };
-
-    let mut out_sets = Vec::with_capacity(new_cols);
-    for c in 0..new_cols {
-        let title = new_col_titles.get(c).cloned().unwrap_or_else(|| default_column_label(c));
-        let mut ds = DataSetColumn::new(title, new_rows, subs)?;
-        for (r, row_cells) in ds.cells.iter_mut().enumerate().take(new_rows) {
-            for (s, sub_grid) in sub_grids.iter().enumerate().take(subs) {
-                if let Some(slot) = row_cells.get_mut(s) {
-                    *slot = sub_grid.get(r).and_then(|gr| gr.get(c)).cloned().unwrap_or_default();
-                }
-            }
-        }
-        out_sets.push(ds);
-    }
-
-    Ok(TransposedColumns { data_sets: out_sets, row_titles: new_row_titles })
-}
-
-fn transpose_single_columns(data_sets: &[DataSetColumn], row_titles: &[String], swap_titles: bool) -> Result<TransposedColumns, TransformError> {
-    transpose_subcolumn_datasets(data_sets, row_titles, 1, swap_titles)
-}
-
-fn transpose_multivariate(mv: &MultipleVariablesTable, swap_titles: bool) -> Result<TableArchetype, TransformError> {
-    let rows = mv.row_count();
-    let cols = mv.variables.len();
-    let new_rows = cols;
-    let new_cols = rows;
-    validate_rows(new_rows)?;
-    validate_data_sets(new_cols)?;
-    validate_cell_budget(new_rows, new_cols, 1, 0, "transpose")?;
-    let mut grid = vec![vec![Cell::empty(); cols]; rows];
-    for (c, var) in mv.variables.iter().enumerate() {
-        for (r, cell) in var.cells.iter().enumerate() {
-            if let Some(slot) = grid.get_mut(r).and_then(|row| row.get_mut(c)) {
-                *slot = cell.clone();
-            }
-        }
-    }
-    let transposed = transpose_cell_grid(&grid);
-    let mut variables = Vec::with_capacity(new_cols);
-    for c in 0..new_cols {
-        let title = if swap_titles {
-            mv.row_titles.get(c).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Variable {}", default_column_label(c)))
-        } else {
-            format!("Variable {}", default_column_label(c))
-        };
-        let mut var = VariableColumn::new(title, new_rows)?;
-        for r in 0..new_rows {
-            if let Some(slot) = var.cells.get_mut(r) {
-                *slot = transposed.get(r).and_then(|row| row.get(c)).cloned().unwrap_or_default();
-            }
-        }
-        var.refresh_inferred_role();
-        variables.push(var);
-    }
-    let row_titles = if swap_titles { mv.variables.iter().map(|v| v.title.clone()).collect() } else { vec![String::new(); new_rows] };
-    let row_titles_expanded = !row_titles.iter().all(String::is_empty);
-    let out = MultipleVariablesTable { row_titles, row_titles_expanded, variables };
-    out.validate()?;
-    Ok(TableArchetype::MultipleVariables(out))
-}
-
-fn transpose_grouped(t: &GroupedTable, swap_titles: bool) -> Result<TableArchetype, TransformError> {
-    let subs = t.subcolumn_mode.subcolumn_count();
-    let tc = transpose_subcolumn_datasets(&t.data_sets, &t.row_titles, subs, swap_titles)?;
-    let out = GroupedTable {
-        row_factor_title: t.column_factor_title.clone(),
-        column_factor_title: t.row_factor_title.clone(),
-        row_titles: tc.row_titles,
-        row_numeric_spacing: None,
-        subcolumn_mode: t.subcolumn_mode,
-        replicate_stacking: ReplicateStacking::SideBySide,
-        three_way_grouping: None,
-        data_sets: tc.data_sets,
-    };
-    out.validate()?;
-    Ok(TableArchetype::Grouped(out))
-}
-
-fn transpose_xy(t: &XyTable, swap_titles: bool) -> Result<(TableArchetype, Vec<String>), TransformError> {
-    let mut has_x_data = false;
-    let row_labels: Vec<String> = (0..t.row_count())
-        .map(|r| {
-            let x_cell = t.materialized_x_cell_at(r);
-            let x_label = match &x_cell.value {
-                CellValue::Number(x) if x.is_finite() => {
-                    has_x_data = true;
-                    let norm = if *x == 0.0 { 0.0 } else { *x };
-                    Some(format!("{norm}"))
-                }
-                CellValue::Text(s) if !s.trim().is_empty() => {
-                    has_x_data = true;
-                    Some(s.trim().to_owned())
-                }
-                _ => None,
-            };
-            let rt = t.row_titles.get(r).map(String::as_str).unwrap_or("");
-            if !rt.is_empty() {
-                rt.to_owned()
-            } else if let Some(lbl) = x_label {
-                lbl
-            } else {
-                default_column_label(r)
-            }
-        })
-        .collect();
-    let mut warnings = Vec::new();
-    if !swap_titles && has_x_data {
-        warnings.push(String::from("transposing XY table with swap_row_and_column_titles=false discarded source X values"));
-    }
-    if t.x_mode.subcolumn_count() > 1 {
-        warnings.push(String::from("Column tables do not support X error subcolumns; transpose omitted X error values"));
-    }
-    match t.y_subcolumn_mode {
-        SubcolumnMode::Single | SubcolumnMode::RawReplicates(1) => {
-            let tc = transpose_single_columns(&t.data_sets, &row_labels, swap_titles)?;
-            let row_titles_expanded = !tc.row_titles.iter().all(String::is_empty);
-            let out = ColumnTable {
-                design_hint: ColumnDesignHint::UnpairedReplicates,
-                subcolumn_mode: SubcolumnMode::Single,
-                row_titles: tc.row_titles,
-                row_titles_expanded,
-                data_sets: tc.data_sets,
-            };
-            out.validate()?;
-            Ok((TableArchetype::Column(out), warnings))
-        }
-        SubcolumnMode::MeanSdN
-        | SubcolumnMode::MeanSemN
-        | SubcolumnMode::MeanCvN
-        | SubcolumnMode::MeanSd
-        | SubcolumnMode::MeanSem
-        | SubcolumnMode::MeanLowHigh
-        | SubcolumnMode::UpperLowerLimits
-        | SubcolumnMode::MedianIqr => {
-            let tc = transpose_subcolumn_datasets(&t.data_sets, &row_labels, t.y_subcolumn_mode.subcolumn_count(), swap_titles)?;
-            let row_titles_expanded = !tc.row_titles.iter().all(String::is_empty);
-            let out = ColumnTable {
-                design_hint: ColumnDesignHint::PrecomputedError,
-                subcolumn_mode: t.y_subcolumn_mode,
-                row_titles: tc.row_titles,
-                row_titles_expanded,
-                data_sets: tc.data_sets,
-            };
-            out.validate()?;
-            Ok((TableArchetype::Column(out), warnings))
-        }
-        SubcolumnMode::RawReplicates(n) => {
-            let rows = t.row_count();
-            let cols = t.data_sets.len();
-            let new_rows = cols
-                .checked_mul(n)
-                .ok_or_else(|| TransformError::InvalidSpec { message: String::from("transposed replicate row count overflow") })?;
-            validate_rows(new_rows)?;
-            validate_data_sets(rows)?;
-            validate_cell_budget(new_rows, rows, 1, 0, "transpose")?;
-            let mut out = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, rows.max(1), new_rows)?;
-            if rows == 0 {
-                out.data_sets.clear();
-            } else {
-                for (r, ds_out) in out.data_sets.iter_mut().enumerate().take(rows) {
-                    ds_out.title =
-                        if swap_titles { row_labels.get(r).cloned().unwrap_or_else(|| default_column_label(r)) } else { default_column_label(r) };
-                    for (c, ds_in) in t.data_sets.iter().enumerate() {
-                        for s in 0..n {
-                            if let Some(cell) = ds_in.cell(r, s)
-                                && let Some(slot) = ds_out.cell_mut(c * n + s, 0)
-                            {
-                                *slot = cell.clone();
-                            }
-                        }
-                    }
-                }
-            }
-            out.row_titles = if swap_titles {
-                let mut rtitles = Vec::with_capacity(new_rows);
-                for ds_in in &t.data_sets {
-                    for s in 0..n {
-                        rtitles.push(format!("{} (Y{})", ds_in.title, s + 1));
-                    }
-                }
-                rtitles
-            } else {
-                vec![String::new(); new_rows]
-            };
-            out.row_titles_expanded = !out.row_titles.iter().all(String::is_empty);
-            warnings.push(format!("transposed XY RawReplicates({n}) into {new_rows} stacked Column rows to preserve all replicate observations"));
-            Ok((TableArchetype::Column(out), warnings))
-        }
-    }
-}
-
-/// Decimate or bin rows of a [`DataSheet`] according to [`PruneMethod`].
-pub fn execute_prune(source: &DataSheet, method: PruneMethod, ctx: &TransformContext<'_>) -> Result<TransformOutput, TransformError> {
-    source.archetype.validate()?;
-    let row_count = source.archetype.row_count();
-    let (id, title) = ctx.derived_ids(source, "prune", "Pruned");
-
-    let mut out = source.clone();
-    out.id = SheetId::new(id);
-    out.title = title;
-    out.frozen = false;
-    out.linked_regions.clear();
-
-    let (kept_rows, warnings) = match method {
-        PruneMethod::EveryNth(k) => {
-            if k == 0 {
-                return Err(TransformError::InvalidSpec { message: String::from("EveryNth step k must be >= 1") });
-            }
-            let idxs: Vec<usize> = (0..row_count).step_by(k).collect();
-            try_retain_rows(&mut out.archetype, &idxs)?;
-            snapshot_calculated_variables(&mut out.archetype);
-            out.exclusion_notes = crate::randomize::remap_exclusion_notes(&out.exclusion_notes, &idxs);
-            out.prune_stale_exclusion_notes();
-            out.plate_well_origins = crate::randomize::remap_plate_well_origins(&out.plate_well_origins, &idxs);
-            out.prune_stale_plate_well_origins();
-            (idxs.len(), Vec::new())
-        }
-        PruneMethod::LogarithmicSpacing { target_points } => {
-            if target_points == 0 {
-                return Err(TransformError::InvalidSpec { message: String::from("LogarithmicSpacing target_points must be >= 1") });
-            }
-            let idxs = select_log_spaced_indices(&source.archetype, target_points);
-            try_retain_rows(&mut out.archetype, &idxs)?;
-            snapshot_calculated_variables(&mut out.archetype);
-            out.exclusion_notes = crate::randomize::remap_exclusion_notes(&out.exclusion_notes, &idxs);
-            out.prune_stale_exclusion_notes();
-            out.plate_well_origins = crate::randomize::remap_plate_well_origins(&out.plate_well_origins, &idxs);
-            out.prune_stale_plate_well_origins();
-            (idxs.len(), Vec::new())
-        }
-        PruneMethod::AverageBins(k) => {
-            if k == 0 {
-                return Err(TransformError::InvalidSpec { message: String::from("AverageBins width k must be >= 1") });
-            }
-            let res = average_bins_archetype(&mut out.archetype, k)?;
-            remap_binned_exclusion_notes(&mut out, k);
-            out.plate_well_origins.clear();
-            res
-        }
-        PruneMethod::MinMaxBins(k) => {
-            if k == 0 {
-                return Err(TransformError::InvalidSpec { message: String::from("MinMaxBins width k must be >= 1") });
-            }
-            let idxs = select_minmax_bin_indices(&source.archetype, k);
-            try_retain_rows(&mut out.archetype, &idxs)?;
-            snapshot_calculated_variables(&mut out.archetype);
-            out.exclusion_notes = crate::randomize::remap_exclusion_notes(&out.exclusion_notes, &idxs);
-            out.prune_stale_exclusion_notes();
-            out.plate_well_origins = crate::randomize::remap_plate_well_origins(&out.plate_well_origins, &idxs);
-            out.prune_stale_plate_well_origins();
-            (idxs.len(), Vec::new())
-        }
-    };
-
-    out.validate()?;
-
-    let summary_tab = build_summary_tab(
-        "Prune summary",
-        vec![
-            ("Original rows", ResultCell::Number { value: row_count as f64, prefix: None, units: None }),
-            ("Kept rows", ResultCell::Number { value: kept_rows as f64, prefix: None, units: None }),
-        ],
-        warnings.clone(),
-    );
-
-    Ok(TransformOutput { data_sheet: out, summary_tab, scalars: Vec::new(), warnings })
-}
-
-fn remap_binned_exclusion_notes(sheet: &mut DataSheet, k: usize) {
-    if sheet.exclusion_notes.is_empty() {
-        return;
-    }
-    let mut seen: HashSet<CellCoord> = HashSet::new();
-    let mut mapped = Vec::with_capacity(sheet.exclusion_notes.len());
-    let mut notes = std::mem::take(&mut sheet.exclusion_notes);
-    notes.sort_by_key(|n| n.coord);
-    for mut note in notes {
-        note.coord.row /= k;
-        if seen.insert(note.coord) {
-            mapped.push(note);
-        }
-    }
-    sheet.exclusion_notes = mapped;
-    sheet.prune_stale_exclusion_notes();
-}
-
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
-fn select_log_spaced_indices(arch: &TableArchetype, target_points: usize) -> Vec<usize> {
-    let n = arch.row_count();
-    if n <= target_points || n <= 1 {
-        return (0..n).collect();
-    }
-    if target_points == 1 {
-        return vec![0];
-    }
-
-    if let TableArchetype::Xy(xy) = arch {
-        let mut xs: Vec<(usize, f64)> = (0..n).filter_map(|r| xy.x_value_at(r).filter(|&x| x.is_finite() && x > 0.0).map(|x| (r, x.ln()))).collect();
-        xs.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-        if let (Some(&(_, log_min)), Some(&(_, log_max))) = (xs.first(), xs.last())
-            && xs.len() >= 2
-            && log_max > log_min
-        {
-            let mut selected = BTreeSet::new();
-            for step in 0..target_points {
-                let target_ln = log_min + ((step as f64) / ((target_points - 1) as f64)) * (log_max - log_min);
-                let pos = xs.partition_point(|&(_, lx)| lx < target_ln);
-                let best_r = match (pos.checked_sub(1).and_then(|i| xs.get(i)), xs.get(pos)) {
-                    (Some(&(r_lo, l_lo)), Some(&(r_hi, l_hi))) => {
-                        if (target_ln - l_lo) <= (l_hi - target_ln) {
-                            r_lo
-                        } else {
-                            r_hi
-                        }
-                    }
-                    (Some(&(r_lo, _)), None) => r_lo,
-                    (None, Some(&(r_hi, _))) => r_hi,
-                    (None, None) => continue,
-                };
-                selected.insert(best_r);
-            }
-            return selected.into_iter().collect();
-        }
-    }
-
-    let mut out = BTreeSet::new();
-    for step in 0..target_points {
-        let frac = (step as f64) / ((target_points - 1) as f64);
-        let log_pos = ((n as f64).powf(frac) - 1.0).round() as usize;
-        out.insert(log_pos.min(n - 1));
-    }
-    out.into_iter().collect()
-}
-
-fn select_minmax_bin_indices(arch: &TableArchetype, bin_width: usize) -> Vec<usize> {
-    let n = arch.row_count();
-    let mut out = Vec::new();
-    let mut start = 0;
-    while start < n {
-        let end = (start + bin_width).min(n);
-        let mut min_pair: Option<(usize, f64)> = None;
-        let mut max_pair: Option<(usize, f64)> = None;
-        for r in start..end {
-            let Some(v) = primary_row_scalar(arch, r) else {
-                continue;
-            };
-            if min_pair.is_none_or(|(_, cur)| v < cur) {
-                min_pair = Some((r, v));
-            }
-            if max_pair.is_none_or(|(_, cur)| v > cur) {
-                max_pair = Some((r, v));
-            }
-        }
-        match (min_pair, max_pair) {
-            (Some((r_min, _)), Some((r_max, _))) => {
-                if r_min == r_max {
-                    out.push(r_min);
-                } else if r_min < r_max {
-                    out.push(r_min);
-                    out.push(r_max);
-                } else {
-                    out.push(r_max);
-                    out.push(r_min);
-                }
-            }
-            _ => out.push(start),
-        }
-        start = end;
-    }
-    out
-}
-
-fn dataset_row_active_scalar(data_sets: &[DataSetColumn], col: usize, row: usize, mode: SubcolumnMode) -> Option<f64> {
-    let subs = data_sets.get(col)?.cells.get(row)?;
-    if mode.is_pre_summarized() || mode == SubcolumnMode::Single {
-        subs.first()?.active_number()
-    } else {
-        let active: Vec<f64> = subs.iter().filter_map(Cell::active_number).collect();
-        sum::mean(&active).ok()
-    }
-}
-
-fn dataset_row_has_active(data_sets: &[DataSetColumn], col: usize, row: usize, mode: SubcolumnMode) -> bool {
-    let Some(subs) = data_sets.get(col).and_then(|d| d.cells.get(row)) else {
-        return false;
-    };
-    if mode.is_pre_summarized() {
-        subs.first().is_some_and(|c| !c.excluded && !c.is_empty())
-    } else {
-        subs.iter().any(|c| !c.excluded && !c.is_empty())
-    }
-}
-
-fn primary_row_scalar(arch: &TableArchetype, row: usize) -> Option<f64> {
-    match arch {
-        TableArchetype::Xy(t) => dataset_row_active_scalar(&t.data_sets, 0, row, t.y_subcolumn_mode),
-        TableArchetype::Column(t) => dataset_row_active_scalar(&t.data_sets, 0, row, t.subcolumn_mode),
-        TableArchetype::Grouped(t) => dataset_row_active_scalar(&t.data_sets, 0, row, t.subcolumn_mode),
-        TableArchetype::Contingency(t) => t.data_sets.first()?.cells.get(row)?.first()?.active_number(),
-        TableArchetype::Survival(t) => t.cohorts.first()?.cells.get(row)?.first()?.active_number(),
-        TableArchetype::PartsOfWhole(t) => t.data_sets.first()?.cells.get(row)?.first()?.active_number(),
-        TableArchetype::MultipleVariables(mv) => mv.variables.first()?.cells.get(row)?.active_number(),
-        TableArchetype::Nested(t) => {
-            let active: Vec<f64> = t.groups.first()?.cells.get(row)?.iter().filter_map(Cell::active_number).collect();
-            sum::mean(&active).ok()
-        }
-    }
-}
-
-fn average_bins_archetype(arch: &mut TableArchetype, k: usize) -> Result<(usize, Vec<String>), TransformError> {
-    if matches!(arch, TableArchetype::Survival(_)) {
-        return Err(TransformError::IncompatibleTable { operation: "PruneRows (AverageBins)", kind: TableKind::Survival });
-    }
-    let n = arch.row_count();
-    let mut warnings = Vec::new();
-    if n == 0 {
-        return Ok((0, warnings));
-    }
-    let bin_count = n.div_ceil(k);
-    match arch {
-        TableArchetype::Xy(t) => {
-            let x_mode = match &t.x_mode {
-                XColumnMode::Numbers { subcolumn_mode } => *subcolumn_mode,
-                _ => {
-                    validate_cell_grid(bin_count, t.data_sets.len(), t.y_subcolumn_mode.subcolumn_count(), 1)?;
-                    let mut warned_mixed = false;
-                    let mut warned_text_conflict = false;
-                    let mut binned_x = Vec::with_capacity(bin_count);
-                    let mut start = 0;
-                    while start < n {
-                        let end = (start + k).min(n);
-                        let chunk: Vec<Vec<Cell>> = (start..end).map(|r| vec![t.materialized_x_cell_at(r)]).collect();
-                        binned_x.push(vec![average_single_bin_subcol(
-                            &chunk,
-                            0,
-                            &t.x_title,
-                            &mut warned_mixed,
-                            &mut warned_text_conflict,
-                            &mut warnings,
-                        )]);
-                        start = end;
-                    }
-                    t.x_cells = binned_x;
-                    t.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single };
-                    t.row_titles = bin_titles(&t.row_titles, k);
-                    for ds in &mut t.data_sets {
-                        ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, t.y_subcolumn_mode, &ds.title, &mut warnings);
-                    }
-                    return Ok((bin_count, warnings));
-                }
-            };
-            t.x_cells = average_cell_grid_bins_with_mode(&t.x_cells, k, x_mode, &t.x_title, &mut warnings);
-            t.row_titles = bin_titles(&t.row_titles, k);
-            for ds in &mut t.data_sets {
-                ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, t.y_subcolumn_mode, &ds.title, &mut warnings);
-            }
-        }
-        TableArchetype::Column(t) => {
-            t.row_titles = bin_titles(&t.row_titles, k);
-            for ds in &mut t.data_sets {
-                ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, t.subcolumn_mode, &ds.title, &mut warnings);
-            }
-        }
-        TableArchetype::Grouped(t) => {
-            t.row_titles = bin_titles(&t.row_titles, k);
-            if let Some(spacing) = &mut t.row_numeric_spacing {
-                *spacing = spacing
-                    .chunks(k)
-                    .map(|chunk| {
-                        let nums: Vec<f64> = chunk.iter().filter_map(|v| v.filter(|x| x.is_finite())).collect();
-                        sum::mean(&nums).ok()
-                    })
-                    .collect();
-            }
-            for ds in &mut t.data_sets {
-                ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, t.subcolumn_mode, &ds.title, &mut warnings);
-            }
-        }
-        TableArchetype::Contingency(t) => {
-            t.row_titles = bin_titles(&t.row_titles, k);
-            for ds in &mut t.data_sets {
-                ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, SubcolumnMode::Single, &ds.title, &mut warnings);
-            }
-            t.validate_counts()?;
-        }
-        TableArchetype::PartsOfWhole(t) => {
-            t.slice_labels = bin_titles(&t.slice_labels, k);
-            for ds in &mut t.data_sets {
-                ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, SubcolumnMode::Single, &ds.title, &mut warnings);
-            }
-        }
-        TableArchetype::Survival(_) => {
-            return Err(TransformError::IncompatibleTable { operation: "PruneRows (AverageBins)", kind: TableKind::Survival });
-        }
-        TableArchetype::MultipleVariables(mv) => {
-            mv.row_titles = bin_titles(&mv.row_titles, k);
-            for var in &mut mv.variables {
-                if matches!(var.source, VariableSource::Calculated { .. }) || var.role == VariableRole::Calculated {
-                    var.source = VariableSource::Entered;
-                    var.role = VariableRole::Continuous;
-                    var.role_inferred = true;
-                }
-                let grid: Vec<Vec<Cell>> = var.cells.iter().map(|c| vec![c.clone()]).collect();
-                var.cells = average_cell_grid_bins_with_mode(&grid, k, SubcolumnMode::Single, &var.title, &mut warnings)
-                    .into_iter()
-                    .map(|r| r.into_iter().next().unwrap_or_default())
-                    .collect();
-                var.refresh_inferred_role();
-            }
-        }
-        TableArchetype::Nested(t) => {
-            t.row_titles = bin_titles(&t.row_titles, k);
-            for grp in &mut t.groups {
-                grp.cells = average_cell_grid_bins_with_mode(&grp.cells, k, SubcolumnMode::Single, &grp.title, &mut warnings);
-            }
-        }
-    }
-    Ok((bin_count, warnings))
-}
-
-fn bin_titles(titles: &[String], k: usize) -> Vec<String> {
-    titles.chunks(k).map(|chunk| chunk.first().cloned().unwrap_or_default()).collect()
-}
-
-fn pooled_parametric_moments(points: &[SummarizedPoint]) -> Option<(f64, f64, f64)> {
-    let n_vals: Vec<f64> = points.iter().map(|p| p.n).collect();
-    let n_tot = sum::sum(&n_vals);
-    if n_tot <= 0.0 || !n_tot.is_finite() {
-        return None;
-    }
-
-    let max_abs_mean = points.iter().map(|p| p.mean.abs()).fold(0.0_f64, f64::max);
-    let mean_p = if max_abs_mean == 0.0 {
-        0.0
-    } else {
-        let weighted_terms: Vec<f64> = points.iter().map(|p| (p.n / n_tot) * (p.mean / max_abs_mean)).collect();
-        sum::sum(&weighted_terms) * max_abs_mean
-    };
-    if !mean_p.is_finite() {
-        return None;
-    }
-
-    let sd_p = if n_tot <= 1.0 {
-        0.0
-    } else {
-        let df = n_tot - 1.0;
-        let diff_overflows = points.iter().any(|p| !(p.mean - mean_p).is_finite());
-        let sd_scale = if diff_overflows {
-            max_abs_mean
-        } else {
-            let max_diff = points.iter().map(|p| (p.mean - mean_p).abs()).fold(0.0_f64, f64::max);
-            let max_within_rms = points.iter().map(|p| (p.ss_within.max(0.0) / df).sqrt()).fold(0.0_f64, f64::max);
-            max_diff.max(max_within_rms)
-        };
-        if sd_scale == 0.0 {
-            0.0
-        } else {
-            let mut scaled_terms = Vec::with_capacity(points.len() * 2);
-            for pt in points {
-                let d_scaled = if diff_overflows { (pt.mean / sd_scale) - (mean_p / sd_scale) } else { (pt.mean - mean_p) / sd_scale };
-                scaled_terms.push((pt.n / df) * d_scaled * d_scaled);
-                let w_scaled = (pt.ss_within.max(0.0) / df).sqrt() / sd_scale;
-                scaled_terms.push(w_scaled * w_scaled);
-            }
-            sd_scale * sum::sum(&scaled_terms).max(0.0).sqrt()
-        }
-    };
-    if !sd_p.is_finite() {
-        return None;
-    }
-    Some((mean_p, sd_p, n_tot))
-}
-
-fn pool_parametric_bin(
-    chunk: &[Vec<Cell>],
-    mode: SubcolumnMode,
-    subcols: usize,
-    col_label: &str,
-    warned_incomplete: &mut bool,
-    warnings: &mut Vec<String>,
-) -> Vec<Cell> {
-    let active_rows: Vec<&[Cell]> = chunk.iter().filter_map(|row| row.first().and_then(Cell::active_number).map(|_| row.as_slice())).collect();
-    if active_rows.is_empty() {
-        return vec![Cell::empty(); subcols];
-    }
-
-    let mut points = Vec::with_capacity(active_rows.len());
-    for row in &active_rows {
-        match SummarizedPoint::reconstruct(mode, row) {
-            Ok(Some(pt)) => points.push(pt),
-            _ => {
-                if !*warned_incomplete {
-                    warnings.push(format!(
-                        "could not pool incomplete pre-summarized {mode:?} rows in `{col_label}`; averaged primary means and cleared spread/N subcolumns"
-                    ));
-                    *warned_incomplete = true;
-                }
-                let means: Vec<f64> = active_rows.iter().filter_map(|r| r.first().and_then(Cell::active_number)).collect();
-                let mut out = vec![Cell::empty(); subcols];
-                if let Ok(avg) = sum::mean(&means)
-                    && let Some(slot) = out.first_mut()
-                {
-                    *slot = Cell::number(avg);
-                }
-                return out;
-            }
-        }
-    }
-
-    let Some((mean_p, sd_p, n_tot)) = pooled_parametric_moments(&points) else {
-        if !*warned_incomplete {
-            warnings.push(format!("pooled parametric moments overflowed finite f64 range in `{col_label}`; cleared binned summary row"));
-            *warned_incomplete = true;
-        }
-        return vec![Cell::empty(); subcols];
-    };
-
-    let spread_cell = match mode {
-        SubcolumnMode::MeanSdN => Cell::number(sd_p),
-        SubcolumnMode::MeanSemN => Cell::number(sd_p / n_tot.sqrt()),
-        SubcolumnMode::MeanCvN => {
-            if mean_p.abs() > 0.0 {
-                let cv = (sd_p / mean_p.abs()) * 100.0;
-                if cv.is_finite() {
-                    Cell::number(cv)
-                } else {
-                    if !*warned_incomplete {
-                        warnings.push(format!("pooled %CV overflowed in `{col_label}`; %CV subcolumn left empty"));
-                        *warned_incomplete = true;
-                    }
-                    Cell::empty()
-                }
-            } else if sd_p == 0.0 {
-                Cell::number(0.0)
-            } else {
-                if !*warned_incomplete {
-                    warnings.push(format!("pooled mean is zero in `{col_label}`; %CV subcolumn is undefined and left empty"));
-                    *warned_incomplete = true;
-                }
-                Cell::empty()
-            }
-        }
-        _ => Cell::empty(),
-    };
-
-    vec![Cell::number(mean_p), spread_cell, Cell::number(n_tot)]
-}
-
-fn average_cell_grid_bins_with_mode(
-    rows: &[Vec<Cell>],
-    k: usize,
-    mode: SubcolumnMode,
-    col_label: &str,
-    warnings: &mut Vec<String>,
-) -> Vec<Vec<Cell>> {
-    let subcols = rows.first().map_or(0, Vec::len);
-    if mode.supports_parametric_moments() && subcols == 3 {
-        let mut warned_incomplete = false;
-        return rows.chunks(k).map(|chunk| pool_parametric_bin(chunk, mode, subcols, col_label, &mut warned_incomplete, warnings)).collect();
-    }
-    if mode.is_pre_summarized() {
-        warnings.push(format!(
-            "cannot pool non-parametric summary mode {mode:?} in `{col_label}`; averaged primary subcolumn 0 and cleared unpoolable interval subcolumns"
-        ));
-        return rows
-            .chunks(k)
-            .map(|chunk| {
-                let mut out = vec![Cell::empty(); subcols];
-                let nums: Vec<f64> = chunk.iter().filter_map(|r| r.first().and_then(Cell::active_number)).collect();
-                if let Ok(avg) = sum::mean(&nums)
-                    && let Some(slot) = out.first_mut()
-                {
-                    *slot = Cell::number(avg);
-                }
-                out
-            })
-            .collect();
-    }
-
-    let mut warned_mixed = false;
-    let mut warned_text_conflict = false;
-    rows.chunks(k)
-        .map(|chunk| {
-            (0..subcols).map(|s| average_single_bin_subcol(chunk, s, col_label, &mut warned_mixed, &mut warned_text_conflict, warnings)).collect()
-        })
-        .collect()
-}
-
-fn average_single_bin_subcol(
-    chunk: &[Vec<Cell>],
-    subcol: usize,
-    col_label: &str,
-    warned_mixed: &mut bool,
-    warned_text_conflict: &mut bool,
-    warnings: &mut Vec<String>,
-) -> Cell {
-    let nums: Vec<f64> = chunk.iter().filter_map(|r| r.get(subcol).and_then(Cell::active_number)).collect();
-    let texts: Vec<&str> = chunk.iter().filter_map(|r| r.get(subcol).and_then(Cell::active_text)).collect();
-    if !nums.is_empty() {
-        if !texts.is_empty() && !*warned_mixed {
-            warnings.push(format!("column `{col_label}` contains mixed text and numeric cells in binned rows; ignored text values"));
-            *warned_mixed = true;
-        }
-        return sum::mean(&nums).map_or_else(|_| Cell::empty(), Cell::number);
-    }
-    if let Some(&first_text) = texts.first() {
-        if texts.iter().all(|&t| t == first_text) {
-            return Cell::text(first_text);
-        }
-        if !*warned_text_conflict {
-            warnings.push(format!("column `{col_label}` contains conflicting non-numeric/text values in binned rows; cleared ambiguous binned cell"));
-            *warned_text_conflict = true;
-        }
-        return Cell::empty();
-    }
-    fallback_excluded_bin_cell(chunk, subcol)
-}
-
-fn fallback_excluded_bin_cell(chunk: &[Vec<Cell>], subcol: usize) -> Cell {
-    let excl_nums: Vec<f64> = chunk.iter().filter_map(|r| r.get(subcol)).filter(|c| c.excluded).filter_map(|c| c.value.finite_f64()).collect();
-    if !excl_nums.is_empty() {
-        return sum::mean(&excl_nums).map_or_else(|_| Cell::empty(), Cell::excluded_number);
-    }
-    let excl_texts: Vec<&str> = chunk
-        .iter()
-        .filter_map(|r| r.get(subcol))
-        .filter(|c| c.excluded)
-        .filter_map(|c| match &c.value {
-            curvebook_doc::CellValue::Text(s) if !s.trim().is_empty() => Some(s.as_str()),
-            _ => None,
-        })
-        .collect();
-    if let Some(&first_text) = excl_texts.first()
-        && excl_texts.iter().all(|&t| t == first_text)
-    {
-        return Cell::excluded_text(first_text);
-    }
-    Cell::empty()
-}
-
-pub(crate) fn try_retain_rows(arch: &mut TableArchetype, indices: &[usize]) -> Result<(), TransformError> {
-    if let TableArchetype::Xy(t) = arch
-        && matches!(t.x_mode, XColumnMode::GeneratedSequence { .. })
-    {
-        let rows = t.row_count();
-        let kept_rows = indices.iter().filter(|&&r| r < rows).count();
-        validate_cell_grid(kept_rows, t.data_sets.len(), t.y_subcolumn_mode.subcolumn_count(), 1)?;
-    }
-    retain_rows(arch, indices);
-    Ok(())
-}
-
-pub(crate) fn retain_rows(arch: &mut TableArchetype, indices: &[usize]) {
-    match arch {
-        TableArchetype::Xy(t) => {
-            if matches!(t.x_mode, XColumnMode::GeneratedSequence { .. }) {
-                let rows = t.row_count();
-                let mat: Vec<Vec<Cell>> = indices.iter().filter(|&&r| r < rows).map(|&r| vec![t.materialized_x_cell_at(r)]).collect();
-                t.x_cells = mat;
-                t.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single };
-            } else {
-                t.x_cells = indices.iter().filter_map(|&r| t.x_cells.get(r).cloned()).collect();
-            }
-            t.row_titles = retain_strings(&t.row_titles, indices);
-            for ds in &mut t.data_sets {
-                ds.cells = indices.iter().filter_map(|&r| ds.cells.get(r).cloned()).collect();
-            }
-        }
-        TableArchetype::Column(t) => {
-            t.row_titles = retain_strings(&t.row_titles, indices);
-            for ds in &mut t.data_sets {
-                ds.cells = indices.iter().filter_map(|&r| ds.cells.get(r).cloned()).collect();
-            }
-        }
-        TableArchetype::Grouped(t) => {
-            t.row_titles = retain_strings(&t.row_titles, indices);
-            if let Some(spacing) = &mut t.row_numeric_spacing {
-                *spacing = indices.iter().map(|&r| spacing.get(r).copied().flatten()).collect();
-            }
-            for ds in &mut t.data_sets {
-                ds.cells = indices.iter().filter_map(|&r| ds.cells.get(r).cloned()).collect();
-            }
-        }
-        TableArchetype::Contingency(t) => {
-            t.row_titles = retain_strings(&t.row_titles, indices);
-            for ds in &mut t.data_sets {
-                ds.cells = indices.iter().filter_map(|&r| ds.cells.get(r).cloned()).collect();
-            }
-        }
-        TableArchetype::Survival(t) => {
-            t.times = indices.iter().filter_map(|&r| t.times.get(r).cloned()).collect();
-            t.row_titles = retain_strings(&t.row_titles, indices);
-            for ds in &mut t.cohorts {
-                ds.cells = indices.iter().filter_map(|&r| ds.cells.get(r).cloned()).collect();
-            }
-        }
-        TableArchetype::PartsOfWhole(t) => {
-            t.slice_labels = retain_strings(&t.slice_labels, indices);
-            for ds in &mut t.data_sets {
-                ds.cells = indices.iter().filter_map(|&r| ds.cells.get(r).cloned()).collect();
-            }
-        }
-        TableArchetype::MultipleVariables(mv) => {
-            mv.row_titles = retain_strings(&mv.row_titles, indices);
-            for var in &mut mv.variables {
-                var.cells = indices.iter().filter_map(|&r| var.cells.get(r).cloned()).collect();
-            }
-        }
-        TableArchetype::Nested(t) => {
-            t.row_titles = retain_strings(&t.row_titles, indices);
-            for grp in &mut t.groups {
-                grp.cells = indices.iter().filter_map(|&r| grp.cells.get(r).cloned()).collect();
-            }
-        }
-    }
-}
-
-fn retain_strings(items: &[String], indices: &[usize]) -> Vec<String> {
-    indices.iter().map(|&r| items.get(r).cloned().unwrap_or_default()).collect()
 }
 
 /// Extended Extract & Rearrange options corresponding to the additive fields of
@@ -1150,8 +108,8 @@ pub fn execute_select_and_rearrange(
         };
         let pivot_out =
             execute_mv_pivot(mv_filtered, plan, &MvPivotOptions { include_variable_name_prefixes: options.include_variable_name_prefixes })?;
-        let remapped_notes = remap_notes_via_coord_map(&working.exclusion_notes, &pivot_out.coord_map);
-        let remapped_origins = remap_origins_via_coord_map(&working.plate_well_origins, &pivot_out.coord_map);
+        let remapped_notes = remap_via_coord_map(&working.exclusion_notes, &pivot_out.coord_map);
+        let remapped_origins = remap_via_coord_map(&working.plate_well_origins, &pivot_out.coord_map);
         return finalize_select_output(
             id,
             title,
@@ -1171,8 +129,8 @@ pub fn execute_select_and_rearrange(
     let mut warnings = Vec::new();
 
     if let Some((projected, coord_map)) = try_mv_specialized_rearrange(&working.archetype, &output_cols, target_archetype, options, &mut warnings)? {
-        let remapped_notes = remap_notes_via_coord_map(&working.exclusion_notes, &coord_map);
-        let remapped_origins = remap_origins_via_coord_map(&working.plate_well_origins, &coord_map);
+        let remapped_notes = remap_via_coord_map(&working.exclusion_notes, &coord_map);
+        let remapped_origins = remap_via_coord_map(&working.plate_well_origins, &coord_map);
         return finalize_select_output(
             id,
             title,
@@ -1194,8 +152,8 @@ pub fn execute_select_and_rearrange(
         let (remapped_notes, remapped_origins) = if needs_col_filter {
             retain_columns(&mut working.archetype, &effective_output_cols)?;
             (
-                remap_selected_column_notes(&working.exclusion_notes, &effective_output_cols, false),
-                remap_selected_column_origins(&working.plate_well_origins, &effective_output_cols, false),
+                remap_selected_column_coords(&working.exclusion_notes, &effective_output_cols, false),
+                remap_selected_column_coords(&working.plate_well_origins, &effective_output_cols, false),
             )
         } else {
             (working.exclusion_notes.clone(), working.plate_well_origins.clone())
@@ -1277,9 +235,9 @@ fn prepare_select_input(
         }
         kept_indices = keep_mask.iter().enumerate().filter_map(|(r, &k)| k.then_some(r)).collect();
         try_retain_rows(&mut working.archetype, &kept_indices)?;
-        working.exclusion_notes = crate::randomize::remap_exclusion_notes(&working.exclusion_notes, &kept_indices);
+        working.exclusion_notes = remap_rows(&working.exclusion_notes, &kept_indices);
         working.prune_stale_exclusion_notes();
-        working.plate_well_origins = crate::randomize::remap_plate_well_origins(&working.plate_well_origins, &kept_indices);
+        working.plate_well_origins = remap_rows(&working.plate_well_origins, &kept_indices);
         working.prune_stale_plate_well_origins();
     } else {
         let mut keep_mask = vec![true; row_count];
@@ -1288,9 +246,9 @@ fn prepare_select_input(
         }
         kept_indices = keep_mask.iter().enumerate().filter_map(|(r, &k)| k.then_some(r)).collect();
         try_retain_rows(&mut working.archetype, &kept_indices)?;
-        working.exclusion_notes = crate::randomize::remap_exclusion_notes(&working.exclusion_notes, &kept_indices);
+        working.exclusion_notes = remap_rows(&working.exclusion_notes, &kept_indices);
         working.prune_stale_exclusion_notes();
-        working.plate_well_origins = crate::randomize::remap_plate_well_origins(&working.plate_well_origins, &kept_indices);
+        working.plate_well_origins = remap_rows(&working.plate_well_origins, &kept_indices);
         working.prune_stale_plate_well_origins();
         for (title, expr) in &parsed_derived {
             let col_idx = apply_derived_column(&mut working, title, expr, ctx.primary_info_sheet())?;
@@ -1322,9 +280,9 @@ fn prepare_explicit_mv_pivot(
         let complete_rows: Vec<usize> =
             (0..working.archetype.row_count()).filter(|&r| bound_cols.iter().all(|&c| row_col_has_active(&working.archetype, r, c))).collect();
         try_retain_rows(&mut working.archetype, &complete_rows)?;
-        working.exclusion_notes = crate::randomize::remap_exclusion_notes(&working.exclusion_notes, &complete_rows);
+        working.exclusion_notes = remap_rows(&working.exclusion_notes, &complete_rows);
         working.prune_stale_exclusion_notes();
-        working.plate_well_origins = crate::randomize::remap_plate_well_origins(&working.plate_well_origins, &complete_rows);
+        working.plate_well_origins = remap_rows(&working.plate_well_origins, &complete_rows);
         working.prune_stale_plate_well_origins();
     }
     Ok(plan)
@@ -1459,8 +417,17 @@ fn project_selected_archetype(
     } else {
         ProjectedAxisShift::None
     };
-    let remapped_notes = remap_projected_column_notes(&working.exclusion_notes, effective_output_cols, axis_shift, target_archetype, warnings);
-    let remapped_origins = remap_projected_column_origins(&working.plate_well_origins, effective_output_cols, axis_shift);
+    if matches!(axis_shift, ProjectedAxisShift::ConsumeFirstColumnAsAxis)
+        && let Some(&axis_col) = effective_output_cols.first()
+        && working.exclusion_notes.iter().any(|n| n.coord.col == axis_col && n.coord.subcol == 0)
+    {
+        warnings.push(format!(
+            "exclusion note(s) on column {axis_col} moved to {} axis could not be retained as cell exclusion notes",
+            target_archetype.label()
+        ));
+    }
+    let remapped_notes = remap_projected_column_coords(&working.exclusion_notes, effective_output_cols, axis_shift);
+    let remapped_origins = remap_projected_column_coords(&working.plate_well_origins, effective_output_cols, axis_shift);
     Ok((project_archetype(&working.archetype, target_archetype, effective_output_cols, include_axis)?, remapped_notes, remapped_origins))
 }
 
@@ -1597,38 +564,6 @@ fn prefix_column_titles(arch: &mut TableArchetype, prefix: &str) {
     }
 }
 
-fn remap_notes_via_coord_map(notes: &[CellExclusionNote], coord_map: &BTreeMap<CellCoord, CellCoord>) -> Vec<CellExclusionNote> {
-    if notes.is_empty() {
-        return Vec::new();
-    }
-    let mut out: Vec<CellExclusionNote> = notes
-        .iter()
-        .filter_map(|note| {
-            coord_map.get(&note.coord).map(|&new_coord| CellExclusionNote {
-                coord: new_coord,
-                reason_tag: note.reason_tag.clone(),
-                note: note.note.clone(),
-                timestamp_utc: note.timestamp_utc.clone(),
-            })
-        })
-        .collect();
-    out.sort_by_key(|n| n.coord);
-    out
-}
-
-fn remap_origins_via_coord_map(origins: &[PlateCellOrigin], coord_map: &BTreeMap<CellCoord, CellCoord>) -> Vec<PlateCellOrigin> {
-    if origins.is_empty() {
-        return Vec::new();
-    }
-    let mut out: Vec<PlateCellOrigin> = origins
-        .iter()
-        .filter_map(|origin| coord_map.get(&origin.coord).map(|&new_coord| PlateCellOrigin { coord: new_coord, well: origin.well.clone() }))
-        .collect();
-    out.sort_by_key(|o| o.coord);
-    out.dedup_by_key(|o| o.coord);
-    out
-}
-
 fn rearrange_mv_to_contingency(
     mv: &MultipleVariablesTable,
     output_cols: &[usize],
@@ -1721,56 +656,17 @@ enum ProjectedAxisShift {
     ConsumeFirstColumnAsAxis,
 }
 
-fn remap_selected_column_notes(notes: &[CellExclusionNote], selected_cols: &[usize], primary_only: bool) -> Vec<CellExclusionNote> {
-    if notes.is_empty() {
-        return Vec::new();
-    }
-    let col_map: HashMap<usize, usize> = selected_cols.iter().enumerate().map(|(new_c, &old_c)| (old_c, new_c)).collect();
-    let mut out: Vec<CellExclusionNote> = notes
-        .iter()
-        .filter_map(|note| {
-            if primary_only && note.coord.subcol != 0 {
-                return None;
-            }
-            col_map.get(&note.coord.col).map(|&new_col| CellExclusionNote {
-                coord: CellCoord::new(note.coord.row, new_col, note.coord.subcol),
-                reason_tag: note.reason_tag.clone(),
-                note: note.note.clone(),
-                timestamp_utc: note.timestamp_utc.clone(),
-            })
-        })
-        .collect();
-    out.sort_by_key(|n| n.coord);
-    out
-}
-
-fn remap_projected_column_notes(
-    notes: &[CellExclusionNote],
-    selected_cols: &[usize],
-    shift: ProjectedAxisShift,
-    target_archetype: TableKind,
-    warnings: &mut Vec<String>,
-) -> Vec<CellExclusionNote> {
+fn remap_projected_column_coords<T: HasCellCoord>(items: &[T], selected_cols: &[usize], shift: ProjectedAxisShift) -> Vec<T> {
     match shift {
-        ProjectedAxisShift::None => remap_selected_column_notes(notes, selected_cols, true),
+        ProjectedAxisShift::None => remap_selected_column_coords(items, selected_cols, true),
         ProjectedAxisShift::PrependExternalAxis => {
-            let mut shifted = remap_selected_column_notes(notes, selected_cols, true);
-            for note in &mut shifted {
-                note.coord.col += 1;
+            let mut shifted = remap_selected_column_coords(items, selected_cols, true);
+            for item in &mut shifted {
+                item.coord_mut().col += 1;
             }
             shifted
         }
-        ProjectedAxisShift::ConsumeFirstColumnAsAxis => {
-            if let Some(&axis_col) = selected_cols.first()
-                && notes.iter().any(|n| n.coord.col == axis_col && n.coord.subcol == 0)
-            {
-                warnings.push(format!(
-                    "exclusion note(s) on column {axis_col} moved to {} axis could not be retained as cell exclusion notes",
-                    target_archetype.label()
-                ));
-            }
-            remap_selected_column_notes(notes, selected_cols.get(1..).unwrap_or(&[]), true)
-        }
+        ProjectedAxisShift::ConsumeFirstColumnAsAxis => remap_selected_column_coords(items, selected_cols.get(1..).unwrap_or(&[]), true),
     }
 }
 
@@ -1835,41 +731,6 @@ fn predicate_depends_on_derived(rules: &[SelectRule], source_arch: &TableArchety
             })
         })
     })
-}
-
-fn remap_selected_column_origins(origins: &[PlateCellOrigin], selected_cols: &[usize], primary_only: bool) -> Vec<PlateCellOrigin> {
-    if origins.is_empty() {
-        return Vec::new();
-    }
-    let col_map: HashMap<usize, usize> = selected_cols.iter().enumerate().map(|(new_c, &old_c)| (old_c, new_c)).collect();
-    let mut out: Vec<PlateCellOrigin> = origins
-        .iter()
-        .filter_map(|origin| {
-            if primary_only && origin.coord.subcol != 0 {
-                return None;
-            }
-            col_map
-                .get(&origin.coord.col)
-                .map(|&new_col| PlateCellOrigin { coord: CellCoord::new(origin.coord.row, new_col, origin.coord.subcol), well: origin.well.clone() })
-        })
-        .collect();
-    out.sort_by_key(|o| o.coord);
-    out.dedup_by_key(|o| o.coord);
-    out
-}
-
-fn remap_projected_column_origins(origins: &[PlateCellOrigin], selected_cols: &[usize], shift: ProjectedAxisShift) -> Vec<PlateCellOrigin> {
-    match shift {
-        ProjectedAxisShift::None => remap_selected_column_origins(origins, selected_cols, true),
-        ProjectedAxisShift::PrependExternalAxis => {
-            let mut shifted = remap_selected_column_origins(origins, selected_cols, true);
-            for origin in &mut shifted {
-                origin.coord.col += 1;
-            }
-            shifted
-        }
-        ProjectedAxisShift::ConsumeFirstColumnAsAxis => remap_selected_column_origins(origins, selected_cols.get(1..).unwrap_or(&[]), true),
-    }
 }
 
 fn find_matching_column_title(titles: &[&str], target: &str) -> Option<usize> {
@@ -2116,9 +977,9 @@ fn retain_col_vec<T: Clone>(items: &[T], selected: &[usize]) -> Vec<T> {
 
 pub(crate) fn retain_sheet_columns_in_place(sheet: &mut DataSheet, selected: &[usize]) -> Result<(), TransformError> {
     retain_columns(&mut sheet.archetype, selected)?;
-    sheet.exclusion_notes = remap_selected_column_notes(&sheet.exclusion_notes, selected, false);
+    sheet.exclusion_notes = remap_selected_column_coords(&sheet.exclusion_notes, selected, false);
     sheet.prune_stale_exclusion_notes();
-    sheet.plate_well_origins = remap_selected_column_origins(&sheet.plate_well_origins, selected, false);
+    sheet.plate_well_origins = remap_selected_column_coords(&sheet.plate_well_origins, selected, false);
     sheet.prune_stale_plate_well_origins();
     Ok(())
 }
@@ -2435,7 +1296,9 @@ mod tests {
         XyTable,
     };
 
-    use super::{PruneMethod, SelectRule, execute_prune, execute_select, execute_select_with_derived, execute_transpose, try_retain_rows};
+    use super::super::prune::{PruneMethod, execute_prune, try_retain_rows};
+    use super::super::transpose::execute_transpose;
+    use super::{SelectRule, execute_select, execute_select_with_derived};
     use crate::error::TransformError;
     use crate::formula::evaluate_calculated_variables;
     use crate::ops::{TransformContext, TransformOutput};

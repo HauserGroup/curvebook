@@ -46,7 +46,10 @@ pub(super) fn render_fit_compare_tab(
     intents: &mut PendingUiIntents,
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Compare Two Models");
+    form.section_title_with_tooltip(
+        "Compare Two Models",
+        "Test whether a simpler (null) model fits as well as a more complex model using the extra sum-of-squares F-test or AICc.",
+    );
     let predicted_y_irls = uses_predicted_y_irls(nl);
     if predicted_y_irls {
         form.ui.label(
@@ -123,7 +126,10 @@ pub(super) fn render_fit_compare_tab(
 
     if eff_cmp.is_some() {
         form.ui.add_space(6.0);
-        form.section_title(tr(locale, "fit.cmp.question.heading"));
+        form.section_title_with_tooltip(
+            tr(locale, "fit.cmp.question.heading"),
+            "Choose whether to compare two different equations, test if one curve fits all datasets, or test a constrained parameter value.",
+        );
         let first_param =
             resolve_model_from_spec(nl).ok().and_then(|m| m.param_names().first().cloned()).unwrap_or_else(|| String::from("HillSlope"));
         let active_q = nl.comparison_question.as_ref();
@@ -165,7 +171,10 @@ pub(super) fn render_fit_compare_tab(
     {
         let requires_nesting = matches!(active_method, ModelComparisonMethod::ExtraSumOfSquaresF | ModelComparisonMethod::LikelihoodRatioTest);
         form.ui.add_space(6.0);
-        form.section_title("Select Null / Alternative Comparison Equation");
+        form.section_title_with_tooltip(
+            "Select Null / Alternative Comparison Equation",
+            "Choose the competing equation to compare against the primary model selected on the Model tab.",
+        );
         if requires_nesting && !predicted_y_irls {
             let note = if nl.custom_dsl.is_some() {
                 "F-test and LRT require nested equations. Use AICc to compare a custom equation against another equation, or choose a parameter-constraint question above."

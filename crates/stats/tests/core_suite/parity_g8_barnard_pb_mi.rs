@@ -31,7 +31,7 @@ use curvebook_math::rng::DeterministicRng;
 use curvebook_stats::StatsError;
 use curvebook_stats::categorical::{BarnardOrdering, barnard_exact_2x2, barnard_exact_2x2_with_ordering, fisher_exact_2x2};
 use curvebook_stats::multivariate::{MultipleImputationConfig, mice_predictive_mean_matching, rubin_pool_estimates};
-use curvebook_stats::regression::{execute_passing_bablok, passing_bablok_regression};
+use curvebook_stats::regression::{passing_bablok_regression, run_passing_bablok_analysis};
 use curvebook_testkit::assert_approx_eq;
 use curvebook_testkit::oracle::CaseFile;
 
@@ -283,7 +283,10 @@ fn passing_bablok_execute_and_run_analysis_across_all_archetypes() {
     let ys = [5.1, 8.9, 13.2, 16.8, 21.0, 25.1, 28.9, 33.0];
 
     let col_sheet = col_sheet_hint("pb-col", ColumnDesignHint::PairedRepeatedMeasures, &[("RefMethod", &xs), ("NewMethod", &ys)]);
-    let res_exec = execute_passing_bablok(&col_sheet, &PassingBablokSpec { x_column: 0, y_column: 1 }, ConfidenceLevel::DEFAULT_95).unwrap();
+    let pb_spec = PassingBablokSpec { x_column: 0, y_column: 1 };
+    let mut pb_analysis = curvebook_doc::AnalysisSpec::new("passing-bablok", col_sheet.id.clone(), AnalysisKind::PassingBablok(pb_spec)).unwrap();
+    pb_analysis.confidence_level = ConfidenceLevel::DEFAULT_95;
+    let res_exec = run_passing_bablok_analysis(&col_sheet, &pb_analysis, &pb_spec).unwrap();
     assert_approx_eq(scalar_by_key(&res_exec, "Slope"), 2.0, 0.05, 0.05, "Column execute slope");
     assert_approx_eq(scalar_by_key(&res_exec, "Intercept"), 1.0, 0.4, 0.4, "Column execute intercept");
     assert_eq!(tab_by_kind(&res_exec, ResultTabKind::ParametersAndConfidenceIntervals).row_labels.len(), 2);

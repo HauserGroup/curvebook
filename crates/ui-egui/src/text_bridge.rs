@@ -612,9 +612,9 @@ mod desktop {
         if added_isolates { reordered.chars().filter(|&ch| !matches!(ch, '\u{2066}' | '\u{2069}')).collect() } else { reordered }
     }
 
-    fn isolate_rtl_scientific_spans_with_spans(text: &str, orig_byte_to_span: &[usize]) -> (String, Vec<Option<usize>>, bool) {
+    fn isolate_rtl_scientific_spans_core(text: &str, orig_byte_to_span: Option<&[usize]>) -> (String, Vec<Option<usize>>, bool) {
         let mut out = String::with_capacity(text.len() + 16);
-        let mut out_spans = Vec::with_capacity(text.len() + 16);
+        let mut out_spans = if orig_byte_to_span.is_some() { Vec::with_capacity(text.len() + 16) } else { Vec::new() };
         let mut added = false;
         let mut i = 0usize;
         let mut lri_depth = 0usize;
@@ -627,16 +627,18 @@ mod desktop {
             if ch == '\u{2066}' {
                 lri_depth += 1;
                 out.push(ch);
-                let s = orig_byte_to_span.get(i).copied();
-                out_spans.resize(out.len(), s);
+                if let Some(spans) = orig_byte_to_span {
+                    out_spans.resize(out.len(), spans.get(i).copied());
+                }
                 i += ch_len;
                 continue;
             }
             if ch == '\u{2069}' {
                 lri_depth = lri_depth.saturating_sub(1);
                 out.push(ch);
-                let s = orig_byte_to_span.get(i).copied();
-                out_spans.resize(out.len(), s);
+                if let Some(spans) = orig_byte_to_span {
+                    out_spans.resize(out.len(), spans.get(i).copied());
+                }
                 i += ch_len;
                 continue;
             }
@@ -646,62 +648,38 @@ mod desktop {
                 && let Some(span) = text.get(i..end)
             {
                 out.push('\u{2066}');
-                out_spans.resize(out.len(), None);
+                if orig_byte_to_span.is_some() {
+                    out_spans.resize(out.len(), None);
+                }
                 out.push_str(span);
-                for b in i..end {
-                    out_spans.push(orig_byte_to_span.get(b).copied());
+                if let Some(spans) = orig_byte_to_span {
+                    for b in i..end {
+                        out_spans.push(spans.get(b).copied());
+                    }
                 }
                 out.push('\u{2069}');
-                out_spans.resize(out.len(), None);
+                if orig_byte_to_span.is_some() {
+                    out_spans.resize(out.len(), None);
+                }
                 added = true;
                 i = end;
                 continue;
             }
             out.push(ch);
-            let s = orig_byte_to_span.get(i).copied();
-            out_spans.resize(out.len(), s);
+            if let Some(spans) = orig_byte_to_span {
+                out_spans.resize(out.len(), spans.get(i).copied());
+            }
             i += ch_len;
         }
         (out, out_spans, added)
     }
 
-    fn isolate_rtl_scientific_spans(text: &str) -> (String, bool) {
-        let mut out = String::with_capacity(text.len() + 16);
-        let mut added = false;
-        let mut i = 0usize;
-        let mut lri_depth = 0usize;
+    fn isolate_rtl_scientific_spans_with_spans(text: &str, orig_byte_to_span: &[usize]) -> (String, Vec<Option<usize>>, bool) {
+        isolate_rtl_scientific_spans_core(text, Some(orig_byte_to_span))
+    }
 
-        while let Some(tail) = text.get(i..) {
-            let Some(ch) = tail.chars().next() else {
-                break;
-            };
-            if ch == '\u{2066}' {
-                lri_depth += 1;
-                out.push(ch);
-                i += ch.len_utf8();
-                continue;
-            }
-            if ch == '\u{2069}' {
-                lri_depth = lri_depth.saturating_sub(1);
-                out.push(ch);
-                i += ch.len_utf8();
-                continue;
-            }
-            if lri_depth == 0
-                && let Some(end) =
-                    match_bracketed_interval(text, i).or_else(|| match_formula_span(text, i)).or_else(|| match_signed_number_span(text, i))
-                && let Some(span) = text.get(i..end)
-            {
-                out.push('\u{2066}');
-                out.push_str(span);
-                out.push('\u{2069}');
-                added = true;
-                i = end;
-                continue;
-            }
-            out.push(ch);
-            i += ch.len_utf8();
-        }
+    fn isolate_rtl_scientific_spans(text: &str) -> (String, bool) {
+        let (out, _, added) = isolate_rtl_scientific_spans_core(text, None);
         (out, added)
     }
 

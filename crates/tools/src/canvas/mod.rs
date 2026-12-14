@@ -653,6 +653,7 @@ mod tests {
             resolved_y_domain: None,
             custom_bracket_labels: Vec::new(),
             direct_labels: Vec::new(),
+            annotation_spans: Vec::new(),
         }
     }
 

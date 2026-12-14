@@ -1,7 +1,8 @@
 //! Result diagnostics/report commands, rich text annotation styling, and quick analysis dispatch.
 
-use curvebook_doc::{ErrorCode, SheetId};
+use curvebook_doc::{ErrorCode, ProjectDocument, SheetId};
 use curvebook_engine::EngineError;
+use curvebook_text::edit::{StyleToggle, range_has_style, rich_len};
 use serde_json::{Value, json};
 
 use crate::UiApp;
@@ -9,7 +10,9 @@ use crate::control_io::ControlCallError;
 use crate::control_io::params::{
     opt_bool_param, opt_non_empty_str_param, opt_usize_param, resolve_sheet_id_param, resolve_target_data_id, resolve_target_result_sheet_id,
 };
-use crate::dialogs_canvas::{ActiveInspector, AssumptionDiagnosticBanner};
+use crate::dialogs_canvas::{ActiveInspector, AssumptionDiagnosticBanner, SplitWorkspaceState};
+use crate::egui_shell::canvas_view::CanvasViewEguiState;
+use crate::egui_shell::center_stage::SplitPaneSlot;
 use crate::workspace_nav::ActiveWorkspacePane;
 
 pub(super) fn dispatch_ui_result_copy_methods_report(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
@@ -139,33 +142,75 @@ pub(super) fn dispatch_ui_result_inspect_diagnostics(app: &mut UiApp, params: &V
     }))
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SelectedTextToolbarState {
+    pub enabled: bool,
+    pub align_enabled: bool,
+    pub bold_active: bool,
+    pub italic_active: bool,
+    pub underline_active: bool,
+}
+
 #[derive(Clone)]
 enum SelectedTextTarget {
+    InlineSession { sheet_id: SheetId, secondary: bool },
     GraphTextBox { sheet_id: SheetId, ann_index: usize },
     LayoutCallout { sheet_id: SheetId, item_index: usize },
 }
 
-fn resolve_selected_text_target(app: &UiApp, params: &Value) -> Option<SelectedTextTarget> {
-    let doc = app.document();
-    let sheet_id = resolve_sheet_id_param(params).ok().flatten().or_else(|| doc.active_sheet_id.clone())?;
+fn resolve_target_sheet_for_text(doc: &ProjectDocument, split: &SplitWorkspaceState, focused_secondary: bool, params: &Value) -> Option<SheetId> {
+    if let Ok(Some(explicit)) = resolve_sheet_id_param(params) {
+        return Some(explicit);
+    }
+    if split.enabled && focused_secondary {
+        split.focused_pane_sheet(doc, true).or_else(|| doc.active_sheet_id.clone())
+    } else {
+        doc.active_sheet_id.clone()
+    }
+}
+
+fn resolve_selected_text_target_with_views(
+    doc: &ProjectDocument,
+    split: &SplitWorkspaceState,
+    primary_canvas: &CanvasViewEguiState,
+    secondary_canvas: &CanvasViewEguiState,
+    focused_secondary: bool,
+    params: &Value,
+) -> Option<SelectedTextTarget> {
+    let sheet_id = resolve_target_sheet_for_text(doc, split, focused_secondary, params)?;
+    let use_secondary = split.enabled && focused_secondary;
+    let explicit_graph_idx = params.get("annotation_index").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok());
+    let explicit_layout_idx =
+        params.get("item_index").or_else(|| params.get("panel_index")).and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok());
+
     if let Some(gs) = doc.graph_sheet(&sheet_id) {
-        let idx = params
-            .get("annotation_index")
-            .and_then(Value::as_u64)
-            .and_then(|v| usize::try_from(v).ok())
-            .or_else(|| app.egui_views.canvas_view.selection_for_sheet(Some(&sheet_id)).1)?;
+        if explicit_graph_idx.is_none() {
+            let candidates: [(&CanvasViewEguiState, bool); 2] =
+                if use_secondary { [(secondary_canvas, true), (primary_canvas, false)] } else { [(primary_canvas, false), (secondary_canvas, true)] };
+            for (view, is_sec) in candidates {
+                if view.inline_text_session.as_ref().is_some_and(|s| s.target.sheet_id() == &sheet_id) {
+                    return Some(SelectedTextTarget::InlineSession { sheet_id, secondary: is_sec });
+                }
+            }
+        }
+        let focused_view = if use_secondary { secondary_canvas } else { primary_canvas };
+        let idx = explicit_graph_idx
+            .or_else(|| focused_view.editing_textbox.as_ref().filter(|e| e.sheet_id == sheet_id).map(|e| e.annotation_index))
+            .or_else(|| focused_view.selection_for_sheet(Some(&sheet_id)).1)
+            .or_else(|| primary_canvas.editing_textbox.as_ref().filter(|e| e.sheet_id == sheet_id).map(|e| e.annotation_index))
+            .or_else(|| primary_canvas.selection_for_sheet(Some(&sheet_id)).1)?;
         if matches!(gs.spec.annotations.get(idx), Some(curvebook_doc::GraphAnnotation::TextBox { .. })) {
             return Some(SelectedTextTarget::GraphTextBox { sheet_id, ann_index: idx });
         }
         return None;
     }
     if let Some(ls) = doc.layout_sheet(&sheet_id) {
-        let idx = params
-            .get("item_index")
-            .or_else(|| params.get("panel_index"))
-            .and_then(Value::as_u64)
-            .and_then(|v| usize::try_from(v).ok())
-            .or_else(|| app.egui_views.canvas_view.selection_for_sheet(Some(&sheet_id)).0)?;
+        let focused_view = if use_secondary { secondary_canvas } else { primary_canvas };
+        let idx = explicit_layout_idx
+            .or_else(|| focused_view.editing_textbox.as_ref().filter(|e| e.sheet_id == sheet_id).map(|e| e.annotation_index))
+            .or_else(|| focused_view.selection_for_sheet(Some(&sheet_id)).0)
+            .or_else(|| primary_canvas.editing_textbox.as_ref().filter(|e| e.sheet_id == sheet_id).map(|e| e.annotation_index))
+            .or_else(|| primary_canvas.selection_for_sheet(Some(&sheet_id)).0)?;
         if matches!(ls.spec.items.get(idx), Some(curvebook_doc::LayoutItem::TextCallout { .. })) {
             return Some(SelectedTextTarget::LayoutCallout { sheet_id, item_index: idx });
         }
@@ -173,10 +218,105 @@ fn resolve_selected_text_target(app: &UiApp, params: &Value) -> Option<SelectedT
     None
 }
 
-/// Return whether a Graph `TextBox` or Layout `TextCallout` is currently selected for text formatting.
+fn resolve_selected_text_target(app: &UiApp, params: &Value) -> Option<SelectedTextTarget> {
+    let focused_secondary = app.egui_views.center_stage.focused_split_pane == SplitPaneSlot::Secondary;
+    resolve_selected_text_target_with_views(
+        app.document(),
+        &app.split,
+        &app.egui_views.canvas_view,
+        &app.egui_views.center_stage.secondary_canvas_view,
+        focused_secondary,
+        params,
+    )
+}
+
+fn markdown_toggle_states(markdown: &str) -> (bool, bool, bool) {
+    let (_, _, body) = curvebook_text::parse_text_box_directives(markdown);
+    let rich = curvebook_text::parse_markup(body);
+    let len = rich_len(&rich);
+    if len == 0 {
+        return (false, false, false);
+    }
+    (
+        range_has_style(&rich, 0, len, StyleToggle::Bold),
+        range_has_style(&rich, 0, len, StyleToggle::Italic),
+        range_has_style(&rich, 0, len, StyleToggle::Underline),
+    )
+}
+
+/// Inspect the active text selection/inline-edit target using live canvas views so the toolbar
+/// and menus reflect live state even while `app.egui_views` is temporarily taken for rendering.
 #[must_use]
-pub(crate) fn has_selected_text_annotation(app: &UiApp) -> bool {
-    resolve_selected_text_target(app, &json!({})).is_some()
+pub(crate) fn selected_text_toolbar_state_with_views(
+    doc: &ProjectDocument,
+    split: &SplitWorkspaceState,
+    primary_canvas: &CanvasViewEguiState,
+    secondary_canvas: &CanvasViewEguiState,
+    focused_secondary: bool,
+) -> SelectedTextToolbarState {
+    let Some(target) = resolve_selected_text_target_with_views(doc, split, primary_canvas, secondary_canvas, focused_secondary, &json!({})) else {
+        return SelectedTextToolbarState::default();
+    };
+    match target {
+        SelectedTextTarget::InlineSession { secondary, .. } => {
+            let view = if secondary { secondary_canvas } else { primary_canvas };
+            let Some(session) = view.inline_text_session.as_ref() else {
+                return SelectedTextToolbarState::default();
+            };
+            let check = |toggle: StyleToggle| {
+                if session.has_selection() || session.pending_style.is_some() {
+                    session.has_style(toggle)
+                } else {
+                    let len = rich_len(&session.rich);
+                    len > 0 && range_has_style(&session.rich, 0, len, toggle)
+                }
+            };
+            SelectedTextToolbarState {
+                enabled: true,
+                align_enabled: session.supports_align(),
+                bold_active: check(StyleToggle::Bold),
+                italic_active: check(StyleToggle::Italic),
+                underline_active: check(StyleToggle::Underline),
+            }
+        }
+        SelectedTextTarget::GraphTextBox { sheet_id, ann_index } => {
+            let md = doc
+                .graph_sheet(&sheet_id)
+                .and_then(|gs| gs.spec.annotations.get(ann_index))
+                .and_then(|ann| match ann {
+                    curvebook_doc::GraphAnnotation::TextBox { markdown, .. } => Some(markdown.as_str()),
+                    _ => None,
+                })
+                .unwrap_or("");
+            let (bold_active, italic_active, underline_active) = markdown_toggle_states(md);
+            SelectedTextToolbarState { enabled: true, align_enabled: true, bold_active, italic_active, underline_active }
+        }
+        SelectedTextTarget::LayoutCallout { sheet_id, item_index } => {
+            let md = doc
+                .layout_sheet(&sheet_id)
+                .and_then(|ls| ls.spec.items.get(item_index))
+                .and_then(|item| match item {
+                    curvebook_doc::LayoutItem::TextCallout { markdown, .. } => Some(markdown.as_str()),
+                    _ => None,
+                })
+                .unwrap_or("");
+            let (bold_active, italic_active, underline_active) = markdown_toggle_states(md);
+            SelectedTextToolbarState { enabled: true, align_enabled: true, bold_active, italic_active, underline_active }
+        }
+    }
+}
+
+/// Return the live [`SelectedTextToolbarState`] from `app.egui_views`.
+#[must_use]
+pub(crate) fn selected_text_toolbar_state(app: &UiApp) -> SelectedTextToolbarState {
+    let focused_secondary = app.egui_views.center_stage.focused_split_pane == SplitPaneSlot::Secondary;
+    selected_text_toolbar_state_with_views(
+        app.document(),
+        &app.split,
+        &app.egui_views.canvas_view,
+        &app.egui_views.center_stage.secondary_canvas_view,
+        focused_secondary,
+    )
 }
 
 fn parse_hex_color_arg(raw: &str) -> Option<curvebook_palette::Rgba8> {
@@ -251,9 +391,35 @@ pub(super) fn dispatch_ui_text_style(app: &mut UiApp, cmd_id: &str, params: &Val
         };
     };
     let patch = build_text_style_patch(cmd_id, params)?;
-    let doc = app.document().clone();
     match target {
+        SelectedTextTarget::InlineSession { sheet_id, secondary } => {
+            let base_size_pt = app
+                .document()
+                .graph_sheet(&sheet_id)
+                .map(|gs| curvebook_chart::resolve_figure_style(app.document(), &gs.spec))
+                .map(|style| {
+                    let view = if secondary { &app.egui_views.center_stage.secondary_canvas_view } else { &app.egui_views.canvas_view };
+                    match view.inline_text_session.as_ref().map(|s| &s.target) {
+                        Some(curvebook_tools::InlineTextTarget::GraphTitle { .. }) => style.title_pt,
+                        Some(curvebook_tools::InlineTextTarget::AxisTitle { .. }) => style.axis_title_pt,
+                        Some(curvebook_tools::InlineTextTarget::TextBoxAnnotation { .. }) | None => style.annotation_pt,
+                    }
+                })
+                .unwrap_or(10.0);
+            let view = if secondary { &mut app.egui_views.center_stage.secondary_canvas_view } else { &mut app.egui_views.canvas_view };
+            let Some(session) = view.inline_text_session.as_mut() else {
+                return Ok(json!({ "applied": false, "reason": "inline text editor is no longer active" }));
+            };
+            session.apply_style_patch(base_size_pt, &patch);
+            session.needs_focus = true;
+            Ok(json!({
+                "applied": true,
+                "inline_session": true,
+                "markup": session.serialized_markup(),
+            }))
+        }
         SelectedTextTarget::GraphTextBox { sheet_id, ann_index } => {
+            let doc = app.document().clone();
             let Some(gs) = doc.graph_sheet(&sheet_id) else {
                 return Err(String::from("graph sheet not found"));
             };
@@ -269,6 +435,7 @@ pub(super) fn dispatch_ui_text_style(app: &mut UiApp, cmd_id: &str, params: &Val
             Ok(out.payload)
         }
         SelectedTextTarget::LayoutCallout { sheet_id, item_index } => {
+            let doc = app.document().clone();
             let Some(ls) = doc.layout_sheet(&sheet_id) else {
                 return Err(String::from("layout sheet not found"));
             };
