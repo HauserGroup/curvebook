@@ -659,6 +659,18 @@ define_engine_commands!(
             effects: Effects::MUTATES_DOCUMENT,
             enabled: helpers::always_enabled,
         },
+        SheetApplyPipeline => {
+            id: "sheet.applyPipeline",
+            params: sheet::ApplyPipelineParams,
+            exec: sheet::exec_sheet_apply_pipeline,
+            path_access: none,
+            label: "Apply Pipeline From",
+            menu_path: "Analyze/Apply Pipeline From",
+            summary: "Apply a donor table's live analyses, graphs, and optional layouts onto one or more already-populated data tables.",
+            beginner: "Repeats an existing table's analyses and styled graphs onto one or more populated data tables of the same type.",
+            effects: Effects::MUTATES_DOCUMENT,
+            enabled: helpers::always_enabled,
+        },
         SheetFreeze => {
             id: "sheet.freeze",
             params: sheet::SheetIdParams,

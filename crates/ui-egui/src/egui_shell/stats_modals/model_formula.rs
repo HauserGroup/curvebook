@@ -518,11 +518,13 @@ pub(super) fn render_survival_design(
                         &mut row_form,
                         state,
                         &app.locale_preset,
-                        ("km_rmst_tau", spec.id.as_str()),
-                        "edit.km.rmst_horizon",
-                        tr(locale, "stat_params.km.rmst_horizon"),
-                        tr(locale, "stat_params.km.rmst_horizon_hint"),
-                        *rmst_horizon,
+                        super::linear_regression::OptionalNumericInputSpec {
+                            salt: ("km_rmst_tau", spec.id.as_str()),
+                            widget_id: "edit.km.rmst_horizon",
+                            label: tr(locale, "stat_params.km.rmst_horizon"),
+                            hint: tr(locale, "stat_params.km.rmst_horizon_hint"),
+                            current: *rmst_horizon,
+                        },
                     );
                 });
                 super::linear_regression::render_numeric_field_errors(&mut form, state, &["edit.km.rmst_horizon"]);

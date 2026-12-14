@@ -406,17 +406,23 @@ fn run_pzfx_reexport_check(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run_engine_pipeline_for_file(
-    fmt: InteropFormat,
-    bytes: &[u8],
-    observed_cache: Option<&ObservedArchiveCache>,
-    record_id: &str,
-    known_corrupt: bool,
-    pipeline: &mut EnginePipelineSummary,
-    durations_ms: &mut Vec<u64>,
-    reexported_pzfx_candidates: &mut Vec<(CandidateStructure, BTreeSet<String>)>,
-) {
+pub(crate) struct PipelineFileInput<'a> {
+    pub(crate) fmt: InteropFormat,
+    pub(crate) bytes: &'a [u8],
+    pub(crate) observed_cache: Option<&'a ObservedArchiveCache>,
+    pub(crate) record_id: &'a str,
+    pub(crate) known_corrupt: bool,
+}
+
+pub(crate) struct PipelineRunOutputs<'a> {
+    pub(crate) pipeline: &'a mut EnginePipelineSummary,
+    pub(crate) durations_ms: &'a mut Vec<u64>,
+    pub(crate) reexported_pzfx_candidates: &'a mut Vec<(CandidateStructure, BTreeSet<String>)>,
+}
+
+pub(crate) fn run_engine_pipeline_for_file(input: PipelineFileInput<'_>, outputs: &mut PipelineRunOutputs<'_>) {
+    let PipelineFileInput { fmt, bytes, observed_cache, record_id, known_corrupt } = input;
+    let PipelineRunOutputs { pipeline, durations_ms, reexported_pzfx_candidates } = outputs;
     use curvebook_doc::TableArchetype;
     use curvebook_format::{FormatError, ImportWarningKind, import_prism_bytes, import_pzfx_bytes, open_project_bytes, save_project_bytes};
 

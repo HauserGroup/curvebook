@@ -12,180 +12,416 @@ use crate::xml::{MAX_XML_DEPTH, decode_xml_entities};
 use super::merge::collect_overlapping_merge_anchors;
 use super::styles::{XlsxDateFormatKind, XlsxStyles};
 use super::{
-    EXCEL_1904_TO_1900_DAY_OFFSET, MAX_IMPORT_TEXT_BYTES, MAX_MERGED_RANGES_PER_SHEET, MAX_XLSX_SPARSE_COL, MAX_XLSX_SPARSE_MAP_BYTES,
-    MAX_XLSX_SPARSE_ROW, MergeRange, ParsedWorksheet, XlsxCellType, XlsxSheetInfo,
+    EXCEL_1904_TO_1900_DAY_OFFSET, MAX_IMPORT_TEXT_BYTES, MAX_MERGED_RANGES_PER_SHEET, MAX_XLSX_SPARSE_COL, MAX_XLSX_SPARSE_ROW, MergeRange,
+    ParsedWorksheet, XlsxCellType, XlsxSheetInfo,
 };
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn parse_worksheet_xml(
-    xml: &str,
-    sheet_name: &str,
-    shared_strings: &[String],
-    styles: &XlsxStyles,
-    date_1904: bool,
-    parsed_range: Option<MergeRange>,
-    anchor_range: Option<MergeRange>,
-    cumulative_text_bytes: &mut usize,
-) -> Result<ParsedWorksheet, FormatError> {
-    parse_worksheet_xml_with_sparse_limit(
-        xml,
-        sheet_name,
-        shared_strings,
-        styles,
-        date_1904,
-        parsed_range,
-        anchor_range,
-        MAX_XLSX_SPARSE_MAP_BYTES,
-        cumulative_text_bytes,
-    )
+pub(super) struct WorksheetParseConfig<'a> {
+    pub(super) sheet_name: &'a str,
+    pub(super) shared_strings: &'a [String],
+    pub(super) styles: &'a XlsxStyles,
+    pub(super) date_1904: bool,
+    pub(super) parsed_range: Option<MergeRange>,
+    pub(super) anchor_range: Option<MergeRange>,
+    pub(super) max_sparse_bytes: usize,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn parse_worksheet_xml_with_sparse_limit(
-    xml: &str,
-    sheet_name: &str,
-    shared_strings: &[String],
-    styles: &XlsxStyles,
-    date_1904: bool,
-    parsed_range: Option<MergeRange>,
-    anchor_range: Option<MergeRange>,
-    max_sparse_bytes: usize,
-    cumulative_text_bytes: &mut usize,
-) -> Result<ParsedWorksheet, FormatError> {
-    let merge_anchors = match anchor_range {
-        Some(mr) => collect_overlapping_merge_anchors(xml, mr)?,
-        None => HashSet::new(),
-    };
-    let mut reader = Reader::from_str(xml);
-    reader.config_mut().check_end_names = true;
-    let mut depth = 0_usize;
-    let mut saw_root = false;
-    let mut ws = ParsedWorksheet::default();
+pub(super) struct WorksheetParser<'a> {
+    cfg: &'a WorksheetParseConfig<'a>,
+    merge_anchors: HashSet<(usize, usize)>,
+    current_row_idx: Option<usize>,
+    next_row_guess: usize,
+    next_col_in_row: usize,
+    active_cell: Option<ActiveCellState>,
+    capture_tag: CaptureTag,
+    phonetic_depth: usize,
+    ws: ParsedWorksheet,
+    cumulative_text_bytes: &'a mut usize,
+}
 
-    let mut current_row_idx: Option<usize> = None;
-    let mut next_row_guess: usize = 0;
-    let mut next_col_in_row: usize = 0;
+impl<'a> WorksheetParser<'a> {
+    pub(super) fn parse(xml: &str, cfg: &'a WorksheetParseConfig<'a>, cumulative_text_bytes: &'a mut usize) -> Result<ParsedWorksheet, FormatError> {
+        let merge_anchors = match cfg.anchor_range {
+            Some(mr) => collect_overlapping_merge_anchors(xml, mr)?,
+            None => HashSet::new(),
+        };
+        let mut parser = Self {
+            cfg,
+            merge_anchors,
+            current_row_idx: None,
+            next_row_guess: 0,
+            next_col_in_row: 0,
+            active_cell: None,
+            capture_tag: CaptureTag::None,
+            phonetic_depth: 0,
+            ws: ParsedWorksheet::default(),
+            cumulative_text_bytes,
+        };
+        let mut reader = Reader::from_str(xml);
+        reader.config_mut().check_end_names = true;
+        let mut depth = 0_usize;
+        let mut saw_root = false;
 
-    let mut active_cell: Option<ActiveCellState> = None;
-    let mut capture_tag = CaptureTag::None;
-    let mut phonetic_depth = 0_usize;
-
-    loop {
-        let offset = reader_offset(&reader);
-        let event = reader.read_event().map_err(|err| FormatError::XmlParse { offset, reason: format!("malformed worksheet XML: {err}") })?;
-        match event {
-            Event::Start(start) => {
-                depth = enter_depth(depth)?;
-                if depth == 1 {
-                    saw_root = true;
-                }
-                handle_ws_start(
-                    &start,
-                    depth,
-                    offset,
-                    parsed_range,
-                    &merge_anchors,
-                    &mut current_row_idx,
-                    &mut next_row_guess,
-                    &mut next_col_in_row,
-                    &mut active_cell,
-                    &mut capture_tag,
-                    &mut phonetic_depth,
-                    &mut ws,
-                )?;
-            }
-            Event::Empty(start) => {
-                let _ = enter_depth(depth)?;
-                if depth == 0 {
-                    saw_root = true;
-                }
-                handle_ws_empty(
-                    &start,
-                    offset,
-                    parsed_range,
-                    &merge_anchors,
-                    current_row_idx,
-                    &mut next_row_guess,
-                    &mut next_col_in_row,
-                    &mut active_cell,
-                    phonetic_depth,
-                    &mut ws,
-                )?;
-            }
-            Event::End(end) => {
-                if depth == 0 {
-                    return Err(FormatError::XmlParse { offset, reason: String::from("unexpected closing tag in worksheet XML") });
-                }
-                let name = end.local_name();
-                match name.as_ref() {
-                    "v" | "t" => {
-                        capture_tag = CaptureTag::None;
+        loop {
+            let offset = reader_offset(&reader);
+            let event = reader.read_event().map_err(|err| FormatError::XmlParse { offset, reason: format!("malformed worksheet XML: {err}") })?;
+            match event {
+                Event::Start(start) => {
+                    depth = enter_depth(depth)?;
+                    if depth == 1 {
+                        saw_root = true;
                     }
-                    "rPh" if phonetic_depth > 0 => {
-                        phonetic_depth -= 1;
+                    parser.handle_ws_start(&start, depth, offset)?;
+                }
+                Event::Empty(start) => {
+                    let _ = enter_depth(depth)?;
+                    if depth == 0 {
+                        saw_root = true;
                     }
-                    "c" => {
-                        capture_tag = CaptureTag::None;
-                        phonetic_depth = 0;
-                        if let Some(cell_state) = active_cell.take() {
-                            commit_cell(
-                                cell_state,
-                                sheet_name,
-                                shared_strings,
-                                styles,
-                                date_1904,
-                                parsed_range,
-                                &merge_anchors,
-                                max_sparse_bytes,
-                                offset,
-                                &mut ws,
-                                cumulative_text_bytes,
-                            )?;
+                    parser.handle_ws_empty(&start, offset)?;
+                }
+                Event::End(end) => {
+                    if depth == 0 {
+                        return Err(FormatError::XmlParse { offset, reason: String::from("unexpected closing tag in worksheet XML") });
+                    }
+                    let name = end.local_name();
+                    match name.as_ref() {
+                        "v" | "t" => {
+                            parser.capture_tag = CaptureTag::None;
                         }
+                        "rPh" if parser.phonetic_depth > 0 => {
+                            parser.phonetic_depth -= 1;
+                        }
+                        "c" => {
+                            parser.capture_tag = CaptureTag::None;
+                            parser.phonetic_depth = 0;
+                            if let Some(cell_state) = parser.active_cell.take() {
+                                parser.commit_cell(cell_state, offset)?;
+                            }
+                        }
+                        "row" => {
+                            parser.current_row_idx = None;
+                            parser.next_col_in_row = 0;
+                        }
+                        _ => {}
                     }
-                    "row" => {
-                        current_row_idx = None;
-                        next_col_in_row = 0;
+                    depth -= 1;
+                }
+                Event::Text(text) => {
+                    if let Some(ref mut cell) = parser.active_cell {
+                        append_captured_text(cell, parser.capture_tag, parser.phonetic_depth, text.as_ref(), *parser.cumulative_text_bytes)?;
                     }
-                    _ => {}
                 }
-                depth -= 1;
+                Event::CData(cdata) => {
+                    if let Some(ref mut cell) = parser.active_cell {
+                        append_captured_text(cell, parser.capture_tag, parser.phonetic_depth, cdata.as_ref(), *parser.cumulative_text_bytes)?;
+                    }
+                }
+                Event::GeneralRef(entity) => {
+                    if let Some(ref mut cell) = parser.active_cell {
+                        append_captured_entity(
+                            cell,
+                            parser.capture_tag,
+                            parser.phonetic_depth,
+                            entity.as_ref(),
+                            offset,
+                            *parser.cumulative_text_bytes,
+                        )?;
+                    }
+                }
+                Event::DocType(_) => {
+                    return Err(FormatError::XmlParse { offset, reason: String::from("DOCTYPE declarations are forbidden in XLSX XML") });
+                }
+                Event::Eof => break,
+                _ => {}
             }
-            Event::Text(text) => {
-                if let Some(ref mut cell) = active_cell {
-                    append_captured_text(cell, capture_tag, phonetic_depth, text.as_ref(), *cumulative_text_bytes)?;
+        }
+
+        if !saw_root || depth != 0 || parser.active_cell.is_some() {
+            return Err(FormatError::XmlParse {
+                offset: reader_offset(&reader),
+                reason: if !saw_root {
+                    String::from("empty worksheet XML document")
+                } else {
+                    String::from("unexpected EOF with unclosed XML element in worksheet")
+                },
+            });
+        }
+
+        Ok(parser.ws)
+    }
+
+    fn handle_ws_start(&mut self, start: &BytesStart<'_>, depth: usize, offset: usize) -> Result<(), FormatError> {
+        match start.local_name().as_ref() {
+            "row" => {
+                let row_idx = parse_row_attr(start, self.next_row_guess, offset)?;
+                self.current_row_idx = Some(row_idx);
+                self.next_row_guess = row_idx.saturating_add(1);
+                self.next_col_in_row = 0;
+            }
+            "c" => {
+                let row_fallback = self.current_row_idx.unwrap_or(self.next_row_guess);
+                let cell = begin_cell(start, row_fallback, &mut self.next_col_in_row, self.cfg.parsed_range, &self.merge_anchors, offset)?;
+                self.active_cell = Some(cell);
+                self.capture_tag = CaptureTag::None;
+                self.phonetic_depth = 0;
+            }
+            "f" if self.active_cell.is_some() => {
+                if let Some(cell) = self.active_cell.as_mut() {
+                    cell.has_formula = true;
                 }
             }
-            Event::CData(cdata) => {
-                if let Some(ref mut cell) = active_cell {
-                    append_captured_text(cell, capture_tag, phonetic_depth, cdata.as_ref(), *cumulative_text_bytes)?;
+            "v" if self.active_cell.is_some() => {
+                if let Some(cell) = self.active_cell.as_mut() {
+                    cell.saw_value = true;
                 }
+                self.capture_tag = CaptureTag::Value;
             }
-            Event::GeneralRef(entity) => {
-                if let Some(ref mut cell) = active_cell {
-                    append_captured_entity(cell, capture_tag, phonetic_depth, entity.as_ref(), offset, *cumulative_text_bytes)?;
+            "rPh" if self.active_cell.is_some() => {
+                self.phonetic_depth = self.phonetic_depth.saturating_add(1);
+            }
+            "t" if self.active_cell.is_some() && self.phonetic_depth == 0 => {
+                if let Some(cell) = self.active_cell.as_mut() {
+                    cell.saw_inline = true;
                 }
+                self.capture_tag = CaptureTag::InlineText;
             }
-            Event::DocType(_) => {
-                return Err(FormatError::XmlParse { offset, reason: String::from("DOCTYPE declarations are forbidden in XLSX XML") });
+            "mergeCell" if depth <= MAX_XML_DEPTH => {
+                record_merge_cell(start, offset, &mut self.ws)?;
             }
-            Event::Eof => break,
             _ => {}
         }
+        Ok(())
     }
 
-    if !saw_root || depth != 0 || active_cell.is_some() {
-        return Err(FormatError::XmlParse {
-            offset: reader_offset(&reader),
-            reason: if !saw_root {
-                String::from("empty worksheet XML document")
+    fn handle_ws_empty(&mut self, start: &BytesStart<'_>, offset: usize) -> Result<(), FormatError> {
+        match start.local_name().as_ref() {
+            "row" => {
+                let row_idx = parse_row_attr(start, self.next_row_guess, offset)?;
+                self.next_row_guess = row_idx.saturating_add(1);
+            }
+            "c" => {
+                let row_fallback = self.current_row_idx.unwrap_or(self.next_row_guess);
+                let _ = begin_cell(start, row_fallback, &mut self.next_col_in_row, self.cfg.parsed_range, &self.merge_anchors, offset)?;
+            }
+            "f" if self.active_cell.is_some() => {
+                if let Some(cell) = self.active_cell.as_mut() {
+                    cell.has_formula = true;
+                }
+            }
+            "v" if self.active_cell.is_some() => {
+                if let Some(cell) = self.active_cell.as_mut() {
+                    cell.saw_value = true;
+                }
+            }
+            "t" if self.active_cell.is_some() && self.phonetic_depth == 0 => {
+                if let Some(cell) = self.active_cell.as_mut() {
+                    cell.saw_inline = true;
+                }
+            }
+            "mergeCell" => {
+                record_merge_cell(start, offset, &mut self.ws)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn commit_cell(&mut self, state: ActiveCellState, offset: usize) -> Result<(), FormatError> {
+        let WorksheetParseConfig { sheet_name, shared_strings, styles, date_1904, parsed_range, max_sparse_bytes, .. } = *self.cfg;
+        let ws = &mut self.ws;
+        let cumulative_text_bytes = &mut *self.cumulative_text_bytes;
+        let in_range = parsed_range.is_none_or(|mr| mr.contains(state.row, state.col));
+        if !in_range && !self.merge_anchors.contains(&(state.row, state.col)) {
+            return Ok(());
+        }
+        let max_cols = MAX_DATA_SETS.saturating_mul(MAX_SUBCOLUMNS).saturating_add(4);
+        if !in_range && (state.row >= MAX_XLSX_SPARSE_ROW || state.col >= MAX_XLSX_SPARSE_COL) {
+            return Ok(());
+        }
+        let mut precharged_text_bytes = false;
+        let mut date_time_kind: Option<XlsxDateFormatKind> = None;
+        let (cell, has_stored_cache) = match state.cell_type {
+            XlsxCellType::SharedString => {
+                if !state.saw_value {
+                    (Cell::empty(), false)
+                } else {
+                    let idx_raw = state.value_buf.trim();
+                    if idx_raw.is_empty() {
+                        (Cell::empty(), false)
+                    } else {
+                        let idx: usize = idx_raw.parse().map_err(|_| FormatError::XmlParse {
+                            offset,
+                            reason: format!("invalid shared string index `{idx_raw}` in cell {}", state.coord_label()),
+                        })?;
+                        let text = shared_strings.get(idx).ok_or_else(|| FormatError::XmlParse {
+                            offset,
+                            reason: format!(
+                                "shared string index {idx} out of bounds (table len {}) in cell {}",
+                                shared_strings.len(),
+                                state.coord_label()
+                            ),
+                        })?;
+                        // Charge cumulative workbook text bytes BEFORE cloning to prevent shared-string OOM amplification.
+                        reserve_text_bytes(cumulative_text_bytes, text.len(), "workbook")?;
+                        precharged_text_bytes = true;
+                        (Cell::text(text.clone()), true)
+                    }
+                }
+            }
+            XlsxCellType::InlineString => {
+                if !state.saw_inline {
+                    (Cell::empty(), false)
+                } else {
+                    (Cell::text(decode_ooxml_escapes(&state.inline_buf)), true)
+                }
+            }
+            XlsxCellType::FormulaString => {
+                if !state.saw_value {
+                    (Cell::empty(), false)
+                } else {
+                    (Cell::text(decode_ooxml_escapes(&state.value_buf)), true)
+                }
+            }
+            XlsxCellType::Boolean => {
+                if !state.saw_value {
+                    (Cell::empty(), false)
+                } else {
+                    let trimmed = state.value_buf.trim();
+                    if trimmed.is_empty() {
+                        (Cell::empty(), false)
+                    } else if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") {
+                        (Cell::text("TRUE"), true)
+                    } else if trimmed == "0" || trimmed.eq_ignore_ascii_case("false") {
+                        (Cell::text("FALSE"), true)
+                    } else {
+                        if in_range {
+                            ws.coerced_numeric_cells.record(cumulative_text_bytes, || state.coord_label())?;
+                        }
+                        (Cell::text(trimmed.to_owned()), true)
+                    }
+                }
+            }
+            XlsxCellType::Error => {
+                if !state.saw_value {
+                    (Cell::empty(), false)
+                } else {
+                    let err_txt = state.value_buf.trim();
+                    if err_txt.is_empty() {
+                        (Cell::empty(), false)
+                    } else {
+                        if in_range {
+                            ws.error_cells.record(cumulative_text_bytes, || format!("{}={err_txt}", state.coord_label()))?;
+                        }
+                        (Cell::text(err_txt.to_owned()), true)
+                    }
+                }
+            }
+            XlsxCellType::IsoDate => {
+                if !state.saw_value {
+                    (Cell::empty(), false)
+                } else {
+                    let txt = state.value_buf.trim();
+                    if txt.is_empty() {
+                        (Cell::empty(), false)
+                    } else {
+                        date_time_kind = Some(XlsxDateFormatKind::DateOrDateTime);
+                        (Cell::text(txt.to_owned()), true)
+                    }
+                }
+            }
+            XlsxCellType::Numeric => {
+                if !state.saw_value {
+                    (Cell::empty(), false)
+                } else {
+                    let raw = state.value_buf.trim();
+                    if raw.is_empty() {
+                        (Cell::empty(), false)
+                    } else if let Ok(v) = raw.parse::<f64>()
+                        && v.is_finite()
+                    {
+                        let date_kind = state.style_idx.and_then(|s| styles.xf_date_kinds.get(s).copied().flatten()).map(|dk| match dk {
+                            XlsxDateFormatKind::LocaleDateOrTime => {
+                                if v.abs() >= 1.0 {
+                                    XlsxDateFormatKind::DateOrDateTime
+                                } else {
+                                    XlsxDateFormatKind::TimeOnly
+                                }
+                            }
+                            other => other,
+                        });
+                        if let Some(dk) = date_kind {
+                            date_time_kind = Some(dk);
+                            let normalized =
+                                if date_1904 && dk == XlsxDateFormatKind::DateOrDateTime { v + EXCEL_1904_TO_1900_DAY_OFFSET } else { v };
+                            (Cell::number(normalized), true)
+                        } else {
+                            (Cell::number(v), true)
+                        }
+                    } else {
+                        if in_range {
+                            ws.coerced_numeric_cells.record(cumulative_text_bytes, || state.coord_label())?;
+                        }
+                        (Cell::text(raw.to_owned()), true)
+                    }
+                }
+            }
+        };
+
+        if in_range && state.has_formula {
+            if has_stored_cache {
+                ws.cached_formula_cells = ws.cached_formula_cells.saturating_add(1);
             } else {
-                String::from("unexpected EOF with unclosed XML element in worksheet")
-            },
-        });
-    }
+                // A formula without a usable stored result is not a blank cell: the workbook was saved
+                // without calculating it (common for files written by scripts). Record it so the import can say so.
+                ws.uncached_formula_cells.record(cumulative_text_bytes, || state.coord_label())?;
+            }
+        }
 
-    Ok(ws)
+        if cell.is_empty() {
+            return Ok(());
+        }
+
+        if !precharged_text_bytes && let CellValue::Text(ref s) = cell.value {
+            reserve_text_bytes(cumulative_text_bytes, s.len(), "workbook")?;
+        }
+
+        if parsed_range.is_none() {
+            if state.row >= MAX_ROWS {
+                return Err(FormatError::WorksheetRangeExceeded {
+                    sheet_name: sheet_name.to_owned(),
+                    cell: state.into_coord_label(),
+                    detail: format!("exceeds maximum row count ({MAX_ROWS})"),
+                });
+            }
+            if state.col >= max_cols {
+                return Err(FormatError::WorksheetRangeExceeded {
+                    sheet_name: sheet_name.to_owned(),
+                    cell: state.into_coord_label(),
+                    detail: format!("exceeds maximum column count ({max_cols})"),
+                });
+            }
+        }
+
+        let coord = (state.row, state.col);
+        let is_new_coord = ws.insert_sparse_cell(coord, cell, max_sparse_bytes)?;
+        if in_range {
+            if is_new_coord && let Some(dk) = date_time_kind {
+                ws.date_time_cells.push((state.row, state.col, dk));
+            }
+            ws.max_row = Some(ws.max_row.map_or(state.row, |cur| cur.max(state.row)));
+            ws.max_col = Some(ws.max_col.map_or(state.col, |cur| cur.max(state.col)));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn parse_worksheet_xml(
+    xml: &str,
+    cfg: &WorksheetParseConfig<'_>,
+    cumulative_text_bytes: &mut usize,
+) -> Result<ParsedWorksheet, FormatError> {
+    WorksheetParser::parse(xml, cfg, cumulative_text_bytes)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,108 +444,6 @@ struct ActiveCellState {
     inline_buf: String,
     saw_value: bool,
     saw_inline: bool,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn handle_ws_start(
-    start: &BytesStart<'_>,
-    depth: usize,
-    offset: usize,
-    parsed_range: Option<MergeRange>,
-    merge_anchors: &HashSet<(usize, usize)>,
-    current_row_idx: &mut Option<usize>,
-    next_row_guess: &mut usize,
-    next_col_in_row: &mut usize,
-    active_cell: &mut Option<ActiveCellState>,
-    capture_tag: &mut CaptureTag,
-    phonetic_depth: &mut usize,
-    ws: &mut ParsedWorksheet,
-) -> Result<(), FormatError> {
-    match start.local_name().as_ref() {
-        "row" => {
-            let row_idx = parse_row_attr(start, *next_row_guess, offset)?;
-            *current_row_idx = Some(row_idx);
-            *next_row_guess = row_idx.saturating_add(1);
-            *next_col_in_row = 0;
-        }
-        "c" => {
-            let row_fallback = current_row_idx.unwrap_or(*next_row_guess);
-            let cell = begin_cell(start, row_fallback, next_col_in_row, parsed_range, merge_anchors, offset)?;
-            *active_cell = Some(cell);
-            *capture_tag = CaptureTag::None;
-            *phonetic_depth = 0;
-        }
-        "f" if active_cell.is_some() => {
-            if let Some(cell) = active_cell.as_mut() {
-                cell.has_formula = true;
-            }
-        }
-        "v" if active_cell.is_some() => {
-            if let Some(cell) = active_cell.as_mut() {
-                cell.saw_value = true;
-            }
-            *capture_tag = CaptureTag::Value;
-        }
-        "rPh" if active_cell.is_some() => {
-            *phonetic_depth = phonetic_depth.saturating_add(1);
-        }
-        "t" if active_cell.is_some() && *phonetic_depth == 0 => {
-            if let Some(cell) = active_cell.as_mut() {
-                cell.saw_inline = true;
-            }
-            *capture_tag = CaptureTag::InlineText;
-        }
-        "mergeCell" if depth <= MAX_XML_DEPTH => {
-            record_merge_cell(start, offset, ws)?;
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn handle_ws_empty(
-    start: &BytesStart<'_>,
-    offset: usize,
-    parsed_range: Option<MergeRange>,
-    merge_anchors: &HashSet<(usize, usize)>,
-    current_row_idx: Option<usize>,
-    next_row_guess: &mut usize,
-    next_col_in_row: &mut usize,
-    active_cell: &mut Option<ActiveCellState>,
-    phonetic_depth: usize,
-    ws: &mut ParsedWorksheet,
-) -> Result<(), FormatError> {
-    match start.local_name().as_ref() {
-        "row" => {
-            let row_idx = parse_row_attr(start, *next_row_guess, offset)?;
-            *next_row_guess = row_idx.saturating_add(1);
-        }
-        "c" => {
-            let row_fallback = current_row_idx.unwrap_or(*next_row_guess);
-            let _ = begin_cell(start, row_fallback, next_col_in_row, parsed_range, merge_anchors, offset)?;
-        }
-        "f" if active_cell.is_some() => {
-            if let Some(cell) = active_cell.as_mut() {
-                cell.has_formula = true;
-            }
-        }
-        "v" if active_cell.is_some() => {
-            if let Some(cell) = active_cell.as_mut() {
-                cell.saw_value = true;
-            }
-        }
-        "t" if active_cell.is_some() && phonetic_depth == 0 => {
-            if let Some(cell) = active_cell.as_mut() {
-                cell.saw_inline = true;
-            }
-        }
-        "mergeCell" => {
-            record_merge_cell(start, offset, ws)?;
-        }
-        _ => {}
-    }
-    Ok(())
 }
 
 fn parse_row_attr(start: &BytesStart<'_>, guess: usize, offset: usize) -> Result<usize, FormatError> {
@@ -425,203 +559,6 @@ fn record_merge_cell(start: &BytesStart<'_>, offset: usize, ws: &mut ParsedWorks
         && ws.seen_merges.insert(range)
     {
         ws.merges.push(range);
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn commit_cell(
-    state: ActiveCellState,
-    sheet_name: &str,
-    shared_strings: &[String],
-    styles: &XlsxStyles,
-    date_1904: bool,
-    parsed_range: Option<MergeRange>,
-    merge_anchors: &HashSet<(usize, usize)>,
-    max_sparse_bytes: usize,
-    offset: usize,
-    ws: &mut ParsedWorksheet,
-    cumulative_text_bytes: &mut usize,
-) -> Result<(), FormatError> {
-    let in_range = parsed_range.is_none_or(|mr| mr.contains(state.row, state.col));
-    if !in_range && !merge_anchors.contains(&(state.row, state.col)) {
-        return Ok(());
-    }
-    let max_cols = MAX_DATA_SETS.saturating_mul(MAX_SUBCOLUMNS).saturating_add(4);
-    if !in_range && (state.row >= MAX_XLSX_SPARSE_ROW || state.col >= MAX_XLSX_SPARSE_COL) {
-        return Ok(());
-    }
-    let mut precharged_text_bytes = false;
-    let mut date_time_kind: Option<XlsxDateFormatKind> = None;
-    let (cell, has_stored_cache) = match state.cell_type {
-        XlsxCellType::SharedString => {
-            if !state.saw_value {
-                (Cell::empty(), false)
-            } else {
-                let idx_raw = state.value_buf.trim();
-                if idx_raw.is_empty() {
-                    (Cell::empty(), false)
-                } else {
-                    let idx: usize = idx_raw.parse().map_err(|_| FormatError::XmlParse {
-                        offset,
-                        reason: format!("invalid shared string index `{idx_raw}` in cell {}", state.coord_label()),
-                    })?;
-                    let text = shared_strings.get(idx).ok_or_else(|| FormatError::XmlParse {
-                        offset,
-                        reason: format!(
-                            "shared string index {idx} out of bounds (table len {}) in cell {}",
-                            shared_strings.len(),
-                            state.coord_label()
-                        ),
-                    })?;
-                    // Charge cumulative workbook text bytes BEFORE cloning to prevent shared-string OOM amplification.
-                    reserve_text_bytes(cumulative_text_bytes, text.len(), "workbook")?;
-                    precharged_text_bytes = true;
-                    (Cell::text(text.clone()), true)
-                }
-            }
-        }
-        XlsxCellType::InlineString => {
-            if !state.saw_inline {
-                (Cell::empty(), false)
-            } else {
-                (Cell::text(decode_ooxml_escapes(&state.inline_buf)), true)
-            }
-        }
-        XlsxCellType::FormulaString => {
-            if !state.saw_value {
-                (Cell::empty(), false)
-            } else {
-                (Cell::text(decode_ooxml_escapes(&state.value_buf)), true)
-            }
-        }
-        XlsxCellType::Boolean => {
-            if !state.saw_value {
-                (Cell::empty(), false)
-            } else {
-                let trimmed = state.value_buf.trim();
-                if trimmed.is_empty() {
-                    (Cell::empty(), false)
-                } else if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") {
-                    (Cell::text("TRUE"), true)
-                } else if trimmed == "0" || trimmed.eq_ignore_ascii_case("false") {
-                    (Cell::text("FALSE"), true)
-                } else {
-                    if in_range {
-                        ws.coerced_numeric_cells.record(cumulative_text_bytes, || state.coord_label())?;
-                    }
-                    (Cell::text(trimmed.to_owned()), true)
-                }
-            }
-        }
-        XlsxCellType::Error => {
-            if !state.saw_value {
-                (Cell::empty(), false)
-            } else {
-                let err_txt = state.value_buf.trim();
-                if err_txt.is_empty() {
-                    (Cell::empty(), false)
-                } else {
-                    if in_range {
-                        ws.error_cells.record(cumulative_text_bytes, || format!("{}={err_txt}", state.coord_label()))?;
-                    }
-                    (Cell::text(err_txt.to_owned()), true)
-                }
-            }
-        }
-        XlsxCellType::IsoDate => {
-            if !state.saw_value {
-                (Cell::empty(), false)
-            } else {
-                let txt = state.value_buf.trim();
-                if txt.is_empty() {
-                    (Cell::empty(), false)
-                } else {
-                    date_time_kind = Some(XlsxDateFormatKind::DateOrDateTime);
-                    (Cell::text(txt.to_owned()), true)
-                }
-            }
-        }
-        XlsxCellType::Numeric => {
-            if !state.saw_value {
-                (Cell::empty(), false)
-            } else {
-                let raw = state.value_buf.trim();
-                if raw.is_empty() {
-                    (Cell::empty(), false)
-                } else if let Ok(v) = raw.parse::<f64>()
-                    && v.is_finite()
-                {
-                    let date_kind = state.style_idx.and_then(|s| styles.xf_date_kinds.get(s).copied().flatten()).map(|dk| match dk {
-                        XlsxDateFormatKind::LocaleDateOrTime => {
-                            if v.abs() >= 1.0 {
-                                XlsxDateFormatKind::DateOrDateTime
-                            } else {
-                                XlsxDateFormatKind::TimeOnly
-                            }
-                        }
-                        other => other,
-                    });
-                    if let Some(dk) = date_kind {
-                        date_time_kind = Some(dk);
-                        let normalized = if date_1904 && dk == XlsxDateFormatKind::DateOrDateTime { v + EXCEL_1904_TO_1900_DAY_OFFSET } else { v };
-                        (Cell::number(normalized), true)
-                    } else {
-                        (Cell::number(v), true)
-                    }
-                } else {
-                    if in_range {
-                        ws.coerced_numeric_cells.record(cumulative_text_bytes, || state.coord_label())?;
-                    }
-                    (Cell::text(raw.to_owned()), true)
-                }
-            }
-        }
-    };
-
-    if in_range && state.has_formula {
-        if has_stored_cache {
-            ws.cached_formula_cells = ws.cached_formula_cells.saturating_add(1);
-        } else {
-            // A formula without a usable stored result is not a blank cell: the workbook was saved
-            // without calculating it (common for files written by scripts). Record it so the import can say so.
-            ws.uncached_formula_cells.record(cumulative_text_bytes, || state.coord_label())?;
-        }
-    }
-
-    if cell.is_empty() {
-        return Ok(());
-    }
-
-    if !precharged_text_bytes && let CellValue::Text(ref s) = cell.value {
-        reserve_text_bytes(cumulative_text_bytes, s.len(), "workbook")?;
-    }
-
-    if parsed_range.is_none() {
-        if state.row >= MAX_ROWS {
-            return Err(FormatError::WorksheetRangeExceeded {
-                sheet_name: sheet_name.to_owned(),
-                cell: state.into_coord_label(),
-                detail: format!("exceeds maximum row count ({MAX_ROWS})"),
-            });
-        }
-        if state.col >= max_cols {
-            return Err(FormatError::WorksheetRangeExceeded {
-                sheet_name: sheet_name.to_owned(),
-                cell: state.into_coord_label(),
-                detail: format!("exceeds maximum column count ({max_cols})"),
-            });
-        }
-    }
-
-    let coord = (state.row, state.col);
-    let is_new_coord = ws.insert_sparse_cell(coord, cell, max_sparse_bytes)?;
-    if in_range {
-        if is_new_coord && let Some(dk) = date_time_kind {
-            ws.date_time_cells.push((state.row, state.col, dk));
-        }
-        ws.max_row = Some(ws.max_row.map_or(state.row, |cur| cur.max(state.row)));
-        ws.max_col = Some(ws.max_col.map_or(state.col, |cur| cur.max(state.col)));
     }
     Ok(())
 }
@@ -902,17 +839,22 @@ pub(super) fn format_a1_coord(row: usize, col: usize) -> String {
     format!("{}{}", excel_col_label(col), row + 1)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+pub(super) struct DateTimeWarningWindow {
+    pub(super) date_1904: bool,
+    pub(super) data_row_lo: usize,
+    pub(super) col_lo: usize,
+    pub(super) total_cols: usize,
+}
+
 pub(super) fn emit_date_time_column_warning(
     sheet_info: &XlsxSheetInfo,
     ws: &ParsedWorksheet,
-    date_1904: bool,
-    data_row_lo: usize,
-    col_lo: usize,
-    total_cols: usize,
+    window: DateTimeWarningWindow,
     headers: &[String],
     warnings: &mut Vec<ImportWarning>,
 ) {
+    let DateTimeWarningWindow { date_1904, data_row_lo, col_lo, total_cols } = window;
     if ws.date_time_cells.is_empty() {
         return;
     }

@@ -286,6 +286,7 @@ pub(crate) fn active_dialog_slug(dialog: &ActiveDialog) -> String {
         ActiveDialog::PairwiseComparisons { .. } => String::from("pairwise_comparisons"),
         ActiveDialog::BubblePlotInspector { .. } => String::from("bubble_plot_inspector"),
         ActiveDialog::ApplyStyleFrom { .. } => String::from("apply_style_from"),
+        ActiveDialog::ApplyPipeline { .. } => String::from("apply_pipeline"),
         ActiveDialog::PageLayoutComposer { .. } => String::from("page_layout_composer"),
         ActiveDialog::ExportFigure { .. } => String::from("export_figure"),
         ActiveDialog::ConvertArchetype { .. } => String::from("convert_archetype"),

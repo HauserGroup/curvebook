@@ -19,6 +19,55 @@ pub(super) const STUDIO_INNER_PAD: f32 = 8.0;
 pub(super) const SCROLL_BAR_RESERVE_PT: f32 = 16.0;
 pub(super) const SECTION_BTN_H: f32 = 24.0;
 
+/// Shared UI/inspect context passed into Trailing Studio helper widgets.
+pub(super) struct StudioCtx<'a> {
+    pub(super) tokens: &'a Tokens,
+    pub(super) meta: &'a mut FrameInspectMeta,
+}
+
+impl<'a> StudioCtx<'a> {
+    pub(super) const fn new(tokens: &'a Tokens, meta: &'a mut FrameInspectMeta) -> Self {
+        Self { tokens, meta }
+    }
+}
+
+/// Shared mutable render + commit context for buffered Trailing Studio spinner rows.
+pub(super) struct StudioEditCtx<'a> {
+    pub(super) app: &'a UiApp,
+    pub(super) tokens: &'a Tokens,
+    pub(super) meta: &'a mut FrameInspectMeta,
+    pub(super) state: &'a mut TrailingStudioEguiState,
+    pub(super) intents: &'a mut PendingUiIntents,
+}
+
+impl<'a> StudioEditCtx<'a> {
+    pub(super) const fn new(
+        app: &'a UiApp,
+        tokens: &'a Tokens,
+        meta: &'a mut FrameInspectMeta,
+        state: &'a mut TrailingStudioEguiState,
+        intents: &'a mut PendingUiIntents,
+    ) -> Self {
+        Self { app, tokens, meta, state, intents }
+    }
+}
+
+/// Target descriptor for [`studio_series_spinner_row`].
+#[derive(Clone, Copy)]
+pub(super) struct StudioSeriesTarget<'a> {
+    pub(super) sheet_id: &'a SheetId,
+    pub(super) series_index: usize,
+    pub(super) apply_all: bool,
+}
+
+/// Target descriptor for [`studio_axis_spinner_row`].
+#[derive(Clone, Copy)]
+pub(super) struct StudioAxisTarget<'a> {
+    pub(super) sheet_id: &'a SheetId,
+    pub(super) axis_target: u8,
+    pub(super) segment_index: usize,
+}
+
 pub(super) struct StudioChipSpec<'a> {
     pub(super) label: &'a str,
     pub(super) tooltip: &'a str,
@@ -1270,24 +1319,22 @@ pub(super) struct StudioDropdownPopupSpec<'a> {
     pub(super) popup_widget_id: &'a str,
     pub(super) popup_title: &'a str,
     pub(super) command_id: Option<&'a str>,
+    pub(super) enabled: bool,
 }
 
 /// Render an open dropdown `action_menu_popup` for `options`, clearing `active_popup` on selection
 /// or dismissal and returning the picked value.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn show_studio_dropdown_popup<P: Copy + PartialEq, T: Copy>(
     ctx: &egui::Context,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
+    sctx: &mut StudioCtx<'_>,
     trigger_rect: egui::Rect,
     active_popup: &mut Option<P>,
     popup_tag: P,
-    enabled: bool,
     popup: &StudioDropdownPopupSpec<'_>,
     options: &[StudioDropdownOption<'_, T>],
 ) -> Option<T> {
     use crate::egui_shell::ui_kit::{ActionMenuAnchor, ActionMenuEntry, ActionMenuIcon, ActionMenuItem, ActionMenuSpec, action_menu_popup};
-    if *active_popup != Some(popup_tag) || !enabled {
+    if *active_popup != Some(popup_tag) || !popup.enabled {
         return None;
     }
     let entries: Vec<ActionMenuEntry<'_>> = options
@@ -1303,8 +1350,8 @@ pub(super) fn show_studio_dropdown_popup<P: Copy + PartialEq, T: Copy>(
         .collect();
     let out = action_menu_popup(
         ctx,
-        tokens,
-        Some(meta),
+        sctx.tokens,
+        Some(sctx.meta),
         ActionMenuSpec::dropdown(popup.popup_id, popup.popup_widget_id, popup.popup_title, ActionMenuAnchor::Trigger(trigger_rect)),
         &entries,
     );
@@ -1321,11 +1368,9 @@ pub(super) fn show_studio_dropdown_popup<P: Copy + PartialEq, T: Copy>(
 }
 
 /// Combined two-column dropdown trigger + `action_menu_popup` property row.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn studio_dropdown_menu<P: Copy + PartialEq, T: Copy>(
     ui: &mut egui::Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
+    sctx: &mut StudioCtx<'_>,
     active_popup: &mut Option<P>,
     popup_tag: P,
     trigger: &StudioMenuTriggerSpec<'_>,
@@ -1333,11 +1378,11 @@ pub(super) fn studio_dropdown_menu<P: Copy + PartialEq, T: Copy>(
     options: &[StudioDropdownOption<'_, T>],
 ) -> Option<T> {
     let is_open = *active_popup == Some(popup_tag);
-    let (resp, clicked) = studio_menu_trigger(ui, tokens, meta, trigger);
+    let (resp, clicked) = studio_menu_trigger(ui, sctx.tokens, sctx.meta, trigger);
     if clicked {
         *active_popup = if is_open { None } else { Some(popup_tag) };
     }
-    show_studio_dropdown_popup(ui.ctx(), tokens, meta, resp.rect, active_popup, popup_tag, trigger.enabled, popup, options)
+    show_studio_dropdown_popup(ui.ctx(), sctx, resp.rect, active_popup, popup_tag, popup, options)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1400,133 +1445,105 @@ fn render_studio_spinner_row(
 }
 
 /// Route a [`StudioSpinnerOutcome`] through buffered `stage_pending_edit`, direct commit, or cancel.
-#[allow(clippy::too_many_arguments)]
 fn handle_studio_spinner_outcome(
     ui: &egui::Ui,
-    app: &UiApp,
-    state: &mut TrailingStudioEguiState,
+    ectx: &mut StudioEditCtx<'_>,
     control_id: &'static str,
     outcome: StudioSpinnerOutcome,
     make_op: impl FnOnce(f64) -> PendingStudioEditOp,
     on_commit: impl FnOnce(&mut TrailingStudioEguiState, f64, &mut PendingUiIntents),
-    intents: &mut PendingUiIntents,
 ) {
     match outcome {
         StudioSpinnerOutcome::Pending(val) => {
-            state.stage_pending_edit(ui, app, control_id, make_op(val), false, intents);
+            ectx.state.stage_pending_edit(ui, ectx.app, control_id, make_op(val), false, ectx.intents);
         }
         StudioSpinnerOutcome::Committed(val) => {
-            state.retain_pending_for_direct_commit(control_id);
-            on_commit(state, val, intents);
+            ectx.state.retain_pending_for_direct_commit(control_id);
+            on_commit(ectx.state, val, ectx.intents);
         }
         StudioSpinnerOutcome::Cancelled => {
-            state.clear_pending_for_control(control_id);
+            ectx.state.clear_pending_for_control(control_id);
         }
         StudioSpinnerOutcome::Idle => {}
     }
 }
 
 /// Declarative series spinner row combining spinner rendering, pending-edit staging, and commit routing.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn studio_series_spinner_row(
     ui: &mut egui::Ui,
-    app: &UiApp,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    state: &mut TrailingStudioEguiState,
-    intents: &mut PendingUiIntents,
-    sheet_id: &SheetId,
-    series_index: usize,
-    apply_all: bool,
+    ectx: &mut StudioEditCtx<'_>,
+    target: StudioSeriesTarget<'_>,
     spec: &StudioSpinnerRowSpec<'_>,
     spinner_state: impl FnOnce(&mut TrailingStudioEguiState) -> &mut ScrubUnitFieldState,
     on_commit: impl FnOnce(&mut TrailingStudioEguiState, f64, &mut PendingUiIntents),
 ) {
-    let outcome = render_studio_spinner_row(ui, tokens, meta, spec, spinner_state(state));
+    let outcome = render_studio_spinner_row(ui, ectx.tokens, ectx.meta, spec, spinner_state(ectx.state));
     handle_studio_spinner_outcome(
         ui,
-        app,
-        state,
+        ectx,
         spec.widget_id,
         outcome,
         |value| PendingStudioEditOp::GraphSeries {
-            sheet_id: sheet_id.clone(),
-            series_index,
-            apply_all,
+            sheet_id: target.sheet_id.clone(),
+            series_index: target.series_index,
+            apply_all: target.apply_all,
             field: spec.field,
             value,
             anchor: spec.value,
         },
         on_commit,
-        intents,
     );
 }
 
 /// Declarative graph-spec spinner row combining spinner rendering, value normalization, pending-edit staging, and commit routing.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn studio_spec_spinner_row(
     ui: &mut egui::Ui,
-    app: &UiApp,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    state: &mut TrailingStudioEguiState,
-    intents: &mut PendingUiIntents,
+    ectx: &mut StudioEditCtx<'_>,
     sheet_id: &SheetId,
     spec: &StudioSpinnerRowSpec<'_>,
     spinner_state: impl FnOnce(&mut TrailingStudioEguiState) -> &mut ScrubUnitFieldState,
     normalize: impl FnOnce(f64) -> f64,
     on_commit: impl FnOnce(&mut TrailingStudioEguiState, f64, &mut PendingUiIntents),
 ) {
-    let outcome = match render_studio_spinner_row(ui, tokens, meta, spec, spinner_state(state)) {
+    let outcome = match render_studio_spinner_row(ui, ectx.tokens, ectx.meta, spec, spinner_state(ectx.state)) {
         StudioSpinnerOutcome::Pending(val) => StudioSpinnerOutcome::Pending(normalize(val)),
         StudioSpinnerOutcome::Committed(val) => StudioSpinnerOutcome::Committed(normalize(val)),
         other => other,
     };
     handle_studio_spinner_outcome(
         ui,
-        app,
-        state,
+        ectx,
         spec.widget_id,
         outcome,
         |value| PendingStudioEditOp::GraphSpec { sheet_id: sheet_id.clone(), field: spec.field, value, anchor: spec.value },
         on_commit,
-        intents,
     );
 }
 
 /// Declarative axis spinner row combining spinner rendering, pending-edit staging, and commit routing.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn studio_axis_spinner_row(
     ui: &mut egui::Ui,
-    app: &UiApp,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    state: &mut TrailingStudioEguiState,
-    intents: &mut PendingUiIntents,
-    sheet_id: &SheetId,
-    axis_target: u8,
-    segment_index: usize,
+    ectx: &mut StudioEditCtx<'_>,
+    target: StudioAxisTarget<'_>,
     spec: &StudioSpinnerRowSpec<'_>,
     spinner_state: impl FnOnce(&mut TrailingStudioEguiState) -> &mut ScrubUnitFieldState,
     on_commit: impl FnOnce(&mut TrailingStudioEguiState, f64, &mut PendingUiIntents),
 ) {
-    let outcome = render_studio_spinner_row(ui, tokens, meta, spec, spinner_state(state));
+    let outcome = render_studio_spinner_row(ui, ectx.tokens, ectx.meta, spec, spinner_state(ectx.state));
     handle_studio_spinner_outcome(
         ui,
-        app,
-        state,
+        ectx,
         spec.widget_id,
         outcome,
         |value| PendingStudioEditOp::GraphAxis {
-            sheet_id: sheet_id.clone(),
-            axis_target,
-            segment_index,
+            sheet_id: target.sheet_id.clone(),
+            axis_target: target.axis_target,
+            segment_index: target.segment_index,
             field: spec.field,
             value,
             anchor: spec.value,
         },
         on_commit,
-        intents,
     );
 }
 
@@ -1590,11 +1607,9 @@ impl<'a, T> StudioSegmentedOption<'a, T> {
 }
 
 /// Self-recording workspace segmented control that invokes `on_select(value)` when changed.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn studio_segmented_patch_row<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
+    sctx: &mut StudioCtx<'_>,
     options: &[StudioSegmentedOption<'_, T>],
     current: Option<T>,
     default_tooltip: Option<&str>,
@@ -1611,7 +1626,7 @@ pub(super) fn studio_segmented_patch_row<T: Copy + PartialEq>(
         })
         .collect();
     let active_idx = current.and_then(|cur| options.iter().position(|opt| opt.value == cur)).unwrap_or(usize::MAX);
-    if let Some(chosen) = crate::egui_shell::ui_kit::segmented_control(ui, tokens, meta, &seg_opts, active_idx, enabled, ZLayer::Workspace)
+    if let Some(chosen) = crate::egui_shell::ui_kit::segmented_control(ui, sctx.tokens, sctx.meta, &seg_opts, active_idx, enabled, ZLayer::Workspace)
         && let Some(opt) = options.get(chosen)
     {
         on_select(opt.value);
@@ -1634,11 +1649,9 @@ pub(super) struct StudioMenuPatchSpec<'a, P> {
 }
 
 /// Two-column dropdown trigger + popup menu that invokes `on_pick(value)` on selection.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn studio_menu_patch_row<P: Copy + PartialEq, T: Copy>(
     ui: &mut egui::Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
+    sctx: &mut StudioCtx<'_>,
     active_popup: &mut Option<P>,
     spec: &StudioMenuPatchSpec<'_, P>,
     options: &[StudioDropdownOption<'_, T>],
@@ -1646,8 +1659,7 @@ pub(super) fn studio_menu_patch_row<P: Copy + PartialEq, T: Copy>(
 ) {
     if let Some(picked) = studio_dropdown_menu(
         ui,
-        tokens,
-        meta,
+        sctx,
         active_popup,
         spec.popup_tag,
         &StudioMenuTriggerSpec {
@@ -1666,6 +1678,7 @@ pub(super) fn studio_menu_patch_row<P: Copy + PartialEq, T: Copy>(
             popup_widget_id: spec.popup_widget_id,
             popup_title: spec.popup_title,
             command_id: spec.command_id,
+            enabled: spec.enabled,
         },
         options,
     ) {
@@ -1696,17 +1709,16 @@ impl<'a, T> StudioChipOption<'a, T> {
 
 /// Render a fixed-column grid of equal-width bordered studio buttons (`V4.11`, `V7.4`).
 /// Replaces ragged free-wrapping chip rows for compact icon/preset strips (2–4 items).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn studio_action_grid<'a, T>(
     ui: &mut egui::Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
+    sctx: &mut StudioCtx<'_>,
     cols: usize,
     pick_one: bool,
     command_id: Option<&str>,
     items: impl IntoIterator<Item = StudioChipOption<'a, T>>,
     mut on_click: impl FnMut(T),
 ) {
+    let tokens = sctx.tokens;
     let cols = cols.max(1);
     let gap = tokens.metrics.space_xs;
     let all: Vec<StudioChipOption<'a, T>> = items.into_iter().collect();
@@ -1731,7 +1743,7 @@ pub(super) fn studio_action_grid<'a, T>(
                 if studio_sized_button(
                     row,
                     tokens,
-                    meta,
+                    sctx.meta,
                     cell_w,
                     &StudioButtonSpec::new(item.widget_id, item.label, item.tooltip, item.enabled)
                         .with_selected(item.selected)
@@ -1786,18 +1798,16 @@ pub(super) struct StudioRangePairSpec<'a> {
 }
 
 /// Shared Min/Max range text-input pair with change/blur/Enter handling and inline error display.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn studio_range_pair_inputs(
     ui: &mut egui::Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
+    sctx: &mut StudioCtx<'_>,
     min_draft: &mut String,
     max_draft: &mut String,
     error: &mut Option<String>,
     spec: &StudioRangePairSpec<'_>,
     on_change: impl FnOnce(&str, &str, bool) -> Result<(), String>,
 ) {
-    let gap = tokens.metrics.space_xs;
+    let gap = sctx.tokens.metrics.space_xs;
     let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
     let mut validate = false;
     let mut commit = false;
@@ -1808,8 +1818,8 @@ pub(super) fn studio_range_pair_inputs(
         }
         let min_r = studio_text_input(
             row,
-            tokens,
-            meta,
+            sctx.tokens,
+            sctx.meta,
             min_draft,
             &StudioTextInputSpec {
                 id: spec.min.id,
@@ -1825,8 +1835,8 @@ pub(super) fn studio_range_pair_inputs(
         }
         let max_r = studio_text_input(
             row,
-            tokens,
-            meta,
+            sctx.tokens,
+            sctx.meta,
             max_draft,
             &StudioTextInputSpec {
                 id: spec.max.id,
@@ -1854,6 +1864,6 @@ pub(super) fn studio_range_pair_inputs(
         }
     }
     if let Some(err) = error.as_deref() {
-        record_studio_error_label(ui, tokens, meta, spec.error_widget_id, err);
+        record_studio_error_label(ui, sctx.tokens, sctx.meta, spec.error_widget_id, err);
     }
 }

@@ -281,15 +281,7 @@ impl CenteredPolyContext {
             && c_unc.cov.standard_errors.iter().all(|v| v.is_finite());
 
         let raw_cov = if can_compute_cov && let Some(cov_u) = c_unc.cov_unscaled.as_ref() {
-            self.transformed_covariance(
-                &raw_theta,
-                cov_u,
-                c_unc.sigma_w,
-                c_unc.t_crit,
-                c_unc.cov.numerical_rank,
-                c_unc.cov.ambiguous,
-                &c_unc.cov.dependencies,
-            )
+            self.transformed_covariance(&raw_theta, cov_u, c_unc)
         } else {
             None
         }
@@ -329,17 +321,12 @@ impl CenteredPolyContext {
         MappedRawUncertainty { theta: raw_theta, cov: raw_cov, hougaard: raw_hougaard, profile_cis: raw_profile_cis }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn transformed_covariance(
-        &self,
-        raw_theta: &[f64],
-        cov_unscaled: &DenseMatrix,
-        sigma_w: f64,
-        t_crit: f64,
-        numerical_rank: usize,
-        ambiguous: bool,
-        centered_deps: &[f64],
-    ) -> Option<CovarianceDiagnostics> {
+    fn transformed_covariance(&self, raw_theta: &[f64], cov_unscaled: &DenseMatrix, c_unc: &FinalizedUncertainty) -> Option<CovarianceDiagnostics> {
+        let sigma_w = c_unc.sigma_w;
+        let t_crit = c_unc.t_crit;
+        let numerical_rank = c_unc.cov.numerical_rank;
+        let ambiguous = c_unc.cov.ambiguous;
+        let centered_deps = c_unc.cov.dependencies.as_slice();
         let p = self.basis_m.len();
         let eig = sym_eigen(cov_unscaled).ok()?;
         let eigvals = &eig.eigenvalues;

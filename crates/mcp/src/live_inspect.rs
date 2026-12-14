@@ -77,7 +77,7 @@ pub(crate) fn build_live_resource_descriptors(snap: &Value) -> Vec<ResourceDescr
         if !id.is_empty() {
             let cols = ds.get("columns").or_else(|| ds.get("cols")).and_then(Value::as_u64).unwrap_or(0);
             out.push(ResourceDescriptor {
-                uri: format!("sheet://{id}"),
+                uri: crate::resources::resource_uri("sheet", id),
                 name: title.to_owned(),
                 title: Some(title.to_owned()),
                 description: format!("{title} (DataSheet: {}, {}x{cols})", json_str(ds, "kind", "data"), json_u64(ds, "rows")),
@@ -90,7 +90,7 @@ pub(crate) fn build_live_resource_descriptors(snap: &Value) -> Vec<ResourceDescr
         let title = json_str(info, "title", id);
         if !id.is_empty() {
             out.push(ResourceDescriptor {
-                uri: format!("sheet://{id}"),
+                uri: crate::resources::resource_uri("sheet", id),
                 name: title.to_owned(),
                 title: Some(title.to_owned()),
                 description: format!("{title} (InfoSheet, {} constant(s))", json_u64(info, "constants")),
@@ -104,14 +104,14 @@ pub(crate) fn build_live_resource_descriptors(snap: &Value) -> Vec<ResourceDescr
         if !id.is_empty() {
             let tabs = rs.get("tabs_count").or_else(|| rs.get("tabs")).and_then(Value::as_u64).unwrap_or(0);
             out.push(ResourceDescriptor {
-                uri: format!("sheet://{id}"),
+                uri: crate::resources::resource_uri("sheet", id),
                 name: title.to_owned(),
                 title: Some(title.to_owned()),
                 description: format!("{title} (ResultSheet, {tabs} tab(s))"),
                 mime_type: String::from("application/json"),
             });
             out.push(ResourceDescriptor {
-                uri: format!("result://{id}"),
+                uri: crate::resources::resource_uri("result", id),
                 name: format!("{title} JSON Export"),
                 title: Some(format!("{title} (Result JSON)")),
                 description: format!("{title} (ResultSheet JSON export)"),
@@ -125,14 +125,14 @@ pub(crate) fn build_live_resource_descriptors(snap: &Value) -> Vec<ResourceDescr
         if !id.is_empty() {
             let kind = gs.get("spec_kind").or_else(|| gs.get("kind")).and_then(Value::as_str).unwrap_or("Graph");
             out.push(ResourceDescriptor {
-                uri: format!("sheet://{id}"),
+                uri: crate::resources::resource_uri("sheet", id),
                 name: title.to_owned(),
                 title: Some(title.to_owned()),
                 description: format!("{title} (GraphSheet, {kind})"),
                 mime_type: String::from("application/json"),
             });
             out.push(ResourceDescriptor {
-                uri: format!("graph://{id}"),
+                uri: crate::resources::resource_uri("graph", id),
                 name: format!("{title} (Graph)"),
                 title: Some(format!("{title} (Rendered Image)")),
                 description: format!("Rendered graph image for '{id}' (supports ?format=png|svg&dpi=18..600)"),
@@ -146,14 +146,14 @@ pub(crate) fn build_live_resource_descriptors(snap: &Value) -> Vec<ResourceDescr
         if !id.is_empty() {
             let items = ls.get("items_count").or_else(|| ls.get("items")).and_then(Value::as_u64).unwrap_or(0);
             out.push(ResourceDescriptor {
-                uri: format!("sheet://{id}"),
+                uri: crate::resources::resource_uri("sheet", id),
                 name: title.to_owned(),
                 title: Some(title.to_owned()),
                 description: format!("{title} (LayoutSheet, {items} item(s))"),
                 mime_type: String::from("application/json"),
             });
             out.push(ResourceDescriptor {
-                uri: format!("graph://{id}"),
+                uri: crate::resources::resource_uri("graph", id),
                 name: format!("{title} (Layout)"),
                 title: Some(format!("{title} (Rendered Image)")),
                 description: format!("Rendered layout image for '{id}' ({items} item(s); supports ?format=png|svg&dpi=18..600)"),

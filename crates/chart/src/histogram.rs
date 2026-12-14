@@ -19,8 +19,8 @@ use crate::scene::{
     ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PlottedPointMeta, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint,
 };
 use crate::xy::{
-    SegmentedAxis, configure_plot_rect_for_y_ticks, estimate_y_preview_span, format_point_value, preview_y_ticks_for_axis, primary_info_sheet_id,
-    render_cartesian_chrome, render_legend_and_annotations, stroke_with_dash,
+    ChromeAxes, SegmentedAxis, YTickMarginLayout, configure_plot_rect_for_y_ticks, estimate_y_preview_span, format_point_value,
+    preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome_full, render_legend_and_annotations, stroke_with_dash,
 };
 
 #[derive(Debug, Clone)]
@@ -409,9 +409,7 @@ pub(crate) fn compile_histogram_graph_with_typography(
             legend_items.iter().map(|it| it.label.as_str()),
             doc,
             info_id,
-            scene.width_pt,
-            scene.height_pt,
-            false,
+            crate::scales::LegendReserveCanvas { canvas_w_pt: scene.width_pt, canvas_h_pt: scene.height_pt, has_y2: false },
             typography,
         )
     } else {
@@ -419,11 +417,11 @@ pub(crate) fn compile_histogram_graph_with_typography(
     };
 
     let Some(data) = hist_opt else {
-        configure_plot_rect_for_y_ticks(graph, Some(doc), scene, false, 0.0, legend_reserve, None, &[], typography);
+        configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &YTickMarginLayout { legend_reserve, ..Default::default() }, typography);
         let r = scene.plot_rect_pt;
         let x_axis = SegmentedAxis::build_exact(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r.x, r.right(), (0.0, 1.0));
         let y_axis = SegmentedAxis::build_exact(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, (0.0, 1.0));
-        render_cartesian_chrome(scene, graph, doc, &x_axis, &y_axis, None, None, typography);
+        render_cartesian_chrome_full(scene, graph, doc, &ChromeAxes { x: &x_axis, y: &y_axis, y2: None, cat_x: None, cat_y: None }, typography);
         render_legend_and_annotations(scene, graph, doc, &[], typography)?;
         return Ok(());
     };
@@ -447,7 +445,13 @@ pub(crate) fn compile_histogram_graph_with_typography(
     let y_preview_axis =
         SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, y_prev_bot, y_prev_top, &y_samples, true, 0.08);
     let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis, typography);
-    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, false, 0.0, legend_reserve, None, &y_preview_ticks, typography);
+    configure_plot_rect_for_y_ticks(
+        graph,
+        Some(doc),
+        scene,
+        &YTickMarginLayout { legend_reserve, y_ticks: &y_preview_ticks, ..Default::default() },
+        typography,
+    );
     let r = scene.plot_rect_pt;
 
     let (e_first, e_last) = match (data.edges.first().copied(), data.edges.last().copied()) {
@@ -463,7 +467,13 @@ pub(crate) fn compile_histogram_graph_with_typography(
     let (_, y_zero_pt, _) = y_axis.map_clamped_to_nearest(0.0);
 
     let x_ticks = build_aligned_x_ticks(graph, &data);
-    render_cartesian_chrome(scene, graph, doc, &x_axis, &y_axis, None, x_ticks.as_deref(), typography);
+    render_cartesian_chrome_full(
+        scene,
+        graph,
+        doc,
+        &ChromeAxes { x: &x_axis, y: &y_axis, y2: None, cat_x: x_ticks.as_deref(), cat_y: None },
+        typography,
+    );
 
     let style = crate::resolve_figure_style(doc, &graph.spec);
     let series_count = data.series.len();

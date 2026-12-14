@@ -45,9 +45,9 @@ test('golden queries find their pages in the top three', { skip }, async () => {
 // list is not copied into this repository a second time. A word right after a dot is a file
 // extension (lower-case file naming is allowed), not a product name.
 function brandWords () {
-  const src = readFileSync(join(here, '..', '..', '..', '..', 'xtask', 'src', 'brands.rs'), 'utf8')
+  const src = readFileSync(join(here, '..', '..', '..', '..', 'xtask', 'src', 'brands', 'mod.rs'), 'utf8')
   const m = src.match(/pub\(crate\) const BRANDS: &str = "([^"]+)";/)
-  assert.ok(m, 'BRANDS constant not found in xtask/src/brands.rs')
+  assert.ok(m, 'BRANDS constant not found in xtask/src/brands/mod.rs')
   return m[1].split(/\s+/).filter(Boolean)
 }
 

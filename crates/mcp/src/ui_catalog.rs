@@ -151,6 +151,7 @@ pub fn command_needs_more_input(command_id: &str) -> bool {
             | "ui.table.randomizeGroups"
             | "ui.table.randomSampleRows"
             | "ui.clonePipeline.open"
+            | "ui.applyPipeline.open"
             | "ui.analyze.open"
             | "analysis.add"
             | "ui.editParams.open"
@@ -314,6 +315,16 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         beginner: "Duplicate a data table together with its linked analyses, graphs, and formatting for new data.",
         rank: ActionRank::Overflow,
         headless: HeadlessReach::Engine(&["sheet.clonePipeline"]),
+    },
+    UiCommandSpec {
+        id: "ui.applyPipeline.open",
+        label: "Apply Pipeline From\u{2026}",
+        shortcut: "",
+        params_doc: "{\"sheet_id\":\"optional DataSheetId\",\"target_sheet_ids\":\"optional [DataSheetId]\"}",
+        summary: "Open the dialog to apply another table's analyses and graphs onto populated data tables.",
+        beginner: "Repeat an existing table's live analyses and styled graphs onto one or more populated data tables of the same type.",
+        rank: ActionRank::Secondary,
+        headless: HeadlessReach::Engine(&["sheet.applyPipeline"]),
     },
     UiCommandSpec {
         id: "ui.zoom.in",

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use curvebook_format::prism::schema::parse_elapsed_hms_to_unit;
 use serde_json::Value;
 
-use super::diagnostics::{ArchiveSourceMaps, run_archive_analysis_diagnostics};
+use super::diagnostics::{ArchiveDiagnosticsContext, ArchiveSourceMaps, run_archive_analysis_diagnostics};
 use crate::observe::{ObservedArchiveCache, file_name_ci};
 use crate::report::EnginePipelineSummary;
 use crate::{bump_count, bump_key};
@@ -188,7 +188,15 @@ pub(super) fn verify_archive_data_layer_and_analyses(
 
     // Step 7: `.prism` cached-result diagnostic comparison per `analysisClass`.
     let source_maps = ArchiveSourceMaps { data_uid_to_sheet_id: &data_uid_to_sheet_id, data_set_positions: &data_set_positions };
-    run_archive_analysis_diagnostics(&mut zip_index, &id_index, observed_cache, &doc_index, &source_maps, &report.document, record_id, pipeline);
+    let diag_ctx = ArchiveDiagnosticsContext {
+        id_index: &id_index,
+        observed_cache,
+        doc_index: &doc_index,
+        source_maps: &source_maps,
+        imported_doc: &report.document,
+        record_id,
+    };
+    run_archive_analysis_diagnostics(&mut zip_index, &diag_ctx, pipeline);
 }
 
 fn load_opt_dataset_for_check(

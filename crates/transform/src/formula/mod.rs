@@ -2,9 +2,13 @@
 //!
 //! Governing spec: `docs/implementation/data-tables-and-transforms.md` (§4).
 
+mod agg;
+mod builtins;
+mod context;
 pub mod dag;
 pub mod eval;
 pub mod parser;
+mod window;
 
 pub use dag::{
     DependencyTarget, evaluate_calculated_variables, evaluate_calculated_variables_cancellable, evaluate_calculated_variables_with_budget,

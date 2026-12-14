@@ -69,17 +69,21 @@ fn record_blocked_analysis(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct ArchiveDiagnosticsContext<'a> {
+    pub(super) id_index: &'a curvebook_format::prism::schema::ArchiveIdIndex,
+    pub(super) observed_cache: Option<&'a ObservedArchiveCache>,
+    pub(super) doc_index: &'a curvebook_format::prism::schema::ExternalDocumentIndex,
+    pub(super) source_maps: &'a ArchiveSourceMaps<'a>,
+    pub(super) imported_doc: &'a curvebook_doc::ProjectDocument,
+    pub(super) record_id: &'a str,
+}
+
 pub(super) fn run_archive_analysis_diagnostics(
     zip_index: &mut curvebook_format::zip::ZipIndex<'_>,
-    id_index: &curvebook_format::prism::schema::ArchiveIdIndex,
-    observed_cache: Option<&ObservedArchiveCache>,
-    doc_index: &curvebook_format::prism::schema::ExternalDocumentIndex,
-    source_maps: &ArchiveSourceMaps<'_>,
-    imported_doc: &curvebook_doc::ProjectDocument,
-    record_id: &str,
+    ctx: &ArchiveDiagnosticsContext<'_>,
     pipeline: &mut EnginePipelineSummary,
 ) {
+    let ArchiveDiagnosticsContext { id_index, observed_cache, doc_index, source_maps, imported_doc, record_id } = *ctx;
     use curvebook_doc::{AnalysisSpec, ProjectDocument, ResultSheet, ResultStatus, SheetId};
     use curvebook_format::{
         CACHED_SCALAR_LINKS, CachedTransformTable, cached_values_for_link, check_control_in_selection, check_source_sheet_option_compatibility,

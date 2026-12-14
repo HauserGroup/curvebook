@@ -22,7 +22,7 @@ use curvebook_math::{
 
 use crate::error::TransformError;
 use crate::import::validate_cell_budget;
-use crate::ops::reshape_select::try_retain_rows;
+use crate::ops::prune::try_retain_rows;
 use crate::ops::{bounded_suffixed_str, snapshot_calculated_variables};
 use crate::sheet_helpers::{remap_rows, set_mv_cell};
 

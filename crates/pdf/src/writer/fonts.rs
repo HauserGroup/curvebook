@@ -405,17 +405,12 @@ pub(super) fn resolve_embedded_pdf_fonts<'a>(typography: &'a ExportTypography, m
 /// Compute a deterministic ISO 32000-1 §9.6.4 6-uppercase-ASCII-letter subset tag (`ABCDEF`)
 /// from the PostScript font name and sorted original glyph IDs via FNV-1a 64-bit hashing (`R32.4`).
 pub(super) fn compute_subset_tag(ps_name: &str, sorted_orig_gids: &[u16]) -> String {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    let mut feed = |bytes: &[u8]| {
-        for &b in bytes {
-            hash ^= u64::from(b);
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
-        }
-    };
-    feed(ps_name.as_bytes());
-    feed(&[0u8]);
+    use curvebook_chart::scene::{FNV1A_64_OFFSET_BASIS, fnv1a_64_step};
+    let mut hash = FNV1A_64_OFFSET_BASIS;
+    hash = fnv1a_64_step(hash, ps_name.as_bytes());
+    hash = fnv1a_64_step(hash, &[0u8]);
     for &gid in sorted_orig_gids {
-        feed(&gid.to_be_bytes());
+        hash = fnv1a_64_step(hash, &gid.to_be_bytes());
     }
     let mut tag = String::with_capacity(6);
     let mut rem = hash;

@@ -21,16 +21,20 @@ use crate::egui_shell::ui_kit::{
 };
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
 
+/// Host context passed to [`show_analysis_modal`].
+pub(in crate::egui_shell) struct AnalysisModalHost<'a, S> {
+    pub(in crate::egui_shell) ctx: &'a Context,
+    pub(in crate::egui_shell) tokens: &'a Tokens,
+    pub(in crate::egui_shell) meta: &'a mut FrameInspectMeta,
+    pub(in crate::egui_shell) intents: &'a mut PendingUiIntents,
+    pub(in crate::egui_shell) state: &'a mut S,
+}
+
 /// Render a centered, responsive analysis dialog using a [`ModalShellSpec`] preset with pinned
 /// header/footer, `ZLayer::ModalBackdrop` capture, `FrameInspectMeta` registration, and cancel
 /// dispatch on close-X click (`CB-913`).
-#[allow(clippy::too_many_arguments)]
 pub(in crate::egui_shell) fn show_analysis_modal<S, H, B, F>(
-    ctx: &Context,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-    state: &mut S,
+    host: AnalysisModalHost<'_, S>,
     spec: ModalShellSpec<'_>,
     header_extra: H,
     body_fn: B,
@@ -41,6 +45,7 @@ where
     B: FnOnce(&mut Ui, &mut S, f32, f32, &mut FrameInspectMeta, &mut PendingUiIntents),
     F: FnOnce(&mut Ui, &mut S, &mut FrameInspectMeta, &mut PendingUiIntents),
 {
+    let AnalysisModalHost { ctx, tokens, meta, intents, state } = host;
     let inner_w = spec.min_size.x.max(240.0);
     let footer_h = spec.footer_reserve_pt.max(36.0);
     let mut shared = (state, intents);
@@ -188,11 +193,13 @@ pub(in crate::egui_shell) fn render_x_scale_warning_banner(
                         frame_form.ui,
                         tokens,
                         frame_form.meta,
-                        switch_wid,
-                        &btn_label,
-                        false,
-                        false,
-                        &ControlEnablement::enabled(),
+                        ModalActionButtonSpec {
+                            widget_id: switch_wid,
+                            label: &btn_label,
+                            primary: false,
+                            selected: false,
+                            enablement: &ControlEnablement::enabled(),
+                        },
                     )
                 };
                 if clicked {
@@ -203,23 +210,27 @@ pub(in crate::egui_shell) fn render_x_scale_warning_banner(
     switched
 }
 
+/// Configuration for [`render_modal_action_button`].
+pub(in crate::egui_shell) struct ModalActionButtonSpec<'a> {
+    pub(in crate::egui_shell) widget_id: &'a str,
+    pub(in crate::egui_shell) label: &'a str,
+    pub(in crate::egui_shell) primary: bool,
+    pub(in crate::egui_shell) selected: bool,
+    pub(in crate::egui_shell) enablement: &'a ControlEnablement,
+}
+
 /// Shared modal button renderer supporting primary styling, truncation tooltips, and disabled reasons.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::egui_shell) fn render_modal_action_button(
     ui: &mut Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
-    widget_id: &str,
-    label: &str,
-    primary: bool,
-    selected: bool,
-    enablement: &ControlEnablement,
+    spec: ModalActionButtonSpec<'_>,
 ) -> bool {
-    let min_w: f32 = if primary { 92.0 } else { 66.0 };
+    let min_w: f32 = if spec.primary { 92.0 } else { 66.0 };
     let max_w = (ui.available_width() - 4.0).max(48.0);
-    let role = if primary {
+    let role = if spec.primary {
         ButtonRole::Primary
-    } else if selected {
+    } else if spec.selected {
         ButtonRole::Toggle
     } else {
         ButtonRole::Secondary
@@ -230,16 +241,16 @@ pub(in crate::egui_shell) fn render_modal_action_button(
         Some(meta),
         role,
         ButtonSpec {
-            widget_id,
+            widget_id: spec.widget_id,
             width: ButtonWidth::FitText { min_w, max_w, pad_x: 18.0 },
             height: 25.0,
             font_size: 11.5,
-            selected,
-            enabled: enablement.enabled,
-            disabled_reason: enablement.disabled_reason.as_deref(),
+            selected: spec.selected,
+            enabled: spec.enablement.enabled,
+            disabled_reason: spec.enablement.disabled_reason.as_deref(),
             z_layer: ZLayer::ModalDialog,
             skip_offscreen: true,
-            ..ButtonSpec::new(label)
+            ..ButtonSpec::new(spec.label)
         },
     );
     clicked

@@ -1,0 +1,659 @@
+//! Row decimation, sliding-window aggregation, and min/max envelope downsampling (`PruneRows`).
+
+use std::collections::{BTreeSet, HashSet};
+
+use curvebook_doc::{
+    Cell, CellCoord, DataSetColumn, DataSheet, ResultCell, SheetId, SubcolumnMode, SummarizedPoint, TableArchetype, TableKind, VariableRole,
+    VariableSource, XColumnMode, validate_cell_grid,
+};
+use curvebook_math::sum;
+
+use super::{TransformContext, TransformOutput, build_summary_tab, snapshot_calculated_variables};
+use crate::error::TransformError;
+use crate::sheet_helpers::remap_rows;
+
+/// Decimation strategy for [`execute_prune`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PruneMethod {
+    /// Retain every `k`-th row (`k >= 1`) without averaging intermediate rows.
+    EveryNth(usize),
+    /// Select approximately `target_points` rows spaced uniformly in `log10(X)` across strictly positive *X* coordinates.
+    LogarithmicSpacing {
+        /// Desired approximate number of retained *X* grid points (`>= 2`).
+        target_points: usize,
+    },
+    /// Partition rows into consecutive windows of width `k` (`k >= 1`) and emit the mean *X* and *Y* per window.
+    AverageBins(usize),
+    /// Partition rows into consecutive windows of width `k` (`k >= 1`) and retain both the minimum-*Y* and maximum-*Y* envelope points per bin (preserving sharp peaks during downsampling).
+    MinMaxBins(usize),
+}
+
+/// Decimate or bin rows of a [`DataSheet`] according to [`PruneMethod`].
+pub fn execute_prune(source: &DataSheet, method: PruneMethod, ctx: &TransformContext<'_>) -> Result<TransformOutput, TransformError> {
+    source.archetype.validate()?;
+    let row_count = source.archetype.row_count();
+    let (id, title) = ctx.derived_ids(source, "prune", "Pruned");
+
+    let mut out = source.clone();
+    out.id = SheetId::new(id);
+    out.title = title;
+    out.frozen = false;
+    out.linked_regions.clear();
+
+    let (kept_rows, warnings) = match method {
+        PruneMethod::EveryNth(k) => {
+            if k == 0 {
+                return Err(TransformError::InvalidSpec { message: String::from("EveryNth step k must be >= 1") });
+            }
+            let idxs: Vec<usize> = (0..row_count).step_by(k).collect();
+            try_retain_rows(&mut out.archetype, &idxs)?;
+            snapshot_calculated_variables(&mut out.archetype);
+            out.exclusion_notes = remap_rows(&out.exclusion_notes, &idxs);
+            out.prune_stale_exclusion_notes();
+            out.plate_well_origins = remap_rows(&out.plate_well_origins, &idxs);
+            out.prune_stale_plate_well_origins();
+            (idxs.len(), Vec::new())
+        }
+        PruneMethod::LogarithmicSpacing { target_points } => {
+            if target_points == 0 {
+                return Err(TransformError::InvalidSpec { message: String::from("LogarithmicSpacing target_points must be >= 1") });
+            }
+            let idxs = select_log_spaced_indices(&source.archetype, target_points);
+            try_retain_rows(&mut out.archetype, &idxs)?;
+            snapshot_calculated_variables(&mut out.archetype);
+            out.exclusion_notes = remap_rows(&out.exclusion_notes, &idxs);
+            out.prune_stale_exclusion_notes();
+            out.plate_well_origins = remap_rows(&out.plate_well_origins, &idxs);
+            out.prune_stale_plate_well_origins();
+            (idxs.len(), Vec::new())
+        }
+        PruneMethod::AverageBins(k) => {
+            if k == 0 {
+                return Err(TransformError::InvalidSpec { message: String::from("AverageBins width k must be >= 1") });
+            }
+            let res = average_bins_archetype(&mut out.archetype, k)?;
+            remap_binned_exclusion_notes(&mut out, k);
+            out.plate_well_origins.clear();
+            res
+        }
+        PruneMethod::MinMaxBins(k) => {
+            if k == 0 {
+                return Err(TransformError::InvalidSpec { message: String::from("MinMaxBins width k must be >= 1") });
+            }
+            let idxs = select_minmax_bin_indices(&source.archetype, k);
+            try_retain_rows(&mut out.archetype, &idxs)?;
+            snapshot_calculated_variables(&mut out.archetype);
+            out.exclusion_notes = remap_rows(&out.exclusion_notes, &idxs);
+            out.prune_stale_exclusion_notes();
+            out.plate_well_origins = remap_rows(&out.plate_well_origins, &idxs);
+            out.prune_stale_plate_well_origins();
+            (idxs.len(), Vec::new())
+        }
+    };
+
+    out.validate()?;
+
+    let summary_tab = build_summary_tab(
+        "Prune summary",
+        vec![
+            ("Original rows", ResultCell::Number { value: row_count as f64, prefix: None, units: None }),
+            ("Kept rows", ResultCell::Number { value: kept_rows as f64, prefix: None, units: None }),
+        ],
+        warnings.clone(),
+    );
+
+    Ok(TransformOutput { data_sheet: out, summary_tab, scalars: Vec::new(), warnings })
+}
+
+fn remap_binned_exclusion_notes(sheet: &mut DataSheet, k: usize) {
+    if sheet.exclusion_notes.is_empty() {
+        return;
+    }
+    let mut seen: HashSet<CellCoord> = HashSet::new();
+    let mut mapped = Vec::with_capacity(sheet.exclusion_notes.len());
+    let mut notes = std::mem::take(&mut sheet.exclusion_notes);
+    notes.sort_by_key(|n| n.coord);
+    for mut note in notes {
+        note.coord.row /= k;
+        if seen.insert(note.coord) {
+            mapped.push(note);
+        }
+    }
+    sheet.exclusion_notes = mapped;
+    sheet.prune_stale_exclusion_notes();
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+fn select_log_spaced_indices(arch: &TableArchetype, target_points: usize) -> Vec<usize> {
+    let n = arch.row_count();
+    if n <= target_points || n <= 1 {
+        return (0..n).collect();
+    }
+    if target_points == 1 {
+        return vec![0];
+    }
+
+    if let TableArchetype::Xy(xy) = arch {
+        let mut xs: Vec<(usize, f64)> = (0..n).filter_map(|r| xy.x_value_at(r).filter(|&x| x.is_finite() && x > 0.0).map(|x| (r, x.ln()))).collect();
+        xs.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        if let (Some(&(_, log_min)), Some(&(_, log_max))) = (xs.first(), xs.last())
+            && xs.len() >= 2
+            && log_max > log_min
+        {
+            let mut selected = BTreeSet::new();
+            for step in 0..target_points {
+                let target_ln = log_min + ((step as f64) / ((target_points - 1) as f64)) * (log_max - log_min);
+                let pos = xs.partition_point(|&(_, lx)| lx < target_ln);
+                let best_r = match (pos.checked_sub(1).and_then(|i| xs.get(i)), xs.get(pos)) {
+                    (Some(&(r_lo, l_lo)), Some(&(r_hi, l_hi))) => {
+                        if (target_ln - l_lo) <= (l_hi - target_ln) {
+                            r_lo
+                        } else {
+                            r_hi
+                        }
+                    }
+                    (Some(&(r_lo, _)), None) => r_lo,
+                    (None, Some(&(r_hi, _))) => r_hi,
+                    (None, None) => continue,
+                };
+                selected.insert(best_r);
+            }
+            return selected.into_iter().collect();
+        }
+    }
+
+    let mut out = BTreeSet::new();
+    for step in 0..target_points {
+        let frac = (step as f64) / ((target_points - 1) as f64);
+        let log_pos = ((n as f64).powf(frac) - 1.0).round() as usize;
+        out.insert(log_pos.min(n - 1));
+    }
+    out.into_iter().collect()
+}
+
+fn select_minmax_bin_indices(arch: &TableArchetype, bin_width: usize) -> Vec<usize> {
+    let n = arch.row_count();
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < n {
+        let end = (start + bin_width).min(n);
+        let mut min_pair: Option<(usize, f64)> = None;
+        let mut max_pair: Option<(usize, f64)> = None;
+        for r in start..end {
+            let Some(v) = primary_row_scalar(arch, r) else {
+                continue;
+            };
+            if min_pair.is_none_or(|(_, cur)| v < cur) {
+                min_pair = Some((r, v));
+            }
+            if max_pair.is_none_or(|(_, cur)| v > cur) {
+                max_pair = Some((r, v));
+            }
+        }
+        match (min_pair, max_pair) {
+            (Some((r_min, _)), Some((r_max, _))) => {
+                if r_min == r_max {
+                    out.push(r_min);
+                } else if r_min < r_max {
+                    out.push(r_min);
+                    out.push(r_max);
+                } else {
+                    out.push(r_max);
+                    out.push(r_min);
+                }
+            }
+            _ => out.push(start),
+        }
+        start = end;
+    }
+    out
+}
+
+pub(super) fn dataset_row_active_scalar(data_sets: &[DataSetColumn], col: usize, row: usize, mode: SubcolumnMode) -> Option<f64> {
+    let subs = data_sets.get(col)?.cells.get(row)?;
+    if mode.is_pre_summarized() || mode == SubcolumnMode::Single {
+        subs.first()?.active_number()
+    } else {
+        let active: Vec<f64> = subs.iter().filter_map(Cell::active_number).collect();
+        sum::mean(&active).ok()
+    }
+}
+
+pub(super) fn dataset_row_has_active(data_sets: &[DataSetColumn], col: usize, row: usize, mode: SubcolumnMode) -> bool {
+    let Some(subs) = data_sets.get(col).and_then(|d| d.cells.get(row)) else {
+        return false;
+    };
+    if mode.is_pre_summarized() {
+        subs.first().is_some_and(|c| !c.excluded && !c.is_empty())
+    } else {
+        subs.iter().any(|c| !c.excluded && !c.is_empty())
+    }
+}
+
+fn primary_row_scalar(arch: &TableArchetype, row: usize) -> Option<f64> {
+    match arch {
+        TableArchetype::Xy(t) => dataset_row_active_scalar(&t.data_sets, 0, row, t.y_subcolumn_mode),
+        TableArchetype::Column(t) => dataset_row_active_scalar(&t.data_sets, 0, row, t.subcolumn_mode),
+        TableArchetype::Grouped(t) => dataset_row_active_scalar(&t.data_sets, 0, row, t.subcolumn_mode),
+        TableArchetype::Contingency(t) => t.data_sets.first()?.cells.get(row)?.first()?.active_number(),
+        TableArchetype::Survival(t) => t.cohorts.first()?.cells.get(row)?.first()?.active_number(),
+        TableArchetype::PartsOfWhole(t) => t.data_sets.first()?.cells.get(row)?.first()?.active_number(),
+        TableArchetype::MultipleVariables(mv) => mv.variables.first()?.cells.get(row)?.active_number(),
+        TableArchetype::Nested(t) => {
+            let active: Vec<f64> = t.groups.first()?.cells.get(row)?.iter().filter_map(Cell::active_number).collect();
+            sum::mean(&active).ok()
+        }
+    }
+}
+
+fn average_bins_archetype(arch: &mut TableArchetype, k: usize) -> Result<(usize, Vec<String>), TransformError> {
+    if matches!(arch, TableArchetype::Survival(_)) {
+        return Err(TransformError::IncompatibleTable { operation: "PruneRows (AverageBins)", kind: TableKind::Survival });
+    }
+    let n = arch.row_count();
+    let mut warnings = Vec::new();
+    if n == 0 {
+        return Ok((0, warnings));
+    }
+    let bin_count = n.div_ceil(k);
+    match arch {
+        TableArchetype::Xy(t) => {
+            let x_mode = match &t.x_mode {
+                XColumnMode::Numbers { subcolumn_mode } => *subcolumn_mode,
+                _ => {
+                    validate_cell_grid(bin_count, t.data_sets.len(), t.y_subcolumn_mode.subcolumn_count(), 1)?;
+                    let mut warned_mixed = false;
+                    let mut warned_text_conflict = false;
+                    let mut binned_x = Vec::with_capacity(bin_count);
+                    let mut start = 0;
+                    while start < n {
+                        let end = (start + k).min(n);
+                        let chunk: Vec<Vec<Cell>> = (start..end).map(|r| vec![t.materialized_x_cell_at(r)]).collect();
+                        binned_x.push(vec![average_single_bin_subcol(
+                            &chunk,
+                            0,
+                            &t.x_title,
+                            &mut warned_mixed,
+                            &mut warned_text_conflict,
+                            &mut warnings,
+                        )]);
+                        start = end;
+                    }
+                    t.x_cells = binned_x;
+                    t.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single };
+                    t.row_titles = bin_titles(&t.row_titles, k);
+                    for ds in &mut t.data_sets {
+                        ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, t.y_subcolumn_mode, &ds.title, &mut warnings);
+                    }
+                    return Ok((bin_count, warnings));
+                }
+            };
+            t.x_cells = average_cell_grid_bins_with_mode(&t.x_cells, k, x_mode, &t.x_title, &mut warnings);
+            t.row_titles = bin_titles(&t.row_titles, k);
+            for ds in &mut t.data_sets {
+                ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, t.y_subcolumn_mode, &ds.title, &mut warnings);
+            }
+        }
+        TableArchetype::Column(t) => {
+            t.row_titles = bin_titles(&t.row_titles, k);
+            for ds in &mut t.data_sets {
+                ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, t.subcolumn_mode, &ds.title, &mut warnings);
+            }
+        }
+        TableArchetype::Grouped(t) => {
+            t.row_titles = bin_titles(&t.row_titles, k);
+            if let Some(spacing) = &mut t.row_numeric_spacing {
+                *spacing = spacing
+                    .chunks(k)
+                    .map(|chunk| {
+                        let nums: Vec<f64> = chunk.iter().filter_map(|v| v.filter(|x| x.is_finite())).collect();
+                        sum::mean(&nums).ok()
+                    })
+                    .collect();
+            }
+            for ds in &mut t.data_sets {
+                ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, t.subcolumn_mode, &ds.title, &mut warnings);
+            }
+        }
+        TableArchetype::Contingency(t) => {
+            t.row_titles = bin_titles(&t.row_titles, k);
+            for ds in &mut t.data_sets {
+                ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, SubcolumnMode::Single, &ds.title, &mut warnings);
+            }
+            t.validate_counts()?;
+        }
+        TableArchetype::PartsOfWhole(t) => {
+            t.slice_labels = bin_titles(&t.slice_labels, k);
+            for ds in &mut t.data_sets {
+                ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, SubcolumnMode::Single, &ds.title, &mut warnings);
+            }
+        }
+        TableArchetype::Survival(_) => {
+            return Err(TransformError::IncompatibleTable { operation: "PruneRows (AverageBins)", kind: TableKind::Survival });
+        }
+        TableArchetype::MultipleVariables(mv) => {
+            mv.row_titles = bin_titles(&mv.row_titles, k);
+            for var in &mut mv.variables {
+                if matches!(var.source, VariableSource::Calculated { .. }) || var.role == VariableRole::Calculated {
+                    var.source = VariableSource::Entered;
+                    var.role = VariableRole::Continuous;
+                    var.role_inferred = true;
+                }
+                let grid: Vec<Vec<Cell>> = var.cells.iter().map(|c| vec![c.clone()]).collect();
+                var.cells = average_cell_grid_bins_with_mode(&grid, k, SubcolumnMode::Single, &var.title, &mut warnings)
+                    .into_iter()
+                    .map(|r| r.into_iter().next().unwrap_or_default())
+                    .collect();
+                var.refresh_inferred_role();
+            }
+        }
+        TableArchetype::Nested(t) => {
+            t.row_titles = bin_titles(&t.row_titles, k);
+            for grp in &mut t.groups {
+                grp.cells = average_cell_grid_bins_with_mode(&grp.cells, k, SubcolumnMode::Single, &grp.title, &mut warnings);
+            }
+        }
+    }
+    Ok((bin_count, warnings))
+}
+
+fn bin_titles(titles: &[String], k: usize) -> Vec<String> {
+    titles.chunks(k).map(|chunk| chunk.first().cloned().unwrap_or_default()).collect()
+}
+
+fn pooled_parametric_moments(points: &[SummarizedPoint]) -> Option<(f64, f64, f64)> {
+    let n_vals: Vec<f64> = points.iter().map(|p| p.n).collect();
+    let n_tot = sum::sum(&n_vals);
+    if n_tot <= 0.0 || !n_tot.is_finite() {
+        return None;
+    }
+
+    let max_abs_mean = points.iter().map(|p| p.mean.abs()).fold(0.0_f64, f64::max);
+    let mean_p = if max_abs_mean == 0.0 {
+        0.0
+    } else {
+        let weighted_terms: Vec<f64> = points.iter().map(|p| (p.n / n_tot) * (p.mean / max_abs_mean)).collect();
+        sum::sum(&weighted_terms) * max_abs_mean
+    };
+    if !mean_p.is_finite() {
+        return None;
+    }
+
+    let sd_p = if n_tot <= 1.0 {
+        0.0
+    } else {
+        let df = n_tot - 1.0;
+        let diff_overflows = points.iter().any(|p| !(p.mean - mean_p).is_finite());
+        let sd_scale = if diff_overflows {
+            max_abs_mean
+        } else {
+            let max_diff = points.iter().map(|p| (p.mean - mean_p).abs()).fold(0.0_f64, f64::max);
+            let max_within_rms = points.iter().map(|p| (p.ss_within.max(0.0) / df).sqrt()).fold(0.0_f64, f64::max);
+            max_diff.max(max_within_rms)
+        };
+        if sd_scale == 0.0 {
+            0.0
+        } else {
+            let mut scaled_terms = Vec::with_capacity(points.len() * 2);
+            for pt in points {
+                let d_scaled = if diff_overflows { (pt.mean / sd_scale) - (mean_p / sd_scale) } else { (pt.mean - mean_p) / sd_scale };
+                scaled_terms.push((pt.n / df) * d_scaled * d_scaled);
+                let w_scaled = (pt.ss_within.max(0.0) / df).sqrt() / sd_scale;
+                scaled_terms.push(w_scaled * w_scaled);
+            }
+            sd_scale * sum::sum(&scaled_terms).max(0.0).sqrt()
+        }
+    };
+    if !sd_p.is_finite() {
+        return None;
+    }
+    Some((mean_p, sd_p, n_tot))
+}
+
+fn pool_parametric_bin(
+    chunk: &[Vec<Cell>],
+    mode: SubcolumnMode,
+    subcols: usize,
+    col_label: &str,
+    warned_incomplete: &mut bool,
+    warnings: &mut Vec<String>,
+) -> Vec<Cell> {
+    let active_rows: Vec<&[Cell]> = chunk.iter().filter_map(|row| row.first().and_then(Cell::active_number).map(|_| row.as_slice())).collect();
+    if active_rows.is_empty() {
+        return vec![Cell::empty(); subcols];
+    }
+
+    let mut points = Vec::with_capacity(active_rows.len());
+    for row in &active_rows {
+        match SummarizedPoint::reconstruct(mode, row) {
+            Ok(Some(pt)) => points.push(pt),
+            _ => {
+                if !*warned_incomplete {
+                    warnings.push(format!(
+                        "could not pool incomplete pre-summarized {mode:?} rows in `{col_label}`; averaged primary means and cleared spread/N subcolumns"
+                    ));
+                    *warned_incomplete = true;
+                }
+                let means: Vec<f64> = active_rows.iter().filter_map(|r| r.first().and_then(Cell::active_number)).collect();
+                let mut out = vec![Cell::empty(); subcols];
+                if let Ok(avg) = sum::mean(&means)
+                    && let Some(slot) = out.first_mut()
+                {
+                    *slot = Cell::number(avg);
+                }
+                return out;
+            }
+        }
+    }
+
+    let Some((mean_p, sd_p, n_tot)) = pooled_parametric_moments(&points) else {
+        if !*warned_incomplete {
+            warnings.push(format!("pooled parametric moments overflowed finite f64 range in `{col_label}`; cleared binned summary row"));
+            *warned_incomplete = true;
+        }
+        return vec![Cell::empty(); subcols];
+    };
+
+    let spread_cell = match mode {
+        SubcolumnMode::MeanSdN => Cell::number(sd_p),
+        SubcolumnMode::MeanSemN => Cell::number(sd_p / n_tot.sqrt()),
+        SubcolumnMode::MeanCvN => {
+            if mean_p.abs() > 0.0 {
+                let cv = (sd_p / mean_p.abs()) * 100.0;
+                if cv.is_finite() {
+                    Cell::number(cv)
+                } else {
+                    if !*warned_incomplete {
+                        warnings.push(format!("pooled %CV overflowed in `{col_label}`; %CV subcolumn left empty"));
+                        *warned_incomplete = true;
+                    }
+                    Cell::empty()
+                }
+            } else if sd_p == 0.0 {
+                Cell::number(0.0)
+            } else {
+                if !*warned_incomplete {
+                    warnings.push(format!("pooled mean is zero in `{col_label}`; %CV subcolumn is undefined and left empty"));
+                    *warned_incomplete = true;
+                }
+                Cell::empty()
+            }
+        }
+        _ => Cell::empty(),
+    };
+
+    vec![Cell::number(mean_p), spread_cell, Cell::number(n_tot)]
+}
+
+fn average_cell_grid_bins_with_mode(
+    rows: &[Vec<Cell>],
+    k: usize,
+    mode: SubcolumnMode,
+    col_label: &str,
+    warnings: &mut Vec<String>,
+) -> Vec<Vec<Cell>> {
+    let subcols = rows.first().map_or(0, Vec::len);
+    if mode.supports_parametric_moments() && subcols == 3 {
+        let mut warned_incomplete = false;
+        return rows.chunks(k).map(|chunk| pool_parametric_bin(chunk, mode, subcols, col_label, &mut warned_incomplete, warnings)).collect();
+    }
+    if mode.is_pre_summarized() {
+        warnings.push(format!(
+            "cannot pool non-parametric summary mode {mode:?} in `{col_label}`; averaged primary subcolumn 0 and cleared unpoolable interval subcolumns"
+        ));
+        return rows
+            .chunks(k)
+            .map(|chunk| {
+                let mut out = vec![Cell::empty(); subcols];
+                let nums: Vec<f64> = chunk.iter().filter_map(|r| r.first().and_then(Cell::active_number)).collect();
+                if let Ok(avg) = sum::mean(&nums)
+                    && let Some(slot) = out.first_mut()
+                {
+                    *slot = Cell::number(avg);
+                }
+                out
+            })
+            .collect();
+    }
+
+    let mut warned_mixed = false;
+    let mut warned_text_conflict = false;
+    rows.chunks(k)
+        .map(|chunk| {
+            (0..subcols).map(|s| average_single_bin_subcol(chunk, s, col_label, &mut warned_mixed, &mut warned_text_conflict, warnings)).collect()
+        })
+        .collect()
+}
+
+fn average_single_bin_subcol(
+    chunk: &[Vec<Cell>],
+    subcol: usize,
+    col_label: &str,
+    warned_mixed: &mut bool,
+    warned_text_conflict: &mut bool,
+    warnings: &mut Vec<String>,
+) -> Cell {
+    let nums: Vec<f64> = chunk.iter().filter_map(|r| r.get(subcol).and_then(Cell::active_number)).collect();
+    let texts: Vec<&str> = chunk.iter().filter_map(|r| r.get(subcol).and_then(Cell::active_text)).collect();
+    if !nums.is_empty() {
+        if !texts.is_empty() && !*warned_mixed {
+            warnings.push(format!("column `{col_label}` contains mixed text and numeric cells in binned rows; ignored text values"));
+            *warned_mixed = true;
+        }
+        return sum::mean(&nums).map_or_else(|_| Cell::empty(), Cell::number);
+    }
+    if let Some(&first_text) = texts.first() {
+        if texts.iter().all(|&t| t == first_text) {
+            return Cell::text(first_text);
+        }
+        if !*warned_text_conflict {
+            warnings.push(format!("column `{col_label}` contains conflicting non-numeric/text values in binned rows; cleared ambiguous binned cell"));
+            *warned_text_conflict = true;
+        }
+        return Cell::empty();
+    }
+    fallback_excluded_bin_cell(chunk, subcol)
+}
+
+fn fallback_excluded_bin_cell(chunk: &[Vec<Cell>], subcol: usize) -> Cell {
+    let excl_nums: Vec<f64> = chunk.iter().filter_map(|r| r.get(subcol)).filter(|c| c.excluded).filter_map(|c| c.value.finite_f64()).collect();
+    if !excl_nums.is_empty() {
+        return sum::mean(&excl_nums).map_or_else(|_| Cell::empty(), Cell::excluded_number);
+    }
+    let excl_texts: Vec<&str> = chunk
+        .iter()
+        .filter_map(|r| r.get(subcol))
+        .filter(|c| c.excluded)
+        .filter_map(|c| match &c.value {
+            curvebook_doc::CellValue::Text(s) if !s.trim().is_empty() => Some(s.as_str()),
+            _ => None,
+        })
+        .collect();
+    if let Some(&first_text) = excl_texts.first()
+        && excl_texts.iter().all(|&t| t == first_text)
+    {
+        return Cell::excluded_text(first_text);
+    }
+    Cell::empty()
+}
+
+pub(crate) fn try_retain_rows(arch: &mut TableArchetype, indices: &[usize]) -> Result<(), TransformError> {
+    if let TableArchetype::Xy(t) = arch
+        && matches!(t.x_mode, XColumnMode::GeneratedSequence { .. })
+    {
+        let rows = t.row_count();
+        let kept_rows = indices.iter().filter(|&&r| r < rows).count();
+        validate_cell_grid(kept_rows, t.data_sets.len(), t.y_subcolumn_mode.subcolumn_count(), 1)?;
+    }
+    retain_rows(arch, indices);
+    Ok(())
+}
+
+pub(crate) fn retain_rows(arch: &mut TableArchetype, indices: &[usize]) {
+    match arch {
+        TableArchetype::Xy(t) => {
+            if matches!(t.x_mode, XColumnMode::GeneratedSequence { .. }) {
+                let rows = t.row_count();
+                let mat: Vec<Vec<Cell>> = indices.iter().filter(|&&r| r < rows).map(|&r| vec![t.materialized_x_cell_at(r)]).collect();
+                t.x_cells = mat;
+                t.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single };
+            } else {
+                t.x_cells = indices.iter().filter_map(|&r| t.x_cells.get(r).cloned()).collect();
+            }
+            t.row_titles = retain_strings(&t.row_titles, indices);
+            for ds in &mut t.data_sets {
+                ds.cells = indices.iter().filter_map(|&r| ds.cells.get(r).cloned()).collect();
+            }
+        }
+        TableArchetype::Column(t) => {
+            t.row_titles = retain_strings(&t.row_titles, indices);
+            for ds in &mut t.data_sets {
+                ds.cells = indices.iter().filter_map(|&r| ds.cells.get(r).cloned()).collect();
+            }
+        }
+        TableArchetype::Grouped(t) => {
+            t.row_titles = retain_strings(&t.row_titles, indices);
+            if let Some(spacing) = &mut t.row_numeric_spacing {
+                *spacing = indices.iter().map(|&r| spacing.get(r).copied().flatten()).collect();
+            }
+            for ds in &mut t.data_sets {
+                ds.cells = indices.iter().filter_map(|&r| ds.cells.get(r).cloned()).collect();
+            }
+        }
+        TableArchetype::Contingency(t) => {
+            t.row_titles = retain_strings(&t.row_titles, indices);
+            for ds in &mut t.data_sets {
+                ds.cells = indices.iter().filter_map(|&r| ds.cells.get(r).cloned()).collect();
+            }
+        }
+        TableArchetype::Survival(t) => {
+            t.times = indices.iter().filter_map(|&r| t.times.get(r).cloned()).collect();
+            t.row_titles = retain_strings(&t.row_titles, indices);
+            for ds in &mut t.cohorts {
+                ds.cells = indices.iter().filter_map(|&r| ds.cells.get(r).cloned()).collect();
+            }
+        }
+        TableArchetype::PartsOfWhole(t) => {
+            t.slice_labels = retain_strings(&t.slice_labels, indices);
+            for ds in &mut t.data_sets {
+                ds.cells = indices.iter().filter_map(|&r| ds.cells.get(r).cloned()).collect();
+            }
+        }
+        TableArchetype::MultipleVariables(mv) => {
+            mv.row_titles = retain_strings(&mv.row_titles, indices);
+            for var in &mut mv.variables {
+                var.cells = indices.iter().filter_map(|&r| var.cells.get(r).cloned()).collect();
+            }
+        }
+        TableArchetype::Nested(t) => {
+            t.row_titles = retain_strings(&t.row_titles, indices);
+            for grp in &mut t.groups {
+                grp.cells = indices.iter().filter_map(|&r| grp.cells.get(r).cloned()).collect();
+            }
+        }
+    }
+}
+
+fn retain_strings(items: &[String], indices: &[usize]) -> Vec<String> {
+    indices.iter().map(|&r| items.get(r).cloned().unwrap_or_default()).collect()
+}

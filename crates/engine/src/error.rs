@@ -538,7 +538,10 @@ impl From<SvgError> for EngineError {
         let msg = err.to_string();
         let (code, details) = match err {
             SvgError::InvalidScene { message } => (ErrorCode::BadInput, Some(json!({ "reason": message }))),
-            SvgError::ValidationFailed { message } => (ErrorCode::InternalError, Some(json!({ "reason": message }))),
+            SvgError::ResourceLimit { message } => (ErrorCode::ResourceLimit, Some(json!({ "reason": message }))),
+            SvgError::EncodingFailed { message } | SvgError::ValidationFailed { message } => {
+                (ErrorCode::InternalError, Some(json!({ "reason": message })))
+            }
         };
         build_mapped_error(code, msg, details, None, false)
     }

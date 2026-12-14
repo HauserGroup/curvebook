@@ -249,40 +249,42 @@ fn import_external_indexed_archive(
     let mut uid_to_sheet_id: BTreeMap<String, SheetId> = BTreeMap::new();
 
     // 1. Data sheets (listed in `sheets.data`, skipping `view` / `ANALYSIS_VIEW` sheets).
-    for (idx, sheet_uid) in doc_index.data_sheet_ids.iter().enumerate() {
-        let Some((ds, data_set_uids)) = import_external_data_sheet(
+    {
+        let mut import_ctx = ExternalImportCtx {
             zip_index,
-            &id_index,
-            &doc_index,
-            sheet_uid,
-            idx,
-            &mut used_ids,
-            &mut used_cells,
-            &mut remaining_attr_ranges,
-            &mut warnings,
-        )?
-        else {
-            continue;
+            id_index: &id_index,
+            doc_index: &doc_index,
+            used_ids: &mut used_ids,
+            used_cells: &mut used_cells,
+            remaining_attr_ranges: &mut remaining_attr_ranges,
+            warnings: &mut warnings,
         };
-        for (pos, ds_uid) in data_set_uids.into_iter().enumerate() {
-            data_set_positions.insert(ds_uid, (sheet_uid.clone(), pos));
+        for (idx, sheet_uid) in doc_index.data_sheet_ids.iter().enumerate() {
+            let Some((ds, data_set_uids)) = import_external_data_sheet(&mut import_ctx, sheet_uid, idx)? else {
+                continue;
+            };
+            for (pos, ds_uid) in data_set_uids.into_iter().enumerate() {
+                data_set_positions.insert(ds_uid, (sheet_uid.clone(), pos));
+            }
+            data_uid_to_sheet_id.insert(sheet_uid.clone(), ds.id.clone());
+            uid_to_sheet_id.insert(sheet_uid.clone(), ds.id.clone());
+            doc.add_data_sheet(ds)?;
         }
-        data_uid_to_sheet_id.insert(sheet_uid.clone(), ds.id.clone());
-        uid_to_sheet_id.insert(sheet_uid.clone(), ds.id.clone());
-        doc.add_data_sheet(ds)?;
     }
 
     // 2. Info sheets (`info/<uid>/sheet.json`).
-    import_external_info_sheets(
-        zip_index,
-        &id_index,
-        &doc_index,
-        &data_uid_to_sheet_id,
-        &mut uid_to_sheet_id,
-        &mut doc,
-        &mut used_ids,
-        &mut warnings,
-    )?;
+    {
+        let mut import_ctx = ExternalImportCtx {
+            zip_index,
+            id_index: &id_index,
+            doc_index: &doc_index,
+            used_ids: &mut used_ids,
+            used_cells: &mut used_cells,
+            remaining_attr_ranges: &mut remaining_attr_ranges,
+            warnings: &mut warnings,
+        };
+        import_external_info_sheets(&mut import_ctx, &data_uid_to_sheet_id, &mut uid_to_sheet_id, &mut doc)?;
+    }
 
     // 3. Analyses (`analyses/<uid>/` via 3-hop `preferredResultSheet` chain).
     let mut promoted_analyses = Vec::new();
@@ -424,18 +426,28 @@ fn resolve_data_sheet_path(id_index: &ArchiveIdIndex, sheet_uid: &str, warnings:
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct ExternalImportCtx<'a, 'z> {
+    zip_index: &'a mut ZipIndex<'z>,
+    id_index: &'a ArchiveIdIndex,
+    doc_index: &'a ExternalDocumentIndex,
+    used_ids: &'a mut HashSet<String>,
+    used_cells: &'a mut usize,
+    remaining_attr_ranges: &'a mut usize,
+    warnings: &'a mut BoundedImportWarnings,
+}
+
 fn import_external_data_sheet(
-    zip_index: &mut ZipIndex<'_>,
-    id_index: &ArchiveIdIndex,
-    doc_index: &ExternalDocumentIndex,
+    ctx: &mut ExternalImportCtx<'_, '_>,
     sheet_uid: &str,
     idx: usize,
-    used_ids: &mut HashSet<String>,
-    used_cells: &mut usize,
-    remaining_attr_ranges: &mut usize,
-    warnings: &mut BoundedImportWarnings,
 ) -> Result<Option<(DataSheet, Vec<String>)>, FormatError> {
+    let zip_index = &mut *ctx.zip_index;
+    let id_index = ctx.id_index;
+    let doc_index = ctx.doc_index;
+    let used_ids = &mut *ctx.used_ids;
+    let used_cells = &mut *ctx.used_cells;
+    let remaining_attr_ranges = &mut *ctx.remaining_attr_ranges;
+    let warnings = &mut *ctx.warnings;
     let Some(sheet_path) = resolve_data_sheet_path(id_index, sheet_uid, warnings) else {
         return Ok(None);
     };
@@ -1351,17 +1363,17 @@ fn parse_dataset_cell(
     cell
 }
 
-#[allow(clippy::too_many_arguments)]
 fn import_external_info_sheets(
-    zip_index: &mut ZipIndex<'_>,
-    id_index: &ArchiveIdIndex,
-    doc_index: &ExternalDocumentIndex,
+    ctx: &mut ExternalImportCtx<'_, '_>,
     data_uid_to_sheet_id: &BTreeMap<String, SheetId>,
     uid_to_sheet_id: &mut BTreeMap<String, SheetId>,
     doc: &mut ProjectDocument,
-    used_ids: &mut HashSet<String>,
-    warnings: &mut BoundedImportWarnings,
 ) -> Result<(), FormatError> {
+    let zip_index = &mut *ctx.zip_index;
+    let id_index = ctx.id_index;
+    let doc_index = ctx.doc_index;
+    let used_ids = &mut *ctx.used_ids;
+    let warnings = &mut *ctx.warnings;
     for (idx, info_uid) in doc_index.info_sheet_ids.iter().enumerate() {
         let path = match id_index.find_info_sheet_json(info_uid) {
             IdLookup::Found(p) => p,

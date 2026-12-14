@@ -4,6 +4,7 @@
 //! `Create New Graph`, `Equalize Scaling`, `Format Embedded Table`, and `Format Image`.
 
 use curvebook_math::SafeClamp;
+mod apply_pipeline;
 mod apply_style;
 mod bubble_plot;
 mod canvas_modals;
@@ -26,6 +27,7 @@ use super::inspect_bridge::ModalCaptureReport;
 use super::ui_kit::{ModalScrollMode, ModalShellSpec, show_modal_shell};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
+use apply_pipeline::render_apply_pipeline_body;
 use apply_style::render_apply_style_body;
 use bubble_plot::render_bubble_plot_body;
 use canvas_modals::{render_create_graph_body, render_equalize_scaling_body, render_format_embedded_table_body, render_format_image_body};
@@ -119,6 +121,7 @@ pub fn render_graph_modal(
         ActiveDialog::PairwiseComparisons { .. } => ("dialog.pairwise_comparisons", tr(locale, "inspector.pairwise_comparisons"), 600.0_f32),
         ActiveDialog::BubblePlotInspector { .. } => ("dialog.bubble_plot", tr(locale, "w6.view.modal.bubble_plot_channels"), 580.0_f32),
         ActiveDialog::ApplyStyleFrom { .. } => ("dialog.apply_style_from", tr(locale, "btn.apply_style_from"), 520.0_f32),
+        ActiveDialog::ApplyPipeline { .. } => ("dialog.apply_pipeline", tr(locale, "cmd.ui.applyPipeline.open"), 540.0_f32),
         ActiveDialog::FormatSelectedPoints { .. } => ("dialog.format_selected_points", tr(locale, "cmd.graph.formatSelectedPoints"), 540.0_f32),
         ActiveDialog::InsertModelEquation { .. } => ("dialog.insert_model_equation", tr(locale, "w6.view.modal.insert_model_equation"), 540.0_f32),
         ActiveDialog::PageLayoutComposer { .. } => ("dialog.page_layout_composer", tr(locale, "w6.view.modal.page_layout_composer"), 620.0_f32),
@@ -183,6 +186,7 @@ fn render_dialog_scroll_body(ui: &mut Ui, state: &mut GraphModalEguiState, gctx:
         ActiveDialog::PairwiseComparisons { .. } => render_pairwise_body(ui, state, gctx),
         ActiveDialog::BubblePlotInspector { .. } => render_bubble_plot_body(ui, state, gctx),
         ActiveDialog::ApplyStyleFrom { .. } => render_apply_style_body(ui, gctx),
+        ActiveDialog::ApplyPipeline { .. } => render_apply_pipeline_body(ui, gctx),
         ActiveDialog::FormatSelectedPoints { .. } => render_format_selected_points_body(ui, state, gctx),
         ActiveDialog::InsertModelEquation { .. } => render_insert_equation_body(ui, state, gctx),
         ActiveDialog::PageLayoutComposer { .. } => render_page_layout_body(ui, state, gctx),

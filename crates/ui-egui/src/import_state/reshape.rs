@@ -207,7 +207,10 @@ impl ImportReshapeState {
     /// Returns a descriptive message when plate geometry dimensions or tidy column mappings are incomplete.
     pub fn build_import_intent(&self) -> Result<ToolCommandIntent, String> {
         let title = if self.title.trim().is_empty() { "Reshaped Import" } else { self.title.trim() };
-        let target_kind = target_kind_wire_name(self.target_kind);
+        let target_kind = match self.target_kind {
+            TableKind::Column | TableKind::Grouped | TableKind::Xy | TableKind::MultipleVariables => self.target_kind.as_wire_name(),
+            _ => TableKind::Grouped.as_wire_name(),
+        };
         match self.mode {
             ImportReshapeMode::Plate96 | ImportReshapeMode::Plate384 => {
                 let (geom_label, expected_wells) = match self.mode {
@@ -345,16 +348,6 @@ impl ImportReshapeState {
                 ))
             }
         }
-    }
-}
-
-fn target_kind_wire_name(kind: TableKind) -> &'static str {
-    match kind {
-        TableKind::Column => "Column",
-        TableKind::Grouped => "Grouped",
-        TableKind::Xy => "XY",
-        TableKind::MultipleVariables => "MultipleVariables",
-        _ => "Grouped",
     }
 }
 

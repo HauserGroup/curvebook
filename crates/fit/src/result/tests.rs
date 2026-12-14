@@ -1,0 +1,978 @@
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, Cell, CellCoord, CiBound, DataSheet, LinearRegressionSpec, NonlinearFitSpec, ParameterRule, ParameterScope,
+    ResultCell, ResultStatus, ResultTabKind, SubcolumnMode, TableArchetype, WeightingScheme, XyTable,
+};
+use curvebook_math::ConfidenceLevel;
+
+use super::auc::compute_curve_overlay_auc;
+use super::execute_analysis;
+use super::tabs::append_nonlinear_parameter_tab;
+use crate::library::get_builtin_model;
+use crate::types::HookContext;
+
+fn hill_4pl(log_x: f64, bottom: f64, top: f64, log_ec50: f64, slope: f64) -> f64 {
+    bottom + (top - bottom) / (1.0 + 10_f64.powf((log_ec50 - log_x) * slope))
+}
+
+fn inhib_4pl(log_x: f64, bottom: f64, top: f64, log_ic50: f64, slope: f64) -> f64 {
+    bottom + (top - bottom) / (1.0 + 10_f64.powf((log_ic50 - log_x) * (-slope)))
+}
+
+fn build_4pl_sheet_with_unknowns(extra_out_of_range_y: Option<f64>) -> DataSheet {
+    let std_xs = [-9.0, -8.0, -7.0, -6.5, -6.0, -5.5, -5.0, -4.0];
+    let extra_rows = if extra_out_of_range_y.is_some() { 4 } else { 3 };
+    let xy = XyTable::new(SubcolumnMode::Single, 1, std_xs.len() + extra_rows).unwrap();
+    let mut sheet = DataSheet::new("dose-4pl", "4PL Standard Curve", TableArchetype::Xy(xy)).unwrap();
+
+    for (r, &lx) in std_xs.iter().enumerate() {
+        let y = hill_4pl(lx, 5.0, 100.0, -6.0, 1.15);
+        sheet.set_x_or_time_cell(r, 0, Cell::number(lx)).unwrap();
+        sheet.set_cell(CellCoord::new(r, 0, 0), Cell::number(y)).unwrap();
+    }
+
+    // Rows 8..10: blank X with known Y (inverse X from Y), then row 10: known X with blank Y (forward Y from X).
+    let base = std_xs.len();
+    sheet.set_cell(CellCoord::new(base, 0, 0), Cell::number(hill_4pl(-6.2, 5.0, 100.0, -6.0, 1.15))).unwrap();
+    sheet.set_cell(CellCoord::new(base + 1, 0, 0), Cell::number(hill_4pl(-5.4, 5.0, 100.0, -6.0, 1.15))).unwrap();
+    sheet.set_x_or_time_cell(base + 2, 0, Cell::number(-6.0)).unwrap();
+    if let Some(bad_y) = extra_out_of_range_y {
+        sheet.set_cell(CellCoord::new(base + 3, 0, 0), Cell::number(bad_y)).unwrap();
+    }
+
+    sheet
+}
+
+fn make_4pl_spec(id: &str, interpolate_unknowns: bool) -> AnalysisSpec {
+    let nl = NonlinearFitSpec { weighting: WeightingScheme::None, interpolate_unknowns, ..NonlinearFitSpec::new("log_agonist_vs_response_4pl") };
+    let mut spec = AnalysisSpec::new(id, "dose-4pl", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
+    spec.confidence_level = ConfidenceLevel::DEFAULT_95;
+    spec
+}
+
+fn assert_num_cell_approx(cell: &ResultCell, expected: f64, tol: f64, ctx: &str) {
+    let Some(value) = cell.as_f64() else {
+        panic!("{ctx}: expected numeric cell, got {cell:?}");
+    };
+    assert!((value - expected).abs() <= tol, "{ctx}: got {value}, expected {expected} (tol {tol})");
+}
+
+#[test]
+fn nonlinear_identifiability_and_r_squared_threshold_reach_result_sheet() {
+    let xy = XyTable::new(SubcolumnMode::Single, 1, 4).unwrap();
+    let mut sheet = DataSheet::new("xy", "Trend", TableArchetype::Xy(xy)).unwrap();
+    for (row, (x, y)) in [(10.0, 24.0), (12.0, 26.0), (14.0, 30.0), (16.0, 36.0)].into_iter().enumerate() {
+        sheet.set_x_or_time_cell(row, 0, Cell::number(x)).unwrap();
+        sheet.set_cell(CellCoord::new(row, 0, 0), Cell::number(y)).unwrap();
+    }
+
+    let mut nl = NonlinearFitSpec::new("straight_line");
+    nl.profile_likelihood_ci = false;
+    nl.identify_unstable_parameters = true;
+    nl.flag_r_squared_below = Some(0.96);
+    let run = |nl| {
+        let spec = AnalysisSpec::new("fit", "xy", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
+        execute_analysis(&spec, &sheet, &HookContext::default())
+    };
+    let result = run(nl.clone()).unwrap();
+    // The residuals [1, -1, -1, 1] are orthogonal to both columns of the design.
+    // RSS = 4 and TSS = 84, giving R² = 20/21 (Draper & Smith, Applied Regression Analysis).
+    assert!((result.lookup_scalar("R2", None).unwrap() - 20.0 / 21.0).abs() < 1e-10);
+    assert!(result.checklist.iter().any(|item| item.assumption == "R squared below threshold" && item.remediation.is_none()));
+    assert!(result.checklist.iter().all(|item| !item.assumption.contains("Ambiguous")));
+
+    nl.flag_r_squared_below = Some(0.95);
+    let in_range = run(nl.clone()).unwrap();
+    assert!(in_range.checklist.iter().all(|item| item.assumption != "R squared below threshold"));
+
+    nl.x_range_filter = Some((None, Some(12.0)));
+    let saturated = run(nl.clone()).unwrap();
+    assert!(saturated.checklist.iter().any(|item| item.explanation == "Residual degrees of freedom are zero."));
+    let params = saturated.tabs.iter().find(|tab| tab.kind == ResultTabKind::ParametersAndConfidenceIntervals).unwrap();
+    assert_eq!(params.row_labels.iter().filter(|label| label.ends_with("(Unstable)")).count(), 2);
+    assert!(params.rows.iter().all(|row| !matches!(row.first(), Some(ResultCell::Number { prefix: Some(prefix), .. }) if prefix == "~")));
+    assert!(saturated.fitted_curves.iter().all(|overlay| overlay.ambiguous));
+
+    nl.flag_r_squared_below = Some(f64::NAN);
+    assert!(AnalysisSpec::new("fit", "xy", AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).is_err());
+    let mut mutated_spec =
+        AnalysisSpec::new("fit", "xy", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("straight_line")))).unwrap();
+    mutated_spec.kind = AnalysisKind::NonlinearRegression(Box::new(nl));
+    assert!(execute_analysis(&mutated_spec, &sheet, &HookContext::default()).is_err());
+}
+
+#[test]
+fn nonlinear_midpoint_extrapolation_uses_fitted_observations_and_model_scale() {
+    // Inverting the normalized one-parameter Hill equation gives the known LogEC50
+    // or LogIC50 exactly. The numerical fit must recover it within 1e-7 log units.
+    // Sebaugh (2011), doi:10.1002/pst.426, describes concentration coverage at midpoints.
+    let xs = [-9.0, -8.5, -8.0, -7.5, -7.0, -6.0, -5.5];
+    let midpoint = -6.5;
+    for (equation_id, param_name, sign) in
+        [("log_agonist_vs_response_normalized", "LogEC50", 1.0), ("log_inhibitor_vs_response_normalized", "LogIC50", -1.0)]
+    {
+        let xy = XyTable::new(SubcolumnMode::Single, 1, xs.len()).unwrap();
+        let mut sheet = DataSheet::new("dose", "Dose Response", TableArchetype::Xy(xy)).unwrap();
+        for (row, x) in xs.into_iter().enumerate() {
+            let y = 100.0 / (1.0 + 10_f64.powf(sign * (midpoint - x)));
+            sheet.set_x_or_time_cell(row, 0, Cell::number(x)).unwrap();
+            sheet.set_cell(CellCoord::new(row, 0, 0), Cell::number(y)).unwrap();
+        }
+        let mut nl = NonlinearFitSpec::new(equation_id);
+        nl.profile_likelihood_ci = false;
+        nl.x_range_filter = Some((None, Some(-6.75)));
+        nl.plot_x_max = Some(-5.0);
+        let make_spec = |nl| AnalysisSpec::new("fit", "dose", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
+        let restricted = execute_analysis(&make_spec(nl.clone()), &sheet, &HookContext::default()).unwrap();
+        let estimate = restricted.lookup_scalar(param_name, Some(0)).unwrap();
+        assert!((estimate - midpoint).abs() < 1e-7, "{param_name}: {estimate}");
+        let warning = restricted.checklist.iter().find(|c| c.assumption.starts_with(&format!("{param_name} outside observed X range"))).unwrap();
+        assert_eq!(warning.status, curvebook_doc::ChecklistStatus::Warn);
+        assert!(warning.diagnostic_metric.as_deref().is_some_and(|metric| metric.contains("observed X [-9, -7]")));
+        assert!(warning.remediation.is_none());
+
+        nl.x_range_filter = None;
+        let bracketed = execute_analysis(&make_spec(nl), &sheet, &HookContext::default()).unwrap();
+        assert!(bracketed.checklist.iter().all(|c| !c.assumption.contains("outside observed X range")));
+    }
+}
+
+#[test]
+fn replicated_unknowns_use_mean_response_and_keep_actual_subcolumns() {
+    let xy = XyTable::new(SubcolumnMode::RawReplicates(4), 1, 6).unwrap();
+    let mut sheet = DataSheet::new("xy", "Standard Curve", TableArchetype::Xy(xy)).unwrap();
+    for row in 0..5 {
+        let x = row as f64;
+        sheet.set_x_or_time_cell(row, 0, Cell::number(x)).unwrap();
+        sheet.set_cell(CellCoord::new(row, 0, 0), Cell::number(3.0 + 2.0 * x - 0.25)).unwrap();
+        sheet.set_cell(CellCoord::new(row, 0, 2), Cell::number(3.0 + 2.0 * x + 0.25)).unwrap();
+    }
+    sheet.set_cell(CellCoord::new(5, 0, 0), Cell::number(6.0)).unwrap();
+    sheet.set_cell(CellCoord::new(5, 0, 2), Cell::number(8.0)).unwrap();
+    let mut excluded = Cell::number(1000.0);
+    excluded.excluded = true;
+    sheet.set_cell(CellCoord::new(5, 0, 3), excluded).unwrap();
+
+    let mut nl = NonlinearFitSpec::new("straight_line");
+    nl.interpolate_unknowns = true;
+    nl.profile_likelihood_ci = false;
+    let spec = AnalysisSpec::new("fit", "xy", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
+    let result = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
+    let mean = result.tabs.iter().find(|t| t.title == "Interpolated Mean X").unwrap();
+    let reps = result.tabs.iter().find(|t| t.title == "Interpolated Replicates").unwrap();
+    assert_eq!(mean.rows.len(), 1);
+    assert_eq!(reps.rows.len(), 2);
+    assert!(reps.row_labels[0].ends_with("replicate 1)"));
+    assert!(reps.row_labels[1].ends_with("replicate 3)"));
+    assert_num_cell_approx(&mean.rows[0][0], 7.0, 1e-12, "mean response");
+    assert_num_cell_approx(&mean.rows[0][1], 2.0, 1e-9, "inverse of mean response");
+    assert_num_cell_approx(&reps.rows[0][1], 1.5, 1e-9, "inverse replicate 1");
+    assert_num_cell_approx(&reps.rows[1][1], 2.5, 1e-9, "inverse replicate 3");
+
+    // NIST/SEMATECH e-Handbook 4.5.2.1 and Seber & Lee (2003), §6.1.3.
+    // For mean Y = ybar, invert the prediction band analytically:
+    // (b² - t²s²/Sxx)(X - xbar)² = t²s²(1/m + 1/n).
+    let t_squared_s_squared = 2.306_004_135_204_166_f64.powi(2) * (0.625 / 8.0);
+    let half = (t_squared_s_squared * (1.0 / 2.0 + 1.0 / 10.0) / (4.0 - t_squared_s_squared / 20.0)).sqrt();
+    let ResultCell::ConfidenceInterval { lower: CiBound::Finite(lower), upper: CiBound::Finite(upper) } = mean.rows[0][3] else {
+        panic!("expected finite inverse prediction interval for mean response");
+    };
+    assert!((lower - (2.0 - half)).abs() < 1e-7 && (upper - (2.0 + half)).abs() < 1e-7);
+}
+
+#[test]
+fn nonlinear_4pl_unknown_interpolation_emits_interpolated_unknowns_tab() {
+    let sheet = build_4pl_sheet_with_unknowns(None);
+    let spec = make_4pl_spec("fit-4pl-interp", true);
+
+    let res = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
+    assert_eq!(res.status, ResultStatus::UpToDate);
+    assert!(res.analyzable_data.is_none());
+    assert!(res.tabs.iter().any(|t| t.kind == ResultTabKind::ParametersAndConfidenceIntervals));
+    assert!(res.tabs.iter().any(|t| t.kind == ResultTabKind::MainSummary));
+
+    let interp_tab = res.tabs.iter().find(|t| t.kind == ResultTabKind::InterpolatedUnknowns).expect("InterpolatedUnknowns tab");
+    assert_eq!(interp_tab.id, "nonlinear_interpolated");
+    assert_eq!(interp_tab.title, "Interpolated unknowns");
+    assert_eq!(
+        interp_tab.column_headers,
+        vec!["Input", "Interpolated", "Mean-Response CI", "Calibration / Prediction Interval", "Direction", "Dataset"]
+    );
+    assert_eq!(interp_tab.rows.len(), 3);
+    assert_eq!(interp_tab.row_labels.len(), 3);
+    assert!(interp_tab.footnotes.is_empty());
+
+    for (idx, expected_x) in [-6.2_f64, -5.4_f64].iter().enumerate() {
+        assert!(interp_tab.row_labels[idx].contains("X from Y="));
+        let ResultCell::Number { value, .. } = interp_tab.rows[idx][1] else {
+            panic!("expected numeric interpolated X in row {idx}");
+        };
+        assert!((value - expected_x).abs() < 1e-4, "row {idx}: got {value}, expected {expected_x}");
+        assert_eq!(interp_tab.rows[idx][4], ResultCell::Text("X from Y".to_owned()));
+        assert_eq!(interp_tab.rows[idx][5], ResultCell::Text("A".to_owned()));
+    }
+
+    assert!(interp_tab.row_labels[2].contains("Y from X="));
+    let ResultCell::Number { value: est_y, .. } = interp_tab.rows[2][1] else {
+        panic!("expected numeric interpolated Y in row 2");
+    };
+    assert!((est_y - 52.5).abs() < 1e-4, "expected Y=52.5 at LogEC50, got {est_y}");
+    let ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } = interp_tab.rows[2][2] else {
+        panic!("expected finite Mean-Response CI for interpolated Y");
+    };
+    let ResultCell::ConfidenceInterval { lower: CiBound::Finite(plo), upper: CiBound::Finite(phi) } = interp_tab.rows[2][3] else {
+        panic!("expected finite Calibration / Prediction Interval for interpolated Y");
+    };
+    assert!(plo <= lo && lo <= est_y && est_y <= hi && hi <= phi);
+    assert_eq!(interp_tab.rows[2][4], ResultCell::Text("Y from X".to_owned()));
+    assert_eq!(interp_tab.rows[2][5], ResultCell::Text("A".to_owned()));
+}
+
+#[test]
+fn nonlinear_without_interpolate_unknowns_omits_interpolated_tab() {
+    let sheet = build_4pl_sheet_with_unknowns(None);
+    let spec = make_4pl_spec("fit-4pl-no-interp", false);
+
+    let res = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
+    assert_eq!(res.tabs.len(), 5);
+    assert!(res.tabs.iter().any(|t| t.id == "nonlinear_derived" && t.kind == ResultTabKind::ParametersAndConfidenceIntervals));
+    assert!(res.tabs.iter().any(|t| t.kind == ResultTabKind::Residuals));
+    assert!(res.tabs.iter().any(|t| t.id == "fit_auc" && t.kind == ResultTabKind::Diagnostics));
+    assert!(res.tabs.iter().all(|t| t.kind != ResultTabKind::InterpolatedUnknowns));
+}
+
+#[test]
+fn nonlinear_out_of_range_unknown_sanitizes_estimate_and_records_footnote() {
+    let sheet = build_4pl_sheet_with_unknowns(Some(500.0));
+    let spec = make_4pl_spec("fit-4pl-oor", true);
+
+    let res = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
+    let interp_tab = res.tabs.iter().find(|t| t.kind == ResultTabKind::InterpolatedUnknowns).expect("InterpolatedUnknowns tab");
+    assert_eq!(interp_tab.rows.len(), 4);
+    assert_eq!(interp_tab.rows[2][1], ResultCell::Empty);
+    assert_eq!(interp_tab.rows[2][2], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable });
+    assert_eq!(interp_tab.rows[2][3], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable });
+    assert_eq!(interp_tab.footnotes.len(), 1);
+    assert!(interp_tab.footnotes[0].contains("outside fitted curve range"));
+}
+
+#[test]
+fn linear_regression_emits_auc_scalars_and_fit_auc_tab() {
+    // Multi-dataset XY table with unsorted X and duplicate-X replicates in DS0, plus scatter in DS1.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 4).unwrap();
+    xy.data_sets[0].title = "Exact Line Replicates".to_owned();
+    xy.data_sets[1].title = "Scattered Line".to_owned();
+    let mut sheet = DataSheet::new("lin-auc-ds", "Linear AUC", TableArchetype::Xy(xy)).unwrap();
+
+    // Unsorted non-uniform X rows with duplicate X = 1.0 across datasets:
+    // DS0: (3, 7), (0, 1), (1, 2), (1, 4) [mean at x=1 is 3.0], exact line y = 2x + 1 -> emp & fit AUC = 12.0.
+    // DS1: (3, 4), (0, 1), (1, 9), (1, 11) [mean at x=1 is 10.0] -> emp AUC = 19.5 != fitted line AUC (~18.87).
+    let x_rows = [3.0, 0.0, 1.0, 1.0];
+    let y0_rows = [7.0, 1.0, 2.0, 4.0];
+    let y1_rows = [4.0, 1.0, 9.0, 11.0];
+    for r in 0..4 {
+        sheet.set_x_or_time_cell(r, 0, Cell::number(x_rows[r])).unwrap();
+        sheet.set_cell(CellCoord::new(r, 0, 0), Cell::number(y0_rows[r])).unwrap();
+        sheet.set_cell(CellCoord::new(r, 1, 0), Cell::number(y1_rows[r])).unwrap();
+    }
+
+    // Test with confidence_bands = false to ensure fitted curve overlay & AUC still emit for OLS.
+    let lin_spec = LinearRegressionSpec { confidence_bands: false, prediction_bands: false, ..LinearRegressionSpec::default() };
+    let spec = AnalysisSpec::new("lin-auc-1", "lin-auc-ds", AnalysisKind::LinearRegression(lin_spec)).unwrap();
+    let res = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
+
+    // linear_summary must preserve exact 12 R18.5 row labels without inserted AUC rows.
+    let summary = res.tabs.iter().find(|t| t.id == "linear_summary").expect("linear_summary tab");
+    assert_eq!(summary.rows.len(), 12);
+    assert_eq!(summary.row_labels[0], "Slope");
+    assert_eq!(summary.row_labels[9], "Runs test P value");
+    assert_eq!(summary.row_labels[10], "X-intercept");
+    assert_eq!(summary.row_labels[11], "95% CI X-intercept");
+    assert!(!summary.row_labels.iter().any(|lbl| lbl.contains("AUC")));
+
+    // Exact scalar keys per dataset index.
+    let ds0_emp = res.scalars.iter().find(|s| s.key == "AUC (trapezoidal)" && s.data_set_index == Some(0)).expect("DS0 AUC (trapezoidal)");
+    let ds0_fit = res.scalars.iter().find(|s| s.key == "AUC (fitted curve)" && s.data_set_index == Some(0)).expect("DS0 AUC (fitted curve)");
+    assert!((ds0_emp.value - 12.0).abs() < 1e-12);
+    assert!((ds0_fit.value - 12.0).abs() < 1e-10);
+
+    let slope1 = res.lookup_scalar("Slope", Some(1)).unwrap();
+    let int1 = res.lookup_scalar("YIntercept", Some(1)).unwrap();
+    let expected_fit1 = 0.5 * ((int1 + slope1 * 0.0) + (int1 + slope1 * 3.0)) * 3.0;
+    let ds1_emp = res.scalars.iter().find(|s| s.key == "AUC (trapezoidal)" && s.data_set_index == Some(1)).expect("DS1 AUC (trapezoidal)");
+    let ds1_fit = res.scalars.iter().find(|s| s.key == "AUC (fitted curve)" && s.data_set_index == Some(1)).expect("DS1 AUC (fitted curve)");
+    assert!((ds1_emp.value - 19.5).abs() < 1e-12);
+    assert!((ds1_fit.value - expected_fit1).abs() < 1e-10);
+    assert!((ds1_emp.value - ds1_fit.value).abs() > 0.5);
+
+    // fit_auc tab assertions.
+    let auc_tab = res.tabs.iter().find(|t| t.id == "fit_auc").expect("fit_auc tab");
+    assert_eq!(auc_tab.kind, ResultTabKind::Diagnostics);
+    assert_eq!(auc_tab.column_headers, vec!["Exact Line Replicates", "Scattered Line"]);
+    assert_eq!(auc_tab.row_labels, vec!["Trapezoidal AUC", "Fitted curve AUC", "X min", "X max"]);
+    assert_eq!(auc_tab.rows.len(), 4);
+    assert_num_cell_approx(&auc_tab.rows[0][0], 12.0, 1e-12, "DS0 emp tab");
+    assert_num_cell_approx(&auc_tab.rows[1][0], 12.0, 1e-10, "DS0 fit tab");
+    assert_num_cell_approx(&auc_tab.rows[2][0], 0.0, 1e-12, "DS0 xmin");
+    assert_num_cell_approx(&auc_tab.rows[3][0], 3.0, 1e-12, "DS0 xmax");
+    assert_num_cell_approx(&auc_tab.rows[0][1], 19.5, 1e-12, "DS1 emp tab");
+    assert_num_cell_approx(&auc_tab.rows[1][1], expected_fit1, 1e-10, "DS1 fit tab");
+    assert_num_cell_approx(&auc_tab.rows[2][1], 0.0, 1e-12, "DS1 xmin");
+    assert_num_cell_approx(&auc_tab.rows[3][1], 3.0, 1e-12, "DS1 xmax");
+
+    // Deming Model II emits a default FittedCurveOverlay (AUD-13-17), so both trapezoidal and fitted-curve AUC emit.
+    let dem_spec = AnalysisSpec::new(
+        "dem-auc",
+        "lin-auc-ds",
+        AnalysisKind::LinearRegression(LinearRegressionSpec { deming_model_ii: true, ..LinearRegressionSpec::default() }),
+    )
+    .unwrap();
+    let dem_res = execute_analysis(&dem_spec, &sheet, &HookContext::default()).unwrap();
+    assert_eq!(dem_res.fitted_curves.len(), 2, "default Deming emits FittedCurveOverlay for every dataset");
+    assert!(dem_res.scalars.iter().any(|s| s.key == "AUC (trapezoidal)" && s.data_set_index == Some(0)));
+    assert!(dem_res.scalars.iter().any(|s| s.key == "AUC (fitted curve)" && s.data_set_index == Some(0)));
+    let dem_slope0 = dem_res.lookup_scalar("Slope", Some(0)).unwrap();
+    let dem_int0 = dem_res.lookup_scalar("YIntercept", Some(0)).unwrap();
+    let expected_dem_fit0 = 0.5 * ((dem_int0 + dem_slope0 * 0.0) + (dem_int0 + dem_slope0 * 3.0)) * 3.0;
+    let dem_auc_tab = dem_res.tabs.iter().find(|t| t.id == "fit_auc").expect("Deming fit_auc tab");
+    assert_num_cell_approx(&dem_auc_tab.rows[0][0], 12.0, 1e-12, "Deming DS0 emp");
+    assert_num_cell_approx(&dem_auc_tab.rows[1][0], expected_dem_fit0, 1e-10, "Deming DS0 fit");
+}
+
+#[test]
+fn nonlinear_4pl_ic50_unconstrained_vs_constrained_auc_and_fit_auc_tab() {
+    // Partial inhibition dose-response with replicate scatter at identical log[Inhibitor] values.
+    // True partial bottom = 0.25, top = 0.95 -> constrained Bottom=0, Top=1 shifts IC50 and fitted-curve AUC
+    // while keeping empirical trapezoidal AUC identical.
+    let log_concs = [-9.0, -8.0, -7.0, -6.5, -6.0, -5.5, -5.0, -4.0];
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 1, log_concs.len()).unwrap();
+    xy.data_sets[0].title = "Inhibitor".to_owned();
+    let mut sheet = DataSheet::new("ic50-auc-ds", "IC50 4PL", TableArchetype::Xy(xy)).unwrap();
+
+    let mut expected_emp_auc = 0.0_f64;
+    let mut prev: Option<(f64, f64)> = None;
+    for (r, &lx) in log_concs.iter().enumerate() {
+        let y_true = inhib_4pl(lx, 0.25, 0.95, -6.0, 1.1);
+        let y0 = y_true - 0.01;
+        let y1 = y_true + 0.01;
+        sheet.set_x_or_time_cell(r, 0, Cell::number(lx)).unwrap();
+        sheet.set_cell(CellCoord::new(r, 0, 0), Cell::number(y0)).unwrap();
+        sheet.set_cell(CellCoord::new(r, 0, 1), Cell::number(y1)).unwrap();
+        if let Some((px, py)) = prev {
+            expected_emp_auc += 0.5 * (py + y_true) * (lx - px);
+        }
+        prev = Some((lx, y_true));
+    }
+
+    // 1. Unconstrained 4PL IC50 fit.
+    let nl_free = NonlinearFitSpec { profile_likelihood_ci: false, ..NonlinearFitSpec::new("log_inhibitor_vs_response_4pl") };
+    let spec_free = AnalysisSpec::new("fit-ic50-free", "ic50-auc-ds", AnalysisKind::NonlinearRegression(Box::new(nl_free))).unwrap();
+    let res_free = execute_analysis(&spec_free, &sheet, &HookContext::default()).unwrap();
+    assert_eq!(res_free.status, ResultStatus::UpToDate);
+
+    // Verify nonlinear_parameters row indices stay intact.
+    let param_tab_free = res_free.tabs.iter().find(|t| t.id == "nonlinear_parameters").expect("nonlinear_parameters");
+    assert_eq!(param_tab_free.row_labels, vec!["Bottom", "Top", "LogIC50", "HillSlope"]);
+
+    let ic50_free = res_free.lookup_scalar("IC50", Some(0)).expect("unconstrained IC50");
+    assert!((ic50_free - 1e-6).abs() < 1e-8, "expected free IC50 ~ 1e-6, got {ic50_free}");
+
+    let emp_free =
+        res_free.scalars.iter().find(|s| s.key == "AUC (trapezoidal)" && s.data_set_index == Some(0)).expect("free AUC (trapezoidal)").value;
+    let fit_auc_free =
+        res_free.scalars.iter().find(|s| s.key == "AUC (fitted curve)" && s.data_set_index == Some(0)).expect("free AUC (fitted curve)").value;
+    assert!((emp_free - expected_emp_auc).abs() < 1e-12);
+
+    // Verify fitted-curve AUC matches fine Simpson/trapezoidal numerical integral of the fitted 4PL model.
+    let model = get_builtin_model("log_inhibitor_vs_response_4pl").unwrap();
+    let free_params = [
+        res_free.lookup_scalar("Bottom", Some(0)).unwrap(),
+        res_free.lookup_scalar("Top", Some(0)).unwrap(),
+        res_free.lookup_scalar("LogIC50", Some(0)).unwrap(),
+        res_free.lookup_scalar("HillSlope", Some(0)).unwrap(),
+    ];
+    let fine_n = 2_000_usize;
+    let mut fine_auc_free = 0.0_f64;
+    for i in 0..fine_n {
+        let x0 = -9.0 + 5.0 * (i as f64) / (fine_n as f64);
+        let x1 = -9.0 + 5.0 * ((i + 1) as f64) / (fine_n as f64);
+        let y0 = model.eval(&[x0], &free_params, 0).unwrap();
+        let y1 = model.eval(&[x1], &free_params, 0).unwrap();
+        fine_auc_free += 0.5 * (y0 + y1) * (x1 - x0);
+    }
+    assert!((fit_auc_free - fine_auc_free).abs() < 1e-4, "fit_auc_free={fit_auc_free}, fine={fine_auc_free}");
+
+    // 2. Constrained Bottom = 0.0, Top = 1.0 4PL IC50 fit.
+    let mut nl_const = NonlinearFitSpec { profile_likelihood_ci: false, ..NonlinearFitSpec::new("log_inhibitor_vs_response_4pl") };
+    nl_const.parameter_rules = vec![
+        ParameterRule {
+            name: "Bottom".to_owned(),
+            scope: ParameterScope::Constant(0.0),
+            initial_override: None,
+            lower_bound: None,
+            upper_bound: None,
+        },
+        ParameterRule { name: "Top".to_owned(), scope: ParameterScope::Constant(1.0), initial_override: None, lower_bound: None, upper_bound: None },
+    ];
+    let spec_const = AnalysisSpec::new("fit-ic50-const", "ic50-auc-ds", AnalysisKind::NonlinearRegression(Box::new(nl_const))).unwrap();
+    let res_const = execute_analysis(&spec_const, &sheet, &HookContext::default()).unwrap();
+    assert_eq!(res_const.status, ResultStatus::UpToDate);
+
+    let param_tab_const = res_const.tabs.iter().find(|t| t.id == "nonlinear_parameters").expect("constrained nonlinear_parameters");
+    assert_eq!(param_tab_const.row_labels, vec!["LogIC50", "HillSlope", "Bottom (Constant)", "Top (Constant)"]);
+
+    let ic50_const = res_const.lookup_scalar("IC50", Some(0)).expect("constrained IC50");
+    assert!(ic50_const > ic50_free * 1.2, "forcing Bottom=0 on partial inhibition shifts IC50 rightward: free={ic50_free}, const={ic50_const}");
+
+    let emp_const =
+        res_const.scalars.iter().find(|s| s.key == "AUC (trapezoidal)" && s.data_set_index == Some(0)).expect("constrained AUC (trapezoidal)").value;
+    let fit_auc_const = res_const
+        .scalars
+        .iter()
+        .find(|s| s.key == "AUC (fitted curve)" && s.data_set_index == Some(0))
+        .expect("constrained AUC (fitted curve)")
+        .value;
+    assert!((emp_const - emp_free).abs() < 1e-12, "empirical trapezoidal AUC must be identical");
+    let const_params =
+        [0.0_f64, 1.0_f64, res_const.lookup_scalar("LogIC50", Some(0)).unwrap(), res_const.lookup_scalar("HillSlope", Some(0)).unwrap()];
+    let mut fine_auc_const = 0.0_f64;
+    for i in 0..fine_n {
+        let x0 = -9.0 + 5.0 * (i as f64) / (fine_n as f64);
+        let x1 = -9.0 + 5.0 * ((i + 1) as f64) / (fine_n as f64);
+        let y0 = model.eval(&[x0], &const_params, 0).unwrap();
+        let y1 = model.eval(&[x1], &const_params, 0).unwrap();
+        fine_auc_const += 0.5 * (y0 + y1) * (x1 - x0);
+    }
+    assert!((fit_auc_const - fine_auc_const).abs() < 1e-4, "fit_auc_const={fit_auc_const}, fine={fine_auc_const}");
+    assert!(
+        (fit_auc_const - fit_auc_free).abs() > 0.02,
+        "constrained Bottom=0/Top=1 curve changes fitted-curve AUC: free={fit_auc_free}, const={fit_auc_const}"
+    );
+
+    let auc_tab = res_const.tabs.iter().find(|t| t.id == "fit_auc").expect("fit_auc tab");
+    assert_eq!(auc_tab.kind, ResultTabKind::Diagnostics);
+    assert_eq!(auc_tab.column_headers, vec!["Inhibitor"]);
+    assert_eq!(auc_tab.row_labels, vec!["Trapezoidal AUC", "Fitted curve AUC", "X min", "X max"]);
+    assert_num_cell_approx(&auc_tab.rows[0][0], emp_const, 1e-12, "constrained tab emp AUC");
+    assert_num_cell_approx(&auc_tab.rows[1][0], fit_auc_const, 1e-12, "constrained tab fit AUC");
+    assert_num_cell_approx(&auc_tab.rows[2][0], -9.0, 1e-12, "constrained tab X min");
+    assert_num_cell_approx(&auc_tab.rows[3][0], -4.0, 1e-12, "constrained tab X max");
+}
+
+#[test]
+fn auc_handles_plot_x_bounds_and_skips_insufficient_datasets() {
+    // Two datasets: DS0 has 5 points on [0, 4], DS1 has only 1 finite point (plus 1 NaN/excluded).
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 5).unwrap();
+    xy.data_sets[0].title = "Valid".to_owned();
+    xy.data_sets[1].title = "TooFew".to_owned();
+    let mut sheet = DataSheet::new("edge-auc-ds", "Edge AUC", TableArchetype::Xy(xy)).unwrap();
+
+    for (r, &x) in [0.0, 1.0, 2.0, 3.0, 4.0].iter().enumerate() {
+        sheet.set_x_or_time_cell(r, 0, Cell::number(x)).unwrap();
+        sheet.set_cell(CellCoord::new(r, 0, 0), Cell::number(2.0 * x + 1.0)).unwrap();
+    }
+    sheet.set_cell(CellCoord::new(0, 1, 0), Cell::number(10.0)).unwrap();
+    sheet.set_cell(CellCoord::new(1, 1, 0), Cell { excluded: true, ..Cell::number(20.0) }).unwrap();
+
+    // Wider plot_x_min / plot_x_max must still integrate fitted curve across data [X min, X max] = [0, 4].
+    let mut nl = NonlinearFitSpec { profile_likelihood_ci: false, ..NonlinearFitSpec::new("straight_line") };
+    nl.plot_x_min = Some(-5.0);
+    nl.plot_x_max = Some(10.0);
+    nl.parameter_rules = vec![ParameterRule {
+        name: "Slope".to_owned(),
+        scope: ParameterScope::SharedGlobal,
+        initial_override: None,
+        lower_bound: None,
+        upper_bound: None,
+    }];
+    let mut spec = AnalysisSpec::new("fit-edge-auc", "edge-auc-ds", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
+    // Fit only DS0 with plot_x bounds, or let DS0 & DS1 run: DS1 has 1 finite point so must be skipped by AUC.
+    spec.selected_data_sets = vec![0, 1];
+    let res = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
+
+    // DS0 AUC on [0, 4] for y = 2x + 1 is 0.5 * (1 + 9) * 4 = 20.0 (not integrated over [-5, 10]!).
+    let ds0_emp = res.lookup_scalar("AUC (trapezoidal)", Some(0)).expect("DS0 emp AUC");
+    let ds0_fit = res.lookup_scalar("AUC (fitted curve)", Some(0)).expect("DS0 fit AUC");
+    assert!((ds0_emp - 20.0).abs() < 1e-12);
+    assert!((ds0_fit - 20.0).abs() < 1e-10);
+
+    // DS1 has < 2 finite points -> no AUC scalars emitted for DS1, only DS0 column in fit_auc tab.
+    assert!(res.lookup_scalar("AUC (trapezoidal)", Some(1)).is_none());
+    assert!(res.lookup_scalar("AUC (fitted curve)", Some(1)).is_none());
+    let auc_tab = res.tabs.iter().find(|t| t.id == "fit_auc").expect("fit_auc tab");
+    assert_eq!(auc_tab.column_headers, vec!["Valid"]);
+    assert_num_cell_approx(&auc_tab.rows[2][0], 0.0, 1e-12, "X min");
+    assert_num_cell_approx(&auc_tab.rows[3][0], 4.0, 1e-12, "X max");
+}
+
+#[test]
+fn clipped_overlay_auc_matches_exact_original_point_weights() {
+    use curvebook_doc::{CurveSamplePoint, FittedCurveOverlay};
+    use curvebook_testkit::assert_approx_eq;
+
+    let xs = [0.0, 2.0, 5.0, 9.0];
+    let mut scratch = Vec::new();
+    let mut collapsed = Vec::new();
+    let mut integrate = |ys: [f64; 4]| {
+        let overlay = FittedCurveOverlay {
+            data_set_index: 0,
+            equation_id: "straight_line".to_owned(),
+            converged: true,
+            ambiguous: false,
+            points: xs
+                .into_iter()
+                .zip(ys)
+                .map(|(x, y)| CurveSamplePoint { x, y, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None })
+                .collect(),
+        };
+        compute_curve_overlay_auc(&overlay, 0.5, 7.5, &mut scratch, &mut collapsed).expect("both limits lie inside the overlay")
+    };
+
+    // Integrate the linear basis functions on [0.5, 2], [2, 5], and [5, 7.5].
+    // Their contributions are [9/16, 15/16], [3/2, 3/2], and [55/32, 25/32].
+    // With baseline-relative ordinates [-2, 3, -1, 2], the dot product is 145/32.
+    let abs_tol = 1e-12;
+    assert_approx_eq(integrate([-2.0, 3.0, -1.0, 2.0]), 145.0 / 32.0, abs_tol, 0.0, "clipped signed area");
+    for (i, weight) in [9.0 / 16.0, 39.0 / 16.0, 103.0 / 32.0, 25.0 / 32.0].into_iter().enumerate() {
+        let mut basis = [0.0; 4];
+        basis[i] = 1.0;
+        assert_approx_eq(integrate(basis), weight, abs_tol, 0.0, &format!("clipped coefficient at x={}", xs[i]));
+    }
+}
+
+#[test]
+fn compute_curve_overlay_auc_rejects_narrowed_or_disjoint_overlays() {
+    use curvebook_doc::{CurveSamplePoint, FittedCurveOverlay};
+
+    let pt = |x: f64, y: f64| CurveSamplePoint { x, y, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None };
+    let narrowed = FittedCurveOverlay {
+        data_set_index: 0,
+        equation_id: "constant".to_owned(),
+        converged: true,
+        ambiguous: false,
+        points: vec![pt(5.0, 2.0), pt(7.5, 2.0), pt(10.0, 2.0)],
+    };
+    let mut scratch = Vec::new();
+    let mut collapsed = Vec::new();
+
+    // Full [0, 10] requested while overlay only covers [5, 10] -> must return None (not truncated 10.0).
+    assert_eq!(compute_curve_overlay_auc(&narrowed, 0.0, 10.0, &mut scratch, &mut collapsed), None);
+    // Right-truncated overlay on [0, 5] while [0, 10] requested -> None.
+    let left_only = FittedCurveOverlay { points: vec![pt(0.0, 2.0), pt(2.5, 2.0), pt(5.0, 2.0)], ..narrowed.clone() };
+    assert_eq!(compute_curve_overlay_auc(&left_only, 0.0, 10.0, &mut scratch, &mut collapsed), None);
+    // Disjoint [20, 30] requested when overlay spans [5, 10] -> None (not 0.0).
+    assert_eq!(compute_curve_overlay_auc(&narrowed, 20.0, 30.0, &mut scratch, &mut collapsed), None);
+    // Degenerate single-point interval outside overlay -> None.
+    assert_eq!(compute_curve_overlay_auc(&narrowed, 0.0, 0.0, &mut scratch, &mut collapsed), None);
+    // Matching sub-interval [5, 10] covered by overlay -> exact trapezoidal area 10.0.
+    let covered = compute_curve_overlay_auc(&narrowed, 5.0, 10.0, &mut scratch, &mut collapsed).expect("covered [5, 10]");
+    assert!((covered - 10.0).abs() < 1e-12);
+
+    // Unsorted / duplicate-X overlay must also enforce coverage after collapse.
+    let unsorted_partial = FittedCurveOverlay { points: vec![pt(8.0, 2.0), pt(5.0, 2.0), pt(8.0, 2.0)], ..narrowed };
+    assert_eq!(compute_curve_overlay_auc(&unsorted_partial, 0.0, 10.0, &mut scratch, &mut collapsed), None);
+}
+
+#[test]
+fn r19_6_append_nonlinear_parameter_tab_applies_abs_and_empty_for_nan_across_all_branches() {
+    use curvebook_doc::{IdentifiabilityMode, ResultSheet};
+
+    use crate::diagnostics::CovarianceDiagnostics;
+    use crate::error::{FitIdentifiability, FitStatus, ParameterNote};
+    use crate::solver::{FittedParameterSummary, InferenceAvailability, LikelihoodCriteriaAvailability, NonlinearFitResult};
+
+    let make_param = |slot_index: usize, name: &str, hougaard_g1: f64, notes: Vec<ParameterNote>| FittedParameterSummary {
+        slot_index,
+        name: name.to_owned(),
+        dataset_index: None,
+        estimate: 1.5,
+        se: 0.25,
+        ci_lower: CiBound::Finite(1.0),
+        ci_upper: CiBound::Finite(2.0),
+        symmetric_ci_lower: 1.0,
+        symmetric_ci_upper: 2.0,
+        dependency: 0.2,
+        hougaard_g1,
+        notes,
+        inference_availability: InferenceAvailability::Available,
+    };
+
+    let fit = NonlinearFitResult {
+        equation_id: "test_eq".to_owned(),
+        equation_name: "Test Eq".to_owned(),
+        fit_method: curvebook_doc::FitMethod::LeastSquares,
+        inference_availability: InferenceAvailability::Available,
+        status: FitStatus::Converged,
+        identifiability: FitIdentifiability::Identifiable,
+        iterations: 5,
+        n_obs: 10,
+        n_outliers_excluded: 0,
+        k_free: 4,
+        df: 6,
+        rss: 1.0,
+        weighted_ss: 1.0,
+        predicted_y_neg_log_weight_sum: None,
+        rsd: (1.0_f64 / 6.0).sqrt(),
+        rsdr: None,
+        r_squared: 0.99,
+        adj_r_squared: 0.985,
+        rmse: (1.0_f64 / 10.0).sqrt(),
+        weighted_r_squared: None,
+        weighted_adj_r_squared: None,
+        weighted_rmse: None,
+        weighted_sy_x: None,
+        poisson_gof: None,
+        aic_c: Some(10.0),
+        bic: Some(11.0),
+        likelihood_criteria_availability: LikelihoodCriteriaAvailability::Available,
+        parameters: vec![
+            make_param(0, "NegNormal", -13.0577, Vec::new()),
+            make_param(1, "NanNormal", f64::NAN, Vec::new()),
+            make_param(2, "NegUnstable", -4.25, vec![ParameterNote::Unstable]),
+            make_param(3, "NanUnstable", f64::NAN, vec![ParameterNote::Unstable]),
+        ],
+        fixed_constants: Vec::new(),
+        covariance: CovarianceDiagnostics {
+            standard_errors: vec![0.25; 4],
+            symmetric_ci_lower: vec![1.0; 4],
+            symmetric_ci_upper: vec![2.0; 4],
+            covariance_matrix: Vec::new(),
+            correlation_matrix: Vec::new(),
+            dependencies: vec![0.2; 4],
+            numerical_rank: 4,
+            ambiguous: false,
+        },
+        datasets: Vec::new(),
+        derived_scalars: Vec::new(),
+        runs_test: None,
+        lack_of_fit: None,
+        normality: None,
+        normality_anderson_darling: None,
+        normality_lilliefors_ks: None,
+        homoscedasticity: None,
+        rout: None,
+        interpolated_x: Vec::new(),
+        interpolated_y: Vec::new(),
+        has_shared_parameters: false,
+    };
+
+    for (profile_ci, expected_cols) in [(false, 5_usize), (true, 4_usize)] {
+        let mut nl = NonlinearFitSpec::new("test_eq");
+        nl.profile_likelihood_ci = profile_ci;
+        nl.identifiability_mode = Some(IdentifiabilityMode::IdentifyUnstableParameters);
+        let spec = AnalysisSpec::new("r196-unit", "ds1", AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
+        let mut res = ResultSheet::new(spec).unwrap();
+        append_nonlinear_parameter_tab(&mut res, &fit, &nl);
+        let tab = res.tabs.iter().find(|t| t.id == "nonlinear_parameters").unwrap();
+        assert_eq!(tab.column_headers.len(), expected_cols);
+        let hc = tab.column_headers.iter().position(|h| h == "Hougaard |g1|").unwrap();
+
+        let res_oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "crates/fit/tests/oracles/result_synthetic_regression.json",
+            include_str!("../../tests/oracles/result_synthetic_regression.json"),
+        )
+        .expect("valid result_synthetic_regression.json");
+        let ResultCell::Number { value: g1_norm, .. } = tab.rows[0][hc] else { panic!("expected numeric g1") };
+        assert_eq!(tab.rows[1][hc], ResultCell::Empty, "normal NaN g1 rendered as Empty");
+        let ResultCell::Number { value: g1_unst, .. } = tab.rows[2][hc] else { panic!("expected numeric unstable g1") };
+        assert_eq!(tab.rows[3][hc], ResultCell::Empty, "unstable NaN g1 rendered as Empty");
+        res_oracles.assert_case(
+            "hougaard_abs_g1_passthrough",
+            &[
+                ("normal_abs_g1", curvebook_testkit::oracle::ActualValue::from(g1_norm)),
+                ("unstable_abs_g1", curvebook_testkit::oracle::ActualValue::from(g1_unst)),
+            ],
+        );
+    }
+}
+
+fn build_partial_decay_fixture() -> (DataSheet, AnalysisSpec, curvebook_doc::ResultSheet) {
+    let xs = [0.0_f64, 1.0, 2.0, 4.0, 8.0, 12.0];
+    let mut xy = XyTable::new(SubcolumnMode::Single, 4, 7).unwrap();
+    xy.data_sets[0].title = "CleanA".to_owned();
+    xy.data_sets[1].title = "TooFew".to_owned();
+    xy.data_sets[2].title = "CleanB".to_owned();
+    xy.data_sets[3].title = "CleanC".to_owned();
+    let mut sheet = DataSheet::new("partial-decay", "PartialDecay", TableArchetype::Xy(xy)).unwrap();
+    for (r, &x) in xs.iter().enumerate() {
+        sheet.set_x_or_time_cell(r, 0, Cell::number(x)).unwrap();
+        sheet.set_cell(CellCoord::new(r, 0, 0), Cell::number(10.0 + 90.0 * (-0.35 * x).exp())).unwrap();
+        if r < 2 {
+            sheet.set_cell(CellCoord::new(r, 1, 0), Cell::number(50.0 - 5.0 * x)).unwrap();
+        }
+        sheet.set_cell(CellCoord::new(r, 2, 0), Cell::number(5.0 + 80.0 * (-0.25 * x).exp())).unwrap();
+        sheet.set_cell(CellCoord::new(r, 3, 0), Cell::number(15.0 + 70.0 * (-0.45 * x).exp())).unwrap();
+    }
+    sheet.set_cell(CellCoord::new(6, 0, 0), Cell::number(50.0)).unwrap();
+    sheet.set_cell(CellCoord::new(6, 1, 0), Cell::number(40.0)).unwrap();
+
+    let nl = NonlinearFitSpec {
+        profile_likelihood_ci: false,
+        identify_unstable_parameters: true,
+        interpolate_unknowns: true,
+        emit_residuals_tab: true,
+        emit_covariance_tab: true,
+        summary_parameter: Some("K".to_owned()),
+        ..NonlinearFitSpec::new("one_phase_decay")
+    };
+    let spec = AnalysisSpec::new("fit-partial-1", "partial-decay", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
+    let res = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
+    (sheet, spec, res)
+}
+
+#[test]
+fn partial_independent_convergence_quarantines_params_scalars_and_gof() {
+    let (_, _, res) = build_partial_decay_fixture();
+
+    assert_eq!(res.status, ResultStatus::UpToDate);
+    assert_eq!(res.fitted_curves.len(), 4);
+    assert!(res.fitted_curves[0].converged && !res.fitted_curves[0].points.is_empty());
+    assert!(!res.fitted_curves[1].converged && res.fitted_curves[1].points.is_empty());
+    assert!(res.fitted_curves[2].converged && res.fitted_curves[3].converged);
+
+    let res_oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
+        "crates/fit/tests/oracles/result_synthetic_regression.json",
+        include_str!("../../tests/oracles/result_synthetic_regression.json"),
+    )
+    .expect("valid result_synthetic_regression.json");
+    assert!(res.lookup_scalar("K", Some(1)).is_none());
+    assert!(res.lookup_scalar("HalfLife", Some(0)).is_some() && res.lookup_scalar("HalfLife", Some(1)).is_none());
+    assert!(res.lookup_scalar("AUC (fitted curve)", Some(0)).is_some() && res.lookup_scalar("AUC (fitted curve)", Some(1)).is_none());
+    assert!(res.lookup_scalar("AUC (trapezoidal)", Some(1)).is_some());
+
+    let param_tab = res.tabs.iter().find(|t| t.id == "nonlinear_parameters").unwrap();
+    let clean_k_row = param_tab.row_labels.iter().position(|l| l == "K [CleanA]").unwrap();
+    let ResultCell::Number { value: clean_k_val, .. } = param_tab.rows[clean_k_row][0] else { panic!("expected numeric CleanA K") };
+    res_oracles.assert_case(
+        "partial_decay_synthetic_k_recovery",
+        &[
+            ("clean_a_k", curvebook_testkit::oracle::ActualValue::from(res.lookup_scalar("K", Some(0)).unwrap())),
+            ("clean_b_k", curvebook_testkit::oracle::ActualValue::from(res.lookup_scalar("K", Some(2)).unwrap())),
+            ("clean_c_k", curvebook_testkit::oracle::ActualValue::from(res.lookup_scalar("K", Some(3)).unwrap())),
+            ("clean_a_tab_k", curvebook_testkit::oracle::ActualValue::from(clean_k_val)),
+        ],
+    );
+    assert!(matches!(param_tab.rows[clean_k_row][2], ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Finite(_) }));
+    let bad_k_row = param_tab.row_labels.iter().position(|l| l == "K [TooFew]").unwrap();
+    assert_eq!(param_tab.rows[bad_k_row][0], ResultCell::Text("Failed (insufficient data)".to_owned()));
+    assert_eq!(param_tab.rows[bad_k_row][2], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable });
+    assert!(res.cell_details.iter().any(|d| d.tab_id == "nonlinear_parameters" && d.row == bad_k_row && d.detail.contains("insufficient")));
+
+    let gof_tab = res.tabs.iter().find(|t| t.id == "nonlinear_gof").unwrap();
+    assert_eq!(gof_tab.row_labels[0], "Fit status");
+    assert_eq!(gof_tab.rows[0][0], ResultCell::Text("Converged".to_owned()));
+    assert_eq!(gof_tab.rows[0][1], ResultCell::Text("Failed (insufficient data)".to_owned()));
+    let r2_idx = gof_tab.row_labels.iter().position(|l| l == "R squared").unwrap();
+    assert!(matches!(gof_tab.rows[r2_idx][0], ResultCell::Number { value, .. } if value > 0.999));
+    assert_eq!(gof_tab.rows[r2_idx][1], ResultCell::Empty);
+    let n_idx = gof_tab.row_labels.iter().position(|l| l == "Number of points analyzed").unwrap();
+    assert_num_cell_approx(&gof_tab.rows[n_idx][1], 2.0, 1e-12, "TooFew analyzed points");
+}
+
+#[test]
+fn partial_independent_convergence_quarantines_summary_residuals_cov_unknowns_and_horizontal() {
+    use curvebook_doc::ChecklistStatus;
+
+    use crate::solver::HorizontalLineClassification;
+
+    let (sheet, spec, res) = build_partial_decay_fixture();
+
+    let summary_tab = res.tabs.iter().find(|t| t.id == "nonlinear_parameter_summary").unwrap();
+    assert_eq!(summary_tab.rows[1][0], ResultCell::Text("Failed (insufficient data)".to_owned()));
+    let TableArchetype::Column(col) = &res.analyzable_data.as_ref().expect("analyzable_data").archetype else {
+        panic!("expected Column analyzable_data");
+    };
+    assert!(matches!(col.data_sets[0].cells[0][0].value, curvebook_doc::CellValue::Number(_)));
+    assert!(col.data_sets[1].cells[0][0].is_empty());
+    assert!(matches!(col.data_sets[2].cells[0][0].value, curvebook_doc::CellValue::Number(_)));
+
+    let resid_tab = res.tabs.iter().find(|t| t.id == "nonlinear_residuals").unwrap();
+    assert_eq!(resid_tab.rows.len(), 18);
+    assert!(resid_tab.footnotes.iter().any(|f| f.contains("TooFew")));
+    let cov_tab = res.tabs.iter().find(|t| t.id == "nonlinear_covariance").unwrap();
+    assert_eq!(cov_tab.column_headers.len(), 9);
+    assert!(cov_tab.column_headers.iter().all(|h| !h.contains("TooFew")));
+
+    let interp_tab = res.tabs.iter().find(|t| t.id == "nonlinear_interpolated").unwrap();
+    assert_eq!(interp_tab.rows.len(), 6);
+    assert!(matches!(interp_tab.rows[0][1], ResultCell::Number { value, .. } if value.is_finite()));
+    assert!(matches!(interp_tab.rows[0][2], ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Finite(_) }));
+    assert!(interp_tab.rows[1..].iter().all(|row| {
+        row[1] == ResultCell::Text("Failed (insufficient data)".to_owned())
+            && row[2] == ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable }
+    }));
+
+    let conv = res.checklist.iter().find(|c| c.assumption == "Solver convergence").expect("Solver convergence item");
+    assert_eq!(conv.status, ChecklistStatus::Violated);
+    assert!(conv.explanation.contains("1 of 4 datasets (TooFew)"));
+    assert!(res.checklist.iter().any(|c| c.assumption == "Parameter identifiability" && c.status == ChecklistStatus::Pass));
+
+    let h_cmp = super::compare_nonlinear_analysis_vs_horizontal_line(&spec, &sheet, &HookContext::default()).unwrap();
+    assert_eq!(h_cmp.per_dataset.len(), 4);
+    assert_eq!(h_cmp.per_dataset[1].classification, HorizontalLineClassification::PrimaryFitDidNotConverge);
+    assert_ne!(h_cmp.per_dataset[0].classification, HorizontalLineClassification::PrimaryFitDidNotConverge);
+}
+
+#[test]
+fn partial_independent_convergence_handles_weights_diverged_rout_and_all_failed() {
+    use crate::error::FitError;
+
+    // 1. Hard ImpossibleWeights (Y = 0 under 1/Y^2) on 1 of 3 datasets leaves the other 2 converged.
+    let mut xy_w = XyTable::new(SubcolumnMode::Single, 3, 5).unwrap();
+    xy_w.data_sets[0].title = "PosA".to_owned();
+    xy_w.data_sets[1].title = "ZeroY".to_owned();
+    xy_w.data_sets[2].title = "PosB".to_owned();
+    let mut sheet_w = DataSheet::new("partial-w", "PartialW", TableArchetype::Xy(xy_w)).unwrap();
+    for r in 0..5 {
+        let x = (r + 1) as f64;
+        sheet_w.set_x_or_time_cell(r, 0, Cell::number(x)).unwrap();
+        sheet_w.set_cell(CellCoord::new(r, 0, 0), Cell::number(2.0 + 3.0 * x)).unwrap();
+        sheet_w.set_cell(CellCoord::new(r, 1, 0), Cell::number(if r == 2 { 0.0 } else { 2.0 + 3.0 * x })).unwrap();
+        sheet_w.set_cell(CellCoord::new(r, 2, 0), Cell::number(5.0 + 2.0 * x)).unwrap();
+    }
+    let nl_w =
+        NonlinearFitSpec { weighting: WeightingScheme::RelativeSquare, profile_likelihood_ci: false, ..NonlinearFitSpec::new("straight_line") };
+    let spec_w = AnalysisSpec::new("fit-partial-w", "partial-w", AnalysisKind::NonlinearRegression(Box::new(nl_w))).unwrap();
+    let res_w = execute_analysis(&spec_w, &sheet_w, &HookContext::default()).unwrap();
+    assert_eq!(res_w.status, ResultStatus::UpToDate);
+    assert!(res_w.fitted_curves[0].converged && !res_w.fitted_curves[1].converged && res_w.fitted_curves[2].converged);
+    assert!(res_w.lookup_scalar("Slope", Some(0)).is_some() && res_w.lookup_scalar("Slope", Some(1)).is_none());
+
+    // 2. Optimizer Diverged on 1 of 2 datasets using custom DSL -> ResultStatus::UpToDate with clean dataset intact.
+    let mut xy_d = XyTable::new(SubcolumnMode::Single, 2, 5).unwrap();
+    xy_d.data_sets[0].title = "CleanLine".to_owned();
+    xy_d.data_sets[1].title = "DivergedLine".to_owned();
+    let mut sheet_d = DataSheet::new("partial-div", "PartialDiv", TableArchetype::Xy(xy_d)).unwrap();
+    for r in 0..5 {
+        let x = (r + 1) as f64;
+        sheet_d.set_x_or_time_cell(r, 0, Cell::number(x)).unwrap();
+        sheet_d.set_cell(CellCoord::new(r, 0, 0), Cell::number(0.5 * x)).unwrap();
+        sheet_d.set_cell(CellCoord::new(r, 1, 0), Cell::number(3.0 * x)).unwrap();
+    }
+    let mut nl_d = NonlinearFitSpec::new("custom_div");
+    nl_d.custom_dsl = Some("Y = A * X + 0.0 * sqrt(1.0 - A)".to_owned());
+    nl_d.profile_likelihood_ci = false;
+    nl_d.parameter_rules = vec![ParameterRule {
+        name: "A".to_owned(),
+        scope: ParameterScope::Local,
+        initial_override: Some(0.99),
+        lower_bound: None,
+        upper_bound: None,
+    }];
+    let spec_d = AnalysisSpec::new("fit-partial-d", "partial-div", AnalysisKind::NonlinearRegression(Box::new(nl_d))).unwrap();
+    let res_d = execute_analysis(&spec_d, &sheet_d, &HookContext::default()).unwrap();
+    assert_eq!(res_d.status, ResultStatus::UpToDate);
+    assert!(res_d.fitted_curves[0].converged && !res_d.fitted_curves[1].converged && res_d.fitted_curves[1].points.is_empty());
+    assert!((res_d.lookup_scalar("A", Some(0)).unwrap() - 0.5).abs() < 1e-4 && res_d.lookup_scalar("A", Some(1)).is_none());
+
+    // 3. ROUT prefilter tolerates 1 dataset failing InsufficientData while cleaning & fitting the other dataset.
+    let mut xy_r = XyTable::new(SubcolumnMode::Single, 2, 7).unwrap();
+    xy_r.data_sets[0].title = "RoutGood".to_owned();
+    xy_r.data_sets[1].title = "RoutShort".to_owned();
+    let mut sheet_r = DataSheet::new("partial-rout", "PartialRout", TableArchetype::Xy(xy_r)).unwrap();
+    for r in 0..7 {
+        let x = (r + 1) as f64;
+        sheet_r.set_x_or_time_cell(r, 0, Cell::number(x)).unwrap();
+        sheet_r.set_cell(CellCoord::new(r, 0, 0), Cell::number(if r == 3 { 200.0 } else { 1.0 + 2.0 * x })).unwrap();
+        if r < 2 {
+            sheet_r.set_cell(CellCoord::new(r, 1, 0), Cell::number(1.0 + x)).unwrap();
+        }
+    }
+    let nl_r = NonlinearFitSpec {
+        method: curvebook_doc::FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 },
+        profile_likelihood_ci: false,
+        ..NonlinearFitSpec::new("straight_line")
+    };
+    let spec_r = AnalysisSpec::new("fit-partial-r", "partial-rout", AnalysisKind::NonlinearRegression(Box::new(nl_r))).unwrap();
+    let res_r = execute_analysis(&spec_r, &sheet_r, &HookContext::default()).unwrap();
+    assert_eq!(res_r.status, ResultStatus::UpToDate);
+    assert!(res_r.fitted_curves[0].converged && !res_r.fitted_curves[1].converged);
+    assert!((res_r.lookup_scalar("Slope", Some(0)).unwrap() - 2.0).abs() < 1e-2 && res_r.lookup_scalar("Slope", Some(1)).is_none());
+
+    // 4. All-failed multi-dataset still returns Err(InsufficientData).
+    let xy_all_bad = XyTable::new(SubcolumnMode::Single, 2, 2).unwrap();
+    let mut sheet_all_bad = DataSheet::new("all-short", "AllShort", TableArchetype::Xy(xy_all_bad)).unwrap();
+    for r in 0..2 {
+        sheet_all_bad.set_x_or_time_cell(r, 0, Cell::number(r as f64)).unwrap();
+        sheet_all_bad.set_cell(CellCoord::new(r, 0, 0), Cell::number((r + 1) as f64)).unwrap();
+        sheet_all_bad.set_cell(CellCoord::new(r, 1, 0), Cell::number((r + 2) as f64)).unwrap();
+    }
+    let spec_all_bad =
+        AnalysisSpec::new("fit-all-short", "all-short", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("one_phase_decay"))))
+            .unwrap();
+    assert!(matches!(execute_analysis(&spec_all_bad, &sheet_all_bad, &HookContext::default()), Err(FitError::InsufficientData { .. })));
+}
+
+#[test]
+fn integer_count_and_df_cells_emit_exact_result_cell_integer() {
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 5).unwrap();
+    xy.data_sets[0].title = String::from("Signal");
+    let mut sheet = DataSheet::new("xy-int", "Signal", TableArchetype::Xy(xy)).unwrap();
+    for (r, x) in [1.0, 2.0, 3.0, 4.0, 10.0].into_iter().enumerate() {
+        sheet.set_x_or_time_cell(r, 0, Cell::number(x)).unwrap();
+        sheet.set_cell(CellCoord::new(r, 0, 0), Cell::number(2.0 * x + 1.0)).unwrap();
+    }
+    let lin_spec = AnalysisSpec::new(
+        "fit-lin-int",
+        "xy-int",
+        AnalysisKind::LinearRegression(LinearRegressionSpec { x_range_filter: Some((Some(1.0), Some(5.0))), ..LinearRegressionSpec::default() }),
+    )
+    .unwrap();
+    let lin_res = execute_analysis(&lin_spec, &sheet, &HookContext::default()).unwrap();
+    let lin_tab = lin_res.tabs.iter().find(|t| t.id == "linear_summary").expect("linear_summary tab");
+    let row_cell = |lbl: &str| {
+        let idx = lin_tab.row_labels.iter().position(|r| r == lbl).unwrap_or_else(|| panic!("missing `{lbl}`"));
+        &lin_tab.rows[idx][0]
+    };
+    assert_eq!(row_cell("Observations analyzed"), &ResultCell::Integer(4));
+    assert_eq!(row_cell("Excluded by X range"), &ResultCell::Integer(1));
+    assert_eq!(row_cell("Residual degrees of freedom"), &ResultCell::Integer(2));
+
+    let nl_spec = AnalysisSpec::new(
+        "fit-nl-int",
+        "xy-int",
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec {
+            output_significant_digits: Some(2),
+            profile_likelihood_ci: false,
+            ..NonlinearFitSpec::new("straight_line")
+        })),
+    )
+    .unwrap();
+    let nl_res = execute_analysis(&nl_spec, &sheet, &HookContext::default()).unwrap();
+    let gof = nl_res.tabs.iter().find(|t| t.id == "nonlinear_gof").expect("nonlinear_gof tab");
+    let gof_cell = |lbl: &str| {
+        let idx = gof.row_labels.iter().position(|r| r == lbl).unwrap_or_else(|| panic!("missing `{lbl}`"));
+        &gof.rows[idx][0]
+    };
+    assert_eq!(gof_cell("Degrees of Freedom"), &ResultCell::Integer(3));
+    assert_eq!(gof_cell("Number of points analyzed"), &ResultCell::Integer(5));
+}
+
+#[test]
+fn single_dataset_presummarized_poisson_gof_matches_grouped_means_label_and_footnote() {
+    let mut table = XyTable::new(SubcolumnMode::MeanSdN, 1, 4).unwrap();
+    table.data_sets[0].title = "Counts".to_owned();
+    let mut sheet = DataSheet::new("xy-pois-presum", "Pre-summarized Poisson", TableArchetype::Xy(table)).unwrap();
+    for (r, (x, mean, sd, n)) in [(1.0, 10.0, 3.0, 4.0), (2.0, 16.0, 4.0, 4.0), (3.0, 22.0, 5.0, 4.0), (4.0, 28.0, 5.0, 4.0)].into_iter().enumerate()
+    {
+        sheet.set_x_or_time_cell(r, 0, Cell::number(x)).unwrap();
+        sheet.set_cell(CellCoord::new(r, 0, 0), Cell::number(mean)).unwrap();
+        sheet.set_cell(CellCoord::new(r, 0, 1), Cell::number(sd)).unwrap();
+        sheet.set_cell(CellCoord::new(r, 0, 2), Cell::number(n)).unwrap();
+    }
+    let mut nl = NonlinearFitSpec::new("straight_line");
+    nl.method = curvebook_doc::FitMethod::PoissonDeviance;
+    nl.profile_likelihood_ci = false;
+    let spec = AnalysisSpec::new("fit-pois-presum", "xy-pois-presum", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
+    let res = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
+    let gof = res.tabs.iter().find(|t| t.id == "nonlinear_gof").expect("nonlinear_gof tab");
+    assert!(
+        gof.row_labels.iter().any(|lbl| lbl == "Poisson Deviance (grouped means)"),
+        "expected unified grouped-means Poisson deviance row label, got {:?}",
+        gof.row_labels
+    );
+    assert!(
+        gof.footnotes.iter().any(|f| f.contains("Pre-summarized Poisson input uses the grouped-count likelihood")),
+        "expected unified pre-summarized Poisson footnote, got {:?}",
+        gof.footnotes
+    );
+}

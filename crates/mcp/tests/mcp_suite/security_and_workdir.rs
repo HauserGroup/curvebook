@@ -609,24 +609,40 @@ fn command_batch_enforces_cumulative_outcome_byte_budget() -> Result<(), String>
     }
 
     // 2. Hostile non-atomic 1,000-step batch repeating project.save(return_bytes=true) must abort early
-    //    with `resource_limit` well before 50 steps and keep its serialized error response compact.
+    //    with `resource_limit` well before 50 steps and stay within the MCP wire budget.
     let hostile_cmds: Vec<Value> = (0..1_000).map(|_| json!({ "command_id": "project.save", "params": { "return_bytes": true } })).collect();
     let hostile_res = call_tool(&mut state, "command_batch", json!({ "atomic": false, "commands": hostile_cmds }))
         .map_err(|err| format!("hostile batch call err: {err}"))?;
     assert_mcp_error(&hostile_res, "resource_limit", "hostile non-atomic command_batch outcome budget")?;
-
-    let failed_index = hostile_res
-        .structured_content
-        .as_ref()
-        .and_then(|v| v.get("failed_index"))
-        .and_then(Value::as_u64)
-        .ok_or_else(|| format!("missing failed_index in {:?}", hostile_res.structured_content))?;
-    if failed_index == 0 || failed_index >= 50 {
-        return Err(format!("expected hostile batch to abort early in 1..50, got failed_index={failed_index}"));
+    let wire_len = serde_json::to_vec(&hostile_res).map_err(|err| format!("serialize result: {err}"))?.len();
+    if wire_len >= curvebook_mcp::MAX_RESPONSE_BYTES {
+        return Err(format!("budget error response must fit within MAX_RESPONSE_BYTES, got {wire_len} bytes"));
     }
-    let response_len = serde_json::to_string(&hostile_res.structured_content).map_err(|err| format!("serialize error payload: {err}"))?.len();
-    if response_len >= curvebook_mcp::MAX_RESPONSE_BYTES / 1024 {
-        return Err(format!("expected compact error payload without prior megabytes, got {response_len} bytes"));
+
+    // CB-1113: the step whose outcome overflowed already ran (non-atomic batches never roll back),
+    // so it is reported as executed with a truncated outcome, never as `ok: false`, and
+    // `completed` counts it.
+    let sc = hostile_res.structured_content.as_ref().ok_or("missing structured content")?;
+    let truncated_index = sc.get("truncated_index").and_then(Value::as_u64).ok_or_else(|| format!("missing truncated_index in {sc}"))?;
+    if truncated_index == 0 || truncated_index >= 50 {
+        return Err(format!("expected hostile batch to abort early in 1..50, got truncated_index={truncated_index}"));
+    }
+    if sc.get("failed_index").is_some() {
+        return Err(format!("an executed step must not be reported as failed: {sc}"));
+    }
+    if sc.get("completed").and_then(Value::as_u64) != Some(truncated_index + 1) {
+        return Err(format!("completed must count the executed, truncated step: {sc}"));
+    }
+    let results = sc.get("results").and_then(Value::as_array).ok_or("missing results")?;
+    if results.iter().any(|entry| entry.get("ok") != Some(&json!(true))) {
+        return Err(String::from("every reported step ran, so every entry must be ok: true"));
+    }
+    let last = results.last().ok_or("results must include the truncated step")?;
+    if last.get("index").and_then(Value::as_u64) != Some(truncated_index) || last.get("outcome_truncated") != Some(&json!(true)) {
+        return Err(format!("last entry must be the truncated step: {last}"));
+    }
+    if results.len() > 1 && results.len() as u64 != truncated_index + 1 {
+        return Err(format!("earlier step outcomes must be kept in full or dropped together, got {} entries", results.len()));
     }
 
     Ok(())

@@ -29,6 +29,38 @@ pub const MAX_FIT_FREE_PARAMETERS: usize = 2_048;
 /// Maximum total free parameter slots in plot-function-only evaluation mode.
 pub const MAX_PLOT_ONLY_FREE_PARAMETERS: usize = 1_024;
 
+/// Shared read-only evaluation context passed through solver prediction, Jacobian,
+/// LM/IRLS, profile-CI, and contrast subproblems.
+#[derive(Clone, Copy)]
+pub(in crate::solver) struct SolverEvalCtx<'a> {
+    pub(in crate::solver) model: &'a dyn ParametricModel,
+    pub(in crate::solver) layout: &'a ParameterLayout,
+    pub(in crate::solver) obs: &'a [ObsRecord],
+    pub(in crate::solver) cancelled: Option<&'a AtomicBool>,
+}
+
+impl<'a> SolverEvalCtx<'a> {
+    #[inline]
+    pub(in crate::solver) fn new(
+        model: &'a dyn ParametricModel,
+        layout: &'a ParameterLayout,
+        obs: &'a [ObsRecord],
+        cancelled: Option<&'a AtomicBool>,
+    ) -> Self {
+        Self { model, layout, obs, cancelled }
+    }
+
+    #[inline]
+    pub(in crate::solver) fn with_obs(self, obs: &'a [ObsRecord]) -> Self {
+        Self { obs, ..self }
+    }
+
+    #[inline]
+    pub(in crate::solver) fn with_layout(self, layout: &'a ParameterLayout) -> Self {
+        Self { layout, ..self }
+    }
+}
+
 pub(crate) fn try_alloc_square_f64_matrix(dim: usize, fill: f64, max_dim: usize, context: &'static str) -> Result<Vec<Vec<f64>>, FitError> {
     if dim > max_dim {
         return Err(FitError::InvalidParameter {
