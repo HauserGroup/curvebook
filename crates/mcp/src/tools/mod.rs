@@ -1037,13 +1037,30 @@ impl ToolCallResult {
     }
 
     /// Construct a compact JSON text result with matching `structuredContent` from an owned
-    /// [`Value`] without cloning through `serde_json::to_value`.
+    /// [`Value`] without cloning through `serde_json::to_value`, enforcing
+    /// [`MAX_TOOL_RESULT_WIRE_BYTES`] by default.
+    ///
+    /// When the wire-serialized [`ToolCallResult`] would exceed [`MAX_TOOL_RESULT_WIRE_BYTES`],
+    /// returns a structured `ResourceLimit` error result (`isError: true`) that fits within the
+    /// transport budget rather than overflowing it.
     pub fn ok_json_value(structured: Value) -> Result<Self, ToolCallError> {
-        let text = serde_json::to_string(&structured).map_err(|err| ToolCallError::Execution(format!("JSON serialization error: {err}")))?;
-        Ok(Self { content: vec![ContentBlock::Text { text }], is_error: false, structured_content: Some(structured) })
+        if let Some(res) = Self::ok_json_bounded(structured, MAX_TOOL_RESULT_WIRE_BYTES, MAX_TOOL_RESULT_WIRE_BYTES)? {
+            return Ok(res);
+        }
+        let err = StructuredErrorPayload::new(
+            ErrorCode::ResourceLimit,
+            format!("tool response exceeds maximum MCP wire budget ({MAX_TOOL_RESULT_WIRE_BYTES} bytes)"),
+        )
+        .with_remediation(
+            "Narrow the request scope, paginate or filter returned records, or write large outputs to disk via an output path instead of returning them inline.",
+        )
+        .with_details(json!({ "max_wire_bytes": MAX_TOOL_RESULT_WIRE_BYTES }));
+        Ok(Self::structured_error(&err))
     }
 
-    /// Construct a compact JSON text result with matching `structuredContent`.
+    /// Construct a compact JSON text result with matching `structuredContent`, enforcing
+    /// [`MAX_TOOL_RESULT_WIRE_BYTES`] by default (returning a structured `ResourceLimit` error
+    /// result if the wire-serialized response would exceed the budget).
     pub fn ok_json(value: &impl Serialize) -> Result<Self, ToolCallError> {
         let structured = serde_json::to_value(value).map_err(|err| ToolCallError::Execution(format!("JSON serialization error: {err}")))?;
         Self::ok_json_value(structured)
