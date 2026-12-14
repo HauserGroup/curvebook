@@ -10,7 +10,8 @@ use crate::rust_lex::{CfgTestSubmoduleCache, is_word_at};
 use crate::scan_util::next_ident_pattern_match;
 
 const RAW_PROCESS_PATTERNS: &str = "std::process::Command::new std::process::Command process::Command::new process::Command std::process::*";
-const RAW_AMBIENT_FS_PATTERNS: &str = "std::fs::OpenOptions fs::OpenOptions std::fs::canonicalize fs::canonicalize";
+const RAW_AMBIENT_FS_PATTERNS: &str =
+    "std::fs::OpenOptions fs::OpenOptions std::fs::canonicalize fs::canonicalize File::options Path::canonicalize PathBuf::canonicalize";
 const UI_IO_SHARED_PATHS: &str = "std::fs::write fs::write std::fs::remove_file fs::remove_file std::fs::remove_dir_all fs::remove_dir_all std::fs::remove_dir fs::remove_dir std::fs::create_dir_all fs::create_dir_all std::fs::create_dir fs::create_dir std::fs::set_permissions fs::set_permissions std::fs::hard_link fs::hard_link std::os::unix::fs::symlink os::unix::fs::symlink unix::fs::symlink fs::symlink std::os::unix::fs::* os::unix::fs::* unix::fs::* std::os::windows::fs::symlink_file std::os::windows::fs::symlink_dir os::windows::fs::symlink_file os::windows::fs::symlink_dir windows::fs::symlink_file windows::fs::symlink_dir fs::symlink_file fs::symlink_dir std::os::windows::fs::* os::windows::fs::* windows::fs::* std::fs::copy fs::copy std::fs::rename fs::rename std::fs::* std::process::Command process::Command std::process::*";
 const UI_IO_EXTRA_EXPR: &str =
     "std::fs::File::create_new File::create_new std::fs::File::create File::create std::fs::File::options File::options OpenOptions Command::new";
@@ -18,7 +19,7 @@ const UI_IO_EXTRA_USE: &str = "std::fs::File fs::File std::fs::OpenOptions fs::O
 const UI_IO_MOD_ALIASES: &str = "std::fs fs std::os os std::os::unix os::unix unix std::os::unix::fs os::unix::fs unix::fs std::os::windows os::windows windows std::os::windows::fs os::windows::fs windows::fs std::process process";
 
 const RAW_PROCESS_PREFILTER: &[&str] = &["process"];
-const RAW_AMBIENT_FS_PREFILTER: &[&str] = &["OpenOptions", "canonicalize"];
+const RAW_AMBIENT_FS_PREFILTER: &[&str] = &["OpenOptions", "canonicalize", "options"];
 const UI_IO_PREFILTER: &[&str] = &["fs", "os", "process", "OpenOptions", "Command", "File"];
 
 #[cfg(test)]
@@ -76,6 +77,7 @@ pub(super) fn check_source_hygiene_cached(root: &Path, cache: &mut WorkspaceRsCa
             if in_ambient_fs_scope && !ALLOWED_RAW_AMBIENT_FS_BASELINE.contains(&rel.as_str()) {
                 scan_patterns(&rel, prod, "raw-ambient-fs", &[RAW_AMBIENT_FS_PATTERNS], RAW_AMBIENT_FS_PREFILTER, violations);
                 scan_use_statements(&rel, prod, "raw-ambient-fs", &[RAW_AMBIENT_FS_PATTERNS], "", violations);
+                scan_canonicalize_method_calls(&rel, prod, violations);
             }
             if in_ui_src && !ALLOWED_UI_IO_BASELINE.contains(&rel.as_str()) {
                 scan_patterns(&rel, prod, "ui-raw-io", &[UI_IO_SHARED_PATHS, UI_IO_EXTRA_EXPR], UI_IO_PREFILTER, violations);
@@ -128,6 +130,18 @@ fn scan_patterns(rel: &str, prod_src: &str, rule: &'static str, groups: &[&'stat
     while let Some((hit, pat)) = next_ident_pattern_match(&compact, pos, &pats) {
         push_hyg(out, rel, line_of_byte.get(hit).copied().unwrap_or(1), rule, pat);
         pos = hit + pat.len();
+    }
+}
+
+/// Flag the method form `p.canonicalize()`, which names no banned path (CB-1143).
+fn scan_canonicalize_method_calls(rel: &str, prod_src: &str, out: &mut Vec<HygieneViolation>) {
+    const METHOD: &str = "canonicalize";
+    for (pos, _) in prod_src.match_indices(METHOD) {
+        let before = prod_src.get(..pos).unwrap_or("");
+        let after = prod_src.get(pos + METHOD.len()..).unwrap_or("");
+        if before.trim_end().ends_with('.') && after.trim_start().starts_with('(') {
+            push_hyg(out, rel, 1 + before.matches('\n').count(), "raw-ambient-fs", ".canonicalize()");
+        }
     }
 }
 
@@ -315,6 +329,14 @@ mod tests {
         dir.write("crates/mcp/src/bad_canon.rs", "pub fn f(p: &std::path::Path) { let _ = std::fs::canonicalize(p); }\n");
         dir.write("crates/format/src/bad_use.rs", "use std::fs::OpenOptions;\npub fn f() { let _ = OpenOptions::new(); }\n");
         dir.write("apps/curvebook/src/bad_app.rs", "pub fn f(p: &std::path::Path) { let _ = std::fs::canonicalize(p); }\n");
+        // CB-1143: method and associated-function forms carry no `std::fs::` token.
+        dir.write("crates/mcp/src/bad_method.rs", "pub fn f(p: &std::path::Path) { let _ = p\n    .canonicalize ();\n}\n");
+        dir.write("crates/engine/src/bad_file_options.rs", "pub fn f() { let _ = std::fs::File::options().write(true); }\n");
+        dir.write("crates/format/src/bad_assoc.rs", "use std::path::Path;\npub fn f(p: &Path) { let _ = Some(p).map(Path::canonicalize); }\n");
+        dir.write(
+            "crates/engine/src/ok_field.rs",
+            "pub struct S { canonicalize: fn(&str) -> &str }\npub fn f(s: &S) { let _ = (s.canonicalize)(\"x\"); }\n",
+        );
         dir.write("crates/platform/src/ok_platform.rs", "pub fn f(p: &std::path::Path) { let _ = std::fs::canonicalize(p); }\n");
         dir.write("xtask/src/ok_xtask.rs", "pub fn f(p: &std::path::Path) { let _ = std::fs::canonicalize(p); }\n");
         dir.write("tools/ok_tool.rs", "pub fn f(p: &std::path::Path) { let _ = std::fs::canonicalize(p); }\n");
@@ -324,9 +346,15 @@ mod tests {
         );
         dir.write("crates/engine/tests/ok_integ.rs", "fn f(p: &std::path::Path) { let _ = std::fs::canonicalize(p); }\n");
         let hyg = check_source_hygiene(dir.path());
-        for expected in
-            ["crates/engine/src/bad_open.rs", "crates/mcp/src/bad_canon.rs", "crates/format/src/bad_use.rs", "apps/curvebook/src/bad_app.rs"]
-        {
+        for expected in [
+            "crates/engine/src/bad_open.rs",
+            "crates/mcp/src/bad_canon.rs",
+            "crates/format/src/bad_use.rs",
+            "apps/curvebook/src/bad_app.rs",
+            "crates/mcp/src/bad_method.rs",
+            "crates/engine/src/bad_file_options.rs",
+            "crates/format/src/bad_assoc.rs",
+        ] {
             assert!(hyg.iter().any(|v| v.path == expected && v.rule == "raw-ambient-fs"), "expected raw-ambient-fs for {expected}, got {hyg:?}");
         }
         for allowed in [
@@ -335,6 +363,7 @@ mod tests {
             "tools/ok_tool.rs",
             "crates/engine/src/ok_test.rs",
             "crates/engine/tests/ok_integ.rs",
+            "crates/engine/src/ok_field.rs",
         ] {
             assert!(!hyg.iter().any(|v| v.path == allowed && v.rule == "raw-ambient-fs"), "unexpected raw-ambient-fs for {allowed}: {hyg:?}");
         }

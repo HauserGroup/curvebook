@@ -1558,6 +1558,8 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentDocumentSeed<'_> {
                 if let Some(style) = &doc.figure_style {
                     style.validate().map_err(serde::de::Error::custom)?;
                 }
+                // Same document-level checks as `ProjectDocument::deserialize_with_mode` (`CB-855`).
+                doc.validate_axis_link_groups().map_err(serde::de::Error::custom)?;
                 doc.schema_version = CURRENT_SCHEMA_VERSION;
                 if self.0.validation_mode == ValidationMode::Normalize {
                     validate_title_with_mode(&mut doc.title, "project title", self.0.validation_mode, &mut self.0.warnings)

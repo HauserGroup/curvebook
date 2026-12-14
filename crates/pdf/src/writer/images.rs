@@ -26,14 +26,7 @@ pub(super) struct PdfImageRegistry<'a> {
     pub(super) entries: Vec<PdfImageEntry<'a>>,
 }
 
-pub(super) fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for &b in bytes {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
-}
+pub(super) use curvebook_chart::scene::fnv1a_64;
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn convert_raster_chunk(pixels: &[[u8; 4]], color_space: PdfColorSpace, color_out: &mut Vec<u8>, mut alpha_out: Option<&mut Vec<u8>>) {

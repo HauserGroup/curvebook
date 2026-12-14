@@ -7,14 +7,14 @@ use crate::egui_shell::ActionRank;
 use crate::egui_shell::icons::IconId;
 use crate::egui_shell::top_bar_fit::CaptionedGroupId;
 use crate::interaction::resolve_result_sheet_for_shortcut;
-use crate::menus::{command_disabled_reason_for_app, command_tooltip, ui_command_enabled};
+use crate::menus::{command_disabled_reason_for_app, command_tooltip};
 use crate::tr;
 use curvebook_doc::{AnalysisKind, DataSheet, MultivariateSpec, SheetId, TableArchetype, TableKind, VariableRole};
 
 use super::dropdowns::{format_command_tooltip, make_engine_action, make_ui_action, resolve_command_shortcut_for_platform};
 use super::menu_parity::{localized_submenu_variant_label, next_unused_constant_name, submenu_variants_for_command};
 use super::tier2_ribbon::{BandItemSpec, CaptionedGroupDef, DropdownOptionSpec, band_item_to_dropdown_opt, landmark_ink_for_widget};
-use super::{Tier2ActionInput, Tier2SheetContext};
+use super::{Tier2ActionInput, Tier2SheetContext, TopChromeLiveViews};
 
 pub(super) fn detect_tier2_context(app: &UiApp) -> Tier2SheetContext {
     let doc = app.document();
@@ -70,6 +70,7 @@ impl<'a> Tier2ActionInput<'a> {
 struct CommandDropdownBuilder<'a> {
     app: &'a UiApp,
     modal_enabled: bool,
+    live: TopChromeLiveViews,
 }
 
 fn quick_analysis_shortcuts_for_sheet(ds: &DataSheet) -> Vec<(&'static str, &'static str, &'static str, IconId)> {
@@ -123,7 +124,7 @@ fn quick_analysis_shortcuts_for_sheet(ds: &DataSheet) -> Vec<(&'static str, &'st
 
 impl<'a> CommandDropdownBuilder<'a> {
     fn cmd_opt(&self, wid: &str, label: &str, command_id: &str, is_engine: bool, params: Value, variant: Option<&str>) -> DropdownOptionSpec {
-        let doc_enabled = ui_command_enabled(self.app, command_id);
+        let doc_enabled = self.live.ui_command_enabled(self.app, command_id);
         let eff_enabled = self.modal_enabled && doc_enabled;
         let disabled_reason = if !self.modal_enabled {
             Some(String::from("modal dialog is active"))
@@ -165,7 +166,7 @@ impl<'a> CommandDropdownBuilder<'a> {
         primary: bool,
         disabled_reason_override: Option<&'a str>,
     ) -> BandItemSpec {
-        let doc_en = cmd.is_empty() || ui_command_enabled(self.app, cmd);
+        let doc_en = cmd.is_empty() || self.live.ui_command_enabled(self.app, cmd);
         let eff = self.modal_enabled && enabled && doc_en;
         let reason = (!eff).then(|| {
             if !self.modal_enabled {
@@ -186,7 +187,7 @@ impl<'a> CommandDropdownBuilder<'a> {
 
     #[allow(clippy::too_many_arguments)]
     fn eng_act(&self, wid: &str, icon: IconId, label: &str, cmd: &str, enabled: bool, params: Value, primary: bool) -> BandItemSpec {
-        let doc_en = cmd.is_empty() || ui_command_enabled(self.app, cmd);
+        let doc_en = cmd.is_empty() || self.live.ui_command_enabled(self.app, cmd);
         let eff = self.modal_enabled && enabled && doc_en;
         let reason = (!eff).then(|| {
             if !self.modal_enabled {
@@ -211,11 +212,12 @@ pub(super) fn collect_captioned_groups(
     has_pending_edit: bool,
     host_draws_menu_bar: bool,
     layout_dpi: u16,
+    live: TopChromeLiveViews,
 ) -> Vec<CaptionedGroupDef> {
     let doc = app.document();
     let locale = app.locale.as_str();
     let context = detect_tier2_context(app);
-    let b = CommandDropdownBuilder { app, modal_enabled };
+    let b = CommandDropdownBuilder { app, modal_enabled, live };
     let has_pending = has_pending_edit || app.egui_views.trailing_studio.has_effective_pending_edit(doc);
     let can_undo = app.session().undo_depth() > 0 || has_pending;
     let can_redo = !has_pending && app.session().redo_depth() > 0;
@@ -416,21 +418,39 @@ pub(super) fn collect_captioned_groups(
                 false,
             );
             let clone_btn = b.ui_act("toolbar.clone_pipeline", IconId::FlowArrow, "Clone", "ui.clonePipeline.open", true, false);
+            let apply_pipe_btn = b.ui_act(
+                "toolbar.apply_pipeline",
+                IconId::WizardHat,
+                tr(locale, "toolbar.apply_pipeline"),
+                "ui.applyPipeline.open",
+                !doc.data_sheets.is_empty(),
+                false,
+            );
             let power_btn = b.ui_act("toolbar.power_wizard", IconId::Bolt, tr(locale, "cmd.ui.powerWizard.open"), "ui.powerWizard.open", true, false);
             CaptionedGroupDef::grid(
                 CaptionedGroupId::Analysis,
                 "toolbar.group.analysis",
                 tr(locale, "toolbar.group.analysis").to_owned(),
                 IconId::CurvePlus,
-                [vec![params_btn.clone(), retarget_btn.clone(), recalculate_btn.clone()], vec![clone_btn.clone(), power_btn.clone()]],
+                [
+                    vec![params_btn.clone(), retarget_btn.clone(), recalculate_btn.clone()],
+                    vec![clone_btn.clone(), apply_pipe_btn.clone(), power_btn.clone()],
+                ],
             )
-            .with_anchor(analyze_btn.clone(), [vec![params_btn, retarget_btn, analyze_btn], vec![recalculate_btn, clone_btn, power_btn]])
+            .with_anchor(
+                analyze_btn.clone(),
+                [vec![params_btn, retarget_btn, analyze_btn], vec![recalculate_btn, clone_btn, apply_pipe_btn, power_btn]],
+            )
         } else {
-            let params_btn = BandItemSpec::flat(make_ui_action(
-                app,
-                Tier2ActionInput::new("toolbar.edit_params", IconId::Sliders, "Params", "ui.editParams.open", edit_en).disabled_reason(edit_reason),
-            ));
             let clone_btn = b.ui_act("toolbar.clone_pipeline", IconId::FlowArrow, "Clone", "ui.clonePipeline.open", true, false);
+            let apply_pipe_btn = b.ui_act(
+                "toolbar.apply_pipeline",
+                IconId::WizardHat,
+                tr(locale, "toolbar.apply_pipeline"),
+                "ui.applyPipeline.open",
+                !doc.data_sheets.is_empty(),
+                false,
+            );
             let mut quick_btns: Vec<BandItemSpec> = if matches!(context, Tier2SheetContext::DataStructured | Tier2SheetContext::DataMultipleVariables)
                 && let Some(active_ds) = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id))
             {
@@ -462,22 +482,24 @@ pub(super) fn collect_captioned_groups(
                 false,
             );
             let power_btn = b.ui_act("toolbar.power_wizard", IconId::Bolt, tr(locale, "cmd.ui.powerWizard.open"), "ui.powerWizard.open", true, false);
-            let _ = params_btn;
             let include_transform = primary_analyze && !matches!(context, Tier2SheetContext::DataMultipleVariables);
             let (anchor_rows, icon_rows) = if primary_analyze && quick_btns.len() >= 2 {
-                let q: Vec<BandItemSpec> = quick_btns.drain(..2).collect();
+                let mut q: Vec<BandItemSpec> = quick_btns.drain(..2).collect();
+                let mut icon_top = vec![analyze_btn.clone()];
+                icon_top.extend(q.iter().cloned());
+                q.push(apply_pipe_btn.clone());
                 let mut bottom = Vec::new();
                 if include_transform {
                     bottom.push(transform_btn);
                 }
                 bottom.push(clone_btn);
                 bottom.push(power_btn);
-                let mut icon_top = vec![analyze_btn.clone()];
-                icon_top.extend(q.iter().cloned());
-                ([q, bottom.clone()], [icon_top, bottom])
+                let mut icon_bottom = bottom.clone();
+                icon_bottom.push(apply_pipe_btn);
+                ([q, bottom], [icon_top, icon_bottom])
             } else if primary_analyze && quick_btns.len() == 1 {
                 let q0 = quick_btns.remove(0);
-                let mut top = vec![q0.clone()];
+                let mut top = vec![q0.clone(), apply_pipe_btn.clone()];
                 let mut bottom = Vec::new();
                 if include_transform {
                     bottom.push(transform_btn.clone());
@@ -494,16 +516,16 @@ pub(super) fn collect_captioned_groups(
                 if !include_transform {
                     icon_bottom.push(power_btn);
                 }
-                ([top, bottom], [vec![analyze_btn.clone(), q0], icon_bottom])
+                ([top, bottom], [vec![analyze_btn.clone(), q0, apply_pipe_btn], icon_bottom])
             } else if primary_analyze {
                 let mut bottom = Vec::new();
                 if include_transform {
                     bottom.push(transform_btn);
                 }
                 bottom.push(clone_btn);
-                ([vec![power_btn.clone()], bottom.clone()], [vec![analyze_btn.clone(), power_btn], bottom])
+                ([vec![apply_pipe_btn.clone(), power_btn.clone()], bottom.clone()], [vec![analyze_btn.clone(), apply_pipe_btn, power_btn], bottom])
             } else {
-                ([vec![clone_btn.clone()], Vec::new()], [vec![analyze_btn.clone()], vec![clone_btn]])
+                ([vec![clone_btn.clone()], vec![apply_pipe_btn.clone()]], [vec![analyze_btn.clone(), apply_pipe_btn], vec![clone_btn]])
             };
             CaptionedGroupDef::grid(
                 CaptionedGroupId::Analysis,
@@ -605,8 +627,8 @@ pub(super) fn collect_captioned_groups(
     };
 
     let pane_group = || {
-        let nav_open = app.nav.navigator_open && !app.egui_views.leading_collapsed_rail;
-        let insp_open = app.nav.inspector_open && !app.egui_views.trailing_collapsed_rail;
+        let nav_open = app.nav.navigator_open && !live.leading_collapsed_rail;
+        let insp_open = app.nav.inspector_open && !live.trailing_collapsed_rail;
         let family_open = app.family_open;
         let nav_btn = b
             .ui_act("toolbar.pane_navigator", IconId::SidebarSimple, tr(locale, "cmd.ui.navigator.toggle"), "ui.navigator.toggle", true, false)
@@ -672,8 +694,12 @@ pub(super) fn collect_captioned_groups(
     };
 
     let text_group = || {
-        let text_selected = crate::control_io::ui_commands::has_selected_text_annotation(app);
+        let text_sel = live.text_selection;
+        let text_selected = text_sel.enabled;
+        let align_enabled = text_sel.align_enabled;
         let need_text_reason = tr(locale, "tooltip.disabled.need_text_selection");
+        let align_reason =
+            if text_selected && !align_enabled { "Alignment applies to graph titles, text boxes, and layout callouts." } else { need_text_reason };
         let font_btn = b
             .ui_act_params("toolbar.text_font", IconId::TextAa, "Font", "", json!({}), text_selected, false, Some(need_text_reason))
             .with_dropdown(vec![
@@ -689,9 +715,14 @@ pub(super) fn collect_captioned_groups(
             ]);
         let larger_btn = b.ui_act("toolbar.text_larger", IconId::TextIncrease, "Larger", "ui.text.larger", text_selected, false);
         let smaller_btn = b.ui_act("toolbar.text_smaller", IconId::TextDecrease, "Smaller", "ui.text.smaller", text_selected, false);
-        let bold_btn = b.ui_act("toolbar.text_bold", IconId::TextB, "Bold", "ui.text.toggleBold", text_selected, false);
-        let italic_btn = b.ui_act("toolbar.text_italic", IconId::TextItalic, "Italic", "ui.text.toggleItalic", text_selected, false);
-        let underline_btn = b.ui_act("toolbar.text_underline", IconId::TextUnderline, "Underline", "ui.text.toggleUnderline", text_selected, false);
+        let bold_btn =
+            b.ui_act("toolbar.text_bold", IconId::TextB, "Bold", "ui.text.toggleBold", text_selected, false).with_active_fill(text_sel.bold_active);
+        let italic_btn = b
+            .ui_act("toolbar.text_italic", IconId::TextItalic, "Italic", "ui.text.toggleItalic", text_selected, false)
+            .with_active_fill(text_sel.italic_active);
+        let underline_btn = b
+            .ui_act("toolbar.text_underline", IconId::TextUnderline, "Underline", "ui.text.toggleUnderline", text_selected, false)
+            .with_active_fill(text_sel.underline_active);
         let color_btn = b
             .ui_act_params("toolbar.text_color", IconId::TextColor, "Color", "", json!({}), text_selected, false, Some(need_text_reason))
             .with_dropdown(vec![
@@ -700,7 +731,7 @@ pub(super) fn collect_captioned_groups(
                 b.cmd_opt("toolbar.text_color.vermilion", "Vermilion (#D55E00)", "ui.text.setColor", false, json!({ "color": "#D55E00" }), None),
             ]);
         let align_btn = b
-            .ui_act_params("toolbar.text_align", IconId::TextAlignLeft, "Align", "", json!({}), text_selected, false, Some(need_text_reason))
+            .ui_act_params("toolbar.text_align", IconId::TextAlignLeft, "Align", "", json!({}), align_enabled, false, Some(align_reason))
             .with_dropdown(vec![
                 b.cmd_opt("toolbar.text_align.left", "Align Left", "ui.text.setAlign", false, json!({ "align": "left" }), None),
                 b.cmd_opt("toolbar.text_align.center", "Align Center", "ui.text.setAlign", false, json!({ "align": "center" }), None),

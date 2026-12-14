@@ -608,6 +608,9 @@ mod tests {
             "<p title=x\"><a href=\"ROADMAP.md\">x</a><b z=1\">",
             "<!--><a href=\"ROADMAP.md\">x</a><!-- -->",
             "<!-- unclosed",
+            "<script>",
+            "<style></",
+            "<title><",
             "<title><!--</title><a href=\"ROADMAP.md\">x</a><!-- -->",
         ] {
             r.write("docs/privacy.html", snippet);

@@ -722,15 +722,14 @@ pub fn ratio_paired_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: C
     ratio_paired_t_test_with_alternative(a, b, alternative_from_two_tailed(two_tailed), confidence)
 }
 
-/// Ratio paired *t*-test on strictly positive pairs `(a_i, b_i)` under a pre-specified
-/// [`AlternativeHypothesis`] (`TwoSided`, `Greater: GMR(A/B) > 1`, or `Less: GMR(A/B) < 1`;
-/// Bland & Altman 1996).
-pub fn ratio_paired_t_test_with_alternative(
+/// Ratio paired *t*-test on strictly positive pairs `(a_i, b_i)` returning the test result
+/// alongside per-arm geometric means `(gm_a, gm_b)` computed in a single `ln()` pass.
+pub(crate) fn ratio_paired_t_test_with_arm_means(
     a: &[f64],
     b: &[f64],
     alternative: AlternativeHypothesis,
     confidence: ConfidenceLevel,
-) -> Result<PairedTResult, StatsError> {
+) -> Result<(PairedTResult, f64, f64), StatsError> {
     validate_finite_slice(a)?;
     validate_finite_slice(b)?;
     if a.len() != b.len() {
@@ -746,7 +745,21 @@ pub fn ratio_paired_t_test_with_alternative(
         paired_t_test_from_diffs("Ratio paired t test", &log_ratios, (&la, &lb), "ratio paired t-test log ratios", alternative, confidence)?;
     out.geometric_mean_ratio = Some(out.mean_of_differences.exp());
     out.geometric_mean_ratio_ci = Some(exp_ratio_ci(out.ci));
-    Ok(out)
+    let gm_a = SummaryMoments::from_slice(&la)?.mean.exp();
+    let gm_b = SummaryMoments::from_slice(&lb)?.mean.exp();
+    Ok((out, gm_a, gm_b))
+}
+
+/// Ratio paired *t*-test on strictly positive pairs `(a_i, b_i)` under a pre-specified
+/// [`AlternativeHypothesis`] (`TwoSided`, `Greater: GMR(A/B) > 1`, or `Less: GMR(A/B) < 1`;
+/// Bland & Altman 1996).
+pub fn ratio_paired_t_test_with_alternative(
+    a: &[f64],
+    b: &[f64],
+    alternative: AlternativeHypothesis,
+    confidence: ConfidenceLevel,
+) -> Result<PairedTResult, StatsError> {
+    ratio_paired_t_test_with_arm_means(a, b, alternative, confidence).map(|(out, _, _)| out)
 }
 
 // ============================================================================

@@ -82,6 +82,67 @@ impl TopChromeEguiState {
     }
 }
 
+/// Live `EguiShellViewState` projection passed into [`render_top_chrome`] so the toolbar and
+/// in-window menus reflect live canvas selections, collapsed rails, and inline text sessions
+/// even while `app.egui_views` is temporarily moved out during frame rendering.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TopChromeLiveViews {
+    pub(crate) text_selection: crate::control_io::ui_commands::SelectedTextToolbarState,
+    pub layout_panel_reorder_enabled: bool,
+    pub leading_collapsed_rail: bool,
+    pub trailing_collapsed_rail: bool,
+    pub row_titles_collapsed: bool,
+    pub active_easter_egg: Option<crate::search_engine::SearchEasterEgg>,
+}
+
+impl TopChromeLiveViews {
+    /// Capture live top-chrome view predicates from `(app, views)` before rendering top chrome.
+    #[must_use]
+    pub fn from_app_and_views(app: &UiApp, views: &crate::egui_shell::EguiShellViewState) -> Self {
+        let focused_secondary = views.center_stage.focused_split_pane == crate::egui_shell::center_stage::SplitPaneSlot::Secondary;
+        let doc = app.document();
+        Self {
+            text_selection: crate::control_io::ui_commands::selected_text_toolbar_state_with_views(
+                doc,
+                &app.split,
+                &views.canvas_view,
+                &views.center_stage.secondary_canvas_view,
+                focused_secondary,
+            ),
+            layout_panel_reorder_enabled: crate::menus::layout_panel_reorder_enabled_with_views(
+                doc,
+                &app.split,
+                &views.canvas_view,
+                &views.center_stage.secondary_canvas_view,
+                focused_secondary,
+            ),
+            leading_collapsed_rail: views.leading_collapsed_rail,
+            trailing_collapsed_rail: views.trailing_collapsed_rail,
+            row_titles_collapsed: views.column_grid.row_titles_collapsed,
+            active_easter_egg: views.active_easter_egg,
+        }
+    }
+
+    #[must_use]
+    pub(super) fn ui_command_enabled(&self, app: &UiApp, command_id: &str) -> bool {
+        match command_id {
+            "ui.text.setFont"
+            | "ui.text.setSize"
+            | "ui.text.larger"
+            | "ui.text.smaller"
+            | "ui.text.toggleBold"
+            | "ui.text.toggleItalic"
+            | "ui.text.toggleUnderline"
+            | "ui.text.setColor" => self.text_selection.enabled,
+            "ui.text.setAlign" => self.text_selection.align_enabled,
+            "ui.layout.bringToFront" | "ui.layout.bringForward" | "ui.layout.sendBackward" | "ui.layout.sendToBack" => {
+                self.layout_panel_reorder_enabled
+            }
+            _ => crate::menus::ui_command_enabled(app, command_id),
+        }
+    }
+}
+
 /// Render context bundle for [`render_top_chrome`] (`<= 7` function arguments).
 #[derive(Debug, Clone, Copy)]
 pub struct TopChromeContext<'a> {
@@ -97,6 +158,7 @@ pub struct TopChromeContext<'a> {
     pub has_pending_edit: bool,
     pub layout_dpi: u16,
     pub search_recents: &'a SearchRecents,
+    pub live: TopChromeLiveViews,
 }
 
 /// Per-frame geometry & popup report emitted by [`render_top_chrome`].
@@ -181,6 +243,7 @@ pub(super) struct TopMenuButtonSpec<'a> {
     pub(super) sec: &'a InWindowMenuSectionParity,
     pub(super) sec_w: f32,
     pub(super) enabled: bool,
+    pub(super) live: TopChromeLiveViews,
 }
 
 #[derive(Clone, Copy)]
@@ -188,6 +251,7 @@ pub(super) struct MenuRenderCtx<'a> {
     pub(super) app: &'a UiApp,
     pub(super) tokens: &'a Tokens,
     pub(super) locale: &'a str,
+    pub(super) live: TopChromeLiveViews,
 }
 
 pub(super) struct Tier2ActionInput<'a> {

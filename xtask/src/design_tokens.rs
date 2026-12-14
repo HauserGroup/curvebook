@@ -6,10 +6,10 @@ use std::fs;
 use std::path::Path;
 
 use crate::rust_lex::{
-    RustLexer, Tok, TokKind, blank_comments_and_literals, find_fn_body_braces, find_matching_delim, is_ident_byte, mask_cfg_test_items,
-    tokenize_blanked_code,
+    CfgTestSubmoduleCache, RustLexer, Tok, TokKind, blank_comments_and_literals, find_fn_body_braces, find_matching_delim, is_ident_byte,
+    mask_cfg_test_items, split_top_level_delim, strip_trailing_as_cast, tokenize_blanked_code, unwrap_outer_parens,
 };
-use crate::scan_util::line_of;
+use crate::scan_util::{line_of, words_has};
 
 pub const MAX_RAW_COLORS: usize = 52;
 pub const MAX_RAW_SIZE_PAIRS: usize = 169;
@@ -32,10 +32,6 @@ const COLOR32_CTORS: &str = "from_rgb from_rgba_unmultiplied from_rgba_premultip
 const COLOR32_CONSTS: &str = "WHITE BLACK RED GREEN BLUE YELLOW CYAN MAGENTA GRAY LIGHT_GRAY DARK_GRAY LIGHT_RED DARK_RED LIGHT_GREEN DARK_GREEN LIGHT_BLUE DARK_BLUE LIGHT_YELLOW GOLD BROWN KHAKI ORANGE PURPLE PLACEHOLDER";
 const RGBA8_CTORS: &str = "rgb rgba";
 const VEC2_CTORS: &str = "new splat";
-
-fn has_word(list: &str, needle: &str) -> bool {
-    list.split_ascii_whitespace().any(|w| w == needle)
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DesignTokenScanReport {
@@ -61,9 +57,13 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
         [flag] if flag == "--verbose" => true,
         _ => return Err(String::from("usage: cargo xtask design-tokens [--verbose]")),
     };
+    let mut cfg_test_cache = CfgTestSubmoduleCache::default();
     let mut sources = Vec::new();
     for rel in crate::repo_files(root)? {
-        if (rel.starts_with(UI_SRC_PREFIX) || rel.starts_with(CHART_SRC_PREFIX)) && rel.ends_with(".rs") {
+        if (rel.starts_with(UI_SRC_PREFIX) || rel.starts_with(CHART_SRC_PREFIX))
+            && rel.ends_with(".rs")
+            && !cfg_test_cache.is_cfg_test_only_submodule(root, &rel)
+        {
             sources.push((rel.clone(), fs::read_to_string(root.join(&rel)).map_err(|e| format!("read {rel}: {e}"))?));
         }
     }
@@ -85,7 +85,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
 pub fn scan_sources(sources: &[(String, String)]) -> DesignTokenScanReport {
     let mut report = DesignTokenScanReport::default();
     for (rel, content) in sources {
-        if rel.ends_with("/tests.rs") || rel.contains("/tests/") || has_word(EXEMPT_FILES, rel) {
+        if words_has(EXEMPT_FILES, rel) {
             continue;
         }
         let blanked = blank_comments_and_literals(content);
@@ -102,7 +102,7 @@ pub fn scan_sources(sources: &[(String, String)]) -> DesignTokenScanReport {
             std::iter::once(0).chain(prod_code.as_bytes().iter().enumerate().filter_map(|(i, &b)| (b == b'\n').then_some(i + 1))).collect();
         let toks = tokenize_blanked_code(&prod_code);
         if rel.starts_with(CHART_SRC_PREFIX) {
-            if !has_word(CHART_EXEMPT_FILES, rel) {
+            if !words_has(CHART_EXEMPT_FILES, rel) {
                 let n = count_chart_style_literals(&prod_code, &toks, &line_starts, &exempt_lines);
                 if n > 0 {
                     report.chart_style_literals += n;
@@ -114,7 +114,7 @@ pub fn scan_sources(sources: &[(String, String)]) -> DesignTokenScanReport {
         let (file_colors, tokens_mod_colors) = count_color_calls(&prod_code, &raw_prod, &toks, &line_starts, &exempt_lines, rel == TOKENS_MOD_REL);
         let file_sizes = count_raw_size_calls(&prod_code, &toks, &line_starts, &exempt_lines);
         find_raw_font_sizes(rel, &prod_code, &toks, &line_starts, &exempt_lines, &mut report.raw_font_sizes);
-        if !has_word(POPUP_PRIMITIVE_FILES, rel) {
+        if !words_has(POPUP_PRIMITIVE_FILES, rel) {
             find_unconstrained_area_popups(rel, &prod_code, &toks, &line_starts, &popup_exempt_lines, &mut report.unconstrained_area_popups);
         }
         let in_ui_kit = rel.starts_with(UI_KIT_DIR_PREFIX);
@@ -430,7 +430,7 @@ fn count_color_calls(
             && matches!(toks.get(i + 1).map(|t| t.kind), Some(TokKind::ColonColon))
             && let Some(Tok { kind: TokKind::Ident(member), end: member_end, .. }) = toks.get(i + 2).copied()
         {
-            let is_ctor = (head == "Color32" && has_word(COLOR32_CTORS, member)) || (head == "Rgba8" && has_word(RGBA8_CTORS, member));
+            let is_ctor = (head == "Color32" && words_has(COLOR32_CTORS, member)) || (head == "Rgba8" && words_has(RGBA8_CTORS, member));
             if is_ctor && let Some(Tok { kind: TokKind::LParen, start: open_pos, .. }) = toks.get(i + 3).copied() {
                 let body_opt = balanced_body(code, open_pos, b'(', b')');
                 let has_lit =
@@ -439,7 +439,7 @@ fn count_color_calls(
                 i += 4;
                 continue;
             }
-            if head == "Color32" && has_word(COLOR32_CONSTS, member) {
+            if head == "Color32" && words_has(COLOR32_CONSTS, member) {
                 record(is_call_exempt(line_starts, exempt_lines, toks[i].start, member_end.saturating_sub(1)), true);
                 i += 3;
                 continue;
@@ -469,7 +469,7 @@ fn count_raw_size_calls(code: &str, toks: &[Tok<'_>], line_starts: &[usize], exe
         };
         let (delim, open_pos, is_struct, step) = if head == "Vec2"
             && matches!(toks.get(i + 1).map(|t| t.kind), Some(TokKind::ColonColon))
-            && matches!(toks.get(i + 2).map(|t| t.kind), Some(TokKind::Ident(m)) if has_word(VEC2_CTORS, m))
+            && matches!(toks.get(i + 2).map(|t| t.kind), Some(TokKind::Ident(m)) if words_has(VEC2_CTORS, m))
             && let Some(Tok { kind: TokKind::LParen, start, .. }) = toks.get(i + 3).copied()
         {
             ((b'(', b')'), start, false, 4)
@@ -522,7 +522,7 @@ fn find_raw_font_sizes(rel: &str, code: &str, toks: &[Tok<'_>], line_starts: &[u
         {
             if let Some((body, end)) = balanced_body(code, open_pos, b'(', b')')
                 && !is_call_exempt(line_starts, exempt_lines, toks[i].start, end)
-                && comma_segments(body).len() == 1
+                && split_top_level_delim(body, b',').len() == 1
                 && has_nonzero_literal(body, false)
             {
                 let line = line_of(line_starts, toks[i].start);
@@ -558,36 +558,16 @@ fn has_numeric_token(s: &str) -> bool {
     b.iter().enumerate().any(|(i, &c)| c.is_ascii_digit() && !(i > 0 && is_ident_byte(b[i - 1])))
 }
 
-fn strip_outer_parens(s: &str) -> Option<&str> {
-    (s.starts_with('(') && find_matching_delim(s.as_bytes(), 0, b'(', b')') == Some(s.len() - 1)).then(|| s.get(1..s.len() - 1)).flatten()
-}
-
-fn strip_trailing_as_cast(s: &str) -> Option<&str> {
-    let (b, mut depth, mut last_as) = (s.as_bytes(), 0usize, None);
-    for (i, &c) in b.iter().enumerate() {
-        match c {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
-            b'a' if depth == 0
-                && b.get(i + 1) == Some(&b's')
-                && (i == 0 || !is_ident_byte(b[i - 1]))
-                && b.get(i + 2).is_none_or(|&n| !is_ident_byte(n)) =>
-            {
-                last_as = Some(i)
-            }
-            _ => {}
-        }
-    }
-    let pos = last_as?;
-    let rhs = s.get(pos + 2..)?.trim();
-    (!rhs.is_empty() && rhs.bytes().all(is_ident_byte)).then(|| s.get(..pos).map(str::trim)).flatten()
-}
-
 fn parse_numeric_literal(part: &str) -> Option<f64> {
     const SUFFIXES: &str = "_f32 f32 _f64 f64 _u8 u8 _u16 u16 _u32 u32 _i32 i32 _usize usize";
     let mut t = part.trim();
-    while let Some(inner) = strip_outer_parens(t).or_else(|| strip_trailing_as_cast(t)).or_else(|| t.strip_prefix(['-', '+'])) {
-        t = inner.trim();
+    loop {
+        let u = unwrap_outer_parens(t);
+        let next = strip_trailing_as_cast(u).or_else(|| u.strip_prefix(['-', '+'])).map_or(u, str::trim);
+        if next == t {
+            break;
+        }
+        t = next;
     }
     if let Some(stem) = SUFFIXES.split_ascii_whitespace().find_map(|sfx| t.strip_suffix(sfx)) {
         t = stem;
@@ -604,7 +584,7 @@ fn parse_numeric_literal(part: &str) -> Option<f64> {
 }
 
 fn has_nonzero_literal(body: &str, is_struct: bool) -> bool {
-    comma_segments(body).into_iter().any(|seg| {
+    split_top_level_delim(body, b',').into_iter().any(|seg| {
         let t = seg.trim();
         !(is_struct && (t.is_empty() || t.starts_with("..")))
             && parse_numeric_literal(if is_struct { t.split_once(':').map_or(t, |(_, r)| r) } else { t }).is_some_and(|v| v.abs() > 0.0)
@@ -622,29 +602,6 @@ fn find_fn_span(code: &str, toks: &[Tok<'_>], fn_name: &str) -> Option<(usize, u
         }
     }
     None
-}
-
-fn comma_segments(body: &str) -> Vec<&str> {
-    let (mut depth, mut start, mut out) = (0usize, 0usize, Vec::new());
-    for (idx, ch) in body.char_indices() {
-        match ch {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                if let Some(s) = body.get(start..idx) {
-                    out.push(s);
-                }
-                start = idx + 1;
-            }
-            _ => {}
-        }
-    }
-    if let Some(tail) = body.get(start..)
-        && !tail.trim().is_empty()
-    {
-        out.push(tail);
-    }
-    out
 }
 
 struct BlueVarTracker<'a> {
@@ -731,7 +688,7 @@ fn collect_rhs_tuple_slot_blues(
             continue;
         }
         if let Some((body, _)) = balanced_body(code, t.start, b'(', b')') {
-            let elems = comma_segments(body);
+            let elems = split_top_level_delim(body, b',');
             if elems.len() == arity {
                 found_tuple = true;
                 for (slot, elem) in elems.iter().enumerate() {
@@ -771,7 +728,7 @@ fn update_blue_var_from_let<'a>(code: &'a str, toks: &[Tok<'a>], i: usize, blue_
     if toks.get(i + 1).map(|t| t.kind) == Some(TokKind::LParen)
         && let Some((lhs_body, _)) = balanced_body(code, toks[i + 1].start, b'(', b')')
     {
-        let lhs_elems = comma_segments(lhs_body);
+        let lhs_elems = split_top_level_delim(lhs_body, b',');
         if lhs_elems.len() >= 2 {
             let mut slot_blues = vec![false; lhs_elems.len()];
             let matched = collect_rhs_tuple_slot_blues(code, toks, rhs, lhs_elems.len(), blue_vars, &mut slot_blues);
@@ -814,7 +771,7 @@ fn check_ident_blue_usage<'a>(code: &str, toks: &[Tok<'a>], i: usize, head: &str
             _ => None,
         };
         if let Some(idx) = bad_arg_idx {
-            let args = comma_segments(body);
+            let args = split_top_level_delim(body, b',');
             if let Some(expr) = args.get(idx)
                 && expr_has_blue_text_token_or_var(code, toks, expr, blue_vars)
             {
@@ -844,7 +801,7 @@ fn check_ident_blue_usage<'a>(code: &str, toks: &[Tok<'a>], i: usize, head: &str
         && let Some(Tok { kind: TokKind::LParen, start: open_pos, .. }) = toks.get(i + 1).copied()
         && let Some((body, close_off)) = balanced_body(code, open_pos, b'(', b')')
     {
-        let args = comma_segments(body);
+        let args = split_top_level_delim(body, b',');
         let check_arg = |idx: usize| args.get(idx).is_some_and(|e| expr_has_blue_text_token_or_var(code, toks, e, blue_vars));
         let flagged = match head {
             "multi_text_style" => check_arg(2),
@@ -866,7 +823,7 @@ fn check_ident_blue_usage<'a>(code: &str, toks: &[Tok<'a>], i: usize, head: &str
         && let Some((body, close_off)) = balanced_body(code, open_pos, b'{', b'}')
     {
         let target_field = if head == "FooterChipSpec" { "accent_override" } else { "color" };
-        let flagged = comma_segments(body).into_iter().any(|seg| {
+        let flagged = split_top_level_delim(body, b',').into_iter().any(|seg| {
             seg.split_once(':').is_some_and(|(lhs, rhs)| lhs.trim() == target_field && expr_has_blue_text_token_or_var(code, toks, rhs, blue_vars))
         });
         let msg = if flagged {
@@ -929,7 +886,7 @@ fn find_unauthorized_blue_text(
             if let Some(idx) = bad_arg_idx
                 && let Some((body, close_off)) = balanced_body(code, open_pos, b'(', b')')
             {
-                let args = comma_segments(body);
+                let args = split_top_level_delim(body, b',');
                 if (method != "text" || args.len() >= 5)
                     && let Some(expr) = args.get(idx)
                     && expr_has_blue_text_token_or_var(code, toks, expr, &blue_vars)
@@ -987,7 +944,7 @@ mod tests {
         let report = scan_sources(&[
             (String::from("crates/ui-egui/src/egui_shell/sample.rs"), widget.to_owned()),
             (String::from("crates/ui-egui/src/theme.rs"), String::from("fn s() { let _ = Rgba8::rgb(1,2,3); }")),
-            (String::from("crates/ui-egui/src/dialogs/tests.rs"), String::from("fn f() { let _ = Rgba8::rgb(9,9,9); }")),
+            (String::from("crates/ui-egui/src/dialogs/tests.rs"), String::from("#[cfg(test)] fn f() { let _ = Rgba8::rgb(9,9,9); }")),
             (String::from(TOKENS_MOD_REL), tokens_src.to_owned()),
         ]);
         assert_eq!((report.raw_colors, report.raw_size_pairs, report.tokens_mod_raw_colors, report.invalid_exemptions.len()), (5, 7, 4, 1));

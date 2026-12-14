@@ -2,9 +2,10 @@
 
 use std::collections::BTreeMap;
 
+use curvebook_format::prism::schema::parse_elapsed_hms_to_unit;
 use serde_json::Value;
 
-use super::diagnostics::{ArchiveSourceMaps, run_archive_analysis_diagnostics};
+use super::diagnostics::{ArchiveDiagnosticsContext, ArchiveSourceMaps, run_archive_analysis_diagnostics};
 use crate::observe::{ObservedArchiveCache, file_name_ci};
 use crate::report::EnginePipelineSummary;
 use crate::{bump_count, bump_key};
@@ -187,7 +188,15 @@ pub(super) fn verify_archive_data_layer_and_analyses(
 
     // Step 7: `.prism` cached-result diagnostic comparison per `analysisClass`.
     let source_maps = ArchiveSourceMaps { data_uid_to_sheet_id: &data_uid_to_sheet_id, data_set_positions: &data_set_positions };
-    run_archive_analysis_diagnostics(&mut zip_index, &id_index, observed_cache, &doc_index, &source_maps, &report.document, record_id, pipeline);
+    let diag_ctx = ArchiveDiagnosticsContext {
+        id_index: &id_index,
+        observed_cache,
+        doc_index: &doc_index,
+        source_maps: &source_maps,
+        imported_doc: &report.document,
+        record_id,
+    };
+    run_archive_analysis_diagnostics(&mut zip_index, &diag_ctx, pipeline);
 }
 
 fn load_opt_dataset_for_check(
@@ -548,41 +557,6 @@ fn parse_ext_cell_for_check(
         cell.excluded = true;
     }
     cell
-}
-
-fn elapsed_unit_seconds_factor(unit_label: &str) -> f64 {
-    match unit_label.trim().to_ascii_lowercase().as_str() {
-        "ms" | "msec" | "millisecond" | "milliseconds" => 0.001,
-        "s" | "sec" | "secs" | "second" | "seconds" => 1.0,
-        "m" | "min" | "mins" | "minute" | "minutes" => 60.0,
-        "h" | "hr" | "hrs" | "hour" | "hours" => 3_600.0,
-        "d" | "day" | "days" => 86_400.0,
-        "wk" | "wks" | "week" | "weeks" => 604_800.0,
-        _ => 3_600.0,
-    }
-}
-
-fn parse_elapsed_hms_to_unit(raw: &str, unit_label: &str) -> Option<f64> {
-    let trimmed = raw.trim();
-    let (neg, body) = match trimmed.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
-    };
-    let mut parts = body.split(':');
-    let (h_str, m_str, s_str) = (parts.next()?, parts.next()?, parts.next()?);
-    if parts.next().is_some() {
-        return None;
-    }
-    let hours: u64 = h_str.parse().ok()?;
-    let mins: u64 = m_str.parse().ok()?;
-    let secs: f64 = s_str.parse().ok()?;
-    if mins >= 60 || !secs.is_finite() || !(0.0..60.0).contains(&secs) {
-        return None;
-    }
-    let total_secs = (hours as f64) * 3_600.0 + (mins as f64) * 60.0 + secs;
-    let signed = if neg { -total_secs } else { total_secs };
-    let val = signed / elapsed_unit_seconds_factor(unit_label);
-    val.is_finite().then_some(val)
 }
 
 fn floats_close_1e12(a: f64, b: f64) -> bool {

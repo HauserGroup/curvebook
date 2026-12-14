@@ -5,7 +5,6 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::indexing_slicing)]
 
-pub mod cache;
 pub mod emf;
 pub mod jpg;
 pub mod png;
@@ -13,8 +12,6 @@ pub mod rasterizer;
 pub mod tiff;
 
 use serde::{Deserialize, Serialize};
-
-pub use cache::{DEFAULT_FRAME_CACHE_BUDGET_BYTES, FrameCache, FrameCacheKey};
 
 pub use emf::{
     MAX_EMF_OUTPUT_BYTES, MAX_EMF_PRIMITIVES, encode_emf, encode_emf_with_raster, encode_emf_with_raster_and_typography, encode_emf_with_typography,
@@ -35,6 +32,33 @@ pub struct RenderTargetSpec {
     pub width_px: u32,
     pub height_px: u32,
     pub dpi: u16,
+}
+
+/// Compute the axis-aligned bounding box in points of a cropped rectangle `vis`
+/// rotated by `rotation_deg` degrees clockwise around the center of `bounds`.
+#[must_use]
+pub(crate) fn rotated_cropped_aabb_pt(bounds: curvebook_chart::RectPt, vis: curvebook_chart::RectPt, rotation_deg: f64) -> curvebook_chart::RectPt {
+    let cx = bounds.x + 0.5 * bounds.width;
+    let cy = bounds.y + 0.5 * bounds.height;
+    let (sin_t, cos_t) = rotation_deg.to_radians().sin_cos();
+
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for vx in [vis.x, vis.right()] {
+        for vy in [vis.y, vis.bottom()] {
+            let dx = vx - cx;
+            let dy = vy - cy;
+            let wx = cx + dx * cos_t - dy * sin_t;
+            let wy = cy + dx * sin_t + dy * cos_t;
+            min_x = min_x.min(wx);
+            max_x = max_x.max(wx);
+            min_y = min_y.min(wy);
+            max_y = max_y.max(wy);
+        }
+    }
+    curvebook_chart::RectPt::new(min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0))
 }
 
 #[cfg(test)]

@@ -697,13 +697,13 @@ pub fn adjust_p_values(raw_p: &[f64], procedure: MultiplicityProcedure, threshol
     }
 }
 
-/// Fallibly adjust a family of raw *p*-values, rejecting ANOVA-only comparison procedures.
+/// Validate that `procedure` is a raw *p*-value adjustment procedure (rejecting ANOVA-only
+/// pairwise/post-hoc procedures that require group means, variance estimates, or rank sums).
 ///
-/// Rejects `TukeyKramer`, `NewmanKeuls`, `Duncan`, `Scheffe`, `Dunnett`, `DunnettT3`, `GamesHowell`,
-/// `DunnRankSum`, `LinearTrend`, and `TamhaneT2` with [`StatsError::IncompatibleAnalysisSpec`]
-/// because those procedures depend on group means, sample sizes, variance estimates, or rank sums
-/// rather than a standalone family of *p*-values (Hsu 1996; Benjamini, Krieger & Yekutieli 2006).
-pub fn try_adjust_p_values(raw_p: &[f64], procedure: MultiplicityProcedure, threshold: f64) -> Result<(Vec<f64>, bool), StatsError> {
+/// # Errors
+/// Returns [`StatsError::IncompatibleAnalysisSpec`] for `TukeyKramer`, `NewmanKeuls`, `Duncan`,
+/// `Scheffe`, `Dunnett`, `DunnettT3`, `GamesHowell`, `DunnRankSum`, `LinearTrend`, and `TamhaneT2`.
+pub fn validate_raw_p_procedure(procedure: MultiplicityProcedure) -> Result<(), StatsError> {
     match procedure {
         MultiplicityProcedure::TukeyKramer
         | MultiplicityProcedure::NewmanKeuls
@@ -717,8 +717,29 @@ pub fn try_adjust_p_values(raw_p: &[f64], procedure: MultiplicityProcedure, thre
         | MultiplicityProcedure::TamhaneT2 => Err(StatsError::IncompatibleAnalysisSpec {
             expected: "raw p-value multiplicity procedure (None, Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, BenjaminiHochbergFdr, BenjaminiYekutieliFdr, or TwoStageBkyFdr)",
         }),
-        _ => Ok(adjust_p_values(raw_p, procedure, threshold)),
+        MultiplicityProcedure::None
+        | MultiplicityProcedure::FisherLsd
+        | MultiplicityProcedure::Sidak
+        | MultiplicityProcedure::Bonferroni
+        | MultiplicityProcedure::HolmSidak
+        | MultiplicityProcedure::HolmBonferroni
+        | MultiplicityProcedure::Hochberg
+        | MultiplicityProcedure::Hommel
+        | MultiplicityProcedure::BenjaminiHochbergFdr
+        | MultiplicityProcedure::BenjaminiYekutieliFdr
+        | MultiplicityProcedure::TwoStageBkyFdr => Ok(()),
     }
+}
+
+/// Fallibly adjust a family of raw *p*-values, rejecting ANOVA-only comparison procedures.
+///
+/// Rejects `TukeyKramer`, `NewmanKeuls`, `Duncan`, `Scheffe`, `Dunnett`, `DunnettT3`, `GamesHowell`,
+/// `DunnRankSum`, `LinearTrend`, and `TamhaneT2` with [`StatsError::IncompatibleAnalysisSpec`]
+/// because those procedures depend on group means, sample sizes, variance estimates, or rank sums
+/// rather than a standalone family of *p*-values (Hsu 1996; Benjamini, Krieger & Yekutieli 2006).
+pub fn try_adjust_p_values(raw_p: &[f64], procedure: MultiplicityProcedure, threshold: f64) -> Result<(Vec<f64>, bool), StatsError> {
+    validate_raw_p_procedure(procedure)?;
+    Ok(adjust_p_values(raw_p, procedure, threshold))
 }
 
 // ============================================================================
@@ -849,7 +870,18 @@ pub fn compare_groups_pairwise(
     spec: &MultiplicitySpec,
 ) -> Result<Vec<PairwiseComparisonDetail>, StatsError> {
     let family = validate_multiplicity_family_spec(spec)?;
-    compare_groups_impl(groups, mse, df_error, spec.method.into(), family, spec.threshold, spec.threshold, spec.report_confidence_intervals)
+    compare_groups_impl(
+        groups,
+        mse,
+        df_error,
+        CompareGroupsOpts {
+            procedure: spec.method.into(),
+            family,
+            threshold: spec.threshold,
+            ci_alpha: spec.threshold,
+            report_ci: spec.report_confidence_intervals,
+        },
+    )
 }
 
 /// Compute pairwise comparisons across `groups` using `confidence` (`ci_alpha = 1 - confidence`)
@@ -864,7 +896,18 @@ pub fn compare_groups_pairwise_with_confidence(
 ) -> Result<Vec<PairwiseComparisonDetail>, StatsError> {
     let family = validate_multiplicity_family_spec(spec)?;
     let sig_alpha = spec.effective_significance_alpha(confidence.alpha());
-    compare_groups_impl(groups, mse, df_error, spec.method.into(), family, sig_alpha, confidence.alpha(), spec.report_confidence_intervals)
+    compare_groups_impl(
+        groups,
+        mse,
+        df_error,
+        CompareGroupsOpts {
+            procedure: spec.method.into(),
+            family,
+            threshold: sig_alpha,
+            ci_alpha: confidence.alpha(),
+            report_ci: spec.report_confidence_intervals,
+        },
+    )
 }
 
 /// Compute pairwise comparisons with explicit [`MultiplicityProcedure`].
@@ -888,7 +931,7 @@ pub fn compare_groups_with_procedure(
         MultiplicityProcedure::Dunnett { control_column } => MultiplicityFamilySelection::ControlVsAll(control_column),
         _ => MultiplicityFamilySelection::AllPairs,
     };
-    compare_groups_impl(groups, mse, df_error, procedure, family, threshold, threshold, report_ci)
+    compare_groups_impl(groups, mse, df_error, CompareGroupsOpts { procedure, family, threshold, ci_alpha: threshold, report_ci })
 }
 
 /// Compute pairwise comparisons with explicit [`MultiplicityProcedure`], constructing confidence
@@ -907,20 +950,25 @@ pub fn compare_groups_with_confidence(
         MultiplicityProcedure::Dunnett { control_column } => MultiplicityFamilySelection::ControlVsAll(control_column),
         _ => MultiplicityFamilySelection::AllPairs,
     };
-    compare_groups_impl(groups, mse, df_error, procedure, family, threshold, confidence.alpha(), report_ci)
+    compare_groups_impl(groups, mse, df_error, CompareGroupsOpts { procedure, family, threshold, ci_alpha: confidence.alpha(), report_ci })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+struct CompareGroupsOpts<'a> {
+    procedure: MultiplicityProcedure,
+    family: MultiplicityFamilySelection<'a>,
+    threshold: f64,
+    ci_alpha: f64,
+    report_ci: bool,
+}
+
 fn compare_groups_impl(
     groups: &[GroupComparisonInput],
     mse: f64,
     df_error: f64,
-    procedure: MultiplicityProcedure,
-    family: MultiplicityFamilySelection<'_>,
-    threshold: f64,
-    ci_alpha: f64,
-    report_ci: bool,
+    opts: CompareGroupsOpts<'_>,
 ) -> Result<Vec<PairwiseComparisonDetail>, StatsError> {
+    let CompareGroupsOpts { procedure, family, threshold, ci_alpha, report_ci } = opts;
     let k = groups.len();
     if k < 2 {
         return Ok(Vec::new());
@@ -1022,7 +1070,7 @@ fn compare_groups_impl(
         | MultiplicityProcedure::FisherLsd
         | MultiplicityProcedure::BenjaminiHochbergFdr
         | MultiplicityProcedure::BenjaminiYekutieliFdr
-        | MultiplicityProcedure::TwoStageBkyFdr => compare_pooled_or_fdr(groups, mse, df_error, procedure, family, threshold, ci_alpha, report_ci),
+        | MultiplicityProcedure::TwoStageBkyFdr => compare_pooled_or_fdr(groups, mse, df_error, opts),
     }
 }
 
@@ -1035,17 +1083,13 @@ pub(crate) fn zero_se_stat_p(diff: f64, signed: bool) -> (f64, f64) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn compare_pooled_or_fdr(
     groups: &[GroupComparisonInput],
     mse: f64,
     df_error: f64,
-    procedure: MultiplicityProcedure,
-    family: MultiplicityFamilySelection<'_>,
-    threshold: f64,
-    ci_alpha: f64,
-    report_ci: bool,
+    opts: CompareGroupsOpts<'_>,
 ) -> Result<Vec<PairwiseComparisonDetail>, StatsError> {
+    let CompareGroupsOpts { procedure, family, threshold, ci_alpha, report_ci } = opts;
     let pair_indices = resolve_group_pair_indices(groups, family)?;
     let m = pair_indices.len();
     if m == 0 {

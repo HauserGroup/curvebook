@@ -185,3 +185,36 @@ fn i6_ellipsis_toggle_eponym_and_palette_verbatim_labels() -> Result<(), String>
     }
     Ok(())
 }
+
+#[test]
+fn issue_390_catalog_tsv_field_labels_have_no_trailing_colons() -> Result<(), String> {
+    // Only full prose sentences introducing a following list/error message may end with a colon.
+    const ALLOWED_PROSE_COLON_KEYS: &[&str] = &[
+        "export.archive.dropped_heading",
+        "export.csv.existing_body",
+        "export.pzfx.dropped_heading",
+        "gallery.layout_limit_placed",
+        "welcome.sample.load_failed",
+    ];
+    let catalog = include_str!("../../locales/catalog.tsv");
+    let mut violations = Vec::new();
+    for (line_no, line) in catalog.lines().enumerate().skip(1) {
+        let mut cols = line.split('\t');
+        let Some(key) = cols.next() else {
+            continue;
+        };
+        if ALLOWED_PROSE_COLON_KEYS.contains(&key) {
+            continue;
+        }
+        for (col_idx, val) in cols.enumerate() {
+            let trimmed = val.trim();
+            if trimmed.ends_with(':') || trimmed.ends_with('：') {
+                violations.push(format!("line {} `{key}` col[{col_idx}] ends with colon: `{trimmed}`", line_no + 1));
+            }
+        }
+    }
+    if !violations.is_empty() {
+        return Err(format!("catalog.tsv trailing-colon violations ({}):\n{}", violations.len(), violations.join("\n")));
+    }
+    Ok(())
+}

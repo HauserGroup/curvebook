@@ -1,5 +1,7 @@
 //! Modal inspection recorders, modal buttons/tabs, scrolled modal shell, link buttons, and analysis footers.
 
+use curvebook_math::SafeClamp;
+
 use super::{
     ActionRank, ButtonRole, ButtonSpec, ButtonWidth, Color32, Context, ControlEnablement, CornerRadius, FontId, FrameInspectEntryInput,
     FrameInspectMeta, ModalCaptureReport, ModalCaptureSpec, Pos2, Response, Role, ScrollBarVisibility, Sense, Stroke, StrokeKind, Tokens,
@@ -107,16 +109,18 @@ pub(in crate::egui_shell) fn modal_button(ui: &mut Ui, meta: &mut FrameInspectMe
     resp
 }
 
-/// Draw a dashed 4 pt / 3 pt rectangular outline around `rect` (used for High Contrast unfocused emphasis).
-pub(in crate::egui_shell) fn paint_dashed_rect_stroke(painter: &egui::Painter, rect: egui::Rect, stroke: Stroke) {
-    let r = rect.shrink(stroke.width * 0.5);
-    if r.width() <= 0.0 || r.height() <= 0.0 {
+/// Draw a dashed rectangular outline around `rect` with configurable `dash_len` and `gap_len`.
+pub(in crate::egui_shell) fn paint_dashed_rect(painter: &egui::Painter, rect: egui::Rect, stroke: Stroke, dash_len: f32, gap_len: f32) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
     }
-    let dash = 4.0_f32;
-    let step = dash + 3.0_f32;
-    let edges =
-        [(r.left_top(), r.right_top()), (r.right_top(), r.right_bottom()), (r.right_bottom(), r.left_bottom()), (r.left_bottom(), r.left_top())];
+    let step = (dash_len + gap_len).max(2.0);
+    let edges = [
+        (rect.left_top(), rect.right_top()),
+        (rect.right_top(), rect.right_bottom()),
+        (rect.right_bottom(), rect.left_bottom()),
+        (rect.left_bottom(), rect.left_top()),
+    ];
     for (p0, p1) in edges {
         let delta = p1 - p0;
         let len = delta.length();
@@ -126,11 +130,16 @@ pub(in crate::egui_shell) fn paint_dashed_rect_stroke(painter: &egui::Painter, r
         let dir = delta / len;
         let mut t = 0.0_f32;
         while t < len {
-            let t1 = (t + dash).min(len);
+            let t1 = (t + dash_len).min(len);
             painter.line_segment([p0 + dir * t, p0 + dir * t1], stroke);
             t += step;
         }
     }
+}
+
+/// Draw a dashed 4 pt / 3 pt rectangular outline around `rect` (used for High Contrast unfocused emphasis).
+pub(in crate::egui_shell) fn paint_dashed_rect_stroke(painter: &egui::Painter, rect: egui::Rect, stroke: Stroke) {
+    paint_dashed_rect(painter, rect.shrink(stroke.width * 0.5), stroke, 4.0, 3.0);
 }
 
 /// Render a borderless underline tab button of width `width_pt` with active `2.0 pt` accent underline.
@@ -436,6 +445,56 @@ impl<'a> ModalShellSpec<'a> {
             header_bottom_space: 4.0,
             post_header_space: 0.0,
         }
+    }
+
+    /// Construct a centered, responsive dialog preset with pinned header/footer, close-X button,
+    /// and vertical body scrolling (`CB-913`).
+    #[must_use]
+    pub(in crate::egui_shell) fn analysis_dialog(ctx: &Context, widget_id: &'a str, title: &'a str, max_width_pt: f32, max_height_pt: f32) -> Self {
+        let screen = ctx.content_rect();
+        let modal_w = (screen.width() - 24.0).clamp_or_lo(280.0, max_width_pt);
+        let modal_h = (screen.height() - 24.0).clamp_or_lo(240.0, max_height_pt);
+        let inner_w = (modal_w - 24.0).max(240.0);
+        let inner_h = (modal_h - 24.0).max(180.0);
+        let mut spec = Self::new(egui::Id::unique(("analysis_dialog", widget_id)), widget_id, title);
+        spec.scroll_id_salt = Some(egui::Id::unique(("analysis_dialog_scroll", widget_id)));
+        spec.min_size = Vec2::new(inner_w, inner_h);
+        spec.max_size = Vec2::new(inner_w, inner_h);
+        spec.constrain_to_screen = true;
+        spec.show_close_x = true;
+        spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: false, gutter_pt: 18.0, always_visible: false };
+        spec.fill_scroll_height = true;
+        spec.use_window_frame = true;
+        spec.footer_reserve_pt = 42.0;
+        spec.footer_separator = true;
+        spec.post_header_space = 4.0;
+        spec
+    }
+
+    /// Attach an optional status banner below the dialog header.
+    #[must_use]
+    pub(in crate::egui_shell) fn with_banner(mut self, banner: Option<&'a str>, widget_id: &'a str) -> Self {
+        self.banner = banner;
+        self.banner_widget_id = widget_id;
+        self
+    }
+
+    /// Toggle whether the modal shell wraps its body in a vertical scroll container.
+    #[must_use]
+    pub(in crate::egui_shell) fn with_body_scroll(mut self, use_body_scroll: bool) -> Self {
+        self.scroll_mode = if use_body_scroll {
+            ModalScrollMode::Vertical { drag_scroll: false, gutter_pt: 18.0, always_visible: false }
+        } else {
+            ModalScrollMode::None
+        };
+        self
+    }
+
+    /// Override the footer height reserved below the dialog body.
+    #[must_use]
+    pub(in crate::egui_shell) fn with_footer_reserve(mut self, footer_reserve_pt: f32) -> Self {
+        self.footer_reserve_pt = footer_reserve_pt.max(36.0);
+        self
     }
 }
 

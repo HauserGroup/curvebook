@@ -648,11 +648,8 @@ fn write_xy_x_dataset(ctx: &mut ExportCtx<'_>, xy: &XyTable, sheet_id: &str, csv
             let x_subs = xy.x_mode.subcolumn_count();
             let (fmt, emit_subs) = if x_subs >= 2 { ("y_errorBar", 2) } else { ("y_single", 1) };
             let title = if let XColumnMode::DateOrElapsedTime { unit_label } = &xy.x_mode {
-                ctx.warnings.push(ImportWarning::new(
-                    ImportWarningKind::CoercedValue,
-                    sheet_id,
-                    "elapsed X column exported as numeric values because its coordinates cannot be represented at millisecond precision",
-                ));
+                // Elapsed-X numeric fallback is already reported via `preflight_archive_export`
+                // -> `push_preflight_warnings` (`CB-811`).
                 let unit = unit_label.trim();
                 if unit.is_empty() { encode_rich_text_value(&xy.x_title) } else { encode_rich_text_value(&format!("{} ({unit})", xy.x_title)) }
             } else {
@@ -714,14 +711,19 @@ fn write_dataset_columns_json(
         let subs = col.subcolumn_count().max(1);
         total_width = total_width.saturating_add(subs);
 
-        let mut warned_zero_cv = false;
-        let mut warned_overflow = false;
-        let mut max_frac = vec![0_usize; subs];
-        let need_infer = col.display_decimals.is_none();
+        let mut acc = YMetaAccumulator {
+            max_frac: vec![0_usize; subs],
+            warned_zero_cv: false,
+            warned_overflow: false,
+            need_infer: col.display_decimals.is_none(),
+        };
 
         for row in &col.cells {
-            inspect_y_row_for_meta(row, subs, transform, csv_opts, need_infer, &mut max_frac, &mut warned_zero_cv, &mut warned_overflow);
+            inspect_y_row_for_meta(row, subs, transform, csv_opts, &mut acc);
         }
+        let max_frac = acc.max_frac;
+        let warned_zero_cv = acc.warned_zero_cv;
+        let warned_overflow = acc.warned_overflow;
         if warned_zero_cv {
             ctx.warnings.push(ImportWarning::new(
                 ImportWarningKind::CoercedValue,
@@ -795,17 +797,18 @@ fn record_cell_frac(max_frac: &mut [usize], slot: usize, cell: Option<&Cell>, cs
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn inspect_y_row_for_meta(
-    row: &[Cell],
-    subs: usize,
-    transform: ExportSubcolTransform,
-    csv_opts: &CsvOptions,
+struct YMetaAccumulator {
+    max_frac: Vec<usize>,
+    warned_zero_cv: bool,
+    warned_overflow: bool,
     need_infer: bool,
-    max_frac: &mut [usize],
-    warned_zero_cv: &mut bool,
-    warned_overflow: &mut bool,
-) {
+}
+
+fn inspect_y_row_for_meta(row: &[Cell], subs: usize, transform: ExportSubcolTransform, csv_opts: &CsvOptions, acc: &mut YMetaAccumulator) {
+    let need_infer = acc.need_infer;
+    let max_frac = &mut acc.max_frac;
+    let warned_zero_cv = &mut acc.warned_zero_cv;
+    let warned_overflow = &mut acc.warned_overflow;
     match transform {
         ExportSubcolTransform::Direct => {
             for s in 0..subs {

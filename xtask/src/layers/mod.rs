@@ -114,8 +114,7 @@ fn walk_rs_fail_closed(root: &Path, dir: &Path, out: &mut Vec<String>, violation
         return push_hyg(violations, rel_slash(root, dir).unwrap_or_else(|_| dir.display().to_string()), 1, "io-error", "unreadable directory");
     };
     for path in entries {
-        let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if matches!(fname, "target" | "dist" | "corpus") || fname.starts_with('.') {
+        if crate::scan_util::skip_workspace_dir(root, &path) {
             continue;
         }
         let rel = rel_slash(root, &path).unwrap_or_else(|_| path.display().to_string());
@@ -163,6 +162,19 @@ mod tests {
 
     fn c(name: &str, deps: &[(&str, DepKind, bool)]) -> Crate {
         Crate { name: name.into(), deps: deps.iter().map(|(n, k, w)| Dep { name: (*n).into(), kind: *k, workspace: *w }).collect() }
+    }
+
+    #[test]
+    fn source_walk_skips_only_root_output_dirs_and_cargo_target_dirs() {
+        // CB-1133: only the workspace-root `target`/`dist`/`corpus` and `CACHEDIR.TAG` target dirs are skipped.
+        let walk = TestDir::new("layers-dist-walk");
+        let raw = "pub fn f() { let _ = std::process::Command::new(\"sh\"); }\n";
+        for rel in ["crates/x/src/dist/bad.rs", "crates/x/src/corpus/bad.rs", "dist/gen.rs", "target/debug/gen.rs", "fuzz/target/debug/gen.rs"] {
+            walk.write(rel, raw);
+        }
+        walk.write("fuzz/target/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n");
+        let walk_paths: Vec<String> = check_source_hygiene(walk.path()).into_iter().map(|h| h.path).collect();
+        assert_eq!(walk_paths, ["crates/x/src/corpus/bad.rs", "crates/x/src/dist/bad.rs"]);
     }
 
     #[test]

@@ -23,8 +23,8 @@ pub(crate) use coords::{data_set_subcolumn_count, flat_index_for_coord, resolve_
 pub(super) use coords::{find_linked_region_at, selection_flat_bounds};
 
 pub(super) use input::grid_disabled_err;
-pub(crate) use input::{apply_type_text_to_x_cell, paste_text_into_active_x_cell, range_overlaps_linked_region};
 pub use input::{handle_grid_key_down, handle_grid_text_input, linked_region_for_cell, linked_region_for_cell_subcol};
+pub(crate) use input::{paste_text_into_active_x_cell, range_overlaps_linked_region};
 
 #[cfg(any(test, feature = "test-support"))]
 use coords::append_row_coords_bounded;
@@ -539,7 +539,8 @@ impl GridViewState {
             GridClipboardTarget::Cells(coords) => format_discontiguous_cells_tsv(sheet, coords, decimal_separator),
             GridClipboardTarget::XCell { row, subcol } => {
                 let opts = CsvOptions { decimal_separator, ..CsvOptions::tsv() };
-                sheet.x_or_time_cell(*row, *subcol).map_or_else(String::new, |cell| format_cell_token(cell, &opts))
+                crate::grid_view::effective_x_or_time_cell(&sheet.archetype, *row, *subcol)
+                    .map_or_else(String::new, |cell| format_cell_token(&cell, &opts))
             }
             GridClipboardTarget::WholeSheetFallback => ClipboardBundle::tsv_from_datasheet(sheet, decimal_separator)?,
         };

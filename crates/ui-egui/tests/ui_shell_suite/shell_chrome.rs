@@ -36,7 +36,6 @@ use curvebook_ui_egui::egui_shell::inspect_bridge::{
     HybridCoexistenceArbiter, HybridModalSurface, ShellAboutFrameReport, inspect_live_egui_snapshot, render_egui_shell_frame,
 };
 use curvebook_ui_egui::egui_shell::stat_anova_modal::resolve_one_way_anova_banner;
-use curvebook_ui_egui::egui_shell::top_bar_fit::{RightWidths, SearchVisibility, fit_right_group};
 use curvebook_ui_egui::egui_shell::trailing_studio::GraphStudioTab;
 use curvebook_ui_egui::egui_shell::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field};
 use curvebook_ui_egui::egui_shell::welcome_hub::WelcomeLeftMode;
@@ -596,9 +595,6 @@ fn aud_07_23_08_14_18_and_09_26_44_history_top_bar_fit_search_recents_and_palett
     views.sync_history_with_document(&doc_h);
     let exp_hist = vec![SheetId::new("s2"), SheetId::new("s3"), SheetId::new("s4")];
     assert_eq!((&views.active_sheet_history, views.history_cursor, views.can_go_forward()), (&exp_hist, 1, true));
-    let rw = RightWidths { room: 180.0, has_pinned_badge: false, switcher: 0.0, field: 176.0, icon: 48.0, gap: 6.0, trailing_extra: 56.0 };
-    let tight = fit_right_group(&rw);
-    assert!(!tight.switcher && tight.switcher_w == 0.0 && tight.search == SearchVisibility::Field);
     let mut recents = SearchRecents::default();
     recents.record(&UnifiedSearchItem {
         kind: UnifiedSearchKind::Command,
@@ -996,7 +992,14 @@ fn modal_footers_follow_cancel_secondary_primary_order_and_render_cleanly() -> T
             &["welcome.clone_modal.close", "welcome.clone_modal.apply"],
         ),
         ("ManageVariables", None, &["dialog.manage_variables"]),
-        ("Preferences", Some(|a| a.egui_views.app_modals.open_preferences(&a.shortcuts.clone(), None)), &["modal.cancel", "modal.ok"]),
+        (
+            "Preferences",
+            Some(|a| {
+                let shortcuts = a.shortcuts.clone();
+                a.egui_views.app_modals.open_preferences(&shortcuts, None);
+            }),
+            &["modal.cancel", "modal.ok"],
+        ),
         (
             "ExportFigure",
             Some(|a| a.canvas_dialogs.active_dialog = ActiveDialog::ExportFigure { sheet_id: SheetId::from("gs-xy") }),
@@ -2213,7 +2216,13 @@ fn a5_async_canvas_raster_reuses_single_worker_and_converges_on_resize_drag() ->
         |ui, meta, (app, canvas)| {
             let (tokens, mut intents) = (Tokens::get(ui.ctx()), PendingUiIntents::new());
             egui::CentralPanel::default().show(ui, |ui| {
-                let ctx = CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: false };
+                let ctx = CanvasViewContext {
+                    tokens: &tokens,
+                    enabled: true,
+                    pane_focused: true,
+                    is_secondary_split: false,
+                    preserve_inline_text_session: false,
+                };
                 let _ = render_canvas_view(ui, app, canvas, ctx, meta, &mut intents);
             });
         },
@@ -2609,17 +2618,36 @@ fn r1_s10_09_a_non_utf8_line_returns_error_without_disconnecting() -> TestRes {
 
 #[test]
 fn r1_s10_09_a_oversized_frame_emits_error_before_closing() -> TestRes {
+    use curvebook_ui_egui::control_io::MAX_PRE_AUTH_CONTROL_LINE_BYTES;
+
     let mut app = UiApp::default();
     let auth = err_s(ControlAuth::from_token("audit-r1-s10-09-token"))?;
-    let mut oversized = vec![b'a'; MAX_CONTROL_LINE_BYTES + 16];
-    oversized.push(b'\n');
+
+    // Pre-auth frames are capped at MAX_PRE_AUTH_CONTROL_LINE_BYTES.
+    let mut pre_auth_oversized = vec![b'a'; MAX_PRE_AUTH_CONTROL_LINE_BYTES + 16];
+    pre_auth_oversized.push(b'\n');
     let mut out = Vec::new();
-    let err = serve_control_stream(&mut app, &mut Cursor::new(oversized), &mut out, &auth).err().ok_or("expected InvalidData")?;
+    let err = serve_control_stream(&mut app, &mut Cursor::new(pre_auth_oversized), &mut out, &auth).err().ok_or("expected InvalidData")?;
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     let text = err_s(String::from_utf8(out))?;
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 1);
     let reply: Value = err_s(serde_json::from_str(lines[0]))?;
+    let pre_max_text = MAX_PRE_AUTH_CONTROL_LINE_BYTES.to_string();
+    assert!(reply["ok"] == json!(false) && reply["error"].as_str().is_some_and(|m| m.contains("exceeds") && m.contains(&pre_max_text)));
+
+    // Post-auth frames are capped at MAX_CONTROL_LINE_BYTES.
+    let mut post_auth_oversized = br#"{"id":0,"method":"auth","params":{"token":"audit-r1-s10-09-token"}}"#.to_vec();
+    post_auth_oversized.push(b'\n');
+    post_auth_oversized.resize(post_auth_oversized.len() + MAX_CONTROL_LINE_BYTES + 16, b'a');
+    post_auth_oversized.push(b'\n');
+    let mut out = Vec::new();
+    let err = serve_control_stream(&mut app, &mut Cursor::new(post_auth_oversized), &mut out, &auth).err().ok_or("expected InvalidData")?;
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    let text = err_s(String::from_utf8(out))?;
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2);
+    let reply: Value = err_s(serde_json::from_str(lines[1]))?;
     let max_text = MAX_CONTROL_LINE_BYTES.to_string();
     assert!(reply["ok"] == json!(false) && reply["error"].as_str().is_some_and(|m| m.contains("exceeds") && m.contains(&max_text)));
     Ok(())
@@ -2761,7 +2789,8 @@ fn collect_cmd_v_intents(app: &UiApp) -> Vec<UiIntent> {
 fn click_secondary_canvas_ctx(app: &UiApp, sheet_id: SheetId, view: CanvasViewEguiState, wid: &str) -> Result<Vec<UiIntent>, String> {
     let mut drv = run_panel_driver((app.clone(), view, PendingUiIntents::new()), 800.0, 600.0, move |ui, meta, (ap, vw, ints)| {
         let tokens = Tokens::for_mode(ap.theme.mode);
-        let ctx = CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: true };
+        let ctx =
+            CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: true, preserve_inline_text_session: false };
         let _ = render_canvas_view_for_sheet(ui, ap, Some(&sheet_id), vw, ctx, meta, ints);
     });
     drv.click_widget_id(wid)?;
@@ -3071,7 +3100,7 @@ fn fa_sec16_10_insert_image_targets_pane_sheet_zero_drag_no_dirty_and_per_sheet_
             ui,
             ap,
             vw,
-            CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: false },
+            CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: false, preserve_inline_text_session: false },
             meta,
             ints,
         );
@@ -4167,6 +4196,14 @@ fn assert_toolbar_grid_cells_and_splits(
         } else if id == "toolbar.home" {
             // #51: Home is a single-column full-height anchor (36x76 pt) after moving About to Help Row 2.
             assert!(near(rect.width(), 36.0) && near(rect.height(), 76.0) && near(rect.top(), upper), "{id} tall home anchor mismatch: {rect:?}");
+            // A two-row anchor takes the anchor glyph size (`V8.1`), matching Save/Paste/Analyze.
+            assert!(
+                near(icon.width(), 32.0)
+                    && near(icon.height(), 32.0)
+                    && near(icon.center().x, rect.center().x)
+                    && near(icon.center().y, rect.center().y),
+                "{id} home anchor glyph mismatch: {icon:?} in {rect:?}"
+            );
         } else if is_v_anchor_main(id) {
             assert!(anchor_w_ok(rect.width()) && near(rect.height(), 48.0) && near(rect.top(), upper), "{id} split anchor top mismatch: {rect:?}");
             assert!(

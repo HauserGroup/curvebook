@@ -169,41 +169,6 @@ fn async_failed_raster_clears_stale_texture_and_stops_polling() {
 }
 
 #[test]
-fn km_risk_rows_fallback_filters_excluded_negative_and_invalid_status_cells() {
-    use curvebook_doc::{Cell, DataSheet, GraphSheet, ProjectDocument, SheetId, SurvivalTable, TableArchetype};
-
-    let mut surv = SurvivalTable::new(1, 5).expect("survival table");
-    // Row 0: valid event at t=10 (status=1)
-    surv.times[0] = Cell::number(10.0);
-    surv.cohorts[0].cells[0][0] = Cell::number(1.0);
-    // Row 1: valid censored at t=20 (status=0)
-    surv.times[1] = Cell::number(20.0);
-    surv.cohorts[0].cells[1][0] = Cell::number(0.0);
-    // Row 2: invalid status=7 triggers fallback branch in build_km_risk_rows and must be excluded
-    surv.times[2] = Cell::number(30.0);
-    surv.cohorts[0].cells[2][0] = Cell::number(7.0);
-    // Row 3: negative time with valid status=1 must be excluded
-    surv.times[3] = Cell::number(-5.0);
-    surv.cohorts[0].cells[3][0] = Cell::number(1.0);
-    // Row 4: excluded cell at t=40 must be excluded
-    surv.times[4] = Cell::number(40.0);
-    let mut excl = Cell::number(1.0);
-    excl.excluded = true;
-    surv.cohorts[0].cells[4][0] = excl;
-
-    let ds = DataSheet::new(SheetId::new("surv-km"), "Survival", TableArchetype::Survival(surv)).expect("ds");
-    let gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-km"), &ds).expect("gs");
-    let mut doc = ProjectDocument::new("KMTest").expect("doc");
-    doc.data_sheets.push(ds);
-    doc.graph_sheets.push(gs.clone());
-
-    let rows = super::build_km_risk_rows(&gs, &doc, &[(0.0, 0.0), (15.0, 50.0), (25.0, 100.0)]);
-    assert_eq!(rows.len(), 1);
-    // Only Row 0 (t=10) and Row 1 (t=20) are valid -> at t=0: 2 at risk, at t=15: 1 at risk, at t=25: 0 at risk.
-    assert_eq!(rows[0].counts, vec![2, 1, 0], "fallback must count only valid non-negative 0/1 unexcluded rows");
-}
-
-#[test]
 fn revisiting_sheet_after_switch_does_not_wedge_in_flight() {
     use curvebook_chart::ChartScene;
     use curvebook_doc::SheetId;
@@ -314,7 +279,13 @@ fn r20_21_canvas_point_hover_readout_450ms_delay_dismiss_and_zero_idle_repaint()
                 let mut report = CanvasViewFrameReport::default();
                 let painter = ui.painter().clone();
                 let canvas_resp = ui.allocate_rect(paper, Sense::click_and_drag());
-                let ctx_in = CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: false };
+                let ctx_in = CanvasViewContext {
+                    tokens: &tokens,
+                    enabled: true,
+                    pane_focused: true,
+                    is_secondary_split: false,
+                    preserve_inline_text_session: false,
+                };
                 render_graph_hud_overlays(
                     ui,
                     GraphHudInput {
@@ -596,6 +567,7 @@ fn inline_text_formatting_strip_and_symbol_popover_have_accesskit_metadata() {
             tokens: &tokens,
             enabled: true,
             is_secondary_split: false,
+            preserve_inline_text_session: false,
         };
         render_inline_canvas_text_editor(ui, &ov, &gs, &scene, &mut state, &mut meta, &mut intents);
     });
@@ -770,4 +742,236 @@ fn sync_fast_path_respects_primitive_and_pixel_budgets() {
         });
     }
     assert!(!is_light_scene(&light, 400, 300), "heavy primitive count must use async worker");
+}
+
+#[test]
+fn dragged_textbox_text_moves_with_its_outline_in_the_same_frame() {
+    use curvebook_chart::ChartScene;
+    use curvebook_chart::scales::render_annotations;
+    use curvebook_doc::{GraphAnnotation, ProjectDocument, RectPt as DocRectPt, SheetId};
+    use curvebook_palette::Rgba8;
+
+    use super::async_raster::drag_preview::paint_pending_drag_overlay;
+    use super::{CanvasViewEguiState, CompositeSceneSpec, ImageGestureKind, ImageTransformGestureState, composite_async_scene_texture};
+
+    let initial = DocRectPt::new(40.0, 30.0, 120.0, 30.0);
+    let mut raw = ChartScene::new("g-drag", "Drag", 300.0, 220.0, Some(Rgba8::WHITE));
+    render_annotations(
+        &[GraphAnnotation::TextBox { bounds_pt: initial, markdown: String::from("Drag me"), bordered: true }],
+        &ProjectDocument::default(),
+        None,
+        &mut raw,
+    );
+    let scene = Arc::new(raw);
+    let sheet = SheetId::from("g-drag");
+    // Paper at 1 screen point per scene point, so a doc-space move maps 1:1 to screen offsets.
+    let paper = Rect::from_min_size(pos2(20.0, 20.0), vec2(300.0, 220.0));
+    let ctx = egui::Context::default();
+    let app = UiApp::new();
+    let mut state = CanvasViewEguiState { synchronous_raster: true, ..CanvasViewEguiState::default() };
+    let gesture = |dx: f64, dy: f64| ImageTransformGestureState {
+        sheet_id: sheet.clone(),
+        is_layout: false,
+        target_index: 0,
+        kind: ImageGestureKind::Move,
+        start_scene_pt: [60.0, 40.0],
+        start_screen_pt: [80.0, 60.0],
+        initial_bounds_pt: initial,
+        current_bounds_pt: DocRectPt::new(initial.x + dx, initial.y + dy, initial.width, initial.height),
+        initial_rotation_deg: 0.0,
+        current_rotation_deg: 0.0,
+        initial_lock_aspect: true,
+        shift_unlocked: false,
+        initial_line_pts: None,
+        current_line_pts: None,
+    };
+
+    // One frame: composite with the previous frame's offset, then the gesture consumes new pointer
+    // motion (as the canvas overlays do), then the pending overlay is repositioned.
+    let frame = |state: &mut CanvasViewEguiState, before: Option<(f64, f64)>, after: Option<(f64, f64)>| {
+        state.image_gesture = before.map(|(dx, dy)| gesture(dx, dy));
+        let mut out =
+            ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))), ..Default::default() }, |ui| {
+                let spec = CompositeSceneSpec {
+                    scene: &scene,
+                    sheet_id: &sheet,
+                    paper_rect: paper,
+                    viewport_rect: paper,
+                    slot_tag: "main",
+                    painter: ui.painter(),
+                };
+                composite_async_scene_texture(ui, &app, spec, state);
+                state.image_gesture = after.map(|(dx, dy)| gesture(dx, dy));
+                paint_pending_drag_overlay(ui.painter(), state);
+            });
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => Some(mesh.calc_bounds()),
+                _ => None,
+            })
+            .collect::<Vec<Rect>>()
+    };
+
+    let images = frame(&mut state, Some((0.0, 0.0)), Some((30.0, 10.0)));
+    assert_eq!(images.len(), 2, "drag paints the figure without the annotation plus the annotation layer: {images:?}");
+    let base = images[0];
+    let overlay = images[1];
+    assert_eq!(base, paper, "base layer covers the page");
+    assert_eq!(overlay.min, paper.min + vec2(30.0, 10.0), "annotation layer must follow this frame's gesture, not lag a frame behind");
+
+    let images = frame(&mut state, Some((30.0, 10.0)), Some((-12.0, 45.0)));
+    assert_eq!(images.get(1).map(|r| r.min), Some(paper.min + vec2(-12.0, 45.0)));
+
+    // Released without a commit (no document change): the preview is held briefly, then dropped
+    // so the canvas returns to the committed figure.
+    let _ = frame(&mut state, None, None);
+    assert!(state.annotation_drag_preview.is_some(), "preview survives the release frame while the move commits");
+    for _ in 0..3 {
+        let _ = frame(&mut state, None, None);
+    }
+    assert!(state.annotation_drag_preview.is_none(), "an uncommitted move must not leave a stale preview on the canvas");
+}
+
+#[test]
+fn text_toolbar_enables_for_selected_textbox_and_inline_title_when_views_taken() {
+    use curvebook_doc::{GraphAnnotation, RectPt as DocRectPt};
+    use curvebook_tools::{AxisKind, InlineTextSession, InlineTextTarget};
+    use serde_json::json;
+
+    use crate::egui_shell::control_bridge::commit_settled_pending_intents;
+    use crate::egui_shell::inspect_bridge::render_egui_shell_frame;
+    use crate::egui_shell::{EguiShellViewState, FrameInspectMeta, PendingUiIntents};
+
+    let mut app = UiApp::new();
+    let _ = app.execute_command("project.openExample", json!({ "id": "dose_response_4pl" }));
+    let Some(gs_id) = app.document().graph_sheets.first().map(|g| g.id.clone()) else {
+        return;
+    };
+    let _ = app.execute_command("sheet.select", json!({ "sheet_id": gs_id.as_str() }));
+    let _ = app.execute_command(
+        "graph.setSpec",
+        json!({
+            "sheet_id": gs_id.as_str(),
+            "spec": {
+                "title": "Dose-Response 4PL Foo",
+                "annotations": [GraphAnnotation::TextBox {
+                    bounds_pt: DocRectPt::new(40.0, 40.0, 120.0, 28.0),
+                    markdown: String::from("Annotation"),
+                    bordered: true,
+                }],
+            },
+        }),
+    );
+
+    let ctx = egui::Context::default();
+    let viewport = Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0));
+    let mut views = EguiShellViewState::default();
+    views.canvas_view.synchronous_raster = true;
+    views.canvas_view.active_viewport_sheet = Some(gs_id.clone());
+
+    let run_shell_pass = |ctx: &egui::Context, app: &mut UiApp, views: &mut EguiShellViewState, events: Vec<egui::Event>, time: f64| {
+        // Mirror `apps/curvebook/src/gui_window.rs`: `app.egui_views` is empty/default during
+        // `render_egui_shell_frame` while live state lives solely in `views`.
+        app.egui_views = EguiShellViewState::default();
+        let mut meta = FrameInspectMeta::new();
+        meta.viewport_rect = viewport;
+        let mut intents = PendingUiIntents::default();
+        let raw = egui::RawInput { screen_rect: Some(viewport), time: Some(time), events, ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| {
+            let _ = render_egui_shell_frame(ui, app, views, &mut meta, &mut intents);
+        });
+        out.textures_delta.clear();
+        let _ = commit_settled_pending_intents(app, views, &mut intents, false);
+        meta
+    };
+
+    let text_wids =
+        ["toolbar.text_bold", "toolbar.text_italic", "toolbar.text_underline", "toolbar.text_color", "toolbar.text_align", "toolbar.text_options"];
+
+    // 1. Nothing selected: all Text toolbar icons are disabled.
+    let meta_none = run_shell_pass(&ctx, &mut app, &mut views, Vec::new(), 1.0);
+    for wid in text_wids {
+        let node = meta_none.find_by_widget_id(wid).expect("text toolbar button present");
+        assert!(!node.enabled, "`{wid}` should be disabled with no text selection");
+    }
+
+    // 2. Selected Graph TextBox in `views` (with `app.egui_views` taken/empty): all 6 icons enabled.
+    views.canvas_view.selected_graph_annotation = Some(0);
+    let meta_box = run_shell_pass(&ctx, &mut app, &mut views, Vec::new(), 1.1);
+    for wid in text_wids {
+        let node = meta_box.find_by_widget_id(wid).expect("text toolbar button present");
+        assert!(node.enabled, "`{wid}` must be enabled when a TextBox is selected in live views");
+    }
+
+    // 3. Active inline X Axis Title editor: style icons enabled, Align disabled.
+    views.canvas_view.selected_graph_annotation = None;
+    views.canvas_view.inline_text_session =
+        Some(InlineTextSession::start(InlineTextTarget::AxisTitle { sheet_id: gs_id.clone(), axis: AxisKind::X }, "Log(Dose)"));
+    let meta_axis = run_shell_pass(&ctx, &mut app, &mut views, Vec::new(), 1.2);
+    for wid in ["toolbar.text_bold", "toolbar.text_italic", "toolbar.text_underline", "toolbar.text_color", "toolbar.text_options"] {
+        let node = meta_axis.find_by_widget_id(wid).expect("text toolbar button present");
+        assert!(node.enabled, "`{wid}` must be enabled while editing an axis title inline");
+    }
+    let align_axis = meta_axis.find_by_widget_id("toolbar.text_align").expect("align button present");
+    assert!(!align_axis.enabled, "toolbar.text_align should stay disabled for axis titles");
+
+    // 4. Active inline Graph Title editor: all 6 icons enabled, clicking Bold keeps editor open and
+    //    styles the title, and pressing Enter commits the bold markup to the graph spec.
+    views.canvas_view.inline_text_session =
+        Some(InlineTextSession::start(InlineTextTarget::GraphTitle { sheet_id: gs_id.clone() }, "Dose-Response 4PL Foo"));
+    let meta_title = run_shell_pass(&ctx, &mut app, &mut views, Vec::new(), 1.3);
+    for wid in text_wids {
+        let node = meta_title.find_by_widget_id(wid).expect("text toolbar button present");
+        assert!(node.enabled, "`{wid}` must be enabled while editing the graph title inline");
+    }
+    // Settle focus on the inline editor, then click `toolbar.text_bold`.
+    let meta_focused = run_shell_pass(&ctx, &mut app, &mut views, Vec::new(), 1.4);
+    let bold_center = meta_focused.find_by_widget_id("toolbar.text_bold").expect("bold button").clipped_rect.center();
+    let click_events = vec![
+        egui::Event::PointerMoved(bold_center),
+        egui::Event::PointerButton { pos: bold_center, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        egui::Event::PointerButton { pos: bold_center, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+    ];
+    let _ = run_shell_pass(&ctx, &mut app, &mut views, click_events, 1.5);
+    assert!(views.canvas_view.inline_text_session.is_some(), "clicking toolbar.text_bold must not close the active inline graph title editor");
+    let styled_markup = views.canvas_view.inline_text_session.as_ref().map(|s| s.serialized_markup()).unwrap_or_default();
+    assert_eq!(styled_markup, "<b>Dose-Response 4PL Foo</b>");
+
+    // Re-focus pass then open Color dropdown -> pick Blue -> verify session stays open and styles.
+    let meta_bold_active = run_shell_pass(&ctx, &mut app, &mut views, Vec::new(), 1.6);
+    assert_eq!(
+        meta_bold_active.find_by_widget_id("toolbar.text_bold").and_then(|n| n.value.as_ref()),
+        Some(&json!(true)),
+        "toolbar.text_bold should show active toggled state when title is bold"
+    );
+    let color_center = meta_bold_active.find_by_widget_id("toolbar.text_color").expect("color button").clipped_rect.center();
+    let open_color_events = vec![
+        egui::Event::PointerMoved(color_center),
+        egui::Event::PointerButton { pos: color_center, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        egui::Event::PointerButton { pos: color_center, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+    ];
+    let _ = run_shell_pass(&ctx, &mut app, &mut views, open_color_events, 1.65);
+    let meta_color_dd = run_shell_pass(&ctx, &mut app, &mut views, Vec::new(), 1.68);
+    assert!(
+        views.canvas_view.inline_text_session.is_some(),
+        "opening toolbar.text_color dropdown must not close the active inline graph title editor"
+    );
+    let blue_center = meta_color_dd.find_by_widget_id("toolbar.text_color.blue").expect("blue color option").clipped_rect.center();
+    let pick_blue_events = vec![
+        egui::Event::PointerMoved(blue_center),
+        egui::Event::PointerButton { pos: blue_center, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        egui::Event::PointerButton { pos: blue_center, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+    ];
+    let _ = run_shell_pass(&ctx, &mut app, &mut views, pick_blue_events, 1.72);
+    assert!(views.canvas_view.inline_text_session.is_some(), "picking a color from toolbar.text_color must keep the inline editor open");
+    // Re-focus pass then press Enter to commit to GraphSheet.
+    let _ = run_shell_pass(&ctx, &mut app, &mut views, Vec::new(), 1.76);
+    let enter_events =
+        vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }];
+    let _ = run_shell_pass(&ctx, &mut app, &mut views, enter_events, 1.8);
+    assert!(views.canvas_view.inline_text_session.is_none(), "Enter must commit and close the inline editor");
+    let committed_title = app.document().graph_sheet(&gs_id).map(|g| g.spec.title.as_str()).unwrap_or("");
+    assert_eq!(committed_title, "<color=\"#0072B2\"><b>Dose-Response 4PL Foo</b></color>");
 }

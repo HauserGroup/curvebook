@@ -11,6 +11,7 @@ pub mod archive;
 pub mod csv;
 pub mod error;
 pub mod export;
+pub mod export_preflight;
 pub mod image_asset;
 pub(crate) mod import_common;
 pub mod ooxml;
@@ -56,6 +57,7 @@ pub use export::{
     try_export_result_sheet_tidy_csv_with_warnings, try_export_result_sheet_tidy_csv_with_warnings_and_neutralization, try_export_result_tab_csv,
     try_export_result_tab_csv_with_warnings, try_export_result_tab_csv_with_warnings_and_neutralization,
 };
+pub use export_preflight::{ExportDroppedGroup, ExportDroppedKind, ExportPreflight};
 pub use image_asset::{ingest_image_asset, validate_image_asset};
 pub use ooxml::{
     DocxDocumentInput, DocxExportOptions, DocxItem, DocxTable, DocxTextRun, EMU_PER_INCH, EMU_PER_POINT, MAX_OOXML_MEDIA_BYTES,
@@ -111,8 +113,7 @@ pub use xlsx::{XlsxImportOptions, XlsxSheetInfo, import_xlsx_bytes, import_xlsx_
 pub use xml::{
     MAX_XML_BYTES, MAX_XML_DEPTH, MAX_XML_DOM_BYTES, MAX_XML_NODES, MAX_XML_OPAQUE_BYTES, ParsedXml, SkippedOpaqueElement, XmlElement, XmlEncoding,
     XmlLimits, XmlNode, XmlParseOptions, XmlWriter, decode_windows_1252_lossy, decode_xml_entities, detect_xml_encoding, extract_xml_decl_encoding,
-    find_xml_tag_end, local_name, parse_xml, parse_xml_bytes, parse_xml_bytes_with_options, parse_xml_tag_header, parse_xml_with_limits,
-    parse_xml_with_options,
+    find_xml_tag_end, local_name, parse_xml, parse_xml_bytes, parse_xml_bytes_with_options, parse_xml_with_limits, parse_xml_with_options,
 };
 pub use zip::{
     MAX_ZIP_ENTRIES, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_UNCOMPRESSED_BYTES, ZipArchive, ZipEntryClass, ZipEntryInfo, ZipIndex, ZipLimits, ZipReadOptions,

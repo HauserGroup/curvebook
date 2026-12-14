@@ -104,10 +104,6 @@ impl LinkSource {
     }
 }
 
-const fn default_column_equals_drop() -> bool {
-    true
-}
-
 /// Exact trimmed text-equality row filter targeting one zero-based column in a raw source table (`R17.7`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ColumnEqualsFilter {
@@ -116,7 +112,7 @@ pub struct ColumnEqualsFilter {
     /// Exact text matched after leading/trailing whitespace trimming.
     pub equals: String,
     /// When `true` (default), removes `column` from the filtered output grid.
-    #[serde(default = "default_column_equals_drop")]
+    #[serde(default = "crate::default_true")]
     pub drop_column: bool,
 }
 

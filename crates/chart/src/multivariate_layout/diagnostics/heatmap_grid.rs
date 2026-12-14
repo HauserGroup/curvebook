@@ -120,17 +120,18 @@ pub(super) struct HeatmapLabelMetrics {
     pub(super) col_lbl_proj_h: f64,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn measure_heatmap_labels(
-    lbl_spec: HeatmapLabelSpec,
-    row_labels: &[String],
-    col_labels: &[String],
-    n_rows: usize,
-    n_cols: usize,
-    horiz_h: f64,
-    min_rot_h: f64,
-    typography: &curvebook_text::ExportTypography,
-) -> HeatmapLabelMetrics {
+pub(super) struct HeatmapLabelInputs<'a> {
+    pub spec: HeatmapLabelSpec,
+    pub row_labels: &'a [String],
+    pub col_labels: &'a [String],
+    pub n_rows: usize,
+    pub n_cols: usize,
+    pub horiz_h: f64,
+    pub min_rot_h: f64,
+}
+
+pub(super) fn measure_heatmap_labels(inputs: &HeatmapLabelInputs<'_>, typography: &curvebook_text::ExportTypography) -> HeatmapLabelMetrics {
+    let HeatmapLabelInputs { spec: lbl_spec, row_labels, col_labels, n_rows, n_cols, horiz_h, min_rot_h } = *inputs;
     let max_row_lbl_w = match lbl_spec.row_labels {
         HeatmapRowLabelMode::RowTitles => row_labels.iter().map(|l| text_metrics(l, 7.5, typography).width_pt).fold(0.0_f64, f64::max),
         HeatmapRowLabelMode::RowNumbers => text_metrics(&format!("{n_rows}"), 7.5, typography).width_pt,

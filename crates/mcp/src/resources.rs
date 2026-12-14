@@ -1,5 +1,8 @@
 //! MCP `resources/list`, `resources/templates/list`, and `resources/read` handlers exposing active `Session` sheets and results.
 
+use std::borrow::Cow;
+use std::fmt::Write as _;
+
 use curvebook_doc::{
     AnalysisKind, ChecklistItem, DataSheet, ErrorCode, FitMethod, FittedCurveOverlay, PairwiseComparisonRecord, ProjectDocument, ResultCellDetail,
     ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, SheetId, SheetSection,
@@ -171,7 +174,7 @@ pub fn list_resources(doc: &ProjectDocument) -> Vec<ResourceDescriptor> {
 
     for ds in &doc.data_sheets {
         out.push(ResourceDescriptor {
-            uri: format!("sheet://{}", ds.id.as_str()),
+            uri: resource_uri("sheet", ds.id.as_str()),
             name: ds.title.clone(),
             title: Some(ds.title.clone()),
             description: format!("{} data sheet ({} rows x {} cols)", ds.kind().label(), ds.archetype.row_count(), ds.archetype.column_count()),
@@ -180,7 +183,7 @@ pub fn list_resources(doc: &ProjectDocument) -> Vec<ResourceDescriptor> {
     }
     for info in &doc.info_sheets {
         out.push(ResourceDescriptor {
-            uri: format!("sheet://{}", info.id.as_str()),
+            uri: resource_uri("sheet", info.id.as_str()),
             name: info.title.clone(),
             title: Some(info.title.clone()),
             description: format!("Info sheet ({} constants)", info.constants.len()),
@@ -189,14 +192,14 @@ pub fn list_resources(doc: &ProjectDocument) -> Vec<ResourceDescriptor> {
     }
     for rs in &doc.result_sheets {
         out.push(ResourceDescriptor {
-            uri: format!("sheet://{}", rs.id.as_str()),
+            uri: resource_uri("sheet", rs.id.as_str()),
             name: rs.title().to_owned(),
             title: Some(rs.title().to_owned()),
             description: format!("Result sheet summary ({} tabs, {} scalars)", rs.tabs.len(), rs.scalars.len()),
             mime_type: String::from("application/json"),
         });
         out.push(ResourceDescriptor {
-            uri: format!("result://{}", rs.id.as_str()),
+            uri: resource_uri("result", rs.id.as_str()),
             name: format!("{} (Result)", rs.title()),
             title: Some(format!("{} (Result JSON)", rs.title())),
             description: format!("Canonical statistical/regression JSON output for '{}'", rs.id.as_str()),
@@ -205,14 +208,14 @@ pub fn list_resources(doc: &ProjectDocument) -> Vec<ResourceDescriptor> {
     }
     for gs in &doc.graph_sheets {
         out.push(ResourceDescriptor {
-            uri: format!("sheet://{}", gs.id.as_str()),
+            uri: resource_uri("sheet", gs.id.as_str()),
             name: gs.title.clone(),
             title: Some(gs.title.clone()),
             description: format!("Graph sheet ({} series)", gs.spec.series.len()),
             mime_type: String::from("application/json"),
         });
         out.push(ResourceDescriptor {
-            uri: format!("graph://{}", gs.id.as_str()),
+            uri: resource_uri("graph", gs.id.as_str()),
             name: format!("{} (Graph)", gs.title),
             title: Some(format!("{} (Rendered Image)", gs.title)),
             description: format!(
@@ -225,14 +228,14 @@ pub fn list_resources(doc: &ProjectDocument) -> Vec<ResourceDescriptor> {
     }
     for ls in &doc.layout_sheets {
         out.push(ResourceDescriptor {
-            uri: format!("sheet://{}", ls.id.as_str()),
+            uri: resource_uri("sheet", ls.id.as_str()),
             name: ls.title.clone(),
             title: Some(ls.title.clone()),
             description: format!("Layout sheet ({} items)", ls.spec.items.len()),
             mime_type: String::from("application/json"),
         });
         out.push(ResourceDescriptor {
-            uri: format!("graph://{}", ls.id.as_str()),
+            uri: resource_uri("graph", ls.id.as_str()),
             name: format!("{} (Layout)", ls.title),
             title: Some(format!("{} (Rendered Image)", ls.title)),
             description: format!(
@@ -255,21 +258,21 @@ pub fn read_resource(doc: &ProjectDocument, uri: &str) -> Result<Vec<ResourceCon
         if id_str.trim().is_empty() {
             return Err(ResourceError::InvalidUri(String::from("sheet:// URI requires a non-empty sheet id")));
         }
-        return read_sheet_resource(doc, trimmed, id_str, &query);
+        return read_sheet_resource(doc, trimmed, &id_str, &query);
     }
     if let Some(result_raw) = trimmed.strip_prefix("result://") {
         let (id_str, query) = split_resource_query(result_raw)?;
         if id_str.trim().is_empty() {
             return Err(ResourceError::InvalidUri(String::from("result:// URI requires a non-empty result sheet id")));
         }
-        return read_result_resource(doc, trimmed, id_str, &query);
+        return read_result_resource(doc, trimmed, &id_str, &query);
     }
     if let Some(graph_raw) = trimmed.strip_prefix("graph://") {
         let (id_str, query) = split_resource_query(graph_raw)?;
         if id_str.trim().is_empty() {
             return Err(ResourceError::InvalidUri(String::from("graph:// URI requires a non-empty graph or layout sheet id")));
         }
-        return read_graph_resource(doc, trimmed, id_str, &query);
+        return read_graph_resource(doc, trimmed, &id_str, &query);
     }
     Err(ResourceError::InvalidUri(format!("unsupported resource URI scheme '{trimmed}'; expected sheet://<id>, result://<id>, or graph://<id>")))
 }
@@ -300,16 +303,71 @@ pub(crate) struct ResourceQuery {
     pub(crate) dpi: Option<u16>,
 }
 
-pub(crate) fn split_resource_query(raw: &str) -> Result<(&str, ResourceQuery), ResourceError> {
+/// Build the `<scheme>://<id>` URI advertised for a sheet, percent-encoding the id.
+///
+/// Sheet ids may contain `?`, `#`, `%`, `&` and other characters that are delimiters in a URI,
+/// so the id is percent-encoded as an RFC 3986 path segment and decoded again by
+/// [`split_resource_query`]; ids made of ordinary characters are unchanged (`CB-1127`).
+#[must_use]
+pub(crate) fn resource_uri(scheme: &str, id: &str) -> String {
+    let mut out = String::with_capacity(scheme.len() + 3 + id.len());
+    out.push_str(scheme);
+    out.push_str("://");
+    for ch in id.chars() {
+        // Encode ASCII characters outside RFC 3986 `pchar` (minus `&` / `=`, harmless before the
+        // `?`) plus `%` itself. Non-ASCII characters stay as-is (RFC 3987 IRI).
+        if ch.is_ascii() && !(ch.is_ascii_alphanumeric() || "-._~!$&'()*+,;=:@".contains(ch)) {
+            let _ = write!(out, "%{:02X}", u32::from(ch));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Percent-decode one resource URI component. Only well-formed `%XX` escapes are decoded, so a
+/// hand-written URI with a literal `%` that is not followed by two hex digits still resolves.
+fn percent_decode_component(raw: &str) -> Result<Cow<'_, str>, ResourceError> {
+    if !raw.contains('%') {
+        return Ok(Cow::Borrowed(raw));
+    }
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    while let Some(&byte) = bytes.get(idx) {
+        let escaped = (byte == b'%')
+            .then(|| bytes.get(idx + 1..idx + 3))
+            .flatten()
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        if let Some(decoded) = escaped {
+            out.push(decoded);
+            idx += 3;
+        } else {
+            out.push(byte);
+            idx += 1;
+        }
+    }
+    String::from_utf8(out)
+        .map(Cow::Owned)
+        .map_err(|_| ResourceError::InvalidUri(format!("resource URI component '{raw}' does not percent-decode to UTF-8")))
+}
+
+/// Split a resource URI body into its percent-decoded id and parsed query.
+pub(crate) fn split_resource_query(raw: &str) -> Result<(Cow<'_, str>, ResourceQuery), ResourceError> {
     let Some((id, query_str)) = raw.split_once('?') else {
-        return Ok((raw, ResourceQuery::default()));
+        return Ok((percent_decode_component(raw)?, ResourceQuery::default()));
     };
+    let id = percent_decode_component(id)?;
     let mut query = ResourceQuery::default();
     for pair in query_str.split('&').filter(|s| !s.is_empty()) {
         let (key, val) = pair
             .split_once('=')
             .ok_or_else(|| ResourceError::InvalidUri(format!("invalid query parameter '{pair}' in resource URI; expected key=value")))?;
-        match key {
+        let key = percent_decode_component(key)?;
+        let val = percent_decode_component(val)?;
+        let val = val.as_ref();
+        match key.as_ref() {
             "include_curves" => match val.to_ascii_lowercase().as_str() {
                 "true" | "1" => query.include_curves = Some(true),
                 "false" | "0" => query.include_curves = Some(false),
@@ -977,6 +1035,31 @@ mod tests {
         doc.add_layout_sheet(ls).expect("add ls");
 
         doc
+    }
+
+    #[test]
+    fn listed_resource_uris_round_trip_sheet_ids_with_uri_delimiters() {
+        // CB-1127: ids containing `?`, `&`, `#` or `%` used to be advertised raw, so the listed
+        // URI failed to parse or resolved to a different sheet (`x?detail=full` -> `x`).
+        let mut doc = ProjectDocument::new("Delimited Ids").expect("project");
+        let ids = ["x", "x?detail=full", "dose?resp", "a&b#c", "50%", "plain-id"];
+        for id in ids {
+            let xy = XyTable::new(SubcolumnMode::Single, 1, 2).expect("xy");
+            doc.add_data_sheet(DataSheet::new(id, id, TableArchetype::Xy(xy)).expect("ds")).expect("add ds");
+        }
+        let listed = list_resources(&doc);
+        assert!(listed.iter().any(|r| r.uri == "sheet://plain-id"), "ordinary ids must stay unchanged");
+        assert!(listed.iter().any(|r| r.uri == "sheet://dose%3Fresp"));
+        for id in ids {
+            let descriptor = listed.iter().find(|r| r.name == id).expect("listed sheet");
+            let contents = read_resource(&doc, &descriptor.uri).unwrap_or_else(|err| panic!("read {}: {err:?}", descriptor.uri));
+            let text = contents.first().and_then(|c| c.text.as_deref()).expect("text");
+            let value: serde_json::Value = serde_json::from_str(text).expect("json");
+            assert_eq!(value["id"], json!(id), "{} must resolve to sheet `{id}`: {value}", descriptor.uri);
+        }
+        let (id, query) = split_resource_query("x%3Fdetail%3Dfull?max_rows=5").expect("query");
+        assert_eq!((&*id, query.max_rows), ("x?detail=full", Some(5)));
+        assert_eq!(&*split_resource_query("50%").expect("literal percent").0, "50%");
     }
 
     #[test]

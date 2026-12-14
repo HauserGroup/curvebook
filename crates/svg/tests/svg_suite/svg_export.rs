@@ -693,7 +693,7 @@ fn svg_resource_caps_stamp_dedup_and_crc32_collision_guard() {
     let mut dim_scene = ChartScene::new("svg-dim", "Dim", 100.0, 100.0, None);
     dim_scene.primitives.push(raster_prim("huge", (MAX_IMAGE_DIM_PX + 1, 1), Vec::new(), RectPt::new(0.0, 0.0, 10.0, 10.0)));
     for bad in [&many_prims, &cmd_scene, &dim_scene] {
-        assert!(matches!(render_svg(bad, &opts), Err(SvgError::InvalidScene { .. })), "expected InvalidScene for {}", bad.sheet_id);
+        assert!(matches!(render_svg(bad, &opts), Err(SvgError::ResourceLimit { .. })), "expected ResourceLimit for {}", bad.sheet_id);
     }
 
     // 2. 40 repeated 32x32 stamps emit one Base64 PNG <symbol>/<image> in <defs> and 40 <use> stamps.
@@ -865,5 +865,5 @@ fn issue_cb955_outlined_text_skips_transparent_and_enforces_budgets() {
 
     let huge = "B".repeat(400_000);
     let err = render_svg(&make_scene(&huge, Rgba8::BLACK), &opts).expect_err("oversized outlined text must hit a budget mid-primitive");
-    assert!(matches!(err, SvgError::InvalidScene { .. }), "{err:?}");
+    assert!(matches!(err, SvgError::ResourceLimit { .. }), "{err:?}");
 }

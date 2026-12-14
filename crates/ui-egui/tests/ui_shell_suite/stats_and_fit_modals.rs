@@ -584,7 +584,7 @@ fn aud_07_08_09_10_ext01_stats_fit_power_modals_regressions() -> BoxRes {
     use crate::helpers::{click_input, run_egui_pass_with_ctx, seed_column_app};
     use curvebook_doc::{FactorialAnovaSpec, GroupedTable};
     use curvebook_stats::power::{PowerSolveTarget, PowerTestFamily};
-    use curvebook_ui_egui::dialogs_r9::RandomSampleRowsDialogState;
+    use curvebook_ui_egui::dialogs_canvas::RandomSampleRowsDialogState;
     use curvebook_ui_egui::egui_shell::power_studio::{
         PowerStudioEguiState, build_narrative_paragraph, render_power_studio_modal, sync_anova_group_means,
     };
@@ -695,7 +695,8 @@ fn aud_10_ext01_dose_response_and_log_x_warning_banner() -> BoxRes {
     let (raw_xs, log_xs, ys) = ([0.01, 0.1, 1.0, 10.0, 100.0, 1000.0], [-9.0, -8.0, -7.0, -6.0, -5.0, -4.0], [5.0, 12.0, 48.0, 88.0, 97.0, 99.0]);
     for (xs, expected_eq) in [(raw_xs.as_slice(), "agonist_vs_response_4pl"), (log_xs.as_slice(), "log_agonist_vs_response_4pl")] {
         let (mut a, s) = seed_xy_app(xs, &ys);
-        assert!(a.canvas_dialogs.open_analyze_dialog(&a.document().clone(), &s));
+        let __doc_snap = a.document().clone();
+        assert!(a.canvas_dialogs.open_analyze_dialog(&__doc_snap, &s));
         a.canvas_dialogs.analyze.select_catalog_entry("fit.nonlinear");
         let mut d = make_commit_driver(a);
         d.click_widget_id("modal.ok")?;
@@ -719,7 +720,8 @@ fn aud_10_ext01_dose_response_and_log_x_warning_banner() -> BoxRes {
             .as_str()
             .ok_or("id")?,
     );
-    assert!(aw.canvas_dialogs.open_edit_parameters(&aw.document().clone(), &rsw));
+    let __doc_snap = aw.document().clone();
+    assert!(aw.canvas_dialogs.open_edit_parameters(&__doc_snap, &rsw));
     let mut dw = make_commit_driver(aw);
     assert!(dw.frame_meta().find_by_widget_id("fit.warning.log_x_scale").is_some());
     dw.click_widget_id("fit.warning.switch_non_log")?;
@@ -765,7 +767,8 @@ fn aud_10_02_04_42_and_13_15_25_factor_and_fit_modal_regressions() -> BoxRes {
             .as_str()
             .ok_or("id")?,
     );
-    assert!(af.canvas_dialogs.open_edit_parameters(&af.document().clone(), &rsf));
+    let __doc_snap = af.document().clone();
+    assert!(af.canvas_dialogs.open_edit_parameters(&__doc_snap, &rsf));
     if let Some(d) = af.canvas_dialogs.edit_params.draft.as_mut()
         && let AnalysisKind::NonlinearRegression(nl) = &mut d.kind
     {
@@ -832,7 +835,8 @@ fn fit_modal_compare_tab_enforces_nesting_for_f_and_lrt_while_allowing_aicc_for_
             .as_str()
             .ok_or("missing result sheet id")?,
     );
-    assert!(app.canvas_dialogs.open_edit_parameters(&app.document().clone(), &rs_id));
+    let __doc_snap = app.document().clone();
+    assert!(app.canvas_dialogs.open_edit_parameters(&__doc_snap, &rs_id));
 
     // Seed a non-nested F-test comparison (`one_phase_decay` vs `straight_line`) and confirm modal OK is blocked
     // and non-nested alternative equation radios are disabled.
@@ -926,7 +930,8 @@ fn fit_modal_predicted_y_irls_blocks_comparisons_until_cleared_or_switched() -> 
             .as_str()
             .ok_or("missing result sheet id")?,
     );
-    assert!(app.canvas_dialogs.open_edit_parameters(&app.document().clone(), &rs_id));
+    let __doc_snap = app.document().clone();
+    assert!(app.canvas_dialogs.open_edit_parameters(&__doc_snap, &rs_id));
 
     // Seed RelativeSquare + PredictedY IRLS paired with AICc model comparison (`straight_line` vs `quadratic`).
     if let Some(d) = app.canvas_dialogs.edit_params.draft.as_mut()
@@ -993,7 +998,8 @@ fn aud_10_analyze_picker_dataset_category_pstack_and_pcr_regressions() -> BoxRes
         &[("Vehicle", &[0.01, 0.04]), ("Low Dose", &[0.02, 0.05]), ("High Dose", &[0.03, 0.06])],
         ColumnDesignHint::UnpairedReplicates,
     );
-    assert!(ac.canvas_dialogs.open_analyze_dialog(&ac.document().clone(), &sc_id));
+    let __doc_snap = ac.document().clone();
+    assert!(ac.canvas_dialogs.open_analyze_dialog(&__doc_snap, &sc_id));
     assert!(ac.canvas_dialogs.analyze.variable_candidates.is_empty());
     let mut dc = make_commit_driver(ac);
     assert!(dc.frame_meta().find_by_widget_id("analyze.mv.var.0").is_none());
@@ -1027,7 +1033,8 @@ fn aud_10_analyze_picker_dataset_category_pstack_and_pcr_regressions() -> BoxRes
     }
 
     let (mut amv, smv) = seed_mv_app(4, 6);
-    assert!(amv.canvas_dialogs.open_analyze_dialog(&amv.document().clone(), &smv));
+    let __doc_snap = amv.document().clone();
+    assert!(amv.canvas_dialogs.open_analyze_dialog(&__doc_snap, &smv));
     let mut dmv = make_commit_driver(amv);
     let mv0 = dmv.frame_meta().find_by_widget_id("analyze.mv.var.0").ok_or("analyze.mv.var.0")?;
     assert_eq!((mv0.label.as_str(), mv0.value.as_ref()), ("V1", Some(&json!(true))));
@@ -1183,7 +1190,8 @@ fn aud_10_stat_params_locale_cancel_cox_multirow_and_mi_regressions() -> BoxRes 
             .as_str()
             .ok_or("id")?,
     );
-    assert!(al.canvas_dialogs.open_edit_parameters(&al.document().clone(), &rsl));
+    let __doc_snap = al.document().clone();
+    assert!(al.canvas_dialogs.open_edit_parameters(&__doc_snap, &rsl));
     let mut dl = make_commit_driver(al);
     dl.click_widget_id("edit.lin.fixed_point")?;
     set_textbox(&mut dl, "edit.lin.fixed_point_x0", "1,5")?;
@@ -1307,7 +1315,8 @@ fn aud_10_r9_defaults_spline_viewer_and_contingency_ci_regressions() -> BoxRes {
 
     let (mut adef, sdef) = seed_mv_app(3, 6);
     adef.execute_command("analysis.run", json!({ "sheet_id": "rpca", "source_sheet_id": sdef.as_str(), "kind": "pca" }))?;
-    assert!(adef.canvas_dialogs.open_edit_parameters(&adef.document().clone(), &SheetId::new("rpca")));
+    let __doc_snap = adef.document().clone();
+    assert!(adef.canvas_dialogs.open_edit_parameters(&__doc_snap, &SheetId::new("rpca")));
     let mut ddef = make_commit_driver(adef);
     assert!(ddef.frame_meta().find_by_widget_id("dialog.button.save_default").is_none());
     ddef.click_widget_id("modal.cancel")?;
@@ -1374,7 +1383,8 @@ fn aud_10_r9_defaults_spline_viewer_and_contingency_ci_regressions() -> BoxRes {
         AnalysisKind::Contingency(ContingencySpec { compute_odds_and_risk_ratios: true, ..Default::default() }),
     )?)?)?;
     let mut acg = UiApp::from_session(Session::from_document(doc_cg));
-    assert!(acg.canvas_dialogs.open_edit_parameters(&acg.document().clone(), &SheetId::new("res-cont")));
+    let __doc_snap = acg.document().clone();
+    assert!(acg.canvas_dialogs.open_edit_parameters(&__doc_snap, &SheetId::new("res-cont")));
     let mut dcg = make_commit_driver(acg);
     for wid in ["edit.cont.g2", "edit.cont.barnard", "edit.cont.fleiss_kappa", "edit.cont.exact_binomial"] {
         assert!(dcg.frame_meta().find_by_widget_id(wid).is_some());
@@ -2098,7 +2108,8 @@ mod analyze_picker_and_fit_defer_tests {
             &[("Vehicle", &[10.0, 11.0, 12.0, 10.5]), ("Drug", &[14.0, 15.0, 14.5, 15.5]), ("High", &[19.0, 20.0, 21.0, 19.5])],
             ColumnDesignHint::UnpairedReplicates,
         );
-        assert!(col_app.canvas_dialogs.open_analyze_dialog(&col_app.document().clone(), &col_id));
+        let __doc_snap = col_app.document().clone();
+        assert!(col_app.canvas_dialogs.open_analyze_dialog(&__doc_snap, &col_id));
         let mut d_col = make_commit_driver(col_app);
         assert!(d_col.frame_meta().find_by_widget_id("analyze.cat.all").is_none());
         assert_eq!(d_col.frame_meta().find_by_widget_id("analyze.entry.stats.descriptive").map(|e| e.label.as_str()), Some("Descriptive Statistics"));
@@ -2181,7 +2192,8 @@ mod analyze_picker_and_fit_defer_tests {
 
         // 3. MultipleVariables: verify advertised `PCA` search example works on rendered controls.
         let (mut mv_app, mv_id) = seed_mv_app(4, 6);
-        assert!(mv_app.canvas_dialogs.open_analyze_dialog(&mv_app.document().clone(), &mv_id));
+        let __doc_snap = mv_app.document().clone();
+        assert!(mv_app.canvas_dialogs.open_analyze_dialog(&__doc_snap, &mv_id));
         let mut d_mv = make_commit_driver(mv_app);
         set_textbox(&mut d_mv, "analyze.search", "PCA").unwrap();
         assert!(d_mv.frame_meta().find_by_widget_id("analyze.entry.stats.pca").is_some());
@@ -2211,7 +2223,8 @@ mod analyze_picker_and_fit_defer_tests {
         xy_doc.add_data_sheet(DataSheet::new(xy_id.clone(), "Dose Curve", TableArchetype::Xy(xy_tbl)).unwrap()).unwrap();
         let mut xy_app = UiApp::from_session(Session::from_document(xy_doc));
         xy_app.sync_views();
-        assert!(xy_app.canvas_dialogs.open_analyze_dialog(&xy_app.document().clone(), &xy_id));
+        let __doc_snap = xy_app.document().clone();
+        assert!(xy_app.canvas_dialogs.open_analyze_dialog(&__doc_snap, &xy_id));
         let mut d_xy = make_commit_driver(xy_app);
         assert_eq!(d_xy.frame_meta().find_by_widget_id("analyze.entry.fit.linear").map(|e| e.label.as_str()), Some("Linear Regression"));
         assert_eq!(
@@ -2256,7 +2269,8 @@ mod analyze_picker_and_fit_defer_tests {
         n_doc.result_sheets.push(norm_rs);
         let mut n_app = UiApp::from_session(Session::from_document(n_doc));
         n_app.sync_views();
-        assert!(n_app.canvas_dialogs.open_edit_parameters(&n_app.document().clone(), &norm_rs_id));
+        let __doc_snap = n_app.document().clone();
+        assert!(n_app.canvas_dialogs.open_edit_parameters(&__doc_snap, &norm_rs_id));
         let d_norm = make_commit_driver(n_app);
         assert_eq!(
             d_norm.frame_meta().find_by_widget_id("edit.desc.row_means").map(|e| e.label.as_str()),
@@ -4666,5 +4680,46 @@ fn export_figure_disclosure_and_tiff_compression_preserve_state() -> TestRes {
         Some(curvebook_ui_egui::dialogs_canvas::ExportFigureFormat::Svg),
         "committing Export Figure must stick the chosen format automatically"
     );
+    Ok(())
+}
+
+/// `CB-1153`: two pending-create fit sessions share the draft id and `mutation_seq`, so the
+/// Initial tab's auto guesses must be keyed on the analysed data selection and dropped on Cancel.
+#[test]
+fn fit_initial_auto_guesses_follow_the_selected_data_set_across_pending_create_sessions() -> TestRes {
+    let (doc, xy_id) = seed_xy_doc(
+        "Two Data Sets",
+        "xy-two",
+        "Two Responses",
+        "Log[Agonist] (M)",
+        &[-9.0, -8.0, -7.0, -6.0, -5.0, -4.0],
+        &[("High", &[12.0, 22.0, 51.0, 82.0, 96.0, 99.0]), ("Low", &[0.5, 1.0, 2.0, 3.5, 4.6, 5.0])],
+    )?;
+    let mut driver = make_doc_driver(doc, 1280.0, 800.0);
+    let top_auto = |driver: &EguiHumanPathDriver<'_, ShellTestState>| -> Result<f64, String> {
+        let label = driver.frame_meta().find_by_widget_id("fit.init.auto.Top").ok_or("missing Top auto")?.label.clone();
+        let inner = label.split_once('(').and_then(|(_, rest)| rest.strip_suffix(')')).ok_or_else(|| format!("unexpected label `{label}`"))?;
+        inner.trim().parse::<f64>().map_err(|e| format!("`{label}`: {e}"))
+    };
+    let mut session_top = Vec::new();
+    for data_set in [0usize, 1] {
+        let seq_before = driver.state().app.mutation_seq();
+        let mut spec = AnalysisSpec::new(
+            "pending-analysis",
+            xy_id.clone(),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
+        )
+        .map_err(|e| e.to_string())?;
+        spec.selected_data_sets = vec![data_set];
+        let snap = driver.state().app.document().clone();
+        let _ = driver.state_mut().app.canvas_dialogs.open_edit_parameters_for_create(&snap, spec, None);
+        driver.run_settled();
+        driver.click_widget_id("fit.tab.initial_values")?;
+        session_top.push(top_auto(&driver)?);
+        driver.click_widget_id("modal.cancel")?;
+        assert_eq!(driver.state().app.mutation_seq(), seq_before, "staging and cancelling a fit must not mutate the document");
+    }
+    assert!(session_top[0] > 50.0, "High data set Top guess: {}", session_top[0]);
+    assert!(session_top[1] < 10.0, "Low data set Top guess must be recomputed, got {} (stale {})", session_top[1], session_top[0]);
     Ok(())
 }

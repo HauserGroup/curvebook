@@ -318,6 +318,36 @@ pub enum DocError {
         /// Static description of the violated invariant.
         reason: &'static str,
     },
+    /// Layout specification violated geometry, finiteness, or item-label invariants.
+    InvalidLayoutSpec {
+        /// Static description of the violated layout invariant.
+        reason: &'static str,
+    },
+    /// Result sheet violated provenance, finiteness, range, or structural invariants.
+    InvalidResultSheet {
+        /// Static description of the violated result-sheet invariant.
+        reason: &'static str,
+    },
+    /// Embedded image asset, crop, or border specification violated dimension, budget, payload, or finiteness invariants.
+    InvalidImageAsset {
+        /// Static description of the violated image asset invariant.
+        reason: &'static str,
+    },
+    /// Info sheet or experimental constant violated finiteness or count invariants.
+    InvalidInfoSheet {
+        /// Static description of the violated info-sheet invariant.
+        reason: &'static str,
+    },
+    /// Floating note violated body length, geometry, count, or uniqueness invariants.
+    InvalidFloatingNote {
+        /// Static description of the violated floating-note invariant.
+        reason: &'static str,
+    },
+    /// Analysis specification violated domain, compatibility, or finiteness invariants.
+    InvalidAnalysisSpec {
+        /// Static description of the violated analysis specification invariant.
+        reason: &'static str,
+    },
     /// Referenced [`SheetId`] does not exist in the project.
     SheetNotFound {
         /// Missing sheet identifier.
@@ -404,6 +434,12 @@ impl fmt::Display for DocError {
             Self::InvalidGraphSpec { field, reason } => {
                 write!(f, "invalid graph spec `{field}`: {reason}")
             }
+            Self::InvalidLayoutSpec { reason } => write!(f, "invalid layout spec: {reason}"),
+            Self::InvalidResultSheet { reason } => write!(f, "invalid result sheet: {reason}"),
+            Self::InvalidImageAsset { reason } => write!(f, "invalid image asset: {reason}"),
+            Self::InvalidInfoSheet { reason } => write!(f, "invalid info sheet: {reason}"),
+            Self::InvalidFloatingNote { reason } => write!(f, "invalid floating note: {reason}"),
+            Self::InvalidAnalysisSpec { reason } => write!(f, "invalid analysis spec: {reason}"),
             Self::SheetNotFound { sheet_id } => write!(f, "sheet `{sheet_id}` not found in project"),
             Self::SheetIndexOutOfBounds { folder, index, len } => {
                 write!(f, "sheet index {index} out of bounds for {folder:?} folder of length {len}")

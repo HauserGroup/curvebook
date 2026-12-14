@@ -1350,6 +1350,62 @@ fn cb_122_layout_out_of_bounds_emits_warning_and_preflight_issue() {
 }
 
 #[test]
+fn compiled_graph_records_one_primitive_span_per_rendered_annotation() -> Result<(), Box<dyn std::error::Error>> {
+    let (doc, mut graph) = build_sparse_dose_response_4pl()?;
+    graph.spec.annotations.push(GraphAnnotation::TextBox {
+        bounds_pt: DocRectPt::new(60.0, 40.0, 200.0, 40.0),
+        markdown: String::from("Drag me"),
+        bordered: true,
+    });
+    graph.spec.annotations.push(GraphAnnotation::Shape {
+        kind: AnnotationShapeKind::Rectangle,
+        bounds_pt: DocRectPt::new(40.0, 90.0, 80.0, 20.0),
+        stroke_color: Rgba8::BLACK,
+        stroke_width_pt: 1.0,
+        dash: LineDashStyle::Solid,
+        fill_color: None,
+    });
+    graph.spec.annotations.push(GraphAnnotation::TextBox {
+        bounds_pt: DocRectPt::new(60.0, 120.0, 200.0, 40.0),
+        markdown: String::from("Second box"),
+        bordered: false,
+    });
+
+    let scene = compile_graph(&graph, &doc)?;
+    let indices: Vec<usize> = scene.annotation_spans.iter().map(|s| s.annotation_index).collect();
+    assert_eq!(indices, vec![0, 1, 2], "one span per annotation, in order: {:?}", scene.annotation_spans);
+
+    let span_texts = |index: usize| -> Vec<String> {
+        scene
+            .annotation_spans
+            .iter()
+            .filter(|s| s.annotation_index == index)
+            .filter_map(|s| scene.primitives.get(s.primitives.clone()))
+            .flatten()
+            .filter_map(|p| match p {
+                ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(span_texts(0), vec![String::from("Drag me")]);
+    assert!(span_texts(1).is_empty(), "shape span holds no text");
+    assert_eq!(span_texts(2), vec![String::from("Second box")]);
+
+    // Spans are disjoint and in bounds, so removing one leaves every other primitive intact.
+    let mut prev_end = 0;
+    for span in &scene.annotation_spans {
+        assert!(span.primitives.start >= prev_end && span.primitives.end <= scene.primitives.len(), "bad span {span:?}");
+        prev_end = span.primitives.end;
+    }
+    let outside_drag_me = scene.primitives.iter().enumerate().any(|(i, p)| {
+        !scene.annotation_spans.iter().any(|s| s.primitives.contains(&i)) && matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == "Drag me")
+    });
+    assert!(!outside_drag_me, "annotation text must live inside its span");
+    Ok(())
+}
+
+#[test]
 fn multiline_textbox_annotation_and_layout_callout_preserve_inline_formatting_across_lines() -> Result<(), Box<dyn std::error::Error>> {
     let (doc, mut graph) = build_sparse_dose_response_4pl()?;
     graph.spec.annotations.push(GraphAnnotation::TextBox {

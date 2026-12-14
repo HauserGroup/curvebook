@@ -813,6 +813,16 @@ fn fa_sec21_03_headless_doc_inspect_and_resource_bounding() {
         (summaries.len(), &summaries[0]["tabs_count"], &summaries[0]["scalars_truncated"], summaries[0]["scalars"].as_array().map(Vec::len)),
         (1, &json!(35), &json!(true), Some(2048))
     );
+    // CB-1128: `max_scalars` also bounds `variables.result_scalars`, which used to copy every
+    // scalar of every result sheet into the overview with no cap or truncation flag.
+    let vars = &summary_json["variables"];
+    assert_eq!(
+        (vars["result_scalars"].as_array().map(Vec::len), &vars["result_scalars_truncated"], &vars["result_scalars_count"]),
+        (Some(2048), &json!(true), &json!(2200))
+    );
+    let small_json = result_payload_json(&call_tool_json(&mut state, 5, "doc_inspect", json!({ "max_scalars": 3 })));
+    assert_eq!(small_json["variables"]["result_scalars"].as_array().map(Vec::len), Some(3));
+    assert_eq!(small_json["analyses"][0]["scalars"].as_array().map(Vec::len), Some(3));
 }
 
 #[test]

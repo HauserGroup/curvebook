@@ -37,7 +37,7 @@ pub use protocol::{
     JsonRpcResponse, LEGACY_INITIALIZE_PROTOCOL_VERSION, LEGACY_INITIALIZE_PROTOCOL_VERSIONS, MAX_BATCH_LEN, MAX_CONCURRENT_TASKS, MAX_DRAIN_BYTES,
     MAX_HEADER_LINE_BYTES, MAX_QUEUED_BYTES, MAX_QUEUED_FRAMES, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, MAX_RETAINED_TASKS, MAX_TASK_TTL_MS,
     MCP_PROTOCOL_VERSION, META_CLIENT_CAPABILITIES, META_PROTOCOL_VERSION, META_SERVER_INFO, SERVER_INSTRUCTIONS, SUPPORTED_PROTOCOL_VERSIONS,
-    TaskStatus, dispatch_json_value, dispatch_payload, run_stdio, run_stdio_with_state, serve, serve_with_max_bytes,
+    TaskStatus, dispatch_json_value, dispatch_payload, run_stdio, run_stdio_with_state, serve, serve_with_max_bytes, server_capabilities,
 };
 pub use protocol::{run_stdio_with_control_port, run_stdio_with_control_port_options, serve_concurrent, serve_concurrent_with_limits};
 pub use resources::{

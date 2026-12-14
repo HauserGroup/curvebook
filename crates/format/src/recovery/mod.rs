@@ -550,7 +550,7 @@ impl JournalBackend for MemoryJournalBackend {
 
     fn open_journal_stream(&self, max_bytes: usize) -> Result<Option<Box<dyn std::io::BufRead + '_>>, FormatError> {
         if self.journal_bytes.len() > max_bytes {
-            return Err(FormatError::InvalidJournal {
+            return Err(FormatError::JournalLimitExceeded {
                 reason: format!("journal size {} bytes exceeds maximum replay limit of {max_bytes} bytes", self.journal_bytes.len()),
             });
         }

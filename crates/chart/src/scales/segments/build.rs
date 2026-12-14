@@ -40,7 +40,8 @@ pub(super) fn resolve_all_segment_domains(
         let mut prev_hi = None;
         let mut out = Vec::with_capacity(n);
         for ((seg, &exp_min), &exp_max) in raw_segments.iter().zip(&exp_mins).zip(&exp_maxs) {
-            let domain = resolve_segment_domain_with_explicit(seg, exp_min, exp_max, None, prev_hi, axis_title, false, warnings);
+            let domain_spec = SegmentDomainSpec { explicit_min: exp_min, explicit_max: exp_max, axis_title, allow_reversed: false };
+            let domain = resolve_segment_domain_with_explicit(seg, &domain_spec, None, prev_hi, warnings);
             prev_hi = Some(domain.1);
             out.push(domain);
         }
@@ -303,7 +304,8 @@ fn resolve_partitioned_segment_domain(
         Some((p_lo, p_hi)) if p_lo.is_finite() && p_hi.is_finite() && p_lo < p_hi && !is_degenerate_domain(p_lo, p_hi, seg.scale) => (p_lo, p_hi),
         _ => (def_lo, def_hi),
     };
-    finalize_segment_domain(seg, explicit_min, explicit_max, (auto_lo, auto_hi), (def_lo, def_hi), axis_title, false, warnings)
+    let domain_spec = SegmentDomainSpec { explicit_min, explicit_max, axis_title, allow_reversed: false };
+    finalize_segment_domain(seg, &domain_spec, (auto_lo, auto_hi), (def_lo, def_hi), warnings)
 }
 
 pub(super) fn normalize_segment_slice(segments: &[AxisSegment], title: &str, warnings: &mut Vec<ChartWarning>) -> Vec<AxisSegment> {
@@ -518,18 +520,23 @@ fn resolve_segment_domain(
 ) -> (f64, f64) {
     let explicit_min = parse_explicit_bound(seg.min, seg.scale, "minimum", warnings);
     let explicit_max = parse_explicit_bound(seg.max, seg.scale, "maximum", warnings);
-    resolve_segment_domain_with_explicit(seg, explicit_min, explicit_max, data_bounds, prev_hi, axis_title, true, warnings)
+    let domain_spec = SegmentDomainSpec { explicit_min, explicit_max, axis_title, allow_reversed: true };
+    resolve_segment_domain_with_explicit(seg, &domain_spec, data_bounds, prev_hi, warnings)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn resolve_segment_domain_with_explicit(
-    seg: &AxisSegment,
+#[derive(Clone, Copy)]
+struct SegmentDomainSpec<'a> {
     explicit_min: Option<f64>,
     explicit_max: Option<f64>,
+    axis_title: &'a str,
+    allow_reversed: bool,
+}
+
+fn resolve_segment_domain_with_explicit(
+    seg: &AxisSegment,
+    spec: &SegmentDomainSpec<'_>,
     data_bounds: Option<(f64, f64)>,
     prev_hi: Option<f64>,
-    axis_title: &str,
-    allow_reversed_explicit: bool,
     warnings: &mut Vec<ChartWarning>,
 ) -> (f64, f64) {
     let (def_lo, def_hi) = default_domain_for_scale(seg.scale, prev_hi);
@@ -537,29 +544,18 @@ fn resolve_segment_domain_with_explicit(
         Some((d_lo, d_hi)) if d_lo.is_finite() && d_hi.is_finite() => compute_nice_bounds_for_scale(d_lo.min(d_hi), d_lo.max(d_hi), seg.scale),
         _ => (def_lo, def_hi),
     };
-    finalize_segment_domain(
-        seg,
-        explicit_min,
-        explicit_max,
-        (auto_lo, auto_hi),
-        (def_lo, def_hi),
-        axis_title,
-        allow_reversed_explicit && explicit_min.is_some() && explicit_max.is_some(),
-        warnings,
-    )
+    let final_spec = SegmentDomainSpec { allow_reversed: spec.allow_reversed && spec.explicit_min.is_some() && spec.explicit_max.is_some(), ..*spec };
+    finalize_segment_domain(seg, &final_spec, (auto_lo, auto_hi), (def_lo, def_hi), warnings)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn finalize_segment_domain(
     seg: &AxisSegment,
-    explicit_min: Option<f64>,
-    explicit_max: Option<f64>,
+    spec: &SegmentDomainSpec<'_>,
     (auto_lo, auto_hi): (f64, f64),
     (def_lo, def_hi): (f64, f64),
-    axis_title: &str,
-    allow_reversed: bool,
     warnings: &mut Vec<ChartWarning>,
 ) -> (f64, f64) {
+    let SegmentDomainSpec { explicit_min, explicit_max, axis_title, allow_reversed } = *spec;
     let mut lo = explicit_min.unwrap_or(auto_lo);
     let mut hi = explicit_max.unwrap_or(auto_hi);
     if is_log_like_scale(seg.scale) && (scale_transform(seg.scale, lo).is_none() || scale_transform(seg.scale, hi).is_none()) {

@@ -282,13 +282,10 @@ pub(super) fn render_results_interpret_studio(
                         );
                         FormCtx::workspace(r, tokens, meta).record_visible(
                             &resp,
-                            "inspector.results.inspect_diagnostics",
-                            "button",
-                            insp_lbl,
-                            Some("ui.result.inspectDiagnostics"),
-                            None,
-                            ctx_in.enabled,
-                            (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+                            crate::egui_shell::FrameInspectEntryInput::new("inspector.results.inspect_diagnostics", "button", insp_lbl)
+                                .command_id(Some("ui.result.inspectDiagnostics"))
+                                .enabled(ctx_in.enabled)
+                                .disabled_reason((!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"))),
                         );
                         if ctx_in.enabled && resp.clicked() {
                             let mut params = json!({ "result_sheet_id": rs.id.as_str() });
@@ -389,13 +386,9 @@ pub(super) fn render_results_interpret_studio(
                                     );
                                     FormCtx::workspace(r, tokens, meta).record_visible(
                                         &c_resp,
-                                        &copy_wid,
-                                        "button",
-                                        copy_lbl,
-                                        None,
-                                        None,
-                                        ctx_in.enabled,
-                                        (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+                                        crate::egui_shell::FrameInspectEntryInput::new(&copy_wid, "button", copy_lbl)
+                                            .enabled(ctx_in.enabled)
+                                            .disabled_reason((!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"))),
                                     );
                                     if ctx_in.enabled && c_resp.clicked() {
                                         let copy_payload = match &item.diagnostic_metric {
@@ -667,13 +660,10 @@ fn render_methods_tab(
             );
             FormCtx::workspace(ui, tokens, meta).record_visible(
                 &preview_resp,
-                "inspector.methods.preview",
-                "textbox",
-                tr(locale, "results.methods_preview"),
-                None,
-                Some(json!(report)),
-                ctx_in.enabled,
-                (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+                crate::egui_shell::FrameInspectEntryInput::new("inspector.methods.preview", "textbox", tr(locale, "results.methods_preview"))
+                    .value(Some(json!(report)))
+                    .enabled(ctx_in.enabled)
+                    .disabled_reason((!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"))),
             );
         },
     );

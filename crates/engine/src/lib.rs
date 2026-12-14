@@ -129,6 +129,7 @@ pub struct Session {
     clean_epoch: u64,
     baseline_verified: bool,
     cached_cell_text_bytes: Option<usize>,
+    record_undo: bool,
 }
 
 impl PartialEq for Session {
@@ -603,7 +604,22 @@ impl Session {
             clean_epoch: 0,
             baseline_verified: empty_baseline,
             cached_cell_text_bytes: empty_baseline.then_some(0),
+            record_undo: true,
         }
+    }
+
+    /// Create an internal empty session that skips undo snapshot cloning during bulk construction.
+    #[must_use]
+    pub(crate) fn new_without_undo() -> Self {
+        let mut session = Self::new();
+        session.record_undo = false;
+        session
+    }
+
+    /// Consume this session and return its owned [`ProjectDocument`] without cloning.
+    #[must_use]
+    pub fn into_document(self) -> ProjectDocument {
+        self.doc
     }
 
     /// Active external filesystem path policy on this session.
@@ -780,8 +796,7 @@ impl Session {
                 self.file_fingerprint = fingerprint;
             }
             Some(p) if mark_clean || path_changed => {
-                let is_unpacked = curvebook_format::is_unpacked_project_dir(p)
-                    || p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().ends_with(".curvebook.d"));
+                let is_unpacked = curvebook_format::is_unpacked_project_dir(p) || crate::services::has_unpacked_dir_suffix(p);
                 self.file_fingerprint = capture_project_fingerprint(p, is_unpacked);
             }
             Some(_) => {}
@@ -1269,9 +1284,9 @@ impl Session {
         let before_cp_verified = self.baseline_verified;
         let before_cp_len = self.doc.checkpoints.len();
         let before_assets_len = self.doc.image_assets.len();
-        let taken_checkpoints = omit_checkpoints.then(|| std::mem::take(&mut self.doc.checkpoints));
-        let taken_image_assets = omit_image_assets.then(|| std::mem::take(&mut self.doc.image_assets));
-        let before = self.doc.clone();
+        let taken_checkpoints = (self.record_undo && omit_checkpoints).then(|| std::mem::take(&mut self.doc.checkpoints));
+        let taken_image_assets = (self.record_undo && omit_image_assets).then(|| std::mem::take(&mut self.doc.image_assets));
+        let before = self.record_undo.then(|| self.doc.clone());
         if let Some(cps) = taken_checkpoints {
             self.doc.checkpoints = cps;
         }
@@ -1283,20 +1298,23 @@ impl Session {
         let before_dirty = self.dirty;
         let before_authorized = self.authorized_external_link_paths.clone();
         let before_cached_text_bytes = self.cached_cell_text_bytes;
-        let restore_before = |session: &mut Self, mut before_doc: ProjectDocument, path: Option<PathBuf>, fingerprint: Option<FileFingerprint>| {
-            if omit_checkpoints {
-                before_doc.checkpoints = std::mem::take(&mut session.doc.checkpoints);
-            }
-            if omit_image_assets {
-                before_doc.image_assets = std::mem::take(&mut session.doc.image_assets);
-            }
-            session.doc = before_doc;
-            session.file_path = path;
-            session.file_fingerprint = fingerprint;
-            session.dirty = before_dirty;
-            session.authorized_external_link_paths = before_authorized;
-            session.cached_cell_text_bytes = before_cached_text_bytes;
-        };
+        let restore_before =
+            |session: &mut Self, before_doc: Option<ProjectDocument>, path: Option<PathBuf>, fingerprint: Option<FileFingerprint>| {
+                if let Some(mut before_doc) = before_doc {
+                    if omit_checkpoints {
+                        before_doc.checkpoints = std::mem::take(&mut session.doc.checkpoints);
+                    }
+                    if omit_image_assets {
+                        before_doc.image_assets = std::mem::take(&mut session.doc.image_assets);
+                    }
+                    session.doc = before_doc;
+                }
+                session.file_path = path;
+                session.file_fingerprint = fingerprint;
+                session.dirty = before_dirty;
+                session.authorized_external_link_paths = before_authorized;
+                session.cached_cell_text_bytes = before_cached_text_bytes;
+            };
         let outcome = invoke_typed_command(self, command, caller, cancelled);
 
         match outcome {
@@ -1332,21 +1350,24 @@ impl Session {
                     self.baseline_verified = true;
                     self.cached_cell_text_bytes = None;
                     let before_snapshot_verified = before_cp_verified && !may_modify_checkpoints && !cp_len_changed;
-                    self.push_undo_entry(UndoEntry::from_snapshot_with_omitted(
-                        before,
-                        before_path,
-                        before_fingerprint,
-                        before_snapshot_verified,
-                        omit_checkpoints,
-                        omit_image_assets,
-                    ));
+                    if let Some(before) = before {
+                        self.push_undo_entry(UndoEntry::from_snapshot_with_omitted(
+                            before,
+                            before_path,
+                            before_fingerprint,
+                            before_snapshot_verified,
+                            omit_checkpoints,
+                            omit_image_assets,
+                        ));
+                    }
                     self.redo_stack.clear();
                     self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
                     if opens_project_path {
                         self.clean_epoch = self.clean_epoch.wrapping_add(1);
                     }
-                } else {
-                    after_commit(self, &res)?;
+                } else if let Err(hook_err) = after_commit(self, &res) {
+                    restore_before(self, before, before_path, before_fingerprint);
+                    return Err(hook_err);
                 }
                 Ok(res)
             }
@@ -1389,8 +1410,14 @@ impl Session {
 
     /// Re-evaluate all upstream-to-downstream dependencies in topological order, returning the full report.
     pub fn recalculate_all_with_report(&mut self) -> Result<dag::RecalcReport, EngineError> {
+        self.recalculate_all_with_report_cancellable(None)
+    }
+
+    /// [`Self::recalculate_all_with_report`] that stops with [`ErrorCode::Cancelled`] once `cancelled` is set,
+    /// leaving the document untouched (`CB-1117`).
+    pub fn recalculate_all_with_report_cancellable(&mut self, cancelled: Option<&AtomicBool>) -> Result<dag::RecalcReport, EngineError> {
         let report = guard::run_guarded("project.recalculate", || {
-            let (report, _) = dag::recalculate_project_sanitized_with_report(&mut self.doc)?;
+            let (report, _) = dag::recalculate_project_sanitized_with_report_cancellable(&mut self.doc, cancelled)?;
             Ok(report)
         })?;
         self.cached_cell_text_bytes = None;

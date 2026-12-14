@@ -173,6 +173,7 @@ pub const fn is_graph_modal_active(dialog: &ActiveDialog) -> bool {
             | ActiveDialog::PairwiseComparisons { .. }
             | ActiveDialog::BubblePlotInspector { .. }
             | ActiveDialog::ApplyStyleFrom { .. }
+            | ActiveDialog::ApplyPipeline { .. }
             | ActiveDialog::FormatSelectedPoints { .. }
             | ActiveDialog::InsertModelEquation { .. }
             | ActiveDialog::PageLayoutComposer { .. }

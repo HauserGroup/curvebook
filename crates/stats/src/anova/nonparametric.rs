@@ -658,17 +658,22 @@ fn estimate_kge4_splits_untied(ns: &[usize]) -> Option<u128> {
 }
 
 /// Recursive symmetry-canonicalized branch-and-bound for `k >= 5` delegating to `count_k4_mitm`.
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+struct KwExactTargets {
+    lcm: u128,
+    q_obs: u128,
+}
+
 fn count_kge4_recursive(
     ws: &[u128],
     ns: &[usize],
     ms: &[u128],
-    lcm: u128,
+    targets: KwExactTargets,
     cur_q: u128,
-    q_obs: u128,
     scratch: &mut MitmScratch,
     work_remaining: &mut u64,
 ) -> Option<u128> {
+    let KwExactTargets { lcm, q_obs } = targets;
     let k = ns.len();
     let r = ws.len();
     if k == 4 {
@@ -745,7 +750,7 @@ fn count_kge4_recursive(
             }
         }
         let next_q = cur_q.checked_add(mg.checked_mul(s_g.checked_mul(s_g)?)?)?;
-        let sub_hits = count_kge4_recursive(&next_ws, ns.get(1..)?, ms.get(1..)?, lcm, next_q, q_obs, scratch, work_remaining)?;
+        let sub_hits = count_kge4_recursive(&next_ws, ns.get(1..)?, ms.get(1..)?, targets, next_q, scratch, work_remaining)?;
         hits = hits.checked_add(sub_hits)?;
 
         if !next_combination(&mut comb, pool_len) {
@@ -807,7 +812,7 @@ fn kw_exact_kge4_p(two_ranks: &[usize], group_sizes: &[usize], lcm: u128) -> Opt
     let ms: Vec<u128> = ns.iter().map(|&ni| lcm / (ni as u128)).collect();
     let mut scratch = MitmScratch::new(n);
     let mut work_remaining = KW_EXACT_KGE4_MAX_DP_OPS;
-    let hits = count_kge4_recursive(&ws, &ns, &ms, lcm, 0, q_obs_w, &mut scratch, &mut work_remaining)?;
+    let hits = count_kge4_recursive(&ws, &ns, &ms, KwExactTargets { lcm, q_obs: q_obs_w }, 0, &mut scratch, &mut work_remaining)?;
     Some(((hits as f64) / (total_ways as f64)).clamp_or_lo(0.0, 1.0))
 }
 
@@ -953,7 +958,7 @@ pub fn friedman_test(blocks: &[Vec<f64>]) -> Result<FriedmanResult, StatsError> 
 
     for row in blocks {
         if row.len() != k {
-            return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: k, actual: row.len() }));
+            return Err(StatsError::DimensionMismatch { expected: k, actual: row.len() });
         }
         let ranked = rank_with_ties(row)?;
         tie_sum += ranked.tie_sum_t3_minus_t;

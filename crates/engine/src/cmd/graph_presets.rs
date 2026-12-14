@@ -830,6 +830,7 @@ fn apply_graph_preset_inner(
         };
         if let Some(cum) = cum {
             spec.histogram.cumulative = cum;
+            spec.histogram.output_mode = spec.histogram.output_mode.with_cumulative(cum);
         }
     }
 

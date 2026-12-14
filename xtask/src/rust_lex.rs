@@ -469,8 +469,19 @@ fn find_item_end(bytes: &[u8], mut pos: usize) -> usize {
     let kind = classify_item_decl(bytes, pos);
     let is_item_decl = kind != ItemDeclKind::NonItem;
     let (mut brace, mut paren, mut bracket, mut angle, mut saw_brace) = (0usize, 0usize, 0usize, 0usize, false);
+    // CB-1134: a `const`/`static`/`let` initializer is an expression, so `<`/`<<` there are comparisons
+    // or shifts, not generics. Stop angle counting after its top-level `=`, and never run to EOF when a
+    // flat `;` exists.
+    let (has_init, mut in_init, mut first_semi) = (matches!(kind, ItemDeclKind::SemiTerminated | ItemDeclKind::NonItem), false, None);
     while pos < bytes.len() {
         let flat = brace == 0 && paren == 0 && bracket == 0 && angle == 0;
+        if brace == 0 && paren == 0 && bracket == 0 {
+            match bytes[pos] {
+                b'=' if has_init && angle == 0 && !matches!(bytes.get(pos.wrapping_sub(1)), Some(b'=' | b'!' | b'<' | b'>')) => in_init = true,
+                b';' if first_semi.is_none() => first_semi = Some(pos + 1),
+                _ => {}
+            }
+        }
         match bytes[pos] {
             b'{' => {
                 if kind != ItemDeclKind::SemiTerminated && paren == 0 && bracket == 0 && angle == 0 {
@@ -488,8 +499,8 @@ fn find_item_end(bytes: &[u8], mut pos: usize) -> usize {
             b')' if paren > 0 => paren -= 1,
             b'[' => bracket += 1,
             b']' if bracket > 0 => bracket -= 1,
-            b'<' if brace == 0 && paren == 0 && bracket == 0 && !saw_brace => angle += 1,
-            b'>' if brace == 0 && paren == 0 && bracket == 0 && angle > 0 && bytes.get(pos.wrapping_sub(1)) != Some(&b'-') => {
+            b'<' if brace == 0 && paren == 0 && bracket == 0 && !saw_brace && !in_init => angle += 1,
+            b'>' if brace == 0 && paren == 0 && bracket == 0 && angle > 0 && !in_init && bytes.get(pos.wrapping_sub(1)) != Some(&b'-') => {
                 angle -= 1;
             }
             b'}' | b')' | b']' if flat && !saw_brace => return pos,
@@ -499,7 +510,7 @@ fn find_item_end(bytes: &[u8], mut pos: usize) -> usize {
         }
         pos += 1;
     }
-    bytes.len()
+    first_semi.unwrap_or(bytes.len())
 }
 
 pub(crate) struct ExtractedLiteral {
@@ -809,6 +820,66 @@ pub(crate) fn tokenize_blanked_code(code: &str) -> Vec<Tok<'_>> {
     out
 }
 
+/// Split `s` on top-level ASCII delimiter `sep`, respecting `()`, `[]`, and `{}` nesting.
+/// Trims each segment and omits an empty trailing segment.
+#[must_use]
+pub(crate) fn split_top_level_delim(s: &str, sep: u8) -> Vec<&str> {
+    let (mut out, mut start, mut paren, mut bracket, mut brace) = (Vec::new(), 0usize, 0usize, 0usize, 0usize);
+    for (i, b) in s.bytes().enumerate() {
+        match b {
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.saturating_sub(1),
+            b'{' => brace += 1,
+            b'}' => brace = brace.saturating_sub(1),
+            _ if b == sep && paren == 0 && bracket == 0 && brace == 0 => {
+                out.push(s.get(start..i).unwrap_or("").trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = s.get(start..).unwrap_or("").trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
+/// Repeatedly unwrap balanced outer parentheses around `raw`, trimming surrounding whitespace.
+#[must_use]
+pub(crate) fn unwrap_outer_parens(raw: &str) -> &str {
+    let mut cur = raw.trim();
+    while cur.starts_with('(') && find_matching_delim(cur.as_bytes(), 0, b'(', b')') == Some(cur.len() - 1) {
+        cur = cur.get(1..cur.len() - 1).unwrap_or(cur).trim();
+    }
+    cur
+}
+
+/// Strip a trailing top-level `as <Ident>` cast from a Rust expression, returning the trimmed LHS.
+#[must_use]
+pub(crate) fn strip_trailing_as_cast(s: &str) -> Option<&str> {
+    let (b, mut depth, mut last_as) = (s.as_bytes(), 0usize, None);
+    for (i, &c) in b.iter().enumerate() {
+        match c {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b'a' if depth == 0
+                && b.get(i + 1) == Some(&b's')
+                && (i == 0 || !is_ident_byte(b[i - 1]))
+                && b.get(i + 2).is_none_or(|&n| !is_ident_byte(n)) =>
+            {
+                last_as = Some(i)
+            }
+            _ => {}
+        }
+    }
+    let pos = last_as?;
+    let rhs = s.get(pos + 2..)?.trim();
+    (!rhs.is_empty() && rhs.bytes().all(is_ident_byte)).then(|| s.get(..pos).map(str::trim)).flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -831,6 +902,22 @@ mod tests {
         assert!(!stripped.contains("secret"), "test body leaked: {stripped}");
         assert!(!stripped.contains("FIX") && !stripped.contains(';'), "semi-terminated item leaked: {stripped}");
         assert!(stripped.contains("pub fn prod()"), "prod fn lost: {stripped}");
+
+        // CB-1134: `<`/`<<` in a masked initializer must not run the mask to EOF over later prod code.
+        for masked in [
+            "#[cfg(test)]\nconst BIG: usize = 1 << 20;\n",
+            "#[cfg(test)] static N: u32 = 1 << 4;\n",
+            "#[cfg(test)]\nconst LT: bool = 1 < 2;\n",
+            "fn g(n: u8) {\n#[cfg(test)] let small = n < 3;\n}\n",
+        ] {
+            let src = format!("{masked}pub fn prod_after() -> Vec<u8> {{ std::process::Command::new(\"x\"); Vec::new() }}\n");
+            let stripped = strip_non_prod_rust(&src);
+            assert!(stripped.contains("pub fn prod_after()") && stripped.contains("Command::new"), "prod code after `{masked}` masked: {stripped}");
+            assert!(
+                !stripped.contains("BIG") && !stripped.contains("static N") && !stripped.contains("LT:") && !stripped.contains("small"),
+                "{stripped}"
+            );
+        }
 
         // CB-544: deeply nested `#[cfg(not(not(...)))]` must not overflow stack, and `skip_line_comment_end` must not panic OOB.
         let deep = format!("cfg({}test{})", "not(".repeat(200), ")".repeat(200));

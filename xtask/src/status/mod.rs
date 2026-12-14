@@ -119,6 +119,13 @@ mod tests {
                 .contains("agent-harness")
         );
         assert_eq!(check_ui_parity_evidence(UI_EVIDENCE_REL, "- [x] Save — manual: todo.\n", None).len(), 1);
+        // CB-1147: the colon form needs a date, like the parenthesised form.
+        for claim in ["manual: ok", "manual: yes 2026", "computer-use: done", "manual (done)", "manual (2026)"] {
+            assert_eq!(check_ui_parity_evidence(UI_EVIDENCE_REL, &format!("- [x] Save — {claim}.\n"), None).len(), 1, "{claim}");
+        }
+        for claim in ["manual: 2026-11-16 macOS", "manual qa: macOS, 2026-12-01", "computer-use (Linux, 2026-12-02)"] {
+            assert!(check_ui_parity_evidence(UI_EVIDENCE_REL, &format!("- [x] Save — {claim}.\n"), None).is_empty(), "{claim}");
+        }
 
         let all_65_names: Vec<String> = (1..=65).map(|i| format!("human_wf_demo::wf{i:02}_human_ex")).collect();
         let all_65 = mk_tests(&all_65_names.iter().map(String::as_str).collect::<Vec<_>>());

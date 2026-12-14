@@ -487,7 +487,7 @@ fn fit_ols_core(points: &[DataPoint], fixed_point: Option<(f64, f64)>) -> Result
         return Err(FitError::InsufficientData { required: min_n, actual: n });
     }
 
-    let (slope, intercept, se_slope_factor, se_intercept_factor, s_xx, s_yy, s_xy, x_mean) = if let Some((x0, y0)) = fixed_point {
+    let LinearMoments { slope, intercept, se_slope_factor, se_intercept_factor, s_xx, s_yy, s_xy, x_mean } = if let Some((x0, y0)) = fixed_point {
         fit_through_fixed_point(&series.xs, &series.ys, &series.ns, series.ss_within, x0, y0)?
     } else {
         fit_with_intercept(&series.xs, &series.ys, &series.ns, series.n_total, series.ss_within)?
@@ -670,19 +670,14 @@ pub(crate) fn fit_linear_points(
     let extend_x = if opts.extend_line_to_x_intercept { x_intercept } else { None };
     let bands = if opts.compute_bands {
         build_linear_bands(
+            &fit,
             resolve_linear_grid_bounds(
                 fit.series.xs.iter().copied(),
                 opts.x_range_filter.unwrap_or_default(),
                 opts.plot_x_range.unwrap_or_default(),
                 extend_x,
             )?,
-            fit.n,
-            fit.slope,
-            fit.intercept,
-            fit.sy_x,
             t_crit,
-            fit.x_mean,
-            fit.s_xx,
             is_constrained,
             opts.band_grid_points,
         )?
@@ -784,14 +779,19 @@ pub fn interpolate_x_from_y(
     Ok(out)
 }
 
-#[allow(clippy::type_complexity)]
-fn fit_with_intercept(
-    xs: &[f64],
-    ys: &[f64],
-    ns: &[f64],
-    n_total: usize,
-    ss_within: f64,
-) -> Result<(f64, f64, f64, f64, f64, f64, f64, f64), FitError> {
+/// Sufficient moments and closed-form estimates from simple OLS or fixed-point linear regression.
+struct LinearMoments {
+    slope: f64,
+    intercept: f64,
+    se_slope_factor: f64,
+    se_intercept_factor: f64,
+    s_xx: f64,
+    s_yy: f64,
+    s_xy: f64,
+    x_mean: f64,
+}
+
+fn fit_with_intercept(xs: &[f64], ys: &[f64], ns: &[f64], n_total: usize, ss_within: f64) -> Result<LinearMoments, FitError> {
     let nf = n_total as f64;
     let mut sum_x = NeumaierSum::new();
     let mut sum_y = NeumaierSum::new();
@@ -833,18 +833,10 @@ fn fit_with_intercept(
     if ![s_yy, s_xy, slope, intercept, se_slope_factor, se_intercept_factor].into_iter().all(f64::is_finite) {
         return Err(FitError::InvalidParameter { name: "data", reason: String::from("linear regression moments overflowed f64 range") });
     }
-    Ok((slope, intercept, se_slope_factor, se_intercept_factor, s_xx, s_yy, s_xy, x_mean))
+    Ok(LinearMoments { slope, intercept, se_slope_factor, se_intercept_factor, s_xx, s_yy, s_xy, x_mean })
 }
 
-#[allow(clippy::type_complexity)]
-fn fit_through_fixed_point(
-    xs: &[f64],
-    ys: &[f64],
-    ns: &[f64],
-    ss_within: f64,
-    x0: f64,
-    y0: f64,
-) -> Result<(f64, f64, f64, f64, f64, f64, f64, f64), FitError> {
+fn fit_through_fixed_point(xs: &[f64], ys: &[f64], ns: &[f64], ss_within: f64, x0: f64, y0: f64) -> Result<LinearMoments, FitError> {
     let mut s_xx_acc = NeumaierSum::new();
     let mut s_yy_acc = NeumaierSum::new();
     let mut s_xy_acc = NeumaierSum::new();
@@ -873,7 +865,7 @@ fn fit_through_fixed_point(
     if ![s_yy, s_xy, slope, intercept, se_slope_factor, se_intercept_factor].into_iter().all(f64::is_finite) {
         return Err(FitError::InvalidParameter { name: "data", reason: String::from("fixed-point linear regression moments overflowed f64 range") });
     }
-    Ok((slope, intercept, se_slope_factor, se_intercept_factor, s_xx, s_yy, s_xy, x0))
+    Ok(LinearMoments { slope, intercept, se_slope_factor, se_intercept_factor, s_xx, s_yy, s_xy, x_mean: x0 })
 }
 
 pub(crate) fn linear_grid((x_min, x_max): (f64, f64), grid_points: usize) -> impl ExactSizeIterator<Item = f64> {
@@ -888,28 +880,22 @@ pub(crate) fn linear_grid((x_min, x_max): (f64, f64), grid_points: usize) -> imp
 /// Pointwise confidence band `yhat +/- t s sqrt(h)` and prediction band
 /// `yhat +/- t s sqrt(1 + h)`, with `h = 1/n + (x - xbar)^2 / S_xx` (or `x^2 / S_xx` through the
 /// origin) (Draper & Smith 1998). Not simultaneous (Working–Hotelling) bands.
-#[allow(clippy::too_many_arguments)]
 fn build_linear_bands(
+    fit: &OlsFitCore,
     bounds: (f64, f64),
-    n_total: usize,
-    slope: f64,
-    intercept: f64,
-    sy_x: f64,
     t_crit: f64,
-    x_mean: f64,
-    s_xx: f64,
     origin: bool,
     grid_points: usize,
 ) -> Result<Vec<CurveSamplePoint>, FitError> {
-    let n_inv = if origin { 0.0 } else { 1.0 / (n_total as f64) };
+    let n_inv = if origin { 0.0 } else { 1.0 / (fit.n as f64) };
     let grid = linear_grid(bounds, grid_points);
     let mut out = Vec::with_capacity(grid.len());
     for x in grid {
-        let y = intercept + slope * x;
-        let dx = x - x_mean;
-        let h = n_inv + (dx * dx) / s_xx;
-        let ci_half = t_crit * sy_x * h.sqrt();
-        let pi_half = t_crit * sy_x * (1.0 + h).sqrt();
+        let y = fit.intercept + fit.slope * x;
+        let dx = x - fit.x_mean;
+        let h = n_inv + (dx * dx) / fit.s_xx;
+        let ci_half = t_crit * fit.sy_x * h.sqrt();
+        let pi_half = t_crit * fit.sy_x * (1.0 + h).sqrt();
         let [ci_lower, ci_upper, pred_lower, pred_upper] = [y - ci_half, y + ci_half, y - pi_half, y + pi_half];
         if [y, ci_lower, ci_upper, pred_lower, pred_upper].into_iter().any(|v| !v.is_finite()) {
             return Err(FitError::InvalidParameter {
@@ -1188,7 +1174,7 @@ pub fn compare_linear_lines_at_alpha(datasets: &[&[DataPoint]], force_through_or
         if series.n_total < min_per {
             return Err(FitError::InsufficientData { required: min_per, actual: series.n_total });
         }
-        let (slope, intercept, _, _, s_xx, s_yy, s_xy, x_mean) = if force_through_origin {
+        let LinearMoments { slope, intercept, s_xx, s_yy, s_xy, x_mean, .. } = if force_through_origin {
             fit_through_fixed_point(&series.xs, &series.ys, &series.ns, series.ss_within, 0.0, 0.0)?
         } else {
             fit_with_intercept(&series.xs, &series.ys, &series.ns, series.n_total, series.ss_within)?
@@ -1281,7 +1267,7 @@ pub fn compare_linear_lines_at_alpha(datasets: &[&[DataPoint]], force_through_or
         });
     }
 
-    let (all_slope, all_int, _, _, _, _, _, _) = fit_with_intercept(&all_xs, &all_ys, &all_ns, n_total, ss_within_total)?;
+    let LinearMoments { slope: all_slope, intercept: all_int, .. } = fit_with_intercept(&all_xs, &all_ys, &all_ns, n_total, ss_within_total)?;
     let mut ss_total_acc = NeumaierSum::new();
     for ((&x, &y), &w) in all_xs.iter().zip(all_ys.iter()).zip(all_ns.iter()) {
         let r = y - (all_int + all_slope * x);
@@ -1392,7 +1378,7 @@ pub fn deming_regression(points: &[DataPoint], opts: &DemingOptions) -> Result<D
         return Err(FitError::InvalidParameter { name: "xy", reason: String::from("non-finite value") });
     }
     let n = points.len();
-    let (slope, intercept, sy_x, mx_mean, my_mean, s_xx_full, s_yy_full, s_xy_full) =
+    let DemingMoments { slope, intercept, sy_x, x_mean: mx_mean, y_mean: my_mean, s_xx: s_xx_full, s_yy: s_yy_full, s_xy: s_xy_full } =
         fit_deming_core_with_moments(&xs, &ys, opts.variance_ratio_lambda)?;
 
     // Leave-One-Out Jackknife SEs for slope & intercept in O(n) via exact moment downdating
@@ -1523,13 +1509,24 @@ fn deming_slope_and_intercept(mx: f64, my: f64, s_xx: f64, s_yy: f64, s_xy: f64,
 /// as `lambda -> +inf` (`Y` noiseless), `b1 -> S_yy / S_xy` (OLS of `X` on `Y`, inverted).
 /// Residual SD `sy_x = sqrt(sum (y_i - yhat_i)^2 / ((1 + lambda b1^2) (n - 2)))` estimates `sigma_y`
 /// and satisfies the swap identity `sy_x' = sqrt(lambda) sy_x` under `(x, y, lambda) <-> (y, x, 1/lambda)`.
-fn fit_deming_core(xs: &[f64], ys: &[f64], lambda: f64) -> Result<(f64, f64, f64), FitError> {
-    let (slope, intercept, sy_x, _, _, _, _, _) = fit_deming_core_with_moments(xs, ys, lambda)?;
-    Ok((slope, intercept, sy_x))
+/// Sufficient moments and closed-form estimates from Model II Deming regression.
+struct DemingMoments {
+    slope: f64,
+    intercept: f64,
+    sy_x: f64,
+    x_mean: f64,
+    y_mean: f64,
+    s_xx: f64,
+    s_yy: f64,
+    s_xy: f64,
 }
 
-#[allow(clippy::type_complexity)]
-fn fit_deming_core_with_moments(xs: &[f64], ys: &[f64], lambda: f64) -> Result<(f64, f64, f64, f64, f64, f64, f64, f64), FitError> {
+fn fit_deming_core(xs: &[f64], ys: &[f64], lambda: f64) -> Result<(f64, f64, f64), FitError> {
+    let m = fit_deming_core_with_moments(xs, ys, lambda)?;
+    Ok((m.slope, m.intercept, m.sy_x))
+}
+
+fn fit_deming_core_with_moments(xs: &[f64], ys: &[f64], lambda: f64) -> Result<DemingMoments, FitError> {
     let mx = SummaryMoments::from_slice(xs)?;
     let my = SummaryMoments::from_slice(ys)?;
     let mut dx_acc = NeumaierSum::new();
@@ -1563,7 +1560,7 @@ fn fit_deming_core_with_moments(xs: &[f64], ys: &[f64], lambda: f64) -> Result<(
     if !sy_x.is_finite() {
         return Err(FitError::InvalidParameter { name: "data", reason: String::from("Deming residual SD overflowed f64 range") });
     }
-    Ok((slope, intercept, sy_x, mx.mean, my.mean, s_xx, s_yy, s_xy))
+    Ok(DemingMoments { slope, intercept, sy_x, x_mean: mx.mean, y_mean: my.mean, s_xx, s_yy, s_xy })
 }
 
 /// Leave-one-out jackknife standard error `sqrt((n - 1)/n * sum (theta_(i) - theta_bar)^2)`

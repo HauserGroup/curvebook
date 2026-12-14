@@ -10,23 +10,20 @@
 use curvebook_math::SafeClamp;
 pub mod control_io;
 pub mod dialogs_canvas;
-pub use dialogs_canvas as dialogs_r9;
 pub mod egui_shell;
 pub mod error;
+pub mod font_book;
 pub(crate) mod font_discovery;
 pub mod grid_view;
 mod headless_render;
 pub mod i18n;
 pub mod import_state;
-pub use import_state as import_paste;
-pub use import_state as import_preview_state;
 pub mod inspect;
 pub mod interaction;
 pub mod menus;
 pub mod modal_predicates;
 pub mod os_integration;
 pub mod power_wizard;
-pub mod preferences;
 pub mod search_engine;
 pub mod search_match;
 pub mod text_bridge;
@@ -99,7 +96,6 @@ pub use os_integration::{
     write_os_clipboard_bundle, write_os_pasteboard,
 };
 pub use power_wizard::{PowerWizardStage, PowerWizardState};
-pub use preferences::{extract_compact_toolbar_from_preferences_extra, write_compact_toolbar_to_preferences_extra};
 #[cfg(any(test, feature = "test-support"))]
 pub use text_bridge::DesktopTextMeasurer;
 pub use text_bridge::{FontFamilyKind, MeasuredTextMetrics, ShapedGlyphRun, ShapedTextLine, TextMeasurer, UiTextStyle};
@@ -109,10 +105,11 @@ pub use workspace_prefs::{
     CURRENT_UI_PREFERENCES_VERSION, DEFAULT_INSPECTOR_WIDTH_PT, DEFAULT_NAVIGATOR_WIDTH_PT, DEFAULT_UI_SCALE, MAX_INSPECTOR_WIDTH_PT,
     MAX_NAVIGATOR_WIDTH_PT, MAX_RECENT_FILES, MAX_RECENT_FOLDERS, MAX_UI_SCALE, MIN_INSPECTOR_WIDTH_PT, MIN_NAVIGATOR_WIDTH_PT, MIN_UI_SCALE,
     RecentItemsPreferences, UI_SCALE_STEP, WorkspaceLayoutFingerprint, WorkspaceLayoutPreferences, WorkspacePreset, clamp_ui_scale,
-    extract_descriptive_default_from_preferences_extra, extract_export_figure_default_from_preferences_extra,
-    extract_recent_items_from_preferences_extra, extract_ui_scale_from_preferences_extra, extract_workspace_layout_from_preferences_extra,
-    migrate_preferences_value_with_ui_scale, write_descriptive_default_to_preferences_extra, write_export_figure_default_to_preferences_extra,
-    write_recent_items_to_preferences_extra, write_ui_scale_to_preferences_extra, write_workspace_layout_to_preferences_extra,
+    extract_compact_toolbar_from_preferences_extra, extract_descriptive_default_from_preferences_extra,
+    extract_export_figure_default_from_preferences_extra, extract_recent_items_from_preferences_extra, extract_ui_scale_from_preferences_extra,
+    extract_workspace_layout_from_preferences_extra, migrate_preferences_value_with_ui_scale, write_compact_toolbar_to_preferences_extra,
+    write_descriptive_default_to_preferences_extra, write_export_figure_default_to_preferences_extra, write_recent_items_to_preferences_extra,
+    write_ui_scale_to_preferences_extra, write_workspace_layout_to_preferences_extra,
 };
 
 /// Prefix used when surfacing non-fatal figure export warnings in the UI status banner (`GAP-06-02`).
@@ -244,15 +241,14 @@ impl ImportWarningsState {
 #[derive(Debug, Clone)]
 pub struct UiAppRollbackSnapshot {
     session: Session,
-    shell: UiShellSnapshot,
+    shell: UiShellState,
     batch_undo_log: Option<BatchUndoTracker>,
     recent_items: RecentItemsPreferences,
 }
 
-/// Top-level application shell facade owning [`Session`] and panel/tool view state.
-/// Compact rollback snapshot of UI shell state excluding `Session` and its undo history.
+/// UI shell state embedded inside [`UiApp`] and cloned/restored atomically as a unit.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct UiShellSnapshot {
+pub struct UiShellState {
     pub theme: UiThemeSpec,
     pub nav: WorkspaceNavState,
     pub grid: GridViewState,
@@ -277,57 +273,101 @@ pub(crate) struct UiShellSnapshot {
     pub host_draws_status_toast: bool,
     pub compact_toolbar: bool,
     pub egui_views: egui_shell::EguiShellViewState,
-    pub clipboard_adapter: ClipboardAdapterSlot,
-    pub mutation_seq: MutationCounter,
+    pub(crate) clipboard_adapter: ClipboardAdapterSlot,
+    pub(crate) mutation_seq: MutationCounter,
 }
 
-/// Equality-transparent monotonic mutation counter tracking UI/session mutations even across undo eviction.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct MutationCounter(pub u64);
+impl Default for UiShellState {
+    fn default() -> Self {
+        Self {
+            theme: UiThemeSpec::default(),
+            nav: WorkspaceNavState::default(),
+            grid: GridViewState::default(),
+            canvas_dialogs: CanvasDialogState::default(),
+            import_warnings: ImportWarningsState::default(),
+            shortcuts: ShortcutRegistry::new(),
+            family_open: false,
+            locale: String::from("en"),
+            locale_preset: i18n::LocalePreset::default(),
+            split: SplitWorkspaceState::default(),
+            brushed_cell: None,
+            brushed_points: Vec::new(),
+            preview_filter: CanvasPreviewFilter::default(),
+            virtual_workspace: VirtualWorkspaceFolder::default(),
+            inline_editor: InlineEditorState::default(),
+            interaction: InteractionControllerState::default(),
+            hover_command_id: None,
+            focus_widget_id: None,
+            power_wizards_by_sheet: std::collections::BTreeMap::new(),
+            human_path_only: false,
+            host_draws_menu_bar: false,
+            host_draws_status_toast: false,
+            compact_toolbar: false,
+            egui_views: egui_shell::EguiShellViewState::default(),
+            clipboard_adapter: ClipboardAdapterSlot::default(),
+            mutation_seq: EqIgnore(0),
+        }
+    }
+}
 
-impl PartialEq for MutationCounter {
+/// Generic equality-transparent wrapper (`PartialEq` always returns `true`).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct EqIgnore<T>(pub T);
+
+impl<T> PartialEq for EqIgnore<T> {
     fn eq(&self, _other: &Self) -> bool {
         true
     }
 }
 
-/// Equality-transparent holder for [`UiApp`]'s active [`PlatformClipboardAdapter`].
+impl<T> std::ops::Deref for EqIgnore<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for EqIgnore<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+/// Equality-transparent monotonic mutation counter tracking UI/session mutations even across undo eviction.
+pub(crate) type MutationCounter = EqIgnore<u64>;
+
+/// Inner payload for [`UiApp`]'s active [`PlatformClipboardAdapter`].
 #[derive(Debug, Clone)]
-pub(crate) struct ClipboardAdapterSlot {
+pub(crate) struct ClipboardAdapterInner {
     pub adapter: std::sync::Arc<dyn PlatformClipboardAdapter>,
     pub is_custom: bool,
 }
 
-impl Default for ClipboardAdapterSlot {
+impl Default for ClipboardAdapterInner {
     fn default() -> Self {
         Self { adapter: std::sync::Arc::new(os_integration::SystemPlatformClipboardAdapter), is_custom: false }
     }
 }
 
-impl PartialEq for ClipboardAdapterSlot {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
+/// Equality-transparent holder for [`UiApp`]'s active [`PlatformClipboardAdapter`].
+pub(crate) type ClipboardAdapterSlot = EqIgnore<ClipboardAdapterInner>;
 
-/// Equality-transparent holder for [`UiApp`]'s active [`PlatformUrlOpener`].
+/// Inner payload for [`UiApp`]'s active [`PlatformUrlOpener`].
 #[derive(Debug, Clone)]
-pub(crate) struct UrlOpenerSlot {
+pub(crate) struct UrlOpenerInner {
     pub opener: std::sync::Arc<dyn PlatformUrlOpener>,
     pub is_custom: bool,
 }
 
-impl Default for UrlOpenerSlot {
+impl Default for UrlOpenerInner {
     fn default() -> Self {
         Self { opener: std::sync::Arc::new(os_integration::SystemPlatformUrlOpener::guarded()), is_custom: false }
     }
 }
 
-impl PartialEq for UrlOpenerSlot {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
+/// Equality-transparent holder for [`UiApp`]'s active [`PlatformUrlOpener`].
+pub(crate) type UrlOpenerSlot = EqIgnore<UrlOpenerInner>;
 
 /// Incremental session rollback log captured for atomic `command.batch` execution.
 #[derive(Debug, Clone, PartialEq)]
@@ -396,38 +436,27 @@ impl BatchUndoTracker {
 #[derive(Debug, Clone, PartialEq)]
 pub struct UiApp {
     pub(crate) session: Session,
-    pub theme: UiThemeSpec,
-    pub nav: WorkspaceNavState,
-    pub grid: GridViewState,
-    pub canvas_dialogs: CanvasDialogState,
-    pub import_warnings: ImportWarningsState,
-    pub shortcuts: ShortcutRegistry,
-    pub family_open: bool,
-    pub locale: String,
-    pub locale_preset: i18n::LocalePreset,
-    pub split: SplitWorkspaceState,
-    pub brushed_cell: Option<SourceCellId>,
-    pub brushed_points: Vec<SourceCellId>,
-    pub preview_filter: CanvasPreviewFilter,
-    pub virtual_workspace: VirtualWorkspaceFolder,
-    pub inline_editor: InlineEditorState,
-    pub interaction: InteractionControllerState,
-    pub hover_command_id: Option<String>,
-    pub focus_widget_id: Option<String>,
-    pub power_wizards_by_sheet: std::collections::BTreeMap<SheetId, PowerWizardState>,
-    pub human_path_only: bool,
-    pub host_draws_menu_bar: bool,
-    pub host_draws_status_toast: bool,
-    pub compact_toolbar: bool,
-    pub egui_views: egui_shell::EguiShellViewState,
-    pub(crate) clipboard_adapter: ClipboardAdapterSlot,
+    pub(crate) shell: UiShellState,
     pub(crate) url_opener: UrlOpenerSlot,
     pub(crate) allow_live_os_print_dialog: bool,
     pub(crate) headless_egui: HeadlessEguiCtxSlot,
     pub(crate) screenshot_egui: ScreenshotEguiSlot,
     pub(crate) batch_undo_log: Option<BatchUndoTracker>,
-    pub(crate) mutation_seq: MutationCounter,
     pub(crate) recent_items: RecentItemsPreferences,
+}
+
+impl std::ops::Deref for UiApp {
+    type Target = UiShellState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.shell
+    }
+}
+
+impl std::ops::DerefMut for UiApp {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.shell
+    }
 }
 
 impl Default for UiApp {
@@ -448,40 +477,15 @@ impl UiApp {
     pub fn from_session(session: Session) -> Self {
         let mut app = Self {
             session,
-            theme: UiThemeSpec::default(),
-            nav: WorkspaceNavState::default(),
-            grid: GridViewState::default(),
-            canvas_dialogs: CanvasDialogState::default(),
-            import_warnings: ImportWarningsState::default(),
-            shortcuts: ShortcutRegistry::new(),
-            family_open: false,
-            locale: String::from("en"),
-            locale_preset: i18n::LocalePreset::default(),
-            split: SplitWorkspaceState::default(),
-            brushed_cell: None,
-            brushed_points: Vec::new(),
-            preview_filter: CanvasPreviewFilter::default(),
-            virtual_workspace: VirtualWorkspaceFolder::default(),
-            inline_editor: InlineEditorState::default(),
-            interaction: InteractionControllerState::default(),
-            hover_command_id: None,
-            focus_widget_id: None,
-            power_wizards_by_sheet: std::collections::BTreeMap::new(),
-            human_path_only: false,
-            host_draws_menu_bar: false,
-            host_draws_status_toast: false,
-            compact_toolbar: false,
-            egui_views: egui_shell::EguiShellViewState::default(),
-            clipboard_adapter: ClipboardAdapterSlot::default(),
+            shell: UiShellState::default(),
             url_opener: UrlOpenerSlot::default(),
             allow_live_os_print_dialog: false,
             headless_egui: HeadlessEguiCtxSlot::default(),
             screenshot_egui: ScreenshotEguiSlot::default(),
             batch_undo_log: None,
-            mutation_seq: MutationCounter(0),
             recent_items: RecentItemsPreferences::default(),
         };
-        app.grid.apply_locale_preset(&app.locale_preset);
+        app.shell.grid.apply_locale_preset(&app.shell.locale_preset);
         app.sync_views();
         app
     }
@@ -538,36 +542,16 @@ impl UiApp {
         self.canvas_dialogs.saved_export_figure_default = state;
     }
 
+    /// Clear both headless and offscreen screenshot `egui` caches so subsequent renders rebuild
+    /// cleanly after rollback or session replacement (`CB-872`).
+    pub(crate) fn clear_offscreen_caches(&self) {
+        self.headless_egui.clear();
+        self.screenshot_egui.clear();
+    }
+
     /// Capture only the UI shell fields (excluding `Session` and its undo history) for lightweight rollback.
-    pub(crate) fn snapshot_ui_shell(&self) -> UiShellSnapshot {
-        UiShellSnapshot {
-            theme: self.theme.clone(),
-            nav: self.nav.clone(),
-            grid: self.grid.clone(),
-            canvas_dialogs: self.canvas_dialogs.clone(),
-            import_warnings: self.import_warnings.clone(),
-            shortcuts: self.shortcuts.clone(),
-            family_open: self.family_open,
-            locale: self.locale.clone(),
-            locale_preset: self.locale_preset.clone(),
-            split: self.split.clone(),
-            brushed_cell: self.brushed_cell.clone(),
-            brushed_points: self.brushed_points.clone(),
-            preview_filter: self.preview_filter,
-            virtual_workspace: self.virtual_workspace.clone(),
-            inline_editor: self.inline_editor.clone(),
-            interaction: self.interaction.clone(),
-            hover_command_id: self.hover_command_id.clone(),
-            focus_widget_id: self.focus_widget_id.clone(),
-            power_wizards_by_sheet: self.power_wizards_by_sheet.clone(),
-            human_path_only: self.human_path_only,
-            host_draws_menu_bar: self.host_draws_menu_bar,
-            host_draws_status_toast: self.host_draws_status_toast,
-            compact_toolbar: self.compact_toolbar,
-            egui_views: self.egui_views.clone(),
-            clipboard_adapter: self.clipboard_adapter.clone(),
-            mutation_seq: self.mutation_seq,
-        }
+    pub(crate) fn snapshot_ui_shell(&self) -> UiShellState {
+        self.shell.clone()
     }
 
     /// Capture a full rollback snapshot of [`UiApp`] (including [`Session`], undo/redo history,
@@ -583,8 +567,8 @@ impl UiApp {
         }
     }
 
-    /// Restore [`UiApp`] to a previously captured [`UiAppRollbackSnapshot`], resetting the
-    /// headless egui cache and syncing views.
+    /// Restore [`UiApp`] to a previously captured [`UiAppRollbackSnapshot`], resetting offscreen
+    /// egui caches and syncing views.
     pub fn restore_rollback_snapshot(&mut self, snap: UiAppRollbackSnapshot) {
         self.session = snap.session;
         self.batch_undo_log = snap.batch_undo_log;
@@ -593,39 +577,18 @@ impl UiApp {
     }
 
     /// Restore UI shell fields captured by [`Self::snapshot_ui_shell`] without disturbing `Session`.
-    pub(crate) fn restore_ui_shell(&mut self, snap: UiShellSnapshot) {
-        self.theme = snap.theme;
-        self.nav = snap.nav;
-        self.grid = snap.grid;
-        self.canvas_dialogs = snap.canvas_dialogs;
-        self.import_warnings = snap.import_warnings;
-        self.shortcuts = snap.shortcuts;
-        self.family_open = snap.family_open;
-        self.locale = snap.locale;
-        self.locale_preset = snap.locale_preset;
-        self.split = snap.split;
-        self.brushed_cell = snap.brushed_cell;
-        self.brushed_points = snap.brushed_points;
-        self.preview_filter = snap.preview_filter;
-        self.virtual_workspace = snap.virtual_workspace;
-        self.inline_editor = snap.inline_editor;
-        self.interaction = snap.interaction;
-        self.hover_command_id = snap.hover_command_id;
-        self.focus_widget_id = snap.focus_widget_id;
-        self.power_wizards_by_sheet = snap.power_wizards_by_sheet;
-        self.human_path_only = snap.human_path_only;
-        self.host_draws_menu_bar = snap.host_draws_menu_bar;
-        self.host_draws_status_toast = snap.host_draws_status_toast;
-        self.compact_toolbar = snap.compact_toolbar;
-        {
-            self.egui_views = snap.egui_views;
-            if let Ok(mut guard) = self.headless_egui.inner.lock() {
-                *guard = None;
-            }
-        }
-        self.clipboard_adapter = snap.clipboard_adapter;
-        self.mutation_seq = snap.mutation_seq;
+    pub(crate) fn restore_ui_shell(&mut self, snap: UiShellState) {
+        self.shell = snap;
+        self.clear_offscreen_caches();
         self.sync_views();
+    }
+
+    /// Pre-execute hook shared by every `UiApp` engine entry point: commit buffered info-notes
+    /// text first, so saves, exports, undo and reads see what the user typed (`CB-1004`, `CB-1154`).
+    fn flush_info_notes_before(&mut self, command_id: &str) {
+        if command_id != "info.setNotes" {
+            interaction::flush_pending_info_notes(self, false);
+        }
     }
 
     fn record_session_cmd_on(
@@ -708,28 +671,33 @@ impl UiApp {
     }
 
     pub(crate) fn execute_session_ui_cmd(&mut self, command_id: &str, params: serde_json::Value) -> Result<CommandOutcome, EngineError> {
+        self.flush_info_notes_before(command_id);
         let prev_active = self.session.document().active_sheet_id.clone();
-        let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
-            session.execute_as_ui(command_id, params)
-        })?;
+        let outcome =
+            Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.shell.mutation_seq, command_id, |session| {
+                session.execute_as_ui(command_id, params)
+            })?;
         Ok(self.finish_ui_command_execution(command_id, None, false, prev_active, outcome))
     }
 
     pub(crate) fn execute_session_typed_cmd(&mut self, cmd: curvebook_engine::EngineCommand) -> Result<CommandOutcome, EngineError> {
         let command_id = cmd.command_id();
+        self.flush_info_notes_before(command_id);
         let prev_active = self.session.document().active_sheet_id.clone();
-        let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
-            session.execute_typed(cmd)
-        })?;
+        let outcome =
+            Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.shell.mutation_seq, command_id, |session| {
+                session.execute_typed(cmd)
+            })?;
         Ok(self.finish_ui_command_execution(command_id, None, false, prev_active, outcome))
     }
 
     pub(crate) fn execute_power_wizard_create(&mut self) -> Result<power_wizard::PowerWizardCreatedSheets, EngineError> {
+        interaction::flush_pending_info_notes(self, false);
         let res = self.execute_atomic_group(|app| {
-            let wizard = &mut app.canvas_dialogs.power_wizard;
+            let wizard = &mut app.shell.canvas_dialogs.power_wizard;
             let session = &mut app.session;
             let tracker = &mut app.batch_undo_log;
-            let mutation_seq = &mut app.mutation_seq;
+            let mutation_seq = &mut app.shell.mutation_seq;
             wizard.execute_create_with(&mut |cmd_id, params| {
                 Self::record_session_cmd_on(session, tracker.as_mut(), mutation_seq, cmd_id, |s| s.execute_as_ui(cmd_id, params))
             })
@@ -745,7 +713,7 @@ impl UiApp {
         let normalized = i18n::normalize_locale(locale);
         self.locale = normalized.to_owned();
         self.locale_preset = i18n::LocalePreset::for_locale(normalized);
-        self.grid.apply_locale_preset(&self.locale_preset);
+        self.shell.grid.apply_locale_preset(&self.shell.locale_preset);
         &self.locale
     }
 
@@ -799,7 +767,7 @@ impl UiApp {
     /// Monotonic counter incremented on every mutating engine/workspace transition.
     #[must_use]
     pub const fn mutation_seq(&self) -> u64 {
-        self.mutation_seq.0
+        self.shell.mutation_seq.0
     }
 
     /// Mutably borrow the underlying headless [`Session`].
@@ -816,7 +784,7 @@ impl UiApp {
     /// Return whether `R10.2` human-path-only enforcement is active (`EguiHumanPathDriver` / parity tests).
     #[must_use]
     pub const fn is_human_path_only(&self) -> bool {
-        self.human_path_only
+        self.shell.human_path_only
     }
 
     /// Enable or disable `R10.2` human-path-only enforcement rejecting synthetic semantic bypasses.
@@ -827,7 +795,7 @@ impl UiApp {
     /// Install a custom [`PlatformClipboardAdapter`] (such as `StubPlatformClipboardAdapter`)
     /// for deterministic clipboard capture without touching the host OS pasteboard.
     pub fn set_clipboard_adapter(&mut self, adapter: std::sync::Arc<dyn PlatformClipboardAdapter>) {
-        self.clipboard_adapter = ClipboardAdapterSlot { adapter, is_custom: true };
+        self.clipboard_adapter = EqIgnore(ClipboardAdapterInner { adapter, is_custom: true });
     }
 
     /// Borrow the currently configured [`PlatformClipboardAdapter`].
@@ -839,13 +807,13 @@ impl UiApp {
     /// Return whether a caller explicitly installed a custom [`PlatformClipboardAdapter`].
     #[must_use]
     pub const fn has_custom_clipboard_adapter(&self) -> bool {
-        self.clipboard_adapter.is_custom
+        self.shell.clipboard_adapter.0.is_custom
     }
 
     /// Install a custom [`PlatformUrlOpener`] (such as [`SystemPlatformUrlOpener::live`] for
     /// interactive desktop windows or `StubPlatformUrlOpener` for deterministic tests).
     pub fn set_url_opener(&mut self, opener: std::sync::Arc<dyn PlatformUrlOpener>) {
-        self.url_opener = UrlOpenerSlot { opener, is_custom: true };
+        self.url_opener = EqIgnore(UrlOpenerInner { opener, is_custom: true });
     }
 
     /// Borrow the currently configured [`PlatformUrlOpener`].
@@ -857,7 +825,7 @@ impl UiApp {
     /// Return whether a caller explicitly installed a custom [`PlatformUrlOpener`].
     #[must_use]
     pub const fn has_custom_url_opener(&self) -> bool {
-        self.url_opener.is_custom
+        self.url_opener.0.is_custom
     }
 
     /// Open CurveBook's GitHub issue template chooser ([`GITHUB_FEEDBACK_URL`]) in the configured
@@ -944,7 +912,7 @@ impl UiApp {
         self.record_import_warnings_with_modal(command_id, source_label, outcome, true);
     }
 
-    /// Record non-fatal import warnings onto [`Self::import_warnings`], optionally opening
+    /// Record non-fatal import warnings onto `self.import_warnings`, optionally opening
     /// [`ActiveDialog::ImportWarnings`] (`open_modal = false` is used by the unified spreadsheet
     /// import preview, which already displays warnings inline prior to commit).
     pub fn record_import_warnings_with_modal(&mut self, command_id: &str, source_label: &str, outcome: &CommandOutcome, open_modal: bool) {
@@ -1358,24 +1326,18 @@ impl UiApp {
         command_id: &str,
         params: serde_json::Value,
     ) -> Result<CommandOutcome, EngineError> {
-        if command_id != "info.setNotes" {
-            interaction::flush_pending_info_notes(self, false);
-        }
+        self.flush_info_notes_before(command_id);
         let recorded_path = matches!(command_id, "project.open" | "project.save" | "project.instantiateTemplate")
             .then(|| params.get("path").and_then(serde_json::Value::as_str).map(str::to_owned))
             .flatten();
         let prev_active = self.session.document().active_sheet_id.clone();
         let outcome =
-            Self::record_session_cmd_on(
-                &mut self.session,
-                self.batch_undo_log.as_mut(),
-                &mut self.mutation_seq,
-                command_id,
-                |session| match journal {
+            Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.shell.mutation_seq, command_id, |session| {
+                match journal {
                     Some(j) => session.execute_and_record(j, command_id, params),
                     None => session.execute_as_ui(command_id, params),
-                },
-            )?;
+                }
+            })?;
         Ok(self.finish_ui_command_execution(command_id, recorded_path.as_deref(), true, prev_active, outcome))
     }
 
@@ -1396,6 +1358,7 @@ impl UiApp {
         cmd: curvebook_engine::EngineCommand,
     ) -> Result<CommandOutcome, EngineError> {
         let command_id = cmd.command_id();
+        self.flush_info_notes_before(command_id);
         let recorded_path = match &cmd {
             curvebook_engine::EngineCommand::ProjectOpen(p) => p.path.clone(),
             curvebook_engine::EngineCommand::ProjectSave(p) => p.path.clone(),
@@ -1404,16 +1367,12 @@ impl UiApp {
         };
         let prev_active = self.session.document().active_sheet_id.clone();
         let outcome =
-            Self::record_session_cmd_on(
-                &mut self.session,
-                self.batch_undo_log.as_mut(),
-                &mut self.mutation_seq,
-                command_id,
-                |session| match journal {
+            Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.shell.mutation_seq, command_id, |session| {
+                match journal {
                     Some(j) => session.execute_typed_and_record(j, cmd),
                     None => session.execute_typed(cmd),
-                },
-            )?;
+                }
+            })?;
         Ok(self.finish_ui_command_execution(command_id, recorded_path.as_deref(), true, prev_active, outcome))
     }
 
@@ -1422,12 +1381,12 @@ impl UiApp {
         let doc = self.session.document();
         if let Some(active_id) = doc.active_sheet_id.clone() {
             let last_sec = self.egui_views.center_stage.focused_split_pane == egui_shell::center_stage::SplitPaneSlot::Secondary;
-            if let Some(next_sec) = self.split.on_navigator_select(doc, prev_active, &active_id, last_sec) {
+            if let Some(next_sec) = self.shell.split.on_navigator_select(doc, prev_active, &active_id, last_sec) {
                 self.egui_views.center_stage.focused_split_pane =
                     if next_sec { egui_shell::center_stage::SplitPaneSlot::Secondary } else { egui_shell::center_stage::SplitPaneSlot::Primary };
             }
         } else {
-            self.split.sync_pin_invariants(doc);
+            self.shell.split.sync_pin_invariants(doc);
         }
     }
 
@@ -1438,7 +1397,7 @@ impl UiApp {
         self.inline_editor = InlineEditorState::default();
         self.grid.tool.editing_buffer = None;
         egui_shell::fit_modal::reset_session_drafts(&mut self.egui_views.fit_modal);
-        self.split.sync_pin_invariants(self.session.document());
+        self.shell.split.sync_pin_invariants(self.session.document());
     }
 
     fn finish_ui_command_execution(
@@ -1461,7 +1420,7 @@ impl UiApp {
         if command_id == "sheet.select" {
             self.sync_split_after_sheet_select(prev_active.as_ref());
         } else if command_id == "sheet.delete" {
-            self.split.sync_pin_invariants(self.session.document());
+            self.shell.split.sync_pin_invariants(self.session.document());
         }
         if sync_views {
             self.sync_views();
@@ -1478,7 +1437,7 @@ impl UiApp {
             return;
         }
         if let Some(banner) = format_figure_export_warnings_banner(warnings) {
-            self.canvas_dialogs.publish_figure_export_warning(banner, !self.host_draws_status_toast);
+            self.shell.canvas_dialogs.publish_figure_export_warning(banner, !self.shell.host_draws_status_toast);
         } else {
             self.canvas_dialogs.figure_export_warning = None;
             self.canvas_dialogs.clear_notice_if_key(&NoticeKey::FigureExport);
@@ -1529,11 +1488,13 @@ impl UiApp {
 
     /// Execute an external control-protocol command (`Caller::Control`).
     pub fn execute_control_command(&mut self, command_id: &str, params: serde_json::Value) -> Result<CommandOutcome, EngineError> {
+        self.flush_info_notes_before(command_id);
         let cancelled = std::sync::atomic::AtomicBool::new(false);
         let prev_active = self.session.document().active_sheet_id.clone();
-        let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
-            session.execute_with_caller(command_id, params, curvebook_engine::Caller::Control, &cancelled)
-        })?;
+        let outcome =
+            Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.shell.mutation_seq, command_id, |session| {
+                session.execute_with_caller(command_id, params, curvebook_engine::Caller::Control, &cancelled)
+            })?;
         Ok(self.finish_ui_command_execution(command_id, None, true, prev_active, outcome))
     }
 
@@ -1557,14 +1518,14 @@ impl UiApp {
         interaction::dispatch_ui_event(self, event, metrics)
     }
 
-    /// Synchronize [`Self::brushed_cell`] and [`Self::brushed_points`] from a grid cell selection (`QOL-5`).
+    /// Synchronize `self.brushed_cell` and `self.brushed_points` from a grid cell selection (`QOL-5`).
     pub fn brush_from_grid_cell(&mut self, data_sheet_id: &SheetId, coord: GridCellCoord) {
         let brushed = SourceCellId { sheet_id: data_sheet_id.clone(), row: coord.row, col: coord.col, subcol: coord.subcol };
         self.brushed_cell = Some(brushed.clone());
         self.brushed_points = vec![brushed];
     }
 
-    /// Synchronize [`Self::brushed_cell`] and [`Self::brushed_points`] from all currently selected
+    /// Synchronize `self.brushed_cell` and `self.brushed_points` from all currently selected
     /// rows/cells on `data_sheet_id` (`WF-22`).
     pub fn sync_brush_from_grid_selection(&mut self, data_sheet_id: &SheetId) {
         let Some(sheet) = self.session.document().data_sheet(data_sheet_id) else {
@@ -1578,7 +1539,7 @@ impl UiApp {
     }
 
     /// Hit-test a graph/layout scene coordinate (`PointPt`) and mirror the matching data cell into
-    /// [`Self::brushed_cell`] and [`Self::brushed_points`] (`QOL-5`).
+    /// `self.brushed_cell` and `self.brushed_points` (`QOL-5`).
     pub fn brush_point_from_graph_pt(&mut self, graph_sheet_id: &SheetId, scene_pt: PointPt, tolerance_pt: f64) -> Option<SourceCellId> {
         let scene = self.session.render_sheet_scene(graph_sheet_id).ok()?;
         let hit = scene.hit_test_point(scene_pt, tolerance_pt)?;
@@ -1609,7 +1570,7 @@ impl UiApp {
     /// Open the interactive `Print...` dialog targeting `sheet_id` (`R5.4`).
     pub fn open_print_dialog_for(&mut self, sheet_id: Option<&SheetId>) {
         let printers = os_integration::discover_os_printers();
-        self.canvas_dialogs.open_print_dialog(self.session.document(), sheet_id, printers);
+        self.shell.canvas_dialogs.open_print_dialog(self.session.document(), sheet_id, printers);
     }
 
     /// Update desired print copy count (`1..=999`) inside `canvas_dialogs.print`.
@@ -1713,7 +1674,7 @@ impl UiApp {
                 .document()
                 .data_sheet(sheet_id)
                 .ok_or_else(|| UiError::NotFound(format!("data sheet `{}` not found", sheet_id.as_str())))?;
-            self.canvas_dialogs.convert_archetype.open_for_sheet(ds);
+            self.shell.canvas_dialogs.convert_archetype.open_for_sheet(ds);
         }
         self.canvas_dialogs.convert_archetype.set_target_kind(target_kind);
         let intent = self
@@ -1738,15 +1699,15 @@ impl UiApp {
         Ok(outcome)
     }
 
-    /// Save the active [`ProjectDocument`] into [`Self::virtual_workspace`] (`QOL-10`, in-memory).
+    /// Save the active [`ProjectDocument`] into `self.virtual_workspace` (`QOL-10`, in-memory).
     ///
     /// # Errors
     /// Returns [`UiError`] if serialization fails.
     pub fn save_to_virtual_workspace(&mut self, file_name: &str) -> Result<usize, UiError> {
-        self.virtual_workspace.save_project_archive(file_name, self.session.document()).map_err(UiError::VirtualWorkspace)
+        self.shell.virtual_workspace.save_project_archive(file_name, self.session.document()).map_err(UiError::VirtualWorkspace)
     }
 
-    /// Load a `.curvebook` archive from [`Self::virtual_workspace`] into the active [`Session`] (`QOL-10`).
+    /// Load a `.curvebook` archive from `self.virtual_workspace` into the active [`Session`] (`QOL-10`).
     ///
     /// # Errors
     /// Returns [`UiError`] if the entry is missing or fails validation.
@@ -1776,7 +1737,7 @@ impl UiApp {
         self.session = session;
         self.nav = WorkspaceNavState::default();
         self.grid = GridViewState::default();
-        self.grid.apply_locale_preset(&self.locale_preset);
+        self.shell.grid.apply_locale_preset(&self.shell.locale_preset);
         self.grid.import.path_policy = self.session.path_policy().clone();
         self.canvas_dialogs = CanvasDialogState { rulers_visible, ..CanvasDialogState::default() };
         self.import_warnings = ImportWarningsState::default();
@@ -1796,13 +1757,14 @@ impl UiApp {
         self.apply_workspace_layout_preferences(layout_prefs);
         self.set_saved_descriptive_default(saved_descriptive_default);
         self.set_saved_export_figure_default(saved_export_figure_default);
+        self.clear_offscreen_caches();
         self.batch_undo_log = None;
-        self.mutation_seq.0 = self.mutation_seq.0.wrapping_add(1);
+        self.shell.mutation_seq.0 = self.shell.mutation_seq.0.wrapping_add(1);
         self.sync_views();
     }
 
     /// Dispatch a keyboard shortcut combination (such as `"F6"`, `"Shift+F6"`, or a customized
-    /// binding) through [`Self::shortcuts`].
+    /// binding) through `self.shortcuts`.
     ///
     /// Returns `Ok(None)` when no command is bound to the normalized key combination.
     ///
@@ -1838,10 +1800,10 @@ impl UiApp {
     /// Synchronize navigator entries, family pane links, and status-bar statistics from `Session`.
     pub fn sync_views(&mut self) {
         self.grid.import.path_policy = self.session.path_policy().clone();
-        self.nav.sync_from_document(self.session.document());
-        self.split.sync_pin_invariants(self.session.document());
-        self.grid.refresh_selection_stats(self.session.document());
-        self.egui_views.sync_kind_mru_with_document(self.session.document());
+        self.shell.nav.sync_from_document(self.session.document());
+        self.shell.split.sync_pin_invariants(self.session.document());
+        self.shell.grid.refresh_selection_stats(self.session.document());
+        self.shell.egui_views.sync_kind_mru_with_document(self.session.document());
         if let Some(NoticeKey::AnalysisSheet(sid)) = self.canvas_dialogs.active_notice().and_then(|n| n.key.as_ref()).cloned() {
             let still_failed = self
                 .session
@@ -1890,10 +1852,12 @@ impl UiApp {
         command_id: &str,
         params: serde_json::Value,
     ) -> Result<CommandOutcome, EngineError> {
+        self.flush_info_notes_before(command_id);
         let prev_active = self.session.document().active_sheet_id.clone();
-        let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
-            session.execute_and_record(journal, command_id, params)
-        })?;
+        let outcome =
+            Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.shell.mutation_seq, command_id, |session| {
+                session.execute_and_record(journal, command_id, params)
+            })?;
         Ok(self.finish_ui_command_execution(command_id, None, false, prev_active, outcome))
     }
 
@@ -1903,10 +1867,12 @@ impl UiApp {
         cmd: curvebook_engine::EngineCommand,
     ) -> Result<CommandOutcome, EngineError> {
         let command_id = cmd.command_id();
+        self.flush_info_notes_before(command_id);
         let prev_active = self.session.document().active_sheet_id.clone();
-        let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
-            session.execute_typed_and_record(journal, cmd)
-        })?;
+        let outcome =
+            Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.shell.mutation_seq, command_id, |session| {
+                session.execute_typed_and_record(journal, cmd)
+            })?;
         Ok(self.finish_ui_command_execution(command_id, None, false, prev_active, outcome))
     }
 
@@ -1915,9 +1881,9 @@ impl UiApp {
     pub fn take_buffered_studio_command(&mut self, queued_only: bool) -> Option<(&'static str, serde_json::Value)> {
         let doc = self.session.document();
         if queued_only {
-            self.egui_views.trailing_studio.take_next_queued_buffered_command(doc)
+            self.shell.egui_views.trailing_studio.take_next_queued_buffered_command(doc)
         } else {
-            self.egui_views.trailing_studio.take_pending_buffered_command(doc)
+            self.shell.egui_views.trailing_studio.take_pending_buffered_command(doc)
         }
     }
 
@@ -1974,7 +1940,7 @@ mod tests {
 
     #[test]
     fn ui_commands_table_covers_parity_surface() {
-        assert_eq!(UI_COMMANDS.len(), 103);
+        assert_eq!(UI_COMMANDS.len(), 104);
         for required in [
             "ui.project.openExample",
             "ui.import.data.open",
@@ -1993,6 +1959,7 @@ mod tests {
             "ui.changeGraphType.open",
             "ui.clonePipeline.open",
             "ui.applyStyleFrom.open",
+            "ui.applyPipeline.open",
             "ui.graph.updateFigureStyle",
             "ui.graph.create.open",
             "ui.layout.equalizeScaling.open",

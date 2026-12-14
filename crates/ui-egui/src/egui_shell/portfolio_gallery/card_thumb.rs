@@ -322,12 +322,12 @@ fn data_sheet_preview_headers(arch: &TableArchetype) -> Vec<String> {
 fn data_sheet_preview_cell_text(arch: &TableArchetype, row: usize, visual_col: usize, app: &UiApp) -> String {
     let has_leading_x = matches!(arch, TableArchetype::Xy(_) | TableArchetype::Survival(_));
     let cell_opt = if has_leading_x && visual_col == 0 {
-        arch.x_or_time_cell(row, 0)
+        crate::grid_view::effective_x_or_time_cell(arch, row, 0)
     } else {
         let data_col = if has_leading_x { visual_col.saturating_sub(1) } else { visual_col };
-        arch.data_cell(curvebook_doc::CellCoord::new(row, data_col, 0))
+        arch.data_cell(curvebook_doc::CellCoord::new(row, data_col, 0)).map(std::borrow::Cow::Borrowed)
     };
-    cell_opt.map(|c| crate::grid_view::format_cell_display(c, &app.locale_preset)).unwrap_or_default()
+    cell_opt.map(|c| crate::grid_view::format_cell_display(&c, &app.locale_preset)).unwrap_or_default()
 }
 
 fn paint_gallery_status_cues(painter: &egui::Painter, rect: Rect, card: &PortfolioCard, scene_warn: bool, tokens: &Tokens) {

@@ -712,7 +712,8 @@ pub fn render_welcome_hub(
     let mut mid_ui = card_ui.new_child(egui::UiBuilder::new().max_rect(mid_rect).layout(Layout::top_down(Align::Min)));
     mid_ui.set_clip_rect(mid_rect);
     super::ui_kit::apply_platform_scroll_style(&mut mid_ui, tokens);
-    render_middle_pane(&mut mid_ui, app, state, tokens, card_enabled, card_z, meta, intents);
+    let mut mid_rcx = super::ShellRenderCtx::new(app, tokens, meta, intents, card_z);
+    render_middle_pane(&mut mid_ui, &mut mid_rcx, state, card_enabled);
 
     super::ui_kit::paint_vline_snapped(
         card_ui.painter(),
@@ -757,17 +758,12 @@ pub(super) fn show_welcome_scroll<R>(ui: &mut egui::Ui, id_salt: &str, tokens: &
     Some(out.inner)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_middle_pane(
-    ui: &mut egui::Ui,
-    app: &UiApp,
-    state: &mut WelcomeHubEguiState,
-    tokens: &Tokens,
-    enabled: bool,
-    z_layer: ZLayer,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
+fn render_middle_pane(ui: &mut egui::Ui, rcx: &mut super::ShellRenderCtx<'_>, state: &mut WelcomeHubEguiState, enabled: bool) {
+    let app = rcx.app;
+    let tokens = rcx.tokens;
+    let z_layer = rcx.z_layer;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     let _ = show_welcome_scroll(ui, "welcome_mid_pane_scroll", tokens, |ui| {
         let content_w = (ui.available_width() - 12.0).max(120.0);
         ui.set_max_width(content_w);
@@ -896,17 +892,9 @@ fn render_glyph_row_button(
             super::ui_kit::paint_rect_snapped(ui.painter(), rect, radius, bg, stroke, StrokeKind::Inside);
         }
     } else {
-        let bg = if spec.selected {
-            tokens.active_bg
-        } else if resp.hovered() && spec.enabled {
-            tokens.hover_bg
-        } else {
-            Color32::TRANSPARENT
-        };
-        let stroke = if spec.selected { super::ui_kit::control_stroke(tokens, spec.enabled, true, false) } else { Stroke::NONE };
-        if bg != Color32::TRANSPARENT || stroke != Stroke::NONE {
-            super::ui_kit::paint_rect_snapped(ui.painter(), rect, radius, bg, stroke, StrokeKind::Inside);
-        }
+        // Mode list rows share the canonical list-row selection (`active_bg` + leading accent bar,
+        // `docs/design-language.md` "List row") with the Navigator and Family pane.
+        crate::egui_shell::widgets::paint_hover_row(ui, rect, radius, resp.hovered() && spec.enabled, spec.selected, tokens);
     }
 
     let glyph_rect = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.center().y - 5.0), Vec2::new(12.0, 10.0));
@@ -944,18 +932,17 @@ fn render_glyph_row_button(
     enabled && resp.clicked()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_disclosure_button(
-    ui: &mut egui::Ui,
+struct DisclosureButtonSpec<'a> {
     width: f32,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    widget_id: &str,
-    label: &str,
+    widget_id: &'a str,
+    label: &'a str,
     open: bool,
     enabled: bool,
     z_layer: ZLayer,
-) -> bool {
+}
+
+fn render_disclosure_button(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: DisclosureButtonSpec<'_>) -> bool {
+    let DisclosureButtonSpec { width, widget_id, label, open, enabled, z_layer } = spec;
     let row_h = tokens.metrics.min_hit_target_pt;
     let Some((rect, mut resp)) = allocate_visible_slot(ui, Vec2::new(width, row_h), if enabled { Sense::click() } else { Sense::hover() }) else {
         return false;

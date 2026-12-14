@@ -5,7 +5,7 @@ use egui::{Color32, CornerRadius, Pos2, Sense, StrokeKind, Vec2};
 use serde_json::json;
 
 use crate::UiApp;
-use crate::egui_shell::ui_kit::{ButtonRole, TooltipSpec, control_stroke, egui_button, show_tooltip_for_control};
+use crate::egui_shell::ui_kit::{ButtonRole, TooltipSpec, control_stroke, egui_button, show_menu_item_tooltip};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, UiIntent};
 use crate::i18n::{BETA_ACTIVE_LOCALES, locale_picker_label, normalize_locale};
 use crate::inspect::ZLayer;
@@ -76,14 +76,14 @@ pub(super) fn localized_submenu_variant_label<'a>(locale: &str, command_id: &str
     fallback
 }
 
-fn is_menu_action_checked(app: &UiApp, command_id: &str) -> Option<bool> {
+fn is_menu_action_checked(app: &UiApp, live: super::TopChromeLiveViews, command_id: &str) -> Option<bool> {
     match command_id {
-        "ui.navigator.toggle" => Some(app.nav.navigator_open && !app.egui_views.leading_collapsed_rail),
-        "ui.inspector.toggle" => Some(app.nav.inspector_open && !app.egui_views.trailing_collapsed_rail),
+        "ui.navigator.toggle" => Some(app.nav.navigator_open && !live.leading_collapsed_rail),
+        "ui.inspector.toggle" => Some(app.nav.inspector_open && !live.trailing_collapsed_rail),
         "ui.gallery.toggle" => Some(app.nav.gallery.open),
         "ui.rulers.toggle" => Some(app.canvas_dialogs.rulers_visible),
         "ui.gridOverlay.toggle" => Some(app.canvas_dialogs.grid_overlay_visible),
-        "ui.view.rowTitles.toggle" => Some(!app.grid.row_titles_collapsed_override.unwrap_or(app.egui_views.column_grid.row_titles_collapsed)),
+        "ui.view.rowTitles.toggle" => Some(!app.grid.row_titles_collapsed_override.unwrap_or(live.row_titles_collapsed)),
         "ui.family.toggle" => Some(app.family_open),
         _ => None,
     }
@@ -95,6 +95,32 @@ fn submenu_has_enabled_action(nodes: &[InWindowMenuNode]) -> bool {
         InWindowMenuNode::Separator => false,
         InWindowMenuNode::Submenu { children, .. } => submenu_has_enabled_action(children),
     })
+}
+
+fn submenu_disabled_reason(app: &UiApp, nodes: &[InWindowMenuNode]) -> Option<&'static str> {
+    for node in nodes {
+        match node {
+            InWindowMenuNode::Action(item) if !item.enabled => {
+                return Some(command_disabled_reason_for_app(app, &item.command_id));
+            }
+            InWindowMenuNode::Action(_) | InWindowMenuNode::Separator => {}
+            InWindowMenuNode::Submenu { children, .. } => {
+                if let Some(reason) = submenu_disabled_reason(app, children) {
+                    return Some(reason);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn split_variant_disabled_reason(variant: &str) -> Option<&'static str> {
+    match variant {
+        "data_graph" => Some("Requires a Data table and a Graph sheet."),
+        "data_results" => Some("Requires a Data table and a Result sheet."),
+        "two_up" => Some("Open at least two sheets for 2-Up view."),
+        _ => None,
+    }
 }
 
 fn apply_menu_popup_style(ui: &mut egui::Ui, tokens: &crate::egui_shell::Tokens) {
@@ -225,31 +251,45 @@ pub(super) fn render_tier1_menu_bar(
         ui.spacing_mut().item_spacing.x = 6.0;
         state.active_in_window_menu = None;
         let mut sections = collect_in_window_menu_sections(app);
-        if ctx_in.has_pending_edit {
-            fn override_pending_undo_redo(nodes: &mut [InWindowMenuNode]) {
+        {
+            fn apply_live_menu_overrides(app: &UiApp, has_pending_edit: bool, live: super::TopChromeLiveViews, nodes: &mut [InWindowMenuNode]) {
                 for node in nodes {
                     match node {
                         InWindowMenuNode::Action(item) => {
-                            if item.command_id == "edit.undo" {
+                            if has_pending_edit && item.command_id == "edit.undo" {
                                 item.enabled = true;
-                            } else if item.command_id == "edit.redo" {
+                            } else if has_pending_edit && item.command_id == "edit.redo" {
                                 item.enabled = false;
+                            } else if item.command_id.starts_with("ui.text.")
+                                || matches!(
+                                    item.command_id.as_str(),
+                                    "ui.layout.bringToFront" | "ui.layout.bringForward" | "ui.layout.sendBackward" | "ui.layout.sendToBack"
+                                )
+                            {
+                                item.enabled = effective_menu_item_enabled(&item.command_id, live.ui_command_enabled(app, &item.command_id));
                             }
                         }
-                        InWindowMenuNode::Submenu { children, .. } => override_pending_undo_redo(children),
+                        InWindowMenuNode::Submenu { children, .. } => apply_live_menu_overrides(app, has_pending_edit, live, children),
                         InWindowMenuNode::Separator => {}
                     }
                 }
             }
             for sec in &mut sections {
                 for item in &mut sec.items {
-                    if item.command_id == "edit.undo" {
+                    if ctx_in.has_pending_edit && item.command_id == "edit.undo" {
                         item.enabled = true;
-                    } else if item.command_id == "edit.redo" {
+                    } else if ctx_in.has_pending_edit && item.command_id == "edit.redo" {
                         item.enabled = false;
+                    } else if item.command_id.starts_with("ui.text.")
+                        || matches!(
+                            item.command_id.as_str(),
+                            "ui.layout.bringToFront" | "ui.layout.bringForward" | "ui.layout.sendBackward" | "ui.layout.sendToBack"
+                        )
+                    {
+                        item.enabled = effective_menu_item_enabled(&item.command_id, ctx_in.live.ui_command_enabled(app, &item.command_id));
                     }
                 }
-                override_pending_undo_redo(&mut sec.nodes);
+                apply_live_menu_overrides(app, ctx_in.has_pending_edit, ctx_in.live, &mut sec.nodes);
             }
         }
         let dirty_slot_title = format!("{} •", ctx_in.project_title);
@@ -319,7 +359,7 @@ pub(super) fn render_inline_menu_bar(
         egui::MenuBar::new().ui(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for (sec, &sec_w) in sections.iter().take(visible_count).zip(measured_widths.iter()) {
-                render_top_menu_button(ui, TopMenuButtonSpec { app, tokens, sec, sec_w, enabled }, state, meta, intents);
+                render_top_menu_button(ui, TopMenuButtonSpec { app, tokens, sec, sec_w, enabled, live: ctx_in.live }, state, meta, intents);
             }
             if visible_count < sections.len() {
                 let ov_btn = crate::egui_shell::ui_kit::egui_button(ui, overflow_lbl, crate::egui_shell::ui_kit::ButtonRole::Ghost, false)
@@ -344,7 +384,7 @@ pub(super) fn render_inline_menu_bar(
                     },
                 );
                 if enabled {
-                    let mctx = MenuRenderCtx { app, tokens, locale: tokens.locale };
+                    let mctx = MenuRenderCtx { app, tokens, locale: tokens.locale, live: ctx_in.live };
                     egui::Popup::menu(&ov_resp).show(|ui| {
                         apply_menu_popup_style(ui, mctx.tokens);
                         state.active_in_window_menu = Some(String::from("menu.bar.overflow"));
@@ -368,7 +408,7 @@ fn render_top_menu_button(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let TopMenuButtonSpec { app, tokens, sec, sec_w, enabled } = spec;
+    let TopMenuButtonSpec { app, tokens, sec, sec_w, enabled, live } = spec;
     let (galley, ellipsized) = layout_single_line_job(ui.painter(), &sec.title, (sec_w - 10.0).max(16.0), tokens.text_primary, 12.0);
     let resp = ui.add_enabled_ui(enabled, |ui| ui.allocate_response(Vec2::new(sec_w, 22.0), Sense::click())).inner;
     let is_open = enabled && egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
@@ -412,7 +452,7 @@ fn render_top_menu_button(
     }
 
     if enabled {
-        let mctx = MenuRenderCtx { app, tokens, locale: tokens.locale };
+        let mctx = MenuRenderCtx { app, tokens, locale: tokens.locale, live };
         egui::Popup::menu(&resp).show(|ui| {
             apply_menu_popup_style(ui, mctx.tokens);
             state.active_in_window_menu = Some(sec.menu_key.clone());
@@ -471,8 +511,8 @@ fn record_menu_popup_response(ui: &egui::Ui, resp: &egui::Response, meta: &mut F
     );
 }
 
-fn nodes_have_checkable_action(app: &UiApp, nodes: &[InWindowMenuNode]) -> bool {
-    nodes.iter().any(|node| matches!(node, InWindowMenuNode::Action(item) if is_menu_action_checked(app, &item.command_id).is_some()))
+fn nodes_have_checkable_action(app: &UiApp, live: super::TopChromeLiveViews, nodes: &[InWindowMenuNode]) -> bool {
+    nodes.iter().any(|node| matches!(node, InWindowMenuNode::Action(item) if is_menu_action_checked(app, live, &item.command_id).is_some()))
 }
 
 fn render_section_menu_nodes(
@@ -482,7 +522,7 @@ fn render_section_menu_nodes(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let reserve_check_gutter = nodes_have_checkable_action(mctx.app, nodes);
+    let reserve_check_gutter = nodes_have_checkable_action(mctx.app, mctx.live, nodes);
     for node in nodes {
         match node {
             InWindowMenuNode::Action(item) => render_menu_leaf_item(ui, mctx, item, reserve_check_gutter, meta, intents),
@@ -491,6 +531,7 @@ fn render_section_menu_nodes(
             }
             InWindowMenuNode::Submenu { id, title, children } => {
                 let sub_enabled = submenu_has_enabled_action(children);
+                let sub_disabled_reason = (!sub_enabled).then(|| submenu_disabled_reason(mctx.app, children)).flatten();
                 let sub_title = if reserve_check_gutter { format!("    {title}") } else { title.clone() };
                 let sub = ui
                     .add_enabled_ui(sub_enabled, |ui| {
@@ -500,9 +541,16 @@ fn render_section_menu_nodes(
                         })
                     })
                     .inner;
+                let sub_resp = show_menu_item_tooltip(
+                    &sub.response,
+                    mctx.tokens,
+                    title,
+                    false,
+                    TooltipSpec { title, shortcut: None, summary: None, disabled_reason: sub_disabled_reason },
+                );
                 record_menu_popup_response(
                     ui,
-                    &sub.response,
+                    &sub_resp,
                     meta,
                     MenuPopupInspect { widget_id: id, label: title, command_id: None, selected: None, enabled: sub_enabled },
                 );
@@ -519,9 +567,7 @@ fn render_menu_leaf_item(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    // R20.21 Locked Decision #13: GUI tooltips surface CommandTooltip.summary only (preserving .beginner for MCP/docs).
     let plat_shortcut = (!item.shortcut.is_empty()).then(|| format_shortcut_for_platform(&item.shortcut));
-    let summary = (!item.summary.trim().is_empty()).then_some(item.summary.as_str());
     let disabled_reason = (!item.enabled).then(|| command_disabled_reason_for_app(mctx.app, &item.command_id));
     let sub_trigger_label = if reserve_check_gutter { format!("    {}", item.label) } else { item.label.clone() };
     if let Some(variants) = submenu_variants_for_command(&item.command_id) {
@@ -546,6 +592,12 @@ fn render_menu_leaf_item(
                             } else {
                                 true
                             };
+                        let v_disabled_reason = if !v_enabled {
+                            disabled_reason
+                                .or_else(|| (item.command_id == "ui.split.toggle").then(|| split_variant_disabled_reason(variant)).flatten())
+                        } else {
+                            None
+                        };
                         let selected = is_selected == Some(true);
                         let mut btn = egui_button(ui, v_label, if selected { ButtonRole::Toggle } else { ButtonRole::Ghost }, selected);
                         let opt_shortcut = (!item.shortcut.is_empty()
@@ -556,12 +608,12 @@ fn render_menu_leaf_item(
                             btn = btn.shortcut_text(shortcut_rich_text(mctx.tokens, sc, v_enabled));
                         }
                         let mut resp = ui.add_enabled(v_enabled, btn);
-                        resp = show_tooltip_for_control(
+                        resp = show_menu_item_tooltip(
                             &resp,
                             mctx.tokens,
                             v_label,
                             false,
-                            TooltipSpec { title: v_label, shortcut: opt_shortcut.as_deref(), summary, disabled_reason },
+                            TooltipSpec { title: v_label, shortcut: opt_shortcut.as_deref(), summary: None, disabled_reason: v_disabled_reason },
                         );
                         record_menu_popup_response(
                             ui,
@@ -583,9 +635,16 @@ fn render_menu_leaf_item(
                 })
             })
             .inner;
+        let sub_resp = show_menu_item_tooltip(
+            &sub.response,
+            mctx.tokens,
+            &item.label,
+            false,
+            TooltipSpec { title: &item.label, shortcut: plat_shortcut.as_deref(), summary: None, disabled_reason },
+        );
         record_menu_popup_response(
             ui,
-            &sub.response,
+            &sub_resp,
             meta,
             MenuPopupInspect {
                 widget_id: &format!("menu.{}", item.command_id),
@@ -617,12 +676,12 @@ fn render_menu_leaf_item(
                                 let role = if is_selected { ButtonRole::Toggle } else { ButtonRole::Ghost };
                                 let btn = egui_button(ui, &caption, role, is_selected).min_size(Vec2::new(0.0, LOCALE_ROW_HEIGHT_PT));
                                 let mut opt_resp = ui.add_enabled(item.enabled, btn);
-                                opt_resp = show_tooltip_for_control(
+                                opt_resp = show_menu_item_tooltip(
                                     &opt_resp,
                                     mctx.tokens,
                                     &caption,
                                     false,
-                                    TooltipSpec { title: &caption, shortcut: None, summary, disabled_reason },
+                                    TooltipSpec { title: &caption, shortcut: None, summary: None, disabled_reason },
                                 );
                                 record_menu_popup_response(
                                     ui,
@@ -681,7 +740,7 @@ fn render_menu_leaf_item(
         return;
     }
 
-    let is_checked = is_menu_action_checked(mctx.app, &item.command_id);
+    let is_checked = is_menu_action_checked(mctx.app, mctx.live, &item.command_id);
     let display_label = if is_checked == Some(true) {
         format!("✓ {}", item.label)
     } else if reserve_check_gutter {
@@ -694,12 +753,12 @@ fn render_menu_leaf_item(
         btn = btn.shortcut_text(shortcut_rich_text(mctx.tokens, sc, item.enabled));
     }
     let mut resp = ui.add_enabled(item.enabled, btn);
-    resp = show_tooltip_for_control(
+    resp = show_menu_item_tooltip(
         &resp,
         mctx.tokens,
         &item.label,
         false,
-        TooltipSpec { title: &item.label, shortcut: plat_shortcut.as_deref(), summary, disabled_reason },
+        TooltipSpec { title: &item.label, shortcut: plat_shortcut.as_deref(), summary: None, disabled_reason },
     );
     record_menu_popup_response(
         ui,

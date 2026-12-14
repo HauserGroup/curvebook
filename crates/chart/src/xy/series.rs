@@ -10,8 +10,8 @@ use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle,
 use super::distribution::{DistributionOverlayMeta, render_distribution_overlay, resolve_direct_distribution_meta};
 use super::fit_overlay::{FittedOverlayData, OverlayDrawTarget, render_fitted_curve_overlay, resolve_fitted_overlay};
 use super::{
-    AxisErrorTarget, LegendItem, SegmentedAxis, configure_plot_rect_for_y_ticks, emit_directional_error_bar, estimate_y_preview_span,
-    format_point_value, is_log_like, preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome,
+    AxisErrorTarget, ChromeAxes, SegmentedAxis, YTickMarginLayout, configure_plot_rect_for_y_ticks, emit_directional_error_bar,
+    estimate_y_preview_span, format_point_value, is_log_like, preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome_full,
     render_legend_and_annotations_with_offset, resolve_data_sheet, stroke_with_dash, summarize_subcells,
 };
 use crate::markers::{MarkerSizingMode, emit_marker, emit_marker_with_mode};
@@ -123,9 +123,7 @@ pub(crate) fn compile_xy_graph_with_options_and_typography(
         all_legend_labels.iter().map(String::as_str),
         doc,
         info_id,
-        scene.width_pt,
-        scene.height_pt,
-        has_y2,
+        crate::scales::LegendReserveCanvas { canvas_w_pt: scene.width_pt, canvas_h_pt: scene.height_pt, has_y2 },
         typography,
     );
     let fit_summary_w =
@@ -138,22 +136,35 @@ pub(crate) fn compile_xy_graph_with_options_and_typography(
     let y_headroom = crate::scales::DEFAULT_AUTORANGE_HEADROOM.default_xy_top_headroom_frac;
 
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, 0.0);
-    let y_preview_axis = SegmentedAxis::build(&graph.spec.y_axis, y_prev_bot, y_prev_top, &y_vals, has_bar_y, y_headroom);
+    let y_preview_axis =
+        SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, y_prev_bot, y_prev_top, &y_vals, has_bar_y, y_headroom);
     let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis, typography);
-    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, has_y2, 0.0, legend_reserve, fit_summary_w, &y_preview_ticks, typography);
+    configure_plot_rect_for_y_ticks(
+        graph,
+        Some(doc),
+        scene,
+        &YTickMarginLayout { has_y2, legend_reserve, fit_summary_w_pt: fit_summary_w, y_ticks: &y_preview_ticks, ..Default::default() },
+        typography,
+    );
 
     let r = scene.plot_rect_pt;
-    let x_axis = SegmentedAxis::build(&graph.spec.x_axis, r.x, r.right(), &x_vals, false, 0.0);
-    let y_axis = SegmentedAxis::build(&graph.spec.y_axis, r.bottom(), r.y, &y_vals, has_bar_y, y_headroom);
+    let x_axis = SegmentedAxis::build(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r.x, r.right(), &x_vals, false, 0.0);
+    let y_axis = SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, &y_vals, has_bar_y, y_headroom);
     let y2_axis = if has_y2 {
         let y2_spec = graph.spec.y2_axis.clone().unwrap_or_else(|| AxisSpec::linear("Y2"));
         let source = if y2_vals.is_empty() { &y_vals } else { &y2_vals };
-        Some(SegmentedAxis::build(&y2_spec, r.bottom(), r.y, source, has_bar_y2, y_headroom))
+        Some(SegmentedAxis::build(&y2_spec, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, source, has_bar_y2, y_headroom))
     } else {
         None
     };
 
-    render_cartesian_chrome(scene, graph, doc, &x_axis, &y_axis, y2_axis.as_ref(), None, typography);
+    render_cartesian_chrome_full(
+        scene,
+        graph,
+        doc,
+        &ChromeAxes { x: &x_axis, y: &y_axis, y2: y2_axis.as_ref(), cat_x: None, cat_y: None },
+        typography,
+    );
 
     let mut render_order: Vec<usize> = (0..graph.spec.series.len().min(extracted.len())).collect();
     if matches!(graph.spec.grouped_arrangement, GroupedArrangement::Superimposed) {
@@ -199,7 +210,7 @@ pub(crate) fn compile_xy_graph_with_options_and_typography(
         false
     };
 
-    let effective_legend_items: &[LegendItem] = if direct_placed { &[] } else { &legend_items };
+    let effective_legend_items: &[crate::scales::LegendEntry] = if direct_placed { &[] } else { &legend_items };
     let legend_bounds = render_legend_and_annotations_with_offset(scene, graph, doc, effective_legend_items, 0.0, typography)?;
     if options.fit_summary.enabled {
         let entries = crate::fit_summary::extract_fit_summary_entries(graph, doc, options.fit_summary.max_metrics_per_series);
@@ -323,7 +334,7 @@ fn collect_xy_legend_labels(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -
     labels
 }
 
-fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> Vec<LegendItem> {
+fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> Vec<crate::scales::LegendEntry> {
     let mut legend_items = Vec::new();
     for (series_spec, data) in spec.series.iter().zip(extracted.iter()) {
         if !xy_series_shows_in_legend(series_spec, data) {
@@ -345,59 +356,81 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> V
         } else {
             None
         };
-        legend_items.push(LegendItem {
-            label: data.label.clone(),
-            marker: if is_shade_series || (is_continuous_dist && (data.direct_distribution.is_some() || !series_spec.show_raw_data)) {
-                None
-            } else {
-                match &series_spec.gdo {
-                    GraphicalDataObject::ScatterAndLine { marker, .. } => *marker,
-                    GraphicalDataObject::AlignedDotPlot { marker, .. } => Some(*marker),
-                    _ => None,
-                }
-            },
-            line_color: if is_shade_series || is_discrete_pmf_bar {
-                None
-            } else {
-                match &series_spec.gdo {
-                    GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => Some(l.color),
-                    _ if data.fitted_overlay.as_ref().is_some_and(|ov| ov.curve.converged) || data.direct_distribution.is_some() => Some(curve_color),
-                    _ => None,
-                }
-            },
-            line_dash: match &series_spec.gdo {
-                GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => l.dash_style,
-                _ => LineDashStyle::Solid,
-            },
-            swatch_fill: if let Some(sc) = shade_swatch_color {
-                Some(sc.with_alpha(120))
-            } else {
-                match &series_spec.gdo {
-                    GraphicalDataObject::ScatterAndLine { area_fill: Some(af), .. } => Some(af.fill_color),
-                    GraphicalDataObject::BarWithReplicates { fill_color, .. } => Some(*fill_color),
-                    _ => None,
-                }
-            },
-            swatch_border: if let Some(sc) = shade_swatch_color {
-                Some(sc)
-            } else {
-                match &series_spec.gdo {
-                    GraphicalDataObject::BarWithReplicates { border_color, .. } => Some(*border_color),
-                    _ => None,
-                }
-            },
-        });
+        let marker = if is_shade_series || (is_continuous_dist && (data.direct_distribution.is_some() || !series_spec.show_raw_data)) {
+            None
+        } else {
+            match &series_spec.gdo {
+                GraphicalDataObject::ScatterAndLine { marker, .. } => *marker,
+                GraphicalDataObject::AlignedDotPlot { marker, .. } => Some(*marker),
+                _ => None,
+            }
+        };
+        let line_color = if is_shade_series || is_discrete_pmf_bar {
+            None
+        } else {
+            match &series_spec.gdo {
+                GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => Some(l.color),
+                _ if data.fitted_overlay.as_ref().is_some_and(|ov| ov.curve.converged) || data.direct_distribution.is_some() => Some(curve_color),
+                _ => None,
+            }
+        };
+        let line_dash = match &series_spec.gdo {
+            GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => l.dash_style,
+            _ => LineDashStyle::Solid,
+        };
+        let swatch_fill = if let Some(sc) = shade_swatch_color {
+            Some(sc.with_alpha(120))
+        } else {
+            match &series_spec.gdo {
+                GraphicalDataObject::ScatterAndLine { area_fill: Some(af), .. } => Some(af.fill_color),
+                GraphicalDataObject::BarWithReplicates { fill_color, .. } => Some(*fill_color),
+                _ => None,
+            }
+        };
+        let swatch_border = if let Some(sc) = shade_swatch_color {
+            Some(sc)
+        } else {
+            match &series_spec.gdo {
+                GraphicalDataObject::BarWithReplicates { border_color, .. } => Some(*border_color),
+                _ => None,
+            }
+        };
+        let entry = if let Some(fill) = swatch_fill {
+            crate::scales::LegendEntry {
+                label: data.label.clone(),
+                swatch_color: fill,
+                stroke_color: swatch_border.or(line_color),
+                marker_shape: marker.map(|m| m.shape),
+                marker_fill_mode: marker.map_or(curvebook_palette::MarkerFillMode::Filled, |m| m.fill_mode),
+                dash_style: None,
+                is_box_swatch: true,
+            }
+        } else {
+            let swatch_color = marker.map_or_else(|| line_color.unwrap_or(Rgba8::BLACK), |m| m.fill_color);
+            let stroke_color = line_color.or_else(|| marker.map(|m| m.stroke_color));
+            crate::scales::LegendEntry {
+                label: data.label.clone(),
+                swatch_color,
+                stroke_color,
+                marker_shape: marker.map(|m| m.shape),
+                marker_fill_mode: marker.map_or(curvebook_palette::MarkerFillMode::Filled, |m| m.fill_mode),
+                dash_style: line_color.map(|_| line_dash),
+                is_box_swatch: false,
+            }
+        };
+        legend_items.push(entry);
         if let Some(dm) = dist_meta {
             let shade_col = super::distribution::shade_accent_color(spec.palette, curve_color, None);
             for sh in &dm.auto_shades {
                 if !legend_items.iter().any(|it| it.label == sh.label) {
-                    legend_items.push(LegendItem {
+                    legend_items.push(crate::scales::LegendEntry {
                         label: sh.label.clone(),
-                        marker: None,
-                        line_color: None,
-                        line_dash: LineDashStyle::Solid,
-                        swatch_fill: Some(shade_col.with_alpha(120)),
-                        swatch_border: None,
+                        swatch_color: shade_col.with_alpha(120),
+                        stroke_color: None,
+                        marker_shape: None,
+                        marker_fill_mode: curvebook_palette::MarkerFillMode::Filled,
+                        dash_style: None,
+                        is_box_swatch: true,
                     });
                 }
             }
@@ -717,6 +750,96 @@ fn is_xy_summary_row_hidden(override_idx: &crate::PointOverrideIndex<'_>, spec: 
     override_idx.is_point_hidden(data.series_index, row, Some(0))
 }
 
+fn emit_xy_area_fill(
+    scene: &mut ChartScene,
+    af: curvebook_doc::AreaFillSpec,
+    line_opt: Option<curvebook_doc::ConnectingLineStyle>,
+    data_runs: &[Vec<(f64, f64)>],
+    axes: (&SegmentedAxis, &SegmentedAxis),
+    offsets: (f64, f64),
+    clip: RectPt,
+) {
+    let (x_axis, y_axis) = axes;
+    let (dx_pt, dy_pt) = offsets;
+    let kind = line_opt.map_or(LineConnectionKind::PointToPoint, |l| l.kind);
+    let area_cells = build_clipped_xy_area_cell_paths(data_runs, x_axis, y_axis, kind, (dx_pt, dy_pt), clip);
+    let mut warned_log_floor = false;
+    for (y_seg_idx, cell_clip, top_path) in area_cells {
+        let (raw_base_py, base_clipped) = y_axis.segments.get(y_seg_idx).map_or_else(
+            || {
+                let (_, p, c) = y_axis.map_clamped_to_nearest(af.baseline_y);
+                (p, c)
+            },
+            |seg| seg.map_clamped(af.baseline_y),
+        );
+        if base_clipped && !warned_log_floor && y_axis.segments.iter().any(|s| is_log_like(s.scale)) && af.baseline_y <= 0.0 {
+            warned_log_floor = true;
+            scene
+                .warnings
+                .push(ChartWarning::new("log_axis_floor_clip", format!("area fill baseline {} clipped to segment floor on log axis", af.baseline_y)));
+        }
+        if let Some(mut poly) = build_area_polygon_from_path(top_path, raw_base_py) {
+            if dx_pt != 0.0 || dy_pt != 0.0 {
+                poly.translate_in_place(dx_pt, dy_pt);
+            }
+            scene.primitives.push(ScenePrimitive::Path {
+                path: poly,
+                fill: Some(FillPaint::solid(af.fill_color)),
+                stroke: None,
+                clip: Some(cell_clip),
+            });
+        }
+    }
+}
+
+fn emit_xy_error_bars(
+    scene: &mut ChartScene,
+    override_idx: &crate::PointOverrideIndex<'_>,
+    spec: &SeriesSpec,
+    data: &ExtractedXySeries,
+    axes: (&SegmentedAxis, &SegmentedAxis),
+    offsets: (f64, f64, f64),
+    clip: RectPt,
+) {
+    let (x_axis, y_axis) = axes;
+    let (dx_data, dx_pt, dy_pt) = offsets;
+    let err_default = Rgba8::BLACK;
+    for pt in &data.points {
+        if is_xy_summary_row_hidden(override_idx, spec, data, pt.row) {
+            continue;
+        }
+        let shifted_x = pt.x_center + dx_data;
+        if let (Some(eb), Some((_, px))) = (&spec.y_error_bars, x_axis.map_value(shifted_x)) {
+            let start_idx = scene.primitives.len();
+            emit_directional_error_bar(
+                scene,
+                px + dx_pt,
+                pt.y_center,
+                pt.y_lo,
+                pt.y_hi,
+                AxisErrorTarget { axis: y_axis, is_vertical: true, spec: eb, default_color: err_default, clip },
+            );
+            if let Some(added) = scene.primitives.get_mut(start_idx..) {
+                translate_primitives(added, 0.0, dy_pt);
+            }
+        }
+        if let (Some(eb), Some((_, py))) = (&spec.x_error_bars, y_axis.map_value(pt.y_center)) {
+            let start_idx = scene.primitives.len();
+            emit_directional_error_bar(
+                scene,
+                py + dy_pt,
+                shifted_x,
+                pt.x_lo + dx_data,
+                pt.x_hi + dx_data,
+                AxisErrorTarget { axis: x_axis, is_vertical: false, spec: eb, default_color: err_default, clip },
+            );
+            if let Some(added) = scene.primitives.get_mut(start_idx..) {
+                translate_primitives(added, dx_pt, 0.0);
+            }
+        }
+    }
+}
+
 fn render_xy_series(
     scene: &mut ChartScene,
     graph_spec: &GraphSpec,
@@ -781,14 +904,9 @@ fn render_xy_series(
     let markers_emit_replicates = marker_opt.is_some() && !data.replicates.is_empty() && spec.y_error_bars.is_none();
     let track_replicates_for_hidden = !data.replicates.is_empty() && (is_spaghetti || markers_emit_replicates);
     let CollectedXyRuns { data_runs, summary_markers } = collect_xy_runs_and_hidden_warnings(
-        override_idx,
+        &XyRunCollectCtx { override_idx, x_axis, y_axis, offsets: (dx_data, dx_pt, dy_pt), track_replicates_for_hidden, legacy_v1 },
         spec,
         data,
-        x_axis,
-        y_axis,
-        (dx_data, dx_pt, dy_pt),
-        track_replicates_for_hidden,
-        legacy_v1,
         &mut scene.warnings,
     );
 
@@ -798,39 +916,9 @@ fn render_xy_series(
         bars_emitted_points = render_xy_bars(scene, data, &summary_markers, &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, legacy_v1 });
     }
 
-    // 3. Area fill under connecting lines (clipped analytically per discontinuous segment,
-    //    preserving visible fill even when the upper boundary lies completely off-scale).
+    // 3. Area fill under connecting lines
     if let Some(af) = area_opt {
-        let kind = line_opt.map_or(LineConnectionKind::PointToPoint, |l| l.kind);
-        let area_cells = build_clipped_xy_area_cell_paths(&data_runs, x_axis, y_axis, kind, (dx_pt, dy_pt), clip);
-        let mut warned_log_floor = false;
-        for (y_seg_idx, cell_clip, top_path) in area_cells {
-            let (raw_base_py, base_clipped) = y_axis.segments.get(y_seg_idx).map_or_else(
-                || {
-                    let (_, p, c) = y_axis.map_clamped_to_nearest(af.baseline_y);
-                    (p, c)
-                },
-                |seg| seg.map_clamped(af.baseline_y),
-            );
-            if base_clipped && !warned_log_floor && y_axis.segments.iter().any(|s| is_log_like(s.scale)) && af.baseline_y <= 0.0 {
-                warned_log_floor = true;
-                scene.warnings.push(ChartWarning::new(
-                    "log_axis_floor_clip",
-                    format!("area fill baseline {} clipped to segment floor on log axis", af.baseline_y),
-                ));
-            }
-            if let Some(mut poly) = build_area_polygon_from_path(top_path, raw_base_py) {
-                if dx_pt != 0.0 || dy_pt != 0.0 {
-                    poly.translate_in_place(dx_pt, dy_pt);
-                }
-                scene.primitives.push(ScenePrimitive::Path {
-                    path: poly,
-                    fill: Some(FillPaint::solid(af.fill_color)),
-                    stroke: None,
-                    clip: Some(cell_clip),
-                });
-            }
-        }
+        emit_xy_area_fill(scene, af, line_opt, &data_runs, (x_axis, y_axis), (dx_pt, dy_pt), clip);
     }
 
     // 4. Connecting lines (either per-replicate longitudinal trajectories or summary-center polyline)
@@ -863,41 +951,7 @@ fn render_xy_series(
     }
 
     // 5. Error bars (Y vertical, X horizontal)
-    let err_default = Rgba8::BLACK;
-    for pt in &data.points {
-        if is_xy_summary_row_hidden(override_idx, spec, data, pt.row) {
-            continue;
-        }
-        let shifted_x = pt.x_center + dx_data;
-        if let (Some(eb), Some((_, px))) = (&spec.y_error_bars, x_axis.map_value(shifted_x)) {
-            let start_idx = scene.primitives.len();
-            emit_directional_error_bar(
-                scene,
-                px + dx_pt,
-                pt.y_center,
-                pt.y_lo,
-                pt.y_hi,
-                AxisErrorTarget { axis: y_axis, is_vertical: true, spec: eb, default_color: err_default, clip },
-            );
-            if let Some(added) = scene.primitives.get_mut(start_idx..) {
-                translate_primitives(added, 0.0, dy_pt);
-            }
-        }
-        if let (Some(eb), Some((_, py))) = (&spec.x_error_bars, y_axis.map_value(pt.y_center)) {
-            let start_idx = scene.primitives.len();
-            emit_directional_error_bar(
-                scene,
-                py + dy_pt,
-                shifted_x,
-                pt.x_lo + dx_data,
-                pt.x_hi + dx_data,
-                AxisErrorTarget { axis: x_axis, is_vertical: false, spec: eb, default_color: err_default, clip },
-            );
-            if let Some(added) = scene.primitives.get_mut(start_idx..) {
-                translate_primitives(added, dx_pt, 0.0);
-            }
-        }
-    }
+    emit_xy_error_bars(scene, override_idx, spec, data, (x_axis, y_axis), (dx_data, dx_pt, dy_pt), clip);
 
     let first_series_point = scene.plotted_points.len();
     // 6. Markers (either raw individual replicates when y_error_bars is None, or summarized centers)
@@ -1408,18 +1462,22 @@ struct CollectedXyRuns {
     summary_markers: Vec<(PointPt, usize, f64, f64)>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_xy_runs_and_hidden_warnings(
-    override_idx: &crate::PointOverrideIndex<'_>,
-    spec: &SeriesSpec,
-    data: &ExtractedXySeries,
-    x_axis: &SegmentedAxis,
-    y_axis: &SegmentedAxis,
+struct XyRunCollectCtx<'a> {
+    override_idx: &'a crate::PointOverrideIndex<'a>,
+    x_axis: &'a SegmentedAxis,
+    y_axis: &'a SegmentedAxis,
     offsets: (f64, f64, f64),
     track_replicates_for_hidden: bool,
     legacy_v1: bool,
+}
+
+fn collect_xy_runs_and_hidden_warnings(
+    ctx: &XyRunCollectCtx<'_>,
+    spec: &SeriesSpec,
+    data: &ExtractedXySeries,
     warnings: &mut Vec<ChartWarning>,
 ) -> CollectedXyRuns {
+    let XyRunCollectCtx { override_idx, x_axis, y_axis, offsets, track_replicates_for_hidden, legacy_v1 } = *ctx;
     let (dx_data, dx_pt, dy_pt) = offsets;
     let mut data_runs: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut current_data_run: Vec<(f64, f64)> = Vec::new();

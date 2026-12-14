@@ -20,8 +20,8 @@ use crate::diagnostics::compute_rsdr;
 use crate::error::{FitError, FitStatus};
 use crate::library::ParametricModel;
 use crate::solver::layout::{
-    ObsRecord, ParameterLayout, apply_predicted_y_weights, check_fit_abort, dsl_budget_error, is_cancelled, is_hard_fit_abort, obs_ss_within,
-    project_theta, reset_observations_unweighted,
+    ObsRecord, ParameterLayout, SolverEvalCtx, apply_predicted_y_weights, check_fit_abort, dsl_budget_error, is_cancelled, is_hard_fit_abort,
+    obs_ss_within, project_theta, reset_observations_unweighted,
 };
 use crate::solver::lm::{
     LmRunOptions, LmRunOutput, compute_jacobian, compute_sweep_order, eval_residuals_with_domain_ordered, nelder_mead_optimize,
@@ -112,28 +112,31 @@ pub(in crate::solver) fn poisson_deviance_step_halving(input: &PoissonStepHalvin
     None
 }
 
+/// Parameters for reduced-coordinate Poisson deviance step-halving line search.
+pub(in crate::solver) struct PoissonStepHalvingSpec<'a> {
+    pub(in crate::solver) curr_theta: &'a [f64],
+    pub(in crate::solver) curr_sub: &'a [f64],
+    pub(in crate::solver) trial_sub: &'a [f64],
+    pub(in crate::solver) sub_bounds: &'a [(Option<f64>, Option<f64>)],
+    pub(in crate::solver) curr_dev: f64,
+    pub(in crate::solver) sweep_order: Option<&'a [usize]>,
+    pub(in crate::solver) rel_layout: Option<&'a ParameterLayout>,
+}
+
 /// 8-step backtracking line search (`alpha = 0.5, 0.25, ..., 2^-8`) in reduced parameter
 /// coordinates (`curr_sub -> trial_sub`), projecting onto `sub_bounds` and scattering into full
 /// `theta` before residual and deviance evaluation so linear constraints such as
 /// `theta[slot_b] = theta[slot_a] + delta` hold during deviance evaluation.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::solver) fn poisson_deviance_step_halving_reduced<FScatter>(
-    model: &dyn ParametricModel,
-    layout: &ParameterLayout,
-    work_obs: &[ObsRecord],
-    curr_theta: &[f64],
-    curr_sub: &[f64],
-    trial_sub: &[f64],
-    sub_bounds: &[(Option<f64>, Option<f64>)],
-    curr_dev: f64,
-    sweep_order: Option<&[usize]>,
-    rel_layout: Option<&ParameterLayout>,
-    cancelled: Option<&AtomicBool>,
+    eval: SolverEvalCtx<'_>,
+    spec: &PoissonStepHalvingSpec<'_>,
     mut scatter: FScatter,
 ) -> Option<PoissonStepHalvingHit>
 where
     FScatter: FnMut(&[f64], &mut [f64]),
 {
+    let SolverEvalCtx { model, layout, obs: work_obs, cancelled } = eval;
+    let PoissonStepHalvingSpec { curr_theta, curr_sub, trial_sub, sub_bounds, curr_dev, sweep_order, rel_layout } = *spec;
     let mut alpha = 0.5_f64;
     let mut blended_sub = vec![0.0_f64; curr_sub.len()];
     for _ in 0..8 {
@@ -257,7 +260,8 @@ pub(in crate::solver) fn fit_poisson_irls(
             check_fit_abort(cancelled)?;
             theta = last_out.theta.clone();
             assign_poisson_irls_weights(&mut work_obs, &last_out.y_hat)?;
-            let next = run_trust_region_lm_with_domain(model, layout, &work_obs, &theta, config.max_iters, 10.0, true, cancelled)?;
+            let next =
+                run_trust_region_lm_with_domain(SolverEvalCtx::new(model, layout, &work_obs, cancelled), &theta, config.max_iters, 10.0, true)?;
             total_iters = total_iters.saturating_add(next.iterations);
             let y_scale = work_obs.iter().map(|o| (o.point.y * o.sqrt_weight).abs()).fold(0.0_f64, f64::max).max(1e-12);
 

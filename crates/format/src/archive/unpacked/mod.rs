@@ -107,19 +107,20 @@ pub fn is_unpacked_project_dir_in(root: &ConfinedDir) -> bool {
 /// compact-JSON fallback for large documents, and RFC-4180 `sheets/<id>.csv` CSVs), pruning stale
 /// tracked sheet files without disturbing `.git` or user files, enforcing
 /// [`native_archive_zip_limits()`], refusing future-schema overwrites, and committing
-/// transactionally across staged temp files.
-pub fn save_project_unpacked_dir(doc: &ProjectDocument, dir: &Path) -> Result<(), FormatError> {
+/// transactionally across staged temp files. Returns the byte total of the project entries the directory
+/// now holds (not of `.git` or other files left in place).
+pub fn save_project_unpacked_dir(doc: &ProjectDocument, dir: &Path) -> Result<usize, FormatError> {
     save_project_unpacked_dir_with_hook(doc, dir, |_| Ok(()))
 }
 
 /// Write `doc` transactionally into an already-open capability-anchored [`ConfinedDir`].
-pub fn save_project_unpacked_dir_in(doc: &ProjectDocument, root: &ConfinedDir) -> Result<(), FormatError> {
+pub fn save_project_unpacked_dir_in(doc: &ProjectDocument, root: &ConfinedDir) -> Result<usize, FormatError> {
     save_project_unpacked_dir_in_with_hook(doc, root, |_| Ok(()))
 }
 
 /// Write `doc` transactionally into an anchored [`ConfinedDir`], invoking `before_commit(rel)`
 /// before each entry's anchored rename.
-pub fn save_project_unpacked_dir_in_with_hook<F>(doc: &ProjectDocument, root: &ConfinedDir, mut before_commit: F) -> Result<(), FormatError>
+pub fn save_project_unpacked_dir_in_with_hook<F>(doc: &ProjectDocument, root: &ConfinedDir, mut before_commit: F) -> Result<usize, FormatError>
 where
     F: FnMut(&str) -> Result<(), std::io::Error>,
 {
@@ -141,7 +142,11 @@ pub(in crate::archive) enum MidCommitDirective {
     SimulateCrash,
 }
 
-pub(in crate::archive) fn save_project_unpacked_dir_with_hook<F>(doc: &ProjectDocument, dir: &Path, mut before_commit: F) -> Result<(), FormatError>
+pub(in crate::archive) fn save_project_unpacked_dir_with_hook<F>(
+    doc: &ProjectDocument,
+    dir: &Path,
+    mut before_commit: F,
+) -> Result<usize, FormatError>
 where
     F: FnMut(&str) -> Result<(), std::io::Error>,
 {
@@ -151,7 +156,7 @@ where
     })
 }
 
-pub(in crate::archive) fn save_project_unpacked_dir_driven<F>(doc: &ProjectDocument, dir: &Path, on_commit_entry: F) -> Result<(), FormatError>
+pub(in crate::archive) fn save_project_unpacked_dir_driven<F>(doc: &ProjectDocument, dir: &Path, on_commit_entry: F) -> Result<usize, FormatError>
 where
     F: FnMut(&str) -> MidCommitDirective,
 {
@@ -165,7 +170,7 @@ pub(in crate::archive) fn save_project_unpacked_dir_driven_with_rollback<F, R>(
     dir: &Path,
     on_commit_entry: F,
     mut restore_file: R,
-) -> Result<(), FormatError>
+) -> Result<usize, FormatError>
 where
     F: FnMut(&str) -> MidCommitDirective,
     R: FnMut(&Path, &[u8]) -> Result<(), FormatError>,
@@ -187,12 +192,15 @@ fn save_project_unpacked_dir_in_driven_with_rollback<F, R>(
     root: &ConfinedDir,
     mut on_commit_entry: F,
     restore_file: R,
-) -> Result<(), FormatError>
+) -> Result<usize, FormatError>
 where
     F: FnMut(&str) -> MidCommitDirective,
     R: FnMut(&ConfinedDir, &str, &[u8]) -> Result<(), FormatError>,
 {
     let entries = build_archive_entries(doc, ArchiveKind::Project)?;
+    // Bytes of the project entries the directory holds after this save (unchanged or rewritten), so callers
+    // report the project's size without walking the target, which may hold `.git` or user files (`CB-1116`).
+    let project_bytes = entries.iter().map(|entry| entry.bytes.len()).sum::<usize>();
     let _write_lock = curvebook_platform::acquire_path_write_lock(root.display_root())?;
     let preflight_cache = preflight_unpacked_save(root, &entries)?;
     let tx_reconciled = reconcile_pending_unpacked_tx(root)?;
@@ -206,7 +214,7 @@ where
 
     let has_stale_to_prune = prior_state.prior_tracked_paths.iter().any(|rel| !expected_paths.contains(rel) && validate_tracked_subpath(rel));
     if writes.is_empty() && !has_stale_to_prune {
-        return Ok(());
+        return Ok(project_bytes);
     }
 
     let mut tx_guard = begin_unpacked_delta_tx(root, &entries, &writes, &prior_state)?;
@@ -246,7 +254,8 @@ where
     prune_stale_unpacked_files(root, &prior_state.prior_tracked_paths, &expected_paths)?;
     sync_unpacked_target_dirs(root)?;
     tx_guard.finish()?;
-    root.sync_all().map_err(FormatError::from)
+    root.sync_all().map_err(FormatError::from)?;
+    Ok(project_bytes)
 }
 
 /// Read and validate an unpacked `.curvebook.d/` project directory, enforcing strict relative-path
@@ -401,17 +410,17 @@ pub(super) fn verify_contained_entry(root: &ConfinedDir, rel: &str, must_exist: 
     Ok(())
 }
 
-pub(super) fn read_contained_file_if_exists(
-    root: &ConfinedDir,
+fn read_contained_inner<T>(
     rel: &str,
     max_entry_bytes: u64,
     remaining_budget: &mut u64,
-) -> Result<Option<Vec<u8>>, FormatError> {
+    read_fn: impl FnOnce(&Path, usize) -> Result<Option<(T, usize)>, PlatformError>,
+) -> Result<Option<T>, FormatError> {
     validate_unpacked_relative_path(rel)?;
     let entry_cap = max_entry_bytes.min(*remaining_budget);
     let cap_usize = usize::try_from(entry_cap).unwrap_or(usize::MAX);
-    let buf = match root.read_regular_file_bytes_if_exists(Path::new(rel), cap_usize) {
-        Ok(Some(bytes)) => bytes,
+    let (val, len) = match read_fn(Path::new(rel), cap_usize) {
+        Ok(Some(pair)) => pair,
         Ok(None) => return Ok(None),
         Err(PlatformError::PathEscape { .. }) => return Err(FormatError::UnsafePath { path: rel.to_owned() }),
         Err(PlatformError::FileTooLarge { actual_bytes: Some(actual), .. }) => {
@@ -422,8 +431,22 @@ pub(super) fn read_contained_file_if_exists(
         }
         Err(err) => return Err(FormatError::from(err)),
     };
-    *remaining_budget = remaining_budget.saturating_sub(buf.len() as u64);
-    Ok(Some(buf))
+    *remaining_budget = remaining_budget.saturating_sub(len as u64);
+    Ok(Some(val))
+}
+
+pub(super) fn read_contained_file_if_exists(
+    root: &ConfinedDir,
+    rel: &str,
+    max_entry_bytes: u64,
+    remaining_budget: &mut u64,
+) -> Result<Option<Vec<u8>>, FormatError> {
+    read_contained_inner(rel, max_entry_bytes, remaining_budget, |p, cap| {
+        Ok(root.read_regular_file_bytes_if_exists(p, cap)?.map(|buf| {
+            let len = buf.len();
+            (buf, len)
+        }))
+    })
 }
 
 pub(super) fn read_contained_file(root: &ConfinedDir, rel: &str, max_entry_bytes: u64, remaining_budget: &mut u64) -> Result<Vec<u8>, FormatError> {
@@ -437,23 +460,12 @@ pub(super) fn read_contained_file_with_fingerprint_if_exists(
     max_entry_bytes: u64,
     remaining_budget: &mut u64,
 ) -> Result<Option<(Vec<u8>, FileFingerprint)>, FormatError> {
-    validate_unpacked_relative_path(rel)?;
-    let entry_cap = max_entry_bytes.min(*remaining_budget);
-    let cap_usize = usize::try_from(entry_cap).unwrap_or(usize::MAX);
-    let (buf, fp) = match root.read_regular_file_bytes_with_fingerprint_if_exists(Path::new(rel), cap_usize) {
-        Ok(Some(pair)) => pair,
-        Ok(None) => return Ok(None),
-        Err(PlatformError::PathEscape { .. }) => return Err(FormatError::UnsafePath { path: rel.to_owned() }),
-        Err(PlatformError::FileTooLarge { actual_bytes: Some(actual), .. }) => {
-            return Err(FormatError::ZipBomb { reason: format!("entry `{rel}` size {actual} exceeds security limit {entry_cap}") });
-        }
-        Err(PlatformError::FileTooLarge { actual_bytes: None, .. }) => {
-            return Err(FormatError::ZipBomb { reason: format!("entry `{rel}` payload exceeds security limit") });
-        }
-        Err(err) => return Err(FormatError::from(err)),
-    };
-    *remaining_budget = remaining_budget.saturating_sub(buf.len() as u64);
-    Ok(Some((buf, fp)))
+    read_contained_inner(rel, max_entry_bytes, remaining_budget, |p, cap| {
+        Ok(root.read_regular_file_bytes_with_fingerprint_if_exists(p, cap)?.map(|(buf, fp)| {
+            let len = buf.len();
+            ((buf, fp), len)
+        }))
+    })
 }
 
 pub(super) fn read_contained_file_with_fingerprint(

@@ -369,48 +369,11 @@ impl DesktopHostRuntime {
             return self.handle_spreadsheet_import_request(window_id, req).map(Some);
         }
         let explicit_path = params.get("path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
-        if matches!(command_id, "project.open" | "file.open" | "project.instantiateTemplate" | "project.merge")
-            && let Some(explicit_path) = explicit_path
+        if let Some(explicit_path) = explicit_path
+            && let Some(outcome) =
+                self.dispatch_explicit_path_file_command(window_id, command_id, explicit_path, wants_new_window, merge_param, params)?
         {
-            if wants_new_window {
-                return self.open_interchange_in_new_window(window_id, command_id, PathBuf::from(explicit_path)).map(Some);
-            }
-            if command_id == "project.merge" {
-                let path = PathBuf::from(explicit_path);
-                let win = self.window_mut(window_id)?;
-                let answering_import_prompt =
-                    matches!(win.app().canvas_dialogs.active_dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::ImportProjectMode { .. });
-                if win.app().has_open_modal() && !answering_import_prompt {
-                    return Err(DesktopHostError::DialogBlocked(IMPORT_BLOCKED_BY_DIALOG_MESSAGE));
-                }
-                execute_native_import_at_path_with_params(win, "project.merge", &path, true, params)?;
-                if answering_import_prompt {
-                    win.app_mut().canvas_dialogs.close_dialog();
-                }
-                return Ok(Some(Self::completed_file_dialog_outcome(window_id, command_id, &path)));
-            }
-            if matches!(command_id, "project.open" | "file.open") {
-                return self.open_or_prompt_interchange_in_window(window_id, PathBuf::from(explicit_path)).map(Some);
-            }
-            if command_id == "project.instantiateTemplate" && self.window(window_id)?.app().has_open_modal() {
-                return Err(DesktopHostError::DialogBlocked(OPEN_BLOCKED_BY_DIALOG_MESSAGE));
-            }
-        }
-        if matches!(command_id, "table.importPrism" | "table.importPzfx" | "table.importXlsx")
-            && let Some(explicit_path) = explicit_path
-        {
-            if wants_new_window {
-                return self.open_interchange_in_new_window(window_id, command_id, PathBuf::from(explicit_path)).map(Some);
-            }
-            if let Some(merge) = merge_param {
-                let path = PathBuf::from(explicit_path);
-                let win = self.window_mut(window_id)?;
-                execute_native_import_at_path_with_params(win, command_id, &path, merge, params)?;
-                if matches!(win.app().canvas_dialogs.active_dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::ImportProjectMode { .. }) {
-                    win.app_mut().canvas_dialogs.close_dialog();
-                }
-                return Ok(Some(Self::completed_file_dialog_outcome(window_id, command_id, &path)));
-            }
+            return Ok(Some(outcome));
         }
         if command_id == "project.open"
             && let Some(mut hook) = self.open_file_dialog_hook.take()
@@ -438,8 +401,93 @@ impl DesktopHostRuntime {
             return Ok(None);
         }
         let win_locale = self.window(window_id).map(|w| w.app().locale.clone()).unwrap_or_else(|_| String::from("en"));
-        let cancel = || Self::cancelled_file_dialog_outcome(window_id, command_id);
         let outcome = match command_id {
+            "project.open" | "file.open" | "project.merge" | "file.open_unpacked_dir" => {
+                self.dispatch_native_open_or_merge_dialog(window_id, command_id, params, &win_locale, adapter.as_ref())?
+            }
+            "project.save" | "file.save" => self.execute_native_save_with_adapter(window_id, command_id, false, adapter.as_ref())?,
+            "project.saveAs" | "file.save_as" => self.execute_native_save_with_adapter(window_id, command_id, true, adapter.as_ref())?,
+            "project.saveTemplate" => self.dispatch_native_save_template_dialog(window_id, &win_locale, adapter.as_ref())?,
+            "ui.export.pzfx.open" => self.dispatch_interchange_export_open(window_id, InterchangeExportKind::Pzfx, &win_locale, adapter.as_ref())?,
+            "project.exportPzfx" => self.dispatch_interchange_export_direct(window_id, InterchangeExportKind::Pzfx, &win_locale, adapter.as_ref())?,
+            "ui.export.archive.open" => {
+                self.dispatch_interchange_export_open(window_id, InterchangeExportKind::Archive, &win_locale, adapter.as_ref())?
+            }
+            "project.exportPrism" => {
+                self.dispatch_interchange_export_direct(window_id, InterchangeExportKind::Archive, &win_locale, adapter.as_ref())?
+            }
+            "project.instantiateTemplate" | "table.importCsv" | "table.importPrism" | "table.importPzfx" | "table.importXlsx" => {
+                self.dispatch_native_import_dialog(window_id, command_id, merge_param, params, &win_locale, adapter.as_ref())?
+            }
+            "ui.export.allTablesCsv" => self.dispatch_native_export_all_tables_dialog(window_id, params, adapter.as_ref())?,
+            "graph.insertImage" | "layout.insertImage" => {
+                self.dispatch_native_insert_image_dialog(window_id, command_id, params, adapter.as_ref())?
+            }
+            _ => self.dispatch_native_export_spec_dialog(window_id, command_id, params, adapter.as_ref())?,
+        };
+        Ok(Some(outcome))
+    }
+
+    fn dispatch_explicit_path_file_command(
+        &mut self,
+        window_id: DesktopWindowId,
+        command_id: &str,
+        explicit_path: &str,
+        wants_new_window: bool,
+        merge_param: Option<bool>,
+        params: &Value,
+    ) -> Result<Option<DesktopEventOutcome>, DesktopHostError> {
+        if matches!(command_id, "project.open" | "file.open" | "project.instantiateTemplate" | "project.merge") {
+            if wants_new_window {
+                return self.open_interchange_in_new_window(window_id, command_id, PathBuf::from(explicit_path)).map(Some);
+            }
+            if command_id == "project.merge" {
+                let path = PathBuf::from(explicit_path);
+                let win = self.window_mut(window_id)?;
+                let answering_import_prompt =
+                    matches!(win.app().canvas_dialogs.active_dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::ImportProjectMode { .. });
+                if win.app().has_open_modal() && !answering_import_prompt {
+                    return Err(DesktopHostError::DialogBlocked(IMPORT_BLOCKED_BY_DIALOG_MESSAGE));
+                }
+                execute_native_import_at_path_with_params(win, "project.merge", &path, true, params)?;
+                if answering_import_prompt {
+                    win.app_mut().canvas_dialogs.close_dialog();
+                }
+                return Ok(Some(Self::completed_file_dialog_outcome(window_id, command_id, &path)));
+            }
+            if matches!(command_id, "project.open" | "file.open") {
+                return self.open_or_prompt_interchange_in_window(window_id, PathBuf::from(explicit_path)).map(Some);
+            }
+            if command_id == "project.instantiateTemplate" && self.window(window_id)?.app().has_open_modal() {
+                return Err(DesktopHostError::DialogBlocked(OPEN_BLOCKED_BY_DIALOG_MESSAGE));
+            }
+        }
+        if matches!(command_id, "table.importPrism" | "table.importPzfx" | "table.importXlsx") {
+            if wants_new_window {
+                return self.open_interchange_in_new_window(window_id, command_id, PathBuf::from(explicit_path)).map(Some);
+            }
+            if let Some(merge) = merge_param {
+                let path = PathBuf::from(explicit_path);
+                let win = self.window_mut(window_id)?;
+                execute_native_import_at_path_with_params(win, command_id, &path, merge, params)?;
+                if matches!(win.app().canvas_dialogs.active_dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::ImportProjectMode { .. }) {
+                    win.app_mut().canvas_dialogs.close_dialog();
+                }
+                return Ok(Some(Self::completed_file_dialog_outcome(window_id, command_id, &path)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn dispatch_native_open_or_merge_dialog(
+        &mut self,
+        window_id: DesktopWindowId,
+        command_id: &str,
+        params: &Value,
+        win_locale: &str,
+        adapter: &dyn NativeFileDialogAdapter,
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
+        match command_id {
             "project.open" | "file.open" => {
                 if self.window(window_id)?.app().has_open_modal() {
                     return Err(DesktopHostError::DialogBlocked(OPEN_BLOCKED_BY_DIALOG_MESSAGE));
@@ -461,8 +509,8 @@ impl DesktopHostRuntime {
                 );
                 req.initial_directory = initial_dir;
                 match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
-                    Some(path) => self.open_or_prompt_interchange_in_window(window_id, path)?,
-                    None => cancel(),
+                    Some(path) => self.open_or_prompt_interchange_in_window(window_id, path),
+                    None => Ok(Self::cancelled_file_dialog_outcome(window_id, command_id)),
                 }
             }
             "project.merge" => {
@@ -472,7 +520,7 @@ impl DesktopHostRuntime {
                 let req = file_dialog_req(
                     "project.merge",
                     NativeFileDialogKind::OpenFile,
-                    tr(&win_locale, "w6.view.shell.filter_project"),
+                    tr(win_locale, "w6.view.shell.filter_project"),
                     &["curvebook", "cbtemplate"],
                     None,
                 );
@@ -480,177 +528,201 @@ impl DesktopHostRuntime {
                     Some(path) => {
                         let win = self.window_mut(window_id)?;
                         execute_native_import_at_path_with_params(win, "project.merge", &path, true, params)?;
-                        Self::completed_file_dialog_outcome(window_id, "project.merge", &path)
+                        Ok(Self::completed_file_dialog_outcome(window_id, "project.merge", &path))
                     }
-                    None => cancel(),
+                    None => Ok(Self::cancelled_file_dialog_outcome(window_id, command_id)),
                 }
             }
-            "file.open_unpacked_dir" => {
+            _ => {
                 if self.window(window_id)?.app().has_open_modal() {
                     return Err(DesktopHostError::DialogBlocked(OPEN_BLOCKED_BY_DIALOG_MESSAGE));
                 }
                 let req = file_dialog_req(command_id, NativeFileDialogKind::PickFolder, "CurveBook Unpacked Project", &[], None);
                 match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
-                    Some(path) => self.open_path_in_window(window_id, path)?,
-                    None => cancel(),
+                    Some(path) => self.open_path_in_window(window_id, path),
+                    None => Ok(Self::cancelled_file_dialog_outcome(window_id, command_id)),
                 }
             }
-            "project.save" | "file.save" => self.execute_native_save_with_adapter(window_id, command_id, false, adapter.as_ref())?,
-            "project.saveAs" | "file.save_as" => self.execute_native_save_with_adapter(window_id, command_id, true, adapter.as_ref())?,
-            "project.saveTemplate" => {
-                let req = file_dialog_req(
-                    command_id,
-                    NativeFileDialogKind::SaveFile,
-                    tr(&win_locale, "w6.view.shell.filter_template"),
-                    NATIVE_TEMPLATE_FILE_EXTENSIONS,
-                    Some(String::from(DEFAULT_TEMPLATE_FILE_NAME)),
-                );
-                match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
-                    Some(path) => {
-                        let path_str = path.to_string_lossy().into_owned();
-                        self.window_mut(window_id)?.execute_typed_and_journal(curvebook_engine::EngineCommand::ProjectSaveTemplate(
-                            curvebook_engine::cmd::project::SaveTemplateParams { path: Some(path_str), return_bytes: None },
-                        ))?;
-                        Self::completed_file_dialog_outcome(window_id, "project.saveTemplate", &path)
-                    }
-                    None => cancel(),
-                }
+        }
+    }
+
+    fn dispatch_native_save_template_dialog(
+        &mut self,
+        window_id: DesktopWindowId,
+        win_locale: &str,
+        adapter: &dyn NativeFileDialogAdapter,
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
+        let req = file_dialog_req(
+            "project.saveTemplate",
+            NativeFileDialogKind::SaveFile,
+            tr(win_locale, "w6.view.shell.filter_template"),
+            NATIVE_TEMPLATE_FILE_EXTENSIONS,
+            Some(String::from(DEFAULT_TEMPLATE_FILE_NAME)),
+        );
+        match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
+            Some(path) => {
+                let path_str = path.to_string_lossy().into_owned();
+                self.window_mut(window_id)?.execute_typed_and_journal(curvebook_engine::EngineCommand::ProjectSaveTemplate(
+                    curvebook_engine::cmd::project::SaveTemplateParams { path: Some(path_str), return_bytes: None },
+                ))?;
+                Ok(Self::completed_file_dialog_outcome(window_id, "project.saveTemplate", &path))
             }
-            "ui.export.pzfx.open" => self.dispatch_interchange_export_open(window_id, InterchangeExportKind::Pzfx, &win_locale, adapter.as_ref())?,
-            "project.exportPzfx" => self.dispatch_interchange_export_direct(window_id, InterchangeExportKind::Pzfx, &win_locale, adapter.as_ref())?,
-            "ui.export.archive.open" => {
-                self.dispatch_interchange_export_open(window_id, InterchangeExportKind::Archive, &win_locale, adapter.as_ref())?
-            }
-            "project.exportPrism" => {
-                self.dispatch_interchange_export_direct(window_id, InterchangeExportKind::Archive, &win_locale, adapter.as_ref())?
-            }
-            "project.instantiateTemplate" | "table.importCsv" | "table.importPrism" | "table.importPzfx" | "table.importXlsx" => {
-                // Refuse before showing the picker: neither replace-or-merge prompts nor file
-                // imports/templates may open behind an active modal dialog (`R0.36`).
-                if merge_param.is_none() && self.window(window_id)?.app().has_open_modal() {
-                    return Err(DesktopHostError::DialogBlocked(IMPORT_BLOCKED_BY_DIALOG_MESSAGE));
-                }
-                let (filter_key, extensions): (&str, &[&str]) = match command_id {
-                    "project.instantiateTemplate" => ("w6.view.shell.filter_template", NATIVE_TEMPLATE_FILE_EXTENSIONS),
-                    "table.importCsv" => ("w6.view.shell.filter_delimited", &["csv", "tsv", "txt"]),
-                    "table.importPrism" => ("w6.view.shell.filter_archive", &["prism"]),
-                    "table.importXlsx" => ("cmd.table.importXlsx", &["xlsx"]),
-                    _ => ("w6.view.shell.filter_xml_project", &["pzfx"]),
-                };
-                let req = file_dialog_req(command_id, NativeFileDialogKind::OpenFile, tr(&win_locale, filter_key), extensions, None);
-                match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
-                    Some(path) => {
-                        let win = self.window_mut(window_id)?;
-                        if matches!(command_id, "table.importPrism" | "table.importPzfx" | "table.importXlsx") && merge_param.is_none() {
-                            match open_import_mode_prompt_if_needed(win, command_id, &path) {
-                                ImportModePrompt::Opened => DesktopEventOutcome::command(
-                                    window_id,
-                                    format!("native_file_dialog.confirm_import_mode:{command_id}"),
-                                    command_id,
-                                    Some(json!({ "path": path.to_string_lossy(), "prompted": true })),
-                                ),
-                                ImportModePrompt::Blocked => return Err(DesktopHostError::DialogBlocked(IMPORT_BLOCKED_BY_DIALOG_MESSAGE)),
-                                ImportModePrompt::NotNeeded => {
-                                    execute_native_import_at_path_with_params(win, command_id, &path, false, params)?;
-                                    Self::completed_file_dialog_outcome(window_id, command_id, &path)
-                                }
-                            }
-                        } else {
-                            execute_native_import_at_path_with_params(win, command_id, &path, merge_param.unwrap_or(false), params)?;
-                            Self::completed_file_dialog_outcome(window_id, command_id, &path)
-                        }
-                    }
-                    None => cancel(),
-                }
-            }
-            "ui.export.allTablesCsv" => {
-                let win = self.window_mut(window_id)?;
-                win.pending_all_tables_export = None;
-                if win.app().document().data_sheets.is_empty() {
-                    return Err(DesktopHostError::InvalidInput(String::from("no data tables available to export")));
-                }
-                let req = file_dialog_req("ui.export.allTablesCsv", NativeFileDialogKind::PickFolder, "Export All Data Tables", &[], None);
-                match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
-                    Some(dir) => {
-                        let delimiter = params.get("delimiter").and_then(Value::as_str).unwrap_or(",").to_owned();
-                        let default_decimal =
-                            self.window(window_id).map(|w| w.app().locale_preset.decimal_separator.to_string()).unwrap_or_else(|_| String::from("."));
-                        let decimal_separator = params.get("decimal_separator").and_then(Value::as_str).map_or(default_decimal, ToOwned::to_owned);
-                        self.export_all_tables_to_dir(window_id, PendingAllTablesExport { dir, delimiter, decimal_separator }, None)?
-                    }
-                    None => cancel(),
-                }
-            }
-            "graph.insertImage" | "layout.insertImage" => {
-                let target_kind = if command_id == "graph.insertImage" { NativeExportTargetKind::Graph } else { NativeExportTargetKind::Layout };
-                let sheet_hint = Self::extract_native_export_sheet_hint(params, false)?;
-                let target_sheet_id = {
-                    let win = self.window(window_id)?;
-                    resolve_native_export_sheet_id_with_hint(win.app().document(), target_kind, sheet_hint, command_id)?
-                };
-                let req = file_dialog_req(command_id, NativeFileDialogKind::OpenFile, "Images (PNG, JPEG, TIFF)", NATIVE_IMAGE_FILE_EXTENSIONS, None);
-                match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
-                    Some(path) => {
-                        let path_str = path.to_string_lossy().into_owned();
-                        let img_cmd = if command_id == "graph.insertImage" {
-                            curvebook_engine::EngineCommand::GraphInsertImage(curvebook_engine::cmd::graph::GraphInsertImageParams {
-                                sheet_id: target_sheet_id.as_str().to_owned(),
-                                path: Some(path_str),
-                                ..Default::default()
-                            })
-                        } else {
-                            curvebook_engine::EngineCommand::LayoutInsertImage(curvebook_engine::cmd::layout::LayoutInsertImageParams {
-                                sheet_id: target_sheet_id.as_str().to_owned(),
-                                path: Some(path_str),
-                                ..Default::default()
-                            })
-                        };
-                        self.window_mut(window_id)?.execute_typed_and_journal(img_cmd)?;
-                        Self::completed_file_dialog_outcome(window_id, command_id, &path)
-                    }
-                    None => cancel(),
-                }
-            }
-            _ => {
-                let spec = native_export_spec_for_command(command_id)
-                    .ok_or_else(|| DesktopHostError::InvalidInput(format!("unhandled file command `{command_id}`")))?;
-                let target_sheet_id = if let Some(kind) = spec.target_kind {
-                    let sheet_hint = Self::extract_native_export_sheet_hint(params, true)?;
-                    let win = self.window(window_id)?;
-                    Some(resolve_native_export_sheet_id_with_hint(win.app().document(), kind, sheet_hint, spec.command)?)
-                } else {
-                    None
-                };
-                let default_file_name = if spec.command == "result.generateReport" {
-                    match params.get("format").and_then(Value::as_str).map(str::trim) {
-                        Some("latex" | "tex") => String::from("methods-report.tex"),
-                        Some("plain" | "text" | "txt") => String::from("methods-report.txt"),
-                        _ => spec.default_name.to_owned(),
-                    }
-                } else {
-                    spec.default_name.to_owned()
-                };
-                let req = file_dialog_req(spec.command, NativeFileDialogKind::SaveFile, spec.filter_label, spec.extensions, Some(default_file_name));
-                match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
-                    Some(path) => {
-                        let path_str = path.to_string_lossy().into_owned();
-                        let export_params = Self::build_native_export_params(spec, target_sheet_id.as_ref(), &path, &path_str, params);
-                        let mut export_outcome = self.window_mut(window_id)?.execute_and_journal(spec.command, export_params)?;
-                        if spec.reveal_in_folder
-                            && self.window(window_id)?.app().canvas_dialogs.export_figure.open_folder_after_export
-                            && let Err(err) = curvebook_platform::reveal_in_file_manager(&path)
-                        {
-                            export_outcome
-                                .warnings
-                                .push(format!("Exported `{}` successfully, but could not reveal it in the file manager: {err}", path.display()));
-                        }
-                        Self::completed_file_dialog_outcome_with_warnings(window_id, spec.command, &path, &export_outcome.warnings)
-                    }
-                    None => Self::cancelled_file_dialog_outcome(window_id, spec.command),
-                }
-            }
+            None => Ok(Self::cancelled_file_dialog_outcome(window_id, "project.saveTemplate")),
+        }
+    }
+
+    fn dispatch_native_import_dialog(
+        &mut self,
+        window_id: DesktopWindowId,
+        command_id: &str,
+        merge_param: Option<bool>,
+        params: &Value,
+        win_locale: &str,
+        adapter: &dyn NativeFileDialogAdapter,
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
+        // Refuse before showing the picker: neither replace-or-merge prompts nor file
+        // imports/templates may open behind an active modal dialog (`R0.36`).
+        if merge_param.is_none() && self.window(window_id)?.app().has_open_modal() {
+            return Err(DesktopHostError::DialogBlocked(IMPORT_BLOCKED_BY_DIALOG_MESSAGE));
+        }
+        let (filter_key, extensions): (&str, &[&str]) = match command_id {
+            "project.instantiateTemplate" => ("w6.view.shell.filter_template", NATIVE_TEMPLATE_FILE_EXTENSIONS),
+            "table.importCsv" => ("w6.view.shell.filter_delimited", &["csv", "tsv", "txt"]),
+            "table.importPrism" => ("w6.view.shell.filter_archive", &["prism"]),
+            "table.importXlsx" => ("cmd.table.importXlsx", &["xlsx"]),
+            _ => ("w6.view.shell.filter_xml_project", &["pzfx"]),
         };
-        Ok(Some(outcome))
+        let req = file_dialog_req(command_id, NativeFileDialogKind::OpenFile, tr(win_locale, filter_key), extensions, None);
+        match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
+            Some(path) => {
+                let win = self.window_mut(window_id)?;
+                if matches!(command_id, "table.importPrism" | "table.importPzfx" | "table.importXlsx") && merge_param.is_none() {
+                    match open_import_mode_prompt_if_needed(win, command_id, &path) {
+                        ImportModePrompt::Opened => Ok(DesktopEventOutcome::command(
+                            window_id,
+                            format!("native_file_dialog.confirm_import_mode:{command_id}"),
+                            command_id,
+                            Some(json!({ "path": path.to_string_lossy(), "prompted": true })),
+                        )),
+                        ImportModePrompt::Blocked => Err(DesktopHostError::DialogBlocked(IMPORT_BLOCKED_BY_DIALOG_MESSAGE)),
+                        ImportModePrompt::NotNeeded => {
+                            execute_native_import_at_path_with_params(win, command_id, &path, false, params)?;
+                            Ok(Self::completed_file_dialog_outcome(window_id, command_id, &path))
+                        }
+                    }
+                } else {
+                    execute_native_import_at_path_with_params(win, command_id, &path, merge_param.unwrap_or(false), params)?;
+                    Ok(Self::completed_file_dialog_outcome(window_id, command_id, &path))
+                }
+            }
+            None => Ok(Self::cancelled_file_dialog_outcome(window_id, command_id)),
+        }
+    }
+
+    fn dispatch_native_export_all_tables_dialog(
+        &mut self,
+        window_id: DesktopWindowId,
+        params: &Value,
+        adapter: &dyn NativeFileDialogAdapter,
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
+        let win = self.window_mut(window_id)?;
+        win.pending_all_tables_export = None;
+        if win.app().document().data_sheets.is_empty() {
+            return Err(DesktopHostError::InvalidInput(String::from("no data tables available to export")));
+        }
+        let req = file_dialog_req("ui.export.allTablesCsv", NativeFileDialogKind::PickFolder, "Export All Data Tables", &[], None);
+        match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
+            Some(dir) => {
+                let delimiter = params.get("delimiter").and_then(Value::as_str).unwrap_or(",").to_owned();
+                let default_decimal =
+                    self.window(window_id).map(|w| w.app().locale_preset.decimal_separator.to_string()).unwrap_or_else(|_| String::from("."));
+                let decimal_separator = params.get("decimal_separator").and_then(Value::as_str).map_or(default_decimal, ToOwned::to_owned);
+                self.export_all_tables_to_dir(window_id, PendingAllTablesExport { dir, delimiter, decimal_separator }, None)
+            }
+            None => Ok(Self::cancelled_file_dialog_outcome(window_id, "ui.export.allTablesCsv")),
+        }
+    }
+
+    fn dispatch_native_insert_image_dialog(
+        &mut self,
+        window_id: DesktopWindowId,
+        command_id: &str,
+        params: &Value,
+        adapter: &dyn NativeFileDialogAdapter,
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
+        let target_kind = if command_id == "graph.insertImage" { NativeExportTargetKind::Graph } else { NativeExportTargetKind::Layout };
+        let sheet_hint = Self::extract_native_export_sheet_hint(params, false)?;
+        let target_sheet_id = {
+            let win = self.window(window_id)?;
+            resolve_native_export_sheet_id_with_hint(win.app().document(), target_kind, sheet_hint, command_id)?
+        };
+        let req = file_dialog_req(command_id, NativeFileDialogKind::OpenFile, "Images (PNG, JPEG, TIFF)", NATIVE_IMAGE_FILE_EXTENSIONS, None);
+        match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
+            Some(path) => {
+                let path_str = path.to_string_lossy().into_owned();
+                let img_cmd = if command_id == "graph.insertImage" {
+                    curvebook_engine::EngineCommand::GraphInsertImage(curvebook_engine::cmd::graph::GraphInsertImageParams {
+                        sheet_id: target_sheet_id.as_str().to_owned(),
+                        path: Some(path_str),
+                        ..Default::default()
+                    })
+                } else {
+                    curvebook_engine::EngineCommand::LayoutInsertImage(curvebook_engine::cmd::layout::LayoutInsertImageParams {
+                        sheet_id: target_sheet_id.as_str().to_owned(),
+                        path: Some(path_str),
+                        ..Default::default()
+                    })
+                };
+                self.window_mut(window_id)?.execute_typed_and_journal(img_cmd)?;
+                Ok(Self::completed_file_dialog_outcome(window_id, command_id, &path))
+            }
+            None => Ok(Self::cancelled_file_dialog_outcome(window_id, command_id)),
+        }
+    }
+
+    fn dispatch_native_export_spec_dialog(
+        &mut self,
+        window_id: DesktopWindowId,
+        command_id: &str,
+        params: &Value,
+        adapter: &dyn NativeFileDialogAdapter,
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
+        let spec = native_export_spec_for_command(command_id)
+            .ok_or_else(|| DesktopHostError::InvalidInput(format!("unhandled file command `{command_id}`")))?;
+        let target_sheet_id = if let Some(kind) = spec.target_kind {
+            let sheet_hint = Self::extract_native_export_sheet_hint(params, true)?;
+            let win = self.window(window_id)?;
+            Some(resolve_native_export_sheet_id_with_hint(win.app().document(), kind, sheet_hint, spec.command)?)
+        } else {
+            None
+        };
+        let default_file_name = if spec.command == "result.generateReport" {
+            match params.get("format").and_then(Value::as_str).map(str::trim) {
+                Some("latex" | "tex") => String::from("methods-report.tex"),
+                Some("plain" | "text" | "txt") => String::from("methods-report.txt"),
+                _ => spec.default_name.to_owned(),
+            }
+        } else {
+            spec.default_name.to_owned()
+        };
+        let req = file_dialog_req(spec.command, NativeFileDialogKind::SaveFile, spec.filter_label, spec.extensions, Some(default_file_name));
+        match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
+            Some(path) => {
+                let path_str = path.to_string_lossy().into_owned();
+                let export_params = Self::build_native_export_params(spec, target_sheet_id.as_ref(), &path, &path_str, params);
+                let mut export_outcome = self.window_mut(window_id)?.execute_and_journal(spec.command, export_params)?;
+                if spec.reveal_in_folder
+                    && self.window(window_id)?.app().canvas_dialogs.export_figure.open_folder_after_export
+                    && let Err(err) = curvebook_platform::reveal_in_file_manager(&path)
+                {
+                    export_outcome
+                        .warnings
+                        .push(format!("Exported `{}` successfully, but could not reveal it in the file manager: {err}", path.display()));
+                }
+                Ok(Self::completed_file_dialog_outcome_with_warnings(window_id, spec.command, &path, &export_outcome.warnings))
+            }
+            None => Ok(Self::cancelled_file_dialog_outcome(window_id, spec.command)),
+        }
     }
 
     fn extract_native_export_sheet_hint(params: &Value, allow_result_sheet_id: bool) -> Result<Option<&str>, DesktopHostError> {
@@ -1057,53 +1129,45 @@ impl DesktopHostRuntime {
         self.export_all_tables_to_dir(window_id, batch, Some(policy))
     }
 
+    pub(super) fn copy_window_preferences(dst: &mut UiApp, src: &UiApp) {
+        if dst.locale != src.locale {
+            let _ = dst.set_locale(normalize_beta_gui_locale(&src.locale));
+        }
+        if dst.theme.mode != src.theme.mode {
+            dst.set_theme_mode(src.theme.mode);
+        }
+        if (dst.ui_scale() - src.ui_scale()).abs() > 0.001 {
+            let _ = dst.set_ui_scale(src.ui_scale());
+        }
+        if dst.shortcuts != src.shortcuts {
+            dst.shortcuts = src.shortcuts.clone();
+        }
+        if dst.saved_descriptive_default() != src.saved_descriptive_default() {
+            dst.set_saved_descriptive_default(src.saved_descriptive_default().cloned());
+        }
+        if dst.saved_export_figure_default() != src.saved_export_figure_default() {
+            dst.set_saved_export_figure_default(src.saved_export_figure_default().cloned());
+        }
+        if dst.workspace_layout_preferences().fingerprint() != src.workspace_layout_preferences().fingerprint() {
+            dst.apply_workspace_layout_preferences(src.workspace_layout_preferences());
+        }
+        if dst.recent_items() != src.recent_items() {
+            dst.set_recent_items(src.recent_items().clone());
+        }
+        if dst.compact_toolbar != src.compact_toolbar {
+            dst.compact_toolbar = src.compact_toolbar;
+        }
+    }
+
     pub(super) fn sync_preferences_from_window(&mut self, source_id: DesktopWindowId) {
-        let Some((locale, theme_mode, ui_scale, shortcuts, desc_default, workspace_layout, recent_items, compact_toolbar)) =
-            self.windows.get(&source_id).map(|w| {
-                (
-                    w.app.locale.clone(),
-                    w.app.theme.mode,
-                    w.app.ui_scale(),
-                    w.app.shortcuts.clone(),
-                    w.app.saved_descriptive_default().cloned(),
-                    w.app.workspace_layout_preferences(),
-                    w.app.recent_items().clone(),
-                    w.app.compact_toolbar,
-                )
-            })
-        else {
+        let Some(source) = self.windows.remove(&source_id) else {
             return;
         };
-        for (&win_id, win) in &mut self.windows {
-            if win_id == source_id {
-                continue;
-            }
-            if win.app.locale != locale {
-                let _ = win.app.set_locale(normalize_beta_gui_locale(&locale));
-            }
-            if win.app.theme.mode != theme_mode {
-                win.app.set_theme_mode(theme_mode);
-            }
-            if (win.app.ui_scale() - ui_scale).abs() > 0.001 {
-                let _ = win.app.set_ui_scale(ui_scale);
-            }
-            if win.app.shortcuts != shortcuts {
-                win.app.shortcuts = shortcuts.clone();
-            }
-            if win.app.saved_descriptive_default() != desc_default.as_ref() {
-                win.app.set_saved_descriptive_default(desc_default.clone());
-            }
-            if win.app.workspace_layout_preferences().fingerprint() != workspace_layout.fingerprint() {
-                win.app.apply_workspace_layout_preferences(workspace_layout);
-            }
-            if win.app.recent_items() != &recent_items {
-                win.app.set_recent_items(recent_items.clone());
-            }
-            if win.app.compact_toolbar != compact_toolbar {
-                win.app.compact_toolbar = compact_toolbar;
-            }
+        for win in self.windows.values_mut() {
+            Self::copy_window_preferences(&mut win.app, &source.app);
             win.app.sync_views();
         }
+        self.windows.insert(source_id, source);
     }
 
     pub(super) fn persist_window_preferences(&mut self, window_id: DesktopWindowId) {

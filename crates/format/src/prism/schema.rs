@@ -217,31 +217,28 @@ impl ArchiveIdIndex {
         self.resolve_from_indices(indices, |p| has_ext_ci(p, ".json"))
     }
 
-    /// Resolve an info sheet's `sheet.json` matching `info_uid` as a whole path segment.
-    #[must_use]
-    pub fn find_info_sheet_json(&self, info_uid: &str) -> IdLookup {
-        let Some(indices) = self.by_segment.get(info_uid) else {
+    fn find_scoped_entry(&self, uid: &str, preferred_folder: &str, filename: &str) -> IdLookup {
+        let Some(indices) = self.by_segment.get(uid) else {
             return IdLookup::Missing;
         };
-        let preferred = self.resolve_from_indices(indices, |p| has_basename_ci(p, "sheet.json") && has_segment_ci(p, "info"));
+        let preferred = self.resolve_from_indices(indices, |p| has_basename_ci(p, filename) && has_segment_ci(p, preferred_folder));
         if !matches!(preferred, IdLookup::Missing) {
             return preferred;
         }
-        self.resolve_from_indices(indices, |p| has_basename_ci(p, "sheet.json"))
+        self.resolve_from_indices(indices, |p| has_basename_ci(p, filename))
+    }
+
+    /// Resolve an info sheet's `sheet.json` matching `info_uid` as a whole path segment.
+    #[must_use]
+    pub fn find_info_sheet_json(&self, info_uid: &str) -> IdLookup {
+        self.find_scoped_entry(info_uid, "info", "sheet.json")
     }
 
     /// Resolve a named file (`sheet.json`, `parameters.json`, `results.json`, `constants.json`)
     /// inside an analysis directory matching `analysis_uid` as a whole path segment.
     #[must_use]
     pub fn find_analysis_entry(&self, analysis_uid: &str, filename: &str) -> IdLookup {
-        let Some(indices) = self.by_segment.get(analysis_uid) else {
-            return IdLookup::Missing;
-        };
-        let preferred = self.resolve_from_indices(indices, |p| has_basename_ci(p, filename) && has_segment_ci(p, "analyses"));
-        if !matches!(preferred, IdLookup::Missing) {
-            return preferred;
-        }
-        self.resolve_from_indices(indices, |p| has_basename_ci(p, filename))
+        self.find_scoped_entry(analysis_uid, "analyses", filename)
     }
 
     /// Resolve an analysis result-sheet JSON (`analyses/<aUid>/result_sheets/<rsUid>.json`)
@@ -266,14 +263,7 @@ impl ArchiveIdIndex {
     /// Resolve an entry (`sheet.json`, `preview.png`, `data.bin`) under `graphs/<graph_uid>/`.
     #[must_use]
     pub fn find_graph_entry(&self, graph_uid: &str, filename: &str) -> IdLookup {
-        let Some(indices) = self.by_segment.get(graph_uid) else {
-            return IdLookup::Missing;
-        };
-        let preferred = self.resolve_from_indices(indices, |p| has_basename_ci(p, filename) && has_segment_ci(p, "graphs"));
-        if !matches!(preferred, IdLookup::Missing) {
-            return preferred;
-        }
-        self.resolve_from_indices(indices, |p| has_basename_ci(p, filename))
+        self.find_scoped_entry(graph_uid, "graphs", filename)
     }
 
     /// Resolve a graph floating-note JSON (`graphs/<graph_uid>/floating_notes/<note_uid>.json`)
@@ -311,14 +301,7 @@ impl ArchiveIdIndex {
     /// Resolve an entry (`sheet.json`, `preview.png`, `data.bin`) under `layouts/<layout_uid>/`.
     #[must_use]
     pub fn find_layout_entry(&self, layout_uid: &str, filename: &str) -> IdLookup {
-        let Some(indices) = self.by_segment.get(layout_uid) else {
-            return IdLookup::Missing;
-        };
-        let preferred = self.resolve_from_indices(indices, |p| has_basename_ci(p, filename) && has_segment_ci(p, "layouts"));
-        if !matches!(preferred, IdLookup::Missing) {
-            return preferred;
-        }
-        self.resolve_from_indices(indices, |p| has_basename_ci(p, filename))
+        self.find_scoped_entry(layout_uid, "layouts", filename)
     }
 
     /// Resolve a media asset matching `media_uid` as an exact file stem under `media/`.
@@ -718,7 +701,7 @@ impl ExternalDataSetJson {
 /// Convert an elapsed-time unit label (`"Milliseconds"`, `"Seconds"`, `"Minutes"`, `"Hours"`,
 /// `"Days"`, `"Weeks"`, plus common abbreviations) into seconds per unit.
 #[must_use]
-pub(crate) fn elapsed_unit_seconds_factor(unit_label: &str) -> f64 {
+pub fn elapsed_unit_seconds_factor(unit_label: &str) -> f64 {
     match unit_label.trim().to_ascii_lowercase().as_str() {
         "ms" | "msec" | "millisecond" | "milliseconds" => 0.001,
         "s" | "sec" | "secs" | "second" | "seconds" => 1.0,
@@ -733,7 +716,7 @@ pub(crate) fn elapsed_unit_seconds_factor(unit_label: &str) -> f64 {
 /// Parse an external `.prism` `timeSpan` `hh:mm:ss(.fff)` string into a finite elapsed quantity
 /// expressed in `unit_label`.
 #[must_use]
-pub(crate) fn parse_elapsed_hms_to_unit(raw: &str, unit_label: &str) -> Option<f64> {
+pub fn parse_elapsed_hms_to_unit(raw: &str, unit_label: &str) -> Option<f64> {
     let trimmed = raw.trim();
     let (neg, body) = match trimmed.strip_prefix('-') {
         Some(rest) => (true, rest),

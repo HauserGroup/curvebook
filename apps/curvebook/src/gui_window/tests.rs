@@ -206,7 +206,7 @@ fn hidpi_canvas_resize_and_relative_pointer_offset() -> Result<(), String> {
     assert!(!out.shapes.is_empty());
     let win = h.app.runtime.window(h.win_id)?;
     assert_eq!(win.viewport().scale_factor, 2.0);
-    assert!(h.app.last_frame_size[0] > 0 && h.app.last_frame_size[1] > 0);
+    assert!(h.app.frame.last_frame_size[0] > 0 && h.app.frame.last_frame_size[1] > 0);
     assert!(win.viewport().logical_width > 0.0 && win.viewport().logical_width <= 800.0);
     assert!(win.viewport().logical_height > 0.0 && win.viewport().logical_height <= 500.0);
     Ok(())
@@ -221,7 +221,7 @@ fn unsaved_close_request_opens_modal_and_cancels_os_close() -> Result<(), String
     raw.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
     let mut out = h.ctx.run_ui(raw, |ui| h.app.handle_close_request(ui.ctx(), h.win_id));
     out.textures_delta.clear();
-    assert!(h.app.close_dialog_open && !h.app.close_confirmed);
+    assert!(h.app.lifecycle.close_dialog_open && !h.app.lifecycle.close_confirmed);
     assert!(out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&egui::ViewportCommand::CancelClose)));
     Ok(())
 }
@@ -506,10 +506,11 @@ fn r15_6_a1_host_records_checkpoint_and_banner_on_partial_batch_error() -> Resul
     let ctx = egui::Context::default();
 
     native
+        .live
         .pending_intents
         .push_engine("sheet.createData", json!({ "sheet_id": "ds-a1-host", "title": "A1 Host", "kind": "column", "auto_graph": false }));
-    native.pending_intents.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet" }));
-    native.pending_intents.push(UiIntent::SetUiScale(1.25));
+    native.live.pending_intents.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet" }));
+    native.live.pending_intents.push(UiIntent::SetUiScale(1.25));
     native.commit_pending_intents(&ctx, win_id, false);
 
     assert!(native.status_banner().is_some());
@@ -550,7 +551,7 @@ fn r15_6_a3_welcome_open_by_path_honors_dirty_check_and_emf_routes_to_host_save(
     let ctx = egui::Context::default();
 
     // 1. Clean window: Welcome Hub `project.open` with explicit `path` loads directly without OS picker.
-    native.pending_intents.push_engine("project.open", json!({ "path": saved_project.to_string_lossy() }));
+    native.live.pending_intents.push_engine("project.open", json!({ "path": saved_project.to_string_lossy() }));
     native.commit_pending_intents(&ctx, win_id, false);
     assert!(native.status_banner().is_none() && adapter.requests().is_empty() && native.runtime().window_count() == 1);
     assert!(native.runtime().window(win_id)?.app().document().data_sheet(&SheetId::from("ds-saved")).is_some());
@@ -560,7 +561,7 @@ fn r15_6_a3_welcome_open_by_path_honors_dirty_check_and_emf_routes_to_host_save(
         .runtime_mut()
         .window_mut(win_id)?
         .execute_and_journal("table.setCell", json!({ "sheet_id": "ds-saved", "row": 0, "col": 0, "value": 999.0 }))?;
-    native.pending_intents.push_engine("project.open", json!({ "path": saved_project.to_string_lossy() }));
+    native.live.pending_intents.push_engine("project.open", json!({ "path": saved_project.to_string_lossy() }));
     native.commit_pending_intents(&ctx, win_id, false);
     assert!(native.status_banner().is_none() && adapter.requests().is_empty() && native.runtime().window_count() == 2);
     let orig = native
@@ -575,7 +576,7 @@ fn r15_6_a3_welcome_open_by_path_honors_dirty_check_and_emf_routes_to_host_save(
 
     // 3. EMF option routes through SaveFile dialog and writes EMF bytes.
     adapter.push_response("graph.exportEmf", Some(emf_out.clone()));
-    native.pending_intents.push_engine("graph.exportEmf", json!({ "sheet_id": "gs-emf" }));
+    native.live.pending_intents.push_engine("graph.exportEmf", json!({ "sheet_id": "gs-emf" }));
     native.commit_pending_intents(&ctx, win_id, false);
     assert!(native.status_banner().is_none());
     let reqs = adapter.requests();
@@ -1226,8 +1227,8 @@ fn click_gui_point(h: &mut GuiHarness, pos: egui::Pos2) {
 fn verify_toast_de_and_severities(h: &mut GuiHarness) -> Result<(), String> {
     // 3. German locale: 2-error batch uses localized "(und 1 weitere)" and localized Copy/Dismiss names.
     h.app.runtime_mut().window_mut(h.win_id)?.app_mut().locale = String::from("de");
-    h.app.pending_intents.push_engine("sheet.rename", json!({ "sheet_id": "ds-toast", "title": "   " }));
-    h.app.pending_intents.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet" }));
+    h.app.live.pending_intents.push_engine("sheet.rename", json!({ "sheet_id": "ds-toast", "title": "   " }));
+    h.app.live.pending_intents.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet" }));
     h.app.commit_pending_intents(&h.ctx, h.win_id, false);
     assert!(
         h.app.status_banner().is_some_and(|s| s.ends_with("(und 1 weitere)")),
@@ -1248,7 +1249,7 @@ fn verify_toast_de_and_severities(h: &mut GuiHarness) -> Result<(), String> {
     // 4. Severity per outcome: clean `.pzfx` export summary = Info (Polite), export warning = Warning (Polite),
     //    and retry clearing clears only the matching operation key.
     h.app.runtime_mut().window_mut(h.win_id)?.app_mut().locale = String::from("en");
-    h.app.pending_intents.push_engine("project.exportPzfx", json!({ "return_bytes": true }));
+    h.app.live.pending_intents.push_engine("project.exportPzfx", json!({ "return_bytes": true }));
     h.app.commit_pending_intents(&h.ctx, h.win_id, false);
     assert_eq!(h.app.active_notice().map(|n| n.severity), Some(NoticeSeverity::Info), "clean pzfx export summary must be Info");
     let out_info = h.step(Vec::new());
@@ -1304,9 +1305,9 @@ fn status_banner_toast_surfaces_remediation_multi_error_batch_and_localized_acti
 
     // 1. Multi-error batch in English: Error severity, first error's remediation + "(+2 more)",
     //    one assertive AccessKit live node carrying message + recovery text, localized button names.
-    h.app.pending_intents.push_engine("sheet.rename", json!({ "sheet_id": "ds-toast", "title": "   " }));
-    h.app.pending_intents.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet-1" }));
-    h.app.pending_intents.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet-2" }));
+    h.app.live.pending_intents.push_engine("sheet.rename", json!({ "sheet_id": "ds-toast", "title": "   " }));
+    h.app.live.pending_intents.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet-1" }));
+    h.app.live.pending_intents.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet-2" }));
     h.app.commit_pending_intents(&h.ctx, h.win_id, false);
 
     assert_eq!(h.app.active_notice().map(|n| n.severity), Some(NoticeSeverity::Error));
@@ -1352,15 +1353,15 @@ fn status_banner_toast_surfaces_remediation_multi_error_batch_and_localized_acti
         h.app.runtime().clipboard_text()
     );
     assert_eq!(h.app.active_notice().map(|n| n.copied), Some(true));
-    h.app.pending_intents.push_engine("sheet.rename", json!({ "sheet_id": "ds-toast", "title": "Renamed Toast Data" }));
+    h.app.live.pending_intents.push_engine("sheet.rename", json!({ "sheet_id": "ds-toast", "title": "Renamed Toast Data" }));
     h.app.commit_pending_intents(&h.ctx, h.win_id, false);
     assert_eq!(h.app.active_notice().map(|n| n.copied), Some(true), "unrelated commit must not reset Copied state");
 
     // 2. Repeated failure with identical text gets a fresh event_id and new AccessKit live NodeId.
     let prev_event_id = h.app.active_notice().map(|n| n.event_id).ok_or("missing event_id")?;
-    h.app.pending_intents.push_engine("sheet.rename", json!({ "sheet_id": "ds-toast", "title": "   " }));
-    h.app.pending_intents.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet-1" }));
-    h.app.pending_intents.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet-2" }));
+    h.app.live.pending_intents.push_engine("sheet.rename", json!({ "sheet_id": "ds-toast", "title": "   " }));
+    h.app.live.pending_intents.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet-1" }));
+    h.app.live.pending_intents.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet-2" }));
     h.app.commit_pending_intents(&h.ctx, h.win_id, false);
     let repeat_event_id = h.app.active_notice().map(|n| n.event_id).ok_or("missing repeat event_id")?;
     assert_ne!(prev_event_id, repeat_event_id, "repeated failure must allocate a fresh event_id");
@@ -1595,7 +1596,7 @@ fn step_logic_runs_once_per_frame_and_independently_of_ui_pass() -> Result<(), S
 
     // Calling step_logic without ui() drains device-lost state and advances frame_seq once.
     app.step_logic(&ctx);
-    assert_eq!(app.frame_seq, 1);
+    assert_eq!(app.frame.frame_seq, 1);
     assert!(app.graphics_device_notice().is_some_and(|n| n.message.contains("GPU device lost test")));
     assert!(app.status_banner().is_some_and(|s| s.contains("GPU device lost test")));
 
@@ -1605,7 +1606,7 @@ fn step_logic_runs_once_per_frame_and_independently_of_ui_pass() -> Result<(), S
         |ui| app.step_ui(ui),
     );
     out.textures_delta.clear();
-    assert_eq!(app.frame_seq, 1, "step_ui must not re-run step_logic in the same frame");
+    assert_eq!(app.frame.frame_seq, 1, "step_ui must not re-run step_logic in the same frame");
     Ok(())
 }
 
@@ -1753,7 +1754,7 @@ fn os_open_file_warm_launch_dirty_and_modal_preserve_unsaved_edits() -> Result<(
     // 2. Warm launch `.curvebook` while `close_dialog_open` (unsaved-changes modal) is active opens
     //    a new window rather than discarding edits or clobbering the modal window.
     let _ = app.runtime_mut().focus_window(win_a)?;
-    app.close_dialog_open = true;
+    app.lifecycle.close_dialog_open = true;
     assert!(app.enqueue_os_open_file(proj_c));
     app.step_logic(&ctx);
     assert_eq!(app.runtime().window_count(), 3);
@@ -1762,7 +1763,7 @@ fn os_open_file_warm_launch_dirty_and_modal_preserve_unsaved_edits() -> Result<(
     // 3. Warm launch `.csv` on a dirty window opens the Import Data dialog (never silently
     //    replacing the dirty project).
     let _ = app.runtime_mut().focus_window(win_a)?;
-    app.close_dialog_open = false;
+    app.lifecycle.close_dialog_open = false;
     assert!(app.enqueue_os_open_file(csv_path));
     app.step_logic(&ctx);
     assert!(app.runtime().window(win_a)?.has_unsaved_changes());
@@ -1789,12 +1790,12 @@ fn os_open_file_macos_delegate_seam_drains_through_step_logic() -> Result<(), St
     let mut app = CurveBookNativeApp::new(rt, win_id, None);
     let ctx = egui::Context::default();
 
-    crate::mac_menu::install_os_open_file_repaint_ctx(ctx.clone());
+    crate::os_open_file::install_os_open_file_repaint_ctx(ctx.clone());
     let file_url = format!("file://{}", proj.to_string_lossy());
-    assert_eq!(crate::mac_menu::handle_macos_delegate_open_urls([file_url.as_str()]), 1);
+    assert_eq!(crate::os_open_file::handle_macos_delegate_open_urls([file_url.as_str()]), 1);
 
     app.step_logic(&ctx);
-    crate::mac_menu::clear_os_open_file_repaint_ctx();
+    crate::os_open_file::clear_os_open_file_repaint_ctx();
 
     assert!(app.runtime().window(win_id)?.app().document().data_sheet(&SheetId::new("ds-finder")).is_some());
     assert_eq!(app.runtime().window_count(), 1);

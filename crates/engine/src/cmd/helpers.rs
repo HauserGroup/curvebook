@@ -1,11 +1,11 @@
 //! Shared sheet lookup, table geometry, color, base64, and export helpers for engine commands.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashSet;
 
 use curvebook_chart::ChartScene;
 use curvebook_doc::{
-    AnalysisSpec, DataSetColumn, DataSheet, GraphKind, GraphSheet, GraphSpec, InfoSheet, LayoutSheet, LayoutSpec, ProjectDocument, ResultCell,
-    ResultSheet, ResultTab, SheetId, SubcolumnMode, TableArchetype, TableKind, VariableRole, validate_title,
+    DataSetColumn, DataSheet, GraphSheet, InfoSheet, LayoutSheet, ProjectDocument, ResultCell, ResultSheet, ResultTab, SheetId, SubcolumnMode,
+    TableArchetype, TableKind, VariableRole, validate_title,
 };
 use curvebook_format::MAX_ARCHIVE_FILE_BYTES;
 use curvebook_palette::Rgba8;
@@ -245,6 +245,12 @@ pub fn require_info_sheet<'a>(doc: &'a ProjectDocument, id: &SheetId) -> Result<
 /// Returns [`EngineError`] if no info sheet has `id`.
 pub fn require_info_sheet_mut<'a>(doc: &'a mut ProjectDocument, id: &SheetId) -> Result<&'a mut InfoSheet, EngineError> {
     doc.info_sheet_mut(id).ok_or_else(|| not_found_sheet_err("info sheet", id))
+}
+
+/// Resolve the paired [`InfoSheet`] for a [`DataSheet`], if `ds.info_sheet_id` points to one in `doc`.
+#[must_use]
+pub fn resolve_info_sheet_for_data_sheet<'a>(doc: &'a ProjectDocument, ds: &DataSheet) -> Option<&'a InfoSheet> {
+    ds.info_sheet_id.as_ref().and_then(|iid| doc.info_sheet(iid))
 }
 
 /// Resolve either an [`InfoSheet`] ID directly or a [`DataSheet`] ID whose paired `info_sheet_id` exists.
@@ -523,6 +529,94 @@ pub(crate) fn current_utc_timestamp() -> String {
     format!("unix:{secs}")
 }
 
+/// Validate an ISO-8601 UTC/offset timestamp or `unix:<seconds>` token using static per-month
+/// day bounds (`Feb <= 29`, zero hand-rolled leap-year calendar arithmetic).
+#[must_use]
+pub(crate) fn is_valid_iso8601_utc_timestamp(raw: &str) -> bool {
+    if let Some(secs) = raw.strip_prefix("unix:") {
+        return !secs.is_empty() && secs.bytes().all(|b| b.is_ascii_digit());
+    }
+    let bytes = raw.as_bytes();
+    if bytes.len() < 20 {
+        return false;
+    }
+    // Core calendar + time prefix: YYYY-MM-DDTHH:MM:SS (or 't')
+    let [_, _, _, _, b'-', _, _, b'-', _, _, b'T' | b't', _, _, b':', _, _, b':', ..] = bytes else {
+        return false;
+    };
+    let parse_2 = |i: usize| -> Option<u32> {
+        let s = raw.get(i..i + 2)?;
+        if s.bytes().all(|b| b.is_ascii_digit()) { s.parse().ok() } else { None }
+    };
+    let Some(year_str) = raw.get(0..4).filter(|s| s.bytes().all(|b| b.is_ascii_digit())) else {
+        return false;
+    };
+    if year_str.parse::<u32>().is_err() {
+        return false;
+    }
+    let (Some(month), Some(day), Some(hour), Some(min), Some(sec)) = (parse_2(5), parse_2(8), parse_2(11), parse_2(14), parse_2(17)) else {
+        return false;
+    };
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => 29,
+        _ => return false,
+    };
+    if !(1..=max_day).contains(&day) || hour > 23 || min > 59 || sec > 60 {
+        return false;
+    }
+    let Some(mut rest) = raw.get(19..) else {
+        return false;
+    };
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let frac_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+        if frac_len == 0 || frac_len > 9 {
+            return false;
+        }
+        let Some(after_frac) = after_dot.get(frac_len..) else {
+            return false;
+        };
+        rest = after_frac;
+    }
+    if matches!(rest, "Z" | "z") {
+        return true;
+    }
+    if let Some(off) = rest.strip_prefix('+').or_else(|| rest.strip_prefix('-'))
+        && let Some((hh_str, mm_str)) = off.split_once(':')
+        && hh_str.len() == 2
+        && mm_str.len() == 2
+    {
+        let oh = hh_str.bytes().all(|b| b.is_ascii_digit()).then(|| hh_str.parse::<u32>().ok()).flatten();
+        let om = mm_str.bytes().all(|b| b.is_ascii_digit()).then(|| mm_str.parse::<u32>().ok()).flatten();
+        return matches!((oh, om), (Some(h), Some(m)) if h <= 23 && m <= 59);
+    }
+    false
+}
+
+/// Validate an optional caller-supplied UTC timestamp (`unix:<seconds>` or ISO-8601 UTC),
+/// defaulting to [`current_utc_timestamp`] when omitted.
+pub(crate) fn resolve_optional_utc_timestamp(raw: Option<&str>, field_name: &str) -> Result<String, EngineError> {
+    match raw {
+        Some(value) => {
+            let trimmed = value.trim();
+            let pointer = format!("/{field_name}");
+            if trimmed.is_empty() {
+                return Err(bad_input_ptr(&pointer, format!("`{field_name}` cannot be empty")));
+            }
+            validate_title(trimmed)?;
+            if !is_valid_iso8601_utc_timestamp(trimmed) {
+                return Err(bad_input_ptr(
+                    &pointer,
+                    format!("invalid `{field_name}` `{trimmed}`; expected ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) or `unix:<seconds>`"),
+                ));
+            }
+            Ok(trimmed.to_owned())
+        }
+        None => Ok(current_utc_timestamp()),
+    }
+}
+
 fn parse_short_hex(hex: &str, orig: &str) -> Result<Rgba8, EngineError> {
     let nibble = |byte: u8| -> Result<u8, EngineError> {
         let digit =
@@ -547,30 +641,6 @@ fn parse_long_hex(hex: &str, orig: &str) -> Result<Rgba8, EngineError> {
     let b = pair(4)?;
     let a = if hex.len() == 8 { pair(6)? } else { 255 };
     Ok(Rgba8::rgba(r, g, b, a))
-}
-
-/// Remap embedded [`HookSource`] references inside `spec` via `curvebook_doc::remap_analysis_kind_references`.
-pub(super) fn remap_analysis_hooks(spec: &mut AnalysisSpec, id_map: &HashMap<SheetId, SheetId>) {
-    if id_map.is_empty() {
-        return;
-    }
-    let btree: BTreeMap<SheetId, SheetId> = id_map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    curvebook_doc::remap_analysis_kind_references(&mut spec.kind, &btree);
-}
-
-/// Remap inline template hook tokens (`{{info:...}}`, `{{result:...}}`, `{{scalar:...}}`) inside `text`.
-pub(super) fn remap_inline_hook_tokens(text: &mut String, id_map: &HashMap<SheetId, SheetId>) {
-    if id_map.is_empty() || !text.contains("{{") {
-        return;
-    }
-    let btree: BTreeMap<SheetId, SheetId> = id_map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    curvebook_doc::remap_inline_hook_tokens(text, &btree);
-}
-
-/// Remap all internal sheet IDs and inline template hook tokens inside a [`GraphSpec`].
-pub(super) fn remap_graph_spec_references(spec: &mut GraphSpec, id_map: &HashMap<SheetId, SheetId>) {
-    let btree: BTreeMap<SheetId, SheetId> = id_map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    curvebook_doc::remap_graph_spec_references(spec, &btree);
 }
 
 /// Sanitize ASCII control characters into spaces or drop them for table titles and labels.
@@ -693,12 +763,6 @@ pub(crate) fn apply_result_tab_metadata_to_sheet(sheet: &mut DataSheet, tab: &Re
     apply_result_tab_metadata_to_region(sheet, tab, None, new_range, tab_rows, tab_cols);
 }
 
-/// Remap all internal sheet IDs and inline template hook tokens inside a [`LayoutSpec`].
-pub(super) fn remap_layout_spec_references(spec: &mut LayoutSpec, id_map: &HashMap<SheetId, SheetId>) {
-    let btree: BTreeMap<SheetId, SheetId> = id_map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    curvebook_doc::remap_layout_spec_references(spec, &btree);
-}
-
 /// Ensure `data_id` is listed in `info_id.linked_data_sheets` without duplicating entries.
 pub(super) fn link_data_sheet_to_info(doc: &mut ProjectDocument, info_id: &SheetId, data_id: &SheetId) {
     if let Some(info) = doc.info_sheet_mut(info_id)
@@ -723,333 +787,10 @@ pub(super) fn sync_info_linked_data_sheets(doc: &mut ProjectDocument, deleted: &
     }
 }
 
-enum DirectBacking<'a> {
-    DataSheet(&'a DataSheet),
-    TerminalResult(&'a ResultSheet),
-    Failed { sheet_id: SheetId, code: ErrorCode, message: String },
-    NotFound,
-}
-
-fn resolve_direct_backing<'a>(data_sheets: &'a [DataSheet], result_sheets: &'a [ResultSheet], id: &SheetId) -> DirectBacking<'a> {
-    if let Some(ds) = data_sheets.iter().find(|d| &d.id == id) {
-        return DirectBacking::DataSheet(ds);
-    }
-    let Some(res) = result_sheets.iter().find(|r| &r.id == id) else {
-        return DirectBacking::NotFound;
-    };
-    if let curvebook_doc::ResultStatus::Failed { code, message } = &res.status {
-        return DirectBacking::Failed { sheet_id: res.id.clone(), code: *code, message: message.clone() };
-    }
-    if let Some(ref analyzable) = res.analyzable_data {
-        return DirectBacking::DataSheet(analyzable);
-    }
-    let Some(mut cursor) = res.analysis.source_sheet_id.as_ref() else {
-        return DirectBacking::TerminalResult(res);
-    };
-    let mut visited = std::collections::HashSet::new();
-    visited.insert(&res.id);
-    while visited.insert(cursor) {
-        if data_sheets.iter().any(|d| &d.id == cursor) {
-            break;
-        }
-        let Some(up) = result_sheets.iter().find(|r| &r.id == cursor) else {
-            break;
-        };
-        if let curvebook_doc::ResultStatus::Failed { code, message } = &up.status {
-            return DirectBacking::Failed { sheet_id: up.id.clone(), code: *code, message: message.clone() };
-        }
-        if up.analyzable_data.is_some() {
-            break;
-        }
-        let Some(next) = up.analysis.source_sheet_id.as_ref() else {
-            break;
-        };
-        cursor = next;
-    }
-    DirectBacking::TerminalResult(res)
-}
-
-fn failed_result_bounds_error(sheet_id: &SheetId, code: ErrorCode, message: &str) -> EngineError {
-    EngineError::with_code(
-        ErrorCode::Conflict,
-        format!("cannot validate point override against failed result sheet `{sheet_id}` ({code}): {message}"),
-    )
-    .with_remediation("Fix or recalculate the failed analysis before editing point overrides on this graph.")
-}
-
-fn point_override_bounds_parts(
-    data_sheets: &[DataSheet],
-    result_sheets: &[ResultSheet],
-    spec: &GraphSpec,
-    series_index: usize,
-) -> Result<(usize, usize), EngineError> {
-    let result_row_upper = |res: &ResultSheet| -> usize {
-        let origin_rows = res
-            .analysis
-            .source_sheet_id
-            .as_ref()
-            .and_then(|src| super::graph::resolve_source_data_sheet_slices(data_sheets, result_sheets, src))
-            .map_or(0, |ds| ds.archetype.row_count());
-        let tab_rows = res.tabs.iter().map(|t| t.rows.len()).max().unwrap_or(0);
-        origin_rows.max(res.pairwise_comparisons.len()).max(tab_rows)
-    };
-
-    let result_col_and_subcols = |res: &ResultSheet, col: usize| -> (usize, usize) {
-        res.analysis
-            .source_sheet_id
-            .as_ref()
-            .and_then(|src| super::graph::resolve_source_data_sheet_slices(data_sheets, result_sheets, src))
-            .map_or((1, 1), |ds| (ds.archetype.column_count().max(1), column_subcolumn_count(&ds.archetype, col)))
-    };
-
-    if !spec.series.is_empty() {
-        let Some(series) = spec.series.get(series_index) else {
-            return Err(EngineError::with_code(
-                ErrorCode::BadInput,
-                format!("`series_index` {series_index} is out of bounds for this graph's plotted series (series_count={})", spec.series.len()),
-            ));
-        };
-        return match resolve_direct_backing(data_sheets, result_sheets, &series.source_sheet_id) {
-            DirectBacking::DataSheet(ds) => Ok((ds.archetype.row_count(), column_subcolumn_count(&ds.archetype, series.data_set_index))),
-            DirectBacking::TerminalResult(res) => {
-                let (_cols, subcols) = result_col_and_subcols(res, series.data_set_index);
-                Ok((result_row_upper(res), subcols))
-            }
-            DirectBacking::Failed { sheet_id, code, message } => Err(failed_result_bounds_error(&sheet_id, code, &message)),
-            DirectBacking::NotFound => Err(EngineError::with_code(
-                ErrorCode::NotFound,
-                format!("source sheet `{}` for series `{series_index}` was not found", series.source_sheet_id),
-            )),
-        };
-    }
-
-    match spec.kind {
-        GraphKind::MultipleVariables => match resolve_direct_backing(data_sheets, result_sheets, &spec.primary_source_sheet_id) {
-            DirectBacking::DataSheet(ds) => {
-                if series_index >= ds.archetype.column_count() {
-                    return Err(EngineError::with_code(
-                        ErrorCode::BadInput,
-                        format!("`series_index` {series_index} exceeds column count {}", ds.archetype.column_count()),
-                    ));
-                }
-                return Ok((ds.archetype.row_count(), column_subcolumn_count(&ds.archetype, series_index)));
-            }
-            DirectBacking::TerminalResult(res) => {
-                if let Some(ds) = res
-                    .analysis
-                    .source_sheet_id
-                    .as_ref()
-                    .and_then(|src| super::graph::resolve_source_data_sheet_slices(data_sheets, result_sheets, src))
-                {
-                    if series_index >= ds.archetype.column_count() {
-                        return Err(EngineError::with_code(
-                            ErrorCode::BadInput,
-                            format!("`series_index` {series_index} exceeds column count {}", ds.archetype.column_count()),
-                        ));
-                    }
-                    return Ok((ds.archetype.row_count(), column_subcolumn_count(&ds.archetype, series_index)));
-                }
-            }
-            DirectBacking::Failed { sheet_id, code, message } => return Err(failed_result_bounds_error(&sheet_id, code, &message)),
-            DirectBacking::NotFound => {}
-        },
-        GraphKind::Diagnostic(_) => match resolve_direct_backing(data_sheets, result_sheets, &spec.primary_source_sheet_id) {
-            DirectBacking::DataSheet(ds) => {
-                if series_index >= ds.archetype.column_count().max(1) {
-                    return Err(EngineError::with_code(
-                        ErrorCode::BadInput,
-                        format!("`series_index` {series_index} exceeds column count {}", ds.archetype.column_count()),
-                    ));
-                }
-                return Ok((ds.archetype.row_count(), column_subcolumn_count(&ds.archetype, series_index)));
-            }
-            DirectBacking::TerminalResult(res) => {
-                let (cols, subcols) = result_col_and_subcols(res, series_index);
-                if series_index >= cols {
-                    return Err(EngineError::with_code(
-                        ErrorCode::BadInput,
-                        format!("`series_index` {series_index} exceeds diagnostic source column count {cols}"),
-                    ));
-                }
-                return Ok((result_row_upper(res), subcols));
-            }
-            DirectBacking::Failed { sheet_id, code, message } => return Err(failed_result_bounds_error(&sheet_id, code, &message)),
-            DirectBacking::NotFound => {}
-        },
-        _ => {}
-    }
-
-    Err(EngineError::with_code(ErrorCode::BadInput, format!("`series_index` {series_index} is out of bounds: graph has no matching plotted series")))
-}
-
-/// Validate `(series_index, point_index, subcol)` against the target graph's plotted series and table bounds.
-pub(super) fn validate_point_override_in_bounds(
-    doc: &ProjectDocument,
-    spec: &GraphSpec,
-    series_index: usize,
-    point_index: usize,
-    subcol: Option<usize>,
-) -> Result<(), EngineError> {
-    let (row_count, subcol_count) = point_override_bounds_parts(&doc.data_sheets, &doc.result_sheets, spec, series_index)?;
-    if point_index >= row_count {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            format!("`point_index` {point_index} is out of bounds for series `{series_index}` (row_count={row_count})"),
-        ));
-    }
-    if let Some(sc) = subcol
-        && sc >= subcol_count
-    {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            format!("`subcol` {sc} is out of bounds for series `{series_index}` (subcol_count={subcol_count})"),
-        ));
-    }
-    Ok(())
-}
-
-/// Remove any `PointStyleOverride` entries whose `(series_index, point_index, subcol)` is now out of bounds.
-pub(crate) fn prune_out_of_bounds_point_overrides(doc: &mut ProjectDocument) {
-    let ProjectDocument { data_sheets, result_sheets, graph_sheets, .. } = doc;
-    for gs in graph_sheets {
-        if gs.spec.point_overrides.is_empty() {
-            continue;
-        }
-        let spec_snapshot = gs.spec.clone();
-        gs.spec.point_overrides.retain(|ov| {
-            let Ok((row_count, subcol_count)) = point_override_bounds_parts(data_sheets, result_sheets, &spec_snapshot, ov.series_index) else {
-                return false;
-            };
-            ov.point_index < row_count && ov.subcol.is_none_or(|sc| sc < subcol_count)
-        });
-    }
-}
-
-fn active_series_row_len(ds: &DataSheet, col: usize) -> usize {
-    let rows = ds.archetype.row_count();
-    let subcols = column_subcolumn_count(&ds.archetype, col);
-    for r in (0..rows).rev() {
-        let has_y = (0..subcols).any(|s| ds.archetype.data_cell(curvebook_doc::CellCoord::new(r, col, s)).is_some_and(|c| !c.is_empty()));
-        let has_x = match &ds.archetype {
-            TableArchetype::Xy(xy) => match &xy.x_mode {
-                curvebook_doc::XColumnMode::GeneratedSequence { .. } => true,
-                _ => xy.x_cells.get(r).is_some_and(|row| row.iter().any(|c| !c.is_empty())),
-            },
-            TableArchetype::Survival(sv) => sv.times.get(r).is_some_and(|c| !c.is_empty()),
-            _ => true,
-        };
-        if has_y && has_x {
-            return r + 1;
-        }
-    }
-    0
-}
-
-/// Record the active non-empty trailing length of each dataset column in `ds` prior to a cell edit
-/// when any graph sheet holds per-point style overrides that might need pruning.
-pub(crate) fn snapshot_active_series_lengths(doc: &ProjectDocument, sheet_id: &SheetId) -> Vec<usize> {
-    if !doc.graph_sheets.iter().any(|gs| !gs.spec.point_overrides.is_empty()) {
-        return Vec::new();
-    }
-    let Some(ds) = doc.data_sheet(sheet_id) else {
-        return Vec::new();
-    };
-    (0..ds.archetype.column_count()).map(|col| active_series_row_len(ds, col)).collect()
-}
-
-/// Prune point overrides targeting trailing rows of `sheet_id` when an edit shortened active data.
-pub(crate) fn prune_shortened_series_overrides(doc: &mut ProjectDocument, sheet_id: &SheetId, before_active: &[usize]) {
-    if before_active.is_empty() || !doc.graph_sheets.iter().any(|gs| !gs.spec.point_overrides.is_empty()) {
-        return;
-    }
-    let Some(ds) = doc.data_sheet(sheet_id) else {
-        return;
-    };
-    let after_active: Vec<usize> = (0..ds.archetype.column_count()).map(|col| active_series_row_len(ds, col)).collect();
-    let mut shortened_limits: HashMap<usize, usize> = HashMap::new();
-    for (col, &before_len) in before_active.iter().enumerate() {
-        let after_len = after_active.get(col).copied().unwrap_or(0);
-        if after_len < before_len {
-            shortened_limits.insert(col, after_len);
-        }
-    }
-    if shortened_limits.is_empty() {
-        return;
-    }
-    for gs in &mut doc.graph_sheets {
-        if gs.spec.point_overrides.is_empty() {
-            continue;
-        }
-        let series_list = gs.spec.series.clone();
-        let primary_is_sheet = &gs.spec.primary_source_sheet_id == sheet_id;
-        gs.spec.point_overrides.retain(|ov| {
-            let data_col = if !series_list.is_empty() {
-                let Some(series) = series_list.get(ov.series_index) else {
-                    return true;
-                };
-                if series.source_sheet_id != *sheet_id {
-                    return true;
-                }
-                series.data_set_index
-            } else if primary_is_sheet {
-                ov.series_index
-            } else {
-                return true;
-            };
-            shortened_limits.get(&data_col).is_none_or(|&limit| ov.point_index < limit)
-        });
-    }
-}
-
-/// Shift `PointStyleOverride::point_index` downward on all graphs targeting `sheet_id`
-/// after `InsertRows` moves existing rows `start_row..` down by `inserted_rows`.
-pub(super) fn shift_point_overrides_on_insert_rows(doc: &mut ProjectDocument, sheet_id: &SheetId, start_row: usize, inserted_rows: usize) {
-    if inserted_rows == 0 {
-        return;
-    }
-    for gs in &mut doc.graph_sheets {
-        if gs.spec.point_overrides.is_empty() {
-            continue;
-        }
-        let series_list = gs.spec.series.clone();
-        let primary_is_sheet = &gs.spec.primary_source_sheet_id == sheet_id;
-        for ov in &mut gs.spec.point_overrides {
-            let targets_sheet = if !series_list.is_empty() {
-                series_list.get(ov.series_index).is_some_and(|s| s.source_sheet_id == *sheet_id)
-            } else {
-                primary_is_sheet
-            };
-            if targets_sheet && ov.point_index >= start_row {
-                ov.point_index = ov.point_index.saturating_add(inserted_rows);
-            }
-        }
-    }
-}
-
-/// Remap `PointStyleOverride::point_index` on all graphs targeting `sheet_id`
-/// after permuting rows via `inv_perm[old_row] = new_row`.
-pub(super) fn remap_point_overrides_on_permute_rows(doc: &mut ProjectDocument, sheet_id: &SheetId, inv_perm: &[usize]) {
-    if inv_perm.is_empty() {
-        return;
-    }
-    for gs in &mut doc.graph_sheets {
-        if gs.spec.point_overrides.is_empty() {
-            continue;
-        }
-        let series_list = gs.spec.series.clone();
-        let primary_is_sheet = &gs.spec.primary_source_sheet_id == sheet_id;
-        for ov in &mut gs.spec.point_overrides {
-            let targets_sheet = if !series_list.is_empty() {
-                series_list.get(ov.series_index).is_some_and(|s| s.source_sheet_id == *sheet_id)
-            } else {
-                primary_is_sheet
-            };
-            if targets_sheet && let Some(&new_row) = inv_perm.get(ov.point_index) {
-                ov.point_index = new_row;
-            }
-        }
-    }
-}
+pub(crate) use super::graph::point_overrides::{
+    prune_out_of_bounds_point_overrides, prune_shortened_series_overrides, remap_point_overrides_on_permute_rows,
+    shift_point_overrides_on_insert_rows, snapshot_active_series_lengths, validate_point_override_in_bounds,
+};
 
 fn to_pascal_case(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());

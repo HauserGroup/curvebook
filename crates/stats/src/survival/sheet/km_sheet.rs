@@ -1,0 +1,985 @@
+use curvebook_doc::{
+    Cell, CellValue, ChecklistStatus, MultipleVariablesTable, ObservationAccounting, ObservationAccountingKind, PValueFormat,
+    PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind, SurvivalObservation, VariableRole,
+};
+use curvebook_math::ConfidenceLevel;
+
+use super::super::{
+    KaplanMeierCohortResult, SurvivalComparisonResult, compare_rmst_groups, compare_survival_curves, kaplan_meier_rmst_group, log_rank_trend_test,
+    resolve_rmst_horizon, two_cohort_hazard_ratio,
+};
+use super::SurvivalStatusCoding;
+use super::cox_sheet::cell_has_entry;
+use crate::common::{
+    TabBuilder, checklist_item, ci_cell, is_ignored_non_numeric_cell, mv_cell_token, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha,
+    push_scalar, record_omitted_row_reason, try_resolve_selected_indices,
+};
+use crate::cox_ext::{median_survival_ratio_ci, parse_survival_status_with_policy};
+use crate::error::StatsError;
+use crate::formula_design::build_level_index_map;
+use crate::multiplicity::{MultiplicityProcedure, adjust_p_values, adjust_sidak};
+
+pub(super) struct MvKmSpec<'a> {
+    pub(super) selected: &'a [usize],
+    pub(super) mv_time_column: Option<usize>,
+    pub(super) mv_status_column: Option<usize>,
+    pub(super) mv_group_column: Option<usize>,
+    pub(super) mv_status_columns: &'a [usize],
+    pub(super) mv_group_columns: &'a [usize],
+    pub(super) status_coding: SurvivalStatusCoding,
+}
+
+pub(super) struct KmEndpointData<'a> {
+    pub(super) endpoint_groups: &'a [(Option<String>, Vec<usize>)],
+    pub(super) indices: &'a [usize],
+    pub(super) km_results: &'a [KaplanMeierCohortResult],
+    pub(super) cohort_obs: &'a [Vec<SurvivalObservation>],
+    pub(super) multi_status: bool,
+}
+
+pub(super) struct KmComparisonOpts<'a> {
+    pub(super) log_rank_mantel_cox: bool,
+    pub(super) gehan_breslow_wilcoxon: bool,
+    pub(super) trend_test: bool,
+    pub(super) ratio_median_ci: bool,
+    pub(super) multiplicity: &'a curvebook_doc::MultiplicitySpec,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct KmFormatOpts {
+    pub(super) p_fmt: PValueFormat,
+    pub(super) confidence: ConfidenceLevel,
+}
+
+struct MvKmStatusCollectCtx<'a> {
+    time_col: usize,
+    status_col: usize,
+    group_cols: &'a [usize],
+    levels: &'a [String],
+    level_index: &'a std::collections::HashMap<&'a str, usize>,
+    multi_status: bool,
+    active_end: Option<usize>,
+    status_coding: SurvivalStatusCoding,
+}
+
+struct KmPairwiseEndpoint<'a> {
+    indices: &'a [usize],
+    km_results: &'a [KaplanMeierCohortResult],
+    cohort_obs: &'a [Vec<SurvivalObservation>],
+    mult: &'a curvebook_doc::MultiplicitySpec,
+    fmt: KmFormatOpts,
+}
+
+fn is_binary_status_column(mv: &MultipleVariablesTable, col_idx: usize, event_code: Option<f64>, censored_code: Option<f64>) -> bool {
+    let Some(var) = mv.variables.get(col_idx) else {
+        return false;
+    };
+    let ev = event_code.unwrap_or(1.0);
+    let cens = censored_code.unwrap_or(0.0);
+    let tol = 1e-12 * (1.0 + ev.abs().max(cens.abs()));
+    let mut count = 0_usize;
+    for cell in &var.cells {
+        if cell.excluded || cell.is_empty() {
+            continue;
+        }
+        match cell.value {
+            CellValue::Number(v) if v.is_finite() && ((v - ev).abs() <= tol || (v - cens).abs() <= tol) => {
+                count += 1;
+            }
+            _ => return false,
+        }
+    }
+    count > 0
+}
+
+fn title_has_any(title: &str, hints: &[&str]) -> bool {
+    let lower = title.to_ascii_lowercase();
+    hints.iter().any(|h| lower.contains(h))
+}
+
+pub(super) struct MvKmExtraction {
+    pub(super) cohorts: Vec<(usize, String, Vec<SurvivalObservation>)>,
+    pub(super) endpoint_tags: Vec<Option<(usize, String)>>,
+    pub(super) accounting: ObservationAccounting,
+    pub(super) ignored_non_numeric: Vec<(String, usize)>,
+    pub(super) multi_status: bool,
+}
+
+fn build_composite_group_levels(mv: &MultipleVariablesTable, group_cols: &[usize]) -> Vec<String> {
+    let mut acc: Vec<String> = Vec::new();
+    for (idx, &gc) in group_cols.iter().enumerate() {
+        let lvls: Vec<String> = mv.variables[gc].ordered_levels().into_iter().filter(|l| l.included_count > 0).map(|l| l.level).collect();
+        if lvls.is_empty() {
+            return Vec::new();
+        }
+        if idx == 0 {
+            acc = lvls;
+        } else {
+            let mut next = Vec::with_capacity(acc.len() * lvls.len());
+            for a in &acc {
+                for b in &lvls {
+                    next.push(format!("{a} / {b}"));
+                }
+            }
+            acc = next;
+        }
+    }
+    acc
+}
+
+struct SingleStatusKmResult {
+    cohorts: Vec<(String, Vec<SurvivalObservation>)>,
+    omitted_rows: Vec<(usize, (bool, bool, bool))>,
+    status_non_num: usize,
+    status_excluded: usize,
+}
+
+fn collect_mv_km_for_status(mv: &MultipleVariablesTable, ctx: &MvKmStatusCollectCtx<'_>) -> Result<SingleStatusKmResult, StatsError> {
+    let MvKmStatusCollectCtx { time_col, status_col, group_cols, levels, level_index, multi_status, active_end, status_coding } = *ctx;
+    let SurvivalStatusCoding { event_code, censored_code, treat_other_as } = status_coding;
+    let time_var = &mv.variables[time_col];
+    let status_var = &mv.variables[status_col];
+    let mut omitted_rows: Vec<(usize, (bool, bool, bool))> = Vec::new();
+    let mut status_non_num = 0_usize;
+    let mut status_excluded = 0_usize;
+    let mut cohorts = Vec::new();
+
+    if !group_cols.is_empty() {
+        let mut buckets: Vec<Vec<SurvivalObservation>> = vec![Vec::new(); levels.len()];
+        if let Some(end_row) = active_end {
+            for r in 0..=end_row {
+                let tc = time_var.cells.get(r);
+                let sc = status_var.cells.get(r);
+                let any_g = group_cols.iter().any(|&gc| cell_has_entry(mv.variables[gc].cells.get(r)));
+                if !(cell_has_entry(tc) || cell_has_entry(sc) || any_g) {
+                    continue;
+                }
+                let t_excl = tc.is_some_and(|c| c.excluded);
+                let s_excl = sc.is_some_and(|c| c.excluded);
+                let g_excl_count = group_cols.iter().filter(|&&gc| mv.variables[gc].cells.get(r).is_some_and(|c| c.excluded)).count();
+                status_excluded += usize::from(s_excl);
+                let row_has_excl = t_excl || s_excl || g_excl_count > 0;
+                let t_non_num = tc.is_some_and(is_ignored_non_numeric_cell);
+                let s_non_num = sc.is_some_and(is_ignored_non_numeric_cell);
+                status_non_num += usize::from(s_non_num);
+                let row_has_non_num = t_non_num || s_non_num;
+                // Check group exclusions/missing tokens BEFORE validating time or status so an
+                // excluded subject row with a placeholder negative time/status is skipped cleanly.
+                let mut toks = Vec::with_capacity(group_cols.len());
+                for &gc in group_cols {
+                    if let Some(tok) = mv.variables[gc].cells.get(r).and_then(mv_cell_token) {
+                        toks.push(tok);
+                    }
+                }
+                if g_excl_count > 0 || toks.len() != group_cols.len() {
+                    omitted_rows.push((r, (row_has_excl, row_has_non_num, false)));
+                    continue;
+                }
+                let (Some(t), Some(st)) = (tc.and_then(Cell::active_number), sc.and_then(Cell::active_number)) else {
+                    omitted_rows.push((r, (row_has_excl, row_has_non_num, false)));
+                    continue;
+                };
+                if !t.is_finite() || t < 0.0 {
+                    return Err(StatsError::InvalidParameter { name: "survival_time", value: t });
+                }
+                let Some(status) = parse_survival_status_with_policy(st, event_code, censored_code, treat_other_as)? else {
+                    omitted_rows.push((r, (row_has_excl, row_has_non_num, true)));
+                    continue;
+                };
+                let pos_opt = if toks.len() == 1 {
+                    level_index.get(toks[0].as_str()).copied()
+                } else {
+                    let key = toks.join(" / ");
+                    level_index.get(key.as_str()).copied()
+                };
+                if let Some(pos) = pos_opt {
+                    buckets[pos].push(SurvivalObservation { row: r, time: t, status });
+                } else {
+                    omitted_rows.push((r, (row_has_excl, row_has_non_num, false)));
+                }
+            }
+        }
+        for (lvl, obs) in levels.iter().zip(buckets) {
+            if !obs.is_empty() {
+                let lbl = if multi_status { format!("{}: {lvl}", status_var.title) } else { lvl.clone() };
+                cohorts.push((lbl, obs));
+            }
+        }
+    } else {
+        let mut obs = Vec::new();
+        if let Some(end_row) = active_end {
+            for r in 0..=end_row {
+                let tc = time_var.cells.get(r);
+                let sc = status_var.cells.get(r);
+                if !(cell_has_entry(tc) || cell_has_entry(sc)) {
+                    continue;
+                }
+                let t_excl = tc.is_some_and(|c| c.excluded);
+                let s_excl = sc.is_some_and(|c| c.excluded);
+                status_excluded += usize::from(s_excl);
+                let row_has_excl = t_excl || s_excl;
+                let t_non_num = tc.is_some_and(is_ignored_non_numeric_cell);
+                let s_non_num = sc.is_some_and(is_ignored_non_numeric_cell);
+                status_non_num += usize::from(s_non_num);
+                let row_has_non_num = t_non_num || s_non_num;
+                let (Some(t), Some(st)) = (tc.and_then(Cell::active_number), sc.and_then(Cell::active_number)) else {
+                    omitted_rows.push((r, (row_has_excl, row_has_non_num, false)));
+                    continue;
+                };
+                if !t.is_finite() || t < 0.0 {
+                    return Err(StatsError::InvalidParameter { name: "survival_time", value: t });
+                }
+                let Some(status) = parse_survival_status_with_policy(st, event_code, censored_code, treat_other_as)? else {
+                    omitted_rows.push((r, (row_has_excl, row_has_non_num, true)));
+                    continue;
+                };
+                obs.push(SurvivalObservation { row: r, time: t, status });
+            }
+        }
+        if !obs.is_empty() {
+            let lbl = if multi_status {
+                status_var.title.clone()
+            } else if time_var.title.trim().is_empty() {
+                String::from("Overall")
+            } else {
+                time_var.title.clone()
+            };
+            cohorts.push((lbl, obs));
+        }
+    }
+    Ok(SingleStatusKmResult { cohorts, omitted_rows, status_non_num, status_excluded })
+}
+
+pub(super) fn extract_mv_km_cohorts(mv: &MultipleVariablesTable, spec: &MvKmSpec<'_>) -> Result<MvKmExtraction, StatsError> {
+    let MvKmSpec { selected, mv_time_column, mv_status_column, mv_group_column, mv_status_columns, mv_group_columns, status_coding } = *spec;
+    let SurvivalStatusCoding { event_code, censored_code, .. } = status_coding;
+    for &idx in mv_time_column.iter().chain(mv_status_column.iter()).chain(mv_group_column.iter()).chain(mv_status_columns).chain(mv_group_columns) {
+        if idx >= mv.variables.len() {
+            return Err(StatsError::MissingColumn { index: idx });
+        }
+    }
+
+    let pool = try_resolve_selected_indices(selected, mv.variables.len())?;
+
+    let explicit_group_set: Vec<usize> = if !mv_group_columns.is_empty() {
+        mv_group_columns.to_vec()
+    } else if let Some(g) = mv_group_column {
+        vec![g]
+    } else {
+        Vec::new()
+    };
+
+    let status_cols: Vec<usize> = if !mv_status_columns.is_empty() {
+        let mut uniq = Vec::with_capacity(mv_status_columns.len());
+        for &s in mv_status_columns {
+            if !uniq.contains(&s) {
+                uniq.push(s);
+            }
+        }
+        uniq
+    } else {
+        let s = match mv_status_column {
+            Some(s) => s,
+            None => {
+                let candidates: Vec<usize> = pool
+                    .iter()
+                    .copied()
+                    .filter(|&i| {
+                        Some(i) != mv_time_column && !explicit_group_set.contains(&i) && is_binary_status_column(mv, i, event_code, censored_code)
+                    })
+                    .collect();
+                let preferred = candidates.iter().copied().find(|&i| title_has_any(&mv.variables[i].title, &["status", "event", "censor", "death"]));
+                preferred.or_else(|| candidates.first().copied()).ok_or(StatsError::InvalidParameter { name: "mv_status_column", value: -1.0 })?
+            }
+        };
+        vec![s]
+    };
+
+    let time_col = match mv_time_column {
+        Some(t) => t,
+        None => {
+            let candidates: Vec<usize> =
+                pool.iter()
+                    .copied()
+                    .filter(|&i| {
+                        !status_cols.contains(&i)
+                            && !explicit_group_set.contains(&i)
+                            && mv.variables.get(i).is_some_and(|v| {
+                                v.role != VariableRole::Categorical && v.cells.iter().filter_map(Cell::active_number).any(|x| x >= 0.0)
+                            })
+                    })
+                    .collect();
+            let preferred = candidates
+                .iter()
+                .copied()
+                .find(|&i| title_has_any(&mv.variables[i].title, &["time", "surv", "follow", "dur", "day", "month", "year"]));
+            preferred.or_else(|| candidates.first().copied()).ok_or(StatsError::InvalidParameter { name: "mv_time_column", value: -1.0 })?
+        }
+    };
+
+    if status_cols.contains(&time_col) {
+        return Err(StatsError::InvalidParameter { name: "mv_status_column", value: time_col as f64 });
+    }
+
+    let group_cols: Vec<usize> = if !explicit_group_set.is_empty() {
+        let mut uniq = Vec::with_capacity(explicit_group_set.len());
+        for &g in &explicit_group_set {
+            if g == time_col || status_cols.contains(&g) {
+                return Err(StatsError::InvalidParameter { name: "mv_group_column", value: g as f64 });
+            }
+            if !uniq.contains(&g) {
+                uniq.push(g);
+            }
+        }
+        uniq
+    } else if mv_time_column.is_none() || (mv_status_column.is_none() && mv_status_columns.is_empty()) || !selected.is_empty() {
+        pool.iter()
+            .copied()
+            .find(|&i| i != time_col && !status_cols.contains(&i) && mv.variables.get(i).is_some_and(|v| v.role == VariableRole::Categorical))
+            .into_iter()
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let levels = if group_cols.is_empty() { Vec::new() } else { build_composite_group_levels(mv, &group_cols) };
+    if !group_cols.is_empty() && levels.is_empty() {
+        return Err(StatsError::EmptyInput);
+    }
+    let level_index = build_level_index_map(&levels);
+
+    let multi_status = status_cols.len() > 1;
+    let mut all_cohorts: Vec<(usize, String, Vec<SurvivalObservation>)> = Vec::new();
+    let mut endpoint_tags: Vec<Option<(usize, String)>> = Vec::new();
+    let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Survival, 0);
+    let mut ignored_non_numeric: Vec<(String, usize)> = Vec::new();
+
+    // Compute union active row span across time, group, and ALL status columns so shared
+    // exclusions and non-numeric time cells are counted accurately and deduplicated once.
+    let union_active_end = (0..mv.row_count()).rfind(|&r| {
+        cell_has_entry(mv.variables[time_col].cells.get(r))
+            || status_cols.iter().any(|&sc| cell_has_entry(mv.variables[sc].cells.get(r)))
+            || group_cols.iter().any(|&gc| cell_has_entry(mv.variables[gc].cells.get(r)))
+    });
+    if let Some(end_row) = union_active_end {
+        let mut time_non_num_total = 0_usize;
+        for r in 0..=end_row {
+            let tc = mv.variables[time_col].cells.get(r);
+            if tc.is_some_and(|c| c.excluded) {
+                accounting.excluded_cells += 1;
+            }
+            if tc.is_some_and(is_ignored_non_numeric_cell) {
+                time_non_num_total += 1;
+            }
+            for &gc in &group_cols {
+                if mv.variables[gc].cells.get(r).is_some_and(|c| c.excluded) {
+                    accounting.excluded_cells += 1;
+                }
+            }
+        }
+        if time_non_num_total > 0 {
+            ignored_non_numeric.push((mv.variables[time_col].title.clone(), time_non_num_total));
+            accounting.ignored_non_numeric_cells += time_non_num_total;
+        }
+    }
+
+    // Deduplicate per-row omission reasons across status columns so multi-status extraction
+    // counts each skipped subject row at most once rather than multiplying by `status_cols.len()`.
+    let mut omitted_by_row: std::collections::BTreeMap<usize, (bool, bool, bool)> = std::collections::BTreeMap::new();
+    for &status_col in &status_cols {
+        let res = collect_mv_km_for_status(
+            mv,
+            &MvKmStatusCollectCtx {
+                time_col,
+                status_col,
+                group_cols: &group_cols,
+                levels: &levels,
+                level_index: &level_index,
+                multi_status,
+                active_end: union_active_end,
+                status_coding,
+            },
+        )?;
+        accounting.excluded_cells += res.status_excluded;
+        for (row, (ex, nn, inv)) in res.omitted_rows {
+            let entry = omitted_by_row.entry(row).or_insert((false, false, false));
+            entry.0 |= ex;
+            entry.1 |= nn;
+            entry.2 |= inv;
+        }
+        let ep_title = mv.variables[status_col].title.clone();
+        for (lbl, obs) in res.cohorts {
+            let idx = all_cohorts.len();
+            all_cohorts.push((idx, lbl, obs));
+            endpoint_tags.push(multi_status.then(|| (status_col, ep_title.clone())));
+        }
+        if res.status_non_num > 0 {
+            ignored_non_numeric.push((ep_title, res.status_non_num));
+            accounting.ignored_non_numeric_cells += res.status_non_num;
+        }
+    }
+    for (ex, nn, inv) in omitted_by_row.into_values() {
+        record_omitted_row_reason(&mut accounting, ex, nn, inv);
+    }
+
+    if all_cohorts.is_empty() {
+        return Err(StatsError::EmptyInput);
+    }
+    Ok(MvKmExtraction { cohorts: all_cohorts, endpoint_tags, accounting, ignored_non_numeric, multi_status })
+}
+
+pub(super) fn partition_km_comparison_endpoints(
+    endpoint_tags: &[Option<(usize, String)>],
+    multi_status: bool,
+    n_cohorts: usize,
+) -> Vec<(Option<String>, Vec<usize>)> {
+    if !multi_status {
+        return if n_cohorts >= 2 { vec![(None, (0..n_cohorts).collect())] } else { Vec::new() };
+    }
+    let mut groups: Vec<(usize, String, Vec<usize>)> = Vec::new();
+    for (pos, tag) in endpoint_tags.iter().enumerate() {
+        let Some((col_idx, title)) = tag else { continue };
+        if let Some(entry) = groups.iter_mut().find(|(c, _, _)| c == col_idx) {
+            entry.2.push(pos);
+        } else {
+            groups.push((*col_idx, title.clone(), vec![pos]));
+        }
+    }
+    groups.into_iter().filter_map(|(_, title, positions)| (positions.len() >= 2).then_some((Some(title), positions))).collect()
+}
+
+pub(super) fn append_km_rmst_tab(
+    out: &mut ResultSheet,
+    data: &KmEndpointData<'_>,
+    requested_tau: Option<f64>,
+    fmt: KmFormatOpts,
+) -> Result<(), StatsError> {
+    let KmEndpointData { endpoint_groups, indices, km_results, multi_status, .. } = *data;
+    let KmFormatOpts { p_fmt, confidence } = fmt;
+    let (tau, tau_is_default) = resolve_rmst_horizon(km_results, requested_tau)?;
+    let mut group_results = Vec::with_capacity(km_results.len());
+    for km in km_results {
+        group_results.push(kaplan_meier_rmst_group(km, tau, confidence)?);
+    }
+
+    let mut rmst_tab = TabBuilder::new("km-rmst", "Restricted mean survival time (RMST)", ResultTabKind::ParametersAndConfidenceIntervals).headers([
+        String::from("Estimate"),
+        String::from("SE"),
+        format!("{}% CI", confidence.percent()),
+        String::from("P value"),
+    ]);
+
+    push_scalar(out, "RMST horizon (tau)", None, tau);
+    rmst_tab.push_row("Horizon (tau)", [num_cell(tau), ResultCell::Empty, ResultCell::Empty, ResultCell::Empty]);
+
+    for (pos, g) in group_results.iter().enumerate() {
+        let c_idx = indices.get(pos).copied();
+        push_scalar(out, format!("RMST ({})", g.label), c_idx, g.rmst);
+        push_scalar(out, format!("RMST SE ({})", g.label), c_idx, g.se);
+        rmst_tab.push_row(format!("RMST ({})", g.label), [num_cell(g.rmst), num_cell(g.se), ci_cell(g.ci.0, g.ci.1), ResultCell::Empty]);
+    }
+
+    if !endpoint_groups.is_empty() {
+        let single_two_group_pair = !multi_status && endpoint_groups.len() == 1 && endpoint_groups[0].1.len() == 2;
+        for (ep_title, positions) in endpoint_groups {
+            let prefix_label = |base: &str| -> String {
+                match ep_title.as_deref() {
+                    Some(t) => format!("{t}: {base}"),
+                    None => base.to_owned(),
+                }
+            };
+            for a_pos in 0..positions.len() {
+                for b_pos in (a_pos + 1)..positions.len() {
+                    let i = positions[a_pos];
+                    let j = positions[b_pos];
+                    let cmp = compare_rmst_groups(&group_results[i], &group_results[j], confidence)?;
+                    let diff_label = prefix_label(&format!("RMST difference ({} - {})", cmp.label_a, cmp.label_b));
+                    let ratio_label = prefix_label(&format!("RMST ratio ({} / {})", cmp.label_a, cmp.label_b));
+                    rmst_tab.push_row(
+                        diff_label.clone(),
+                        [
+                            num_cell(cmp.diff),
+                            num_cell(cmp.diff_se),
+                            ci_cell(cmp.diff_ci.0, cmp.diff_ci.1),
+                            p_cell_at_alpha(cmp.diff_p_value, p_fmt, confidence.alpha()),
+                        ],
+                    );
+                    rmst_tab.push_row(
+                        ratio_label.clone(),
+                        [
+                            opt_num_cell(cmp.ratio),
+                            ResultCell::Empty,
+                            opt_ci_cell(cmp.ratio_ci),
+                            cmp.ratio_p_value.map_or(ResultCell::Empty, |p| p_cell_at_alpha(p, p_fmt, confidence.alpha())),
+                        ],
+                    );
+                    if single_two_group_pair {
+                        push_scalar(out, "RMST difference", None, cmp.diff);
+                        push_scalar(out, "RMST difference SE", None, cmp.diff_se);
+                        push_scalar(out, "RMST difference P value", None, cmp.diff_p_value);
+                        if let Some(r) = cmp.ratio {
+                            push_scalar(out, "RMST ratio", None, r);
+                        }
+                        if let Some(p) = cmp.ratio_p_value {
+                            push_scalar(out, "RMST ratio P value", None, p);
+                        }
+                    } else {
+                        push_scalar(out, diff_label, None, cmp.diff);
+                        push_scalar(
+                            out,
+                            format!("{} P value", prefix_label(&format!("RMST difference ({} - {})", cmp.label_a, cmp.label_b))),
+                            None,
+                            cmp.diff_p_value,
+                        );
+                        if let Some(r) = cmp.ratio {
+                            push_scalar(out, ratio_label, None, r);
+                        }
+                        if let Some(p) = cmp.ratio_p_value {
+                            push_scalar(
+                                out,
+                                format!("{} P value", prefix_label(&format!("RMST ratio ({} / {})", cmp.label_a, cmp.label_b))),
+                                None,
+                                p,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let tau_note = if tau_is_default {
+        format!("Restriction horizon tau = {tau} (default: smallest of the analyzed cohorts' largest follow-up times).")
+    } else {
+        format!("Restriction horizon tau = {tau} (user-specified).")
+    };
+    rmst_tab.push_footnote(tau_note);
+    rmst_tab.push_footnote(
+        "Per-group RMST is the step-function integral of the Kaplan-Meier curve over [0, tau] with Greenwood-type variance (Klein & Moeschberger 2003). Between-group RMST differences (normal Wald CI and two-sided P) and RMST ratios (log-scale delta-method CI and two-sided P) follow Royston & Parmar (2013) and Uno et al. (2014).",
+    );
+    out.tabs.push(rmst_tab.build());
+    Ok(())
+}
+
+pub(super) fn append_km_endpoint_comparisons(
+    out: &mut ResultSheet,
+    data: &KmEndpointData<'_>,
+    opts: &KmComparisonOpts<'_>,
+    fmt: KmFormatOpts,
+) -> Result<(), StatsError> {
+    let KmEndpointData { endpoint_groups, indices, km_results, cohort_obs, multi_status } = *data;
+    let KmComparisonOpts { log_rank_mantel_cox, gehan_breslow_wilcoxon, trend_test, ratio_median_ci, multiplicity } = *opts;
+    let KmFormatOpts { p_fmt, confidence } = fmt;
+    let mut cmp_tab =
+        TabBuilder::new("curve-comparison", "Comparison of survival curves", ResultTabKind::ModelComparison).headers(["Chi-square", "df", "P value"]);
+    let mut cmp_count = 0_usize;
+    let mut non_estimable_tests = Vec::new();
+
+    let mut hr_tab = TabBuilder::new("hazard-ratio", "Hazard ratio", ResultTabKind::ParametersAndConfidenceIntervals)
+        .headers([String::from("Hazard ratio"), format!("{}% CI", confidence.percent())]);
+    let mut hr_rows = 0_usize;
+
+    let mut mr_tab = TabBuilder::new("km-median-ratio", "Ratio of median survival times", ResultTabKind::ParametersAndConfidenceIntervals)
+        .headers([String::from("Ratio"), format!("{}% CI", confidence.percent())]);
+    let mut mr_rows = 0_usize;
+
+    let mut pw_headers = vec![
+        String::from("Chi-square"),
+        String::from("Raw P"),
+        String::from("Adjusted P / q"),
+        String::from("Hazard Ratio"),
+        format!("{}% CI (HR)", confidence.percent()),
+    ];
+    if out.analysis.show_significance_stars {
+        pw_headers.push(String::from("Significant"));
+    }
+    let mut pw_tab = TabBuilder::new("survival-pairwise", "Pairwise survival comparisons", ResultTabKind::MultipleComparisons).headers(pw_headers);
+    let mut pw_rows = 0_usize;
+    let mut pw_non_estimable = Vec::new();
+    let mut pw_notes = Vec::new();
+
+    let mult_family = crate::multiplicity::validate_multiplicity_family_spec(multiplicity)?;
+    if multi_status {
+        match &mult_family {
+            crate::multiplicity::MultiplicityFamilySelection::SelectedPairs(pairs) => {
+                for &(a, b) in pairs.iter() {
+                    let Some(pos_a) = indices.iter().position(|&idx| idx == a) else {
+                        return Err(StatsError::InvalidParameter { name: "selected_pairs", value: a as f64 });
+                    };
+                    let Some(pos_b) = indices.iter().position(|&idx| idx == b) else {
+                        return Err(StatsError::InvalidParameter { name: "selected_pairs", value: b as f64 });
+                    };
+                    let ep_a = endpoint_groups.iter().position(|(_, ps)| ps.contains(&pos_a));
+                    let ep_b = endpoint_groups.iter().position(|(_, ps)| ps.contains(&pos_b));
+                    if ep_a.is_none() || ep_a != ep_b {
+                        return Err(StatsError::InvalidParameter { name: "selected_pairs", value: a as f64 });
+                    }
+                }
+            }
+            crate::multiplicity::MultiplicityFamilySelection::ControlVsAll(ctrl) => {
+                if !indices.contains(ctrl) {
+                    return Err(StatsError::InvalidParameter { name: "control_column", value: *ctrl as f64 });
+                }
+            }
+            crate::multiplicity::MultiplicityFamilySelection::AllPairs => {}
+        }
+    }
+
+    for (ep_title, positions) in endpoint_groups {
+        let prefix_label = |base: &str| -> String {
+            match ep_title.as_deref() {
+                Some(t) => format!("{t}: {base}"),
+                None => base.to_owned(),
+            }
+        };
+        let refs: Vec<&[SurvivalObservation]> = positions.iter().map(|&p| cohort_obs[p].as_slice()).collect();
+        let mut record_cmp = |cmp: SurvivalComparisonResult| {
+            let name = prefix_label(&cmp.test_name);
+            if !cmp.chi_square.is_finite() {
+                non_estimable_tests.push(name.clone());
+            }
+            cmp_tab.push_row(name, [num_cell(cmp.chi_square), num_cell(cmp.df), p_cell_at_alpha(cmp.p_value, p_fmt, confidence.alpha())]);
+            cmp_count += 1;
+        };
+        if log_rank_mantel_cox {
+            let lr = compare_survival_curves(&refs, false)?;
+            push_scalar(out, prefix_label("Log-rank chi-square"), None, lr.chi_square);
+            push_scalar(out, prefix_label("Log-rank P value"), None, lr.p_value);
+            record_cmp(lr);
+        }
+        if gehan_breslow_wilcoxon {
+            let gbw = compare_survival_curves(&refs, true)?;
+            push_scalar(out, prefix_label("Gehan-Breslow-Wilcoxon chi-square"), None, gbw.chi_square);
+            push_scalar(out, prefix_label("Gehan-Breslow-Wilcoxon P"), None, gbw.p_value);
+            record_cmp(gbw);
+        }
+        if trend_test && refs.len() >= 3 {
+            record_cmp(log_rank_trend_test(&refs)?);
+        }
+
+        if positions.len() == 2 {
+            let (i0, i1) = (positions[0], positions[1]);
+            let hr = two_cohort_hazard_ratio(&cohort_obs[i0], &cohort_obs[i1], confidence)?;
+            if let Some(v) = hr.log_rank_hr_opt() {
+                push_scalar(out, prefix_label("Hazard ratio (log-rank)"), None, v);
+            }
+            if let Some(v) = hr.mantel_haenszel_hr_opt() {
+                push_scalar(out, prefix_label("Hazard ratio (Mantel-Haenszel)"), None, v);
+            }
+            if let Some(v) = hr.peto_one_step_hr_opt() {
+                push_scalar(out, prefix_label("Hazard ratio (Peto one-step)"), None, v);
+            }
+            hr_tab.push_row(prefix_label("Log-rank"), [opt_num_cell(hr.log_rank_hr_opt()), opt_ci_cell(hr.log_rank_ci)]);
+            hr_tab.push_row(prefix_label("Mantel-Haenszel"), [opt_num_cell(hr.mantel_haenszel_hr_opt()), opt_ci_cell(hr.mantel_haenszel_ci)]);
+            hr_tab.push_row(prefix_label("Peto one-step"), [opt_num_cell(hr.peto_one_step_hr_opt()), opt_ci_cell(hr.peto_one_step_ci)]);
+            hr_rows += 3;
+
+            if ratio_median_ci {
+                if let Some(mr) = median_survival_ratio_ci(&km_results[i0], &km_results[i1], confidence) {
+                    push_scalar(out, prefix_label("Median survival ratio (A/B)"), None, mr.ratio_a_over_b);
+                    push_scalar(out, prefix_label("Median survival ratio (B/A)"), None, mr.ratio_b_over_a);
+                    mr_tab.push_row(
+                        format!("{} / {}", km_results[i0].label, km_results[i1].label),
+                        [num_cell(mr.ratio_a_over_b), opt_ci_cell(mr.ci_a_over_b)],
+                    );
+                    mr_tab.push_row(
+                        format!("{} / {}", km_results[i1].label, km_results[i0].label),
+                        [num_cell(mr.ratio_b_over_a), opt_ci_cell(mr.ci_b_over_a)],
+                    );
+                    mr_tab.push_footnote(
+                        "Ratio CI propagates each cohort's independent Brookmeyer-Crowley median survival CI on the natural-log scale (omitted when either cohort's median CI is open-ended).",
+                    );
+                } else {
+                    mr_tab.push_row(format!("{} / {}", km_results[i0].label, km_results[i1].label), [ResultCell::Empty, ResultCell::Empty]);
+                    mr_tab.push_footnote("Median survival ratio is unavailable because at least one cohort did not reach 50% survival.");
+                }
+                mr_rows += 1;
+            }
+        } else if positions.len() >= 3 {
+            let ep_indices: Vec<usize> = positions.iter().map(|&p| indices[p]).collect();
+            let ep_km: Vec<KaplanMeierCohortResult> = positions.iter().map(|&p| km_results[p].clone()).collect();
+            let ep_obs: Vec<Vec<SurvivalObservation>> = positions.iter().map(|&p| cohort_obs[p].clone()).collect();
+            let ep_mult = match &mult_family {
+                crate::multiplicity::MultiplicityFamilySelection::SelectedPairs(pairs) if multi_status => {
+                    let filtered: Vec<(usize, usize)> =
+                        pairs.iter().copied().filter(|(a, b)| ep_indices.contains(a) && ep_indices.contains(b)).collect();
+                    if filtered.is_empty() {
+                        continue;
+                    }
+                    let mut m = multiplicity.clone();
+                    m.selected_pairs = Some(filtered);
+                    std::borrow::Cow::Owned(m)
+                }
+                crate::multiplicity::MultiplicityFamilySelection::ControlVsAll(ctrl) if multi_status => {
+                    if !ep_indices.contains(ctrl) {
+                        continue;
+                    }
+                    std::borrow::Cow::Borrowed(multiplicity)
+                }
+                _ => std::borrow::Cow::Borrowed(multiplicity),
+            };
+            let (added, note) = append_survival_pairwise_rows(
+                out,
+                &mut pw_tab,
+                &mut pw_non_estimable,
+                &KmPairwiseEndpoint { indices: &ep_indices, km_results: &ep_km, cohort_obs: &ep_obs, mult: &ep_mult, fmt },
+            )?;
+            pw_rows += added;
+            if let Some(n) = note {
+                pw_notes.push(n);
+            }
+        }
+    }
+
+    if cmp_count > 0 {
+        if !non_estimable_tests.is_empty() {
+            let msg = format!(
+                "Survival comparison statistic unavailable for {} because no events were observed across overlapping risk sets (zero covariance rank).",
+                non_estimable_tests.join(", ")
+            );
+            cmp_tab.push_footnote(msg.clone());
+            out.checklist.push(checklist_item(
+                "Survival curve comparison estimability",
+                ChecklistStatus::Info,
+                Some(format!("{} test(s) unavailable", non_estimable_tests.len())),
+                msg,
+            ));
+        }
+        if multi_status {
+            cmp_tab.push_footnote("Comparisons were performed separately within each status endpoint; cross-endpoint pairs were excluded.");
+        }
+        out.tabs.push(cmp_tab.build());
+    }
+    if hr_rows > 0 {
+        out.tabs.push(hr_tab.build());
+    }
+    if mr_rows > 0 {
+        out.tabs.push(mr_tab.build());
+    }
+    if pw_rows > 0 {
+        if !pw_non_estimable.is_empty() {
+            pw_tab.push_footnote(format!(
+                "Pairwise log-rank comparisons unavailable and excluded from multiplicity adjustment for {} due to zero observed events.",
+                pw_non_estimable.join(", ")
+            ));
+        }
+        if multi_status {
+            pw_tab.push_footnote(
+                "Pairwise comparisons and multiplicity adjustments were performed within each status column; cross-endpoint pairs were omitted.",
+            );
+        }
+        for note in pw_notes {
+            pw_tab.push_footnote(note.clone());
+            out.checklist.push(checklist_item("Pairwise survival multiplicity adjustment", ChecklistStatus::Info, None, note));
+        }
+        out.tabs.push(pw_tab.build());
+    }
+    Ok(())
+}
+
+struct SurvivalPairwisePlan {
+    pair_indices: Vec<(usize, usize)>,
+    procedure: MultiplicityProcedure,
+    note: Option<String>,
+}
+
+fn resolve_survival_pairwise_plan(
+    indices: &[usize],
+    km_results: &[KaplanMeierCohortResult],
+    mult: &curvebook_doc::MultiplicitySpec,
+) -> Result<SurvivalPairwisePlan, StatsError> {
+    let k = indices.len();
+    let all_pairs = || -> Vec<(usize, usize)> { (0..k).flat_map(|i| ((i + 1)..k).map(move |j| (i, j))).collect() };
+    let family = crate::multiplicity::validate_multiplicity_family_spec(mult)?;
+
+    let requested = MultiplicityProcedure::from(mult.method);
+    if let crate::multiplicity::MultiplicityFamilySelection::SelectedPairs(pairs) = family {
+        let pair_indices = crate::multiplicity::resolve_selected_pair_positions(pairs, |target| indices.iter().position(|&idx| idx == target))?;
+        let m = pair_indices.len();
+        let (procedure, note) = match requested {
+            MultiplicityProcedure::FisherLsd => (
+                MultiplicityProcedure::None,
+                Some(format!(
+                    "Fisher's LSD reports unadjusted pairwise log-rank P values across {m} selected cohort pair(s) without familywise error control."
+                )),
+            ),
+            MultiplicityProcedure::Bonferroni
+            | MultiplicityProcedure::Sidak
+            | MultiplicityProcedure::HolmBonferroni
+            | MultiplicityProcedure::Hochberg
+            | MultiplicityProcedure::Hommel
+            | MultiplicityProcedure::HolmSidak
+            | MultiplicityProcedure::BenjaminiHochbergFdr
+            | MultiplicityProcedure::BenjaminiYekutieliFdr
+            | MultiplicityProcedure::TwoStageBkyFdr => {
+                (requested, Some(format!("Selected-pairs mode evaluated {m} planned pairwise log-rank comparison(s).")))
+            }
+            MultiplicityProcedure::TamhaneT2 => (
+                MultiplicityProcedure::Sidak,
+                Some(format!(
+                    "Tamhane's T2 is defined for parametric ANOVA contrasts rather than censored survival curves; {m} selected log-rank comparisons were adjusted via Sidak."
+                )),
+            ),
+            _ => (
+                MultiplicityProcedure::Bonferroni,
+                Some(format!(
+                    "Requested ANOVA post-hoc procedure is defined for parametric or rank contrasts rather than censored survival curves; {m} selected log-rank comparisons were adjusted via Bonferroni."
+                )),
+            ),
+        };
+        return Ok(SurvivalPairwisePlan { pair_indices, procedure, note });
+    }
+    if let crate::multiplicity::MultiplicityFamilySelection::ControlVsAll(ctrl) = family {
+        let ctrl_pos =
+            indices.iter().position(|&idx| idx == ctrl).ok_or(StatsError::InvalidParameter { name: "control_column", value: ctrl as f64 })?;
+        let pair_indices: Vec<(usize, usize)> = (0..k).filter(|&i| i != ctrl_pos).map(|i| (i, ctrl_pos)).collect();
+        let ctrl_lbl = km_results.get(ctrl_pos).map_or("control", |r| r.label.as_str());
+        let (procedure, note) = match requested {
+            MultiplicityProcedure::Dunnett { .. } => (
+                MultiplicityProcedure::Bonferroni,
+                Some(format!(
+                    "Dunnett control-comparison mode compared each non-control cohort against '{ctrl_lbl}' ({} log-rank comparisons) with Bonferroni FWER adjustment; exact Dunnett multivariate-t quantiles apply only to Gaussian ANOVA contrasts.",
+                    pair_indices.len()
+                )),
+            ),
+            MultiplicityProcedure::FisherLsd => (
+                MultiplicityProcedure::None,
+                Some(format!(
+                    "Fisher's LSD reports unadjusted pairwise log-rank P values against control cohort '{ctrl_lbl}' ({} comparisons) without familywise error control.",
+                    pair_indices.len()
+                )),
+            ),
+            MultiplicityProcedure::Bonferroni
+            | MultiplicityProcedure::Sidak
+            | MultiplicityProcedure::HolmBonferroni
+            | MultiplicityProcedure::Hochberg
+            | MultiplicityProcedure::Hommel
+            | MultiplicityProcedure::HolmSidak
+            | MultiplicityProcedure::BenjaminiHochbergFdr
+            | MultiplicityProcedure::BenjaminiYekutieliFdr
+            | MultiplicityProcedure::TwoStageBkyFdr => (
+                requested,
+                Some(format!(
+                    "Control-comparison mode compared each non-control cohort against '{ctrl_lbl}' ({} log-rank comparisons).",
+                    pair_indices.len()
+                )),
+            ),
+            MultiplicityProcedure::TamhaneT2 => (
+                MultiplicityProcedure::Sidak,
+                Some(format!(
+                    "Tamhane's T2 is defined for parametric ANOVA contrasts rather than censored survival curves; {} log-rank comparisons against '{ctrl_lbl}' were adjusted via Sidak.",
+                    pair_indices.len()
+                )),
+            ),
+            _ => (
+                MultiplicityProcedure::Bonferroni,
+                Some(format!(
+                    "Requested ANOVA post-hoc procedure is defined for parametric or rank contrasts rather than censored survival curves; {} log-rank comparisons against '{ctrl_lbl}' were adjusted via Bonferroni.",
+                    pair_indices.len()
+                )),
+            ),
+        };
+        return Ok(SurvivalPairwisePlan { pair_indices, procedure, note });
+    }
+    match requested {
+        MultiplicityProcedure::None => Ok(SurvivalPairwisePlan { pair_indices: all_pairs(), procedure: MultiplicityProcedure::None, note: None }),
+        MultiplicityProcedure::FisherLsd => Ok(SurvivalPairwisePlan {
+            pair_indices: all_pairs(),
+            procedure: MultiplicityProcedure::None,
+            note: Some(String::from("Fisher's LSD reports unadjusted pairwise log-rank P values without familywise error control.")),
+        }),
+        MultiplicityProcedure::Bonferroni
+        | MultiplicityProcedure::Sidak
+        | MultiplicityProcedure::HolmBonferroni
+        | MultiplicityProcedure::Hochberg
+        | MultiplicityProcedure::Hommel
+        | MultiplicityProcedure::HolmSidak
+        | MultiplicityProcedure::BenjaminiHochbergFdr
+        | MultiplicityProcedure::BenjaminiYekutieliFdr
+        | MultiplicityProcedure::TwoStageBkyFdr => Ok(SurvivalPairwisePlan {
+            pair_indices: all_pairs(),
+            procedure: requested,
+            note: crate::multiplicity::positive_dependence_note(requested).map(str::to_owned),
+        }),
+        other => {
+            let name = match other {
+                MultiplicityProcedure::TukeyKramer => "Tukey-Kramer",
+                MultiplicityProcedure::NewmanKeuls => "Student-Newman-Keuls",
+                MultiplicityProcedure::Duncan => "Duncan's multiple range",
+                MultiplicityProcedure::Scheffe => "Scheffé",
+                MultiplicityProcedure::GamesHowell => "Games-Howell",
+                MultiplicityProcedure::TamhaneT2 => "Tamhane's T2",
+                MultiplicityProcedure::DunnettT3 => "Dunnett's T3",
+                MultiplicityProcedure::DunnRankSum => "Dunn's rank-sum",
+                MultiplicityProcedure::LinearTrend => "Linear trend",
+                _ => "Requested ANOVA post-hoc procedure",
+            };
+            let pairs = all_pairs();
+            let note = format!(
+                "{name} is defined for parametric ANOVA or rank contrasts rather than censored survival curves; pairwise log-rank P values across all {} cohort pairs were adjusted via Bonferroni.",
+                pairs.len()
+            );
+            Ok(SurvivalPairwisePlan { pair_indices: pairs, procedure: MultiplicityProcedure::Bonferroni, note: Some(note) })
+        }
+    }
+}
+
+fn append_survival_pairwise_rows(
+    out: &mut ResultSheet,
+    pw_tab: &mut TabBuilder,
+    non_estimable_pairs: &mut Vec<String>,
+    endpoint: &KmPairwiseEndpoint<'_>,
+) -> Result<(usize, Option<String>), StatsError> {
+    let KmPairwiseEndpoint { indices, km_results, cohort_obs, mult, fmt: KmFormatOpts { p_fmt, confidence } } = *endpoint;
+    let plan = resolve_survival_pairwise_plan(indices, km_results, mult)?;
+    let mut pairs = Vec::with_capacity(plan.pair_indices.len());
+    let mut raw_p = Vec::with_capacity(plan.pair_indices.len());
+    for (i, j) in plan.pair_indices {
+        let cmp = compare_survival_curves(&[&cohort_obs[i], &cohort_obs[j]], false)?;
+        let hr = two_cohort_hazard_ratio(&cohort_obs[i], &cohort_obs[j], confidence)?;
+        raw_p.push(cmp.p_value);
+        pairs.push((i, j, cmp.chi_square, cmp.p_value, hr));
+    }
+    let sig_alpha = mult.effective_significance_alpha(confidence.alpha());
+    let (adj, is_fdr) = if plan.procedure == MultiplicityProcedure::Sidak {
+        (adjust_sidak(&raw_p), false)
+    } else {
+        adjust_p_values(&raw_p, plan.procedure, sig_alpha)
+    };
+
+    let row_count = pairs.len();
+    for ((i, j, chi2, rp, hr), ap) in pairs.into_iter().zip(adj) {
+        let lbl_a = km_results[i].label.clone();
+        let lbl_b = km_results[j].label.clone();
+        let pair_label = format!("{lbl_a} vs. {lbl_b}");
+        let sig_cell = if ap.is_finite() {
+            let sig = ap <= sig_alpha;
+            out.pairwise_comparisons.push(PairwiseComparisonRecord {
+                group_a: indices[i],
+                group_b: indices[j],
+                label_a: lbl_a,
+                label_b: lbl_b,
+                estimate_diff: hr.log_rank_hr_opt(),
+                raw_p_or_q: ap,
+                is_fdr_q: is_fdr,
+                significant: sig,
+            });
+            ResultCell::Boolean(sig)
+        } else {
+            non_estimable_pairs.push(pair_label.clone());
+            ResultCell::Empty
+        };
+        let mut row = vec![
+            num_cell(chi2),
+            p_cell_at_alpha(rp, p_fmt, sig_alpha),
+            p_cell_at_alpha(ap, p_fmt, sig_alpha),
+            opt_num_cell(hr.log_rank_hr_opt()),
+            opt_ci_cell(hr.log_rank_ci),
+        ];
+        if out.analysis.show_significance_stars {
+            row.push(sig_cell);
+        }
+        pw_tab.push_row(pair_label, row);
+    }
+    Ok((row_count, plan.note))
+}

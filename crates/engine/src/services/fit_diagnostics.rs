@@ -49,6 +49,5 @@ pub fn compare_result_vs_horizontal_line(doc: &ProjectDocument, result_sheet_id:
         visited_sheets: HashSet::new(),
     };
 
-    compare_nonlinear_analysis_vs_horizontal_line(&res.analysis, source_ds, &hooks)
-        .map_err(|err| EngineError::with_code(ErrorCode::BadInput, err.to_string()))
+    compare_nonlinear_analysis_vs_horizontal_line(&res.analysis, source_ds, &hooks).map_err(EngineError::from)
 }

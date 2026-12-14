@@ -905,6 +905,7 @@ pub fn check_guide_readability(root: &Path) -> Result<(), String> {
     for guide in super::sitemap::MANUAL_GUIDES {
         let full = root.join(guide.repo_path);
         if !is_regular_file(&full) {
+            violations.push(format!("{}: guide source missing (CB-1142: restore it or fix its `MANUAL_GUIDES` repo_path)", guide.repo_path));
             continue;
         }
         let raw = std::fs::read_to_string(&full).map_err(|e| format!("read {}: {e}", guide.repo_path))?;
@@ -1386,6 +1387,14 @@ mod tests {
         );
 
         let t2 = TestDir::new("docs-tier2-repo-paths");
+        // CB-1142: every guide source must exist; seed the real (passing) guides, then drop one.
+        let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        for g in super::super::sitemap::MANUAL_GUIDES {
+            t2.write_bytes(g.repo_path, &std::fs::read(workspace.join(g.repo_path)).unwrap());
+        }
+        std::fs::remove_file(t2.join("docs/reference/fitting.md")).unwrap();
+        assert!(super::check_guide_readability(t2.path()).unwrap_err().contains("docs/reference/fitting.md: guide source missing"));
+        t2.write_bytes("docs/reference/fitting.md", &std::fs::read(workspace.join("docs/reference/fitting.md")).unwrap());
         t2.write(
             "docs/reference/analyses.md",
             "# Analyses\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\nSafe `subcrates/demo` and `web-apps/demo` prose describing statistical computation details cleanly for scientists.\n",

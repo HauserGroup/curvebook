@@ -241,20 +241,13 @@ fn render_single_multi_x_cell(
     if editing_this {
         return true;
     }
-    let cell_opt = ds.archetype.x_or_time_cell(row, subcol);
+    let cell_opt = crate::grid_view::effective_x_or_time_cell(&ds.archetype, row, subcol);
     let eff_decimals = effective_column_display_decimals(ds, true, 0, dbuf.table_decimals);
     dbuf.text_buf.clear();
-    if let Some(c) = cell_opt {
+    if let Some(c) = cell_opt.as_deref() {
         format_cell_into_with_decimals(c, &app.locale_preset, eff_decimals, dbuf.text_buf);
-    } else if dbuf.x_seq_readonly
-        && subcol == 0
-        && let TableArchetype::Xy(xy) = &ds.archetype
-        && let XColumnMode::GeneratedSequence { start, step, progression } = &xy.x_mode
-    {
-        let seq_val = crate::egui_shell::data_grid::shortcuts::generated_sequence_value(*start, *step, progression, row);
-        format_cell_into_with_decimals(&Cell::number(seq_val), &app.locale_preset, eff_decimals, dbuf.text_buf);
     }
-    let excluded = cell_opt.is_some_and(|c| c.excluded);
+    let excluded = cell_opt.as_deref().is_some_and(|c| c.excluded);
     let editable = !dbuf.blocked && !ds.frozen && !dbuf.x_seq_readonly;
     let is_active = fstate.aux.selected_x_cell == Some((row, subcol));
     let is_selected = is_active || fstate.aux.x_contains(row, subcol);
@@ -368,7 +361,8 @@ fn render_single_multi_x_cell(
         body_ui.ctx().request_repaint();
         if is_multi_click_edit(&resp) && editable {
             fstate.state.inline_edit = None;
-            fstate.aux.aux_edit = Some((AuxInlineTarget::XCell { row, subcol }, initial_edit_text_for_cell(cell_opt, &app.locale_preset), true));
+            fstate.aux.aux_edit =
+                Some((AuxInlineTarget::XCell { row, subcol }, initial_edit_text_for_cell(cell_opt.as_deref(), &app.locale_preset), true));
         }
     }
     if !dbuf.blocked
@@ -475,7 +469,7 @@ fn render_single_multi_data_cell(
     let acc_enabled = flags.editable || flags.mv_is_calc;
     resp.widget_info(move || WidgetInfo::labeled(egui::Role::Cell, acc_enabled, acc_owned.clone()));
 
-    handle_multi_data_cell_interactions(body_ui, mctx, fstate, coord, dbuf, &flags, &resp, drag_outcome)
+    handle_multi_data_cell_interactions(body_ui, mctx, fstate, MultiCellHit { coord, resp: &resp }, dbuf, &flags, drag_outcome)
 }
 
 fn paint_single_multi_data_cell(
@@ -564,17 +558,21 @@ fn paint_single_multi_data_cell(
     elided
 }
 
-#[allow(clippy::too_many_arguments)]
+struct MultiCellHit<'a> {
+    coord: GridCellCoord,
+    resp: &'a Response,
+}
+
 fn handle_multi_data_cell_interactions(
     body_ui: &Ui,
     mctx: &MultiGridCtx<'_>,
     fstate: &mut MultiGridFrameState<'_>,
-    coord: GridCellCoord,
+    hit: MultiCellHit<'_>,
     dbuf: &MultiBodyDrawBuffers<'_>,
     flags: &MultiCellFlags<'_>,
-    resp: &Response,
     drag_outcome: &GridDragOutcome,
 ) -> bool {
+    let MultiCellHit { coord, resp } = hit;
     let app = mctx.app;
     let ds = mctx.ds;
     if !dbuf.blocked && resp.hovered() {

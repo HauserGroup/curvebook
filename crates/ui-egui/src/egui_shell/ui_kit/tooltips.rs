@@ -288,6 +288,21 @@ pub(super) fn show_domain_help_tooltip_with_mode(
     show_tooltip_with_mode(resp, tokens, spec, mode)
 }
 
+/// Attach a menu-row tooltip (`R31.10`): because menu rows already print their label and keyboard
+/// shortcut inline, only show a tooltip when it adds a `disabled_reason`, a non-echo `summary`,
+/// or expands an `ellipsized` label (never a redundant shortcut-only echo).
+pub(crate) fn show_menu_item_tooltip(resp: &Response, tokens: &Tokens, control_label: &str, ellipsized: bool, spec: TooltipSpec<'_>) -> Response {
+    let Some(cleaned) = clean_tooltip_spec(spec) else {
+        return resp.clone();
+    };
+    let adds_info =
+        ellipsized || cleaned.disabled_reason.is_some() || cleaned.summary.is_some_and(|body| !body.eq_ignore_ascii_case(control_label.trim()));
+    if !adds_info {
+        return resp.clone();
+    }
+    show_tooltip_with_mode(resp, tokens, spec, TooltipMode::Standard)
+}
+
 /// Render a token-styled structured floating tooltip card at `anchor` (for Graph Canvas point dwell readouts).
 pub(crate) fn show_floating_tooltip(
     ctx: &Context,
@@ -323,10 +338,16 @@ pub(crate) fn show_tooltip_with_mode(resp: &Response, tokens: &Tokens, spec: Too
         return r.on_disabled_hover_ui(|ui| render_tooltip_card(ui, tokens, cleaned));
     }
     let delay = resp.ctx.global_style().interaction.tooltip_delay;
-    let (any_down, is_still, since_move, since_scroll) =
-        resp.ctx.input(|i| (i.pointer.any_down(), i.pointer.is_still(), i.pointer.time_since_last_movement(), i.time_since_last_scroll()));
+    let (any_down, is_still, since_move, since_scroll, pointer_pos) = resp.ctx.input(|i| {
+        (i.pointer.any_down(), i.pointer.is_still(), i.pointer.time_since_last_movement(), i.time_since_last_scroll(), i.pointer.hover_pos())
+    });
+    let is_hovered = if resp.enabled() {
+        resp.hovered()
+    } else {
+        resp.contains_pointer() && pointer_pos.is_some_and(|pos| resp.ctx.layer_id_at(pos).is_none_or(|top| top == resp.layer_id))
+    };
     let elapsed = since_move.min(since_scroll);
-    if resp.hovered() && !any_down && is_still {
+    if is_hovered && !any_down && is_still {
         if elapsed >= delay {
             let anchor = if let Some(hdr) = hdr_guard {
                 let viewport = resp.ctx.content_rect();

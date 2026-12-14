@@ -26,7 +26,10 @@ pub(super) fn render_fit_constrain_tab(
 ) {
     let FitTabCtx { result_sheet_id, doc, spec, nl, param_names, locale_preset, .. } = *tab_ctx;
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Parameter Constraints, Sharing & Constant Hooks");
+    form.section_title_with_tooltip(
+        "Parameter Constraints, Sharing & Constant Hooks",
+        "Fix a parameter to a constant, bound it to a range, share it globally across datasets, or link it to an Info Sheet constant.",
+    );
     if state.inline_hook_param.as_ref().is_some_and(|p| !param_names.contains(p)) {
         state.inline_hook_param = None;
     }
@@ -89,13 +92,8 @@ pub(super) fn render_fit_constrain_tab(
                     });
                     row.record_response(
                         &ed,
-                        &format!("fit.con.const.{p}"),
-                        "textbox",
-                        &format!("{p} Constant Value"),
-                        None,
-                        Some(serde_json::json!(text)),
-                        true,
-                        None,
+                        crate::egui_shell::FrameInspectEntryInput::new(&format!("fit.con.const.{p}"), "textbox", &format!("{p} Constant Value"))
+                            .value(Some(serde_json::json!(text))),
                     );
                     if ed.changed() {
                         state.constant_drafts.insert(p.clone(), text.clone());
@@ -146,7 +144,10 @@ pub(super) fn render_fit_constrain_tab(
                 let mut picker = ConstantHookPickerState::default();
                 picker.open_for_document(result_sheet_id.clone(), Some(target_param.clone()), doc);
                 let mut hook_form = FormCtx::modal(ui, tokens, form.meta);
-                hook_form.section_title(&format!("Link Constant to `{target_param}`"));
+                hook_form.section_title_with_tooltip(
+                    &format!("Link Constant to `{target_param}`"),
+                    "Bind this fit parameter dynamically to a named Info Sheet constant so updates propagate automatically.",
+                );
                 egui::ScrollArea::vertical().id_salt("fit.con.hook_opt.scroll").max_height(180.0).auto_shrink([false, true]).show(
                     hook_form.ui,
                     |ui| {
@@ -200,13 +201,8 @@ fn render_param_bound_inputs(
         });
         row.record_response(
             &lo_resp,
-            &format!("fit.con.lower.{param}"),
-            "textbox",
-            &format!("{lower_label} ({param})"),
-            None,
-            Some(serde_json::json!(lo_text)),
-            true,
-            None,
+            crate::egui_shell::FrameInspectEntryInput::new(&format!("fit.con.lower.{param}"), "textbox", &format!("{lower_label} ({param})"))
+                .value(Some(serde_json::json!(lo_text))),
         );
         if lo_resp.changed() {
             if lo_text.trim().is_empty() {
@@ -226,13 +222,8 @@ fn render_param_bound_inputs(
         });
         row.record_response(
             &hi_resp,
-            &format!("fit.con.upper.{param}"),
-            "textbox",
-            &format!("{upper_label} ({param})"),
-            None,
-            Some(serde_json::json!(hi_text)),
-            true,
-            None,
+            crate::egui_shell::FrameInspectEntryInput::new(&format!("fit.con.upper.{param}"), "textbox", &format!("{upper_label} ({param})"))
+                .value(Some(serde_json::json!(hi_text))),
         );
         if hi_resp.changed() {
             if hi_text.trim().is_empty() {
@@ -257,15 +248,25 @@ pub(super) fn render_fit_initial_tab(
 ) {
     let FitTabCtx { result_sheet_id, doc, spec, nl, param_names, locale_preset, mutation_seq } = *tab_ctx;
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Initial Parameter Guesses");
-    let fresh =
-        state.initial_guess_cache.as_ref().is_some_and(|c| c.mutation_seq == mutation_seq && c.result_sheet_id == *result_sheet_id && c.nl == *nl);
+    form.section_title_with_tooltip(
+        "Initial Parameter Guesses",
+        "Starting values for the nonlinear optimizer; override automatic guesses if a complex model converges to a local minimum.",
+    );
+    let fresh = state.initial_guess_cache.as_ref().is_some_and(|c| {
+        c.mutation_seq == mutation_seq
+            && c.result_sheet_id == *result_sheet_id
+            && c.source_sheet_id == spec.source_sheet_id
+            && c.selected_data_sets == spec.selected_data_sets
+            && c.nl == *nl
+    });
     if !fresh {
         let data_points = extract_fit_data_points(doc, spec, nl);
         let heuristic_vals = resolve_model_from_spec(nl).ok().map(|m| m.initial_guess(&data_points)).unwrap_or_default();
         state.initial_guess_cache = Some(InitialGuessCache {
             mutation_seq,
             result_sheet_id: result_sheet_id.clone(),
+            source_sheet_id: spec.source_sheet_id.clone(),
+            selected_data_sets: spec.selected_data_sets.clone(),
             nl: nl.clone(),
             has_data: !data_points.is_empty(),
             heuristic_vals,
@@ -304,13 +305,8 @@ pub(super) fn render_fit_initial_tab(
             });
             row.record_response(
                 &input_resp,
-                &format!("fit.init.input.{p}"),
-                "textbox",
-                &format!("{p} Initial Value"),
-                None,
-                Some(serde_json::json!(init_text)),
-                true,
-                None,
+                crate::egui_shell::FrameInspectEntryInput::new(&format!("fit.init.input.{p}"), "textbox", &format!("{p} Initial Value"))
+                    .value(Some(serde_json::json!(init_text))),
             );
             if input_resp.changed() {
                 if init_text.trim().is_empty() {

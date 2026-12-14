@@ -174,7 +174,7 @@ pub fn format_axis_tick_series_with_options(
                     if clean == 0.0 {
                         String::from("0")
                     } else {
-                        format_scientific_e_dp(clean, shared_dp, sig_frac, policy)
+                        format_scientific_e_dp(clean, shared_dp, policy)
                     }
                 }
                 AxisTickFormat::EngineeringSi => {
@@ -330,8 +330,8 @@ pub fn format_axis_tick_with_format(value: f64, _scale: AxisScale, tick_format: 
         return String::from("0");
     }
     match tick_format {
-        AxisTickFormat::Decimal => format_decimal_value(clean, 10, -9, 12, policy),
-        AxisTickFormat::Antilog => format_decimal_value(clean, 10, -12, 12, policy),
+        AxisTickFormat::Decimal => format_decimal_value_sig(clean, 9, -9, 12, policy),
+        AxisTickFormat::Antilog => format_decimal_value_sig(clean, 9, -12, 12, policy),
         AxisTickFormat::PowerOfTenSuperscript => format_power_of_ten(clean, policy),
         AxisTickFormat::ScientificE => format_scientific_e(clean, policy),
         AxisTickFormat::EngineeringSi => format_engineering_si(clean, policy),
@@ -467,10 +467,6 @@ fn decompose_scientific_abs_with_sig(abs: f64, sig_frac_digits: usize) -> Option
     Some((digits, exp))
 }
 
-fn format_decimal_value(value: f64, _sig_digits: usize, min_fixed_exp: i32, max_fixed_exp: i32, policy: &LocaleNumberPolicy) -> String {
-    format_decimal_value_sig(value, 9, min_fixed_exp, max_fixed_exp, policy)
-}
-
 fn format_decimal_value_sig(value: f64, sig_frac_digits: usize, min_fixed_exp: i32, max_fixed_exp: i32, policy: &LocaleNumberPolicy) -> String {
     let is_neg = value.is_sign_negative();
     let abs = value.abs();
@@ -585,22 +581,20 @@ fn format_scientific_e(value: f64, policy: &LocaleNumberPolicy) -> String {
         return String::from("NaN");
     };
     let dp = digits.len().saturating_sub(1);
-    format_scientific_e_dp(value, dp, 9, policy)
+    format_scientific_e_dp(value, dp, policy)
 }
 
-fn format_scientific_e_dp(value: f64, mantissa_dp: usize, sig_frac_digits: usize, policy: &LocaleNumberPolicy) -> String {
+/// Format `value` as `d.ddde±x` with exactly `mantissa_dp` rounded mantissa digits. Both callers
+/// derive `mantissa_dp` from a decomposition already capped at their significant-digit limit.
+fn format_scientific_e_dp(value: f64, mantissa_dp: usize, policy: &LocaleNumberPolicy) -> String {
     let is_neg = value.is_sign_negative() && value != 0.0;
     let abs = value.abs();
-    let mantissa_dp = mantissa_dp.min(sig_frac_digits);
     let Some((digits, exp)) = decompose_scientific_abs_with_sig(abs, mantissa_dp) else {
         return String::from("NaN");
     };
     let (int_digits, mut frac_digits) = place_decimal_digits(&digits, 0);
     while frac_digits.len() < mantissa_dp {
         frac_digits.push('0');
-    }
-    if frac_digits.len() > mantissa_dp {
-        frac_digits.truncate(mantissa_dp);
     }
     let mut out = String::new();
     if is_neg {

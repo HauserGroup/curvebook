@@ -98,7 +98,7 @@ impl CurveBookNativeApp {
                             self.runtime.window(window_id).is_ok_and(|w| w.app().egui_views.app_modals.write_conflict_prompt.is_some());
                         if conflict_open {
                             if let Some(prompt_ctx) = prompt_context {
-                                self.pending_post_save_action = Some((window_id, PendingPostSaveAction::UnsavedPrompt(prompt_ctx)));
+                                self.lifecycle.pending_post_save_action = Some((window_id, PendingPostSaveAction::UnsavedPrompt(prompt_ctx)));
                             }
                         } else if !still_dirty {
                             self.resume_unsaved_prompt_context(window_id, prompt_context);
@@ -118,29 +118,29 @@ impl CurveBookNativeApp {
                     let still_dirty = self.runtime.window(window_id).map(|w| w.has_unsaved_changes()).unwrap_or(false);
                     let conflict_open = self.runtime.window(window_id).is_ok_and(|w| w.app().egui_views.app_modals.write_conflict_prompt.is_some());
                     if conflict_open {
-                        let quit = self.quit_in_progress;
-                        self.pending_post_save_action = Some((window_id, PendingPostSaveAction::CloseWindow { quit_in_progress: quit }));
+                        let quit = self.lifecycle.quit_in_progress;
+                        self.lifecycle.pending_post_save_action = Some((window_id, PendingPostSaveAction::CloseWindow { quit_in_progress: quit }));
                     } else if still_dirty {
-                        self.quit_in_progress = false;
+                        self.lifecycle.quit_in_progress = false;
                     } else {
                         self.resume_window_close_after_save(Some(ctx), window_id);
                     }
                 }
                 Err(err) => {
-                    self.quit_in_progress = false;
+                    self.lifecycle.quit_in_progress = false;
                     self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("project.save"))));
                 }
             },
             UnsavedCloseAction::DontSave => match self.runtime.dispatch(DesktopHostEvent::WindowCloseRequested { window_id, force: true }) {
                 Ok(outcome) => self.apply_close_outcome(Some(ctx), &outcome),
                 Err(err) => {
-                    self.quit_in_progress = false;
+                    self.lifecycle.quit_in_progress = false;
                     self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("window.close"))));
                 }
             },
             UnsavedCloseAction::Cancel => {
-                self.close_dialog_open = false;
-                self.quit_in_progress = false;
+                self.lifecycle.close_dialog_open = false;
+                self.lifecycle.quit_in_progress = false;
             }
         }
     }
@@ -242,15 +242,15 @@ impl CurveBookNativeApp {
         match self.runtime.dispatch(DesktopHostEvent::WindowCloseRequested { window_id, force: false }) {
             Ok(outcome) => self.apply_close_outcome(ctx, &outcome),
             Err(err) => {
-                self.quit_in_progress = false;
+                self.lifecycle.quit_in_progress = false;
                 self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("window.close"))));
             }
         }
     }
 
     pub(super) fn clear_pending_post_save_action_for(&mut self, window_id: DesktopWindowId) {
-        if self.pending_post_save_action.as_ref().is_some_and(|(wid, _)| *wid == window_id) {
-            self.pending_post_save_action = None;
+        if self.lifecycle.pending_post_save_action.as_ref().is_some_and(|(wid, _)| *wid == window_id) {
+            self.lifecycle.pending_post_save_action = None;
         }
     }
 
@@ -266,13 +266,13 @@ impl CurveBookNativeApp {
         match action {
             WriteConflictAction::Cancel => {
                 self.clear_pending_post_save_action_for(window_id);
-                self.quit_in_progress = false;
+                self.lifecycle.quit_in_progress = false;
             }
             WriteConflictAction::SaveAs => match self.handle_native_save(window_id, true) {
                 Ok(()) => self.maybe_resume_pending_post_save_action(ctx, window_id),
                 Err(err) => {
                     self.clear_pending_post_save_action_for(window_id);
-                    self.quit_in_progress = false;
+                    self.lifecycle.quit_in_progress = false;
                     self.set_window_status_banner(window_id, err);
                 }
             },
@@ -280,7 +280,7 @@ impl CurveBookNativeApp {
                 Ok(_) => self.maybe_resume_pending_post_save_action(ctx, window_id),
                 Err(err) => {
                     self.clear_pending_post_save_action_for(window_id);
-                    self.quit_in_progress = false;
+                    self.lifecycle.quit_in_progress = false;
                     self.set_window_status_banner(window_id, err);
                 }
             },
@@ -294,18 +294,18 @@ impl CurveBookNativeApp {
             return;
         }
         let still_dirty = self.runtime.window(window_id).map(|w| w.has_unsaved_changes()).unwrap_or(true);
-        let pending = if self.pending_post_save_action.as_ref().is_some_and(|(wid, _)| *wid == window_id) {
-            self.pending_post_save_action.take().map(|(_, action)| action)
+        let pending = if self.lifecycle.pending_post_save_action.as_ref().is_some_and(|(wid, _)| *wid == window_id) {
+            self.lifecycle.pending_post_save_action.take().map(|(_, action)| action)
         } else {
             None
         };
         if still_dirty {
-            self.quit_in_progress = false;
+            self.lifecycle.quit_in_progress = false;
             return;
         }
         match pending {
             Some(PendingPostSaveAction::CloseWindow { quit_in_progress }) => {
-                self.quit_in_progress = self.quit_in_progress || quit_in_progress;
+                self.lifecycle.quit_in_progress = self.lifecycle.quit_in_progress || quit_in_progress;
                 self.resume_window_close_after_save(ctx, window_id);
             }
             Some(PendingPostSaveAction::UnsavedPrompt(prompt_ctx)) => {
@@ -331,11 +331,11 @@ impl CurveBookNativeApp {
         let modal_open_before = self.window_has_blocking_modal(window_id);
         let hovered_paths: Vec<PathBuf> = hovered.iter().filter_map(|f| f.path.clone()).collect();
         if !hovered.is_empty() && !modal_open_before {
-            self.hovered_paths_active = true;
+            self.frame.hovered_paths_active = true;
             let _ = self.runtime.dispatch(DesktopHostEvent::FileHovered { window_id, paths: hovered_paths });
             acted = true;
-        } else if self.hovered_paths_active {
-            self.hovered_paths_active = false;
+        } else if self.frame.hovered_paths_active {
+            self.frame.hovered_paths_active = false;
             let _ = self.runtime.dispatch(DesktopHostEvent::FileHoverCancelled { window_id });
             acted = true;
         }
@@ -343,7 +343,7 @@ impl CurveBookNativeApp {
         if dropped.is_empty() {
             return acted;
         }
-        self.hovered_paths_active = false;
+        self.frame.hovered_paths_active = false;
         let _ = self.runtime.dispatch(DesktopHostEvent::FileHoverCancelled { window_id });
         if modal_open_before {
             self.set_window_notice(
@@ -410,7 +410,7 @@ impl CurveBookNativeApp {
     }
 
     pub(super) fn render_dnd_hover_overlay(&self, ui: &egui::Ui) {
-        if !self.hovered_paths_active || self.window_has_blocking_modal(self.active_window_id()) {
+        if !self.frame.hovered_paths_active || self.window_has_blocking_modal(self.active_window_id()) {
             return;
         }
         let ctx = ui.ctx();

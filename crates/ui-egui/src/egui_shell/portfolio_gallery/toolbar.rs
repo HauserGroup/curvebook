@@ -453,6 +453,7 @@ pub(super) fn render_gallery_batch_toolbar(ui: &mut egui::Ui, app: &UiApp, spec:
     let style_en = place_en && doc.graph_sheets.len() >= 2;
     let export_en = enabled && !selected_renderables.is_empty();
     let csv_en = enabled && !selected_data.is_empty();
+    let apply_pipe_en = csv_en && crate::dialogs_canvas::has_applicable_pipeline_pair(doc, Some(&selected_data));
     let dup_en = enabled && !selected_ordered.is_empty();
     let del_en = dup_en && !any_selected_frozen;
     let need_sel = Some(tr_or_fallback(locale, "gallery.batch.need_selection", "Select one or more sheets first"));
@@ -470,6 +471,7 @@ pub(super) fn render_gallery_batch_toolbar(ui: &mut egui::Ui, app: &UiApp, spec:
         CompareSplit,
         PlaceLayout,
         ApplyStyle,
+        ApplyPipeline,
         ExportFigure,
         Print,
         ExportCsv,
@@ -478,7 +480,7 @@ pub(super) fn render_gallery_batch_toolbar(ui: &mut egui::Ui, app: &UiApp, spec:
         Delete,
     }
 
-    let descriptors: [(BatchAction, GalleryBtnSpec<'_>); 9] = [
+    let descriptors: [(BatchAction, GalleryBtnSpec<'_>); 10] = [
         (
             BatchAction::CompareSplit,
             GalleryBtnSpec::new("gallery.batch.compare_split", tr(locale, "nav.ctx.compare_split"), split_en)
@@ -501,6 +503,12 @@ pub(super) fn render_gallery_batch_toolbar(ui: &mut egui::Ui, app: &UiApp, spec:
                     "gallery.batch.need_two_graphs",
                     "Requires a selected graph and at least 2 graphs in the project",
                 ))),
+        ),
+        (
+            BatchAction::ApplyPipeline,
+            GalleryBtnSpec::new("gallery.apply_pipeline", tr(locale, "gallery.batch.apply_pipeline"), apply_pipe_en)
+                .command("ui.applyPipeline.open")
+                .disabled_reason(Some(tr(locale, "gallery.batch.need_pipeline_donor"))),
         ),
         (
             BatchAction::ExportFigure,
@@ -583,6 +591,12 @@ pub(super) fn render_gallery_batch_toolbar(ui: &mut egui::Ui, app: &UiApp, spec:
                             intents.push(UiIntent::SetLauncherOpen { open: false });
                             intents.push_ui("ui.gallery.toggle", json!({ "open": false }));
                             intents.push_ui("ui.applyStyleFrom.open", json!({ "target_sheet_ids": target_ids }));
+                        }
+                        BatchAction::ApplyPipeline => {
+                            let target_ids: Vec<&str> = selected_data.iter().map(SheetId::as_str).collect();
+                            intents.push(UiIntent::SetLauncherOpen { open: false });
+                            intents.push_ui("ui.gallery.toggle", json!({ "open": false }));
+                            intents.push_ui("ui.applyPipeline.open", json!({ "target_sheet_ids": target_ids }));
                         }
                         BatchAction::ExportFigure => {
                             if let Some(first) = selected_renderables.first() {

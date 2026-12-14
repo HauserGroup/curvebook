@@ -1,7 +1,7 @@
 //! Axis scale mapping, guarded domain diagnostics, major/minor nice-tick computation,
 //! discontinuous multi-segment axes, frame presets, thresholds, legends, and annotations.
 
-mod annotations;
+pub(crate) mod annotations;
 pub mod bubble;
 pub(crate) mod direct_labels;
 pub(crate) mod label_layout;
@@ -14,8 +14,8 @@ use curvebook_palette::Rgba8;
 
 pub use crate::markers::ellipse_path;
 pub(crate) use annotations::{
-    AnnotationBudget, AutoLegendReserve, LegendPlacement, auto_legend_box_width_pt, auto_legend_reserve, draw_colorbar, parse_multiline_markup,
-    render_annotations_with_budget, render_legend_with_placement, right_gutter_for_guides,
+    AnnotationBudget, AutoLegendReserve, LegendPlacement, LegendReserveCanvas, auto_legend_box_width_pt, auto_legend_reserve, draw_colorbar,
+    parse_multiline_markup, render_annotations_with_budget, render_legend_with_placement, right_gutter_for_guides,
 };
 pub use annotations::{LegendEntry, draw_arrow, legend_entries_from_graph_spec, render_annotations, render_legend, summarize_warnings};
 pub use bubble::{
@@ -23,21 +23,20 @@ pub use bubble::{
 };
 pub use mapping::{AxisMapping, ErrorBarMappedPt, ScaleDiagnostics, scale_inverse, scale_transform};
 pub use position::{DodgedSlot, deterministic_beeswarm_offsets, dodge_cluster_slots, dodge_contingency_bars, dodge_span_interval, stack_intervals};
-#[cfg(test)]
-pub(crate) use segments::resolve_sample_segment_domain;
 pub use segments::{
     AutoRangeHeadroomPolicy, AxisBreakGap, AxisOrientation, ClippedSegmentPath, DEFAULT_AUTORANGE_HEADROOM, ResolvedAxis, ResolvedSegment,
     SegmentIntervalPt, SegmentedErrorBar, SegmentedPointMatch, segment_cell_rect, segment_has_manual_limits, segment_is_auto_range,
     split_polyline_across_segments,
 };
 pub(crate) use segments::{
-    clip_edge_for_area_top, clip_edge_to_segment_cell, clip_point_segment_for_area_top, clip_point_segment_to_rect,
-    resolve_exact_domain_with_warnings, sanitize_linear_range,
+    clip_edge_for_area_top, clip_edge_to_segment_cell, clip_point_segment_for_area_top, clip_point_segment_to_rect, sanitize_linear_range,
 };
+#[cfg(test)]
+pub(crate) use segments::{resolve_exact_domain_with_warnings, resolve_sample_segment_domain};
 pub(crate) use ticks::{
-    AdditionalXTickLayout, AdditionalYTickLayout, compute_additional_ticks_for_segments, compute_segment_major_ticks_with_labels,
-    compute_segment_tick_values, emit_additional_tick_gridline_segments, emit_additional_x_tick_primitives, emit_additional_y_tick_primitives,
-    format_scalar_clean, resolve_template_hooks_with_info, tick_span_offsets,
+    AdditionalXTickLayout, AdditionalYTickLayout, SegmentTickLabelSpec, compute_additional_ticks_for_segments,
+    compute_segment_major_ticks_with_labels, compute_segment_tick_values, emit_additional_tick_gridline_segments, emit_additional_x_tick_primitives,
+    emit_additional_y_tick_primitives, format_scalar_clean, resolve_template_hooks_with_info, tick_span_offsets,
 };
 pub use ticks::{
     AxisTick, CategoricalTick, ResolvedAdditionalTick, TickComputeConfig, TickKind, compute_additional_ticks, compute_axis_ticks,

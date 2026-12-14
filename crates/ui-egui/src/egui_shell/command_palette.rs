@@ -24,8 +24,8 @@ use crate::grid_view::ImportOriginKind;
 use crate::inspect::ZLayer;
 use crate::menus::format_shortcut_for_platform;
 use crate::search_engine::{
-    SearchRecents, SearchScopeFilter, UnifiedSearchAction, UnifiedSearchItem, UnifiedSearchKind, compute_ghost_completion, parse_scoped_query,
-    query_unified,
+    SearchRecents, SearchScopeFilter, UnifiedQueryCache, UnifiedSearchAction, UnifiedSearchItem, UnifiedSearchKind, compute_ghost_completion,
+    parse_scoped_query,
 };
 use crate::tr;
 
@@ -92,15 +92,6 @@ fn render_search_empty_state_with_quip(ui: &mut egui::Ui, tokens: &Tokens, quip:
     });
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PaletteQueryCacheKey {
-    query: String,
-    mutation_seq: u64,
-    locale: String,
-    active_sheet_id: Option<SheetId>,
-    recents: SearchRecents,
-}
-
 /// Persistent `egui_shell` state for the `Cmd/Ctrl+K` Command Palette overlay.
 ///
 /// Search text (`query`) and selection (`selected_index`) live solely on
@@ -109,31 +100,7 @@ struct PaletteQueryCacheKey {
 pub struct CommandPaletteEguiState {
     pub hovered_index: Option<usize>,
     pub just_opened: bool,
-    query_cache: Option<(PaletteQueryCacheKey, Arc<Vec<UnifiedSearchItem>>)>,
-}
-
-fn cached_query_unified(state: &mut CommandPaletteEguiState, app: &UiApp, query: &str, recents: &SearchRecents) -> Arc<Vec<UnifiedSearchItem>> {
-    let mutation_seq = app.mutation_seq();
-    let active_sheet_id = app.document().active_sheet_id.as_ref();
-    if let Some((key, items)) = state.query_cache.as_ref()
-        && key.query == query
-        && key.mutation_seq == mutation_seq
-        && key.locale == app.locale
-        && key.active_sheet_id.as_ref() == active_sheet_id
-        && &key.recents == recents
-    {
-        return Arc::clone(items);
-    }
-    let items = Arc::new(query_unified(app, query, 24, recents));
-    let key = PaletteQueryCacheKey {
-        query: query.to_owned(),
-        mutation_seq,
-        locale: app.locale.clone(),
-        active_sheet_id: active_sheet_id.cloned(),
-        recents: recents.clone(),
-    };
-    state.query_cache = Some((key, Arc::clone(&items)));
-    items
+    query_cache: UnifiedQueryCache,
 }
 
 /// Per-frame layout & backdrop capture report emitted by [`render_command_palette`].
@@ -203,7 +170,7 @@ pub fn render_command_palette(
 ) -> CommandPaletteFrameReport {
     let mut report = CommandPaletteFrameReport::default();
     let screen_rect = ctx.content_rect();
-    let scrim = if tokens.dark { Color32::from_black_alpha(150) } else { tokens.scrim };
+    let scrim = tokens.scrim;
 
     let backdrop_resp = egui::Area::new(Id::unique("egui_shell.palette.backdrop"))
         .fixed_pos(screen_rect.min)
@@ -245,7 +212,7 @@ pub fn render_command_palette(
         state.hovered_index = None;
     }
 
-    let mut items = cached_query_unified(state, app, &query, recents);
+    let mut items = state.query_cache.query(app, &query, 24, recents);
     report.match_count = items.len();
     clamp_palette_selection(&mut selected_index, state, items.len());
 
@@ -255,7 +222,7 @@ pub fn render_command_palette(
     let key_nav = consume_palette_keys(ctx, app, &mut query, &mut selected_index, &items, ghost_suffix.as_deref(), query_focused, intents);
     if key_nav.accepted_ghost {
         push_palette_query_patch(&query, intents);
-        items = cached_query_unified(state, app, &query, recents);
+        items = state.query_cache.query(app, &query, 24, recents);
         report.match_count = items.len();
         clamp_palette_selection(&mut selected_index, state, items.len());
     }
@@ -293,7 +260,7 @@ pub fn render_command_palette(
             }
             if query != prev_query {
                 push_palette_query_patch(&query, intents);
-                items = cached_query_unified(state, app, &query, recents);
+                items = state.query_cache.query(app, &query, 24, recents);
                 report.match_count = items.len();
                 selected_index = items.iter().position(|r| r.enabled).unwrap_or(0);
             }
@@ -317,19 +284,19 @@ pub fn render_command_palette(
                 },
             );
 
-            ui.add_space(4.0);
+            ui.add_space(tokens.metrics.space_xs);
             if render_palette_scope_pills(ui, &mut query, tokens, meta) {
                 push_palette_query_patch(&query, intents);
-                items = cached_query_unified(state, app, &query, recents);
+                items = state.query_cache.query(app, &query, 24, recents);
                 report.match_count = items.len();
                 selected_index = items.iter().position(|r| r.enabled).unwrap_or(0);
                 query_resp.request_focus();
             }
 
             ui.separator();
-            let footer_h = 34.0;
-            let list_h = (ui.available_height() - footer_h).max(54.0);
-            const PALETTE_ROW_H: f32 = 32.0;
+            let footer_h = tokens.metrics.panel_header_h + tokens.metrics.space_xxs;
+            let list_h = (ui.available_height() - footer_h).max(tokens.metrics.panel_header_h + tokens.metrics.space_xl + tokens.metrics.space_sm);
+            let palette_row_h = tokens.metrics.panel_header_h;
             ui.allocate_ui(Vec2::new(ui.available_width(), list_h), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if items.is_empty() {
@@ -338,16 +305,16 @@ pub fn render_command_palette(
                     let saved_scroll = super::ui_kit::apply_muted_scroll_visuals(ui, tokens);
                     egui::ScrollArea::vertical().id_salt("egui_shell.palette.scroll").auto_shrink([false, false]).show_rows(
                         ui,
-                        PALETTE_ROW_H,
+                        palette_row_h,
                         items.len(),
                         |ui, row_range| {
                             saved_scroll.restore(ui);
                             if key_nav.moved {
                                 #[allow(clippy::cast_precision_loss)]
-                                let y = ui.min_rect().top() + selected_index as f32 * PALETTE_ROW_H;
+                                let y = ui.min_rect().top() + selected_index as f32 * palette_row_h;
                                 let target = egui::Rect::from_min_size(
                                     egui::pos2(ui.min_rect().left(), y),
-                                    Vec2::new(ui.available_width().max(1.0), PALETTE_ROW_H),
+                                    Vec2::new(ui.available_width().max(1.0), palette_row_h),
                                 );
                                 ui.scroll_to_rect(target, Some(egui::Align::Center));
                             }
@@ -883,6 +850,7 @@ fn resolve_palette_dialog_engine_route(doc: &ProjectDocument, command_id: &str) 
             None => ui_route("ui.editParams.open", None),
         },
         "graph.applyStyleFrom" => ui_route("ui.applyStyleFrom.open", resolve_graph_sheet_id(doc)),
+        "sheet.applyPipeline" => ui_route("ui.applyPipeline.open", resolve_data_sheet_id(doc)),
         "layout.equalizeScaling" => ui_route("ui.layout.equalizeScaling.open", resolve_layout_sheet_id(doc)),
         "table.setVariableRole" | "table.recodeLevels" | "table.setCategoricalOrder" => match resolve_mv_sheet_id(doc) {
             Some(sheet_id) => Some(PaletteCommandRoute::DirectIntent(UiIntent::OpenManageVariables { sheet_id, column: None })),
@@ -1079,7 +1047,7 @@ mod unified_search_integration_tests {
     use crate::egui_shell::data_grid::DataGridScrollTarget;
     use crate::egui_shell::inspect_bridge::inspect_live_egui_snapshot;
     use crate::interaction::ViewportMetrics;
-    use crate::search_engine::{SearchRecents, UnifiedSearchAction, UnifiedSearchItem, UnifiedSearchKind};
+    use crate::search_engine::{SearchRecents, UnifiedSearchAction, UnifiedSearchItem, UnifiedSearchKind, query_unified};
     use curvebook_doc::{Cell, CellCoord, CellValue, TableArchetype};
 
     fn app_with_populated_data_sheet() -> Result<(UiApp, SheetId), String> {

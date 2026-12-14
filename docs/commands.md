@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 136
+Registered commands: 137
 
 ## Project & Files (`project`)
 
@@ -143,7 +143,7 @@ Registered commands: 136
 - **Menu:** `Edit/Paste Special/Paste Result Table`
 - **Summary:** Paste a live result or data table onto a graph annotation or multi-panel layout.
 - **Beginner note:** Places a formatted, auto-updating result table onto the selected graph or layout page.
-- **Parameters:** `bounds_pt` (any), `panel_id` (string|null), `selected_cols` (array|null), `selected_rows` (array|null), `source_sheet_id*` (string), `style` (object|null), `tab_id` (string|null), `target_sheet_id*` (string), `transpose` (boolean|null)
+- **Parameters:** `bounds_pt` (any), `panel_id` (string|null), `selected_cols` (array|null), `selected_rows` (array|null), `source_sheet_id*` (string), `style` (any), `tab_id` (string|null), `target_sheet_id*` (string), `transpose` (boolean|null)
 
 ### `edit.redo` — Redo
 
@@ -172,6 +172,14 @@ Registered commands: 136
 - **Summary:** Attach a collapsible Markdown floating note callout to any Data, Info, Analysis, Graph, or Layout sheet.
 - **Beginner note:** Adds a movable sticky note with Markdown text and color presets to the active sheet.
 - **Parameters:** `body_markdown` (string|null), `bounds_pt` (any), `fill_color` (any), `minimized` (boolean|null), `note_id` (string|null), `sheet_id*` (string)
+
+### `sheet.applyPipeline` — Apply Pipeline From
+
+- **Effects:** `MUTATES_DOCUMENT`
+- **Menu:** `Analyze/Apply Pipeline From`
+- **Summary:** Apply a donor table's live analyses, graphs, and optional layouts onto one or more already-populated data tables.
+- **Beginner note:** Repeats an existing table's analyses and styled graphs onto one or more populated data tables of the same type.
+- **Parameters:** `apply_analyses` (boolean|null), `apply_graphs` (boolean|null), `apply_layouts` (boolean|null), `donor_sheet_id*` (string), `prefix` (string|null), `replace_uninitialized_graphs` (boolean|null), `reset_manual_axis_limits` (boolean|null), `sheet_id` (string|null), `target_sheet_ids` (array|null)
 
 ### `sheet.clearOrigin` — Clear Origin Badge
 

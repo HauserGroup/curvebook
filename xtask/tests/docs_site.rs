@@ -167,6 +167,16 @@ fn run_xtask_fail(cwd: &Path, args: &[&str], needle: &str) -> Result<(), String>
     Ok(())
 }
 
+/// Overwrite guide sources with minimal Tier 2 stubs. Guides must exist (CB-1142), and stubs keep a
+/// stubbed `analyses.md` from leaving broken cross-page fragments.
+fn stub_guides(paths: impl IntoIterator<Item = PathBuf>) -> Result<(), String> {
+    for p in paths {
+        let title = p.file_stem().and_then(|s| s.to_str()).unwrap_or("Guide").to_owned();
+        fs::write(&p, format!("# {title}\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\nRef.\n")).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 fn collect_html_map(base: &Path) -> Result<BTreeMap<String, String>, String> {
     let (mut files, mut map) = (Vec::new(), BTreeMap::new());
     collect_rel_files(base, base, &mut files)?;
@@ -252,7 +262,7 @@ fn docs_site_check_passes_and_output_is_deterministic() -> Result<(), String> {
 }
 
 #[test]
-fn docs_site_check_passes_with_absent_and_partial_analyses_md() -> Result<(), String> {
+fn docs_site_check_rejects_absent_and_accepts_partial_analyses_md() -> Result<(), String> {
     let root = workspace_root()?;
     let sb = ScratchDir::new(&root, "partial")?;
     SimRepoTemplate::shared()?.materialize_into(&sb.path)?;
@@ -266,11 +276,11 @@ fn docs_site_check_passes_with_absent_and_partial_analyses_md() -> Result<(), St
     if analyses_dir.exists() {
         fs::remove_dir_all(&analyses_dir).map_err(|e| e.to_string())?;
     }
-    run_xtask_ok(&sb.path, &["docs-site", "--sitemap"])?;
+    // CB-1142: a missing guide source fails the build instead of publishing a placeholder page.
     let out1 = ScratchDir::new(&root, "absent-out")?;
-    run_xtask_ok(&sb.path, &["docs-site", "--check", "--output", out1.path.to_str().ok_or("utf8")?])?;
-    let az1 = fs::read_to_string(out1.path.join("az-index.html")).map_err(|e| e.to_string())?;
-    assert!(az1.contains("registry/tables.html#analysis-kind-two-group-comparison") && !az1.contains("analyses.html#analysis-two-group-comparison"));
+    run_xtask_fail(&sb.path, &["docs-site", "--check", "--output", out1.path.to_str().ok_or("utf8")?], "required Markdown source")?;
+    SimRepoTemplate::shared()?.materialize_into(&sb.path)?;
+    stub_guides(std::iter::once(sb.path.join("docs/reference/fitting.md")).chain(sorted_entries(&analyses_dir)?))?;
 
     fs::write(
         sb.path.join("docs/reference/analyses.md"),
@@ -374,10 +384,7 @@ fn docs_site_release_snapshot_pages_stage_and_negative_gates() -> Result<(), Str
     ] {
         analyses.push_str(&format!("## {slug} {{#analysis-{slug}}}\n\nRef.\n\n"));
     }
-    let analyses_dir = ref_dir.join("analyses");
-    if analyses_dir.exists() {
-        fs::remove_dir_all(&analyses_dir).map_err(|e| e.to_string())?;
-    }
+    stub_guides(sorted_entries(&ref_dir.join("analyses"))?)?;
     fs::write(ref_dir.join("analyses.md"), analyses).map_err(|e| e.to_string())?;
 
     for args in [

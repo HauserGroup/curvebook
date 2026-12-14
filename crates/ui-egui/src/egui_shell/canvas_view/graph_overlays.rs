@@ -81,6 +81,7 @@ pub(super) fn render_graph_hud_overlays(
         tokens,
         enabled: ctx_in.enabled,
         is_secondary_split: ctx_in.is_secondary_split,
+        preserve_inline_text_session: ctx_in.preserve_inline_text_session,
     };
     let (ann_claimed_click, ann_opened_ctx_menu) = render_graph_embedded_objects(ui, &canvas_ov, gs, scene, state, meta, intents);
     if ctx_in.enabled && !ann_claimed_click && canvas_resp.clicked() {
@@ -373,12 +374,6 @@ pub(super) fn should_show_km_track(gs: &GraphSheet) -> bool {
     gs.spec.kind == GraphKind::Survival && gs.spec.survival_number_at_risk
 }
 
-#[cfg(test)]
-#[derive(Debug, Clone)]
-pub(super) struct KmCohortRiskRow {
-    pub(super) counts: Vec<usize>,
-}
-
 fn render_km_number_at_risk_track(
     ui: &mut egui::Ui,
     ov: &GraphOverlayCtx<'_>,
@@ -472,45 +467,6 @@ fn km_cohort_count(gs: &GraphSheet, doc: &ProjectDocument) -> usize {
         Some(curvebook_doc::TableArchetype::Survival(surv)) => surv.cohorts.len(),
         _ => 0,
     }
-}
-
-#[cfg(test)]
-pub(super) fn build_km_risk_rows(gs: &GraphSheet, doc: &ProjectDocument, ticks: &[(f64, f64)]) -> Vec<KmCohortRiskRow> {
-    let mut out = Vec::new();
-    let ds_opt = doc.data_sheet(&gs.spec.primary_source_sheet_id);
-    let Some(ds) = ds_opt else {
-        return out;
-    };
-    if let curvebook_doc::TableArchetype::Survival(surv) = &ds.archetype {
-        for (c_idx, cohort) in surv.cohorts.iter().enumerate() {
-            let times: Vec<f64> = match surv.cohort_observations(c_idx) {
-                Ok(obs) => obs.into_iter().map(|o| o.time).filter(|v| v.is_finite()).collect(),
-                Err(_) => (0..surv.row_count())
-                    .filter_map(|row| {
-                        let time_cell = surv.times.get(row)?;
-                        if time_cell.excluded || time_cell.is_empty() {
-                            return None;
-                        }
-                        let t = time_cell.active_number().filter(|&v| v.is_finite() && v >= 0.0)?;
-                        let status_cell = cohort.cells.get(row).and_then(|subs| subs.first())?;
-                        if status_cell.excluded || status_cell.is_empty() {
-                            return None;
-                        }
-                        let code_f = status_cell.active_number()?;
-                        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-                        let valid_code = code_f.fract() == 0.0 && code_f >= (i64::MIN as f64) && code_f <= (i64::MAX as f64) && {
-                            let code = code_f as i64;
-                            code == surv.event_code || code == surv.censored_code
-                        };
-                        valid_code.then_some(t)
-                    })
-                    .collect(),
-            };
-            let counts = ticks.iter().map(|&(t_val, _)| times.iter().filter(|&&t| t >= t_val - 1e-9).count()).collect();
-            out.push(KmCohortRiskRow { counts });
-        }
-    }
-    out
 }
 
 fn render_live_tex_equations(
@@ -1038,10 +994,16 @@ pub(super) fn render_inline_canvas_text_editor(
         })
         .inner;
 
+    let keep_open_for_toolbar = ov.preserve_inline_text_session || intents.has_pending_text_style_command();
+
     if !composing && output.response.changed() {
         session.sync_plain_text(&display_buf);
     }
-    if !composing && let Some(cc_range) = output.state.cursor.char_range() {
+    if !was_just_opened
+        && !composing
+        && !keep_open_for_toolbar
+        && let Some(cc_range) = output.state.cursor.char_range()
+    {
         session.set_selection_chars(cc_range.secondary.index.into(), cc_range.primary.index.into());
     }
 
@@ -1066,6 +1028,12 @@ pub(super) fn render_inline_canvas_text_editor(
 
     if session.needs_focus || strip_interacted || routed_ime_or_clipboard {
         output.response.request_focus();
+        let (anchor_chars, caret_chars) = session.selection_chars();
+        let mut te_state = output.state;
+        te_state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(anchor_chars), egui::text::CCursor::new(caret_chars))));
+        te_state.store(ui.ctx(), output.response.id);
         session.needs_focus = false;
         ui.ctx().request_repaint();
     }
@@ -1088,7 +1056,12 @@ pub(super) fn render_inline_canvas_text_editor(
             ui.ctx().request_repaint();
         }
         InlineTextOutcome::Continue => {
-            if !was_just_opened && !strip_interacted && !state.inline_symbol_popover_open && output.response.lost_focus() {
+            if !was_just_opened
+                && !strip_interacted
+                && !state.inline_symbol_popover_open
+                && !keep_open_for_toolbar
+                && (output.response.lost_focus() || !output.response.has_focus())
+            {
                 if let Some(finished) = state.inline_text_session.take()
                     && let Some(intent) = finished.commit_intent(Some(gs))
                 {

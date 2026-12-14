@@ -415,13 +415,7 @@ fn render_cite_copy_block(ui: &mut Ui, app: &UiApp, spec: CiteCopyBlock<'_>, tok
             );
             FormCtx::modal(ui, tokens, meta).record_if_visible(
                 &edit_resp,
-                spec.text_widget_id,
-                "textbox",
-                spec.heading,
-                None,
-                Some(json!(spec.content)),
-                true,
-                None,
+                crate::egui_shell::FrameInspectEntryInput::new(spec.text_widget_id, "textbox", spec.heading).value(Some(json!(spec.content))),
             );
         });
 }

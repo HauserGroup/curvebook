@@ -29,26 +29,15 @@ pub(crate) fn render_raster_image_with_bounds(img: &mut RasterImage, prim: &Scen
     }
 
     let vis = RectPt::from(vis_doc);
+    let aabb = crate::rotated_cropped_aabb_pt(bounds, vis, prim.rotation_deg);
     let cx = bounds.x + 0.5 * bounds.width;
     let cy = bounds.y + 0.5 * bounds.height;
     let (sin_t, cos_t) = prim.rotation_deg.to_radians().sin_cos();
 
-    let mut min_px = f64::INFINITY;
-    let mut min_py = f64::INFINITY;
-    let mut max_px = f64::NEG_INFINITY;
-    let mut max_py = f64::NEG_INFINITY;
-    for vx in [vis.x, vis.right()] {
-        for vy in [vis.y, vis.bottom()] {
-            let dx = vx - cx;
-            let dy = vy - cy;
-            let wx = cx + dx * cos_t - dy * sin_t;
-            let wy = cy + dx * sin_t + dy * cos_t;
-            min_px = min_px.min(wx * sx);
-            max_px = max_px.max(wx * sx);
-            min_py = min_py.min(wy * sy);
-            max_py = max_py.max(wy * sy);
-        }
-    }
+    let min_px = aabb.x * sx;
+    let max_px = aabb.right() * sx;
+    let min_py = aabb.y * sy;
+    let max_py = aabb.bottom() * sy;
 
     let x_lo = (min_px.max(clip.min_x).floor() as i64).clamp_or_lo(0, i64::from(img.width_px)) as u32;
     let x_hi = (max_px.min(clip.max_x).ceil() as i64).clamp_or_lo(0, i64::from(img.width_px)) as u32;

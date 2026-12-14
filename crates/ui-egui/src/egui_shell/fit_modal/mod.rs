@@ -25,7 +25,8 @@ use crate::modal_predicates::ControlEnablement;
 use super::form_ctx::FormCtx;
 use super::inspect_bridge::ModalCaptureReport;
 use super::stat_anova_modal::{ClippedTextSpec, render_selectable_status_text};
-use super::stats_modals::{Wave4ModalShell, show_wave4_modal};
+use super::stats_modals::{AnalysisModalHost, dispatch_analysis_param_footer, render_x_scale_warning_banner, show_analysis_modal};
+use super::ui_kit::ModalShellSpec;
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 pub(crate) use helpers::collect_sheet_active_x_values;
@@ -35,8 +36,8 @@ pub use output::{FitCiChoice, fit_ci_hover_help};
 use compare::render_fit_compare_tab;
 use constrain_initial::{render_fit_constrain_tab, render_fit_initial_tab};
 use helpers::{
-    clear_fit_parameter_drafts, compute_fit_alerts, edit_fit_draft, resolve_fit_source_sheet, resolve_parameter_names, sync_fit_modal_state,
-    sync_summary_parameter_for_fit,
+    FitSyncCtx, clear_fit_parameter_drafts, compute_fit_alerts, edit_fit_draft, resolve_fit_source_sheet, resolve_parameter_names,
+    sync_fit_modal_state, sync_summary_parameter_for_fit,
 };
 use model_data::{FitModelTabCtx, render_fit_data_tab, render_fit_model_tab};
 use output::render_fit_output_tab;
@@ -170,11 +171,15 @@ pub(crate) struct DslCompileSummary {
 /// Last DSL compile keyed by source text, so the same draft is compiled once instead of 3-4x per frame.
 pub(crate) type DslCompileCache = Option<(String, Result<DslCompileSummary, String>)>;
 
-/// Memoized initial-guess heuristics keyed by `(mutation_seq, sheet, fit spec)` (`CB-1046`).
+/// Memoized initial-guess heuristics keyed by `(mutation_seq, sheet, analysed data selection, fit spec)`
+/// (`CB-1046`). The data selection is part of the key because pending-create sessions share one draft
+/// id and the Analyze dialog's sheet / data-set choice does not bump `mutation_seq` (`CB-1153`).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct InitialGuessCache {
     pub mutation_seq: u64,
     pub result_sheet_id: SheetId,
+    pub source_sheet_id: Option<SheetId>,
+    pub selected_data_sets: Vec<usize>,
     pub nl: NonlinearFitSpec,
     pub has_data: bool,
     pub heuristic_vals: Vec<f64>,
@@ -242,6 +247,7 @@ pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.weight_advanced_open = false;
     state.inline_hook_param = None;
     state.dose_response_x_scale_cache = None;
+    state.initial_guess_cache = None;
 }
 
 pub(super) fn builtin_catalog() -> &'static [EquationCatalogEntry] {
@@ -284,7 +290,11 @@ pub fn render_fit_modal(
         return ModalCaptureReport::default();
     };
 
-    sync_fit_modal_state(result_sheet_id, doc, &app.canvas_dialogs.edit_params, spec, nl, &app.locale_preset, state, intents);
+    sync_fit_modal_state(
+        FitSyncCtx { result_sheet_id, doc, ep: &app.canvas_dialogs.edit_params, spec, nl, preset: &app.locale_preset },
+        state,
+        intents,
+    );
     let is_mv = resolve_fit_source_sheet(doc, spec).is_some_and(|ds| matches!(ds.archetype, TableArchetype::MultipleVariables(_)));
     let mut tabs = Vec::with_capacity(8);
     if is_mv {
@@ -331,22 +341,12 @@ pub fn render_fit_modal(
     let compact_footer = (ctx.content_rect().width() - 48.0).min(796.0) < 640.0;
     let wants_kb_before = ctx.egui_wants_keyboard_input();
 
-    let capture = show_wave4_modal(
-        ctx,
-        tokens,
-        meta,
-        intents,
-        state,
-        Wave4ModalShell {
-            widget_id: "dialog.nonlinear_fit",
-            title: tr(locale, "fit.modal.title"),
-            subtitle_or_banner: Some(&banner),
-            banner_widget_id: "edit.resolved_test_banner",
-            max_width_pt: 820.0,
-            max_height_pt: 580.0,
-            use_body_scroll: false,
-            footer_reserve_pt: if compact_footer { 78.0 } else { 42.0 },
-        },
+    let capture = show_analysis_modal(
+        AnalysisModalHost { ctx, tokens, meta, intents, state },
+        ModalShellSpec::analysis_dialog(ctx, "dialog.nonlinear_fit", tr(locale, "fit.modal.title"), 820.0, 580.0)
+            .with_banner(Some(&banner), "edit.resolved_test_banner")
+            .with_body_scroll(false)
+            .with_footer_reserve(if compact_footer { 78.0 } else { 42.0 }),
         |ui, state, meta, intents| {
             ui.add_space(tokens.metrics.space_xs);
             let tab_ids: Vec<String> = tabs.iter().map(|tab| format!("fit.tab.{}", tab.slug())).collect();
@@ -362,58 +362,27 @@ pub fn render_fit_modal(
                 state.active_tab = tab;
                 intents.push(UiIntent::SetEditParamsActiveTab { tab: tab.slug().into() });
             }
-            let form = FormCtx::modal(ui, tokens, meta);
-            if let Some(warn) = &log_x_warning {
-                form.ui.add_space(4.0);
-                egui::Frame::NONE
-                    .fill(tokens.panel_bg)
-                    .stroke(Stroke::new(1.0, tokens.warning))
-                    .corner_radius(egui::CornerRadius::same(4))
-                    .inner_margin(Vec2::new(8.0, 5.0))
-                    .show(form.ui, |ui| {
-                        let mut frame_form = FormCtx::modal(ui, tokens, form.meta);
-                        let is_log_model = curvebook_fit::is_log_x_equation_id(&nl.equation_id);
-                        let alt_name = warn
-                            .suggested_equation_id
-                            .as_deref()
-                            .map(|alt_id| builtin_catalog().iter().find(|e| e.id == alt_id).map_or_else(|| alt_id.to_owned(), |e| e.name.clone()));
-                        let msg = if let Some(ref name) = alt_name {
-                            if is_log_model {
-                                format!("X-scale mismatch: {} Suggested non-log counterpart: {name}.", warn.reason)
-                            } else {
-                                format!("X-scale mismatch: {} Suggested log-transformed counterpart: {name}.", warn.reason)
-                            }
-                        } else {
-                            format!("X-scale mismatch: {} Transform X to log10(X) before fitting this log-X model.", warn.reason)
-                        };
-                        render_selectable_status_text(
-                            frame_form.ui,
-                            frame_form.meta,
-                            ClippedTextSpec {
-                                widget_id: "fit.warning.log_x_scale",
-                                role: "status",
-                                text: &msg,
-                                font_size: tokens.metrics.font_ui_small_pt,
-                                color: tokens.warning,
-                                z_layer: ZLayer::ModalDialog,
-                                tooltip: Some(&msg),
-                                record_meta: true,
-                            },
-                        );
-                        if let (Some(alt_id), Some(name)) = (&warn.suggested_equation_id, &alt_name) {
-                            let switch_wid = if is_log_model { "fit.warning.switch_non_log" } else { "fit.warning.switch_log" };
-                            if frame_form.modal_seg_btn(switch_wid, &format!("Switch to {name}"), false, &ControlEnablement::enabled()) {
-                                edit_fit_draft(spec, intents, |fit| {
-                                    fit.equation_id = alt_id.clone();
-                                    fit.custom_dsl = None;
-                                    fit.parameter_rules.clear();
-                                    sync_summary_parameter_for_fit(fit);
-                                });
-                                state.custom_dsl_enabled = false;
-                                clear_fit_parameter_drafts(state);
-                            }
-                        }
-                    });
+            let mut form = FormCtx::modal(ui, tokens, meta);
+            if let Some(warn) = &log_x_warning
+                && let Some(alt_id) = render_x_scale_warning_banner(
+                    &mut form,
+                    &nl.equation_id,
+                    &warn.reason,
+                    warn.suggested_equation_id.as_deref(),
+                    "fit.warning.log_x_scale",
+                    "fit.warning.switch_non_log",
+                    "fit.warning.switch_log",
+                    true,
+                )
+            {
+                edit_fit_draft(spec, intents, |fit| {
+                    fit.equation_id = alt_id;
+                    fit.custom_dsl = None;
+                    fit.parameter_rules.clear();
+                    sync_summary_parameter_for_fit(fit);
+                });
+                state.custom_dsl_enabled = false;
+                clear_fit_parameter_drafts(state);
             }
             if !alerts.is_empty() {
                 form.ui.add_space(4.0);
@@ -467,7 +436,7 @@ pub fn render_fit_modal(
                         FitModalTab::InitialValues => render_fit_initial_tab(ui, &tab_ctx, state, tokens, meta, intents),
                         FitModalTab::Range => render_fit_range_tab(ui, &tab_ctx, state, tokens, meta, intents),
                         FitModalTab::Weight => render_fit_weight_tab(ui, &tab_ctx, locale, state, tokens, meta, intents),
-                        FitModalTab::Output => render_fit_output_tab(ui, spec, nl, locale, state, tokens, meta, intents),
+                        FitModalTab::Output => render_fit_output_tab(ui, &tab_ctx, locale, state, tokens, meta, intents),
                     }
                 });
             saved_scroll.restore(ui);
@@ -481,18 +450,7 @@ pub fn render_fit_modal(
                 ok_enablement: commit_en.clone(),
                 apply_enablement: commit_en.clone(),
             };
-            match super::ui_kit::render_analysis_param_footer(ui, tokens, meta, &footer_spec) {
-                super::ui_kit::AnalysisParamFooterAction::None | super::ui_kit::AnalysisParamFooterAction::ToggleMethodReference => {}
-                super::ui_kit::AnalysisParamFooterAction::Cancel => {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                }
-                super::ui_kit::AnalysisParamFooterAction::Apply => {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("apply") });
-                }
-                super::ui_kit::AnalysisParamFooterAction::Commit => {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-                }
-            }
+            dispatch_analysis_param_footer(ui, tokens, meta, &footer_spec, None, intents);
         },
     );
 

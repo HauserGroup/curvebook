@@ -18,7 +18,7 @@ use super::{ControlCallError, map_ui_err};
 #[cfg(test)]
 pub(super) use sheet_dialogs::dispatch_ui_edit_params_open;
 pub(super) use sheet_dialogs::{active_dialog_name, lookup_sheet_dialog};
-pub(crate) use text_and_analyze::has_selected_text_annotation;
+pub(crate) use text_and_analyze::{SelectedTextToolbarState, selected_text_toolbar_state, selected_text_toolbar_state_with_views};
 pub(super) use view_toggles::{active_pane_name, physical_unit_name, theme_mode_name};
 pub(crate) use view_toggles::{collect_downstream_sheets_in_nav_order, open_graph_inspector_direct, resolve_source_sheet_for};
 
@@ -51,6 +51,7 @@ pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHan
         "ui.table.openFormulaBar" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_open_formula_bar(app, p))),
         "ui.result.appendClusterColumn" => Some(table_and_graph::dispatch_ui_append_cluster_column),
         "ui.applyStyleFrom.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_apply_style_from_open(app, p))),
+        "ui.applyPipeline.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_apply_pipeline_open(app, p))),
         "ui.graph.updateFigureStyle" => Some(|app, p| {
             let mut params = if p.is_object() { p.clone() } else { json!({}) };
             if let Some(obj) = params.as_object_mut()

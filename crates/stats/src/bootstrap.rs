@@ -121,31 +121,31 @@ pub struct BootstrapDistributionResult {
 }
 
 /// Bundle of two-group bootstrap confidence intervals and density curves for location and effect-size contrasts.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TwoGroupBootstrapDistributions {
     /// Bootstrap CI + density for the mean difference.
-    pub mean_difference: Result<BootstrapDistributionResult, String>,
+    pub mean_difference: Result<BootstrapDistributionResult, StatsError>,
     /// Bootstrap CI + density for the median difference.
-    pub median_difference: Result<BootstrapDistributionResult, String>,
+    pub median_difference: Result<BootstrapDistributionResult, StatsError>,
     /// Bootstrap CI + density for Hedges' *g* / `g_z`.
-    pub hedges_g: Result<BootstrapDistributionResult, String>,
+    pub hedges_g: Result<BootstrapDistributionResult, StatsError>,
     /// Bootstrap CI + density for Cliff's *delta* (`None` for paired designs).
-    pub cliffs_delta: Option<Result<BootstrapDistributionResult, String>>,
+    pub cliffs_delta: Option<Result<BootstrapDistributionResult, StatsError>>,
     /// Specification used (`method`, `resamples`, `seed`).
     pub spec: BootstrapCiSpec,
 }
 
 /// Bundle of two-group bootstrap confidence intervals for location and effect-size contrasts.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TwoGroupBootstrapSummary {
     /// Bootstrap CI for the mean difference `mean(A) - mean(B)` (or `mean(A - B)` when paired).
-    pub mean_difference: Result<BootstrapCiResult, String>,
+    pub mean_difference: Result<BootstrapCiResult, StatsError>,
     /// Bootstrap CI for the median difference `median(A) - median(B)` (or `median(A - B)` when paired).
-    pub median_difference: Result<BootstrapCiResult, String>,
+    pub median_difference: Result<BootstrapCiResult, StatsError>,
     /// Bootstrap CI for Hedges' small-sample bias-corrected *g* (unpaired `g` or paired `g_z`).
-    pub hedges_g: Result<BootstrapCiResult, String>,
+    pub hedges_g: Result<BootstrapCiResult, StatsError>,
     /// Bootstrap CI for Cliff's dominance *delta* (unpaired two-group comparisons; `None` for paired designs).
-    pub cliffs_delta: Option<Result<BootstrapCiResult, String>>,
+    pub cliffs_delta: Option<Result<BootstrapCiResult, StatsError>>,
     /// Specification used (`method`, `resamples`, `seed`).
     pub spec: BootstrapCiSpec,
 }
@@ -625,21 +625,26 @@ where
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+struct TwoSampleBootstrapOpts<'a> {
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+    want_density: bool,
+    cancelled: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
 fn bootstrap_ci_two_sample_core<F, J>(
     group_a: &[f64],
     group_b: &[f64],
-    confidence: ConfidenceLevel,
-    spec: BootstrapCiSpec,
+    opts: TwoSampleBootstrapOpts<'_>,
     mut stat: F,
     jackknife_accel: J,
-    want_density: bool,
-    cancelled: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<(BootstrapCiResult, Option<BootstrapDensityCurve>), crate::CancellableStatsError>
 where
     F: FnMut(&mut [f64], &mut [f64]) -> Result<f64, StatsError>,
     J: FnOnce(&[f64], &[f64]) -> Result<f64, StatsError>,
 {
+    let TwoSampleBootstrapOpts { confidence, spec, want_density, cancelled } = opts;
     if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
         return Err(crate::CancellableStatsError::Cancelled);
     }
@@ -721,7 +726,13 @@ where
     F: FnMut(&mut [f64], &mut [f64]) -> Result<f64, StatsError>,
     J: FnOnce(&[f64], &[f64]) -> Result<f64, StatsError>,
 {
-    match bootstrap_ci_two_sample_core(group_a, group_b, confidence, spec, stat, jackknife_accel, false, None) {
+    match bootstrap_ci_two_sample_core(
+        group_a,
+        group_b,
+        TwoSampleBootstrapOpts { confidence, spec, want_density: false, cancelled: None },
+        stat,
+        jackknife_accel,
+    ) {
         Ok((ci, _)) => Ok(ci),
         Err(crate::CancellableStatsError::Stats(e)) => Err(e),
         Err(crate::CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "bootstrap_cancelled" }),
@@ -1291,11 +1302,21 @@ fn derive_bootstrap_sub_seed(base_seed: u64, offset: u64) -> u64 {
 
 fn dist_result_cancellable(
     res: Result<(BootstrapCiResult, Option<BootstrapDensityCurve>), crate::CancellableStatsError>,
-) -> Result<Result<BootstrapDistributionResult, String>, crate::CancellableStatsError> {
+) -> Result<Result<BootstrapDistributionResult, StatsError>, crate::CancellableStatsError> {
     match res {
         Ok((ci, density)) => Ok(Ok(BootstrapDistributionResult { ci, density })),
-        Err(crate::CancellableStatsError::Stats(e)) => Ok(Err(e.to_string())),
+        Err(crate::CancellableStatsError::Stats(e)) => Ok(Err(e)),
         Err(crate::CancellableStatsError::Cancelled) => Err(crate::CancellableStatsError::Cancelled),
+    }
+}
+
+fn unwrap_non_cancelled_ci(
+    res: Result<(BootstrapCiResult, Option<BootstrapDensityCurve>), crate::CancellableStatsError>,
+) -> Result<BootstrapCiResult, StatsError> {
+    match res {
+        Ok((ci, _)) => Ok(ci),
+        Err(crate::CancellableStatsError::Stats(e)) => Err(e),
+        Err(crate::CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "bootstrap_cancelled" }),
     }
 }
 
@@ -1312,8 +1333,7 @@ fn unpaired_effect_dist_raw(
         EstimationEffectSize::MeanDifference => bootstrap_ci_two_sample_core(
             group_a,
             group_b,
-            confidence,
-            spec,
+            TwoSampleBootstrapOpts { confidence, spec, want_density, cancelled },
             |a, b| two_group_mean_diff_stat(a, b),
             |ga, gb| {
                 let mb = SummaryMoments::from_slice(gb)?.mean;
@@ -1322,14 +1342,16 @@ fn unpaired_effect_dist_raw(
                 let jack_b: Vec<f64> = jackknife_one_sample_means(gb)?.into_iter().map(|m| ma - m).collect();
                 bca_two_sample_acceleration_partial(&jack_a, &jack_b)
             },
-            want_density,
-            cancelled,
         ),
         EstimationEffectSize::MedianDifference => bootstrap_ci_two_sample_core(
             group_a,
             group_b,
-            confidence,
-            BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 1), ..spec },
+            TwoSampleBootstrapOpts {
+                confidence,
+                spec: BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 1), ..spec },
+                want_density,
+                cancelled,
+            },
             |a, b| Ok(median_in_place(a)? - median_in_place(b)?),
             |ga, gb| {
                 let med_a = sample_median_stat(ga)?;
@@ -1338,28 +1360,30 @@ fn unpaired_effect_dist_raw(
                 let jack_b: Vec<f64> = jackknife_one_sample_medians(gb).into_iter().map(|m| med_a - m).collect();
                 bca_two_sample_acceleration_partial(&jack_a, &jack_b)
             },
-            want_density,
-            cancelled,
         ),
         EstimationEffectSize::HedgesG => bootstrap_ci_two_sample_core(
             group_a,
             group_b,
-            confidence,
-            BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 2), ..spec },
+            TwoSampleBootstrapOpts {
+                confidence,
+                spec: BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 2), ..spec },
+                want_density,
+                cancelled,
+            },
             |a, b| two_group_hedges_g_stat(a, b),
             jackknife_two_group_hedges_g_accel,
-            want_density,
-            cancelled,
         ),
         EstimationEffectSize::CliffsDelta => bootstrap_ci_two_sample_core(
             group_a,
             group_b,
-            confidence,
-            BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 3), ..spec },
+            TwoSampleBootstrapOpts {
+                confidence,
+                spec: BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 3), ..spec },
+                want_density,
+                cancelled,
+            },
             |a, b| cliffs_delta_in_place(a, b),
             jackknife_two_group_cliffs_delta_accel,
-            want_density,
-            cancelled,
         ),
     }
 }
@@ -1465,6 +1489,8 @@ pub fn bootstrap_two_group_unpaired_with_distributions_cancellable(
     cancelled: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<TwoGroupBootstrapDistributions, crate::CancellableStatsError> {
     validate_bootstrap_spec(spec)?;
+    validate_finite_slice(group_a)?;
+    validate_finite_slice(group_b)?;
     let mean_difference =
         dist_result_cancellable(unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::MeanDifference, true, cancelled))?;
     let median_difference = dist_result_cancellable(unpaired_effect_dist_raw(
@@ -1537,20 +1563,15 @@ pub fn bootstrap_two_group_unpaired(
     spec: BootstrapCiSpec,
 ) -> Result<TwoGroupBootstrapSummary, StatsError> {
     validate_bootstrap_spec(spec)?;
-    let mean_difference = unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::MeanDifference, false, None)
-        .map(|(ci, _)| ci)
-        .map_err(|e| e.to_string());
-    let median_difference = unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::MedianDifference, false, None)
-        .map(|(ci, _)| ci)
-        .map_err(|e| e.to_string());
-    let hedges_g = unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::HedgesG, false, None)
-        .map(|(ci, _)| ci)
-        .map_err(|e| e.to_string());
-    let cliffs_delta = Some(
-        unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::CliffsDelta, false, None)
-            .map(|(ci, _)| ci)
-            .map_err(|e| e.to_string()),
-    );
+    validate_finite_slice(group_a)?;
+    validate_finite_slice(group_b)?;
+    let mean_difference =
+        unwrap_non_cancelled_ci(unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::MeanDifference, false, None));
+    let median_difference =
+        unwrap_non_cancelled_ci(unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::MedianDifference, false, None));
+    let hedges_g = unwrap_non_cancelled_ci(unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::HedgesG, false, None));
+    let cliffs_delta =
+        Some(unwrap_non_cancelled_ci(unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::CliffsDelta, false, None)));
     Ok(TwoGroupBootstrapSummary { mean_difference, median_difference, hedges_g, cliffs_delta, spec })
 }
 
@@ -1570,14 +1591,11 @@ pub fn bootstrap_two_group_paired(
         return Err(StatsError::DimensionMismatch { expected: group_a.len(), actual: group_b.len() });
     }
     let diffs: Vec<f64> = group_a.iter().zip(group_b.iter()).map(|(&x, &y)| x - y).collect();
-    let mean_difference = paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::MeanDifference, false, None)
-        .map(|(ci, _)| ci)
-        .map_err(|e| e.to_string());
-    let median_difference = paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::MedianDifference, false, None)
-        .map(|(ci, _)| ci)
-        .map_err(|e| e.to_string());
-    let hedges_g =
-        paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::HedgesG, false, None).map(|(ci, _)| ci).map_err(|e| e.to_string());
+    let mean_difference =
+        unwrap_non_cancelled_ci(paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::MeanDifference, false, None));
+    let median_difference =
+        unwrap_non_cancelled_ci(paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::MedianDifference, false, None));
+    let hedges_g = unwrap_non_cancelled_ci(paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::HedgesG, false, None));
     Ok(TwoGroupBootstrapSummary { mean_difference, median_difference, hedges_g, cliffs_delta: None, spec })
 }
 

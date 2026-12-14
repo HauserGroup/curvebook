@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::rust_lex::{
-    CfgTestSubmoduleCache, StrippedRust, find_fn_body_braces, find_matching_delim, is_ident_byte, strip_non_prod_rust_both as strip_non_prod_rust,
+    CfgTestSubmoduleCache, StrippedRust, find_fn_body_braces, find_matching_delim, is_ident_byte, skip_ws, split_top_level_delim,
+    strip_non_prod_rust_both as strip_non_prod_rust, strip_trailing_as_cast, unwrap_outer_parens,
 };
 use crate::scan_util::{
     TomlEntry, TomlVal, WordBoundary, contains_bounded_span, decode_scannable_text, extract_rust_string_literals, has_common_binary_magic,
@@ -13,10 +14,17 @@ use crate::scan_util::{
     walk_file_paths, walk_rel_files, words_has,
 };
 
-const ALLOWED_LOOPBACK_NET_FILES: &[&str] =
-    &["crates/ui-egui/src/control_io/transport.rs", "crates/mcp/src/tools/gui_tools.rs", "apps/curvebook/src/control_server.rs"];
-const ALWAYS_BANNED_NET_PATTERNS: &str = "UdpSocket ToSocketAddrs core::net UnixStream UnixListener UnixDatagram web_sys::WebSocket web_sys::EventSource web_sys::XmlHttpRequest web_sys::Request web_sys::RequestInit web_sys::RequestMode web_sys::Response web_sys::Headers web_sys::Navigator web_sys::Worker web_sys::SharedWorker web_sys::ServiceWorkerContainer fetch_with_str fetch_with_request fetch_with_request_and_init send_beacon send_with_str send_with_u8_array";
+const ALLOWED_LOOPBACK_NET_FILES: &[&str] = &[
+    "crates/ui-egui/src/control_io/transport/limits.rs",
+    "crates/ui-egui/src/control_io/transport/server.rs",
+    "crates/mcp/src/tools/live_control.rs",
+    "apps/curvebook/src/control_server.rs",
+];
+const ALWAYS_BANNED_NET_PATTERNS: &str = "rustix::net nix::sys::socket socket2 UdpSocket ToSocketAddrs core::net UnixStream UnixListener UnixDatagram web_sys::WebSocket web_sys::EventSource web_sys::XmlHttpRequest web_sys::Request web_sys::RequestInit web_sys::RequestMode web_sys::Response web_sys::Headers web_sys::Navigator web_sys::Worker web_sys::SharedWorker web_sys::ServiceWorkerContainer fetch_with_str fetch_with_request fetch_with_request_and_init send_beacon send_with_str send_with_u8_array";
 const LOOPBACK_SCOPED_NET_PATTERNS: &[&str] = &["TcpStream", "TcpListener", "std::net"];
+/// CB-1148: socket APIs of crates already in (or one feature away from) `Cargo.lock` that name no `std::net` type.
+const BANNED_SOCKET_MODULES: &[&str] = &["rustix::net", "nix::sys::socket", "socket2"];
+const BANNED_DEP_NET_FEATURES: &[(&str, &str)] = &[("rustix", "net"), ("nix", "net socket")];
 const BANNED_WEB_SYS_NET_FEATURES: &str =
     "websocket eventsource xmlhttprequest request requestinit requestmode response headers navigator worker sharedworker serviceworker beacon";
 const BANNED_WEB_AND_WORKFLOW_TERMS: &str = "sonarcloud|sonarsource|sonar_token|codecov|coveralls|googletagmanager|google-analytics|gtag(|plausible|posthog|mixpanel|amplitude|sentry|bugsnag|datadog|clarity.ms|hotjar|navigator.sendbeacon|sendbeacon|xmlhttprequest|new websocket|eventsource|new worker|new sharedworker|serviceworker|new image";
@@ -79,7 +87,7 @@ pub fn run_checks(root: &Path) -> Result<(TelemetryStats, Vec<TelemetryViolation
 
 fn check_banned_crates(root: &Path, violations: &mut Vec<TelemetryViolation>, lock_count: &mut usize) -> Result<usize, String> {
     let mut manifests = Vec::new();
-    walk_file_paths(root, &skip_workspace_dir, &|p| p.file_name().is_some_and(|n| n == "Cargo.toml"), &mut manifests)?;
+    walk_file_paths(root, &|p| skip_workspace_dir(root, p), &|p| p.file_name().is_some_and(|n| n == "Cargo.toml"), &mut manifests)?;
     manifests.sort();
     if manifests.is_empty() {
         return Err(String::from("no Cargo.toml manifests found in workspace"));
@@ -179,6 +187,17 @@ fn scan_manifest_for_banned_crates(rel: &str, toml: &str, ws_aliases: &BTreeSet<
                             push_v(violations, 1, rel, *line, format!("banned telemetry/HTTP crate `{dep}` activated in `[features]`"));
                         }
                         if let Some(f) = feat
+                            && is_banned_dep_net_feature(
+                                dep_pkg
+                                    .iter()
+                                    .find(|(k, _)| k.last().is_some_and(|l| norm_crate_ident(l) == norm_crate_ident(dep)))
+                                    .map_or(dep, |(_, p)| p),
+                                f,
+                            )
+                        {
+                            push_v(violations, 1, rel, *line, format!("banned `{dep}` socket feature `{f}` activated via `[features]`"));
+                        }
+                        if let Some(f) = feat
                             && is_ws(dep)
                             && words_has(BANNED_WEB_SYS_NET_FEATURES, &f.to_ascii_lowercase())
                         {
@@ -196,6 +215,14 @@ fn scan_manifest_for_banned_crates(rel: &str, toml: &str, ws_aliases: &BTreeSet<
                     && let Some(pkg) = value.as_str().filter(|p| is_banned_crate_name(p))
                 {
                     push_v(violations, 1, rel, *line, format!("banned telemetry/HTTP crate `{pkg}` (aliased via `package =`)"));
+                }
+                if sub == Some("features") {
+                    let pkg = dep_pkg.get(&path[..path.len() - 1]).map_or(dep, String::as_str);
+                    let mut feats = Vec::new();
+                    value.collect_strings(&mut feats);
+                    for f in feats.into_iter().map(str::trim).filter(|f| is_banned_dep_net_feature(pkg, f)) {
+                        push_v(violations, 1, rel, *line, format!("banned `{pkg}` socket feature `{f}` in `Cargo.toml`"));
+                    }
                 }
                 if sub == Some("features") && dep_pkg.get(&path[..path.len() - 1]).map_or_else(|| is_ws(dep), |p| p == "web-sys") {
                     let mut feats = Vec::new();
@@ -243,9 +270,14 @@ fn scan_lock_for_banned_crates(lock_text: &str, violations: &mut Vec<TelemetryVi
     count
 }
 
+fn is_banned_dep_net_feature(pkg: &str, feature: &str) -> bool {
+    let pkg = norm_crate_ident(pkg);
+    BANNED_DEP_NET_FEATURES.iter().any(|(p, feats)| *p == pkg && words_has(feats, feature))
+}
+
 #[must_use]
 pub fn is_banned_crate_name(raw: &str) -> bool {
-    const EXACT: &str = "reqwest ureq hyper surf isahc curl attohttpc minreq awc rama";
+    const EXACT: &str = "reqwest ureq hyper surf isahc curl attohttpc minreq awc rama socket2";
     const DASH: &str = "sentry opentelemetry tracing-opentelemetry";
     const PREFIX: &str = "posthog amplitude mixpanel segment bugsnag rollbar datadog newrelic honeycomb aptabase";
     let norm = norm_crate_ident(raw);
@@ -264,7 +296,7 @@ fn check_rust_network_primitives(root: &Path, violations: &mut Vec<TelemetryViol
         let base = root.join(top);
         if base.is_dir() {
             let mut paths = Vec::new();
-            walk_file_paths(&base, &skip_workspace_dir, &|p| has_ext_ci(p, &["rs"]), &mut paths)?;
+            walk_file_paths(&base, &|p| skip_workspace_dir(root, p), &|p| has_ext_ci(p, &["rs"]), &mut paths)?;
             for path in paths {
                 let rel = rel_slash_lossy(root, &path);
                 if (rel.contains("/src/") && !cfg_test_cache.is_cfg_test_only_submodule(root, &rel))
@@ -310,6 +342,8 @@ fn scan_rust_file_network(rel: &str, stripped: &StrippedRust, violations: &mut V
             ALWAYS_BANNED_IMPORTS.split_ascii_whitespace().find(|&p| norm == p).or_else(|| (norm == "web_sys" && aliased).then_some("web_sys"))
         {
             push_v(violations, 2, rel, line, format!("banned network socket primitive import `{pat}`"));
+        } else if let Some(m) = BANNED_SOCKET_MODULES.iter().find(|m| norm == **m || norm.strip_prefix(**m).is_some_and(|r| r.starts_with("::"))) {
+            push_v(violations, 2, rel, line, format!("banned network socket primitive import `{m}`"));
         } else if ["std::net::", "core::net::", "std::os::unix::net::", "web_sys::"].iter().any(|p| norm.starts_with(p))
             && norm.rsplit("::").next().is_some_and(|leaf| words_has(BANNED_LEAVES, leaf))
         {
@@ -397,7 +431,7 @@ fn push_non_loopback_numeric_ips(rel: &str, base_line: usize, fn_prod: &str, ctx
         let mut search = 0usize;
         while let Some(r) = compact.get(search..).and_then(|s| s.find(ctor)) {
             let pos = search + r;
-            let open = skip_ws_ascii(bytes, pos + ctor.len());
+            let open = skip_ws(bytes, pos + ctor.len());
             if bytes.get(open) == Some(&b'(')
                 && let Some(close) = find_matching_delim(bytes, open, b'(', b')')
             {
@@ -415,7 +449,7 @@ fn push_non_loopback_numeric_ips(rel: &str, base_line: usize, fn_prod: &str, ctx
         let mut search = 0usize;
         while let Some(r) = compact.get(search..).and_then(|s| s.find(ctor)) {
             let pos = search + r;
-            let open = skip_ws_ascii(bytes, pos + ctor.len());
+            let open = skip_ws(bytes, pos + ctor.len());
             if bytes.get(open) == Some(&b'(')
                 && let Some(close) = find_matching_delim(bytes, open, b'(', b')')
             {
@@ -450,21 +484,6 @@ fn push_non_loopback_numeric_ips(rel: &str, base_line: usize, fn_prod: &str, ctx
     }
 }
 
-fn skip_ws_ascii(bytes: &[u8], mut i: usize) -> usize {
-    while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
-        i += 1;
-    }
-    i
-}
-
-fn unwrap_outer_parens(raw: &str) -> &str {
-    let mut cur = raw.trim();
-    while cur.starts_with('(') && find_matching_delim(cur.as_bytes(), 0, b'(', b')') == Some(cur.len() - 1) {
-        cur = cur.get(1..cur.len() - 1).unwrap_or(cur).trim();
-    }
-    cur
-}
-
 fn is_socket_ip_array_ctx(compact: &str, mut left: usize, mut right: usize) -> bool {
     loop {
         let before = compact.get(..left).unwrap_or("").trim_end();
@@ -486,39 +505,11 @@ fn is_socket_ip_array_ctx(compact: &str, mut left: usize, mut right: usize) -> b
     }
 }
 
-fn split_top_level_delim(s: &str, sep: u8) -> Vec<&str> {
-    let (mut out, mut start, mut paren, mut bracket) = (Vec::new(), 0usize, 0usize, 0usize);
-    for (i, b) in s.bytes().enumerate() {
-        match b {
-            b'(' => paren += 1,
-            b')' => paren = paren.saturating_sub(1),
-            b'[' => bracket += 1,
-            b']' => bracket = bracket.saturating_sub(1),
-            _ if b == sep && paren == 0 && bracket == 0 => {
-                out.push(s.get(start..i).unwrap_or("").trim());
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    out.push(s.get(start..).unwrap_or("").trim());
-    out
-}
-
 fn parse_rust_int_u128(raw: &str) -> Option<u128> {
     let mut cur = raw.trim();
     loop {
         let u = unwrap_outer_parens(cur);
-        let stripped = ["u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize"].iter().find_map(|ty| {
-            let b4 = u.strip_suffix(ty)?;
-            let bw = b4.trim_end();
-            (bw.len() < b4.len())
-                .then_some(bw)?
-                .strip_suffix("as")
-                .filter(|a| !a.is_empty() && !a.as_bytes().last().is_some_and(|b| is_ident_byte(*b)))
-                .map(str::trim_end)
-        });
-        let next = stripped.unwrap_or(u);
+        let next = strip_trailing_as_cast(u).unwrap_or(u);
         if next == cur {
             break;
         }
@@ -766,7 +757,7 @@ mod tests {
             ("crates/core/Cargo.toml", "[package]\nname = \"curvebook-core\"\n[dependencies]\nserde = \"1\"\n"),
             ("crates/core/src/lib.rs", "// TcpStream\n#[cfg(test)] mod t { use std::net::UdpSocket; }\n"),
             (
-                "crates/mcp/src/tools/gui_tools.rs",
+                "crates/mcp/src/tools/live_control.rs",
                 "use std::net::{SocketAddr, TcpStream};\npub fn a(p: u16) -> SocketAddr { SocketAddr::from(([127, 0, 0, 1], p)) }\n",
             ),
             (
@@ -796,11 +787,25 @@ mod tests {
                 1,
                 &["WebSocket", "reqwest"],
             ),
+            (
+                "c1-sock",
+                "crates/core/Cargo.toml",
+                "[package]\nname = \"x\"\n[dependencies]\nrustix = { version = \"1\", features = [\"fs\", \"net\"] }\nsocket2 = \"0.5\"\nposix = { package = \"nix\", version = \"0.29\", features = [\"socket\"] }\n[features]\nsock = [\"rustix/net\"]\n",
+                1,
+                &["`rustix` socket feature `net` in", "`socket2`", "`nix` socket feature `socket`", "`rustix` socket feature `net` activated"],
+            ),
+            (
+                "c2-sock",
+                "crates/core/src/sock.rs",
+                "use rustix::{fs, net::{connect_v4, socket, SocketAddrV4, Ipv4Addr}};\nuse nix::sys::socket::connect;\npub fn f() { let _ = socket2::Socket::new; }\n",
+                2,
+                &["import `rustix::net`", "import `nix::sys::socket`", "`socket2`"],
+            ),
             ("c1-lock", "Cargo.lock", "[[package]]\nname = \"sentry-core\"\nversion = \"0.34.0\"\n", 1, &["sentry-core"]),
             ("c2-net", "crates/core/src/bad.rs", "pub fn f() { let _ = std::net::TcpStream::connect(\"1.2.3.4:80\"); }\n", 2, &["TcpStream"]),
             (
                 "c2-loop",
-                "crates/mcp/src/tools/gui_tools.rs",
+                "crates/mcp/src/tools/live_control.rs",
                 "use std::net::TcpStream;\npub fn f() { let _ = TcpStream::connect(\"198.51.100.1:443\"); }\n",
                 2,
                 &["loopback", "198.51.100.1:443"],
@@ -827,7 +832,10 @@ mod tests {
             ".github/workflows/release.yml",
             "name: R\npermissions:\n  contents: read\njobs:\n  publish:\n    if: needs.git-sources.outputs.allow_publish == 'true'\n    environment: release\n    permissions:\n      contents: write\n      id-token: write\n      attestations: write\n    steps:\n      - run: echo ok\n",
         );
-        ok_dir.write(".github/workflows/pages.yml", "name: P\npermissions:\n  contents: read\njobs:\n  deploy:\n    permissions: { pages: write, id-token: write }\n    steps:\n      - run: echo ok\n");
+        ok_dir.write(
+            ".github/workflows/pages.yml",
+            "name: P\npermissions:\n  contents: read\njobs:\n  deploy:\n    environment: github-pages\n    permissions: { pages: write, id-token: write }\n    steps:\n      - run: echo ok\n",
+        );
         assert!(run_checks(ok_dir.path()).unwrap().1.is_empty());
         run(ok_dir.path(), &[]).unwrap();
     }
@@ -846,7 +854,7 @@ mod tests {
         ] {
             let fx = clean_fixture(&format!("t2e2-bad-{label}"));
             fx.write(
-                "crates/mcp/src/tools/gui_tools.rs",
+                "crates/mcp/src/tools/live_control.rs",
                 &format!("use std::net::{{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream}};\npub fn f() {{ let _ = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)); {code} }}\n"),
             );
             let (_, hits) = run_checks(fx.path()).unwrap();
@@ -855,7 +863,7 @@ mod tests {
 
         let ok_ip = clean_fixture("t2e2-ok");
         ok_ip.write(
-            "crates/mcp/src/tools/gui_tools.rs",
+            "crates/mcp/src/tools/live_control.rs",
             concat!(
                 "use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};\n",
                 "pub fn f() {\n",
@@ -970,6 +978,42 @@ mod tests {
                 assert!(hits.iter().any(|v| v.check == 4 && v.detail.contains(needle)), "{label}: missing `{needle}` in {hits:?}");
             }
         }
+
+        // CB-1149: negated, `||`-wrapped or input-controlled guards are not approved-ref guards, and every
+        // workflow's secret/write jobs need their protected environment.
+        let signing_job = |guard: &str, env: &str| {
+            format!(
+                "name: W\npermissions:\n  contents: read\njobs:\n  deploy:\n    if: {guard}\n{env}    runs-on: ubuntu-latest\n    steps:\n      - env:\n          TOKEN: ${{{{ secrets.DEPLOY_TOKEN }}}}\n        run: echo go\n"
+            )
+        };
+        for guard in [
+            "needs.git-sources.outputs.allow_signing != 'true'",
+            "github.ref != 'refs/heads/main'",
+            "!(needs.git-sources.outputs.allow_publish == 'true')",
+            "always() || needs.git-sources.outputs.allow_publish == 'true'",
+            "inputs.allow_signing == 'true'",
+        ] {
+            let fx = clean_fixture("rel-auth-negated");
+            fx.write(".github/workflows/release.yml", &signing_job(guard, "    environment: release\n"));
+            let (_, hits) = run_checks(fx.path()).unwrap();
+            assert!(hits.iter().any(|v| v.detail.contains("approved-ref `if:` guard")), "{guard}: {hits:?}");
+        }
+        for (rel, env, needle) in [
+            (".github/workflows/search-deploy.yml", "", "must declare `environment: search-worker` (found `<none>`)"),
+            (".github/workflows/pages.yml", "    environment: production\n", "must declare `environment: github-pages`"),
+            (".github/workflows/ci.yml", "    environment: release\n", "no protected environment in `PROTECTED_JOB_ENVIRONMENTS`"),
+        ] {
+            let fx = clean_fixture("env-table");
+            fx.write(rel, &signing_job("github.ref == 'refs/heads/main'", env));
+            let (_, hits) = run_checks(fx.path()).unwrap();
+            assert!(hits.iter().any(|v| v.path == rel && v.detail.contains(needle)), "{rel}: {hits:?}");
+        }
+        let fx = clean_fixture("env-table-prune");
+        fx.write(".github/workflows/ci.yml", &signing_job("github.ref == 'refs/heads/main'", "").replace("  deploy:", "  prune-caches:"));
+        assert!(run_checks(fx.path()).unwrap().1.iter().any(|v| v.detail.contains("may only use `GITHUB_TOKEN`")));
+        let fx = clean_fixture("env-table-ok");
+        fx.write(".github/workflows/search-deploy.yml", &signing_job("github.ref == 'refs/heads/main'", "    environment: search-worker\n"));
+        assert!(run_checks(fx.path()).unwrap().1.is_empty());
 
         let ok = clean_fixture("rel-auth-ok");
         ok.write(
@@ -1298,13 +1342,15 @@ mod tests {
     #[test]
     fn network_primitive_scan_covers_tools_workspace_crates() {
         let dir = TestDir::new("telemetry-tools-scan");
-        dir.write("tools/demo/src/lib.rs", "use std::net::TcpStream;\npub fn f() { let _ = TcpStream::connect(\"example.com:80\"); }\n");
+        let net = "use std::net::TcpStream;\npub fn f() { let _ = TcpStream::connect(\"example.com:80\"); }\n";
+        dir.write("tools/demo/src/lib.rs", net);
+        // CB-1133: a source module named `dist` must be scanned like any other.
+        dir.write("crates/math/src/dist/net.rs", net);
         let mut violations = Vec::new();
         let scanned = super::check_rust_network_primitives(dir.path(), &mut violations).unwrap();
-        assert_eq!(scanned, 1);
-        assert!(
-            violations.iter().any(|v| v.path == "tools/demo/src/lib.rs"),
-            "tools/ crate using std::net must trigger telemetry violation: {violations:?}"
-        );
+        assert_eq!(scanned, 2);
+        for path in ["tools/demo/src/lib.rs", "crates/math/src/dist/net.rs"] {
+            assert!(violations.iter().any(|v| v.path == path), "{path} using std::net must trigger telemetry violation: {violations:?}");
+        }
     }
 }

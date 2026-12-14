@@ -4,7 +4,7 @@
 use curvebook_text::metrics::{build_symbol_fallback_truetype_font, core14_advance_em};
 use curvebook_text::{
     EXPORT_FONTS, ExportFallbackEvent, ExportTypography, FontFallbackSource, RichSpan, RichText, SpanSlope, SpanWeight, SystemFontSet, TextError,
-    char_advance_pt_with_typography, measure_text_pt_with_typography, outline_rich_text_with_typography, use_export_font_for_symbol_widths,
+    char_advance_pt_with_typography, measure_text_pt_with_typography, outline_rich_text_with_typography,
 };
 
 use super::sfnt_fixture::{
@@ -99,19 +99,10 @@ fn synthetic_sfnt_custom_widths_drive_measure_and_outline_and_symbol_seam() {
         assert!(!outlines[1].commands.is_empty());
         assert!(outline_fallbacks.is_empty(), "covered Latin outlines must not record fallbacks: {outline_fallbacks:?}");
 
-        // R32.1 single-switch seam: Greek/math widths stay on Core-14 Symbol when switch is false.
+        // Greek/math widths read from the active export font's hmtx table.
         let alpha = RichText::plain("α");
         let alpha_metrics = measure_text_pt_with_typography(&alpha, 10.0, typo, None);
-        if use_export_font_for_symbol_widths() {
-            assert!((alpha_metrics.width_pt - 9.5).abs() < 1e-9);
-        } else {
-            let expected_sym = core14_advance_em('α', SpanWeight::Regular, SpanSlope::Upright) * 10.0;
-            assert!(
-                (alpha_metrics.width_pt - expected_sym).abs() < 1e-9,
-                "expected Core-14 Symbol width {expected_sym}, got {}",
-                alpha_metrics.width_pt
-            );
-        }
+        assert!((alpha_metrics.width_pt - 9.5).abs() < 1e-9);
     }
 
     // Invalid custom TTF bytes must fail with a typed TextError.
@@ -173,7 +164,7 @@ fn export_fallback_order_tracks_sources_and_never_uses_curvebook_symbols() {
             FontFallbackSource::RuntimeFontsDir { face_name } | FontFallbackSource::HostSystemFont { face_name } => {
                 assert!(!face_name.to_ascii_lowercase().contains("curvebook symbols"), "CurveBook Symbols must never be used in exports: {ev:?}");
             }
-            FontFallbackSource::MissingExportFont | FontFallbackSource::CleanroomStrokeOutline => {}
+            FontFallbackSource::MissingExportFont | FontFallbackSource::CleanroomStrokeOutline | FontFallbackSource::RejectedEmbeddedFont => {}
         }
     }
 

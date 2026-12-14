@@ -4,11 +4,12 @@
 use curvebook_chart::{ChartScene, PathCmd, ScenePrimitive, compile_graph};
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BlandAltmanSpec, Cell, ClusterDistance, ClusterLinkage, ColumnDesignHint, ColumnTable, ContingencyMethod,
-    ContingencySpec, CoxTieMethod, DataSheet, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec, ErrorCode, GraphSheet, GraphicalDataObject,
-    GroupedTable, InfoSheet, KappaWeighting, LeveneCenter, LeveneTestSpec, MultiplicityMethod, MultiplicitySpec, MultivariateSpec, OneWayAnovaSpec,
-    OneWayMethod, OutlierSpec, PowerAnalysisSpec, PowerEffectSpec, PowerSolveTarget, PowerTailMode, PowerTestFamily, ProjectDocument, ResultCell,
-    ResultStatus, ResultTabKind, SheetId, SubcolumnMode, SummaryMeasure, SummaryPointError, SurvivalAnalysisSpec, TableArchetype,
-    TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, VariableRole,
+    ContingencySpec, CoxTieMethod, DataSheet, DemingErrorSpec, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec, ErrorCode, GraphSheet,
+    GraphicalDataObject, GroupedTable, InfoSheet, KappaWeighting, LeveneCenter, LeveneTestSpec, LinearRegressionSpec, MultiplicityMethod,
+    MultiplicitySpec, MultivariateSpec, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, OutlierSpec, PValueStackSpec, PowerAnalysisSpec,
+    PowerEffectSpec, PowerSolveTarget, PowerTailMode, PowerTestFamily, ProjectDocument, ResultCell, ResultStatus, ResultTabKind, SheetId,
+    SimulationNoise, SubcolumnMode, SummaryMeasure, SummaryPointError, SurvivalAnalysisSpec, TableArchetype, TransformAnalysisSpec, TwoGroupMethod,
+    TwoGroupSpec, VariableRole,
 };
 use curvebook_engine::Session;
 use curvebook_engine::dag::recalculate_project_with_report;
@@ -1699,78 +1700,102 @@ fn raw_analysis_spec_enforces_all_semantic_validation_rules() {
     let p_col = col_sheet("d-p", "P", &[("P1", &[0.01, 0.05, 0.2])]);
     let mut session = session_with("CB-989 Raw Spec Validation", vec![xy, p_col]);
 
-    let cases: [(&str, serde_json::Value); 7] = [
+    // Every case is a typed spec serialized whole and then given one out-of-range field, so deserialization
+    // always succeeds and the BadInput must come from that field's semantic rule (`CB-1110`).
+    let spec_json = |id: &str, source: &str, kind: AnalysisKind, pointer: &str, bad: Value| -> Value {
+        let spec = AnalysisSpec::new(id, source, kind).unwrap_or_else(|e| panic!("AnalysisSpec::new({id}): {e}"));
+        let mut value = serde_json::to_value(&spec).unwrap_or_else(|e| panic!("serialize {id}: {e}"));
+        match value.pointer_mut(pointer) {
+            Some(slot) => *slot = bad,
+            None => panic!("{id}: no field at {pointer} in {value}"),
+        }
+        json!({ "spec": value })
+    };
+    let simulate = TransformAnalysisSpec::Simulate {
+        seed: 7,
+        row_count: 5,
+        replicates: 1,
+        x_min: 0.0,
+        x_max: 1.0,
+        equation_id: "straight_line".to_owned(),
+        parameters: Vec::new(),
+        noise: SimulationNoise::None,
+        simulation_mode: None,
+    };
+    let prune = TransformAnalysisSpec::PruneRows { every_k_rows: 2, average_window: false };
+    let sample = TransformAnalysisSpec::RandomSample { seed: 7, sample_size: 2, stratify_column: None, proportional_allocation: true };
+    let cases: Vec<(&str, Value, &str)> = vec![
         (
             "stats.run",
-            json!({
-                "spec": {
-                    "id": "r-pv-bad",
-                    "source_sheet_id": "d-p",
-                    "kind": { "PValueStack": { "threshold": 2.0 } }
-                }
-            }),
+            spec_json("r-pv-bad", "d-p", AnalysisKind::PValueStack(PValueStackSpec::default()), "/kind/PValueStack/threshold", json!(2.0)),
+            "threshold",
         ),
         (
             "stats.run",
-            json!({
-                "spec": {
-                    "id": "r-pow-bad-info",
-                    "source_sheet_id": "d-p",
-                    "kind": { "PowerAnalysis": { "info_sheet_id": "bad id with spaces" } }
-                }
-            }),
+            spec_json(
+                "r-pow-bad-range",
+                "d-p",
+                AnalysisKind::PowerAnalysis(PowerAnalysisSpec { assumed_true_effect_range: Some([1.0, 2.0]), ..PowerAnalysisSpec::default() }),
+                "/kind/PowerAnalysis/assumed_true_effect_range",
+                json!([2.0, 1.0]),
+            ),
+            "assumed_true_effect_range",
         ),
         (
             "stats.run",
-            json!({
-                "spec": {
-                    "id": "r-pow-bad-range",
-                    "source_sheet_id": "d-p",
-                    "kind": { "PowerAnalysis": { "assumed_true_effect_range": [2.0, 1.0] } }
-                }
-            }),
-        ),
-        (
-            "transform.run",
-            json!({
-                "spec": {
-                    "id": "r-prune-bad",
-                    "source_sheet_id": "d-xy",
-                    "kind": { "Transform": { "PruneRows": { "every_k_rows": 0 } } }
-                }
-            }),
-        ),
-        (
-            "transform.run",
-            json!({
-                "spec": {
-                    "id": "r-sample-bad",
-                    "source_sheet_id": "d-xy",
-                    "kind": { "Transform": { "RandomSample": { "sample_size": 0 } } }
-                }
-            }),
-        ),
-        (
-            "transform.run",
-            json!({
-                "spec": {
-                    "id": "r-sim-bad",
-                    "source_sheet_id": "d-xy",
-                    "kind": { "Transform": { "Simulate": { "equation_id": "line", "row_count": 0, "replicates": 1 } } }
-                }
-            }),
+            spec_json(
+                "r-pow-bad-source",
+                "d-p",
+                AnalysisKind::PowerAnalysis(PowerAnalysisSpec { assumed_effect_source: Some("ok".to_owned()), ..PowerAnalysisSpec::default() }),
+                "/kind/PowerAnalysis/assumed_effect_source",
+                json!("x".repeat(513)),
+            ),
+            "assumed_effect_source",
         ),
         (
             "fit.run",
-            json!({
-                "spec": {
-                    "id": "r-nl-bad",
-                    "source_sheet_id": "d-xy",
-                    "kind": { "NonlinearRegression": { "equation_id": "one_phase_decay", "max_iters": 0 } }
-                }
-            }),
+            spec_json(
+                "r-lr-bad-lambda",
+                "d-xy",
+                AnalysisKind::LinearRegression(LinearRegressionSpec {
+                    deming_error: DemingErrorSpec::VarianceRatio { lambda: 2.0 },
+                    ..LinearRegressionSpec::default()
+                }),
+                "/kind/LinearRegression/deming_error/VarianceRatio/lambda",
+                json!(-1.0),
+            ),
+            "deming_error",
+        ),
+        (
+            "transform.run",
+            spec_json("r-prune-bad", "d-xy", AnalysisKind::Transform(prune), "/kind/Transform/PruneRows/every_k_rows", json!(0)),
+            "every_k_rows",
+        ),
+        (
+            "transform.run",
+            spec_json("r-sample-bad", "d-xy", AnalysisKind::Transform(sample), "/kind/Transform/RandomSample/sample_size", json!(0)),
+            "sample_size",
+        ),
+        (
+            "transform.run",
+            spec_json("r-sim-bad", "d-xy", AnalysisKind::Transform(simulate), "/kind/Transform/Simulate/row_count", json!(0)),
+            "row_count",
+        ),
+        (
+            "fit.run",
+            spec_json(
+                "r-nl-bad",
+                "d-xy",
+                AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("one_phase_decay"))),
+                "/kind/NonlinearRegression/max_iters",
+                json!(0),
+            ),
+            "max_iters",
         ),
     ];
-
-    assert_bad_inputs(&mut session, &cases);
+    for (cmd, params, field) in cases {
+        let err = assert_bad_input(&mut session, cmd, params.clone());
+        assert!(err.message().contains(field), "{cmd} {params}: expected the `{field}` rule, got {:?}", err.message());
+    }
+    assert!(session.document().result_sheets.is_empty(), "no rejected spec may create a result sheet");
 }

@@ -55,13 +55,13 @@ fn is_valid_command_id_format(id: &str) -> bool {
 fn registry_matches_command_id_category_effect_and_schema_spec() {
     let built = cmd::build_registry().expect("registry build must succeed with zero duplicates");
     let reg = cmd::registry();
-    assert_eq!(built.len(), 136, "expected 136 registered commands");
-    assert_eq!(reg.len(), 136);
+    assert_eq!(built.len(), 137, "expected 137 registered commands");
+    assert_eq!(reg.len(), 137);
 
     let built_ids: BTreeSet<&str> = built.specs().map(|s| s.id).collect();
     let reg_ids: BTreeSet<&str> = reg.specs().map(|s| s.id).collect();
     assert_eq!(built_ids, reg_ids, "cmd::build_registry() IDs must match cmd::registry() 1:1");
-    assert_eq!(reg_ids.len(), 136, "command IDs must be unique across all 136 commands");
+    assert_eq!(reg_ids.len(), 137, "command IDs must be unique across all 137 commands");
 
     let mut group_total = 0usize;
     for &group in CommandGroup::all() {
@@ -70,7 +70,7 @@ fn registry_matches_command_id_category_effect_and_schema_spec() {
         assert!(!group_specs.is_empty(), "group `{}` has zero commands", group.as_str());
         group_total += group_specs.len();
     }
-    assert_eq!(group_total, 136, "CommandGroup::all() partition must sum to 136");
+    assert_eq!(group_total, 137, "CommandGroup::all() partition must sum to 137");
 
     let markdown = cmd::render_commands_markdown();
     assert!(markdown.starts_with("# CurveBook Command Reference\n"));
@@ -145,6 +145,12 @@ fn expected_doc_code(err: &DocError) -> ErrorCode {
         | DocError::CellOutOfBounds { .. }
         | DocError::InvalidCellValue { .. }
         | DocError::InvalidGraphSpec { .. }
+        | DocError::InvalidLayoutSpec { .. }
+        | DocError::InvalidResultSheet { .. }
+        | DocError::InvalidImageAsset { .. }
+        | DocError::InvalidInfoSheet { .. }
+        | DocError::InvalidFloatingNote { .. }
+        | DocError::InvalidAnalysisSpec { .. }
         | DocError::SheetIndexOutOfBounds { .. }
         | DocError::InvalidConfidenceLevel { .. }
         | DocError::InvalidAxisSegments { .. }
@@ -204,6 +210,12 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
         DocError::CellOutOfBounds { row: 1, col: 2, subcol: 0 },
         DocError::InvalidCellValue { archetype: TableKind::Column, row: 0, col: 0, reason: "bad" },
         DocError::InvalidGraphSpec { field: "axis.stroke_width_pt", reason: "must be >= 0" },
+        DocError::InvalidLayoutSpec { reason: "width must be > 0" },
+        DocError::InvalidResultSheet { reason: "result.scalars.value" },
+        DocError::InvalidImageAsset { reason: "pixel_size must be > 0" },
+        DocError::InvalidInfoSheet { reason: "info_constant.value" },
+        DocError::InvalidFloatingNote { reason: "bounds_pt must be finite" },
+        DocError::InvalidAnalysisSpec { reason: "non-finite float" },
         DocError::SheetNotFound { sheet_id: s.clone() },
         DocError::SheetIndexOutOfBounds { folder: SheetFolderKind::Data, index: 3, len: 1 },
         DocError::DuplicateSheetId { sheet_id: s },
@@ -881,7 +893,7 @@ mod sheet_schemas_closed {
     #[test]
     fn fa_sec11_08_all_sheet_schemas_publish_additional_properties_false_and_reject_unknown_keys() -> TestResult {
         let sheet_specs: Vec<_> = cmd::registry().specs().filter(|s| s.id.starts_with("sheet.")).collect();
-        assert_eq!(sheet_specs.len(), 15);
+        assert_eq!(sheet_specs.len(), 16);
         for spec in &sheet_specs {
             assert_eq!((spec.input_schema)().get("additionalProperties"), Some(&json!(false)), "`{}`", spec.id);
         }
@@ -904,6 +916,7 @@ mod sheet_schemas_closed {
             ("sheet.duplicate", json!({ "sheet_id": "s1", "bogus": 1 })),
             ("sheet.duplicateFamily", json!({ "sheet_id": "s1", "bogus": 1 })),
             ("sheet.clonePipeline", json!({ "sheet_id": "s1", "bogus": 1 })),
+            ("sheet.applyPipeline", json!({ "donor_sheet_id": "s1", "sheet_id": "s2", "bogus": 1 })),
             ("sheet.freeze", json!({ "sheet_id": "s1", "bogus": 1 })),
             ("sheet.unfreeze", json!({ "sheet_id": "s1", "bogus": 1 })),
             ("sheet.reorder", json!({ "sheet_id": "s1", "index": 0, "bogus": 1 })),

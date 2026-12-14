@@ -218,14 +218,15 @@ fn rv78_assumption_and_matching_toggles_preserve_compatible_submethods_and_reml(
         (TwoGroupMethod::OneSampleT { hypothetical: 42.5 }, false, false, TwoGroupMethod::OneSampleWilcoxon { hypothetical: 42.5 }),
     ] {
         let mut kind = AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: init, ..Default::default() });
-        apply_r2_gaussian_toggle(&mut kind, gauss, paired, 0);
+        apply_r2_gaussian_toggle(&mut kind, gauss, paired);
         assert_eq!(kind, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: expected, ..Default::default() }));
     }
 
     let (mut app, ds_id) = build_column_app(3, 6)?;
     let tg = exec(&mut app, "analysis.run", json!({ "source_sheet_id": ds_id.as_str(), "kind": "welch_t_test" }))?;
     let tg_id = SheetId::try_new(tg.payload["sheet_id"].as_str().ok_or("tg_id")?).map_err(|e| e.to_string())?;
-    app.canvas_dialogs.edit_params.open_for_result(&app.document().result_sheet(&tg_id).ok_or("tg")?.clone());
+    let tg_sheet = app.document().result_sheet(&tg_id).ok_or("tg")?.clone();
+    app.canvas_dialogs.edit_params.open_for_result(&tg_sheet);
 
     app.canvas_dialogs.edit_params.set_assume_gaussian(false);
     assert!(

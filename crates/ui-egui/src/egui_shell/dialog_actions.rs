@@ -32,6 +32,17 @@ pub(crate) fn apply_dialog_widget_click(app: &mut UiApp, wid: &str) -> Result<Op
     try_toggle_dialog_widget_click(app, wid)
 }
 
+/// `true` when a GUI-queued footer/key action targets a modal that has already closed.
+///
+/// Every modal renderer queues its footer buttons, close `×`, `Escape` and `Enter` as separate
+/// intents that run after the frame. When two land together (a double-click on `Cancel`, `Escape`
+/// in the same frame as a click), the first closes the modal and the second finds nothing open.
+/// The GUI treats that second action as a no-op instead of surfacing an internal `Conflict` toast;
+/// automation callers of [`execute_dialog_button_action`] still get the typed error.
+pub(crate) fn is_stale_gui_dialog_action(app: &UiApp, action: &str) -> bool {
+    !action.trim().starts_with("__") && app.canvas_dialogs.active_dialog == ActiveDialog::None
+}
+
 /// Execute a modal footer button action (`ok`, `create`, `cancel`, `apply`, `next`, `back`, `preview`).
 pub(crate) fn execute_dialog_button_action(app: &mut UiApp, action: &str) -> Result<Value, EngineError> {
     let trimmed = action.trim();
@@ -238,6 +249,7 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                 }
                 ActiveDialog::BubblePlotInspector { .. } => commit_single_intent(app, app.canvas_dialogs.bubble_plot.commit_intent(), true),
                 ActiveDialog::ApplyStyleFrom { .. } => commit_single_intent(app, app.canvas_dialogs.apply_style.commit_intent(), true),
+                ActiveDialog::ApplyPipeline { .. } => commit_single_intent(app, app.canvas_dialogs.apply_pipeline.commit_intent(), true),
                 ActiveDialog::PageLayoutComposer { .. } => {
                     let res = commit_many_intents_opt_close(app, app.canvas_dialogs.page_layout.commit_intents(), true)?;
                     super::graph_modals::reset_graph_modal_on_close(&mut app.egui_views.graph_modals);
@@ -483,7 +495,7 @@ fn stage_pending_analysis_create(app: &mut UiApp, pending_extract: Option<(Sheet
     app.canvas_dialogs.analyze.duplicate_choice = crate::dialogs_canvas::DuplicateChoice::CreateNew;
     app.canvas_dialogs.analyze.duplicate_target_id = None;
 
-    let draft_id = app.canvas_dialogs.open_edit_parameters_for_create(app.session.document(), spec, pending_extract);
+    let draft_id = app.shell.canvas_dialogs.open_edit_parameters_for_create(app.session.document(), spec, pending_extract);
     app.canvas_dialogs.edit_params.mv_corr.copy_graph_flags_from(&az_mv_corr);
     Ok(json!({
         "action": "ok",
@@ -576,13 +588,16 @@ pub(crate) fn spawn_post_create_auto_graphs(
         && matches!(kind, AnalysisKind::Transform(TransformAnalysisSpec::Normalize { .. }))
         && !app.document().graph_sheets.iter().any(|g| g.spec.primary_source_sheet_id == *res_id)
     {
-        let _ = app.execute_command(
-            "graph.create",
-            json!({
-                "data_sheet_id": res_id.as_str(),
-                "initialized": true,
-            }),
-        )?;
+        let _ = app.execute_typed(curvebook_engine::EngineCommand::GraphCreate(curvebook_engine::cmd::graph::GraphCreateParams {
+            data_sheet_id: res_id.as_str().to_owned(),
+            sheet_id: None,
+            title: None,
+            kind: None,
+            option_id: None,
+            initialized: Some(true),
+            one_per_data_set: None,
+            y_axis_title: None,
+        }))?;
     }
     Ok(())
 }
@@ -658,28 +673,36 @@ fn auto_attach_fit_overlay_if_linked_xy_unattached(app: &mut UiApp, res_id: &She
 
     let (graph_id, all_series, matching_indices, show_confidence_band, show_prediction_band) = plan;
     if all_series {
-        let _ = app.execute_command(
-            "graph.setRegressionOverlay",
-            json!({
-                "sheet_id": graph_id.as_str(),
-                "result_sheet_id": res_id.as_str(),
-                "show_confidence_band": show_confidence_band,
-                "show_prediction_band": show_prediction_band,
-                "all_series": true,
-            }),
-        )?;
+        let _ = app.execute_typed(curvebook_engine::EngineCommand::GraphSetRegressionOverlay(
+            curvebook_engine::cmd::graph::GraphSetRegressionOverlayParams {
+                sheet_id: graph_id.as_str().to_owned(),
+                clear: None,
+                result_sheet_id: Some(res_id.as_str().to_owned()),
+                series_index: None,
+                data_set_index: None,
+                all_series: Some(true),
+                sample_segments: None,
+                show_confidence_band: Some(show_confidence_band),
+                show_prediction_band: Some(show_prediction_band),
+                shaded_ribbon: None,
+            },
+        ))?;
     } else {
         for series_index in matching_indices {
-            let _ = app.execute_command(
-                "graph.setRegressionOverlay",
-                json!({
-                    "sheet_id": graph_id.as_str(),
-                    "result_sheet_id": res_id.as_str(),
-                    "show_confidence_band": show_confidence_band,
-                    "show_prediction_band": show_prediction_band,
-                    "series_index": series_index,
-                }),
-            )?;
+            let _ = app.execute_typed(curvebook_engine::EngineCommand::GraphSetRegressionOverlay(
+                curvebook_engine::cmd::graph::GraphSetRegressionOverlayParams {
+                    sheet_id: graph_id.as_str().to_owned(),
+                    clear: None,
+                    result_sheet_id: Some(res_id.as_str().to_owned()),
+                    series_index: Some(series_index),
+                    data_set_index: None,
+                    all_series: None,
+                    sample_segments: None,
+                    show_confidence_band: Some(show_confidence_band),
+                    show_prediction_band: Some(show_prediction_band),
+                    shaded_ribbon: None,
+                },
+            ))?;
         }
     }
     Ok(())
@@ -738,7 +761,7 @@ fn commit_analyze_sheet_action(app: &mut UiApp, params: &Value) -> Result<Value,
     let defer_create = should_defer_analysis_create(app, from_physical_gui, planned_kind.as_ref());
 
     if !force_new && defer_create && !app.canvas_dialogs.analyze.matching_existing_analyses(app.session.document()).is_empty() {
-        let _ = app.canvas_dialogs.submit_analyze_or_prompt(app.session.document());
+        let _ = app.shell.canvas_dialogs.submit_analyze_or_prompt(app.session.document());
         if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::DuplicateAnalysisPrompt { .. }) {
             return Ok(json!({ "action": "ok", "dialog": "duplicate_analysis_prompt", "pending_confirmation": true }));
         }
@@ -747,7 +770,7 @@ fn commit_analyze_sheet_action(app: &mut UiApp, params: &Value) -> Result<Value,
         return stage_pending_analysis_create(app, pending_extract);
     }
 
-    if !force_new && let Some(intent) = app.canvas_dialogs.submit_analyze_or_prompt(app.session.document()) {
+    if !force_new && let Some(intent) = app.shell.canvas_dialogs.submit_analyze_or_prompt(app.session.document()) {
         let out = match execute_analyze_intent_atomically(app, intent, pending_extract, auto_graphs) {
             Ok(o) => o,
             Err(err) => {
@@ -788,7 +811,7 @@ fn stage_existing_edit_parameters(app: &mut UiApp, target_id: &SheetId) -> Resul
     app.canvas_dialogs.analyze.duplicate_choice = crate::dialogs_canvas::DuplicateChoice::CreateNew;
     app.canvas_dialogs.analyze.duplicate_target_id = None;
 
-    if !app.canvas_dialogs.open_edit_parameters(app.session.document(), target_id) {
+    if !app.shell.canvas_dialogs.open_edit_parameters(app.session.document(), target_id) {
         return Err(EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{}` not found", target_id.as_str())));
     }
     Ok(json!({
@@ -980,7 +1003,7 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
             mode: None,
         }));
         if let Ok(sid) = SheetId::try_new(new_id) {
-            app.canvas_dialogs.on_sheet_selected_with_auto_modal(app.session.document(), &sid, false);
+            app.shell.canvas_dialogs.on_sheet_selected_with_auto_modal(app.session.document(), &sid, false);
         }
     }
     Ok(json!({ "action": action, "mutated": primary_out.mutated, "closed": close, "payload": primary_out.payload }))
@@ -1285,7 +1308,7 @@ fn try_toggle_edit_params_click(app: &mut UiApp, wid: &str) -> Result<Option<Val
                 "edit.post_hoc.scheffe" => MultiplicityMethod::Scheffe,
                 _ => MultiplicityMethod::DunnRankSum,
             };
-            app.canvas_dialogs.edit_params.set_multiplicity_method_for_doc(app.session.document(), method).map_err(disabled_err)?;
+            app.shell.canvas_dialogs.edit_params.set_multiplicity_method_for_doc(app.session.document(), method).map_err(disabled_err)?;
         }
         "edit.assume_gaussian" => {
             if ep.assume_gaussian {
@@ -1313,7 +1336,7 @@ fn try_toggle_edit_params_click(app: &mut UiApp, wid: &str) -> Result<Option<Val
             app.canvas_dialogs.edit_params.set_paired_or_matched(next);
         }
         "edit.sphericity.geisser_greenhouse" => {
-            app.canvas_dialogs.edit_params.toggle_geisser_greenhouse_for_doc(app.session.document()).map_err(disabled_err)?;
+            app.shell.canvas_dialogs.edit_params.toggle_geisser_greenhouse_for_doc(app.session.document()).map_err(disabled_err)?;
         }
         "edit.anova.lognormal" => {
             let src = ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());

@@ -12,7 +12,8 @@ use crate::modal_predicates::ControlEnablement;
 use super::super::form_ctx::FormCtx;
 use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::stat_anova_modal::{ClippedTextSpec, render_clipped_text};
-use super::super::stats_modals::{Wave4ModalShell, render_modal_action_button, show_wave4_modal};
+use super::super::stats_modals::{AnalysisModalHost, ModalActionButtonSpec, render_modal_action_button, show_analysis_modal};
+use super::super::ui_kit::ModalShellSpec;
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::FitModalEguiState;
 
@@ -71,22 +72,11 @@ pub fn render_hook_constant_modal(
         .unwrap_or_else(|| ControlEnablement::disabled("Select a constant from one of the three branches."));
     let wants_kb_before = ctx.egui_wants_keyboard_input();
 
-    let capture = show_wave4_modal(
-        ctx,
-        tokens,
-        meta,
-        intents,
-        state,
-        Wave4ModalShell {
-            widget_id: "dialog.constant_hook_picker",
-            title: tr(locale, "w6.view.modal.hook_constant"),
-            subtitle_or_banner: Some(&target_desc),
-            banner_widget_id: "hook.target_banner",
-            max_width_pt: 640.0,
-            max_height_pt: 520.0,
-            use_body_scroll: true,
-            footer_reserve_pt: 40.0,
-        },
+    let capture = show_analysis_modal(
+        AnalysisModalHost { ctx, tokens, meta, intents, state },
+        ModalShellSpec::analysis_dialog(ctx, "dialog.constant_hook_picker", tr(locale, "w6.view.modal.hook_constant"), 640.0, 520.0)
+            .with_banner(Some(&target_desc), "hook.target_banner")
+            .with_footer_reserve(40.0),
         |ui, state, meta, intents| {
             let mut form = FormCtx::modal(ui, tokens, meta);
             form.ui.add_space(4.0);
@@ -105,13 +95,8 @@ pub fn render_hook_constant_modal(
                 });
                 row.record_response(
                     &s_resp,
-                    "hook.search_input",
-                    "textbox",
-                    "Search Hooks",
-                    None,
-                    Some(serde_json::json!(state.hook_search_draft)),
-                    true,
-                    None,
+                    crate::egui_shell::FrameInspectEntryInput::new("hook.search_input", "textbox", "Search Hooks")
+                        .value(Some(serde_json::json!(state.hook_search_draft))),
                 );
                 if s_resp.changed() {
                     intents.push(UiIntent::SetHookPickerSearch { query: state.hook_search_draft.clone() });
@@ -195,22 +180,40 @@ pub fn render_hook_constant_modal(
         },
         |ui, _state, meta, intents| {
             ui.horizontal(|ui| {
-                if render_modal_action_button(ui, tokens, meta, "hook.unlink", "Unlink", false, false, &ControlEnablement::enabled()) {
+                if render_modal_action_button(
+                    ui,
+                    tokens,
+                    meta,
+                    ModalActionButtonSpec {
+                        widget_id: "hook.unlink",
+                        label: "Unlink",
+                        primary: false,
+                        selected: false,
+                        enablement: &ControlEnablement::enabled(),
+                    },
+                ) {
                     intents.push(UiIntent::UnlinkHookConstant);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if render_modal_action_button(ui, tokens, meta, "modal.ok", "Link Constant", true, false, &link_en) {
+                    if render_modal_action_button(
+                        ui,
+                        tokens,
+                        meta,
+                        ModalActionButtonSpec { widget_id: "modal.ok", label: "Link Constant", primary: true, selected: false, enablement: &link_en },
+                    ) {
                         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
                     }
                     if render_modal_action_button(
                         ui,
                         tokens,
                         meta,
-                        "modal.cancel",
-                        tr(locale, "btn.cancel"),
-                        false,
-                        false,
-                        &ControlEnablement::enabled(),
+                        ModalActionButtonSpec {
+                            widget_id: "modal.cancel",
+                            label: tr(locale, "btn.cancel"),
+                            primary: false,
+                            selected: false,
+                            enablement: &ControlEnablement::enabled(),
+                        },
                     ) {
                         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
                     }

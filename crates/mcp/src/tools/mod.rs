@@ -4,8 +4,8 @@
 mod batch;
 mod catalog;
 mod dispatch;
-mod gui_tools;
 pub(crate) mod inspect;
+mod live_control;
 #[cfg(test)]
 mod tests;
 
@@ -31,10 +31,8 @@ pub use catalog::{list_tools, list_tools_for_state};
 #[cfg(test)]
 use dispatch::run_guarded_tool;
 pub use dispatch::{call_tool, call_tool_with_cancel};
-pub use gui_tools::GuiSessionHost;
-pub(crate) use gui_tools::{MAX_CONTROL_RESPONSE_BYTES, dispatch_gui_backend};
-
-use gui_tools::live_control;
+pub use live_control::GuiSessionHost;
+pub(crate) use live_control::{MAX_CONTROL_RESPONSE_BYTES, dispatch_gui_backend};
 
 pub(super) const MAX_BATCH_COMMANDS: usize = 1_000;
 const MAX_PRE_CANCELLED_IDS: usize = 256;
@@ -637,6 +635,8 @@ impl McpServerState {
                     ErrorCode::NotFound
                 } else if lower.contains("cancelled") {
                     ErrorCode::Cancelled
+                } else if lower.contains("exceeds maximum control line size") || (lower.contains("control response") && lower.contains("exceeds")) {
+                    ErrorCode::ResourceLimit
                 } else {
                     ErrorCode::BadInput
                 };

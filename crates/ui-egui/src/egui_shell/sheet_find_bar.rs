@@ -463,28 +463,14 @@ fn find_matches_in_data_sheet_bounded(
     for row in 0..row_count {
         match &sheet.archetype {
             TableArchetype::Xy(xy) => {
-                let x_subcols = xy.x_mode.subcolumn_count();
+                // A generated sequence has no stored X subcolumns but still shows one X column.
+                let x_subcols = xy.x_mode.subcolumn_count().max(usize::from(matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. })));
                 for subcol in 0..x_subcols {
-                    if let Some(cell) = sheet.archetype.x_or_time_cell(row, subcol) {
-                        if cell_matches_query(cell, locale_preset, spec, &mut cell_buf, &mut lower_buf)
-                            && !push_bounded(
-                                &mut out,
-                                DataSheetFindMatch::Cell(GridCellCoord::new(row, X_OR_TIME_COL_SENTINEL, subcol)),
-                                &mut truncated,
-                            )
-                        {
-                            return (out, true);
-                        }
-                    } else if subcol == 0
-                        && let XColumnMode::GeneratedSequence { start, step, progression } = &xy.x_mode
+                    if let Some(cell) = crate::grid_view::effective_x_or_time_cell(&sheet.archetype, row, subcol)
+                        && cell_matches_query(&cell, locale_preset, spec, &mut cell_buf, &mut lower_buf)
+                        && !push_bounded(&mut out, DataSheetFindMatch::Cell(GridCellCoord::new(row, X_OR_TIME_COL_SENTINEL, subcol)), &mut truncated)
                     {
-                        let seq_val = crate::egui_shell::data_grid::shortcuts::generated_sequence_value(*start, *step, progression, row);
-                        let seq_cell = Cell::number(seq_val);
-                        if cell_matches_query(&seq_cell, locale_preset, spec, &mut cell_buf, &mut lower_buf)
-                            && !push_bounded(&mut out, DataSheetFindMatch::Cell(GridCellCoord::new(row, X_OR_TIME_COL_SENTINEL, 0)), &mut truncated)
-                        {
-                            return (out, true);
-                        }
+                        return (out, true);
                     }
                 }
             }

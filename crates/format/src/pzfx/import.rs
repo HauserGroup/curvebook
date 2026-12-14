@@ -815,16 +815,7 @@ fn parse_table_element(
     padded_row_titles.resize(row_count, String::new());
     let has_row_titles = padded_row_titles.iter().any(|s| !s.is_empty());
 
-    warn_discarded_x_subcolumns(
-        warnings,
-        (id.as_str(), &title),
-        kind,
-        &parsed_x.mode,
-        &parsed_x.title,
-        &parsed_x.cols,
-        parsed_x.declared_subs,
-        has_row_titles,
-    );
+    warn_discarded_x_subcolumns(warnings, (id.as_str(), &title), kind, &parsed_x, has_row_titles);
     if kind != TableKind::Nested {
         let allowed_y_subs = allowed_y_subcolumns_for_kind(kind, subcolumn_mode);
         let mode_desc = format!("{kind:?} mode {subcolumn_mode:?}");
@@ -858,17 +849,17 @@ fn parse_table_element(
     }
 
     let (effective_row_titles, effective_has_row_titles) =
-        resolve_effective_row_titles(kind, parsed_x.is_text_x, parsed_x.source_el, padded_row_titles, has_row_titles, row_count, &title, warnings);
-    let mut arch = build_table_archetype(
+        resolve_effective_row_titles(kind, &parsed_x, padded_row_titles, has_row_titles, row_count, &title, warnings);
+    let mut arch = build_table_archetype(&PzfxTableBuildCtx {
         kind,
         subcolumn_mode,
-        &parsed_x,
-        &parsed_y,
-        effective_row_titles,
-        effective_has_row_titles,
-        row_factor_title.as_deref(),
+        parsed_x: &parsed_x,
+        parsed_y: &parsed_y,
+        row_titles: effective_row_titles,
+        has_row_titles: effective_has_row_titles,
+        row_factor_title: row_factor_title.as_deref(),
         row_count,
-    )?;
+    })?;
     apply_table_subcolumn_titles(&mut arch, &parsed_y, subcol_titles_spec.as_ref());
     warn_domain_and_non_numeric_anomalies(id.as_str(), kind, &parsed_x.cols, &parsed_y, warnings);
 
@@ -946,8 +937,19 @@ fn parse_table_x_column<'a>(
         x_el.and_then(extract_element_title).or_else(|| x_adv_el.and_then(extract_element_title)).map(|raw| clamp_title(&raw, table_id, warnings));
     let display_decimals = x_el.and_then(parse_display_decimals_u8).or_else(|| x_adv_el.and_then(parse_display_decimals_u8));
 
-    let x_resolution =
-        resolve_x_mode(kind, table_el, x_el.or(x_adv_el), explicit_x_title.as_deref(), &x_cols, x_declared_subs, num_ctx, warnings, table_id)?;
+    let x_resolution = resolve_x_mode(
+        &PzfxXModeCtx {
+            kind,
+            table_el,
+            x_el: x_el.or(x_adv_el),
+            explicit_x_title: explicit_x_title.as_deref(),
+            x_cols: &x_cols,
+            x_declared_subs,
+            scope: num_ctx,
+            table_id,
+        },
+        warnings,
+    )?;
     let x_mode = x_resolution.mode;
     let x_title = explicit_x_title.unwrap_or_else(|| match &x_mode {
         XColumnMode::DateOrElapsedTime { unit_label } => unit_label.clone(),
@@ -1000,17 +1002,17 @@ fn parse_table_y_columns(
     Ok(parsed_y)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn resolve_effective_row_titles(
     kind: TableKind,
-    is_text_x: bool,
-    x_el: Option<&XmlElement>,
+    parsed_x: &ParsedXColumn<'_>,
     padded_row_titles: Vec<String>,
     has_row_titles: bool,
     row_count: usize,
     title: &str,
     warnings: &mut Vec<ImportWarning>,
 ) -> (Vec<String>, bool) {
+    let is_text_x = parsed_x.is_text_x;
+    let x_el = parsed_x.source_el;
     if kind == TableKind::PartsOfWhole
         && !has_row_titles
         && let Some(first_x_raw) = x_el.and_then(|el| extract_raw_subcolumn_strings(el).into_iter().next())
@@ -1109,17 +1111,17 @@ fn warn_discarded_subcolumns(
     ));
 }
 
-#[allow(clippy::too_many_arguments)]
 fn warn_discarded_x_subcolumns(
     warnings: &mut Vec<ImportWarning>,
     table: (&str, &str),
     kind: TableKind,
-    x_mode: &XColumnMode,
-    x_title: &str,
-    x_cols: &[Vec<Cell>],
-    x_declared_subs: Option<usize>,
+    parsed_x: &ParsedXColumn<'_>,
     has_row_titles: bool,
 ) {
+    let x_mode = &parsed_x.mode;
+    let x_title = parsed_x.title.as_str();
+    let x_cols = &parsed_x.cols;
+    let x_declared_subs = parsed_x.declared_subs;
     let col_label = format!("XColumn ({x_title})");
     match kind {
         TableKind::Xy => {
@@ -1191,17 +1193,20 @@ fn estimate_table_cells(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_table_archetype(
+struct PzfxTableBuildCtx<'a> {
     kind: TableKind,
     subcolumn_mode: SubcolumnMode,
-    parsed_x: &ParsedXColumn<'_>,
-    parsed_y: &[ParsedYColumn],
+    parsed_x: &'a ParsedXColumn<'a>,
+    parsed_y: &'a [ParsedYColumn],
     row_titles: Vec<String>,
     has_row_titles: bool,
-    row_factor_title: Option<&str>,
+    row_factor_title: Option<&'a str>,
     row_count: usize,
-) -> Result<TableArchetype, FormatError> {
+}
+
+fn build_table_archetype(ctx: &PzfxTableBuildCtx<'_>) -> Result<TableArchetype, FormatError> {
+    let PzfxTableBuildCtx { kind, subcolumn_mode, parsed_x, parsed_y, ref row_titles, has_row_titles, row_factor_title, row_count } = *ctx;
+    let row_titles = row_titles.clone();
     let x_subcolumn_titles =
         if kind == TableKind::Xy { build_optional_subcolumn_titles(&parsed_x.sub_titles, parsed_x.mode.subcolumn_count()) } else { Vec::new() };
     let effective_row_titles = if kind == TableKind::PartsOfWhole && !has_row_titles { vec![String::new(); row_count] } else { row_titles };
@@ -1371,18 +1376,19 @@ fn classify_summary_format(fmt_lower: &str) -> Option<SummaryFormatInfo> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn resolve_x_mode(
+struct PzfxXModeCtx<'a> {
     kind: TableKind,
-    table_el: &XmlElement,
-    x_el: Option<&XmlElement>,
-    explicit_x_title: Option<&str>,
-    x_cols: &[Vec<Cell>],
+    table_el: &'a XmlElement,
+    x_el: Option<&'a XmlElement>,
+    explicit_x_title: Option<&'a str>,
+    x_cols: &'a [Vec<Cell>],
     x_declared_subs: Option<usize>,
     scope: NumericParseScope,
-    warnings: &mut Vec<ImportWarning>,
-    table_id: &str,
-) -> Result<XModeResolution, FormatError> {
+    table_id: &'a str,
+}
+
+fn resolve_x_mode(ctx: &PzfxXModeCtx<'_>, warnings: &mut Vec<ImportWarning>) -> Result<XModeResolution, FormatError> {
+    let PzfxXModeCtx { kind, table_el, x_el, explicit_x_title, x_cols, x_declared_subs, scope, table_id } = *ctx;
     let x_fmt = table_el.attr("XFormat").unwrap_or("").trim();
     if x_fmt.eq_ignore_ascii_case("text") || x_fmt.eq_ignore_ascii_case("labels") || x_fmt.eq_ignore_ascii_case("categories") {
         warnings.push(ImportWarning::new(
@@ -2953,15 +2959,17 @@ mod tests {
                 .unwrap_or_default();
             let x_cols = table_el.first_child("XColumn").map(extract_column_subcolumns).unwrap_or_default();
             let x_res = resolve_x_mode(
-                kind,
-                table_el,
-                table_el.first_child("XColumn"),
-                None,
-                &x_cols,
-                None,
-                NumericParseScope::default(),
+                &PzfxXModeCtx {
+                    kind,
+                    table_el,
+                    x_el: table_el.first_child("XColumn"),
+                    explicit_x_title: None,
+                    x_cols: &x_cols,
+                    x_declared_subs: None,
+                    scope: NumericParseScope::default(),
+                    table_id: "t",
+                },
                 &mut Vec::new(),
-                "t",
             )
             .unwrap();
             let parsed_x = ParsedXColumn {
@@ -2994,7 +3002,17 @@ mod tests {
             let max_x = parsed_x.cols.iter().map(Vec::len).max().unwrap_or(0);
             let rows = row_titles.len().max(max_x).max(max_y);
             let est = estimate_table_cells(kind, mode, &parsed_x.mode, &parsed_y, rows).unwrap();
-            let arch = build_table_archetype(kind, mode, &parsed_x, &parsed_y, vec![String::new(); rows], false, None, rows).unwrap();
+            let arch = build_table_archetype(&PzfxTableBuildCtx {
+                kind,
+                subcolumn_mode: mode,
+                parsed_x: &parsed_x,
+                parsed_y: &parsed_y,
+                row_titles: vec![String::new(); rows],
+                has_row_titles: false,
+                row_factor_title: None,
+                row_count: rows,
+            })
+            .unwrap();
             assert_eq!(est, arch.allocated_cell_slots(), "estimate mismatch for {kind:?}");
             total_slots += arch.allocated_cell_slots();
         }

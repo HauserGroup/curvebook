@@ -130,11 +130,17 @@ pub(super) fn render_stat_mv_data_tab(
     };
 
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Multivariate Variable Role Binding");
+    form.section_title_with_tooltip(
+        "Multivariate Variable Role Binding",
+        "Assign columns from your Multiple Variables table to response, predictor, grouping, or survival roles.",
+    );
     let n_vars = mv.variables.len();
     match &spec.kind {
         AnalysisKind::Ancova(anc) => {
-            form.section_title(tr(form.tokens.locale, "ancova.section.variables"));
+            form.section_title_with_tooltip(
+                tr(form.tokens.locale, "ancova.section.variables"),
+                "Assign the numeric response, grouping factor, and continuous covariate(s) for ANCOVA.",
+            );
             enum AncovaRole {
                 Resp,
                 Group,
@@ -187,7 +193,7 @@ pub(super) fn render_stat_mv_data_tab(
             }
         }
         AnalysisKind::GeneralizedLinearModel(glm) => {
-            form.section_title("Response (Y) Variable");
+            form.section_title_with_tooltip("Response (Y) Variable", "Select the single dependent outcome column predicted by the regression model.");
             for (idx, var) in mv.variables.iter().enumerate() {
                 form.horizontal(|row| {
                     render_mv_role_badge(row.ui, row.tokens, var.role, var.role_inferred);
@@ -202,7 +208,10 @@ pub(super) fn render_stat_mv_data_tab(
                 });
             }
             form.ui.add_space(6.0);
-            form.section_title("Predictor Covariates (X)");
+            form.section_title_with_tooltip(
+                "Predictor Covariates (X)",
+                "Select one or more independent explanatory columns included on the right-hand side of the model.",
+            );
             for (idx, var) in mv.variables.iter().enumerate() {
                 let en = if glm.response_column == idx {
                     ControlEnablement::disabled("Outcome variable cannot also be a predictor.")
@@ -219,7 +228,10 @@ pub(super) fn render_stat_mv_data_tab(
             }
         }
         AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { time_column, status_column, predictor_columns, .. }) => {
-            form.section_title("Time-to-Event & Status Indicator");
+            form.section_title_with_tooltip(
+                "Time-to-Event & Status Indicator",
+                "Assign the elapsed time column and binary event indicator (1 = event, 0 = censored) for survival modeling.",
+            );
             enum CoxRole {
                 Time,
                 Status,
@@ -278,7 +290,10 @@ pub(super) fn render_stat_mv_data_tab(
             }
         }
         AnalysisKind::FactorialAnova(f) => {
-            form.section_title("Outcome (Y) & Categorical Factors");
+            form.section_title_with_tooltip(
+                "Outcome (Y) & Categorical Factors",
+                "Assign the dependent outcome column and categorical grouping factor(s) for the factorial model.",
+            );
             for (idx, var) in mv.variables.iter().enumerate() {
                 form.horizontal_wrapped(|row| {
                     render_mv_role_badge(row.ui, row.tokens, var.role, var.role_inferred);
@@ -308,7 +323,10 @@ pub(super) fn render_stat_mv_data_tab(
             }
         }
         AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { mv_time_column, mv_status_column, mv_group_column, .. }) => {
-            form.section_title("Kaplan-Meier MV Column Roles");
+            form.section_title_with_tooltip(
+                "Kaplan-Meier MV Column Roles",
+                "Assign time, event status (1 = event, 0 = censored), and optional grouping cohort columns.",
+            );
             enum KmRole {
                 Time,
                 Status,
@@ -369,7 +387,10 @@ pub(super) fn render_stat_mv_data_tab(
             }
         }
         AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation { response_column, predictor_columns, .. }) => {
-            form.section_title("Pooled Regression Variables (Optional)");
+            form.section_title_with_tooltip(
+                "Pooled Regression Variables (Optional)",
+                "Optionally fit a single pooled regression across specified predictor and outcome columns.",
+            );
             for (idx, var) in mv.variables.iter().enumerate() {
                 form.horizontal_wrapped(|row| {
                     render_mv_role_badge(row.ui, row.tokens, var.role, var.role_inferred);
@@ -422,7 +443,10 @@ pub(super) fn render_survival_design(
     let mut form = FormCtx::modal(ui, tokens, meta);
     match surv {
         SurvivalAnalysisSpec::CoxProportionalHazards { tie_method, .. } => {
-            form.section_title("Tied Failure Likelihood Handling");
+            form.section_title_with_tooltip(
+                "Tied Failure Likelihood Handling",
+                "Approximation used in Cox partial likelihood when multiple subjects experience events at the exact same time (Efron is more accurate than Breslow).",
+            );
             if let Some(tm) = form.radio_grid(
                 [
                     RadioItem::new("edit.cox.efron", "Efron approximation (recommended default)", CoxTieMethod::Efron),
@@ -449,7 +473,10 @@ pub(super) fn render_survival_design(
             ..
         } => {
             let locale = form.tokens.locale;
-            form.section_title("Survival Curve Comparison Tests");
+            form.section_title_with_tooltip(
+                "Survival Curve Comparison Tests",
+                "Choose log-rank (equal time weighting), Gehan-Breslow-Wilcoxon (early events weighted more), or trend tests.",
+            );
             let grp_count = survival_group_count(doc, spec.source_sheet_id.as_ref(), *mv_group_column);
             let trend_en = r_km_trend_test(grp_count);
             form.check_list(
@@ -491,11 +518,13 @@ pub(super) fn render_survival_design(
                         &mut row_form,
                         state,
                         &app.locale_preset,
-                        ("km_rmst_tau", spec.id.as_str()),
-                        "edit.km.rmst_horizon",
-                        tr(locale, "stat_params.km.rmst_horizon"),
-                        tr(locale, "stat_params.km.rmst_horizon_hint"),
-                        *rmst_horizon,
+                        super::linear_regression::OptionalNumericInputSpec {
+                            salt: ("km_rmst_tau", spec.id.as_str()),
+                            widget_id: "edit.km.rmst_horizon",
+                            label: tr(locale, "stat_params.km.rmst_horizon"),
+                            hint: tr(locale, "stat_params.km.rmst_horizon_hint"),
+                            current: *rmst_horizon,
+                        },
                     );
                 });
                 super::linear_regression::render_numeric_field_errors(&mut form, state, &["edit.km.rmst_horizon"]);

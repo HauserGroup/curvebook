@@ -4,9 +4,7 @@ use std::collections::HashSet;
 
 use curvebook_math::{AxisScale, PValueFormat};
 
-use super::{
-    CATALOG, EXTRA_SHARD_CATALOGS, LOCALES, LocalePreset, all_keys, catalog_len, normalize_locale, tr, try_tr, try_tr_command, try_tr_in_slices,
-};
+use super::{CATALOG, LOCALES, LocalePreset, all_keys, catalog_len, normalize_locale, tr, try_tr, try_tr_command, try_tr_in_slices};
 
 #[test]
 fn untranslated_report() {
@@ -312,7 +310,6 @@ fn verify_tr_keys_exist(calls: &[(String, String)]) -> Result<(), String> {
 
 #[test]
 fn shard_catalog_aggregation_searches_extra_slices_cleanly() {
-    assert!(EXTRA_SHARD_CATALOGS.is_empty());
     let eu_slice = &[super::CatalogEntry {
         key: "shard.test.key",
         translations: ["Test Key", "Testschlüssel", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""],

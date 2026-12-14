@@ -23,7 +23,10 @@ pub(super) fn render_fit_range_tab(
     let FitTabCtx { doc, spec, nl, locale_preset, .. } = *tab_ctx;
     let mut form = FormCtx::modal(ui, tokens, meta);
     let en = ControlEnablement::enabled();
-    form.section_title("Fit X Domain & Curve Plot Window");
+    form.section_title_with_tooltip(
+        "Fit X Domain & Curve Plot Window",
+        "Restrict which X values are included in fitting or override the X interval used to draw the fitted curve.",
+    );
     let has_x_filter = nl.x_range_filter.is_some();
     if form.modal_checkbox("fit.wr.x_range_enable", "Restrict fit to X domain filter", has_x_filter, &en) {
         if has_x_filter {
@@ -46,7 +49,10 @@ pub(super) fn render_fit_range_tab(
                     crate::egui_shell::ui_kit::singleline_text_edit(&mut state.x_min_draft).id(Id::unique("fit.wr.x_min")).hint_text("Min X"),
                 )
             });
-            row.record_response(&min_resp, "fit.wr.x_min", "textbox", "X min", None, Some(serde_json::json!(state.x_min_draft)), true, None);
+            row.record_response(
+                &min_resp,
+                crate::egui_shell::FrameInspectEntryInput::new("fit.wr.x_min", "textbox", "X min").value(Some(serde_json::json!(state.x_min_draft))),
+            );
 
             row.ui.label("X max:");
             let max_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
@@ -55,7 +61,10 @@ pub(super) fn render_fit_range_tab(
                     crate::egui_shell::ui_kit::singleline_text_edit(&mut state.x_max_draft).id(Id::unique("fit.wr.x_max")).hint_text("Max X"),
                 )
             });
-            row.record_response(&max_resp, "fit.wr.x_max", "textbox", "X max", None, Some(serde_json::json!(state.x_max_draft)), true, None);
+            row.record_response(
+                &max_resp,
+                crate::egui_shell::FrameInspectEntryInput::new("fit.wr.x_max", "textbox", "X max").value(Some(serde_json::json!(state.x_max_draft))),
+            );
 
             if min_resp.changed() || max_resp.changed() {
                 let next_lo =
@@ -111,7 +120,10 @@ fn render_fit_outlier_controls(
     intents: &mut PendingUiIntents,
 ) {
     let en = ControlEnablement::enabled();
-    form.section_title(tr(locale, "fit.outlier.title"));
+    form.section_title_with_tooltip(
+        tr(locale, "fit.outlier.title"),
+        "Optionally detect and exclude extreme residuals automatically during fitting using the ROUT false discovery rate Q.",
+    );
     if let Some(mode) = form.segmented_row([
         SegmentItem::new("fit.outlier.none", tr(locale, "fit.outlier.none"), OutlierHandling::None, nl.outlier_handling == OutlierHandling::None),
         SegmentItem::new(
@@ -194,7 +206,13 @@ pub(super) fn render_fit_weight_tab(
     let adv_modified = count_weight_advanced_modifications(nl);
     {
         let mut form = FormCtx::modal(ui, tokens, meta);
-        if form.modal_disclosure("fit.weight.advanced_toggle", tr(locale, "inspector.advanced"), state.weight_advanced_open, adv_modified) {
+        if form.modal_disclosure_with_tooltip(
+            "fit.weight.advanced_toggle",
+            tr(locale, "inspector.advanced"),
+            state.weight_advanced_open,
+            adv_modified,
+            "Configure weighting source (observed vs. predicted Y), replicate pooling, and optimizer convergence strictness.",
+        ) {
             state.weight_advanced_open = !state.weight_advanced_open;
         }
     }
@@ -214,7 +232,10 @@ pub(super) fn render_fit_weight_tab(
             } else {
                 ControlEnablement::disabled("Applies to Y-dependent weighting schemes (1/Y^2, 1/|Y|, 1/|Y|^k).")
             };
-            form.section_title(tr(locale, "fit.wt.src.title"));
+            form.section_title_with_tooltip(
+                tr(locale, "fit.wt.src.title"),
+                "Compute Y-dependent weights from observed Y values or iteratively from model-predicted Y values.",
+            );
             if let Some(src) = form.segmented_row([
                 SegmentItem::new(
                     "fit.wt.src.observed",
@@ -235,7 +256,10 @@ pub(super) fn render_fit_weight_tab(
             }
 
             form.ui.add_space(m.space_sm);
-            form.section_title(tr(locale, "fit.rep.title"));
+            form.section_title_with_tooltip(
+                tr(locale, "fit.rep.title"),
+                "Fit every individual replicate observation (preserving degrees of freedom) or fit only the mean of each row.",
+            );
             if let Some(mode) = form.segmented_row([
                 SegmentItem::new(
                     "fit.rep.individual",
@@ -254,7 +278,10 @@ pub(super) fn render_fit_weight_tab(
             }
 
             form.ui.add_space(m.space_sm);
-            form.section_title(tr(locale, "fit.conv.title"));
+            form.section_title_with_tooltip(
+                tr(locale, "fit.conv.title"),
+                "Control optimizer iteration budget and stopping tolerance (stricter convergence takes slightly longer on stiff models).",
+            );
             if let Some(strictness) = form.segmented_row([
                 SegmentItem::new(
                     "fit.conv.default",

@@ -386,23 +386,26 @@ pub(in crate::anova) fn unstructured_reduce_design(x: &DenseMatrix, terms: &[(&s
     Ok((x_red, reduced_terms, col_map, p_eff))
 }
 
-pub(in crate::anova) fn unstructured_prepare_clusters(
+#[allow(clippy::too_many_arguments)]
+pub(in crate::anova) fn prepare_longitudinal_reml_clusters(
     x: &DenseMatrix,
     y: &[f64],
     cluster_ids: &[usize],
     timepoint_ids: &[usize],
     timepoint_labels: &[String],
     terms: &[(&str, usize, usize)],
+    compact_timepoints: bool,
+    context: &'static str,
 ) -> Result<UnstructuredPrepared, StatsError> {
     let n = x.nrows();
     if y.len() != n {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: y.len() }));
+        return Err(StatsError::DimensionMismatch { expected: n, actual: y.len() });
     }
     if cluster_ids.len() != n {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: cluster_ids.len() }));
+        return Err(StatsError::DimensionMismatch { expected: n, actual: cluster_ids.len() });
     }
     if timepoint_ids.len() != n {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: timepoint_ids.len() }));
+        return Err(StatsError::DimensionMismatch { expected: n, actual: timepoint_ids.len() });
     }
     if !x.all_finite() {
         return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "x", value: f64::NAN }));
@@ -436,7 +439,7 @@ pub(in crate::anova) fn unstructured_prepare_clusters(
 
     let (x_red, reduced_terms, col_map, p_eff) = unstructured_reduce_design(x, terms)?;
     if n <= p_eff {
-        return Err(StatsError::InsufficientSampleSize { context: "unstructured RM REML", required: p_eff + 1, actual: n });
+        return Err(StatsError::InsufficientSampleSize { context, required: p_eff + 1, actual: n });
     }
 
     let y_moments = SummaryMoments::from_slice(y)?;
@@ -456,11 +459,12 @@ pub(in crate::anova) fn unstructured_prepare_clusters(
         let mut x_c_data = Vec::with_capacity(m * p_eff);
         let mut y_c = Vec::with_capacity(m);
         for &r in &rows {
-            let compact = tp_remap[timepoint_ids[r]].ok_or(StatsError::EmptyInput)?;
-            if tps.last() == Some(&compact) {
-                return Err(StatsError::InvalidParameter { name: "timepoint_id", value: timepoint_ids[r] as f64 });
+            let orig_tp = timepoint_ids[r];
+            let tp_idx = if compact_timepoints { tp_remap[orig_tp].ok_or(StatsError::EmptyInput)? } else { orig_tp };
+            if tps.last() == Some(&tp_idx) {
+                return Err(StatsError::InvalidParameter { name: "timepoint_id", value: orig_tp as f64 });
             }
-            tps.push(compact);
+            tps.push(tp_idx);
             y_c.push(y_scaled[r]);
             for c in 0..p_eff {
                 x_c_data.push(x_red.get(r, c).unwrap_or(0.0));
@@ -767,17 +771,21 @@ pub(in crate::anova) fn unstructured_em_warm_start(
     Ok((sigma, iters))
 }
 
-#[allow(clippy::too_many_arguments)]
+struct UnstructuredArmijoCtx<'a> {
+    is_diag: &'a [bool],
+    t_obs: usize,
+    blocks: &'a [UnstructuredClusterBlock],
+    p_eff: usize,
+}
+
 fn unstructured_armijo_search(
     eta: &[f64],
     dir: &[f64],
     g_dot_d: f64,
     ll_curr: f64,
-    is_diag: &[bool],
-    t_obs: usize,
-    blocks: &[UnstructuredClusterBlock],
-    p_eff: usize,
+    ctx: &UnstructuredArmijoCtx<'_>,
 ) -> Option<(Vec<f64>, DenseMatrix, DenseMatrix, UnstructuredEval)> {
+    let UnstructuredArmijoCtx { is_diag, t_obs, blocks, p_eff } = *ctx;
     let k_dim = eta.len();
     let mut alpha = 1.0_f64;
     for _ in 0..24 {
@@ -844,12 +852,13 @@ pub(in crate::anova) fn unstructured_bfgs_optimize(
             used_steepest = true;
         }
 
-        let mut accepted = unstructured_armijo_search(&eta, &dir, g_dot_d, st.ll, &is_diag, t_obs, blocks, p_eff);
+        let armijo_ctx = UnstructuredArmijoCtx { is_diag: &is_diag, t_obs, blocks, p_eff };
+        let mut accepted = unstructured_armijo_search(&eta, &dir, g_dot_d, st.ll, &armijo_ctx);
         if accepted.is_none() && !used_steepest {
             reset_h_inv_identity(&mut h_inv, k_dim);
             dir = g.iter().map(|&gi| -gi).collect();
             g_dot_d = -g.iter().map(|&gi| gi * gi).sum::<f64>();
-            accepted = unstructured_armijo_search(&eta, &dir, g_dot_d, st.ll, &is_diag, t_obs, blocks, p_eff);
+            accepted = unstructured_armijo_search(&eta, &dir, g_dot_d, st.ll, &armijo_ctx);
         }
         let Some((eta_next, l_next, sigma_next, st_next)) = accepted else {
             return Ok((sigma, g_inf <= 1e-4, iter));
@@ -929,7 +938,12 @@ fn validate_unstructured_fisher_budget(t_obs: usize, p_eff: usize) -> Result<usi
     Ok(k_dim)
 }
 
-#[allow(clippy::too_many_arguments)]
+struct UnstructuredBlockInfoAcc<'a> {
+    m_data: &'a mut [Vec<f64>],
+    tr_phi_q: &'a mut [f64],
+    tr_ww: &'a mut [f64],
+}
+
 fn unstructured_accumulate_block_info(
     blk: &UnstructuredBlockFisherCache,
     phi: &DenseMatrix,
@@ -937,10 +951,11 @@ fn unstructured_accumulate_block_info(
     pair_ab: &[(usize, usize)],
     t_obs: usize,
     p_eff: usize,
-    m_data: &mut [Vec<f64>],
-    tr_phi_q: &mut [f64],
-    tr_ww: &mut [f64],
+    acc: &mut UnstructuredBlockInfoAcc<'_>,
 ) -> Result<(), StatsError> {
+    let m_data = &mut *acc.m_data;
+    let tr_phi_q = &mut *acc.tr_phi_q;
+    let tr_ww = &mut *acc.tr_ww;
     let k_dim = pair_ab.len();
     // Precompute `B[s1, s2] = u_rows[s1]^T Phi u_rows[s2]` so `tr(Phi Q_{rs})` accumulates
     // on the fly in O(1) per `(r, s)` pair without storing `k_dim^2` matrices of size `p_eff^2`.
@@ -1102,7 +1117,15 @@ pub(in crate::anova) fn unstructured_build_fisher_mats(
             }
         }
         let blk = UnstructuredBlockFisherCache { w_tilde, u_rows };
-        unstructured_accumulate_block_info(&blk, phi, &block.tps, &pair_ab, t_obs, p_eff, &mut m_data, &mut tr_phi_q, &mut tr_ww)?;
+        unstructured_accumulate_block_info(
+            &blk,
+            phi,
+            &block.tps,
+            &pair_ab,
+            t_obs,
+            p_eff,
+            &mut UnstructuredBlockInfoAcc { m_data: &mut m_data, tr_phi_q: &mut tr_phi_q, tr_ww: &mut tr_ww },
+        )?;
         cache.push(blk);
     }
 
@@ -1187,7 +1210,7 @@ pub(in crate::anova) fn fit_unstructured_rm_reml_with_method_and_core(
     terms: &[(&str, usize, usize)],
     df_method: MixedModelDfMethod,
 ) -> Result<(UnstructuredRemlResult, RemlContrastCore), StatsError> {
-    let prep = unstructured_prepare_clusters(x, y, cluster_ids, timepoint_ids, timepoint_labels, terms)?;
+    let prep = prepare_longitudinal_reml_clusters(x, y, cluster_ids, timepoint_ids, timepoint_labels, terms, true, "unstructured RM REML")?;
     let t_obs = prep.active_tp_indices.len();
     if t_obs > MAX_UNSTRUCTURED_TIMEPOINTS {
         return Err(StatsError::InvalidParameter { name: "unstructured_timepoints", value: t_obs as f64 });

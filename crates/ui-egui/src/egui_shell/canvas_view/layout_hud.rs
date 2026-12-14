@@ -2,7 +2,6 @@
 
 use curvebook_chart::{ChartScene, PointPt, RectPt};
 use curvebook_doc::{LayoutItem, LayoutSheet, RectPt as DocRectPt, SheetId};
-use curvebook_math::SafeClamp;
 use curvebook_tools::bbox::{ResizeOptions, resize_rect_for_drag};
 use curvebook_tools::canvas::{PhysicalUnit, SnapGuide, SnapOrientation, SnapSource};
 use curvebook_tools::guides::{SnapSolveInput, UserGuide, solve_snap_guides};
@@ -107,6 +106,7 @@ pub(super) fn render_layout_hud_overlays(
         tokens,
         enabled: ctx_in.enabled,
         is_secondary_split: ctx_in.is_secondary_split,
+        preserve_inline_text_session: ctx_in.preserve_inline_text_session,
     };
 
     // Validate active inline TextCallout edit state and auto-open newly inserted callouts (#20).
@@ -149,7 +149,7 @@ pub(super) fn render_layout_hud_overlays(
         let is_editing_this = matches!(item, LayoutItem::TextCallout { .. })
             && state.editing_textbox.as_ref().is_some_and(|e| e.sheet_id == ls.id && e.annotation_index == idx);
         if is_editing_this {
-            if render_layout_inline_callout_editor(ui, &ov, ls, idx, r, state, meta, intents) {
+            if render_layout_inline_callout_editor(ui, &ov, LayoutCalloutTarget { ls, panel_idx: idx, panel_rect: r }, state, meta, intents) {
                 inline_edit_claimed = true;
             }
             continue;
@@ -360,24 +360,28 @@ pub(super) fn render_layout_hud_overlays(
         render_layout_panel_resize_handles(ui, &ov, ls, state, sel_idx, meta, intents);
     }
 
-    paint_layout_snap_guides(painter, app, paper_rect, sx, sy, tokens, state, report);
+    paint_layout_snap_guides(painter, app, SnapGuideViewport { paper_rect, sx, sy }, tokens, state, report);
 
     render_layout_task_bar(ui, &ov, ls, state, meta, intents);
 
     render_layout_context_menu_popup(ui, &ov, ls, state, meta, intents);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_layout_snap_guides(
-    painter: &egui::Painter,
-    app: &UiApp,
+struct SnapGuideViewport {
     paper_rect: Rect,
     sx: f32,
     sy: f32,
+}
+
+fn paint_layout_snap_guides(
+    painter: &egui::Painter,
+    app: &UiApp,
+    vp: SnapGuideViewport,
     tokens: &Tokens,
     state: &CanvasViewEguiState,
     report: &mut CanvasViewFrameReport,
 ) {
+    let SnapGuideViewport { paper_rect, sx, sy } = vp;
     let guides_to_draw = if !state.active_snap_guides.is_empty() { &state.active_snap_guides } else { &app.canvas_dialogs.canvas.active_snap_guides };
     report.snap_guide_count = guides_to_draw.len();
     for guide in guides_to_draw {
@@ -810,19 +814,19 @@ pub(super) fn render_canvas_rulers(ui: &mut egui::Ui, spec: CanvasRulersSpec<'_>
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn paint_and_interact_user_guides(
-    ui: &mut egui::Ui,
-    painter: &egui::Painter,
-    sheet_id: &SheetId,
-    mat_rect: Rect,
-    paper_rect: Rect,
-    scene_size_pt: (f32, f32),
-    flags: (bool, bool),
-    tokens: &Tokens,
-    state: &mut CanvasViewEguiState,
-) {
-    let (enabled, is_secondary_split) = flags;
+pub(super) struct UserGuidesInput<'a> {
+    pub(super) painter: &'a egui::Painter,
+    pub(super) sheet_id: &'a SheetId,
+    pub(super) mat_rect: Rect,
+    pub(super) paper_rect: Rect,
+    pub(super) scene_size_pt: (f32, f32),
+    pub(super) enabled: bool,
+    pub(super) is_secondary_split: bool,
+    pub(super) tokens: &'a Tokens,
+}
+
+pub(super) fn paint_and_interact_user_guides(ui: &mut egui::Ui, input: &UserGuidesInput<'_>, state: &mut CanvasViewEguiState) {
+    let UserGuidesInput { painter, sheet_id, mat_rect, paper_rect, scene_size_pt, enabled, is_secondary_split, tokens } = *input;
     let sx = (paper_rect.width() / scene_size_pt.0.max(1.0)).max(1e-4);
     let sy = (paper_rect.height() / scene_size_pt.1.max(1.0)).max(1e-4);
     let guide_col = tokens.accent_strong;
@@ -1170,29 +1174,6 @@ fn render_layout_panel_resize_handles(
     }
 }
 
-fn paint_dashed_rect(painter: &egui::Painter, rect: Rect, stroke: Stroke, dash_len: f32, gap_len: f32) {
-    let step = (dash_len + gap_len).max(2.0);
-    for (p0, p1) in [
-        (rect.left_top(), rect.right_top()),
-        (rect.right_top(), rect.right_bottom()),
-        (rect.right_bottom(), rect.left_bottom()),
-        (rect.left_bottom(), rect.left_top()),
-    ] {
-        let delta = p1 - p0;
-        let len = delta.length();
-        if len < 1.0 {
-            continue;
-        }
-        let dir = delta / len;
-        let mut t = 0.0_f32;
-        while t < len {
-            let end_t = (t + dash_len).min(len);
-            painter.line_segment([p0 + dir * t, p0 + dir * end_t], stroke);
-            t += step;
-        }
-    }
-}
-
 fn render_empty_layout_slot_placeholders(
     ui: &mut egui::Ui,
     ov: &CanvasOverlayCtx<'_>,
@@ -1250,7 +1231,7 @@ fn render_empty_layout_slot_placeholders(
                 ov.painter.rect_filled(slot_r, CornerRadius::same(ov.tokens.metrics.radius_sm), paper_tokens.hover_bg);
             }
             let border_col = if hovered { ov.tokens.accent } else { paper_tokens.border };
-            paint_dashed_rect(ov.painter, slot_r.shrink(1.0), Stroke::new(1.0, border_col), 6.0, 4.0);
+            super::super::ui_kit::paint_dashed_rect(ov.painter, slot_r.shrink(1.0), Stroke::new(1.0, border_col), 6.0, 4.0);
 
             let lbl = if has_graphs { "+ Add Graph" } else { "No Graph Sheets" };
             let text_col = if hovered {
@@ -1318,115 +1299,48 @@ fn render_empty_layout_slot_placeholders(
     clicked_any
 }
 
-#[allow(clippy::too_many_arguments)]
+struct LayoutCalloutTarget<'a> {
+    ls: &'a LayoutSheet,
+    panel_idx: usize,
+    panel_rect: Rect,
+}
+
 fn render_layout_inline_callout_editor(
     ui: &mut egui::Ui,
     ov: &CanvasOverlayCtx<'_>,
-    ls: &LayoutSheet,
-    panel_idx: usize,
-    panel_rect: Rect,
+    target: LayoutCalloutTarget<'_>,
     state: &mut CanvasViewEguiState,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> bool {
-    let Some(edit) = state.editing_textbox.as_mut() else {
-        return false;
+    let LayoutCalloutTarget { ls, panel_idx, panel_rect } = target;
+    let spec = super::embedded_objects::CanvasInlineMarkdownEditorSpec {
+        id_salt: "layout_callout_editor",
+        sheet_id: &ls.id,
+        item_index: panel_idx,
+        target_rect: panel_rect,
+        min_height: 26.0,
+        widget_id: format!("canvas.layout_panel.{panel_idx}.editor"),
+        label: "Edit Text Callout",
+        command_id: "layout.setSpec",
     };
-    if edit.sheet_id != ls.id || edit.annotation_index != panel_idx {
-        return false;
-    }
-    let editor_id = Id::unique(("layout_callout_editor", ov.is_secondary_split, ls.id.as_str(), panel_idx));
-    if !ov.enabled {
-        ui.memory_mut(|m| m.surrender_focus(editor_id));
-        edit.needs_focus = true;
-        return false;
-    }
-    let w = panel_rect.width().max(120.0).min(ov.mat_rect.width().max(24.0));
-    let h = panel_rect.height().max(26.0).min(ov.mat_rect.height().max(20.0));
-    let x = panel_rect.left().clamp_or_lo(ov.mat_rect.left(), (ov.mat_rect.right() - w).max(ov.mat_rect.left()));
-    let y = panel_rect.top().clamp_or_lo(ov.mat_rect.top(), (ov.mat_rect.bottom() - h).max(ov.mat_rect.top()));
-    let edit_rect = Rect::from_min_size(pos2(x, y), vec2(w, h)).intersect(ov.mat_rect);
-    if !edit_rect.is_positive() {
-        state.editing_textbox = None;
-        return false;
-    }
-
-    ov.painter.rect_filled(edit_rect, CornerRadius::same(2), ov.tokens.input_bg);
-    ov.painter.rect_stroke(edit_rect, CornerRadius::same(2), Stroke::new(1.5, ov.tokens.accent), StrokeKind::Inside);
-
-    let was_just_opened = edit.needs_focus;
-    let undo_unmodified = !was_just_opened
-        && edit.draft_markdown == edit.original_markdown
-        && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::COMMAND, egui::Key::Z);
-    let escape_pressed = !was_just_opened && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape);
-    let enter_pressed = !was_just_opened && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Enter);
-
-    let pad_x = ov.tokens.metrics.space_xs;
-    let inner = edit_rect.shrink2(vec2(pad_x, pad_x * 0.5));
-    let edit_resp = ui
-        .scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-            ui.set_clip_rect(inner);
-            ui.add_sized(
-                inner.size(),
-                crate::egui_shell::ui_kit::multiline_text_edit(&mut edit.draft_markdown)
-                    .id(editor_id)
-                    .frame(egui::Frame::NONE)
-                    .clip_text(true)
-                    .text_color(ov.tokens.text_primary)
-                    .desired_width(inner.width().max(12.0)),
-            )
-        })
-        .inner;
-
-    let editor_wid = format!("canvas.layout_panel.{panel_idx}.editor");
-    edit_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Edit Text Callout"));
-    meta.record_response(
-        ui,
-        &edit_resp,
-        FrameInspectEntryInput {
-            widget_id: &editor_wid,
-            role: "textbox",
-            label: "Edit Text Callout",
-            command_id: Some("layout.setSpec"),
-            value: Some(json!({ "markdown": edit.draft_markdown })),
-            enabled: true,
-            disabled_reason: None,
-            z_layer: ZLayer::FloatingOverlay,
-            ellipsized: false,
-            full_label: None,
-        },
-    );
-
-    let claimed = edit_resp.clicked() || edit_resp.has_focus();
-    if edit.needs_focus {
-        edit_resp.request_focus();
-        edit.needs_focus = false;
-        ui.ctx().request_repaint();
-    }
-
-    if undo_unmodified {
-        ui.memory_mut(|m| m.surrender_focus(editor_id));
-        state.editing_textbox = None;
-        intents.push_engine("edit.undo", json!({}));
-        ui.ctx().request_repaint();
-    } else if escape_pressed {
-        ui.memory_mut(|m| m.surrender_focus(editor_id));
-        state.editing_textbox = None;
-        ui.ctx().request_repaint();
-    } else if enter_pressed || (!was_just_opened && edit_resp.lost_focus()) {
-        if let Some(finished) = state.editing_textbox.take()
-            && finished.draft_markdown != finished.original_markdown
-        {
+    match super::embedded_objects::render_canvas_inline_markdown_editor(ui, ov, &spec, state, meta) {
+        super::embedded_objects::CanvasInlineMarkdownEditorOutcome::Inactive => false,
+        super::embedded_objects::CanvasInlineMarkdownEditorOutcome::Active { claimed }
+        | super::embedded_objects::CanvasInlineMarkdownEditorOutcome::Cancelled { claimed } => claimed,
+        super::embedded_objects::CanvasInlineMarkdownEditorOutcome::UndoUnmodified { claimed } => {
+            intents.push_engine("edit.undo", json!({}));
+            claimed
+        }
+        super::embedded_objects::CanvasInlineMarkdownEditorOutcome::Committed { markdown: new_md, claimed } => {
             let mut updated_items = ls.spec.items.clone();
             if let Some(LayoutItem::TextCallout { markdown, .. }) = updated_items.get_mut(panel_idx) {
-                *markdown = finished.draft_markdown;
+                *markdown = new_md;
                 intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": updated_items } }));
             }
+            claimed
         }
-        ui.ctx().request_repaint();
     }
-
-    claimed
 }
 
 #[cfg(test)]

@@ -199,7 +199,7 @@ pub(super) fn render_layout_task_bar(
         action: TaskBarActionKind::Engine("layout.removePanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": sel_idx })),
     });
 
-    render_floating_bar_shell(ui, ov, &ls.id, true, anchor, &actions, state, meta, intents);
+    render_floating_bar_shell(ui, ov, &FloatingBarSpec { sheet_id: &ls.id, is_layout: true, anchor, actions: &actions }, state, meta, intents);
 }
 
 /// Render the contextual floating task bar for the selected graph annotation (when one is
@@ -299,21 +299,25 @@ pub(super) fn render_graph_task_bar(
         action: TaskBarActionKind::RemoveGraphAnnotation { sheet_id: gs.id.clone(), removed_idx: sel_idx },
     });
 
-    render_floating_bar_shell(ui, ov, &gs.id, false, anchor, &actions, state, meta, intents);
+    render_floating_bar_shell(ui, ov, &FloatingBarSpec { sheet_id: &gs.id, is_layout: false, anchor, actions: &actions }, state, meta, intents);
 }
 
-#[allow(clippy::too_many_arguments)]
+struct FloatingBarSpec<'a> {
+    sheet_id: &'a SheetId,
+    is_layout: bool,
+    anchor: Rect,
+    actions: &'a [BarAction],
+}
+
 fn render_floating_bar_shell(
     ui: &mut egui::Ui,
     ov: &CanvasOverlayCtx<'_>,
-    sheet_id: &SheetId,
-    is_layout: bool,
-    anchor: Rect,
-    actions: &[BarAction],
+    spec: &FloatingBarSpec<'_>,
     state: &mut CanvasViewEguiState,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let FloatingBarSpec { sheet_id, is_layout, anchor, actions } = *spec;
     if actions.is_empty() || ov.mat_rect.width() < 120.0 || ov.mat_rect.height() < 64.0 {
         return;
     }

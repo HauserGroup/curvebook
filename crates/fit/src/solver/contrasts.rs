@@ -44,11 +44,11 @@ use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
 use crate::library::ParametricModel;
 use crate::solver::datasets::fit_single_or_shared;
 use crate::solver::layout::{
-    ObsRecord, ParamBinding, ParameterLayout, build_observations_with_source, check_fit_abort, is_cancelled, obs_replicate_count, obs_ss_within,
-    project_theta, uses_replicate_summary_moments,
+    ObsRecord, ParamBinding, ParameterLayout, SolverEvalCtx, build_observations_with_source, check_fit_abort, is_cancelled, obs_replicate_count,
+    obs_ss_within, project_theta, uses_replicate_summary_moments,
 };
 use crate::solver::lm::{compute_jacobian_subset_ordered, eval_residuals, mat_get, mat_set};
-use crate::solver::profile::{ReducedLmState, run_reduced_poisson_irls, run_reduced_trust_region_lm};
+use crate::solver::profile::{ReducedLmSpec, ReducedLmState, run_reduced_poisson_irls, run_reduced_trust_region_lm};
 
 /// Maximum number of pairwise contrasts allowed for `AllPairs` before rejecting to avoid OOM/CPU exhaustion.
 const MAX_ALL_PAIRS_CONTRASTS: usize = 2_000;
@@ -761,24 +761,22 @@ fn compute_single_pair_contrast(ctx: &SingleContrastCtx<'_>) -> ParameterContras
     let mut p_value = wald_p;
 
     if ctx.profile_globally_blocked_reason.is_none() && se > 0.0 {
-        let prof_res = compute_contrast_profile_ci(
-            ctx.model,
-            ctx.layout,
-            ctx.obs,
-            ctx.theta_hat,
-            ctx.joint_fit.weighted_ss,
-            ctx.ss_within_total,
+        let eval = SolverEvalCtx::new(ctx.model, ctx.layout, ctx.obs, ctx.cancelled);
+        let prof_req = ContrastProfileRequest {
+            theta_hat: ctx.theta_hat,
+            ss_min: ctx.joint_fit.weighted_ss,
+            ss_within_total: ctx.ss_within_total,
             df,
             is_poisson,
             cov,
             slot_a,
             slot_b,
-            ctx.diff,
-            se,
+            delta_hat: ctx.diff,
+            se_diff: se,
             crit,
-            ctx.extra_fixed,
-            ctx.cancelled,
-        );
+            extra_fixed: ctx.extra_fixed,
+        };
+        let prof_res = compute_contrast_profile_ci(eval, &prof_req);
         match prof_res {
             Ok(ProfileContrastOutcome { lo: CiBound::Finite(p_lo), hi: CiBound::Finite(p_hi), p_value_profile }) => {
                 ci_method = ContrastCiMethod::ProfileLikelihood;
@@ -901,25 +899,25 @@ struct ContrastProfileRay<'a> {
     cancelled: Option<&'a AtomicBool>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn compute_contrast_profile_ci(
-    model: &dyn ParametricModel,
-    layout: &ParameterLayout,
-    obs: &[ObsRecord],
-    theta_hat: &[f64],
+struct ContrastProfileRequest<'a> {
+    theta_hat: &'a [f64],
     ss_min: f64,
     ss_within_total: f64,
     df: usize,
     is_poisson: bool,
-    cov: &[Vec<f64>],
+    cov: &'a [Vec<f64>],
     slot_a: usize,
     slot_b: usize,
     delta_hat: f64,
     se_diff: f64,
     crit: f64,
-    extra_fixed: &[usize],
-    cancelled: Option<&AtomicBool>,
-) -> Result<ProfileContrastOutcome, String> {
+    extra_fixed: &'a [usize],
+}
+
+fn compute_contrast_profile_ci(eval: SolverEvalCtx<'_>, req: &ContrastProfileRequest<'_>) -> Result<ProfileContrastOutcome, String> {
+    let ContrastProfileRequest { theta_hat, ss_min, ss_within_total, df, is_poisson, cov, slot_a, slot_b, delta_hat, se_diff, crit, extra_fixed } =
+        *req;
+    let cancelled = eval.cancelled;
     if is_cancelled(cancelled) {
         return Err("Cancelled".to_owned());
     }
@@ -940,10 +938,11 @@ fn compute_contrast_profile_ci(
         if is_cancelled(cancelled) {
             return None;
         }
+        let target = ContrastTarget { slot_a, slot_b, delta: d, extra_fixed };
         if is_poisson {
-            solve_contrast_profile_subproblem_poisson(model, layout, obs, seed, slot_a, slot_b, d, extra_fixed, cancelled)
+            solve_contrast_profile_subproblem_poisson(eval, seed, &target)
         } else {
-            solve_contrast_profile_subproblem(model, layout, obs, seed, slot_a, slot_b, d, extra_fixed, ss_within_total, cancelled)
+            solve_contrast_profile_subproblem(eval, seed, &target, ss_within_total)
         }
     };
 
@@ -1151,97 +1150,86 @@ fn induced_contrast_bounds(
     Some(sub_bounds)
 }
 
-#[allow(clippy::too_many_arguments)]
+struct ContrastTarget<'a> {
+    slot_a: usize,
+    slot_b: usize,
+    delta: f64,
+    extra_fixed: &'a [usize],
+}
+
+struct ContrastReparam<'a> {
+    reduced_indices: &'a [usize],
+    pos_a: usize,
+    slot_a: usize,
+    slot_b: usize,
+    delta: f64,
+    full_bounds: &'a [(Option<f64>, Option<f64>)],
+    sub_bounds: &'a [(Option<f64>, Option<f64>)],
+}
+
 fn build_reparameterized_jacobian(
-    model: &dyn ParametricModel,
-    layout: &ParameterLayout,
-    obs: &[ObsRecord],
+    eval: SolverEvalCtx<'_>,
     work: &[f64],
     y_hat: &[f64],
-    full_bounds: &[(Option<f64>, Option<f64>)],
-    reduced_indices: &[usize],
-    pos_a: usize,
-    slot_b: usize,
+    reparam: &ContrastReparam<'_>,
     sweep_ref: Option<&[usize]>,
 ) -> Option<DenseMatrix> {
-    let sub_k = reduced_indices.len();
+    let sub_k = reparam.reduced_indices.len();
     let mut eval_indices = Vec::with_capacity(sub_k + 1);
-    eval_indices.extend_from_slice(reduced_indices);
-    eval_indices.push(slot_b);
-    let j_eval = compute_jacobian_subset_ordered(model, layout, obs, work, y_hat, full_bounds, &eval_indices, sweep_ref, None)?;
-    let n = obs.len();
+    eval_indices.extend_from_slice(reparam.reduced_indices);
+    eval_indices.push(reparam.slot_b);
+    let j_eval = compute_jacobian_subset_ordered(
+        SolverEvalCtx::new(eval.model, eval.layout, eval.obs, None),
+        work,
+        y_hat,
+        reparam.full_bounds,
+        &eval_indices,
+        sweep_ref,
+    )?;
+    let n = eval.obs.len();
     let mut j_sub = DenseMatrix::zeros(n, sub_k).ok()?;
     for r in 0..n {
         for c in 0..sub_k {
-            let v = if c == pos_a { mat_get(&j_eval, r, pos_a) + mat_get(&j_eval, r, sub_k) } else { mat_get(&j_eval, r, c) };
+            let v = if c == reparam.pos_a { mat_get(&j_eval, r, reparam.pos_a) + mat_get(&j_eval, r, sub_k) } else { mat_get(&j_eval, r, c) };
             mat_set(&mut j_sub, r, c, v);
         }
     }
     Some(j_sub)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_contrast_reduced_lm(
-    model: &dyn ParametricModel,
-    layout: &ParameterLayout,
-    obs: &[ObsRecord],
+    eval: SolverEvalCtx<'_>,
     work: &mut [f64],
-    reduced_indices: &[usize],
-    pos_a: usize,
-    slot_a: usize,
-    slot_b: usize,
-    delta: f64,
-    full_bounds: &[(Option<f64>, Option<f64>)],
-    sub_bounds: &[(Option<f64>, Option<f64>)],
+    reparam: &ContrastReparam<'_>,
     max_iters: usize,
     require_positive_mean: bool,
-    cancelled: Option<&AtomicBool>,
 ) -> Option<ReducedLmState> {
-    let init_sub_theta: Vec<f64> = reduced_indices.iter().map(|&i| work[i]).collect();
+    let init_sub_theta: Vec<f64> = reparam.reduced_indices.iter().map(|&i| work[i]).collect();
+    let spec = ReducedLmSpec { init_sub_theta: &init_sub_theta, sub_bounds: reparam.sub_bounds, max_iters, require_positive_mean, rel_layout: None };
     run_reduced_trust_region_lm(
-        model,
-        layout,
-        obs,
+        eval,
         work,
-        &init_sub_theta,
-        sub_bounds,
-        max_iters,
-        require_positive_mean,
-        None,
-        cancelled,
+        &spec,
         |sub, w| {
-            for (&orig, &v) in reduced_indices.iter().zip(sub.iter()) {
+            for (&orig, &v) in reparam.reduced_indices.iter().zip(sub.iter()) {
                 w[orig] = v;
             }
-            w[slot_b] = w[slot_a] + delta;
+            w[reparam.slot_b] = w[reparam.slot_a] + reparam.delta;
         },
-        |cur_obs, w, y_hat, sweep_ref| {
-            build_reparameterized_jacobian(model, layout, cur_obs, w, y_hat, full_bounds, reduced_indices, pos_a, slot_b, sweep_ref)
-        },
+        |cur_obs, w, y_hat, sweep_ref| build_reparameterized_jacobian(eval.with_obs(cur_obs), w, y_hat, reparam, sweep_ref),
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn solve_contrast_profile_subproblem(
-    model: &dyn ParametricModel,
-    layout: &ParameterLayout,
-    obs: &[ObsRecord],
-    seed: &[f64],
-    slot_a: usize,
-    slot_b: usize,
-    delta: f64,
-    extra_fixed: &[usize],
-    ss_within: f64,
-    cancelled: Option<&AtomicBool>,
-) -> Option<ProfileStep> {
-    if is_cancelled(cancelled) {
+fn solve_contrast_profile_subproblem(eval: SolverEvalCtx<'_>, seed: &[f64], target: &ContrastTarget<'_>, ss_within: f64) -> Option<ProfileStep> {
+    if is_cancelled(eval.cancelled) {
         return None;
     }
-    let k = layout.k_free();
+    let ContrastTarget { slot_a, slot_b, delta, extra_fixed } = *target;
+    let k = eval.layout.k_free();
     if k < 2 || slot_a >= k || slot_b >= k || slot_a == slot_b || !delta.is_finite() {
         return None;
     }
-    let full_bounds = layout.bounds();
+    let full_bounds = eval.layout.bounds();
     let reduced_indices: Vec<usize> = (0..k).filter(|&i| i != slot_b && !extra_fixed.contains(&i)).collect();
     let pos_a = reduced_indices.iter().position(|&i| i == slot_a)?;
     let sub_bounds = induced_contrast_bounds(&full_bounds, &reduced_indices, pos_a, slot_a, slot_b, delta)?;
@@ -1249,48 +1237,25 @@ fn solve_contrast_profile_subproblem(
     let mut work = seed.to_vec();
     work[slot_b] = work[slot_a] + delta;
     if reduced_indices.is_empty() {
-        let (_, _, ss) = eval_residuals(model, layout, obs, &work)?;
+        let (_, _, ss) = eval_residuals(eval.model, eval.layout, eval.obs, &work)?;
         return Some(ProfileStep { objective: ss + ss_within, theta: work, converged: true });
     }
-    let state = run_contrast_reduced_lm(
-        model,
-        layout,
-        obs,
-        &mut work,
-        &reduced_indices,
-        pos_a,
-        slot_a,
-        slot_b,
-        delta,
-        &full_bounds,
-        &sub_bounds,
-        200,
-        false,
-        cancelled,
-    )?;
+    let reparam =
+        ContrastReparam { reduced_indices: &reduced_indices, pos_a, slot_a, slot_b, delta, full_bounds: &full_bounds, sub_bounds: &sub_bounds };
+    let state = run_contrast_reduced_lm(eval, &mut work, &reparam, 200, false)?;
     Some(ProfileStep { objective: state.ss_curr + ss_within, theta: work, converged: state.converged })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn solve_contrast_profile_subproblem_poisson(
-    model: &dyn ParametricModel,
-    layout: &ParameterLayout,
-    obs: &[ObsRecord],
-    seed: &[f64],
-    slot_a: usize,
-    slot_b: usize,
-    delta: f64,
-    extra_fixed: &[usize],
-    cancelled: Option<&AtomicBool>,
-) -> Option<ProfileStep> {
-    if is_cancelled(cancelled) {
+fn solve_contrast_profile_subproblem_poisson(eval: SolverEvalCtx<'_>, seed: &[f64], target: &ContrastTarget<'_>) -> Option<ProfileStep> {
+    if is_cancelled(eval.cancelled) {
         return None;
     }
-    let k = layout.k_free();
+    let ContrastTarget { slot_a, slot_b, delta, extra_fixed } = *target;
+    let k = eval.layout.k_free();
     if k < 2 || slot_a >= k || slot_b >= k || slot_a == slot_b || !delta.is_finite() {
         return None;
     }
-    let full_bounds = layout.bounds();
+    let full_bounds = eval.layout.bounds();
     let reduced_indices: Vec<usize> = (0..k).filter(|&i| i != slot_b && !extra_fixed.contains(&i)).collect();
     let pos_a = reduced_indices.iter().position(|&i| i == slot_a)?;
     let sub_bounds = induced_contrast_bounds(&full_bounds, &reduced_indices, pos_a, slot_a, slot_b, delta)?;
@@ -1303,24 +1268,21 @@ fn solve_contrast_profile_subproblem_poisson(
     }
     work[slot_b] = work[slot_a] + delta;
 
+    let reparam =
+        ContrastReparam { reduced_indices: &reduced_indices, pos_a, slot_a, slot_b, delta, full_bounds: &full_bounds, sub_bounds: &sub_bounds };
     let (dev, converged) = run_reduced_poisson_irls(
-        model,
-        layout,
-        obs,
+        eval,
         &mut work,
         &reduced_indices,
         &sub_bounds,
         None,
-        cancelled,
         |sub, w| {
             for (&orig, &v) in reduced_indices.iter().zip(sub.iter()) {
                 w[orig] = v;
             }
             w[slot_b] = w[slot_a] + delta;
         },
-        |cur_obs, w, y_hat, sweep_ref| {
-            build_reparameterized_jacobian(model, layout, cur_obs, w, y_hat, &full_bounds, &reduced_indices, pos_a, slot_b, sweep_ref)
-        },
+        |cur_obs, w, y_hat, sweep_ref| build_reparameterized_jacobian(eval.with_obs(cur_obs), w, y_hat, &reparam, sweep_ref),
     )?;
     Some(ProfileStep { objective: dev, theta: work, converged })
 }
@@ -1426,25 +1388,22 @@ mod tests {
         let curr_sub = vec![0.2, 0.0];
         let trial_sub = vec![2.4, 0.4];
 
-        let hit = poisson_deviance_step_halving_reduced(
-            &model,
-            &layout,
-            &obs,
-            &curr_theta,
-            &curr_sub,
-            &trial_sub,
-            &sub_bounds,
+        use crate::solver::irls::PoissonStepHalvingSpec;
+        let step_spec = PoissonStepHalvingSpec {
+            curr_theta: &curr_theta,
+            curr_sub: &curr_sub,
+            trial_sub: &trial_sub,
+            sub_bounds: &sub_bounds,
             curr_dev,
-            None,
-            None,
-            None,
-            |sub, w| {
-                for (&orig, &v) in reduced_indices.iter().zip(sub.iter()) {
-                    w[orig] = v;
-                }
-                w[slot_b] = w[slot_a] + delta;
-            },
-        )
+            sweep_order: None,
+            rel_layout: None,
+        };
+        let hit = poisson_deviance_step_halving_reduced(SolverEvalCtx::new(&model, &layout, &obs, None), &step_spec, |sub, w| {
+            for (&orig, &v) in reduced_indices.iter().zip(sub.iter()) {
+                w[orig] = v;
+            }
+            w[slot_b] = w[slot_a] + delta;
+        })
         .expect("step halving hit");
 
         assert!((hit.theta[slot_b] - (hit.theta[slot_a] + delta)).abs() <= 1e-12, "theta={:?}", hit.theta);
@@ -1459,8 +1418,9 @@ mod tests {
         );
 
         // Also exercise the full contrast Poisson profile subproblem end-to-end with tight upper bound on slot_b.
+        let target = ContrastTarget { slot_a, slot_b, delta, extra_fixed: &[] };
         let step =
-            solve_contrast_profile_subproblem_poisson(&model, &layout, &obs, &curr_theta, slot_a, slot_b, delta, &[], None).expect("profile step");
+            solve_contrast_profile_subproblem_poisson(SolverEvalCtx::new(&model, &layout, &obs, None), &curr_theta, &target).expect("profile step");
         assert!((step.theta[slot_b] - (step.theta[slot_a] + delta)).abs() <= 1e-12, "step.theta={:?}", step.theta);
         assert!(step.theta[slot_b] <= 2.5 + 1e-12, "step slot_b violated upper bound: {:?}", step.theta);
     }

@@ -11,8 +11,8 @@ use serde_json::{Map, Value, json};
 
 use super::batch::{MAX_MCP_BATCH_RESULT_BYTES, format_command_outcome_json, handle_command_batch};
 use super::catalog::handle_command_list;
-use super::gui_tools::{execute_remote_command, is_ui_catalog_command, ui_command_requires_attach_error};
 use super::inspect::handle_doc_inspect;
+use super::live_control::{execute_remote_command, is_ui_catalog_command, ui_command_requires_attach_error};
 use super::{
     MAX_TOOL_RESULT_WIRE_BYTES, McpServerState, ToolCallError, ToolCallResult, deserialize_args, trim_required_non_empty,
     validate_command_params_value,
@@ -82,21 +82,29 @@ fn dispatch_tool_inner(state: &mut McpServerState, name: &str, arguments: Value)
     }
 }
 
+/// Encode an executed command's outcome within the MCP inline budget.
+///
+/// The command has already run (and any mutation is committed) by the time its outcome is
+/// encoded, so an oversized outcome is reported with `committed: true` and the outcome's
+/// `mutated` flag; a bare error would invite a retry that applies the mutation twice (`CB-1113`).
 fn encode_bounded_command_result(command_id: &str, val: Value) -> Result<ToolCallResult, ToolCallError> {
+    let mutated = val.get("mutated").cloned().unwrap_or(Value::Null);
     if let Some(res) = ToolCallResult::ok_json_bounded(val, MAX_MCP_BATCH_RESULT_BYTES, MAX_TOOL_RESULT_WIRE_BYTES)? {
         return Ok(res);
     }
     let err = EngineError::with_code(
         ErrorCode::ResourceLimit,
         format!(
-            "command `{command_id}` response exceeds maximum MCP inline budget ({MAX_MCP_BATCH_RESULT_BYTES} bytes raw / {MAX_TOOL_RESULT_WIRE_BYTES} bytes wire)"
+            "command `{command_id}` ran, but its response exceeds maximum MCP inline budget ({MAX_MCP_BATCH_RESULT_BYTES} bytes raw / {MAX_TOOL_RESULT_WIRE_BYTES} bytes wire)"
         ),
     )
     .with_remediation(
-        "Write large artifacts to a guarded `path` with `return_bytes: false`, or narrow queries using `tab_id`, `max_rows`, or `include_curves: false`.",
+        "The command was applied: do not re-run it when `mutated` is true. Inspect the result with `doc_inspect`, write large artifacts to a guarded `path` with `return_bytes: false`, or narrow queries using `tab_id`, `max_rows`, or `include_curves: false`.",
     )
     .with_details(json!({
         "command_id": command_id,
+        "committed": true,
+        "mutated": mutated,
         "max_inline_result_bytes": MAX_MCP_BATCH_RESULT_BYTES,
         "max_wire_bytes": MAX_TOOL_RESULT_WIRE_BYTES,
     }));

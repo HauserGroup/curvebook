@@ -44,6 +44,29 @@ struct QueueState {
     reader_done: bool,
 }
 
+impl QueueState {
+    /// Queue a `server busy` reply for a frame dropped because the queue is full, returning `true`
+    /// when a new reply was queued.
+    ///
+    /// Every dropped frame is answered (`CB-1126`): a frame whose id cannot be sniffed (a batch
+    /// array, or an `"id"` after the sniff prefix) gets a null-id busy error, and once
+    /// [`MAX_QUEUED_FRAMES`] per-id errors are pending, further drops coalesce into one trailing
+    /// null-id busy error instead of vanishing. Consecutive null-id errors are indistinguishable
+    /// to the client, so they coalesce too, which keeps the error queue bounded at
+    /// `MAX_QUEUED_FRAMES + 1` entries.
+    fn push_overload_error(&mut self, id: Value, mode: FramingMode) -> bool {
+        if !id.is_null() && self.overload_errors.len() < MAX_QUEUED_FRAMES {
+            self.overload_errors.push_back((id, mode));
+            return true;
+        }
+        if self.overload_errors.back().is_some_and(|(pending, _)| pending.is_null()) {
+            return false;
+        }
+        self.overload_errors.push_back((Value::Null, mode));
+        true
+    }
+}
+
 pub(super) struct BoundedFrameQueue {
     inner: Mutex<QueueState>,
     wake_tx: mpsc::SyncSender<()>,
@@ -100,18 +123,15 @@ impl BoundedFrameQueue {
         // memory, and continue reading stdin so cancellation frames are never stalled.
         let id = sniff_payload_id(&bytes);
         drop(bytes);
-        if !id.is_null() {
-            let Ok(mut state) = self.inner.lock() else {
-                return false;
-            };
-            if state.closed {
-                return false;
-            }
-            if state.overload_errors.len() < MAX_QUEUED_FRAMES {
-                state.overload_errors.push_back((id, mode));
-                drop(state);
-                self.notify_consumer();
-            }
+        let Ok(mut state) = self.inner.lock() else {
+            return false;
+        };
+        if state.closed {
+            return false;
+        }
+        if state.push_overload_error(id, mode) {
+            drop(state);
+            self.notify_consumer();
         }
         true
     }
@@ -128,11 +148,8 @@ impl BoundedFrameQueue {
                 state.frames.push_back(QueuedFrame::RecoverableError { id, mode, code, message });
                 state.peak_frames = state.peak_frames.max(state.frames.len());
                 true
-            } else if !id.is_null() && state.overload_errors.len() < MAX_QUEUED_FRAMES {
-                state.overload_errors.push_back((id, mode));
-                true
             } else {
-                false
+                state.push_overload_error(id, mode)
             }
         };
         if notify {
@@ -410,5 +427,45 @@ fn intercept_cancellation_frame(bytes: &[u8], cancel_registry: &crate::tools::Ca
             false
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::{BoundedFrameQueue, FramingMode, MAX_QUEUED_FRAMES};
+
+    fn pending_overload_ids(queue: &BoundedFrameQueue) -> Vec<Value> {
+        queue.inner.lock().map(|state| state.overload_errors.iter().map(|(id, _)| id.clone()).collect()).unwrap_or_default()
+    }
+
+    fn frame(value: &Value) -> Vec<u8> {
+        serde_json::to_vec(value).unwrap_or_default()
+    }
+
+    #[test]
+    fn full_queue_answers_unsniffable_and_overflowing_frames_with_coalesced_null_id_busy() {
+        // CB-1126: a full queue used to drop batch arrays (no sniffable top-level id) and every
+        // frame past the overload-error cap with no reply at all.
+        let (queue, _wake_rx) = BoundedFrameQueue::new(1, 1 << 20);
+        assert!(queue.try_push_payload(frame(&json!({ "jsonrpc": "2.0", "id": 0, "method": "ping" })), FramingMode::Newline));
+
+        let batch = json!([{ "jsonrpc": "2.0", "id": 5, "method": "ping" }]);
+        assert!(queue.try_push_payload(frame(&batch), FramingMode::Newline));
+        assert_eq!(pending_overload_ids(&queue), [Value::Null], "dropped batch array must get a null-id busy error");
+        assert!(queue.try_push_payload(frame(&batch), FramingMode::Newline));
+        assert_eq!(pending_overload_ids(&queue).len(), 1, "consecutive null-id busy errors coalesce");
+
+        for id in 1..MAX_QUEUED_FRAMES {
+            assert!(queue.try_push_payload(frame(&json!({ "jsonrpc": "2.0", "id": id, "method": "ping" })), FramingMode::Newline));
+        }
+        assert_eq!(pending_overload_ids(&queue).len(), MAX_QUEUED_FRAMES);
+        for id in [1_000, 1_001, 1_002] {
+            assert!(queue.try_push_payload(frame(&json!({ "jsonrpc": "2.0", "id": id, "method": "ping" })), FramingMode::Newline));
+        }
+        let pending = pending_overload_ids(&queue);
+        assert_eq!(pending.len(), MAX_QUEUED_FRAMES + 1, "drops past the cap coalesce into one bounded entry");
+        assert_eq!(pending.last(), Some(&Value::Null), "drops past the cap must still be answered");
     }
 }

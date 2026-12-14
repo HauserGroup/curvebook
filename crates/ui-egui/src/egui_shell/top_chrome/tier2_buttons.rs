@@ -33,9 +33,17 @@ fn toolbar_ghost_bg(tokens: &Tokens, bg: Color32) -> Color32 {
         tokens.toolbar_hover_bg()
     } else if bg == tokens.active_bg {
         tokens.toolbar_active_bg()
+    } else if bg == tokens.pressed_bg {
+        tokens.toolbar_pressed_bg()
     } else {
         bg
     }
+}
+
+/// A toggled band button is a toggle button: fill plus a `1 pt` accent outline, matching every
+/// other selected toggle and picker (`docs/design-language.md` "Toggle button").
+fn toggle_outline(tokens: &Tokens, hovered: bool) -> Stroke {
+    Stroke::new(tokens.metrics.stroke_thin_pt, if hovered { tokens.accent_hover } else { tokens.accent })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -65,6 +73,13 @@ pub(super) fn render_band_item_button_sized(
     let pressed = act.enabled && resp.is_pointer_button_down_on();
     let (mut bg, mut stroke) = crate::egui_shell::ui_kit::role_colors(tokens, role, selected, act.enabled, hovered, pressed, None);
     bg = toolbar_ghost_bg(tokens, bg);
+    if selected && act.enabled && stroke == Stroke::NONE {
+        stroke = toggle_outline(tokens, hovered && !pressed);
+    } else if pressed && stroke == Stroke::NONE {
+        // V7.2: a 1 pt inset edge marks the press without darkening the fill past the band's
+        // icon-ink contrast floor (`Tokens::toolbar_pressed_bg`).
+        stroke = Stroke::new(m.stroke_thin_pt, tokens.border);
+    }
     if act.enabled && resp.has_focus() {
         stroke = Stroke::new(m.stroke_focus_pt, tokens.focus_ring);
     }
@@ -217,6 +232,9 @@ pub(super) fn render_split_band_button(
     } else {
         outer_bg = toolbar_ghost_bg(tokens, outer_bg);
     }
+    if selected && act.enabled && outer_stroke == Stroke::NONE {
+        outer_stroke = toggle_outline(tokens, any_hov);
+    }
     if any_focus {
         outer_stroke = Stroke::new(m.stroke_focus_pt, tokens.focus_ring);
     }
@@ -227,12 +245,20 @@ pub(super) fn render_split_band_button(
     // Distinct half-highlight on the hovered or open segment.
     if left_hov || left_press {
         let half_r = CornerRadius { nw: radius.nw, sw: radius.sw, ne: 0, se: 0 };
-        let bg = if left_press { tokens.toolbar_active_bg() } else { tokens.toolbar_hover_bg() };
-        paint_rect_snapped(ui.painter(), left_rect, half_r, bg, Stroke::NONE, StrokeKind::Inside);
+        let bg = if left_press { tokens.toolbar_pressed_bg() } else { tokens.toolbar_hover_bg() };
+        let stroke = if left_press { Stroke::new(m.stroke_thin_pt, tokens.border) } else { Stroke::NONE };
+        paint_rect_snapped(ui.painter(), left_rect, half_r, bg, stroke, StrokeKind::Inside);
     } else if right_hov || right_press || trig_open {
         let half_r = CornerRadius { nw: 0, sw: 0, ne: radius.ne, se: radius.se };
-        let bg = if right_press || trig_open { tokens.toolbar_active_bg() } else { tokens.toolbar_hover_bg() };
-        paint_rect_snapped(ui.painter(), right_rect, half_r, bg, Stroke::NONE, StrokeKind::Inside);
+        let bg = if right_press {
+            tokens.toolbar_pressed_bg()
+        } else if trig_open {
+            tokens.toolbar_active_bg()
+        } else {
+            tokens.toolbar_hover_bg()
+        };
+        let stroke = if right_press { Stroke::new(m.stroke_thin_pt, tokens.border) } else { Stroke::NONE };
+        paint_rect_snapped(ui.painter(), right_rect, half_r, bg, stroke, StrokeKind::Inside);
     }
 
     // Hover/open-only hairline divider between halves (V7.6).
@@ -468,6 +494,9 @@ pub(super) fn render_anchor_split_button(
     } else {
         outer_bg = toolbar_ghost_bg(tokens, outer_bg);
     }
+    if selected && act.enabled && outer_stroke == Stroke::NONE {
+        outer_stroke = toggle_outline(tokens, any_hov);
+    }
     if any_focus {
         outer_stroke = Stroke::new(m.stroke_focus_pt, tokens.focus_ring);
     }
@@ -477,12 +506,20 @@ pub(super) fn render_anchor_split_button(
 
     if top_hov || top_press {
         let half_r = CornerRadius { nw: radius.nw, ne: radius.ne, sw: 0, se: 0 };
-        let bg = if top_press { tokens.toolbar_active_bg() } else { tokens.toolbar_hover_bg() };
-        paint_rect_snapped(ui.painter(), top_rect, half_r, bg, Stroke::NONE, StrokeKind::Inside);
+        let bg = if top_press { tokens.toolbar_pressed_bg() } else { tokens.toolbar_hover_bg() };
+        let stroke = if top_press { Stroke::new(m.stroke_thin_pt, tokens.border) } else { Stroke::NONE };
+        paint_rect_snapped(ui.painter(), top_rect, half_r, bg, stroke, StrokeKind::Inside);
     } else if bot_hov || bot_press || trig_open {
         let half_r = CornerRadius { nw: 0, ne: 0, sw: radius.sw, se: radius.se };
-        let bg = if bot_press || trig_open { tokens.toolbar_active_bg() } else { tokens.toolbar_hover_bg() };
-        paint_rect_snapped(ui.painter(), bot_rect, half_r, bg, Stroke::NONE, StrokeKind::Inside);
+        let bg = if bot_press {
+            tokens.toolbar_pressed_bg()
+        } else if trig_open {
+            tokens.toolbar_active_bg()
+        } else {
+            tokens.toolbar_hover_bg()
+        };
+        let stroke = if bot_press { Stroke::new(m.stroke_thin_pt, tokens.border) } else { Stroke::NONE };
+        paint_rect_snapped(ui.painter(), bot_rect, half_r, bg, stroke, StrokeKind::Inside);
     }
 
     if any_hov || trig_open || any_focus {
@@ -574,6 +611,11 @@ pub(super) fn render_anchor_button(
     let pressed = act.enabled && resp.is_pointer_button_down_on();
     let (mut bg, mut stroke) = crate::egui_shell::ui_kit::role_colors(tokens, ButtonRole::Ghost, selected, act.enabled, hovered, pressed, None);
     bg = toolbar_ghost_bg(tokens, bg);
+    if pressed && stroke == Stroke::NONE {
+        // V7.2: a 1 pt inset edge marks the press without darkening the fill past the band's
+        // icon-ink contrast floor (`Tokens::toolbar_pressed_bg`).
+        stroke = Stroke::new(m.stroke_thin_pt, tokens.border);
+    }
     if act.enabled && resp.has_focus() {
         stroke = Stroke::new(m.stroke_focus_pt, tokens.focus_ring);
     }

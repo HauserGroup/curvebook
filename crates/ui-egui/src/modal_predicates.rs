@@ -200,7 +200,7 @@ pub fn r2_post_hoc_option_enabled(assume_gaussian: bool, option_is_parametric: b
 /// preserving compatible sub-methods (`WelchT`, `RatioPairedT`, `LognormalUnpairedT`, `LognormalWelchT`,
 /// `OneSampleRatioT`, `KolmogorovSmirnov`, `PairedSignTest`, `BrownForsytheAndWelch`, `LognormalOrdinary`,
 /// `LognormalWelchBf`, `RepeatedMeasures`, `LognormalRepeatedMeasures`) and REML settings (`RV-78`).
-pub fn apply_r2_gaussian_toggle(kind: &mut AnalysisKind, assume_gaussian: bool, matched: bool, control_col: usize) {
+pub fn apply_r2_gaussian_toggle(kind: &mut AnalysisKind, assume_gaussian: bool, matched: bool) {
     match kind {
         AnalysisKind::OneWayAnova(spec) => {
             if assume_gaussian {
@@ -255,9 +255,7 @@ pub fn apply_r2_gaussian_toggle(kind: &mut AnalysisKind, assume_gaussian: bool, 
             };
             sanitize_two_group_method_options(spec);
         }
-        _ => {
-            let _ = control_col;
-        }
+        _ => {}
     }
 }
 
@@ -816,6 +814,15 @@ pub fn evaluate_dialog_button(dialogs: &CanvasDialogState, doc: &ProjectDocument
                 ControlEnablement::enabled()
             }
         }
+        ActiveDialog::ApplyPipeline { .. } => {
+            if matches!(norm.as_str(), "ok" | "apply") && dialogs.apply_pipeline.commit_intent().is_none() {
+                ControlEnablement::disabled(
+                    "Select a donor table with a live pipeline, at least one compatible target table, and at least one option to apply.",
+                )
+            } else {
+                ControlEnablement::enabled()
+            }
+        }
         ActiveDialog::ChangeGraphType { .. }
         | ActiveDialog::BubblePlotInspector { .. }
         | ActiveDialog::ApplyStyleFrom { .. }
@@ -1019,14 +1026,8 @@ fn evaluate_edit_params_button(
             if !curvebook_stats::two_group::two_group_method_supports_bootstrap_ci(two.method) {
                 return ControlEnablement::disabled("Bootstrap confidence intervals are only available for two-group comparisons.");
             }
-            if is_pre_summarized {
-                return ControlEnablement::disabled("Bootstrap confidence intervals require raw replicate observations.");
-            }
-            if !(curvebook_doc::BootstrapCiSpec::MIN_RESAMPLES..=curvebook_doc::BootstrapCiSpec::MAX_RESAMPLES).contains(&boot.resamples) {
-                return ControlEnablement::disabled("Bootstrap resample count must be between 200 and 50,000.");
-            }
-            if boot.seed > curvebook_doc::BootstrapCiSpec::MAX_SEED {
-                return ControlEnablement::disabled("Bootstrap RNG seed must not exceed 2^53 - 1.");
+            if let Some(disabled) = validate_bootstrap_ci(boot, is_pre_summarized) {
+                return disabled;
             }
         }
         if let Some(bf) = two.bayes_factor {
@@ -1042,16 +1043,9 @@ fn evaluate_edit_params_button(
     if let AnalysisKind::DescriptiveStats(desc) = &spec.kind
         && !desc.normality_only
         && let Some(boot) = desc.bootstrap_ci
+        && let Some(disabled) = validate_bootstrap_ci(boot, is_pre_summarized)
     {
-        if is_pre_summarized {
-            return ControlEnablement::disabled("Bootstrap confidence intervals require raw replicate observations.");
-        }
-        if !(curvebook_doc::BootstrapCiSpec::MIN_RESAMPLES..=curvebook_doc::BootstrapCiSpec::MAX_RESAMPLES).contains(&boot.resamples) {
-            return ControlEnablement::disabled("Bootstrap resample count must be between 200 and 50,000.");
-        }
-        if boot.seed > curvebook_doc::BootstrapCiSpec::MAX_SEED {
-            return ControlEnablement::disabled("Bootstrap RNG seed must not exceed 2^53 - 1.");
-        }
+        return disabled;
     }
     if let AnalysisKind::Contingency(cont) = &spec.kind {
         if cont.method == curvebook_doc::ContingencyMethod::CochranArmitageTrend {
@@ -1071,6 +1065,19 @@ fn evaluate_edit_params_button(
         return ControlEnablement::disabled(err);
     }
     ControlEnablement::enabled()
+}
+
+fn validate_bootstrap_ci(boot: curvebook_doc::BootstrapCiSpec, is_pre_summarized: bool) -> Option<ControlEnablement> {
+    if is_pre_summarized {
+        return Some(ControlEnablement::disabled("Bootstrap confidence intervals require raw replicate observations."));
+    }
+    if !(curvebook_doc::BootstrapCiSpec::MIN_RESAMPLES..=curvebook_doc::BootstrapCiSpec::MAX_RESAMPLES).contains(&boot.resamples) {
+        return Some(ControlEnablement::disabled("Bootstrap resample count must be between 200 and 50,000."));
+    }
+    if boot.seed > curvebook_doc::BootstrapCiSpec::MAX_SEED {
+        return Some(ControlEnablement::disabled("Bootstrap RNG seed must not exceed 2^53 - 1."));
+    }
+    None
 }
 
 fn evaluate_edit_params_widget(
@@ -1224,79 +1231,67 @@ fn evaluate_edit_params_widget(
     ControlEnablement::enabled()
 }
 
+struct PostHocMethodEntry {
+    slugs: &'static [&'static str],
+    norm_tokens: &'static [&'static str],
+    norm_exclude: Option<&'static str>,
+    method: MultiplicityMethod,
+}
+
+const POST_HOC_METHOD_TABLE: &[PostHocMethodEntry] = &[
+    PostHocMethodEntry { slugs: &["bh"], norm_tokens: &["benjaminihochberg"], norm_exclude: None, method: MultiplicityMethod::BenjaminiHochbergFdr },
+    PostHocMethodEntry { slugs: &["bky"], norm_tokens: &["twostagebky"], norm_exclude: None, method: MultiplicityMethod::TwoStageBkyFdr },
+    PostHocMethodEntry {
+        slugs: &["by"],
+        norm_tokens: &["benjaminiyekutieli"],
+        norm_exclude: None,
+        method: MultiplicityMethod::BenjaminiYekutieliFdr,
+    },
+    PostHocMethodEntry { slugs: &["dunn"], norm_tokens: &["dunn"], norm_exclude: Some("dunnett"), method: MultiplicityMethod::DunnRankSum },
+    PostHocMethodEntry { slugs: &["tukey"], norm_tokens: &["tukey"], norm_exclude: None, method: MultiplicityMethod::TukeyHsd },
+    PostHocMethodEntry { slugs: &["dunnett_t3"], norm_tokens: &["dunnettt3"], norm_exclude: None, method: MultiplicityMethod::DunnettT3 },
+    PostHocMethodEntry {
+        slugs: &["dunnett"],
+        norm_tokens: &["dunnett"],
+        norm_exclude: None,
+        method: MultiplicityMethod::Dunnett { control_column: 0 },
+    },
+    PostHocMethodEntry { slugs: &["games_howell"], norm_tokens: &["gameshowell"], norm_exclude: None, method: MultiplicityMethod::GamesHowell },
+    PostHocMethodEntry { slugs: &["tamhane_t2"], norm_tokens: &["tamhanet2"], norm_exclude: None, method: MultiplicityMethod::TamhaneT2 },
+    PostHocMethodEntry {
+        slugs: &["holm_bonferroni"],
+        norm_tokens: &["holmbonferroni"],
+        norm_exclude: None,
+        method: MultiplicityMethod::HolmBonferroni,
+    },
+    PostHocMethodEntry { slugs: &["hochberg"], norm_tokens: &["hochberg"], norm_exclude: Some("benjamini"), method: MultiplicityMethod::Hochberg },
+    PostHocMethodEntry { slugs: &["hommel"], norm_tokens: &["hommel"], norm_exclude: None, method: MultiplicityMethod::Hommel },
+    PostHocMethodEntry { slugs: &["bonferroni"], norm_tokens: &["bonferroni"], norm_exclude: None, method: MultiplicityMethod::Bonferroni },
+    PostHocMethodEntry { slugs: &["newman_keuls"], norm_tokens: &["newmankeuls"], norm_exclude: None, method: MultiplicityMethod::NewmanKeuls },
+    PostHocMethodEntry { slugs: &["duncan"], norm_tokens: &["duncan"], norm_exclude: None, method: MultiplicityMethod::Duncan },
+    PostHocMethodEntry { slugs: &["linear_trend"], norm_tokens: &["lineartrend"], norm_exclude: None, method: MultiplicityMethod::LinearTrend },
+    PostHocMethodEntry { slugs: &["holm_sidak"], norm_tokens: &["holmsidak"], norm_exclude: None, method: MultiplicityMethod::HolmSidak },
+    PostHocMethodEntry { slugs: &["sidak"], norm_tokens: &["sidak"], norm_exclude: None, method: MultiplicityMethod::Sidak },
+    PostHocMethodEntry {
+        slugs: &["fisher_lsd", "lsd"],
+        norm_tokens: &["fisherlsd", "lsd"],
+        norm_exclude: None,
+        method: MultiplicityMethod::FisherLsd,
+    },
+    PostHocMethodEntry { slugs: &["scheffe"], norm_tokens: &["scheffe"], norm_exclude: None, method: MultiplicityMethod::Scheffe },
+    PostHocMethodEntry { slugs: &["none"], norm_tokens: &[], norm_exclude: None, method: MultiplicityMethod::None },
+];
+
 fn classify_post_hoc_widget_method(widget_id: &str, norm: &str) -> Option<MultiplicityMethod> {
-    if let Some(slug) = widget_id.strip_prefix("edit.post_hoc.") {
-        let method = match slug {
-            "none" => Some(MultiplicityMethod::None),
-            "tukey" => Some(MultiplicityMethod::TukeyHsd),
-            "dunnett" => Some(MultiplicityMethod::Dunnett { control_column: 0 }),
-            "dunnett_t3" => Some(MultiplicityMethod::DunnettT3),
-            "games_howell" => Some(MultiplicityMethod::GamesHowell),
-            "tamhane_t2" => Some(MultiplicityMethod::TamhaneT2),
-            "bonferroni" => Some(MultiplicityMethod::Bonferroni),
-            "sidak" => Some(MultiplicityMethod::Sidak),
-            "holm_bonferroni" => Some(MultiplicityMethod::HolmBonferroni),
-            "hochberg" => Some(MultiplicityMethod::Hochberg),
-            "hommel" => Some(MultiplicityMethod::Hommel),
-            "holm_sidak" => Some(MultiplicityMethod::HolmSidak),
-            "fisher_lsd" | "lsd" => Some(MultiplicityMethod::FisherLsd),
-            "scheffe" => Some(MultiplicityMethod::Scheffe),
-            "newman_keuls" => Some(MultiplicityMethod::NewmanKeuls),
-            "duncan" => Some(MultiplicityMethod::Duncan),
-            "linear_trend" => Some(MultiplicityMethod::LinearTrend),
-            "dunn" => Some(MultiplicityMethod::DunnRankSum),
-            "bh" => Some(MultiplicityMethod::BenjaminiHochbergFdr),
-            "bky" => Some(MultiplicityMethod::TwoStageBkyFdr),
-            "by" => Some(MultiplicityMethod::BenjaminiYekutieliFdr),
-            _ => None,
-        };
-        if method.is_some() {
-            return method;
-        }
+    if let Some(slug) = widget_id.strip_prefix("edit.post_hoc.")
+        && let Some(entry) = POST_HOC_METHOD_TABLE.iter().find(|entry| entry.slugs.contains(&slug))
+    {
+        return Some(entry.method);
     }
-    if norm.contains("benjaminihochberg") {
-        Some(MultiplicityMethod::BenjaminiHochbergFdr)
-    } else if norm.contains("twostagebky") {
-        Some(MultiplicityMethod::TwoStageBkyFdr)
-    } else if norm.contains("benjaminiyekutieli") {
-        Some(MultiplicityMethod::BenjaminiYekutieliFdr)
-    } else if norm.contains("dunn") && !norm.contains("dunnett") {
-        Some(MultiplicityMethod::DunnRankSum)
-    } else if norm.contains("tukey") {
-        Some(MultiplicityMethod::TukeyHsd)
-    } else if norm.contains("dunnettt3") {
-        Some(MultiplicityMethod::DunnettT3)
-    } else if norm.contains("dunnett") {
-        Some(MultiplicityMethod::Dunnett { control_column: 0 })
-    } else if norm.contains("gameshowell") {
-        Some(MultiplicityMethod::GamesHowell)
-    } else if norm.contains("tamhanet2") {
-        Some(MultiplicityMethod::TamhaneT2)
-    } else if norm.contains("holmbonferroni") {
-        Some(MultiplicityMethod::HolmBonferroni)
-    } else if norm.contains("hochberg") && !norm.contains("benjamini") {
-        Some(MultiplicityMethod::Hochberg)
-    } else if norm.contains("hommel") {
-        Some(MultiplicityMethod::Hommel)
-    } else if norm.contains("bonferroni") {
-        Some(MultiplicityMethod::Bonferroni)
-    } else if norm.contains("newmankeuls") {
-        Some(MultiplicityMethod::NewmanKeuls)
-    } else if norm.contains("duncan") {
-        Some(MultiplicityMethod::Duncan)
-    } else if norm.contains("lineartrend") {
-        Some(MultiplicityMethod::LinearTrend)
-    } else if norm.contains("holmsidak") {
-        Some(MultiplicityMethod::HolmSidak)
-    } else if norm.contains("sidak") {
-        Some(MultiplicityMethod::Sidak)
-    } else if norm.contains("fisherlsd") || norm.contains("lsd") {
-        Some(MultiplicityMethod::FisherLsd)
-    } else if norm.contains("scheffe") {
-        Some(MultiplicityMethod::Scheffe)
-    } else {
-        None
-    }
+    POST_HOC_METHOD_TABLE
+        .iter()
+        .find(|entry| entry.norm_tokens.iter().any(|tok| norm.contains(tok)) && entry.norm_exclude.is_none_or(|excluded| !norm.contains(excluded)))
+        .map(|entry| entry.method)
 }
 
 fn evaluate_edit_params_post_hoc_widget(
@@ -1414,7 +1409,7 @@ mod tests {
             },
             ..OneWayAnovaSpec::default()
         });
-        apply_r2_gaussian_toggle(&mut anova, false, false, 0);
+        apply_r2_gaussian_toggle(&mut anova, false, false);
         if let AnalysisKind::OneWayAnova(spec) = anova {
             assert_eq!(spec.method, OneWayMethod::KruskalWallis);
             assert_eq!(spec.multiplicity.method, MultiplicityMethod::DunnRankSum);
@@ -1574,12 +1569,12 @@ mod tests {
         assert!(r4_two_group_diagnostics(TwoGroupMethod::LognormalUnpairedT).enabled);
 
         let mut tg_kind = AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::LognormalWelchT, ..Default::default() });
-        apply_r2_gaussian_toggle(&mut tg_kind, false, false, 0);
+        apply_r2_gaussian_toggle(&mut tg_kind, false, false);
         assert!(matches!(tg_kind, AnalysisKind::TwoGroupComparison(ref t) if t.method == TwoGroupMethod::MannWhitneyU));
 
         let mut ratio_kind =
             AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::OneSampleRatioT { hypothetical: 2.5 }, ..Default::default() });
-        apply_r2_gaussian_toggle(&mut ratio_kind, false, false, 0);
+        apply_r2_gaussian_toggle(&mut ratio_kind, false, false);
         assert!(
             matches!(ratio_kind, AnalysisKind::TwoGroupComparison(ref t) if matches!(t.method, TwoGroupMethod::OneSampleWilcoxon { hypothetical } if (hypothetical - 2.5).abs() < 1e-12))
         );
@@ -1645,7 +1640,7 @@ mod tests {
             method: OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true },
             ..Default::default()
         });
-        apply_r2_gaussian_toggle(&mut ln_ow, false, true, 0);
+        apply_r2_gaussian_toggle(&mut ln_ow, false, true);
         assert!(matches!(ln_ow, AnalysisKind::OneWayAnova(ref a) if a.method == OneWayMethod::Friedman));
 
         // Multiple-row t-tests lognormal mode gating
