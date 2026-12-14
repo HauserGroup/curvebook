@@ -148,7 +148,7 @@ fn scan_bytes_with_visitor(display_path: &str, bytes: &[u8], allow_packaged: boo
 pub fn scan_dist_artefacts_with_stats(dist_dir: &Path) -> Result<(usize, usize, Vec<CleanroomHit>), String> {
     let mut hits = Vec::new();
     let mut visitor = CleanroomDistVisitor { allow_packaged: true, hits: &mut hits };
-    let stats = crate::dist_walker::walk_dist_tree(dist_dir, |_| true, &mut visitor)?;
+    let stats = crate::dist_walker::walk_dist_tree_except_release_tarballs(dist_dir, &mut visitor)?;
     Ok((stats.files, stats.archive_entries, hits))
 }
 
@@ -483,5 +483,20 @@ mod tests {
         let mut corrupt_hits = Vec::new();
         super::scan_non_zip_bytes("nested/corrupt.tar.gz", b"not-valid-gzip", 0, true, &mut corrupt_hits);
         assert!(corrupt_hits.iter().any(|h| h.signature.contains("corrupt or oversized")), "corrupt .tar.gz must fail closed, got {corrupt_hits:?}");
+
+        // CB-1131: a clean release tarball over the `.svgz` inflate cap in `dist/` is release-scan's job,
+        // not an "oversized gzip" hit; `.svgz` assets in `dist/` keep the cap and fail closed.
+        let mut big = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        big.write_all(&vec![0u8; 2 * crate::scan_util::MAX_INFLATE_BYTES]).unwrap();
+        let big = big.finish().unwrap();
+        let dist = crate::scan_util::test_support::TestDir::new("cleanroom-dist-tarball");
+        for rel in ["release/curvebook-0.1.0-linux-x86_64.tar.gz", "release/curvebook-0.1.0-freebsd-x86_64.TGZ"] {
+            dist.write_bytes(rel, &big);
+        }
+        assert_eq!(super::scan_dist_artefacts(dist.path()).unwrap(), Vec::new());
+        assert_eq!(crate::brands::scan_dist_artefacts(dist.path()).unwrap(), Vec::new());
+        dist.write_bytes("release/icon.svgz", &big);
+        let svgz_hits = super::scan_dist_artefacts(dist.path()).unwrap();
+        assert!(svgz_hits.iter().any(|h| h.path == "release/icon.svgz" && h.signature.contains("oversized")), "{svgz_hits:?}");
     }
 }

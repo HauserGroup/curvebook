@@ -14,11 +14,11 @@ pub fn scan_dist_artefacts(dist_dir: &Path) -> Result<Vec<BrandHit>, String> {
     Ok(scan_dist_artefacts_with_stats(dist_dir)?.1)
 }
 pub fn scan_dist_artefacts_with_stats(dist_dir: &Path) -> Result<(DistScanStats, Vec<BrandHit>), String> {
-    scan_dir_files(dist_dir, None, true)
+    scan_dir_files(dist_dir, None, true, true)
 }
 #[cfg(feature = "docs-site")]
 fn scan_docs_dir_dedup(dir: &Path, prefix: &str) -> Result<Vec<BrandHit>, String> {
-    let mut hits = scan_dir_files(dir, Some(prefix), false)?.1;
+    let mut hits = scan_dir_files(dir, Some(prefix), false, false)?.1;
     hits.sort();
     hits.dedup();
     Ok(hits)
@@ -126,10 +126,19 @@ pub(super) fn scan_brand_bytes_checked(display: &str, bytes: &[u8], zip_only: bo
     }
 }
 
-fn scan_dir_files(dir: &Path, brand_display_prefix: Option<&str>, strict_dist_brands: bool) -> Result<(DistScanStats, Vec<BrandHit>), String> {
+fn scan_dir_files(
+    dir: &Path,
+    brand_display_prefix: Option<&str>,
+    strict_dist_brands: bool,
+    release_dist: bool,
+) -> Result<(DistScanStats, Vec<BrandHit>), String> {
     let mut hits = Vec::new();
     let mut visitor = BrandDistVisitor { display_prefix: brand_display_prefix, strict_dist_brands, hits: &mut hits };
-    let stats = crate::dist_walker::walk_dist_tree(dir, |_| true, &mut visitor)?;
+    let stats = if release_dist {
+        crate::dist_walker::walk_dist_tree_except_release_tarballs(dir, &mut visitor)?
+    } else {
+        crate::dist_walker::walk_dist_tree(dir, |_| true, &mut visitor)?
+    };
     Ok((stats, hits))
 }
 

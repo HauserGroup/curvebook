@@ -74,7 +74,6 @@ fn check_no_unexpected_schema_files(dir: &Path, expected_names: &BTreeSet<String
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::path::Path;
 
     use super::{check_no_unexpected_schema_files, parse_args};
 
@@ -88,23 +87,15 @@ mod tests {
     }
 
     #[test]
-    fn committed_schema_files_match_expected_set() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("workspace root");
-        let schemas_dir = root.join("docs/schemas");
-        let expected_files: BTreeSet<String> = [
-            "archive-manifest.schema.json",
-            "batch-v1.schema.json",
-            "document.schema.json",
-            "journal-record.schema.json",
-            "plate-map.schema.json",
-            "preferences.schema.json",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-        for name in &expected_files {
-            assert!(schemas_dir.join(name).is_file(), "missing schema file {}", schemas_dir.join(name).display());
-        }
-        check_no_unexpected_schema_files(&schemas_dir, &expected_files).expect("unexpected schema file");
+    fn stray_schema_files_are_rejected() {
+        // CB-1146: the committed file list is checked by `cargo xtask schemas --check` against
+        // `all_persisted_schemas()`, never against a test literal (pitfall #15).
+        let dir = crate::scan_util::test_support::TestDir::new("schemas-stray");
+        dir.write("a.schema.json", "{}");
+        dir.write("notes.md", "");
+        let expected: BTreeSet<String> = BTreeSet::from([String::from("a.schema.json")]);
+        assert!(check_no_unexpected_schema_files(dir.path(), &expected).is_ok());
+        dir.write("stray.schema.json", "{}");
+        assert!(check_no_unexpected_schema_files(dir.path(), &expected).is_err_and(|e| e.contains("stray.schema.json")));
     }
 }

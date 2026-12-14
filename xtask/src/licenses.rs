@@ -112,6 +112,11 @@ fn run_cargo_about_html(root: &Path, out_path: &Path) -> Result<(), String> {
 fn check_allowlist_parity(root: &Path) -> Result<BTreeSet<String>, String> {
     let deny_raw = fs::read_to_string(root.join("deny.toml")).map_err(|e| format!("read deny.toml: {e}"))?;
     let about_raw = fs::read_to_string(root.join("about.toml")).map_err(|e| format!("read about.toml: {e}"))?;
+    // CB-1144: parity alone lets a copyleft id into both lists; `cargo deny` exceptions bypass both.
+    copyleft_free("deny.toml", &deny_raw, |p| {
+        p.first().is_some_and(|s| s == "licenses") && p.last().is_some_and(|s| s == "allow" || s == "exceptions")
+    })?;
+    copyleft_free("about.toml", &about_raw, |p| p.last().is_some_and(|s| s == "accepted"))?;
     let deny_allow = parse_toml_string_array(&deny_raw, Some("licenses"), "allow")?;
     let about_accepted = parse_toml_string_array(&about_raw, None, "accepted")?;
     if deny_allow.is_empty() || deny_allow != about_accepted {
@@ -120,6 +125,29 @@ fn check_allowlist_parity(root: &Path) -> Result<BTreeSet<String>, String> {
         return Err(format!("deny.toml allow <-> about.toml accepted mismatch: only_deny={only_deny:?}, only_about={only_about:?}"));
     }
     Ok(deny_allow)
+}
+
+fn copyleft_free(file: &str, raw: &str, in_scope: impl Fn(&[String]) -> bool) -> Result<(), String> {
+    fn collect(value: &TomlVal, out: &mut Vec<String>) {
+        match value {
+            TomlVal::Str(s) => out.extend(s.split(['(', ')', ' ', '\t']).filter(|t| crate::assets::is_copyleft_spdx(t)).map(str::to_owned)),
+            TomlVal::Array(items) => items.iter().for_each(|v| collect(v, out)),
+            TomlVal::InlineTable(pairs) => pairs.iter().filter(|(k, _)| k.last().is_some_and(|k| k == "allow")).for_each(|(_, v)| collect(v, out)),
+            TomlVal::Other(_) => {}
+        }
+    }
+    let mut found = Vec::new();
+    for entry in parse_toml_entries(raw) {
+        if let TomlEntry::Leaf { path, value, .. } = entry
+            && in_scope(&path)
+        {
+            collect(&value, &mut found);
+        }
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+    Err(format!("{file} allows copyleft licence(s) {found:?}; GPL/AGPL/LGPL are banned (docs/licences.md): remove them and the dependency"))
 }
 
 fn parse_toml_string_array(raw: &str, expected_section: Option<&str>, key: &str) -> Result<BTreeSet<String>, String> {
@@ -166,6 +194,23 @@ mod tests {
         let about_parsed = parse_toml_string_array(about, None, "accepted").unwrap();
         assert_eq!(about_parsed.len(), 2);
         assert!(!about_parsed.contains("Decoy"));
+
+        // CB-1144: copyleft ids fail even with parity, including `cargo deny` exceptions in either TOML form.
+        let dir = crate::scan_util::test_support::TestDir::new("licenses-copyleft");
+        let about_ok = "accepted = [\"MIT\"]\n";
+        for (deny, about) in [
+            ("[licenses]\nallow = [\"MIT\", \"LGPL-2.1-or-later\"]\n", "accepted = [\"MIT\", \"LGPL-2.1-or-later\"]\n"),
+            ("[licenses]\nallow = [\"MIT\"]\n[[licenses.exceptions]]\nallow = [\"GPL-3.0-only\"]\ncrate = \"x\"\n", about_ok),
+            ("[licenses]\nallow = [\"MIT\"]\nexceptions = [{ allow = [\"AGPL-3.0\"], crate = \"x\" }]\n", about_ok),
+            ("[licenses]\nallow = [\"MIT\"]\n", "accepted = [\"MIT\"]\n[crate.x]\naccepted = [\"GPL-2.0 WITH Classpath-exception-2.0\"]\n"),
+        ] {
+            dir.write("deny.toml", deny);
+            dir.write("about.toml", about);
+            assert!(check_allowlist_parity(dir.path()).is_err_and(|e| e.contains("copyleft")), "{deny}\n{about}");
+        }
+        dir.write("deny.toml", "[licenses]\nallow = [\"MIT\"]\n[[licenses.exceptions]]\nallow = [\"Zlib\"]\ncrate = \"gpl-free\"\n");
+        dir.write("about.toml", about_ok);
+        assert!(check_allowlist_parity(dir.path()).is_ok());
 
         assert!(parse_args(Path::new("."), &[String::from("--html"), String::from("--check")]).is_err());
         assert!(parse_args(Path::new("."), &[String::from("--check"), String::from("--html")]).is_err());

@@ -145,42 +145,94 @@ fn handle_job_security_metadata(indent: usize, trimmed: &str, st: &mut WorkflowS
     }
 }
 
-fn check_release_workflow_authority(rel: &str, st: &WorkflowState, violations: &mut Vec<TelemetryViolation>) {
-    if rel != ".github/workflows/release.yml" {
-        return;
-    }
+/// Jobs that use secrets or write permissions, and the protected environment each must run in
+/// (job `None` = every such job of the workflow; environment `None` = a `GITHUB_TOKEN`-only write job
+/// whose scope is allowlisted in `handle_permissions_line`). Any other secret/write job is a violation (CB-1149).
+const PROTECTED_JOB_ENVIRONMENTS: &[(&str, Option<&str>, Option<&str>)] = &[
+    (RELEASE_WORKFLOW, None, Some("release")),
+    (".github/workflows/search-deploy.yml", Some("deploy"), Some("search-worker")),
+    (".github/workflows/pages.yml", Some("deploy"), Some("github-pages")),
+    (".github/workflows/ci.yml", Some("prune-caches"), None),
+];
+const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
+
+fn check_secret_job_authority(rel: &str, st: &WorkflowState, violations: &mut Vec<TelemetryViolation>) {
+    let kind = if rel == RELEASE_WORKFLOW { "release workflow" } else { "workflow" };
     for (job_name, job) in &st.jobs {
         if !job.has_write_permission && job.secret_refs.is_empty() {
             continue;
         }
-        if job.environment.as_deref() != Some("release") {
-            let found_env = job.environment.as_deref().unwrap_or("<none>");
-            push_v(
+        let required = PROTECTED_JOB_ENVIRONMENTS.iter().find(|(w, j, _)| *w == rel && j.is_none_or(|j| j == job_name)).map(|e| e.2);
+        let found_env = job.environment.as_deref().unwrap_or("<none>");
+        match required {
+            None => push_v(
                 violations,
                 4,
                 rel,
                 job.line,
                 format!(
-                    "release workflow job `{job_name}` uses secrets or write permissions and must declare `environment: release` (found `{found_env}`)"
+                    "{kind} job `{job_name}` uses secrets or write permissions but has no protected environment in `PROTECTED_JOB_ENVIRONMENTS` (xtask/src/workflow_security.rs)"
                 ),
-            );
+            ),
+            Some(None) if !job.secret_refs.is_empty() => push_v(
+                violations,
+                4,
+                rel,
+                job.line,
+                format!("{kind} job `{job_name}` may only use `GITHUB_TOKEN`; secrets need a protected environment in `PROTECTED_JOB_ENVIRONMENTS`"),
+            ),
+            Some(Some(env)) if job.environment.as_deref() != Some(env) => push_v(
+                violations,
+                4,
+                rel,
+                job.line,
+                format!("{kind} job `{job_name}` uses secrets or write permissions and must declare `environment: {env}` (found `{found_env}`)"),
+            ),
+            Some(_) => {}
         }
-        let has_approved_ref_guard = job
-            .if_expr
-            .as_deref()
-            .is_some_and(|expr| expr.contains("allow_signing") || expr.contains("allow_publish") || expr.contains("refs/heads/main"));
-        if !has_approved_ref_guard {
+        if rel == RELEASE_WORKFLOW && !job.if_expr.as_deref().is_some_and(has_approved_ref_guard) {
             push_v(
                 violations,
                 4,
                 rel,
                 job.line,
                 format!(
-                    "release workflow job `{job_name}` uses secrets or write permissions without an approved-ref `if:` guard (`allow_signing`, `allow_publish`, or `refs/heads/main`)"
+                    "release workflow job `{job_name}` uses secrets or write permissions without an approved-ref `if:` guard (a top-level `&&` term `needs.<job>.outputs.allow_signing == 'true'`, `needs.<job>.outputs.allow_publish == 'true'`, or `github.ref == 'refs/heads/main'`)"
                 ),
             );
         }
     }
+}
+
+/// True when a top-level `&&` conjunct of `expr` is a positive approved-ref comparison; substring
+/// matches let `!=`, `!` and `||`-wrapped guards pass (CB-1149).
+fn has_approved_ref_guard(expr: &str) -> bool {
+    let expr = expr.trim().strip_prefix("${{").and_then(|e| e.strip_suffix("}}")).unwrap_or(expr);
+    let (mut depth, mut quoted, mut start, mut terms) = (0usize, false, 0usize, Vec::new());
+    for (i, c) in expr.char_indices() {
+        match c {
+            '\'' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth = depth.saturating_sub(1),
+            '&' if !quoted && depth == 0 && expr.get(i..).is_some_and(|r| r.starts_with("&&")) => {
+                terms.push(expr.get(start..i).unwrap_or(""));
+                start = i + 2;
+            }
+            _ => {}
+        }
+    }
+    terms.push(expr.get(start..).unwrap_or(""));
+    terms.into_iter().any(|t| {
+        let t: Vec<&str> = t.split_whitespace().collect();
+        match t.as_slice() {
+            [lhs, "==", rhs] => {
+                let output = lhs.strip_prefix("needs.").and_then(|r| r.split_once(".outputs.")).map(|(_, o)| o);
+                (matches!(output, Some("allow_signing" | "allow_publish")) && matches!(*rhs, "'true'" | "\"true\""))
+                    || (*lhs == "github.ref" && *rhs == "'refs/heads/main'")
+            }
+            _ => false,
+        }
+    })
 }
 
 fn split_yaml_key(trimmed: &str) -> Option<(&str, &str)> {
@@ -432,7 +484,7 @@ fn audit_workflow_yaml(rel: &str, yaml: &str, require_permissions: bool, violati
     }
     flush_run_block(rel, &mut st, violations);
     flush_job_if_block(&mut st);
-    check_release_workflow_authority(rel, &st, violations);
+    check_secret_job_authority(rel, &st, violations);
     if require_permissions && (!st.saw_top_permissions || !st.top_has_contents_read) {
         push_v(violations, 4, rel, 1, "workflow must declare top-level `permissions:` containing `contents: read`");
     }

@@ -193,14 +193,20 @@ pub(crate) fn check_gif_metadata_checked(source: &str, bytes: &[u8]) -> Result<V
     }
     let gct_len = if (bytes[10] & 0x80) != 0 { 3usize * (1usize << ((bytes[10] & 0x07) + 1)) } else { 0 };
     let (mut out, mut pos, mut ext_idx) = (Vec::new(), 13usize.saturating_add(gct_len), 0usize);
+    // CB-1138: fail closed on unknown or truncated blocks (as the PNG/WebP/ICO walkers do), and scan any
+    // bytes after the trailer, so metadata past a malformed block is never skipped silently.
+    let truncated = |what: &str| format!("cannot scan {source}: truncated GIF {what}");
     while let Some(&intro) = bytes.get(pos) {
         pos += 1;
         match intro {
-            0x3B => break,
+            0x3B => {
+                scan_binary_ascii_runs(&format!("{source}#gif_trailer"), 1, &bytes[pos..], &mut out);
+                break;
+            }
             0x21 => {
-                let Some(&label) = bytes.get(pos) else { break };
+                let &label = bytes.get(pos).ok_or_else(|| truncated("extension label"))?;
                 pos += 1;
-                let data = read_gif_subblocks(bytes, &mut pos);
+                let data = read_gif_subblocks(bytes, &mut pos).ok_or_else(|| truncated("extension sub-block"))?;
                 if matches!(label, 0xFE | 0xFF) {
                     ext_idx += 1;
                     check_single_string_with_extra(
@@ -214,37 +220,32 @@ pub(crate) fn check_gif_metadata_checked(source: &str, bytes: &[u8]) -> Result<V
                 }
             }
             0x2C => {
-                let Some(desc) = bytes.get(pos..pos + 9) else { break };
+                let desc = bytes.get(pos..pos + 9).ok_or_else(|| truncated("image descriptor"))?;
                 let lct_len = if (desc[8] & 0x80) != 0 { 3usize * (1usize << ((desc[8] & 0x07) + 1)) } else { 0 };
                 pos = pos.saturating_add(9).saturating_add(lct_len);
                 if pos >= bytes.len() {
-                    break;
+                    return Err(truncated("image data"));
                 }
                 pos += 1;
-                let _ = read_gif_subblocks(bytes, &mut pos);
+                read_gif_subblocks(bytes, &mut pos).ok_or_else(|| truncated("image sub-block"))?;
             }
-            _ => break,
+            other => return Err(format!("cannot scan {source}: unrecognised GIF block 0x{other:02X} at byte {}", pos - 1)),
         }
     }
     Ok(out)
 }
 
-fn read_gif_subblocks(bytes: &[u8], pos: &mut usize) -> Vec<u8> {
+fn read_gif_subblocks(bytes: &[u8], pos: &mut usize) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
-    while let Some(&sub_len) = bytes.get(*pos) {
+    loop {
+        let n = usize::from(*bytes.get(*pos)?);
         *pos += 1;
-        if sub_len == 0 {
-            break;
+        if n == 0 {
+            return Some(buf);
         }
-        let n = usize::from(sub_len);
-        let Some(chunk) = bytes.get(*pos..*pos + n) else {
-            *pos = bytes.len();
-            break;
-        };
-        buf.extend_from_slice(chunk);
+        buf.extend_from_slice(bytes.get(*pos..*pos + n)?);
         *pos += n;
     }
-    buf
 }
 
 pub(crate) fn check_raster_metadata_checked(source: &str, ext: &str, bytes: &[u8]) -> Result<Vec<BrandHit>, String> {
@@ -278,10 +279,9 @@ fn check_jpeg_metadata(source: &str, bytes: &[u8]) -> Result<Vec<BrandHit>, Stri
         }
         let Some(&marker) = bytes.get(pos) else { break };
         pos += 1;
-        if matches!(marker, 0xD9 | 0xDA) {
-            break;
-        }
-        if matches!(marker, 0x00 | 0x01 | 0xD0..=0xD8) {
+        // CB-1138: keep walking after SOS and EOI. The loop above skips entropy-coded bytes (`FF 00`
+        // stuffing, RSTn), so COM/APPn segments between scans or after EOI are still inspected.
+        if matches!(marker, 0x00 | 0x01 | 0xD0..=0xD9) {
             continue;
         }
         let len_b = bytes.get(pos..pos + 2).ok_or_else(|| format!("cannot scan {source}: truncated JPEG segment length for 0x{marker:02X}"))?;

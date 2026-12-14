@@ -94,6 +94,10 @@ fn surface_metadata_mcp_and_dist_scanners() {
         check_html_metadata("ok.html", "<html><head><title>Open .prism</title></head></html>").is_empty()
             && !check_html_metadata("bad.html", "<html><head><title>Prism</title><meta name=author content=OriginLab></head></html>").is_empty()
     );
+    // CB-1145: a raw-text open tag at EOF is an unclosed tail (Lenient), not an out-of-bounds panic.
+    for tail in ["<script>", "<script><", "<style></"] {
+        assert!(!check_html_metadata("eof.html", &format!("<title>OriginLab</title>{tail}")).is_empty(), "{tail}");
+    }
     assert!(!check_manifest_metadata("m.json", r#"{"generator":"GraphPad"}"#).is_empty());
     let clean = serde_json::json!({"result":{"tools":[{"name":"open_file","description":"Open .prism","inputSchema":{"properties":{"format":{"enum":["curvebook","prism"]}}}},{"name":"table_import_prism","description":"[table.importPrism] Import"}]}});
     let dirty = serde_json::json!({"result":{"tools":[{"name":"doc_inspect","description":"GraphPad Prism"}]}});
@@ -494,6 +498,25 @@ fn icns_chunk(fourcc: &[u8; 4], body: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&u32::try_from(8 + body.len()).unwrap().to_be_bytes());
     out.extend_from_slice(body);
     out
+}
+
+#[test]
+fn gif_and_jpeg_walkers_fail_closed_and_scan_past_sos_and_trailer() {
+    // CB-1138: unknown or truncated blocks fail closed; bytes after the trailer are still scanned.
+    let gif_head = b"GIF89a\x01\x00\x01\x00\x00\x00\x00";
+    for tail in [&b"\x00\x21\xFE\x06Systat\x00\x3B"[..], b"\x2C\x00\x00", b"\x21\xFE\x06Sys", b"\x21"] {
+        assert!(super::check_gif_metadata_checked("bad.gif", &[&gif_head[..], tail].concat()).is_err(), "{tail:?}");
+    }
+    let after_trailer = [&gif_head[..], b"\x3B\x21\xFE\x06Systat\x00"].concat();
+    assert!(super::check_gif_metadata_checked("tail.gif", &after_trailer).unwrap().iter().any(|h| h.brand == "systat"));
+    let com = b"JMP Plot";
+    // CB-1138: COM segments after the first SOS (between scans, with `FF 00` stuffing and RSTn in the
+    // entropy-coded data) and after EOI are still inspected.
+    let com_seg = [&[0xFF, 0xFE][..], &u16::try_from(2 + com.len()).unwrap().to_be_bytes(), com].concat();
+    let scan = [0xFF, 0xDA, 0x00, 0x03, 0x01, 0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56];
+    for jpg in [[&[0xFF, 0xD8][..], &scan, &com_seg, &[0xFF, 0xD9]].concat(), [&[0xFF, 0xD8][..], &scan, &[0xFF, 0xD9], &com_seg].concat()] {
+        assert!(super::check_raster_metadata_checked("scan.jpg", "jpg", &jpg).unwrap().iter().any(|h| h.brand == "jmp"), "{jpg:02X?}");
+    }
 }
 
 #[test]

@@ -27,8 +27,14 @@ pub fn norm_rel(path: &str) -> String {
     n.strip_prefix("./").unwrap_or(&n).to_owned()
 }
 
-pub(crate) fn skip_workspace_dir(path: &Path) -> bool {
-    path.file_name().and_then(|n| n.to_str()).is_some_and(|s| matches!(s, "target" | "dist" | "corpus") || s.starts_with('.'))
+/// Skip hidden dirs, the workspace-root `target`/`dist`/`corpus` output dirs and nested Cargo target
+/// dirs (marked by `CACHEDIR.TAG`), never same-named source modules such as `crates/math/src/dist/` (CB-1133).
+pub(crate) fn skip_workspace_dir(root: &Path, path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|s| {
+        s.starts_with('.')
+            || (path.parent() == Some(root) && matches!(s, "target" | "dist" | "corpus"))
+            || (s == "target" && path.join("CACHEDIR.TAG").is_file())
+    })
 }
 
 pub(crate) fn has_common_binary_magic(bytes: &[u8]) -> bool {
@@ -654,10 +660,9 @@ fn is_html_tag_start(after_lt: &str) -> bool {
 #[must_use]
 pub(crate) fn find_html_raw_close_tag_start(html: &str, body_start: usize, tag_lower: &str) -> Option<usize> {
     let (b, t) = (html.as_bytes(), tag_lower.as_bytes());
-    (body_start..=b.len().saturating_sub(2 + t.len())).find(|&i| {
-        b[i] == b'<'
-            && b[i + 1] == b'/'
-            && b[i + 2..i + 2 + t.len()].eq_ignore_ascii_case(t)
+    // CB-1145: a body shorter than `</tag` has no close tag; never index past the end.
+    (body_start..=b.len().checked_sub(2 + t.len())?).find(|&i| {
+        b.get(i..i + 2 + t.len()).is_some_and(|w| w.starts_with(b"</") && w[2..].eq_ignore_ascii_case(t))
             && matches!(b.get(i + 2 + t.len()), Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n' | b'\x0c'))
     })
 }

@@ -469,8 +469,19 @@ fn find_item_end(bytes: &[u8], mut pos: usize) -> usize {
     let kind = classify_item_decl(bytes, pos);
     let is_item_decl = kind != ItemDeclKind::NonItem;
     let (mut brace, mut paren, mut bracket, mut angle, mut saw_brace) = (0usize, 0usize, 0usize, 0usize, false);
+    // CB-1134: a `const`/`static`/`let` initializer is an expression, so `<`/`<<` there are comparisons
+    // or shifts, not generics. Stop angle counting after its top-level `=`, and never run to EOF when a
+    // flat `;` exists.
+    let (has_init, mut in_init, mut first_semi) = (matches!(kind, ItemDeclKind::SemiTerminated | ItemDeclKind::NonItem), false, None);
     while pos < bytes.len() {
         let flat = brace == 0 && paren == 0 && bracket == 0 && angle == 0;
+        if brace == 0 && paren == 0 && bracket == 0 {
+            match bytes[pos] {
+                b'=' if has_init && angle == 0 && !matches!(bytes.get(pos.wrapping_sub(1)), Some(b'=' | b'!' | b'<' | b'>')) => in_init = true,
+                b';' if first_semi.is_none() => first_semi = Some(pos + 1),
+                _ => {}
+            }
+        }
         match bytes[pos] {
             b'{' => {
                 if kind != ItemDeclKind::SemiTerminated && paren == 0 && bracket == 0 && angle == 0 {
@@ -488,8 +499,8 @@ fn find_item_end(bytes: &[u8], mut pos: usize) -> usize {
             b')' if paren > 0 => paren -= 1,
             b'[' => bracket += 1,
             b']' if bracket > 0 => bracket -= 1,
-            b'<' if brace == 0 && paren == 0 && bracket == 0 && !saw_brace => angle += 1,
-            b'>' if brace == 0 && paren == 0 && bracket == 0 && angle > 0 && bytes.get(pos.wrapping_sub(1)) != Some(&b'-') => {
+            b'<' if brace == 0 && paren == 0 && bracket == 0 && !saw_brace && !in_init => angle += 1,
+            b'>' if brace == 0 && paren == 0 && bracket == 0 && angle > 0 && !in_init && bytes.get(pos.wrapping_sub(1)) != Some(&b'-') => {
                 angle -= 1;
             }
             b'}' | b')' | b']' if flat && !saw_brace => return pos,
@@ -499,7 +510,7 @@ fn find_item_end(bytes: &[u8], mut pos: usize) -> usize {
         }
         pos += 1;
     }
-    bytes.len()
+    first_semi.unwrap_or(bytes.len())
 }
 
 pub(crate) struct ExtractedLiteral {
@@ -891,6 +902,22 @@ mod tests {
         assert!(!stripped.contains("secret"), "test body leaked: {stripped}");
         assert!(!stripped.contains("FIX") && !stripped.contains(';'), "semi-terminated item leaked: {stripped}");
         assert!(stripped.contains("pub fn prod()"), "prod fn lost: {stripped}");
+
+        // CB-1134: `<`/`<<` in a masked initializer must not run the mask to EOF over later prod code.
+        for masked in [
+            "#[cfg(test)]\nconst BIG: usize = 1 << 20;\n",
+            "#[cfg(test)] static N: u32 = 1 << 4;\n",
+            "#[cfg(test)]\nconst LT: bool = 1 < 2;\n",
+            "fn g(n: u8) {\n#[cfg(test)] let small = n < 3;\n}\n",
+        ] {
+            let src = format!("{masked}pub fn prod_after() -> Vec<u8> {{ std::process::Command::new(\"x\"); Vec::new() }}\n");
+            let stripped = strip_non_prod_rust(&src);
+            assert!(stripped.contains("pub fn prod_after()") && stripped.contains("Command::new"), "prod code after `{masked}` masked: {stripped}");
+            assert!(
+                !stripped.contains("BIG") && !stripped.contains("static N") && !stripped.contains("LT:") && !stripped.contains("small"),
+                "{stripped}"
+            );
+        }
 
         // CB-544: deeply nested `#[cfg(not(not(...)))]` must not overflow stack, and `skip_line_comment_end` must not panic OOB.
         let deep = format!("cfg({}test{})", "not(".repeat(200), ")".repeat(200));

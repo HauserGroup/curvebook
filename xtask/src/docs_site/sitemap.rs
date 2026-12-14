@@ -1,11 +1,11 @@
-//! Beta site map assembly, Markdown page ingestion, link rewriting, A–Z index, and fallback bridges.
+//! Beta site map assembly, Markdown page ingestion, link rewriting, and A–Z index.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
-use super::markdown::{LinkResolver, TocHeading, escape_html as eh, github_slug, render_markdown};
-use super::registries::{AzEntry, ExpectedCoverage, RegistryBundle, RegistryPageSpec, all_analysis_kinds_meta, generate_registry_pages};
+use super::markdown::{LinkResolver, TocHeading, escape_html as eh, render_markdown};
+use super::registries::{AzEntry, ExpectedCoverage, RegistryBundle, RegistryPageSpec, generate_registry_pages};
 use super::template::{NavLink, PageSpec, SidebarChild, SidebarGroup, SidebarSection, SiteMeta, rel_href, render_page};
 use crate::scan_util::{is_real_dir, is_regular_file};
 
@@ -564,19 +564,6 @@ pub(crate) const MANUAL_GUIDES: &[GuideDescriptor] = &[
     ),
 ];
 
-const FALLBACK_REGS: &[(&str, &str, &str)] = &[
-    ("get-started.html", "Format and package reference", "registry/formats.html"),
-    ("desktop-gui.html", "UI command catalog", "registry/commands.html#ui-commands"),
-    ("using-the-app.html", "Keyboard shortcuts and UI commands", "registry/shortcuts.html"),
-    ("concepts.html", "Table and analysis registry", "registry/tables.html"),
-    ("tables.html", "Table archetypes and subcolumn registry", "registry/tables.html#table-archetypes"),
-    ("fitting.html", "Parametric equations and fitting registry", "registry/equations.html"),
-    ("graphs.html", "Graphs, scales and palettes registry", "registry/graphs.html"),
-    ("files.html", "Formats and schemas registry", "registry/formats.html"),
-    ("settings.html", "Preferences schema and locales registry", "registry/formats.html#schema-preferences"),
-    ("troubleshooting.html", "Engine error codes", "registry/tables.html#error-codes"),
-];
-
 enum PageSource {
     Markdown { repo_path: &'static str },
     PreRendered { h1: String, toc: Vec<TocHeading>, body_html: String },
@@ -848,7 +835,11 @@ pub fn assemble_site(root: &Path, meta: SiteMeta) -> Result<GeneratedSite, Strin
                     }
                     out
                 } else {
-                    render_fallback_page(&item.rel_path)?
+                    // CB-1142: a missing guide source is an error, never a published placeholder page.
+                    return Err(format!(
+                        "required Markdown source `{repo_path}` missing for `{}` (restore it or fix its `MANUAL_GUIDES` repo_path)",
+                        item.rel_path
+                    ));
                 };
                 let has_h1 = rendered.title.is_some();
                 let t = rendered.title.unwrap_or_else(|| item.title.clone());
@@ -941,90 +932,15 @@ fn ordered_content_pages(registry_pages: Vec<RegistryPageSpec>) -> Vec<PageItem>
     items
 }
 
-fn render_fallback_page(current_rel: &str) -> Result<super::markdown::RenderedMarkdown, String> {
-    let (mut html, mut headings) = (String::new(), Vec::new());
-    match current_rel {
-        "analyses.html" => {
-            let _ = writeln!(
-                html,
-                "<p class=\"lead\">Complete statistical analysis catalog covering every CurveBook <code>AnalysisKind</code>.</p>\n<p>See the generated <a href=\"{}\">tables, analyses and error codes registry</a> for tabular summaries.</p>",
-                eh(&rel_href(current_rel, "registry/tables.html#analysis-kinds"))
-            );
-            for (slug, name, desc) in all_analysis_kinds_meta() {
-                let id = format!("analysis-{slug}");
-                headings.push(TocHeading { level: 2, id: id.clone(), text: name.to_owned() });
-                let _ = writeln!(html, "<h2 id=\"{id}\" tabindex=\"-1\">{}</h2>\n<p>{}</p>", eh(name), eh(desc));
-            }
-        }
-        "glossary.html" => {
-            html.push_str("<p class=\"lead\">Core CurveBook scientific, workspace, and automation terminology.</p>\n<dl>\n");
-            for &(term, def) in GLOSSARY_SEED_TERMS {
-                let id = format!("term-{}", github_slug(term));
-                headings.push(TocHeading { level: 2, id: id.clone(), text: term.to_owned() });
-                let _ = writeln!(html, "  <dt id=\"{id}\" tabindex=\"-1\">{}</dt>\n  <dd>{}</dd>", eh(term), eh(def));
-            }
-            html.push_str("</dl>\n");
-        }
-        "mcp-for-beginners.html" | "automation/mcp.html" | "automation/cli.html" | "automation/control-and-batch.html" => {
-            return Err(format!("required Markdown source missing for `{current_rel}`"));
-        }
-        _ => {
-            let lead = MANUAL_GUIDES.iter().find(|g| g.rel_path == current_rel).map_or(
-                "CurveBook runs strictly locally with zero outbound telemetry, loopback-only control sockets, and dual MIT OR Apache-2.0 licensing.",
-                |g| g.description,
-            );
-            let _ = writeln!(
-                html,
-                "<p class=\"lead\">{}</p>\n<div class=\"callout\"><p>This reference topic mirrors typed metadata from the CurveBook registry generators below.</p></div>",
-                eh(lead)
-            );
-            if let Some(&(_, label, target)) = FALLBACK_REGS.iter().find(|&&(k, _, _)| k == current_rel) {
-                let _ =
-                    writeln!(html, "<p>Open the generated registry page: <a href=\"{}\">{}</a>.</p>", eh(&rel_href(current_rel, target)), eh(label));
-            }
-        }
-    }
-    Ok(super::markdown::RenderedMarkdown { html, headings, title: None })
-}
-
-const GLOSSARY_SEED_TERMS: &[(&str, &str)] = &[
-    ("Checkpoint", "Named immutable snapshot recorded inside a ProjectDocument for restoring earlier project states."),
-    (
-        "Clean-room implementation",
-        "Independent implementation derived solely from published literature and standards without inspecting or reusing proprietary software or fixtures.",
-    ),
-    ("Control Protocol", "Loopback-only 127.0.0.1 JSON-lines channel authenticated with a bearer token for live desktop automation."),
-    ("DataSheet", "Typed scientific grid belonging to one of the eight TableKind archetypes with optional non-destructive cell exclusions."),
-    ("Exclusion", "Non-destructive cell mask retaining raw observations visually while omitting them from analyses and plotted summaries."),
-    ("GraphSheet", "Scientific figure specification referencing upstream DataSheets and ResultSheets with axis scales and palettes."),
-    ("Hook", "Live reference linking a parameter, threshold, baseline, or text placeholder to an upstream InfoSheet or ResultSheet value."),
-    ("InfoSheet", "Structured experimental constants table paired with freeform Markdown laboratory notes."),
-    ("LayoutSheet", "Multi-panel publication composition placing graphs, tables, and text annotations onto physical paper coordinates."),
-    ("MCP (Model Context Protocol)", "JSON-RPC 2.0 protocol over stdio exposing CurveBook tools, resources, and workflow prompts."),
-    ("Reactive DAG", "Dependency graph automatically recomputing downstream transforms, analyses, graphs, and layouts when inputs change."),
-    ("ResultSheet", "Read-only tabbed computational output produced by an analysis spec and tagged with its upstream parameters and status."),
-    ("Workdir guard", "Canonicalized filesystem containment policy confining CLI and MCP file reads and writes within --workdir."),
-];
-
 fn collect_glossary_az_entries(root: &Path) -> Vec<AzEntry> {
     let md = root.join("docs/reference/glossary.md");
-    if is_regular_file(&md)
-        && let Ok(text) = std::fs::read_to_string(&md)
-    {
-        let mut seen = BTreeSet::new();
-        let out: Vec<_> = render_markdown(&text, &super::markdown::IdentityResolver)
-            .headings
-            .into_iter()
-            .filter(|h| h.level >= 2 && seen.insert(h.id.clone()))
-            .map(|h| AzEntry { term: h.text, category: String::from("Glossary"), rel_href: format!("glossary.html#{}", h.id) })
-            .collect();
-        if !out.is_empty() {
-            return out;
-        }
-    }
-    GLOSSARY_SEED_TERMS
-        .iter()
-        .map(|&(t, _)| AzEntry { term: t.to_owned(), category: String::from("Glossary"), rel_href: format!("glossary.html#term-{}", github_slug(t)) })
+    let Some(text) = is_regular_file(&md).then(|| std::fs::read_to_string(&md).ok()).flatten() else { return Vec::new() };
+    let mut seen = BTreeSet::new();
+    render_markdown(&text, &super::markdown::IdentityResolver)
+        .headings
+        .into_iter()
+        .filter(|h| h.level >= 2 && seen.insert(h.id.clone()))
+        .map(|h| AzEntry { term: h.text, category: String::from("Glossary"), rel_href: format!("glossary.html#{}", h.id) })
         .collect()
 }
 
