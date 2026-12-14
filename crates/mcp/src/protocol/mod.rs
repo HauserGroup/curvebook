@@ -332,53 +332,95 @@ fn dispatch_batch_typed(items: &[Value], state: &mut McpServerState, max_respons
         )));
     }
 
-    // Reserve 1 byte for the closing `]` while streaming replies directly into one bounded buffer.
-    let body_limit = max_response_bytes.saturating_sub(1);
-    let mut writer = BoundedVecWriter::new(body_limit);
+    // `CB-1125`: reserve room for one compact per-id error for every element up front, so that
+    // when a reply overflows the budget the batch still answers every id: replies already
+    // serialized are kept, the overflowing (already executed) element gets a `ResourceLimit`
+    // error, and the remaining elements, which are never dispatched, get a "not executed" error.
+    let reserve = items.iter().fold(0usize, |acc, item| acc.saturating_add(batch_budget_error_len(item)));
+    let Some(reply_limit) = max_response_bytes.checked_sub(reserve.saturating_add(2)) else {
+        return Some(DispatchOutput::Single(batch_overflow_error(max_response_bytes)));
+    };
+
+    let mut body: Vec<u8> = Vec::new();
     let mut reply_count: usize = 0;
 
-    for item in items {
+    for (idx, item) in items.iter().enumerate() {
         let reply = match item {
             Value::Object(obj) => dispatch_single(obj, state),
             _ => Some(JsonRpcResponse::err(Value::Null, ERR_INVALID_REQUEST, "invalid batch request element", None)),
         };
-        if let Some(r) = reply {
-            let prefix: &[u8] = if reply_count == 0 { b"[" } else { b"," };
-            let write_res = writer.write_all(prefix).and_then(|()| {
-                serde_json::to_writer(&mut writer, &r).map_err(|err| {
-                    if writer.exceeded() {
-                        io::Error::new(io::ErrorKind::WriteZero, "batch response exceeds byte limit")
-                    } else {
-                        io::Error::other(err)
-                    }
-                })
-            });
-            if write_res.is_err() {
-                return Some(DispatchOutput::Single(JsonRpcResponse::err(
-                    Value::Null,
-                    ERR_INTERNAL_ERROR,
-                    format!("batch response exceeds maximum {max_response_bytes} bytes"),
-                    None,
-                )));
+        let Some(r) = reply else { continue };
+        let mut writer = BoundedVecWriter::new(reply_limit.saturating_sub(body.len()));
+        if serde_json::to_writer(&mut writer, &r).is_err() || writer.exceeded() {
+            drop(writer);
+            push_batch_reply(&mut body, &mut reply_count, &batch_budget_error(r.id, true, max_response_bytes));
+            for skipped in items.get(idx + 1..).unwrap_or_default() {
+                if let Some(id) = skipped_batch_reply_id(skipped) {
+                    push_batch_reply(&mut body, &mut reply_count, &batch_budget_error(id, false, max_response_bytes));
+                }
             }
-            reply_count += 1;
+            break;
         }
+        push_batch_bytes(&mut body, &mut reply_count, writer.as_slice());
     }
 
     if reply_count == 0 {
         return None;
     }
-    let mut bytes = writer.into_inner();
-    if bytes.len().checked_add(1).is_none_or(|n| n > max_response_bytes) {
-        return Some(DispatchOutput::Single(JsonRpcResponse::err(
-            Value::Null,
-            ERR_INTERNAL_ERROR,
-            format!("batch response exceeds maximum {max_response_bytes} bytes"),
-            None,
-        )));
+    if body.len().checked_add(1).is_none_or(|n| n > max_response_bytes) {
+        return Some(DispatchOutput::Single(batch_overflow_error(max_response_bytes)));
     }
-    bytes.push(b']');
-    Some(DispatchOutput::PreSerialized(bytes))
+    body.push(b']');
+    Some(DispatchOutput::PreSerialized(body))
+}
+
+/// The single null-id error used when a batch's budget cannot hold even its per-id errors.
+fn batch_overflow_error(max_response_bytes: usize) -> JsonRpcResponse {
+    JsonRpcResponse::err(Value::Null, ERR_INTERNAL_ERROR, format!("batch response exceeds maximum {max_response_bytes} bytes"), None)
+}
+
+/// The id a skipped batch element would have been answered with, or `None` for notifications and
+/// elements that would not get a reply.
+fn skipped_batch_reply_id(item: &Value) -> Option<Value> {
+    item.as_object().and_then(|obj| extract_request_id(obj).ok().flatten())
+}
+
+/// Compact per-id error for a batch element whose reply did not fit (`executed`) or that was never
+/// dispatched because the budget ran out (`!executed`).
+fn batch_budget_error(id: Value, executed: bool, max_response_bytes: usize) -> JsonRpcResponse {
+    let (message, retryable) = if executed {
+        (format!("request ran, but its reply exceeds the {max_response_bytes}-byte batch response budget"), false)
+    } else {
+        (format!("request not executed: the {max_response_bytes}-byte batch response budget was exhausted"), true)
+    };
+    rpc_error_from_payload(
+        id,
+        StructuredErrorPayload::new(ErrorCode::ResourceLimit, message).with_retryable(retryable).with_details(json!({ "executed": executed })),
+    )
+}
+
+/// Upper bound on the bytes the budget error for `item` takes in the batch array (with its comma).
+fn batch_budget_error_len(item: &Value) -> usize {
+    let id = item.as_object().and_then(|obj| obj.get("id")).cloned().unwrap_or(Value::Null);
+    let id = if matches!(id, Value::Null | Value::String(_) | Value::Number(_)) { id } else { Value::Null };
+    [true, false]
+        .into_iter()
+        .map(|executed| serde_json::to_vec(&batch_budget_error(id.clone(), executed, usize::MAX)).map_or(usize::MAX, |v| v.len()))
+        .max()
+        .unwrap_or(usize::MAX)
+        .saturating_add(1)
+}
+
+fn push_batch_bytes(body: &mut Vec<u8>, reply_count: &mut usize, bytes: &[u8]) {
+    body.push(if *reply_count == 0 { b'[' } else { b',' });
+    body.extend_from_slice(bytes);
+    *reply_count += 1;
+}
+
+fn push_batch_reply(body: &mut Vec<u8>, reply_count: &mut usize, reply: &JsonRpcResponse) {
+    if let Ok(bytes) = serde_json::to_vec(reply) {
+        push_batch_bytes(body, reply_count, &bytes);
+    }
 }
 
 fn dispatch_single(obj: &Map<String, Value>, state: &mut McpServerState) -> Option<JsonRpcResponse> {
@@ -566,7 +608,12 @@ fn server_info_json() -> Value {
     })
 }
 
-fn server_capabilities_json() -> Value {
+/// The capability object `initialize` and `server/discover` advertise.
+///
+/// Public so the published MCP server card embeds this value instead of a hand-copied literal
+/// that could drift from what the server actually returns (`CB-1141`).
+#[must_use]
+pub fn server_capabilities() -> Value {
     json!({
         "tools": {
             "listChanged": true
@@ -603,7 +650,7 @@ fn handle_server_discover(id: Value, params: &Value) -> JsonRpcResponse {
         json!({
             "resultType": "complete",
             "supportedVersions": SUPPORTED_PROTOCOL_VERSIONS,
-            "capabilities": server_capabilities_json(),
+            "capabilities": server_capabilities(),
             "serverInfo": info,
             "_meta": {
                 META_SERVER_INFO: server_info_json()
@@ -626,7 +673,7 @@ fn handle_initialize(id: Value, params: &Value, state: &mut McpServerState) -> J
         id,
         json!({
             "protocolVersion": negotiated,
-            "capabilities": server_capabilities_json(),
+            "capabilities": server_capabilities(),
             "serverInfo": server_info_json(),
             "instructions": SERVER_INSTRUCTIONS
         }),

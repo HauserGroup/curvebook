@@ -84,22 +84,30 @@ fn execute_batch_items(state: &mut McpServerState, items: Vec<(String, Value)>, 
                 let sep_bytes = usize::from(!outcomes.is_empty());
                 let remaining = MAX_MCP_BATCH_RESULT_BYTES.saturating_sub(cumulative_bytes.saturating_add(sep_bytes));
                 let Some(entry_bytes) = serialized_json_len_bounded(&entry, remaining) else {
-                    let completed_count = outcomes.len();
+                    // `CB-1113`: step `idx` already ran and is committed (non-atomic batches never
+                    // roll back), so report it as executed with a truncated outcome and keep the
+                    // earlier entries, which fit the budget by construction. Reporting it as failed
+                    // invited a retry that re-applied the mutation.
+                    let mutated = entry.pointer("/outcome/mutated").cloned().unwrap_or(Value::Null);
                     drop(entry);
                     let err = EngineError::with_code(
                         ErrorCode::ResourceLimit,
                         format!(
-                            "command_batch cumulative result size exceeds maximum {MAX_MCP_BATCH_RESULT_BYTES} byte budget at step {idx} (`{command_id}`)"
+                            "command_batch cumulative result size exceeds maximum {MAX_MCP_BATCH_RESULT_BYTES} byte budget at step {idx} (`{command_id}`); the step ran and its outcome was omitted, and later steps did not run"
                         ),
                     )
-                    .with_remediation("Split the batch into smaller chunks or write large artifacts to a guarded `path` with `return_bytes: false`.")
+                    .with_remediation(
+                        "Do not re-run steps up to `truncated_index`: they were applied. Run the remaining steps in a new batch, inspect the result with `doc_inspect`, or write large artifacts to a guarded `path` with `return_bytes: false`.",
+                    )
                     .with_details(json!({
                         "command_id": command_id,
-                        "failed_index": idx,
-                        "completed_count": completed_count,
+                        "truncated_index": idx,
+                        "completed_count": idx + 1,
+                        "committed": true,
+                        "mutated": mutated,
                         "max_batch_result_bytes": MAX_MCP_BATCH_RESULT_BYTES,
                     }));
-                    return Ok(build_non_atomic_failure_result(idx, command_id, &err, Vec::new()));
+                    return Ok(build_non_atomic_truncated_result(idx, command_id, &err, outcomes, mutated));
                 };
                 cumulative_bytes = cumulative_bytes.saturating_add(sep_bytes).saturating_add(entry_bytes);
                 outcomes.push(entry);
@@ -327,8 +335,7 @@ pub(super) fn build_atomic_failure_result_from_payload(report: AtomicFailureRepo
     errors::result_from_payload_with_extra(err_payload, extra)
 }
 
-pub(super) fn build_non_atomic_failure_result(idx: usize, command_id: String, err: &EngineError, mut outcomes: Vec<Value>) -> ToolCallResult {
-    let err_payload = StructuredErrorPayload::from_engine_error(err);
+pub(super) fn build_non_atomic_failure_result(idx: usize, command_id: String, err: &EngineError, outcomes: Vec<Value>) -> ToolCallResult {
     let failed_entry = json!({
         "index": idx,
         "ok": false,
@@ -336,24 +343,53 @@ pub(super) fn build_non_atomic_failure_result(idx: usize, command_id: String, er
         "error": err.message(),
         "code": err.code,
     });
+    build_non_atomic_stop_result(
+        err,
+        outcomes,
+        failed_entry,
+        [("failed_index", json!(idx)), ("failed_command_id", json!(command_id)), ("completed", json!(idx))],
+    )
+}
+
+/// Stop a non-atomic batch after step `idx` ran but its outcome did not fit the result budget
+/// (`CB-1113`): the step is listed as `ok: true` with `outcome_truncated`, and `completed`
+/// counts it.
+fn build_non_atomic_truncated_result(idx: usize, command_id: String, err: &EngineError, outcomes: Vec<Value>, mutated: Value) -> ToolCallResult {
+    let truncated_entry = json!({
+        "index": idx,
+        "ok": true,
+        "command_id": command_id,
+        "outcome_truncated": true,
+        "mutated": mutated,
+    });
+    build_non_atomic_stop_result(
+        err,
+        outcomes,
+        truncated_entry,
+        [("truncated_index", json!(idx)), ("truncated_command_id", json!(command_id)), ("completed", json!(idx + 1))],
+    )
+}
+
+fn build_non_atomic_stop_result(err: &EngineError, mut outcomes: Vec<Value>, last_entry: Value, fields: [(&str, Value); 3]) -> ToolCallResult {
+    let err_payload = StructuredErrorPayload::from_engine_error(err);
     let make_result = |results: Vec<Value>| {
         let mut extra = Map::new();
-        extra.insert(String::from("failed_index"), json!(idx));
-        extra.insert(String::from("failed_command_id"), json!(command_id));
+        for (key, value) in fields.clone() {
+            extra.insert(String::from(key), value);
+        }
         extra.insert(String::from("error"), json!(err.message()));
         extra.insert(String::from("atomic"), json!(false));
-        extra.insert(String::from("completed"), json!(idx));
         extra.insert(String::from("results"), Value::Array(results));
         errors::result_from_payload_with_extra(&err_payload, extra)
     };
-    outcomes.push(failed_entry.clone());
+    outcomes.push(last_entry.clone());
     let res = make_result(outcomes);
     if serialized_json_len_bounded(&res, MAX_TOOL_RESULT_WIRE_BYTES).is_some() {
         return res;
     }
     // `CB-608`: Fall back to compact failure payload when accumulated outcomes would overflow
     // the MCP transport wire limit.
-    make_result(vec![failed_entry])
+    make_result(vec![last_entry])
 }
 
 pub(super) fn format_command_outcome_json(outcome: &CommandOutcome, dirty: bool) -> Value {

@@ -1,7 +1,7 @@
 //! Optional `io.modelcontextprotocol/tasks` extension (MCP `2026-07-28`, SEP-2663).
 //!
 //! Provides opt-in asynchronous task execution for long-running headless `tools/call` operations
-//! (`command_batch`, `stats.*`, `fit.*`, `transform.*`, `analysis.*`) with bounded concurrency,
+//! (`command_batch` without file-writing steps, `stats.*`, `fit.*`, `transform.*`, `analysis.*`) with bounded concurrency,
 //! monotonic TTL expiration, cooperative `Arc<AtomicBool>` cancellation, and optimistic
 //! generation-checked session commits so read-only stdio requests never block while a task runs.
 
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use curvebook_doc::ErrorCode;
 use curvebook_engine::Session;
-use curvebook_engine::cmd::{CommandGroup, registry};
+use curvebook_engine::cmd::{CommandGroup, Effects, registry};
 use curvebook_math::SafeClamp;
 use curvebook_platform::sync::Mutex;
 use serde_json::{Map, Value, json};
@@ -534,17 +534,47 @@ fn parse_optional_ttl_ms(obj: &Map<String, Value>) -> Result<Option<u64>, &'stat
 /// analysis, curve-fit, transform, or batch operation eligible for async task execution.
 pub(crate) fn is_task_eligible_tool(tool_name: &str, arguments: &Value) -> bool {
     match tool_name {
-        "command_batch" => true,
+        "command_batch" => is_task_eligible_batch(arguments),
         "command_run" => arguments.get("command_id").and_then(Value::as_str).map(str::trim).is_some_and(is_task_eligible_command_id),
         _ => crate::toolsets::find_command_spec_by_tool_name(tool_name).is_some_and(|spec| is_task_eligible_command_id(spec.id)),
     }
 }
 
+/// A `command_batch` runs as an async task only when every step is a registered engine command
+/// with no filesystem write or subprocess effect.
+///
+/// The task model can discard a conflicting or cancelled run's session, so in-memory steps
+/// (`sheet.createData`, `stats.run`, ...) are safe in the background. It cannot undo a file the
+/// worker already wrote, so a batch with a `project.save` / `export.*` / `table.exportCsv` step,
+/// or a step it cannot classify, runs synchronously instead (`CB-1112`). Malformed batches are not
+/// task-eligible either, so the synchronous path reports their validation errors.
+fn is_task_eligible_batch(arguments: &Value) -> bool {
+    let Some(commands) = arguments.get("commands").and_then(Value::as_array) else {
+        return false;
+    };
+    commands.iter().all(|step| {
+        step.get("command_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .and_then(|id| registry().get(id))
+            .is_some_and(|spec| !has_irreversible_side_effect(spec.effects))
+    })
+}
+
+/// Whether a command's effects reach outside the session, where a cancelled or conflicting task
+/// cannot roll them back.
+const fn has_irreversible_side_effect(effects: Effects) -> bool {
+    effects.intersects(Effects::WRITES_FILESYSTEM.with(Effects::LAUNCHES_PROCESS))
+}
+
 fn is_task_eligible_command_id(command_id: &str) -> bool {
-    if matches!(command_id, "analysis.add" | "project.recalculate") {
-        return true;
+    let Some(spec) = registry().get(command_id) else {
+        return false;
+    };
+    if has_irreversible_side_effect(spec.effects) {
+        return false;
     }
-    registry().get(command_id).is_some_and(|spec| matches!(spec.group, CommandGroup::Analysis))
+    matches!(command_id, "analysis.add" | "project.recalculate") || matches!(spec.group, CommandGroup::Analysis)
 }
 
 #[cfg(test)]
