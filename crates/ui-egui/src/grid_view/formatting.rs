@@ -493,6 +493,22 @@ pub(super) fn format_compact_f64(value: f64, decimal_sep: char) -> String {
     if decimal_sep == ',' { formatted.replace('.', ",") } else { formatted }
 }
 
+/// Canonical independent `X` / elapsed-time cell shown, copied and searched in the grid.
+///
+/// `GeneratedSequence` X columns always take their value from the generator via
+/// [`curvebook_doc::XyTable::materialized_x_cell_at`] (exclusion from the stored slot), so a slot
+/// frozen by an earlier exclusion can never show a stale number (`CB-1152`). Every other mode
+/// borrows the stored cell.
+#[must_use]
+pub fn effective_x_or_time_cell(arch: &TableArchetype, row: usize, subcol: usize) -> Option<std::borrow::Cow<'_, Cell>> {
+    if let TableArchetype::Xy(xy) = arch
+        && matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. })
+    {
+        return (subcol == 0 && row < xy.row_count()).then(|| std::borrow::Cow::Owned(xy.materialized_x_cell_at(row)));
+    }
+    arch.x_or_time_cell(row, subcol).map(std::borrow::Cow::Borrowed)
+}
+
 /// Format a grid [`Cell`] for display under `preset`, applying regional decimal separators,
 /// typography minus signs, and trailing `*` exclusion markers while keeping formulas/text intact.
 #[must_use]

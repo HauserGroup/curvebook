@@ -171,11 +171,15 @@ pub(crate) struct DslCompileSummary {
 /// Last DSL compile keyed by source text, so the same draft is compiled once instead of 3-4x per frame.
 pub(crate) type DslCompileCache = Option<(String, Result<DslCompileSummary, String>)>;
 
-/// Memoized initial-guess heuristics keyed by `(mutation_seq, sheet, fit spec)` (`CB-1046`).
+/// Memoized initial-guess heuristics keyed by `(mutation_seq, sheet, analysed data selection, fit spec)`
+/// (`CB-1046`). The data selection is part of the key because pending-create sessions share one draft
+/// id and the Analyze dialog's sheet / data-set choice does not bump `mutation_seq` (`CB-1153`).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct InitialGuessCache {
     pub mutation_seq: u64,
     pub result_sheet_id: SheetId,
+    pub source_sheet_id: Option<SheetId>,
+    pub selected_data_sets: Vec<usize>,
     pub nl: NonlinearFitSpec,
     pub has_data: bool,
     pub heuristic_vals: Vec<f64>,
@@ -243,6 +247,7 @@ pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.weight_advanced_open = false;
     state.inline_hook_param = None;
     state.dose_response_x_scale_cache = None;
+    state.initial_guess_cache = None;
 }
 
 pub(super) fn builtin_catalog() -> &'static [EquationCatalogEntry] {

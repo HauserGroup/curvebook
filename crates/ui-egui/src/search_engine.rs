@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use curvebook_doc::{ProjectDocument, SheetId};
 use curvebook_fit::{EquationCatalogEntry, EquationCategory};
@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::UiApp;
 use crate::dialogs_canvas::{ANALYSIS_CATALOG, AnalysisCatalogItem, data_column_title};
+use crate::menus::ShortcutRegistry;
 use crate::search_match::{WeightedField, match_field, match_multi_field};
 
 /// Maximum number of recent search selections retained in [`SearchRecents`].
@@ -216,52 +217,58 @@ impl UnifiedSearchAction {
     }
 }
 
-/// Memoizes [`query_unified`] across frames (`CB-1005`).
+/// Memoizes [`query_unified`] across frames (`CB-1005`); shared by the toolbar search and the
+/// `Cmd/Ctrl+K` palette.
 ///
-/// Keyed by `(query, max_rows, mutation_seq, active sheet, locale, recents)`; any change recomputes.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// Keyed by `(query, max_rows, mutation_seq, active sheet, locale, shortcut bindings, recents)`;
+/// any change recomputes. Shortcut bindings are part of the key because applying Preferences
+/// rebinds shortcuts without a document mutation, and every row shows its shortcut (`CB-1155`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UnifiedQueryCache {
     key: Option<UnifiedQueryKey>,
-    items: Vec<UnifiedSearchItem>,
+    items: Arc<Vec<UnifiedSearchItem>>,
     /// Number of times the underlying [`query_unified`] ran (observability for tests).
     pub(crate) computations: u64,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct UnifiedQueryKey {
     query: String,
     max_rows: usize,
     mutation_seq: u64,
-    active_sheet: Option<String>,
+    active_sheet: Option<SheetId>,
     locale: String,
+    shortcuts: ShortcutRegistry,
     recents: SearchRecents,
 }
 
 impl UnifiedQueryCache {
     /// Return cached results when the key is unchanged, otherwise run [`query_unified`] and cache it.
-    pub fn query(&mut self, app: &UiApp, raw_query: &str, max_rows: usize, recents: &SearchRecents) -> &[UnifiedSearchItem] {
-        let active_sheet = app.document().active_sheet_id.as_ref().map(|id| id.as_str().to_owned());
+    pub fn query(&mut self, app: &UiApp, raw_query: &str, max_rows: usize, recents: &SearchRecents) -> Arc<Vec<UnifiedSearchItem>> {
+        let active_sheet = app.document().active_sheet_id.as_ref();
         let fresh = self.key.as_ref().is_some_and(|k| {
             k.max_rows == max_rows
                 && k.mutation_seq == app.mutation_seq()
                 && k.query == raw_query
-                && k.active_sheet == active_sheet
+                && k.active_sheet.as_ref() == active_sheet
                 && k.locale == app.locale
+                && k.shortcuts == app.shortcuts
                 && k.recents == *recents
         });
         if !fresh {
-            self.items = query_unified(app, raw_query, max_rows, recents);
+            self.items = Arc::new(query_unified(app, raw_query, max_rows, recents));
             self.computations += 1;
             self.key = Some(UnifiedQueryKey {
                 query: raw_query.to_owned(),
                 max_rows,
                 mutation_seq: app.mutation_seq(),
-                active_sheet,
-                locale: app.locale.to_string(),
+                active_sheet: active_sheet.cloned(),
+                locale: app.locale.clone(),
+                shortcuts: app.shortcuts.clone(),
                 recents: recents.clone(),
             });
         }
-        &self.items
+        Arc::clone(&self.items)
     }
 }
 
@@ -1151,5 +1158,28 @@ mod tests {
         app.locale = String::from("de");
         let _ = cache.query(&app, "Enzym", 10, &recents);
         assert_eq!(cache.computations, 3, "a changed locale must recompute");
+    }
+
+    #[test]
+    fn cb_1155_rebinding_a_shortcut_refreshes_cached_search_rows_without_a_document_edit() {
+        let mut app = make_test_app_with_rich_doc();
+        let recents = SearchRecents::new();
+        let mut cache = UnifiedQueryCache::default();
+        let undo_shortcut = |items: &[UnifiedSearchItem]| {
+            items
+                .iter()
+                .find(|i| matches!(&i.action, UnifiedSearchAction::RunCommand { command_id, .. } if command_id == "edit.undo"))
+                .map(|i| i.shortcut.clone())
+        };
+        let before = undo_shortcut(&cache.query(&app, ">undo", 10, &recents)).expect("undo row");
+        let seq = app.mutation_seq();
+        // Applying Preferences replaces the registry without a document mutation.
+        let mut staged = app.shortcuts.clone();
+        staged.set_shortcut("edit.undo", "Ctrl+Alt+Shift+F9").expect("rebind undo");
+        app.shortcuts = staged;
+        assert_eq!(app.mutation_seq(), seq);
+        let after = undo_shortcut(&cache.query(&app, ">undo", 10, &recents)).expect("undo row");
+        assert_ne!(after, before, "cached row must show the rebound shortcut, not `{before}`");
+        assert_eq!(Some(after), undo_shortcut(&query_unified(&app, ">undo", 10, &recents)), "cache must match an uncached query");
     }
 }

@@ -374,12 +374,6 @@ pub(super) fn should_show_km_track(gs: &GraphSheet) -> bool {
     gs.spec.kind == GraphKind::Survival && gs.spec.survival_number_at_risk
 }
 
-#[cfg(test)]
-#[derive(Debug, Clone)]
-pub(super) struct KmCohortRiskRow {
-    pub(super) counts: Vec<usize>,
-}
-
 fn render_km_number_at_risk_track(
     ui: &mut egui::Ui,
     ov: &GraphOverlayCtx<'_>,
@@ -473,45 +467,6 @@ fn km_cohort_count(gs: &GraphSheet, doc: &ProjectDocument) -> usize {
         Some(curvebook_doc::TableArchetype::Survival(surv)) => surv.cohorts.len(),
         _ => 0,
     }
-}
-
-#[cfg(test)]
-pub(super) fn build_km_risk_rows(gs: &GraphSheet, doc: &ProjectDocument, ticks: &[(f64, f64)]) -> Vec<KmCohortRiskRow> {
-    let mut out = Vec::new();
-    let ds_opt = doc.data_sheet(&gs.spec.primary_source_sheet_id);
-    let Some(ds) = ds_opt else {
-        return out;
-    };
-    if let curvebook_doc::TableArchetype::Survival(surv) = &ds.archetype {
-        for (c_idx, cohort) in surv.cohorts.iter().enumerate() {
-            let times: Vec<f64> = match surv.cohort_observations(c_idx) {
-                Ok(obs) => obs.into_iter().map(|o| o.time).filter(|v| v.is_finite()).collect(),
-                Err(_) => (0..surv.row_count())
-                    .filter_map(|row| {
-                        let time_cell = surv.times.get(row)?;
-                        if time_cell.excluded || time_cell.is_empty() {
-                            return None;
-                        }
-                        let t = time_cell.active_number().filter(|&v| v.is_finite() && v >= 0.0)?;
-                        let status_cell = cohort.cells.get(row).and_then(|subs| subs.first())?;
-                        if status_cell.excluded || status_cell.is_empty() {
-                            return None;
-                        }
-                        let code_f = status_cell.active_number()?;
-                        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-                        let valid_code = code_f.fract() == 0.0 && code_f >= (i64::MIN as f64) && code_f <= (i64::MAX as f64) && {
-                            let code = code_f as i64;
-                            code == surv.event_code || code == surv.censored_code
-                        };
-                        valid_code.then_some(t)
-                    })
-                    .collect(),
-            };
-            let counts = ticks.iter().map(|&(t_val, _)| times.iter().filter(|&&t| t >= t_val - 1e-9).count()).collect();
-            out.push(KmCohortRiskRow { counts });
-        }
-    }
-    out
 }
 
 fn render_live_tex_equations(

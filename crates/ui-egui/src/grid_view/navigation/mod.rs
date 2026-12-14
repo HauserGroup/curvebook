@@ -539,7 +539,8 @@ impl GridViewState {
             GridClipboardTarget::Cells(coords) => format_discontiguous_cells_tsv(sheet, coords, decimal_separator),
             GridClipboardTarget::XCell { row, subcol } => {
                 let opts = CsvOptions { decimal_separator, ..CsvOptions::tsv() };
-                sheet.x_or_time_cell(*row, *subcol).map_or_else(String::new, |cell| format_cell_token(cell, &opts))
+                crate::grid_view::effective_x_or_time_cell(&sheet.archetype, *row, *subcol)
+                    .map_or_else(String::new, |cell| format_cell_token(&cell, &opts))
             }
             GridClipboardTarget::WholeSheetFallback => ClipboardBundle::tsv_from_datasheet(sheet, decimal_separator)?,
         };

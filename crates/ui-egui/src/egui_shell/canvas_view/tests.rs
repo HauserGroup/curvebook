@@ -169,41 +169,6 @@ fn async_failed_raster_clears_stale_texture_and_stops_polling() {
 }
 
 #[test]
-fn km_risk_rows_fallback_filters_excluded_negative_and_invalid_status_cells() {
-    use curvebook_doc::{Cell, DataSheet, GraphSheet, ProjectDocument, SheetId, SurvivalTable, TableArchetype};
-
-    let mut surv = SurvivalTable::new(1, 5).expect("survival table");
-    // Row 0: valid event at t=10 (status=1)
-    surv.times[0] = Cell::number(10.0);
-    surv.cohorts[0].cells[0][0] = Cell::number(1.0);
-    // Row 1: valid censored at t=20 (status=0)
-    surv.times[1] = Cell::number(20.0);
-    surv.cohorts[0].cells[1][0] = Cell::number(0.0);
-    // Row 2: invalid status=7 triggers fallback branch in build_km_risk_rows and must be excluded
-    surv.times[2] = Cell::number(30.0);
-    surv.cohorts[0].cells[2][0] = Cell::number(7.0);
-    // Row 3: negative time with valid status=1 must be excluded
-    surv.times[3] = Cell::number(-5.0);
-    surv.cohorts[0].cells[3][0] = Cell::number(1.0);
-    // Row 4: excluded cell at t=40 must be excluded
-    surv.times[4] = Cell::number(40.0);
-    let mut excl = Cell::number(1.0);
-    excl.excluded = true;
-    surv.cohorts[0].cells[4][0] = excl;
-
-    let ds = DataSheet::new(SheetId::new("surv-km"), "Survival", TableArchetype::Survival(surv)).expect("ds");
-    let gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-km"), &ds).expect("gs");
-    let mut doc = ProjectDocument::new("KMTest").expect("doc");
-    doc.data_sheets.push(ds);
-    doc.graph_sheets.push(gs.clone());
-
-    let rows = super::build_km_risk_rows(&gs, &doc, &[(0.0, 0.0), (15.0, 50.0), (25.0, 100.0)]);
-    assert_eq!(rows.len(), 1);
-    // Only Row 0 (t=10) and Row 1 (t=20) are valid -> at t=0: 2 at risk, at t=15: 1 at risk, at t=25: 0 at risk.
-    assert_eq!(rows[0].counts, vec![2, 1, 0], "fallback must count only valid non-negative 0/1 unexcluded rows");
-}
-
-#[test]
 fn revisiting_sheet_after_switch_does_not_wedge_in_flight() {
     use curvebook_chart::ChartScene;
     use curvebook_doc::SheetId;
