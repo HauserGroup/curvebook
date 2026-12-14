@@ -12,8 +12,8 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, widgets};
 use crate::i18n::tr;
 
 use super::helpers::{
-    MediaControlsSpec, StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioSegmentedOption, StudioSwitchPatchSpec, render_canvas_media_buttons,
-    studio_action_grid, studio_chip, studio_full_button, studio_segmented_patch_row, studio_switch_patch_row,
+    MediaControlsSpec, StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioCtx, StudioSegmentedOption, StudioSwitchPatchSpec,
+    render_canvas_media_buttons, studio_action_grid, studio_chip, studio_full_button, studio_segmented_patch_row, studio_switch_patch_row,
 };
 use super::{
     LayoutPanelSizeDraft, PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState, layout_item_bounds_mut_ref,
@@ -281,7 +281,7 @@ pub(super) fn render_page_layout_composer_studio(
                 .with_tooltip(tr(locale, "studio.tip.layout_orient_landscape")),
         ];
         let cur_orient = if spec.orientation == PageOrientation::Portrait { "portrait" } else { "landscape" };
-        studio_segmented_patch_row(ui, tokens, meta, &orient_opts, Some(cur_orient), None, ctx_in.enabled, |orient| {
+        studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &orient_opts, Some(cur_orient), None, ctx_in.enabled, |orient| {
             intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "orientation": orient }));
         });
 
@@ -352,7 +352,7 @@ pub(super) fn render_page_layout_composer_studio(
             StudioSegmentedOption::new("inspector.layout.dpi.600", "600 DPI", 600u16).with_tooltip(tr(locale, "studio.tip.layout_dpi_600")),
             StudioSegmentedOption::new("inspector.layout.dpi.1200", "1200 DPI", 1200u16).with_tooltip(tr(locale, "studio.tip.layout_dpi_1200")),
         ];
-        studio_segmented_patch_row(ui, tokens, meta, &dpi_opts, Some(state.layout.dpi), None, ctx_in.enabled, |dpi| {
+        studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &dpi_opts, Some(state.layout.dpi), None, ctx_in.enabled, |dpi| {
             state.layout.dpi = dpi;
         });
 
@@ -460,8 +460,7 @@ pub(super) fn render_page_layout_composer_studio(
         let cur_badge = badge_modes.iter().find(|opt| opt.value.0 == spec.panel_badges).map(|opt| opt.value);
         studio_segmented_patch_row(
             ui,
-            tokens,
-            meta,
+            &mut StudioCtx::new(tokens, meta),
             &badge_modes,
             cur_badge,
             Some(tr(locale, "studio.tip.layout_badges")),
@@ -482,8 +481,7 @@ pub(super) fn render_page_layout_composer_studio(
         let zorder_disabled = (!can_reorder).then_some(tr(locale, "studio.disabled.need_two_panels"));
         studio_action_grid(
             ui,
-            tokens,
-            meta,
+            &mut StudioCtx::new(tokens, meta),
             4,
             false,
             Some("layout.reorderPanel"),
@@ -643,21 +641,39 @@ struct DimTextDraft {
     needs_focus: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
+struct PanelDimRowSpec<'a> {
+    vis_clip: egui::Rect,
+    short_label: &'a str,
+    a11y_label: &'static str,
+    widget_id: &'a str,
+    payload_key: &'a str,
+    target_panel_idx: usize,
+    enabled: bool,
+}
+
+struct StepperCapSpec<'a> {
+    vis_clip: egui::Rect,
+    widget_id: &'a str,
+    glyph: &'a str,
+    a11y_label: &'static str,
+    size: Vec2,
+    enabled: bool,
+}
+
 fn render_panel_dim_drag_row(
     ui: &mut egui::Ui,
-    tokens: &crate::egui_shell::Tokens,
+    sctx: &mut StudioCtx<'_>,
     locale_preset: &crate::i18n::LocalePreset,
-    meta: &mut FrameInspectMeta,
-    vis_clip: egui::Rect,
-    short_label: &str,
-    a11y_label: &'static str,
-    widget_id: &str,
-    payload_key: &str,
-    target_panel_idx: usize,
+    spec: &PanelDimRowSpec<'_>,
     value: &mut f64,
-    enabled: bool,
 ) -> Option<DimStepperResult> {
+    let tokens = sctx.tokens;
+    let vis_clip = spec.vis_clip;
+    let a11y_label = spec.a11y_label;
+    let widget_id = spec.widget_id;
+    let payload_key = spec.payload_key;
+    let target_panel_idx = spec.target_panel_idx;
+    let enabled = spec.enabled;
     let row_h = 24.0_f32;
     let spin_size = Vec2::new(48.0, row_h);
     let step_btn_size = Vec2::new(24.0, row_h);
@@ -668,7 +684,7 @@ fn render_panel_dim_drag_row(
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        ui.label(format!("{short_label}:"));
+        ui.label(format!("{}:", spec.short_label));
         let top = ui.cursor().top();
         if top >= vis_clip.bottom() || top + row_h <= vis_clip.top() {
             ui.allocate_space(Vec2::new(step_btn_size.x * 2.0 + spin_size.x + 8.0, row_h));
@@ -679,7 +695,11 @@ fn render_panel_dim_drag_row(
         let dec_enabled = enabled && *value > 24.0 + 1e-6;
         let inc_enabled = enabled && *value < 2000.0 - 1e-6;
 
-        let dec_resp = render_stepper_cap_button(ui, tokens, meta, vis_clip, &dec_wid, "−", a11y_label, step_btn_size, dec_enabled);
+        let dec_resp = render_stepper_cap_button(
+            ui,
+            sctx,
+            &StepperCapSpec { vis_clip, widget_id: &dec_wid, glyph: "−", a11y_label, size: step_btn_size, enabled: dec_enabled },
+        );
         if dec_enabled && dec_resp.clicked() {
             *value = (*value - step_pt).clamp_or_lo(24.0, 2000.0);
             ui.ctx().data_mut(|d| d.remove_temp::<DimTextDraft>(draft_key));
@@ -719,7 +739,7 @@ fn render_panel_dim_drag_row(
             }
             resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, a11y_label));
             if box_rect.intersect(vis_clip).is_positive() {
-                crate::egui_shell::form_ctx::FormCtx::workspace(ui, tokens, meta).record_visible(
+                crate::egui_shell::form_ctx::FormCtx::workspace(ui, tokens, sctx.meta).record_visible(
                     &resp,
                     crate::egui_shell::FrameInspectEntryInput::new(widget_id, "spinbutton", a11y_label)
                         .command_id(Some("layout.setSpec"))
@@ -791,7 +811,7 @@ fn render_panel_dim_drag_row(
             );
             resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, a11y_label));
             if box_rect.intersect(vis_clip).is_positive() {
-                crate::egui_shell::form_ctx::FormCtx::workspace(ui, tokens, meta).record_visible(
+                crate::egui_shell::form_ctx::FormCtx::workspace(ui, tokens, sctx.meta).record_visible(
                     &resp,
                     crate::egui_shell::FrameInspectEntryInput::new(widget_id, "spinbutton", a11y_label)
                         .command_id(Some("layout.setSpec"))
@@ -824,7 +844,11 @@ fn render_panel_dim_drag_row(
             (is_dragged, is_drag_stopped, started_edit, false, false)
         };
 
-        let inc_resp = render_stepper_cap_button(ui, tokens, meta, vis_clip, &inc_wid, "+", a11y_label, step_btn_size, inc_enabled);
+        let inc_resp = render_stepper_cap_button(
+            ui,
+            sctx,
+            &StepperCapSpec { vis_clip, widget_id: &inc_wid, glyph: "+", a11y_label, size: step_btn_size, enabled: inc_enabled },
+        );
         if inc_enabled && inc_resp.clicked() {
             *value = (*value + step_pt).clamp_or_lo(24.0, 2000.0);
             ui.ctx().data_mut(|d| d.remove_temp::<DimTextDraft>(draft_key));
@@ -836,19 +860,10 @@ fn render_panel_dim_drag_row(
     .inner
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_stepper_cap_button(
-    ui: &mut egui::Ui,
-    tokens: &crate::egui_shell::Tokens,
-    meta: &mut FrameInspectMeta,
-    vis_clip: egui::Rect,
-    widget_id: &str,
-    glyph: &str,
-    a11y_label: &'static str,
-    size: Vec2,
-    enabled: bool,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(size, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+fn render_stepper_cap_button(ui: &mut egui::Ui, sctx: &mut StudioCtx<'_>, spec: &StepperCapSpec<'_>) -> egui::Response {
+    let tokens = sctx.tokens;
+    let enabled = spec.enabled;
+    let (rect, resp) = ui.allocate_exact_size(spec.size, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
     let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
     let hovered = enabled && resp.hovered();
     let pressed = enabled && resp.is_pointer_button_down_on();
@@ -876,15 +891,15 @@ fn render_stepper_cap_button(
         egui::Stroke::new(tokens.metrics.stroke_thin_pt, border),
         egui::StrokeKind::Inside,
     );
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(tokens.metrics.font_ui_body_pt), fg);
-    let ak_lbl = format!("{a11y_label} ({glyph})");
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, spec.glyph, egui::FontId::proportional(tokens.metrics.font_ui_body_pt), fg);
+    let ak_lbl = format!("{} ({})", spec.a11y_label, spec.glyph);
     let ak_clone = ak_lbl.clone();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_clone.clone()));
-    let clipped = rect.intersect(vis_clip);
+    let clipped = rect.intersect(spec.vis_clip);
     if clipped.is_positive() && clipped.height() >= 20.0 && clipped.width() >= 20.0 {
-        crate::egui_shell::form_ctx::FormCtx::workspace(ui, tokens, meta).record_visible(
+        crate::egui_shell::form_ctx::FormCtx::workspace(ui, tokens, sctx.meta).record_visible(
             &resp,
-            crate::egui_shell::FrameInspectEntryInput::new(widget_id, "button", &ak_lbl).command_id(Some("layout.setSpec")).enabled(enabled),
+            crate::egui_shell::FrameInspectEntryInput::new(spec.widget_id, "button", &ak_lbl).command_id(Some("layout.setSpec")).enabled(enabled),
         );
     }
     resp
@@ -939,33 +954,36 @@ fn render_selected_panel_bounds_controls(
     let (w_sized, h_sized) = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
+            let mut sctx = StudioCtx::new(ctx_in.tokens, meta);
             let w_res = render_panel_dim_drag_row(
                 ui,
-                ctx_in.tokens,
+                &mut sctx,
                 &app.locale_preset,
-                meta,
-                vis_clip,
-                "W",
-                tr(locale, "inspector.layout.panel_width"),
-                "inspector.layout.panel.width_pt",
-                "width_pt",
-                target_panel_idx,
+                &PanelDimRowSpec {
+                    vis_clip,
+                    short_label: "W",
+                    a11y_label: tr(locale, "inspector.layout.panel_width"),
+                    widget_id: "inspector.layout.panel.width_pt",
+                    payload_key: "width_pt",
+                    target_panel_idx,
+                    enabled,
+                },
                 &mut w_pt,
-                enabled,
             );
             let h_res = render_panel_dim_drag_row(
                 ui,
-                ctx_in.tokens,
+                &mut sctx,
                 &app.locale_preset,
-                meta,
-                vis_clip,
-                "H",
-                tr(locale, "inspector.layout.panel_height"),
-                "inspector.layout.panel.height_pt",
-                "height_pt",
-                target_panel_idx,
+                &PanelDimRowSpec {
+                    vis_clip,
+                    short_label: "H",
+                    a11y_label: tr(locale, "inspector.layout.panel_height"),
+                    widget_id: "inspector.layout.panel.height_pt",
+                    payload_key: "height_pt",
+                    target_panel_idx,
+                    enabled,
+                },
                 &mut h_pt,
-                enabled,
             );
             (w_res, h_res)
         })

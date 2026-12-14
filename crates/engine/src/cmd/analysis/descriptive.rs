@@ -136,7 +136,6 @@ pub(crate) struct StatsRunSchema {
     extra: Map<String, Value>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct StatsPvalueStackParams {
     /// Optional target result sheet ID.

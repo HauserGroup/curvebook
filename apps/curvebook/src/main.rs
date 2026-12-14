@@ -32,8 +32,8 @@ use curvebook_ui_egui::theme::install_fonts;
 use curvebook_ui_egui::{UiApp, UiThemeMode};
 
 use cli::{
-    CliAction, LaunchConfig, USAGE, is_no_prefs_enabled, parse_args_with_env_and_backend, parse_env_truthy, should_launch_window,
-    validate_launch_config, warn_or_reject_non_utf8_control_env,
+    CliAction, LaunchConfig, USAGE, is_no_prefs_enabled, parse_args_with_env_and_backend, should_launch_window, validate_launch_config,
+    warn_or_reject_non_utf8_control_env,
 };
 #[cfg(test)]
 use cli::{parse_args, parse_args_with_env, parse_port};
@@ -145,20 +145,8 @@ fn main() -> ExitCode {
     }
 }
 
-fn has_native_display_server(env_get: &impl Fn(&str) -> Option<OsString>) -> bool {
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    {
-        env_get("DISPLAY").is_some_and(|v| !v.is_empty()) || env_get("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-    {
-        let _ = env_get;
-        true
-    }
-}
-
 fn should_show_native_startup_error_dialog(args: &[String], env_port: Option<&str>, env_get: &impl Fn(&str) -> Option<OsString>) -> bool {
-    if parse_env_truthy(env_get("CI").as_deref()) || !has_native_display_server(env_get) {
+    if !curvebook::should_show_native_dialog_for_env(env_get) {
         return false;
     }
     match parse_args_with_env_and_backend(args, env_port, None, None) {

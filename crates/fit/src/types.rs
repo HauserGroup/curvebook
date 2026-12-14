@@ -538,7 +538,13 @@ fn extract_from_xy_with_accounting(
             column_title_value: parse_leading_number(&ds.title),
         };
         let mut ds_non_num = 0_usize;
-        populate_xy_column(xy, ds, ds_idx, &mut series, &mut accounting, &mut ds_non_num, &mut row_had_any_y_entry, interpolate_unknowns)?;
+        let mut col_out = XyColumnOut {
+            series: &mut series,
+            accounting: &mut accounting,
+            ds_non_num: &mut ds_non_num,
+            row_had_any_y_entry: &mut row_had_any_y_entry,
+        };
+        populate_xy_column(xy, ds, ds_idx, interpolate_unknowns, &mut col_out)?;
         if ds_non_num > 0 {
             ignored_non_numeric.push((ds.title.clone(), ds_non_num));
         }
@@ -691,17 +697,21 @@ fn populate_xy_raw_row(xy: &curvebook_doc::XyTable, ctx: &XyRowContext<'_>, seri
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct XyColumnOut<'a> {
+    series: &'a mut DatasetSeries,
+    accounting: &'a mut ObservationAccounting,
+    ds_non_num: &'a mut usize,
+    row_had_any_y_entry: &'a mut [bool],
+}
+
 fn populate_xy_column(
     xy: &curvebook_doc::XyTable,
     ds: &DataSetColumn,
     ds_idx: usize,
-    series: &mut DatasetSeries,
-    accounting: &mut ObservationAccounting,
-    ds_non_num: &mut usize,
-    row_had_any_y_entry: &mut [bool],
     interpolate_unknowns: bool,
+    out: &mut XyColumnOut<'_>,
 ) -> Result<(), FitError> {
+    let XyColumnOut { series, accounting, ds_non_num, row_had_any_y_entry } = out;
     let is_gen_seq = matches!(xy.x_mode, curvebook_doc::XColumnMode::GeneratedSequence { .. });
     for (row, subcells) in ds.cells.iter().enumerate() {
         let x_opt = xy.x_summary_at(row).map_err(|e| FitError::InvalidParameter { name: "pre_summarized_x", reason: e.to_string() })?;
@@ -715,7 +725,7 @@ fn populate_xy_column(
         }
         accounting.excluded_cells += y_excl_count;
         accounting.ignored_non_numeric_cells += y_non_num_count;
-        *ds_non_num += y_non_num_count;
+        **ds_non_num += y_non_num_count;
 
         let ctx = XyRowContext {
             row,
@@ -1113,16 +1123,20 @@ fn scan_mv_fit_column_audit(
     ignored_non_numeric
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_mv_y_column_buckets(
-    mv: &curvebook_doc::MultipleVariablesTable,
-    y_var: &VariableColumn,
-    x_cols: &[usize],
-    group_cols: &[usize],
+struct MvBucketExtractCtx<'a> {
+    mv: &'a curvebook_doc::MultipleVariablesTable,
+    x_cols: &'a [usize],
+    group_cols: &'a [usize],
     n_rows: usize,
     interpolate_unknowns: bool,
+}
+
+fn collect_mv_y_column_buckets(
+    ctx: &MvBucketExtractCtx<'_>,
+    y_var: &VariableColumn,
     accounting: &mut ObservationAccounting,
 ) -> BTreeMap<Vec<String>, MvGroupBucket> {
+    let MvBucketExtractCtx { mv, x_cols, group_cols, n_rows, interpolate_unknowns } = *ctx;
     let mut grouped: BTreeMap<Vec<String>, MvGroupBucket> = BTreeMap::new();
     for row in 0..n_rows {
         let y_cell = y_var.cells.get(row);
@@ -1238,7 +1252,8 @@ pub(crate) fn extract_from_multivar_multi_with_accounting(
         let Some(y_var) = mv.variables.get(y_col) else {
             continue;
         };
-        let grouped = collect_mv_y_column_buckets(mv, y_var, &x_cols, &group_cols, n_rows, interpolate_unknowns, &mut accounting);
+        let mv_ctx = MvBucketExtractCtx { mv, x_cols: &x_cols, group_cols: &group_cols, n_rows, interpolate_unknowns };
+        let grouped = collect_mv_y_column_buckets(&mv_ctx, y_var, &mut accounting);
 
         let mut entries: Vec<(Vec<String>, MvGroupBucket)> = grouped.into_iter().filter(|(_, b)| !b.points.is_empty()).collect();
         if !group_cols.is_empty() {

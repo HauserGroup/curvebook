@@ -184,7 +184,7 @@ pub fn execute_remove_baseline_with_options(
         if let Some(cols_to_keep) = kept_cols
             && (cols_to_keep.len() != col_count || cols_to_keep.iter().enumerate().any(|(i, &c)| i != c))
         {
-            crate::ops::reshape_select::retain_sheet_columns_in_place(&mut out, &cols_to_keep)?;
+            crate::ops::select::retain_sheet_columns_in_place(&mut out, &cols_to_keep)?;
         }
     }
 

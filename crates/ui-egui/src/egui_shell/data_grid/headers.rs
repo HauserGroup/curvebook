@@ -389,16 +389,7 @@ pub(super) fn render_multi_column_headers(ui: &mut Ui, mctx: &MultiGridCtx<'_>, 
         let vis_data_start = vis_flat.start.saturating_sub(geom.x_subcols);
         let vis_data_end = vis_flat.end.saturating_sub(geom.x_subcols);
         if vis_data_start < vis_data_end && geom.col_count > 0 {
-            render_multi_data_col_headers(
-                hdr_ui,
-                mctx,
-                fstate,
-                vis_data_start..vis_data_end,
-                view.scroll_x,
-                view.active_mv_operands,
-                view.sel,
-                view.drag_outcome,
-            );
+            render_multi_data_col_headers(hdr_ui, mctx, fstate, vis_data_start..vis_data_end, view);
         }
 
         if geom.h_tier2 > 0.0 {
@@ -568,16 +559,26 @@ fn render_multi_x_headers(
     hdr_ui.painter().line_segment([pos2(x_sep_x, y1), pos2(x_sep_x, y3)], Stroke::new(1.5, tokens.border));
 }
 
-#[allow(clippy::too_many_arguments)]
+struct ColTier1Slot {
+    col: usize,
+    span_subs: usize,
+    t1_r: Rect,
+    t1_raw: Rect,
+}
+
+struct ColSubcolumnTier2Slot {
+    col: usize,
+    span_subs: usize,
+    cx0: f32,
+    mv_operand_tinted: bool,
+}
+
 fn render_multi_data_col_headers(
     hdr_ui: &mut Ui,
     mctx: &MultiGridCtx<'_>,
     fstate: &mut MultiGridFrameState<'_>,
     vis_data: Range<usize>,
-    scroll_x: f32,
-    active_mv_operands: &HashSet<usize>,
-    sel: &SelectionFastLookup<'_>,
-    drag_outcome: &GridDragOutcome,
+    view: &MultiColHeaderView<'_>,
 ) {
     let ds = mctx.ds;
     let geom = mctx.geom;
@@ -592,11 +593,11 @@ fn render_multi_data_col_headers(
     for col in first_col..=last_col.min(geom.col_count.saturating_sub(1)) {
         let (span_flat_start, span_subs) = geom.col_span_flat(col);
         #[allow(clippy::cast_precision_loss)]
-        let cx0 = hdr_rect.min.x + (span_flat_start as f32) * geom.subcol_w - scroll_x;
+        let cx0 = hdr_rect.min.x + (span_flat_start as f32) * geom.subcol_w - view.scroll_x;
         #[allow(clippy::cast_precision_loss)]
         let cx1 = cx0 + (span_subs as f32) * geom.subcol_w;
-        let any_col_selected = fstate.aux.selected_x_cell.is_none() && sel.contains_col(geom, col);
-        let mv_operand = active_mv_operands.contains(&col);
+        let any_col_selected = fstate.aux.selected_x_cell.is_none() && view.sel.contains_col(geom, col);
+        let mv_operand = view.active_mv_operands.contains(&col);
 
         let t1_raw = Rect::from_min_max(pos2(cx0, y1), pos2(cx1, y2));
         let t1_r = t1_raw.intersect(hdr_rect);
@@ -608,7 +609,7 @@ fn render_multi_data_col_headers(
         }
 
         if t1_r.width() > 4.0 && fstate.state.inline_edit.as_ref().is_none_or(|e| e.target != GridInlineEditTarget::ColumnTitle { col }) {
-            render_data_col_tier1_title(hdr_ui, mctx, fstate, col, span_subs, t1_r, t1_raw, drag_outcome);
+            render_data_col_tier1_title(hdr_ui, mctx, fstate, ColTier1Slot { col, span_subs, t1_r, t1_raw }, view.drag_outcome);
         }
 
         if geom.h_tier2 > 0.0 {
@@ -627,24 +628,27 @@ fn render_multi_data_col_headers(
                     }
                 }
             } else {
-                render_subcolumn_tier2_cells(hdr_ui, mctx, fstate, col, span_subs, cx0, sel, mv_operand, drag_outcome);
+                render_subcolumn_tier2_cells(
+                    hdr_ui,
+                    mctx,
+                    fstate,
+                    ColSubcolumnTier2Slot { col, span_subs, cx0, mv_operand_tinted: mv_operand },
+                    view,
+                );
             }
         }
         hdr_ui.painter().line_segment([pos2(cx1, y1), pos2(cx1, y3)], Stroke::new(1.25, tokens.border));
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_data_col_tier1_title(
     hdr_ui: &mut Ui,
     mctx: &MultiGridCtx<'_>,
     fstate: &mut MultiGridFrameState<'_>,
-    col: usize,
-    span_subs: usize,
-    t1_r: Rect,
-    t1_raw: Rect,
+    slot: ColTier1Slot,
     drag_outcome: &GridDragOutcome,
 ) {
+    let ColTier1Slot { col, span_subs, t1_r, t1_raw } = slot;
     let ds = mctx.ds;
     let geom = mctx.geom;
     let tokens = mctx.tokens;
@@ -722,18 +726,16 @@ fn render_data_col_tier1_title(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_subcolumn_tier2_cells(
     hdr_ui: &mut Ui,
     mctx: &MultiGridCtx<'_>,
     fstate: &mut MultiGridFrameState<'_>,
-    col: usize,
-    span_subs: usize,
-    cx0: f32,
-    sel: &SelectionFastLookup<'_>,
-    mv_operand_tinted: bool,
-    drag_outcome: &GridDragOutcome,
+    slot: ColSubcolumnTier2Slot,
+    view: &MultiColHeaderView<'_>,
 ) {
+    let ColSubcolumnTier2Slot { col, span_subs, cx0, mv_operand_tinted } = slot;
+    let sel = view.sel;
+    let drag_outcome = view.drag_outcome;
     let app = mctx.app;
     let ds = mctx.ds;
     let geom = mctx.geom;

@@ -25,7 +25,7 @@ use crate::modal_predicates::ControlEnablement;
 use super::form_ctx::FormCtx;
 use super::inspect_bridge::ModalCaptureReport;
 use super::stat_anova_modal::{ClippedTextSpec, render_selectable_status_text};
-use super::stats_modals::{dispatch_analysis_param_footer, render_x_scale_warning_banner, show_analysis_modal};
+use super::stats_modals::{AnalysisModalHost, dispatch_analysis_param_footer, render_x_scale_warning_banner, show_analysis_modal};
 use super::ui_kit::ModalShellSpec;
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
@@ -36,8 +36,8 @@ pub use output::{FitCiChoice, fit_ci_hover_help};
 use compare::render_fit_compare_tab;
 use constrain_initial::{render_fit_constrain_tab, render_fit_initial_tab};
 use helpers::{
-    clear_fit_parameter_drafts, compute_fit_alerts, edit_fit_draft, resolve_fit_source_sheet, resolve_parameter_names, sync_fit_modal_state,
-    sync_summary_parameter_for_fit,
+    FitSyncCtx, clear_fit_parameter_drafts, compute_fit_alerts, edit_fit_draft, resolve_fit_source_sheet, resolve_parameter_names,
+    sync_fit_modal_state, sync_summary_parameter_for_fit,
 };
 use model_data::{FitModelTabCtx, render_fit_data_tab, render_fit_model_tab};
 use output::render_fit_output_tab;
@@ -285,7 +285,11 @@ pub fn render_fit_modal(
         return ModalCaptureReport::default();
     };
 
-    sync_fit_modal_state(result_sheet_id, doc, &app.canvas_dialogs.edit_params, spec, nl, &app.locale_preset, state, intents);
+    sync_fit_modal_state(
+        FitSyncCtx { result_sheet_id, doc, ep: &app.canvas_dialogs.edit_params, spec, nl, preset: &app.locale_preset },
+        state,
+        intents,
+    );
     let is_mv = resolve_fit_source_sheet(doc, spec).is_some_and(|ds| matches!(ds.archetype, TableArchetype::MultipleVariables(_)));
     let mut tabs = Vec::with_capacity(8);
     if is_mv {
@@ -333,11 +337,7 @@ pub fn render_fit_modal(
     let wants_kb_before = ctx.egui_wants_keyboard_input();
 
     let capture = show_analysis_modal(
-        ctx,
-        tokens,
-        meta,
-        intents,
-        state,
+        AnalysisModalHost { ctx, tokens, meta, intents, state },
         ModalShellSpec::analysis_dialog(ctx, "dialog.nonlinear_fit", tr(locale, "fit.modal.title"), 820.0, 580.0)
             .with_banner(Some(&banner), "edit.resolved_test_banner")
             .with_body_scroll(false)
@@ -431,7 +431,7 @@ pub fn render_fit_modal(
                         FitModalTab::InitialValues => render_fit_initial_tab(ui, &tab_ctx, state, tokens, meta, intents),
                         FitModalTab::Range => render_fit_range_tab(ui, &tab_ctx, state, tokens, meta, intents),
                         FitModalTab::Weight => render_fit_weight_tab(ui, &tab_ctx, locale, state, tokens, meta, intents),
-                        FitModalTab::Output => render_fit_output_tab(ui, spec, nl, locale, state, tokens, meta, intents),
+                        FitModalTab::Output => render_fit_output_tab(ui, &tab_ctx, locale, state, tokens, meta, intents),
                     }
                 });
             saved_scroll.restore(ui);

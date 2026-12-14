@@ -88,21 +88,32 @@ fn consume_result_table_nav_key(ui: &egui::Ui) -> Option<(ResultNavKey, bool)> {
     None
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn handle_result_table_keyboard_nav(
-    ui: &mut egui::Ui,
-    rs_id: &SheetId,
-    active_tab_idx: usize,
-    visible_rows: &ResultVisibleRows,
-    num_cols: usize,
-    table_origin: Pos2,
-    row_h: f32,
-    row_stride: f32,
-    viewport_body_h: f32,
-    col_x_offsets: &[f32],
-    col_widths: &[f32],
-    state: &mut ResultsViewEguiState,
-) {
+pub(super) struct ResultKeyboardNavCtx<'a> {
+    pub(super) rs_id: &'a SheetId,
+    pub(super) active_tab_idx: usize,
+    pub(super) visible_rows: &'a ResultVisibleRows,
+    pub(super) num_cols: usize,
+    pub(super) table_origin: Pos2,
+    pub(super) row_h: f32,
+    pub(super) row_stride: f32,
+    pub(super) viewport_body_h: f32,
+    pub(super) col_x_offsets: &'a [f32],
+    pub(super) col_widths: &'a [f32],
+}
+
+pub(super) fn handle_result_table_keyboard_nav(ui: &mut egui::Ui, nav: &ResultKeyboardNavCtx<'_>, state: &mut ResultsViewEguiState) {
+    let ResultKeyboardNavCtx {
+        rs_id,
+        active_tab_idx,
+        visible_rows,
+        num_cols,
+        table_origin,
+        row_h,
+        row_stride,
+        viewport_body_h,
+        col_x_offsets,
+        col_widths,
+    } = *nav;
     if num_cols == 0 || visible_rows.is_empty() {
         return;
     }

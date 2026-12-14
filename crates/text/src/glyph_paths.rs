@@ -28,11 +28,11 @@ use skrifa::outline::{DrawSettings, OutlineGlyphCollection, OutlineGlyphFormat, 
 
 use crate::markup::{RichSpan, RichText, SpanSlope, SpanWeight};
 use crate::metrics::{
-    TrueTypeFont, char_advance_em_with_font, core14_advance_em, effective_span_scale, is_combining_mark, reorder_rich_text_bidi, rich_contains_rtl,
-    script_baseline_offset_pt, symbol_override_advance_em,
+    RICH_TEXT_LINE_HEIGHT_MULT, TrueTypeFont, core14_advance_em, effective_span_scale, is_combining_mark, measure_text_pt_with_typography,
+    reorder_rich_text_bidi, rich_contains_rtl, script_baseline_offset_pt,
 };
 use crate::shaping::{
-    ExportFallbackEvent, ExportTypography, FontFallbackSource, FontFamilyKind, SystemFontSet, cached_unit_em_outline_for_ttf, record_fallback_event,
+    ExportFallbackEvent, ExportTypography, FontFallbackSource, FontFamilyKind, cached_unit_em_outline_for_ttf, record_fallback_event,
 };
 
 const MAX_TTF_CONTOURS: usize = 256;
@@ -111,19 +111,6 @@ pub fn outline_rich_text_with_typography(
     outline_rich_text_rotated_with_typography(rich, origin_x_pt, origin_y_pt, font_size_pt, 0.0, typography, fallbacks)
 }
 
-/// Position [`RichText`] runs starting at `(origin_x_pt, origin_y_pt)` using caller-supplied
-/// [`SystemFontSet`] faces for SFNT outlining and script fallback.
-#[must_use]
-pub fn outline_rich_text_with_fonts(
-    rich: &RichText,
-    origin_x_pt: f64,
-    origin_y_pt: f64,
-    font_size_pt: f64,
-    fonts: &SystemFontSet,
-) -> Vec<PositionedGlyphOutline> {
-    outline_rich_text_rotated_with_fonts(rich, origin_x_pt, origin_y_pt, font_size_pt, 0.0, fonts)
-}
-
 /// Position [`RichText`] runs starting at `(origin_x_pt, origin_y_pt)` rotated by `angle_deg`
 /// clockwise around `(origin_x_pt, origin_y_pt)` in Y-down PostScript points, applying BiDi
 /// visual reordering automatically when RTL scripts are present.
@@ -152,21 +139,6 @@ pub fn outline_rich_text_rotated_with_typography(
 ) -> Vec<PositionedGlyphOutline> {
     let visual: Cow<'_, RichText> = if rich_contains_rtl(rich) { Cow::Owned(reorder_rich_text_bidi(rich)) } else { Cow::Borrowed(rich) };
     outline_visual_rich_text_rotated_with_typography(&visual, origin_x_pt, origin_y_pt, font_size_pt, angle_deg, typography, fallbacks)
-}
-
-/// Position [`RichText`] runs rotated by `angle_deg` using `fonts` for SFNT glyph outlining
-/// and non-Latin script fallback, applying BiDi visual reordering automatically.
-#[must_use]
-pub fn outline_rich_text_rotated_with_fonts(
-    rich: &RichText,
-    origin_x_pt: f64,
-    origin_y_pt: f64,
-    font_size_pt: f64,
-    angle_deg: f64,
-    fonts: &SystemFontSet,
-) -> Vec<PositionedGlyphOutline> {
-    let visual: Cow<'_, RichText> = if rich_contains_rtl(rich) { Cow::Owned(reorder_rich_text_bidi(rich)) } else { Cow::Borrowed(rich) };
-    outline_visual_rich_text_rotated_with_fonts(&visual, origin_x_pt, origin_y_pt, font_size_pt, angle_deg, fonts)
 }
 
 /// Position an already visually ordered [`RichText`] starting at `(origin_x_pt, origin_y_pt)`
@@ -206,58 +178,13 @@ pub fn outline_visual_rich_text_rotated_with_typography(
     outline_visual_rich_text_rotated_inner(rich, origin_x_pt, origin_y_pt, font_size_pt, angle_deg, &mut resolver)
 }
 
-/// Position an already visually ordered [`RichText`] rotated by `angle_deg` using `fonts`
-/// without re-running BiDi.
-#[must_use]
-pub fn outline_visual_rich_text_rotated_with_fonts(
+fn outline_visual_rich_text_rotated_inner(
     rich: &RichText,
     origin_x_pt: f64,
     origin_y_pt: f64,
     font_size_pt: f64,
     angle_deg: f64,
-    fonts: &SystemFontSet,
-) -> Vec<PositionedGlyphOutline> {
-    outline_visual_rich_text_rotated_with_fonts_and_ttf(rich, origin_x_pt, origin_y_pt, font_size_pt, angle_deg, fonts, None)
-}
-
-/// Position an already visually ordered [`RichText`] rotated by `angle_deg`, preferring
-/// `preferred_ttf` first (when supplied), then `fonts` primary tiers, `fonts` host faces,
-/// and cleanroom vector strokes as the last resort without re-running BiDi.
-#[must_use]
-pub fn outline_visual_rich_text_rotated_with_fonts_and_ttf(
-    rich: &RichText,
-    origin_x_pt: f64,
-    origin_y_pt: f64,
-    font_size_pt: f64,
-    angle_deg: f64,
-    fonts: &SystemFontSet,
-    preferred_ttf: Option<&TrueTypeFont<'_>>,
-) -> Vec<PositionedGlyphOutline> {
-    let mut resolver = LegacyFontsResolver { fonts, preferred_ttf };
-    outline_visual_rich_text_rotated_inner(rich, origin_x_pt, origin_y_pt, font_size_pt, angle_deg, &mut resolver)
-}
-
-trait GlyphOutlineResolver {
-    fn resolve_combining_mark(
-        &mut self,
-        ch: char,
-        placement: GlyphPlacement,
-        span: &RichSpan,
-        last_base: Option<&mut BaseGlyphPlacement>,
-    ) -> (Vec<GlyphOutlineCmd>, f64, f64);
-
-    fn resolve_whitespace_advance_em(&self, ch: char, weight: SpanWeight, slope: SpanSlope, family: FontFamilyKind) -> f64;
-
-    fn build_glyph_commands(&mut self, ch: char, placement: GlyphPlacement, weight: SpanWeight, slope: SpanSlope) -> (Vec<GlyphOutlineCmd>, f64);
-}
-
-fn outline_visual_rich_text_rotated_inner<R: GlyphOutlineResolver>(
-    rich: &RichText,
-    origin_x_pt: f64,
-    origin_y_pt: f64,
-    font_size_pt: f64,
-    angle_deg: f64,
-    resolver: &mut R,
+    resolver: &mut ExportTypographyResolver<'_, '_>,
 ) -> Vec<PositionedGlyphOutline> {
     let base_size = if font_size_pt.is_finite() && font_size_pt > 0.0 { font_size_pt } else { 0.0 };
     if base_size == 0.0 || !origin_x_pt.is_finite() || !origin_y_pt.is_finite() {
@@ -271,7 +198,12 @@ fn outline_visual_rich_text_rotated_inner<R: GlyphOutlineResolver>(
     let mut out = Vec::new();
     let mut pen_x = origin_x_pt;
     let mut line_y = origin_y_pt;
-    let line_step = base_size * 1.20;
+    let line_step = if rich.spans.iter().any(|s| s.text.contains('\n')) {
+        let measured_lh = measure_text_pt_with_typography(rich, base_size, resolver.typography, None).line_height_pt;
+        if measured_lh > 0.0 { measured_lh } else { base_size * RICH_TEXT_LINE_HEIGHT_MULT }
+    } else {
+        base_size * RICH_TEXT_LINE_HEIGHT_MULT
+    };
     let mut last_base: Option<BaseGlyphPlacement> = None;
 
     for span in &rich.spans {
@@ -405,7 +337,7 @@ struct ExportTypographyResolver<'a, 'b> {
     fallbacks: Option<&'b mut Vec<ExportFallbackEvent>>,
 }
 
-impl GlyphOutlineResolver for ExportTypographyResolver<'_, '_> {
+impl ExportTypographyResolver<'_, '_> {
     fn resolve_combining_mark(
         &mut self,
         ch: char,
@@ -471,8 +403,7 @@ impl GlyphOutlineResolver for ExportTypographyResolver<'_, '_> {
         if let Some((cmds, face_adv_em)) =
             self.typography.outline_primary_char(weight, slope, ch, placement.pen_x, placement.origin_y, placement.size_pt)
         {
-            let adv_em = symbol_override_advance_em(ch).unwrap_or(face_adv_em);
-            return (cmds, adv_em);
+            return (cmds, face_adv_em);
         }
         if !self.typography.has_primary_face()
             && let Some(events) = self.fallbacks.as_deref_mut()
@@ -491,8 +422,7 @@ impl GlyphOutlineResolver for ExportTypographyResolver<'_, '_> {
             if let Some(events) = self.fallbacks.as_deref_mut() {
                 record_fallback_event(events, FontFallbackSource::RuntimeFontsDir { face_name }, ch);
             }
-            let adv_em = symbol_override_advance_em(ch).unwrap_or(face_adv_em);
-            return (cmds, adv_em);
+            return (cmds, face_adv_em);
         }
         if let Some((cmds, face_adv_em, face_name)) = self.typography.host_fonts().outline_char_with_face_name(
             placement.family,
@@ -506,90 +436,12 @@ impl GlyphOutlineResolver for ExportTypographyResolver<'_, '_> {
             if let Some(events) = self.fallbacks.as_deref_mut() {
                 record_fallback_event(events, FontFallbackSource::HostSystemFont { face_name }, ch);
             }
-            let adv_em = symbol_override_advance_em(ch).unwrap_or(face_adv_em);
-            return (cmds, adv_em);
+            return (cmds, face_adv_em);
         }
         if let Some(events) = self.fallbacks.as_deref_mut() {
             record_fallback_event(events, FontFallbackSource::CleanroomStrokeOutline, ch);
         }
         let adv_em = core14_advance_em(ch, weight, slope);
-        let cmds = cleanroom_vector_outline(ch, placement.pen_x, placement.origin_y, placement.size_pt, adv_em, weight, slope);
-        (cmds, adv_em)
-    }
-}
-
-struct LegacyFontsResolver<'a, 'b> {
-    fonts: &'a SystemFontSet,
-    preferred_ttf: Option<&'a TrueTypeFont<'b>>,
-}
-
-impl GlyphOutlineResolver for LegacyFontsResolver<'_, '_> {
-    fn resolve_combining_mark(
-        &mut self,
-        ch: char,
-        placement: GlyphPlacement,
-        span: &RichSpan,
-        last_base: Option<&mut BaseGlyphPlacement>,
-    ) -> (Vec<GlyphOutlineCmd>, f64, f64) {
-        let (cr_x, cr_y, cr_size, cr_adv, y_shift) = combining_mark_cleanroom_placement(ch, placement, last_base);
-        if let Some(ttf) = self.preferred_ttf
-            && let Some(gid) = ttf.glyph_id(ch)
-            && let Some(cmds) =
-                outline_ttf_glyph_cached_by_gid(ttf, gid, placement.pen_x, placement.origin_y, placement.size_pt, span.slope == SpanSlope::Italic)
-            && !cmds.is_empty()
-        {
-            return (cmds, placement.pen_x, placement.origin_y);
-        }
-        if let Some((cmds, _)) =
-            self.fonts.outline_char(placement.family, span.weight, span.slope, ch, placement.pen_x, placement.origin_y, placement.size_pt, true)
-        {
-            return (cmds, placement.pen_x, placement.origin_y);
-        }
-        if let Some((cmds, _)) =
-            self.fonts.outline_char(placement.family, span.weight, span.slope, ch, placement.pen_x, placement.origin_y, placement.size_pt, false)
-        {
-            return (cmds, placement.pen_x, placement.origin_y);
-        }
-        let cmds = cleanroom_vector_outline_with_y_shift(ch, cr_x, cr_y, cr_size, cr_adv, span.weight, span.slope, y_shift);
-        (cmds, cr_x, cr_y)
-    }
-
-    fn resolve_whitespace_advance_em(&self, ch: char, weight: SpanWeight, slope: SpanSlope, family: FontFamilyKind) -> f64 {
-        if ch == '\t' {
-            return 4.0 * self.resolve_whitespace_advance_em(' ', weight, slope, family);
-        }
-        if let Some(ttf) = self.preferred_ttf
-            && let Some(adv) = ttf.advance_em(ch)
-        {
-            return adv;
-        }
-        if let Some(adv) = self.fonts.advance_em(family, weight, slope, ch) {
-            return adv;
-        }
-        core14_advance_em(ch, weight, slope)
-    }
-
-    fn build_glyph_commands(&mut self, ch: char, placement: GlyphPlacement, weight: SpanWeight, slope: SpanSlope) -> (Vec<GlyphOutlineCmd>, f64) {
-        if let Some(ttf) = self.preferred_ttf
-            && let Some(gid) = ttf.glyph_id(ch)
-            && let Some(cmds) =
-                outline_ttf_glyph_cached_by_gid(ttf, gid, placement.pen_x, placement.origin_y, placement.size_pt, slope == SpanSlope::Italic)
-            && (!cmds.is_empty() || ch.is_control())
-        {
-            let adv_em = ttf.advance_em_for_gid(gid).unwrap_or_else(|| core14_advance_em(ch, weight, slope));
-            return (cmds, adv_em);
-        }
-        if let Some((cmds, adv_em)) =
-            self.fonts.outline_char(placement.family, weight, slope, ch, placement.pen_x, placement.origin_y, placement.size_pt, true)
-        {
-            return (cmds, adv_em);
-        }
-        if let Some((cmds, adv_em)) =
-            self.fonts.outline_char(placement.family, weight, slope, ch, placement.pen_x, placement.origin_y, placement.size_pt, false)
-        {
-            return (cmds, adv_em);
-        }
-        let adv_em = char_advance_em_with_font(ch, weight, slope, self.preferred_ttf);
         let cmds = cleanroom_vector_outline(ch, placement.pen_x, placement.origin_y, placement.size_pt, adv_em, weight, slope);
         (cmds, adv_em)
     }
@@ -2358,10 +2210,10 @@ fn chain(mut a: Vec<(f64, f64)>, b: Vec<(f64, f64)>, c: Vec<(f64, f64)>) -> Vec<
 
 #[cfg(test)]
 mod cache_tests {
-    use super::{GlyphOutlineCmd, outline_ttf_glyph, outline_ttf_glyph_by_gid, outline_visual_rich_text_rotated_with_fonts_and_ttf};
+    use super::{GlyphOutlineCmd, outline_ttf_glyph, outline_ttf_glyph_by_gid, outline_visual_rich_text_rotated_with_typography};
     use crate::markup::RichText;
     use crate::metrics::{TrueTypeFont, build_minimal_truetype_font};
-    use crate::shaping::{SystemFontSet, unit_outline_cache_contains};
+    use crate::shaping::{ExportTypography, SystemFontSet, unit_outline_cache_contains};
 
     fn assert_cmds_close(actual: &[GlyphOutlineCmd], expected: &[GlyphOutlineCmd]) {
         assert_eq!(actual.len(), expected.len());
@@ -2414,25 +2266,28 @@ mod cache_tests {
         assert!(outline_ttf_glyph(&ttf1, 'A', 0.0, 0.0, -4.0, false).is_none());
         assert!(!unit_outline_cache_contains(ttf1.cache_id(), gid_a), "invalid inputs must not populate UNIT_OUTLINE_CACHE");
 
-        // Outlining via preferred_ttf populates UNIT_OUTLINE_CACHE and matches direct uncached outlining.
-        let cleanroom = SystemFontSet::cleanroom_only();
-        let outlined = outline_visual_rich_text_rotated_with_fonts_and_ttf(&RichText::plain("AA"), 10.0, 20.0, 14.0, 0.0, &cleanroom, Some(&ttf1));
+        // Outlining via ExportTypography populates UNIT_OUTLINE_CACHE and matches direct uncached outlining.
+        let typo = ExportTypography::with_custom_ttf(&bytes).expect("build custom typography").without_fallbacks();
+        let outlined = outline_visual_rich_text_rotated_with_typography(&RichText::plain("AA"), 10.0, 20.0, 14.0, 0.0, &typo, None);
         assert_eq!(outlined.len(), 2);
-        assert!(unit_outline_cache_contains(ttf1.cache_id(), gid_a), "preferred_ttf outline must populate UNIT_OUTLINE_CACHE");
 
         let direct = outline_ttf_glyph_by_gid(&ttf1, gid_a, 10.0, 20.0, 14.0, false).expect("direct outline");
         assert_cmds_close(&outlined[0].commands, &direct);
 
         let cached_italic = outline_ttf_glyph(&ttf1, 'A', 5.0, 30.0, 18.0, true).expect("cached italic outline");
+        assert!(unit_outline_cache_contains(ttf1.cache_id(), gid_a), "outline_ttf_glyph must populate UNIT_OUTLINE_CACHE");
         let direct_italic = outline_ttf_glyph_by_gid(&ttf1, gid_a, 5.0, 30.0, 18.0, true).expect("direct italic outline");
         assert_cmds_close(&cached_italic, &direct_italic);
 
         // SystemFontSet::parsed_face shares face_uid with SystemFontSet::outline_char in UNIT_OUTLINE_CACHE.
         let fonts = SystemFontSet::from_sfnt_bytes(&[("Minimal", &bytes)]);
-        let parsed = fonts.parsed_face(0).expect("parsed face");
-        let face_gid = parsed.glyph_id('B').expect("gid for B");
-        assert!(!unit_outline_cache_contains(parsed.cache_id(), face_gid));
-        let _ = outline_visual_rich_text_rotated_with_fonts_and_ttf(&RichText::plain("B"), 0.0, 0.0, 12.0, 0.0, &fonts, None);
-        assert!(unit_outline_cache_contains(parsed.cache_id(), face_gid), "SystemFontSet face_uid must match parsed_face cache_id");
+        let (face_cache_id, face_gid) = {
+            let parsed = fonts.parsed_face(0).expect("parsed face");
+            (parsed.cache_id(), parsed.glyph_id('B').expect("gid for B"))
+        };
+        assert!(!unit_outline_cache_contains(face_cache_id, face_gid));
+        let fallback_typo = ExportTypography::from_export_faces(&[]).with_fallbacks(fonts, SystemFontSet::cleanroom_only());
+        let _ = outline_visual_rich_text_rotated_with_typography(&RichText::plain("B"), 0.0, 0.0, 12.0, 0.0, &fallback_typo, None);
+        assert!(unit_outline_cache_contains(face_cache_id, face_gid), "SystemFontSet face_uid must match parsed_face cache_id");
     }
 }

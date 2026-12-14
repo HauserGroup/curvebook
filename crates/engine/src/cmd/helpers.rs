@@ -1,11 +1,11 @@
 //! Shared sheet lookup, table geometry, color, base64, and export helpers for engine commands.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use curvebook_chart::ChartScene;
 use curvebook_doc::{
-    AnalysisSpec, DataSetColumn, DataSheet, GraphKind, GraphSheet, GraphSpec, InfoSheet, LayoutSheet, LayoutSpec, ProjectDocument, ResultCell,
-    ResultSheet, ResultTab, SheetId, SubcolumnMode, TableArchetype, TableKind, VariableRole, validate_title,
+    DataSetColumn, DataSheet, GraphKind, GraphSheet, GraphSpec, InfoSheet, LayoutSheet, ProjectDocument, ResultCell, ResultSheet, ResultTab, SheetId,
+    SubcolumnMode, TableArchetype, TableKind, VariableRole, validate_title,
 };
 use curvebook_format::MAX_ARCHIVE_FILE_BYTES;
 use curvebook_palette::Rgba8;
@@ -643,30 +643,6 @@ fn parse_long_hex(hex: &str, orig: &str) -> Result<Rgba8, EngineError> {
     Ok(Rgba8::rgba(r, g, b, a))
 }
 
-/// Remap embedded [`HookSource`] references inside `spec` via `curvebook_doc::remap_analysis_kind_references`.
-pub(super) fn remap_analysis_hooks(spec: &mut AnalysisSpec, id_map: &HashMap<SheetId, SheetId>) {
-    if id_map.is_empty() {
-        return;
-    }
-    let btree: BTreeMap<SheetId, SheetId> = id_map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    curvebook_doc::remap_analysis_kind_references(&mut spec.kind, &btree);
-}
-
-/// Remap inline template hook tokens (`{{info:...}}`, `{{result:...}}`, `{{scalar:...}}`) inside `text`.
-pub(super) fn remap_inline_hook_tokens(text: &mut String, id_map: &HashMap<SheetId, SheetId>) {
-    if id_map.is_empty() || !text.contains("{{") {
-        return;
-    }
-    let btree: BTreeMap<SheetId, SheetId> = id_map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    curvebook_doc::remap_inline_hook_tokens(text, &btree);
-}
-
-/// Remap all internal sheet IDs and inline template hook tokens inside a [`GraphSpec`].
-pub(super) fn remap_graph_spec_references(spec: &mut GraphSpec, id_map: &HashMap<SheetId, SheetId>) {
-    let btree: BTreeMap<SheetId, SheetId> = id_map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    curvebook_doc::remap_graph_spec_references(spec, &btree);
-}
-
 /// Sanitize ASCII control characters into spaces or drop them for table titles and labels.
 pub(crate) fn sanitize_title_controls(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
@@ -785,12 +761,6 @@ pub(crate) fn apply_result_tab_metadata_to_sheet(sheet: &mut DataSheet, tab: &Re
         curvebook_doc::CellCoord::new(tab_rows.saturating_sub(1), tab_cols.saturating_sub(1), 0),
     );
     apply_result_tab_metadata_to_region(sheet, tab, None, new_range, tab_rows, tab_cols);
-}
-
-/// Remap all internal sheet IDs and inline template hook tokens inside a [`LayoutSpec`].
-pub(super) fn remap_layout_spec_references(spec: &mut LayoutSpec, id_map: &HashMap<SheetId, SheetId>) {
-    let btree: BTreeMap<SheetId, SheetId> = id_map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    curvebook_doc::remap_layout_spec_references(spec, &btree);
 }
 
 /// Ensure `data_id` is listed in `info_id.linked_data_sheets` without duplicating entries.

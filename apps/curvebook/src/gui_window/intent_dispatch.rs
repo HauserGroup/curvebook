@@ -10,9 +10,7 @@ use eframe::egui;
 use super::CurveBookNativeApp;
 use super::file_dialog_adapter::should_bypass_native_file_picker;
 use super::scale_and_app::UiScaleAdjust;
-use crate::desktop_host::{
-    DesktopEventOutcome, DesktopHostEvent, DesktopWindowId, match_routed_desktop_shortcut, menu_action_triggers_native_file_dialog,
-};
+use crate::desktop_host::{DesktopEventOutcome, DesktopHostEvent, DesktopWindowId, match_routed_desktop_shortcut};
 
 struct RemainingUiIntentOutcome {
     committed: bool,
@@ -586,28 +584,7 @@ impl CurveBookNativeApp {
                 && self.pending_intents.intents().iter().any(|intent| {
                     matches!(intent, curvebook_ui_egui::egui_shell::UiIntent::UiCommand { command_id, .. } if command_id == "ui.editParams.open")
                 });
-            if !already_queued_edit_params
-                && (menu_action_triggers_native_file_dialog(&cmd)
-                    || matches!(
-                        cmd.as_str(),
-                        "window.close"
-                            | "file.close"
-                            | "app.quit"
-                            | "file.quit"
-                            | "window.new"
-                            | "file.newWindow"
-                            | "app.preferences"
-                            | "ui.editParams.open"
-                            | "ui.analyze.open"
-                            | "ui.print.open"
-                            | "ui.changeGraphType.open"
-                            | "ui.zoom.fitSheet"
-                    ))
-            {
-                self.execute_menu_command(Some(ctx), window_id, &cmd);
-                return true;
-            }
-            if cmd != "ui.editParams.open" {
+            if !already_queued_edit_params {
                 self.execute_menu_command(Some(ctx), window_id, &cmd);
                 return true;
             }

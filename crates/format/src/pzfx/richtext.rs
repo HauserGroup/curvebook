@@ -232,6 +232,10 @@ fn convert_pzfx_rich_text_inner(el: &XmlElement, build_markup_when_unformatted: 
     ConvertedRichText { markup, plain: conv.plain, has_formatting: conv.has_formatting }
 }
 
+fn escape_plain_for_markup(raw: &str) -> String {
+    if contains_curvebook_markup_tag(raw) { escape_literal_curvebook_tags(raw) } else { raw.to_owned() }
+}
+
 /// Convert a `.pzfx` XML rich-text element into `(plain_text, markup_text)` in a single pass (`CB-561`).
 #[must_use]
 pub(crate) fn pzfx_element_to_plain_and_markup(el: &XmlElement) -> (String, String) {
@@ -239,17 +243,10 @@ pub(crate) fn pzfx_element_to_plain_and_markup(el: &XmlElement) -> (String, Stri
         return (String::new(), String::new());
     }
     if let [XmlNode::Text(raw)] = el.children.as_slice() {
-        let markup = if contains_curvebook_markup_tag(raw) { escape_literal_curvebook_tags(raw) } else { raw.clone() };
-        return (raw.clone(), markup);
+        return (raw.clone(), escape_plain_for_markup(raw));
     }
     let converted = convert_pzfx_rich_text_inner(el, false);
-    let markup = if converted.has_formatting {
-        converted.markup
-    } else if contains_curvebook_markup_tag(&converted.plain) {
-        escape_literal_curvebook_tags(&converted.plain)
-    } else {
-        converted.plain.clone()
-    };
+    let markup = if converted.has_formatting { converted.markup } else { escape_plain_for_markup(&converted.plain) };
     (converted.plain, markup)
 }
 
@@ -263,7 +260,7 @@ pub(crate) fn pzfx_element_to_markup(el: &XmlElement) -> String {
         return String::new();
     }
     if let [XmlNode::Text(raw)] = el.children.as_slice() {
-        return if contains_curvebook_markup_tag(raw) { escape_literal_curvebook_tags(raw) } else { raw.clone() };
+        return escape_plain_for_markup(raw);
     }
     let converted = convert_pzfx_rich_text_inner(el, false);
     if converted.has_formatting {
