@@ -33,6 +33,8 @@
 |---|---|---|---|
 | Apple HIG: Feedback | Platform guideline | Apple Developer Documentation, *Human Interface Guidelines: Feedback*, <https://developer.apple.com/design/human-interface-guidelines/feedback>. Living web doc; checked 2026-12-13. Pair with Windows Fluent / GNOME HIG later. | Best practices, status integration, alerts |
 | Apple HIG: Motion | Platform guideline | Apple Developer Documentation, *Human Interface Guidelines: Motion*, <https://developer.apple.com/design/human-interface-guidelines/motion>. Living web doc; checked 2026-12-13. Pair with Windows Fluent / GNOME HIG later. | Best practices, providing feedback, Reduce Motion |
+| Carter 1982 | Empirical study (3 experiments, n = 176, 11,520 searches) | Journal version, *Journal of Experimental Psychology: Human Perception and Performance* 8(1), "Visual Search With Color", <https://doi.org/10.1037/0096-1523.8.1.127>. Read in full apart from the reference list. | pp. 127–136 (Fig. 1, Tables 1–4) |
+| Christ 1975 | Quantitative literature review (42 studies, 1952–1973) | Journal version, *Human Factors* 17(6), "Review and Analysis of Color Coding Research for Visual Displays", <https://doi.org/10.1177/001872087501700602>. Read in full apart from the reference list. | pp. 542–570 (Figs. 1–12, Table 1, Appendix A) |
 | Cleveland & McGill 1984 | Empirical study | Journal version, *JASA* 79(387), <https://doi.org/10.1080/01621459.1984.10478080>. **Verdict 3 referral** to Visualisation Philosophy / `figure-design.md`. | pp. 531–554 (§4.2, §4.5, §§5.1–5.2, §6, Figs. 16, 24–28) |
 | Cockburn et al. 2007 | Empirical study | *Proceedings of CHI ’07*, "A Predictive Model of Menu Performance", <https://ir.canterbury.ac.nz/items/fd5ec0a7-03bf-4b08-a1a9-ba211be3d837/full>. Summary verified from secondary bibliographic sources; verify full-PDF page locators before locking policy. | pp. 627–636 (secondary summary) |
 | Deng & Liu 2025 | Empirical study (eye-tracking, n = 20) | Journal version, *Ergonomics* 68(11), "The effects of layout types, visual features and text labels on icon visual search performance", <https://doi.org/10.1080/00140139.2024.2440767> (published online Dec 2024). Read in full apart from the reference list. | pp. 1863–1881 (Figs. 1–9, Tables 1–8) |
@@ -50,6 +52,9 @@
 | Ngo, Teo & Byrne 2003 | Theoretical model + small rating study | Journal version, *Information Sciences* 152, "Modelling interface aesthetics", <https://doi.org/10.1016/S0020-0255(02)00404-8>. Read in full apart from the reference list. | pp. 25–46 (Figs. 1–5, Tables 1–4) |
 | Norman 1983 | Analytical framework / design rules | Journal version, *Communications of the ACM* 26(4), "Design Rules Based on Analyses of Human Error", <https://doi.org/10.1145/2163.358092>. Read in full apart from the reference list. | pp. 254–258 (Table I) |
 | Parush, Nadir & Shtub 1998 | Empirical study (2×2×2×2 factorial) | Journal version, *International Journal of Human–Computer Interaction* 10(4), "Evaluating the Layout of Graphical User Interface Screens: Validation of a Numerical Computerized Model", <https://doi.org/10.1207/s15327590ijhc1004_3>. Read in full apart from the reference list. | pp. 343–360 (Figs. 1–4, Tables 1–4) |
+| Piepenbrock et al. 2013 | Empirical study (2×2 between-subjects, n = 169) | Journal version, *Ergonomics* 56(7), "Positive display polarity is advantageous for both younger and older adults", <https://doi.org/10.1080/00140139.2013.790485>. Read in full apart from the reference list. | pp. 1116–1124 (Figs. 1–3, Notes 1–3) |
+| Reinecke et al. 2013 | Empirical study (3 online experiments, n = 548, 450 sites) | *Proceedings of CHI 2013*, "Predicting Users' First Impressions of Website Aesthetics with a Quantification of Perceived Visual Complexity and Colorfulness", <https://doi.org/10.1145/2470654.2481281>. Read in full apart from the reference list. | pp. 2049–2058 (Figs. 1–5, Tables 1–3) |
+| Rosenholtz, Li & Nakano 2007 | Psychophysical study + computational models (3 experiments) | Journal version, *Journal of Vision* 7(2):17, "Measuring visual clutter", <https://doi.org/10.1167/7.2.17>. Read in full apart from the reference list. | pp. 1–22 (Figs. 1–14, Table 1) |
 | Scarr, Cockburn, Gutwin & Bunt 2012 | Empirical study (4 studies + model) | *Proceedings of CHI 2012*, "Improving Command Selection with CommandMaps", <https://doi.org/10.1145/2207676.2207713>. Read in full apart from the reference list. | pp. 257–266 (Figs. 1–7, Table 1) |
 | Sellen, Kurtenbach & Buxton 1992 | Empirical study (2 experiments) | Journal version, *Human–Computer Interaction* 7(2), "The Prevention of Mode Errors Through Sensory Feedback", <https://doi.org/10.1207/s15327051hci0702_1>. Read in full apart from the reference list. | pp. 141–164 (Figs. 1–8) |
 | Tuch et al. 2012 | Empirical study (2 studies, n = 59 + 82) | Journal version, *International Journal of Human–Computer Studies* 70(11), "The role of visual complexity and prototypicality regarding first impression of websites: Working towards understanding aesthetic judgments", <https://doi.org/10.1016/j.ijhcs.2012.06.003>. Read in full apart from the reference list. | pp. 794–811 (Figs. 1–6, Tables 1–6) |
@@ -82,6 +87,31 @@ Platform craft standard (not an empirical study) on purposeful, brief, optional 
 | `DP6`, `V9.1` | Providing feedback | Feedback motion should be brief, precise, and aligned with the direction of user gestures. | stated |
 | `DP6`, `V9.2`, `V9.4` | Reduce Motion / optionality | Never rely on motion alone to convey vital information, and honour OS Reduce Motion by replacing large translations or zooms with minimal or static alternatives. | stated |
 | `DP6`, `V9.1`–`V9.4` | — | Pair with Windows Fluent and GNOME HIG motion rules later so CurveBook does not over-index on macOS conventions. | ours |
+
+## Carter (1982), *Visual Search With Color*
+
+Three visual-search experiments (n = 176, 11,520 searches for a known-colour 3-digit number among 30 or 60 items on circular displays) isolating target class size (TCS: count of items sharing the target's colour), background-item count and colour similarity (CIELUV ΔE = 11.8 similar vs. 228 dissimilar), and spatial patterning. Verdict 1 (ledger-only: sharpens `DP3`'s sparse-colour rule with TCS and perceptual-separation mechanisms).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP3` | Exp. 1, p. 130; Table 2 | Search time rose strictly linearly with target class size (TCS) from 0.97–1.02 s (TCS = 1) to 2.33–2.81 s (TCS = 10), 4.82–5.66 s (TCS = 30), and 11.62 s (monochrome, density 60; linear model R² = .99, p < .01) — spreading one colour across more items destroys pop-out linearly. | figure |
+| `DP3`, `V2.2` | Exp. 2, pp. 131–133; Fig. 1; Tables 1, 3 | Adding 29 or 59 background items in a perceptually dissimilar colour (CIELUV ΔE = 228) had virtually zero effect on search time (0.53 s vs. 0.62 s / 0.52 s at TCS = 1), whereas adding background items in a similar colour (ΔE = 11.8) strongly slowed search (0.53 s → 2.03 s → 2.82 s, F(4,85) = 80.92, p < .01) additively with TCS. | figure |
+| `DP3` | Exp. 3, pp. 133–134 | When target-coloured items formed a continuous spatial clump, isolated targets outside the clump were found faster (4.72 s vs. 5.54 s inside, p < .005) because observers scan outside clumps first. | figure |
+| `DP3` | pp. 129–130, 135 | *Evidence boundary:* Pre-announced known-colour search on dark-surround luminous 3-digit numbers with young adults at densities 30–60 (citing Cahill & Carter 1976 that colour coding loses effectiveness at densities much below 30). | stated |
+| `DP3`, `V2.2` | — | Keep any single semantic/accent colour on very few chrome items (low TCS) and ensure distinct semantic chrome hues are widely separated perceptually rather than near-neighbours (e.g., Blue vs. Cyan, Orange vs. Red). | ours |
+
+## Christ (1975), *Review and Analysis of Color Coding Research for Visual Displays*
+
+Quantitative synthesis of 42 experimental display studies (1952–1973) comparing chromatic vs. achromatic codes (size, brightness, shapes, letters, digits) on identification accuracy and visual search time across nonredundant, completely redundant, and partially redundant displays. Verdict 1 (gives `DP3` empirical backing for sparse, learned, redundant chrome colour and sharpens `DP8`'s chrome-colour restraint).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP3` | pp. 544–545, 560–561; Figs. 1–2, 8–9; Table 1 | For visual search, colour beat every achromatic code (up to 40–63% faster), and adding a *known* redundant colour cut search time by up to 32–74% (increasing with display density); for identification accuracy, colour beat size/brightness/shape (+32% to +202%) but was *inferior* to alphanumeric symbols (up to −48%). | figure |
+| `DP3` | p. 559 | Across all five preference studies reviewed, observers preferred colour over monochrome displays, reporting less monotony, less perceived eye strain/fatigue, and greater confidence even when objective detection did not improve. | stated |
+| `DP3`, `DP8` | pp. 549–550, 555, 560–561; Figs. 5a, 8c; Table 1 | Adding colour to a display — whether relevant or irrelevant — interfered with identifying achromatic attributes (up to −29% size, −43% shape, −14% alphanumerics) and slowed shape counting (−10%), with interference worsening as the number of distinct colours increased. | figure |
+| `DP3`, `DP8` | pp. 557–561; Figs. 10–12; Table 1 | Adding partially redundant colour when users do *not* know the target's colour slowed search by up to 23% relative to monochrome (and up to 72% vs. knowing the colour), worsening with more colours and density; even when the target colour is known, the advantage disappears and turns into a disadvantage (up to −23%) once > ~70% of non-targets share that colour. | figure |
+| `DP3` | pp. 543, 562–565 | *Evidence boundary:* 1952–1973 lab and aircraft displays with young normal-vision adults (excludes colour-vision deficiency, noted as a decrement in Appendix A); mostly minimal-practice single-task trials; hue was often confounded with luminance/saturation; several Table 1 cells rest on only 1–2 studies. | stated |
+| `DP3`, `DP8` | — | Use chrome colour sparingly for a small set of consistent, learned roles paired redundantly with text or shape (never decorative or unlearned category tinting), so words carry precision while sparse known colour guides the eye without taxing reading or competing with plotted data. | ours |
 
 ## Cockburn, Gutwin & Greenberg (2007), predictive model of menu performance
 
@@ -274,6 +304,41 @@ Fully factorial 2×2×2×2 experiment (75 participants, 32 Windows 95 GUI dialog
 | `DP8` | §4.4, pp. 356–357; Fig. 4, p. 357 | Distribution order (alignment and grouping) had the strongest significant regression effect on search time (p = .02), and the preference-weighted model correlated strongly with mean search times (r = .69). | figure |
 | `DP8` | §5.1–5.2, pp. 357–358 | Visual search degrades nonlinearly when several layout guidelines are violated simultaneously (vs. a single minor violation); element size variation alone did not significantly affect search time. | stated |
 
+## Piepenbrock, Mayr, Mund & Buchner (2013), *Positive Display Polarity Is Advantageous for Both Younger and Older Adults*
+
+Between-subjects 2×2 experiment on a 24-inch TFT-LCD (350 cd/m² white vs. 1 cd/m² black, equal Michelson contrast |c| = 1.00) testing 84 younger (18–33) and 85 older (60–85, excluding clinically limiting cataracts/pathology) adults on Landolt-C visual acuity and proofreading 28 short texts. Verdict 1 (ledger-only: backs Light mode as CurveBook's default while validating Dark/HighContrast as an accessibility option).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP3`, `V2.10`, `V3.4` | §§3.1–3.2, pp. 1120–1121; Figs. 1–3 | Positive polarity (dark on light) outperformed negative polarity (light on dark) for both younger and older adults in visual acuity (F(1,163) = 69.31, p < .01, η² = .30; younger d = 2.17, older d = 0.58) and proofreading error detection (F(1,165) = 9.92, p < .01, η² = .06, no age interaction p = .44) with identical reading rates (p = .69) and no reliable difference in subjective eyestrain or mood. | figure |
+| `DP3`, `V2.10` | §§1, 4, pp. 1117, 1122 | Higher overall display luminance constricts the pupil (reducing spherical aberrations and increasing depth of field; citing Buchner, Mayr & Brandt 2009); however, low-vision observers with cloudy ocular media (cataracts, corneal scatter) can read 10–15% faster in negative polarity (citing Legge, Rubin et al. 1985; Sloan 1977), motivating an accessible polarity option. | stated |
+| `DP3`, `V2.10` | §§2.1–2.2, 4, pp. 1118–1119, 1122–1123 (Note 3) | *Evidence boundary:* Dark lab room comparing pure `#000`/`#FFF` (350 vs. 1 cd/m²) rather than softer charcoal Dark themes, and excluded clinically limiting cataracts. | stated |
+| `DP3`, `V2.10`, `V3.4` | — | Keep `Light` (positive polarity) as CurveBook's default theme — maximizing legibility across normal-vision ages and matching white `paper_white` figure canvases — while retaining `Dark` and `HighContrast` for accessibility (cloudy ocular media / glare sensitivity) and preference. | ours |
+
+## Reinecke et al. (2013), *Quantification of Perceived Visual Complexity and Colorfulness*
+
+Three online experiments on LabintheWild.org (n = 548 total across 450 websites, 500 ms exposure) modelling perceived colourfulness (Exp. 1, n = 184, R² = .78), perceived visual complexity (Exp. 2, n = 122, R² = .65), and first-impression visual appeal (Exp. 3, n = 242 across 34 countries, adj. R² = .48). Verdict 1 (ledger-only: strengthens `DP3` and `DP8` without adding prose to `design-philosophy.md`).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP8`, `DP3` | pp. 2055–2057; Figs. 4–5 | Visual complexity and colourfulness plus demographics explained 48% of variance in 500 ms visual appeal (adj. R² = .48), with visual complexity accounting for far more variance than colourfulness; high complexity drove the sharpest drop in appeal while low and medium complexity were similarly liked. | figure |
+| `DP3` | p. 2056 | Education level significantly interacted with colourfulness (F(4) = 2.61, p < .05): participants with a PhD were the group most negatively affected by high colourfulness (and older participants > 45 strongly preferred lower visual complexity, F(4) = 6.53, p < .001). | figure |
+| `DP3`, `DP8` | p. 2054; Fig. 3(b) | Small, high-contrast coloured buttons on a clean white background registered high perceived colourfulness (5.46/9) while keeping perceived visual complexity low (2.0/9), suggesting sparse purposeful accents keep a neutral interface visually alive without adding clutter. | figure |
+| `DP8` | p. 2056 | First-impression preferences varied widely even on Webby Award sites (mean 4.21–6.57/9, SD = 1.69), reinforcing that surface taste varies more than the shared penalty for high complexity. | figure |
+| `DP3`, `DP8` | p. 2057 (Limitations) | *Evidence boundary:* 500 ms passive viewing of static websites (not interactive desktop tools or long-term use); self-selected, more-educated online sample; authors note small demographic sub-samples need larger confirmation. | stated |
+
+## Rosenholtz, Li & Nakano (2007), *Measuring Visual Clutter*
+
+Operationalizes visual clutter and evaluates three image-computable clutter metrics (Feature Congestion, Subband Entropy, Edge Density) across three psychophysical map-search experiments (n = 6, 4, 4) and two published search-in-clutter benchmarks (Wolfe et al. 2002; Bravo & Farid 2004). Verdict 1 (ledger-only: unifies `DP3` and `DP8` via the Feature Congestion mechanism without adding prose to `design-philosophy.md`).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP3`, `DP8` | pp. 3–5; Figs. 4–5 | Visual clutter occurs when excess or disorganized items congest local feature space (colour, luminance contrast, orientation), leaving little room for a new attention-drawing item (such as a warning or target) to stand out; organized, low-entropy repetition does not clutter the same way (pp. 4, 7). | stated |
+| `DP8` | Exps. 1–2, pp. 11–13; Figs. 7, 9 | All three clutter metrics strongly predicted mean log(RT) in map search (r = .74–.83, p < .001) and target contrast thresholds (Feature Congestion r = .93, p < .001, significantly outperforming Subband Entropy r = .68, p < .05). | figure |
+| `DP3`, `DP8` | Exp. 3, pp. 15–18; Fig. 13 | Holding edge density (12.5–13.0%) and luminance structure constant across multicoloured vs. desaturated gray and single-hue red maps, target-present search was significantly slower in the multicoloured maps (772 ms vs. 552 ms red and 619 ms gray, p < .001; target-absent 1,179 ms vs. 947 ms red, p < .001), proving colour variability itself creates clutter. | figure |
+| `DP3`, `DP8` | pp. 9–12, 18 | *Evidence boundary:* Small psychophysical samples (n = 6, 4, 4 normal-vision observers) searching for superimposed Gabors/arrows on static geographic maps with minimized top-down location priors (not interactive desktop UIs). | stated |
+| `DP3`, `DP8` | — | Keep chrome colour variability, heavy box outlines, and unnecessary contrast variation low so feature space stays uncongested for warnings, stale flags, active selection, and plotted data. | ours |
+
 ## Scarr, Cockburn, Gutwin & Bunt (2012), *Improving Command Selection with CommandMaps*
 
 Four controlled studies plus an SDP performance model comparing flat, spatially stable CommandMaps against the tabbed Microsoft Word Ribbon and traditional pull-down menus across spatial recall (Study 1, n = 12), knowledgeable users (Study 2, n = 18), novices (Study 3, n = 18), and window resizing (Study 4, n = 18). Verdict 1 (sharpens `DP4.5` with 2D spatial stability; reinforces `DP4.7` and `DP7`, and informs §7 Open Question 2).
@@ -390,7 +455,9 @@ Thresholds and conventions CurveBook sets itself (where no single source states 
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| — | — | *(None recorded yet; add concrete UX thresholds such as motion caps or tooltip timings as principles lock.)* | ours |
+| `DP6`, `design-language.md` §9 | — | High-frequency, low-novelty desktop chrome (context menus, command palette, grid/list navigation) opens at `0 ms` with no entrance animation. | ours |
+| `DP8`, `interface-design.md` §5 (`I5.7`) | — | Inline horizontal radio/checkbox rows are capped at **≤ 3** short peer options; 4+ options use a vertical stack, aligned grid, or dropdown rather than flow-wrapped rows. | ours |
+| `DP8`, `design-language.md` §4 | — | Standardizing control widths and heights *within* each control type is a CurveBook craft convention (Parush et al. 1998 found size variation alone did not affect search time; Ngo et al. 2003 tested only 5 kiosk screens). | ours |
 
 ---
 
@@ -417,3 +484,5 @@ Ideas a triage reported that are not yet UX philosophy principles or requirement
 | Add a wireframe / bounding-box "squint check" to UI review (checking within/between-group alignment, explicit group boundaries, and local-density balance) before polishing colours or typography | Ngo, Teo & Byrne 2003 (Tables 3–4); Parush, Nadir & Shtub 1998 (§4.2, §5.2) | `interface-design.md` | Open |
 | Audit the top header/ribbon toolbar for unlabelled domain-specific or abstract icons (pair with short text labels unless universal and high-frequency), ornate/abstract symbols, and mixed filled/outline icon styles | Wiedenbeck 1999 (Tables 1–2, Figs. 2–5); McDougall, de Bruijn & Curry 2000 (Exps. 1–5) | `design-language.md` / `interface-design.md` | Open |
 | Verify top toolbar resize/overflow behavior preserves learned 2D coordinates (clean overflow rather than reflowing/rescaling icons) and avoid introducing multi-tab ribbon switching | Scarr, Cockburn, Gutwin & Bunt 2012 (Studies 1–4) | `interface-design.md` / `design-philosophy.md` §7 Q2 | Open |
+| Move concrete `DP8` widget rules (vertical tab-stop alignment columns, outer margin > inner gap, banning wrapping pill clouds, standardized control widths as craft convention, icon+label sizing under 30–50% localization expansion) into binding specs once philosophy locks | Tullis 1983; Parush et al. 1998; Ngo et al. 2003; Wiedenbeck 1999 | `design-language.md` §4, §7–§8 / `interface-design.md` §5 | Open |
+| Audit CurveBook's 5–6 chrome icon hues (`V2.2` + Project Navigator) against Christ's interference/unlearned-colour findings and Carter's target-class-size & perceptual-separation findings — keep colour sparse on stable, high-value landmarks/warnings with wide hue separation (watch Blue vs. Cyan and Orange vs. Red) rather than tinting every sheet category row | Christ 1975 (Figs. 5a, 10–12, Table 1); Carter 1982 (Exps. 1–2, Tables 1–3) | `design-language.md` §2 (`V2.2`) / `design-philosophy-issues.md` §2.5 | Open |
