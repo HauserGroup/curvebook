@@ -30,8 +30,7 @@ use crate::markers::{MarkerSizingMode, emit_marker};
 use crate::scales::label_layout::{LabelRepelConfig, RepelLabelInput, place_repelled_labels};
 use crate::scales::{LegendEntry, LegendPlacement, render_legend_with_placement};
 use crate::scene::{
-    ChartError, ChartScene, ChartWarning, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, SourceCellId,
-    TextAnchor,
+    ChartError, ChartScene, ChartWarning, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, SourceCellId, TextAnchor,
 };
 use crate::survival_cat::{PlotMarginConfig, solid_stroke, text_metrics};
 use crate::xy::format_point_value;

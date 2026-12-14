@@ -33,7 +33,8 @@ impl ImportState {
         let row_match = if split_col.is_some() { None } else { self.effective_row_match() };
         // In capped preview mode without split-by-column, only the first selected sheet is displayed,
         // so avoid inflating and parsing every other selected worksheet (`CB-1181`).
-        if preview_cap && split_col.is_none()
+        if preview_cap
+            && split_col.is_none()
             && let Some(names) = selected.as_mut()
             && names.len() > 1
         {

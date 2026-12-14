@@ -1350,43 +1350,34 @@ impl Session {
         let next_cached_text_bytes = self.check_fast_cell_text_budget(fast.old_text_bytes, fast.new_text_bytes)?;
         let checkpoint_bytes = document_checkpoint_bytes(&self.doc);
         let before_dirty = self.dirty;
-        let affected_result_indices = if fast.has_dependents {
-            dag::affected_result_sheet_indices(&self.doc, std::slice::from_ref(&fast.sheet_id))?
-        } else {
-            Vec::new()
-        };
+        let affected_result_indices =
+            if fast.has_dependents { dag::affected_result_sheet_indices(&self.doc, std::slice::from_ref(&fast.sheet_id))? } else { Vec::new() };
         let prev_result_sheets: Option<Vec<(usize, curvebook_doc::ResultSheet)>> = if affected_result_indices.is_empty() {
             None
         } else {
-            Some(
-                affected_result_indices
-                    .iter()
-                    .filter_map(|&idx| self.doc.result_sheets.get(idx).map(|rs| (idx, rs.clone())))
-                    .collect(),
-            )
+            Some(affected_result_indices.iter().filter_map(|&idx| self.doc.result_sheets.get(idx).map(|rs| (idx, rs.clone()))).collect())
         };
         let ds = self
             .doc
             .data_sheet_mut(&fast.sheet_id)
             .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("data sheet `{}` not found", fast.sheet_id)))?;
         let prev_cell = ds.archetype.data_cell(fast.coord).cloned().ok_or_else(|| {
-            EngineError::with_code(
-                ErrorCode::BadInput,
-                format!("cell ({},{},{}) out of bounds", fast.coord.row, fast.coord.col, fast.coord.subcol),
-            )
+            EngineError::with_code(ErrorCode::BadInput, format!("cell ({},{},{}) out of bounds", fast.coord.row, fast.coord.col, fast.coord.subcol))
         })?;
         let prev_mv_role = match &ds.archetype {
             TableArchetype::MultipleVariables(mv) => mv.variables.get(fast.coord.col).map(|v| v.role),
             _ => None,
         };
-        let prev_exclusion_notes =
-            if !fast.cell.excluded && ds.exclusion_notes.iter().any(|entry| entry.coord == fast.coord) { Some(ds.exclusion_notes.clone()) } else { None };
-        let prev_plate_well_origins =
-            if prev_cell.value != fast.cell.value && ds.plate_well_origins.iter().any(|entry| entry.coord == fast.coord) {
-                Some(ds.plate_well_origins.clone())
-            } else {
-                None
-            };
+        let prev_exclusion_notes = if !fast.cell.excluded && ds.exclusion_notes.iter().any(|entry| entry.coord == fast.coord) {
+            Some(ds.exclusion_notes.clone())
+        } else {
+            None
+        };
+        let prev_plate_well_origins = if prev_cell.value != fast.cell.value && ds.plate_well_origins.iter().any(|entry| entry.coord == fast.coord) {
+            Some(ds.plate_well_origins.clone())
+        } else {
+            None
+        };
         if let Err(err) = ds.set_cell(fast.coord, fast.cell) {
             return Err(err.into());
         }
@@ -1519,13 +1510,7 @@ impl Session {
                 plate_well_origins: prev_plate_well_origins,
                 result_sheets: prev_result_sheets,
             };
-            self.push_undo_entry(UndoEntry::from_cell_delta(
-                delta,
-                self.file_path.clone(),
-                self.file_fingerprint.clone(),
-                checkpoint_bytes,
-                true,
-            ));
+            self.push_undo_entry(UndoEntry::from_cell_delta(delta, self.file_path.clone(), self.file_fingerprint.clone(), checkpoint_bytes, true));
         }
         self.redo_stack.clear();
         self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
@@ -1609,15 +1594,12 @@ impl Session {
                     let assets_len_changed = self.doc.image_assets.len() != before_assets_len;
                     let validate_checkpoints = may_modify_checkpoints || cp_len_changed;
                     let validate_image_assets = !self.baseline_verified || !omit_image_assets || assets_len_changed;
-                    let val_res = if self.baseline_verified
-                        && !validate_checkpoints
-                        && !validate_image_assets
-                        && is_non_data_mutating_command(spec.id)
-                    {
-                        validate_non_data_mutation(&self.doc)
-                    } else {
-                        curvebook_format::validate_project_document_with_flags(&self.doc, validate_checkpoints, validate_image_assets)
-                    };
+                    let val_res =
+                        if self.baseline_verified && !validate_checkpoints && !validate_image_assets && is_non_data_mutating_command(spec.id) {
+                            validate_non_data_mutation(&self.doc)
+                        } else {
+                            curvebook_format::validate_project_document_with_flags(&self.doc, validate_checkpoints, validate_image_assets)
+                        };
                     if let Err(err) = val_res {
                         restore_before(self, before, before_path, before_fingerprint);
                         return Err(err.into());

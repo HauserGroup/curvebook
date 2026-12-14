@@ -217,11 +217,9 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
             let preview_lines: Vec<&str> = wiz.raw_text.lines().take(2000).collect();
             let line_count = preview_lines.len();
             ui.label(
-                RichText::new(format!(
-                    "Source too large to edit inline ({size_kib} KiB) — showing read-only preview of first {line_count} lines."
-                ))
-                .small()
-                .color(tokens.text_muted),
+                RichText::new(format!("Source too large to edit inline ({size_kib} KiB) — showing read-only preview of first {line_count} lines."))
+                    .small()
+                    .color(tokens.text_muted),
             );
             let row_h = ui.text_style_height(&egui::TextStyle::Monospace).max(16.0);
             let frame_resp = egui::Frame::NONE

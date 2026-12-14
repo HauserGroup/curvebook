@@ -3193,7 +3193,8 @@ fn experimental_archive_writer_emits_verified_decimals_multivar_timespan_nested_
         Cell { value: CellValue::Text(String::from("NA")), excluded: true },
         Cell { value: CellValue::Number(2.0), excluded: true },
         Cell::empty(),
-    ].into();
+    ]
+    .into();
     mv.variables[1].title = String::from("Score");
     mv.variables[1].role = VariableRole::Continuous;
     mv.variables[1].cells = vec![Cell::number(88.5), Cell::number(72.0), Cell::number(91.2), Cell::empty(), Cell::empty()].into();
@@ -3385,7 +3386,8 @@ fn archive_writer_shares_max_decimals_across_x_errorbar_replicates() {
     // 1. X has 1 decimal place (1.0, 2.5, 5.0) while Err. Bar has 2 (0.15, 0.25, 0.5).
     let mut xy_mixed = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd }, SubcolumnMode::Single, 1, 3).unwrap();
     xy_mixed.x_cells =
-        vec![vec![Cell::number(1.0), Cell::number(0.15)], vec![Cell::number(2.5), Cell::number(0.25)], vec![Cell::number(5.0), Cell::number(0.5)]].into();
+        vec![vec![Cell::number(1.0), Cell::number(0.15)], vec![Cell::number(2.5), Cell::number(0.25)], vec![Cell::number(5.0), Cell::number(0.5)]]
+            .into();
     xy_mixed.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::number(30.0)]].into();
     doc.add_data_sheet(DataSheet::new("s-mixed", "Mixed X Err", TableArchetype::Xy(xy_mixed)).unwrap()).unwrap();
 

@@ -311,14 +311,8 @@ fn mutate_doc_data_sheet_and_recalc_inner<T>(
     let _ = require_unfrozen_data_sheet_mut(doc, &id)?;
     let out = f(doc, &id)?;
     let (recalc, link_warnings) = if formulas_already_evaluated {
-        let (report, refreshed_links) = crate::dag::recalculate_dirty_with_links_report_evaluated_seed(
-            doc,
-            std::slice::from_ref(&id),
-            &id,
-            None,
-            Some(ctx.cancelled),
-            true,
-        )?;
+        let (report, refreshed_links) =
+            crate::dag::recalculate_dirty_with_links_report_evaluated_seed(doc, std::slice::from_ref(&id), &id, None, Some(ctx.cancelled), true)?;
         let warnings = report.warning_messages();
         let failed = crate::dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
         (RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets: failed }, warnings)

@@ -607,12 +607,7 @@ impl ChartScene {
     /// In [`HoverMetaMode::GeometryOnly`], stores only `(center_pt, radius_pt)` with empty strings
     /// (zero heap allocations per point). In [`HoverMetaMode::Disabled`], skips pushing altogether.
     #[inline]
-    pub(crate) fn push_plotted_point(
-        &mut self,
-        center_pt: PointPt,
-        radius_pt: f64,
-        build_full: impl FnOnce() -> (SourceCellId, String, String),
-    ) {
+    pub(crate) fn push_plotted_point(&mut self, center_pt: PointPt, radius_pt: f64, build_full: impl FnOnce() -> (SourceCellId, String, String)) {
         match active_hover_meta_mode() {
             HoverMetaMode::Full => {
                 let (source_cell, series_label, value_summary) = build_full();

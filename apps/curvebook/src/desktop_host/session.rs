@@ -662,11 +662,8 @@ impl DesktopWindowSession {
         }
         let outcome = exec(&mut self.app, self.recovery_journal.as_mut())?;
         if outcome.mutated {
-            self.last_checkpoint_mutation_seq = if Session::command_requires_wal_checkpoint(command_id) {
-                Some(self.app.mutation_seq())
-            } else {
-                None
-            };
+            self.last_checkpoint_mutation_seq =
+                if Session::command_requires_wal_checkpoint(command_id) { Some(self.app.mutation_seq()) } else { None };
         }
         self.finish_desktop_command_bookkeeping(command_id, outcome)
             .map_err(|err| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, err.to_string()))
@@ -994,9 +991,8 @@ impl DesktopWindowSession {
 
     pub(super) fn close_journal_cleanly(&mut self) -> Result<(), DesktopHostError> {
         let is_clean = !self.has_unsaved_changes();
-        let skip_snapshot = is_clean
-            && self.app.session().file_path().is_some()
-            && (self.is_journal_checkpoint_current() || self.deferred_journal_seed);
+        let skip_snapshot =
+            is_clean && self.app.session().file_path().is_some() && (self.is_journal_checkpoint_current() || self.deferred_journal_seed);
         if let Some(journal) = self.recovery_journal.take() {
             if skip_snapshot {
                 let owner_id = journal.lease().owner_id.clone();

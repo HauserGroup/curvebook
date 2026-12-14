@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use curvebook_doc::{DataSheet, ErrorCode, ProjectDocument, ResultStatus, SheetId, TableArchetype};
 
 pub(crate) use links::{ResolvedInternalLinkSource, find_linked_mv_header_conflict, resolve_internal_link_source};
-use recalc::{RecalcSeedHints, recalculate_project_scoped, recalculate_project_scoped_with_hints};
 pub use recalc::resolve_origin_info_sheet_id;
+use recalc::{RecalcSeedHints, recalculate_project_scoped, recalculate_project_scoped_with_hints};
 pub(crate) use recalc::{
     affected_result_sheet_indices, check_upstream_result_status, clear_failed_result_sheet, recompute_result_sheet_by_id, resolve_source_table,
     validate_info_constant_hooks,

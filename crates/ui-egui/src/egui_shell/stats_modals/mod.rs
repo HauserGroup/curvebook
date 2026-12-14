@@ -388,13 +388,7 @@ impl StatsModalPredicateCache {
                     return true;
                 }
                 f.fit_reml_on_missing
-                    && self.has_incomplete_rm_blocks(
-                        mutation_seq,
-                        doc,
-                        spec.source_sheet_id.as_ref(),
-                        &spec.selected_data_sets,
-                        f.repeated_measures,
-                    )
+                    && self.has_incomplete_rm_blocks(mutation_seq, doc, spec.source_sheet_id.as_ref(), &spec.selected_data_sets, f.repeated_measures)
             }
             _ => false,
         }

@@ -413,14 +413,8 @@ pub fn compile_graph_for_export(
 ///
 /// # Errors
 /// Returns [`ChartError::InvalidSpec`] or [`ChartError::ResourceLimit`] when layout parameters are invalid.
-pub fn compile_layout_for_export(
-    layout: &LayoutSheet,
-    doc: &ProjectDocument,
-    typography: &ExportTypography,
-) -> Result<ChartScene, ChartError> {
-    scene::with_hover_meta_mode(scene::HoverMetaMode::Disabled, || {
-        multivariate_layout::compile_layout_scene_with_typography(layout, doc, typography)
-    })
+pub fn compile_layout_for_export(layout: &LayoutSheet, doc: &ProjectDocument, typography: &ExportTypography) -> Result<ChartScene, ChartError> {
+    scene::with_hover_meta_mode(scene::HoverMetaMode::Disabled, || multivariate_layout::compile_layout_scene_with_typography(layout, doc, typography))
 }
 
 fn resolve_linked_graph_for_compile<'a>(

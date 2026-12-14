@@ -68,12 +68,7 @@ fn pdf_path_group_deduplicates_clip_and_paint_and_resets_dash() {
     let mut scene = ChartScene::new("pdf-state", "State", 200.0, 200.0, None);
     for i in 0..20 {
         let x = 20.0 + f64::from(i) * 5.0;
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::rect(RectPt::new(x, 40.0, 3.0, 3.0)),
-            fill,
-            stroke,
-            clip,
-        });
+        scene.primitives.push(ScenePrimitive::Path { path: Path2D::rect(RectPt::new(x, 40.0, 3.0, 3.0)), fill, stroke, clip });
     }
     scene.primitives.push(ScenePrimitive::Path {
         path: Path2D::line(PointPt::new(20.0, 60.0), PointPt::new(100.0, 60.0)),
@@ -81,12 +76,7 @@ fn pdf_path_group_deduplicates_clip_and_paint_and_resets_dash() {
         stroke: dashed,
         clip,
     });
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::line(PointPt::new(20.0, 80.0), PointPt::new(100.0, 80.0)),
-        fill: None,
-        stroke,
-        clip,
-    });
+    scene.primitives.push(ScenePrimitive::Path { path: Path2D::line(PointPt::new(20.0, 80.0), PointPt::new(100.0, 80.0)), fill: None, stroke, clip });
 
     let opts = PdfExportOptions { compress_streams: false, ..PdfExportOptions::default() };
     let bytes = render_pdf_page_refs_with_limits(&[&scene], &opts, 2 * 1024 * 1024, MAX_PDF_OUTPUT_BYTES).expect("render pdf");

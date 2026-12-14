@@ -946,10 +946,9 @@ fn compute_contrast_profile_ci(eval: SolverEvalCtx<'_>, req: &ContrastProfileReq
     let coupled: Option<CoupledSubproblem> = if !eval.layout.free_slots.iter().any(|s| s.is_shared)
         && !eval.layout.has_relational
         && eval.layout.bindings.len() > 2
-        && let (Some(ds_a), Some(ds_b)) = (
-            eval.layout.free_slots.get(slot_a).and_then(|s| s.ds_local_idx),
-            eval.layout.free_slots.get(slot_b).and_then(|s| s.ds_local_idx),
-        ) {
+        && let (Some(ds_a), Some(ds_b)) =
+            (eval.layout.free_slots.get(slot_a).and_then(|s| s.ds_local_idx), eval.layout.free_slots.get(slot_b).and_then(|s| s.ds_local_idx))
+    {
         let mut coupled_obs = Vec::new();
         let mut other_obs = Vec::new();
         for rec in eval.obs {
@@ -1522,11 +1521,8 @@ mod tests {
             curve_overlay_segments: 0,
             ..SolverConfig::default()
         };
-        let spec = CurveParameterContrastSpec {
-            family: CurveContrastFamily::AllPairs,
-            adjustment: CurveContrastAdjustment::Holm,
-            prefer_profile_ci: true,
-        };
+        let spec =
+            CurveParameterContrastSpec { family: CurveContrastFamily::AllPairs, adjustment: CurveContrastAdjustment::Holm, prefer_profile_ci: true };
         let report = compute_curve_parameter_contrasts(model.as_ref(), &datasets, &hooks, &config, &spec, None).expect("contrasts");
         assert!(!report.has_shared_nuisance_parameters);
         assert_eq!(report.curve_count, 4);

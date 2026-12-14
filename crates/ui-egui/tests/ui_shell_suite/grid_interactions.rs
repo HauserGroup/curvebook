@@ -1544,7 +1544,8 @@ fn aud_07_08_10_import_paste_wizard_hardening_and_transform_modals() -> TestRes 
     rs.tabs = vec![
         make_result_tab("t0", "T0", ResultTabKind::MainSummary, &["A"], &["R"], vec![vec![c0]]),
         make_result_tab("t1", "T1", ResultTabKind::MainSummary, &["CI"], &["P"], vec![vec![c1]]),
-    ].into();
+    ]
+    .into();
     doc.result_sheets.push(rs);
     doc.active_sheet_id = Some(SheetId::new("big-col"));
     let mut app = app_from(doc);
@@ -3153,7 +3154,8 @@ fn fa_sec15_13_results_copy_bound_tab() -> TestRes {
                 vec![ResultCell::Text("beta".into()), ResultCell::Text("42".into())],
             ],
         ),
-    ].into();
+    ]
+    .into();
     doc.add_result_sheet(rs).map_err(err_s)?;
     let mut app = app_from(doc);
     app.canvas_dialogs.result_view.active_tab_index = 0;

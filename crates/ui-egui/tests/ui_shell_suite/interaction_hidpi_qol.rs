@@ -76,7 +76,8 @@ fn build_qol_test_project() -> ProjectDocument {
             &["1"],
             vec![vec![ResultCell::Text("Levene's test".into()), ResultCell::Text("F = 8.42, p = 0.008".into())]],
         ),
-    ].into();
+    ]
+    .into();
     res.checklist = vec![ChecklistItem {
         assumption: "Equal variances (Levene's test)".into(),
         status: ChecklistStatus::Violated,

@@ -267,15 +267,7 @@ fn run_multivariate_analysis_inner(
                     if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
                         return Err(CancellableStatsError::Cancelled);
                     }
-                    if let Ok(res) = kmeans_with_algorithm_from_dist(
-                        &rows,
-                        k_try,
-                        dist_metric,
-                        km_algo,
-                        0xC105_7E57,
-                        &dist_mat,
-                        n_distinct,
-                    ) {
+                    if let Ok(res) = kmeans_with_algorithm_from_dist(&rows, k_try, dist_metric, km_algo, 0xC105_7E57, &dist_mat, n_distinct) {
                         sr.push(res);
                     }
                 }
@@ -286,15 +278,7 @@ fn run_multivariate_analysis_inner(
                 if let Some(found) = sweep_results.iter().find(|r| r.k == *k) {
                     found.clone()
                 } else {
-                    kmeans_with_algorithm_from_dist(
-                        &rows,
-                        *k,
-                        dist_metric,
-                        km_algo,
-                        0xC105_7E57,
-                        &dist_mat,
-                        n_distinct,
-                    )?
+                    kmeans_with_algorithm_from_dist(&rows, *k, dist_metric, km_algo, 0xC105_7E57, &dist_mat, n_distinct)?
                 }
             } else if let Some(ref cons) = consensus_res {
                 cons.best_fit.clone()
@@ -312,15 +296,7 @@ fn run_multivariate_analysis_inner(
             {
                 best.clone()
             } else {
-                kmeans_with_algorithm_from_dist(
-                    &rows,
-                    n_distinct.clamp_or_lo(1, 2),
-                    dist_metric,
-                    km_algo,
-                    0xC105_7E57,
-                    &dist_mat,
-                    n_distinct,
-                )?
+                kmeans_with_algorithm_from_dist(&rows, n_distinct.clamp_or_lo(1, 2), dist_metric, km_algo, 0xC105_7E57, &dist_mat, n_distinct)?
             };
 
             push_scalar(&mut out, "Clusters (k)", None, km.k as f64);

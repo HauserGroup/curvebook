@@ -115,7 +115,8 @@ fn build_project() -> ProjectDocument {
             &["Ctrl vs Treated"],
             vec![vec![ResultCell::Number { value: 0.0041, prefix: None, units: None }]],
         ),
-    ].into();
+    ]
+    .into();
     res.scalars.push(ResultScalarEntry { key: "EC50".into(), data_set_index: Some(0), value: 18.75, units: Some("nM".into()) });
     res.pairwise_comparisons = vec![
         PairwiseComparisonRecord {

@@ -430,18 +430,20 @@ fn guarded_write_fast_fails_on_length_mismatch_before_staging_and_catches_same_l
     // 1. Different-length external modification must fast-fail before staging / before_rename.
     write_atomic(&target, b"aaaa-longer").unwrap();
     let hook_called = AtomicBool::new(false);
-    let err = write_atomic_guarded_with_hook(&target, b"new-payload", &AtomicWriteGuard::default().with_expected_fingerprint(Some(fp_v1.clone())), |_| {
-        hook_called.store(true, Ordering::SeqCst);
-        Ok(())
-    })
-    .unwrap_err();
+    let err =
+        write_atomic_guarded_with_hook(&target, b"new-payload", &AtomicWriteGuard::default().with_expected_fingerprint(Some(fp_v1.clone())), |_| {
+            hook_called.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+        .unwrap_err();
     assert!(matches!(err, PlatformError::ModifiedExternally { .. }), "expected ModifiedExternally, got {err:?}");
     assert!(!hook_called.load(Ordering::SeqCst), "length-mismatch fast-fail must abort before staging/before_rename");
 
     // 2. Same-length external modification is still caught by the authoritative hash under the lock.
     write_atomic(&target, b"bbbb").unwrap();
-    let err2 = write_atomic_guarded_with_hook(&target, b"new-payload", &AtomicWriteGuard::default().with_expected_fingerprint(Some(fp_v1)), |_| Ok(()))
-        .unwrap_err();
+    let err2 =
+        write_atomic_guarded_with_hook(&target, b"new-payload", &AtomicWriteGuard::default().with_expected_fingerprint(Some(fp_v1)), |_| Ok(()))
+            .unwrap_err();
     assert!(matches!(err2, PlatformError::ModifiedExternally { .. }), "expected ModifiedExternally on same-length edit, got {err2:?}");
     assert_eq!(std::fs::read(&target).unwrap(), b"bbbb");
     assert_eq!(list_dir_entries(&dir), vec![String::from("doc.curvebook")]);

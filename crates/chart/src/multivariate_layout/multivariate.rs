@@ -22,17 +22,13 @@ use crate::scales::{
     BubbleMarkKind, BubbleSizeScale, LegendEntry, LegendPlacement, NO_SIZE_STROKE_COLOR, bubble_size_guide_width_pt, draw_bubble_size_guide,
     draw_colorbar, render_legend_with_placement,
 };
-use curvebook_math::SafeClamp;
-use crate::scene::{
-    ChartError, ChartScene, ChartWarning, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, SourceCellId, TextAnchor,
-};
+use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, SourceCellId, TextAnchor};
 use crate::survival_cat::{
     PlotMarginConfig, SegmentedFrameSpec, alpha_fill, draw_empty_open_frame, layout_and_render_segmented_chrome, normalize_domain_fraction,
     path_line, path_move, polygon_path, sanitize_range, solid_stroke,
 };
-use crate::xy::{
-    AxisErrorTarget, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, emit_directional_error_bar, is_log_like,
-};
+use crate::xy::{AxisErrorTarget, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, emit_directional_error_bar, is_log_like};
+use curvebook_math::SafeClamp;
 
 const GROUP_SHAPES: [MarkerShape; 8] = [
     MarkerShape::Circle,
@@ -1269,7 +1265,8 @@ fn render_repelled_bubble_labels(
             .iter()
             .enumerate()
             .map(|(idx, &(anchor_pt, lbl, radius))| {
-                let metrics = curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(lbl), style.dense_pt, typography, None);
+                let metrics =
+                    curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(lbl), style.dense_pt, typography, None);
                 RepelLabelInput {
                     anchor_pt,
                     width_pt: metrics.width_pt.max(6.0),
@@ -1308,10 +1305,7 @@ fn render_repelled_bubble_labels(
             (Some(&(aa, _, ra)), Some(&(ab, _, rb))) => {
                 let pa = ra * 10.0 - (a as f64) * 1e-3;
                 let pb = rb * 10.0 - (b as f64) * 1e-3;
-                pb.total_cmp(&pa)
-                    .then_with(|| aa.y.total_cmp(&ab.y))
-                    .then_with(|| aa.x.total_cmp(&ab.x))
-                    .then_with(|| a.cmp(&b))
+                pb.total_cmp(&pa).then_with(|| aa.y.total_cmp(&ab.y)).then_with(|| aa.x.total_cmp(&ab.x)).then_with(|| a.cmp(&b))
             }
             _ => a.cmp(&b),
         }

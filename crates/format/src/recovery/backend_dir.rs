@@ -816,9 +816,8 @@ impl JournalBackend for DirectoryJournalBackend {
         let pre_len = handle.len;
         let needs_leading_newline = pre_len > 0 && !handle.ends_with_newline;
         let needs_trailing_newline = !ndjson_line.ends_with('\n');
-        let added_bytes = (ndjson_line.len() as u64)
-            .saturating_add(u64::from(needs_leading_newline))
-            .saturating_add(u64::from(needs_trailing_newline));
+        let added_bytes =
+            (ndjson_line.len() as u64).saturating_add(u64::from(needs_leading_newline)).saturating_add(u64::from(needs_trailing_newline));
 
         let write_result = (|| -> std::io::Result<()> {
             if needs_leading_newline {

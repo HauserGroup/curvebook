@@ -1283,19 +1283,18 @@ pub(crate) fn bootstrap_one_sample_harrell_davis_quantiles_sorted(
                 }
                 let acceleration = match spec.method {
                     BootstrapCiMethod::Percentile => None,
-                    BootstrapCiMethod::Bca => match jackknife_one_sample_harrell_davis_sorted(sorted, st.p)
-                        .and_then(|jack| bca_one_sample_acceleration_partial(&jack))
-                    {
-                        Ok(a) => Some(a),
-                        Err(err) => {
-                            out.push(Err(err));
-                            continue;
+                    BootstrapCiMethod::Bca => {
+                        match jackknife_one_sample_harrell_davis_sorted(sorted, st.p).and_then(|jack| bca_one_sample_acceleration_partial(&jack)) {
+                            Ok(a) => Some(a),
+                            Err(err) => {
+                                out.push(Err(err));
+                                continue;
+                            }
                         }
-                    },
+                    }
                 };
                 out.push(
-                    finalize_bootstrap_interval_core(st.estimate, st.replicates, st.dropped, confidence, spec, acceleration, false)
-                        .map(|(ci, _)| ci),
+                    finalize_bootstrap_interval_core(st.estimate, st.replicates, st.dropped, confidence, spec, acceleration, false).map(|(ci, _)| ci),
                 );
             }
         }

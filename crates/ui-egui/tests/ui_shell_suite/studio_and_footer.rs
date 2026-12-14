@@ -4290,7 +4290,8 @@ fn sparse_results_copy_keeps_tsv_holes_and_blocks_live_paste() -> TestRes {
                     &["A", "B"],
                     &["First", "Second"],
                     vec![vec![cell("A1"), cell("B1")], vec![cell("A2"), cell("B2")]],
-                )].into();
+                )]
+                .into();
             })
             .with_graph("graph", "Graph", "data", None, false)
             .with_layout("layout", "Layout", LayoutSpec::default())

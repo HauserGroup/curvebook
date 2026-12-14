@@ -1741,10 +1741,7 @@ impl MinMaxXDecimator {
     }
 
     fn push_segment(&mut self, path: &mut Path2D, c0: PointPt, c1: PointPt) {
-        let contiguous = self
-            .bucket
-            .as_ref()
-            .is_some_and(|b| (b.last.x - c0.x).abs() <= 1e-6 && (b.last.y - c0.y).abs() <= 1e-6);
+        let contiguous = self.bucket.as_ref().is_some_and(|b| (b.last.x - c0.x).abs() <= 1e-6 && (b.last.y - c0.y).abs() <= 1e-6);
         if !contiguous {
             self.flush_and_break(path);
             self.push_point(path, c0);
@@ -1771,16 +1768,7 @@ impl MinMaxXDecimator {
             }
             self.flush_bucket(path);
         }
-        self.bucket = Some(XColumnBucket {
-            bx,
-            first: pt,
-            min_pt: pt,
-            min_ord: 0,
-            max_pt: pt,
-            max_ord: 0,
-            last: pt,
-            count: 1,
-        });
+        self.bucket = Some(XColumnBucket { bx, first: pt, min_pt: pt, min_ord: 0, max_pt: pt, max_ord: 0, last: pt, count: 1 });
     }
 
     fn flush_bucket(&mut self, path: &mut Path2D) {

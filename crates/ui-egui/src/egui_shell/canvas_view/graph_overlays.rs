@@ -84,17 +84,10 @@ pub(super) fn render_graph_hud_overlays(
         preserve_inline_text_session: ctx_in.preserve_inline_text_session,
     };
     let cached_scene_entry = super::async_raster::resolve_cached_scene_entry(ui.ctx(), app, &gs.id);
-    let equation_hit_bounds: &[Option<RectPt>] =
-        cached_scene_entry.as_ref().map_or(&[], |entry| entry.equation_hit_bounds.as_slice());
+    let equation_hit_bounds: &[Option<RectPt>] = cached_scene_entry.as_ref().map_or(&[], |entry| entry.equation_hit_bounds.as_slice());
 
-    let (ann_claimed_click, ann_opened_ctx_menu) = render_graph_embedded_objects(
-        ui,
-        &canvas_ov,
-        GraphEmbeddedTarget { gs, scene, equation_hit_bounds },
-        state,
-        meta,
-        intents,
-    );
+    let (ann_claimed_click, ann_opened_ctx_menu) =
+        render_graph_embedded_objects(ui, &canvas_ov, GraphEmbeddedTarget { gs, scene, equation_hit_bounds }, state, meta, intents);
     if ctx_in.enabled && !ann_claimed_click && canvas_resp.clicked() {
         state.selected_graph_annotation = None;
     }
@@ -146,10 +139,7 @@ pub(super) fn render_graph_hud_overlays(
         });
     let pointer_pos = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos())).filter(|p| paper_rect.contains(*p));
     let colorbar_opt = if pointer_pos.is_some() {
-        cached_scene_entry
-            .as_ref()
-            .map(|entry| entry.colorbar_region.clone())
-            .unwrap_or_else(|| detect_colorbar_region(scene, &app.locale_preset))
+        cached_scene_entry.as_ref().map(|entry| entry.colorbar_region.clone()).unwrap_or_else(|| detect_colorbar_region(scene, &app.locale_preset))
     } else {
         None
     };

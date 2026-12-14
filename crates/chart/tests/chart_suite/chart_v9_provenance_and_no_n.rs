@@ -95,9 +95,11 @@ fn v9_mean_sd_and_mean_sem_plot_error_bars_and_warn_when_ci95_requested() {
     let mut xy = XyTable::new(SubcolumnMode::MeanSd, 1, 3).unwrap();
     xy.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSem };
     xy.x_cells =
-        vec![vec![Cell::number(1.0), Cell::number(0.1)], vec![Cell::number(2.0), Cell::number(0.15)], vec![Cell::number(3.0), Cell::number(0.2)]].into();
+        vec![vec![Cell::number(1.0), Cell::number(0.1)], vec![Cell::number(2.0), Cell::number(0.15)], vec![Cell::number(3.0), Cell::number(0.2)]]
+            .into();
     xy.data_sets[0].cells =
-        vec![vec![Cell::number(10.0), Cell::number(1.2)], vec![Cell::number(20.0), Cell::number(1.8)], vec![Cell::number(30.0), Cell::number(2.4)]].into();
+        vec![vec![Cell::number(10.0), Cell::number(1.2)], vec![Cell::number(20.0), Cell::number(1.8)], vec![Cell::number(30.0), Cell::number(2.4)]]
+            .into();
     doc.add_data_sheet(DataSheet::new("xy-sd", "XY MeanSd", TableArchetype::Xy(xy)).unwrap()).unwrap();
 
     let mut gspec = GraphSpec::default_for_data_sheet(&doc.data_sheets[0]);

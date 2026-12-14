@@ -1009,7 +1009,8 @@ mod failed_result_csv_export {
             row_labels: vec![String::from("Mean")],
             rows: vec![vec![ResultCell::Empty]],
             footnotes: Vec::new(),
-        }].into();
+        }]
+        .into();
         failed_sheet.status = ResultStatus::Failed { code: ErrorCode::InsufficientData, message: String::from("not enough data") };
         doc.add_result_sheet(failed_sheet)?;
         let mut session = Session::from_document(doc);

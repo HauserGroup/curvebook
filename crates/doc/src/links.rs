@@ -1406,10 +1406,7 @@ mod batch_and_metadata_tests {
         // DataSheet deserialization normalizes unsorted owned_cells so validate + lookups work
         let col = crate::archetypes::ColumnTable::new(crate::archetypes::ColumnDesignHint::UnpairedReplicates, 4, 60).expect("col");
         let mut ds = DataSheet::new("ds-lnk", "Linked", TableArchetype::Column(col)).expect("ds");
-        ds.linked_regions.push(LinkedDataRegion {
-            owned_cells: Some(vec![CellCoord::new(50, 2, 0), CellCoord::new(10, 1, 0)]),
-            ..region
-        });
+        ds.linked_regions.push(LinkedDataRegion { owned_cells: Some(vec![CellCoord::new(50, 2, 0), CellCoord::new(10, 1, 0)]), ..region });
         let json = serde_json::to_string(&ds).expect("serialize");
         let rt: DataSheet = serde_json::from_str(&json).expect("deserialize");
         rt.validate().expect("validate sorted");

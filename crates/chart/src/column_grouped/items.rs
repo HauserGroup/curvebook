@@ -17,9 +17,7 @@ use curvebook_stats::common::quartiles_hinge;
 
 use super::{CategorySlotItem, ConnectorAxes, ExtractedKind, RawObs, RenderedSlotBound, SlotGeom, StackAccum, raw_values, sorted_finite_obs};
 use crate::markers::emit_marker;
-use crate::scene::{
-    ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint,
-};
+use crate::scene::{ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint};
 use crate::xy::{
     AxisErrorTarget, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, emit_directional_error_bar, format_point_value, is_log_like,
     stroke_with_dash,
@@ -97,11 +95,7 @@ fn emit_before_after_trajectory(scene: &mut ChartScene, ctx: &BaTrajectoryCtx<'_
         };
         emit_marker(&mut scene.primitives, p, &resolved, Some(ctx.clip));
         scene.push_plotted_point(p, (resolved.size_pt * 0.5).max(3.0), || {
-            (
-                SourceCellId { sheet_id: ctx.sheet_id.clone(), row, col: data_col, subcol },
-                item.match_label.clone(),
-                format_point_value(val),
-            )
+            (SourceCellId { sheet_id: ctx.sheet_id.clone(), row, col: data_col, subcol }, item.match_label.clone(), format_point_value(val))
         });
     }
 }

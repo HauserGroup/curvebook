@@ -183,11 +183,7 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
                 if !recalc_seeds.is_empty() {
                     let budget = crate::cmd_run_batch::RunBudget::default_budget();
                     let _watchdog = budget.start_deadline_watchdog();
-                    match curvebook_engine::dag::recalculate_dirty_with_report_cancellable(
-                        &mut loaded.doc,
-                        &recalc_seeds,
-                        Some(&budget.cancelled),
-                    ) {
+                    match curvebook_engine::dag::recalculate_dirty_with_report_cancellable(&mut loaded.doc, &recalc_seeds, Some(&budget.cancelled)) {
                         Ok(report) => {
                             if !report.failed_result_sheets.is_empty() {
                                 let failed = report.failed_result_sheets.iter().map(SheetId::as_str).collect::<Vec<_>>().join(", ");
@@ -328,11 +324,7 @@ fn dirty_upstream_result_sheets_for_target(doc: &ProjectDocument, target_id: &Sh
             }
         }
     }
-    doc.result_sheets
-        .iter()
-        .filter(|res| matches!(res.status, ResultStatus::Dirty) && visited.contains(&res.id))
-        .map(|res| res.id.clone())
-        .collect()
+    doc.result_sheets.iter().filter(|res| matches!(res.status, ResultStatus::Dirty) && visited.contains(&res.id)).map(|res| res.id.clone()).collect()
 }
 
 /// Parse a PDF specification version string (`1.4` or `1.7`).

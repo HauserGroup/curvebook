@@ -200,10 +200,7 @@ pub(crate) fn remap_transposed_coords<T: HasCellCoord>(items: &[T], arch: &Table
     out
 }
 
-pub(crate) fn collect_tracked_source_coords(
-    exclusion_notes: &[CellExclusionNote],
-    plate_well_origins: &[PlateCellOrigin],
-) -> HashSet<CellCoord> {
+pub(crate) fn collect_tracked_source_coords(exclusion_notes: &[CellExclusionNote], plate_well_origins: &[PlateCellOrigin]) -> HashSet<CellCoord> {
     let total = exclusion_notes.len() + plate_well_origins.len();
     if total == 0 {
         return HashSet::new();

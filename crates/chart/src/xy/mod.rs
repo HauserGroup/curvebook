@@ -2136,13 +2136,9 @@ mod tests {
             .unwrap_or(0);
         assert!(line_cmds > 10 && line_cmds < 4_000, "20k-point line should decimate to O(plot_width) commands, got {line_cmds}");
 
-        let export_scene = crate::compile_graph_for_export(
-            &gs,
-            &doc,
-            &crate::CompileOptions::default(),
-            curvebook_text::ExportTypography::bundled_only(),
-        )
-        .expect("compile_graph_for_export");
+        let export_scene =
+            crate::compile_graph_for_export(&gs, &doc, &crate::CompileOptions::default(), curvebook_text::ExportTypography::bundled_only())
+                .expect("compile_graph_for_export");
         assert!(export_scene.plotted_points.is_empty(), "export compile without fit_summary should skip hover metadata");
         assert_eq!(export_scene.primitives, scene.primitives, "export compile must emit identical primitives");
     }

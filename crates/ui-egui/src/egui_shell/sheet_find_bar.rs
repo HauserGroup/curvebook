@@ -553,11 +553,7 @@ fn update_data_grid_highlight_active(highlight: &mut Option<Arc<DataGridFindHigh
     hl.active_row_title = active_row_title;
 }
 
-fn build_results_find_highlight(
-    matches: &[ResultSheetFindMatch],
-    active_tab_idx: usize,
-    active_index: usize,
-) -> Option<Arc<ResultsFindHighlight>> {
+fn build_results_find_highlight(matches: &[ResultSheetFindMatch], active_tab_idx: usize, active_index: usize) -> Option<Arc<ResultsFindHighlight>> {
     if matches.is_empty() {
         return None;
     }
@@ -635,11 +631,7 @@ struct DataScanProgress<'a> {
     next_row: &'a mut usize,
 }
 
-fn advance_data_sheet_find_scan(
-    sheet: &DataSheet,
-    req: &DataFindRequest<'_>,
-    progress: &mut DataScanProgress<'_>,
-) -> bool {
+fn advance_data_sheet_find_scan(sheet: &DataSheet, req: &DataFindRequest<'_>, progress: &mut DataScanProgress<'_>) -> bool {
     if req.query.is_empty() {
         *progress.titles_scanned = true;
         *progress.next_row = sheet.archetype.row_count();
@@ -757,15 +749,7 @@ fn find_matches_in_data_sheet_bounded(
     let mut truncated = false;
     let mut titles_scanned = false;
     let mut next_row = 0usize;
-    let req = DataFindRequest {
-        mutation_seq: 0,
-        query,
-        match_case,
-        match_entire_cell,
-        locale_preset,
-        active_match_index: 0,
-        cell_budget: None,
-    };
+    let req = DataFindRequest { mutation_seq: 0, query, match_case, match_entire_cell, locale_preset, active_match_index: 0, cell_budget: None };
     let mut progress = DataScanProgress { out: &mut out, truncated: &mut truncated, titles_scanned: &mut titles_scanned, next_row: &mut next_row };
     let _ = advance_data_sheet_find_scan(sheet, &req, &mut progress);
     (out, truncated)

@@ -1498,7 +1498,8 @@ fn r15_gui_40_live_tex_equation_does_not_double_paint_egui_overlay_text() -> Tes
         ambiguous: false,
         data_set_index: 0,
         points: vec![pt],
-    }].into();
+    }]
+    .into();
     let mut doc = app.document().clone();
     doc.result_sheets.push(nl_rs);
     doc.graph_sheets[0].spec.annotations.push(GraphAnnotation::ModelEquation {

@@ -1119,11 +1119,7 @@ fn append_interpolated_unknown_rows(
         ]);
     }
 
-    let lowess_grid = if inverse_unknowns.is_empty() {
-        None
-    } else {
-        model.precompute_lowess_inverse_grid(x_lo, x_hi, cancelled)?
-    };
+    let lowess_grid = if inverse_unknowns.is_empty() { None } else { model.precompute_lowess_inverse_grid(x_lo, x_hi, cancelled)? };
 
     for &(row_idx, y_unk) in inverse_unknowns {
         check_cancelled(cancelled)?;

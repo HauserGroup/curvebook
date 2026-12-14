@@ -652,8 +652,7 @@ impl PowerWizardState {
     /// Recompute the power/sample-size/MDE result only when inputs differ from the last solved request.
     pub fn recalculate_if_needed(&mut self) -> Result<&PowerAnalysisResult, String> {
         let req = self.to_request();
-        let needs_recalc =
-            self.last_solved_request.0.as_ref() != Some(&req) || (self.result.is_none() && self.validation_error.is_none());
+        let needs_recalc = self.last_solved_request.0.as_ref() != Some(&req) || (self.result.is_none() && self.validation_error.is_none());
         if needs_recalc {
             return self.recalculate_with_request(req);
         }

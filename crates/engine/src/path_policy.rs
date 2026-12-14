@@ -523,9 +523,7 @@ impl ExternalPathPolicy {
                 } else {
                     None
                 };
-                let atomic_guard = AtomicWriteGuard::default()
-                    .with_expected_fingerprint(expected_fingerprint)
-                    .with_preserve_os_metadata(true);
+                let atomic_guard = AtomicWriteGuard::default().with_expected_fingerprint(expected_fingerprint).with_preserve_os_metadata(true);
                 workdir_guard.write_atomic_guarded(raw_path, bytes, &atomic_guard).map_err(|err| map_write_platform_err(err, raw_path))
             }
             Self::Unconstrained => {
@@ -545,9 +543,7 @@ impl ExternalPathPolicy {
                 } else {
                     None
                 };
-                let atomic_guard = AtomicWriteGuard::default()
-                    .with_expected_fingerprint(expected_fingerprint)
-                    .with_preserve_os_metadata(true);
+                let atomic_guard = AtomicWriteGuard::default().with_expected_fingerprint(expected_fingerprint).with_preserve_os_metadata(true);
                 write_resolved_atomic_guarded(&resolved, raw_path, bytes, &atomic_guard)
             }
         }

@@ -1756,7 +1756,8 @@ fn fa_sec18_13_import_wizard_internal_result_sheet_tabular_preview_and_import() 
             vec![ResultCell::Text("Treatment".into()), ResultCell::Number { value: 14.25, prefix: None, units: None }],
             vec![ResultCell::Text("Residual".into()), ResultCell::Number { value: 1.0, prefix: None, units: None }],
         ],
-    )].into();
+    )]
+    .into();
     doc.add_result_sheet(rs).map_err(|e| e.to_string())?;
 
     let mut driver = ShellFixture::from_doc(doc).into_human_driver();

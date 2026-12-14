@@ -710,7 +710,7 @@ pub(super) fn render_results_view_for_sheet_with_options(
                     };
                     if ui
                         .add(
-                            super::ui_kit::egui_button(ui, RichText::new(&toggle_lbl).small().color(tokens.accent), super::ui_kit::ButtonRole::Ghost, false)
+                            super::ui_kit::egui_button(ui, RichText::new(&toggle_lbl).small(), super::ui_kit::ButtonRole::Ghost, false)
                                 .corner_radius(CornerRadius::same(tokens.metrics.radius_sm)),
                         )
                         .clicked()

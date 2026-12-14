@@ -89,11 +89,13 @@ fn alpha3_multiple_row_t_tests_dunnett_and_control_column_normalizes_on_load_for
         grp.data_sets[0].cells = vec![
             vec![curvebook_doc::Cell::number(base), curvebook_doc::Cell::number(base + 0.2), curvebook_doc::Cell::number(base - 0.1)],
             vec![curvebook_doc::Cell::number(base + 1.0), curvebook_doc::Cell::number(base + 1.1), curvebook_doc::Cell::number(base + 0.9)],
-        ].into();
+        ]
+        .into();
         grp.data_sets[1].cells = vec![
             vec![curvebook_doc::Cell::number(base + 4.0), curvebook_doc::Cell::number(base + 4.1), curvebook_doc::Cell::number(base + 3.9)],
             vec![curvebook_doc::Cell::number(base + 6.0), curvebook_doc::Cell::number(base + 6.2), curvebook_doc::Cell::number(base + 5.8)],
-        ].into();
+        ]
+        .into();
         curvebook_doc::DataSheet::new(id, title, curvebook_doc::TableArchetype::Grouped(grp)).unwrap()
     };
     legacy_doc.add_data_sheet(make_grouped_mrow_src("grp-mrow-1", "Grouped MRow 1", 10.0)).expect("add grp-mrow-1");

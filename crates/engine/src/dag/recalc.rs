@@ -23,13 +23,7 @@ use crate::EngineError;
 pub(crate) fn affected_result_sheet_indices(doc: &ProjectDocument, seeds: &[SheetId]) -> Result<Vec<usize>, EngineError> {
     let (order, dependents) = topological_order_with_dependents(doc)?;
     let dirty = compute_dirty_closure(doc, &order, &dependents, seeds, None);
-    Ok(doc
-        .result_sheets
-        .iter()
-        .enumerate()
-        .filter(|(_, rs)| dirty.contains(&rs.id))
-        .map(|(idx, _)| idx)
-        .collect())
+    Ok(doc.result_sheets.iter().enumerate().filter(|(_, rs)| dirty.contains(&rs.id)).map(|(idx, _)| idx).collect())
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -104,11 +98,8 @@ pub(super) fn recalculate_project_scoped_with_hints(
                     let before_archetype =
                         imported_direct_sources.contains(sheet_id).then(|| working.data_sheets.get(ds_idx).map(|ds| ds.archetype.clone())).flatten();
                     let skip_formulas = hints.already_evaluated_formula_seed.is_some_and(|s| s == sheet_id);
-                    let node_dirty_closure = if hints.force_refresh_links_seed.is_some_and(|s| s == sheet_id) {
-                        None
-                    } else {
-                        dirty_closure.as_ref()
-                    };
+                    let node_dirty_closure =
+                        if hints.force_refresh_links_seed.is_some_and(|s| s == sheet_id) { None } else { dirty_closure.as_ref() };
                     let mut eval_ctx = EvalDataSheetCtx {
                         report: &mut report,
                         dirty_closure: node_dirty_closure,

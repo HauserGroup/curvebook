@@ -914,9 +914,8 @@ fn handle_tools_call(id: Value, params: Value, state: &mut McpServerState) -> Js
         && !ui_tool_result_reports_no_mutation(name, result)
     {
         let reported_change = live_tool_result_reports_sheet_change(name, result);
-        let snap_res = state
-            .send_live_control("doc.inspect", json!({ "inventory_only": true }))
-            .or_else(|_| state.send_live_control("doc.inspect", json!({})));
+        let snap_res =
+            state.send_live_control("doc.inspect", json!({ "inventory_only": true })).or_else(|_| state.send_live_control("doc.inspect", json!({})));
         if let Ok(snap) = snap_res {
             match state.update_live_inventory_hash(&snap) {
                 Some(true) => state.queue_resources_list_changed(),

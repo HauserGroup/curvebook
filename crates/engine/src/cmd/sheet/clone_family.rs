@@ -511,9 +511,7 @@ pub(super) fn clone_downstream_results(
         let mut progress = false;
         for idx in 0..orig_len {
             let matches_family = doc.result_sheets.get(idx).is_some_and(|rs| {
-                !rs.is_imported()
-                    && !id_map.contains_key(&rs.id)
-                    && rs.analysis.source_sheet_id.as_ref().is_some_and(|src| id_map.contains_key(src))
+                !rs.is_imported() && !id_map.contains_key(&rs.id) && rs.analysis.source_sheet_id.as_ref().is_some_and(|src| id_map.contains_key(src))
             });
             if !matches_family {
                 continue;

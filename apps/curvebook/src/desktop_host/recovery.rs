@@ -293,11 +293,7 @@ pub(super) fn clean_native_archive_path(session: &Session) -> Option<&Path> {
         return None;
     }
     let path = session.file_path()?;
-    if path.is_file() && path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("curvebook")) {
-        Some(path)
-    } else {
-        None
-    }
+    if path.is_file() && path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("curvebook")) { Some(path) } else { None }
 }
 
 /// Remove an isolated `instance-*` recovery directory after its lease has been cleanly released (`CB-1212`).

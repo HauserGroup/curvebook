@@ -714,8 +714,7 @@ impl CompiledDslModel {
         let mut traj = take_cached_ode_trajectory(self.model_id, ds_idx, t0, y0, params, x_tail);
         let side = if dir > 0.0 { &mut traj.pos } else { &mut traj.neg };
 
-        let already_missed_same =
-            matches!(first_lookup, CachedOdePointLookup::MissOnTrajectory { y0_bits } if y0_bits == y0.to_bits());
+        let already_missed_same = matches!(first_lookup, CachedOdePointLookup::MissOnTrajectory { y0_bits } if y0_bits == y0.to_bits());
         if !already_missed_same
             && !side.cached_points.is_empty()
             && let Some(cached) = side.lookup_point(t_end.to_bits())

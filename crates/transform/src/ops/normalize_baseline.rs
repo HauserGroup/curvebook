@@ -982,24 +982,15 @@ fn apply_baseline_mean_cv_row(
                         String::from("input mean is zero; baseline %CV is undefined and blanked")
                     });
                 } else {
-                    warnings.push_cell(row, col_title, "baseline %CV undefined; blanked", || {
-                        format!("baseline %CV undefined for baseline={b}")
-                    });
+                    warnings.push_cell(row, col_title, "baseline %CV undefined; blanked", || format!("baseline %CV undefined for baseline={b}"));
                 }
             }
         }
     }
 }
 
-fn apply_baseline_transform<F>(
-    cell: &mut Cell,
-    b_opt: Option<f64>,
-    row: usize,
-    col_title: &str,
-    label: &str,
-    warnings: &mut WarningAggregator,
-    op: F,
-) where
+fn apply_baseline_transform<F>(cell: &mut Cell, b_opt: Option<f64>, row: usize, col_title: &str, label: &str, warnings: &mut WarningAggregator, op: F)
+where
     F: FnOnce(f64, f64) -> Option<f64>,
 {
     let Some(v) = cell.value.finite_f64() else {
@@ -1017,9 +1008,7 @@ fn apply_baseline_transform<F>(
     } else {
         cell.value = CellValue::Empty;
         if !cell.excluded {
-            warnings.push_cell(row, col_title, "baseline operation undefined; blanked", || {
-                format!("baseline {label} undefined for baseline={b}")
-            });
+            warnings.push_cell(row, col_title, "baseline operation undefined; blanked", || format!("baseline {label} undefined for baseline={b}"));
         }
     }
 }

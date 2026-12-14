@@ -2,9 +2,9 @@
 //! dataset preview with Bezier subdivision and ear-clipping concave tessellation
 //! (`gui-layout-spec.md` §8.11B).
 
+use curvebook_chart::{ChartScene, compile_graph};
 #[cfg(test)]
 use curvebook_chart::{Path2D, PathCmd, PointPt};
-use curvebook_chart::{ChartScene, compile_graph};
 use curvebook_doc::{ColumnDesignHint, ErrorBarMetric, GraphKind, GraphSheet, SummaryMeasure, SurvivalDisplayMetric, TableKind};
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
@@ -516,9 +516,8 @@ pub(super) fn paint_cached_preview_scene(ui_painter: &egui::Painter, state: &mut
 
     let clipped = ui_painter.with_clip_rect(paper);
     if let Some(key) = tex_key
-        && let Some(tex_id) = ctx.data(|d| {
-            d.get_temp::<CachedCgtPreviewTexture>(cache_id).filter(|entry| entry.key == key).map(|entry| entry.texture.id())
-        })
+        && let Some(tex_id) =
+            ctx.data(|d| d.get_temp::<CachedCgtPreviewTexture>(cache_id).filter(|entry| entry.key == key).map(|entry| entry.texture.id()))
     {
         clipped.image(tex_id, paper, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), rgba_to_color32(Rgba8::WHITE));
     }

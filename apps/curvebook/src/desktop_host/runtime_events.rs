@@ -29,11 +29,11 @@ use super::file_ops::{
     session_from_loaded_project,
 };
 use super::recovery::{
-    BoxedJournalBackend, DEFAULT_RECOVERY_LOCK_TTL_MS, SeededJournalOpenSpec, abort_journal_lease_best_effort,
-    allocate_fresh_isolated_journal_dir, claim_isolated_journal_dir, clean_native_archive_path, current_epoch_ms, dir_has_active_lease,
-    dir_has_unrecovered_crash, format_concurrent_open_notice, format_recovery_failure_warning, is_recovery_lease_contention_message,
-    maybe_renew_journal_lease_periodically, open_dir_with_policy_safe_recovery, open_fresh_journal_for_seeded_session_with_options,
-    open_or_isolate_recovery_dir, paths_contain_equivalent, paths_equal, recovery_owner_for_window, session_has_document,
+    BoxedJournalBackend, DEFAULT_RECOVERY_LOCK_TTL_MS, SeededJournalOpenSpec, abort_journal_lease_best_effort, allocate_fresh_isolated_journal_dir,
+    claim_isolated_journal_dir, clean_native_archive_path, current_epoch_ms, dir_has_active_lease, dir_has_unrecovered_crash,
+    format_concurrent_open_notice, format_recovery_failure_warning, is_recovery_lease_contention_message, maybe_renew_journal_lease_periodically,
+    open_dir_with_policy_safe_recovery, open_fresh_journal_for_seeded_session_with_options, open_or_isolate_recovery_dir, paths_contain_equivalent,
+    paths_equal, recovery_owner_for_window, session_has_document,
 };
 use super::runtime::{CachedActiveLease, CachedConcurrentLeaseScan, DesktopHostRuntime, DirStamp, LockFileStamp};
 use super::session::{DesktopWindowSession, configure_app_overrides, is_pure_ui_command, resolve_path_identity};
@@ -568,8 +568,7 @@ impl DesktopHostRuntime {
 
         let recovered_unsaved_checkpoint = recovered_from_crash && session_has_document(app.session()) && app.session().file_path().is_none();
 
-        let initial_checkpoint_seq =
-            if recovery_journal.is_some() && !recovered_from_crash { Some(app.mutation_seq()) } else { None };
+        let initial_checkpoint_seq = if recovery_journal.is_some() && !recovered_from_crash { Some(app.mutation_seq()) } else { None };
 
         let mut win = DesktopWindowSession {
             id,
@@ -1153,9 +1152,8 @@ impl DesktopHostRuntime {
                 } else {
                     win.with_rollback_checkpoint(
                         |app| {
-                            let ui_res = dispatch_ui_command(app, &ui_command_id, &params)
-                                .map_err(DesktopHostError::InvalidInput)?
-                                .ok_or_else(|| {
+                            let ui_res =
+                                dispatch_ui_command(app, &ui_command_id, &params).map_err(DesktopHostError::InvalidInput)?.ok_or_else(|| {
                                     DesktopHostError::InvalidInput(format!("UI command `{ui_command_id}` is not registered in dispatcher"))
                                 })?;
                             app.sync_views();

@@ -371,11 +371,7 @@ pub(super) fn render_result_links_and_tab_bar(
     let locale = app.locale.as_str();
     let mutation_seq = app.mutation_seq();
     let (scoped_excluded, whole_source_excluded) = {
-        let hit = state
-            .scoped_excluded_counts_cache
-            .as_ref()
-            .filter(|(seq, _)| *seq == mutation_seq)
-            .and_then(|(_, map)| map.get(&rs.id).copied());
+        let hit = state.scoped_excluded_counts_cache.as_ref().filter(|(seq, _)| *seq == mutation_seq).and_then(|(_, map)| map.get(&rs.id).copied());
         if let Some(counts) = hit {
             counts
         } else {

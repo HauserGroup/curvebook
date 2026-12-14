@@ -448,8 +448,10 @@ pub(super) fn dispatch_ui_compact_letter_display(app: &mut UiApp, params: &Value
         let Some(gs) = doc.graph_sheet(&graph_id) else {
             return Err(format!("graph sheet `{}` not found", graph_id.as_str()));
         };
-        let is_cat_graph =
-            matches!(gs.spec.kind, curvebook_doc::GraphKind::Column | curvebook_doc::GraphKind::Grouped | curvebook_doc::GraphKind::MultipleVariables);
+        let is_cat_graph = matches!(
+            gs.spec.kind,
+            curvebook_doc::GraphKind::Column | curvebook_doc::GraphKind::Grouped | curvebook_doc::GraphKind::MultipleVariables
+        );
         if !is_cat_graph && !has_explicit {
             return Ok(json!({ "applied": false, "reason": "select a categorical graph (Column or Grouped) for Compact Letter Display" }));
         }
@@ -465,7 +467,10 @@ pub(super) fn dispatch_ui_compact_letter_display(app: &mut UiApp, params: &Value
                         .iter()
                         .find(|rs| {
                             rs.analysis.source_sheet_id.as_ref() == Some(&gs.spec.primary_source_sheet_id)
-                                && matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::OneWayAnova(_) | curvebook_doc::AnalysisKind::FactorialAnova(_))
+                                && matches!(
+                                    rs.analysis.kind,
+                                    curvebook_doc::AnalysisKind::OneWayAnova(_) | curvebook_doc::AnalysisKind::FactorialAnova(_)
+                                )
                         })
                         .map(|rs| rs.id.as_str().to_owned())
                 }),

@@ -47,7 +47,8 @@ fn v9_mean_sd_and_mean_sem_support_descriptive_stats_and_refuse_analyses_needing
         let mut xy = XyTable::new(mode, 1, 3).unwrap();
         xy.x_cells = vec![vec![Cell::number(0.0)], vec![Cell::number(1.0)], vec![Cell::number(2.0)]].into();
         xy.data_sets[0].cells =
-            vec![vec![Cell::number(2.0), Cell::number(0.2)], vec![Cell::number(4.0), Cell::number(0.4)], vec![Cell::number(2.0), Cell::number(0.2)]].into();
+            vec![vec![Cell::number(2.0), Cell::number(0.2)], vec![Cell::number(4.0), Cell::number(0.4)], vec![Cell::number(2.0), Cell::number(0.2)]]
+                .into();
         let xy_sheet = DataSheet::new("xy-no-n", "XY Summary", TableArchetype::Xy(xy)).unwrap();
         let xy_desc = AnalysisSpec::new("desc-xy", "xy-no-n", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
         let xy_res = run_analysis(&xy_sheet, &xy_desc).unwrap();

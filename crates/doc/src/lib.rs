@@ -115,7 +115,6 @@ pub use delimited::{
     default_missing_sentinels, encode_quoted_excluded_text, escape_quoted_active_text, format_linked_paste_tsv_cell, is_delimited_missing_sentinel,
     parse_delimited_field_cell, parse_delimited_token, scan_delimited, scan_delimited_borrowed,
 };
-pub use shared::SharedVec;
 pub use error::{
     CURRENT_SCHEMA_VERSION, ConfidenceLevel, DocError, MAX_DATA_SETS, MAX_DISPLAY_DECIMALS, MAX_PROJECT_CELL_TEXT_BYTES, MAX_PROJECT_CELLS,
     MAX_RESULT_TAB_CELLS, MAX_ROWS, MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, MAX_SUBCOLUMNS, MAX_TITLE_BYTES, SummaryPointError, ValidationMode,
@@ -181,6 +180,7 @@ pub use schema::{
     SchemaTypeSpec, any_of_schema, array_schema, bool_schema, const_integer_schema, const_string_schema, enum_schema, integer_schema, map_schema,
     null_schema, nullable_schema, number_schema, object_schema, one_of_schema, project_document_schema, ref_schema, string_schema,
 };
+pub use shared::SharedVec;
 
 pub(crate) const fn default_true() -> bool {
     true

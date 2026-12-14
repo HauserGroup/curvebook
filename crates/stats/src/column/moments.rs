@@ -464,11 +464,9 @@ pub(crate) fn summarize_column_with_sorted(
     let range = max - min;
     let (q1, median, q3) = match quantile_estimator {
         QuantileEstimator::HyndmanFanType6 => quartiles_hinge(sorted).ok_or(StatsError::EmptyInput)?,
-        QuantileEstimator::HarrellDavis => (
-            quantile_harrell_davis_sorted(sorted, 0.25)?,
-            quantile_harrell_davis_sorted(sorted, 0.5)?,
-            quantile_harrell_davis_sorted(sorted, 0.75)?,
-        ),
+        QuantileEstimator::HarrellDavis => {
+            (quantile_harrell_davis_sorted(sorted, 0.25)?, quantile_harrell_davis_sorted(sorted, 0.5)?, quantile_harrell_davis_sorted(sorted, 0.75)?)
+        }
     };
     let iqr = q3 - q1;
 

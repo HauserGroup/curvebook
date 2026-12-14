@@ -688,14 +688,8 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
         } else {
             Vec::new()
         };
-        let scan_ctx = BandScanContext {
-            left_samples: &left_samples,
-            right_samples: &right_samples,
-            x_hat,
-            scan_lo: band_lo,
-            scan_hi: band_hi,
-            y_scale,
-        };
+        let scan_ctx =
+            BandScanContext { left_samples: &left_samples, right_samples: &right_samples, x_hat, scan_lo: band_lo, scan_hi: band_hi, y_scale };
         let mean_lo_val = |_x: f64, sample: Option<(f64, f64)>| -> f64 {
             let Some((y, quad)) = sample else {
                 return f64::NAN;

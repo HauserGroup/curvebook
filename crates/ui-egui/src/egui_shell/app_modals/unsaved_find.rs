@@ -382,42 +382,43 @@ fn push_find_previous_on_active_sheet(app: &UiApp, state: &mut AppModalsEguiStat
     };
 
     let mut scratch = String::with_capacity(64);
-    let mut scan_row_rev = |r: usize, upper_excl: Option<(usize, bool, usize, usize)>, lower_incl: Option<(usize, bool, usize, usize)>| -> Option<MatchTarget> {
-        for c in (0..cols).rev() {
-            let subcols = col_subcols.get(c).copied().unwrap_or(1);
-            for s in (0..subcols).rev() {
-                let pos = (r, true, c, s);
-                if upper_excl.is_some_and(|u| pos >= u) || lower_incl.is_some_and(|l| pos < l) {
-                    continue;
-                }
-                let Some(cell) = ds.archetype.data_cell(curvebook_doc::CellCoord::new(r, c, s)) else {
-                    continue;
-                };
-                if cell_matches_find_previous(cell, query_cmp, match_case, match_entire_cell, can_match_num, &mut scratch) {
-                    return Some(MatchTarget::DataCell { coord: curvebook_tools::GridCellCoord::new(r, c, s) });
-                }
-            }
-        }
-        if !x_is_generated_seq {
-            let mut x_subcols = 0usize;
-            while ds.archetype.x_or_time_cell(r, x_subcols).is_some() {
-                x_subcols += 1;
-            }
-            for xs in (0..x_subcols).rev() {
-                let pos = (r, false, 0usize, xs);
-                if upper_excl.is_some_and(|u| pos >= u) || lower_incl.is_some_and(|l| pos < l) {
-                    continue;
-                }
-                let Some(cell) = ds.archetype.x_or_time_cell(r, xs) else {
-                    continue;
-                };
-                if cell_matches_find_previous(cell, query_cmp, match_case, match_entire_cell, can_match_num, &mut scratch) {
-                    return Some(MatchTarget::XCell { row: r, subcol: xs });
+    let mut scan_row_rev =
+        |r: usize, upper_excl: Option<(usize, bool, usize, usize)>, lower_incl: Option<(usize, bool, usize, usize)>| -> Option<MatchTarget> {
+            for c in (0..cols).rev() {
+                let subcols = col_subcols.get(c).copied().unwrap_or(1);
+                for s in (0..subcols).rev() {
+                    let pos = (r, true, c, s);
+                    if upper_excl.is_some_and(|u| pos >= u) || lower_incl.is_some_and(|l| pos < l) {
+                        continue;
+                    }
+                    let Some(cell) = ds.archetype.data_cell(curvebook_doc::CellCoord::new(r, c, s)) else {
+                        continue;
+                    };
+                    if cell_matches_find_previous(cell, query_cmp, match_case, match_entire_cell, can_match_num, &mut scratch) {
+                        return Some(MatchTarget::DataCell { coord: curvebook_tools::GridCellCoord::new(r, c, s) });
+                    }
                 }
             }
-        }
-        None
-    };
+            if !x_is_generated_seq {
+                let mut x_subcols = 0usize;
+                while ds.archetype.x_or_time_cell(r, x_subcols).is_some() {
+                    x_subcols += 1;
+                }
+                for xs in (0..x_subcols).rev() {
+                    let pos = (r, false, 0usize, xs);
+                    if upper_excl.is_some_and(|u| pos >= u) || lower_incl.is_some_and(|l| pos < l) {
+                        continue;
+                    }
+                    let Some(cell) = ds.archetype.x_or_time_cell(r, xs) else {
+                        continue;
+                    };
+                    if cell_matches_find_previous(cell, query_cmp, match_case, match_entire_cell, can_match_num, &mut scratch) {
+                        return Some(MatchTarget::XCell { row: r, subcol: xs });
+                    }
+                }
+            }
+            None
+        };
 
     let chosen = if let Some(cur) = cur_pos_key {
         let start_row = cur.0.min(rows - 1);

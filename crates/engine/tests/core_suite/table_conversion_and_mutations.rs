@@ -1295,7 +1295,8 @@ fn fa_x2_08_confidence_interval_cells_place_accurately_across_filter_decimate_un
             ],
         ],
         footnotes: Vec::new(),
-    }].into();
+    }]
+    .into();
     doc.add_result_sheet(r).unwrap();
     for (id, cols, rows) in [("dst-dec", 3, 6), ("dst-tr", 6, 3), ("dst-un", 6, 4)] {
         doc.add_data_sheet(DataSheet::new(id, id, TableArchetype::MultipleVariables(MultipleVariablesTable::new(cols, rows).unwrap())).unwrap())

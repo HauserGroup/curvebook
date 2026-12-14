@@ -431,13 +431,9 @@ pub fn render_fit_modal(
                         FitModalTab::Model => {
                             render_fit_model_tab(ctx, ui, FitModelTabCtx { spec, nl, param_names: &param_names }, state, tokens, meta, intents)
                         }
-                        FitModalTab::Compare => render_fit_compare_tab(
-                            ui,
-                            &FitCompareTabCtx { spec, nl, param_names: &param_names, locale },
-                            tokens,
-                            meta,
-                            intents,
-                        ),
+                        FitModalTab::Compare => {
+                            render_fit_compare_tab(ui, &FitCompareTabCtx { spec, nl, param_names: &param_names, locale }, tokens, meta, intents)
+                        }
                         FitModalTab::Constrain => render_fit_constrain_tab(ctx, ui, &tab_ctx, state, tokens, meta, intents),
                         FitModalTab::InitialValues => render_fit_initial_tab(ui, &tab_ctx, state, tokens, meta, intents),
                         FitModalTab::Range => render_fit_range_tab(ui, &tab_ctx, state, tokens, meta, intents),

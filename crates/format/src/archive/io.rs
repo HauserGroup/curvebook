@@ -457,20 +457,15 @@ pub fn ensure_existing_archive_not_newer_bytes(bytes: &[u8]) -> Result<(), Forma
     // Peek `manifest.json` first (`CB-1195`): every archive emitted by CurveBook stamps
     // `schema_version` in the tiny manifest, avoiding inflating and skip-parsing `document.json`.
     let mut saw_manifest_version = false;
-    match ZipArchive::visit_named_entries_streaming(
-        bytes,
-        &[(MANIFEST_PATH, MAX_MANIFEST_BYTES)],
-        MAX_ARCHIVE_UNCOMPRESSED_BYTES,
-        |_name, reader| {
-            if let Ok(peek) = serde_json::from_reader::<_, DocumentSchemaPeek>(BufReader::new(reader))
-                && let Some(version) = peek.schema_version.map(clamp_peek_schema_version)
-            {
-                ensure_schema_version_supported(version)?;
-                saw_manifest_version = true;
-            }
-            Ok(())
-        },
-    ) {
+    match ZipArchive::visit_named_entries_streaming(bytes, &[(MANIFEST_PATH, MAX_MANIFEST_BYTES)], MAX_ARCHIVE_UNCOMPRESSED_BYTES, |_name, reader| {
+        if let Ok(peek) = serde_json::from_reader::<_, DocumentSchemaPeek>(BufReader::new(reader))
+            && let Some(version) = peek.schema_version.map(clamp_peek_schema_version)
+        {
+            ensure_schema_version_supported(version)?;
+            saw_manifest_version = true;
+        }
+        Ok(())
+    }) {
         Ok(()) if saw_manifest_version => return Ok(()),
         Ok(()) => {}
         Err(zip_err) => return classify_overwrite_preflight_zip_err(bytes, zip_err),

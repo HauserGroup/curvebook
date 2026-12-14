@@ -131,14 +131,9 @@ pub(super) fn render_data_point_drill_back_studio(
                 );
                 ui.label(egui::RichText::new(pt.value_summary.as_str()).size(body).color(tokens.text_primary));
                 ui.label(
-                    egui::RichText::new(format!(
-                        "{}: ({:.1}, {:.1}) pt",
-                        tr(locale, "inspector.graph.tab.canvas"),
-                        pt.center_pt.x,
-                        pt.center_pt.y
-                    ))
-                    .size(tokens.metrics.font_ui_small_pt)
-                    .color(tokens.text_muted),
+                    egui::RichText::new(format!("{}: ({:.1}, {:.1}) pt", tr(locale, "inspector.graph.tab.canvas"), pt.center_pt.x, pt.center_pt.y))
+                        .size(tokens.metrics.font_ui_small_pt)
+                        .color(tokens.text_muted),
                 );
             }
             if !brushed_on_graph {

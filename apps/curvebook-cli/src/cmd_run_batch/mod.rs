@@ -290,27 +290,16 @@ pub fn run_batch(args: &[String]) -> Result<(), CliError> {
         // by per-command DAG propagation), with cooperative deadline cancellation (`CB-1117`, `CB-1213`).
         let path_policy = session.path_policy().clone();
         let mut doc = session.into_document();
-        let dirty_ids: Vec<curvebook_doc::SheetId> = doc
-            .result_sheets
-            .iter()
-            .filter(|res| matches!(res.status, curvebook_doc::ResultStatus::Dirty))
-            .map(|res| res.id.clone())
-            .collect();
+        let dirty_ids: Vec<curvebook_doc::SheetId> =
+            doc.result_sheets.iter().filter(|res| matches!(res.status, curvebook_doc::ResultStatus::Dirty)).map(|res| res.id.clone()).collect();
         if !dirty_ids.is_empty() {
             let _report = curvebook_engine::dag::recalculate_dirty_with_report_cancellable(&mut doc, &dirty_ids, Some(&budget.cancelled))?;
         }
         budget.check()?;
         ensure_no_failed_result_sheets(&doc)?;
 
-        let exported = execute_batch_exports(
-            &doc,
-            &path_policy,
-            &manifest.exports,
-            parsed.json,
-            &budget,
-            executed.retained_bytes,
-            &mut all_warnings,
-        )?;
+        let exported =
+            execute_batch_exports(&doc, &path_policy, &manifest.exports, parsed.json, &budget, executed.retained_bytes, &mut all_warnings)?;
         let warning_list = all_warnings.into_vec();
 
         if parsed.json {

@@ -248,9 +248,8 @@ impl TableArchetype {
     /// (`G10` single source of truth for import budget checks).
     #[must_use]
     pub fn allocated_cell_slots(&self) -> usize {
-        let dataset_slots: usize = self
-            .data_set_columns()
-            .map_or(0, |cols| cols.iter().map(|c| c.cells.len().saturating_mul(c.subcolumn_count())).sum());
+        let dataset_slots: usize =
+            self.data_set_columns().map_or(0, |cols| cols.iter().map(|c| c.cells.len().saturating_mul(c.subcolumn_count())).sum());
         match self {
             Self::Xy(t) => t.x_cells.len().saturating_mul(t.x_cells.first().map_or(0, Vec::len)).saturating_add(dataset_slots),
             Self::Survival(t) => t.times.len().saturating_add(dataset_slots),
@@ -605,7 +604,8 @@ mod shift_rows_tests {
         grp.row_titles = vec!["g0".into(), "g1".into(), "g2".into()];
         grp.row_numeric_spacing = Some(vec![Some(0.0), Some(15.0), Some(60.0)]);
         grp.data_sets[0].cells =
-            vec![vec![Cell::number(1.0), Cell::number(1.5)], vec![Cell::number(2.0), Cell::number(2.5)], vec![Cell::number(3.0), Cell::number(3.5)]].into();
+            vec![vec![Cell::number(1.0), Cell::number(1.5)], vec![Cell::number(2.0), Cell::number(2.5)], vec![Cell::number(3.0), Cell::number(3.5)]]
+                .into();
         let mut arch = TableArchetype::Grouped(grp);
         arch.permute_rows(&perm).unwrap();
         if let TableArchetype::Grouped(t) = arch {

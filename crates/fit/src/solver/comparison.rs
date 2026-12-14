@@ -673,11 +673,7 @@ pub fn compare_models_question(
 /// extras (Hougaard skewness, bands, curve overlays, unknown interpolation, homoscedasticity) and
 /// retains profile-likelihood CIs or residual diagnostics only when consumed by active
 /// identifiability or `prefer_well_defined_fit` flag rules (`CB-1234`, `CB-1235`).
-pub(crate) fn comparison_refit_config(
-    config: &SolverConfig,
-    prefer_well_defined_fit: bool,
-    flag_rules: Option<&FitFlagRules>,
-) -> SolverConfig {
+pub(crate) fn comparison_refit_config(config: &SolverConfig, prefer_well_defined_fit: bool, flag_rules: Option<&FitFlagRules>) -> SolverConfig {
     let mut cfg = config.clone();
     let has_identifiability_mode = cfg.identifiability_mode.is_some() || cfg.identify_unstable_parameters;
     let need_normality = prefer_well_defined_fit && flag_rules.is_some_and(|r| r.min_normality_p.is_some());

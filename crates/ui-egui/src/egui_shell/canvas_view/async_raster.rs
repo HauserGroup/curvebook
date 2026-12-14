@@ -397,7 +397,10 @@ pub(super) fn shift_rgba_pixels_in_place(rgba: &mut [u8], w: u32, h: u32, (dx, d
 /// enabled and only a whole-pixel pan occurred with identical scale, scene revision, and filter.
 ///
 /// Returns `Some((image, reused_pixels))` on success (`CB-1206`: zero full-frame clones).
-pub(super) fn render_viewport_with_pan_reuse(kept: &mut Option<KeptViewportFrame>, req: &ViewportPanRenderReq<'_>) -> Option<(Arc<RasterImage>, bool)> {
+pub(super) fn render_viewport_with_pan_reuse(
+    kept: &mut Option<KeptViewportFrame>,
+    req: &ViewportPanRenderReq<'_>,
+) -> Option<(Arc<RasterImage>, bool)> {
     let pan_plan = if req.may_copy
         && let Some(prev) = kept.as_ref()
         && prev.sheet_id == *req.sheet_id
@@ -854,9 +857,7 @@ pub(super) fn resolve_sheet_content_rev(ctx: &egui::Context, app: &UiApp, sheet_
 }
 
 fn estimate_scene_bytes(scene: &ChartScene) -> usize {
-    4096usize
-        .saturating_add(scene.primitives.len().saturating_mul(256))
-        .saturating_add(scene.plotted_points.len().saturating_mul(320))
+    4096usize.saturating_add(scene.primitives.len().saturating_mul(256)).saturating_add(scene.plotted_points.len().saturating_mul(320))
 }
 
 #[derive(Clone)]
@@ -912,16 +913,9 @@ impl CompiledSceneLruCache {
     }
 
     fn evict_to_budget(&mut self) {
-        while self.entries.len() > MAX_COMPILED_SCENE_CACHE
-            || (self.total_bytes > MAX_COMPILED_SCENE_CACHE_BYTES && self.entries.len() > 1)
-        {
+        while self.entries.len() > MAX_COMPILED_SCENE_CACHE || (self.total_bytes > MAX_COMPILED_SCENE_CACHE_BYTES && self.entries.len() > 1) {
             // Prefer evicting gallery-only entries before active canvas scenes (`CB-1207`).
-            let evict_idx = self
-                .entries
-                .iter()
-                .take(self.entries.len().saturating_sub(1))
-                .position(|(_, slot)| slot.gallery_only)
-                .unwrap_or(0);
+            let evict_idx = self.entries.iter().take(self.entries.len().saturating_sub(1)).position(|(_, slot)| slot.gallery_only).unwrap_or(0);
             let old = self.entries.remove(evict_idx);
             self.total_bytes = self.total_bytes.saturating_sub(old.1.estimated_bytes);
         }
@@ -992,19 +986,8 @@ fn resolve_cached_scene_entry_inner(ctx: &egui::Context, app: &UiApp, sheet_id: 
                     let colorbar_region = detect_colorbar_region(&entry.scene, &app.locale_preset);
                     let equation_hit_bounds = build_equation_hit_bounds(app.document(), sheet_id, &entry.scene);
                     let estimated_bytes = estimate_scene_bytes(&entry.scene);
-                    let upgraded = CachedCompiledScene {
-                        scene: entry.scene,
-                        point_index,
-                        cell_point_map,
-                        colorbar_region,
-                        equation_hit_bounds,
-                    };
-                    let slot = CachedSceneSlot {
-                        content_rev,
-                        estimated_bytes,
-                        gallery_only: false,
-                        value: CachedSceneValue::Ok(upgraded.clone()),
-                    };
+                    let upgraded = CachedCompiledScene { scene: entry.scene, point_index, cell_point_map, colorbar_region, equation_hit_bounds };
+                    let slot = CachedSceneSlot { content_rev, estimated_bytes, gallery_only: false, value: CachedSceneValue::Ok(upgraded.clone()) };
                     ctx.data_mut(|d| {
                         d.get_temp_mut_or_default::<CompiledSceneLruCache>(cache_id).insert(sheet_id.clone(), slot);
                     });
@@ -1031,13 +1014,7 @@ fn resolve_cached_scene_entry_inner(ctx: &egui::Context, app: &UiApp, sheet_id: 
                     build_equation_hit_bounds(app.document(), sheet_id, &compiled),
                 )
             };
-            let entry = CachedCompiledScene {
-                scene: compiled,
-                point_index,
-                cell_point_map,
-                colorbar_region,
-                equation_hit_bounds,
-            };
+            let entry = CachedCompiledScene { scene: compiled, point_index, cell_point_map, colorbar_region, equation_hit_bounds };
             let slot = CachedSceneSlot { content_rev, estimated_bytes, gallery_only, value: CachedSceneValue::Ok(entry.clone()) };
             ctx.data_mut(|d| {
                 d.get_temp_mut_or_default::<CompiledSceneLruCache>(cache_id).insert(sheet_id.clone(), slot);
@@ -1046,12 +1023,8 @@ fn resolve_cached_scene_entry_inner(ctx: &egui::Context, app: &UiApp, sheet_id: 
         }
         Err(err) => {
             // Cache failed compiles so over-budget layouts / invalid graphs are not recompiled every frame (`CB-1201`).
-            let slot = CachedSceneSlot {
-                content_rev,
-                estimated_bytes: 256,
-                gallery_only,
-                value: CachedSceneValue::Failed(Arc::from(err.to_string())),
-            };
+            let slot =
+                CachedSceneSlot { content_rev, estimated_bytes: 256, gallery_only, value: CachedSceneValue::Failed(Arc::from(err.to_string())) };
             ctx.data_mut(|d| {
                 d.get_temp_mut_or_default::<CompiledSceneLruCache>(cache_id).insert(sheet_id.clone(), slot);
             });
@@ -1276,7 +1249,14 @@ struct GalleryThumbLruCache {
 }
 
 impl GalleryThumbLruCache {
-    fn get_and_touch_for_bounds(&mut self, sheet_id: &SheetId, content_rev: u64, bounds: Rect, ppp: f32, filter_slug: &str) -> Option<GalleryThumbSlotMeta> {
+    fn get_and_touch_for_bounds(
+        &mut self,
+        sheet_id: &SheetId,
+        content_rev: u64,
+        bounds: Rect,
+        ppp: f32,
+        filter_slug: &str,
+    ) -> Option<GalleryThumbSlotMeta> {
         let pos = self.entries.iter().position(|(sid, _, _)| sid == sheet_id)?;
         let meta = &self.entries[pos].1;
         if meta.content_rev != content_rev || meta.filter_slug != filter_slug {
@@ -1297,10 +1277,7 @@ impl GalleryThumbLruCache {
     }
 
     fn get_stale_texture(&self, sheet_id: &SheetId) -> Option<egui::TextureId> {
-        self.entries
-            .iter()
-            .find(|(sid, meta, handle)| sid == sheet_id && !meta.failed && handle.is_some())
-            .map(|(_, meta, _)| meta.tex_id)
+        self.entries.iter().find(|(sid, meta, handle)| sid == sheet_id && !meta.failed && handle.is_some()).map(|(_, meta, _)| meta.tex_id)
     }
 
     fn take_existing_handle(&mut self, sheet_id: &SheetId) -> Option<egui::TextureHandle> {
@@ -1403,8 +1380,7 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
     // Fast path: if the gallery texture is already valid for `content_rev`, paint it directly
     // without compiling or pinning a full `ChartScene` (`CB-1202`, `CB-1207`).
     let cached_hit = ui.ctx().data_mut(|d| {
-        d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_cache_id)
-            .get_and_touch_for_bounds(sheet_id, content_rev, rect, ppp, &filter_slug)
+        d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_cache_id).get_and_touch_for_bounds(sheet_id, content_rev, rect, ppp, &filter_slug)
     });
     if let Some(ref entry) = cached_hit
         && !entry.failed

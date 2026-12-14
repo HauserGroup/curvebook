@@ -181,12 +181,7 @@ fn render_scene_with_affine(
                         match_opaque_filled_stroked_circle(path, *fill, *stroke, view, stroke_scale)
                     {
                         let pad = r_px + 0.5 * width_px + 1.5;
-                        let circle_bounds = ClipRectPx {
-                            min_x: center.x - pad,
-                            min_y: center.y - pad,
-                            max_x: center.x + pad,
-                            max_y: center.y + pad,
-                        };
+                        let circle_bounds = ClipRectPx { min_x: center.x - pad, min_y: center.y - pad, max_x: center.x + pad, max_y: center.y + pad };
                         if circle_bounds.intersects(effective_clip) {
                             if !circle_batch.can_append(fp_col, sp_col, effective_clip) {
                                 circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);

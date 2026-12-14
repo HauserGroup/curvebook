@@ -373,12 +373,9 @@ mod tests {
         apply_preview_filter_rgba(&mut normal, CanvasPreviewFilter::Normal);
         assert_eq!(normal, pixels);
 
-        for filter in [
-            CanvasPreviewFilter::Deuteranopia,
-            CanvasPreviewFilter::Protanopia,
-            CanvasPreviewFilter::Tritanopia,
-            CanvasPreviewFilter::GrayscalePrint,
-        ] {
+        for filter in
+            [CanvasPreviewFilter::Deuteranopia, CanvasPreviewFilter::Protanopia, CanvasPreviewFilter::Tritanopia, CanvasPreviewFilter::GrayscalePrint]
+        {
             let mut got = pixels.clone();
             apply_preview_filter_rgba(&mut got, filter);
             for (src, dst) in pixels.as_chunks::<4>().0.iter().zip(got.as_chunks::<4>().0.iter()) {

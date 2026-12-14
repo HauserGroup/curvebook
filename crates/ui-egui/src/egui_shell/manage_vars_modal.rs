@@ -104,9 +104,7 @@ fn cached_missing_counts(state: &mut ManageVarsModalEguiState, sheet: ManageVars
     {
         return std::sync::Arc::clone(counts);
     }
-    let counts = std::sync::Arc::new(
-        sheet.mv.variables.iter().map(|var| var.cells.iter().filter(|c| c.is_empty() || c.excluded).count()).collect(),
-    );
+    let counts = std::sync::Arc::new(sheet.mv.variables.iter().map(|var| var.cells.iter().filter(|c| c.is_empty() || c.excluded).count()).collect());
     state.missing_counts_cache = Some((sheet.ds.id.clone(), sheet.mutation_seq, std::sync::Arc::clone(&counts)));
     counts
 }
@@ -535,10 +533,11 @@ fn render_master_pane(
         .map(|(idx, _)| idx)
         .collect();
 
-    egui::ScrollArea::vertical()
-        .id_salt("mv_vars_master_list")
-        .auto_shrink([false, false])
-        .show_rows(ui, 24.0, filtered_indices.len(), |ui, row_range| {
+    egui::ScrollArea::vertical().id_salt("mv_vars_master_list").auto_shrink([false, false]).show_rows(
+        ui,
+        24.0,
+        filtered_indices.len(),
+        |ui, row_range| {
             for &idx in &filtered_indices[row_range] {
                 let Some(var) = mv.variables.get(idx) else {
                     continue;
@@ -572,7 +571,8 @@ fn render_master_pane(
                     intents.push(UiIntent::SelectManageVarColumn { sheet_id: ds.id.clone(), column: idx });
                 }
             }
-        });
+        },
+    );
 }
 
 fn render_detail_pane(

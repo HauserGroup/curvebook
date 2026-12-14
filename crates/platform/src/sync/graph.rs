@@ -378,12 +378,7 @@ pub(super) fn release_hold(lock_id: LockId, is_long_job: bool) {
     });
 }
 
-fn try_fast_on_slot<G>(
-    slot: &ThreadSlot,
-    core: &SyncCore,
-    opts: AcquireOptions,
-    try_raw: &mut impl FnMut() -> RawTryResult<G>,
-) -> FastAttempt<G> {
+fn try_fast_on_slot<G>(slot: &ThreadSlot, core: &SyncCore, opts: AcquireOptions, try_raw: &mut impl FnMut() -> RawTryResult<G>) -> FastAttempt<G> {
     let mut holds = slot.holds.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let has_waiting_writer = core.waiting_writers.load(Ordering::Acquire) > 0;
     if let Some(err) = check_self_reentry_locked(&holds, core.slot.id, &core.name, &slot.label, opts.mode, false, has_waiting_writer) {

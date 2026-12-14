@@ -373,9 +373,7 @@ impl FormulaContext for MathColumnEnv<'_> {
     fn column_values(&self, col_idx: usize) -> Option<Vec<FormulaValue>> {
         match col_idx {
             0 => Some(self.vals.iter().map(|v| v.map_or(FormulaValue::Missing, FormulaValue::from_f64)).collect()),
-            1 if !self.is_x_axis => {
-                self.x_vals.map(|xs| xs.iter().map(|v| v.map_or(FormulaValue::Missing, FormulaValue::from_f64)).collect())
-            }
+            1 if !self.is_x_axis => self.x_vals.map(|xs| xs.iter().map(|v| v.map_or(FormulaValue::Missing, FormulaValue::from_f64)).collect()),
             _ => None,
         }
     }
@@ -1143,12 +1141,9 @@ impl MathTransformState<'_> {
                 omitted = true;
             }
             if omitted {
-                self.warnings.push_cell(
-                    loc.row_idx,
-                    loc.col_title,
-                    "error/CI subcolumns omitted under AsymmetricCiTransformPolicy::Omit",
-                    || String::from("error/CI subcolumns omitted under AsymmetricCiTransformPolicy::Omit"),
-                );
+                self.warnings.push_cell(loc.row_idx, loc.col_title, "error/CI subcolumns omitted under AsymmetricCiTransformPolicy::Omit", || {
+                    String::from("error/CI subcolumns omitted under AsymmetricCiTransformPolicy::Omit")
+                });
             }
             return false;
         }
@@ -1332,12 +1327,9 @@ impl MathTransformState<'_> {
                     _ => None,
                 };
                 if (!low_excluded && low_in.is_some() && out_lo.is_none()) || (!high_excluded && high_in.is_some() && out_hi.is_none()) {
-                    self.warnings.push_cell(
-                        loc.row_idx,
-                        loc.col_title,
-                        "derivative outside transform domain; error bounds blanked",
-                        || String::from("derivative outside transform domain; error bounds blanked"),
-                    );
+                    self.warnings.push_cell(loc.row_idx, loc.col_title, "derivative outside transform domain; error bounds blanked", || {
+                        String::from("derivative outside transform domain; error bounds blanked")
+                    });
                 }
                 c1.value = out_lo.map_or(CellValue::Empty, CellValue::Number);
                 c2.value = out_hi.map_or(CellValue::Empty, CellValue::Number);
@@ -1352,12 +1344,9 @@ impl MathTransformState<'_> {
                     c1.value = CellValue::Empty;
                     c2.value = CellValue::Empty;
                     if (!low_excluded && lo_failed) || (!high_excluded && hi_failed) {
-                        self.warnings.push_cell(
-                            loc.row_idx,
-                            loc.col_title,
-                            "error endpoint outside transform domain; error bounds blanked",
-                            || String::from("error endpoint outside transform domain; error bounds blanked"),
-                        );
+                        self.warnings.push_cell(loc.row_idx, loc.col_title, "error endpoint outside transform domain; error bounds blanked", || {
+                            String::from("error endpoint outside transform domain; error bounds blanked")
+                        });
                     }
                     return false;
                 }

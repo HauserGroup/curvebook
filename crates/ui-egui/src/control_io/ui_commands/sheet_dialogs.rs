@@ -570,7 +570,8 @@ pub(super) fn dispatch_ui_embedded_object_format_open(app: &mut UiApp, params: &
     if !opened {
         return Err(UiError::NotFound(format!("failed opening {dialog_name} on `{}` index {idx}", sheet_id.as_str())));
     }
-    let is_layout = if want_image { app.shell.canvas_dialogs.format_image.is_layout } else { app.shell.canvas_dialogs.format_embedded_table.is_layout };
+    let is_layout =
+        if want_image { app.shell.canvas_dialogs.format_image.is_layout } else { app.shell.canvas_dialogs.format_embedded_table.is_layout };
     Ok(json!({ "dialog": dialog_name, "sheet_id": sheet_id.as_str(), "target_index": idx, "is_layout": is_layout }))
 }
 
@@ -873,11 +874,13 @@ pub(super) fn dispatch_ui_insert_col_or_rows_open(app: &mut UiApp, params: &Valu
         let doc = app.session.document();
         let sheet_id = match resolve_sheet_id_param(params).map_err(UiError::InvalidParam)? {
             Some(id) => id,
-            None => match doc.active_sheet_id.clone().filter(|id| doc.data_sheet(id).is_some()).or_else(|| doc.data_sheets.first().map(|s| s.id.clone()))
-            {
-                Some(id) => id,
-                None => return Ok(json!({ "applied": false, "reason": "no data sheet available" })),
-            },
+            None => {
+                match doc.active_sheet_id.clone().filter(|id| doc.data_sheet(id).is_some()).or_else(|| doc.data_sheets.first().map(|s| s.id.clone()))
+                {
+                    Some(id) => id,
+                    None => return Ok(json!({ "applied": false, "reason": "no data sheet available" })),
+                }
+            }
         };
         let default_column = params.get("column").and_then(Value::as_bool).unwrap_or(false);
         let active_cell = app.shell.grid.active_cell_for_sheet(&sheet_id);

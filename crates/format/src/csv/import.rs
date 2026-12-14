@@ -327,7 +327,8 @@ pub fn import_csv_sheets_with_filter(
         return Ok(CsvMultiImportResult { sheets, info_sheet: final_info, warnings });
     }
 
-    let import_ctx = CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode: None, opts: &parse_opts, max_cells: MAX_IMPORT_CELLS };
+    let import_ctx =
+        CsvImportContext { target_kind, subcolumn_mode, explicit_x_subcolumn_mode: None, opts: &parse_opts, max_cells: MAX_IMPORT_CELLS };
     let mut ds = if let Some(ref rm) = filter.row_match {
         let rel_col = rm
             .column
@@ -543,10 +544,7 @@ impl TabularGridSource for CsvGridSource<'_> {
     }
 
     fn label_at(&self, row: usize, col: usize) -> Option<String> {
-        self.data_rows
-            .get(row.saturating_mul(self.step))
-            .and_then(|rec| rec.get(col))
-            .map(|f| strip_csv_formula_guard_str(&f.text).to_owned())
+        self.data_rows.get(row.saturating_mul(self.step)).and_then(|rec| rec.get(col)).map(|f| strip_csv_formula_guard_str(&f.text).to_owned())
     }
 
     fn check_cell_budget(&self, total_cells: usize) -> Result<(), FormatError> {

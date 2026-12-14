@@ -612,10 +612,7 @@ pub(crate) fn subset_archetype_rows(arch: &TableArchetype, indices: &[usize]) ->
             row_factor_title: t.row_factor_title.clone(),
             column_factor_title: t.column_factor_title.clone(),
             row_titles: retain_strings(&t.row_titles, indices),
-            row_numeric_spacing: t
-                .row_numeric_spacing
-                .as_ref()
-                .map(|spacing| indices.iter().map(|&r| spacing.get(r).copied().flatten()).collect()),
+            row_numeric_spacing: t.row_numeric_spacing.as_ref().map(|spacing| indices.iter().map(|&r| spacing.get(r).copied().flatten()).collect()),
             subcolumn_mode: t.subcolumn_mode,
             replicate_stacking: t.replicate_stacking,
             three_way_grouping: t.three_way_grouping.clone(),
@@ -673,12 +670,7 @@ pub(crate) fn subset_archetype_rows(arch: &TableArchetype, indices: &[usize]) ->
     }
 }
 
-pub(crate) fn clone_sheet_subset_rows(
-    source: &DataSheet,
-    id: SheetId,
-    title: String,
-    indices: &[usize],
-) -> Result<DataSheet, TransformError> {
+pub(crate) fn clone_sheet_subset_rows(source: &DataSheet, id: SheetId, title: String, indices: &[usize]) -> Result<DataSheet, TransformError> {
     let archetype = subset_archetype_rows(&source.archetype, indices)?;
     let mut out = DataSheet::new(id, title, archetype)?;
     out.frozen = false;

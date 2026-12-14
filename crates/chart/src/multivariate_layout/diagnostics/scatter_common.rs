@@ -6,9 +6,7 @@ use curvebook_text::RichText;
 
 use super::DiagPoint;
 use crate::markers::emit_marker;
-use crate::scene::{
-    ChartError, ChartScene, ChartWarning, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor,
-};
+use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor};
 use crate::survival_cat::{PlotMarginConfig, SegmentedFrameSpec, draw_empty_open_frame, layout_and_render_segmented_chrome, path_line, path_move};
 use crate::xy::SegmentedAxis;
 
@@ -90,9 +88,7 @@ pub(super) fn emit_overridden_diag_point_lazy(
         return false;
     };
     emit_marker(&mut scene.primitives, center_pt, &marker, Some(scene.plot_rect_pt));
-    scene.push_plotted_point(center_pt, (marker.size_pt * 0.5).max(3.0), || {
-        (pt.source.clone(), pt.series_label.clone(), build_summary())
-    });
+    scene.push_plotted_point(center_pt, (marker.size_pt * 0.5).max(3.0), || (pt.source.clone(), pt.series_label.clone(), build_summary()));
     true
 }
 

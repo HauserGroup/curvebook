@@ -1160,9 +1160,7 @@ fn restrict_probe_calculated_columns(probe: &mut DataSheet, target_col: usize) {
                 }
                 curvebook_transform::DependencyTarget::ColumnName(name) => {
                     for (idx, candidate) in mv.variables.iter().enumerate() {
-                        if candidate.title.eq_ignore_ascii_case(&name)
-                            || curvebook_doc::default_column_label(idx).eq_ignore_ascii_case(&name)
-                        {
+                        if candidate.title.eq_ignore_ascii_case(&name) || curvebook_doc::default_column_label(idx).eq_ignore_ascii_case(&name) {
                             stack.push(idx);
                         }
                     }

@@ -1832,11 +1832,7 @@ fn unstack_mv_to_column(
         &MvPivotOptions::default(),
         CoordFilter::Only(acc.tracked),
     )?;
-    Ok(merge_mv_pivot_into_built(
-        acc,
-        vec![String::from("Unstacked tidy (Group, Value) pairs into Column data sets")],
-        pivot_out,
-    ))
+    Ok(merge_mv_pivot_into_built(acc, vec![String::from("Unstacked tidy (Group, Value) pairs into Column data sets")], pivot_out))
 }
 
 // ============================================================================
