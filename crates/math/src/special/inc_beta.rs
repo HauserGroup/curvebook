@@ -14,7 +14,8 @@
 
 use crate::SafeClamp;
 use crate::error::MathError;
-use crate::roots::safeguarded_halley_step;
+use crate::ln_one_minus_exp;
+use crate::roots::{LogSpaceSolveConfig, solve_monotone_log_space};
 use crate::special::erf::{erfc, erfcx, exp_neg_sq, norm_isf_raw};
 use crate::special::gamma::{aln1p_minus_arg, deviance_bd0, ln_beta, ln_gamma, stirling_err};
 use crate::special::inc_gamma::{ln_reg_gamma_p, ln_reg_gamma_q, reg_gamma_p, reg_gamma_q, reg_gamma_q_inv};
@@ -23,16 +24,6 @@ use crate::special::work_budget::{WORK_BUDGET_ALGORITHM, charge_math_work_step};
 const MAX_BETA_CF_ITERS: usize = 20_000;
 const MAX_BETA_INV_ITERS: usize = 64;
 const MIN_LN_X: f64 = -740.0;
-
-fn ln_one_minus_exp(ln_val: f64) -> f64 {
-    if ln_val >= 0.0 {
-        f64::NEG_INFINITY
-    } else if ln_val > -std::f64::consts::LN_2 {
-        (-ln_val.exp_m1()).ln()
-    } else {
-        (-ln_val.exp()).ln_1p()
-    }
-}
 
 fn validate_beta_params(a: f64, b: f64) -> Result<(), MathError> {
     if !a.is_finite() || a <= 0.0 {
@@ -553,126 +544,22 @@ fn solve_beta_for_smaller_prob(a: f64, b: f64, p: f64, q: f64) -> Result<(f64, f
     if solve_for_y { Ok((1.0 - t, t)) } else { Ok((t, 1.0 - t)) }
 }
 
-fn polish_beta_log_root(a: f64, b: f64, t_init: f64, mut t_lo: f64, mut t_hi: f64, target: BetaTarget) -> Result<f64, MathError> {
-    if !t_init.is_finite() || t_init <= 0.0 {
-        return Err(MathError::NotConverged { algorithm: "solve_beta_log_space", iterations: MAX_BETA_INV_ITERS });
-    }
-    if t_init < f64::MIN_POSITIVE || !t_lo.is_finite() || !t_hi.is_finite() || t_lo >= t_hi {
-        return Ok(t_init);
-    }
-    let mut t = t_init.clamp_or_lo(t_lo, t_hi);
-    for _ in 0..4 {
-        charge_math_work_step()?;
-        let (fx, df_dw, d2_dw) = eval_beta_w_objective(a, b, t, target)?;
-        if fx == 0.0 {
-            return Ok(t);
-        }
-        if target.is_below_root(fx) {
-            t_lo = t_lo.max(t);
-        } else {
-            t_hi = t_hi.min(t);
-        }
-        if !df_dw.is_finite() || df_dw.abs() <= f64::MIN_POSITIVE {
-            break;
-        }
-        let rel_newton = fx / df_dw;
-        let denom = (1.0 - 0.5 * rel_newton * (d2_dw - 1.0)).clamp_or_lo(0.2, 5.0);
-        let step = t * (rel_newton / denom);
-        let cand = t - step;
-        if !cand.is_finite() || cand <= t_lo || cand >= t_hi {
-            break;
-        }
-        if step.abs() <= 1.5 * f64::EPSILON * cand {
-            return Ok(cand);
-        }
-        t = cand;
-    }
-    Ok(t)
-}
-
 /// Tail-safe log-quantile solver parameterized in `w = ln(t) <= ln(0.5)` for whichever of
 /// `t = x` (`x <= 0.5`) or `t = y = 1 - x` (`y < 0.5`) is smaller, avoiding both `1 - x`
 /// cancellation and sub-`f64` midpoint false positives.
 fn solve_beta_log_space(a: f64, b: f64, w_guess: f64, target: BetaTarget) -> Result<f64, MathError> {
-    let w_top = (0.5_f64).ln();
-    let mut w_lo = MIN_LN_X;
-    let mut w_hi = w_top;
-    let t_min = w_lo.exp();
-    let (f_lo, _, _) = eval_beta_w_objective(a, b, t_min, target)?;
-    if f_lo == 0.0 {
-        return Ok(t_min);
-    }
-    if !target.is_below_root(f_lo) {
-        // Root lies strictly below `t_min = exp(MIN_LN_X)`: check the smallest positive subnormal
-        // `f64::from_bits(1)` (~4.94e-324). If even that is past the root, `t` underflows to 0.0
-        // (giving `x = 0.0` or `x = 1.0` in binary64); otherwise bisect the exact subnormal range.
-        let t_sub = f64::from_bits(1);
-        let (f_sub, _, _) = eval_beta_w_objective(a, b, t_sub, target)?;
-        if f_sub == 0.0 {
-            return Ok(t_sub);
-        }
-        if !target.is_below_root(f_sub) {
-            return Ok(0.0);
-        }
-        let mut lo_bits = 1_u64;
-        let mut hi_bits = t_min.to_bits();
-        while hi_bits.saturating_sub(lo_bits) > 1 {
-            charge_math_work_step()?;
-            let mid_bits = lo_bits + (hi_bits - lo_bits) / 2;
-            let t_mid = f64::from_bits(mid_bits);
-            let (f_mid, _, _) = eval_beta_w_objective(a, b, t_mid, target)?;
-            if f_mid == 0.0 {
-                return Ok(t_mid);
-            }
-            if target.is_below_root(f_mid) {
-                lo_bits = mid_bits;
-            } else {
-                hi_bits = mid_bits;
-            }
-        }
-        let t_lo_s = f64::from_bits(lo_bits);
-        let t_hi_s = f64::from_bits(hi_bits);
-        let (fl, _, _) = eval_beta_w_objective(a, b, t_lo_s, target)?;
-        let (fh, _, _) = eval_beta_w_objective(a, b, t_hi_s, target)?;
-        return Ok(if fl.abs() <= fh.abs() { t_lo_s } else { t_hi_s });
-    }
-
-    let mut w = if w_guess.is_finite() && w_guess > w_lo && w_guess < w_hi { w_guess } else { 0.5 * (w_lo + w_hi) };
-    let t_of_w = |w_val: f64| if w_val >= w_top { 0.5 } else { w_val.exp() };
-
-    for _ in 0..MAX_BETA_INV_ITERS {
-        charge_math_work_step()?;
-        let t = t_of_w(w);
-        if !t.is_finite() || t <= 0.0 {
-            return Err(MathError::NotConverged { algorithm: "solve_beta_log_space", iterations: MAX_BETA_INV_ITERS });
-        }
-        let (fx, df_dw, d2_dw) = eval_beta_w_objective(a, b, t, target)?;
-        if fx == 0.0 {
-            return Ok(t);
-        }
-        if target.is_below_root(fx) {
-            w_lo = w_lo.max(w);
-        } else {
-            w_hi = w_hi.min(w);
-        }
-        if (w_hi - w_lo) <= 2.0 * f64::EPSILON * w.abs().max(1.0) {
-            let w_mid = 0.5 * (w_lo + w_hi);
-            return polish_beta_log_root(a, b, t_of_w(w_mid), t_of_w(w_lo), t_of_w(w_hi), target);
-        }
-        let mut next_w = safeguarded_halley_step(w, fx, df_dw, d2_dw, w_lo, w_hi);
-        let used_halley = next_w > w_lo && next_w < w_hi;
-        if !used_halley {
-            next_w = 0.5 * (w_lo + w_hi);
-            if next_w <= w_lo || next_w >= w_hi {
-                return polish_beta_log_root(a, b, t_of_w(next_w), t_of_w(w_lo), t_of_w(w_hi), target);
-            }
-        } else if (next_w - w).abs() <= 1.5 * f64::EPSILON * next_w.abs().max(1.0) {
-            return polish_beta_log_root(a, b, t_of_w(next_w), t_of_w(w_lo), t_of_w(w_hi), target);
-        }
-        w = next_w;
-    }
-
-    Err(MathError::NotConverged { algorithm: "solve_beta_log_space", iterations: MAX_BETA_INV_ITERS })
+    solve_monotone_log_space(
+        LogSpaceSolveConfig {
+            w_lo: MIN_LN_X,
+            w_hi: (0.5_f64).ln(),
+            t_top: 0.5,
+            w_guess,
+            max_iters: MAX_BETA_INV_ITERS,
+            algorithm: "solve_beta_log_space",
+        },
+        |t| eval_beta_w_objective(a, b, t, target),
+        |fx| target.is_below_root(fx),
+    )
 }
 
 #[cfg(test)]

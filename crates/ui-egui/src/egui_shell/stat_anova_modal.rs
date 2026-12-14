@@ -22,7 +22,7 @@ use crate::inspect::ZLayer;
 use crate::modal_predicates::{
     ControlEnablement, evaluate_dialog_button_for_app, is_reml_mixed_effects_active, r1_paired_or_matched_allowed, r1_repeated_measures_tab,
     r1_sphericity_or_reml_control, r1b_post_hoc_option_enabled, r1b_sphericity_correction, r2_assume_gaussian_allowed, r2_one_way_lognormal_allowed,
-    r3_control_column_picker, r9_pvalue_precision_spinner, source_table_shape,
+    r3_control_column_picker, source_table_shape,
 };
 
 use super::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec};
@@ -579,7 +579,10 @@ fn render_design_controls_left(
     reml_active: bool,
     intents: &mut PendingUiIntents,
 ) {
-    form.section_title(tr(rc.locale, "stat_params.section.datasets"));
+    form.section_title_with_tooltip(
+        tr(rc.locale, "stat_params.section.datasets"),
+        "Select which data columns (groups) are included in this statistical test.",
+    );
     let is_lognormal =
         matches!(rc.anova.method, OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelchBf | OneWayMethod::LognormalRepeatedMeasures { .. });
     let src_id = rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
@@ -654,7 +657,10 @@ fn render_design_controls_left(
     }
 
     form.ui.add_space(8.0);
-    form.section_title(tr(rc.locale, "stat_params.tab.multiple_comparisons"));
+    form.section_title_with_tooltip(
+        tr(rc.locale, "stat_params.tab.multiple_comparisons"),
+        "Choose which pairs of groups to compare and how to adjust p-values for multiple testing.",
+    );
     render_multiplicity_dropdown(form, rc, reml_active, "anova_tab1_mult", intents);
 
     if let Some((_, wid)) = form.radio_grid(
@@ -674,24 +680,16 @@ fn render_design_controls_left(
 }
 
 fn render_design_right_pane(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, reml_active: bool, intents: &mut PendingUiIntents) {
-    form.section_title(tr(rc.locale, "stat_params.section.schematic"));
+    form.section_title_with_tooltip(
+        tr(rc.locale, "stat_params.section.schematic"),
+        "Visual summary of the selected experimental design, factors, and matching structure.",
+    );
     draw_experimental_design_schematic(form, rc, reml_active, intents);
 
     form.ui.add_space(8.0);
-    let titles = column_titles_for_draft(rc.doc, rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref()));
+    let source_sheet_id = rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
     let selected_sets = rc.ep.draft.as_ref().map_or(&[][..], |d| d.selected_data_sets.as_slice());
-    let items = std::iter::once(CheckItem::new("edit.dataset.all", "All Data Sets / Columns", selected_sets.is_empty(), None)).chain(
-        titles.iter().enumerate().map(|(idx, col_name)| {
-            CheckItem::new(format!("edit.dataset.{idx}"), col_name.as_str(), selected_sets.is_empty() || selected_sets.contains(&idx), Some(idx))
-        }),
-    );
-    form.check_list(items, |choice| {
-        let intent = match choice {
-            None => super::StatParamsIntent::SelectAllDatasets,
-            Some(idx) => super::StatParamsIntent::ToggleDataset { idx },
-        };
-        intents.push(UiIntent::StatParams(intent));
-    });
+    super::stats_modals::render_dataset_checklist_with_title(form, rc.doc, source_sheet_id, selected_sets, false, intents);
 }
 
 fn draw_experimental_design_schematic(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, reml_active: bool, intents: &mut PendingUiIntents) {
@@ -777,7 +775,10 @@ fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, in
         OneWayMethod::RepeatedMeasures { geisser_greenhouse: false } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false }
     );
 
-    form.section_title("Repeated-Measures Sphericity & Mixed-Effects REML");
+    form.section_title_with_tooltip(
+        "Repeated-Measures Sphericity & Mixed-Effects REML",
+        "Control sphericity correction (Geisser-Greenhouse) or REML mixed-effects modeling for repeated measures and missing values.",
+    );
     if form.modal_checkbox(
         "edit.sphericity.geisser_greenhouse",
         "Apply Greenhouse\u{2013}Geisser sphericity correction (epsilon)",
@@ -906,11 +907,12 @@ fn render_tab_multiple_comparisons(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>,
 
         card.ui.add_space(m.space_xs);
         let secondary_modified = usize::from(is_non_default_secondary_post_hoc_method(mult.method));
-        if card.modal_disclosure(
+        if card.modal_disclosure_with_tooltip(
             "edit.post_hoc.more_toggle",
             tr(rc.locale, "stat_params.post_hoc.more_methods"),
             state.more_post_hoc_open,
             secondary_modified,
+            "Show additional multiplicity correction methods (Bonferroni, Holm, Sidak, Scheffe, Fisher LSD, and FDR).",
         ) {
             state.more_post_hoc_open = !state.more_post_hoc_open;
         }
@@ -1151,37 +1153,16 @@ fn render_tab_options(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, _state: &mut
     form.ui.add_space(m.space_md);
     super::ui_kit::settings_card(form.ui, tokens, Some("P-Value Display Formatting"), |ui| {
         let mut card = FormCtx::modal(ui, tokens, meta);
-        if let Some(slug) = card.segmented_row([
-            SegmentItem::new("edit.pval.four_decimal", "0.0001", "four_decimal", matches!(rc.spec_p_fmt, PValueFormat::FourDecimal)),
-            SegmentItem::new("edit.pval.apa", "APA", "apa", matches!(rc.spec_p_fmt, PValueFormat::Apa)),
-            SegmentItem::new("edit.pval.nejm", "NEJM", "nejm", matches!(rc.spec_p_fmt, PValueFormat::Nejm)),
-            SegmentItem::new("edit.pval.custom", "Custom", "custom", matches!(rc.spec_p_fmt, PValueFormat::Custom { .. })),
-        ]) {
-            intents.push(UiIntent::StatParams(super::StatParamsIntent::SetPValueFormat { slug: slug.to_owned() }));
-        }
-
-        let digits = match rc.spec_p_fmt {
-            PValueFormat::FourDecimal => 4,
-            PValueFormat::Apa | PValueFormat::Nejm => 3,
-            PValueFormat::Custom { decimals, .. } => decimals,
-        };
-        let r9_en = r9_pvalue_precision_spinner(&rc.spec_p_fmt);
-        let digits_txt = digits.to_string();
-        let step = card.stepper_row(StepperRowSpec::new("edit.pvalue.digits", "Custom P-Value Decimal Digits", &digits_txt).with_enablement(r9_en));
-        if step != 0 {
-            intents.push(UiIntent::StatParams(super::StatParamsIntent::StepPValueDigits { delta: i32::from(step) }));
-        }
-
-        card.ui.add_space(m.space_xs);
-        if card.modal_checkbox("edit.pval.show_stars", "Show significance stars (* / ns)", rc.spec_show_stars, &ControlEnablement::enabled()) {
-            intents.push(UiIntent::StatParams(super::StatParamsIntent::SetShowSignificanceStars { show: !rc.spec_show_stars }));
-        }
+        super::stats_modals::render_pvalue_format_controls(&mut card, rc.spec_p_fmt, rc.spec_show_stars, intents);
     });
 }
 
 fn render_tab_residuals(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, intents: &mut PendingUiIntents) {
     let st = &rc.app.canvas_dialogs.edit_params;
-    form.section_title("Residual, Q-Q & Assumption Diagnostics");
+    form.section_title_with_tooltip(
+        "Residual, Q-Q & Assumption Diagnostics",
+        "Generate residual plots, normality checks, and homoscedasticity tests to verify model assumptions.",
+    );
     form.ui.label(
         egui::RichText::new("Client preview toggles: ResultSheet diagnostics tabs are generated automatically by the engine.")
             .small()
@@ -1321,21 +1302,14 @@ fn render_modal_footer(form: &mut FormCtx<'_>, fc: ModalFooterCtx<'_>, state: &m
         ok_enablement: fc.ok_enablement.clone(),
         apply_enablement: fc.apply_enablement.clone(),
     };
-    match super::ui_kit::render_analysis_param_footer(form.ui, form.tokens, form.meta, &footer_spec) {
-        super::ui_kit::AnalysisParamFooterAction::None => {}
-        super::ui_kit::AnalysisParamFooterAction::Cancel => {
-            intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-        }
-        super::ui_kit::AnalysisParamFooterAction::ToggleMethodReference => {
-            state.show_method_reference = !state.show_method_reference;
-        }
-        super::ui_kit::AnalysisParamFooterAction::Apply => {
-            intents.push(UiIntent::DialogButtonAction { action: String::from("apply") });
-        }
-        super::ui_kit::AnalysisParamFooterAction::Commit => {
-            intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-        }
-    }
+    super::stats_modals::dispatch_analysis_param_footer(
+        form.ui,
+        form.tokens,
+        form.meta,
+        &footer_spec,
+        Some(&mut state.show_method_reference),
+        intents,
+    );
 }
 
 fn render_multiplicity_dropdown(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, reml_active: bool, salt: &str, intents: &mut PendingUiIntents) {

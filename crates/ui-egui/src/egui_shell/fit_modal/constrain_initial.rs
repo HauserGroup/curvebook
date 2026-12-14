@@ -26,7 +26,10 @@ pub(super) fn render_fit_constrain_tab(
 ) {
     let FitTabCtx { result_sheet_id, doc, spec, nl, param_names, locale_preset, .. } = *tab_ctx;
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Parameter Constraints, Sharing & Constant Hooks");
+    form.section_title_with_tooltip(
+        "Parameter Constraints, Sharing & Constant Hooks",
+        "Fix a parameter to a constant, bound it to a range, share it globally across datasets, or link it to an Info Sheet constant.",
+    );
     if state.inline_hook_param.as_ref().is_some_and(|p| !param_names.contains(p)) {
         state.inline_hook_param = None;
     }
@@ -141,7 +144,10 @@ pub(super) fn render_fit_constrain_tab(
                 let mut picker = ConstantHookPickerState::default();
                 picker.open_for_document(result_sheet_id.clone(), Some(target_param.clone()), doc);
                 let mut hook_form = FormCtx::modal(ui, tokens, form.meta);
-                hook_form.section_title(&format!("Link Constant to `{target_param}`"));
+                hook_form.section_title_with_tooltip(
+                    &format!("Link Constant to `{target_param}`"),
+                    "Bind this fit parameter dynamically to a named Info Sheet constant so updates propagate automatically.",
+                );
                 egui::ScrollArea::vertical().id_salt("fit.con.hook_opt.scroll").max_height(180.0).auto_shrink([false, true]).show(
                     hook_form.ui,
                     |ui| {
@@ -242,7 +248,10 @@ pub(super) fn render_fit_initial_tab(
 ) {
     let FitTabCtx { result_sheet_id, doc, spec, nl, param_names, locale_preset, mutation_seq } = *tab_ctx;
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Initial Parameter Guesses");
+    form.section_title_with_tooltip(
+        "Initial Parameter Guesses",
+        "Starting values for the nonlinear optimizer; override automatic guesses if a complex model converges to a local minimum.",
+    );
     let fresh =
         state.initial_guess_cache.as_ref().is_some_and(|c| c.mutation_seq == mutation_seq && c.result_sheet_id == *result_sheet_id && c.nl == *nl);
     if !fresh {

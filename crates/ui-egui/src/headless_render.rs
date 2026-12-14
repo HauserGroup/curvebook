@@ -13,6 +13,14 @@ pub(crate) struct CloneFreshSlot<T> {
     pub inner: std::sync::Arc<curvebook_platform::sync::Mutex<Option<T>>>,
 }
 
+impl<T> CloneFreshSlot<T> {
+    pub(crate) fn clear(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            *guard = None;
+        }
+    }
+}
+
 impl<T> Default for CloneFreshSlot<T> {
     fn default() -> Self {
         Self { inner: std::sync::Arc::new(curvebook_platform::sync::Mutex::new(None)) }

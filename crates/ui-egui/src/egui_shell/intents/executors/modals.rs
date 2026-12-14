@@ -286,7 +286,7 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
         UiIntent::OpenImportWizard { origin, is_live_link, target_sheet_id } => {
             let target = target_sheet_id
                 .or_else(|| app.session.document().active_sheet_id.as_ref().filter(|id| app.session.document().data_sheet(id).is_some()).cloned());
-            app.grid.import.open_wizard(origin, is_live_link, target, app.session.path_policy().clone());
+            app.shell.grid.import.open_wizard(origin, is_live_link, target, app.session.path_policy().clone());
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::UpdateImportWizard(wizard) => {
@@ -423,11 +423,11 @@ fn sync_edit_params_from_power_wizard(app: &mut UiApp) {
     if !matches!(app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }) {
         return;
     }
-    if let Some(spec) = &mut app.canvas_dialogs.edit_params.draft
+    if let Some(spec) = &mut app.shell.canvas_dialogs.edit_params.draft
         && let curvebook_doc::AnalysisKind::PowerAnalysis(ref existing) = spec.kind
     {
         let info_id = existing.info_sheet_id.clone();
-        spec.update_kind(curvebook_doc::AnalysisKind::PowerAnalysis(app.canvas_dialogs.power_wizard.to_doc_spec(info_id)));
+        spec.update_kind(curvebook_doc::AnalysisKind::PowerAnalysis(app.shell.canvas_dialogs.power_wizard.to_doc_spec(info_id)));
     }
 }
 
@@ -464,6 +464,9 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
             sync_edit_params_from_power_wizard(app);
         }
         UiIntent::CommitPowerWizard { action } => {
+            if dialog_actions::is_stale_gui_dialog_action(app, &action) {
+                return Ok(UiIntentOutcome::ShellUpdated);
+            }
             let result = dialog_actions::execute_dialog_button_action(app, &action)?;
             if !power_studio::is_power_studio_dialog_active(app) {
                 power_studio::reset_results_transient_state(&mut app.egui_views.power_studio);
@@ -499,19 +502,19 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
         UiIntent::SetGallerySelection { sheet_ids } => {
             app.nav.gallery.selected_ids = sheet_ids.into_iter().collect();
             let doc = app.session.document();
-            app.nav.sync_gallery(doc);
+            app.shell.nav.sync_gallery(doc);
         }
         UiIntent::SetGalleryViewOptions { search_query, sort_order, current_family_only } => {
             let doc = app.session.document();
             if let Some(ref q) = search_query {
-                app.egui_views.center_stage.gallery_search = q.clone();
-                app.egui_views.center_stage.last_synced_gallery_search = q.clone();
+                app.shell.egui_views.center_stage.gallery_search = q.clone();
+                app.shell.egui_views.center_stage.last_synced_gallery_search = q.clone();
             }
-            app.nav.set_gallery_view_options(doc, search_query, sort_order, current_family_only);
+            app.shell.nav.set_gallery_view_options(doc, search_query, sort_order, current_family_only);
         }
         UiIntent::OpenExportFigure { sheet_id, target_selected } => {
             let doc = app.session.document();
-            app.canvas_dialogs.open_export_figure_for_doc(doc, &sheet_id);
+            app.shell.canvas_dialogs.open_export_figure_for_doc(doc, &sheet_id);
             app.egui_views.app_modals.reset_export_figure();
             app.egui_views.app_modals.export_selected_gallery_scope = target_selected;
         }
@@ -530,7 +533,7 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
             let doc = app.session.document();
             let valid: Vec<SheetId> = sheet_ids.into_iter().filter(|id| doc.data_sheet(id).is_some()).collect();
             if let Some(first) = valid.first().cloned() {
-                app.canvas_dialogs.csv_export.reset_for_locale(app.locale_preset.decimal_separator);
+                app.shell.canvas_dialogs.csv_export.reset_for_locale(app.shell.locale_preset.decimal_separator);
                 let target = if valid.len() == 1 {
                     crate::dialogs_canvas::CsvExportTargetKind::DataTable { sheet_id: first }
                 } else {
@@ -550,14 +553,14 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
 fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutcome, EngineError> {
     match intent {
         UiIntent::OpenPreferences { category } => {
-            app.egui_views.app_modals.open_preferences(&app.shortcuts, category);
-            app.egui_views.app_modals.preferences.capture_live_snapshot(
-                &app.locale,
-                app.theme.mode,
-                app.theme.ui_scale,
-                app.nav.nesting_mode,
-                app.preview_filter,
-                app.compact_toolbar,
+            app.shell.egui_views.app_modals.open_preferences(&app.shell.shortcuts, category);
+            app.shell.egui_views.app_modals.preferences.capture_live_snapshot(
+                &app.shell.locale,
+                app.shell.theme.mode,
+                app.shell.theme.ui_scale,
+                app.shell.nav.nesting_mode,
+                app.shell.preview_filter,
+                app.shell.compact_toolbar,
             );
         }
         UiIntent::ClosePreferences { save } => {
@@ -586,7 +589,7 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
             app.egui_views.app_modals.preferences_open = false;
         }
         UiIntent::SetShortcutBinding { command_id, combo } => {
-            let staged = app.egui_views.app_modals.preferences.staged_shortcuts.get_or_insert_with(|| app.shortcuts.clone());
+            let staged = app.shell.egui_views.app_modals.preferences.staged_shortcuts.get_or_insert_with(|| app.shell.shortcuts.clone());
             match staged.set_shortcut(&command_id, &combo) {
                 Ok(()) => {
                     app.egui_views.app_modals.preferences.shortcut_conflict_error = None;
@@ -598,7 +601,7 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
             }
         }
         UiIntent::ResetShortcutBinding { command_id } => {
-            let staged = app.egui_views.app_modals.preferences.staged_shortcuts.get_or_insert_with(|| app.shortcuts.clone());
+            let staged = app.shell.egui_views.app_modals.preferences.staged_shortcuts.get_or_insert_with(|| app.shell.shortcuts.clone());
             match command_id {
                 Some(id) => {
                     if let Err(err) = staged.reset_shortcut(&id) {
@@ -632,22 +635,8 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
                         return crate::import_state::commit_spreadsheet_import_preview(app);
                     }
                     crate::egui_shell::app_modals::UnsavedCloseAction::Save => {
-                        if let Some(save_path) = app.session.file_path().map(|p| p.to_string_lossy().into_owned()) {
-                            let is_unpacked = app.session.file_path().is_some_and(curvebook_format::is_unpacked_project_dir);
-                            let _ =
-                                app.execute_typed(curvebook_engine::EngineCommand::ProjectSave(curvebook_engine::cmd::project::SaveProjectParams {
-                                    path: Some(save_path),
-                                    return_bytes: None,
-                                    unpacked: Some(is_unpacked),
-                                    overwrite: None,
-                                }))?;
-                            if !app.session.is_dirty() {
-                                return crate::import_state::commit_spreadsheet_import_preview(app);
-                            }
-                        } else {
-                            // Hand off to desktop host Save As, then commit ImportDataOpenAsNewProject once clean.
-                            app.egui_views.app_modals.pending_unsaved_action = Some(action);
-                            app.egui_views.app_modals.pending_unsaved_context = Some(prompt_ctx);
+                        if save_before_transition(app, action, prompt_ctx)? {
+                            return crate::import_state::commit_spreadsheet_import_preview(app);
                         }
                     }
                 }
@@ -659,22 +648,9 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
                         return Ok(UiIntentOutcome::Engine { command_id: String::from("project.new"), outcome });
                     }
                     crate::egui_shell::app_modals::UnsavedCloseAction::Save => {
-                        if let Some(save_path) = app.session.file_path().map(|p| p.to_string_lossy().into_owned()) {
-                            let is_unpacked = app.session.file_path().is_some_and(curvebook_format::is_unpacked_project_dir);
-                            let _ =
-                                app.execute_typed(curvebook_engine::EngineCommand::ProjectSave(curvebook_engine::cmd::project::SaveProjectParams {
-                                    path: Some(save_path),
-                                    return_bytes: None,
-                                    unpacked: Some(is_unpacked),
-                                    overwrite: None,
-                                }))?;
-                            if !app.session.is_dirty() {
-                                let outcome = app.execute_session_ui_cmd("project.new", serde_json::json!({}))?;
-                                return Ok(UiIntentOutcome::Engine { command_id: String::from("project.new"), outcome });
-                            }
-                        } else {
-                            app.egui_views.app_modals.pending_unsaved_action = Some(action);
-                            app.egui_views.app_modals.pending_unsaved_context = Some(prompt_ctx);
+                        if save_before_transition(app, action, prompt_ctx)? {
+                            let outcome = app.execute_session_ui_cmd("project.new", serde_json::json!({}))?;
+                            return Ok(UiIntentOutcome::Engine { command_id: String::from("project.new"), outcome });
                         }
                     }
                 }
@@ -686,22 +662,9 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
                         return Ok(UiIntentOutcome::Ui { command_id: String::from("ui.project.openExample"), result: Some(result) });
                     }
                     crate::egui_shell::app_modals::UnsavedCloseAction::Save => {
-                        if let Some(save_path) = app.session.file_path().map(|p| p.to_string_lossy().into_owned()) {
-                            let is_unpacked = app.session.file_path().is_some_and(curvebook_format::is_unpacked_project_dir);
-                            let _ =
-                                app.execute_typed(curvebook_engine::EngineCommand::ProjectSave(curvebook_engine::cmd::project::SaveProjectParams {
-                                    path: Some(save_path),
-                                    return_bytes: None,
-                                    unpacked: Some(is_unpacked),
-                                    overwrite: None,
-                                }))?;
-                            if !app.session.is_dirty() {
-                                let result = crate::control_io::ui_commands::open_example_project_in_app(app, example_id, mode, true)?;
-                                return Ok(UiIntentOutcome::Ui { command_id: String::from("ui.project.openExample"), result: Some(result) });
-                            }
-                        } else {
-                            app.egui_views.app_modals.pending_unsaved_action = Some(action);
-                            app.egui_views.app_modals.pending_unsaved_context = Some(prompt_ctx);
+                        if save_before_transition(app, action, prompt_ctx)? {
+                            let result = crate::control_io::ui_commands::open_example_project_in_app(app, example_id, mode, true)?;
+                            return Ok(UiIntentOutcome::Ui { command_id: String::from("ui.project.openExample"), result: Some(result) });
                         }
                     }
                 }
@@ -748,4 +711,25 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
         _ => {}
     }
     Ok(UiIntentOutcome::ShellUpdated)
+}
+
+fn save_before_transition(
+    app: &mut UiApp,
+    action: crate::egui_shell::app_modals::UnsavedCloseAction,
+    prompt_ctx: crate::egui_shell::app_modals::UnsavedChangesPromptContext,
+) -> Result<bool, EngineError> {
+    if let Some(save_path) = app.session.file_path().map(|p| p.to_string_lossy().into_owned()) {
+        let is_unpacked = app.session.file_path().is_some_and(curvebook_format::is_unpacked_project_dir);
+        let _ = app.execute_typed(curvebook_engine::EngineCommand::ProjectSave(curvebook_engine::cmd::project::SaveProjectParams {
+            path: Some(save_path),
+            return_bytes: None,
+            unpacked: Some(is_unpacked),
+            overwrite: None,
+        }))?;
+        Ok(!app.session.is_dirty())
+    } else {
+        app.egui_views.app_modals.pending_unsaved_action = Some(action);
+        app.egui_views.app_modals.pending_unsaved_context = Some(prompt_ctx);
+        Ok(false)
+    }
 }

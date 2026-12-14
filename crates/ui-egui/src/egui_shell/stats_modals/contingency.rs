@@ -34,7 +34,10 @@ pub(super) fn render_contingency_design(
     let trend_en = r5_contingency_cochran_armitage_trend(rows, cols);
     let mut form = FormCtx::modal(ui, tokens, meta);
 
-    form.section_title("Categorical Test & Effect Sizes");
+    form.section_title_with_tooltip(
+        "Categorical Test & Effect Sizes",
+        "Select Fisher's exact or chi-square test for contingency tables, plus odds ratio, relative risk, and sensitivity/specificity.",
+    );
     let cur_kappa_weighting = match c.method {
         ContingencyMethod::CohenKappa { weighting } => weighting,
         _ => KappaWeighting::Unweighted,
@@ -112,7 +115,10 @@ pub(super) fn render_contingency_design(
     );
 
     form.ui.add_space(6.0);
-    form.section_title("2×2 Effect-Size CI Methods");
+    form.section_title_with_tooltip(
+        "2×2 Effect-Size CI Methods",
+        "Choose confidence interval estimators for proportions, odds ratios, and relative risks in 2×2 tables.",
+    );
     let or_ci_en =
         r6_contingency_ci_selector(rows, cols, ep.contingency_odds_ratio_checked || c.compute_odds_and_risk_ratios, "Baptista-Pike / Woolf");
     let rr_ci_en = r6_contingency_ci_selector(rows, cols, ep.contingency_relative_risk_checked || c.compute_odds_and_risk_ratios, "Koopman");
@@ -171,7 +177,10 @@ pub(super) fn render_cmh_design(
     intents: &mut PendingUiIntents,
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Cochran-Mantel-Haenszel Chi-Square Test");
+    form.section_title_with_tooltip(
+        "Cochran-Mantel-Haenszel Chi-Square Test",
+        "Test association across stratified 2×2 tables while controlling for a confounding stratum variable.",
+    );
     if let Some(cc) = form.radio_grid(
         [
             RadioItem::new("edit.cmh.cc.true", "Apply 0.5 continuity correction (Mantel & Haenszel 1959)", true),
@@ -205,7 +214,10 @@ pub(super) fn render_competing_risks_design(
     intents: &mut PendingUiIntents,
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Confidence Interval Transformation");
+    form.section_title_with_tooltip(
+        "Confidence Interval Transformation",
+        "Scale used to compute asymmetric survival/CIF confidence intervals (log-log keeps bounds strictly within 0..1).",
+    );
     if let Some(ll) = form.radio_grid(
         [
             RadioItem::new("edit.cr.ci.loglog", "Complementary log-log CI (Choudhury 2002; recommended)", true),
@@ -220,7 +232,10 @@ pub(super) fn render_competing_risks_design(
         });
     }
     form.ui.add_space(6.0);
-    form.section_title("Gray's K-Sample Weight Exponent (rho)");
+    form.section_title_with_tooltip(
+        "Gray's K-Sample Weight Exponent (rho)",
+        "Weight early vs. late competing-risk events in Gray's test (rho = 0 weights all time points equally).",
+    );
     if let Some(rho) = form.segmented_row([
         SegmentItem::new("edit.cr.rho.0", "rho = 0 (Gray log-rank)", 0.0_f64, (cr.gray_rho - 0.0).abs() < 1e-9),
         SegmentItem::new("edit.cr.rho.1", "rho = 1 (early-time weight)", 1.0_f64, (cr.gray_rho - 1.0).abs() < 1e-9),
@@ -257,7 +272,10 @@ pub(super) fn render_fraction_of_total_design(
 ) {
     let locale = tokens.locale;
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title(tr(locale, "fraction_total.section.denominator"));
+    form.section_title_with_tooltip(
+        tr(locale, "fraction_total.section.denominator"),
+        "Choose whether each cell is divided by its row total, column total, or the grand table total.",
+    );
     if let Some(denom) = form.radio_grid(
         [
             RadioItem::new("edit.fraction_total.denom.column", tr(locale, "fraction_total.denom.column"), FractionDenominator::ColumnTotal),
@@ -274,7 +292,7 @@ pub(super) fn render_fraction_of_total_design(
         });
     }
     form.ui.add_space(4.0);
-    form.section_title(tr(locale, "fraction_total.section.scale"));
+    form.section_title_with_tooltip(tr(locale, "fraction_total.section.scale"), "Express proportions as fractions (0–1) or percentages (0–100%).");
     if let Some(is_pct) = form.segmented_row([
         SegmentItem::new("edit.fraction_total.scale.percent", tr(locale, "fraction_total.scale.percent"), true, fot.output_percent),
         SegmentItem::new("edit.fraction_total.scale.fraction", tr(locale, "fraction_total.scale.fraction"), false, !fot.output_percent),
@@ -286,7 +304,10 @@ pub(super) fn render_fraction_of_total_design(
         });
     }
     form.ui.add_space(4.0);
-    form.section_title(tr(locale, "fraction_total.section.ci"));
+    form.section_title_with_tooltip(
+        tr(locale, "fraction_total.section.ci"),
+        "Choose the binomial confidence interval method (e.g., Wilson-Brown or Clopper-Pearson) for each proportion.",
+    );
     if let Some(ci) = form.radio_grid(
         [
             RadioItem::new("edit.fraction_total.ci.none", tr(locale, "fraction_total.ci.none"), ProportionCiMethod::None),

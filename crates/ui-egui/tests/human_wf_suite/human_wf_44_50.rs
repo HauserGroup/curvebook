@@ -311,7 +311,8 @@ fn wf45_human_grouped_and_mv_cross_tab_heatmaps() -> TestRes {
 
     run.select_sheet(&grp_hm_id)?;
     run.ensure_graph_inspector_advanced("data")?;
-    run.inspector_click("inspector.graph.heatmap.cmap.Viridis")?;
+    run.inspector_click("inspector.graph.heatmap.cmap")?;
+    run.click("inspector.graph.heatmap.cmap.Viridis")?;
     run.inspector_click("inspector.graph.heatmap.reversed")?;
     run.inspector_click("inspector.graph.heatmap.auto_range")?;
     run.inspector_replace_textbox_commit("inspector.graph.heatmap.min", "10")?;
@@ -360,7 +361,8 @@ fn wf45_human_grouped_and_mv_cross_tab_heatmaps() -> TestRes {
     let mv_hm_id = find_linked_graph(run.document(), &[&corr_rs_id], Some(GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap)))?.id.clone();
     run.select_sheet(&mv_hm_id)?;
     run.ensure_graph_inspector_advanced("data")?;
-    run.inspector_click("inspector.graph.heatmap.cmap.Cividis")?;
+    run.inspector_click("inspector.graph.heatmap.cmap")?;
+    run.click("inspector.graph.heatmap.cmap.Cividis")?;
     ensure(!compile_svg(run.document(), graph_sheet(run.document(), &mv_hm_id)?)?.is_empty(), "WF-45 MV heatmap SVG empty")?;
 
     let mut ref_grp = grp_fx.to_data_sheet("ref-grp-hm").map_err(|e| e.to_string())?;

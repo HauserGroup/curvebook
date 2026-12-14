@@ -152,6 +152,7 @@ pub struct FrameInspectMeta {
     pub pass_nr: u64,
     pub scale_factor: f32,
     pub viewport_rect: Rect,
+    pub locale: Option<String>,
     pub entries: Vec<FrameInspectNodeMeta>,
     #[cfg(any(test, feature = "test-support"))]
     pub toolbar_grid: Vec<ToolbarGridMark>,
@@ -173,6 +174,7 @@ impl Default for FrameInspectMeta {
             pass_nr: 0,
             scale_factor: 1.0,
             viewport_rect: Rect::NOTHING,
+            locale: None,
             entries: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
             toolbar_grid: Vec::new(),

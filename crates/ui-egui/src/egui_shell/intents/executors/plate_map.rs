@@ -156,23 +156,23 @@ pub(super) fn execute_load_plate_layout_from_sheet(
     let Some(layout_sheet) = doc.data_sheet(layout_sheet_id).or_else(|| doc.result_sheet(layout_sheet_id).and_then(|r| r.analyzable_data.as_ref()))
     else {
         let msg = format!("plate layout sheet `{}` not found", layout_sheet_id.as_str());
-        app.grid.import_reshape.plate_status_message = Some((crate::import_state::PlateStatusKind::Error, msg.clone()));
+        app.shell.grid.import_reshape.plate_status_message = Some((crate::import_state::PlateStatusKind::Error, msg.clone()));
         return Err(EngineError::with_code(ErrorCode::BadInput, msg));
     };
     let (_, label_grid) = curvebook_transform::extract_plate_grid_from_datasheet(layout_sheet).map_err(|err| {
         let msg = err.to_string();
-        app.grid.import_reshape.plate_status_message = Some((crate::import_state::PlateStatusKind::Error, msg.clone()));
+        app.shell.grid.import_reshape.plate_status_message = Some((crate::import_state::PlateStatusKind::Error, msg.clone()));
         EngineError::with_code(ErrorCode::BadInput, msg)
     })?;
     let x_grid = if let Some(xid) = x_grid_sheet_id {
         let Some(x_sheet) = doc.data_sheet(xid).or_else(|| doc.result_sheet(xid).and_then(|r| r.analyzable_data.as_ref())) else {
             let msg = format!("plate X-grid sheet `{}` not found", xid.as_str());
-            app.grid.import_reshape.plate_status_message = Some((crate::import_state::PlateStatusKind::Error, msg.clone()));
+            app.shell.grid.import_reshape.plate_status_message = Some((crate::import_state::PlateStatusKind::Error, msg.clone()));
             return Err(EngineError::with_code(ErrorCode::BadInput, msg));
         };
         let (_, xg) = curvebook_transform::extract_plate_x_grid_from_datasheet(x_sheet).map_err(|err| {
             let msg = err.to_string();
-            app.grid.import_reshape.plate_status_message = Some((crate::import_state::PlateStatusKind::Error, msg.clone()));
+            app.shell.grid.import_reshape.plate_status_message = Some((crate::import_state::PlateStatusKind::Error, msg.clone()));
             EngineError::with_code(ErrorCode::BadInput, msg)
         })?;
         Some(xg)

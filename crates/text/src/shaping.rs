@@ -50,6 +50,29 @@ pub enum FontFamilyKind {
 impl FontFamilyKind {
     const ALL: [Self; 4] = [Self::UiSans, Self::UiMono, Self::GridTabular, Self::ScientificSerif];
 
+    /// Classify a font family or face name string into a canonical [`FontFamilyKind`].
+    #[must_use]
+    pub fn from_family_name(name: &str) -> Self {
+        let lower = name.to_ascii_lowercase();
+        if lower.contains("mono") || lower.contains("courier") || lower.contains("consola") || lower.contains("menlo") || lower.contains("monaco") {
+            Self::UiMono
+        } else if lower.contains("sans") {
+            Self::UiSans
+        } else if lower.contains("serif")
+            || lower.contains("times")
+            || lower.contains("new york")
+            || lower.contains("newyork")
+            || lower.contains("georgia")
+            || lower.contains("cambria")
+        {
+            Self::ScientificSerif
+        } else if lower.contains("tabular") || lower.contains("grid") {
+            Self::GridTabular
+        } else {
+            Self::UiSans
+        }
+    }
+
     const fn index(self) -> usize {
         match self {
             Self::UiSans => 0,
@@ -313,6 +336,19 @@ impl LoadedFontFace {
         });
         resolved
     }
+
+    fn outline_char(&self, ch: char, slope: SpanSlope, origin_x_pt: f64, origin_y_pt: f64, font_size_pt: f64) -> Option<(Vec<GlyphOutlineCmd>, f64)> {
+        let (gid, face_adv_em) = self.lookup_char(ch)?;
+        let unit_cmds = SystemFontSet::cached_unit_em_outline(gid, self)?;
+        let visible = !ch.is_whitespace() && !ch.is_control() && !is_invisible_ignorable_char(ch);
+        if visible && unit_cmds.is_empty() {
+            return None;
+        }
+        let slant = slope == SpanSlope::Italic && !self.meta.is_italic;
+        let cmds = materialize_unit_em_outline(&unit_cmds, origin_x_pt, origin_y_pt, font_size_pt, slant)?;
+        let adv_em = if is_combining_mark(ch) || is_invisible_ignorable_char(ch) || ch.is_control() { 0.0 } else { face_adv_em };
+        Some((cmds, adv_em))
+    }
 }
 
 type OutlineCacheKey = (u64, u16);
@@ -555,28 +591,15 @@ impl SystemFontSet {
         primary_tiers_only: bool,
     ) -> Option<(Vec<GlyphOutlineCmd>, f64)> {
         let order = self.face_order(family, weight, slope);
-        let visible = !ch.is_whitespace() && !ch.is_control() && !is_invisible_ignorable_char(ch);
         for &idx in order {
             let face = self.faces.get(idx)?;
             let is_primary = matches!(face.source_tier, FontSourceTier::EnvOverride | FontSourceTier::Bundled);
             if primary_tiers_only != is_primary {
                 continue;
             }
-            let Some((gid, face_adv_em)) = face.lookup_char(ch) else {
-                continue;
-            };
-            let Some(unit_cmds) = Self::cached_unit_em_outline(gid, face) else {
-                continue;
-            };
-            if visible && unit_cmds.is_empty() {
-                continue;
+            if let Some(outlined) = face.outline_char(ch, slope, origin_x_pt, origin_y_pt, font_size_pt) {
+                return Some(outlined);
             }
-            let slant = slope == SpanSlope::Italic && !face.meta.is_italic;
-            let Some(cmds) = materialize_unit_em_outline(&unit_cmds, origin_x_pt, origin_y_pt, font_size_pt, slant) else {
-                continue;
-            };
-            let adv_em = if is_combining_mark(ch) || is_invisible_ignorable_char(ch) || ch.is_control() { 0.0 } else { face_adv_em };
-            return Some((cmds, adv_em));
         }
         None
     }
@@ -610,27 +633,14 @@ impl SystemFontSet {
         font_size_pt: f64,
     ) -> Option<(Vec<GlyphOutlineCmd>, f64, String)> {
         let order = self.face_order(family, weight, slope);
-        let visible = !ch.is_whitespace() && !ch.is_control() && !is_invisible_ignorable_char(ch);
         for &idx in order {
             let face = self.faces.get(idx)?;
             if is_curvebook_symbol_fallback_face(&face.name, &face.meta.family_name) {
                 continue;
             }
-            let Some((gid, face_adv_em)) = face.lookup_char(ch) else {
-                continue;
-            };
-            let Some(unit_cmds) = Self::cached_unit_em_outline(gid, face) else {
-                continue;
-            };
-            if visible && unit_cmds.is_empty() {
-                continue;
+            if let Some((cmds, adv_em)) = face.outline_char(ch, slope, origin_x_pt, origin_y_pt, font_size_pt) {
+                return Some((cmds, adv_em, face.name.clone()));
             }
-            let slant = slope == SpanSlope::Italic && !face.meta.is_italic;
-            let Some(cmds) = materialize_unit_em_outline(&unit_cmds, origin_x_pt, origin_y_pt, font_size_pt, slant) else {
-                continue;
-            };
-            let adv_em = if is_combining_mark(ch) || is_invisible_ignorable_char(ch) || ch.is_control() { 0.0 } else { face_adv_em };
-            return Some((cmds, adv_em, face.name.clone()));
         }
         None
     }
@@ -1090,28 +1100,13 @@ fn score_face(face: &LoadedFontFace, family: FontFamilyKind, weight: SpanWeight,
 }
 
 fn classify_face_family(name: &str, meta: &SfntFaceMeta) -> FontFamilyKind {
-    let lower = format!("{name} {}", meta.family_name).to_ascii_lowercase();
-    if meta.is_fixed_pitch
-        || lower.contains("mono")
-        || lower.contains("courier")
-        || lower.contains("consola")
-        || lower.contains("menlo")
-        || lower.contains("monaco")
-    {
-        FontFamilyKind::UiMono
-    } else if meta.is_serif
-        || lower.contains("serif")
-        || lower.contains("times")
-        || lower.contains("new york")
-        || lower.contains("newyork")
-        || lower.contains("georgia")
-        || lower.contains("cambria")
-    {
-        FontFamilyKind::ScientificSerif
-    } else if lower.contains("tabular") || lower.contains("grid") {
-        FontFamilyKind::GridTabular
-    } else {
-        FontFamilyKind::UiSans
+    if meta.is_fixed_pitch {
+        return FontFamilyKind::UiMono;
+    }
+    let combined = format!("{name} {}", meta.family_name);
+    match FontFamilyKind::from_family_name(&combined) {
+        FontFamilyKind::UiSans if meta.is_serif => FontFamilyKind::ScientificSerif,
+        other => other,
     }
 }
 
@@ -1860,17 +1855,7 @@ impl ExportTypography {
         origin_y_pt: f64,
         font_size_pt: f64,
     ) -> Option<(Vec<GlyphOutlineCmd>, f64)> {
-        let face = self.primary_loaded_face(weight, slope)?;
-        let (gid, face_adv_em) = face.lookup_char(ch)?;
-        let unit_cmds = SystemFontSet::cached_unit_em_outline(gid, face)?;
-        let visible = !ch.is_whitespace() && !ch.is_control() && !is_invisible_ignorable_char(ch);
-        if visible && unit_cmds.is_empty() {
-            return None;
-        }
-        let slant = slope == SpanSlope::Italic && !face.meta.is_italic;
-        let cmds = materialize_unit_em_outline(&unit_cmds, origin_x_pt, origin_y_pt, font_size_pt, slant)?;
-        let adv_em = if is_combining_mark(ch) || is_invisible_ignorable_char(ch) || ch.is_control() { 0.0 } else { face_adv_em };
-        Some((cmds, adv_em))
+        self.primary_loaded_face(weight, slope)?.outline_char(ch, slope, origin_x_pt, origin_y_pt, font_size_pt)
     }
 
     pub(crate) const fn runtime_dir_fonts(&self) -> &SystemFontSet {

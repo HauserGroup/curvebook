@@ -1,21 +1,22 @@
 //! RFC-4180 CSV/TSV parser & writer and typed `DataSheet` import/export.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use curvebook_doc::error::{MAX_SHEET_ID_BYTES, MAX_TITLE_BYTES};
 use curvebook_doc::{
-    Cell, CellValue, ColumnDesignHint, ColumnTable, ContingencyTable, DataSetColumn, DataSheet, DelimitedScanError, DelimitedScanOptions,
-    DelimitedVisitorError, DocError, GroupedTable, ImportFilterSpec, InfoSheet, MAX_DATA_SETS, MAX_ROWS, MAX_SUBCOLUMNS, MultipleVariablesTable,
-    NestedGroupColumn, NestedTable, PartsOfWholeTable, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, XColumnMode, XyTable,
-    default_column_label, default_missing_sentinels, encode_quoted_excluded_text, escape_quoted_active_text, infer_number_separators,
-    is_delimited_missing_sentinel, parse_delimited_field_cell, parse_delimited_token, parse_import_number, scan_delimited, validate_data_sets,
-    validate_rows, validate_subcolumns, validate_title,
+    Cell, CellValue, DataSetColumn, DataSheet, DelimitedScanError, DelimitedScanOptions, DelimitedVisitorError, DocError, ImportFilterSpec,
+    InfoSheet, MAX_DATA_SETS, MAX_ROWS, MAX_SUBCOLUMNS, MultipleVariablesTable, NestedTable, PartsOfWholeTable, SheetId, SubcolumnMode,
+    SurvivalTable, TableArchetype, TableKind, XColumnMode, XyTable, default_missing_sentinels, encode_quoted_excluded_text,
+    escape_quoted_active_text, infer_number_separators, is_delimited_missing_sentinel, parse_delimited_field_cell, parse_delimited_token,
+    parse_import_number, scan_delimited, validate_title,
 };
 
 use crate::error::{FormatError, ImportWarning, ImportWarningKind};
-use crate::preamble::{build_preamble_info_sheet, extract_preamble_info};
+use crate::import_common::{
+    TabularGridSource, assemble_tabular_datasheet, build_preamble_info_if_present, filter_tabular_rows_by_match, split_tabular_rows_by_column,
+};
 
 /// Maximum dense `Cell` entries allocated by delimited table import, filtering, or growth.
 pub const MAX_IMPORT_CELLS: usize = 10_000_000;
@@ -1222,14 +1223,12 @@ pub fn import_csv_sheets_with_filter(
     let info_sheet = if extract_preamble_info_flag && r_start > 0 {
         let skipped_rows: Vec<Vec<String>> =
             records.get(..r_start).unwrap_or(&[]).iter().map(|row| row.iter().map(|f| f.text.clone()).collect()).collect();
-        let preamble = extract_preamble_info(&skipped_rows, parse_opts.decimal_separator);
-        if preamble.is_empty() {
-            None
-        } else {
-            let info_id = make_deterministic_split_id(base_id.as_str(), "info", &mut used_ids);
-            let info_title = clamp_csv_title(&format!("{base_title} — Info"));
-            build_preamble_info_sheet(info_id, info_title, &preamble, Vec::new())?
-        }
+        build_preamble_info_if_present(
+            &skipped_rows,
+            parse_opts.decimal_separator,
+            || make_deterministic_split_id(base_id.as_str(), "info", &mut used_ids),
+            || clamp_csv_title(&format!("{base_title} — Info")),
+        )?
     } else {
         None
     };
@@ -1275,57 +1274,34 @@ pub fn import_csv_sheets_with_filter(
         let disc_col = raw_disc_col
             .checked_sub(c_start)
             .ok_or_else(|| FormatError::InvalidPipeline { reason: format!("`split_by_column` index {raw_disc_col} lies outside `col_window`") })?;
-        if disc_col >= total_cols {
-            return Err(FormatError::InvalidPipeline {
-                reason: format!("`split_by_column` index {raw_disc_col} is out of bounds for {total_cols}-column delimited input"),
-            });
-        }
-        let mut block_order: Vec<String> = Vec::new();
-        let mut block_map: HashMap<String, Vec<Vec<ParsedCsvField>>> = HashMap::new();
-        let mut unlabeled = 0_usize;
-        for orig_row in raw_data_rows {
-            if orig_row.iter().all(|f| f.text.trim().is_empty()) {
-                continue;
-            }
-            let key = orig_row.get(disc_col).map(|f| f.text.trim().to_owned()).unwrap_or_default();
-            if key.is_empty() {
-                unlabeled = unlabeled.saturating_add(1);
-                continue;
-            }
-            let mut row = orig_row.clone();
-            if disc_col < row.len() {
-                row.remove(disc_col);
-            }
-            if !block_map.contains_key(&key) {
-                block_order.push(key.clone());
-            }
-            block_map.entry(key).or_default().push(row);
-        }
-        if unlabeled > 0 {
-            warnings.push(ImportWarning::new(
-                ImportWarningKind::IgnoredSection,
-                base_title.as_str(),
-                format!("skipped {unlabeled} non-empty row(s) with an empty value in `split_by_column` {raw_disc_col}"),
-            ));
-        }
-        if block_order.is_empty() {
-            return Err(FormatError::InvalidPipeline { reason: format!("`split_by_column` {raw_disc_col} produced no non-empty blocks") });
-        }
-        let mut split_headers = headers;
-        if disc_col < split_headers.len() {
-            split_headers.remove(disc_col);
-        }
-        let mut sheets = Vec::with_capacity(block_order.len());
-        let mut linked_ids = Vec::with_capacity(block_order.len());
-        for block_key in block_order {
-            let block_rows: Vec<Vec<ParsedCsvField>> = block_map.remove(&block_key).unwrap_or_default().into_iter().step_by(step).collect();
-            let sheet_id = make_deterministic_split_id(base_id.as_str(), &block_key, &mut used_ids);
-            let title = clamp_csv_title(&format!("{base_title} — {block_key}"));
+        let (split_headers, blocks) = split_tabular_rows_by_column(
+            headers,
+            raw_data_rows.to_vec(),
+            disc_col,
+            raw_disc_col,
+            total_cols,
+            step,
+            base_title.as_str(),
+            "delimited input",
+            &mut warnings,
+            |row, col| row.get(col).map(|f| f.text.trim().to_owned()).unwrap_or_default(),
+            |row| row.iter().all(|f| f.text.trim().is_empty()),
+            |row, col| {
+                if col < row.len() {
+                    row.remove(col);
+                }
+            },
+        )?;
+        let mut sheets = Vec::with_capacity(blocks.len());
+        let mut linked_ids = Vec::with_capacity(blocks.len());
+        for block in blocks {
+            let sheet_id = make_deterministic_split_id(base_id.as_str(), &block.label, &mut used_ids);
+            let title = clamp_csv_title(&format!("{base_title} — {}", block.label));
             let mut ds = build_datasheet_from_parsed_csv(
                 sheet_id.clone(),
                 title,
                 &split_headers,
-                &block_rows,
+                &block.rows,
                 header_count,
                 target_kind,
                 subcolumn_mode,
@@ -1354,28 +1330,22 @@ pub fn import_csv_sheets_with_filter(
             .column
             .checked_sub(c_start)
             .ok_or_else(|| FormatError::InvalidPipeline { reason: format!("`row_match.column` index {} lies outside `col_window`", rm.column) })?;
-        if rel_col >= total_cols {
-            return Err(FormatError::InvalidPipeline {
-                reason: format!("`row_match.column` index {} is out of bounds for {total_cols}-column delimited input", rm.column),
-            });
-        }
-        let needle = rm.equals.trim();
-        let mut kept = Vec::new();
-        for orig_row in raw_data_rows {
-            if orig_row.get(rel_col).is_some_and(|f| f.text.trim() == needle) {
-                let mut row = orig_row.clone();
-                if rm.drop_column && rel_col < row.len() {
-                    row.remove(rel_col);
+        let (h, rows, _) = filter_tabular_rows_by_match(
+            headers,
+            raw_data_rows.to_vec(),
+            rm,
+            rel_col,
+            total_cols,
+            step,
+            "delimited input",
+            |row, col| row.get(col).map(|f| f.text.trim().to_owned()).unwrap_or_default(),
+            |row, col| {
+                if col < row.len() {
+                    row.remove(col);
                 }
-                kept.push(row);
-            }
-        }
-        let decimated: Vec<Vec<ParsedCsvField>> = kept.into_iter().step_by(step).collect();
-        let mut h = headers;
-        if rm.drop_column && rel_col < h.len() {
-            h.remove(rel_col);
-        }
-        (h, decimated)
+            },
+        )?;
+        (h, rows)
     } else {
         let decimated: Vec<Vec<ParsedCsvField>> = raw_data_rows.iter().step_by(step).cloned().collect();
         (headers, decimated)
@@ -1723,6 +1693,65 @@ fn import_csv_to_datasheet_with_budget_and_x_mode(
     )
 }
 
+struct CsvGridSource<'a> {
+    headers: &'a [ParsedCsvField],
+    data_rows: &'a [Vec<ParsedCsvField>],
+    raw_col_count: usize,
+    opts: &'a CsvOptions,
+    err_line: usize,
+    max_cells: usize,
+}
+
+impl TabularGridSource for CsvGridSource<'_> {
+    fn row_count(&self) -> usize {
+        self.data_rows.len()
+    }
+
+    fn raw_col_count(&self) -> usize {
+        self.raw_col_count
+    }
+
+    fn header_raw(&self, col: usize) -> Option<&str> {
+        self.headers.get(col).map(|f| f.text.as_str())
+    }
+
+    fn format_header_title(&self, col: usize, strip_subcol_suffix: bool) -> Result<Option<String>, FormatError> {
+        let Some(raw_header) = self.headers.get(col).filter(|s| !s.text.trim().is_empty()) else {
+            return Ok(None);
+        };
+        let unguarded = strip_csv_formula_guard_str(&raw_header.text);
+        let base = if strip_subcol_suffix { unguarded.rsplit_once(':').map_or(unguarded, |(lhs, _)| lhs) } else { unguarded };
+        let formatted = if raw_header.quoted {
+            validate_title(base)?;
+            base.to_owned()
+        } else {
+            sanitize_title(base)?
+        };
+        Ok(Some(formatted))
+    }
+
+    fn format_title_text(&self, raw: &str) -> Result<String, FormatError> {
+        let unguarded = strip_csv_formula_guard_str(raw);
+        if unguarded.trim().is_empty() { Ok(String::new()) } else { sanitize_title(unguarded) }
+    }
+
+    fn cell_at(&self, row: usize, col: usize) -> Option<Cell> {
+        self.data_rows.get(row).and_then(|rec| rec.get(col)).map(|tok| parse_csv_field_cell(tok, self.opts))
+    }
+
+    fn label_at(&self, row: usize, col: usize) -> Option<String> {
+        self.data_rows.get(row).and_then(|rec| rec.get(col)).map(|f| strip_csv_formula_guard_str(&f.text).to_owned())
+    }
+
+    fn check_cell_budget(&self, total_cells: usize) -> Result<(), FormatError> {
+        check_csv_cell_limit(total_cells, self.err_line, self.max_cells)
+    }
+
+    fn overflow_error(&self) -> FormatError {
+        FormatError::CsvParse { line: self.err_line, reason: String::from("table cell count overflow") }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_datasheet_from_parsed_csv(
     id: SheetId,
@@ -1736,305 +1765,9 @@ fn build_datasheet_from_parsed_csv(
     opts: &CsvOptions,
     max_cells: usize,
 ) -> Result<DataSheet, FormatError> {
-    let row_count = data_rows.len();
-    validate_rows(row_count)?;
-
     let raw_col_count = headers.len().max(data_rows.iter().map(Vec::len).max().unwrap_or(0));
-    let has_row_titles = opts.has_row_titles && raw_col_count > 0;
-    let mut col_offset = usize::from(has_row_titles);
-    let err_line = header_count.saturating_add(1);
-
-    let arch = match target_kind {
-        TableKind::Xy => {
-            let header_strs: Vec<&str> = headers.iter().map(|f| f.text.as_str()).collect();
-            let detected_x = detect_xy_x_subcolumn_header(&header_strs, col_offset);
-            let x_sub_mode = explicit_x_subcolumn_mode.or_else(|| detected_x.as_ref().map(|(_, m)| *m)).unwrap_or(SubcolumnMode::Single);
-            let x_subs = x_sub_mode.subcolumn_count();
-            let x_title_field = headers.get(col_offset).filter(|f| !f.text.trim().is_empty());
-            let x_col_idx = col_offset;
-            let available_x_cols = raw_col_count.saturating_sub(col_offset).min(x_subs);
-            col_offset = col_offset.saturating_add(available_x_cols);
-            let subs = subcolumn_mode.subcolumn_count();
-            let data_cols = raw_col_count.saturating_sub(col_offset);
-            let ds_count = data_cols.div_ceil(subs);
-            validate_data_sets(ds_count)?;
-            validate_csv_cell_budget(row_count, ds_count, subs, x_subs, err_line, max_cells)?;
-            let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: x_sub_mode }, subcolumn_mode, ds_count, row_count)?;
-            xy.x_title = match detected_x {
-                Some((base, _)) => sanitize_title(strip_csv_formula_guard_str(&base))?,
-                None => match x_title_field {
-                    Some(f) => header_field_title(f)?,
-                    None => String::from("X"),
-                },
-            };
-            assign_row_titles(&mut xy.row_titles, data_rows, has_row_titles);
-            xy.row_titles_expanded = opts.has_row_titles;
-            for (r, rec) in data_rows.iter().enumerate() {
-                for s in 0..available_x_cols {
-                    if let Some(tok) = rec.get(x_col_idx + s) {
-                        xy.set_x_subcell(r, s, parse_csv_field_cell(tok, opts))?;
-                    }
-                }
-            }
-            populate_datasets(&mut xy.data_sets, data_rows, headers, col_offset, subs, opts)?;
-            TableArchetype::Xy(xy)
-        }
-        TableKind::Column => {
-            let subs = subcolumn_mode.subcolumn_count();
-            let ds_count = raw_col_count.saturating_sub(col_offset).div_ceil(subs);
-            validate_data_sets(ds_count)?;
-            validate_csv_cell_budget(row_count, ds_count, subs, 0, err_line, max_cells)?;
-            let hint = if subcolumn_mode.is_pre_summarized() { ColumnDesignHint::PrecomputedError } else { ColumnDesignHint::UnpairedReplicates };
-            let mut col = ColumnTable::new_with_subcolumns(hint, subcolumn_mode, ds_count, row_count)?;
-            assign_row_titles(&mut col.row_titles, data_rows, has_row_titles);
-            col.row_titles_expanded = opts.has_row_titles;
-            populate_datasets(&mut col.data_sets, data_rows, headers, col_offset, subs, opts)?;
-            TableArchetype::Column(col)
-        }
-        TableKind::Grouped => {
-            let subs = subcolumn_mode.subcolumn_count();
-            let ds_count = raw_col_count.saturating_sub(col_offset).div_ceil(subs);
-            validate_data_sets(ds_count)?;
-            validate_csv_cell_budget(row_count, ds_count, subs, 0, err_line, max_cells)?;
-            let mut grp = GroupedTable::new(subcolumn_mode, ds_count, row_count)?;
-            assign_row_titles(&mut grp.row_titles, data_rows, has_row_titles);
-            populate_datasets(&mut grp.data_sets, data_rows, headers, col_offset, subs, opts)?;
-            TableArchetype::Grouped(grp)
-        }
-        TableKind::Contingency => {
-            let ds_count = raw_col_count.saturating_sub(col_offset);
-            validate_data_sets(ds_count)?;
-            validate_csv_cell_budget(row_count, ds_count, 1, 0, err_line, max_cells)?;
-            let mut cont = ContingencyTable::new(ds_count, row_count)?;
-            assign_row_titles(&mut cont.row_titles, data_rows, has_row_titles);
-            populate_datasets(&mut cont.data_sets, data_rows, headers, col_offset, 1, opts)?;
-            TableArchetype::Contingency(cont)
-        }
-        TableKind::Survival => {
-            let time_title_field = headers.get(col_offset).filter(|f| !f.text.trim().is_empty());
-            let time_col = col_offset;
-            if raw_col_count > col_offset {
-                col_offset += 1;
-            }
-            let ds_count = raw_col_count.saturating_sub(col_offset);
-            validate_data_sets(ds_count)?;
-            validate_csv_cell_budget(row_count, ds_count, 1, 1, err_line, max_cells)?;
-            let mut surv = SurvivalTable::new(ds_count, row_count)?;
-            surv.time_title = match time_title_field {
-                Some(f) => header_field_title(f)?,
-                None => String::from("Elapsed Time"),
-            };
-            assign_row_titles(&mut surv.row_titles, data_rows, has_row_titles);
-            surv.row_titles_expanded = opts.has_row_titles;
-            for (r, rec) in data_rows.iter().enumerate() {
-                if let Some(tok) = rec.get(time_col)
-                    && let Some(slot) = surv.times.get_mut(r)
-                {
-                    *slot = parse_csv_field_cell(tok, opts);
-                }
-            }
-            populate_datasets(&mut surv.cohorts, data_rows, headers, col_offset, 1, opts)?;
-            TableArchetype::Survival(surv)
-        }
-        TableKind::PartsOfWhole => {
-            let label_col = col_offset;
-            if raw_col_count > col_offset && !opts.has_row_titles {
-                col_offset += 1;
-            }
-            let ds_count = raw_col_count.saturating_sub(col_offset);
-            validate_data_sets(ds_count)?;
-            validate_csv_cell_budget(row_count, ds_count, 1, 0, err_line, max_cells)?;
-            let mut pow = PartsOfWholeTable::new(ds_count, row_count)?;
-            if has_row_titles {
-                assign_row_titles(&mut pow.slice_labels, data_rows, true);
-            } else if !opts.has_row_titles {
-                pow.slice_labels =
-                    data_rows.iter().map(|r| r.get(label_col).map(|f| strip_csv_formula_guard_str(&f.text).to_owned()).unwrap_or_default()).collect();
-            }
-            populate_datasets(&mut pow.data_sets, data_rows, headers, col_offset, 1, opts)?;
-            TableArchetype::PartsOfWhole(pow)
-        }
-        TableKind::MultipleVariables => {
-            let var_count = raw_col_count.saturating_sub(col_offset);
-            validate_data_sets(var_count)?;
-            validate_csv_cell_budget(row_count, var_count, 1, 0, err_line, max_cells)?;
-            let mut mv = MultipleVariablesTable::new(var_count, row_count)?;
-            assign_row_titles(&mut mv.row_titles, data_rows, has_row_titles);
-            mv.row_titles_expanded = opts.has_row_titles;
-            for (idx, var) in mv.variables.iter_mut().enumerate() {
-                let c = col_offset + idx;
-                if let Some(h) = headers.get(c).filter(|s| !s.text.trim().is_empty()) {
-                    var.title = header_field_title(h)?;
-                }
-                for (r, rec) in data_rows.iter().enumerate() {
-                    if let Some(tok) = rec.get(c)
-                        && let Some(slot) = var.cells.get_mut(r)
-                    {
-                        *slot = parse_csv_field_cell(tok, opts);
-                    }
-                }
-                var.refresh_inferred_role();
-            }
-            TableArchetype::MultipleVariables(mv)
-        }
-        TableKind::Nested => import_csv_nested_table(&CsvNestedContext {
-            headers,
-            data_rows,
-            col_offset,
-            raw_col_count,
-            row_count,
-            has_row_titles,
-            subcolumn_mode,
-            opts,
-            err_line,
-            max_cells,
-        })?,
-    };
-
-    Ok(DataSheet::new(id, title, arch)?)
-}
-
-struct CsvNestedContext<'a> {
-    headers: &'a [ParsedCsvField],
-    data_rows: &'a [Vec<ParsedCsvField>],
-    col_offset: usize,
-    raw_col_count: usize,
-    row_count: usize,
-    has_row_titles: bool,
-    subcolumn_mode: SubcolumnMode,
-    opts: &'a CsvOptions,
-    err_line: usize,
-    max_cells: usize,
-}
-
-fn import_csv_nested_table(ctx: &CsvNestedContext<'_>) -> Result<TableArchetype, FormatError> {
-    let expected_value_cols = ctx.raw_col_count.saturating_sub(ctx.col_offset);
-    let mut value_headers: Vec<String> = ctx.headers.get(ctx.col_offset..).unwrap_or(&[]).iter().map(|f| f.text.clone()).collect();
-    if value_headers.len() < expected_value_cols {
-        value_headers.resize(expected_value_cols, String::new());
-    }
-    let groups_spec = parse_nested_column_groups(&value_headers, ctx.col_offset, ctx.subcolumn_mode);
-    let group_count = groups_spec.len();
-    validate_data_sets(group_count)?;
-    let mut total_units: usize = 0;
-    for spec in &groups_spec {
-        let units = spec.col_indices.len().max(1);
-        validate_subcolumns(units)?;
-        total_units = total_units
-            .checked_add(units)
-            .ok_or_else(|| FormatError::CsvParse { line: ctx.err_line, reason: String::from("table cell count overflow") })?;
-    }
-    let total_cells = ctx
-        .row_count
-        .checked_mul(total_units)
-        .ok_or_else(|| FormatError::CsvParse { line: ctx.err_line, reason: String::from("table cell count overflow") })?;
-    check_csv_cell_limit(total_cells, ctx.err_line, ctx.max_cells)?;
-
-    let mut nested = NestedTable::new(group_count, 1, ctx.row_count)?;
-    assign_row_titles(&mut nested.row_titles, ctx.data_rows, ctx.has_row_titles);
-    nested.row_titles_expanded = ctx.opts.has_row_titles;
-    for (g_idx, spec) in groups_spec.iter().enumerate() {
-        let stripped_group = strip_csv_formula_guard_str(&spec.group_title);
-        let title_str = if stripped_group.trim().is_empty() { default_column_label(g_idx) } else { sanitize_title(stripped_group)? };
-        let units = spec.col_indices.len().max(1);
-        let mut grp = NestedGroupColumn::new(title_str, units, ctx.row_count)?;
-        for (u_idx, raw_sub) in spec.sub_titles.iter().enumerate() {
-            if let Some(sub_title) = raw_sub.as_ref().map(|s| strip_csv_formula_guard_str(s).trim()).filter(|s| !s.is_empty())
-                && let Some(slot) = grp.subcolumn_titles.get_mut(u_idx)
-            {
-                *slot = sanitize_title(sub_title)?;
-            }
-        }
-        for (r, rec) in ctx.data_rows.iter().enumerate() {
-            for (u_idx, &col_idx) in spec.col_indices.iter().enumerate() {
-                if let Some(tok) = rec.get(col_idx)
-                    && let Some(row_cells) = grp.cells.get_mut(r)
-                    && let Some(cell) = row_cells.get_mut(u_idx)
-                {
-                    *cell = parse_csv_field_cell(tok, ctx.opts);
-                }
-            }
-        }
-        if let Some(slot) = nested.groups.get_mut(g_idx) {
-            *slot = grp;
-        }
-    }
-    Ok(TableArchetype::Nested(nested))
-}
-
-struct NestedColumnGroupSpec {
-    group_title: String,
-    col_indices: Vec<usize>,
-    sub_titles: Vec<Option<String>>,
-}
-
-fn parse_nested_column_groups(value_headers: &[String], col_offset: usize, subcolumn_mode: SubcolumnMode) -> Vec<NestedColumnGroupSpec> {
-    if value_headers.is_empty() {
-        return Vec::new();
-    }
-
-    let split_pairs: Vec<Option<(&str, &str)>> =
-        value_headers.iter().map(|h| h.rsplit_once(':').filter(|(p, s)| !p.trim().is_empty() && !s.trim().is_empty())).collect();
-
-    let all_colon = split_pairs.iter().all(Option::is_some);
-    let any_adjacent_colon_match = split_pairs.windows(2).any(|w| matches!(*w, [Some((p1, _)), Some((p2, _))] if p1.trim() == p2.trim()));
-
-    if all_colon || any_adjacent_colon_match {
-        return group_nested_by_colon(value_headers, &split_pairs, col_offset);
-    }
-
-    let chunk = match subcolumn_mode {
-        SubcolumnMode::RawReplicates(k) if k > 1 => k,
-        _ => 1,
-    };
-    if chunk > 1 && value_headers.len() >= chunk && value_headers.len().is_multiple_of(chunk) {
-        return value_headers
-            .chunks(chunk)
-            .enumerate()
-            .map(|(chunk_idx, cols)| {
-                let start = col_offset + chunk_idx * chunk;
-                let group_title = cols.first().map(|s| s.trim().to_owned()).unwrap_or_default();
-                let col_indices = (start..start + cols.len()).collect();
-                let sub_titles = cols.iter().map(|s| (!s.trim().is_empty()).then(|| s.trim().to_owned())).collect();
-                NestedColumnGroupSpec { group_title, col_indices, sub_titles }
-            })
-            .collect();
-    }
-
-    value_headers
-        .iter()
-        .enumerate()
-        .map(|(i, h)| {
-            let trimmed = h.trim().to_owned();
-            NestedColumnGroupSpec { group_title: trimmed, col_indices: vec![col_offset + i], sub_titles: vec![None] }
-        })
-        .collect()
-}
-
-fn group_nested_by_colon(value_headers: &[String], split_pairs: &[Option<(&str, &str)>], col_offset: usize) -> Vec<NestedColumnGroupSpec> {
-    let mut groups: Vec<NestedColumnGroupSpec> = Vec::new();
-    for (i, h) in value_headers.iter().enumerate() {
-        let col_idx = col_offset + i;
-        if let Some((prefix, _)) = split_pairs.get(i).copied().flatten() {
-            let prefix_trimmed = prefix.trim();
-            if let Some(last) = groups.last_mut()
-                && last.group_title == prefix_trimmed
-                && !last.sub_titles.first().is_some_and(Option::is_none)
-            {
-                last.col_indices.push(col_idx);
-                last.sub_titles.push(Some(h.trim().to_owned()));
-                continue;
-            }
-            groups.push(NestedColumnGroupSpec {
-                group_title: prefix_trimmed.to_owned(),
-                col_indices: vec![col_idx],
-                sub_titles: vec![Some(h.trim().to_owned())],
-            });
-        } else {
-            groups.push(NestedColumnGroupSpec { group_title: h.trim().to_owned(), col_indices: vec![col_idx], sub_titles: vec![None] });
-        }
-    }
-    groups
+    let src = CsvGridSource { headers, data_rows, raw_col_count, opts, err_line: header_count.saturating_add(1), max_cells };
+    assemble_tabular_datasheet(id, title, target_kind, subcolumn_mode, explicit_x_subcolumn_mode, opts.has_row_titles, &src)
 }
 
 fn check_csv_cell_limit(total_cells: usize, line: usize, max_cells: usize) -> Result<(), FormatError> {
@@ -2047,47 +1780,10 @@ fn check_csv_cell_limit(total_cells: usize, line: usize, max_cells: usize) -> Re
     Ok(())
 }
 
-fn validate_csv_cell_budget(
-    rows: usize,
-    cols: usize,
-    subs: usize,
-    extra_cols_per_row: usize,
-    line: usize,
-    max_cells: usize,
-) -> Result<(), FormatError> {
-    let per_row = cols
-        .checked_mul(subs)
-        .and_then(|v| v.checked_add(extra_cols_per_row))
-        .ok_or_else(|| FormatError::CsvParse { line, reason: String::from("table cell count overflow") })?;
-    let total_cells = rows.checked_mul(per_row).ok_or_else(|| FormatError::CsvParse { line, reason: String::from("table cell count overflow") })?;
-    check_csv_cell_limit(total_cells, line, max_cells)
-}
-
-fn assign_row_titles(dst: &mut [String], data_rows: &[Vec<ParsedCsvField>], has_row_titles: bool) {
-    if !has_row_titles {
-        return;
-    }
-    for (slot, rec) in dst.iter_mut().zip(data_rows.iter()) {
-        if let Some(first) = rec.first() {
-            *slot = strip_csv_formula_guard_str(&first.text).to_owned();
-        }
-    }
-}
-
 fn sanitize_title(raw: &str) -> Result<String, FormatError> {
     let trimmed = raw.trim().to_owned();
     validate_title(&trimmed)?;
     Ok(trimmed)
-}
-
-fn header_field_title(field: &ParsedCsvField) -> Result<String, FormatError> {
-    let clean = strip_csv_formula_guard_str(&field.text);
-    if field.quoted {
-        validate_title(clean)?;
-        Ok(clean.to_owned())
-    } else {
-        sanitize_title(clean)
-    }
 }
 
 fn collapse_delimited_headers(header_rows: &[Vec<ParsedCsvField>]) -> Vec<ParsedCsvField> {
@@ -2165,39 +1861,6 @@ pub fn collapse_merged_header_rows(rows: &[Vec<String>]) -> Vec<String> {
             out
         }
     }
-}
-
-fn populate_datasets(
-    data_sets: &mut [DataSetColumn],
-    data_rows: &[Vec<ParsedCsvField>],
-    headers: &[ParsedCsvField],
-    col_offset: usize,
-    subs: usize,
-    opts: &CsvOptions,
-) -> Result<(), FormatError> {
-    for (ds_idx, ds) in data_sets.iter_mut().enumerate() {
-        let base_col = col_offset + ds_idx * subs;
-        if let Some(raw_header) = headers.get(base_col).filter(|s| !s.text.trim().is_empty()) {
-            let unguarded = strip_csv_formula_guard_str(&raw_header.text);
-            let base = if subs > 1 { unguarded.rsplit_once(':').map_or(unguarded, |(lhs, _)| lhs) } else { unguarded };
-            ds.title = if raw_header.quoted {
-                validate_title(base)?;
-                base.to_owned()
-            } else {
-                sanitize_title(base)?
-            };
-        }
-        for (r, rec) in data_rows.iter().enumerate() {
-            for s in 0..subs {
-                if let Some(tok) = rec.get(base_col + s)
-                    && let Some(slot) = ds.cell_mut(r, s)
-                {
-                    *slot = parse_csv_field_cell(tok, opts);
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

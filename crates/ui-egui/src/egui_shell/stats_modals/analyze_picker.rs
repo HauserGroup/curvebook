@@ -16,11 +16,12 @@ use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button, r7_corr
 
 use crate::egui_shell::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpec};
 use crate::egui_shell::inspect_bridge::ModalCaptureReport;
-use crate::egui_shell::stat_anova_modal::{ClippedTextSpec, column_titles_for_draft, render_clipped_text, render_selectable_status_text};
+use crate::egui_shell::stat_anova_modal::{ClippedTextSpec, column_titles_for_draft, render_clipped_text};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 use super::StatsModalsEguiState;
-use super::helpers::{Wave4ModalShell, render_modal_action_button, resolve_source_data_sheet, show_wave4_modal};
+use super::helpers::{render_modal_action_button, render_x_scale_warning_banner, resolve_source_data_sheet, show_analysis_modal};
+use crate::egui_shell::ui_kit::ModalShellSpec;
 
 // ============================================================================
 // 1. Analyze... Entry Picker, DuplicatePrompt, ChangeDataAnalyzed (§8.7)
@@ -66,22 +67,15 @@ pub fn render_analyze_sheet_modal(
     let ok_en = evaluate_dialog_button(&app.canvas_dialogs, doc, "ok").unwrap_or_else(ControlEnablement::enabled);
     let banner_text = az.validation_error().unwrap_or(subtitle);
 
-    let capture = show_wave4_modal(
+    let capture = show_analysis_modal(
         ctx,
         tokens,
         meta,
         intents,
         state,
-        Wave4ModalShell {
-            widget_id: "dialog.analyze_sheet",
-            title: tr(locale, "w6.view.modal.analyze_data"),
-            subtitle_or_banner: Some(&banner_text),
-            banner_widget_id: "analyze.status_banner",
-            max_width_pt: 780.0,
-            max_height_pt: 640.0,
-            use_body_scroll: true,
-            footer_reserve_pt: 40.0,
-        },
+        ModalShellSpec::analysis_dialog(ctx, "dialog.analyze_sheet", tr(locale, "w6.view.modal.analyze_data"), 780.0, 640.0)
+            .with_banner(Some(&banner_text), "analyze.status_banner")
+            .with_footer_reserve(40.0),
         |ui, state, meta, intents| {
             let mut form = FormCtx::modal(ui, tokens, meta);
             form.ui.add_space(tokens.metrics.space_xs);
@@ -225,7 +219,7 @@ fn render_wrapped_note(form: &mut FormCtx<'_>, widget_id: &str, text: &str) {
 fn render_analyze_entry_radio(form: &mut FormCtx<'_>, app: &UiApp, item: &'static AnalysisCatalogItem, intents: &mut PendingUiIntents) {
     let selected = app.canvas_dialogs.analyze.selected_entry_id.as_deref() == Some(item.id);
     let en = crate::modal_predicates::evaluate_dialog_widget(&app.canvas_dialogs, app.document(), &format!("analyze.entry.{}", item.id));
-    if form.modal_radio(&format!("analyze.entry.{}", item.id), item.label, selected, &en) {
+    if form.modal_radio_with_tooltip(&format!("analyze.entry.{}", item.id), item.label, selected, &en, item.summary) {
         intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SelectCatalogEntry { entry_id: item.id.to_owned() }));
     }
 }
@@ -298,7 +292,10 @@ fn render_analyze_entries_pane(
     let mut form = FormCtx::modal(ui, tokens, meta);
     let query_active = !az.search_query.trim().is_empty();
     if query_active {
-        form.section_title(tr(locale, "analyze.section.matching"));
+        form.section_title_with_tooltip(
+            tr(locale, "analyze.section.matching"),
+            "Compatible analyses matching your search query for the selected data table.",
+        );
         let mut matches = az.ordered_matching_entries();
         let q_lc = az.search_query.trim().to_ascii_lowercase();
         for &alias_id in search_alias_entry_ids(&q_lc) {
@@ -340,7 +337,10 @@ fn render_analyze_entries_pane(
         } else {
             tr(locale, "analyze.section.recommended").to_owned()
         };
-        form.section_title(&heading);
+        form.section_title_with_tooltip(
+            &heading,
+            "Most commonly used analyses for this table format. Expand below to browse all compatible methods.",
+        );
 
         if curated.is_empty() && extra.is_empty() {
             let msg = az.empty_feedback().unwrap_or_else(|| String::from("No analyses match."));
@@ -388,7 +388,12 @@ fn render_analyze_entries_pane(
             if expanded {
                 form.ui.add_space(tokens.metrics.space_xs);
                 let mut grouped: [Vec<&'static AnalysisCatalogItem>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-                let titles = ["Curve Fitting & Regression", "Compare Groups", "Descriptive & QC", "Transform & Clean"];
+                let titles = [
+                    ("Curve Fitting & Regression", "Fit mathematical models or regression lines to relate variables."),
+                    ("Compare Groups", "Test differences, agreement, or associations across groups or columns."),
+                    ("Descriptive & QC", "Summarize distributions, check assumptions, and flag outliers."),
+                    ("Transform & Clean", "Create derived tables by transforming, normalizing, or pruning values."),
+                ];
                 for &item in &extra {
                     let (rank, _) = analyze_category_rank(item.id);
                     grouped[rank].push(item);
@@ -398,7 +403,7 @@ fn render_analyze_entries_pane(
                         continue;
                     }
                     form.ui.add_space(2.0);
-                    form.section_title(titles[rank]);
+                    form.section_title_with_tooltip(titles[rank].0, titles[rank].1);
                     for &item in items {
                         render_analyze_entry_radio(&mut form, app, item, intents);
                     }
@@ -526,7 +531,10 @@ fn render_analyze_datasets_pane(
     }
 
     if is_pca_or_pcr && !az.variable_candidates.is_empty() {
-        form.section_title("PCA Predictors / PCR Outcome");
+        form.section_title_with_tooltip(
+            "PCA Predictors / PCR Outcome",
+            "Choose predictor columns for PCA/PCR and, for PCR, select the single outcome (Y) column to model.",
+        );
         let is_pcr = matches!(az.selected_entry_id.as_deref(), Some("stats.pcr" | "pcr"));
         for var in &az.variable_candidates {
             let pred_on = synced_pca_preds.contains(&var.col_index);
@@ -556,29 +564,37 @@ fn render_analyze_datasets_pane(
     if !az.variable_candidates.is_empty() {
         let has_mixed_mv_roles = az.source_table_kind == Some(curvebook_doc::TableKind::MultipleVariables)
             && az.variable_candidates.iter().any(|v| !matches!(v.role, VariableRole::Continuous));
-        form.section_title("Columns to analyze");
+        form.section_title_with_tooltip(
+            "Columns to analyze",
+            "Choose which variables to include in this analysis. Unchecked columns remain untouched in the source table.",
+        );
         if has_mixed_mv_roles {
             if let Some(target) = form.segmented_row([
-                SegmentItem::new("analyze.mv.filter.all", "All", VariableRoleFilter::All, az.role_filter == VariableRoleFilter::All),
+                SegmentItem::new("analyze.mv.filter.all", "All", VariableRoleFilter::All, az.role_filter == VariableRoleFilter::All)
+                    .with_tooltip("Show all variables regardless of role."),
                 SegmentItem::new(
                     "analyze.mv.filter.continuous",
                     "Continuous",
                     VariableRoleFilter::ContinuousOnly,
                     az.role_filter == VariableRoleFilter::ContinuousOnly,
-                ),
+                )
+                .with_tooltip("Show only continuous numeric variables."),
                 SegmentItem::new(
                     "analyze.mv.filter.categorical",
                     "Categorical",
                     VariableRoleFilter::CategoricalOnly,
                     az.role_filter == VariableRoleFilter::CategoricalOnly,
-                ),
-                SegmentItem::new("analyze.mv.filter.label", "Label", VariableRoleFilter::LabelOnly, az.role_filter == VariableRoleFilter::LabelOnly),
+                )
+                .with_tooltip("Show only categorical grouping or factor variables."),
+                SegmentItem::new("analyze.mv.filter.label", "Label", VariableRoleFilter::LabelOnly, az.role_filter == VariableRoleFilter::LabelOnly)
+                    .with_tooltip("Show only text label or identifier columns."),
                 SegmentItem::new(
                     "analyze.mv.filter.calculated",
                     "Calculated",
                     VariableRoleFilter::CalculatedOnly,
                     az.role_filter == VariableRoleFilter::CalculatedOnly,
-                ),
+                )
+                .with_tooltip("Show only formula-derived calculated variables."),
             ]) {
                 intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetMvRoleFilter { filter: target }));
             }
@@ -619,10 +635,19 @@ fn render_analyze_datasets_pane(
             });
         }
     } else if let Some(src_id) = az.source_sheet_id.as_ref() {
-        form.section_title("Columns to analyze");
+        form.section_title_with_tooltip(
+            "Columns to analyze",
+            "Choose which data columns (groups) to include in this analysis. Unchecked columns remain untouched in the source table.",
+        );
         let titles = column_titles_for_draft(app.document(), Some(src_id));
         let all_selected = az.selected_data_sets.is_empty();
-        if form.modal_checkbox("analyze.dataset.all", "All Data Sets", all_selected, &en) {
+        if form.modal_checkbox_with_tooltip(
+            "analyze.dataset.all",
+            "All Data Sets",
+            all_selected,
+            &en,
+            "Include every column in the table, and automatically include new columns added later.",
+        ) {
             intents.push(UiIntent::SetAnalyzeSelectedDatasets { cols: Vec::new() });
         }
         for (idx, col_title) in titles.iter().enumerate() {
@@ -674,7 +699,10 @@ fn render_analyze_dose_response_scale_section(
         return;
     }
     form.ui.add_space(form.tokens.metrics.space_sm);
-    form.section_title(tr(locale, "analyze.dose_x_scale.heading"));
+    form.section_title_with_tooltip(
+        tr(locale, "analyze.dose_x_scale.heading"),
+        "Specify whether X values are already log-transformed or linear concentrations so EC50/IC50 fits use the right model.",
+    );
     let prompt = tr(locale, "analyze.dose_x_scale.prompt");
     render_wrapped_note(form, "analyze.dose_x_scale.prompt", prompt);
     let effective_scale = az.effective_dose_response_x_scale();
@@ -718,59 +746,18 @@ fn render_analyze_log_x_scale_warning(
     ) else {
         return;
     };
-    let is_log_model = curvebook_fit::is_log_x_equation_id(eq_id);
-    let tokens = form.tokens;
-    form.ui.add_space(tokens.metrics.space_sm);
-    egui::Frame::NONE
-        .fill(tokens.panel_bg)
-        .stroke(egui::Stroke::new(tokens.metrics.stroke_thin_pt, tokens.warning))
-        .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
-        .inner_margin(Vec2::new(tokens.metrics.space_md, tokens.metrics.space_xs))
-        .show(form.ui, |ui| {
-            let alt_name = warn
-                .suggested_equation_id
-                .as_deref()
-                .map(|alt_id| curvebook_fit::get_builtin_model(alt_id).map_or_else(|| alt_id.to_owned(), |m| m.name().to_owned()));
-            let msg = if let Some(ref name) = alt_name {
-                if is_log_model {
-                    format!("X-scale mismatch: {} Suggested non-log counterpart: {name}.", warn.reason)
-                } else {
-                    format!("X-scale mismatch: {} Suggested log-transformed counterpart: {name}.", warn.reason)
-                }
-            } else {
-                format!("X-scale mismatch: {} Transform X to log10(X) before fitting this log-X model.", warn.reason)
-            };
-            render_selectable_status_text(
-                ui,
-                form.meta,
-                ClippedTextSpec {
-                    widget_id: "analyze.warning.log_x_scale",
-                    role: "status",
-                    text: &msg,
-                    font_size: tokens.metrics.font_ui_small_pt,
-                    color: tokens.warning,
-                    z_layer: ZLayer::ModalDialog,
-                    tooltip: Some(&msg),
-                    record_meta: true,
-                },
-            );
-            if let (Some(alt_id), Some(name)) = (&warn.suggested_equation_id, &alt_name) {
-                ui.add_space(tokens.metrics.space_xs);
-                let switch_wid = if is_log_model { "analyze.warning.switch_non_log" } else { "analyze.warning.switch_log" };
-                if render_modal_action_button(
-                    ui,
-                    tokens,
-                    form.meta,
-                    switch_wid,
-                    &format!("Switch to {name}"),
-                    false,
-                    false,
-                    &ControlEnablement::enabled(),
-                ) {
-                    intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetEquationId { equation_id: alt_id.clone() }));
-                }
-            }
-        });
+    if let Some(alt_id) = render_x_scale_warning_banner(
+        form,
+        eq_id,
+        &warn.reason,
+        warn.suggested_equation_id.as_deref(),
+        "analyze.warning.log_x_scale",
+        "analyze.warning.switch_non_log",
+        "analyze.warning.switch_log",
+        false,
+    ) {
+        intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetEquationId { equation_id: alt_id }));
+    }
 }
 
 fn render_analyze_outlier_options(form: &mut FormCtx<'_>, az: &AnalyzeDialogState, intents: &mut PendingUiIntents) {
@@ -980,22 +967,15 @@ pub fn render_duplicate_analysis_modal(
     let az = &app.canvas_dialogs.analyze;
     let doc = app.document();
 
-    let capture = show_wave4_modal(
+    let capture = show_analysis_modal(
         ctx,
         tokens,
         meta,
         intents,
         state,
-        Wave4ModalShell {
-            widget_id: "dialog.duplicate_analysis",
-            title: tr(locale, "w6.view.modal.analysis_already_exists"),
-            subtitle_or_banner: Some("An analysis of this type already exists on this source sheet."),
-            banner_widget_id: "analyze_picker.dup.banner",
-            max_width_pt: 520.0,
-            max_height_pt: 380.0,
-            use_body_scroll: true,
-            footer_reserve_pt: 40.0,
-        },
+        ModalShellSpec::analysis_dialog(ctx, "dialog.duplicate_analysis", tr(locale, "w6.view.modal.analysis_already_exists"), 520.0, 380.0)
+            .with_banner(Some("An analysis of this type already exists on this source sheet."), "analyze_picker.dup.banner")
+            .with_footer_reserve(40.0),
         |_, _, _, _| {},
         |ui, _state, _w, _h, meta, intents| {
             let mut form = FormCtx::modal(ui, tokens, meta);
@@ -1071,26 +1051,22 @@ pub fn render_change_data_analyzed_modal(
         .unwrap_or_else(|| ControlEnablement::disabled("Select a compatible source DataSheet."));
     let locale = normalize_locale(&app.locale);
 
-    let capture = show_wave4_modal(
+    let capture = show_analysis_modal(
         ctx,
         tokens,
         meta,
         intents,
         state,
-        Wave4ModalShell {
-            widget_id: "dialog.change_data_analyzed",
-            title: tr(locale, "btn.change_data_analyzed"),
-            subtitle_or_banner: Some(&subtitle),
-            banner_widget_id: "change_data.status_banner",
-            max_width_pt: 620.0,
-            max_height_pt: 480.0,
-            use_body_scroll: true,
-            footer_reserve_pt: 40.0,
-        },
+        ModalShellSpec::analysis_dialog(ctx, "dialog.change_data_analyzed", tr(locale, "btn.change_data_analyzed"), 620.0, 480.0)
+            .with_banner(Some(&subtitle), "change_data.status_banner")
+            .with_footer_reserve(40.0),
         |_, _, _, _| {},
         |ui, _state, _w, _h, meta, intents| {
             let mut form = FormCtx::modal(ui, tokens, meta);
-            form.section_title("Compatible Source DataSheets");
+            form.section_title_with_tooltip(
+                "Compatible Source DataSheets",
+                "Choose a compatible data table to feed this analysis. Incompatible table types are shown grayed out with the reason.",
+            );
             if cd.candidates.is_empty() {
                 render_clipped_text(
                     form.ui,
@@ -1127,8 +1103,17 @@ pub fn render_change_data_analyzed_modal(
                 if !titles.is_empty() {
                     let en = ControlEnablement::enabled();
                     form.ui.add_space(8.0);
-                    form.section_title("Columns Included After Retargeting");
-                    if form.modal_checkbox("change_data.col.all", "All Columns", cd.selected_data_sets.is_empty(), &en) {
+                    form.section_title_with_tooltip(
+                        "Columns Included After Retargeting",
+                        "Choose which columns from the new source table will be included once this analysis is retargeted.",
+                    );
+                    if form.modal_checkbox_with_tooltip(
+                        "change_data.col.all",
+                        "All Columns",
+                        cd.selected_data_sets.is_empty(),
+                        &en,
+                        "Include every column in the retargeted table, and automatically include new columns added later.",
+                    ) {
                         intents.push(UiIntent::SetRetargetSelectedDatasets { cols: Vec::new() });
                     }
                     for (ci, col_name) in titles.iter().enumerate() {

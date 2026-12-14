@@ -1046,7 +1046,7 @@ pub(super) fn record_studio_error_label(ui: &mut egui::Ui, tokens: &Tokens, meta
     FormCtx::workspace(ui, tokens, meta).record_visible(&resp, crate::egui_shell::FrameInspectEntryInput::new(widget_id, "text", text));
 }
 
-/// Shared right-column width matching `studio_menu_trigger` and `render_scrub_unit_field`.
+/// Shared two-column split for Inspector property rows (`V4.11`, `V7.8`).
 pub(super) fn studio_two_col_widths(avail_w: f32, tokens: &Tokens) -> (f32, f32) {
     let m = tokens.metrics;
     let right = (avail_w * 0.62).clamp_or_lo(m.min_hit_target_pt * 3.5, 160.0);
@@ -1257,6 +1257,12 @@ pub(super) struct StudioDropdownOption<'a, T> {
     pub(super) label: &'a str,
     pub(super) selected: bool,
     pub(super) value: T,
+}
+
+impl<'a, T> StudioDropdownOption<'a, T> {
+    pub(super) const fn new(widget_id: &'a str, label: &'a str, selected: bool, value: T) -> Self {
+        Self { widget_id, label, selected, value }
+    }
 }
 
 pub(super) struct StudioDropdownPopupSpec<'a> {
@@ -1688,36 +1694,56 @@ impl<'a, T> StudioChipOption<'a, T> {
     }
 }
 
-/// Render a wrapped row of studio chips and invoke `on_click(value)` for any clicked chip.
+/// Render a fixed-column grid of equal-width bordered studio buttons (`V4.11`, `V7.4`).
+/// Replaces ragged free-wrapping chip rows for compact icon/preset strips (2–4 items).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn studio_chip_wrap_row<'a, T>(
+pub(super) fn studio_action_grid<'a, T>(
     ui: &mut egui::Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
-    max_w: f32,
+    cols: usize,
     pick_one: bool,
     command_id: Option<&str>,
     items: impl IntoIterator<Item = StudioChipOption<'a, T>>,
     mut on_click: impl FnMut(T),
 ) {
+    let cols = cols.max(1);
     let gap = tokens.metrics.space_xs;
-    ui.horizontal_wrapped(|row| {
-        row.spacing_mut().item_spacing = Vec2::splat(gap);
-        for item in items {
-            if studio_chip(
-                row,
-                tokens,
-                meta,
-                &StudioChipSpec::new(item.widget_id, item.label, item.tooltip, max_w, item.enabled)
-                    .with_selected(item.selected)
-                    .with_pick_one(pick_one)
-                    .with_command_id(command_id)
-                    .with_disabled_reason(item.disabled_reason),
-            ) {
-                on_click(item.value);
-            }
+    let all: Vec<StudioChipOption<'a, T>> = items.into_iter().collect();
+    if all.is_empty() {
+        return;
+    }
+    let avail_w = ui.available_width().max(tokens.metrics.min_hit_target_pt * (cols as f32));
+    let cell_w = ((avail_w - gap * ((cols - 1) as f32)) / (cols as f32)).max(tokens.metrics.min_hit_target_pt);
+    let mut iter = all.into_iter().peekable();
+    let mut first_row = true;
+    while iter.peek().is_some() {
+        if !first_row {
+            ui.add_space(gap);
         }
-    });
+        first_row = false;
+        ui.horizontal(|row| {
+            row.spacing_mut().item_spacing.x = gap;
+            for _ in 0..cols {
+                let Some(item) = iter.next() else {
+                    break;
+                };
+                if studio_sized_button(
+                    row,
+                    tokens,
+                    meta,
+                    cell_w,
+                    &StudioButtonSpec::new(item.widget_id, item.label, item.tooltip, item.enabled)
+                        .with_selected(item.selected)
+                        .with_pick_one(pick_one)
+                        .with_command_id(command_id)
+                        .with_disabled_reason(item.disabled_reason),
+                ) {
+                    on_click(item.value);
+                }
+            }
+        });
+    }
 }
 
 /// Parse an optional `[min, max]` localized numeric range pair where empty/empty yields `Ok(None)`.

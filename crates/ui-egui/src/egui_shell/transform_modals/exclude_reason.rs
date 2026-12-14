@@ -28,9 +28,6 @@ pub fn render_exclude_with_reason_modal(
         state.exclude.synced_tag.clear();
         return ModalCaptureReport::default();
     }
-    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
-        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-    }
 
     if !state.exclude.session_synced {
         state.exclude.session_synced = true;
@@ -48,8 +45,10 @@ pub fn render_exclude_with_reason_modal(
     let mut spec = ModalShellSpec::new(egui::Id::unique("egui_shell_exclude_reason_modal"), "dialog.exclude_with_reason", title);
     spec.min_size = Vec2::new(inner_w, 0.0);
     spec.max_size = Vec2::new(inner_w, 0.0);
-    spec.render_default_title = false;
-    spec.header_bottom_space = 0.0;
+    spec.show_close_x = true;
+    spec.close_widget_id = Some("dialog.exclude_with_reason.close");
+    spec.close_label = Some(tr(tokens.locale, "btn.close"));
+    spec.post_header_space = 6.0;
 
     let mut shared = (state, intents);
     let out = show_modal_shell(
@@ -61,48 +60,6 @@ pub fn render_exclude_with_reason_modal(
         |_, _, _| {},
         |ui, _w, _h, meta, (state, intents)| {
             ui.set_width(inner_w);
-            ui.horizontal(|hdr| {
-                hdr.set_width(inner_w);
-                hdr.label(RichText::new(title).font(crate::egui_shell::fonts::title_font_id(hdr.ctx(), tokens)).color(tokens.text_strong));
-                let close_dim = tokens.metrics.min_hit_target_pt;
-                let spacer = (hdr.available_width() - close_dim).max(tokens.metrics.space_sm);
-                hdr.add_space(spacer);
-                let (close_rect, close_resp) = hdr.allocate_exact_size(egui::Vec2::splat(close_dim), egui::Sense::click());
-                if close_resp.hovered() || close_resp.has_focus() {
-                    let border = if close_resp.has_focus() {
-                        egui::Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
-                    } else {
-                        egui::Stroke::NONE
-                    };
-                    hdr.painter().rect(
-                        close_rect,
-                        egui::CornerRadius::same(tokens.metrics.radius_md),
-                        tokens.hover_bg,
-                        border,
-                        egui::StrokeKind::Inside,
-                    );
-                }
-                let fg = if close_resp.hovered() { tokens.text_primary } else { tokens.text_muted };
-                crate::egui_shell::icons::paint_icon_at(
-                    hdr.painter(),
-                    close_rect.center(),
-                    crate::egui_shell::icons::ICON_INLINE_PT,
-                    crate::egui_shell::icons::IconId::X,
-                    crate::egui_shell::icons::IconWeight::Regular,
-                    fg,
-                );
-                let close_lbl = tr(tokens.locale, "btn.close");
-                let close_a11y = close_lbl.to_owned();
-                close_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, close_a11y.clone()));
-                FormCtx::modal(hdr, tokens, meta).record_if_visible(
-                    &close_resp,
-                    crate::egui_shell::FrameInspectEntryInput::new("dialog.exclude_with_reason.close", "button", close_lbl),
-                );
-                if close_resp.clicked() {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                }
-            });
-            ui.add_space(6.0);
             let n_pts = app.canvas_dialogs.exclude_with_reason.coords.len();
             let count_copy = if n_pts == 1 { String::from("Exclude 1 data point") } else { format!("Exclude {n_pts} data points") };
             ui.label(RichText::new(count_copy).color(tokens.text_muted));
@@ -234,6 +191,9 @@ pub fn render_exclude_with_reason_modal(
     );
 
     let (state, intents) = shared;
+    if out.close_x_clicked {
+        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+    }
     let _ = super::super::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, intents);
     let can_ok = !state.exclude.reason_draft.trim().is_empty() && !app.canvas_dialogs.exclude_with_reason.coords.is_empty();
     let cmd_enter = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::COMMAND, Key::Enter)
@@ -241,7 +201,9 @@ pub fn render_exclude_with_reason_modal(
         || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::MAC_CMD, Key::Enter);
     let plain_enter =
         crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, !wants_kb_before && !ctx.egui_wants_keyboard_input(), Modifiers::NONE, Key::Enter);
-    if can_ok && (cmd_enter || plain_enter) {
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
+        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+    } else if can_ok && (cmd_enter || plain_enter) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
     out.capture

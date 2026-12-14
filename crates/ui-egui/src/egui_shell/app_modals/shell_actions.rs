@@ -332,7 +332,7 @@ pub(crate) fn render_shell_action_modal(
     let (widget_id, title_owned, preferred_w) = match &dialog {
         ShellActionModal::ReorderSheets { .. } => ("dialog.sheet.reorder", String::from("Reorder Sheets"), 440.0),
         ShellActionModal::RenameSheet { .. } => ("dialog.sheet.rename", String::from("Rename Sheet"), 400.0),
-        ShellActionModal::DecimalFormat(_) => ("dialog.table.decimal_format", String::from("Decimal Format"), 420.0),
+        ShellActionModal::DecimalFormat(_) => ("dialog.table.decimal_format", tr(locale, "dialog.decimal_format.title").to_owned(), 420.0),
         ShellActionModal::RecodeLevels { .. } => ("dialog.table.recode_levels", String::from("Recode Levels"), 480.0),
         ShellActionModal::InsertColumnOrRows { .. } => ("dialog.table.insert_col_rows", String::from("Insert Column or Rows"), 440.0),
         ShellActionModal::UserManual { .. } => ("dialog.help.manual", String::from("CurveBook User Manual"), 640.0),
@@ -388,7 +388,7 @@ pub(crate) fn render_shell_action_modal(
                     **enter_ref = submitted;
                     valid
                 }
-                ShellActionModal::DecimalFormat(df) => render_decimal_format_body(ui, tokens, meta, df),
+                ShellActionModal::DecimalFormat(df) => render_decimal_format_body(ui, tokens, meta, locale, df),
                 ShellActionModal::RecodeLevels { sheet_id, columns, selected_col_pos, mappings } => {
                     render_recode_levels_body(ui, doc, tokens, meta, RecodeLevelsView { sheet_id, columns, selected_col_pos, mappings })
                 }
@@ -642,7 +642,7 @@ fn render_rename_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta,
     (valid, enter_submitted)
 }
 
-fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, state: &mut DecimalFormatModalState) -> bool {
+fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, locale: &str, state: &mut DecimalFormatModalState) -> bool {
     match state {
         DecimalFormatModalState::DataTable { is_xy, column_labels, target_decimals, selected_target, automatic, decimals, .. } => {
             let mut choices: Vec<String> = vec![String::from("All Columns")];
@@ -707,74 +707,123 @@ fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInsp
         }
         DecimalFormatModalState::ResultSheet { supports_sig_digits, automatic_sig, sig_digits, p_value_format, .. } => {
             if *supports_sig_digits {
+                FormCtx::modal(ui, tokens, meta).section_title(tr(locale, "dialog.decimal_format.sig_digits"));
+                ui.add_space(tokens.metrics.space_xxs);
                 let mut fctx = FormCtx::modal(ui, tokens, meta);
-                fctx.section_title("Significant Digits");
-                let mode_items = [
-                    RadioItem::new("dialog.table.decimal_format.sig_auto", "Automatic", true),
-                    RadioItem::new("dialog.table.decimal_format.sig_fixed", "Custom", false),
-                ];
-                if let Some(next_auto) = fctx.radio_grid(mode_items, |v| v == automatic_sig) {
-                    *automatic_sig = next_auto;
+                if fctx.modal_radio(
+                    "dialog.table.decimal_format.sig_auto",
+                    tr(locale, "dialog.decimal_format.automatic"),
+                    *automatic_sig,
+                    &ControlEnablement::enabled(),
+                ) {
+                    *automatic_sig = true;
+                }
+                if fctx.modal_radio(
+                    "dialog.table.decimal_format.sig_fixed",
+                    tr(locale, "dialog.decimal_format.fixed"),
+                    !*automatic_sig,
+                    &ControlEnablement::enabled(),
+                ) {
+                    *automatic_sig = false;
                 }
                 if !*automatic_sig {
                     let sig_text = sig_digits.to_string();
-                    let step = FormCtx::modal(ui, tokens, meta).stepper_row(StepperRowSpec::new(
+                    let step = indented_stepper(
+                        ui,
+                        tokens,
+                        meta,
                         "dialog.table.decimal_format.sig_digits",
-                        "Digits (1-15)",
+                        tr(locale, "dialog.decimal_format.digits"),
                         &sig_text,
-                    ));
-                    if step < 0 {
-                        *sig_digits = sig_digits.saturating_sub(1).clamp_or_lo(1, 15);
-                    } else if step > 0 {
-                        *sig_digits = sig_digits.saturating_add(1).clamp_or_lo(1, 15);
-                    }
+                    );
+                    *sig_digits = step_u8(*sig_digits, step).clamp_or_lo(1, 15);
                 }
-                ui.add_space(6.0);
+                ui.add_space(tokens.metrics.space_lg);
             }
-            let mut fctx = FormCtx::modal(ui, tokens, meta);
-            fctx.section_title("P-Value Format");
-            let current_choice: u8 = match p_value_format {
-                PValueFormat::FourDecimal => 0,
-                PValueFormat::Apa => 1,
-                PValueFormat::Nejm => 2,
-                PValueFormat::Custom { .. } => 3,
+            FormCtx::modal(ui, tokens, meta).section_title(tr(locale, "dialog.decimal_format.p_format"));
+            ui.add_space(tokens.metrics.space_xxs);
+            let custom_decimals = match p_value_format {
+                PValueFormat::Custom { decimals, .. } => *decimals,
+                _ => 4,
             };
-            let custom_label = match p_value_format {
-                PValueFormat::Custom { decimals, .. } => format!("Custom ({decimals} dec)"),
-                _ => String::from("Custom"),
-            };
-            let p_items = [
-                RadioItem::new("dialog.table.decimal_format.p_4dec", "Four Decimal (0.0012)", 0u8),
-                RadioItem::new("dialog.table.decimal_format.p_apa", "APA (.001)", 1u8),
-                RadioItem::new("dialog.table.decimal_format.p_nejm", "NEJM (0.001)", 2u8),
-                RadioItem::new("dialog.table.decimal_format.p_custom", &custom_label, 3u8),
+            // Each choice shows how a typical and a very small P value would read, produced by the
+            // same formatter the result sheet uses, so the examples can never drift from the output.
+            let choices = [
+                ("dialog.table.decimal_format.p_4dec", "dialog.decimal_format.p_four_decimal", PValueFormat::FourDecimal),
+                ("dialog.table.decimal_format.p_apa", "dialog.decimal_format.p_apa", PValueFormat::Apa),
+                ("dialog.table.decimal_format.p_nejm", "dialog.decimal_format.p_nejm", PValueFormat::Nejm),
+                ("dialog.table.decimal_format.p_custom", "dialog.decimal_format.custom", PValueFormat::new_custom(custom_decimals, None)),
             ];
-            if let Some(next_choice) = fctx.radio_grid(p_items, |v| *v == current_choice)
-                && next_choice != current_choice
+            let mut picked = None;
+            let body_font = egui::FontId::proportional(tokens.metrics.font_ui_body_pt);
+            let label_w = choices
+                .iter()
+                .map(|(_, key, _)| ui.painter().layout_no_wrap(tr(locale, key).to_owned(), body_font.clone(), tokens.text_primary).size().x)
+                .fold(0.0_f32, f32::max);
+            // Radio glyph + gap + widest label, so no choice label is ever elided.
+            let choice_col_w = label_w + tokens.metrics.space_xl + tokens.metrics.space_md;
+            egui::Grid::new("dialog.table.decimal_format.p_grid")
+                .num_columns(2)
+                .min_col_width(choice_col_w)
+                .spacing(Vec2::new(tokens.metrics.space_lg, ui.spacing().item_spacing.y))
+                .show(ui, |grid| {
+                    for (widget_id, label_key, fmt) in choices {
+                        let selected = std::mem::discriminant(&fmt) == std::mem::discriminant(p_value_format);
+                        if FormCtx::modal(grid, tokens, meta).modal_radio(widget_id, tr(locale, label_key), selected, &ControlEnablement::enabled()) {
+                            picked = Some(fmt);
+                        }
+                        let example = format!("{}  \u{b7}  {}", fmt.format_p(P_EXAMPLE_TYPICAL), fmt.format_p(P_EXAMPLE_TINY));
+                        grid.label(egui::RichText::new(example).font(body_font.clone()).color(tokens.text_muted));
+                        grid.end_row();
+                    }
+                });
+            if let Some(next) = picked
+                && std::mem::discriminant(&next) != std::mem::discriminant(p_value_format)
             {
-                *p_value_format = match next_choice {
-                    1 => PValueFormat::Apa,
-                    2 => PValueFormat::Nejm,
-                    3 => PValueFormat::Custom { decimals: 4, scientific_below: None },
-                    _ => PValueFormat::FourDecimal,
-                };
+                *p_value_format = next;
             }
             if let PValueFormat::Custom { decimals, .. } = p_value_format {
                 let p_text = decimals.to_string();
-                let step = FormCtx::modal(ui, tokens, meta).stepper_row(StepperRowSpec::new(
+                let step = indented_stepper(
+                    ui,
+                    tokens,
+                    meta,
                     "dialog.table.decimal_format.p_decimals",
-                    "P-value decimals (1-15)",
+                    tr(locale, "dialog.decimal_format.decimal_places"),
                     &p_text,
-                ));
-                if step < 0 {
-                    *decimals = decimals.saturating_sub(1).clamp_or_lo(1, 15);
-                } else if step > 0 {
-                    *decimals = decimals.saturating_add(1).clamp_or_lo(1, 15);
-                }
+                );
+                *decimals = step_u8(*decimals, step).clamp_or_lo(1, 15);
             }
             true
         }
     }
+}
+
+/// Typical and below-floor example P values shown beside each format choice.
+const P_EXAMPLE_TYPICAL: f64 = 0.0123;
+const P_EXAMPLE_TINY: f64 = 0.000_04;
+
+fn step_u8(value: u8, step: i8) -> u8 {
+    match step {
+        s if s < 0 => value.saturating_sub(1),
+        s if s > 0 => value.saturating_add(1),
+        _ => value,
+    }
+}
+
+/// Render a stepper row indented under the radio it belongs to, capped to a compact width so the
+/// label sits next to its control instead of being pushed to the far edge of the dialog.
+fn indented_stepper(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, id_prefix: &str, label: &str, value_text: &str) -> i8 {
+    let indent = tokens.metrics.space_xl + tokens.metrics.space_xs;
+    let mut step = 0;
+    ui.horizontal(|row| {
+        row.add_space(indent);
+        row.vertical(|col| {
+            col.set_max_width(250.0);
+            step = FormCtx::modal(col, tokens, meta).stepper_row(StepperRowSpec::new(id_prefix, label, value_text));
+        });
+    });
+    step
 }
 
 struct RecodeLevelsView<'a> {

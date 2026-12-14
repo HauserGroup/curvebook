@@ -757,12 +757,16 @@ impl Drop for ChildGuard {
 }
 
 #[cfg(unix)]
+pub(crate) const UNIX_KILL_BINS: [&str; 4] =
+    ["/bin/kill", "/usr/bin/kill", "/run/current-system/sw/bin/kill", "/run/current-system/profile/bin/kill"];
+
+#[cfg(unix)]
 fn kill_process_group(pgid: u32) {
     if pgid <= 1 || pgid == std::process::id() {
         return;
     }
     let target = format!("-{pgid}");
-    for bin in ["/bin/kill", "/usr/bin/kill", "/run/current-system/sw/bin/kill", "/run/current-system/profile/bin/kill"] {
+    for bin in UNIX_KILL_BINS {
         let mut cmd = Command::new(bin);
         cmd.env_clear().args(["-s", "KILL", "--", &target]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         match cmd.spawn() {

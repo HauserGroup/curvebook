@@ -483,7 +483,7 @@ impl EmbeddedTableStyle {
     }
 
     /// Validate positive font size and non-negative border/gridline widths.
-    pub fn validate(&self, _archetype: crate::TableKind) -> Result<(), DocError> {
+    pub fn validate(&self) -> Result<(), DocError> {
         if !self.font_size_pt.is_finite() || self.font_size_pt <= 0.0 {
             return Err(DocError::InvalidGraphSpec {
                 field: "embedded_table.style.font_size_pt",
@@ -2600,7 +2600,7 @@ impl GraphSpec {
                             reason: "spec.annotations.bounds_pt dimensions must be >= 0",
                         });
                     }
-                    style.validate(crate::TableKind::Xy)?;
+                    style.validate()?;
                 }
                 GraphAnnotation::Shape { bounds_pt, stroke_width_pt, .. } => {
                     if bounds_pt.width < 0.0 || bounds_pt.height < 0.0 {
@@ -2631,9 +2631,9 @@ impl GraphSpec {
                             reason: "spec.annotations.embedded_image bounds_pt width and height must be > 0",
                         });
                     }
-                    crop.validate(crate::TableKind::Xy)?;
+                    crop.validate()?;
                     if let Some(b) = border {
-                        b.validate(crate::TableKind::Xy)?;
+                        b.validate()?;
                     }
                 }
             }
@@ -2845,43 +2845,77 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
 }
 
 impl GraphSpec {
-    /// Collect all inline template hooks (`{{info:...}}`, `{{result:...}}`) referenced in titles and text annotations.
-    #[must_use]
-    pub fn inline_hooks(&self) -> Vec<HookSource> {
-        let mut hooks = extract_template_hooks(&self.title);
-        let collect_axis_hooks = |axis: &AxisSpec, out: &mut Vec<HookSource>| {
-            out.extend(extract_template_hooks(&axis.title));
+    /// Visit every hookable text field on this [`GraphSpec`].
+    pub fn visit_text_fields(&self, mut f: impl FnMut(&str)) {
+        f(&self.title);
+        for axis in [&self.x_axis, &self.y_axis].into_iter().chain(self.y2_axis.as_ref()) {
+            f(&axis.title);
             for tick in &axis.additional_ticks {
                 if let Some(label) = &tick.label {
-                    out.extend(extract_template_hooks(label));
+                    f(label);
                 }
             }
             for thr in &axis.thresholds {
                 if let Some(label) = &thr.label {
-                    out.extend(extract_template_hooks(label));
+                    f(label);
                 }
             }
-        };
-        collect_axis_hooks(&self.x_axis, &mut hooks);
-        collect_axis_hooks(&self.y_axis, &mut hooks);
-        if let Some(y2) = &self.y2_axis {
-            collect_axis_hooks(y2, &mut hooks);
         }
         for series in &self.series {
             if let Some(label) = &series.legend_label {
-                hooks.extend(extract_template_hooks(label));
+                f(label);
             }
         }
         for cmp in &self.comparisons {
             if let BracketLabelMode::Custom(label) = &cmp.label_mode {
-                hooks.extend(extract_template_hooks(label));
+                f(label);
             }
         }
         for ann in &self.annotations {
             if let GraphAnnotation::TextBox { markdown, .. } = ann {
-                hooks.extend(extract_template_hooks(markdown));
+                f(markdown);
             }
         }
+    }
+
+    /// Visit every hookable text field on this [`GraphSpec`] mutably.
+    pub fn visit_text_fields_mut(&mut self, mut f: impl FnMut(&mut String)) {
+        f(&mut self.title);
+        for axis in [&mut self.x_axis, &mut self.y_axis].into_iter().chain(self.y2_axis.as_mut()) {
+            f(&mut axis.title);
+            for tick in &mut axis.additional_ticks {
+                if let Some(ref mut label) = tick.label {
+                    f(label);
+                }
+            }
+            for thr in &mut axis.thresholds {
+                if let Some(ref mut label) = thr.label {
+                    f(label);
+                }
+            }
+        }
+        for series in &mut self.series {
+            if let Some(ref mut label) = series.legend_label {
+                f(label);
+            }
+        }
+        for cmp in &mut self.comparisons {
+            if let BracketLabelMode::Custom(ref mut label) = cmp.label_mode {
+                f(label);
+            }
+        }
+        for ann in &mut self.annotations {
+            if let GraphAnnotation::TextBox { markdown, .. } = ann {
+                f(markdown);
+            }
+        }
+    }
+
+    /// Collect all inline template hooks (`{{info:...}}`, `{{result:...}}`) referenced in titles and text annotations.
+    #[must_use]
+    pub fn inline_hooks(&self) -> Vec<HookSource> {
+        let mut hooks = Vec::new();
+        self.visit_text_fields(|text| hooks.extend(extract_template_hooks(text)));
         hooks
     }
 

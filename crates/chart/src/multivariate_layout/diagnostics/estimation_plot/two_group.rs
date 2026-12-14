@@ -391,7 +391,7 @@ fn render_floating_difference_axis(
     diff_axis_spec.segments = vec![AxisSegment { scale: diff_scale, ..AxisSegment::default() }];
     let (_, y_d_lo_pt) = y_axis.map_value(effect_anchor_value(data, d_lo)).unwrap_or((0, left_r.bottom()));
     let (_, y_d_hi_pt) = y_axis.map_value(effect_anchor_value(data, d_hi)).unwrap_or((0, left_r.y));
-    let diff_axis = SegmentedAxis::build_exact(&diff_axis_spec, y_d_lo_pt, y_d_hi_pt, (d_lo, d_hi));
+    let diff_axis = SegmentedAxis::build_exact(&diff_axis_spec, crate::scales::AxisOrientation::Vertical, y_d_lo_pt, y_d_hi_pt, (d_lo, d_hi));
 
     let d_span = (d_hi - d_lo).abs();
     let mut tick_vals: Vec<f64> = Vec::new();

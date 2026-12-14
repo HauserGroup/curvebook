@@ -24,6 +24,7 @@ use std::sync::OnceLock;
 
 use crate::dist::core::{norm_cdf, norm_isf, norm_ln_pdf, norm_ln_sf, norm_pdf, norm_sf, student_t_two_sided_isf, student_t_two_sided_p};
 use crate::error::MathError;
+use crate::ln_one_minus_exp;
 use crate::quad::{gauss_legendre_32, gl32_nodes_weights};
 use crate::roots::{RootOptions, brent_root};
 use crate::special::gamma::{deviance_bd0, ln_gamma, stirling_err};
@@ -378,16 +379,6 @@ pub fn studentized_range_sf(q: f64, k: usize, df: f64) -> Result<f64, MathError>
     Ok(integrate_over_chi_scale_tail(df, q * std::f64::consts::FRAC_1_SQRT_2, |u| gaussian_range_sf(q * u, k))?.clamp_or_lo(0.0, 1.0))
 }
 
-fn ln_one_minus_exp_neg(ln_val: f64) -> f64 {
-    if ln_val >= 0.0 {
-        f64::NEG_INFINITY
-    } else if ln_val > -std::f64::consts::LN_2 {
-        (-ln_val.exp_m1()).ln()
-    } else {
-        (-ln_val.exp()).ln_1p()
-    }
-}
-
 fn gaussian_range_ln_integrand(z: f64, w: f64, ln_k: f64, km1_f: f64) -> f64 {
     let la = norm_ln_sf(z);
     let lb = norm_ln_sf(z + w);
@@ -395,12 +386,12 @@ fn gaussian_range_ln_integrand(z: f64, w: f64, ln_k: f64, km1_f: f64) -> f64 {
     let ln_gap = if delta < -40.0 {
         km1_f.ln() + delta
     } else if delta <= -std::f64::consts::LN_2 {
-        ln_one_minus_exp_neg(km1_f * (-delta.exp()).ln_1p())
+        ln_one_minus_exp(km1_f * (-delta.exp()).ln_1p())
     } else {
         let l1 = norm_ln_sf(-(z + w));
         let l2 = norm_ln_sf(-z);
-        let ldiff = l1 + ln_one_minus_exp_neg(l2 - l1);
-        ln_one_minus_exp_neg(km1_f * (ldiff - la))
+        let ldiff = l1 + ln_one_minus_exp(l2 - l1);
+        ln_one_minus_exp(km1_f * (ldiff - la))
     };
     ln_k + norm_ln_pdf(z) + km1_f * la + ln_gap
 }

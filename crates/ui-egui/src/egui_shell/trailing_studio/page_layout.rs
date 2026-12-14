@@ -13,7 +13,7 @@ use crate::i18n::tr;
 
 use super::helpers::{
     MediaControlsSpec, StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioSegmentedOption, StudioSwitchPatchSpec, render_canvas_media_buttons,
-    studio_chip, studio_chip_wrap_row, studio_full_button, studio_segmented_patch_row, studio_switch_patch_row,
+    studio_action_grid, studio_chip, studio_full_button, studio_segmented_patch_row, studio_switch_patch_row,
 };
 use super::{
     LayoutPanelSizeDraft, PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState, layout_item_bounds_mut_ref,
@@ -480,11 +480,11 @@ pub(super) fn render_page_layout_composer_studio(
 
         widgets::subheader_name(ui, tr(locale, "inspector.layout.zorder_scaling"));
         let zorder_disabled = (!can_reorder).then_some(tr(locale, "studio.disabled.need_two_panels"));
-        studio_chip_wrap_row(
+        studio_action_grid(
             ui,
             tokens,
             meta,
-            36.0,
+            4,
             false,
             Some("layout.reorderPanel"),
             [
@@ -855,7 +855,7 @@ fn render_stepper_cap_button(
     let fill = if !enabled {
         tokens.surface_recessed
     } else if pressed {
-        tokens.active_bg
+        tokens.pressed_bg
     } else if hovered {
         tokens.hover_bg
     } else {

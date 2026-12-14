@@ -35,7 +35,10 @@ pub(super) fn render_misc_stats_design(
     match &spec.kind {
         AnalysisKind::NestedComparison(n) => {
             let (mut form, intents) = rcx.split_form(ui);
-            form.section_title("Nested Model Structure");
+            form.section_title_with_tooltip(
+                "Nested Model Structure",
+                "Model technical subreplicates nested within biological subjects/units using mixed-effects REML to avoid pseudoreplication.",
+            );
             if let Some(val) = form.radio_grid(
                 [
                     RadioItem::new("edit.nested.t", "Nested t-test (2 groups)", true),
@@ -63,7 +66,10 @@ pub(super) fn render_misc_stats_design(
         }
         AnalysisKind::BlandAltman(ba) => {
             let (mut form, intents) = rcx.split_form(ui);
-            form.section_title("Bland-Altman Comparison");
+            form.section_title_with_tooltip(
+                "Bland-Altman Comparison",
+                "Compare two measurement methods by plotting differences (or % differences) against their average with 95% limits of agreement.",
+            );
             if let Some(pct) = form.radio_grid(
                 [
                     RadioItem::new("edit.ba.diff", "Difference (A - B) vs Average", false),
@@ -83,7 +89,10 @@ pub(super) fn render_misc_stats_design(
         }
         AnalysisKind::LeveneTest(lt) => {
             let (mut form, intents) = rcx.split_form(ui);
-            form.section_title("Deviations measured from each group's");
+            form.section_title_with_tooltip(
+                "Deviations measured from each group's",
+                "Center used to compute absolute deviations in variance-homogeneity tests (median = Brown-Forsythe, more robust than mean = Levene).",
+            );
             if let Some(center) = form.radio_grid(
                 [
                     RadioItem::new("edit.levene.center.median", "Median (Brown-Forsythe, robust; recommended)", LeveneCenter::Median),
@@ -125,7 +134,10 @@ pub(super) fn render_misc_stats_design(
         }
         AnalysisKind::PassingBablok(pb) => {
             let (mut form, intents) = rcx.split_form(ui);
-            form.section_title("Method Comparison Columns (X Reference vs Y Candidate)");
+            form.section_title_with_tooltip(
+                "Method Comparison Columns (X Reference vs Y Candidate)",
+                "Select the reference method column (X) and the new/candidate method column (Y) to compare.",
+            );
             let titles = column_titles_for_draft(doc, spec.source_sheet_id.as_ref());
             for (idx, t) in titles.iter().enumerate() {
                 form.horizontal(|row| {
@@ -149,7 +161,10 @@ pub(super) fn render_misc_stats_design(
         }
         AnalysisKind::RocCurve(r) => {
             let (mut form, intents) = rcx.split_form(ui);
-            form.section_title("ROC AUC Confidence Interval Estimator");
+            form.section_title_with_tooltip(
+                "ROC AUC Confidence Interval Estimator",
+                "Choose DeLong (nonparametric exact variance) or Wilson/Hanley-McNeil bounds for the ROC area under the curve.",
+            );
             if let Some(method) = form.radio_grid(
                 [
                     RadioItem::new("edit.roc.delong", "DeLong et al. (1988) structural components", RocCiMethod::DeLong),
@@ -182,7 +197,10 @@ fn render_ancova_design(ui: &mut Ui, rcx: &mut crate::egui_shell::ShellRenderCtx
     let doc = app.document();
     let locale = tokens.locale;
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title(tr(locale, "ancova.section.model"));
+    form.section_title_with_tooltip(
+        tr(locale, "ancova.section.model"),
+        "Specify whether to test equal slopes (group × covariate interaction) or fit a common-slope ANCOVA model.",
+    );
     if let Some(ss) = form.radio_grid(
         [
             RadioItem::new("edit.ancova.ss.type3", tr(locale, "ancova.ss.type3"), SumOfSquaresType::TypeIII),
@@ -241,7 +259,7 @@ fn render_manova_design(
 ) {
     let titles = column_titles_for_draft(doc, spec.source_sheet_id.as_ref());
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Grouping Variable Column");
+    form.section_title_with_tooltip("Grouping Variable Column", "Select the categorical column that defines the groups compared in MANOVA.");
     let group_items = std::iter::once(SegmentItem::new("edit.manova.group.auto", "Auto", None, ms.group_column.is_none())).chain(
         titles
             .iter()
@@ -259,7 +277,10 @@ fn render_manova_design(
         });
     }
     form.ui.add_space(6.0);
-    form.section_title("Numeric Response Columns (blank = all continuous)");
+    form.section_title_with_tooltip(
+        "Numeric Response Columns (blank = all continuous)",
+        "Choose which continuous dependent variables are tested jointly in MANOVA; leave blank to include all continuous columns.",
+    );
     let resp_items = titles
         .iter()
         .enumerate()
@@ -284,7 +305,10 @@ fn render_pvalue_stack_design(
     intents: &mut PendingUiIntents,
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Multiplicity / FDR Correction Procedure");
+    form.section_title_with_tooltip(
+        "Multiplicity / FDR Correction Procedure",
+        "Control family-wise error rate (Holm-Sidak, Bonferroni) or false discovery rate (Benjamini-Hochberg, Two-stage BKY) across tests.",
+    );
     let method_lbl = ps.method.label();
     let method_resp = crate::egui_shell::widgets::dropdown("edit.pvalue_stack.method", method_lbl)
         .emphasized_border(true)
@@ -346,7 +370,10 @@ fn render_row_t_design(ui: &mut Ui, rcx: &mut crate::egui_shell::ShellRenderCtx<
     let intents = &mut *rcx.intents;
     let locale = normalize_locale(&app.locale);
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Row-Wise Comparison Test");
+    form.section_title_with_tooltip(
+        "Row-Wise Comparison Test",
+        "Run an independent two-group test on every row (e.g., per gene, time point, or analyte) with multiplicity adjustment.",
+    );
     form.check_list(
         [
             CheckItem::new("edit.row_t.paired", "Paired comparisons per row", m.paired, 0u8),
@@ -381,7 +408,10 @@ fn render_row_t_design(ui: &mut Ui, rcx: &mut crate::egui_shell::ShellRenderCtx<
         });
     }
     form.ui.add_space(6.0);
-    form.section_title(tr(locale, "row_t.lognormal_section"));
+    form.section_title_with_tooltip(
+        tr(locale, "row_t.lognormal_section"),
+        "Log-transform positive values before testing so group comparisons reflect geometric-mean fold ratios.",
+    );
     let ln_en = r4_row_t_lognormal_mode(m.nonparametric);
     if let Some(mode) = form.radio_grid(
         [

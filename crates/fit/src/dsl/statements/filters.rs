@@ -7,7 +7,9 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::dsl::ast::{BinaryOp, DatasetFilter, DslCompileWarning, DslEquationKind, DslWarningKind, Expr};
-use crate::dsl::limits::{MAX_DATASET_CLASSES, MAX_DATASET_EXPANSION, MAX_DSL_LINES, MAX_FILTER_CLASS_MATCHES, MAX_TOTAL_OPCODES};
+use crate::dsl::limits::{
+    MAX_DATASET_CLASSES, MAX_DATASET_EXPANSION, MAX_DSL_LINES, MAX_FILTER_CLASS_MATCHES, MAX_TOTAL_DATASET_INDICES, MAX_TOTAL_OPCODES,
+};
 use crate::dsl::parser::parse_expr_collecting_locs;
 use crate::error::FitError;
 
@@ -65,25 +67,135 @@ pub(in crate::dsl) fn byte_offset_in_line(raw_line: &str, slice: &str) -> usize 
     if sub >= base && sub <= base.saturating_add(raw_line.len()) { sub - base } else { 0 }
 }
 
-pub(in crate::dsl) fn strip_comment<'a>(line: &'a str, line_no: usize, hints: &mut HashMap<String, f64>) -> Result<&'a str, FitError> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OdeDerivativeLhs {
+    DyDx,
+    DyDt,
+    YPrime { uses_t_axis: bool },
+}
+
+impl OdeDerivativeLhs {
+    pub(in crate::dsl) const fn uses_t_axis(self) -> bool {
+        matches!(self, Self::DyDt | Self::YPrime { uses_t_axis: true })
+    }
+}
+
+pub(crate) fn classify_ode_derivative_lhs(lhs_upper: &str) -> Option<OdeDerivativeLhs> {
+    match lhs_upper {
+        "DY/DX" | "D(Y,X)" => Some(OdeDerivativeLhs::DyDx),
+        "DY/DT" | "D(Y,T)" => Some(OdeDerivativeLhs::DyDt),
+        "Y'" | "Y'(X)" => Some(OdeDerivativeLhs::YPrime { uses_t_axis: false }),
+        "Y'(T)" => Some(OdeDerivativeLhs::YPrime { uses_t_axis: true }),
+        _ => None,
+    }
+}
+
+pub(crate) struct PreprocessedDslLine {
+    pub(crate) line_no: usize,
+    pub(crate) section: DslSection,
+    pub(crate) filter: DatasetFilter,
+    pub(crate) body: String,
+    pub(crate) col_offset: usize,
+}
+
+/// Shared DSL line-continuation, comment-stripping (`#` / `;`), section-header, and dataset-prefix
+/// pre-pass used by both `CompiledDslModel::compile` (`strict = true`) and TeX formatting (`strict = false`).
+pub(crate) fn preprocess_dsl_source(
+    source: &str,
+    mut initial_hints: Option<&mut HashMap<String, f64>>,
+    strict: bool,
+) -> Result<Vec<PreprocessedDslLine>, FitError> {
+    let logical_lines = join_continued_lines(source)?;
+    let mut section = DslSection::Equation;
+    let mut in_unknown_section = false;
+    let mut total_dataset_indices = 0_usize;
+    let mut out = Vec::new();
+    for (line_no, raw_line) in &logical_lines {
+        let line_no = *line_no;
+        let trimmed = strip_comment_opt(raw_line, line_no, initial_hints.as_deref_mut())?;
+        if trimmed.is_empty() {
+            continue;
+        }
+        if strict {
+            if let Some(next_section) = parse_section_header(trimmed, line_no)? {
+                section = next_section;
+                continue;
+            }
+        } else if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            match parse_section_header(trimmed, line_no) {
+                Ok(Some(next_section)) => {
+                    section = next_section;
+                    in_unknown_section = false;
+                }
+                _ => {
+                    in_unknown_section = true;
+                }
+            }
+            continue;
+        }
+        if in_unknown_section {
+            continue;
+        }
+        if section == DslSection::Constraints {
+            if strict && trimmed.starts_with('<') {
+                return Err(FitError::DslCompileError {
+                    message: "Dataset selectors are not supported in [Constraints]".to_owned(),
+                    line: line_no,
+                    column: 1,
+                });
+            }
+            let col_offset = byte_offset_in_line(raw_line, trimmed);
+            out.push(PreprocessedDslLine { line_no, section, filter: DatasetFilter::Any, body: trimmed.to_owned(), col_offset });
+            continue;
+        }
+        let (filter, rest) = if strict {
+            parse_dataset_prefix(trimmed, line_no)?
+        } else {
+            parse_dataset_prefix(trimmed, line_no).unwrap_or((DatasetFilter::Any, trimmed))
+        };
+        let filter_len = match &filter {
+            DatasetFilter::Any => 0,
+            DatasetFilter::Include(v) | DatasetFilter::Exclude(v) => v.len(),
+        };
+        total_dataset_indices = total_dataset_indices.saturating_add(filter_len);
+        if total_dataset_indices > MAX_TOTAL_DATASET_INDICES {
+            return Err(FitError::DslCompileError {
+                message: format!("Total dataset selector indices exceed global limit ({MAX_TOTAL_DATASET_INDICES})"),
+                line: line_no,
+                column: 1,
+            });
+        }
+        let body = rest.trim();
+        if body.is_empty() {
+            continue;
+        }
+        let col_offset = byte_offset_in_line(raw_line, body);
+        out.push(PreprocessedDslLine { line_no, section, filter, body: body.to_owned(), col_offset });
+    }
+    Ok(out)
+}
+
+fn strip_comment_opt<'a>(line: &'a str, line_no: usize, hints: Option<&mut HashMap<String, f64>>) -> Result<&'a str, FitError> {
     let trimmed = line.trim();
     if let Some((before, after)) = trimmed.split_once('#').into_iter().chain(trimmed.split_once(';')).min_by_key(|(before, _)| before.len()) {
-        let comment = after.trim();
-        if let Some(rest) = comment.strip_prefix("initial:") {
-            for pair in rest.split(',') {
-                if let Some((k, v)) = pair.split_once('=') {
-                    let key = k.trim();
-                    if !key.is_empty() && is_builtin_constant_or_var(key) {
-                        return Err(FitError::DslCompileError {
-                            message: format!("Cannot assign `# initial:` hint to reserved identifier `{key}`"),
-                            line: line_no,
-                            column: 1,
-                        });
-                    }
-                    if let Ok(num) = v.trim().parse::<f64>()
-                        && num.is_finite()
-                    {
-                        hints.insert(key.to_owned(), num);
+        if let Some(hints) = hints {
+            let comment = after.trim();
+            if let Some(rest) = comment.strip_prefix("initial:") {
+                for pair in rest.split(',') {
+                    if let Some((k, v)) = pair.split_once('=') {
+                        let key = k.trim();
+                        if !key.is_empty() && is_builtin_constant_or_var(key) {
+                            return Err(FitError::DslCompileError {
+                                message: format!("Cannot assign `# initial:` hint to reserved identifier `{key}`"),
+                                line: line_no,
+                                column: 1,
+                            });
+                        }
+                        if let Ok(num) = v.trim().parse::<f64>()
+                            && num.is_finite()
+                        {
+                            hints.insert(key.to_owned(), num);
+                        }
                     }
                 }
             }
@@ -238,10 +350,9 @@ pub(in crate::dsl) fn parse_statement_with_locs(
         let lhs_compact: String = lhs_trim.chars().filter(|c| !c.is_whitespace()).collect();
         let lhs_upper = lhs_compact.to_ascii_uppercase();
         let rhs_offset = col_offset + byte_offset_in_line(rest, rhs_s);
-        if matches!(lhs_upper.as_str(), "DY/DX" | "DY/DT" | "D(Y,X)" | "D(Y,T)" | "Y'" | "Y'(X)" | "Y'(T)") {
+        if let Some(ode_lhs) = classify_ode_derivative_lhs(&lhs_upper) {
             let rhs = parse_expr_collecting_locs(rhs_s, line_no, rhs_offset, ident_locs.as_deref_mut())?;
-            let uses_t_axis = matches!(lhs_upper.as_str(), "DY/DT" | "D(Y,T)" | "Y'(T)");
-            return Ok(ParsedStatement::OdeDerivative { rhs, uses_t_axis });
+            return Ok(ParsedStatement::OdeDerivative { rhs, uses_t_axis: ode_lhs.uses_t_axis() });
         }
         if lhs_upper == "Y0" {
             let rhs = parse_expr_collecting_locs(rhs_s, line_no, rhs_offset, ident_locs.as_deref_mut())?;

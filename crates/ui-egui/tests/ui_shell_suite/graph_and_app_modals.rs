@@ -225,9 +225,9 @@ fn format_graph_all_three_schemas_and_unit_spinner_single_commit() -> BoxRes {
         app.sync_views();
         let mut driver = ShellFixture::driver_at(app, 1440.0, 600.0);
         inspector_click(&mut driver, "inspector.graph.data.advanced_toggle")?;
-        for wid in ["inspector.graph.heatmap.cmap.Cividis", "inspector.graph.heatmap.angle.45"] {
-            inspector_click(&mut driver, wid)?;
-        }
+        inspector_click(&mut driver, "inspector.graph.heatmap.cmap")?;
+        driver.click_widget_id("inspector.graph.heatmap.cmap.Cividis")?;
+        inspector_click(&mut driver, "inspector.graph.heatmap.angle.45")?;
         let gs = driver.state().app.document().graph_sheet(&hm_gid).ok_or("heatmap")?;
         assert!((gs.spec.x_axis.tick_angle_deg - 45.0).abs() < 1e-6);
         let mv_enc = gs.spec.multivariate.as_ref().ok_or("heatmap color channel")?;
@@ -573,15 +573,18 @@ fn aud_07_09_and_10_13_15_17_18_22_31_43_44_and_13_16_17_graph_and_app_modals() 
         serde_json::from_str(&handle_control_line(&mut bapp, r#"{"id":1,"method":"ui.formatPoints.open","params":{"sheet_id":"g-a"}}"#))?;
     assert_eq!(r_open["result"]["selected_count"], json!(0));
     bapp.brush_from_grid_cell(&SheetId::new("ds-a"), GridCellCoord::new(1, 0, 0));
-    bapp.canvas_dialogs.open_format_selected_points_with_subcols(&bapp.document().clone(), &SheetId::new("g-a"), Vec::new());
+    let __doc_snap = bapp.document().clone();
+    bapp.canvas_dialogs.open_format_selected_points_with_subcols(&__doc_snap, &SheetId::new("g-a"), Vec::new());
     bapp.canvas_dialogs.format_points.hidden = Some(true);
     assert!(commit_active_modal_dialog(&mut bapp, |_, _| Ok(Default::default()))?.handled);
     assert!(!bapp.document().graph_sheet(&SheetId::new("g-a")).ok_or("g-a")?.spec.point_overrides.is_empty());
 
     // 2. AUD-10-15/44/17/18/22/43: Preferences shortcut capture, About/Feedback clipboard, REML compare_against_control, Manage Variables 64-undo + staging + frozen, ImportProjectMode & ExportFigure EMF failure/success.
     let mut ap = UiApp::new();
-    ap.egui_views.app_modals.open_preferences(&ap.shortcuts, Some(PreferencesCategory::KeyboardShortcuts));
-    ap.egui_views.app_modals.preferences.selected_shortcut_command = Some(ap.shortcuts.bindings().next().unwrap().command_id.clone());
+    let __shortcuts_snap = ap.shortcuts.clone();
+    ap.egui_views.app_modals.open_preferences(&__shortcuts_snap, Some(PreferencesCategory::KeyboardShortcuts));
+    let __first_cmd = ap.shortcuts.bindings().next().unwrap().command_id.clone();
+    ap.egui_views.app_modals.preferences.selected_shortcut_command = Some(__first_cmd);
     ap.egui_views.app_modals.preferences.shortcut_capture_armed = true;
     let mut dp = make_commit_driver(ap);
     dp.press_egui_key(egui::Key::K, egui::Modifiers::COMMAND);
@@ -609,7 +612,8 @@ fn aud_07_09_and_10_13_15_17_18_22_31_43_44_and_13_16_17_graph_and_app_modals() 
             .as_str()
             .ok_or("id")?,
     );
-    assert!(aav.canvas_dialogs.open_edit_parameters(&aav.document().clone(), &avid));
+    let __doc_snap = aav.document().clone();
+    assert!(aav.canvas_dialogs.open_edit_parameters(&__doc_snap, &avid));
     if let Some(d) = aav.canvas_dialogs.edit_params.draft.as_mut()
         && let AnalysisKind::OneWayAnova(a) = &mut d.kind
     {
@@ -749,7 +753,8 @@ fn aud_10_13_31_and_13_16_17_format_axes_overlays_and_heatmap_graph_modals() -> 
     )?;
     let mut dhm = make_commit_driver(ahm);
     inspector_click(&mut dhm, "inspector.graph.data.advanced_toggle")?;
-    inspector_click(&mut dhm, "inspector.graph.heatmap.cmap.Viridis")?;
+    inspector_click(&mut dhm, "inspector.graph.heatmap.cmap")?;
+    dhm.click_widget_id("inspector.graph.heatmap.cmap.Viridis")?;
     assert!(dhm.state().last_intent_error.is_none());
     Ok(())
 }
@@ -2755,8 +2760,14 @@ fn fa_sec18_03_heatmap_modal_loads_existing_preserves_unmodified_and_cancels_cle
     inspector_click(&mut driver, "inspector.graph.data.advanced_toggle")?;
     let gi = &driver.state().views.trailing_studio.graph_inspector;
     assert_eq!((gi.heatmap_auto_range, gi.heatmap_min_draft.as_str(), gi.heatmap_max_draft.as_str()), (false, "2", "42"));
-    scroll_inspector_to(&mut driver, "inspector.graph.heatmap.cmap.Plasma")?;
-    assert_eq!(widget_selected(&driver, "inspector.graph.heatmap.cmap.Plasma"), Some(true));
+    scroll_inspector_to(&mut driver, "inspector.graph.heatmap.cmap")?;
+    let cmap_trigger = driver.frame_meta().find_by_widget_id("inspector.graph.heatmap.cmap").ok_or("missing heatmap cmap dropdown")?;
+    assert!(
+        cmap_trigger.value.as_ref().and_then(|v| v.as_str()).is_some_and(|s| s.contains("Plasma")) || cmap_trigger.label.contains("Plasma"),
+        "expected Plasma in heatmap colormap dropdown, got label={:?} value={:?}",
+        cmap_trigger.label,
+        cmap_trigger.value
+    );
     scroll_inspector_to(&mut driver, "inspector.graph.heatmap.reversed")?;
     assert_eq!(widget_value(&driver, "inspector.graph.heatmap.reversed")?, Some(json!(true)));
     scroll_inspector_to(&mut driver, "inspector.graph.heatmap.angle.45")?;
@@ -2782,9 +2793,11 @@ fn fa_sec18_03_heatmap_modal_loads_existing_preserves_unmodified_and_cancels_cle
             && matches!(gs2.spec.multivariate.as_ref().map(|m| &m.color), Some(ColorChannelMapping::Categorical { .. }))
     );
 
-    for wid in ["inspector.graph.heatmap.cmap.DivergingBlueRed", "inspector.graph.heatmap.angle.90", "inspector.graph.heatmap.cmap.Grayscale"] {
-        inspector_click(&mut driver, wid)?;
-    }
+    inspector_click(&mut driver, "inspector.graph.heatmap.cmap")?;
+    driver.click_widget_id("inspector.graph.heatmap.cmap.DivergingBlueRed")?;
+    inspector_click(&mut driver, "inspector.graph.heatmap.angle.90")?;
+    inspector_click(&mut driver, "inspector.graph.heatmap.cmap")?;
+    driver.click_widget_id("inspector.graph.heatmap.cmap.Grayscale")?;
     exec(&mut driver.state_mut().app, "edit.undo", json!({}))?;
     let gs3 = driver.state().app.document().graph_sheet(&gid).ok_or("g-heat")?;
     assert!(
@@ -3369,7 +3382,8 @@ fn r2_s10_05_06_07_08_inspect_predicates_and_format_graph() -> TestRes {
     let mut d = app.document().clone();
     d.add_result_sheet(rs).map_err(|e| e.to_string())?;
     app = UiApp::from_session(curvebook_engine::Session::from_document(d));
-    app.canvas_dialogs.open_edit_parameters(&app.document().clone(), &rs_id);
+    let __doc_snap = app.document().clone();
+    app.canvas_dialogs.open_edit_parameters(&__doc_snap, &rs_id);
     app.canvas_dialogs.edit_params.assume_gaussian = false;
     ensure(
         !evaluate_dialog_widget(&app.canvas_dialogs, app.document(), "edit.post_hoc.dunnett").enabled
@@ -4170,6 +4184,7 @@ fn r13_5_axes_ticks_paper_fill_equalize_scaling_studio_zorder_and_context_menu()
         &mut drv,
         &[
             "inspector.graph.axes.advanced_toggle",
+            "inspector.graph.axes.tick_format",
             "inspector.graph.axes.tick_format.abs_decimal",
             "inspector.graph.axes.tick_dir.inside",
             "inspector.graph.axes.show_tick_labels",
@@ -5363,5 +5378,26 @@ fn modal_visibility_invariant_every_open_modal_renders_via_arbiter() -> TestRes 
         drv.run_settled();
         assert!(drv.frame_meta().find_by_widget_id(expected_widget_id).is_some(), "{name}: expected rendered modal control `{expected_widget_id}`");
     }
+    Ok(())
+}
+
+/// Two GUI close/confirm actions landing in one frame (double-click on Cancel, `Escape` plus a click)
+/// must not surface the internal "no modal dialog is currently open" conflict as an error toast:
+/// the first closes the modal and the second is a silent no-op.
+#[test]
+fn stale_gui_dialog_actions_after_close_are_silent_noops() -> TestRes {
+    let mut app = UiApp::new();
+    let doc = app.document().clone();
+    app.canvas_dialogs.open_checkpoints(&doc);
+    ensure(app.canvas_dialogs.active_dialog == ActiveDialog::Checkpoints, "checkpoints modal should be open")?;
+
+    let mut batch = PendingUiIntents::new();
+    batch.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+    batch.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+    batch.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+    let result = batch.commit_all_if_settled(&mut app, false);
+    ensure(result.first_error().is_none(), format!("stale dialog actions must not error: {:?}", result.first_error()))?;
+    ensure(app.canvas_dialogs.active_dialog == ActiveDialog::None, "first cancel should close the modal")?;
+    ensure(app.canvas_dialogs.active_notice().is_none(), "no notice should be raised for stale dialog actions")?;
     Ok(())
 }

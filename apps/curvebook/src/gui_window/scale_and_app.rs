@@ -670,7 +670,7 @@ pub fn run_native_desktop_with_control(
             let mut app = CurveBookNativeApp::new(runtime, primary_window_id, Some(on_exit_cleanup))
                 .with_device_lost_slot(pending_device_lost, interactive_dialogs)
                 .with_gpu_startup_sentinel(app_sentinel);
-            crate::mac_menu::install_os_open_file_repaint_ctx(cc.egui_ctx.clone());
+            crate::os_open_file::install_os_open_file_repaint_ctx(cc.egui_ctx.clone());
             #[cfg(target_os = "macos")]
             {
                 app.attach_macos_menus_on_windowed_startup();

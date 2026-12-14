@@ -17,7 +17,7 @@ use curvebook_ui_egui::control_io::host_routing::{
     resolve_renderable_sheet_id,
 };
 use curvebook_ui_egui::interaction::{InlineEditorTarget, ViewportMetrics};
-use curvebook_ui_egui::{ClipboardBundle, FIGURE_CLIPBOARD_DPI, OsAdapterStatus, UiApp, UiError, dispatch_ui_command, normalize_beta_gui_locale};
+use curvebook_ui_egui::{ClipboardBundle, FIGURE_CLIPBOARD_DPI, OsAdapterStatus, UiApp, UiError, dispatch_ui_command};
 use serde_json::{Value, json};
 
 use super::DesktopHostError;
@@ -31,8 +31,8 @@ use super::recovery::{
     BoxedJournalBackend, DEFAULT_RECOVERY_LOCK_TTL_MS, abort_journal_lease_best_effort, allocate_fresh_isolated_journal_dir,
     claim_isolated_journal_dir, current_epoch_ms, dir_has_active_lease, dir_has_unrecovered_crash, format_concurrent_open_notice,
     format_recovery_failure_warning, is_recovery_lease_contention_message, maybe_renew_journal_lease_periodically,
-    open_dir_with_policy_safe_recovery, open_fresh_journal_for_seeded_session, paths_contain_equivalent, paths_equal, recovery_owner_for_window,
-    session_has_document,
+    open_dir_with_policy_safe_recovery, open_fresh_journal_for_seeded_session, open_or_isolate_recovery_dir, paths_contain_equivalent, paths_equal,
+    recovery_owner_for_window, session_has_document,
 };
 use super::runtime::{CachedActiveLease, CachedConcurrentLeaseScan, DesktopHostRuntime, DirStamp, LockFileStamp};
 use super::session::{DesktopWindowSession, configure_app_overrides, resolve_path_identity};
@@ -246,40 +246,18 @@ impl DesktopHostRuntime {
                 let journal_dir = self.choose_window_journal_dir(&dir, id, has_doc, now_epoch_ms)?;
                 let owner_id = recovery_owner_for_window(id);
                 if !has_doc {
-                    let (final_dir, recovered_session, journal, report, recovery_failure) = match open_dir_with_policy_safe_recovery(
+                    let opened = open_or_isolate_recovery_dir(
+                        &dir,
                         &journal_dir,
+                        id,
                         &owner_id,
                         DEFAULT_RECOVERY_LOCK_TTL_MS,
                         now_epoch_ms,
                         &self.config.path_policy,
-                    ) {
-                        Ok((recovered_session, journal, report)) => (journal_dir.clone(), recovered_session, journal, report, None),
-                        Err(err) if is_recovery_lease_contention_message(&err.to_string()) => {
-                            let fallback_dir = allocate_fresh_isolated_journal_dir(&dir, id, now_epoch_ms)?;
-                            let (fresh_session, fresh_journal, fresh_report) = open_dir_with_policy_safe_recovery(
-                                &fallback_dir,
-                                &owner_id,
-                                DEFAULT_RECOVERY_LOCK_TTL_MS,
-                                now_epoch_ms,
-                                &self.config.path_policy,
-                            )?;
-                            (fallback_dir, fresh_session, fresh_journal, fresh_report, None)
-                        }
-                        Err(err) => {
-                            eprintln!("curvebook recovery warning: {err}");
-                            let fallback_dir = allocate_fresh_isolated_journal_dir(&dir, id, now_epoch_ms)?;
-                            let (fresh_session, fresh_journal, fresh_report) = open_dir_with_policy_safe_recovery(
-                                &fallback_dir,
-                                &owner_id,
-                                DEFAULT_RECOVERY_LOCK_TTL_MS,
-                                now_epoch_ms,
-                                &self.config.path_policy,
-                            )?;
-                            (fallback_dir, fresh_session, fresh_journal, fresh_report, Some(err.to_string()))
-                        }
-                    };
-                    let win_id = self.install_window_session(id, recovered_session, viewport, Some((final_dir, journal, Some(report))))?;
-                    if let Some(err) = recovery_failure
+                    )?;
+                    let win_id =
+                        self.install_window_session(id, opened.session, viewport, Some((opened.dir, opened.journal, Some(opened.report))))?;
+                    if let Some(err) = opened.failed_primary_error
                         && let Ok(win) = self.window_mut(win_id)
                     {
                         let warning = curvebook_format::ImportWarning::new(
@@ -519,14 +497,7 @@ impl DesktopHostRuntime {
             (hook.0)(&mut app);
         }
         if let Some(donor) = self.focused_window.and_then(|fid| self.windows.get(&fid)).or_else(|| self.windows.values().next()) {
-            let _ = app.set_locale(normalize_beta_gui_locale(&donor.app.locale));
-            app.set_theme_mode(donor.app.theme.mode);
-            let _ = app.set_ui_scale(donor.app.ui_scale());
-            app.shortcuts = donor.app.shortcuts.clone();
-            app.set_saved_descriptive_default(donor.app.saved_descriptive_default().cloned());
-            app.apply_workspace_layout_preferences(donor.app.workspace_layout_preferences());
-            app.set_recent_items(donor.app.recent_items().clone());
-            app.compact_toolbar = donor.app.compact_toolbar;
+            Self::copy_window_preferences(&mut app, &donor.app);
         }
         if let Err(err) = configure_app_overrides(&mut app, &self.config) {
             if let Some(cleanup) = self.window_preferences_drop_hook.as_ref() {
@@ -1130,15 +1101,16 @@ impl DesktopHostRuntime {
             DesktopCommandRoute::UiCommand { ui_command_id, params } => {
                 let win = self.window_mut(window_id)?;
                 let prev_prefs = capture_desktop_pref_fingerprint(&win.app);
-                let prev_undo = win.app.session().undo_depth();
-                let prev_redo = win.app.session().redo_depth();
-                let prev_dirty = win.app.session().is_dirty();
-                let prev_mutation_seq = win.app.mutation_seq();
-                let ui_res = dispatch_ui_command(&mut win.app, &ui_command_id, &params)
-                    .map_err(DesktopHostError::InvalidInput)?
-                    .ok_or_else(|| DesktopHostError::InvalidInput(format!("UI command `{ui_command_id}` is not registered in dispatcher")))?;
-                win.app.sync_views();
-                win.record_ui_mutation_checkpoint(Some(trimmed), prev_undo, prev_redo, prev_dirty, prev_mutation_seq)?;
+                let ui_res = win.with_rollback_checkpoint(
+                    |app| {
+                        let ui_res = dispatch_ui_command(app, &ui_command_id, &params)
+                            .map_err(DesktopHostError::InvalidInput)?
+                            .ok_or_else(|| DesktopHostError::InvalidInput(format!("UI command `{ui_command_id}` is not registered in dispatcher")))?;
+                        app.sync_views();
+                        Ok((ui_res, Some(trimmed.to_owned())))
+                    },
+                    |err| err,
+                )?;
                 if prev_prefs != capture_desktop_pref_fingerprint(&win.app) {
                     self.notify_preferences_changed(window_id);
                 }
@@ -1146,14 +1118,15 @@ impl DesktopHostRuntime {
             }
             DesktopCommandRoute::UiDialogOpener { kind, target_sheet_id, query } => {
                 let win = self.window_mut(window_id)?;
-                let prev_undo = win.app.session().undo_depth();
-                let prev_redo = win.app.session().redo_depth();
-                let prev_dirty = win.app.session().is_dirty();
-                let prev_mutation_seq = win.app.mutation_seq();
-                let payload =
-                    open_desktop_dialog(&mut win.app, kind, target_sheet_id.as_deref(), query.as_deref()).map_err(DesktopHostError::InvalidInput)?;
-                win.app.sync_views();
-                win.record_ui_mutation_checkpoint(Some(trimmed), prev_undo, prev_redo, prev_dirty, prev_mutation_seq)?;
+                let payload = win.with_rollback_checkpoint(
+                    |app| {
+                        let payload =
+                            open_desktop_dialog(app, kind, target_sheet_id.as_deref(), query.as_deref()).map_err(DesktopHostError::InvalidInput)?;
+                        app.sync_views();
+                        Ok((payload, Some(trimmed.to_owned())))
+                    },
+                    |err| err,
+                )?;
                 Ok(DesktopEventOutcome::command(window_id, "menu.dialog_opened", trimmed, Some(payload)))
             }
             DesktopCommandRoute::EngineCommand { engine_command_id, params } => {

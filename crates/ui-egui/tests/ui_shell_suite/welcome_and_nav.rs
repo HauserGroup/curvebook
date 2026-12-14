@@ -1127,7 +1127,8 @@ fn fa_sec13_11_live_egui_shell_enables_newcombe_wilson_when_odds_ratio_active() 
         )
         .with_result("res-cont", "res-cont", "cont-1", AnalysisKind::Contingency(cont), |_| {})
         .into_app();
-    app.canvas_dialogs.open_edit_parameters(&app.document().clone(), &SheetId::from("res-cont"));
+    let __doc_snap = app.document().clone();
+    app.canvas_dialogs.open_edit_parameters(&__doc_snap, &SheetId::from("res-cont"));
 
     for (disable_ratios, expect_enabled) in [(false, true), (true, false)] {
         if disable_ratios {

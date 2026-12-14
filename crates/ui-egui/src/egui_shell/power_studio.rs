@@ -19,7 +19,8 @@ use crate::power_wizard::{PowerEffectInputMode, PowerWizardStage, PowerWizardSta
 use super::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpec};
 use super::inspect_bridge::ModalCaptureReport;
 use super::stat_anova_modal::{ClippedTextSpec, render_clipped_text};
-use super::stats_modals::{Wave4ModalShell, render_modal_action_button, show_wave4_modal};
+use super::stats_modals::{render_modal_action_button, show_analysis_modal};
+use super::ui_kit::ModalShellSpec;
 use super::ui_kit::{TickSliderSpec, TickSliderStop, tick_slider};
 use super::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
@@ -140,22 +141,16 @@ pub fn render_power_studio_modal(
     };
 
     let wants_kb_before = ctx.egui_wants_keyboard_input();
-    let capture = show_wave4_modal(
+    let capture = show_analysis_modal(
         ctx,
         tokens,
         meta,
         intents,
         state,
-        Wave4ModalShell {
-            widget_id: "dialog.power_and_sample_size",
-            title,
-            subtitle_or_banner: Some(&solved_summary),
-            banner_widget_id: "power.status_banner",
-            max_width_pt: 880.0,
-            max_height_pt: 590.0,
-            use_body_scroll: false,
-            footer_reserve_pt: 42.0,
-        },
+        ModalShellSpec::analysis_dialog(ctx, "dialog.power_and_sample_size", title, 880.0, 590.0)
+            .with_banner(Some(&solved_summary), "power.status_banner")
+            .with_body_scroll(false)
+            .with_footer_reserve(42.0),
         |ui, _state, meta, intents| {
             ui.add_space(4.0);
             render_power_stage_stepper(ui, pw, tokens, meta, intents);
@@ -382,7 +377,10 @@ fn render_stage1_design(
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
     let en = ControlEnablement::enabled();
-    form.section_title(tr(tokens.locale, "pw.section.families"));
+    form.section_title_with_tooltip(
+        tr(tokens.locale, "pw.section.families"),
+        "Select the statistical test family (t-test, ANOVA, proportions, correlation, survival, or regression) for power planning.",
+    );
 
     for (key, lbl, fam, is_surv) in [
         ("two_sample_t", "Unpaired Two-Group t-test", PowerTestFamily::TwoSampleUnpairedT, false),
@@ -413,7 +411,10 @@ fn render_stage1_design(
     }
 
     form.ui.add_space(6.0);
-    form.section_title(tr(tokens.locale, "pw.section.solve_target"));
+    form.section_title_with_tooltip(
+        tr(tokens.locale, "pw.section.solve_target"),
+        "Choose which quantity to solve for: required sample size (N), achieved power (1 - beta), or minimum detectable effect.",
+    );
     if let Some(target) = form.segmented_row([
         SegmentItem::new("power.solve.sample_size", "Sample Size (N)", PowerSolveTarget::SampleSize, pw.solve_target == PowerSolveTarget::SampleSize),
         SegmentItem::new("power.solve.power", "Power (1 - β)", PowerSolveTarget::Power, pw.solve_target == PowerSolveTarget::Power),
@@ -719,7 +720,10 @@ fn render_stage2_effect(
     intents: &mut PendingUiIntents,
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title(tr(tokens.locale, "pw.sec.effect_pilot"));
+    form.section_title_with_tooltip(
+        tr(tokens.locale, "pw.sec.effect_pilot"),
+        "Enter the expected effect size directly or estimate it from pilot means, standard deviations, or proportions.",
+    );
     if let Some(use_direct) = form.segmented_row([
         SegmentItem::new("power.effect_mode.pilot", "Pilot Data Inputs", false, pw.effect_mode != PowerEffectInputMode::Standardized),
         SegmentItem::new("power.effect_mode.direct", "Direct Standardized Effect", true, pw.effect_mode == PowerEffectInputMode::Standardized),
@@ -746,7 +750,10 @@ fn render_stage2_effect(
     }
 
     form.ui.add_space(4.0);
-    form.section_title("Cohen Benchmarks");
+    form.section_title_with_tooltip(
+        "Cohen Benchmarks",
+        "Conventional small, medium, and large standardized effect-size reference values when no pilot data are available.",
+    );
     if let Some(k) = form.segmented_row([
         SegmentItem::new("power.pilot.preset.small", "Small", "small", false),
         SegmentItem::new("power.pilot.preset.medium", "Medium", "medium", false),
@@ -916,7 +923,10 @@ fn render_stage3_alpha_power(
     intents: &mut PendingUiIntents,
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("3. Hypothesis Tail, Alpha & Target Power");
+    form.section_title_with_tooltip(
+        "3. Hypothesis Tail, Alpha & Target Power",
+        "Configure one-sided vs. two-sided testing, Type I error rate (alpha), and desired statistical power (1 - beta).",
+    );
     let one_en = if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }) {
         if pw.family.supports_one_sided() {
             ControlEnablement::enabled()
@@ -947,7 +957,7 @@ fn render_stage3_alpha_power(
     }
 
     form.ui.add_space(6.0);
-    form.section_title("Significance Threshold (Alpha)");
+    form.section_title_with_tooltip("Significance Threshold (Alpha)", "Maximum acceptable Type I (false-positive) error rate, conventionally 0.05.");
     if let Some(val) = form.segmented_row(
         [("010", 0.10), ("005", 0.05), ("001", 0.01), ("0001", 0.001)]
             .into_iter()
@@ -957,7 +967,10 @@ fn render_stage3_alpha_power(
     }
 
     form.ui.add_space(6.0);
-    form.section_title("Target Power (1 - β)");
+    form.section_title_with_tooltip(
+        "Target Power (1 - β)",
+        "Probability of detecting the specified true effect (1 minus Type II error rate), conventionally 0.80 or 0.90.",
+    );
     let pwr_val_text = format!("{:.0}%", pw.target_power * 100.0);
     let pwr_stops = [
         TickSliderStop { value: 0.80, label: "80%", widget_id: Some("power.stage3.power.80") },
@@ -991,7 +1004,10 @@ fn render_stage3_alpha_power(
 
     if pw.family == PowerTestFamily::TwoProportions {
         form.ui.add_space(6.0);
-        form.section_title("Proportions Variance Method");
+        form.section_title_with_tooltip(
+            "Proportions Variance Method",
+            "Choose pooled vs. unpooled variance approximation when calculating power for two independent proportions.",
+        );
         if let Some(m) = form.segmented_row([
             SegmentItem::new(
                 "power.prop_method.pooled",
@@ -1020,7 +1036,10 @@ fn render_stage3_alpha_power(
         }
     } else if pw.family == PowerTestFamily::LogRankSurvival {
         form.ui.add_space(6.0);
-        form.section_title("Survival Sample-Size Formula");
+        form.section_title_with_tooltip(
+            "Survival Sample-Size Formula",
+            "Choose Schoenfeld (log-rank hazard ratio) or Freedman formula to estimate required events and sample size.",
+        );
         if let Some(m) = form.segmented_row([
             SegmentItem::new(
                 "power.survival_method.schoenfeld",
@@ -1039,7 +1058,10 @@ fn render_stage3_alpha_power(
         }
     } else if pw.family == PowerTestFamily::Correlation {
         form.ui.add_space(6.0);
-        form.section_title("Correlation Critical Estimator");
+        form.section_title_with_tooltip(
+            "Correlation Critical Estimator",
+            "Choose Fisher z-transformation or exact t-distribution approximation for correlation power calculations.",
+        );
         if let Some(m) = form.segmented_row([
             SegmentItem::new(
                 "power.corr_method.fisher_z",
@@ -1177,7 +1199,10 @@ fn render_stage4_results(
 
 fn render_power_curve_plot(form: &mut FormCtx<'_>, res: &PowerAnalysisResult, state: &mut PowerStudioEguiState) {
     let tokens = form.tokens;
-    form.section_title("Interactive Power vs. Sample Size Curve");
+    form.section_title_with_tooltip(
+        "Interactive Power vs. Sample Size Curve",
+        "Visualizes how statistical power scales with sample size; hover points to inspect exact N and power pairs.",
+    );
     let w = form.ui.available_width().clamp_or_lo(200.0, 560.0);
     let h = 210.0_f32;
     let (rect, resp) = form.ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
@@ -1259,7 +1284,10 @@ fn render_power_curve_plot(form: &mut FormCtx<'_>, res: &PowerAnalysisResult, st
 fn render_sensitivity_matrix_table(form: &mut FormCtx<'_>, pw: &PowerWizardState, res: &PowerAnalysisResult, intents: &mut PendingUiIntents) {
     let tokens = form.tokens;
     let en = ControlEnablement::enabled();
-    form.section_title(tr(tokens.locale, "pw.section.sensitivity"));
+    form.section_title_with_tooltip(
+        tr(tokens.locale, "pw.section.sensitivity"),
+        "Explore how required sample size or power shifts across a range of plausible effect sizes or dropout rates.",
+    );
     egui::Grid::new("power_sensitivity_grid").striped(true).num_columns(5).show(form.ui, |ui| {
         let mut grid_form = FormCtx::modal(ui, tokens, form.meta);
         for hdr in ["α", "Power", "N/grp", "Total N", "Select"] {
@@ -1294,7 +1322,10 @@ fn render_live_sidebar(
     intents: &mut PendingUiIntents,
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Live Sensitivity Controls");
+    form.section_title_with_tooltip(
+        "Live Sensitivity Controls",
+        "Adjust effect size, alpha, or allocation ratio interactively to see immediate changes in the power curve.",
+    );
     let alpha_out = render_scrub_unit_field(
         form.ui,
         pw.alpha,
@@ -1358,7 +1389,10 @@ fn render_live_sidebar(
     }
 
     form.ui.add_space(8.0);
-    form.section_title("Solved Readout");
+    form.section_title_with_tooltip(
+        "Solved Readout",
+        "Exact solved sample size, achieved power, or minimum detectable effect for the current design inputs.",
+    );
     if let Some(res) = &pw.result {
         for (lbl, val) in [
             ("Required N/group", res.n_per_group.to_string()),

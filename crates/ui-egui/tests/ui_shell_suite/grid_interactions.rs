@@ -776,7 +776,13 @@ fn column_grid_cmd_ctrl_cut_and_paste_roundtrip() -> TestRes {
     driver.press_key("x", cmd_key())?;
     assert!(main_cell(&driver, 0, 0)?.value.is_empty());
     driver.click_widget_id("grid.cell.1.1.0")?;
+    let before_paste = main_cell(&driver, 1, 1)?.value.finite_f64();
     driver.press_key("v", KeyModifiers { ctrl: true, ..Default::default() })?;
+    if cfg!(target_os = "macos") {
+        // On macOS Cmd is the only primary modifier; Ctrl+V must not paste.
+        assert_eq!(main_cell(&driver, 1, 1)?.value.finite_f64(), before_paste);
+        driver.press_key("v", cmd_key())?;
+    }
     assert_eq!(main_cell(&driver, 1, 1)?.value.finite_f64(), Some(src_val));
     Ok(())
 }
@@ -848,11 +854,13 @@ fn aud_07_and_09_grid_selection_linked_subcol_paste_dup_and_discard_regressions(
     let (mut app, ds_id) = seed_column_app(&[("A", &[1.0, 2.0, 3.0]), ("B", &[11.0, 12.0, 13.0])], ColumnDesignHint::UnpairedReplicates);
     let sheet = app.document().data_sheet(&ds_id).ok_or("col-1")?.clone();
     app.grid.select_single_for_sheet(&ds_id, GridCellCoord::new(0, 0, 0));
-    app.grid.refresh_selection_stats(&app.document().clone());
+    let __doc_snap = app.document().clone();
+    app.grid.refresh_selection_stats(&__doc_snap);
     assert!(app.grid.quick_stats.is_some());
     app.grid.set_selected_coords_for_sheet(&ds_id, vec![GridCellCoord::new(0, 99, 0), GridCellCoord::new(0, 0, 5)]);
     assert!(app.grid.all_selected_coords(&sheet).is_empty() && app.grid.selected_graph_point_targets(&sheet, 2).is_empty());
-    app.grid.refresh_selection_stats(&app.document().clone());
+    let __doc_snap = app.document().clone();
+    app.grid.refresh_selection_stats(&__doc_snap);
     assert!(app.grid.quick_stats.is_none());
     app.grid.set_selected_coords_for_sheet(&ds_id, vec![GridCellCoord::new(0, 0, 0), GridCellCoord::new(2, 1, 0)]);
     let ex_raw = handle_control_line(
@@ -1723,7 +1731,8 @@ fn aud_10_import_wizard_policy_atomicity_unstack_and_transform_modals() -> TestR
     let (mut app_lin, sid_lin) = seed_xy_app(&[1.0, 2.0, 3.0], &[10.0, 20.0, 30.0]);
     let lin_k = math_spec(Some(MathTransformPreset::LinearScale { slope: 2.5, intercept: 10.0 }), ErrorPropagationMode::ReplicateEndpoints);
     let rsid = run_analysis(&mut app_lin, &sid_lin, &lin_k)?;
-    app_lin.canvas_dialogs.open_edit_parameters(&app_lin.document().clone(), &rsid);
+    let __doc_snap = app_lin.document().clone();
+    app_lin.canvas_dialogs.open_edit_parameters(&__doc_snap, &rsid);
     let mut dr_lin = make_commit_driver(app_lin);
     dr_lin.click_widget_id("modal.ok")?;
     assert!(matches!(
@@ -1745,7 +1754,8 @@ fn aud_10_import_wizard_policy_atomicity_unstack_and_transform_modals() -> TestR
         simulation_mode: None,
     });
     let sim_id = run_analysis(&mut app_de, &sid_de, &sim_k)?;
-    app_de.canvas_dialogs.open_edit_parameters(&app_de.document().clone(), &sim_id);
+    let __doc_snap = app_de.document().clone();
+    app_de.canvas_dialogs.open_edit_parameters(&__doc_snap, &sim_id);
     let dr_de = make_commit_driver(app_de);
     let tm = &dr_de.state().views.transform_modals;
     assert!(tm.simulate.params_draft.contains(';') && tm.validation_error.is_none() && wid_enabled(&dr_de, "modal.ok")?);
@@ -2455,7 +2465,8 @@ fn build_contingency_app(rows: usize, cols: usize, id: &str) -> Result<UiApp, St
     let spec = AnalysisSpec::new(rs_id.as_str(), id, AnalysisKind::Contingency(cont)).map_err(err_s)?;
     doc.add_result_sheet(ResultSheet::new(spec).map_err(err_s)?).map_err(err_s)?;
     let mut app = app_from(doc);
-    app.canvas_dialogs.open_edit_parameters(&app.document().clone(), &SheetId::from(rs_id.as_str()));
+    let __doc_snap = app.document().clone();
+    app.canvas_dialogs.open_edit_parameters(&__doc_snap, &SheetId::from(rs_id.as_str()));
     Ok(app)
 }
 
@@ -2594,7 +2605,8 @@ fn fa_sec13_05_workspace_nav_click_is_immutable_and_emits_sheet_select() -> Test
 #[test]
 fn fa_sec13_06_multiline_modal_enter_inserts_newline_and_cmd_enter_submits() -> TestRes {
     let (mut app, ds_id, _) = seed_xy_data_and_graph_app("ds-xy", "gs-xy")?;
-    app.canvas_dialogs.open_checkpoints(&app.document().clone());
+    let __doc_snap = app.document().clone();
+    app.canvas_dialogs.open_checkpoints(&__doc_snap);
     app.focus_widget_id = Some("checkpoints.note".into());
     text_input(&mut app, "Line 1")?;
     ensure(
@@ -2638,7 +2650,8 @@ fn fa_sec13_07_textbox_copy_cut_update_stub_clipboard_over_stale_text() -> TestR
     key_down(&mut app, "a", cmd_key())?;
     ensure(key_down(&mut app, "c", cmd_key())?.handled && stub.last_text().as_deref() == Some("fresh_copy"), "Cmd+C failed")?;
     app.canvas_dialogs.close_dialog();
-    app.canvas_dialogs.open_checkpoints(&app.document().clone());
+    let __doc_snap = app.document().clone();
+    app.canvas_dialogs.open_checkpoints(&__doc_snap);
     app.focus_widget_id = Some("checkpoints.name".into());
     key_down(&mut app, "a", cmd_key())?;
     ensure(key_down(&mut app, "v", cmd_key())?.handled && app.canvas_dialogs.checkpoints.name_draft == "fresh_copy", "Cmd+V failed")?;
@@ -2805,7 +2818,8 @@ fn fa_sec13_11_newcombe_wilson_enabled_for_reopened_2x2_contingency_with_odds_ra
 #[test]
 fn fa_sec13_12_format_points_brushed_fallback_and_factorial_residual_covariance() -> TestRes {
     let (mut app, ds_id, gs_id) = seed_xy_data_and_graph_app("ds-xy", "gs-xy")?;
-    app.canvas_dialogs.open_format_selected_points(&app.document().clone(), &gs_id, Vec::new());
+    let __doc_snap = app.document().clone();
+    app.canvas_dialogs.open_format_selected_points(&__doc_snap, &gs_id, Vec::new());
     app.brushed_points = vec![SourceCellId { sheet_id: ds_id.clone(), row: 0, col: 0, subcol: 0 }];
     app.canvas_dialogs.format_points.color = Some("#112233".into());
     let ok_pred = evaluate_dialog_button_for_app(&app, "ok").ok_or("missing ok predicate")?;
@@ -2815,7 +2829,8 @@ fn fa_sec13_12_format_points_brushed_fallback_and_factorial_residual_covariance(
     app.brushed_cell = None;
     ensure(!evaluate_dialog_button_for_app(&app, "ok").ok_or("missing ok")?.enabled, "ok must disable without points")?;
     app.canvas_dialogs.close_dialog();
-    app.canvas_dialogs.open_analyze_dialog(&app.document().clone(), &ds_id);
+    let __doc_snap = app.document().clone();
+    app.canvas_dialogs.open_analyze_dialog(&__doc_snap, &ds_id);
     app.canvas_dialogs.analyze.selected_entry_id = Some("two_way_anova".into());
     app.canvas_dialogs.analyze.factorial_three_way = true;
     let res_node = inspect_ui_tree(&app, Some("dialog"), false).find_widget("analyze.factorial.residual_covariance").ok_or("missing res_cov")?;
@@ -3248,7 +3263,13 @@ fn r10_23_inline_edit_grid_x_row_header_sheet_title_escape_and_cmd_v_paste() -> 
     }
     clip_stub.seed_text("555.25");
     h.click("grid.cell.4.0.0")?;
+    let before_ctrl_v = cell_number(ds(h.app(), "xy-1")?, 4, 0);
     h.driver.press_egui_key(Key::V, Modifiers::CTRL);
+    if cfg!(target_os = "macos") {
+        // On macOS Cmd is the only primary modifier; Ctrl+V must not paste.
+        assert_eq!(cell_number(ds(h.app(), "xy-1")?, 4, 0), before_ctrl_v);
+        h.driver.press_egui_key(Key::V, Modifiers::COMMAND);
+    }
     assert_eq!(cell_number(ds(h.app(), "xy-1")?, 4, 0), Some(555.25));
     clip_stub.seed_text("88");
     h.dbl_click_widget("grid.cell.5.0.0")?;

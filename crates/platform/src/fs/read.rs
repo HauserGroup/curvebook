@@ -157,13 +157,7 @@ pub fn read_regular_file_bytes_no_symlink_if_exists(path: &Path, max_bytes: usiz
     let fd_meta = file.metadata().map_err(|err| io_err(&format!("inspect open file `{}`", path.display()), &err))?;
     validate_regular_file_meta(path, &fd_meta, max_bytes)?;
 
-    let reserve = usize::try_from(fd_meta.len()).unwrap_or(0).min(max_bytes);
-    let mut bytes = Vec::with_capacity(reserve);
-    let read_cap = u64::try_from(max_bytes).unwrap_or(u64::MAX).saturating_add(1);
-    file.take(read_cap).read_to_end(&mut bytes).map_err(|err| io_err(&format!("read file `{}`", path.display()), &err))?;
-    if bytes.len() > max_bytes {
-        return Err(PlatformError::FileTooLarge { path: path.display().to_string(), actual_bytes: None, limit_bytes: max_bytes });
-    }
+    let bytes = read_bounded_to_end(file, path, Some(fd_meta.len()), max_bytes, "file")?;
     Ok(Some(bytes))
 }
 
@@ -380,14 +374,25 @@ fn read_regular_file_inner(path: &Path, max_bytes: usize, allow_missing: bool) -
         return Ok(None);
     };
 
-    let reserve = usize::try_from(fd_meta.len()).unwrap_or(0).min(max_bytes);
+    let bytes = read_bounded_to_end(file, path, Some(fd_meta.len()), max_bytes, "file")?;
+    Ok(Some((bytes, fd_meta)))
+}
+
+pub(crate) fn read_bounded_to_end(
+    file: File,
+    path: &Path,
+    len_hint: Option<u64>,
+    max_bytes: usize,
+    read_label: &str,
+) -> Result<Vec<u8>, PlatformError> {
+    let reserve = len_hint.and_then(|n| usize::try_from(n).ok()).unwrap_or(0).min(max_bytes);
     let mut bytes = Vec::with_capacity(reserve);
     let read_cap = u64::try_from(max_bytes).unwrap_or(u64::MAX).saturating_add(1);
-    file.take(read_cap).read_to_end(&mut bytes).map_err(|err| io_err(&format!("read file `{}`", path.display()), &err))?;
+    file.take(read_cap).read_to_end(&mut bytes).map_err(|err| io_err(&format!("read {read_label} `{}`", path.display()), &err))?;
     if bytes.len() > max_bytes {
         return Err(PlatformError::FileTooLarge { path: path.display().to_string(), actual_bytes: None, limit_bytes: max_bytes });
     }
-    Ok(Some((bytes, fd_meta)))
+    Ok(bytes)
 }
 
 pub(crate) fn validate_regular_file_meta(path: &Path, meta: &Metadata, max_bytes: usize) -> Result<(), PlatformError> {

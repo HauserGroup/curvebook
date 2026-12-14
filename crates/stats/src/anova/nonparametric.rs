@@ -953,7 +953,7 @@ pub fn friedman_test(blocks: &[Vec<f64>]) -> Result<FriedmanResult, StatsError> 
 
     for row in blocks {
         if row.len() != k {
-            return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: k, actual: row.len() }));
+            return Err(StatsError::DimensionMismatch { expected: k, actual: row.len() });
         }
         let ranked = rank_with_ties(row)?;
         tie_sum += ranked.tie_sum_t3_minus_t;
