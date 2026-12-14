@@ -148,24 +148,28 @@ pub fn assert_equivalence_ci_pvalue_duality(
     }
 }
 
+/// Parameters for [`assert_noncentral_t_equivalence_boundary_fpr`].
+#[derive(Debug, Clone, Copy)]
+pub struct NoncentralTBoundarySpec {
+    pub df: f64,
+    pub ncp_scale: f64,
+    pub lower_bound: f64,
+    pub upper_bound: f64,
+    pub alpha: f64,
+    pub expect_nonempty: bool,
+}
+
 /// Verify exact Type I error rate control at the standardized TOST null boundaries
 /// `delta = lower_bound` and `delta = upper_bound` under `T ~ t(df, ncp = delta * ncp_scale)`.
 ///
 /// `eval(t)` must return `(p_lower, p_upper, is_equivalent)` for a given pivot `t`.
 #[track_caller]
-#[allow(clippy::panic, clippy::too_many_arguments)]
-pub fn assert_noncentral_t_equivalence_boundary_fpr<F>(
-    df: f64,
-    ncp_scale: f64,
-    lower_bound: f64,
-    upper_bound: f64,
-    alpha: f64,
-    expect_nonempty: bool,
-    mut eval: F,
-    label: &str,
-) where
+#[allow(clippy::panic)]
+pub fn assert_noncentral_t_equivalence_boundary_fpr<F>(spec: NoncentralTBoundarySpec, mut eval: F, label: &str)
+where
     F: FnMut(f64) -> (f64, f64, bool),
 {
+    let NoncentralTBoundarySpec { df, ncp_scale, lower_bound, upper_bound, alpha, expect_nonempty } = spec;
     let opts = RootOptions::default();
     let lo_bound = (lower_bound * ncp_scale).min(upper_bound * ncp_scale) - 40.0;
     let hi_bound = (lower_bound * ncp_scale).max(upper_bound * ncp_scale) + 40.0;

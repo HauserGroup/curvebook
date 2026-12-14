@@ -1,0 +1,598 @@
+//! Office Open XML (`.pptx` and `.docx`) publication export.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
+
+use curvebook_chart::{ChartScene, ChartWarning, ScenePrimitive};
+use curvebook_doc::{CiBound, ErrorCode, PValueFormat, ProjectDocument, ResultCell, ResultSheet, ResultStatus, SheetId};
+use curvebook_format::{
+    DocxDocumentInput, DocxExportOptions, DocxItem, DocxTable, DocxTextRun, OoxmlFigure, OoxmlFigureImage, OoxmlVectorFormat, PptxExportOptions,
+    PptxSlide, ensure_result_sheet_csv_exportable, export_docx_bytes, export_pptx_bytes, result_sheet_export_warning,
+};
+use curvebook_math::{format_exact_float, format_sig_figs_trimmed};
+use curvebook_render::{RenderOptions, encode_emf_with_typography, encode_png, render_scene_with_options_and_typography};
+use curvebook_svg::{SvgExportOptions, render_svg_with_typography};
+use curvebook_text::{ExportFallbackEvent, ExportTypography};
+
+use crate::methods_report::{ReportBlock, ReportScope, SoftwareAttribution, TextRun, build_methods_report_blocks};
+use serde_json::json;
+
+use crate::EngineError;
+
+use super::{
+    DocxExportRequest, ExportedArtifact, MAX_DOCX_FIGURES, MAX_DOCX_RESULT_TABLES, MAX_OOXML_TOTAL_PRIMITIVES, MAX_PPTX_SLIDES, PptxExportRequest,
+    append_fallback_warnings, check_cancelled, compile_visual_scene_for_sheet_with_typography, resolve_strict_raster_target, validate_dpi,
+};
+
+fn sheet_exists_in_document(doc: &ProjectDocument, id: &SheetId) -> bool {
+    doc.data_sheet(id).is_some()
+        || doc.info_sheet(id).is_some()
+        || doc.result_sheet(id).is_some()
+        || doc.graph_sheet(id).is_some()
+        || doc.layout_sheet(id).is_some()
+}
+
+fn compile_ooxml_visual_sheet(
+    doc: &ProjectDocument,
+    id: &SheetId,
+    pointer: &str,
+    typography: &ExportTypography,
+) -> Result<(String, ChartScene), EngineError> {
+    if let Some(graph) = doc.graph_sheet(id) {
+        return Ok((graph.title.clone(), compile_visual_scene_for_sheet_with_typography(doc, id, typography)?));
+    }
+    if let Some(layout) = doc.layout_sheet(id) {
+        return Ok((layout.title.clone(), compile_visual_scene_for_sheet_with_typography(doc, id, typography)?));
+    }
+    if sheet_exists_in_document(doc, id) {
+        return Err(EngineError::with_code(ErrorCode::BadInput, format!("sheet `{id}` is not a graph or layout sheet"))
+            .with_remediation("Supply only graph or layout sheet IDs for figure export.")
+            .with_details(json!({ "pointer": pointer, "sheet_id": id.as_str() })));
+    }
+    Err(EngineError::with_code(ErrorCode::NotFound, format!("graph or layout sheet `{id}` not found"))
+        .with_remediation("Inspect available graph and layout sheet IDs before retrying.")
+        .with_details(json!({ "pointer": pointer, "sheet_id": id.as_str() })))
+}
+
+fn render_ooxml_figure(
+    name: String,
+    scene: &ChartScene,
+    vector_format: OoxmlVectorFormat,
+    outline_text: bool,
+    dpi: u16,
+    typography: &ExportTypography,
+) -> Result<(OoxmlFigure, Vec<ChartWarning>), EngineError> {
+    let mut warnings = scene.warnings.clone();
+    let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
+    let image = match vector_format {
+        OoxmlVectorFormat::PngWithSvg => {
+            let spec = resolve_strict_raster_target(scene, None, None, Some(dpi))?;
+            let raster =
+                render_scene_with_options_and_typography(scene, spec, RenderOptions { transparent_bg: false }, typography, Some(&mut fallbacks))?;
+            let png_bytes = encode_png(&raster)?;
+            let svg_opts = SvgExportOptions { outline_text, ..SvgExportOptions::default() };
+            let svg_bytes = render_svg_with_typography(scene, &svg_opts, typography, Some(&mut fallbacks))?.into_bytes();
+            OoxmlFigureImage::PngWithSvg { png_bytes, svg_bytes }
+        }
+        OoxmlVectorFormat::Emf => {
+            let emf_bytes = encode_emf_with_typography(scene, typography, Some(&mut fallbacks))?;
+            let has_translucent_fill =
+                scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { fill: Some(fill), .. } if fill.color.a > 0 && fill.color.a < 255));
+            if has_translucent_fill {
+                warnings.push(ChartWarning::new(
+                    "emf_translucent_fill_flattened",
+                    "EMF vector export flattens translucent fills against underlying colors; export SVG, PDF, or PNG to preserve alpha transparency",
+                ));
+            }
+            OoxmlFigureImage::Emf { emf_bytes }
+        }
+        OoxmlVectorFormat::PngOnly => {
+            let spec = resolve_strict_raster_target(scene, None, None, Some(dpi))?;
+            let raster =
+                render_scene_with_options_and_typography(scene, spec, RenderOptions { transparent_bg: false }, typography, Some(&mut fallbacks))?;
+            let png_bytes = encode_png(&raster)?;
+            OoxmlFigureImage::PngOnly { png_bytes }
+        }
+    };
+    append_fallback_warnings(&mut warnings, &fallbacks);
+    Ok((OoxmlFigure { name, width_pt: scene.width_pt, height_pt: scene.height_pt, image }, warnings))
+}
+
+fn map_report_runs_to_docx(runs: Vec<TextRun>) -> Vec<DocxTextRun> {
+    runs.into_iter()
+        .map(|run| match run {
+            TextRun::Plain(s) => DocxTextRun::Plain(s),
+            TextRun::Bold(s) => DocxTextRun::Bold(s),
+            TextRun::Code(s) => DocxTextRun::Code(s),
+            TextRun::Math { plain, .. } => DocxTextRun::Plain(plain),
+        })
+        .collect()
+}
+
+fn report_runs_to_plain_string(runs: &[TextRun]) -> String {
+    let mut out = String::new();
+    for run in runs {
+        match run {
+            TextRun::Plain(s) | TextRun::Bold(s) | TextRun::Code(s) => out.push_str(s),
+            TextRun::Math { plain, .. } => out.push_str(plain),
+        }
+    }
+    out
+}
+
+fn append_report_blocks_to_docx(blocks: Vec<ReportBlock>, items: &mut Vec<DocxItem>, skip_tables: bool) {
+    let mut idx = 0;
+    while idx < blocks.len() {
+        let Some(block) = blocks.get(idx) else {
+            break;
+        };
+        if skip_tables && matches!(block, ReportBlock::Table(_)) {
+            idx += 1;
+            continue;
+        }
+        // Avoid leaving an empty "Stored Results Summary" section heading when all its tables were skipped.
+        if skip_tables
+            && let ReportBlock::Section(runs) = block
+            && report_runs_to_plain_string(runs) == "Stored Results Summary"
+        {
+            let has_non_table_body = blocks
+                .iter()
+                .skip(idx + 1)
+                .take_while(|b| !matches!(b, ReportBlock::Section(_) | ReportBlock::Title(_)))
+                .any(|b| !matches!(b, ReportBlock::Table(_)));
+            if !has_non_table_body {
+                idx += 1;
+                continue;
+            }
+        }
+        match block {
+            ReportBlock::Title(runs) => {
+                items.push(DocxItem::Heading { level: 1, text: report_runs_to_plain_string(runs) });
+            }
+            ReportBlock::Section(runs) => {
+                items.push(DocxItem::Heading { level: 2, text: report_runs_to_plain_string(runs) });
+            }
+            ReportBlock::Paragraph(runs) => {
+                items.push(DocxItem::Paragraph { runs: map_report_runs_to_docx(runs.clone()) });
+            }
+            ReportBlock::Bullets(bullets) => {
+                items.push(DocxItem::BulletList { items: bullets.iter().cloned().map(map_report_runs_to_docx).collect() });
+            }
+            ReportBlock::Table(tbl) => {
+                let headers: Vec<String> = tbl.headers.iter().map(|h| report_runs_to_plain_string(h)).collect();
+                let rows: Vec<Vec<String>> = tbl.rows.iter().map(|row| row.iter().map(|cell| report_runs_to_plain_string(cell)).collect()).collect();
+                items.push(DocxItem::ResultTable {
+                    title: report_runs_to_plain_string(&tbl.caption),
+                    tabs: vec![DocxTable { subtitle: None, headers, rows }],
+                });
+                for note in &tbl.footnotes {
+                    let mut note_runs = vec![DocxTextRun::Italic(String::from("Note: "))];
+                    note_runs.extend(map_report_runs_to_docx(note.clone()));
+                    items.push(DocxItem::Paragraph { runs: note_runs });
+                }
+            }
+        }
+        idx += 1;
+    }
+}
+
+fn format_docx_number(value: f64) -> String {
+    if !value.is_finite() {
+        return String::new();
+    }
+    let clean = if value == 0.0 { 0.0 } else { value };
+    if clean.fract() == 0.0 && clean.abs() < 1e12 { format_exact_float(clean) } else { format_sig_figs_trimmed(clean, 4) }
+}
+
+fn format_docx_result_cell(cell: &ResultCell, p_format: PValueFormat) -> String {
+    match cell {
+        ResultCell::Empty => String::new(),
+        ResultCell::Number { value, prefix, units } => {
+            let pre = prefix.as_deref().unwrap_or("");
+            let suf = units.as_deref().map_or_else(String::new, |u| format!(" {u}"));
+            format!("{pre}{}{suf}", format_docx_number(*value))
+        }
+        ResultCell::Integer(n) => n.to_string(),
+        ResultCell::ConfidenceInterval { lower, upper } => {
+            if matches!(lower, CiBound::Unavailable) && matches!(upper, CiBound::Unavailable) {
+                String::from("Unavailable")
+            } else {
+                let fmt_bound = |bound: &CiBound, is_lower: bool| match bound {
+                    CiBound::Finite(v) => format_docx_number(*v),
+                    CiBound::Open => String::from(if is_lower { "-\u{221e}" } else { "+\u{221e}" }),
+                    CiBound::Unavailable => String::from("Unavailable"),
+                };
+                format!("[{}, {}]", fmt_bound(lower, true), fmt_bound(upper, false))
+            }
+        }
+        ResultCell::PValue { raw, formatted, stars } => {
+            let base = if formatted.trim().is_empty() {
+                if raw.is_finite() { p_format.format_p(*raw) } else { String::new() }
+            } else {
+                formatted.trim().to_owned()
+            };
+            let trimmed_stars = stars.trim();
+            if trimmed_stars.is_empty() {
+                base
+            } else if base.is_empty() {
+                trimmed_stars.to_owned()
+            } else {
+                format!("{base} ({trimmed_stars})")
+            }
+        }
+        ResultCell::Text(s) => s.clone(),
+        ResultCell::Boolean(b) => String::from(if *b { "Yes" } else { "No" }),
+    }
+}
+
+fn result_sheet_to_docx_tabs(sheet: &ResultSheet) -> Vec<DocxTable> {
+    let p_format = sheet.analysis.p_value_format;
+    let multi_tab = sheet.tabs.len() > 1;
+    let mut tables = Vec::with_capacity(sheet.tabs.len());
+    for tab in &sheet.tabs {
+        if tab.column_headers.is_empty() && tab.rows.is_empty() {
+            continue;
+        }
+        let include_row_labels = !tab.row_labels.is_empty();
+        let data_col_count = tab.column_headers.len().max(tab.rows.iter().map(Vec::len).max().unwrap_or(0));
+        let mut headers = Vec::with_capacity(data_col_count + usize::from(include_row_labels));
+        if include_row_labels {
+            headers.push(String::new());
+        }
+        headers.extend(tab.column_headers.iter().cloned());
+
+        let mut rows = Vec::with_capacity(tab.rows.len());
+        for (r_idx, row) in tab.rows.iter().enumerate() {
+            let mut out_row = Vec::with_capacity(data_col_count + usize::from(include_row_labels));
+            if include_row_labels {
+                out_row.push(tab.row_labels.get(r_idx).cloned().unwrap_or_default());
+            }
+            for c_idx in 0..data_col_count {
+                let cell_text = row.get(c_idx).map_or_else(String::new, |c| format_docx_result_cell(c, p_format));
+                out_row.push(cell_text);
+            }
+            rows.push(out_row);
+        }
+
+        let subtitle = if multi_tab && !tab.title.trim().is_empty() { Some(tab.title.clone()) } else { None };
+        tables.push(DocxTable { subtitle, headers, rows });
+    }
+    tables
+}
+
+struct OoxmlFigureBatchOpts<'a> {
+    vector_format: OoxmlVectorFormat,
+    outline_text: bool,
+    dpi: u16,
+    pointer_prefix: &'a str,
+    format_label: &'a str,
+    context: &'a str,
+}
+
+struct RenderedOoxmlFigures {
+    figures: Vec<(String, OoxmlFigure)>,
+    warnings: Vec<ChartWarning>,
+    first_dims: Option<(f64, f64)>,
+}
+
+fn compile_and_render_ooxml_figures(
+    doc: &ProjectDocument,
+    sheet_ids: &[SheetId],
+    opts: &OoxmlFigureBatchOpts<'_>,
+    typography: &ExportTypography,
+    cancelled: Option<&AtomicBool>,
+) -> Result<RenderedOoxmlFigures, EngineError> {
+    let mut compiled_by_id: BTreeMap<SheetId, (String, ChartScene)> = BTreeMap::new();
+    for (idx, sid) in sheet_ids.iter().enumerate() {
+        check_cancelled(cancelled, opts.context)?;
+        if !compiled_by_id.contains_key(sid) {
+            let ptr = format!("{}/{idx}", opts.pointer_prefix);
+            compiled_by_id.insert(sid.clone(), compile_ooxml_visual_sheet(doc, sid, &ptr, typography)?);
+        }
+    }
+
+    let mut total_primitives: usize = 0;
+    for sid in sheet_ids {
+        let (_, scene) =
+            compiled_by_id.get(sid).ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, format!("compiled scene missing for `{sid}`")))?;
+        total_primitives = total_primitives.saturating_add(scene.primitives.len());
+        if total_primitives > MAX_OOXML_TOTAL_PRIMITIVES {
+            return Err(EngineError::with_code(
+                ErrorCode::ResourceLimit,
+                format!("{} primitive count {total_primitives} exceeds maximum {MAX_OOXML_TOTAL_PRIMITIVES}", opts.format_label),
+            )
+            .with_remediation("Reduce chart complexity or split the export into fewer figures.")
+            .with_details(json!({
+                "pointer": opts.pointer_prefix,
+                "primitive_count": total_primitives,
+                "max_primitives": MAX_OOXML_TOTAL_PRIMITIVES,
+                "figure_count": sheet_ids.len(),
+            })));
+        }
+    }
+
+    let mut rendered_by_id: BTreeMap<SheetId, (OoxmlFigure, Vec<ChartWarning>)> = BTreeMap::new();
+    let mut figures: Vec<(String, OoxmlFigure)> = Vec::with_capacity(sheet_ids.len());
+    let mut warnings: Vec<ChartWarning> = Vec::new();
+    let mut first_dims: Option<(f64, f64)> = None;
+
+    for sid in sheet_ids {
+        check_cancelled(cancelled, opts.context)?;
+        let (sheet_title, scene) =
+            compiled_by_id.get(sid).ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, format!("compiled scene missing for `{sid}`")))?;
+        if first_dims.is_none() {
+            first_dims = Some((scene.width_pt, scene.height_pt));
+        }
+        if !rendered_by_id.contains_key(sid) {
+            let rendered = render_ooxml_figure(sheet_title.clone(), scene, opts.vector_format, opts.outline_text, opts.dpi, typography)?;
+            rendered_by_id.insert(sid.clone(), rendered);
+        }
+        let (figure, fig_warnings) = rendered_by_id
+            .get(sid)
+            .ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, format!("rendered figure missing for `{sid}`")))?;
+        warnings.extend(fig_warnings.iter().cloned());
+        figures.push((sheet_title.clone(), figure.clone()));
+    }
+
+    Ok(RenderedOoxmlFigures { figures, warnings, first_dims })
+}
+
+/// Export ordered graph/layout sheets to a PowerPoint (`.pptx`) presentation.
+///
+/// # Errors
+/// Returns [`EngineError`] on empty selection, missing or non-visual sheets, invalid DPI,
+/// slide or primitive resource-limit violations, cancellation, or OOXML packaging failure.
+pub fn export_pptx_artifact(
+    doc: &ProjectDocument,
+    req: &PptxExportRequest,
+    cancelled: Option<&AtomicBool>,
+    context: &str,
+) -> Result<ExportedArtifact, EngineError> {
+    export_pptx_artifact_with_typography(doc, req, ExportTypography::global_default(), cancelled, context)
+}
+
+pub(super) fn export_pptx_artifact_with_typography(
+    doc: &ProjectDocument,
+    req: &PptxExportRequest,
+    typography: &ExportTypography,
+    cancelled: Option<&AtomicBool>,
+    context: &str,
+) -> Result<ExportedArtifact, EngineError> {
+    if req.sheet_ids.is_empty() {
+        return Err(EngineError::with_code(ErrorCode::BadInput, "`sheet_ids` must contain at least one graph or layout sheet ID")
+            .with_remediation("Pass one or more graph or layout sheet IDs in `sheet_ids`.")
+            .with_details(json!({ "pointer": "/sheet_ids" })));
+    }
+    if req.sheet_ids.len() > MAX_PPTX_SLIDES {
+        return Err(EngineError::with_code(
+            ErrorCode::ResourceLimit,
+            format!("PowerPoint slide count {} exceeds maximum {MAX_PPTX_SLIDES}", req.sheet_ids.len()),
+        )
+        .with_remediation("Export fewer slides or split into multiple `.pptx` presentations.")
+        .with_details(json!({
+            "pointer": "/sheet_ids",
+            "slide_count": req.sheet_ids.len(),
+            "max_slides": MAX_PPTX_SLIDES,
+        })));
+    }
+    let dpi = validate_dpi(req.dpi)?;
+    let batch = compile_and_render_ooxml_figures(
+        doc,
+        &req.sheet_ids,
+        &OoxmlFigureBatchOpts {
+            vector_format: req.vector_format,
+            outline_text: req.outline_text,
+            dpi,
+            pointer_prefix: "/sheet_ids",
+            format_label: "PowerPoint",
+            context,
+        },
+        typography,
+        cancelled,
+    )?;
+    let slides: Vec<PptxSlide> =
+        batch.figures.into_iter().map(|(sheet_title, figure)| PptxSlide { title: req.include_titles.then_some(sheet_title), figure }).collect();
+
+    let opts = PptxExportOptions {
+        slide_size: req.slide_size,
+        title: req.title.clone().or_else(|| Some(doc.title.clone())),
+        ..PptxExportOptions::default()
+    };
+    let bytes = export_pptx_bytes(&slides, &opts)?;
+    let target_id = if let [only] = req.sheet_ids.as_slice() { only.as_str().to_owned() } else { String::from("multi-slide") };
+    Ok(ExportedArtifact {
+        target_id,
+        bytes,
+        page_count: slides.len(),
+        width_pt: batch.first_dims.map(|(w, _)| w),
+        height_pt: batch.first_dims.map(|(_, h)| h),
+        warnings: batch.warnings,
+        raster: None,
+    })
+}
+
+/// Export selected figures, result tables, and/or statistical methods report to a Word (`.docx`) document.
+///
+/// # Errors
+/// Returns [`EngineError`] on empty selection, missing or wrong-kind sheets, failed result sheets,
+/// invalid DPI, figure/table/primitive resource-limit violations, cancellation, or OOXML packaging failure.
+pub fn export_docx_artifact(
+    doc: &ProjectDocument,
+    req: &DocxExportRequest,
+    cancelled: Option<&AtomicBool>,
+    context: &str,
+) -> Result<ExportedArtifact, EngineError> {
+    export_docx_artifact_with_typography(doc, req, ExportTypography::global_default(), cancelled, context)
+}
+
+pub(super) fn export_docx_artifact_with_typography(
+    doc: &ProjectDocument,
+    req: &DocxExportRequest,
+    typography: &ExportTypography,
+    cancelled: Option<&AtomicBool>,
+    context: &str,
+) -> Result<ExportedArtifact, EngineError> {
+    if req.figure_sheet_ids.is_empty() && req.result_sheet_ids.is_empty() && !req.include_methods {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            "Word export requires at least one figure, result sheet, or `include_methods: true`",
+        )
+        .with_remediation("Specify `figure_sheet_ids`, `result_sheet_ids`, or set `include_methods: true`.")
+        .with_details(json!({ "pointer": "/figure_sheet_ids" })));
+    }
+    if req.figure_sheet_ids.len() > MAX_DOCX_FIGURES {
+        return Err(EngineError::with_code(
+            ErrorCode::ResourceLimit,
+            format!("Word figure count {} exceeds maximum {MAX_DOCX_FIGURES}", req.figure_sheet_ids.len()),
+        )
+        .with_remediation("Export fewer figures or split into multiple `.docx` documents.")
+        .with_details(json!({
+            "pointer": "/figure_sheet_ids",
+            "figure_count": req.figure_sheet_ids.len(),
+            "max_figures": MAX_DOCX_FIGURES,
+        })));
+    }
+    if req.result_sheet_ids.len() > MAX_DOCX_RESULT_TABLES {
+        return Err(EngineError::with_code(
+            ErrorCode::ResourceLimit,
+            format!("Word result table count {} exceeds maximum {MAX_DOCX_RESULT_TABLES}", req.result_sheet_ids.len()),
+        )
+        .with_remediation("Export fewer result tables or split into multiple `.docx` documents.")
+        .with_details(json!({
+            "pointer": "/result_sheet_ids",
+            "result_table_count": req.result_sheet_ids.len(),
+            "max_result_tables": MAX_DOCX_RESULT_TABLES,
+        })));
+    }
+    let dpi = validate_dpi(req.dpi)?;
+
+    let methods_target_ids: Vec<SheetId> = if req.include_methods {
+        if !req.result_sheet_ids.is_empty() { req.result_sheet_ids.clone() } else { doc.result_sheets.iter().map(|r| r.id.clone()).collect() }
+    } else {
+        Vec::new()
+    };
+    if methods_target_ids.len() > MAX_DOCX_RESULT_TABLES {
+        return Err(EngineError::with_code(
+            ErrorCode::ResourceLimit,
+            format!("Word methods result sheet count {} exceeds maximum {MAX_DOCX_RESULT_TABLES}", methods_target_ids.len()),
+        )
+        .with_remediation("Select fewer result sheets in `result_sheet_ids` or split into multiple `.docx` documents.")
+        .with_details(json!({
+            "pointer": "/result_sheet_ids",
+            "result_table_count": methods_target_ids.len(),
+            "max_result_tables": MAX_DOCX_RESULT_TABLES,
+        })));
+    }
+    if req.figure_sheet_ids.is_empty() && req.result_sheet_ids.is_empty() && methods_target_ids.is_empty() {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            "Word export selection is empty: no figures or result sheets available for methods report",
+        )
+        .with_remediation("Add a graph, layout, or result sheet before exporting to Word.")
+        .with_details(json!({ "pointer": "/result_sheet_ids" })));
+    }
+
+    let fig_batch = compile_and_render_ooxml_figures(
+        doc,
+        &req.figure_sheet_ids,
+        &OoxmlFigureBatchOpts {
+            vector_format: req.vector_format,
+            outline_text: req.outline_text,
+            dpi,
+            pointer_prefix: "/figure_sheet_ids",
+            format_label: "Word",
+            context,
+        },
+        typography,
+        cancelled,
+    )?;
+
+    let mut items = Vec::with_capacity(fig_batch.figures.len().saturating_add(req.result_sheet_ids.len()));
+    let mut warnings = fig_batch.warnings;
+    let first_dims = fig_batch.first_dims;
+    let mut warned_result_ids: Vec<SheetId> = Vec::new();
+    let mut cached_result_tabs: BTreeMap<SheetId, (String, Vec<DocxTable>)> = BTreeMap::new();
+
+    for (sheet_title, figure) in fig_batch.figures {
+        items.push(DocxItem::Figure { caption: Some(sheet_title), figure });
+    }
+
+    for (idx, sid) in req.result_sheet_ids.iter().enumerate() {
+        check_cancelled(cancelled, context)?;
+        if let Some((title, tabs)) = cached_result_tabs.get(sid) {
+            items.push(DocxItem::ResultTable { title: title.clone(), tabs: tabs.clone() });
+            continue;
+        }
+        let ptr = format!("/result_sheet_ids/{idx}");
+        let rs = match doc.result_sheet(sid) {
+            Some(rs) => rs,
+            None if sheet_exists_in_document(doc, sid) => {
+                return Err(EngineError::with_code(ErrorCode::BadInput, format!("sheet `{sid}` is not a result sheet"))
+                    .with_remediation("Supply only result sheet IDs in `result_sheet_ids`.")
+                    .with_details(json!({ "pointer": ptr, "sheet_id": sid.as_str() })));
+            }
+            None => {
+                return Err(EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{sid}` not found"))
+                    .with_remediation("Inspect available result sheet IDs before retrying.")
+                    .with_details(json!({ "pointer": ptr, "sheet_id": sid.as_str() })));
+            }
+        };
+        ensure_result_sheet_csv_exportable(rs)?;
+        if let Some(msg) = result_sheet_export_warning(rs) {
+            warnings.push(ChartWarning::new("imported_result_provenance", msg));
+            warned_result_ids.push(sid.clone());
+        }
+        if matches!(rs.status, ResultStatus::Dirty) {
+            warnings.push(ChartWarning::new(
+                "pending_result_sheet",
+                format!("result sheet `{}` is pending recalculation; exported table may be stale", rs.id),
+            ));
+        }
+        let title = rs.title().to_owned();
+        let tabs = result_sheet_to_docx_tabs(rs);
+        cached_result_tabs.insert(sid.clone(), (title.clone(), tabs.clone()));
+        items.push(DocxItem::ResultTable { title, tabs });
+    }
+
+    if req.include_methods && !methods_target_ids.is_empty() {
+        if req.methods_scope == ReportScope::Methods {
+            items.push(DocxItem::Heading { level: 1, text: String::from("Statistical Methods") });
+        }
+        let multi_methods = methods_target_ids.len() > 1;
+        for sid in &methods_target_ids {
+            check_cancelled(cancelled, context)?;
+            if let Some(rs) = doc.result_sheet(sid) {
+                if !warned_result_ids.contains(sid)
+                    && let Some(msg) = result_sheet_export_warning(rs)
+                {
+                    warnings.push(ChartWarning::new("imported_result_provenance", msg));
+                    warned_result_ids.push(sid.clone());
+                }
+                if req.methods_scope == ReportScope::Methods && multi_methods {
+                    items.push(DocxItem::Heading { level: 2, text: rs.title().to_owned() });
+                }
+            }
+            let blocks = build_methods_report_blocks(doc, sid, req.methods_scope, SoftwareAttribution::running())?;
+            let skip_duplicate_tables = req.methods_scope == ReportScope::FullReport && req.result_sheet_ids.contains(sid);
+            append_report_blocks_to_docx(blocks, &mut items, skip_duplicate_tables);
+        }
+    }
+
+    let doc_input = DocxDocumentInput { title: req.title.clone().or_else(|| Some(doc.title.clone())), items };
+    let bytes = export_docx_bytes(&doc_input, &DocxExportOptions::default())?;
+    let total_targets = req.figure_sheet_ids.len().saturating_add(req.result_sheet_ids.len());
+    let target_id = if total_targets == 1 {
+        req.figure_sheet_ids.first().or_else(|| req.result_sheet_ids.first()).map_or_else(|| String::from("document"), |id| id.as_str().to_owned())
+    } else {
+        String::from("document")
+    };
+    Ok(ExportedArtifact {
+        target_id,
+        bytes,
+        page_count: 1,
+        width_pt: first_dims.map(|(w, _)| w),
+        height_pt: first_dims.map(|(_, h)| h),
+        warnings,
+        raster: None,
+    })
+}

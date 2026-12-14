@@ -120,7 +120,7 @@ impl CurveBookNativeApp {
     /// Drain and process all currently queued live-control requests without blocking rendering.
     pub fn poll_live_control(&mut self, ctx: &egui::Context) -> usize {
         let mut pending = Vec::new();
-        if let Some(ref ctrl) = self.live_control {
+        if let Some(ref ctrl) = self.live.live_control {
             let _ = ctrl.egui_ctx_cell.set(ctx.clone());
             while let Ok(req) = ctrl.request_rx.try_recv() {
                 if req.evicted.as_deref().is_some_and(|flag| flag.load(Ordering::Acquire)) {
@@ -133,14 +133,15 @@ impl CurveBookNativeApp {
             return 0;
         }
         let count = pending.len();
-        let mut defer_subsequent_commands =
-            !self.deferred_live_requests.is_empty() || !self.pending_synthetic_egui_batches.is_empty() || self.pending_live_action.is_some();
+        let mut defer_subsequent_commands = !self.live.deferred_live_requests.is_empty()
+            || !self.live.pending_synthetic_egui_batches.is_empty()
+            || self.live.pending_live_action.is_some();
         let mut immediate = Vec::new();
         for req in pending {
             if should_defer_to_settled_frame(&req)
                 || (defer_subsequent_commands && is_request_authorized(&req) && classify_control_frame(&req.raw_bytes) == ControlFrameKind::Command)
             {
-                self.deferred_live_requests.push(DeferredLiveRequest { req, scroll_attempted: false });
+                self.live.deferred_live_requests.push(DeferredLiveRequest { req, scroll_attempted: false });
                 defer_subsequent_commands = true;
             } else {
                 immediate.push(req);
@@ -149,7 +150,10 @@ impl CurveBookNativeApp {
         let quit_requested = self.dispatch_pending_live_requests(immediate);
         if quit_requested {
             self.finish_live_quit(ctx);
-        } else if !self.deferred_live_requests.is_empty() || !self.pending_synthetic_egui_batches.is_empty() || self.pending_live_action.is_some() {
+        } else if !self.live.deferred_live_requests.is_empty()
+            || !self.live.pending_synthetic_egui_batches.is_empty()
+            || self.live.pending_live_action.is_some()
+        {
             ctx.request_repaint();
         }
         count
@@ -157,9 +161,9 @@ impl CurveBookNativeApp {
 
     fn finish_live_quit(&mut self, ctx: &egui::Context) {
         self.fail_deferred_live_requests("desktop window is closing");
-        self.close_confirmed = true;
-        self.close_dialog_open = false;
-        if let Some(ref ctrl) = self.live_control {
+        self.lifecycle.close_confirmed = true;
+        self.lifecycle.close_dialog_open = false;
+        if let Some(ref ctrl) = self.live.live_control {
             ctrl.shutdown.store(true, Ordering::Release);
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -167,13 +171,13 @@ impl CurveBookNativeApp {
 
     fn dispatch_pending_live_requests(&mut self, pending: Vec<LiveControlRequest>) -> bool {
         let mut quit_requested = false;
-        let mut post_hook = self.live_control.as_mut().and_then(|ctrl| ctrl.post_hook.take());
+        let mut post_hook = self.live.live_control.as_mut().and_then(|ctrl| ctrl.post_hook.take());
         for req in pending {
             if quit_requested {
                 let _ = req.reply_tx.send(Err(String::from("desktop window is closing")));
                 continue;
             }
-            if self.close_dialog_open
+            if self.lifecycle.close_dialog_open
                 && is_request_authorized(&req)
                 && let Some(parsed) = parse_control_request_from_bytes(&req.raw_bytes)
                 && parsed.method == "ui.invoke_menu"
@@ -192,7 +196,7 @@ impl CurveBookNativeApp {
             }
             let _ = req.reply_tx.send(res);
         }
-        if let Some(ref mut ctrl) = self.live_control {
+        if let Some(ref mut ctrl) = self.live.live_control {
             ctrl.post_hook = post_hook;
         }
         quit_requested
@@ -216,7 +220,7 @@ impl CurveBookNativeApp {
 
     /// Pop the next queued synthetic `egui` event batch into `raw_input` for headless or live frame stepping.
     pub fn drain_synthetic_events_into(&mut self, raw_input: &mut egui::RawInput) {
-        if let Some(batch) = self.pending_synthetic_egui_batches.pop_front() {
+        if let Some(batch) = self.live.pending_synthetic_egui_batches.pop_front() {
             raw_input.events.extend(batch);
         }
     }
@@ -301,17 +305,17 @@ impl CurveBookNativeApp {
         batches: Vec<Vec<egui::Event>>,
     ) -> LiveActionDispatch {
         let baseline = self.capture_mutation_baseline();
-        self.pending_live_outcomes.clear();
-        self.pending_live_error = None;
-        self.pending_live_ever_wanted_kb = false;
-        self.pending_synthetic_egui_batches.extend(batches);
+        self.live.pending_live_outcomes.clear();
+        self.live.pending_live_error = None;
+        self.live.pending_live_ever_wanted_kb = false;
+        self.live.pending_synthetic_egui_batches.extend(batches);
         // Append one empty settle pass so post-event layout & `PendingUiIntents` commit before reply/inspect.
-        self.pending_synthetic_egui_batches.push_back(Vec::new());
+        self.live.pending_synthetic_egui_batches.push_back(Vec::new());
         let scroll_settle_budget = match &kind {
             PendingLiveUiActionKind::PointerGesture { action, .. } if action == "scroll" || action == "wheel" => 96,
             _ => 0,
         };
-        self.pending_live_action = Some(PendingLiveUiAction {
+        self.live.pending_live_action = Some(PendingLiveUiAction {
             req,
             request_id,
             method: method.to_owned(),
@@ -326,20 +330,20 @@ impl CurveBookNativeApp {
     }
 
     pub(crate) fn complete_pending_live_action(&mut self, ctx: &egui::Context, post_hook: &mut Option<LiveControlPostHook>) -> bool {
-        let Some(pending) = self.pending_live_action.take() else {
+        let Some(pending) = self.live.pending_live_action.take() else {
             return false;
         };
-        let outcomes = std::mem::take(&mut self.pending_live_outcomes);
-        let pending_err = self.pending_live_error.take();
-        let ever_wanted_kb = std::mem::take(&mut self.pending_live_ever_wanted_kb);
+        let outcomes = std::mem::take(&mut self.live.pending_live_outcomes);
+        let pending_err = self.live.pending_live_error.take();
+        let ever_wanted_kb = std::mem::take(&mut self.live.pending_live_ever_wanted_kb);
         let baseline = (pending.prev_undo_depth, pending.prev_redo_depth, pending.prev_dirty, pending.prev_mutation_seq);
 
         let win_id = self.active_window_id();
         if let Ok(win) = self.runtime.window_mut(win_id) {
             control_bridge::clear_stale_non_grid_textbox_focus(
                 win.app_mut(),
-                &self.inspect_meta,
-                ever_wanted_kb || self.last_egui_wants_kb,
+                &self.frame.inspect_meta,
+                ever_wanted_kb || self.frame.last_egui_wants_kb,
                 ctx.egui_wants_keyboard_input(),
             );
             win.app_mut().sync_views();
@@ -394,14 +398,14 @@ impl CurveBookNativeApp {
         if ctx.will_discard() {
             return;
         }
-        let Some(stamp) = self.last_geometry_stamp.filter(|s| s.settled) else {
+        let Some(stamp) = self.frame.last_geometry_stamp.filter(|s| s.settled) else {
             return;
         };
-        if !self.pending_synthetic_egui_batches.is_empty() {
+        if !self.live.pending_synthetic_egui_batches.is_empty() {
             ctx.request_repaint();
             return;
         }
-        if let Some(ref mut pending) = self.pending_live_action
+        if let Some(ref mut pending) = self.live.pending_live_action
             && pending.scroll_settle_budget > 0
             && scroll_active_this_frame
         {
@@ -410,20 +414,20 @@ impl CurveBookNativeApp {
             return;
         }
 
-        let mut post_hook = self.live_control.as_mut().and_then(|ctrl| ctrl.post_hook.take());
+        let mut post_hook = self.live.live_control.as_mut().and_then(|ctrl| ctrl.post_hook.take());
         let completed_pending = self.complete_pending_live_action(ctx, &mut post_hook);
         if completed_pending {
             ctx.request_repaint();
         }
 
-        if self.deferred_live_requests.is_empty() {
-            if let Some(ref mut ctrl) = self.live_control {
+        if self.live.deferred_live_requests.is_empty() {
+            if let Some(ref mut ctrl) = self.live.live_control {
                 ctrl.post_hook = post_hook;
             }
             return;
         }
 
-        let queued = std::mem::take(&mut self.deferred_live_requests);
+        let queued = std::mem::take(&mut self.live.deferred_live_requests);
         let mut iter = queued.into_iter();
         let mut quit_requested = false;
         let mut needs_repaint = false;
@@ -452,7 +456,7 @@ impl CurveBookNativeApp {
                 continue;
             };
 
-            if self.close_dialog_open && parsed.method == "ui.invoke_menu" {
+            if self.lifecycle.close_dialog_open && parsed.method == "ui.invoke_menu" {
                 let _ = Self::send_live_engine_error(
                     deferred.req,
                     parsed.id,
@@ -496,13 +500,13 @@ impl CurveBookNativeApp {
             match dispatch {
                 LiveActionDispatch::ImmediateReply => {}
                 LiveActionDispatch::EguiQueued | LiveActionDispatch::YieldFrame => {
-                    self.deferred_live_requests.extend(iter);
+                    self.live.deferred_live_requests.extend(iter);
                     ctx.request_repaint();
                     break;
                 }
                 LiveActionDispatch::NeedsScrollRetry(retry_req) => {
-                    self.deferred_live_requests.push(retry_req);
-                    self.deferred_live_requests.extend(iter);
+                    self.live.deferred_live_requests.push(retry_req);
+                    self.live.deferred_live_requests.extend(iter);
                     ctx.request_repaint();
                     break;
                 }
@@ -511,7 +515,7 @@ impl CurveBookNativeApp {
         if needs_repaint {
             ctx.request_repaint();
         }
-        if let Some(ref mut ctrl) = self.live_control {
+        if let Some(ref mut ctrl) = self.live.live_control {
             ctrl.post_hook = post_hook;
         }
         if quit_requested {
@@ -674,9 +678,9 @@ impl CurveBookNativeApp {
         let snap = control_bridge::build_live_ui_tree_snapshot(control_bridge::LiveInspectSnapshotInput {
             app: win.app(),
             views: &win.app().egui_views,
-            meta: &self.inspect_meta,
+            meta: &self.frame.inspect_meta,
             focused_egui_id,
-            host_close_dialog_open: self.close_dialog_open,
+            host_close_dialog_open: self.lifecycle.close_dialog_open,
             scope: parsed_params.scope,
             include_bounds: parsed_params.include_bounds,
             metrics: parsed_params.metrics,
@@ -715,7 +719,7 @@ impl CurveBookNativeApp {
             && target.explicit_xy.is_none()
             && !wid.starts_with("formula_bar.open_col.")
             && !wid.starts_with("canvas.point.")
-            && control_bridge::resolve_widget_rect_in_meta(&self.inspect_meta, wid).is_none()
+            && control_bridge::resolve_widget_rect_in_meta(&self.frame.inspect_meta, wid).is_none()
             && !deferred.scroll_attempted
             && let Ok(win) = self.runtime.window_mut(win_id)
             && control_bridge::ensure_widget_scrolled_into_view_state(win.app_mut(), target.metrics, wid)
@@ -736,7 +740,7 @@ impl CurveBookNativeApp {
             let Ok(win) = self.runtime.window_mut(win_id) else {
                 return Self::send_live_engine_error(deferred.req, parsed.id, curvebook_doc::ErrorCode::InternalError, "missing active window");
             };
-            match control_bridge::resolve_power_curve_hover_target(win.app_mut(), &self.inspect_meta, params) {
+            match control_bridge::resolve_power_curve_hover_target(win.app_mut(), &self.frame.inspect_meta, params) {
                 Ok(hover) => {
                     power_hover_meta = Some((hover.fraction_x, hover.hovered_pair.map(|(n, _)| n), hover.hovered_pair.map(|(_, p)| p)));
                     hover.pos
@@ -750,7 +754,7 @@ impl CurveBookNativeApp {
             let Ok(win) = self.runtime.window(win_id) else {
                 return Self::send_live_engine_error(deferred.req, parsed.id, curvebook_doc::ErrorCode::InternalError, "missing active window");
             };
-            match control_bridge::resolve_widget_center_in_meta(win.app(), &self.inspect_meta, target.metrics, wid) {
+            match control_bridge::resolve_widget_center_in_meta(win.app(), &self.frame.inspect_meta, target.metrics, wid) {
                 Ok((center, enabled, reason)) => {
                     if !enabled && !matches!(target.kind.as_str(), "hover" | "move") {
                         let msg = reason.unwrap_or_else(|| format!("widget `{wid}` is disabled"));
@@ -786,7 +790,7 @@ impl CurveBookNativeApp {
                 let Ok(win) = self.runtime.window(win_id) else {
                     return Self::send_live_engine_error(deferred.req, parsed.id, curvebook_doc::ErrorCode::InternalError, "missing active window");
                 };
-                match control_bridge::resolve_widget_center_in_meta(win.app(), &self.inspect_meta, target.metrics, to_wid) {
+                match control_bridge::resolve_widget_center_in_meta(win.app(), &self.frame.inspect_meta, target.metrics, to_wid) {
                     Ok((center, _, _)) => Some(center),
                     Err(err) => return Self::send_live_engine_err_val(deferred.req, parsed.id, err),
                 }
@@ -816,9 +820,9 @@ impl CurveBookNativeApp {
     }
 
     fn is_live_modal_backdrop_active(&self, win_id: crate::desktop_host::DesktopWindowId) -> bool {
-        self.close_dialog_open
+        self.lifecycle.close_dialog_open
             || self.runtime.window(win_id).ok().is_some_and(|w| {
-                control_bridge::HybridCoexistenceArbiter::evaluate_with_views(w.app(), &w.app().egui_views, self.close_dialog_open)
+                control_bridge::HybridCoexistenceArbiter::evaluate_with_views(w.app(), &w.app().egui_views, self.lifecycle.close_dialog_open)
                     .modal_backdrop_active
             })
     }
@@ -843,7 +847,7 @@ impl CurveBookNativeApp {
         }
         let baseline = self.capture_mutation_baseline();
         let badge_wid = format!("mv_formula.role_badge.{col}");
-        if let Some(entry) = control_bridge::resolve_widget_rect_in_meta(&self.inspect_meta, &badge_wid)
+        if let Some(entry) = control_bridge::resolve_widget_rect_in_meta(&self.frame.inspect_meta, &badge_wid)
             && !entry.enabled
         {
             let msg = entry.disabled_reason.clone().unwrap_or_else(|| format!("widget `{wid}` is disabled"));
@@ -896,7 +900,7 @@ impl CurveBookNativeApp {
         let egui_wants_kb = ctx.egui_wants_keyboard_input();
         let focused_egui_id = ctx.memory(|m| m.focused());
         let live_focus_wid: Option<String> = focused_egui_id
-            .and_then(|eid| self.inspect_meta.find_by_egui_id(eid))
+            .and_then(|eid| self.frame.inspect_meta.find_by_egui_id(eid))
             .map(|e| e.widget_id.clone())
             .or_else(|| self.runtime.window(win_id).ok().and_then(|w| w.app().focus_widget_id.clone()));
 
@@ -918,7 +922,7 @@ impl CurveBookNativeApp {
 
         if let Some(ref wid) = widget_id
             && !is_human_path_only
-            && control_bridge::resolve_widget_rect_in_meta(&self.inspect_meta, wid).is_none()
+            && control_bridge::resolve_widget_rect_in_meta(&self.frame.inspect_meta, wid).is_none()
             && !deferred.scroll_attempted
             && let Ok(win) = self.runtime.window_mut(win_id)
             && control_bridge::ensure_widget_scrolled_into_view_state(win.app_mut(), metrics, wid)
@@ -928,14 +932,15 @@ impl CurveBookNativeApp {
         }
 
         let modal_backdrop_active = self.runtime.window(win_id).ok().is_some_and(|w| {
-            control_bridge::HybridCoexistenceArbiter::evaluate_with_views(w.app(), &w.app().egui_views, self.close_dialog_open).modal_backdrop_active
+            control_bridge::HybridCoexistenceArbiter::evaluate_with_views(w.app(), &w.app().egui_views, self.lifecycle.close_dialog_open)
+                .modal_backdrop_active
         });
 
         let mut click_prefix_batches: Vec<Vec<egui::Event>> = Vec::new();
         if let Some(ref wid) = widget_id {
             if is_human_path_only {
                 if let Ok(win) = self.runtime.window(win_id)
-                    && let Some(pos) = control_bridge::find_non_grid_textbox_focus_center(win.app(), &self.inspect_meta, metrics, egui_wants_kb)
+                    && let Some(pos) = control_bridge::find_non_grid_textbox_focus_center(win.app(), &self.frame.inspect_meta, metrics, egui_wants_kb)
                 {
                     click_prefix_batches.extend(control_bridge::click_pos_batches(pos, egui::PointerButton::Primary, egui::Modifiers::NONE));
                     click_prefix_batches.push(Vec::new());
@@ -947,7 +952,7 @@ impl CurveBookNativeApp {
                 let already_selected_grid_cell =
                     control_bridge::is_grid_cell_widget_selected_without_inline_edit(win.app(), wid) && !egui_wants_kb && !modal_backdrop_active;
                 if !already_selected_grid_cell {
-                    match control_bridge::resolve_widget_center_in_meta(win.app(), &self.inspect_meta, metrics, wid) {
+                    match control_bridge::resolve_widget_center_in_meta(win.app(), &self.frame.inspect_meta, metrics, wid) {
                         Ok((pos, enabled, reason)) => {
                             if !enabled {
                                 let msg = reason.unwrap_or_else(|| format!("widget `{wid}` is disabled"));
@@ -961,7 +966,7 @@ impl CurveBookNativeApp {
                 }
             }
         } else if let Ok(win) = self.runtime.window(win_id)
-            && let Some(pos) = control_bridge::find_non_grid_textbox_focus_center(win.app(), &self.inspect_meta, metrics, egui_wants_kb)
+            && let Some(pos) = control_bridge::find_non_grid_textbox_focus_center(win.app(), &self.frame.inspect_meta, metrics, egui_wants_kb)
         {
             click_prefix_batches.extend(control_bridge::click_pos_batches(pos, egui::PointerButton::Primary, egui::Modifiers::NONE));
             click_prefix_batches.push(Vec::new());
@@ -1002,8 +1007,12 @@ impl CurveBookNativeApp {
         let mut batches = Vec::new();
         let win_id = self.active_window_id();
         if let Ok(win) = self.runtime.window(win_id)
-            && let Some(pos) =
-                control_bridge::find_non_grid_textbox_focus_center(win.app(), &self.inspect_meta, key_params.metrics, ctx.egui_wants_keyboard_input())
+            && let Some(pos) = control_bridge::find_non_grid_textbox_focus_center(
+                win.app(),
+                &self.frame.inspect_meta,
+                key_params.metrics,
+                ctx.egui_wants_keyboard_input(),
+            )
         {
             batches.extend(control_bridge::click_pos_batches(pos, egui::PointerButton::Primary, egui::Modifiers::NONE));
             batches.push(Vec::new());
@@ -1038,7 +1047,7 @@ impl CurveBookNativeApp {
             Ok(p) => p,
             Err(err) => return Self::send_live_engine_err_val(deferred.req, parsed.id, err),
         };
-        if self.close_dialog_open {
+        if self.lifecycle.close_dialog_open {
             return Self::send_live_engine_error(
                 deferred.req,
                 parsed.id,
@@ -1090,8 +1099,8 @@ impl CurveBookNativeApp {
             }
         }
 
-        if let Some(entry) = control_bridge::find_switch_tab_widget_in_meta(&self.inspect_meta, &tab_params.target)
-            .or_else(|| numeric_tab_index.and_then(|idx| control_bridge::find_indexed_tab_widget_in_meta(&self.inspect_meta, idx)))
+        if let Some(entry) = control_bridge::find_switch_tab_widget_in_meta(&self.frame.inspect_meta, &tab_params.target)
+            .or_else(|| numeric_tab_index.and_then(|idx| control_bridge::find_indexed_tab_widget_in_meta(&self.frame.inspect_meta, idx)))
         {
             if !entry.enabled {
                 let tab_label = match tab_params.target {
@@ -1192,17 +1201,17 @@ impl CurveBookNativeApp {
     }
 
     pub(crate) fn fail_deferred_live_requests(&mut self, reason: &str) {
-        if let Some(pending) = self.pending_live_action.take() {
+        if let Some(pending) = self.live.pending_live_action.take() {
             let _ = pending.req.reply_tx.send(Err(String::from(reason)));
         }
-        for deferred in self.deferred_live_requests.drain(..) {
+        for deferred in self.live.deferred_live_requests.drain(..) {
             let _ = deferred.req.reply_tx.send(Err(String::from(reason)));
         }
     }
 
     pub(crate) fn drain_pending_control_on_exit(&mut self) {
         self.fail_deferred_live_requests("desktop window is closing");
-        let Some(ctrl) = self.live_control.take() else {
+        let Some(ctrl) = self.live.live_control.take() else {
             return;
         };
         ctrl.shutdown.store(true, Ordering::Release);

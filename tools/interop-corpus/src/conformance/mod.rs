@@ -7,8 +7,11 @@ mod pipeline;
 mod profile;
 mod synthetic;
 
+pub(super) use pipeline::{
+    PipelineFileInput, PipelineRunOutputs, fold_archive_observation, fold_pzfx_observation, run_engine_pipeline_for_file,
+    seed_analysis_mapping_diagnostics,
+};
 pub use pipeline::{PzfxConformanceSummary, candidate_from_pzfx_observation, classify_pzfx_diff_location};
-pub(super) use pipeline::{fold_archive_observation, fold_pzfx_observation, run_engine_pipeline_for_file, seed_analysis_mapping_diagnostics};
 #[cfg(test)]
 pub(super) use pipeline::{format_error_subclass, is_documented_safety_cap_error};
 pub use profile::{

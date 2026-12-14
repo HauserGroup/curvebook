@@ -1,108 +1,34 @@
-//! Project lifecycle, file I/O, template, inspection, recalculation, and checkpoint commands.
+//! Project lifecycle, file open/save/merge, template, inspection, and recalculation commands.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
 use curvebook_doc::{
-    DocError, ErrorCode, MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES, NamedCheckpoint,
-    ProjectDocument, SheetId, SheetOrigin, truncate_utf8_to_bytes, validate_project_cells, validate_title,
+    DocError, ErrorCode, MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES, ProjectDocument, SheetId,
+    SheetOrigin, truncate_utf8_to_bytes, validate_project_cells, validate_title,
 };
-use curvebook_format::registry::DESC_PRISM;
 use curvebook_format::{
-    ArchiveKind, MAX_ARCHIVE_FILE_BYTES, export_prism_bytes, export_pzfx_bytes, instantiate_template_bytes_with_warnings, migrate_document_json,
-    open_archive_bytes_with_warnings, open_project_bytes_with_warnings, sanitize_circular_hooks, save_project_bytes, save_template_bytes,
-    strip_project_data_for_template, validate_project_document,
+    ArchiveKind, MAX_ARCHIVE_FILE_BYTES, instantiate_template_bytes_with_warnings, open_archive_bytes_with_warnings,
+    open_project_bytes_with_warnings, save_project_bytes, save_template_bytes, strip_project_data_for_template,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
+use crate::cmd::Ctx;
 use crate::cmd::helpers::{
     bad_input, bad_input_ptr, check_mcp_inline_return_budget, current_utc_timestamp, decode_base64_capped, encode_base64, parse_sheet_id,
     sync_info_linked_data_sheets,
 };
-use crate::cmd::{CommandSpec, Ctx};
-use crate::services::{
-    ARCHIVE_EXPORT_DATA_ONLY_NOTICE, ARCHIVE_EXPORT_STRUCTURE_NOTICE, PZFX_EXPORT_DATA_ONLY_NOTICE, PZFX_EXPORT_STRUCTURE_NOTICE,
-    format_import_or_archive_warning, format_pzfx_export_warning, normalize_loaded_document,
-};
-use crate::{CommandOutcome, EngineError, ExternalPathPolicy, dag};
+use crate::services::normalize_loaded_document;
+use crate::{CommandOutcome, EngineError, dag};
 
-/// Summary returned by project link/recalculation helpers.
-#[must_use = "recalculation summaries carry failed-sheet and link-warning payloads that must be returned in the command outcome"]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct RecalcSummary {
-    pub recalculated_sheets: usize,
-    pub refreshed_links: usize,
-    pub failed_result_sheets: Vec<dag::FailedResultSheet>,
-}
-
-impl RecalcSummary {
-    pub fn failed_json(&self) -> Vec<Value> {
-        self.failed_result_sheets.iter().map(dag::FailedResultSheet::to_json).collect()
-    }
-
-    pub fn failure_note(&self) -> Option<String> {
-        if self.failed_result_sheets.is_empty() {
-            return None;
-        }
-        let ids: Vec<&str> = self.failed_result_sheets.iter().map(|f| f.sheet_id.as_str()).collect();
-        Some(format!(" with {} failed result sheet(s): {}", self.failed_result_sheets.len(), ids.join(", ")))
-    }
-}
-
-/// Refresh internal/external linked regions and run full DAG recalculation under an explicit policy
-/// and per-session authorized external-link path set, returning both the [`RecalcSummary`] and any
-/// structured link refresh warnings.
-pub(super) fn recalculate_with_links_under_policy_and_warnings(
-    doc: &mut ProjectDocument,
-    include_external_links: bool,
-    policy: &ExternalPathPolicy,
-    authorized_paths: &BTreeSet<PathBuf>,
-    cancelled: Option<&AtomicBool>,
-) -> Result<(RecalcSummary, Vec<String>), EngineError> {
-    let external_links = include_external_links.then_some(dag::ExternalLinkRefreshContext { policy, authorized_paths });
-    let (report, refreshed_links) = dag::recalculate_project_with_links_report(doc, external_links, cancelled, true)?;
-    let link_warnings = report.warning_messages();
-    let failed_result_sheets = dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
-    Ok((RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets }, link_warnings))
-}
-
-/// Incrementally recalculate the dirty transitive closure of `dirty_seeds` (plus any pending
-/// `ResultStatus::Dirty` sheets) and refresh internal links without recomputing unrelated branches,
-/// returning both the [`RecalcSummary`] and any structured link refresh warnings.
-///
-/// External links are refreshed only when an explicit [`dag::ExternalLinkRefreshContext`] is provided (`AUD-02-18`).
-pub(super) fn recalculate_dirty_with_links_and_warnings(
-    doc: &mut ProjectDocument,
-    dirty_seeds: &[SheetId],
-    external_links: Option<dag::ExternalLinkRefreshContext<'_>>,
-    cancelled: Option<&AtomicBool>,
-) -> Result<(RecalcSummary, Vec<String>), EngineError> {
-    let (report, refreshed_links) = dag::recalculate_dirty_with_links_report(doc, dirty_seeds, external_links, cancelled, true)?;
-    let link_warnings = report.warning_messages();
-    let failed_result_sheets = dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
-    Ok((RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets }, link_warnings))
-}
-
-/// Incrementally recalculate the dirty transitive closure of `dirty_seeds` (plus any pending
-/// `ResultStatus::Dirty` sheets) and refresh internal links without recomputing unrelated branches.
-///
-/// External links are refreshed only when an explicit [`dag::ExternalLinkRefreshContext`] is provided (`AUD-02-18`).
-pub(super) fn recalculate_dirty_with_links(
-    doc: &mut ProjectDocument,
-    dirty_seeds: &[SheetId],
-    external_links: Option<dag::ExternalLinkRefreshContext<'_>>,
-    cancelled: Option<&AtomicBool>,
-) -> Result<RecalcSummary, EngineError> {
-    let (summary, _) = recalculate_dirty_with_links_and_warnings(doc, dirty_seeds, external_links, cancelled)?;
-    Ok(summary)
-}
+use super::checkpoint::is_valid_iso8601_utc_timestamp;
+use super::recalculate_with_links_under_policy_and_warnings;
 
 /// Validate an optional caller-supplied merge timestamp (`unix:<seconds>` or ISO-8601 UTC),
 /// defaulting to [`current_utc_timestamp`] when omitted.
-pub(super) fn resolve_optional_merged_at(raw: Option<&str>) -> Result<String, EngineError> {
+pub(in crate::cmd) fn resolve_optional_merged_at(raw: Option<&str>) -> Result<String, EngineError> {
     match raw {
         Some(value) => {
             let trimmed = value.trim();
@@ -125,7 +51,7 @@ pub(super) fn resolve_optional_merged_at(raw: Option<&str>) -> Result<String, En
 /// Extract a sanitized basename-only `source_label` from an optional path (stripping both `/` and `\`
 /// directories and control characters, never leaking full paths, and capping to [`MAX_TITLE_BYTES`]).
 #[must_use]
-pub(super) fn extract_source_label(path: Option<&str>, fallback: &str) -> String {
+pub(in crate::cmd) fn extract_source_label(path: Option<&str>, fallback: &str) -> String {
     let candidate = path
         .map(|raw| {
             let trimmed = raw.trim().trim_end_matches(['/', '\\']);
@@ -140,7 +66,7 @@ pub(super) fn extract_source_label(path: Option<&str>, fallback: &str) -> String
 }
 
 /// Stamp `origin` onto every sheet across all five sections of `doc`.
-pub(super) fn stamp_document_origin(doc: &mut ProjectDocument, origin: &SheetOrigin) {
+pub(in crate::cmd) fn stamp_document_origin(doc: &mut ProjectDocument, origin: &SheetOrigin) {
     for ds in &mut doc.data_sheets {
         ds.origin = Some(origin.clone());
     }
@@ -158,7 +84,7 @@ pub(super) fn stamp_document_origin(doc: &mut ProjectDocument, origin: &SheetOri
     }
 }
 
-pub(super) fn collect_all_sheet_ids(doc: &ProjectDocument) -> HashSet<String> {
+pub(in crate::cmd) fn collect_all_sheet_ids(doc: &ProjectDocument) -> HashSet<String> {
     let mut ids = HashSet::with_capacity(doc.total_sheet_count());
     for id in doc
         .data_sheets
@@ -182,7 +108,7 @@ fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> &str {
     s.get(..end).unwrap_or("")
 }
 
-pub(super) fn next_collision_free_sheet_id(original: &SheetId, reserved: &mut HashSet<String>) -> Result<SheetId, EngineError> {
+pub(in crate::cmd) fn next_collision_free_sheet_id(original: &SheetId, reserved: &mut HashSet<String>) -> Result<SheetId, EngineError> {
     let raw = original.as_str().trim();
     let base = if raw.is_empty() { "sheet" } else { raw };
     for suffix in 2..=100_000_usize {
@@ -402,14 +328,14 @@ fn plan_imported_id_remap(
 ///
 /// Leaves behind `imported.checkpoints`, project-level settings/title, `active_sheet_id`, and
 /// `family_anchor_sheet_id`, and preserves `ResultStatus::Imported` / `ImportedStale`.
-pub(super) fn merge_imported_document(doc: &mut ProjectDocument, imported: ProjectDocument) -> Result<(), EngineError> {
+pub(in crate::cmd) fn merge_imported_document(doc: &mut ProjectDocument, imported: ProjectDocument) -> Result<(), EngineError> {
     let _ = merge_imported_document_with_remap(doc, imported)?;
     Ok(())
 }
 
 /// Merge all sheets and referenced image assets from `imported` into `doc`, returning the
 /// collision-renumbering map (`original_sheet_id -> merged_sheet_id`) applied to colliding sheets.
-pub(super) fn merge_imported_document_with_remap(
+pub(in crate::cmd) fn merge_imported_document_with_remap(
     doc: &mut ProjectDocument,
     imported: ProjectDocument,
 ) -> Result<BTreeMap<SheetId, SheetId>, EngineError> {
@@ -819,105 +745,6 @@ pub(crate) fn exec_project_save_template(ctx: &mut Ctx<'_>, parsed: SaveTemplate
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ExportPzfxParams {
-    /// Optional destination `.pzfx` file path written atomically without changing the session's active `file_path` or unsaved state.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-    /// Include base64-encoded `.pzfx` XML bytes in response (defaults to true when `path` is omitted).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub return_bytes: Option<bool>,
-}
-
-pub(crate) fn exec_project_export_pzfx(ctx: &mut Ctx<'_>, parsed: ExportPzfxParams) -> Result<CommandOutcome, EngineError> {
-    if let Some(ref path) = parsed.path
-        && path.trim().is_empty()
-    {
-        return Err(bad_input_ptr("/path", "project.exportPzfx `path` must not be empty"));
-    }
-    let return_bytes = parsed.return_bytes.unwrap_or(parsed.path.is_none());
-    let report = export_pzfx_bytes(&ctx.session.doc)?;
-    check_mcp_inline_return_budget(ctx.caller, return_bytes, "project.exportPzfx", report.bytes.len())?;
-    if let Some(ref path) = parsed.path {
-        let _ = ctx.session.write_guarded_export(path, &report.bytes, "pzfx")?;
-    }
-    let encoded = if return_bytes { Some(encode_base64(&report.bytes)) } else { None };
-    let warning_lines: Vec<String> = report.warnings.iter().map(format_pzfx_export_warning).collect();
-    let mut outcome = CommandOutcome::read_only(
-        "project.exportPzfx",
-        "exported .pzfx data file",
-        json!({
-            "format": "pzfx",
-            "title": ctx.session.doc.title,
-            "path": parsed.path,
-            "bytes_len": report.bytes.len(),
-            "bytes_base64": encoded,
-            "data_sheet_count": report.preflight.data_sheet_count,
-            "info_sheet_count": report.preflight.info_sheet_count,
-            "total_dropped_count": report.preflight.total_dropped_count(),
-            "preflight": report.preflight,
-            "warnings": report.warnings,
-            "data_only_notice": PZFX_EXPORT_DATA_ONLY_NOTICE,
-            "notice": PZFX_EXPORT_STRUCTURE_NOTICE,
-        }),
-    );
-    outcome.warnings = warning_lines;
-    Ok(outcome)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ExportPrismParams {
-    /// Optional destination `.prism` file path written atomically without changing the session's active `file_path` or unsaved state.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-    /// Include base64-encoded `.prism` archive bytes in response (defaults to true when `path` is omitted).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub return_bytes: Option<bool>,
-    /// Optional legacy boolean kept for backwards compatibility (no longer required; `.prism` data-only export is enabled by default).
-    #[allow(dead_code)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub experimental: Option<bool>,
-}
-
-pub(crate) fn exec_project_export_prism(ctx: &mut Ctx<'_>, parsed: ExportPrismParams) -> Result<CommandOutcome, EngineError> {
-    if let Some(ref path) = parsed.path
-        && path.trim().is_empty()
-    {
-        return Err(bad_input_ptr("/path", "project.exportPrism `path` must not be empty"));
-    }
-    let _ = parsed.experimental;
-    let report = export_prism_bytes(&ctx.session.doc)?;
-    let return_bytes = parsed.return_bytes.unwrap_or(parsed.path.is_none());
-    check_mcp_inline_return_budget(ctx.caller, return_bytes, "project.exportPrism", report.bytes.len())?;
-    if let Some(ref path) = parsed.path {
-        let _ = ctx.session.write_guarded_export(path, &report.bytes, DESC_PRISM.id)?;
-    }
-    let encoded = if return_bytes { Some(encode_base64(&report.bytes)) } else { None };
-    let warning_lines: Vec<String> = report.warnings.iter().map(format_import_or_archive_warning).collect();
-    let mut outcome = CommandOutcome::read_only(
-        "project.exportPrism",
-        "exported .prism data archive",
-        json!({
-            "format": DESC_PRISM.id,
-            "title": ctx.session.doc.title,
-            "path": parsed.path,
-            "bytes_len": report.bytes.len(),
-            "bytes_base64": encoded,
-            "data_sheet_count": report.preflight.data_sheet_count,
-            "info_sheet_count": report.preflight.info_sheet_count,
-            "total_dropped_count": report.preflight.total_dropped_count(),
-            "preflight": report.preflight,
-            "warnings": report.warnings,
-            "data_only_notice": ARCHIVE_EXPORT_DATA_ONLY_NOTICE,
-            "notice": ARCHIVE_EXPORT_STRUCTURE_NOTICE,
-        }),
-    );
-    outcome.warnings = warning_lines;
-    Ok(outcome)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct InstantiateTemplateParams {
     /// Path to `.cbtemplate` archive file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1017,541 +844,4 @@ pub(crate) fn exec_project_recalculate(ctx: &mut Ctx<'_>, parsed: RecalculatePar
         }),
     )
     .with_warnings(link_warnings))
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CreateCheckpointParams {
-    /// Human-readable checkpoint name.
-    #[schemars(length(min = 1))]
-    pub name: String,
-    /// Optional unique checkpoint ID (auto-generated if omitted).
-    #[schemars(length(min = 1))]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    /// Optional checkpoint description or note.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-    /// Optional explicit ISO-8601 UTC timestamp.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timestamp_utc: Option<String>,
-}
-
-fn next_checkpoint_id(doc: &ProjectDocument) -> String {
-    let existing: HashSet<&str> = doc.checkpoints.iter().map(|cp| cp.id.as_str()).collect();
-    let mut seq = doc.checkpoints.len().saturating_add(1).max(1);
-    loop {
-        let candidate = format!("cp-{seq}");
-        if !existing.contains(candidate.as_str()) {
-            return candidate;
-        }
-        seq = seq.saturating_add(1);
-    }
-}
-
-fn is_valid_iso8601_utc_timestamp(raw: &str) -> bool {
-    if let Some(secs) = raw.strip_prefix("unix:") {
-        return !secs.is_empty() && secs.bytes().all(|b| b.is_ascii_digit());
-    }
-    let bytes = raw.as_bytes();
-    if bytes.len() < 20 {
-        return false;
-    }
-    // Core calendar + time prefix: YYYY-MM-DDTHH:MM:SS (or 't')
-    let [_, _, _, _, b'-', _, _, b'-', _, _, b'T' | b't', _, _, b':', _, _, b':', ..] = bytes else {
-        return false;
-    };
-    let parse_2 = |i: usize| -> Option<u32> {
-        let s = raw.get(i..i + 2)?;
-        if s.bytes().all(|b| b.is_ascii_digit()) { s.parse().ok() } else { None }
-    };
-    let Some(year_str) = raw.get(0..4).filter(|s| s.bytes().all(|b| b.is_ascii_digit())) else {
-        return false;
-    };
-    let Ok(year) = year_str.parse::<u32>() else {
-        return false;
-    };
-    let (Some(month), Some(day), Some(hour), Some(min), Some(sec)) = (parse_2(5), parse_2(8), parse_2(11), parse_2(14), parse_2(17)) else {
-        return false;
-    };
-    let is_leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
-    let max_day = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if is_leap {
-                29
-            } else {
-                28
-            }
-        }
-        _ => return false,
-    };
-    if !(1..=max_day).contains(&day) || hour > 23 || min > 59 || sec > 60 {
-        return false;
-    }
-    let Some(mut rest) = raw.get(19..) else {
-        return false;
-    };
-    if let Some(after_dot) = rest.strip_prefix('.') {
-        let frac_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
-        if frac_len == 0 || frac_len > 9 {
-            return false;
-        }
-        let Some(after_frac) = after_dot.get(frac_len..) else {
-            return false;
-        };
-        rest = after_frac;
-    }
-    if matches!(rest, "Z" | "z") {
-        return true;
-    }
-    if let Some(off) = rest.strip_prefix('+').or_else(|| rest.strip_prefix('-'))
-        && let Some((hh_str, mm_str)) = off.split_once(':')
-        && hh_str.len() == 2
-        && mm_str.len() == 2
-    {
-        let oh = hh_str.bytes().all(|b| b.is_ascii_digit()).then(|| hh_str.parse::<u32>().ok()).flatten();
-        let om = mm_str.bytes().all(|b| b.is_ascii_digit()).then(|| mm_str.parse::<u32>().ok()).flatten();
-        return matches!((oh, om), (Some(h), Some(m)) if h <= 23 && m <= 59);
-    }
-    false
-}
-
-const MAX_CHECKPOINTS_PER_PROJECT: usize = 32;
-const MAX_TOTAL_CHECKPOINT_BYTES: usize = MAX_ARCHIVE_FILE_BYTES;
-
-pub(crate) fn exec_project_create_checkpoint(ctx: &mut Ctx<'_>, parsed: CreateCheckpointParams) -> Result<CommandOutcome, EngineError> {
-    let name = parsed.name.trim().to_owned();
-    if name.is_empty() {
-        return Err(bad_input("checkpoint `name` must not be empty"));
-    }
-    validate_title(&name)?;
-
-    let id = match parsed.id {
-        Some(raw) => {
-            let trimmed = raw.trim().to_owned();
-            if trimmed.is_empty() {
-                return Err(bad_input("checkpoint `id` must not be empty"));
-            }
-            if trimmed.len() > curvebook_doc::error::MAX_SHEET_ID_BYTES {
-                return Err(bad_input_ptr(
-                    "/id",
-                    format!("checkpoint `id` byte length ({}) exceeds maximum {}", trimmed.len(), curvebook_doc::error::MAX_SHEET_ID_BYTES),
-                ));
-            }
-            validate_title(&trimmed)?;
-            trimmed
-        }
-        None => next_checkpoint_id(&ctx.session.doc),
-    };
-
-    if ctx.session.doc.checkpoints.len() >= MAX_CHECKPOINTS_PER_PROJECT {
-        return Err(EngineError::with_code(
-            ErrorCode::ResourceLimit,
-            format!("checkpoint limit reached (maximum {MAX_CHECKPOINTS_PER_PROJECT} checkpoints per project)"),
-        )
-        .with_remediation("Delete an older checkpoint with `project.deleteCheckpoint` before creating another."));
-    }
-    if ctx.session.doc.checkpoints.iter().any(|cp| cp.id == id) {
-        return Err(EngineError::with_code(ErrorCode::AlreadyExists, format!("checkpoint `{id}` already exists"))
-            .with_remediation("Choose a distinct `id` or omit it to auto-assign."));
-    }
-
-    let note = parsed.note.unwrap_or_default();
-    validate_title(&note)?;
-    let created_utc = match parsed.timestamp_utc {
-        Some(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                return Err(bad_input("`timestamp_utc` cannot be empty"));
-            }
-            validate_title(trimmed)?;
-            if !is_valid_iso8601_utc_timestamp(trimmed) {
-                return Err(bad_input_ptr(
-                    "/timestamp_utc",
-                    format!("invalid `timestamp_utc` `{trimmed}`; expected ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) or `unix:<seconds>`"),
-                ));
-            }
-            trimmed.to_owned()
-        }
-        None => current_utc_timestamp(),
-    };
-
-    let retained_bytes: usize = ctx.session.doc.checkpoints.iter().fold(0usize, |acc, cp| acc.saturating_add(cp.snapshot_json.len()));
-    let budget_exceeded_err = || {
-        EngineError::with_code(ErrorCode::ResourceLimit, format!("checkpoint storage exceeds maximum {MAX_TOTAL_CHECKPOINT_BYTES} byte budget"))
-            .with_remediation("Delete older checkpoints with `project.deleteCheckpoint` to free space.")
-    };
-    if retained_bytes >= MAX_TOTAL_CHECKPOINT_BYTES {
-        return Err(budget_exceeded_err());
-    }
-    let remaining = MAX_TOTAL_CHECKPOINT_BYTES.saturating_sub(retained_bytes);
-
-    let saved_checkpoints = std::mem::take(&mut ctx.session.doc.checkpoints);
-    let validation_res = validate_project_document(&ctx.session.doc);
-    if let Err(err) = validation_res {
-        ctx.session.doc.checkpoints = saved_checkpoints;
-        return Err(err.into());
-    }
-    let mut writer = crate::services::BoundedVecWriter::new(remaining);
-    let serialize_res = serde_json::to_writer(&mut writer, &ctx.session.doc);
-    ctx.session.doc.checkpoints = saved_checkpoints;
-    if let Err(err) = serialize_res {
-        if writer.exceeded() {
-            return Err(budget_exceeded_err());
-        }
-        return Err(EngineError::with_code(ErrorCode::InternalError, format!("failed serializing checkpoint snapshot: {err}")));
-    }
-    let snapshot_json = String::from_utf8(writer.into_inner())
-        .map_err(|err| EngineError::with_code(ErrorCode::InternalError, format!("checkpoint snapshot was not valid UTF-8: {err}")))?;
-    if retained_bytes.saturating_add(snapshot_json.len()) > MAX_TOTAL_CHECKPOINT_BYTES {
-        return Err(budget_exceeded_err());
-    }
-
-    ctx.session.doc.checkpoints.push(NamedCheckpoint {
-        id: id.clone(),
-        name: name.clone(),
-        note: note.clone(),
-        created_utc: created_utc.clone(),
-        snapshot_json,
-    });
-
-    Ok(CommandOutcome::mutated(
-        "project.createCheckpoint",
-        "created checkpoint",
-        json!({
-            "id": id,
-            "name": name,
-            "note": note,
-            "created_utc": created_utc,
-            "checkpoint_count": ctx.session.doc.checkpoints.len(),
-        }),
-    ))
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ListCheckpointsParams {}
-
-pub(crate) fn exec_project_list_checkpoints(ctx: &mut Ctx<'_>, _parsed: ListCheckpointsParams) -> Result<CommandOutcome, EngineError> {
-    let entries: Vec<Value> = ctx
-        .session
-        .doc
-        .checkpoints
-        .iter()
-        .map(|cp| {
-            json!({
-                "id": cp.id,
-                "name": cp.name,
-                "note": cp.note,
-                "created_utc": cp.created_utc,
-            })
-        })
-        .collect();
-    Ok(CommandOutcome::read_only(
-        "project.listCheckpoints",
-        "listed checkpoints",
-        json!({
-            "count": entries.len(),
-            "checkpoints": entries,
-        }),
-    ))
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CheckpointRefParams {
-    /// Checkpoint ID to locate.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    /// Checkpoint name to locate.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-}
-
-fn find_checkpoint_index(doc: &ProjectDocument, command_id: &str, params: &CheckpointRefParams) -> Result<usize, EngineError> {
-    if let Some(id) = params.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        return doc
-            .checkpoints
-            .iter()
-            .position(|cp| cp.id == id)
-            .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("checkpoint id `{id}` not found")));
-    }
-    if let Some(name) = params.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        return doc
-            .checkpoints
-            .iter()
-            .position(|cp| cp.name == name)
-            .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("checkpoint `{name}` not found")));
-    }
-    Err(bad_input(format!("`{command_id}` requires `id` or `name`")).with_remediation("Provide a non-empty checkpoint `id` or `name`."))
-}
-
-pub(crate) fn exec_project_restore_checkpoint(ctx: &mut Ctx<'_>, parsed: CheckpointRefParams) -> Result<CommandOutcome, EngineError> {
-    let idx = find_checkpoint_index(&ctx.session.doc, "project.restoreCheckpoint", &parsed)?;
-    let cp =
-        ctx.session.doc.checkpoints.get(idx).cloned().ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, "checkpoint index out of bounds"))?;
-    if cp.snapshot_json.len() > MAX_ARCHIVE_FILE_BYTES {
-        return Err(EngineError::with_code(
-            ErrorCode::ResourceLimit,
-            format!("checkpoint `{}` snapshot exceeds maximum allowed archive size", cp.id),
-        ));
-    }
-    let raw_val: Value = serde_json::from_str(&cp.snapshot_json)
-        .map_err(|err| EngineError::with_code(ErrorCode::CorruptData, format!("corrupt checkpoint `{}` snapshot: {err}", cp.id)))?;
-    let from_version = match raw_val.get("schema_version") {
-        Some(v) => u32::try_from(
-            v.as_u64()
-                .ok_or_else(|| EngineError::with_code(ErrorCode::CorruptData, format!("checkpoint `{}` has invalid `schema_version`", cp.id)))?,
-        )
-        .map_err(|_| EngineError::with_code(ErrorCode::UnsupportedVersion, format!("checkpoint `{}` `schema_version` overflow", cp.id)))?,
-        None => 0,
-    };
-    let migrated_val = migrate_document_json(raw_val, from_version)?;
-    let mut restored: ProjectDocument = serde_json::from_value(migrated_val)
-        .map_err(|err| EngineError::with_code(ErrorCode::CorruptData, format!("corrupt checkpoint `{}` snapshot: {err}", cp.id)))?;
-    restored.checkpoints.clear();
-    let sanitized_cycles = sanitize_circular_hooks(&mut restored);
-    let mut warnings = restored.clear_dangling_selection_ids();
-    warnings.extend(normalize_loaded_document(&mut restored));
-    if !sanitized_cycles.is_empty() {
-        warnings.push(format!("cleared {} circular inline hook(s) while restoring checkpoint `{}`", sanitized_cycles.len(), cp.id));
-    }
-    restored.checkpoints.clone_from(&ctx.session.doc.checkpoints);
-    validate_project_document(&restored)?;
-    ctx.session.doc = restored;
-
-    Ok(CommandOutcome::mutated(
-        "project.restoreCheckpoint",
-        "restored checkpoint",
-        json!({
-            "id": cp.id,
-            "name": cp.name,
-            "created_utc": cp.created_utc,
-            "title": ctx.session.doc.title,
-            "sheet_count": ctx.session.doc.total_sheet_count(),
-            "checkpoint_count": ctx.session.doc.checkpoints.len(),
-            "sanitized_cycles": sanitized_cycles.len(),
-        }),
-    )
-    .with_warnings(warnings))
-}
-
-pub(crate) fn exec_project_delete_checkpoint(ctx: &mut Ctx<'_>, parsed: CheckpointRefParams) -> Result<CommandOutcome, EngineError> {
-    let idx = find_checkpoint_index(&ctx.session.doc, "project.deleteCheckpoint", &parsed)?;
-    let removed = ctx.session.doc.checkpoints.remove(idx);
-
-    Ok(CommandOutcome::mutated(
-        "project.deleteCheckpoint",
-        "deleted checkpoint",
-        json!({
-            "id": removed.id,
-            "name": removed.name,
-            "remaining": ctx.session.doc.checkpoints.len(),
-        }),
-    ))
-}
-
-/// Registered command specifications for the `project` group.
-#[must_use]
-pub fn specs() -> &'static [CommandSpec] {
-    crate::cmd::command::PROJECT_SPECS
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::atomic::AtomicBool;
-
-    use curvebook_doc::{DataSheet, InfoSheet, TableArchetype, XyTable};
-    use serde_json::json;
-
-    use crate::{Session, cmd::Caller};
-
-    use super::*;
-
-    fn new_session(title: &str) -> Session {
-        Session::from_document(ProjectDocument::new(title).unwrap())
-    }
-
-    fn exec_cmd(session: &mut Session, id: &str, caller: Caller, params: Value) -> Result<CommandOutcome, EngineError> {
-        let cancel = AtomicBool::new(false);
-        session.execute_with_caller(id, params, caller, &cancel)
-    }
-
-    #[test]
-    fn new_inspect_save_open_template_and_recalculate_round_trip() {
-        let mut session = new_session("Initial");
-
-        let r1 = exec_cmd(&mut session, "file.new", Caller::Ui, json!({ "title": "Created Via File" })).unwrap();
-        assert!(r1.mutated);
-        assert_eq!(session.document().title, "Created Via File");
-
-        let r2 = exec_cmd(&mut session, "project.new", Caller::Mcp, json!({ "title": "Study Alpha" })).unwrap();
-        assert!(r2.mutated);
-        assert_eq!(session.document().title, "Study Alpha");
-
-        let info = InfoSheet::new_preseeded("info-1", "Info").unwrap();
-        session.doc.add_info_sheet(info).unwrap();
-        let xy = XyTable::new(curvebook_doc::SubcolumnMode::Single, 1, 3).unwrap();
-        let mut ds = DataSheet::new("data-1", "Dose", TableArchetype::Xy(xy)).unwrap();
-        ds.info_sheet_id = Some(SheetId::new("info-1"));
-        session.doc.add_data_sheet(ds).unwrap();
-
-        let inspect = exec_cmd(&mut session, "project.inspect", Caller::Mcp, json!({ "sheet_id": "data-1" })).unwrap();
-        assert!(!inspect.mutated);
-        assert_eq!(inspect.payload["total_sheet_count"], json!(2));
-        assert_eq!(inspect.payload["focus"]["section"], json!("Data"));
-
-        let recalc = exec_cmd(&mut session, "project.recalculate", Caller::Mcp, json!({ "include_external_links": false })).unwrap();
-        assert!(recalc.mutated);
-
-        let dir = std::env::temp_dir().join(format!("cb-proj-cmd-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let save_path = dir.join("study.curvebook");
-        let tpl_path = dir.join("nested").join("study.cbtemplate");
-
-        let saved =
-            exec_cmd(&mut session, "project.save", Caller::Cli, json!({ "path": save_path.display().to_string(), "return_bytes": true })).unwrap();
-        assert!(!saved.mutated);
-        assert!(save_path.exists());
-        let b64 = saved.payload["bytes_base64"].as_str().unwrap().to_owned();
-
-        let tpl_saved = exec_cmd(&mut session, "project.saveTemplate", Caller::Cli, json!({ "path": tpl_path.display().to_string() })).unwrap();
-        assert!(!tpl_saved.mutated);
-        assert!(tpl_path.exists());
-
-        let mut reopened = new_session("Other");
-        let opened = exec_cmd(&mut reopened, "project.open", Caller::Mcp, json!({ "bytes_base64": b64 })).unwrap();
-        assert!(opened.mutated);
-        assert_eq!(reopened.document().title, "Study Alpha");
-        assert_eq!(reopened.document().total_sheet_count(), 2);
-
-        let mut from_tpl = new_session("Other");
-        let inst = exec_cmd(
-            &mut from_tpl,
-            "project.instantiateTemplate",
-            Caller::Mcp,
-            json!({ "path": tpl_path.display().to_string(), "title": "Run Two" }),
-        )
-        .unwrap();
-        assert!(inst.mutated);
-        assert_eq!(from_tpl.document().title, "Run Two");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn checkpoints_lifecycle_and_error_codes() {
-        let mut session = new_session("Checkpoints");
-        let cp1 = exec_cmd(
-            &mut session,
-            "project.createCheckpoint",
-            Caller::Ui,
-            json!({ "name": "Baseline", "note": "Before edit", "timestamp_utc": "2026-01-01T00:00:00Z" }),
-        )
-        .unwrap();
-        let cp1_id = cp1.payload["id"].as_str().unwrap().to_owned();
-        assert_eq!(cp1.payload["created_utc"], json!("2026-01-01T00:00:00Z"));
-
-        let dup_err = exec_cmd(&mut session, "project.createCheckpoint", Caller::Mcp, json!({ "name": "Dup", "id": cp1_id })).unwrap_err();
-        assert_eq!(dup_err.code, ErrorCode::AlreadyExists);
-
-        exec_cmd(&mut session, "project.new", Caller::Ui, json!({ "title": "Modified" })).unwrap();
-        session.undo().unwrap();
-        let xy = XyTable::new(curvebook_doc::SubcolumnMode::Single, 1, 2).unwrap();
-        session.doc.add_data_sheet(DataSheet::new("d-added", "Added", TableArchetype::Xy(xy)).unwrap()).unwrap();
-
-        let listed = exec_cmd(&mut session, "project.listCheckpoints", Caller::Mcp, json!({})).unwrap();
-        assert!(!listed.mutated);
-        assert_eq!(listed.payload["count"], json!(1));
-        assert!(listed.payload["checkpoints"][0].get("snapshot_json").is_none());
-
-        let restored = exec_cmd(&mut session, "project.restoreCheckpoint", Caller::Ui, json!({ "name": "Baseline" })).unwrap();
-        assert!(restored.mutated);
-        assert!(session.document().data_sheet(&SheetId::new("d-added")).is_none());
-        assert_eq!(session.document().checkpoints.len(), 1);
-
-        let deleted = exec_cmd(&mut session, "project.deleteCheckpoint", Caller::Ui, json!({ "id": cp1_id })).unwrap();
-        assert!(deleted.mutated);
-        assert_eq!(session.document().checkpoints.len(), 0);
-
-        let missing_err = exec_cmd(&mut session, "project.deleteCheckpoint", Caller::Mcp, json!({ "name": "Missing" })).unwrap_err();
-        assert_eq!(missing_err.code, ErrorCode::NotFound);
-    }
-
-    fn build_future_archive_bytes(kind: &str, schema_version: u64) -> Vec<u8> {
-        let mut w = curvebook_format::zip::ZipWriter::new();
-        let doc_json = format!(r#"{{"schema_version":{schema_version},"title":"Future Study"}}"#).into_bytes();
-        let manifest_json = format!(
-            r#"{{"format":"curvebook-archive","schema_version":{schema_version},"kind":"{kind}","title":"Future Study","document_crc32":0,"sheets":[]}}"#
-        )
-        .into_bytes();
-        w.add_file("manifest.json", manifest_json).unwrap();
-        w.add_file("document.json", doc_json).unwrap();
-        w.finish().unwrap()
-    }
-
-    #[test]
-    fn forward_version_save_commands_refuse_to_overwrite_existing_targets() {
-        let dir = std::env::temp_dir().join(format!("cb_proj_forward_guard_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-
-        let future_ver = u64::from(curvebook_doc::CURRENT_SCHEMA_VERSION) + 1;
-        let archive_path = dir.join("future.curvebook");
-        let tpl_path = dir.join("future.cbtemplate");
-        let archive_bytes = build_future_archive_bytes("project", future_ver);
-        let tpl_bytes = build_future_archive_bytes("template", future_ver);
-        std::fs::write(&archive_path, &archive_bytes).unwrap();
-        std::fs::write(&tpl_path, &tpl_bytes).unwrap();
-
-        let overflow_path = dir.join("overflow.curvebook");
-        let overflow_bytes = build_future_archive_bytes("project", 9_999_999_999);
-        std::fs::write(&overflow_path, &overflow_bytes).unwrap();
-
-        let unpacked_d = dir.join("future.curvebook.d");
-        std::fs::create_dir_all(&unpacked_d).unwrap();
-        let manifest_vnext = format!(
-            r#"{{"format":"curvebook-archive","schema_version":{future_ver},"kind":"project","title":"Future","document_crc32":0,"sheets":[]}}"#
-        );
-        let doc_vnext = format!(r#"{{"schema_version":{future_ver},"title":"Future"}}"#);
-        std::fs::write(unpacked_d.join("manifest.json"), &manifest_vnext).unwrap();
-        std::fs::write(unpacked_d.join("document.json"), &doc_vnext).unwrap();
-
-        let explicit_dir = dir.join("future_unpacked_plain");
-        std::fs::create_dir_all(&explicit_dir).unwrap();
-        std::fs::write(explicit_dir.join("manifest.json"), &manifest_vnext).unwrap();
-        std::fs::write(explicit_dir.join("document.json"), &doc_vnext).unwrap();
-
-        let mut session = new_session("Current Writer");
-
-        let save_err = exec_cmd(&mut session, "project.save", Caller::Cli, json!({ "path": archive_path.to_string_lossy() })).unwrap_err();
-        assert_eq!(save_err.code, ErrorCode::UnsupportedVersion);
-        assert_eq!(std::fs::read(&archive_path).unwrap(), archive_bytes);
-
-        let overflow_err = exec_cmd(&mut session, "project.save", Caller::Cli, json!({ "path": overflow_path.to_string_lossy() })).unwrap_err();
-        assert_eq!(overflow_err.code, ErrorCode::UnsupportedVersion);
-        assert_eq!(std::fs::read(&overflow_path).unwrap(), overflow_bytes);
-
-        let tpl_err = exec_cmd(&mut session, "project.saveTemplate", Caller::Cli, json!({ "path": tpl_path.to_string_lossy() })).unwrap_err();
-        assert_eq!(tpl_err.code, ErrorCode::UnsupportedVersion);
-        assert_eq!(std::fs::read(&tpl_path).unwrap(), tpl_bytes);
-
-        let dir_err = exec_cmd(&mut session, "project.save", Caller::Cli, json!({ "path": unpacked_d.to_string_lossy() })).unwrap_err();
-        assert_eq!(dir_err.code, ErrorCode::UnsupportedVersion);
-        assert_eq!(std::fs::read_to_string(unpacked_d.join("manifest.json")).unwrap(), manifest_vnext);
-        assert_eq!(std::fs::read_to_string(unpacked_d.join("document.json")).unwrap(), doc_vnext);
-
-        let explicit_err =
-            exec_cmd(&mut session, "project.save", Caller::Cli, json!({ "path": explicit_dir.to_string_lossy(), "unpacked": true })).unwrap_err();
-        assert_eq!(explicit_err.code, ErrorCode::UnsupportedVersion);
-        assert_eq!(std::fs::read_to_string(explicit_dir.join("manifest.json")).unwrap(), manifest_vnext);
-
-        let implicit_err = exec_cmd(&mut session, "project.save", Caller::Cli, json!({ "path": explicit_dir.to_string_lossy() })).unwrap_err();
-        assert_eq!(implicit_err.code, ErrorCode::UnsupportedVersion);
-        assert_eq!(std::fs::read_to_string(explicit_dir.join("manifest.json")).unwrap(), manifest_vnext);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

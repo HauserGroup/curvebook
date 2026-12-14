@@ -1,0 +1,398 @@
+//! Multi-panel publication layout creation, panel composition, alignment, and canvas preset commands.
+
+use curvebook_chart::preflight_check_scene;
+use curvebook_doc::{
+    CanvasResizeMode, DocError, ErrorCode, FigureCanvasPreset, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, MAX_LAYOUT_ITEMS,
+    PageOrientation, PanelBadgeStyle, PhysicalUnit,
+};
+use serde_json::{Value, json};
+
+use super::analysis::merge_json_struct;
+use super::export::compile_scene_for_sheet;
+use super::graph::{parse_canvas_resize_mode, parse_figure_canvas_preset, parse_rgba8, safe_scale_ratio, scale_finite, scale_rect_pt};
+use super::helpers::{bad_input, bad_input_ptr, next_unique_sheet_id, parse_sheet_id, require_layout_sheet, require_layout_sheet_mut};
+use super::params::deserialize_strict;
+use super::{CommandSpec, Ctx};
+use crate::{CommandOutcome, EngineError};
+
+/// Return all registered publication layout command specifications.
+#[must_use]
+pub fn specs() -> &'static [CommandSpec] {
+    crate::cmd::command::LAYOUT_SPECS
+}
+
+// ---------------------------------------------------------------------------
+// Schemas & Typed Parameter Structs
+// ---------------------------------------------------------------------------
+
+mod images;
+mod panels;
+mod params;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use images::{LayoutImageInsertArgs, exec_layout_insert_image, exec_layout_update_image, insert_image_on_layout, unique_layout_panel_id};
+pub use images::{LayoutInsertImageParams, LayoutUpdateImageParams};
+use panels::collect_layout_out_of_bounds_warnings;
+pub(crate) use panels::{
+    exec_layout_add_panel, exec_layout_align_origins, exec_layout_equalize_scaling, exec_layout_remove_panel, exec_layout_reorder_panel,
+};
+pub use params::{
+    LayoutAddPanelParams, LayoutAlignOriginsParams, LayoutApplyCanvasPresetParams, LayoutCreateParams, LayoutEqualizeScalingParams,
+    LayoutRemovePanelParams, LayoutReorderPanelParams, LayoutSetSpecParams, LayoutSpecFieldsParams,
+};
+
+pub(crate) fn exec_layout_create(ctx: &mut Ctx<'_>, params: LayoutCreateParams) -> Result<CommandOutcome, EngineError> {
+    let doc = &mut ctx.session.doc;
+
+    let id = match params.sheet_id.as_deref() {
+        Some(raw_id) => parse_sheet_id(raw_id)?,
+        None => next_unique_sheet_id(doc, "layout")?,
+    };
+    let title = params.title.unwrap_or_else(|| String::from("Layout 1"));
+    let mut spec = if let Some(ref preset_val) = params.fields.preset {
+        LayoutSpec::from_preset(parse_journal_preset(preset_val)?)
+    } else {
+        LayoutSpec::default()
+    };
+    apply_layout_spec_fields(&mut spec, &params.fields)?;
+
+    let layout = LayoutSheet::new(id.clone(), title.clone(), spec)?;
+    validate_layout_spec_in_doc(doc, &id, &layout.spec)?;
+    let page_pt = layout.spec.page_size_pt();
+    doc.add_layout_sheet(layout)?;
+
+    Ok(CommandOutcome::mutated(
+        "layout.create",
+        format!("created layout `{id}`"),
+        json!({ "sheet_id": id.as_str(), "title": title, "width_pt": page_pt.width, "height_pt": page_pt.height }),
+    ))
+}
+
+pub(super) fn validate_layout_spec_in_doc(
+    doc: &curvebook_doc::ProjectDocument,
+    layout_id: &curvebook_doc::SheetId,
+    spec: &LayoutSpec,
+) -> Result<(), EngineError> {
+    spec.validate_item_count().map_err(DocError::from)?;
+    spec.validate()?;
+    if spec.width < 0.01 || spec.height < 0.01 {
+        return Err(bad_input("layout `width` and `height` must be finite and >= 0.01"));
+    }
+    let mut seen_item_ids = std::collections::HashSet::with_capacity(spec.items.len());
+    for (idx, item) in spec.items.iter().enumerate() {
+        let item_id = item.id();
+        if !seen_item_ids.insert(item_id) {
+            return Err(bad_input(format!("duplicate layout item id `{item_id}` at item[{idx}]"))
+                .with_remediation("Assign a unique `panel_id` to each layout item."));
+        }
+        match item {
+            LayoutItem::LiveGraph { graph_sheet_id, scale_percent, .. } => {
+                if *scale_percent < 0.01 {
+                    return Err(bad_input(format!("layout item[{idx}] `scale_percent` must be >= 0.01 (got {scale_percent})")));
+                }
+                if graph_sheet_id == layout_id {
+                    return Err(EngineError::with_code(
+                        ErrorCode::CycleDetected,
+                        format!("self-referential layout item[{idx}] graph `{graph_sheet_id}` on `{layout_id}`"),
+                    ));
+                }
+                let _ = crate::cmd::helpers::require_graph_sheet(doc, graph_sheet_id)?;
+            }
+            LayoutItem::LiveTable { source_sheet_id, .. } => {
+                if source_sheet_id == layout_id {
+                    return Err(EngineError::with_code(
+                        ErrorCode::CycleDetected,
+                        format!("self-referential layout item[{idx}] source `{source_sheet_id}` on `{layout_id}`"),
+                    ));
+                }
+                match doc.sheet_section(source_sheet_id) {
+                    Some(curvebook_doc::SheetSection::Data | curvebook_doc::SheetSection::Info | curvebook_doc::SheetSection::Analyses) => {}
+                    Some(_) => {
+                        return Err(bad_input(format!("layout item[{idx}] source `{source_sheet_id}` must reference a data, info, or result sheet")));
+                    }
+                    None => return Err(DocError::SheetNotFound { sheet_id: source_sheet_id.clone() }.into()),
+                }
+            }
+            LayoutItem::TextCallout { font_size_pt, .. } => {
+                if *font_size_pt < 0.5 {
+                    return Err(bad_input(format!("layout item[{idx}] `font_size_pt` must be >= 0.5 (got {font_size_pt})")));
+                }
+            }
+            LayoutItem::EmbeddedImage { asset_id, .. } => {
+                if doc.image_asset(asset_id).is_none() {
+                    return Err(EngineError::with_code(
+                        ErrorCode::NotFound,
+                        format!("layout item[{idx}] image asset `{asset_id}` not found in project"),
+                    ));
+                }
+            }
+        }
+    }
+    crate::dag::validate_inline_hook_refs(doc, layout_id, &spec.inline_hooks())?;
+    crate::dag::validate_layout_spec_acyclic(doc, layout_id, spec)
+}
+
+pub(crate) fn exec_layout_set_spec(ctx: &mut Ctx<'_>, params: LayoutSetSpecParams) -> Result<CommandOutcome, EngineError> {
+    let id = parse_sheet_id(&params.sheet_id)?;
+    let doc = &mut ctx.session.doc;
+
+    let current = require_layout_sheet(doc, &id)?;
+    let mut spec = current.spec.clone();
+
+    if let Some(ref spec_val) = params.spec {
+        if params.fields.has_any() {
+            return Err(bad_input_ptr("/spec", "cannot combine `spec` with shorthand layout spec fields in `layout.setSpec`")
+                .with_remediation("Supply either `spec` or top-level shorthand fields (`preset`, `width`, `height`, `unit`, `orientation`, `grid_template`, `align_plot_origins`, `panel_badges`, `background_fill`), not both."));
+        }
+        if let Some(items_arr) = spec_val.get("items").and_then(Value::as_array)
+            && items_arr.len() > MAX_LAYOUT_ITEMS
+        {
+            return Err(DocError::TooManyLayoutItems { count: items_arr.len(), max: MAX_LAYOUT_ITEMS }.into());
+        }
+        let merged = merge_json_struct(&spec, spec_val)?;
+        spec = deserialize_strict::<LayoutSpec>(&merged, "/spec").map_err(|mut err| {
+            let mut mapped = bad_input(format!("invalid layout `spec`: {err}"))
+                .with_remediation("Supply fields matching LayoutSpec or use shorthand fields without `spec`.");
+            mapped.details = err.details.take().or_else(|| Some(json!({ "pointer": "/spec" })));
+            mapped
+        })?;
+    } else {
+        apply_layout_spec_fields(&mut spec, &params.fields)?;
+    }
+    if let Some(ref title) = params.title {
+        curvebook_doc::validate_title(title)?;
+    }
+    validate_layout_spec_in_doc(doc, &id, &spec)?;
+
+    let page_pt = spec.page_size_pt();
+    let items_len = spec.items.len();
+    let oob_warnings = collect_layout_out_of_bounds_warnings(&spec);
+    let layout_mut = require_layout_sheet_mut(doc, &id)?;
+    layout_mut.spec = spec;
+    if let Some(title) = params.title {
+        layout_mut.title = title;
+    }
+
+    Ok(CommandOutcome::mutated(
+        "layout.setSpec",
+        format!("updated layout spec on `{id}`"),
+        json!({ "sheet_id": id.as_str(), "items_count": items_len, "width_pt": page_pt.width, "height_pt": page_pt.height }),
+    )
+    .with_warnings(oob_warnings))
+}
+
+pub(crate) fn exec_layout_apply_canvas_preset(ctx: &mut Ctx<'_>, params: LayoutApplyCanvasPresetParams) -> Result<CommandOutcome, EngineError> {
+    let id = parse_sheet_id(&params.sheet_id)?;
+    let preset = parse_figure_canvas_preset(&params.preset)?;
+    let mode = parse_canvas_resize_mode(params.resize_mode.as_deref())?;
+
+    let doc = &mut ctx.session.doc;
+    let mut updated_spec = require_layout_sheet(doc, &id)?.spec.clone();
+    resize_layout_spec(&mut updated_spec, preset, mode)?;
+    validate_layout_spec_in_doc(doc, &id, &updated_spec)?;
+
+    require_layout_sheet_mut(doc, &id)?.spec = updated_spec;
+
+    let scene = compile_scene_for_sheet(doc, &id)?;
+    let issues = preflight_check_scene(&scene);
+    Ok(CommandOutcome::mutated(
+        "layout.applyCanvasPreset",
+        format!("applied canvas preset `{preset:?}` to layout `{id}`"),
+        json!({
+            "sheet_id": id.as_str(),
+            "preset": format!("{preset:?}"),
+            "resize_mode": format!("{mode:?}"),
+            "width_pt": scene.width_pt,
+            "height_pt": scene.height_pt,
+            "issues": issues,
+        }),
+    ))
+}
+
+fn resize_layout_spec(spec: &mut LayoutSpec, preset: FigureCanvasPreset, mode: CanvasResizeMode) -> Result<(), EngineError> {
+    let old_pt = spec.page_size_pt();
+    let (new_w, new_h, unit) = preset.dimensions();
+    let new_pt = preset.dimensions_pt();
+    let sx = safe_scale_ratio(old_pt.width, new_pt.width)?;
+    let sy = safe_scale_ratio(old_pt.height, new_pt.height)?;
+    let scale_1d = sx.min(sy);
+
+    spec.width = new_w;
+    spec.height = new_h;
+    spec.unit = unit;
+    spec.orientation = if new_w >= new_h { PageOrientation::Landscape } else { PageOrientation::Portrait };
+
+    for item in &mut spec.items {
+        match item {
+            LayoutItem::LiveGraph { bounds_pt, .. } | LayoutItem::LiveTable { bounds_pt, .. } => {
+                *bounds_pt = scale_rect_pt(*bounds_pt, sx, sy)?;
+            }
+            LayoutItem::TextCallout { bounds_pt, font_size_pt, .. } => {
+                *bounds_pt = scale_rect_pt(*bounds_pt, sx, sy)?;
+                if mode == CanvasResizeMode::ProportionalScale {
+                    *font_size_pt = scale_finite(*font_size_pt, scale_1d, "layout.text_callout.font_size_pt")?.max(0.5);
+                }
+            }
+            LayoutItem::EmbeddedImage { bounds_pt, crop, border, .. } => {
+                *bounds_pt = scale_rect_pt(*bounds_pt, sx, sy)?;
+                crop.left_pt = scale_finite(crop.left_pt, sx, "layout.image.crop.left_pt")?;
+                crop.right_pt = scale_finite(crop.right_pt, sx, "layout.image.crop.right_pt")?;
+                crop.top_pt = scale_finite(crop.top_pt, sy, "layout.image.crop.top_pt")?;
+                crop.bottom_pt = scale_finite(crop.bottom_pt, sy, "layout.image.crop.bottom_pt")?;
+                if mode == CanvasResizeMode::ProportionalScale
+                    && let Some(b) = border
+                {
+                    b.width_pt = scale_finite(b.width_pt, scale_1d, "layout.image.border.width_pt")?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn apply_layout_spec_fields(spec: &mut LayoutSpec, fields: &LayoutSpecFieldsParams) -> Result<(), EngineError> {
+    if let Some(ref preset_val) = fields.preset {
+        let fresh = LayoutSpec::from_preset(parse_journal_preset(preset_val)?);
+        spec.width = fresh.width;
+        spec.height = fresh.height;
+        spec.unit = fresh.unit;
+    }
+    if let Some(ref unit_val) = fields.unit {
+        spec.unit = parse_physical_unit(unit_val)?;
+    }
+    if let Some(w) = fields.width {
+        spec.width = w;
+    }
+    if let Some(h) = fields.height {
+        spec.height = h;
+    }
+    if let Some(ref ori) = fields.orientation {
+        let parsed = parse_page_orientation(ori)?;
+        spec.orientation = parsed;
+        if fields.width.is_none() && fields.height.is_none() {
+            let should_swap = match parsed {
+                PageOrientation::Portrait => spec.width > spec.height,
+                PageOrientation::Landscape => spec.height > spec.width,
+            };
+            if should_swap {
+                std::mem::swap(&mut spec.width, &mut spec.height);
+            }
+        }
+    }
+    match &fields.grid_template {
+        None => {}
+        Some(None) => spec.grid_template = None,
+        Some(Some(grid_val)) => spec.grid_template = Some(parse_grid_template(grid_val)?),
+    }
+    if let Some(align) = fields.align_plot_origins {
+        spec.align_plot_origins = align;
+    }
+    if let Some(ref badges) = fields.panel_badges {
+        spec.panel_badges = parse_panel_badge_style(badges)?;
+    }
+    match &fields.background_fill {
+        None => {}
+        Some(None) => spec.background_fill = None,
+        Some(Some(bg)) => spec.background_fill = Some(parse_rgba8(bg)?),
+    }
+    if let Some(share) = fields.share_linked_grid_labels {
+        spec.share_linked_grid_labels = share;
+    }
+    if let Some(ref rows) = fields.row_labels {
+        spec.row_labels = rows.clone();
+    }
+    if let Some(ref cols) = fields.col_labels {
+        spec.col_labels = cols.clone();
+    }
+    if let Some(ref opt_outs) = fields.keep_own_axis_label_panel_ids {
+        spec.keep_own_axis_label_panel_ids = opt_outs.clone();
+    }
+    Ok(())
+}
+
+fn parse_grid_template(val: &Value) -> Result<(u8, u8), EngineError> {
+    let [rows_v, cols_v] = val
+        .as_array()
+        .map(Vec::as_slice)
+        .filter(|a| a.len() == 2)
+        .ok_or_else(|| bad_input_ptr("/grid_template", "`grid_template` must be `[rows, cols]`"))?
+    else {
+        return Err(bad_input_ptr("/grid_template", "`grid_template` must be `[rows, cols]`"));
+    };
+    let rows = parse_u8_count(rows_v, "`grid_template[0]`", "/grid_template/0")?;
+    let cols = parse_u8_count(cols_v, "`grid_template[1]`", "/grid_template/1")?;
+    Ok((rows.max(1), cols.max(1)))
+}
+
+fn parse_u8_count(val: &Value, label: &str, pointer: &str) -> Result<u8, EngineError> {
+    if let Some(u) = val.as_u64().and_then(|v| u8::try_from(v).ok()) {
+        return Ok(u);
+    }
+    if let Some(f) = val.as_f64()
+        && f.is_finite()
+        && f >= 0.0
+        && f <= f64::from(u8::MAX)
+        && f.fract() == 0.0
+    {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        return Ok(f as u8);
+    }
+    Err(bad_input_ptr(pointer, format!("{label} must be u8")))
+}
+
+fn parse_journal_preset(val: &Value) -> Result<JournalWidthPreset, EngineError> {
+    if let Ok(p) = serde_json::from_value::<JournalWidthPreset>(val.clone()) {
+        return Ok(p);
+    }
+    if let Some(norm) = val.as_str().map(|s| s.trim().to_ascii_lowercase()) {
+        if let Some(preset) = JournalWidthPreset::from_canonical_name(&norm) {
+            return Ok(preset);
+        }
+        match norm.as_str() {
+            "single_column" | "single" => return Ok(JournalWidthPreset::SingleColumn85Mm),
+            "column_1_5" | "one_and_half" => return Ok(JournalWidthPreset::OneAndHalfColumn120Mm),
+            "double_column" | "double" => return Ok(JournalWidthPreset::DoubleColumn174Mm),
+            "us_letter" => return Ok(JournalWidthPreset::LetterPortrait),
+            "full_page" => return Ok(JournalWidthPreset::A4Portrait),
+            _ => {}
+        }
+    }
+    Err(bad_input_ptr("/preset", format!("invalid layout `preset`: {val}")))
+}
+
+fn parse_physical_unit(val: &Value) -> Result<PhysicalUnit, EngineError> {
+    if let Ok(u) = serde_json::from_value::<PhysicalUnit>(val.clone()) {
+        return Ok(u);
+    }
+    match val.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("mm" | "millimeters") => Ok(PhysicalUnit::Millimeters),
+        Some("cm" | "centimeters") => Ok(PhysicalUnit::Centimeters),
+        Some("in" | "inch" | "inches") => Ok(PhysicalUnit::Inches),
+        Some("pt" | "points") => Ok(PhysicalUnit::Points),
+        _ => Err(bad_input_ptr("/unit", format!("invalid physical `unit`: {val}"))),
+    }
+}
+
+fn parse_page_orientation(val: &Value) -> Result<PageOrientation, EngineError> {
+    if let Ok(o) = serde_json::from_value::<PageOrientation>(val.clone()) {
+        return Ok(o);
+    }
+    match val.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("portrait") => Ok(PageOrientation::Portrait),
+        Some("landscape") => Ok(PageOrientation::Landscape),
+        _ => Err(bad_input_ptr("/orientation", format!("invalid `orientation`: {val}"))),
+    }
+}
+
+fn parse_panel_badge_style(val: &Value) -> Result<PanelBadgeStyle, EngineError> {
+    if let Ok(b) = serde_json::from_value::<PanelBadgeStyle>(val.clone()) {
+        return Ok(b);
+    }
+    match val.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("none") => Ok(PanelBadgeStyle::None),
+        Some("uppercase" | "abc") => Ok(PanelBadgeStyle::UpperCaseLetters),
+        Some("lowercase" | "abc_lower") => Ok(PanelBadgeStyle::LowerCaseLetters),
+        _ => Err(bad_input_ptr("/panel_badges", format!("invalid `panel_badges`: {val}"))),
+    }
+}
