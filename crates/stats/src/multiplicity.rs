@@ -870,7 +870,18 @@ pub fn compare_groups_pairwise(
     spec: &MultiplicitySpec,
 ) -> Result<Vec<PairwiseComparisonDetail>, StatsError> {
     let family = validate_multiplicity_family_spec(spec)?;
-    compare_groups_impl(groups, mse, df_error, spec.method.into(), family, spec.threshold, spec.threshold, spec.report_confidence_intervals)
+    compare_groups_impl(
+        groups,
+        mse,
+        df_error,
+        CompareGroupsOpts {
+            procedure: spec.method.into(),
+            family,
+            threshold: spec.threshold,
+            ci_alpha: spec.threshold,
+            report_ci: spec.report_confidence_intervals,
+        },
+    )
 }
 
 /// Compute pairwise comparisons across `groups` using `confidence` (`ci_alpha = 1 - confidence`)
@@ -885,7 +896,18 @@ pub fn compare_groups_pairwise_with_confidence(
 ) -> Result<Vec<PairwiseComparisonDetail>, StatsError> {
     let family = validate_multiplicity_family_spec(spec)?;
     let sig_alpha = spec.effective_significance_alpha(confidence.alpha());
-    compare_groups_impl(groups, mse, df_error, spec.method.into(), family, sig_alpha, confidence.alpha(), spec.report_confidence_intervals)
+    compare_groups_impl(
+        groups,
+        mse,
+        df_error,
+        CompareGroupsOpts {
+            procedure: spec.method.into(),
+            family,
+            threshold: sig_alpha,
+            ci_alpha: confidence.alpha(),
+            report_ci: spec.report_confidence_intervals,
+        },
+    )
 }
 
 /// Compute pairwise comparisons with explicit [`MultiplicityProcedure`].
@@ -909,7 +931,7 @@ pub fn compare_groups_with_procedure(
         MultiplicityProcedure::Dunnett { control_column } => MultiplicityFamilySelection::ControlVsAll(control_column),
         _ => MultiplicityFamilySelection::AllPairs,
     };
-    compare_groups_impl(groups, mse, df_error, procedure, family, threshold, threshold, report_ci)
+    compare_groups_impl(groups, mse, df_error, CompareGroupsOpts { procedure, family, threshold, ci_alpha: threshold, report_ci })
 }
 
 /// Compute pairwise comparisons with explicit [`MultiplicityProcedure`], constructing confidence
@@ -928,20 +950,25 @@ pub fn compare_groups_with_confidence(
         MultiplicityProcedure::Dunnett { control_column } => MultiplicityFamilySelection::ControlVsAll(control_column),
         _ => MultiplicityFamilySelection::AllPairs,
     };
-    compare_groups_impl(groups, mse, df_error, procedure, family, threshold, confidence.alpha(), report_ci)
+    compare_groups_impl(groups, mse, df_error, CompareGroupsOpts { procedure, family, threshold, ci_alpha: confidence.alpha(), report_ci })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+struct CompareGroupsOpts<'a> {
+    procedure: MultiplicityProcedure,
+    family: MultiplicityFamilySelection<'a>,
+    threshold: f64,
+    ci_alpha: f64,
+    report_ci: bool,
+}
+
 fn compare_groups_impl(
     groups: &[GroupComparisonInput],
     mse: f64,
     df_error: f64,
-    procedure: MultiplicityProcedure,
-    family: MultiplicityFamilySelection<'_>,
-    threshold: f64,
-    ci_alpha: f64,
-    report_ci: bool,
+    opts: CompareGroupsOpts<'_>,
 ) -> Result<Vec<PairwiseComparisonDetail>, StatsError> {
+    let CompareGroupsOpts { procedure, family, threshold, ci_alpha, report_ci } = opts;
     let k = groups.len();
     if k < 2 {
         return Ok(Vec::new());
@@ -1043,7 +1070,7 @@ fn compare_groups_impl(
         | MultiplicityProcedure::FisherLsd
         | MultiplicityProcedure::BenjaminiHochbergFdr
         | MultiplicityProcedure::BenjaminiYekutieliFdr
-        | MultiplicityProcedure::TwoStageBkyFdr => compare_pooled_or_fdr(groups, mse, df_error, procedure, family, threshold, ci_alpha, report_ci),
+        | MultiplicityProcedure::TwoStageBkyFdr => compare_pooled_or_fdr(groups, mse, df_error, opts),
     }
 }
 
@@ -1056,17 +1083,13 @@ pub(crate) fn zero_se_stat_p(diff: f64, signed: bool) -> (f64, f64) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn compare_pooled_or_fdr(
     groups: &[GroupComparisonInput],
     mse: f64,
     df_error: f64,
-    procedure: MultiplicityProcedure,
-    family: MultiplicityFamilySelection<'_>,
-    threshold: f64,
-    ci_alpha: f64,
-    report_ci: bool,
+    opts: CompareGroupsOpts<'_>,
 ) -> Result<Vec<PairwiseComparisonDetail>, StatsError> {
+    let CompareGroupsOpts { procedure, family, threshold, ci_alpha, report_ci } = opts;
     let pair_indices = resolve_group_pair_indices(groups, family)?;
     let m = pair_indices.len();
     if m == 0 {

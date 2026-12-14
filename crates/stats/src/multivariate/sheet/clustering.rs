@@ -92,17 +92,22 @@ pub(super) fn append_consensus_clustering_tabs(out: &mut ResultSheet, cons: &Con
     ));
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+pub(super) struct HierarchicalTabMeta<'a> {
+    pub(super) dist_label: &'a str,
+    pub(super) link_label: &'a str,
+    pub(super) cut_height: Option<f64>,
+}
+
 pub(super) fn append_column_hierarchical_tabs(
     out: &mut ResultSheet,
     rows: &[Vec<f64>],
     var_labels: &[String],
     dist_metric: ClusterDistance,
     link_rule: ClusterLinkage,
-    dist_label: &str,
-    link_label: &str,
-    cut_height: Option<f64>,
+    meta: HierarchicalTabMeta<'_>,
 ) -> Result<Option<f64>, StatsError> {
+    let HierarchicalTabMeta { dist_label, link_label, cut_height } = meta;
     let p = var_labels.len();
     if p < 2 {
         return Ok(None);
@@ -168,7 +173,6 @@ fn dendro_id_cell(id: isize) -> ResultCell {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn append_row_hierarchical_tabs(
     out: &mut ResultSheet,
     n: usize,
@@ -176,10 +180,9 @@ pub(super) fn append_row_hierarchical_tabs(
     coph_mat: &[Vec<f64>],
     dist_mat: &[Vec<f64>],
     obs_labels: &[String],
-    dist_label: &str,
-    link_label: &str,
-    cut_height: Option<f64>,
+    meta: HierarchicalTabMeta<'_>,
 ) -> Result<(), StatsError> {
+    let HierarchicalTabMeta { dist_label, link_label, cut_height } = meta;
     let d_headers = vec![String::from("Left"), String::from("Right"), format!("{link_label} distance"), String::from("Cluster size")];
     let d_labels: Vec<String> = (1..=merges.len()).map(|s| format!("Merge {s}")).collect();
     let d_rows: Vec<Vec<ResultCell>> =

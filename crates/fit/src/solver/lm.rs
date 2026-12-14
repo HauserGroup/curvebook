@@ -22,7 +22,8 @@ use crate::error::{FitError, FitStatus};
 use crate::library::ParametricModel;
 use crate::solver::inference::obs_y_ss;
 use crate::solver::layout::{
-    ObsRecord, ParamBinding, ParameterLayout, check_fit_abort, dsl_budget_error, is_cancelled, is_hard_fit_abort, obs_is_sweep_ordered, project_theta,
+    ObsRecord, ParamBinding, ParameterLayout, SolverEvalCtx, check_fit_abort, dsl_budget_error, is_cancelled, is_hard_fit_abort,
+    obs_is_sweep_ordered, project_theta,
 };
 use crate::solver::results::SolverConfig;
 
@@ -47,41 +48,34 @@ pub(in crate::solver) fn eval_predictions_ordered_orig(
     y_hat_out: &mut [f64],
 ) -> bool {
     layout.fill_all_params(theta_orig, flat_params);
-    eval_predictions_with_flat_params(model, layout, obs, flat_params, slot_ds, None, y_hat_out, None)
+    eval_predictions_with_flat_params(SolverEvalCtx::new(model, layout, obs, None), flat_params, slot_ds, None, y_hat_out)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn eval_predictions_ordered_with_sweep(
-    model: &dyn ParametricModel,
-    layout: &ParameterLayout,
-    obs: &[ObsRecord],
+    eval: SolverEvalCtx<'_>,
     u: &[f64],
     flat_params: &mut [f64],
     slot_ds: Option<usize>,
     sweep_order: Option<&[usize]>,
     y_hat_out: &mut [f64],
-    cancelled: Option<&AtomicBool>,
 ) -> bool {
-    if is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some() {
+    if is_cancelled(eval.cancelled) || explicit_fit_budget_exceeded().is_some() {
         return false;
     }
-    if !layout.fill_all_params_u(u, flat_params) {
+    if !eval.layout.fill_all_params_u(u, flat_params) {
         return false;
     }
-    eval_predictions_with_flat_params(model, layout, obs, flat_params, slot_ds, sweep_order, y_hat_out, cancelled)
+    eval_predictions_with_flat_params(eval, flat_params, slot_ds, sweep_order, y_hat_out)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn eval_predictions_with_flat_params(
-    model: &dyn ParametricModel,
-    layout: &ParameterLayout,
-    obs: &[ObsRecord],
+    eval: SolverEvalCtx<'_>,
     flat_params: &[f64],
     slot_ds: Option<usize>,
     sweep_order: Option<&[usize]>,
     y_hat_out: &mut [f64],
-    cancelled: Option<&AtomicBool>,
 ) -> bool {
+    let SolverEvalCtx { model, layout, obs, cancelled } = eval;
     if is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some() {
         return false;
     }
@@ -158,7 +152,8 @@ pub(in crate::solver) fn eval_residuals_with_domain_ordered(
 ) -> Option<(Vec<f64>, Vec<f64>, f64)> {
     let mut flat_params = vec![0.0_f64; layout.n_datasets * layout.p_model];
     let mut y_hat = vec![0.0_f64; obs.len()];
-    if !eval_predictions_ordered_with_sweep(model, layout, obs, theta, &mut flat_params, None, sweep_order, &mut y_hat, cancelled) {
+    if !eval_predictions_ordered_with_sweep(SolverEvalCtx::new(model, layout, obs, cancelled), theta, &mut flat_params, None, sweep_order, &mut y_hat)
+    {
         return None;
     }
     if require_positive_mean && y_hat.iter().any(|&pred| !pred.is_finite() || pred <= 0.0) {
@@ -246,22 +241,18 @@ pub(in crate::solver) fn compute_jacobian(
     bounds: &[(Option<f64>, Option<f64>)],
 ) -> Option<DenseMatrix> {
     let all_slots: Vec<usize> = (0..layout.k_free()).collect();
-    compute_jacobian_subset_ordered(model, layout, obs, theta, y_hat0, bounds, &all_slots, None, None)
+    compute_jacobian_subset_ordered(SolverEvalCtx::new(model, layout, obs, None), theta, y_hat0, bounds, &all_slots, None)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn compute_jacobian_ordered(
-    model: &dyn ParametricModel,
-    layout: &ParameterLayout,
-    obs: &[ObsRecord],
+    eval: SolverEvalCtx<'_>,
     theta: &[f64],
     y_hat0: &[f64],
     bounds: &[(Option<f64>, Option<f64>)],
     sweep_order: Option<&[usize]>,
-    cancelled: Option<&AtomicBool>,
 ) -> Option<DenseMatrix> {
-    let all_slots: Vec<usize> = (0..layout.k_free()).collect();
-    compute_jacobian_subset_ordered(model, layout, obs, theta, y_hat0, bounds, &all_slots, sweep_order, cancelled)
+    let all_slots: Vec<usize> = (0..eval.layout.k_free()).collect();
+    compute_jacobian_subset_ordered(eval, theta, y_hat0, bounds, &all_slots, sweep_order)
 }
 
 fn try_analytical_jacobian_subset(
@@ -334,18 +325,15 @@ fn try_analytical_jacobian_subset(
 /// Compute weighted Jacobian columns strictly for `active_slots` (`N x active_slots.len()`),
 /// never perturbing held-fixed parameters (used by full LM and reduced profile-likelihood LM;
 /// `AUD-03-10`). Falls back to finite differences if analytical `model.grad` yields non-finite entries.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::solver) fn compute_jacobian_subset_ordered(
-    model: &dyn ParametricModel,
-    layout: &ParameterLayout,
-    obs: &[ObsRecord],
+    eval: SolverEvalCtx<'_>,
     theta: &[f64],
     y_hat0: &[f64],
     bounds: &[(Option<f64>, Option<f64>)],
     active_slots: &[usize],
     sweep_order: Option<&[usize]>,
-    cancelled: Option<&AtomicBool>,
 ) -> Option<DenseMatrix> {
+    let SolverEvalCtx { model, layout, obs, cancelled } = eval;
     if is_cancelled(cancelled) || dsl_budget_error().is_some() {
         return None;
     }
@@ -396,16 +384,14 @@ pub(in crate::solver) fn compute_jacobian_subset_ordered(
 
         if can_plus {
             work[slot] = xj + h_c;
-            can_plus =
-                eval_predictions_ordered_with_sweep(model, layout, obs, &work, &mut flat_params, fd_slot_ds, effective_order, &mut yp, cancelled);
+            can_plus = eval_predictions_ordered_with_sweep(eval, &work, &mut flat_params, fd_slot_ds, effective_order, &mut yp);
             if !can_plus && (is_cancelled(cancelled) || dsl_budget_error().is_some()) {
                 return None;
             }
         }
         if can_minus {
             work[slot] = xj - h_c;
-            can_minus =
-                eval_predictions_ordered_with_sweep(model, layout, obs, &work, &mut flat_params, fd_slot_ds, effective_order, &mut ym, cancelled);
+            can_minus = eval_predictions_ordered_with_sweep(eval, &work, &mut flat_params, fd_slot_ds, effective_order, &mut ym);
             if !can_minus && (is_cancelled(cancelled) || dsl_budget_error().is_some()) {
                 return None;
             }
@@ -439,8 +425,7 @@ pub(in crate::solver) fn compute_jacobian_subset_ordered(
                 continue;
             }
             work[slot] = x_try;
-            let ok =
-                eval_predictions_ordered_with_sweep(model, layout, obs, &work, &mut flat_params, fd_slot_ds, effective_order, &mut yp, cancelled);
+            let ok = eval_predictions_ordered_with_sweep(eval, &work, &mut flat_params, fd_slot_ds, effective_order, &mut yp);
             work[slot] = xj;
             if ok {
                 found_sign = Some(sign);
@@ -499,17 +484,14 @@ pub(in crate::solver) struct LmRunOptions<'a> {
     pub(in crate::solver) cancelled: Option<&'a AtomicBool>,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(in crate::solver) fn run_trust_region_lm_with_domain(
-    model: &dyn ParametricModel,
-    layout: &ParameterLayout,
-    obs: &[ObsRecord],
+    eval: SolverEvalCtx<'_>,
     theta_init: &[f64],
     max_iters: usize,
     init_factor: f64,
     require_positive_mean: bool,
-    cancelled: Option<&AtomicBool>,
 ) -> Result<LmRunOutput, FitError> {
+    let SolverEvalCtx { model, layout, obs, cancelled } = eval;
     run_trust_region_lm_with_options(
         model,
         layout,
@@ -527,6 +509,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
     opts: LmRunOptions<'_>,
 ) -> Result<LmRunOutput, FitError> {
     let LmRunOptions { max_iters, init_factor, require_positive_mean, strictness, cancelled } = opts;
+    let eval = SolverEvalCtx::new(model, layout, obs, cancelled);
     check_fit_abort(cancelled)?;
     let n = obs.len();
     let k = layout.k_free();
@@ -583,7 +566,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
 
     while iter < max_iters {
         check_fit_abort(cancelled)?;
-        j_mat = match compute_jacobian_ordered(model, layout, obs, &theta, &y_hat, &bounds, sweep_ref, cancelled) {
+        j_mat = match compute_jacobian_ordered(eval, &theta, &y_hat, &bounds, sweep_ref) {
             Some(jm) => jm,
             None => {
                 check_fit_abort(cancelled)?;
@@ -691,7 +674,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
                 let ftol_hit = act_red.abs() <= ftol && pred_red <= ftol && rho <= 2.0;
                 let xtol_hit = p_norm <= xtol * x_norm;
                 if preset_converged || ftol_hit || xtol_hit {
-                    let j_final = match compute_jacobian_ordered(model, layout, obs, &theta, &y_hat, &bounds, sweep_ref, cancelled) {
+                    let j_final = match compute_jacobian_ordered(eval, &theta, &y_hat, &bounds, sweep_ref) {
                         Some(jm) => jm,
                         None => {
                             check_fit_abort(cancelled)?;
@@ -729,7 +712,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
         }
     }
 
-    let j_final = match compute_jacobian_ordered(model, layout, obs, &theta, &y_hat, &bounds, sweep_ref, cancelled) {
+    let j_final = match compute_jacobian_ordered(eval, &theta, &y_hat, &bounds, sweep_ref) {
         Some(jm) => jm,
         None => {
             check_fit_abort(cancelled)?;
@@ -870,9 +853,7 @@ pub(in crate::solver) fn project_tr_trial(
     let mut p_norm = scaled_l2_norm(ctx.diag, &actual_step);
     let needs_face_step = has_active_bound_step(ctx.theta, step, bounds)
         && (p_norm <= 1e-14 * delta.max(1.0) || quadratic_pred_num(ctx.j_mat, ctx.w_res, &actual_step) <= 0.0);
-    if needs_face_step
-        && let Some((face_step, face_lam)) = solve_active_face_subproblem(ctx.j_mat, ctx.w_res, ctx.diag, ctx.theta, step, bounds, delta, *lambda)?
-    {
+    if needs_face_step && let Some((face_step, face_lam)) = solve_active_face_subproblem(ctx, step, bounds, delta, *lambda)? {
         let mut face_trial: Vec<f64> = ctx.theta.iter().zip(face_step.iter()).map(|(a, b)| a + b).collect();
         if let Some(lay) = layout {
             lay.project_u_feasible(&mut face_trial);
@@ -1201,17 +1182,14 @@ pub(in crate::solver) fn has_active_bound_step(theta: &[f64], step: &[f64], boun
     theta.iter().zip(step.iter()).zip(bounds.iter()).any(|((&tj, &sj), &b)| is_bound_actively_blocked(tj, sj, b))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(in crate::solver) fn solve_active_face_subproblem(
-    j_mat: &DenseMatrix,
-    r: &[f64],
-    diag: &[f64],
-    theta: &[f64],
+    ctx: &LmStepContext<'_>,
     unconstrained_step: &[f64],
     bounds: &[(Option<f64>, Option<f64>)],
     delta: f64,
     lambda_hint: f64,
 ) -> Result<Option<(Vec<f64>, f64)>, FitError> {
+    let (j_mat, r, diag, theta) = (ctx.j_mat, ctx.w_res, ctx.diag, ctx.theta);
     let n = j_mat.nrows();
     let k = j_mat.ncols();
     let free_cols: Vec<usize> = (0..k).filter(|&j| !is_bound_actively_blocked(theta[j], unconstrained_step[j], bounds[j])).collect();
@@ -1256,7 +1234,7 @@ pub(in crate::solver) fn run_trust_region_lm(
     init_factor: f64,
     cancelled: Option<&AtomicBool>,
 ) -> Result<LmRunOutput, FitError> {
-    run_trust_region_lm_with_domain(model, layout, obs, theta_init, max_iters, init_factor, false, cancelled)
+    run_trust_region_lm_with_domain(SolverEvalCtx::new(model, layout, obs, cancelled), theta_init, max_iters, init_factor, false)
 }
 
 /// Nelder–Mead simplex warm-start / local rescue for difficult starts or non-finite initial points.
