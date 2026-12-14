@@ -16,6 +16,7 @@ Append-only ledger for verified code-audit findings. Once findings are remediate
   - `P3` — Minor issue or low-risk cleanup
 - **Finding IDs:** Sequential starting at `CB-831` (`CB-001`–`CB-830` were remediated). Zero gaps or duplicates.
 - **Cycle 2026-12-14 (`CB-1102`+):** regression review of the remediation PRs #362–#380 plus a full audit of under-covered crates (`mcp`, `apps/curvebook-cli`, `render`, `pdf`, `svg`, `tools`, `testkit`, `palette`, `xtask`). Locations and line numbers refer to commit `aca7ae20`.
+- **Cycle 2026-12-14b (`CB-1156`+, Pass 3 — Performance):** performance and speed audit of the full codebase, starting with code outside the core math crates (`ui-egui`, `engine`, `format`, `text`, `chart`, `render`, `svg`, `pdf`, `palette`, `doc`, `platform`, `tools`, `mcp`, `apps/*`), then `math`, `stats`, `fit`, `transform`. Findings target hot paths (per-frame GUI work, per-command/recalc work, import/export, rendering, solvers) with a concrete trigger and estimated cost. Locations and line numbers refer to commit `9c4eca66`.
 
 ### Entry Template
 
