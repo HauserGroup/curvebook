@@ -11,25 +11,27 @@ use curvebook_math::sum::NeumaierSum;
 use crate::diagnostics::{CovarianceDiagnostics, compute_rsdr, runs_test_at_alpha};
 use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
 use crate::library::ParametricModel;
-use crate::solver::curves::{CurveOverlayContext, build_curve_overlay, interpolate_x_from_y, interpolate_y_from_x, inverse_targets};
+use crate::solver::curves::{CurveOverlayContext, InterpolateCtx, build_curve_overlay, interpolate_x_from_y, interpolate_y_from_x, inverse_targets};
 use crate::solver::inference::compute_r_squared;
 use crate::solver::layout::{ObsRecord, ParamBinding, ParameterLayout, dsl_budget_error};
 use crate::solver::lm::{LmRunOutput, fd_step_size};
 use crate::solver::results::{FittedDatasetResult, FittedParameterSummary, InferenceAvailability, InterpolatedUnknown, SolverConfig};
 use crate::types::{DatasetSeries, DerivedScalar};
 
-#[allow(clippy::too_many_arguments)]
-pub(in crate::solver) fn build_fitted_parameter_summaries(
-    layout: &ParameterLayout,
-    theta: &[f64],
-    cov: &CovarianceDiagnostics,
-    hougaard: &[f64],
-    profile_cis: &[(CiBound, CiBound)],
-    unstable: &[bool],
-    rel_bound_hits: &[bool],
-    inference_availability: InferenceAvailability,
-    report_all: bool,
-) -> Vec<FittedParameterSummary> {
+/// Inputs for building [`FittedParameterSummary`] entries from a finalized covariance/CI pass.
+pub(in crate::solver) struct ParamSummaryInputs<'a> {
+    pub(in crate::solver) theta: &'a [f64],
+    pub(in crate::solver) cov: &'a CovarianceDiagnostics,
+    pub(in crate::solver) hougaard: &'a [f64],
+    pub(in crate::solver) profile_cis: &'a [(CiBound, CiBound)],
+    pub(in crate::solver) unstable: &'a [bool],
+    pub(in crate::solver) rel_bound_hits: &'a [bool],
+    pub(in crate::solver) inference_availability: InferenceAvailability,
+    pub(in crate::solver) report_all: bool,
+}
+
+pub(in crate::solver) fn build_fitted_parameter_summaries(layout: &ParameterLayout, inputs: &ParamSummaryInputs<'_>) -> Vec<FittedParameterSummary> {
+    let ParamSummaryInputs { theta, cov, hougaard, profile_cis, unstable, rel_bound_hits, inference_availability, report_all } = *inputs;
     let is_robust = inference_availability.is_not_applicable_in_robust_mode();
     let mut parameters = Vec::with_capacity(layout.k_free());
     for (idx, slot) in layout.free_slots.iter().enumerate() {
@@ -236,7 +238,6 @@ fn propagate_single_param_derived_ci(ctx: &DerivedEvalCtx<'_>, sc: &mut DerivedS
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn compute_derived_scalars_with_ci(
     model: &dyn ParametricModel,
     layout: &ParameterLayout,
@@ -516,38 +517,24 @@ pub(in crate::solver) fn assemble_dataset_results(
                 let interp_cov = if is_robust { None } else { cfg.cov_unscaled };
                 let interp_sigma = if is_robust { f64::NAN } else { cfg.sigma_w };
                 let interp_t = if is_robust { f64::NAN } else { cfg.t_crit };
+                let interp_ctx = InterpolateCtx {
+                    model,
+                    layout,
+                    theta: &lm_out.theta,
+                    ds_params: &ds_params,
+                    ds,
+                    ds_local_idx,
+                    cov_unscaled: interp_cov,
+                    sigma: interp_sigma,
+                    t_crit: interp_t,
+                    inference_availability,
+                    solver: cfg.solver,
+                };
                 for target in inverse_targets(&ds.unknowns_y) {
-                    interpolated_x.push(interpolate_x_from_y(
-                        model,
-                        layout,
-                        &lm_out.theta,
-                        &ds_params,
-                        ds,
-                        ds_local_idx,
-                        target,
-                        interp_cov,
-                        interp_sigma,
-                        interp_t,
-                        inference_availability,
-                        cfg.solver,
-                    ));
+                    interpolated_x.push(interpolate_x_from_y(&interp_ctx, target));
                 }
                 for &(row, x_val) in &ds.unknowns_x {
-                    interpolated_y.push(interpolate_y_from_x(
-                        model,
-                        layout,
-                        &lm_out.theta,
-                        &ds_params,
-                        ds,
-                        ds_local_idx,
-                        row,
-                        x_val,
-                        interp_cov,
-                        interp_sigma,
-                        interp_t,
-                        inference_availability,
-                        cfg.solver,
-                    ));
+                    interpolated_y.push(interpolate_y_from_x(&interp_ctx, row, x_val));
                 }
             } else {
                 for target in inverse_targets(&ds.unknowns_y) {

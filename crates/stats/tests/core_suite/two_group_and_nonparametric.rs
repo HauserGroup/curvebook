@@ -1656,7 +1656,7 @@ fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
         PairedTResult, TostDecision, one_sample_t_test_from_summary, tost_from_one_sample_result, tost_from_paired_result, tost_from_unpaired_result,
         unpaired_t_test_from_summary,
     };
-    use curvebook_testkit::assert_noncentral_t_equivalence_boundary_fpr;
+    use curvebook_testkit::{NoncentralTBoundarySpec, assert_noncentral_t_equivalence_boundary_fpr};
 
     let configs: &[(&str, f64, f64, f64)] = &[
         ("sym_0.5_a0.05", -0.5, 0.5, 95.0),
@@ -1677,12 +1677,7 @@ fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
             let ncp_scale = ((na * nb) as f64 / (na + nb) as f64).sqrt();
             let se = 1.0 / ncp_scale;
             assert_noncentral_t_equivalence_boundary_fpr(
-                df,
-                ncp_scale,
-                eq.lower,
-                eq.upper,
-                alpha,
-                expect_nonempty,
+                NoncentralTBoundarySpec { df, ncp_scale, lower_bound: eq.lower, upper_bound: eq.upper, alpha, expect_nonempty },
                 |t| {
                     let summary = unpaired_t_test_from_summary((t * se, 1.0, na as f64), (0.0, 1.0, nb as f64), true, c).unwrap();
                     let res = tost_from_unpaired_result(&summary, false, eq, c).unwrap();
@@ -1699,12 +1694,7 @@ fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
             let ncp_scale = (n as f64).sqrt();
             let se = 1.0 / ncp_scale;
             assert_noncentral_t_equivalence_boundary_fpr(
-                df,
-                ncp_scale,
-                eq.lower,
-                eq.upper,
-                alpha,
-                true,
+                NoncentralTBoundarySpec { df, ncp_scale, lower_bound: eq.lower, upper_bound: eq.upper, alpha, expect_nonempty: true },
                 |t| {
                     let dummy = PairedTResult {
                         method_label: "Paired t test",
@@ -1740,12 +1730,7 @@ fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
             let ncp_scale = (n as f64).sqrt();
             let se = 1.0 / ncp_scale;
             assert_noncentral_t_equivalence_boundary_fpr(
-                df,
-                ncp_scale,
-                eq.lower,
-                eq.upper,
-                alpha,
-                true,
+                NoncentralTBoundarySpec { df, ncp_scale, lower_bound: eq.lower, upper_bound: eq.upper, alpha, expect_nonempty: true },
                 |t| {
                     let summary = one_sample_t_test_from_summary(t * se, 1.0, n as f64, 0.0, true, c).unwrap();
                     let res = tost_from_one_sample_result(&summary, eq, c).unwrap();

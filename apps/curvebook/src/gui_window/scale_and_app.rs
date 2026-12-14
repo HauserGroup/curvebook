@@ -75,10 +75,10 @@ impl eframe::App for CurveBookNativeApp {
         #[cfg(not(target_os = "macos"))]
         let _ = frame;
         self.step_ui(ui);
-        if let Some(sentinel) = &self.gpu_startup_sentinel
+        if let Some(sentinel) = &self.graphics.gpu_startup_sentinel
             && sentinel.is_armed()
         {
-            if self.frame_seq >= 2 {
+            if self.frame.frame_seq >= 2 {
                 sentinel.mark_frame_survived();
             } else {
                 ui.ctx().request_repaint();

@@ -583,17 +583,18 @@ pub(crate) struct LinearTermsContext {
     pub(crate) exact_fit: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn build_linear_terms(
-    x_eval: &DenseMatrix,
-    y_eval: &[f64],
-    coefficients: &[f64],
-    raw_ses: &[f64],
-    term_names: &[String],
-    aliased_flags: &[bool],
-    vifs: &[Option<f64>],
-    ctx: LinearTermsContext,
-) -> Result<Vec<LinearTermEstimate>, StatsError> {
+pub(crate) struct LinearTermsData<'a> {
+    pub(crate) x_eval: &'a DenseMatrix,
+    pub(crate) y_eval: &'a [f64],
+    pub(crate) coefficients: &'a [f64],
+    pub(crate) raw_ses: &'a [f64],
+    pub(crate) term_names: &'a [String],
+    pub(crate) aliased_flags: &'a [bool],
+    pub(crate) vifs: &'a [Option<f64>],
+}
+
+pub(crate) fn build_linear_terms(data: &LinearTermsData<'_>, ctx: LinearTermsContext) -> Result<Vec<LinearTermEstimate>, StatsError> {
+    let LinearTermsData { x_eval, y_eval, coefficients, raw_ses, term_names, aliased_flags, vifs } = *data;
     let p = term_names.len();
     let mut terms = Vec::with_capacity(p);
     for j in 0..p {
@@ -1244,18 +1245,22 @@ where
     (final_max_grad.is_finite() && final_max_grad <= grad_tol).then_some(ll_curr)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn profile_ci_glm_cancellable(
-    x: &DenseMatrix,
-    y: &[f64],
-    beta_hat: &[f64],
-    se_hat: &[f64],
+struct ProfileCiGlmCtx<'a> {
+    x: &'a DenseMatrix,
+    y: &'a [f64],
+    beta_hat: &'a [f64],
+    se_hat: &'a [f64],
     ll_max: f64,
     thresh: f64,
     step_mult: f64,
-    cancelled: Option<&std::sync::atomic::AtomicBool>,
+    cancelled: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
+fn profile_ci_glm_cancellable(
+    ctx: &ProfileCiGlmCtx<'_>,
     solve_nuisance: impl Fn(&DenseMatrix, &[f64], &mut [f64]) -> Option<f64>,
 ) -> Result<Vec<(f64, f64)>, crate::CancellableStatsError> {
+    let ProfileCiGlmCtx { x, y, beta_hat, se_hat, ll_max, thresh, step_mult, cancelled } = *ctx;
     if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
         return Err(crate::CancellableStatsError::Cancelled);
     }
@@ -1342,7 +1347,7 @@ pub fn profile_ci_logistic_cancellable(
 ) -> Result<Vec<(f64, f64)>, crate::CancellableStatsError> {
     let z = norm_two_sided_isf(confidence.alpha())?;
     let thresh = ll_max - 0.5 * z * z;
-    profile_ci_glm_cancellable(x, y, beta_hat, se_hat, ll_max, thresh, z, cancelled, |z_rest, offset, b_warm| {
+    profile_ci_glm_cancellable(&ProfileCiGlmCtx { x, y, beta_hat, se_hat, ll_max, thresh, step_mult: z, cancelled }, |z_rest, offset, b_warm| {
         solve_glm_offset_nuisance(
             z_rest,
             y,
@@ -1358,7 +1363,6 @@ pub fn profile_ci_logistic_cancellable(
 /// Compute Venzon–Moolgavkar (1988) profile-likelihood confidence intervals for every parameter
 /// in a Poisson (or quasi-Poisson) GLM via standardized warm-started offset IRLS and bounded Brent
 /// root-finding.
-#[allow(clippy::too_many_arguments)]
 pub fn profile_ci_poisson(
     x: &DenseMatrix,
     y: &[f64],
@@ -1400,7 +1404,7 @@ pub fn profile_ci_poisson_cancellable(
     let thresh = ll_max - drop_ll;
     let ln_fact: Vec<f64> = y.iter().map(|&yr| curvebook_math::special::ln_gamma(yr + 1.0).unwrap_or(0.0)).collect();
     let y_scale = y.iter().copied().fold(0.0_f64, f64::max).max(1.0);
-    profile_ci_glm_cancellable(x, y, beta_hat, se_hat, ll_max, thresh, step_mult, cancelled, |z_rest, offset, b_warm| {
+    profile_ci_glm_cancellable(&ProfileCiGlmCtx { x, y, beta_hat, se_hat, ll_max, thresh, step_mult, cancelled }, |z_rest, offset, b_warm| {
         solve_glm_offset_nuisance(
             z_rest,
             y,
@@ -1452,7 +1456,6 @@ fn eval_negbin_offset_ll_into(
 /// Compute Venzon–Moolgavkar (1988) profile-likelihood confidence intervals for every regression
 /// parameter in a Negative Binomial (NB2) GLM at fixed dispersion `theta` (matching `MASS::confint`
 /// on `glm.nb`). When `theta` is non-finite (Poisson limit), delegates to [`profile_ci_poisson`].
-#[allow(clippy::too_many_arguments)]
 pub fn profile_ci_negbin(
     x: &DenseMatrix,
     y: &[f64],
@@ -1495,24 +1498,27 @@ pub fn profile_ci_negbin_cancellable(
         ln_gamma_const.push(lg_yt - ln_gamma_th - lg_y1);
     }
     let y_scale = y.iter().copied().fold(0.0_f64, f64::max).max(1.0);
-    profile_ci_glm_cancellable(x, y, beta_hat, se_hat, ll_max, thresh, z.max(1.0), cancelled, |z_rest, offset, b_warm| {
-        solve_glm_offset_nuisance(
-            z_rest,
-            y,
-            y_scale,
-            b_warm,
-            cancelled,
-            |b| {
-                let mut mus = Vec::with_capacity(y.len());
-                eval_negbin_offset_ll_into(z_rest, offset, y, &ln_gamma_const, th, b, &mut mus).map(|ll| (ll, mus))
-            },
-            |yr, mu| {
-                let m = mu.max(1e-12);
-                let denom = th + m;
-                ((th / denom) * (yr - m), ((th * m) / denom).max(1e-12))
-            },
-        )
-    })
+    profile_ci_glm_cancellable(
+        &ProfileCiGlmCtx { x, y, beta_hat, se_hat, ll_max, thresh, step_mult: z.max(1.0), cancelled },
+        |z_rest, offset, b_warm| {
+            solve_glm_offset_nuisance(
+                z_rest,
+                y,
+                y_scale,
+                b_warm,
+                cancelled,
+                |b| {
+                    let mut mus = Vec::with_capacity(y.len());
+                    eval_negbin_offset_ll_into(z_rest, offset, y, &ln_gamma_const, th, b, &mut mus).map(|ll| (ll, mus))
+                },
+                |yr, mu| {
+                    let m = mu.max(1e-12);
+                    let denom = th + m;
+                    ((th / denom) * (yr - m), ((th * m) / denom).max(1e-12))
+                },
+            )
+        },
+    )
 }
 
 /// Compute out-of-sample Linear GLM predictions, confidence intervals (for mean response), and

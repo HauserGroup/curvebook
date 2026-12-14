@@ -15,7 +15,7 @@ use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
 use crate::egui_shell::UiIntentOutcome;
 
-use super::{ImportOriginKind, SpreadsheetFileKind, SpreadsheetImportDestination, SpreadsheetReshapeKind, table_kind_param_name};
+use super::{ImportOriginKind, SpreadsheetFileKind, SpreadsheetImportDestination, SpreadsheetReshapeKind};
 
 pub(crate) use extract::{extract_datasheet_grid, extract_resultsheet_grid};
 pub use paste::commit_import_paste_dialog;
@@ -94,7 +94,7 @@ pub fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiIntentOutc
         SpreadsheetFileKind::Csv | SpreadsheetFileKind::Tsv => {
             let prepared = st.prepare_delimited_for_import().map_err(|msg| EngineError::with_code(ErrorCode::BadInput, msg))?;
             let title = st.default_title_stem();
-            let archetype_str = table_kind_param_name(prepared.resolved_kind);
+            let archetype_str = prepared.resolved_kind.as_wire_name();
             let delim_str = prepared.csv_opts.delimiter.to_string();
             let dec_str = prepared.csv_opts.decimal_separator.to_string();
             let use_live_link = st.is_live_link && st.supports_live_link();

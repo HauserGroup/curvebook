@@ -464,19 +464,21 @@ pub(super) fn assess(
     Ok(Assessment { fit, unstable })
 }
 
+/// Inputs for [`assess_for_mode`].
+pub(super) struct AssessModeInputs<'a> {
+    pub(super) layout: &'a ParameterLayout,
+    pub(super) obs: &'a [ObsRecord],
+    pub(super) jacobian: &'a DenseMatrix,
+    pub(super) df: usize,
+    pub(super) dependencies: &'a [f64],
+    pub(super) profile_cis: Option<&'a [(CiBound, CiBound)]>,
+    pub(super) greedy: Option<&'a GreedyHessianReduction>,
+    pub(super) cov_ambiguous: bool,
+}
+
 /// Three-way identifiability assessment honoring [`IdentifiabilityMode`] (§2.5.1).
-#[allow(clippy::too_many_arguments)]
-pub(super) fn assess_for_mode(
-    mode: IdentifiabilityMode,
-    layout: &ParameterLayout,
-    obs: &[ObsRecord],
-    jacobian: &DenseMatrix,
-    df: usize,
-    dependencies: &[f64],
-    profile_cis: Option<&[(CiBound, CiBound)]>,
-    greedy: Option<&GreedyHessianReduction>,
-    cov_ambiguous: bool,
-) -> Result<Assessment, FitError> {
+pub(super) fn assess_for_mode(mode: IdentifiabilityMode, inputs: &AssessModeInputs<'_>) -> Result<Assessment, FitError> {
+    let AssessModeInputs { layout, obs, jacobian, df, dependencies, profile_cis, greedy, cov_ambiguous } = *inputs;
     let k_free = layout.k_free();
     match mode {
         IdentifiabilityMode::ReportAll => Ok(Assessment { fit: FitIdentifiability::NotAssessed, unstable: vec![false; k_free] }),

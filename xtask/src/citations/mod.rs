@@ -72,7 +72,15 @@ pub const ORACLE_COVERAGE_ALLOWLIST: &[AllowlistedModule] = &[
         "ResultSheet wrapper delegating numerical computation to oracle-verified multivariate submodules via run_analysis",
     ),
     allow(
-        "crates/stats/src/two_group/sheet.rs",
+        "crates/stats/src/survival/sheet/mod.rs",
+        "ResultSheet wrapper delegating numerical computation to oracle-verified survival::{km,cox} submodules via run_analysis",
+    ),
+    allow(
+        "crates/stats/src/two_group/sheet/bland_altman.rs",
+        "ResultSheet wrapper delegating numerical computation to oracle-verified two_group::{bland_altman,parametric,nonparametric} submodules via run_analysis",
+    ),
+    allow(
+        "crates/stats/src/two_group/sheet/mod.rs",
         "ResultSheet wrapper delegating numerical computation to oracle-verified two_group submodules via run_analysis",
     ),
     allow("crates/fit/src/library/curves.rs", "Model-library lookup table exercised through library::resolve_model by oracle-verified fit suites"),

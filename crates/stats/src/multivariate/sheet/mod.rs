@@ -49,10 +49,11 @@ use crate::common::{
 use crate::error::StatsError;
 
 use clustering::{
-    append_column_hierarchical_tabs, append_consensus_clustering_tabs, append_row_hierarchical_tabs, cluster_distance_label, cluster_linkage_label,
+    HierarchicalTabMeta, append_column_hierarchical_tabs, append_consensus_clustering_tabs, append_row_hierarchical_tabs, cluster_distance_label,
+    cluster_linkage_label,
 };
 use extract::{extract_complete_matrix_rows_with_accounting, extract_mi_columns, extract_optional_columns_with_accounting};
-use pca_pcr::{run_pcr_branch, run_unsupervised_pca_branch};
+use pca_pcr::{PcaBranchOpts, run_pcr_branch, run_unsupervised_pca_branch};
 
 fn run_correlation_matrix_branch(
     out: &mut ResultSheet,
@@ -187,28 +188,17 @@ fn run_multivariate_analysis_inner(
             run_correlation_matrix_branch(&mut out, sheet, spec, CorrelationMethod::resolve(*spearman_rank, *method), p_fmt, cancelled)?;
         }
         MultivariateSpec::Pca { standardize, parallel_analysis_seed, pcr_outcome_column, retention_rule, emit_extra_matrices } => {
-            if let Some(outcome_col) = *pcr_outcome_column {
-                return run_pcr_branch(
-                    sheet,
-                    spec,
-                    *standardize,
-                    *parallel_analysis_seed,
-                    outcome_col,
-                    *retention_rule,
-                    *emit_extra_matrices,
-                    cancelled,
-                );
-            }
-            run_unsupervised_pca_branch(
-                &mut out,
-                sheet,
-                spec,
-                *standardize,
-                *parallel_analysis_seed,
-                *retention_rule,
-                *emit_extra_matrices,
+            let pca_opts = PcaBranchOpts {
+                standardize: *standardize,
+                parallel_analysis_seed: *parallel_analysis_seed,
+                retention_rule: *retention_rule,
+                emit_extra_matrices: *emit_extra_matrices,
                 cancelled,
-            )?;
+            };
+            if let Some(outcome_col) = *pcr_outcome_column {
+                return run_pcr_branch(sheet, spec, outcome_col, pca_opts);
+            }
+            run_unsupervised_pca_branch(&mut out, sheet, spec, pca_opts)?;
         }
         MultivariateSpec::Clustering {
             k_means_k,
@@ -442,15 +432,13 @@ fn run_multivariate_analysis_inner(
                 }
             }
 
+            let hier_meta = HierarchicalTabMeta { dist_label, link_label, cut_height: *cut_height };
             if let (Some(merges), Some(coph_mat)) = (&row_merges, &row_coph_mat) {
-                append_row_hierarchical_tabs(&mut out, n, merges, coph_mat, &dist_mat, &obs_labels, dist_label, link_label, *cut_height)?;
+                append_row_hierarchical_tabs(&mut out, n, merges, coph_mat, &dist_mat, &obs_labels, hier_meta)?;
             }
 
-            let col_cophenetic_r = if cluster_cols {
-                append_column_hierarchical_tabs(&mut out, &rows, &var_labels, dist_metric, link_rule, dist_label, link_label, *cut_height)?
-            } else {
-                None
-            };
+            let col_cophenetic_r =
+                if cluster_cols { append_column_hierarchical_tabs(&mut out, &rows, &var_labels, dist_metric, link_rule, hier_meta)? } else { None };
 
             let reported_coph_r = if cluster_rows { row_cophenetic_r } else { col_cophenetic_r };
             let coph_row_label =
@@ -498,11 +486,15 @@ fn run_multivariate_analysis_inner(
                 &mut out,
                 sheet,
                 spec,
-                (*imputations_m, *max_iters, *seed),
-                *response_column,
-                predictor_columns,
-                p_fmt,
-                cancelled,
+                MiBranchOpts {
+                    imputations_m: *imputations_m,
+                    max_iters: *max_iters,
+                    seed: *seed,
+                    response_column: *response_column,
+                    predictor_columns,
+                    p_fmt,
+                    cancelled,
+                },
             )?;
         }
     }
@@ -511,18 +503,23 @@ fn run_multivariate_analysis_inner(
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)]
+struct MiBranchOpts<'a> {
+    imputations_m: usize,
+    max_iters: usize,
+    seed: u64,
+    response_column: Option<usize>,
+    predictor_columns: &'a [usize],
+    p_fmt: curvebook_doc::PValueFormat,
+    cancelled: Option<&'a AtomicBool>,
+}
+
 fn run_multiple_imputation_branch(
     out: &mut ResultSheet,
     sheet: &DataSheet,
     spec: &AnalysisSpec,
-    mice_params: (usize, usize, u64),
-    response_column: Option<usize>,
-    predictor_columns: &[usize],
-    p_fmt: curvebook_doc::PValueFormat,
-    cancelled: Option<&AtomicBool>,
+    opts: MiBranchOpts<'_>,
 ) -> Result<(), CancellableStatsError> {
-    let (imputations_m, max_iters, seed) = mice_params;
+    let MiBranchOpts { imputations_m, max_iters, seed, response_column, predictor_columns, p_fmt, cancelled } = opts;
     let extracted = extract_mi_columns(sheet, &spec.selected_data_sets, response_column, predictor_columns)?;
     let config = MultipleImputationConfig {
         imputations_m,

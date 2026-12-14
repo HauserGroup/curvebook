@@ -17,9 +17,9 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, rgba8_to_color32, wi
 use crate::i18n::{format_localized_draft_f64, tr};
 
 use super::super::helpers::{
-    StudioChipOption, StudioChipSpec, StudioDropdownOption, StudioMenuPatchSpec, StudioRangeFieldSpec, StudioRangePairSpec, StudioSegmentedOption,
-    StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec, parse_studio_range_pair, studio_action_grid, studio_chip, studio_menu_patch_row,
-    studio_range_pair_inputs, studio_segmented_patch_row, studio_spec_spinner_row, studio_switch_patch_row,
+    StudioChipOption, StudioChipSpec, StudioCtx, StudioDropdownOption, StudioEditCtx, StudioMenuPatchSpec, StudioRangeFieldSpec, StudioRangePairSpec,
+    StudioSegmentedOption, StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec, parse_studio_range_pair, studio_action_grid, studio_chip,
+    studio_menu_patch_row, studio_range_pair_inputs, studio_segmented_patch_row, studio_spec_spinner_row, studio_switch_patch_row,
 };
 use super::super::{TrailingStudioContext, TrailingStudioEguiState, clamp_mv_max_radius_pt};
 use super::{GraphInspectorPopup, InspectorMvOorPolicy};
@@ -140,8 +140,7 @@ pub(super) fn render_heatmap_advanced(
     let cur_cmap_lbl = cur_named_cmap.map_or("—", |c| colormap_label(locale, c));
     studio_menu_patch_row(
         ui,
-        tokens,
-        meta,
+        &mut StudioCtx::new(tokens, meta),
         &mut state.graph_inspector.active_popup,
         &StudioMenuPatchSpec {
             popup_tag: GraphInspectorPopup::HeatmapColormap,
@@ -237,8 +236,7 @@ pub(super) fn render_heatmap_advanced(
         let max_prefix = format!("{}:", tr(locale, "axes.max"));
         studio_range_pair_inputs(
             ui,
-            tokens,
-            meta,
+            &mut StudioCtx::new(tokens, meta),
             &mut state.graph_inspector.heatmap_min_draft,
             &mut state.graph_inspector.heatmap_max_draft,
             &mut state.graph_inspector.heatmap_range_error,
@@ -309,8 +307,7 @@ pub(super) fn render_heatmap_advanced(
     ];
     studio_segmented_patch_row(
         ui,
-        tokens,
-        meta,
+        &mut StudioCtx::new(tokens, meta),
         &row_opts,
         Some(hm_labels.row_labels),
         Some(tr(locale, "studio.tip.heatmap_row_labels")),
@@ -338,8 +335,7 @@ pub(super) fn render_heatmap_advanced(
     ];
     studio_segmented_patch_row(
         ui,
-        tokens,
-        meta,
+        &mut StudioCtx::new(tokens, meta),
         &col_opts,
         Some(hm_labels.column_labels),
         Some(tr(locale, "studio.tip.heatmap_col_labels")),
@@ -360,8 +356,7 @@ pub(super) fn render_heatmap_advanced(
     let cur_angle_pair = angle_opts.iter().find(|opt| opt.value.1 == hm_labels.column_angle).map(|opt| opt.value);
     studio_segmented_patch_row(
         ui,
-        tokens,
-        meta,
+        &mut StudioCtx::new(tokens, meta),
         &angle_opts,
         cur_angle_pair,
         Some(tr(locale, "studio.tip.heatmap_rotate_cols")),
@@ -376,11 +371,7 @@ pub(super) fn render_heatmap_advanced(
     ui.add_space(gap);
     studio_spec_spinner_row(
         ui,
-        app,
-        tokens,
-        meta,
-        state,
-        intents,
+        &mut StudioEditCtx::new(app, tokens, meta, state, intents),
         &gs.id,
         &StudioSpinnerRowSpec {
             widget_id: "inspector.graph.heatmap.cell_gap",
@@ -580,7 +571,7 @@ pub(super) fn render_mv_advanced(
         StudioSegmentedOption::new("inspector.graph.mv.plot_mode.categorical_summary", tr(locale, "fg.mv.categorical_summary"), 1u8)
             .with_tooltip(tr(locale, "studio.tip.mv_cat_summary")),
     ];
-    studio_segmented_patch_row(ui, tokens, meta, &plot_mode_opts, cur_plot_mode, None, ctx_in.enabled, |chosen| {
+    studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &plot_mode_opts, cur_plot_mode, None, ctx_in.enabled, |chosen| {
         if matches!(enc.plot_mode, MultivariatePlotMode::CategoricalSummary { .. }) {
             state.graph_inspector.saved_mv_cat_summary.insert(gs.id.clone(), enc.plot_mode.clone());
         }
@@ -622,8 +613,7 @@ pub(super) fn render_mv_advanced(
     let prev_y_lbl = format!("{prev_lbl} Y");
     studio_action_grid(
         ui,
-        tokens,
-        meta,
+        &mut StudioCtx::new(tokens, meta),
         2,
         false,
         Some("graph.setSpec"),
@@ -783,8 +773,7 @@ pub(super) fn render_mv_advanced(
     let mut set_oor_clamp = false;
     studio_range_pair_inputs(
         ui,
-        tokens,
-        meta,
+        &mut StudioCtx::new(tokens, meta),
         &mut state.graph_inspector.mv_clamp_min_draft,
         &mut state.graph_inspector.mv_clamp_max_draft,
         &mut state.graph_inspector.mv_clamp_error,
@@ -936,7 +925,7 @@ fn render_mv_color_channel_controls(
         StudioSegmentedOption::new("inspector.graph.mv.color_continuous", tr(locale, "inspector.mv.continuous"), 2u8)
             .with_tooltip(tr(locale, "studio.tip.mv_color_cont")),
     ];
-    studio_segmented_patch_row(ui, tokens, meta, &color_opts, active_color_mode, None, ctx_in.enabled, |chosen| {
+    studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &color_opts, active_color_mode, None, ctx_in.enabled, |chosen| {
         match &enc.color {
             ColorChannelMapping::Constant(_) => {
                 state.graph_inspector.saved_mv_color_constant.insert(gs.id.clone(), enc.color.clone());
@@ -1070,7 +1059,7 @@ fn render_mv_symbol_sizing_controls(
         StudioSegmentedOption::new("inspector.graph.mv.size_variable", tr(locale, "inspector.mv.continuous_var"), true)
             .with_tooltip(tr(locale, "studio.tip.mv_scale_radius")),
     ];
-    studio_segmented_patch_row(ui, tokens, meta, &size_opts, Some(is_var_size), None, ctx_in.enabled, |want_var| {
+    studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &size_opts, Some(is_var_size), None, ctx_in.enabled, |want_var| {
         match enc.size {
             SizeChannelMapping::Constant { .. } => {
                 state.graph_inspector.saved_mv_size_constant.insert(gs.id.clone(), enc.size);
@@ -1100,11 +1089,7 @@ fn render_mv_symbol_sizing_controls(
             };
             studio_spec_spinner_row(
                 ui,
-                app,
-                tokens,
-                meta,
-                state,
-                intents,
+                &mut StudioEditCtx::new(app, tokens, meta, state, intents),
                 &gs.id,
                 &StudioSpinnerRowSpec {
                     widget_id: "inspector.graph.mv.constant_radius",
@@ -1181,11 +1166,7 @@ fn render_mv_symbol_sizing_controls(
             };
             studio_spec_spinner_row(
                 ui,
-                app,
-                tokens,
-                meta,
-                state,
-                intents,
+                &mut StudioEditCtx::new(app, tokens, meta, state, intents),
                 &gs.id,
                 &StudioSpinnerRowSpec {
                     widget_id: "inspector.graph.mv.min_radius",
@@ -1211,11 +1192,7 @@ fn render_mv_symbol_sizing_controls(
             ui.add_space(gap);
             studio_spec_spinner_row(
                 ui,
-                app,
-                tokens,
-                meta,
-                state,
-                intents,
+                &mut StudioEditCtx::new(app, tokens, meta, state, intents),
                 &gs.id,
                 &StudioSpinnerRowSpec {
                     widget_id: "inspector.graph.mv.max_radius",

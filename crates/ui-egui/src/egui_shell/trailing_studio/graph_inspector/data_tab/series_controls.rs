@@ -1,0 +1,497 @@
+//! Per-series appearance controls (regression overlays, symbols, lines, bars, error bars).
+
+use curvebook_doc::{ErrorBarDirection, ErrorBarMetric, GraphKind, GraphicalDataObject, ResultSheet, SeriesSpec};
+use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape};
+use egui::Vec2;
+use serde_json::{Map, Value, json};
+
+use crate::UiApp;
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents};
+use crate::i18n::{tr, tr_or_fallback};
+
+use super::super::super::helpers::{
+    StudioChipSpec, StudioCtx, StudioDropdownOption, StudioEditCtx, StudioMenuPatchSpec, StudioSegmentedOption, StudioSeriesTarget,
+    StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec, studio_chip, studio_menu_patch_row, studio_section_header,
+    studio_segmented_patch_row, studio_series_spinner_row, studio_switch_patch_row, studio_two_col_row,
+};
+use super::super::super::{TrailingStudioContext, TrailingStudioEguiState};
+use super::super::GraphInspectorPopup;
+use super::{
+    SeriesTarget, current_series_line, current_series_marker, push_existing_error_bar_patch, push_series_field, uniform_by, uniform_eb_direction,
+};
+
+fn marker_fill_label(locale: &str, mode: MarkerFillMode) -> &'static str {
+    match mode {
+        MarkerFillMode::Filled => tr(locale, "inspector.graph.fill.filled"),
+        MarkerFillMode::Open => tr(locale, "inspector.graph.fill.open"),
+        MarkerFillMode::SemiFilledTop => tr(locale, "inspector.graph.fill.semi_top"),
+        MarkerFillMode::SemiFilledBottom => tr(locale, "inspector.graph.fill.semi_bottom"),
+        MarkerFillMode::SemiFilledLeft => tr(locale, "inspector.graph.fill.semi_left"),
+        MarkerFillMode::SemiFilledRight => tr(locale, "inspector.graph.fill.semi_right"),
+    }
+}
+
+fn line_dash_label(locale: &str, dash: LineDashStyle) -> &'static str {
+    match dash {
+        LineDashStyle::Solid => tr(locale, "inspector.graph.line_dash.solid"),
+        LineDashStyle::Dashed => tr(locale, "inspector.graph.line_dash.dashed"),
+        LineDashStyle::Dotted => tr(locale, "inspector.graph.line_dash.dotted"),
+        LineDashStyle::LongDash => tr(locale, "inspector.graph.line_dash.long_dash"),
+        LineDashStyle::DashDot => tr(locale, "inspector.graph.line_dash.dash_dot"),
+        LineDashStyle::DashDotDot => tr(locale, "inspector.graph.line_dash.dash_dot_dot"),
+    }
+}
+
+fn error_bar_metric_label(locale: &str, metric: Option<ErrorBarMetric>) -> &'static str {
+    match metric {
+        None => tr(locale, "import_preview.filter.none"),
+        Some(ErrorBarMetric::Sd) => "SD",
+        Some(ErrorBarMetric::Sem) => "SEM",
+        Some(ErrorBarMetric::ConfidenceInterval95) => tr(locale, "inspector.graph.eb.ci95"),
+        Some(ErrorBarMetric::InterquartileRange) => "IQR",
+        Some(ErrorBarMetric::Range) => tr(locale, "inspector.graph.eb.range"),
+        Some(ErrorBarMetric::ExplicitSubcolumns) => tr(locale, "inspector.graph.eb.explicit"),
+    }
+}
+
+fn is_overlay_eligible_for_series(rs: &ResultSheet, series: &SeriesSpec) -> bool {
+    if matches!(rs.status, curvebook_doc::ResultStatus::Failed { .. }) {
+        return false;
+    }
+    let has_non_roc_curve = rs.fitted_curves.iter().any(|fc| !fc.equation_id.eq_ignore_ascii_case("ROC"));
+    let kind_ok = crate::egui_shell::dialog_actions::is_xy_overlay_compatible_result(rs)
+        || (matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::ImportedSnapshot(_)) && has_non_roc_curve);
+    if !kind_ok {
+        return false;
+    }
+    if rs.analysis.source_sheet_id.as_ref().is_some_and(|src| series.source_sheet_id != *src) {
+        return false;
+    }
+    if has_non_roc_curve {
+        rs.fitted_curves.iter().any(|fc| !fc.equation_id.eq_ignore_ascii_case("ROC") && fc.data_set_index == series.data_set_index)
+    } else if rs.status == curvebook_doc::ResultStatus::Dirty {
+        rs.analysis.selected_data_sets.is_empty() || rs.analysis.selected_data_sets.contains(&series.data_set_index)
+    } else {
+        false
+    }
+}
+
+pub(super) fn render_regression_overlay_controls(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    target: SeriesTarget<'_>,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let SeriesTarget { gs, targets, sel_idx, apply_all, .. } = target;
+    if gs.spec.kind != GraphKind::Xy {
+        return;
+    }
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let gap = tokens.metrics.space_xs;
+    let compatible_fits: Vec<&ResultSheet> = app
+        .document()
+        .result_sheets
+        .iter()
+        .filter(|rs| !targets.is_empty() && targets.iter().any(|s| is_overlay_eligible_for_series(rs, s)))
+        .collect();
+    let any_overlay = targets.iter().any(|s| s.regression_overlay.is_some());
+    if !compatible_fits.is_empty() || any_overlay {
+        studio_section_header(ui, tokens, tr(locale, "fg.regression_overlay"), None, true);
+        ui.horizontal_wrapped(|row| {
+            row.spacing_mut().item_spacing = Vec2::splat(gap);
+            let chip_max_w = row.available_width().max(140.0);
+            for (idx, rs) in compatible_fits.iter().enumerate() {
+                let mut eligible = targets.iter().filter(|s| is_overlay_eligible_for_series(rs, s)).peekable();
+                let selected =
+                    eligible.peek().is_some() && eligible.all(|s| s.regression_overlay.as_ref().is_some_and(|o| o.result_sheet_id == rs.id));
+                if studio_chip(
+                    row,
+                    tokens,
+                    meta,
+                    &StudioChipSpec::new(
+                        &format!("inspector.graph.overlay.attach.{idx}"),
+                        rs.title(),
+                        tr(locale, "studio.tip.attach_overlay"),
+                        chip_max_w,
+                        ctx_in.enabled,
+                    )
+                    .with_selected(selected)
+                    .with_border(Some(tokens.divider))
+                    .with_command_id(Some("graph.setRegressionOverlay")),
+                ) {
+                    let mut payload = Map::new();
+                    payload.insert(String::from("sheet_id"), json!(gs.id.as_str()));
+                    if selected {
+                        payload.insert(String::from("clear"), json!(true));
+                    } else {
+                        let existing_ov = targets.iter().find_map(|s| s.regression_overlay.as_ref());
+                        let show_ci = existing_ov.is_none_or(|o| o.show_confidence_band);
+                        let show_pi = existing_ov.is_some_and(|o| o.show_prediction_band);
+                        payload.insert(String::from("result_sheet_id"), json!(rs.id.as_str()));
+                        payload.insert(String::from("show_confidence_band"), json!(show_ci));
+                        payload.insert(String::from("show_prediction_band"), json!(show_pi));
+                    }
+                    if apply_all {
+                        payload.insert(String::from("all_series"), json!(true));
+                    } else {
+                        payload.insert(String::from("series_index"), json!(sel_idx));
+                    }
+                    intents.push_engine("graph.setRegressionOverlay", Value::Object(payload));
+                }
+            }
+            if any_overlay
+                && studio_chip(
+                    row,
+                    tokens,
+                    meta,
+                    &StudioChipSpec::new(
+                        "inspector.graph.overlay.clear",
+                        tr(locale, "fg.clear_overlay"),
+                        tr(locale, "studio.tip.clear_overlay"),
+                        120.0,
+                        ctx_in.enabled,
+                    )
+                    .with_border(Some(tokens.divider))
+                    .with_command_id(Some("graph.setRegressionOverlay")),
+                )
+            {
+                let mut payload = Map::new();
+                payload.insert(String::from("sheet_id"), json!(gs.id.as_str()));
+                payload.insert(String::from("clear"), json!(true));
+                if apply_all {
+                    payload.insert(String::from("all_series"), json!(true));
+                } else {
+                    payload.insert(String::from("series_index"), json!(sel_idx));
+                }
+                intents.push_engine("graph.setRegressionOverlay", Value::Object(payload));
+            }
+        });
+    }
+
+    if any_overlay {
+        ui.add_space(gap);
+        studio_switch_patch_row(
+            ui,
+            tokens,
+            meta,
+            &StudioSwitchPatchSpec::new(
+                "inspector.graph.hide_fitted_curve",
+                tr(locale, "inspector.graph.fitted_curve_overlay"),
+                true,
+                ctx_in.enabled,
+            ),
+            |_| push_series_field(gs, sel_idx, apply_all, "regression_overlay", Value::Null, intents),
+        );
+    }
+}
+
+pub(super) fn render_symbol_controls(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    target: SeriesTarget<'_>,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let gap = tokens.metrics.space_xs;
+    let sample_marker = current_series_marker(series).or_else(|| targets.iter().find_map(current_series_marker));
+    let any_marker = sample_marker.is_some();
+    let marker = sample_marker.unwrap_or_default();
+
+    studio_section_header(ui, tokens, tr(locale, "inspector.graph.symbol"), None, true);
+
+    let shapes = [
+        StudioSegmentedOption::new("inspector.graph.shape.Circle", "●", MarkerShape::Circle),
+        StudioSegmentedOption::new("inspector.graph.shape.Square", "■", MarkerShape::Square),
+        StudioSegmentedOption::new("inspector.graph.shape.TriangleUp", "▲", MarkerShape::TriangleUp),
+        StudioSegmentedOption::new("inspector.graph.shape.Diamond", "◆", MarkerShape::Diamond),
+    ];
+    let uniform_shape = uniform_by(targets, |s| current_series_marker(s).map(|m| m.shape)).flatten();
+    let shape_tip = tr(locale, "studio.tip.marker_shape");
+    studio_two_col_row(ui, tokens, tr_or_fallback(locale, "fg.symbol_shape", "Shape"), ctx_in.enabled && any_marker, |right_ui, _| {
+        studio_segmented_patch_row(right_ui, &mut StudioCtx::new(tokens, meta), &shapes, uniform_shape, Some(shape_tip), ctx_in.enabled, |shape| {
+            push_series_field(gs, sel_idx, apply_all, "marker", json!({ "shape": shape }), intents);
+        });
+    });
+
+    ui.add_space(gap);
+    studio_series_spinner_row(
+        ui,
+        &mut StudioEditCtx::new(app, tokens, meta, state, intents),
+        StudioSeriesTarget { sheet_id: &gs.id, series_index: sel_idx, apply_all },
+        &StudioSpinnerRowSpec {
+            widget_id: "inspector.graph.symbol_size_pt",
+            label: tr(locale, "fg.symbol_size"),
+            command_id: Some("graph.setSeries"),
+            field: "symbol_size_pt",
+            value: marker.size_pt,
+            min: 1.0,
+            max: 24.0,
+            step: 0.5,
+            enabled: ctx_in.enabled && any_marker,
+            kind: StudioSpinnerKind::LengthPt { allow_unit_switch: true },
+        },
+        |st| &mut st.graph_inspector.symbol_size_spinner,
+        |_, size_pt, intents| push_series_field(gs, sel_idx, apply_all, "marker", json!({ "size_pt": size_pt }), intents),
+    );
+
+    ui.add_space(gap);
+    let uniform_fill = uniform_by(targets, |s| current_series_marker(s).map(|m| m.fill_mode));
+    let fill_text = match uniform_fill {
+        Some(Some(mode)) => marker_fill_label(locale, mode),
+        Some(None) => tr(locale, "inspector.graph.fill.hidden"),
+        None => tr(locale, "inspector.mixed"),
+    };
+    let fill_options = [
+        ("inspector.graph.fill.filled", MarkerFillMode::Filled),
+        ("inspector.graph.fill.open", MarkerFillMode::Open),
+        ("inspector.graph.fill.semi_top", MarkerFillMode::SemiFilledTop),
+        ("inspector.graph.fill.semi_bottom", MarkerFillMode::SemiFilledBottom),
+    ]
+    .map(|(wid, m)| StudioDropdownOption {
+        widget_id: wid,
+        label: marker_fill_label(locale, m),
+        selected: uniform_fill == Some(Some(m)),
+        value: m,
+    });
+    studio_menu_patch_row(
+        ui,
+        &mut StudioCtx::new(tokens, meta),
+        &mut state.graph_inspector.active_popup,
+        &StudioMenuPatchSpec {
+            popup_tag: GraphInspectorPopup::SymbolFill,
+            popup_id: egui::Id::unique(("inspector_graph_fill_popup", gs.id.as_str())),
+            popup_widget_id: "popup.inspector.graph.symbol_fill",
+            popup_title: tr(locale, "inspector.graph.symbol_fill"),
+            widget_id: "inspector.graph.symbol_fill",
+            label: tr(locale, "fg.symbol_fill"),
+            value_text: fill_text,
+            is_mixed: uniform_fill.is_none(),
+            tooltip: tr(locale, "studio.tip.marker_fill"),
+            swatch: None,
+            enabled: ctx_in.enabled && any_marker,
+            command_id: Some("graph.setSeries"),
+        },
+        &fill_options,
+        |mode| push_series_field(gs, sel_idx, apply_all, "marker", json!({ "fill_mode": mode }), intents),
+    );
+}
+
+pub(super) fn render_line_controls(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    target: SeriesTarget<'_>,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let gap = tokens.metrics.space_xs;
+    let sample_line = current_series_line(series).or_else(|| targets.iter().find_map(current_series_line));
+    let any_scatter = targets.iter().any(|s| matches!(s.gdo, GraphicalDataObject::ScatterAndLine { .. }));
+
+    studio_section_header(ui, tokens, tr(locale, "inspector.graph.line"), None, true);
+
+    if any_scatter {
+        let uniform_dash = uniform_by(targets, |s| current_series_line(s).map(|(d, _)| d));
+        let style_text = match uniform_dash {
+            Some(Some(dash)) => line_dash_label(locale, dash),
+            Some(None) => tr(locale, "r13.common.none"),
+            None => tr(locale, "inspector.mixed"),
+        };
+        let options = [
+            ("inspector.graph.line_dash.solid", Some(LineDashStyle::Solid)),
+            ("inspector.graph.line_dash.dashed", Some(LineDashStyle::Dashed)),
+            ("inspector.graph.line_dash.dotted", Some(LineDashStyle::Dotted)),
+            ("inspector.graph.line_dash.long_dash", Some(LineDashStyle::LongDash)),
+            ("inspector.graph.line_dash.none", None),
+        ]
+        .map(|(wid, opt)| StudioDropdownOption {
+            widget_id: wid,
+            label: opt.map_or_else(|| tr(locale, "r13.common.none"), |d| line_dash_label(locale, d)),
+            selected: uniform_dash == Some(opt),
+            value: opt,
+        });
+        studio_menu_patch_row(
+            ui,
+            &mut StudioCtx::new(tokens, meta),
+            &mut state.graph_inspector.active_popup,
+            &StudioMenuPatchSpec {
+                popup_tag: GraphInspectorPopup::LineStyle,
+                popup_id: egui::Id::unique(("inspector_graph_line_popup", gs.id.as_str())),
+                popup_widget_id: "popup.inspector.graph.line_dash",
+                popup_title: tr(locale, "inspector.graph.line_style"),
+                widget_id: "inspector.graph.line_dash",
+                label: tr(locale, "fg.line_dash"),
+                value_text: style_text,
+                is_mixed: uniform_dash.is_none(),
+                tooltip: tr(locale, "studio.tip.line_dash"),
+                swatch: None,
+                enabled: ctx_in.enabled,
+                command_id: Some("graph.setSeries"),
+            },
+            &options,
+            |opt| {
+                let val = opt.map_or(Value::Null, |dash| json!({ "dash_style": dash }));
+                push_series_field(gs, sel_idx, apply_all, "connecting_line", val, intents);
+            },
+        );
+        ui.add_space(gap);
+    }
+
+    let cur_width = sample_line.map_or(1.5, |(_, w)| w);
+    studio_series_spinner_row(
+        ui,
+        &mut StudioEditCtx::new(app, tokens, meta, state, intents),
+        StudioSeriesTarget { sheet_id: &gs.id, series_index: sel_idx, apply_all },
+        &StudioSpinnerRowSpec {
+            widget_id: "inspector.graph.line_width_pt",
+            label: tr(locale, "inspector.width"),
+            command_id: Some("graph.setSeries"),
+            field: "line_width_pt",
+            value: cur_width,
+            min: 0.25,
+            max: 8.0,
+            step: 0.25,
+            enabled: ctx_in.enabled && sample_line.is_some(),
+            kind: StudioSpinnerKind::LengthPt { allow_unit_switch: true },
+        },
+        |st| &mut st.graph_inspector.line_width_spinner,
+        |_, width_pt, intents| push_series_field(gs, sel_idx, apply_all, "connecting_line", json!({ "stroke_width_pt": width_pt }), intents),
+    );
+}
+
+pub(super) fn render_bar_width_controls(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    target: SeriesTarget<'_>,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let gap = tokens.metrics.space_xs;
+    let disp_w = series.bar_width_override_pt.or_else(|| targets.iter().find_map(|s| s.bar_width_override_pt)).unwrap_or(24.0);
+    let all_auto = targets.iter().all(|s| s.bar_width_override_pt.is_none());
+
+    studio_section_header(ui, tokens, tr(locale, "fg.bar_width"), None, true);
+    studio_series_spinner_row(
+        ui,
+        &mut StudioEditCtx::new(app, tokens, meta, state, intents),
+        StudioSeriesTarget { sheet_id: &gs.id, series_index: sel_idx, apply_all },
+        &StudioSpinnerRowSpec {
+            widget_id: "inspector.graph.bar_width_pt",
+            label: tr(locale, "inspector.width"),
+            command_id: Some("graph.setSeries"),
+            field: "bar_width_pt",
+            value: disp_w,
+            min: 2.0,
+            max: 120.0,
+            step: 1.0,
+            enabled: ctx_in.enabled && !all_auto,
+            kind: StudioSpinnerKind::LengthPt { allow_unit_switch: true },
+        },
+        |st| &mut st.graph_inspector.bar_width_spinner,
+        |_, width_pt, intents| push_series_field(gs, sel_idx, apply_all, "bar_width_pt", json!(width_pt), intents),
+    );
+
+    ui.add_space(gap);
+    studio_switch_patch_row(
+        ui,
+        tokens,
+        meta,
+        &StudioSwitchPatchSpec::new("inspector.graph.bar_width_auto", tr(locale, "fg.bar_width_auto"), all_auto, ctx_in.enabled)
+            .with_tooltip(tr(locale, "studio.tip.bar_width_auto")),
+        |next_auto| {
+            let val = if !next_auto { json!(disp_w) } else { Value::Null };
+            push_series_field(gs, sel_idx, apply_all, "bar_width_pt", val, intents);
+        },
+    );
+}
+
+pub(super) fn render_error_bar_controls(
+    ui: &mut egui::Ui,
+    target: SeriesTarget<'_>,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let SeriesTarget { gs, targets, sel_idx, apply_all, .. } = target;
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let gap = tokens.metrics.space_xs;
+    let uniform_metric = uniform_by(targets, |s| s.y_error_bars.map(|e| e.metric));
+    let any_eb = targets.iter().any(|s| s.y_error_bars.is_some());
+    let metric_text = uniform_metric.map_or_else(|| tr(locale, "inspector.mixed"), |m| error_bar_metric_label(locale, m));
+
+    studio_section_header(ui, tokens, tr(locale, "w5.graph_type.error_bars"), None, true);
+
+    let eb_options = [
+        ("inspector.graph.eb.off", None),
+        ("inspector.graph.eb.sd", Some(ErrorBarMetric::Sd)),
+        ("inspector.graph.eb.sem", Some(ErrorBarMetric::Sem)),
+        ("inspector.graph.eb.ci95", Some(ErrorBarMetric::ConfidenceInterval95)),
+        ("inspector.graph.eb.iqr", Some(ErrorBarMetric::InterquartileRange)),
+        ("inspector.graph.eb.range", Some(ErrorBarMetric::Range)),
+    ]
+    .map(|(wid, m)| StudioDropdownOption {
+        widget_id: wid,
+        label: error_bar_metric_label(locale, m),
+        selected: uniform_metric == Some(m),
+        value: m,
+    });
+    studio_menu_patch_row(
+        ui,
+        &mut StudioCtx::new(tokens, meta),
+        &mut state.graph_inspector.active_popup,
+        &StudioMenuPatchSpec {
+            popup_tag: GraphInspectorPopup::ErrorBarMetric,
+            popup_id: egui::Id::unique(("inspector_graph_eb_popup", gs.id.as_str())),
+            popup_widget_id: "popup.inspector.graph.eb_metric",
+            popup_title: tr(locale, "inspector.graph.eb.metric_title"),
+            widget_id: "inspector.graph.eb_metric",
+            label: tr(locale, "inspector.graph.eb.metric"),
+            value_text: metric_text,
+            is_mixed: uniform_metric.is_none(),
+            tooltip: tr(locale, "studio.tip.error_bar_metric"),
+            swatch: None,
+            enabled: ctx_in.enabled,
+            command_id: Some("graph.setSeries"),
+        },
+        &eb_options,
+        |opt| {
+            let val = opt.map_or(Value::Null, |m| json!({ "metric": m }));
+            push_series_field(gs, sel_idx, apply_all, "y_error_bars", val, intents);
+        },
+    );
+
+    if any_eb {
+        ui.add_space(gap);
+        let dirs = [
+            StudioSegmentedOption::new("inspector.graph.eb_dir.both", tr(locale, "r13.axes.dir_both"), ErrorBarDirection::Both),
+            StudioSegmentedOption::new("inspector.graph.eb_dir.upper", tr(locale, "inspector.graph.eb_dir.upper"), ErrorBarDirection::UpperOnly),
+            StudioSegmentedOption::new("inspector.graph.eb_dir.lower", tr(locale, "inspector.graph.eb_dir.lower"), ErrorBarDirection::LowerOnly),
+        ];
+        let uniform_dir = uniform_eb_direction(targets);
+        let dir_tip = tr(locale, "studio.tip.error_bar_direction");
+        studio_two_col_row(ui, tokens, tr_or_fallback(locale, "inspector.graph.eb.direction", "Direction"), ctx_in.enabled, |right_ui, _| {
+            studio_segmented_patch_row(right_ui, &mut StudioCtx::new(tokens, meta), &dirs, uniform_dir, Some(dir_tip), ctx_in.enabled, |dir| {
+                push_existing_error_bar_patch(gs, sel_idx, apply_all, json!({ "direction": dir }), intents);
+            });
+        });
+    }
+}

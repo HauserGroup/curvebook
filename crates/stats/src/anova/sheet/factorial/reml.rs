@@ -18,8 +18,8 @@ use crate::anova::posthoc::{FactorialPostHocContext, RemlContrastModel};
 use crate::anova::reml::RemlContrastCore;
 use crate::anova::results::{FactorialAnovaResult, FactorialAnovaTerm};
 use crate::anova::sheet::one_way::{
-    RemlEffectDesign, build_reml_effect_design, emit_ar1_rm_reml, emit_multi_vc_rm_reml_with_policy, emit_random_intercept_reml_with_policy,
-    emit_unstructured_rm_reml,
+    RemlEffectDesign, RemlFitDesignRef, build_reml_effect_design, emit_ar1_rm_reml, emit_multi_vc_rm_reml_with_policy,
+    emit_random_intercept_reml_with_policy, emit_unstructured_rm_reml,
 };
 use crate::common::{checklist_item, push_scalar};
 use crate::error::StatsError;
@@ -58,20 +58,24 @@ pub(in crate::anova) fn push_reml_df_scalars(out: &mut ResultSheet, terms: &[Fac
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn fit_three_way_cs_reml(
-    out: &mut ResultSheet,
-    x_mat: &DenseMatrix,
-    y_vec: &[f64],
-    obs_cells: &[Vec<usize>],
-    subj_ids: &[usize],
-    factor_names: &[String],
-    factor_levels: &[Vec<String>],
-    term_slices: &[(&str, usize, usize)],
-    fac_spec: &FactorialAnovaSpec,
+struct ThreeWayCsRemlCtx<'a> {
+    x_mat: &'a DenseMatrix,
+    y_vec: &'a [f64],
+    obs_cells: &'a [Vec<usize>],
+    subj_ids: &'a [usize],
+    factor_names: &'a [String],
+    factor_levels: &'a [Vec<String>],
+    term_slices: &'a [(&'a str, usize, usize)],
+    fac_spec: &'a FactorialAnovaSpec,
     p_fmt: PValueFormat,
     alpha: f64,
+}
+
+fn fit_three_way_cs_reml(
+    out: &mut ResultSheet,
+    ctx: &ThreeWayCsRemlCtx<'_>,
 ) -> Result<(Vec<FactorialAnovaTerm>, f64, f64, f64, RemlContrastCore), StatsError> {
+    let ThreeWayCsRemlCtx { x_mat, y_vec, obs_cells, subj_ids, factor_names, factor_levels, term_slices, fac_spec, p_fmt, alpha } = *ctx;
     let vc_policy = fac_spec.reml_zero_variance_policy;
     let rm_flags = effective_three_way_rm_factors(fac_spec);
     let dims3 = [factor_levels[0].len().max(1), factor_levels[1].len().max(1), factor_levels[2].len().max(1)];
@@ -95,7 +99,13 @@ fn fit_three_way_cs_reml(
     };
     if wth_axes.len() == 1 {
         let subj_bet = make_ids(&bet_axes);
-        return emit_random_intercept_reml_with_policy(out, x_mat, y_vec, &subj_bet, term_slices, fac_spec.df_method, vc_policy, p_fmt, alpha);
+        return emit_random_intercept_reml_with_policy(
+            out,
+            &RemlFitDesignRef { x_mat, y_vec, cluster_ids: &subj_bet, term_slices, df_method: fac_spec.df_method },
+            vc_policy,
+            p_fmt,
+            alpha,
+        );
     }
     // Build Subject(Bet) + every proper non-empty subset W of Wth crossed with Subject(Bet).
     let mut owned_strata: Vec<(String, String, Vec<usize>)> = Vec::new();
@@ -124,20 +134,34 @@ struct UnstructuredClusterSpec {
     tp_labels: Vec<String>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn resolve_unstructured_rm_clusters(
+struct UnstructuredClusterCtx<'a> {
     is_three_way: bool,
-    fac_spec: &FactorialAnovaSpec,
+    fac_spec: &'a FactorialAnovaSpec,
     n_rows: usize,
     n_cols: usize,
-    obs_cells: &[Vec<usize>],
-    subj_ids: &[usize],
-    subj_row_ids: &[usize],
-    subj_col_ids: &[usize],
-    row_ids: &[usize],
-    col_ids: &[usize],
-    factor_levels: &[Vec<String>],
-) -> Result<UnstructuredClusterSpec, StatsError> {
+    obs_cells: &'a [Vec<usize>],
+    subj_ids: &'a [usize],
+    subj_row_ids: &'a [usize],
+    subj_col_ids: &'a [usize],
+    row_ids: &'a [usize],
+    col_ids: &'a [usize],
+    factor_levels: &'a [Vec<String>],
+}
+
+fn resolve_unstructured_rm_clusters(ctx: &UnstructuredClusterCtx<'_>) -> Result<UnstructuredClusterSpec, StatsError> {
+    let UnstructuredClusterCtx {
+        is_three_way,
+        fac_spec,
+        n_rows,
+        n_cols,
+        obs_cells,
+        subj_ids,
+        subj_row_ids,
+        subj_col_ids,
+        row_ids,
+        col_ids,
+        factor_levels,
+    } = *ctx;
     if is_three_way {
         let rm_flags = effective_three_way_rm_factors(fac_spec);
         let bet_axes: Vec<usize> = (0..3).filter(|&f| !rm_flags[f]).collect();
@@ -231,20 +255,24 @@ fn declared_grouped_rows(grouped: &curvebook_doc::GroupedTable, selected_cols: &
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(in crate::anova) struct RmGroupedRemlCtx<'a> {
+    pub(in crate::anova) selected_cols: &'a [usize],
+    pub(in crate::anova) active_cols: &'a [usize],
+    pub(in crate::anova) active_rows: &'a [usize],
+    pub(in crate::anova) active_subs: &'a [usize],
+    pub(in crate::anova) fac_spec: &'a FactorialAnovaSpec,
+    pub(in crate::anova) has_missing: bool,
+    pub(in crate::anova) dropped_tp_labels: &'a [String],
+    pub(in crate::anova) p_fmt: PValueFormat,
+    pub(in crate::anova) alpha: f64,
+}
+
 pub(in crate::anova) fn run_rm_grouped_reml(
     grouped: &curvebook_doc::GroupedTable,
     out: &mut ResultSheet,
-    selected_cols: &[usize],
-    active_cols: &[usize],
-    active_rows: &[usize],
-    active_subs: &[usize],
-    fac_spec: &FactorialAnovaSpec,
-    has_missing: bool,
-    dropped_tp_labels: &[String],
-    p_fmt: PValueFormat,
-    alpha: f64,
+    ctx: &RmGroupedRemlCtx<'_>,
 ) -> Result<GroupedFactorialOutcome, StatsError> {
+    let RmGroupedRemlCtx { selected_cols, active_cols, active_rows, active_subs, fac_spec, has_missing, dropped_tp_labels, p_fmt, alpha } = *ctx;
     let n_rows = active_rows.len();
     let n_cols = active_cols.len();
     if fac_spec.three_way && n_cols != 4 {
@@ -346,21 +374,31 @@ pub(in crate::anova) fn run_rm_grouped_reml(
 
     let (fixed_terms, sigma2_e, df_residual, reml_core, estimator_desc) = match fac_spec.residual_covariance {
         ResidualCovariance::Unstructured => {
-            let UnstructuredClusterSpec { cluster_ids, tp_ids, tp_labels } = resolve_unstructured_rm_clusters(
+            let UnstructuredClusterSpec { cluster_ids, tp_ids, tp_labels } = resolve_unstructured_rm_clusters(&UnstructuredClusterCtx {
                 is_three_way,
                 fac_spec,
                 n_rows,
                 n_cols,
-                &obs_cells,
-                &subj_ids,
-                &subj_row_ids,
-                &subj_col_ids,
-                &row_ids,
-                &col_ids,
-                &factor_levels,
+                obs_cells: &obs_cells,
+                subj_ids: &subj_ids,
+                subj_row_ids: &subj_row_ids,
+                subj_col_ids: &subj_col_ids,
+                row_ids: &row_ids,
+                col_ids: &col_ids,
+                factor_levels: &factor_levels,
+            })?;
+            let (terms, ms_e, df_r, core) = emit_unstructured_rm_reml(
+                out,
+                &RemlFitDesignRef {
+                    x_mat: &x_mat,
+                    y_vec: &y_vec,
+                    cluster_ids: &cluster_ids,
+                    term_slices: &term_slices,
+                    df_method: fac_spec.df_method,
+                },
+                &tp_ids,
+                &tp_labels,
             )?;
-            let (terms, ms_e, df_r, core) =
-                emit_unstructured_rm_reml(out, &x_mat, &y_vec, &cluster_ids, &tp_ids, &tp_labels, &term_slices, fac_spec.df_method)?;
             if !dropped_tp_labels.is_empty() {
                 let note = format!("Excluded all-missing timepoint(s): {}.", dropped_tp_labels.join(", "));
                 for tab in out.tabs.iter_mut().filter(|t| t.id == "unstructured-reml-covariance" || t.id == "unstructured-reml-correlation") {
@@ -394,21 +432,31 @@ pub(in crate::anova) fn run_rm_grouped_reml(
             } else {
                 vec![declared_row_labels, declared_col_labels]
             };
-            let UnstructuredClusterSpec { cluster_ids, tp_ids, tp_labels } = resolve_unstructured_rm_clusters(
+            let UnstructuredClusterSpec { cluster_ids, tp_ids, tp_labels } = resolve_unstructured_rm_clusters(&UnstructuredClusterCtx {
                 is_three_way,
                 fac_spec,
-                declared_rows.len(),
-                declared_cols.len(),
-                &decl_obs_cells,
-                &subj_ids,
-                &subj_row_ids,
-                &subj_col_ids,
-                &decl_row_ids,
-                &decl_col_ids,
-                &declared_factor_levels,
+                n_rows: declared_rows.len(),
+                n_cols: declared_cols.len(),
+                obs_cells: &decl_obs_cells,
+                subj_ids: &subj_ids,
+                subj_row_ids: &subj_row_ids,
+                subj_col_ids: &subj_col_ids,
+                row_ids: &decl_row_ids,
+                col_ids: &decl_col_ids,
+                factor_levels: &declared_factor_levels,
+            })?;
+            let (terms, ms_e, df_r, core) = emit_ar1_rm_reml(
+                out,
+                &RemlFitDesignRef {
+                    x_mat: &x_mat,
+                    y_vec: &y_vec,
+                    cluster_ids: &cluster_ids,
+                    term_slices: &term_slices,
+                    df_method: fac_spec.df_method,
+                },
+                &tp_ids,
+                &tp_labels,
             )?;
-            let (terms, ms_e, df_r, core) =
-                emit_ar1_rm_reml(out, &x_mat, &y_vec, &cluster_ids, &tp_ids, &tp_labels, &term_slices, fac_spec.df_method)?;
             let df_lbl = match fac_spec.df_method {
                 MixedModelDfMethod::KenwardRoger => "Kenward-Roger",
                 MixedModelDfMethod::Satterthwaite => "Satterthwaite",
@@ -427,16 +475,18 @@ pub(in crate::anova) fn run_rm_grouped_reml(
             let (fixed_terms, sigma2_e, reml_ll, icc_subj, core) = if is_three_way {
                 fit_three_way_cs_reml(
                     out,
-                    &x_mat,
-                    &y_vec,
-                    &obs_cells,
-                    &subj_ids,
-                    &factor_names,
-                    &factor_levels,
-                    &term_slices,
-                    fac_spec,
-                    p_fmt,
-                    alpha,
+                    &ThreeWayCsRemlCtx {
+                        x_mat: &x_mat,
+                        y_vec: &y_vec,
+                        obs_cells: &obs_cells,
+                        subj_ids: &subj_ids,
+                        factor_names: &factor_names,
+                        factor_levels: &factor_levels,
+                        term_slices: &term_slices,
+                        fac_spec,
+                        p_fmt,
+                        alpha,
+                    },
                 )?
             } else {
                 match fac_spec.repeated_measures {
@@ -454,22 +504,26 @@ pub(in crate::anova) fn run_rm_grouped_reml(
                     }
                     RepeatedMeasuresDesign::ColumnFactorMatched => emit_random_intercept_reml_with_policy(
                         out,
-                        &x_mat,
-                        &y_vec,
-                        &subj_row_ids,
-                        &term_slices,
-                        fac_spec.df_method,
+                        &RemlFitDesignRef {
+                            x_mat: &x_mat,
+                            y_vec: &y_vec,
+                            cluster_ids: &subj_row_ids,
+                            term_slices: &term_slices,
+                            df_method: fac_spec.df_method,
+                        },
                         vc_policy,
                         p_fmt,
                         alpha,
                     )?,
                     RepeatedMeasuresDesign::RowFactorMatched => emit_random_intercept_reml_with_policy(
                         out,
-                        &x_mat,
-                        &y_vec,
-                        &subj_col_ids,
-                        &term_slices,
-                        fac_spec.df_method,
+                        &RemlFitDesignRef {
+                            x_mat: &x_mat,
+                            y_vec: &y_vec,
+                            cluster_ids: &subj_col_ids,
+                            term_slices: &term_slices,
+                            df_method: fac_spec.df_method,
+                        },
                         vc_policy,
                         p_fmt,
                         alpha,
