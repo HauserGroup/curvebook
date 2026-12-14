@@ -149,7 +149,7 @@ pub(super) fn render_layout_hud_overlays(
         let is_editing_this = matches!(item, LayoutItem::TextCallout { .. })
             && state.editing_textbox.as_ref().is_some_and(|e| e.sheet_id == ls.id && e.annotation_index == idx);
         if is_editing_this {
-            if render_layout_inline_callout_editor(ui, &ov, ls, idx, r, state, meta, intents) {
+            if render_layout_inline_callout_editor(ui, &ov, LayoutCalloutTarget { ls, panel_idx: idx, panel_rect: r }, state, meta, intents) {
                 inline_edit_claimed = true;
             }
             continue;
@@ -360,24 +360,28 @@ pub(super) fn render_layout_hud_overlays(
         render_layout_panel_resize_handles(ui, &ov, ls, state, sel_idx, meta, intents);
     }
 
-    paint_layout_snap_guides(painter, app, paper_rect, sx, sy, tokens, state, report);
+    paint_layout_snap_guides(painter, app, SnapGuideViewport { paper_rect, sx, sy }, tokens, state, report);
 
     render_layout_task_bar(ui, &ov, ls, state, meta, intents);
 
     render_layout_context_menu_popup(ui, &ov, ls, state, meta, intents);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_layout_snap_guides(
-    painter: &egui::Painter,
-    app: &UiApp,
+struct SnapGuideViewport {
     paper_rect: Rect,
     sx: f32,
     sy: f32,
+}
+
+fn paint_layout_snap_guides(
+    painter: &egui::Painter,
+    app: &UiApp,
+    vp: SnapGuideViewport,
     tokens: &Tokens,
     state: &CanvasViewEguiState,
     report: &mut CanvasViewFrameReport,
 ) {
+    let SnapGuideViewport { paper_rect, sx, sy } = vp;
     let guides_to_draw = if !state.active_snap_guides.is_empty() { &state.active_snap_guides } else { &app.canvas_dialogs.canvas.active_snap_guides };
     report.snap_guide_count = guides_to_draw.len();
     for guide in guides_to_draw {
@@ -810,19 +814,19 @@ pub(super) fn render_canvas_rulers(ui: &mut egui::Ui, spec: CanvasRulersSpec<'_>
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn paint_and_interact_user_guides(
-    ui: &mut egui::Ui,
-    painter: &egui::Painter,
-    sheet_id: &SheetId,
-    mat_rect: Rect,
-    paper_rect: Rect,
-    scene_size_pt: (f32, f32),
-    flags: (bool, bool),
-    tokens: &Tokens,
-    state: &mut CanvasViewEguiState,
-) {
-    let (enabled, is_secondary_split) = flags;
+pub(super) struct UserGuidesInput<'a> {
+    pub(super) painter: &'a egui::Painter,
+    pub(super) sheet_id: &'a SheetId,
+    pub(super) mat_rect: Rect,
+    pub(super) paper_rect: Rect,
+    pub(super) scene_size_pt: (f32, f32),
+    pub(super) enabled: bool,
+    pub(super) is_secondary_split: bool,
+    pub(super) tokens: &'a Tokens,
+}
+
+pub(super) fn paint_and_interact_user_guides(ui: &mut egui::Ui, input: &UserGuidesInput<'_>, state: &mut CanvasViewEguiState) {
+    let UserGuidesInput { painter, sheet_id, mat_rect, paper_rect, scene_size_pt, enabled, is_secondary_split, tokens } = *input;
     let sx = (paper_rect.width() / scene_size_pt.0.max(1.0)).max(1e-4);
     let sy = (paper_rect.height() / scene_size_pt.1.max(1.0)).max(1e-4);
     let guide_col = tokens.accent_strong;
@@ -1318,17 +1322,21 @@ fn render_empty_layout_slot_placeholders(
     clicked_any
 }
 
-#[allow(clippy::too_many_arguments)]
+struct LayoutCalloutTarget<'a> {
+    ls: &'a LayoutSheet,
+    panel_idx: usize,
+    panel_rect: Rect,
+}
+
 fn render_layout_inline_callout_editor(
     ui: &mut egui::Ui,
     ov: &CanvasOverlayCtx<'_>,
-    ls: &LayoutSheet,
-    panel_idx: usize,
-    panel_rect: Rect,
+    target: LayoutCalloutTarget<'_>,
     state: &mut CanvasViewEguiState,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> bool {
+    let LayoutCalloutTarget { ls, panel_idx, panel_rect } = target;
     let Some(edit) = state.editing_textbox.as_mut() else {
         return false;
     };

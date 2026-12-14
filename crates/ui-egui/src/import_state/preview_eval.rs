@@ -1,0 +1,635 @@
+//! Spreadsheet and delimited preview evaluation, delimited import preparation, and plate extraction.
+
+use curvebook_doc::{Cell, CellValue, ImportFilterSpec, ProjectDocument, SheetId, SubcolumnMode, infer_number_separators};
+use curvebook_format::{
+    CsvOptions, XlsxImportOptions, collapse_merged_header_rows, import_csv_sheets_with_filter, import_xlsx_bytes_with_options,
+    parse_delimited_records, write_delimited_records,
+};
+
+use crate::grid_view::parse_localized_number_input;
+use crate::i18n::LocalePreset;
+
+use super::delimited::{MAX_PREVIEW_COLS, MAX_PREVIEW_PARSE_ROWS, MAX_PREVIEW_ROWS, parse_delimited_records_bounded};
+use super::preview_infer::{
+    datasheet_to_preview_table, extract_xlsx_preview_grid_from_sheet, format_import_warning_line, infer_delimited_table_kind, transpose_string_matrix,
+};
+use super::{
+    ImportOriginKind, ImportState, PreparedDelimitedImport, SpreadsheetFileKind, SpreadsheetPreviewSnapshot, SpreadsheetReshapeKind,
+    SpreadsheetRowFilterMode,
+};
+
+impl ImportState {
+    fn build_xlsx_preview_options(&self) -> Option<XlsxImportOptions> {
+        if self.raw_bytes_cache.is_empty() {
+            return None;
+        }
+        let selected = (!self.xlsx_sheets.is_empty()).then(|| self.selected_xlsx_sheet_names());
+        if selected.as_ref().is_some_and(Vec::is_empty) {
+            return None;
+        }
+        let header_rows = self.header_rows;
+        let cell_range = (!self.cell_range.trim().is_empty()).then(|| self.cell_range.trim().to_owned());
+        let split_col = self.effective_split_by_column();
+        let row_match = if split_col.is_some() { None } else { self.effective_row_match() };
+        Some(XlsxImportOptions {
+            sheet_names: selected,
+            has_header: header_rows > 0 || self.placement.propagate_title_header,
+            header_rows,
+            has_row_titles: self.has_row_titles,
+            include_hidden: true,
+            cell_range,
+            skip_rows: self.skip_rows,
+            fill_merged_cells: self.reshape.fill_merged_cells,
+            split_by_column: split_col,
+            row_match,
+            extract_preamble_info: self.extract_preamble_info,
+            ..XlsxImportOptions::default()
+        })
+    }
+
+    /// Parse the active `.xlsx` workbook preview once, returning `(grid, emitted_sheet_titles)` (`CB-326`).
+    ///
+    /// Applies [`ImportPlacementSpec::transpose`] to the returned preview grid when requested.
+    ///
+    /// # Errors
+    /// Returns a descriptive error string when workbook parsing fails.
+    pub fn preview_xlsx_grid_and_titles(&self) -> Result<(Vec<Vec<Cell>>, Vec<String>), String> {
+        let Some(opts) = self.build_xlsx_preview_options() else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let report = import_xlsx_bytes_with_options(&self.raw_bytes_cache, &opts).map_err(|e| e.to_string())?;
+        let titles: Vec<String> = report.document.data_sheets.iter().map(|ds| ds.title.clone()).collect();
+        let mut grid = report.document.data_sheets.first().map(extract_xlsx_preview_grid_from_sheet).unwrap_or_default();
+        if self.placement.transpose {
+            grid = curvebook_doc::transpose_cell_grid(&grid);
+        }
+        Ok((grid, titles))
+    }
+
+    /// Return emitted worksheet/block titles for `.xlsx` live preview feedback.
+    ///
+    /// # Errors
+    /// Returns a descriptive error string when workbook parsing fails.
+    pub fn preview_xlsx_sheet_titles(&self) -> Result<Vec<String>, String> {
+        self.preview_xlsx_grid_and_titles().map(|(_, titles)| titles)
+    }
+
+    /// Preview Stage 1–3 cells with strict delimited/workbook error propagation (`CB-301`).
+    ///
+    /// # Errors
+    /// Returns a descriptive error string when delimited parsing, budget limits, or workbook parsing fail.
+    pub fn try_preview_grid(&self, doc: Option<&ProjectDocument>) -> Result<Vec<Vec<Cell>>, String> {
+        let mut grid = match self.origin_kind {
+            ImportOriginKind::Clipboard | ImportOriginKind::ExternalDelimitedFile | ImportOriginKind::Reshape => {
+                let delim = if self.delimiter == '\0' { '\t' } else { self.delimiter };
+                let opts = CsvOptions {
+                    delimiter: delim,
+                    quote_char: '"',
+                    decimal_separator: self.decimal_separator,
+                    thousands_separator: None,
+                    header_rows: self.header_rows,
+                    has_row_titles: false,
+                    parse_asterisk_exclusions: self.filter.parse_asterisk_exclusions,
+                    missing_sentinels: Vec::new(),
+                };
+                let row_start_margin = self.filter.row_window.map_or(0, |(r0, _)| r0.min(1024));
+                let preview_rows = MAX_PREVIEW_PARSE_ROWS.saturating_add(self.header_rows.min(16)).saturating_add(row_start_margin);
+                let mut records = parse_delimited_records_bounded(&self.raw_text, &self.encoding, &opts, Some(preview_rows))?;
+                records.retain(|row| row.iter().any(|cell| !cell.trim().is_empty()));
+                let hdr_n = if self.header_rows > 1 && records.len() >= self.header_rows { self.header_rows } else { 0 };
+                let collapsed_header = records.get(..hdr_n).filter(|_| hdr_n > 1).map(collapse_merged_header_rows);
+                let raw_body_rows = records.get(hdr_n..).unwrap_or(&[]);
+                let body_rows =
+                    if raw_body_rows.len() > preview_rows { raw_body_rows.get(..preview_rows).unwrap_or(raw_body_rows) } else { raw_body_rows };
+                let (_, detected_thousands) = infer_number_separators(body_rows.iter().flatten().map(String::as_str), delim);
+                let thousands_sep = crate::i18n::effective_thousands_separator(self.decimal_separator, detected_thousands);
+                let mut out_rows = Vec::with_capacity(body_rows.len() + usize::from(collapsed_header.is_some()));
+                if let Some(hdr) = collapsed_header {
+                    out_rows.push(hdr.into_iter().map(Cell::text).collect());
+                }
+                for row in body_rows {
+                    out_rows.push(
+                        row.iter()
+                            .map(|tok| {
+                                Cell::parse_import_token_with_thousands(
+                                    tok,
+                                    self.decimal_separator,
+                                    thousands_sep,
+                                    self.filter.parse_asterisk_exclusions,
+                                )
+                            })
+                            .collect(),
+                    );
+                }
+                out_rows
+            }
+            ImportOriginKind::XlsxWorkbook => {
+                let (xgrid, _) = self.preview_xlsx_grid_and_titles()?;
+                return Ok(xgrid);
+            }
+            ImportOriginKind::InternalDataSheet => doc
+                .and_then(|d| self.source_sheet_id.as_ref().and_then(|id| d.data_sheet(id)))
+                .map(|ds| ds.extract_cell_grid(self.source_range))
+                .unwrap_or_default(),
+            ImportOriginKind::InternalResultSheet => Vec::new(),
+        };
+
+        if let Some((r0, r1)) = self.filter.row_window {
+            if r0 <= r1 && r0 < grid.len() {
+                let end = r1.min(grid.len() - 1);
+                grid = grid[r0..=end].to_vec();
+            } else {
+                grid.clear();
+            }
+        }
+        if let Some(rm) = &self.filter.row_match {
+            let target = rm.equals.trim();
+            let header_n = self.header_rows.min(grid.len());
+            let mut filtered = Vec::with_capacity(grid.len());
+            for (r_idx, mut row) in grid.into_iter().enumerate() {
+                if r_idx < header_n {
+                    if rm.drop_column && rm.column < row.len() {
+                        row.remove(rm.column);
+                    }
+                    filtered.push(row);
+                    continue;
+                }
+                let matched = row.get(rm.column).is_some_and(|cell| {
+                    let s = match &cell.value {
+                        CellValue::Empty => String::new(),
+                        CellValue::Number(v) => format!("{v}"),
+                        CellValue::Text(t) => t.clone(),
+                    };
+                    s.trim() == target
+                });
+                if matched {
+                    if rm.drop_column && rm.column < row.len() {
+                        row.remove(rm.column);
+                    }
+                    filtered.push(row);
+                }
+            }
+            grid = filtered;
+        }
+        if let Some((c0, c1)) = self.filter.col_window {
+            for row in &mut grid {
+                if c0 <= c1 && c0 < row.len() {
+                    let end = c1.min(row.len() - 1);
+                    *row = row[c0..=end].to_vec();
+                } else {
+                    row.clear();
+                }
+            }
+        }
+        if let Some(k) = self.filter.decimate_every_k
+            && k >= 1
+        {
+            grid = grid.into_iter().step_by(k).collect();
+        }
+        if self.placement.transpose {
+            grid = curvebook_doc::transpose_cell_grid(&grid);
+        }
+        Ok(grid)
+    }
+
+    /// Preview Stage 1–3 cells cleanly (honoring delimiter, decimal separator, `*` exclusion, and
+    /// `transpose`) without mutating the document. Returns an empty grid on parse/budget failure.
+    #[must_use]
+    pub fn preview_grid(&self, doc: Option<&ProjectDocument>) -> Vec<Vec<Cell>> {
+        self.try_preview_grid(doc).unwrap_or_default()
+    }
+
+    /// Evaluate the live preview table, warnings, and skipped-input summary using the exact same
+    /// parsers that [`commit_spreadsheet_import_preview`] executes.
+    #[must_use]
+    pub fn compute_preview(&self) -> SpreadsheetPreviewSnapshot {
+        if let Some(ref err) = self.load_error {
+            return SpreadsheetPreviewSnapshot { error: Some(err.clone()), ..SpreadsheetPreviewSnapshot::default() };
+        }
+        if !self.has_loaded_source() {
+            return SpreadsheetPreviewSnapshot::default();
+        }
+        match self.file_kind {
+            SpreadsheetFileKind::Xlsx => self.compute_xlsx_preview(),
+            SpreadsheetFileKind::Csv | SpreadsheetFileKind::Tsv => self.compute_delimited_preview(),
+        }
+    }
+
+    fn compute_xlsx_preview(&self) -> SpreadsheetPreviewSnapshot {
+        let selected_names = self.selected_xlsx_sheet_names();
+        if !self.xlsx_sheets.is_empty() && selected_names.is_empty() {
+            return SpreadsheetPreviewSnapshot {
+                error: Some(String::from("Select at least one worksheet to preview and import.")),
+                ..SpreadsheetPreviewSnapshot::default()
+            };
+        }
+
+        let trimmed_range = self.cell_range.trim();
+        let single_sheet = selected_names.len() <= 1;
+        let active_range = if !trimmed_range.is_empty() && single_sheet { Some(trimmed_range.to_owned()) } else { None };
+        let use_explicit_sheets = !self.xlsx_sheets.is_empty() && !self.all_eligible_xlsx_sheets_selected();
+        let opts = XlsxImportOptions {
+            sheet_names: use_explicit_sheets.then_some(selected_names.clone()),
+            sheet_indices: None,
+            has_header: self.header_rows > 0,
+            header_rows: self.header_rows,
+            has_row_titles: self.has_row_titles,
+            table_kind: self.target_kind,
+            subcolumn_mode: SubcolumnMode::Single,
+            include_hidden: self.include_hidden_sheets,
+            title: Some(self.default_title_stem()),
+            cell_range: active_range.clone(),
+            skip_rows: self.skip_rows,
+            fill_merged_cells: self.reshape.fill_merged_cells,
+            split_by_column: self.row_filter.split_by_column(),
+            row_match: self.row_filter.row_match(),
+            extract_preamble_info: self.extract_preamble_info,
+        };
+
+        let report = match import_xlsx_bytes_with_options(&self.raw_bytes_cache, &opts) {
+            Ok(rep) => rep,
+            Err(err) => {
+                return SpreadsheetPreviewSnapshot { error: Some(err.to_string()), ..SpreadsheetPreviewSnapshot::default() };
+            }
+        };
+
+        let mut skipped_notices = Vec::new();
+        if self.skip_rows > 0 {
+            skipped_notices.push(format!("Skipping {} leading row(s) before headers.", self.skip_rows));
+        }
+        if let Some(ref rng) = active_range {
+            skipped_notices.push(format!("Source range cropped to {rng}."));
+        } else if !trimmed_range.is_empty() && !single_sheet {
+            skipped_notices.push(String::from("Cell range applies only when one worksheet is selected."));
+        }
+        if !self.include_hidden_sheets && !use_explicit_sheets {
+            let hidden_count = self.xlsx_sheets.iter().filter(|s| s.hidden && !s.selected).count();
+            if hidden_count > 0 {
+                skipped_notices.push(format!("Skipping {hidden_count} hidden worksheet(s)."));
+            }
+        }
+        if self.row_filter.mode == SpreadsheetRowFilterMode::MatchColumnValue && !self.row_filter.match_equals.trim().is_empty() {
+            skipped_notices.push(format!(
+                "Keeping rows where column {} equals \"{}\".",
+                self.row_filter.column_index,
+                self.row_filter.match_equals.trim()
+            ));
+        }
+
+        let warnings: Vec<String> = report.warnings.iter().map(format_import_warning_line).collect();
+
+        let active_sheet_name = self.xlsx_sheets.get(self.active_preview_sheet_index).map(|s| s.name.as_str());
+        let preview_ds = active_sheet_name
+            .and_then(|name| report.document.data_sheets.iter().find(|ds| ds.title == name || ds.title.starts_with(&format!("{name} —"))))
+            .or_else(|| report.document.data_sheets.first());
+
+        let emitted_sheet_titles: Vec<String> = report.document.data_sheets.iter().map(|ds| ds.title.clone()).collect();
+        let preamble_entry_count: usize = report.document.info_sheets.iter().map(|info| info.constants.len()).sum();
+
+        let table = preview_ds.map(|ds| {
+            let mut tbl = datasheet_to_preview_table(ds, MAX_PREVIEW_ROWS, MAX_PREVIEW_COLS);
+            tbl.emitted_sheet_count = emitted_sheet_titles.len();
+            tbl.emitted_sheet_titles = emitted_sheet_titles;
+            tbl.preamble_entry_count = preamble_entry_count;
+            tbl
+        });
+
+        SpreadsheetPreviewSnapshot { table, warnings, skipped_notices, error: None }
+    }
+
+    fn compute_delimited_preview(&self) -> SpreadsheetPreviewSnapshot {
+        let prepared = match self.prepare_delimited_for_import() {
+            Ok(p) => p,
+            Err(err) => return SpreadsheetPreviewSnapshot { error: Some(err), ..SpreadsheetPreviewSnapshot::default() },
+        };
+
+        let multi = match import_csv_sheets_with_filter(
+            SheetId::new("preview"),
+            self.default_title_stem(),
+            &prepared.csv_text,
+            prepared.resolved_kind,
+            SubcolumnMode::Single,
+            &prepared.csv_opts,
+            &prepared.filter,
+            prepared.split_by_column,
+            prepared.extract_preamble_info,
+        ) {
+            Ok(res) => res,
+            Err(err) => return SpreadsheetPreviewSnapshot { error: Some(err.to_string()), ..SpreadsheetPreviewSnapshot::default() },
+        };
+
+        let warnings: Vec<String> = multi.warnings.iter().map(format_import_warning_line).collect();
+        let emitted_sheet_titles: Vec<String> = multi.sheets.iter().map(|ds| ds.title.clone()).collect();
+        let preamble_entry_count = multi.info_sheet.as_ref().map_or(0, |info| info.constants.len());
+
+        let mut skipped_notices = prepared.skipped_notices;
+        if let Some(ds) = multi.sheets.first()
+            && self.row_filter.mode == SpreadsheetRowFilterMode::MatchColumnValue
+            && !self.row_filter.match_equals.trim().is_empty()
+        {
+            let kept = ds.archetype.row_count();
+            skipped_notices.push(format!(
+                "Keeping {kept} row(s) where column {} equals \"{}\".",
+                self.row_filter.column_index,
+                self.row_filter.match_equals.trim()
+            ));
+        }
+
+        let table = multi.sheets.first().map(|ds| {
+            let mut tbl = datasheet_to_preview_table(ds, MAX_PREVIEW_ROWS, MAX_PREVIEW_COLS);
+            tbl.emitted_sheet_count = emitted_sheet_titles.len();
+            tbl.emitted_sheet_titles = emitted_sheet_titles;
+            tbl.preamble_entry_count = preamble_entry_count;
+            tbl
+        });
+
+        SpreadsheetPreviewSnapshot { table, warnings, skipped_notices, error: None }
+    }
+
+    /// Whether the current delimited configuration matches [`ImportLinkSpec`] semantics cleanly
+    /// (preview == unlinked == live-linked without silent divergence).
+    #[must_use]
+    pub fn supports_live_link(&self) -> bool {
+        let transpose_with_post_filter = self.reshape.kind == SpreadsheetReshapeKind::Transpose
+            && (self.row_filter.col_start.is_some()
+                || self.row_filter.col_end.is_some()
+                || self.row_filter.row_match().is_some()
+                || self.row_filter.decimate_every_k.is_some_and(|k| k > 1));
+        let row_match_and_decimate = self.row_filter.row_match().is_some() && self.row_filter.decimate_every_k.is_some_and(|k| k > 1);
+        !self.file_path.trim().is_empty()
+            && matches!(self.file_kind, SpreadsheetFileKind::Csv | SpreadsheetFileKind::Tsv)
+            && self.row_filter.split_by_column().is_none()
+            && self.reshape.kind != SpreadsheetReshapeKind::RowWrapBlock
+            && !self.reshape.skip_blank_rows
+            && !transpose_with_post_filter
+            && !row_match_and_decimate
+            && self.header_rows <= 1
+            && !self.has_row_titles
+            && !self.extract_preamble_info
+    }
+
+    /// Prepare delimited CSV/TSV text, filter spec, options, and resolved archetype used identically
+    /// by both [`Self::compute_preview`] and [`commit_spreadsheet_import_preview`].
+    ///
+    /// # Errors
+    /// Returns an error if options are contradictory (e.g. invalid row/column window or reshape).
+    pub fn prepare_delimited_for_import(&self) -> Result<PreparedDelimitedImport, String> {
+        let delim = if self.delimiter == '\0' { '\t' } else { self.delimiter };
+        let dec = if self.decimal_separator == ',' { ',' } else { '.' };
+        let mut csv_opts = match (delim, dec) {
+            ('\t', _) => CsvOptions::tsv(),
+            (';', ',') => CsvOptions::european_csv(),
+            _ => CsvOptions::csv(),
+        };
+        csv_opts.delimiter = delim;
+        csv_opts.decimal_separator = dec;
+        csv_opts.header_rows = self.header_rows;
+        csv_opts.has_row_titles = self.has_row_titles;
+        csv_opts.parse_asterisk_exclusions = self.row_filter.parse_asterisk_exclusions;
+
+        let raw_row_window = match (self.skip_rows > 0, self.row_filter.row_end) {
+            (false, None) => None,
+            (true, None) => Some((self.skip_rows, usize::MAX / 2)),
+            (_, Some(end)) => {
+                if end < self.skip_rows {
+                    return Err(format!("Last row ({end}) must be greater than or equal to skipped rows ({}).", self.skip_rows));
+                }
+                Some((self.skip_rows, end))
+            }
+        };
+
+        let mut skipped_notices = Vec::new();
+        let needs_text_transform = self.reshape.skip_blank_rows || self.reshape.kind != SpreadsheetReshapeKind::StandardGrid;
+
+        let (effective_text, row_window) = if needs_text_transform {
+            let mut records = parse_delimited_records(&self.raw_text, &csv_opts).map_err(|err| err.to_string())?;
+            let total_before = records.len();
+            if let Some(end) = self.row_filter.row_end {
+                records.truncate(end.saturating_add(1));
+            }
+            let skipped_leading = self.skip_rows.min(records.len());
+            if skipped_leading > 0 {
+                records.drain(..skipped_leading);
+                skipped_notices.push(format!("Skipping {skipped_leading} leading row(s) before headers."));
+            }
+            if self.reshape.skip_blank_rows {
+                let before_blank = records.len();
+                records.retain(|row| row.iter().any(|c| !c.trim().is_empty()));
+                let blank_removed = before_blank.saturating_sub(records.len());
+                if blank_removed > 0 {
+                    skipped_notices.push(format!("Skipped {blank_removed} blank row(s)."));
+                }
+            }
+            match self.reshape.kind {
+                SpreadsheetReshapeKind::StandardGrid => {}
+                SpreadsheetReshapeKind::Transpose => {
+                    records = transpose_string_matrix(&records);
+                    skipped_notices.push(String::from("Transposed rows and columns."));
+                }
+                SpreadsheetReshapeKind::RowWrapBlock => {
+                    let per_row = self.reshape.values_per_row.max(1);
+                    let flat: Vec<String> = records.into_iter().flatten().filter(|s| !s.trim().is_empty()).collect();
+                    records = flat.chunks(per_row).map(<[String]>::to_vec).collect();
+                    skipped_notices.push(format!("Wrapped values into {per_row} column(s) per row (from {total_before} raw rows)."));
+                }
+            }
+            (write_delimited_records(&records, &csv_opts), None)
+        } else {
+            if self.skip_rows > 0 {
+                skipped_notices.push(format!("Skipping {} leading row(s) before headers.", self.skip_rows));
+            }
+            (self.raw_text.clone(), raw_row_window)
+        };
+
+        if let Some(end) = self.row_filter.row_end {
+            skipped_notices.push(format!("Row range limited to rows {}..={}.", self.skip_rows + 1, end + 1));
+        }
+
+        let col_window = match (self.row_filter.col_start, self.row_filter.col_end) {
+            (None, None) => None,
+            (Some(s), Some(e)) => {
+                if e < s {
+                    return Err(format!("Last column ({e}) must be greater than or equal to first column ({s})."));
+                }
+                skipped_notices.push(format!("Column range limited to columns {s}..={e}."));
+                Some((s, e))
+            }
+            (Some(s), None) => {
+                skipped_notices.push(format!("Skipping first {s} column(s)."));
+                Some((s, usize::MAX / 2))
+            }
+            (None, Some(e)) => {
+                skipped_notices.push(format!("Column range limited to columns 0..={e}."));
+                Some((0, e))
+            }
+        };
+
+        let decimate_every_k = match self.row_filter.decimate_every_k {
+            Some(0) => return Err(String::from("Decimate step must be at least 1.")),
+            Some(1) | None => None,
+            Some(k) => {
+                skipped_notices.push(format!("Keeping every {k}th data row."));
+                Some(k)
+            }
+        };
+
+        let filter = ImportFilterSpec {
+            row_window,
+            col_window,
+            decimate_every_k,
+            unstack_group_column: None,
+            parse_asterisk_exclusions: self.row_filter.parse_asterisk_exclusions,
+            row_match: self.row_filter.row_match(),
+            ..ImportFilterSpec::default()
+        };
+        let raw_filter = ImportFilterSpec { row_window: raw_row_window, ..filter.clone() };
+
+        let resolved_kind = match self.target_kind {
+            Some(explicit) => explicit,
+            None => infer_delimited_table_kind(&effective_text, &csv_opts, &filter, self.row_filter.split_by_column()),
+        };
+
+        let can_use_disk_path = !needs_text_transform && !self.file_path.trim().is_empty();
+        Ok(PreparedDelimitedImport {
+            csv_text: effective_text,
+            use_disk_path: can_use_disk_path,
+            csv_opts,
+            filter,
+            raw_filter,
+            resolved_kind,
+            split_by_column: self.row_filter.split_by_column(),
+            extract_preamble_info: self.extract_preamble_info && !needs_text_transform,
+            skipped_notices,
+        })
+    }
+
+    /// Extract a numeric plate matrix (up to 96 or 384 wells) from the un-truncated parsed
+    /// source table so clicking **Open Plate Map Editor** under **More options** hands off
+    /// exact well coordinates without `MAX_PREVIEW_COLS` truncation or left-shifting (`DELTA-UI-2`).
+    #[must_use]
+    pub fn extract_plate_values_for_editor(&self) -> Option<(Vec<Option<f64>>, bool)> {
+        if !self.has_loaded_source() || self.load_error.is_some() {
+            return None;
+        }
+        let table = match self.file_kind {
+            SpreadsheetFileKind::Xlsx => {
+                let selected_names = self.selected_xlsx_sheet_names();
+                if !self.xlsx_sheets.is_empty() && selected_names.is_empty() {
+                    return None;
+                }
+                let trimmed_range = self.cell_range.trim();
+                let single_sheet = selected_names.len() <= 1;
+                let active_range = if !trimmed_range.is_empty() && single_sheet { Some(trimmed_range.to_owned()) } else { None };
+                let use_explicit_sheets = !self.xlsx_sheets.is_empty() && !self.all_eligible_xlsx_sheets_selected();
+                let opts = XlsxImportOptions {
+                    sheet_names: use_explicit_sheets.then_some(selected_names),
+                    sheet_indices: None,
+                    has_header: self.header_rows > 0,
+                    header_rows: self.header_rows,
+                    has_row_titles: self.has_row_titles,
+                    table_kind: self.target_kind,
+                    subcolumn_mode: SubcolumnMode::Single,
+                    include_hidden: self.include_hidden_sheets,
+                    title: Some(self.default_title_stem()),
+                    cell_range: active_range,
+                    skip_rows: self.skip_rows,
+                    fill_merged_cells: self.reshape.fill_merged_cells,
+                    split_by_column: self.row_filter.split_by_column(),
+                    row_match: self.row_filter.row_match(),
+                    extract_preamble_info: self.extract_preamble_info,
+                };
+                let report = import_xlsx_bytes_with_options(&self.raw_bytes_cache, &opts).ok()?;
+                let active_sheet_name = self.xlsx_sheets.get(self.active_preview_sheet_index).map(|s| s.name.as_str());
+                let ds = active_sheet_name
+                    .and_then(|name| report.document.data_sheets.iter().find(|ds| ds.title == name || ds.title.starts_with(&format!("{name} —"))))
+                    .or_else(|| report.document.data_sheets.first())?;
+                datasheet_to_preview_table(ds, usize::MAX, usize::MAX)
+            }
+            SpreadsheetFileKind::Csv | SpreadsheetFileKind::Tsv => {
+                let prepared = self.prepare_delimited_for_import().ok()?;
+                let multi = import_csv_sheets_with_filter(
+                    SheetId::new("plate-extract"),
+                    self.default_title_stem(),
+                    &prepared.csv_text,
+                    prepared.resolved_kind,
+                    SubcolumnMode::Single,
+                    &prepared.csv_opts,
+                    &prepared.filter,
+                    prepared.split_by_column,
+                    prepared.extract_preamble_info,
+                )
+                .ok()?;
+                let ds = multi.sheets.first()?;
+                datasheet_to_preview_table(ds, usize::MAX, usize::MAX)
+            }
+        };
+
+        let preset = LocalePreset::for_locale("en");
+        let has_rt_col = table.headers.first().is_some_and(|h| h == "Row Title");
+        let start_col = if has_rt_col {
+            1
+        } else {
+            let max_cols = table.rows.iter().map(Vec::len).max().unwrap_or(0);
+            let col0_all_non_numeric = max_cols > 1
+                && table.rows.iter().all(|r| r.first().is_none_or(|c| parse_plate_cell_opt(c, &preset).is_none()))
+                && table.rows.iter().any(|r| r.get(1..).is_some_and(|rest| rest.iter().any(|c| parse_plate_cell_opt(c, &preset).is_some())));
+            usize::from(col0_all_non_numeric)
+        };
+
+        let mut vals = Vec::new();
+        for row in &table.rows {
+            for cell in row.get(start_col..).unwrap_or(&[]) {
+                vals.push(parse_plate_cell_opt(cell, &preset));
+            }
+        }
+        if vals.iter().all(Option::is_none) {
+            return None;
+        }
+        let is_384 = vals.len() > 96;
+        let target_len = if is_384 { 384 } else { 96 };
+        vals.truncate(target_len);
+        vals.resize(target_len, None);
+        Some((vals, is_384))
+    }
+}
+
+fn is_english_thousands_grouped(t: &str) -> bool {
+    let s = t.strip_prefix(['+', '-']).unwrap_or(t);
+    let (mantissa, _exp) = s.split_once(['e', 'E']).unwrap_or((s, ""));
+    let (int_part, frac_part) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if !frac_part.is_empty() && !frac_part.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let mut groups = int_part.split(',');
+    let Some(first) = groups.next() else {
+        return false;
+    };
+    if first.is_empty() || first.len() > 3 || !first.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let mut saw_group = false;
+    for g in groups {
+        if g.len() != 3 || !g.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        saw_group = true;
+    }
+    saw_group
+}
+
+pub(super) fn parse_plate_cell_opt(raw: &str, preset: &LocalePreset) -> Option<f64> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if let Some(v) = parse_localized_number_input(t, preset).filter(|v| v.is_finite()) {
+        return Some(v);
+    }
+    if preset.decimal_separator == '.' && is_english_thousands_grouped(t) {
+        return t.replace(',', "").parse::<f64>().ok().filter(|v| v.is_finite());
+    }
+    if preset.decimal_separator == ',' && !t.contains(',') {
+        return t.parse::<f64>().ok().filter(|v| v.is_finite());
+    }
+    None
+}

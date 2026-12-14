@@ -43,11 +43,8 @@ pub(super) fn render_extract_and_rearrange_body(ui: &mut Ui, cx: &mut TransformM
     let from_edit = cx.from_edit;
     let tokens = cx.tokens;
     let locale = tokens.locale;
-    let state = &mut *cx.state;
-    let meta = &mut *cx.meta;
-    let intents = &mut *cx.intents;
     let mut draft_spec = cx.app.canvas_dialogs.edit_params.draft.clone();
-    let target_kind = state.extract.target_kind.unwrap_or_else(|| match draft_spec.as_ref().map(|d| &d.kind) {
+    let target_kind = cx.state.extract.target_kind.unwrap_or_else(|| match draft_spec.as_ref().map(|d| &d.kind) {
         Some(AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { target_archetype, .. })) => *target_archetype,
         _ => TableKind::Xy,
     });
@@ -57,84 +54,101 @@ pub(super) fn render_extract_and_rearrange_body(ui: &mut Ui, cx: &mut TransformM
             (0usize, "edit.tab.target_format", tr(locale, "transform.extract.tab.target_format")),
             (1, "edit.tab.data_arrangement", tr(locale, "transform.extract.tab.data_arrangement")),
         ] {
-            if modal_pill_with_val(tabs, tokens, meta, wid, "tab", lbl, (state.active_tab == idx, true)) {
-                state.active_tab = idx;
+            if modal_pill_with_val(tabs, tokens, cx.meta, wid, "tab", lbl, (cx.state.active_tab == idx, true)) {
+                cx.state.active_tab = idx;
             }
         }
     });
     widgets::divider(ui);
 
-    if state.active_tab == 0 {
+    if cx.state.active_tab == 0 {
         render_target_archetype_selector(
             ui,
-            TargetArchetypePickerCtx { tokens, meta, state, from_edit, draft_spec: &mut draft_spec, intents },
+            TargetArchetypePickerCtx { tokens, meta: cx.meta, state: cx.state, from_edit, draft_spec: &mut draft_spec, intents: cx.intents },
             target_kind,
         );
         ui.add_space(6.0);
         let prefix_lbl = tr(locale, "transform.extract.include_prefixes");
         let prefix_changed = modal_checkbox(
             ui,
-            meta,
+            cx.meta,
             "edit.transform.extract.include_prefixes",
             prefix_lbl,
-            &mut state.extract.include_prefixes,
+            &mut cx.state.extract.include_prefixes,
             &ControlEnablement::enabled(),
         )
         .changed();
         let complete_lbl = tr(locale, "transform.extract.complete_rows_only");
         let complete_changed = modal_checkbox(
             ui,
-            meta,
+            cx.meta,
             "edit.transform.extract.complete_rows_only",
             complete_lbl,
-            &mut state.extract.complete_rows_only,
+            &mut cx.state.extract.complete_rows_only,
             &ControlEnablement::enabled(),
         )
         .changed();
         if (prefix_changed || complete_changed) && from_edit {
-            push_extract_edit_draft(ds, state, target_kind, &mut draft_spec, intents);
+            push_extract_edit_draft(ds, cx.state, target_kind, &mut draft_spec, cx.intents);
         }
     } else if let Some(sheet) = ds
         && let TableArchetype::MultipleVariables(mv) = &sheet.archetype
         && supports_mv_role_pivot(Some(sheet), target_kind)
     {
-        render_mv_role_arrangement(ui, mv, ds, target_kind, state, tokens, meta, from_edit, &mut draft_spec, intents);
+        render_mv_role_arrangement(ui, cx, mv, target_kind, &mut draft_spec);
     } else {
-        render_fallback_column_checklist(ui, ds, target_kind, state, tokens, meta, from_edit, &mut draft_spec, intents);
+        render_fallback_column_checklist(ui, cx, target_kind, &mut draft_spec);
     }
 
     ui.add_space(6.0);
     let preview_res =
-        evaluate_extract_preview_and_validation_cached(ds, cx.app.document(), cx.app.mutation_seq(), draft_spec.as_ref(), state, target_kind);
+        evaluate_extract_preview_and_validation_cached(ds, cx.app.document(), cx.app.mutation_seq(), draft_spec.as_ref(), cx.state, target_kind);
     match &preview_res {
         Ok(Some(preview)) => {
-            state.validation_error = None;
-            render_mv_shape_preview_card(ui, tokens, meta, preview);
+            cx.state.validation_error = None;
+            render_mv_shape_preview_card(ui, tokens, cx.meta, preview);
         }
         Ok(None) => {
-            state.validation_error = None;
-            render_fallback_preview_card(ui, ds, state, tokens, meta, target_kind);
+            cx.state.validation_error = None;
+            render_fallback_preview_card(ui, ds, cx.state, tokens, cx.meta, target_kind);
         }
         Err(err) => {
-            state.validation_error = Some(err.clone());
-            render_unavailable_preview_card(ui, tokens, meta);
+            cx.state.validation_error = Some(err.clone());
+            render_unavailable_preview_card(ui, tokens, cx.meta);
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct RoleDropdownSpec<'a> {
+    slot: &'a str,
+    label: &'a str,
+    required: bool,
+    note: Option<&'a str>,
+}
+
+struct DropdownOptionRowSpec<'a> {
+    row_w: f32,
+    row_h: f32,
+    row_font: &'a FontId,
+    badge: Option<&'a str>,
+    title: &'a str,
+    opt_wid: &'a str,
+    is_selected: bool,
+}
+
 fn render_mv_role_arrangement(
     ui: &mut Ui,
+    cx: &mut TransformModalCtx<'_>,
     mv: &MultipleVariablesTable,
-    ds: Option<&DataSheet>,
     target_kind: TableKind,
-    state: &mut TransformModalsEguiState,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    from_edit: bool,
     draft_spec: &mut Option<AnalysisSpec>,
-    intents: &mut PendingUiIntents,
 ) {
+    let ds = cx.ds;
+    let from_edit = cx.from_edit;
+    let tokens = cx.tokens;
+    let state = &mut *cx.state;
+    let meta = &mut *cx.meta;
+    let intents = &mut *cx.intents;
     let locale = tokens.locale;
     ui.label(RichText::new(tr(locale, "transform.extract.arrangement_hint")).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
     ui.add_space(4.0);
@@ -144,17 +158,20 @@ fn render_mv_role_arrangement(
 
     match target_kind {
         TableKind::Xy => {
-            changed |=
-                render_role_dropdown(ui, tokens, meta, &vars, "x", tr(locale, "transform.extract.role.x"), true, None, &mut state.extract.roles.x);
             changed |= render_role_dropdown(
                 ui,
                 tokens,
                 meta,
                 &vars,
-                "response",
-                tr(locale, "transform.extract.role.response"),
-                true,
-                None,
+                RoleDropdownSpec { slot: "x", label: tr(locale, "transform.extract.role.x"), required: true, note: None },
+                &mut state.extract.roles.x,
+            );
+            changed |= render_role_dropdown(
+                ui,
+                tokens,
+                meta,
+                &vars,
+                RoleDropdownSpec { slot: "response", label: tr(locale, "transform.extract.role.response"), required: true, note: None },
                 &mut state.extract.roles.response,
             );
             changed |= render_role_dropdown(
@@ -162,10 +179,7 @@ fn render_mv_role_arrangement(
                 tokens,
                 meta,
                 &vars,
-                "group",
-                tr(locale, "transform.extract.role.group"),
-                false,
-                None,
+                RoleDropdownSpec { slot: "group", label: tr(locale, "transform.extract.role.group"), required: false, note: None },
                 &mut state.extract.roles.group,
             );
             changed |= render_role_dropdown(
@@ -173,10 +187,7 @@ fn render_mv_role_arrangement(
                 tokens,
                 meta,
                 &vars,
-                "replicate",
-                tr(locale, "transform.extract.role.replicate"),
-                false,
-                None,
+                RoleDropdownSpec { slot: "replicate", label: tr(locale, "transform.extract.role.replicate"), required: false, note: None },
                 &mut state.extract.roles.replicate,
             );
         }
@@ -186,10 +197,7 @@ fn render_mv_role_arrangement(
                 tokens,
                 meta,
                 &vars,
-                "group",
-                tr(locale, "transform.extract.role.group_factor"),
-                true,
-                None,
+                RoleDropdownSpec { slot: "group", label: tr(locale, "transform.extract.role.group_factor"), required: true, note: None },
                 &mut state.extract.roles.group,
             );
             changed |= render_role_dropdown(
@@ -197,10 +205,7 @@ fn render_mv_role_arrangement(
                 tokens,
                 meta,
                 &vars,
-                "response",
-                tr(locale, "transform.extract.role.response"),
-                true,
-                None,
+                RoleDropdownSpec { slot: "response", label: tr(locale, "transform.extract.role.response"), required: true, note: None },
                 &mut state.extract.roles.response,
             );
             changed |= render_role_dropdown(
@@ -208,10 +213,7 @@ fn render_mv_role_arrangement(
                 tokens,
                 meta,
                 &vars,
-                "subject",
-                tr(locale, "transform.extract.role.subject"),
-                false,
-                None,
+                RoleDropdownSpec { slot: "subject", label: tr(locale, "transform.extract.role.subject"), required: false, note: None },
                 &mut state.extract.roles.subject,
             );
         }
@@ -221,10 +223,7 @@ fn render_mv_role_arrangement(
                 tokens,
                 meta,
                 &vars,
-                "row_factor",
-                tr(locale, "transform.extract.role.row_factor"),
-                true,
-                None,
+                RoleDropdownSpec { slot: "row_factor", label: tr(locale, "transform.extract.role.row_factor"), required: true, note: None },
                 &mut state.extract.roles.row_factor,
             );
             changed |= render_role_dropdown(
@@ -232,10 +231,7 @@ fn render_mv_role_arrangement(
                 tokens,
                 meta,
                 &vars,
-                "column_factor",
-                tr(locale, "transform.extract.role.column_factor"),
-                true,
-                None,
+                RoleDropdownSpec { slot: "column_factor", label: tr(locale, "transform.extract.role.column_factor"), required: true, note: None },
                 &mut state.extract.roles.column_factor,
             );
             changed |= render_role_dropdown(
@@ -243,10 +239,7 @@ fn render_mv_role_arrangement(
                 tokens,
                 meta,
                 &vars,
-                "response",
-                tr(locale, "transform.extract.role.response"),
-                true,
-                None,
+                RoleDropdownSpec { slot: "response", label: tr(locale, "transform.extract.role.response"), required: true, note: None },
                 &mut state.extract.roles.response,
             );
             ui.add_space(2.0);
@@ -294,10 +287,7 @@ fn render_mv_role_arrangement(
                         tokens,
                         meta,
                         &vars,
-                        "subcol",
-                        tr(locale, "transform.extract.role.subcol"),
-                        false,
-                        None,
+                        RoleDropdownSpec { slot: "subcol", label: tr(locale, "transform.extract.role.subcol"), required: false, note: None },
                         &mut state.extract.roles.replicate,
                     );
                 }
@@ -307,10 +297,7 @@ fn render_mv_role_arrangement(
                         tokens,
                         meta,
                         &vars,
-                        "subcol",
-                        tr(locale, "transform.extract.role.subcol"),
-                        false,
-                        None,
+                        RoleDropdownSpec { slot: "subcol", label: tr(locale, "transform.extract.role.subcol"), required: false, note: None },
                         &mut state.extract.roles.subject,
                     );
                 }
@@ -322,10 +309,7 @@ fn render_mv_role_arrangement(
                 tokens,
                 meta,
                 &vars,
-                "row_factor",
-                tr(locale, "transform.extract.role.row_factor"),
-                true,
-                None,
+                RoleDropdownSpec { slot: "row_factor", label: tr(locale, "transform.extract.role.row_factor"), required: true, note: None },
                 &mut state.extract.roles.row_factor,
             );
             changed |= render_role_dropdown(
@@ -333,10 +317,7 @@ fn render_mv_role_arrangement(
                 tokens,
                 meta,
                 &vars,
-                "column_factor",
-                tr(locale, "transform.extract.role.column_factor"),
-                true,
-                None,
+                RoleDropdownSpec { slot: "column_factor", label: tr(locale, "transform.extract.role.column_factor"), required: true, note: None },
                 &mut state.extract.roles.column_factor,
             );
             changed |= render_role_dropdown(
@@ -344,10 +325,12 @@ fn render_mv_role_arrangement(
                 tokens,
                 meta,
                 &vars,
-                "response",
-                tr(locale, "transform.extract.role.count"),
-                false,
-                Some(tr(locale, "transform.extract.role.count_note")),
+                RoleDropdownSpec {
+                    slot: "response",
+                    label: tr(locale, "transform.extract.role.count"),
+                    required: false,
+                    note: Some(tr(locale, "transform.extract.role.count_note")),
+                },
                 &mut state.extract.roles.response,
             );
         }
@@ -359,18 +342,15 @@ fn render_mv_role_arrangement(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_role_dropdown(
     ui: &mut Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     vars: &[MvVarOption],
-    slot: &str,
-    label: &str,
-    required: bool,
-    note: Option<&str>,
+    spec: RoleDropdownSpec<'_>,
     current: &mut Option<ExtractColumnRef>,
 ) -> bool {
+    let RoleDropdownSpec { slot, label, required, note } = spec;
     let locale = tokens.locale;
     let cur_idx = resolve_ref_to_idx(vars, current.as_ref());
     let display_text = if let Some(v) = cur_idx.and_then(|idx| vars.iter().find(|var| var.index == idx)) {
@@ -412,7 +392,20 @@ fn render_role_dropdown(
                     let none_lbl = tr(locale, "transform.extract.option.none");
                     let is_sel = current.is_none();
                     let opt_wid = format!("edit.transform.extract.role.{slot}.opt.none");
-                    if render_dropdown_option_row(popup_ui, tokens, meta, row_w, row_h, &row_font, None, none_lbl, &opt_wid, is_sel) {
+                    if render_dropdown_option_row(
+                        popup_ui,
+                        tokens,
+                        meta,
+                        DropdownOptionRowSpec {
+                            row_w,
+                            row_h,
+                            row_font: &row_font,
+                            badge: None,
+                            title: none_lbl,
+                            opt_wid: &opt_wid,
+                            is_selected: is_sel,
+                        },
+                    ) {
                         *current = None;
                         changed = true;
                     }
@@ -420,7 +413,20 @@ fn render_role_dropdown(
                 for var in vars {
                     let is_sel = cur_idx == Some(var.index);
                     let opt_wid = format!("edit.transform.extract.role.{slot}.opt.{}", var.index);
-                    if render_dropdown_option_row(popup_ui, tokens, meta, row_w, row_h, &row_font, var.badge, &var.title, &opt_wid, is_sel) {
+                    if render_dropdown_option_row(
+                        popup_ui,
+                        tokens,
+                        meta,
+                        DropdownOptionRowSpec {
+                            row_w,
+                            row_h,
+                            row_font: &row_font,
+                            badge: var.badge,
+                            title: &var.title,
+                            opt_wid: &opt_wid,
+                            is_selected: is_sel,
+                        },
+                    ) {
                         *current = Some(var.col_ref.clone());
                         changed = true;
                     }
@@ -437,19 +443,8 @@ fn render_role_dropdown(
     changed
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_dropdown_option_row(
-    popup_ui: &mut Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    row_w: f32,
-    row_h: f32,
-    row_font: &FontId,
-    badge: Option<&str>,
-    title: &str,
-    opt_wid: &str,
-    is_selected: bool,
-) -> bool {
+fn render_dropdown_option_row(popup_ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: DropdownOptionRowSpec<'_>) -> bool {
+    let DropdownOptionRowSpec { row_w, row_h, row_font, badge, title, opt_wid, is_selected } = spec;
     let (row_rect, row_resp) = popup_ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::click());
     widgets::paint_hover_row(popup_ui, row_rect, CornerRadius::same(tokens.metrics.radius_md), row_resp.hovered(), is_selected, tokens);
 
@@ -518,18 +513,13 @@ fn rect_center_y_min_x(min_x: f32, center_y: f32, w: f32, h: f32) -> egui::Rect 
     egui::Rect::from_min_size(Pos2::new(min_x, center_y - h * 0.5), Vec2::new(w, h))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_fallback_column_checklist(
-    ui: &mut Ui,
-    ds: Option<&DataSheet>,
-    target_kind: TableKind,
-    state: &mut TransformModalsEguiState,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    from_edit: bool,
-    draft_spec: &mut Option<AnalysisSpec>,
-    intents: &mut PendingUiIntents,
-) {
+fn render_fallback_column_checklist(ui: &mut Ui, cx: &mut TransformModalCtx<'_>, target_kind: TableKind, draft_spec: &mut Option<AnalysisSpec>) {
+    let ds = cx.ds;
+    let from_edit = cx.from_edit;
+    let tokens = cx.tokens;
+    let state = &mut *cx.state;
+    let meta = &mut *cx.meta;
+    let intents = &mut *cx.intents;
     let locale = tokens.locale;
     ui.label(RichText::new(tr(locale, "transform.extract.checklist_hint")).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
     ui.add_space(4.0);
@@ -570,10 +560,7 @@ fn render_fallback_column_checklist(
                 tokens,
                 meta,
                 &vars,
-                "x",
-                tr(locale, "transform.extract.role.x"),
-                true,
-                None,
+                RoleDropdownSpec { slot: "x", label: tr(locale, "transform.extract.role.x"), required: true, note: None },
                 &mut state.extract.fallback_axis,
             );
         }

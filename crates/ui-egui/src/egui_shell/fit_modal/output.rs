@@ -9,8 +9,8 @@ use crate::modal_predicates::r9_pvalue_precision_spinner;
 
 use super::super::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec};
 use super::super::{FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
-use super::FitModalEguiState;
 use super::helpers::{edit_fit_draft, resolve_parameter_names, sync_summary_parameter_for_fit};
+use super::{FitModalEguiState, FitTabCtx};
 
 /// Confidence-interval and curve-band choices on the Output tab of the Nonlinear Curve Fitting modal (`R10.49`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -116,17 +116,17 @@ pub(super) fn count_output_advanced_modifications(spec: &curvebook_doc::Analysis
     count
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_fit_output_tab(
     ui: &mut Ui,
-    spec: &curvebook_doc::AnalysisSpec,
-    nl: &NonlinearFitSpec,
+    tab_ctx: &FitTabCtx<'_>,
     locale: &str,
     state: &mut FitModalEguiState,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let spec = tab_ctx.spec;
+    let nl = tab_ctx.nl;
     let m = tokens.metrics;
     super::super::ui_kit::settings_card(ui, tokens, Some("Confidence Intervals & Curve Bands"), |ui| {
         let mut form = FormCtx::modal(ui, tokens, meta);

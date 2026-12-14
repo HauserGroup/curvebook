@@ -1,0 +1,313 @@
+//! Import source lifecycle, bounded file loading, workbook inspection, and worksheet selection.
+
+use std::path::Path;
+
+use curvebook_doc::SheetId;
+use curvebook_engine::ExternalPathPolicy;
+use curvebook_format::{
+    CsvOptions, MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, XlsxImportOptions, decode_delimited_text_bytes, import_xlsx_bytes_with_options,
+    list_xlsx_sheets,
+};
+
+use crate::grid_view::total_flat_data_subcolumns;
+
+use super::preview_infer::{detect_delimited_header_rows, detect_xlsx_header_rows};
+use super::{ImportOriginKind, ImportState, ImportWizardStage, SpreadsheetFileKind, SpreadsheetImportDestination, XlsxSheetInfo};
+
+impl ImportState {
+    /// Bump revision after any state edit so cached preview snapshots refresh cleanly.
+    pub fn touch(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Open the 5-stage Import & Paste Special / Paste Link wizard.
+    pub fn open_wizard(&mut self, origin: ImportOriginKind, is_live_link: bool, target_sheet_id: Option<SheetId>, policy: ExternalPathPolicy) {
+        self.open = true;
+        self.origin_kind = origin;
+        self.is_live_link = is_live_link;
+        self.target_sheet_id = target_sheet_id;
+        self.path_policy = policy;
+        self.touch();
+    }
+
+    /// Close the 5-stage Import & Paste Special / Paste Link wizard.
+    pub fn close_wizard(&mut self) {
+        self.open = false;
+        self.release_raw_buffers();
+    }
+
+    /// Drop the (potentially multi-megabyte) raw file buffers once the wizard is committed or cancelled.
+    pub fn release_raw_buffers(&mut self) {
+        self.raw_text = String::new();
+        self.raw_bytes_cache = Vec::new();
+    }
+
+    /// Return `true` when spreadsheet bytes or delimited text are loaded and ready to preview.
+    #[must_use]
+    pub fn has_loaded_source(&self) -> bool {
+        match self.file_kind {
+            SpreadsheetFileKind::Xlsx => !self.raw_bytes_cache.is_empty(),
+            SpreadsheetFileKind::Csv | SpreadsheetFileKind::Tsv => !self.raw_text.is_empty(),
+        }
+    }
+
+    /// Reset to an empty file preview waiting for the user to choose or enter a spreadsheet path.
+    pub fn open_empty(&mut self, policy: &ExternalPathPolicy, project_has_content: bool) {
+        let next_rev = self.revision.wrapping_add(1);
+        *self = Self {
+            delimiter: ',',
+            path_policy: policy.clone(),
+            project_has_content,
+            destination: SpreadsheetImportDestination::AddToCurrentProject,
+            link_id: String::new(),
+            revision: next_rev,
+            ..Self::default()
+        };
+    }
+
+    /// Load a `.xlsx`, `.csv`, or `.tsv` file from `path` under `policy`, auto-detecting format,
+    /// worksheets, delimiter/decimal separators, and headers.
+    ///
+    /// # Errors
+    /// Returns an error string when the extension is unsupported, the path violates `policy`,
+    /// or the file cannot be read or decoded.
+    pub fn load_from_path(&mut self, path: &str, policy: &ExternalPathPolicy, project_has_content: bool) -> Result<(), String> {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Err(String::from("Enter or choose a .xlsx, .csv, or .tsv file path."));
+        }
+        let path_ref = Path::new(trimmed);
+        let kind = SpreadsheetFileKind::from_path(path_ref)
+            .ok_or_else(|| format!("Unsupported spreadsheet format for `{trimmed}` (expected .xlsx, .csv, or .tsv)."))?;
+        let max_bytes = match kind {
+            SpreadsheetFileKind::Xlsx => MAX_ARCHIVE_FILE_BYTES,
+            SpreadsheetFileKind::Csv | SpreadsheetFileKind::Tsv => MAX_CSV_FILE_BYTES,
+        };
+        let bytes = read_file_bytes_with_policy(trimmed, policy, max_bytes, "spreadsheet")?;
+        let file_name = path_ref.file_name().and_then(|n| n.to_str()).unwrap_or(trimmed).to_owned();
+
+        let next_rev = self.revision.wrapping_add(1);
+        let mut next = Self {
+            origin_kind: if kind == SpreadsheetFileKind::Xlsx { ImportOriginKind::XlsxWorkbook } else { ImportOriginKind::ExternalDelimitedFile },
+            file_path: trimmed.to_owned(),
+            file_name,
+            file_kind: kind,
+            delimiter: ',',
+            path_policy: policy.clone(),
+            project_has_content,
+            destination: SpreadsheetImportDestination::AddToCurrentProject,
+            link_id: String::new(),
+            revision: next_rev,
+            ..Self::default()
+        };
+
+        match kind {
+            SpreadsheetFileKind::Xlsx => {
+                let infos = list_xlsx_sheets(&bytes).map_err(|err| format!("Could not read workbook `{}`: {err}", next.file_name))?;
+                let any_visible = infos.iter().any(|s| !matches!(s.state.as_deref(), Some("hidden" | "veryHidden")));
+                next.xlsx_sheets = infos
+                    .into_iter()
+                    .map(|s| {
+                        let hidden = matches!(s.state.as_deref(), Some("hidden" | "veryHidden"));
+                        XlsxSheetInfo { index: s.index, name: s.name, rows: 0, cols: 0, hidden, selected: if any_visible { !hidden } else { true } }
+                    })
+                    .collect();
+                next.active_preview_sheet_index = next.xlsx_sheets.iter().position(|s| s.selected).unwrap_or(0);
+                next.raw_bytes_cache = bytes;
+                next.xlsx_loaded_from_path = true;
+                let detected_hdr = detect_xlsx_header_rows(&next.raw_bytes_cache, next.active_preview_sheet_index);
+                next.header_rows = detected_hdr;
+                next.detected_header_rows = detected_hdr;
+            }
+            SpreadsheetFileKind::Csv | SpreadsheetFileKind::Tsv => {
+                let fmt_id = if kind == SpreadsheetFileKind::Tsv { "tsv" } else { "csv" };
+                let text = decode_delimited_text_bytes(&bytes, fmt_id).map_err(|err| format!("Could not decode `{}`: {err}", next.file_name))?;
+                let detected = if kind == SpreadsheetFileKind::Tsv { CsvOptions::detect_tsv(&text) } else { CsvOptions::detect(&text) };
+                next.delimiter = detected.delimiter;
+                next.decimal_separator = detected.decimal_separator;
+                let detected_hdr = detect_delimited_header_rows(&text, &detected);
+                next.header_rows = detected_hdr;
+                next.detected_header_rows = detected_hdr;
+                next.raw_text = text;
+            }
+        }
+
+        *self = next;
+        Ok(())
+    }
+
+    /// Load `.xlsx` workbook bytes into the state, enumerating worksheets and selecting visible
+    /// sheets by default (`R17.1`).
+    ///
+    /// # Errors
+    /// Returns a descriptive error string when the payload exceeds archive limits or fails to parse.
+    pub fn load_xlsx_bytes(&mut self, bytes: &[u8]) -> Result<usize, String> {
+        if bytes.len() > MAX_ARCHIVE_FILE_BYTES {
+            let msg = format!("workbook payload ({} bytes) exceeds {MAX_ARCHIVE_FILE_BYTES} byte limit", bytes.len());
+            self.load_error = Some(msg.clone());
+            return Err(msg);
+        }
+        let infos = list_xlsx_sheets(bytes).map_err(|err| {
+            let msg = err.to_string();
+            self.load_error = Some(msg.clone());
+            msg
+        })?;
+        let preview_report = import_xlsx_bytes_with_options(
+            bytes,
+            &XlsxImportOptions { include_hidden: true, has_header: true, header_rows: self.header_rows.max(1), ..XlsxImportOptions::default() },
+        )
+        .ok();
+        let any_visible = infos.iter().any(|s| s.state.as_deref() != Some("hidden") && s.state.as_deref() != Some("veryHidden"));
+        let sheets: Vec<XlsxSheetInfo> = infos
+            .into_iter()
+            .enumerate()
+            .map(|(pos, info)| {
+                let hidden = matches!(info.state.as_deref(), Some("hidden" | "veryHidden"));
+                let (rows, cols) = preview_report
+                    .as_ref()
+                    .and_then(|rep| rep.document.data_sheets.iter().find(|ds| ds.title == info.name).or_else(|| rep.document.data_sheets.get(pos)))
+                    .map_or((0, 0), |ds| (ds.archetype.row_count(), total_flat_data_subcolumns(&ds.archetype)));
+                XlsxSheetInfo { index: info.index, name: info.name, rows, cols, hidden, selected: !any_visible || !hidden }
+            })
+            .collect();
+        let count = sheets.len();
+        self.raw_bytes_cache = bytes.to_vec();
+        self.xlsx_loaded_from_path = false;
+        self.xlsx_sheets = sheets;
+        self.active_preview_sheet_index = self.xlsx_sheets.iter().position(|s| s.selected).unwrap_or(0);
+        self.load_error = None;
+        self.file_kind = SpreadsheetFileKind::Xlsx;
+        self.origin_kind = ImportOriginKind::XlsxWorkbook;
+        self.touch();
+        Ok(count)
+    }
+
+    /// Read `.xlsx` workbook bytes from [`Self::file_path`] under an explicit [`ExternalPathPolicy`].
+    ///
+    /// # Errors
+    /// Returns a descriptive error string when the path is empty, disallowed by `policy`,
+    /// or unreadable.
+    pub fn load_xlsx_from_path_str_with_policy(&mut self, policy: &ExternalPathPolicy) -> Result<usize, String> {
+        let raw_path = self.file_path.trim().to_owned();
+        if raw_path.is_empty() {
+            let msg = String::from("enter an .xlsx file path first");
+            self.load_error = Some(msg.clone());
+            return Err(msg);
+        }
+        let bytes = read_file_bytes_with_policy(&raw_path, policy, MAX_ARCHIVE_FILE_BYTES, "workbook").inspect_err(|msg| {
+            self.load_error = Some(msg.clone());
+        })?;
+        let count = self.load_xlsx_bytes(&bytes)?;
+        self.xlsx_loaded_from_path = true;
+        Ok(count)
+    }
+
+    /// Read `.xlsx` workbook bytes from [`Self::file_path`] under [`Self::path_policy`].
+    ///
+    /// # Errors
+    /// Returns a descriptive error string when the path is empty, invalid, disallowed by
+    /// [`Self::path_policy`], or unreadable.
+    pub fn load_xlsx_from_path_str(&mut self) -> Result<usize, String> {
+        let policy = self.path_policy.clone();
+        self.load_xlsx_from_path_str_with_policy(&policy)
+    }
+
+    /// Return the list of currently selected `.xlsx` worksheet names.
+    #[must_use]
+    pub fn selected_xlsx_sheet_names(&self) -> Vec<String> {
+        self.xlsx_sheets.iter().filter(|s| s.selected).map(|s| s.name.clone()).collect()
+    }
+
+    /// Return `true` when all eligible worksheets are selected (default for multi-sheet `.xlsx`).
+    #[must_use]
+    pub fn all_eligible_xlsx_sheets_selected(&self) -> bool {
+        if self.xlsx_sheets.is_empty() {
+            return false;
+        }
+        let any_visible = self.xlsx_sheets.iter().any(|s| !s.hidden);
+        self.xlsx_sheets.iter().all(|s| {
+            let eligible = self.include_hidden_sheets || !any_visible || !s.hidden;
+            s.selected == eligible
+        })
+    }
+
+    /// Select a single `.xlsx` worksheet and focus the live preview on it.
+    pub fn select_single_worksheet(&mut self, idx: usize) {
+        if idx >= self.xlsx_sheets.len() {
+            return;
+        }
+        for (i, sheet) in self.xlsx_sheets.iter_mut().enumerate() {
+            sheet.selected = i == idx;
+        }
+        self.active_preview_sheet_index = idx;
+        self.detected_header_rows = detect_xlsx_header_rows(&self.raw_bytes_cache, idx);
+        self.touch();
+    }
+
+    /// Select all visible (or all, when `include_hidden_sheets`) `.xlsx` worksheets.
+    pub fn select_all_eligible_worksheets(&mut self) {
+        let any_visible = self.xlsx_sheets.iter().any(|s| !s.hidden);
+        for sheet in &mut self.xlsx_sheets {
+            sheet.selected = self.include_hidden_sheets || !any_visible || !sheet.hidden;
+        }
+        if let Some(first_sel) = self.xlsx_sheets.iter().position(|s| s.selected) {
+            self.active_preview_sheet_index = first_sel;
+        }
+        self.touch();
+    }
+
+    /// Toggle one worksheet's inclusion in multi-sheet import, keeping the active preview valid.
+    pub fn toggle_worksheet_selected(&mut self, idx: usize) {
+        if let Some(sheet) = self.xlsx_sheets.get_mut(idx) {
+            sheet.selected = !sheet.selected;
+            if sheet.selected {
+                self.active_preview_sheet_index = idx;
+            } else if self.active_preview_sheet_index == idx
+                && let Some(first_sel) = self.xlsx_sheets.iter().position(|s| s.selected)
+            {
+                self.active_preview_sheet_index = first_sel;
+            }
+            self.touch();
+        }
+    }
+
+    /// Default title stem derived from `file_name` / `file_path`.
+    #[must_use]
+    pub fn default_title_stem(&self) -> String {
+        let src = if !self.file_name.trim().is_empty() { self.file_name.as_str() } else { self.file_path.as_str() };
+        Path::new(src).file_stem().and_then(|s| s.to_str()).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Imported Data").to_owned()
+    }
+
+    /// Advance to the next wizard stage (`Source -> Filter -> Placement -> Provenance`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn next_stage(&mut self) {
+        self.stage = match self.stage {
+            ImportWizardStage::Source => ImportWizardStage::Filter,
+            ImportWizardStage::Filter => ImportWizardStage::Placement,
+            ImportWizardStage::Placement | ImportWizardStage::Provenance => ImportWizardStage::Provenance,
+        };
+    }
+}
+
+/// Shared bounded file reader enforcing [`ExternalPathPolicy`] across all import entrypoints.
+pub(crate) fn read_file_bytes_with_policy(
+    raw_path: &str,
+    policy: &ExternalPathPolicy,
+    max_bytes: usize,
+    kind_label: &str,
+) -> Result<Vec<u8>, String> {
+    if raw_path.contains('\0') {
+        return Err(format!("{kind_label} path contains an invalid NUL byte"));
+    }
+    match policy {
+        ExternalPathPolicy::Unconstrained => curvebook_platform::fs::read_regular_file_bytes(std::path::Path::new(raw_path), max_bytes)
+            .map_err(|err| format!("failed to read {kind_label} `{raw_path}`: {err}")),
+        ExternalPathPolicy::RejectExternal => Err(format!("external filesystem reads are disabled by path policy for `{raw_path}`")),
+        ExternalPathPolicy::Workdir(guard) => guard.read_regular_file_bytes(raw_path, max_bytes).map_err(|err| match err {
+            curvebook_platform::PlatformError::PathEscape { .. } => {
+                format!("{kind_label} `{raw_path}` blocked by workdir policy: {err}")
+            }
+            other => format!("failed to read {kind_label} `{raw_path}`: {other}"),
+        }),
+    }
+}

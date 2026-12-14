@@ -12,7 +12,7 @@ use crate::egui_shell::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpe
 use crate::egui_shell::stat_anova_modal::column_titles_for_draft;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
-use super::helpers::{Wave4ModalShell, render_modal_action_button, show_wave4_modal};
+use super::helpers::{ModalActionButtonSpec, Wave4ModalHost, Wave4ModalShell, render_modal_action_button, show_wave4_modal};
 use super::{StatsModalFrameReport, StatsModalsEguiState};
 
 // ============================================================================
@@ -58,10 +58,26 @@ fn render_r9_footer(
     intents: &mut PendingUiIntents,
 ) {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if render_modal_action_button(ui, tokens, meta, "modal.ok", tr(locale, "btn.ok"), true, false, ok_en) {
+        if render_modal_action_button(
+            ui,
+            tokens,
+            meta,
+            ModalActionButtonSpec { widget_id: "modal.ok", label: tr(locale, "btn.ok"), primary: true, selected: false, enablement: ok_en },
+        ) {
             intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
         }
-        if render_modal_action_button(ui, tokens, meta, "modal.cancel", tr(locale, "btn.cancel"), false, false, &ControlEnablement::enabled()) {
+        if render_modal_action_button(
+            ui,
+            tokens,
+            meta,
+            ModalActionButtonSpec {
+                widget_id: "modal.cancel",
+                label: tr(locale, "btn.cancel"),
+                primary: false,
+                selected: false,
+                enablement: &ControlEnablement::enabled(),
+            },
+        ) {
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         }
     });
@@ -88,11 +104,7 @@ fn render_randomize_groups_modal(
     let ok_en = evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
     let mut dummy = ();
     let capture = show_wave4_modal(
-        ctx,
-        tokens,
-        meta,
-        intents,
-        &mut dummy,
+        Wave4ModalHost { ctx, tokens, meta, intents, state: &mut dummy },
         Wave4ModalShell {
             widget_id: "dialog.randomize_groups",
             title: tr(locale, "w6.view.modal.randomize_groups"),
@@ -203,11 +215,7 @@ fn render_random_sample_modal(
 
     let mut dummy = ();
     let capture = show_wave4_modal(
-        ctx,
-        tokens,
-        meta,
-        intents,
-        &mut dummy,
+        Wave4ModalHost { ctx, tokens, meta, intents, state: &mut dummy },
         Wave4ModalShell {
             widget_id: "dialog.random_sample_rows",
             title: tr(locale, "cmd.table.randomSampleRows"),
@@ -333,11 +341,7 @@ fn render_simulate_dist_modal(
 
     let mut dummy = ();
     let capture = show_wave4_modal(
-        ctx,
-        tokens,
-        meta,
-        intents,
-        &mut dummy,
+        Wave4ModalHost { ctx, tokens, meta, intents, state: &mut dummy },
         Wave4ModalShell {
             widget_id: "dialog.simulate_distributions",
             title: tr(locale, "cmd.table.simulateDistributions"),

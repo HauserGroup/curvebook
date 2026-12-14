@@ -15,7 +15,8 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, StatParamsIntent, To
 use super::StatsModalsEguiState;
 use super::helpers::render_dataset_checklist;
 use super::linear_regression::{
-    NumericBounds, NumericInputSpec, render_linear_numeric_input, render_numeric_field_errors, render_optional_numeric_input,
+    NumericBounds, NumericInputSpec, OptionalNumericInputSpec, render_linear_numeric_input, render_numeric_field_errors,
+    render_optional_numeric_input,
 };
 
 pub(super) fn render_curve_calculus_design(
@@ -379,11 +380,13 @@ pub(super) fn render_area_under_curve_design(
             row,
             state,
             &app.locale_preset,
-            ("edit_auc_x_min", sid),
-            "edit.auc.x_min",
-            tr(locale, "auc.x_min"),
-            "auto",
-            auc.x_min,
+            OptionalNumericInputSpec {
+                salt: ("edit_auc_x_min", sid),
+                widget_id: "edit.auc.x_min",
+                label: tr(locale, "auc.x_min"),
+                hint: "auto",
+                current: auc.x_min,
+            },
         ) {
             edit_analysis_draft(spec, intents, |kind| {
                 if let AnalysisKind::AreaUnderCurve(a) = kind {
@@ -395,11 +398,13 @@ pub(super) fn render_area_under_curve_design(
             row,
             state,
             &app.locale_preset,
-            ("edit_auc_x_max", sid),
-            "edit.auc.x_max",
-            tr(locale, "auc.x_max"),
-            "auto",
-            auc.x_max,
+            OptionalNumericInputSpec {
+                salt: ("edit_auc_x_max", sid),
+                widget_id: "edit.auc.x_max",
+                label: tr(locale, "auc.x_max"),
+                hint: "auto",
+                current: auc.x_max,
+            },
         ) {
             edit_analysis_draft(spec, intents, |kind| {
                 if let AnalysisKind::AreaUnderCurve(a) = kind {

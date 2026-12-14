@@ -20,7 +20,9 @@ use crate::egui_shell::stat_anova_modal::{ClippedTextSpec, column_titles_for_dra
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 use super::StatsModalsEguiState;
-use super::helpers::{Wave4ModalShell, render_modal_action_button, resolve_source_data_sheet, show_wave4_modal};
+use super::helpers::{
+    ModalActionButtonSpec, Wave4ModalHost, Wave4ModalShell, render_modal_action_button, resolve_source_data_sheet, show_wave4_modal,
+};
 
 // ============================================================================
 // 1. Analyze... Entry Picker, DuplicatePrompt, ChangeDataAnalyzed (§8.7)
@@ -67,11 +69,7 @@ pub fn render_analyze_sheet_modal(
     let banner_text = az.validation_error().unwrap_or(subtitle);
 
     let capture = show_wave4_modal(
-        ctx,
-        tokens,
-        meta,
-        intents,
-        state,
+        Wave4ModalHost { ctx, tokens, meta, intents, state },
         Wave4ModalShell {
             widget_id: "dialog.analyze_sheet",
             title: tr(locale, "w6.view.modal.analyze_data"),
@@ -165,8 +163,18 @@ pub fn render_analyze_sheet_modal(
                     None,
                 );
 
-                if render_modal_action_button(row.ui, tokens, row.meta, "analyze.search.clear", "Clear", false, false, &ControlEnablement::enabled())
-                {
+                if render_modal_action_button(
+                    row.ui,
+                    tokens,
+                    row.meta,
+                    ModalActionButtonSpec {
+                        widget_id: "analyze.search.clear",
+                        label: "Clear",
+                        primary: false,
+                        selected: false,
+                        enablement: &ControlEnablement::enabled(),
+                    },
+                ) {
                     state.analyze_query_draft.clear();
                     state.analyze_focus_requested = true;
                     intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::ClearSearch));
@@ -178,7 +186,8 @@ pub fn render_analyze_sheet_modal(
             if narrow {
                 render_analyze_entries_pane(ui, app, az, locale, tokens, meta, intents);
                 ui.add_space(tokens.metrics.space_md);
-                render_analyze_datasets_pane(ui, app, state, az, locale, tokens, meta, intents);
+                let mut form = FormCtx::modal(ui, tokens, meta);
+                render_analyze_datasets_pane(&mut form, app, state, az, locale, intents);
             } else {
                 let left_w = (avail_w * 0.52).max(240.0);
                 let right_w = (avail_w - left_w - tokens.metrics.space_lg).max(180.0);
@@ -190,7 +199,8 @@ pub fn render_analyze_sheet_modal(
                     ui.add_space(tokens.metrics.space_lg);
                     ui.allocate_ui_with_layout(Vec2::new(right_w, ui.available_height()), egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.set_width(right_w);
-                        render_analyze_datasets_pane(ui, app, state, az, locale, tokens, meta, intents);
+                        let mut form = FormCtx::modal(ui, tokens, meta);
+                        render_analyze_datasets_pane(&mut form, app, state, az, locale, intents);
                     });
                 });
             }
@@ -198,18 +208,31 @@ pub fn render_analyze_sheet_modal(
         |ui, _state, meta, intents| {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if render_modal_action_button(ui, tokens, meta, "modal.ok", tr(locale, "btn.ok"), true, false, &ok_en) {
+                    if render_modal_action_button(
+                        ui,
+                        tokens,
+                        meta,
+                        ModalActionButtonSpec {
+                            widget_id: "modal.ok",
+                            label: tr(locale, "btn.ok"),
+                            primary: true,
+                            selected: false,
+                            enablement: &ok_en,
+                        },
+                    ) {
                         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
                     }
                     if render_modal_action_button(
                         ui,
                         tokens,
                         meta,
-                        "modal.cancel",
-                        tr(locale, "btn.cancel"),
-                        false,
-                        false,
-                        &ControlEnablement::enabled(),
+                        ModalActionButtonSpec {
+                            widget_id: "modal.cancel",
+                            label: tr(locale, "btn.cancel"),
+                            primary: false,
+                            selected: false,
+                            enablement: &ControlEnablement::enabled(),
+                        },
                     ) {
                         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
                     }
@@ -495,18 +518,15 @@ fn summarize_source_column_roles(doc: &ProjectDocument, az: &AnalyzeDialogState)
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_analyze_datasets_pane(
-    ui: &mut Ui,
+    form: &mut FormCtx<'_>,
     app: &UiApp,
     state: &mut StatsModalsEguiState,
     az: &AnalyzeDialogState,
     locale: &str,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let mut form = FormCtx::modal(ui, tokens, meta);
+    let tokens = form.tokens;
     let en = ControlEnablement::enabled();
     let is_pca_or_pcr = matches!(az.selected_entry_id.as_deref(), Some("stats.pca" | "stats.pcr" | "pca" | "pcr"));
     let mut synced_pca_preds = az.mv_corr.pca_predictors.clone();
@@ -669,7 +689,7 @@ fn render_analyze_datasets_pane(
         }
     }
 
-    render_analyze_entry_specific_options(&mut form, app, state, az, locale, intents);
+    render_analyze_entry_specific_options(form, app, state, az, locale, intents);
 }
 
 fn render_analyze_dose_response_scale_section(
@@ -771,11 +791,13 @@ fn render_analyze_log_x_scale_warning(
                     ui,
                     tokens,
                     form.meta,
-                    switch_wid,
-                    &format!("Switch to {name}"),
-                    false,
-                    false,
-                    &ControlEnablement::enabled(),
+                    ModalActionButtonSpec {
+                        widget_id: switch_wid,
+                        label: &format!("Switch to {name}"),
+                        primary: false,
+                        selected: false,
+                        enablement: &ControlEnablement::enabled(),
+                    },
                 ) {
                     intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetEquationId { equation_id: alt_id.clone() }));
                 }
@@ -987,11 +1009,7 @@ pub fn render_duplicate_analysis_modal(
     let doc = app.document();
 
     let capture = show_wave4_modal(
-        ctx,
-        tokens,
-        meta,
-        intents,
-        state,
+        Wave4ModalHost { ctx, tokens, meta, intents, state },
         Wave4ModalShell {
             widget_id: "dialog.duplicate_analysis",
             title: tr(locale, "w6.view.modal.analysis_already_exists"),
@@ -1035,11 +1053,32 @@ pub fn render_duplicate_analysis_modal(
         },
         |ui, _state, meta, intents| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if render_modal_action_button(ui, tokens, meta, "modal.ok", tr(locale, "btn.ok"), true, false, &ControlEnablement::enabled()) {
+                if render_modal_action_button(
+                    ui,
+                    tokens,
+                    meta,
+                    ModalActionButtonSpec {
+                        widget_id: "modal.ok",
+                        label: tr(locale, "btn.ok"),
+                        primary: true,
+                        selected: false,
+                        enablement: &ControlEnablement::enabled(),
+                    },
+                ) {
                     intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
                 }
-                if render_modal_action_button(ui, tokens, meta, "modal.cancel", tr(locale, "btn.cancel"), false, false, &ControlEnablement::enabled())
-                {
+                if render_modal_action_button(
+                    ui,
+                    tokens,
+                    meta,
+                    ModalActionButtonSpec {
+                        widget_id: "modal.cancel",
+                        label: tr(locale, "btn.cancel"),
+                        primary: false,
+                        selected: false,
+                        enablement: &ControlEnablement::enabled(),
+                    },
+                ) {
                     intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
                 }
             });
@@ -1078,11 +1117,7 @@ pub fn render_change_data_analyzed_modal(
     let locale = normalize_locale(&app.locale);
 
     let capture = show_wave4_modal(
-        ctx,
-        tokens,
-        meta,
-        intents,
-        state,
+        Wave4ModalHost { ctx, tokens, meta, intents, state },
         Wave4ModalShell {
             widget_id: "dialog.change_data_analyzed",
             title: tr(locale, "btn.change_data_analyzed"),
@@ -1161,11 +1196,26 @@ pub fn render_change_data_analyzed_modal(
         },
         |ui, _state, meta, intents| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if render_modal_action_button(ui, tokens, meta, "modal.ok", tr(locale, "btn.ok"), true, false, &ok_en) {
+                if render_modal_action_button(
+                    ui,
+                    tokens,
+                    meta,
+                    ModalActionButtonSpec { widget_id: "modal.ok", label: tr(locale, "btn.ok"), primary: true, selected: false, enablement: &ok_en },
+                ) {
                     intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
                 }
-                if render_modal_action_button(ui, tokens, meta, "modal.cancel", tr(locale, "btn.cancel"), false, false, &ControlEnablement::enabled())
-                {
+                if render_modal_action_button(
+                    ui,
+                    tokens,
+                    meta,
+                    ModalActionButtonSpec {
+                        widget_id: "modal.cancel",
+                        label: tr(locale, "btn.cancel"),
+                        primary: false,
+                        selected: false,
+                        enablement: &ControlEnablement::enabled(),
+                    },
+                ) {
                     intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
                 }
             });

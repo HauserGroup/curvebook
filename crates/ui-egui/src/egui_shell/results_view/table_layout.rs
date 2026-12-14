@@ -167,23 +167,40 @@ pub(super) const fn is_numeric_or_ci_cell(cell: &ResultCell) -> bool {
     matches!(cell, ResultCell::Number { .. } | ResultCell::PValue { .. } | ResultCell::Integer(_) | ResultCell::ConfidenceInterval { .. })
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct TableLayoutInput<'a> {
+    pub(super) app: &'a UiApp,
+    pub(super) rs: &'a ResultSheet,
+    pub(super) active_tab_idx: usize,
+    pub(super) tab: &'a ResultTab,
+    pub(super) is_survival_summary: bool,
+    pub(super) num_cols: usize,
+    pub(super) avail_w: f32,
+    pub(super) vis_row_start: usize,
+    pub(super) tokens: &'a Tokens,
+    pub(super) manual_col_widths: &'a BTreeMap<(SheetId, usize, usize), f32>,
+    pub(super) manual_row_stub_width: Option<f32>,
+    pub(super) manual_col_widths_rev: u64,
+}
+
 pub(super) fn compute_or_reuse_table_layout(
     ui: &egui::Ui,
-    app: &UiApp,
-    rs: &ResultSheet,
-    active_tab_idx: usize,
-    tab: &ResultTab,
-    is_survival_summary: bool,
-    num_cols: usize,
-    avail_w: f32,
-    vis_row_start: usize,
-    tokens: &Tokens,
+    input: &TableLayoutInput<'_>,
     observed_numeric_widths: &mut Option<ObservedNumericColWidths>,
-    manual_col_widths: &BTreeMap<(SheetId, usize, usize), f32>,
-    manual_row_stub_width: Option<f32>,
-    manual_col_widths_rev: u64,
 ) -> (f32, Vec<f32>, Vec<f32>, f32, f32) {
+    let TableLayoutInput {
+        app,
+        rs,
+        active_tab_idx,
+        tab,
+        is_survival_summary,
+        num_cols,
+        avail_w,
+        vis_row_start,
+        tokens,
+        manual_col_widths,
+        manual_row_stub_width,
+        manual_col_widths_rev,
+    } = *input;
     let avail_w_q = (avail_w * 2.0).round() as i32;
     let vis_bucket = vis_row_start / 64;
     let font_size_q = (tokens.metrics.font_ui_body_pt * 10.0).round() as i32;

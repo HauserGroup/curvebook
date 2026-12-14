@@ -13,7 +13,7 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, UiIntent, widgets};
 use crate::i18n::tr;
 
 use super::super::helpers::{
-    MediaControlsSpec, StudioButtonSpec, StudioChipOption, StudioSegmentedOption, StudioSwitchPatchSpec, StudioTextInputSpec,
+    MediaControlsSpec, StudioButtonSpec, StudioChipOption, StudioCtx, StudioSegmentedOption, StudioSwitchPatchSpec, StudioTextInputSpec,
     render_canvas_media_buttons, studio_chip_wrap_row, studio_disclosure_button, studio_full_button, studio_segmented_patch_row,
     studio_switch_patch_row, studio_text_input,
 };
@@ -76,8 +76,7 @@ pub(super) fn render_legends_tab(
     let pos_tip = tr(locale, "studio.tip.legend_pos");
     studio_chip_wrap_row(
         ui,
-        tokens,
-        meta,
+        &mut StudioCtx::new(tokens, meta),
         120.0,
         true,
         Some("graph.setSpec"),
@@ -274,8 +273,7 @@ pub(super) fn render_annotations_tab(
     ];
     studio_segmented_patch_row(
         ui,
-        tokens,
-        meta,
+        &mut StudioCtx::new(tokens, meta),
         &pw_opts,
         Some(gs.spec.pairwise_display_mode),
         Some(tr(locale, "studio.tip.pairwise_mode")),
@@ -422,8 +420,7 @@ fn render_annotations_advanced_section(
         ];
         studio_segmented_patch_row(
             ui,
-            tokens,
-            meta,
+            &mut StudioCtx::new(tokens, meta),
             &eq_opts,
             Some(active_mode),
             Some(tr(locale, "studio.tip.eq_display_mode")),
@@ -467,8 +464,7 @@ pub(super) fn render_canvas_tab(
     ];
     studio_segmented_patch_row(
         ui,
-        tokens,
-        meta,
+        &mut StudioCtx::new(tokens, meta),
         &fill_opts,
         Some(gs.spec.paper_fill),
         Some(tr(locale, "studio.tip.paper_bg")),
@@ -483,8 +479,7 @@ pub(super) fn render_canvas_tab(
     let preset_tip = tr(locale, "studio.tip.canvas_preset");
     studio_chip_wrap_row(
         ui,
-        tokens,
-        meta,
+        &mut StudioCtx::new(tokens, meta),
         104.0,
         false,
         Some("graph.applyCanvasPreset"),

@@ -1,0 +1,376 @@
+//! Estimation-plot and Volcano-plot inspector controls in the `Data` tab.
+
+use curvebook_doc::{EstimationComparisonMode, EstimationEffectSize, GraphSheet, MAX_VOLCANO_AUTO_LABELS, VolcanoLabelMode, VolcanoLabelRank};
+use curvebook_math::SafeClamp;
+use serde_json::json;
+
+use crate::UiApp;
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, widgets};
+use crate::i18n::tr;
+
+use super::super::super::helpers::{
+    StudioCtx, StudioDropdownOption, StudioEditCtx, StudioMenuPatchSpec, StudioSegmentedOption, StudioSpinnerKind, StudioSpinnerRowSpec,
+    StudioSwitchPatchSpec, studio_menu_patch_row, studio_segmented_patch_row, studio_spec_spinner_row, studio_switch_patch_row,
+};
+use super::super::super::{TrailingStudioContext, TrailingStudioEguiState};
+use super::super::GraphInspectorPopup;
+
+fn estimation_effect_label(locale: &str, effect: EstimationEffectSize) -> &'static str {
+    match effect {
+        EstimationEffectSize::MeanDifference => tr(locale, "inspector.graph.estimation_effect_size.mean_difference"),
+        EstimationEffectSize::MedianDifference => tr(locale, "inspector.graph.estimation_effect_size.median_difference"),
+        EstimationEffectSize::HedgesG => tr(locale, "inspector.graph.estimation_effect_size.hedges_g"),
+        EstimationEffectSize::CliffsDelta => tr(locale, "inspector.graph.estimation_effect_size.cliffs_delta"),
+    }
+}
+
+fn estimation_comparison_label(locale: &str, mode: EstimationComparisonMode) -> &'static str {
+    match mode {
+        EstimationComparisonMode::Auto => tr(locale, "inspector.graph.estimation_comparison_mode.auto"),
+        EstimationComparisonMode::SharedControl => tr(locale, "inspector.graph.estimation_comparison_mode.shared_control"),
+        EstimationComparisonMode::PairedRepeated => tr(locale, "inspector.graph.estimation_comparison_mode.paired_repeated"),
+        EstimationComparisonMode::AdjacentPairs => tr(locale, "inspector.graph.estimation_comparison_mode.adjacent_pairs"),
+    }
+}
+
+pub(super) fn render_estimation_plot_controls(
+    ui: &mut egui::Ui,
+    gs: &GraphSheet,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let gap = tokens.metrics.space_xs;
+    let est = &gs.spec.estimation;
+
+    widgets::subheader_name(ui, tr(locale, "inspector.graph.estimation_title"));
+    ui.add_space(gap);
+
+    let eff_options = [
+        ("inspector.graph.estimation_effect_size.mean_difference", EstimationEffectSize::MeanDifference),
+        ("inspector.graph.estimation_effect_size.median_difference", EstimationEffectSize::MedianDifference),
+        ("inspector.graph.estimation_effect_size.hedges_g", EstimationEffectSize::HedgesG),
+        ("inspector.graph.estimation_effect_size.cliffs_delta", EstimationEffectSize::CliffsDelta),
+    ]
+    .map(|(wid, eff)| StudioDropdownOption {
+        widget_id: wid,
+        label: estimation_effect_label(locale, eff),
+        selected: est.effect_size == eff,
+        value: eff,
+    });
+    studio_menu_patch_row(
+        ui,
+        &mut StudioCtx::new(tokens, meta),
+        &mut state.graph_inspector.active_popup,
+        &StudioMenuPatchSpec {
+            popup_tag: GraphInspectorPopup::EstimationEffectSize,
+            popup_id: egui::Id::unique(("inspector_graph_est_eff_popup", gs.id.as_str())),
+            popup_widget_id: "popup.inspector.graph.estimation_effect_size",
+            popup_title: tr(locale, "inspector.graph.estimation_effect_size"),
+            widget_id: "inspector.graph.estimation_effect_size",
+            label: tr(locale, "inspector.graph.estimation_effect_size"),
+            value_text: estimation_effect_label(locale, est.effect_size),
+            is_mixed: false,
+            tooltip: tr(locale, "inspector.graph.estimation_effect_size"),
+            swatch: None,
+            enabled: ctx_in.enabled,
+            command_id: Some("graph.setSpec"),
+        },
+        &eff_options,
+        |picked| {
+            let mut next = *est;
+            next.effect_size = picked;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "estimation": next }));
+        },
+    );
+
+    ui.add_space(gap);
+    let mode_options = [
+        ("inspector.graph.estimation_comparison_mode.auto", EstimationComparisonMode::Auto),
+        ("inspector.graph.estimation_comparison_mode.shared_control", EstimationComparisonMode::SharedControl),
+        ("inspector.graph.estimation_comparison_mode.paired_repeated", EstimationComparisonMode::PairedRepeated),
+        ("inspector.graph.estimation_comparison_mode.adjacent_pairs", EstimationComparisonMode::AdjacentPairs),
+    ]
+    .map(|(wid, mode)| StudioDropdownOption {
+        widget_id: wid,
+        label: estimation_comparison_label(locale, mode),
+        selected: est.comparison_mode == mode,
+        value: mode,
+    });
+    studio_menu_patch_row(
+        ui,
+        &mut StudioCtx::new(tokens, meta),
+        &mut state.graph_inspector.active_popup,
+        &StudioMenuPatchSpec {
+            popup_tag: GraphInspectorPopup::EstimationComparisonMode,
+            popup_id: egui::Id::unique(("inspector_graph_est_mode_popup", gs.id.as_str())),
+            popup_widget_id: "popup.inspector.graph.estimation_comparison_mode",
+            popup_title: tr(locale, "inspector.graph.estimation_comparison_mode"),
+            widget_id: "inspector.graph.estimation_comparison_mode",
+            label: tr(locale, "inspector.graph.estimation_comparison_mode"),
+            value_text: estimation_comparison_label(locale, est.comparison_mode),
+            is_mixed: false,
+            tooltip: tr(locale, "inspector.graph.estimation_comparison_mode"),
+            swatch: None,
+            enabled: ctx_in.enabled,
+            command_id: Some("graph.setSpec"),
+        },
+        &mode_options,
+        |picked| {
+            let mut next = *est;
+            next.comparison_mode = picked;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "estimation": next }));
+        },
+    );
+
+    ui.add_space(gap);
+    studio_switch_patch_row(
+        ui,
+        tokens,
+        meta,
+        &StudioSwitchPatchSpec::new(
+            "inspector.graph.estimation_show_bootstrap",
+            tr(locale, "inspector.graph.estimation_show_bootstrap"),
+            est.show_bootstrap_curve,
+            ctx_in.enabled,
+        ),
+        |next_show| {
+            let mut next = *est;
+            next.show_bootstrap_curve = next_show;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "estimation": next }));
+        },
+    );
+
+    let paired_checked = est.paired_lines;
+    ui.add_space(gap);
+    studio_switch_patch_row(
+        ui,
+        tokens,
+        meta,
+        &StudioSwitchPatchSpec::new(
+            "inspector.graph.estimation_paired_lines",
+            tr(locale, "inspector.graph.estimation_paired_lines"),
+            paired_checked,
+            ctx_in.enabled,
+        ),
+        |next_paired| {
+            let mut next = *est;
+            next.paired_lines = next_paired;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "estimation": next, "estimation_paired_lines": next_paired }));
+        },
+    );
+}
+
+pub(super) fn render_volcano_controls(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    gs: &GraphSheet,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let gap = tokens.metrics.space_xs;
+    let cur_vol = state.overlay_volcano(&gs.id, &gs.spec.volcano);
+
+    widgets::subheader_name(ui, tr(locale, "inspector.graph.volcano_title"));
+    ui.add_space(gap);
+
+    let p_cur = cur_vol.p_threshold.unwrap_or(0.05).clamp_or_lo(0.0001, 0.5);
+    studio_spec_spinner_row(
+        ui,
+        &mut StudioEditCtx::new(app, tokens, meta, state, intents),
+        &gs.id,
+        &StudioSpinnerRowSpec {
+            widget_id: "inspector.graph.volcano_p_threshold",
+            label: tr(locale, "inspector.graph.volcano_p_threshold"),
+            command_id: Some("graph.setSpec"),
+            field: "volcano_p_threshold",
+            value: p_cur,
+            min: 0.0001,
+            max: 0.5,
+            step: 0.005,
+            enabled: ctx_in.enabled,
+            kind: StudioSpinnerKind::Numeric { decimals: 4 },
+        },
+        |st| &mut st.graph_inspector.volcano_p_spinner,
+        |val| val.clamp_or_lo(0.0001, 0.5),
+        |_, val, intents| {
+            let mut next = cur_vol.clone();
+            next.p_threshold = Some(val);
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
+        },
+    );
+
+    ui.add_space(gap);
+    let fc_cur = cur_vol.fc_upper.or_else(|| cur_vol.fc_lower.map(f64::abs)).unwrap_or(1.0).clamp_or_lo(0.0, 10.0);
+    studio_spec_spinner_row(
+        ui,
+        &mut StudioEditCtx::new(app, tokens, meta, state, intents),
+        &gs.id,
+        &StudioSpinnerRowSpec {
+            widget_id: "inspector.graph.volcano_fc_cutoff",
+            label: tr(locale, "inspector.graph.volcano_fc_cutoff"),
+            command_id: Some("graph.setSpec"),
+            field: "volcano_fc_cutoff",
+            value: fc_cur,
+            min: 0.0,
+            max: 10.0,
+            step: 0.1,
+            enabled: ctx_in.enabled,
+            kind: StudioSpinnerKind::Numeric { decimals: 2 },
+        },
+        |st| &mut st.graph_inspector.volcano_fc_spinner,
+        |val| val.clamp_or_lo(0.0, 10.0),
+        |_, mag, intents| {
+            let mut next = cur_vol.clone();
+            if mag <= 1e-9 {
+                next.fc_lower = None;
+                next.fc_upper = None;
+            } else {
+                next.fc_lower = Some(-mag);
+                next.fc_upper = Some(mag);
+            }
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
+        },
+    );
+
+    ui.add_space(gap);
+    widgets::dim_name(ui, tr(locale, "inspector.graph.volcano_label_mode"));
+    ui.add_space(gap);
+    let label_modes = [
+        StudioSegmentedOption::new(
+            "inspector.graph.volcano_label_mode.none",
+            tr(locale, "inspector.graph.volcano_label_mode.none"),
+            VolcanoLabelMode::None,
+        ),
+        StudioSegmentedOption::new(
+            "inspector.graph.volcano_label_mode.top_n",
+            tr(locale, "inspector.graph.volcano_label_mode.top_n"),
+            VolcanoLabelMode::TopN,
+        ),
+        StudioSegmentedOption::new(
+            "inspector.graph.volcano_label_mode.pinned_only",
+            tr(locale, "inspector.graph.volcano_label_mode.pinned_only"),
+            VolcanoLabelMode::PinnedOnly,
+        ),
+    ];
+    studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &label_modes, Some(cur_vol.label_mode), None, ctx_in.enabled, |mode| {
+        let mut next = cur_vol.clone();
+        next.label_mode = mode;
+        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
+    });
+
+    if cur_vol.label_mode == VolcanoLabelMode::TopN {
+        ui.add_space(gap);
+        let top_n_cur = f64::from(cur_vol.top_n_labels.min(MAX_VOLCANO_AUTO_LABELS));
+        studio_spec_spinner_row(
+            ui,
+            &mut StudioEditCtx::new(app, tokens, meta, state, intents),
+            &gs.id,
+            &StudioSpinnerRowSpec {
+                widget_id: "inspector.graph.volcano_top_n",
+                label: tr(locale, "inspector.graph.volcano_top_n"),
+                command_id: Some("graph.setSpec"),
+                field: "volcano_top_n",
+                value: top_n_cur,
+                min: 0.0,
+                max: f64::from(MAX_VOLCANO_AUTO_LABELS),
+                step: 1.0,
+                enabled: ctx_in.enabled,
+                kind: StudioSpinnerKind::Numeric { decimals: 0 },
+            },
+            |st| &mut st.graph_inspector.volcano_top_n_spinner,
+            |val| val.round().clamp_or_lo(0.0, f64::from(MAX_VOLCANO_AUTO_LABELS)),
+            |_, val, intents| {
+                let mut next = cur_vol.clone();
+                next.top_n_labels = val as u16;
+                intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
+            },
+        );
+
+        ui.add_space(gap);
+        widgets::dim_name(ui, tr(locale, "inspector.graph.volcano_label_rank"));
+        ui.add_space(gap);
+        let rank_modes = [
+            StudioSegmentedOption::new(
+                "inspector.graph.volcano_label_rank.combined",
+                tr(locale, "inspector.graph.volcano_label_rank.combined"),
+                VolcanoLabelRank::Combined,
+            ),
+            StudioSegmentedOption::new(
+                "inspector.graph.volcano_label_rank.significance",
+                tr(locale, "inspector.graph.volcano_label_rank.significance"),
+                VolcanoLabelRank::Significance,
+            ),
+            StudioSegmentedOption::new(
+                "inspector.graph.volcano_label_rank.effect_size",
+                tr(locale, "inspector.graph.volcano_label_rank.effect_size"),
+                VolcanoLabelRank::EffectSize,
+            ),
+        ];
+        studio_segmented_patch_row(
+            ui,
+            &mut StudioCtx::new(tokens, meta),
+            &rank_modes,
+            Some(cur_vol.label_rank_by),
+            None,
+            ctx_in.enabled,
+            |rank_by| {
+                let mut next = cur_vol.clone();
+                next.label_rank_by = rank_by;
+                intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
+            },
+        );
+    }
+
+    ui.add_space(gap);
+    let ns_alpha_cur = f64::from(cur_vol.ns_alpha).clamp_or_lo(0.05, 1.0);
+    studio_spec_spinner_row(
+        ui,
+        &mut StudioEditCtx::new(app, tokens, meta, state, intents),
+        &gs.id,
+        &StudioSpinnerRowSpec {
+            widget_id: "inspector.graph.volcano_ns_alpha",
+            label: tr(locale, "inspector.graph.volcano_ns_alpha"),
+            command_id: Some("graph.setSpec"),
+            field: "volcano_ns_alpha",
+            value: ns_alpha_cur,
+            min: 0.05,
+            max: 1.0,
+            step: 0.05,
+            enabled: ctx_in.enabled,
+            kind: StudioSpinnerKind::Numeric { decimals: 2 },
+        },
+        |st| &mut st.graph_inspector.volcano_ns_alpha_spinner,
+        |val| val.clamp_or_lo(0.05, 1.0),
+        |_, val, intents| {
+            let mut next = cur_vol.clone();
+            next.ns_alpha = val as f32;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
+        },
+    );
+
+    ui.add_space(gap);
+    studio_switch_patch_row(
+        ui,
+        tokens,
+        meta,
+        &StudioSwitchPatchSpec::new(
+            "inspector.graph.volcano_show_hit_counts",
+            tr(locale, "inspector.graph.volcano_show_hit_counts"),
+            cur_vol.show_hit_counts,
+            ctx_in.enabled,
+        ),
+        |next_hit| {
+            let mut next = cur_vol;
+            next.show_hit_counts = next_hit;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
+        },
+    );
+}

@@ -23,8 +23,8 @@ use super::StatsModalsEguiState;
 use super::contingency::{ContingencyDesignCtx, render_contingency_design};
 use super::factorial_mv::{MultivariateDesignCtx, render_factorial_anova_design, render_multivariate_design_controls};
 use super::helpers::{
-    Wave4ModalShell, contingency_method_label, df_method_label, method_reference_text, multiplicity_short_label, render_cov_structure_picker,
-    render_df_method_picker, render_formula_bar, resolve_source_data_sheet, show_wave4_modal,
+    Wave4ModalHost, Wave4ModalShell, contingency_method_label, df_method_label, method_reference_text, multiplicity_short_label,
+    render_cov_structure_picker, render_df_method_picker, render_formula_bar, resolve_source_data_sheet, show_wave4_modal,
 };
 use super::model_formula::{build_live_symbolic_formula, render_stat_mv_data_tab, render_survival_design};
 use super::nested_row_t::render_misc_stats_design;
@@ -690,11 +690,7 @@ pub fn render_stat_params_modal(
     let compact_footer = (ctx.content_rect().width() - 48.0).min(756.0) < 640.0;
 
     let mut report = show_wave4_modal(
-        ctx,
-        tokens,
-        meta,
-        intents,
-        state,
+        Wave4ModalHost { ctx, tokens, meta, intents, state },
         Wave4ModalShell {
             widget_id: "dialog.edit_analysis_parameters",
             title: &header_title,

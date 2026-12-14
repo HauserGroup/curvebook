@@ -16,7 +16,8 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
 use super::StatsModalsEguiState;
 use super::helpers::render_dataset_checklist;
 use super::linear_regression::{
-    NumericBounds, NumericInputSpec, render_linear_numeric_input, render_numeric_field_errors, render_optional_numeric_input,
+    NumericBounds, NumericInputSpec, OptionalNumericInputSpec, render_linear_numeric_input, render_numeric_field_errors,
+    render_optional_numeric_input,
 };
 
 pub(super) fn render_descriptive_design(
@@ -337,11 +338,13 @@ pub(super) fn render_frequency_distribution_design(
             row,
             state,
             &app.locale_preset,
-            ("edit_freq_first_center", sid),
-            "edit.freq.first_bin_center",
-            tr(locale, "freq.first_bin_center"),
-            "auto",
-            fd.first_bin_center,
+            OptionalNumericInputSpec {
+                salt: ("edit_freq_first_center", sid),
+                widget_id: "edit.freq.first_bin_center",
+                label: tr(locale, "freq.first_bin_center"),
+                hint: "auto",
+                current: fd.first_bin_center,
+            },
         ) {
             edit_analysis_draft(spec, intents, |kind| {
                 if let AnalysisKind::FrequencyDistribution(f) = kind {
@@ -353,11 +356,13 @@ pub(super) fn render_frequency_distribution_design(
             row,
             state,
             &app.locale_preset,
-            ("edit_freq_last_center", sid),
-            "edit.freq.last_bin_center",
-            tr(locale, "freq.last_bin_center"),
-            "auto",
-            fd.last_bin_center,
+            OptionalNumericInputSpec {
+                salt: ("edit_freq_last_center", sid),
+                widget_id: "edit.freq.last_bin_center",
+                label: tr(locale, "freq.last_bin_center"),
+                hint: "auto",
+                current: fd.last_bin_center,
+            },
         ) {
             edit_analysis_draft(spec, intents, |kind| {
                 if let AnalysisKind::FrequencyDistribution(f) = kind {

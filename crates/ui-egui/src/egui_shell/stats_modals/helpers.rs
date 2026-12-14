@@ -29,16 +29,20 @@ pub(in crate::egui_shell) struct Wave4ModalShell<'a> {
     pub(in crate::egui_shell) footer_reserve_pt: f32,
 }
 
+/// Host context passed to [`show_wave4_modal`].
+pub(in crate::egui_shell) struct Wave4ModalHost<'a, S> {
+    pub(in crate::egui_shell) ctx: &'a Context,
+    pub(in crate::egui_shell) tokens: &'a Tokens,
+    pub(in crate::egui_shell) meta: &'a mut FrameInspectMeta,
+    pub(in crate::egui_shell) intents: &'a mut PendingUiIntents,
+    pub(in crate::egui_shell) state: &'a mut S,
+}
+
 /// Render a centered, responsive Wave 4 `egui::Modal` shell with pinned header/footer,
 /// `VisibleWhenNeeded` vertical scrollbar gutter (zero `Role::ScrollBar` overlap),
 /// `ZLayer::ModalBackdrop` capture, and `FrameInspectMeta` registration.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::egui_shell) fn show_wave4_modal<S, H, B, F>(
-    ctx: &Context,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-    state: &mut S,
+    host: Wave4ModalHost<'_, S>,
     cfg: Wave4ModalShell<'_>,
     header_extra: H,
     body_fn: B,
@@ -49,6 +53,7 @@ where
     B: FnOnce(&mut Ui, &mut S, f32, f32, &mut FrameInspectMeta, &mut PendingUiIntents),
     F: FnOnce(&mut Ui, &mut S, &mut FrameInspectMeta, &mut PendingUiIntents),
 {
+    let Wave4ModalHost { ctx, tokens, meta, intents, state } = host;
     let screen = ctx.content_rect();
     let modal_w = (screen.width() - 24.0).clamp_or_lo(280.0, cfg.max_width_pt);
     let modal_h = (screen.height() - 24.0).clamp_or_lo(240.0, cfg.max_height_pt);
@@ -96,23 +101,27 @@ where
     out.capture
 }
 
+/// Configuration for [`render_modal_action_button`].
+pub(in crate::egui_shell) struct ModalActionButtonSpec<'a> {
+    pub(in crate::egui_shell) widget_id: &'a str,
+    pub(in crate::egui_shell) label: &'a str,
+    pub(in crate::egui_shell) primary: bool,
+    pub(in crate::egui_shell) selected: bool,
+    pub(in crate::egui_shell) enablement: &'a ControlEnablement,
+}
+
 /// Shared modal button renderer supporting primary styling, truncation tooltips, and disabled reasons.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::egui_shell) fn render_modal_action_button(
     ui: &mut Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
-    widget_id: &str,
-    label: &str,
-    primary: bool,
-    selected: bool,
-    enablement: &ControlEnablement,
+    spec: ModalActionButtonSpec<'_>,
 ) -> bool {
-    let min_w: f32 = if primary { 92.0 } else { 66.0 };
+    let min_w: f32 = if spec.primary { 92.0 } else { 66.0 };
     let max_w = (ui.available_width() - 4.0).max(48.0);
-    let role = if primary {
+    let role = if spec.primary {
         ButtonRole::Primary
-    } else if selected {
+    } else if spec.selected {
         ButtonRole::Toggle
     } else {
         ButtonRole::Secondary
@@ -123,16 +132,16 @@ pub(in crate::egui_shell) fn render_modal_action_button(
         Some(meta),
         role,
         ButtonSpec {
-            widget_id,
+            widget_id: spec.widget_id,
             width: ButtonWidth::FitText { min_w, max_w, pad_x: 18.0 },
             height: 25.0,
             font_size: 11.5,
-            selected,
-            enabled: enablement.enabled,
-            disabled_reason: enablement.disabled_reason.as_deref(),
+            selected: spec.selected,
+            enabled: spec.enablement.enabled,
+            disabled_reason: spec.enablement.disabled_reason.as_deref(),
             z_layer: ZLayer::ModalDialog,
             skip_offscreen: true,
-            ..ButtonSpec::new(label)
+            ..ButtonSpec::new(spec.label)
         },
     );
     clicked

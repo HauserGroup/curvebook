@@ -10,7 +10,7 @@ use crate::modal_predicates::ControlEnablement;
 use crate::egui_shell::form_ctx::{FormCtx, SegmentItem};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
-use super::helpers::{Wave4ModalShell, render_modal_action_button, show_wave4_modal};
+use super::helpers::{ModalActionButtonSpec, Wave4ModalHost, Wave4ModalShell, render_modal_action_button, show_wave4_modal};
 use crate::egui_shell::inspect_bridge::ModalCaptureReport;
 
 /// Render `ActiveDialog::ResultViewer` when explicitly requested.
@@ -32,11 +32,7 @@ pub fn render_result_viewer_modal(
 
     let mut dummy = ();
     let capture = show_wave4_modal(
-        ctx,
-        tokens,
-        meta,
-        intents,
-        &mut dummy,
+        Wave4ModalHost { ctx, tokens, meta, intents, state: &mut dummy },
         Wave4ModalShell {
             widget_id: "dialog.result_viewer",
             title: &title,
@@ -105,11 +101,32 @@ pub fn render_result_viewer_modal(
         },
         |ui, _state, meta, intents| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if render_modal_action_button(ui, tokens, meta, "modal.ok", tr(locale, "btn.ok"), true, false, &ControlEnablement::enabled()) {
+                if render_modal_action_button(
+                    ui,
+                    tokens,
+                    meta,
+                    ModalActionButtonSpec {
+                        widget_id: "modal.ok",
+                        label: tr(locale, "btn.ok"),
+                        primary: true,
+                        selected: false,
+                        enablement: &ControlEnablement::enabled(),
+                    },
+                ) {
                     intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
                 }
-                if render_modal_action_button(ui, tokens, meta, "modal.cancel", tr(locale, "btn.cancel"), false, false, &ControlEnablement::enabled())
-                {
+                if render_modal_action_button(
+                    ui,
+                    tokens,
+                    meta,
+                    ModalActionButtonSpec {
+                        widget_id: "modal.cancel",
+                        label: tr(locale, "btn.cancel"),
+                        primary: false,
+                        selected: false,
+                        enablement: &ControlEnablement::enabled(),
+                    },
+                ) {
                     intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
                 }
             });

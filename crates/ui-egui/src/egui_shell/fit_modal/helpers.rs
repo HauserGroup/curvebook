@@ -118,17 +118,17 @@ pub(super) fn seed_x_domain_bounds(doc: &ProjectDocument, spec: &curvebook_doc::
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn sync_fit_modal_state(
-    result_sheet_id: &SheetId,
-    doc: &ProjectDocument,
-    ep: &EditAnalysisParametersState,
-    spec: &AnalysisSpec,
-    nl: &NonlinearFitSpec,
-    preset: &LocalePreset,
-    state: &mut FitModalEguiState,
-    intents: &mut PendingUiIntents,
-) {
+pub(super) struct FitSyncCtx<'a> {
+    pub(super) result_sheet_id: &'a SheetId,
+    pub(super) doc: &'a ProjectDocument,
+    pub(super) ep: &'a EditAnalysisParametersState,
+    pub(super) spec: &'a AnalysisSpec,
+    pub(super) nl: &'a NonlinearFitSpec,
+    pub(super) preset: &'a LocalePreset,
+}
+
+pub(super) fn sync_fit_modal_state(sync_ctx: FitSyncCtx<'_>, state: &mut FitModalEguiState, intents: &mut PendingUiIntents) {
+    let FitSyncCtx { result_sheet_id, doc, ep, spec, nl, preset } = sync_ctx;
     let is_create_mode = doc.result_sheet(result_sheet_id).is_none();
     if state.open_session_sheet_id.as_deref() != Some(result_sheet_id.as_str()) {
         state.open_session_sheet_id = Some(result_sheet_id.as_str().to_owned());

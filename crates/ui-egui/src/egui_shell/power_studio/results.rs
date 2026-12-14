@@ -1,0 +1,285 @@
+//! Stage 4 results pane: Narrative Report, Interactive Power Curve plot, and Sensitivity Matrix table.
+
+use curvebook_math::SafeClamp;
+use curvebook_stats::power::{PowerAnalysisResult, PowerSolveTarget};
+use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use serde_json::json;
+
+use crate::UiApp;
+use crate::i18n::tr;
+use crate::modal_predicates::ControlEnablement;
+use crate::power_wizard::PowerWizardState;
+
+use super::super::form_ctx::{FormCtx, SegmentItem};
+use super::super::stats_modals::{ModalActionButtonSpec, render_modal_action_button};
+use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+use super::{PowerResultsSubTab, PowerStudioEguiState, edit_power_state};
+
+pub(super) fn render_stage4_results(
+    ui: &mut Ui,
+    app: &UiApp,
+    pw: &PowerWizardState,
+    state: &mut PowerStudioEguiState,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    if let Some(tab) = form.segmented_row([
+        SegmentItem::new(
+            "power.tab.narrative",
+            "Narrative Report",
+            PowerResultsSubTab::NarrativeReport,
+            state.results_tab == PowerResultsSubTab::NarrativeReport,
+        ),
+        SegmentItem::new("power.tab.curve", "Power Curve", PowerResultsSubTab::PowerCurve, state.results_tab == PowerResultsSubTab::PowerCurve),
+        SegmentItem::new(
+            "power.tab.sensitivity",
+            "Sensitivity Matrix",
+            PowerResultsSubTab::SensitivityMatrix,
+            state.results_tab == PowerResultsSubTab::SensitivityMatrix,
+        ),
+    ]) {
+        state.results_tab = tab;
+    }
+    form.ui.add_space(6.0);
+
+    let Some(res) = &pw.result else {
+        if let Some(err) = pw.validation_error.as_deref() {
+            let resp = form.ui.add(egui::Label::new(egui::RichText::new(err).color(tokens.link_red)).wrap().selectable(true));
+            form.record_response(&resp, "power.validation_error", "status", err, None, Some(json!(err)), true, None);
+        } else {
+            form.ui.label(tr(tokens.locale, "pw.solving"));
+        }
+        return;
+    };
+
+    match state.results_tab {
+        PowerResultsSubTab::NarrativeReport => {
+            let narrative = build_narrative_paragraph(pw, res);
+            if state.last_copied_narrative.as_deref() != Some(narrative.as_str()) {
+                state.narrative_copied = false;
+            }
+            egui::Frame::NONE
+                .fill(tokens.panel_bg)
+                .stroke(Stroke::new(1.0, tokens.border))
+                .corner_radius(CornerRadius::same(tokens.metrics.radius_md))
+                .inner_margin(Vec2::new(10.0, 8.0))
+                .show(form.ui, |ui| {
+                    let mut card = FormCtx::modal(ui, tokens, form.meta);
+                    card.ui.label(
+                        egui::RichText::new("Methods & Sample Size Narrative")
+                            .font(crate::egui_shell::fonts::section_heading_font_id(card.ui.ctx(), tokens))
+                            .strong()
+                            .color(tokens.text_strong),
+                    );
+                    card.ui.add_space(4.0);
+                    let resp = card.ui.label(egui::RichText::new(&narrative).color(tokens.text_primary));
+                    card.record_response(&resp, "power.narrative.text", "label", &narrative, None, Some(json!(narrative)), true, None);
+                });
+            form.ui.add_space(6.0);
+            if render_modal_action_button(
+                form.ui,
+                tokens,
+                form.meta,
+                ModalActionButtonSpec {
+                    widget_id: "power.copy_narrative",
+                    label: if state.narrative_copied { "Copied to Clipboard ✓" } else { "Copy Narrative Report" },
+                    primary: false,
+                    selected: state.narrative_copied,
+                    enablement: &ControlEnablement::enabled(),
+                },
+            ) {
+                match app.write_clipboard_text(&narrative) {
+                    Ok(status) if status.available => {
+                        state.narrative_copied = true;
+                        state.last_copied_narrative = Some(narrative);
+                        state.narrative_copy_error = None;
+                    }
+                    Ok(status) => {
+                        state.narrative_copied = false;
+                        state.last_copied_narrative = None;
+                        let detail = if status.detail.trim().is_empty() { "OS clipboard unavailable" } else { status.detail.as_str() };
+                        state.narrative_copy_error = Some(format!("Could not copy narrative report to OS clipboard ({detail})."));
+                    }
+                    Err(err) => {
+                        state.narrative_copied = false;
+                        state.last_copied_narrative = None;
+                        state.narrative_copy_error = Some(format!("Failed to copy narrative report to OS clipboard: {err}"));
+                    }
+                }
+            }
+            if let Some(copy_err) = state.narrative_copy_error.as_deref() {
+                form.ui.add_space(4.0);
+                let err_resp = form.ui.label(egui::RichText::new(copy_err).color(tokens.error).size(tokens.metrics.font_ui_section_pt));
+                form.record_response(&err_resp, "power.copy_narrative.error", "status", copy_err, None, Some(json!(copy_err)), true, None);
+            }
+        }
+        PowerResultsSubTab::PowerCurve => {
+            render_power_curve_plot(&mut form, res, state);
+        }
+        PowerResultsSubTab::SensitivityMatrix => {
+            render_sensitivity_matrix_table(&mut form, pw, res, intents);
+        }
+    }
+}
+
+fn render_power_curve_plot(form: &mut FormCtx<'_>, res: &PowerAnalysisResult, state: &mut PowerStudioEguiState) {
+    let tokens = form.tokens;
+    form.section_title("Interactive Power vs. Sample Size Curve");
+    let w = form.ui.available_width().clamp_or_lo(200.0, 560.0);
+    let h = 210.0_f32;
+    let (rect, resp) = form.ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    form.ui.painter().rect_filled(rect, CornerRadius::same(6), tokens.panel_bg);
+    form.ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, tokens.border), StrokeKind::Inside);
+
+    let plot = Rect::from_min_max(Pos2::new(rect.left() + 38.0, rect.top() + 14.0), Pos2::new(rect.right() - 14.0, rect.bottom() - 24.0));
+    form.ui.painter().line_segment([plot.left_bottom(), plot.right_bottom()], Stroke::new(1.0, tokens.text_muted));
+    form.ui.painter().line_segment([plot.left_top(), plot.left_bottom()], Stroke::new(1.0, tokens.text_muted));
+
+    let min_n = res.power_curve.first().map_or(2.0, |p| p.n).max(1.0);
+    let max_n = res.power_curve.last().map_or((res.n_per_group as f64 * 2.0).max(20.0), |p| p.n).max(min_n + 1.0);
+    let to_screen = |n: f64, pwr: f64| -> Pos2 {
+        let fx = ((n - min_n) / (max_n - min_n)).clamp_or_lo(0.0, 1.0) as f32;
+        let fy = pwr.clamp_or_lo(0.0, 1.0) as f32;
+        Pos2::new(plot.left() + fx * plot.width(), plot.bottom() - fy * plot.height())
+    };
+
+    // Target power horizontal threshold
+    if let Some(tp) = res.target_power {
+        let y_tp = plot.bottom() - (tp.clamp_or_lo(0.0, 1.0) as f32) * plot.height();
+        form.ui.painter().line_segment([Pos2::new(plot.left(), y_tp), Pos2::new(plot.right(), y_tp)], Stroke::new(1.0, tokens.accent));
+    }
+
+    // Power curve polyline
+    if res.power_curve.len() >= 2 {
+        let pts: Vec<Pos2> = res.power_curve.iter().map(|pt| to_screen(pt.n, pt.power)).collect();
+        form.ui.painter().add(egui::Shape::line(pts, Stroke::new(2.2, tokens.accent)));
+    }
+
+    // Solved (n_per_group, achieved_power) focal dot
+    let solved_pt = to_screen(res.n_per_group as f64, res.achieved_power);
+    form.ui.painter().circle_filled(solved_pt, 4.5, tokens.accent);
+
+    // Interactive pointer crosshair hover
+    let mut hover_desc = format!("Solved: N = {}, Power = {:.1}%", res.n_per_group, res.achieved_power * 100.0);
+    if let Some(pos) = resp.hover_pos().filter(|p| plot.contains(*p)) {
+        let frac = ((pos.x - plot.left()) / plot.width().max(1.0)).clamp_or_lo(0.0, 1.0);
+        let n_hover = min_n + f64::from(frac) * (max_n - min_n);
+        let nearest = res.power_curve.iter().min_by(|a, b| (a.n - n_hover).abs().total_cmp(&(b.n - n_hover).abs()));
+        if let Some(pt) = nearest {
+            let hp = to_screen(pt.n, pt.power);
+            state.hover_n = Some(pt.n.round().max(1.0) as u32);
+            form.ui.painter().line_segment([Pos2::new(hp.x, plot.top()), Pos2::new(hp.x, plot.bottom())], Stroke::new(1.0, tokens.border));
+            form.ui.painter().circle_filled(hp, 4.0, tokens.link_blue);
+            hover_desc = format!("N = {:.0}, Power = {:.1}%", pt.n, pt.power * 100.0);
+        }
+    }
+
+    form.ui.painter().text(
+        Pos2::new(plot.right(), plot.top() + 2.0),
+        Align2::RIGHT_TOP,
+        &hover_desc,
+        FontId::proportional(tokens.metrics.font_ui_small_pt),
+        tokens.text_strong,
+    );
+    form.ui.painter().text(
+        Pos2::new(plot.left(), plot.bottom() + 4.0),
+        Align2::LEFT_TOP,
+        format!("N={min_n:.0}"),
+        FontId::proportional(tokens.metrics.font_ui_small_pt),
+        tokens.text_muted,
+    );
+    form.ui.painter().text(
+        Pos2::new(plot.right(), plot.bottom() + 4.0),
+        Align2::RIGHT_TOP,
+        format!("N={max_n:.0}"),
+        FontId::proportional(tokens.metrics.font_ui_small_pt),
+        tokens.text_muted,
+    );
+
+    form.record_response(
+        &resp,
+        "power.curve_hover",
+        "image",
+        &hover_desc,
+        None,
+        Some(json!({ "hover_n": state.hover_n, "sensitivity_len": res.sensitivity_table.len() })),
+        true,
+        None,
+    );
+}
+
+fn render_sensitivity_matrix_table(form: &mut FormCtx<'_>, pw: &PowerWizardState, res: &PowerAnalysisResult, intents: &mut PendingUiIntents) {
+    let tokens = form.tokens;
+    let en = ControlEnablement::enabled();
+    form.section_title(tr(tokens.locale, "pw.section.sensitivity"));
+    egui::Grid::new("power_sensitivity_grid").striped(true).num_columns(5).show(form.ui, |ui| {
+        let mut grid_form = FormCtx::modal(ui, tokens, form.meta);
+        for hdr in ["α", "Power", "N/grp", "Total N", "Select"] {
+            grid_form.ui.label(
+                egui::RichText::new(hdr).font(super::super::fonts::section_heading_font_id(grid_form.ui.ctx(), tokens)).color(tokens.text_strong),
+            );
+        }
+        grid_form.ui.end_row();
+        for (idx, cell) in res.sensitivity_table.iter().enumerate() {
+            grid_form.ui.label(egui::RichText::new(format!("{:.3}", cell.alpha)).size(tokens.metrics.font_ui_body_pt));
+            grid_form.ui.label(egui::RichText::new(format!("{:.0}%", cell.target_power * 100.0)).size(tokens.metrics.font_ui_body_pt));
+            grid_form.ui.label(egui::RichText::new(cell.sample_size.to_string()).size(tokens.metrics.font_ui_body_pt));
+            grid_form.ui.label(egui::RichText::new(cell.total_n.to_string()).size(tokens.metrics.font_ui_body_pt));
+            let active = (pw.alpha - cell.alpha).abs() < 1e-4 && (pw.target_power - cell.target_power).abs() < 1e-3;
+            if grid_form.modal_seg_btn(&format!("power.sensitivity.row.{idx}"), "Apply", active, &en) {
+                edit_power_state(pw, intents, |next| {
+                    next.alpha = cell.alpha;
+                    next.target_power = cell.target_power;
+                });
+            }
+            grid_form.ui.end_row();
+        }
+    });
+}
+
+/// Format the human-readable methods paragraph for the active power calculation result.
+#[must_use]
+pub fn build_narrative_paragraph(pw: &PowerWizardState, res: &PowerAnalysisResult) -> String {
+    let tail = if pw.two_tailed { "two-tailed" } else { "one-tailed" };
+    match pw.solve_target {
+        PowerSolveTarget::SampleSize => format!(
+            "For a {} {} test at α = {:.3} targeting {:.1}% statistical power with standardized effect {} = {:.3}, a required sample size of {} per group (total N = {}) achieves {:.1}% power (critical threshold = {:.3}).",
+            tail,
+            res.family.label(),
+            res.alpha,
+            pw.target_power * 100.0,
+            pw.family.default_effect_label(),
+            res.effect_size,
+            res.n_per_group,
+            res.total_n,
+            res.achieved_power * 100.0,
+            res.critical_value,
+        ),
+        PowerSolveTarget::Power => format!(
+            "For a {} {} test at α = {:.3} with a fixed sample size of {} per group (total N = {}) and standardized effect {} = {:.3}, the achieved statistical power is {:.1}% (critical threshold = {:.3}).",
+            tail,
+            res.family.label(),
+            res.alpha,
+            res.n_per_group,
+            res.total_n,
+            pw.family.default_effect_label(),
+            res.effect_size,
+            res.achieved_power * 100.0,
+            res.critical_value,
+        ),
+        PowerSolveTarget::DetectableEffect => format!(
+            "For a {} {} test at α = {:.3} targeting {:.1}% power with {} per group (total N = {}), the minimum detectable standardized effect is {} = {:.3} (critical threshold = {:.3}).",
+            tail,
+            res.family.label(),
+            res.alpha,
+            pw.target_power * 100.0,
+            res.n_per_group,
+            res.total_n,
+            pw.family.default_effect_label(),
+            res.effect_size,
+            res.critical_value,
+        ),
+    }
+}

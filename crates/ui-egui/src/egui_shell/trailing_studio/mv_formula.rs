@@ -12,7 +12,7 @@ use crate::egui_shell::{FrameInspectMeta, OKABE_ITO_SERIES_PALETTE, PendingUiInt
 use crate::i18n::tr;
 
 use super::helpers::{
-    SCROLL_BAR_RESERVE_PT, SECTION_BTN_H, StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioSegmentedOption, studio_chip,
+    SCROLL_BAR_RESERVE_PT, SECTION_BTN_H, StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioCtx, StudioSegmentedOption, studio_chip,
     studio_chip_wrap_row, studio_full_button, studio_segmented_patch_row,
 };
 use super::{MvOperandHighlight, TrailingStudioContext, TrailingStudioEguiState};
@@ -787,8 +787,7 @@ fn render_mv_role_and_levels_tab(
     let cur_role_pair = role_items.iter().find(|opt| opt.value.0 == cur_role).map(|opt| opt.value);
     studio_segmented_patch_row(
         ui,
-        tokens,
-        meta,
+        &mut StudioCtx::new(tokens, meta),
         &role_items,
         cur_role_pair,
         Some(tr(locale, "studio.tip.mv_assign_role")),
@@ -804,8 +803,7 @@ fn render_mv_role_and_levels_tab(
         let order_tip = tr(locale, "studio.tip.mv_level_order");
         studio_chip_wrap_row(
             ui,
-            tokens,
-            meta,
+            &mut StudioCtx::new(tokens, meta),
             104.0,
             true,
             Some("table.setCategoricalOrder"),

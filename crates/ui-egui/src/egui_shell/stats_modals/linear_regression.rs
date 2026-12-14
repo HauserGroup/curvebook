@@ -71,20 +71,33 @@ pub(super) fn render_numeric_field_errors(form: &mut FormCtx<'_>, state: &StatsM
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct OptionalNumericInputSpec<'a> {
+    pub(super) salt: (&'a str, &'a str),
+    pub(super) widget_id: &'a str,
+    pub(super) label: &'a str,
+    pub(super) hint: &'a str,
+    pub(super) current: Option<f64>,
+}
+
 pub(super) fn render_optional_numeric_input(
     form: &mut FormCtx<'_>,
     state: &mut StatsModalsEguiState,
     locale_preset: &LocalePreset,
-    salt: (&str, &str),
-    widget_id: &str,
-    label: &str,
-    hint: &str,
-    current: Option<f64>,
+    input: OptionalNumericInputSpec<'_>,
 ) -> Option<Option<f64>> {
     let session_tag = state.open_session_sheet_id.as_deref().unwrap_or("");
-    let key = Id::unique((salt.0, session_tag, state.open_generation, salt.1));
-    form.optional_f64_input(widget_id, widget_id, key, label, hint, 82.0, current, locale_preset, &mut state.numeric_field_errors)
+    let key = Id::unique((input.salt.0, session_tag, state.open_generation, input.salt.1));
+    form.optional_f64_input(
+        input.widget_id,
+        input.widget_id,
+        key,
+        input.label,
+        input.hint,
+        82.0,
+        input.current,
+        locale_preset,
+        &mut state.numeric_field_errors,
+    )
 }
 
 pub(super) fn render_linear_regression_design(
