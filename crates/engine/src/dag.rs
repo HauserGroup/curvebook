@@ -153,13 +153,25 @@ pub fn sanitize_circular_hooks(doc: &mut ProjectDocument) -> Vec<String> {
 /// # Errors
 /// Returns [`EngineError`] if a structural data-link, self-reference, or formula cycle remains after sanitization.
 pub fn recalculate_project_sanitized_with_report(doc: &mut ProjectDocument) -> Result<(RecalcReport, Vec<String>), EngineError> {
+    recalculate_project_sanitized_with_report_cancellable(doc, None)
+}
+
+/// [`recalculate_project_sanitized_with_report`] with cooperative cancellation polling: when `cancelled` is
+/// set the pass stops with [`ErrorCode::Cancelled`] and `doc` is left untouched (`CB-1117`).
+///
+/// # Errors
+/// Returns [`EngineError`] on cancellation or if a structural cycle remains after hook sanitization.
+pub fn recalculate_project_sanitized_with_report_cancellable(
+    doc: &mut ProjectDocument,
+    cancelled: Option<&AtomicBool>,
+) -> Result<(RecalcReport, Vec<String>), EngineError> {
     let saved_checkpoints = std::mem::take(&mut doc.checkpoints);
     let saved_assets = std::mem::take(&mut doc.image_assets);
     let mut working = doc.clone();
     doc.checkpoints = saved_checkpoints;
     doc.image_assets = saved_assets;
     let diagnostics = curvebook_format::sanitize_circular_hooks(&mut working);
-    let (report, _) = recalculate_project_scoped(&mut working, None, None, None, true)?;
+    let (report, _) = recalculate_project_scoped(&mut working, None, None, cancelled, true)?;
     working.checkpoints = std::mem::take(&mut doc.checkpoints);
     working.image_assets = std::mem::take(&mut doc.image_assets);
     *doc = working;

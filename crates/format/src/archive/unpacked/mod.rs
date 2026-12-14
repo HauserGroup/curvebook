@@ -107,19 +107,20 @@ pub fn is_unpacked_project_dir_in(root: &ConfinedDir) -> bool {
 /// compact-JSON fallback for large documents, and RFC-4180 `sheets/<id>.csv` CSVs), pruning stale
 /// tracked sheet files without disturbing `.git` or user files, enforcing
 /// [`native_archive_zip_limits()`], refusing future-schema overwrites, and committing
-/// transactionally across staged temp files.
-pub fn save_project_unpacked_dir(doc: &ProjectDocument, dir: &Path) -> Result<(), FormatError> {
+/// transactionally across staged temp files. Returns the byte total of the project entries the directory
+/// now holds (not of `.git` or other files left in place).
+pub fn save_project_unpacked_dir(doc: &ProjectDocument, dir: &Path) -> Result<usize, FormatError> {
     save_project_unpacked_dir_with_hook(doc, dir, |_| Ok(()))
 }
 
 /// Write `doc` transactionally into an already-open capability-anchored [`ConfinedDir`].
-pub fn save_project_unpacked_dir_in(doc: &ProjectDocument, root: &ConfinedDir) -> Result<(), FormatError> {
+pub fn save_project_unpacked_dir_in(doc: &ProjectDocument, root: &ConfinedDir) -> Result<usize, FormatError> {
     save_project_unpacked_dir_in_with_hook(doc, root, |_| Ok(()))
 }
 
 /// Write `doc` transactionally into an anchored [`ConfinedDir`], invoking `before_commit(rel)`
 /// before each entry's anchored rename.
-pub fn save_project_unpacked_dir_in_with_hook<F>(doc: &ProjectDocument, root: &ConfinedDir, mut before_commit: F) -> Result<(), FormatError>
+pub fn save_project_unpacked_dir_in_with_hook<F>(doc: &ProjectDocument, root: &ConfinedDir, mut before_commit: F) -> Result<usize, FormatError>
 where
     F: FnMut(&str) -> Result<(), std::io::Error>,
 {
@@ -141,7 +142,11 @@ pub(in crate::archive) enum MidCommitDirective {
     SimulateCrash,
 }
 
-pub(in crate::archive) fn save_project_unpacked_dir_with_hook<F>(doc: &ProjectDocument, dir: &Path, mut before_commit: F) -> Result<(), FormatError>
+pub(in crate::archive) fn save_project_unpacked_dir_with_hook<F>(
+    doc: &ProjectDocument,
+    dir: &Path,
+    mut before_commit: F,
+) -> Result<usize, FormatError>
 where
     F: FnMut(&str) -> Result<(), std::io::Error>,
 {
@@ -151,7 +156,7 @@ where
     })
 }
 
-pub(in crate::archive) fn save_project_unpacked_dir_driven<F>(doc: &ProjectDocument, dir: &Path, on_commit_entry: F) -> Result<(), FormatError>
+pub(in crate::archive) fn save_project_unpacked_dir_driven<F>(doc: &ProjectDocument, dir: &Path, on_commit_entry: F) -> Result<usize, FormatError>
 where
     F: FnMut(&str) -> MidCommitDirective,
 {
@@ -165,7 +170,7 @@ pub(in crate::archive) fn save_project_unpacked_dir_driven_with_rollback<F, R>(
     dir: &Path,
     on_commit_entry: F,
     mut restore_file: R,
-) -> Result<(), FormatError>
+) -> Result<usize, FormatError>
 where
     F: FnMut(&str) -> MidCommitDirective,
     R: FnMut(&Path, &[u8]) -> Result<(), FormatError>,
@@ -187,12 +192,15 @@ fn save_project_unpacked_dir_in_driven_with_rollback<F, R>(
     root: &ConfinedDir,
     mut on_commit_entry: F,
     restore_file: R,
-) -> Result<(), FormatError>
+) -> Result<usize, FormatError>
 where
     F: FnMut(&str) -> MidCommitDirective,
     R: FnMut(&ConfinedDir, &str, &[u8]) -> Result<(), FormatError>,
 {
     let entries = build_archive_entries(doc, ArchiveKind::Project)?;
+    // Bytes of the project entries the directory holds after this save (unchanged or rewritten), so callers
+    // report the project's size without walking the target, which may hold `.git` or user files (`CB-1116`).
+    let project_bytes = entries.iter().map(|entry| entry.bytes.len()).sum::<usize>();
     let _write_lock = curvebook_platform::acquire_path_write_lock(root.display_root())?;
     let preflight_cache = preflight_unpacked_save(root, &entries)?;
     let tx_reconciled = reconcile_pending_unpacked_tx(root)?;
@@ -206,7 +214,7 @@ where
 
     let has_stale_to_prune = prior_state.prior_tracked_paths.iter().any(|rel| !expected_paths.contains(rel) && validate_tracked_subpath(rel));
     if writes.is_empty() && !has_stale_to_prune {
-        return Ok(());
+        return Ok(project_bytes);
     }
 
     let mut tx_guard = begin_unpacked_delta_tx(root, &entries, &writes, &prior_state)?;
@@ -246,7 +254,8 @@ where
     prune_stale_unpacked_files(root, &prior_state.prior_tracked_paths, &expected_paths)?;
     sync_unpacked_target_dirs(root)?;
     tx_guard.finish()?;
-    root.sync_all().map_err(FormatError::from)
+    root.sync_all().map_err(FormatError::from)?;
+    Ok(project_bytes)
 }
 
 /// Read and validate an unpacked `.curvebook.d/` project directory, enforcing strict relative-path

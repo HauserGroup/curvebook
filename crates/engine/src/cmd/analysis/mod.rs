@@ -1239,6 +1239,8 @@ fn validate_selected_data_sets_for_sheet(source_ds: &DataSheet, spec: &AnalysisS
     Ok(())
 }
 
+/// Route each analysis kind to the module that owns its semantic rules. The match is exhaustive (no
+/// `_ =>`, pitfall #18) so a kind whose rules live in a module can never fall through unchecked (`CB-1110`).
 fn validate_analysis_spec_semantics(spec: &AnalysisSpec) -> Result<(), EngineError> {
     match &spec.kind {
         AnalysisKind::OutlierDetection(_)
@@ -1246,7 +1248,8 @@ fn validate_analysis_spec_semantics(spec: &AnalysisSpec) -> Result<(), EngineErr
         | AnalysisKind::FrequencyDistribution(_)
         | AnalysisKind::DescriptiveStats(_)
         | AnalysisKind::PValueStack(_)
-        | AnalysisKind::MonteCarloSimulation(_) => descriptive::validate_descriptive_spec_semantics(spec),
+        | AnalysisKind::MonteCarloSimulation(_)
+        | AnalysisKind::PowerAnalysis(_) => descriptive::validate_descriptive_spec_semantics(spec),
         AnalysisKind::TwoGroupComparison(_)
         | AnalysisKind::OneWayAnova(_)
         | AnalysisKind::Ancova(_)
@@ -1257,13 +1260,23 @@ fn validate_analysis_spec_semantics(spec: &AnalysisSpec) -> Result<(), EngineErr
         AnalysisKind::CurveCalculus(_)
         | AnalysisKind::NonlinearRegression(_)
         | AnalysisKind::FitSplineLowess(_)
-        | AnalysisKind::AreaUnderCurve(_) => regression_fit::validate_regression_fit_spec_semantics(spec),
+        | AnalysisKind::AreaUnderCurve(_)
+        | AnalysisKind::LinearRegression(_)
+        | AnalysisKind::Transform(_) => regression_fit::validate_regression_fit_spec_semantics(spec),
         AnalysisKind::Multivariate(_)
         | AnalysisKind::GeneralizedLinearModel(_)
         | AnalysisKind::SimpleLogisticRegression(_)
         | AnalysisKind::Survival(_)
         | AnalysisKind::CompetingRisks(_) => survival_multivariate::validate_survival_multivariate_spec_semantics(spec),
-        _ => Ok(()),
+        // Kinds whose parameters are fully checked by their typed spec or by the kernel.
+        AnalysisKind::BlandAltman(_)
+        | AnalysisKind::PassingBablok(_)
+        | AnalysisKind::RocCurve(_)
+        | AnalysisKind::LeveneTest(_)
+        | AnalysisKind::ImportedSnapshot(_)
+        | AnalysisKind::FractionOfTotal(_)
+        | AnalysisKind::Manova(_)
+        | AnalysisKind::CochranMantelHaenszel(_) => Ok(()),
     }
 }
 

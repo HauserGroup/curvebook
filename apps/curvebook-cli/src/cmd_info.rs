@@ -23,7 +23,7 @@ pub fn run_info(args: &[String]) -> Result<(), CliError> {
     let path = Path::new(&parsed.file);
     if parsed.list_sheets {
         let bytes = curvebook_platform::fs::read_regular_file_bytes(path, curvebook_format::MAX_ARCHIVE_FILE_BYTES)
-            .map_err(|err| CliError::Runtime(format!("failed to read `{}`: {err}", path.display())))?;
+            .map_err(|err| CliError::with_context(err, &format!("failed to read `{}`", path.display())))?;
         let sheets = curvebook_format::list_xlsx_sheets(&bytes)?;
         if parsed.json {
             let payload = json!({

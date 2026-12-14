@@ -1410,8 +1410,14 @@ impl Session {
 
     /// Re-evaluate all upstream-to-downstream dependencies in topological order, returning the full report.
     pub fn recalculate_all_with_report(&mut self) -> Result<dag::RecalcReport, EngineError> {
+        self.recalculate_all_with_report_cancellable(None)
+    }
+
+    /// [`Self::recalculate_all_with_report`] that stops with [`ErrorCode::Cancelled`] once `cancelled` is set,
+    /// leaving the document untouched (`CB-1117`).
+    pub fn recalculate_all_with_report_cancellable(&mut self, cancelled: Option<&AtomicBool>) -> Result<dag::RecalcReport, EngineError> {
         let report = guard::run_guarded("project.recalculate", || {
-            let (report, _) = dag::recalculate_project_sanitized_with_report(&mut self.doc)?;
+            let (report, _) = dag::recalculate_project_sanitized_with_report_cancellable(&mut self.doc, cancelled)?;
             Ok(report)
         })?;
         self.cached_cell_text_bytes = None;
