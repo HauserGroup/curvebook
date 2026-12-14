@@ -14,11 +14,13 @@ use crate::scan_util::{line_of, words_has};
 pub const MAX_RAW_COLORS: usize = 52;
 pub const MAX_RAW_SIZE_PAIRS: usize = 169;
 pub const MAX_CHART_STYLE_LITERALS: usize = 27;
+pub const MAX_RAW_HOVER_TOOLTIPS: usize = 46;
 
 const UI_SRC_PREFIX: &str = "crates/ui-egui/src/";
 const CHART_SRC_PREFIX: &str = "crates/chart/src/";
 const CHART_EXEMPT_FILES: &str = "crates/chart/src/figure_style.rs crates/chart/src/fit_summary.rs crates/chart/src/scene.rs";
 const TOKENS_MOD_REL: &str = "crates/ui-egui/src/egui_shell/tokens.rs";
+const TOOLTIPS_MOD_REL: &str = "crates/ui-egui/src/egui_shell/ui_kit/tooltips.rs";
 const UI_KIT_DIR_PREFIX: &str = "crates/ui-egui/src/egui_shell/ui_kit/";
 const EXEMPT_MARKER: &str = concat!("design-token-", "exempt:");
 const BARE_EXEMPT_MARKER: &str = concat!("design-token-", "exempt");
@@ -49,6 +51,8 @@ pub struct DesignTokenScanReport {
     pub raw_singleline_text_edits: Vec<String>,
     pub chart_style_literals: usize,
     pub per_file_chart_literals: BTreeMap<String, usize>,
+    pub raw_hover_tooltips: usize,
+    pub per_file_hover_tooltips: BTreeMap<String, usize>,
 }
 
 pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
@@ -72,11 +76,12 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
         report.per_file_colors.iter().for_each(|(f, n)| println!("  raw-color  {n:>4}  {f}"));
         report.per_file_sizes.iter().for_each(|(f, n)| println!("  raw-size   {n:>4}  {f}"));
         report.per_file_chart_literals.iter().for_each(|(f, n)| println!("  chart-lit  {n:>4}  {f}"));
+        report.per_file_hover_tooltips.iter().for_each(|(f, n)| println!("  raw-tip    {n:>4}  {f}"));
     }
     enforce_ceilings(&report, MAX_RAW_COLORS, MAX_RAW_SIZE_PAIRS)?;
     println!(
-        "design-tokens: OK (raw_colors={}/{MAX_RAW_COLORS}, raw_size_pairs={}/{MAX_RAW_SIZE_PAIRS}, chart_style_literals={}/{MAX_CHART_STYLE_LITERALS}, raw_font_sizes=0, tokens_mod_raw_colors=0, unconstrained_area_popups=0, unauthorized_blue_text=0, raw_singleline_text_edits=0)",
-        report.raw_colors, report.raw_size_pairs, report.chart_style_literals
+        "design-tokens: OK (raw_colors={}/{MAX_RAW_COLORS}, raw_size_pairs={}/{MAX_RAW_SIZE_PAIRS}, chart_style_literals={}/{MAX_CHART_STYLE_LITERALS}, raw_hover_tooltips={}/{MAX_RAW_HOVER_TOOLTIPS}, raw_font_sizes=0, tokens_mod_raw_colors=0, unconstrained_area_popups=0, unauthorized_blue_text=0, raw_singleline_text_edits=0)",
+        report.raw_colors, report.raw_size_pairs, report.chart_style_literals, report.raw_hover_tooltips
     );
     Ok(())
 }
@@ -122,6 +127,13 @@ pub fn scan_sources(sources: &[(String, String)]) -> DesignTokenScanReport {
         find_unauthorized_blue_text(rel, &prod_code, &toks, &line_starts, &blue_exempt_lines, link_button_span, &mut report.unauthorized_blue_text);
         if !in_ui_kit {
             find_raw_singleline_text_edits(rel, &toks, &line_starts, &mut report.raw_singleline_text_edits);
+        }
+        if rel != TOOLTIPS_MOD_REL {
+            let file_tips = count_raw_hover_tooltips(&prod_code, &toks, &line_starts, &exempt_lines);
+            if file_tips > 0 {
+                report.raw_hover_tooltips += file_tips;
+                report.per_file_hover_tooltips.insert(rel.clone(), file_tips);
+            }
         }
         report.tokens_mod_raw_colors += tokens_mod_colors;
         if file_colors > 0 {
@@ -188,7 +200,30 @@ pub fn enforce_ceilings(report: &DesignTokenScanReport, max_colors: usize, max_s
             fmt_map(&report.per_file_chart_literals)
         ));
     }
+    if report.raw_hover_tooltips > MAX_RAW_HOVER_TOOLTIPS {
+        errors.push(format!(
+            "raw hover tooltip count {} exceeds ceiling {MAX_RAW_HOVER_TOOLTIPS}; use `ui_kit::tooltips` helpers (or document with `// {EXEMPT_MARKER} <reason>`):\n{}",
+            report.raw_hover_tooltips,
+            fmt_map(&report.per_file_hover_tooltips)
+        ));
+    }
     if errors.is_empty() { Ok(()) } else { Err(errors.join("\n\n")) }
+}
+
+fn count_raw_hover_tooltips(code: &str, toks: &[Tok<'_>], line_starts: &[usize], exempt_lines: &BTreeSet<usize>) -> usize {
+    let mut count = 0usize;
+    for w in toks.windows(3) {
+        if w[0].kind == TokKind::Dot
+            && matches!(w[1].kind, TokKind::Ident("on_hover_text" | "on_disabled_hover_text"))
+            && w[2].kind == TokKind::LParen
+        {
+            let end_off = balanced_body(code, w[2].start, b'(', b')').map_or(w[2].end, |(_, e)| e);
+            if !is_call_exempt(line_starts, exempt_lines, w[0].start, end_off) {
+                count += 1;
+            }
+        }
+    }
+    count
 }
 
 fn count_chart_style_literals(code: &str, toks: &[Tok<'_>], line_starts: &[usize], exempt: &BTreeSet<usize>) -> usize {
@@ -1109,5 +1144,31 @@ mod tests {
         );
         let report = scan_sources(&[(String::from("crates/ui-egui/src/egui_shell/if_let.rs"), src.to_owned())]);
         assert!(report.unauthorized_blue_text.is_empty(), "{:?}", report.unauthorized_blue_text);
+    }
+
+    #[test]
+    fn counts_raw_hover_tooltips_and_excludes_tooltips_mod_tests_and_exemptions() {
+        let sample = format!(
+            concat!(
+                "pub fn f(r: egui::Response) {{\n",
+                "  let _ = r.on_hover_text(\"tip 1\");\n",
+                "  let _ = r.on_disabled_hover_text(\"tip 2\");\n",
+                "  let _ = r.on_hover_text(\"exempt\"); // {} custom\n",
+                "  // r.on_hover_text(\"commented\");\n",
+                "}}\n",
+                "#[cfg(test)]\nmod t {{ fn x(r: egui::Response) {{ let _ = r.on_hover_text(\"test\"); }} }}\n",
+            ),
+            concat!("design-token-", "exempt:")
+        );
+        let tooltips_mod = "pub fn helper(r: egui::Response) { let _ = r.on_hover_text(\"ok\"); let _ = r.on_disabled_hover_text(\"ok\"); }\n";
+        let report = scan_sources(&[
+            (String::from("crates/ui-egui/src/egui_shell/sample_tips.rs"), sample),
+            (String::from(super::TOOLTIPS_MOD_REL), tooltips_mod.to_owned()),
+        ]);
+        assert_eq!(report.raw_hover_tooltips, 2, "{report:?}");
+        assert_eq!(report.per_file_hover_tooltips.get("crates/ui-egui/src/egui_shell/sample_tips.rs"), Some(&2));
+        let over = super::DesignTokenScanReport { raw_hover_tooltips: super::MAX_RAW_HOVER_TOOLTIPS + 1, ..Default::default() };
+        let err = enforce_ceilings(&over, 100, 100).unwrap_err();
+        assert!(err.contains("raw hover tooltip count"), "{err}");
     }
 }
