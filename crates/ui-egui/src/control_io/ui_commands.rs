@@ -51,6 +51,7 @@ pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHan
         "ui.table.openFormulaBar" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_open_formula_bar(app, p))),
         "ui.result.appendClusterColumn" => Some(table_and_graph::dispatch_ui_append_cluster_column),
         "ui.applyStyleFrom.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_apply_style_from_open(app, p))),
+        "ui.applyPipeline.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_apply_pipeline_open(app, p))),
         "ui.graph.updateFigureStyle" => Some(|app, p| {
             let mut params = if p.is_object() { p.clone() } else { json!({}) };
             if let Some(obj) = params.as_object_mut()

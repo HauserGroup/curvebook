@@ -180,6 +180,7 @@ pub(super) fn apply_modal_and_wizard_intent(app: &mut UiApp, intent: UiIntent) -
         | UiIntent::UpdateFormatEmbeddedTableState(_)
         | UiIntent::UpdateFormatImageState(_)
         | UiIntent::UpdateApplyStyleState(_)
+        | UiIntent::UpdateApplyPipelineState(_)
         | UiIntent::UpdateRandomizeGroupsState(_)
         | UiIntent::UpdateRandomSampleRowsState(_)
         | UiIntent::UpdateSimulateDistributionsState(_)
@@ -490,6 +491,7 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
         UiIntent::UpdateFormatEmbeddedTableState(state) => app.canvas_dialogs.format_embedded_table = *state,
         UiIntent::UpdateFormatImageState(state) => app.canvas_dialogs.format_image = *state,
         UiIntent::UpdateApplyStyleState(state) => app.canvas_dialogs.apply_style = *state,
+        UiIntent::UpdateApplyPipelineState(state) => app.canvas_dialogs.apply_pipeline = *state,
         UiIntent::UpdateRandomizeGroupsState(state) => app.canvas_dialogs.randomize_groups = *state,
         UiIntent::UpdateRandomSampleRowsState(state) => app.canvas_dialogs.random_sample_rows = *state,
         UiIntent::UpdateSimulateDistributionsState(state) => app.canvas_dialogs.simulate_distributions = *state,

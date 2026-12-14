@@ -5401,3 +5401,105 @@ fn stale_gui_dialog_actions_after_close_are_silent_noops() -> TestRes {
     ensure(app.canvas_dialogs.active_notice().is_none(), "no notice should be raised for stale dialog actions")?;
     Ok(())
 }
+
+#[test]
+fn apply_pipeline_modal_inspect_a11y_and_gallery_batch() -> TestRes {
+    let mut app = UiApp::new();
+    exec(
+        &mut app,
+        "sheet.createData",
+        json!({ "sheet_id": "d-donor", "title": "Plate 1 (Donor)", "kind": "column", "cols": 2, "rows": 3, "auto_graph": true }),
+    )?;
+    for (c, vals) in [[10.0, 12.0, 14.0], [20.0, 22.0, 24.0]].iter().enumerate() {
+        for (r, &v) in vals.iter().enumerate() {
+            exec(&mut app, "table.setCell", json!({ "sheet_id": "d-donor", "row": r, "col": c, "value": v }))?;
+        }
+    }
+    exec(&mut app, "stats.run", json!({ "sheet_id": "r-donor", "source_sheet_id": "d-donor", "kind": "descriptive_stats" }))?;
+    let donor_graph = app.document().graph_sheets[0].id.clone();
+    exec(&mut app, "graph.initialize", json!({ "sheet_id": donor_graph.as_str(), "kind": "column" }))?;
+
+    exec(
+        &mut app,
+        "sheet.createData",
+        json!({ "sheet_id": "d-t1", "title": "Plate 2", "kind": "column", "cols": 2, "rows": 3, "auto_graph": true }),
+    )?;
+    exec(
+        &mut app,
+        "sheet.createData",
+        json!({ "sheet_id": "d-t2", "title": "Plate 3", "kind": "column", "cols": 2, "rows": 3, "auto_graph": true }),
+    )?;
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "d-t1" }))?;
+    app.nav.welcome.open = false;
+
+    // 1. Verify wizard-hat button renders under Analysis header group with accessible label.
+    let mut drv = crate::helpers::make_commit_driver(app.clone());
+    drv.run_settled();
+    let wiz_btn = drv
+        .frame_meta()
+        .find_by_widget_id("toolbar.apply_pipeline")
+        .ok_or("toolbar.apply_pipeline wizard-hat button must render under Analysis header")?;
+    ensure(wiz_btn.enabled, "toolbar.apply_pipeline must be enabled when data sheets exist")?;
+    ensure(!wiz_btn.label.trim().is_empty(), "toolbar.apply_pipeline must have a non-empty accessible label")?;
+
+    // 2. Open ApplyPipeline modal for batch targets (simulating Gallery multi-select) and inspect UI + a11y.
+    let open_resp: serde_json::Value = serde_json::from_str(
+        &app.dispatch_control_line(r#"{"id":"o1","method":"ui.applyPipeline.open","params":{"target_sheet_ids":["d-t1","d-t2"]}}"#),
+    )
+    .map_err(|e| e.to_string())?;
+    ensure(open_resp["ok"] == json!(true), format!("ui.applyPipeline.open failed: {open_resp}"))?;
+    assert_eq!(app.active_modal_kind(), Some(curvebook_ui_egui::ActiveModalKind::CanvasDialog));
+
+    let inspect_resp: serde_json::Value =
+        serde_json::from_str(&app.dispatch_control_line(r#"{"id":"i1","method":"ui.inspect","params":{"width_px":1280,"height_px":760,"dpi":96}}"#))
+            .map_err(|e| e.to_string())?;
+    ensure(inspect_resp["ok"] == json!(true), format!("ui.inspect failed: {inspect_resp}"))?;
+    ensure(
+        inspect_resp["result"]["active_dialog"] == json!("apply_pipeline"),
+        format!("expected active_dialog=apply_pipeline, got {}", inspect_resp["result"]["active_dialog"]),
+    )?;
+
+    let mut modal_drv = crate::helpers::make_commit_driver(app.clone());
+    modal_drv.run_settled();
+    for wid in [
+        "apply_pipeline.donor.0",
+        "apply_pipeline.target.select_all",
+        "apply_pipeline.target.0",
+        "apply_pipeline.target.1",
+        "apply_pipeline.prefix",
+        "apply_pipeline.apply_analyses",
+        "apply_pipeline.apply_graphs",
+        "apply_pipeline.apply_layouts",
+        "apply_pipeline.replace_uninit",
+        "apply_pipeline.reset_axes",
+        "modal.ok",
+        "modal.cancel",
+    ] {
+        let entry = modal_drv.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("ApplyPipeline modal missing expected control `{wid}`"))?;
+        ensure(!entry.label.trim().is_empty(), format!("control `{wid}` must have a non-empty accessible label"))?;
+        ensure(!entry.ellipsized, format!("control `{wid}` label must not ellipsize"))?;
+    }
+
+    // Optional visual-inspection screenshot dump when explicitly requested by env var.
+    if let Ok(out_dir) = std::env::var("CURVEBOOK_CAPTURE_APPLY_PIPELINE_DIR") {
+        let dir = std::path::PathBuf::from(out_dir);
+        let modal_shot: serde_json::Value = serde_json::from_str(
+            &app.dispatch_control_line(r#"{"id":"s-modal","method":"ui.screenshot","params":{"width_px":1280,"height_px":760,"dpi":96}}"#),
+        )
+        .map_err(|e| e.to_string())?;
+        if let Some(b64) = modal_shot["result"]["data_base64"].as_str() {
+            let bytes = crate::common::decode_base64(b64).map_err(|e| format!("decode modal png: {e}"))?;
+            std::fs::write(dir.join("apply_pipeline_modal.png"), bytes).map_err(|e| format!("write modal png: {e}"))?;
+        }
+        app.canvas_dialogs.active_dialog = ActiveDialog::None;
+        let ws_shot: serde_json::Value = serde_json::from_str(
+            &app.dispatch_control_line(r#"{"id":"s-ws","method":"ui.screenshot","params":{"width_px":1280,"height_px":760,"dpi":96}}"#),
+        )
+        .map_err(|e| e.to_string())?;
+        if let Some(b64) = ws_shot["result"]["data_base64"].as_str() {
+            let bytes = crate::common::decode_base64(b64).map_err(|e| format!("decode ws png: {e}"))?;
+            std::fs::write(dir.join("apply_pipeline_toolbar.png"), bytes).map_err(|e| format!("write ws png: {e}"))?;
+        }
+    }
+    Ok(())
+}

@@ -301,6 +301,7 @@ define_icon_registry! {
     TreeStructure => ("tree_structure", "base/tree-structure.svg", ("base/tree-structure-fill.svg"), ("material/account_tree-fill.svg")),
     ViolinPlot => ("violin_plot", "violin_plot.svg", None, None),
     WarningTriangle => ("warning_triangle", "base/warning.svg", ("base/warning-fill.svg"), None),
+    WizardHat => ("wizard_hat", "wizard_hat_solid.svg", None, ("wizard_hat_solid.svg")),
     X => ("x", "base/x.svg", None, None),
     XCircle => ("x_circle", "base/x-circle.svg", ("base/x-circle-fill.svg"), None),
 }

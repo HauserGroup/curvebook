@@ -416,21 +416,43 @@ pub(super) fn collect_captioned_groups(
                 false,
             );
             let clone_btn = b.ui_act("toolbar.clone_pipeline", IconId::FlowArrow, "Clone", "ui.clonePipeline.open", true, false);
+            let apply_pipe_btn = b.ui_act(
+                "toolbar.apply_pipeline",
+                IconId::WizardHat,
+                tr(locale, "toolbar.apply_pipeline"),
+                "ui.applyPipeline.open",
+                !doc.data_sheets.is_empty(),
+                false,
+            );
             let power_btn = b.ui_act("toolbar.power_wizard", IconId::Bolt, tr(locale, "cmd.ui.powerWizard.open"), "ui.powerWizard.open", true, false);
             CaptionedGroupDef::grid(
                 CaptionedGroupId::Analysis,
                 "toolbar.group.analysis",
                 tr(locale, "toolbar.group.analysis").to_owned(),
                 IconId::CurvePlus,
-                [vec![params_btn.clone(), retarget_btn.clone(), recalculate_btn.clone()], vec![clone_btn.clone(), power_btn.clone()]],
+                [
+                    vec![params_btn.clone(), retarget_btn.clone(), recalculate_btn.clone()],
+                    vec![clone_btn.clone(), apply_pipe_btn.clone(), power_btn.clone()],
+                ],
             )
-            .with_anchor(analyze_btn.clone(), [vec![params_btn, retarget_btn, analyze_btn], vec![recalculate_btn, clone_btn, power_btn]])
+            .with_anchor(
+                analyze_btn.clone(),
+                [vec![params_btn, retarget_btn, analyze_btn], vec![recalculate_btn, clone_btn, apply_pipe_btn, power_btn]],
+            )
         } else {
             let params_btn = BandItemSpec::flat(make_ui_action(
                 app,
                 Tier2ActionInput::new("toolbar.edit_params", IconId::Sliders, "Params", "ui.editParams.open", edit_en).disabled_reason(edit_reason),
             ));
             let clone_btn = b.ui_act("toolbar.clone_pipeline", IconId::FlowArrow, "Clone", "ui.clonePipeline.open", true, false);
+            let apply_pipe_btn = b.ui_act(
+                "toolbar.apply_pipeline",
+                IconId::WizardHat,
+                tr(locale, "toolbar.apply_pipeline"),
+                "ui.applyPipeline.open",
+                !doc.data_sheets.is_empty(),
+                false,
+            );
             let mut quick_btns: Vec<BandItemSpec> = if matches!(context, Tier2SheetContext::DataStructured | Tier2SheetContext::DataMultipleVariables)
                 && let Some(active_ds) = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id))
             {
@@ -465,19 +487,22 @@ pub(super) fn collect_captioned_groups(
             let _ = params_btn;
             let include_transform = primary_analyze && !matches!(context, Tier2SheetContext::DataMultipleVariables);
             let (anchor_rows, icon_rows) = if primary_analyze && quick_btns.len() >= 2 {
-                let q: Vec<BandItemSpec> = quick_btns.drain(..2).collect();
+                let mut q: Vec<BandItemSpec> = quick_btns.drain(..2).collect();
+                let mut icon_top = vec![analyze_btn.clone()];
+                icon_top.extend(q.iter().cloned());
+                q.push(apply_pipe_btn.clone());
                 let mut bottom = Vec::new();
                 if include_transform {
                     bottom.push(transform_btn);
                 }
                 bottom.push(clone_btn);
                 bottom.push(power_btn);
-                let mut icon_top = vec![analyze_btn.clone()];
-                icon_top.extend(q.iter().cloned());
-                ([q, bottom.clone()], [icon_top, bottom])
+                let mut icon_bottom = bottom.clone();
+                icon_bottom.push(apply_pipe_btn);
+                ([q, bottom], [icon_top, icon_bottom])
             } else if primary_analyze && quick_btns.len() == 1 {
                 let q0 = quick_btns.remove(0);
-                let mut top = vec![q0.clone()];
+                let mut top = vec![q0.clone(), apply_pipe_btn.clone()];
                 let mut bottom = Vec::new();
                 if include_transform {
                     bottom.push(transform_btn.clone());
@@ -494,16 +519,16 @@ pub(super) fn collect_captioned_groups(
                 if !include_transform {
                     icon_bottom.push(power_btn);
                 }
-                ([top, bottom], [vec![analyze_btn.clone(), q0], icon_bottom])
+                ([top, bottom], [vec![analyze_btn.clone(), q0, apply_pipe_btn], icon_bottom])
             } else if primary_analyze {
                 let mut bottom = Vec::new();
                 if include_transform {
                     bottom.push(transform_btn);
                 }
                 bottom.push(clone_btn);
-                ([vec![power_btn.clone()], bottom.clone()], [vec![analyze_btn.clone(), power_btn], bottom])
+                ([vec![apply_pipe_btn.clone(), power_btn.clone()], bottom.clone()], [vec![analyze_btn.clone(), apply_pipe_btn, power_btn], bottom])
             } else {
-                ([vec![clone_btn.clone()], Vec::new()], [vec![analyze_btn.clone()], vec![clone_btn]])
+                ([vec![clone_btn.clone()], vec![apply_pipe_btn.clone()]], [vec![analyze_btn.clone(), apply_pipe_btn], vec![clone_btn]])
             };
             CaptionedGroupDef::grid(
                 CaptionedGroupId::Analysis,

@@ -816,6 +816,15 @@ pub fn evaluate_dialog_button(dialogs: &CanvasDialogState, doc: &ProjectDocument
                 ControlEnablement::enabled()
             }
         }
+        ActiveDialog::ApplyPipeline { .. } => {
+            if matches!(norm.as_str(), "ok" | "apply") && dialogs.apply_pipeline.commit_intent().is_none() {
+                ControlEnablement::disabled(
+                    "Select a donor table with a live pipeline, at least one compatible target table, and at least one option to apply.",
+                )
+            } else {
+                ControlEnablement::enabled()
+            }
+        }
         ActiveDialog::ChangeGraphType { .. }
         | ActiveDialog::BubblePlotInspector { .. }
         | ActiveDialog::ApplyStyleFrom { .. }

@@ -249,6 +249,7 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                 }
                 ActiveDialog::BubblePlotInspector { .. } => commit_single_intent(app, app.canvas_dialogs.bubble_plot.commit_intent(), true),
                 ActiveDialog::ApplyStyleFrom { .. } => commit_single_intent(app, app.canvas_dialogs.apply_style.commit_intent(), true),
+                ActiveDialog::ApplyPipeline { .. } => commit_single_intent(app, app.canvas_dialogs.apply_pipeline.commit_intent(), true),
                 ActiveDialog::PageLayoutComposer { .. } => {
                     let res = commit_many_intents_opt_close(app, app.canvas_dialogs.page_layout.commit_intents(), true)?;
                     super::graph_modals::reset_graph_modal_on_close(&mut app.egui_views.graph_modals);

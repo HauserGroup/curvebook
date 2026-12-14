@@ -254,7 +254,25 @@ struct FamilyCloneOptions<'a> {
     clear_results: bool,
 }
 
-fn resolve_family_root_data_id(doc: &ProjectDocument, raw_id: &SheetId) -> Result<SheetId, EngineError> {
+#[derive(Clone, Copy)]
+pub(super) enum TitleNaming<'a> {
+    Suffix(&'a str),
+    Prefix(&'a str),
+}
+
+impl TitleNaming<'_> {
+    pub(super) fn format_title(self, orig: &str) -> Result<String, EngineError> {
+        let raw = match self {
+            Self::Suffix(suffix) => format!("{orig} ({suffix})"),
+            Self::Prefix(prefix) => format!("{prefix}{orig}"),
+        };
+        let clipped = crate::cmd::helpers::clip_safe_title(&raw);
+        validate_title(&clipped)?;
+        Ok(clipped)
+    }
+}
+
+pub(super) fn resolve_family_root_data_id(doc: &ProjectDocument, raw_id: &SheetId) -> Result<SheetId, EngineError> {
     let mut active = BTreeSet::new();
     let mut visited = BTreeSet::new();
     resolve_family_root_data_id_with_visited(doc, raw_id, &mut active, &mut visited)
@@ -403,8 +421,9 @@ fn clone_family_into_doc(
     }
     doc.add_data_sheet(cloned_ds)?;
 
+    let title_naming = TitleNaming::Suffix(req.suffix_label);
     let result_ids = if req.clone_analyses {
-        clone_downstream_results(doc, &mut id_map, &mut reserved, id_prefix, req.clear_results, req.suffix_label)?
+        clone_downstream_results(doc, &mut id_map, &mut reserved, id_prefix, req.clear_results, title_naming)?
     } else {
         Vec::new()
     };
@@ -416,9 +435,8 @@ fn clone_family_into_doc(
             crate::cmd::helpers::remap_inline_hook_tokens(&mut note.body_markdown, &id_map);
         }
     }
-    let graph_ids =
-        if req.clone_graphs { clone_downstream_graphs(doc, &mut id_map, &mut reserved, id_prefix, req.suffix_label)? } else { Vec::new() };
-    let layout_ids = if req.clone_layouts { clone_downstream_layouts(doc, &id_map, &mut reserved, id_prefix, req.suffix_label)? } else { Vec::new() };
+    let graph_ids = if req.clone_graphs { clone_downstream_graphs(doc, &mut id_map, &mut reserved, id_prefix, title_naming)? } else { Vec::new() };
+    let layout_ids = if req.clone_layouts { clone_downstream_layouts(doc, &id_map, &mut reserved, id_prefix, title_naming)? } else { Vec::new() };
 
     let recalc_result = if !req.clear_results {
         let dirty_seeds: Vec<SheetId> = id_map.values().cloned().collect();
@@ -482,25 +500,37 @@ fn clone_paired_info(
     Ok(Some(new_info_id))
 }
 
-fn clone_downstream_results(
+pub(super) fn clone_downstream_results(
     doc: &mut ProjectDocument,
     id_map: &mut HashMap<SheetId, SheetId>,
     reserved: &mut HashSet<String>,
     id_prefix: &str,
     clear_results: bool,
-    suffix_label: &str,
+    title_naming: TitleNaming<'_>,
+) -> Result<Vec<String>, EngineError> {
+    let original_results = doc.result_sheets.clone();
+    clone_downstream_results_from_slice(doc, &original_results, id_map, reserved, id_prefix, clear_results, title_naming)
+}
+
+pub(super) fn clone_downstream_results_from_slice(
+    doc: &mut ProjectDocument,
+    source_results: &[ResultSheet],
+    id_map: &mut HashMap<SheetId, SheetId>,
+    reserved: &mut HashSet<String>,
+    id_prefix: &str,
+    clear_results: bool,
+    title_naming: TitleNaming<'_>,
 ) -> Result<Vec<String>, EngineError> {
     let mut created = Vec::new();
-    let original_results = doc.result_sheets.clone();
     loop {
         let mut progress = false;
-        for rs in &original_results {
+        for rs in source_results {
             if rs.is_imported() || id_map.contains_key(&rs.id) || !rs.analysis.source_sheet_id.as_ref().is_some_and(|src| id_map.contains_key(src)) {
                 continue;
             }
             let new_res_id = next_unique_id_with_reserved(doc, &format!("{id_prefix}-res"), reserved)?;
             reserved.insert(new_res_id.as_str().to_owned());
-            let new_rs = remap_result_sheet(rs.clone(), new_res_id.clone(), id_map, clear_results, suffix_label)?;
+            let new_rs = remap_result_sheet(rs.clone(), new_res_id.clone(), id_map, clear_results, title_naming)?;
             id_map.insert(rs.id.clone(), new_res_id.clone());
             created.push(new_res_id.as_str().to_owned());
             doc.add_result_sheet(new_rs)?;
@@ -527,7 +557,7 @@ fn remap_result_sheet(
     new_id: SheetId,
     id_map: &HashMap<SheetId, SheetId>,
     clear_results: bool,
-    suffix_label: &str,
+    title_naming: TitleNaming<'_>,
 ) -> Result<ResultSheet, EngineError> {
     let orig_title = res.title().to_owned();
     res.id = new_id.clone();
@@ -538,12 +568,8 @@ fn remap_result_sheet(
     {
         *src = mapped.clone();
     }
-    let next_title = if let Some(custom) = res.analysis.custom_title.take() {
-        format!("{custom} ({suffix_label})")
-    } else {
-        format!("{orig_title} ({suffix_label})")
-    };
-    validate_title(&next_title)?;
+    let base_title = res.analysis.custom_title.take().unwrap_or(orig_title);
+    let next_title = title_naming.format_title(&base_title)?;
     res.analysis.custom_title = Some(next_title);
     remap_analysis_hooks(&mut res.analysis, id_map);
     for outlier in &mut res.eliminated_outliers {
@@ -582,7 +608,7 @@ fn text_hooks_any_sheet(text: &str, id_map: &HashMap<SheetId, SheetId>) -> bool 
     false
 }
 
-fn graph_references_family(gs: &GraphSheet, id_map: &HashMap<SheetId, SheetId>) -> bool {
+pub(super) fn graph_references_family(gs: &GraphSheet, id_map: &HashMap<SheetId, SheetId>) -> bool {
     let spec = &gs.spec;
     id_map.contains_key(&spec.primary_source_sheet_id)
         || spec.series.iter().any(|s| {
@@ -606,16 +632,27 @@ fn graph_references_family(gs: &GraphSheet, id_map: &HashMap<SheetId, SheetId>) 
         || spec.y2_axis.as_ref().is_some_and(|y2| text_hooks_any_sheet(&y2.title, id_map))
 }
 
-fn clone_downstream_graphs(
+pub(super) fn clone_downstream_graphs(
     doc: &mut ProjectDocument,
     id_map: &mut HashMap<SheetId, SheetId>,
     reserved: &mut HashSet<String>,
     id_prefix: &str,
-    suffix_label: &str,
+    title_naming: TitleNaming<'_>,
+) -> Result<Vec<String>, EngineError> {
+    let original_graphs = doc.graph_sheets.clone();
+    clone_downstream_graphs_from_slice(doc, &original_graphs, id_map, reserved, id_prefix, title_naming)
+}
+
+pub(super) fn clone_downstream_graphs_from_slice(
+    doc: &mut ProjectDocument,
+    source_graphs: &[GraphSheet],
+    id_map: &mut HashMap<SheetId, SheetId>,
+    reserved: &mut HashSet<String>,
+    id_prefix: &str,
+    title_naming: TitleNaming<'_>,
 ) -> Result<Vec<String>, EngineError> {
     let mut created = Vec::new();
-    let original_graphs = doc.graph_sheets.clone();
-    for gs in &original_graphs {
+    for gs in source_graphs {
         if !graph_references_family(gs, id_map) {
             continue;
         }
@@ -624,9 +661,7 @@ fn clone_downstream_graphs(
         let mut cloned = gs.clone();
         cloned.id = new_graph_id.clone();
         cloned.origin = None;
-        let next_title = format!("{} ({suffix_label})", gs.title);
-        validate_title(&next_title)?;
-        cloned.title = next_title;
+        cloned.title = title_naming.format_title(&gs.title)?;
         remap_graph_spec_references(&mut cloned.spec, id_map);
         for note in &mut cloned.floating_notes {
             crate::cmd::helpers::remap_inline_hook_tokens(&mut note.body_markdown, id_map);
@@ -638,16 +673,27 @@ fn clone_downstream_graphs(
     Ok(created)
 }
 
-fn clone_downstream_layouts(
+pub(super) fn clone_downstream_layouts(
     doc: &mut ProjectDocument,
     id_map: &HashMap<SheetId, SheetId>,
     reserved: &mut HashSet<String>,
     id_prefix: &str,
-    suffix_label: &str,
+    title_naming: TitleNaming<'_>,
+) -> Result<Vec<String>, EngineError> {
+    let original_layouts = doc.layout_sheets.clone();
+    clone_downstream_layouts_from_slice(doc, &original_layouts, id_map, reserved, id_prefix, title_naming)
+}
+
+pub(super) fn clone_downstream_layouts_from_slice(
+    doc: &mut ProjectDocument,
+    source_layouts: &[curvebook_doc::LayoutSheet],
+    id_map: &HashMap<SheetId, SheetId>,
+    reserved: &mut HashSet<String>,
+    id_prefix: &str,
+    title_naming: TitleNaming<'_>,
 ) -> Result<Vec<String>, EngineError> {
     let mut created = Vec::new();
-    let original_layouts = doc.layout_sheets.clone();
-    for ls in &original_layouts {
+    for ls in source_layouts {
         let references_items = ls.spec.items.iter().any(|item| match item {
             LayoutItem::LiveGraph { graph_sheet_id, .. } => id_map.contains_key(graph_sheet_id),
             LayoutItem::LiveTable { source_sheet_id, .. } => id_map.contains_key(source_sheet_id),
@@ -662,9 +708,7 @@ fn clone_downstream_layouts(
         let mut cloned = ls.clone();
         cloned.id = new_layout_id.clone();
         cloned.origin = None;
-        let next_title = format!("{} ({suffix_label})", ls.title);
-        validate_title(&next_title)?;
-        cloned.title = next_title;
+        cloned.title = title_naming.format_title(&ls.title)?;
         remap_layout_spec_references(&mut cloned.spec, id_map);
         for note in &mut cloned.floating_notes {
             crate::cmd::helpers::remap_inline_hook_tokens(&mut note.body_markdown, id_map);

@@ -1027,7 +1027,11 @@ fn build_analysis_spec(
     Ok(spec)
 }
 
-fn validate_and_resolve_spec_for_sheet(source_ds: &DataSheet, spec: &mut AnalysisSpec, persist_mv_defaults: Option<bool>) -> Result<(), EngineError> {
+pub(crate) fn validate_and_resolve_spec_for_sheet(
+    source_ds: &DataSheet,
+    spec: &mut AnalysisSpec,
+    persist_mv_defaults: Option<bool>,
+) -> Result<(), EngineError> {
     validate_selected_data_sets_for_sheet(source_ds, spec)?;
     if let Some(explicit_empty_selection) = persist_mv_defaults {
         persist_default_mv_columns(source_ds, spec, explicit_empty_selection);

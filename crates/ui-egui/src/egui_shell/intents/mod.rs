@@ -17,10 +17,10 @@ use curvebook_palette::CanvasPreviewFilter;
 use super::{app_modals, transform_modals};
 use crate::UiApp;
 use crate::dialogs_canvas::{
-    ApplyStyleFromState, BubblePlotInspectorState, ChangeGraphTypeState, CreateGraphDialogState, DoseResponseXScale, DuplicateChoice,
-    EqualizeScalingDialogState, ExportDocxState, ExportFigureState, ExportPptxState, FormatEmbeddedTableDialogState, FormatImageDialogState,
-    FormatSelectedPointsState, InsertModelEquationDialogState, PageLayoutComposerState, PairwiseComparisonsState, PrintDialogState,
-    RandomSampleRowsDialogState, RandomizeGroupsDialogState, SimulateDistributionsDialogState, VariableRoleFilter,
+    ApplyPipelineState, ApplyStyleFromState, BubblePlotInspectorState, ChangeGraphTypeState, CreateGraphDialogState, DoseResponseXScale,
+    DuplicateChoice, EqualizeScalingDialogState, ExportDocxState, ExportFigureState, ExportPptxState, FormatEmbeddedTableDialogState,
+    FormatImageDialogState, FormatSelectedPointsState, InsertModelEquationDialogState, PageLayoutComposerState, PairwiseComparisonsState,
+    PrintDialogState, RandomSampleRowsDialogState, RandomizeGroupsDialogState, SimulateDistributionsDialogState, VariableRoleFilter,
 };
 use crate::grid_view::{ImportOriginKind, ImportReshapeState, ImportState};
 use crate::import_state::SpreadsheetImportRequest;
@@ -450,6 +450,7 @@ pub enum UiIntent {
     UpdateFormatEmbeddedTableState(Box<FormatEmbeddedTableDialogState>),
     UpdateFormatImageState(Box<FormatImageDialogState>),
     UpdateApplyStyleState(Box<ApplyStyleFromState>),
+    UpdateApplyPipelineState(Box<ApplyPipelineState>),
     UpdateRandomizeGroupsState(Box<RandomizeGroupsDialogState>),
     UpdateRandomSampleRowsState(Box<RandomSampleRowsDialogState>),
     UpdateSimulateDistributionsState(Box<SimulateDistributionsDialogState>),
@@ -1064,6 +1065,7 @@ impl UiIntent {
             | Self::UpdateFormatEmbeddedTableState(_)
             | Self::UpdateFormatImageState(_)
             | Self::UpdateApplyStyleState(_)
+            | Self::UpdateApplyPipelineState(_)
             | Self::UpdateRandomizeGroupsState(_)
             | Self::UpdateRandomSampleRowsState(_)
             | Self::UpdateSimulateDistributionsState(_)

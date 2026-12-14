@@ -466,6 +466,45 @@ pub(super) fn dispatch_ui_apply_style_from_open(app: &mut UiApp, params: &Value)
     Ok(json!({ "dialog": "ApplyStyleFrom", "graph_sheet_id": graph_id.as_str() }))
 }
 
+pub(super) fn dispatch_ui_apply_pipeline_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
+    let doc = app.document().clone();
+    if doc.data_sheets.is_empty() {
+        return Err(UiError::NotFound(String::from("no data sheet available to apply a pipeline onto")));
+    }
+    let response = |app: &UiApp| {
+        json!({
+            "dialog": "ApplyPipeline",
+            "donor_sheet_id": app.canvas_dialogs.apply_pipeline.donor_sheet_id.as_ref().map(SheetId::as_str),
+            "target_sheet_ids": app.canvas_dialogs.apply_pipeline.target_sheet_ids.iter().map(SheetId::as_str).collect::<Vec<_>>(),
+        })
+    };
+    if let Some(arr) = params.get("target_sheet_ids").and_then(Value::as_array) {
+        let targets: Vec<SheetId> = arr.iter().filter_map(Value::as_str).map(SheetId::new).collect();
+        if !targets.is_empty() {
+            if !app.canvas_dialogs.open_apply_pipeline_targets(&doc, &targets) {
+                return Err(UiError::NotFound(String::from("none of the requested `target_sheet_ids` matched existing data sheets")));
+            }
+            return Ok(response(app));
+        }
+    }
+    if let Some(raw_single) = params.get("sheet_id").or_else(|| params.get("sheetId")).and_then(Value::as_str) {
+        let sid = SheetId::new(raw_single);
+        if doc.data_sheet(&sid).is_none() {
+            return Err(UiError::NotFound(format!("data sheet `{}` not found", sid.as_str())));
+        }
+        let _ = app.canvas_dialogs.open_apply_pipeline_targets(&doc, std::slice::from_ref(&sid));
+        return Ok(response(app));
+    }
+    let gallery_data: Vec<SheetId> = app.nav.selected_gallery_ids().into_iter().filter(|id| doc.data_sheet(id).is_some()).collect();
+    if !gallery_data.is_empty() {
+        let _ = app.canvas_dialogs.open_apply_pipeline_targets(&doc, &gallery_data);
+        return Ok(response(app));
+    }
+    let active_targets: Vec<SheetId> = doc.active_sheet_id.as_ref().filter(|id| doc.data_sheet(id).is_some()).cloned().into_iter().collect();
+    let _ = app.canvas_dialogs.open_apply_pipeline_targets(&doc, &active_targets);
+    Ok(response(app))
+}
+
 fn resolve_target_embedded_index(doc: &ProjectDocument, sheet_id: &SheetId, explicit_idx: Option<usize>, want_image: bool) -> Option<usize> {
     let match_ann = |a: &curvebook_doc::GraphAnnotation| {
         if want_image {
@@ -679,6 +718,7 @@ pub(in crate::control_io) const fn active_dialog_name(dialog: &ActiveDialog) -> 
         ActiveDialog::PairwiseComparisons { .. } => "PairwiseComparisons",
         ActiveDialog::BubblePlotInspector { .. } => "BubblePlotInspector",
         ActiveDialog::ApplyStyleFrom { .. } => "ApplyStyleFrom",
+        ActiveDialog::ApplyPipeline { .. } => "ApplyPipeline",
         ActiveDialog::PageLayoutComposer { .. } => "PageLayoutComposer",
         ActiveDialog::ExportFigure { .. } => "ExportFigure",
         ActiveDialog::ConvertArchetype { .. } => "ConvertArchetype",

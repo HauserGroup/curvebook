@@ -34,7 +34,7 @@ pub(super) fn analysis_references_sheet(spec: &AnalysisSpec, target_sheet_id: &S
     }
 }
 
-pub(super) fn remap_analysis_spec_for_conversion(
+pub(crate) fn remap_analysis_spec_for_conversion(
     spec: &mut AnalysisSpec,
     target_sheet_id: &SheetId,
     plan: &ConversionColPlan,
