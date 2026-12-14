@@ -214,6 +214,75 @@ pub(super) struct FormCtx<'a> {
     pub z_layer: ZLayer,
 }
 
+/// Parameter bundle for [`FormCtx::modal_textbox_row`].
+#[derive(Debug, Clone, Copy)]
+pub(in crate::egui_shell) struct ModalTextboxSpec<'a> {
+    pub widget_id: &'a str,
+    pub label: &'a str,
+    pub hint: &'a str,
+    pub width: f32,
+}
+
+/// Parameter bundle for [`FormCtx::f64_input_validated`].
+#[derive(Debug, Clone, Copy)]
+pub(in crate::egui_shell) struct ValidatedF64Spec<'a> {
+    pub widget_id: &'a str,
+    pub draft_id: Id,
+    pub label: &'a str,
+    pub width_pt: f32,
+    pub height_pt: f32,
+    pub current_value: f64,
+    pub bounds: NumericBounds,
+}
+
+/// Parameter bundle for [`FormCtx::f64_draft_textbox`].
+#[derive(Debug, Clone, Copy)]
+pub(in crate::egui_shell) struct DraftF64Spec<'a> {
+    pub widget_id: &'a str,
+    pub draft_id: Id,
+    pub label: &'a str,
+    pub width_pt: f32,
+    pub current_value: f64,
+}
+
+/// Parameter bundle for [`FormCtx::optional_f64_input`].
+#[derive(Debug, Clone, Copy)]
+pub(in crate::egui_shell) struct OptionalF64Spec<'a> {
+    pub widget_id: &'a str,
+    pub error_key: &'a str,
+    pub draft_id: Id,
+    pub label: &'a str,
+    pub hint: &'a str,
+    pub width_pt: f32,
+    pub current_value: Option<f64>,
+}
+
+/// Parameter bundle for [`FormCtx::optional_u64_input`].
+#[derive(Debug, Clone, Copy)]
+pub(in crate::egui_shell) struct OptionalU64Spec<'a> {
+    pub widget_id: &'a str,
+    pub error_key: &'a str,
+    pub draft_id: Id,
+    pub label: &'a str,
+    pub width_pt: f32,
+    pub current_value: Option<u64>,
+    pub invalid_message: &'a str,
+}
+
+/// Parameter bundle for [`FormCtx::u32_input`].
+#[derive(Debug, Clone, Copy)]
+pub(in crate::egui_shell) struct U32InputSpec<'a> {
+    pub widget_id: &'a str,
+    pub error_key: &'a str,
+    pub draft_id: Id,
+    pub label: &'a str,
+    pub width_pt: f32,
+    pub current_value: u32,
+    pub min: u32,
+    pub max: u32,
+    pub invalid_message: &'a str,
+}
+
 impl<'a> FormCtx<'a> {
     /// Construct a [`FormCtx`] with an explicit [`ZLayer`].
     #[must_use]
@@ -270,167 +339,29 @@ impl<'a> FormCtx<'a> {
         self.record_modal(resp, widget_id, "button", label, None, enabled);
     }
 
-    /// Record an already-rendered modal widget response with explicit `command_id`, JSON `value`,
-    /// and `disabled_reason`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn record_modal_full(
-        &mut self,
-        resp: &Response,
-        widget_id: &str,
-        role: &str,
-        label: &str,
-        command_id: Option<&str>,
-        value: Option<Value>,
-        enabled: bool,
-        disabled_reason: Option<&str>,
-    ) {
-        self.record_modal_ellipsized(resp, widget_id, role, label, command_id, value, enabled, disabled_reason, false);
-    }
-
-    /// Record an already-rendered modal widget response with explicit `ellipsized` metadata.
-    #[allow(clippy::too_many_arguments)]
-    pub fn record_modal_ellipsized(
-        &mut self,
-        resp: &Response,
-        widget_id: &str,
-        role: &str,
-        label: &str,
-        command_id: Option<&str>,
-        value: Option<Value>,
-        enabled: bool,
-        disabled_reason: Option<&str>,
-        ellipsized: bool,
-    ) {
-        self.meta.record_modal_response(
-            self.ui,
-            resp,
-            FrameInspectEntryInput {
-                widget_id,
-                role,
-                label,
-                command_id,
-                value,
-                enabled,
-                disabled_reason,
-                z_layer: self.z_layer,
-                ellipsized,
-                full_label: ellipsized.then_some(label),
-            },
-        );
+    /// Record an already-rendered modal widget response using a [`FrameInspectEntryInput`].
+    pub fn record_modal_entry(&mut self, resp: &Response, mut input: FrameInspectEntryInput<'_>) {
+        input.z_layer = self.z_layer;
+        self.meta.record_modal_response(self.ui, resp, input);
     }
 
     /// Record an already-rendered widget response directly via `FrameInspectMeta::record_response`
     /// using the current `ui.clip_rect()`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn record_response(
-        &mut self,
-        resp: &Response,
-        widget_id: &str,
-        role: &str,
-        label: &str,
-        command_id: Option<&str>,
-        value: Option<Value>,
-        enabled: bool,
-        disabled_reason: Option<&str>,
-    ) {
-        self.meta.record_response(
-            self.ui,
-            resp,
-            FrameInspectEntryInput {
-                widget_id,
-                role,
-                label,
-                command_id,
-                value,
-                enabled,
-                disabled_reason,
-                z_layer: self.z_layer,
-                ellipsized: false,
-                full_label: None,
-            },
-        );
+    pub fn record_response(&mut self, resp: &Response, mut input: FrameInspectEntryInput<'_>) {
+        input.z_layer = self.z_layer;
+        self.meta.record_response(self.ui, resp, input);
     }
 
     /// Record an already-rendered widget response only when visible within the viewport clip rect.
-    #[allow(clippy::too_many_arguments)]
-    pub fn record_visible(
-        &mut self,
-        resp: &Response,
-        widget_id: &str,
-        role: &str,
-        label: &str,
-        command_id: Option<&str>,
-        value: Option<Value>,
-        enabled: bool,
-        disabled_reason: Option<&str>,
-    ) {
-        self.record_visible_ellipsized(resp, widget_id, role, label, command_id, value, enabled, disabled_reason, false);
-    }
-
-    /// Record an already-rendered widget response when visible within the viewport clip rect,
-    /// preserving `ellipsized` / `full_label` metadata for elided labels.
-    #[allow(clippy::too_many_arguments)]
-    pub fn record_visible_ellipsized(
-        &mut self,
-        resp: &Response,
-        widget_id: &str,
-        role: &str,
-        label: &str,
-        command_id: Option<&str>,
-        value: Option<Value>,
-        enabled: bool,
-        disabled_reason: Option<&str>,
-        ellipsized: bool,
-    ) {
-        ui_kit::record_visible_viewport(
-            self.ui,
-            self.meta,
-            resp,
-            FrameInspectEntryInput {
-                widget_id,
-                role,
-                label,
-                command_id,
-                value,
-                enabled,
-                disabled_reason,
-                z_layer: self.z_layer,
-                ellipsized,
-                full_label: ellipsized.then_some(label),
-            },
-        );
+    pub fn record_visible(&mut self, resp: &Response, mut input: FrameInspectEntryInput<'_>) {
+        input.z_layer = self.z_layer;
+        ui_kit::record_visible_viewport(self.ui, self.meta, resp, input);
     }
 
     /// Record an already-rendered widget response when its interaction rect intersects `ui.clip_rect()`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn record_if_visible(
-        &mut self,
-        resp: &Response,
-        widget_id: &str,
-        role: &str,
-        label: &str,
-        command_id: Option<&str>,
-        value: Option<Value>,
-        enabled: bool,
-        disabled_reason: Option<&str>,
-    ) {
-        ui_kit::record_if_visible(
-            self.ui,
-            resp,
-            self.meta,
-            FrameInspectEntryInput {
-                widget_id,
-                role,
-                label,
-                command_id,
-                value,
-                enabled,
-                disabled_reason,
-                z_layer: self.z_layer,
-                ellipsized: false,
-                full_label: None,
-            },
-        );
+    pub fn record_if_visible(&mut self, resp: &Response, mut input: FrameInspectEntryInput<'_>) {
+        input.z_layer = self.z_layer;
+        ui_kit::record_if_visible(self.ui, resp, self.meta, input);
     }
 
     /// Render a token-styled [`ui_kit::choice_pill`] and record it with `selected.to_string()` value.
@@ -499,12 +430,17 @@ impl<'a> FormCtx<'a> {
 
     /// Render a self-recording modal segmented button.
     pub fn modal_seg_btn(&mut self, widget_id: &str, label: &str, selected: bool, enablement: &ControlEnablement) -> bool {
-        render_modal_seg_btn_inner(self.ui, self.tokens, self.meta, widget_id, label, selected, enablement, None)
+        render_modal_seg_btn_inner(
+            self.ui,
+            self.tokens,
+            self.meta,
+            ModalChoiceSpec { widget_id, label, checked: selected, is_radio: false, enablement, tooltip: None },
+        )
     }
 
     /// Render a self-recording modal textbox row aligned to shared two-column lines (`V4.11`).
-    #[allow(clippy::too_many_arguments)]
-    pub fn modal_textbox_row(&mut self, intents: &mut PendingUiIntents, widget_id: &str, label: &str, hint: &str, draft: &mut String, width: f32) {
+    pub fn modal_textbox_row(&mut self, intents: &mut PendingUiIntents, spec: ModalTextboxSpec<'_>, draft: &mut String) {
+        let ModalTextboxSpec { widget_id, label, hint, width } = spec;
         let avail_w = self.ui.available_width();
         let row_h = self.tokens.metrics.min_hit_target_pt;
         self.ui.horizontal(|ui| {
@@ -645,16 +581,11 @@ impl<'a> FormCtx<'a> {
             }
             let _ = ui_kit::show_tooltip_with_mode(&resp, self.tokens, spec, TooltipMode::ModalAlwaysOpen);
         }
-        self.record_modal_ellipsized(
+        self.record_modal_entry(
             &resp,
-            widget_id,
-            "button",
-            &display_label,
-            None,
-            Some(json!({ "expanded": open, "modified": modified_count })),
-            true,
-            None,
-            ellipsized,
+            FrameInspectEntryInput::new(widget_id, "button", &display_label)
+                .value(Some(json!({ "expanded": open, "modified": modified_count })))
+                .ellipsized(ellipsized),
         );
         resp.clicked()
     }
@@ -699,11 +630,14 @@ impl<'a> FormCtx<'a> {
                         form.ui,
                         form.tokens,
                         form.meta,
-                        &item.widget_id,
-                        &item.label,
-                        item.selected,
-                        &item.enablement,
-                        Some(tip),
+                        ModalChoiceSpec {
+                            widget_id: &item.widget_id,
+                            label: &item.label,
+                            checked: item.selected,
+                            is_radio: false,
+                            enablement: &item.enablement,
+                            tooltip: Some(tip),
+                        },
                     ),
                     None => form.modal_seg_btn(&item.widget_id, &item.label, item.selected, &item.enablement),
                 };
@@ -862,7 +796,7 @@ impl<'a> FormCtx<'a> {
         let resp = ui_kit::input_border_scope(self.ui, self.tokens, |ui| {
             ui.add_sized(Vec2::new(spec.width_pt, 22.0), ui_kit::singleline_text_edit(&mut draft).id(spec.draft_id))
         });
-        self.record_visible(&resp, spec.widget_id, "textbox", spec.label, None, Some(json!(draft)), true, None);
+        self.record_visible(&resp, FrameInspectEntryInput::new(spec.widget_id, "textbox", spec.label).value(Some(json!(draft))));
         let mut accepted = None;
         if resp.changed() {
             self.ui.ctx().data_mut(|d| d.insert_temp(spec.draft_id, draft.clone()));
@@ -880,19 +814,13 @@ impl<'a> FormCtx<'a> {
 
     /// Render a labeled, localized `f64` text input whose validation uses [`NumericBounds::validate_draft`]
     /// on change, focus, and idle sync (for multi-bound fields in `stats_modals`).
-    #[allow(clippy::too_many_arguments)]
     pub fn f64_input_validated(
         &mut self,
-        widget_id: &str,
-        draft_id: Id,
-        label: &str,
-        width_pt: f32,
-        height_pt: f32,
-        current_value: f64,
-        bounds: NumericBounds,
+        spec: ValidatedF64Spec<'_>,
         locale_preset: &LocalePreset,
         numeric_field_errors: &mut BTreeMap<String, String>,
     ) -> Option<f64> {
+        let ValidatedF64Spec { widget_id, draft_id, label, width_pt, height_pt, current_value, bounds } = spec;
         let canonical = format_localized_draft_f64(current_value, locale_preset);
         let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| canonical.clone());
         let mut updated = None;
@@ -903,7 +831,7 @@ impl<'a> FormCtx<'a> {
         let resp = ui_kit::input_border_scope(self.ui, self.tokens, |ui| {
             ui.add_sized(Vec2::new(width_pt, height_pt), ui_kit::singleline_text_edit(&mut draft).id(draft_id))
         });
-        self.record_visible(&resp, widget_id, "textbox", label, None, Some(json!(draft)), true, None);
+        self.record_visible(&resp, FrameInspectEntryInput::new(widget_id, "textbox", label).value(Some(json!(draft))));
         if resp.changed() {
             self.ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
             match bounds.validate_draft(&draft, locale_preset, err_label) {
@@ -940,17 +868,8 @@ impl<'a> FormCtx<'a> {
 
     /// Render a labeled, localized `f64` draft textbox for paired cross-field validation (such as
     /// TOST lower/upper bounds), managing temp-draft storage and canonical sync when `!has_error`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn f64_draft_textbox(
-        &mut self,
-        widget_id: &str,
-        draft_id: Id,
-        label: &str,
-        width_pt: f32,
-        current_value: f64,
-        locale_preset: &LocalePreset,
-        has_error: bool,
-    ) -> (String, bool) {
+    pub fn f64_draft_textbox(&mut self, spec: DraftF64Spec<'_>, locale_preset: &LocalePreset, has_error: bool) -> (String, bool) {
+        let DraftF64Spec { widget_id, draft_id, label, width_pt, current_value } = spec;
         let canonical = format_localized_draft_f64(current_value, locale_preset);
         let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| canonical.clone());
         if !label.is_empty() {
@@ -959,7 +878,7 @@ impl<'a> FormCtx<'a> {
         let resp = ui_kit::input_border_scope(self.ui, self.tokens, |ui| {
             ui.add_sized(Vec2::new(width_pt, 22.0), ui_kit::singleline_text_edit(&mut draft).id(draft_id))
         });
-        self.record_visible(&resp, widget_id, "textbox", label, None, Some(json!(draft)), true, None);
+        self.record_visible(&resp, FrameInspectEntryInput::new(widget_id, "textbox", label).value(Some(json!(draft))));
         if resp.changed() {
             self.ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
             return (draft, true);
@@ -973,19 +892,13 @@ impl<'a> FormCtx<'a> {
 
     /// Render an optional localized `f64` text input (`empty => Some(None)`, valid finite =>
     /// `Some(Some(v))`, invalid non-empty => records error in `numeric_field_errors`) (`CB-395`, `CB-498`).
-    #[allow(clippy::too_many_arguments)]
     pub fn optional_f64_input(
         &mut self,
-        widget_id: &str,
-        error_key: &str,
-        draft_id: Id,
-        label: &str,
-        hint: &str,
-        width_pt: f32,
-        current_value: Option<f64>,
+        spec: OptionalF64Spec<'_>,
         locale_preset: &LocalePreset,
         numeric_field_errors: &mut BTreeMap<String, String>,
     ) -> Option<Option<f64>> {
+        let OptionalF64Spec { widget_id, error_key, draft_id, label, hint, width_pt, current_value } = spec;
         let canonical = current_value.map_or_else(String::new, |v| format_localized_draft_f64(v, locale_preset));
         let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| canonical.clone());
         let mut updated = None;
@@ -996,7 +909,7 @@ impl<'a> FormCtx<'a> {
         let resp = ui_kit::input_border_scope(self.ui, self.tokens, |ui| {
             ui.add(ui_kit::singleline_text_edit(&mut draft).id(draft_id).hint_text(hint).desired_width(width_pt))
         });
-        self.record_visible(&resp, widget_id, "textbox", label, None, Some(json!(draft)), true, None);
+        self.record_visible(&resp, FrameInspectEntryInput::new(widget_id, "textbox", label).value(Some(json!(draft))));
         if resp.changed() {
             self.ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
             let trimmed = draft.trim();
@@ -1017,18 +930,8 @@ impl<'a> FormCtx<'a> {
 
     /// Render an optional `u64` integer text input (`empty => Some(None)`, valid `u64` =>
     /// `Some(Some(v))`, invalid => records `invalid_message` in `numeric_field_errors`) (`CB-498`).
-    #[allow(clippy::too_many_arguments)]
-    pub fn optional_u64_input(
-        &mut self,
-        widget_id: &str,
-        error_key: &str,
-        draft_id: Id,
-        label: &str,
-        width_pt: f32,
-        current_value: Option<u64>,
-        invalid_message: &str,
-        numeric_field_errors: &mut BTreeMap<String, String>,
-    ) -> Option<Option<u64>> {
+    pub fn optional_u64_input(&mut self, spec: OptionalU64Spec<'_>, numeric_field_errors: &mut BTreeMap<String, String>) -> Option<Option<u64>> {
+        let OptionalU64Spec { widget_id, error_key, draft_id, label, width_pt, current_value, invalid_message } = spec;
         let canonical = current_value.map_or_else(String::new, |v| format!("{v}"));
         let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| canonical.clone());
         if !label.is_empty() {
@@ -1037,7 +940,7 @@ impl<'a> FormCtx<'a> {
         let resp = ui_kit::input_border_scope(self.ui, self.tokens, |ui| {
             ui.add_sized(Vec2::new(width_pt, 22.0), ui_kit::singleline_text_edit(&mut draft).id(draft_id))
         });
-        self.record_visible(&resp, widget_id, "textbox", label, None, Some(json!(draft)), true, None);
+        self.record_visible(&resp, FrameInspectEntryInput::new(widget_id, "textbox", label).value(Some(json!(draft))));
         let mut accepted = None;
         if resp.changed() {
             self.ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
@@ -1059,26 +962,14 @@ impl<'a> FormCtx<'a> {
 
     /// Render a labeled `u32` integer text input bounded to `min..=max` with temp-draft persistence,
     /// `numeric_field_errors` management, and `FrameInspectMeta` recording.
-    #[allow(clippy::too_many_arguments)]
-    pub fn u32_input(
-        &mut self,
-        widget_id: &str,
-        error_key: &str,
-        draft_id: Id,
-        label: &str,
-        width_pt: f32,
-        current_value: u32,
-        min: u32,
-        max: u32,
-        invalid_message: &str,
-        numeric_field_errors: &mut BTreeMap<String, String>,
-    ) -> Option<u32> {
+    pub fn u32_input(&mut self, spec: U32InputSpec<'_>, numeric_field_errors: &mut BTreeMap<String, String>) -> Option<u32> {
+        let U32InputSpec { widget_id, error_key, draft_id, label, width_pt, current_value, min, max, invalid_message } = spec;
         let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| format!("{current_value}"));
         self.ui.label(label);
         let resp = ui_kit::input_border_scope(self.ui, self.tokens, |ui| {
             ui.add_sized(Vec2::new(width_pt, 22.0), ui_kit::singleline_text_edit(&mut draft).id(draft_id))
         });
-        self.record_visible(&resp, widget_id, "textbox", label, None, Some(json!(draft)), true, None);
+        self.record_visible(&resp, FrameInspectEntryInput::new(widget_id, "textbox", label).value(Some(json!(draft))));
         let mut accepted = None;
         if resp.changed() {
             self.ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
@@ -1103,10 +994,10 @@ impl<'a> FormCtx<'a> {
     pub fn inline_field_error(&mut self, widget_id: &str, message: &str) {
         let copy_tip = crate::i18n::tr(self.tokens.locale, "status.copy_message");
         let resp = self.ui.add(egui::Label::new(egui::RichText::new(message).small().color(self.tokens.error)).wrap().selectable(true));
-        self.record_visible(&resp, widget_id, "alert", message, None, None, true, None);
+        self.record_visible(&resp, FrameInspectEntryInput::new(widget_id, "alert", message));
         let copy_resp = ui_kit::icon_button(self.ui, super::icons::IconId::Copy, copy_tip, false, self.tokens.metrics.min_hit_target_pt);
         let copy_wid = format!("{widget_id}.copy");
-        self.record_visible(&copy_resp, &copy_wid, "button", copy_tip, None, None, true, None);
+        self.record_visible(&copy_resp, FrameInspectEntryInput::new(&copy_wid, "button", copy_tip));
         if copy_resp.clicked() {
             self.ui.ctx().copy_text(message.to_owned());
         }
@@ -1193,17 +1084,8 @@ fn render_modal_choice_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspect
 }
 
 /// Render a self-recording modal segmented button (private to [`FormCtx`]).
-#[allow(clippy::too_many_arguments)]
-fn render_modal_seg_btn_inner(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    widget_id: &str,
-    label: &str,
-    selected: bool,
-    enablement: &ControlEnablement,
-    tooltip: Option<&str>,
-) -> bool {
+fn render_modal_seg_btn_inner(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ModalChoiceSpec<'_>) -> bool {
+    let ModalChoiceSpec { widget_id, label, checked: selected, enablement, tooltip, .. } = spec;
     let max_w = (ui.available_width() - 2.0).max(32.0);
     let role = if selected { ui_kit::ButtonRole::Toggle } else { ui_kit::ButtonRole::Secondary };
     let (_, clicked) = ui_kit::button(

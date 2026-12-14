@@ -632,11 +632,11 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
                         // Return cleanly to the still-open unified Import Data preview.
                     }
                     crate::egui_shell::app_modals::UnsavedCloseAction::DontSave => {
-                        return crate::import_preview_state::commit_spreadsheet_import_preview(app);
+                        return crate::import_state::commit_spreadsheet_import_preview(app);
                     }
                     crate::egui_shell::app_modals::UnsavedCloseAction::Save => {
                         if save_before_transition(app, action, prompt_ctx)? {
-                            return crate::import_preview_state::commit_spreadsheet_import_preview(app);
+                            return crate::import_state::commit_spreadsheet_import_preview(app);
                         }
                     }
                 }

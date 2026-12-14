@@ -99,8 +99,6 @@ pub struct SelectedPairsFilterCache {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnovaModalEguiState {
     pub active_tab: AnovaModalTab,
-    pub custom_title_draft: String,
-    pub confidence_percent_draft: f64,
     pub show_method_reference: bool,
     pub last_resolved_banner: String,
     pub saved_default_spec: Option<AnalysisSpec>,
@@ -114,8 +112,6 @@ impl Default for AnovaModalEguiState {
     fn default() -> Self {
         Self {
             active_tab: AnovaModalTab::ExperimentalDesign,
-            custom_title_draft: String::new(),
-            confidence_percent_draft: 95.0,
             show_method_reference: false,
             last_resolved_banner: String::new(),
             saved_default_spec: None,
@@ -388,13 +384,11 @@ fn sync_modal_state_from_app(
     intents: &mut PendingUiIntents,
 ) {
     let ep = &app.canvas_dialogs.edit_params;
-    let conf_pct = spec.confidence_level.percent();
     let key_last_ep_tab = Id::unique("anova_modal.last_ep_tab");
     let is_create_mode = app.document().result_sheet(result_sheet_id).is_none();
 
     if state.open_session_sheet_id.as_deref() != Some(result_sheet_id.as_str()) {
         state.open_session_sheet_id = Some(result_sheet_id.as_str().to_owned());
-        state.confidence_percent_draft = conf_pct;
         state.show_method_reference = false;
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
@@ -763,7 +757,10 @@ fn draw_experimental_design_schematic(form: &mut FormCtx<'_>, rc: &TabRenderCtx<
     let name = caption.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, name.clone()));
     let resp = resp.on_hover_text(caption);
-    form.record_visible(&resp, "edit.design.schematic", "button", caption, None, Some(json!(caption)), true, None);
+    form.record_visible(
+        &resp,
+        crate::egui_shell::FrameInspectEntryInput::new("edit.design.schematic", "button", caption).value(Some(json!(caption))),
+    );
     if resp.clicked() {
         intents.push(UiIntent::StatParams(super::StatParamsIntent::ToggleSchematic));
     }
@@ -1120,7 +1117,7 @@ fn render_tab_multiple_comparisons(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>,
     });
 }
 
-fn render_tab_options(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, state: &mut AnovaModalEguiState, intents: &mut PendingUiIntents) {
+fn render_tab_options(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, _state: &mut AnovaModalEguiState, intents: &mut PendingUiIntents) {
     let tokens = form.tokens;
     let m = tokens.metrics;
     let meta = &mut *form.meta;
@@ -1134,11 +1131,9 @@ fn render_tab_options(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, state: &mut 
                 .into_iter()
                 .map(|(wid, pct, lbl)| RadioItem::new(wid, lbl, pct)),
             |&p| (rc.conf_pct - p).abs() < 0.05,
-        ) {
-            state.confidence_percent_draft = pct;
-            if let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(pct) {
-                intents.push(UiIntent::SetEditParamsConfidence { level });
-            }
+        ) && let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(pct)
+        {
+            intents.push(UiIntent::SetEditParamsConfidence { level });
         }
     });
 
@@ -1246,7 +1241,7 @@ fn draw_residual_qq_schematic(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>) {
     }
     let ak_title = title.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Image, true, ak_title.clone()));
-    form.record_visible(&resp, "edit.diag.schematic", "image", title, None, None, true, None);
+    form.record_visible(&resp, crate::egui_shell::FrameInspectEntryInput::new("edit.diag.schematic", "image", title));
 }
 
 fn render_method_reference_card(form: &mut FormCtx<'_>, locale: &str, state: &mut AnovaModalEguiState, anova: &OneWayAnovaSpec) {
@@ -1658,7 +1653,7 @@ mod tests {
         assert_eq!(AnovaModalTab::from_slug("assumptions"), Some(AnovaModalTab::AssumptionsAndTest));
         assert_eq!(AnovaModalTab::from_slug("repeated_measures"), Some(AnovaModalTab::AssumptionsAndTest));
         let state = AnovaModalEguiState::default();
-        assert_eq!(state.confidence_percent_draft, 95.0);
+        assert_eq!(state.active_tab, AnovaModalTab::ExperimentalDesign);
         let app = UiApp::new();
         assert!(resolve_one_way_anova_banner(&app).contains("ANOVA"));
     }

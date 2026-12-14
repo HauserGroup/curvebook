@@ -116,13 +116,8 @@ pub fn render_analyze_sheet_modal(
                         });
                     row.record_response(
                         &drop_resp.response,
-                        "analyze.source_table",
-                        "combobox",
-                        "Source table",
-                        None,
-                        az.source_sheet_id.as_ref().map(|id| json!(id.as_str())),
-                        true,
-                        None,
+                        crate::egui_shell::FrameInspectEntryInput::new("analyze.source_table", "combobox", "Source table")
+                            .value(az.source_sheet_id.as_ref().map(|id| json!(id.as_str()))),
                     );
                     if let Some(next_id) = picked {
                         intents.push_ui("ui.analyze.open", json!({ "sheet_id": next_id.as_str() }));
@@ -150,13 +145,8 @@ pub fn render_analyze_sheet_modal(
                 }
                 row.record_response(
                     &search_resp,
-                    "analyze.search",
-                    "textbox",
-                    "Search analyses",
-                    None,
-                    Some(json!(state.analyze_query_draft)),
-                    true,
-                    None,
+                    crate::egui_shell::FrameInspectEntryInput::new("analyze.search", "textbox", "Search analyses")
+                        .value(Some(json!(state.analyze_query_draft))),
                 );
 
                 if render_modal_action_button(row.ui, tokens, row.meta, "analyze.search.clear", "Clear", false, false, &ControlEnablement::enabled())
@@ -223,7 +213,7 @@ pub fn render_analyze_sheet_modal(
 fn render_wrapped_note(form: &mut FormCtx<'_>, widget_id: &str, text: &str) {
     let resp =
         form.ui.add(egui::Label::new(egui::RichText::new(text).size(form.tokens.metrics.font_ui_small_pt).color(form.tokens.text_muted)).wrap());
-    form.record_response(&resp, widget_id, "status", text, None, None, true, None);
+    form.record_response(&resp, crate::egui_shell::FrameInspectEntryInput::new(widget_id, "status", text));
 }
 
 fn render_analyze_entry_radio(form: &mut FormCtx<'_>, app: &UiApp, item: &'static AnalysisCatalogItem, intents: &mut PendingUiIntents) {
@@ -911,7 +901,11 @@ fn render_analyze_entry_specific_options(
                 }
             })
             .response;
-        form.record_response(&method_resp, "analyze.pvalue_stack.method", "combobox", cur_method_lbl, None, Some(json!(cur_method_lbl)), true, None);
+        form.record_response(
+            &method_resp,
+            crate::egui_shell::FrameInspectEntryInput::new("analyze.pvalue_stack.method", "combobox", cur_method_lbl)
+                .value(Some(json!(cur_method_lbl))),
+        );
 
         let thresh_step = form.stepper_row(StepperRowSpec::new(
             "analyze.pvalue_stack.threshold",

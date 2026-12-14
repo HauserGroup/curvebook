@@ -27,8 +27,7 @@ use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiInten
 use crate::inspect::ZLayer;
 
 pub use async_raster::{CanvasAsyncWorkerStats, canvas_async_worker_busy, canvas_async_worker_stats};
-#[allow(unused_imports)]
-pub(super) use async_raster::{paint_chart_scene_vector_preview, render_gallery_scene_thumbnail, resolve_cached_scene};
+pub(super) use async_raster::{render_gallery_scene_thumbnail, resolve_cached_scene};
 pub use graph_overlays::resolve_live_equation_tex;
 pub use layout_hud::compute_ruler_ticks;
 pub use state::{

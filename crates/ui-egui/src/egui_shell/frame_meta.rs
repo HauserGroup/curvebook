@@ -72,6 +72,54 @@ pub struct FrameInspectEntryInput<'a> {
 }
 
 impl<'a> FrameInspectEntryInput<'a> {
+    /// Construct enabled inspection metadata with default `ZLayer::Workspace` (overridden by `FormCtx` layer).
+    #[must_use]
+    pub const fn new(widget_id: &'a str, role: &'a str, label: &'a str) -> Self {
+        Self {
+            widget_id,
+            role,
+            label,
+            command_id: None,
+            value: None,
+            enabled: true,
+            disabled_reason: None,
+            z_layer: ZLayer::Workspace,
+            ellipsized: false,
+            full_label: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn command_id(mut self, command_id: Option<&'a str>) -> Self {
+        self.command_id = command_id;
+        self
+    }
+
+    #[must_use]
+    pub fn value(mut self, value: Option<serde_json::Value>) -> Self {
+        self.value = value;
+        self
+    }
+
+    #[must_use]
+    pub const fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn disabled_reason(mut self, disabled_reason: Option<&'a str>) -> Self {
+        self.disabled_reason = disabled_reason;
+        self
+    }
+
+    #[must_use]
+    pub const fn ellipsized(mut self, ellipsized: bool) -> Self {
+        self.ellipsized = ellipsized;
+        self.full_label = if ellipsized { Some(self.label) } else { None };
+        self
+    }
+
     /// Construct modal-dialog inspection metadata with [`ZLayer::ModalDialog`] and the default
     /// `"unavailable"` disabled reason when `enabled` is `false`.
     #[must_use]

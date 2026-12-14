@@ -330,7 +330,7 @@ pub(super) fn render_frequency_distribution_design(
                     widget_id: "edit.freq.bin_width",
                     label: tr(locale, "freq.bin_width"),
                     current: width,
-                    bounds: NumericBounds::Positive,
+                    bounds: NumericBounds::StrictlyPositive,
                 },
             ) {
                 edit_analysis_draft(spec, intents, |kind| {

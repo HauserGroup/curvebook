@@ -721,13 +721,10 @@ fn render_panel_dim_drag_row(
             if box_rect.intersect(vis_clip).is_positive() {
                 crate::egui_shell::form_ctx::FormCtx::workspace(ui, tokens, meta).record_visible(
                     &resp,
-                    widget_id,
-                    "spinbutton",
-                    a11y_label,
-                    Some("layout.setSpec"),
-                    Some(json!({ payload_key: *value, "panel_index": target_panel_idx })),
-                    enabled,
-                    None,
+                    crate::egui_shell::FrameInspectEntryInput::new(widget_id, "spinbutton", a11y_label)
+                        .command_id(Some("layout.setSpec"))
+                        .value(Some(json!({ payload_key: *value, "panel_index": target_panel_idx })))
+                        .enabled(enabled),
                 );
             }
             let dec_locale = if locale_preset.decimal_separator == ',' {
@@ -796,13 +793,10 @@ fn render_panel_dim_drag_row(
             if box_rect.intersect(vis_clip).is_positive() {
                 crate::egui_shell::form_ctx::FormCtx::workspace(ui, tokens, meta).record_visible(
                     &resp,
-                    widget_id,
-                    "spinbutton",
-                    a11y_label,
-                    Some("layout.setSpec"),
-                    Some(json!({ payload_key: *value, "panel_index": target_panel_idx })),
-                    enabled,
-                    None,
+                    crate::egui_shell::FrameInspectEntryInput::new(widget_id, "spinbutton", a11y_label)
+                        .command_id(Some("layout.setSpec"))
+                        .value(Some(json!({ payload_key: *value, "panel_index": target_panel_idx })))
+                        .enabled(enabled),
                 );
             }
 
@@ -890,13 +884,7 @@ fn render_stepper_cap_button(
     if clipped.is_positive() && clipped.height() >= 20.0 && clipped.width() >= 20.0 {
         crate::egui_shell::form_ctx::FormCtx::workspace(ui, tokens, meta).record_visible(
             &resp,
-            widget_id,
-            "button",
-            &ak_lbl,
-            Some("layout.setSpec"),
-            None,
-            enabled,
-            None,
+            crate::egui_shell::FrameInspectEntryInput::new(widget_id, "button", &ak_lbl).command_id(Some("layout.setSpec")).enabled(enabled),
         );
     }
     resp

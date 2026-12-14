@@ -327,7 +327,10 @@ fn render_pvalue_stack_design(
             }
         })
         .response;
-    form.record_visible(&method_resp, "edit.pvalue_stack.method", "combobox", method_lbl, None, Some(serde_json::json!(method_lbl)), true, None);
+    form.record_visible(
+        &method_resp,
+        crate::egui_shell::FrameInspectEntryInput::new("edit.pvalue_stack.method", "combobox", method_lbl).value(Some(serde_json::json!(method_lbl))),
+    );
     let thresh_lbl = if ps.method.is_fdr() { "Desired FDR Q" } else { "FWER Alpha" };
     let thresh_val = format!("{:.3}", ps.threshold);
     let step = form.stepper_row(StepperRowSpec::new("edit.pvalue_stack.threshold", thresh_lbl, &thresh_val));

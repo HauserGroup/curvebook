@@ -340,13 +340,10 @@ fn render_mv_function_reference(
         fn_filter_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, fn_filter_enabled, fn_filter_ak_label.clone()));
         FormCtx::workspace(ui, tokens, meta).record_visible(
             &fn_filter_resp,
-            "inspector.mv.fn_filter",
-            "textbox",
-            filter_hint,
-            None,
-            Some(json!(state.mv.fn_filter)),
-            ctx_in.enabled,
-            (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+            crate::egui_shell::FrameInspectEntryInput::new("inspector.mv.fn_filter", "textbox", filter_hint)
+                .value(Some(json!(state.mv.fn_filter)))
+                .enabled(ctx_in.enabled)
+                .disabled_reason((!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"))),
         );
     }
     let filter_lower = state.mv.fn_filter.trim().to_ascii_lowercase();
@@ -523,13 +520,11 @@ pub(super) fn render_mv_formula_studio(
         }
         FormCtx::workspace(ui, tokens, meta).record_visible(
             &f_resp,
-            "inspector.mv.formula_input",
-            "textbox",
-            tr(locale, "inspector.mv.formula_label"),
-            Some("table.setCalculatedVariable"),
-            Some(json!(state.mv.formula_draft)),
-            editable,
-            frozen_reason,
+            crate::egui_shell::FrameInspectEntryInput::new("inspector.mv.formula_input", "textbox", tr(locale, "inspector.mv.formula_label"))
+                .command_id(Some("table.setCalculatedVariable"))
+                .value(Some(json!(state.mv.formula_draft)))
+                .enabled(editable)
+                .disabled_reason(frozen_reason),
         );
 
         // Recompute operand highlights after user edit inside same frame

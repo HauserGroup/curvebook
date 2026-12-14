@@ -47,9 +47,9 @@ use curvebook_ui_egui::grid_view::{
     GridViewState, ImportOriginKind, ImportState, handle_grid_key_down, handle_grid_text_input, linked_region_for_cell_subcol,
     parse_localized_number_input,
 };
-use curvebook_ui_egui::i18n::{CATALOG, EXTRA_SHARD_CATALOGS, LOCALES, all_keys, catalog_len, is_rtl_locale, missing_translations, tr};
-use curvebook_ui_egui::import_paste::commit_import_paste_dialog;
-use curvebook_ui_egui::import_preview_state::{
+use curvebook_ui_egui::i18n::{CATALOG, LOCALES, all_keys, catalog_len, is_rtl_locale, missing_translations, tr};
+use curvebook_ui_egui::import_state::commit_import_paste_dialog;
+use curvebook_ui_egui::import_state::{
     MAX_PREVIEW_PARSE_BYTES, MAX_PREVIEW_PARSE_ROWS, SpreadsheetImportDestination, SpreadsheetImportRequest, SpreadsheetImportTrigger,
     UnstackGridOptions, UnstackGroupOrder, normalize_text_for_encoding, unstack_cell_grid,
 };
@@ -861,7 +861,7 @@ fn aud_07_and_09_grid_selection_linked_subcol_paste_dup_and_discard_regressions(
     assert!(app.grid.all_selected_coords(&sheet).is_empty() && app.grid.selected_graph_point_targets(&sheet, 2).is_empty());
     let __doc_snap = app.document().clone();
     app.grid.refresh_selection_stats(&__doc_snap);
-    assert!(app.grid.quick_stats.is_none() && app.grid.extended_stats.is_none());
+    assert!(app.grid.quick_stats.is_none());
     app.grid.set_selected_coords_for_sheet(&ds_id, vec![GridCellCoord::new(0, 0, 0), GridCellCoord::new(2, 1, 0)]);
     let ex_raw = handle_control_line(
         &mut app,
@@ -3189,7 +3189,7 @@ fn fa_sec15_14_i18n_localization_quality_and_no_qol7_tag() {
 
 #[test]
 fn fa_sec15_15_i18n_dead_scaffolding_removed() {
-    assert!(EXTRA_SHARD_CATALOGS.is_empty() && catalog_len() == all_keys().count() && catalog_len() > 0 && missing_translations().is_empty());
+    assert!(catalog_len() == all_keys().count() && catalog_len() > 0 && missing_translations().is_empty());
     assert!(all_keys().all(|k| !k.starts_with("w6.cjk_rtl.")));
     for key in [
         "w6.view.btn.create",
