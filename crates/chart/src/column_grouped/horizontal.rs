@@ -10,7 +10,7 @@ use super::items::{ItemRenderFlags, render_before_after_connectors_oriented, ren
 use super::{ConnectorAxes, RenderedSlotBound, StackAccum, build_legend_items, collect_domain_values, extract_items, prepare_superimposed_items};
 use crate::scene::{ChartError, ChartScene, ChartWarning};
 use crate::xy::{
-    ChromeAxes, SegmentedAxis, configure_plot_rect_for_y_ticks, primary_info_sheet_id, render_cartesian_chrome_full,
+    ChromeAxes, SegmentedAxis, YTickMarginLayout, configure_plot_rect_for_y_ticks, primary_info_sheet_id, render_cartesian_chrome_full,
     render_legend_and_annotations_with_offset,
 };
 
@@ -51,12 +51,16 @@ pub(super) fn compile_horizontal_column_or_grouped(
         legend_items.iter().map(|it| it.label.as_str()),
         doc,
         info_id,
-        scene.width_pt,
-        scene.height_pt,
-        has_y2,
+        crate::scales::LegendReserveCanvas { canvas_w_pt: scene.width_pt, canvas_h_pt: scene.height_pt, has_y2 },
         typography,
     );
-    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, has_y2, 0.0, legend_reserve, None, &tick_positions, typography);
+    configure_plot_rect_for_y_ticks(
+        graph,
+        Some(doc),
+        scene,
+        &YTickMarginLayout { has_y2, legend_reserve, y_ticks: &tick_positions, ..Default::default() },
+        typography,
+    );
     let has_y_title = !graph.spec.y_axis.title.trim().is_empty();
     let max_cat_w_pt = tick_positions
         .iter()

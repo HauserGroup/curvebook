@@ -80,7 +80,7 @@ pub(super) fn compile_multiple_variables(
     match &encoding.plot_mode {
         MultivariatePlotMode::BubbleScatter => compile_bubble_scatter(graph, mv, &encoding, doc, scene, typography),
         MultivariatePlotMode::CategoricalSummary { gdo, y_error_bars } => {
-            compile_categorical_summary(graph, mv, &encoding, gdo, *y_error_bars, doc, scene, typography)
+            compile_categorical_summary(graph, &CatSummaryInput { mv, enc: &encoding, gdo, y_error_bars: *y_error_bars }, doc, scene, typography)
         }
     }
 }
@@ -127,27 +127,25 @@ pub(super) fn cell_token(col: &VariableColumn, row: usize) -> Option<String> {
     cell_token_cow(col, row).map(Cow::into_owned)
 }
 
-fn compile_bubble_scatter(
-    graph: &GraphSheet,
+struct ExtractedBubbleData {
+    points: Vec<BubblePoint>,
+    excluded_xy: Vec<(f64, f64)>,
+    unassigned_color_count: usize,
+    bubble_scale: Option<(BubbleSizeScale, String)>,
+}
+
+fn extract_bubble_data(
     mv: &curvebook_doc::MultipleVariablesTable,
     enc: &MultivariateGraphEncoding,
-    doc: &ProjectDocument,
-    scene: &mut ChartScene,
-    typography: &curvebook_text::ExportTypography,
-) -> Result<(), ChartError> {
-    let (Some(x_col), Some(y_col)) = (mv.variables.get(enc.x_column), mv.variables.get(enc.y_column)) else {
-        scene.warnings.push(ChartWarning::new("missing_mv_column", "bubble scatter X or Y column index out of bounds"));
-        draw_empty_open_frame(scene);
-        return Ok(());
-    };
-
-    let x_is_cat = x_col.role == VariableRole::Categorical;
-    let x_levels = if x_is_cat { column_categorical_levels(x_col, enc.x_level_order_override.as_ref()) } else { Vec::new() };
-
-    let (cat_levels, cat_palette, continuous_ramp, domain_clamp) = resolve_color_channel(mv, enc, graph.spec.palette);
+    cols: (&VariableColumn, &VariableColumn),
+    levels: (&[String], &[String]),
+    flags: (bool, bool, bool),
+    warnings: &mut Vec<ChartWarning>,
+) -> ExtractedBubbleData {
+    let (x_col, y_col) = cols;
+    let (x_levels, cat_levels) = levels;
+    let (x_is_cat, legacy_v1, draw_excluded) = flags;
     let is_cat_color = matches!(enc.color, ColorChannelMapping::Categorical { .. });
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let draw_excluded = crate::should_draw_excluded_points(&graph.spec);
     let mut unassigned_color_count = 0_usize;
     let mut points = Vec::new();
     let mut excluded_xy: Vec<(f64, f64)> = Vec::new();
@@ -170,7 +168,7 @@ fn compile_bubble_scatter(
             continue;
         };
 
-        let (cat_idx, col_scalar) = extract_row_color(mv, &enc.color, &cat_levels, row);
+        let (cat_idx, col_scalar) = extract_row_color(mv, &enc.color, cat_levels, row);
         if is_cat_color && cat_idx.is_none() {
             unassigned_color_count += 1;
         }
@@ -183,7 +181,7 @@ fn compile_bubble_scatter(
         if !legacy_v1 && let SizeChannelMapping::Variable { column, min_radius_pt, max_radius_pt } = enc.size {
             let scale = BubbleSizeScale::from_values(points.iter().map(|p| p.size_scalar), min_radius_pt, max_radius_pt);
             if scale.missing_count > 0 {
-                scene.warnings.push(ChartWarning::new(
+                warnings.push(ChartWarning::new(
                     "missing_bubble_size",
                     format!(
                         "{} observation(s) have missing or excluded bubble size values; rendered with a distinct no-size marker",
@@ -198,13 +196,183 @@ fn compile_bubble_scatter(
         };
 
     if unassigned_color_count > 0 {
-        scene.warnings.push(ChartWarning::new(
+        warnings.push(ChartWarning::new(
             "unassigned_categorical_color",
             format!(
                 "{unassigned_color_count} observation(s) have blank, excluded, or unmatched categorical color values; rendered in neutral unassigned style and excluded from group hulls/ellipses"
             ),
         ));
     }
+
+    ExtractedBubbleData { points, excluded_xy, unassigned_color_count, bubble_scale }
+}
+
+struct BubbleEmitCtx<'a> {
+    graph: &'a GraphSheet,
+    enc: &'a MultivariateGraphEncoding,
+    y_col_title: &'a str,
+    cat_levels: &'a [String],
+    cat_palette: PaletteId,
+    continuous_ramp: Option<&'a ColorRamp>,
+    col_domain: (f64, f64),
+    bubble_scale: Option<&'a BubbleSizeScale>,
+    max_abs_s: f64,
+    style: &'a crate::ResolvedFigureStyle,
+    typography: &'a curvebook_text::ExportTypography,
+}
+
+fn emit_bubble_markers_and_labels(scene: &mut ChartScene, mapped_points: &[(f64, f64, &BubblePoint)], ctx: &BubbleEmitCtx<'_>) {
+    let r = scene.plot_rect_pt;
+    let is_cat_color = matches!(ctx.enc.color, ColorChannelMapping::Categorical { .. });
+    let override_idx = crate::PointOverrideIndex::new(&ctx.graph.spec);
+    let mut point_obstacles: Vec<PointPt> = Vec::with_capacity(mapped_points.len());
+    let mut pending_labels: Vec<(PointPt, &str, f64)> = Vec::new();
+    for &(px, py, pt) in mapped_points {
+        let is_unassigned = (is_cat_color && pt.color_cat_idx.is_none()) || (ctx.continuous_ramp.is_some() && pt.color_scalar.is_none());
+        let fill = if is_unassigned {
+            UNASSIGNED_COLOR
+        } else {
+            match (ctx.continuous_ramp, pt.color_scalar) {
+                (Some(ramp), Some(v)) => ramp.sample(normalize_domain_fraction(v, ctx.col_domain.0, ctx.col_domain.1)),
+                _ => match ctx.enc.color {
+                    ColorChannelMapping::Constant(c) => c,
+                    _ => ctx.cat_palette.color_at(pt.color_cat_idx.unwrap_or(0)),
+                },
+            }
+        };
+        let (radius, shape, fill_mode, fill_color, stroke_color, stroke_width_pt) = bubble_mark_style(
+            &BubbleStyleCtx { scale: ctx.bubble_scale, enc: ctx.enc, cat_levels: ctx.cat_levels, max_abs_s: ctx.max_abs_s },
+            pt,
+            is_unassigned,
+            fill,
+        );
+        let base_marker = MarkerStyle { shape, fill_mode, size_pt: radius * 2.0, fill_color, stroke_color, stroke_width_pt };
+        let Some(marker) =
+            override_idx.resolve_marker_for_col(&ctx.graph.spec.primary_source_sheet_id, ctx.enc.y_column, pt.row, Some(0), base_marker)
+        else {
+            continue;
+        };
+        let center_pt = PointPt::new(px, py);
+        point_obstacles.push(center_pt);
+        emit_marker_with_mode(&mut scene.primitives, center_pt, &marker, Some(r), MarkerSizingMode::from_profile(ctx.style.profile));
+        let series_label = if is_unassigned {
+            String::from("Unassigned")
+        } else {
+            pt.color_cat_idx.and_then(|idx| ctx.cat_levels.get(idx)).cloned().unwrap_or_else(|| ctx.y_col_title.to_owned())
+        };
+        scene.plotted_points.push(PlottedPointMeta {
+            center_pt,
+            radius_pt: (marker.size_pt * 0.5).max(3.0),
+            source_cell: SourceCellId { sheet_id: ctx.graph.spec.primary_source_sheet_id.clone(), row: pt.row, col: ctx.enc.y_column, subcol: 0 },
+            series_label,
+            value_summary: format!("X={}, Y={}", format_point_value(pt.x), format_point_value(pt.y)),
+        });
+        if let Some(lbl) = &pt.label {
+            if ctx.style.profile == curvebook_doc::FigureStyleProfile::LegacyV1 {
+                scene.primitives.push(ScenePrimitive::Text(PositionedText {
+                    rich: curvebook_text::RichText::plain(lbl),
+                    anchor_pt: PointPt::new((px + radius + 2.5).min(r.right() - 4.0), py - radius * 0.2),
+                    anchor: TextAnchor::Start,
+                    font_size_pt: ctx.style.dense_pt,
+                    rotation_deg: 0.0,
+                    color: Rgba8::rgb(30, 30, 30),
+                }));
+            } else {
+                pending_labels.push((center_pt, lbl.as_str(), radius));
+            }
+        }
+    }
+    if !pending_labels.is_empty() {
+        render_repelled_bubble_labels(scene, r, &pending_labels, &point_obstacles, ctx.style, ctx.typography);
+    }
+}
+
+struct BubbleGuidesCtx<'a> {
+    graph: &'a GraphSheet,
+    mv: &'a curvebook_doc::MultipleVariablesTable,
+    enc: &'a MultivariateGraphEncoding,
+    doc: &'a ProjectDocument,
+    info_id: Option<&'a curvebook_doc::SheetId>,
+    cat_levels: &'a [String],
+    cat_palette: PaletteId,
+    continuous_ramp: Option<&'a ColorRamp>,
+    col_domain: (f64, f64),
+    has_cat_legend: bool,
+    unassigned_color_count: usize,
+    bubble_scale: Option<&'a (BubbleSizeScale, String)>,
+    style: &'a crate::ResolvedFigureStyle,
+    typography: &'a curvebook_text::ExportTypography,
+}
+
+fn emit_bubble_guides(scene: &mut ChartScene, ctx: &BubbleGuidesCtx<'_>) {
+    let r = scene.plot_rect_pt;
+    let is_cat_color = matches!(ctx.enc.color, ColorChannelMapping::Categorical { .. });
+    let has_colorbar = ctx.continuous_ramp.is_some();
+    let mut guide_x = r.right() + 10.0;
+    if let Some(ramp) = ctx.continuous_ramp {
+        let title = match &ctx.enc.color {
+            ColorChannelMapping::Continuous { column, .. } => ctx.mv.variables.get(*column).map_or("", |v| v.title.as_str()),
+            _ => "",
+        };
+        draw_colorbar(
+            scene,
+            ramp,
+            ctx.col_domain.0,
+            ctx.col_domain.1,
+            title,
+            RectPt::new(r.right() + 10.0, r.y + 4.0, 11.0, (r.height - 8.0).max(24.0)),
+            ctx.style,
+        );
+        guide_x = r.right() + 48.0;
+    } else if ctx.has_cat_legend {
+        let entries = categorical_legend_entries(ctx.cat_levels, ctx.cat_palette, is_cat_color && ctx.unassigned_color_count > 0);
+        let _ = render_legend_with_placement(
+            &ctx.graph.spec.legend,
+            &entries,
+            ctx.doc,
+            ctx.info_id,
+            LegendPlacement { outside_right: true, marker_sizing: MarkerSizingMode::from_profile(ctx.style.profile), ..Default::default() },
+            scene,
+            ctx.typography,
+        );
+        guide_x = r.right() + 10.0;
+    }
+
+    if let Some((scale, title)) = ctx.bubble_scale {
+        let guide_y = if ctx.has_cat_legend && !has_colorbar {
+            (r.y + 18.0 + (ctx.cat_levels.len() as f64 + f64::from(u8::from(ctx.unassigned_color_count > 0))) * 13.0).min(r.bottom() - 28.0)
+        } else {
+            r.y + 4.0
+        };
+        let guide_w = (scene.width_pt - guide_x - 4.0).max(40.0);
+        let guide_h = (r.bottom() - guide_y).max(24.0);
+        draw_bubble_size_guide(scene, scale, title, RectPt::new(guide_x, guide_y, guide_w, guide_h), ctx.style);
+    }
+}
+
+fn compile_bubble_scatter(
+    graph: &GraphSheet,
+    mv: &curvebook_doc::MultipleVariablesTable,
+    enc: &MultivariateGraphEncoding,
+    doc: &ProjectDocument,
+    scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
+) -> Result<(), ChartError> {
+    let (Some(x_col), Some(y_col)) = (mv.variables.get(enc.x_column), mv.variables.get(enc.y_column)) else {
+        scene.warnings.push(ChartWarning::new("missing_mv_column", "bubble scatter X or Y column index out of bounds"));
+        draw_empty_open_frame(scene);
+        return Ok(());
+    };
+
+    let x_is_cat = x_col.role == VariableRole::Categorical;
+    let x_levels = if x_is_cat { column_categorical_levels(x_col, enc.x_level_order_override.as_ref()) } else { Vec::new() };
+    let (cat_levels, cat_palette, continuous_ramp, domain_clamp) = resolve_color_channel(mv, enc, graph.spec.palette);
+    let is_cat_color = matches!(enc.color, ColorChannelMapping::Categorical { .. });
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let draw_excluded = crate::should_draw_excluded_points(&graph.spec);
+
+    let ExtractedBubbleData { points, excluded_xy, unassigned_color_count, bubble_scale } =
+        extract_bubble_data(mv, enc, (x_col, y_col), (&x_levels, &cat_levels), (x_is_cat, legacy_v1, draw_excluded), &mut scene.warnings);
 
     if points.is_empty() {
         scene.warnings.push(ChartWarning::new("empty_scatter_data", "no valid complete observations for bubble scatter"));
@@ -252,7 +420,7 @@ fn compile_bubble_scatter(
     );
 
     let r = scene.plot_rect_pt;
-    let (col_lo, col_hi) = resolve_continuous_color_domain(&points, domain_clamp);
+    let col_domain = resolve_continuous_color_domain(&points, domain_clamp);
     let max_abs_s = points.iter().map(|p| p.size_scalar.unwrap_or(1.0).abs()).fold(0.0_f64, f64::max);
 
     let mut grouped_screen: Vec<Vec<(f64, f64)>> = vec![Vec::new(); cat_levels.len().max(1)];
@@ -272,104 +440,47 @@ fn compile_bubble_scatter(
     draw_hulls_and_ellipses(scene, &grouped_screen, enc, cat_palette, r);
 
     let style = crate::resolve_figure_style(doc, &graph.spec);
-    let override_idx = crate::PointOverrideIndex::new(&graph.spec);
-    let mut point_obstacles: Vec<PointPt> = Vec::with_capacity(mapped_points.len());
-    let mut pending_labels: Vec<(PointPt, &str, f64)> = Vec::new();
-    for &(px, py, pt) in &mapped_points {
-        let is_unassigned = (is_cat_color && pt.color_cat_idx.is_none()) || (continuous_ramp.is_some() && pt.color_scalar.is_none());
-        let fill = if is_unassigned {
-            UNASSIGNED_COLOR
-        } else {
-            match (&continuous_ramp, pt.color_scalar) {
-                (Some(ramp), Some(v)) => ramp.sample(normalize_domain_fraction(v, col_lo, col_hi)),
-                _ => match enc.color {
-                    ColorChannelMapping::Constant(c) => c,
-                    _ => cat_palette.color_at(pt.color_cat_idx.unwrap_or(0)),
-                },
-            }
-        };
-        let (radius, shape, fill_mode, fill_color, stroke_color, stroke_width_pt) = bubble_mark_style(
-            &BubbleStyleCtx { scale: bubble_scale.as_ref().map(|(s, _)| s), enc, cat_levels: &cat_levels, max_abs_s },
-            pt,
-            is_unassigned,
-            fill,
-        );
-        let base_marker = MarkerStyle { shape, fill_mode, size_pt: radius * 2.0, fill_color, stroke_color, stroke_width_pt };
-        let Some(marker) = override_idx.resolve_marker_for_col(&graph.spec.primary_source_sheet_id, enc.y_column, pt.row, Some(0), base_marker)
-        else {
-            continue;
-        };
-        let center_pt = PointPt::new(px, py);
-        point_obstacles.push(center_pt);
-        emit_marker_with_mode(&mut scene.primitives, center_pt, &marker, Some(r), MarkerSizingMode::from_profile(style.profile));
-        let series_label = if is_unassigned {
-            String::from("Unassigned")
-        } else {
-            pt.color_cat_idx.and_then(|idx| cat_levels.get(idx)).cloned().unwrap_or_else(|| y_col.title.clone())
-        };
-        scene.plotted_points.push(PlottedPointMeta {
-            center_pt,
-            radius_pt: (marker.size_pt * 0.5).max(3.0),
-            source_cell: SourceCellId { sheet_id: graph.spec.primary_source_sheet_id.clone(), row: pt.row, col: enc.y_column, subcol: 0 },
-            series_label,
-            value_summary: format!("X={}, Y={}", format_point_value(pt.x), format_point_value(pt.y)),
-        });
-        if let Some(lbl) = &pt.label {
-            if style.profile == curvebook_doc::FigureStyleProfile::LegacyV1 {
-                scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                    rich: curvebook_text::RichText::plain(lbl),
-                    anchor_pt: PointPt::new((px + radius + 2.5).min(r.right() - 4.0), py - radius * 0.2),
-                    anchor: TextAnchor::Start,
-                    font_size_pt: style.dense_pt,
-                    rotation_deg: 0.0,
-                    color: Rgba8::rgb(30, 30, 30),
-                }));
-            } else {
-                pending_labels.push((center_pt, lbl.as_str(), radius));
-            }
-        }
-    }
-
-    if !pending_labels.is_empty() {
-        render_repelled_bubble_labels(scene, r, &pending_labels, &point_obstacles, &style, typography);
-    }
+    emit_bubble_markers_and_labels(
+        scene,
+        &mapped_points,
+        &BubbleEmitCtx {
+            graph,
+            enc,
+            y_col_title: &y_col.title,
+            cat_levels: &cat_levels,
+            cat_palette,
+            continuous_ramp: continuous_ramp.as_ref(),
+            col_domain,
+            bubble_scale: bubble_scale.as_ref().map(|(s, _)| s),
+            max_abs_s,
+            style: &style,
+            typography,
+        },
+    );
 
     if draw_excluded {
         draw_excluded_xy_marks(scene, &excluded_xy, (&x_axis, &y_axis), style.marker_diameter_pt);
     }
 
-    let mut guide_x = r.right() + 10.0;
-    if let Some(ramp) = continuous_ramp {
-        let title = match &enc.color {
-            ColorChannelMapping::Continuous { column, .. } => mv.variables.get(*column).map_or("", |v| v.title.as_str()),
-            _ => "",
-        };
-        draw_colorbar(scene, &ramp, col_lo, col_hi, title, RectPt::new(r.right() + 10.0, r.y + 4.0, 11.0, (r.height - 8.0).max(24.0)), &style);
-        guide_x = r.right() + 48.0;
-    } else if has_cat_legend {
-        let entries = categorical_legend_entries(&cat_levels, cat_palette, is_cat_color && unassigned_color_count > 0);
-        let _ = render_legend_with_placement(
-            &graph.spec.legend,
-            &entries,
+    emit_bubble_guides(
+        scene,
+        &BubbleGuidesCtx {
+            graph,
+            mv,
+            enc,
             doc,
             info_id,
-            LegendPlacement { outside_right: true, marker_sizing: MarkerSizingMode::from_profile(style.profile), ..Default::default() },
-            scene,
+            cat_levels: &cat_levels,
+            cat_palette,
+            continuous_ramp: continuous_ramp.as_ref(),
+            col_domain,
+            has_cat_legend,
+            unassigned_color_count,
+            bubble_scale: bubble_scale.as_ref(),
+            style: &style,
             typography,
-        );
-        guide_x = r.right() + 10.0;
-    }
-
-    if let Some((scale, title)) = &bubble_scale {
-        let guide_y = if has_cat_legend && !has_colorbar {
-            (r.y + 18.0 + (cat_levels.len() as f64 + f64::from(u8::from(unassigned_color_count > 0))) * 13.0).min(r.bottom() - 28.0)
-        } else {
-            r.y + 4.0
-        };
-        let guide_w = (scene.width_pt - guide_x - 4.0).max(40.0);
-        let guide_h = (r.bottom() - guide_y).max(24.0);
-        draw_bubble_size_guide(scene, scale, title, RectPt::new(guide_x, guide_y, guide_w, guide_h), &style);
-    }
+        },
+    );
 
     Ok(())
 }
@@ -861,17 +972,21 @@ fn emit_categorical_connecting_line(scene: &mut ChartScene, gdo: &GraphicalDataO
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct CatSummaryInput<'a> {
+    mv: &'a curvebook_doc::MultipleVariablesTable,
+    enc: &'a MultivariateGraphEncoding,
+    gdo: &'a GraphicalDataObject,
+    y_error_bars: Option<curvebook_doc::ErrorBarSpec>,
+}
+
 fn compile_categorical_summary(
     graph: &GraphSheet,
-    mv: &curvebook_doc::MultipleVariablesTable,
-    enc: &MultivariateGraphEncoding,
-    gdo: &GraphicalDataObject,
-    y_error_bars: Option<curvebook_doc::ErrorBarSpec>,
+    input: &CatSummaryInput<'_>,
     doc: &ProjectDocument,
     scene: &mut ChartScene,
     typography: &curvebook_text::ExportTypography,
 ) -> Result<(), ChartError> {
+    let CatSummaryInput { mv, enc, gdo, y_error_bars } = *input;
     let (Some(x_col), Some(y_col)) = (mv.variables.get(enc.x_column), mv.variables.get(enc.y_column)) else {
         scene.warnings.push(ChartWarning::new("missing_mv_column", "categorical summary column index missing"));
         draw_empty_open_frame(scene);

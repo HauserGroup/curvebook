@@ -29,9 +29,9 @@ use items::{ItemRenderFlags, render_before_after_connectors_oriented, render_sin
 
 use crate::scene::{ChartError, ChartScene, ChartWarning, SourceCellId};
 use crate::xy::{
-    LegendItem, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, configure_plot_rect_for_y_ticks,
-    configure_plot_rect_for_y_ticks_with_bottom, estimate_categorical_x_extra_bottom_pt, estimate_y_preview_span, preview_y_ticks_for_axis,
-    primary_info_sheet_id, render_cartesian_chrome, render_legend_and_annotations, resolve_data_sheet, summarize_subcells,
+    ChromeAxes, LegendItem, SegmentedAxis, YTickMarginLayout, compute_central_tendency, compute_raw_error_bounds, configure_plot_rect_for_y_ticks,
+    estimate_categorical_x_extra_bottom_pt, estimate_y_preview_span, preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome_full,
+    render_legend_and_annotations, resolve_data_sheet, summarize_subcells,
 };
 
 #[derive(Debug, Clone)]
@@ -185,13 +185,17 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
         legend_items.iter().map(|it| it.label.as_str()),
         doc,
         info_id,
-        scene.width_pt,
-        scene.height_pt,
-        has_y2,
+        crate::scales::LegendReserveCanvas { canvas_w_pt: scene.width_pt, canvas_h_pt: scene.height_pt, has_y2 },
         typography,
     );
     let Some(primary) = primary_opt else {
-        configure_plot_rect_for_y_ticks(graph, Some(doc), scene, has_y2, bracket_margin_pt + cld_margin_pt, legend_reserve, None, &[], typography);
+        configure_plot_rect_for_y_ticks(
+            graph,
+            Some(doc),
+            scene,
+            &YTickMarginLayout { has_y2, top_bracket_extra_pt: bracket_margin_pt + cld_margin_pt, legend_reserve, ..Default::default() },
+            typography,
+        );
         render_empty_axes(graph, doc, scene, has_y2, typography);
         return Ok(());
     };
@@ -206,31 +210,18 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, bracket_margin_pt + cld_margin_pt);
     let y_preview_axis = SegmentedAxis::build(&graph.spec.y_axis, y_prev_bot, y_prev_top, &y_vals, include_zero_y, headroom);
     let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis, typography);
-    configure_plot_rect_for_y_ticks(
-        graph,
-        Some(doc),
-        scene,
+    let mut y_margin_layout = YTickMarginLayout {
         has_y2,
-        bracket_margin_pt + cld_margin_pt,
+        top_bracket_extra_pt: bracket_margin_pt + cld_margin_pt,
         legend_reserve,
-        None,
-        &y_preview_ticks,
-        typography,
-    );
+        y_ticks: &y_preview_ticks,
+        ..Default::default()
+    };
+    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &y_margin_layout, typography);
     let cat_x_extra_bottom = estimate_categorical_x_extra_bottom_pt(graph, doc, scene.plot_rect_pt.width, &tick_positions, typography);
     if cat_x_extra_bottom > 0.0 {
-        configure_plot_rect_for_y_ticks_with_bottom(
-            graph,
-            Some(doc),
-            scene,
-            has_y2,
-            bracket_margin_pt + cld_margin_pt,
-            cat_x_extra_bottom,
-            legend_reserve,
-            None,
-            &y_preview_ticks,
-            typography,
-        );
+        y_margin_layout.extra_bottom_pt = cat_x_extra_bottom;
+        configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &y_margin_layout, typography);
     }
     let r = scene.plot_rect_pt;
     let x_axis = SegmentedAxis::build(&graph.spec.x_axis, r.x, r.right(), &x_vals, false, 0.0);
@@ -244,7 +235,13 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
     };
 
     let cat_ticks_opt = if tick_positions.is_empty() { None } else { Some(tick_positions.as_slice()) };
-    render_cartesian_chrome(scene, graph, doc, &x_axis, &y_axis, y2_axis.as_ref(), cat_ticks_opt, typography);
+    render_cartesian_chrome_full(
+        scene,
+        graph,
+        doc,
+        &ChromeAxes { x: &x_axis, y: &y_axis, y2: y2_axis.as_ref(), cat_x: cat_ticks_opt, cat_y: None },
+        typography,
+    );
 
     let override_idx = crate::PointOverrideIndex::new(&graph.spec);
     let mut bounds: Vec<RenderedSlotBound> = Vec::with_capacity(items.len());
@@ -321,7 +318,13 @@ fn render_empty_axes(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut Char
     } else {
         None
     };
-    render_cartesian_chrome(scene, graph, doc, &x_axis, &y_axis, y2_axis.as_ref(), None, typography);
+    render_cartesian_chrome_full(
+        scene,
+        graph,
+        doc,
+        &ChromeAxes { x: &x_axis, y: &y_axis, y2: y2_axis.as_ref(), cat_x: None, cat_y: None },
+        typography,
+    );
 }
 
 fn item_z_footprint(item: &CategorySlotItem) -> (f64, f64) {

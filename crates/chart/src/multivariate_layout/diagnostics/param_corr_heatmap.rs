@@ -129,7 +129,18 @@ pub(in crate::multivariate_layout) fn compile_parameter_correlation_heatmap(
         resolve_heatmap_ramp(graph, (-1.0, 1.0), || (ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false }, -1.0, 1.0));
 
     let lbl_spec = graph.spec.heatmap_labels;
-    let label_metrics = measure_heatmap_labels(lbl_spec, &mat.row_labels, &mat.col_labels, n_rows, n_cols, 16.0, 18.0, typography);
+    let label_metrics = measure_heatmap_labels(
+        &super::heatmap_grid::HeatmapLabelInputs {
+            spec: lbl_spec,
+            row_labels: &mat.row_labels,
+            col_labels: &mat.col_labels,
+            n_rows,
+            n_cols,
+            horiz_h: 16.0,
+            min_rot_h: 18.0,
+        },
+        typography,
+    );
     let _ = update_plot_rect_for_labels(
         scene,
         &graph.spec,

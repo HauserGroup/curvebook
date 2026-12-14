@@ -32,8 +32,8 @@ use crate::zip::{ZipArchive, ZipLimits, sanitize_zip_path};
 use self::merge::{expand_merged_cells, merge_anchor_range_for_import, parse_a1_cell_range};
 use self::styles::{XlsxDateFormatKind, load_xlsx_styles};
 use self::worksheet::{
-    append_entity, decode_ooxml_escapes, emit_date_time_column_warning, emit_stray_far_cell_warning, emit_worksheet_warnings, enter_depth,
-    parse_worksheet_xml, reader_offset, reserve_text_bytes,
+    DateTimeWarningWindow, WorksheetParseConfig, append_entity, decode_ooxml_escapes, emit_date_time_column_warning, emit_stray_far_cell_warning,
+    emit_worksheet_warnings, enter_depth, parse_worksheet_xml, reader_offset, reserve_text_bytes,
 };
 
 const DEFAULT_WORKBOOK_PATH: &str = "xl/workbook.xml";
@@ -354,16 +354,16 @@ pub fn import_xlsx_bytes_with_options(bytes: &[u8], opts: &XlsxImportOptions) ->
             return Err(FormatError::MissingArchiveEntry { path: sheet_info.path.clone() });
         };
         let ws_xml = decode_xml_entry(ws_bytes, &sheet_info.path)?;
-        let mut parsed = parse_worksheet_xml(
-            &ws_xml,
-            &sheet_info.name,
-            &shared_strings,
-            &styles,
-            manifest.date_1904,
+        let parse_cfg = WorksheetParseConfig {
+            sheet_name: &sheet_info.name,
+            shared_strings: &shared_strings,
+            styles: &styles,
+            date_1904: manifest.date_1904,
             parsed_range,
-            merge_anchor_range,
-            &mut cumulative_text_bytes,
-        )?;
+            anchor_range: merge_anchor_range,
+            max_sparse_bytes: MAX_XLSX_SPARSE_MAP_BYTES,
+        };
+        let mut parsed = parse_worksheet_xml(&ws_xml, &parse_cfg, &mut cumulative_text_bytes)?;
         drop(ws_xml);
         emit_worksheet_warnings(&sheet_info.name, &parsed, effective_header_rows, opts.fill_merged_cells, parsed_range, &mut warnings);
         if opts.fill_merged_cells {
@@ -371,18 +371,9 @@ pub fn import_xlsx_bytes_with_options(bytes: &[u8], opts: &XlsxImportOptions) ->
         }
 
         let sheet_title = clamp_title(if sheet_info.name.trim().is_empty() { "Sheet" } else { sheet_info.name.trim() }, "worksheet", &mut warnings);
-        let built = build_datasheets_from_worksheet(
-            sheet_info,
-            &sheet_title,
-            &mut parsed,
-            manifest.date_1904,
-            opts,
-            parsed_range,
-            effective_header_rows,
-            &mut used_ids,
-            &mut cumulative_text_bytes,
-            &mut warnings,
-        )?;
+        let build_ctx =
+            WorksheetBuildContext { sheet_info, sheet_title: &sheet_title, date_1904: manifest.date_1904, opts, parsed_range, effective_header_rows };
+        let built = build_datasheets_from_worksheet(&build_ctx, &mut parsed, &mut used_ids, &mut cumulative_text_bytes, &mut warnings)?;
         let mut emitted_ids = Vec::with_capacity(built.sheets.len());
         let shared_info_id = built.info_sheet.as_ref().map(|info| info.id.clone());
         for mut ds in built.sheets {
@@ -778,19 +769,23 @@ struct WorksheetBuildOutput {
     info_sheet: Option<curvebook_doc::InfoSheet>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_datasheets_from_worksheet(
-    sheet_info: &XlsxSheetInfo,
-    sheet_title: &str,
-    ws: &mut ParsedWorksheet,
+struct WorksheetBuildContext<'a> {
+    sheet_info: &'a XlsxSheetInfo,
+    sheet_title: &'a str,
     date_1904: bool,
-    opts: &XlsxImportOptions,
+    opts: &'a XlsxImportOptions,
     parsed_range: Option<MergeRange>,
     effective_header_rows: usize,
+}
+
+fn build_datasheets_from_worksheet(
+    ctx: &WorksheetBuildContext<'_>,
+    ws: &mut ParsedWorksheet,
     used_ids: &mut HashSet<String>,
     cumulative_text_bytes: &mut usize,
     warnings: &mut Vec<ImportWarning>,
 ) -> Result<WorksheetBuildOutput, FormatError> {
+    let WorksheetBuildContext { sheet_info, sheet_title, date_1904, opts, parsed_range, effective_header_rows } = *ctx;
     let (row_lo, col_lo, total_rows, total_cols) = if let Some(mr) = parsed_range {
         (mr.r1, mr.c1, mr.r2 - mr.r1 + 1, mr.c2 - mr.c1 + 1)
     } else {
@@ -852,7 +847,13 @@ fn build_datasheets_from_worksheet(
     let remaining_rows = total_rows.saturating_sub(skipped);
     let header_count = effective_header_rows.min(remaining_rows);
     let headers = extract_xlsx_headers_window(ws, row_lo + skipped, col_lo, header_count, total_cols, cumulative_text_bytes)?;
-    emit_date_time_column_warning(sheet_info, ws, date_1904, row_lo + skipped + header_count, col_lo, total_cols, &headers, warnings);
+    emit_date_time_column_warning(
+        sheet_info,
+        ws,
+        DateTimeWarningWindow { date_1904, data_row_lo: row_lo + skipped + header_count, col_lo, total_cols },
+        &headers,
+        warnings,
+    );
     if parsed_range.is_none() {
         emit_stray_far_cell_warning(&sheet_info.name, ws, total_rows, total_cols, warnings);
     }
@@ -977,7 +978,13 @@ fn finalize_xlsx_datasheet(
     if !target_kind.allows_subcolumn_mode(subcolumn_mode) {
         return Err(FormatError::Doc(DocError::IncompatibleSubcolumnMode { archetype: target_kind, mode: subcolumn_mode }));
     }
-    assemble_datasheet(sheet_id, title, target_kind, subcolumn_mode, opts.has_row_titles, headers, data_rows, total_cols)
+    assemble_datasheet(
+        sheet_id,
+        title,
+        AssembleDatasheetSpec { target_kind, subcolumn_mode, has_row_titles: opts.has_row_titles, raw_col_count: total_cols },
+        headers,
+        data_rows,
+    )
 }
 
 fn create_empty_datasheet(
@@ -987,7 +994,13 @@ fn create_empty_datasheet(
     sub_mode: SubcolumnMode,
     ds_count: usize,
 ) -> Result<DataSheet, FormatError> {
-    assemble_datasheet(sheet_id, title, kind, sub_mode, false, &[], &[], ds_count)
+    assemble_datasheet(
+        sheet_id,
+        title,
+        AssembleDatasheetSpec { target_kind: kind, subcolumn_mode: sub_mode, has_row_titles: false, raw_col_count: ds_count },
+        &[],
+        &[],
+    )
 }
 
 fn extract_xlsx_headers_window(
@@ -1104,17 +1117,22 @@ fn effective_subcolumn_mode(kind: TableKind, requested: SubcolumnMode) -> Subcol
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+struct AssembleDatasheetSpec {
+    target_kind: TableKind,
+    subcolumn_mode: SubcolumnMode,
+    has_row_titles: bool,
+    raw_col_count: usize,
+}
+
 fn assemble_datasheet(
     sheet_id: SheetId,
     title: String,
-    target_kind: TableKind,
-    subcolumn_mode: SubcolumnMode,
-    has_row_titles_flag: bool,
+    spec: AssembleDatasheetSpec,
     headers: &[String],
     data_rows: &[Vec<Cell>],
-    raw_col_count: usize,
 ) -> Result<DataSheet, FormatError> {
+    let AssembleDatasheetSpec { target_kind, subcolumn_mode, has_row_titles: has_row_titles_flag, raw_col_count } = spec;
     let row_count = data_rows.len();
     let has_row_titles = has_row_titles_flag && raw_col_count > 0;
     let mut col_offset = usize::from(has_row_titles);

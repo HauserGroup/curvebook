@@ -5,6 +5,13 @@
 //! `CURVEBOOK_FONTS_DIR` overrides, host SFNT/TTF/TTC discovery, and cleanroom Core-14 /
 //! vector-outline fallbacks (`--no-default-features` safe).
 
+mod export_typography;
+mod host_fonts;
+
+pub(crate) use export_typography::is_curvebook_symbol_fallback_face;
+pub use export_typography::{ExportFallbackEvent, ExportTypography, FontFallbackSource, MAX_FALLBACK_SAMPLE_CHARS, record_fallback_event};
+use host_fonts::{cached_host_system_faces, load_faces_from_dir};
+
 use curvebook_math::SafeClamp;
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -15,21 +22,17 @@ use std::sync::{Arc, OnceLock};
 use read_fonts::{CollectionRef, FontData, FontRead, FontRef, TTCHeader};
 use serde::{Deserialize, Serialize};
 
+use crate::BUNDLED_FONTS;
 use crate::glyph_paths::{GlyphOutlineCmd, has_cleanroom_vector_outline, materialize_unit_em_outline, outline_ttf_glyph_unit_em_by_gid};
 use crate::markup::{RichText, SpanSlope, SpanWeight, TextDirection, contains_rtl_script, parse_markup, reorder_visual_bidi};
 use crate::metrics::{
-    SfntFaceMeta, TrueTypeFaceHeader, TrueTypeFont, bundled_style_slot, core14_advance_em, effective_span_scale, infer_base_direction,
-    infer_text_direction, inspect_sfnt_face_meta, is_combining_mark, is_invisible_ignorable_char, is_wide_cjk, next_font_cache_id,
-    reorder_rich_text_bidi_with_direction, rich_contains_rtl, script_baseline_offset_pt, split_rich_text_lines,
+    SfntFaceMeta, TrueTypeFaceHeader, TrueTypeFont, core14_advance_em, effective_span_scale, infer_base_direction, infer_text_direction,
+    inspect_sfnt_face_meta, is_combining_mark, is_invisible_ignorable_char, is_wide_cjk, next_font_cache_id, reorder_rich_text_bidi_with_direction,
+    rich_contains_rtl, script_baseline_offset_pt, split_rich_text_lines,
 };
-use crate::{BUNDLED_FONTS, EXPORT_FONTS};
 
 const BASE_UI_DPI: f64 = 96.0;
 const MAX_LOGICAL_SIZE_PX: f64 = 10_000.0;
-const MAX_HOST_FONT_BYTES: usize = 64 * 1024 * 1024;
-const MAX_DIR_FONTS: usize = 64;
-const MAX_DIR_TOTAL_BYTES: usize = 128 * 1024 * 1024;
-const MAX_DIR_MANIFEST_CANDIDATES: usize = 256;
 const MAX_NON_ASCII_CHAR_CACHE_ENTRIES: usize = 512;
 const MAX_OUTLINE_CACHE_ENTRIES: usize = 2_048;
 
@@ -223,7 +226,7 @@ impl<T: TextMeasurer + ?Sized> TextMeasurer for Arc<T> {
 }
 
 #[derive(Debug, Clone)]
-enum FontBytes {
+pub(super) enum FontBytes {
     Static(&'static [u8]),
     Shared(Arc<Vec<u8>>),
 }
@@ -238,7 +241,7 @@ impl FontBytes {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum FontSourceTier {
+pub(super) enum FontSourceTier {
     HostScriptFallback,
     HostPrimary,
     Bundled,
@@ -247,23 +250,23 @@ enum FontSourceTier {
 
 type AsciiGlyphLut = [Option<(u16, f64)>; 128];
 
-struct LoadedFontFace {
-    face_uid: u64,
-    name: String,
-    bytes: FontBytes,
-    sfnt_offset: usize,
-    face_index: Option<u32>,
-    header: TrueTypeFaceHeader,
-    ascii_lut: OnceLock<Box<AsciiGlyphLut>>,
-    source_tier: FontSourceTier,
-    family_kind: FontFamilyKind,
-    meta: SfntFaceMeta,
-    ascent_em: f64,
-    descent_em: f64,
-    line_gap_em: f64,
-    tabular_digit_em: f64,
-    mono_cell_em: f64,
-    is_script_fallback: bool,
+pub(super) struct LoadedFontFace {
+    pub(super) face_uid: u64,
+    pub(super) name: String,
+    pub(super) bytes: FontBytes,
+    pub(super) sfnt_offset: usize,
+    pub(super) face_index: Option<u32>,
+    pub(super) header: TrueTypeFaceHeader,
+    pub(super) ascii_lut: OnceLock<Box<AsciiGlyphLut>>,
+    pub(super) source_tier: FontSourceTier,
+    pub(super) family_kind: FontFamilyKind,
+    pub(super) meta: SfntFaceMeta,
+    pub(super) ascent_em: f64,
+    pub(super) descent_em: f64,
+    pub(super) line_gap_em: f64,
+    pub(super) tabular_digit_em: f64,
+    pub(super) mono_cell_em: f64,
+    pub(super) is_script_fallback: bool,
 }
 
 impl std::fmt::Debug for LoadedFontFace {
@@ -542,18 +545,8 @@ impl SystemFontSet {
         face.parsed().and_then(|ttf| outline_ttf_glyph_unit_em_by_gid(&ttf, gid))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn outline_char(
-        &self,
-        family: FontFamilyKind,
-        weight: SpanWeight,
-        slope: SpanSlope,
-        ch: char,
-        origin_x_pt: f64,
-        origin_y_pt: f64,
-        font_size_pt: f64,
-        primary_tiers_only: bool,
-    ) -> Option<(Vec<GlyphOutlineCmd>, f64)> {
+    pub(crate) fn outline_char(&self, req: CharOutlineRequest, primary_tiers_only: bool) -> Option<(Vec<GlyphOutlineCmd>, f64)> {
+        let CharOutlineRequest { family, weight, slope, ch, origin_x_pt, origin_y_pt, font_size_pt } = req;
         let order = self.face_order(family, weight, slope);
         let visible = !ch.is_whitespace() && !ch.is_control() && !is_invisible_ignorable_char(ch);
         for &idx in order {
@@ -598,17 +591,8 @@ impl SystemFontSet {
         None
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn outline_char_with_face_name(
-        &self,
-        family: FontFamilyKind,
-        weight: SpanWeight,
-        slope: SpanSlope,
-        ch: char,
-        origin_x_pt: f64,
-        origin_y_pt: f64,
-        font_size_pt: f64,
-    ) -> Option<(Vec<GlyphOutlineCmd>, f64, String)> {
+    pub(crate) fn outline_char_with_face_name(&self, req: CharOutlineRequest) -> Option<(Vec<GlyphOutlineCmd>, f64, String)> {
+        let CharOutlineRequest { family, weight, slope, ch, origin_x_pt, origin_y_pt, font_size_pt } = req;
         let order = self.face_order(family, weight, slope);
         let visible = !ch.is_whitespace() && !ch.is_control() && !is_invisible_ignorable_char(ch);
         for &idx in order {
@@ -754,8 +738,9 @@ impl SystemFontSet {
 
             let y_line = (line_idx as f64) * line_height;
             let mut pen_x = 0.0_f64;
+            let shape_ctx = ShapeCharCtx { style, weight: style.weight, slope: style.slope, glyph_px: eff_px, em, order };
             for ch in visual_line.chars() {
-                let run = self.shape_single_char(style, style.weight, style.slope, ch, pen_x, y_line, eff_px, em, order);
+                let run = self.shape_single_char(&shape_ctx, ch, pen_x, y_line);
                 if run.missing_glyph {
                     missing_count += 1;
                 }
@@ -839,11 +824,12 @@ impl SystemFontSet {
                 let glyph_px = eff_px * effective_span_scale(span);
                 let y_span = y_line + script_baseline_offset_pt(span.script, eff_px);
                 let order = self.face_order(style.family, span.weight, span.slope);
+                let shape_ctx = ShapeCharCtx { style, weight: span.weight, slope: span.slope, glyph_px, em, order };
                 for ch in span.text.chars() {
                     if collect_glyphs {
                         visual_text.push(ch);
                     }
-                    let run = self.shape_single_char(style, span.weight, span.slope, ch, pen_x, y_span, glyph_px, em, order);
+                    let run = self.shape_single_char(&shape_ctx, ch, pen_x, y_span);
                     if run.missing_glyph {
                         missing_count += 1;
                     }
@@ -872,21 +858,10 @@ impl SystemFontSet {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn shape_single_char(
-        &self,
-        style: &UiTextStyle,
-        weight: SpanWeight,
-        slope: SpanSlope,
-        ch: char,
-        x_px: f64,
-        y_px: f64,
-        glyph_px: f64,
-        em: LineEmMetrics,
-        order: &[usize],
-    ) -> ShapedGlyphRun {
+    fn shape_single_char(&self, ctx: &ShapeCharCtx<'_>, ch: char, x_px: f64, y_px: f64) -> ShapedGlyphRun {
+        let ShapeCharCtx { style, weight, slope, glyph_px, em, order } = *ctx;
         if ch == '\t' {
-            let space_run = self.shape_single_char(style, weight, slope, ' ', x_px, y_px, glyph_px, em, order);
+            let space_run = self.shape_single_char(ctx, ' ', x_px, y_px);
             return ShapedGlyphRun {
                 ch: '\t',
                 x_px,
@@ -932,6 +907,28 @@ impl TextMeasurer for SystemFontSet {
     fn shape_line(&self, style: &UiTextStyle, text: &str, dpi: u16) -> ShapedTextLine {
         self.shape_internal(style, text, dpi, None, true)
     }
+}
+
+/// Parameters for outlining a single character with [`SystemFontSet`].
+#[derive(Clone, Copy)]
+pub(crate) struct CharOutlineRequest {
+    pub family: FontFamilyKind,
+    pub weight: SpanWeight,
+    pub slope: SpanSlope,
+    pub ch: char,
+    pub origin_x_pt: f64,
+    pub origin_y_pt: f64,
+    pub font_size_pt: f64,
+}
+
+#[derive(Clone, Copy)]
+struct ShapeCharCtx<'a> {
+    style: &'a UiTextStyle,
+    weight: SpanWeight,
+    slope: SpanSlope,
+    glyph_px: f64,
+    em: LineEmMetrics,
+    order: &'a [usize],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1134,7 +1131,7 @@ fn compute_mono_cell_em(ttf: &TrueTypeFont<'_>) -> f64 {
     ttf.advance_em('0').or_else(|| ttf.advance_em('M')).or_else(|| ttf.advance_em(' ')).filter(|w| w.is_finite() && *w > 0.0).unwrap_or(0.600)
 }
 
-fn build_loaded_face(
+pub(super) fn build_loaded_face(
     name: &str,
     bytes: &FontBytes,
     sfnt_offset: usize,
@@ -1174,7 +1171,13 @@ fn build_loaded_face(
     }))
 }
 
-fn append_faces_from_bytes(name: &str, bytes: &FontBytes, source_tier: FontSourceTier, is_script_fallback: bool, out: &mut Vec<Arc<LoadedFontFace>>) {
+pub(super) fn append_faces_from_bytes(
+    name: &str,
+    bytes: &FontBytes,
+    source_tier: FontSourceTier,
+    is_script_fallback: bool,
+    out: &mut Vec<Arc<LoadedFontFace>>,
+) {
     let slice = bytes.as_slice();
     if let (Ok(collection), Ok(ttc)) = (CollectionRef::new(slice), TTCHeader::read(FontData::new(slice))) {
         for (idx, off_be) in ttc.table_directory_offsets().iter().enumerate().take(64) {
@@ -1209,727 +1212,4 @@ fn append_bundled_faces(out: &mut Vec<Arc<LoadedFontFace>>) {
             append_faces_from_bytes(name, &FontBytes::Static(bytes), FontSourceTier::Bundled, false, out);
         }
     }
-}
-
-fn is_safe_relative_manifest_path(rel: &str) -> bool {
-    if rel.is_empty() {
-        return false;
-    }
-    if let [first, b':', ..] = rel.as_bytes()
-        && first.is_ascii_alphabetic()
-    {
-        return false;
-    }
-    let path = std::path::Path::new(rel);
-    if path.is_absolute() {
-        return false;
-    }
-    let mut has_normal = false;
-    for comp in path.components() {
-        match comp {
-            std::path::Component::Normal(part) => {
-                let s = part.to_string_lossy();
-                if s.starts_with('\\') || s.split('\\').any(|seg| seg == "..") {
-                    return false;
-                }
-                has_normal = true;
-            }
-            _ => return false,
-        }
-    }
-    has_normal
-}
-
-struct DirFontLoadBudget {
-    seen_canon: std::collections::HashSet<std::path::PathBuf>,
-    loaded_files: usize,
-    attempted_files: usize,
-    loaded_bytes: usize,
-}
-
-impl DirFontLoadBudget {
-    fn new() -> Self {
-        Self { seen_canon: std::collections::HashSet::new(), loaded_files: 0, attempted_files: 0, loaded_bytes: 0 }
-    }
-
-    const fn exhausted(&self) -> bool {
-        self.loaded_files >= MAX_DIR_FONTS || self.loaded_bytes >= MAX_DIR_TOTAL_BYTES
-    }
-}
-
-fn resolve_contained_regular_file(root: &std::path::Path, root_canon: &std::path::Path, candidate: &std::path::Path) -> Option<std::path::PathBuf> {
-    let rel = candidate.strip_prefix(root).ok()?;
-    let mut cursor = root.to_path_buf();
-    let mut comps = rel.components().peekable();
-    let mut saw_file = false;
-    while let Some(comp) = comps.next() {
-        let std::path::Component::Normal(part) = comp else {
-            return None;
-        };
-        cursor.push(part);
-        let ft = std::fs::symlink_metadata(&cursor).ok()?.file_type();
-        if ft.is_symlink() {
-            return None;
-        }
-        if comps.peek().is_some() {
-            if !ft.is_dir() {
-                return None;
-            }
-        } else {
-            if !ft.is_file() {
-                return None;
-            }
-            saw_file = true;
-        }
-    }
-    if !saw_file {
-        return None;
-    }
-    let canon = cursor.canonicalize().ok()?;
-    canon.starts_with(root_canon).then_some(canon)
-}
-
-fn try_load_contained_font_file(
-    root: &std::path::Path,
-    root_canon: &std::path::Path,
-    candidate: &std::path::Path,
-    tier: FontSourceTier,
-    budget: &mut DirFontLoadBudget,
-    out: &mut Vec<Arc<LoadedFontFace>>,
-) {
-    if budget.exhausted() {
-        return;
-    }
-    let Some(canon) = resolve_contained_regular_file(root, root_canon, candidate) else {
-        return;
-    };
-    if !budget.seen_canon.insert(canon.clone()) {
-        return;
-    }
-    budget.attempted_files = budget.attempted_files.saturating_add(1);
-    let max_bytes = MAX_HOST_FONT_BYTES.min(MAX_DIR_TOTAL_BYTES.saturating_sub(budget.loaded_bytes));
-    if max_bytes == 0 {
-        return;
-    }
-    let Some(bytes) = read_regular_bytes_bounded_impl(&canon, max_bytes, false) else {
-        return;
-    };
-    let byte_len = bytes.len();
-    let before = out.len();
-    let label = candidate.to_string_lossy();
-    let shared = FontBytes::Shared(Arc::new(bytes));
-    append_faces_from_bytes(&label, &shared, tier, false, out);
-    if out.len() > before {
-        budget.loaded_files = budget.loaded_files.saturating_add(1);
-        budget.loaded_bytes = budget.loaded_bytes.saturating_add(byte_len);
-    }
-}
-
-fn load_faces_from_dir(dir: &std::path::Path, tier: FontSourceTier, out: &mut Vec<Arc<LoadedFontFace>>) {
-    let Ok(dir_canon) = dir.canonicalize() else {
-        return;
-    };
-    let mut budget = DirFontLoadBudget::new();
-    let manifest_specs = [(dir.join("fonts").join("manifest.txt"), dir.join("fonts")), (dir.join("manifest.txt"), dir.to_path_buf())];
-    for (manifest_path, base_dir) in manifest_specs {
-        if budget.exhausted() || budget.attempted_files >= MAX_DIR_MANIFEST_CANDIDATES {
-            break;
-        }
-        let Some(manifest_canon) = resolve_contained_regular_file(dir, &dir_canon, &manifest_path) else {
-            continue;
-        };
-        if let Ok(text) = read_regular_text_no_symlink(&manifest_canon, 256 * 1024) {
-            for line in text.lines() {
-                if budget.exhausted() || budget.attempted_files >= MAX_DIR_MANIFEST_CANDIDATES {
-                    break;
-                }
-                let raw_line = line.split('#').next().unwrap_or_default().trim();
-                let rel = if let Some((first, rest)) = raw_line.split_once(char::is_whitespace)
-                    && (first.eq_ignore_ascii_case("ui") || first.eq_ignore_ascii_case("export"))
-                {
-                    rest.trim()
-                } else {
-                    raw_line
-                };
-                if !is_safe_relative_manifest_path(rel) {
-                    continue;
-                }
-                let candidate = base_dir.join(rel);
-                try_load_contained_font_file(dir, &dir_canon, &candidate, tier, &mut budget, out);
-            }
-        }
-    }
-
-    if budget.exhausted() {
-        return;
-    }
-    let mut discovered = Vec::new();
-    collect_font_files_bounded(dir, 0, &mut discovered);
-    discovered.sort();
-    for path in discovered {
-        if budget.exhausted() {
-            break;
-        }
-        try_load_contained_font_file(dir, &dir_canon, &path, tier, &mut budget, out);
-    }
-}
-
-fn collect_font_files_bounded(dir: &std::path::Path, depth: usize, out: &mut Vec<std::path::PathBuf>) {
-    if depth > 3 || out.len() >= MAX_DIR_FONTS {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut items: Vec<(std::path::PathBuf, std::fs::FileType)> =
-        entries.flatten().filter_map(|e| e.file_type().ok().map(|ft| (e.path(), ft))).collect();
-    items.sort_by(|a, b| a.0.cmp(&b.0));
-    for (path, ft) in items {
-        if out.len() >= MAX_DIR_FONTS {
-            break;
-        }
-        if ft.is_symlink() {
-            continue;
-        }
-        if ft.is_dir() {
-            collect_font_files_bounded(&path, depth + 1, out);
-        } else if ft.is_file() && is_sfnt_extension(&path) {
-            out.push(path);
-        }
-    }
-}
-
-fn is_sfnt_extension(path: &std::path::Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf") || ext.eq_ignore_ascii_case("ttc"))
-}
-
-fn load_font_file(path: &std::path::Path, tier: FontSourceTier, is_script_fallback: bool, out: &mut Vec<Arc<LoadedFontFace>>) -> bool {
-    let Some(bytes) = read_regular_bytes_bounded_impl(path, MAX_HOST_FONT_BYTES, true) else {
-        return false;
-    };
-    let before = out.len();
-    let label = path.to_string_lossy();
-    let shared = FontBytes::Shared(Arc::new(bytes));
-    append_faces_from_bytes(&label, &shared, tier, is_script_fallback, out);
-    out.len() > before
-}
-
-fn read_regular_text_no_symlink(path: &std::path::Path, max_bytes: usize) -> Result<String, ()> {
-    let bytes = read_regular_bytes_bounded_impl(path, max_bytes, false).ok_or(())?;
-    String::from_utf8(bytes).map_err(|_| ())
-}
-
-fn read_regular_bytes_bounded_impl(path: &std::path::Path, max_bytes: usize, allow_symlinks: bool) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let pre_meta = if allow_symlinks { std::fs::metadata(path).ok()? } else { std::fs::symlink_metadata(path).ok()? };
-    if (!allow_symlinks && pre_meta.file_type().is_symlink())
-        || !pre_meta.file_type().is_file()
-        || pre_meta.len() > u64::try_from(max_bytes).unwrap_or(u64::MAX)
-    {
-        return None;
-    }
-    let file = std::fs::File::open(path).ok()?;
-    let fd_meta = file.metadata().ok()?;
-    if !fd_meta.file_type().is_file() || fd_meta.len() > u64::try_from(max_bytes).unwrap_or(u64::MAX) {
-        return None;
-    }
-    let cap = usize::try_from(fd_meta.len()).unwrap_or(0).min(max_bytes);
-    let mut bytes = Vec::with_capacity(cap);
-    let take_cap = u64::try_from(max_bytes).unwrap_or(u64::MAX).saturating_add(1);
-    file.take(take_cap).read_to_end(&mut bytes).ok()?;
-    (bytes.len() <= max_bytes).then_some(bytes)
-}
-
-fn cached_host_system_faces() -> &'static Vec<Arc<LoadedFontFace>> {
-    static HOST_FACES: OnceLock<Vec<Arc<LoadedFontFace>>> = OnceLock::new();
-    HOST_FACES.get_or_init(discover_host_system_faces)
-}
-
-fn discover_host_system_faces() -> Vec<Arc<LoadedFontFace>> {
-    const PRIMARY_CANDIDATES: &[&str] = &[
-        // macOS sans / mono / serif
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-        "/System/Library/Fonts/Supplemental/Arial Italic.ttf",
-        "/System/Library/Fonts/Supplemental/Arial Bold Italic.ttf",
-        "/System/Library/Fonts/Helvetica.ttc",
-        "/System/Library/Fonts/Geneva.ttf",
-        "/System/Library/Fonts/SFNS.ttf",
-        "/System/Library/Fonts/SFNSItalic.ttf",
-        "/System/Library/Fonts/Supplemental/Courier New.ttf",
-        "/System/Library/Fonts/Supplemental/Courier New Bold.ttf",
-        "/System/Library/Fonts/Supplemental/Courier New Italic.ttf",
-        "/System/Library/Fonts/Supplemental/Courier New Bold Italic.ttf",
-        "/System/Library/Fonts/SFNSMono.ttf",
-        "/System/Library/Fonts/Monaco.ttf",
-        "/System/Library/Fonts/Menlo.ttc",
-        "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
-        "/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf",
-        "/System/Library/Fonts/Supplemental/Times New Roman Italic.ttf",
-        "/System/Library/Fonts/Supplemental/Times New Roman Bold Italic.ttf",
-        "/System/Library/Fonts/NewYork.ttf",
-        "/System/Library/Fonts/NewYorkItalic.ttf",
-        // Linux sans / mono / serif (Liberation first: metrically compatible with Arial/Core-14 Helvetica)
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-BoldItalic.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSerif-Regular.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans.ttf",
-        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-        "/usr/share/fonts/TTF/DejaVuSerif.ttf",
-        // Windows sans / mono / serif
-        "C:\\Windows\\Fonts\\segoeui.ttf",
-        "C:\\Windows\\Fonts\\segoeuib.ttf",
-        "C:\\Windows\\Fonts\\segoeuii.ttf",
-        "C:\\Windows\\Fonts\\arial.ttf",
-        "C:\\Windows\\Fonts\\arialbd.ttf",
-        "C:\\Windows\\Fonts\\ariali.ttf",
-        "C:\\Windows\\Fonts\\consola.ttf",
-        "C:\\Windows\\Fonts\\consolab.ttf",
-        "C:\\Windows\\Fonts\\cour.ttf",
-        "C:\\Windows\\Fonts\\times.ttf",
-        "C:\\Windows\\Fonts\\timesbd.ttf",
-        "C:\\Windows\\Fonts\\timesi.ttf",
-    ];
-    const SCRIPT_FALLBACKS: &[&str] = &[
-        "/System/Library/Fonts/Apple Symbols.ttf",
-        "/System/Library/Fonts/SFArabic.ttf",
-        "/System/Library/Fonts/SFHebrew.ttf",
-        "/System/Library/Fonts/GeezaPro.ttc",
-        "/System/Library/Fonts/ArialHB.ttc",
-        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-        "C:\\Windows\\Fonts\\seguisym.ttf",
-        "C:\\Windows\\Fonts\\msyh.ttc",
-        "C:\\Windows\\Fonts\\msgothic.ttc",
-        "C:\\Windows\\Fonts\\malgun.ttf",
-    ];
-    const LARGE_CJK_FALLBACKS: &[&str] = &[
-        "/System/Library/Fonts/Supplemental/AppleGothic.ttf",
-        "/System/Library/Fonts/Hiragino Sans GB.ttc",
-        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
-    ];
-
-    let mut out = Vec::new();
-    for &path in PRIMARY_CANDIDATES {
-        let _ = load_font_file(std::path::Path::new(path), FontSourceTier::HostPrimary, false, &mut out);
-    }
-    let mut loaded_cjk = false;
-    for &path in SCRIPT_FALLBACKS {
-        if load_font_file(std::path::Path::new(path), FontSourceTier::HostScriptFallback, true, &mut out)
-            && (path.contains("Arial Unicode") || path.contains("CJK") || path.contains("msyh") || path.contains("msgothic"))
-        {
-            loaded_cjk = true;
-        }
-    }
-    if !loaded_cjk {
-        for &path in LARGE_CJK_FALLBACKS {
-            let _ = load_font_file(std::path::Path::new(path), FontSourceTier::HostScriptFallback, true, &mut out);
-        }
-    }
-    out
-}
-
-// ---------------------------------------------------------------------------
-// Export Typography & Fallback Tracking (R32.1)
-// ---------------------------------------------------------------------------
-
-/// Maximum number of unique sample characters retained per [`ExportFallbackEvent`].
-pub const MAX_FALLBACK_SAMPLE_CHARS: usize = 8;
-
-/// Source of a fallback glyph or metric used during export when the primary export font
-/// is absent or does not cover a requested character (`R32.1`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum FontFallbackSource {
-    /// No bundled export font or custom `--ttf-font` was available.
-    MissingExportFont,
-    /// Uncovered character fell back to a font loaded from runtime `CURVEBOOK_FONTS_DIR`.
-    RuntimeFontsDir { face_name: String },
-    /// Uncovered character fell back to a host OS system font.
-    HostSystemFont { face_name: String },
-    /// Uncovered character fell back to built-in cleanroom vector stroke outlines.
-    CleanroomStrokeOutline,
-}
-
-/// Aggregated fallback record emitted during export measurement or outlining (`R32.1`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExportFallbackEvent {
-    pub source: FontFallbackSource,
-    pub sample_chars: Vec<char>,
-    pub char_count: usize,
-}
-
-/// Record a fallback event for `ch` into `events`, aggregating counts by [`FontFallbackSource`]
-/// and retaining up to [`MAX_FALLBACK_SAMPLE_CHARS`] unique sample characters.
-pub fn record_fallback_event(events: &mut Vec<ExportFallbackEvent>, source: FontFallbackSource, ch: char) {
-    if let Some(existing) = events.iter_mut().find(|ev| ev.source == source) {
-        existing.char_count = existing.char_count.saturating_add(1);
-        if existing.sample_chars.len() < MAX_FALLBACK_SAMPLE_CHARS && !existing.sample_chars.contains(&ch) {
-            existing.sample_chars.push(ch);
-        }
-    } else {
-        events.push(ExportFallbackEvent { source, sample_chars: vec![ch], char_count: 1 });
-    }
-}
-
-pub(crate) fn is_curvebook_symbol_fallback_face(name: &str, family_name: &str) -> bool {
-    let n = name.to_ascii_lowercase();
-    let f = family_name.to_ascii_lowercase();
-    n.contains("curvebook symbols")
-        || n.contains("curvebooksymbols")
-        || n.contains("curvebook-symbols")
-        || f.contains("curvebook symbols")
-        || f.contains("curvebooksymbols")
-        || f.contains("curvebook-symbols")
-}
-
-/// Export-pipeline typography resolver (`R32.1`).
-///
-/// Resolves primary export faces from either a validated custom `--ttf-font` byte slice or the
-/// compiled [`EXPORT_FONTS`] table across 4 static style slots (`Regular`, `Bold`, `Italic`,
-/// `BoldItalic`), with deterministic fallback order:
-/// 1. Selected primary export face (or custom `--ttf-font`)
-/// 2. Runtime `CURVEBOOK_FONTS_DIR` (uncovered characters only)
-/// 3. Host OS system fonts (uncovered characters only)
-/// 4. Built-in cleanroom stroke outlines (`glyph_paths.rs`)
-///
-/// Never includes `CurveBook Symbols` (`build_symbol_fallback_truetype_font`, UI-only).
-#[derive(Debug, Clone)]
-pub struct ExportTypography {
-    primary_faces: Vec<Arc<LoadedFontFace>>,
-    primary_slots: [Option<usize>; 4],
-    is_custom_ttf: bool,
-    uses_bundled_export_faces: bool,
-    runtime_dir_fonts: SystemFontSet,
-    host_fonts: SystemFontSet,
-}
-
-impl Default for ExportTypography {
-    fn default() -> Self {
-        Self::from_bundled_export_fonts()
-    }
-}
-
-impl ExportTypography {
-    /// Return the process-wide cached default [`ExportTypography`] backed by compiled
-    /// [`EXPORT_FONTS`], runtime `CURVEBOOK_FONTS_DIR`, and host OS fallback fonts.
-    #[must_use]
-    pub fn global_default() -> &'static Self {
-        static GLOBAL: OnceLock<ExportTypography> = OnceLock::new();
-        GLOBAL.get_or_init(Self::from_bundled_export_fonts)
-    }
-
-    /// Return the process-wide cached OS-free [`ExportTypography`] backed solely by compiled
-    /// [`EXPORT_FONTS`] and built-in clean-room stroke outlines (zero `CURVEBOOK_FONTS_DIR`
-    /// lookups and zero host OS font discovery).
-    ///
-    /// Pure compilation layers such as `curvebook-chart` use this constructor by default so scene
-    /// geometry remains strictly OS-free and deterministic across hosts.
-    #[must_use]
-    pub fn bundled_only() -> &'static Self {
-        static BUNDLED_ONLY: OnceLock<ExportTypography> = OnceLock::new();
-        BUNDLED_ONLY.get_or_init(Self::from_bundled_export_fonts_only)
-    }
-
-    fn load_bundled_primary_faces() -> (Vec<Arc<LoadedFontFace>>, [Option<usize>; 4]) {
-        let mut primary_faces = Vec::new();
-        if cfg!(feature = "bundled-fonts") {
-            for &(name, bytes) in EXPORT_FONTS {
-                if !name.is_empty() && !bytes.is_empty() {
-                    append_export_primary_faces(name, &FontBytes::Static(bytes), &mut primary_faces);
-                }
-            }
-        }
-        let primary_slots = select_primary_slots(&primary_faces);
-        (primary_faces, primary_slots)
-    }
-
-    fn from_bundled_export_fonts() -> Self {
-        let (primary_faces, primary_slots) = Self::load_bundled_primary_faces();
-        let uses_bundled_export_faces = !primary_faces.is_empty();
-        Self {
-            primary_faces,
-            primary_slots,
-            is_custom_ttf: false,
-            uses_bundled_export_faces,
-            runtime_dir_fonts: SystemFontSet::from_runtime_env_dir(),
-            host_fonts: SystemFontSet::from_host_system(),
-        }
-    }
-
-    fn from_bundled_export_fonts_only() -> Self {
-        let (primary_faces, primary_slots) = Self::load_bundled_primary_faces();
-        let uses_bundled_export_faces = !primary_faces.is_empty();
-        Self {
-            primary_faces,
-            primary_slots,
-            is_custom_ttf: false,
-            uses_bundled_export_faces,
-            runtime_dir_fonts: SystemFontSet::cleanroom_only(),
-            host_fonts: SystemFontSet::cleanroom_only(),
-        }
-    }
-
-    /// Construct an [`ExportTypography`] using a validated custom `--ttf-font` byte slice as the
-    /// primary face across all 4 style slots, with runtime `CURVEBOOK_FONTS_DIR` and host OS
-    /// fallback for uncovered characters.
-    ///
-    /// # Errors
-    /// Returns [`crate::TextError`] if `bytes` is not a valid SFNT/TrueType font.
-    pub fn with_custom_ttf(bytes: &[u8]) -> Result<Self, crate::TextError> {
-        let (sfnt_offset, face_index, font_ref) = if let Ok(collection) = CollectionRef::new(bytes) {
-            let ttc = TTCHeader::read(FontData::new(bytes)).map_err(|e| crate::TextError::InvalidSfnt { message: e.to_string() })?;
-            let offset = ttc
-                .table_directory_offsets()
-                .first()
-                .and_then(|off| usize::try_from(off.get()).ok())
-                .ok_or_else(|| crate::TextError::InvalidSfnt { message: String::from("empty TTC header") })?;
-            let fr = collection.get(0).map_err(|e| crate::TextError::InvalidSfnt { message: e.to_string() })?;
-            (offset, Some(0u32), fr)
-        } else {
-            let fr = FontRef::new(bytes).map_err(|e| crate::TextError::InvalidSfnt { message: e.to_string() })?;
-            (0, None, fr)
-        };
-        let meta = inspect_sfnt_face_meta(&font_ref, "custom.ttf");
-        let face_name = if meta.family_name.is_empty() { String::from("custom.ttf") } else { meta.family_name };
-        let shared = FontBytes::Shared(Arc::new(bytes.to_vec()));
-        let Some(face) = build_loaded_face(&face_name, &shared, sfnt_offset, face_index, font_ref, FontSourceTier::EnvOverride, false) else {
-            return Err(crate::TextError::InvalidSfnt { message: String::from("failed to build export face from custom TTF") });
-        };
-        Ok(Self {
-            primary_faces: vec![face],
-            primary_slots: [Some(0); 4],
-            is_custom_ttf: true,
-            uses_bundled_export_faces: false,
-            runtime_dir_fonts: SystemFontSet::from_runtime_env_dir(),
-            host_fonts: SystemFontSet::from_host_system(),
-        })
-    }
-
-    /// Construct an [`ExportTypography`] from caller-supplied `(name, sfnt_bytes)` export faces
-    /// (for tests and custom font bundles), keeping runtime `CURVEBOOK_FONTS_DIR` and host OS
-    /// fallback for uncovered characters.
-    #[must_use]
-    pub fn from_export_faces(faces: &[(&str, &[u8])]) -> Self {
-        let mut primary_faces = Vec::new();
-        for &(name, bytes) in faces {
-            if !bytes.is_empty() {
-                let shared = FontBytes::Shared(Arc::new(bytes.to_vec()));
-                append_export_primary_faces(name, &shared, &mut primary_faces);
-            }
-        }
-        let primary_slots = select_primary_slots(&primary_faces);
-        Self {
-            primary_faces,
-            primary_slots,
-            is_custom_ttf: false,
-            uses_bundled_export_faces: false,
-            runtime_dir_fonts: SystemFontSet::from_runtime_env_dir(),
-            host_fonts: SystemFontSet::from_host_system(),
-        }
-    }
-
-    /// Replace the runtime `CURVEBOOK_FONTS_DIR` and host OS fallback [`SystemFontSet`]s.
-    #[must_use]
-    pub fn with_fallbacks(mut self, runtime_dir_fonts: SystemFontSet, host_fonts: SystemFontSet) -> Self {
-        self.runtime_dir_fonts = runtime_dir_fonts;
-        self.host_fonts = host_fonts;
-        self
-    }
-
-    /// Disable runtime `CURVEBOOK_FONTS_DIR` and host OS fallbacks so uncovered characters fall
-    /// straight through to built-in cleanroom stroke outlines.
-    #[must_use]
-    pub fn without_fallbacks(mut self) -> Self {
-        self.runtime_dir_fonts = SystemFontSet::cleanroom_only();
-        self.host_fonts = SystemFontSet::cleanroom_only();
-        self
-    }
-
-    /// Returns `true` when at least one primary export face (bundled or custom `--ttf-font`) is loaded.
-    #[must_use]
-    pub fn has_primary_face(&self) -> bool {
-        !self.primary_faces.is_empty()
-    }
-
-    /// Returns `true` iff the primary export faces came directly from the static compiled
-    /// [`EXPORT_FONTS`] table (true for both [`Self::bundled_only`] and [`Self::global_default`]
-    /// when bundled faces are compiled in; false for custom `--ttf-font` or [`Self::from_export_faces`]).
-    #[must_use]
-    pub const fn uses_bundled_export_faces(&self) -> bool {
-        self.uses_bundled_export_faces
-    }
-
-    /// Returns `true` when constructed via [`Self::with_custom_ttf`].
-    #[must_use]
-    pub const fn is_custom_ttf(&self) -> bool {
-        self.is_custom_ttf
-    }
-
-    /// Parse the selected primary face for `(weight, slope)` as a zero-copy [`TrueTypeFont`].
-    #[must_use]
-    pub fn primary_face_for_style(&self, weight: SpanWeight, slope: SpanSlope) -> Option<TrueTypeFont<'_>> {
-        self.primary_loaded_face(weight, slope)?.parsed()
-    }
-
-    /// Return the raw SFNT buffer and sub-font byte offset for the selected primary face of `(weight, slope)`.
-    #[must_use]
-    pub fn primary_face_bytes(&self, weight: SpanWeight, slope: SpanSlope) -> Option<(&[u8], usize)> {
-        let face = self.primary_loaded_face(weight, slope)?;
-        Some((face.bytes.as_slice(), face.sfnt_offset))
-    }
-
-    /// Return the name of the selected primary face for `(weight, slope)`.
-    #[must_use]
-    pub fn primary_face_name(&self, weight: SpanWeight, slope: SpanSlope) -> Option<&str> {
-        Some(self.primary_loaded_face(weight, slope)?.name.as_str())
-    }
-
-    /// Returns `true` when the selected primary face for `(weight, slope)` is natively italic/oblique.
-    #[must_use]
-    pub fn primary_face_is_italic(&self, weight: SpanWeight, slope: SpanSlope) -> bool {
-        self.primary_loaded_face(weight, slope).is_some_and(|f| f.meta.is_italic)
-    }
-
-    fn primary_loaded_face(&self, weight: SpanWeight, slope: SpanSlope) -> Option<&LoadedFontFace> {
-        let slot = bundled_style_slot(weight, slope);
-        let idx = (*self.primary_slots.get(slot)?)?;
-        self.primary_faces.get(idx).map(Arc::as_ref)
-    }
-
-    pub(crate) fn primary_vertical_em(&self, weight: SpanWeight, slope: SpanSlope) -> (f64, f64) {
-        if let Some(face) = self.primary_loaded_face(weight, slope) {
-            return (face.ascent_em.clamp_or_lo(0.5, 1.2), face.descent_em.clamp_or_lo(0.1, 0.6));
-        }
-        (0.80, 0.20)
-    }
-
-    /// Single fallback chain for horizontal advances: `primary` -> `runtime_dir_fonts` ->
-    /// `host_fonts` -> core14. Returns the advance (em) and the fallback source that supplied it
-    /// (`None` when the primary face covered `ch`; `Some(CleanroomStrokeOutline)` for core14).
-    pub(crate) fn resolve_advance_em(
-        &self,
-        family: FontFamilyKind,
-        weight: SpanWeight,
-        slope: SpanSlope,
-        ch: char,
-    ) -> (f64, Option<FontFallbackSource>) {
-        if let Some((_, adv)) = self.lookup_primary_char(weight, slope, ch) {
-            return (adv, None);
-        }
-        if let Some((adv, face_name)) = self.runtime_dir_fonts.advance_em_with_face_name(family, weight, slope, ch) {
-            return (adv, Some(FontFallbackSource::RuntimeFontsDir { face_name }));
-        }
-        if let Some((adv, face_name)) = self.host_fonts.advance_em_with_face_name(family, weight, slope, ch) {
-            return (adv, Some(FontFallbackSource::HostSystemFont { face_name }));
-        }
-        (core14_advance_em(ch, weight, slope), Some(FontFallbackSource::CleanroomStrokeOutline))
-    }
-
-    pub(crate) fn lookup_primary_char(&self, weight: SpanWeight, slope: SpanSlope, ch: char) -> Option<(u16, f64)> {
-        self.primary_loaded_face(weight, slope)?.lookup_char(ch)
-    }
-
-    pub(crate) fn outline_primary_char(
-        &self,
-        weight: SpanWeight,
-        slope: SpanSlope,
-        ch: char,
-        origin_x_pt: f64,
-        origin_y_pt: f64,
-        font_size_pt: f64,
-    ) -> Option<(Vec<GlyphOutlineCmd>, f64)> {
-        let face = self.primary_loaded_face(weight, slope)?;
-        let (gid, face_adv_em) = face.lookup_char(ch)?;
-        let unit_cmds = SystemFontSet::cached_unit_em_outline(gid, face)?;
-        let visible = !ch.is_whitespace() && !ch.is_control() && !is_invisible_ignorable_char(ch);
-        if visible && unit_cmds.is_empty() {
-            return None;
-        }
-        let slant = slope == SpanSlope::Italic && !face.meta.is_italic;
-        let cmds = materialize_unit_em_outline(&unit_cmds, origin_x_pt, origin_y_pt, font_size_pt, slant)?;
-        let adv_em = if is_combining_mark(ch) || is_invisible_ignorable_char(ch) || ch.is_control() { 0.0 } else { face_adv_em };
-        Some((cmds, adv_em))
-    }
-
-    pub(crate) const fn runtime_dir_fonts(&self) -> &SystemFontSet {
-        &self.runtime_dir_fonts
-    }
-
-    pub(crate) const fn host_fonts(&self) -> &SystemFontSet {
-        &self.host_fonts
-    }
-}
-
-fn append_export_primary_faces(name: &str, bytes: &FontBytes, out: &mut Vec<Arc<LoadedFontFace>>) {
-    let start = out.len();
-    append_faces_from_bytes(name, bytes, FontSourceTier::Bundled, false, out);
-    let mut idx = start;
-    while idx < out.len() {
-        let exclude = out.get(idx).is_some_and(|f| is_curvebook_symbol_fallback_face(&f.name, &f.meta.family_name));
-        if exclude {
-            out.remove(idx);
-        } else {
-            idx += 1;
-        }
-    }
-}
-
-fn select_primary_slots(faces: &[Arc<LoadedFontFace>]) -> [Option<usize>; 4] {
-    let mut selected = [None; 4];
-    for weight in [SpanWeight::Regular, SpanWeight::Bold] {
-        for slope in [SpanSlope::Upright, SpanSlope::Italic] {
-            let want_bold = weight == SpanWeight::Bold;
-            let want_italic = slope == SpanSlope::Italic;
-            let mut best: Option<(i32, usize)> = None;
-            for (idx, face) in faces.iter().enumerate() {
-                let lower = face.name.to_ascii_lowercase();
-                let is_bold = face.meta.is_bold || lower.contains("bold");
-                let is_italic = face.meta.is_italic || lower.contains("italic") || lower.contains("oblique");
-                let is_sans = !face.meta.is_fixed_pitch && !face.meta.is_serif && !lower.contains("mono") && !lower.contains("serif");
-                let is_regular = (!is_bold && !is_italic) || lower.contains("regular");
-                let mut score = 0i32;
-                if is_bold == want_bold {
-                    score += 4;
-                }
-                if is_italic == want_italic {
-                    score += 4;
-                }
-                if is_sans {
-                    score += 2;
-                }
-                if is_regular && !want_bold && !want_italic {
-                    score += 1;
-                }
-                if best.is_none_or(|(b_score, _)| score > b_score) {
-                    best = Some((score, idx));
-                }
-            }
-            if let Some(slot) = selected.get_mut(bundled_style_slot(weight, slope)) {
-                *slot = best.map(|(_, idx)| idx);
-            }
-        }
-    }
-    selected
 }
