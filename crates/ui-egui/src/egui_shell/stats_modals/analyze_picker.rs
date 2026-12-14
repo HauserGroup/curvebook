@@ -229,7 +229,7 @@ fn render_wrapped_note(form: &mut FormCtx<'_>, widget_id: &str, text: &str) {
 fn render_analyze_entry_radio(form: &mut FormCtx<'_>, app: &UiApp, item: &'static AnalysisCatalogItem, intents: &mut PendingUiIntents) {
     let selected = app.canvas_dialogs.analyze.selected_entry_id.as_deref() == Some(item.id);
     let en = crate::modal_predicates::evaluate_dialog_widget(&app.canvas_dialogs, app.document(), &format!("analyze.entry.{}", item.id));
-    if form.modal_radio(&format!("analyze.entry.{}", item.id), item.label, selected, &en) {
+    if form.modal_radio_with_tooltip(&format!("analyze.entry.{}", item.id), item.label, selected, &en, item.summary) {
         intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SelectCatalogEntry { entry_id: item.id.to_owned() }));
     }
 }
@@ -302,7 +302,10 @@ fn render_analyze_entries_pane(
     let mut form = FormCtx::modal(ui, tokens, meta);
     let query_active = !az.search_query.trim().is_empty();
     if query_active {
-        form.section_title(tr(locale, "analyze.section.matching"));
+        form.section_title_with_tooltip(
+            tr(locale, "analyze.section.matching"),
+            "Compatible analyses matching your search query for the selected data table.",
+        );
         let mut matches = az.ordered_matching_entries();
         let q_lc = az.search_query.trim().to_ascii_lowercase();
         for &alias_id in search_alias_entry_ids(&q_lc) {
@@ -344,7 +347,10 @@ fn render_analyze_entries_pane(
         } else {
             tr(locale, "analyze.section.recommended").to_owned()
         };
-        form.section_title(&heading);
+        form.section_title_with_tooltip(
+            &heading,
+            "Most commonly used analyses for this table format. Expand below to browse all compatible methods.",
+        );
 
         if curated.is_empty() && extra.is_empty() {
             let msg = az.empty_feedback().unwrap_or_else(|| String::from("No analyses match."));
@@ -392,7 +398,12 @@ fn render_analyze_entries_pane(
             if expanded {
                 form.ui.add_space(tokens.metrics.space_xs);
                 let mut grouped: [Vec<&'static AnalysisCatalogItem>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-                let titles = ["Curve Fitting & Regression", "Compare Groups", "Descriptive & QC", "Transform & Clean"];
+                let titles = [
+                    ("Curve Fitting & Regression", "Fit mathematical models or regression lines to relate variables."),
+                    ("Compare Groups", "Test differences, agreement, or associations across groups or columns."),
+                    ("Descriptive & QC", "Summarize distributions, check assumptions, and flag outliers."),
+                    ("Transform & Clean", "Create derived tables by transforming, normalizing, or pruning values."),
+                ];
                 for &item in &extra {
                     let (rank, _) = analyze_category_rank(item.id);
                     grouped[rank].push(item);
@@ -402,7 +413,7 @@ fn render_analyze_entries_pane(
                         continue;
                     }
                     form.ui.add_space(2.0);
-                    form.section_title(titles[rank]);
+                    form.section_title_with_tooltip(titles[rank].0, titles[rank].1);
                     for &item in items {
                         render_analyze_entry_radio(&mut form, app, item, intents);
                     }
@@ -530,7 +541,10 @@ fn render_analyze_datasets_pane(
     }
 
     if is_pca_or_pcr && !az.variable_candidates.is_empty() {
-        form.section_title("PCA Predictors / PCR Outcome");
+        form.section_title_with_tooltip(
+            "PCA Predictors / PCR Outcome",
+            "Choose predictor columns for PCA/PCR and, for PCR, select the single outcome (Y) column to model.",
+        );
         let is_pcr = matches!(az.selected_entry_id.as_deref(), Some("stats.pcr" | "pcr"));
         for var in &az.variable_candidates {
             let pred_on = synced_pca_preds.contains(&var.col_index);
@@ -560,29 +574,37 @@ fn render_analyze_datasets_pane(
     if !az.variable_candidates.is_empty() {
         let has_mixed_mv_roles = az.source_table_kind == Some(curvebook_doc::TableKind::MultipleVariables)
             && az.variable_candidates.iter().any(|v| !matches!(v.role, VariableRole::Continuous));
-        form.section_title("Columns to analyze");
+        form.section_title_with_tooltip(
+            "Columns to analyze",
+            "Choose which variables to include in this analysis. Unchecked columns remain untouched in the source table.",
+        );
         if has_mixed_mv_roles {
             if let Some(target) = form.segmented_row([
-                SegmentItem::new("analyze.mv.filter.all", "All", VariableRoleFilter::All, az.role_filter == VariableRoleFilter::All),
+                SegmentItem::new("analyze.mv.filter.all", "All", VariableRoleFilter::All, az.role_filter == VariableRoleFilter::All)
+                    .with_tooltip("Show all variables regardless of role."),
                 SegmentItem::new(
                     "analyze.mv.filter.continuous",
                     "Continuous",
                     VariableRoleFilter::ContinuousOnly,
                     az.role_filter == VariableRoleFilter::ContinuousOnly,
-                ),
+                )
+                .with_tooltip("Show only continuous numeric variables."),
                 SegmentItem::new(
                     "analyze.mv.filter.categorical",
                     "Categorical",
                     VariableRoleFilter::CategoricalOnly,
                     az.role_filter == VariableRoleFilter::CategoricalOnly,
-                ),
-                SegmentItem::new("analyze.mv.filter.label", "Label", VariableRoleFilter::LabelOnly, az.role_filter == VariableRoleFilter::LabelOnly),
+                )
+                .with_tooltip("Show only categorical grouping or factor variables."),
+                SegmentItem::new("analyze.mv.filter.label", "Label", VariableRoleFilter::LabelOnly, az.role_filter == VariableRoleFilter::LabelOnly)
+                    .with_tooltip("Show only text label or identifier columns."),
                 SegmentItem::new(
                     "analyze.mv.filter.calculated",
                     "Calculated",
                     VariableRoleFilter::CalculatedOnly,
                     az.role_filter == VariableRoleFilter::CalculatedOnly,
-                ),
+                )
+                .with_tooltip("Show only formula-derived calculated variables."),
             ]) {
                 intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetMvRoleFilter { filter: target }));
             }
@@ -623,10 +645,19 @@ fn render_analyze_datasets_pane(
             });
         }
     } else if let Some(src_id) = az.source_sheet_id.as_ref() {
-        form.section_title("Columns to analyze");
+        form.section_title_with_tooltip(
+            "Columns to analyze",
+            "Choose which data columns (groups) to include in this analysis. Unchecked columns remain untouched in the source table.",
+        );
         let titles = column_titles_for_draft(app.document(), Some(src_id));
         let all_selected = az.selected_data_sets.is_empty();
-        if form.modal_checkbox("analyze.dataset.all", "All Data Sets", all_selected, &en) {
+        if form.modal_checkbox_with_tooltip(
+            "analyze.dataset.all",
+            "All Data Sets",
+            all_selected,
+            &en,
+            "Include every column in the table, and automatically include new columns added later.",
+        ) {
             intents.push(UiIntent::SetAnalyzeSelectedDatasets { cols: Vec::new() });
         }
         for (idx, col_title) in titles.iter().enumerate() {
@@ -678,7 +709,10 @@ fn render_analyze_dose_response_scale_section(
         return;
     }
     form.ui.add_space(form.tokens.metrics.space_sm);
-    form.section_title(tr(locale, "analyze.dose_x_scale.heading"));
+    form.section_title_with_tooltip(
+        tr(locale, "analyze.dose_x_scale.heading"),
+        "Specify whether X values are already log-transformed or linear concentrations so EC50/IC50 fits use the right model.",
+    );
     let prompt = tr(locale, "analyze.dose_x_scale.prompt");
     render_wrapped_note(form, "analyze.dose_x_scale.prompt", prompt);
     let effective_scale = az.effective_dose_response_x_scale();
@@ -1035,7 +1069,10 @@ pub fn render_change_data_analyzed_modal(
         |_, _, _, _| {},
         |ui, _state, _w, _h, meta, intents| {
             let mut form = FormCtx::modal(ui, tokens, meta);
-            form.section_title("Compatible Source DataSheets");
+            form.section_title_with_tooltip(
+                "Compatible Source DataSheets",
+                "Choose a compatible data table to feed this analysis. Incompatible table types are shown grayed out with the reason.",
+            );
             if cd.candidates.is_empty() {
                 render_clipped_text(
                     form.ui,
@@ -1072,8 +1109,17 @@ pub fn render_change_data_analyzed_modal(
                 if !titles.is_empty() {
                     let en = ControlEnablement::enabled();
                     form.ui.add_space(8.0);
-                    form.section_title("Columns Included After Retargeting");
-                    if form.modal_checkbox("change_data.col.all", "All Columns", cd.selected_data_sets.is_empty(), &en) {
+                    form.section_title_with_tooltip(
+                        "Columns Included After Retargeting",
+                        "Choose which columns from the new source table will be included once this analysis is retargeted.",
+                    );
+                    if form.modal_checkbox_with_tooltip(
+                        "change_data.col.all",
+                        "All Columns",
+                        cd.selected_data_sets.is_empty(),
+                        &en,
+                        "Include every column in the retargeted table, and automatically include new columns added later.",
+                    ) {
                         intents.push(UiIntent::SetRetargetSelectedDatasets { cols: Vec::new() });
                     }
                     for (ci, col_name) in titles.iter().enumerate() {

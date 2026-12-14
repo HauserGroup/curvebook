@@ -47,7 +47,8 @@ pub use tooltips::{TooltipMode, TooltipSpec};
 #[allow(unused_imports)]
 pub(crate) use tooltips::{is_echo_tooltip, should_dismiss_tooltip};
 pub(crate) use tooltips::{
-    register_pane_header_rect, show_domain_tooltip, show_floating_tooltip, show_tooltip, show_tooltip_for_control, show_tooltip_with_mode,
+    register_pane_header_rect, show_domain_tooltip, show_floating_tooltip, show_menu_item_tooltip, show_tooltip, show_tooltip_for_control,
+    show_tooltip_with_mode,
 };
 use tooltips::{show_domain_help_tooltip, show_resolved_tooltip, show_tooltip_for_control_with_mode};
 
@@ -265,6 +266,22 @@ pub(super) fn slot_visible_in_clip(ui: &Ui, meta: Option<&FrameInspectMeta>, siz
 
 /// Paint a single-line plain elided, selectable label without `FrameInspectMeta` registration.
 pub(super) fn plain_clipped_label(ui: &mut Ui, text: &str, max_w: f32, min_h: f32, font: FontId, color: Color32, skip_offscreen: bool) {
+    plain_clipped_label_with_tooltip(ui, text, max_w, min_h, font, color, skip_offscreen, None, TooltipMode::Standard);
+}
+
+/// Paint a single-line plain elided label with an optional domain hover tooltip (`R31.10`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn plain_clipped_label_with_tooltip(
+    ui: &mut Ui,
+    text: &str,
+    max_w: f32,
+    min_h: f32,
+    font: FontId,
+    color: Color32,
+    skip_offscreen: bool,
+    tooltip: Option<&str>,
+    tooltip_mode: TooltipMode,
+) {
     let (galley, elided) = elided_galley(ui.painter(), text, font, color, max_w.max(12.0), false);
     let h = galley.size().y.max(min_h);
     let w = galley.size().x.min(max_w).max(4.0);
@@ -273,11 +290,13 @@ pub(super) fn plain_clipped_label(ui: &mut Ui, text: &str, max_w: f32, min_h: f3
         ui.allocate_space(size);
         return;
     }
-    let (rect, resp) = ui.allocate_exact_size(size, static_text_sense(ui));
+    let has_tip = tooltip.is_some_and(|t| !t.trim().is_empty());
+    let sense = if has_tip { static_text_sense(ui).union(Sense::hover()) } else { static_text_sense(ui) };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
     paint_static_text(ui, &resp, Pos2::new(rect.left(), rect.center().y - galley.size().y * 0.5), galley, color);
-    if elided {
+    if has_tip || elided {
         let tokens = Tokens::get(ui.ctx());
-        let _ = show_tooltip_for_control(&resp, &tokens, text, elided, TooltipSpec::new(text));
+        let _ = show_domain_help_tooltip(ui, &tokens, resp, true, None, elided, text, tooltip, tooltip_mode);
     }
 }
 

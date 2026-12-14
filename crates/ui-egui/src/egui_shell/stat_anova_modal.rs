@@ -585,7 +585,10 @@ fn render_design_controls_left(
     reml_active: bool,
     intents: &mut PendingUiIntents,
 ) {
-    form.section_title(tr(rc.locale, "stat_params.section.datasets"));
+    form.section_title_with_tooltip(
+        tr(rc.locale, "stat_params.section.datasets"),
+        "Select which data columns (groups) are included in this statistical test.",
+    );
     let is_lognormal =
         matches!(rc.anova.method, OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelchBf | OneWayMethod::LognormalRepeatedMeasures { .. });
     let src_id = rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
@@ -660,7 +663,10 @@ fn render_design_controls_left(
     }
 
     form.ui.add_space(8.0);
-    form.section_title(tr(rc.locale, "stat_params.tab.multiple_comparisons"));
+    form.section_title_with_tooltip(
+        tr(rc.locale, "stat_params.tab.multiple_comparisons"),
+        "Choose which pairs of groups to compare and how to adjust p-values for multiple testing.",
+    );
     render_multiplicity_dropdown(form, rc, reml_active, "anova_tab1_mult", intents);
 
     if let Some((_, wid)) = form.radio_grid(
@@ -680,7 +686,10 @@ fn render_design_controls_left(
 }
 
 fn render_design_right_pane(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, reml_active: bool, intents: &mut PendingUiIntents) {
-    form.section_title(tr(rc.locale, "stat_params.section.schematic"));
+    form.section_title_with_tooltip(
+        tr(rc.locale, "stat_params.section.schematic"),
+        "Visual summary of the selected experimental design, factors, and matching structure.",
+    );
     draw_experimental_design_schematic(form, rc, reml_active, intents);
 
     form.ui.add_space(8.0);
@@ -769,7 +778,10 @@ fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, in
         OneWayMethod::RepeatedMeasures { geisser_greenhouse: false } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false }
     );
 
-    form.section_title("Repeated-Measures Sphericity & Mixed-Effects REML");
+    form.section_title_with_tooltip(
+        "Repeated-Measures Sphericity & Mixed-Effects REML",
+        "Control sphericity correction (Geisser-Greenhouse) or REML mixed-effects modeling for repeated measures and missing values.",
+    );
     if form.modal_checkbox(
         "edit.sphericity.geisser_greenhouse",
         "Apply Greenhouse\u{2013}Geisser sphericity correction (epsilon)",
@@ -898,11 +910,12 @@ fn render_tab_multiple_comparisons(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>,
 
         card.ui.add_space(m.space_xs);
         let secondary_modified = usize::from(is_non_default_secondary_post_hoc_method(mult.method));
-        if card.modal_disclosure(
+        if card.modal_disclosure_with_tooltip(
             "edit.post_hoc.more_toggle",
             tr(rc.locale, "stat_params.post_hoc.more_methods"),
             state.more_post_hoc_open,
             secondary_modified,
+            "Show additional multiplicity correction methods (Bonferroni, Holm, Sidak, Scheffe, Fisher LSD, and FDR).",
         ) {
             state.more_post_hoc_open = !state.more_post_hoc_open;
         }
@@ -1151,7 +1164,10 @@ fn render_tab_options(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, state: &mut 
 
 fn render_tab_residuals(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, intents: &mut PendingUiIntents) {
     let st = &rc.app.canvas_dialogs.edit_params;
-    form.section_title("Residual, Q-Q & Assumption Diagnostics");
+    form.section_title_with_tooltip(
+        "Residual, Q-Q & Assumption Diagnostics",
+        "Generate residual plots, normality checks, and homoscedasticity tests to verify model assumptions.",
+    );
     form.ui.label(
         egui::RichText::new("Client preview toggles: ResultSheet diagnostics tabs are generated automatically by the engine.")
             .small()

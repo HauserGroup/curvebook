@@ -1385,3 +1385,144 @@ fn modal_underline_tabs_draw_focus_on_an_inactive_tab() {
             if rect.stroke.color == tokens.focus_ring && rect.stroke.width >= 1.5 && rect.rect.contains(output_tab.clipped_rect.center()))
     }));
 }
+
+#[test]
+fn disabled_modal_and_menu_tooltips_fire_on_dwell_without_shortcut_echo() {
+    fn collect_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for cs in shapes {
+            walk(&cs.shape, &mut out);
+        }
+        out
+    }
+
+    let ctx = egui::Context::default();
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+    let run_pass = |events: Vec<egui::Event>, time: f64| -> (Vec<String>, Rect, Rect) {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 240.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut disabled_rect = Rect::NOTHING;
+        let mut echo_menu_rect = Rect::NOTHING;
+        let mut out = ctx.run_ui(raw, |ui| {
+            tokens.apply_theme_to_ctx(ui.ctx());
+            egui::CentralPanel::default().show(ui, |ui| {
+                let dis_resp = ui.add_enabled(false, egui::Button::new("Run Regression"));
+                disabled_rect = dis_resp.rect;
+                let _ = show_tooltip_with_mode(
+                    &dis_resp,
+                    &tokens,
+                    TooltipSpec {
+                        title: "Run Regression",
+                        shortcut: None,
+                        summary: Some("Should be replaced by disabled reason"),
+                        disabled_reason: Some("Select a Data table first."),
+                    },
+                    TooltipMode::ModalAlwaysOpen,
+                );
+
+                ui.add_space(16.0);
+                let menu_resp = ui.add(egui::Button::new("Save"));
+                echo_menu_rect = menu_resp.rect;
+                let _ = show_menu_item_tooltip(
+                    &menu_resp,
+                    &tokens,
+                    "Save",
+                    false,
+                    TooltipSpec { title: "Save", shortcut: Some("Cmd+S"), summary: None, disabled_reason: None },
+                );
+            });
+        });
+        out.textures_delta.clear();
+        (collect_texts(&out.shapes), disabled_rect, echo_menu_rect)
+    };
+
+    let (_, disabled_rect, echo_menu_rect) = run_pass(Vec::new(), 0.0);
+    let _ = run_pass(vec![egui::Event::PointerMoved(disabled_rect.center())], 0.10);
+    let _ = run_pass(Vec::new(), 0.60);
+    let (after_dwell, _, _) = run_pass(Vec::new(), 0.65);
+    assert!(
+        after_dwell.iter().any(|t| t.contains("Select a Data table first.")),
+        "disabled ModalAlwaysOpen control must show disabled_reason tooltip on dwell: {after_dwell:?}"
+    );
+    assert!(!after_dwell.iter().any(|t| t.contains("Should be replaced")), "disabled_reason must replace summary: {after_dwell:?}");
+
+    let _ = run_pass(vec![egui::Event::PointerMoved(echo_menu_rect.center())], 1.10);
+    let _ = run_pass(Vec::new(), 1.60);
+    let (menu_dwell, _, _) = run_pass(Vec::new(), 1.65);
+    assert!(
+        !menu_dwell.iter().any(|t| t.contains("Cmd+S")),
+        "enabled menu row with shortcut only must not emit redundant echo tooltip: {menu_dwell:?}"
+    );
+}
+
+#[test]
+fn modal_section_title_and_analysis_catalog_tooltips_render_on_dwell() {
+    fn collect_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for cs in shapes {
+            walk(&cs.shape, &mut out);
+        }
+        out
+    }
+
+    for item in crate::dialogs_canvas::ANALYSIS_CATALOG {
+        assert!(!item.summary.trim().is_empty(), "analysis catalog item `{}` must have a non-empty summary", item.id);
+        assert!(
+            !item.summary.trim().eq_ignore_ascii_case(item.label.trim()),
+            "analysis catalog item `{}` summary must not merely echo its label",
+            item.id
+        );
+    }
+
+    let ctx = egui::Context::default();
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+    let run_pass = |events: Vec<egui::Event>, time: f64| -> (Vec<String>, Rect) {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 240.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut meta = FrameInspectMeta::new();
+        let mut title_rect = Rect::NOTHING;
+        let mut out = ctx.run_ui(raw, |ui| {
+            tokens.apply_theme_to_ctx(ui.ctx());
+            meta.begin_pass(ui.ctx());
+            egui::CentralPanel::default().show(ui, |ui| {
+                let before = ui.cursor().min;
+                let mut form = crate::egui_shell::form_ctx::FormCtx::modal(ui, &tokens, &mut meta);
+                form.section_title_with_tooltip("Columns to analyze", "Choose which data columns (groups) to include in this analysis.");
+                title_rect = Rect::from_min_size(before, Vec2::new(140.0, 18.0));
+            });
+        });
+        out.textures_delta.clear();
+        (collect_texts(&out.shapes), title_rect)
+    };
+
+    let (_, title_rect) = run_pass(Vec::new(), 0.0);
+    let _ = run_pass(vec![egui::Event::PointerMoved(title_rect.center())], 0.10);
+    let _ = run_pass(Vec::new(), 0.60);
+    let (after_dwell, _) = run_pass(Vec::new(), 0.65);
+    assert!(
+        after_dwell.iter().any(|t| t.contains("Choose which data columns")),
+        "modal section_title_with_tooltip must show domain tooltip on dwell: {after_dwell:?}"
+    );
+}

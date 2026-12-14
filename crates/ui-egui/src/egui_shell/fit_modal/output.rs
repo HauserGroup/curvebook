@@ -185,7 +185,13 @@ pub(super) fn render_fit_output_tab(
     let adv_modified = count_output_advanced_modifications(spec, nl);
     {
         let mut form = FormCtx::modal(ui, tokens, meta);
-        if form.modal_disclosure("fit.output.advanced_toggle", tr(locale, "inspector.advanced"), state.output_advanced_open, adv_modified) {
+        if form.modal_disclosure_with_tooltip(
+            "fit.output.advanced_toggle",
+            tr(locale, "inspector.advanced"),
+            state.output_advanced_open,
+            adv_modified,
+            "Configure R² flagging threshold, parameter identifiability checks, and p-value display formatting.",
+        ) {
             state.output_advanced_open = !state.output_advanced_open;
         }
     }
@@ -196,7 +202,10 @@ pub(super) fn render_fit_output_tab(
             render_fit_identifiability_and_flags_controls(&mut form, spec, nl, locale, state, intents);
 
             form.ui.add_space(m.space_sm);
-            form.section_title("P-Value Display Formatting");
+            form.section_title_with_tooltip(
+                "P-Value Display Formatting",
+                "Control how comparison p-values are rounded and formatted in fit result tables.",
+            );
             if let Some(slug) = form.segmented_row([
                 SegmentItem::new("fit.out.pval.four_decimal", "0.0001", "four_decimal", matches!(spec.p_value_format, PValueFormat::FourDecimal)),
                 SegmentItem::new("fit.out.pval.apa", "APA", "apa", matches!(spec.p_value_format, PValueFormat::Apa)),
@@ -242,7 +251,10 @@ fn render_fit_identifiability_and_flags_controls(
 ) {
     form.modal_textbox_row(intents, "fit.diagnostics.r2.input", "Flag R² Below Threshold (0..1)", "e.g. 0.90", &mut state.r2_threshold_draft, 96.0);
     form.ui.add_space(4.0);
-    form.section_title(tr(locale, "fit.ident.heading"));
+    form.section_title_with_tooltip(
+        tr(locale, "fit.ident.heading"),
+        "Detect poorly constrained or redundant parameters whose confidence intervals are unreliably wide (ambiguous fits).",
+    );
     let eff_ident = nl.effective_identifiability_mode();
     if let Some(mode) = form.segmented_row([
         SegmentItem::new("fit.ident.off", tr(locale, "fit.ident.off"), None, eff_ident.is_none()),
