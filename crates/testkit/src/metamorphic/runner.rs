@@ -599,7 +599,9 @@ pub fn check_scalar_relation(base: &ResultSheet, transformed: &ResultSheet, chec
         }
         ScalarExpectation::ScaledBy(factor) => {
             let expected = base_val * factor;
-            if !approx_eq(actual, expected, check.abs_tol, check.rel_tol) {
+            // The absolute tolerance is stated in base units, so it scales with the quantity: an unscaled
+            // `abs_tol` would accept any value near zero once `|factor|` is tiny (`CB-1105`).
+            if !approx_eq(actual, expected, check.abs_tol * factor.abs(), check.rel_tol) {
                 return Err(format!("{label}: scalar {:?} expected base*({factor:.3e})={expected:.12e}, got {actual:.12e}", check.key));
             }
         }
@@ -712,7 +714,7 @@ fn check_tab_cells(sheet: &ResultSheet, violations: &mut Vec<CoherenceViolation>
                         ));
                     }
                     ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(lo), upper: curvebook_doc::CiBound::Finite(hi) }
-                        if !lo.is_finite() || !hi.is_finite() || *lo > *hi + 1e-12 =>
+                        if !lo.is_finite() || !hi.is_finite() || *lo > *hi + 1e-12 * lo.abs().max(hi.abs()) =>
                     {
                         violations
                             .push(CoherenceViolation::new("ci_inverted", format!("tab `{}`[{r_idx},{c_idx}] has invalid CI [{lo}, {hi}]", tab.id)));
@@ -899,14 +901,17 @@ fn check_finite_sample_rank_p_positive(sheet: &ResultSheet, violations: &mut Vec
 fn check_correlation_diagonal_sanity(sheet: &ResultSheet, violations: &mut Vec<CoherenceViolation>) {
     if let Some(tab_r) = sheet.tabs.iter().find(|t| t.id == "corr-matrix-r") {
         let n = tab_r.rows.len();
-        for i in 0..n {
-            if tab_r.rows[i].len() != n {
-                violations.push(CoherenceViolation::new(
-                    "corr_matrix_not_square",
-                    format!("corr-matrix-r row {i} has len {}, expected {n}", tab_r.rows[i].len()),
-                ));
-                continue;
+        // Check every row's length first: the symmetry pass reads `rows[j][i]` for later rows, so a ragged
+        // matrix is reported as a violation instead of indexing out of bounds (`CB-1107`).
+        let mut ragged = false;
+        for (i, row) in tab_r.rows.iter().enumerate() {
+            if row.len() != n {
+                ragged = true;
+                violations
+                    .push(CoherenceViolation::new("corr_matrix_not_square", format!("corr-matrix-r row {i} has len {}, expected {n}", row.len())));
             }
+        }
+        for i in 0..if ragged { 0 } else { n } {
             if let Some(diag) = tab_r.rows[i][i].as_f64()
                 && (diag - 1.0).abs() > 1e-12
             {
@@ -1100,12 +1105,23 @@ impl XfailLedger {
         }
     }
 
-    /// Assert that all evaluated outcomes are either `Passed` or `ExpectedFailure`, and fail loudly
-    /// on any `UnexpectedFailure` or `UnexpectedPass` (strict xfail).
-    #[track_caller]
-    #[allow(clippy::panic)]
-    pub fn assert_outcomes(&self, outcomes: &[(&str, XfailOutcome)], suite_label: &str) {
+    /// Collect strict-xfail errors for one suite: every `UnexpectedFailure` or `UnexpectedPass`, every
+    /// ledger entry under `case_prefix` that no evaluated outcome matched (a renamed or retired case would
+    /// otherwise leave its entry unchecked forever, `CB-1108`), and every duplicated ledger `case_key`.
+    #[must_use]
+    pub fn outcome_errors(&self, outcomes: &[(&str, XfailOutcome)], case_prefix: &str) -> Vec<String> {
         let mut errors = Vec::new();
+        for (idx, entry) in self.entries.iter().enumerate() {
+            if self.entries.iter().take(idx).any(|e| e.case_key == entry.case_key) {
+                errors.push(format!("DUPLICATE XFAIL [{}] ({}): each case_key may appear in the ledger once", entry.case_key, entry.id));
+            }
+            if entry.case_key.starts_with(case_prefix) && !outcomes.iter().any(|(key, _)| *key == entry.case_key) {
+                errors.push(format!(
+                    "STALE XFAIL [{}] ({}): no case with this key was evaluated; update the key or remove the entry",
+                    entry.case_key, entry.id
+                ));
+            }
+        }
         for (case_key, outcome) in outcomes {
             match outcome {
                 XfailOutcome::Passed | XfailOutcome::ExpectedFailure { .. } => {}
@@ -1117,6 +1133,15 @@ impl XfailLedger {
                 }
             }
         }
+        errors
+    }
+
+    /// Assert that the suite whose case keys start with `case_prefix` has no [`Self::outcome_errors`]:
+    /// every outcome is `Passed` or `ExpectedFailure` and every ledger entry under the prefix was evaluated.
+    #[track_caller]
+    #[allow(clippy::panic)]
+    pub fn assert_outcomes(&self, outcomes: &[(&str, XfailOutcome)], case_prefix: &str, suite_label: &str) {
+        let errors = self.outcome_errors(outcomes, case_prefix);
         if !errors.is_empty() {
             panic!("{suite_label}: {} failure(s):\n{}", errors.len(), errors.join("\n"));
         }
