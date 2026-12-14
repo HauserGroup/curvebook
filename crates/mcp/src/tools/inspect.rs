@@ -9,7 +9,7 @@ use curvebook_engine::services::{inspect_project_summary, inspect_sheet_detail};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::{McpServerState, ToolCallError, ToolCallResult, deserialize_args, trim_opt_non_empty};
+use super::{MAX_TOOL_RESULT_WIRE_BYTES, McpServerState, ToolCallError, ToolCallResult, deserialize_args, trim_opt_non_empty};
 use crate::errors::{self, StructuredErrorPayload};
 use crate::live_inspect::{
     apply_live_sheet_inspect_filters, build_live_overview_summary, extract_upstream_dependencies, fetch_exported_result_sheet,
@@ -171,7 +171,7 @@ pub(super) fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, 
                 obj.insert(String::from("control_port"), json!(port));
                 obj.insert(String::from("snapshot"), snapshot);
             }
-            return ToolCallResult::ok_json(&out);
+            return encode_doc_inspect_result(out);
         }
         let target_id = sheet_id.unwrap_or_default();
         let fetch_cells = include_cells || detail == InspectDetail::Full || tab_id.is_some();
@@ -206,7 +206,7 @@ pub(super) fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, 
                         obj.insert(String::from("mode"), Value::String(String::from("live_attach")));
                         obj.insert(String::from("control_port"), json!(port));
                     }
-                    return ToolCallResult::ok_json(&val);
+                    return encode_doc_inspect_result(val);
                 }
 
                 if let Err(err_payload) = apply_live_sheet_inspect_filters(&mut remote, fetch_cells, detail, tab_id.as_deref(), max_rows, max_scalars)
@@ -220,7 +220,7 @@ pub(super) fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, 
                     obj.insert(String::from("mode"), Value::String(String::from("live_attach")));
                     obj.insert(String::from("control_port"), json!(port));
                 }
-                ToolCallResult::ok_json(&remote)
+                encode_doc_inspect_result(remote)
             }
             Err(payload) => Ok(errors::result_from_payload(&payload)),
         };
@@ -255,7 +255,30 @@ pub(super) fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, 
     }
 
     let summary = build_document_summary(state.session(), detail, sections.as_ref(), max_scalars);
-    ToolCallResult::ok_json(&summary)
+    encode_doc_inspect_result(summary)
+}
+
+/// Maximum `cell_details` records listed per result sheet summary (`CB-1128`).
+const MAX_SUMMARY_CELL_DETAILS: usize = 256;
+
+/// Encode a `doc_inspect` result within the MCP wire budget.
+///
+/// An oversized inspection returns a `ResourceLimit` error that names the narrower requests
+/// (`detail: "compact"`, `sections`, `sheet_id`, `max_scalars`, `max_rows`) instead of falling
+/// through to the transport's generic oversized-response error (`CB-1128`).
+fn encode_doc_inspect_result(value: Value) -> Result<ToolCallResult, ToolCallError> {
+    if let Some(res) = ToolCallResult::ok_json_bounded(value, MAX_TOOL_RESULT_WIRE_BYTES, MAX_TOOL_RESULT_WIRE_BYTES)? {
+        return Ok(res);
+    }
+    let payload = StructuredErrorPayload::new(
+        ErrorCode::ResourceLimit,
+        format!("doc_inspect response exceeds maximum MCP inline budget ({MAX_TOOL_RESULT_WIRE_BYTES} bytes wire)"),
+    )
+    .with_remediation(
+        "Request less: pass `detail: \"compact\"`, limit `sections` (for example `[\"data\"]`), inspect one `sheet_id` at a time, or lower `max_scalars` / `max_rows`.",
+    )
+    .with_details(json!({ "max_wire_bytes": MAX_TOOL_RESULT_WIRE_BYTES }));
+    Ok(errors::result_from_payload(&payload))
 }
 
 fn inspect_single_sheet(
@@ -299,7 +322,7 @@ fn inspect_single_sheet(
                 }
                 finalize_non_analysis_sheet_inspect(obj, "data", fetch_detail_cells, full_detail, max_rows);
             }
-            ToolCallResult::ok_json(&service_detail)
+            encode_doc_inspect_result(service_detail)
         }
         SheetSection::Info => {
             if let Some(obj) = service_detail.as_object_mut() {
@@ -313,7 +336,7 @@ fn inspect_single_sheet(
                 }
                 finalize_non_analysis_sheet_inspect(obj, "info", fetch_detail_cells, full_detail, max_rows);
             }
-            ToolCallResult::ok_json(&service_detail)
+            encode_doc_inspect_result(service_detail)
         }
         SheetSection::Analyses => {
             let Some(rs) = doc.result_sheet(target) else {
@@ -322,7 +345,7 @@ fn inspect_single_sheet(
             let deps = doc.upstream_dependencies(target);
             let view = ResultSheetView::from_sheet(rs);
             match format_result_sheet_inspect(&view, &deps, fetch_detail_cells, detail, tab_id, max_rows, max_scalars) {
-                Ok(val) => ToolCallResult::ok_json(&val),
+                Ok(val) => encode_doc_inspect_result(val),
                 Err(payload) => Ok(errors::result_from_payload(&payload)),
             }
         }
@@ -349,7 +372,7 @@ fn inspect_single_sheet(
                 }
                 finalize_non_analysis_sheet_inspect(obj, "graphs", fetch_detail_cells, full_detail, max_rows);
             }
-            ToolCallResult::ok_json(&service_detail)
+            encode_doc_inspect_result(service_detail)
         }
         SheetSection::Layouts => {
             if let Some(obj) = service_detail.as_object_mut() {
@@ -365,7 +388,7 @@ fn inspect_single_sheet(
                 }
                 finalize_non_analysis_sheet_inspect(obj, "layouts", fetch_detail_cells, full_detail, max_rows);
             }
-            ToolCallResult::ok_json(&service_detail)
+            encode_doc_inspect_result(service_detail)
         }
     }
 }
@@ -519,7 +542,7 @@ fn build_document_summary(session: &Session, detail: InspectDetail, sections: Op
     }
 
     if want("variables") || want("hooks") {
-        let (variables, hooks) = collect_variables_and_hooks(doc, detail);
+        let (variables, hooks) = collect_variables_and_hooks(doc, detail, max_scalars);
         if want("variables")
             && !(compact_detail && sections.is_none() && doc.info_sheets.iter().all(|i| i.constants.is_empty()) && doc.result_sheets.is_empty())
         {
@@ -696,7 +719,14 @@ pub(crate) fn summarize_result_sheet_view(view: &ResultSheetView<'_>, deps: &[Sh
     }
     m.insert(String::from("checklist_count"), json!(view.checklist.len()));
     if !view.cell_details.is_empty() {
-        m.insert(String::from("cell_details"), json!(view.cell_details));
+        // Cap per-cell detail records, so many result sheets with dense cell annotations cannot
+        // blow the overview past the response budget (`CB-1128`).
+        let (cell_details, cell_details_truncated) = slice_preview_vec(view.cell_details, MAX_SUMMARY_CELL_DETAILS);
+        m.insert(String::from("cell_details"), json!(cell_details));
+        if cell_details_truncated {
+            m.insert(String::from("cell_details_count"), json!(view.cell_details.len()));
+            m.insert(String::from("cell_details_truncated"), json!(true));
+        }
     }
     if full_detail || !deps.is_empty() {
         m.insert(String::from("upstream_dependencies"), json!(deps));
@@ -707,7 +737,7 @@ pub(crate) fn summarize_result_sheet_view(view: &ResultSheetView<'_>, deps: &[Sh
     Value::Object(m)
 }
 
-fn collect_variables_and_hooks(doc: &ProjectDocument, detail: InspectDetail) -> (Value, Vec<Value>) {
+fn collect_variables_and_hooks(doc: &ProjectDocument, detail: InspectDetail, max_scalars: usize) -> (Value, Vec<Value>) {
     let full_detail = detail == InspectDetail::Full;
     let compact_detail = detail == InspectDetail::Compact;
     let mut info_constants = Vec::new();
@@ -726,11 +756,15 @@ fn collect_variables_and_hooks(doc: &ProjectDocument, detail: InspectDetail) -> 
 
     let mut result_scalars = Vec::new();
     let mut total_result_scalars = 0_usize;
+    let mut result_scalars_truncated = false;
     let mut hooks = Vec::new();
     for rs in &doc.result_sheets {
         total_result_scalars += rs.scalars.len();
         if !compact_detail {
-            for s in &rs.scalars {
+            // `max_scalars` is the documented per-ResultSheet scalar cap; apply it here as well
+            // as under `analyses[]`, so it bounds the overview (`CB-1128`).
+            result_scalars_truncated |= rs.scalars.len() > max_scalars;
+            for s in rs.scalars.iter().take(max_scalars) {
                 let mut m = Map::new();
                 m.insert(String::from("result_sheet_id"), json!(rs.id));
                 m.insert(String::from("key"), json!(s.key));
@@ -768,6 +802,30 @@ fn collect_variables_and_hooks(doc: &ProjectDocument, detail: InspectDetail) -> 
         vars.insert(String::from("result_scalars_count"), json!(total_result_scalars));
     } else {
         vars.insert(String::from("result_scalars"), Value::Array(result_scalars));
+        if result_scalars_truncated {
+            vars.insert(String::from("result_scalars_count"), json!(total_result_scalars));
+            vars.insert(String::from("result_scalars_truncated"), json!(true));
+        }
     }
     (Value::Object(vars), hooks)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::encode_doc_inspect_result;
+    use crate::tools::MAX_TOOL_RESULT_WIRE_BYTES;
+
+    #[test]
+    fn oversized_doc_inspect_result_is_a_resource_limit_error_naming_narrower_requests() {
+        // CB-1128: an oversized overview used to reach the transport's generic overflow error.
+        let res = encode_doc_inspect_result(json!({ "blob": "x".repeat(MAX_TOOL_RESULT_WIRE_BYTES / 2) })).expect("encode");
+        assert!(res.is_error);
+        let sc = res.structured_content.as_ref().and_then(Value::as_object).expect("structured error");
+        assert_eq!(sc.get("code"), Some(&json!("resource_limit")));
+        let remediation = sc.get("remediation").and_then(Value::as_str).unwrap_or_default();
+        assert!(remediation.contains("compact") && remediation.contains("sections"), "{remediation}");
+        assert!(!encode_doc_inspect_result(json!({ "ok": true })).expect("encode small").is_error);
+    }
 }

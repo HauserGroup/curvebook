@@ -844,6 +844,47 @@ fn save_file_and_export_refuse_extension_mismatch_archive_overwrite_and_newer_fi
 }
 
 #[test]
+fn headless_open_file_takes_native_project_fingerprint_from_the_parsed_bytes() -> TestResult {
+    // CB-1111: headless `open_file` parsed the archive and then re-read the file to fingerprint
+    // it, so an external save during the parse was fingerprinted as ours and later overwritten.
+    // It now opens through the engine's `project.open`, which fingerprints the bytes it parsed.
+    let dir = TempDir::new_canonical("cb1111-open-fingerprint")?;
+    let study_path = dir.child("study.curvebook");
+    let mut writer = McpServerState::with_workdir(&dir.path).map_err(|e| e.to_string())?;
+    run_command_steps(&mut writer, &[("sheet.createData", json!({ "sheet_id": "c1", "title": "Data", "kind": "Column", "rows": 2, "cols": 2 }))])?;
+    call_ok_json(&mut writer, "save_file", json!({ "path": "study.curvebook" }))?;
+
+    let mut state = McpServerState::with_workdir(&dir.path).map_err(|e| e.to_string())?;
+    let opened = call_ok_json(&mut state, "open_file", json!({ "path": "study.curvebook" }))?;
+    assert_eq!((&opened["opened"], &opened["format"], &opened["total_sheet_count"]), (&json!(true), &json!("curvebook"), &json!(1)));
+    let mut engine_session = curvebook_engine::Session::new();
+    engine_session.execute("project.open", json!({ "path": study_path.display().to_string() })).map_err(|e| e.to_string())?;
+    assert_eq!(state.session().file_fingerprint(), engine_session.file_fingerprint(), "same fingerprint as engine project.open");
+    assert!(state.session().file_fingerprint().is_some());
+    assert_eq!((state.session().undo_depth(), state.session().is_dirty()), (0, false), "a freshly opened project has no history");
+
+    // An external save after the open is detected as a conflict on the next path-less save.
+    engine_session
+        .execute("table.setCells", json!({ "sheet_id": "c1", "edits": [{ "row": 1, "col": 0, "value": 99.0 }] }))
+        .map_err(|e| e.to_string())?;
+    engine_session.execute("project.save", json!({ "path": study_path.display().to_string() })).map_err(|e| e.to_string())?;
+    let external_bytes = fs::read(&study_path).map_err(|e| e.to_string())?;
+    run_command_steps(&mut state, &[("table.setCells", json!({ "sheet_id": "c1", "edits": [{ "row": 0, "col": 1, "value": 42.0 }] }))])?;
+    run_tool_cases(
+        &mut state,
+        &[ToolCallCase {
+            label: "open_file_then_external_save_conflicts",
+            tool: "save_file",
+            args: json!({}),
+            expect: ToolExpect::IsErrorCode("conflict"),
+            check: noop_check,
+        }],
+    )?;
+    assert_eq!(fs::read(&study_path).map_err(|e| e.to_string())?, external_bytes);
+    Ok(())
+}
+
+#[test]
 fn save_file_and_export_enforce_fingerprints_readonly_and_dirty_preservation_headless_and_live() -> TestResult {
     let dir = TempDir::new_canonical("r30-1-mcp-guard")?;
     let study_path = dir.child("study.curvebook");

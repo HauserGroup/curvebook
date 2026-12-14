@@ -97,6 +97,8 @@ pub(crate) fn handle_open_file(state: &mut McpServerState, args: &Map<String, Va
         apply_native_project_live(state, port, &resolved_path, format_id, title_override.as_deref(), append)?
     } else if !is_live_attached && append && matches!(format_id, "curvebook" | "curvebook.d" | "cbtemplate") {
         apply_project_merge_append_via_path(state, &resolved_path, format_id)?
+    } else if !is_live_attached && matches!(format_id, "curvebook" | "curvebook.d") {
+        apply_native_project_open_headless(state, &resolved_path, format_id)?
     } else if !is_live_attached && append && matches!(format_id, "prism" | "pzfx" | "xlsx") {
         apply_report_import_append_via_path(state, &resolved_path, format_id, &import_opts)?
     } else {
@@ -108,6 +110,49 @@ pub(crate) fn handle_open_file(state: &mut McpServerState, args: &Map<String, Va
     };
     emit_warning_log_from_result(state, "curvebook.import", "open_file", Some(format_id), &result);
     Ok(result)
+}
+
+/// Open a native `.curvebook` / `.curvebook.d` project headlessly through the engine's
+/// `project.open`, so the session's [`FileFingerprint`](curvebook_platform::fs::FileFingerprint)
+/// is the one captured together with the bytes that were parsed. Parsing first and then calling
+/// `set_file_path` re-read the file afterwards, so a concurrent external save during the parse was
+/// fingerprinted as "ours" and later overwritten by `save_file` without a conflict (`CB-1111`).
+fn apply_native_project_open_headless(state: &mut McpServerState, resolved_path: &Path, format_id: &str) -> Result<ToolCallResult, ToolCallError> {
+    let mut scratch = Session::new();
+    scratch.set_path_policy(state.effective_path_policy());
+    let params = json!({
+        "path": resolved_path.display().to_string(),
+        "unpacked": format_id == "curvebook.d",
+    });
+    let cancel = state.current_cancel_token();
+    let outcome = match scratch.execute_with_caller("project.open", params, curvebook_engine::Caller::Mcp, &cancel) {
+        Ok(out) => out,
+        Err(err) => return Ok(errors::result_from_engine_error(&err)),
+    };
+    let opened_path = scratch.file_path().map(Path::to_path_buf);
+    let opened_fingerprint = scratch.file_fingerprint().cloned();
+    // Rewrap the opened document so the new session starts with empty undo/redo history, matching
+    // a freshly loaded project, then install the fingerprint captured with the parsed bytes.
+    let mut next_session = Session::from_document(scratch.document().clone());
+    drop(scratch);
+    next_session.set_path_policy(state.effective_path_policy());
+    next_session.set_file_path_with_fingerprint(opened_path, opened_fingerprint, true);
+    let sheets = next_session.document().total_sheet_count();
+    let title = next_session.document().title.clone();
+    state.install_session(next_session);
+    let mut out = json!({
+        "opened": true,
+        "format": format_id,
+        "path": resolved_path.display().to_string(),
+        "title": title,
+        "total_sheet_count": sheets,
+    });
+    if !outcome.warnings.is_empty()
+        && let Some(obj) = out.as_object_mut()
+    {
+        obj.insert(String::from("warnings"), json!(outcome.warnings));
+    }
+    ToolCallResult::ok_json(&out)
 }
 
 fn apply_native_project_live(
@@ -344,30 +389,6 @@ fn apply_imported_payload(
     match (format_id, payload) {
         ("curvebook" | "curvebook.d" | "cbtemplate", ImportPayload::Document(_) | ImportPayload::Report(_)) if append => {
             apply_project_merge_append_via_path(state, resolved_path, format_id)
-        }
-        ("curvebook" | "curvebook.d", payload @ (ImportPayload::Document(_) | ImportPayload::Report(_))) => {
-            let Some((mut doc, loader_warnings)) = payload.into_document_and_warnings() else {
-                return Ok(errors::result_from_code(ErrorCode::UnsupportedFormat, format!("unexpected payload returned by importer '{format_id}'")));
-            };
-            let mut all_warnings: Vec<String> = loader_warnings.into_iter().map(|w| w.message).collect();
-            all_warnings.extend(curvebook_engine::normalize_loaded_document(&mut doc));
-            let sheets = doc.total_sheet_count();
-            let title = doc.title.clone();
-            state.install_session(Session::from_document(doc));
-            state.session_mut().set_file_path(Some(resolved_path.to_path_buf()), true);
-            let mut out = json!({
-                "opened": true,
-                "format": format_id,
-                "path": resolved_path.display().to_string(),
-                "title": title,
-                "total_sheet_count": sheets,
-            });
-            if !all_warnings.is_empty()
-                && let Some(obj) = out.as_object_mut()
-            {
-                obj.insert(String::from("warnings"), json!(all_warnings));
-            }
-            ToolCallResult::ok_json(&out)
         }
         ("cbtemplate", payload @ (ImportPayload::Document(_) | ImportPayload::Report(_))) => {
             let Some((raw_doc, loader_warnings)) = payload.into_document_and_warnings() else {

@@ -515,6 +515,20 @@ pub(super) mod live_control {
         }
     }
 
+    /// Mark a failure that happened after the request bytes were sent.
+    ///
+    /// The desktop may already have executed the request, so only read-only methods are flagged
+    /// `retryable`; a mutating request gets `retryable: false` and a remediation to check the
+    /// current state first, so clients do not apply the mutation twice (`CB-1114`).
+    fn post_write_failure(payload: StructuredErrorPayload, method: &str, params: &Value) -> StructuredErrorPayload {
+        if is_read_only_control_method(method, params) {
+            return payload.with_retryable(true);
+        }
+        payload.with_retryable(false).with_remediation(
+            "The desktop may have applied this request before the connection failed. Check the current state with `doc_inspect` before retrying.",
+        )
+    }
+
     fn is_quit_control_method(method: &str, params: &Value) -> bool {
         method == "app.quit" || (method == "engine.execute" && params.get("command_id").and_then(Value::as_str) == Some("app.quit"))
     }
@@ -702,9 +716,8 @@ pub(super) mod live_control {
                 }
                 Err(app_err)
             }
-            Err(SendRpcError::PreWriteIo(err) | SendRpcError::PreReadReset(err) | SendRpcError::PostWriteIo(err) | SendRpcError::Protocol(err)) => {
-                Err(err)
-            }
+            Err(SendRpcError::PostWriteIo(err)) => Err(post_write_failure(err, method, params)),
+            Err(SendRpcError::PreWriteIo(err) | SendRpcError::PreReadReset(err) | SendRpcError::Protocol(err)) => Err(err),
         }
     }
 
@@ -765,7 +778,7 @@ pub(super) mod live_control {
             Err(SendRpcError::PostWriteIo(payload)) => {
                 *conn_slot = None;
                 if !(was_reused && read_only) {
-                    return Err(payload);
+                    return Err(post_write_failure(payload, method, params));
                 }
                 retry_on_fresh_connection(conn_slot, port, token, method, params, io_timeout, is_quit)
             }
@@ -1115,6 +1128,9 @@ mod tests {
         // 4. Mutating RPC that gets EOF AFTER write must NOT retry!
         let mut_err = state.send_live_control_with_resolver("drop.mutating", json!({}), &mut resolver).expect_err("mutating EOF must fail");
         assert_eq!(mut_err.code, curvebook_doc::ErrorCode::IoError);
+        // CB-1114: the desktop may already have run it, so the client must not be told to retry.
+        assert!(!mut_err.retryable, "post-write failure of a mutating RPC must not be retryable: {mut_err:?}");
+        assert!(mut_err.remediation.as_deref().is_some_and(|r| r.contains("may have applied")), "{mut_err:?}");
         assert!(!state.has_pooled_control_connection(), "IO error must drop pooled connection");
 
         // 5. Read-only RPC on a reused connection that gets EOF AFTER write auto-reconnects and succeeds!
