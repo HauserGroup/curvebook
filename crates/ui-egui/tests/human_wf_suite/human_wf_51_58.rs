@@ -917,7 +917,8 @@ fn wf56_human_log_transform_antilog_axis_and_restricted_x_range_fit() -> TestRes
     run.click("inspector.graph.tab.axes")?;
     run.inspector_click("inspector.graph.axes.target.Y")?;
     run.ensure_graph_inspector_advanced("axes")?;
-    run.inspector_click("inspector.graph.axes.tick_format.antilog")?;
+    run.inspector_click("inspector.graph.axes.tick_format")?;
+    run.click("inspector.graph.axes.tick_format.antilog")?;
     run.inspector_replace_textbox_commit("inspector.graph.axes.minor_ticks_per_interval", "9")?;
     {
         let gs = run.document().graph_sheet(&log_graph_id).ok_or("WF-56 missing log graph")?;

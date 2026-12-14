@@ -22,7 +22,7 @@ use crate::i18n::tr;
 
 use super::{GraphStudioTab, TrailingStudioContext, TrailingStudioEguiState};
 
-/// Active dropdown popup inside the Graph Inspector (`Data` tab).
+/// Active dropdown popup inside the Graph Inspector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraphInspectorPopup {
     SeriesColor,
@@ -30,6 +30,13 @@ pub enum GraphInspectorPopup {
     LineStyle,
     ErrorBarMetric,
     Palette,
+    AdvPalette,
+    CvdPreview,
+    SpecializedScale,
+    CategoricalTickSource,
+    TickFormat,
+    HeatmapColormap,
+    LegendPosition,
     EstimationEffectSize,
     EstimationComparisonMode,
 }
