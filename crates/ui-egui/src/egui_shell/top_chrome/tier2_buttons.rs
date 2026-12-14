@@ -40,6 +40,12 @@ fn toolbar_ghost_bg(tokens: &Tokens, bg: Color32) -> Color32 {
     }
 }
 
+/// A toggled band button is a toggle button: fill plus a `1 pt` accent outline, matching every
+/// other selected toggle and picker (`docs/design-language.md` "Toggle button").
+fn toggle_outline(tokens: &Tokens, hovered: bool) -> Stroke {
+    Stroke::new(tokens.metrics.stroke_thin_pt, if hovered { tokens.accent_hover } else { tokens.accent })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_band_item_button_sized(
     ui: &mut egui::Ui,
@@ -67,7 +73,9 @@ pub(super) fn render_band_item_button_sized(
     let pressed = act.enabled && resp.is_pointer_button_down_on();
     let (mut bg, mut stroke) = crate::egui_shell::ui_kit::role_colors(tokens, role, selected, act.enabled, hovered, pressed, None);
     bg = toolbar_ghost_bg(tokens, bg);
-    if pressed && stroke == Stroke::NONE {
+    if selected && act.enabled && stroke == Stroke::NONE {
+        stroke = toggle_outline(tokens, hovered && !pressed);
+    } else if pressed && stroke == Stroke::NONE {
         // V7.2: a 1 pt inset edge marks the press without darkening the fill past the band's
         // icon-ink contrast floor (`Tokens::toolbar_pressed_bg`).
         stroke = Stroke::new(m.stroke_thin_pt, tokens.border);
@@ -223,6 +231,9 @@ pub(super) fn render_split_band_button(
         outer_stroke = Stroke::new(m.stroke_thin_pt, tokens.border);
     } else {
         outer_bg = toolbar_ghost_bg(tokens, outer_bg);
+    }
+    if selected && act.enabled && outer_stroke == Stroke::NONE {
+        outer_stroke = toggle_outline(tokens, any_hov);
     }
     if any_focus {
         outer_stroke = Stroke::new(m.stroke_focus_pt, tokens.focus_ring);
@@ -482,6 +493,9 @@ pub(super) fn render_anchor_split_button(
         outer_stroke = Stroke::new(m.stroke_thin_pt, tokens.border);
     } else {
         outer_bg = toolbar_ghost_bg(tokens, outer_bg);
+    }
+    if selected && act.enabled && outer_stroke == Stroke::NONE {
+        outer_stroke = toggle_outline(tokens, any_hov);
     }
     if any_focus {
         outer_stroke = Stroke::new(m.stroke_focus_pt, tokens.focus_ring);
