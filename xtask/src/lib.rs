@@ -322,12 +322,17 @@ fn cmd_layers(root: &Path) -> Result<(), String> {
     let graph = layers::from_metadata(&cargo_metadata_resolved(root)?)?;
     let mut violations = layers::check(&graph);
     violations.extend(layers::check_manifest_patches(root));
-    let hygiene = layers::check_all_hygiene(root);
-    if violations.is_empty() && hygiene.is_empty() {
-        println!("layers: all {} workspace packages satisfy L0..L7 dependency rules and source hygiene", graph.len());
+    let (hygiene, file_sizes) = layers::check_all_hygiene_and_sizes(root);
+    if violations.is_empty() && hygiene.is_empty() && file_sizes.is_empty() {
+        println!("layers: all {} workspace packages satisfy L0..L7 dependency rules, source hygiene, and file-size caps", graph.len());
         return Ok(());
     }
-    let lines: Vec<String> = violations.iter().map(ToString::to_string).chain(hygiene.iter().map(ToString::to_string)).collect();
+    let lines: Vec<String> = violations
+        .iter()
+        .map(ToString::to_string)
+        .chain(hygiene.iter().map(ToString::to_string))
+        .chain(file_sizes.iter().map(ToString::to_string))
+        .collect();
     Err(scan_util::format_error_list("layer/hygiene violation(s)", &lines))
 }
 

@@ -2,6 +2,7 @@
 //! (`docs/architecture.md` › Layers).
 
 mod deps;
+mod file_size;
 mod hygiene;
 mod lint_policy;
 
@@ -14,6 +15,9 @@ use crate::scan_util::{has_ext_ci, read_dir_paths_sorted, rel_slash};
 #[cfg(test)]
 pub use deps::{ALLOWED_RAW_PROCESS_BASELINE, ALLOWED_UI_IO_BASELINE, Class, Dep, DepKind, Violation, scan_patch_sections};
 pub use deps::{Crate, TABLE, check, check_manifest_patches, classify, describe, from_metadata};
+pub use file_size::FileSizeViolation;
+#[cfg(test)]
+pub use file_size::{SRC_MAX_LINES, TEST_MAX_LINES};
 #[cfg(test)]
 pub use hygiene::check_source_hygiene;
 pub(crate) use hygiene::{collapse_colon_whitespace, collect_use_statements, expand_use_tree_items};
@@ -137,17 +141,19 @@ fn walk_rs_fail_closed(root: &Path, dir: &Path, out: &mut Vec<String>, violation
     }
 }
 
-/// Run source hygiene, lint policy, and integration-test-binary checks sharing a single workspace
-/// walk and per-file source/lex cache (`CB-575`).
+/// Run source hygiene, lint policy, integration-test-binary, and file-size ratchet checks sharing
+/// a single workspace walk and per-file source/lex cache (`CB-575`).
 #[must_use]
-pub fn check_all_hygiene(root: &Path) -> Vec<HygieneViolation> {
+pub fn check_all_hygiene_and_sizes(root: &Path) -> (Vec<HygieneViolation>, Vec<FileSizeViolation>) {
     let mut cache = WorkspaceRsCache::collect(root);
     let mut violations = cache.walk_violations.clone();
     hygiene::check_source_hygiene_cached(root, &mut cache, &mut violations);
     lint_policy::check_lint_policy_cached(root, &mut cache, &mut violations);
     lint_policy::check_integration_test_binaries_cached(root, &mut cache, &mut violations);
     sort_dedup_hygiene(&mut violations);
-    violations
+    let baseline = file_size::parse_baseline_tsv(file_size::BASELINE_TSV);
+    let sizes = file_size::check_file_sizes_cached(root, &mut cache, &baseline);
+    (violations, sizes)
 }
 
 #[cfg(test)]
@@ -269,5 +275,29 @@ mod tests {
         good.write("Cargo.toml", "[workspace.lints.rust]\nunsafe_code = \"forbid\"\n\n[workspace.lints.clippy]\nstring_slice = \"deny\"\n");
         good.write("apps/cli/Cargo.toml", "[package]\nname = \"c\"\n\n[lints]\nworkspace = true\n");
         assert!(check_lint_policy(good.path()).iter().all(|h| !h.path.ends_with("Cargo.toml")));
+    }
+
+    #[test]
+    fn file_size_ratchet_enforces_ceilings_baseline_and_generated_exemption() {
+        let dir = TestDir::new("layers-file-size");
+        let lines = |n: usize| "let _ = 1;\n".repeat(n);
+        dir.write("crates/engine/src/ok.rs", &lines(SRC_MAX_LINES));
+        dir.write("crates/engine/src/too_big.rs", &lines(SRC_MAX_LINES + 1));
+        dir.write("crates/engine/src/grandfathered_ok.rs", &lines(1_400));
+        dir.write("crates/engine/src/grandfathered_grew.rs", &lines(1_401));
+        dir.write("crates/engine/tests/core_suite/big_test_ok.rs", &lines(TEST_MAX_LINES));
+        dir.write("crates/engine/tests/core_suite/big_test_bad.rs", &lines(TEST_MAX_LINES + 1));
+        dir.write("crates/mcp/src/generated.rs", &format!("//! Do not edit by hand; re-run xtask.\n{}", lines(SRC_MAX_LINES + 50)));
+        let baseline = "# comment\ncrates/engine/src/grandfathered_ok.rs\t1400\ncrates/engine/src/grandfathered_grew.rs\t1400\n";
+        let viols = file_size::check_file_sizes_with_baseline(dir.path(), baseline);
+        let summary: Vec<(&str, usize, usize, bool)> = viols.iter().map(|v| (v.path.as_str(), v.lines, v.cap, v.grandfathered)).collect();
+        assert_eq!(
+            summary,
+            [
+                ("crates/engine/src/grandfathered_grew.rs", 1_401, 1_400, true),
+                ("crates/engine/src/too_big.rs", SRC_MAX_LINES + 1, SRC_MAX_LINES, false),
+                ("crates/engine/tests/core_suite/big_test_bad.rs", TEST_MAX_LINES + 1, TEST_MAX_LINES, false),
+            ]
+        );
     }
 }
