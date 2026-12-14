@@ -263,7 +263,8 @@ mod tests {
     #[test]
     fn cli_runtime_error_uses_exit_1() {
         let err = dispatch(&[String::from("info"), String::from("/definitely-missing-curvebook-archive-9f8e.curvebook")]).err();
-        assert!(matches!(err, Some(CliError::Runtime(_))));
+        // A missing input is a typed, retryable I/O error (`CB-1130`), still exiting with the runtime code.
+        assert!(matches!(&err, Some(CliError::Engine(e)) if e.code == curvebook_doc::ErrorCode::IoError && e.retryable), "{err:?}");
         assert_eq!(err.map(|e| e.exit_code()), Some(EXIT_RUNTIME));
     }
 

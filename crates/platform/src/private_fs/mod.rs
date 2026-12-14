@@ -37,7 +37,9 @@ use crate::PlatformError;
 
 pub use sddl::{WindowsAclError, parse_whoami_user_sid_csv, validate_windows_private_sddl};
 #[cfg(unix)]
-pub use unix::{current_unix_uid, ensure_unix_strict_private_dir, resolve_unix_private_fallback_root, verify_unix_dir};
+pub use unix::{
+    allows_group_writable_ancestor, current_unix_uid, ensure_unix_strict_private_dir, resolve_unix_private_fallback_root, verify_unix_dir,
+};
 #[cfg(windows)]
 pub(crate) use windows::{apply_windows_private_acl, current_windows_user_sid, verify_windows_sddl};
 

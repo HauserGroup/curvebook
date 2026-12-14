@@ -473,7 +473,7 @@ impl Exporter for UnpackedProjectDirAdapter {
 
     fn export_path(&self, source: ExportSource<'_>, path: &Path, _opts: &ExportOptions) -> Result<(), FormatError> {
         let doc = expect_document_source(source, DESC_PROJECT_DIR.id)?;
-        save_project_unpacked_dir(doc, path)
+        save_project_unpacked_dir(doc, path).map(|_project_bytes| ())
     }
 }
 

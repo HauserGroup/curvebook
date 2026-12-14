@@ -376,3 +376,26 @@ fn workdir_enforces_containment_on_run_and_batch_source_files() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// `CB-1117`: the deadline trips the shared cancellation flag on its own, without waiting for the next
+/// between-step `check`, and dropping the watchdog before the deadline leaves the flag clear.
+#[test]
+fn deadline_watchdog_sets_cancelled_without_a_check_and_stops_on_drop() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    let expiring = super::RunBudget::with_parts(Instant::now() + Duration::from_millis(30), Arc::new(AtomicBool::new(false)), 256);
+    let watchdog = expiring.start_deadline_watchdog();
+    let waited_until = Instant::now() + Duration::from_secs(10);
+    while !expiring.cancelled.load(std::sync::atomic::Ordering::Relaxed) && Instant::now() < waited_until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(expiring.cancelled.load(std::sync::atomic::Ordering::Relaxed), "watchdog must set `cancelled` once the deadline passes");
+    drop(watchdog);
+
+    let generous = super::RunBudget::with_parts(Instant::now() + Duration::from_secs(60), Arc::new(AtomicBool::new(false)), 256);
+    drop(generous.start_deadline_watchdog());
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(!generous.cancelled.load(std::sync::atomic::Ordering::Relaxed), "dropping the watchdog must not cancel the run");
+}

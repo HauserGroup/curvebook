@@ -1981,7 +1981,33 @@ fn virtual_workspace_enforces_bounded_json_windows_paths_and_newer_schema_overwr
     folder.write_file("manifest.json", serde_json::to_vec(&manifest)?)?;
     assert!(folder.open_unpacked_snapshot().is_err(), "deep JSON must be rejected by bounded JSON parser");
 
+    // CB-1123: a document that is a valid object but carries far more `axis_link_groups` than the cap must
+    // be stopped by the bounded streaming parser's array budget (an unbounded DOM parse would read every
+    // item and fail later, at document validation, with a different error).
+    let mut folder = VirtualWorkspaceFolder::new("wide.curvebook.d");
+    folder.save_unpacked_snapshot(&doc)?;
+    let mut document: serde_json::Value = serde_json::from_slice(folder.read_file("document.json").ok_or("missing document")?)?;
+    let groups: Vec<serde_json::Value> =
+        (0..5_000).map(|i| json!({ "id": format!("g{i}"), "name": format!("G{i}"), "axis_slot": document_axis_slot_y() })).collect();
+    document["axis_link_groups"] = serde_json::Value::Array(groups);
+    let wide_bytes = serde_json::to_vec(&document)?;
+    let wide_crc = crc32fast::hash(&wide_bytes);
+    folder.write_file("document.json", wide_bytes)?;
+    let mut manifest: serde_json::Value = serde_json::from_slice(folder.read_file("manifest.json").ok_or("missing manifest")?)?;
+    manifest["document_crc32"] = json!(wide_crc);
+    folder.write_file("manifest.json", serde_json::to_vec(&manifest)?)?;
+    match folder.open_unpacked_snapshot() {
+        Err(FormatError::Json(msg)) => {
+            assert!(msg.contains("JSON array length exceeds limit") && msg.contains("axis_link_groups"), "expected the array budget, got {msg:?}");
+        }
+        other => panic!("expected the bounded parser's array budget error, got {other:?}"),
+    }
+
     Ok(())
+}
+
+fn document_axis_slot_y() -> serde_json::Value {
+    serde_json::to_value(curvebook_doc::AxisSlot::Y).unwrap_or(serde_json::Value::Null)
 }
 
 #[test]
@@ -2007,5 +2033,40 @@ fn overwrite_guard_fails_closed_on_encrypted_zip_and_typed_zip64_and_lease_conte
     // CB-933: is_lease_contention_error matches typed FormatError::LeaseContention, not arbitrary Io prose.
     assert!(is_lease_contention_error(&FormatError::LeaseContention { reason: String::from("held") }));
     assert!(!is_lease_contention_error(&FormatError::Io(String::from("is actively held by another writer"))));
+    Ok(())
+}
+
+/// `CB-855`: the streaming document loader applies `validate_axis_link_groups`, like
+/// `ProjectDocument::deserialize_with_mode`, so a stored group with inverted manual limits or a missing
+/// member graph is rejected on open instead of loading.
+#[test]
+fn streaming_open_rejects_invalid_axis_link_groups() -> TestResult {
+    use curvebook_doc::{AxisLinkGroup, AxisSlot, SheetId};
+    use curvebook_format::VirtualWorkspaceFolder;
+
+    let doc = sample_column_project("Axis Links");
+    let bad_groups = [
+        AxisLinkGroup { id: "g".to_owned(), name: "G".to_owned(), axis_slot: AxisSlot::Y, members: Vec::new(), manual_limits: Some((2.0, 1.0)) },
+        AxisLinkGroup {
+            id: "g".to_owned(),
+            name: "G".to_owned(),
+            axis_slot: AxisSlot::Y,
+            members: vec![SheetId::new("no-such-graph")],
+            manual_limits: None,
+        },
+    ];
+    for group in bad_groups {
+        let mut folder = VirtualWorkspaceFolder::new("links.curvebook.d");
+        folder.save_unpacked_snapshot(&doc)?;
+        let mut document: serde_json::Value = serde_json::from_slice(folder.read_file("document.json").ok_or("missing document")?)?;
+        document["axis_link_groups"] = json!([serde_json::to_value(&group)?]);
+        let bytes = serde_json::to_vec(&document)?;
+        let crc = crc32fast::hash(&bytes);
+        folder.write_file("document.json", bytes)?;
+        let mut manifest: serde_json::Value = serde_json::from_slice(folder.read_file("manifest.json").ok_or("missing manifest")?)?;
+        manifest["document_crc32"] = json!(crc);
+        folder.write_file("manifest.json", serde_json::to_vec(&manifest)?)?;
+        assert!(folder.open_unpacked_snapshot().is_err(), "invalid axis link group {group:?} must be rejected on open");
+    }
     Ok(())
 }
