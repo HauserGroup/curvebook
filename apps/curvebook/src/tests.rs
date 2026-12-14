@@ -151,7 +151,7 @@ fn cli_flags_env_backend_double_dash_and_new_instance() -> Result<(), Box<dyn st
     let paths = super::resolve_app_paths(None, Some(dir.path()))?;
     std::fs::create_dir_all(&paths.recovery_dir)?;
     let (_primary, primary_journal, _) =
-        curvebook_engine::Session::open_dir_with_recovery(&paths.recovery_dir, "active-primary", 300_000, super::now_epoch_ms())?;
+        curvebook_engine::Session::open_dir_with_recovery(&paths.recovery_dir, "active-primary", 300_000, super::current_epoch_ms())?;
 
     let single_cfg =
         LaunchConfig { headless_once: true, portable_dir: Some(dir.path().to_path_buf()), new_instance: false, ..LaunchConfig::default() };

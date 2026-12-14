@@ -20,7 +20,7 @@ mod tests;
 
 use curvebook_doc::{AnalysisKind, DataSheet, DerivedColumnFormula, NormalizeAnchor, SimulationNoise, TableKind, TransformAnalysisSpec};
 use curvebook_math::SafeClamp;
-use egui::{Context, Key, Modifiers, RichText, Ui, Vec2};
+use egui::{Context, Key, Modifiers, RichText, Vec2};
 use serde_json::{Value, json};
 
 use crate::UiApp;
@@ -31,8 +31,9 @@ use super::inspect_bridge::ModalCaptureReport;
 use super::ui_kit::{ModalScrollMode, ModalShellSpec, show_modal_shell};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
 
+use crate::grid_view::format_localized_draft_f64;
 use extract::{render_extract_and_rearrange_body, resolve_extract_selected_cols, supports_mv_role_pivot};
-use helpers::{TransformModalCtx, format_draft_f64};
+use helpers::TransformModalCtx;
 use mv_filter::render_mv_filter_transform_body;
 use normalize::render_normalize_body;
 use prune_rows::render_prune_rows_body;
@@ -105,15 +106,6 @@ pub fn render_transform_modal(
         state.validation_error = None;
         return ModalCaptureReport::default();
     }
-    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
-        if state.values.hook_picker_open {
-            state.values.hook_picker_open = false;
-        } else if from_edit {
-            intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-        } else {
-            intents.push(UiIntent::CloseTransformModal);
-        }
-    }
     if from_edit {
         sync_transform_edit_state(app, state);
     } else if let Some(kind) = state.open_kind {
@@ -157,28 +149,29 @@ pub fn render_transform_modal(
             widgets::divider(ui);
         },
         |body, _w, _h, meta, (state, intents)| {
-            let mut modal_cx = TransformModalCtx { app, ds: source_sheet, state, from_edit, tokens, meta, intents };
+            let mut form = super::form_ctx::FormCtx::modal(body, tokens, meta);
+            let mut modal_cx = TransformModalCtx { app, ds: source_sheet, state, from_edit, intents };
             match effective_kind {
-                TransformModalKind::TransformValues => render_transform_values_body(body, &mut modal_cx),
-                TransformModalKind::Normalize => render_normalize_body(body, &mut modal_cx),
-                TransformModalKind::RemoveBaseline => render_remove_baseline_body(body, &mut modal_cx),
-                TransformModalKind::MvFilterAndTransform => render_mv_filter_transform_body(body, &mut modal_cx),
-                TransformModalKind::Transpose => render_transpose_body(body, &mut modal_cx),
-                TransformModalKind::PruneRows => render_prune_rows_body(body, &mut modal_cx),
-                TransformModalKind::ExtractAndRearrange => render_extract_and_rearrange_body(body, &mut modal_cx),
-                TransformModalKind::Simulate => render_simulate_body(body, &mut modal_cx),
-                TransformModalKind::RandomSample => render_random_sample_body(body, &mut modal_cx),
+                TransformModalKind::TransformValues => render_transform_values_body(&mut form, &mut modal_cx),
+                TransformModalKind::Normalize => render_normalize_body(&mut form, &mut modal_cx),
+                TransformModalKind::RemoveBaseline => render_remove_baseline_body(&mut form, &mut modal_cx),
+                TransformModalKind::MvFilterAndTransform => render_mv_filter_transform_body(&mut form, &mut modal_cx),
+                TransformModalKind::Transpose => render_transpose_body(&mut form, &mut modal_cx),
+                TransformModalKind::PruneRows => render_prune_rows_body(&mut form, &mut modal_cx),
+                TransformModalKind::ExtractAndRearrange => render_extract_and_rearrange_body(&mut form, &mut modal_cx),
+                TransformModalKind::Simulate => render_simulate_body(&mut form, &mut modal_cx),
+                TransformModalKind::RandomSample => render_random_sample_body(&mut form, &mut modal_cx),
             }
 
             if modal_cx.state.values.hook_picker_open {
-                body.add_space(6.0);
-                render_inline_hook_picker(body, modal_cx.app, modal_cx.state, modal_cx.tokens, modal_cx.meta);
+                form.ui.add_space(6.0);
+                render_inline_hook_picker(form.ui, modal_cx.app, modal_cx.state, form.tokens, form.meta);
             }
 
             if let Some(err) = &modal_cx.state.validation_error {
-                body.add_space(4.0);
-                body.add(
-                    egui::Label::new(RichText::new(err).color(modal_cx.tokens.link_red).size(modal_cx.tokens.metrics.font_ui_small_pt))
+                form.ui.add_space(4.0);
+                form.ui.add(
+                    egui::Label::new(RichText::new(err).color(form.tokens.link_red).size(form.tokens.metrics.font_ui_small_pt))
                         .wrap()
                         .selectable(true),
                 );
@@ -188,13 +181,22 @@ pub fn render_transform_modal(
             ui.add_space(6.0);
             widgets::divider(ui);
             ui.add_space(4.0);
-            let mut modal_cx = TransformModalCtx { app, ds: source_sheet, state, from_edit, tokens, meta, intents };
-            render_transform_footer(ui, &mut modal_cx, effective_kind);
+            let mut form = super::form_ctx::FormCtx::modal(ui, tokens, meta);
+            let mut modal_cx = TransformModalCtx { app, ds: source_sheet, state, from_edit, intents };
+            render_transform_footer(&mut form, &mut modal_cx, effective_kind);
         },
     );
 
     let (state, intents) = shared;
-    if !wants_kb_before
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
+        if state.values.hook_picker_open {
+            state.values.hook_picker_open = false;
+        } else if from_edit {
+            intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+        } else {
+            intents.push(UiIntent::CloseTransformModal);
+        }
+    } else if !wants_kb_before
         && !ctx.egui_wants_keyboard_input()
         && !state.values.hook_picker_open
         && state.validation_error.is_none()
@@ -246,10 +248,7 @@ fn modal_title_for(kind: TransformModalKind, locale: &str) -> &'static str {
 fn resolve_source_sheet<'a>(app: &'a UiApp, state: &TransformModalsEguiState, from_edit: bool) -> Option<&'a DataSheet> {
     let doc = app.document();
     if from_edit && let Some(spec) = app.canvas_dialogs.edit_params.draft.as_ref() {
-        return spec
-            .source_sheet_id
-            .as_ref()
-            .and_then(|src| doc.data_sheet(src).or_else(|| doc.result_sheet(src).and_then(|rs| rs.analyzable_data.as_ref())));
+        return spec.source_sheet_id.as_ref().and_then(|src| super::stats_modals::resolve_source_data_sheet(doc, src));
     }
     state
         .target_sheet_id
@@ -375,16 +374,19 @@ fn sync_transform_edit_state(app: &UiApp, state: &mut TransformModalsEguiState) 
             state.simulate.seed_draft = seed.to_string();
             state.simulate.row_count_draft = row_count.to_string();
             state.simulate.replicates_draft = replicates.to_string();
-            state.simulate.x_min_draft = format_draft_f64(*x_min, &app.locale_preset);
-            state.simulate.x_max_draft = format_draft_f64(*x_max, &app.locale_preset);
+            state.simulate.x_min_draft = format_localized_draft_f64(*x_min, &app.locale_preset);
+            state.simulate.x_max_draft = format_localized_draft_f64(*x_max, &app.locale_preset);
             state.simulate.equation_id_draft = equation_id.clone();
             let param_sep = if app.locale_preset.decimal_separator == ',' { "; " } else { ", " };
-            state.simulate.params_draft =
-                parameters.iter().map(|(k, v)| format!("{k}={}", format_draft_f64(*v, &app.locale_preset))).collect::<Vec<_>>().join(param_sep);
+            state.simulate.params_draft = parameters
+                .iter()
+                .map(|(k, v)| format!("{k}={}", format_localized_draft_f64(*v, &app.locale_preset)))
+                .collect::<Vec<_>>()
+                .join(param_sep);
             let (nkind, nparam) = match noise {
                 SimulationNoise::None => (0, String::from("5")),
-                SimulationNoise::Gaussian { sd } => (1, format_draft_f64(*sd, &app.locale_preset)),
-                SimulationNoise::RelativePercent { cv_percent } => (2, format_draft_f64(*cv_percent, &app.locale_preset)),
+                SimulationNoise::Gaussian { sd } => (1, format_localized_draft_f64(*sd, &app.locale_preset)),
+                SimulationNoise::RelativePercent { cv_percent } => (2, format_localized_draft_f64(*cv_percent, &app.locale_preset)),
                 SimulationNoise::Poisson => (3, String::from("5")),
             };
             state.simulate.noise_kind = nkind;
@@ -400,13 +402,12 @@ fn sync_transform_edit_state(app: &UiApp, state: &mut TransformModalsEguiState) 
     }
 }
 
-fn render_transform_footer(ui: &mut Ui, cx: &mut TransformModalCtx<'_>, kind: TransformModalKind) {
+fn render_transform_footer(form: &mut super::form_ctx::FormCtx<'_>, cx: &mut TransformModalCtx<'_>, kind: TransformModalKind) {
     let app = cx.app;
     let ds = cx.ds;
     let from_edit = cx.from_edit;
-    let tokens = cx.tokens;
+    let tokens = form.tokens;
     let state = &mut *cx.state;
-    let meta = &mut *cx.meta;
     let intents = &mut *cx.intents;
     let is_create_mode = !from_edit || app.canvas_dialogs.edit_params.pending_create;
     let enablement = state
@@ -421,7 +422,7 @@ fn render_transform_footer(ui: &mut Ui, cx: &mut TransformModalCtx<'_>, kind: Tr
         ok_enablement: enablement.clone(),
         apply_enablement: enablement,
     };
-    match super::ui_kit::render_analysis_param_footer(ui, tokens, meta, &footer_spec) {
+    match super::ui_kit::render_analysis_param_footer(form.ui, tokens, form.meta, &footer_spec) {
         super::ui_kit::AnalysisParamFooterAction::None | super::ui_kit::AnalysisParamFooterAction::ToggleMethodReference => {}
         super::ui_kit::AnalysisParamFooterAction::Cancel => {
             if from_edit {

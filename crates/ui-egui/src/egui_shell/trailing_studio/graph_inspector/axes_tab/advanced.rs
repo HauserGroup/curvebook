@@ -3,7 +3,7 @@
 //! tick formatting/direction/minor-ticks, spine width, tick label angle, and thresholds.
 
 use curvebook_doc::{AxisSegment, AxisSpec, BreakOrnament, CategoricalTickSource, GraphAxisScale, LogitDomain, TickDirection, TickLabelFormat};
-use egui::{Id, Vec2};
+use egui::Id;
 use serde_json::{Value, json};
 
 use crate::egui_shell::widgets;
@@ -11,11 +11,12 @@ use crate::grid_view::parse_localized_number_input;
 use crate::i18n::tr;
 
 use super::super::super::helpers::{
-    StudioAxisTarget, StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioCtx, StudioEditCtx, StudioSegmentedOption, StudioSpinnerKind,
-    StudioSpinnerRowSpec, StudioSwitchPatchSpec, StudioTextInputSpec, record_studio_error_label, studio_axis_spinner_row, studio_chip,
-    studio_chip_wrap_row, studio_full_button, studio_segmented_patch_row, studio_switch_patch_row, studio_text_input,
+    StudioAxisTarget, StudioButtonSpec, StudioChipSpec, StudioCtx, StudioDropdownOption, StudioEditCtx, StudioMenuPatchSpec, StudioSegmentedOption,
+    StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec, StudioTextInputSpec, record_studio_error_label, studio_axis_spinner_row,
+    studio_chip, studio_full_button, studio_menu_patch_row, studio_segmented_patch_row, studio_switch_patch_row, studio_text_input,
 };
 use super::super::super::{PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState};
+use super::super::GraphInspectorPopup;
 use super::bounds::seeded_next_segment_min;
 use super::thresholds::render_additional_ticks_and_thresholds;
 use super::{AxisEditBatch, AxisTarget, apply_scale_with_guard};
@@ -77,48 +78,119 @@ fn render_specialized_scales_and_categorical(
     }
 
     // Specialized Scales (`Logit`, `Probit`, `Reciprocal`)
-    widgets::dim_name(ui, tr(locale, "inspector.axes.specialized_scales"));
     let logit_prop_lbl = format!("{} (0..1)", tr(locale, "inspector.axes.scale.logit"));
     let spec_scale_tip = tr(tokens.locale, "studio.tip.axis_scale_specialized");
-    studio_chip_wrap_row(
+    let cur_spec_lbl = match cur_scale {
+        GraphAxisScale::Logit(LogitDomain::Percent) => tr(locale, "inspector.axes.scale.logit"),
+        GraphAxisScale::Logit(LogitDomain::Proportion) => logit_prop_lbl.as_str(),
+        GraphAxisScale::Probit => tr(locale, "inspector.axes.scale.probit"),
+        GraphAxisScale::Reciprocal => tr(locale, "inspector.axes.scale.reciprocal"),
+        _ => "—",
+    };
+    let spec_scale_opts = [
+        StudioDropdownOption::new(
+            "inspector.graph.scale.Logit",
+            tr(locale, "inspector.axes.scale.logit"),
+            cur_scale == GraphAxisScale::Logit(LogitDomain::Percent),
+            GraphAxisScale::Logit(LogitDomain::Percent),
+        ),
+        StudioDropdownOption::new(
+            "inspector.graph.scale.LogitProportion",
+            logit_prop_lbl.as_str(),
+            cur_scale == GraphAxisScale::Logit(LogitDomain::Proportion),
+            GraphAxisScale::Logit(LogitDomain::Proportion),
+        ),
+        StudioDropdownOption::new(
+            "inspector.graph.scale.Probit",
+            tr(locale, "inspector.axes.scale.probit"),
+            cur_scale == GraphAxisScale::Probit,
+            GraphAxisScale::Probit,
+        ),
+        StudioDropdownOption::new(
+            "inspector.graph.scale.Reciprocal",
+            tr(locale, "inspector.axes.scale.reciprocal"),
+            cur_scale == GraphAxisScale::Reciprocal,
+            GraphAxisScale::Reciprocal,
+        ),
+    ];
+    let mut picked_spec_scale = None;
+    studio_menu_patch_row(
         ui,
         &mut StudioCtx::new(tokens, meta),
-        116.0,
-        true,
-        Some("graph.setAxes"),
-        [
-            (GraphAxisScale::Logit(LogitDomain::Percent), tr(locale, "inspector.axes.scale.logit"), "inspector.graph.scale.Logit"),
-            (GraphAxisScale::Logit(LogitDomain::Proportion), logit_prop_lbl.as_str(), "inspector.graph.scale.LogitProportion"),
-            (GraphAxisScale::Probit, tr(locale, "inspector.axes.scale.probit"), "inspector.graph.scale.Probit"),
-            (GraphAxisScale::Reciprocal, tr(locale, "inspector.axes.scale.reciprocal"), "inspector.graph.scale.Reciprocal"),
-        ]
-        .into_iter()
-        .map(|(sc, lbl, wid)| StudioChipOption::new(wid, lbl, spec_scale_tip, cur_scale == sc, ctx_in.enabled, sc)),
-        |sc| apply_scale_with_guard(target, seg_idx, axis_batch, sc, state),
+        &mut state.graph_inspector.active_popup,
+        &StudioMenuPatchSpec {
+            popup_tag: GraphInspectorPopup::SpecializedScale,
+            widget_id: "inspector.graph.axes.specialized_scale",
+            label: tr(locale, "inspector.axes.specialized_scales"),
+            value_text: cur_spec_lbl,
+            is_mixed: false,
+            tooltip: spec_scale_tip,
+            swatch: None,
+            enabled: ctx_in.enabled,
+            command_id: Some("graph.setAxes"),
+            popup_id: Id::unique(("inspector_graph_spec_scale_popup", gs.id.as_str(), target)),
+            popup_widget_id: "popup.inspector.graph.axes.specialized_scale",
+            popup_title: tr(locale, "inspector.axes.specialized_scales"),
+        },
+        &spec_scale_opts,
+        |sc| picked_spec_scale = Some(sc),
     );
+    if let Some(sc) = picked_spec_scale {
+        apply_scale_with_guard(target, seg_idx, axis_batch, sc, state);
+    }
 
     // Categorical Tick Source (when categorical)
     if is_categorical {
         ui.add_space(gap);
-        widgets::dim_name(ui, tr(locale, "axes.categorical.heading"));
         let cur_src = match axis_batch.axis.tick_format {
             TickLabelFormat::Categorical(src) => src,
             _ => CategoricalTickSource::RowTitles,
         };
         let cat_tip = tr(tokens.locale, "studio.tip.axis_cat_label_source");
-        studio_chip_wrap_row(
+        let cur_src_lbl = match cur_src {
+            CategoricalTickSource::RowTitles => tr(locale, "r13.heatmap.row_titles"),
+            CategoricalTickSource::ColumnTitles => tr(locale, "r13.heatmap.col_titles"),
+            CategoricalTickSource::RowNumbers => tr(locale, "r13.heatmap.row_numbers"),
+        };
+        let cat_opts = [
+            StudioDropdownOption::new(
+                "inspector.graph.axes.tick_source.row_titles",
+                tr(locale, "r13.heatmap.row_titles"),
+                cur_src == CategoricalTickSource::RowTitles,
+                CategoricalTickSource::RowTitles,
+            ),
+            StudioDropdownOption::new(
+                "inspector.graph.axes.tick_source.column_titles",
+                tr(locale, "r13.heatmap.col_titles"),
+                cur_src == CategoricalTickSource::ColumnTitles,
+                CategoricalTickSource::ColumnTitles,
+            ),
+            StudioDropdownOption::new(
+                "inspector.graph.axes.tick_source.row_numbers",
+                tr(locale, "r13.heatmap.row_numbers"),
+                cur_src == CategoricalTickSource::RowNumbers,
+                CategoricalTickSource::RowNumbers,
+            ),
+        ];
+        studio_menu_patch_row(
             ui,
             &mut StudioCtx::new(tokens, meta),
-            128.0,
-            true,
-            Some("graph.setAxes"),
-            [
-                ("inspector.graph.axes.tick_source.row_titles", tr(locale, "r13.heatmap.row_titles"), CategoricalTickSource::RowTitles),
-                ("inspector.graph.axes.tick_source.column_titles", tr(locale, "r13.heatmap.col_titles"), CategoricalTickSource::ColumnTitles),
-                ("inspector.graph.axes.tick_source.row_numbers", tr(locale, "r13.heatmap.row_numbers"), CategoricalTickSource::RowNumbers),
-            ]
-            .into_iter()
-            .map(|(wid, lbl, src)| StudioChipOption::new(wid, lbl, cat_tip, cur_src == src, ctx_in.enabled, src)),
+            &mut state.graph_inspector.active_popup,
+            &StudioMenuPatchSpec {
+                popup_tag: GraphInspectorPopup::CategoricalTickSource,
+                widget_id: "inspector.graph.axes.tick_source",
+                label: tr(locale, "axes.categorical.heading"),
+                value_text: cur_src_lbl,
+                is_mixed: false,
+                tooltip: cat_tip,
+                swatch: None,
+                enabled: ctx_in.enabled,
+                command_id: Some("graph.setAxes"),
+                popup_id: Id::unique(("inspector_graph_cat_src_popup", gs.id.as_str(), target)),
+                popup_widget_id: "popup.inspector.graph.axes.tick_source",
+                popup_title: tr(locale, "axes.categorical.heading"),
+            },
+            &cat_opts,
             |src| {
                 let mut next_axis = axis_batch.axis.clone();
                 next_axis.tick_format = TickLabelFormat::Categorical(src);
@@ -186,60 +258,56 @@ fn render_broken_axis_segments(
         ui.add_space(gap);
     }
 
-    ui.horizontal_wrapped(|row| {
-        row.spacing_mut().item_spacing = Vec2::splat(gap);
-        let can_add = axis_batch.axis.segments.len() < 3;
-        if studio_chip(
-            row,
-            tokens,
-            meta,
-            &StudioChipSpec::new(
-                "inspector.graph.axes.segment.add",
-                tr(locale, "axes.add_segment"),
-                tr(tokens.locale, "studio.tip.axis_add_segment"),
-                136.0,
-                ctx_in.enabled && can_add,
-            )
-            .with_command_id(Some("graph.setAxes"))
-            .with_disabled_reason((!can_add).then_some(tr(tokens.locale, "studio.disabled.max_segments"))),
-        ) {
-            let mut next_axis = axis_batch.axis.clone();
-            let next_seg = if let Some(prev) = next_axis.segments.last() {
-                AxisSegment { scale: prev.scale, min: seeded_next_segment_min(prev), max: None, ..AxisSegment::default() }
-            } else {
-                AxisSegment::default()
-            };
-            next_axis.segments.push(next_seg);
-            if next_axis.validate().is_ok() {
-                axis_batch.stage(next_axis);
-            }
+    let can_add = axis_batch.axis.segments.len() < 3;
+    if studio_full_button(
+        ui,
+        tokens,
+        meta,
+        &StudioButtonSpec::new(
+            "inspector.graph.axes.segment.add",
+            tr(locale, "axes.add_segment"),
+            tr(tokens.locale, "studio.tip.axis_add_segment"),
+            ctx_in.enabled && can_add,
+        )
+        .with_command_id(Some("graph.setAxes"))
+        .with_disabled_reason((!can_add).then_some(tr(tokens.locale, "studio.disabled.max_segments"))),
+    ) {
+        let mut next_axis = axis_batch.axis.clone();
+        let next_seg = if let Some(prev) = next_axis.segments.last() {
+            AxisSegment { scale: prev.scale, min: seeded_next_segment_min(prev), max: None, ..AxisSegment::default() }
+        } else {
+            AxisSegment::default()
+        };
+        next_axis.segments.push(next_seg);
+        if next_axis.validate().is_ok() {
+            axis_batch.stage(next_axis);
         }
-        let can_remove = axis_batch.axis.segments.len() > 1;
-        if studio_chip(
-            row,
-            tokens,
-            meta,
-            &StudioChipSpec::new(
-                "inspector.graph.axes.segment.remove",
-                tr(locale, "axes.remove_segment"),
-                tr(tokens.locale, "studio.tip.axis_remove_segment"),
-                136.0,
-                ctx_in.enabled && can_remove,
-            )
-            .with_command_id(Some("graph.setAxes"))
-            .with_disabled_reason((!can_remove).then_some(tr(tokens.locale, "studio.disabled.min_one_segment"))),
-        ) {
-            let mut next_axis = axis_batch.axis.clone();
-            next_axis.segments.pop();
-            let new_max = next_axis.segments.len().saturating_sub(1);
-            if state.graph_inspector.axes_selected_segment > new_max {
-                state.graph_inspector.axes_selected_segment = new_max;
-            }
-            if next_axis.validate().is_ok() {
-                axis_batch.stage(next_axis);
-            }
+    }
+    let can_remove = axis_batch.axis.segments.len() > 1;
+    ui.add_space(gap);
+    if studio_full_button(
+        ui,
+        tokens,
+        meta,
+        &StudioButtonSpec::new(
+            "inspector.graph.axes.segment.remove",
+            tr(locale, "axes.remove_segment"),
+            tr(tokens.locale, "studio.tip.axis_remove_segment"),
+            ctx_in.enabled && can_remove,
+        )
+        .with_command_id(Some("graph.setAxes"))
+        .with_disabled_reason((!can_remove).then_some(tr(tokens.locale, "studio.disabled.min_one_segment"))),
+    ) {
+        let mut next_axis = axis_batch.axis.clone();
+        next_axis.segments.pop();
+        let new_max = next_axis.segments.len().saturating_sub(1);
+        if state.graph_inspector.axes_selected_segment > new_max {
+            state.graph_inspector.axes_selected_segment = new_max;
         }
-    });
+        if next_axis.validate().is_ok() {
+            axis_batch.stage(next_axis);
+        }
+    }
 
     if axis_batch.axis.segments.len() >= 2 {
         // Segment Length Share
@@ -356,39 +424,90 @@ fn render_ticks_and_spine_controls(
 
     // Tick Format, Direction, Show Tick Labels, Minor Ticks
     ui.add_space(gap);
-    widgets::subheader_name(ui, tr(locale, "axes.ticks.heading"));
     let abs_lbl = format!("|x| {}", tr(locale, "inspector.axes.tick_fmt.abs"));
     let tick_fmt_tip = tr(tokens.locale, "studio.tip.axis_num_format");
     let cur_tick_fmt = axis_batch.axis.tick_format;
-    studio_chip_wrap_row(
+    let cur_fmt_lbl = match cur_tick_fmt {
+        TickLabelFormat::Decimal => tr(locale, "inspector.axes.tick_fmt.decimal"),
+        TickLabelFormat::PowerOfTenSuperscript => "10^x",
+        TickLabelFormat::ScientificE => "1e-3",
+        TickLabelFormat::Antilog => tr(locale, "inspector.axes.tick_fmt.antilog"),
+        TickLabelFormat::EngineeringSi => tr(locale, "inspector.axes.tick_fmt.si_prefix"),
+        TickLabelFormat::AbsoluteDecimal => abs_lbl.as_str(),
+        TickLabelFormat::Categorical(_) => tr(locale, "axes.categorical.heading"),
+    };
+    let tick_fmt_opts = [
+        StudioDropdownOption::new(
+            "inspector.graph.axes.tick_format.decimal",
+            tr(locale, "inspector.axes.tick_fmt.decimal"),
+            cur_tick_fmt == TickLabelFormat::Decimal,
+            TickLabelFormat::Decimal,
+        ),
+        StudioDropdownOption::new(
+            "inspector.graph.axes.tick_format.power10",
+            "10^x",
+            cur_tick_fmt == TickLabelFormat::PowerOfTenSuperscript,
+            TickLabelFormat::PowerOfTenSuperscript,
+        ),
+        StudioDropdownOption::new(
+            "inspector.graph.axes.tick_format.sci_e",
+            "1e-3",
+            cur_tick_fmt == TickLabelFormat::ScientificE,
+            TickLabelFormat::ScientificE,
+        ),
+        StudioDropdownOption::new(
+            "inspector.graph.axes.tick_format.antilog",
+            tr(locale, "inspector.axes.tick_fmt.antilog"),
+            cur_tick_fmt == TickLabelFormat::Antilog,
+            TickLabelFormat::Antilog,
+        ),
+        StudioDropdownOption::new(
+            "inspector.graph.axes.tick_format.si",
+            tr(locale, "inspector.axes.tick_fmt.si_prefix"),
+            cur_tick_fmt == TickLabelFormat::EngineeringSi,
+            TickLabelFormat::EngineeringSi,
+        ),
+        StudioDropdownOption::new(
+            "inspector.graph.axes.tick_format.abs_decimal",
+            abs_lbl.as_str(),
+            cur_tick_fmt == TickLabelFormat::AbsoluteDecimal,
+            TickLabelFormat::AbsoluteDecimal,
+        ),
+    ];
+    let mut picked_tick_fmt = None;
+    studio_menu_patch_row(
         ui,
         &mut StudioCtx::new(tokens, meta),
-        104.0,
-        true,
-        Some("graph.setAxes"),
-        [
-            ("inspector.graph.axes.tick_format.decimal", tr(locale, "inspector.axes.tick_fmt.decimal"), TickLabelFormat::Decimal),
-            ("inspector.graph.axes.tick_format.power10", "10^x", TickLabelFormat::PowerOfTenSuperscript),
-            ("inspector.graph.axes.tick_format.sci_e", "1e-3", TickLabelFormat::ScientificE),
-            ("inspector.graph.axes.tick_format.antilog", tr(locale, "inspector.axes.tick_fmt.antilog"), TickLabelFormat::Antilog),
-            ("inspector.graph.axes.tick_format.si", tr(locale, "inspector.axes.tick_fmt.si_prefix"), TickLabelFormat::EngineeringSi),
-            ("inspector.graph.axes.tick_format.abs_decimal", abs_lbl.as_str(), TickLabelFormat::AbsoluteDecimal),
-        ]
-        .into_iter()
-        .map(|(wid, lbl, fmt)| StudioChipOption::new(wid, lbl, tick_fmt_tip, cur_tick_fmt == fmt, ctx_in.enabled, fmt)),
-        |fmt| {
-            if is_categorical {
-                state.graph_inspector.guard_pending_axis = Some(target);
-                state.graph_inspector.guard_pending_scale = Some(GraphAxisScale::Linear);
-                state.graph_inspector.guard_pending_tick_format = Some(fmt);
-                state.graph_inspector.guard_confirmed = false;
-            } else {
-                let mut next_axis = axis_batch.axis.clone();
-                next_axis.tick_format = fmt;
-                axis_batch.stage(next_axis);
-            }
+        &mut state.graph_inspector.active_popup,
+        &StudioMenuPatchSpec {
+            popup_tag: GraphInspectorPopup::TickFormat,
+            widget_id: "inspector.graph.axes.tick_format",
+            label: tr(locale, "axes.ticks.heading"),
+            value_text: cur_fmt_lbl,
+            is_mixed: false,
+            tooltip: tick_fmt_tip,
+            swatch: None,
+            enabled: ctx_in.enabled,
+            command_id: Some("graph.setAxes"),
+            popup_id: Id::unique(("inspector_graph_tick_fmt_popup", gs.id.as_str(), target)),
+            popup_widget_id: "popup.inspector.graph.axes.tick_format",
+            popup_title: tr(locale, "axes.ticks.heading"),
         },
+        &tick_fmt_opts,
+        |fmt| picked_tick_fmt = Some(fmt),
     );
+    if let Some(fmt) = picked_tick_fmt {
+        if is_categorical {
+            state.graph_inspector.guard_pending_axis = Some(target);
+            state.graph_inspector.guard_pending_scale = Some(GraphAxisScale::Linear);
+            state.graph_inspector.guard_pending_tick_format = Some(fmt);
+            state.graph_inspector.guard_confirmed = false;
+        } else {
+            let mut next_axis = axis_batch.axis.clone();
+            next_axis.tick_format = fmt;
+            axis_batch.stage(next_axis);
+        }
+    }
 
     ui.add_space(gap);
     widgets::dim_name(ui, tr(locale, "r13.axes.tick_direction"));

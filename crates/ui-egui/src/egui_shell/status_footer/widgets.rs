@@ -199,7 +199,9 @@ fn paint_footer_chip_visuals(ui: &egui::Ui, tokens: &Tokens, resp: &Response, v:
     let is_fit_btn = v.widget_id == "status.zoom.fit";
     let bg = if !v.enabled {
         Color32::TRANSPARENT
-    } else if resp.is_pointer_button_down_on() || v.selected {
+    } else if resp.is_pointer_button_down_on() {
+        tokens.pressed_bg
+    } else if v.selected {
         tokens.active_bg
     } else if resp.hovered() {
         tokens.hover_bg

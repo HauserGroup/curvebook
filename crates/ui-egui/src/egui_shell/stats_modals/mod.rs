@@ -26,8 +26,9 @@ use super::inspect_bridge::ModalCaptureReport;
 pub use analyze_picker::{render_analyze_sheet_modal, render_change_data_analyzed_modal, render_duplicate_analysis_modal};
 pub use data_generation::render_dialogs_r9_modal;
 pub(super) use helpers::{
-    ModalActionButtonSpec, Wave4ModalHost, Wave4ModalShell, render_modal_action_button, render_mv_role_badge, render_tex_equation_preview,
-    show_wave4_modal,
+    AnalysisModalHost, ModalActionButtonSpec, dispatch_analysis_param_footer, render_dataset_checklist_with_title, render_modal_action_button,
+    render_mv_role_badge, render_pvalue_format_controls, render_tex_equation_preview, render_x_scale_warning_banner, resolve_source_data_sheet,
+    show_analysis_modal,
 };
 pub use result_viewer::render_result_viewer_modal;
 pub use stat_params::{render_stat_params_modal, resolve_stat_params_banner};

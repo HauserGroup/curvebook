@@ -1,6 +1,6 @@
 //! Responsive footer collapse cascade, coordinate mapping, and zoom/sheet-selection helpers (`R31.4`).
 
-use curvebook_doc::{ProjectDocument, SheetId, SheetSection};
+use curvebook_doc::{ProjectDocument, SheetId};
 use curvebook_math::SafeClamp;
 use curvebook_palette::CanvasPreviewFilter;
 use egui::{Pos2, Rect, Vec2};
@@ -36,7 +36,6 @@ pub struct FooterCollapseState {
     pub hide_rulers: bool,
     pub preview_filter: PreviewFilterCollapse,
     pub quick_stats: QuickStatsVerbosity,
-    pub collapse_kind_buttons: bool,
     pub hide_gallery: bool,
     pub zoom_menu_only: bool,
     pub truncate_sheet_selector: bool,
@@ -88,23 +87,6 @@ pub(super) fn preview_filter_short_label(filter: CanvasPreviewFilter) -> &'stati
         CanvasPreviewFilter::Tritanopia => "Tritanopia",
         CanvasPreviewFilter::GrayscalePrint => "Grayscale",
     }
-}
-
-pub(super) fn first_sheet_in_section(doc: &ProjectDocument, section: SheetSection) -> Option<&SheetId> {
-    match section {
-        SheetSection::Data => doc.data_sheets.first().map(|s| &s.id),
-        SheetSection::Info => doc.info_sheets.first().map(|s| &s.id),
-        SheetSection::Analyses => doc.result_sheets.first().map(|s| &s.id),
-        SheetSection::Graphs => doc.graph_sheets.first().map(|s| &s.id),
-        SheetSection::Layouts => doc.layout_sheets.first().map(|s| &s.id),
-    }
-}
-
-pub(super) fn resolve_kind_target_sheet(doc: &ProjectDocument, views: &EguiShellViewState, section: SheetSection) -> Option<SheetId> {
-    if let Some(mru) = views.mru_sheet_for_kind(doc, section) {
-        return Some(mru.clone());
-    }
-    first_sheet_in_section(doc, section).cloned()
 }
 
 pub(super) fn doc_has_any_sheet(doc: &ProjectDocument) -> bool {
@@ -249,7 +231,6 @@ pub(super) fn required_footer_eff_w(state: FooterCollapseState, inp: &FooterColl
 /// -> `Gallery (hide)` -> `Zoom shrinks to Fit/% menu only` -> `Sheet selector truncates to minimum width`.
 pub(super) fn solve_footer_collapse_state(inp: &FooterCollapseInputs) -> FooterCollapseState {
     let mut state = FooterCollapseState {
-        collapse_kind_buttons: true,
         preview_filter: if inp.show_preview_filter { PreviewFilterCollapse::IconAndLabel } else { PreviewFilterCollapse::Hidden },
         ..FooterCollapseState::default()
     };

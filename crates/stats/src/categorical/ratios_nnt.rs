@@ -1148,10 +1148,7 @@ mod tests {
             checked_table_margins(&[vec![1_u64 << 63, 0], vec![0, 1_u64 << 63]]),
             Err(StatsError::InvalidParameter { name: "contingency_table_total", .. })
         ));
-        assert!(matches!(
-            checked_table_margins(&[vec![1, 2], vec![3]]),
-            Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: 2, actual: 1 }))
-        ));
+        assert!(matches!(checked_table_margins(&[vec![1, 2], vec![3]]), Err(StatsError::DimensionMismatch { expected: 2, actual: 1 })));
     }
 
     #[test]

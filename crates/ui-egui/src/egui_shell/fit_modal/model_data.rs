@@ -35,7 +35,10 @@ fn render_fit_mv_mapping_grid(
         return false;
     };
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Multiple-Variables Curve Mapping (X predictors, Y response, Grouping)");
+    form.section_title_with_tooltip(
+        "Multiple-Variables Curve Mapping (X predictors, Y response, Grouping)",
+        "Bind X predictor, Y response, and optional grouping columns from your Multiple Variables table to the curve model.",
+    );
     let en = ControlEnablement::enabled();
     egui::Grid::new(id_salt).num_columns(2).spacing([10.0, 4.0]).show(form.ui, |ui| {
         for (idx, var) in mv.variables.iter().enumerate() {
@@ -134,7 +137,10 @@ pub(super) fn render_fit_model_tab(
     let mut form = FormCtx::modal(ui, tokens, meta);
     let preview_params: Vec<(String, f64)> = param_names.iter().map(|p| (p.clone(), 1.0)).collect();
     let tex = format_model_equation_tex(&nl.equation_id, nl.custom_dsl.as_deref(), &preview_params, false, 4);
-    form.section_title(tr(tokens.locale, "fit_params.eq.preview_heading"));
+    form.section_title_with_tooltip(
+        tr(tokens.locale, "fit_params.eq.preview_heading"),
+        "Mathematical expression and parameter definitions for the currently selected curve-fitting model.",
+    );
     render_tex_equation_preview(form.ui, tokens, form.meta, "fit.eq.tex_preview", &tex, 13.5);
 
     form.ui.add_space(4.0);
@@ -179,7 +185,10 @@ pub(super) fn render_fit_model_tab(
 
     form.ui.add_space(6.0);
     if state.custom_dsl_enabled {
-        form.section_title("Custom Explicit / Implicit / ODE DSL Equation");
+        form.section_title_with_tooltip(
+            "Custom Explicit / Implicit / ODE DSL Equation",
+            "Write a custom algebraic, implicit, or differential equation (ODE) model with user-defined parameters.",
+        );
         if let Some(preset_src) = form.segmented_row([
             SegmentItem::new("fit.eq.dsl.explicit", "Explicit Example", "Y = Top * X / (Kd + X)", false),
             SegmentItem::new("fit.eq.dsl.implicit", "Implicit F(X,Y)=0", "Y + Km * ln(Y / Y0) - Y0 + Vmax * X = 0", false),
@@ -201,13 +210,8 @@ pub(super) fn render_fit_model_tab(
         });
         form.record_response(
             &edit_resp,
-            "fit.eq.custom_dsl",
-            "textbox",
-            "Custom DSL Equation",
-            None,
-            Some(serde_json::json!(state.custom_equation_draft)),
-            true,
-            None,
+            crate::egui_shell::FrameInspectEntryInput::new("fit.eq.custom_dsl", "textbox", "Custom DSL Equation")
+                .value(Some(serde_json::json!(state.custom_equation_draft))),
         );
         if edit_resp.changed() {
             edit_fit_draft(spec, intents, |fit| fit.custom_dsl = Some(state.custom_equation_draft.clone()));
@@ -244,13 +248,8 @@ pub(super) fn render_fit_model_tab(
             });
             row.record_response(
                 &q_resp,
-                "fit.eq.search",
-                "textbox",
-                "Search Equations",
-                None,
-                Some(serde_json::json!(state.model_search)),
-                true,
-                None,
+                crate::egui_shell::FrameInspectEntryInput::new("fit.eq.search", "textbox", "Search Equations")
+                    .value(Some(serde_json::json!(state.model_search))),
             );
             if row.modal_seg_btn("fit.eq.search.clear", "Clear", false, &ControlEnablement::enabled()) {
                 state.model_search.clear();

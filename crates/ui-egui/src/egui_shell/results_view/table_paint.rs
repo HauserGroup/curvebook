@@ -1105,10 +1105,6 @@ fn paint_table_cell_text(
     elided
 }
 
-pub(super) fn ensure_solid_scrollbar_style(ui: &mut egui::Ui, tokens: &Tokens) {
-    crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, tokens);
-}
-
 fn cached_result_visible_rows(
     ctx: &egui::Context,
     scope_id: Id,

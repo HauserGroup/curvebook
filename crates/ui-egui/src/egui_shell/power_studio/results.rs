@@ -47,7 +47,10 @@ pub(super) fn render_stage4_results(
     let Some(res) = &pw.result else {
         if let Some(err) = pw.validation_error.as_deref() {
             let resp = form.ui.add(egui::Label::new(egui::RichText::new(err).color(tokens.link_red)).wrap().selectable(true));
-            form.record_response(&resp, "power.validation_error", "status", err, None, Some(json!(err)), true, None);
+            form.record_response(
+                &resp,
+                crate::egui_shell::FrameInspectEntryInput::new("power.validation_error", "status", err).value(Some(json!(err))),
+            );
         } else {
             form.ui.label(tr(tokens.locale, "pw.solving"));
         }
@@ -75,7 +78,10 @@ pub(super) fn render_stage4_results(
                     );
                     card.ui.add_space(4.0);
                     let resp = card.ui.label(egui::RichText::new(&narrative).color(tokens.text_primary));
-                    card.record_response(&resp, "power.narrative.text", "label", &narrative, None, Some(json!(narrative)), true, None);
+                    card.record_response(
+                        &resp,
+                        crate::egui_shell::FrameInspectEntryInput::new("power.narrative.text", "label", &narrative).value(Some(json!(narrative))),
+                    );
                 });
             form.ui.add_space(6.0);
             if render_modal_action_button(
@@ -112,7 +118,10 @@ pub(super) fn render_stage4_results(
             if let Some(copy_err) = state.narrative_copy_error.as_deref() {
                 form.ui.add_space(4.0);
                 let err_resp = form.ui.label(egui::RichText::new(copy_err).color(tokens.error).size(tokens.metrics.font_ui_section_pt));
-                form.record_response(&err_resp, "power.copy_narrative.error", "status", copy_err, None, Some(json!(copy_err)), true, None);
+                form.record_response(
+                    &err_resp,
+                    crate::egui_shell::FrameInspectEntryInput::new("power.copy_narrative.error", "status", copy_err).value(Some(json!(copy_err))),
+                );
             }
         }
         PowerResultsSubTab::PowerCurve => {
@@ -126,7 +135,10 @@ pub(super) fn render_stage4_results(
 
 fn render_power_curve_plot(form: &mut FormCtx<'_>, res: &PowerAnalysisResult, state: &mut PowerStudioEguiState) {
     let tokens = form.tokens;
-    form.section_title("Interactive Power vs. Sample Size Curve");
+    form.section_title_with_tooltip(
+        "Interactive Power vs. Sample Size Curve",
+        "Visualizes how statistical power scales with sample size; hover points to inspect exact N and power pairs.",
+    );
     let w = form.ui.available_width().clamp_or_lo(200.0, 560.0);
     let h = 210.0_f32;
     let (rect, resp) = form.ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
@@ -200,20 +212,18 @@ fn render_power_curve_plot(form: &mut FormCtx<'_>, res: &PowerAnalysisResult, st
 
     form.record_response(
         &resp,
-        "power.curve_hover",
-        "image",
-        &hover_desc,
-        None,
-        Some(json!({ "hover_n": state.hover_n, "sensitivity_len": res.sensitivity_table.len() })),
-        true,
-        None,
+        crate::egui_shell::FrameInspectEntryInput::new("power.curve_hover", "image", &hover_desc)
+            .value(Some(json!({ "hover_n": state.hover_n, "sensitivity_len": res.sensitivity_table.len() }))),
     );
 }
 
 fn render_sensitivity_matrix_table(form: &mut FormCtx<'_>, pw: &PowerWizardState, res: &PowerAnalysisResult, intents: &mut PendingUiIntents) {
     let tokens = form.tokens;
     let en = ControlEnablement::enabled();
-    form.section_title(tr(tokens.locale, "pw.section.sensitivity"));
+    form.section_title_with_tooltip(
+        tr(tokens.locale, "pw.section.sensitivity"),
+        "Explore how required sample size or power shifts across a range of plausible effect sizes or dropout rates.",
+    );
     egui::Grid::new("power_sensitivity_grid").striped(true).num_columns(5).show(form.ui, |ui| {
         let mut grid_form = FormCtx::modal(ui, tokens, form.meta);
         for hdr in ["α", "Power", "N/grp", "Total N", "Select"] {

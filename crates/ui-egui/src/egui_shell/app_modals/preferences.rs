@@ -589,13 +589,9 @@ fn render_prefs_shortcuts(
                 let resp = ui.add_sized([list_w, 22.0], btn);
                 FormCtx::modal(ui, tokens, meta).record_if_visible(
                     &resp,
-                    &format!("prefs.shortcuts.row.{}", binding.command_id),
-                    "option",
-                    &row_lbl,
-                    Some(binding.command_id.as_str()),
-                    Some(json!({ "combo": binding.active_combo, "is_ui": binding.is_ui, "selected": selected })),
-                    true,
-                    None,
+                    crate::egui_shell::FrameInspectEntryInput::new(&format!("prefs.shortcuts.row.{}", binding.command_id), "option", &row_lbl)
+                        .command_id(Some(binding.command_id.as_str()))
+                        .value(Some(json!({ "combo": binding.active_combo, "is_ui": binding.is_ui, "selected": selected }))),
                 );
                 if resp.clicked() {
                     state.preferences.selected_shortcut_command = Some(binding.command_id.clone());

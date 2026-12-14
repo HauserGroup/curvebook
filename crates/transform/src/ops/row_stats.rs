@@ -17,14 +17,15 @@ use std::collections::HashMap;
 
 use curvebook_doc::error::MAX_SHEET_ID_BYTES;
 use curvebook_doc::{
-    AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSetColumn, DataSheet, GroupedTable, MAX_TITLE_BYTES, MultipleVariablesTable,
-    ReplicateStacking, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, RowStatisticsSpec, RowSummaryKind,
-    SubcolumnMode, SummarizedPoint, TableArchetype, VariableColumn, VariableRole, XyTable,
+    AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSetColumn, DataSheet, GroupedTable, MAX_TITLE_BYTES, MultipleVariablesTable, ResultCell,
+    ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, RowStatisticsSpec, RowSummaryKind, SubcolumnMode, SummarizedPoint,
+    TableArchetype, VariableColumn, VariableRole, XyTable,
 };
 use curvebook_math::{dist, quantile_type7_sorted, sum};
 
 use crate::error::TransformError;
 use crate::ops::{TransformContext, bounded_suffixed_str, fallback_row_labels, resolve_selected_columns};
+use crate::sheet_helpers::{AnalyzableShellSpec, clone_analyzable_shell};
 
 /// Default upper percentile (`90%`, paired with symmetric `10%`) for [`RowSummaryKind::MedianPercentiles`].
 const DEFAULT_UPPER_PERCENTILE: f64 = 90.0;
@@ -711,81 +712,52 @@ fn build_analyzable_sheet(
     let data_title =
         ctx.output_title.clone().unwrap_or_else(|| bounded_suffixed_str(analysis.effective_title(), " (Row Statistics)", MAX_TITLE_BYTES));
 
-    let archetype = match &source.archetype {
-        TableArchetype::Xy(xy) => {
-            let row_count = xy.row_count();
-            let sub_mode = target_subcolumn_mode(summary, false);
-            let mut out_xy = XyTable::new_with_x_mode(xy.x_mode.clone(), sub_mode, selected.len(), row_count)?;
-            out_xy.x_title = xy.x_title.clone();
-            out_xy.x_cells = xy.x_cells.clone();
-            out_xy.row_titles = xy.row_titles.clone();
-            out_xy.row_titles_expanded = xy.row_titles_expanded;
-            for (dst_idx, series) in series_list.iter().enumerate() {
-                if let Some(ds) = out_xy.data_sets.get_mut(dst_idx) {
-                    ds.title = series.title.clone();
-                    for (r, m) in series.rows.iter().enumerate() {
-                        if let Some(slot) = ds.cells.get_mut(r) {
-                            *slot = metrics_to_subcells(m, summary);
-                        }
-                    }
-                }
-            }
-            TableArchetype::Xy(out_xy)
-        }
-        TableArchetype::Grouped(g) => {
-            let row_count = g.row_count();
-            let sub_mode = target_subcolumn_mode(summary, true);
-            let mut out_g = GroupedTable::new(sub_mode, selected.len(), row_count)?;
-            out_g.row_factor_title = g.row_factor_title.clone();
-            out_g.column_factor_title = g.column_factor_title.clone();
-            out_g.row_titles = g.row_titles.clone();
-            out_g.row_numeric_spacing = g.row_numeric_spacing.clone();
-            out_g.replicate_stacking = ReplicateStacking::SideBySide;
-            for (dst_idx, series) in series_list.iter().enumerate() {
-                if let Some(ds) = out_g.data_sets.get_mut(dst_idx) {
-                    ds.title = series.title.clone();
-                    for (r, m) in series.rows.iter().enumerate() {
-                        if let Some(slot) = ds.cells.get_mut(r) {
-                            *slot = metrics_to_subcells(m, summary);
-                        }
-                    }
-                }
-            }
-            TableArchetype::Grouped(out_g)
-        }
-        TableArchetype::Column(c)
-            if matches!(summary, RowSummaryKind::Total | RowSummaryKind::MeanSd | RowSummaryKind::MeanSem | RowSummaryKind::MeanCv) =>
-        {
-            let row_count = c.row_count();
-            let sub_mode = target_subcolumn_mode(summary, false);
+    let xy_sub_mode = target_subcolumn_mode(summary, false);
+    let grouped_sub_mode = target_subcolumn_mode(summary, true);
+    let column_target =
+        matches!(summary, RowSummaryKind::Total | RowSummaryKind::MeanSd | RowSummaryKind::MeanSem | RowSummaryKind::MeanCv).then(|| {
             let design_hint =
-                if sub_mode == SubcolumnMode::Single { ColumnDesignHint::UnpairedReplicates } else { ColumnDesignHint::PrecomputedError };
-            let mut ds = DataSetColumn::new(String::from("Row Summary"), row_count, sub_mode.subcolumn_count())?;
-            if let Some(series) = series_list.first() {
-                for (r, m) in series.rows.iter().enumerate() {
-                    if let Some(slot) = ds.cells.get_mut(r) {
-                        *slot = metrics_to_subcells(m, summary);
-                    }
-                }
-            }
-            let out_col = ColumnTable {
-                design_hint,
-                subcolumn_mode: sub_mode,
-                row_titles: c.row_titles.clone(),
-                row_titles_expanded: c.row_titles_expanded,
-                data_sets: vec![ds],
-            };
-            TableArchetype::Column(out_col)
+                if xy_sub_mode == SubcolumnMode::Single { ColumnDesignHint::UnpairedReplicates } else { ColumnDesignHint::PrecomputedError };
+            (design_hint, xy_sub_mode, 1)
+        });
+    let archetype = if let Some(mut shell) = clone_analyzable_shell(
+        &source.archetype,
+        AnalyzableShellSpec { n_cols: selected.len(), n_rows: source.archetype.row_count(), xy_sub_mode, grouped_sub_mode, column_target },
+    )? {
+        match &mut shell {
+            TableArchetype::Xy(t) => populate_row_stats_datasets(&mut t.data_sets, series_list, summary, None),
+            TableArchetype::Grouped(t) => populate_row_stats_datasets(&mut t.data_sets, series_list, summary, None),
+            TableArchetype::Column(t) => populate_row_stats_datasets(&mut t.data_sets, series_list, summary, Some("Row Summary")),
+            _ => {}
         }
-        TableArchetype::Column(_) | TableArchetype::MultipleVariables(_) => build_mv_row_stats_archetype(series_list, row_labels, summary, upper_p)?,
-        _ => {
-            return Err(TransformError::IncompatibleTable { operation: "Row Statistics", kind: source.kind() });
-        }
+        shell
+    } else if matches!(source.archetype, TableArchetype::Column(_) | TableArchetype::MultipleVariables(_)) {
+        build_mv_row_stats_archetype(series_list, row_labels, summary, upper_p)?
+    } else {
+        return Err(TransformError::IncompatibleTable { operation: "Row Statistics", kind: source.kind() });
     };
 
     let sheet = DataSheet::new(data_id, data_title, archetype)?;
     sheet.validate()?;
     Ok(sheet)
+}
+
+fn populate_row_stats_datasets(
+    data_sets: &mut [DataSetColumn],
+    series_list: &[SeriesRowStats],
+    summary: RowSummaryKind,
+    override_title: Option<&str>,
+) {
+    for (dst_idx, series) in series_list.iter().enumerate() {
+        if let Some(ds) = data_sets.get_mut(dst_idx) {
+            ds.title = override_title.map_or_else(|| series.title.clone(), String::from);
+            for (r, m) in series.rows.iter().enumerate() {
+                if let Some(slot) = ds.cells.get_mut(r) {
+                    *slot = metrics_to_subcells(m, summary);
+                }
+            }
+        }
+    }
 }
 
 fn build_mv_row_stats_archetype(

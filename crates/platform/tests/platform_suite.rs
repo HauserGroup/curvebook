@@ -474,14 +474,20 @@ fn private_secret_dir_and_file_harden_intermediate_ancestors_and_confined_stagin
     assert!(matches!(ensure_private_secret_dir(&permissive_ancestor.join("tokens")), Err(PlatformError::InvalidPath { .. })));
     assert!(!permissive_ancestor.join("tokens").exists());
 
-    // 1b. User-owned 0o775 existing ancestor (standard Linux UPG umask 0002) succeeds,
-    // creating the missing child strictly as 0o700.
+    // 1b. User-owned 0o775 existing ancestor: group write is only safe when the group is the
+    // user's single-user private group (standard Linux UPG umask 0002), where the missing child is
+    // created strictly 0o700. macOS users share the `staff` primary group, so it is refused there.
     let upg_ancestor = root.join("upg_ancestor");
     fs::create_dir(&upg_ancestor).expect("mkdir upg_ancestor");
     fs::set_permissions(&upg_ancestor, fs::Permissions::from_mode(0o775)).expect("chmod 0775");
     let upg_tokens = upg_ancestor.join("tokens");
-    ensure_private_secret_dir(&upg_tokens).expect("0775 user-owned existing ancestor must succeed");
-    assert_eq!(fs::symlink_metadata(&upg_tokens).expect("lstat upg tokens").mode() & 0o777, 0o700);
+    if cfg!(target_os = "macos") {
+        assert!(matches!(ensure_private_secret_dir(&upg_tokens), Err(PlatformError::InvalidPath { .. })));
+        assert!(!upg_tokens.exists());
+    } else {
+        ensure_private_secret_dir(&upg_tokens).expect("0775 user-owned existing ancestor must succeed");
+        assert_eq!(fs::symlink_metadata(&upg_tokens).expect("lstat upg tokens").mode() & 0o777, 0o700);
+    }
 
     // 2. Concurrent callers racing `AlreadyExists` all verify and succeed with 0o700 dirs.
     let raced_dir = Arc::new(root.join("raced").join("a").join("b"));

@@ -29,8 +29,8 @@ pub use delimited::{
 };
 pub use preview_infer::{datasheet_to_preview_table, table_kind_param_name};
 pub use reshape::{
-    ImportReshapeMode, ImportReshapeState, PlateLayoutSourceMode, PlateMatchWellsKind, PlateSourceReducerKind, PlateValuesSourceMode,
-    open_plate_map_editor_from_import_preview,
+    ImportReshapeMode, ImportReshapeState, PlateLayoutSourceMode, PlateMatchWellsKind, PlateSourceReducerKind, PlateStatusKind,
+    PlateValuesSourceMode, open_plate_map_editor_from_import_preview,
 };
 pub use text_sync::on_text_field_changed;
 pub(crate) use text_sync::sync_text_buffers_into_state;

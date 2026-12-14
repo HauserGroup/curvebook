@@ -19,7 +19,8 @@ use super::client_pool::{ControlClientPool, ControlClientSlotGuard};
 use super::limits::{
     CONTROL_AUTH_FAILURE_DELAY, CONTROL_CLIENT_IDLE_TIMEOUT, CONTROL_HTTP_FORBIDDEN_RESPONSE, CONTROL_LINE_READ_DEADLINE, CONTROL_PRE_AUTH_LIFETIME,
     CONTROL_REQUEST_QUEUE_CAPACITY, MAX_AUTHENTICATED_CONTROL_CLIENTS, MAX_CONTROL_LINE_BYTES, MAX_PRE_AUTH_CONTROL_LINE_BYTES,
-    MAX_PRE_AUTH_EMPTY_LINES, MAX_PRE_AUTH_FAILURES, bind_control_tcp_listener, is_http_request_line, validate_loopback_addr,
+    MAX_PRE_AUTH_EMPTY_LINES, MAX_PRE_AUTH_FAILURES, bind_control_tcp_listener, build_control_stream_evict_hook, is_http_request_line,
+    validate_loopback_addr,
 };
 use super::line_reader::{
     ControlLineReadStatus, drain_oversized_control_reader_briefly, read_bounded_control_line, read_bounded_control_line_with_eviction,
@@ -125,11 +126,7 @@ fn run_headless_accept_loop<'scope>(
     while !shutdown.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => {
-                let evict_hook: Option<Box<dyn FnOnce() + Send>> = stream.try_clone().ok().map(|clone| {
-                    Box::new(move || {
-                        let _ = clone.shutdown(std::net::Shutdown::Both);
-                    }) as Box<dyn FnOnce() + Send>
-                });
+                let evict_hook = build_control_stream_evict_hook(&stream);
                 if let Ok(slot) = pool.admit_pre_auth(evict_hook) {
                     let client_tx = req_tx.clone();
                     let client_shutdown = Arc::clone(&shutdown);
@@ -506,7 +503,8 @@ where
 {
     let mut connection_authenticated = false;
     loop {
-        let raw_bytes = match read_bounded_control_line(reader, MAX_CONTROL_LINE_BYTES) {
+        let max_line_bytes = if connection_authenticated { MAX_CONTROL_LINE_BYTES } else { MAX_PRE_AUTH_CONTROL_LINE_BYTES };
+        let raw_bytes = match read_bounded_control_line(reader, max_line_bytes) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return Ok(false),
             Err(err) => {

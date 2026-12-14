@@ -23,8 +23,8 @@ pub(crate) use coords::{data_set_subcolumn_count, flat_index_for_coord, resolve_
 pub(super) use coords::{find_linked_region_at, selection_flat_bounds};
 
 pub(super) use input::grid_disabled_err;
-pub(crate) use input::{apply_type_text_to_x_cell, paste_text_into_active_x_cell, range_overlaps_linked_region};
 pub use input::{handle_grid_key_down, handle_grid_text_input, linked_region_for_cell, linked_region_for_cell_subcol};
+pub(crate) use input::{paste_text_into_active_x_cell, range_overlaps_linked_region};
 
 #[cfg(any(test, feature = "test-support"))]
 use coords::append_row_coords_bounded;

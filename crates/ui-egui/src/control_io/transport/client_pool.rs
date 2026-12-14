@@ -74,35 +74,65 @@ impl ControlClientPool {
     pub fn live_pre_auth_thread_count(&self) -> usize {
         self.inner.live_pre_auth_threads.load(Ordering::Acquire)
     }
+}
 
-    /// Admit a newly accepted connection into the pre-auth pool.
+/// Failure reason when admitting a new pre-auth control-plane client slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlAdmissionError {
+    /// Authenticated client pool is already at `max_authenticated`.
+    AuthenticatedPoolFull,
+    /// Pre-auth admission is disabled (`max_pre_auth == 0`).
+    PreAuthDisabled,
+    /// Live pre-auth handler threads (including draining evicted handlers) reached `max_live_pre_auth_threads`.
+    LiveThreadCeilingReached,
+    /// Internal pre-auth queue lock was poisoned.
+    QueueLockPoisoned,
+}
+
+impl std::fmt::Display for ControlAdmissionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AuthenticatedPoolFull => f.write_str("authenticated control client pool is full"),
+            Self::PreAuthDisabled => f.write_str("pre-auth control client admission is disabled"),
+            Self::LiveThreadCeilingReached => f.write_str("live pre-auth control client thread ceiling reached"),
+            Self::QueueLockPoisoned => f.write_str("control client pre-auth queue lock poisoned"),
+        }
+    }
+}
+
+impl std::error::Error for ControlAdmissionError {}
+
+impl ControlClientPool {
+    /// Admit a new pre-auth client slot.
     ///
-    /// Returns `Err(())` when the authenticated pool is already at capacity or when live
-    /// pre-auth client threads (including draining evicted handlers) have reached the ceiling.
-    /// When the pre-auth pool is full and below the live thread ceiling, the oldest
-    /// unauthenticated connection is evicted (its `evicted` flag is set and its `evict_hook` is
-    /// invoked outside the lock) before admitting the new connection.
+    /// Returns [`ControlAdmissionError`] when the authenticated pool is already at capacity,
+    /// pre-auth admission is disabled, or live pre-auth client threads (including draining evicted
+    /// handlers) have reached the ceiling. When the pre-auth pool is full and below the live thread
+    /// ceiling, the oldest unauthenticated connection is evicted (its `evicted` flag is set and its
+    /// `evict_hook` is invoked outside the lock) before admitting the new connection.
     ///
     /// # Errors
-    /// Returns `Err(())` when `authenticated_count >= max_authenticated`,
-    /// `live_pre_auth_threads >= max_live_pre_auth_threads`, or the pool cannot admit.
-    #[allow(clippy::result_unit_err)]
-    pub fn admit_pre_auth(&self, evict_hook: Option<Box<dyn FnOnce() + Send>>) -> Result<ControlClientSlotGuard, ()> {
-        if self.inner.authenticated_count.load(Ordering::Acquire) >= self.inner.max_authenticated
-            || self.inner.max_pre_auth == 0
-            || self.inner.live_pre_auth_threads.load(Ordering::Acquire) >= self.inner.max_live_pre_auth_threads
-        {
-            return Err(());
+    /// Returns [`ControlAdmissionError`] when the pool cannot admit a new pre-auth slot.
+    pub fn admit_pre_auth(&self, evict_hook: Option<Box<dyn FnOnce() + Send>>) -> Result<ControlClientSlotGuard, ControlAdmissionError> {
+        if self.inner.authenticated_count.load(Ordering::Acquire) >= self.inner.max_authenticated {
+            return Err(ControlAdmissionError::AuthenticatedPoolFull);
+        }
+        if self.inner.max_pre_auth == 0 {
+            return Err(ControlAdmissionError::PreAuthDisabled);
+        }
+        if self.inner.live_pre_auth_threads.load(Ordering::Acquire) >= self.inner.max_live_pre_auth_threads {
+            return Err(ControlAdmissionError::LiveThreadCeilingReached);
         }
         let mut evicted_hooks: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
         let (id, evicted) = {
             let Ok(mut queue) = self.inner.pre_auth_queue.lock() else {
-                return Err(());
+                return Err(ControlAdmissionError::QueueLockPoisoned);
             };
-            if self.inner.authenticated_count.load(Ordering::Acquire) >= self.inner.max_authenticated
-                || self.inner.live_pre_auth_threads.load(Ordering::Acquire) >= self.inner.max_live_pre_auth_threads
-            {
-                return Err(());
+            if self.inner.authenticated_count.load(Ordering::Acquire) >= self.inner.max_authenticated {
+                return Err(ControlAdmissionError::AuthenticatedPoolFull);
+            }
+            if self.inner.live_pre_auth_threads.load(Ordering::Acquire) >= self.inner.max_live_pre_auth_threads {
+                return Err(ControlAdmissionError::LiveThreadCeilingReached);
             }
             while queue.len() >= self.inner.max_pre_auth {
                 if let Some(mut oldest) = queue.pop_front() {

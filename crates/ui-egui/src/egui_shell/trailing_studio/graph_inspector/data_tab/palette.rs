@@ -6,12 +6,12 @@ use curvebook_palette::{CvdKind, PaletteId, Rgba8, simulate_cvd};
 use egui::{Color32, CornerRadius, Sense, Vec2};
 use serde_json::{Map, Value, json};
 
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, rgba8_to_color32, widgets};
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, rgba8_to_color32};
 use crate::i18n::tr;
 
 use super::super::super::helpers::{
-    StudioChipOption, StudioCtx, StudioDropdownOption, StudioDropdownPopupSpec, StudioPaletteTriggerSpec, show_studio_dropdown_popup,
-    studio_chip_wrap_row, studio_palette_menu_trigger,
+    StudioCtx, StudioDropdownOption, StudioDropdownPopupSpec, StudioMenuPatchSpec, StudioPaletteTriggerSpec, show_studio_dropdown_popup,
+    studio_menu_patch_row, studio_palette_menu_trigger, studio_section_header,
 };
 use super::super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::super::{GraphInspectorPopup, set_series_primary_color};
@@ -343,22 +343,36 @@ pub(super) fn render_advanced_palette_and_cvd(
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
-    widgets::dim_name(ui, tr(locale, "inspector.graph.all_palettes"));
-    ui.add_space(gap);
+    studio_section_header(ui, tokens, tr(locale, "inspector.graph.all_palettes"), None, true);
     let pal_wids: Vec<String> = PaletteId::ALL.iter().map(|pal| format!("inspector.graph.adv_palette.{pal:?}")).collect();
-    studio_chip_wrap_row(
+    let pal_opts: Vec<StudioDropdownOption<'_, PaletteId>> = PaletteId::ALL
+        .iter()
+        .zip(pal_wids.iter())
+        .map(|(&pal, wid)| StudioDropdownOption::new(wid.as_str(), advanced_palette_label(locale, pal), gs.spec.palette == pal, pal))
+        .collect();
+    studio_menu_patch_row(
         ui,
         &mut StudioCtx::new(tokens, meta),
-        148.0,
-        true,
-        Some("graph.setSpec"),
-        PaletteId::ALL.iter().zip(pal_wids.iter()).map(|(&pal, wid)| {
-            StudioChipOption::new(wid, advanced_palette_label(locale, pal), pal.label(), gs.spec.palette == pal, ctx_in.enabled, pal)
-        }),
+        &mut state.graph_inspector.active_popup,
+        &StudioMenuPatchSpec {
+            popup_tag: GraphInspectorPopup::AdvPalette,
+            widget_id: "inspector.graph.adv_palette",
+            label: tr(locale, "inspector.graph.palette"),
+            value_text: common_palette_label(locale, gs.spec.palette),
+            is_mixed: false,
+            tooltip: gs.spec.palette.label(),
+            swatch: Some(rgba8_to_color32(gs.spec.palette.color_at(0))),
+            enabled: ctx_in.enabled,
+            command_id: Some("graph.setSpec"),
+            popup_id: egui::Id::unique(("inspector_graph_adv_palette_popup", gs.id.as_str())),
+            popup_widget_id: "popup.inspector.graph.adv_palette",
+            popup_title: tr(locale, "inspector.graph.all_palettes"),
+        },
+        &pal_opts,
         |pal| apply_palette_intent(gs, pal, intents),
     );
 
-    ui.add_space(tokens.metrics.space_sm);
+    ui.add_space(gap);
     let sw_w = tokens.metrics.space_xl;
     let sw_h = tokens.metrics.space_md + tokens.metrics.space_xs;
     ui.horizontal(|row| {
@@ -375,25 +389,61 @@ pub(super) fn render_advanced_palette_and_cvd(
     });
 
     ui.add_space(tokens.metrics.space_sm);
-    widgets::dim_name(ui, tr(locale, "inspector.graph.cvd_preview"));
-    ui.add_space(gap);
     let cvd_tip = tr(locale, "studio.tip.cvd_sim");
     let cur_cvd = state.graph_inspector.cvd_preview;
-    studio_chip_wrap_row(
+    let cur_cvd_lbl = match cur_cvd {
+        None => tr(locale, "inspector.cvd.normal"),
+        Some(CvdKind::Protanopia) => tr(locale, "inspector.cvd.protan"),
+        Some(CvdKind::Deuteranopia) => tr(locale, "inspector.cvd.deutan"),
+        Some(CvdKind::Tritanopia) => tr(locale, "inspector.cvd.tritan"),
+        Some(CvdKind::Achromatopsia) => tr(locale, "inspector.cvd.grayscale"),
+    };
+    let cvd_opts = [
+        StudioDropdownOption::new("inspector.graph.cvd.none", tr(locale, "inspector.cvd.normal"), cur_cvd.is_none(), None),
+        StudioDropdownOption::new(
+            "inspector.graph.cvd.protan",
+            tr(locale, "inspector.cvd.protan"),
+            cur_cvd == Some(CvdKind::Protanopia),
+            Some(CvdKind::Protanopia),
+        ),
+        StudioDropdownOption::new(
+            "inspector.graph.cvd.deutan",
+            tr(locale, "inspector.cvd.deutan"),
+            cur_cvd == Some(CvdKind::Deuteranopia),
+            Some(CvdKind::Deuteranopia),
+        ),
+        StudioDropdownOption::new(
+            "inspector.graph.cvd.tritan",
+            tr(locale, "inspector.cvd.tritan"),
+            cur_cvd == Some(CvdKind::Tritanopia),
+            Some(CvdKind::Tritanopia),
+        ),
+        StudioDropdownOption::new(
+            "inspector.graph.cvd.achroma",
+            tr(locale, "inspector.cvd.grayscale"),
+            cur_cvd == Some(CvdKind::Achromatopsia),
+            Some(CvdKind::Achromatopsia),
+        ),
+    ];
+    studio_menu_patch_row(
         ui,
         &mut StudioCtx::new(tokens, meta),
-        96.0,
-        true,
-        None,
-        [
-            ("inspector.graph.cvd.none", tr(locale, "inspector.cvd.normal"), None),
-            ("inspector.graph.cvd.protan", tr(locale, "inspector.cvd.protan"), Some(CvdKind::Protanopia)),
-            ("inspector.graph.cvd.deutan", tr(locale, "inspector.cvd.deutan"), Some(CvdKind::Deuteranopia)),
-            ("inspector.graph.cvd.tritan", tr(locale, "inspector.cvd.tritan"), Some(CvdKind::Tritanopia)),
-            ("inspector.graph.cvd.achroma", tr(locale, "inspector.cvd.grayscale"), Some(CvdKind::Achromatopsia)),
-        ]
-        .into_iter()
-        .map(|(wid, lbl, cvd)| StudioChipOption::new(wid, lbl, cvd_tip, cur_cvd == cvd, ctx_in.enabled, cvd)),
+        &mut state.graph_inspector.active_popup,
+        &StudioMenuPatchSpec {
+            popup_tag: GraphInspectorPopup::CvdPreview,
+            widget_id: "inspector.graph.cvd_preview",
+            label: tr(locale, "inspector.graph.cvd_preview"),
+            value_text: cur_cvd_lbl,
+            is_mixed: false,
+            tooltip: cvd_tip,
+            swatch: None,
+            enabled: ctx_in.enabled,
+            command_id: None,
+            popup_id: egui::Id::unique(("inspector_graph_cvd_preview_popup", gs.id.as_str())),
+            popup_widget_id: "popup.inspector.graph.cvd_preview",
+            popup_title: tr(locale, "inspector.graph.cvd_preview"),
+        },
+        &cvd_opts,
         |cvd| state.graph_inspector.cvd_preview = cvd,
     );
 }

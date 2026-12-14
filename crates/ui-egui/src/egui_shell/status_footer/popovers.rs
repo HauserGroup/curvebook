@@ -1,13 +1,13 @@
-//! Footer popovers and menus: sheet switcher, kind menu, upstream links, preview filter, zoom menu, and Quick-Stats details.
+//! Footer popovers and menus: sheet switcher, upstream links, preview filter, zoom menu, and Quick-Stats details.
 
-use curvebook_doc::{SheetId, SheetSection};
+use curvebook_doc::SheetId;
 use curvebook_math::SafeClamp;
 use curvebook_palette::CanvasPreviewFilter;
 use egui::{Color32, Pos2, Rect, Stroke, Vec2};
 use serde_json::json;
 
 use super::StatusFooterEguiState;
-use super::layout_fit::{emit_fit_zoom_toggle, emit_select_sheet_from_footer, resolve_kind_target_sheet};
+use super::layout_fit::{emit_fit_zoom_toggle, emit_select_sheet_from_footer};
 use super::links::{LinkHealthSummary, non_blue_text_color};
 use super::quick_stats::{QuickStatsSummary, format_compact_stat};
 use crate::UiApp;
@@ -17,7 +17,6 @@ use crate::i18n::tr_or_fallback;
 
 #[derive(Default)]
 pub(super) struct FooterAnchors {
-    pub(super) kind_menu: Option<Rect>,
     pub(super) sheet: Option<Rect>,
     pub(super) link: Option<Rect>,
     pub(super) stats: Option<Rect>,
@@ -36,27 +35,6 @@ pub(super) struct FooterPopoverData<'a> {
     pub(super) focused_secondary: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct FooterKindDef {
-    section: SheetSection,
-    menu_item_id: &'static str,
-    short_label: &'static str,
-    full_label_key: &'static str,
-}
-
-const FOOTER_KIND_DEFS: [FooterKindDef; 5] = [
-    FooterKindDef { section: SheetSection::Data, menu_item_id: "status.kind.menu.data", short_label: "Data", full_label_key: "nav.data_tables" },
-    FooterKindDef { section: SheetSection::Info, menu_item_id: "status.kind.menu.info", short_label: "Info", full_label_key: "nav.info" },
-    FooterKindDef {
-        section: SheetSection::Analyses,
-        menu_item_id: "status.kind.menu.results",
-        short_label: "Results",
-        full_label_key: "nav.results",
-    },
-    FooterKindDef { section: SheetSection::Graphs, menu_item_id: "status.kind.menu.graphs", short_label: "Graphs", full_label_key: "nav.graphs" },
-    FooterKindDef { section: SheetSection::Layouts, menu_item_id: "status.kind.menu.layouts", short_label: "Layouts", full_label_key: "nav.layouts" },
-];
-
 const PREVIEW_FILTER_DEFS: [(CanvasPreviewFilter, &str, &str, &str); 5] = [
     (CanvasPreviewFilter::Normal, "normal", "status.preview_filter.item.normal", "Normal Vision"),
     (CanvasPreviewFilter::Deuteranopia, "deuteranopia", "status.preview_filter.item.deuteranopia", "Deuteranopia"),
@@ -69,7 +47,6 @@ const ZOOM_PRESET_PERCENTS: [u32; 6] = [50, 75, 100, 125, 150, 200];
 
 pub(super) fn close_all_footer_popovers(state: &mut StatusFooterEguiState) {
     state.sheet_switcher_open = false;
-    state.kind_menu_open = false;
     state.preview_filter_open = false;
     state.zoom_menu_open = false;
     state.link_popover_open = false;
@@ -167,55 +144,6 @@ pub(super) fn render_footer_popovers(
     let anchors = data.anchors;
     let doc = app.document();
     let gallery_open = data.gallery_open;
-
-    if views.status_footer.kind_menu_open
-        && let Some(anchor) = anchors.kind_menu
-    {
-        let active_section = if gallery_open { None } else { data.focused_sheet_id.and_then(|sid| doc.sheet_section(sid)) };
-        let rows: Vec<(SheetSection, &'static str, String, Option<SheetId>, bool)> = FOOTER_KIND_DEFS
-            .iter()
-            .map(|&def| {
-                let target = resolve_kind_target_sheet(doc, views, def.section);
-                let lbl = tr_or_fallback(tokens.locale, def.full_label_key, def.short_label).to_owned();
-                let selected = active_section == Some(def.section);
-                (def.section, def.menu_item_id, lbl, target, selected)
-            })
-            .collect();
-        let entries: Vec<ActionMenuEntry<'_>> = rows
-            .iter()
-            .map(|(_, wid, lbl, target, selected)| {
-                ActionMenuEntry::Item(
-                    ActionMenuItem::menu_item(wid, lbl)
-                        .command_id(Some("sheet.select"))
-                        .icon(Some(ActionMenuIcon::Check(*selected)))
-                        .selected(*selected)
-                        .enabled(target.is_some()),
-                )
-            })
-            .collect();
-        let out = action_menu_popup(
-            ui.ctx(),
-            tokens,
-            Some(meta),
-            ActionMenuSpec::dropdown(
-                egui::Id::unique("egui_shell.footer.kind_menu"),
-                "popup.status.kind_menu",
-                "Sheet Kinds",
-                ActionMenuAnchor::TriggerAbove(anchor),
-            ),
-            &entries,
-        );
-        if let Some(hit) = out.clicked_entry
-            && let Some((_, _, _, Some(sid), _)) = rows.get(hit)
-        {
-            emit_select_sheet_from_footer(gallery_open, sid, intents);
-            views.status_footer.kind_menu_open = false;
-        } else if out.dismissed {
-            views.status_footer.kind_menu_open = false;
-        }
-    } else {
-        views.status_footer.kind_menu_open = false;
-    }
 
     if views.status_footer.sheet_switcher_open
         && let Some(anchor) = anchors.sheet

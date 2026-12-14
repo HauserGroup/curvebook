@@ -21,7 +21,10 @@ pub(super) fn render_live_sidebar(
     intents: &mut PendingUiIntents,
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Live Sensitivity Controls");
+    form.section_title_with_tooltip(
+        "Live Sensitivity Controls",
+        "Adjust effect size, alpha, or allocation ratio interactively to see immediate changes in the power curve.",
+    );
     let alpha_out = render_scrub_unit_field(
         form.ui,
         pw.alpha,
@@ -85,7 +88,10 @@ pub(super) fn render_live_sidebar(
     }
 
     form.ui.add_space(8.0);
-    form.section_title("Solved Readout");
+    form.section_title_with_tooltip(
+        "Solved Readout",
+        "Exact solved sample size, achieved power, or minimum detectable effect for the current design inputs.",
+    );
     if let Some(res) = &pw.result {
         for (lbl, val) in [
             ("Required N/group", res.n_per_group.to_string()),

@@ -12,7 +12,7 @@
 //!   *Journal of the American Statistical Association*, 74(368), 829-836.
 //!   `doi:10.1080/01621459.1979.10481038`.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::error::MAX_SHEET_ID_BYTES;
 use curvebook_doc::{
@@ -24,6 +24,7 @@ use curvebook_math::{DenseMatrix, PivotedQr, PivotedQrWorkspace, SafeClamp, norm
 
 use crate::error::TransformError;
 use crate::ops::{TransformContext, bounded_suffixed_str};
+use crate::sheet_helpers::check_cancelled;
 use crate::spline::fit_lowess_sorted_values;
 
 /// Options controlling Area Under the Curve and peak detection.
@@ -257,7 +258,7 @@ pub fn execute_area_under_curve(source: &DataSheet, analysis: &AnalysisSpec, spe
     let window_opts = AucWindowOptions::from(spec);
     validate_window_options(&window_opts)?;
 
-    let active_cols = resolve_auc_columns(xy.data_sets.len(), &analysis.selected_data_sets)?;
+    let active_cols = crate::ops::resolve_selected_columns(xy.data_sets.len(), &analysis.selected_data_sets, &[])?;
     if active_cols.is_empty() {
         return Err(TransformError::InvalidInput { message: String::from("XY table has no datasets for Area Under the Curve") });
     }
@@ -844,10 +845,6 @@ struct SeriesAucOutcome {
     outcome: Result<EvaluatedSeriesAuc, String>,
 }
 
-fn resolve_auc_columns(total_cols: usize, selected: &[usize]) -> Result<Vec<usize>, TransformError> {
-    crate::ops::resolve_selected_columns(total_cols, selected, &[])
-}
-
 fn count_non_numeric_x_rows(xy: &XyTable) -> usize {
     if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }) {
         return 0;
@@ -1353,14 +1350,6 @@ const MAX_SAVITZKY_GOLAY_ORDER: usize = 12;
 
 /// Number of output points processed between cooperative cancellation polls in fast loops.
 const CANCEL_POLL_STRIDE: usize = 64;
-
-#[inline]
-fn check_cancelled(cancelled: Option<&AtomicBool>) -> Result<(), TransformError> {
-    if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-        return Err(TransformError::Cancelled);
-    }
-    Ok(())
-}
 
 fn validate_savitzky_golay_params(window: usize, order: usize) -> Result<(), TransformError> {
     if window < 3 || window.is_multiple_of(2) {
@@ -2364,7 +2353,7 @@ pub fn execute_curve_calculus_cancellable(
         return Err(TransformError::IncompatibleTable { operation: "Curve Calculus", kind: source.kind() });
     };
     let chosen_slice = if !ctx.selected_data_sets.is_empty() { &ctx.selected_data_sets } else { &analysis.selected_data_sets };
-    let active_cols = resolve_auc_columns(xy.data_sets.len(), chosen_slice)?;
+    let active_cols = crate::ops::resolve_selected_columns(xy.data_sets.len(), chosen_slice, &[])?;
     if active_cols.is_empty() {
         return Err(TransformError::InvalidInput { message: String::from("XY table has no datasets for Curve Calculus") });
     }

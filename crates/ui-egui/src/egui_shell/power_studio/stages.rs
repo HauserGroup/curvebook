@@ -33,7 +33,10 @@ pub(super) fn render_stage1_design(
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
     let en = ControlEnablement::enabled();
-    form.section_title(tr(tokens.locale, "pw.section.families"));
+    form.section_title_with_tooltip(
+        tr(tokens.locale, "pw.section.families"),
+        "Select the statistical test family (t-test, ANOVA, proportions, correlation, survival, or regression) for power planning.",
+    );
 
     for (key, lbl, fam, is_surv) in [
         ("two_sample_t", "Unpaired Two-Group t-test", PowerTestFamily::TwoSampleUnpairedT, false),
@@ -64,7 +67,10 @@ pub(super) fn render_stage1_design(
     }
 
     form.ui.add_space(6.0);
-    form.section_title(tr(tokens.locale, "pw.section.solve_target"));
+    form.section_title_with_tooltip(
+        tr(tokens.locale, "pw.section.solve_target"),
+        "Choose which quantity to solve for: required sample size (N), achieved power (1 - beta), or minimum detectable effect.",
+    );
     if let Some(target) = form.segmented_row([
         SegmentItem::new("power.solve.sample_size", "Sample Size (N)", PowerSolveTarget::SampleSize, pw.solve_target == PowerSolveTarget::SampleSize),
         SegmentItem::new("power.solve.power", "Power (1 - β)", PowerSolveTarget::Power, pw.solve_target == PowerSolveTarget::Power),
@@ -129,7 +135,10 @@ pub(super) fn render_stage2_effect(
     intents: &mut PendingUiIntents,
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title(tr(tokens.locale, "pw.sec.effect_pilot"));
+    form.section_title_with_tooltip(
+        tr(tokens.locale, "pw.sec.effect_pilot"),
+        "Enter the expected effect size directly or estimate it from pilot means, standard deviations, or proportions.",
+    );
     if let Some(use_direct) = form.segmented_row([
         SegmentItem::new("power.effect_mode.pilot", "Pilot Data Inputs", false, pw.effect_mode != PowerEffectInputMode::Standardized),
         SegmentItem::new("power.effect_mode.direct", "Direct Standardized Effect", true, pw.effect_mode == PowerEffectInputMode::Standardized),
@@ -156,7 +165,10 @@ pub(super) fn render_stage2_effect(
     }
 
     form.ui.add_space(4.0);
-    form.section_title("Cohen Benchmarks");
+    form.section_title_with_tooltip(
+        "Cohen Benchmarks",
+        "Conventional small, medium, and large standardized effect-size reference values when no pilot data are available.",
+    );
     if let Some(k) = form.segmented_row([
         SegmentItem::new("power.pilot.preset.small", "Small", "small", false),
         SegmentItem::new("power.pilot.preset.medium", "Medium", "medium", false),
@@ -326,7 +338,10 @@ pub(super) fn render_stage3_alpha_power(
     intents: &mut PendingUiIntents,
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("3. Hypothesis Tail, Alpha & Target Power");
+    form.section_title_with_tooltip(
+        "3. Hypothesis Tail, Alpha & Target Power",
+        "Configure one-sided vs. two-sided testing, Type I error rate (alpha), and desired statistical power (1 - beta).",
+    );
     let one_en = if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }) {
         if pw.family.supports_one_sided() {
             ControlEnablement::enabled()
@@ -357,7 +372,7 @@ pub(super) fn render_stage3_alpha_power(
     }
 
     form.ui.add_space(6.0);
-    form.section_title("Significance Threshold (Alpha)");
+    form.section_title_with_tooltip("Significance Threshold (Alpha)", "Maximum acceptable Type I (false-positive) error rate, conventionally 0.05.");
     if let Some(val) = form.segmented_row(
         [("010", 0.10), ("005", 0.05), ("001", 0.01), ("0001", 0.001)]
             .into_iter()
@@ -367,7 +382,10 @@ pub(super) fn render_stage3_alpha_power(
     }
 
     form.ui.add_space(6.0);
-    form.section_title("Target Power (1 - β)");
+    form.section_title_with_tooltip(
+        "Target Power (1 - β)",
+        "Probability of detecting the specified true effect (1 minus Type II error rate), conventionally 0.80 or 0.90.",
+    );
     let pwr_val_text = format!("{:.0}%", pw.target_power * 100.0);
     let pwr_stops = [
         TickSliderStop { value: 0.80, label: "80%", widget_id: Some("power.stage3.power.80") },
@@ -401,7 +419,10 @@ pub(super) fn render_stage3_alpha_power(
 
     if pw.family == PowerTestFamily::TwoProportions {
         form.ui.add_space(6.0);
-        form.section_title("Proportions Variance Method");
+        form.section_title_with_tooltip(
+            "Proportions Variance Method",
+            "Choose pooled vs. unpooled variance approximation when calculating power for two independent proportions.",
+        );
         if let Some(m) = form.segmented_row([
             SegmentItem::new(
                 "power.prop_method.pooled",
@@ -430,7 +451,10 @@ pub(super) fn render_stage3_alpha_power(
         }
     } else if pw.family == PowerTestFamily::LogRankSurvival {
         form.ui.add_space(6.0);
-        form.section_title("Survival Sample-Size Formula");
+        form.section_title_with_tooltip(
+            "Survival Sample-Size Formula",
+            "Choose Schoenfeld (log-rank hazard ratio) or Freedman formula to estimate required events and sample size.",
+        );
         if let Some(m) = form.segmented_row([
             SegmentItem::new(
                 "power.survival_method.schoenfeld",
@@ -449,7 +473,10 @@ pub(super) fn render_stage3_alpha_power(
         }
     } else if pw.family == PowerTestFamily::Correlation {
         form.ui.add_space(6.0);
-        form.section_title("Correlation Critical Estimator");
+        form.section_title_with_tooltip(
+            "Correlation Critical Estimator",
+            "Choose Fisher z-transformation or exact t-distribution approximation for correlation power calculations.",
+        );
         if let Some(m) = form.segmented_row([
             SegmentItem::new(
                 "power.corr_method.fisher_z",

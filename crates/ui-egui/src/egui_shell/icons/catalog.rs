@@ -205,7 +205,7 @@ define_icon_registry! {
     Image => ("image", "base/image.svg", None, ("material/image-fill.svg")),
     ImportTable => ("import_table", "import_table.svg", None, ("material/input-fill.svg")),
     InfoCircle => ("info_circle", "base/info.svg", ("base/info-fill.svg"), None),
-    InfoCircleDoc => ("info_circle_doc", "info_sheet.svg", ("info_sheet_fill.svg"), None),
+    InfoCircleDoc => ("info_circle_doc", "info_sheet.svg", ("info_sheet_fill.svg"), ("material/description-fill.svg")),
     LayoutMosaic => ("layout_mosaic", "layout_mosaic.svg", ("layout_mosaic_fill.svg"), ("material/dashboard-fill.svg")),
     LettersAbc => ("letters_abc", "material/abc-fill.svg", None, ("material/abc-fill.svg")),
     Link => ("link", "base/link.svg", None, ("material/link-fill.svg")),

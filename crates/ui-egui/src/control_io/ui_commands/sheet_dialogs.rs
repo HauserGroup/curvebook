@@ -128,7 +128,7 @@ const IMPORT_RESHAPE_MODES: &[(ImportReshapeMode, &[&str])] = &[
 const SHEET_DIALOGS: &[SheetDialogSpec] = &[
     SheetDialogSpec::custom("ui.palette.open", "CommandPalette", SheetDialogTarget::None, |a, _, _, _| {
         a.canvas_dialogs.open_command_palette();
-        a.canvas_dialogs.command_palette.sync_shortcuts(&a.shortcuts);
+        a.shell.canvas_dialogs.command_palette.sync_shortcuts(&a.shell.shortcuts);
         Ok(())
     })
     .extra(|a| json!({ "palette_open": matches!(a.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette) })),
@@ -562,7 +562,7 @@ pub(super) fn dispatch_ui_csv_export_open(app: &mut UiApp, params: &Value, mode:
             (CsvExportTargetKind::AllDataTables, "AllDataTables", None, Some(app.document().data_sheets.len()))
         }
     };
-    app.canvas_dialogs.csv_export.reset_for_locale(app.locale_preset.decimal_separator);
+    app.shell.canvas_dialogs.csv_export.reset_for_locale(app.shell.locale_preset.decimal_separator);
     app.canvas_dialogs.active_dialog = ActiveDialog::CsvExportOptions(target_kind);
     let mut payload = json!({
         "dialog": "CsvExportOptions",

@@ -461,7 +461,8 @@ fn wf61_human_per_column_normalized_heatmap_and_vertical_column_titles() -> Test
     run.click("graph_type.card.diag.heatmap")?;
     run.commit_modal_ok()?;
     run.ensure_graph_inspector_advanced("data")?;
-    run.inspector_click("inspector.graph.heatmap.cmap.Viridis")?;
+    run.inspector_click("inspector.graph.heatmap.cmap")?;
+    run.click("inspector.graph.heatmap.cmap.Viridis")?;
     let _raw_svg = graph_svg(run.document(), g_raw_id.as_str())?;
 
     // Run Analyze > Normalize (0%-100% per dataset + `[x] Create a new graph of the results`), creating linked Heatmap directly.
@@ -901,7 +902,8 @@ fn wf64_human_population_pyramid_horizontal_stacked_and_unsigned_ticks() -> Test
     run.click("inspector.graph.tab.axes")?;
     run.inspector_click("inspector.graph.axes.target.X")?;
     run.ensure_graph_inspector_advanced("axes")?;
-    run.inspector_click("inspector.graph.axes.tick_format.abs_decimal")?;
+    run.inspector_click("inspector.graph.axes.tick_format")?;
+    run.click("inspector.graph.axes.tick_format.abs_decimal")?;
     run.inspector_click("inspector.graph.axes.guard.confirm_checkbox")?;
     run.inspector_click("inspector.graph.axes.guard.confirm_btn")?;
 

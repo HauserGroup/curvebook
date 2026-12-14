@@ -106,8 +106,6 @@ pub struct SelectedPairsFilterCache {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnovaModalEguiState {
     pub active_tab: AnovaModalTab,
-    pub custom_title_draft: String,
-    pub confidence_percent_draft: f64,
     pub show_method_reference: bool,
     pub last_resolved_banner: String,
     pub saved_default_spec: Option<AnalysisSpec>,
@@ -121,8 +119,6 @@ impl Default for AnovaModalEguiState {
     fn default() -> Self {
         Self {
             active_tab: AnovaModalTab::ExperimentalDesign,
-            custom_title_draft: String::new(),
-            confidence_percent_draft: 95.0,
             show_method_reference: false,
             last_resolved_banner: String::new(),
             saved_default_spec: None,
@@ -337,13 +333,11 @@ fn sync_modal_state_from_app(
     intents: &mut PendingUiIntents,
 ) {
     let ep = &app.canvas_dialogs.edit_params;
-    let conf_pct = spec.confidence_level.percent();
     let key_last_ep_tab = Id::unique("anova_modal.last_ep_tab");
     let is_create_mode = app.document().result_sheet(result_sheet_id).is_none();
 
     if state.open_session_sheet_id.as_deref() != Some(result_sheet_id.as_str()) {
         state.open_session_sheet_id = Some(result_sheet_id.as_str().to_owned());
-        state.confidence_percent_draft = conf_pct;
         state.show_method_reference = false;
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
@@ -549,19 +543,12 @@ fn render_modal_footer(form: &mut FormCtx<'_>, fc: ModalFooterCtx<'_>, state: &m
         ok_enablement: fc.ok_enablement.clone(),
         apply_enablement: fc.apply_enablement.clone(),
     };
-    match super::ui_kit::render_analysis_param_footer(form.ui, form.tokens, form.meta, &footer_spec) {
-        super::ui_kit::AnalysisParamFooterAction::None => {}
-        super::ui_kit::AnalysisParamFooterAction::Cancel => {
-            intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-        }
-        super::ui_kit::AnalysisParamFooterAction::ToggleMethodReference => {
-            state.show_method_reference = !state.show_method_reference;
-        }
-        super::ui_kit::AnalysisParamFooterAction::Apply => {
-            intents.push(UiIntent::DialogButtonAction { action: String::from("apply") });
-        }
-        super::ui_kit::AnalysisParamFooterAction::Commit => {
-            intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-        }
-    }
+    super::stats_modals::dispatch_analysis_param_footer(
+        form.ui,
+        form.tokens,
+        form.meta,
+        &footer_spec,
+        Some(&mut state.show_method_reference),
+        intents,
+    );
 }

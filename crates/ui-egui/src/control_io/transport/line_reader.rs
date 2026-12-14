@@ -57,19 +57,37 @@ pub fn read_bounded_control_line_with_eviction<R: BufRead>(
     shutdown: &AtomicBool,
     evicted: Option<&AtomicBool>,
 ) -> io::Result<ControlLineReadStatus> {
+    read_bounded_control_line_core(reader, max_bytes, Some(BoundedLineTimeout { idle_timeout, line_deadline, hard_deadline, shutdown, evicted }))
+}
+
+struct BoundedLineTimeout<'a> {
+    idle_timeout: std::time::Duration,
+    line_deadline: std::time::Duration,
+    hard_deadline: Option<std::time::Instant>,
+    shutdown: &'a AtomicBool,
+    evicted: Option<&'a AtomicBool>,
+}
+
+fn read_bounded_control_line_core<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+    timeout: Option<BoundedLineTimeout<'_>>,
+) -> io::Result<ControlLineReadStatus> {
     use std::time::Instant;
 
     let mut line = Vec::new();
     let idle_start = Instant::now();
     let mut line_start: Option<Instant> = None;
     loop {
-        if shutdown.load(Ordering::Acquire) || evicted.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-            return Ok(ControlLineReadStatus::Shutdown);
-        }
-        if hard_deadline.is_some_and(|d| Instant::now() >= d)
-            || has_control_line_deadline_expired(idle_start, line_start, idle_timeout, line_deadline)
-        {
-            return Ok(ControlLineReadStatus::IdleTimeout);
+        if let Some(ref t) = timeout {
+            if t.shutdown.load(Ordering::Acquire) || t.evicted.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return Ok(ControlLineReadStatus::Shutdown);
+            }
+            if t.hard_deadline.is_some_and(|d| Instant::now() >= d)
+                || has_control_line_deadline_expired(idle_start, line_start, t.idle_timeout, t.line_deadline)
+            {
+                return Ok(ControlLineReadStatus::IdleTimeout);
+            }
         }
         match reader.fill_buf() {
             Ok([]) => {
@@ -95,16 +113,21 @@ pub fn read_bounded_control_line_with_eviction<R: BufRead>(
                 line.extend_from_slice(avail);
                 let consumed = avail.len();
                 reader.consume(consumed);
-                if started.elapsed() >= line_deadline || hard_deadline.is_some_and(|d| Instant::now() >= d) {
+                if let Some(ref t) = timeout
+                    && (started.elapsed() >= t.line_deadline || t.hard_deadline.is_some_and(|d| Instant::now() >= d))
+                {
                     return Ok(ControlLineReadStatus::IdleTimeout);
                 }
             }
             Err(err) if matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-                if shutdown.load(Ordering::Acquire) || evicted.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                let Some(ref t) = timeout else {
+                    return Err(err);
+                };
+                if t.shutdown.load(Ordering::Acquire) || t.evicted.is_some_and(|flag| flag.load(Ordering::Acquire)) {
                     return Ok(ControlLineReadStatus::Shutdown);
                 }
-                if hard_deadline.is_some_and(|d| Instant::now() >= d)
-                    || has_control_line_deadline_expired(idle_start, line_start, idle_timeout, line_deadline)
+                if t.hard_deadline.is_some_and(|d| Instant::now() >= d)
+                    || has_control_line_deadline_expired(idle_start, line_start, t.idle_timeout, t.line_deadline)
                 {
                     return Ok(ControlLineReadStatus::IdleTimeout);
                 }
@@ -148,26 +171,9 @@ pub fn drain_oversized_control_reader_briefly<R: BufRead>(reader: &mut R) {
 }
 
 pub(super) fn read_bounded_control_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Result<Option<Vec<u8>>> {
-    let mut line = Vec::new();
-    loop {
-        let avail = reader.fill_buf()?;
-        if avail.is_empty() {
-            return Ok(if line.is_empty() { None } else { Some(line) });
-        }
-        if let Some(newline_pos) = avail.iter().position(|&b| b == b'\n') {
-            let take = newline_pos + 1;
-            if line.len().saturating_add(take) > max_bytes {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("control line exceeds {max_bytes} bytes")));
-            }
-            line.extend_from_slice(&avail[..take]);
-            reader.consume(take);
-            return Ok(Some(line));
-        }
-        if line.len().saturating_add(avail.len()) > max_bytes {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("control line exceeds {max_bytes} bytes")));
-        }
-        line.extend_from_slice(avail);
-        let consumed = avail.len();
-        reader.consume(consumed);
+    match read_bounded_control_line_core(reader, max_bytes, None)? {
+        ControlLineReadStatus::Line(bytes) => Ok(Some(bytes)),
+        ControlLineReadStatus::Eof | ControlLineReadStatus::Shutdown | ControlLineReadStatus::IdleTimeout => Ok(None),
+        ControlLineReadStatus::Oversized => Err(io::Error::new(io::ErrorKind::InvalidData, format!("control line exceeds {max_bytes} bytes"))),
     }
 }

@@ -14,17 +14,16 @@ use crate::dsl::ast::{CompiledInitRule, CompiledOdeInit, CompiledProgram, Datase
 use crate::dsl::compile::compile_program_from_indices;
 use crate::dsl::implicit::{consume_implicit_fit_vm_ops, implicit_fit_budget_exceeded, implicit_newton_fallback, implicit_probes_and_scale};
 use crate::dsl::limits::{
-    MAX_DSL_PARAMETERS, MAX_DSL_SOURCE_BYTES, MAX_IMPLICIT_VM_OPS_PER_EVAL, MAX_ODE_STEPS, MAX_ODE_VM_OPS_PER_EVAL, MAX_TOTAL_DATASET_INDICES,
-    MAX_TOTAL_OPCODES, MAX_VM_STEPS,
+    MAX_DSL_PARAMETERS, MAX_DSL_SOURCE_BYTES, MAX_IMPLICIT_VM_OPS_PER_EVAL, MAX_ODE_STEPS, MAX_ODE_VM_OPS_PER_EVAL, MAX_TOTAL_OPCODES, MAX_VM_STEPS,
 };
 use crate::dsl::ode::{
     NEXT_ODE_MODEL_ID, OdeRhsSource, Rk45Outcome, consume_ode_fit_rk_step, consume_ode_fit_vm_ops, eval_ode_on_side, lookup_cached_ode_point,
     ode_fit_budget_exceeded, ode_fit_remaining_budget, store_cached_ode_trajectory, take_cached_ode_trajectory,
 };
 use crate::dsl::statements::{
-    DslSection, EqItem, ParsedConstraints, ParsedStatement, ResolvedEquationBody, byte_offset_in_line, collect_free_idents, compile_initial_rules,
-    compile_transforms, compute_dataset_stats, is_builtin_constant_or_var, join_continued_lines, parse_constraints_section, parse_dataset_prefix,
-    parse_section_header, parse_statement, parse_statement_with_locs, resolve_equation_branches, strip_comment,
+    DslSection, EqItem, ParsedConstraints, ParsedStatement, PreprocessedDslLine, ResolvedEquationBody, collect_free_idents, compile_initial_rules,
+    compile_transforms, compute_dataset_stats, is_builtin_constant_or_var, parse_constraints_section, parse_statement, parse_statement_with_locs,
+    preprocess_dsl_source, resolve_equation_branches,
 };
 use crate::dsl::vm::{
     CurveTransformHost, VmInput, consume_explicit_fit_vm_ops, eval_bytecode_counted, eval_bytecode_with_budget, eval_bytecode_with_curve_host,
@@ -83,55 +82,20 @@ impl CompiledDslModel {
             });
         }
         let id = id.into();
-        let mut section = DslSection::Equation;
         let mut parsed_lines: Vec<(usize, DatasetFilter, ParsedStatement)> = Vec::new();
         let mut raw_init_lines: Vec<(usize, DatasetFilter, String, Expr)> = Vec::new();
         let mut raw_transform_lines: Vec<(usize, String, Expr)> = Vec::new();
         let mut raw_constraint_lines: Vec<(usize, String)> = Vec::new();
         let mut initial_hints = HashMap::new();
         let mut ident_locs: HashMap<String, (usize, usize)> = HashMap::new();
-        let mut total_dataset_indices = 0_usize;
 
-        let logical_lines = join_continued_lines(source)?;
-        for (line_no, raw_line) in &logical_lines {
-            let line_no = *line_no;
-            let trimmed = strip_comment(raw_line, line_no, &mut initial_hints)?;
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Some(next_section) = parse_section_header(trimmed, line_no)? {
-                section = next_section;
-                continue;
-            }
-            if section == DslSection::Constraints {
-                if trimmed.starts_with('<') {
-                    return Err(FitError::DslCompileError {
-                        message: "Dataset selectors are not supported in [Constraints]".to_owned(),
-                        line: line_no,
-                        column: 1,
-                    });
-                }
-                raw_constraint_lines.push((line_no, trimmed.to_owned()));
-                continue;
-            }
-            let (filter, rest) = parse_dataset_prefix(trimmed, line_no)?;
-            let filter_len = match &filter {
-                DatasetFilter::Any => 0,
-                DatasetFilter::Include(v) | DatasetFilter::Exclude(v) => v.len(),
-            };
-            total_dataset_indices = total_dataset_indices.saturating_add(filter_len);
-            if total_dataset_indices > MAX_TOTAL_DATASET_INDICES {
-                return Err(FitError::DslCompileError {
-                    message: format!("Total dataset selector indices exceed global limit ({MAX_TOTAL_DATASET_INDICES})"),
-                    line: line_no,
-                    column: 1,
-                });
-            }
-            if rest.is_empty() {
-                continue;
-            }
-            let col_offset = byte_offset_in_line(raw_line, rest);
+        let preprocessed = preprocess_dsl_source(source, Some(&mut initial_hints), true)?;
+        for PreprocessedDslLine { line_no, section, filter, body, col_offset } in preprocessed {
+            let rest = body.as_str();
             match section {
+                DslSection::Constraints => {
+                    raw_constraint_lines.push((line_no, body));
+                }
                 DslSection::Equation => {
                     let stmt = parse_statement_with_locs(rest, line_no, col_offset, Some(&mut ident_locs))?;
                     parsed_lines.push((line_no, filter, stmt));
@@ -183,7 +147,6 @@ impl CompiledDslModel {
                         }
                     }
                 }
-                DslSection::Constraints => {}
             }
         }
 

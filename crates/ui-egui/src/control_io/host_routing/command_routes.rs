@@ -531,7 +531,7 @@ pub fn open_host_dialog(app: &mut UiApp, opener: HostDialogOpener, target_sheet_
                 .or_else(|| resolve_info_sheet_id(&doc))
                 .or_else(|| resolve_any_sheet_id(&doc))
                 .ok_or_else(|| String::from("no info or target sheet available for constant picker"))?;
-            app.canvas_dialogs.open_hook_picker_with_locale(&doc, &iid, None, &app.locale_preset);
+            app.shell.canvas_dialogs.open_hook_picker_with_locale(&doc, &iid, None, &app.shell.locale_preset);
             Ok(json!({ "dialog": "ConstantHookPicker", "target_sheet_id": iid.as_str() }))
         }
         HostDialogOpener::Checkpoints => {

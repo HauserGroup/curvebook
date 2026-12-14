@@ -594,41 +594,61 @@ pub(super) struct InlineTextBoxTarget<'a> {
     pub(super) ann_rect: Rect,
 }
 
-pub(super) fn render_inline_textbox_editor(
+pub(super) struct CanvasInlineMarkdownEditorSpec<'a> {
+    pub id_salt: &'static str,
+    pub sheet_id: &'a SheetId,
+    pub item_index: usize,
+    pub target_rect: Rect,
+    pub min_height: f32,
+    pub widget_id: String,
+    pub label: &'static str,
+    pub command_id: &'static str,
+}
+
+pub(super) enum CanvasInlineMarkdownEditorOutcome {
+    Inactive,
+    Active { claimed: bool },
+    Cancelled { claimed: bool },
+    UndoUnmodified { claimed: bool },
+    Committed { markdown: String, claimed: bool },
+}
+
+pub(super) fn render_canvas_inline_markdown_editor(
     ui: &mut egui::Ui,
     ov: &CanvasOverlayCtx<'_>,
-    target: InlineTextBoxTarget<'_>,
+    spec: &CanvasInlineMarkdownEditorSpec<'_>,
     state: &mut CanvasViewEguiState,
     meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) -> bool {
-    let InlineTextBoxTarget { gs, ann_idx, ann_rect } = target;
+) -> CanvasInlineMarkdownEditorOutcome {
     let Some(edit) = state.editing_textbox.as_mut() else {
-        return false;
+        return CanvasInlineMarkdownEditorOutcome::Inactive;
     };
-    if edit.sheet_id != gs.id || edit.annotation_index != ann_idx {
-        return false;
+    if edit.sheet_id != *spec.sheet_id || edit.annotation_index != spec.item_index {
+        return CanvasInlineMarkdownEditorOutcome::Inactive;
     }
-    let editor_id = Id::unique(("graph_ann_textbox_editor", ov.is_secondary_split, gs.id.as_str(), ann_idx));
+    let editor_id = Id::unique((spec.id_salt, ov.is_secondary_split, spec.sheet_id.as_str(), spec.item_index));
     if !ov.enabled {
         ui.memory_mut(|m| m.surrender_focus(editor_id));
         edit.needs_focus = true;
-        return false;
+        return CanvasInlineMarkdownEditorOutcome::Inactive;
     }
-    let w = ann_rect.width().max(120.0).min(ov.mat_rect.width().max(24.0));
-    let h = ann_rect.height().max(24.0).min(ov.mat_rect.height().max(20.0));
-    let x = ann_rect.left().clamp_or_lo(ov.mat_rect.left(), (ov.mat_rect.right() - w).max(ov.mat_rect.left()));
-    let y = ann_rect.top().clamp_or_lo(ov.mat_rect.top(), (ov.mat_rect.bottom() - h).max(ov.mat_rect.top()));
+    let w = spec.target_rect.width().max(120.0).min(ov.mat_rect.width().max(24.0));
+    let h = spec.target_rect.height().max(spec.min_height).min(ov.mat_rect.height().max(20.0));
+    let x = spec.target_rect.left().clamp_or_lo(ov.mat_rect.left(), (ov.mat_rect.right() - w).max(ov.mat_rect.left()));
+    let y = spec.target_rect.top().clamp_or_lo(ov.mat_rect.top(), (ov.mat_rect.bottom() - h).max(ov.mat_rect.top()));
     let edit_rect = Rect::from_min_size(pos2(x, y), vec2(w, h)).intersect(ov.mat_rect);
     if !edit_rect.is_positive() {
         state.editing_textbox = None;
-        return false;
+        return CanvasInlineMarkdownEditorOutcome::Inactive;
     }
 
     ov.painter.rect_filled(edit_rect, CornerRadius::same(2), ov.tokens.input_bg);
     ov.painter.rect_stroke(edit_rect, CornerRadius::same(2), Stroke::new(1.5, ov.tokens.accent), StrokeKind::Inside);
 
     let was_just_opened = edit.needs_focus;
+    let undo_unmodified = !was_just_opened
+        && edit.draft_markdown == edit.original_markdown
+        && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::COMMAND, egui::Key::Z);
     let escape_pressed = !was_just_opened && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape);
     // Consume unmodified Enter before TextEdit::multiline processes it so Enter commits while
     // Shift+Enter inserts a newline without flattening existing multiline markdown.
@@ -651,16 +671,16 @@ pub(super) fn render_inline_textbox_editor(
         })
         .inner;
 
-    let editor_wid = format!("canvas.graph_ann.{ann_idx}.editor");
-    edit_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Edit Text Box"));
+    let label = spec.label;
+    edit_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, label));
     meta.record_response(
         ui,
         &edit_resp,
         FrameInspectEntryInput {
-            widget_id: &editor_wid,
+            widget_id: &spec.widget_id,
             role: "textbox",
-            label: "Edit Text Box",
-            command_id: Some("graph.setSpec"),
+            label: spec.label,
+            command_id: Some(spec.command_id),
             value: Some(json!({ "markdown": edit.draft_markdown })),
             enabled: true,
             disabled_reason: None,
@@ -677,20 +697,59 @@ pub(super) fn render_inline_textbox_editor(
         ui.ctx().request_repaint();
     }
 
-    if escape_pressed {
+    if undo_unmodified {
         ui.memory_mut(|m| m.surrender_focus(editor_id));
         state.editing_textbox = None;
         ui.ctx().request_repaint();
-    } else if enter_pressed || (!was_just_opened && edit_resp.lost_focus()) {
-        if let Some(finished) = state.editing_textbox.take()
-            && finished.draft_markdown != finished.original_markdown
-        {
-            commit_graph_textbox_markdown(gs, ann_idx, finished.draft_markdown, intents);
-        }
+        CanvasInlineMarkdownEditorOutcome::UndoUnmodified { claimed }
+    } else if escape_pressed {
+        ui.memory_mut(|m| m.surrender_focus(editor_id));
+        state.editing_textbox = None;
         ui.ctx().request_repaint();
+        CanvasInlineMarkdownEditorOutcome::Cancelled { claimed }
+    } else if enter_pressed || (!was_just_opened && edit_resp.lost_focus()) {
+        let committed = state.editing_textbox.take().filter(|f| f.draft_markdown != f.original_markdown).map(|f| f.draft_markdown);
+        ui.ctx().request_repaint();
+        match committed {
+            Some(markdown) => CanvasInlineMarkdownEditorOutcome::Committed { markdown, claimed },
+            None => CanvasInlineMarkdownEditorOutcome::Cancelled { claimed },
+        }
+    } else {
+        CanvasInlineMarkdownEditorOutcome::Active { claimed }
     }
+}
 
-    claimed
+pub(super) fn render_inline_textbox_editor(
+    ui: &mut egui::Ui,
+    ov: &CanvasOverlayCtx<'_>,
+    target: InlineTextBoxTarget<'_>,
+    state: &mut CanvasViewEguiState,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> bool {
+    let InlineTextBoxTarget { gs, ann_idx, ann_rect } = target;
+    let spec = CanvasInlineMarkdownEditorSpec {
+        id_salt: "graph_ann_textbox_editor",
+        sheet_id: &gs.id,
+        item_index: ann_idx,
+        target_rect: ann_rect,
+        min_height: 24.0,
+        widget_id: format!("canvas.graph_ann.{ann_idx}.editor"),
+        label: "Edit Text Box",
+        command_id: "graph.setSpec",
+    };
+    match render_canvas_inline_markdown_editor(ui, ov, &spec, state, meta) {
+        CanvasInlineMarkdownEditorOutcome::Inactive => false,
+        CanvasInlineMarkdownEditorOutcome::Active { claimed } | CanvasInlineMarkdownEditorOutcome::Cancelled { claimed } => claimed,
+        CanvasInlineMarkdownEditorOutcome::UndoUnmodified { claimed } => {
+            intents.push_engine("edit.undo", json!({}));
+            claimed
+        }
+        CanvasInlineMarkdownEditorOutcome::Committed { markdown, claimed } => {
+            commit_graph_textbox_markdown(gs, ann_idx, markdown, intents);
+            claimed
+        }
+    }
 }
 
 fn finalize_clipped_graph_gesture_if_released(

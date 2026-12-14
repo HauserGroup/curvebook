@@ -13,7 +13,7 @@ use crate::i18n::tr;
 
 use super::helpers::{
     MediaControlsSpec, StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioCtx, StudioSegmentedOption, StudioSwitchPatchSpec,
-    render_canvas_media_buttons, studio_chip, studio_chip_wrap_row, studio_full_button, studio_segmented_patch_row, studio_switch_patch_row,
+    render_canvas_media_buttons, studio_action_grid, studio_chip, studio_full_button, studio_segmented_patch_row, studio_switch_patch_row,
 };
 use super::{
     LayoutPanelSizeDraft, PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState, layout_item_bounds_mut_ref,
@@ -479,10 +479,10 @@ pub(super) fn render_page_layout_composer_studio(
 
         widgets::subheader_name(ui, tr(locale, "inspector.layout.zorder_scaling"));
         let zorder_disabled = (!can_reorder).then_some(tr(locale, "studio.disabled.need_two_panels"));
-        studio_chip_wrap_row(
+        studio_action_grid(
             ui,
             &mut StudioCtx::new(tokens, meta),
-            36.0,
+            4,
             false,
             Some("layout.reorderPanel"),
             [
@@ -741,13 +741,10 @@ fn render_panel_dim_drag_row(
             if box_rect.intersect(vis_clip).is_positive() {
                 crate::egui_shell::form_ctx::FormCtx::workspace(ui, tokens, sctx.meta).record_visible(
                     &resp,
-                    widget_id,
-                    "spinbutton",
-                    a11y_label,
-                    Some("layout.setSpec"),
-                    Some(json!({ payload_key: *value, "panel_index": target_panel_idx })),
-                    enabled,
-                    None,
+                    crate::egui_shell::FrameInspectEntryInput::new(widget_id, "spinbutton", a11y_label)
+                        .command_id(Some("layout.setSpec"))
+                        .value(Some(json!({ payload_key: *value, "panel_index": target_panel_idx })))
+                        .enabled(enabled),
                 );
             }
             let dec_locale = if locale_preset.decimal_separator == ',' {
@@ -816,13 +813,10 @@ fn render_panel_dim_drag_row(
             if box_rect.intersect(vis_clip).is_positive() {
                 crate::egui_shell::form_ctx::FormCtx::workspace(ui, tokens, sctx.meta).record_visible(
                     &resp,
-                    widget_id,
-                    "spinbutton",
-                    a11y_label,
-                    Some("layout.setSpec"),
-                    Some(json!({ payload_key: *value, "panel_index": target_panel_idx })),
-                    enabled,
-                    None,
+                    crate::egui_shell::FrameInspectEntryInput::new(widget_id, "spinbutton", a11y_label)
+                        .command_id(Some("layout.setSpec"))
+                        .value(Some(json!({ payload_key: *value, "panel_index": target_panel_idx })))
+                        .enabled(enabled),
                 );
             }
 
@@ -876,7 +870,7 @@ fn render_stepper_cap_button(ui: &mut egui::Ui, sctx: &mut StudioCtx<'_>, spec: 
     let fill = if !enabled {
         tokens.surface_recessed
     } else if pressed {
-        tokens.active_bg
+        tokens.pressed_bg
     } else if hovered {
         tokens.hover_bg
     } else {
@@ -905,13 +899,7 @@ fn render_stepper_cap_button(ui: &mut egui::Ui, sctx: &mut StudioCtx<'_>, spec: 
     if clipped.is_positive() && clipped.height() >= 20.0 && clipped.width() >= 20.0 {
         crate::egui_shell::form_ctx::FormCtx::workspace(ui, tokens, sctx.meta).record_visible(
             &resp,
-            spec.widget_id,
-            "button",
-            &ak_lbl,
-            Some("layout.setSpec"),
-            None,
-            enabled,
-            None,
+            crate::egui_shell::FrameInspectEntryInput::new(spec.widget_id, "button", &ak_lbl).command_id(Some("layout.setSpec")).enabled(enabled),
         );
     }
     resp

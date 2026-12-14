@@ -16,8 +16,8 @@ use curvebook_palette::Rgba8;
 
 use crate::error::FormatError;
 use crate::richtext::{
-    contains_curvebook_markup_tag, escape_literal_curvebook_tags, nearest_named_color, parse_color_with_palette, parse_iso8601_calendar_date,
-    push_escaped_markup_text,
+    CurveBookInlineTag, contains_curvebook_markup_tag, escape_literal_curvebook_tags, nearest_named_color, parse_color_with_palette,
+    parse_curvebook_inline_tag, parse_iso8601_calendar_date, push_escaped_markup_text,
 };
 use crate::xml::{XmlElement, XmlNode, XmlWriter, normalize_xml10_line_endings};
 
@@ -597,12 +597,51 @@ fn write_inline_tokens_or_lines(writer: &mut XmlWriter, body: &str) -> Result<()
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InlineTagKind {
+    Bold,
+    Italic,
+    Underline,
+    Sup,
+    Sub,
+    Color,
+    Font,
+    Scale,
+    Align,
+    Size,
+}
+
+fn classify_curvebook_inline_tag(tag: CurveBookInlineTag) -> (InlineTagKind, bool, Option<&'static str>) {
+    match tag {
+        CurveBookInlineTag::BoldOpen => (InlineTagKind::Bold, false, Some("B")),
+        CurveBookInlineTag::BoldClose => (InlineTagKind::Bold, true, Some("B")),
+        CurveBookInlineTag::ItalicOpen => (InlineTagKind::Italic, false, Some("I")),
+        CurveBookInlineTag::ItalicClose => (InlineTagKind::Italic, true, Some("I")),
+        CurveBookInlineTag::SupOpen => (InlineTagKind::Sup, false, Some("SUP")),
+        CurveBookInlineTag::SupClose => (InlineTagKind::Sup, true, Some("SUP")),
+        CurveBookInlineTag::SubOpen => (InlineTagKind::Sub, false, Some("SUB")),
+        CurveBookInlineTag::SubClose => (InlineTagKind::Sub, true, Some("SUB")),
+        CurveBookInlineTag::UnderlineOpen => (InlineTagKind::Underline, false, None),
+        CurveBookInlineTag::UnderlineClose => (InlineTagKind::Underline, true, None),
+        CurveBookInlineTag::ColorOpen(_) => (InlineTagKind::Color, false, None),
+        CurveBookInlineTag::ColorClose => (InlineTagKind::Color, true, None),
+        CurveBookInlineTag::FontOpen => (InlineTagKind::Font, false, None),
+        CurveBookInlineTag::FontClose => (InlineTagKind::Font, true, None),
+        CurveBookInlineTag::ScaleOpen => (InlineTagKind::Scale, false, None),
+        CurveBookInlineTag::ScaleClose => (InlineTagKind::Scale, true, None),
+        CurveBookInlineTag::AlignOpen => (InlineTagKind::Align, false, None),
+        CurveBookInlineTag::AlignClose => (InlineTagKind::Align, true, None),
+        CurveBookInlineTag::SizeOpen => (InlineTagKind::Size, false, None),
+        CurveBookInlineTag::SizeClose => (InlineTagKind::Size, true, None),
+    }
+}
+
 fn tokenize_balanced_inline_markup(input: &str) -> Option<Vec<MarkupToken>> {
     if !input.contains('<') {
         return None;
     }
     let mut tokens = Vec::new();
-    let mut stack: Vec<&'static str> = Vec::new();
+    let mut stack: Vec<InlineTagKind> = Vec::new();
     let mut text_buf = String::new();
     let mut saw_tag = false;
     let mut saw_escaped_tag = false;
@@ -622,20 +661,28 @@ fn tokenize_balanced_inline_markup(input: &str) -> Option<Vec<MarkupToken>> {
             pos += 1 + next_ch.len_utf8();
             continue;
         }
-        if let Some((tag_name, is_close, tag_len)) = parse_inline_tag_prefix(rest) {
-            if !text_buf.is_empty() {
-                tokens.push(MarkupToken::Text(std::mem::take(&mut text_buf)));
-            }
+        if let Some((parsed_tag, tag_len)) = parse_curvebook_inline_tag(rest) {
+            let (kind, is_close, pzfx_tag) = classify_curvebook_inline_tag(parsed_tag);
             if is_close {
                 let open = stack.pop()?;
-                if open != tag_name {
+                if open != kind {
                     return None;
                 }
-                tokens.push(MarkupToken::Close(tag_name));
+                if let Some(tag_name) = pzfx_tag {
+                    if !text_buf.is_empty() {
+                        tokens.push(MarkupToken::Text(std::mem::take(&mut text_buf)));
+                    }
+                    tokens.push(MarkupToken::Close(tag_name));
+                }
             } else {
-                stack.push(tag_name);
-                tokens.push(MarkupToken::Open(tag_name));
+                stack.push(kind);
                 saw_tag = true;
+                if let Some(tag_name) = pzfx_tag {
+                    if !text_buf.is_empty() {
+                        tokens.push(MarkupToken::Text(std::mem::take(&mut text_buf)));
+                    }
+                    tokens.push(MarkupToken::Open(tag_name));
+                }
             }
             pos += tag_len;
             continue;
@@ -652,28 +699,6 @@ fn tokenize_balanced_inline_markup(input: &str) -> Option<Vec<MarkupToken>> {
         tokens.push(MarkupToken::Text(text_buf));
     }
     Some(tokens)
-}
-
-fn parse_inline_tag_prefix(rest: &str) -> Option<(&'static str, bool, usize)> {
-    let after = rest.strip_prefix('<')?;
-    let close_idx = after.as_bytes().iter().take(8).position(|&b| b == b'>')?;
-    let inner = after.get(..close_idx)?;
-    let (is_close, raw_name) = match inner.strip_prefix('/') {
-        Some(name) => (true, name),
-        None => (false, inner),
-    };
-    let pzfx_tag = if raw_name.eq_ignore_ascii_case("b") {
-        "B"
-    } else if raw_name.eq_ignore_ascii_case("i") {
-        "I"
-    } else if raw_name.eq_ignore_ascii_case("sup") {
-        "SUP"
-    } else if raw_name.eq_ignore_ascii_case("sub") {
-        "SUB"
-    } else {
-        return None;
-    };
-    Some((pzfx_tag, is_close, close_idx + 2))
 }
 
 // ---------------------------------------------------------------------------
@@ -976,5 +1001,15 @@ mod tests {
             assert_eq!(extract_pzfx_table_color_tag(&tbl), Some(swatch));
             assert_eq!(color_to_pzfx_highlighted(swatch), (idx, true));
         }
+    }
+
+    #[test]
+    fn pzfx_markup_export_strips_extended_curvebook_tags_cleanly() {
+        let mut w = XmlWriter::new();
+        write_pzfx_markup_element(&mut w, "Title", &[], "<b><color=#ff0000><u>Alert</u></color></b> <size=12>v2</size>").unwrap();
+        let xml = w.finish().unwrap();
+        assert_eq!(xml, "<Title><B>Alert</B> v2</Title>");
+        let parsed = parse_xml(&xml).unwrap();
+        assert_eq!(convert_pzfx_rich_text(&parsed).markup, "<b>Alert</b> v2");
     }
 }

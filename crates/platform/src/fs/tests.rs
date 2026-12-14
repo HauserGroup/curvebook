@@ -655,6 +655,39 @@ fn paths_refer_to_same_file_canonicalizes_parent_for_nonexistent_leaves() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
+#[test]
+fn canonical_path_of_missing_leaf_resolves_symlinked_parents_and_rejects_present_or_dangling_leaves() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir("missing-leaf-canon");
+    let real_sub = dir.join("real");
+    std::fs::create_dir(&real_sub).unwrap();
+    let link_sub = dir.join("alias");
+    symlink(&real_sub, &link_sub).unwrap();
+    let canon_real = std::fs::canonicalize(&real_sub).unwrap();
+
+    // A missing leaf under a symlinked parent gets the canonical parent's spelling.
+    assert_eq!(super::canonical_path_of_missing_leaf(&link_sub.join("gone.csv")), Some(canon_real.join("gone.csv")));
+    assert_eq!(super::canonical_path_of_missing_leaf(&real_sub.join("gone.csv")), Some(canon_real.join("gone.csv")));
+
+    // An existing leaf is not "missing".
+    std::fs::write(real_sub.join("here.csv"), b"1\n").unwrap();
+    assert_eq!(super::canonical_path_of_missing_leaf(&link_sub.join("here.csv")), None);
+
+    // A dangling symlink is present as an entry, with or without a trailing `/` or `/.`.
+    symlink(dir.join("nowhere.csv"), real_sub.join("dangling.csv")).unwrap();
+    for spelled in ["dangling.csv", "dangling.csv/", "dangling.csv/."] {
+        assert_eq!(super::canonical_path_of_missing_leaf(&link_sub.join(spelled)), None, "{spelled}");
+    }
+
+    // A missing parent cannot be canonicalized; a path without a file name has no leaf.
+    assert_eq!(super::canonical_path_of_missing_leaf(&dir.join("absent-dir").join("x.csv")), None);
+    assert_eq!(super::canonical_path_of_missing_leaf(Path::new("/")), None);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn windows_write_lock_dir_is_isolated_per_sid() {
     let base = Path::new("/tmp/test-temp");

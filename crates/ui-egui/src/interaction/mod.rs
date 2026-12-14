@@ -215,7 +215,7 @@ pub(super) fn commit_inline_edit(app: &mut UiApp) -> Result<UiEventOutcome, UiEr
     };
     app.grid.tool.editing_buffer = None;
     let res = execute_engine_value(app, &intent.command_id, intent.params)?;
-    app.grid.refresh_selection_stats(app.session.document());
+    app.shell.grid.refresh_selection_stats(app.session.document());
     Ok(UiEventOutcome {
         handled: true,
         action: String::from("inline_edit.committed"),

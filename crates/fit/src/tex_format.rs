@@ -10,8 +10,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::dsl::{
-    BinaryOp, DatasetFilter, DslSection, Expr, MAX_DSL_SOURCE_BYTES, MAX_TOTAL_DATASET_INDICES, UnaryOp, expr_references_y, is_valid_ident,
-    join_continued_lines, parse_dataset_prefix, parse_expr_collecting_locs, parse_section_header, split_top_level_assignment,
+    BinaryOp, DatasetFilter, DslSection, Expr, MAX_DSL_SOURCE_BYTES, OdeDerivativeLhs, UnaryOp, classify_ode_derivative_lhs, expr_references_y,
+    is_valid_ident, parse_expr_collecting_locs, preprocess_dsl_source, split_top_level_assignment,
 };
 use crate::library::normalize_id;
 use crate::types::per_dataset_parameter_key;
@@ -403,36 +403,12 @@ impl DslRawStmtOwned {
 }
 
 fn select_dsl_script(src: &str, data_set_index: Option<usize>) -> Option<SelectedDslScript> {
-    let logical_lines = join_continued_lines(src).ok()?;
-    let mut parsed: Vec<(DatasetFilter, DslRawStmtOwned)> = Vec::new();
-    let mut total_dataset_indices = 0_usize;
-    let mut in_equation = true;
-    for (line_no, raw_line) in &logical_lines {
-        let stripped = strip_dsl_comment(raw_line).trim();
-        if stripped.is_empty() {
-            continue;
-        }
-        if stripped.starts_with('[') && stripped.ends_with(']') {
-            in_equation = matches!(parse_section_header(stripped, *line_no), Ok(Some(DslSection::Equation)));
-            continue;
-        }
-        if !in_equation {
-            continue;
-        }
-        let (filter, body) = parse_dataset_prefix(stripped, *line_no).unwrap_or((DatasetFilter::Any, stripped));
-        let filter_len = match &filter {
-            DatasetFilter::Any => 0,
-            DatasetFilter::Include(v) | DatasetFilter::Exclude(v) => v.len(),
-        };
-        total_dataset_indices = total_dataset_indices.saturating_add(filter_len);
-        if total_dataset_indices > MAX_TOTAL_DATASET_INDICES {
-            return None;
-        }
-        let body = body.trim();
-        if !body.is_empty() {
-            parsed.push((filter, classify_dsl_line(body)));
-        }
-    }
+    let preprocessed = preprocess_dsl_source(src, None, false).ok()?;
+    let parsed: Vec<(DatasetFilter, DslRawStmtOwned)> = preprocessed
+        .into_iter()
+        .filter(|line| line.section == DslSection::Equation)
+        .map(|line| (line.filter, classify_dsl_line(&line.body)))
+        .collect();
 
     if parsed.is_empty() {
         return None;
@@ -492,10 +468,15 @@ fn classify_dsl_line(line: &str) -> DslRawStmtOwned {
     let rhs_trim = rhs_raw.trim();
     let lhs_compact: String = lhs_trim.chars().filter(|c| !c.is_whitespace()).collect();
     let lhs_upper = lhs_compact.to_ascii_uppercase();
+    if let Some(ode_lhs) = classify_ode_derivative_lhs(&lhs_upper) {
+        let lhs = match ode_lhs {
+            OdeDerivativeLhs::DyDx => OdeLhsKind::DyDx,
+            OdeDerivativeLhs::DyDt => OdeLhsKind::DyDt,
+            OdeDerivativeLhs::YPrime { .. } => OdeLhsKind::YPrime,
+        };
+        return DslRawStmtOwned::OdeDerivative { lhs, rhs: rhs_trim.to_owned() };
+    }
     match lhs_upper.as_str() {
-        "DY/DX" | "D(Y,X)" => DslRawStmtOwned::OdeDerivative { lhs: OdeLhsKind::DyDx, rhs: rhs_trim.to_owned() },
-        "DY/DT" | "D(Y,T)" => DslRawStmtOwned::OdeDerivative { lhs: OdeLhsKind::DyDt, rhs: rhs_trim.to_owned() },
-        "Y'" | "Y'(X)" | "Y'(T)" => DslRawStmtOwned::OdeDerivative { lhs: OdeLhsKind::YPrime, rhs: rhs_trim.to_owned() },
         "Y" => DslRawStmtOwned::ExplicitY { rhs: rhs_trim.to_owned() },
         "Y0" => DslRawStmtOwned::OdeInitialOrLocal { lhs_trim: lhs_trim.to_owned(), rhs: rhs_trim.to_owned() },
         _ if (lhs_upper.starts_with("Y(") && lhs_upper.ends_with(')')) || (lhs_upper.starts_with("Y[") && lhs_upper.ends_with(']')) => {
@@ -504,18 +485,6 @@ fn classify_dsl_line(line: &str) -> DslRawStmtOwned {
         _ if is_valid_ident(lhs_trim) => DslRawStmtOwned::Local { name: lhs_trim.to_owned(), rhs: rhs_trim.to_owned() },
         _ => DslRawStmtOwned::Implicit { lhs: lhs_trim.to_owned(), rhs: rhs_trim.to_owned() },
     }
-}
-
-fn strip_dsl_comment(line: &str) -> &str {
-    let mut best = line;
-    for marker in [";", "#", "//"] {
-        if let Some((prefix, _)) = line.split_once(marker)
-            && prefix.len() < best.len()
-        {
-            best = prefix;
-        }
-    }
-    best
 }
 
 struct DslRenderEnv<'a> {

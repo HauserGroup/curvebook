@@ -14,9 +14,7 @@ use crate::modal_predicates::{
 use super::super::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem};
 use super::super::{PendingUiIntents, StatParamsIntent, UiIntent};
 use super::TabRenderCtx;
-use super::helpers::{
-    column_titles_for_draft, modal_clipped_text, multiplicity_hover_help, post_hoc_banner_name, render_alpha_stepper, render_multiplicity_dropdown,
-};
+use super::helpers::{modal_clipped_text, multiplicity_hover_help, post_hoc_banner_name, render_alpha_stepper, render_multiplicity_dropdown};
 
 pub(super) fn render_tab_experimental_design(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, intents: &mut PendingUiIntents) {
     let reml_active = is_reml_mixed_effects_active(rc.ep, rc.doc);
@@ -61,7 +59,10 @@ fn render_design_controls_left(
     reml_active: bool,
     intents: &mut PendingUiIntents,
 ) {
-    form.section_title(tr(rc.locale, "stat_params.section.datasets"));
+    form.section_title_with_tooltip(
+        tr(rc.locale, "stat_params.section.datasets"),
+        "Select which data columns (groups) are included in this statistical test.",
+    );
     let is_lognormal =
         matches!(rc.anova.method, OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelchBf | OneWayMethod::LognormalRepeatedMeasures { .. });
     let src_id = rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
@@ -136,7 +137,10 @@ fn render_design_controls_left(
     }
 
     form.ui.add_space(8.0);
-    form.section_title(tr(rc.locale, "stat_params.tab.multiple_comparisons"));
+    form.section_title_with_tooltip(
+        tr(rc.locale, "stat_params.tab.multiple_comparisons"),
+        "Choose which pairs of groups to compare and how to adjust p-values for multiple testing.",
+    );
     render_multiplicity_dropdown(form, rc, reml_active, "anova_tab1_mult", intents);
 
     if let Some((_, wid)) = form.radio_grid(
@@ -156,24 +160,16 @@ fn render_design_controls_left(
 }
 
 fn render_design_right_pane(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, reml_active: bool, intents: &mut PendingUiIntents) {
-    form.section_title(tr(rc.locale, "stat_params.section.schematic"));
+    form.section_title_with_tooltip(
+        tr(rc.locale, "stat_params.section.schematic"),
+        "Visual summary of the selected experimental design, factors, and matching structure.",
+    );
     draw_experimental_design_schematic(form, rc, reml_active, intents);
 
     form.ui.add_space(8.0);
-    let titles = column_titles_for_draft(rc.doc, rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref()));
+    let source_sheet_id = rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
     let selected_sets = rc.ep.draft.as_ref().map_or(&[][..], |d| d.selected_data_sets.as_slice());
-    let items = std::iter::once(CheckItem::new("edit.dataset.all", "All Data Sets / Columns", selected_sets.is_empty(), None)).chain(
-        titles.iter().enumerate().map(|(idx, col_name)| {
-            CheckItem::new(format!("edit.dataset.{idx}"), col_name.as_str(), selected_sets.is_empty() || selected_sets.contains(&idx), Some(idx))
-        }),
-    );
-    form.check_list(items, |choice| {
-        let intent = match choice {
-            None => StatParamsIntent::SelectAllDatasets,
-            Some(idx) => StatParamsIntent::ToggleDataset { idx },
-        };
-        intents.push(UiIntent::StatParams(intent));
-    });
+    super::super::stats_modals::render_dataset_checklist_with_title(form, rc.doc, source_sheet_id, selected_sets, false, intents);
 }
 
 fn draw_experimental_design_schematic(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, reml_active: bool, intents: &mut PendingUiIntents) {
@@ -241,7 +237,10 @@ fn draw_experimental_design_schematic(form: &mut FormCtx<'_>, rc: &TabRenderCtx<
     let name = caption.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, name.clone()));
     let resp = resp.on_hover_text(caption);
-    form.record_visible(&resp, "edit.design.schematic", "button", caption, None, Some(json!(caption)), true, None);
+    form.record_visible(
+        &resp,
+        crate::egui_shell::FrameInspectEntryInput::new("edit.design.schematic", "button", caption).value(Some(json!(caption))),
+    );
     if resp.clicked() {
         intents.push(UiIntent::StatParams(StatParamsIntent::ToggleSchematic));
     }
@@ -256,7 +255,10 @@ pub(super) fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRender
         OneWayMethod::RepeatedMeasures { geisser_greenhouse: false } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false }
     );
 
-    form.section_title("Repeated-Measures Sphericity & Mixed-Effects REML");
+    form.section_title_with_tooltip(
+        "Repeated-Measures Sphericity & Mixed-Effects REML",
+        "Control sphericity correction (Geisser-Greenhouse) or REML mixed-effects modeling for repeated measures and missing values.",
+    );
     if form.modal_checkbox(
         "edit.sphericity.geisser_greenhouse",
         "Apply Greenhouse\u{2013}Geisser sphericity correction (epsilon)",

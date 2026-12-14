@@ -499,32 +499,32 @@ pub(super) fn render_cld_labels_oriented(
         let metrics = measure_text_pt_with_typography(&rich, cld.font_size_pt, typography, None);
         if is_horizontal {
             let label_w = metrics.width_pt.max(cld.font_size_pt * 0.6);
-            let desired_x = (bound.top_y_pt + cld.offset_pt).min((max_x_floor - label_w).max(scene.plot_rect_pt.x + 4.0));
+            let desired_x = (bound.val_ext_pt + cld.offset_pt).min((max_x_floor - label_w).max(scene.plot_rect_pt.x + 4.0));
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich,
-                anchor_pt: PointPt::new(desired_x, bound.x_pt + cld.font_size_pt * 0.35),
+                anchor_pt: PointPt::new(desired_x, bound.cat_pt + cld.font_size_pt * 0.35),
                 anchor: TextAnchor::Start,
                 font_size_pt: cld.font_size_pt,
                 rotation_deg: 0.0,
                 color: cld.color,
             }));
-            bound.top_y_pt = bound.top_y_pt.max(desired_x + label_w + 2.0);
+            bound.val_ext_pt = bound.val_ext_pt.max(desired_x + label_w + 2.0);
         } else {
             let label_h = metrics.height_pt().max(cld.font_size_pt);
             let min_baseline_y = title_floor_y + label_h + 2.0;
             let max_baseline_y = (scene.plot_rect_pt.bottom() - 6.0).max(min_baseline_y);
-            let desired_y = bound.top_y_pt - cld.offset_pt - 0.15 * cld.font_size_pt;
+            let desired_y = bound.val_ext_pt - cld.offset_pt - 0.15 * cld.font_size_pt;
             let cld_y = crate::clamp_f64_safe(desired_y, min_baseline_y, max_baseline_y);
 
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich,
-                anchor_pt: PointPt::new(bound.x_pt, cld_y),
+                anchor_pt: PointPt::new(bound.cat_pt, cld_y),
                 anchor: TextAnchor::Middle,
                 font_size_pt: cld.font_size_pt,
                 rotation_deg: 0.0,
                 color: cld.color,
             }));
-            bound.top_y_pt = bound.top_y_pt.min(cld_y - label_h - 1.5);
+            bound.val_ext_pt = bound.val_ext_pt.min(cld_y - label_h - 1.5);
         }
     }
 }
@@ -539,8 +539,11 @@ fn render_horizontal_pairwise_brackets(
     let mut placed: Vec<(f64, f64, f64)> = Vec::with_capacity(resolved.len());
     for br in resolved {
         let metrics = measure_text_pt_with_typography(&br.label, br.font_size_pt, typography, None);
-        let data_right_x =
-            bounds.iter().filter(|b| b.x_pt >= br.x_lo - 1.0 && b.x_pt <= br.x_hi + 1.0).map(|b| b.top_y_pt).fold(scene.plot_rect_pt.x, f64::max);
+        let data_right_x = bounds
+            .iter()
+            .filter(|b| b.cat_pt >= br.x_lo - 1.0 && b.cat_pt <= br.x_hi + 1.0)
+            .map(|b| b.val_ext_pt)
+            .fold(scene.plot_rect_pt.x, f64::max);
         let label_w = metrics.width_pt.max(br.font_size_pt);
         let min_step = br.step_pt.max(label_w + 8.0);
         let mut bar_x = (data_right_x + 8.0).max(scene.plot_rect_pt.x + 8.0);
@@ -623,8 +626,8 @@ pub(super) fn render_pairwise_brackets_oriented(
 
         let data_top_y = bounds
             .iter()
-            .filter(|b| b.x_pt >= br.x_lo - 1.0 && b.x_pt <= br.x_hi + 1.0)
-            .map(|b| b.top_y_pt)
+            .filter(|b| b.cat_pt >= br.x_lo - 1.0 && b.cat_pt <= br.x_hi + 1.0)
+            .map(|b| b.val_ext_pt)
             .fold(f64::INFINITY, f64::min)
             .min(scene.plot_rect_pt.bottom());
 
@@ -1022,11 +1025,11 @@ pub(super) fn resolve_brackets(
         let (Some(slot_a), Some(slot_b)) = (bounds.get(idx_a), bounds.get(idx_b)) else {
             continue;
         };
-        if (slot_a.x_pt - slot_b.x_pt).abs() < 1e-6 {
+        if (slot_a.cat_pt - slot_b.cat_pt).abs() < 1e-6 {
             if matches!(graph.spec.grouped_arrangement, GroupedArrangement::Stacked) {
                 warnings.push(ChartWarning::new(
                     "stacked_bracket_guarded",
-                    format!("skipped intra-stack comparison bracket ({}, {}) at X={:.1}", spec.group_a, spec.group_b, slot_a.x_pt),
+                    format!("skipped intra-stack comparison bracket ({}, {}) at X={:.1}", spec.group_a, spec.group_b, slot_a.cat_pt),
                 ));
             }
             continue;
@@ -1035,8 +1038,8 @@ pub(super) fn resolve_brackets(
         out.push(ResolvedBracket {
             slot_a_idx: idx_a,
             slot_b_idx: idx_b,
-            x_lo: slot_a.x_pt.min(slot_b.x_pt),
-            x_hi: slot_a.x_pt.max(slot_b.x_pt),
+            x_lo: slot_a.cat_pt.min(slot_b.cat_pt),
+            x_hi: slot_a.cat_pt.max(slot_b.cat_pt),
             style: spec.style,
             label,
             is_custom_label: matches!(spec.label_mode, BracketLabelMode::Custom(_)),

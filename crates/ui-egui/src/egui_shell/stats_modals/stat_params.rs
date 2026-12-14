@@ -1,8 +1,8 @@
 //! Statistical parameter modal dispatcher, dynamic test banners, and shared tabs (Design router, Range, RM, Multiplicity, Options, Diagnostics).
 
 use curvebook_doc::{
-    AnalysisKind, FractionDenominator, GlmFamily, MultiplicityMethod, MultivariateSpec, OutlierSpec, PValueFormat, ProportionCiMethod,
-    RepeatedMeasuresDesign, RmSphericityCorrection, RowSummaryKind, SumOfSquaresType, SurvivalAnalysisSpec, TableArchetype, TwoGroupMethod,
+    AnalysisKind, FractionDenominator, GlmFamily, MultiplicityMethod, MultivariateSpec, OutlierSpec, ProportionCiMethod, RepeatedMeasuresDesign,
+    RmSphericityCorrection, RowSummaryKind, SumOfSquaresType, SurvivalAnalysisSpec, TableArchetype, TwoGroupMethod,
 };
 use curvebook_math::SafeClamp;
 use egui::{Context, CornerRadius, Key, Modifiers, Stroke, Ui, Vec2};
@@ -12,7 +12,7 @@ use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
 use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::{
     ControlEnablement, evaluate_dialog_button_for_app, evaluate_edit_params_tab, is_reml_mixed_effects_active, r1_paired_or_matched_allowed,
-    r1_sphericity_or_reml_control, r1b_post_hoc_option_enabled, r1b_sphericity_correction, r4_two_group_diagnostics, r9_pvalue_precision_spinner,
+    r1_sphericity_or_reml_control, r1b_post_hoc_option_enabled, r1b_sphericity_correction, r4_two_group_diagnostics,
 };
 
 use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec, edit_analysis_draft};
@@ -23,13 +23,15 @@ use super::StatsModalsEguiState;
 use super::contingency::{ContingencyDesignCtx, render_contingency_design};
 use super::factorial_mv::{MultivariateDesignCtx, render_factorial_anova_design, render_multivariate_design_controls};
 use super::helpers::{
-    Wave4ModalHost, Wave4ModalShell, contingency_method_label, df_method_label, method_reference_text, multiplicity_short_label,
-    render_cov_structure_picker, render_df_method_picker, render_formula_bar, resolve_source_data_sheet, show_wave4_modal,
+    AnalysisModalHost, contingency_method_label, df_method_label, dispatch_analysis_param_footer, method_reference_text, multiplicity_short_label,
+    render_cov_structure_picker, render_df_method_picker, render_formula_bar, render_pvalue_format_controls, resolve_source_data_sheet,
+    show_analysis_modal,
 };
 use super::model_formula::{build_live_symbolic_formula, render_stat_mv_data_tab, render_survival_design};
 use super::nested_row_t::render_misc_stats_design;
 use super::two_group::render_two_group_design;
 use crate::egui_shell::inspect_bridge::ModalCaptureReport;
+use crate::egui_shell::ui_kit::ModalShellSpec;
 
 // ============================================================================
 // 2. Generalized Statistical / GLM / Cox / PCA / PCR / Clustering / Survival Modals (§8.8)
@@ -620,12 +622,10 @@ pub fn render_stat_params_modal(
         state.anova.active_tab = crate::egui_shell::stat_anova_modal::AnovaModalTab::from_slug(&state.active_tab).unwrap_or_default();
         state.anova.open_session_sheet_id = state.open_session_sheet_id.clone();
         state.anova.show_method_reference = state.show_method_reference;
-        state.anova.custom_title_draft = state.custom_title_draft.clone();
         let rep = crate::egui_shell::stat_anova_modal::render_one_way_anova_modal(ctx, app, &mut state.anova, tokens, meta, intents);
         state.active_tab = state.anova.active_tab.slug().to_owned();
         state.open_session_sheet_id = state.anova.open_session_sheet_id.clone();
         state.show_method_reference = state.anova.show_method_reference;
-        state.custom_title_draft = state.anova.custom_title_draft.clone();
         state.last_resolved_banner.clone_from(&rep.resolved_test_banner);
         return rep;
     }
@@ -689,18 +689,11 @@ pub fn render_stat_params_modal(
 
     let compact_footer = (ctx.content_rect().width() - 48.0).min(756.0) < 640.0;
 
-    let mut report = show_wave4_modal(
-        Wave4ModalHost { ctx, tokens, meta, intents, state },
-        Wave4ModalShell {
-            widget_id: "dialog.edit_analysis_parameters",
-            title: &header_title,
-            subtitle_or_banner: Some(&banner),
-            banner_widget_id: "edit.resolved_test_banner",
-            max_width_pt: 780.0,
-            max_height_pt: 680.0,
-            use_body_scroll: true,
-            footer_reserve_pt: if compact_footer { 78.0 } else { 42.0 },
-        },
+    let mut report = show_analysis_modal(
+        AnalysisModalHost { ctx, tokens, meta, intents, state },
+        ModalShellSpec::analysis_dialog(ctx, "dialog.edit_analysis_parameters", &header_title, 780.0, 680.0)
+            .with_banner(Some(&banner), "edit.resolved_test_banner")
+            .with_footer_reserve(if compact_footer { 78.0 } else { 42.0 }),
         |ui, state, meta, intents| {
             ui.add_space(tokens.metrics.space_xs);
             let tab_data: Vec<(String, &str, ControlEnablement)> =
@@ -732,11 +725,13 @@ pub fn render_stat_params_modal(
             let before_custom = state.custom_title_draft.clone();
             form.modal_textbox_row(
                 intents,
-                "edit.custom_title",
-                "Custom Title",
-                "Optional custom result title",
+                crate::egui_shell::form_ctx::ModalTextboxSpec {
+                    widget_id: "edit.custom_title",
+                    label: "Custom Title",
+                    hint: "Optional custom result title",
+                    width: 220.0,
+                },
                 &mut state.custom_title_draft,
-                220.0,
             );
             if state.custom_title_draft != before_custom {
                 intents.push(UiIntent::StatParams(StatParamsIntent::SetCustomTitle { title: state.custom_title_draft.clone() }));
@@ -787,21 +782,7 @@ pub fn render_stat_params_modal(
                 ok_enablement: ok_en,
                 apply_enablement: apply_en,
             };
-            match crate::egui_shell::ui_kit::render_analysis_param_footer(ui, tokens, meta, &footer_spec) {
-                crate::egui_shell::ui_kit::AnalysisParamFooterAction::None => {}
-                crate::egui_shell::ui_kit::AnalysisParamFooterAction::Cancel => {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                }
-                crate::egui_shell::ui_kit::AnalysisParamFooterAction::ToggleMethodReference => {
-                    state.show_method_reference = !state.show_method_reference;
-                }
-                crate::egui_shell::ui_kit::AnalysisParamFooterAction::Apply => {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("apply") });
-                }
-                crate::egui_shell::ui_kit::AnalysisParamFooterAction::Commit => {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-                }
-            }
+            dispatch_analysis_param_footer(ui, tokens, meta, &footer_spec, Some(&mut state.show_method_reference), intents);
         },
     );
 
@@ -899,13 +880,61 @@ fn render_linear_range_tab(
         return;
     }
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Fit X Range Filter & Curve Plot Window");
-    form.modal_textbox_row(intents, "fit.lr.range.input.x_min", "Restrict fit X >= (optional)", "auto min", &mut state.lin_x_min_draft, 110.0);
-    form.modal_textbox_row(intents, "fit.lr.range.input.x_max", "Restrict fit X <= (optional)", "auto max", &mut state.lin_x_max_draft, 110.0);
+    form.section_title_with_tooltip(
+        "Fit X Range Filter & Curve Plot Window",
+        "Restrict the X range included in fitting or override the X span used to plot the fitted curve.",
+    );
+    form.modal_textbox_row(
+        intents,
+        crate::egui_shell::form_ctx::ModalTextboxSpec {
+            widget_id: "fit.lr.range.input.x_min",
+            label: "Restrict fit X >= (optional)",
+            hint: "auto min",
+            width: 110.0,
+        },
+        &mut state.lin_x_min_draft,
+    );
+    form.modal_textbox_row(
+        intents,
+        crate::egui_shell::form_ctx::ModalTextboxSpec {
+            widget_id: "fit.lr.range.input.x_max",
+            label: "Restrict fit X <= (optional)",
+            hint: "auto max",
+            width: 110.0,
+        },
+        &mut state.lin_x_max_draft,
+    );
     form.ui.add_space(4.0);
-    form.modal_textbox_row(intents, "fit.lr.range.input.plot_min", "Plot curve start X (optional)", "data min", &mut state.lin_plot_min_draft, 110.0);
-    form.modal_textbox_row(intents, "fit.lr.range.input.plot_max", "Plot curve end X (optional)", "data max", &mut state.lin_plot_max_draft, 110.0);
-    form.modal_textbox_row(intents, "fit.lr.range.input.segments", "Curve segments (blank = auto)", "auto", &mut state.lin_segments_draft, 110.0);
+    form.modal_textbox_row(
+        intents,
+        crate::egui_shell::form_ctx::ModalTextboxSpec {
+            widget_id: "fit.lr.range.input.plot_min",
+            label: "Plot curve start X (optional)",
+            hint: "data min",
+            width: 110.0,
+        },
+        &mut state.lin_plot_min_draft,
+    );
+    form.modal_textbox_row(
+        intents,
+        crate::egui_shell::form_ctx::ModalTextboxSpec {
+            widget_id: "fit.lr.range.input.plot_max",
+            label: "Plot curve end X (optional)",
+            hint: "data max",
+            width: 110.0,
+        },
+        &mut state.lin_plot_max_draft,
+    );
+    form.modal_textbox_row(
+        intents,
+        crate::egui_shell::form_ctx::ModalTextboxSpec {
+            widget_id: "fit.lr.range.input.segments",
+            label: "Curve segments (blank = auto)",
+            hint: "auto",
+            width: 110.0,
+        },
+        &mut state.lin_segments_draft,
+    );
 }
 
 fn render_stat_design_tab(
@@ -921,7 +950,10 @@ fn render_stat_design_tab(
         AnalysisKind::FactorialAnova(_) => render_factorial_anova_design(ui, doc, ep, spec, rcx.tokens, rcx.meta, rcx.intents),
         AnalysisKind::GeneralizedLinearModel(glm) => {
             let (mut form, intents) = rcx.split_form(ui);
-            form.section_title("Exponential Family & Link Function");
+            form.section_title_with_tooltip(
+                "Exponential Family & Link Function",
+                "Choose the response distribution (Gaussian, Binomial, Poisson, Negative Binomial) and its link function.",
+            );
             if let Some(fam) = form.radio_grid(
                 [
                     RadioItem::new("edit.glm.linear", "Gaussian (Identity link: Y = Xβ)", GlmFamily::Linear),
@@ -971,7 +1003,10 @@ fn render_stat_rm_tab(
             let rm_active = f.repeated_measures != RepeatedMeasuresDesign::None;
             let fac_reml_ctrl_en = r1_sphericity_or_reml_control(rm_active);
             let sph_en = r1b_sphericity_correction(rm_active, reml_active);
-            form.section_title("Repeated-Measures Matching Axis");
+            form.section_title_with_tooltip(
+                "Repeated-Measures Matching Axis",
+                "Specify whether repeated measurements on the same subject are arranged across rows or columns.",
+            );
             if let Some(rm) = form.radio_grid(
                 [
                     RadioItem::new("edit.fac.rm.none", "No matching (independent cells)", RepeatedMeasuresDesign::None),
@@ -988,7 +1023,10 @@ fn render_stat_rm_tab(
                 });
             }
             form.ui.add_space(4.0);
-            form.section_title(tr(form.tokens.locale, "stat_params.fac.sphericity_title"));
+            form.section_title_with_tooltip(
+                tr(form.tokens.locale, "stat_params.fac.sphericity_title"),
+                "Correct within-subject F-test degrees of freedom when variances of differences are unequal (Geisser-Greenhouse).",
+            );
             if let Some(corr) = form.radio_grid(
                 [
                     RadioItem::new(
@@ -1043,7 +1081,10 @@ fn render_stat_rm_tab(
         }
         AnalysisKind::TwoGroupComparison(_) => {
             let paired_en = r1_paired_or_matched_allowed(app.document(), spec.source_sheet_id.as_ref());
-            form.section_title("Within-Subject Matching");
+            form.section_title_with_tooltip(
+                "Within-Subject Matching",
+                "Indicate whether each row represents repeated measurements on the same subject or matched block.",
+            );
             if form.modal_checkbox("edit.paired_or_matched", "Each row is a matched subject pair", ep.paired_or_matched, &paired_en) {
                 intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.paired_or_matched") });
             }
@@ -1076,7 +1117,10 @@ fn render_stat_multiplicity_tab(
         _ => spec.selected_data_sets.first().copied().unwrap_or(ep.control_column),
     };
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Multiplicity Adjustment / Post-Hoc Method");
+    form.section_title_with_tooltip(
+        "Multiplicity Adjustment / Post-Hoc Method",
+        "Choose how p-values and confidence intervals are adjusted when performing multiple pairwise comparisons.",
+    );
     let locale = form.tokens.locale;
     let items = [
         ("tukey", "Tukey HSD (all-pairs)", MultiplicityMethod::TukeyHsd),
@@ -1138,7 +1182,10 @@ fn render_stat_multiplicity_tab(
         let titles = column_titles_for_draft(app.document(), spec.source_sheet_id.as_ref());
         if !titles.is_empty() {
             form.ui.add_space(6.0);
-            form.section_title("Dunnett Control Group Column");
+            form.section_title_with_tooltip(
+                "Dunnett Control Group Column",
+                "Select the reference control group that every other treatment group is compared against.",
+            );
             if let Some(ci) = form.segmented_row(
                 titles
                     .iter()
@@ -1171,7 +1218,10 @@ fn render_stat_options_tab(
     intents: &mut PendingUiIntents,
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Confidence Level & Alpha");
+    form.section_title_with_tooltip(
+        "Confidence Level & Alpha",
+        "Set the significance threshold (alpha) and corresponding confidence interval coverage (1 - alpha).",
+    );
     let conf_pct = spec.confidence_level.percent();
     if let Some(pct) = form.radio_grid(
         [
@@ -1186,37 +1236,19 @@ fn render_stat_options_tab(
     }
 
     form.ui.add_space(6.0);
-    form.section_title("P-Value Display Precision");
-    if let Some(slug) = form.segmented_row([
-        SegmentItem::new("edit.pval.four_decimal", "0.0001", "four_decimal", matches!(spec.p_value_format, PValueFormat::FourDecimal)),
-        SegmentItem::new("edit.pval.apa", "APA", "apa", matches!(spec.p_value_format, PValueFormat::Apa)),
-        SegmentItem::new("edit.pval.nejm", "NEJM", "nejm", matches!(spec.p_value_format, PValueFormat::Nejm)),
-        SegmentItem::new("edit.pval.custom", "Custom", "custom", matches!(spec.p_value_format, PValueFormat::Custom { .. })),
-    ]) {
-        intents.push(UiIntent::StatParams(StatParamsIntent::SetPValueFormat { slug: slug.to_owned() }));
-    }
-
-    let digits = match spec.p_value_format {
-        PValueFormat::FourDecimal => 4,
-        PValueFormat::Apa | PValueFormat::Nejm => 3,
-        PValueFormat::Custom { decimals, .. } => decimals,
-    };
-    let r9_en = r9_pvalue_precision_spinner(&spec.p_value_format);
-    let digits_val = digits.to_string();
-    let step = form.stepper_row(StepperRowSpec::new("edit.pvalue.digits", "Custom P-Value Decimal Digits", &digits_val).with_enablement(r9_en));
-    if step != 0 {
-        intents.push(UiIntent::StatParams(StatParamsIntent::StepPValueDigits { delta: i32::from(step) }));
-    }
-
-    form.ui.add_space(4.0);
-    if form.modal_checkbox("edit.pval.show_stars", "Show significance stars (* / ns)", spec.show_significance_stars, &ControlEnablement::enabled()) {
-        intents.push(UiIntent::StatParams(StatParamsIntent::SetShowSignificanceStars { show: !spec.show_significance_stars }));
-    }
+    form.section_title_with_tooltip(
+        "P-Value Display Precision",
+        "Control how p-values are rounded and formatted in result tables (e.g., 4 decimals, APA, NEJM).",
+    );
+    render_pvalue_format_controls(&mut form, spec.p_value_format, spec.show_significance_stars, intents);
 
     if let AnalysisKind::DescriptiveStats(d) = &spec.kind {
         let locale = form.tokens.locale;
         form.ui.add_space(6.0);
-        form.section_title(tr(locale, "desc.output_precision"));
+        form.section_title_with_tooltip(
+            tr(locale, "desc.output_precision"),
+            "Choose the number of significant digits or decimal places shown in numeric result tables.",
+        );
         let sig_display = d.significant_digits.map_or_else(|| String::from("Auto"), |n| n.to_string());
         form.horizontal_wrapped(|row| {
             let sig_step = row.stepper_row(StepperRowSpec::new("edit.desc.sig_figs", tr(locale, "desc.sig_figs"), &sig_display));
@@ -1256,7 +1288,10 @@ fn render_stat_diagnostics_tab(
     intents: &mut PendingUiIntents,
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Diagnostic Plots & Residual Checks");
+    form.section_title_with_tooltip(
+        "Diagnostic Plots & Residual Checks",
+        "Enable residual, Q-Q, and assumption checks to inspect model fit and detect influential points.",
+    );
     match &spec.kind {
         AnalysisKind::TwoGroupComparison(t) => {
             let diag_en = r4_two_group_diagnostics(t.method);

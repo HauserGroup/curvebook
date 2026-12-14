@@ -37,7 +37,7 @@ pub(super) fn render_modal_close_x_button(ui: &mut Ui, widget_id: &str, close_lb
     );
     let close_a11y = close_lbl.to_owned();
     close_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, close_a11y.clone()));
-    FormCtx::modal(ui, tokens, meta).record_if_visible(&close_resp, widget_id, "button", close_lbl, None, None, true, None);
+    FormCtx::modal(ui, tokens, meta).record_if_visible(&close_resp, crate::egui_shell::FrameInspectEntryInput::new(widget_id, "button", close_lbl));
     close_resp.clicked()
 }
 

@@ -2,7 +2,7 @@
 //! PNG/JPEG/TIFF commands (`graph.insertImage`, `graph.updateImage`, `layout.insertImage`,
 //! `layout.updateImage`, `edit.pasteImage`).
 
-use curvebook_doc::{CropInsetsPt, ErrorCode, ImageBorderSpec, ImageMimeKind, MAX_IMAGE_ASSET_BYTES, ProjectDocument, RectPt, TableKind};
+use curvebook_doc::{CropInsetsPt, ErrorCode, ImageBorderSpec, ImageMimeKind, MAX_IMAGE_ASSET_BYTES, ProjectDocument, RectPt};
 use curvebook_format::{FormatError, ingest_image_asset};
 use curvebook_math::SafeClamp;
 use curvebook_palette::{LineDashStyle, Rgba8};
@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 
 use super::graph::{parse_line_dash_style, parse_rect_pt, parse_rgba8};
 use super::helpers::{bad_input, bad_input_ptr, decode_base64_capped};
-use super::params::command_schema;
 use crate::EngineError;
 
 /// Resolved image asset metadata after ingestion or project-store lookup.
@@ -50,18 +49,6 @@ pub(super) struct ImageBorderParams {
     color: Option<Value>,
     /// Border dash style (`solid`, `dashed`, `dotted`, `dash_dot`, etc.).
     dash: Option<Value>,
-}
-
-/// JSON Schema snippet describing a non-negative crop insets object.
-#[must_use]
-pub(super) fn crop_schema() -> Value {
-    command_schema::<CropInsetsPatchParams>()
-}
-
-/// JSON Schema snippet describing an optional image border specification.
-#[must_use]
-pub(super) fn border_schema() -> Value {
-    command_schema::<ImageBorderParams>()
 }
 
 fn reject_uri_scheme(raw_path: &str) -> Result<(), EngineError> {
@@ -179,7 +166,7 @@ pub(super) fn apply_crop_patch(val: Option<&Value>, bounds: RectPt, base: CropIn
     let mut next = base;
     if let Some(v) = val {
         let patch: CropInsetsPatchParams =
-            crate::cmd::params::parse_params(&crop_schema(), v.clone()).map_err(|err| err.with_details(json!({ "pointer": "/crop" })))?;
+            serde_json::from_value(v.clone()).map_err(|err| bad_input_ptr("/crop", format!("invalid `crop`: {err}")))?;
         if let Some(l) = patch.left_pt {
             next.left_pt = l;
         }
@@ -193,7 +180,7 @@ pub(super) fn apply_crop_patch(val: Option<&Value>, bounds: RectPt, base: CropIn
             next.bottom_pt = b;
         }
     }
-    next.validate(TableKind::Xy)?;
+    next.validate()?;
     if next.visible_rect(bounds).is_none() {
         return Err(bad_input_ptr("/crop", "image crop insets exceed `bounds_pt` dimensions"));
     }
@@ -211,7 +198,8 @@ pub(super) fn apply_border_patch(
     let Some(raw_obj) = opt_val else {
         return Ok(None);
     };
-    let patch: ImageBorderParams = crate::cmd::params::parse_params(&border_schema(), raw_obj.clone())?;
+    let patch: ImageBorderParams =
+        serde_json::from_value(raw_obj.clone()).map_err(|err| bad_input_ptr("/border", format!("invalid `border`: {err}")))?;
     let mut next = current.unwrap_or(ImageBorderSpec { width_pt: 0.75, color: Rgba8::BLACK, dash: LineDashStyle::Solid });
     if let Some(w) = patch.width_pt {
         next.width_pt = w;
@@ -222,7 +210,7 @@ pub(super) fn apply_border_patch(
     if let Some(ref d) = patch.dash {
         next.dash = parse_line_dash_style(d)?;
     }
-    next.validate(TableKind::Xy)?;
+    next.validate()?;
     Ok(Some(next))
 }
 

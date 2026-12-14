@@ -156,7 +156,7 @@ fn try_handle_workspace_paste_shortcut(app: &mut UiApp) -> Result<Option<UiEvent
     };
     if let Some((x_row, x_subcol)) = app.grid.active_x_cell_for_sheet(&ds_id) {
         let res = crate::grid_view::paste_text_into_active_x_cell(app, &ds_id, x_row, x_subcol, &clip)?;
-        app.grid.refresh_selection_stats(app.session.document());
+        app.shell.grid.refresh_selection_stats(app.session.document());
         return Ok(Some(UiEventOutcome {
             handled: true,
             action: String::from("shortcut:table.paste"),
@@ -167,7 +167,7 @@ fn try_handle_workspace_paste_shortcut(app: &mut UiApp) -> Result<Option<UiEvent
     let anchor = app.grid.active_cell_for_sheet(&ds_id).unwrap_or(GridCellCoord::new(0, 0, 0));
     let paste_params = crate::grid_view::build_grid_paste_params(&ds_id, &clip, anchor, &app.locale_preset);
     let res = execute_engine_value(app, "table.paste", paste_params)?;
-    app.grid.refresh_selection_stats(app.session.document());
+    app.shell.grid.refresh_selection_stats(app.session.document());
     Ok(Some(UiEventOutcome {
         handled: true,
         action: String::from("shortcut:table.paste"),
@@ -201,7 +201,7 @@ fn toggle_exclude_active_grid_cells(app: &mut UiApp) -> Result<Option<UiEventOut
             }
             Ok::<(), UiError>(())
         })?;
-        app.grid.refresh_selection_stats(app.session.document());
+        app.shell.grid.refresh_selection_stats(app.session.document());
         return Ok(Some(UiEventOutcome {
             handled: true,
             action: String::from("shortcut:grid.toggle_exclude"),
@@ -228,7 +228,7 @@ fn toggle_exclude_active_grid_cells(app: &mut UiApp) -> Result<Option<UiEventOut
         let next_excl = !cur_excl;
         let single = SheetCellRange::new(CellCoord::from(c), CellCoord::from(c));
         app.execute_command("table.excludeCells", json!({ "sheet_id": ds.id.as_str(), "excluded": next_excl, "range": single }))?;
-        app.grid.refresh_selection_stats(app.session.document());
+        app.shell.grid.refresh_selection_stats(app.session.document());
         return Ok(Some(UiEventOutcome {
             handled: true,
             action: String::from("shortcut:grid.toggle_exclude"),
@@ -267,7 +267,7 @@ pub(crate) fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &s
         && !modifiers.alt
     {
         if trimmed.eq_ignore_ascii_case("tab") {
-            let accepted = app.grid.formula_bar.accept_completion(app.session.document());
+            let accepted = app.shell.grid.formula_bar.accept_completion(app.session.document());
             return Ok(UiEventOutcome {
                 handled: true,
                 action: String::from("formula_bar.tab_complete"),
@@ -355,62 +355,65 @@ pub(crate) fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &s
         }
     }
 
+    let on_result_sheet = resolve_result_sheet_for_shortcut(app, true).is_some();
     for candidate in build_shortcut_candidates(trimmed, modifiers) {
-        let on_result_sheet = resolve_result_sheet_for_shortcut(app, true).is_some();
-        if text_focused
-            && app.shortcuts.active_combo("ui.navigator.toggle") == Some("Cmd+B")
-            && app.shortcuts.handle_key_combo_for_context(&candidate, on_result_sheet).is_some_and(|m| m.command_id == "ui.navigator.toggle")
-        {
-            // I2.2: Cmd/Ctrl+B belongs to text styling whenever a text field has focus.
+        let Some(matched) = app.shortcuts.handle_key_combo_for_context(&candidate, on_result_sheet) else {
             continue;
-        }
-        if app.shortcuts.handle_key_combo_for_context(&candidate, on_result_sheet).is_some_and(|m| m.command_id == "table.excludeCells") {
-            // A rebound exclude shortcut acts only on a grid selection and never while a text field
-            // has focus; otherwise skip this candidate and keep trying the others (`R0.36`).
-            if !text_focused {
-                if app.inline_editor.active {
-                    let _ = cancel_inline_edit(app);
-                }
-                if let Some(out) = toggle_exclude_active_grid_cells(app)? {
-                    return Ok(out);
-                }
+        };
+        match matched.command_id.as_str() {
+            "ui.navigator.toggle" if text_focused && app.shortcuts.active_combo("ui.navigator.toggle") == Some("Cmd+B") => {
+                // I2.2: Cmd/Ctrl+B belongs to text styling whenever a text field has focus.
+                continue;
             }
-            continue;
-        }
-        if app.shortcuts.handle_key_combo_for_context(&candidate, on_result_sheet).is_some_and(|m| m.command_id == "edit.paste") {
-            if !text_focused {
-                if app.inline_editor.active {
-                    let _ = cancel_inline_edit(app);
+            "table.excludeCells" => {
+                // A rebound exclude shortcut acts only on a grid selection and never while a text field
+                // has focus; otherwise skip this candidate and keep trying the others (`R0.36`).
+                if !text_focused {
+                    if app.inline_editor.active {
+                        let _ = cancel_inline_edit(app);
+                    }
+                    if let Some(out) = toggle_exclude_active_grid_cells(app)? {
+                        return Ok(out);
+                    }
                 }
-                if let Some(out) = try_handle_workspace_paste_shortcut(app)? {
-                    return Ok(out);
-                }
+                continue;
             }
-            continue;
-        }
-        if app.shortcuts.handle_key_combo_for_context(&candidate, on_result_sheet).is_some_and(|m| m.command_id == "table.paste") {
-            if !text_focused {
-                if app.inline_editor.active {
-                    let _ = cancel_inline_edit(app);
+            "edit.paste" => {
+                if !text_focused {
+                    if app.inline_editor.active {
+                        let _ = cancel_inline_edit(app);
+                    }
+                    if let Some(out) = try_handle_workspace_paste_shortcut(app)? {
+                        return Ok(out);
+                    }
                 }
-                let target_id = crate::control_io::host_routing::resolve_data_sheet_id(app.document());
-                let res = crate::control_io::host_routing::open_host_dialog(
-                    app,
-                    crate::control_io::host_routing::HostDialogOpener::ImportWizardPaste,
-                    target_id.as_ref().map(SheetId::as_str),
-                    None,
-                )
-                .map_err(UiError::DialogBlocked)?;
-                return Ok(UiEventOutcome {
-                    handled: true,
-                    action: String::from("shortcut:table.paste"),
-                    command_id: Some(String::from("table.paste")),
-                    command_result: Some(res),
-                });
+                continue;
             }
-            continue;
+            "table.paste" => {
+                if !text_focused {
+                    if app.inline_editor.active {
+                        let _ = cancel_inline_edit(app);
+                    }
+                    let target_id = crate::control_io::host_routing::resolve_data_sheet_id(app.document());
+                    let res = crate::control_io::host_routing::open_host_dialog(
+                        app,
+                        crate::control_io::host_routing::HostDialogOpener::ImportWizardPaste,
+                        target_id.as_ref().map(SheetId::as_str),
+                        None,
+                    )
+                    .map_err(UiError::DialogBlocked)?;
+                    return Ok(UiEventOutcome {
+                        handled: true,
+                        action: String::from("shortcut:table.paste"),
+                        command_id: Some(String::from("table.paste")),
+                        command_result: Some(res),
+                    });
+                }
+                continue;
+            }
+            _ => {}
         }
-        if app.inline_editor.active && app.shortcuts.handle_key_combo_for_context(&candidate, on_result_sheet).is_some() {
+        if app.inline_editor.active {
             let _ = cancel_inline_edit(app);
         }
         if let Some(exec) = app.handle_key_combo_for_context(&candidate, on_result_sheet)? {

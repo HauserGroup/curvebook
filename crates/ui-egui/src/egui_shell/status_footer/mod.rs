@@ -23,7 +23,7 @@ use self::layout_fit::{
     FooterCollapseInputs, FooterNavLayout, FooterTrailingFlags, center_stage_cursor_coords, doc_has_any_sheet, emit_fit_zoom_toggle, footer_ui_scale,
     measure_preview_label_eff_w, preview_filter_short_label, required_footer_eff_w, solve_footer_collapse_state, trailing_controls_budget_pt,
 };
-use self::links::{LinkHealthSummary, non_blue_text_color, summarize_sheet_links};
+use self::links::{non_blue_text_color, summarize_sheet_links};
 use self::popovers::{FooterAnchors, FooterPopoverData, close_all_footer_popovers, render_footer_popovers};
 use self::widgets::{FooterChipSpec, FooterSummarySpec, draw_footer_chip, draw_footer_divider, draw_footer_summary_label};
 use crate::UiApp;
@@ -37,12 +37,11 @@ pub use self::quick_stats::{
     QUICK_STATS_CELL_CAP, QuickStatsCache, QuickStatsSummary, compute_cached_quick_stats, compute_cached_quick_stats_for_sheet,
 };
 
-/// Persistent UI state for Footer popups (sheet switcher, kind menu, preview filter, zoom menu,
+/// Persistent UI state for Footer popups (sheet switcher, preview filter, zoom menu,
 /// link details, stats details) and pre-Fit manual zoom restoration (`R27.8`, `I3.5`, `R31.4`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StatusFooterEguiState {
     pub sheet_switcher_open: bool,
-    pub kind_menu_open: bool,
     pub preview_filter_open: bool,
     pub zoom_menu_open: bool,
     pub link_popover_open: bool,
@@ -67,7 +66,6 @@ pub struct StatusFooterContext<'a> {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StatusFooterFrameReport {
     pub footer_rect_pt: Option<egui::Rect>,
-    pub section_pills_shown: bool,
     pub quick_stats_shown: bool,
     pub cursor_readout_shown: bool,
     pub zoom_controls_visible: bool,
@@ -85,14 +83,13 @@ fn render_footer_navigation_cluster(
     nav_layout: FooterNavLayout,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> (Option<Rect>, Option<Rect>, Option<LinkHealthSummary>) {
+) -> Option<Rect> {
     let FooterNavLayout { collapse, extra_eff_w } = nav_layout;
     let doc = app.document();
     let locale = &ctx_in.tokens.locale;
     let is_rtl = is_rtl_locale(locale);
     let gallery_open = app.nav.gallery.open;
     let is_welcome = (app.nav.welcome.open || views.launcher_open || ctx_in.focused_sheet_id.is_none()) && !gallery_open;
-    let active_section = if gallery_open || is_welcome { None } else { ctx_in.focused_sheet_id.and_then(|sid| doc.sheet_section(sid)) };
 
     // 1. Back, Forward history buttons
     let back_resp = draw_footer_chip(
@@ -175,10 +172,7 @@ fn render_footer_navigation_cluster(
         }
     }
 
-    // 4. Permanent Sheet selector dropdown (always shown; 5 redundant kind buttons removed per #6 Option A)
-    views.status_footer.kind_menu_open = false;
-    let kind_menu_anchor = None;
-    let _ = (active_section, locale);
+    // 4. Permanent Sheet selector dropdown (always shown)
     draw_footer_divider(ui, ctx_in.tokens);
     let active_label = if gallery_open {
         String::from("Gallery ▾")
@@ -226,8 +220,7 @@ fn render_footer_navigation_cluster(
         views.status_footer.sheet_switcher_open = next;
     }
 
-    let link_summary = if !gallery_open { summarize_sheet_links(app, ctx_in.focused_sheet_id, ctx_in.tokens) } else { None };
-    (kind_menu_anchor, sheet_anchor, link_summary)
+    sheet_anchor
 }
 
 #[derive(Clone, Copy)]
@@ -745,7 +738,8 @@ pub fn render_status_footer(
         && ctx_in
             .focused_sheet_id
             .is_some_and(|sid| doc.data_sheet(sid).is_some() || doc.result_sheet(sid).is_some_and(|r| r.analyzable_data.is_some()));
-    let has_link = !gallery_open && summarize_sheet_links(app, ctx_in.focused_sheet_id, ctx_in.tokens).is_some();
+    let link_summary = if !gallery_open { summarize_sheet_links(app, ctx_in.focused_sheet_id, ctx_in.tokens) } else { None };
+    let has_link = link_summary.is_some();
 
     report.zoom_controls_visible = show_zoom;
     report.rulers_toggle_visible = show_rulers;
@@ -784,7 +778,6 @@ pub fn render_status_footer(
             let collapse = solve_footer_collapse_state(&collapse_inputs);
             let extra_eff_w = (eff_w - required_footer_eff_w(collapse, &collapse_inputs)).max(0.0);
             report.collapse_state = collapse;
-            report.section_pills_shown = !collapse.collapse_kind_buttons;
 
             let focused_secondary =
                 app.split.enabled && views.center_stage.focused_split_pane == crate::egui_shell::center_stage::SplitPaneSlot::Secondary;
@@ -794,12 +787,10 @@ pub fn render_status_footer(
 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0 * s;
-                let mut anchors = FooterAnchors::default();
-
-                let (kind_menu_anchor, sheet_anchor, link_summary) =
-                    render_footer_navigation_cluster(ui, app, views, ctx_in, FooterNavLayout { collapse, extra_eff_w }, meta, intents);
-                anchors.kind_menu = kind_menu_anchor;
-                anchors.sheet = sheet_anchor;
+                let mut anchors = FooterAnchors {
+                    sheet: render_footer_navigation_cluster(ui, app, views, ctx_in, FooterNavLayout { collapse, extra_eff_w }, meta, intents),
+                    ..Default::default()
+                };
 
                 if let Some(ref link_info) = link_summary {
                     report.link_indicator_shown = true;

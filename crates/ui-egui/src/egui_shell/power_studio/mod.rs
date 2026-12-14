@@ -18,7 +18,8 @@ use crate::power_wizard::{PowerWizardStage, PowerWizardState};
 
 use super::form_ctx::{FormCtx, SegmentItem};
 use super::inspect_bridge::ModalCaptureReport;
-use super::stats_modals::{ModalActionButtonSpec, Wave4ModalHost, Wave4ModalShell, render_modal_action_button, show_wave4_modal};
+use super::stats_modals::{AnalysisModalHost, ModalActionButtonSpec, render_modal_action_button, show_analysis_modal};
+use super::ui_kit::ModalShellSpec;
 use super::unit_spinners::{ScrubUnitFieldState, ScrubUnitKind};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
@@ -145,18 +146,12 @@ pub fn render_power_studio_modal(
     };
 
     let wants_kb_before = ctx.egui_wants_keyboard_input();
-    let capture = show_wave4_modal(
-        Wave4ModalHost { ctx, tokens, meta, intents, state },
-        Wave4ModalShell {
-            widget_id: "dialog.power_and_sample_size",
-            title,
-            subtitle_or_banner: Some(&solved_summary),
-            banner_widget_id: "power.status_banner",
-            max_width_pt: 880.0,
-            max_height_pt: 590.0,
-            use_body_scroll: false,
-            footer_reserve_pt: 42.0,
-        },
+    let capture = show_analysis_modal(
+        AnalysisModalHost { ctx, tokens, meta, intents, state },
+        ModalShellSpec::analysis_dialog(ctx, "dialog.power_and_sample_size", title, 880.0, 590.0)
+            .with_banner(Some(&solved_summary), "power.status_banner")
+            .with_body_scroll(false)
+            .with_footer_reserve(42.0),
         |ui, _state, meta, intents| {
             ui.add_space(4.0);
             render_power_stage_stepper(ui, pw, tokens, meta, intents);

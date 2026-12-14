@@ -1390,7 +1390,10 @@ fn r10_40_graph_inspector_common_advanced_bar_width_undo_live_canvas_and_export(
     undo_settled(&mut driver)?;
     assert!((gs(&driver, "g-xy-40")?.spec.y_axis.tick_angle_deg).abs() < 1e-6);
     // 3. Legend tab edits
-    click_all_inspector(&mut driver, &["inspector.graph.tab.legends", "inspector.graph.legend_border", "inspector.graph.legend_pos.bottom_right"])?;
+    click_all_inspector(
+        &mut driver,
+        &["inspector.graph.tab.legends", "inspector.graph.legend_border", "inspector.graph.legend_pos", "inspector.graph.legend_pos.bottom_right"],
+    )?;
     set_studio_textbox_commit(&mut driver, "inspector.graph.legend_label", "Compound X")?;
     let g0 = gs(&driver, "g-xy-40")?;
     assert!(g0.spec.legend.bordered && g0.spec.legend.position_pt.is_some() && g0.spec.series[0].legend_label.as_deref() == Some("Compound X"));
@@ -3627,8 +3630,8 @@ fn cb120_cb068_grid_per_column_decimals_and_unbiased_randomization_option() -> T
     assert_eq!(widget_value(&driver, "grid.cell.0.1.0")?.as_ref().and_then(|v| v["text"].as_str()), Some("1.23456"));
 
     // CB-068: RandomizeGroupsDialogState emits `complete_balanced_unbiased`.
-    let rg = curvebook_ui_egui::dialogs_r9::RandomizeGroupsDialogState {
-        scheme: curvebook_ui_egui::dialogs_r9::RandomizationSchemeKind::CompleteBalancedUnbiased,
+    let rg = curvebook_ui_egui::dialogs_canvas::RandomizeGroupsDialogState {
+        scheme: curvebook_ui_egui::dialogs_canvas::RandomizationSchemeKind::CompleteBalancedUnbiased,
         ..Default::default()
     };
     let intent = rg.commit_intent().ok_or("missing randomize intent")?;

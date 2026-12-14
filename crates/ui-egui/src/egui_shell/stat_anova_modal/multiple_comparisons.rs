@@ -73,11 +73,12 @@ pub(super) fn render_tab_multiple_comparisons(
 
         card.ui.add_space(m.space_xs);
         let secondary_modified = usize::from(is_non_default_secondary_post_hoc_method(mult.method));
-        if card.modal_disclosure(
+        if card.modal_disclosure_with_tooltip(
             "edit.post_hoc.more_toggle",
             tr(rc.locale, "stat_params.post_hoc.more_methods"),
             state.more_post_hoc_open,
             secondary_modified,
+            "Show additional multiplicity correction methods (Bonferroni, Holm, Sidak, Scheffe, Fisher LSD, and FDR).",
         ) {
             state.more_post_hoc_open = !state.more_post_hoc_open;
         }

@@ -758,29 +758,34 @@ fn payload_reports_sheet_change(val: &Value) -> bool {
     if has_non_empty("created_sheets") || has_non_empty("deleted_sheets") {
         return true;
     }
-    val.get("command_id").and_then(Value::as_str).is_some_and(|cmd_id| {
-        cmd_id.starts_with("sheet.")
-            || matches!(
-                cmd_id,
-                "file.new"
-                    | "project.open"
-                    | "project.merge"
-                    | "project.instantiateTemplate"
-                    | "table.importCsv"
-                    | "table.importXlsx"
-                    | "table.importPzfx"
-                    | "table.importPrism"
-                    | "table.importPlateMap"
-                    | "analysis.add"
-                    | "stats.run"
-                    | "fit.run"
-                    | "transform.run"
-                    | "graph.create"
-                    | "layout.create"
-                    | "edit.undo"
-                    | "edit.redo"
-            )
-    })
+    val.get("command_id").and_then(Value::as_str).is_some_and(command_id_may_change_sheet_inventory)
+}
+
+fn command_id_may_change_sheet_inventory(cmd_id: &str) -> bool {
+    let Some(spec) = curvebook_engine::cmd::registry().get(cmd_id) else {
+        return cmd_id == "file.new";
+    };
+    if !spec.effects.contains(curvebook_engine::cmd::Effects::MUTATES_DOCUMENT) {
+        return false;
+    }
+    matches!(spec.group, curvebook_engine::cmd::CommandGroup::Sheet | curvebook_engine::cmd::CommandGroup::Edit)
+        || matches!(
+            cmd_id,
+            "project.open"
+                | "project.merge"
+                | "project.instantiateTemplate"
+                | "table.importCsv"
+                | "table.importXlsx"
+                | "table.importPzfx"
+                | "table.importPrism"
+                | "table.importPlateMap"
+                | "analysis.add"
+                | "stats.run"
+                | "fit.run"
+                | "transform.run"
+                | "graph.create"
+                | "layout.create"
+        )
 }
 
 fn live_tool_result_reports_sheet_change(name: &str, result: &crate::tools::ToolCallResult) -> bool {

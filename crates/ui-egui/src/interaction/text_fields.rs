@@ -363,7 +363,7 @@ pub(crate) fn flush_pending_info_notes(app: &mut UiApp, keep_if_focused: bool) {
 
 fn sync_edit_params_text_field(app: &mut UiApp, fid: &str, text: &str) {
     use curvebook_doc::{AnalysisKind, MultivariateSpec, SurvivalAnalysisSpec, TransformAnalysisSpec};
-    let ep = &mut app.canvas_dialogs.edit_params;
+    let ep = &mut app.shell.canvas_dialogs.edit_params;
     match fid {
         "edit.custom_title" => {
             let _ = ep.set_custom_title((!text.is_empty()).then(|| text.to_owned()));
@@ -429,7 +429,7 @@ fn sync_edit_params_text_field(app: &mut UiApp, fid: &str, text: &str) {
             let props = if text.trim().is_empty() {
                 None
             } else {
-                let Some(vals) = parse_f64_list_text(text, &app.locale_preset) else {
+                let Some(vals) = parse_f64_list_text(text, &app.shell.locale_preset) else {
                     return;
                 };
                 Some(vals)
@@ -664,7 +664,7 @@ pub(super) fn sync_focused_text_field(app: &mut UiApp, fid: &str) {
     match fid {
         "palette.query" => app.canvas_dialogs.command_palette.query = text,
         "formula_bar.input" => {
-            app.grid.formula_bar.set_input(&text, None, app.session.document());
+            app.shell.grid.formula_bar.set_input(&text, None, app.session.document());
         }
         "analyze.search" => app.canvas_dialogs.analyze.search_query = text,
         "navigator.search_input" => app.nav.search_query = text,

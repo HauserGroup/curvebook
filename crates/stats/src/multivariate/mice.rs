@@ -47,7 +47,7 @@ pub fn rubin_pool_estimates(
 ) -> Result<RubinPooledEstimate, StatsError> {
     let m = estimates.len();
     if variances.len() != m {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: m, actual: variances.len() }));
+        return Err(StatsError::DimensionMismatch { expected: m, actual: variances.len() });
     }
     if m < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "Rubin pooling imputations (m)", required: 2, actual: m });
@@ -188,7 +188,7 @@ pub fn mice_predictive_mean_matching_cancellable(
         return Err(StatsError::EmptyInput.into());
     }
     if labels.len() != p {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: p, actual: labels.len() }).into());
+        return Err(StatsError::DimensionMismatch { expected: p, actual: labels.len() }.into());
     }
     let n_rows = cols[0].len();
     if n_rows < 3 {
@@ -196,7 +196,7 @@ pub fn mice_predictive_mean_matching_cancellable(
     }
     for col in cols {
         if col.len() != n_rows {
-            return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n_rows, actual: col.len() }).into());
+            return Err(StatsError::DimensionMismatch { expected: n_rows, actual: col.len() }.into());
         }
     }
 

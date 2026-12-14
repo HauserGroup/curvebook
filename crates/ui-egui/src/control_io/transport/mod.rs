@@ -11,7 +11,7 @@ mod tests;
 #[cfg(test)]
 pub(super) use auth_protocol::serialize_response;
 pub use auth_protocol::{handle_control_line, handle_control_line_with_action, parse_control_request};
-pub use client_pool::{ControlClientPool, ControlClientSlotGuard};
+pub use client_pool::{ControlAdmissionError, ControlClientPool, ControlClientSlotGuard};
 pub use limits::{
     CONTROL_AUTH_FAILURE_DELAY, CONTROL_CLIENT_IDLE_TIMEOUT, CONTROL_HTTP_FORBIDDEN_RESPONSE, CONTROL_LINE_READ_DEADLINE, CONTROL_PRE_AUTH_LIFETIME,
     CONTROL_REQUEST_QUEUE_CAPACITY, MAX_AUTHENTICATED_CONTROL_CLIENTS, MAX_CONTROL_LINE_BYTES, MAX_LIVE_PRE_AUTH_CONTROL_THREADS,

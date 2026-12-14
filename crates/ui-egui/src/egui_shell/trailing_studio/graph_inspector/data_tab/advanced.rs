@@ -12,7 +12,7 @@ use crate::inspect::ZLayer;
 
 use super::super::super::helpers::{
     StudioCtx, StudioEditCtx, StudioSegmentedOption, StudioSeriesTarget, StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec,
-    studio_segmented_patch_row, studio_series_spinner_row, studio_switch_patch_row,
+    studio_section_header, studio_segmented_patch_row, studio_series_spinner_row, studio_switch_patch_row,
 };
 use super::super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::super::{advanced_mv_heatmap, push_per_series_patches};
@@ -231,8 +231,7 @@ pub(super) fn render_data_advanced_section(
 
         // Series Y Axis Binding (Left Y / Right Y2)
         ui.add_space(group_gap);
-        widgets::dim_name(ui, tr(locale, "fg.series_y_axis"));
-        ui.add_space(gap);
+        studio_section_header(ui, tokens, tr(locale, "fg.series_y_axis"), None, true);
         let uniform_y2 = uniform_by(targets, |s| s.bind_to_right_y2);
         let axis_opts = [
             StudioSegmentedOption::new("inspector.graph.series_axis.left_y", tr(locale, "inspector.graph.axis.left_y"), false),

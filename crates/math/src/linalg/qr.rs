@@ -15,8 +15,9 @@
 
 use crate::SafeClamp;
 use crate::error::MathError;
-use crate::linalg::matrix::{DenseMatrix, MAX_MATRIX_ELEMENTS, scale_pow2};
+use crate::linalg::matrix::{DenseMatrix, MAX_MATRIX_ELEMENTS};
 use crate::linalg::svd::svd;
+use crate::scale_pow2;
 use crate::sum::{NeumaierSum, sum_iter};
 
 /// Compact Householder QR factorization `A P = Q R` (where `perm == 0..n` when unpivoted).
@@ -185,30 +186,103 @@ impl PivotedQrWorkspace {
         for (k, &tau) in self.taus.iter().enumerate() {
             apply_reflector_compensated_raw(&self.factors, self.nrows, k, tau, &mut self.qtb);
         }
-        let active_cols = self.rank;
-        self.z_buf.clear();
-        self.z_buf.resize(self.ncols, 0.0);
-        for i in (0..active_cols).rev() {
-            let diag = self.factors.entry(i, i);
-            let mut acc = NeumaierSum::new();
-            acc.add(self.qtb.get(i).copied().unwrap_or(0.0));
-            for (j, &zj) in self.z_buf.iter().enumerate().take(active_cols).skip(i + 1) {
-                acc.add(-self.factors.entry(i, j) * zj);
-            }
-            if let Some(slot) = self.z_buf.get_mut(i) {
-                *slot = acc.total() / diag;
-            }
-        }
-        out.clear();
-        out.resize(self.ncols, 0.0);
-        for (piv_idx, &orig_col) in self.perm.iter().enumerate() {
-            let z_val = self.z_buf.get(piv_idx).copied().unwrap_or(0.0);
-            if let Some(slot) = out.get_mut(orig_col) {
-                *slot = z_val;
-            }
-        }
+        back_substitute_and_unpermute(&self.factors, &self.perm, &self.qtb, self.rank, None, &mut self.z_buf, out);
         Ok(())
     }
+}
+
+fn back_substitute_and_unpermute(
+    factors: &DenseMatrix,
+    perm: &[usize],
+    qtb: &[f64],
+    active_cols: usize,
+    skip_tol: Option<f64>,
+    z_buf: &mut Vec<f64>,
+    out: &mut Vec<f64>,
+) {
+    let ncols = factors.ncols();
+    z_buf.clear();
+    z_buf.resize(ncols, 0.0);
+    for i in (0..active_cols).rev() {
+        let diag = factors.entry(i, i);
+        if let Some(tol) = skip_tol
+            && diag.abs() <= tol
+        {
+            continue;
+        }
+        let mut acc = NeumaierSum::new();
+        acc.add(qtb.get(i).copied().unwrap_or(0.0));
+        for (j, &zj) in z_buf.iter().enumerate().take(active_cols).skip(i + 1) {
+            acc.add(-factors.entry(i, j) * zj);
+        }
+        if let Some(slot) = z_buf.get_mut(i) {
+            *slot = acc.total() / diag;
+        }
+    }
+    out.clear();
+    out.resize(ncols, 0.0);
+    for (piv_idx, &orig_col) in perm.iter().enumerate() {
+        let z_val = z_buf.get(piv_idx).copied().unwrap_or(0.0);
+        if let Some(slot) = out.get_mut(orig_col) {
+            *slot = z_val;
+        }
+    }
+}
+
+struct HouseholderWorkspace<'a> {
+    factors: &'a mut DenseMatrix,
+    perm: &'a mut Vec<usize>,
+    taus: &'a mut Vec<f64>,
+    col_norms: &'a mut Vec<f64>,
+    orig_norms: &'a mut Vec<f64>,
+    trailing: &'a mut HouseholderTrailingScratch,
+}
+
+fn householder_factor_in_place(ws: HouseholderWorkspace<'_>, pivot_columns: bool) -> (f64, usize) {
+    let m = ws.factors.nrows();
+    let n = ws.factors.ncols();
+    let k_max = m.min(n);
+
+    ws.perm.clear();
+    ws.perm.extend(0..n);
+    ws.taus.clear();
+    ws.taus.resize(k_max, 0.0);
+    ws.col_norms.clear();
+    ws.orig_norms.clear();
+    if pivot_columns {
+        ws.col_norms.extend((0..n).map(|c| ws.factors.col_norm2_from(c, 0)));
+        ws.orig_norms.extend_from_slice(ws.col_norms);
+    }
+
+    for (k, tau_slot) in ws.taus.iter_mut().enumerate().take(k_max) {
+        if pivot_columns {
+            let best_col = select_max_norm_column_cached(ws.col_norms, k, n);
+            if best_col != k {
+                swap_matrix_columns(ws.factors, k, best_col);
+                ws.perm.swap(k, best_col);
+                ws.col_norms.swap(k, best_col);
+                ws.orig_norms.swap(k, best_col);
+            }
+        }
+        let tau = compute_householder_column(ws.factors, k, m);
+        *tau_slot = tau;
+        if tau != 0.0 && k + 1 < n {
+            apply_householder_to_trailing(ws.factors, k, m, n, tau, ws.trailing);
+        }
+        if pivot_columns && k + 1 < n {
+            downdate_trailing_norms(ws.factors, k, n, ws.col_norms, ws.orig_norms);
+        }
+    }
+
+    let diag_raw = if pivot_columns {
+        if k_max > 0 { ws.factors.entry(0, 0).abs() } else { 0.0 }
+    } else {
+        (0..k_max).fold(0.0_f64, |acc, k| acc.max(ws.factors.entry(k, k).abs()))
+    };
+    let diag_scale = if diag_raw.is_finite() { diag_raw } else { f64::MAX };
+    let default_tol = f64::EPSILON * (m.max(n) as f64) * diag_scale;
+    let rank = count_rank(ws.factors, k_max, default_tol, pivot_columns);
+    (default_tol, rank)
 }
 
 /// Compute rank-revealing column-pivoted Householder QR factorization `A P = Q R` from a row-major
@@ -225,45 +299,21 @@ pub fn qr_col_pivoted_into(nrows: usize, ncols: usize, row_major: &[f64], ws: &m
         return Err(MathError::DomainError { name: "matrix", value: f64::NAN });
     }
     ws.factors.copy_from_row_major(nrows, ncols, row_major)?;
-    let m = nrows;
-    let n = ncols;
-    let k_max = m.min(n);
-    ws.nrows = m;
-    ws.ncols = n;
-
-    ws.perm.clear();
-    ws.perm.extend(0..n);
-    ws.taus.clear();
-    ws.taus.resize(k_max, 0.0);
-    ws.col_norms.clear();
-    ws.col_norms.extend((0..n).map(|c| ws.factors.col_norm2_from(c, 0)));
-    ws.orig_norms.clear();
-    ws.orig_norms.extend_from_slice(&ws.col_norms);
-
-    for k in 0..k_max {
-        let best_col = select_max_norm_column_cached(&ws.col_norms, k, n);
-        if best_col != k {
-            swap_matrix_columns(&mut ws.factors, k, best_col);
-            ws.perm.swap(k, best_col);
-            ws.col_norms.swap(k, best_col);
-            ws.orig_norms.swap(k, best_col);
-        }
-        let tau = compute_householder_column(&mut ws.factors, k, m);
-        if let Some(slot) = ws.taus.get_mut(k) {
-            *slot = tau;
-        }
-        if tau != 0.0 && k + 1 < n {
-            apply_householder_to_trailing(&mut ws.factors, k, m, n, tau, &mut ws.trailing);
-        }
-        if k + 1 < n {
-            downdate_trailing_norms(&ws.factors, k, n, &mut ws.col_norms, &mut ws.orig_norms);
-        }
-    }
-
-    let diag_raw = if k_max > 0 { ws.factors.entry(0, 0).abs() } else { 0.0 };
-    let diag_scale = if diag_raw.is_finite() { diag_raw } else { f64::MAX };
-    ws.default_tol = f64::EPSILON * (m.max(n) as f64) * diag_scale;
-    ws.rank = count_rank(&ws.factors, k_max, ws.default_tol, true);
+    ws.nrows = nrows;
+    ws.ncols = ncols;
+    let (default_tol, rank) = householder_factor_in_place(
+        HouseholderWorkspace {
+            factors: &mut ws.factors,
+            perm: &mut ws.perm,
+            taus: &mut ws.taus,
+            col_norms: &mut ws.col_norms,
+            orig_norms: &mut ws.orig_norms,
+            trailing: &mut ws.trailing,
+        },
+        true,
+    );
+    ws.default_tol = default_tol;
+    ws.rank = rank;
     Ok(())
 }
 
@@ -273,42 +323,24 @@ fn factor_householder(a: &DenseMatrix, pivot_columns: bool) -> Result<PivotedQr,
     }
     let m = a.nrows();
     let n = a.ncols();
-    let k_max = m.min(n);
     let mut work = a.clone();
-    let mut perm: Vec<usize> = (0..n).collect();
-    let mut taus = vec![0.0_f64; k_max];
-    let mut col_norms: Vec<f64> = if pivot_columns { (0..n).map(|c| work.col_norm2_from(c, 0)).collect() } else { Vec::new() };
-    let mut orig_norms = col_norms.clone();
+    let mut perm = Vec::with_capacity(n);
+    let mut taus = Vec::with_capacity(m.min(n));
+    let mut col_norms = Vec::with_capacity(if pivot_columns { n } else { 0 });
+    let mut orig_norms = Vec::with_capacity(if pivot_columns { n } else { 0 });
     let mut scratch = HouseholderTrailingScratch::with_capacity(n);
 
-    for (k, tau_slot) in taus.iter_mut().enumerate().take(k_max) {
-        if pivot_columns {
-            let best_col = select_max_norm_column_cached(&col_norms, k, n);
-            if best_col != k {
-                swap_matrix_columns(&mut work, k, best_col);
-                perm.swap(k, best_col);
-                col_norms.swap(k, best_col);
-                orig_norms.swap(k, best_col);
-            }
-        }
-        let tau = compute_householder_column(&mut work, k, m);
-        *tau_slot = tau;
-        if tau != 0.0 && k + 1 < n {
-            apply_householder_to_trailing(&mut work, k, m, n, tau, &mut scratch);
-        }
-        if pivot_columns && k + 1 < n {
-            downdate_trailing_norms(&work, k, n, &mut col_norms, &mut orig_norms);
-        }
-    }
-
-    let diag_raw = if pivot_columns {
-        if k_max > 0 { work.entry(0, 0).abs() } else { 0.0 }
-    } else {
-        (0..k_max).fold(0.0_f64, |acc, k| acc.max(work.entry(k, k).abs()))
-    };
-    let diag_scale = if diag_raw.is_finite() { diag_raw } else { f64::MAX };
-    let default_tol = f64::EPSILON * (m.max(n) as f64) * diag_scale;
-    let rank = count_rank(&work, k_max, default_tol, pivot_columns);
+    let (default_tol, rank) = householder_factor_in_place(
+        HouseholderWorkspace {
+            factors: &mut work,
+            perm: &mut perm,
+            taus: &mut taus,
+            col_norms: &mut col_norms,
+            orig_norms: &mut orig_norms,
+            trailing: &mut scratch,
+        },
+        pivot_columns,
+    );
 
     Ok(PivotedQr { nrows: m, ncols: n, factors: work, taus, perm, rank, pivoted: pivot_columns, default_tol })
 }
@@ -726,28 +758,10 @@ impl PivotedQr {
     pub fn solve_basic(&self, b: &[f64]) -> Result<Vec<f64>, MathError> {
         let qtb = self.apply_qt(b)?;
         let active_cols = if self.pivoted { self.rank } else { self.nrows.min(self.ncols) };
-        let mut z = vec![0.0_f64; self.ncols];
-        for i in (0..active_cols).rev() {
-            let diag = self.factors.entry(i, i);
-            if !self.pivoted && diag.abs() <= self.default_tol {
-                continue;
-            }
-            let mut acc = NeumaierSum::new();
-            acc.add(qtb.get(i).copied().unwrap_or(0.0));
-            for (j, &zj) in z.iter().enumerate().take(active_cols).skip(i + 1) {
-                acc.add(-self.factors.entry(i, j) * zj);
-            }
-            if let Some(slot) = z.get_mut(i) {
-                *slot = acc.total() / diag;
-            }
-        }
-        let mut x = vec![0.0_f64; self.ncols];
-        for (piv_idx, &orig_col) in self.perm.iter().enumerate() {
-            let z_val = z.get(piv_idx).copied().unwrap_or(0.0);
-            if let Some(slot) = x.get_mut(orig_col) {
-                *slot = z_val;
-            }
-        }
+        let skip_tol = (!self.pivoted).then_some(self.default_tol);
+        let mut z = Vec::with_capacity(self.ncols);
+        let mut x = Vec::with_capacity(self.ncols);
+        back_substitute_and_unpermute(&self.factors, &self.perm, &qtb, active_cols, skip_tol, &mut z, &mut x);
         Ok(x)
     }
 
@@ -1050,7 +1064,7 @@ fn solve_basic_subset(
     let n = x.nrows();
     while !active_cols.is_empty() {
         let r = active_cols.len();
-        let (_x_sub, scales_sub, x_pow2_sub, x_scaled_sub) = extract_basic_submatrix(x, scales, &active_cols)?;
+        let (scales_sub, x_pow2_sub, x_scaled_sub) = extract_basic_submatrix(x, scales, &active_cols)?;
         let pqr_sub = qr_col_pivoted(&x_scaled_sub)?;
         if pqr_sub.rank() < r || n < r {
             let next_r = pqr_sub.rank().min(n);
@@ -1084,10 +1098,9 @@ fn extract_basic_submatrix(
     x: &DenseMatrix,
     scales: &[ColScale],
     active_cols: &[usize],
-) -> Result<(DenseMatrix, Vec<ColScale>, DenseMatrix, DenseMatrix), MathError> {
+) -> Result<(Vec<ColScale>, DenseMatrix, DenseMatrix), MathError> {
     let n = x.nrows();
     let r = active_cols.len();
-    let mut x_sub = DenseMatrix::zeros(n, r)?;
     let mut x_pow2_sub = DenseMatrix::zeros(n, r)?;
     let mut x_scaled_sub = DenseMatrix::zeros(n, r)?;
     let mut scales_sub = Vec::with_capacity(r);
@@ -1098,12 +1111,11 @@ fn extract_basic_submatrix(
         for row in 0..n {
             let v = x.entry(row, orig_c);
             let v_pow2 = scale_pow2(v, -s.exp2);
-            x_sub.set_in_bounds(row, sub_c, v);
             x_pow2_sub.set_in_bounds(row, sub_c, v_pow2);
             x_scaled_sub.set_in_bounds(row, sub_c, v_pow2 * inv_norm);
         }
     }
-    Ok((x_sub, scales_sub, x_pow2_sub, x_scaled_sub))
+    Ok((scales_sub, x_pow2_sub, x_scaled_sub))
 }
 
 fn unscale_covariance(cov_scaled: &DenseMatrix, scales: &[ColScale]) -> Result<DenseMatrix, MathError> {

@@ -73,6 +73,7 @@
 
 - **Free.** No licence keys, subscriptions, or seats that expire when a grant ends. Install it on every lab computer and on your own laptop.
 - **Private.** Your data never leaves your computer. CurveBook works offline and makes no network connections ([privacy policy](https://curvebook.org/privacy.html)).
+- **Opinionated, and we show our work.** CurveBook takes positions on statistics, figure design, and the interface instead of offering every option equally. Every position states its reason and cites published evidence wherever it exists. Defaults stay visible, and you can usually depart from them.
 - **Verified.** Every statistical and fitting method cites its published source and is tested against reference datasets (including NIST StRD) and independent R and SciPy results.
 - **Live.** Tables, analyses, graphs, and layouts stay linked. Fix a typo in your data and every dependent result and figure updates.
 - **Compatible.** Open `.pzfx` and `.prism` files directly alongside `.csv`, `.tsv`, and `.xlsx`. Export figures as SVG, PDF, PNG, TIFF, or EMF.

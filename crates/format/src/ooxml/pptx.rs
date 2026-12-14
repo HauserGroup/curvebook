@@ -239,7 +239,7 @@ fn build_presentation_xml(slide_rel_ids: &[(u32, String)], slide_size: PptxSlide
     w.empty("a:defPPr", &[])?;
     w.end("p:defaultTextStyle")?;
     w.end("p:presentation")?;
-    Ok(w.into_bytes())
+    w.into_bytes()
 }
 
 fn build_slide_xml(
@@ -270,7 +270,7 @@ fn build_slide_xml(
     w.empty("a:masterClrMapping", &[])?;
     w.end("p:clrMapOvr")?;
     w.end("p:sld")?;
-    Ok(w.into_bytes())
+    w.into_bytes()
 }
 
 fn write_group_shape_header(w: &mut OoxmlXmlWriter) -> Result<(), FormatError> {
@@ -414,7 +414,7 @@ fn build_slide_master_xml() -> Result<Vec<u8>, FormatError> {
     w.empty("p:otherStyle", &[])?;
     w.end("p:txStyles")?;
     w.end("p:sldMaster")?;
-    Ok(w.into_bytes())
+    w.into_bytes()
 }
 
 fn build_slide_layout_xml() -> Result<Vec<u8>, FormatError> {
@@ -429,7 +429,7 @@ fn build_slide_layout_xml() -> Result<Vec<u8>, FormatError> {
     w.empty("a:masterClrMapping", &[])?;
     w.end("p:clrMapOvr")?;
     w.end("p:sldLayout")?;
-    Ok(w.into_bytes())
+    w.into_bytes()
 }
 
 fn build_theme_xml() -> Result<Vec<u8>, FormatError> {
@@ -443,7 +443,7 @@ fn build_theme_xml() -> Result<Vec<u8>, FormatError> {
     w.empty("a:objectDefaults", &[])?;
     w.empty("a:extraClrSchemeLst", &[])?;
     w.end("a:theme")?;
-    Ok(w.into_bytes())
+    w.into_bytes()
 }
 
 fn write_theme_color_scheme(w: &mut OoxmlXmlWriter) -> Result<(), FormatError> {
@@ -534,7 +534,7 @@ fn write_theme_format_scheme(w: &mut OoxmlXmlWriter) -> Result<(), FormatError> 
 fn build_pres_props_xml() -> Result<Vec<u8>, FormatError> {
     let mut w = OoxmlXmlWriter::new()?;
     w.empty("p:presentationPr", &[("xmlns:a", NS_A), ("xmlns:r", NS_R), ("xmlns:p", NS_P)])?;
-    Ok(w.into_bytes())
+    w.into_bytes()
 }
 
 fn build_view_props_xml() -> Result<Vec<u8>, FormatError> {
@@ -556,11 +556,11 @@ fn build_view_props_xml() -> Result<Vec<u8>, FormatError> {
     w.end("p:cSldViewPr")?;
     w.end("p:slideViewPr")?;
     w.end("p:viewPr")?;
-    Ok(w.into_bytes())
+    w.into_bytes()
 }
 
 fn build_table_styles_xml() -> Result<Vec<u8>, FormatError> {
     let mut w = OoxmlXmlWriter::new()?;
     w.empty("a:tblStyleLst", &[("xmlns:a", NS_A), ("def", "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}")])?;
-    Ok(w.into_bytes())
+    w.into_bytes()
 }

@@ -58,6 +58,14 @@ fn default_plate_source_value_column() -> String {
 }
 
 /// Interactive state for Plate Map (`96` / `384`-well) and Tidy Long Pivot import reshaping (`QOL-2` / `R17.7`).
+/// Severity/tone classification for [`ImportReshapeState::plate_status_message`] (`CB-926`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PlateStatusKind {
+    #[default]
+    Info,
+    Error,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ImportReshapeState {
     pub open: bool,
@@ -105,7 +113,7 @@ pub struct ImportReshapeState {
     #[serde(default)]
     pub plate_template_path: String,
     #[serde(default)]
-    pub plate_status_message: Option<String>,
+    pub plate_status_message: Option<(PlateStatusKind, String)>,
 }
 
 fn parse_plate_cell_token(tok: &str, preset: &LocalePreset) -> Result<Option<f64>, String> {

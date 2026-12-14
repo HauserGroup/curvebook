@@ -2,18 +2,17 @@
 
 use crate::modal_predicates::ControlEnablement;
 use curvebook_doc::{AnalysisKind, AnalysisSpec, TransformAnalysisSpec};
-use egui::{RichText, Ui};
+use egui::RichText;
 
 use super::super::form_ctx::FormCtx;
 use super::super::{PendingUiIntents, UiIntent};
 use super::helpers::{TransformModalCtx, modal_checkbox, modal_text_field};
 
-pub(super) fn render_prune_rows_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
+pub(super) fn render_prune_rows_body(form: &mut FormCtx<'_>, cx: &mut TransformModalCtx<'_>) {
     let app = cx.app;
     let from_edit = cx.from_edit;
-    let tokens = cx.tokens;
+    let tokens = form.tokens;
     let state = &mut *cx.state;
-    let meta = &mut *cx.meta;
     let intents = &mut *cx.intents;
     let mut draft_spec = app.canvas_dialogs.edit_params.draft.clone();
     let (every_k, mut avg_win) = match draft_spec.as_ref().map(|d| &d.kind) {
@@ -28,13 +27,13 @@ pub(super) fn render_prune_rows_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>
         }
     };
 
-    ui.label(RichText::new("Row Pruning Options:").strong().color(tokens.text_primary));
-    ui.horizontal(|row| {
-        row.label("Keep every K rows:");
+    form.ui.label(RichText::new("Row Pruning Options:").strong().color(tokens.text_primary));
+    form.horizontal(|row| {
+        row.ui.label("Keep every K rows:");
         let can_dec = every_k > 1;
         let minus =
-            row.add_enabled(can_dec, crate::egui_shell::ui_kit::egui_button(row, "-", crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
-        FormCtx::modal(row, tokens, meta).record_modal(&minus, "edit.transform.prune.every_k.minus", "button", "-", None, can_dec);
+            row.ui.add_enabled(can_dec, crate::egui_shell::ui_kit::egui_button(row.ui, "-", crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
+        row.record_modal(&minus, "edit.transform.prune.every_k.minus", "button", "-", None, can_dec);
         if minus.clicked() {
             let next_k = every_k.saturating_sub(1).max(1);
             state.transpose_prune.prune_every_k_rows = next_k;
@@ -45,7 +44,6 @@ pub(super) fn render_prune_rows_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>
 
         let k_edit = modal_text_field(
             row,
-            meta,
             "edit.transform.prune.every_k_rows",
             "Keep every K rows",
             &mut state.transpose_prune.prune_every_k_draft,
@@ -67,8 +65,8 @@ pub(super) fn render_prune_rows_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>
 
         let can_inc = every_k < 1000;
         let plus =
-            row.add_enabled(can_inc, crate::egui_shell::ui_kit::egui_button(row, "+", crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
-        FormCtx::modal(row, tokens, meta).record_modal(&plus, "edit.transform.prune.every_k.plus", "button", "+", None, can_inc);
+            row.ui.add_enabled(can_inc, crate::egui_shell::ui_kit::egui_button(row.ui, "+", crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
+        row.record_modal(&plus, "edit.transform.prune.every_k.plus", "button", "+", None, can_inc);
         if plus.clicked() {
             let next_k = (every_k + 1).min(1000);
             state.transpose_prune.prune_every_k_rows = next_k;
@@ -78,9 +76,9 @@ pub(super) fn render_prune_rows_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>
         }
     });
 
-    ui.add_space(4.0);
+    form.ui.add_space(4.0);
     let avg_chk =
-        modal_checkbox(ui, meta, "edit.transform.prune.average_window", "Average each K-row block", &mut avg_win, &ControlEnablement::enabled());
+        modal_checkbox(form, "edit.transform.prune.average_window", "Average each K-row block", &mut avg_win, &ControlEnablement::enabled());
     if avg_chk.changed() {
         state.transpose_prune.prune_average_window = avg_win;
         push_prune(state.transpose_prune.prune_every_k_rows.max(1), avg_win, &mut draft_spec, intents);

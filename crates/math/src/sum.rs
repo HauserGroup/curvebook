@@ -14,6 +14,7 @@
 
 use crate::SafeClamp;
 use crate::error::MathError;
+use crate::scale_pow2;
 
 /// Streaming Neumaier (improved Kahan-Babuska) compensated summation accumulator.
 #[derive(Debug, Clone, Copy, Default)]
@@ -137,22 +138,6 @@ fn pow2_scale_exp_for_max_abs(max_abs: f64) -> (i32, f64, f64) {
 fn pow2_scale_for_max_abs(max_abs: f64) -> (f64, f64) {
     let (_, scale, inv_scale) = pow2_scale_exp_for_max_abs(max_abs);
     (scale, inv_scale)
-}
-
-#[inline]
-fn ldexp_pow2(mut val: f64, mut exp: i32) -> f64 {
-    if val == 0.0 || !val.is_finite() || exp == 0 {
-        return val;
-    }
-    while exp > 1000 {
-        val *= 2.0_f64.powi(1000);
-        exp -= 1000;
-    }
-    while exp < -1000 {
-        val *= 2.0_f64.powi(-1000);
-        exp += 1000;
-    }
-    val * 2.0_f64.powi(exp)
 }
 
 fn max_deviation_and_scale_exp(values: &[f64], mean: f64, max_abs: f64) -> (i32, f64, f64, bool) {
@@ -387,7 +372,7 @@ pub fn covariance(x: &[f64], y: &[f64]) -> Result<f64, MathError> {
     let mx = mean(x)?;
     let my = mean(y)?;
     let (ex, ey, _, _, cross_s) = scaled_cross_sum(x, mx, y, my);
-    Ok(ldexp_pow2(cross_s / ((x.len() - 1) as f64), ex + ey))
+    Ok(scale_pow2(cross_s / ((x.len() - 1) as f64), ex + ey))
 }
 
 /// Compensated Pearson product-moment correlation coefficient `r` in `[-1, 1]`.

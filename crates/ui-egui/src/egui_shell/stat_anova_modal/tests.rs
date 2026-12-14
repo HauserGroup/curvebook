@@ -16,7 +16,7 @@ fn anova_modal_tabs_and_default_banner_resolve_cleanly() {
     assert_eq!(AnovaModalTab::from_slug("assumptions"), Some(AnovaModalTab::AssumptionsAndTest));
     assert_eq!(AnovaModalTab::from_slug("repeated_measures"), Some(AnovaModalTab::AssumptionsAndTest));
     let state = AnovaModalEguiState::default();
-    assert_eq!(state.confidence_percent_draft, 95.0);
+    assert_eq!(state.active_tab, AnovaModalTab::ExperimentalDesign);
     let app = UiApp::new();
     assert!(resolve_one_way_anova_banner(&app).contains("ANOVA"));
 }

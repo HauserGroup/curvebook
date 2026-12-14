@@ -12,7 +12,7 @@ use curvebook_doc::{
 use curvebook_math::dist::student_t_two_sided_isf;
 use curvebook_math::sum::SummaryMoments;
 use curvebook_math::{AxisScale, ConfidenceLevel};
-use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerStyle, Rgba8};
+use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_stats::column::exact_binomial_median_ci;
 use curvebook_stats::common::{quantile_sorted, quartiles_hinge, sorted_finite};
 use curvebook_text::{ExportTypography, LocaleNumberPolicy, RichText, SpanWeight, format_axis_tick, measure_text_pt_with_typography, parse_markup};
@@ -26,7 +26,7 @@ const Y2_TITLE_OFFSET_PT: f64 = 34.0;
 use crate::scales::{
     AdditionalXTickLayout, AdditionalYTickLayout, AxisOrientation, DEFAULT_GRID_COLOR, ResolvedAdditionalTick, ResolvedAxis, ResolvedSegment,
     compute_additional_ticks_for_segments, compute_segment_major_ticks_with_labels, emit_additional_tick_gridline_segments,
-    emit_additional_x_tick_primitives, emit_additional_y_tick_primitives, resolve_exact_domain_with_warnings, tick_span_offsets,
+    emit_additional_x_tick_primitives, emit_additional_y_tick_primitives, tick_span_offsets,
 };
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, FillPaint, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive,
@@ -36,8 +36,7 @@ use crate::scene::{
 /// Complete multi-segment horizontal or vertical axis layout backed by `scales::ResolvedAxis`.
 #[derive(Debug, Clone)]
 pub(crate) struct SegmentedAxis {
-    pub segments: Vec<ResolvedSegment>,
-    pub is_horizontal: bool,
+    pub resolved: ResolvedAxis,
     pub break_ornament: BreakOrnament,
     pub tick_format: TickLabelFormat,
     pub tick_angle_deg: f64,
@@ -47,9 +46,31 @@ pub(crate) struct SegmentedAxis {
     pub warnings: Vec<ChartWarning>,
 }
 
+impl std::ops::Deref for SegmentedAxis {
+    type Target = ResolvedAxis;
+
+    fn deref(&self) -> &Self::Target {
+        &self.resolved
+    }
+}
+
 impl SegmentedAxis {
+    fn from_resolved(spec: &AxisSpec, resolved: ResolvedAxis, warnings: Vec<ChartWarning>) -> Self {
+        Self {
+            resolved,
+            break_ornament: spec.break_ornament,
+            tick_format: spec.tick_format,
+            tick_angle_deg: spec.tick_angle_deg,
+            tick_direction: spec.tick_direction,
+            show_tick_labels: spec.show_tick_labels,
+            stroke_width_pt: if spec.stroke_width_pt > 0.0 { spec.stroke_width_pt } else { 1.0 },
+            warnings,
+        }
+    }
+
     pub(crate) fn build(
         spec: &AxisSpec,
+        orientation: AxisOrientation,
         span_start: f64,
         span_end: f64,
         data_values: &[f64],
@@ -57,7 +78,6 @@ impl SegmentedAxis {
         top_headroom_frac: f64,
     ) -> Self {
         let mut warnings = Vec::new();
-        let orientation = if span_end < span_start { AxisOrientation::Vertical } else { AxisOrientation::Horizontal };
         let resolved = ResolvedAxis::resolve_from_samples(
             spec,
             orientation,
@@ -67,55 +87,13 @@ impl SegmentedAxis {
             top_headroom_frac,
             &mut warnings,
         );
-        Self {
-            segments: resolved.segments,
-            is_horizontal: orientation == AxisOrientation::Horizontal,
-            break_ornament: spec.break_ornament,
-            tick_format: spec.tick_format,
-            tick_angle_deg: spec.tick_angle_deg,
-            tick_direction: spec.tick_direction,
-            show_tick_labels: spec.show_tick_labels,
-            stroke_width_pt: if spec.stroke_width_pt > 0.0 { spec.stroke_width_pt } else { 1.0 },
-            warnings,
-        }
+        Self::from_resolved(spec, resolved, warnings)
     }
 
-    pub(crate) fn build_exact(spec: &AxisSpec, span_start: f64, span_end: f64, exact_bounds: (f64, f64)) -> Self {
+    pub(crate) fn build_exact(spec: &AxisSpec, orientation: AxisOrientation, span_start: f64, span_end: f64, exact_bounds: (f64, f64)) -> Self {
         let mut warnings = Vec::new();
-        let orientation = if span_end < span_start { AxisOrientation::Vertical } else { AxisOrientation::Horizontal };
-        let segments = if spec.segments.len() <= 1 {
-            let (domain_min, domain_max) = resolve_exact_domain_with_warnings(spec, exact_bounds.0, exact_bounds.1, &mut warnings);
-            let seg = spec.segments.first();
-            vec![ResolvedSegment {
-                segment_index: 0,
-                domain_min,
-                domain_max,
-                scale: seg.map_or(AxisScale::Linear, |s| s.scale),
-                length_fraction: 1.0,
-                span_start_pt: span_start,
-                span_end_pt: span_end,
-                major_tick_interval: seg.and_then(|s| s.major_tick_interval),
-                minor_ticks_per_interval: seg.map_or(0, |s| s.minor_ticks_per_interval),
-                auto_log_minor_ticks: seg.is_none_or(|s| s.auto_log_minor_ticks),
-            }]
-        } else {
-            let plot_rect = match orientation {
-                AxisOrientation::Horizontal => RectPt::new(span_start, 0.0, (span_end - span_start).abs(), 100.0),
-                AxisOrientation::Vertical => RectPt::new(0.0, span_end, 100.0, (span_start - span_end).abs()),
-            };
-            ResolvedAxis::resolve(spec, orientation, plot_rect, Some(exact_bounds), &mut warnings).segments
-        };
-        Self {
-            segments,
-            is_horizontal: orientation == AxisOrientation::Horizontal,
-            break_ornament: spec.break_ornament,
-            tick_format: spec.tick_format,
-            tick_angle_deg: spec.tick_angle_deg,
-            tick_direction: spec.tick_direction,
-            show_tick_labels: spec.show_tick_labels,
-            stroke_width_pt: if spec.stroke_width_pt > 0.0 { spec.stroke_width_pt } else { 1.0 },
-            warnings,
-        }
+        let resolved = ResolvedAxis::resolve_exact(spec, orientation, (span_start, span_end), exact_bounds, &mut warnings);
+        Self::from_resolved(spec, resolved, warnings)
     }
 
     pub(crate) fn preview_tick_labels(&self, policy: &LocaleNumberPolicy, typography: &ExportTypography) -> Vec<String> {
@@ -124,10 +102,11 @@ impl SegmentedAxis {
         }
         let mut dummy = Vec::new();
         let mut out = Vec::new();
-        for seg in &self.segments {
+        let is_horizontal = self.resolved.orientation == AxisOrientation::Horizontal;
+        for seg in &self.resolved.segments {
             let (majors, _) = compute_segment_major_ticks_with_labels(
                 seg,
-                self.is_horizontal,
+                is_horizontal,
                 self.tick_angle_deg,
                 self.tick_format,
                 policy,
@@ -143,61 +122,11 @@ impl SegmentedAxis {
     }
 
     pub(crate) fn map_value(&self, value: f64) -> Option<(usize, f64)> {
-        for seg in &self.segments {
-            if let Some(pt) = seg.map_strict(value) {
-                return Some((seg.segment_index, pt));
-            }
-        }
-        None
+        self.resolved.map_strict_value(value)
     }
 
     pub(crate) fn map_clamped_to_nearest(&self, value: f64) -> (usize, f64, bool) {
-        if let Some((idx, pt)) = self.map_value(value) {
-            return (idx, pt, false);
-        }
-        if value.is_nan() {
-            let first = self.segments.first();
-            return (first.map_or(0, |s| s.segment_index), first.map_or(0.0, |s| s.span_start_pt), true);
-        }
-        if value.is_infinite() {
-            // ±Inf clamps to the outermost segment end on that side.
-            let want_high = value > 0.0;
-            let pick = self.segments.iter().max_by(|a, b| {
-                let key = |s: &ResolvedSegment| if want_high { s.domain_min.max(s.domain_max) } else { -s.domain_min.min(s.domain_max) };
-                key(a).total_cmp(&key(b))
-            });
-            return match pick {
-                Some(seg) => {
-                    let bound = if want_high { seg.domain_min.max(seg.domain_max) } else { seg.domain_min.min(seg.domain_max) };
-                    let (pt, _) = seg.map_clamped(bound);
-                    (seg.segment_index, pt, true)
-                }
-                None => (0, 0.0, true),
-            };
-        }
-        let mut best_idx = 0;
-        let mut best_dist = f64::INFINITY;
-        for seg in &self.segments {
-            let seg_lo = seg.domain_min.min(seg.domain_max);
-            let seg_hi = seg.domain_min.max(seg.domain_max);
-            let d = if value < seg_lo {
-                (seg_lo - value).abs()
-            } else if value > seg_hi {
-                (value - seg_hi).abs()
-            } else {
-                0.0
-            };
-            if d < best_dist {
-                best_dist = d;
-                best_idx = seg.segment_index;
-            }
-        }
-        if let Some(seg) = self.segments.get(best_idx) {
-            let (pt, clipped) = seg.map_clamped(value);
-            (best_idx, pt, clipped)
-        } else {
-            (0, 0.0, true)
-        }
+        self.resolved.map_clamped_to_nearest(value)
     }
 }
 
@@ -398,28 +327,14 @@ pub(crate) fn configure_plot_rect_for_y_ticks_with_bottom(
         (a, b) => a.or(b),
     };
 
-    let mut expanded_spec = graph.spec.clone();
-    // The preview already filters ordinary labels. Explicit ticks are painted independently.
-    expanded_spec.y_axis.show_tick_labels = true;
-    if let Some(d) = doc
-        && has_y_title
-    {
+    let expanded_y_title = doc.filter(|_| has_y_title).map(|d| {
         let info_id = primary_info_sheet_id(d, &graph.spec.primary_source_sheet_id);
-        expanded_spec.y_axis.title = crate::scales::resolve_template_hooks_with_info(&graph.spec.y_axis.title, d, info_id);
-    }
-    let _ = crate::survival_cat::update_plot_rect_for_labels(
-        scene,
-        &expanded_spec,
-        y_ticks,
-        crate::survival_cat::PlotMarginConfig {
-            extra_top_pt: top_bracket_extra_pt,
-            has_legend: right_gutter_w.is_some(),
-            legend_box_width_pt: right_gutter_w,
-            ..crate::survival_cat::PlotMarginConfig::default()
-        },
-        typography,
-    );
-    let measured_left = scene.plot_rect_pt.x;
+        crate::scales::resolve_template_hooks_with_info(&graph.spec.y_axis.title, d, info_id)
+    });
+    // The preview already filters ordinary labels. Explicit ticks are painted independently.
+    let (measured_left_base, _) =
+        crate::cartesian::compute_y_left_margin_pt(&graph.spec, y_ticks, expanded_y_title.as_deref(), true, false, typography);
+    let measured_left = measured_left_base.min(w * 0.48);
 
     let left_base: f64 = if has_y_title { 56.0 } else { 42.0 };
     let has_right_y2 = has_y2 || y2_title_len > 0;
@@ -430,7 +345,7 @@ pub(crate) fn configure_plot_rect_for_y_ticks_with_bottom(
         (false, None) => 20.0,
     };
     let top_base: f64 = if has_title { 32.0 } else { 18.0 } + top_bracket_extra_pt.max(0.0);
-    let rot_extra: f64 = if graph.spec.x_axis.tick_angle_deg.abs() > 15.0 { 16.0 } else { 0.0 };
+    let rot_extra: f64 = if graph.spec.x_axis.tick_angle_deg.abs() > crate::cartesian::ROTATED_X_TICK_ANGLE_THRESHOLD_DEG { 16.0 } else { 0.0 };
     let x_axis_h: f64 = if has_x_title { 44.0 } else { 28.0 } + rot_extra + extra_bottom_pt.max(0.0);
 
     let left = measured_left.max(left_base.min(w * 0.28)).min(w * 0.48);
@@ -1051,7 +966,7 @@ pub(crate) fn render_cartesian_chrome_full(
     }
     if !suppression.suppress_y_title && !graph.spec.y_axis.title.trim().is_empty() {
         let rich = expand_doc_text(&graph.spec.y_axis.title, doc, info_id);
-        let (title_left_ext, title_right_ext) = crate::survival_cat::y_title_horizontal_extents_pt(&rich, style.axis_title_pt, typography);
+        let (title_left_ext, title_right_ext) = crate::cartesian::y_title_horizontal_extents_pt(&rich, style.axis_title_pt, typography);
         let base_x: f64 = if axes.cat_y.is_some() { 11.0 } else { 14.0 };
         let min_x = (title_left_ext + 3.0).min(r.x * 0.5);
         let max_x = (r.x - title_right_ext - 2.0).max(min_x);
@@ -1474,49 +1389,12 @@ pub(crate) fn format_point_value(value: f64) -> String {
     format_axis_tick(value, AxisScale::Linear, &LocaleNumberPolicy::default())
 }
 
-/// Legend entry rendered by shared legend emitter.
-#[derive(Debug, Clone)]
-pub(crate) struct LegendItem {
-    pub label: String,
-    pub marker: Option<MarkerStyle>,
-    pub line_color: Option<Rgba8>,
-    pub line_dash: LineDashStyle,
-    pub swatch_fill: Option<Rgba8>,
-    pub swatch_border: Option<Rgba8>,
-}
-
-fn legend_item_to_entry(it: &LegendItem) -> crate::scales::LegendEntry {
-    if let Some(fill) = it.swatch_fill {
-        crate::scales::LegendEntry {
-            label: it.label.clone(),
-            swatch_color: fill,
-            stroke_color: it.swatch_border.or(it.line_color),
-            marker_shape: it.marker.map(|m| m.shape),
-            marker_fill_mode: it.marker.map_or(MarkerFillMode::Filled, |m| m.fill_mode),
-            dash_style: None,
-            is_box_swatch: true,
-        }
-    } else {
-        let swatch_color = it.marker.map_or_else(|| it.line_color.unwrap_or(Rgba8::BLACK), |m| m.fill_color);
-        let stroke_color = it.line_color.or_else(|| it.marker.map(|m| m.stroke_color));
-        crate::scales::LegendEntry {
-            label: it.label.clone(),
-            swatch_color,
-            stroke_color,
-            marker_shape: it.marker.map(|m| m.shape),
-            marker_fill_mode: it.marker.map_or(MarkerFillMode::Filled, |m| m.fill_mode),
-            dash_style: it.line_color.map(|_| it.line_dash),
-            is_box_swatch: false,
-        }
-    }
-}
-
 /// Emit `LegendSpec` and `GraphAnnotation` items via shared `scales` helpers.
 pub(crate) fn render_legend_and_annotations(
     scene: &mut ChartScene,
     graph: &GraphSheet,
     doc: &ProjectDocument,
-    legend_items: &[LegendItem],
+    legend_items: &[crate::scales::LegendEntry],
     typography: &ExportTypography,
 ) -> Result<(), ChartError> {
     let _ = render_legend_and_annotations_with_offset(scene, graph, doc, legend_items, 0.0, typography)?;
@@ -1527,7 +1405,7 @@ pub(crate) fn render_legend_and_annotations_with_offset(
     scene: &mut ChartScene,
     graph: &GraphSheet,
     doc: &ProjectDocument,
-    legend_items: &[LegendItem],
+    legend_items: &[crate::scales::LegendEntry],
     outside_right_offset_pt: f64,
     typography: &ExportTypography,
 ) -> Result<Option<RectPt>, ChartError> {
@@ -1537,7 +1415,6 @@ pub(crate) fn render_legend_and_annotations_with_offset(
     crate::scales::render_annotations_with_budget(&graph.spec.annotations, doc, info_id, &style, &mut budget, scene, typography)?;
     let mut legend_bounds = None;
     if graph.spec.legend.visible && !legend_items.is_empty() {
-        let entries: Vec<crate::scales::LegendEntry> = legend_items.iter().map(legend_item_to_entry).collect();
         let has_right_y2 = graph.spec.y2_axis.is_some()
             || graph.spec.series.iter().any(|s| s.bind_to_right_y2)
             || matches!(graph.spec.frame_preset, FramePreset::DualYSecondaryRight);
@@ -1547,7 +1424,7 @@ pub(crate) fn render_legend_and_annotations_with_offset(
         let below_axis_offset_pt = (if has_x_title { 38.0 } else { 22.0 }) + rot_extra;
         legend_bounds = crate::scales::render_legend_with_placement(
             &graph.spec.legend,
-            &entries,
+            legend_items,
             doc,
             info_id,
             crate::scales::LegendPlacement {
@@ -1592,7 +1469,7 @@ fn embedded_table_rich(text: &str, bold: bool) -> RichText {
     rich
 }
 
-fn resolve_embedded_grid(scene: &mut ChartScene, doc: &ProjectDocument, spec: &EmbeddedTableDrawSpec<'_>) -> Option<crate::survival_cat::SheetGrid> {
+fn resolve_embedded_grid(scene: &mut ChartScene, doc: &ProjectDocument, spec: &EmbeddedTableDrawSpec<'_>) -> Option<crate::cartesian::SheetGrid> {
     if let Some(res) = doc.result_sheet(spec.sheet_id) {
         if matches!(res.status, ResultStatus::Failed { .. }) {
             scene
@@ -1627,14 +1504,14 @@ fn resolve_embedded_grid(scene: &mut ChartScene, doc: &ProjectDocument, spec: &E
         if let Some(t) = tab {
             let sig_figs = res.analysis.kind.output_significant_digits();
             let rows =
-                t.rows.iter().map(|r| r.iter().map(|cell| crate::survival_cat::format_result_cell_with_sig_figs(cell, sig_figs)).collect()).collect();
-            return Some(crate::survival_cat::SheetGrid { headers: t.column_headers.clone(), row_labels: t.row_labels.clone(), rows });
+                t.rows.iter().map(|r| r.iter().map(|cell| crate::cartesian::format_result_cell_with_sig_figs(cell, sig_figs)).collect()).collect();
+            return Some(crate::cartesian::SheetGrid { headers: t.column_headers.clone(), row_labels: t.row_labels.clone(), rows });
         }
         if !res.scalars.is_empty() {
-            return crate::survival_cat::extract_sheet_grid(doc, spec.sheet_id, spec.tab_id);
+            return crate::cartesian::extract_sheet_grid(doc, spec.sheet_id, spec.tab_id);
         }
     }
-    if let Some(grid) = crate::survival_cat::extract_sheet_grid(doc, spec.sheet_id, spec.tab_id) {
+    if let Some(grid) = crate::cartesian::extract_sheet_grid(doc, spec.sheet_id, spec.tab_id) {
         return Some(grid);
     }
     scene.warnings.push(ChartWarning::new(spec.missing_warning_code, format!("referenced table sheet '{}' not found", spec.sheet_id)));
@@ -1651,7 +1528,7 @@ struct PreparedEmbeddedGrid {
     total_vis_cols: usize,
 }
 
-fn prepare_embedded_table_grid(grid: &crate::survival_cat::SheetGrid, spec: &EmbeddedTableDrawSpec<'_>) -> PreparedEmbeddedGrid {
+fn prepare_embedded_table_grid(grid: &crate::cartesian::SheetGrid, spec: &EmbeddedTableDrawSpec<'_>) -> PreparedEmbeddedGrid {
     let row_indices: Vec<usize> = match spec.selected_rows {
         Some(rs) => rs.iter().copied().filter(|&r| r < grid.rows.len()).collect(),
         None => (0..grid.rows.len()).collect(),
@@ -1972,7 +1849,13 @@ mod tests {
 
     #[test]
     fn issue_cb923_map_clamped_to_nearest_handles_non_finite() {
-        let axis = super::SegmentedAxis::build_exact(&curvebook_doc::AxisSpec::linear("X"), 0.0, 100.0, (0.0, 10.0));
+        let axis = super::SegmentedAxis::build_exact(
+            &curvebook_doc::AxisSpec::linear("X"),
+            crate::scales::AxisOrientation::Horizontal,
+            0.0,
+            100.0,
+            (0.0, 10.0),
+        );
         let (_, lo_pt, lo_clip) = axis.map_clamped_to_nearest(f64::NEG_INFINITY);
         let (_, hi_pt, hi_clip) = axis.map_clamped_to_nearest(f64::INFINITY);
         assert!(lo_clip && hi_clip);

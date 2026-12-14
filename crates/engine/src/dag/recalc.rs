@@ -50,74 +50,38 @@ pub(super) fn recalculate_project_scoped(
         doc.data_sheets.iter().any(|ds| in_scope(&ds.id) && !ds.frozen && (!ds.linked_regions.is_empty() || data_sheet_has_calculated_variables(ds)));
     let multi_result_cancellable = cancelled.is_some() && doc.result_sheets.iter().filter(|rs| in_scope(&rs.id)).take(2).count() > 1;
 
-    if !has_fallible_dirty_ds && (caller_handles_rollback || !multi_result_cancellable) {
-        let mut report = RecalcReport { evaluated_order: order.clone(), ..RecalcReport::default() };
-        let mut mutated_upstream: HashSet<SheetId> = HashSet::new();
-        let mut stale_upstream: HashSet<SheetId> =
-            doc.data_sheets.iter().filter(|ds| data_sheet_has_stale_cached_links(ds)).map(|ds| ds.id.clone()).collect();
-        for sheet_id in order {
-            check_recalc_cancelled(cancelled)?;
-            if !in_scope(&sheet_id) {
-                continue;
-            }
-            if let Some(ds) = doc.data_sheet(&sheet_id) {
-                if ds.frozen {
-                    report.skipped_frozen_sheets.push(sheet_id);
-                }
-            } else if let Some(res_idx) = doc.result_sheets.iter().position(|s| s.id == sheet_id) {
-                let before_rs = imported_direct_sources.contains(&sheet_id).then(|| doc.result_sheets.get(res_idx).cloned()).flatten();
-                match recompute_result_sheet(doc, res_idx, upstream_edit_closure.as_ref(), &mutated_upstream, &stale_upstream, cancelled)? {
-                    RecomputeOutcome::Updated => {
-                        let changed = before_rs.as_ref().is_some_and(|prev| doc.result_sheets.get(res_idx) != Some(prev));
-                        if changed {
-                            mutated_upstream.insert(sheet_id.clone());
-                        }
-                        report.updated_result_sheets.push(sheet_id);
-                    }
-                    RecomputeOutcome::Unchanged => {}
-                    RecomputeOutcome::Stale => {
-                        stale_upstream.insert(sheet_id);
-                    }
-                    RecomputeOutcome::Failed => {
-                        let changed = before_rs.as_ref().is_some_and(|prev| doc.result_sheets.get(res_idx) != Some(prev));
-                        if changed {
-                            mutated_upstream.insert(sheet_id.clone());
-                        }
-                        report.failed_result_sheets.push(sheet_id);
-                    }
-                }
-            } else if doc.graph_sheets.iter().any(|g| g.id == sheet_id) {
-                report.preserved_graph_sheets.push(sheet_id);
-            }
-        }
-        crate::cmd::helpers::prune_out_of_bounds_point_overrides(doc);
-        return Ok((report, 0));
-    }
-
-    let run_fallible_pass = |working: &mut ProjectDocument| -> Result<(RecalcReport, usize), EngineError> {
+    let run_pass = |working: &mut ProjectDocument, allow_fallible_ds: bool| -> Result<(RecalcReport, usize), EngineError> {
         let mut report = RecalcReport { evaluated_order: order.clone(), ..RecalcReport::default() };
         let mut refreshed_links = 0usize;
         let mut mutated_upstream: HashSet<SheetId> = HashSet::new();
-        let mut stale_upstream: HashSet<SheetId> = HashSet::new();
+        let mut stale_upstream: HashSet<SheetId> = if allow_fallible_ds {
+            HashSet::new()
+        } else {
+            working.data_sheets.iter().filter(|ds| data_sheet_has_stale_cached_links(ds)).map(|ds| ds.id.clone()).collect()
+        };
         let mut formula_budget = FormulaEvalBudget::new(MAX_FORMULA_ROW_OPS.saturating_mul(2), MAX_PROJECT_CELL_TEXT_BYTES / 2);
 
         for sheet_id in &order {
             check_recalc_cancelled(cancelled)?;
             if !in_scope(sheet_id) {
-                if working.data_sheet(sheet_id).is_some_and(data_sheet_has_stale_cached_links) {
+                if allow_fallible_ds && working.data_sheet(sheet_id).is_some_and(data_sheet_has_stale_cached_links) {
                     stale_upstream.insert(sheet_id.clone());
                 }
                 continue;
             }
             if let Some(ds_idx) = working.data_sheets.iter().position(|s| s.id == *sheet_id) {
-                let before_archetype =
-                    imported_direct_sources.contains(sheet_id).then(|| working.data_sheets.get(ds_idx).map(|ds| ds.archetype.clone())).flatten();
-                let refreshed =
-                    evaluate_data_sheet_node(working, ds_idx, &mut report, &mut stale_upstream, external_links, cancelled, &mut formula_budget)?;
-                refreshed_links = refreshed_links.saturating_add(refreshed);
-                let changed = working.data_sheets.get(ds_idx).zip(before_archetype.as_ref()).is_some_and(|(ds, prev)| ds.archetype != *prev);
-                if changed {
-                    mutated_upstream.insert(sheet_id.clone());
+                if allow_fallible_ds {
+                    let before_archetype =
+                        imported_direct_sources.contains(sheet_id).then(|| working.data_sheets.get(ds_idx).map(|ds| ds.archetype.clone())).flatten();
+                    let refreshed =
+                        evaluate_data_sheet_node(working, ds_idx, &mut report, &mut stale_upstream, external_links, cancelled, &mut formula_budget)?;
+                    refreshed_links = refreshed_links.saturating_add(refreshed);
+                    let changed = working.data_sheets.get(ds_idx).zip(before_archetype.as_ref()).is_some_and(|(ds, prev)| ds.archetype != *prev);
+                    if changed {
+                        mutated_upstream.insert(sheet_id.clone());
+                    }
+                } else if working.data_sheets.get(ds_idx).is_some_and(|ds| ds.frozen) {
+                    report.skipped_frozen_sheets.push(sheet_id.clone());
                 }
             } else if let Some(res_idx) = working.result_sheets.iter().position(|s| s.id == *sheet_id) {
                 let before_rs = imported_direct_sources.contains(sheet_id).then(|| working.result_sheets.get(res_idx).cloned()).flatten();
@@ -146,13 +110,19 @@ pub(super) fn recalculate_project_scoped(
             }
         }
 
-        working.total_cell_text_bytes()?;
+        if allow_fallible_ds {
+            working.total_cell_text_bytes()?;
+        }
         crate::cmd::helpers::prune_out_of_bounds_point_overrides(working);
         Ok((report, refreshed_links))
     };
 
+    if !has_fallible_dirty_ds && (caller_handles_rollback || !multi_result_cancellable) {
+        return run_pass(doc, false);
+    }
+
     if caller_handles_rollback {
-        return run_fallible_pass(doc);
+        return run_pass(doc, true);
     }
 
     let saved_checkpoints = std::mem::take(&mut doc.checkpoints);
@@ -160,7 +130,7 @@ pub(super) fn recalculate_project_scoped(
     let mut working = doc.clone();
     doc.checkpoints = saved_checkpoints;
     doc.image_assets = saved_assets;
-    let (report, refreshed_links) = run_fallible_pass(&mut working)?;
+    let (report, refreshed_links) = run_pass(&mut working, true)?;
     working.checkpoints = std::mem::take(&mut doc.checkpoints);
     working.image_assets = std::mem::take(&mut doc.image_assets);
     *doc = working;
@@ -624,18 +594,7 @@ fn recompute_result_sheet(
                     return Ok(RecomputeOutcome::Failed);
                 };
                 if validate_result_sheet_finite(&computed, &target.id).is_ok() {
-                    std::mem::swap(&mut computed.id, &mut target.id);
-                    std::mem::swap(&mut computed.analysis, &mut target.analysis);
-                    std::mem::swap(&mut computed.provenance, &mut target.provenance);
-                    std::mem::swap(&mut computed.origin, &mut target.origin);
-                    std::mem::swap(&mut computed.floating_notes, &mut target.floating_notes);
-                    std::mem::swap(&mut computed.color_tag, &mut target.color_tag);
-                    if !computed.analysis.show_significance_stars
-                        && !matches!(computed.analysis.kind, AnalysisKind::ImportedSnapshot(_))
-                        && !computed.is_imported()
-                    {
-                        clear_pvalue_stars(&mut computed);
-                    }
+                    preserve_result_sheet_metadata(&mut computed, target);
                     *target = computed;
                 } else {
                     clear_failed_result_sheet(target, code, message);
@@ -663,18 +622,7 @@ fn recompute_result_sheet(
             let Some(target) = doc.result_sheets.get_mut(res_idx) else {
                 return Ok(RecomputeOutcome::Failed);
             };
-            std::mem::swap(&mut computed.id, &mut target.id);
-            std::mem::swap(&mut computed.analysis, &mut target.analysis);
-            std::mem::swap(&mut computed.provenance, &mut target.provenance);
-            std::mem::swap(&mut computed.origin, &mut target.origin);
-            std::mem::swap(&mut computed.floating_notes, &mut target.floating_notes);
-            std::mem::swap(&mut computed.color_tag, &mut target.color_tag);
-            if !computed.analysis.show_significance_stars
-                && !matches!(computed.analysis.kind, AnalysisKind::ImportedSnapshot(_))
-                && !computed.is_imported()
-            {
-                clear_pvalue_stars(&mut computed);
-            }
+            preserve_result_sheet_metadata(&mut computed, target);
             if let AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::CoxProportionalHazards { tie_method, .. }) = &computed.analysis.kind {
                 let (tie_label, tie_desc) = match tie_method {
                     curvebook_doc::CoxTieMethod::Efron => ("Efron", "Efron approximation"),
@@ -704,6 +652,18 @@ fn recompute_result_sheet(
             }
             Ok(RecomputeOutcome::Failed)
         }
+    }
+}
+
+fn preserve_result_sheet_metadata(computed: &mut ResultSheet, target: &mut ResultSheet) {
+    std::mem::swap(&mut computed.id, &mut target.id);
+    std::mem::swap(&mut computed.analysis, &mut target.analysis);
+    std::mem::swap(&mut computed.provenance, &mut target.provenance);
+    std::mem::swap(&mut computed.origin, &mut target.origin);
+    std::mem::swap(&mut computed.floating_notes, &mut target.floating_notes);
+    std::mem::swap(&mut computed.color_tag, &mut target.color_tag);
+    if !computed.analysis.show_significance_stars && !matches!(computed.analysis.kind, AnalysisKind::ImportedSnapshot(_)) && !computed.is_imported() {
+        clear_pvalue_stars(computed);
     }
 }
 

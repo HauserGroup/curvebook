@@ -20,7 +20,7 @@ use crate::import_state::{ImportState, canonical_encoding_id, encoding_display_l
 use super::form_ctx::FormCtx;
 use super::inspect_bridge::ModalCaptureReport;
 use super::ui_kit::{ModalShellSpec, show_modal_shell};
-use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
+use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 pub(crate) use plate_reshape::default_plate_roles;
 
@@ -266,14 +266,14 @@ pub struct ImportWizardEguiState {
     pub tidy: TidyReshapeDraft,
 }
 
-pub(super) struct ImportModalCtx<'a> {
+pub(super) struct ImportModalCtx<'a, 'm> {
     pub(super) app: &'a UiApp,
-    pub(super) state: &'a mut ImportWizardEguiState,
+    pub(super) state: &'m mut ImportWizardEguiState,
     pub(super) wiz: Cow<'a, ImportState>,
     pub(super) wiz_dirty: bool,
     pub(super) tokens: &'a Tokens,
-    pub(super) meta: &'a mut FrameInspectMeta,
-    pub(super) intents: &'a mut PendingUiIntents,
+    pub(super) meta: &'m mut FrameInspectMeta,
+    pub(super) intents: &'m mut PendingUiIntents,
 }
 
 /// Number of cache-miss preview builds recorded on `ctx` for the Import Wizard (`CB-326`).
@@ -369,10 +369,14 @@ pub fn render_import_or_convert_modal(
             } else {
                 wizard_stages::render_five_stage_wizard_body(ui, &mut modal_cx, inner_w, dlg_h - 88.0);
             }
-
-            ui.add_space(6.0);
-            widgets::divider(ui);
-            ui.add_space(4.0);
+            *wiz_dirty_ref = modal_cx.wiz_dirty;
+            *wiz_opt = Some(modal_cx.wiz);
+        },
+        |ui, meta, (state, wiz_opt, wiz_dirty_ref, intents)| {
+            let Some(wiz) = wiz_opt.take() else {
+                return;
+            };
+            let mut modal_cx = ImportModalCtx { app, state, wiz, wiz_dirty: *wiz_dirty_ref, tokens, meta, intents };
             render_wizard_footer(ui, &mut modal_cx, is_wizard, is_reshape);
             if !wants_kb_before
                 && !ctx.egui_wants_keyboard_input()
@@ -396,7 +400,6 @@ pub fn render_import_or_convert_modal(
                 modal_cx.intents.push(UiIntent::UpdateImportWizard(Box::new(modal_cx.wiz.into_owned())));
             }
         },
-        |_, _, _| {},
     );
 
     if !is_wizard {
@@ -519,7 +522,7 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
     (wiz, wiz_dirty)
 }
 
-fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, is_wizard: bool, is_reshape: bool) {
+fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, is_wizard: bool, is_reshape: bool) {
     let tokens = cx.tokens;
     ui.horizontal(|footer| {
         if is_reshape {

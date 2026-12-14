@@ -17,12 +17,12 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, rgba8_to_color32, wi
 use crate::i18n::{format_localized_draft_f64, tr};
 
 use super::super::helpers::{
-    StudioChipOption, StudioChipSpec, StudioCtx, StudioEditCtx, StudioRangeFieldSpec, StudioRangePairSpec, StudioSegmentedOption, StudioSpinnerKind,
-    StudioSpinnerRowSpec, StudioSwitchPatchSpec, parse_studio_range_pair, studio_chip, studio_chip_wrap_row, studio_range_pair_inputs,
-    studio_segmented_patch_row, studio_spec_spinner_row, studio_switch_patch_row,
+    StudioChipOption, StudioChipSpec, StudioCtx, StudioDropdownOption, StudioEditCtx, StudioMenuPatchSpec, StudioRangeFieldSpec, StudioRangePairSpec,
+    StudioSegmentedOption, StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec, parse_studio_range_pair, studio_action_grid, studio_chip,
+    studio_menu_patch_row, studio_range_pair_inputs, studio_segmented_patch_row, studio_spec_spinner_row, studio_switch_patch_row,
 };
 use super::super::{TrailingStudioContext, TrailingStudioEguiState, clamp_mv_max_radius_pt};
-use super::InspectorMvOorPolicy;
+use super::{GraphInspectorPopup, InspectorMvOorPolicy};
 
 fn colormap_label(locale: &str, cmap: ColormapId) -> &'static str {
     match cmap {
@@ -130,28 +130,38 @@ pub(super) fn render_heatmap_advanced(
 
     widgets::subheader_name(ui, tr(locale, "inspector.heatmap.color_mapping"));
     let cmap_tip = tr(locale, "studio.tip.heatmap_colormap");
-    for (group_key, group_cmaps) in [
-        ("inspector.colormap.group_sequential", ColormapId::SEQUENTIAL.as_slice()),
-        ("inspector.colormap.group_diverging", ColormapId::DIVERGING.as_slice()),
-    ] {
-        ui.label(egui::RichText::new(tr(locale, group_key)).size(tokens.metrics.font_ui_section_pt).color(tokens.text_muted));
-        let wids: Vec<String> = group_cmaps.iter().map(|cmap| format!("inspector.graph.heatmap.cmap.{cmap:?}")).collect();
-        studio_chip_wrap_row(
-            ui,
-            &mut StudioCtx::new(tokens, meta),
-            148.0,
-            true,
-            Some("graph.setSpec"),
-            group_cmaps.iter().zip(wids.iter()).map(|(&cmap, wid)| {
-                StudioChipOption::new(wid, colormap_label(locale, cmap), cmap_tip, cur_named_cmap == Some(cmap), ctx_in.enabled, cmap)
-            }),
-            |cmap| {
-                let enc = build_heatmap_encoding(gs, ColorRamp::Named { id: cmap, reversed: cur_rev }, cur_clamp);
-                intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": enc }));
-            },
-        );
-        ui.add_space(gap);
-    }
+    let all_cmaps: Vec<ColormapId> = ColormapId::SEQUENTIAL.iter().chain(ColormapId::DIVERGING.iter()).copied().collect();
+    let cmap_wids: Vec<String> = all_cmaps.iter().map(|cmap| format!("inspector.graph.heatmap.cmap.{cmap:?}")).collect();
+    let cmap_opts: Vec<StudioDropdownOption<'_, ColormapId>> = all_cmaps
+        .iter()
+        .zip(cmap_wids.iter())
+        .map(|(&cmap, wid)| StudioDropdownOption::new(wid.as_str(), colormap_label(locale, cmap), cur_named_cmap == Some(cmap), cmap))
+        .collect();
+    let cur_cmap_lbl = cur_named_cmap.map_or("—", |c| colormap_label(locale, c));
+    studio_menu_patch_row(
+        ui,
+        &mut StudioCtx::new(tokens, meta),
+        &mut state.graph_inspector.active_popup,
+        &StudioMenuPatchSpec {
+            popup_tag: GraphInspectorPopup::HeatmapColormap,
+            widget_id: "inspector.graph.heatmap.cmap",
+            label: tr(locale, "inspector.graph.palette"),
+            value_text: cur_cmap_lbl,
+            is_mixed: false,
+            tooltip: cmap_tip,
+            swatch: Some(rgba8_to_color32(cur_ramp.sample(0.5))),
+            enabled: ctx_in.enabled,
+            command_id: Some("graph.setSpec"),
+            popup_id: Id::unique(("inspector_graph_heatmap_cmap_popup", gs.id.as_str())),
+            popup_widget_id: "popup.inspector.graph.heatmap.cmap",
+            popup_title: tr(locale, "inspector.heatmap.color_mapping"),
+        },
+        &cmap_opts,
+        |cmap| {
+            let enc = build_heatmap_encoding(gs, ColorRamp::Named { id: cmap, reversed: cur_rev }, cur_clamp);
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": enc }));
+        },
+    );
 
     ui.add_space(gap);
     let ramp_w = ui.available_width().max(80.0);
@@ -601,10 +611,10 @@ pub(super) fn render_mv_advanced(
     let prev_lbl = localized_prev_label(locale);
     let prev_x_lbl = format!("{prev_lbl} X");
     let prev_y_lbl = format!("{prev_lbl} Y");
-    studio_chip_wrap_row(
+    studio_action_grid(
         ui,
         &mut StudioCtx::new(tokens, meta),
-        120.0,
+        2,
         false,
         Some("graph.setSpec"),
         [

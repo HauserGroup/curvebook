@@ -173,7 +173,6 @@ pub(super) fn render_stage2_anova_inputs(form: &mut FormCtx<'_>, pw: &PowerWizar
     }
     let render_group_rows = |sub: &mut FormCtx<'_>, intents: &mut PendingUiIntents| {
         for (g_idx, &g_val) in cur_means.iter().take(k).enumerate() {
-            let snapshot = cur_means.clone();
             let pid = format!("power.pilot.group_{g_idx}");
             let lbl = format!("Group {} Mean", g_idx + 1);
             let val = format!("{g_val:.2}");
@@ -182,8 +181,8 @@ pub(super) fn render_stage2_anova_inputs(form: &mut FormCtx<'_>, pw: &PowerWizar
                 pw,
                 PilotStepperCfg { id_prefix: &pid, label: &lbl, value_text: &val, derive_eff: true },
                 intents,
-                move |next, d| {
-                    next.group_means = snapshot;
+                |next, d| {
+                    next.group_means = cur_means.clone();
                     if let Some(slot) = next.group_means.get_mut(g_idx) {
                         *slot += f64::from(d) * 0.5;
                     }

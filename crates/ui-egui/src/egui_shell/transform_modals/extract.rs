@@ -38,10 +38,10 @@ pub(super) fn supports_mv_role_pivot(ds: Option<&DataSheet>, target_kind: TableK
         && matches!(target_kind, TableKind::Xy | TableKind::Column | TableKind::Grouped | TableKind::Contingency)
 }
 
-pub(super) fn render_extract_and_rearrange_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
+pub(super) fn render_extract_and_rearrange_body(form: &mut FormCtx<'_>, cx: &mut TransformModalCtx<'_>) {
     let ds = cx.ds;
     let from_edit = cx.from_edit;
-    let tokens = cx.tokens;
+    let tokens = form.tokens;
     let locale = tokens.locale;
     let mut draft_spec = cx.app.canvas_dialogs.edit_params.draft.clone();
     let target_kind = cx.state.extract.target_kind.unwrap_or_else(|| match draft_spec.as_ref().map(|d| &d.kind) {
@@ -49,29 +49,28 @@ pub(super) fn render_extract_and_rearrange_body(ui: &mut Ui, cx: &mut TransformM
         _ => TableKind::Xy,
     });
 
-    ui.horizontal(|tabs| {
+    form.horizontal(|tabs| {
         for (idx, wid, lbl) in [
             (0usize, "edit.tab.target_format", tr(locale, "transform.extract.tab.target_format")),
             (1, "edit.tab.data_arrangement", tr(locale, "transform.extract.tab.data_arrangement")),
         ] {
-            if modal_pill_with_val(tabs, tokens, cx.meta, wid, "tab", lbl, (cx.state.active_tab == idx, true)) {
+            if modal_pill_with_val(tabs, wid, "tab", lbl, (cx.state.active_tab == idx, true)) {
                 cx.state.active_tab = idx;
             }
         }
     });
-    widgets::divider(ui);
+    widgets::divider(form.ui);
 
     if cx.state.active_tab == 0 {
         render_target_archetype_selector(
-            ui,
-            TargetArchetypePickerCtx { tokens, meta: cx.meta, state: cx.state, from_edit, draft_spec: &mut draft_spec, intents: cx.intents },
+            form,
+            TargetArchetypePickerCtx { state: cx.state, from_edit, draft_spec: &mut draft_spec, intents: cx.intents },
             target_kind,
         );
-        ui.add_space(6.0);
+        form.ui.add_space(6.0);
         let prefix_lbl = tr(locale, "transform.extract.include_prefixes");
         let prefix_changed = modal_checkbox(
-            ui,
-            cx.meta,
+            form,
             "edit.transform.extract.include_prefixes",
             prefix_lbl,
             &mut cx.state.extract.include_prefixes,
@@ -80,8 +79,7 @@ pub(super) fn render_extract_and_rearrange_body(ui: &mut Ui, cx: &mut TransformM
         .changed();
         let complete_lbl = tr(locale, "transform.extract.complete_rows_only");
         let complete_changed = modal_checkbox(
-            ui,
-            cx.meta,
+            form,
             "edit.transform.extract.complete_rows_only",
             complete_lbl,
             &mut cx.state.extract.complete_rows_only,
@@ -95,26 +93,26 @@ pub(super) fn render_extract_and_rearrange_body(ui: &mut Ui, cx: &mut TransformM
         && let TableArchetype::MultipleVariables(mv) = &sheet.archetype
         && supports_mv_role_pivot(Some(sheet), target_kind)
     {
-        render_mv_role_arrangement(ui, cx, mv, target_kind, &mut draft_spec);
+        render_mv_role_arrangement(form, cx, mv, target_kind, &mut draft_spec);
     } else {
-        render_fallback_column_checklist(ui, cx, target_kind, &mut draft_spec);
+        render_fallback_column_checklist(form, cx, target_kind, &mut draft_spec);
     }
 
-    ui.add_space(6.0);
+    form.ui.add_space(6.0);
     let preview_res =
         evaluate_extract_preview_and_validation_cached(ds, cx.app.document(), cx.app.mutation_seq(), draft_spec.as_ref(), cx.state, target_kind);
     match &preview_res {
         Ok(Some(preview)) => {
             cx.state.validation_error = None;
-            render_mv_shape_preview_card(ui, tokens, cx.meta, preview);
+            render_mv_shape_preview_card(form.ui, tokens, form.meta, preview);
         }
         Ok(None) => {
             cx.state.validation_error = None;
-            render_fallback_preview_card(ui, ds, cx.state, tokens, cx.meta, target_kind);
+            render_fallback_preview_card(form.ui, ds, cx.state, tokens, form.meta, target_kind);
         }
         Err(err) => {
             cx.state.validation_error = Some(err.clone());
-            render_unavailable_preview_card(ui, tokens, cx.meta);
+            render_unavailable_preview_card(form.ui, tokens, form.meta);
         }
     }
 }
@@ -137,17 +135,18 @@ struct DropdownOptionRowSpec<'a> {
 }
 
 fn render_mv_role_arrangement(
-    ui: &mut Ui,
+    form: &mut FormCtx<'_>,
     cx: &mut TransformModalCtx<'_>,
     mv: &MultipleVariablesTable,
     target_kind: TableKind,
     draft_spec: &mut Option<AnalysisSpec>,
 ) {
+    let ui = &mut *form.ui;
     let ds = cx.ds;
     let from_edit = cx.from_edit;
-    let tokens = cx.tokens;
+    let tokens = form.tokens;
     let state = &mut *cx.state;
-    let meta = &mut *cx.meta;
+    let meta = &mut *form.meta;
     let intents = &mut *cx.intents;
     let locale = tokens.locale;
     ui.label(RichText::new(tr(locale, "transform.extract.arrangement_hint")).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
@@ -253,7 +252,8 @@ fn render_mv_role_arrangement(
                     (GroupedSubcolRoleMode::Subject, "subject", "transform.extract.subcol.subject"),
                 ] {
                     let wid = format!("edit.transform.extract.grouped_subcol.{slug}");
-                    if modal_radio_pill(row, tokens, meta, &wid, tr(locale, key), state.extract.grouped_subcol_mode == mode) {
+                    let mut row_form = FormCtx::modal(row, tokens, meta);
+                    if modal_radio_pill(&mut row_form, &wid, tr(locale, key), state.extract.grouped_subcol_mode == mode) {
                         state.extract.grouped_subcol_mode = mode;
                         match mode {
                             GroupedSubcolRoleMode::None => {
@@ -513,12 +513,18 @@ fn rect_center_y_min_x(min_x: f32, center_y: f32, w: f32, h: f32) -> egui::Rect 
     egui::Rect::from_min_size(Pos2::new(min_x, center_y - h * 0.5), Vec2::new(w, h))
 }
 
-fn render_fallback_column_checklist(ui: &mut Ui, cx: &mut TransformModalCtx<'_>, target_kind: TableKind, draft_spec: &mut Option<AnalysisSpec>) {
+fn render_fallback_column_checklist(
+    form: &mut FormCtx<'_>,
+    cx: &mut TransformModalCtx<'_>,
+    target_kind: TableKind,
+    draft_spec: &mut Option<AnalysisSpec>,
+) {
+    let ui = &mut *form.ui;
     let ds = cx.ds;
     let from_edit = cx.from_edit;
-    let tokens = cx.tokens;
+    let tokens = form.tokens;
     let state = &mut *cx.state;
-    let meta = &mut *cx.meta;
+    let meta = &mut *form.meta;
     let intents = &mut *cx.intents;
     let locale = tokens.locale;
     ui.label(RichText::new(tr(locale, "transform.extract.checklist_hint")).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
@@ -537,10 +543,11 @@ fn render_fallback_column_checklist(ui: &mut Ui, cx: &mut TransformModalCtx<'_>,
         let previous = selected.clone();
         let mut changed = false;
         ui.horizontal_wrapped(|row| {
+            let mut row_form = FormCtx::modal(row, tokens, meta);
             for c in 0..col_count {
                 let active = selected.contains(&c);
                 let cname = sheet.title_at(c);
-                if modal_pill_with_val(row, tokens, meta, &format!("edit.transform.extract.col.{c}"), "checkbox", &cname, (active, true)) {
+                if modal_pill_with_val(&mut row_form, &format!("edit.transform.extract.col.{c}"), "checkbox", &cname, (active, true)) {
                     toggle_col_nonempty(&mut selected, c);
                     changed |= selected != previous;
                 }
