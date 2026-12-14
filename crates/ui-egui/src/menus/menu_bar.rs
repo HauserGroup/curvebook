@@ -379,6 +379,7 @@ fn build_analyze_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut nodes, app, "ui.analyze.open", Some("menu.analyze.analyze"));
     push_action(&mut nodes, app, "ui.editParams.open", Some("menu.analyze.change_params"));
     push_action(&mut nodes, app, "analysis.retargetData", Some("menu.analyze.change_data"));
+    push_action(&mut nodes, app, "ui.applyPipeline.open", Some("menu.analyze.apply_pipeline"));
     nodes.push(CuratedMenuNode::Separator);
     push_action(&mut nodes, app, "project.recalculate", Some("menu.analyze.run_all"));
     push_action(&mut nodes, app, "ui.powerWizard.open", None);

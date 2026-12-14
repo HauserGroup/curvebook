@@ -34,18 +34,18 @@ pub(crate) use regression_fit::{
     exec_fit_save_user_equation,
 };
 
-pub(crate) use spec_build::norm_alnum_lower;
 use spec_build::{
     KeyValidationMode, apply_bool_opt_checked, apply_enum_field, apply_opt_enum_field, apply_usize_field, is_mv_numeric_var, opt_bool_checked,
     opt_f64_checked, opt_str_checked,
 };
 use spec_build::{
     apply_kind_patch_and_overrides, apply_metadata_updates, build_analysis_spec, extract_clean_patch_map, has_explicit_alpha_param,
-    reject_extra_keys_without_creation, resolve_kind_shorthand, sync_multiplicity_and_confidence, validate_and_resolve_spec_for_sheet,
-    validate_confidence_percent, validate_map_keys_for_kind,
+    reject_extra_keys_without_creation, resolve_kind_shorthand, sync_multiplicity_and_confidence, validate_confidence_percent,
+    validate_map_keys_for_kind,
 };
 #[cfg(test)]
 use spec_build::{domain_prefix, validate_domain_and_compat};
+pub(crate) use spec_build::{norm_alnum_lower, validate_and_resolve_spec_for_sheet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AnalysisDomain {

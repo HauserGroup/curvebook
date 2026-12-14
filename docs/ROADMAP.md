@@ -497,7 +497,16 @@ Owner: open · Status: deferred · Was: reference-coverage audit 2026-11-26 (Clu
 - [ ] Improve figure layout with shared legends, bulk resize, panel and legend positioning, and ruler guides (separate row/column grid gutters `F6.3` and reverse legend order moved to [`R34.14`](#r3414-sheet-colour-tags-diverging-colour-map-centring-fd19-layout-gutters-and-resultsheet-freezing)).
 - [ ] Add paginated Data/Info/Results table printing, pure-black print mode, cell background highlighting, extended raster/vector export formats (CMYK TIFF, 8-bit indexed RGB / PackBits TIFF, Grayscale SVG, multi-page PDF batch bundling, export-time width scaling), and lab standardization (read-only locked teaching-lab prefs, shared lab templates and equation folders, and rich application defaults beyond `settings.md`).
 
-General-purpose drawing, Gallery contact sheets, and tiled poster printing are dropped. Applying a pipeline onto an existing populated table is now tracked in [`R34.3`](#r343-apply-analysis-pipelines-to-populated-tables-and-cross-file-donors); revisit a standalone `.cbmethod` format only if labs report a gap.
+General-purpose drawing, Gallery contact sheets, and tiled poster printing are dropped. In-project pipeline application onto populated tables is tracked in [`R24.9`](#r249-apply-analysis-and-graph-pipeline-to-populated-tables) and cross-file donors in [`R34.3`](#r343-apply-analysis-pipelines-to-populated-tables-and-cross-file-donors); revisit a standalone `.cbmethod` format only if labs report a gap.
+
+### R24.9 Apply analysis and graph pipeline to populated tables
+Owner: agent · Status: in progress — claimed: agent, 2026-12-14, branch feature/R24.9-apply-pipeline · Was: split from `R24.2` 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Apply a donor data table's live downstream analysis, graph, and optional layout pipeline onto one or more already-populated data tables of the same archetype in a single undoable step.
+
+- [x] Add `sheet.applyPipeline` engine command reusing `ConversionColPlan` (positional + `MultipleVariables` header-name matching) and `clone_family` downstream helpers, with series reconciliation, donor override cleanup, optional `reset_manual_axis_limits` and `replace_uninitialized_graphs`, and structured warnings.
+- [x] Add `ui.applyPipeline.open` modal, original solid wizard-hat toolbar icon under the `Analysis` header group, `Analyze › Apply Pipeline From…` menu item, `View › Gallery` Data-sheet batch button, and 17-locale `catalog.tsv` strings.
+- [x] Regenerate `docs/commands.md` and `crates/mcp/src/ui_catalog.rs`, update user/implementation docs, and add engine unit/core-suite tests plus a five-stage `WorkflowRun` desktop test.
 
 ### R24.3 Workflow specification backlog & full visual parity audit (post-Beta)
 Owner: open · Status: deferred · Was: reference-coverage audit 2026-11-26 (Cluster 7; deferred post-Beta) · Gate: deferred · Est. note: 16–28 h

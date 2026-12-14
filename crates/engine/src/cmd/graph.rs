@@ -21,6 +21,7 @@ mod runners;
 mod tests;
 
 pub(super) use annotation_patch::{is_default_frequency_y_title, parse_line_dash_style};
+pub(crate) use axis_series_patch::default_series_like;
 pub(super) use helpers::{
     parse_canvas_resize_mode, parse_figure_canvas_preset, parse_rect_pt, parse_rgba8, resolve_graph_create_source_sheet, safe_scale_ratio,
     scale_finite, scale_rect_pt, validate_graph_spec_in_doc,

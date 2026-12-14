@@ -324,3 +324,339 @@ fn sheet_rename_cascades_auto_titles_and_preserves_custom_titles() {
     assert_eq!(session.document().graph_sheet(&auto_graph_id).unwrap().title, "Assay A");
     assert_eq!(session.document().result_sheet(&SheetId::new("r-auto")).unwrap().title(), "Descriptive statistics of Assay A");
 }
+
+#[test]
+fn apply_pipeline_replays_chained_xy_fit_graph_hooks_and_undoes_atomically() {
+    let mut session = new_session("Apply Pipeline XY");
+    // Donor XY table with 4PL dose-response curve (LogEC50 = -6.0)
+    exec_cmd(
+        &mut session,
+        "sheet.createData",
+        Caller::Ui,
+        json!({ "sheet_id": "donor-xy", "title": "Compound A", "kind": "xy", "cols": 1, "rows": 7, "auto_family": true }),
+    )
+    .unwrap();
+    let xs = [-9.0, -8.0, -7.0, -6.0, -5.0, -4.0, -3.0];
+    let donor_ys = [5.0, 6.0, 14.0, 52.0, 90.0, 98.0, 99.0];
+    exec_cmd(&mut session, "table.setXCells", Caller::Ui, json!({ "sheet_id": "donor-xy", "values": xs })).unwrap();
+    for (r, &y) in donor_ys.iter().enumerate() {
+        exec_cmd(&mut session, "table.setCell", Caller::Ui, json!({ "sheet_id": "donor-xy", "row": r, "col": 0, "value": y })).unwrap();
+    }
+
+    // Chained pipeline on donor: Transform (Normalize) -> 4PL fit -> Styled Graph with overlay, manual limits, point override, and hook title
+    exec_cmd(
+        &mut session,
+        "transform.run",
+        Caller::Ui,
+        json!({ "sheet_id": "donor-norm", "source_sheet_id": "donor-xy", "kind": "normalize", "title": "Normalized" }),
+    )
+    .unwrap();
+    exec_cmd(
+        &mut session,
+        "fit.run",
+        Caller::Ui,
+        json!({
+            "sheet_id": "donor-fit",
+            "source_sheet_id": "donor-norm",
+            "kind": "nonlinear_regression",
+            "equation_id": "log_agonist_vs_response_variable_slope",
+            "title": "4PL Fit"
+        }),
+    )
+    .unwrap();
+    let donor_graph_out = exec_cmd(
+        &mut session,
+        "graph.create",
+        Caller::Ui,
+        json!({ "sheet_id": "donor-norm-graph", "data_sheet_id": "donor-norm", "title": "Normalized Curve", "kind": "xy" }),
+    )
+    .unwrap();
+    let donor_graph_id = SheetId::new(donor_graph_out.payload["sheet_id"].as_str().unwrap());
+    exec_cmd(
+        &mut session,
+        "graph.setSpec",
+        Caller::Ui,
+        json!({
+            "sheet_id": donor_graph_id.as_str(),
+            "title": "EC50 {{result:donor-fit:0:LogEC50}}",
+            "spec": { "frame_preset": "PlainBoxed" }
+        }),
+    )
+    .unwrap();
+    exec_cmd(&mut session, "graph.setAxes", Caller::Ui, json!({ "sheet_id": donor_graph_id.as_str(), "y_axis": { "min": 0.0, "max": 120.0 } }))
+        .unwrap();
+    exec_cmd(
+        &mut session,
+        "graph.setRegressionOverlay",
+        Caller::Ui,
+        json!({ "sheet_id": donor_graph_id.as_str(), "all_series": true, "result_sheet_id": "donor-fit", "show_confidence_band": true }),
+    )
+    .unwrap();
+    exec_cmd(
+        &mut session,
+        "graph.formatSelectedPoints",
+        Caller::Ui,
+        json!({ "sheet_id": donor_graph_id.as_str(), "points": [{ "series_index": 0, "point_index": 2 }], "size_pt": 9.0 }),
+    )
+    .unwrap();
+
+    // Two already-populated target XY tables with shifted potencies (LogEC50 ~ -5.0 and -7.0)
+    // Target 1 has an untouched uninitialized default graph; Target 2 has an initialized graph that must NOT be removed.
+    exec_cmd(
+        &mut session,
+        "sheet.createData",
+        Caller::Ui,
+        json!({ "sheet_id": "tgt-1", "title": "Compound B", "kind": "xy", "cols": 1, "rows": 7, "auto_graph": true }),
+    )
+    .unwrap();
+    let tgt1_ys = [5.0, 5.5, 6.5, 14.0, 52.0, 90.0, 98.0];
+    exec_cmd(&mut session, "table.setXCells", Caller::Ui, json!({ "sheet_id": "tgt-1", "values": xs })).unwrap();
+    for (r, &y) in tgt1_ys.iter().enumerate() {
+        exec_cmd(&mut session, "table.setCell", Caller::Ui, json!({ "sheet_id": "tgt-1", "row": r, "col": 0, "value": y })).unwrap();
+    }
+    let tgt1_uninit_graph =
+        session.document().graph_sheets.iter().find(|g| g.spec.primary_source_sheet_id == SheetId::new("tgt-1")).unwrap().id.clone();
+    assert!(!session.document().graph_sheet(&tgt1_uninit_graph).unwrap().initialized);
+
+    exec_cmd(
+        &mut session,
+        "sheet.createData",
+        Caller::Ui,
+        json!({ "sheet_id": "tgt-2", "title": "Compound C", "kind": "xy", "cols": 1, "rows": 7, "auto_graph": true }),
+    )
+    .unwrap();
+    let tgt2_ys = [6.0, 14.0, 52.0, 90.0, 98.0, 99.0, 99.5];
+    exec_cmd(&mut session, "table.setXCells", Caller::Ui, json!({ "sheet_id": "tgt-2", "values": xs })).unwrap();
+    for (r, &y) in tgt2_ys.iter().enumerate() {
+        exec_cmd(&mut session, "table.setCell", Caller::Ui, json!({ "sheet_id": "tgt-2", "row": r, "col": 0, "value": y })).unwrap();
+    }
+    let tgt2_init_graph =
+        session.document().graph_sheets.iter().find(|g| g.spec.primary_source_sheet_id == SheetId::new("tgt-2")).unwrap().id.clone();
+    exec_cmd(&mut session, "graph.initialize", Caller::Ui, json!({ "sheet_id": tgt2_init_graph.as_str(), "kind": "xy" })).unwrap();
+
+    let sheets_before = session.document().total_sheet_count();
+    let out = exec_cmd(
+        &mut session,
+        "sheet.applyPipeline",
+        Caller::Ui,
+        json!({
+            "donor_sheet_id": "donor-xy",
+            "target_sheet_ids": ["tgt-1", "tgt-2"],
+            "replace_uninitialized_graphs": true,
+            "reset_manual_axis_limits": true
+        }),
+    )
+    .unwrap();
+    assert!(out.mutated);
+    assert_eq!(out.payload["result_sheet_ids"].as_array().unwrap().len(), 4);
+    assert_eq!(out.payload["graph_sheet_ids"].as_array().unwrap().len(), 2);
+
+    // Untouched uninitialized graph on tgt-1 was replaced; initialized graph on tgt-2 was preserved.
+    assert!(session.document().graph_sheet(&tgt1_uninit_graph).is_none());
+    assert!(session.document().graph_sheet(&tgt2_init_graph).is_some());
+
+    // Verify tgt-1's chained fit converged to ~-5.0 and tgt-2's converged to ~-7.0, distinct from donor's ~-6.0.
+    let t1_res_ids = out.payload["targets"][0]["result_sheet_ids"].as_array().unwrap();
+    let t2_res_ids = out.payload["targets"][1]["result_sheet_ids"].as_array().unwrap();
+    let t1_fit_id = SheetId::new(t1_res_ids[1].as_str().unwrap());
+    let t2_fit_id = SheetId::new(t2_res_ids[1].as_str().unwrap());
+    let donor_ec50 = session.document().result_sheet(&SheetId::new("donor-fit")).unwrap().lookup_scalar("LogEC50", Some(0)).unwrap();
+    let t1_ec50 = session.document().result_sheet(&t1_fit_id).unwrap().lookup_scalar("LogEC50", Some(0)).unwrap();
+    let t2_ec50 = session.document().result_sheet(&t2_fit_id).unwrap().lookup_scalar("LogEC50", Some(0)).unwrap();
+    assert!((donor_ec50 - (-6.0)).abs() < 0.25, "donor LogEC50={donor_ec50}");
+    assert!((t1_ec50 - (-5.0)).abs() < 0.25, "tgt-1 LogEC50={t1_ec50}");
+    assert!((t2_ec50 - (-7.0)).abs() < 0.25, "tgt-2 LogEC50={t2_ec50}");
+
+    // Verify cloned graph has remapped overlay + hook title, cleared point overrides, and auto-scaled Y limits.
+    let t1_graph_id = SheetId::new(out.payload["targets"][0]["graph_sheet_ids"][0].as_str().unwrap());
+    let t1_gs = session.document().graph_sheet(&t1_graph_id).unwrap();
+    assert!(t1_gs.spec.point_overrides.is_empty(), "donor point overrides must not copy to target");
+    assert_eq!(t1_gs.spec.y_axis.segments[0].min, None);
+    assert_eq!(t1_gs.spec.y_axis.segments[0].max, None);
+    assert!(t1_gs.spec.title.contains(t1_fit_id.as_str()), "title hook must remap to tgt-1 fit: {}", t1_gs.spec.title);
+    assert_eq!(t1_gs.spec.series[0].regression_overlay.as_ref().map(|o| &o.result_sheet_id), Some(&t1_fit_id));
+
+    // Single undo reverts the entire multi-target batch atomically (including restoring tgt-1's placeholder graph).
+    session.undo().unwrap();
+    assert_eq!(session.document().total_sheet_count(), sheets_before);
+    assert!(session.document().graph_sheet(&tgt1_uninit_graph).is_some());
+    assert!(session.document().result_sheet(&t1_fit_id).is_none());
+}
+
+#[test]
+fn apply_pipeline_reconciles_column_growth_shrink_and_mv_header_reordering() {
+    let mut session = new_session("Apply Pipeline Shapes");
+    // 1. Donor Column table (2 columns) with descriptive stats + initialized graph -> Target with 4 columns (growth) & Target with 1 column (shrink)
+    exec_cmd(
+        &mut session,
+        "sheet.createData",
+        Caller::Ui,
+        json!({ "sheet_id": "col-donor", "title": "Donor 2-Col", "kind": "column", "cols": 2, "rows": 3, "auto_graph": true }),
+    )
+    .unwrap();
+    for (c, vals) in [[10.0, 12.0, 14.0], [20.0, 22.0, 24.0]].iter().enumerate() {
+        for (r, &v) in vals.iter().enumerate() {
+            exec_cmd(&mut session, "table.setCell", Caller::Ui, json!({ "sheet_id": "col-donor", "row": r, "col": c, "value": v })).unwrap();
+        }
+    }
+    exec_cmd(&mut session, "stats.run", Caller::Ui, json!({ "sheet_id": "col-res", "source_sheet_id": "col-donor", "kind": "descriptive_stats" }))
+        .unwrap();
+    let donor_gid = session.document().graph_sheets[0].id.clone();
+    exec_cmd(&mut session, "graph.initialize", Caller::Ui, json!({ "sheet_id": donor_gid.as_str(), "kind": "column" })).unwrap();
+
+    // Wide 4-column target
+    exec_cmd(
+        &mut session,
+        "sheet.createData",
+        Caller::Ui,
+        json!({ "sheet_id": "col-wide", "title": "Wide 4-Col", "kind": "column", "cols": 4, "rows": 3, "auto_graph": false }),
+    )
+    .unwrap();
+    for c in 0..4 {
+        for r in 0..3 {
+            exec_cmd(
+                &mut session,
+                "table.setCell",
+                Caller::Ui,
+                json!({ "sheet_id": "col-wide", "row": r, "col": c, "value": (c as f64 + 1.0) * 10.0 + r as f64 }),
+            )
+            .unwrap();
+        }
+    }
+    let wide_out = exec_cmd(
+        &mut session,
+        "sheet.applyPipeline",
+        Caller::Ui,
+        json!({ "donor_sheet_id": "col-donor", "sheet_id": "col-wide", "prefix": "Batch " }),
+    )
+    .unwrap();
+    let wide_gid = SheetId::new(wide_out.payload["graph_sheet_ids"][0].as_str().unwrap());
+    let wide_gs = session.document().graph_sheet(&wide_gid).unwrap();
+    assert_eq!(wide_gs.spec.series.len(), 4, "graph series must extend to cover all 4 target datasets");
+    assert!(wide_gs.title.starts_with("Batch "), "prefix should be applied to created graph title: {}", wide_gs.title);
+
+    // Narrow 1-column target
+    exec_cmd(
+        &mut session,
+        "sheet.createData",
+        Caller::Ui,
+        json!({ "sheet_id": "col-narrow", "title": "Narrow 1-Col", "kind": "column", "cols": 1, "rows": 3, "auto_graph": false }),
+    )
+    .unwrap();
+    for r in 0..3 {
+        exec_cmd(&mut session, "table.setCell", Caller::Ui, json!({ "sheet_id": "col-narrow", "row": r, "col": 0, "value": 5.0 + r as f64 }))
+            .unwrap();
+    }
+    let narrow_out =
+        exec_cmd(&mut session, "sheet.applyPipeline", Caller::Ui, json!({ "donor_sheet_id": "col-donor", "sheet_id": "col-narrow" })).unwrap();
+    let narrow_gid = SheetId::new(narrow_out.payload["graph_sheet_ids"][0].as_str().unwrap());
+    assert_eq!(session.document().graph_sheet(&narrow_gid).unwrap().spec.series.len(), 1);
+    assert!(!narrow_out.warnings.is_empty(), "dropping excess series should emit a warning");
+
+    // 2. MultipleVariables header-name matching under reordered columns ([Age, Group, Score] -> [Score, Age, Group])
+    exec_cmd(
+        &mut session,
+        "sheet.createData",
+        Caller::Ui,
+        json!({
+            "sheet_id": "mv-donor",
+            "title": "MV Donor",
+            "kind": "multiple_variables",
+            "rows": 4,
+            "variables": [
+                { "title": "Age", "role": "continuous" },
+                { "title": "Group", "role": "categorical" },
+                { "title": "Score", "role": "continuous" }
+            ],
+            "auto_graph": false
+        }),
+    )
+    .unwrap();
+    for (r, (age, grp, score)) in [(20.0, "Ctrl", 10.0), (25.0, "Ctrl", 12.0), (30.0, "Drug", 30.0), (35.0, "Drug", 32.0)].iter().enumerate() {
+        exec_cmd(&mut session, "table.setCell", Caller::Ui, json!({ "sheet_id": "mv-donor", "row": r, "col": 0, "value": age })).unwrap();
+        exec_cmd(&mut session, "table.setCell", Caller::Ui, json!({ "sheet_id": "mv-donor", "row": r, "col": 1, "value": grp })).unwrap();
+        exec_cmd(&mut session, "table.setCell", Caller::Ui, json!({ "sheet_id": "mv-donor", "row": r, "col": 2, "value": score })).unwrap();
+    }
+    exec_cmd(
+        &mut session,
+        "stats.run",
+        Caller::Ui,
+        json!({ "sheet_id": "mv-ttest", "source_sheet_id": "mv-donor", "kind": "unpaired_t", "mv_group_column": 1, "mv_response_column": 2 }),
+    )
+    .unwrap();
+
+    exec_cmd(
+        &mut session,
+        "sheet.createData",
+        Caller::Ui,
+        json!({
+            "sheet_id": "mv-target",
+            "title": "MV Reordered",
+            "kind": "multiple_variables",
+            "rows": 4,
+            "variables": [
+                { "title": "Score", "role": "continuous" },
+                { "title": "Age", "role": "continuous" },
+                { "title": "Group", "role": "categorical" }
+            ],
+            "auto_graph": false
+        }),
+    )
+    .unwrap();
+    for (r, (score, age, grp)) in [(100.0, 20.0, "Ctrl"), (102.0, 25.0, "Ctrl"), (200.0, 30.0, "Drug"), (202.0, 35.0, "Drug")].iter().enumerate() {
+        exec_cmd(&mut session, "table.setCell", Caller::Ui, json!({ "sheet_id": "mv-target", "row": r, "col": 0, "value": score })).unwrap();
+        exec_cmd(&mut session, "table.setCell", Caller::Ui, json!({ "sheet_id": "mv-target", "row": r, "col": 1, "value": age })).unwrap();
+        exec_cmd(&mut session, "table.setCell", Caller::Ui, json!({ "sheet_id": "mv-target", "row": r, "col": 2, "value": grp })).unwrap();
+    }
+
+    let mv_out = exec_cmd(&mut session, "sheet.applyPipeline", Caller::Ui, json!({ "donor_sheet_id": "mv-donor", "sheet_id": "mv-target" })).unwrap();
+    let mv_res_id = SheetId::new(mv_out.payload["result_sheet_ids"][0].as_str().unwrap());
+    let mv_rs = session.document().result_sheet(&mv_res_id).unwrap();
+    assert_eq!(mv_rs.status, ResultStatus::UpToDate);
+    if let curvebook_doc::AnalysisKind::TwoGroupComparison(spec) = &mv_rs.analysis.kind {
+        assert_eq!(spec.mv_group_column, Some(2), "Group moved from col 1 -> col 2");
+        assert_eq!(spec.mv_response_column, Some(0), "Score moved from col 2 -> col 0");
+    } else {
+        panic!("expected TwoGroupComparison");
+    }
+}
+
+#[test]
+fn apply_pipeline_rejects_incompatible_archetypes_self_and_empty_donors_atomically() {
+    let mut session = new_session("Apply Pipeline Guards");
+    exec_cmd(&mut session, "sheet.createData", Caller::Ui, json!({ "sheet_id": "xy-1", "kind": "xy", "cols": 1, "rows": 3, "auto_graph": true }))
+        .unwrap();
+    exec_cmd(&mut session, "sheet.createData", Caller::Ui, json!({ "sheet_id": "xy-2", "kind": "xy", "cols": 1, "rows": 3, "auto_graph": false }))
+        .unwrap();
+    exec_cmd(
+        &mut session,
+        "sheet.createData",
+        Caller::Ui,
+        json!({ "sheet_id": "col-1", "kind": "column", "cols": 2, "rows": 3, "auto_graph": false }),
+    )
+    .unwrap();
+
+    // Donor has only an uninitialized default graph and no analyses -> BadInput
+    let empty_err = exec_cmd(&mut session, "sheet.applyPipeline", Caller::Ui, json!({ "donor_sheet_id": "xy-1", "sheet_id": "xy-2" })).unwrap_err();
+    assert_eq!(empty_err.code, ErrorCode::BadInput);
+
+    // Add a live analysis to xy-1
+    for r in 0..3 {
+        exec_cmd(&mut session, "table.setXCells", Caller::Ui, json!({ "sheet_id": "xy-1", "row": r, "value": r as f64 + 1.0 })).unwrap();
+        exec_cmd(&mut session, "table.setCell", Caller::Ui, json!({ "sheet_id": "xy-1", "row": r, "col": 0, "value": r as f64 * 2.0 + 1.0 }))
+            .unwrap();
+    }
+    exec_cmd(&mut session, "fit.run", Caller::Ui, json!({ "sheet_id": "lin-1", "source_sheet_id": "xy-1", "kind": "linear_regression" })).unwrap();
+
+    // Self-only target -> BadInput
+    let self_err = exec_cmd(&mut session, "sheet.applyPipeline", Caller::Ui, json!({ "donor_sheet_id": "xy-1", "sheet_id": "xy-1" })).unwrap_err();
+    assert_eq!(self_err.code, ErrorCode::BadInput);
+
+    // Mixed batch containing an incompatible archetype -> atomic BadInput (zero new sheets)
+    let count_before = session.document().total_sheet_count();
+    let compat_err =
+        exec_cmd(&mut session, "sheet.applyPipeline", Caller::Ui, json!({ "donor_sheet_id": "xy-1", "target_sheet_ids": ["xy-2", "col-1"] }))
+            .unwrap_err();
+    assert_eq!(compat_err.code, ErrorCode::BadInput);
+    assert_eq!(session.document().total_sheet_count(), count_before);
+}

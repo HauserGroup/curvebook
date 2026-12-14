@@ -1927,7 +1927,7 @@ mod tests {
 
     #[test]
     fn ui_commands_table_covers_parity_surface() {
-        assert_eq!(UI_COMMANDS.len(), 103);
+        assert_eq!(UI_COMMANDS.len(), 104);
         for required in [
             "ui.project.openExample",
             "ui.import.data.open",
@@ -1946,6 +1946,7 @@ mod tests {
             "ui.changeGraphType.open",
             "ui.clonePipeline.open",
             "ui.applyStyleFrom.open",
+            "ui.applyPipeline.open",
             "ui.graph.updateFigureStyle",
             "ui.graph.create.open",
             "ui.layout.equalizeScaling.open",

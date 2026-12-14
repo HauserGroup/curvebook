@@ -36,6 +36,7 @@ pub enum HostDialogOpener {
     EditAnalysisParameters,
     ChangeDataAnalyzed,
     ApplyStyleFrom,
+    ApplyPipeline,
     InfoNotesEditor,
     InfoConstantHookPicker,
     Checkpoints,
@@ -401,6 +402,7 @@ fn resolve_analysis_export_graph_layout_info_route(doc: &ProjectDocument, base_c
             }
         }
         "graph.applyStyleFrom" => HostCommandRoute::dialog(HostDialogOpener::ApplyStyleFrom, resolve_graph_sheet_id(doc), None),
+        "sheet.applyPipeline" => HostCommandRoute::dialog(HostDialogOpener::ApplyPipeline, resolve_data_sheet_id(doc), None),
         "graph.updateFigureStyle" | "graph.restoreAdvisories" => {
             let id = resolve_graph_sheet_id(doc).ok_or_else(|| format!("no graph sheet available for `{base_cmd}`"))?;
             HostCommandRoute::engine(base_cmd, json!({ "sheet_id": id.as_str() }))
@@ -519,6 +521,16 @@ pub fn open_host_dialog(app: &mut UiApp, opener: HostDialogOpener, target_sheet_
                 return Err(format!("graph sheet `{gid}` not found"));
             }
             Ok(json!({ "dialog": "ApplyStyleFrom", "target_graph_id": gid.as_str() }))
+        }
+        HostDialogOpener::ApplyPipeline => {
+            let targets: Vec<SheetId> = parsed_target.or_else(|| resolve_data_sheet_id(&doc)).into_iter().collect();
+            if !app.canvas_dialogs.open_apply_pipeline_targets(&doc, &targets) {
+                return Err(String::from("no data sheet available to apply a pipeline onto"));
+            }
+            Ok(json!({
+                "dialog": "ApplyPipeline",
+                "target_sheet_ids": app.canvas_dialogs.apply_pipeline.target_sheet_ids.iter().map(SheetId::as_str).collect::<Vec<_>>()
+            }))
         }
         HostDialogOpener::InfoNotesEditor => {
             let iid = parsed_target.or_else(|| resolve_info_sheet_id(&doc)).ok_or_else(|| String::from("no info sheet available to edit notes"))?;

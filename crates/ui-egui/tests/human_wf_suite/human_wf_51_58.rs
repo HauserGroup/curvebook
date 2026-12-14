@@ -1267,3 +1267,125 @@ fn wf58_human_result_slice_paste_table_transpose_borderless_reactive() -> TestRe
     run.select_sheet(&gs_id)?;
     run.finish()
 }
+
+/// Five-stage human-path test for `R24.9` (`sheet.applyPipeline` / `ui.applyPipeline.open`):
+/// creates two populated Column tables, builds a Descriptive Statistics + styled `PlainBoxed` graph
+/// pipeline on Table 1, clicks the wizard-hat `toolbar.apply_pipeline` button under the `Analysis`
+/// header section from Table 2, applies the pipeline with a custom prefix, verifies Table 2's
+/// computed scalars against a fresh headless `Session` oracle, and verifies live editing Table 2
+/// recomputes Table 2's results without altering Table 1.
+#[test]
+fn human_apply_pipeline_wizard_hat_replays_analysis_and_styled_graph_to_populated_table() -> TestRes {
+    let mut run = WorkflowRun::start("WF-APPLY-PIPELINE");
+    run.set_viewport(ViewportMetrics::new(1440.0, 900.0, 1.0));
+
+    // Stage 1 & 2: create and populate two Column tables (Donor + already-populated Target).
+    let donor_id = run.create_table_via_welcome("welcome.arch.column", "Cohort Donor", &[])?;
+    for (c, title) in ["Control", "Treated"].iter().enumerate() {
+        run.enter_column_title(c, title)?;
+    }
+    let donor_rows = [[10.0, 20.0], [12.0, 24.0], [14.0, 28.0]];
+    for (r, row) in donor_rows.iter().enumerate() {
+        for (c, &val) in row.iter().enumerate() {
+            run.enter_grid_cell(r, c, 0, &format!("{val}"))?;
+        }
+    }
+
+    let target_id = run.create_table_via_welcome("welcome.arch.column", "Cohort Target", &[])?;
+    for (c, title) in ["Control", "Treated"].iter().enumerate() {
+        run.enter_column_title(c, title)?;
+    }
+    let target_rows = [[100.0, 200.0], [110.0, 220.0], [120.0, 240.0]];
+    for (r, row) in target_rows.iter().enumerate() {
+        for (c, &val) in row.iter().enumerate() {
+            run.enter_grid_cell(r, c, 0, &format!("{val}"))?;
+        }
+    }
+    let target_placeholder_graph =
+        run.document().graph_sheets.iter().find(|g| g.spec.primary_source_sheet_id == target_id).ok_or("missing target auto-graph")?.id.clone();
+    ensure(
+        !run.document().graph_sheet(&target_placeholder_graph).ok_or("missing target graph")?.initialized,
+        "target auto-graph must start uninitialized",
+    )?;
+
+    // Stage 3: analyze Donor (Descriptive Statistics) and style its graph (PlainBoxed).
+    run.select_sheet(&donor_id)?;
+    let donor_desc_id = run.run_analyze_entry("Descriptive", "analyze.entry.stats.descriptive")?;
+    let donor_graph_id =
+        run.document().graph_sheets.iter().find(|g| g.spec.primary_source_sheet_id == donor_id).ok_or("missing donor graph")?.id.clone();
+    run.select_sheet(&donor_graph_id)?;
+    run.click("inspector.graph.tab.axes")?;
+    run.click("inspector.graph.frame.PlainBoxed")?;
+
+    // Switch to the already-populated Target table and click the small wizard-hat button under Analysis in the header.
+    run.select_sheet(&target_id)?;
+    run.click("toolbar.apply_pipeline")?;
+    ensure(
+        matches!(run.active_dialog(), ActiveDialog::ApplyPipeline { .. }),
+        "clicking wizard-hat toolbar.apply_pipeline must open ApplyPipeline modal",
+    )?;
+    run.replace_textbox("apply_pipeline.prefix", "Batch ")?;
+    run.commit_modal_ok()?;
+
+    // Verify Target's uninitialized placeholder graph was replaced by the styled graph and a live ResultSheet was created.
+    ensure(run.document().graph_sheet(&target_placeholder_graph).is_none(), "untouched uninitialized default graph on target must be replaced")?;
+    let target_desc_id = run
+        .document()
+        .result_sheets
+        .iter()
+        .find(|r| r.analysis.source_sheet_id.as_ref() == Some(&target_id))
+        .ok_or("missing applied descriptive result sheet for target")?
+        .id
+        .clone();
+    let target_graph_id = run
+        .document()
+        .graph_sheets
+        .iter()
+        .find(|g| g.spec.primary_source_sheet_id == target_id)
+        .ok_or("missing applied graph sheet for target")?
+        .id
+        .clone();
+    let target_gs = run.document().graph_sheet(&target_graph_id).ok_or("missing target graph sheet")?;
+    ensure(target_gs.spec.frame_preset == FramePreset::PlainBoxed, "applied graph must preserve donor PlainBoxed frame preset")?;
+    ensure(target_gs.title.starts_with("Batch "), format!("applied graph title must include prefix, got `{}`", target_gs.title))?;
+
+    // Stage 4: verify Target's applied Descriptive Statistics scalars against an independent headless Session oracle.
+    let mut ref_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, target_rows.len()).map_err(|e| e.to_string())?;
+    ref_col.data_sets[0].title = String::from("Control");
+    ref_col.data_sets[1].title = String::from("Treated");
+    for (r, row) in target_rows.iter().enumerate() {
+        for (c, &val) in row.iter().enumerate() {
+            ref_col.data_sets[c].cells[r][0] = Cell::number(val);
+        }
+    }
+    let ref_sheet = DataSheet::new("ref-col-apply-pipe", "Cohort Target", TableArchetype::Column(ref_col)).map_err(|e| e.to_string())?;
+    run.verify_reference(
+        ReferenceSpec::for_result(target_desc_id.clone(), |sess| {
+            sess.execute("analysis.run", json!({ "sheet_id": "ref-desc-apply", "source_sheet_id": "ref-col-apply-pipe", "kind": "descriptive" }))
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .with_reference_sheet(ref_sheet)?
+        .ref_result_id(SheetId::new("ref-desc-apply"))
+        .scalar("Mean", Some(0), 1e-9, 1e-9)
+        .scalar("SD", Some(0), 1e-9, 1e-9)
+        .scalar("Mean", Some(1), 1e-9, 1e-9)
+        .scalar("SD", Some(1), 1e-9, 1e-9),
+    )?;
+
+    // Stage 5: editing a cell in Target recomputes Target's Mean without altering Donor's Mean.
+    let target_edit_id = target_id.clone();
+    run.live_edit_all(
+        LiveEditTarget::gui(move |r| {
+            r.select_sheet(&target_edit_id)?;
+            r.enter_grid_cell(0, 0, 0, "160")
+        }),
+        vec![
+            LiveEditExpectation::scalar_changed(target_desc_id, "Mean", Some(0), 1e-3),
+            LiveEditExpectation::scalar_invariant(donor_desc_id, "Mean", Some(0), 1e-12, 1e-12),
+        ],
+    )?;
+
+    run.select_sheet(&target_graph_id)?;
+    run.finish()
+}

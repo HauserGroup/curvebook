@@ -20,6 +20,7 @@ fn modal_commit_action_name(dialog: &ActiveDialog) -> Option<&'static str> {
         ActiveDialog::BubblePlotInspector { .. } => Some("dialog.bubble_plot_committed"),
         ActiveDialog::InsertModelEquation { .. } => Some("dialog.insert_model_equation_committed"),
         ActiveDialog::ApplyStyleFrom { .. } => Some("dialog.apply_style_committed"),
+        ActiveDialog::ApplyPipeline { .. } => Some("dialog.apply_pipeline_committed"),
         ActiveDialog::ChangeDataAnalyzed { .. } => Some("dialog.change_data_committed"),
         ActiveDialog::CreateGraph { .. } => Some("dialog.create_graph_committed"),
         ActiveDialog::EqualizeScaling { .. } => Some("dialog.equalize_scaling_committed"),

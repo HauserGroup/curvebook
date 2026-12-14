@@ -8,7 +8,7 @@ use super::col_plan::{ColMapTarget, ConversionColPlan};
 /// Lightweight shape summary of a converted `DataSheet` used to validate `point_overrides`
 /// without cloning the underlying cell matrix.
 #[derive(Debug, Clone)]
-pub(super) struct ConvertedSheetBounds {
+pub(crate) struct ConvertedSheetBounds {
     row_count: usize,
     subcol_counts: Vec<usize>,
 }
@@ -191,7 +191,7 @@ fn remap_graph_point_overrides_for_conversion(
     spec.point_overrides = kept_overrides;
 }
 
-pub(super) fn remap_graph_spec_for_conversion(
+pub(crate) fn remap_graph_spec_for_conversion(
     spec: &mut GraphSpec,
     target_sheet_id: &SheetId,
     plan: &ConversionColPlan,

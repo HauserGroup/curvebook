@@ -144,7 +144,7 @@ pub(super) fn build_analysis_spec(
     Ok(spec)
 }
 
-pub(super) fn validate_and_resolve_spec_for_sheet(
+pub(crate) fn validate_and_resolve_spec_for_sheet(
     source_ds: &DataSheet,
     spec: &mut AnalysisSpec,
     persist_mv_defaults: Option<bool>,

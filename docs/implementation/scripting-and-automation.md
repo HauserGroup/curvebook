@@ -61,7 +61,7 @@ For reproducible laboratory pipelines (e.g. processing 96-well / 384-well dose�
 
 | Scientist Workflow | CurveBook Mechanism |
 |---|---|
-| Repeat yesterday's analysis & graph on a new experiment | Welcome **Reuse an Analysis** (**New from Template** / **Clone Pipeline**), `File › Save Template` (`project.saveTemplate`) / `File › New Project From Template` (`project.instantiateTemplate`, `.cbtemplate`), or `Data › Clone Analysis Pipeline` (`sheet.clonePipeline`) |
+| Repeat yesterday's analysis & graph on a new experiment | Welcome **Reuse an Analysis** (**New from Template** / **Clone Pipeline**), `File › Save Template` (`project.saveTemplate`) / `File › New Project From Template` (`project.instantiateTemplate`, `.cbtemplate`), `Insert › Clone Analysis Pipeline…` (`sheet.clonePipeline`), or `Analyze › Apply Pipeline From…` (`sheet.applyPipeline`) for already-populated tables |
 | Restyle 12 graphs in a manuscript to match Figure 1A | `graph.applyStyleFrom` ("Apply Graph Style / Clone Style") across selected graph IDs |
 | Fit 200 compound plates and export $\text{IC}_{50}$ + $95\%$ profile CIs to CSV | `curvebook-cli batch` applying a `.cbtemplate` over plate CSVs $\to$ tidy `csv` result tables + multi-page `pdf` |
 | Inspect, fit, diagnose & plot interactively from an AI research assistant | `curvebook-cli mcp` (`doc_inspect`, `command_batch`, `render_preview`, `export`) |

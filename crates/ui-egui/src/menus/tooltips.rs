@@ -266,6 +266,7 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.import.warnings.open" => ("menu.file", "File/Import/Import Warnings"),
         "ui.import.reshape.open" => ("menu.file", "File/Import/Plate Map Editor"),
         "ui.clonePipeline.open" => ("menu.insert", "Insert/Clone Analysis Pipeline"),
+        "ui.applyPipeline.open" => ("menu.analyze", "Analyze/Apply Pipeline From"),
         "ui.table.convertArchetype.open" => ("menu.change", "Change/Convert Table Format"),
         "ui.table.randomizeGroups" => ("menu.change", "Change/Randomize Groups"),
         "ui.table.randomSampleRows" => ("menu.change", "Change/Sample Rows"),
@@ -338,6 +339,7 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         | "ui.graph.pairwise.open"
         | "ui.applyStyleFrom.open"
         | "ui.graph.updateFigureStyle" => !doc.graph_sheets.is_empty(),
+        "ui.applyPipeline.open" => !doc.data_sheets.is_empty(),
         "ui.graph.goToSourceData" => !doc.graph_sheets.is_empty() && (!doc.data_sheets.is_empty() || !doc.result_sheets.is_empty()),
         "ui.graph.compactLetterDisplay" => doc.graph_sheets.iter().any(|g| {
             matches!(g.spec.kind, curvebook_doc::GraphKind::Column | curvebook_doc::GraphKind::Grouped | curvebook_doc::GraphKind::MultipleVariables)
@@ -567,6 +569,7 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         | "ui.graph.compactLetterDisplay"
         | "ui.applyStyleFrom.open"
         | "ui.graph.updateFigureStyle" => i18n::tr(loc, "tooltip.disabled.need_graph"),
+        "ui.applyPipeline.open" => i18n::tr(loc, "tooltip.disabled.need_data_table"),
         "ui.layout.composer.open"
         | "ui.layout.equalizeScaling.open"
         | "ui.layout.bringToFront"

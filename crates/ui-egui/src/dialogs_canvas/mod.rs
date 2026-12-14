@@ -4,6 +4,7 @@
 
 mod analysis_catalog;
 mod analyze_dialog;
+mod apply_pipeline;
 mod command_palette;
 mod data_generation;
 mod edit_params;
@@ -36,6 +37,7 @@ pub use analyze_dialog::{
     AnalyzeDialogState, AnalyzeDuplicateChoice, DoseResponseXScale, DuplicateChoice, VariableCandidate, VariableRoleFilter,
     format_duplicate_result_labels, variable_role_badge, variable_role_badge_fg, variable_role_color,
 };
+pub use apply_pipeline::{ApplyPipelineDonorCandidate, ApplyPipelineState, count_live_pipeline_sheets, has_applicable_pipeline_pair};
 pub use command_palette::{CommandOrigin, CommandPaletteEntry, CommandPaletteState};
 pub use data_generation::{
     RandomSampleRowsDialogState, RandomizationSchemeKind, RandomizeGroupsDialogState, SimDistKind, SimulateDistributionsDialogState,
@@ -105,6 +107,9 @@ pub enum ActiveDialog {
     },
     ApplyStyleFrom {
         target_graph_id: SheetId,
+    },
+    ApplyPipeline {
+        target_sheet_id: SheetId,
     },
     PageLayoutComposer {
         layout_sheet_id: SheetId,
@@ -364,6 +369,8 @@ pub struct CanvasDialogState {
     pub pairwise: PairwiseComparisonsState,
     pub bubble_plot: BubblePlotInspectorState,
     pub apply_style: ApplyStyleFromState,
+    #[serde(default)]
+    pub apply_pipeline: ApplyPipelineState,
     pub page_layout: PageLayoutComposerState,
     pub export_figure: ExportFigureState,
     #[serde(default)]
@@ -449,6 +456,7 @@ impl Default for CanvasDialogState {
             pairwise: PairwiseComparisonsState::default(),
             bubble_plot: BubblePlotInspectorState::default(),
             apply_style: ApplyStyleFromState::default(),
+            apply_pipeline: ApplyPipelineState::default(),
             page_layout: PageLayoutComposerState::default(),
             export_figure: ExportFigureState::default(),
             export_pptx: ExportPptxState::default(),
@@ -533,6 +541,9 @@ impl CanvasDialogState {
             }
             ActiveDialog::ApplyStyleFrom { .. } => {
                 let _ = write!(HashWriter(&mut hasher), "{:?}", self.apply_style);
+            }
+            ActiveDialog::ApplyPipeline { .. } => {
+                let _ = write!(HashWriter(&mut hasher), "{:?}", self.apply_pipeline);
             }
             ActiveDialog::PageLayoutComposer { .. } => {
                 let _ = write!(HashWriter(&mut hasher), "{:?}", self.page_layout);
@@ -1057,6 +1068,25 @@ impl CanvasDialogState {
         };
         self.apply_style.open_for_graphs(&valid, doc);
         self.active_dialog = ActiveDialog::ApplyStyleFrom { target_graph_id: first };
+        true
+    }
+
+    /// Open `Apply Pipeline From...` targeting one or more populated data tables (`R24.9`).
+    pub fn open_apply_pipeline_targets(&mut self, doc: &ProjectDocument, targets: &[SheetId]) -> bool {
+        if doc.data_sheets.is_empty() {
+            return false;
+        }
+        self.apply_pipeline.open_for_targets(targets, doc);
+        let focus = self
+            .apply_pipeline
+            .target_sheet_id
+            .clone()
+            .or_else(|| targets.first().cloned())
+            .or_else(|| doc.data_sheets.first().map(|ds| ds.id.clone()));
+        let Some(target_sheet_id) = focus else {
+            return false;
+        };
+        self.active_dialog = ActiveDialog::ApplyPipeline { target_sheet_id };
         true
     }
 

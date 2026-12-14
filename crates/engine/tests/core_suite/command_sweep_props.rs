@@ -157,6 +157,7 @@ fn sweep_valid_sheet_and_table_commands(s: &mut Session, covered: &mut BTreeSet<
             ("table.setCell", json!({ "sheet_id": "xy-extra", "row": 0, "col": 0, "value": 42.0 })),
             ("table.setCells", json!({ "sheet_id": "xy-extra", "edits": [{ "row": 1, "col": 0, "value": 84.0 }] })),
             ("table.setXCells", json!({ "sheet_id": "xy-extra", "edits": [{ "row": 0, "value": 1.0 }, { "row": 1, "value": 2.0 }] })),
+            ("sheet.applyPipeline", json!({ "donor_sheet_id": "xy-1", "sheet_id": "xy-extra", "prefix": "Applied " })),
             ("table.setRowTitles", json!({ "sheet_id": "xy-extra", "titles": ["Row A", "Row B"] })),
             ("table.setGroupTitles", json!({ "sheet_id": "xy-extra", "titles": ["Series One"] })),
             ("table.setTitles", json!({ "sheet_id": "xy-extra", "x_title": "Time", "titles": ["Signal"] })),
