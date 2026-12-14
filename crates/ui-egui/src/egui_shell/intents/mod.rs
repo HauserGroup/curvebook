@@ -672,6 +672,12 @@ impl PendingUiIntents {
         &self.queue
     }
 
+    /// Return `true` when any queued intent dispatches a `ui.text.*` formatting command.
+    #[must_use]
+    pub(crate) fn has_pending_text_style_command(&self) -> bool {
+        self.queue.iter().any(|intent| matches!(intent, UiIntent::UiCommand { command_id, .. } if command_id.starts_with("ui.text.")))
+    }
+
     /// Enqueue a typed [`UiIntent`].
     pub fn push(&mut self, intent: UiIntent) {
         self.queue.push(intent);

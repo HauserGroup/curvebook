@@ -538,10 +538,15 @@ pub(crate) fn compile_graph_internal(
     if !graph.spec.title.trim().is_empty() {
         let style = resolve_figure_style(doc, &graph.spec);
         let info_id = xy::primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
+        let (anchor_x, anchor) = match curvebook_text::parse_explicit_text_align(&graph.spec.title) {
+            Some(curvebook_text::TextBoxAlign::Left) => (scene.plot_rect_pt.x, TextAnchor::Start),
+            Some(curvebook_text::TextBoxAlign::Right) => (scene.plot_rect_pt.right(), TextAnchor::End),
+            Some(curvebook_text::TextBoxAlign::Center) | None => (scene.width_pt * 0.5, TextAnchor::Middle),
+        };
         let positioned = PositionedText {
             rich: xy::expand_doc_text(&graph.spec.title, doc, info_id),
-            anchor_pt: PointPt::new(scene.width_pt * 0.5, 18.0),
-            anchor: TextAnchor::Middle,
+            anchor_pt: PointPt::new(anchor_x, 18.0),
+            anchor,
             font_size_pt: style.title_pt,
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
@@ -626,5 +631,41 @@ mod tests {
             let hit = scene.hit_test_text_target(target.bounds_pt.center(), 0.0).expect("hit at center");
             assert_eq!(hit.kind, kind);
         }
+    }
+
+    #[test]
+    fn graph_title_honors_explicit_align_directive_and_defaults_centered() {
+        use super::{ScenePrimitive, TextAnchor};
+
+        let mut doc = ProjectDocument::default();
+        let archetype = TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 2, 6).expect("xy table"));
+        let data = DataSheet::new(SheetId::new("data-1"), "Assay", archetype).expect("valid datasheet");
+        let mut graph = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-1"), &data).expect("valid graph");
+        doc.add_data_sheet(data).expect("add data");
+
+        let find_title = |scene: &super::ChartScene| {
+            scene.primitives.iter().rev().find_map(|p| match p {
+                ScenePrimitive::Text(t) if t.rich.plain_text() == "Dose Curve" => Some(t.clone()),
+                _ => None,
+            })
+        };
+
+        graph.spec.title = String::from("Dose Curve");
+        let centered = compile_graph(&graph, &doc).expect("compile centered");
+        let t_center = find_title(&centered).expect("centered title");
+        assert_eq!(t_center.anchor, TextAnchor::Middle);
+        assert!((t_center.anchor_pt.x - centered.width_pt * 0.5).abs() < 1e-6);
+
+        graph.spec.title = String::from("<align=\"left\">Dose Curve</align>");
+        let left = compile_graph(&graph, &doc).expect("compile left");
+        let t_left = find_title(&left).expect("left title");
+        assert_eq!(t_left.anchor, TextAnchor::Start);
+        assert!((t_left.anchor_pt.x - left.plot_rect_pt.x).abs() < 1e-6);
+
+        graph.spec.title = String::from("<align=\"right\">Dose Curve</align>");
+        let right = compile_graph(&graph, &doc).expect("compile right");
+        let t_right = find_title(&right).expect("right title");
+        assert_eq!(t_right.anchor, TextAnchor::End);
+        assert!((t_right.anchor_pt.x - right.plot_rect_pt.right()).abs() < 1e-6);
     }
 }

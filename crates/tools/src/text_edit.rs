@@ -5,11 +5,13 @@
 //! emitting declarative [`ToolCommandIntent`] payloads for `curvebook-engine` (`Session::execute`).
 
 use curvebook_doc::{GraphAnnotation, GraphSheet, SheetId};
+use curvebook_math::SafeClamp;
 use curvebook_text::edit::{
     SpanStyle, StyleToggle, floor_char, line_col, line_end, line_start, next_char, next_line_offset, next_word, normalize, paragraph_at, prev_char,
-    prev_line_offset, prev_word, range_has_style, replace_range, replace_range_styled, rich_len, serialize_markup, toggle_range_style, word_at,
+    prev_line_offset, prev_word, range_has_style, replace_range, replace_range_styled, rich_len, serialize_markup, style_range, toggle_range_style,
+    word_at,
 };
-use curvebook_text::{RichText, parse_markup};
+use curvebook_text::{RichText, SpanScript, TextBoxAlign, TextBoxStylePatch, parse_explicit_text_align, parse_markup};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -121,6 +123,8 @@ pub struct InlineTextSession {
     pub preedit_text: Option<String>,
     /// Whether `Shift+Enter` inserts a newline rather than committing.
     pub multiline: bool,
+    /// Optional explicit outer alignment directive (`<align="left|center|right">`).
+    pub align: Option<TextBoxAlign>,
     /// Hint for host UI layers to request keyboard focus on the first frame after opening.
     pub needs_focus: bool,
 }
@@ -131,6 +135,7 @@ impl InlineTextSession {
     #[must_use]
     pub fn start(target: InlineTextTarget, initial_markup: impl Into<String>) -> Self {
         let original_markup = initial_markup.into();
+        let align = parse_explicit_text_align(&original_markup);
         let mut rich = parse_markup(&original_markup);
         normalize(&mut rich);
         let len = rich_len(&rich);
@@ -145,6 +150,7 @@ impl InlineTextSession {
             pending_style: None,
             preedit_text: None,
             multiline,
+            align,
             needs_focus: true,
         }
     }
@@ -261,17 +267,140 @@ impl InlineTextSession {
     /// Losslessly serialized CurveBook inline markup for the current rich text.
     #[must_use]
     pub fn serialized_markup(&self) -> String {
-        serialize_markup(&self.rich)
+        let body = serialize_markup(&self.rich);
+        match self.align {
+            Some(TextBoxAlign::Left) if matches!(self.target, InlineTextTarget::GraphTitle { .. }) => format!("<align=\"left\">{body}</align>"),
+            Some(TextBoxAlign::Center) => format!("<align=\"center\">{body}</align>"),
+            Some(TextBoxAlign::Right) => format!("<align=\"right\">{body}</align>"),
+            Some(TextBoxAlign::Left) | None => body,
+        }
     }
 
     /// True when the edited rich text differs from the initial markup.
     #[must_use]
     pub fn is_dirty(&self) -> bool {
+        if self.align != parse_explicit_text_align(&self.original_markup) {
+            return true;
+        }
         let mut original = parse_markup(&self.original_markup);
         normalize(&mut original);
         let mut current = self.rich.clone();
         normalize(&mut current);
         current != original
+    }
+
+    /// Whether horizontal alignment (`<align="left|center|right">`) applies to this target.
+    #[must_use]
+    pub const fn supports_align(&self) -> bool {
+        matches!(self.target, InlineTextTarget::GraphTitle { .. } | InlineTextTarget::TextBoxAnnotation { .. })
+    }
+
+    /// Return `(anchor_char, caret_char)` as 0-based Unicode scalar (`char`) indices.
+    #[must_use]
+    pub fn selection_chars(&self) -> (usize, usize) {
+        let plain = self.plain_text();
+        let a = floor_char(&plain, self.anchor);
+        let c = floor_char(&plain, self.caret);
+        let a_chars = plain.get(..a).map_or(0, |s| s.chars().count());
+        let c_chars = plain.get(..c).map_or(0, |s| s.chars().count());
+        (a_chars, c_chars)
+    }
+
+    /// Apply a toolbar [`TextBoxStylePatch`] to the current selection (or the entire text when the
+    /// caret is collapsed and non-empty, or `pending_style` when the text is empty).
+    pub fn apply_style_patch(&mut self, base_size_pt: f64, patch: &TextBoxStylePatch) {
+        const fn script_scale(script: SpanScript) -> f64 {
+            match script {
+                SpanScript::Baseline => 1.0,
+                SpanScript::Superscript | SpanScript::Subscript => 0.7,
+            }
+        }
+        let total_len = rich_len(&self.rich);
+        let (sel_a, sel_b) = self.selection();
+        let target_range = if sel_a < sel_b {
+            Some((sel_a, sel_b))
+        } else if total_len > 0 {
+            Some((0, total_len))
+        } else {
+            None
+        };
+        if let Some(next_align) = patch.align
+            && self.supports_align()
+        {
+            self.align = Some(next_align);
+        }
+        let toggles =
+            [(patch.toggle_bold, StyleToggle::Bold), (patch.toggle_italic, StyleToggle::Italic), (patch.toggle_underline, StyleToggle::Underline)];
+        for (apply, toggle) in toggles {
+            if !apply {
+                continue;
+            }
+            if let Some((a, b)) = target_range {
+                self.pending_style = None;
+                let _ = toggle_range_style(&mut self.rich, a, b, toggle);
+            } else {
+                let _ = self.toggle_style(toggle);
+            }
+        }
+        if let Some(rgba) = patch.color {
+            if let Some((a, b)) = target_range {
+                self.pending_style = None;
+                style_range(&mut self.rich, a, b, |span| {
+                    span.color = Some(rgba);
+                });
+            } else {
+                let mut style = self.pending_style.clone().unwrap_or_else(|| curvebook_text::edit::style_at(&self.rich, sel_a));
+                style.color = Some(rgba);
+                self.pending_style = Some(style);
+            }
+        }
+        if let Some(next_font) = &patch.font_family {
+            let trimmed = next_font.trim();
+            let fam = if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) };
+            if let Some((a, b)) = target_range {
+                self.pending_style = None;
+                style_range(&mut self.rich, a, b, |span| {
+                    span.font_family = fam.clone();
+                });
+            } else {
+                let mut style = self.pending_style.clone().unwrap_or_else(|| curvebook_text::edit::style_at(&self.rich, sel_a));
+                style.font_family = fam;
+                self.pending_style = Some(style);
+            }
+        }
+        let base_pt = if base_size_pt.is_finite() && base_size_pt > 0.0 { base_size_pt } else { 10.0 };
+        if let Some(abs_pt) = patch.font_size_pt.filter(|v| v.is_finite() && *v > 0.0) {
+            let next_base = (abs_pt.clamp_or_lo(4.0, 96.0) / base_pt).clamp_or_lo(0.25, 4.0);
+            if let Some((a, b)) = target_range {
+                self.pending_style = None;
+                style_range(&mut self.rich, a, b, |span| {
+                    span.scale = next_base * script_scale(span.script);
+                });
+            } else {
+                let mut style = self.pending_style.clone().unwrap_or_else(|| curvebook_text::edit::style_at(&self.rich, sel_a));
+                style.scale = next_base * script_scale(style.script);
+                self.pending_style = Some(style);
+            }
+        } else if let Some(delta_pt) = patch.delta_size_pt.filter(|v| v.is_finite()) {
+            if let Some((a, b)) = target_range {
+                self.pending_style = None;
+                style_range(&mut self.rich, a, b, |span| {
+                    let factor = script_scale(span.script);
+                    let cur_base = if span.scale.is_finite() && span.scale > 0.0 { span.scale / factor } else { 1.0 };
+                    let cur_pt = (base_pt * cur_base).clamp_or_lo(4.0, 96.0);
+                    let next_pt = (cur_pt + delta_pt).clamp_or_lo(4.0, 96.0);
+                    span.scale = (next_pt / base_pt).clamp_or_lo(0.25, 4.0) * factor;
+                });
+            } else {
+                let mut style = self.pending_style.clone().unwrap_or_else(|| curvebook_text::edit::style_at(&self.rich, sel_a));
+                let factor = script_scale(style.script);
+                let cur_base = if style.scale.is_finite() && style.scale > 0.0 { style.scale / factor } else { 1.0 };
+                let cur_pt = (base_pt * cur_base).clamp_or_lo(4.0, 96.0);
+                let next_pt = (cur_pt + delta_pt).clamp_or_lo(4.0, 96.0);
+                style.scale = (next_pt / base_pt).clamp_or_lo(0.25, 4.0) * factor;
+                self.pending_style = Some(style);
+            }
+        }
     }
 
     /// Return whether `toggle` is active across the current selection (or at the caret).

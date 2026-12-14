@@ -26,7 +26,7 @@ use crate::egui_shell::stats_modals::{
     render_result_viewer_modal, render_stat_params_modal,
 };
 use crate::egui_shell::status_footer::{StatusFooterContext, render_status_footer};
-use crate::egui_shell::top_chrome::{TopChromeContext, render_top_chrome};
+use crate::egui_shell::top_chrome::{TopChromeContext, TopChromeLiveViews, render_top_chrome};
 use crate::egui_shell::trailing_studio::{TrailingStudioContext, render_trailing_studio_with_cache};
 use crate::egui_shell::transform_modals::{render_exclude_with_reason_modal, render_transform_modal};
 use crate::egui_shell::{EguiShellViewState, FrameInspectMeta, PendingUiIntents, ShellLayoutInput, Tokens, UiIntent};
@@ -179,6 +179,7 @@ pub fn render_egui_shell_frame_with_host(
         .and_then(|s| s.to_str())
         .unwrap_or_else(|| crate::i18n::tr(&app.locale, "w6.view.shell.filter_project"));
     let has_pending_edit = views.trailing_studio.has_effective_pending_edit(app.document());
+    let live_top_chrome = TopChromeLiveViews::from_app_and_views(app, views);
     let (is_fullscreen, is_maximized) = ctx.input(|i| {
         let vp = i.viewport();
         (vp.fullscreen == Some(true), vp.maximized == Some(true))
@@ -200,6 +201,7 @@ pub fn render_egui_shell_frame_with_host(
             has_pending_edit,
             layout_dpi: views.trailing_studio.layout.dpi,
             search_recents: &views.search_recents,
+            live: live_top_chrome,
         },
         meta,
         intents,

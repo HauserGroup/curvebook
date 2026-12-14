@@ -277,6 +277,7 @@ pub struct CanvasViewContext<'a> {
     pub enabled: bool,
     pub pane_focused: bool,
     pub is_secondary_split: bool,
+    pub preserve_inline_text_session: bool,
 }
 
 /// Per-frame viewport report returned by [`render_canvas_view`].

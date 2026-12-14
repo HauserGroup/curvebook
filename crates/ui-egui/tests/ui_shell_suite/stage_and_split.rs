@@ -886,7 +886,13 @@ fn make_canvas_driver(app: UiApp, w: f64, h: f64) -> EguiHumanPathDriver<'static
                 ui,
                 &st.app,
                 &mut st.view,
-                CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: false },
+                CanvasViewContext {
+                    tokens: &tokens,
+                    enabled: true,
+                    pane_focused: true,
+                    is_secondary_split: false,
+                    preserve_inline_text_session: false,
+                },
                 meta,
                 &mut st.intents,
             );
