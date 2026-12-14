@@ -788,8 +788,9 @@ pub(super) fn sync_info_linked_data_sheets(doc: &mut ProjectDocument, deleted: &
 }
 
 pub(crate) use super::graph::point_overrides::{
-    prune_out_of_bounds_point_overrides, prune_shortened_series_overrides, remap_point_overrides_on_permute_rows,
-    shift_point_overrides_on_insert_rows, snapshot_active_series_lengths, validate_point_override_in_bounds,
+    doc_has_point_overrides_for_sheet, prune_out_of_bounds_point_overrides, prune_shortened_series_overrides,
+    remap_point_overrides_on_permute_rows, shift_point_overrides_on_insert_rows, snapshot_active_series_lengths,
+    validate_point_override_in_bounds,
 };
 
 fn to_pascal_case(raw: &str) -> String {

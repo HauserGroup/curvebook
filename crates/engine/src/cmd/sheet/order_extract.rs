@@ -21,7 +21,7 @@ use crate::cmd::helpers::{
     sanitize_title_controls, select_result_tab, sheet_id_exists,
 };
 use crate::cmd::params::NonEmptyStrSchema;
-use crate::cmd::project::{RecalcSummary, recalculate_dirty_with_links_and_warnings};
+use crate::cmd::project::RecalcSummary;
 use crate::{CommandOutcome, EngineError};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -57,7 +57,17 @@ fn set_sheet_frozen_typed(ctx: &mut Ctx<'_>, command_id: &str, parsed: SheetIdPa
     let (recalc, link_warnings) = if frozen {
         (RecalcSummary::default(), Vec::new())
     } else {
-        recalculate_dirty_with_links_and_warnings(&mut ctx.session.doc, std::slice::from_ref(&id), None, Some(ctx.cancelled))?
+        let (report, refreshed_links) = crate::dag::recalculate_dirty_with_links_report_force_seed_links(
+            &mut ctx.session.doc,
+            std::slice::from_ref(&id),
+            &id,
+            None,
+            Some(ctx.cancelled),
+            true,
+        )?;
+        let warnings = report.warning_messages();
+        let failed = crate::dag::collect_failed_result_sheets_for_ids(&ctx.session.doc, &report.failed_result_sheets);
+        (RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets: failed }, warnings)
     };
     let message = if frozen { "froze data sheet" } else { "unfroze data sheet" };
     Ok(CommandOutcome::mutated(

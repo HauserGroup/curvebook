@@ -1,7 +1,7 @@
 //! `[Compare]` tab for the `Nonlinear Curve Fitting` modal.
 
 use curvebook_doc::{ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, NonlinearFitSpec};
-use curvebook_fit::{builtin_nesting_relation, nested_builtin_partners, resolve_model_from_spec};
+use curvebook_fit::{builtin_nesting_relation, nested_builtin_partners};
 use egui::Ui;
 
 use crate::i18n::tr;
@@ -36,15 +36,21 @@ fn default_alt_equation_id(nl: &NonlinearFitSpec, method: ModelComparisonMethod,
     builtin_catalog().iter().find(|entry| entry.id != nl.equation_id).map_or_else(|| current_alt.to_owned(), |entry| entry.id.to_owned())
 }
 
+pub(super) struct FitCompareTabCtx<'a> {
+    pub(super) spec: &'a curvebook_doc::AnalysisSpec,
+    pub(super) nl: &'a NonlinearFitSpec,
+    pub(super) param_names: &'a [String],
+    pub(super) locale: &'a str,
+}
+
 pub(super) fn render_fit_compare_tab(
     ui: &mut Ui,
-    spec: &curvebook_doc::AnalysisSpec,
-    nl: &NonlinearFitSpec,
-    locale: &str,
+    tab_ctx: &FitCompareTabCtx<'_>,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let FitCompareTabCtx { spec, nl, param_names, locale } = *tab_ctx;
     let mut form = FormCtx::modal(ui, tokens, meta);
     form.section_title_with_tooltip(
         "Compare Two Models",
@@ -130,8 +136,7 @@ pub(super) fn render_fit_compare_tab(
             tr(locale, "fit.cmp.question.heading"),
             "Choose whether to compare two different equations, test if one curve fits all datasets, or test a constrained parameter value.",
         );
-        let first_param =
-            resolve_model_from_spec(nl).ok().and_then(|m| m.param_names().first().cloned()).unwrap_or_else(|| String::from("HillSlope"));
+        let first_param = param_names.first().cloned().unwrap_or_else(|| String::from("HillSlope"));
         let active_q = nl.comparison_question.as_ref();
         let active_tag: u8 = match active_q {
             None | Some(ModelComparisonQuestion::AlternativeEquation { .. }) => 0,

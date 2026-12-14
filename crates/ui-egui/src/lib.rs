@@ -369,6 +369,17 @@ impl Default for UrlOpenerInner {
 /// Equality-transparent holder for [`UiApp`]'s active [`PlatformUrlOpener`].
 pub(crate) type UrlOpenerSlot = EqIgnore<UrlOpenerInner>;
 
+type QuickStatsSyncKey = (
+    u64,
+    Option<SheetId>,
+    Option<SheetId>,
+    Option<curvebook_tools::GridCellCoord>,
+    Option<curvebook_tools::GridCellCoord>,
+    usize,
+    Option<curvebook_tools::GridCellCoord>,
+    Option<curvebook_tools::GridCellCoord>,
+);
+
 /// Incremental session rollback log captured for atomic `command.batch` execution.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BatchUndoTracker {
@@ -443,6 +454,7 @@ pub struct UiApp {
     pub(crate) screenshot_egui: ScreenshotEguiSlot,
     pub(crate) batch_undo_log: Option<BatchUndoTracker>,
     pub(crate) recent_items: RecentItemsPreferences,
+    pub(crate) last_quick_stats_key: EqIgnore<Option<QuickStatsSyncKey>>,
 }
 
 impl std::ops::Deref for UiApp {
@@ -484,6 +496,7 @@ impl UiApp {
             screenshot_egui: ScreenshotEguiSlot::default(),
             batch_undo_log: None,
             recent_items: RecentItemsPreferences::default(),
+            last_quick_stats_key: EqIgnore::default(),
         };
         app.shell.grid.apply_locale_preset(&app.shell.locale_preset);
         app.sync_views();
@@ -641,21 +654,29 @@ impl UiApp {
 
     pub(crate) fn execute_atomic_group<T, E>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E> {
         let baseline_session = self.session.clone();
-        let baseline_tracker = self.batch_undo_log.clone();
+        let mut baseline_tracker = self.batch_undo_log.clone();
         let baseline_seq = self.mutation_seq;
         match f(self) {
             Ok(val) => {
-                let mutated = self.session.collapse_atomic_group(baseline_session.clone());
+                let had_fallback_before = baseline_tracker.as_ref().map(|t| t.fallback_session.is_some());
+                if let Some(t) = baseline_tracker.as_mut() {
+                    t.capture_fallback_baseline_before(&baseline_session, true);
+                }
+                let mutated = self.session.collapse_atomic_group(baseline_session);
                 self.batch_undo_log = baseline_tracker;
                 if mutated {
                     self.mutation_seq.0 = baseline_seq.0.wrapping_add(1);
-                    if let Some(t) = self.batch_undo_log.as_mut() {
-                        t.capture_fallback_baseline_before(&baseline_session, true);
-                        if t.fallback_session.is_none() {
-                            t.net_batch_depth += 1;
-                        }
+                    if let Some(t) = self.batch_undo_log.as_mut()
+                        && t.fallback_session.is_none()
+                    {
+                        t.net_batch_depth += 1;
                     }
                 } else {
+                    if had_fallback_before == Some(false)
+                        && let Some(t) = self.batch_undo_log.as_mut()
+                    {
+                        t.fallback_session = None;
+                    }
                     self.mutation_seq = baseline_seq;
                 }
                 Ok(val)
@@ -958,7 +979,6 @@ impl UiApp {
                 self.canvas_dialogs.active_dialog = ActiveDialog::ImportWarnings;
             }
         }
-        self.mutation_seq.0 = self.mutation_seq.0.wrapping_add(1);
     }
 
     /// Open the unified desktop spreadsheet import preview (`ActiveDialog::ImportDataPreview`)
@@ -980,7 +1000,6 @@ impl UiApp {
             self.grid.import.open_empty(&policy, project_has_content);
         }
         self.canvas_dialogs.open_import_data_preview();
-        self.mutation_seq.0 = self.mutation_seq.0.wrapping_add(1);
         Ok(())
     }
 
@@ -1055,14 +1074,12 @@ impl UiApp {
             return false;
         }
         self.canvas_dialogs.active_dialog = ActiveDialog::ImportProjectMode { command_id: command_id.into(), path: path.into(), has_unsaved_changes };
-        self.mutation_seq.0 = self.mutation_seq.0.wrapping_add(1);
         true
     }
 
     /// Open the existing-files prompt for Export All Data Tables before anything is written (`R10.29`).
     pub fn open_export_all_tables_conflict_dialog(&mut self, dir: impl Into<String>, existing_files: Vec<String>) {
         self.canvas_dialogs.active_dialog = ActiveDialog::ExportAllTablesExistingFiles { dir: dir.into(), existing_files };
-        self.mutation_seq.0 = self.mutation_seq.0.wrapping_add(1);
     }
 
     /// Open the `.pzfx` pre-export confirmation modal summarizing non-tabular dropped items (§4.2).
@@ -1071,7 +1088,6 @@ impl UiApp {
             return;
         }
         self.canvas_dialogs.active_dialog = ActiveDialog::PzfxExportConfirm { preflight };
-        self.mutation_seq.0 = self.mutation_seq.0.wrapping_add(1);
     }
 
     /// Open the `.prism` pre-export confirmation modal summarizing non-tabular dropped items (§6.3).
@@ -1080,7 +1096,6 @@ impl UiApp {
             return;
         }
         self.canvas_dialogs.active_dialog = ActiveDialog::ArchiveExportConfirm { preflight };
-        self.mutation_seq.0 = self.mutation_seq.0.wrapping_add(1);
     }
 
     /// Copy all recorded import warnings to the configured [`PlatformClipboardAdapter`].
@@ -1800,10 +1815,24 @@ impl UiApp {
     /// Synchronize navigator entries, family pane links, and status-bar statistics from `Session`.
     pub fn sync_views(&mut self) {
         self.grid.import.path_policy = self.session.path_policy().clone();
-        self.shell.nav.sync_from_document(self.session.document());
-        self.shell.split.sync_pin_invariants(self.session.document());
-        self.shell.grid.refresh_selection_stats(self.session.document());
-        self.shell.egui_views.sync_kind_mru_with_document(self.session.document());
+        let doc = self.session.document();
+        self.shell.nav.sync_from_document(doc);
+        self.shell.split.sync_pin_invariants(doc);
+        let qs_key: QuickStatsSyncKey = (
+            self.shell.mutation_seq.0,
+            doc.active_sheet_id.clone(),
+            self.shell.grid.selection_sheet_id().cloned(),
+            self.shell.grid.tool.anchor,
+            self.shell.grid.tool.active,
+            self.shell.grid.selected_coords.len(),
+            self.shell.grid.selected_coords.first().copied(),
+            self.shell.grid.selected_coords.last().copied(),
+        );
+        if self.last_quick_stats_key.0.as_ref() != Some(&qs_key) {
+            self.shell.grid.refresh_selection_stats(doc);
+            self.last_quick_stats_key.0 = Some(qs_key);
+        }
+        self.shell.egui_views.sync_kind_mru_with_document(doc);
         if let Some(NoticeKey::AnalysisSheet(sid)) = self.canvas_dialogs.active_notice().and_then(|n| n.key.as_ref()).cloned() {
             let still_failed = self
                 .session

@@ -182,6 +182,44 @@ pub fn format_result_cell_display_text(cell: &ResultCell, rs: &ResultSheet, tab:
     format_result_cell_semantic(cell, rs.analysis.p_value_format, is_survival_summary, sig_figs).text
 }
 
+/// Format `cell` display text reusing `buf` (zero-alloc for text, boolean, integer, and empty cells).
+pub fn format_result_cell_display_text_into<'a>(cell: &'a ResultCell, rs: &ResultSheet, tab: &ResultTab, buf: &'a mut String) -> &'a str {
+    match cell {
+        ResultCell::Empty => "",
+        ResultCell::Boolean(b) => {
+            if *b {
+                "Yes"
+            } else {
+                "No"
+            }
+        }
+        ResultCell::Integer(n) => {
+            buf.clear();
+            let _ = std::fmt::Write::write_fmt(buf, format_args!("{n}"));
+            buf.as_str()
+        }
+        ResultCell::Text(s) => {
+            let trimmed = s.trim();
+            if trimmed.contains("???") || trimmed.eq_ignore_ascii_case("Unstable") {
+                tr_or_fallback("en", "fit.ident.unstable", "Unstable")
+            } else if trimmed.eq_ignore_ascii_case("Very wide") {
+                tr_or_fallback("en", "results.ci.very_wide", "Very wide")
+            } else {
+                s.as_str()
+            }
+        }
+        ResultCell::Number { value, .. } if !value.is_finite() => "",
+        _ => {
+            buf.clear();
+            let is_survival_summary = matches!(rs.analysis.kind, AnalysisKind::Survival(_)) && matches!(tab.kind, ResultTabKind::MainSummary);
+            let sig_figs = rs.analysis.kind.output_significant_digits();
+            let text = format_result_cell_semantic(cell, rs.analysis.p_value_format, is_survival_summary, sig_figs).text;
+            buf.push_str(&text);
+            buf.as_str()
+        }
+    }
+}
+
 pub(super) fn tab_contains_ambiguity(tab: &ResultTab, _p_format: PValueFormat, is_survival_summary: bool) -> bool {
     tab.rows.iter().any(|row| row.iter().any(|cell| result_cell_is_ambiguous(cell, is_survival_summary)))
 }

@@ -286,6 +286,27 @@ pub fn open_or_isolate_recovery_dir(
     }
 }
 
+/// Return the backing `.curvebook` archive path when `session` is clean and loaded directly from a
+/// regular native archive file on disk (`CB-1210`).
+pub(super) fn clean_native_archive_path(session: &Session) -> Option<&Path> {
+    if session.is_dirty() {
+        return None;
+    }
+    let path = session.file_path()?;
+    if path.is_file() && path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("curvebook")) {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+/// Remove an isolated `instance-*` recovery directory after its lease has been cleanly released (`CB-1212`).
+pub(super) fn cleanup_isolated_instance_dir_best_effort(dir: &Path) {
+    if dir.file_name().and_then(|n| n.to_str()).is_some_and(|name| name.starts_with("instance-")) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// Attach a crash-recovery journal to an already-loaded `session` without replaying any untrusted
 /// prior WAL commands (`AUD-06-12`, `AUD-13-01`).
 ///
@@ -301,6 +322,16 @@ pub fn open_or_isolate_recovery_dir(
 ///
 /// # Errors
 /// Returns an error if locking or seeding the recovery snapshot fails.
+pub(super) struct SeededJournalOpenSpec<'a> {
+    pub(super) root: &'a Path,
+    pub(super) candidate_dir: &'a Path,
+    pub(super) window_id: DesktopWindowId,
+    pub(super) owner_id: &'a str,
+    pub(super) ttl_ms: u64,
+    pub(super) now_epoch_ms: u64,
+    pub(super) defer_clean_native_snapshot: bool,
+}
+
 pub fn open_fresh_journal_for_seeded_session(
     root: &Path,
     candidate_dir: &Path,
@@ -310,6 +341,17 @@ pub fn open_fresh_journal_for_seeded_session(
     now_epoch_ms: u64,
     session: &Session,
 ) -> Result<(PathBuf, CrashRecoveryJournal<DirectoryJournalBackend>), DesktopHostError> {
+    open_fresh_journal_for_seeded_session_with_options(
+        &SeededJournalOpenSpec { root, candidate_dir, window_id, owner_id, ttl_ms, now_epoch_ms, defer_clean_native_snapshot: false },
+        session,
+    )
+}
+
+pub(super) fn open_fresh_journal_for_seeded_session_with_options(
+    spec: &SeededJournalOpenSpec<'_>,
+    session: &Session,
+) -> Result<(PathBuf, CrashRecoveryJournal<DirectoryJournalBackend>), DesktopHostError> {
+    let SeededJournalOpenSpec { root, candidate_dir, window_id, owner_id, ttl_ms, now_epoch_ms, defer_clean_native_snapshot } = *spec;
     let (candidate_dir_owned, journal, report) = match Session::open_dir_journal_lease_only(candidate_dir, owner_id, ttl_ms, now_epoch_ms) {
         Ok((journal, report)) => (candidate_dir.to_path_buf(), journal, report),
         Err(err) => {
@@ -340,9 +382,19 @@ pub fn open_fresh_journal_for_seeded_session(
         (candidate_dir_owned, journal)
     };
 
-    if let Err(err) = session.checkpoint_journal(&mut final_journal) {
-        abort_journal_lease_best_effort(final_journal);
-        return Err(DesktopHostError::RecoveryJournal(format!("failed to seed recovery snapshot in `{}`: {err}", final_dir.display())));
+    let clean_archive = clean_native_archive_path(session);
+    if !(defer_clean_native_snapshot && clean_archive.is_some()) {
+        // For clean native `.curvebook` opens, reuse the already-compressed archive bytes directly
+        // instead of re-serializing the full `ProjectDocument` (`CB-1210`).
+        let seed_res = if let Some(raw_bytes) = clean_archive.and_then(|p| std::fs::read(p).ok()) {
+            final_journal.checkpoint(&raw_bytes).map(|_| ()).map_err(|err| err.to_string())
+        } else {
+            session.checkpoint_journal(&mut final_journal).map_err(|err| err.to_string())
+        };
+        if let Err(err) = seed_res {
+            abort_journal_lease_best_effort(final_journal);
+            return Err(DesktopHostError::RecoveryJournal(format!("failed to seed recovery snapshot in `{}`: {err}", final_dir.display())));
+        }
     }
     if let Some(file_path) = session.file_path() {
         let _ = final_journal.set_document_path(Some(canonicalize_document_path_string(file_path)), now_epoch_ms);

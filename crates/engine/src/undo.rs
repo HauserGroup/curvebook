@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use curvebook_doc::{Cell, CellCoord, CellExclusionNote, ErrorCode, PlateCellOrigin, ProjectDocument, SheetId, TableArchetype, VariableRole};
+use curvebook_doc::{
+    Cell, CellCoord, CellExclusionNote, ErrorCode, PlateCellOrigin, ProjectDocument, ResultSheet, SheetId, TableArchetype, VariableRole,
+};
 use curvebook_platform::FileFingerprint;
 use serde::{Deserialize, Serialize};
 
@@ -61,6 +63,7 @@ pub(crate) struct SingleCellDelta {
     pub(crate) mv_role: Option<VariableRole>,
     pub(crate) exclusion_notes: Option<Vec<CellExclusionNote>>,
     pub(crate) plate_well_origins: Option<Vec<PlateCellOrigin>>,
+    pub(crate) result_sheets: Option<Vec<(usize, ResultSheet)>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -217,6 +220,14 @@ impl UndoEntry {
                 if let Some(prev_origins) = delta.plate_well_origins.take() {
                     let old_origins = std::mem::replace(&mut ds.plate_well_origins, prev_origins);
                     delta.plate_well_origins = Some(old_origins);
+                }
+                if let Some(ref mut saved_results) = delta.result_sheets {
+                    for (idx, prev_rs) in saved_results.iter_mut() {
+                        let rs_slot = doc.result_sheets.get_mut(*idx).ok_or_else(|| {
+                            EngineError::with_code(ErrorCode::InternalError, format!("undo target result sheet index {idx} missing"))
+                        })?;
+                        std::mem::swap(rs_slot, prev_rs);
+                    }
                 }
                 let same_path = match (file_path.as_deref(), inner.file_path.as_deref()) {
                     (Some(cur), Some(prev)) => curvebook_platform::paths_refer_to_same_file(cur, prev),

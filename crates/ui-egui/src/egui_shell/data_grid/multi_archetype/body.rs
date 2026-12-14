@@ -71,6 +71,7 @@ pub(super) fn render_multi_body(
     mctx: &MultiGridCtx<'_>,
     fstate: &mut MultiGridFrameState<'_>,
     drag_outcome: &GridDragOutcome,
+    sel: &SelectionFastLookup<'_>,
 ) -> MultiBodyOut {
     let ds = mctx.ds;
     let geom = mctx.geom;
@@ -134,7 +135,6 @@ pub(super) fn render_multi_body(
                     out.vis_rows = vis_rows.clone();
                     out.vis_all_flat = vis_all_flat.clone();
 
-                    let sel = SelectionFastLookup::new_with_preview(mctx.app, &mctx.ds.id, geom, drag_outcome.preview_data_range);
                     let has_links = !ds.linked_regions.is_empty();
                     let mut text_buf = String::with_capacity(32);
                     let mut id_buf = String::with_capacity(32);
@@ -161,7 +161,7 @@ pub(super) fn render_multi_body(
                             text_buf: &mut text_buf,
                             id_buf: &mut id_buf,
                             acc_buf: &mut acc_buf,
-                            sel: &sel,
+                            sel,
                             has_links,
                             record_meta,
                             table_decimals,
@@ -216,7 +216,7 @@ pub(super) fn render_multi_body(
                     }
 
                     paint_multi_vertical_hairlines(body_ui, origin.x, geom, &vis_all_flat, tokens);
-                    paint_selection_perimeter_overlay(body_ui, mctx, origin, &vis_rows, &vis_all_flat, &sel, fstate.aux);
+                    paint_selection_perimeter_overlay(body_ui, mctx, origin, &vis_rows, &vis_all_flat, sel, fstate.aux);
                 })
         });
     out.inner_rect = scroll_out.inner.inner_rect;

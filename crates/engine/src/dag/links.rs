@@ -490,19 +490,24 @@ enum RefreshRegionOutcome {
     BlockedRetained,
 }
 
+struct RegionRefreshCtx<'a> {
+    stale_upstream: &'a HashSet<SheetId>,
+    report: &'a mut RecalcReport,
+    external_links: Option<ExternalLinkRefreshContext<'a>>,
+    info_snapshot: &'a mut Option<curvebook_doc::InfoSheet>,
+}
+
 fn refresh_single_region(
     working: &ProjectDocument,
     target: &mut DataSheet,
     reg_idx: usize,
     is_legacy_unverified: bool,
-    stale_upstream: &HashSet<SheetId>,
-    report: &mut RecalcReport,
-    external_links: Option<ExternalLinkRefreshContext<'_>>,
+    ctx: &mut RegionRefreshCtx<'_>,
 ) -> Result<RefreshRegionOutcome, EngineError> {
     let Some(region) = target.linked_regions.get(reg_idx).cloned() else {
         return Ok(RefreshRegionOutcome::StaticUnchanged);
     };
-    let resolved = match resolve_refresh_source(working, &region.spec.source, stale_upstream, external_links)? {
+    let resolved = match resolve_refresh_source(working, &region.spec.source, ctx.stale_upstream, ctx.external_links)? {
         RefreshSourceResolution::MissingOrStatic => return Ok(RefreshRegionOutcome::StaticUnchanged),
         RefreshSourceResolution::UnavailableResult { detail } => {
             clear_linked_region_cells(target, &region);
@@ -511,7 +516,7 @@ fn refresh_single_region(
             if let Some(slot) = target.linked_regions.get_mut(reg_idx) {
                 slot.provenance_summary = with_link_status_prefix(&region.provenance_summary, UNAVAILABLE_PROVENANCE_PREFIX);
             }
-            report.link_warnings.push(LinkRefreshWarning {
+            ctx.report.link_warnings.push(LinkRefreshWarning {
                 target_sheet_id: target.id.clone(),
                 region_id: region.id.clone(),
                 kind: LinkRefreshWarningKind::UpstreamResultUnavailable,
@@ -523,7 +528,7 @@ fn refresh_single_region(
             if let Some(slot) = target.linked_regions.get_mut(reg_idx) {
                 slot.provenance_summary = with_link_status_prefix(&region.provenance_summary, UNAVAILABLE_PROVENANCE_PREFIX);
             }
-            report.link_warnings.push(LinkRefreshWarning {
+            ctx.report.link_warnings.push(LinkRefreshWarning {
                 target_sheet_id: target.id.clone(),
                 region_id: region.id.clone(),
                 kind: LinkRefreshWarningKind::ExternalSourceUnavailable,
@@ -535,7 +540,7 @@ fn refresh_single_region(
             return Ok(RefreshRegionOutcome::BlockedRetained);
         }
         RefreshSourceResolution::UnauthorizedExternal { path } => {
-            report.link_warnings.push(LinkRefreshWarning {
+            ctx.report.link_warnings.push(LinkRefreshWarning {
                 target_sheet_id: target.id.clone(),
                 region_id: region.id.clone(),
                 kind: LinkRefreshWarningKind::ExternalSourceUnauthorized,
@@ -550,7 +555,7 @@ fn refresh_single_region(
             if let Some(slot) = target.linked_regions.get_mut(reg_idx) {
                 slot.provenance_summary = with_link_status_prefix(&region.provenance_summary, STALE_PROVENANCE_PREFIX);
             }
-            report.link_warnings.push(LinkRefreshWarning {
+            ctx.report.link_warnings.push(LinkRefreshWarning {
                 target_sheet_id: target.id.clone(),
                 region_id: region.id.clone(),
                 kind: LinkRefreshWarningKind::UpstreamLinkStale,
@@ -592,9 +597,6 @@ fn refresh_single_region(
         provenance_summary: Some(clean_provenance),
     };
 
-    // Clone paired InfoSheet for read-only formula evaluation without mutating project notes on refresh.
-    let mut info_snapshot = target.info_sheet_id.as_ref().and_then(|iid| working.info_sheet(iid)).cloned();
-
     // Preview the new footprint on a staged copy so conflicts or errors never corrupt `target`.
     let mut staged = target.clone();
     clear_linked_region_cells(&mut staged, &region);
@@ -604,14 +606,14 @@ fn refresh_single_region(
         ResolvedRefreshSource::InternalData { sheet, propagate_titles } => {
             let payload =
                 if *propagate_titles { ImportSourcePayload::InternalData(sheet) } else { ImportSourcePayload::InternalDataWithoutTitles(sheet) };
-            apply_import_link_pipeline(&mut staged, &refresh_spec, payload, &opts, info_snapshot.as_mut())
+            apply_import_link_pipeline(&mut staged, &refresh_spec, payload, &opts, ctx.info_snapshot.as_mut())
         }
         ResolvedRefreshSource::InternalResult(src_rs) => {
-            apply_import_link_pipeline(&mut staged, &refresh_spec, ImportSourcePayload::InternalResult(src_rs), &opts, info_snapshot.as_mut())
+            apply_import_link_pipeline(&mut staged, &refresh_spec, ImportSourcePayload::InternalResult(src_rs), &opts, ctx.info_snapshot.as_mut())
         }
         ResolvedRefreshSource::Delimited { text, delimiter, decimal_separator } => {
             let payload = ImportSourcePayload::DelimitedText { text, delimiter: *delimiter, decimal_separator: *decimal_separator };
-            apply_import_link_pipeline(&mut staged, &refresh_spec, payload, &opts, info_snapshot.as_mut())
+            apply_import_link_pipeline(&mut staged, &refresh_spec, payload, &opts, ctx.info_snapshot.as_mut())
         }
     };
     staged.linked_regions = saved_regions;
@@ -629,7 +631,7 @@ fn refresh_single_region(
         if let Some(slot) = target.linked_regions.get_mut(reg_idx) {
             slot.provenance_summary = with_link_status_prefix(&region.provenance_summary, CONFLICT_PROVENANCE_PREFIX);
         }
-        report.link_warnings.push(LinkRefreshWarning {
+        ctx.report.link_warnings.push(LinkRefreshWarning {
             target_sheet_id: target.id.clone(),
             region_id: region.id.clone(),
             kind: LinkRefreshWarningKind::ExpansionConflict,
@@ -657,7 +659,7 @@ fn refresh_single_region(
         if let Some(slot) = target.linked_regions.get_mut(reg_idx) {
             slot.provenance_summary = with_link_status_prefix(&region.provenance_summary, CONFLICT_PROVENANCE_PREFIX);
         }
-        report.link_warnings.push(LinkRefreshWarning {
+        ctx.report.link_warnings.push(LinkRefreshWarning {
             target_sheet_id: target.id.clone(),
             region_id: region.id.clone(),
             kind: LinkRefreshWarningKind::ExpansionConflict,
@@ -667,7 +669,7 @@ fn refresh_single_region(
     }
 
     if is_legacy_unverified && region.owned_cells.is_none() {
-        preserve_unwritten_legacy_cells(target, &region, &pipe_report, &mut staged, report);
+        preserve_unwritten_legacy_cells(target, &region, &pipe_report, &mut staged, ctx.report);
     }
     staged.prune_stale_exclusion_notes();
     staged.prune_stale_plate_well_origins();
@@ -680,10 +682,16 @@ fn refresh_single_region(
     Ok(RefreshRegionOutcome::Refreshed)
 }
 
+fn region_has_non_clean_status(region: &LinkedDataRegion) -> bool {
+    let p = region.provenance_summary.as_str();
+    p.starts_with(CONFLICT_PROVENANCE_PREFIX) || p.starts_with(STALE_PROVENANCE_PREFIX) || p.starts_with(UNAVAILABLE_PROVENANCE_PREFIX)
+}
+
 pub(super) fn refresh_data_sheet_links(
     working: &mut ProjectDocument,
     ds_idx: usize,
     report: &mut RecalcReport,
+    dirty_closure: Option<&HashSet<SheetId>>,
     stale_upstream: &HashSet<SheetId>,
     external_links: Option<ExternalLinkRefreshContext<'_>>,
     cancelled: Option<&AtomicBool>,
@@ -696,37 +704,57 @@ pub(super) fn refresh_data_sheet_links(
         return Ok((0, false));
     }
 
-    // Clone target temporarily so `working` can be read immutably to resolve upstream payloads.
-    let mut target = ds.clone();
+    // Move target out temporarily so `working` can be read immutably without cloning the target
+    // sheet (self-links are rejected by cycle checks). Always restore `target` before returning.
+    let mut target = working.data_sheets.remove(ds_idx);
     let legacy_ids: HashSet<String> =
         working.legacy_unverified_links.iter().filter(|l| l.sheet_id == target.id).map(|l| l.region_id.clone()).collect();
+    let mut info_snapshot = target.info_sheet_id.as_ref().and_then(|iid| working.info_sheet(iid)).cloned();
     let mut refreshed = 0usize;
     let mut blocked_retained = false;
     let mut resolved_legacy_ids = HashSet::new();
-    for reg_idx in 0..region_count {
-        check_recalc_cancelled(cancelled)?;
-        let region_id = target.linked_regions.get(reg_idx).map(|r| r.id.clone());
-        let is_legacy = region_id.as_ref().is_some_and(|id| legacy_ids.contains(id));
-        match refresh_single_region(working, &mut target, reg_idx, is_legacy, stale_upstream, report, external_links)? {
-            RefreshRegionOutcome::Refreshed => {
-                refreshed = refreshed.saturating_add(1);
-                if is_legacy && let Some(rid) = region_id {
-                    resolved_legacy_ids.insert(rid);
+
+    let loop_res: Result<(), EngineError> = (|| {
+        for reg_idx in 0..region_count {
+            check_recalc_cancelled(cancelled)?;
+            let Some(region_ref) = target.linked_regions.get(reg_idx) else {
+                continue;
+            };
+            let is_legacy = legacy_ids.contains(&region_ref.id);
+            if let Some(dirty) = dirty_closure
+                && !is_legacy
+                && !region_has_non_clean_status(region_ref)
+                && let LinkSource::InternalSheet { sheet_id: ref src_id, .. } = region_ref.spec.source
+                && working.sheet_section(src_id).is_some()
+                && !dirty.contains(src_id)
+                && !stale_upstream.contains(src_id)
+            {
+                continue;
+            }
+            let region_id = region_ref.id.clone();
+            let mut region_ctx = RegionRefreshCtx { stale_upstream, report, external_links, info_snapshot: &mut info_snapshot };
+            match refresh_single_region(working, &mut target, reg_idx, is_legacy, &mut region_ctx)? {
+                RefreshRegionOutcome::Refreshed => {
+                    refreshed = refreshed.saturating_add(1);
+                    if is_legacy {
+                        resolved_legacy_ids.insert(region_id);
+                    }
                 }
+                RefreshRegionOutcome::BlockedRetained => {
+                    blocked_retained = true;
+                }
+                RefreshRegionOutcome::StaticUnchanged | RefreshRegionOutcome::UnavailableCleared => {}
             }
-            RefreshRegionOutcome::BlockedRetained => {
-                blocked_retained = true;
-            }
-            RefreshRegionOutcome::StaticUnchanged | RefreshRegionOutcome::UnavailableCleared => {}
         }
-    }
+        Ok(())
+    })();
+
     let retained_stale = blocked_retained || data_sheet_has_stale_cached_links(&target);
+    let target_id = target.id.clone();
+    working.data_sheets.insert(ds_idx, target);
+    loop_res?;
     if !resolved_legacy_ids.is_empty() {
-        let target_id = target.id.clone();
         working.legacy_unverified_links.retain(|l| !(l.sheet_id == target_id && resolved_legacy_ids.contains(&l.region_id)));
-    }
-    if let Some(slot) = working.data_sheets.get_mut(ds_idx) {
-        *slot = target;
     }
     Ok((refreshed, retained_stale))
 }

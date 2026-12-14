@@ -303,6 +303,44 @@ pub(super) fn render_write_conflict_modal(
 // 3. Find & Replace Modal
 // ============================================================================
 
+fn query_can_match_number_ascii(query_lower: &str) -> bool {
+    query_lower.bytes().all(|b| matches!(b, b'0'..=b'9' | b'.' | b',' | b'+' | b'-' | b'e' | b'n' | b'a' | b'i' | b'f'))
+}
+
+fn cell_matches_find_previous(
+    cell: &curvebook_doc::Cell,
+    query_cmp: &str,
+    match_case: bool,
+    match_entire_cell: bool,
+    can_match_num: bool,
+    scratch: &mut String,
+) -> bool {
+    match &cell.value {
+        curvebook_doc::CellValue::Empty => false,
+        curvebook_doc::CellValue::Number(v) => {
+            if !can_match_num {
+                return false;
+            }
+            scratch.clear();
+            let _ = std::fmt::Write::write_fmt(scratch, format_args!("{v}"));
+            if !match_case {
+                scratch.make_ascii_lowercase();
+            }
+            if match_entire_cell { scratch.as_str() == query_cmp } else { scratch.contains(query_cmp) }
+        }
+        curvebook_doc::CellValue::Text(s) => {
+            if match_case {
+                if match_entire_cell { s.as_str() == query_cmp } else { s.contains(query_cmp) }
+            } else {
+                scratch.clear();
+                scratch.push_str(s);
+                scratch.make_ascii_lowercase();
+                if match_entire_cell { scratch.as_str() == query_cmp } else { scratch.contains(query_cmp) }
+            }
+        }
+    }
+}
+
 fn push_find_previous_on_active_sheet(app: &UiApp, state: &mut AppModalsEguiState, intents: &mut PendingUiIntents) {
     let find_query = state.find_replace.find_query.as_str();
     if find_query.is_empty() {
@@ -315,80 +353,94 @@ fn push_find_previous_on_active_sheet(app: &UiApp, state: &mut AppModalsEguiStat
     let Some(ds) = doc.data_sheet(&ds_id) else {
         return;
     };
+    let rows = ds.archetype.row_count();
+    if rows == 0 {
+        state.find_replace.match_count = 0;
+        return;
+    }
+    let cols = ds.archetype.column_count();
     let match_case = state.find_replace.match_case;
     let match_entire_cell = state.find_replace.match_entire_cell;
-    let query_cmp = if match_case { find_query.to_owned() } else { find_query.to_ascii_lowercase() };
-    let rows = ds.archetype.row_count();
-    let cols = ds.archetype.column_count();
+    let query_lower = find_query.to_ascii_lowercase();
+    let can_match_num = query_can_match_number_ascii(&query_lower);
+    let query_cmp: &str = if match_case { find_query } else { &query_lower };
     let x_is_generated_seq = matches!(
         &ds.archetype,
         curvebook_doc::TableArchetype::Xy(xy) if matches!(xy.x_mode, curvebook_doc::XColumnMode::GeneratedSequence { .. })
     );
-
-    let cell_raw = |cell: &curvebook_doc::Cell| -> Option<String> {
-        match &cell.value {
-            curvebook_doc::CellValue::Empty => None,
-            curvebook_doc::CellValue::Number(v) => Some(format!("{v}")),
-            curvebook_doc::CellValue::Text(s) => Some(s.clone()),
-        }
-    };
+    let col_subcols: Vec<usize> = (0..cols).map(|c| crate::grid_view::data_set_subcolumn_count(&ds.archetype, c).max(1)).collect();
 
     enum MatchTarget {
         XCell { row: usize, subcol: usize },
         DataCell { coord: curvebook_tools::GridCellCoord },
     }
-    let mut matches: Vec<((usize, bool, usize, usize), MatchTarget)> = Vec::new();
-    for r in 0..rows {
-        if !x_is_generated_seq {
-            for xs in 0usize.. {
-                let Some(cell) = ds.archetype.x_or_time_cell(r, xs) else {
-                    break;
-                };
-                if let Some(raw) = cell_raw(cell) {
-                    let hay = if match_case { raw } else { raw.to_ascii_lowercase() };
-                    let matched = if match_entire_cell { hay == query_cmp } else { hay.contains(&query_cmp) };
-                    if matched {
-                        matches.push(((r, false, 0, xs), MatchTarget::XCell { row: r, subcol: xs }));
-                    }
-                }
-            }
-        }
-        for c in 0..cols {
-            let subcols = crate::grid_view::data_set_subcolumn_count(&ds.archetype, c).max(1);
-            for s in 0..subcols {
-                let coord = curvebook_doc::CellCoord::new(r, c, s);
-                let Some(cell) = ds.archetype.data_cell(coord) else {
-                    continue;
-                };
-                let Some(raw) = cell_raw(cell) else {
-                    continue;
-                };
-                let hay = if match_case { raw } else { raw.to_ascii_lowercase() };
-                let matched = if match_entire_cell { hay == query_cmp } else { hay.contains(&query_cmp) };
-                if matched {
-                    matches.push(((r, true, c, s), MatchTarget::DataCell { coord: curvebook_tools::GridCellCoord::new(r, c, s) }));
-                }
-            }
-        }
-    }
 
-    state.find_replace.match_count = matches.len();
     let cur_pos_key = if let Some((xr, xs)) = app.grid.active_x_cell_for_sheet(&ds_id) {
         Some((xr, false, 0usize, xs))
     } else {
         app.grid.active_cell_for_sheet(&ds_id).map(|ac| (ac.row, true, ac.col, ac.subcol))
     };
-    let chosen =
-        if let Some(cur) = cur_pos_key { matches.iter().rev().find(|(pos, _)| *pos < cur).or_else(|| matches.last()) } else { matches.last() };
-    if let Some((_, target)) = chosen {
-        match target {
-            MatchTarget::XCell { row, subcol } => {
-                intents.push(UiIntent::SelectXCell { sheet_id: ds_id, row: *row, subcol: *subcol });
-            }
-            MatchTarget::DataCell { coord } => {
-                intents.push(UiIntent::SelectGridCell { sheet_id: Some(ds_id), coord: *coord });
+
+    let mut scratch = String::with_capacity(64);
+    let mut scan_row_rev = |r: usize, upper_excl: Option<(usize, bool, usize, usize)>, lower_incl: Option<(usize, bool, usize, usize)>| -> Option<MatchTarget> {
+        for c in (0..cols).rev() {
+            let subcols = col_subcols.get(c).copied().unwrap_or(1);
+            for s in (0..subcols).rev() {
+                let pos = (r, true, c, s);
+                if upper_excl.is_some_and(|u| pos >= u) || lower_incl.is_some_and(|l| pos < l) {
+                    continue;
+                }
+                let Some(cell) = ds.archetype.data_cell(curvebook_doc::CellCoord::new(r, c, s)) else {
+                    continue;
+                };
+                if cell_matches_find_previous(cell, query_cmp, match_case, match_entire_cell, can_match_num, &mut scratch) {
+                    return Some(MatchTarget::DataCell { coord: curvebook_tools::GridCellCoord::new(r, c, s) });
+                }
             }
         }
+        if !x_is_generated_seq {
+            let mut x_subcols = 0usize;
+            while ds.archetype.x_or_time_cell(r, x_subcols).is_some() {
+                x_subcols += 1;
+            }
+            for xs in (0..x_subcols).rev() {
+                let pos = (r, false, 0usize, xs);
+                if upper_excl.is_some_and(|u| pos >= u) || lower_incl.is_some_and(|l| pos < l) {
+                    continue;
+                }
+                let Some(cell) = ds.archetype.x_or_time_cell(r, xs) else {
+                    continue;
+                };
+                if cell_matches_find_previous(cell, query_cmp, match_case, match_entire_cell, can_match_num, &mut scratch) {
+                    return Some(MatchTarget::XCell { row: r, subcol: xs });
+                }
+            }
+        }
+        None
+    };
+
+    let chosen = if let Some(cur) = cur_pos_key {
+        let start_row = cur.0.min(rows - 1);
+        let before = (0..=start_row).rev().find_map(|r| scan_row_rev(r, Some(cur), None));
+        before.or_else(|| (start_row..rows).rev().find_map(|r| scan_row_rev(r, None, Some(cur))))
+    } else {
+        (0..rows).rev().find_map(|r| scan_row_rev(r, None, None))
+    };
+
+    if let Some(target) = chosen {
+        if state.find_replace.match_count == 0 {
+            state.find_replace.match_count = 1;
+        }
+        match target {
+            MatchTarget::XCell { row, subcol } => {
+                intents.push(UiIntent::SelectXCell { sheet_id: ds_id, row, subcol });
+            }
+            MatchTarget::DataCell { coord } => {
+                intents.push(UiIntent::SelectGridCell { sheet_id: Some(ds_id), coord });
+            }
+        }
+    } else {
+        state.find_replace.match_count = 0;
     }
 }
 

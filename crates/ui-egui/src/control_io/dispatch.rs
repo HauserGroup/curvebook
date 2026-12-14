@@ -72,7 +72,7 @@ pub fn dispatch_ui_command(app: &mut UiApp, command_id: &str, params: &Value) ->
 }
 
 pub(super) fn dispatch_request(app: &mut UiApp, req: ControlRequest) -> (ControlResponse, ControlLoopAction) {
-    dispatch_request_inner(app, req, None, None)
+    dispatch_request_inner(app, req, None, None, None)
 }
 
 pub(super) fn dispatch_request_with_hook<F>(app: &mut UiApp, req: ControlRequest, on_post_request: &mut F) -> (ControlResponse, ControlLoopAction)
@@ -85,10 +85,11 @@ where
     let prev_mutation_seq = app.mutation_seq();
     let method = req.method.clone();
     let id = req.id.clone();
-    let rollback_snap = (!host_routing::is_read_only_control_method(&method) && method != "app.quit").then(|| app.snapshot_for_rollback());
+    let rollback_snap =
+        (!host_routing::is_command_read_only(&method, Some(&req.params)) && method != "app.quit").then(|| app.snapshot_for_rollback());
     let mut steps = Vec::new();
     let mut rolled_back = false;
-    let (mut response, action) = dispatch_request_inner(app, req, Some(&mut steps), Some(&mut rolled_back));
+    let (mut response, action) = dispatch_request_inner(app, req, Some(&mut steps), Some(&mut rolled_back), rollback_snap.as_ref());
     if action != ControlLoopAction::Quit {
         let hook_ctx = ControlPostRequestContext {
             method: &method,
@@ -115,6 +116,7 @@ fn dispatch_request_inner(
     req: ControlRequest,
     mut recorded: Option<&mut Vec<ControlRecordedStep>>,
     rolled_back: Option<&mut bool>,
+    outer_rollback: Option<&crate::UiAppRollbackSnapshot>,
 ) -> (ControlResponse, ControlLoopAction) {
     let ControlRequest { id, method, params } = req;
     if method == "app.quit" {
@@ -123,7 +125,7 @@ fn dispatch_request_inner(
 
     let result = match method.as_str() {
         "command.run" => handle_command_run(app, &params, recorded.as_deref_mut()),
-        "command.batch" => handle_command_batch(app, &params, recorded, rolled_back),
+        "command.batch" => handle_command_batch(app, &params, recorded, rolled_back, outer_rollback),
         "engine.execute" => handle_engine_execute(app, &params, recorded),
         _ => dispatch_command_by_id(app, &method, params, recorded),
     };
@@ -304,6 +306,8 @@ struct AtomicBatchRollbackState {
     prev_tracker: Option<crate::BatchUndoTracker>,
     baseline_session: Option<Session>,
     ui_shell: Option<crate::UiShellState>,
+    any_non_read_only: bool,
+    any_ui_shell_mutated: bool,
 }
 
 fn is_pure_engine_batch_step(cmd_id: &str) -> bool {
@@ -334,6 +338,7 @@ fn is_pure_engine_batch_step(cmd_id: &str) -> bool {
 fn rollback_or_commit_partial_batch(
     app: &mut UiApp,
     rollback: AtomicBatchRollbackState,
+    outer_rollback: Option<&crate::UiAppRollbackSnapshot>,
     recorded: Option<&mut Vec<ControlRecordedStep>>,
     batch_steps: Vec<ControlRecordedStep>,
     rolled_back: Option<&mut bool>,
@@ -343,9 +348,17 @@ fn rollback_or_commit_partial_batch(
         app.batch_undo_log = rollback.prev_tracker;
         if let Some(baseline) = rollback.baseline_session {
             app.session = baseline;
+        } else if rollback.any_non_read_only
+            && let Some(outer) = outer_rollback
+        {
+            app.session = outer.session.clone();
         }
         if let Some(ui_snap) = rollback.ui_shell {
             app.restore_ui_shell(ui_snap);
+        } else if (rollback.any_non_read_only || rollback.any_ui_shell_mutated)
+            && let Some(outer) = outer_rollback
+        {
+            app.restore_ui_shell(outer.shell.clone());
         } else {
             app.sync_views();
         }
@@ -361,7 +374,12 @@ fn rollback_or_commit_partial_batch(
     }
 }
 
-fn finish_committed_atomic_batch(app: &mut UiApp, rollback: AtomicBatchRollbackState) {
+fn finish_committed_atomic_batch(
+    app: &mut UiApp,
+    rollback: AtomicBatchRollbackState,
+    outer_rollback: Option<&crate::UiAppRollbackSnapshot>,
+    baseline_mutation_seq: u64,
+) {
     if !rollback.active {
         return;
     }
@@ -370,9 +388,17 @@ fn finish_committed_atomic_batch(app: &mut UiApp, rollback: AtomicBatchRollbackS
     app.batch_undo_log = rollback.prev_tracker;
     if let (Some(parent), Some(child)) = (app.batch_undo_log.as_mut(), child_tracker) {
         parent.merge_committed_child(child);
-    } else if is_outermost && let Some(baseline) = rollback.baseline_session {
-        let _ = app.session.collapse_atomic_group(baseline);
-        app.sync_views();
+    } else if is_outermost {
+        if let Some(baseline) = rollback.baseline_session {
+            let _ = app.session.collapse_atomic_group(baseline);
+            app.sync_views();
+        } else if rollback.any_non_read_only
+            && app.mutation_seq() != baseline_mutation_seq
+            && let Some(outer) = outer_rollback
+        {
+            let _ = app.session.collapse_atomic_group(outer.session.clone());
+            app.sync_views();
+        }
     }
 }
 
@@ -464,6 +490,7 @@ fn try_execute_pure_engine_atomic_batch(
     items: &[Value],
     recorded: Option<&mut Vec<ControlRecordedStep>>,
     rolled_back: Option<&mut bool>,
+    outer_baseline: Option<&Session>,
 ) -> Option<Result<Value, ControlCallError>> {
     if app.batch_undo_log.is_some() {
         return None;
@@ -476,10 +503,14 @@ fn try_execute_pure_engine_atomic_batch(
         }
         steps.push(BatchCommandStep::new(cmd_id, extract_nested_params(item)));
     }
-    let baseline_for_frame_overflow = app.session.clone();
+    let owned_baseline_for_frame_overflow = outer_baseline.is_none().then(|| app.session.clone());
     let cancelled = std::sync::atomic::AtomicBool::new(false);
-    let rollback_pure = |app: &mut UiApp, baseline: Session, rolled_back: Option<&mut bool>| {
-        app.session = baseline;
+    let rollback_pure = |app: &mut UiApp, owned: Option<Session>, outer: Option<&Session>, rolled_back: Option<&mut bool>| {
+        if let Some(baseline) = owned {
+            app.session = baseline;
+        } else if let Some(baseline) = outer {
+            app.session = baseline.clone();
+        }
         app.sync_views();
         if let Some(flag) = rolled_back {
             *flag = true;
@@ -498,7 +529,7 @@ fn try_execute_pure_engine_atomic_batch(
                 let val = match serde_json::to_value(outcome) {
                     Ok(v) => v,
                     Err(err) => {
-                        rollback_pure(app, baseline_for_frame_overflow, rolled_back);
+                        rollback_pure(app, owned_baseline_for_frame_overflow, outer_baseline, rolled_back);
                         let reason = format!("failed to serialize command outcome: {err}");
                         return Some(Err(batch_step_failed_err(
                             idx,
@@ -517,7 +548,7 @@ fn try_execute_pure_engine_atomic_batch(
                     }
                 };
                 if !push_bounded_batch_entry(&mut results, &mut accumulated_bytes, max_payload_bytes, idx, &step.command_id, val) {
-                    rollback_pure(app, baseline_for_frame_overflow, rolled_back);
+                    rollback_pure(app, owned_baseline_for_frame_overflow, outer_baseline, rolled_back);
                     return Some(Err(batch_step_failed_err(
                         idx,
                         &step.command_id,
@@ -585,6 +616,7 @@ fn handle_command_batch(
     params: &Value,
     mut recorded: Option<&mut Vec<ControlRecordedStep>>,
     mut rolled_back: Option<&mut bool>,
+    outer_rollback: Option<&crate::UiAppRollbackSnapshot>,
 ) -> Result<Value, ControlCallError> {
     let Some(items) = params.get("commands").and_then(Value::as_array) else {
         return Err(ControlCallError::from("command.batch requires a 'commands' array"));
@@ -609,16 +641,39 @@ fn handle_command_batch(
             detail: Some(detail),
         });
     }
-    if atomic && let Some(res) = try_execute_pure_engine_atomic_batch(app, items, recorded.as_deref_mut(), rolled_back.as_deref_mut()) {
+    if atomic
+        && let Some(res) = try_execute_pure_engine_atomic_batch(
+            app,
+            items,
+            recorded.as_deref_mut(),
+            rolled_back.as_deref_mut(),
+            outer_rollback.map(|snap| &snap.session),
+        )
+    {
         return res;
     }
 
+    let baseline_mutation_seq = app.mutation_seq();
     let mut rollback = if atomic {
         let prev_tracker = app.batch_undo_log.take();
         app.batch_undo_log = Some(crate::BatchUndoTracker::for_session(app.session()));
-        AtomicBatchRollbackState { active: true, prev_tracker, baseline_session: None, ui_shell: None }
+        AtomicBatchRollbackState {
+            active: true,
+            prev_tracker,
+            baseline_session: None,
+            ui_shell: None,
+            any_non_read_only: false,
+            any_ui_shell_mutated: false,
+        }
     } else {
-        AtomicBatchRollbackState { active: false, prev_tracker: None, baseline_session: None, ui_shell: None }
+        AtomicBatchRollbackState {
+            active: false,
+            prev_tracker: None,
+            baseline_session: None,
+            ui_shell: None,
+            any_non_read_only: false,
+            any_ui_shell_mutated: false,
+        }
     };
     let mut batch_steps: Vec<ControlRecordedStep> = Vec::new();
     let mut persisted_fs_steps: Vec<usize> = Vec::new();
@@ -630,7 +685,7 @@ fn handle_command_batch(
         let cmd_id = match extract_command_id(item) {
             Ok(id) => id,
             Err(err) => {
-                let did_rollback = rollback_or_commit_partial_batch(app, rollback, recorded, batch_steps, rolled_back);
+                let did_rollback = rollback_or_commit_partial_batch(app, rollback, outer_rollback, recorded, batch_steps, rolled_back);
                 let detail = build_batch_failure_detail(BatchFailureMeta {
                     failed_index: Some(idx),
                     failed_command_id: None,
@@ -649,11 +704,17 @@ fn handle_command_batch(
             // UI commands (dialog openers, inspectors) are document-read-only but still mutate UI shell state.
             let mutates_ui_shell = (cmd_id.starts_with("ui.") && !matches!(cmd_id.as_str(), "ui.state" | "ui.canvas.preflight"))
                 || cmd_id == "result.inspect_diagnostics";
-            if !read_only && rollback.baseline_session.is_none() {
-                rollback.baseline_session = Some(app.session.clone());
+            if !read_only {
+                rollback.any_non_read_only = true;
+                if outer_rollback.is_none() && rollback.baseline_session.is_none() {
+                    rollback.baseline_session = Some(app.session.clone());
+                }
             }
-            if (!read_only || mutates_ui_shell) && rollback.ui_shell.is_none() {
-                rollback.ui_shell = Some(app.snapshot_ui_shell());
+            if !read_only || mutates_ui_shell {
+                rollback.any_ui_shell_mutated = true;
+                if outer_rollback.is_none() && rollback.ui_shell.is_none() {
+                    rollback.ui_shell = Some(app.snapshot_ui_shell());
+                }
             }
         }
         let step_writes_fs = step_has_filesystem_side_effect(&cmd_id, &cmd_params);
@@ -664,7 +725,7 @@ fn handle_command_batch(
                     persisted_fs_steps.push(idx);
                 }
                 if !push_bounded_batch_entry(&mut results, &mut accumulated_bytes, max_payload_bytes, idx, &cmd_id, val) {
-                    let did_rollback = rollback_or_commit_partial_batch(app, rollback, recorded, batch_steps, rolled_back);
+                    let did_rollback = rollback_or_commit_partial_batch(app, rollback, outer_rollback, recorded, batch_steps, rolled_back);
                     return Err(batch_step_failed_err(
                         idx,
                         &cmd_id,
@@ -688,7 +749,7 @@ fn handle_command_batch(
                 }
             }
             Err(err) => {
-                let did_rollback = rollback_or_commit_partial_batch(app, rollback, recorded, batch_steps, rolled_back);
+                let did_rollback = rollback_or_commit_partial_batch(app, rollback, outer_rollback, recorded, batch_steps, rolled_back);
                 return Err(batch_step_failed_err(
                     idx,
                     &cmd_id,
@@ -707,7 +768,7 @@ fn handle_command_batch(
         }
     }
 
-    finish_committed_atomic_batch(app, rollback);
+    finish_committed_atomic_batch(app, rollback, outer_rollback, baseline_mutation_seq);
     if let Some(out_steps) = recorded {
         out_steps.extend(batch_steps);
     }
@@ -776,6 +837,24 @@ fn handle_ui_state(app: &mut UiApp) -> Value {
 
 fn handle_doc_inspect(doc: &ProjectDocument, dirty: bool, file_path: Option<&std::path::Path>, params: &Value) -> Result<Value, ControlCallError> {
     require_params_object_or_null(params, "doc.inspect")?;
+    let inventory_only = opt_bool_param(params, &["inventory_only"])?.unwrap_or(false);
+    if inventory_only {
+        let data_sheets: Vec<Value> = doc.data_sheets.iter().map(|s| json!({ "id": s.id, "title": s.title })).collect();
+        let info_sheets: Vec<Value> = doc.info_sheets.iter().map(|s| json!({ "id": s.id, "title": s.title })).collect();
+        let result_sheets: Vec<Value> = doc.result_sheets.iter().map(|s| json!({ "id": s.id, "title": s.title() })).collect();
+        let graph_sheets: Vec<Value> = doc.graph_sheets.iter().map(|s| json!({ "id": s.id, "title": s.title })).collect();
+        let layout_sheets: Vec<Value> = doc.layout_sheets.iter().map(|s| json!({ "id": s.id, "title": s.title })).collect();
+        return Ok(json!({
+            "inventory_only": true,
+            "active_sheet_id": doc.active_sheet_id,
+            "dirty": dirty,
+            "data_sheets": data_sheets,
+            "info_sheets": info_sheets,
+            "result_sheets": result_sheets,
+            "graph_sheets": graph_sheets,
+            "layout_sheets": layout_sheets,
+        }));
+    }
     let include_cells = opt_bool_param(params, &["include_cells"])?.unwrap_or(false);
     let sheet_id = resolve_sheet_id_param(params)?;
     let mut val = inspect_document_control_json(doc, dirty, file_path, sheet_id.as_ref(), include_cells)?;

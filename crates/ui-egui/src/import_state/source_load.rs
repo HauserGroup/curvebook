@@ -41,7 +41,7 @@ impl ImportState {
     /// Drop the (potentially multi-megabyte) raw file buffers once the wizard is committed or cancelled.
     pub fn release_raw_buffers(&mut self) {
         self.raw_text = String::new();
-        self.raw_bytes_cache = Vec::new();
+        self.raw_bytes_cache = std::sync::Arc::from([]);
     }
 
     /// Return `true` when spreadsheet bytes or delimited text are loaded and ready to preview.
@@ -115,7 +115,7 @@ impl ImportState {
                     })
                     .collect();
                 next.active_preview_sheet_index = next.xlsx_sheets.iter().position(|s| s.selected).unwrap_or(0);
-                next.raw_bytes_cache = bytes;
+                next.raw_bytes_cache = std::sync::Arc::from(bytes);
                 next.xlsx_loaded_from_path = true;
                 let detected_hdr = detect_xlsx_header_rows(&next.raw_bytes_cache, next.active_preview_sheet_index);
                 next.header_rows = detected_hdr;
@@ -173,7 +173,7 @@ impl ImportState {
             })
             .collect();
         let count = sheets.len();
-        self.raw_bytes_cache = bytes.to_vec();
+        self.raw_bytes_cache = std::sync::Arc::from(bytes);
         self.xlsx_loaded_from_path = false;
         self.xlsx_sheets = sheets;
         self.active_preview_sheet_index = self.xlsx_sheets.iter().position(|s| s.selected).unwrap_or(0);

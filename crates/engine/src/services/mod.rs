@@ -34,6 +34,7 @@ pub use export::{
     resolve_tidy_flag, resolve_visual_sheet_by_name_or_id, tiff_compression_str, validate_dpi, validate_ttf_font_bytes,
 };
 pub use fit_diagnostics::compare_result_vs_horizontal_line;
+pub(crate) use formats::finalize_promoted_imported_analyses_with_rollback;
 pub use formats::{
     LoadedProject, MAX_DIR_SIZE_DEPTH, MAX_DIR_SIZE_ENTRIES, dir_size_bytes, finalize_import_report, finalize_promoted_imported_analyses,
     has_unpacked_dir_suffix, import_registered_path, import_registered_path_with_policy, is_unpacked_project_path, load_project_from_bytes,
@@ -46,6 +47,7 @@ pub use inspect::{
     DataSheetSummary, GraphSheetSummary, InfoSheetSummary, LayoutSheetSummary, MAX_CSV_PREVIEW_BYTES, MAX_CSV_PREVIEW_ROWS,
     MAX_INFO_PREVIEW_CONSTANTS, MAX_INFO_PREVIEW_NOTES_BYTES, MAX_RESULT_PREVIEW_CHECKLIST, MAX_RESULT_PREVIEW_COLS, MAX_RESULT_PREVIEW_FOOTNOTES,
     MAX_RESULT_PREVIEW_ROWS, MAX_RESULT_PREVIEW_SCALARS, MAX_RESULT_PREVIEW_TABS, MAX_RESULT_PREVIEW_TOTAL_CELLS, ProjectInspectSummary,
-    ResultSheetSummary, SheetFocusSummary, build_csv_preview, build_csv_preview_with_limit, inspect_document_control_json, inspect_project_summary,
-    inspect_sheet_detail, slice_preview_vec, slice_result_tabs_preview, slice_result_tabs_preview_with_opts, truncate_csv_preview_records,
+    ProjectInventoryEntry, ProjectInventorySummary, ResultSheetSummary, SheetFocusSummary, build_csv_preview, build_csv_preview_with_limit,
+    inspect_document_control_json, inspect_project_inventory, inspect_project_summary, inspect_sheet_detail, slice_preview_vec,
+    slice_result_tabs_preview, slice_result_tabs_preview_with_opts, truncate_csv_preview_records,
 };

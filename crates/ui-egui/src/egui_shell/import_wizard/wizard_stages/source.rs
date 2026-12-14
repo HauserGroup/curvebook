@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use curvebook_doc::LinkBorderColor;
-use egui::{RichText, Ui};
+use egui::{RichText, Stroke, Ui};
 
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::{FrameInspectMeta, Tokens};
@@ -13,6 +13,19 @@ use crate::import_state::{ImportState, SpreadsheetImportDestination, canonical_e
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::{ImportModalCtx, ImportWizardPipelineDraft, choice_pill, render_paste_clipboard_button};
+
+/// Bound the inspect metadata value for the delimited source box so large files never copy megabytes per frame (`CB-1177`).
+fn bounded_inspect_source_value(text: &str) -> String {
+    const MAX_INSPECT_PREFIX_BYTES: usize = 256;
+    if text.len() <= MAX_INSPECT_PREFIX_BYTES {
+        return text.to_owned();
+    }
+    let mut end = MAX_INSPECT_PREFIX_BYTES;
+    while !text.is_char_boundary(end) && end > 0 {
+        end -= 1;
+    }
+    format!("{}… ({} bytes)", text.get(..end).unwrap_or(""), text.len())
+}
 
 pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, avail_w: f32) {
     let app = cx.app;
@@ -198,25 +211,75 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
             row.label("Delimited Source Text / Preview Feed:");
             render_paste_clipboard_button(row, meta, intents);
         });
-        let tr_edit = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
-            ui.add(
-                crate::egui_shell::ui_kit::multiline_text_edit(&mut state.raw_source_draft)
-                    .hint_text(tr(tokens.locale, "import.paste.rows_hint"))
-                    .desired_rows(5)
-                    .desired_width((avail_w - 20.0).max(200.0)),
-            )
-        });
-        FormCtx::modal(ui, tokens, meta).record_modal(
-            &tr_edit,
-            "import_paste.input.csv",
-            "textbox",
-            "Delimited Source Data",
-            Some(state.raw_source_draft.clone()),
-            true,
-        );
-        if tr_edit.changed() {
-            wiz.to_mut().raw_text = state.raw_source_draft.clone();
-            dirty = true;
+        let large_readonly = wiz.raw_text.len() > super::super::LARGE_SOURCE_EDIT_THRESHOLD_BYTES;
+        if large_readonly {
+            let size_kib = wiz.raw_text.len() / 1024;
+            let preview_lines: Vec<&str> = wiz.raw_text.lines().take(2000).collect();
+            let line_count = preview_lines.len();
+            ui.label(
+                RichText::new(format!(
+                    "Source too large to edit inline ({size_kib} KiB) — showing read-only preview of first {line_count} lines."
+                ))
+                .small()
+                .color(tokens.text_muted),
+            );
+            let row_h = ui.text_style_height(&egui::TextStyle::Monospace).max(16.0);
+            let frame_resp = egui::Frame::NONE
+                .fill(tokens.surface_bg)
+                .stroke(Stroke::new(1.0, tokens.border))
+                .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_sm))
+                .inner_margin(egui::Margin::symmetric(6, 4))
+                .show(ui, |ui| {
+                    ui.set_width((avail_w - 20.0).max(200.0));
+                    egui::ScrollArea::vertical()
+                        .id_salt("import_wizard_large_source_preview")
+                        .max_height(110.0)
+                        .auto_shrink([false, false])
+                        .show_rows(ui, row_h, line_count, |ui, range| {
+                            for line in &preview_lines[range] {
+                                let clipped = if line.len() > 256 {
+                                    let mut end = 256;
+                                    while !line.is_char_boundary(end) && end > 0 {
+                                        end -= 1;
+                                    }
+                                    line.get(..end).unwrap_or("")
+                                } else {
+                                    *line
+                                };
+                                ui.add(egui::Label::new(RichText::new(clipped).monospace().small().color(tokens.text_primary)).truncate());
+                            }
+                        });
+                })
+                .response;
+            FormCtx::modal(ui, tokens, meta).record_modal(
+                &frame_resp,
+                "import_paste.input.csv",
+                "textbox",
+                "Delimited Source Data",
+                Some(bounded_inspect_source_value(&wiz.raw_text)),
+                false,
+            );
+        } else {
+            let tr_edit = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
+                ui.add(
+                    crate::egui_shell::ui_kit::multiline_text_edit(&mut state.raw_source_draft)
+                        .hint_text(tr(tokens.locale, "import.paste.rows_hint"))
+                        .desired_rows(5)
+                        .desired_width((avail_w - 20.0).max(200.0)),
+                )
+            });
+            FormCtx::modal(ui, tokens, meta).record_modal(
+                &tr_edit,
+                "import_paste.input.csv",
+                "textbox",
+                "Delimited Source Data",
+                Some(bounded_inspect_source_value(&state.raw_source_draft)),
+                true,
+            );
+            if tr_edit.changed() {
+                wiz.to_mut().raw_text = state.raw_source_draft.clone();
+                dirty = true;
+            }
         }
 
         ui.add_space(6.0);

@@ -1,5 +1,7 @@
 //! Curated in-window menu parity, submenu variant resolution, and Tier-1 menu bar rendering.
 
+use std::sync::Arc;
+
 use curvebook_math::SafeClamp;
 use egui::{Color32, CornerRadius, Pos2, Sense, StrokeKind, Vec2};
 use serde_json::json;
@@ -236,6 +238,83 @@ pub fn collect_in_window_menu_sections(app: &UiApp) -> Vec<InWindowMenuSectionPa
         .collect()
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct MenuBarCacheKey {
+    mutation_seq: u64,
+    active_sheet_id: Option<curvebook_doc::SheetId>,
+    locale: String,
+    shortcut_rev: u64,
+    has_open_modal: bool,
+    has_pending_edit: bool,
+    live: super::TopChromeLiveViews,
+    undo_depth: usize,
+    redo_depth: usize,
+    is_dirty: bool,
+    navigator_open: bool,
+    inspector_open: bool,
+    gallery_open: bool,
+    welcome_open: bool,
+    family_open: bool,
+    split_enabled: bool,
+    split_inspector_pinned: bool,
+    split_secondary: Option<curvebook_doc::SheetId>,
+    rulers_visible: bool,
+    preview_filter: crate::CanvasPreviewFilter,
+    theme_mode: crate::UiThemeMode,
+    ui_scale_bits: u32,
+    grid_anchor: Option<curvebook_tools::GridCellCoord>,
+    grid_active: Option<curvebook_tools::GridCellCoord>,
+    grid_selected_len: usize,
+    grid_active_x: Option<(usize, usize)>,
+    recent_files_len: usize,
+    info_selected_row: Option<usize>,
+    gallery_selected_len: usize,
+}
+
+#[derive(Clone)]
+struct CachedMenuBarSections {
+    key: MenuBarCacheKey,
+    sections: Arc<Vec<InWindowMenuSectionParity>>,
+}
+
+impl MenuBarCacheKey {
+    fn from_app(app: &UiApp, has_pending_edit: bool, live: super::TopChromeLiveViews) -> Self {
+        let doc = app.document();
+        let active_id = doc.active_sheet_id.as_ref();
+        Self {
+            mutation_seq: app.mutation_seq(),
+            active_sheet_id: active_id.cloned(),
+            locale: app.locale.clone(),
+            shortcut_rev: app.shortcuts.revision(),
+            has_open_modal: app.has_open_modal(),
+            has_pending_edit: has_pending_edit || app.egui_views.trailing_studio.has_effective_pending_edit(doc),
+            live,
+            undo_depth: app.session().undo_depth(),
+            redo_depth: app.session().redo_depth(),
+            is_dirty: app.session().is_dirty(),
+            navigator_open: app.nav.navigator_open,
+            inspector_open: app.nav.inspector_open,
+            gallery_open: app.nav.gallery.open,
+            welcome_open: app.nav.welcome.open,
+            family_open: app.family_open,
+            split_enabled: app.split.enabled,
+            split_inspector_pinned: app.split.inspector_pinned,
+            split_secondary: app.split.secondary_sheet_id.clone(),
+            rulers_visible: app.canvas_dialogs.rulers_visible,
+            preview_filter: app.preview_filter,
+            theme_mode: app.theme.mode,
+            ui_scale_bits: app.ui_scale().to_bits(),
+            grid_anchor: app.grid.tool.anchor,
+            grid_active: app.grid.tool.active,
+            grid_selected_len: app.grid.selected_coords.len(),
+            grid_active_x: active_id.and_then(|id| app.grid.active_x_cell_for_sheet(id)),
+            recent_files_len: app.recent_items.files.len(),
+            info_selected_row: app.egui_views.info_view.selected_row,
+            gallery_selected_len: app.nav.selected_gallery_ids().len(),
+        }
+    }
+}
+
 pub(super) fn render_tier1_menu_bar(
     ui: &mut egui::Ui,
     input: Tier1BarInput<'_>,
@@ -250,8 +329,15 @@ pub(super) fn render_tier1_menu_bar(
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         state.active_in_window_menu = None;
-        let mut sections = collect_in_window_menu_sections(app);
-        {
+        let menu_cache_key = MenuBarCacheKey::from_app(app, ctx_in.has_pending_edit, ctx_in.live);
+        let menu_cache_id = egui::Id::unique("cb_tier1_menu_sections_cache");
+        let sections: Arc<Vec<InWindowMenuSectionParity>> = ui.ctx().data_mut(|d| {
+            if let Some(cached) = d.get_temp::<CachedMenuBarSections>(menu_cache_id)
+                && cached.key == menu_cache_key
+            {
+                return Arc::clone(&cached.sections);
+            }
+            let mut built = collect_in_window_menu_sections(app);
             fn apply_live_menu_overrides(app: &UiApp, has_pending_edit: bool, live: super::TopChromeLiveViews, nodes: &mut [InWindowMenuNode]) {
                 for node in nodes {
                     match node {
@@ -274,7 +360,7 @@ pub(super) fn render_tier1_menu_bar(
                     }
                 }
             }
-            for sec in &mut sections {
+            for sec in &mut built {
                 for item in &mut sec.items {
                     if ctx_in.has_pending_edit && item.command_id == "edit.undo" {
                         item.enabled = true;
@@ -291,7 +377,10 @@ pub(super) fn render_tier1_menu_bar(
                 }
                 apply_live_menu_overrides(app, ctx_in.has_pending_edit, ctx_in.live, &mut sec.nodes);
             }
-        }
+            let arc = Arc::new(built);
+            d.insert_temp(menu_cache_id, CachedMenuBarSections { key: menu_cache_key, sections: Arc::clone(&arc) });
+            arc
+        });
         let dirty_slot_title = format!("{} •", ctx_in.project_title);
         let (title_galley, _) = layout_single_line_job(ui.painter(), &dirty_slot_title, 220.0, tokens.text_strong, 12.0);
         let desired_title_w = (title_galley.size().x + 12.0).clamp_or_lo(48.0, 220.0);

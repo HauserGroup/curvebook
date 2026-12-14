@@ -170,14 +170,14 @@ pub(super) fn render_fit_model_tab(
             edit_fit_draft(spec, intents, |fit| {
                 fit.custom_dsl = Some(state.custom_equation_draft.clone());
                 fit.parameter_rules.clear();
-                sync_summary_parameter_for_fit(fit);
+                sync_summary_parameter_for_fit(fit, &state.dsl_compile_cache);
             });
             clear_fit_parameter_drafts(state);
         } else if nl.custom_dsl.is_some() {
             edit_fit_draft(spec, intents, |fit| {
                 fit.custom_dsl = None;
                 fit.parameter_rules.clear();
-                sync_summary_parameter_for_fit(fit);
+                sync_summary_parameter_for_fit(fit, &state.dsl_compile_cache);
             });
             clear_fit_parameter_drafts(state);
         }
@@ -198,7 +198,7 @@ pub(super) fn render_fit_model_tab(
             edit_fit_draft(spec, intents, |fit| {
                 fit.custom_dsl = Some(state.custom_equation_draft.clone());
                 fit.parameter_rules.clear();
-                sync_summary_parameter_for_fit(fit);
+                sync_summary_parameter_for_fit(fit, &state.dsl_compile_cache);
             });
             clear_fit_parameter_drafts(state);
         }
@@ -293,7 +293,7 @@ pub(super) fn render_fit_model_tab(
                     fit.equation_id = entry.id.clone();
                     fit.custom_dsl = None;
                     fit.parameter_rules.clear();
-                    sync_summary_parameter_for_fit(fit);
+                    sync_summary_parameter_for_fit(fit, &state.dsl_compile_cache);
                 });
                 clear_fit_parameter_drafts(state);
             }

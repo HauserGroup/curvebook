@@ -408,6 +408,10 @@ pub fn render_import_or_convert_modal(
     out.capture
 }
 
+/// Byte threshold above which the delimited Source stage switches to a read-only line-virtualized
+/// preview instead of binding the entire text to a live `TextEdit` (`CB-1177`).
+pub(super) const LARGE_SOURCE_EDIT_THRESHOLD_BYTES: usize = 64 * 1024;
+
 fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (ImportState, bool) {
     let mut wiz = app.grid.import.clone();
     let mut wiz_dirty = false;
@@ -416,7 +420,11 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
     w.preset_saved_feedback = false;
     w.unstack_error = None;
     w.parse_error = None;
-    w.raw_source_draft = wiz.raw_text.clone();
+    if wiz.raw_text.len() > LARGE_SOURCE_EDIT_THRESHOLD_BYTES {
+        w.raw_source_draft.clear();
+    } else {
+        w.raw_source_draft = wiz.raw_text.clone();
+    }
     w.row_start_draft = wiz.filter.row_window.map_or_else(String::new, |(a, _)| a.to_string());
     w.row_end_draft = wiz.filter.row_window.and_then(|(_, b)| (b < usize::MAX / 4).then(|| b.to_string())).unwrap_or_default();
     w.col_start_draft = wiz.filter.col_window.map_or_else(String::new, |(a, _)| a.to_string());

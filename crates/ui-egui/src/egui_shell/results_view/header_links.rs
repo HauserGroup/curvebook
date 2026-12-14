@@ -369,7 +369,29 @@ pub(super) fn render_result_links_and_tab_bar(
     let tokens = rcx.tokens;
     let doc = app.document();
     let locale = app.locale.as_str();
-    let (scoped_excluded, whole_source_excluded) = resolve_result_excluded_counts(doc, rs, app.mutation_seq(), excluded_cache);
+    let mutation_seq = app.mutation_seq();
+    let (scoped_excluded, whole_source_excluded) = {
+        let hit = state
+            .scoped_excluded_counts_cache
+            .as_ref()
+            .filter(|(seq, _)| *seq == mutation_seq)
+            .and_then(|(_, map)| map.get(&rs.id).copied());
+        if let Some(counts) = hit {
+            counts
+        } else {
+            let counts = resolve_result_excluded_counts(doc, rs, mutation_seq, excluded_cache);
+            if let Some((seq, map)) = state.scoped_excluded_counts_cache.as_mut()
+                && *seq == mutation_seq
+            {
+                map.insert(rs.id.clone(), counts);
+            } else {
+                let mut map = BTreeMap::new();
+                map.insert(rs.id.clone(), counts);
+                state.scoped_excluded_counts_cache = Some((mutation_seq, map));
+            }
+            counts
+        }
+    };
     let bracket_targets = if rs.pairwise_comparisons.is_empty() { Vec::new() } else { resolve_bracket_target_graphs(doc, rs) };
 
     // #22: "View source data" / "View graph" are removed from the sub-bar (already in footer chip & Navigator);

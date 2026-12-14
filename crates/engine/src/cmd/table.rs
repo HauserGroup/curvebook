@@ -19,8 +19,8 @@ pub use cells::{
     SetXCellsParams, XCellEditItem, XClearRangeParams,
 };
 pub(crate) use cells::{
-    exec_export_csv, exec_paste, exec_paste_transpose, exec_set_cell, exec_set_cells, exec_set_x_cells, fast_set_cell_outcome,
-    prepare_fast_set_cell_typed,
+    FastSetCellPrep, exec_export_csv, exec_paste, exec_paste_transpose, exec_set_cell, exec_set_cells, exec_set_x_cells, fast_set_cell_outcome,
+    fast_set_cell_outcome_with_recalc, prepare_fast_set_cell_typed,
 };
 pub use convert::ConvertArchetypeParams;
 pub use exclude_clear::{

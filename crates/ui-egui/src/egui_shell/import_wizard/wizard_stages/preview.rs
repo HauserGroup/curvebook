@@ -24,7 +24,38 @@ use super::commit::{PreparedWizardImport, extract_delimited_preamble};
 const MAX_UNSTACK_PREVIEW_CELLS: usize = 50_000;
 const MAX_UNSTACK_COMMIT_CELLS: usize = 500_000;
 const WIZARD_PREVIEW_CACHE_KEY: &str = "cb_import_wizard_prepared_preview_v1";
+const WIZARD_XLSX_RAW_PREVIEW_CACHE_KEY: &str = "cb_import_wizard_xlsx_raw_preview_v1";
 const WIZARD_PREVIEW_BUILD_COUNT_KEY: &str = "cb_import_wizard_preview_build_count_v1";
+
+#[derive(Clone, PartialEq, Eq, Default)]
+struct XlsxRawPreviewCacheKey {
+    source_fingerprint: (usize, u64, u64),
+    xlsx_sheets: Vec<(usize, String, bool)>,
+    header_rows: usize,
+    has_row_titles: bool,
+    skip_rows: usize,
+    cell_range: String,
+    extract_preamble_info: bool,
+    split_by_column: Option<usize>,
+    row_filter: SpreadsheetRowFilterOptions,
+    propagate_title_header: bool,
+    transpose: bool,
+    fill_merged_cells: bool,
+}
+
+type XlsxRawPreviewResult = Result<Arc<(Vec<Vec<Cell>>, Vec<String>)>, String>;
+
+#[derive(Clone)]
+struct CachedXlsxRawPreview {
+    key: XlsxRawPreviewCacheKey,
+    result: XlsxRawPreviewResult,
+}
+
+impl Default for CachedXlsxRawPreview {
+    fn default() -> Self {
+        Self { key: XlsxRawPreviewCacheKey::default(), result: Ok(Arc::new((Vec::new(), Vec::new()))) }
+    }
+}
 
 #[derive(Clone, PartialEq, Eq, Default)]
 struct WizardPreviewCacheKey {
@@ -70,7 +101,10 @@ struct CachedWizardPreview {
 }
 
 pub(in crate::egui_shell::import_wizard) fn clear_wizard_preview_cache(ctx: &Context) {
-    ctx.data_mut(|d| d.remove_temp::<CachedWizardPreview>(egui::Id::unique(WIZARD_PREVIEW_CACHE_KEY)));
+    ctx.data_mut(|d| {
+        d.remove_temp::<CachedWizardPreview>(egui::Id::unique(WIZARD_PREVIEW_CACHE_KEY));
+        d.remove_temp::<CachedXlsxRawPreview>(egui::Id::unique(WIZARD_XLSX_RAW_PREVIEW_CACHE_KEY));
+    });
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -180,6 +214,80 @@ fn build_wizard_preview_cache_key(app: &UiApp, wiz: &ImportState, state: &Import
     }
 }
 
+fn build_xlsx_raw_preview_cache_key(wiz: &ImportState, source_fingerprint: (usize, u64, u64)) -> XlsxRawPreviewCacheKey {
+    let xlsx_sheets = wiz.xlsx_sheets.iter().map(|s| (s.index, s.name.clone(), s.selected)).collect();
+    XlsxRawPreviewCacheKey {
+        source_fingerprint,
+        xlsx_sheets,
+        header_rows: wiz.header_rows,
+        has_row_titles: wiz.has_row_titles,
+        skip_rows: wiz.skip_rows,
+        cell_range: wiz.cell_range.clone(),
+        extract_preamble_info: wiz.extract_preamble_info,
+        split_by_column: wiz.split_by_column,
+        row_filter: wiz.row_filter.clone(),
+        propagate_title_header: wiz.placement.propagate_title_header,
+        transpose: wiz.placement.transpose,
+        fill_merged_cells: wiz.reshape.fill_merged_cells,
+    }
+}
+
+fn prepare_xlsx_raw_preview_cached(ctx: &Context, wiz: &ImportState, source_fingerprint: (usize, u64, u64)) -> XlsxRawPreviewResult {
+    let raw_key = build_xlsx_raw_preview_cache_key(wiz, source_fingerprint);
+    let raw_cache_id = egui::Id::unique(WIZARD_XLSX_RAW_PREVIEW_CACHE_KEY);
+    if let Some(cached) = ctx.data(|d| d.get_temp::<CachedXlsxRawPreview>(raw_cache_id))
+        && cached.key == raw_key
+    {
+        return cached.result;
+    }
+    let result = wiz.preview_xlsx_grid_and_titles_capped(true).map(Arc::new);
+    ctx.data_mut(|d| {
+        d.insert_temp(raw_cache_id, CachedXlsxRawPreview { key: raw_key, result: result.clone() });
+    });
+    result
+}
+
+fn postprocess_xlsx_preview(wiz: &ImportState, state: &ImportWizardPipelineDraft, raw: XlsxRawPreviewResult) -> PreparedWizardImport {
+    let missing_tokens: Vec<&str> = state.missing_tokens_draft.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+    let pair = match raw {
+        Ok(pair) => pair,
+        Err(err) => {
+            return PreparedWizardImport {
+                grid: Vec::new(),
+                extracted_kv: Vec::new(),
+                extracted_notes: String::new(),
+                split_blocks: Vec::new(),
+                unstack_warning: None,
+                unstack_error: None,
+                parse_error: Some(err),
+            };
+        }
+    };
+    let (raw_grid, raw_titles) = &*pair;
+    let mut grid = raw_grid.clone();
+    if !missing_tokens.is_empty() {
+        for row in &mut grid {
+            for cell in row.iter_mut() {
+                if let CellValue::Text(ref s) = cell.value
+                    && missing_tokens.iter().any(|m| m.eq_ignore_ascii_case(s.trim()))
+                {
+                    *cell = Cell::empty();
+                }
+            }
+        }
+    }
+    let split_blocks = if wiz.split_by_column.is_some() { raw_titles.clone() } else { Vec::new() };
+    PreparedWizardImport {
+        grid,
+        extracted_kv: Vec::new(),
+        extracted_notes: String::new(),
+        split_blocks,
+        unstack_warning: None,
+        unstack_error: None,
+        parse_error: None,
+    }
+}
+
 pub(super) fn prepare_wizard_import_preview_cached(
     ctx: &Context,
     app: &UiApp,
@@ -193,7 +301,12 @@ pub(super) fn prepare_wizard_import_preview_cached(
     {
         return cached.prepared;
     }
-    let prepared = Arc::new(prepare_wizard_import_data(app, wiz, state, true));
+    let prepared = if wiz.origin_kind == ImportOriginKind::XlsxWorkbook {
+        let raw = prepare_xlsx_raw_preview_cached(ctx, wiz, key.source_fingerprint);
+        Arc::new(postprocess_xlsx_preview(wiz, state, raw))
+    } else {
+        Arc::new(prepare_wizard_import_data(app, wiz, state, true))
+    };
     let count_id = egui::Id::unique(WIZARD_PREVIEW_BUILD_COUNT_KEY);
     ctx.data_mut(|d| {
         let next = d.get_temp::<u64>(count_id).unwrap_or(0).saturating_add(1);
@@ -227,7 +340,7 @@ pub(super) fn prepare_wizard_import_data(
     let mut extracted_notes = String::new();
     let mut split_blocks = Vec::new();
     if wiz.origin_kind == ImportOriginKind::XlsxWorkbook {
-        let (mut grid, titles) = match wiz.preview_xlsx_grid_and_titles() {
+        let (mut grid, titles) = match wiz.preview_xlsx_grid_and_titles_capped(preview_cap) {
             Ok(res) => res,
             Err(err) => {
                 return PreparedWizardImport {

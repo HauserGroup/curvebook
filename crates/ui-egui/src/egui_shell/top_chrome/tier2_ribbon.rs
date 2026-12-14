@@ -1,9 +1,12 @@
 //! Tier-2 captioned-group toolbar layout, overflow folding, and slot/button painting.
 
+use std::sync::Arc;
+
 use curvebook_doc::SheetId;
 use egui::{CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use serde_json::{Value, json};
 
+use crate::UiApp;
 use crate::egui_shell::icons::{ICON_TOOLBAR_PT, IconId, IconPalette, IconWeight, ToolbarIconInk, paint_icon_with_palette_at};
 use crate::egui_shell::top_bar_fit::{
     CaptionedGroupId, CaptionedGroupSpec, CaptionedToolbarFitInput, GroupDisplayMode, fit_captioned_toolbar_groups,
@@ -466,6 +469,97 @@ fn render_captioned_group_box(
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct RibbonGroupsCacheKey {
+    mutation_seq: u64,
+    active_sheet_id: Option<SheetId>,
+    locale: String,
+    shortcut_rev: u64,
+    modal_enabled: bool,
+    has_pending_edit: bool,
+    host_draws_menu_bar: bool,
+    layout_dpi: u16,
+    include_trailing_utility: bool,
+    compact_mode: bool,
+    live: super::TopChromeLiveViews,
+    undo_depth: usize,
+    redo_depth: usize,
+    is_dirty: bool,
+    navigator_open: bool,
+    inspector_open: bool,
+    gallery_open: bool,
+    welcome_open: bool,
+    family_open: bool,
+    split_enabled: bool,
+    split_secondary: Option<SheetId>,
+    rulers_visible: bool,
+    canvas_mode: curvebook_tools::CanvasToolMode,
+    zoom_bits: u64,
+    preview_filter: crate::CanvasPreviewFilter,
+    grid_anchor: Option<curvebook_tools::GridCellCoord>,
+    grid_active: Option<curvebook_tools::GridCellCoord>,
+    grid_selected_len: usize,
+    grid_active_x: Option<(usize, usize)>,
+    info_selected_row: Option<usize>,
+    gallery_selected_len: usize,
+}
+
+#[derive(Clone)]
+struct CachedRibbonGroups {
+    key: RibbonGroupsCacheKey,
+    groups: Arc<Vec<CaptionedGroupDef>>,
+}
+
+impl RibbonGroupsCacheKey {
+    #[allow(clippy::too_many_arguments)]
+    fn from_app(
+        app: &UiApp,
+        modal_enabled: bool,
+        has_pending_edit: bool,
+        host_draws_menu_bar: bool,
+        layout_dpi: u16,
+        live: super::TopChromeLiveViews,
+        include_trailing_utility: bool,
+        compact_mode: bool,
+    ) -> Self {
+        let doc = app.document();
+        let active_id = doc.active_sheet_id.as_ref();
+        Self {
+            mutation_seq: app.mutation_seq(),
+            active_sheet_id: active_id.cloned(),
+            locale: app.locale.clone(),
+            shortcut_rev: app.shortcuts.revision(),
+            modal_enabled,
+            has_pending_edit: has_pending_edit || app.egui_views.trailing_studio.has_effective_pending_edit(doc),
+            host_draws_menu_bar,
+            layout_dpi,
+            include_trailing_utility,
+            compact_mode,
+            live,
+            undo_depth: app.session().undo_depth(),
+            redo_depth: app.session().redo_depth(),
+            is_dirty: app.session().is_dirty(),
+            navigator_open: app.nav.navigator_open,
+            inspector_open: app.nav.inspector_open,
+            gallery_open: app.nav.gallery.open,
+            welcome_open: app.nav.welcome.open,
+            family_open: app.family_open,
+            split_enabled: app.split.enabled,
+            split_secondary: app.split.secondary_sheet_id.clone(),
+            rulers_visible: app.canvas_dialogs.rulers_visible,
+            canvas_mode: app.canvas_dialogs.canvas.mode,
+            zoom_bits: app.canvas_dialogs.canvas.zoom.to_bits(),
+            preview_filter: app.preview_filter,
+            grid_anchor: app.grid.tool.anchor,
+            grid_active: app.grid.tool.active,
+            grid_selected_len: app.grid.selected_coords.len(),
+            grid_active_x: active_id.and_then(|id| app.grid.active_x_cell_for_sheet(id)),
+            info_selected_row: app.egui_views.info_view.selected_row,
+            gallery_selected_len: app.nav.selected_gallery_ids().len(),
+        }
+    }
+}
+
 pub(super) fn render_captioned_toolbar(
     ui: &mut egui::Ui,
     input: Tier1BarInput<'_>,
@@ -504,11 +598,32 @@ pub(super) fn render_captioned_toolbar(
             .max(search_pill_min_w)
     };
 
-    let groups: Vec<CaptionedGroupDef> =
-        collect_captioned_groups(app, enabled, ctx_in.has_pending_edit, ctx_in.host_draws_menu_bar, ctx_in.layout_dpi, ctx_in.live)
-            .into_iter()
-            .filter(|g| !(include_trailing_utility && !compact_mode && g.id == CaptionedGroupId::Help))
-            .collect();
+    let cache_key = RibbonGroupsCacheKey::from_app(
+        app,
+        enabled,
+        ctx_in.has_pending_edit,
+        ctx_in.host_draws_menu_bar,
+        ctx_in.layout_dpi,
+        ctx_in.live,
+        include_trailing_utility,
+        compact_mode,
+    );
+    let cache_id = egui::Id::unique("cb_tier2_ribbon_groups_cache");
+    let groups: Arc<Vec<CaptionedGroupDef>> = ui.ctx().data_mut(|d| {
+        if let Some(cached) = d.get_temp::<CachedRibbonGroups>(cache_id)
+            && cached.key == cache_key
+        {
+            return Arc::clone(&cached.groups);
+        }
+        let built: Arc<Vec<CaptionedGroupDef>> = Arc::new(
+            collect_captioned_groups(app, enabled, ctx_in.has_pending_edit, ctx_in.host_draws_menu_bar, ctx_in.layout_dpi, ctx_in.live)
+                .into_iter()
+                .filter(|g| !(include_trailing_utility && !compact_mode && g.id == CaptionedGroupId::Help))
+                .collect(),
+        );
+        d.insert_temp(cache_id, CachedRibbonGroups { key: cache_key, groups: Arc::clone(&built) });
+        built
+    });
     let specs: Vec<CaptionedGroupSpec> = groups.iter().map(|g| measure_captioned_group(ui.painter(), tokens, g)).collect();
 
     let more_label = tr(&app.locale, "toolbar.overflow");

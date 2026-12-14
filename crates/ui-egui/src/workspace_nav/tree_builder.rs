@@ -180,22 +180,6 @@ pub(super) fn bfs_distances(start: &SheetId, adj: &BTreeMap<SheetId, Vec<SheetId
     dist
 }
 
-pub(super) fn lookup_doc_sheet_title<'a>(doc: &'a ProjectDocument, id: &SheetId) -> Option<&'a str> {
-    if let Some(ds) = doc.data_sheet(id) {
-        Some(&ds.title)
-    } else if let Some(info) = doc.info_sheet(id) {
-        Some(&info.title)
-    } else if let Some(rs) = doc.result_sheet(id) {
-        Some(rs.title())
-    } else if let Some(gs) = doc.graph_sheet(id) {
-        Some(&gs.title)
-    } else if let Some(ls) = doc.layout_sheet(id) {
-        Some(&ls.title)
-    } else {
-        None
-    }
-}
-
 pub(crate) fn graph_kind_label(spec: &GraphSpec) -> &'static str {
     match spec.kind {
         GraphKind::Xy => "XY",
@@ -235,11 +219,11 @@ pub(crate) fn graph_kind_label(spec: &GraphSpec) -> &'static str {
     }
 }
 
-fn derive_data_subtitle(doc: &ProjectDocument, s: &DataSheet) -> Option<String> {
+fn derive_data_subtitle(titles: &std::collections::HashMap<&SheetId, &str>, s: &DataSheet) -> Option<String> {
     for region in &s.linked_regions {
         match &region.spec.source {
             LinkSource::InternalSheet { sheet_id, .. } => {
-                let src_title = lookup_doc_sheet_title(doc, sheet_id).unwrap_or(sheet_id.as_str());
+                let src_title = titles.get(sheet_id).copied().unwrap_or(sheet_id.as_str());
                 return Some(format!("Linked \u{2190} {src_title}"));
             }
             LinkSource::ExternalDelimitedFile { path, .. } => {
@@ -252,23 +236,27 @@ fn derive_data_subtitle(doc: &ProjectDocument, s: &DataSheet) -> Option<String> 
     Some(format!("{} \u{00B7} {}\u{00D7}{}", s.kind().label(), s.archetype.row_count(), s.archetype.column_count()))
 }
 
-fn derive_info_subtitle(doc: &ProjectDocument, s: &curvebook_doc::InfoSheet) -> Option<String> {
+fn derive_info_subtitle(titles: &std::collections::HashMap<&SheetId, &str>, s: &curvebook_doc::InfoSheet) -> Option<String> {
     let n_const = s.constants.len();
     let const_lbl = if n_const == 1 { String::from("1 constant") } else { format!("{n_const} constants") };
-    let paired: Vec<&str> = s.linked_data_sheets.iter().filter_map(|id| lookup_doc_sheet_title(doc, id)).collect();
+    let paired: Vec<&str> = s.linked_data_sheets.iter().filter_map(|id| titles.get(id).copied()).collect();
     if paired.is_empty() { Some(const_lbl) } else { Some(format!("Paired: {} \u{00B7} {const_lbl}", paired.join(", "))) }
 }
 
-fn derive_result_subtitle(doc: &ProjectDocument, s: &ResultSheet) -> Option<String> {
+fn derive_result_subtitle(titles: &std::collections::HashMap<&SheetId, &str>, s: &ResultSheet) -> Option<String> {
     let short_kind = s.analysis.kind.descriptor().short_label;
     let Some(src_id) = s.analysis.source_sheet_id.as_ref() else {
         return if s.is_imported() { Some(format!("Imported \u{00B7} {short_kind}")) } else { Some(String::from(short_kind)) };
     };
-    let src_title = lookup_doc_sheet_title(doc, src_id).unwrap_or(src_id.as_str());
+    let src_title = titles.get(src_id).copied().unwrap_or(src_id.as_str());
     if s.analysis.custom_title.is_some() { Some(format!("From {src_title} \u{00B7} {short_kind}")) } else { Some(format!("From {src_title}")) }
 }
 
-fn derive_graph_subtitle(doc: &ProjectDocument, gs: &GraphSheet) -> Option<String> {
+fn derive_graph_subtitle(
+    titles: &std::collections::HashMap<&SheetId, &str>,
+    results: &std::collections::HashMap<&SheetId, &ResultSheet>,
+    gs: &GraphSheet,
+) -> Option<String> {
     let base_kind = graph_kind_label(&gs.spec);
     let linked_result_id = gs
         .spec
@@ -277,11 +265,11 @@ fn derive_graph_subtitle(doc: &ProjectDocument, gs: &GraphSheet) -> Option<Strin
         .find_map(|ser| ser.regression_overlay.as_ref().map(|ov| &ov.result_sheet_id))
         .or_else(|| gs.spec.comparisons.first().map(|c| &c.result_sheet_id))
         .or_else(|| gs.spec.compact_letter_display.as_ref().map(|c| &c.result_sheet_id));
-    let kind_part = match linked_result_id.and_then(|rid| doc.result_sheet(rid)) {
+    let kind_part = match linked_result_id.and_then(|rid| results.get(rid).copied()) {
         Some(rs) => format!("{base_kind} + {}", rs.analysis.kind.descriptor().short_label),
         None => String::from(base_kind),
     };
-    let src_title = lookup_doc_sheet_title(doc, &gs.spec.primary_source_sheet_id).map(str::trim).filter(|t| !t.is_empty());
+    let src_title = titles.get(&gs.spec.primary_source_sheet_id).copied().map(str::trim).filter(|t| !t.is_empty());
     let norm_title = gs.title.trim().to_lowercase();
     let norm_src = src_title.map(str::to_lowercase);
     let norm_kind = kind_part.to_lowercase();
@@ -330,8 +318,28 @@ const fn section_ord(section: SheetSection) -> u8 {
 /// Compute per-sheet disambiguation metadata (`subtitle` and `has_duplicate_title`) across all sections (`R20.12`).
 #[must_use]
 pub fn compute_sheet_disambiguation(doc: &ProjectDocument) -> BTreeMap<SheetId, SheetDisambiguation> {
+    let total = doc.total_sheet_count();
+    let mut titles: std::collections::HashMap<&SheetId, &str> = std::collections::HashMap::with_capacity(total);
+    let mut results: std::collections::HashMap<&SheetId, &ResultSheet> = std::collections::HashMap::with_capacity(doc.result_sheets.len());
+    for s in &doc.data_sheets {
+        titles.insert(&s.id, &s.title);
+    }
+    for s in &doc.info_sheets {
+        titles.insert(&s.id, &s.title);
+    }
+    for s in &doc.result_sheets {
+        titles.insert(&s.id, s.title());
+        results.insert(&s.id, s);
+    }
+    for s in &doc.graph_sheets {
+        titles.insert(&s.id, &s.title);
+    }
+    for s in &doc.layout_sheets {
+        titles.insert(&s.id, &s.title);
+    }
+
     let mut title_counts: BTreeMap<(u8, String), usize> = BTreeMap::new();
-    let mut rows: Vec<(SheetId, SheetSection, String, Option<String>)> = Vec::with_capacity(doc.total_sheet_count());
+    let mut rows: Vec<(SheetId, SheetSection, String, Option<String>)> = Vec::with_capacity(total);
 
     let mut push_row = |id: &SheetId, section: SheetSection, title: &str, subtitle: Option<String>| {
         let norm_title = title.trim().to_lowercase();
@@ -340,16 +348,16 @@ pub fn compute_sheet_disambiguation(doc: &ProjectDocument) -> BTreeMap<SheetId, 
     };
 
     for s in &doc.data_sheets {
-        push_row(&s.id, SheetSection::Data, &s.title, derive_data_subtitle(doc, s));
+        push_row(&s.id, SheetSection::Data, &s.title, derive_data_subtitle(&titles, s));
     }
     for s in &doc.info_sheets {
-        push_row(&s.id, SheetSection::Info, &s.title, derive_info_subtitle(doc, s));
+        push_row(&s.id, SheetSection::Info, &s.title, derive_info_subtitle(&titles, s));
     }
     for s in &doc.result_sheets {
-        push_row(&s.id, SheetSection::Analyses, s.title(), derive_result_subtitle(doc, s));
+        push_row(&s.id, SheetSection::Analyses, s.title(), derive_result_subtitle(&titles, s));
     }
     for s in &doc.graph_sheets {
-        push_row(&s.id, SheetSection::Graphs, &s.title, derive_graph_subtitle(doc, s));
+        push_row(&s.id, SheetSection::Graphs, &s.title, derive_graph_subtitle(&titles, &results, s));
     }
     for s in &doc.layout_sheets {
         push_row(&s.id, SheetSection::Layouts, &s.title, derive_layout_subtitle(s));

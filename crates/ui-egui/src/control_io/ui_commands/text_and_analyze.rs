@@ -69,54 +69,57 @@ pub(super) fn dispatch_ui_result_apply_remediation(app: &UiApp, params: &Value) 
 }
 
 pub(super) fn dispatch_ui_result_inspect_diagnostics(app: &mut UiApp, params: &Value, from_ui: bool) -> Result<Value, String> {
-    let doc = app.document().clone();
-    let rs_id = resolve_target_result_sheet_id(&doc, params)?;
-    let rs = doc.result_sheet(&rs_id).ok_or_else(|| format!("result sheet `{}` not found", rs_id.as_str()))?;
-    app.canvas_dialogs.result_view.sync_with_result(rs);
-    let banner = AssumptionDiagnosticBanner::from_result(rs);
+    let (rs_id, detail_tab_ids, active_tab_id, banner) = {
+        let doc = app.session.document();
+        let rs_id = resolve_target_result_sheet_id(doc, params)?;
+        let rs = doc.result_sheet(&rs_id).ok_or_else(|| format!("result sheet `{}` not found", rs_id.as_str()))?;
+        app.shell.canvas_dialogs.result_view.sync_with_result(rs);
+        let banner = AssumptionDiagnosticBanner::from_result(rs);
 
-    let requested_tab = opt_non_empty_str_param(params, &["tab_id"])?;
-    let requested_tab_index = opt_usize_param(params, &["tab_index"])?;
-    let mut detail_tab_ids: Vec<String> = banner.as_ref().map(|b| b.detail_tab_ids.clone()).unwrap_or_else(|| {
-        rs.tabs
-            .iter()
-            .filter(|t| {
-                matches!(
-                    t.kind,
-                    curvebook_doc::ResultTabKind::Diagnostics
-                        | curvebook_doc::ResultTabKind::NormalQq
-                        | curvebook_doc::ResultTabKind::Residuals
-                        | curvebook_doc::ResultTabKind::CovarianceMatrix
-                        | curvebook_doc::ResultTabKind::LogMinusLog
-                )
-            })
-            .map(|t| t.id.clone())
-            .collect()
-    });
-    if detail_tab_ids.is_empty() {
-        detail_tab_ids = rs.tabs.iter().map(|t| t.id.clone()).collect();
-    }
+        let requested_tab = opt_non_empty_str_param(params, &["tab_id"])?;
+        let requested_tab_index = opt_usize_param(params, &["tab_index"])?;
+        let mut detail_tab_ids: Vec<String> = banner.as_ref().map(|b| b.detail_tab_ids.clone()).unwrap_or_else(|| {
+            rs.tabs
+                .iter()
+                .filter(|t| {
+                    matches!(
+                        t.kind,
+                        curvebook_doc::ResultTabKind::Diagnostics
+                            | curvebook_doc::ResultTabKind::NormalQq
+                            | curvebook_doc::ResultTabKind::Residuals
+                            | curvebook_doc::ResultTabKind::CovarianceMatrix
+                            | curvebook_doc::ResultTabKind::LogMinusLog
+                    )
+                })
+                .map(|t| t.id.clone())
+                .collect()
+        });
+        if detail_tab_ids.is_empty() {
+            detail_tab_ids = rs.tabs.iter().map(|t| t.id.clone()).collect();
+        }
 
-    if let Some(tab_id) = requested_tab {
-        if !app.canvas_dialogs.result_view.select_tab_by_id(rs, tab_id) {
-            return Err(format!("result sheet `{}` has no tab `{tab_id}`", rs_id.as_str()));
+        if let Some(tab_id) = requested_tab {
+            if !app.shell.canvas_dialogs.result_view.select_tab_by_id(rs, tab_id) {
+                return Err(format!("result sheet `{}` has no tab `{tab_id}`", rs_id.as_str()));
+            }
+        } else if let Some(idx) = requested_tab_index {
+            if idx >= rs.tabs.len() {
+                return Err(format!("tab_index {idx} out of range (sheet has {} tabs)", rs.tabs.len()));
+            }
+            app.shell.canvas_dialogs.result_view.select_tab(idx, rs.tabs.len());
+        } else if let Some(first_detail) = detail_tab_ids.first() {
+            let _ = app.shell.canvas_dialogs.result_view.select_tab_by_id(rs, first_detail);
         }
-    } else if let Some(idx) = requested_tab_index {
-        if idx >= rs.tabs.len() {
-            return Err(format!("tab_index {idx} out of range (sheet has {} tabs)", rs.tabs.len()));
-        }
-        app.canvas_dialogs.result_view.select_tab(idx, rs.tabs.len());
-    } else if let Some(first_detail) = detail_tab_ids.first() {
-        let _ = app.canvas_dialogs.result_view.select_tab_by_id(rs, first_detail);
-    }
-    let active_tab_id = app.canvas_dialogs.result_view.active_tab(rs).map(|t| t.id.clone());
+        let active_tab_id = app.shell.canvas_dialogs.result_view.active_tab(rs).map(|t| t.id.clone());
+        (rs_id, detail_tab_ids, active_tab_id, banner)
+    };
 
     if from_ui {
         if app.document().active_sheet_id.as_ref() != Some(&rs_id) {
-            if app.split.enabled && app.split.contains_sheet(&rs_id) {
-                app.split.inspector_pinned = true;
-                app.split.inspector_target_sheet_id = Some(rs_id.clone());
-                app.split.sync_pin_invariants(&doc);
+            if app.shell.split.enabled && app.shell.split.contains_sheet(&rs_id) {
+                app.shell.split.inspector_pinned = true;
+                app.shell.split.inspector_target_sheet_id = Some(rs_id.clone());
+                app.shell.split.sync_pin_invariants(app.session.document());
             } else {
                 let prev_active = app.document().active_sheet_id.clone();
                 app.execute_session_ui_cmd("sheet.select", json!({ "sheet_id": rs_id.as_str() })).map_err(|err| err.to_string())?;
@@ -419,11 +422,12 @@ pub(super) fn dispatch_ui_text_style(app: &mut UiApp, cmd_id: &str, params: &Val
             }))
         }
         SelectedTextTarget::GraphTextBox { sheet_id, ann_index } => {
-            let doc = app.document().clone();
-            let Some(gs) = doc.graph_sheet(&sheet_id) else {
-                return Err(String::from("graph sheet not found"));
+            let mut annotations = {
+                let Some(gs) = app.session.document().graph_sheet(&sheet_id) else {
+                    return Err(String::from("graph sheet not found"));
+                };
+                gs.spec.annotations.clone()
             };
-            let mut annotations = gs.spec.annotations.clone();
             let Some(curvebook_doc::GraphAnnotation::TextBox { markdown, .. }) = annotations.get_mut(ann_index) else {
                 return Err(String::from("annotation is not a TextBox"));
             };
@@ -435,11 +439,12 @@ pub(super) fn dispatch_ui_text_style(app: &mut UiApp, cmd_id: &str, params: &Val
             Ok(out.payload)
         }
         SelectedTextTarget::LayoutCallout { sheet_id, item_index } => {
-            let doc = app.document().clone();
-            let Some(ls) = doc.layout_sheet(&sheet_id) else {
-                return Err(String::from("layout sheet not found"));
+            let mut items = {
+                let Some(ls) = app.session.document().layout_sheet(&sheet_id) else {
+                    return Err(String::from("layout sheet not found"));
+                };
+                ls.spec.items.clone()
             };
-            let mut items = ls.spec.items.clone();
             let Some(curvebook_doc::LayoutItem::TextCallout { markdown, font_size_pt, .. }) = items.get_mut(item_index) else {
                 return Err(String::from("layout item is not a TextCallout"));
             };
@@ -499,20 +504,23 @@ fn quick_analysis_preset_for_sheet(ds: &curvebook_doc::DataSheet) -> &'static st
 }
 
 pub(super) fn dispatch_ui_analyze_quick(app: &mut UiApp, params: &Value) -> Result<Value, String> {
-    let doc = app.document().clone();
     let has_explicit = resolve_sheet_id_param(params)?.is_some();
-    let ds_id = match resolve_target_data_id(&doc, params) {
-        Ok(id) => id,
-        Err(msg) => {
-            return if has_explicit { Err(msg) } else { Ok(json!({ "applied": false, "reason": msg })) };
-        }
-    };
-    let Some(ds) = doc.data_sheet(&ds_id) else {
-        return Err(format!("data sheet `{}` not found", ds_id.as_str()));
-    };
-    let preset = match opt_non_empty_str_param(params, &["preset", "kind"])? {
-        Some(raw) => raw.to_owned(),
-        None => quick_analysis_preset_for_sheet(ds).to_owned(),
+    let (ds_id, preset) = {
+        let doc = app.session.document();
+        let ds_id = match resolve_target_data_id(doc, params) {
+            Ok(id) => id,
+            Err(msg) => {
+                return if has_explicit { Err(msg) } else { Ok(json!({ "applied": false, "reason": msg })) };
+            }
+        };
+        let Some(ds) = doc.data_sheet(&ds_id) else {
+            return Err(format!("data sheet `{}` not found", ds_id.as_str()));
+        };
+        let preset = match opt_non_empty_str_param(params, &["preset", "kind"])? {
+            Some(raw) => raw.to_owned(),
+            None => quick_analysis_preset_for_sheet(ds).to_owned(),
+        };
+        (ds_id, preset)
     };
     let out =
         app.execute_command("analysis.run", json!({ "source_sheet_id": ds_id.as_str(), "kind": preset })).map_err(|e| e.message().to_owned())?;

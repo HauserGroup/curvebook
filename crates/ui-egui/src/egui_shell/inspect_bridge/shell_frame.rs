@@ -136,13 +136,23 @@ pub fn render_egui_shell_frame_with_host(
     host_close_dialog_open: bool,
 ) -> ShellAboutFrameReport {
     let ctx = ui.ctx().clone();
-    ctx.enable_accesskit();
+    // Interactive desktop frames without live control or pending inspect requests opt out of
+    // unconditional AccessKit tree building (`CB-1215`), letting `egui-winit` activate AccessKit
+    // on demand when a platform assistive technology connects.
+    let accesskit_gated = ctx.data(|d| d.get_temp::<bool>(egui::Id::NULL.with("cb.interactive_accesskit_gated"))).unwrap_or(false);
+    if !accesskit_gated {
+        ctx.enable_accesskit();
+    }
     let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
     tokens.apply_to_ctx(&ctx);
     // Synchronize the active pass's `Ui` style immediately so pass-0 widgets do not inherit stale context visuals.
     tokens.apply_to_ui(ui);
-    meta.begin_pass(&ctx);
-    meta.locale = Some(app.locale.clone());
+    if !accesskit_gated {
+        meta.begin_pass(&ctx);
+        meta.locale = Some(app.locale.clone());
+    } else {
+        meta.clear();
+    }
 
     let decision = HybridCoexistenceArbiter::evaluate_with_views(app, views, host_close_dialog_open);
     let mut report = ShellAboutFrameReport { decision: Some(decision), ..ShellAboutFrameReport::default() };

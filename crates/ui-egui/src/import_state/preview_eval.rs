@@ -2,8 +2,8 @@
 
 use curvebook_doc::{Cell, CellValue, ImportFilterSpec, ProjectDocument, SheetId, SubcolumnMode, infer_number_separators};
 use curvebook_format::{
-    CsvOptions, XlsxImportOptions, collapse_merged_header_rows, import_csv_sheets_with_filter, import_xlsx_bytes_with_options,
-    parse_delimited_records, write_delimited_records,
+    CsvOptions, XlsxImportOptions, collapse_merged_header_rows, import_csv_sheets_with_filter, import_xlsx_bytes_preview_with_options,
+    import_xlsx_bytes_with_options, parse_delimited_records, write_delimited_records,
 };
 
 use crate::grid_view::parse_localized_number_input;
@@ -19,11 +19,11 @@ use super::{
 };
 
 impl ImportState {
-    fn build_xlsx_preview_options(&self) -> Option<XlsxImportOptions> {
+    fn build_xlsx_preview_options(&self, preview_cap: bool) -> Option<XlsxImportOptions> {
         if self.raw_bytes_cache.is_empty() {
             return None;
         }
-        let selected = (!self.xlsx_sheets.is_empty()).then(|| self.selected_xlsx_sheet_names());
+        let mut selected = (!self.xlsx_sheets.is_empty()).then(|| self.selected_xlsx_sheet_names());
         if selected.as_ref().is_some_and(Vec::is_empty) {
             return None;
         }
@@ -31,6 +31,14 @@ impl ImportState {
         let cell_range = (!self.cell_range.trim().is_empty()).then(|| self.cell_range.trim().to_owned());
         let split_col = self.effective_split_by_column();
         let row_match = if split_col.is_some() { None } else { self.effective_row_match() };
+        // In capped preview mode without split-by-column, only the first selected sheet is displayed,
+        // so avoid inflating and parsing every other selected worksheet (`CB-1181`).
+        if preview_cap && split_col.is_none()
+            && let Some(names) = selected.as_mut()
+            && names.len() > 1
+        {
+            names.truncate(1);
+        }
         Some(XlsxImportOptions {
             sheet_names: selected,
             has_header: header_rows > 0 || self.placement.propagate_title_header,
@@ -47,6 +55,37 @@ impl ImportState {
         })
     }
 
+    /// Parse the active `.xlsx` workbook preview once, returning `(grid, emitted_sheet_titles)` (`CB-326`, `CB-1181`).
+    ///
+    /// When `preview_cap` is `true`, uses [`import_xlsx_bytes_preview_with_options`] on the active
+    /// preview worksheet and caps the extracted preview grid at [`MAX_PREVIEW_PARSE_ROWS`].
+    ///
+    /// # Errors
+    /// Returns a descriptive error string when workbook parsing fails.
+    pub fn preview_xlsx_grid_and_titles_capped(&self, preview_cap: bool) -> Result<(Vec<Vec<Cell>>, Vec<String>), String> {
+        let Some(opts) = self.build_xlsx_preview_options(preview_cap) else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let report = if preview_cap {
+            import_xlsx_bytes_preview_with_options(&self.raw_bytes_cache, &opts)
+        } else {
+            import_xlsx_bytes_with_options(&self.raw_bytes_cache, &opts)
+        }
+        .map_err(|e| e.to_string())?;
+        let titles: Vec<String> = report.document.data_sheets.iter().map(|ds| ds.title.clone()).collect();
+        let mut grid = report.document.data_sheets.first().map(extract_xlsx_preview_grid_from_sheet).unwrap_or_default();
+        if self.placement.transpose {
+            if preview_cap && grid.len() > MAX_PREVIEW_PARSE_ROWS {
+                grid.truncate(MAX_PREVIEW_PARSE_ROWS);
+            }
+            grid = curvebook_doc::transpose_cell_grid(&grid);
+        }
+        if preview_cap && grid.len() > MAX_PREVIEW_PARSE_ROWS {
+            grid.truncate(MAX_PREVIEW_PARSE_ROWS);
+        }
+        Ok((grid, titles))
+    }
+
     /// Parse the active `.xlsx` workbook preview once, returning `(grid, emitted_sheet_titles)` (`CB-326`).
     ///
     /// Applies [`curvebook_doc::ImportPlacementSpec::transpose`] to the returned preview grid when requested.
@@ -54,16 +93,7 @@ impl ImportState {
     /// # Errors
     /// Returns a descriptive error string when workbook parsing fails.
     pub fn preview_xlsx_grid_and_titles(&self) -> Result<(Vec<Vec<Cell>>, Vec<String>), String> {
-        let Some(opts) = self.build_xlsx_preview_options() else {
-            return Ok((Vec::new(), Vec::new()));
-        };
-        let report = import_xlsx_bytes_with_options(&self.raw_bytes_cache, &opts).map_err(|e| e.to_string())?;
-        let titles: Vec<String> = report.document.data_sheets.iter().map(|ds| ds.title.clone()).collect();
-        let mut grid = report.document.data_sheets.first().map(extract_xlsx_preview_grid_from_sheet).unwrap_or_default();
-        if self.placement.transpose {
-            grid = curvebook_doc::transpose_cell_grid(&grid);
-        }
-        Ok((grid, titles))
+        self.preview_xlsx_grid_and_titles_capped(true)
     }
 
     /// Return emitted worksheet/block titles for `.xlsx` live preview feedback.

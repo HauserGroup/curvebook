@@ -6,7 +6,7 @@ use egui::Ui;
 
 use crate::dialogs_canvas::toggle_sorted_col;
 use crate::i18n::tr;
-use crate::modal_predicates::{ControlEnablement, r_km_trend_test, survival_group_count};
+use crate::modal_predicates::{ControlEnablement, r_km_trend_test};
 
 use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, edit_analysis_draft};
 use crate::egui_shell::stat_anova_modal::column_titles_for_draft;
@@ -477,7 +477,7 @@ pub(super) fn render_survival_design(
                 "Survival Curve Comparison Tests",
                 "Choose log-rank (equal time weighting), Gehan-Breslow-Wilcoxon (early events weighted more), or trend tests.",
             );
-            let grp_count = survival_group_count(doc, spec.source_sheet_id.as_ref(), *mv_group_column);
+            let grp_count = state.predicate_cache.survival_group_count(app.mutation_seq(), doc, spec.source_sheet_id.as_ref(), *mv_group_column);
             let trend_en = r_km_trend_test(grp_count);
             form.check_list(
                 [

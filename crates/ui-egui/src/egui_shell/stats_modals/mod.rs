@@ -316,6 +316,137 @@ pub(crate) fn apply_saved_default_to_create_spec(doc: &curvebook_doc::ProjectDoc
     applied
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct IncompleteRmCacheEntry {
+    mutation_seq: u64,
+    source_sheet_id: Option<curvebook_doc::SheetId>,
+    selected_data_sets: Vec<usize>,
+    design: curvebook_doc::RepeatedMeasuresDesign,
+    has_incomplete: bool,
+}
+
+/// Memoized stats-modal enablement predicates keyed by `(mutation_seq, source_sheet_id, ...)` (`CB-1221`).
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StatsModalPredicateCache {
+    paired_allowed: Option<(u64, Option<curvebook_doc::SheetId>, crate::modal_predicates::ControlEnablement)>,
+    incomplete_rm: Option<IncompleteRmCacheEntry>,
+    survival_groups: Option<(u64, Option<curvebook_doc::SheetId>, Option<usize>, usize)>,
+}
+
+impl StatsModalPredicateCache {
+    pub(super) fn paired_or_matched_allowed(
+        &mut self,
+        mutation_seq: u64,
+        doc: &curvebook_doc::ProjectDocument,
+        source_sheet_id: Option<&curvebook_doc::SheetId>,
+    ) -> crate::modal_predicates::ControlEnablement {
+        if let Some((seq, sid, en)) = self.paired_allowed.as_ref()
+            && *seq == mutation_seq
+            && sid.as_ref() == source_sheet_id
+        {
+            return en.clone();
+        }
+        let en = crate::modal_predicates::r1_paired_or_matched_allowed(doc, source_sheet_id);
+        self.paired_allowed = Some((mutation_seq, source_sheet_id.cloned(), en.clone()));
+        en
+    }
+
+    pub(super) fn is_reml_mixed_effects_active(
+        &mut self,
+        mutation_seq: u64,
+        edit: &crate::dialogs_canvas::EditAnalysisParametersState,
+        doc: &curvebook_doc::ProjectDocument,
+    ) -> bool {
+        let Some(spec) = edit.draft.as_ref() else {
+            return false;
+        };
+        match &spec.kind {
+            curvebook_doc::AnalysisKind::OneWayAnova(a) => {
+                if !matches!(
+                    a.method,
+                    curvebook_doc::OneWayMethod::RepeatedMeasures { .. } | curvebook_doc::OneWayMethod::LognormalRepeatedMeasures { .. }
+                ) {
+                    return false;
+                }
+                if a.mixed_effects_reml || a.residual_covariance != curvebook_doc::ResidualCovariance::CompoundSymmetry {
+                    return true;
+                }
+                self.has_incomplete_rm_blocks(
+                    mutation_seq,
+                    doc,
+                    spec.source_sheet_id.as_ref(),
+                    &spec.selected_data_sets,
+                    curvebook_doc::RepeatedMeasuresDesign::BothFactorsMatched,
+                )
+            }
+            curvebook_doc::AnalysisKind::FactorialAnova(f) => {
+                if f.repeated_measures == curvebook_doc::RepeatedMeasuresDesign::None {
+                    return false;
+                }
+                if f.mixed_effects_reml || f.residual_covariance != curvebook_doc::ResidualCovariance::CompoundSymmetry || f.three_way {
+                    return true;
+                }
+                f.fit_reml_on_missing
+                    && self.has_incomplete_rm_blocks(
+                        mutation_seq,
+                        doc,
+                        spec.source_sheet_id.as_ref(),
+                        &spec.selected_data_sets,
+                        f.repeated_measures,
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    fn has_incomplete_rm_blocks(
+        &mut self,
+        mutation_seq: u64,
+        doc: &curvebook_doc::ProjectDocument,
+        source_sheet_id: Option<&curvebook_doc::SheetId>,
+        selected: &[usize],
+        design: curvebook_doc::RepeatedMeasuresDesign,
+    ) -> bool {
+        if let Some(entry) = self.incomplete_rm.as_ref()
+            && entry.mutation_seq == mutation_seq
+            && entry.source_sheet_id.as_ref() == source_sheet_id
+            && entry.selected_data_sets.as_slice() == selected
+            && entry.design == design
+        {
+            return entry.has_incomplete;
+        }
+        let val = crate::modal_predicates::table_has_incomplete_rm_blocks_for_design(doc, source_sheet_id, selected, design);
+        self.incomplete_rm = Some(IncompleteRmCacheEntry {
+            mutation_seq,
+            source_sheet_id: source_sheet_id.cloned(),
+            selected_data_sets: selected.to_vec(),
+            design,
+            has_incomplete: val,
+        });
+        val
+    }
+
+    pub(super) fn survival_group_count(
+        &mut self,
+        mutation_seq: u64,
+        doc: &curvebook_doc::ProjectDocument,
+        source_sheet_id: Option<&curvebook_doc::SheetId>,
+        mv_group_col: Option<usize>,
+    ) -> usize {
+        if let Some((seq, sid, col, count)) = self.survival_groups.as_ref()
+            && *seq == mutation_seq
+            && sid.as_ref() == source_sheet_id
+            && *col == mv_group_col
+        {
+            return *count;
+        }
+        let count = crate::modal_predicates::survival_group_count(doc, source_sheet_id, mv_group_col);
+        self.survival_groups = Some((mutation_seq, source_sheet_id.cloned(), mv_group_col, count));
+        count
+    }
+}
+
 /// Persistent transient UI state for `stats_modals` dialogs.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct StatsModalsEguiState {
@@ -337,6 +468,8 @@ pub struct StatsModalsEguiState {
     pub desc_prev_normality_flags: Option<(bool, bool)>,
     pub numeric_field_errors: std::collections::BTreeMap<String, String>,
     pub(crate) dose_response_x_scale_cache: crate::egui_shell::fit_modal::DoseResponseXScaleCache,
+    #[doc(hidden)]
+    pub predicate_cache: StatsModalPredicateCache,
     /// Persistent One-Way ANOVA transient state (pair filter, disclosures) for the delegating wrapper.
     pub anova: crate::egui_shell::stat_anova_modal::AnovaModalEguiState,
 }

@@ -33,7 +33,11 @@ pub(super) enum EmbeddedAnnKind {
     ModelEquation,
 }
 
-fn graph_annotation_embedded_bounds(scene: &ChartScene, ann: &GraphAnnotation) -> Option<(DocRectPt, EmbeddedAnnKind, f64, bool)> {
+fn graph_annotation_embedded_bounds(
+    scene: &ChartScene,
+    ann: &GraphAnnotation,
+    cached_eq_bounds: Option<Option<curvebook_chart::RectPt>>,
+) -> Option<(DocRectPt, EmbeddedAnnKind, f64, bool)> {
     match ann {
         GraphAnnotation::EmbeddedResultTable { bounds_pt, .. } => Some((*bounds_pt, EmbeddedAnnKind::ResultTable, 0.0, false)),
         GraphAnnotation::EmbeddedImage { bounds_pt, rotation_deg, lock_aspect_ratio, .. } => {
@@ -49,7 +53,8 @@ fn graph_annotation_embedded_bounds(scene: &ChartScene, ann: &GraphAnnotation) -
             Some((line_bounds_doc(*start_pt, *end_pt), EmbeddedAnnKind::LineOrArrow, 0.0, false))
         }
         GraphAnnotation::ModelEquation { bounds_pt, font_size_pt, bordered, .. } => {
-            let rect = match resolve_model_equation_hit_bounds(scene, *bounds_pt, *font_size_pt, *bordered) {
+            let resolved = cached_eq_bounds.unwrap_or_else(|| resolve_model_equation_hit_bounds(scene, *bounds_pt, *font_size_pt, *bordered));
+            let rect = match resolved {
                 Some(r) if r.width > 0.0 && r.height > 0.0 => DocRectPt::new(r.x, r.y, r.width, r.height),
                 _ => DocRectPt::new(
                     bounds_pt.x,
@@ -88,7 +93,7 @@ fn selected_graph_handle_target(
             if editing_textbox.is_some_and(|e| e.sheet_id == gs.id && e.annotation_index == sel_idx) {
                 return None;
             }
-            let (bounds, ..) = graph_annotation_embedded_bounds(scene, ann)?;
+            let (bounds, ..) = graph_annotation_embedded_bounds(scene, ann, None)?;
             Some(SelectedGraphHandleTarget::RectAnn { idx: sel_idx, bounds, kind: EmbeddedAnnKind::TextBox })
         }
         GraphAnnotation::EmbeddedResultTable { bounds_pt, .. } => {
@@ -137,7 +142,7 @@ fn collect_graph_sibling_rects(gs: &GraphSheet, scene: &ChartScene, exclude_idx:
         .iter()
         .enumerate()
         .filter(|(idx, _)| *idx != exclude_idx)
-        .filter_map(|(_, ann)| graph_annotation_embedded_bounds(scene, ann).map(|(b, ..)| b.into()))
+        .filter_map(|(_, ann)| graph_annotation_embedded_bounds(scene, ann, None).map(|(b, ..)| b.into()))
         .collect()
 }
 
@@ -289,17 +294,23 @@ fn point_to_segment_dist_sq(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     (p - proj).length_sq()
 }
 
+pub(super) struct GraphEmbeddedTarget<'a> {
+    pub(super) gs: &'a GraphSheet,
+    pub(super) scene: &'a ChartScene,
+    pub(super) equation_hit_bounds: &'a [Option<curvebook_chart::RectPt>],
+}
+
 pub(super) fn render_graph_embedded_objects(
     ui: &mut egui::Ui,
     ov: &CanvasOverlayCtx<'_>,
-    gs: &GraphSheet,
-    scene: &ChartScene,
+    target: GraphEmbeddedTarget<'_>,
     state: &mut CanvasViewEguiState,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> (bool, bool) {
+    let GraphEmbeddedTarget { gs, scene, equation_hit_bounds } = target;
     if let Some(sel) = state.selected_graph_annotation
-        && gs.spec.annotations.get(sel).and_then(|a| graph_annotation_embedded_bounds(scene, a)).is_none()
+        && gs.spec.annotations.get(sel).and_then(|a| graph_annotation_embedded_bounds(scene, a, equation_hit_bounds.get(sel).copied())).is_none()
     {
         state.selected_graph_annotation = None;
     }
@@ -319,7 +330,7 @@ pub(super) fn render_graph_embedded_objects(
         let compatible = ov.enabled
             && g.sheet_id == gs.id
             && gs.spec.annotations.get(g.target_index).is_some_and(|ann| match g.kind {
-                ImageGestureKind::Move => graph_annotation_embedded_bounds(scene, ann).is_some(),
+                ImageGestureKind::Move => graph_annotation_embedded_bounds(scene, ann, equation_hit_bounds.get(g.target_index).copied()).is_some(),
                 ImageGestureKind::ResizeHandle(_) => {
                     matches!(
                         ann,
@@ -345,7 +356,7 @@ pub(super) fn render_graph_embedded_objects(
     let mut claimed_click = false;
     let mut opened_ctx_menu = false;
     for (ann_idx, ann) in gs.spec.annotations.iter().enumerate() {
-        let Some((init_bounds, kind, _, _)) = graph_annotation_embedded_bounds(scene, ann) else {
+        let Some((init_bounds, kind, _, _)) = graph_annotation_embedded_bounds(scene, ann, equation_hit_bounds.get(ann_idx).copied()) else {
             continue;
         };
         let is_editing_this_textbox =
@@ -782,7 +793,7 @@ fn finalize_clipped_graph_gesture_if_released(
                     commit_graph_line_update(gs, g.target_index, cur_s, cur_e, intents);
                 }
             } else if g.current_bounds_pt != g.initial_bounds_pt
-                && let Some((_, kind, _, _)) = graph_annotation_embedded_bounds(scene, ann)
+                && let Some((_, kind, _, _)) = graph_annotation_embedded_bounds(scene, ann, None)
             {
                 commit_graph_embedded_move(gs, g.target_index, kind, g.current_bounds_pt, intents);
             }

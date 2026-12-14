@@ -165,27 +165,41 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
             None => detect_export_format_from_path(out_path)?,
         };
 
-        let dirty_ids: Vec<SheetId> =
+        let all_dirty_ids: Vec<SheetId> =
             loaded.doc.result_sheets.iter().filter(|res| matches!(res.status, ResultStatus::Dirty)).map(|res| res.id.clone()).collect();
-        if !dirty_ids.is_empty() {
+        if !all_dirty_ids.is_empty() {
             if matches!(format, ExportFormat::CurveBook | ExportFormat::CurveBookDir | ExportFormat::Cbtemplate) {
-                let ids = dirty_ids.iter().map(SheetId::as_str).collect::<Vec<_>>().join(", ");
-                loaded.warnings.push(format!("pending_result_sheet: {} analysis sheet(s) pending recalculation ({ids})", dirty_ids.len()));
+                let ids = all_dirty_ids.iter().map(SheetId::as_str).collect::<Vec<_>>().join(", ");
+                loaded.warnings.push(format!("pending_result_sheet: {} analysis sheet(s) pending recalculation ({ids})", all_dirty_ids.len()));
             } else if matches!(format, ExportFormat::Pzfx | ExportFormat::ExternalArchive) {
                 // Data-only interchange exports drop analysis sheets and report them via ExportReport warnings.
             } else {
-                match curvebook_engine::dag::recalculate_dirty_with_report(&mut loaded.doc, &dirty_ids) {
-                    Ok(report) => {
-                        if !report.failed_result_sheets.is_empty() {
-                            let failed = report.failed_result_sheets.iter().map(SheetId::as_str).collect::<Vec<_>>().join(", ");
-                            loaded.warnings.push(format!(
-                                "failed_recalculation: recalculated pending analyses before export; {} failed ({failed})",
-                                report.failed_result_sheets.len()
-                            ));
+                // For single-sheet exports, scope dirty recalculation to the exported sheet's upstream
+                // dependency closure; keep the full dirty set for whole-project multi-sheet reports (`CB-1214`).
+                let recalc_seeds = match resolve_single_sheet_export_target(&loaded.doc, format, parsed.sheet.as_deref())? {
+                    Some(target_id) => dirty_upstream_result_sheets_for_target(&loaded.doc, &target_id),
+                    None => all_dirty_ids,
+                };
+                if !recalc_seeds.is_empty() {
+                    let budget = crate::cmd_run_batch::RunBudget::default_budget();
+                    let _watchdog = budget.start_deadline_watchdog();
+                    match curvebook_engine::dag::recalculate_dirty_with_report_cancellable(
+                        &mut loaded.doc,
+                        &recalc_seeds,
+                        Some(&budget.cancelled),
+                    ) {
+                        Ok(report) => {
+                            if !report.failed_result_sheets.is_empty() {
+                                let failed = report.failed_result_sheets.iter().map(SheetId::as_str).collect::<Vec<_>>().join(", ");
+                                loaded.warnings.push(format!(
+                                    "failed_recalculation: recalculated pending analyses before export; {} failed ({failed})",
+                                    report.failed_result_sheets.len()
+                                ));
+                            }
                         }
-                    }
-                    Err(err) => {
-                        loaded.warnings.push(recalculation_failed_warning(format, &err));
+                        Err(err) => {
+                            loaded.warnings.push(recalculation_failed_warning(format, &err));
+                        }
                     }
                 }
             }
@@ -259,6 +273,66 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
 fn recalculation_failed_warning(format: ExportFormat, err: &dyn std::fmt::Display) -> String {
     let consequence = if format.is_tabular_or_json() { "exported data may be stale" } else { "stale results omitted" };
     format!("pending_recalculation_failed: could not recalculate pending analyses before export ({err}); {consequence}")
+}
+
+/// Resolve the single target [`SheetId`] for a single-sheet export (returning `None` for
+/// whole-project multi-sheet reports such as un-scoped JSON/PPTX/DOCX; `CB-1214`).
+fn resolve_single_sheet_export_target(doc: &ProjectDocument, format: ExportFormat, sheet: Option<&str>) -> Result<Option<SheetId>, CliError> {
+    let ExportFormat::Document(doc_format) = format else {
+        return Ok(None);
+    };
+    match doc_format {
+        DocumentExportFormat::Svg
+        | DocumentExportFormat::Pdf
+        | DocumentExportFormat::Emf
+        | DocumentExportFormat::Png
+        | DocumentExportFormat::Tiff
+        | DocumentExportFormat::Jpg => Ok(Some(resolve_visual_sheet_by_name_or_id(doc, sheet)?)),
+        DocumentExportFormat::Csv | DocumentExportFormat::Tsv => Ok(Some(resolve_tabular_sheet_by_name_or_id(doc, sheet)?)),
+        DocumentExportFormat::Json => {
+            let (target, _) = resolve_json_target_by_name_or_id(doc, sheet)?;
+            match target {
+                ExportTarget::Explicit(id) => Ok(Some(id)),
+                ExportTarget::AutoOrExplicit(opt) => Ok(opt),
+            }
+        }
+        DocumentExportFormat::Pptx => sheet.map(|needle| resolve_visual_sheet_by_name_or_id(doc, Some(needle))).transpose().map_err(CliError::from),
+        DocumentExportFormat::Docx => {
+            let Some(needle) = sheet else {
+                return Ok(None);
+            };
+            let found = find_sheet_id_by_name(&doc.graph_sheets, needle, |g| &g.id, |g| &g.title)
+                .or_else(|| find_sheet_id_by_name(&doc.layout_sheets, needle, |l| &l.id, |l| &l.title))
+                .or_else(|| find_sheet_id_by_name(&doc.result_sheets, needle, |r| &r.id, |r| r.title()));
+            let id = found.ok_or_else(|| {
+                CliError::Engine(EngineError::with_code(ErrorCode::NotFound, format!("graph, layout, or result sheet `{needle}` was not found")))
+            })?;
+            Ok(Some(id))
+        }
+    }
+}
+
+/// Collect only the `ResultStatus::Dirty` result sheets in `target_id`'s transitive upstream
+/// dependency closure (`CB-1214`).
+fn dirty_upstream_result_sheets_for_target(doc: &ProjectDocument, target_id: &SheetId) -> Vec<SheetId> {
+    let index = doc.sheet_index();
+    let mut visited = std::collections::HashSet::new();
+    let mut stack = vec![target_id.clone()];
+    while let Some(curr) = stack.pop() {
+        if !visited.insert(curr.clone()) {
+            continue;
+        }
+        for dep in index.upstream_dependencies(&curr) {
+            if !visited.contains(&dep) {
+                stack.push(dep);
+            }
+        }
+    }
+    doc.result_sheets
+        .iter()
+        .filter(|res| matches!(res.status, ResultStatus::Dirty) && visited.contains(&res.id))
+        .map(|res| res.id.clone())
+        .collect()
 }
 
 /// Parse a PDF specification version string (`1.4` or `1.7`).

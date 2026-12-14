@@ -1,6 +1,8 @@
 //! Async background scene rasterizer worker, viewport-clipped rendering, frame reprojection,
 //! pure-pan pixel reuse, sync fast-path for light scenes, gallery thumbnails, and vector preview.
 
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 
@@ -16,7 +18,7 @@ use crate::UiApp;
 use crate::egui_shell::{Tokens, rgba8_to_color32};
 
 use super::CanvasViewEguiState;
-use super::spatial_hover::PlottedPointSpatialIndex;
+use super::spatial_hover::{ColorbarRegion, PlottedPointSpatialIndex, detect_colorbar_region};
 
 pub(super) mod drag_preview;
 
@@ -39,9 +41,11 @@ const VIEW_SCALE_QUANT: f64 = 16_384.0;
 
 #[derive(Clone)]
 pub(super) struct CachedCompiledScene {
-    pub(super) mutation_seq: u64,
     pub(super) scene: Arc<ChartScene>,
     pub(super) point_index: Option<Arc<PlottedPointSpatialIndex>>,
+    pub(super) cell_point_map: Arc<HashMap<curvebook_doc::SourceCellId, Vec<usize>>>,
+    pub(super) colorbar_region: Option<ColorbarRegion>,
+    pub(super) equation_hit_bounds: Arc<Vec<Option<curvebook_chart::RectPt>>>,
 }
 
 /// Diagnostic snapshot of the single long-lived async canvas raster worker (`R15-GUI-04`).
@@ -100,7 +104,7 @@ pub(super) struct RasterJobRequest {
 
 #[derive(Default)]
 pub(super) struct RasterWorkerResults {
-    pub(super) completed: Vec<((String, SheetId), RasterRequestKey, Option<RasterImage>)>,
+    pub(super) completed: Vec<((String, SheetId), RasterRequestKey, Option<egui::ColorImage>)>,
     pub(super) last_submitted: Vec<((String, SheetId), RasterRequestKey)>,
     pub(super) submitted_count: u64,
     pub(super) rendered_count: u64,
@@ -108,7 +112,7 @@ pub(super) struct RasterWorkerResults {
 }
 
 impl RasterWorkerResults {
-    fn store_completed(&mut self, slot_key: (String, SheetId), req_key: RasterRequestKey, rendered: Option<RasterImage>) {
+    fn store_completed(&mut self, slot_key: (String, SheetId), req_key: RasterRequestKey, rendered: Option<egui::ColorImage>) {
         if let Some(pos) = self.completed.iter().position(|(sk, _, _)| *sk == slot_key) {
             self.completed.remove(pos);
         }
@@ -152,7 +156,7 @@ pub(super) struct AsyncRasterWorkerHandle {
 }
 
 pub(super) enum AsyncRasterPoll {
-    Ready(Option<RasterImage>),
+    Ready(Option<egui::ColorImage>),
     InFlight,
     Unavailable,
 }
@@ -257,7 +261,7 @@ pub(super) struct KeptViewportFrame {
     pub(super) width_px: u32,
     pub(super) height_px: u32,
     pub(super) view_affine: [f64; 6],
-    pub(super) rgba: Vec<u8>,
+    pub(super) image: Arc<RasterImage>,
 }
 
 /// Parameters for [`render_viewport_with_pan_reuse`].
@@ -322,13 +326,13 @@ pub(super) fn exposed_pan_strips(w: u32, h: u32, (dx, dy): (i64, i64)) -> Option
     (exposed_area.saturating_mul(2) <= total_area).then_some(parts)
 }
 
-/// Shift straight-alpha RGBA8 pixels of a `w x h` buffer by `(dx, dy)` device pixels.
-/// Newly exposed regions are zeroed (`[0, 0, 0, 0]`).
-pub(super) fn shift_rgba_pixels(src_rgba: &[u8], w: u32, h: u32, (dx, dy): (i64, i64)) -> Vec<u8> {
+/// Shift straight-alpha RGBA8 pixels of a `w x h` buffer in place by `(dx, dy)` device pixels
+/// using `copy_within` (`CB-1206`). Newly exposed regions are zeroed (`[0, 0, 0, 0]`).
+pub(super) fn shift_rgba_pixels_in_place(rgba: &mut [u8], w: u32, h: u32, (dx, dy): (i64, i64)) {
     let total_bytes = (w as usize).saturating_mul(h as usize).saturating_mul(4);
-    let mut out = vec![0u8; total_bytes];
-    if src_rgba.len() != total_bytes || w == 0 || h == 0 {
-        return out;
+    if rgba.len() != total_bytes || w == 0 || h == 0 {
+        rgba.fill(0);
+        return;
     }
     let wi = i64::from(w);
     let hi = i64::from(h);
@@ -337,29 +341,64 @@ pub(super) fn shift_rgba_pixels(src_rgba: &[u8], w: u32, h: u32, (dx, dy): (i64,
     let y0 = dy.max(0);
     let y1 = (hi + dy).min(hi);
     if x1 <= x0 || y1 <= y0 {
-        return out;
+        rgba.fill(0);
+        return;
     }
+    let stride = (w as usize).saturating_mul(4);
     let copy_bytes = ((x1 - x0) as usize).saturating_mul(4);
-    for y in y0..y1 {
+    let shift_row = |buf: &mut [u8], y: i64| {
         let src_y = (y - dy) as usize;
         let src_x = (x0 - dx) as usize;
         let dst_y = y as usize;
         let dst_x = x0 as usize;
-        let src_off = src_y.saturating_mul(w as usize).saturating_add(src_x).saturating_mul(4);
-        let dst_off = dst_y.saturating_mul(w as usize).saturating_add(dst_x).saturating_mul(4);
-        if let (Some(src_slice), Some(dst_slice)) = (src_rgba.get(src_off..src_off + copy_bytes), out.get_mut(dst_off..dst_off + copy_bytes)) {
-            dst_slice.copy_from_slice(src_slice);
+        let src_off = src_y.saturating_mul(stride).saturating_add(src_x.saturating_mul(4));
+        let dst_off = dst_y.saturating_mul(stride).saturating_add(dst_x.saturating_mul(4));
+        if src_off.saturating_add(copy_bytes) <= buf.len() && dst_off.saturating_add(copy_bytes) <= buf.len() {
+            buf.copy_within(src_off..src_off + copy_bytes, dst_off);
+        }
+        // Zero exposed left/right margin on this row.
+        let row_start = dst_y.saturating_mul(stride);
+        if dst_x > 0
+            && let Some(left) = buf.get_mut(row_start..row_start.saturating_add(dst_x.saturating_mul(4)))
+        {
+            left.fill(0);
+        }
+        let right_start = dst_off.saturating_add(copy_bytes);
+        let row_end = row_start.saturating_add(stride);
+        if right_start < row_end
+            && let Some(right) = buf.get_mut(right_start..row_end)
+        {
+            right.fill(0);
+        }
+    };
+    if dy > 0 {
+        for y in (y0..y1).rev() {
+            shift_row(rgba, y);
+        }
+    } else {
+        for y in y0..y1 {
+            shift_row(rgba, y);
         }
     }
-    out
+    // Zero exposed top/bottom rows.
+    if y0 > 0
+        && let Some(top) = rgba.get_mut(0..(y0 as usize).saturating_mul(stride))
+    {
+        top.fill(0);
+    }
+    if y1 < hi
+        && let Some(bottom) = rgba.get_mut((y1 as usize).saturating_mul(stride)..total_bytes)
+    {
+        bottom.fill(0);
+    }
 }
 
-/// Render a viewport frame, reusing overlapping pixels from `kept` when `req.may_copy` is enabled
-/// and only a whole-pixel pan occurred with identical scale, scene revision, and filter.
+/// Render a viewport frame, reusing overlapping pixels from `kept` in place when `req.may_copy` is
+/// enabled and only a whole-pixel pan occurred with identical scale, scene revision, and filter.
 ///
-/// Returns `Some((image, reused_pixels))` on success.
-pub(super) fn render_viewport_with_pan_reuse(kept: &mut Option<KeptViewportFrame>, req: &ViewportPanRenderReq<'_>) -> Option<(RasterImage, bool)> {
-    let try_reuse = if req.may_copy
+/// Returns `Some((image, reused_pixels))` on success (`CB-1206`: zero full-frame clones).
+pub(super) fn render_viewport_with_pan_reuse(kept: &mut Option<KeptViewportFrame>, req: &ViewportPanRenderReq<'_>) -> Option<(Arc<RasterImage>, bool)> {
+    let pan_plan = if req.may_copy
         && let Some(prev) = kept.as_ref()
         && prev.sheet_id == *req.sheet_id
         && prev.mutation_seq == req.mutation_seq
@@ -369,10 +408,19 @@ pub(super) fn render_viewport_with_pan_reuse(kept: &mut Option<KeptViewportFrame
         && let Some(pan) = whole_pixel_pan_delta(prev.view_affine, req.view_affine)
         && let Some(strips) = exposed_pan_strips(req.width_px, req.height_px, pan)
     {
-        let mut rgba = shift_rgba_pixels(&prev.rgba, req.width_px, req.height_px, pan);
+        Some((pan, strips))
+    } else {
+        None
+    };
+
+    let try_reuse = if let Some((pan, strips)) = pan_plan
+        && let Some(prev) = kept.take()
+    {
+        let mut img = Arc::try_unwrap(prev.image).unwrap_or_else(|arc| (*arc).clone());
+        shift_rgba_pixels_in_place(&mut img.rgba, req.width_px, req.height_px, pan);
         let stride = (req.width_px as usize).saturating_mul(4);
         let mut ok = true;
-        let mut dpi = 72u16;
+        let mut dpi = img.dpi;
         for [x0, y0, x1, y1] in strips {
             let sw = x1.saturating_sub(x0);
             let sh = y1.saturating_sub(y0);
@@ -395,7 +443,7 @@ pub(super) fn render_viewport_with_pan_reuse(kept: &mut Option<KeptViewportFrame
                         let src_off = row.saturating_mul(row_bytes);
                         let dst_off = (y0 as usize).saturating_add(row).saturating_mul(stride).saturating_add((x0 as usize).saturating_mul(4));
                         if let (Some(src_row), Some(dst_row)) =
-                            (strip_img.rgba.get(src_off..src_off + row_bytes), rgba.get_mut(dst_off..dst_off + row_bytes))
+                            (strip_img.rgba.get(src_off..src_off + row_bytes), img.rgba.get_mut(dst_off..dst_off + row_bytes))
                         {
                             dst_row.copy_from_slice(src_row);
                         }
@@ -407,14 +455,15 @@ pub(super) fn render_viewport_with_pan_reuse(kept: &mut Option<KeptViewportFrame
                 }
             }
         }
-        ok.then_some(RasterImage { width_px: req.width_px, height_px: req.height_px, dpi, rgba })
+        img.dpi = dpi;
+        ok.then_some(img)
     } else {
         None
     };
 
     let (img, reused) = match try_reuse {
-        Some(reused_img) => (reused_img, true),
-        None => (render_scene_viewport(req.scene, req.width_px, req.height_px, req.view_affine, req.filter).ok()?, false),
+        Some(reused_img) => (Arc::new(reused_img), true),
+        None => (Arc::new(render_scene_viewport(req.scene, req.width_px, req.height_px, req.view_affine, req.filter).ok()?), false),
     };
 
     if img.rgba.len() <= MAX_KEPT_FRAME_BYTES {
@@ -425,7 +474,7 @@ pub(super) fn render_viewport_with_pan_reuse(kept: &mut Option<KeptViewportFrame
             width_px: img.width_px,
             height_px: img.height_px,
             view_affine: req.view_affine,
-            rgba: img.rgba.clone(),
+            image: Arc::clone(&img),
         });
     } else {
         *kept = None;
@@ -490,8 +539,10 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
                 may_copy: job.may_copy,
             };
             match kept_slot {
-                Some((_, slot)) => render_viewport_with_pan_reuse(slot, &req).map(|(img, _)| img),
-                None => render_scene_viewport(&job.scene, job.req_key.width_px, job.req_key.height_px, view_affine, job.filter).ok(),
+                Some((_, slot)) => render_viewport_with_pan_reuse(slot, &req).map(|(img, _)| raster_to_color_image(&job.scene, &img)),
+                None => render_scene_viewport(&job.scene, job.req_key.width_px, job.req_key.height_px, view_affine, job.filter)
+                    .ok()
+                    .map(|img| raster_to_color_image(&job.scene, &img)),
             }
         } else {
             render_scene(&job.scene, RenderTargetSpec { width_px: job.req_key.width_px, height_px: job.req_key.height_px, dpi: job.req_key.dpi })
@@ -500,7 +551,7 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
                     if job.filter != CanvasPreviewFilter::Normal {
                         apply_canvas_preview_filter(&mut img, job.filter);
                     }
-                    img
+                    raster_to_color_image(&job.scene, &img)
                 })
         };
 
@@ -645,33 +696,240 @@ fn compute_viewport_geometry(scene: &ChartScene, paper_rect: Rect, viewport_rect
 
 const MAX_WORKER_RESULTS: usize = 32;
 const MAX_COMPILED_SCENE_CACHE: usize = 32;
+const MAX_COMPILED_SCENE_CACHE_BYTES: usize = 256 << 20;
 const MAX_GALLERY_THUMB_CACHE: usize = 48;
+
+const FNV1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV1A_PRIME: u64 = 0x0100_0000_01b3;
+
+struct FnvWriter(u64);
+
+impl FnvWriter {
+    const fn new() -> Self {
+        Self(FNV1A_OFFSET_BASIS)
+    }
+
+    fn write_u64(&mut self, val: u64) {
+        let _ = self.write_all(&val.to_le_bytes());
+    }
+
+    fn write_tag(&mut self, tag: u8) {
+        let _ = self.write_all(&[tag]);
+    }
+}
+
+impl Write for FnvWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut h = self.0;
+        for &b in buf {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(FNV1A_PRIME);
+        }
+        self.0 = h;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Default)]
+struct SheetContentRevCache {
+    mutation_seq: u64,
+    global_hash: u64,
+    revs: HashMap<SheetId, u64>,
+}
+
+fn sheet_content_rev_cache_id() -> Id {
+    Id::unique("egui_shell.sheet_content_rev_cache")
+}
+
+fn hash_global_scene_context(doc: &ProjectDocument) -> u64 {
+    let mut w = FnvWriter::new();
+    let _ = serde_json::to_writer(&mut w, &doc.figure_style);
+    w.write_tag(0xff);
+    let _ = serde_json::to_writer(&mut w, &doc.axis_link_groups);
+    w.write_tag(0xfe);
+    w.write_u64(doc.image_assets.len() as u64);
+    for asset in &doc.image_assets {
+        let _ = w.write_all(asset.asset_id.as_bytes());
+        w.write_u64(asset.bytes.len() as u64);
+    }
+    w.0
+}
+
+fn hash_single_sheet_payload(doc: &ProjectDocument, sheet_id: &SheetId) -> u64 {
+    let mut w = FnvWriter::new();
+    if let Some(ds) = doc.data_sheet(sheet_id) {
+        w.write_tag(1);
+        let _ = w.write_all(ds.title.as_bytes());
+        w.write_tag(u8::from(ds.frozen));
+        let _ = serde_json::to_writer(&mut w, &ds.archetype);
+    } else if let Some(info) = doc.info_sheet(sheet_id) {
+        w.write_tag(2);
+        let _ = w.write_all(info.title.as_bytes());
+        let _ = serde_json::to_writer(&mut w, &info.constants);
+    } else if let Some(rs) = doc.result_sheet(sheet_id) {
+        w.write_tag(3);
+        let _ = w.write_all(rs.title().as_bytes());
+        let _ = serde_json::to_writer(&mut w, &rs.status);
+        let _ = serde_json::to_writer(&mut w, &rs.tabs);
+        let _ = serde_json::to_writer(&mut w, &rs.fitted_curves);
+        let _ = serde_json::to_writer(&mut w, &rs.pairwise_comparisons);
+        let _ = serde_json::to_writer(&mut w, &rs.analyzable_data);
+    } else if let Some(gs) = doc.graph_sheet(sheet_id) {
+        w.write_tag(4);
+        let _ = w.write_all(gs.title.as_bytes());
+        let _ = serde_json::to_writer(&mut w, &gs.spec);
+    } else if let Some(ls) = doc.layout_sheet(sheet_id) {
+        w.write_tag(5);
+        let _ = w.write_all(ls.title.as_bytes());
+        let _ = serde_json::to_writer(&mut w, &ls.spec);
+    } else {
+        w.write_tag(0);
+    }
+    w.0
+}
+
+fn compute_sheet_content_rev_recursive(
+    doc: &ProjectDocument,
+    sheet_id: &SheetId,
+    cache: &mut SheetContentRevCache,
+    visiting: &mut HashSet<SheetId>,
+) -> u64 {
+    if let Some(&cached) = cache.revs.get(sheet_id) {
+        return cached;
+    }
+    if !visiting.insert(sheet_id.clone()) {
+        return 0;
+    }
+    let mut w = FnvWriter::new();
+    w.write_u64(cache.global_hash);
+    let _ = w.write_all(sheet_id.as_str().as_bytes());
+    w.write_u64(hash_single_sheet_payload(doc, sheet_id));
+
+    let mut deps = doc.upstream_dependencies(sheet_id);
+    // Include peer graphs in any shared axis link group so linked-axis rescales invalidate this graph.
+    if doc.graph_sheet(sheet_id).is_some() {
+        for group in &doc.axis_link_groups {
+            if group.members.iter().any(|gid| gid == sheet_id) {
+                for peer in &group.members {
+                    if peer != sheet_id {
+                        deps.push(peer.clone());
+                    }
+                }
+            }
+        }
+    }
+    deps.sort();
+    deps.dedup();
+    for dep in deps {
+        let dep_rev = compute_sheet_content_rev_recursive(doc, &dep, cache, visiting);
+        w.write_u64(dep_rev);
+    }
+    visiting.remove(sheet_id);
+    let rev = w.0;
+    cache.revs.insert(sheet_id.clone(), rev);
+    rev
+}
+
+pub(super) fn resolve_sheet_content_rev(ctx: &egui::Context, app: &UiApp, sheet_id: &SheetId) -> u64 {
+    let seq = app.mutation_seq();
+    let doc = app.document();
+    let cache_id = sheet_content_rev_cache_id();
+    ctx.data_mut(|d| {
+        let cache = d.get_temp_mut_or_default::<SheetContentRevCache>(cache_id);
+        if cache.mutation_seq != seq || cache.revs.is_empty() {
+            cache.mutation_seq = seq;
+            cache.global_hash = hash_global_scene_context(doc);
+            cache.revs.clear();
+        }
+        if let Some(&rev) = cache.revs.get(sheet_id) {
+            return rev;
+        }
+        let mut visiting = HashSet::new();
+        compute_sheet_content_rev_recursive(doc, sheet_id, cache, &mut visiting)
+    })
+}
+
+fn estimate_scene_bytes(scene: &ChartScene) -> usize {
+    4096usize
+        .saturating_add(scene.primitives.len().saturating_mul(256))
+        .saturating_add(scene.plotted_points.len().saturating_mul(320))
+}
+
+#[derive(Clone)]
+enum CachedSceneValue {
+    Ok(CachedCompiledScene),
+    Failed(#[allow(dead_code)] Arc<str>),
+}
+
+#[derive(Clone)]
+struct CachedSceneSlot {
+    content_rev: u64,
+    estimated_bytes: usize,
+    gallery_only: bool,
+    value: CachedSceneValue,
+}
 
 #[derive(Clone, Default)]
 struct CompiledSceneLruCache {
-    entries: Vec<(SheetId, CachedCompiledScene)>,
+    entries: Vec<(SheetId, CachedSceneSlot)>,
+    total_bytes: usize,
 }
 
 impl CompiledSceneLruCache {
-    fn get_and_touch(&mut self, sheet_id: &SheetId, seq: u64) -> Option<CachedCompiledScene> {
+    fn get_and_touch(&mut self, sheet_id: &SheetId, content_rev: u64, promote_non_gallery: bool) -> Option<CachedSceneValue> {
         let pos = self.entries.iter().position(|(sid, _)| sid == sheet_id)?;
-        if self.entries[pos].1.mutation_seq != seq {
+        if self.entries[pos].1.content_rev != content_rev {
             return None;
         }
-        let item = self.entries.remove(pos);
-        let entry = item.1.clone();
+        let mut item = self.entries.remove(pos);
+        if promote_non_gallery {
+            item.1.gallery_only = false;
+        }
+        let value = item.1.value.clone();
         self.entries.push(item);
-        Some(entry)
+        Some(value)
     }
 
-    fn insert(&mut self, sheet_id: SheetId, entry: CachedCompiledScene) {
+    fn insert(&mut self, sheet_id: SheetId, slot: CachedSceneSlot) {
         if let Some(pos) = self.entries.iter().position(|(sid, _)| *sid == sheet_id) {
-            self.entries.remove(pos);
+            let old = self.entries.remove(pos);
+            self.total_bytes = self.total_bytes.saturating_sub(old.1.estimated_bytes);
         }
-        self.entries.push((sheet_id, entry));
-        while self.entries.len() > MAX_COMPILED_SCENE_CACHE {
-            self.entries.remove(0);
+        self.total_bytes = self.total_bytes.saturating_add(slot.estimated_bytes);
+        self.entries.push((sheet_id, slot));
+        self.evict_to_budget();
+    }
+
+    fn evict_gallery_only(&mut self, sheet_id: &SheetId) {
+        if let Some(pos) = self.entries.iter().position(|(sid, slot)| sid == sheet_id && slot.gallery_only) {
+            let old = self.entries.remove(pos);
+            self.total_bytes = self.total_bytes.saturating_sub(old.1.estimated_bytes);
         }
+    }
+
+    fn evict_to_budget(&mut self) {
+        while self.entries.len() > MAX_COMPILED_SCENE_CACHE
+            || (self.total_bytes > MAX_COMPILED_SCENE_CACHE_BYTES && self.entries.len() > 1)
+        {
+            // Prefer evicting gallery-only entries before active canvas scenes (`CB-1207`).
+            let evict_idx = self
+                .entries
+                .iter()
+                .take(self.entries.len().saturating_sub(1))
+                .position(|(_, slot)| slot.gallery_only)
+                .unwrap_or(0);
+            let old = self.entries.remove(evict_idx);
+            self.total_bytes = self.total_bytes.saturating_sub(old.1.estimated_bytes);
+        }
+    }
+
+    fn retain_live(&mut self, live: impl Fn(&SheetId) -> bool) {
+        self.entries.retain(|(sid, _)| live(sid));
+        self.total_bytes = self.entries.iter().map(|(_, slot)| slot.estimated_bytes).sum();
     }
 }
 
@@ -689,31 +947,125 @@ fn prune_stale_sheet_caches(ctx: &egui::Context, app: &UiApp) {
     let doc = app.document();
     let live = |sid: &SheetId| doc.graph_sheet(sid).is_some() || doc.layout_sheet(sid).is_some();
     ctx.data_mut(|d| {
-        d.get_temp_mut_or_default::<CompiledSceneLruCache>(compiled_scene_lru_id()).entries.retain(|(sid, _)| live(sid));
+        d.get_temp_mut_or_default::<CompiledSceneLruCache>(compiled_scene_lru_id()).retain_live(live);
         d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_thumb_lru_id()).entries.retain(|(sid, _, _)| live(sid));
     });
 }
 
-pub(super) fn resolve_cached_scene_entry(ctx: &egui::Context, app: &UiApp, sheet_id: &SheetId) -> Option<CachedCompiledScene> {
-    let seq = app.mutation_seq();
+fn build_cell_point_map(scene: &ChartScene) -> Arc<HashMap<curvebook_doc::SourceCellId, Vec<usize>>> {
+    let mut map: HashMap<curvebook_doc::SourceCellId, Vec<usize>> = HashMap::with_capacity(scene.plotted_points.len());
+    for (idx, pt) in scene.plotted_points.iter().enumerate() {
+        map.entry(pt.source_cell.clone()).or_default().push(idx);
+    }
+    Arc::new(map)
+}
+
+fn build_equation_hit_bounds(doc: &ProjectDocument, sheet_id: &SheetId, scene: &ChartScene) -> Arc<Vec<Option<curvebook_chart::RectPt>>> {
+    let Some(gs) = doc.graph_sheet(sheet_id) else {
+        return Arc::new(Vec::new());
+    };
+    let bounds = gs
+        .spec
+        .annotations
+        .iter()
+        .map(|ann| match ann {
+            curvebook_doc::GraphAnnotation::ModelEquation { bounds_pt, font_size_pt, bordered, .. } => {
+                curvebook_chart::equation_box::resolve_model_equation_hit_bounds(scene, *bounds_pt, *font_size_pt, *bordered)
+            }
+            _ => None,
+        })
+        .collect();
+    Arc::new(bounds)
+}
+
+fn resolve_cached_scene_entry_inner(ctx: &egui::Context, app: &UiApp, sheet_id: &SheetId, gallery_only: bool) -> Option<CachedCompiledScene> {
+    let content_rev = resolve_sheet_content_rev(ctx, app, sheet_id);
     let cache_id = compiled_scene_lru_id();
-    let hit = ctx.data_mut(|d| d.get_temp_mut_or_default::<CompiledSceneLruCache>(cache_id).get_and_touch(sheet_id, seq));
-    if let Some(entry) = hit {
-        return Some(entry);
+    let hit = ctx.data_mut(|d| d.get_temp_mut_or_default::<CompiledSceneLruCache>(cache_id).get_and_touch(sheet_id, content_rev, !gallery_only));
+    if let Some(value) = hit {
+        return match value {
+            CachedSceneValue::Ok(entry) => {
+                // If promoted from gallery-only to active canvas, populate HUD indexes lazily once.
+                if !gallery_only && entry.point_index.is_none() && !entry.scene.plotted_points.is_empty() {
+                    let point_index = PlottedPointSpatialIndex::build(&entry.scene.plotted_points);
+                    let cell_point_map = build_cell_point_map(&entry.scene);
+                    let colorbar_region = detect_colorbar_region(&entry.scene, &app.locale_preset);
+                    let equation_hit_bounds = build_equation_hit_bounds(app.document(), sheet_id, &entry.scene);
+                    let estimated_bytes = estimate_scene_bytes(&entry.scene);
+                    let upgraded = CachedCompiledScene {
+                        scene: entry.scene,
+                        point_index,
+                        cell_point_map,
+                        colorbar_region,
+                        equation_hit_bounds,
+                    };
+                    let slot = CachedSceneSlot {
+                        content_rev,
+                        estimated_bytes,
+                        gallery_only: false,
+                        value: CachedSceneValue::Ok(upgraded.clone()),
+                    };
+                    ctx.data_mut(|d| {
+                        d.get_temp_mut_or_default::<CompiledSceneLruCache>(cache_id).insert(sheet_id.clone(), slot);
+                    });
+                    return Some(upgraded);
+                }
+                Some(entry)
+            }
+            CachedSceneValue::Failed(_) => None,
+        };
     }
 
     prune_stale_sheet_caches(ctx, app);
-    let compiled = app.session().render_sheet_scene(sheet_id).ok().map(Arc::new)?;
-    let point_index = PlottedPointSpatialIndex::build(&compiled.plotted_points);
-    let entry = CachedCompiledScene { mutation_seq: seq, scene: compiled, point_index };
-    ctx.data_mut(|d| {
-        d.get_temp_mut_or_default::<CompiledSceneLruCache>(cache_id).insert(sheet_id.clone(), entry.clone());
-    });
-    Some(entry)
+    match app.session().render_sheet_scene(sheet_id) {
+        Ok(scene) => {
+            let compiled = Arc::new(scene);
+            let estimated_bytes = estimate_scene_bytes(&compiled);
+            let (point_index, cell_point_map, colorbar_region, equation_hit_bounds) = if gallery_only {
+                (None, Arc::new(HashMap::new()), None, Arc::new(Vec::new()))
+            } else {
+                (
+                    PlottedPointSpatialIndex::build(&compiled.plotted_points),
+                    build_cell_point_map(&compiled),
+                    detect_colorbar_region(&compiled, &app.locale_preset),
+                    build_equation_hit_bounds(app.document(), sheet_id, &compiled),
+                )
+            };
+            let entry = CachedCompiledScene {
+                scene: compiled,
+                point_index,
+                cell_point_map,
+                colorbar_region,
+                equation_hit_bounds,
+            };
+            let slot = CachedSceneSlot { content_rev, estimated_bytes, gallery_only, value: CachedSceneValue::Ok(entry.clone()) };
+            ctx.data_mut(|d| {
+                d.get_temp_mut_or_default::<CompiledSceneLruCache>(cache_id).insert(sheet_id.clone(), slot);
+            });
+            Some(entry)
+        }
+        Err(err) => {
+            // Cache failed compiles so over-budget layouts / invalid graphs are not recompiled every frame (`CB-1201`).
+            let slot = CachedSceneSlot {
+                content_rev,
+                estimated_bytes: 256,
+                gallery_only,
+                value: CachedSceneValue::Failed(Arc::from(err.to_string())),
+            };
+            ctx.data_mut(|d| {
+                d.get_temp_mut_or_default::<CompiledSceneLruCache>(cache_id).insert(sheet_id.clone(), slot);
+            });
+            None
+        }
+    }
 }
 
-pub(in crate::egui_shell) fn resolve_cached_scene(ctx: &egui::Context, app: &UiApp, sheet_id: &SheetId, _slot_tag: &str) -> Option<Arc<ChartScene>> {
-    resolve_cached_scene_entry(ctx, app, sheet_id).map(|entry| entry.scene)
+pub(super) fn resolve_cached_scene_entry(ctx: &egui::Context, app: &UiApp, sheet_id: &SheetId) -> Option<CachedCompiledScene> {
+    resolve_cached_scene_entry_inner(ctx, app, sheet_id, false)
+}
+
+pub(in crate::egui_shell) fn resolve_cached_scene(ctx: &egui::Context, app: &UiApp, sheet_id: &SheetId, slot_tag: &str) -> Option<Arc<ChartScene>> {
+    resolve_cached_scene_entry_inner(ctx, app, sheet_id, slot_tag == "gallery_thumb").map(|entry| entry.scene)
 }
 
 fn raster_to_color_image(scene: &ChartScene, raster: &RasterImage) -> egui::ColorImage {
@@ -739,7 +1091,7 @@ fn commit_rendered_slot(
     spec: &CompositeSceneSpec<'_>,
     geom: &ViewportGeometry,
     req_key: &RasterRequestKey,
-    rendered: Option<RasterImage>,
+    rendered: Option<egui::ColorImage>,
     state: &mut CanvasViewEguiState,
 ) {
     state.slot.rendering_in_flight = false;
@@ -751,8 +1103,7 @@ fn commit_rendered_slot(
     state.slot.last_dpi = geom.dpi;
     state.slot.last_filter_slug = req_key.filter_slug.clone();
     state.slot.last_view_affine_bits = req_key.view_affine_bits;
-    if let Some(raster) = rendered {
-        let color_img = raster_to_color_image(spec.scene, &raster);
+    if let Some(color_img) = rendered {
         let tex_id = upload_canvas_texture(ui.ctx(), spec.slot_tag, color_img);
         state.slot.cached_texture = Some(tex_id);
         state.slot.last_rendered_doc_rect = Some(geom.doc_rect);
@@ -775,9 +1126,10 @@ pub(super) fn composite_async_scene_texture(ui: &egui::Ui, app: &UiApp, spec: Co
     };
     let filter_slug = app.preview_filter.as_str().to_owned();
     let view_affine_bits = quantize_view_affine_bits(geom.view_affine);
+    let content_rev = resolve_sheet_content_rev(ui.ctx(), app, spec.sheet_id);
     let req_key = RasterRequestKey {
         sheet_id: spec.sheet_id.clone(),
-        mutation_seq: app.mutation_seq(),
+        mutation_seq: content_rev,
         width_px: geom.width_px,
         height_px: geom.height_px,
         dpi: geom.dpi,
@@ -826,7 +1178,9 @@ pub(super) fn composite_async_scene_texture(ui: &egui::Ui, app: &UiApp, spec: Co
             ui.ctx().request_repaint();
             return;
         }
-        let rendered = render_scene_viewport(spec.scene, geom.width_px, geom.height_px, geom.view_affine, app.preview_filter).ok();
+        let rendered = render_scene_viewport(spec.scene, geom.width_px, geom.height_px, geom.view_affine, app.preview_filter)
+            .ok()
+            .map(|img| raster_to_color_image(spec.scene, &img));
         commit_rendered_slot(ui, &spec, &geom, &req_key, rendered, state);
         return;
     }
@@ -906,11 +1260,13 @@ fn upload_canvas_texture(ctx: &egui::Context, slot_tag: &str, color_img: egui::C
 
 #[derive(Clone)]
 struct GalleryThumbSlotMeta {
-    mutation_seq: u64,
+    content_rev: u64,
     width_px: u32,
     height_px: u32,
     filter_slug: String,
     tex_id: egui::TextureId,
+    has_warnings: bool,
+    scene_size_pt: (f64, f64),
     failed: bool,
 }
 
@@ -920,16 +1276,31 @@ struct GalleryThumbLruCache {
 }
 
 impl GalleryThumbLruCache {
-    fn get_and_touch(&mut self, sheet_id: &SheetId, seq: u64, width_px: u32, height_px: u32, filter_slug: &str) -> Option<GalleryThumbSlotMeta> {
+    fn get_and_touch_for_bounds(&mut self, sheet_id: &SheetId, content_rev: u64, bounds: Rect, ppp: f32, filter_slug: &str) -> Option<GalleryThumbSlotMeta> {
         let pos = self.entries.iter().position(|(sid, _, _)| sid == sheet_id)?;
         let meta = &self.entries[pos].1;
-        if meta.mutation_seq != seq || meta.width_px != width_px || meta.height_px != height_px || meta.filter_slug != filter_slug {
+        if meta.content_rev != content_rev || meta.filter_slug != filter_slug {
+            return None;
+        }
+        let paper_rect = fit_scene_into_thumb_rect(bounds, meta.scene_size_pt.0, meta.scene_size_pt.1);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let width_px = (paper_rect.width() * ppp).round().clamp_or_lo(96.0, 520.0) as u32;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let height_px = (paper_rect.height() * ppp).round().clamp_or_lo(64.0, 360.0) as u32;
+        if meta.width_px != width_px || meta.height_px != height_px {
             return None;
         }
         let item = self.entries.remove(pos);
         let out = item.1.clone();
         self.entries.push(item);
         Some(out)
+    }
+
+    fn get_stale_texture(&self, sheet_id: &SheetId) -> Option<egui::TextureId> {
+        self.entries
+            .iter()
+            .find(|(sid, meta, handle)| sid == sheet_id && !meta.failed && handle.is_some())
+            .map(|(_, meta, _)| meta.tex_id)
     }
 
     fn take_existing_handle(&mut self, sheet_id: &SheetId) -> Option<egui::TextureHandle> {
@@ -946,10 +1317,20 @@ impl GalleryThumbLruCache {
         }
     }
 
-    fn mark_failed(&mut self, sheet_id: &SheetId, seq: u64, width_px: u32, height_px: u32, filter_slug: String) {
+    fn mark_failed(&mut self, req_key: &RasterRequestKey, has_warnings: bool, scene_size_pt: (f64, f64)) {
+        let sheet_id = &req_key.sheet_id;
         let existing = self.entries.iter().position(|(sid, _, _)| sid == sheet_id).map(|pos| self.entries.remove(pos));
         let (prev_tex_id, prev_handle) = existing.map_or((egui::TextureId::default(), None), |(_, m, h)| (m.tex_id, h));
-        let meta = GalleryThumbSlotMeta { mutation_seq: seq, width_px, height_px, filter_slug, tex_id: prev_tex_id, failed: true };
+        let meta = GalleryThumbSlotMeta {
+            content_rev: req_key.mutation_seq,
+            width_px: req_key.width_px,
+            height_px: req_key.height_px,
+            filter_slug: req_key.filter_slug.clone(),
+            tex_id: prev_tex_id,
+            has_warnings,
+            scene_size_pt,
+            failed: true,
+        };
         self.entries.push((sheet_id.clone(), meta, prev_handle));
         while self.entries.len() > MAX_GALLERY_THUMB_CACHE {
             self.entries.remove(0);
@@ -957,7 +1338,14 @@ impl GalleryThumbLruCache {
     }
 }
 
-fn upload_gallery_thumb_lru(ctx: &egui::Context, cache_id: Id, req_key: &RasterRequestKey, color_img: egui::ColorImage) -> egui::TextureId {
+fn upload_gallery_thumb_lru(
+    ctx: &egui::Context,
+    cache_id: Id,
+    req_key: &RasterRequestKey,
+    color_img: egui::ColorImage,
+    has_warnings: bool,
+    scene_size_pt: (f64, f64),
+) -> egui::TextureId {
     let sheet_id = &req_key.sheet_id;
     let existing = ctx.data_mut(|d| d.get_temp_mut_or_default::<GalleryThumbLruCache>(cache_id).take_existing_handle(sheet_id));
     let tex = match existing {
@@ -969,15 +1357,19 @@ fn upload_gallery_thumb_lru(ctx: &egui::Context, cache_id: Id, req_key: &RasterR
     };
     let tex_id = tex.id();
     let meta = GalleryThumbSlotMeta {
-        mutation_seq: req_key.mutation_seq,
+        content_rev: req_key.mutation_seq,
         width_px: req_key.width_px,
         height_px: req_key.height_px,
         filter_slug: req_key.filter_slug.clone(),
         tex_id,
+        has_warnings,
+        scene_size_pt,
         failed: false,
     };
     ctx.data_mut(|d| {
         d.get_temp_mut_or_default::<GalleryThumbLruCache>(cache_id).insert_handle(sheet_id.clone(), meta, tex);
+        // Once the gallery thumbnail texture is uploaded, release any gallery-only full scene (`CB-1207`).
+        d.get_temp_mut_or_default::<CompiledSceneLruCache>(compiled_scene_lru_id()).evict_gallery_only(sheet_id);
     });
     tex_id
 }
@@ -992,9 +1384,9 @@ fn fit_scene_into_thumb_rect(bounds: Rect, scene_w: f64, scene_h: f64) -> Rect {
 }
 
 /// Render a live cached raster thumbnail for a `GraphSheet` or `LayoutSheet` card inside Portfolio
-/// Gallery, falling back to instant vector preview on Frame 1 while `cb-canvas-raster` completes
-/// (`R10.35`, zero idle repaints per `R17.3`). Returns `true` when the compiled `ChartScene` emits
-/// rendering warnings.
+/// Gallery, reusing the previous texture on mutation while `cb-canvas-raster` completes and
+/// falling back to a capped vector preview on Frame 1 (`R10.35`, `CB-1202`, `CB-1203`, `CB-1207`).
+/// Returns `true` when the compiled `ChartScene` emits rendering warnings.
 pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
     ui: &egui::Ui,
     app: &UiApp,
@@ -1003,40 +1395,54 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
     tokens: &Tokens,
     synchronous_raster: bool,
 ) -> bool {
+    let ppp = ui.ctx().pixels_per_point().max(1.0);
+    let content_rev = resolve_sheet_content_rev(ui.ctx(), app, sheet_id);
+    let filter_slug = app.preview_filter.as_str().to_owned();
+    let gallery_cache_id = gallery_thumb_lru_id();
+
+    // Fast path: if the gallery texture is already valid for `content_rev`, paint it directly
+    // without compiling or pinning a full `ChartScene` (`CB-1202`, `CB-1207`).
+    let cached_hit = ui.ctx().data_mut(|d| {
+        d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_cache_id)
+            .get_and_touch_for_bounds(sheet_id, content_rev, rect, ppp, &filter_slug)
+    });
+    if let Some(ref entry) = cached_hit
+        && !entry.failed
+    {
+        let paper_rect = fit_scene_into_thumb_rect(rect, entry.scene_size_pt.0, entry.scene_size_pt.1);
+        let painter = ui.painter_at(paper_rect);
+        painter.rect_filled(paper_rect, CornerRadius::same(2), tokens.paper_white);
+        painter.image(entry.tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
+        painter.rect_stroke(paper_rect, CornerRadius::same(2), Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border), StrokeKind::Inside);
+        return entry.has_warnings;
+    }
+
     let Some(scene) = resolve_cached_scene(ui.ctx(), app, sheet_id, "gallery_thumb") else {
         return false;
     };
     let has_warnings = !scene.warnings.is_empty();
+    let scene_size_pt = (scene.width_pt, scene.height_pt);
     let paper_rect = fit_scene_into_thumb_rect(rect, scene.width_pt, scene.height_pt);
     let painter = ui.painter_at(paper_rect);
     painter.rect_filled(paper_rect, CornerRadius::same(2), tokens.paper_white);
 
-    let ppp = ui.ctx().pixels_per_point().max(1.0);
+    if let Some(ref entry) = cached_hit
+        && entry.failed
+    {
+        paint_chart_scene_vector_preview(&painter, &scene, paper_rect);
+        painter.rect_stroke(paper_rect, CornerRadius::same(2), Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border), StrokeKind::Inside);
+        return has_warnings;
+    }
+
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let width_px = (paper_rect.width() * ppp).round().clamp_or_lo(96.0, 520.0) as u32;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let height_px = (paper_rect.height() * ppp).round().clamp_or_lo(64.0, 360.0) as u32;
     let dpi = 96u16;
-    let seq = app.mutation_seq();
-    let filter_slug = app.preview_filter.as_str().to_owned();
-    let gallery_cache_id = gallery_thumb_lru_id();
-
-    let cached = ui.ctx().data_mut(|d| {
-        d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_cache_id).get_and_touch(sheet_id, seq, width_px, height_px, &filter_slug)
-    });
-    if let Some(ref entry) = cached {
-        if !entry.failed {
-            painter.image(entry.tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
-        } else {
-            paint_chart_scene_vector_preview(&painter, &scene, paper_rect);
-        }
-        painter.rect_stroke(paper_rect, CornerRadius::same(2), Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border), StrokeKind::Inside);
-        return has_warnings;
-    }
 
     let req_key = RasterRequestKey {
         sheet_id: sheet_id.clone(),
-        mutation_seq: seq,
+        mutation_seq: content_rev,
         width_px,
         height_px,
         dpi,
@@ -1053,11 +1459,11 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
         }
         if let Some(raster) = rendered {
             let color_img = raster_to_color_image(&scene, &raster);
-            let tex_id = upload_gallery_thumb_lru(ui.ctx(), gallery_cache_id, &req_key, color_img);
+            let tex_id = upload_gallery_thumb_lru(ui.ctx(), gallery_cache_id, &req_key, color_img, has_warnings, scene_size_pt);
             painter.image(tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
         } else {
             ui.ctx().data_mut(|d| {
-                d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_cache_id).mark_failed(sheet_id, seq, width_px, height_px, filter_slug);
+                d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_cache_id).mark_failed(&req_key, has_warnings, scene_size_pt);
             });
             paint_chart_scene_vector_preview(&painter, &scene, paper_rect);
         }
@@ -1078,36 +1484,26 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
         };
         match worker.poll_or_submit(submit_spec) {
             AsyncRasterPoll::Ready(maybe_img) => {
-                if let Some(raster) = maybe_img {
-                    let color_img = raster_to_color_image(&scene, &raster);
-                    let tex_id = upload_gallery_thumb_lru(ui.ctx(), gallery_cache_id, &req_key, color_img);
+                if let Some(color_img) = maybe_img {
+                    let tex_id = upload_gallery_thumb_lru(ui.ctx(), gallery_cache_id, &req_key, color_img, has_warnings, scene_size_pt);
                     painter.image(tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
                 } else {
                     ui.ctx().data_mut(|d| {
-                        d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_cache_id).mark_failed(
-                            sheet_id,
-                            seq,
-                            width_px,
-                            height_px,
-                            filter_slug,
-                        );
+                        d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_cache_id).mark_failed(&req_key, has_warnings, scene_size_pt);
                     });
                     paint_chart_scene_vector_preview(&painter, &scene, paper_rect);
                 }
                 painter.rect_stroke(paper_rect, CornerRadius::same(2), Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border), StrokeKind::Inside);
                 return has_warnings;
             }
-            AsyncRasterPoll::InFlight => {
-                // Worker thread wakes `ctx` once rasterization completes; render instant vector fallback on Frame 1.
-            }
-            AsyncRasterPoll::Unavailable => {}
+            AsyncRasterPoll::InFlight | AsyncRasterPoll::Unavailable => {}
         }
     }
 
-    if let Some(ref prev) = cached
-        && !prev.failed
-    {
-        painter.image(prev.tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
+    // Reuse the previous texture for this `sheet_id` while the background worker renders (`CB-1203`).
+    let stale_tex_id = ui.ctx().data(|d| d.get_temp::<GalleryThumbLruCache>(gallery_cache_id).and_then(|c| c.get_stale_texture(sheet_id)));
+    if let Some(stale_tex_id) = stale_tex_id {
+        painter.image(stale_tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
     } else {
         paint_chart_scene_vector_preview(&painter, &scene, paper_rect);
     }
@@ -1116,6 +1512,18 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
 }
 
 pub(in crate::egui_shell) fn paint_chart_scene_vector_preview(painter: &egui::Painter, scene: &ChartScene, paper_rect: Rect) {
+    // Cap vector preview fallback to light scenes so heavy graphs never re-tessellate tens of
+    // thousands of paths on the UI thread while the raster worker catches up (`CB-1203`).
+    if scene.primitives.len() > SYNC_FAST_PATH_MAX_PRIMITIVES {
+        let inset = paper_rect.shrink((paper_rect.width().min(paper_rect.height()) * 0.14).clamp_or_lo(4.0, 24.0));
+        if inset.is_positive() {
+            let axis_stroke = Stroke::new(1.0, Color32::from_gray(205));
+            painter.line_segment([pos2(inset.left(), inset.top()), pos2(inset.left(), inset.bottom())], axis_stroke);
+            painter.line_segment([pos2(inset.left(), inset.bottom()), pos2(inset.right(), inset.bottom())], axis_stroke);
+        }
+        return;
+    }
+
     let sx = paper_rect.width() / (scene.width_pt.max(1.0) as f32);
     let sy = paper_rect.height() / (scene.height_pt.max(1.0) as f32);
     let map_pt = |pt: PointPt| pos2(paper_rect.left() + (pt.x as f32) * sx, paper_rect.top() + (pt.y as f32) * sy);

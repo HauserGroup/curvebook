@@ -25,7 +25,7 @@ use crate::i18n::tr_or_fallback;
 use crate::inspect::ZLayer;
 use crate::tr;
 
-pub use formatting::{format_result_cell_accessible_label, format_result_cell_display_text};
+pub use formatting::{format_result_cell_accessible_label, format_result_cell_display_text, format_result_cell_display_text_into};
 pub(crate) use header_links::disambiguated_sheet_choice_labels;
 pub(super) use header_links::{render_horizontal_line_comparison_popup, trigger_horizontal_line_comparison};
 pub use header_links::{resolve_linked_graphs, resolve_linked_source_sheets, resolve_result_excluded_counts};
@@ -671,6 +671,7 @@ pub(super) fn render_results_view_for_sheet_with_options(
             let natural_w = render_result_tab_table(ui, rcx, tab_target, (pane_focused, high_contrast), viewport, state);
             report.natural_table_width_pt = natural_w;
             if !tab.footnotes.is_empty() {
+                const MAX_COLLAPSED_FOOTNOTES: usize = 16;
                 ui.add_space(6.0);
                 let fn_max_w = (body_rect.width() - 24.0).max(80.0);
                 let clip_r = ui.clip_rect();
@@ -694,8 +695,32 @@ pub(super) fn render_results_view_for_sheet_with_options(
                 };
                 let fn_lbl = tr_or_fallback(&app.locale, "results.footnotes", "Footnotes");
                 paint_clipped_note(ui, 0, fn_lbl, tokens.text_strong, true);
-                for (idx, note) in tab.footnotes.iter().enumerate() {
+                let total_footnotes = tab.footnotes.len();
+                let fn_key = (rs.id.clone(), tab.id.clone());
+                let is_expanded = total_footnotes <= MAX_COLLAPSED_FOOTNOTES || state.expanded_footnotes.contains(&fn_key);
+                let visible_count = if is_expanded { total_footnotes } else { MAX_COLLAPSED_FOOTNOTES };
+                for (idx, note) in tab.footnotes.iter().take(visible_count).enumerate() {
                     paint_clipped_note(ui, idx + 1, note, tokens.text_muted, false);
+                }
+                if total_footnotes > MAX_COLLAPSED_FOOTNOTES {
+                    let toggle_lbl = if is_expanded {
+                        String::from("Show fewer footnotes")
+                    } else {
+                        format!("Show all {total_footnotes} footnotes ({} more)", total_footnotes - MAX_COLLAPSED_FOOTNOTES)
+                    };
+                    if ui
+                        .add(
+                            super::ui_kit::egui_button(ui, RichText::new(&toggle_lbl).small().color(tokens.accent), super::ui_kit::ButtonRole::Ghost, false)
+                                .corner_radius(CornerRadius::same(tokens.metrics.radius_sm)),
+                        )
+                        .clicked()
+                    {
+                        if is_expanded {
+                            state.expanded_footnotes.remove(&fn_key);
+                        } else {
+                            state.expanded_footnotes.insert(fn_key);
+                        }
+                    }
                 }
             }
         });

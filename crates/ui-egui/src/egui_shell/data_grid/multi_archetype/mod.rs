@@ -154,10 +154,10 @@ pub(super) fn render_multi_archetype_grid(
         let drag_outcome = prepare_grid_drag_and_autoscroll(ui, &mctx, &mut fstate, factor_title_editing);
         let prev_scroll = fstate.state.scroll_offset_pt;
         fstate.state.last_available_rect = geom.available_rect;
-        let body_out = render_multi_body(ui, &mctx, &mut fstate, &drag_outcome);
+        let frame_sel = SelectionFastLookup::new_with_preview(app, &ds.id, &geom, drag_outcome.preview_data_range);
+        let body_out = render_multi_body(ui, &mctx, &mut fstate, &drag_outcome, &frame_sel);
         render_multi_corner(ui, &mctx, &mut fstate);
         let active_mv_operands = active_mv_formula_operands(app, ds);
-        let header_sel = SelectionFastLookup::new_with_preview(app, &ds.id, &geom, drag_outcome.preview_data_range);
         render_multi_column_headers(
             ui,
             &mctx,
@@ -166,11 +166,11 @@ pub(super) fn render_multi_archetype_grid(
                 scroll_x: body_out.used_scroll_offset.x,
                 vis_flat_hint: &body_out.vis_all_flat,
                 active_mv_operands: &active_mv_operands,
-                sel: &header_sel,
+                sel: &frame_sel,
                 drag_outcome: &drag_outcome,
             },
         );
-        render_multi_gutter_body(ui, &mctx, &mut fstate, body_out.used_scroll_offset.y, &body_out.vis_rows, &header_sel, &drag_outcome);
+        render_multi_gutter_body(ui, &mctx, &mut fstate, body_out.used_scroll_offset.y, &body_out.vis_rows, &frame_sel, &drag_outcome);
         paint_scrollbar_corner_cap(ui, &geom, tokens);
 
         let inline_handled = render_multi_inline_editors(ui, &mctx, &mut fstate, body_out.used_scroll_offset);

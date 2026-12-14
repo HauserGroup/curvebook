@@ -138,6 +138,7 @@ pub(crate) struct FastSetCellPrep {
     pub(crate) cell: Cell,
     pub(crate) old_text_bytes: usize,
     pub(crate) new_text_bytes: usize,
+    pub(crate) has_dependents: bool,
 }
 
 #[inline]
@@ -149,19 +150,19 @@ fn cell_text_bytes(cell: &Cell) -> usize {
 }
 
 /// Parse and pre-validate `table.setCell` when it can execute safely as an O(1) in-place delta
-/// without whole-document cloning, DAG recalculation, or checkpoint re-deserialization.
+/// without whole-document cloning or checkpoint re-deserialization.
+///
+/// Supports both standalone tables (zero recalc) and tables with dependent result sheets
+/// (in-place cell delta followed by dirty-closure recalc seeded with `sheet_id`).
 ///
 /// Returns `Ok(None)` whenever the mutation must use the full general path (row auto-expansion,
-/// linked regions, calculated variables, downstream dependents, active graph point overrides,
-/// dirty analyses, or non-finite values whose structured error format expects full validation).
+/// linked regions, calculated variables, active graph point overrides on this sheet, or
+/// non-finite values whose structured error format expects full validation).
 pub(crate) fn prepare_fast_set_cell_typed(doc: &ProjectDocument, p: &SetCellParams) -> Result<Option<FastSetCellPrep>, EngineError> {
-    if !doc.graph_sheets.iter().all(|g| g.spec.point_overrides.is_empty()) {
-        return Ok(None);
-    }
-    if doc.result_sheets.iter().any(|r| matches!(r.status, curvebook_doc::ResultStatus::Dirty)) {
-        return Ok(None);
-    }
     let sheet_id = parse_sheet_id(&p.sheet_id)?;
+    if crate::cmd::helpers::doc_has_point_overrides_for_sheet(doc, &sheet_id) {
+        return Ok(None);
+    }
     let coord = p.coord.resolve()?;
     let cell = p.cell.clone().into_cell()?;
     if matches!(cell.value, CellValue::Number(v) if !v.is_finite()) {
@@ -173,20 +174,23 @@ pub(crate) fn prepare_fast_set_cell_typed(doc: &ProjectDocument, p: &SetCellPara
     ensure_coord_outside_linked_regions(ds, coord, "edit")?;
 
     // Only use O(1) delta when slot already exists, table has no links/formulas, and no other
-    // sheet has a dependency edge pointing to `sheet_id`.
+    // data sheet has linked regions that recalc could mutate.
     let Some(existing_cell) = ds.archetype.data_cell(coord) else {
         return Ok(None);
     };
     if !ds.linked_regions.is_empty()
         || crate::dag::data_sheet_has_calculated_variables(ds)
-        || doc.data_sheets.iter().any(|other| other.linked_regions.iter().any(|r| r.spec.source.upstream_sheet_id() == Some(&sheet_id)))
-        || doc.result_sheets.iter().any(|res| doc.upstream_dependencies(&res.id).contains(&sheet_id))
+        || doc.data_sheets.iter().any(|other| !other.linked_regions.is_empty())
     {
         return Ok(None);
     }
+    let has_dependents = doc
+        .result_sheets
+        .iter()
+        .any(|res| matches!(res.status, curvebook_doc::ResultStatus::Dirty) || doc.upstream_dependencies(&res.id).contains(&sheet_id));
     let old_text_bytes = cell_text_bytes(existing_cell);
     let new_text_bytes = cell_text_bytes(&cell);
-    Ok(Some(FastSetCellPrep { sheet_id, coord, cell, old_text_bytes, new_text_bytes }))
+    Ok(Some(FastSetCellPrep { sheet_id, coord, cell, old_text_bytes, new_text_bytes, has_dependents }))
 }
 
 pub(crate) fn fast_set_cell_outcome(id: &SheetId, coord: CellCoord) -> CommandOutcome {
@@ -202,6 +206,28 @@ pub(crate) fn fast_set_cell_outcome(id: &SheetId, coord: CellCoord) -> CommandOu
             "refreshed_links": 0_usize,
             "failed_count": 0_usize,
             "failed_result_sheets": [],
+        }),
+    )
+}
+
+pub(crate) fn fast_set_cell_outcome_with_recalc(
+    doc: &ProjectDocument,
+    id: &SheetId,
+    coord: CellCoord,
+    report: crate::dag::RecalcReport,
+    refreshed_links: usize,
+) -> CommandOutcome {
+    let link_warnings = report.warning_messages();
+    let failed_result_sheets = crate::dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
+    let recalc = RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets };
+    TableRecalcOutcome::from_recalc(recalc, link_warnings).outcome(
+        "table.setCell",
+        "updated cell",
+        json!({
+            "sheet_id": id.as_str(),
+            "row": coord.row,
+            "col": coord.col,
+            "subcol": coord.subcol,
         }),
     )
 }
@@ -260,12 +286,45 @@ pub(super) fn mutate_doc_data_sheet_and_recalc<T>(
     prune_overrides: bool,
     f: impl FnOnce(&mut ProjectDocument, &SheetId) -> Result<T, EngineError>,
 ) -> Result<(SheetId, T, TableRecalcOutcome), EngineError> {
+    mutate_doc_data_sheet_and_recalc_inner(ctx, raw_id, prune_overrides, false, f)
+}
+
+pub(super) fn mutate_doc_data_sheet_and_recalc_with_evaluated_formulas<T>(
+    ctx: &mut Ctx<'_>,
+    raw_id: &str,
+    prune_overrides: bool,
+    f: impl FnOnce(&mut ProjectDocument, &SheetId) -> Result<T, EngineError>,
+) -> Result<(SheetId, T, TableRecalcOutcome), EngineError> {
+    mutate_doc_data_sheet_and_recalc_inner(ctx, raw_id, prune_overrides, true, f)
+}
+
+fn mutate_doc_data_sheet_and_recalc_inner<T>(
+    ctx: &mut Ctx<'_>,
+    raw_id: &str,
+    prune_overrides: bool,
+    formulas_already_evaluated: bool,
+    f: impl FnOnce(&mut ProjectDocument, &SheetId) -> Result<T, EngineError>,
+) -> Result<(SheetId, T, TableRecalcOutcome), EngineError> {
     let id = parse_sheet_id(raw_id)?;
     let doc = &mut ctx.session.doc;
     let before_active = prune_overrides.then(|| snapshot_active_series_lengths(doc, &id));
     let _ = require_unfrozen_data_sheet_mut(doc, &id)?;
     let out = f(doc, &id)?;
-    let (recalc, link_warnings) = recalculate_dirty_with_links_and_warnings(doc, std::slice::from_ref(&id), None, Some(ctx.cancelled))?;
+    let (recalc, link_warnings) = if formulas_already_evaluated {
+        let (report, refreshed_links) = crate::dag::recalculate_dirty_with_links_report_evaluated_seed(
+            doc,
+            std::slice::from_ref(&id),
+            &id,
+            None,
+            Some(ctx.cancelled),
+            true,
+        )?;
+        let warnings = report.warning_messages();
+        let failed = crate::dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
+        (RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets: failed }, warnings)
+    } else {
+        recalculate_dirty_with_links_and_warnings(doc, std::slice::from_ref(&id), None, Some(ctx.cancelled))?
+    };
     if let Some(before) = before_active.as_ref() {
         prune_shortened_series_overrides(doc, &id, before);
     }
@@ -799,15 +858,15 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
 
         ds.linked_regions.truncate(existing_links);
         let new_cols = ds.archetype.column_count();
-        let appended_ds = (spec.placement.mode == PlacementMode::AppendColumns && new_cols > old_cols).then(|| ds.clone());
-        if let Some(updated_ds) = appended_ds {
-            let default_spec = GraphSpec::default_for_data_sheet(&updated_ds);
+        let new_series_to_append: Option<Vec<_>> = (spec.placement.mode == PlacementMode::AppendColumns && new_cols > old_cols)
+            .then(|| GraphSpec::default_for_data_sheet(ds).series.get(old_cols..new_cols).map(<[_]>::to_vec))
+            .flatten();
+        if let Some(new_series) = new_series_to_append {
             for g in &mut doc.graph_sheets {
                 if g.spec.primary_source_sheet_id == *id
                     && matches!(g.spec.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped | GraphKind::Survival)
                     && g.spec.series.len() == old_cols
                     && g.spec.series.iter().enumerate().all(|(i, s)| s.data_set_index == i)
-                    && let Some(new_series) = default_spec.series.get(old_cols..new_cols)
                 {
                     g.spec.series.extend(new_series.iter().cloned());
                 }

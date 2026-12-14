@@ -2,6 +2,7 @@
 
 //! Per-window desktop session state, control-frame dispatch, recovery checkpointing, and frame rendering.
 
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,7 +11,7 @@ use std::time::Instant;
 use curvebook_engine::{CommandOutcome, Session};
 use curvebook_format::{CrashRecoveryJournal, JournalBackend, JournalRecoveryWarning};
 use curvebook_platform::FileIdentity;
-use curvebook_ui_egui::control_io::host_routing::is_read_only_control_method;
+use curvebook_ui_egui::control_io::host_routing::{is_read_only_control_method, is_read_only_ui_command};
 use curvebook_ui_egui::egui_shell::{PendingUiIntents, UiIntent, UiIntentBatchResult};
 use curvebook_ui_egui::interaction::ViewportMetrics;
 use curvebook_ui_egui::{ControlAuth, ControlPostRequestContext, UiApp, normalize_beta_gui_locale, serve_control_stream_with_quit_and_hook};
@@ -18,8 +19,8 @@ use serde_json::Value;
 
 use super::DesktopHostError;
 use super::recovery::{
-    BoxedJournalBackend, abort_journal_lease_best_effort, maybe_renew_journal_lease_checked, maybe_renew_journal_lease_periodically,
-    sync_journal_document_path,
+    BoxedJournalBackend, abort_journal_lease_best_effort, clean_native_archive_path, cleanup_isolated_instance_dir_best_effort,
+    maybe_renew_journal_lease_checked, maybe_renew_journal_lease_periodically, sync_journal_document_path,
 };
 use super::types::{
     BASE_LOGICAL_DPI, ControlFrameKind, DesktopFrameOutput, DesktopHostConfig, DesktopMenuChromeState, DesktopWindowId, IN_WINDOW_MENU_BAR_HEIGHT_PT,
@@ -66,15 +67,44 @@ fn record_pending_cleanup_warning(journal: &CrashRecoveryJournal<BoxedJournalBac
     }
 }
 
-fn checkpoint_session_into_journal(
-    session: &Session,
+const MAX_CHROME_DISPATCHED_ACTIONS: usize = 64;
+const MAX_DIRTY_COMMANDS: usize = 128;
+
+fn push_bounded_dirty_command(dirty_commands: &mut Vec<String>, label: String) {
+    if dirty_commands.len() >= MAX_DIRTY_COMMANDS {
+        let excess = dirty_commands.len() - MAX_DIRTY_COMMANDS + 1;
+        dirty_commands.drain(..excess);
+    }
+    dirty_commands.push(label);
+}
+
+/// Return `true` when `ui_command_id` is guaranteed to touch only UI shell state and never mutate
+/// `Session` (`CB-1208`).
+pub(super) fn is_pure_ui_command(ui_command_id: &str) -> bool {
+    (is_read_only_ui_command(ui_command_id) && ui_command_id != "ui.result.applyRemediation")
+        || matches!(ui_command_id, "ui.print.open" | "file.print" | "ui.screenshot")
+}
+
+fn intent_may_mutate_session_for_host(intent: &UiIntent) -> bool {
+    if !intent.may_mutate_session() {
+        return false;
+    }
+    match intent {
+        UiIntent::HistoryBack | UiIntent::HistoryForward | UiIntent::JumpToDataColumn { .. } => false,
+        UiIntent::UiCommand { command_id, .. } => !is_pure_ui_command(command_id),
+        UiIntent::Exec(cmd) => command_may_journal(cmd.command_id()),
+        UiIntent::EngineCommand { command_id, .. } => command_may_journal(command_id),
+        _ => true,
+    }
+}
+
+fn checkpoint_bytes_into_journal(
+    snapshot_bytes: &[u8],
     journal: &mut CrashRecoveryJournal<BoxedJournalBackend>,
     recovery_warnings: &mut Vec<JournalRecoveryWarning>,
     context: &str,
 ) -> Result<(), DesktopHostError> {
-    let snapshot_bytes = curvebook_format::save_project_bytes(session.document())
-        .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to {context}: {err}")))?;
-    let outcome = journal.checkpoint(&snapshot_bytes).map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to {context}: {err}")))?;
+    let outcome = journal.checkpoint(snapshot_bytes).map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to {context}: {err}")))?;
     if !outcome.warnings.is_empty() {
         for warning in &outcome.warnings {
             eprintln!("curvebook recovery checkpoint warning: {}", warning.message);
@@ -84,14 +114,28 @@ fn checkpoint_session_into_journal(
     Ok(())
 }
 
+fn checkpoint_session_into_journal(
+    session: &Session,
+    journal: &mut CrashRecoveryJournal<BoxedJournalBackend>,
+    recovery_warnings: &mut Vec<JournalRecoveryWarning>,
+    context: &str,
+) -> Result<(), DesktopHostError> {
+    session.checkpoint_journal(journal).map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to {context}: {err}")))?;
+    record_pending_cleanup_warning(journal, recovery_warnings);
+    Ok(())
+}
+
 fn apply_control_journal_steps(
     app: &UiApp,
     recovery_journal: &mut Option<CrashRecoveryJournal<BoxedJournalBackend>>,
     dirty_commands: &mut Vec<String>,
     recovery_warnings: &mut Vec<JournalRecoveryWarning>,
+    last_checkpoint_mutation_seq: &mut Option<u64>,
+    deferred_journal_seed: &mut bool,
     ctx: &ControlPostRequestContext<'_>,
 ) -> Result<(), DesktopHostError> {
-    let mut next_dirty_commands = dirty_commands.clone();
+    let mut added_dirty_commands: Vec<String> = Vec::new();
+    let mut clear_dirty_commands = false;
     let mut recorded_any_step = false;
     let mut requires_final_checkpoint = false;
     let mut mutating_step_count = 0usize;
@@ -100,14 +144,15 @@ fn apply_control_journal_steps(
             if step.mutated {
                 recorded_any_step = true;
                 mutating_step_count += 1;
-                next_dirty_commands.push(step.command_id.clone());
+                added_dirty_commands.push(step.command_id.clone());
                 if Session::command_requires_wal_checkpoint(&step.command_id) || step.command_id.starts_with("ui.") {
                     requires_final_checkpoint = true;
                 }
             } else if step.command_id == "project.save" && extract_project_save_path(&step.params).is_some() {
                 recorded_any_step = true;
                 if !app.session().is_dirty() {
-                    next_dirty_commands.clear();
+                    clear_dirty_commands = true;
+                    added_dirty_commands.clear();
                 }
                 requires_final_checkpoint = true;
             }
@@ -129,13 +174,14 @@ fn apply_control_journal_steps(
                 recorded_any_step = true;
                 requires_final_checkpoint = true;
                 if now_dirty {
-                    next_dirty_commands.push(ctx.method.to_owned());
+                    added_dirty_commands.push(ctx.method.to_owned());
                 }
             }
         }
 
         if !app.session().is_dirty() {
-            next_dirty_commands.clear();
+            clear_dirty_commands = true;
+            added_dirty_commands.clear();
         }
     }
 
@@ -147,18 +193,32 @@ fn apply_control_journal_steps(
             // mutation) must snapshot the final post-batch state ONCE without also appending
             // subsequent steps that would double-replay or partially persist on crash recovery.
             checkpoint_session_into_journal(app.session(), journal, recovery_warnings, &format!("checkpoint control WAL batch `{}`", ctx.method))?;
+            *last_checkpoint_mutation_seq = Some(app.mutation_seq());
+            *deferred_journal_seed = false;
         } else {
-            for step in ctx.steps {
-                if step.mutated {
-                    app.session().record_outcome_to_journal(journal, &step.command_id, &step.params, true).map_err(|err| {
-                        DesktopHostError::RecoveryJournal(format!("failed to record control WAL entry `{}`: {err}", step.command_id))
-                    })?;
+            if *deferred_journal_seed {
+                checkpoint_session_into_journal(app.session(), journal, recovery_warnings, "seed deferred recovery snapshot")?;
+                *last_checkpoint_mutation_seq = Some(app.mutation_seq());
+                *deferred_journal_seed = false;
+            } else {
+                for step in ctx.steps {
+                    if step.mutated {
+                        app.session().record_outcome_to_journal(journal, &step.command_id, &step.params, true).map_err(|err| {
+                            DesktopHostError::RecoveryJournal(format!("failed to record control WAL entry `{}`: {err}", step.command_id))
+                        })?;
+                    }
                 }
+                *last_checkpoint_mutation_seq = None;
             }
             record_pending_cleanup_warning(journal, recovery_warnings);
         }
     }
-    *dirty_commands = next_dirty_commands;
+    if clear_dirty_commands {
+        dirty_commands.clear();
+    }
+    for cmd in added_dirty_commands {
+        push_bounded_dirty_command(dirty_commands, cmd);
+    }
     Ok(())
 }
 
@@ -270,12 +330,14 @@ where
         .map_err(|err| DesktopHostError::io("control dispatch I/O error", err))?;
     if journal_hook_ok && let Some(saved_path) = last_saved_path {
         let final_path = win.app().session().file_path().map(Path::to_path_buf).unwrap_or(saved_path);
-        win.app_mut().session_mut().set_file_path(Some(final_path), clean_after_save);
+        win.app_mut().session_mut().set_file_path(Some(final_path.clone()), clean_after_save);
         win.refresh_cached_file_identity();
         if clean_after_save {
             win.dirty_commands.clear();
             win.recovered_unsaved_checkpoint = false;
-            win.checkpoint_recovery_journal()?;
+            if !win.is_journal_checkpoint_current() {
+                win.checkpoint_recovery_journal_from_saved_file(&final_path)?;
+            }
         }
     }
     win.app_mut().sync_views();
@@ -329,10 +391,12 @@ pub struct DesktopWindowSession {
     pub(super) focused: bool,
     pub(super) in_window_menus: bool,
     pub(super) active_menu_key: Option<String>,
-    pub(super) chrome_dispatched_actions: Vec<String>,
+    pub(super) chrome_dispatched_actions: VecDeque<String>,
     pub(super) dirty_commands: Vec<String>,
     pub(super) recovery_dir: Option<PathBuf>,
     pub(super) recovery_journal: Option<CrashRecoveryJournal<BoxedJournalBackend>>,
+    pub(super) last_checkpoint_mutation_seq: Option<u64>,
+    pub(super) deferred_journal_seed: bool,
     pub(super) recovered_from_crash: bool,
     pub(super) recovered_unsaved_checkpoint: bool,
     pub(super) recovery_warnings: Vec<JournalRecoveryWarning>,
@@ -431,6 +495,43 @@ impl DesktopWindowSession {
             abort_journal_lease_best_effort(prev);
         }
         self.recovery_journal = Some(journal.map_backend(BoxedJournalBackend::new));
+        self.last_checkpoint_mutation_seq = None;
+        self.deferred_journal_seed = false;
+    }
+
+    pub(super) fn push_chrome_dispatched_action(&mut self, action: String) {
+        if self.chrome_dispatched_actions.len() >= MAX_CHROME_DISPATCHED_ACTIONS {
+            let _ = self.chrome_dispatched_actions.pop_front();
+        }
+        self.chrome_dispatched_actions.push_back(action);
+    }
+
+    pub(super) fn push_dirty_command(&mut self, label: String) {
+        push_bounded_dirty_command(&mut self.dirty_commands, label);
+    }
+
+    pub(super) fn is_journal_checkpoint_current(&self) -> bool {
+        !self.deferred_journal_seed && self.last_checkpoint_mutation_seq == Some(self.app.mutation_seq())
+    }
+
+    pub(super) fn ensure_journal_seeded(&mut self) -> Result<(), DesktopHostError> {
+        if !self.deferred_journal_seed {
+            return Ok(());
+        }
+        let file_path = self.app.session().file_path().map(Path::to_path_buf);
+        if let Some(journal) = &mut self.recovery_journal {
+            maybe_renew_journal_lease_checked(journal)?;
+            let raw_archive_bytes = clean_native_archive_path(self.app.session()).and_then(|p| std::fs::read(p).ok());
+            if let Some(bytes) = raw_archive_bytes {
+                checkpoint_bytes_into_journal(&bytes, journal, &mut self.recovery_warnings, "seed deferred recovery snapshot")?;
+            } else {
+                checkpoint_session_into_journal(self.app.session(), journal, &mut self.recovery_warnings, "seed deferred recovery snapshot")?;
+            }
+            sync_journal_document_path(journal, file_path.as_deref());
+            self.last_checkpoint_mutation_seq = Some(self.app.mutation_seq());
+        }
+        self.deferred_journal_seed = false;
+        Ok(())
     }
 
     /// Structured WAL recovery warnings recorded when opening this window, if any.
@@ -532,7 +633,7 @@ impl DesktopWindowSession {
             active_menu_key: self.active_menu_key.clone(),
             locale: self.app.locale.clone(),
             sections: build_menu_sections(&self.app),
-            dispatched_actions: self.chrome_dispatched_actions.clone(),
+            dispatched_actions: self.chrome_dispatched_actions.iter().cloned().collect(),
         }
     }
 
@@ -551,13 +652,22 @@ impl DesktopWindowSession {
         command_id: &str,
         exec: impl FnOnce(&mut UiApp, Option<&mut CrashRecoveryJournal<BoxedJournalBackend>>) -> Result<CommandOutcome, curvebook_engine::EngineError>,
     ) -> Result<CommandOutcome, curvebook_engine::EngineError> {
-        if command_may_journal(command_id)
-            && let Some(journal) = &mut self.recovery_journal
-        {
-            maybe_renew_journal_lease_checked(journal)
+        if command_may_journal(command_id) {
+            self.ensure_journal_seeded()
                 .map_err(|err| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, err.to_string()))?;
+            if let Some(journal) = &mut self.recovery_journal {
+                maybe_renew_journal_lease_checked(journal)
+                    .map_err(|err| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, err.to_string()))?;
+            }
         }
         let outcome = exec(&mut self.app, self.recovery_journal.as_mut())?;
+        if outcome.mutated {
+            self.last_checkpoint_mutation_seq = if Session::command_requires_wal_checkpoint(command_id) {
+                Some(self.app.mutation_seq())
+            } else {
+                None
+            };
+        }
         self.finish_desktop_command_bookkeeping(command_id, outcome)
             .map_err(|err| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, err.to_string()))
     }
@@ -593,7 +703,7 @@ impl DesktopWindowSession {
     fn finish_desktop_command_bookkeeping(&mut self, command_id: &str, outcome: CommandOutcome) -> Result<CommandOutcome, DesktopHostError> {
         if outcome.mutated {
             if self.app.session().is_dirty() {
-                self.dirty_commands.push(command_id.to_owned());
+                self.push_dirty_command(command_id.to_owned());
             } else {
                 self.dirty_commands.clear();
                 self.recovered_unsaved_checkpoint = false;
@@ -602,11 +712,14 @@ impl DesktopWindowSession {
             && let Some(saved_path) = outcome.payload.get("path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from)
         {
             if self.app.session().file_path().is_none() {
-                self.app.session_mut().set_file_path(Some(saved_path), true);
+                self.app.session_mut().set_file_path(Some(saved_path.clone()), true);
             }
             self.refresh_cached_file_identity();
             if !self.app.session().is_dirty() {
-                self.checkpoint_recovery_journal()?;
+                if !self.is_journal_checkpoint_current() {
+                    let effective_path = self.app.session().file_path().map(Path::to_path_buf).unwrap_or(saved_path);
+                    self.checkpoint_recovery_journal_from_saved_file(&effective_path)?;
+                }
                 self.dirty_commands.clear();
                 self.recovered_unsaved_checkpoint = false;
             }
@@ -628,8 +741,19 @@ impl DesktopWindowSession {
         let recovery_journal = &mut self.recovery_journal;
         let dirty_commands = &mut self.dirty_commands;
         let recovery_warnings = &mut self.recovery_warnings;
+        let last_checkpoint_mutation_seq = &mut self.last_checkpoint_mutation_seq;
+        let deferred_journal_seed = &mut self.deferred_journal_seed;
         let mut on_post_request = |app_ref: &UiApp, hook_ctx: &ControlPostRequestContext<'_>| {
-            apply_control_journal_steps(app_ref, recovery_journal, dirty_commands, recovery_warnings, hook_ctx).map_err(String::from)
+            apply_control_journal_steps(
+                app_ref,
+                recovery_journal,
+                dirty_commands,
+                recovery_warnings,
+                last_checkpoint_mutation_seq,
+                deferred_journal_seed,
+                hook_ctx,
+            )
+            .map_err(String::from)
         };
         runner(app, &mut on_post_request)
     }
@@ -678,8 +802,32 @@ impl DesktopWindowSession {
             maybe_renew_journal_lease_checked(journal)?;
             checkpoint_session_into_journal(session, journal, &mut self.recovery_warnings, "checkpoint recovery journal")?;
             sync_journal_document_path(journal, file_path.as_deref());
+            self.last_checkpoint_mutation_seq = Some(self.app.mutation_seq());
+            self.deferred_journal_seed = false;
         }
         Ok(())
+    }
+
+    /// Checkpoint the recovery journal after a clean `project.save`, reusing the just-written
+    /// `.curvebook` archive bytes when available to avoid re-serializing the document (`CB-1210`).
+    pub(super) fn checkpoint_recovery_journal_from_saved_file(&mut self, saved_path: &Path) -> Result<(), DesktopHostError> {
+        if self.recovery_journal.is_none() {
+            return Ok(());
+        }
+        let is_archive_file =
+            saved_path.is_file() && saved_path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("curvebook"));
+        if is_archive_file && let Ok(raw_bytes) = std::fs::read(saved_path) {
+            let file_path = self.app.session().file_path().map(Path::to_path_buf);
+            if let Some(journal) = &mut self.recovery_journal {
+                maybe_renew_journal_lease_checked(journal)?;
+                checkpoint_bytes_into_journal(&raw_bytes, journal, &mut self.recovery_warnings, "checkpoint saved archive")?;
+                sync_journal_document_path(journal, file_path.as_deref());
+                self.last_checkpoint_mutation_seq = Some(self.app.mutation_seq());
+                self.deferred_journal_seed = false;
+            }
+            return Ok(());
+        }
+        self.checkpoint_recovery_journal()
     }
 
     pub(super) fn with_rollback_checkpoint<T, E>(
@@ -688,7 +836,6 @@ impl DesktopWindowSession {
         map_journal_err: impl FnOnce(DesktopHostError) -> E,
     ) -> Result<T, E> {
         let app_snap = self.recovery_journal.is_some().then(|| self.app.snapshot_for_rollback());
-        let prev_dirty_commands = self.dirty_commands.clone();
         let prev_undo = self.app.session().undo_depth();
         let prev_redo = self.app.session().redo_depth();
         let prev_dirty = self.app.session().is_dirty();
@@ -698,17 +845,17 @@ impl DesktopWindowSession {
             if let Some(snap) = app_snap {
                 self.app.restore_rollback_snapshot(snap);
             }
-            self.dirty_commands = prev_dirty_commands;
             return Err(map_journal_err(err));
         }
         Ok(out)
     }
 
     pub(crate) fn commit_ui_intent_batch(&mut self, intents: &mut PendingUiIntents) -> Result<UiIntentBatchResult, DesktopHostError> {
-        if !intents.may_mutate_session() {
+        if !intents.intents().iter().any(intent_may_mutate_session_for_host) {
             return Ok(intents.commit_all_if_settled(&mut self.app, false));
         }
         if self.recovery_journal.is_some() && intents.is_single_replayable_engine_batch() {
+            self.ensure_journal_seeded()?;
             if let Some(journal) = &mut self.recovery_journal {
                 maybe_renew_journal_lease_periodically(journal);
                 if journal.has_pending_journal_cleanup() {
@@ -719,8 +866,9 @@ impl DesktopWindowSession {
                 .commit_single_replayable_with_journal(&mut self.app, &mut self.recovery_journal)
                 .map_err(DesktopHostError::RecoveryJournal)?;
             if let Some(command_id) = committed.mutated_command_id {
+                self.last_checkpoint_mutation_seq = None;
                 if self.app.session().is_dirty() {
-                    self.dirty_commands.push(command_id);
+                    self.push_dirty_command(command_id);
                 } else {
                     self.dirty_commands.clear();
                     self.recovered_unsaved_checkpoint = false;
@@ -795,13 +943,13 @@ impl DesktopWindowSession {
             self.checkpoint_recovery_journal()?;
             if now_dirty {
                 let label = command_id.unwrap_or("ui.edit").to_owned();
-                self.dirty_commands.push(label);
+                self.push_dirty_command(label);
             } else {
                 self.dirty_commands.clear();
                 self.recovered_unsaved_checkpoint = false;
             }
         } else if !now_dirty && (prev_dirty || !self.dirty_commands.is_empty()) {
-            if prev_dirty || command_id == Some("project.save") {
+            if (prev_dirty || command_id == Some("project.save")) && !self.is_journal_checkpoint_current() {
                 self.checkpoint_recovery_journal()?;
             }
             self.dirty_commands.clear();
@@ -845,13 +993,53 @@ impl DesktopWindowSession {
     }
 
     pub(super) fn close_journal_cleanly(&mut self) -> Result<(), DesktopHostError> {
+        let is_clean = !self.has_unsaved_changes();
+        let skip_snapshot = is_clean
+            && self.app.session().file_path().is_some()
+            && (self.is_journal_checkpoint_current() || self.deferred_journal_seed);
         if let Some(journal) = self.recovery_journal.take() {
-            let _backend = self
-                .app
-                .session_mut()
-                .close_journal_cleanly(journal)
-                .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to close recovery journal cleanly: {err}")))?;
+            if skip_snapshot {
+                let owner_id = journal.lease().owner_id.clone();
+                let mut backend = journal.abandon();
+                match backend
+                    .read_lease()
+                    .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to verify recovery lease before close: {err}")))?
+                {
+                    Some(current) if current.owner_id == owner_id => {}
+                    Some(other) => {
+                        return Err(DesktopHostError::RecoveryJournal(format!(
+                            "cannot close journal cleanly: recovery lock is now owned by `{}` (expected `{owner_id}`)",
+                            other.owner_id
+                        )));
+                    }
+                    None => {
+                        return Err(DesktopHostError::RecoveryJournal(format!(
+                            "cannot close journal cleanly: recovery lock for `{owner_id}` was already removed"
+                        )));
+                    }
+                }
+                backend
+                    .clear_journal()
+                    .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to clear recovery journal cleanly: {err}")))?;
+                backend
+                    .clear_snapshot_covered_seq()
+                    .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to clear recovery snapshot metadata cleanly: {err}")))?;
+                backend
+                    .release_lease(&owner_id)
+                    .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to release recovery lease cleanly: {err}")))?;
+            } else {
+                let _backend = self
+                    .app
+                    .session_mut()
+                    .close_journal_cleanly(journal)
+                    .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to close recovery journal cleanly: {err}")))?;
+            }
+            if is_clean && let Some(dir) = self.recovery_dir.as_deref() {
+                cleanup_isolated_instance_dir_best_effort(dir);
+            }
         }
+        self.last_checkpoint_mutation_seq = None;
+        self.deferred_journal_seed = false;
         Ok(())
     }
 }

@@ -3,6 +3,7 @@
 //! Desktop host window creation, crash recovery, event dispatch, file drop/open routing,
 //! menu action execution, and clipboard integration.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,8 +14,8 @@ use curvebook_format::recovery::{ActiveJournalLease, is_lease_reclaimable};
 use curvebook_format::{CrashRecoveryJournal, DirectoryJournalBackend, RecoveryReport, scan_recovery_root};
 use curvebook_platform::FileIdentity;
 use curvebook_ui_egui::control_io::host_routing::{
-    HostCommandRoute as DesktopCommandRoute, open_host_dialog as open_desktop_dialog, resolve_host_command_route as resolve_desktop_command_route,
-    resolve_renderable_sheet_id,
+    HostCommandRoute as DesktopCommandRoute, HostDialogOpener, open_host_dialog as open_desktop_dialog,
+    resolve_host_command_route as resolve_desktop_command_route, resolve_renderable_sheet_id,
 };
 use curvebook_ui_egui::interaction::{InlineEditorTarget, ViewportMetrics};
 use curvebook_ui_egui::{ClipboardBundle, FIGURE_CLIPBOARD_DPI, OsAdapterStatus, UiApp, UiError, dispatch_ui_command};
@@ -28,14 +29,14 @@ use super::file_ops::{
     session_from_loaded_project,
 };
 use super::recovery::{
-    BoxedJournalBackend, DEFAULT_RECOVERY_LOCK_TTL_MS, abort_journal_lease_best_effort, allocate_fresh_isolated_journal_dir,
-    claim_isolated_journal_dir, current_epoch_ms, dir_has_active_lease, dir_has_unrecovered_crash, format_concurrent_open_notice,
-    format_recovery_failure_warning, is_recovery_lease_contention_message, maybe_renew_journal_lease_periodically,
-    open_dir_with_policy_safe_recovery, open_fresh_journal_for_seeded_session, open_or_isolate_recovery_dir, paths_contain_equivalent, paths_equal,
-    recovery_owner_for_window, session_has_document,
+    BoxedJournalBackend, DEFAULT_RECOVERY_LOCK_TTL_MS, SeededJournalOpenSpec, abort_journal_lease_best_effort,
+    allocate_fresh_isolated_journal_dir, claim_isolated_journal_dir, clean_native_archive_path, current_epoch_ms, dir_has_active_lease,
+    dir_has_unrecovered_crash, format_concurrent_open_notice, format_recovery_failure_warning, is_recovery_lease_contention_message,
+    maybe_renew_journal_lease_periodically, open_dir_with_policy_safe_recovery, open_fresh_journal_for_seeded_session_with_options,
+    open_or_isolate_recovery_dir, paths_contain_equivalent, paths_equal, recovery_owner_for_window, session_has_document,
 };
 use super::runtime::{CachedActiveLease, CachedConcurrentLeaseScan, DesktopHostRuntime, DirStamp, LockFileStamp};
-use super::session::{DesktopWindowSession, configure_app_overrides, resolve_path_identity};
+use super::session::{DesktopWindowSession, configure_app_overrides, is_pure_ui_command, resolve_path_identity};
 use super::types::{CloseDisposition, DesktopEventOutcome, DesktopHostEvent, DesktopWindowId, capture_desktop_pref_fingerprint};
 
 const CONCURRENT_LEASE_SCAN_TTL: Duration = Duration::from_secs(2);
@@ -285,9 +286,25 @@ impl DesktopHostRuntime {
                     }
                     return Ok(win_id);
                 }
-                let (final_dir, final_journal) =
-                    open_fresh_journal_for_seeded_session(&dir, &journal_dir, id, &owner_id, DEFAULT_RECOVERY_LOCK_TTL_MS, now_epoch_ms, &session)?;
-                return self.install_window_session(id, session, viewport, Some((final_dir, final_journal, None)));
+                let deferred_seed = clean_native_archive_path(&session).is_some();
+                let (final_dir, final_journal) = open_fresh_journal_for_seeded_session_with_options(
+                    &SeededJournalOpenSpec {
+                        root: &dir,
+                        candidate_dir: &journal_dir,
+                        window_id: id,
+                        owner_id: &owner_id,
+                        ttl_ms: DEFAULT_RECOVERY_LOCK_TTL_MS,
+                        now_epoch_ms,
+                        defer_clean_native_snapshot: deferred_seed,
+                    },
+                    &session,
+                )?;
+                let win_id = self.install_window_session(id, session, viewport, Some((final_dir, final_journal, None)))?;
+                if deferred_seed && let Ok(win) = self.window_mut(win_id) {
+                    win.deferred_journal_seed = true;
+                    win.last_checkpoint_mutation_seq = None;
+                }
+                return Ok(win_id);
             }
             None
         } else {
@@ -551,6 +568,9 @@ impl DesktopHostRuntime {
 
         let recovered_unsaved_checkpoint = recovered_from_crash && session_has_document(app.session()) && app.session().file_path().is_none();
 
+        let initial_checkpoint_seq =
+            if recovery_journal.is_some() && !recovered_from_crash { Some(app.mutation_seq()) } else { None };
+
         let mut win = DesktopWindowSession {
             id,
             pref_baseline_id,
@@ -560,10 +580,12 @@ impl DesktopHostRuntime {
             focused: true,
             in_window_menus: self.config.in_window_menus,
             active_menu_key: None,
-            chrome_dispatched_actions: Vec::new(),
+            chrome_dispatched_actions: VecDeque::new(),
             dirty_commands: recovered_cmds,
             recovery_dir,
             recovery_journal,
+            last_checkpoint_mutation_seq: initial_checkpoint_seq,
+            deferred_journal_seed: false,
             recovered_from_crash,
             recovered_unsaved_checkpoint,
             recovery_warnings,
@@ -1059,7 +1081,12 @@ impl DesktopHostRuntime {
                 win.app_mut().record_recent_file(&path.to_string_lossy());
                 win.dirty_commands.clear();
                 win.recovered_unsaved_checkpoint = false;
-                win.checkpoint_recovery_journal()?;
+                if clean_native_archive_path(win.app.session()).is_some() {
+                    win.deferred_journal_seed = true;
+                    win.last_checkpoint_mutation_seq = None;
+                } else {
+                    win.checkpoint_recovery_journal()?;
+                }
                 win.refresh_cached_file_identity();
                 win.sync_journal_document_path();
                 self.record_local_lease_update(window_id, false);
@@ -1077,7 +1104,7 @@ impl DesktopHostRuntime {
         }
         {
             let win = self.window_mut(window_id)?;
-            win.chrome_dispatched_actions.push(trimmed.to_owned());
+            win.push_chrome_dispatched_action(trimmed.to_owned());
         }
 
         if matches!(trimmed, "ui.import.data.open" | "table.importCsv" | "table.importXlsx") {
@@ -1117,16 +1144,26 @@ impl DesktopHostRuntime {
             DesktopCommandRoute::UiCommand { ui_command_id, params } => {
                 let win = self.window_mut(window_id)?;
                 let prev_prefs = capture_desktop_pref_fingerprint(&win.app);
-                let ui_res = win.with_rollback_checkpoint(
-                    |app| {
-                        let ui_res = dispatch_ui_command(app, &ui_command_id, &params)
-                            .map_err(DesktopHostError::InvalidInput)?
-                            .ok_or_else(|| DesktopHostError::InvalidInput(format!("UI command `{ui_command_id}` is not registered in dispatcher")))?;
-                        app.sync_views();
-                        Ok((ui_res, Some(trimmed.to_owned())))
-                    },
-                    |err| err,
-                )?;
+                let ui_res = if is_pure_ui_command(&ui_command_id) {
+                    let ui_res = dispatch_ui_command(&mut win.app, &ui_command_id, &params)
+                        .map_err(DesktopHostError::InvalidInput)?
+                        .ok_or_else(|| DesktopHostError::InvalidInput(format!("UI command `{ui_command_id}` is not registered in dispatcher")))?;
+                    win.app.sync_views();
+                    ui_res
+                } else {
+                    win.with_rollback_checkpoint(
+                        |app| {
+                            let ui_res = dispatch_ui_command(app, &ui_command_id, &params)
+                                .map_err(DesktopHostError::InvalidInput)?
+                                .ok_or_else(|| {
+                                    DesktopHostError::InvalidInput(format!("UI command `{ui_command_id}` is not registered in dispatcher"))
+                                })?;
+                            app.sync_views();
+                            Ok((ui_res, Some(trimmed.to_owned())))
+                        },
+                        |err| err,
+                    )?
+                };
                 if prev_prefs != capture_desktop_pref_fingerprint(&win.app) {
                     self.notify_preferences_changed(window_id);
                 }
@@ -1134,15 +1171,22 @@ impl DesktopHostRuntime {
             }
             DesktopCommandRoute::UiDialogOpener { kind, target_sheet_id, query } => {
                 let win = self.window_mut(window_id)?;
-                let payload = win.with_rollback_checkpoint(
-                    |app| {
-                        let payload =
-                            open_desktop_dialog(app, kind, target_sheet_id.as_deref(), query.as_deref()).map_err(DesktopHostError::InvalidInput)?;
-                        app.sync_views();
-                        Ok((payload, Some(trimmed.to_owned())))
-                    },
-                    |err| err,
-                )?;
+                let payload = if kind != HostDialogOpener::DeleteSheetConfirm {
+                    let payload = open_desktop_dialog(&mut win.app, kind, target_sheet_id.as_deref(), query.as_deref())
+                        .map_err(DesktopHostError::InvalidInput)?;
+                    win.app.sync_views();
+                    payload
+                } else {
+                    win.with_rollback_checkpoint(
+                        |app| {
+                            let payload = open_desktop_dialog(app, kind, target_sheet_id.as_deref(), query.as_deref())
+                                .map_err(DesktopHostError::InvalidInput)?;
+                            app.sync_views();
+                            Ok((payload, Some(trimmed.to_owned())))
+                        },
+                        |err| err,
+                    )?
+                };
                 Ok(DesktopEventOutcome::command(window_id, "menu.dialog_opened", trimmed, Some(payload)))
             }
             DesktopCommandRoute::EngineCommand { engine_command_id, params } => {

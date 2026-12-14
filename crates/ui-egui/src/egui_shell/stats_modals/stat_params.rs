@@ -11,8 +11,8 @@ use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
 use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::{
-    ControlEnablement, evaluate_dialog_button_for_app, evaluate_edit_params_tab, is_reml_mixed_effects_active, r1_paired_or_matched_allowed,
-    r1_sphericity_or_reml_control, r1b_post_hoc_option_enabled, r1b_sphericity_correction, r4_two_group_diagnostics,
+    ControlEnablement, evaluate_dialog_button_for_app, evaluate_edit_params_tab, is_reml_mixed_effects_active, r1_sphericity_or_reml_control,
+    r1b_post_hoc_option_enabled, r1b_sphericity_correction, r4_two_group_diagnostics,
 };
 
 use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec, edit_analysis_draft};
@@ -205,7 +205,11 @@ fn resolve_multivariate_banner(mv: &MultivariateSpec, alpha: f64) -> (String, St
     }
 }
 
-fn resolve_factorial_anova_banner(app: &UiApp, f: &curvebook_doc::FactorialAnovaSpec) -> (String, String) {
+fn resolve_factorial_anova_banner(
+    app: &UiApp,
+    f: &curvebook_doc::FactorialAnovaSpec,
+    predicate_cache: Option<&mut super::StatsModalPredicateCache>,
+) -> (String, String) {
     let kind = if f.three_way {
         "Three-way"
     } else if f.multifactor_columns.len() >= 2 {
@@ -217,7 +221,11 @@ fn resolve_factorial_anova_banner(app: &UiApp, f: &curvebook_doc::FactorialAnova
         SumOfSquaresType::TypeI => "Type I SS",
         SumOfSquaresType::TypeIII => "Type III SS",
     };
-    let reml_active = f.mixed_effects_reml || is_reml_mixed_effects_active(&app.canvas_dialogs.edit_params, app.document());
+    let reml_active = f.mixed_effects_reml
+        || match predicate_cache {
+            Some(cache) => cache.is_reml_mixed_effects_active(app.mutation_seq(), &app.canvas_dialogs.edit_params, app.document()),
+            None => is_reml_mixed_effects_active(&app.canvas_dialogs.edit_params, app.document()),
+        };
     let rm = if reml_active {
         match f.residual_covariance {
             curvebook_doc::ResidualCovariance::CompoundSymmetry => "REML mixed-effects",
@@ -409,6 +417,14 @@ fn resolve_descriptive_banner(d: &curvebook_doc::DescriptiveSpec, is_pre_summari
 /// Resolve the live dynamic header title and test banner for any `AnalysisSpec`.
 #[must_use]
 pub fn resolve_stat_params_banner(app: &UiApp, spec: &curvebook_doc::AnalysisSpec) -> (String, String) {
+    resolve_stat_params_banner_inner(app, spec, None)
+}
+
+fn resolve_stat_params_banner_inner(
+    app: &UiApp,
+    spec: &curvebook_doc::AnalysisSpec,
+    predicate_cache: Option<&mut super::StatsModalPredicateCache>,
+) -> (String, String) {
     let conf = spec.confidence_level.percent();
     let alpha = (1.0 - conf / 100.0).max(0.0001);
     let is_pre_summarized = spec
@@ -418,7 +434,7 @@ pub fn resolve_stat_params_banner(app: &UiApp, spec: &curvebook_doc::AnalysisSpe
         .is_some_and(|ds| ds.archetype.primary_subcolumn_mode().is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized));
     match &spec.kind {
         AnalysisKind::TwoGroupComparison(t) => resolve_two_group_banner(t, alpha, is_pre_summarized),
-        AnalysisKind::FactorialAnova(f) => resolve_factorial_anova_banner(app, f),
+        AnalysisKind::FactorialAnova(f) => resolve_factorial_anova_banner(app, f, predicate_cache),
         AnalysisKind::NestedComparison(n) => (
             String::from("Parameters: Nested Comparison"),
             format!("{} ({})", if n.two_group_t_test { "Nested t-test" } else { "Nested 1-way ANOVA" }, df_method_label(n.df_method)),
@@ -631,7 +647,7 @@ pub fn render_stat_params_modal(
     }
 
     let locale = normalize_locale(&app.locale);
-    let (header_title, banner) = resolve_stat_params_banner(app, spec);
+    let (header_title, banner) = resolve_stat_params_banner_inner(app, spec, Some(&mut state.predicate_cache));
     state.last_resolved_banner.clone_from(&banner);
     let tabs = tabs_for_spec(app, spec, locale);
     let ep = &app.canvas_dialogs.edit_params;
@@ -857,8 +873,14 @@ fn render_stat_params_tab_body(
     match tab_slug {
         "data" => render_stat_mv_data_tab(ui, doc, spec, tokens, meta, intents),
         "range" => render_linear_range_tab(ui, state, spec, tokens, meta, intents),
-        "repeated_measures" => render_stat_rm_tab(ui, app, ep, spec, tokens, meta, intents),
-        "multiple_comparisons" => render_stat_multiplicity_tab(ui, app, ep, spec, tokens, meta, intents),
+        "repeated_measures" => {
+            let mut rcx = crate::egui_shell::ShellRenderCtx::new(app, tokens, meta, intents, crate::inspect::ZLayer::ModalDialog);
+            render_stat_rm_tab(ui, &mut rcx, ep, spec, state);
+        }
+        "multiple_comparisons" => {
+            let mut rcx = crate::egui_shell::ShellRenderCtx::new(app, tokens, meta, intents, crate::inspect::ZLayer::ModalDialog);
+            render_stat_multiplicity_tab(ui, &mut rcx, ep, spec, state);
+        }
         "options" => render_stat_options_tab(ui, spec, tokens, meta, intents),
         "diagnostics" => render_stat_diagnostics_tab(ui, app, spec, tokens, meta, intents),
         _ => {
@@ -947,7 +969,9 @@ fn render_stat_design_tab(
     let doc = rcx.app.document();
     match &spec.kind {
         AnalysisKind::TwoGroupComparison(_) => render_two_group_design(ui, rcx, state, ep, spec),
-        AnalysisKind::FactorialAnova(_) => render_factorial_anova_design(ui, doc, ep, spec, rcx.tokens, rcx.meta, rcx.intents),
+        AnalysisKind::FactorialAnova(_) => {
+            render_factorial_anova_design(ui, rcx, ep, spec, state);
+        }
         AnalysisKind::GeneralizedLinearModel(glm) => {
             let (mut form, intents) = rcx.split_form(ui);
             form.section_title_with_tooltip(
@@ -989,14 +1013,16 @@ fn render_stat_design_tab(
 
 fn render_stat_rm_tab(
     ui: &mut Ui,
-    app: &UiApp,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     ep: &EditAnalysisParametersState,
     spec: &curvebook_doc::AnalysisSpec,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
+    state: &mut StatsModalsEguiState,
 ) {
-    let reml_active = is_reml_mixed_effects_active(ep, app.document());
+    let app = rcx.app;
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
+    let reml_active = state.predicate_cache.is_reml_mixed_effects_active(app.mutation_seq(), ep, app.document());
     let mut form = FormCtx::modal(ui, tokens, meta);
     match &spec.kind {
         AnalysisKind::FactorialAnova(f) => {
@@ -1080,7 +1106,7 @@ fn render_stat_rm_tab(
             render_cov_structure_picker(form.ui, spec, f.residual_covariance, &fac_reml_ctrl_en, form.tokens, form.meta, intents);
         }
         AnalysisKind::TwoGroupComparison(_) => {
-            let paired_en = r1_paired_or_matched_allowed(app.document(), spec.source_sheet_id.as_ref());
+            let paired_en = state.predicate_cache.paired_or_matched_allowed(app.mutation_seq(), app.document(), spec.source_sheet_id.as_ref());
             form.section_title_with_tooltip(
                 "Within-Subject Matching",
                 "Indicate whether each row represents repeated measurements on the same subject or matched block.",
@@ -1095,14 +1121,16 @@ fn render_stat_rm_tab(
 
 fn render_stat_multiplicity_tab(
     ui: &mut Ui,
-    app: &UiApp,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     ep: &EditAnalysisParametersState,
     spec: &curvebook_doc::AnalysisSpec,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
+    state: &mut StatsModalsEguiState,
 ) {
-    let reml_active = is_reml_mixed_effects_active(ep, app.document());
+    let app = rcx.app;
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
+    let reml_active = state.predicate_cache.is_reml_mixed_effects_active(app.mutation_seq(), ep, app.document());
     let cur = match &spec.kind {
         AnalysisKind::Ancova(a) => a.multiplicity.method,
         AnalysisKind::FactorialAnova(f) => f.multiplicity.method,

@@ -747,6 +747,9 @@ impl PendingUiIntents {
             return UiIntentBatchResult::default();
         }
         let pending = std::mem::take(&mut self.queue);
+        let prev_seq = app.mutation_seq();
+        let prev_active = app.session.document().active_sheet_id.clone();
+        let mut needs_sync = false;
         let mut results = Vec::with_capacity(pending.len());
         let mut had_error = false;
         for intent in pending {
@@ -754,6 +757,9 @@ impl PendingUiIntents {
             // (e.g. `ExportFigure` / `CsvExportOptions` queuing `[EngineCommand, CloseAllModals]`; `AUD-10-22`).
             if had_error && matches!(intent, UiIntent::SaveExportFigureDefault | UiIntent::CloseAllModals) {
                 continue;
+            }
+            if intent.needs_view_sync() {
+                needs_sync = true;
             }
             let res = executors::apply_single_ui_intent(app, intent);
             if res.is_err() {
@@ -765,8 +771,10 @@ impl PendingUiIntents {
         if let Some(summary) = batch.first_error_summary(&app.locale) {
             app.canvas_dialogs.publish_notice(crate::dialogs_canvas::NoticeSeverity::Error, summary.message, summary.remediation, None);
         }
-        app.sync_views();
-        app.shell.egui_views.sync_history_with_document(app.session.document());
+        if needs_sync || app.mutation_seq() != prev_seq || app.session.document().active_sheet_id != prev_active {
+            app.sync_views();
+            app.shell.egui_views.sync_history_with_document(app.session.document());
+        }
         batch
     }
 
@@ -1103,6 +1111,26 @@ impl UiIntent {
             | Self::CloseSheetFind
             | Self::RecordSearchRecent(_) => false,
         }
+    }
+
+    /// Whether committing this intent can change navigator, gallery, split-pin, or document-derived views (`CB-1220`).
+    #[must_use]
+    pub fn needs_view_sync(&self) -> bool {
+        self.may_mutate_session()
+            || matches!(
+                self,
+                Self::OpenProjectFile { .. }
+                    | Self::SetLocale(_)
+                    | Self::ToggleNavigatorSection { .. }
+                    | Self::SetNavigatorSectionCollapsed { .. }
+                    | Self::SetNavigatorNestedParentCollapsed { .. }
+                    | Self::SetNavigatorSearch { .. }
+                    | Self::SetNavigatorNesting { .. }
+                    | Self::SetGalleryViewOptions { .. }
+                    | Self::SetGallerySelection { .. }
+                    | Self::ToggleInspectorPin
+                    | Self::SwitchInspectorTarget { .. }
+            )
     }
 }
 

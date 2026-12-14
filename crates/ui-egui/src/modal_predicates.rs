@@ -121,6 +121,57 @@ pub fn r1b_post_hoc_option_enabled(assume_gaussian: bool, reml_active: bool, met
     ControlEnablement::enabled()
 }
 
+/// Non-allocating check for whether `col` has any row with at least one entry (non-empty or excluded)
+/// that is missing an active finite observation in any selected column (`CB-1221`).
+fn column_has_incomplete_paired_rows(col: &curvebook_doc::ColumnTable, selected: &[usize]) -> bool {
+    let col_count = col.data_sets.len();
+    let use_all = selected.is_empty();
+    let effective_cols = if use_all { col_count } else { selected.iter().filter(|&&i| i < col_count).count() };
+    if effective_cols == 0 {
+        return false;
+    }
+    let rows = col.row_count();
+    for r in 0..rows {
+        let mut row_has_entry = false;
+        let mut complete = true;
+        if use_all {
+            for ds in &col.data_sets {
+                let cell = ds.cell(r, 0);
+                if let Some(c) = cell
+                    && (c.excluded || !c.value.is_empty())
+                {
+                    row_has_entry = true;
+                }
+                if cell.and_then(Cell::active_number).is_none() {
+                    complete = false;
+                }
+                if row_has_entry && !complete {
+                    return true;
+                }
+            }
+        } else {
+            for &c_idx in selected {
+                let Some(ds) = col.data_sets.get(c_idx) else {
+                    continue;
+                };
+                let cell = ds.cell(r, 0);
+                if let Some(c) = cell
+                    && (c.excluded || !c.value.is_empty())
+                {
+                    row_has_entry = true;
+                }
+                if cell.and_then(Cell::active_number).is_none() {
+                    complete = false;
+                }
+                if row_has_entry && !complete {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Inspect the upstream sheet for missing observations in repeated-measures blocks (`Column` or `Grouped`).
 #[must_use]
 pub fn table_has_incomplete_rm_blocks(doc: &ProjectDocument, source_sheet_id: Option<&SheetId>, selected: &[usize]) -> bool {
@@ -128,17 +179,28 @@ pub fn table_has_incomplete_rm_blocks(doc: &ProjectDocument, source_sheet_id: Op
         return false;
     };
     match &ds.archetype {
-        TableArchetype::Column(col) => {
-            let indices: Vec<usize> = if selected.is_empty() {
-                (0..col.data_sets.len()).collect()
-            } else {
-                selected.iter().copied().filter(|&i| i < col.data_sets.len()).collect()
-            };
-            col.complete_paired_rows_with_report(&indices).skipped_incomplete_rows > 0
-        }
+        TableArchetype::Column(col) => column_has_incomplete_paired_rows(col, selected),
         TableArchetype::Grouped(grouped) => {
             curvebook_stats::anova::grouped_rm_has_incomplete_subjects(grouped, selected, RepeatedMeasuresDesign::BothFactorsMatched)
         }
+        _ => false,
+    }
+}
+
+/// Inspect the upstream sheet for incomplete RM blocks under a specific [`RepeatedMeasuresDesign`] (`CB-1221`).
+#[must_use]
+pub fn table_has_incomplete_rm_blocks_for_design(
+    doc: &ProjectDocument,
+    source_sheet_id: Option<&SheetId>,
+    selected: &[usize],
+    design: RepeatedMeasuresDesign,
+) -> bool {
+    let Some(ds) = resolve_data_sheet(doc, source_sheet_id) else {
+        return false;
+    };
+    match &ds.archetype {
+        TableArchetype::Column(col) => column_has_incomplete_paired_rows(col, selected),
+        TableArchetype::Grouped(grouped) => curvebook_stats::anova::grouped_rm_has_incomplete_subjects(grouped, selected, design),
         _ => false,
     }
 }
@@ -157,17 +219,17 @@ pub fn is_reml_mixed_effects_active(edit: &EditAnalysisParametersState, doc: &Pr
                     || table_has_incomplete_rm_blocks(doc, spec.source_sheet_id.as_ref(), &spec.selected_data_sets))
         }
         AnalysisKind::FactorialAnova(f) => {
-            let has_incomplete_rm = match resolve_data_sheet(doc, spec.source_sheet_id.as_ref()).map(|ds| &ds.archetype) {
-                Some(TableArchetype::Grouped(grouped)) => {
-                    curvebook_stats::anova::grouped_rm_has_incomplete_subjects(grouped, &spec.selected_data_sets, f.repeated_measures)
-                }
-                _ => table_has_incomplete_rm_blocks(doc, spec.source_sheet_id.as_ref(), &spec.selected_data_sets),
-            };
             f.repeated_measures != RepeatedMeasuresDesign::None
                 && (f.mixed_effects_reml
                     || f.residual_covariance != ResidualCovariance::CompoundSymmetry
                     || f.three_way
-                    || (f.fit_reml_on_missing && has_incomplete_rm))
+                    || (f.fit_reml_on_missing
+                        && table_has_incomplete_rm_blocks_for_design(
+                            doc,
+                            spec.source_sheet_id.as_ref(),
+                            &spec.selected_data_sets,
+                            f.repeated_measures,
+                        )))
         }
         _ => false,
     }
@@ -432,22 +494,42 @@ pub fn survival_group_count(doc: &ProjectDocument, source_sheet_id: Option<&Shee
             let Some(var) = col.and_then(|c| mv.variables.get(c)) else {
                 return mv.variables.len();
             };
-            let mut levels = std::collections::BTreeSet::new();
+            let mut text_levels: std::collections::HashSet<&str> = std::collections::HashSet::new();
+            let mut num_levels: std::collections::HashSet<u64> = std::collections::HashSet::new();
             for cell in &var.cells {
                 if cell.excluded {
                     continue;
                 }
                 match &cell.value {
-                    CellValue::Text(s) if !s.trim().is_empty() => {
-                        levels.insert(s.trim().to_owned());
+                    CellValue::Text(s) => {
+                        let trimmed = s.trim();
+                        if !trimmed.is_empty() {
+                            text_levels.insert(trimmed);
+                        }
                     }
                     CellValue::Number(v) if v.is_finite() => {
-                        levels.insert(format!("{v}"));
+                        let norm = if *v == 0.0 { 0.0 } else { *v };
+                        num_levels.insert(norm.to_bits());
                     }
                     _ => {}
                 }
             }
-            levels.len()
+            if text_levels.is_empty() {
+                return num_levels.len();
+            }
+            if num_levels.is_empty() {
+                return text_levels.len();
+            }
+            let mut count = text_levels.len();
+            let mut buf = String::with_capacity(32);
+            for bits in num_levels {
+                buf.clear();
+                let _ = std::fmt::Write::write_fmt(&mut buf, format_args!("{}", f64::from_bits(bits)));
+                if !text_levels.contains(buf.as_str()) {
+                    count += 1;
+                }
+            }
+            count
         }
         other => other.column_count(),
     }
@@ -604,24 +686,60 @@ pub fn r1_paired_or_matched_allowed(doc: &ProjectDocument, source_sheet_id: Opti
     if col.data_sets.len() < 2 {
         return ControlEnablement::disabled("Paired or repeated-measures analysis requires at least 2 data columns.");
     }
-    let counts: Vec<usize> = (0..col.data_sets.len()).map(|c| col.active_column_values(c).len()).collect();
+    let mut active_cols = 0usize;
+    let mut total_obs = 0usize;
+    let mut first_n: Option<usize> = None;
+    let mut all_equal_counts = true;
+    for ds_col in &col.data_sets {
+        let count = ds_col.cells.iter().filter(|subs| subs.first().and_then(Cell::active_number).is_some()).count();
+        if count >= 1 {
+            active_cols += 1;
+        }
+        total_obs += count;
+        match first_n {
+            None => first_n = Some(count),
+            Some(expected) if count != expected => all_equal_counts = false,
+            Some(_) => {}
+        }
+    }
     if col.design_hint == ColumnDesignHint::PairedRepeatedMeasures {
-        let active_cols = counts.iter().filter(|&&n| n >= 1).count();
-        let total_obs: usize = counts.iter().sum();
-        let rows_with_any = (0..col.row_count())
-            .filter(|&r| (0..col.data_sets.len()).any(|c| col.data_sets[c].cell(r, 0).and_then(Cell::active_number).is_some()))
-            .count();
-        if active_cols < 2 || rows_with_any < 2 || total_obs <= active_cols {
+        if active_cols < 2 || total_obs <= active_cols {
+            return ControlEnablement::disabled(
+                "Incomplete-block repeated-measures analysis requires at least 2 active columns, 2 subject rows, and more total observations than conditions.",
+            );
+        }
+        let mut rows_with_any = 0usize;
+        for r in 0..col.row_count() {
+            if col.data_sets.iter().any(|ds_col| ds_col.cell(r, 0).and_then(Cell::active_number).is_some()) {
+                rows_with_any += 1;
+                if rows_with_any >= 2 {
+                    break;
+                }
+            }
+        }
+        if rows_with_any < 2 {
             return ControlEnablement::disabled(
                 "Incomplete-block repeated-measures analysis requires at least 2 active columns, 2 subject rows, and more total observations than conditions.",
             );
         }
         return ControlEnablement::enabled();
     }
-    let first_n = counts.first().copied().unwrap_or(0);
-    let all_cols: Vec<usize> = (0..col.data_sets.len()).collect();
-    let complete_rows = col.complete_paired_rows(&all_cols).len();
-    if first_n < 2 || !counts.iter().all(|&n| n == first_n) || complete_rows < 2 {
+    let first_n = first_n.unwrap_or(0);
+    if first_n < 2 || !all_equal_counts {
+        return ControlEnablement::disabled(
+            "Paired or repeated-measures analysis requires equal replicate counts (>= 2 rows) across all Column data sets.",
+        );
+    }
+    let mut complete_rows = 0usize;
+    for r in 0..col.row_count() {
+        if col.data_sets.iter().all(|ds_col| ds_col.cell(r, 0).and_then(Cell::active_number).is_some()) {
+            complete_rows += 1;
+            if complete_rows >= 2 {
+                break;
+            }
+        }
+    }
+    if complete_rows < 2 {
         return ControlEnablement::disabled(
             "Paired or repeated-measures analysis requires equal replicate counts (>= 2 rows) across all Column data sets.",
         );

@@ -9,7 +9,7 @@ use egui::Ui;
 
 use crate::dialogs_canvas::{EditAnalysisParametersState, toggle_sorted_col};
 use crate::i18n::tr;
-use crate::modal_predicates::{ControlEnablement, r1_paired_or_matched_allowed, r7_correlation_heatmap_toggle, r10_pcr_outcome_column};
+use crate::modal_predicates::{ControlEnablement, r7_correlation_heatmap_toggle, r10_pcr_outcome_column};
 
 use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec, edit_analysis_draft};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
@@ -18,17 +18,19 @@ use super::helpers::{render_dataset_checklist, render_mv_role_badge, resolve_sou
 
 pub(super) fn render_factorial_anova_design(
     ui: &mut Ui,
-    doc: &ProjectDocument,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     ep: &EditAnalysisParametersState,
     spec: &AnalysisSpec,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
+    state: &mut super::StatsModalsEguiState,
 ) {
     let AnalysisKind::FactorialAnova(f) = &spec.kind else {
         return;
     };
-    let paired_en = r1_paired_or_matched_allowed(doc, spec.source_sheet_id.as_ref());
+    let doc = rcx.app.document();
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
+    let paired_en = state.predicate_cache.paired_or_matched_allowed(rcx.app.mutation_seq(), doc, spec.source_sheet_id.as_ref());
     let mut form = FormCtx::modal(ui, tokens, meta);
 
     if form.modal_checkbox("edit.paired_or_matched", tr(tokens.locale, "stat_params.label.paired_matched"), ep.paired_or_matched, &paired_en) {

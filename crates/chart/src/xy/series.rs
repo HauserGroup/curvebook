@@ -1258,7 +1258,7 @@ fn push_xy_point_meta(
 }
 
 /// Quantization threshold above which `emit_xy_markers` drops exact 0.25 pt duplicate markers (`CB-1159`).
-const XY_MARKER_DEDUP_THRESHOLD: usize = 4_096;
+const XY_MARKER_DEDUP_THRESHOLD: usize = 16_384;
 
 fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_markers: &[(PointPt, usize, f64, f64)], ctx: &XyMarkerCtx<'_>) {
     if ctx.use_replicates {

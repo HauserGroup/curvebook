@@ -232,30 +232,36 @@ pub(super) fn paint_drag_preview(
     }
 
     if preview.base.as_ref().is_none_or(|l| l.key != layer_key) {
-        let rendered: Option<Option<RasterImage>> = if state.synchronous_raster || is_light_scene(&preview.base_scene, geom.width_px, geom.height_px)
-        {
-            Some(render_scene_viewport(&preview.base_scene, geom.width_px, geom.height_px, geom.view_affine, app.preview_filter).ok())
-        } else {
-            match AsyncRasterWorkerHandle::get_or_spawn(ctx).map(|worker| {
-                worker.poll_or_submit(SubmitJobSpec {
-                    slot_key: (base_tag(&preview.slot_tag), preview.sheet_id.clone()),
-                    req_key: layer_key.clone(),
-                    scene: &preview.base_scene,
-                    filter: app.preview_filter,
-                    view_affine: Some(geom.view_affine),
-                    may_copy: false,
-                    ctx_wake: ctx,
-                })
-            }) {
-                Some(AsyncRasterPoll::Ready(img)) => Some(img),
-                Some(AsyncRasterPoll::InFlight) => None,
-                Some(AsyncRasterPoll::Unavailable) | None => {
-                    Some(render_scene_viewport(&preview.base_scene, geom.width_px, geom.height_px, geom.view_affine, app.preview_filter).ok())
+        let rendered: Option<Option<egui::ColorImage>> =
+            if state.synchronous_raster || is_light_scene(&preview.base_scene, geom.width_px, geom.height_px) {
+                Some(
+                    render_scene_viewport(&preview.base_scene, geom.width_px, geom.height_px, geom.view_affine, app.preview_filter)
+                        .ok()
+                        .map(|r| raster_to_color_image(&preview.base_scene, &r)),
+                )
+            } else {
+                match AsyncRasterWorkerHandle::get_or_spawn(ctx).map(|worker| {
+                    worker.poll_or_submit(SubmitJobSpec {
+                        slot_key: (base_tag(&preview.slot_tag), preview.sheet_id.clone()),
+                        req_key: layer_key.clone(),
+                        scene: &preview.base_scene,
+                        filter: app.preview_filter,
+                        view_affine: Some(geom.view_affine),
+                        may_copy: false,
+                        ctx_wake: ctx,
+                    })
+                }) {
+                    Some(AsyncRasterPoll::Ready(img)) => Some(img),
+                    Some(AsyncRasterPoll::InFlight) => None,
+                    Some(AsyncRasterPoll::Unavailable) | None => Some(
+                        render_scene_viewport(&preview.base_scene, geom.width_px, geom.height_px, geom.view_affine, app.preview_filter)
+                            .ok()
+                            .map(|r| raster_to_color_image(&preview.base_scene, &r)),
+                    ),
                 }
-            }
-        };
+            };
         if let Some(img) = rendered {
-            let tex = img.map(|r| upload_canvas_texture(ctx, &base_tag(&preview.slot_tag), raster_to_color_image(&preview.base_scene, &r)));
+            let tex = img.map(|c| upload_canvas_texture(ctx, &base_tag(&preview.slot_tag), c));
             preview.base = Some(PreviewLayer { key: layer_key.clone(), tex, doc_rect: geom.doc_rect });
         }
     }

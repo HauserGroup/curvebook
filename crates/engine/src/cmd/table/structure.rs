@@ -452,9 +452,7 @@ pub(crate) fn exec_insert_rows(ctx: &mut Ctx<'_>, p: InsertRowsParams) -> Result
     }
     let raw_id = p.sheet_id.clone();
     let at_row_opt = p.at_row;
-    let cancelled = ctx.cancelled;
     let (id, (start_row, new_rows), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
-        let info_snapshot = doc.data_sheet(id).and_then(|d| resolve_info_sheet_for_data_sheet(doc, d)).cloned();
         let cur_slots = doc.data_sheet(id).map_or(0, |d| d.archetype.allocated_cell_slots());
         let other_cells = doc.total_allocated_cells()?.saturating_sub(cur_slots);
         let (existing_rows, start_row, new_rows) = {
@@ -491,9 +489,6 @@ pub(crate) fn exec_insert_rows(ctx: &mut Ctx<'_>, p: InsertRowsParams) -> Result
         grow_archetype_rows(ds, new_rows)?;
         if start_row < existing_rows {
             ds.shift_rows_down(start_row, count, existing_rows);
-        }
-        if matches!(ds.archetype, TableArchetype::MultipleVariables(_)) {
-            evaluate_data_sheet_calculated_variables_cancellable(ds, info_snapshot.as_ref(), Some(cancelled))?;
         }
         if start_row < existing_rows {
             remap_after_insert_rows(doc, id, start_row, count);
@@ -669,7 +664,6 @@ pub(crate) fn exec_duplicate_column(ctx: &mut Ctx<'_>, p: DuplicateColumnParams)
         validate_title(title)?;
     }
 
-    let cancelled = ctx.cancelled;
     let (id, (new_col_idx, resolved_title, new_col_count), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
         let cur_slots = doc.data_sheet(id).map_or(0, |d| d.archetype.allocated_cell_slots());
         let other_cells = doc.total_allocated_cells()?.saturating_sub(cur_slots);
@@ -738,7 +732,6 @@ pub(crate) fn exec_duplicate_column(ctx: &mut Ctx<'_>, p: DuplicateColumnParams)
         };
 
         let ds = require_unfrozen_data_sheet_mut(doc, id)?;
-        let mut needs_mv_eval = false;
         let missing_col_err = || bad_input(format!("`col` ({src_col}) exceeds column count"));
         match &mut ds.archetype {
             TableArchetype::Xy(t) => {
@@ -774,9 +767,6 @@ pub(crate) fn exec_duplicate_column(ctx: &mut Ctx<'_>, p: DuplicateColumnParams)
             TableArchetype::MultipleVariables(mv) => {
                 let mut cloned = mv.variables.get(src_col).cloned().ok_or_else(missing_col_err)?;
                 cloned.title = title.clone();
-                if matches!(cloned.source, VariableSource::Calculated { .. }) {
-                    needs_mv_eval = true;
-                }
                 mv.variables.push(cloned);
             }
             TableArchetype::Nested(t) => {
@@ -786,11 +776,6 @@ pub(crate) fn exec_duplicate_column(ctx: &mut Ctx<'_>, p: DuplicateColumnParams)
             }
         }
 
-        if needs_mv_eval {
-            let info_snapshot = doc.data_sheet(id).and_then(|d| resolve_info_sheet_for_data_sheet(doc, d)).cloned();
-            let ds_mut = require_unfrozen_data_sheet_mut(doc, id)?;
-            evaluate_data_sheet_calculated_variables_cancellable(ds_mut, info_snapshot.as_ref(), Some(cancelled))?;
-        }
         if let Some(rewrites) = pending_mv_rewrites {
             apply_mv_insert_formula_rewrites(doc, id, rewrites);
         }
@@ -1106,30 +1091,24 @@ fn extract_column_sort_key(arch: &TableArchetype, col: usize, subcol: Option<usi
     }
 }
 
-fn take_ascii_digits<I: Iterator<Item = char>>(iter: &mut std::iter::Peekable<I>) -> String {
-    let mut s = String::new();
-    while let Some(&ch) = iter.peek() {
-        if ch.is_ascii_digit() {
-            s.push(ch);
-            let _ = iter.next();
-        } else {
-            break;
-        }
-    }
-    s
+fn take_ascii_digits(s: &str) -> (&str, &str) {
+    let end = s.bytes().take_while(u8::is_ascii_digit).count();
+    s.split_at_checked(end).unwrap_or((s, ""))
 }
 
-fn natural_case_insensitive_cmp_str(a: &str, b: &str) -> Ordering {
-    let mut ia = a.chars().peekable();
-    let mut ib = b.chars().peekable();
+fn natural_case_insensitive_cmp_str(mut a: &str, mut b: &str) -> Ordering {
     loop {
-        match (ia.peek(), ib.peek()) {
+        let mut ia = a.chars();
+        let mut ib = b.chars();
+        match (ia.next(), ib.next()) {
             (None, None) => return Ordering::Equal,
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
-            (Some(&ca), Some(&cb)) if ca.is_ascii_digit() && cb.is_ascii_digit() => {
-                let na = take_ascii_digits(&mut ia);
-                let nb = take_ascii_digits(&mut ib);
+            (Some(ca), Some(cb)) if ca.is_ascii_digit() && cb.is_ascii_digit() => {
+                let (na, rest_a) = take_ascii_digits(a);
+                let (nb, rest_b) = take_ascii_digits(b);
+                a = rest_a;
+                b = rest_b;
                 let sa = na.trim_start_matches('0');
                 let sb = nb.trim_start_matches('0');
                 let ord = sa.len().cmp(&sb.len()).then_with(|| sa.cmp(sb));
@@ -1137,14 +1116,64 @@ fn natural_case_insensitive_cmp_str(a: &str, b: &str) -> Ordering {
                     return ord;
                 }
             }
-            (Some(&ca), Some(&cb)) => {
-                let _ = ia.next();
-                let _ = ib.next();
+            (Some(ca), Some(cb)) => {
+                a = ia.as_str();
+                b = ib.as_str();
                 let ord = ca.to_ascii_lowercase().cmp(&cb.to_ascii_lowercase());
                 if ord != Ordering::Equal {
                     return ord;
                 }
             }
+        }
+    }
+}
+
+/// Restrict calculated variables on `probe` to only `target_col` and its transitive formula
+/// dependencies so sort-order validation avoids evaluating unrelated calculated columns.
+fn restrict_probe_calculated_columns(probe: &mut DataSheet, target_col: usize) {
+    let TableArchetype::MultipleVariables(mv) = &mut probe.archetype else {
+        return;
+    };
+    let mut needed = std::collections::HashSet::new();
+    let mut stack = vec![target_col];
+    while let Some(c) = stack.pop() {
+        if !needed.insert(c) {
+            continue;
+        }
+        let Some(var) = mv.variables.get(c) else {
+            continue;
+        };
+        let VariableSource::Calculated { ref formula } = var.source else {
+            continue;
+        };
+        let Ok(expr) = curvebook_transform::parse_formula(formula) else {
+            // Fall back to keeping all calculated columns if parsing fails so the evaluator
+            // surfaces the canonical error.
+            return;
+        };
+        for dep in curvebook_transform::extract_dependencies(&expr) {
+            match dep {
+                curvebook_transform::DependencyTarget::ColumnIndex(idx) => {
+                    if idx < mv.variables.len() {
+                        stack.push(idx);
+                    }
+                }
+                curvebook_transform::DependencyTarget::ColumnName(name) => {
+                    for (idx, candidate) in mv.variables.iter().enumerate() {
+                        if candidate.title.eq_ignore_ascii_case(&name)
+                            || curvebook_doc::default_column_label(idx).eq_ignore_ascii_case(&name)
+                        {
+                            stack.push(idx);
+                        }
+                    }
+                }
+                curvebook_transform::DependencyTarget::InfoConstant(_) => {}
+            }
+        }
+    }
+    for (idx, var) in mv.variables.iter_mut().enumerate() {
+        if !needed.contains(&idx) && matches!(var.source, VariableSource::Calculated { .. }) {
+            var.source = VariableSource::Entered;
         }
     }
 }
@@ -1245,6 +1274,7 @@ pub(crate) fn exec_sort_rows(ctx: &mut Ctx<'_>, p: SortRowsParams) -> Result<Com
         {
             let info_snapshot = resolve_info_sheet_for_data_sheet(&ctx.session.doc, ds).cloned();
             let mut probe = ds.clone();
+            restrict_probe_calculated_columns(&mut probe, col);
             probe.permute_rows(&perm)?;
             evaluate_data_sheet_calculated_variables_cancellable(&mut probe, info_snapshot.as_ref(), Some(ctx.cancelled))?;
             let (_, post_changed) = compute_sort_permutation(&probe.archetype, target, col, subcol, direction, empty_placement, (r_start, r_end));
@@ -1284,9 +1314,7 @@ pub(crate) fn exec_sort_rows(ctx: &mut Ctx<'_>, p: SortRowsParams) -> Result<Com
     let raw_id = p.sheet_id.clone();
     let mut materialized_generated_x = false;
     let mut pinned_entry_order_cols: Vec<String> = Vec::new();
-    let cancelled = ctx.cancelled;
     let (id, (), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
-        let info_snapshot = doc.data_sheet(id).and_then(|ds| resolve_info_sheet_for_data_sheet(doc, ds)).cloned();
         let extra_x_cells = doc.data_sheet(id).map_or(0, |ds| match &ds.archetype {
             TableArchetype::Xy(xy) if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }) && xy.x_cells.first().map_or(0, Vec::len) == 0 => {
                 xy.row_count()
@@ -1312,7 +1340,6 @@ pub(crate) fn exec_sort_rows(ctx: &mut Ctx<'_>, p: SortRowsParams) -> Result<Com
                 }
             }
             ds.permute_rows(&perm)?;
-            evaluate_data_sheet_calculated_variables_cancellable(ds, info_snapshot.as_ref(), Some(cancelled))?;
         }
         remap_point_overrides_on_permute_rows(doc, id, &inv_perm);
         Ok(())

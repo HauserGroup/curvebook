@@ -4,6 +4,8 @@
 //! projection, live sidebar recalculation, and GUI `Create` command emission producing both a
 //! Power & Sample Size [`curvebook_doc::ResultSheet`] and linked [`curvebook_doc::GraphSheet`].
 
+use std::sync::Arc;
+
 use curvebook_doc::SheetId;
 #[cfg(any(test, feature = "test-support"))]
 use curvebook_engine::Session;
@@ -119,6 +121,29 @@ pub struct PowerWizardCreatedSheets {
     pub result_sheet_id: SheetId,
 }
 
+mod arc_opt_serde {
+    use std::sync::Arc;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<T: Serialize, S: Serializer>(val: &Option<Arc<T>>, serializer: S) -> Result<S::Ok, S::Error> {
+        val.as_deref().serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Arc<T>>, D::Error> {
+        Ok(Option::<T>::deserialize(deserializer)?.map(Arc::new))
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct CachedPowerRequest(Option<PowerAnalysisRequest>);
+
+impl PartialEq for CachedPowerRequest {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
 /// Full interactive state for the standalone 4-stage Power & Sample Size Wizard.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PowerWizardState {
@@ -157,8 +182,11 @@ pub struct PowerWizardState {
     pub correlation_method: CorrelationPowerMethod,
 
     // Live solve output + Stage 4 hover cursor state
-    pub result: Option<PowerAnalysisResult>,
+    #[serde(with = "arc_opt_serde")]
+    pub result: Option<Arc<PowerAnalysisResult>>,
     pub validation_error: Option<String>,
+    #[serde(skip)]
+    last_solved_request: CachedPowerRequest,
     pub hover_n: Option<f64>,
     pub hover_power: Option<f64>,
     pub hover_fraction_x: Option<f64>,
@@ -233,6 +261,7 @@ impl Default for PowerWizardState {
             correlation_method: CorrelationPowerMethod::FisherZ,
             result: None,
             validation_error: None,
+            last_solved_request: CachedPowerRequest::default(),
             hover_n: None,
             hover_power: None,
             hover_fraction_x: None,
@@ -620,20 +649,40 @@ impl PowerWizardState {
         }
     }
 
+    /// Recompute the power/sample-size/MDE result only when inputs differ from the last solved request.
+    pub fn recalculate_if_needed(&mut self) -> Result<&PowerAnalysisResult, String> {
+        let req = self.to_request();
+        let needs_recalc =
+            self.last_solved_request.0.as_ref() != Some(&req) || (self.result.is_none() && self.validation_error.is_none());
+        if needs_recalc {
+            return self.recalculate_with_request(req);
+        }
+        match self.result.as_deref() {
+            Some(stored) => Ok(stored),
+            None => Err(self.validation_error.clone().unwrap_or_default()),
+        }
+    }
+
     /// Recompute the power/sample-size/MDE result, updating `result` or `validation_error` live.
     pub fn recalculate(&mut self) -> Result<&PowerAnalysisResult, String> {
         let req = self.to_request();
-        match solve_power(&req) {
+        self.recalculate_with_request(req)
+    }
+
+    fn recalculate_with_request(&mut self, req: PowerAnalysisRequest) -> Result<&PowerAnalysisResult, String> {
+        let solved = solve_power(&req);
+        self.last_solved_request.0 = Some(req);
+        match solved {
             Ok(res) => {
                 self.validation_error = None;
                 let hover_frac = self.hover_fraction_x;
-                self.result = Some(res);
+                self.result = Some(Arc::new(res));
                 if let Some(frac) = hover_frac {
                     self.hover_at_fraction(frac);
                 } else {
                     self.clear_hover();
                 }
-                match self.result.as_ref() {
+                match self.result.as_deref() {
                     Some(stored) => Ok(stored),
                     None => Err(String::from("power result missing after calculation")),
                 }

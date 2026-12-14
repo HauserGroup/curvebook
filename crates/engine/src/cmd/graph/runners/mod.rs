@@ -89,7 +89,7 @@ pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) ->
             curvebook_doc::validate_title(title)?;
         }
         let seed_id = next_unique_sheet_id(doc, "graph")?;
-        let mut proto = GraphSheet::new_uninitialized_for_data(seed_id, &ds)?;
+        let mut proto = GraphSheet::new_uninitialized_for_data(seed_id, ds)?;
         if let Some((preset, kind)) = preset_and_kind {
             apply_graph_preset(&mut proto.spec, preset, kind, &GraphPresetOptions::default(), true);
         }
@@ -124,7 +124,7 @@ pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) ->
             };
             reserved_ids.push(gid.clone());
 
-            let series_title = dataset_display_title(&ds, proto_series.data_set_index)
+            let series_title = dataset_display_title(ds, proto_series.data_set_index)
                 .map(str::to_owned)
                 .or_else(|| proto_series.legend_label.clone())
                 .unwrap_or_else(|| format!("Set {}", idx + 1));
@@ -153,6 +153,7 @@ pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) ->
             candidates.push(graph);
         }
 
+        let ds_title = ds.title.clone();
         let created_ids: Vec<String> = candidates.iter().map(|g| g.id.as_str().to_owned()).collect();
         let created_sheet_ids: Vec<SheetId> = candidates.iter().map(|g| g.id.clone()).collect();
         let first = candidates.first().ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "no graph candidates created"))?;
@@ -169,7 +170,7 @@ pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) ->
         for (enabled, slot) in [(link_x, AxisSlot::X), (link_y, AxisSlot::Y)] {
             if enabled && doc.axis_link_groups.len() < MAX_AXIS_LINK_GROUPS {
                 let gid = next_unique_axis_link_group_id(doc, slot);
-                let name = format!("{} ({})", ds.title, slot.as_str().to_ascii_uppercase());
+                let name = format!("{ds_title} ({})", slot.as_str().to_ascii_uppercase());
                 doc.axis_link_groups.push(AxisLinkGroup {
                     id: gid.clone(),
                     name,
@@ -202,7 +203,7 @@ pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) ->
         None => next_unique_sheet_id(doc, "graph")?,
     };
 
-    let mut graph = GraphSheet::new_uninitialized_for_data(id.clone(), &ds)?;
+    let mut graph = GraphSheet::new_uninitialized_for_data(id.clone(), ds)?;
     if params.title.is_none()
         && let Some(ref res_title) = res_title_opt
     {
