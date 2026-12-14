@@ -208,7 +208,7 @@ pub(crate) fn apply_type_text_to_x_cell(
             }
         })?;
         app.grid.select_x_cell_for_sheet(sheet_id, x_row, x_subcol);
-        app.grid.refresh_selection_stats(app.session.document());
+        app.shell.grid.refresh_selection_stats(app.session.document());
         return Ok(json!({
             "pasted": true,
             "x_col": true,
@@ -242,7 +242,7 @@ pub(crate) fn apply_type_text_to_x_cell(
     if wid.is_some() || app.focus_widget_id.as_deref().and_then(parse_x_cell_widget_id).is_some() {
         app.focus_widget_id = Some(format!("grid.xcell.{next_row}.{x_subcol}"));
     }
-    app.grid.refresh_selection_stats(app.session.document());
+    app.shell.grid.refresh_selection_stats(app.session.document());
     Ok(json!({
         "sheet_id": sheet_id.as_str(),
         "x_col": true,
@@ -431,7 +431,7 @@ fn apply_grid_nav_event(app: &mut crate::UiApp, event: GridNavEvent) -> Result<c
             let payload = crate::control_io::ui_commands::table_and_graph::dispatch_ui_table_clear(app, &serde_json::json!({}))?;
             outcome.action = String::from("grid_core.clear_selection");
             outcome.command_result = Some(payload);
-            app.grid.refresh_selection_stats(app.session.document());
+            app.shell.grid.refresh_selection_stats(app.session.document());
             return Ok(outcome);
         }
         let prepared = {
@@ -460,7 +460,7 @@ fn apply_grid_nav_event(app: &mut crate::UiApp, event: GridNavEvent) -> Result<c
                 }
             }
         }
-        app.grid.refresh_selection_stats(app.session.document());
+        app.shell.grid.refresh_selection_stats(app.session.document());
         return Ok(outcome);
     }
 
@@ -472,31 +472,31 @@ fn apply_grid_nav_event(app: &mut crate::UiApp, event: GridNavEvent) -> Result<c
         };
         match event {
             GridNavEvent::Arrow { dir, extend, jump } => {
-                app.grid.navigate(ds, dir, extend, jump);
+                app.shell.grid.navigate(ds, dir, extend, jump);
                 let cur = app.grid.active_cell_for_sheet(&ds.id).unwrap_or_default();
                 if extend {
-                    app.grid.extend_shift_range(ds, cur);
+                    app.shell.grid.extend_shift_range(ds, cur);
                 } else {
-                    app.grid.select_single_for_sheet(&ds.id, cur);
+                    app.shell.grid.select_single_for_sheet(&ds.id, cur);
                 }
                 outcome.action = format!("grid_core.arrow:{dir:?}:extend={extend}:jump={jump}->({},{},{})", cur.row, cur.col, cur.subcol);
             }
             GridNavEvent::Tab { backward } => {
-                step_tab_cell(&mut app.grid, ds, backward);
+                step_tab_cell(&mut app.shell.grid, ds, backward);
                 let cur = app.grid.active_cell_for_sheet(&ds.id).unwrap_or_default();
-                app.grid.select_single_for_sheet(&ds.id, cur);
+                app.shell.grid.select_single_for_sheet(&ds.id, cur);
                 outcome.action = format!("grid_core.tab:backward={backward}->({},{},{})", cur.row, cur.col, cur.subcol);
             }
             GridNavEvent::Enter { backward } => {
                 let dir = if backward { MoveDirection::Up } else { MoveDirection::Down };
-                app.grid.navigate(ds, dir, false, false);
+                app.shell.grid.navigate(ds, dir, false, false);
                 let cur = app.grid.active_cell_for_sheet(&ds.id).unwrap_or_default();
-                app.grid.select_single_for_sheet(&ds.id, cur);
+                app.shell.grid.select_single_for_sheet(&ds.id, cur);
                 outcome.action = format!("grid_core.enter:backward={backward}->({},{},{})", cur.row, cur.col, cur.subcol);
             }
             GridNavEvent::ClearSelection => {}
         }
-        app.grid.refresh_selection_stats(doc);
+        app.shell.grid.refresh_selection_stats(doc);
     }
 
     Ok(outcome)

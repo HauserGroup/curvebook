@@ -494,7 +494,7 @@ fn stage_pending_analysis_create(app: &mut UiApp, pending_extract: Option<(Sheet
     app.canvas_dialogs.analyze.duplicate_choice = crate::dialogs_canvas::DuplicateChoice::CreateNew;
     app.canvas_dialogs.analyze.duplicate_target_id = None;
 
-    let draft_id = app.canvas_dialogs.open_edit_parameters_for_create(app.session.document(), spec, pending_extract);
+    let draft_id = app.shell.canvas_dialogs.open_edit_parameters_for_create(app.session.document(), spec, pending_extract);
     app.canvas_dialogs.edit_params.mv_corr.copy_graph_flags_from(&az_mv_corr);
     Ok(json!({
         "action": "ok",
@@ -749,7 +749,7 @@ fn commit_analyze_sheet_action(app: &mut UiApp, params: &Value) -> Result<Value,
     let defer_create = should_defer_analysis_create(app, from_physical_gui, planned_kind.as_ref());
 
     if !force_new && defer_create && !app.canvas_dialogs.analyze.matching_existing_analyses(app.session.document()).is_empty() {
-        let _ = app.canvas_dialogs.submit_analyze_or_prompt(app.session.document());
+        let _ = app.shell.canvas_dialogs.submit_analyze_or_prompt(app.session.document());
         if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::DuplicateAnalysisPrompt { .. }) {
             return Ok(json!({ "action": "ok", "dialog": "duplicate_analysis_prompt", "pending_confirmation": true }));
         }
@@ -758,7 +758,7 @@ fn commit_analyze_sheet_action(app: &mut UiApp, params: &Value) -> Result<Value,
         return stage_pending_analysis_create(app, pending_extract);
     }
 
-    if !force_new && let Some(intent) = app.canvas_dialogs.submit_analyze_or_prompt(app.session.document()) {
+    if !force_new && let Some(intent) = app.shell.canvas_dialogs.submit_analyze_or_prompt(app.session.document()) {
         let out = match execute_analyze_intent_atomically(app, intent, pending_extract, auto_graphs) {
             Ok(o) => o,
             Err(err) => {
@@ -799,7 +799,7 @@ fn stage_existing_edit_parameters(app: &mut UiApp, target_id: &SheetId) -> Resul
     app.canvas_dialogs.analyze.duplicate_choice = crate::dialogs_canvas::DuplicateChoice::CreateNew;
     app.canvas_dialogs.analyze.duplicate_target_id = None;
 
-    if !app.canvas_dialogs.open_edit_parameters(app.session.document(), target_id) {
+    if !app.shell.canvas_dialogs.open_edit_parameters(app.session.document(), target_id) {
         return Err(EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{}` not found", target_id.as_str())));
     }
     Ok(json!({
@@ -991,7 +991,7 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
             mode: None,
         }));
         if let Ok(sid) = SheetId::try_new(new_id) {
-            app.canvas_dialogs.on_sheet_selected_with_auto_modal(app.session.document(), &sid, false);
+            app.shell.canvas_dialogs.on_sheet_selected_with_auto_modal(app.session.document(), &sid, false);
         }
     }
     Ok(json!({ "action": action, "mutated": primary_out.mutated, "closed": close, "payload": primary_out.payload }))
@@ -1296,7 +1296,7 @@ fn try_toggle_edit_params_click(app: &mut UiApp, wid: &str) -> Result<Option<Val
                 "edit.post_hoc.scheffe" => MultiplicityMethod::Scheffe,
                 _ => MultiplicityMethod::DunnRankSum,
             };
-            app.canvas_dialogs.edit_params.set_multiplicity_method_for_doc(app.session.document(), method).map_err(disabled_err)?;
+            app.shell.canvas_dialogs.edit_params.set_multiplicity_method_for_doc(app.session.document(), method).map_err(disabled_err)?;
         }
         "edit.assume_gaussian" => {
             if ep.assume_gaussian {
@@ -1324,7 +1324,7 @@ fn try_toggle_edit_params_click(app: &mut UiApp, wid: &str) -> Result<Option<Val
             app.canvas_dialogs.edit_params.set_paired_or_matched(next);
         }
         "edit.sphericity.geisser_greenhouse" => {
-            app.canvas_dialogs.edit_params.toggle_geisser_greenhouse_for_doc(app.session.document()).map_err(disabled_err)?;
+            app.shell.canvas_dialogs.edit_params.toggle_geisser_greenhouse_for_doc(app.session.document()).map_err(disabled_err)?;
         }
         "edit.anova.lognormal" => {
             let src = ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());

@@ -100,7 +100,7 @@ pub struct CurveBookNativeApp {
     pending_device_lost: Option<Arc<curvebook_platform::sync::Mutex<Option<String>>>>,
     gpu_startup_sentinel: Option<Arc<gpu_startup::GpuStartupSentinel>>,
     interactive_graphics_dialogs: bool,
-    pending_os_open_files: crate::mac_menu::OsOpenFileQueue,
+    pending_os_open_files: crate::os_open_file::OsOpenFileQueue,
     #[cfg(target_os = "macos")]
     mac_menu_host: crate::mac_menu::MacNativeMenuHost,
     #[cfg(target_os = "macos")]
@@ -209,7 +209,7 @@ impl CurveBookNativeApp {
             pending_device_lost: None,
             gpu_startup_sentinel: None,
             interactive_graphics_dialogs: false,
-            pending_os_open_files: crate::mac_menu::OsOpenFileQueue::new(),
+            pending_os_open_files: crate::os_open_file::OsOpenFileQueue::new(),
             #[cfg(target_os = "macos")]
             mac_menu_host: crate::mac_menu::MacNativeMenuHost::new(),
             #[cfg(target_os = "macos")]
@@ -295,7 +295,7 @@ impl CurveBookNativeApp {
     /// Drain any queued cold-launch or warm-launch OS open-file paths and route them against the
     /// active desktop window without silently discarding unsaved edits (`R30.4` / `CB-183`).
     pub fn drain_os_open_files(&mut self, ctx: Option<&egui::Context>) -> bool {
-        let global_paths = crate::mac_menu::drain_pending_os_open_files();
+        let global_paths = crate::os_open_file::drain_pending_os_open_files();
         if !global_paths.is_empty() {
             self.pending_os_open_files.enqueue_paths(global_paths);
         }
@@ -610,7 +610,9 @@ impl CurveBookNativeApp {
 
     /// Run shutdown cleanup, signal any attached live-control server to stop, and close all windows.
     pub fn finish_exit(&mut self) {
-        crate::mac_menu::clear_os_open_file_repaint_ctx();
+        crate::os_open_file::clear_os_open_file_repaint_ctx();
+        #[cfg(target_os = "macos")]
+        crate::mac_menu::clear_egui_repaint_event_handler();
         self.drain_pending_control_on_exit();
         if let Some(cleanup) = self.on_exit_cleanup.take()
             && let Err(err) = cleanup(&mut self.runtime)

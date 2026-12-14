@@ -996,7 +996,14 @@ fn modal_footers_follow_cancel_secondary_primary_order_and_render_cleanly() -> T
             &["welcome.clone_modal.close", "welcome.clone_modal.apply"],
         ),
         ("ManageVariables", None, &["dialog.manage_variables"]),
-        ("Preferences", Some(|a| a.egui_views.app_modals.open_preferences(&a.shortcuts.clone(), None)), &["modal.cancel", "modal.ok"]),
+        (
+            "Preferences",
+            Some(|a| {
+                let shortcuts = a.shortcuts.clone();
+                a.egui_views.app_modals.open_preferences(&shortcuts, None);
+            }),
+            &["modal.cancel", "modal.ok"],
+        ),
         (
             "ExportFigure",
             Some(|a| a.canvas_dialogs.active_dialog = ActiveDialog::ExportFigure { sheet_id: SheetId::from("gs-xy") }),
@@ -2609,17 +2616,36 @@ fn r1_s10_09_a_non_utf8_line_returns_error_without_disconnecting() -> TestRes {
 
 #[test]
 fn r1_s10_09_a_oversized_frame_emits_error_before_closing() -> TestRes {
+    use curvebook_ui_egui::control_io::MAX_PRE_AUTH_CONTROL_LINE_BYTES;
+
     let mut app = UiApp::default();
     let auth = err_s(ControlAuth::from_token("audit-r1-s10-09-token"))?;
-    let mut oversized = vec![b'a'; MAX_CONTROL_LINE_BYTES + 16];
-    oversized.push(b'\n');
+
+    // Pre-auth frames are capped at MAX_PRE_AUTH_CONTROL_LINE_BYTES.
+    let mut pre_auth_oversized = vec![b'a'; MAX_PRE_AUTH_CONTROL_LINE_BYTES + 16];
+    pre_auth_oversized.push(b'\n');
     let mut out = Vec::new();
-    let err = serve_control_stream(&mut app, &mut Cursor::new(oversized), &mut out, &auth).err().ok_or("expected InvalidData")?;
+    let err = serve_control_stream(&mut app, &mut Cursor::new(pre_auth_oversized), &mut out, &auth).err().ok_or("expected InvalidData")?;
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     let text = err_s(String::from_utf8(out))?;
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 1);
     let reply: Value = err_s(serde_json::from_str(lines[0]))?;
+    let pre_max_text = MAX_PRE_AUTH_CONTROL_LINE_BYTES.to_string();
+    assert!(reply["ok"] == json!(false) && reply["error"].as_str().is_some_and(|m| m.contains("exceeds") && m.contains(&pre_max_text)));
+
+    // Post-auth frames are capped at MAX_CONTROL_LINE_BYTES.
+    let mut post_auth_oversized = br#"{"id":0,"method":"auth","params":{"token":"audit-r1-s10-09-token"}}"#.to_vec();
+    post_auth_oversized.push(b'\n');
+    post_auth_oversized.resize(post_auth_oversized.len() + MAX_CONTROL_LINE_BYTES + 16, b'a');
+    post_auth_oversized.push(b'\n');
+    let mut out = Vec::new();
+    let err = serve_control_stream(&mut app, &mut Cursor::new(post_auth_oversized), &mut out, &auth).err().ok_or("expected InvalidData")?;
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    let text = err_s(String::from_utf8(out))?;
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2);
+    let reply: Value = err_s(serde_json::from_str(lines[1]))?;
     let max_text = MAX_CONTROL_LINE_BYTES.to_string();
     assert!(reply["ok"] == json!(false) && reply["error"].as_str().is_some_and(|m| m.contains("exceeds") && m.contains(&max_text)));
     Ok(())

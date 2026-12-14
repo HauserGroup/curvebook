@@ -1057,53 +1057,45 @@ impl DesktopHostRuntime {
         self.export_all_tables_to_dir(window_id, batch, Some(policy))
     }
 
+    pub(super) fn copy_window_preferences(dst: &mut UiApp, src: &UiApp) {
+        if dst.locale != src.locale {
+            let _ = dst.set_locale(normalize_beta_gui_locale(&src.locale));
+        }
+        if dst.theme.mode != src.theme.mode {
+            dst.set_theme_mode(src.theme.mode);
+        }
+        if (dst.ui_scale() - src.ui_scale()).abs() > 0.001 {
+            let _ = dst.set_ui_scale(src.ui_scale());
+        }
+        if dst.shortcuts != src.shortcuts {
+            dst.shortcuts = src.shortcuts.clone();
+        }
+        if dst.saved_descriptive_default() != src.saved_descriptive_default() {
+            dst.set_saved_descriptive_default(src.saved_descriptive_default().cloned());
+        }
+        if dst.saved_export_figure_default() != src.saved_export_figure_default() {
+            dst.set_saved_export_figure_default(src.saved_export_figure_default().cloned());
+        }
+        if dst.workspace_layout_preferences().fingerprint() != src.workspace_layout_preferences().fingerprint() {
+            dst.apply_workspace_layout_preferences(src.workspace_layout_preferences());
+        }
+        if dst.recent_items() != src.recent_items() {
+            dst.set_recent_items(src.recent_items().clone());
+        }
+        if dst.compact_toolbar != src.compact_toolbar {
+            dst.compact_toolbar = src.compact_toolbar;
+        }
+    }
+
     pub(super) fn sync_preferences_from_window(&mut self, source_id: DesktopWindowId) {
-        let Some((locale, theme_mode, ui_scale, shortcuts, desc_default, workspace_layout, recent_items, compact_toolbar)) =
-            self.windows.get(&source_id).map(|w| {
-                (
-                    w.app.locale.clone(),
-                    w.app.theme.mode,
-                    w.app.ui_scale(),
-                    w.app.shortcuts.clone(),
-                    w.app.saved_descriptive_default().cloned(),
-                    w.app.workspace_layout_preferences(),
-                    w.app.recent_items().clone(),
-                    w.app.compact_toolbar,
-                )
-            })
-        else {
+        let Some(source) = self.windows.remove(&source_id) else {
             return;
         };
-        for (&win_id, win) in &mut self.windows {
-            if win_id == source_id {
-                continue;
-            }
-            if win.app.locale != locale {
-                let _ = win.app.set_locale(normalize_beta_gui_locale(&locale));
-            }
-            if win.app.theme.mode != theme_mode {
-                win.app.set_theme_mode(theme_mode);
-            }
-            if (win.app.ui_scale() - ui_scale).abs() > 0.001 {
-                let _ = win.app.set_ui_scale(ui_scale);
-            }
-            if win.app.shortcuts != shortcuts {
-                win.app.shortcuts = shortcuts.clone();
-            }
-            if win.app.saved_descriptive_default() != desc_default.as_ref() {
-                win.app.set_saved_descriptive_default(desc_default.clone());
-            }
-            if win.app.workspace_layout_preferences().fingerprint() != workspace_layout.fingerprint() {
-                win.app.apply_workspace_layout_preferences(workspace_layout);
-            }
-            if win.app.recent_items() != &recent_items {
-                win.app.set_recent_items(recent_items.clone());
-            }
-            if win.app.compact_toolbar != compact_toolbar {
-                win.app.compact_toolbar = compact_toolbar;
-            }
+        for win in self.windows.values_mut() {
+            Self::copy_window_preferences(&mut win.app, &source.app);
             win.app.sync_views();
         }
+        self.windows.insert(source_id, source);
     }
 
     pub(super) fn persist_window_preferences(&mut self, window_id: DesktopWindowId) {

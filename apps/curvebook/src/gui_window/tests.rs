@@ -1789,12 +1789,12 @@ fn os_open_file_macos_delegate_seam_drains_through_step_logic() -> Result<(), St
     let mut app = CurveBookNativeApp::new(rt, win_id, None);
     let ctx = egui::Context::default();
 
-    crate::mac_menu::install_os_open_file_repaint_ctx(ctx.clone());
+    crate::os_open_file::install_os_open_file_repaint_ctx(ctx.clone());
     let file_url = format!("file://{}", proj.to_string_lossy());
-    assert_eq!(crate::mac_menu::handle_macos_delegate_open_urls([file_url.as_str()]), 1);
+    assert_eq!(crate::os_open_file::handle_macos_delegate_open_urls([file_url.as_str()]), 1);
 
     app.step_logic(&ctx);
-    crate::mac_menu::clear_os_open_file_repaint_ctx();
+    crate::os_open_file::clear_os_open_file_repaint_ctx();
 
     assert!(app.runtime().window(win_id)?.app().document().data_sheet(&SheetId::new("ds-finder")).is_some());
     assert_eq!(app.runtime().window_count(), 1);

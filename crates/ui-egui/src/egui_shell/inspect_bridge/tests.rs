@@ -54,7 +54,7 @@ fn m2_inspect_canvas_points_have_bounds_immediately_and_after_sheet_switch() -> 
 #[test]
 fn m2_inspect_scope_tabs_includes_modal_tabs() -> Result<(), String> {
     let mut app = build_xy_app_with_graphs()?;
-    app.egui_views.app_modals.open_preferences(&app.shortcuts, None);
+    app.shell.egui_views.app_modals.open_preferences(&app.shell.shortcuts, None);
     let metrics = ViewportMetrics::default();
 
     let snap_all = inspect_live_egui_snapshot(&app, metrics, Some("all"), true);

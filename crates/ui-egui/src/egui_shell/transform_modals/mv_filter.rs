@@ -3,7 +3,7 @@
 use curvebook_doc::{AnalysisKind, AnalysisSpec, DerivedColumnFormula, TableKind, TransformAnalysisSpec};
 use curvebook_math::SafeClamp;
 use curvebook_transform::formula::parser::parse_formula;
-use egui::{RichText, Ui};
+use egui::RichText;
 
 use crate::modal_predicates::ControlEnablement;
 
@@ -34,13 +34,12 @@ fn push_select_transform_draft(
     }
 }
 
-pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
+pub(super) fn render_mv_filter_transform_body(form: &mut FormCtx<'_>, cx: &mut TransformModalCtx<'_>) {
     let app = cx.app;
     let ds = cx.ds;
     let from_edit = cx.from_edit;
-    let tokens = cx.tokens;
+    let tokens = form.tokens;
     let state = &mut *cx.state;
-    let meta = &mut *cx.meta;
     let intents = &mut *cx.intents;
     let mut draft_spec = app.canvas_dialogs.edit_params.draft.clone();
     let (mut filter_formula, target_arch, derived) = match draft_spec.as_ref().map(|s| &s.kind) {
@@ -54,38 +53,36 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
         ),
     };
 
-    ui.horizontal_wrapped(|tabs| {
+    form.horizontal_wrapped(|tabs| {
         for (idx, wid, lbl) in [
             (0usize, "edit.tab.transform", "1. Transform"),
             (1, "edit.tab.select_rows", "2. Select Rows"),
             (2, "edit.tab.select_cols", "3. Select Columns"),
             (3, "edit.tab.target_format", "4. Target Format"),
         ] {
-            if modal_pill_with_val(tabs, tokens, meta, wid, "tab", lbl, (state.active_tab == idx, true)) {
+            if modal_pill_with_val(tabs, wid, "tab", lbl, (state.active_tab == idx, true)) {
                 state.active_tab = idx;
             }
         }
     });
-    widgets::divider(ui);
+    widgets::divider(form.ui);
 
     match state.active_tab {
         0 => {
-            ui.label(RichText::new("Derived Variable Formula:").strong().color(tokens.text_primary));
-            ui.horizontal(|row| {
-                row.label("Name:");
+            form.ui.label(RichText::new("Derived Variable Formula:").strong().color(tokens.text_primary));
+            form.horizontal(|row| {
+                row.ui.label("Name:");
                 let _ = modal_text_field(
                     row,
-                    meta,
                     "edit.transform.derived_title",
                     "Derived Name",
                     &mut state.mv_filter.derived_title_draft,
                     Some("Derived1"),
                     110.0,
                 );
-                row.label("Expr:");
+                row.ui.label("Expr:");
                 let _ = modal_text_field(
                     row,
-                    meta,
                     "edit.transform.formula",
                     "Derived Formula",
                     &mut state.mv_filter.formula_draft,
@@ -93,11 +90,11 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
                     210.0,
                 );
                 let can_add = !state.mv_filter.derived_title_draft.trim().is_empty() && !state.mv_filter.formula_draft.trim().is_empty();
-                let add_resp = row.add_enabled(
+                let add_resp = row.ui.add_enabled(
                     can_add,
-                    crate::egui_shell::ui_kit::egui_button(row, "Add Derived", crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+                    crate::egui_shell::ui_kit::egui_button(row.ui, "Add Derived", crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
                 );
-                FormCtx::modal(row, tokens, meta).record_modal(&add_resp, "edit.transform.add_derived", "button", "Add Derived", None, can_add);
+                row.record_modal(&add_resp, "edit.transform.add_derived", "button", "Add Derived", None, can_add);
                 if add_resp.clicked() {
                     let t = state.mv_filter.derived_title_draft.trim().to_owned();
                     let f = state.mv_filter.formula_draft.trim().to_owned();
@@ -121,25 +118,18 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
                 }
             });
             if !derived.is_empty() {
-                ui.add_space(4.0);
+                form.ui.add_space(4.0);
                 for (idx, dcol) in derived.iter().enumerate() {
-                    ui.horizontal(|drow| {
-                        drow.label(
+                    form.horizontal(|drow| {
+                        drow.ui.label(
                             RichText::new(format!("{} = {}", dcol.title, dcol.formula))
                                 .size(tokens.metrics.font_ui_small_pt)
                                 .color(tokens.text_muted),
                         );
                         let (rem, rem_clicked) =
-                            crate::egui_shell::ui_kit::secondary_button(drow, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new("Remove"));
+                            crate::egui_shell::ui_kit::secondary_button(drow.ui, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new("Remove"));
                         if let Some(r) = rem.as_ref() {
-                            FormCtx::modal(drow, tokens, meta).record_modal(
-                                r,
-                                &format!("edit.transform.derived.remove.{idx}"),
-                                "button",
-                                "Remove",
-                                Some(dcol.title.clone()),
-                                true,
-                            );
+                            drow.record_modal(r, &format!("edit.transform.derived.remove.{idx}"), "button", "Remove", Some(dcol.title.clone()), true);
                         }
                         if rem_clicked {
                             if from_edit {
@@ -157,11 +147,10 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
             }
         }
         1 => {
-            ui.label(RichText::new("Conjunctive Row Filter Formula:").strong().color(tokens.text_primary));
-            let fw = (ui.available_width() - 16.0).clamp_or_lo(180.0, 420.0);
+            form.ui.label(RichText::new("Conjunctive Row Filter Formula:").strong().color(tokens.text_primary));
+            let fw = (form.ui.available_width() - 16.0).clamp_or_lo(180.0, 420.0);
             let fr = modal_text_field(
-                ui,
-                meta,
+                form,
                 "edit.transform.filter_formula",
                 "Filter Formula",
                 &mut filter_formula,
@@ -174,7 +163,7 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
                     push_select_transform_draft(&mut draft_spec, &filter_formula, target_arch, derived.clone(), intents);
                 }
             }
-            ui.horizontal(|row| {
+            form.ui.horizontal(|row| {
                 if crate::egui_shell::ui_kit::secondary_button(row, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new("+ Add Predicate Rule"))
                     .1
                 {
@@ -188,19 +177,19 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
             });
             let mut rebuild_synth = false;
             for (idx, pred) in state.mv_filter.filter_rows.iter_mut().enumerate() {
-                ui.horizontal(|prow| {
+                form.horizontal(|prow| {
                     let col_lbl = ds.map_or_else(|| format!("Col{}", pred.left_col + 1), |s| s.title_at(pred.left_col));
-                    if choice_pill(prow, tokens, &col_lbl, false, true).clicked()
+                    if choice_pill(prow.ui, tokens, &col_lbl, false, true).clicked()
                         && let Some(s) = ds
                     {
                         pred.left_col = (pred.left_col + 1) % s.archetype.column_count().max(1);
                     }
                     for op in [">", ">=", "<", "<=", "=="] {
-                        if choice_pill(prow, tokens, op, pred.op == op, true).clicked() {
+                        if choice_pill(prow.ui, tokens, op, pred.op == op, true).clicked() {
                             pred.op = op.to_owned();
                         }
                     }
-                    if FormCtx::modal(prow, tokens, meta).modal_checkbox(
+                    if prow.modal_checkbox(
                         &format!("edit.transform.mv_filter.row.{idx}.vs_var"),
                         "vs Var",
                         pred.compare_variable,
@@ -208,10 +197,10 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
                     ) {
                         pred.compare_variable = !pred.compare_variable;
                     }
-                    let _ = crate::egui_shell::ui_kit::input_border_scope(prow, tokens, |ui| {
+                    let _ = crate::egui_shell::ui_kit::input_border_scope(prow.ui, tokens, |ui| {
                         ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut pred.right_value_or_col).hint_text("Value").desired_width(90.0))
                     });
-                    if choice_pill(prow, tokens, "Build", false, true).clicked() {
+                    if choice_pill(prow.ui, tokens, "Build", false, true).clicked() {
                         rebuild_synth = true;
                     }
                 });
@@ -237,7 +226,7 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
             }
         }
         2 => {
-            ui.label(RichText::new("Selected Data Columns:").strong().color(tokens.text_primary));
+            form.ui.label(RichText::new("Selected Data Columns:").strong().color(tokens.text_primary));
             if let Some(s) = ds {
                 let all_cols: Vec<usize> = (0..s.archetype.column_count()).collect();
                 let mut selected = if from_edit {
@@ -248,11 +237,11 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
                 } else {
                     state.standalone_selected_cols.clone()
                 };
-                ui.horizontal_wrapped(|row| {
+                form.horizontal_wrapped(|row| {
                     for c in 0..s.archetype.column_count() {
                         let active = selected.contains(&c);
                         let cname = s.title_at(c);
-                        if modal_pill_with_val(row, tokens, meta, &format!("edit.transform.col.{c}"), "checkbox", &cname, (active, true)) {
+                        if modal_pill_with_val(row, &format!("edit.transform.col.{c}"), "checkbox", &cname, (active, true)) {
                             toggle_col_nonempty(&mut selected, c);
                             state.standalone_selected_cols = selected.clone();
                             if from_edit && let Some(spec) = draft_spec.as_mut() {
@@ -265,11 +254,7 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
             }
         }
         _ => {
-            render_target_archetype_selector(
-                ui,
-                TargetArchetypePickerCtx { tokens, meta, state, from_edit, draft_spec: &mut draft_spec, intents },
-                target_arch,
-            );
+            render_target_archetype_selector(form, TargetArchetypePickerCtx { state, from_edit, draft_spec: &mut draft_spec, intents }, target_arch);
         }
     }
     state.validation_error = validate_mv_formulas(&state.mv_filter.formula_draft, &filter_formula);

@@ -573,15 +573,18 @@ fn aud_07_09_and_10_13_15_17_18_22_31_43_44_and_13_16_17_graph_and_app_modals() 
         serde_json::from_str(&handle_control_line(&mut bapp, r#"{"id":1,"method":"ui.formatPoints.open","params":{"sheet_id":"g-a"}}"#))?;
     assert_eq!(r_open["result"]["selected_count"], json!(0));
     bapp.brush_from_grid_cell(&SheetId::new("ds-a"), GridCellCoord::new(1, 0, 0));
-    bapp.canvas_dialogs.open_format_selected_points_with_subcols(&bapp.document().clone(), &SheetId::new("g-a"), Vec::new());
+    let __doc_snap = bapp.document().clone();
+    bapp.canvas_dialogs.open_format_selected_points_with_subcols(&__doc_snap, &SheetId::new("g-a"), Vec::new());
     bapp.canvas_dialogs.format_points.hidden = Some(true);
     assert!(commit_active_modal_dialog(&mut bapp, |_, _| Ok(Default::default()))?.handled);
     assert!(!bapp.document().graph_sheet(&SheetId::new("g-a")).ok_or("g-a")?.spec.point_overrides.is_empty());
 
     // 2. AUD-10-15/44/17/18/22/43: Preferences shortcut capture, About/Feedback clipboard, REML compare_against_control, Manage Variables 64-undo + staging + frozen, ImportProjectMode & ExportFigure EMF failure/success.
     let mut ap = UiApp::new();
-    ap.egui_views.app_modals.open_preferences(&ap.shortcuts, Some(PreferencesCategory::KeyboardShortcuts));
-    ap.egui_views.app_modals.preferences.selected_shortcut_command = Some(ap.shortcuts.bindings().next().unwrap().command_id.clone());
+    let __shortcuts_snap = ap.shortcuts.clone();
+    ap.egui_views.app_modals.open_preferences(&__shortcuts_snap, Some(PreferencesCategory::KeyboardShortcuts));
+    let __first_cmd = ap.shortcuts.bindings().next().unwrap().command_id.clone();
+    ap.egui_views.app_modals.preferences.selected_shortcut_command = Some(__first_cmd);
     ap.egui_views.app_modals.preferences.shortcut_capture_armed = true;
     let mut dp = make_commit_driver(ap);
     dp.press_egui_key(egui::Key::K, egui::Modifiers::COMMAND);
@@ -609,7 +612,8 @@ fn aud_07_09_and_10_13_15_17_18_22_31_43_44_and_13_16_17_graph_and_app_modals() 
             .as_str()
             .ok_or("id")?,
     );
-    assert!(aav.canvas_dialogs.open_edit_parameters(&aav.document().clone(), &avid));
+    let __doc_snap = aav.document().clone();
+    assert!(aav.canvas_dialogs.open_edit_parameters(&__doc_snap, &avid));
     if let Some(d) = aav.canvas_dialogs.edit_params.draft.as_mut()
         && let AnalysisKind::OneWayAnova(a) = &mut d.kind
     {
@@ -3369,7 +3373,8 @@ fn r2_s10_05_06_07_08_inspect_predicates_and_format_graph() -> TestRes {
     let mut d = app.document().clone();
     d.add_result_sheet(rs).map_err(|e| e.to_string())?;
     app = UiApp::from_session(curvebook_engine::Session::from_document(d));
-    app.canvas_dialogs.open_edit_parameters(&app.document().clone(), &rs_id);
+    let __doc_snap = app.document().clone();
+    app.canvas_dialogs.open_edit_parameters(&__doc_snap, &rs_id);
     app.canvas_dialogs.edit_params.assume_gaussian = false;
     ensure(
         !evaluate_dialog_widget(&app.canvas_dialogs, app.document(), "edit.post_hoc.dunnett").enabled
