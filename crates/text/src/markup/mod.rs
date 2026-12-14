@@ -14,7 +14,7 @@ pub use equation::{EquationSegment, parse_equation_segments, unwrap_outer_math_d
 pub use parser::{
     TexDelimiter, extract_braced, extract_braced_opt_ws, match_balanced_math_delimiters, parse_hex_rgba8, parse_markup, parse_tex_delimiter_token,
 };
-pub use textbox::{TextBoxAlign, TextBoxStylePatch, apply_text_box_style_patch, parse_text_box_directives};
+pub use textbox::{TextBoxAlign, TextBoxStylePatch, apply_text_box_style_patch, parse_explicit_text_align, parse_text_box_directives};
 
 use curvebook_palette::Rgba8;
 use serde::{Deserialize, Serialize};
@@ -60,8 +60,8 @@ pub(super) const fn clamp_finite(value: f64, lo: f64, hi: f64) -> f64 {
     }
 }
 
-/// like `CO<sub>2</sub>` or C0/C1 control characters) into clean plain text suitable for SVG
-/// `<title>` and PDF `/Title` metadata.
+/// Strip text-box directives, rich-text markup tags (like `CO<sub>2</sub>`), and C0/C1 control
+/// characters into clean plain text suitable for SVG `<title>` and PDF `/Title` metadata.
 #[must_use]
 pub fn sanitize_metadata_text(raw: &str) -> String {
     let (_, _, inner) = parse_text_box_directives(raw);
@@ -153,7 +153,8 @@ impl RichText {
     }
 }
 
-/// receive an explicit non-destructive visual cue. Resolution is single-pass so cyclic or
+/// Expand `{{token}}` template hooks using `resolver`; unresolved or empty tokens are preserved
+/// so they receive an explicit non-destructive visual cue. Resolution is single-pass so cyclic or
 /// nested `{{...}}` values returned by `resolver` never trigger recursive re-expansion.
 #[must_use]
 pub fn expand_template_hooks<F>(template: &str, mut resolver: F) -> String

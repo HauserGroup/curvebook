@@ -1,6 +1,5 @@
 //! Power & sample-size specifications.
 
-use crate::TableKind;
 use crate::error::DocError;
 use crate::ids::SheetId;
 
@@ -463,7 +462,7 @@ impl PowerAnalysisSpec {
     /// Validate domain constraints that apply to every persisted [`PowerAnalysisSpec`],
     /// including unconfigured draft specifications (`PowerAnalysisSpec::default()`).
     pub fn validate_domain(&self) -> Result<(), DocError> {
-        let invalid = |reason: &'static str| DocError::InvalidCellValue { archetype: TableKind::Column, row: 0, col: 0, reason };
+        let invalid = |reason: &'static str| DocError::InvalidAnalysisSpec { reason };
         if let Some(reason) = self.first_non_finite_float() {
             return Err(invalid(reason));
         }
@@ -576,7 +575,7 @@ impl PowerAnalysisSpec {
     /// sample sizes, allocation ratio, tail compatibility, and solver readiness).
     pub fn validate(&self) -> Result<(), DocError> {
         self.validate_domain()?;
-        let invalid = |reason: &'static str| DocError::InvalidCellValue { archetype: TableKind::Column, row: 0, col: 0, reason };
+        let invalid = |reason: &'static str| DocError::InvalidAnalysisSpec { reason };
         if self.solve_target != PowerSolveTarget::Power && self.target_power.is_none() {
             return Err(invalid("power.target_power is required when solving SampleSize or DetectableEffect"));
         }

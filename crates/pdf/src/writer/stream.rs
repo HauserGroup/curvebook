@@ -866,48 +866,37 @@ impl TextOutlineTransform {
     }
 }
 
-fn write_fill_color(dst: &mut String, color: Rgba8, space: PdfColorSpace) {
+fn write_pdf_color(dst: &mut String, color: Rgba8, space: PdfColorSpace, is_stroke: bool) {
     match space {
         PdfColorSpace::Srgb => {
             let r = norm_zero(f64::from(color.r) / 255.0);
             let g = norm_zero(f64::from(color.g) / 255.0);
             let b = norm_zero(f64::from(color.b) / 255.0);
-            let _ = write!(dst, "{r:.3} {g:.3} {b:.3} rg");
+            let op = if is_stroke { "RG" } else { "rg" };
+            let _ = write!(dst, "{r:.3} {g:.3} {b:.3} {op}");
         }
         PdfColorSpace::Grayscale => {
             let r = f64::from(color.r) / 255.0;
             let g = f64::from(color.g) / 255.0;
             let b = f64::from(color.b) / 255.0;
             let luma = norm_zero((0.2126 * r + 0.7152 * g + 0.0722 * b).clamp_or_lo(0.0, 1.0));
-            let _ = write!(dst, "{luma:.3} g");
+            let op = if is_stroke { "G" } else { "g" };
+            let _ = write!(dst, "{luma:.3} {op}");
         }
         PdfColorSpace::Cmyk => {
             let cmyk = color.to_cmyk();
-            let _ = write!(dst, "{:.3} {:.3} {:.3} {:.3} k", norm_zero(cmyk.c), norm_zero(cmyk.m), norm_zero(cmyk.y), norm_zero(cmyk.k));
+            let op = if is_stroke { "K" } else { "k" };
+            let _ = write!(dst, "{:.3} {:.3} {:.3} {:.3} {op}", norm_zero(cmyk.c), norm_zero(cmyk.m), norm_zero(cmyk.y), norm_zero(cmyk.k));
         }
     }
 }
 
+fn write_fill_color(dst: &mut String, color: Rgba8, space: PdfColorSpace) {
+    write_pdf_color(dst, color, space, false);
+}
+
 fn write_stroke_color(dst: &mut String, color: Rgba8, space: PdfColorSpace) {
-    match space {
-        PdfColorSpace::Srgb => {
-            let r = norm_zero(f64::from(color.r) / 255.0);
-            let g = norm_zero(f64::from(color.g) / 255.0);
-            let b = norm_zero(f64::from(color.b) / 255.0);
-            let _ = write!(dst, "{r:.3} {g:.3} {b:.3} RG");
-        }
-        PdfColorSpace::Grayscale => {
-            let r = f64::from(color.r) / 255.0;
-            let g = f64::from(color.g) / 255.0;
-            let b = f64::from(color.b) / 255.0;
-            let luma = norm_zero((0.2126 * r + 0.7152 * g + 0.0722 * b).clamp_or_lo(0.0, 1.0));
-            let _ = write!(dst, "{luma:.3} G");
-        }
-        PdfColorSpace::Cmyk => {
-            let cmyk = color.to_cmyk();
-            let _ = write!(dst, "{:.3} {:.3} {:.3} {:.3} K", norm_zero(cmyk.c), norm_zero(cmyk.m), norm_zero(cmyk.y), norm_zero(cmyk.k));
-        }
-    }
+    write_pdf_color(dst, color, space, true);
 }
 
 fn validate_clip_rect(rect: RectPt, page_h: f64, label: &str) -> Result<[f64; 4], PdfError> {

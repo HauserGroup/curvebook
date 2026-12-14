@@ -61,8 +61,43 @@ macro_rules! impl_meta_methods {
 }
 
 pub mod curves;
+mod formulas;
 pub mod nist;
 pub mod pharma;
+
+/// Canonical DSL template and display formula metadata for a built-in equation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltinEquationFormula {
+    /// Executable CurveBook equation DSL body (`Y = ...` or implicit equation).
+    pub dsl_body: String,
+    /// Optional `[Transforms]` DSL lines for derived scalars (e.g. `EC50 = 10^LogEC50`).
+    pub dsl_transforms: Option<&'static str>,
+    /// Optional curated plain-text single-line display formula (falls back to `dsl_body` when `None`).
+    pub display_plain: Option<&'static str>,
+    /// Optional curated LaTeX display formula.
+    pub display_tex: Option<&'static str>,
+}
+
+impl BuiltinEquationFormula {
+    /// Return the curated plain-text display formula, or `dsl_body` when no override is set.
+    #[must_use]
+    pub fn plain_formula(&self) -> &str {
+        self.display_plain.unwrap_or(&self.dsl_body)
+    }
+
+    /// Return `(plain, latex)` display formulas when a curated LaTeX representation is available.
+    #[must_use]
+    pub fn display_pair(&self) -> Option<(String, String)> {
+        let tex = self.display_tex?;
+        Some((self.plain_formula().to_owned(), tex.to_owned()))
+    }
+}
+
+/// Look up the canonical DSL template and display formula metadata for a built-in equation ID.
+#[must_use]
+pub fn builtin_equation_formula(equation_id: &str) -> Option<BuiltinEquationFormula> {
+    formulas::builtin_equation_formula_impl(equation_id)
+}
 
 use crate::types::{DataPoint, DerivedScalar, EquationCategory};
 use curvebook_doc::{ParameterRule, RelationalConstraint};

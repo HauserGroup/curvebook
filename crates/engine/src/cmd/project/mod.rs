@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{ProjectDocument, SheetId};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::cmd::CommandSpec;
-use crate::{EngineError, ExternalPathPolicy, dag};
+use crate::{CommandOutcome, EngineError, ExternalPathPolicy, dag};
 
 mod checkpoint;
 mod export;
@@ -56,6 +56,25 @@ impl RecalcSummary {
         let ids: Vec<&str> = self.failed_result_sheets.iter().map(|f| f.sheet_id.as_str()).collect();
         Some(format!(" with {} failed result sheet(s): {}", self.failed_result_sheets.len(), ids.join(", ")))
     }
+
+    /// Attach recalculation counts, failed result sheets, failure note, and link warnings
+    /// onto a `CommandOutcome` (preserving any existing warnings).
+    pub fn attach_to_outcome(&self, outcome: &mut CommandOutcome, link_warnings: Vec<String>) {
+        if let Some(first) = self.failed_result_sheets.first() {
+            let ids: Vec<&str> = self.failed_result_sheets.iter().map(|f| f.sheet_id.as_str()).collect();
+            outcome.warnings.push(format!("dependent result sheet(s) failed ({}): {}: {}", ids.join(", "), first.code, first.message));
+            if let Some(note) = self.failure_note() {
+                outcome.message.push_str(&note);
+            }
+        }
+        outcome.warnings.extend(link_warnings);
+        if let Some(obj) = outcome.payload.as_object_mut() {
+            obj.entry(String::from("recalculated_sheets")).or_insert_with(|| json!(self.recalculated_sheets));
+            obj.entry(String::from("refreshed_links")).or_insert_with(|| json!(self.refreshed_links));
+            obj.insert(String::from("failed_count"), json!(self.failed_result_sheets.len()));
+            obj.insert(String::from("failed_result_sheets"), json!(self.failed_json()));
+        }
+    }
 }
 
 /// Refresh internal/external linked regions and run full DAG recalculation under an explicit policy
@@ -90,20 +109,6 @@ pub(super) fn recalculate_dirty_with_links_and_warnings(
     let link_warnings = report.warning_messages();
     let failed_result_sheets = dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
     Ok((RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets }, link_warnings))
-}
-
-/// Incrementally recalculate the dirty transitive closure of `dirty_seeds` (plus any pending
-/// `ResultStatus::Dirty` sheets) and refresh internal links without recomputing unrelated branches.
-///
-/// External links are refreshed only when an explicit [`dag::ExternalLinkRefreshContext`] is provided (`AUD-02-18`).
-pub(super) fn recalculate_dirty_with_links(
-    doc: &mut ProjectDocument,
-    dirty_seeds: &[SheetId],
-    external_links: Option<dag::ExternalLinkRefreshContext<'_>>,
-    cancelled: Option<&AtomicBool>,
-) -> Result<RecalcSummary, EngineError> {
-    let (summary, _) = recalculate_dirty_with_links_and_warnings(doc, dirty_seeds, external_links, cancelled)?;
-    Ok(summary)
 }
 
 /// Registered command specifications for the `project` group.

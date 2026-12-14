@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
-    AnalysisKind, CellCoord, CellValue, DataSheet, LevelOrderKind, LevelOrderSpec, MultipleVariablesTable, ProjectDocument, ResultSheet,
-    SheetCellRange, SheetId, SurvivalAnalysisSpec, TableArchetype, TransformAnalysisSpec, VariableColumn, VariableRole, VariableSource,
-    validate_project_cells, validate_title,
+    AnalysisKind, CellCoord, DataSheet, LevelOrderKind, LevelOrderSpec, MultipleVariablesTable, ProjectDocument, ResultSheet, SheetCellRange,
+    SheetId, SurvivalAnalysisSpec, TableArchetype, TransformAnalysisSpec, VariableColumn, VariableRole, VariableSource, validate_project_cells,
+    validate_title,
 };
 use curvebook_transform::{evaluate_data_sheet_calculated_variables_cancellable, unlink_calculated_variable, validate_no_formula_cycle};
 use schemars::JsonSchema;
@@ -19,7 +19,9 @@ use super::titles::{
     collect_downstream_mv_formulas, collect_downstream_mv_role_names, propagate_mv_variable_renames, validate_mv_title_edits_no_formula_collision,
 };
 use crate::cmd::Ctx;
-use crate::cmd::helpers::{bad_input, ensure_sheet_not_frozen, parse_sheet_id, require_data_sheet, require_unfrozen_data_sheet_mut};
+use crate::cmd::helpers::{
+    bad_input, ensure_sheet_not_frozen, parse_sheet_id, require_data_sheet, require_unfrozen_data_sheet_mut, resolve_info_sheet_for_data_sheet,
+};
 use crate::{CommandOutcome, EngineError, ErrorCode};
 
 fn resolve_mv_variable_index(mv: &MultipleVariablesTable, col_ref: Option<&ColRef>, fallback_title: Option<&str>) -> Result<usize, EngineError> {
@@ -184,14 +186,9 @@ pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Re
                 let var = mv.variables.get_mut(col_idx).ok_or_else(|| bad_input(format!("variable column {col_idx} out of range")))?;
                 let mut observed: Vec<String> = Vec::new();
                 for cell in &var.cells {
-                    let token = match &cell.value {
-                        CellValue::Text(s) => {
-                            let t = s.trim();
-                            (!t.is_empty()).then(|| t.to_string())
-                        }
-                        CellValue::Number(v) if v.is_finite() => Some(v.to_string()),
-                        _ => None,
-                    };
+                    // The canonical tokenizer `recode_levels` uses, so `-0.0` and `0.0` are the same level
+                    // for cells and formula literals alike (`CB-1120`).
+                    let token = cell.value.categorical_token().map(std::borrow::Cow::into_owned);
                     if let Some(tok) = token
                         && !observed.iter().any(|existing| existing == &tok)
                     {
@@ -497,7 +494,7 @@ pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVa
 
     let (id, col_idx, recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
         let other_cells = doc.total_allocated_cells()?.saturating_sub(doc.data_sheet(id).map_or(0, |d| d.archetype.allocated_cell_slots()));
-        let info_snapshot = doc.data_sheet(id).and_then(|ds| ds.info_sheet_id.as_ref()).and_then(|iid| doc.info_sheet(iid)).cloned();
+        let info_snapshot = doc.data_sheet(id).and_then(|ds| resolve_info_sheet_for_data_sheet(doc, ds)).cloned();
         let (resolved_col_idx, created_new, row_count, cur_slots, old_titles) = {
             let ds = require_unfrozen_data_sheet_mut(doc, id)?;
             let cur_slots = ds.archetype.allocated_cell_slots();
@@ -656,7 +653,7 @@ pub(crate) fn exec_unlink_calculated_variable(ctx: &mut Ctx<'_>, p: UnlinkCalcul
 
     let cancelled = ctx.cancelled;
     let (id, (col_idx, col_title, previous_formula, final_role), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
-        let info_snapshot = doc.data_sheet(id).and_then(|ds| ds.info_sheet_id.as_ref()).and_then(|iid| doc.info_sheet(iid)).cloned();
+        let info_snapshot = doc.data_sheet(id).and_then(|ds| resolve_info_sheet_for_data_sheet(doc, ds)).cloned();
         let ds = require_unfrozen_data_sheet_mut(doc, id)?;
         let col_idx = {
             let TableArchetype::MultipleVariables(ref mv) = ds.archetype else {

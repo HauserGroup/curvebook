@@ -233,7 +233,7 @@ pub fn build_example_session(id: ExampleProjectId) -> Result<Session, EngineErro
 /// # Errors
 /// Returns [`EngineError`] if any underlying engine command fails.
 pub fn build_example_session_with_mode(id: ExampleProjectId, mode: ExampleOpenMode) -> Result<Session, EngineError> {
-    let mut session = Session::new();
+    let mut session = Session::new_without_undo();
     match id {
         ExampleProjectId::DoseResponse4pl => {
             seed_dose_response_4pl(&mut session)?;
@@ -307,7 +307,7 @@ pub fn build_example_session_with_mode(id: ExampleProjectId, mode: ExampleOpenMo
         ExampleOpenMode::StarterData => " (Starter Data)",
         ExampleOpenMode::CompleteProject => " (Example)",
     };
-    let mut doc = session.document().clone();
+    let mut doc = session.into_document();
     doc.title = format!("{base_title}{suffix}");
     Ok(Session::from_document(doc))
 }

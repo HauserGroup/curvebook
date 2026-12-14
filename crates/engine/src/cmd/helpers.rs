@@ -1,11 +1,11 @@
 //! Shared sheet lookup, table geometry, color, base64, and export helpers for engine commands.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashSet;
 
 use curvebook_chart::ChartScene;
 use curvebook_doc::{
-    AnalysisSpec, DataSetColumn, DataSheet, GraphSheet, GraphSpec, InfoSheet, LayoutSheet, LayoutSpec, ProjectDocument, ResultCell, ResultSheet,
-    ResultTab, SheetId, SubcolumnMode, TableArchetype, TableKind, VariableRole, validate_title,
+    DataSetColumn, DataSheet, GraphSheet, InfoSheet, LayoutSheet, ProjectDocument, ResultCell, ResultSheet, ResultTab, SheetId, SubcolumnMode,
+    TableArchetype, TableKind, VariableRole, validate_title,
 };
 use curvebook_format::MAX_ARCHIVE_FILE_BYTES;
 use curvebook_palette::Rgba8;
@@ -245,6 +245,12 @@ pub fn require_info_sheet<'a>(doc: &'a ProjectDocument, id: &SheetId) -> Result<
 /// Returns [`EngineError`] if no info sheet has `id`.
 pub fn require_info_sheet_mut<'a>(doc: &'a mut ProjectDocument, id: &SheetId) -> Result<&'a mut InfoSheet, EngineError> {
     doc.info_sheet_mut(id).ok_or_else(|| not_found_sheet_err("info sheet", id))
+}
+
+/// Resolve the paired [`InfoSheet`] for a [`DataSheet`], if `ds.info_sheet_id` points to one in `doc`.
+#[must_use]
+pub fn resolve_info_sheet_for_data_sheet<'a>(doc: &'a ProjectDocument, ds: &DataSheet) -> Option<&'a InfoSheet> {
+    ds.info_sheet_id.as_ref().and_then(|iid| doc.info_sheet(iid))
 }
 
 /// Resolve either an [`InfoSheet`] ID directly or a [`DataSheet`] ID whose paired `info_sheet_id` exists.
@@ -523,6 +529,94 @@ pub(crate) fn current_utc_timestamp() -> String {
     format!("unix:{secs}")
 }
 
+/// Validate an ISO-8601 UTC/offset timestamp or `unix:<seconds>` token using static per-month
+/// day bounds (`Feb <= 29`, zero hand-rolled leap-year calendar arithmetic).
+#[must_use]
+pub(crate) fn is_valid_iso8601_utc_timestamp(raw: &str) -> bool {
+    if let Some(secs) = raw.strip_prefix("unix:") {
+        return !secs.is_empty() && secs.bytes().all(|b| b.is_ascii_digit());
+    }
+    let bytes = raw.as_bytes();
+    if bytes.len() < 20 {
+        return false;
+    }
+    // Core calendar + time prefix: YYYY-MM-DDTHH:MM:SS (or 't')
+    let [_, _, _, _, b'-', _, _, b'-', _, _, b'T' | b't', _, _, b':', _, _, b':', ..] = bytes else {
+        return false;
+    };
+    let parse_2 = |i: usize| -> Option<u32> {
+        let s = raw.get(i..i + 2)?;
+        if s.bytes().all(|b| b.is_ascii_digit()) { s.parse().ok() } else { None }
+    };
+    let Some(year_str) = raw.get(0..4).filter(|s| s.bytes().all(|b| b.is_ascii_digit())) else {
+        return false;
+    };
+    if year_str.parse::<u32>().is_err() {
+        return false;
+    }
+    let (Some(month), Some(day), Some(hour), Some(min), Some(sec)) = (parse_2(5), parse_2(8), parse_2(11), parse_2(14), parse_2(17)) else {
+        return false;
+    };
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => 29,
+        _ => return false,
+    };
+    if !(1..=max_day).contains(&day) || hour > 23 || min > 59 || sec > 60 {
+        return false;
+    }
+    let Some(mut rest) = raw.get(19..) else {
+        return false;
+    };
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let frac_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+        if frac_len == 0 || frac_len > 9 {
+            return false;
+        }
+        let Some(after_frac) = after_dot.get(frac_len..) else {
+            return false;
+        };
+        rest = after_frac;
+    }
+    if matches!(rest, "Z" | "z") {
+        return true;
+    }
+    if let Some(off) = rest.strip_prefix('+').or_else(|| rest.strip_prefix('-'))
+        && let Some((hh_str, mm_str)) = off.split_once(':')
+        && hh_str.len() == 2
+        && mm_str.len() == 2
+    {
+        let oh = hh_str.bytes().all(|b| b.is_ascii_digit()).then(|| hh_str.parse::<u32>().ok()).flatten();
+        let om = mm_str.bytes().all(|b| b.is_ascii_digit()).then(|| mm_str.parse::<u32>().ok()).flatten();
+        return matches!((oh, om), (Some(h), Some(m)) if h <= 23 && m <= 59);
+    }
+    false
+}
+
+/// Validate an optional caller-supplied UTC timestamp (`unix:<seconds>` or ISO-8601 UTC),
+/// defaulting to [`current_utc_timestamp`] when omitted.
+pub(crate) fn resolve_optional_utc_timestamp(raw: Option<&str>, field_name: &str) -> Result<String, EngineError> {
+    match raw {
+        Some(value) => {
+            let trimmed = value.trim();
+            let pointer = format!("/{field_name}");
+            if trimmed.is_empty() {
+                return Err(bad_input_ptr(&pointer, format!("`{field_name}` cannot be empty")));
+            }
+            validate_title(trimmed)?;
+            if !is_valid_iso8601_utc_timestamp(trimmed) {
+                return Err(bad_input_ptr(
+                    &pointer,
+                    format!("invalid `{field_name}` `{trimmed}`; expected ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) or `unix:<seconds>`"),
+                ));
+            }
+            Ok(trimmed.to_owned())
+        }
+        None => Ok(current_utc_timestamp()),
+    }
+}
+
 fn parse_short_hex(hex: &str, orig: &str) -> Result<Rgba8, EngineError> {
     let nibble = |byte: u8| -> Result<u8, EngineError> {
         let digit =
@@ -547,30 +641,6 @@ fn parse_long_hex(hex: &str, orig: &str) -> Result<Rgba8, EngineError> {
     let b = pair(4)?;
     let a = if hex.len() == 8 { pair(6)? } else { 255 };
     Ok(Rgba8::rgba(r, g, b, a))
-}
-
-/// Remap embedded [`HookSource`] references inside `spec` via `curvebook_doc::remap_analysis_kind_references`.
-pub(super) fn remap_analysis_hooks(spec: &mut AnalysisSpec, id_map: &HashMap<SheetId, SheetId>) {
-    if id_map.is_empty() {
-        return;
-    }
-    let btree: BTreeMap<SheetId, SheetId> = id_map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    curvebook_doc::remap_analysis_kind_references(&mut spec.kind, &btree);
-}
-
-/// Remap inline template hook tokens (`{{info:...}}`, `{{result:...}}`, `{{scalar:...}}`) inside `text`.
-pub(super) fn remap_inline_hook_tokens(text: &mut String, id_map: &HashMap<SheetId, SheetId>) {
-    if id_map.is_empty() || !text.contains("{{") {
-        return;
-    }
-    let btree: BTreeMap<SheetId, SheetId> = id_map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    curvebook_doc::remap_inline_hook_tokens(text, &btree);
-}
-
-/// Remap all internal sheet IDs and inline template hook tokens inside a [`GraphSpec`].
-pub(super) fn remap_graph_spec_references(spec: &mut GraphSpec, id_map: &HashMap<SheetId, SheetId>) {
-    let btree: BTreeMap<SheetId, SheetId> = id_map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    curvebook_doc::remap_graph_spec_references(spec, &btree);
 }
 
 /// Sanitize ASCII control characters into spaces or drop them for table titles and labels.
@@ -691,12 +761,6 @@ pub(crate) fn apply_result_tab_metadata_to_sheet(sheet: &mut DataSheet, tab: &Re
         curvebook_doc::CellCoord::new(tab_rows.saturating_sub(1), tab_cols.saturating_sub(1), 0),
     );
     apply_result_tab_metadata_to_region(sheet, tab, None, new_range, tab_rows, tab_cols);
-}
-
-/// Remap all internal sheet IDs and inline template hook tokens inside a [`LayoutSpec`].
-pub(super) fn remap_layout_spec_references(spec: &mut LayoutSpec, id_map: &HashMap<SheetId, SheetId>) {
-    let btree: BTreeMap<SheetId, SheetId> = id_map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    curvebook_doc::remap_layout_spec_references(spec, &btree);
 }
 
 /// Ensure `data_id` is listed in `info_id.linked_data_sheets` without duplicating entries.

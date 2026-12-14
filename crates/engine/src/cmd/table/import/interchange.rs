@@ -18,7 +18,7 @@ use super::super::{ColumnEqualsFilterSchema, parse_table_kind};
 use crate::cmd::Ctx;
 use crate::cmd::helpers::{decode_base64, parse_subcolumn_mode, sync_info_linked_data_sheets};
 use crate::cmd::project::{
-    RecalcSummary, extract_source_label, merge_imported_document, merge_imported_document_with_remap, recalculate_dirty_with_links,
+    RecalcSummary, extract_source_label, merge_imported_document, merge_imported_document_with_remap, recalculate_dirty_with_links_and_warnings,
     resolve_optional_merged_at, stamp_document_origin,
 };
 use crate::services::finalize_promoted_imported_analyses;
@@ -173,11 +173,14 @@ pub(super) fn import_prism_with_params(ctx: &mut Ctx<'_>, p: ImportPrismParams) 
         .filter(|rs| !handled_ids.contains(&rs.id) && !matches!(rs.analysis.kind, AnalysisKind::ImportedSnapshot(_)) && !rs.is_imported())
         .map(|rs| rs.id.clone())
         .collect();
+    let mut recalc_link_warnings: Vec<String> = Vec::new();
     if !remaining_live_ids.is_empty() {
-        let recalc = recalculate_dirty_with_links(&mut ctx.session.doc, &remaining_live_ids, None, Some(ctx.cancelled))?;
+        let (recalc, link_warnings) =
+            recalculate_dirty_with_links_and_warnings(&mut ctx.session.doc, &remaining_live_ids, None, Some(ctx.cancelled))?;
         any_recalc = true;
         recalculated_sheets = recalculated_sheets.saturating_add(recalc.recalculated_sheets);
         refreshed_links = refreshed_links.saturating_add(recalc.refreshed_links);
+        recalc_link_warnings.extend(link_warnings);
         for failed in recalc.failed_result_sheets {
             if !failed_ids.contains(&failed.sheet_id) {
                 failed_ids.push(failed.sheet_id);
@@ -207,6 +210,7 @@ pub(super) fn import_prism_with_params(ctx: &mut Ctx<'_>, p: ImportPrismParams) 
     }
     let mut outcome = CommandOutcome::mutated("table.importPrism", message, payload);
     outcome.warnings = report.warnings.iter().map(format_import_warning_text).collect();
+    outcome.warnings.extend(recalc_link_warnings);
     Ok(outcome)
 }
 

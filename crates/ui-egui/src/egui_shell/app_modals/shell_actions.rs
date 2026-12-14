@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use curvebook_doc::{AnalysisKind, PValueFormat, ProjectDocument, SheetId, SheetSection, TableArchetype, VariableRole};
+use curvebook_math::SafeClamp;
 use egui::{Context, Key, Ui, Vec2};
 use serde_json::{Map, Value, json};
 
@@ -29,7 +30,6 @@ pub enum ShellActionModal {
     },
     RenameSheet {
         sheet_id: SheetId,
-        original_title: String,
         title: String,
     },
     DecimalFormat(DecimalFormatModalState),
@@ -78,26 +78,6 @@ pub enum DecimalFormatModalState {
         sig_digits: u8,
         p_value_format: PValueFormat,
     },
-}
-
-const fn bound_u8(value: u8, lo: u8, hi: u8) -> u8 {
-    if value < lo {
-        lo
-    } else if value > hi {
-        hi
-    } else {
-        value
-    }
-}
-
-const fn bound_usize(value: usize, lo: usize, hi: usize) -> usize {
-    if value < lo {
-        lo
-    } else if value > hi {
-        hi
-    } else {
-        value
-    }
 }
 
 const ALL_SECTIONS: [SheetSection; 5] = [SheetSection::Data, SheetSection::Info, SheetSection::Analyses, SheetSection::Graphs, SheetSection::Layouts];
@@ -169,8 +149,8 @@ pub fn build_reorder_sheets_modal(doc: &ProjectDocument) -> ShellActionModal {
 /// Build [`ShellActionModal::RenameSheet`] for `sheet_id`.
 #[must_use]
 pub fn build_rename_sheet_modal(doc: &ProjectDocument, sheet_id: &SheetId) -> Option<ShellActionModal> {
-    let original_title = super::super::doc_sheet_title(doc, sheet_id)?.to_owned();
-    Some(ShellActionModal::RenameSheet { sheet_id: sheet_id.clone(), title: original_title.clone(), original_title })
+    let title = super::super::doc_sheet_title(doc, sheet_id)?.to_owned();
+    Some(ShellActionModal::RenameSheet { sheet_id: sheet_id.clone(), title })
 }
 
 /// Build [`ShellActionModal::DecimalFormat`] for an active Data or Result sheet.
@@ -243,7 +223,7 @@ pub fn build_decimal_format_modal(doc: &ProjectDocument, sheet_id: &SheetId, pre
             supports_sig_digits: is_nonlinear || is_descriptive,
             is_nonlinear,
             automatic_sig: current_sig.is_none(),
-            sig_digits: bound_u8(current_sig.unwrap_or(4), 1, 15),
+            sig_digits: current_sig.unwrap_or(4).clamp_or_lo(1, 15),
             p_value_format: rs.analysis.p_value_format,
         }));
     }
@@ -352,7 +332,7 @@ pub(crate) fn render_shell_action_modal(
     let (widget_id, title_owned, preferred_w) = match &dialog {
         ShellActionModal::ReorderSheets { .. } => ("dialog.sheet.reorder", String::from("Reorder Sheets"), 440.0),
         ShellActionModal::RenameSheet { .. } => ("dialog.sheet.rename", String::from("Rename Sheet"), 400.0),
-        ShellActionModal::DecimalFormat(_) => ("dialog.table.decimal_format", String::from("Decimal Format"), 420.0),
+        ShellActionModal::DecimalFormat(_) => ("dialog.table.decimal_format", tr(locale, "dialog.decimal_format.title").to_owned(), 420.0),
         ShellActionModal::RecodeLevels { .. } => ("dialog.table.recode_levels", String::from("Recode Levels"), 480.0),
         ShellActionModal::InsertColumnOrRows { .. } => ("dialog.table.insert_col_rows", String::from("Insert Column or Rows"), 440.0),
         ShellActionModal::UserManual { .. } => ("dialog.help.manual", String::from("CurveBook User Manual"), 640.0),
@@ -408,7 +388,7 @@ pub(crate) fn render_shell_action_modal(
                     **enter_ref = submitted;
                     valid
                 }
-                ShellActionModal::DecimalFormat(df) => render_decimal_format_body(ui, tokens, meta, df),
+                ShellActionModal::DecimalFormat(df) => render_decimal_format_body(ui, tokens, meta, locale, df),
                 ShellActionModal::RecodeLevels { sheet_id, columns, selected_col_pos, mappings } => {
                     render_recode_levels_body(ui, doc, tokens, meta, RecodeLevelsView { sheet_id, columns, selected_col_pos, mappings })
                 }
@@ -662,7 +642,7 @@ fn render_rename_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta,
     (valid, enter_submitted)
 }
 
-fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, state: &mut DecimalFormatModalState) -> bool {
+fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, locale: &str, state: &mut DecimalFormatModalState) -> bool {
     match state {
         DecimalFormatModalState::DataTable { is_xy, column_labels, target_decimals, selected_target, automatic, decimals, .. } => {
             let mut choices: Vec<String> = vec![String::from("All Columns")];
@@ -727,74 +707,123 @@ fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInsp
         }
         DecimalFormatModalState::ResultSheet { supports_sig_digits, automatic_sig, sig_digits, p_value_format, .. } => {
             if *supports_sig_digits {
+                FormCtx::modal(ui, tokens, meta).section_title(tr(locale, "dialog.decimal_format.sig_digits"));
+                ui.add_space(tokens.metrics.space_xxs);
                 let mut fctx = FormCtx::modal(ui, tokens, meta);
-                fctx.section_title("Significant Digits");
-                let mode_items = [
-                    RadioItem::new("dialog.table.decimal_format.sig_auto", "Automatic", true),
-                    RadioItem::new("dialog.table.decimal_format.sig_fixed", "Custom", false),
-                ];
-                if let Some(next_auto) = fctx.radio_grid(mode_items, |v| v == automatic_sig) {
-                    *automatic_sig = next_auto;
+                if fctx.modal_radio(
+                    "dialog.table.decimal_format.sig_auto",
+                    tr(locale, "dialog.decimal_format.automatic"),
+                    *automatic_sig,
+                    &ControlEnablement::enabled(),
+                ) {
+                    *automatic_sig = true;
+                }
+                if fctx.modal_radio(
+                    "dialog.table.decimal_format.sig_fixed",
+                    tr(locale, "dialog.decimal_format.fixed"),
+                    !*automatic_sig,
+                    &ControlEnablement::enabled(),
+                ) {
+                    *automatic_sig = false;
                 }
                 if !*automatic_sig {
                     let sig_text = sig_digits.to_string();
-                    let step = FormCtx::modal(ui, tokens, meta).stepper_row(StepperRowSpec::new(
+                    let step = indented_stepper(
+                        ui,
+                        tokens,
+                        meta,
                         "dialog.table.decimal_format.sig_digits",
-                        "Digits (1-15)",
+                        tr(locale, "dialog.decimal_format.digits"),
                         &sig_text,
-                    ));
-                    if step < 0 {
-                        *sig_digits = bound_u8(sig_digits.saturating_sub(1), 1, 15);
-                    } else if step > 0 {
-                        *sig_digits = bound_u8(sig_digits.saturating_add(1), 1, 15);
-                    }
+                    );
+                    *sig_digits = step_u8(*sig_digits, step).clamp_or_lo(1, 15);
                 }
-                ui.add_space(6.0);
+                ui.add_space(tokens.metrics.space_lg);
             }
-            let mut fctx = FormCtx::modal(ui, tokens, meta);
-            fctx.section_title("P-Value Format");
-            let current_choice: u8 = match p_value_format {
-                PValueFormat::FourDecimal => 0,
-                PValueFormat::Apa => 1,
-                PValueFormat::Nejm => 2,
-                PValueFormat::Custom { .. } => 3,
+            FormCtx::modal(ui, tokens, meta).section_title(tr(locale, "dialog.decimal_format.p_format"));
+            ui.add_space(tokens.metrics.space_xxs);
+            let custom_decimals = match p_value_format {
+                PValueFormat::Custom { decimals, .. } => *decimals,
+                _ => 4,
             };
-            let custom_label = match p_value_format {
-                PValueFormat::Custom { decimals, .. } => format!("Custom ({decimals} dec)"),
-                _ => String::from("Custom"),
-            };
-            let p_items = [
-                RadioItem::new("dialog.table.decimal_format.p_4dec", "Four Decimal (0.0012)", 0u8),
-                RadioItem::new("dialog.table.decimal_format.p_apa", "APA (.001)", 1u8),
-                RadioItem::new("dialog.table.decimal_format.p_nejm", "NEJM (0.001)", 2u8),
-                RadioItem::new("dialog.table.decimal_format.p_custom", &custom_label, 3u8),
+            // Each choice shows how a typical and a very small P value would read, produced by the
+            // same formatter the result sheet uses, so the examples can never drift from the output.
+            let choices = [
+                ("dialog.table.decimal_format.p_4dec", "dialog.decimal_format.p_four_decimal", PValueFormat::FourDecimal),
+                ("dialog.table.decimal_format.p_apa", "dialog.decimal_format.p_apa", PValueFormat::Apa),
+                ("dialog.table.decimal_format.p_nejm", "dialog.decimal_format.p_nejm", PValueFormat::Nejm),
+                ("dialog.table.decimal_format.p_custom", "dialog.decimal_format.custom", PValueFormat::new_custom(custom_decimals, None)),
             ];
-            if let Some(next_choice) = fctx.radio_grid(p_items, |v| *v == current_choice)
-                && next_choice != current_choice
+            let mut picked = None;
+            let body_font = egui::FontId::proportional(tokens.metrics.font_ui_body_pt);
+            let label_w = choices
+                .iter()
+                .map(|(_, key, _)| ui.painter().layout_no_wrap(tr(locale, key).to_owned(), body_font.clone(), tokens.text_primary).size().x)
+                .fold(0.0_f32, f32::max);
+            // Radio glyph + gap + widest label, so no choice label is ever elided.
+            let choice_col_w = label_w + tokens.metrics.space_xl + tokens.metrics.space_md;
+            egui::Grid::new("dialog.table.decimal_format.p_grid")
+                .num_columns(2)
+                .min_col_width(choice_col_w)
+                .spacing(Vec2::new(tokens.metrics.space_lg, ui.spacing().item_spacing.y))
+                .show(ui, |grid| {
+                    for (widget_id, label_key, fmt) in choices {
+                        let selected = std::mem::discriminant(&fmt) == std::mem::discriminant(p_value_format);
+                        if FormCtx::modal(grid, tokens, meta).modal_radio(widget_id, tr(locale, label_key), selected, &ControlEnablement::enabled()) {
+                            picked = Some(fmt);
+                        }
+                        let example = format!("{}  \u{b7}  {}", fmt.format_p(P_EXAMPLE_TYPICAL), fmt.format_p(P_EXAMPLE_TINY));
+                        grid.label(egui::RichText::new(example).font(body_font.clone()).color(tokens.text_muted));
+                        grid.end_row();
+                    }
+                });
+            if let Some(next) = picked
+                && std::mem::discriminant(&next) != std::mem::discriminant(p_value_format)
             {
-                *p_value_format = match next_choice {
-                    1 => PValueFormat::Apa,
-                    2 => PValueFormat::Nejm,
-                    3 => PValueFormat::Custom { decimals: 4, scientific_below: None },
-                    _ => PValueFormat::FourDecimal,
-                };
+                *p_value_format = next;
             }
             if let PValueFormat::Custom { decimals, .. } = p_value_format {
                 let p_text = decimals.to_string();
-                let step = FormCtx::modal(ui, tokens, meta).stepper_row(StepperRowSpec::new(
+                let step = indented_stepper(
+                    ui,
+                    tokens,
+                    meta,
                     "dialog.table.decimal_format.p_decimals",
-                    "P-value decimals (1-15)",
+                    tr(locale, "dialog.decimal_format.decimal_places"),
                     &p_text,
-                ));
-                if step < 0 {
-                    *decimals = bound_u8(decimals.saturating_sub(1), 1, 15);
-                } else if step > 0 {
-                    *decimals = bound_u8(decimals.saturating_add(1), 1, 15);
-                }
+                );
+                *decimals = step_u8(*decimals, step).clamp_or_lo(1, 15);
             }
             true
         }
     }
+}
+
+/// Typical and below-floor example P values shown beside each format choice.
+const P_EXAMPLE_TYPICAL: f64 = 0.0123;
+const P_EXAMPLE_TINY: f64 = 0.000_04;
+
+fn step_u8(value: u8, step: i8) -> u8 {
+    match step {
+        s if s < 0 => value.saturating_sub(1),
+        s if s > 0 => value.saturating_add(1),
+        _ => value,
+    }
+}
+
+/// Render a stepper row indented under the radio it belongs to, capped to a compact width so the
+/// label sits next to its control instead of being pushed to the far edge of the dialog.
+fn indented_stepper(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, id_prefix: &str, label: &str, value_text: &str) -> i8 {
+    let indent = tokens.metrics.space_xl + tokens.metrics.space_xs;
+    let mut step = 0;
+    ui.horizontal(|row| {
+        row.add_space(indent);
+        row.vertical(|col| {
+            col.set_max_width(250.0);
+            step = FormCtx::modal(col, tokens, meta).stepper_row(StepperRowSpec::new(id_prefix, label, value_text));
+        });
+    });
+    step
 }
 
 struct RecodeLevelsView<'a> {
@@ -887,9 +916,9 @@ fn render_insert_body(
         let step =
             FormCtx::modal(ui, tokens, meta).stepper_row(StepperRowSpec::new("dialog.table.insert.row_count", "Number of blank rows", &count_text));
         if step < 0 {
-            *row_count = bound_usize(row_count.saturating_sub(1), 1, 500);
+            *row_count = row_count.saturating_sub(1).clamp_or_lo(1, 500);
         } else if step > 0 {
-            *row_count = bound_usize(row_count.saturating_add(1), 1, 500);
+            *row_count = row_count.saturating_add(1).clamp_or_lo(1, 500);
         }
         if let Some(sel_r) = at_row {
             let label = format!("Insert above selected row {}", sel_r + 1);
@@ -1191,33 +1220,42 @@ fn render_help_links_body(ui: &mut egui::Ui, app: &UiApp, tokens: &Tokens, body_
 fn emit_shell_action_commit(dialog: &ShellActionModal, intents: &mut PendingUiIntents) {
     match dialog {
         ShellActionModal::ReorderSheets { section, items, .. } => {
-            let order: Vec<&str> = items.iter().map(|(id, _)| id.as_str()).collect();
-            intents.push_engine("sheet.reorder", json!({ "section": section_api_name(*section), "order": order }));
+            let order: Vec<String> = items.iter().map(|(id, _)| id.as_str().to_owned()).collect();
+            intents.push_exec(curvebook_engine::EngineCommand::SheetReorder(curvebook_engine::cmd::sheet::ReorderSheetParams {
+                folder: None,
+                section: Some(section_api_name(*section).to_owned()),
+                from_index: None,
+                to_index: None,
+                sheet_id: None,
+                index: None,
+                order: Some(order),
+            }));
         }
-        ShellActionModal::RenameSheet { sheet_id, title, .. } => {
+        ShellActionModal::RenameSheet { sheet_id, title } => {
             let trimmed = title.trim();
             if !trimmed.is_empty() {
-                intents.push_engine("sheet.rename", json!({ "sheet_id": sheet_id.as_str(), "title": trimmed }));
+                intents.push_exec(curvebook_engine::EngineCommand::SheetRename(curvebook_engine::cmd::sheet::RenameSheetParams {
+                    sheet_id: sheet_id.as_str().to_owned(),
+                    title: trimmed.to_owned(),
+                }));
             }
         }
         ShellActionModal::DecimalFormat(DecimalFormatModalState::DataTable { sheet_id, is_xy, selected_target, automatic, decimals, .. }) => {
             let dec_val = (!*automatic).then_some(*decimals);
-            let mut payload = json!({
-                "sheet_id": sheet_id.as_str(),
-                "decimals": dec_val,
-            });
-            if let Some(obj) = payload.as_object_mut() {
-                if *is_xy && *selected_target == 1 {
-                    obj.insert(String::from("x_column"), json!(true));
-                } else if *selected_target > usize::from(*is_xy) {
-                    let col_idx = selected_target.saturating_sub(1 + usize::from(*is_xy));
-                    obj.insert(String::from("col"), json!(col_idx));
-                    if *is_xy {
-                        obj.insert(String::from("x_column"), json!(false));
-                    }
-                }
-            }
-            intents.push_engine("table.setDisplayDecimals", payload);
+            let (col, x_column) = if *is_xy && *selected_target == 1 {
+                (None, Some(true))
+            } else if *selected_target > usize::from(*is_xy) {
+                let col_idx = selected_target.saturating_sub(1 + usize::from(*is_xy));
+                (Some(col_idx), (*is_xy).then_some(false))
+            } else {
+                (None, None)
+            };
+            intents.push_exec(curvebook_engine::EngineCommand::TableSetDisplayDecimals(curvebook_engine::cmd::table::SetDisplayDecimalsParams {
+                sheet_id: sheet_id.as_str().to_owned(),
+                col,
+                decimals: dec_val,
+                x_column,
+            }));
         }
         ShellActionModal::DecimalFormat(DecimalFormatModalState::ResultSheet {
             sheet_id,
@@ -1227,30 +1265,44 @@ fn emit_shell_action_commit(dialog: &ShellActionModal, intents: &mut PendingUiIn
             sig_digits,
             p_value_format,
         }) => {
-            let mut payload = json!({
-                "sheet_id": sheet_id.as_str(),
-                "p_value_format": p_value_format,
-            });
-            if *supports_sig_digits && let Some(obj) = payload.as_object_mut() {
+            let params = if *supports_sig_digits {
                 let sig_val = if *automatic_sig { Value::Null } else { json!(*sig_digits) };
                 let key = if *is_nonlinear { "output_significant_digits" } else { "significant_digits" };
                 let mut inner = Map::new();
                 inner.insert(String::from(key), sig_val);
-                obj.insert(String::from("params"), Value::Object(inner));
-            }
-            intents.push_engine("analysis.updateParams", payload);
+                Some(Value::Object(inner))
+            } else {
+                None
+            };
+            intents.push_exec(curvebook_engine::EngineCommand::AnalysisUpdateParams(curvebook_engine::cmd::analysis::AnalysisUpdateParams {
+                sheet_id: sheet_id.as_str().to_owned(),
+                kind: None,
+                title: None,
+                confidence_percent: None,
+                selected_data_sets: None,
+                p_value_format: serde_json::to_value(p_value_format).ok(),
+                show_significance_stars: None,
+                params,
+                allow_failed: None,
+                extra: Map::new(),
+            }));
         }
         ShellActionModal::RecodeLevels { sheet_id, columns, selected_col_pos, mappings } => {
             if let Some((col_idx, _)) = columns.get(*selected_col_pos) {
-                let mut map = Map::new();
+                let mut map = std::collections::BTreeMap::new();
                 for (from, to) in mappings {
                     let next = to.trim();
                     if !next.is_empty() && next != from.trim() {
-                        map.insert(from.clone(), Value::String(next.to_owned()));
+                        map.insert(from.clone(), next.to_owned());
                     }
                 }
                 if !map.is_empty() {
-                    intents.push_engine("table.recodeLevels", json!({ "sheet_id": sheet_id.as_str(), "col": *col_idx, "mappings": map }));
+                    intents.push_exec(curvebook_engine::EngineCommand::TableRecodeLevels(curvebook_engine::cmd::table::RecodeLevelsParams {
+                        sheet_id: sheet_id.as_str().to_owned(),
+                        col: Some(curvebook_engine::cmd::table::ColRef::Index(*col_idx)),
+                        title: None,
+                        mappings: curvebook_engine::cmd::table::RecodeMappingsInput::Map(map),
+                    }));
                 }
             }
         }
@@ -1267,30 +1319,23 @@ fn emit_shell_action_commit(dialog: &ShellActionModal, intents: &mut PendingUiIn
             mv_role_idx,
         } => {
             if !*insert_column {
-                let mut payload = json!({ "sheet_id": sheet_id.as_str(), "count": (*row_count).max(1) });
-                if *insert_rows_at_selection
-                    && let Some(r) = at_row
-                    && let Some(obj) = payload.as_object_mut()
-                {
-                    obj.insert(String::from("at_row"), json!(*r));
-                }
-                intents.push_engine("table.insertRows", payload);
+                intents.push_exec(curvebook_engine::EngineCommand::TableInsertRows(curvebook_engine::cmd::table::InsertRowsParams {
+                    sheet_id: sheet_id.as_str().to_owned(),
+                    at_row: (*insert_rows_at_selection).then_some(*at_row).flatten(),
+                    count: Some((*row_count).max(1)),
+                }));
             } else {
-                let mut payload = json!({ "sheet_id": sheet_id.as_str() });
-                if let Some(obj) = payload.as_object_mut() {
-                    let trimmed = col_title.trim();
-                    if !trimmed.is_empty() {
-                        obj.insert(String::from("title"), json!(trimmed));
-                    }
-                    if *insert_col_at_selection && let Some(c) = at_col {
-                        obj.insert(String::from("at_col"), json!(*c));
-                    }
-                    if *is_mv && *mv_role_idx > 0 {
-                        let role = if *mv_role_idx == 1 { "categorical" } else { "label" };
-                        obj.insert(String::from("role"), json!(role));
-                    }
-                }
-                intents.push_engine("table.insertColumn", payload);
+                let trimmed = col_title.trim();
+                let title = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+                let at_col = (*insert_col_at_selection).then_some(*at_col).flatten();
+                let role =
+                    if *is_mv && *mv_role_idx > 0 { Some(String::from(if *mv_role_idx == 1 { "categorical" } else { "label" })) } else { None };
+                intents.push_exec(curvebook_engine::EngineCommand::TableInsertColumn(curvebook_engine::cmd::table::InsertColumnParams {
+                    sheet_id: sheet_id.as_str().to_owned(),
+                    at_col,
+                    title,
+                    role,
+                }));
             }
         }
         ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks => {}

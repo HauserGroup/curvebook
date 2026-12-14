@@ -116,7 +116,7 @@ pub fn legend_entries_from_graph_spec(graph: &GraphSpec, doc: &ProjectDocument) 
     entries
 }
 
-fn data_set_title(archetype: &TableArchetype, idx: usize) -> Option<&str> {
+pub(crate) fn data_set_title(archetype: &TableArchetype, idx: usize) -> Option<&str> {
     match archetype {
         TableArchetype::Xy(t) => t.data_sets.get(idx).map(|c| c.title.as_str()),
         TableArchetype::Column(t) => t.data_sets.get(idx).map(|c| c.title.as_str()),
@@ -129,7 +129,7 @@ fn data_set_title(archetype: &TableArchetype, idx: usize) -> Option<&str> {
     }
 }
 
-fn entry_from_gdo(label: String, gdo: &curvebook_doc::GraphicalDataObject, fallback: Rgba8) -> LegendEntry {
+pub(crate) fn entry_from_gdo(label: String, gdo: &curvebook_doc::GraphicalDataObject, fallback: Rgba8) -> LegendEntry {
     use curvebook_doc::GraphicalDataObject as Gdo;
     match gdo {
         Gdo::ScatterAndLine { marker, line, .. } => LegendEntry {
@@ -365,6 +365,42 @@ pub(crate) fn auto_legend_box_width_pt<'a>(
     Some(legend_box_width_for_text(max_text_w))
 }
 
+struct RightGutterFit {
+    font_size: f64,
+    row_h: f64,
+    box_w: f64,
+}
+
+fn fit_right_gutter_legend(
+    rich_labels: &[RichText],
+    max_text_w: f64,
+    max_outside_box_w: f64,
+    max_outside_h: f64,
+    full_w_slack: f64,
+    typography: &ExportTypography,
+) -> Option<RightGutterFit> {
+    let full_w = legend_box_width_for_text(max_text_w);
+    let full_h = LEGEND_PAD_PT * 2.0 + (rich_labels.len() as f64) * LEGEND_ROW_H_PT;
+    if full_w <= max_outside_box_w + full_w_slack && full_h <= max_outside_h {
+        return Some(RightGutterFit { font_size: LEGEND_FONT_SIZE_PT, row_h: LEGEND_ROW_H_PT, box_w: full_w });
+    }
+    let chrome_w = LEGEND_PAD_PT * 2.0 + LEGEND_SWATCH_W_PT + LEGEND_SWATCH_TEXT_GAP_PT;
+    if max_outside_box_w > chrome_w + 12.0 {
+        let target_text_w = (max_outside_box_w - chrome_w - 0.5).max(12.0);
+        let scale = (target_text_w / max_text_w).clamp_or_lo(0.65, 1.0);
+        let font_size = (LEGEND_FONT_SIZE_PT * scale).max(5.5);
+        let row_h = (LEGEND_ROW_H_PT * scale).max(9.5);
+        let scaled_text_w =
+            rich_labels.iter().map(|rich| measure_text_pt_with_typography(rich, font_size, typography, None).width_pt).fold(12.0_f64, f64::max);
+        let scaled_w = legend_box_width_for_text(scaled_text_w);
+        let scaled_h = LEGEND_PAD_PT * 2.0 + (rich_labels.len() as f64) * row_h;
+        if scaled_w <= max_outside_box_w + 0.5 && scaled_h <= max_outside_h {
+            return Some(RightGutterFit { font_size, row_h, box_w: scaled_w });
+        }
+    }
+    None
+}
+
 /// Decide whether an automatic legend fits in the right gutter or should reserve a bottom band.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn auto_legend_reserve<'a>(
@@ -384,33 +420,18 @@ pub(crate) fn auto_legend_reserve<'a>(
     if expanded.is_empty() {
         return None;
     }
+    let rich_labels: Vec<RichText> = expanded.iter().map(|label| parse_markup(label)).collect();
     let mut max_text_w = 12.0_f64;
-    for label in &expanded {
-        let rich = parse_markup(label);
-        max_text_w = max_text_w.max(measure_text_pt_with_typography(&rich, LEGEND_FONT_SIZE_PT, typography, None).width_pt);
+    for rich in &rich_labels {
+        max_text_w = max_text_w.max(measure_text_pt_with_typography(rich, LEGEND_FONT_SIZE_PT, typography, None).width_pt);
     }
-    let full_w = legend_box_width_for_text(max_text_w);
     let max_right = if has_y2 { canvas_w_pt * 0.48 } else { canvas_w_pt * 0.45 };
     let y2_w = if has_y2 { 48.0 } else { 0.0 };
     let max_outside_box_w = max_right - y2_w - (LEGEND_OUTSIDE_GAP_PT + LEGEND_OUTSIDE_RIGHT_BUFFER_PT);
     let max_outside_h = (canvas_h_pt - 64.0).max(40.0);
-    let chrome_w = LEGEND_PAD_PT * 2.0 + LEGEND_SWATCH_W_PT + LEGEND_SWATCH_TEXT_GAP_PT;
 
-    if full_w <= max_outside_box_w && (LEGEND_PAD_PT * 2.0 + (expanded.len() as f64) * LEGEND_ROW_H_PT) <= max_outside_h {
-        return Some(AutoLegendReserve::RightGutter(full_w));
-    }
-    if max_outside_box_w > chrome_w + 12.0 {
-        let target_text_w = (max_outside_box_w - chrome_w - 0.5).max(12.0);
-        let scale = (target_text_w / max_text_w).clamp_or_lo(0.65, 1.0);
-        let font_size = (LEGEND_FONT_SIZE_PT * scale).max(5.5);
-        let row_h = (LEGEND_ROW_H_PT * scale).max(9.5);
-        let scaled_text_w =
-            expanded.iter().map(|l| measure_text_pt_with_typography(&parse_markup(l), font_size, typography, None).width_pt).fold(12.0_f64, f64::max);
-        let scaled_w = legend_box_width_for_text(scaled_text_w);
-        let scaled_h = LEGEND_PAD_PT * 2.0 + (expanded.len() as f64) * row_h;
-        if scaled_w <= max_outside_box_w + 0.5 && scaled_h <= max_outside_h {
-            return Some(AutoLegendReserve::RightGutter(scaled_w));
-        }
+    if let Some(fit) = fit_right_gutter_legend(&rich_labels, max_text_w, max_outside_box_w, max_outside_h, 0.0, typography) {
+        return Some(AutoLegendReserve::RightGutter(fit.box_w));
     }
 
     let max_bottom_band = (canvas_h_pt * 0.52).max(48.0);
@@ -571,29 +592,11 @@ pub(crate) fn render_legend_with_placement(
         let avail_right = scene.width_pt - (scene.plot_rect_pt.right() + placement.outside_right_offset_pt.max(0.0));
         let max_outside_box_w = avail_right - (LEGEND_OUTSIDE_GAP_PT + LEGEND_OUTSIDE_RIGHT_BUFFER_PT);
         let avail_right_h = (scene.height_pt - scene.plot_rect_pt.y - 6.0).max(20.0);
-        let full_h = pad * 2.0 + (active_entries.len() as f64) * LEGEND_ROW_H_PT;
-        let chrome_w = LEGEND_PAD_PT * 2.0 + LEGEND_SWATCH_W_PT + LEGEND_SWATCH_TEXT_GAP_PT;
-
-        if box_w <= max_outside_box_w + 0.5 && full_h <= avail_right_h {
-            // Fits outside-right at full size.
-        } else if max_outside_box_w > chrome_w + 12.0 {
-            let target_text_w = (max_outside_box_w - chrome_w - 0.5).max(12.0);
-            let scale = (target_text_w / max_text_w).clamp_or_lo(0.65, 1.0);
-            let cand_font = (LEGEND_FONT_SIZE_PT * scale).max(5.5);
-            let cand_row_h = (LEGEND_ROW_H_PT * scale).max(9.5);
-            let scaled_text_w = active_entries
-                .iter()
-                .map(|(_, _, rich)| measure_text_pt_with_typography(rich, cand_font, typography, None).width_pt)
-                .fold(12.0_f64, f64::max);
-            let cand_box_w = legend_box_width_for_text(scaled_text_w);
-            let cand_box_h = pad * 2.0 + (active_entries.len() as f64) * cand_row_h;
-            if cand_box_w <= max_outside_box_w + 0.5 && cand_box_h <= avail_right_h {
-                font_size = cand_font;
-                row_h = cand_row_h;
-                box_w = cand_box_w;
-            } else {
-                use_bottom_multi = true;
-            }
+        let rich_labels: Vec<RichText> = active_entries.iter().map(|(_, _, rich)| rich.clone()).collect();
+        if let Some(fit) = fit_right_gutter_legend(&rich_labels, max_text_w, max_outside_box_w, avail_right_h, 0.5, typography) {
+            font_size = fit.font_size;
+            row_h = fit.row_h;
+            box_w = fit.box_w;
         } else {
             use_bottom_multi = true;
         }
@@ -791,81 +794,99 @@ pub(crate) fn render_annotations_with_budget(
     scene: &mut ChartScene,
     typography: &ExportTypography,
 ) -> Result<(), ChartError> {
-    for ann in annotations {
-        match ann {
-            GraphAnnotation::TextBox { bounds_pt, markdown, bordered } => {
-                render_textbox_annotation(RectPt::from(*bounds_pt), markdown, *bordered, doc, info_id, style, scene);
+    for (annotation_index, ann) in annotations.iter().enumerate() {
+        let start = scene.primitives.len();
+        render_one_annotation(ann, doc, info_id, style, budget, scene, typography)?;
+        let end = scene.primitives.len();
+        if end > start {
+            scene.annotation_spans.push(crate::AnnotationPrimitiveSpan { annotation_index, primitives: start..end });
+        }
+    }
+    Ok(())
+}
+
+fn render_one_annotation(
+    ann: &GraphAnnotation,
+    doc: &ProjectDocument,
+    info_id: Option<&SheetId>,
+    style: &crate::ResolvedFigureStyle,
+    budget: &mut AnnotationBudget,
+    scene: &mut ChartScene,
+    typography: &ExportTypography,
+) -> Result<(), ChartError> {
+    match ann {
+        GraphAnnotation::TextBox { bounds_pt, markdown, bordered } => {
+            render_textbox_annotation(RectPt::from(*bounds_pt), markdown, *bordered, doc, info_id, style, scene);
+        }
+        GraphAnnotation::LineOrArrow { start_pt, end_pt, arrowhead, dash, color, width_pt } => {
+            render_line_or_arrow_annotation(*start_pt, *end_pt, *arrowhead, *dash, *color, *width_pt, style, scene);
+        }
+        GraphAnnotation::Shape { kind, bounds_pt, stroke_color, stroke_width_pt, dash, fill_color } => {
+            render_shape_annotation(*kind, RectPt::from(*bounds_pt), *stroke_color, *stroke_width_pt, *dash, *fill_color, scene);
+        }
+        GraphAnnotation::EmbeddedResultTable { result_sheet_id, tab_id, bounds_pt, selected_rows, selected_cols, style } => {
+            let bounds = RectPt::from(*bounds_pt);
+            if !rect_is_finite_nonneg(bounds) {
+                scene.warnings.push(ChartWarning::new("non_finite_annotation", "skipped EmbeddedResultTable annotation with invalid bounds"));
+                return Ok(());
             }
-            GraphAnnotation::LineOrArrow { start_pt, end_pt, arrowhead, dash, color, width_pt } => {
-                render_line_or_arrow_annotation(*start_pt, *end_pt, *arrowhead, *dash, *color, *width_pt, style, scene);
+            crate::xy::render_styled_embedded_table_with_typography(
+                scene,
+                doc,
+                &crate::xy::EmbeddedTableDrawSpec {
+                    sheet_id: result_sheet_id,
+                    tab_id: tab_id.as_deref(),
+                    bounds,
+                    selected_rows: selected_rows.as_deref(),
+                    selected_cols: selected_cols.as_deref(),
+                    style,
+                    missing_warning_code: "missing_embedded_result_table",
+                },
+                Some(&mut budget.table_work),
+                typography,
+            )?;
+        }
+        GraphAnnotation::ModelEquation { result_sheet_id, data_set_index, mode, bounds_pt, font_size_pt, bordered } => {
+            let bounds = RectPt::from(*bounds_pt);
+            if !rect_is_finite_nonneg(bounds) || !font_size_pt.is_finite() || *font_size_pt <= 0.0 {
+                scene.warnings.push(ChartWarning::new("non_finite_annotation", "skipped ModelEquation annotation with non-finite geometry"));
+                return Ok(());
             }
-            GraphAnnotation::Shape { kind, bounds_pt, stroke_color, stroke_width_pt, dash, fill_color } => {
-                render_shape_annotation(*kind, RectPt::from(*bounds_pt), *stroke_color, *stroke_width_pt, *dash, *fill_color, scene);
+            crate::equation_box::render_model_equation_annotation_with_typography(
+                scene,
+                doc,
+                &crate::equation_box::ModelEquationParams {
+                    result_sheet_id,
+                    data_set_index: *data_set_index,
+                    mode: *mode,
+                    bounds_pt: *bounds_pt,
+                    font_size_pt: *font_size_pt,
+                    bordered: *bordered,
+                },
+                typography,
+            );
+        }
+        GraphAnnotation::EmbeddedImage { asset_id, bounds_pt, rotation_deg, crop, border, .. } => {
+            let bounds = RectPt::from(*bounds_pt);
+            if !rect_is_finite_nonneg(bounds) || !rotation_deg.is_finite() {
+                scene.warnings.push(ChartWarning::new("non_finite_annotation", "skipped EmbeddedImage annotation with non-finite geometry"));
+                return Ok(());
             }
-            GraphAnnotation::EmbeddedResultTable { result_sheet_id, tab_id, bounds_pt, selected_rows, selected_cols, style } => {
-                let bounds = RectPt::from(*bounds_pt);
-                if !rect_is_finite_nonneg(bounds) {
-                    scene.warnings.push(ChartWarning::new("non_finite_annotation", "skipped EmbeddedResultTable annotation with invalid bounds"));
-                    continue;
-                }
-                crate::xy::render_styled_embedded_table_with_typography(
-                    scene,
-                    doc,
-                    &crate::xy::EmbeddedTableDrawSpec {
-                        sheet_id: result_sheet_id,
-                        tab_id: tab_id.as_deref(),
-                        bounds,
-                        selected_rows: selected_rows.as_deref(),
-                        selected_cols: selected_cols.as_deref(),
-                        style,
-                        missing_warning_code: "missing_embedded_result_table",
-                    },
-                    Some(&mut budget.table_work),
-                    typography,
-                )?;
-            }
-            GraphAnnotation::ModelEquation { result_sheet_id, data_set_index, mode, bounds_pt, font_size_pt, bordered } => {
-                let bounds = RectPt::from(*bounds_pt);
-                if !rect_is_finite_nonneg(bounds) || !font_size_pt.is_finite() || *font_size_pt <= 0.0 {
-                    scene.warnings.push(ChartWarning::new("non_finite_annotation", "skipped ModelEquation annotation with non-finite geometry"));
-                    continue;
-                }
-                crate::equation_box::render_model_equation_annotation_with_typography(
-                    scene,
-                    doc,
-                    &crate::equation_box::ModelEquationParams {
-                        result_sheet_id,
-                        data_set_index: *data_set_index,
-                        mode: *mode,
-                        bounds_pt: *bounds_pt,
-                        font_size_pt: *font_size_pt,
-                        bordered: *bordered,
-                    },
-                    typography,
-                );
-            }
-            GraphAnnotation::EmbeddedImage { asset_id, bounds_pt, rotation_deg, crop, border, .. } => {
-                let bounds = RectPt::from(*bounds_pt);
-                if !rect_is_finite_nonneg(bounds) || !rotation_deg.is_finite() {
-                    scene.warnings.push(ChartWarning::new("non_finite_annotation", "skipped EmbeddedImage annotation with non-finite geometry"));
-                    continue;
-                }
-                crate::image_decode::emit_embedded_image_primitive_cached(
-                    scene,
-                    doc,
-                    &crate::image_decode::EmbeddedImageDrawSpec {
-                        asset_id,
-                        bounds_pt: *bounds_pt,
-                        rotation_deg: *rotation_deg,
-                        crop: *crop,
-                        border: *border,
-                        clip: None,
-                        badge_override: None,
-                    },
-                    Some(&mut budget.image_pixels),
-                    Some(&mut budget.image_cache),
-                );
-            }
+            crate::image_decode::emit_embedded_image_primitive_cached(
+                scene,
+                doc,
+                &crate::image_decode::EmbeddedImageDrawSpec {
+                    asset_id,
+                    bounds_pt: *bounds_pt,
+                    rotation_deg: *rotation_deg,
+                    crop: *crop,
+                    border: *border,
+                    clip: None,
+                    badge_override: None,
+                },
+                Some(&mut budget.image_pixels),
+                Some(&mut budget.image_cache),
+            );
         }
     }
     Ok(())

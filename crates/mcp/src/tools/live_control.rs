@@ -8,14 +8,15 @@ use curvebook_engine::{EngineError, Session};
 use serde_json::{Map, Value, json};
 
 use super::batch::{
-    MAX_MCP_BATCH_RESULT_BYTES, build_atomic_failure_result, build_atomic_failure_result_from_payload, build_non_atomic_failure_result,
+    AtomicFailureReport, MAX_MCP_BATCH_RESULT_BYTES, build_atomic_failure_result, build_atomic_failure_result_from_payload,
+    build_non_atomic_failure_result,
 };
 use super::{MAX_TOOL_RESULT_WIRE_BYTES, McpServerState, ToolCallError, ToolCallResult};
 use crate::errors::{self, StructuredErrorPayload};
 use crate::formats;
 use crate::ui_catalog::UI_COMMANDS;
 
-pub(crate) use live_control::MAX_CONTROL_RESPONSE_BYTES;
+pub(crate) use control_client::MAX_CONTROL_RESPONSE_BYTES;
 
 /// Host-supplied in-process GUI bridge implemented outside `crates/mcp` (`L6`/`L7`) so the 8
 /// `gui` MCP tools can inspect and drive a live UI without `crates/mcp` depending on `ui-egui`.
@@ -174,10 +175,7 @@ pub(super) fn execute_live_command_batch(
             let detail_fs_persisted = err_payload.details.as_ref().and_then(|d| d.get("filesystem_side_effects_persisted")).and_then(Value::as_bool);
             let detail_dirty = err_payload.details.as_ref().and_then(|d| d.get("dirty")).and_then(Value::as_bool);
 
-            let lower_msg = err_payload.message.to_ascii_lowercase();
-            let is_response_overflow = err_payload.code == ErrorCode::ResourceLimit
-                || lower_msg.contains("exceeds maximum control line size")
-                || (lower_msg.contains("control response") && lower_msg.contains("exceeds"));
+            let is_response_overflow = err_payload.code == ErrorCode::ResourceLimit;
             let has_step_failure_loc = detail_idx.is_some() || detail_completed.is_some() || parsed_header.is_some();
 
             // Distinguish three live batch error shapes truthfully (`AUD-13-13`):
@@ -217,16 +215,16 @@ pub(super) fn execute_live_command_batch(
 
             if atomic {
                 let session_rolled_back = reported_rolled_back.unwrap_or(default_atomic_rolled_back);
-                return Ok(build_atomic_failure_result_from_payload(
-                    failed_index,
-                    failed_command_id,
-                    &err_payload,
+                return Ok(build_atomic_failure_result_from_payload(AtomicFailureReport {
+                    idx: failed_index,
+                    command_id: failed_command_id,
+                    err_payload: &err_payload,
                     session_rolled_back,
-                    Vec::new(),
+                    completed_before_failure: Vec::new(),
                     persisted_fs_steps,
-                    detail_fs_persisted.unwrap_or(false),
-                    detail_dirty,
-                ));
+                    reported_fs_persisted: detail_fs_persisted.unwrap_or(false),
+                    session_dirty: detail_dirty,
+                }));
             }
 
             let fs_persisted = detail_fs_persisted.unwrap_or(false) || !persisted_fs_steps.is_empty();
@@ -272,10 +270,17 @@ pub(super) fn ui_command_requires_attach_error(command_id: &str) -> EngineError 
 }
 
 fn is_readonly_ui_catalog_command(command_id: &str) -> bool {
-    matches!(
-        command_id,
-        "ui.screenshot" | "ui.canvas.preflight" | "ui.result.copyMethodsReport" | "ui.result.applyRemediation" | "ui.result.inspectDiagnostics"
-    )
+    if let Some(spec) = UI_COMMANDS.iter().find(|s| s.id == command_id) {
+        let engine_ids = spec.headless.engine_commands();
+        if !engine_ids.is_empty()
+            && engine_ids.iter().all(|id| {
+                curvebook_engine::cmd::registry().get(id).is_some_and(|cmd| !cmd.effects.contains(curvebook_engine::cmd::Effects::MUTATES_DOCUMENT))
+            })
+        {
+            return true;
+        }
+    }
+    matches!(command_id, "ui.screenshot" | "ui.result.applyRemediation" | "ui.result.inspectDiagnostics")
 }
 
 pub(super) fn execute_remote_command(state: &mut McpServerState, command_id: &str, params: Value) -> Result<Value, StructuredErrorPayload> {
@@ -300,7 +305,9 @@ pub(super) const fn is_attached(state: &McpServerState) -> bool {
     state.control_port.is_some()
 }
 
-pub(super) mod live_control {
+pub(super) use self::control_client::*;
+
+pub(super) mod control_client {
     use std::ffi::OsString;
     #[cfg(test)]
     use std::io::Read;
@@ -496,14 +503,6 @@ pub(super) mod live_control {
         Oversized(String),
     }
 
-    impl ReadLineError {
-        fn into_message(self) -> String {
-            match self {
-                Self::PreReadReset(msg) | Self::Eof(msg) | Self::Io(msg) | Self::Oversized(msg) => msg,
-            }
-        }
-    }
-
     pub(crate) fn is_unauthorized_error(payload: &StructuredErrorPayload) -> bool {
         let lower = payload.message.to_ascii_lowercase();
         lower.contains("unauthorized") || lower.contains("invalid or missing control authentication token")
@@ -556,8 +555,7 @@ pub(super) mod live_control {
                 stream.write_all(&auth_bytes).and_then(|()| stream.write_all(b"\n")).and_then(|()| stream.flush()).map_err(|err| {
                     StructuredErrorPayload::new(ErrorCode::IoError, format!("control auth write failed: {err}")).with_retryable(true)
                 })?;
-                let auth_line = read_bounded_line(&mut reader, MAX_CONTROL_RESPONSE_BYTES)
-                    .map_err(|err| StructuredErrorPayload::new(ErrorCode::IoError, err.into_message()).with_retryable(true))?;
+                let auth_line = read_bounded_line(&mut reader, MAX_CONTROL_RESPONSE_BYTES).map_err(read_line_error_to_payload)?;
                 let auth_resp: ControlResponse = serde_json::from_slice(&auth_line)
                     .map_err(|err| StructuredErrorPayload::new(ErrorCode::CorruptData, format!("invalid control auth response JSON: {err}")))?;
                 if auth_resp.id != "mcp-auth" {
@@ -660,7 +658,7 @@ pub(super) mod live_control {
                 ReadLineError::Eof(msg) | ReadLineError::Io(msg) => {
                     SendRpcError::PostWriteIo(StructuredErrorPayload::new(ErrorCode::IoError, msg).with_retryable(true))
                 }
-                ReadLineError::Oversized(msg) => SendRpcError::Protocol(StructuredErrorPayload::new(ErrorCode::IoError, msg)),
+                ReadLineError::Oversized(msg) => SendRpcError::Protocol(StructuredErrorPayload::new(ErrorCode::ResourceLimit, msg)),
             })?;
             let resp: ControlResponse = serde_json::from_slice(&line_bytes).map_err(|err| {
                 SendRpcError::Protocol(StructuredErrorPayload::new(ErrorCode::CorruptData, format!("invalid control response JSON: {err}")))
@@ -839,8 +837,7 @@ pub(super) mod live_control {
                 .and_then(|()| writer_io.write_all(b"\n"))
                 .and_then(|()| writer_io.flush())
                 .map_err(|err| StructuredErrorPayload::new(ErrorCode::IoError, format!("control auth write failed: {err}")).with_retryable(true))?;
-            let auth_line = read_bounded_line(&mut reader, max_response_bytes)
-                .map_err(|err| StructuredErrorPayload::new(ErrorCode::IoError, err.into_message()).with_retryable(true))?;
+            let auth_line = read_bounded_line(&mut reader, max_response_bytes).map_err(read_line_error_to_payload)?;
             let auth_resp: ControlResponse = serde_json::from_slice(&auth_line)
                 .map_err(|err| StructuredErrorPayload::new(ErrorCode::CorruptData, format!("invalid control auth response JSON: {err}")))?;
             if auth_resp.id != "mcp-auth" {
@@ -857,8 +854,7 @@ pub(super) mod live_control {
             .and_then(|()| writer_io.flush())
             .map_err(|err| StructuredErrorPayload::new(ErrorCode::IoError, format!("control write failed: {err}")).with_retryable(true))?;
 
-        let line_bytes = read_bounded_line(&mut reader, max_response_bytes)
-            .map_err(|err| StructuredErrorPayload::new(ErrorCode::IoError, err.into_message()).with_retryable(true))?;
+        let line_bytes = read_bounded_line(&mut reader, max_response_bytes).map_err(read_line_error_to_payload)?;
         let resp: ControlResponse = serde_json::from_slice(&line_bytes)
             .map_err(|err| StructuredErrorPayload::new(ErrorCode::CorruptData, format!("invalid control response JSON: {err}")))?;
         if resp.id != req_id {
@@ -938,7 +934,19 @@ pub(super) mod live_control {
         if lower.contains("cancelled") {
             return StructuredErrorPayload::new(ErrorCode::Cancelled, msg).with_retryable(true);
         }
+        if lower.contains("exceeds maximum control line size") || (lower.contains("control response") && lower.contains("exceeds")) {
+            return StructuredErrorPayload::new(ErrorCode::ResourceLimit, msg);
+        }
         StructuredErrorPayload::from_message(msg)
+    }
+
+    fn read_line_error_to_payload(err: ReadLineError) -> StructuredErrorPayload {
+        match err {
+            ReadLineError::Oversized(msg) => StructuredErrorPayload::new(ErrorCode::ResourceLimit, msg),
+            ReadLineError::PreReadReset(msg) | ReadLineError::Eof(msg) | ReadLineError::Io(msg) => {
+                StructuredErrorPayload::new(ErrorCode::IoError, msg).with_retryable(true)
+            }
+        }
     }
 
     fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<Vec<u8>, ReadLineError> {
@@ -991,7 +999,7 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::live_control::POOL_IDLE_RECYCLE;
+    use super::control_client::POOL_IDLE_RECYCLE;
     use crate::tools::McpServerState;
 
     #[test]

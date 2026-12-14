@@ -181,3 +181,93 @@ fn one_sample_ratio_t_coherence_uses_hypothetical_not_one() {
     let incoherent_violations = check_result_sheet_coherence(&incoherent);
     assert!(incoherent_violations.iter().any(|v| v.code == "ci_pvalue_disagreement"), "expected ci_pvalue_disagreement in {incoherent_violations:?}");
 }
+
+fn up_to_date_sheet(id: &str) -> ResultSheet {
+    let spec = AnalysisSpec::new(SheetId::new(id), SheetId::new("d1"), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default()))
+        .unwrap_or_else(|e| panic!("AnalysisSpec::new: {e}"));
+    let mut s = ResultSheet::new(spec).unwrap_or_else(|e| panic!("ResultSheet::new: {e}"));
+    s.status = ResultStatus::UpToDate;
+    s
+}
+
+fn one_tab(id: &str, rows: Vec<Vec<ResultCell>>) -> ResultTab {
+    let n = rows.len();
+    ResultTab {
+        id: id.to_owned(),
+        title: id.to_owned(),
+        kind: ResultTabKind::MainSummary,
+        column_headers: (0..n).map(|i| format!("C{i}")).collect(),
+        row_labels: (0..n).map(|i| format!("R{i}")).collect(),
+        rows,
+        footnotes: Vec::new(),
+    }
+}
+
+/// `CB-1105`: for `ScaledBy(factor)` the absolute tolerance scales with `|factor|`, so at the 1e-200 stress
+/// scale a zero (or wrong-sign) result no longer passes against a nonzero baseline.
+#[test]
+fn scaled_by_relation_scales_absolute_tolerance_with_the_factor() {
+    let with_t = |id: &str, val: f64| {
+        let mut s = up_to_date_sheet(id);
+        s.scalars.push(ResultScalarEntry { key: "t".to_owned(), data_set_index: None, value: val, units: None });
+        s
+    };
+    let check = ScalarCheck { key: "t", data_set_index: None, expectation: ScalarExpectation::ScaledBy(1e-200), abs_tol: 1e-7, rel_tol: 1e-6 };
+    let base = with_t("base", 2.0);
+    assert!(check_scalar_relation(&base, &with_t("ok", 2.0e-200), &check, "exact").is_ok());
+    assert!(check_scalar_relation(&base, &with_t("zero", 0.0), &check, "zero").is_err());
+    assert!(check_scalar_relation(&base, &with_t("sign", -2.0e-200), &check, "sign").is_err());
+    // A large factor still accepts a result within the relative tolerance.
+    let big = ScalarCheck { expectation: ScalarExpectation::ScaledBy(2f64.powi(900)), ..check };
+    assert!(check_scalar_relation(&base, &with_t("big", 2.0 * 2f64.powi(900) * (1.0 + 1e-9)), &big, "big").is_ok());
+}
+
+/// `CB-1106`: an inverted CI is caught at any magnitude (the slack is relative, not an absolute 1e-12).
+#[test]
+fn coherence_flags_inverted_ci_at_tiny_magnitude() {
+    let ci =
+        |lo: f64, hi: f64| ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(lo), upper: curvebook_doc::CiBound::Finite(hi) };
+    let codes = |cell: ResultCell| {
+        let mut sheet = up_to_date_sheet("ci");
+        sheet.tabs.push(one_tab("summary", vec![vec![cell]]));
+        check_result_sheet_coherence(&sheet).iter().map(|v| v.code).collect::<Vec<_>>()
+    };
+    assert!(codes(ci(2e-200, 1e-200)).contains(&"ci_inverted"));
+    assert!(!codes(ci(1e-200, 2e-200)).contains(&"ci_inverted"));
+    assert!(!codes(ci(1.0, 1.0)).contains(&"ci_inverted"));
+    // Round-off at the 1e-12 relative level is still tolerated.
+    assert!(!codes(ci(1.0 + 1e-13, 1.0)).contains(&"ci_inverted"));
+}
+
+/// `CB-1107`: a ragged `corr-matrix-r` (a short row after row 0) is reported as `corr_matrix_not_square`
+/// instead of panicking with an out-of-bounds index.
+#[test]
+fn coherence_reports_ragged_correlation_matrix_without_panicking() {
+    let num = |v: f64| ResultCell::Number { value: v, prefix: None, units: None };
+    let mut sheet = up_to_date_sheet("corr");
+    sheet.tabs.push(one_tab("corr-matrix-r", vec![vec![num(1.0), num(0.5), num(0.2)], Vec::new(), vec![num(0.2), num(0.1), num(1.0)]]));
+    let codes: Vec<&str> = check_result_sheet_coherence(&sheet).iter().map(|v| v.code).collect();
+    assert_eq!(codes.iter().filter(|c| **c == "corr_matrix_not_square").count(), 1, "{codes:?}");
+}
+
+/// `CB-1108`: a ledger entry whose case is never evaluated (renamed or retired) is an error, as is a
+/// duplicated `case_key`; entries outside the suite's prefix are ignored.
+#[test]
+fn strict_xfail_ledger_reports_stale_and_duplicate_entries() {
+    static ENTRIES: &[XfailEntry] = &[
+        XfailEntry { id: "CB-1", case_key: "suite/a", reason: "evaluated" },
+        XfailEntry { id: "CB-2", case_key: "suite/renamed", reason: "never evaluated" },
+        XfailEntry { id: "CB-3", case_key: "other/x", reason: "another suite" },
+    ];
+    let ledger = XfailLedger::new(ENTRIES);
+    let outcomes = [("suite/a", ledger.evaluate("suite/a", Err("still broken".to_owned()))), ("suite/b", ledger.evaluate("suite/b", Ok(())))];
+    let errors = ledger.outcome_errors(&outcomes, "suite/");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("STALE XFAIL [suite/renamed]"), "{errors:?}");
+
+    static DUPES: &[XfailEntry] =
+        &[XfailEntry { id: "CB-1", case_key: "suite/a", reason: "one" }, XfailEntry { id: "CB-1", case_key: "suite/a", reason: "two" }];
+    let dupes = XfailLedger::new(DUPES);
+    let errors = dupes.outcome_errors(&[("suite/a", dupes.evaluate("suite/a", Err("x".to_owned())))], "suite/");
+    assert!(errors.iter().any(|e| e.contains("DUPLICATE XFAIL [suite/a]")), "{errors:?}");
+}

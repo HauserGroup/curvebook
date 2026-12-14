@@ -14,7 +14,7 @@ use crate::modal_predicates::ControlEnablement;
 
 use super::super::{ImportModalCtx, ImportWizardPipelineDraft, choice_pill, render_paste_clipboard_button};
 
-pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
+pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, avail_w: f32) {
     let app = cx.app;
     let tokens = cx.tokens;
     let state = &mut cx.state.wizard;

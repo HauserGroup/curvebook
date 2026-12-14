@@ -286,7 +286,7 @@ pub fn cox_aic_and_aicc_by_events(log_lik_model: f64, k_params: usize, n_events:
 /// Solve the nuisance partial likelihood `max_{beta_{-j}} ell(beta_{-j}; offset)` using warm-started
 /// Newton–Raphson with step-halving on standardized nuisance covariates.
 fn solve_cox_nuisance_ll(
-    ordered_rest: &[(f64, bool, Vec<f64>, usize)],
+    ordered_rest: &[OrderedCoxSubject],
     clusters: &[crate::survival::CoxTimeCluster],
     offset: &[f64],
     tie_method: CoxTieMethod,
@@ -328,7 +328,7 @@ fn solve_cox_nuisance_ll(
         if !max_step.is_finite() {
             return None;
         }
-        let max_lp = ordered_rest.iter().map(|s| s.2.iter().zip(step.iter()).map(|(&x, &d)| x * d).sum::<f64>().abs()).fold(0.0_f64, f64::max);
+        let max_lp = ordered_rest.iter().map(|s| s.x.iter().zip(step.iter()).map(|(&x, &d)| x * d).sum::<f64>().abs()).fold(0.0_f64, f64::max);
         if !max_lp.is_finite() {
             return None;
         }
@@ -401,14 +401,15 @@ pub fn cox_profile_likelihood_ci(
         }
         // Center covariate column j (partial likelihood is shift-invariant) so large offsets
         // (e.g. timestamps ~1e9) do not lose precision in `exp(eta)`.
-        let xj_raw: Vec<f64> = ordered_full.iter().map(|s| subjects[s.3].x[j]).collect();
+        let xj_raw: Vec<f64> = ordered_full.iter().map(|s| subjects[s.orig_idx].x[j]).collect();
         let xj_mean = xj_raw.iter().sum::<f64>() / (xj_raw.len().max(1) as f64);
         let xj_ordered: Vec<f64> = xj_raw.into_iter().map(|v| v - xj_mean).collect();
 
         // Build reduced subjects with column j removed and standardize them for conditioning.
         let q = p - 1;
         let (ordered_rest, rest_sds): (Vec<OrderedCoxSubject>, Vec<f64>) = if q == 0 {
-            let empty_ord = ordered_full.iter().map(|s| (s.0, s.1, Vec::new(), s.3)).collect();
+            let empty_ord =
+                ordered_full.iter().map(|s| OrderedCoxSubject { time: s.time, event: s.event, x: Vec::new(), orig_idx: s.orig_idx }).collect();
             (empty_ord, Vec::new())
         } else {
             let sub_rest: Vec<CoxSubject> = subjects

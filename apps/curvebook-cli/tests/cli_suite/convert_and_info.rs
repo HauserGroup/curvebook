@@ -333,6 +333,16 @@ fn cli_convert_and_info_surface_pzfx_and_prism_import_warnings() -> TestResult {
     .map_err(|e| e.to_string())?;
     let (batch_json, batch_stderr) = run_json_checked(&["batch", &manifest.display().to_string(), "--json"])?;
     assert!(!batch_json["warnings"].as_array().ok_or("missing batch warnings")?.is_empty() && batch_stderr.contains("warning:"));
+
+    // CB-1115: a direct `<command-id> --in legacy.pzfx` keeps the input's import warnings, on stderr and,
+    // prefixed with `input:`, in the JSON `warnings`.
+    let (direct_json, direct_stderr) = run_json_checked(&["project.recalculate", "--in", pzfx_str, "--json"])?;
+    let direct_warnings = direct_json["warnings"].as_array().ok_or("missing direct-command warnings")?;
+    assert!(
+        direct_warnings.iter().any(|w| w.as_str().is_some_and(|w| w.starts_with("input:") && w.contains("[UnsupportedEquation]"))),
+        "{direct_warnings:?}"
+    );
+    assert!(direct_stderr.contains("warning: input:") && direct_stderr.contains("[CoercedValue]"), "{direct_stderr}");
     Ok(())
 }
 
@@ -787,4 +797,80 @@ fn cli_convert_and_export_support_pptx_and_docx() {
             .unwrap();
     assert!(single_res.status.success(), "single pptx stderr: {}", String::from_utf8_lossy(&single_res.stderr));
     assert!(single_pptx.is_file());
+}
+
+/// `CB-1116`: converting into a `.curvebook.d` that is also a git repository succeeds and reports the bytes
+/// of the project entries only. The deep `.git` tree (past the directory walker's depth cap) used to fail
+/// the export after the project had already been written.
+#[test]
+fn cli_convert_to_unpacked_dir_ignores_existing_git_tree_when_reporting_bytes() -> TestResult {
+    let dir = TempDir::new("cli-unpacked-git")?;
+    let doc = ProjectDocument::new("Git Study").map_err(|e| e.to_string())?;
+    let proj = dir.child("study.curvebook");
+    save_project_file(&proj, &doc).map_err(|e| e.to_string())?;
+    let out = dir.child("study.curvebook.d");
+    let mut deep = out.join(".git");
+    for level in 0..20 {
+        deep = deep.join(format!("d{level}"));
+    }
+    fs::create_dir_all(&deep).map_err(|e| e.to_string())?;
+    fs::write(deep.join("object"), vec![0_u8; 4096]).map_err(|e| e.to_string())?;
+
+    let val = run_json(&["convert", "--json", &proj.display().to_string(), &out.display().to_string()])?;
+    let reported = val["bytes_written"].as_u64().ok_or("missing bytes_written")?;
+    let project_bytes: u64 = ["manifest.json", "document.json"].iter().map(|name| fs::metadata(out.join(name)).map(|m| m.len()).unwrap_or(0)).sum();
+    assert!(reported > 0 && reported == project_bytes, "reported {reported}, project files {project_bytes}");
+    assert!(deep.join("object").exists(), "the writer must leave `.git` alone");
+    Ok(())
+}
+
+/// `CB-1129`: an explicit `--format dir` into a plain directory that holds its own `manifest.json` is a
+/// usage error and leaves the directory untouched; a `.curvebook.d` target still works.
+#[test]
+fn cli_explicit_unpacked_format_refuses_arbitrary_directory() -> TestResult {
+    let dir = TempDir::new("cli-unpacked-explicit")?;
+    let doc = ProjectDocument::new("Explicit Dir").map_err(|e| e.to_string())?;
+    let proj = dir.child("study.curvebook");
+    save_project_file(&proj, &doc).map_err(|e| e.to_string())?;
+    let webapp = dir.child("webapp");
+    fs::create_dir_all(&webapp).map_err(|e| e.to_string())?;
+    let foreign_manifest = br#"{"name":"my-pwa","start_url":"/"}"#;
+    fs::write(webapp.join("manifest.json"), foreign_manifest).map_err(|e| e.to_string())?;
+
+    for format in ["dir", "unpacked", "curvebook.d"] {
+        let out = CliHarness::run(&["convert", &proj.display().to_string(), &webapp.display().to_string(), "--format", format, "--json"])?;
+        assert_eq!(out.status.code(), Some(2), "--format {format}: stdout {}", String::from_utf8_lossy(&out.stdout));
+        assert_eq!(fs::read(webapp.join("manifest.json")).map_err(|e| e.to_string())?, foreign_manifest.to_vec(), "--format {format}");
+        assert!(!webapp.join("document.json").exists(), "--format {format}");
+    }
+    let suffixed = dir.child("study.curvebook.d");
+    let ok = run_json(&["convert", "--json", &proj.display().to_string(), &suffixed.display().to_string(), "--format", "dir"])?;
+    assert!(ok["bytes_written"].as_u64().is_some_and(|b| b > 0));
+    Ok(())
+}
+
+/// `CB-1130`: `--json` errors keep the engine's typed code. A directory named like an archive is
+/// `bad_input` (not a retryable `io_error`), and a non-TrueType `--ttf-font` is `bad_input` (not
+/// `internal_error`).
+#[test]
+fn cli_json_errors_keep_typed_codes_for_bad_inputs() -> TestResult {
+    let dir = TempDir::new("cli-typed-errors")?;
+    let fake_archive = dir.child("folder.curvebook");
+    fs::create_dir_all(&fake_archive).map_err(|e| e.to_string())?;
+    let svg = dir.child("out.svg");
+    let out = CliHarness::run(&["convert", &fake_archive.display().to_string(), &svg.display().to_string(), "--json"])?;
+    let err: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    assert_eq!((&err["error"]["code"], &err["error"]["retryable"]), (&json!("bad_input"), &json!(false)), "{err}");
+
+    let doc = ProjectDocument::new("Typed Errors").map_err(|e| e.to_string())?;
+    let proj = dir.child("study.curvebook");
+    save_project_file(&proj, &doc).map_err(|e| e.to_string())?;
+    let notes = dir.child("notes.txt");
+    fs::write(&notes, "not a font").map_err(|e| e.to_string())?;
+    let pdf = dir.child("out.pdf");
+    let out =
+        CliHarness::run(&["convert", &proj.display().to_string(), &pdf.display().to_string(), "--ttf-font", &notes.display().to_string(), "--json"])?;
+    let err: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    assert_eq!(err["error"]["code"], json!("bad_input"), "{err}");
+    Ok(())
 }

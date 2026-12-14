@@ -17,7 +17,7 @@ use crate::cmd::helpers::{
     bad_input, bad_input_ptr, ensure_sheet_not_frozen, link_data_sheet_to_info, parse_sheet_id, parse_subcolumn_mode, parse_table_kind,
     parse_variable_role, require_data_sheet_mut, sheet_id_exists, sync_info_linked_data_sheets,
 };
-use crate::cmd::project::recalculate_dirty_with_links;
+use crate::cmd::project::recalculate_dirty_with_links_and_warnings;
 use crate::{CommandOutcome, EngineError};
 
 pub(super) fn next_unique_id_with_reserved(doc: &ProjectDocument, base: &str, reserved: &HashSet<String>) -> Result<SheetId, EngineError> {
@@ -589,6 +589,7 @@ pub(crate) fn exec_sheet_rename(ctx: &mut Ctx<'_>, parsed: RenameSheetParams) ->
         .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("sheet `{}` not found", id.as_str())))?;
 
     let mut cascaded_sheet_ids: Vec<String> = Vec::new();
+    let mut recalc_result = None;
     match section {
         SheetSection::Data => {
             let old_title = {
@@ -599,7 +600,8 @@ pub(crate) fn exec_sheet_rename(ctx: &mut Ctx<'_>, parsed: RenameSheetParams) ->
                 prev
             };
             cascaded_sheet_ids = propagate_auto_titles_on_rename(&mut ctx.session.doc, &id, &old_title, &title);
-            let _ = recalculate_dirty_with_links(&mut ctx.session.doc, std::slice::from_ref(&id), None, Some(ctx.cancelled))?;
+            recalc_result =
+                Some(recalculate_dirty_with_links_and_warnings(&mut ctx.session.doc, std::slice::from_ref(&id), None, Some(ctx.cancelled))?);
         }
         SheetSection::Info => {
             let info = ctx
@@ -641,7 +643,7 @@ pub(crate) fn exec_sheet_rename(ctx: &mut Ctx<'_>, parsed: RenameSheetParams) ->
         }
     }
 
-    Ok(CommandOutcome::mutated(
+    let mut outcome = CommandOutcome::mutated(
         "sheet.rename",
         "renamed sheet",
         json!({
@@ -650,7 +652,11 @@ pub(crate) fn exec_sheet_rename(ctx: &mut Ctx<'_>, parsed: RenameSheetParams) ->
             "section": format!("{section:?}"),
             "cascaded_sheet_ids": cascaded_sheet_ids,
         }),
-    ))
+    );
+    if let Some((recalc, link_warnings)) = recalc_result {
+        recalc.attach_to_outcome(&mut outcome, link_warnings);
+    }
+    Ok(outcome)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -1008,18 +1014,24 @@ pub(crate) fn exec_sheet_delete(ctx: &mut Ctx<'_>, parsed: DeleteSheetParams) ->
         .cloned()
         .collect();
     let deleted_ids = prune_deleted_sheets(&mut ctx.session.doc, &to_delete);
-    if deleted_any_info || matches!(section, SheetSection::Data | SheetSection::Analyses) {
-        let _ = recalculate_dirty_with_links(&mut ctx.session.doc, &surviving_dependents, None, Some(ctx.cancelled))?;
-    }
+    let recalc_result = if deleted_any_info || matches!(section, SheetSection::Data | SheetSection::Analyses) {
+        Some(recalculate_dirty_with_links_and_warnings(&mut ctx.session.doc, &surviving_dependents, None, Some(ctx.cancelled))?)
+    } else {
+        None
+    };
 
-    Ok(CommandOutcome::mutated(
+    let mut outcome = CommandOutcome::mutated(
         "sheet.delete",
         "deleted sheet",
         json!({
             "sheet_id": id.as_str(),
             "deleted_ids": deleted_ids,
         }),
-    ))
+    );
+    if let Some((recalc, link_warnings)) = recalc_result {
+        recalc.attach_to_outcome(&mut outcome, link_warnings);
+    }
+    Ok(outcome)
 }
 
 fn prune_deleted_sheets(doc: &mut ProjectDocument, to_delete: &HashSet<SheetId>) -> Vec<String> {

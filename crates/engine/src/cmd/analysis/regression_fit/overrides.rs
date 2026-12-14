@@ -75,7 +75,6 @@ pub(in crate::cmd::analysis) fn is_key_allowed_for_regression_fit(
         AnalysisKind::LinearRegression(_) => desc_accepts(key) || key == "deming" || (compat && key == "parameter_rules"),
         AnalysisKind::NonlinearRegression(nl) => {
             (!matches!(key, "fdr_q_percent" | "alternative_equation_id") && desc_accepts(key))
-                || key == "band_log_spacing"
                 || (matches!(nl.method, FitMethod::RoutOutlierElimination { .. }) && matches!(key, "q_percent" | "fdr_q_percent"))
                 || (nl.comparison.is_some() && key == "alternative_equation_id")
         }
@@ -388,7 +387,6 @@ fn apply_nonlinear_custom_overrides(spec: &mut NonlinearFitSpec, norm: &Value) -
     {
         *fdr_q_percent = q;
     }
-    let _ = opt_bool_checked(norm, "band_log_spacing")?;
     if let Some(rules_val) = norm.get("parameter_rules") {
         spec.parameter_rules = parse_parameter_rules(rules_val)?;
     }

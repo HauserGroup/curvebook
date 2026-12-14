@@ -20,7 +20,7 @@ mod runners;
 #[cfg(test)]
 mod tests;
 
-pub(super) use annotation_patch::parse_line_dash_style;
+pub(super) use annotation_patch::{is_default_frequency_y_title, parse_line_dash_style};
 pub(super) use helpers::{
     parse_canvas_resize_mode, parse_figure_canvas_preset, parse_rect_pt, parse_rgba8, resolve_graph_create_source_sheet, safe_scale_ratio,
     scale_finite, scale_rect_pt, validate_graph_spec_in_doc,
@@ -37,7 +37,7 @@ pub use params::{
     GraphUnlinkAxesParams, GraphUpdateFigureStyleParams, GraphUpdateImageParams, PointCoordParam, PointStyleOverrideParam, PreflightCheckParams,
 };
 pub(super) use params::{GraphAddAnnotationSchema, GraphSetSpecSchema};
-pub(super) use runners::{GraphImageInsertArgs, insert_image_on_graph};
+pub(super) use runners::{GraphImageInsertArgs, configure_histogram_from_frequency_spec, insert_image_on_graph};
 pub(crate) use runners::{
     exec_graph_apply_canvas_preset, exec_graph_apply_style_from, exec_graph_create, exec_graph_dismiss_advisory, exec_graph_format_selected_points,
     exec_graph_initialize, exec_graph_insert_image, exec_graph_link_axes, exec_graph_preflight_check, exec_graph_restore_advisories,

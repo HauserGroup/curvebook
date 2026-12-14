@@ -43,7 +43,7 @@ pub(crate) fn resolve_control_token_dir_with_env(env_get: &impl Fn(&str) -> Opti
 
 pub(crate) fn resolve_control_auth(cfg: &LaunchConfig) -> Result<ControlAuth, String> {
     if let Some(path) = cfg.control_token_file.as_deref() {
-        return read_control_token_file(path);
+        return read_control_token_file(path).map_err(|err| err.to_string());
     }
     match cfg.control_token.as_deref() {
         Some(token) => ControlAuth::from_token(token).map_err(|err| format!("invalid control token: {err}")),

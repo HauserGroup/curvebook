@@ -2,10 +2,11 @@
 
 use crate::modal_predicates::ControlEnablement;
 use curvebook_doc::{AnalysisKind, NormalizeAnchor, TransformAnalysisSpec};
-use egui::{RichText, Ui};
+use egui::RichText;
 
 use crate::UiApp;
 
+use super::super::form_ctx::FormCtx;
 use super::super::{PendingUiIntents, UiIntent};
 use super::helpers::{TransformModalCtx, modal_checkbox, modal_pill_with_val};
 use super::state::TransformModalsEguiState;
@@ -53,27 +54,18 @@ fn push_normalize_edit_draft(
     }
 }
 
-pub(super) fn render_normalize_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>) {
+pub(super) fn render_normalize_body(form: &mut FormCtx<'_>, cx: &mut TransformModalCtx<'_>) {
     let app = cx.app;
     let ds = cx.ds;
     let from_edit = cx.from_edit;
-    let tokens = cx.tokens;
+    let tokens = form.tokens;
     let state = &mut *cx.state;
-    let meta = &mut *cx.meta;
     let intents = &mut *cx.intents;
-    ui.label(RichText::new(format!("Normalize Series ({})", ds.map_or("Sheet", |s| s.title.as_str()))).strong().color(tokens.text_primary));
-    ui.horizontal_wrapped(|row| {
-        row.label("0% Anchor:");
+    form.ui.label(RichText::new(format!("Normalize Series ({})", ds.map_or("Sheet", |s| s.title.as_str()))).strong().color(tokens.text_primary));
+    form.horizontal_wrapped(|row| {
+        row.ui.label("0% Anchor:");
         for (idx, lbl) in [(0usize, "Smallest value"), (1, "First row"), (2, "Fixed 0.0")] {
-            if modal_pill_with_val(
-                row,
-                tokens,
-                meta,
-                &format!("edit.transform.norm_zero.{idx}"),
-                "radio",
-                lbl,
-                (state.normalize.zero_idx == idx, false),
-            ) {
+            if modal_pill_with_val(row, &format!("edit.transform.norm_zero.{idx}"), "radio", lbl, (state.normalize.zero_idx == idx, false)) {
                 state.normalize.zero_idx = idx;
                 if from_edit {
                     push_normalize_edit_draft(app, state, Some(normalize_zero_anchor_from_idx(idx)), None, intents);
@@ -81,18 +73,10 @@ pub(super) fn render_normalize_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>)
             }
         }
     });
-    ui.horizontal_wrapped(|row| {
-        row.label("100% Anchor:");
+    form.horizontal_wrapped(|row| {
+        row.ui.label("100% Anchor:");
         for (idx, lbl) in [(0usize, "Largest value"), (1, "Sum of column"), (2, "Last row")] {
-            if modal_pill_with_val(
-                row,
-                tokens,
-                meta,
-                &format!("edit.transform.norm_hundred.{idx}"),
-                "radio",
-                lbl,
-                (state.normalize.hundred_idx == idx, false),
-            ) {
+            if modal_pill_with_val(row, &format!("edit.transform.norm_hundred.{idx}"), "radio", lbl, (state.normalize.hundred_idx == idx, false)) {
                 state.normalize.hundred_idx = idx;
                 if from_edit {
                     push_normalize_edit_draft(app, state, None, Some(normalize_hundred_anchor_from_idx(idx)), intents);
@@ -100,10 +84,9 @@ pub(super) fn render_normalize_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>)
             }
         }
     });
-    ui.horizontal_wrapped(|row| {
+    form.horizontal_wrapped(|row| {
         let pct_resp = modal_checkbox(
             row,
-            meta,
             "edit.transform.norm_percent",
             "Scale output to 0-100% (unchecked = 0-1 fraction)",
             &mut state.normalize.percent,
@@ -114,7 +97,6 @@ pub(super) fn render_normalize_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>)
         }
         let ds_resp = modal_checkbox(
             row,
-            meta,
             "edit.transform.norm_per_dataset",
             "Normalize each data set independently",
             &mut state.normalize.per_dataset,
@@ -125,7 +107,6 @@ pub(super) fn render_normalize_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>)
         }
         let _ = modal_checkbox(
             row,
-            meta,
             "edit.transform.normalize.create_graph",
             "Create new graph of normalized results",
             &mut state.create_new_graph,

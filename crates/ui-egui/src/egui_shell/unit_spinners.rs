@@ -622,30 +622,26 @@ pub fn render_scrub_unit_field(
         };
     }
     let has_unit_widget = (state.unit.is_length() && cfg.allow_unit_switch) || !state.unit.suffix().is_empty();
-    let unit_w = if state.unit.is_length() && cfg.allow_unit_switch {
-        30.0
-    } else if !state.unit.suffix().is_empty() {
-        22.0
-    } else {
-        0.0
-    };
+    let unit_w = if has_unit_widget { 26.0 } else { 0.0 };
     let unit_slot = if has_unit_widget { unit_w + gap } else { 0.0 };
-    let has_label = !cfg.label.trim().is_empty();
+    let clean_label = cfg.label.trim_end_matches([':', '：', ' ']);
+    let has_label = !clean_label.is_empty();
 
-    // Align the value+unit group to the trailing edge on the same shared two-column grid as
-    // `studio_menu_trigger` (`V4.11`), keeping <= 3 vertical alignment lines across Inspector groups.
+    // Balanced two-column inspector grid (`V4.11`): give labels enough room (~54%) so
+    // standard field names never truncate while keeping numeric inputs aligned on a shared right column.
     let (label_w, chip_w) = if !has_label {
         (0.0, (avail_w - unit_slot).max(48.0))
     } else {
         let min_chip = 56.0_f32;
         let min_right = min_chip + unit_slot;
-        let shared_right = (avail_w * 0.62).clamp_or_lo(m.min_hit_target_pt * 3.5, 160.0).max(min_right);
+        let shared_right = (avail_w * 0.44).clamp_or_lo(m.min_hit_target_pt * 3.5, 116.0).max(min_right);
         let chosen_label = (avail_w - shared_right - m.space_sm).max(40.0);
         let chosen_chip = (avail_w - chosen_label - m.space_sm - unit_slot).max(min_chip);
         (chosen_label, chosen_chip)
     };
     let bounds = ScrubChipBounds { min_val, max_val, active_display, clamped_in, decimals, chip_w, unit_w, focus_edit_flag, focus_chip_flag };
 
+    let mut label_ellipsized = false;
     let resp = ui
         .allocate_ui_with_layout(Vec2::new(avail_w, row_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -660,10 +656,11 @@ pub fn render_scrub_unit_field(
                     tokens.text_muted
                 };
                 let (galley, ellipsized) =
-                    super::ui_kit::elided_galley(ui.painter(), cfg.label, FontId::proportional(m.font_ui_body_pt), lbl_fg, label_w, false);
+                    super::ui_kit::elided_galley(ui.painter(), clean_label, FontId::proportional(m.font_ui_body_pt), lbl_fg, label_w, false);
+                label_ellipsized = ellipsized;
                 ui.painter().with_clip_rect(lbl_rect).galley(Pos2::new(lbl_rect.left(), lbl_rect.center().y - galley.size().y * 0.5), galley, lbl_fg);
                 if ellipsized {
-                    let _ = super::ui_kit::show_tooltip(&label_btn, tokens, super::ui_kit::TooltipSpec::new(cfg.label));
+                    let _ = super::ui_kit::show_tooltip(&label_btn, tokens, super::ui_kit::TooltipSpec::new(clean_label));
                 }
                 apply_drag_interaction(&label_btn, ui, cfg, &bounds, state, &mut committed_value, &mut step_cancelled);
                 if cfg.enabled && label_btn.clicked() && !state.dragging {
@@ -710,7 +707,7 @@ pub fn render_scrub_unit_field(
             final_resp = final_resp.on_hover_text(reason).on_disabled_hover_text(reason);
         }
     }
-    let a11y_label = cfg.label.to_owned();
+    let a11y_label = clean_label.to_owned();
     final_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, cfg.enabled, a11y_label.clone()));
     if final_resp.interact_rect.intersect(vis_clip).is_positive() {
         meta.record_response(
@@ -719,14 +716,14 @@ pub fn render_scrub_unit_field(
             FrameInspectEntryInput {
                 widget_id: cfg.widget_id,
                 role: "spinbutton",
-                label: cfg.label,
+                label: clean_label,
                 command_id: cfg.command_id,
                 value: Some(val_json),
                 enabled: cfg.enabled,
                 disabled_reason: cfg.disabled_reason,
                 z_layer: cfg.z_layer,
-                ellipsized: false,
-                full_label: None,
+                ellipsized: label_ellipsized,
+                full_label: label_ellipsized.then_some(clean_label),
             },
         );
     }

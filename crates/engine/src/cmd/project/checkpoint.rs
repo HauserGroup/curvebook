@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cmd::Ctx;
-use crate::cmd::helpers::{bad_input, bad_input_ptr, current_utc_timestamp};
+use crate::cmd::helpers::{bad_input, bad_input_ptr, resolve_optional_utc_timestamp};
 use crate::services::normalize_loaded_document;
 use crate::{CommandOutcome, EngineError};
 
@@ -41,75 +41,6 @@ fn next_checkpoint_id(doc: &ProjectDocument) -> String {
         }
         seq = seq.saturating_add(1);
     }
-}
-
-pub(super) fn is_valid_iso8601_utc_timestamp(raw: &str) -> bool {
-    if let Some(secs) = raw.strip_prefix("unix:") {
-        return !secs.is_empty() && secs.bytes().all(|b| b.is_ascii_digit());
-    }
-    let bytes = raw.as_bytes();
-    if bytes.len() < 20 {
-        return false;
-    }
-    // Core calendar + time prefix: YYYY-MM-DDTHH:MM:SS (or 't')
-    let [_, _, _, _, b'-', _, _, b'-', _, _, b'T' | b't', _, _, b':', _, _, b':', ..] = bytes else {
-        return false;
-    };
-    let parse_2 = |i: usize| -> Option<u32> {
-        let s = raw.get(i..i + 2)?;
-        if s.bytes().all(|b| b.is_ascii_digit()) { s.parse().ok() } else { None }
-    };
-    let Some(year_str) = raw.get(0..4).filter(|s| s.bytes().all(|b| b.is_ascii_digit())) else {
-        return false;
-    };
-    let Ok(year) = year_str.parse::<u32>() else {
-        return false;
-    };
-    let (Some(month), Some(day), Some(hour), Some(min), Some(sec)) = (parse_2(5), parse_2(8), parse_2(11), parse_2(14), parse_2(17)) else {
-        return false;
-    };
-    let is_leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
-    let max_day = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if is_leap {
-                29
-            } else {
-                28
-            }
-        }
-        _ => return false,
-    };
-    if !(1..=max_day).contains(&day) || hour > 23 || min > 59 || sec > 60 {
-        return false;
-    }
-    let Some(mut rest) = raw.get(19..) else {
-        return false;
-    };
-    if let Some(after_dot) = rest.strip_prefix('.') {
-        let frac_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
-        if frac_len == 0 || frac_len > 9 {
-            return false;
-        }
-        let Some(after_frac) = after_dot.get(frac_len..) else {
-            return false;
-        };
-        rest = after_frac;
-    }
-    if matches!(rest, "Z" | "z") {
-        return true;
-    }
-    if let Some(off) = rest.strip_prefix('+').or_else(|| rest.strip_prefix('-'))
-        && let Some((hh_str, mm_str)) = off.split_once(':')
-        && hh_str.len() == 2
-        && mm_str.len() == 2
-    {
-        let oh = hh_str.bytes().all(|b| b.is_ascii_digit()).then(|| hh_str.parse::<u32>().ok()).flatten();
-        let om = mm_str.bytes().all(|b| b.is_ascii_digit()).then(|| mm_str.parse::<u32>().ok()).flatten();
-        return matches!((oh, om), (Some(h), Some(m)) if h <= 23 && m <= 59);
-    }
-    false
 }
 
 const MAX_CHECKPOINTS_PER_PROJECT: usize = 32;
@@ -154,23 +85,7 @@ pub(crate) fn exec_project_create_checkpoint(ctx: &mut Ctx<'_>, parsed: CreateCh
 
     let note = parsed.note.unwrap_or_default();
     validate_title(&note)?;
-    let created_utc = match parsed.timestamp_utc {
-        Some(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                return Err(bad_input("`timestamp_utc` cannot be empty"));
-            }
-            validate_title(trimmed)?;
-            if !is_valid_iso8601_utc_timestamp(trimmed) {
-                return Err(bad_input_ptr(
-                    "/timestamp_utc",
-                    format!("invalid `timestamp_utc` `{trimmed}`; expected ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) or `unix:<seconds>`"),
-                ));
-            }
-            trimmed.to_owned()
-        }
-        None => current_utc_timestamp(),
-    };
+    let created_utc = resolve_optional_utc_timestamp(parsed.timestamp_utc.as_deref(), "timestamp_utc")?;
 
     let retained_bytes: usize = ctx.session.doc.checkpoints.iter().fold(0usize, |acc, cp| acc.saturating_add(cp.snapshot_json.len()));
     let budget_exceeded_err = || {

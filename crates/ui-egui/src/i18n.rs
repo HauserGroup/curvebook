@@ -13,6 +13,36 @@ use curvebook_math::{AxisScale, PValueFormat};
 use curvebook_text::{LocaleNumberPolicy, format_axis_tick, format_pvalue_label, format_pvalue_label_at_alpha};
 use serde::{Deserialize, Serialize};
 
+/// Metadata for one registered interface locale (`LOCALE_META` is the single source of truth).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LocaleMeta {
+    code: &'static str,
+    lower: &'static str,
+    display_name: &'static str,
+    is_rtl: bool,
+    is_draft: bool,
+}
+
+const LOCALE_META: [LocaleMeta; 17] = [
+    LocaleMeta { code: "en", lower: "en", display_name: "English", is_rtl: false, is_draft: false },
+    LocaleMeta { code: "de", lower: "de", display_name: "Deutsch", is_rtl: false, is_draft: true },
+    LocaleMeta { code: "es", lower: "es", display_name: "Español", is_rtl: false, is_draft: false },
+    LocaleMeta { code: "fr", lower: "fr", display_name: "Français", is_rtl: false, is_draft: true },
+    LocaleMeta { code: "ja", lower: "ja", display_name: "日本語", is_rtl: false, is_draft: true },
+    LocaleMeta { code: "ko", lower: "ko", display_name: "한국어", is_rtl: false, is_draft: true },
+    LocaleMeta { code: "pt-BR", lower: "pt-br", display_name: "Português (Brasil)", is_rtl: false, is_draft: true },
+    LocaleMeta { code: "zh-CN", lower: "zh-cn", display_name: "简体中文", is_rtl: false, is_draft: true },
+    LocaleMeta { code: "zh-TW", lower: "zh-tw", display_name: "繁體中文", is_rtl: false, is_draft: true },
+    LocaleMeta { code: "it", lower: "it", display_name: "Italiano", is_rtl: false, is_draft: true },
+    LocaleMeta { code: "nl", lower: "nl", display_name: "Nederlands", is_rtl: false, is_draft: true },
+    LocaleMeta { code: "pl", lower: "pl", display_name: "Polski", is_rtl: false, is_draft: true },
+    LocaleMeta { code: "ru", lower: "ru", display_name: "Русский", is_rtl: false, is_draft: true },
+    LocaleMeta { code: "tr", lower: "tr", display_name: "Türkçe", is_rtl: false, is_draft: true },
+    LocaleMeta { code: "da", lower: "da", display_name: "Dansk", is_rtl: false, is_draft: false },
+    LocaleMeta { code: "ar", lower: "ar", display_name: "العربية", is_rtl: true, is_draft: true },
+    LocaleMeta { code: "he", lower: "he", display_name: "עברית", is_rtl: true, is_draft: true },
+];
+
 /// Supported BCP-47 interface locale identifiers (`en` + 8 Tier-1 + 6 Tier-2 European + 2 RTL).
 pub const LOCALES: &[&str] = &["en", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr", "da", "ar", "he"];
 
@@ -28,33 +58,10 @@ pub struct CatalogEntry {
     pub translations: [&'static str; 17],
 }
 
-/// Legacy shard-slice registry retained empty after consolidating all active entries into
-/// [`CATALOG`] (generated from `locales/catalog.tsv` in lexicographic key order).
-pub const EXTRA_SHARD_CATALOGS: &[&[CatalogEntry]] = &[];
-
 include!(concat!(env!("OUT_DIR"), "/i18n_catalog.rs"));
 
 fn canonical_locale_index_fast(locale: &str) -> Option<usize> {
-    match locale {
-        "en" => Some(0),
-        "de" => Some(1),
-        "es" => Some(2),
-        "fr" => Some(3),
-        "ja" => Some(4),
-        "ko" => Some(5),
-        "pt-BR" => Some(6),
-        "zh-CN" => Some(7),
-        "zh-TW" => Some(8),
-        "it" => Some(9),
-        "nl" => Some(10),
-        "pl" => Some(11),
-        "ru" => Some(12),
-        "tr" => Some(13),
-        "da" => Some(14),
-        "ar" => Some(15),
-        "he" => Some(16),
-        _ => None,
-    }
+    LOCALE_META.iter().position(|m| m.code == locale)
 }
 
 /// Return `true` when `code` identifies a right-to-left (RTL) locale (`ar`, `he`, `fa`, `ur`, and
@@ -63,7 +70,7 @@ fn canonical_locale_index_fast(locale: &str) -> Option<usize> {
 #[must_use]
 pub fn is_rtl_locale(code: &str) -> bool {
     if let Some(idx) = canonical_locale_index_fast(code) {
-        return idx == 15 || idx == 16;
+        return LOCALE_META[idx].is_rtl;
     }
     let mut parts = code.trim().split(['-', '_']);
     let Some(lang) = parts.next() else {
@@ -113,22 +120,10 @@ pub fn normalize_locale(locale: &str) -> &'static str {
         let is_traditional = normalized.split('-').skip(1).any(|sub| matches!(sub, "tw" | "hk" | "mo" | "hant"));
         return if is_traditional { "zh-TW" } else { "zh-CN" };
     }
-    match primary {
-        "de" => "de",
-        "es" => "es",
-        "fr" => "fr",
-        "ja" => "ja",
-        "ko" => "ko",
-        "it" => "it",
-        "nl" => "nl",
-        "pl" => "pl",
-        "ru" => "ru",
-        "tr" => "tr",
-        "da" => "da",
-        "ar" => "ar",
-        "he" | "iw" => "he",
-        _ => "en",
+    if primary == "he" || primary == "iw" {
+        return "he";
     }
+    LOCALE_META.iter().find(|m| m.lower == primary).map_or("en", |m| m.code)
 }
 
 /// Returns `true` when `locale` normalizes to one of the non-RTL [`BETA_ACTIVE_LOCALES`]
@@ -158,26 +153,7 @@ fn exact_locale_index(locale: &str) -> Option<usize> {
         return Some(idx);
     }
     let lower = trimmed.replace('_', "-").to_ascii_lowercase();
-    match lower.as_str() {
-        "en" => Some(0),
-        "de" => Some(1),
-        "es" => Some(2),
-        "fr" => Some(3),
-        "ja" => Some(4),
-        "ko" => Some(5),
-        "pt-br" => Some(6),
-        "zh-cn" => Some(7),
-        "zh-tw" => Some(8),
-        "it" => Some(9),
-        "nl" => Some(10),
-        "pl" => Some(11),
-        "ru" => Some(12),
-        "tr" => Some(13),
-        "da" => Some(14),
-        "ar" => Some(15),
-        "he" => Some(16),
-        _ => None,
-    }
+    LOCALE_META.iter().position(|m| m.lower == lower)
 }
 
 fn normalized_locale_index(locale: &str) -> usize {
@@ -190,25 +166,7 @@ fn normalized_locale_index(locale: &str) -> usize {
 /// Native autonym display label for a supported locale tag.
 #[must_use]
 pub fn locale_display_name(locale: &str) -> &'static str {
-    match normalize_locale(locale) {
-        "de" => "Deutsch",
-        "es" => "Español",
-        "fr" => "Français",
-        "ja" => "日本語",
-        "ko" => "한국어",
-        "pt-BR" => "Português (Brasil)",
-        "zh-CN" => "简体中文",
-        "zh-TW" => "繁體中文",
-        "it" => "Italiano",
-        "nl" => "Nederlands",
-        "pl" => "Polski",
-        "ru" => "Русский",
-        "tr" => "Türkçe",
-        "da" => "Dansk",
-        "ar" => "العربية",
-        "he" => "עברית",
-        _ => "English",
-    }
+    LOCALE_META[normalized_locale_index(locale)].display_name
 }
 
 /// Returns `true` when `locale` uses machine-drafted UI strings pending native-speaker review (`R10.21` / `R10.23` / `R8.12`).
@@ -217,7 +175,7 @@ pub fn locale_display_name(locale: &str) -> &'static str {
 /// [`LOCALES`] are labelled as draft translations in the language picker until native-speaker review completes.
 #[must_use]
 pub fn is_draft_translation_locale(locale: &str) -> bool {
-    !matches!(normalize_locale(locale), "en" | "es" | "da")
+    LOCALE_META[normalized_locale_index(locale)].is_draft
 }
 
 /// Display caption for a locale row in the UI language picker (`R10.23`).
@@ -231,9 +189,9 @@ pub fn locale_picker_label(locale: &str) -> String {
     if is_draft_translation_locale(norm) { format!("{autonym} ({norm}) [Draft]") } else { format!("{autonym} ({norm})") }
 }
 
-/// Iterate over every registered [`CatalogEntry`] across [`CATALOG`] and [`EXTRA_SHARD_CATALOGS`].
+/// Iterate over every registered [`CatalogEntry`] in [`CATALOG`].
 pub fn all_entries() -> impl Iterator<Item = &'static CatalogEntry> {
-    CATALOG.iter().chain(EXTRA_SHARD_CATALOGS.iter().flat_map(|shard| shard.iter()))
+    CATALOG.iter()
 }
 
 fn lookup_catalog_entry(key: &str) -> Option<&'static CatalogEntry> {
@@ -264,18 +222,7 @@ pub fn try_tr_in_slices(slices: &[&[CatalogEntry]], locale: &str, key: &str) -> 
 }
 
 fn try_tr_by_index(idx: usize, key: &str) -> Option<&'static str> {
-    if let Some(text) = lookup_catalog_entry(key).and_then(|entry| entry.translations.get(idx).copied()).filter(|text| !text.trim().is_empty()) {
-        return Some(text);
-    }
-    if EXTRA_SHARD_CATALOGS.is_empty() {
-        return None;
-    }
-    EXTRA_SHARD_CATALOGS
-        .iter()
-        .flat_map(|shard| shard.iter())
-        .filter(|entry| entry.key == key)
-        .filter_map(|entry| entry.translations.get(idx).copied())
-        .find(|text| !text.trim().is_empty())
+    lookup_catalog_entry(key).and_then(|entry| entry.translations.get(idx).copied()).filter(|text| !text.trim().is_empty())
 }
 
 /// Look up a translation strictly for `locale` without falling back to English.
@@ -368,7 +315,7 @@ pub fn record_tr_or_misses<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
     (result, guard.finish())
 }
 
-/// Look up a localized string, returning `key` unchanged if it is not registered in [`CATALOG`] or [`EXTRA_SHARD_CATALOGS`].
+/// Look up a localized string, returning `key` unchanged if it is not registered in [`CATALOG`].
 #[must_use]
 pub fn tr_or<'a>(locale: &str, key: &'a str) -> Cow<'a, str> {
     let resolved = tr(locale, key);
@@ -382,19 +329,7 @@ pub fn tr_or<'a>(locale: &str, key: &'a str) -> Cow<'a, str> {
 }
 
 fn try_tr_command_by_index(idx: usize, command_id: &str) -> Option<&'static str> {
-    if let Some(text) = lookup_command_entry(command_id).and_then(|entry| entry.translations.get(idx).copied()).filter(|text| !text.trim().is_empty())
-    {
-        return Some(text);
-    }
-    if EXTRA_SHARD_CATALOGS.is_empty() {
-        return None;
-    }
-    EXTRA_SHARD_CATALOGS
-        .iter()
-        .flat_map(|shard| shard.iter())
-        .filter(|entry| entry.key.strip_prefix("cmd.") == Some(command_id))
-        .filter_map(|entry| entry.translations.get(idx).copied())
-        .find(|text| !text.trim().is_empty())
+    lookup_command_entry(command_id).and_then(|entry| entry.translations.get(idx).copied()).filter(|text| !text.trim().is_empty())
 }
 
 /// Look up the localized command label strictly for `(locale, command_id)` (`cmd.<command_id>`).
@@ -425,7 +360,7 @@ pub fn translate_command_label(locale: &str, english_label: &'static str) -> &'s
         .unwrap_or(english_label)
 }
 
-/// Iterate over every unique registered localization key across [`CATALOG`] and [`EXTRA_SHARD_CATALOGS`].
+/// Iterate over every unique registered localization key in [`CATALOG`].
 pub fn all_keys() -> impl Iterator<Item = &'static str> {
     let mut seen = std::collections::BTreeSet::new();
     let mut keys = Vec::new();
@@ -437,16 +372,10 @@ pub fn all_keys() -> impl Iterator<Item = &'static str> {
     keys.into_iter()
 }
 
-/// Total number of message entries registered across [`CATALOG`] and [`EXTRA_SHARD_CATALOGS`].
+/// Total number of message entries registered in [`CATALOG`].
 #[must_use]
 pub const fn catalog_len() -> usize {
-    let mut total = CATALOG.len();
-    let mut i = 0;
-    while i < EXTRA_SHARD_CATALOGS.len() {
-        total += EXTRA_SHARD_CATALOGS[i].len();
-        i += 1;
-    }
-    total
+    CATALOG.len()
 }
 
 /// Collect all `(locale, key)` pairs that are missing or empty across [`LOCALES`] x all registered shards.

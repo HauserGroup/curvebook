@@ -4,6 +4,7 @@ use curvebook_doc::{DocError, ErrorCode, LayoutItem, LayoutSpec, MAX_LAYOUT_ITEM
 use serde_json::{Value, json};
 
 use super::super::Ctx;
+use super::super::analysis::norm_alnum_lower;
 use super::super::graph::parse_rect_pt;
 use super::super::helpers::{bad_input, bad_input_ptr, parse_sheet_id, require_graph_sheet, require_layout_sheet, require_layout_sheet_mut};
 use crate::{CommandOutcome, EngineError};
@@ -11,7 +12,7 @@ use crate::{CommandOutcome, EngineError};
 /// Return all registered publication layout command specifications.
 use super::{
     LayoutAddPanelParams, LayoutAlignOriginsParams, LayoutEqualizeScalingParams, LayoutRemovePanelParams, LayoutReorderPanelParams,
-    unique_layout_panel_id, validate_layout_spec_in_doc,
+    mutate_layout_sheet, resolve_layout_panel_index, unique_layout_panel_id, validate_layout_spec_in_doc,
 };
 
 pub(crate) fn exec_layout_add_panel(ctx: &mut Ctx<'_>, params: LayoutAddPanelParams) -> Result<CommandOutcome, EngineError> {
@@ -115,17 +116,14 @@ pub(crate) fn exec_layout_add_panel(ctx: &mut Ctx<'_>, params: LayoutAddPanelPar
         }
     };
 
-    let mut candidate_spec = require_layout_sheet(doc, &id)?.spec.clone();
-    let added_panel_id = item.id().to_owned();
-    candidate_spec.add_item(item).map_err(DocError::from)?;
-    if params.keep_own_axis_labels == Some(true) && !candidate_spec.keep_own_axis_label_panel_ids.contains(&added_panel_id) {
-        candidate_spec.keep_own_axis_label_panel_ids.push(added_panel_id);
-    }
-    validate_layout_spec_in_doc(doc, &id, &candidate_spec)?;
-    let oob_warnings = collect_layout_out_of_bounds_warnings(&candidate_spec);
-    let layout_mut = require_layout_sheet_mut(doc, &id)?;
-    layout_mut.spec = candidate_spec;
-    let panel_count = layout_mut.spec.items.len();
+    let (panel_count, oob_warnings) = mutate_layout_sheet(doc, &id, |_doc, candidate_spec| {
+        let added_panel_id = item.id().to_owned();
+        candidate_spec.add_item(item).map_err(DocError::from)?;
+        if params.keep_own_axis_labels == Some(true) && !candidate_spec.keep_own_axis_label_panel_ids.contains(&added_panel_id) {
+            candidate_spec.keep_own_axis_label_panel_ids.push(added_panel_id);
+        }
+        Ok((candidate_spec.items.len(), collect_layout_out_of_bounds_warnings(candidate_spec)))
+    })?;
 
     Ok(CommandOutcome::mutated(
         "layout.addPanel",
@@ -184,7 +182,7 @@ enum EqualizeScaleMode {
 }
 
 fn parse_equalize_scale_mode(mode: Option<&str>, percent: Option<f64>) -> Result<EqualizeScaleMode, EngineError> {
-    let norm = mode.map(|m| m.trim().chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect::<String>());
+    let norm = mode.map(norm_alnum_lower);
     match norm.as_deref() {
         None => {
             if let Some(p) = percent {
@@ -216,12 +214,7 @@ pub(super) fn collect_layout_out_of_bounds_warnings(spec: &LayoutSpec) -> Vec<St
     let page = spec.page_size_pt();
     let mut warnings = Vec::new();
     for item in &spec.items {
-        let b = match item {
-            LayoutItem::LiveGraph { bounds_pt, .. }
-            | LayoutItem::LiveTable { bounds_pt, .. }
-            | LayoutItem::TextCallout { bounds_pt, .. }
-            | LayoutItem::EmbeddedImage { bounds_pt, .. } => *bounds_pt,
-        };
+        let b = layout_item_bounds_ref(item);
         if b.x < -0.5 || b.y < -0.5 || b.x + b.width > page.width + 0.5 || b.y + b.height > page.height + 0.5 {
             warnings.push(format!(
                 "layout_item_out_of_bounds: layout item '{}' ({:.1},{:.1} {:.1}x{:.1} pt) extends outside page bounds ({:.1}x{:.1} pt)",
@@ -236,10 +229,6 @@ pub(super) fn collect_layout_out_of_bounds_warnings(spec: &LayoutSpec) -> Vec<St
         }
     }
     warnings
-}
-
-fn layout_item_id(item: &LayoutItem) -> &str {
-    item.id()
 }
 
 pub(crate) fn exec_layout_equalize_scaling(ctx: &mut Ctx<'_>, params: LayoutEqualizeScalingParams) -> Result<CommandOutcome, EngineError> {
@@ -265,7 +254,7 @@ pub(crate) fn exec_layout_equalize_scaling(ctx: &mut Ctx<'_>, params: LayoutEqua
     }
     if let Some(ref ids) = params.panel_ids {
         for pid in ids {
-            let Some(idx) = candidate_spec.items.iter().position(|it| layout_item_id(it) == pid) else {
+            let Some(idx) = candidate_spec.items.iter().position(|it| it.id() == pid) else {
                 return Err(EngineError::with_code(ErrorCode::NotFound, format!("panel `{pid}` not found on layout `{id}`")));
             };
             if !matches!(candidate_spec.items.get(idx), Some(LayoutItem::LiveGraph { .. })) {
@@ -367,64 +356,37 @@ pub(crate) fn exec_layout_equalize_scaling(ctx: &mut Ctx<'_>, params: LayoutEqua
 
 pub(crate) fn exec_layout_reorder_panel(ctx: &mut Ctx<'_>, params: LayoutReorderPanelParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
-    let doc = &ctx.session.doc;
-    let mut candidate_spec = require_layout_sheet(doc, &id)?.spec.clone();
-    let len = candidate_spec.items.len();
-    if len == 0 {
-        return Err(EngineError::with_code(ErrorCode::Conflict, format!("layout `{id}` has no panels to reorder")));
-    }
-
-    let idx_from_opt = if let Some(idx) = params.panel_index {
-        if idx >= len {
-            return Err(bad_input_ptr("/panel_index", format!("`panel_index` {idx} out of bounds ({len} panels)")));
+    let (moved_id, old_idx, new_idx, canonical_action, len, mutated) = mutate_layout_sheet(&mut ctx.session.doc, &id, |_doc, candidate_spec| {
+        let len = candidate_spec.items.len();
+        if len == 0 {
+            return Err(EngineError::with_code(ErrorCode::Conflict, format!("layout `{id}` has no panels to reorder")));
         }
-        Some(idx)
-    } else {
-        None
-    };
-    let idx_from_id = if let Some(ref pid) = params.panel_id {
-        let pos = candidate_spec.items.iter().position(|it| layout_item_id(it) == pid).ok_or_else(|| {
-            EngineError::with_code(ErrorCode::NotFound, format!("panel `{pid}` not found on layout `{id}`"))
-                .with_details(json!({ "pointer": "/panel_id" }))
-        })?;
-        Some(pos)
-    } else {
-        None
-    };
-
-    let old_idx = match (idx_from_opt, idx_from_id) {
-        (Some(a), Some(b)) if a != b => {
-            return Err(bad_input("`panel_index` and `panel_id` refer to different panels"));
+        let old_idx = resolve_layout_panel_index(&candidate_spec.items, &id, params.panel_index, params.panel_id.as_deref(), "panel_index")?;
+        let norm_action = norm_alnum_lower(&params.action);
+        let (canonical_action, new_idx) = match norm_action.as_str() {
+            "bringtofront" | "front" | "top" => ("bring_to_front", len - 1),
+            "bringforward" | "forward" | "up" => ("bring_forward", (old_idx + 1).min(len - 1)),
+            "sendbackward" | "backward" | "down" => ("send_backward", old_idx.saturating_sub(1)),
+            "sendtoback" | "back" | "bottom" => ("send_to_back", 0),
+            _ => {
+                return Err(bad_input_ptr(
+                    "/action",
+                    format!(
+                        "unknown reorder action `{}`; expected `bring_to_front`, `bring_forward`, `send_backward`, or `send_to_back`",
+                        params.action
+                    ),
+                ));
+            }
+        };
+        let moved_item = candidate_spec.items.get(old_idx).ok_or_else(|| bad_input(format!("panel index {old_idx} out of bounds")))?;
+        let moved_id = moved_item.id().to_owned();
+        let mutated = old_idx != new_idx;
+        if mutated {
+            let item = candidate_spec.items.remove(old_idx);
+            candidate_spec.items.insert(new_idx, item);
         }
-        (Some(a), _) | (None, Some(a)) => a,
-        (None, None) => {
-            return Err(bad_input("provide either `panel_index` or `panel_id`"));
-        }
-    };
-
-    let norm_action: String = params.action.trim().chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
-    let (canonical_action, new_idx) = match norm_action.as_str() {
-        "bringtofront" | "front" | "top" => ("bring_to_front", len - 1),
-        "bringforward" | "forward" | "up" => ("bring_forward", (old_idx + 1).min(len - 1)),
-        "sendbackward" | "backward" | "down" => ("send_backward", old_idx.saturating_sub(1)),
-        "sendtoback" | "back" | "bottom" => ("send_to_back", 0),
-        _ => {
-            return Err(bad_input_ptr(
-                "/action",
-                format!("unknown reorder action `{}`; expected `bring_to_front`, `bring_forward`, `send_backward`, or `send_to_back`", params.action),
-            ));
-        }
-    };
-
-    let moved_item = candidate_spec.items.get(old_idx).ok_or_else(|| bad_input(format!("panel index {old_idx} out of bounds")))?;
-    let moved_id = layout_item_id(moved_item).to_owned();
-    let mutated = old_idx != new_idx;
-    if mutated {
-        let item = candidate_spec.items.remove(old_idx);
-        candidate_spec.items.insert(new_idx, item);
-        validate_layout_spec_in_doc(doc, &id, &candidate_spec)?;
-        require_layout_sheet_mut(&mut ctx.session.doc, &id)?.spec = candidate_spec;
-    }
+        Ok((moved_id, old_idx, new_idx, canonical_action, len, mutated))
+    })?;
 
     Ok(CommandOutcome {
         command_id: String::from("layout.reorderPanel"),
@@ -444,46 +406,17 @@ pub(crate) fn exec_layout_reorder_panel(ctx: &mut Ctx<'_>, params: LayoutReorder
 
 pub(crate) fn exec_layout_remove_panel(ctx: &mut Ctx<'_>, params: LayoutRemovePanelParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
-    let doc = &ctx.session.doc;
-    let mut candidate_spec = require_layout_sheet(doc, &id)?.spec.clone();
-    let len = candidate_spec.items.len();
-    if len == 0 {
-        return Err(EngineError::with_code(ErrorCode::Conflict, format!("layout `{id}` has no panels to remove")));
-    }
-
-    let idx_from_opt = if let Some(idx) = params.panel_index {
-        if idx >= len {
-            return Err(bad_input_ptr("/panel_index", format!("`panel_index` {idx} out of bounds ({len} panels)")));
+    let (removed_id, target_idx, remaining) = mutate_layout_sheet(&mut ctx.session.doc, &id, |_doc, candidate_spec| {
+        if candidate_spec.items.is_empty() {
+            return Err(EngineError::with_code(ErrorCode::Conflict, format!("layout `{id}` has no panels to remove")));
         }
-        Some(idx)
-    } else {
-        None
-    };
-    let idx_from_id = if let Some(ref pid) = params.panel_id {
-        let pos = candidate_spec.items.iter().position(|it| layout_item_id(it) == pid).ok_or_else(|| {
-            EngineError::with_code(ErrorCode::NotFound, format!("panel `{pid}` not found on layout `{id}`"))
-                .with_details(json!({ "pointer": "/panel_id" }))
-        })?;
-        Some(pos)
-    } else {
-        None
-    };
-
-    let target_idx = match (idx_from_opt, idx_from_id) {
-        (Some(a), Some(b)) if a != b => {
-            return Err(bad_input("`panel_index` and `panel_id` refer to different panels"));
-        }
-        (Some(a), _) | (None, Some(a)) => a,
-        (None, None) => {
-            return Err(bad_input("provide either `panel_index` or `panel_id`"));
-        }
-    };
-
-    let removed_item = candidate_spec.items.remove(target_idx);
-    let removed_id = layout_item_id(&removed_item).to_owned();
-    let remaining = candidate_spec.items.len();
-    validate_layout_spec_in_doc(doc, &id, &candidate_spec)?;
-    require_layout_sheet_mut(&mut ctx.session.doc, &id)?.spec = candidate_spec;
+        let target_idx = resolve_layout_panel_index(&candidate_spec.items, &id, params.panel_index, params.panel_id.as_deref(), "panel_index")?;
+        let removed_item = candidate_spec.items.remove(target_idx);
+        let removed_id = removed_item.id().to_owned();
+        candidate_spec.keep_own_axis_label_panel_ids.retain(|pid| pid != &removed_id);
+        let remaining = candidate_spec.items.len();
+        Ok((removed_id, target_idx, remaining))
+    })?;
 
     Ok(CommandOutcome::mutated(
         "layout.removePanel",
@@ -616,7 +549,13 @@ fn resolve_panel_bounds(
     }
     let page = spec.page_size_pt();
     let margin = params.margin_pt.unwrap_or(18.0);
+    if !margin.is_finite() || margin < 0.0 {
+        return Err(bad_input_ptr("/margin_pt", "`margin_pt` must be a finite non-negative number"));
+    }
     let gutter = params.gutter_pt.unwrap_or(12.0);
+    if !gutter.is_finite() || gutter < 0.0 {
+        return Err(bad_input_ptr("/gutter_pt", "`gutter_pt` must be a finite non-negative number"));
+    }
 
     // Freeform text callouts without explicit row/col go near page center with a sensible natural size & cascade.
     if kind == PanelPlaceKind::Text && params.row.is_none() && params.col.is_none() {

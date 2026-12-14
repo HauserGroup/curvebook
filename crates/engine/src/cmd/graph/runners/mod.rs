@@ -48,6 +48,24 @@ pub(crate) use style_images::{
     exec_graph_update_figure_style, exec_graph_update_image, insert_image_on_graph,
 };
 
+pub(in crate::cmd) fn configure_histogram_from_frequency_spec(
+    spec: &mut GraphSpec,
+    fd: &curvebook_doc::FrequencyDistributionSpec,
+    preserve_display_style: bool,
+    preserve_cumulative: bool,
+) {
+    spec.x_axis.title = String::from("Bin center");
+    spec.y_axis.title = fd.output_mode.label().to_owned();
+    spec.histogram = HistogramSpec {
+        display_style: if preserve_display_style { spec.histogram.display_style } else { HistogramDisplayStyle::Bars },
+        cumulative: if preserve_cumulative { spec.histogram.cumulative } else { fd.output_mode.is_cumulative() },
+        show_gaussian_overlay: fd.overlay_gaussian,
+        binning_rule: fd.binning_rule,
+        output_mode: fd.output_mode,
+        ..HistogramSpec::default()
+    };
+}
+
 pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) -> Result<CommandOutcome, EngineError> {
     let doc = &mut ctx.session.doc;
 
@@ -210,31 +228,13 @@ pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) ->
         if kind == GraphKind::Histogram
             && let Some(ref fd) = freq_source_spec
         {
-            graph.spec.x_axis.title = String::from("Bin center");
-            graph.spec.y_axis.title = fd.output_mode.label().to_owned();
-            graph.spec.histogram = HistogramSpec {
-                display_style: if option_id.is_some() { graph.spec.histogram.display_style } else { HistogramDisplayStyle::Bars },
-                cumulative: if option_id.is_some() { graph.spec.histogram.cumulative } else { fd.output_mode.is_cumulative() },
-                show_gaussian_overlay: fd.overlay_gaussian,
-                binning_rule: fd.binning_rule,
-                output_mode: fd.output_mode,
-                ..HistogramSpec::default()
-            };
+            configure_histogram_from_frequency_spec(&mut graph.spec, fd, option_id.is_some(), option_id.is_some());
         }
         graph.initialized = params.initialized.unwrap_or(true);
     } else if let Some(ref fd) = freq_source_spec {
         let hist_preset = if fd.output_mode.is_cumulative() { &graph_preset_catalog::HIST_CUMULATIVE } else { &graph_preset_catalog::HIST_BARS };
         apply_graph_preset(&mut graph.spec, hist_preset, GraphKind::Histogram, &GraphPresetOptions::default(), true);
-        graph.spec.x_axis.title = String::from("Bin center");
-        graph.spec.y_axis.title = fd.output_mode.label().to_owned();
-        graph.spec.histogram = HistogramSpec {
-            display_style: graph.spec.histogram.display_style,
-            cumulative: fd.output_mode.is_cumulative(),
-            show_gaussian_overlay: fd.overlay_gaussian,
-            binning_rule: fd.binning_rule,
-            output_mode: fd.output_mode,
-            ..HistogramSpec::default()
-        };
+        configure_histogram_from_frequency_spec(&mut graph.spec, fd, true, false);
         graph.initialized = params.initialized.unwrap_or(true);
     } else if let Some(init) = params.initialized {
         graph.initialized = init;

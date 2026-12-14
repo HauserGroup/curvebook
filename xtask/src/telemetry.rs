@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::rust_lex::{
-    CfgTestSubmoduleCache, StrippedRust, find_fn_body_braces, find_matching_delim, is_ident_byte, strip_non_prod_rust_both as strip_non_prod_rust,
+    CfgTestSubmoduleCache, StrippedRust, find_fn_body_braces, find_matching_delim, is_ident_byte, skip_ws, split_top_level_delim,
+    strip_non_prod_rust_both as strip_non_prod_rust, strip_trailing_as_cast, unwrap_outer_parens,
 };
 use crate::scan_util::{
     TomlEntry, TomlVal, WordBoundary, contains_bounded_span, decode_scannable_text, extract_rust_string_literals, has_common_binary_magic,
@@ -14,7 +15,7 @@ use crate::scan_util::{
 };
 
 const ALLOWED_LOOPBACK_NET_FILES: &[&str] =
-    &["crates/ui-egui/src/control_io/transport.rs", "crates/mcp/src/tools/gui_tools.rs", "apps/curvebook/src/control_server.rs"];
+    &["crates/ui-egui/src/control_io/transport.rs", "crates/mcp/src/tools/live_control.rs", "apps/curvebook/src/control_server.rs"];
 const ALWAYS_BANNED_NET_PATTERNS: &str = "UdpSocket ToSocketAddrs core::net UnixStream UnixListener UnixDatagram web_sys::WebSocket web_sys::EventSource web_sys::XmlHttpRequest web_sys::Request web_sys::RequestInit web_sys::RequestMode web_sys::Response web_sys::Headers web_sys::Navigator web_sys::Worker web_sys::SharedWorker web_sys::ServiceWorkerContainer fetch_with_str fetch_with_request fetch_with_request_and_init send_beacon send_with_str send_with_u8_array";
 const LOOPBACK_SCOPED_NET_PATTERNS: &[&str] = &["TcpStream", "TcpListener", "std::net"];
 const BANNED_WEB_SYS_NET_FEATURES: &str =
@@ -397,7 +398,7 @@ fn push_non_loopback_numeric_ips(rel: &str, base_line: usize, fn_prod: &str, ctx
         let mut search = 0usize;
         while let Some(r) = compact.get(search..).and_then(|s| s.find(ctor)) {
             let pos = search + r;
-            let open = skip_ws_ascii(bytes, pos + ctor.len());
+            let open = skip_ws(bytes, pos + ctor.len());
             if bytes.get(open) == Some(&b'(')
                 && let Some(close) = find_matching_delim(bytes, open, b'(', b')')
             {
@@ -415,7 +416,7 @@ fn push_non_loopback_numeric_ips(rel: &str, base_line: usize, fn_prod: &str, ctx
         let mut search = 0usize;
         while let Some(r) = compact.get(search..).and_then(|s| s.find(ctor)) {
             let pos = search + r;
-            let open = skip_ws_ascii(bytes, pos + ctor.len());
+            let open = skip_ws(bytes, pos + ctor.len());
             if bytes.get(open) == Some(&b'(')
                 && let Some(close) = find_matching_delim(bytes, open, b'(', b')')
             {
@@ -450,21 +451,6 @@ fn push_non_loopback_numeric_ips(rel: &str, base_line: usize, fn_prod: &str, ctx
     }
 }
 
-fn skip_ws_ascii(bytes: &[u8], mut i: usize) -> usize {
-    while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
-        i += 1;
-    }
-    i
-}
-
-fn unwrap_outer_parens(raw: &str) -> &str {
-    let mut cur = raw.trim();
-    while cur.starts_with('(') && find_matching_delim(cur.as_bytes(), 0, b'(', b')') == Some(cur.len() - 1) {
-        cur = cur.get(1..cur.len() - 1).unwrap_or(cur).trim();
-    }
-    cur
-}
-
 fn is_socket_ip_array_ctx(compact: &str, mut left: usize, mut right: usize) -> bool {
     loop {
         let before = compact.get(..left).unwrap_or("").trim_end();
@@ -486,39 +472,11 @@ fn is_socket_ip_array_ctx(compact: &str, mut left: usize, mut right: usize) -> b
     }
 }
 
-fn split_top_level_delim(s: &str, sep: u8) -> Vec<&str> {
-    let (mut out, mut start, mut paren, mut bracket) = (Vec::new(), 0usize, 0usize, 0usize);
-    for (i, b) in s.bytes().enumerate() {
-        match b {
-            b'(' => paren += 1,
-            b')' => paren = paren.saturating_sub(1),
-            b'[' => bracket += 1,
-            b']' => bracket = bracket.saturating_sub(1),
-            _ if b == sep && paren == 0 && bracket == 0 => {
-                out.push(s.get(start..i).unwrap_or("").trim());
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    out.push(s.get(start..).unwrap_or("").trim());
-    out
-}
-
 fn parse_rust_int_u128(raw: &str) -> Option<u128> {
     let mut cur = raw.trim();
     loop {
         let u = unwrap_outer_parens(cur);
-        let stripped = ["u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize"].iter().find_map(|ty| {
-            let b4 = u.strip_suffix(ty)?;
-            let bw = b4.trim_end();
-            (bw.len() < b4.len())
-                .then_some(bw)?
-                .strip_suffix("as")
-                .filter(|a| !a.is_empty() && !a.as_bytes().last().is_some_and(|b| is_ident_byte(*b)))
-                .map(str::trim_end)
-        });
-        let next = stripped.unwrap_or(u);
+        let next = strip_trailing_as_cast(u).unwrap_or(u);
         if next == cur {
             break;
         }
@@ -766,7 +724,7 @@ mod tests {
             ("crates/core/Cargo.toml", "[package]\nname = \"curvebook-core\"\n[dependencies]\nserde = \"1\"\n"),
             ("crates/core/src/lib.rs", "// TcpStream\n#[cfg(test)] mod t { use std::net::UdpSocket; }\n"),
             (
-                "crates/mcp/src/tools/gui_tools.rs",
+                "crates/mcp/src/tools/live_control.rs",
                 "use std::net::{SocketAddr, TcpStream};\npub fn a(p: u16) -> SocketAddr { SocketAddr::from(([127, 0, 0, 1], p)) }\n",
             ),
             (
@@ -800,7 +758,7 @@ mod tests {
             ("c2-net", "crates/core/src/bad.rs", "pub fn f() { let _ = std::net::TcpStream::connect(\"1.2.3.4:80\"); }\n", 2, &["TcpStream"]),
             (
                 "c2-loop",
-                "crates/mcp/src/tools/gui_tools.rs",
+                "crates/mcp/src/tools/live_control.rs",
                 "use std::net::TcpStream;\npub fn f() { let _ = TcpStream::connect(\"198.51.100.1:443\"); }\n",
                 2,
                 &["loopback", "198.51.100.1:443"],
@@ -846,7 +804,7 @@ mod tests {
         ] {
             let fx = clean_fixture(&format!("t2e2-bad-{label}"));
             fx.write(
-                "crates/mcp/src/tools/gui_tools.rs",
+                "crates/mcp/src/tools/live_control.rs",
                 &format!("use std::net::{{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream}};\npub fn f() {{ let _ = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)); {code} }}\n"),
             );
             let (_, hits) = run_checks(fx.path()).unwrap();
@@ -855,7 +813,7 @@ mod tests {
 
         let ok_ip = clean_fixture("t2e2-ok");
         ok_ip.write(
-            "crates/mcp/src/tools/gui_tools.rs",
+            "crates/mcp/src/tools/live_control.rs",
             concat!(
                 "use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};\n",
                 "pub fn f() {\n",

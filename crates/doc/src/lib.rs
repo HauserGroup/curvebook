@@ -180,6 +180,14 @@ pub use schema::{
     null_schema, nullable_schema, number_schema, object_schema, one_of_schema, project_document_schema, ref_schema, string_schema,
 };
 
+pub(crate) const fn default_true() -> bool {
+    true
+}
+
+pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 /// The eight typed scientific data-table families in a CurveBook project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum TableKind {
@@ -205,6 +213,21 @@ impl TableKind {
     /// Complete ordered list of all eight [`TableKind`] table archetypes.
     pub const ALL: [Self; 8] =
         [Self::Xy, Self::Column, Self::Grouped, Self::Contingency, Self::Survival, Self::PartsOfWhole, Self::MultipleVariables, Self::Nested];
+
+    /// Canonical serde variant name for JSON schema generation.
+    #[must_use]
+    pub const fn serde_name(self) -> &'static str {
+        match self {
+            Self::Xy => "Xy",
+            Self::Column => "Column",
+            Self::Grouped => "Grouped",
+            Self::Contingency => "Contingency",
+            Self::Survival => "Survival",
+            Self::PartsOfWhole => "PartsOfWhole",
+            Self::MultipleVariables => "MultipleVariables",
+            Self::Nested => "Nested",
+        }
+    }
 
     /// Neutral human-readable label for dialogs and inspectors.
     #[must_use]

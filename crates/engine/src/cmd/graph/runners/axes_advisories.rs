@@ -292,11 +292,13 @@ pub(crate) fn exec_graph_unlink_axes(ctx: &mut Ctx<'_>, params: GraphUnlinkAxesP
         removed_count = 1;
     }
 
-    Ok(CommandOutcome::mutated(
-        "graph.unlinkAxes",
-        format!("unlinked {removed_count} axis link membership(s)"),
-        json!({ "unlinked_count": removed_count }),
-    ))
+    let msg = format!("unlinked {removed_count} axis link membership(s)");
+    let payload = json!({ "unlinked_count": removed_count });
+    if removed_count > 0 {
+        Ok(CommandOutcome::mutated("graph.unlinkAxes", msg, payload))
+    } else {
+        Ok(CommandOutcome::read_only("graph.unlinkAxes", msg, payload))
+    }
 }
 
 pub(crate) fn exec_graph_dismiss_advisory(ctx: &mut Ctx<'_>, params: GraphDismissAdvisoryParams) -> Result<CommandOutcome, EngineError> {

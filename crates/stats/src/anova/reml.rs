@@ -35,7 +35,7 @@ use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares, 
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 
 use crate::anova::factorial::checked_dense_vec;
-use crate::anova::reml_unstructured::unstructured_reduce_design;
+use crate::anova::reml_unstructured::{UnstructuredClusterBlock, prepare_longitudinal_reml_clusters, unstructured_reduce_design};
 use crate::anova::results::{Ar1RemlResult, FactorialAnovaTerm, MixedRemlResult, MultiVcRemlResult};
 use crate::common::validate_finite_slice;
 use crate::error::StatsError;
@@ -127,7 +127,7 @@ pub(in crate::anova) fn symmetrize_dense(m: &DenseMatrix) -> Result<DenseMatrix,
     let nr = m.nrows();
     let nc = m.ncols();
     if nr != nc {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: nr, actual: nc }));
+        return Err(StatsError::DimensionMismatch { expected: nr, actual: nc });
     }
     let mut data = checked_dense_vec(nr, nr)?;
     for i in 0..nr {
@@ -148,7 +148,7 @@ pub(in crate::anova) fn scale_dense(m: &DenseMatrix, factor: f64) -> Result<Dens
 
 pub(in crate::anova) fn dense_sub(a: &DenseMatrix, b: &DenseMatrix) -> Result<DenseMatrix, StatsError> {
     if a.nrows() != b.nrows() || a.ncols() != b.ncols() {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: a.nrows(), actual: b.nrows() }));
+        return Err(StatsError::DimensionMismatch { expected: a.nrows(), actual: b.nrows() });
     }
     let data: Vec<f64> = a.as_slice().iter().zip(b.as_slice().iter()).map(|(&x, &y)| x - y).collect();
     Ok(DenseMatrix::from_row_major(a.nrows(), a.ncols(), data)?)
@@ -888,10 +888,10 @@ pub(in crate::anova) fn fit_random_intercept_reml_with_policy_and_core(
     let n = x.nrows();
     let p = x.ncols();
     if y.len() != n {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: y.len() }));
+        return Err(StatsError::DimensionMismatch { expected: n, actual: y.len() });
     }
     if cluster_ids.len() != n {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: cluster_ids.len() }));
+        return Err(StatsError::DimensionMismatch { expected: n, actual: cluster_ids.len() });
     }
     if !x.all_finite() {
         return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "x", value: f64::NAN }));
@@ -1468,7 +1468,7 @@ pub(in crate::anova) fn fit_multi_vc_reml_with_policy_and_core(
     let n = x.nrows();
     let p = x.ncols();
     if y.len() != n {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: y.len() }));
+        return Err(StatsError::DimensionMismatch { expected: n, actual: y.len() });
     }
     if !x.all_finite() {
         return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "x", value: f64::NAN }));
@@ -1497,7 +1497,7 @@ pub(in crate::anova) fn fit_multi_vc_reml_with_policy_and_core(
     dofs.push(n as f64);
     for (name, g_mat, rank_c) in random_effects {
         if g_mat.nrows() != n || g_mat.ncols() != n {
-            return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: g_mat.nrows().min(g_mat.ncols()) }));
+            return Err(StatsError::DimensionMismatch { expected: n, actual: g_mat.nrows().min(g_mat.ncols()) });
         }
         if !g_mat.all_finite() {
             return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "random_effects", value: f64::NAN }));
@@ -1699,24 +1699,6 @@ fn fit_multi_vc_ols_fallback(
     Ok((res, core))
 }
 
-struct Ar1ClusterBlock {
-    x_c: DenseMatrix,
-    y_c: Vec<f64>,
-    /// Original 0-based equally spaced grid indices for each observation in this cluster.
-    grid_tps: Vec<usize>,
-}
-
-struct Ar1Prepared {
-    blocks: Vec<Ar1ClusterBlock>,
-    reduced_terms: Vec<RemlTermContrast>,
-    col_map: Vec<Option<usize>>,
-    active_tp_indices: Vec<usize>,
-    active_labels: Vec<String>,
-    p_eff: usize,
-    n_obs: usize,
-    y_scale: f64,
-}
-
 fn check_equal_spacing(positions: &[f64]) -> Result<(), StatsError> {
     for &v in positions {
         if !v.is_finite() {
@@ -1770,92 +1752,6 @@ fn validate_ar1_spacing(timepoint_positions: Option<&[f64]>, timepoint_labels: &
     Ok(())
 }
 
-fn ar1_prepare_clusters(
-    x: &DenseMatrix,
-    y: &[f64],
-    cluster_ids: &[usize],
-    timepoint_ids: &[usize],
-    timepoint_labels: &[String],
-    timepoint_positions: Option<&[f64]>,
-    terms: &[(&str, usize, usize)],
-) -> Result<Ar1Prepared, StatsError> {
-    let n = x.nrows();
-    if y.len() != n {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: y.len() }));
-    }
-    if cluster_ids.len() != n {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: cluster_ids.len() }));
-    }
-    if timepoint_ids.len() != n {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: timepoint_ids.len() }));
-    }
-    if !x.all_finite() {
-        return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "x", value: f64::NAN }));
-    }
-    validate_finite_slice(y)?;
-    let n_declared = timepoint_labels.len();
-    if n_declared == 0 {
-        return Err(StatsError::EmptyInput);
-    }
-    validate_ar1_spacing(timepoint_positions, timepoint_labels)?;
-
-    let mut tp_seen = vec![false; n_declared];
-    for &tp in timepoint_ids {
-        if tp >= n_declared {
-            return Err(StatsError::InvalidParameter { name: "timepoint_id", value: tp as f64 });
-        }
-        tp_seen[tp] = true;
-    }
-    let mut active_tp_indices = Vec::new();
-    let mut active_labels = Vec::new();
-    for (orig_tp, &seen) in tp_seen.iter().enumerate() {
-        if seen {
-            active_tp_indices.push(orig_tp);
-            active_labels.push(timepoint_labels[orig_tp].clone());
-        }
-    }
-    if active_tp_indices.is_empty() {
-        return Err(StatsError::EmptyInput);
-    }
-
-    let (x_red, reduced_terms, col_map, p_eff) = unstructured_reduce_design(x, terms)?;
-    if n <= p_eff {
-        return Err(StatsError::InsufficientSampleSize { context: "AR(1) RM REML", required: p_eff + 1, actual: n });
-    }
-
-    let y_moments = SummaryMoments::from_slice(y)?;
-    let y_scale_raw = (y_moments.css / (n as f64)).sqrt();
-    let y_scale = if y_scale_raw.is_finite() && y_scale_raw > 0.0 { y_scale_raw } else { 1.0 };
-    let y_scaled: Vec<f64> = y.iter().map(|&v| v / y_scale).collect();
-
-    let mut grouped = std::collections::BTreeMap::<usize, Vec<usize>>::new();
-    for (row_idx, &cid) in cluster_ids.iter().enumerate() {
-        grouped.entry(cid).or_default().push(row_idx);
-    }
-    let mut blocks = Vec::with_capacity(grouped.len());
-    for mut rows in grouped.into_values() {
-        rows.sort_by_key(|&r| timepoint_ids[r]);
-        let m = rows.len();
-        let mut grid_tps = Vec::with_capacity(m);
-        let mut x_c_data = Vec::with_capacity(m * p_eff);
-        let mut y_c = Vec::with_capacity(m);
-        for &r in &rows {
-            let orig_tp = timepoint_ids[r];
-            if grid_tps.last() == Some(&orig_tp) {
-                return Err(StatsError::InvalidParameter { name: "timepoint_id", value: orig_tp as f64 });
-            }
-            grid_tps.push(orig_tp);
-            y_c.push(y_scaled[r]);
-            for c in 0..p_eff {
-                x_c_data.push(x_red.get(r, c).unwrap_or(0.0));
-            }
-        }
-        let x_c = DenseMatrix::from_row_major(m, p_eff, x_c_data)?;
-        blocks.push(Ar1ClusterBlock { x_c, y_c, grid_tps });
-    }
-    Ok(Ar1Prepared { blocks, reduced_terms, col_map, active_tp_indices, active_labels, p_eff, n_obs: n, y_scale })
-}
-
 fn ar1_corr_block(grid_tps: &[usize], rho: f64) -> Result<DenseMatrix, StatsError> {
     let m = grid_tps.len();
     let mut data = checked_dense_vec(m, m)?;
@@ -1901,15 +1797,15 @@ fn ar1_d1_block(grid_tps: &[usize], rho: f64, wrt_rho_sq: bool) -> Result<DenseM
     DenseMatrix::from_row_major(m, m, d1).map_err(StatsError::from)
 }
 
-fn ar1_eval_profile(blocks: &[Ar1ClusterBlock], p_eff: usize, n_minus_p: f64, rho: f64) -> Result<RiProfileEval, StatsError> {
+fn ar1_eval_profile(blocks: &[UnstructuredClusterBlock], p_eff: usize, n_minus_p: f64, rho: f64) -> Result<RiProfileEval, StatsError> {
     let mut sum_ln_det_r = 0.0_f64;
     let mut xtvx_data = vec![0.0_f64; p_eff * p_eff];
     let mut xtvy = vec![0.0_f64; p_eff];
     let mut inv_blocks = Vec::with_capacity(blocks.len());
 
     for block in blocks {
-        let m = block.grid_tps.len();
-        let r_mat = ar1_corr_block(&block.grid_tps, rho)?;
+        let m = block.tps.len();
+        let r_mat = ar1_corr_block(&block.tps, rho)?;
         let chol_r = cholesky(&r_mat)?;
         sum_ln_det_r += chol_r.ln_det();
         let w_c = chol_r.inverse()?;
@@ -1952,7 +1848,7 @@ fn ar1_eval_profile(blocks: &[Ar1ClusterBlock], p_eff: usize, n_minus_p: f64, rh
 
 #[allow(clippy::too_many_arguments)]
 fn ar1_build_fisher_mats(
-    blocks: &[Ar1ClusterBlock],
+    blocks: &[UnstructuredClusterBlock],
     p_eff: usize,
     n_obs: usize,
     rho: f64,
@@ -1964,7 +1860,7 @@ fn ar1_build_fisher_mats(
     if !rho_identifiable {
         let mut m0_data = checked_dense_vec(p_eff, p_eff)?;
         for block in blocks {
-            let r_mat = ar1_corr_block(&block.grid_tps, rho)?;
+            let r_mat = ar1_corr_block(&block.tps, rho)?;
             let w_c = cholesky(&r_mat)?.inverse()?;
             let xtwx = block.x_c.transpose().matmul(&w_c)?.matmul(&block.x_c)?;
             for (dst, &v) in m0_data.iter_mut().zip(xtwx.as_slice().iter()) {
@@ -1992,11 +1888,11 @@ fn ar1_build_fisher_mats(
     let mut tr_wr1_wr1 = 0.0_f64;
 
     for block in blocks {
-        let r_mat = ar1_corr_block(&block.grid_tps, rho)?;
+        let r_mat = ar1_corr_block(&block.tps, rho)?;
         let w_c = cholesky(&r_mat)?.inverse()?;
-        let d1 = ar1_d1_block(&block.grid_tps, rho, rho_sign_unidentifiable)?;
+        let d1 = ar1_d1_block(&block.tps, rho, rho_sign_unidentifiable)?;
         let wr1 = w_c.matmul(&d1)?;
-        let m_c = block.grid_tps.len();
+        let m_c = block.tps.len();
         for i in 0..m_c {
             tr_wr1 += wr1.get(i, i).unwrap_or(0.0);
         }
@@ -2126,17 +2022,18 @@ pub(in crate::anova) fn fit_ar1_rm_reml_with_options_and_core(
     df_method: MixedModelDfMethod,
     max_iters: usize,
 ) -> Result<(Ar1RemlResult, RemlContrastCore), StatsError> {
-    let prep = ar1_prepare_clusters(x, y, cluster_ids, timepoint_ids, timepoint_labels, timepoint_positions, terms)?;
+    let prep = prepare_longitudinal_reml_clusters(x, y, cluster_ids, timepoint_ids, timepoint_labels, terms, false, "AR(1) RM REML")?;
+    validate_ar1_spacing(timepoint_positions, timepoint_labels)?;
     let n_minus_p = (prep.n_obs - prep.p_eff) as f64;
     let mut has_any_lag = false;
     let mut has_odd_lag = false;
     for block in &prep.blocks {
-        let m = block.grid_tps.len();
+        let m = block.tps.len();
         if m >= 2 {
             has_any_lag = true;
             for a in 0..m {
                 for b in (a + 1)..m {
-                    if block.grid_tps[a].abs_diff(block.grid_tps[b]) % 2 == 1 {
+                    if block.tps[a].abs_diff(block.tps[b]) % 2 == 1 {
                         has_odd_lag = true;
                     }
                 }

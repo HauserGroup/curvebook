@@ -5,7 +5,7 @@ use std::path::Path;
 
 use curvebook_doc::{
     DocError, ErrorCode, MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES, ProjectDocument, SheetId,
-    SheetOrigin, truncate_utf8_to_bytes, validate_project_cells, validate_title,
+    SheetOrigin, truncate_utf8_to_bytes, validate_project_cells,
 };
 use curvebook_format::{
     ArchiveKind, MAX_ARCHIVE_FILE_BYTES, instantiate_template_bytes_with_warnings, open_archive_bytes_with_warnings,
@@ -17,35 +17,18 @@ use serde_json::json;
 
 use crate::cmd::Ctx;
 use crate::cmd::helpers::{
-    bad_input, bad_input_ptr, check_mcp_inline_return_budget, current_utc_timestamp, decode_base64_capped, encode_base64, parse_sheet_id,
+    bad_input, bad_input_ptr, check_mcp_inline_return_budget, decode_base64_capped, encode_base64, parse_sheet_id, resolve_optional_utc_timestamp,
     sync_info_linked_data_sheets,
 };
 use crate::services::normalize_loaded_document;
 use crate::{CommandOutcome, EngineError, dag};
 
-use super::checkpoint::is_valid_iso8601_utc_timestamp;
 use super::recalculate_with_links_under_policy_and_warnings;
 
 /// Validate an optional caller-supplied merge timestamp (`unix:<seconds>` or ISO-8601 UTC),
-/// defaulting to [`current_utc_timestamp`] when omitted.
+/// defaulting to current UTC wall-clock time when omitted.
 pub(in crate::cmd) fn resolve_optional_merged_at(raw: Option<&str>) -> Result<String, EngineError> {
-    match raw {
-        Some(value) => {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                return Err(bad_input_ptr("/merged_at", "`merged_at` cannot be empty"));
-            }
-            validate_title(trimmed)?;
-            if !is_valid_iso8601_utc_timestamp(trimmed) {
-                return Err(bad_input_ptr(
-                    "/merged_at",
-                    format!("invalid `merged_at` `{trimmed}`; expected ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) or `unix:<seconds>`"),
-                ));
-            }
-            Ok(trimmed.to_owned())
-        }
-        None => Ok(current_utc_timestamp()),
-    }
+    resolve_optional_utc_timestamp(raw, "merged_at")
 }
 
 /// Extract a sanitized basename-only `source_label` from an optional path (stripping both `/` and `\`
@@ -492,6 +475,10 @@ pub struct OpenProjectParams {
 }
 
 pub(crate) fn exec_project_open(ctx: &mut Ctx<'_>, parsed: OpenProjectParams) -> Result<CommandOutcome, EngineError> {
+    if parsed.path.is_some() && parsed.bytes_base64.is_some() {
+        return Err(bad_input("project.open accepts either `path` or `bytes_base64`, not both")
+            .with_remediation("Provide only one of `path` or `bytes_base64`."));
+    }
     let explicit_unpacked = parsed.unpacked.unwrap_or(false);
     let (mut loaded, mut open_warnings, used_unpacked, opened_path, opened_fingerprint) = if let Some(ref path) = parsed.path {
         if path.trim().is_empty() {
@@ -561,6 +548,10 @@ fn load_merge_archive_bytes(bytes: &[u8]) -> Result<(ProjectDocument, &'static s
 }
 
 pub(crate) fn exec_project_merge(ctx: &mut Ctx<'_>, parsed: MergeProjectParams) -> Result<CommandOutcome, EngineError> {
+    if parsed.path.is_some() && parsed.bytes_base64.is_some() {
+        return Err(bad_input("project.merge accepts either `path` or `bytes_base64`, not both")
+            .with_remediation("Provide only one of `path` or `bytes_base64`."));
+    }
     let explicit_unpacked = parsed.unpacked.unwrap_or(false);
     let merged_at = resolve_optional_merged_at(parsed.merged_at.as_deref())?;
 
@@ -758,6 +749,10 @@ pub struct InstantiateTemplateParams {
 }
 
 pub(crate) fn exec_project_instantiate_template(ctx: &mut Ctx<'_>, parsed: InstantiateTemplateParams) -> Result<CommandOutcome, EngineError> {
+    if parsed.path.is_some() && parsed.bytes_base64.is_some() {
+        return Err(bad_input("project.instantiateTemplate accepts either `path` or `bytes_base64`, not both")
+            .with_remediation("Provide only one of `path` or `bytes_base64`."));
+    }
     let bytes = if let Some(ref path) = parsed.path {
         ctx.session.path_policy.read_binary_file(path, "template file", MAX_ARCHIVE_FILE_BYTES)?
     } else if let Some(ref b64) = parsed.bytes_base64 {

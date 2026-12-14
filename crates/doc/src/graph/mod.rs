@@ -1,0 +1,37 @@
+//! Declarative `GraphSpec` and `GraphSheet` schemas: graphical data objects (GDOs), nonlinear and
+//! discontinuous 1–3 segment axes, dashed/solid error bars, five-channel `MultipleVariables`
+//! bubble/categorical encodings, live pairwise significance brackets, and style cloning
+//! (`docs/implementation/graphing-and-layouts.md` §1–§5).
+
+mod annotations;
+mod axis;
+mod series;
+mod sheet;
+mod spec;
+mod style;
+#[cfg(test)]
+mod tests;
+mod validation;
+
+pub use annotations::{
+    AnnotationShapeKind, BracketLabelMode, BracketStyle, CldOrdering, CompactLetterDisplaySpec, EmbeddedTableStyle, EquationDisplayMode,
+    GraphAnnotation, LegendMode, LegendSpec, MAX_GRAPH_ANNOTATIONS, PairwiseBracketSpec, PairwiseDisplayMode,
+};
+pub use axis::{
+    AdditionalTick, AxisScale, AxisSegment, AxisSpec, AxisThreshold, BreakOrnament, CartesianOrientation, CategoricalTickSource, FramePreset,
+    GraphAxisScale, LogitDomain, TickDirection, TickLabelFormat,
+};
+pub use series::{
+    AreaFillSpec, ColorChannelMapping, ConnectingLineStyle, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec, GraphicalDataObject, GroupedArrangement,
+    LineConnectionKind, MultivariateGraphEncoding, MultivariatePlotMode, PartsOfWholeLayout, PointStyleOverride, RegressionOverlaySpec,
+    ReplicateLineMode, ReplicateOverlayStyle, SeriesOffsetSpec, SeriesSpec, SizeChannelMapping, SummaryMeasure, WhiskerMethod, default_marker_shape,
+};
+pub use sheet::GraphSheet;
+pub(crate) use sheet::RawGraphSheet;
+pub use spec::{
+    DiagnosticPlotKind, EstimationComparisonMode, EstimationEffectSize, EstimationPlotSpec, GraphKind, GraphSpec, HeatmapColumnLabelAngle,
+    HeatmapColumnLabelMode, HeatmapLabelSpec, HeatmapRowLabelMode, HistogramBinAlignment, HistogramDisplayStyle, HistogramMultiSeriesMode,
+    HistogramSpec, MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABEL_BYTES, MAX_VOLCANO_PINNED_LABELS, SurvivalDisplayMetric, VolcanoLabelMode,
+    VolcanoLabelRank, VolcanoNsRenderMode, VolcanoSpec,
+};
+pub use style::{ApplyStyleOutcome, StyleCopyGroups};

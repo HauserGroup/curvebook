@@ -130,6 +130,53 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
     })
 }
 
+pub(crate) struct FlagCursor<'a> {
+    args: &'a [String],
+    idx: usize,
+}
+
+impl<'a> FlagCursor<'a> {
+    pub(crate) const fn new(args: &'a [String]) -> Self {
+        Self { args, idx: 0 }
+    }
+
+    pub(crate) fn peek(&self) -> Option<&'a str> {
+        self.args.get(self.idx).map(String::as_str)
+    }
+
+    pub(crate) fn next_arg(&mut self) -> Option<&'a str> {
+        let arg = self.peek()?;
+        self.idx += 1;
+        Some(arg)
+    }
+
+    pub(crate) fn take_bool(&mut self, flag: &str) -> bool {
+        if self.peek() == Some(flag) {
+            self.idx += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn take_value(&mut self, flag: &str, missing_msg: &str) -> Result<Option<&'a str>, CliError> {
+        let Some(arg) = self.peek() else {
+            return Ok(None);
+        };
+        if arg == flag {
+            self.idx += 1;
+            let val = self.args.get(self.idx).map(String::as_str).ok_or_else(|| CliError::Usage(String::from(missing_msg)))?;
+            self.idx += 1;
+            return Ok(Some(val));
+        }
+        if let Some(rest) = arg.strip_prefix(flag).and_then(|s| s.strip_prefix('=')) {
+            self.idx += 1;
+            return Ok(Some(rest));
+        }
+        Ok(None)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct McpCliConfig {
     control_port: Option<u16>,
@@ -139,10 +186,6 @@ struct McpCliConfig {
 
 fn run_mcp(args: &[String]) -> Result<(), CliError> {
     let cfg = parse_mcp_args_with_env(args, &|key| std::env::var_os(key))?;
-    let _ = curvebook_mcp::SERVER_NAME;
-    if let Some(ref workdir) = cfg.workdir {
-        let _ = sandbox::WorkdirGuard::new(workdir)?;
-    }
     let mut state = match cfg.control_port {
         Some(port) => {
             curvebook_mcp::McpServerState::with_control_port(port).map_err(|err| CliError::Runtime(format!("MCP stdio server failed: {err}")))?
@@ -153,7 +196,11 @@ fn run_mcp(args: &[String]) -> Result<(), CliError> {
         state.set_control_token(Some(token)).map_err(|err| CliError::Usage(format!("invalid --control-token-file: {err}")))?;
     }
     if let Some(ref workdir) = cfg.workdir {
-        state.set_workdir(Some(workdir)).map_err(|err| CliError::Runtime(format!("MCP workdir setup failed: {err}")))?;
+        state.set_workdir(Some(workdir)).map_err(|err| match err {
+            curvebook_platform::PlatformError::InvalidPath { reason } => CliError::Usage(format!("--{reason}")),
+            curvebook_platform::PlatformError::Io { context, message } => CliError::Usage(format!("{context}: {message}")),
+            other => CliError::Runtime(format!("MCP workdir setup failed: {other}")),
+        })?;
     }
     curvebook_mcp::run_stdio_with_state(&mut state).map_err(|err| CliError::Runtime(format!("MCP stdio server failed: {err}")))
 }
@@ -164,46 +211,25 @@ fn parse_mcp_args(args: &[String]) -> Result<McpCliConfig, CliError> {
 }
 
 fn read_control_token_file(path: &Path) -> Result<String, CliError> {
-    curvebook_platform::private_fs::read_control_token_file(path).map(|auth| auth.as_str().to_owned()).map_err(CliError::Usage)
+    curvebook_platform::private_fs::read_control_token_file(path).map(|auth| auth.as_str().to_owned()).map_err(|err| CliError::Usage(err.to_string()))
 }
 
 fn parse_mcp_args_with_env(args: &[String], env_lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<McpCliConfig, CliError> {
     const MCP_USAGE: &str = "usage: curvebook-cli mcp [--control-port <1..=65535>] [--workdir <dir>] [--control-token-file <path>]";
     const FORBIDDEN_CLI_TOKEN_MSG: &str = "--control-token is not supported because CLI arguments expose bearer secrets in process listings; use --control-token-file <path>, CURVEBOOK_CONTROL_TOKEN, or control-<port>.token";
     let mut cfg = McpCliConfig::default();
-    let mut idx = 0usize;
-    while idx < args.len() {
-        let Some(arg) = args.get(idx).map(String::as_str) else {
-            break;
-        };
-        if let Some(raw) = arg.strip_prefix("--control-port=") {
-            cfg.control_port = Some(parse_control_port_value(raw)?);
-        } else if arg == "--control-port" {
-            idx += 1;
-            let raw = args.get(idx).ok_or_else(|| CliError::Usage(String::from(MCP_USAGE)))?;
+    let mut cursor = FlagCursor::new(args);
+    while let Some(arg) = cursor.peek() {
+        if let Some(raw) = cursor.take_value("--control-port", MCP_USAGE)? {
             cfg.control_port = Some(parse_control_port_value(raw)?);
         } else if arg == "--control-token" || arg.starts_with("--control-token=") {
             return Err(CliError::Usage(String::from(FORBIDDEN_CLI_TOKEN_MSG)));
-        } else if let Some(raw) = arg.strip_prefix("--control-token-file=") {
-            if raw.trim().is_empty() {
-                return Err(CliError::Usage(String::from("--control-token-file= requires a non-empty file path")));
-            }
-            cfg.control_token = Some(read_control_token_file(Path::new(raw))?);
-        } else if arg == "--control-token-file" {
-            idx += 1;
-            let raw = args.get(idx).ok_or_else(|| CliError::Usage(String::from("--control-token-file requires a file path")))?;
+        } else if let Some(raw) = cursor.take_value("--control-token-file", "--control-token-file requires a file path")? {
             if raw.trim().is_empty() {
                 return Err(CliError::Usage(String::from("--control-token-file requires a non-empty file path")));
             }
             cfg.control_token = Some(read_control_token_file(Path::new(raw))?);
-        } else if let Some(raw) = arg.strip_prefix("--workdir=") {
-            if raw.trim().is_empty() {
-                return Err(CliError::Usage(String::from("--workdir= requires a non-empty directory path")));
-            }
-            cfg.workdir = Some(PathBuf::from(raw));
-        } else if arg == "--workdir" {
-            idx += 1;
-            let raw = args.get(idx).ok_or_else(|| CliError::Usage(String::from("--workdir requires a directory path")))?;
+        } else if let Some(raw) = cursor.take_value("--workdir", "--workdir requires a directory path")? {
             if raw.trim().is_empty() {
                 return Err(CliError::Usage(String::from("--workdir requires a directory path")));
             }
@@ -211,7 +237,6 @@ fn parse_mcp_args_with_env(args: &[String], env_lookup: &dyn Fn(&str) -> Option<
         } else {
             return Err(CliError::Usage(String::from(MCP_USAGE)));
         }
-        idx += 1;
     }
     if cfg.control_port.is_none()
         && let Some(raw_os) = env_lookup("CURVEBOOK_CONTROL_PORT")
@@ -263,7 +288,8 @@ mod tests {
     #[test]
     fn cli_runtime_error_uses_exit_1() {
         let err = dispatch(&[String::from("info"), String::from("/definitely-missing-curvebook-archive-9f8e.curvebook")]).err();
-        assert!(matches!(err, Some(CliError::Runtime(_))));
+        // A missing input is a typed, retryable I/O error (`CB-1130`), still exiting with the runtime code.
+        assert!(matches!(&err, Some(CliError::Engine(e)) if e.code == curvebook_doc::ErrorCode::IoError && e.retryable), "{err:?}");
         assert_eq!(err.map(|e| e.exit_code()), Some(EXIT_RUNTIME));
     }
 

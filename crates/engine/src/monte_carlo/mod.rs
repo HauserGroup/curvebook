@@ -55,7 +55,7 @@ pub const MAX_MC_CHAIN_SHEETS: usize = 16;
 /// Maximum total downstream sheet evaluations (`iterations * chain_len`) permitted in one run.
 pub const MAX_MC_TOTAL_CHAIN_EVALS: usize = 500_000;
 
-/// Maximum per-iteration rows materialized inside each `*-iterations` diagnostic [`ResultTab`].
+/// Maximum per-iteration rows materialized inside each `*-iterations` diagnostic [`curvebook_doc::ResultTab`].
 pub const MAX_MC_PREVIEW_ROWS: usize = 1_000;
 
 /// Maximum retained iterations materialized into [`ResultSheet::analyzable_data`].

@@ -428,6 +428,37 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
     }
 }
 
+/// Return whether a layout panel is selected on a layout sheet with at least two panels so
+/// panel z-order commands (`bringToFront` / `bringForward` / `sendBackward` / `sendToBack`)
+/// can apply.
+#[must_use]
+pub(crate) fn layout_panel_reorder_enabled_with_views(
+    doc: &curvebook_doc::ProjectDocument,
+    split: &crate::dialogs_canvas::SplitWorkspaceState,
+    primary_canvas: &crate::egui_shell::canvas_view::CanvasViewEguiState,
+    secondary_canvas: &crate::egui_shell::canvas_view::CanvasViewEguiState,
+    focused_secondary: bool,
+) -> bool {
+    let use_secondary = split.enabled && focused_secondary;
+    let focused_sheet =
+        if use_secondary { split.focused_pane_sheet(doc, true).or_else(|| doc.active_sheet_id.clone()) } else { doc.active_sheet_id.clone() };
+    let Some(layout_id) = focused_sheet else {
+        return false;
+    };
+    let Some(ls) = doc.layout_sheet(&layout_id) else {
+        return false;
+    };
+    if ls.spec.items.len() < 2 {
+        return false;
+    }
+    let focused_view = if use_secondary { secondary_canvas } else { primary_canvas };
+    focused_view
+        .selection_for_sheet(Some(&layout_id))
+        .0
+        .or_else(|| primary_canvas.selection_for_sheet(Some(&layout_id)).0)
+        .is_some_and(|idx| idx < ls.spec.items.len())
+}
+
 pub(crate) fn ui_command_enabled(app: &UiApp, id: &str) -> bool {
     match id {
         "ui.text.setFont"
@@ -437,25 +468,17 @@ pub(crate) fn ui_command_enabled(app: &UiApp, id: &str) -> bool {
         | "ui.text.toggleBold"
         | "ui.text.toggleItalic"
         | "ui.text.toggleUnderline"
-        | "ui.text.setColor"
-        | "ui.text.setAlign" => crate::control_io::ui_commands::has_selected_text_annotation(app),
+        | "ui.text.setColor" => crate::control_io::ui_commands::selected_text_toolbar_state(app).enabled,
+        "ui.text.setAlign" => crate::control_io::ui_commands::selected_text_toolbar_state(app).align_enabled,
         "ui.layout.bringToFront" | "ui.layout.bringForward" | "ui.layout.sendBackward" | "ui.layout.sendToBack" => {
-            let (focused_sheet, is_secondary) = crate::egui_shell::canvas_view::focused_pane_sheet_and_slot(app);
-            let Some(layout_id) = focused_sheet else {
-                return false;
-            };
-            let Some(ls) = app.document().layout_sheet(&layout_id) else {
-                return false;
-            };
-            if ls.spec.items.len() < 2 {
-                return false;
-            }
-            let focused_view = if is_secondary { &app.egui_views.center_stage.secondary_canvas_view } else { &app.egui_views.canvas_view };
-            focused_view
-                .selection_for_sheet(Some(&layout_id))
-                .0
-                .or_else(|| app.egui_views.canvas_view.selection_for_sheet(Some(&layout_id)).0)
-                .is_some_and(|idx| idx < ls.spec.items.len())
+            let focused_secondary = app.egui_views.center_stage.focused_split_pane == crate::egui_shell::center_stage::SplitPaneSlot::Secondary;
+            layout_panel_reorder_enabled_with_views(
+                app.document(),
+                &app.split,
+                &app.egui_views.canvas_view,
+                &app.egui_views.center_stage.secondary_canvas_view,
+                focused_secondary,
+            )
         }
         _ => ui_command_enabled_for_doc(app.document(), id),
     }

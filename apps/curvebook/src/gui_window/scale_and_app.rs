@@ -477,17 +477,7 @@ pub(super) fn build_wgpu_configuration(
 }
 
 fn should_show_native_error_dialog() -> bool {
-    let has_display = {
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        {
-            std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()) || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-        {
-            true
-        }
-    };
-    has_display && std::env::var_os("CI").is_none()
+    crate::should_show_native_dialog_for_env(&|key| std::env::var_os(key))
 }
 
 pub(super) fn show_native_graphics_error_dialog(title: &str, message: &str) {
@@ -670,7 +660,7 @@ pub fn run_native_desktop_with_control(
             let mut app = CurveBookNativeApp::new(runtime, primary_window_id, Some(on_exit_cleanup))
                 .with_device_lost_slot(pending_device_lost, interactive_dialogs)
                 .with_gpu_startup_sentinel(app_sentinel);
-            crate::mac_menu::install_os_open_file_repaint_ctx(cc.egui_ctx.clone());
+            crate::os_open_file::install_os_open_file_repaint_ctx(cc.egui_ctx.clone());
             #[cfg(target_os = "macos")]
             {
                 app.attach_macos_menus_on_windowed_startup();

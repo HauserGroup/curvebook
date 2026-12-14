@@ -125,11 +125,11 @@ pub enum EmfSheetKind {
 /// Raster dimension enforcement policy for PNG and TIFF exports.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum RasterSizingPolicy {
-    /// Reject dimensions or DPI that exceed [`MAX_RASTER_DIM_PX`] or [`MAX_RASTER_PIXELS`] with
+    /// Reject dimensions or DPI that exceed [`curvebook_render::MAX_RASTER_DIM_PX`] or [`curvebook_render::MAX_RASTER_PIXELS`] with
     /// [`ErrorCode::ResourceLimit`] (used by `export.png`, `export.tiff`, `graph.exportPng`).
     StrictLimits,
     /// Proportionally cap oversized dimensions to the bounded interactive preview budget via
-    /// [`RenderTargetSpec::from_scene_capped`] (used by MCP and live-control preview/export endpoints).
+    /// [`curvebook_render::RenderTargetSpec::from_scene_capped`] (used by MCP and live-control preview/export endpoints).
     CapToLimits {
         /// Default DPI when the caller omits `dpi`.
         default_dpi: u16,
@@ -280,9 +280,9 @@ pub enum ExportArtifactFormat {
     Csv {
         /// Delimiter and quoting options.
         options: CsvOptions,
-        /// Optional result tab ID (requires a [`ResultSheet`] and `tidy == false`).
+        /// Optional result tab ID (requires a [`curvebook_doc::ResultSheet`] and `tidy == false`).
         tab_id: Option<String>,
-        /// Optional zero-based result tab index (requires a [`ResultSheet`] and `tidy == false`).
+        /// Optional zero-based result tab index (requires a [`curvebook_doc::ResultSheet`] and `tidy == false`).
         tab_index: Option<usize>,
         /// Emit tidy long-form CSV for result sheets when `true`.
         tidy: bool,

@@ -566,6 +566,8 @@ fn native_archive_open_bytes_and_file_do_not_duplicate_large_image_assets() {
     // Both `open_project_bytes` (above the caller-owned input slice) and `open_project_file`
     // (total open peak with no compressed-file buffer retained in RAM) must hold only a single
     // copy of the decoded image assets (< 1.5x total payload, well below the old 2x-3x peak).
+    // Peak-RSS sampling reads `/proc/self/status`, so the bound only applies on Linux.
+    #[cfg(target_os = "linux")]
     const MAX_ALLOWED_PEAK_DELTA_BYTES: u64 = TOTAL_ASSET_BYTES * 3 / 2;
 
     if let Ok(mode) = std::env::var("CURVEBOOK_ZIPMEM_CHILD_MODE") {

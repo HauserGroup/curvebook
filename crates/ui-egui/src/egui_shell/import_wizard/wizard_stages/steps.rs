@@ -15,7 +15,7 @@ use super::super::{ImportModalCtx, ImportWizardPipelineDraft, ImportWizardSavedP
 use super::commit::parse_opt_window;
 use super::preview::{prepare_wizard_import_preview_cached, render_preview_grid_table};
 
-pub(super) fn render_step_preview(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
+pub(super) fn render_step_preview(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>) {
     let app = cx.app;
     let tokens = cx.tokens;
     let state = &mut cx.state.wizard;
@@ -47,7 +47,7 @@ pub(super) fn render_step_preview(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
     render_preview_grid_table(ui, app, preview, tokens);
 }
 
-pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
+pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>) {
     let app = cx.app;
     let tokens = cx.tokens;
     let state = &mut cx.state.wizard;
@@ -336,7 +336,7 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
     render_preview_grid_table(ui, app, &prepared.grid, tokens);
 }
 
-pub(super) fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
+pub(super) fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>) {
     let app = cx.app;
     let tokens = cx.tokens;
     let state = &mut cx.state.wizard;
@@ -501,7 +501,7 @@ pub(super) fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
     render_preview_grid_table(ui, app, &prepared.grid, tokens);
 }
 
-pub(super) fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
+pub(super) fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>) {
     let tokens = cx.tokens;
     let state = &mut cx.state.wizard;
     let wiz = &mut cx.wiz;

@@ -11,8 +11,8 @@ use serde_json::{Map, Value, json};
 
 use super::batch::{MAX_MCP_BATCH_RESULT_BYTES, format_command_outcome_json, handle_command_batch};
 use super::catalog::handle_command_list;
-use super::gui_tools::{execute_remote_command, is_ui_catalog_command, ui_command_requires_attach_error};
 use super::inspect::handle_doc_inspect;
+use super::live_control::{execute_remote_command, is_ui_catalog_command, ui_command_requires_attach_error};
 use super::{
     MAX_TOOL_RESULT_WIRE_BYTES, McpServerState, ToolCallError, ToolCallResult, deserialize_args, trim_required_non_empty,
     validate_command_params_value,

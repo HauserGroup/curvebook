@@ -7,7 +7,7 @@ use curvebook_doc::{
 };
 use serde_json::{Value, json};
 
-use super::analysis::merge_json_struct;
+use super::analysis::{merge_json_struct, parse_u64_json_value};
 use super::export::compile_scene_for_sheet;
 use super::graph::{parse_canvas_resize_mode, parse_figure_canvas_preset, parse_rgba8, safe_scale_ratio, scale_finite, scale_rect_pt};
 use super::helpers::{bad_input, bad_input_ptr, next_unique_sheet_id, parse_sheet_id, require_layout_sheet, require_layout_sheet_mut};
@@ -133,45 +133,81 @@ pub(super) fn validate_layout_spec_in_doc(
     crate::dag::validate_layout_spec_acyclic(doc, layout_id, spec)
 }
 
+pub(super) fn mutate_layout_sheet<T>(
+    doc: &mut curvebook_doc::ProjectDocument,
+    id: &curvebook_doc::SheetId,
+    mutate: impl FnOnce(&curvebook_doc::ProjectDocument, &mut LayoutSpec) -> Result<T, EngineError>,
+) -> Result<T, EngineError> {
+    let mut candidate_spec = require_layout_sheet(doc, id)?.spec.clone();
+    let out = mutate(doc, &mut candidate_spec)?;
+    validate_layout_spec_in_doc(doc, id, &candidate_spec)?;
+    require_layout_sheet_mut(doc, id)?.spec = candidate_spec;
+    Ok(out)
+}
+
+pub(super) fn resolve_layout_panel_index(
+    items: &[LayoutItem],
+    layout_id: &curvebook_doc::SheetId,
+    index_opt: Option<usize>,
+    panel_id_opt: Option<&str>,
+    index_field: &str,
+) -> Result<usize, EngineError> {
+    let len = items.len();
+    let idx_from_num = match index_opt {
+        Some(idx) if idx >= len => {
+            return Err(bad_input_ptr(&format!("/{index_field}"), format!("`{index_field}` {idx} out of bounds ({len} panels)")));
+        }
+        opt => opt,
+    };
+    let idx_from_id = match panel_id_opt {
+        Some(pid) => {
+            let pos = items.iter().position(|it| it.id() == pid).ok_or_else(|| {
+                EngineError::with_code(ErrorCode::NotFound, format!("panel `{pid}` not found on layout `{layout_id}`"))
+                    .with_details(json!({ "pointer": "/panel_id" }))
+            })?;
+            Some(pos)
+        }
+        None => None,
+    };
+    match (idx_from_num, idx_from_id) {
+        (Some(a), Some(b)) if a != b => Err(bad_input(format!("`{index_field}` and `panel_id` refer to different panels"))),
+        (Some(a), _) | (None, Some(a)) => Ok(a),
+        (None, None) => Err(bad_input(format!("provide either `{index_field}` or `panel_id`"))),
+    }
+}
+
 pub(crate) fn exec_layout_set_spec(ctx: &mut Ctx<'_>, params: LayoutSetSpecParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let doc = &mut ctx.session.doc;
-
-    let current = require_layout_sheet(doc, &id)?;
-    let mut spec = current.spec.clone();
-
-    if let Some(ref spec_val) = params.spec {
-        if params.fields.has_any() {
-            return Err(bad_input_ptr("/spec", "cannot combine `spec` with shorthand layout spec fields in `layout.setSpec`")
-                .with_remediation("Supply either `spec` or top-level shorthand fields (`preset`, `width`, `height`, `unit`, `orientation`, `grid_template`, `align_plot_origins`, `panel_badges`, `background_fill`), not both."));
-        }
-        if let Some(items_arr) = spec_val.get("items").and_then(Value::as_array)
-            && items_arr.len() > MAX_LAYOUT_ITEMS
-        {
-            return Err(DocError::TooManyLayoutItems { count: items_arr.len(), max: MAX_LAYOUT_ITEMS }.into());
-        }
-        let merged = merge_json_struct(&spec, spec_val)?;
-        spec = deserialize_strict::<LayoutSpec>(&merged, "/spec").map_err(|mut err| {
-            let mut mapped = bad_input(format!("invalid layout `spec`: {err}"))
-                .with_remediation("Supply fields matching LayoutSpec or use shorthand fields without `spec`.");
-            mapped.details = err.details.take().or_else(|| Some(json!({ "pointer": "/spec" })));
-            mapped
-        })?;
-    } else {
-        apply_layout_spec_fields(&mut spec, &params.fields)?;
-    }
     if let Some(ref title) = params.title {
         curvebook_doc::validate_title(title)?;
     }
-    validate_layout_spec_in_doc(doc, &id, &spec)?;
 
-    let page_pt = spec.page_size_pt();
-    let items_len = spec.items.len();
-    let oob_warnings = collect_layout_out_of_bounds_warnings(&spec);
-    let layout_mut = require_layout_sheet_mut(doc, &id)?;
-    layout_mut.spec = spec;
+    let (page_pt, items_len, oob_warnings) = mutate_layout_sheet(doc, &id, |_doc, spec| {
+        if let Some(ref spec_val) = params.spec {
+            if params.fields.has_any() {
+                return Err(bad_input_ptr("/spec", "cannot combine `spec` with shorthand layout spec fields in `layout.setSpec`")
+                    .with_remediation("Supply either `spec` or top-level shorthand fields (`preset`, `width`, `height`, `unit`, `orientation`, `grid_template`, `align_plot_origins`, `panel_badges`, `background_fill`), not both."));
+            }
+            if let Some(items_arr) = spec_val.get("items").and_then(Value::as_array)
+                && items_arr.len() > MAX_LAYOUT_ITEMS
+            {
+                return Err(DocError::TooManyLayoutItems { count: items_arr.len(), max: MAX_LAYOUT_ITEMS }.into());
+            }
+            let merged = merge_json_struct(spec, spec_val)?;
+            *spec = deserialize_strict::<LayoutSpec>(&merged, "/spec").map_err(|mut err| {
+                let mut mapped = bad_input(format!("invalid layout `spec`: {err}"))
+                    .with_remediation("Supply fields matching LayoutSpec or use shorthand fields without `spec`.");
+                mapped.details = err.details.take().or_else(|| Some(json!({ "pointer": "/spec" })));
+                mapped
+            })?;
+        } else {
+            apply_layout_spec_fields(spec, &params.fields)?;
+        }
+        Ok((spec.page_size_pt(), spec.items.len(), collect_layout_out_of_bounds_warnings(spec)))
+    })?;
     if let Some(title) = params.title {
-        layout_mut.title = title;
+        require_layout_sheet_mut(doc, &id)?.title = title;
     }
 
     Ok(CommandOutcome::mutated(
@@ -188,11 +224,7 @@ pub(crate) fn exec_layout_apply_canvas_preset(ctx: &mut Ctx<'_>, params: LayoutA
     let mode = parse_canvas_resize_mode(params.resize_mode.as_deref())?;
 
     let doc = &mut ctx.session.doc;
-    let mut updated_spec = require_layout_sheet(doc, &id)?.spec.clone();
-    resize_layout_spec(&mut updated_spec, preset, mode)?;
-    validate_layout_spec_in_doc(doc, &id, &updated_spec)?;
-
-    require_layout_sheet_mut(doc, &id)?.spec = updated_spec;
+    mutate_layout_sheet(doc, &id, |_doc, updated_spec| resize_layout_spec(updated_spec, preset, mode))?;
 
     let scene = compile_scene_for_sheet(doc, &id)?;
     let issues = preflight_check_scene(&scene);
@@ -326,19 +358,7 @@ fn parse_grid_template(val: &Value) -> Result<(u8, u8), EngineError> {
 }
 
 fn parse_u8_count(val: &Value, label: &str, pointer: &str) -> Result<u8, EngineError> {
-    if let Some(u) = val.as_u64().and_then(|v| u8::try_from(v).ok()) {
-        return Ok(u);
-    }
-    if let Some(f) = val.as_f64()
-        && f.is_finite()
-        && f >= 0.0
-        && f <= f64::from(u8::MAX)
-        && f.fract() == 0.0
-    {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        return Ok(f as u8);
-    }
-    Err(bad_input_ptr(pointer, format!("{label} must be u8")))
+    parse_u64_json_value(val, label).ok().and_then(|u| u8::try_from(u).ok()).ok_or_else(|| bad_input_ptr(pointer, format!("{label} must be u8")))
 }
 
 fn parse_journal_preset(val: &Value) -> Result<JournalWidthPreset, EngineError> {

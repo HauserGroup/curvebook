@@ -441,6 +441,9 @@ fn is_count_like_title(title: &str) -> bool {
         || t.contains("freq")
 }
 
+/// `true` when `col` can be auto-selected as the CMH frequency weight. Uses the same strict
+/// [`validate_integer_count`] predicate as row extraction, so a column the detector accepts is never
+/// rejected afterwards (`CB-1103`).
 fn column_is_valid_auto_count(col: &VariableColumn) -> bool {
     if !matches!(col.role, VariableRole::Continuous | VariableRole::Calculated) || !is_count_like_title(&col.title) {
         return false;
@@ -448,7 +451,7 @@ fn column_is_valid_auto_count(col: &VariableColumn) -> bool {
     let mut saw_active = false;
     for cell in &col.cells {
         if let Some(v) = cell.active_number() {
-            if !v.is_finite() || v < 0.0 || (v - v.round()).abs() > 1e-9 || v > (u64::MAX as f64) {
+            if validate_integer_count(v, "cmh_count").is_err() {
                 return false;
             }
             saw_active = true;

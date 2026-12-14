@@ -2,6 +2,7 @@
 
 use curvebook_doc::{ProjectDocument, ResultStatus, SheetId};
 use egui::{Context, Key, Ui};
+use serde_json::Value;
 
 use crate::UiApp;
 use crate::dialogs_canvas::{DocxMethodsScopeChoice, ExportDocxState, OoxmlVectorMode, PptxSlideSizeChoice};
@@ -37,23 +38,35 @@ fn build_renderable_check_items<'a>(doc: &ProjectDocument, selected: &[SheetId],
     items
 }
 
-struct OfficeExportModalSpec<'a> {
+struct OfficeExportModalSpec<'a, P: FnOnce() -> Value> {
     modal_widget_id: &'static str,
     scroll_id: &'static str,
     title: &'a str,
     width_pt: f32,
     can_export: bool,
     disabled_reason: Option<&'a str>,
+    /// Host-routed engine command (`export.pptx` / `export.docx`) emitted on Export / Enter.
+    export_command_id: &'static str,
+    /// Parameters of the saved draft, built only when Export / Enter fires without a same-frame edit.
+    current_params: P,
 }
 
+/// Renders a compact Office export modal and, on Export / Enter, emits the host-routed engine
+/// command followed by `CloseAllModals`.
+///
+/// The command must stay an engine intent without a `path`: the desktop shell only opens the native
+/// Save dialog for host-routed engine commands, and defers `CloseAllModals` until that dialog and the
+/// export succeed. A `DialogButtonAction("ok")` would run the export in-app instead, which writes no
+/// file (`CB-1151`). Parameters are built after the body has run, from the draft edited this frame
+/// when there is one, so same-frame edits are not lost (`CB-1057`).
 fn render_office_export_modal(
     ctx: &Context,
     locale: &str,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-    spec: OfficeExportModalSpec<'_>,
-    render_body: impl FnOnce(&mut Ui, &mut FrameInspectMeta, &mut PendingUiIntents, f32),
+    spec: OfficeExportModalSpec<'_, impl FnOnce() -> Value>,
+    render_body: impl FnOnce(&mut Ui, &mut FrameInspectMeta, &mut PendingUiIntents, f32) -> Option<Value>,
 ) -> ModalCaptureReport {
     let (inner_w, max_h, body_w) = modal_bounds(ctx, spec.width_pt);
 
@@ -62,6 +75,8 @@ fn render_office_export_modal(
     }
 
     let can_export = spec.can_export;
+    let mut edited_params: Option<Value> = None;
+    let mut export_requested = false;
 
     let capture = show_scrolled_modal(
         ctx,
@@ -80,7 +95,7 @@ fn render_office_export_modal(
         },
         intents,
         |_, _, _| {},
-        |ui, meta, intents| render_body(ui, meta, intents, body_w),
+        |ui, meta, intents| edited_params = render_body(ui, meta, intents, body_w),
         |ui, meta, intents| {
             let cancel_lbl = tr(locale, "btn.cancel");
             let export_lbl = tr(locale, "btn.export");
@@ -126,7 +141,7 @@ fn render_office_export_modal(
                     )
                     .clicked()
                     {
-                        intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+                        export_requested = true;
                     }
                 },
             );
@@ -134,7 +149,13 @@ fn render_office_export_modal(
     );
 
     if can_export && !ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter) {
-        intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+        export_requested = true;
+    }
+
+    if export_requested {
+        let params = edited_params.unwrap_or_else(spec.current_params);
+        intents.push_engine(spec.export_command_id, params);
+        intents.push(UiIntent::CloseAllModals);
     }
 
     capture
@@ -168,6 +189,8 @@ pub(super) fn render_export_pptx_modal(
             width_pt: 560.0,
             can_export,
             disabled_reason: (!can_export).then(|| tr(locale, "export.pptx.need_selection")),
+            export_command_id: "export.pptx",
+            current_params: || app.canvas_dialogs.export_pptx.commit_params(doc),
         },
         |ui, meta, intents, _body_w| {
             let mut form = FormCtx::modal(ui, tokens, meta);
@@ -229,9 +252,12 @@ pub(super) fn render_export_pptx_modal(
                 dirty = true;
             }
 
-            if dirty {
-                intents.push(UiIntent::UpdateExportPptxState(Box::new(draft)));
+            if !dirty {
+                return None;
             }
+            let params = draft.commit_params(doc);
+            intents.push(UiIntent::UpdateExportPptxState(Box::new(draft)));
+            Some(params)
         },
     )
 }
@@ -264,6 +290,8 @@ pub(super) fn render_export_docx_modal(
             width_pt: 580.0,
             can_export,
             disabled_reason: (!can_export).then(|| tr(locale, "export.docx.need_selection")),
+            export_command_id: "export.docx",
+            current_params: || app.canvas_dialogs.export_docx.commit_params(doc),
         },
         |ui, meta, intents, body_w| {
             let mut form = FormCtx::modal(ui, tokens, meta);
@@ -273,11 +301,13 @@ pub(super) fn render_export_docx_modal(
             let title_before = draft.title.clone();
             form.modal_textbox_row(
                 intents,
-                "export_docx.title",
-                tr(locale, "export.docx.doc_title"),
-                tr(locale, "export.docx.doc_title_hint"),
+                crate::egui_shell::form_ctx::ModalTextboxSpec {
+                    widget_id: "export_docx.title",
+                    label: tr(locale, "export.docx.doc_title"),
+                    hint: tr(locale, "export.docx.doc_title_hint"),
+                    width: (body_w - 150.0).max(160.0),
+                },
                 &mut draft.title,
-                (body_w - 150.0).max(160.0),
             );
             if draft.title != title_before {
                 dirty = true;
@@ -367,9 +397,12 @@ pub(super) fn render_export_docx_modal(
                 }
             }
 
-            if dirty {
-                intents.push(UiIntent::UpdateExportDocxState(Box::new(draft)));
+            if !dirty {
+                return None;
             }
+            let params = draft.commit_params(doc);
+            intents.push(UiIntent::UpdateExportDocxState(Box::new(draft)));
+            Some(params)
         },
     )
 }

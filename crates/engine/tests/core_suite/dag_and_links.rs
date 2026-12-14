@@ -2541,3 +2541,16 @@ fn sparse_large_link_refresh_remains_linear_and_catches_unowned_collision() {
     assert!(rec_conflict.warnings.iter().any(|w| w.contains("populated")), "warnings: {:?}", rec_conflict.warnings);
     assert_eq!(cell_num(&s, "sp", 9999, 1, 0), Some(777.0));
 }
+
+/// `CB-1117`: the full sanitized recalculation honours a cancellation flag and leaves the document as it was.
+#[test]
+fn recalculate_all_cancellable_stops_and_leaves_document_untouched() {
+    let mut session = session_with("Cancel Recalc", vec![col_sheet("d", "D", &[("A", &[1.0, 2.0, 3.0]), ("B", &[4.0, 5.0, 7.0])])]);
+    ok_cmd(&mut session, "stats.run", json!({ "sheet_id": "r", "source_sheet_id": "d", "kind": "descriptive" }));
+    let before = serde_json::to_value(session.document()).unwrap();
+    let cancelled = std::sync::atomic::AtomicBool::new(true);
+    let err = session.recalculate_all_with_report_cancellable(Some(&cancelled)).unwrap_err();
+    assert_eq!(err.code, curvebook_doc::ErrorCode::Cancelled);
+    assert_eq!(serde_json::to_value(session.document()).unwrap(), before);
+    assert!(session.recalculate_all_with_report_cancellable(None).is_ok());
+}

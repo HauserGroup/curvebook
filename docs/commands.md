@@ -143,7 +143,7 @@ Registered commands: 136
 - **Menu:** `Edit/Paste Special/Paste Result Table`
 - **Summary:** Paste a live result or data table onto a graph annotation or multi-panel layout.
 - **Beginner note:** Places a formatted, auto-updating result table onto the selected graph or layout page.
-- **Parameters:** `bounds_pt` (any), `panel_id` (string|null), `selected_cols` (array|null), `selected_rows` (array|null), `source_sheet_id*` (string), `style` (object|null), `tab_id` (string|null), `target_sheet_id*` (string), `transpose` (boolean|null)
+- **Parameters:** `bounds_pt` (any), `panel_id` (string|null), `selected_cols` (array|null), `selected_rows` (array|null), `source_sheet_id*` (string), `style` (any), `tab_id` (string|null), `target_sheet_id*` (string), `transpose` (boolean|null)
 
 ### `edit.redo` — Redo
 

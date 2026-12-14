@@ -487,7 +487,7 @@ pub(super) fn parse_histogram_spec(val: &Value, mut out: HistogramSpec) -> Resul
     Ok(out)
 }
 
-pub(super) fn is_default_frequency_y_title(title: &str) -> bool {
+pub(in crate::cmd) fn is_default_frequency_y_title(title: &str) -> bool {
     matches!(
         title.trim(),
         "Number of values"

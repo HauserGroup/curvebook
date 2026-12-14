@@ -82,12 +82,14 @@ fn choice_indicator_colors(t: &Tokens, active: bool, enabled: bool, hovered: boo
     let is_hc = matches!(t.mode, crate::theme::UiThemeMode::HighContrast);
     let fill = if !enabled {
         t.input_bg
-    } else if active && (hovered || pressed) {
+    } else if active && pressed {
+        t.accent_pressed
+    } else if active && hovered {
         t.accent_hover
     } else if active {
         t.accent_strong
     } else if pressed {
-        t.active_bg
+        t.pressed_bg
     } else if hovered {
         t.hover_bg
     } else {
@@ -759,7 +761,9 @@ fn paint_dropdown_trigger(
     let is_hc = matches!(t.mode, crate::theme::UiThemeMode::HighContrast);
     let bg = if !row_enabled {
         t.panel_bg
-    } else if is_open || resp.is_pointer_button_down_on() {
+    } else if resp.is_pointer_button_down_on() {
+        t.pressed_bg
+    } else if is_open {
         t.active_bg
     } else if resp.hovered() {
         t.hover_bg

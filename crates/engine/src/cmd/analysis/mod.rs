@@ -34,9 +34,10 @@ pub(crate) use regression_fit::{
     exec_fit_save_user_equation,
 };
 
+pub(crate) use spec_build::norm_alnum_lower;
 use spec_build::{
-    KeyValidationMode, apply_bool_opt_checked, apply_enum_field, apply_opt_enum_field, apply_usize_field, is_mv_numeric_var, norm_alnum_lower,
-    opt_bool_checked, opt_f64_checked, opt_str_checked,
+    KeyValidationMode, apply_bool_opt_checked, apply_enum_field, apply_opt_enum_field, apply_usize_field, is_mv_numeric_var, opt_bool_checked,
+    opt_f64_checked, opt_str_checked,
 };
 use spec_build::{
     apply_kind_patch_and_overrides, apply_metadata_updates, build_analysis_spec, extract_clean_patch_map, has_explicit_alpha_param,
@@ -107,7 +108,7 @@ pub(super) fn strip_keys(val: &Value, ignored: &[&str]) -> Value {
     Value::Object(out)
 }
 
-pub(super) fn parse_u64_json_value(val: &Value, label: &str) -> Result<u64, EngineError> {
+pub(crate) fn parse_u64_json_value(val: &Value, label: &str) -> Result<u64, EngineError> {
     if let Some(raw) = val.as_u64() {
         return Ok(raw);
     }
@@ -687,9 +688,7 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
         )
         .with_remediation("Choose an analysis kind compatible with the source table archetype."));
     }
-    let source_sheet_id = updated.source_sheet_id.clone().ok_or_else(|| bad_input(format!("result sheet `{id}` has no upstream source_sheet_id")))?;
-    let source_ds = require_analyzable_data_sheet(doc, &source_sheet_id)?;
-    validate_and_resolve_spec_for_sheet(source_ds, &mut updated, kind_replaced.then_some(explicit_empty_selection))?;
+    validate_and_resolve_spec_for_sheet(source_ds_initial, &mut updated, kind_replaced.then_some(explicit_empty_selection))?;
 
     if let Some(res) = doc.result_sheet_mut(&id) {
         res.analysis = updated;
@@ -902,7 +901,3 @@ fn result_summary_payload(res: &ResultSheet, recalculated: usize) -> Value {
     }
     payload
 }
-
-// ---------------------------------------------------------------------------
-// AnalysisSpec Builder & Shorthand Resolution
-// ---------------------------------------------------------------------------

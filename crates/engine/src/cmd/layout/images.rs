@@ -1,19 +1,19 @@
 //! Layout embedded-image insertion and update command handlers.
 
-use curvebook_doc::{DocError, ErrorCode, LayoutItem, MAX_LAYOUT_ITEMS};
+use curvebook_doc::{DocError, LayoutItem, MAX_LAYOUT_ITEMS};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::super::Ctx;
 use super::super::analysis::de_present_opt;
-use super::super::helpers::{bad_input, parse_sheet_id, require_layout_sheet, require_layout_sheet_mut};
+use super::super::helpers::{bad_input, parse_sheet_id, require_layout_sheet};
 use crate::cmd::image::{CropInsetsPatchParams, ImageBorderParams};
 use crate::{CommandOutcome, EngineError};
 
 /// Return all registered publication layout command specifications.
 use super::panels::centered_cascade_rect;
-use super::validate_layout_spec_in_doc;
+use super::{mutate_layout_sheet, resolve_layout_panel_index};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -156,23 +156,23 @@ pub(crate) fn insert_image_on_layout(
     let crop = crate::cmd::image::apply_crop_patch(args.crop, bounds_pt, curvebook_doc::CropInsetsPt::default())?;
     let border = crate::cmd::image::apply_border_patch(args.border, None)?;
 
-    let mut candidate_spec = require_layout_sheet(doc, layout_id)?.spec.clone();
-    let panel_id = unique_layout_panel_id(&candidate_spec.items, args.panel_id);
-    candidate_spec
-        .add_item(LayoutItem::EmbeddedImage {
-            id: panel_id.clone(),
-            asset_id: resolved.asset_id.clone(),
-            bounds_pt,
-            rotation_deg,
-            lock_aspect_ratio,
-            crop,
-            border,
-            badge_override: args.badge_override.map(str::to_owned),
-        })
-        .map_err(DocError::from)?;
-    validate_layout_spec_in_doc(doc, layout_id, &candidate_spec)?;
-    let item_index = candidate_spec.items.len() - 1;
-    require_layout_sheet_mut(doc, layout_id)?.spec = candidate_spec;
+    let (panel_id, item_index) = mutate_layout_sheet(doc, layout_id, |_doc, candidate_spec| {
+        let panel_id = unique_layout_panel_id(&candidate_spec.items, args.panel_id);
+        candidate_spec
+            .add_item(LayoutItem::EmbeddedImage {
+                id: panel_id.clone(),
+                asset_id: resolved.asset_id.clone(),
+                bounds_pt,
+                rotation_deg,
+                lock_aspect_ratio,
+                crop,
+                border,
+                badge_override: args.badge_override.map(str::to_owned),
+            })
+            .map_err(DocError::from)?;
+        let item_index = candidate_spec.items.len() - 1;
+        Ok((panel_id, item_index))
+    })?;
 
     Ok(CommandOutcome::mutated(
         args.command_id,
@@ -213,75 +213,48 @@ pub(crate) fn exec_layout_insert_image(ctx: &mut Ctx<'_>, params: LayoutInsertIm
 
 pub(crate) fn exec_layout_update_image(ctx: &mut Ctx<'_>, params: LayoutUpdateImageParams) -> Result<CommandOutcome, EngineError> {
     let layout_id = parse_sheet_id(&params.sheet_id)?;
-    let doc = &ctx.session.doc;
-    let mut candidate_spec = require_layout_sheet(doc, &layout_id)?.spec.clone();
-    let len = candidate_spec.items.len();
-
-    let idx_from_num = match params.item_index {
-        Some(idx) if idx >= len => {
-            return Err(EngineError::with_code(ErrorCode::NotFound, format!("item_index {idx} out of bounds ({len} items) on `{layout_id}`"))
-                .with_details(json!({ "pointer": "/item_index" })));
+    let summary = mutate_layout_sheet(&mut ctx.session.doc, &layout_id, |doc, candidate_spec| {
+        let target_idx = resolve_layout_panel_index(&candidate_spec.items, &layout_id, params.item_index, params.panel_id.as_deref(), "item_index")?;
+        let item = candidate_spec
+            .items
+            .get_mut(target_idx)
+            .ok_or_else(|| bad_input(format!("layout item `{target_idx}` out of bounds on `{layout_id}`")))?;
+        let LayoutItem::EmbeddedImage { id: item_id, asset_id, bounds_pt, rotation_deg, lock_aspect_ratio, crop, border, badge_override } = item
+        else {
+            return Err(bad_input(format!("layout item `{target_idx}` on `{layout_id}` is not an embedded image")));
+        };
+        let panel_id_str = item_id.clone();
+        let asset_id_str = asset_id.clone();
+        let intrinsic_px = doc.image_asset(&asset_id_str).map(|a| a.pixel_size);
+        if let Some(lock) = params.lock_aspect_ratio {
+            *lock_aspect_ratio = lock;
         }
-        opt => opt,
-    };
-    let idx_from_id = match params.panel_id.as_deref() {
-        Some(pid) => {
-            let pos = candidate_spec.items.iter().position(|it| it.id() == pid).ok_or_else(|| {
-                EngineError::with_code(ErrorCode::NotFound, format!("panel `{pid}` not found on layout `{layout_id}`"))
-                    .with_details(json!({ "pointer": "/panel_id" }))
-            })?;
-            Some(pos)
+        crate::cmd::image::apply_image_bounds_update(
+            bounds_pt,
+            params.bounds_pt.as_ref(),
+            params.width_pt,
+            params.height_pt,
+            *lock_aspect_ratio,
+            intrinsic_px,
+        )?;
+        *rotation_deg = crate::cmd::image::parse_rotation_deg(params.rotation_deg, *rotation_deg)?;
+        *crop = crate::cmd::image::apply_crop_patch(params.crop.as_ref(), *bounds_pt, *crop)?;
+        *border = crate::cmd::image::apply_border_patch(params.border.as_ref(), *border)?;
+        if let Some(next_badge) = params.badge_override {
+            *badge_override = next_badge;
         }
-        None => None,
-    };
-    let target_idx = match (idx_from_num, idx_from_id) {
-        (Some(a), Some(b)) if a != b => {
-            return Err(bad_input("`item_index` and `panel_id` refer to different layout items"));
-        }
-        (Some(a), _) | (None, Some(a)) => a,
-        (None, None) => {
-            return Err(bad_input("provide either `panel_id` or `item_index`"));
-        }
-    };
-
-    let item =
-        candidate_spec.items.get_mut(target_idx).ok_or_else(|| bad_input(format!("layout item `{target_idx}` out of bounds on `{layout_id}`")))?;
-    let LayoutItem::EmbeddedImage { id: item_id, asset_id, bounds_pt, rotation_deg, lock_aspect_ratio, crop, border, badge_override } = item else {
-        return Err(bad_input(format!("layout item `{target_idx}` on `{layout_id}` is not an embedded image")));
-    };
-    let panel_id_str = item_id.clone();
-    let asset_id_str = asset_id.clone();
-    let intrinsic_px = doc.image_asset(&asset_id_str).map(|a| a.pixel_size);
-    if let Some(lock) = params.lock_aspect_ratio {
-        *lock_aspect_ratio = lock;
-    }
-    crate::cmd::image::apply_image_bounds_update(
-        bounds_pt,
-        params.bounds_pt.as_ref(),
-        params.width_pt,
-        params.height_pt,
-        *lock_aspect_ratio,
-        intrinsic_px,
-    )?;
-    *rotation_deg = crate::cmd::image::parse_rotation_deg(params.rotation_deg, *rotation_deg)?;
-    *crop = crate::cmd::image::apply_crop_patch(params.crop.as_ref(), *bounds_pt, *crop)?;
-    *border = crate::cmd::image::apply_border_patch(params.border.as_ref(), *border)?;
-    if let Some(next_badge) = params.badge_override {
-        *badge_override = next_badge;
-    }
-    let summary = json!({
-        "sheet_id": layout_id.as_str(),
-        "panel_id": panel_id_str,
-        "item_index": target_idx,
-        "asset_id": asset_id_str,
-        "bounds_pt": *bounds_pt,
-        "rotation_deg": *rotation_deg,
-        "lock_aspect_ratio": *lock_aspect_ratio,
-        "crop": *crop,
-        "border": *border,
-        "badge_override": *badge_override,
-    });
-    validate_layout_spec_in_doc(doc, &layout_id, &candidate_spec)?;
-    require_layout_sheet_mut(&mut ctx.session.doc, &layout_id)?.spec = candidate_spec;
+        Ok(json!({
+            "sheet_id": layout_id.as_str(),
+            "panel_id": panel_id_str,
+            "item_index": target_idx,
+            "asset_id": asset_id_str,
+            "bounds_pt": *bounds_pt,
+            "rotation_deg": *rotation_deg,
+            "lock_aspect_ratio": *lock_aspect_ratio,
+            "crop": *crop,
+            "border": *border,
+            "badge_override": *badge_override,
+        }))
+    })?;
     Ok(CommandOutcome::mutated("layout.updateImage", format!("updated embedded image on layout `{layout_id}`"), summary))
 }

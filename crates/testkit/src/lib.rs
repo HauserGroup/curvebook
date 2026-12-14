@@ -60,7 +60,7 @@ pub use relations::{
 };
 pub use sha256::{CorpusError, CorpusManifestEntry, load_verified_corpus_file, sha256_bytes, sha256_hex, verify_blob};
 pub use skip::{Requirement, record_skip, running_in_ci};
-pub use xfail::{XfailEntry, assert_strict_xfail, evaluate_strict_xfail, is_valid_ledger_id};
+pub use xfail::{XfailEntry, XfailLedger, XfailOutcome, assert_strict_xfail, evaluate_strict_xfail, is_valid_ledger_id};
 
 /// Canonical IEEE-754 scale regimes spanning subnormal (`5e-324`, `1e-315`), small (`1e-8`),
 /// unit (`1.0`), and near-square-overflow (`1e160`) magnitudes for extreme-regime smoke tests.

@@ -5,7 +5,7 @@
 use curvebook_math::{AxisScale, LogitDomain, PValueFormat};
 use curvebook_testkit::{assert_approx_eq, assert_close as assert_near};
 use curvebook_text::glyph_paths::{
-    GlyphOutlineCmd, PositionedGlyphOutline, outline_rich_text, outline_rich_text_rotated, outline_rich_text_with_fonts, outline_ttf_glyph,
+    GlyphOutlineCmd, PositionedGlyphOutline, outline_rich_text, outline_rich_text_rotated, outline_rich_text_with_typography, outline_ttf_glyph,
 };
 use curvebook_text::markup::{
     BidiRun, RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, TextDirection, contains_rtl_script, expand_template_hooks, is_rtl_locale,
@@ -20,7 +20,8 @@ use curvebook_text::number::{
     format_pvalue_label, format_pvalue_label_at_alpha, shared_tick_decimals,
 };
 use curvebook_text::{
-    BUNDLED_FONTS, EquationSegment, SystemFontSet, TextError, TextMeasurer, UiTextStyle, has_bundled_fonts_feature, parse_equation_segments,
+    BUNDLED_FONTS, EquationSegment, ExportTypography, SystemFontSet, TextError, TextMeasurer, UiTextStyle, has_bundled_fonts_feature,
+    parse_equation_segments,
 };
 use proptest::{prelude::any, prop_assert, prop_assert_eq, proptest};
 
@@ -696,22 +697,26 @@ fn outline_rich_text_covers_ascii_greek_symbols_winding_styles_and_scripts() {
     assert_valid_closed_outlines(&greek_outlines);
 
     // Nonzero fill orientation in Y-down coordinates: 'O' has positive outer area & negative inner hole.
-    let cleanroom = SystemFontSet::cleanroom_only();
-    let o_outlines = outline_rich_text_with_fonts(&RichText::plain("O"), 0.0, 50.0, 12.0, &cleanroom);
+    let cleanroom = ExportTypography::from_export_faces(&[]).without_fallbacks();
+    let o_outlines = outline_rich_text_with_typography(&RichText::plain("O"), 0.0, 50.0, 12.0, &cleanroom, None);
     let areas = contour_signed_areas(&o_outlines[0].commands);
     assert_eq!(areas.len(), 2);
     assert!(areas[0] > 0.0 && areas[1] < 0.0, "expected (+outer, -hole), got {areas:?}");
 
     // Descender check on 'p': extends below baseline (y > 50.0), while ascender extends above (y < 50.0).
-    let p_outlines = outline_rich_text_with_fonts(&RichText::plain("p"), 0.0, 50.0, 12.0, &cleanroom);
+    let p_outlines = outline_rich_text_with_typography(&RichText::plain("p"), 0.0, 50.0, 12.0, &cleanroom, None);
     let (_, min_y, _, max_y) = outline_bbox(&p_outlines[0].commands);
     assert!(min_y < 50.0 && max_y > 50.0);
 
     // Bold increases stroke thickness/area vs Regular.
     let reg_area: f64 =
-        contour_signed_areas(&outline_rich_text_with_fonts(&RichText::plain("I"), 0.0, 50.0, 12.0, &cleanroom)[0].commands).into_iter().sum();
+        contour_signed_areas(&outline_rich_text_with_typography(&RichText::plain("I"), 0.0, 50.0, 12.0, &cleanroom, None)[0].commands)
+            .into_iter()
+            .sum();
     let bold_area: f64 =
-        contour_signed_areas(&outline_rich_text_with_fonts(&parse_markup("<b>I</b>"), 0.0, 50.0, 12.0, &cleanroom)[0].commands).into_iter().sum();
+        contour_signed_areas(&outline_rich_text_with_typography(&parse_markup("<b>I</b>"), 0.0, 50.0, 12.0, &cleanroom, None)[0].commands)
+            .into_iter()
+            .sum();
     assert!(bold_area > reg_area);
 
     // Italic slant shifts top of 'I' further right than bottom.

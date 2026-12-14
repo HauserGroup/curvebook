@@ -38,6 +38,7 @@ use crate::special::{
     erfc, erfcx, ln_beta, ln_gamma, ln_reg_beta_xy, ln_reg_gamma_p, ln_reg_gamma_q, norm_isf_raw, norm_ppf_raw, reg_beta_c_inv, reg_beta_inv,
     reg_beta_inv_pair, reg_beta_xy, reg_gamma_p, reg_gamma_p_inv, reg_gamma_q, reg_gamma_q_inv,
 };
+use crate::{ln_one_minus_exp, scale_pow2};
 
 const HALF_LN_2PI: f64 = 0.918_938_533_204_672_7;
 
@@ -81,32 +82,12 @@ fn split_pow2(mut v: f64) -> (f64, i32) {
     (mant, exp_bits - 1022 + exp_adj)
 }
 
-/// Reconstruct `m * 2^exp` for positive normal `m`, clamping cleanly to `0.0` / `+inf`.
-fn ldexp_pos(mut m: f64, mut exp: i32) -> f64 {
-    while exp > 1023 {
-        m *= f64::from_bits(0x7fe0_0000_0000_0000);
-        exp -= 1023;
-        if !m.is_finite() {
-            return f64::INFINITY;
-        }
-    }
-    while exp < -1022 {
-        m *= f64::from_bits(0x0010_0000_0000_0000);
-        exp += 1022;
-        if m == 0.0 {
-            return 0.0;
-        }
-    }
-    let scale = f64::from_bits(((1023 + exp) as u64) << 52);
-    m * scale
-}
-
 /// Compute `(a * b) / c` for finite `a, b, c > 0.0` without intermediate overflow or underflow.
 pub(crate) fn mul_div3(a: f64, b: f64, c: f64) -> f64 {
     let (ma, ea) = split_pow2(a);
     let (mb, eb) = split_pow2(b);
     let (mc, ec) = split_pow2(c);
-    ldexp_pos((ma * mb) / mc, ea + eb - ec)
+    scale_pow2((ma * mb) / mc, ea + eb - ec)
 }
 
 /// Compute `(a * b) / (c * d)` for finite `a, b, c, d > 0.0` without intermediate overflow/underflow.
@@ -121,7 +102,7 @@ fn mul_div4(a: f64, b: f64, c: f64, d: f64) -> f64 {
     let (mb, eb) = split_pow2(b);
     let (mc, ec) = split_pow2(c);
     let (md, ed) = split_pow2(d);
-    ldexp_pos((ma * mb) / (mc * md), ea + eb - ec - ed)
+    scale_pow2((ma * mb) / (mc * md), ea + eb - ec - ed)
 }
 
 // ============================================================================
@@ -712,13 +693,7 @@ pub fn f_ln_sf(f: f64, df1: f64, df2: f64) -> Result<f64, MathError> {
         if x == 0.0 {
             if a < 1e-3 {
                 let ln_p = (a * (a.ln() + f.ln()) - ln_gamma(a + 1.0)?).min(0.0);
-                return Ok(if ln_p >= 0.0 {
-                    f64::NEG_INFINITY
-                } else if ln_p > -std::f64::consts::LN_2 {
-                    (-ln_p.exp_m1()).ln()
-                } else {
-                    (-ln_p.exp()).ln_1p()
-                });
+                return Ok(ln_one_minus_exp(ln_p));
             }
             return Ok(0.0);
         }
