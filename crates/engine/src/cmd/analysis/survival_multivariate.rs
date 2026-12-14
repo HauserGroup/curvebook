@@ -127,18 +127,21 @@ fn is_binary_status_col(mv: &MultipleVariablesTable, col_idx: usize, event_code:
     count > 0
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn persist_mv_km_defaults(
-    mv: &MultipleVariablesTable,
-    selected: &[usize],
-    mv_time_column: &mut Option<usize>,
-    mv_status_column: &mut Option<usize>,
-    mv_group_column: &mut Option<usize>,
-    mv_status_columns: &[usize],
-    mv_group_columns: &[usize],
-    event_code: Option<f64>,
-    censored_code: Option<f64>,
-) {
+pub(super) fn persist_mv_km_defaults(mv: &MultipleVariablesTable, selected: &[usize], surv: &mut SurvivalAnalysisSpec) {
+    let SurvivalAnalysisSpec::KaplanMeier {
+        mv_time_column,
+        mv_status_column,
+        mv_group_column,
+        mv_status_columns,
+        mv_group_columns,
+        event_code,
+        censored_code,
+        ..
+    } = surv
+    else {
+        return;
+    };
+    let (event_code, censored_code) = (*event_code, *censored_code);
     let n_vars = mv.variables.len();
     if mv_time_column.is_some_and(|t| t >= n_vars)
         || mv_status_column.is_some_and(|s| s >= n_vars)

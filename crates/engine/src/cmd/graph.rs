@@ -15,6 +15,7 @@ mod axis_series_patch;
 mod helpers;
 mod overlays;
 mod params;
+pub(crate) mod point_overrides;
 mod runners;
 #[cfg(test)]
 mod tests;

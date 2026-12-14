@@ -14,10 +14,10 @@ use curvebook_stats::two_group::{
     welch_t_test_with_alternative, wilcoxon_matched_pairs_with_alternative,
 };
 use curvebook_testkit::{
-    DirectionalPolarity, assert_exact_paired_swap_null_calibrated, assert_exact_sign_flip_null_calibrated, assert_exact_two_group_null_calibrated,
-    assert_monte_carlo_null_calibrated_within, assert_monte_carlo_null_rate_le, assert_noncentral_t_equivalence_boundary_fpr,
-    assert_one_sample_additive_reflection_symmetry, assert_one_sample_multiplicative_reflection_symmetry, assert_two_group_directional_polarity,
-    assert_two_group_directional_swap_symmetry,
+    DirectionalPolarity, NoncentralTBoundarySpec, assert_exact_paired_swap_null_calibrated, assert_exact_sign_flip_null_calibrated,
+    assert_exact_two_group_null_calibrated, assert_monte_carlo_null_calibrated_within, assert_monte_carlo_null_rate_le,
+    assert_noncentral_t_equivalence_boundary_fpr, assert_one_sample_additive_reflection_symmetry,
+    assert_one_sample_multiplicative_reflection_symmetry, assert_two_group_directional_polarity, assert_two_group_directional_swap_symmetry,
 };
 
 fn conf(percent: f64) -> ConfidenceLevel {
@@ -561,12 +561,14 @@ fn tost_null_boundary_rejection_control_cb010() {
     let nb = 25_usize;
     let ncp_student = ((na * nb) as f64 / ((na + nb) as f64)).sqrt();
     assert_noncentral_t_equivalence_boundary_fpr(
-        (na + nb - 2) as f64,
-        ncp_student,
-        eq_std.lower,
-        eq_std.upper,
-        alpha,
-        true,
+        NoncentralTBoundarySpec {
+            df: (na + nb - 2) as f64,
+            ncp_scale: ncp_student,
+            lower_bound: eq_std.lower,
+            upper_bound: eq_std.upper,
+            alpha,
+            expect_nonempty: true,
+        },
         |t| {
             let se = (1.0 / (na as f64) + 1.0 / (nb as f64)).sqrt();
             let diff = t * se;
@@ -583,12 +585,14 @@ fn tost_null_boundary_rejection_control_cb010() {
     let se_w = (1.0 / (na_w as f64) + 1.0 / (nb_w as f64)).sqrt();
     let base_w_ref = welch_t_test_from_summary((0.0, 1.0, na_w as f64), (0.0, 1.0, nb_w as f64), true, c95).unwrap();
     assert_noncentral_t_equivalence_boundary_fpr(
-        base_w_ref.df,
-        1.0 / se_w,
-        eq_std.lower,
-        eq_std.upper,
-        alpha,
-        true,
+        NoncentralTBoundarySpec {
+            df: base_w_ref.df,
+            ncp_scale: 1.0 / se_w,
+            lower_bound: eq_std.lower,
+            upper_bound: eq_std.upper,
+            alpha,
+            expect_nonempty: true,
+        },
         |t| {
             let diff = t * se_w;
             let base = welch_t_test_from_summary((diff, 1.0, na_w as f64), (0.0, 1.0, nb_w as f64), true, c95).unwrap();
@@ -601,12 +605,14 @@ fn tost_null_boundary_rejection_control_cb010() {
     // One-sample TOST (n = 20, df = 19, ncp_scale = sqrt(20)).
     let n1 = 20_usize;
     assert_noncentral_t_equivalence_boundary_fpr(
-        (n1 - 1) as f64,
-        (n1 as f64).sqrt(),
-        eq_std.lower,
-        eq_std.upper,
-        alpha,
-        true,
+        NoncentralTBoundarySpec {
+            df: (n1 - 1) as f64,
+            ncp_scale: (n1 as f64).sqrt(),
+            lower_bound: eq_std.lower,
+            upper_bound: eq_std.upper,
+            alpha,
+            expect_nonempty: true,
+        },
         |t| {
             let mean = t / (n1 as f64).sqrt();
             let base = one_sample_t_test_from_summary(mean, 1.0, n1 as f64, 0.0, true, c95).unwrap();
@@ -620,12 +626,14 @@ fn tost_null_boundary_rejection_control_cb010() {
     let half_spread = ((n1 - 1) as f64 / (n1 as f64)).sqrt();
     let zeros = vec![0.0_f64; n1];
     assert_noncentral_t_equivalence_boundary_fpr(
-        (n1 - 1) as f64,
-        (n1 as f64).sqrt(),
-        eq_std.lower,
-        eq_std.upper,
-        alpha,
-        true,
+        NoncentralTBoundarySpec {
+            df: (n1 - 1) as f64,
+            ncp_scale: (n1 as f64).sqrt(),
+            lower_bound: eq_std.lower,
+            upper_bound: eq_std.upper,
+            alpha,
+            expect_nonempty: true,
+        },
         |t| {
             let mean_d = t / (n1 as f64).sqrt();
             let a_vals: Vec<f64> = (0..n1).map(|i| if i % 2 == 0 { mean_d + half_spread } else { mean_d - half_spread }).collect();
