@@ -146,7 +146,7 @@ pub(crate) fn toggle_sorted_col(cols: &mut Vec<usize>, col: usize) -> bool {
 }
 
 /// Shared multivariate, PCA/PCR, and correlation dialog options embedded via `#[serde(flatten)]`
-/// into both [`super::AnalyzeDialogState`] and [`EditAnalysisParametersState`].
+/// into both [`super::super::AnalyzeDialogState`] and [`super::EditAnalysisParametersState`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MvCorrelationOptions {
     #[serde(default)]

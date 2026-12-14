@@ -49,7 +49,7 @@ impl ImportState {
 
     /// Parse the active `.xlsx` workbook preview once, returning `(grid, emitted_sheet_titles)` (`CB-326`).
     ///
-    /// Applies [`ImportPlacementSpec::transpose`] to the returned preview grid when requested.
+    /// Applies [`curvebook_doc::ImportPlacementSpec::transpose`] to the returned preview grid when requested.
     ///
     /// # Errors
     /// Returns a descriptive error string when workbook parsing fails.
@@ -200,7 +200,7 @@ impl ImportState {
     }
 
     /// Evaluate the live preview table, warnings, and skipped-input summary using the exact same
-    /// parsers that [`commit_spreadsheet_import_preview`] executes.
+    /// parsers that [`super::commit_spreadsheet_import_preview`] executes.
     #[must_use]
     pub fn compute_preview(&self) -> SpreadsheetPreviewSnapshot {
         if let Some(ref err) = self.load_error {
@@ -346,7 +346,7 @@ impl ImportState {
         SpreadsheetPreviewSnapshot { table, warnings, skipped_notices, error: None }
     }
 
-    /// Whether the current delimited configuration matches [`ImportLinkSpec`] semantics cleanly
+    /// Whether the current delimited configuration matches [`curvebook_doc::ImportLinkSpec`] semantics cleanly
     /// (preview == unlinked == live-linked without silent divergence).
     #[must_use]
     pub fn supports_live_link(&self) -> bool {
@@ -369,7 +369,7 @@ impl ImportState {
     }
 
     /// Prepare delimited CSV/TSV text, filter spec, options, and resolved archetype used identically
-    /// by both [`Self::compute_preview`] and [`commit_spreadsheet_import_preview`].
+    /// by both [`Self::compute_preview`] and [`super::commit_spreadsheet_import_preview`].
     ///
     /// # Errors
     /// Returns an error if options are contradictory (e.g. invalid row/column window or reshape).

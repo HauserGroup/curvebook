@@ -11,8 +11,10 @@ use curvebook_format::{
 
 use crate::grid_view::total_flat_data_subcolumns;
 
+#[cfg(any(test, feature = "test-support"))]
+use super::ImportWizardStage;
 use super::preview_infer::{detect_delimited_header_rows, detect_xlsx_header_rows};
-use super::{ImportOriginKind, ImportState, ImportWizardStage, SpreadsheetFileKind, SpreadsheetImportDestination, XlsxSheetInfo};
+use super::{ImportOriginKind, ImportState, SpreadsheetFileKind, SpreadsheetImportDestination, XlsxSheetInfo};
 
 impl ImportState {
     /// Bump revision after any state edit so cached preview snapshots refresh cleanly.
