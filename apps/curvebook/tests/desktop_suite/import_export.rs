@@ -21,7 +21,7 @@ use curvebook_engine::{ExternalPathPolicy, Session};
 use curvebook_format::{open_project_file, save_project_file, save_template_bytes};
 use curvebook_render::{RasterImage, png::encode_png};
 use curvebook_ui_egui::StubPlatformClipboardAdapter;
-use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, CsvExportOptionsState, ExportFigureFormat, ExportFigureState};
+use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, CsvExportOptionsState, ExportFigureFormat, ExportFigureState, PptxSlideSizeChoice};
 use curvebook_ui_egui::interaction::ViewportMetrics;
 use eframe::egui::Vec2;
 use serde_json::json;
@@ -915,6 +915,57 @@ fn export_figure_stays_open_on_cancel_and_error_and_closes_on_ok() -> Result<(),
     h.settle(4);
     assert_eq!(h.ui_app(w1)?.canvas_dialogs.export_figure.format, ExportFigureFormat::Emf);
     let _ = h.click_widget("export.fmt.emf")?;
+    Ok(())
+}
+
+/// `CB-1151`: the PowerPoint and Word modals' Export button must reach the native Save dialog and
+/// write the chosen file; a cancelled dialog keeps the modal open with its options.
+#[test]
+fn office_export_modals_save_through_native_dialog_and_stay_open_on_cancel() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("cb-office-export")?;
+    let (out_pptx, out_docx) = (dir.child("modal-deck.pptx"), dir.child("modal-report.docx"));
+    let (rt, w1, adapter) = open_rich_export_window(None)?;
+    for (cmd, resp) in [("export.pptx", None), ("export.pptx", Some(out_pptx.clone())), ("export.docx", Some(out_docx.clone()))] {
+        adapter.push_response(cmd, resp);
+    }
+
+    let mut h = NativeHarness::with_screen(CurveBookNativeApp::new(rt, w1, None), Vec2::new(1280.0, 820.0));
+    h.settle(4);
+    let doc = h.ui_app(w1)?.document().clone();
+    assert!(h.ui_app_mut(w1)?.canvas_dialogs.open_export_pptx_for_doc(&doc, &[SheetId::new("gs-1")]));
+    h.settle(4);
+    let _ = h.click_widget("export_pptx.size.4x3")?;
+
+    // 1. Cancelling the Save dialog writes nothing and keeps the modal open with its options.
+    let _ = h.click_widget("modal.ok")?;
+    assert!(
+        !out_pptx.exists()
+            && h.ui_app(w1)?.canvas_dialogs.active_dialog == ActiveDialog::ExportPptx
+            && h.ui_app(w1)?.canvas_dialogs.export_pptx.slide_size == PptxSlideSizeChoice::Standard4x3,
+        "dialog={:?}",
+        h.ui_app(w1)?.canvas_dialogs.active_dialog
+    );
+
+    // 2. Choosing a path writes the deck and closes the modal.
+    let _ = h.click_widget("modal.ok")?;
+    assert!(
+        export_banner_is_clean(h.app.status_banner()) && h.ui_app(w1)?.canvas_dialogs.active_dialog == ActiveDialog::None,
+        "banner={:?}, dialog={:?}",
+        h.app.status_banner(),
+        h.ui_app(w1)?.canvas_dialogs.active_dialog
+    );
+    assert!(fs::read(&out_pptx)?.starts_with(b"PK\x03\x04"));
+
+    // 3. The Word modal saves the same way.
+    let doc = h.ui_app(w1)?.document().clone();
+    assert!(h.ui_app_mut(w1)?.canvas_dialogs.open_export_docx_for_doc(&doc));
+    h.settle(4);
+    let _ = h.click_widget("modal.ok")?;
+    assert!(h.ui_app(w1)?.canvas_dialogs.active_dialog == ActiveDialog::None, "dialog={:?}", h.ui_app(w1)?.canvas_dialogs.active_dialog);
+    assert!(fs::read(&out_docx)?.starts_with(b"PK\x03\x04"));
+
+    let reqs = adapter.requests();
+    assert!(reqs.len() == 3 && reqs.iter().all(|r| r.kind == NativeFileDialogKind::SaveFile), "requests={reqs:?}");
     Ok(())
 }
 
